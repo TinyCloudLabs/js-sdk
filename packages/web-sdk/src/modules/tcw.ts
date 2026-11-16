@@ -124,6 +124,7 @@ import { resolveSpaceCreationHandler } from "../authorization/WebSpaceCreationHa
 import { resolveOpenKeySigningKey, type OpenKeyConnection } from "../openkey-signing-key";
 import type { NotificationConfig } from "../notifications/types";
 import type { PortableDelegation, DelegatedAccess, SpaceHosting } from "@tinycloud/node-sdk/core";
+import type { DelegationRenewalApi } from "@tinycloud/node-sdk/delegation-renewal";
 import { CredentialsService } from "../credentials";
 import { ShareReceiverService, type ShareReceiverServiceOptions } from "../share";
 
@@ -1690,6 +1691,22 @@ export class TinyCloudWeb {
   /** Verify current node-admitted renewal authority for the current session. */
   async getRenewalEffectiveExpiry(leaseAuthorization: string): Promise<number> {
     return this.dispatchCurrentNode((node) => node.getRenewalEffectiveExpiry(leaseAuthorization));
+  }
+
+  /**
+   * Renew, and keep renewing, the delegations this session's key issued: the same calls as node-sdk's
+   * `delegations.renew`, `renewAll` and `scheduleRenewal`. A renewal is a NEW delegation to the same delegate
+   * with the same authority and a later expiry; hand it to its holder from `onRenewed`. It needs this page's
+   * session alive (the session key signs), and a child never outlives the session. State is kept in memory,
+   * so after a reload an existing successor is found on the node and adopted rather than signed again.
+   * (`delegations` stays the DelegationManager.)
+   */
+  get delegationRenewal(): DelegationRenewalApi {
+    return {
+      renew: (grant, options) => this.dispatchCurrentNode((node) => node.delegations.renew(grant, options)),
+      renewAll: (options) => this.dispatchCurrentNode((node) => node.delegations.renewAll(options)),
+      scheduleRenewal: (options) => this.dispatchCurrentNode((node) => node.delegations.scheduleRenewal(options)),
+    };
   }
 
   /** Create and activate a wallet-rooted delegation for an ephemeral share key. */
