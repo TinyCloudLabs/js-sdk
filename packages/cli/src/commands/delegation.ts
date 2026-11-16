@@ -10,6 +10,10 @@ import { revokeDelegationOnNode } from "../lib/revoke-delegation.js";
 import { parseExpiry } from "../lib/duration.js";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import { PermissionNotInManifestError, type AccountDelegationRecord, type TinyCloudNode } from "@tinycloud/node-sdk";
+import { DelegationRenewalError } from "@tinycloud/node-sdk/delegation-renewal";
+import { FileRenewalStateStore, renewalStateDirectory } from "@tinycloud/node-sdk/delegation-renewal-file-store";
+import { exitCodeFor, makeDeliver, planRenewal, runRenewOnce, runRenewWatch } from "../lib/delegation-renew.js";
+import { safeJsonStringify } from "../output/safe-text.js";
 
 type DelegationQueryOptions = { direction: "granted" | "received" | "all"; space?: string };
 
@@ -282,6 +286,53 @@ export function registerDelegationCommand(
 
         outputJson(listedDelegation(found));
       } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  delegation
+    .command("renew [cid]")
+    .description("Re-issue delegations this profile issued, with a later expiry")
+    .option("--all", "Renew every delegation that ends within --within, once")
+    .option("--watch", "Keep running and renew ahead of expiry until interrupted")
+    .option("--within <duration>", "Renew delegations that end within this long (--all, --watch)", "3d")
+    .option("--every <duration>", "How often --watch checks", "5m")
+    .option("--expiry <duration>", "Lifetime of each new delegation (default: the old one's own lifetime)")
+    .option("--revoke-previous", "Revoke the old delegation once the new one is recorded (default: let it expire)")
+    .option("--disable-sub-delegation", "Renew as a terminal delegation (needed only when the node does not say how the old one was issued)")
+    .option("--deliver-to <dir>", "Write each new delegation to <dir>/<cid>.json (private file)")
+    .option("--exec <command>", "Run a command for each new delegation with it on stdin ($TC_RENEWED_CID, $TC_SUPERSEDES_CID are set); a non-zero exit counts as not delivered")
+    .action(async (cid: string | undefined, options, cmd) => {
+      try {
+        const plan = planRenewal({ ...options, ...(cid === undefined ? {} : { cid }) });
+        const globalOpts = cmd.optsWithGlobals();
+        const ctx = await ProfileManager.resolveContext(globalOpts);
+        const node = await ensureAuthenticated(ctx);
+        const profileDir = await ProfileManager.ensureProfileDir(ctx.profile);
+        const store = new FileRenewalStateStore(renewalStateDirectory(profileDir));
+        const deliver = makeDeliver(plan);
+        if (plan.mode === "watch") {
+          const controller = new AbortController();
+          const stop = () => controller.abort();
+          process.once("SIGINT", stop);
+          process.once("SIGTERM", stop);
+          await runRenewWatch(
+            node.delegations,
+            plan,
+            store,
+            (line) => { process.stdout.write(`${safeJsonStringify(line)}\n`); },
+            controller.signal,
+            deliver,
+          );
+          return;
+        }
+        const { output, failed } = await runRenewOnce(node.delegations, plan, store, deliver);
+        outputJson(output);
+        if (failed) process.exitCode = ExitCode.ERROR;
+      } catch (error) {
+        if (error instanceof DelegationRenewalError) {
+          return handleError(new CLIError(error.code.toUpperCase().replaceAll("-", "_"), error.message, exitCodeFor(error.code), { hint: error.nextStep }));
+        }
         return handleError(error);
       }
     });
