@@ -142,6 +142,22 @@ describe("renew", () => {
     expect(result.previousRevoked).toBe(false);
   });
 
+  test("remembers the renewal in the store it is given, for renew and renewAll alike, and a second engine over it adopts", async () => {
+    const r = rig([
+      record("one", { endsInMs: 1 * DAY }),
+      record("two", { endsInMs: 1 * DAY, resources: [{ resource: `${SPACE}/kv/other/`, actions: ["tinycloud.kv/get"], caveats: [] }] }),
+    ]);
+    const mine = new MemoryRenewalStateStore();
+    await engine(r).api.renew("one", { store: mine });
+    await engine(r).api.renewAll({ store: mine });
+
+    expect((await mine.read(keyOf("one")))?.successor?.cid).toBe("bafy-successor-1");
+    expect((await mine.read(keyOf("two")))?.successor?.cid).toBe("bafy-successor-2");
+    const later = await engine(r).api.renew("one", { store: mine });
+    expect(later.outcome).toBe("adopted-existing");
+    expect(r.issued).toHaveLength(2);
+  });
+
   test("an explicit expiry sets the new lifetime", async () => {
     const r = rig([record("old")]);
     const { api } = engine(r);

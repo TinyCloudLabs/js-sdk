@@ -218,6 +218,8 @@ export interface RenewOptions {
    * the old grant was issued; it is never guessed.
    */
   disableSubDelegation?: boolean;
+  /** Where this renewal is remembered. Default: this node's in-memory store, which does not survive a restart. */
+  store?: RenewalStateStore;
 }
 
 export interface RenewalResult {
@@ -620,7 +622,7 @@ export function createDelegationRenewal(host: DelegationRenewalHost, deps: Deleg
     if (typeof cid !== "string" || cid.length === 0) {
       throw renewalError("not-found", "A grant id is required.");
     }
-    const { store, key } = keyFor(defaultStore, cid);
+    const { store, key } = keyFor(options.store ?? defaultStore, cid);
     try {
       return await store.withLock(key, async () => {
         const records = await listIssued();
@@ -648,7 +650,7 @@ export function createDelegationRenewal(host: DelegationRenewalHost, deps: Deleg
       if (isSensitive(record)) { result.skipped.push({ cid: record.cid, reason: "sensitive" }); continue; }
       if (options.filter && !options.filter(record)) { result.skipped.push({ cid: record.cid, reason: "filtered" }); continue; }
       if ((record.expiresAt as Date).getTime() - now > within) { result.skipped.push({ cid: record.cid, reason: "not-due" }); continue; }
-      const { store, key } = keyFor(defaultStore, record.cid);
+      const { store, key } = keyFor(options.store ?? defaultStore, record.cid);
       try {
         const renewed = await store.withLock(key, () => renewLocked(store, key, record, records, options));
         (renewed.outcome === "renewed" ? result.renewed : result.adopted).push(renewed);
