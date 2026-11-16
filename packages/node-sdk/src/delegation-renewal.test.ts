@@ -1021,7 +1021,8 @@ describe("derivedSensitiveApproval (D7: the parent's signed recap carries it AND
     child: AccountDelegationRecord,
     parent: Record<string, Record<string, unknown[]>> | undefined,
     lease: () => Promise<number | undefined> = liveLease,
-  ) => derivedSensitiveApproval({ record: child, parentAttenuation: parent, leaseEffectiveEnd: lease, now: NOW });
+    notStopped: () => Promise<boolean | undefined> = async () => true,
+  ) => derivedSensitiveApproval({ record: child, parentAttenuation: parent, leaseEffectiveEnd: lease, leaseNotStopped: notStopped, now: NOW });
 
   test("a parent with decrypt on network A and a live lease approves a child decrypting on network A", async () => {
     expect(await approve(grantOn(NET_A, [DECRYPT]), { [NET_A]: { [DECRYPT]: [{}] } })).toBe(true);
@@ -1053,6 +1054,15 @@ describe("derivedSensitiveApproval (D7: the parent's signed recap carries it AND
     expect(await approve(child, parent, async () => undefined)).toBe(false);
     expect(await approve(child, parent, async () => (NOW - 1000) / 1000)).toBe(false);
     expect(await approve(child, undefined)).toBe(false);
+  });
+
+  test("lease state unconfirmable fails closed: a stopped lease, a read that cannot tell, and a failed read all refuse", async () => {
+    const child = grantOn(NET_A, [DECRYPT]);
+    const parent = { [NET_A]: { [DECRYPT]: [{}] } };
+    expect(await approve(child, parent, liveLease, async () => false)).toBe(false);
+    expect(await approve(child, parent, liveLease, async () => undefined)).toBe(false);
+    expect(await approve(child, parent, liveLease, async () => { throw new Error("status unavailable"); })).toBe(false);
+    expect(await approve(child, parent, liveLease, async () => true)).toBe(true);
   });
 
   test("an approving host still cannot make the SDK reproduce a decrypt grant it cannot rebuild", async () => {

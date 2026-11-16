@@ -272,6 +272,7 @@ import type {
   RenewalSchedule,
   SignedAttenuation,
 } from "./delegation-renewal";
+import type { DelegationLeaseApi, DelegationLeaseHost } from "./delegation-renewal";
 
 export type {
   RegisterPolicyV3Input,
@@ -1099,6 +1100,13 @@ export interface DelegateToOptions {
    * Off by default because grants to a not-yet-hosted space (e.g. secrets) are valid. Default false.
    */
   requireActivation?: boolean;
+  /**
+   * Sign the delegation with a start time (`nbf`, a few seconds before now) so the node can later renew it
+   * with a lease (`delegations.lease`): the node refuses to lease a grant that has no signed start. Only
+   * session-key delegations carry it, so this throws with `forceWalletSign` and when the request would need a
+   * runtime grant. Default false.
+   */
+  leasable?: boolean;
 }
 
 /**
@@ -1486,6 +1494,7 @@ export class TinyCloudNode {
   private readonly renewalSchedules = new Set<RenewalSchedule>();
   /** The owner's admitted renewal lease for this session, held in memory only; always re-verified with the node before use. */
   private ownerRenewalLease?: string;
+  private _delegationLease?: DelegationLeaseApi;
   private _spaceService?: SpaceService;
   private runtimePermissionGrants: RuntimePermissionGrant[] = [];
   /**
@@ -7559,7 +7568,7 @@ export class TinyCloudNode {
     list: () => Delegation[];
     /** Get a delegation by CID */
     get: (cid: string) => Delegation | undefined;
-  } & DelegationRenewalApi {
+  } & DelegationRenewalApi & DelegationLeaseApi {
     const registry = this._capabilityRegistry;
     const renewal = this.delegationRenewalApi();
     if (!registry) {
@@ -8097,8 +8106,13 @@ export class TinyCloudNode {
     return this._delegationManager;
   }
 
-  private delegationRenewalApi(): DelegationRenewalApi {
+  private delegationRenewalApi(): DelegationRenewalApi & DelegationLeaseApi {
     return {
+      lease: async (grant, options) => (await this.delegationLease()).lease(grant, options),
+      leaseStatus: async (grant, options) => (await this.delegationLease()).leaseStatus(grant, options),
+      stopRenewal: async (grant, options) => (await this.delegationLease()).stopRenewal(grant, options),
+      enableRenewal: async (grant, options) => (await this.delegationLease()).enableRenewal(grant, options),
+      leases: async (options) => (await this.delegationLease()).leases(options),
       renew: async (grant, options) => (await this.delegationRenewal()).renew(grant, options),
       renewAll: async (options) => (await this.delegationRenewal()).renewAll(options),
       markRenewable: async (grant, options) => (await this.delegationRenewal()).markRenewable(grant, options),
@@ -8124,6 +8138,81 @@ export class TinyCloudNode {
       this._delegationRenewal = createDelegationRenewal(this.delegationRenewalHost());
     }
     return this._delegationRenewal;
+  }
+
+  private async delegationLease(): Promise<DelegationLeaseApi> {
+    if (!this._delegationLease) {
+      // Deferred like the renewer: bundles that never lease a delegation do not carry it.
+      const { createDelegationLease } = await import("./delegation-renewal.js");
+      this._delegationLease = createDelegationLease(this.delegationLeaseHost());
+    }
+    return this._delegationLease;
+  }
+
+  private delegationLeaseHost(): DelegationLeaseHost {
+    const renewalHost = this.delegationRenewalHost();
+    return {
+      issuerDid: () => this.sessionDid,
+      now: () => Date.now(),
+      nodeIdentity: async () => {
+        const identity = await this.renewalNodeIdentity();
+        return { renewerDid: identity.renewerDid, nodeDid: identity.nodeDid };
+      },
+      signUcan: async ({ kind, audienceDid, attenuation, notBefore, expiresAt }) => {
+        const session = this.currentTinyCloudSession();
+        if (!session) throw new SessionExpiredError(new Date());
+        const input = {
+          issuerDid: session.verificationMethod.split("#", 1)[0]!,
+          audienceDid,
+          attenuation,
+          facts: [{}] as [Record<string, unknown>],
+          notBefore,
+          expiresAt,
+          nonce: `urn:uuid:${crypto.randomUUID()}`,
+          sign: (bytes: Uint8Array) => signBytesWithJwk(bytes, session.jwk),
+        };
+        // A lease is a long-lived delegation with no proofs; a control call is a one-minute invocation.
+        const signed = kind === "lease"
+          ? await signCompactUcanRootAuthorization(input)
+          : await signCompactUcanAuthorization({ ...input, proofs: [] });
+        return signed.authorization;
+      },
+      post: async (path, body, authorization) => {
+        const graph = this._serviceGraph;
+        const active = await this.activeNodeIdentity();
+        graph.assertActive();
+        const response = await this.fetchForGraph(graph)(`${active.origin}${path}`, {
+          method: "POST",
+          redirect: "error",
+          headers: {
+            Authorization: authorization,
+            ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+          },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          signal: AbortSignal.timeout(10_000),
+        });
+        graph.assertActive();
+        const text = await response.text();
+        let parsed: unknown = text;
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          // A plain-text refusal is still a refusal; the caller reads the status.
+        }
+        return { status: response.status, body: parsed };
+      },
+      listIssued: renewalHost.listIssued,
+      grantStatus: async (cid) => {
+        const status = await this.getDelegationStatus(cid);
+        if (!status.ok) throw status.error;
+        const data = status.data;
+        return {
+          ...(typeof data.effective_expiry === "number" ? { effectiveExpiry: data.effective_expiry } : {}),
+          renewals: data.renewal_history?.length ?? 0,
+        };
+      },
+      ...(renewalHost.sensitiveApproved === undefined ? {} : { sensitiveApproved: renewalHost.sensitiveApproved }),
+    };
   }
 
   private delegationRenewalHost(): DelegationRenewalHost {
@@ -8167,6 +8256,10 @@ export class TinyCloudNode {
           record,
           parentAttenuation: attenuation,
           leaseEffectiveEnd: () => this.getRenewalEffectiveExpiry(lease),
+          // The node read this session can make (`/delegation/status` on the session grant) does not show a STOPPED
+          // owner lease, and a wallet-signed lease cannot be asked through the control route. So the condition cannot
+          // be confirmed and the rule fails closed until a read that reports a stopped lease exists.
+          leaseNotStopped: async () => undefined,
           now: Date.now(),
         });
       },
@@ -8526,6 +8619,9 @@ export class TinyCloudNode {
     if (options?.disableSubDelegation && did.startsWith("did:pkh:")) {
       throw new Error(TERMINAL_DELEGATION_REQUIRES_SESSION_KEY);
     }
+    if (options?.leasable && options.forceWalletSign) {
+      throw new Error("delegateTo: leasable cannot be combined with forceWalletSign=true; only session-key delegations carry a signed start");
+    }
 
     // 1. Session validity check — fail fast with a clear error class so
     //    callers can catch and trigger a fresh sign-in.
@@ -8631,6 +8727,9 @@ export class TinyCloudNode {
       throw new PermissionNotInManifestError(plan.missing ?? [], plan.granted ?? []);
     }
     if (plan.path === "runtime") {
+      if (options?.leasable === true) {
+        throw new Error("delegateTo: leasable needs a session-key delegation, and this request needs a runtime grant");
+      }
       const delegation = await this.createDelegationViaRuntimeGrant(
         did,
         expandedEntries,
@@ -8658,6 +8757,7 @@ export class TinyCloudNode {
       onPrepared,
       options?.disableSubDelegation === true,
       options?.requireActivation === true,
+      options?.leasable === true,
     );
     return { delegation, prompted: false };
   }
@@ -8968,6 +9068,7 @@ export class TinyCloudNode {
     onPrepared?: DelegateToOptions["onPrepared"],
     disableSubDelegation = false,
     requireActivation = false,
+    leasable = false,
   ): Promise<PortableDelegation> {
     const graph = this._serviceGraph;
     graph.assertActive();
@@ -9049,6 +9150,7 @@ export class TinyCloudNode {
       spaceId,
       abilities,
       expirationSecs,
+      ...(leasable ? { notBeforeSecs: Math.floor(Date.now() / 1000) - 5 } : {}),
     }, disableSubDelegation);
 
     // Translate the WASM result into a PortableDelegation. We don't

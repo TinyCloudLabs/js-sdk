@@ -501,6 +501,33 @@ describe("TinyCloudNode.delegateTo", () => {
     });
   });
 
+  test("leasable signs a start time a few seconds before now; without it the WASM call carries none; a wallet-signed request refuses it", async () => {
+    const createDelegationSpy = mock(() => ({
+      delegation: "fake-ucan",
+      cid: "bafyleasable",
+      delegateDid: BOB_DID,
+      expiry: Math.floor((Date.now() + 3600_000) / 1000),
+      resources: [{ service: "kv", space: SESSION_SPACE, path: "app/", actions: ["tinycloud.kv/get"] }],
+    }));
+    const wasm = makeFakeWasmBindings({
+      parseRecapFromSiwe: mock(() => [{ service: "kv", space: "default", path: "app/", actions: ["tinycloud.kv/get"] }]) as any,
+      createDelegation: createDelegationSpy as any,
+    });
+    const node = new TinyCloudNode({ wasmBindings: wasm });
+    installFakeSession(node, { siwe: buildSiwe(futureExpiry) });
+    const entries: PermissionEntry[] = [{ service: "tinycloud.kv", space: "default", path: "app/", actions: ["tinycloud.kv/get"] }];
+
+    const before = Math.floor(Date.now() / 1000);
+    await node.delegateTo(BOB_DID, entries, { leasable: true });
+    await node.delegateTo(BOB_DID, entries);
+
+    const [leasable, plain] = (createDelegationSpy as any).mock.calls;
+    expect(leasable[5]).toBeGreaterThanOrEqual(before - 5 - 1);
+    expect(leasable[5]).toBeLessThanOrEqual(before - 5 + 2);
+    expect(plain[5]).toBeUndefined();
+    await expect(node.delegateTo(BOB_DID, entries, { leasable: true, forceWalletSign: true })).rejects.toThrow("leasable");
+  });
+
   test("multi-entry with one missing cap → PermissionNotInManifestError surfaces ALL missing", async () => {
     // One entry is a subset; the other is NOT. delegateTo must reject
     // the whole call, not partially issue — partial issuance would

@@ -13,6 +13,7 @@ import { PermissionNotInManifestError, type AccountDelegationRecord, type TinyCl
 import { DelegationRenewalError } from "@tinycloud/node-sdk/delegation-renewal";
 import { FileRenewalStateStore, renewalStateDirectory } from "@tinycloud/node-sdk/delegation-renewal-file-store";
 import { exitCodeFor, makeDeliver, planRenewal, runRenewOnce, runRenewWatch } from "../lib/delegation-renew.js";
+import { leaseCliError, leaseOutput, leaseStatusOutput, leasesOutput, leaseUntil } from "../lib/delegation-lease.js";
 import { safeJsonStringify } from "../output/safe-text.js";
 
 type DelegationQueryOptions = { direction: "granted" | "received" | "all"; space?: string };
@@ -147,6 +148,7 @@ export function registerDelegationCommand(
     .requiredOption("--path <path>", "KV path scope")
     .requiredOption("--actions <actions>", "Comma-separated actions (e.g., kv/get,kv/list)")
     .option("--expiry <duration>", "Expiry duration (e.g., 1h, 7d, ISO date)", "1h")
+    .option("--leasable", "Sign a start time so the node can later renew it with `delegation lease`")
     .action(async (options, cmd) => {
       try {
         const globalOpts = cmd.optsWithGlobals();
@@ -182,7 +184,7 @@ export function registerDelegationCommand(
             path: options.path,
             actions: serviceActions,
           })),
-          { expiry: expiry.getTime() - Date.now(), requireActivation: true },
+          { expiry: expiry.getTime() - Date.now(), requireActivation: true, ...(options.leasable ? { leasable: true } : {}) },
         ).catch((error: unknown) => {
           if (error instanceof PermissionNotInManifestError) {
             const needed = error.missing
@@ -341,6 +343,49 @@ export function registerDelegationCommand(
         return handleError(error);
       }
     });
+
+  /** The node-side renewal lease: this profile's key signs it, the node renews the delegation by itself. */
+  const withLeases = async (cmd: Command, run: (api: TinyCloudNode["delegations"], store: FileRenewalStateStore) => Promise<unknown>) => {
+    try {
+      const ctx = await ProfileManager.resolveContext(cmd.optsWithGlobals());
+      const node = await ensureAuthenticated(ctx);
+      const profileDir = await ProfileManager.ensureProfileDir(ctx.profile);
+      outputJson(await run(node.delegations, new FileRenewalStateStore(renewalStateDirectory(profileDir))));
+    } catch (error) {
+      return handleError(leaseCliError(error) ?? error);
+    }
+  };
+
+  delegation
+    .command("lease <cid>")
+    .description("Have the node renew a delegation this profile issued, by itself, until --until (signed with this profile's session key)")
+    .requiredOption("--until <duration>", "How long the lease lasts (for example 7d; at most 31d)")
+    .action(async (cid: string, options, cmd) => withLeases(cmd, async (api, store) =>
+      leaseOutput(await api.lease(cid, { until: leaseUntil(options.until), store }))));
+
+  delegation
+    .command("lease-status <cid>")
+    .description("Ask the node for the state of a lease this profile signed")
+    .action(async (cid: string, _options, cmd) => withLeases(cmd, async (api, store) =>
+      leaseStatusOutput(await api.leaseStatus(cid, { store }))));
+
+  delegation
+    .command("leases")
+    .description("List the leases this profile signed")
+    .action(async (_options, cmd) => withLeases(cmd, async (api, store) =>
+      leasesOutput(await api.leases({ store }))));
+
+  delegation
+    .command("stop-renewal <cid>")
+    .description("Stop the node renewing a delegation this profile leased (enable it again with enable-renewal)")
+    .action(async (cid: string, _options, cmd) => withLeases(cmd, async (api, store) =>
+      leaseStatusOutput(await api.stopRenewal(cid, { store }))));
+
+  delegation
+    .command("enable-renewal <cid>")
+    .description("Let the node renew a stopped lease again")
+    .action(async (cid: string, _options, cmd) => withLeases(cmd, async (api, store) =>
+      leaseStatusOutput(await api.enableRenewal(cid, { store }))));
 
   delegation
     .command("revoke <cid>")

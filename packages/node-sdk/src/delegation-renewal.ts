@@ -106,7 +106,7 @@ function renewalError(code: DelegationRenewalCode, message: string, cid?: string
 }
 
 /** Map anything thrown by the host onto a renewal code. Messages of unknown errors are not copied. */
-function classify(error: unknown, cid: string | undefined): DelegationRenewalError {
+export function classify(error: unknown, cid: string | undefined): DelegationRenewalError {
   if (error instanceof DelegationRenewalError) return error;
   if (error instanceof SessionExpiredError) {
     return renewalError("parent-expiring", "The issuing session has expired or is about to.", cid);
@@ -175,6 +175,8 @@ export interface RenewalRecord {
   terminalAssumed?: boolean;
   /** The issuer marked this grant renewable: until when, and how many renewals are left (absent: no count limit). */
   renewable?: { until: string; remaining?: number };
+  /** The lease this issuer signed for THIS grant (leases module): its CID and end only, never the signed token. */
+  lease?: { cid: string; end: string };
 }
 
 /**
@@ -545,7 +547,7 @@ function permissionsOf(record: AccountDelegationRecord): PermissionEntry[] {
  * Secret and decryption grants are renewed only with the owner's D7 approval (see `derivedSensitiveApproval`):
  * otherwise `renew` and `markRenewable` refuse them, `renewAll` skips them and a schedule only counts them.
  */
-function isSensitive(record: AccountDelegationRecord): boolean {
+export function isSensitive(record: AccountDelegationRecord): boolean {
   return record.resources.some(isSensitiveEntry);
 }
 
@@ -568,14 +570,18 @@ function resourceCovers(parent: string, child: string): boolean {
 /**
  * Renewal policy D7, derived (never a flag): a secret or decrypt grant may be renewed only when (1) the parent's own
  * SIGNED recap already carries every sensitive ability the grant carries, on the same network or path with the same
- * actions (child ⊆ parent), AND (2) the node says the parent has a live, admitted renewal lease right now. The lease
- * end is read from the node by the caller, never from a stored lease; any failure to read it is "not approved".
+ * actions (child ⊆ parent), AND (2) the node confirms the parent's renewal lease is live right now AND not stopped.
+ * Both reads come from the node at the time, never from a stored lease, and (2) FAILS CLOSED: a read that throws,
+ * answers nothing, or cannot tell a stopped lease apart (`leaseNotStopped` resolves anything but `true`) means "not
+ * approved".
  */
 export async function derivedSensitiveApproval(input: {
   record: AccountDelegationRecord;
   parentAttenuation: SignedAttenuation | undefined;
   /** Seconds since the epoch of the parent's node-verified effective end; throws or returns undefined when there is no live lease. */
   leaseEffectiveEnd: () => Promise<number | undefined>;
+  /** `true` only when the node confirms the lease is not stopped. `undefined`: the read cannot tell. */
+  leaseNotStopped: () => Promise<boolean | undefined>;
   now: number;
 }): Promise<boolean> {
   const { record, parentAttenuation } = input;
@@ -588,7 +594,8 @@ export async function derivedSensitiveApproval(input: {
   }
   try {
     const end = await input.leaseEffectiveEnd();
-    return end !== undefined && Number.isFinite(end) && end * 1000 > input.now;
+    if (end === undefined || !Number.isFinite(end) || end * 1000 <= input.now) return false;
+    return (await input.leaseNotStopped()) === true;
   } catch {
     return false;
   }
@@ -1230,4 +1237,335 @@ export function createDelegationRenewal(host: DelegationRenewalHost, deps: Deleg
   }
 
   return { renew, renewAll, scheduleRenewal, markRenewable, stopRenewing };
+}
+
+// ── Node renewal lease, signed by the issuing session key ───────────────────────────────────
+//
+// A lease lets the NODE extend a grant this key issued, with nobody present, up to the lease end and never past
+// the issuing session's own authority. The node verifies and enforces it; this section signs the request and reads
+// the state back. It never leases a secret/decrypt grant without the derived D7 approval, never uses a stored
+// lease as authority, and controls only leases this key signed. The grant needs a signed start (`nbf`).
+
+const DAY_MS = 86_400_000;
+/** The SDK's long-lived UCAN signer (`signCompactUcanRootAuthorization`) stops at 31 days; the node would allow 365. */
+const MAX_LEASE_MS = 31 * DAY_MS;
+/** A signed `nbf` may sit slightly in the past so a node whose clock runs behind still accepts it. */
+const SKEW_SECONDS = 5;
+const INVOCATION_SECONDS = 60;
+const RENEW_ABILITY = "tinycloud.delegation/renew";
+
+export interface LeaseNodeIdentity {
+  /** Audience of the lease: the node's renewal identity. */
+  renewerDid: string;
+  /** Audience of control invocations: the node's stable DID. */
+  nodeDid: string;
+}
+
+export interface LeaseHttpResponse {
+  status: number;
+  body: unknown;
+}
+
+export interface DelegationLeaseHost {
+  now(): number;
+  issuerDid(): string;
+  nodeIdentity(): Promise<LeaseNodeIdentity>;
+  /** A proofless UCAN signed by the session key. `notBefore`/`expiresAt` are seconds since the epoch. */
+  signUcan(input: {
+    /** `lease`: a long-lived delegation (up to the lease cap); `invocation`: one minute at most. */
+    kind: "lease" | "invocation";
+    audienceDid: string;
+    attenuation: Readonly<Record<string, Readonly<Record<string, readonly unknown[]>>>>;
+    notBefore: number;
+    expiresAt: number;
+  }): Promise<string>;
+  /** POST with an Authorization header; resolves with the status and parsed JSON (or text) whatever the status. */
+  post(path: string, body: unknown, authorization: string): Promise<LeaseHttpResponse>;
+  /** The grants this key issued, as the node lists them. */
+  listIssued(): Promise<AccountDelegationRecord[]>;
+  /** What the node says about one grant (effective end and the stamps it has applied). */
+  grantStatus(cid: string): Promise<{ effectiveExpiry?: number; renewals: number } | undefined>;
+  /** Owner approval for secret/decrypt grants (renewal policy D7), derived from signed data; absent means never. */
+  sensitiveApproved?(record: AccountDelegationRecord): boolean | Promise<boolean>;
+}
+
+export interface LeaseOptions {
+  /** When the lease ends: a Date, epoch milliseconds, or a duration ("30d"). At most 31 days; lease again to go on. */
+  until: Date | string | number;
+  store?: RenewalStateStore;
+}
+
+export interface LeaseResult {
+  /** The grant that is leased. */
+  grantCid: string;
+  leaseCid: string;
+  leaseEnd: Date;
+}
+
+export interface LeaseStatus {
+  grantCid: string;
+  leaseCid: string;
+  /** `stopped`: the node will not renew the grant until it is enabled again. */
+  state: "active" | "stopped";
+  generation: number;
+  leaseEnd: Date;
+  /** What the node reports as the grant's effective end now (informational). */
+  nodeEffectiveEnd?: Date;
+  /** Renewals the node has applied. */
+  renewals: number;
+}
+
+export interface LeaseSummary {
+  grantCid: string;
+  leaseCid: string;
+  /** The lease end this key signed. */
+  leaseEnd: Date;
+}
+
+export interface DelegationLeaseApi {
+  lease(grant: string | { cid: string }, options: LeaseOptions): Promise<LeaseResult>;
+  leaseStatus(grant: string | { cid: string }, options?: { store?: RenewalStateStore }): Promise<LeaseStatus>;
+  stopRenewal(grant: string | { cid: string }, options?: { store?: RenewalStateStore }): Promise<LeaseStatus>;
+  enableRenewal(grant: string | { cid: string }, options?: { store?: RenewalStateStore }): Promise<LeaseStatus>;
+  /** The leases this key signed, from what is remembered locally: ask the node with `leaseStatus`. */
+  leases(options?: { store?: RenewalStateStore }): Promise<LeaseSummary[]>;
+}
+
+export interface DelegationLeaseDeps {
+  store?: RenewalStateStore;
+}
+
+type ControlAbility = "status" | "stop-renewal" | "enable-renewal";
+
+/** The node's lease state moved between the read and the change (HTTP 409): read again, once. */
+class LeaseConflict extends DelegationRenewalError {}
+
+const cidOf = (grant: string | { cid: string }): string => (typeof grant === "string" ? grant : grant.cid);
+
+function fail(code: ConstructorParameters<typeof DelegationRenewalError>[0], message: string, cid: string | undefined): DelegationRenewalError {
+  return new DelegationRenewalError(code, message, cid === undefined ? {} : { cid });
+}
+
+function bodyCode(body: unknown): string | undefined {
+  if (typeof body === "object" && body !== null && typeof (body as { code?: unknown }).code === "string") {
+    return (body as { code: string }).code;
+  }
+  return undefined;
+}
+
+function bodyText(body: unknown): string {
+  if (typeof body === "string") return body;
+  return bodyCode(body) ?? "";
+}
+
+/** What the node's control codes mean to the caller. Messages carry codes only, never a token. */
+function controlFailure(response: LeaseHttpResponse, cid: string): DelegationRenewalError {
+  const code = bodyCode(response.body);
+  if (response.status === 403 || code === "unauthorized_control") {
+    return fail("refused", "Only the key that signed this lease can control it.", cid);
+  }
+  if (code === "lease_expired" || code === "grant_expired") {
+    return fail("refused", `The lease cannot be changed: ${code.replace("_", " ")}.`, cid);
+  }
+  if (code === "lease_revoked" || code === "grant_revoked") {
+    return fail("revoked", `The lease cannot be changed: ${code.replace("_", " ")}.`, cid);
+  }
+  if (response.status >= 500 || response.status === 408 || response.status === 429) {
+    return fail("node-unreachable", `The node answered HTTP ${response.status}.`, cid);
+  }
+  return fail("refused", `The node refused the lease request (HTTP ${response.status}${code ? `, ${code}` : ""}).`, cid);
+}
+
+export function createDelegationLease(host: DelegationLeaseHost, deps: DelegationLeaseDeps = {}): DelegationLeaseApi {
+  const defaultStore = deps.store ?? new MemoryRenewalStateStore();
+  const keyFor = (cid: string): string => `${host.issuerDid()}|lease|${cid}`;
+
+  async function remembered(store: RenewalStateStore, cid: string): Promise<{ cid: string; end: string } | undefined> {
+    return (await store.read(keyFor(cid)))?.lease;
+  }
+
+  async function signed(ability: string, resourceCid: string, audienceDid: string, caveat: unknown, notBefore: number, expiresAt: number): Promise<string> {
+    return host.signUcan({
+      kind: ability === RENEW_ABILITY ? "lease" : "invocation",
+      audienceDid,
+      attenuation: { [`urn:cid:${resourceCid}`]: { [ability]: [caveat] } },
+      notBefore,
+      expiresAt,
+    });
+  }
+
+  async function lease(grant: string | { cid: string }, options: LeaseOptions): Promise<LeaseResult> {
+    const cid = cidOf(grant);
+    const store = options.store ?? defaultStore;
+    const now = host.now();
+    const requested = options.until instanceof Date
+      ? options.until.getTime()
+      : typeof options.until === "string" ? now + resolveExpiryMs(options.until) : options.until;
+    if (!Number.isFinite(requested) || requested <= now) {
+      throw fail("refused", "A lease must end in the future.", cid);
+    }
+    if (requested > now + MAX_LEASE_MS) {
+      throw fail("refused", "A lease can last at most 31 days. Lease again before it ends to go on.", cid);
+    }
+
+    let records: AccountDelegationRecord[];
+    try {
+      records = await host.listIssued();
+    } catch (error) {
+      throw classify(error, cid);
+    }
+    const record = records.find((item) => item.cid === cid);
+    if (record === undefined) throw fail("not-found", "No grant with this id was issued by this session.", cid);
+    if (record.status === "revoked" || record.status === "ancestor_revoked") {
+      throw fail("revoked", "This grant was revoked, so it cannot be leased.", cid);
+    }
+    const end = record.expiresAt?.getTime();
+    if (record.status !== "active" || end === undefined || end <= now) {
+      throw fail("refused", "Only a grant that is active now can be leased.", cid);
+    }
+    if (isSensitive(record) && (await host.sensitiveApproved?.(record)) !== true) {
+      throw fail("sensitive-needs-approval", "This grant reaches secrets or decryption and the owner has not approved renewing it.", cid);
+    }
+
+    const identity = await host.nodeIdentity();
+    const nowSeconds = Math.floor(now / 1000);
+    const authorization = await signed(
+      RENEW_ABILITY,
+      cid,
+      identity.renewerDid,
+      {},
+      nowSeconds - SKEW_SECONDS,
+      Math.floor(requested / 1000),
+    );
+    let response: LeaseHttpResponse;
+    try {
+      response = await host.post("/delegate", undefined, authorization);
+    } catch (error) {
+      throw classify(error, cid);
+    }
+    if (response.status !== 200) {
+      if (/no valid signed anchor/i.test(bodyText(response.body))) {
+        throw fail("refused", "This grant has no signed start time, so the node cannot lease it. Issue it with a notBefore.", cid);
+      }
+      if (response.status >= 500 || response.status === 408 || response.status === 429) {
+        throw fail("node-unreachable", `The node answered HTTP ${response.status}.`, cid);
+      }
+      throw fail("refused", `The node refused the lease (HTTP ${response.status}).`, cid);
+    }
+    const leaseCid = typeof (response.body as { cid?: unknown } | undefined)?.cid === "string"
+      ? (response.body as { cid: string }).cid
+      : undefined;
+    if (leaseCid === undefined) throw fail("unexpected", "The node did not name the lease it admitted.", cid);
+
+    const leaseEnd = new Date(Math.floor(requested / 1000) * 1000);
+    await store.withLock(keyFor(cid), async () => {
+      const existing: RenewalRecord = (await store.read(keyFor(cid))) ?? { v: 1, cid, failures: 0 };
+      await store.write(keyFor(cid), { ...existing, lease: { cid: leaseCid, end: leaseEnd.toISOString() } });
+    });
+    return { grantCid: cid, leaseCid, leaseEnd };
+  }
+
+  async function control(
+    cid: string,
+    stored: { cid: string; end: string },
+    ability: ControlAbility,
+    expectedGeneration?: number,
+  ): Promise<LeaseStatus> {
+    const identity = await host.nodeIdentity();
+    const nowSeconds = Math.floor(host.now() / 1000);
+    const caveat = ability === "status" ? {} : { expectedGeneration };
+    const authorization = await signed(
+      `tinycloud.delegation/${ability}`,
+      stored.cid,
+      identity.nodeDid,
+      caveat,
+      nowSeconds - SKEW_SECONDS,
+      nowSeconds - SKEW_SECONDS + INVOCATION_SECONDS,
+    );
+    const body = { version: 1, leaseCid: stored.cid, ...(ability === "status" ? {} : { expectedGeneration }) };
+    let response: LeaseHttpResponse;
+    try {
+      response = await host.post("/delegation/renewal/state", body, authorization);
+    } catch (error) {
+      throw classify(error, cid);
+    }
+    if (response.status === 409 && bodyCode(response.body) === "renewal_state_conflict") {
+      throw new LeaseConflict("unexpected", "The lease changed while it was being read.", { cid });
+    }
+    if (response.status !== 200) throw controlFailure(response, cid);
+    const data = response.body as { state?: unknown; generation?: unknown; leaseEnd?: unknown } | undefined;
+    if ((data?.state !== "active" && data?.state !== "stopped") || typeof data.generation !== "number") {
+      throw fail("unexpected", "The node's lease state could not be read.", cid);
+    }
+    const leaseEnd = typeof data.leaseEnd === "string" ? new Date(data.leaseEnd) : new Date(stored.end);
+    let nodeEffectiveEnd: Date | undefined;
+    let renewals = 0;
+    try {
+      const status = await host.grantStatus(cid);
+      if (status?.effectiveExpiry !== undefined) nodeEffectiveEnd = new Date(status.effectiveExpiry * 1000);
+      renewals = status?.renewals ?? 0;
+    } catch {
+      // Informational only: the lease state above is what the node enforces.
+    }
+    // The informational reads above never decide anything: the lease state is what the node enforces.
+    return {
+      grantCid: cid,
+      leaseCid: stored.cid,
+      state: data.state,
+      generation: data.generation,
+      leaseEnd,
+      ...(nodeEffectiveEnd === undefined ? {} : { nodeEffectiveEnd }),
+      renewals,
+    };
+  }
+
+  async function storedLease(store: RenewalStateStore, cid: string): Promise<{ cid: string; end: string }> {
+    const stored = await remembered(store, cid);
+    if (stored === undefined) {
+      throw fail("not-found", "This session has no lease recorded for this grant. It can only control leases it signed.", cid);
+    }
+    return stored;
+  }
+
+  async function leaseStatus(grant: string | { cid: string }, options: { store?: RenewalStateStore } = {}): Promise<LeaseStatus> {
+    const cid = cidOf(grant);
+    const store = options.store ?? defaultStore;
+    return control(cid, await storedLease(store, cid), "status");
+  }
+
+  /** Stop or enable: read the generation, change it, and on a conflict read once more and retry once. */
+  async function change(grant: string | { cid: string }, target: "stopped" | "active", options: { store?: RenewalStateStore }): Promise<LeaseStatus> {
+    const cid = cidOf(grant);
+    const store = options.store ?? defaultStore;
+    const stored = await storedLease(store, cid);
+    const ability: ControlAbility = target === "stopped" ? "stop-renewal" : "enable-renewal";
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const current = await control(cid, stored, "status");
+      if (current.state === target) return current;
+      try {
+        return await control(cid, stored, ability, current.generation);
+      } catch (error) {
+        if (!(error instanceof LeaseConflict) || attempt === 1) {
+          throw error;
+        }
+      }
+    }
+    throw fail("unexpected", "The lease changed while it was being read.", cid);
+  }
+
+  return {
+    lease,
+    leaseStatus,
+    stopRenewal: (grant, options = {}) => change(grant, "stopped", options),
+    enableRenewal: (grant, options = {}) => change(grant, "active", options),
+    async leases(options = {}) {
+      const store = options.store ?? defaultStore;
+      const out: LeaseSummary[] = [];
+      for (const record of await host.listIssued()) {
+        const stored = await remembered(store, record.cid);
+        if (stored !== undefined) out.push({ grantCid: record.cid, leaseCid: stored.cid, leaseEnd: new Date(stored.end) });
+      }
+      return out;
+    },
+  };
 }
