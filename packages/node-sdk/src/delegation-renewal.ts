@@ -168,6 +168,8 @@ export interface RenewalRecord {
    * The node does not report this for an existing grant, so it is remembered here for the next renewal.
    */
   terminal?: boolean;
+  /** `terminal` was assumed (the marker could not be read), not learned: an explicit choice may still override it. */
+  terminalAssumed?: boolean;
   /** The issuer marked this grant renewable: until when, and how many renewals are left (absent: no count limit). */
   renewable?: { until: string; remaining?: number };
 }
@@ -237,6 +239,13 @@ export interface DelegationRenewalHost {
 /** A point in time: a Date, a duration from now (`"30d"`), or milliseconds from now. */
 export type Horizon = Date | string | number;
 
+/**
+ * What to renew: a grant id, or the grant itself. Passing the grant (a `PortableDelegation`, which carries its
+ * signed `delegationHeader`) lets the renewal COPY how it was issued (whether its holder may re-delegate)
+ * from the signed bytes instead of assuming.
+ */
+export type RenewTarget = string | { cid: string; delegationHeader?: { Authorization?: string } };
+
 export interface RenewOptions {
   /** Lifetime of the new grant from now: `"30d"` or milliseconds. Default: the old grant's own lifetime. */
   expiry?: string | number;
@@ -251,6 +260,12 @@ export interface RenewOptions {
    * successors remember it.
    */
   disableSubDelegation?: boolean;
+  /**
+   * Let the holder of the new grant re-delegate it (`true`), or not (`false`, same as `disableSubDelegation: true`).
+   * Where the old grant's signed form or the node shows how it was issued, that is copied exactly and `true` can
+   * never widen a terminal grant. Where it cannot be read, the new grant is TERMINAL unless this says otherwise.
+   */
+  allowSubDelegation?: boolean;
   /** Where this renewal is remembered. Default: this node's in-memory store, which does not survive a restart. */
   store?: RenewalStateStore;
   /**
@@ -277,6 +292,13 @@ export interface RenewalResult {
   /** The requested lifetime was cut short by the issuing session's own end. */
   cappedByParent: boolean;
   previousRevoked: boolean;
+  /** Whether the holder may pass the new grant on, and where that came from. Set when a new grant was signed. */
+  subDelegation?: {
+    allowed: boolean;
+    source: "signed-bytes" | "remembered" | "node" | "chosen" | "assumed-terminal";
+    /** Said on the first renewal of a grant whose marker could not be read: what was assumed and how to change it. */
+    note?: string;
+  };
 }
 
 export interface DelegationRenewalFailure {
@@ -330,6 +352,8 @@ export interface ScheduleOptions {
   revokePrevious?: boolean;
   /** See {@link RenewOptions.disableSubDelegation}. */
   disableSubDelegation?: boolean;
+  /** See {@link RenewOptions.allowSubDelegation}. */
+  allowSubDelegation?: boolean;
   /**
    * Hand the new grant to its holder. A holder cannot use a re-issued grant until it has it. When it rejects
    * the grant is kept in memory and delivery is retried; nothing is revoked. After a crash the undelivered
@@ -386,7 +410,7 @@ export interface RenewalSchedule {
 }
 
 export interface DelegationRenewal {
-  renew(grant: string | { cid: string }, options?: RenewOptions): Promise<RenewalResult>;
+  renew(grant: RenewTarget, options?: RenewOptions): Promise<RenewalResult>;
   renewAll(options?: RenewAllOptions): Promise<RenewAllResult>;
   scheduleRenewal(options?: ScheduleOptions): RenewalSchedule;
   markRenewable(grant: string | { cid: string }, options?: MarkRenewableOptions): Promise<RenewableMark>;
@@ -395,7 +419,7 @@ export interface DelegationRenewal {
 
 /** The renewal half of {@link TinyCloudNode.delegations}. `scheduleRenewal` is async because the renewer loads on first use. */
 export interface DelegationRenewalApi {
-  renew(grant: string | { cid: string }, options?: RenewOptions): Promise<RenewalResult>;
+  renew(grant: RenewTarget, options?: RenewOptions): Promise<RenewalResult>;
   renewAll(options?: RenewAllOptions): Promise<RenewAllResult>;
   scheduleRenewal(options?: ScheduleOptions): Promise<RenewalSchedule>;
   markRenewable(grant: string | { cid: string }, options?: MarkRenewableOptions): Promise<RenewableMark>;
@@ -442,6 +466,50 @@ function authorityOf(record: AccountDelegationRecord): string {
 function bareDid(did: string): string {
   const fragment = did.indexOf("#");
   return fragment === -1 ? did : did.slice(0, fragment);
+}
+
+
+/** The two spellings of the same choice may not disagree. Checked before any work, as a plain argument error. */
+function assertChoiceConsistent(options: { allowSubDelegation?: boolean; disableSubDelegation?: boolean }): void {
+  if (
+    options.allowSubDelegation !== undefined && options.disableSubDelegation !== undefined
+    && options.allowSubDelegation === options.disableSubDelegation
+  ) {
+    throw new Error("allowSubDelegation and disableSubDelegation contradict each other");
+  }
+}
+const TERMINAL_FACT_KEY = "xyz.tinycloud.policy/delegationMode";
+
+function decodeBase64Url(text: string): string {
+  const padded = text.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(text.length / 4) * 4, "=");
+  const binary = atob(padded);
+  return new TextDecoder().decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)));
+}
+
+/**
+ * What a compact UCAN's signed payload says about onward delegation (the node's "terminal" fact), with its
+ * issuer and audience so the caller can check the bytes are this grant's. `undefined` when it cannot be read:
+ * not a compact UCAN, bad encoding, or facts that are not an array. Never throws.
+ */
+function signedDelegationFacts(authorization: string): { terminal: boolean; iss?: string; aud?: string } | undefined {
+  const parts = authorization.replace(/^Bearer\s+/i, "").trim().split(".");
+  if (parts.length !== 3 || parts.some((part) => part.length === 0)) return undefined;
+  let payload: unknown;
+  try {
+    payload = JSON.parse(decodeBase64Url(parts[1]!));
+  } catch {
+    return undefined;
+  }
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return undefined;
+  const { fct, iss, aud } = payload as { fct?: unknown; iss?: unknown; aud?: unknown };
+  if (fct !== undefined && !Array.isArray(fct)) return undefined;
+  const terminal = (fct ?? []).some((fact: unknown) =>
+    typeof fact === "object" && fact !== null && (fact as Record<string, unknown>)[TERMINAL_FACT_KEY] === "terminal");
+  return {
+    terminal,
+    ...(typeof iss === "string" ? { iss } : {}),
+    ...(typeof aud === "string" ? { aud } : {}),
+  };
 }
 
 /** Rebuild what `delegateTo` needs from an issued record. Throws `refused` for authority it cannot reproduce. */
@@ -578,7 +646,7 @@ export function createDelegationRenewal(host: DelegationRenewalHost, deps: Deleg
     store: RenewalStateStore,
     key: string,
     cid: string,
-    options: RenewOptions,
+    options: RenewOptions & { signed?: string },
   ): Promise<RenewalResult> {
     const state = (await store.read(key)) ?? freshState(cid);
     const records = await listIssued();
@@ -648,25 +716,45 @@ export function createDelegationRenewal(host: DelegationRenewalHost, deps: Deleg
     }
 
     const permissions = permissionsOf(record);
-    let allowsSub: boolean | undefined;
-    if (options.disableSubDelegation !== undefined) {
-      allowsSub = !options.disableSubDelegation;
-    } else if (state.terminal !== undefined) {
-      allowsSub = !state.terminal;
+    // How the old grant was issued: copy it exactly where it can be read, otherwise TERMINAL (never widen).
+    const explicitAllow = options.allowSubDelegation ?? (options.disableSubDelegation === undefined ? undefined : !options.disableSubDelegation);
+    let known: { terminal: boolean; source: "signed-bytes" | "remembered" | "node" } | undefined;
+    const signedFacts = options.signed === undefined ? undefined : signedDelegationFacts(options.signed);
+    if (
+      signedFacts !== undefined
+      && (signedFacts.aud === undefined || bareDid(signedFacts.aud) === bareDid(record.delegateDid))
+      && (signedFacts.iss === undefined || bareDid(signedFacts.iss) === bareDid(host.issuerDid()))
+    ) {
+      known = { terminal: signedFacts.terminal, source: "signed-bytes" };
+    } else if (state.terminal !== undefined && state.terminalAssumed !== true) {
+      known = { terminal: state.terminal, source: "remembered" };
     } else {
       try {
-        allowsSub = await host.allowsSubDelegation(cid);
+        const fromNode = await host.allowsSubDelegation(cid);
+        if (fromNode !== undefined) known = { terminal: !fromNode, source: "node" };
       } catch (error) {
         throw classify(error, cid);
       }
     }
-    if (allowsSub === undefined) {
-      throw renewalError(
-        "refused",
-        "The node does not say whether this grant lets its holder re-delegate; pass disableSubDelegation (true: it may not, false: it may) for the first renewal, and later renewals remember it.",
-        cid,
-      );
+    let terminal: boolean;
+    let subSource: NonNullable<RenewalResult["subDelegation"]>["source"];
+    if (known !== undefined) {
+      if (explicitAllow === true && known.terminal) {
+        throw renewalError("refused", "This grant was issued so its holder may not re-delegate it; renewing cannot widen that.", cid);
+      }
+      // An explicit "terminal" may narrow a grant that was re-delegable; otherwise the known marker is copied.
+      terminal = known.terminal || explicitAllow === false;
+      subSource = explicitAllow === false && !known.terminal ? "chosen" : known.source;
+    } else if (explicitAllow !== undefined) {
+      terminal = !explicitAllow;
+      subSource = "chosen";
+    } else {
+      terminal = true;
+      subSource = "assumed-terminal";
     }
+    const subNote = subSource === "assumed-terminal" && state.terminal === undefined
+      ? "How this grant was issued could not be read, so the renewed grant is terminal: its holder cannot pass it on. Pass allowSubDelegation: true to allow that."
+      : undefined;
 
     // Written before signing: a crash from here on leaves evidence for the next run to reconcile.
     state.attempt = { id: `${now.toString(36)}-${Math.floor(random() * 1e9).toString(36)}`, startedAt: new Date(now).toISOString() };
@@ -676,7 +764,7 @@ export function createDelegationRenewal(host: DelegationRenewalHost, deps: Deleg
     try {
       grant = await host.issue(bareDid(record.delegateDid), permissions, {
         expiry: target - now,
-        disableSubDelegation: !allowsSub,
+        disableSubDelegation: terminal,
         // Fails closed: when the record cannot be written, the successor is not activated.
         onPrepared: async (prepared) => {
           state.successor = { cid: prepared.cid, expiresAt: prepared.expiry.toISOString() };
@@ -728,13 +816,15 @@ export function createDelegationRenewal(host: DelegationRenewalHost, deps: Deleg
       v: 1,
       cid: grant.cid,
       failures: 0,
-      terminal: !allowsSub,
+      terminal,
+      ...(subSource === "assumed-terminal" ? { terminalAssumed: true } : {}),
       ...(mark !== undefined && (remaining === undefined || remaining > 0)
         ? { renewable: { until: mark.until, ...(remaining === undefined ? {} : { remaining }) } }
         : {}),
     });
     return {
       outcome: "renewed",
+      subDelegation: { allowed: !terminal, source: subSource, ...(subNote === undefined ? {} : { note: subNote }) },
       supersedes: cid,
       successorCid: grant.cid,
       expiresAt: grant.expiry,
@@ -745,7 +835,7 @@ export function createDelegationRenewal(host: DelegationRenewalHost, deps: Deleg
   }
 
   /** Renew, hand the successor over, and only then (if asked) revoke the old one. Runs under the per-CID lock. */
-  async function renewOne(store: RenewalStateStore, key: string, cid: string, options: RenewOptions): Promise<RenewalResult> {
+  async function renewOne(store: RenewalStateStore, key: string, cid: string, options: RenewOptions & { signed?: string }): Promise<RenewalResult> {
     const result = await renewLocked(store, key, cid, options);
     const state = (await store.read(key)) ?? freshState(cid);
     if (state.successor?.cid !== result.successorCid || state.successor.deliveredAt !== undefined) return result;
@@ -769,11 +859,13 @@ export function createDelegationRenewal(host: DelegationRenewalHost, deps: Deleg
     return cid;
   }
 
-  async function renew(target: string | { cid: string }, options: RenewOptions = {}): Promise<RenewalResult> {
+  async function renew(target: RenewTarget, options: RenewOptions = {}): Promise<RenewalResult> {
+    assertChoiceConsistent(options);
     const cid = targetCid(target);
+    const signed = typeof target === "string" ? undefined : target.delegationHeader?.Authorization;
     const { store, key } = keyFor(options.store ?? defaultStore, cid);
     try {
-      return await store.withLock(key, () => renewOne(store, key, cid, options));
+      return await store.withLock(key, () => renewOne(store, key, cid, signed === undefined ? options : { ...options, signed }));
     } catch (error) {
       throw classify(error, cid);
     }
@@ -820,6 +912,7 @@ export function createDelegationRenewal(host: DelegationRenewalHost, deps: Deleg
   }
 
   async function renewAll(options: RenewAllOptions = {}): Promise<RenewAllResult> {
+    assertChoiceConsistent(options);
     const within = resolveExpiryMs(options.within ?? DEFAULT_BEFORE);
     let records: AccountDelegationRecord[];
     try {
@@ -854,6 +947,7 @@ export function createDelegationRenewal(host: DelegationRenewalHost, deps: Deleg
   }
 
   function scheduleRenewal(options: ScheduleOptions = {}): RenewalSchedule {
+    assertChoiceConsistent(options);
     const before = resolveExpiryMs(options.before ?? DEFAULT_BEFORE);
     const every = resolveExpiryMs(options.every ?? DEFAULT_EVERY);
     if (before < every * 2) {
@@ -869,6 +963,7 @@ export function createDelegationRenewal(host: DelegationRenewalHost, deps: Deleg
       store,
       ...(options.expiry === undefined ? {} : { expiry: options.expiry }),
       ...(options.disableSubDelegation === undefined ? {} : { disableSubDelegation: options.disableSubDelegation }),
+      ...(options.allowSubDelegation === undefined ? {} : { allowSubDelegation: options.allowSubDelegation }),
       ...(options.revokePrevious === undefined ? {} : { revokePrevious: options.revokePrevious }),
       ...(options.onRenewed === undefined ? {} : { onRenewed: options.onRenewed }),
       ...(options.onIgnored === undefined ? {} : { onIgnored: options.onIgnored }),

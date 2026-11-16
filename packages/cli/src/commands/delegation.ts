@@ -303,8 +303,8 @@ export function registerDelegationCommand(
     .option("--max-renewals <n>", "With --keep or --watch: stop after this many renewals")
     .option("--expiry <duration>", "Lifetime of each new delegation (default: the old one's own lifetime)")
     .option("--revoke-previous", "Revoke the old delegation once the new one is recorded (default: let it expire)")
-    .option("--disable-sub-delegation", "Renew as a terminal delegation: the holder may not re-delegate it. The node does not say how an existing delegation was issued, so say it once; renewals of the new ones remember it")
-    .option("--allow-sub-delegation", "Renew as a delegation the holder may re-delegate (the choice counterpart of --disable-sub-delegation)")
+    .option("--disable-sub-delegation", "Make the new delegation terminal: its holder may not re-delegate it")
+    .option("--allow-sub-delegation", "Let the holder re-delegate the new delegation. Without a flag the old delegation's own setting is copied; when it cannot be read the new one is terminal")
     .option("--deliver-to <dir>", "Write each new delegation to <dir>/<cid>.json (private file)")
     .option("--exec <command>", "Run a command for each new delegation with it on stdin ($TC_RENEWED_CID, $TC_SUPERSEDES_CID are set); a non-zero exit counts as not delivered")
     .action(async (cid: string | undefined, options, cmd) => {

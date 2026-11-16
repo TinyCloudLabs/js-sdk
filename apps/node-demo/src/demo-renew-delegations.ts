@@ -59,10 +59,12 @@ async function main() {
   );
   console.log(`[Alice] delegated to Bob: ${first.cid} (ends ${first.expiry.toISOString()})`);
 
-  // 1. One call. `expiry` is the new lifetime; the default is the old delegation's own lifetime. The node does not
-  // say whether Alice issued the old delegation as "the holder may not re-delegate", so the first renewal of a
-  // delegation says it (`false`: Bob may re-delegate, as issued above); renewals of its successors remember it.
-  const renewed = await alice.delegations.renew(first.cid, { expiry: "6h", disableSubDelegation: false, store });
+  // 1. One call. `expiry` is the new lifetime; the default is the old delegation's own lifetime. Alice passes the
+  // delegation itself (`first`, which carries its signed bytes), so whether Bob may re-delegate it is COPIED from
+  // them. With only a `cid` the node does not show that to an ordinary session: the renewed delegation would be
+  // terminal (Bob could not pass it on) unless Alice said `allowSubDelegation: true`.
+  const renewed = await alice.delegations.renew(first, { expiry: "6h", store });
+  console.log(`[Alice] Bob may re-delegate the renewed delegation: ${renewed.subDelegation?.allowed} (${renewed.subDelegation?.source})`);
   console.log(`[Alice] renewed: ${renewed.successorCid} (${renewed.outcome}, ends ${renewed.expiresAt.toISOString()})`);
 
   // Bob uses the new delegation. The holder has to receive it, over the channel the original used: hand

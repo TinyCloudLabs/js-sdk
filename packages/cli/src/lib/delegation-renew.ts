@@ -111,6 +111,14 @@ export function renewalSummary(result: RenewalResult) {
     expiry: result.expiresAt.toISOString(),
     cappedByParent: result.cappedByParent,
     previousRevoked: result.previousRevoked,
+    ...(result.subDelegation === undefined ? {} : {
+      // Whether the new delegation can be passed on, where that came from, and (first renewal only) how to change it.
+      subDelegation: {
+        allowed: result.subDelegation.allowed,
+        source: result.subDelegation.source,
+        ...(result.subDelegation.note === undefined ? {} : { note: result.subDelegation.note.replace("allowSubDelegation: true", "--allow-sub-delegation") }),
+      },
+    }),
   };
 }
 

@@ -177,8 +177,7 @@ describe("renew", () => {
     const r = rig([record("old")]);
     r.control.allowsSub = undefined;
     const { api, store } = engine(r);
-    await codeOf(api.renew("old"));
-    await api.renew("old", { disableSubDelegation: true });
+    await api.renew("old");
 
     for (const cid of ["old", "bafy-successor-1"]) {
       const text = JSON.stringify(await store.read(keyOf(cid)));
@@ -313,60 +312,136 @@ describe("renew", () => {
     expect(r.issued).toHaveLength(0);
   });
 
-  test("refuses authority it cannot reproduce exactly: caveats, an unknown terminal marker, encryption", async () => {
+  test("refuses authority it cannot reproduce exactly: caveats and encryption", async () => {
     const caveated = rig([record("c", { resources: [{ resource: NOTES, actions: ["tinycloud.kv/get"], caveats: [{ maxSize: 1 }] }] })]);
     expect((await codeOf(engine(caveated).api.renew("c"))).code).toBe("refused");
     expect(caveated.issued).toHaveLength(0);
-
-    const unknown = rig([record("u")]);
-    unknown.control.allowsSub = undefined;
-    const error = await codeOf(engine(unknown).api.renew("u"));
-    expect(error.code).toBe("refused");
-    expect(error.message).toContain("disableSubDelegation");
-    expect(unknown.issued).toHaveLength(0);
 
     const secret = rig([record("s", { resources: [{ resource: "urn:tinycloud:encryption:did:pkh:eip155:1:0x71C7656EC7ab88b098defB751B7401B5f6d8976F:default", actions: ["tinycloud.encryption/decrypt"], caveats: [] }] })]);
     expect((await codeOf(engine(secret).api.renew("s"))).code).toBe("refused");
     expect(secret.issued).toHaveLength(0);
   });
 
-  test("the choice made for an unknown marker is remembered for the successor's own renewals, and never guessed otherwise", async () => {
-    const r = rig([record("first", { endsInMs: 1 * DAY })]);
-    r.control.allowsSub = undefined;
-    const { api } = engine(r);
+  const TERMINAL = { "xyz.tinycloud.policy/delegationMode": "terminal" };
+  const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  /** A compact UCAN shaped like the SDK's, signature not checked here (the node verified it at activation). */
+  const ucan = (payload: Record<string, unknown>) => `${b64({ alg: "EdDSA", typ: "JWT" })}.${b64(payload)}.c2ln`;
+  const held = (cid: string, payload: Record<string, unknown>) => ({ cid, delegationHeader: { Authorization: `Bearer ${ucan({ iss: ISSUER, aud: DELEGATE, ...payload })}` } });
 
-    expect((await codeOf(api.renew("first"))).code).toBe("refused");
-    const one = await api.renew("first", { disableSubDelegation: true });
-    expect(r.issued[0]!.disableSubDelegation).toBe(true);
+  test("how the old grant was issued is copied exactly from its signed bytes, both ways", async () => {
+    const terminal = rig([record("t")]);
+    const first = await engine(terminal).api.renew(held("t", { fct: [TERMINAL] }));
+    expect(terminal.issued[0]!.disableSubDelegation).toBe(true);
+    expect(first.subDelegation).toEqual({ allowed: false, source: "signed-bytes" });
 
-    // The node still says nothing about the successor; the SDK remembers what it issued.
-    r.clock.now += 20 * DAY;
-    r.records.find((item) => item.cid === one.successorCid)!.expiresAt = new Date(r.clock.now + 1 * DAY);
-    const two = await api.renew(one.successorCid);
-    expect(two.outcome).toBe("renewed");
-    expect(r.issued[1]!.disableSubDelegation).toBe(true);
+    const open = rig([record("o")]);
+    const second = await engine(open).api.renew(held("o", { fct: [{ other: "fact" }] }));
+    expect(open.issued[0]!.disableSubDelegation).toBe(false);
+    expect(second.subDelegation).toEqual({ allowed: true, source: "signed-bytes" });
 
-    // A schedule carries the same choice for grants it has never renewed.
-    const fresh = rig([record("other", { endsInMs: 1 * DAY })]);
-    fresh.control.allowsSub = undefined;
-    const freshEngine = engine(fresh);
-    await freshEngine.api.markRenewable("other");
-    const schedule = freshEngine.api.scheduleRenewal({ before: "3d", every: "5m", disableSubDelegation: false });
-    expect((await schedule.runOnce()).renewed).toHaveLength(1);
-    expect(fresh.issued[0]!.disableSubDelegation).toBe(false);
-    await schedule.stop();
+    const noFacts = rig([record("n")]);
+    await engine(noFacts).api.renew(held("n", {}));
+    expect(noFacts.issued[0]!.disableSubDelegation).toBe(false);
   });
 
-  test("a terminal grant is renewed terminal; an explicit choice overrides an unknown marker", async () => {
+  test("the bytes win over what the node says, and they must be this grant's: a different audience or issuer is not used", async () => {
+    const r = rig([record("t")]);
+    r.control.allowsSub = true;
+    await engine(r).api.renew(held("t", { fct: [TERMINAL] }));
+    expect(r.issued[0]!.disableSubDelegation).toBe(true);
+
+    const foreign = rig([record("f")]);
+    foreign.control.allowsSub = undefined;
+    const result = await engine(foreign).api.renew({ cid: "f", delegationHeader: { Authorization: ucan({ iss: ISSUER, aud: "did:key:z6MkSomeoneElse", fct: [] }) } });
+    expect(foreign.issued[0]!.disableSubDelegation).toBe(true);
+    expect(result.subDelegation?.source).toBe("assumed-terminal");
+  });
+
+  test("unreadable: the renewed grant is TERMINAL, the first renewal says so and how to allow it, and later ones stay quiet", async () => {
+    for (const authorization of [undefined, "", "not-a-token", "a.b.c", ucan({ fct: "not-an-array" }).replace(/\.[^.]+$/, "")]) {
+      const r = rig([record("old", { endsInMs: 1 * DAY })]);
+      r.control.allowsSub = undefined;
+      const { api } = engine(r);
+      const first = await api.renew(authorization === undefined ? "old" : { cid: "old", delegationHeader: { Authorization: authorization } });
+      expect(r.issued[0]!.disableSubDelegation).toBe(true);
+      expect(first.subDelegation?.allowed).toBe(false);
+      expect(first.subDelegation?.source).toBe("assumed-terminal");
+      expect(first.subDelegation?.note).toContain("cannot pass it on");
+      expect(first.subDelegation?.note).toContain("allowSubDelegation: true");
+    }
+
+    const r = rig([record("old", { endsInMs: 1 * DAY })]);
+    r.control.allowsSub = undefined;
+    const { api } = engine(r);
+    const one = await api.renew("old");
+    r.records.find((item) => item.cid === one.successorCid)!.expiresAt = new Date(NOW + 1 * DAY);
+    const two = await api.renew(one.successorCid, { expiry: "30d" });
+    expect(r.issued[1]!.disableSubDelegation).toBe(true);
+    expect(two.subDelegation).toEqual({ allowed: false, source: "assumed-terminal" });
+  });
+
+  test("allowSubDelegation lets an unreadable grant be passed on, and is remembered; it never widens one known to be terminal", async () => {
+    const unreadable = rig([record("old", { endsInMs: 1 * DAY })]);
+    unreadable.control.allowsSub = undefined;
+    const { api } = engine(unreadable);
+    const one = await api.renew("old", { allowSubDelegation: true });
+    expect(unreadable.issued[0]!.disableSubDelegation).toBe(false);
+    expect(one.subDelegation).toEqual({ allowed: true, source: "chosen" });
+    unreadable.records.find((item) => item.cid === one.successorCid)!.expiresAt = new Date(NOW + 1 * DAY);
+    const two = await api.renew(one.successorCid, { expiry: "30d" });
+    expect(unreadable.issued[1]!.disableSubDelegation).toBe(false);
+    expect(two.subDelegation?.source).toBe("remembered");
+
+    for (const known of [
+      (() => { const r = rig([record("t")]); r.control.allowsSub = false; return { r, target: "t" as unknown as Parameters<typeof api.renew>[0] }; })(),
+      (() => { const r = rig([record("t")]); return { r, target: held("t", { fct: [TERMINAL] }) as Parameters<typeof api.renew>[0] }; })(),
+    ]) {
+      const error = await codeOf(engine(known.r).api.renew(known.target, { allowSubDelegation: true }));
+      expect(error.code).toBe("refused");
+      expect(error.message).toContain("cannot widen");
+      expect(known.r.issued).toHaveLength(0);
+    }
+
+    const narrower = rig([record("o")]);
+    const result = await engine(narrower).api.renew(held("o", {}), { allowSubDelegation: false });
+    expect(narrower.issued[0]!.disableSubDelegation).toBe(true);
+    expect(result.subDelegation?.source).toBe("chosen");
+  });
+
+  test("the node's answer is used when there are no bytes, and the old option names still work; contradicting ones are an error", async () => {
     const terminal = rig([record("t")]);
     terminal.control.allowsSub = false;
-    await engine(terminal).api.renew("t");
+    const first = await engine(terminal).api.renew("t");
     expect(terminal.issued[0]!.disableSubDelegation).toBe(true);
+    expect(first.subDelegation).toEqual({ allowed: false, source: "node" });
 
     const unknown = rig([record("u")]);
     unknown.control.allowsSub = undefined;
-    await engine(unknown).api.renew("u", { disableSubDelegation: true });
-    expect(unknown.issued[0]!.disableSubDelegation).toBe(true);
+    await engine(unknown).api.renew("u", { disableSubDelegation: false });
+    expect(unknown.issued[0]!.disableSubDelegation).toBe(false);
+
+    const r = rig([record("c")]);
+    await expect(engine(r).api.renew("c", { allowSubDelegation: true, disableSubDelegation: true })).rejects.toThrow("contradict");
+  });
+
+  test("a schedule carries the choice for grants it has never renewed", async () => {
+    const fresh = rig([record("other", { endsInMs: 1 * DAY })]);
+    fresh.control.allowsSub = undefined;
+    const { api } = engine(fresh);
+    await api.markRenewable("other");
+    const schedule = api.scheduleRenewal({ before: "3d", every: "5m", allowSubDelegation: true });
+    expect((await schedule.runOnce()).renewed).toHaveLength(1);
+    expect(fresh.issued[0]!.disableSubDelegation).toBe(false);
+    await schedule.stop();
+
+    const quiet = rig([record("other", { endsInMs: 1 * DAY })]);
+    quiet.control.allowsSub = undefined;
+    const second = engine(quiet);
+    await second.api.markRenewable("other");
+    const unattended = second.api.scheduleRenewal({ before: "3d", every: "5m" });
+    await unattended.runOnce();
+    expect(quiet.issued[0]!.disableSubDelegation).toBe(true);
+    await unattended.stop();
   });
 
   test("names why it cannot renew: no session, an unknown id, a revoked grant", async () => {

@@ -110,6 +110,22 @@ describe("planRenewal", () => {
 });
 
 describe("output", () => {
+  test("the first renewal of an unreadable grant says it is terminal and how to allow re-delegation, in CLI terms", () => {
+    const summary = renewalSummary(result({
+      subDelegation: {
+        allowed: false,
+        source: "assumed-terminal",
+        note: "How this grant was issued could not be read, so the renewed grant is terminal: its holder cannot pass it on. Pass allowSubDelegation: true to allow that.",
+      },
+    }));
+    expect(summary.subDelegation).toEqual({
+      allowed: false,
+      source: "assumed-terminal",
+      note: "How this grant was issued could not be read, so the renewed grant is terminal: its holder cannot pass it on. Pass --allow-sub-delegation to allow that.",
+    });
+    expect(renewalSummary(result({ subDelegation: { allowed: true, source: "signed-bytes" } })).subDelegation).toEqual({ allowed: true, source: "signed-bytes" });
+  });
+
   test("a summary never carries the signed grant", () => {
     const text = JSON.stringify(renewalSummary(result()));
     expect(text).not.toContain("secret-header");
