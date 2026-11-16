@@ -145,6 +145,11 @@ export interface RenewalRecord {
   latched?: boolean;
   atRiskAt?: string;
   previousRevokedAt?: string;
+  /**
+   * Whether the holder of THIS grant may not re-delegate it, when the SDK issued it as a renewal (or was told).
+   * The node does not report this for an existing grant, so it is remembered here for the next renewal.
+   */
+  terminal?: boolean;
 }
 
 /**
@@ -265,6 +270,8 @@ export interface ScheduleOptions {
   /** Lifetime of each new grant. Default: the old grant's own lifetime. */
   expiry?: string | number;
   revokePrevious?: boolean;
+  /** The choice to make when the node does not say whether the old grants were terminal. See {@link RenewOptions.disableSubDelegation}. */
+  disableSubDelegation?: boolean;
   /**
    * Hand the new grant to whoever needs it. A holder cannot use a re-issued grant until it has it. Called at
    * least once per successor (again after a restart if the first call did not complete), so be idempotent on
@@ -503,6 +510,8 @@ export function createDelegationRenewal(host: DelegationRenewalHost, deps: Deleg
     let allowsSub: boolean | undefined;
     if (options.disableSubDelegation !== undefined) {
       allowsSub = !options.disableSubDelegation;
+    } else if (state.terminal !== undefined) {
+      allowsSub = !state.terminal;
     } else {
       try {
         allowsSub = await host.allowsSubDelegation(cid);
@@ -513,7 +522,7 @@ export function createDelegationRenewal(host: DelegationRenewalHost, deps: Deleg
     if (allowsSub === undefined) {
       throw renewalError(
         "refused",
-        "The node does not say whether this grant lets its holder re-delegate; pass disableSubDelegation explicitly.",
+        "The node does not say whether this grant lets its holder re-delegate; pass disableSubDelegation (true: it may not, false: it may) for the first renewal, and later renewals remember it.",
         cid,
       );
     }
@@ -549,6 +558,8 @@ export function createDelegationRenewal(host: DelegationRenewalHost, deps: Deleg
     delete state.nextAttemptAt;
     state.latched = false;
     await store.write(key, state);
+    // The node will not say how the new grant was issued either; the next renewal reads it from here.
+    await store.write(keyFor(store, grant.cid).key, { v: 1, cid: grant.cid, failures: 0, terminal: !allowsSub });
 
     // The successor must be the same authority for the same holder before anyone is handed it.
     let listed: AccountDelegationRecord[];
@@ -677,7 +688,8 @@ export function createDelegationRenewal(host: DelegationRenewalHost, deps: Deleg
     const store = options.store ?? defaultStore;
     const renewOptions: RenewOptions = {
       ...(options.expiry === undefined ? {} : { expiry: options.expiry }),
-      // Revoking waits for the successor to be delivered; see deliver().
+      ...(options.disableSubDelegation === undefined ? {} : { disableSubDelegation: options.disableSubDelegation }),
+      // Revoking waits for the successor to be delivered; see renewAndDeliver().
     };
     let stopped = false;
     let timer: unknown;

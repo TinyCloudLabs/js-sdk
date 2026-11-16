@@ -8136,6 +8136,8 @@ export class TinyCloudNode {
       },
       allowsSubDelegation: async (cid) => {
         const chain = await this.delegationManager.getChain(cid);
+        // A session without `tinycloud.delegation/get` cannot ask: that is "unknown", not a failure.
+        if (!chain.ok && [401, 403].includes(Number(chain.error.meta?.status))) return undefined;
         if (!chain.ok) throw refusal("The node refused to describe the delegation.", chain);
         return chain.data.find((item) => item.cid === cid)?.allowSubDelegation;
       },

@@ -62,6 +62,13 @@ describe("planRenewal", () => {
     expect(planRenewal({ watch: true, within: "3d", every: "5m" }).mode).toBe("watch");
   });
 
+  test("the terminal choice is explicit: --disable-sub-delegation, --allow-sub-delegation, or unset; never both", () => {
+    expect(planRenewal({ all: true, within: "3d", every: "5m" }).disableSubDelegation).toBeUndefined();
+    expect(planRenewal({ all: true, within: "3d", every: "5m", disableSubDelegation: true }).disableSubDelegation).toBe(true);
+    expect(planRenewal({ all: true, within: "3d", every: "5m", allowSubDelegation: true }).disableSubDelegation).toBe(false);
+    expect(() => planRenewal({ all: true, within: "3d", every: "5m", disableSubDelegation: true, allowSubDelegation: true })).toThrow("one of --disable");
+  });
+
   test("parses durations and refuses a window a watch could miss or a bad value", () => {
     const plan = planRenewal({ watch: true, within: "2d", every: "10m", expiry: "30d", revokePrevious: true });
     expect(plan.withinMs).toBe(2 * 86_400_000);
@@ -189,7 +196,7 @@ describe("runRenewWatch", () => {
     const controller = new AbortController();
     const watching = runRenewWatch(
       api,
-      planRenewal({ watch: true, within: "3d", every: "5m", expiry: "30d" }),
+      planRenewal({ watch: true, within: "3d", every: "5m", expiry: "30d", allowSubDelegation: true }),
       new MemoryRenewalStateStore(),
       (line) => lines.push(line),
       controller.signal,
@@ -201,6 +208,7 @@ describe("runRenewWatch", () => {
     expect(captured?.before).toBe(3 * 86_400_000);
     expect(captured?.every).toBe(300_000);
     expect(captured?.expiry).toBe(30 * 86_400_000);
+    expect(captured?.disableSubDelegation).toBe(false);
     await captured!.onRenewed!(result());
     captured!.onFailure!({ cid: "bafy-old", error: new DelegationRenewalError("node-unreachable", "x") });
     captured!.onAtRisk!({ cid: "bafy-old", expiresAt: new Date("2026-11-17T00:00:00.000Z"), lastError: new DelegationRenewalError("node-unreachable", "x") });

@@ -298,6 +298,31 @@ describe("renew", () => {
     expect(secret.issued).toHaveLength(0);
   });
 
+  test("the choice made for an unknown marker is remembered for the successor's own renewals, and never guessed otherwise", async () => {
+    const r = rig([record("first", { endsInMs: 1 * DAY })]);
+    r.control.allowsSub = undefined;
+    const { api } = engine(r);
+
+    expect((await codeOf(api.renew("first"))).code).toBe("refused");
+    const one = await api.renew("first", { disableSubDelegation: true });
+    expect(r.issued[0]!.disableSubDelegation).toBe(true);
+
+    // The node still says nothing about the successor; the SDK remembers what it issued.
+    r.clock.now += 20 * DAY;
+    r.records.find((item) => item.cid === one.successorCid)!.expiresAt = new Date(r.clock.now + 1 * DAY);
+    const two = await api.renew(one.successorCid);
+    expect(two.outcome).toBe("renewed");
+    expect(r.issued[1]!.disableSubDelegation).toBe(true);
+
+    // A schedule carries the same choice for grants it has never renewed.
+    const fresh = rig([record("other", { endsInMs: 1 * DAY })]);
+    fresh.control.allowsSub = undefined;
+    const schedule = engine(fresh).api.scheduleRenewal({ before: "3d", every: "5m", disableSubDelegation: false });
+    expect((await schedule.runOnce()).renewed).toHaveLength(1);
+    expect(fresh.issued[0]!.disableSubDelegation).toBe(false);
+    await schedule.stop();
+  });
+
   test("a terminal grant is renewed terminal; an explicit choice overrides an unknown marker", async () => {
     const terminal = rig([record("t")]);
     terminal.control.allowsSub = false;

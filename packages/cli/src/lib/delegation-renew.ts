@@ -22,6 +22,7 @@ export interface RenewCommandInput {
   expiry?: string;
   revokePrevious?: boolean;
   disableSubDelegation?: boolean;
+  allowSubDelegation?: boolean;
   deliverTo?: string;
   exec?: string;
 }
@@ -55,6 +56,9 @@ export function planRenewal(input: RenewCommandInput): RenewPlan {
   const modes = [input.cid !== undefined, input.all === true, input.watch === true].filter(Boolean).length;
   if (modes === 0) throw usage("Name a delegation to renew, or use --all (once) or --watch (keep going).");
   if (modes > 1) throw usage("Use one of <cid>, --all or --watch.");
+  if (input.disableSubDelegation === true && input.allowSubDelegation === true) {
+    throw usage("Use one of --disable-sub-delegation or --allow-sub-delegation.");
+  }
   const withinMs = duration("--within", input.within);
   const everyMs = duration("--every", input.every);
   if (input.watch && withinMs < everyMs * 2) {
@@ -67,7 +71,7 @@ export function planRenewal(input: RenewCommandInput): RenewPlan {
     everyMs,
     ...(input.expiry === undefined ? {} : { expiryMs: duration("--expiry", input.expiry) }),
     revokePrevious: input.revokePrevious === true,
-    ...(input.disableSubDelegation === undefined ? {} : { disableSubDelegation: input.disableSubDelegation }),
+    ...(input.disableSubDelegation === true ? { disableSubDelegation: true } : input.allowSubDelegation === true ? { disableSubDelegation: false } : {}),
     ...(input.deliverTo === undefined ? {} : { deliverTo: input.deliverTo }),
     ...(input.exec === undefined ? {} : { exec: input.exec }),
   };
@@ -228,6 +232,7 @@ export async function runRenewWatch(
     store,
     revokePrevious: plan.revokePrevious,
     ...(plan.expiryMs === undefined ? {} : { expiry: plan.expiryMs }),
+    ...(plan.disableSubDelegation === undefined ? {} : { disableSubDelegation: plan.disableSubDelegation }),
     onRenewed: async (result) => {
       await deliver?.(result);
       write({ event: "renewed", ...renewalSummary(result) });

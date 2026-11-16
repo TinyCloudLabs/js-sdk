@@ -38,33 +38,35 @@ async function main() {
   if (!health?.ok) throw new Error(`Server not reachable at ${TINYCLOUD_URL}`);
 
   const aliceKey = process.env.ALICE_PRIVATE_KEY ?? Wallet.createRandom().privateKey.slice(2);
-  const alice = new TinyCloudNode({ privateKey: aliceKey, host: TINYCLOUD_URL, prefix: "demo-renew", autoCreateSpace: true });
+  const alice = new TinyCloudNode({ privateKey: aliceKey, host: TINYCLOUD_URL, autoCreateSpace: true });
   const bob = new TinyCloudNode();
   await alice.signIn();
   console.log(`[Alice] ${alice.did}`);
 
-  // Alice shares a note, then delegates read access to Bob for an hour.
-  const space = alice.spaces.get("demo-renew");
-  await space.kv.put("shared/note", { text: "hello Bob" });
+  // Alice stores a note, then delegates read access to Bob for an hour. A delegation id or DID has no #fragment here.
+  await alice.kv.put("shared/note", { text: "hello Bob" });
   const { delegation: first } = await alice.delegateTo(
-    bob.did,
+    bob.did.split("#")[0]!,
     [{ service: "tinycloud.kv", space: "default", path: "shared/", actions: ["tinycloud.kv/get"] }],
     { expiry: "1h", requireActivation: true },
   );
   console.log(`[Alice] delegated to Bob: ${first.cid} (ends ${first.expiry.toISOString()})`);
 
-  // 1. One call. `expiry` is the new lifetime; the default is the old grant's own lifetime.
-  const renewed = await alice.delegations.renew(first.cid, { expiry: "6h" });
+  // 1. One call. `expiry` is the new lifetime; the default is the old grant's own lifetime. The node does not
+  // say whether Alice issued the old grant as "the holder may not re-delegate", so the first renewal of a
+  // grant says it (`false`: Bob may re-delegate, as issued above); renewals of its successors remember it.
+  const renewed = await alice.delegations.renew(first.cid, { expiry: "6h", disableSubDelegation: false });
   console.log(`[Alice] renewed: ${renewed.successorCid} (${renewed.outcome}, ends ${renewed.expiresAt.toISOString()})`);
 
   // Bob uses the new grant: the holder has to receive it, so deliver `renewed.grant` however you like.
   if (renewed.grant) {
-    await bob.useDelegation(renewed.grant);
-    console.log("[Bob] uses the renewed grant");
+    const access = await bob.useDelegation(renewed.grant);
+    const read = await access.kv.get("note");
+    console.log(`[Bob] reads the note with the renewed grant: ${read.ok}`);
   }
 
   // 2. Again: the successor exists on the node and in the state, so nothing new is signed.
-  const again = await alice.delegations.renew(first.cid, { expiry: "6h" });
+  const again = await alice.delegations.renew(first.cid, { expiry: "6h", disableSubDelegation: false });
   console.log(`[Alice] second call: ${again.outcome} ${again.successorCid}`);
 
   // 3. Schedule it. `before` is how long before the end to renew; `every` is how often to look.
@@ -75,6 +77,7 @@ async function main() {
     every: "1m",
     expiry: "6h",
     store,
+    disableSubDelegation: false, // for grants the schedule has not renewed before; see above
     onRenewed: async ({ grant, successorCid }) => {
       // Called at least once per new grant (again after a restart if this did not finish): be idempotent.
       console.log(`[Schedule] new grant ${successorCid}: deliver ${grant ? "the grant" : "nothing (found on the node)"}`);
