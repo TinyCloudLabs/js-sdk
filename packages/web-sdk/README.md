@@ -518,6 +518,18 @@ TinyCloud is built on these fundamental principles:
 - **Interoperability** - Embracing artifact-based formats like Markdown, JSON Canvas, CSV, and SQLite so that data remains portable and future-proof.
 - **Open Innovation** - We view AI's rapid growth as an opportunity to endow individuals with new capabilities—before these capabilities are seized exclusively by large institutions.
 
+## Renewing delegations you issued
+
+`tcw.delegationRenewal` has the same `renew`, `renewAll` and `scheduleRenewal` as node-sdk's `node.delegations` (see the node-sdk README for the rules): a renewal is a new delegation to the same delegate with a later expiry, handed to its holder from `onRenewed`. It needs this page's session alive, because the session key signs, and the new delegation never outlives the session. State is kept in memory, so after a page reload an existing successor is found on the node and adopted rather than signed again; the schedule also stops when the session ends. `tcw.delegations` is still the `DelegationManager`.
+
+```ts
+const schedule = await tcw.delegationRenewal.scheduleRenewal({
+  before: '3d',
+  onRenewed: async ({ grant }) => postToBackend(grant),
+  onFailure: ({ error }) => console.warn(error.code, error.nextStep),
+});
+```
+
 ## Credential discovery
 
 Share receivers that require a credential discover the catalog at `https://witness.credentials.org/.well-known/opencredentials` by default. Set `credentialDiscoveryUrl` in the receiver config to use a different endpoint. The URL must be `https` and must be `/.well-known/opencredentials` or `/v1/credential-types`, with no query or fragment.

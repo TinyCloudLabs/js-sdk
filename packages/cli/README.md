@@ -499,6 +499,7 @@ evaluate legacy expiry, restore state, or dispatch pending responses.
 | `tinycloud space create` | Create a new space |
 | `tinycloud delegation create` | Grant access to another user |
 | `tinycloud delegation list` | List delegations |
+| `tinycloud delegation renew <cid> \| --all \| --watch` | Re-issue delegations you issued with a later expiry, once or ahead of expiry; see `skills/tinycloud-cli/REFERENCE.md` |
 | `tinycloud delegation revoke <cid>` | Revoke a delegation. From a delegate profile, revoke one its own key issued. |
 | `tinycloud share` | Share data with another user |
 | `tinycloud node` | Manage TinyCloud nodes |

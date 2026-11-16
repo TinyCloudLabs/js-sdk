@@ -65,6 +65,36 @@ Details: TC-2691
 
 File-backed pending store for the email-proof flow. It keeps one file per request under `<home>/credentials/`, named by a hash of the request id. The directory is created with mode 0700 and each file with mode 0600. Permissions and ownership are re-checked on every read. Only a `home` that is itself a symlink is refused; ancestors of `home` may be symlinks, but `realpath(home)` must be owned by the current user. Unsafe files are left in place and reported as an error.
 
+## Renewing delegations you issued
+
+`node.delegations.renew(cid)` signs a NEW delegation to the same delegate, with the same authority and a later expiry, and records the old one as superseded. `renewAll({ within: '3d' })` does it for every active delegation ending inside the window. `scheduleRenewal({ before: '3d', onRenewed })` keeps doing it ahead of expiry:
+
+```ts
+const schedule = await node.delegations.scheduleRenewal({
+  before: '3d',                       // renew once a delegation is within 3 days of its end
+  every: '5m',                        // how often to look (before must be at least twice this)
+  store: new FileRenewalStateStore(dir), // from '@tinycloud/node-sdk/delegation-renewal-file-store'
+  onRenewed: async ({ grant, successorCid }) => deliver(grant),
+  onFailure: ({ cid, error, retryAt }) => log(cid, error.code, error.nextStep, retryAt),
+  onAtRisk: ({ cid, expiresAt }) => page(cid, expiresAt),
+});
+await schedule.stop(); // on shutdown
+```
+
+A re-issued delegation is useless until its holder has it, so hand it over from `onRenewed` (or from the result of `renew`). `onRenewed` runs at least once per new delegation, and again after a restart if it did not finish, so make it idempotent on `successorCid`. If it rejects, the new delegation is kept and delivery is retried; nothing is revoked.
+
+**Which renewal.** An owner renewal lease (`createRenewalLease`, `restoreSessionWithRenewal`) lets the node extend the same session grant on its own, up to the lease end, with nobody present. That is the path for a session's own grant, and `delegations.renew` does not touch it. `delegations.renew` is for delegations your session key issued to others: it works on any node, but the issuing session must be signed in and unexpired when it runs, because that session key signs. A holder without it gets `signer-required`.
+
+**What is renewed.** The request is rebuilt from the node's record of the old delegation and never widened. The new delegation is read back from the node and compared with the old one before it is returned; a mismatch is revoked and not delivered. Anything the SDK cannot reproduce exactly is refused: caveats, and a delegation whose terminal ("no re-delegation") marker the node does not report (pass `disableSubDelegation` to choose). Secret and decryption delegations (the `secrets` space, the encryption service) are never renewed here: `renewAll` and the schedule skip them and `renew` refuses; the owner approves a new one.
+
+**Lifetime.** The new delegation lasts as long as the old one did, or `expiry`. It never outlives the issuing session: it ends at that session's whole second (`cappedByParent`), and a session that ends no later than the delegation gives `parent-expiring`. `delegateTo` caps a child at the session's original expiry even when the session itself is kept alive by a renewal lease, so children of a leased session report `parent-expiring` too. The old delegation is left to expire; `revokePrevious: true` revokes it, but only once the new one is recorded (under the schedule, once `onRenewed` has accepted it).
+
+**Safe across restarts.** Before signing, the SDK writes a record for the delegation being renewed (under a lock for that delegation), and again when the new delegation is prepared, before it is activated. A restart asks the node what it has issued first and adopts an existing successor (`outcome: 'adopted-existing'`) instead of signing a second one. The default store is in memory; pass `FileRenewalStateStore` (several processes may share a directory) or your own `RenewalStateStore` to keep it across restarts. The files contain the new signed delegation until it is delivered: keep the directory private.
+
+**Failures** carry a stable `code`, whether another attempt can help (`retryable`) and a `nextStep`: `signer-required`, `parent-expiring`, `node-unreachable` and `unexpected` are retried with exponential backoff and jitter (30 s up to 15 minutes); `refused`, `not-found` and `revoked` stop that delegation until you renew it by hand. A delegation within a third of `before` of its end with no live successor raises `onAtRisk` once. Error messages never contain delegation payloads.
+
+A runnable example is `apps/node-demo/src/demo-renew-delegations.ts` (`bun run demo:renew` in `apps/node-demo`), and the CLI exposes the same helper as `tinycloud delegation renew`.
+
 ## Revoking delegations
 
 `tinycloud.delegation/revoke` on a space is space-wide: it can revoke any delegation in that space, including other apps' grants and the owner's own sessions. Request it only for the command that needs it, with a short expiry, and don't keep it: the CLI's own fallback asks for 5 minutes and stores nothing. Never put it in a long-lived grant or an app manifest.

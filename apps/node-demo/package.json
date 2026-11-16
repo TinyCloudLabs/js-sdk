@@ -9,6 +9,7 @@
     "demo:vault": "bun run src/demo-data-vault.ts",
     "demo:public-spaces": "bun run src/demo-public-spaces.ts",
     "demo:legacy": "bun run src/demo-legacy.ts",
+    "demo:renew": "bun run src/demo-renew-delegations.ts",
     "demo:vfs": "node src/demo-vfs.mjs",
     "test:space": "bun run src/test-space.ts",
     "keygen": "bun run src/keygen.ts",
