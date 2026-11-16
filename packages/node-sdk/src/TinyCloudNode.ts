@@ -270,6 +270,7 @@ import type {
   DelegationRenewalHost,
   DelegationRenewalApi,
   RenewalSchedule,
+  SignedAttenuation,
 } from "./delegation-renewal";
 
 export type {
@@ -1483,6 +1484,8 @@ export class TinyCloudNode {
   private _delegationManager?: DelegationManager;
   private _delegationRenewal?: DelegationRenewal;
   private readonly renewalSchedules = new Set<RenewalSchedule>();
+  /** The owner's admitted renewal lease for this session, held in memory only; always re-verified with the node before use. */
+  private ownerRenewalLease?: string;
   private _spaceService?: SpaceService;
   private runtimePermissionGrants: RuntimePermissionGrant[] = [];
   /**
@@ -2670,6 +2673,7 @@ export class TinyCloudNode {
     });
     const leaseAuthorization = receipt.delegation.authHeader;
     if (!leaseAuthorization) throw new Error("Node did not return the admitted renewal lease");
+    this.ownerRenewalLease = leaseAuthorization;
     return Object.freeze({
       originalCid: session.delegationCid,
       leaseCid: receipt.delegationCid,
@@ -2769,6 +2773,7 @@ export class TinyCloudNode {
       }
       this.assertSessionEpoch(epoch, "Session renewal restore");
       await this.restoreSessionInternal(sessionData, { allowExpired: true, effectiveExpiry: effectiveExpiryDate });
+      this.ownerRenewalLease = leaseAuthorization;
     } finally {
       candidate._serviceGraph.retire();
       (candidate.tc as { retireServices?: () => void } | null)?.retireServices?.();
@@ -3164,6 +3169,7 @@ export class TinyCloudNode {
   private teardownSession(): void {
     this.sessionEpoch++;
     this.pendingAccountRegistrySync?.controller.abort();
+    this.ownerRenewalLease = undefined;
     for (const schedule of this.renewalSchedules) void schedule.stop();
     this.renewalSchedules.clear();
     const oldGraph = this._serviceGraph;
@@ -8142,6 +8148,27 @@ export class TinyCloudNode {
         if (!chain.ok && [401, 403].includes(Number(chain.error.meta?.status))) return undefined;
         if (!chain.ok) throw refusal("The node refused to describe the delegation.", chain);
         return chain.data.find((item) => item.cid === cid)?.allowSubDelegation;
+      },
+      sensitiveApproved: async (record) => {
+        const session = this.currentTinyCloudSession();
+        const lease = this.ownerRenewalLease;
+        if (!session || lease === undefined) return false;
+        const { derivedSensitiveApproval } = await import("./delegation-renewal.js");
+        let attenuation: SignedAttenuation | undefined;
+        try {
+          attenuation = (await parseSignedSiweCacao(
+            session.delegationHeader.Authorization.replace(/^Bearer\s+/i, ""),
+            session.delegationCid,
+          )).attenuation;
+        } catch {
+          return false;
+        }
+        return derivedSensitiveApproval({
+          record,
+          parentAttenuation: attenuation,
+          leaseEffectiveEnd: () => this.getRenewalEffectiveExpiry(lease),
+          now: Date.now(),
+        });
       },
       issue: async (did, permissions, options) => {
         const { delegation } = await this.delegateTo(did, permissions, {

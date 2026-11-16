@@ -5,6 +5,7 @@ import {
   DelegationRenewalError,
   MemoryRenewalStateStore,
   createDelegationRenewal,
+  derivedSensitiveApproval,
   type DelegationRenewalHost,
   type RenewalRecord,
   type RenewalStateStore,
@@ -1004,5 +1005,61 @@ describe("scheduleRenewal", () => {
     await schedule.stop();
     expect((await running).renewed).toHaveLength(1);
     expect(schedule.status().running).toBe(false);
+  });
+});
+
+describe("derivedSensitiveApproval (D7: the parent's signed recap carries it AND the parent has a live node-verified lease)", () => {
+  const OWNER = "did:pkh:eip155:1:0x71C7656EC7ab88b098defB751B7401B5f6d8976F";
+  const NET_A = `urn:tinycloud:encryption:${OWNER}:network-a`;
+  const NET_B = `urn:tinycloud:encryption:${OWNER}:network-b`;
+  const VAULT = "tinycloud:pkh:eip155:1:0x71C7656EC7ab88b098defB751B7401B5f6d8976F:secrets/kv/vault/";
+  const DECRYPT = "tinycloud.encryption/decrypt";
+  const grantOn = (resource: string, actions: string[]) =>
+    record("child", { resources: [{ resource, actions, caveats: [] }] });
+  const liveLease = async (): Promise<number | undefined> => (NOW + DAY) / 1000;
+  const approve = (
+    child: AccountDelegationRecord,
+    parent: Record<string, Record<string, unknown[]>> | undefined,
+    lease: () => Promise<number | undefined> = liveLease,
+  ) => derivedSensitiveApproval({ record: child, parentAttenuation: parent, leaseEffectiveEnd: lease, now: NOW });
+
+  test("a parent with decrypt on network A and a live lease approves a child decrypting on network A", async () => {
+    expect(await approve(grantOn(NET_A, [DECRYPT]), { [NET_A]: { [DECRYPT]: [{}] } })).toBe(true);
+  });
+
+  test("a parent with decrypt on network A refuses a child that asks for network B", async () => {
+    expect(await approve(grantOn(NET_B, [DECRYPT]), { [NET_A]: { [DECRYPT]: [{}] } })).toBe(false);
+  });
+
+  test("a child may not carry an action the parent's signed recap does not", async () => {
+    expect(await approve(grantOn(NET_A, [DECRYPT, "tinycloud.encryption/encrypt"]), { [NET_A]: { [DECRYPT]: [{}] } })).toBe(false);
+    expect(await approve(grantOn(VAULT, ["tinycloud.kv/get", "tinycloud.kv/put"]), { [VAULT]: { "tinycloud.kv/get": [{}] } })).toBe(false);
+  });
+
+  test("a secrets path is covered by the parent's path above it, never by a sibling prefix", async () => {
+    const parent = { [VAULT]: { "tinycloud.kv/get": [{}] } };
+    expect(await approve(grantOn(`${VAULT}db/`, ["tinycloud.kv/get"]), parent)).toBe(true);
+    expect(await approve(grantOn(VAULT.replace("vault/", "vault2/"), ["tinycloud.kv/get"]), parent)).toBe(false);
+    expect(await approve(grantOn(VAULT.replace("vault/", ""), ["tinycloud.kv/get"]), parent)).toBe(false);
+    const bare = { [VAULT.slice(0, -1)]: { "tinycloud.kv/get": [{}] } };
+    expect(await approve(grantOn(`${VAULT}db/`, ["tinycloud.kv/get"]), bare)).toBe(true);
+    expect(await approve(grantOn(VAULT.replace("vault/", "vault2/"), ["tinycloud.kv/get"]), bare)).toBe(false);
+  });
+
+  test("without a live, node-verified lease nothing is approved, however much the recap carries", async () => {
+    const child = grantOn(NET_A, [DECRYPT]);
+    const parent = { [NET_A]: { [DECRYPT]: [{}] } };
+    expect(await approve(child, parent, async () => { throw new Error("lease revoked"); })).toBe(false);
+    expect(await approve(child, parent, async () => undefined)).toBe(false);
+    expect(await approve(child, parent, async () => (NOW - 1000) / 1000)).toBe(false);
+    expect(await approve(child, undefined)).toBe(false);
+  });
+
+  test("an approving host still cannot make the SDK reproduce a decrypt grant it cannot rebuild", async () => {
+    const r = rig([grantOn(NET_A, [DECRYPT])]);
+    r.host.sensitiveApproved = () => true;
+    const error = await codeOf(engine(r).api.renew("child"));
+    expect(error.code).toBe("refused");
+    expect(r.issued).toHaveLength(0);
   });
 });

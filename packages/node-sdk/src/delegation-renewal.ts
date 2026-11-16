@@ -235,9 +235,9 @@ export interface DelegationRenewalHost {
   /** Revoke one issued grant; throws when the node refuses. */
   revoke(cid: string): Promise<void>;
   /**
-   * Whether the owner approved renewing this secret/decrypt-bearing grant through the sensitive-access warning
-   * (a recorded approval on the parent lease or approval). Absent: never. No such record exists for an ordinary
-   * session today, so sensitive grants are always refused until one does.
+   * Whether renewing this secret/decrypt-bearing grant is approved (renewal policy D7). The node-backed host answers
+   * with `derivedSensitiveApproval` (the parent's signed recap carries it AND the parent has a live, node-verified
+   * lease). A host may only make that stricter; absent means never.
    */
   sensitiveApproved?(record: AccountDelegationRecord): boolean | Promise<boolean>;
   now(): number;
@@ -542,14 +542,56 @@ function permissionsOf(record: AccountDelegationRecord): PermissionEntry[] {
 }
 
 /**
- * Secret and decryption grants are never renewed by this helper: extending them is an owner decision
- * (renewal policy D7), not a background chore. They are skipped by `renewAll` and the schedule, and refused by `renew`.
+ * Secret and decryption grants are renewed only with the owner's D7 approval (see `derivedSensitiveApproval`):
+ * otherwise `renew` and `markRenewable` refuse them, `renewAll` skips them and a schedule only counts them.
  */
 function isSensitive(record: AccountDelegationRecord): boolean {
-  return record.resources.some((entry) =>
-    entry.resource.startsWith("urn:tinycloud:encryption:")
+  return record.resources.some(isSensitiveEntry);
+}
+
+/** What the parent's own signed recap grants: resource → ability → caveats, as `parseSignedSiweCacao` returns it. */
+export type SignedAttenuation = Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+
+function isSensitiveEntry(entry: AccountDelegationRecord["resources"][number]): boolean {
+  return entry.resource.startsWith("urn:tinycloud:encryption:")
     || entry.actions.some((action) => action.startsWith("tinycloud.encryption/"))
-    || /:secrets\//.test(entry.resource));
+    || /:secrets\//.test(entry.resource);
+}
+
+/** True when `parent` names the same resource as `child`, or a path above it (whole path segments only). */
+function resourceCovers(parent: string, child: string): boolean {
+  if (parent === child) return true;
+  const base = parent.endsWith("/") ? parent : `${parent}/`;
+  return child.startsWith(base);
+}
+
+/**
+ * Renewal policy D7, derived (never a flag): a secret or decrypt grant may be renewed only when (1) the parent's own
+ * SIGNED recap already carries every sensitive ability the grant carries, on the same network or path with the same
+ * actions (child ⊆ parent), AND (2) the node says the parent has a live, admitted renewal lease right now. The lease
+ * end is read from the node by the caller, never from a stored lease; any failure to read it is "not approved".
+ */
+export async function derivedSensitiveApproval(input: {
+  record: AccountDelegationRecord;
+  parentAttenuation: SignedAttenuation | undefined;
+  /** Seconds since the epoch of the parent's node-verified effective end; throws or returns undefined when there is no live lease. */
+  leaseEffectiveEnd: () => Promise<number | undefined>;
+  now: number;
+}): Promise<boolean> {
+  const { record, parentAttenuation } = input;
+  if (parentAttenuation === undefined) return false;
+  for (const entry of record.resources.filter(isSensitiveEntry)) {
+    const covered = Object.entries(parentAttenuation).some(([resource, abilities]) =>
+      resourceCovers(resource, entry.resource)
+      && entry.actions.every((action) => Array.isArray(abilities[action])));
+    if (!covered) return false;
+  }
+  try {
+    const end = await input.leaseEffectiveEnd();
+    return end !== undefined && Number.isFinite(end) && end * 1000 > input.now;
+  } catch {
+    return false;
+  }
 }
 
 function defaultLifetimeMs(record: AccountDelegationRecord): number {
