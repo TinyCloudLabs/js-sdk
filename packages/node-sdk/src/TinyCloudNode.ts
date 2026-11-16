@@ -265,6 +265,12 @@ import {
   wholeSecondExpiry,
 } from "./delegateToHelpers";
 import { NodeSecretsService } from "./NodeSecretsService";
+import type {
+  DelegationRenewal,
+  DelegationRenewalHost,
+  DelegationRenewalApi,
+  RenewalSchedule,
+} from "./delegation-renewal";
 
 export type {
   RegisterPolicyV3Input,
@@ -1475,6 +1481,8 @@ export class TinyCloudNode {
   private _sharingService: SharingService;
   // These are initialized after signIn()
   private _delegationManager?: DelegationManager;
+  private _delegationRenewal?: DelegationRenewal;
+  private readonly renewalSchedules = new Set<RenewalSchedule>();
   private _spaceService?: SpaceService;
   private runtimePermissionGrants: RuntimePermissionGrant[] = [];
   /**
@@ -3156,6 +3164,8 @@ export class TinyCloudNode {
   private teardownSession(): void {
     this.sessionEpoch++;
     this.pendingAccountRegistrySync?.controller.abort();
+    for (const schedule of this.renewalSchedules) void schedule.stop();
+    this.renewalSchedules.clear();
     const oldGraph = this._serviceGraph;
     const oldCore = this.tc;
     const oldAuth = this.auth;
@@ -7513,9 +7523,15 @@ export class TinyCloudNode {
   }
 
   /**
-   * Access received delegations (recipient view).
+   * Received delegations (recipient view) and renewal of the ones this session issued.
    *
-   * Use this to see what delegations have been received via useDelegation().
+   * `list`/`get` show what has been received via useDelegation().
+   *
+   * `renew`, `renewAll` and `scheduleRenewal` renew the delegations this session's key issued. A renewal
+   * is a NEW delegation to the same delegate with the same authority and a later expiry; the old one
+   * expires on its own unless `revokePrevious` is set. Hand the new grant to its holder from `onRenewed`
+   * (schedule) or from the returned result. Needs the issuing session signed in and alive; a child never
+   * outlives it. Grants held under an owner renewal lease are renewed by the node, not here.
    *
    * @example
    * ```typescript
@@ -7523,8 +7539,13 @@ export class TinyCloudNode {
    * const received = bob.delegations.list();
    * console.log("I have access to:", received.length, "spaces");
    *
-   * // Get a specific delegation by CID
-   * const delegation = bob.delegations.get(cid);
+   * // Renew one grant you issued, then keep the rest fresh
+   * await alice.delegations.renew(cid, { expiry: "30d" });
+   * const schedule = await alice.delegations.scheduleRenewal({
+   *   before: "3d",
+   *   onRenewed: async ({ grant }) => deliver(grant),
+   *   onFailure: ({ error }) => console.warn(error.code, error.nextStep),
+   * });
    * ```
    */
   get delegations(): {
@@ -7532,12 +7553,14 @@ export class TinyCloudNode {
     list: () => Delegation[];
     /** Get a delegation by CID */
     get: (cid: string) => Delegation | undefined;
-  } {
+  } & DelegationRenewalApi {
     const registry = this._capabilityRegistry;
+    const renewal = this.delegationRenewalApi();
     if (!registry) {
       return {
         list: () => [],
         get: () => undefined,
+        ...renewal,
       };
     }
 
@@ -7548,6 +7571,7 @@ export class TinyCloudNode {
         const entry = capabilities.find((e) => e.delegation.cid === cid);
         return entry?.delegation;
       },
+      ...renewal,
     };
   }
 
@@ -8065,6 +8089,69 @@ export class TinyCloudNode {
       throw new Error("Not signed in. Call signIn() first.");
     }
     return this._delegationManager;
+  }
+
+  private delegationRenewalApi(): DelegationRenewalApi {
+    return {
+      renew: async (grant, options) => (await this.delegationRenewal()).renew(grant, options),
+      renewAll: async (options) => (await this.delegationRenewal()).renewAll(options),
+      scheduleRenewal: async (options) => {
+        const schedule = (await this.delegationRenewal()).scheduleRenewal(options);
+        this.renewalSchedules.add(schedule);
+        return {
+          ...schedule,
+          stop: async () => {
+            this.renewalSchedules.delete(schedule);
+            await schedule.stop();
+          },
+        };
+      },
+    };
+  }
+
+  private async delegationRenewal(): Promise<DelegationRenewal> {
+    if (!this._delegationRenewal) {
+      // Deferred so bundles that never renew delegations do not carry the renewer.
+      const { createDelegationRenewal } = await import("./delegation-renewal.js");
+      this._delegationRenewal = createDelegationRenewal(this.delegationRenewalHost());
+    }
+    return this._delegationRenewal;
+  }
+
+  private delegationRenewalHost(): DelegationRenewalHost {
+    const refusal = (message: string, result: { error: { meta?: { status?: unknown } } }): Error =>
+      Object.assign(new Error(message), { status: Number(result.error.meta?.status) || undefined });
+    return {
+      issuerDid: () => this.sessionDid,
+      now: () => Date.now(),
+      parent: () => {
+        const session = this.currentTinyCloudSession();
+        if (!session) return undefined;
+        return { expiresAt: extractSiweExpiration(session.siwe) ?? null };
+      },
+      listIssued: async () => {
+        const result = await this.delegationManager.queryAllIssued({});
+        if (!result.ok) throw refusal("The node refused to list issued delegations.", result);
+        return result.data;
+      },
+      allowsSubDelegation: async (cid) => {
+        const chain = await this.delegationManager.getChain(cid);
+        if (!chain.ok) throw refusal("The node refused to describe the delegation.", chain);
+        return chain.data.find((item) => item.cid === cid)?.allowSubDelegation;
+      },
+      issue: async (did, permissions, options) => {
+        const { delegation } = await this.delegateTo(did, permissions, {
+          expiry: options.expiry,
+          disableSubDelegation: options.disableSubDelegation,
+          onPrepared: options.onPrepared,
+        });
+        return delegation;
+      },
+      revoke: async (cid) => {
+        const result = await this.delegationManager.revokeIssued(cid);
+        if (!result.ok) throw refusal("The node refused to revoke the delegation.", result);
+      },
+    };
   }
 
   /**

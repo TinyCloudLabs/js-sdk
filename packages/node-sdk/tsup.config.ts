@@ -8,6 +8,8 @@ export default defineConfig({
     core: 'src/core.ts',
     'encryption-keys': 'src/encryption-keys.ts',
     'space-hosting': 'src/space-hosting.ts',
+    'delegation-renewal': 'src/delegation-renewal.ts',
+    'delegation-renewal-file-store': 'src/delegation-renewal-file-store.ts',
     'credential-pending-store': 'src/credential-pending-store.ts',
     credentials: 'src/credentials/index.ts',
     'credentials-core': 'src/credentials/core.ts',
@@ -30,6 +32,7 @@ export default defineConfig({
     '@tinycloud/sdk-services/encryption/named-keys',
     './encryption-keys.js',
     './space-hosting.js',
+    './delegation-renewal.js',
     '@tinycloud/node-sdk-wasm',
     '@tinycloud/replica',
     '@tinycloud/replica/sqlite',
@@ -54,7 +57,7 @@ export default defineConfig({
     for (const entry of ['index.cjs', 'core.cjs']) {
       const path = fileURLToPath(new URL(`./dist/${entry}`, import.meta.url));
       let source = await readFile(path, 'utf8');
-      for (const lazy of ['encryption-keys', 'space-hosting']) {
+      for (const lazy of ['encryption-keys', 'space-hosting', 'delegation-renewal']) {
         const esmImport = `import("./${lazy}.js")`;
         if (!source.includes(esmImport)) throw new Error(`${entry} has no ${lazy} import`);
         source = source.replaceAll(esmImport, `import("./${lazy}.cjs")`);
