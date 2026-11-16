@@ -520,12 +520,13 @@ TinyCloud is built on these fundamental principles:
 
 ## Renewing delegations you issued
 
-`tcw.delegationRenewal` has the same `renew`, `renewAll` and `scheduleRenewal` as node-sdk's `node.delegations` (see the node-sdk README for the rules): a renewal is a new delegation to the same delegate with a later expiry, handed to its holder from `onRenewed`. It needs this page's session alive, because the session key signs, and the new delegation never outlives the session. State is kept in memory, so after a page reload an existing successor is found on the node and adopted rather than signed again; the schedule also stops when the session ends. `tcw.delegations` is still the `DelegationManager`.
+`tcw.delegationRenewal` has the same `renew`, `renewAll`, `scheduleRenewal`, `markRenewable` and `stopRenewing` as node-sdk's `node.delegations` (see the node-sdk README for the rules): a renewal is a new delegation to the same delegate with a later expiry, handed to its holder from `onRenewed`; the old one stays valid until its own expiry, and `renewAll` and schedules act only on delegations marked with `markRenewable`. Your page's SESSION KEY signs, inside what the sign-in already approved: nothing prompts the wallet or OpenKey, nothing is escalated, and authority outside the session is refused. A background schedule therefore cannot sign without a live session: when the session is gone or about to end it reports `signer-required` or `parent-expiring` (`onFailure`, then one `onAtRisk`) and the user signs in again. The new delegation never outlives the session. State is kept in memory, so after a page reload an existing, verified successor is found on the node and adopted rather than signed again. `tcw.delegations` is still the `DelegationManager`.
 
 ```ts
+await tcw.delegationRenewal.markRenewable(cid, { until: '30d' });
 const schedule = await tcw.delegationRenewal.scheduleRenewal({
   before: '3d',
-  onRenewed: async ({ grant }) => postToBackend(grant),
+  onRenewed: async ({ grant }) => postToBackend(grant), // the channel the original used
   onFailure: ({ error }) => console.warn(error.code, error.nextStep),
 });
 ```

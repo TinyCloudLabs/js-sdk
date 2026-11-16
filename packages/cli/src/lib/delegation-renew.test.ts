@@ -7,6 +7,7 @@ import {
   MemoryRenewalStateStore,
   type DelegationRenewalApi,
   type RenewalResult,
+  type RenewalSchedule,
   type ScheduleOptions,
 } from "@tinycloud/node-sdk/delegation-renewal";
 import type { PortableDelegation } from "@tinycloud/node-sdk";
@@ -37,36 +38,64 @@ function result(over: Partial<RenewalResult> = {}): RenewalResult {
   };
 }
 
-const PLAN = planRenewal({ all: true, within: "3d", every: "5m" });
+const BASE = { within: "3d", every: "5m" } as const;
+const PLAN = planRenewal({ all: true, ...BASE });
 
 let dir: string;
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), "tc-renew-cli-")); });
 afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
 
+const idleSchedule: RenewalSchedule = {
+  stop: async () => undefined,
+  status: () => ({ running: true, lastCheckAt: undefined, renewals: 0, grants: [] }),
+  runOnce: async () => ({ checked: 0, unmarked: 0, renewed: [], adopted: [], failed: [] }),
+};
+
 function fakeApi(over: Partial<DelegationRenewalApi> = {}): DelegationRenewalApi {
   return {
     renew: async () => result(),
     renewAll: async () => ({ renewed: [], adopted: [], failed: [], skipped: [] }),
-    scheduleRenewal: async () => ({ stop: async () => undefined, status: () => ({ running: true, lastCheckAt: undefined, grants: [] }), runOnce: async () => ({ checked: 0, renewed: [], adopted: [], failed: [] }) }),
+    scheduleRenewal: async () => idleSchedule,
+    markRenewable: async (target) => ({ cid: typeof target === "string" ? target : target.cid, until: new Date("2026-12-16T00:00:00.000Z") }),
+    stopRenewing: async () => undefined,
     ...over,
   };
 }
 
 describe("planRenewal", () => {
   test("needs exactly one of <cid>, --all, --watch", () => {
-    expect(() => planRenewal({ within: "3d", every: "5m" })).toThrow(CLIError);
-    expect(() => planRenewal({ cid: "x", all: true, within: "3d", every: "5m" })).toThrow("one of");
-    expect(() => planRenewal({ all: true, watch: true, within: "3d", every: "5m" })).toThrow("one of");
-    expect(planRenewal({ cid: "x", within: "3d", every: "5m" }).mode).toBe("one");
-    expect(planRenewal({ all: true, within: "3d", every: "5m" }).mode).toBe("all");
-    expect(planRenewal({ watch: true, within: "3d", every: "5m" }).mode).toBe("watch");
+    expect(() => planRenewal({ ...BASE })).toThrow(CLIError);
+    expect(() => planRenewal({ cid: "x", all: true, ...BASE })).toThrow("one of");
+    expect(() => planRenewal({ all: true, watch: true, ...BASE })).toThrow("one of");
+    expect(planRenewal({ cid: "x", ...BASE }).mode).toBe("one");
+    expect(planRenewal({ all: true, ...BASE }).mode).toBe("all");
+    expect(planRenewal({ watch: true, ...BASE }).mode).toBe("watch");
+  });
+
+  test("--keep and --stop name one delegation and exclude each other", () => {
+    expect(planRenewal({ cid: "x", keep: true, ...BASE }).mode).toBe("keep");
+    expect(planRenewal({ cid: "x", stop: true, ...BASE }).mode).toBe("stop");
+    expect(() => planRenewal({ cid: "x", keep: true, stop: true, ...BASE })).toThrow("one of --keep");
+    expect(() => planRenewal({ all: true, keep: true, ...BASE })).toThrow("name one delegation");
+  });
+
+  test("--until and --max-renewals belong to --keep and --watch, with sane values", () => {
+    const keep = planRenewal({ cid: "x", keep: true, until: "7d", maxRenewals: "3", ...BASE });
+    expect(keep.untilMs).toBe(7 * 86_400_000);
+    expect(keep.maxRenewals).toBe(3);
+    expect(planRenewal({ watch: true, until: "2w", ...BASE }).untilMs).toBe(14 * 86_400_000);
+    expect(() => planRenewal({ cid: "x", until: "7d", ...BASE })).toThrow("--keep or --watch");
+    expect(() => planRenewal({ all: true, maxRenewals: "2", ...BASE })).toThrow("--keep or --watch");
+    expect(() => planRenewal({ cid: "x", keep: true, maxRenewals: "0", ...BASE })).toThrow("--max-renewals");
+    expect(() => planRenewal({ cid: "x", keep: true, maxRenewals: "1.5", ...BASE })).toThrow("--max-renewals");
+    expect(() => planRenewal({ cid: "x", keep: true, until: "soon", ...BASE })).toThrow("--until");
   });
 
   test("the terminal choice is explicit: --disable-sub-delegation, --allow-sub-delegation, or unset; never both", () => {
-    expect(planRenewal({ all: true, within: "3d", every: "5m" }).disableSubDelegation).toBeUndefined();
-    expect(planRenewal({ all: true, within: "3d", every: "5m", disableSubDelegation: true }).disableSubDelegation).toBe(true);
-    expect(planRenewal({ all: true, within: "3d", every: "5m", allowSubDelegation: true }).disableSubDelegation).toBe(false);
-    expect(() => planRenewal({ all: true, within: "3d", every: "5m", disableSubDelegation: true, allowSubDelegation: true })).toThrow("one of --disable");
+    expect(planRenewal({ all: true, ...BASE }).disableSubDelegation).toBeUndefined();
+    expect(planRenewal({ all: true, disableSubDelegation: true, ...BASE }).disableSubDelegation).toBe(true);
+    expect(planRenewal({ all: true, allowSubDelegation: true, ...BASE }).disableSubDelegation).toBe(false);
+    expect(() => planRenewal({ all: true, disableSubDelegation: true, allowSubDelegation: true, ...BASE })).toThrow("one of --disable");
   });
 
   test("parses durations and refuses a window a watch could miss or a bad value", () => {
@@ -139,26 +168,53 @@ describe("delivery", () => {
 });
 
 describe("runRenewOnce", () => {
-  test("renews one delegation with the store and options it was given", async () => {
-    let seen: unknown;
+  test("renews one delegation with the store, choice and delivery it was given", async () => {
+    let seen: { target: unknown; options: Record<string, unknown> } | undefined;
     const store = new MemoryRenewalStateStore();
-    const plan = planRenewal({ cid: "bafy-old", within: "3d", every: "5m", expiry: "7d", revokePrevious: true, disableSubDelegation: true });
-    const api = fakeApi({ renew: async (target, options) => { seen = { target, options }; return result(); } });
+    const deliver = async () => undefined;
+    const plan = planRenewal({ cid: "bafy-old", expiry: "7d", revokePrevious: true, disableSubDelegation: true, ...BASE });
+    const api = fakeApi({ renew: async (target, options) => { seen = { target, options: options as Record<string, unknown> }; return result(); } });
 
-    const run = await runRenewOnce(api, plan, store);
+    const run = await runRenewOnce(api, plan, store, deliver);
 
     expect(run.failed).toBe(false);
-    expect(seen).toEqual({ target: "bafy-old", options: { store, revokePrevious: true, expiry: 7 * 86_400_000, disableSubDelegation: true } });
+    expect(seen).toEqual({ target: "bafy-old", options: { store, revokePrevious: true, onRenewed: deliver, expiry: 7 * 86_400_000, disableSubDelegation: true } });
     expect(run.output).toEqual(renewalSummary(result()));
   });
 
-  test("--all reports what renewed, what failed and what it skipped, and a failure makes the run fail", async () => {
+  test("--keep marks the delegation with its horizon and count, and renews nothing", async () => {
+    let seen: unknown;
+    const store = new MemoryRenewalStateStore();
+    const api = fakeApi({
+      markRenewable: async (target, options) => {
+        seen = { target, options };
+        return { cid: "bafy-old", until: new Date("2026-12-16T00:00:00.000Z"), remaining: 3 };
+      },
+      renew: async () => { throw new Error("must not renew"); },
+    });
+
+    const run = await runRenewOnce(api, planRenewal({ cid: "bafy-old", keep: true, until: "30d", maxRenewals: "3", ...BASE }), store);
+
+    expect(seen).toEqual({ target: "bafy-old", options: { store, until: 30 * 86_400_000, maxRenewals: 3 } });
+    expect(run.output).toEqual({ cid: "bafy-old", renewableUntil: "2026-12-16T00:00:00.000Z", renewalsLeft: 3 });
+  });
+
+  test("--stop takes the mark back", async () => {
+    let seen: unknown;
+    const api = fakeApi({ stopRenewing: async (target, options) => { seen = { target, options }; } });
+    const store = new MemoryRenewalStateStore();
+    const run = await runRenewOnce(api, planRenewal({ cid: "bafy-old", stop: true, ...BASE }), store);
+    expect(seen).toEqual({ target: "bafy-old", options: { store } });
+    expect(run.output).toEqual({ cid: "bafy-old", renewable: false });
+  });
+
+  test("--all reports what renewed, what failed (a failed delivery among them) and what it skipped, and a failure makes the run fail", async () => {
     const api = fakeApi({
       renewAll: async () => ({
         renewed: [result()],
         adopted: [],
-        failed: [{ cid: "bafy-bad", error: new DelegationRenewalError("refused", "no", { cid: "bafy-bad" }) }],
-        skipped: [{ cid: "bafy-later", reason: "not-due" }],
+        failed: [{ cid: "bafy-bad", error: new DelegationRenewalError("unexpected", "delivery failed", { cid: "bafy-bad" }) }],
+        skipped: [{ cid: "bafy-later", reason: "not-marked" }],
       }),
     });
 
@@ -167,36 +223,40 @@ describe("runRenewOnce", () => {
     expect(run.failed).toBe(true);
     const output = run.output as { renewed: unknown[]; failed: Array<{ code: string }>; skipped: unknown[] };
     expect(output.renewed).toHaveLength(1);
-    expect(output.failed[0]!.code).toBe("refused");
-    expect(output.skipped).toEqual([{ cid: "bafy-later", reason: "not-due" }]);
+    expect(output.failed[0]!.code).toBe("unexpected");
+    expect(output.skipped).toEqual([{ cid: "bafy-later", reason: "not-marked" }]);
   });
 
-  test("a delivery that fails is reported and fails the run, without losing the renewed grant", async () => {
-    const api = fakeApi({ renewAll: async () => ({ renewed: [result()], adopted: [], failed: [], skipped: [] }) });
-    const run = await runRenewOnce(api, PLAN, new MemoryRenewalStateStore(), async () => { throw new Error("backend down"); });
-    expect(run.failed).toBe(true);
-    const output = run.output as { renewed: unknown[]; deliveryFailed: Array<{ cid: string; message: string }> };
-    expect(output.renewed).toHaveLength(1);
-    expect(output.deliveryFailed).toEqual([{ cid: "bafy-new", message: "The new grant was made but delivery failed." }]);
+  test("--all passes the window and delivery to the SDK, which only touches marked delegations", async () => {
+    let seen: Record<string, unknown> | undefined;
+    const store = new MemoryRenewalStateStore();
+    const deliver = async () => undefined;
+    const api = fakeApi({ renewAll: async (options) => { seen = options as Record<string, unknown>; return { renewed: [], adopted: [], failed: [], skipped: [] }; } });
+    await runRenewOnce(api, planRenewal({ all: true, within: "2d", every: "5m" }), store, deliver);
+    expect(seen).toEqual({ store, revokePrevious: false, onRenewed: deliver, within: 2 * 86_400_000 });
   });
 });
 
 describe("runRenewWatch", () => {
-  test("delivers, reports each event as a line, and stops cleanly when told to", async () => {
-    let captured: ScheduleOptions | undefined;
-    let stopped = false;
+  function scheduling() {
+    const state: { options?: ScheduleOptions; stopped: boolean } = { stopped: false };
     const api = fakeApi({
       scheduleRenewal: async (options) => {
-        captured = options;
-        return { stop: async () => { stopped = true; }, status: () => ({ running: true, lastCheckAt: undefined, grants: [] }), runOnce: async () => ({ checked: 0, renewed: [], adopted: [], failed: [] }) };
+        state.options = options;
+        return { ...idleSchedule, stop: async () => { state.stopped = true; } };
       },
     });
+    return { api, state };
+  }
+
+  test("passes the horizon, count and choice, delivers, reports each event as a line, and stops cleanly when told to", async () => {
+    const { api, state } = scheduling();
     const lines: unknown[] = [];
     const delivered: string[] = [];
     const controller = new AbortController();
     const watching = runRenewWatch(
       api,
-      planRenewal({ watch: true, within: "3d", every: "5m", expiry: "30d", allowSubDelegation: true }),
+      planRenewal({ watch: true, ...BASE, expiry: "30d", until: "14d", maxRenewals: "5", allowSubDelegation: true }),
       new MemoryRenewalStateStore(),
       (line) => lines.push(line),
       controller.signal,
@@ -204,32 +264,50 @@ describe("runRenewWatch", () => {
     );
     await Promise.resolve();
     await Promise.resolve();
+    const options = state.options!;
 
-    expect(captured?.before).toBe(3 * 86_400_000);
-    expect(captured?.every).toBe(300_000);
-    expect(captured?.expiry).toBe(30 * 86_400_000);
-    expect(captured?.disableSubDelegation).toBe(false);
-    await captured!.onRenewed!(result());
-    captured!.onFailure!({ cid: "bafy-old", error: new DelegationRenewalError("node-unreachable", "x") });
-    captured!.onAtRisk!({ cid: "bafy-old", expiresAt: new Date("2026-11-17T00:00:00.000Z"), lastError: new DelegationRenewalError("node-unreachable", "x") });
+    expect(options.before).toBe(3 * 86_400_000);
+    expect(options.every).toBe(300_000);
+    expect(options.expiry).toBe(30 * 86_400_000);
+    expect(options.until).toBe(14 * 86_400_000);
+    expect(options.maxRenewals).toBe(5);
+    expect(options.disableSubDelegation).toBe(false);
+    await options.onRenewed!(result());
+    options.onFailure!({ cid: "bafy-old", error: new DelegationRenewalError("node-unreachable", "x") });
+    options.onAtRisk!({ cid: "bafy-old", expiresAt: new Date("2026-11-17T00:00:00.000Z"), code: "node-unreachable" });
     controller.abort();
     await watching;
 
     expect(delivered).toEqual(["bafy-new"]);
-    expect(stopped).toBe(true);
+    expect(state.stopped).toBe(true);
     expect(lines.map((line) => (line as { event: string }).event)).toEqual(["watching", "renewed", "failed", "at-risk", "stopped"]);
+    expect(lines[3]).toEqual({ event: "at-risk", cid: "bafy-old", expiry: "2026-11-17T00:00:00.000Z", code: "node-unreachable" });
   });
 
-  test("a delivery that rejects is not reported as renewed, so the schedule retries it", async () => {
-    let captured: ScheduleOptions | undefined;
-    const api = fakeApi({ scheduleRenewal: async (options) => { captured = options; return { stop: async () => undefined, status: () => ({ running: true, lastCheckAt: undefined, grants: [] }), runOnce: async () => ({ checked: 0, renewed: [], adopted: [], failed: [] }) }; } });
+  test("ends by itself when the schedule reaches its horizon", async () => {
+    const { api, state } = scheduling();
     const lines: unknown[] = [];
-    const controller = new AbortController();
-    const watching = runRenewWatch(api, planRenewal({ watch: true, within: "3d", every: "5m" }), new MemoryRenewalStateStore(), (line) => lines.push(line), controller.signal, async () => { throw new Error("down"); });
+    const watching = runRenewWatch(api, planRenewal({ watch: true, ...BASE }), new MemoryRenewalStateStore(), (line) => lines.push(line), new AbortController().signal);
     await Promise.resolve();
     await Promise.resolve();
 
-    await expect(captured!.onRenewed!(result())).rejects.toThrow("down");
+    await state.options!.onEnded!("until");
+    await watching;
+
+    expect(state.stopped).toBe(true);
+    expect(lines.map((line) => (line as { event: string }).event)).toEqual(["watching", "ended", "stopped"]);
+    expect(lines[1]).toEqual({ event: "ended", reason: "until" });
+  });
+
+  test("a delivery that rejects is not reported as renewed, so the SDK keeps the grant and retries", async () => {
+    const { api, state } = scheduling();
+    const lines: unknown[] = [];
+    const controller = new AbortController();
+    const watching = runRenewWatch(api, planRenewal({ watch: true, ...BASE }), new MemoryRenewalStateStore(), (line) => lines.push(line), controller.signal, async () => { throw new Error("down"); });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    await expect(state.options!.onRenewed!(result())).rejects.toThrow("down");
     controller.abort();
     await watching;
 

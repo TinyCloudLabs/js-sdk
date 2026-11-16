@@ -8095,6 +8095,8 @@ export class TinyCloudNode {
     return {
       renew: async (grant, options) => (await this.delegationRenewal()).renew(grant, options),
       renewAll: async (options) => (await this.delegationRenewal()).renewAll(options),
+      markRenewable: async (grant, options) => (await this.delegationRenewal()).markRenewable(grant, options),
+      stopRenewing: async (grant, options) => (await this.delegationRenewal()).stopRenewing(grant, options),
       scheduleRenewal: async (options) => {
         const schedule = (await this.delegationRenewal()).scheduleRenewal(options);
         this.renewalSchedules.add(schedule);

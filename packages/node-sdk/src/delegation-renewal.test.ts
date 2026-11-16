@@ -15,6 +15,7 @@ const NOW = Date.UTC(2026, 10, 16, 12, 0, 0);
 const SPACE = "tinycloud:pkh:eip155:1:0x71C7656EC7ab88b098defB751B7401B5f6d8976F:applications";
 const NOTES = `${SPACE}/kv/notes/`;
 const DELEGATE = "did:key:z6MkDelegate";
+const ISSUER = "did:key:z6MkIssuer";
 
 type Resources = AccountDelegationRecord["resources"];
 
@@ -25,7 +26,7 @@ function record(cid: string, over: Partial<AccountDelegationRecord> & { endsInMs
   return {
     cid,
     direction: "granted",
-    delegatorDid: "did:key:z6MkIssuer",
+    delegatorDid: ISSUER,
     delegateDid: DELEGATE,
     resources: [{ resource: NOTES, actions: ["tinycloud.kv/get", "tinycloud.kv/put"], caveats: [] }],
     parents: ["bafy-session"],
@@ -43,6 +44,7 @@ interface Rig {
   records: AccountDelegationRecord[];
   issued: Array<{ did: string; permissions: PermissionEntry[]; expiry: number; disableSubDelegation: boolean }>;
   revoked: string[];
+  lists: { count: number };
   control: {
     parent: { expiresAt: Date | null } | undefined;
     allowsSub: boolean | undefined;
@@ -53,6 +55,8 @@ interface Rig {
     mutate?: (successor: AccountDelegationRecord) => AccountDelegationRecord;
     /** Runs inside issue, before the successor exists. */
     beforeActivate?: () => Promise<void> | void;
+    /** Runs on every listing, with its 1-based number, before it is returned. */
+    onList?: (n: number) => void;
   };
 }
 
@@ -61,6 +65,7 @@ function rig(initial: AccountDelegationRecord[]): Rig {
   const records = [...initial];
   const issued: Rig["issued"] = [];
   const revoked: string[] = [];
+  const lists = { count: 0 };
   const control: Rig["control"] = {
     parent: { expiresAt: new Date(NOW + 400 * DAY) },
     allowsSub: true,
@@ -69,11 +74,13 @@ function rig(initial: AccountDelegationRecord[]): Rig {
     revokeError: undefined,
   };
   const host: DelegationRenewalHost = {
-    issuerDid: () => "did:key:z6MkIssuer",
+    issuerDid: () => ISSUER,
     now: () => clock.now,
     parent: () => control.parent,
     listIssued: async () => {
       if (control.listError !== undefined) throw control.listError;
+      lists.count += 1;
+      control.onList?.(lists.count);
       return records.map((item) => ({ ...item }));
     },
     allowsSubDelegation: async () => control.allowsSub,
@@ -102,14 +109,14 @@ function rig(initial: AccountDelegationRecord[]): Rig {
       if (found) found.status = "revoked";
     },
   };
-  return { host, clock, records, issued, revoked, control };
+  return { host, clock, records, issued, revoked, lists, control };
 }
 
 function engine(r: Rig, store: RenewalStateStore = new MemoryRenewalStateStore()) {
   return { api: createDelegationRenewal(r.host, { store, random: () => 0.5, timers: { setTimeout: () => ({}), clearTimeout: () => undefined } }), store };
 }
 
-const keyOf = (cid: string) => `did:key:z6MkIssuer|${cid}`;
+const keyOf = (cid: string) => `${ISSUER}|${cid}`;
 
 async function codeOf(promise: Promise<unknown>): Promise<DelegationRenewalError> {
   try {
@@ -122,7 +129,7 @@ async function codeOf(promise: Promise<unknown>): Promise<DelegationRenewalError
 }
 
 describe("renew", () => {
-  test("signs a new grant for the same delegate with the same authority, and leaves the old one to expire", async () => {
+  test("signs a new grant for the same delegate with the same authority, and leaves the old one valid until it expires", async () => {
     const r = rig([record("old")]);
     const { api } = engine(r);
 
@@ -139,23 +146,8 @@ describe("renew", () => {
     expect(result.expiresAt.getTime()).toBe(NOW + 30 * DAY);
     expect(r.issued[0]!.disableSubDelegation).toBe(false);
     expect(r.revoked).toEqual([]);
+    expect(r.records.find((item) => item.cid === "old")?.status).toBe("active");
     expect(result.previousRevoked).toBe(false);
-  });
-
-  test("remembers the renewal in the store it is given, for renew and renewAll alike, and a second engine over it adopts", async () => {
-    const r = rig([
-      record("one", { endsInMs: 1 * DAY }),
-      record("two", { endsInMs: 1 * DAY, resources: [{ resource: `${SPACE}/kv/other/`, actions: ["tinycloud.kv/get"], caveats: [] }] }),
-    ]);
-    const mine = new MemoryRenewalStateStore();
-    await engine(r).api.renew("one", { store: mine });
-    await engine(r).api.renewAll({ store: mine });
-
-    expect((await mine.read(keyOf("one")))?.successor?.cid).toBe("bafy-successor-1");
-    expect((await mine.read(keyOf("two")))?.successor?.cid).toBe("bafy-successor-2");
-    const later = await engine(r).api.renew("one", { store: mine });
-    expect(later.outcome).toBe("adopted-existing");
-    expect(r.issued).toHaveLength(2);
   });
 
   test("an explicit expiry sets the new lifetime", async () => {
@@ -181,6 +173,33 @@ describe("renew", () => {
     expect(done?.successor?.verified).toBe(true);
   });
 
+  test("the state holds CIDs, times, codes and intent only: no grant, no scope, no message", async () => {
+    const r = rig([record("old")]);
+    r.control.allowsSub = undefined;
+    const { api, store } = engine(r);
+    await codeOf(api.renew("old"));
+    await api.renew("old", { disableSubDelegation: true });
+
+    for (const cid of ["old", "bafy-successor-1"]) {
+      const text = JSON.stringify(await store.read(keyOf(cid)));
+      expect(text).not.toContain("grant");
+      expect(text).not.toContain("kv/get");
+      expect(text).not.toContain(NOTES);
+      expect(text).not.toContain(DELEGATE);
+    }
+    const failed = await store.read(keyOf("old"));
+    expect(failed?.lastError).toBeUndefined(); // direct renew() does not record schedule failures
+    const schedule = api.scheduleRenewal({ before: "3d", every: "5m" });
+    const refused = rig([record("c", { endsInMs: 1 * DAY, resources: [{ resource: NOTES, actions: ["tinycloud.kv/get"], caveats: [{ a: 1 }] }] })]);
+    const other = engine(refused);
+    await other.api.markRenewable("c");
+    const second = other.api.scheduleRenewal({ before: "3d", every: "5m" });
+    await second.runOnce();
+    expect(Object.keys((await other.store.read(keyOf("c")))!.lastError!).sort()).toEqual(["at", "code"]);
+    await schedule.stop();
+    await second.stop();
+  });
+
   test("when the record cannot be written the successor is not activated", async () => {
     const r = rig([record("old")]);
     const inner = new MemoryRenewalStateStore();
@@ -202,20 +221,30 @@ describe("renew", () => {
     expect(r.records.filter((item) => item.cid.startsWith("bafy-successor"))).toHaveLength(0);
   });
 
-  test("a second call adopts the successor instead of signing again, also from a new engine over the same store", async () => {
-    const r = rig([record("old")]);
-    const store = new MemoryRenewalStateStore();
-    await engine(r, store).api.renew("old");
+  test("remembers the renewal in the store it is given and a second engine over it adopts without signing again", async () => {
+    const r = rig([record("one", { endsInMs: 1 * DAY })]);
+    const mine = new MemoryRenewalStateStore();
+    await engine(r).api.renew("one", { store: mine });
 
-    const again = await engine(r, store).api.renew("old");
-
+    expect((await mine.read(keyOf("one")))?.successor?.cid).toBe("bafy-successor-1");
+    const later = await engine(r).api.renew("one", { store: mine });
+    expect(later.outcome).toBe("adopted-existing");
+    expect(later.successorCid).toBe("bafy-successor-1");
     expect(r.issued).toHaveLength(1);
-    expect(again.outcome).toBe("adopted-existing");
-    expect(again.successorCid).toBe("bafy-successor-1");
-    expect(again.grant?.cid).toBe("bafy-successor-1");
   });
 
-  test("adopts a successor a crashed run activated without recording it", async () => {
+  test("a second call adopts the successor it already handed over; the hand-over is the first result", async () => {
+    const r = rig([record("old")]);
+    const { api } = engine(r);
+    const first = await api.renew("old");
+    const again = await api.renew("old");
+    expect(first.grant?.cid).toBe("bafy-successor-1");
+    expect(again.outcome).toBe("adopted-existing");
+    expect(again.grant).toBeUndefined();
+    expect(r.issued).toHaveLength(1);
+  });
+
+  test("adopts a verified successor a crashed run activated without recording it", async () => {
     const r = rig([record("old"), record("sibling", { endsInMs: 30 * DAY, issuedAt: new Date(NOW - 1000) })]);
     const { api } = engine(r);
 
@@ -227,18 +256,21 @@ describe("renew", () => {
     expect(result.grant).toBeUndefined();
   });
 
-  test("does not adopt a grant with different authority or a different delegate", async () => {
+  test("does not adopt a lookalike: different authority, delegate or issuer; the issuer case is reported by code only", async () => {
     const r = rig([
       record("old"),
       record("narrower", { endsInMs: 30 * DAY, resources: [{ resource: NOTES, actions: ["tinycloud.kv/get"], caveats: [] }] }),
       record("other-holder", { endsInMs: 30 * DAY, delegateDid: "did:key:z6MkSomeoneElse" }),
+      record("forged", { endsInMs: 30 * DAY, delegatorDid: "did:key:z6MkAnotherIssuer" }),
     ]);
     const { api } = engine(r);
+    const ignored: Array<{ cid: string; reason: string }> = [];
 
-    const result = await api.renew("old");
+    const result = await api.renew("old", { onIgnored: (info) => { ignored.push(info); } });
 
     expect(result.outcome).toBe("renewed");
     expect(r.issued).toHaveLength(1);
+    expect(ignored).toEqual([{ cid: "forged", reason: "issuer-mismatch" }]);
   });
 
   test("a grant is renewed again when the existing successor ends well before the requested lifetime", async () => {
@@ -269,7 +301,7 @@ describe("renew", () => {
 
     expect(error.code).toBe("parent-expiring");
     expect(error.retryable).toBe(true);
-    expect(error.nextStep).toContain("session");
+    expect(error.nextStep).toContain("Sign in");
     expect(r.issued).toHaveLength(0);
   });
 
@@ -317,7 +349,9 @@ describe("renew", () => {
     // A schedule carries the same choice for grants it has never renewed.
     const fresh = rig([record("other", { endsInMs: 1 * DAY })]);
     fresh.control.allowsSub = undefined;
-    const schedule = engine(fresh).api.scheduleRenewal({ before: "3d", every: "5m", disableSubDelegation: false });
+    const freshEngine = engine(fresh);
+    await freshEngine.api.markRenewable("other");
+    const schedule = freshEngine.api.scheduleRenewal({ before: "3d", every: "5m", disableSubDelegation: false });
     expect((await schedule.runOnce()).renewed).toHaveLength(1);
     expect(fresh.issued[0]!.disableSubDelegation).toBe(false);
     await schedule.stop();
@@ -351,6 +385,36 @@ describe("renew", () => {
     expect(revoked.issued).toHaveLength(0);
   });
 
+  test("never brings back what was withdrawn: a revoked grant, or one under a revoked ancestor, is refused and unmarked", async () => {
+    for (const status of ["revoked", "ancestor_revoked"] as const) {
+      const r = rig([record("old", { endsInMs: 1 * DAY })]);
+      const { api, store } = engine(r);
+      await api.markRenewable("old");
+      r.records[0]!.status = status;
+
+      const error = await codeOf(api.renew("old"));
+
+      expect(error.code).toBe("revoked");
+      expect(r.issued).toHaveLength(0);
+      expect((await store.read(keyOf("old")))?.renewable).toBeUndefined();
+    }
+  });
+
+  test("reads the grant's status right before signing: a revocation between the schedule's look and the signing wins", async () => {
+    const r = rig([record("old", { endsInMs: 1 * DAY })]);
+    const { api, store } = engine(r);
+    await api.markRenewable("old");
+    // markRenewable listed once; renewAll lists once to find what is due; the owner revokes before the renewal's own, fresh listing.
+    r.control.onList = (n) => { if (n === 3) r.records[0]!.status = "revoked"; };
+
+    const result = await api.renewAll({ within: "3d" });
+
+    expect(result.renewed).toEqual([]);
+    expect(result.failed.map((failure) => failure.error.code)).toEqual(["revoked"]);
+    expect(r.issued).toHaveLength(0);
+    expect((await store.read(keyOf("old")))?.renewable).toBeUndefined();
+  });
+
   test("maps what the host throws onto stable codes without copying its message", async () => {
     const down = rig([record("old")]);
     down.control.issueError = Object.assign(new Error("secret-token-in-url"), { status: 503 });
@@ -369,16 +433,22 @@ describe("renew", () => {
     expect(unexpected.message).not.toContain("payload");
   });
 
-  test("a successor that does not match the old authority is revoked and never returned", async () => {
-    const r = rig([record("old")]);
-    r.control.mutate = (successor) => ({ ...successor, resources: [{ ...successor.resources[0]!, actions: [...successor.resources[0]!.actions, "tinycloud.kv/del"] }] });
-    const { api, store } = engine(r);
+  test("a successor that does not match the old authority, delegate or issuer is revoked and never returned", async () => {
+    for (const mutate of [
+      (successor: AccountDelegationRecord) => ({ ...successor, resources: [{ ...successor.resources[0]!, actions: [...successor.resources[0]!.actions, "tinycloud.kv/del"] }] }),
+      (successor: AccountDelegationRecord) => ({ ...successor, delegateDid: "did:key:z6MkSomeoneElse" }),
+      (successor: AccountDelegationRecord) => ({ ...successor, delegatorDid: "did:key:z6MkAnotherIssuer" }),
+    ]) {
+      const r = rig([record("old")]);
+      r.control.mutate = mutate;
+      const { api, store } = engine(r);
 
-    const error = await codeOf(api.renew("old"));
+      const error = await codeOf(api.renew("old"));
 
-    expect(error.code).toBe("refused");
-    expect(r.revoked).toEqual(["bafy-successor-1"]);
-    expect((await store.read(keyOf("old")))?.successor).toBeUndefined();
+      expect(error.code).toBe("refused");
+      expect(r.revoked).toEqual(["bafy-successor-1"]);
+      expect((await store.read(keyOf("old")))?.successor).toBeUndefined();
+    }
   });
 
   test("revokePrevious revokes the old grant once the successor is recorded; a refusal does not fail the renewal", async () => {
@@ -395,17 +465,114 @@ describe("renew", () => {
     expect(kept.outcome).toBe("renewed");
     expect(kept.previousRevoked).toBe(false);
   });
+
+  test("onRenewed receives the new grant before it counts as handed over; a rejection keeps it in memory for the next try", async () => {
+    const r = rig([record("old")]);
+    const { api, store } = engine(r);
+    let calls = 0;
+    const onRenewed = (result: { successorCid: string; grant?: PortableDelegation }) => {
+      calls += 1;
+      expect(result.grant?.cid).toBe("bafy-successor-1");
+      if (calls === 1) throw new Error("backend down");
+    };
+
+    expect((await codeOf(api.renew("old", { onRenewed }))).code).toBe("unexpected");
+    expect((await store.read(keyOf("old")))?.successor?.deliveredAt).toBeUndefined();
+
+    const retried = await api.renew("old", { onRenewed });
+    expect(retried.outcome).toBe("adopted-existing");
+    expect(r.issued).toHaveLength(1);
+    expect(calls).toBe(2);
+    expect((await store.read(keyOf("old")))?.successor?.deliveredAt).toBeString();
+  });
+
+  test("a new grant that was never handed over and survives only on the node is withdrawn and replaced, not recovered from disk", async () => {
+    const r = rig([record("old")]);
+    const store = new MemoryRenewalStateStore();
+    await codeOf(engine(r, store).api.renew("old", { onRenewed: () => { throw new Error("down"); } }));
+
+    // A new process: the in-memory copy is gone; the state holds no bytes.
+    const delivered: string[] = [];
+    const next = await engine(r, store).api.renew("old", { onRenewed: (result) => { delivered.push(result.grant!.cid); } });
+
+    expect(r.revoked).toContain("bafy-successor-1");
+    expect(next.outcome).toBe("renewed");
+    expect(next.successorCid).toBe("bafy-successor-2");
+    expect(delivered).toEqual(["bafy-successor-2"]);
+  });
+});
+
+describe("marking grants renewable", () => {
+  test("a mark carries a date (default 30 days) and an optional renewal count, and can be taken back", async () => {
+    const r = rig([record("a")]);
+    const { api, store } = engine(r);
+
+    const mark = await api.markRenewable("a");
+    expect(mark.until.getTime()).toBe(NOW + 30 * DAY);
+    expect(mark.remaining).toBeUndefined();
+    const counted = await api.markRenewable({ cid: "a" }, { until: "7d", maxRenewals: 2 });
+    expect(counted.until.getTime()).toBe(NOW + 7 * DAY);
+    expect(counted.remaining).toBe(2);
+    expect((await store.read(keyOf("a")))?.renewable).toEqual({ until: new Date(NOW + 7 * DAY).toISOString(), remaining: 2 });
+
+    await api.stopRenewing("a");
+    expect((await store.read(keyOf("a")))?.renewable).toBeUndefined();
+    await api.stopRenewing("a");
+  });
+
+  test("refuses to mark what cannot be renewed, and bad arguments", async () => {
+    const r = rig([
+      record("revoked", { status: "revoked" }),
+      record("secret", { resources: [{ resource: `${SPACE.replace(":applications", ":secrets")}/kv/vault/`, actions: ["tinycloud.kv/get"], caveats: [] }] }),
+    ]);
+    const { api } = engine(r);
+    expect((await codeOf(api.markRenewable("revoked"))).code).toBe("revoked");
+    expect((await codeOf(api.markRenewable("secret"))).code).toBe("refused");
+    expect((await codeOf(api.markRenewable("nope"))).code).toBe("not-found");
+    await expect(api.markRenewable("revoked", { maxRenewals: 0 })).rejects.toThrow("maxRenewals");
+    await expect(api.markRenewable("revoked", { until: new Date(NOW - 1000) })).rejects.toThrow("past");
+  });
+
+  test("the mark passes to each successor with one renewal fewer and ends at zero", async () => {
+    const r = rig([record("a", { endsInMs: 1 * DAY })]);
+    const { api, store } = engine(r);
+    await api.markRenewable("a", { maxRenewals: 2, until: "60d" });
+
+    const one = await api.renew("a");
+    expect((await store.read(keyOf(one.successorCid)))?.renewable?.remaining).toBe(1);
+    r.records.find((item) => item.cid === one.successorCid)!.expiresAt = new Date(NOW + 1 * DAY);
+    const two = await api.renew(one.successorCid, { expiry: "30d" });
+    expect((await store.read(keyOf(two.successorCid)))?.renewable).toBeUndefined();
+  });
+
+  test("a date-only mark passes to the successor unchanged", async () => {
+    const r = rig([record("a", { endsInMs: 1 * DAY })]);
+    const { api, store } = engine(r);
+    const mark = await api.markRenewable("a", { until: "20d" });
+    const one = await api.renew("a");
+    expect((await store.read(keyOf(one.successorCid)))?.renewable).toEqual({ until: mark.until.toISOString() });
+  });
+
+  test("a hand-made renewal of an unmarked grant leaves no mark behind", async () => {
+    const r = rig([record("a")]);
+    const { api, store } = engine(r);
+    const one = await api.renew("a");
+    expect((await store.read(keyOf(one.successorCid)))?.renewable).toBeUndefined();
+  });
 });
 
 describe("renewAll", () => {
-  test("renews the active grants ending inside the window and says why it skipped the others", async () => {
+  test("renews the marked active grants ending inside the window and says why it skipped the others", async () => {
     const r = rig([
       record("due", { endsInMs: 1 * DAY }),
       record("later", { endsInMs: 20 * DAY }),
       record("expired", { endsInMs: -1 * DAY, status: "expired" }),
       record("filtered", { endsInMs: 1 * DAY, delegateDid: "did:key:z6MkOther" }),
+      record("unmarked", { endsInMs: 1 * DAY, resources: [{ resource: `${SPACE}/kv/other/`, actions: ["tinycloud.kv/get"], caveats: [] }] }),
     ]);
     const { api } = engine(r);
+    await api.markRenewable("due");
+    await api.markRenewable("later");
 
     const result = await api.renewAll({ within: "3d", filter: (item) => item.delegateDid === DELEGATE });
 
@@ -415,7 +582,38 @@ describe("renewAll", () => {
       { cid: "later", reason: "not-due" },
       { cid: "expired", reason: "inactive" },
       { cid: "filtered", reason: "filtered" },
+      { cid: "unmarked", reason: "not-marked" },
     ]));
+  });
+
+  test("never every issued grant: with no mark, nothing is renewed", async () => {
+    const r = rig([record("a", { endsInMs: 1 * DAY })]);
+    const result = await engine(r).api.renewAll();
+    expect(result.renewed).toEqual([]);
+    expect(result.skipped).toEqual([{ cid: "a", reason: "not-marked" }]);
+    expect(r.issued).toHaveLength(0);
+  });
+
+  test("a mark past its date or out of renewals no longer renews", async () => {
+    const r = rig([record("a", { endsInMs: 1 * DAY })]);
+    const { api } = engine(r);
+    await api.markRenewable("a", { until: "2d" });
+    r.clock.now += 3 * DAY;
+    r.records[0]!.expiresAt = new Date(r.clock.now + 1 * DAY);
+    expect((await api.renewAll()).skipped).toEqual([{ cid: "a", reason: "not-marked" }]);
+  });
+
+  test("one failing grant does not stop the others", async () => {
+    const r = rig([
+      record("caveated", { endsInMs: 1 * DAY, resources: [{ resource: NOTES, actions: ["tinycloud.kv/get"], caveats: [{ a: 1 }] }] }),
+      record("fine", { endsInMs: 1 * DAY, resources: [{ resource: `${SPACE}/kv/fine/`, actions: ["tinycloud.kv/get"], caveats: [] }] }),
+    ]);
+    const { api } = engine(r);
+    await api.markRenewable("caveated");
+    await api.markRenewable("fine");
+    const result = await api.renewAll();
+    expect(result.renewed.map((item) => item.supersedes)).toEqual(["fine"]);
+    expect(result.failed.map((item) => [item.cid, item.error.code])).toEqual([["caveated", "refused"]]);
   });
 
   test("secret grants are never renewed in the background: skipped by renewAll and the schedule, refused by renew", async () => {
@@ -433,26 +631,22 @@ describe("renewAll", () => {
     expect(error.message).toContain("owner approves");
     expect(r.issued).toHaveLength(0);
   });
-
-  test("one failing grant does not stop the others", async () => {
-    const r = rig([
-      record("caveated", { endsInMs: 1 * DAY, resources: [{ resource: NOTES, actions: ["tinycloud.kv/get"], caveats: [{ a: 1 }] }] }),
-      record("fine", { endsInMs: 1 * DAY }),
-    ]);
-    const result = await engine(r).api.renewAll();
-    expect(result.renewed.map((item) => item.supersedes)).toEqual(["fine"]);
-    expect(result.failed.map((item) => [item.cid, item.error.code])).toEqual([["caveated", "refused"]]);
-  });
 });
 
 describe("scheduleRenewal", () => {
   const SCHEDULE = { before: "3d", every: "5m", backoff: { baseMs: 1000, maxMs: 8000 } } as const;
 
-  test("renews what is due, hands the new grant over once, and does not redeliver or renew again", async () => {
+  async function marked(r: Rig, cid = "due", store?: RenewalStateStore) {
+    const e = engine(r, store);
+    await e.api.markRenewable(cid);
+    return e;
+  }
+
+  test("renews what is marked and due, hands the new grant over once, and does not redeliver or renew again", async () => {
     const r = rig([record("due", { endsInMs: 1 * DAY })]);
-    const { api } = engine(r);
+    const { api } = await marked(r);
     const delivered: string[] = [];
-    const schedule = await api.scheduleRenewal({ ...SCHEDULE, onRenewed: (result) => { delivered.push(result.successorCid); } });
+    const schedule = api.scheduleRenewal({ ...SCHEDULE, onRenewed: (result) => { delivered.push(result.successorCid); } });
 
     const first = await schedule.runOnce();
     const second = await schedule.runOnce();
@@ -465,12 +659,22 @@ describe("scheduleRenewal", () => {
     await schedule.stop();
   });
 
-  test("a delivery that fails keeps the successor, retries delivery without signing again, and revokes nothing", async () => {
+  test("grants the issuer never marked are left alone and counted", async () => {
+    const r = rig([record("a", { endsInMs: 1 * DAY })]);
+    const schedule = engine(r).api.scheduleRenewal(SCHEDULE);
+    const report = await schedule.runOnce();
+    expect(report.unmarked).toBe(1);
+    expect(report.checked).toBe(0);
+    expect(r.issued).toHaveLength(0);
+    await schedule.stop();
+  });
+
+  test("a delivery that fails keeps the successor, retries delivery without signing again, and revokes nothing until delivered", async () => {
     const r = rig([record("due", { endsInMs: 1 * DAY })]);
-    const { api } = engine(r);
+    const { api } = await marked(r);
     let attempts = 0;
     const failures: DelegationRenewalError[] = [];
-    const schedule = await api.scheduleRenewal({
+    const schedule = api.scheduleRenewal({
       ...SCHEDULE,
       revokePrevious: true,
       onRenewed: () => { attempts += 1; if (attempts === 1) throw new Error("backend down"); },
@@ -492,27 +696,31 @@ describe("scheduleRenewal", () => {
     await schedule.stop();
   });
 
-  test("a restart after the grant was made but before delivery hands the same grant over once more", async () => {
+  test("after a restart a grant that was made but never handed over is withdrawn and replaced, then handed over", async () => {
     const r = rig([record("due", { endsInMs: 1 * DAY })]);
     const store = new MemoryRenewalStateStore();
-    await engine(r, store).api.renew("due");
+    const before = await marked(r, "due", store);
+    const first = before.api.scheduleRenewal({ ...SCHEDULE, onRenewed: () => { throw new Error("down"); } });
+    await first.runOnce();
+    await first.stop();
 
-    const delivered: Array<string | undefined> = [];
-    const schedule = await engine(r, store).api.scheduleRenewal({ ...SCHEDULE, onRenewed: (result) => { delivered.push(result.grant?.cid); } });
-    await schedule.runOnce();
-    await schedule.runOnce();
+    const delivered: string[] = [];
+    const after = engine(r, store);
+    const second = after.api.scheduleRenewal({ ...SCHEDULE, onRenewed: (result) => { delivered.push(result.successorCid); } });
+    r.clock.now += 10 * 60_000;
+    await second.runOnce();
 
-    expect(r.issued).toHaveLength(1);
-    expect(delivered).toEqual(["bafy-successor-1"]);
-    await schedule.stop();
+    expect(r.revoked).toContain("bafy-successor-1");
+    expect(delivered).toEqual(["bafy-successor-2"]);
+    await second.stop();
   });
 
   test("backs off after a retryable failure and surfaces it", async () => {
     const r = rig([record("due", { endsInMs: 1 * DAY })]);
     r.control.issueError = Object.assign(new Error("x"), { status: 503 });
-    const { api, store } = engine(r);
+    const { api, store } = await marked(r);
     const failures: Array<{ code: string; retryAt?: Date }> = [];
-    const schedule = await api.scheduleRenewal({ ...SCHEDULE, onFailure: ({ error, retryAt }) => { failures.push({ code: error.code, ...(retryAt ? { retryAt } : {}) }); } });
+    const schedule = api.scheduleRenewal({ ...SCHEDULE, onFailure: ({ error, retryAt }) => { failures.push({ code: error.code, ...(retryAt ? { retryAt } : {}) }); } });
 
     await schedule.runOnce();
     await schedule.runOnce();
@@ -538,9 +746,9 @@ describe("scheduleRenewal", () => {
 
   test("stops retrying a grant that cannot change, until someone renews it by hand", async () => {
     const r = rig([record("due", { endsInMs: 1 * DAY, resources: [{ resource: NOTES, actions: ["tinycloud.kv/get"], caveats: [{ a: 1 }] }] })]);
-    const { api } = engine(r);
+    const { api } = await marked(r);
     const failures: string[] = [];
-    const schedule = await api.scheduleRenewal({ ...SCHEDULE, onFailure: ({ error }) => { failures.push(error.code); } });
+    const schedule = api.scheduleRenewal({ ...SCHEDULE, onFailure: ({ error }) => { failures.push(error.code); } });
 
     await schedule.runOnce();
     r.clock.now += 60 * 60_000;
@@ -551,25 +759,43 @@ describe("scheduleRenewal", () => {
     await schedule.stop();
   });
 
-  test("announces once that a grant is at risk, with the last error", async () => {
+  test("a grant revoked while scheduled is unmarked and never renewed again", async () => {
+    const r = rig([record("due", { endsInMs: 1 * DAY })]);
+    const { api, store } = await marked(r);
+    r.control.onList = (n) => { if (n === 3) r.records[0]!.status = "revoked"; };
+    const failures: string[] = [];
+    const schedule = api.scheduleRenewal({ ...SCHEDULE, onFailure: ({ error }) => { failures.push(error.code); } });
+
+    await schedule.runOnce();
+    await schedule.runOnce();
+
+    expect(failures).toEqual(["revoked"]);
+    expect(r.issued).toHaveLength(0);
+    expect((await store.read(keyOf("due")))?.renewable).toBeUndefined();
+    await schedule.stop();
+  });
+
+  test("announces once that a grant is at risk, with its CID, expiry and the last error code only", async () => {
     const r = rig([record("due", { endsInMs: 12 * 60 * 60_000 })]);
     r.control.issueError = Object.assign(new Error("x"), { status: 503 });
-    const { api } = engine(r);
-    const atRisk: Array<{ cid: string; code?: string }> = [];
-    const schedule = await api.scheduleRenewal({ ...SCHEDULE, onAtRisk: ({ cid, lastError }) => { atRisk.push({ cid, ...(lastError ? { code: lastError.code } : {}) }); } });
+    const { api } = await marked(r);
+    const atRisk: Array<Record<string, unknown>> = [];
+    const schedule = api.scheduleRenewal({ ...SCHEDULE, onAtRisk: (info) => { atRisk.push({ ...info }); } });
 
     await schedule.runOnce();
     r.clock.now += 5000;
     await schedule.runOnce();
 
-    expect(atRisk).toEqual([{ cid: "due", code: "node-unreachable" }]);
+    expect(atRisk).toHaveLength(1);
+    expect(Object.keys(atRisk[0]!).sort()).toEqual(["cid", "code", "expiresAt"]);
+    expect(atRisk[0]).toMatchObject({ cid: "due", code: "node-unreachable" });
     await schedule.stop();
   });
 
-  test("not-due grants are left alone and listed as ok", async () => {
+  test("a marked grant that is not due yet is left alone and listed as ok", async () => {
     const r = rig([record("later", { endsInMs: 20 * DAY })]);
-    const { api } = engine(r);
-    const schedule = await api.scheduleRenewal(SCHEDULE);
+    const { api } = await marked(r, "later");
+    const schedule = api.scheduleRenewal(SCHEDULE);
     const report = await schedule.runOnce();
     expect(report.checked).toBe(1);
     expect(report.renewed).toHaveLength(0);
@@ -579,10 +805,10 @@ describe("scheduleRenewal", () => {
 
   test("reports a node that cannot be listed and keeps going", async () => {
     const r = rig([record("due", { endsInMs: 1 * DAY })]);
+    const { api } = await marked(r);
     r.control.listError = Object.assign(new Error("x"), { status: 502 });
-    const { api } = engine(r);
     const failures: Array<string | undefined> = [];
-    const schedule = await api.scheduleRenewal({ ...SCHEDULE, onFailure: ({ cid, error }) => { failures.push(cid, error.code); } });
+    const schedule = api.scheduleRenewal({ ...SCHEDULE, onFailure: ({ cid, error }) => { failures.push(cid, error.code); } });
 
     const report = await schedule.runOnce();
     expect(report.failed[0]?.cid).toBeUndefined();
@@ -593,13 +819,15 @@ describe("scheduleRenewal", () => {
     await schedule.stop();
   });
 
-  test("refuses a window the schedule could miss, and a handler that throws does not stop it", async () => {
+  test("refuses a window the schedule could miss, a horizon already past, and a bad count; a handler that throws does not stop it", async () => {
     const r = rig([record("due", { endsInMs: 1 * DAY })]);
-    const { api } = engine(r);
+    const { api } = await marked(r);
     expect(() => api.scheduleRenewal({ before: "5m", every: "5m" })).toThrow("at least twice");
+    expect(() => api.scheduleRenewal({ until: new Date(NOW - 1) })).toThrow("past");
+    expect(() => api.scheduleRenewal({ maxRenewals: 0 })).toThrow("maxRenewals");
 
     r.control.issueError = Object.assign(new Error("x"), { status: 503 });
-    const schedule = await api.scheduleRenewal({ ...SCHEDULE, onFailure: () => { throw new Error("handler broke"); } });
+    const schedule = api.scheduleRenewal({ ...SCHEDULE, onFailure: () => { throw new Error("handler broke"); } });
     await schedule.runOnce();
     r.control.issueError = undefined;
     r.clock.now += 10_000;
@@ -607,10 +835,48 @@ describe("scheduleRenewal", () => {
     await schedule.stop();
   });
 
+  test("there is no unbounded schedule: it ends itself at `until` (default 30 days)", async () => {
+    const r = rig([record("due", { endsInMs: 1 * DAY })]);
+    const { api } = await marked(r);
+    const ended: string[] = [];
+    const schedule = api.scheduleRenewal({ ...SCHEDULE, onEnded: (reason) => { ended.push(reason); } });
+
+    r.clock.now += 29 * DAY;
+    await schedule.runOnce();
+    expect(schedule.status().running).toBe(true);
+    r.clock.now += 2 * DAY;
+    const report = await schedule.runOnce();
+
+    expect(ended).toEqual(["until"]);
+    expect(schedule.status()).toMatchObject({ running: false, endedBy: "until" });
+    expect(report.renewed).toHaveLength(0);
+    await schedule.stop();
+  });
+
+  test("an explicit `until` is honoured, and `maxRenewals` ends the schedule after that many renewals", async () => {
+    const r = rig([
+      record("a", { endsInMs: 1 * DAY }),
+      record("b", { endsInMs: 1 * DAY, resources: [{ resource: `${SPACE}/kv/b/`, actions: ["tinycloud.kv/get"], caveats: [] }] }),
+    ]);
+    const { api } = engine(r);
+    await api.markRenewable("a");
+    await api.markRenewable("b");
+    const ended: string[] = [];
+    const schedule = api.scheduleRenewal({ ...SCHEDULE, maxRenewals: 1, until: "7d", onEnded: (reason) => { ended.push(reason); } });
+
+    const report = await schedule.runOnce();
+
+    expect(report.renewed).toHaveLength(1);
+    expect(r.issued).toHaveLength(1);
+    expect(ended).toEqual(["max-renewals"]);
+    expect(schedule.status()).toMatchObject({ running: false, endedBy: "max-renewals", renewals: 1 });
+    await schedule.stop();
+  });
+
   test("stop waits for the check in flight and is safe twice", async () => {
     const r = rig([record("due", { endsInMs: 1 * DAY })]);
-    const { api } = engine(r);
-    const schedule = await api.scheduleRenewal(SCHEDULE);
+    const { api } = await marked(r);
+    const schedule = api.scheduleRenewal(SCHEDULE);
     const running = schedule.runOnce();
     await schedule.stop();
     await schedule.stop();

@@ -6,12 +6,15 @@
  *
  * 1. `alice.delegations.renew(cid)`: one call, a NEW delegation with the same authority and a later expiry.
  * 2. Calling it again: the successor already exists, so it is adopted, not signed twice.
- * 3. `alice.delegations.scheduleRenewal(...)`: renews everything that is about to end, hands each new
- *    grant to `onRenewed`, and backs off on failure. State lives in a file store, so a restart does not
- *    renew a grant twice.
+ * 3. `alice.delegations.markRenewable(cid)` then `scheduleRenewal(...)`: renews the marked delegations that are
+ *    about to end, hands each new one to `onRenewed`, and backs off on failure. The mark has a horizon (30 days
+ *    unless you say otherwise) and passes to each new delegation, and the schedule ends itself (30 days
+ *    unless you say otherwise), so nothing renews forever. State lives in a file store, so a restart does
+ *    not renew a delegation twice.
  *
- * A renewal needs Alice's session alive (her session key signs it) and never outlives that session. The old
- * delegation is left to expire; pass `revokePrevious: true` to revoke it once the new one is recorded.
+ * A renewal needs Alice's session alive (her session key signs it, inside what that session was approved for)
+ * and never outlives that session. The old delegation stays valid until its own expiry; revoking it is a
+ * separate call (`revokePrevious: true` revokes it once the new one is recorded and handed over).
  *
  * Prerequisites:
  * - A running TinyCloud server (default: http://localhost:8000)
@@ -43,7 +46,11 @@ async function main() {
   await alice.signIn();
   console.log(`[Alice] ${alice.did}`);
 
-  // Alice stores a note, then delegates read access to Bob for an hour. A delegation id or DID has no #fragment here.
+  // A file store survives restarts: use a stable, private directory in real use (the CLI uses <profile>/renewal).
+  // It holds CIDs, times and codes, never the delegations themselves.
+  const store = new FileRenewalStateStore(mkdtempSync(join(tmpdir(), "tc-renewal-")));
+
+  // Alice stores a note, then delegates read access to Bob for an hour. A DID given to delegateTo has no #fragment.
   await alice.kv.put("shared/note", { text: "hello Bob" });
   const { delegation: first } = await alice.delegateTo(
     bob.did.split("#")[0]!,
@@ -52,47 +59,51 @@ async function main() {
   );
   console.log(`[Alice] delegated to Bob: ${first.cid} (ends ${first.expiry.toISOString()})`);
 
-  // 1. One call. `expiry` is the new lifetime; the default is the old grant's own lifetime. The node does not
-  // say whether Alice issued the old grant as "the holder may not re-delegate", so the first renewal of a
-  // grant says it (`false`: Bob may re-delegate, as issued above); renewals of its successors remember it.
-  const renewed = await alice.delegations.renew(first.cid, { expiry: "6h", disableSubDelegation: false });
+  // 1. One call. `expiry` is the new lifetime; the default is the old delegation's own lifetime. The node does not
+  // say whether Alice issued the old delegation as "the holder may not re-delegate", so the first renewal of a
+  // delegation says it (`false`: Bob may re-delegate, as issued above); renewals of its successors remember it.
+  const renewed = await alice.delegations.renew(first.cid, { expiry: "6h", disableSubDelegation: false, store });
   console.log(`[Alice] renewed: ${renewed.successorCid} (${renewed.outcome}, ends ${renewed.expiresAt.toISOString()})`);
 
-  // Bob uses the new grant: the holder has to receive it, so deliver `renewed.grant` however you like.
+  // Bob uses the new delegation. The holder has to receive it, over the channel the original used: hand
+  // `renewed.grant` over however you like (or pass `onRenewed`, which runs before the renewal counts as done).
   if (renewed.grant) {
     const access = await bob.useDelegation(renewed.grant);
     const read = await access.kv.get("note");
-    console.log(`[Bob] reads the note with the renewed grant: ${read.ok}`);
+    console.log(`[Bob] reads the note with the renewed delegation: ${read.ok}`);
   }
 
   // 2. Again: the successor exists on the node and in the state, so nothing new is signed.
-  const again = await alice.delegations.renew(first.cid, { expiry: "6h", disableSubDelegation: false });
+  const again = await alice.delegations.renew(first.cid, { expiry: "6h", store });
   console.log(`[Alice] second call: ${again.outcome} ${again.successorCid}`);
 
-  // 3. Schedule it. `before` is how long before the end to renew; `every` is how often to look.
-  // A file store survives restarts: use a stable directory in real use (the CLI uses <profile>/renewal).
-  const store = new FileRenewalStateStore(mkdtempSync(join(tmpdir(), "tc-renewal-")));
+  // 3. Mark the chain renewable (default horizon 30 days, here 7 days and at most 4 renewals), then schedule.
+  // The mark passes to every new delegation with one renewal fewer. `before` is how long before the end
+  // to renew; `every` is how often to look. `until` ends the schedule itself (default 30 days).
+  const mark = await alice.delegations.markRenewable(renewed.successorCid, { until: "7d", maxRenewals: 4, store });
+  console.log(`[Alice] ${mark.cid} renewable until ${mark.until.toISOString()}`);
   const schedule = await alice.delegations.scheduleRenewal({
-    before: "2h",
+    before: "9h",
     every: "1m",
+    until: "7d",
     expiry: "6h",
     store,
-    disableSubDelegation: false, // for grants the schedule has not renewed before; see above
     onRenewed: async ({ grant, successorCid }) => {
-      // Called at least once per new grant (again after a restart if this did not finish): be idempotent.
-      console.log(`[Schedule] new grant ${successorCid}: deliver ${grant ? "the grant" : "nothing (found on the node)"}`);
+      // Hand the new delegation to its holder. A rejection keeps it in memory and delivery is retried.
+      console.log(`[Schedule] new delegation ${successorCid}: deliver ${grant ? "the delegation" : "nothing (found on the node)"}`);
     },
     onFailure: ({ cid, error }) => {
       console.warn(`[Schedule] ${cid ?? "listing"}: ${error.code}. ${error.nextStep}`);
     },
-    onAtRisk: ({ cid, expiresAt }) => {
-      console.warn(`[Schedule] ${cid} ends ${expiresAt.toISOString()} and has no live successor`);
+    onAtRisk: ({ cid, expiresAt, code }) => {
+      console.warn(`[Schedule] ${cid} ends ${expiresAt.toISOString()} and has no live successor (${code ?? "no error yet"})`);
     },
+    onEnded: (reason) => console.log(`[Schedule] ended: ${reason}`),
   });
 
   // `runOnce()` checks now; a real service just lets the schedule run and calls `stop()` on shutdown.
   const report = await schedule.runOnce();
-  console.log(`[Schedule] checked ${report.checked}: renewed ${report.renewed.length}, adopted ${report.adopted.length}, failed ${report.failed.length}`);
+  console.log(`[Schedule] checked ${report.checked}, unmarked ${report.unmarked}: renewed ${report.renewed.length}, adopted ${report.adopted.length}, failed ${report.failed.length}`);
   for (const grant of schedule.status().grants) console.log(`[Schedule] ${grant.cid}: ${grant.state}`);
   await schedule.stop();
 }

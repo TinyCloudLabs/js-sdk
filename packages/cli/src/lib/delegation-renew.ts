@@ -15,10 +15,20 @@ import { parseDuration } from "./duration.js";
 /** What `delegation renew` was asked, before any of it is parsed. */
 export interface RenewCommandInput {
   cid?: string;
+  /** Mark the delegation renewable (no renewal now). */
+  keep?: boolean;
+  /** Take the renewable mark back. */
+  stop?: boolean;
+  /** Renew the marked delegations ending soon, once. */
   all?: boolean;
+  /** Keep renewing the marked delegations until interrupted or the horizon. */
   watch?: boolean;
   within: string;
   every: string;
+  /** With --keep or --watch: how long the mark or the watch lasts. */
+  until?: string;
+  /** With --keep or --watch: how many renewals. */
+  maxRenewals?: string;
   expiry?: string;
   revokePrevious?: boolean;
   disableSubDelegation?: boolean;
@@ -28,10 +38,12 @@ export interface RenewCommandInput {
 }
 
 export interface RenewPlan {
-  mode: "one" | "all" | "watch";
+  mode: "one" | "keep" | "stop" | "all" | "watch";
   cid?: string;
   withinMs: number;
   everyMs: number;
+  untilMs?: number;
+  maxRenewals?: number;
   expiryMs?: number;
   revokePrevious: boolean;
   disableSubDelegation?: boolean;
@@ -54,10 +66,20 @@ function duration(flag: string, value: string): number {
 /** Checks the flags against each other and parses the durations. */
 export function planRenewal(input: RenewCommandInput): RenewPlan {
   const modes = [input.cid !== undefined, input.all === true, input.watch === true].filter(Boolean).length;
-  if (modes === 0) throw usage("Name a delegation to renew, or use --all (once) or --watch (keep going).");
+  if (modes === 0) throw usage("Name a delegation to renew, or use --all (marked ones, once) or --watch (keep going).");
   if (modes > 1) throw usage("Use one of <cid>, --all or --watch.");
+  if (input.keep === true && input.stop === true) throw usage("Use one of --keep or --stop.");
+  if ((input.keep === true || input.stop === true) && input.cid === undefined) throw usage("--keep and --stop name one delegation: <cid>.");
   if (input.disableSubDelegation === true && input.allowSubDelegation === true) {
     throw usage("Use one of --disable-sub-delegation or --allow-sub-delegation.");
+  }
+  if ((input.until !== undefined || input.maxRenewals !== undefined) && input.keep !== true && input.watch !== true) {
+    throw usage("--until and --max-renewals go with --keep or --watch.");
+  }
+  let maxRenewals: number | undefined;
+  if (input.maxRenewals !== undefined) {
+    maxRenewals = Number(input.maxRenewals);
+    if (!Number.isInteger(maxRenewals) || maxRenewals < 1) throw usage(`Invalid --max-renewals "${input.maxRenewals}". Use a whole number of at least 1.`);
   }
   const withinMs = duration("--within", input.within);
   const everyMs = duration("--every", input.every);
@@ -65,10 +87,12 @@ export function planRenewal(input: RenewCommandInput): RenewPlan {
     throw usage("--within must be at least twice --every, or a grant can expire between checks.");
   }
   return {
-    mode: input.cid !== undefined ? "one" : input.watch ? "watch" : "all",
+    mode: input.keep === true ? "keep" : input.stop === true ? "stop" : input.cid !== undefined ? "one" : input.watch ? "watch" : "all",
     ...(input.cid === undefined ? {} : { cid: input.cid }),
     withinMs,
     everyMs,
+    ...(input.until === undefined ? {} : { untilMs: duration("--until", input.until) }),
+    ...(maxRenewals === undefined ? {} : { maxRenewals }),
     ...(input.expiry === undefined ? {} : { expiryMs: duration("--expiry", input.expiry) }),
     revokePrevious: input.revokePrevious === true,
     ...(input.disableSubDelegation === true ? { disableSubDelegation: true } : input.allowSubDelegation === true ? { disableSubDelegation: false } : {}),
@@ -125,7 +149,8 @@ export type Deliver = (result: RenewalResult) => Promise<void>;
 
 /**
  * Hands each new grant to its holder: written to a private file, and/or piped to a command on stdin. A
- * command that exits non-zero counts as "not delivered", so the schedule keeps the grant and tries again.
+ * command that exits non-zero counts as "not delivered": the renewal reports a failure, nothing is revoked,
+ * and the next run withdraws the undelivered grant and signs a new one.
  */
 export function makeDeliver(plan: Pick<RenewPlan, "deliverTo" | "exec">): Deliver | undefined {
   if (plan.deliverTo === undefined && plan.exec === undefined) return undefined;
@@ -177,47 +202,55 @@ export interface RenewRunResult {
   failed: boolean;
 }
 
-/** One renewal (`<cid>`) or one pass over everything due (`--all`). */
+/** One renewal (`<cid>`), marking (`--keep`), unmarking (`--stop`), or one pass over the marked grants (`--all`). */
 export async function runRenewOnce(
   api: DelegationRenewalApi,
   plan: RenewPlan,
   store: RenewalStateStore,
   deliver?: Deliver,
 ): Promise<RenewRunResult> {
+  if (plan.mode === "keep") {
+    const mark = await api.markRenewable(plan.cid!, {
+      store,
+      ...(plan.untilMs === undefined ? {} : { until: plan.untilMs }),
+      ...(plan.maxRenewals === undefined ? {} : { maxRenewals: plan.maxRenewals }),
+    });
+    return {
+      output: {
+        cid: mark.cid,
+        renewableUntil: mark.until.toISOString(),
+        ...(mark.remaining === undefined ? {} : { renewalsLeft: mark.remaining }),
+      },
+      failed: false,
+    };
+  }
+  if (plan.mode === "stop") {
+    await api.stopRenewing(plan.cid!, { store });
+    return { output: { cid: plan.cid, renewable: false }, failed: false };
+  }
   const options = {
     store,
     revokePrevious: plan.revokePrevious,
+    ...(deliver === undefined ? {} : { onRenewed: deliver }),
     ...(plan.expiryMs === undefined ? {} : { expiry: plan.expiryMs }),
     ...(plan.disableSubDelegation === undefined ? {} : { disableSubDelegation: plan.disableSubDelegation }),
   };
   if (plan.mode === "one") {
-    const result = await api.renew(plan.cid!, options);
-    await deliver?.(result);
-    return { output: renewalSummary(result), failed: false };
+    return { output: renewalSummary(await api.renew(plan.cid!, options)), failed: false };
   }
   const result = await api.renewAll({ ...options, within: plan.withinMs });
-  const delivered = [...result.renewed, ...result.adopted];
-  const deliveryFailures: Array<{ cid: string; message: string }> = [];
-  for (const item of delivered) {
-    try {
-      await deliver?.(item);
-    } catch {
-      deliveryFailures.push({ cid: item.successorCid, message: "The new grant was made but delivery failed." });
-    }
-  }
   return {
     output: {
       renewed: result.renewed.map(renewalSummary),
       adopted: result.adopted.map(renewalSummary),
       failed: result.failed.map(failureSummary),
-      ...(deliveryFailures.length > 0 ? { deliveryFailed: deliveryFailures } : {}),
       skipped: result.skipped,
     },
-    failed: result.failed.length > 0 || deliveryFailures.length > 0,
+    failed: result.failed.length > 0,
   };
 }
 
-/** Keeps renewing until `signal` aborts; one JSON line per event on `write`. */
+/** Keeps renewing until `signal` aborts or the schedule ends itself; one JSON line per event on `write`. */
 export async function runRenewWatch(
   api: DelegationRenewalApi,
   plan: RenewPlan,
@@ -226,11 +259,15 @@ export async function runRenewWatch(
   signal: AbortSignal,
   deliver?: Deliver,
 ): Promise<void> {
+  let ended!: () => void;
+  const endedPromise = new Promise<void>((resolve) => { ended = resolve; });
   const schedule = await api.scheduleRenewal({
     before: plan.withinMs,
     every: plan.everyMs,
     store,
     revokePrevious: plan.revokePrevious,
+    ...(plan.untilMs === undefined ? {} : { until: plan.untilMs }),
+    ...(plan.maxRenewals === undefined ? {} : { maxRenewals: plan.maxRenewals }),
     ...(plan.expiryMs === undefined ? {} : { expiry: plan.expiryMs }),
     ...(plan.disableSubDelegation === undefined ? {} : { disableSubDelegation: plan.disableSubDelegation }),
     onRenewed: async (result) => {
@@ -238,16 +275,20 @@ export async function runRenewWatch(
       write({ event: "renewed", ...renewalSummary(result) });
     },
     onFailure: (failure) => write({ event: "failed", ...failureSummary(failure) }),
-    onAtRisk: ({ cid, expiresAt, lastError }) => write({
+    onAtRisk: ({ cid, expiresAt, code }) => write({
       event: "at-risk",
       cid,
       expiry: expiresAt.toISOString(),
-      ...(lastError ? { code: lastError.code, nextStep: lastError.nextStep } : {}),
+      ...(code === undefined ? {} : { code }),
     }),
+    onEnded: (reason) => { write({ event: "ended", reason }); ended(); },
   });
   write({ event: "watching", within: plan.withinMs, every: plan.everyMs });
   if (!signal.aborted) {
-    await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+    await Promise.race([
+      new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true })),
+      endedPromise,
+    ]);
   }
   await schedule.stop();
   write({ event: "stopped" });

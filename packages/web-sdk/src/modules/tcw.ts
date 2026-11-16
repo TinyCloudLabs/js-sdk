@@ -1695,17 +1695,22 @@ export class TinyCloudWeb {
 
   /**
    * Renew, and keep renewing, the delegations this session's key issued: the same calls as node-sdk's
-   * `delegations.renew`, `renewAll` and `scheduleRenewal`. A renewal is a NEW delegation to the same delegate
-   * with the same authority and a later expiry; hand it to its holder from `onRenewed`. It needs this page's
-   * session alive (the session key signs), and a child never outlives the session. State is kept in memory,
-   * so after a reload an existing successor is found on the node and adopted rather than signed again.
-   * (`delegations` stays the DelegationManager.)
+   * `delegations` (`renew`, `renewAll`, `scheduleRenewal`, `markRenewable`, `stopRenewing`). A renewal is a NEW
+   * delegation to the same delegate with the same authority and a later expiry; hand it to its holder from
+   * `onRenewed`. The page's SESSION KEY signs, inside what the sign-in already approved: nothing prompts the
+   * wallet or OpenKey, nothing is escalated, and authority outside the session is refused. When the session
+   * ends the schedule reports `signer-required`/`parent-expiring` and the user signs in again. A child
+   * never outlives the session. `renewAll` and schedules act only on grants marked with `markRenewable`.
+   * State is kept in memory, so after a reload an existing, verified successor is found on the node and
+   * adopted rather than signed again. (`delegations` stays the DelegationManager.)
    */
   get delegationRenewal(): DelegationRenewalApi {
     return {
       renew: (grant, options) => this.dispatchCurrentNode((node) => node.delegations.renew(grant, options)),
       renewAll: (options) => this.dispatchCurrentNode((node) => node.delegations.renewAll(options)),
       scheduleRenewal: (options) => this.dispatchCurrentNode((node) => node.delegations.scheduleRenewal(options)),
+      markRenewable: (grant, options) => this.dispatchCurrentNode((node) => node.delegations.markRenewable(grant, options)),
+      stopRenewing: (grant, options) => this.dispatchCurrentNode((node) => node.delegations.stopRenewing(grant, options)),
     };
   }
 
