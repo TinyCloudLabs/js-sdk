@@ -308,3 +308,17 @@ describe("leaseStatus, stopRenewal, enableRenewal", () => {
     expect(status.nodeEffectiveEnd).toBeUndefined();
   });
 });
+
+describe("an unreachable node", () => {
+  test("is node-unreachable (retryable) for a lease and for a control call, not a raw network error", async () => {
+    const r = rig([grant("child")]);
+    const api = createDelegationLease(r.host);
+    await api.lease("child", { until: UNTIL });
+    r.host.nodeIdentity = async () => { throw new TypeError("fetch failed"); };
+
+    const control = await codeOf(api.leaseStatus("child"));
+    expect(control.code).toBe("node-unreachable");
+    expect(control.retryable).toBe(true);
+    expect((await codeOf(createDelegationLease(r.host).lease("child", { until: UNTIL }))).code).toBe("node-unreachable");
+  });
+});

@@ -1427,7 +1427,7 @@ export function createDelegationLease(host: DelegationLeaseHost, deps: Delegatio
       throw fail("sensitive-needs-approval", "This grant reaches secrets or decryption and the owner has not approved renewing it.", cid);
     }
 
-    const identity = await host.nodeIdentity();
+    const identity = await host.nodeIdentity().catch((error: unknown) => { throw classify(error, cid); });
     const nowSeconds = Math.floor(now / 1000);
     const authorization = await signed(
       RENEW_ABILITY,
@@ -1471,7 +1471,7 @@ export function createDelegationLease(host: DelegationLeaseHost, deps: Delegatio
     ability: ControlAbility,
     expectedGeneration?: number,
   ): Promise<LeaseStatus> {
-    const identity = await host.nodeIdentity();
+    const identity = await host.nodeIdentity().catch((error: unknown) => { throw classify(error, cid); });
     const nowSeconds = Math.floor(host.now() / 1000);
     const caveat = ability === "status" ? {} : { expectedGeneration };
     const authorization = await signed(
