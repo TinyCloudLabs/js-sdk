@@ -143,6 +143,7 @@ export function exitCodeFor(code: DelegationRenewalFailure["error"]["code"]): nu
       return ExitCode.NOT_FOUND;
     case "revoked":
     case "refused":
+    case "sensitive-needs-approval":
       return ExitCode.PERMISSION_DENIED;
     case "node-unreachable":
       return ExitCode.NETWORK_ERROR;

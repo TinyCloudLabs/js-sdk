@@ -48,7 +48,7 @@ afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
 const idleSchedule: RenewalSchedule = {
   stop: async () => undefined,
   status: () => ({ running: true, lastCheckAt: undefined, renewals: 0, grants: [] }),
-  runOnce: async () => ({ checked: 0, unmarked: 0, renewed: [], adopted: [], failed: [] }),
+  runOnce: async () => ({ checked: 0, unmarked: 0, sensitive: 0, renewed: [], adopted: [], failed: [] }),
 };
 
 function fakeApi(over: Partial<DelegationRenewalApi> = {}): DelegationRenewalApi {
@@ -150,6 +150,7 @@ describe("output", () => {
     expect(exitCodeFor("signer-required")).toBe(ExitCode.AUTH_REQUIRED);
     expect(exitCodeFor("not-found")).toBe(ExitCode.NOT_FOUND);
     expect(exitCodeFor("refused")).toBe(ExitCode.PERMISSION_DENIED);
+    expect(exitCodeFor("sensitive-needs-approval")).toBe(ExitCode.PERMISSION_DENIED);
     expect(exitCodeFor("revoked")).toBe(ExitCode.PERMISSION_DENIED);
     expect(exitCodeFor("node-unreachable")).toBe(ExitCode.NETWORK_ERROR);
     expect(exitCodeFor("unexpected")).toBe(ExitCode.ERROR);

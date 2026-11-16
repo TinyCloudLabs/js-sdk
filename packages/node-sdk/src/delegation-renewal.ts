@@ -59,6 +59,7 @@ export type DelegationRenewalCode =
   | "not-found"
   | "node-unreachable"
   | "refused"
+  | "sensitive-needs-approval"
   | "unexpected";
 
 /** True: nothing short of someone acting can change the outcome, so the schedule stops retrying that grant. */
@@ -69,6 +70,7 @@ const NON_RETRYABLE: Readonly<Record<DelegationRenewalCode, boolean>> = {
   "not-found": true,
   "node-unreachable": false,
   refused: true,
+  "sensitive-needs-approval": true,
   unexpected: false,
 };
 
@@ -79,6 +81,7 @@ const NEXT_STEP: Readonly<Record<DelegationRenewalCode, string>> = {
   "not-found": "No grant with this id was issued by this session. Check the id and the signed-in account.",
   "node-unreachable": "The node could not be reached. It will be retried; check connectivity if this persists.",
   refused: "This grant cannot be renewed as it was issued. Issue a new grant with the authority you want.",
+  "sensitive-needs-approval": "This grant reaches secrets or decryption. Renewing it needs the owner's approval through the sensitive-access warning: ask the owner to approve a new grant.",
   unexpected: "Renewal failed unexpectedly. It will be retried; report it if this persists.",
 };
 
@@ -231,6 +234,12 @@ export interface DelegationRenewalHost {
   ): Promise<PortableDelegation>;
   /** Revoke one issued grant; throws when the node refuses. */
   revoke(cid: string): Promise<void>;
+  /**
+   * Whether the owner approved renewing this secret/decrypt-bearing grant through the sensitive-access warning
+   * (a recorded approval on the parent lease or approval). Absent: never. No such record exists for an ordinary
+   * session today, so sensitive grants are always refused until one does.
+   */
+  sensitiveApproved?(record: AccountDelegationRecord): boolean | Promise<boolean>;
   now(): number;
 }
 
@@ -334,7 +343,7 @@ export interface RenewAllResult {
   renewed: RenewalResult[];
   adopted: RenewalResult[];
   failed: DelegationRenewalFailure[];
-  skipped: Array<{ cid: string; reason: "not-due" | "inactive" | "filtered" | "sensitive" | "not-marked" }>;
+  skipped: Array<{ cid: string; reason: "not-due" | "inactive" | "filtered" | "sensitive-needs-approval" | "not-marked" }>;
 }
 
 export interface ScheduleOptions {
@@ -396,6 +405,8 @@ export interface TickReport {
   checked: number;
   /** Active grants the issuer never marked renewable: left alone. */
   unmarked: number;
+  /** Marked-or-not grants that reach secrets or decryption without the owner's approval: never renewed. */
+  sensitive: number;
   renewed: RenewalResult[];
   adopted: RenewalResult[];
   failed: DelegationRenewalFailure[];
@@ -594,6 +605,12 @@ export function createDelegationRenewal(host: DelegationRenewalHost, deps: Deleg
     return host.listIssued();
   }
 
+  /** True when the grant reaches secrets or decryption and the owner has not approved renewing it (renewal policy D7). */
+  async function sensitiveBlocked(record: AccountDelegationRecord): Promise<boolean> {
+    if (!isSensitive(record)) return false;
+    return (await host.sensitiveApproved?.(record)) !== true;
+  }
+
   /** A successor from an earlier attempt (or another process), verified, never re-signed. */
   function findSuccessor(
     record: AccountDelegationRecord,
@@ -652,8 +669,10 @@ export function createDelegationRenewal(host: DelegationRenewalHost, deps: Deleg
     const records = await listIssued();
     const record = records.find((item) => item.cid === cid);
     if (record === undefined) throw renewalError("not-found", "No grant with this id was issued by this session.", cid);
-    if (isSensitive(record)) {
-      throw renewalError("refused", "Secret and decryption grants are not renewed automatically; the owner approves a new one.", cid);
+    if (await sensitiveBlocked(record)) {
+      delete state.renewable;
+      await store.write(key, state);
+      throw renewalError("sensitive-needs-approval", "This grant reaches secrets or decryption and the owner has not approved renewing it.", cid);
     }
     // Never bring back what the owner withdrew: not this grant, not one under a revoked ancestor.
     if (record.status === "revoked" || record.status === "ancestor_revoked") {
@@ -883,8 +902,8 @@ export function createDelegationRenewal(host: DelegationRenewalHost, deps: Deleg
       return await store.withLock(key, async () => {
         const record = (await listIssued()).find((item) => item.cid === cid);
         if (record === undefined) throw renewalError("not-found", "No grant with this id was issued by this session.", cid);
-        if (isSensitive(record)) {
-          throw renewalError("refused", "Secret and decryption grants are not renewed automatically; the owner approves a new one.", cid);
+        if (await sensitiveBlocked(record)) {
+          throw renewalError("sensitive-needs-approval", "This grant reaches secrets or decryption and the owner has not approved renewing it.", cid);
         }
         if (record.status === "revoked" || record.status === "ancestor_revoked") {
           throw renewalError("revoked", "This grant was revoked.", cid);
@@ -924,7 +943,7 @@ export function createDelegationRenewal(host: DelegationRenewalHost, deps: Deleg
     const now = host.now();
     for (const record of records) {
       if (!isActive(record, now)) { result.skipped.push({ cid: record.cid, reason: "inactive" }); continue; }
-      if (isSensitive(record)) { result.skipped.push({ cid: record.cid, reason: "sensitive" }); continue; }
+      if (await sensitiveBlocked(record)) { result.skipped.push({ cid: record.cid, reason: "sensitive-needs-approval" }); continue; }
       if (options.filter && !options.filter(record)) { result.skipped.push({ cid: record.cid, reason: "filtered" }); continue; }
       const { store, key } = keyFor(options.store ?? defaultStore, record.cid);
       if (!markUsable(await store.read(key), now)) { result.skipped.push({ cid: record.cid, reason: "not-marked" }); continue; }
@@ -1001,7 +1020,7 @@ export function createDelegationRenewal(host: DelegationRenewalHost, deps: Deleg
           delete state.nextAttemptAt;
         }
         // A withdrawn grant stops being renewed for good, not just until someone looks.
-        if (error.code === "revoked") delete state.renewable;
+        if (error.code === "revoked" || error.code === "sensitive-needs-approval") delete state.renewable;
         await store.write(key, state);
         return next;
       });
@@ -1034,7 +1053,7 @@ export function createDelegationRenewal(host: DelegationRenewalHost, deps: Deleg
     }
 
     async function tick(): Promise<TickReport> {
-      const report: TickReport = { checked: 0, unmarked: 0, renewed: [], adopted: [], failed: [] };
+      const report: TickReport = { checked: 0, unmarked: 0, sensitive: 0, renewed: [], adopted: [], failed: [] };
       if (host.now() >= until) { await end("until"); return report; }
       let records: AccountDelegationRecord[];
       try {
@@ -1057,10 +1076,20 @@ export function createDelegationRenewal(host: DelegationRenewalHost, deps: Deleg
         if (endedBy !== undefined) break;
         const now = host.now();
         if (!isActive(record, now)) continue;
-        if (isSensitive(record)) continue;
         if (options.filter && !options.filter(record)) continue;
         const { key } = keyFor(store, record.cid);
         const state = (await store.read(key)) ?? freshState(record.cid);
+        if (await sensitiveBlocked(record)) {
+          if (markUsable(state, now) && state.latched !== true) {
+            // A mark that should not exist (the state file is writable by anyone with the directory): refuse once, loudly.
+            const failure = await recordFailure(record.cid, renewalError("sensitive-needs-approval", "This grant reaches secrets or decryption and the owner has not approved renewing it.", record.cid));
+            report.failed.push(failure);
+            await surface(failure);
+          } else {
+            report.sensitive += 1;
+          }
+          continue;
+        }
         if (!markUsable(state, now)) { report.unmarked += 1; continue; }
         report.checked += 1;
         const end_ = (record.expiresAt as Date).getTime();

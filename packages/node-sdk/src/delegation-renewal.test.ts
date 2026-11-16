@@ -318,7 +318,7 @@ describe("renew", () => {
     expect(caveated.issued).toHaveLength(0);
 
     const secret = rig([record("s", { resources: [{ resource: "urn:tinycloud:encryption:did:pkh:eip155:1:0x71C7656EC7ab88b098defB751B7401B5f6d8976F:default", actions: ["tinycloud.encryption/decrypt"], caveats: [] }] })]);
-    expect((await codeOf(engine(secret).api.renew("s"))).code).toBe("refused");
+    expect((await codeOf(engine(secret).api.renew("s"))).code).toBe("sensitive-needs-approval");
     expect(secret.issued).toHaveLength(0);
   });
 
@@ -602,7 +602,7 @@ describe("marking grants renewable", () => {
     ]);
     const { api } = engine(r);
     expect((await codeOf(api.markRenewable("revoked"))).code).toBe("revoked");
-    expect((await codeOf(api.markRenewable("secret"))).code).toBe("refused");
+    expect((await codeOf(api.markRenewable("secret"))).code).toBe("sensitive-needs-approval");
     expect((await codeOf(api.markRenewable("nope"))).code).toBe("not-found");
     await expect(api.markRenewable("revoked", { maxRenewals: 0 })).rejects.toThrow("maxRenewals");
     await expect(api.markRenewable("revoked", { until: new Date(NOW - 1000) })).rejects.toThrow("past");
@@ -691,20 +691,67 @@ describe("renewAll", () => {
     expect(result.failed.map((item) => [item.cid, item.error.code])).toEqual([["caveated", "refused"]]);
   });
 
-  test("secret grants are never renewed in the background: skipped by renewAll and the schedule, refused by renew", async () => {
-    const SECRETS = "tinycloud:pkh:eip155:1:0x71C7656EC7ab88b098defB751B7401B5f6d8976F:secrets/kv/vault/";
-    const r = rig([record("secret", { endsInMs: 1 * DAY, resources: [{ resource: SECRETS, actions: ["tinycloud.kv/get"], caveats: [] }] })]);
+  const SECRETS = "tinycloud:pkh:eip155:1:0x71C7656EC7ab88b098defB751B7401B5f6d8976F:secrets/kv/vault/";
+  const secretGrant = (cid: string, over: Parameters<typeof record>[1] = {}) =>
+    record(cid, { endsInMs: 1 * DAY, resources: [{ resource: SECRETS, actions: ["tinycloud.kv/get"], caveats: [] }], ...over });
+  const decryptGrant = (cid: string) => record(cid, {
+    endsInMs: 1 * DAY,
+    resources: [{ resource: "urn:tinycloud:encryption:did:pkh:eip155:1:0x71C7656EC7ab88b098defB751B7401B5f6d8976F:default", actions: ["tinycloud.encryption/decrypt"], caveats: [] }],
+  });
+
+  test("a grant that reaches secrets or decryption is reported sensitive-needs-approval, never renewed: renew, markRenewable, renewAll and the schedule", async () => {
+    const r = rig([secretGrant("secret"), decryptGrant("decrypt")]);
     const { api } = engine(r);
 
+    for (const cid of ["secret", "decrypt"]) {
+      const renewError = await codeOf(api.renew(cid));
+      expect(renewError.code).toBe("sensitive-needs-approval");
+      expect(renewError.retryable).toBe(false);
+      expect(renewError.nextStep).toContain("owner");
+      expect((await codeOf(api.markRenewable(cid))).code).toBe("sensitive-needs-approval");
+    }
     const result = await api.renewAll();
-    expect(result.skipped).toEqual([{ cid: "secret", reason: "sensitive" }]);
+    expect(result.skipped).toEqual([
+      { cid: "secret", reason: "sensitive-needs-approval" },
+      { cid: "decrypt", reason: "sensitive-needs-approval" },
+    ]);
+    expect(result.renewed).toEqual([]);
     const schedule = api.scheduleRenewal({ before: "3d", every: "5m" });
-    expect((await schedule.runOnce()).checked).toBe(0);
+    const report = await schedule.runOnce();
+    expect(report).toMatchObject({ checked: 0, sensitive: 2, renewed: [], failed: [] });
     await schedule.stop();
-    const error = await codeOf(api.renew("secret"));
-    expect(error.code).toBe("refused");
-    expect(error.message).toContain("owner approves");
     expect(r.issued).toHaveLength(0);
+  });
+
+  test("a mark that should not exist on a secret grant (the state file is writable) is refused once, loudly, and cleared", async () => {
+    const r = rig([secretGrant("secret")]);
+    const { api, store } = engine(r);
+    await store.write(keyOf("secret"), { v: 1, cid: "secret", failures: 0, renewable: { until: new Date(NOW + 30 * DAY).toISOString() } });
+    const failures: string[] = [];
+    const schedule = api.scheduleRenewal({ before: "3d", every: "5m", onFailure: ({ error }) => { failures.push(error.code); } });
+
+    await schedule.runOnce();
+    await schedule.runOnce();
+
+    expect(failures).toEqual(["sensitive-needs-approval"]);
+    expect(r.issued).toHaveLength(0);
+    expect((await store.read(keyOf("secret")))?.renewable).toBeUndefined();
+    await schedule.stop();
+  });
+
+  test("only the owner's recorded approval through the sensitive-access warning lets a sensitive grant be marked and renewed", async () => {
+    const r = rig([secretGrant("secret")]);
+    r.host.sensitiveApproved = (item) => item.cid === "secret";
+    const { api } = engine(r);
+
+    await api.markRenewable("secret");
+    const result = await api.renewAll();
+    expect(result.renewed.map((item) => item.supersedes)).toEqual(["secret"]);
+    expect(r.issued).toHaveLength(1);
+
+    const other = rig([secretGrant("other-secret")]);
+    other.host.sensitiveApproved = () => false;
+    expect((await codeOf(engine(other).api.markRenewable("other-secret"))).code).toBe("sensitive-needs-approval");
   });
 });
 
