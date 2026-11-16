@@ -21,11 +21,11 @@ export function parseRenewLifetimeSeconds(value: string): number {
   return seconds;
 }
 
-/** The line printed under the approval link when the request asks for a renewal; the owner decides in OpenKey. */
+/** The line printed under the approval link when the request asks for a renewal; the owner turns it on in OpenKey. */
 export function renewalLine(leaseLifetimeSeconds: number): string {
   const days = leaseLifetimeSeconds / 86_400;
   const length = Number.isInteger(days) && days >= 1
     ? `${days} ${days === 1 ? "day" : "days"}`
     : `${Math.max(1, Math.round(leaseLifetimeSeconds / 3600))} hours`;
-  return `If you approve, this permission can renew itself for up to ${length}. You can shorten or stop that in OpenKey.`;
+  return `If you approve with renewal on, this permission renews automatically for up to ${length}. You can stop renewal any time in OpenKey, under Renewing permissions in Settings.`;
 }

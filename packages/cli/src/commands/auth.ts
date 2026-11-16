@@ -640,7 +640,7 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
     .option("--method <method>", "Authentication method: local or openkey")
     .option("--manifest <fileOrBase64>", `Request only this manifest's permissions (one space, plus raw encryption network entries such as a secrets decrypt grant); ${SHARE_PUBLISHING_MANIFEST_REF} covers \`${CLI_NAME} share publish\``)
     .option("--expiry <duration>", `OpenKey session lifetime, e.g. 1h or 7d (with --manifest: default 1h, or 7d for ${SHARE_PUBLISHING_MANIFEST_REF} so Share links keep their 7-day life; device login: at most 30d, default 30d)`)
-    .option("--renew <duration>", "Ask the owner to let the node keep this login working past its expiry, for up to this long (such as 90d or 1y, at most 1y); the owner chooses the length in OpenKey. Not with --paste, --device or --keys")
+    .option("--renew <duration>", "Ask the owner to let this login renew automatically past its expiry, for up to this long (such as 90d or 1y; at most 1y). The owner turns renewal on or off in OpenKey. Not with --paste, --device or --keys.")
     .option("--owner <did>", "Sign in as this owner (did:pkh:eip155:CHAIN:ADDRESS): OpenKey preselects that key, e.g. one that is not the account's primary key, and an approval by any other identity is refused. With --manifest, also names the secrets owner for a manifest's `secrets` on a profile with no recorded owner")
     .option("--replace-session", "Scoped or device login: replace this profile's live session even though the new scope would narrow, change or shorten it (prefer a new profile)")
     .option("--force", "Replica-enabled OpenKey login: replace the stored session key even when recorded shares could not be checked or hold unexpired shares that need the current key")
@@ -664,10 +664,10 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
           );
         }
         if (options.renew !== undefined && (options.device || options.paste || options.keys !== undefined)) {
-          throw new CLIError("INVALID_ARGUMENT", "--renew can't be used with --device, --paste or --keys: those sign-ins can't carry a renewal.", ExitCode.USAGE_ERROR);
+          throw new CLIError("INVALID_ARGUMENT", "--renew can't be used with --device, --paste or --keys, because those sign-ins can't carry a renewal.", ExitCode.USAGE_ERROR);
         }
         if (options.renew !== undefined && options.method === "local") {
-          throw new CLIError("INVALID_ARGUMENT", "--renew requires OpenKey login.", ExitCode.USAGE_ERROR);
+          throw new CLIError("INVALID_ARGUMENT", "--renew works only with OpenKey sign-in.", ExitCode.USAGE_ERROR);
         }
         const renewalLeaseSeconds = options.renew === undefined ? undefined : parseRenewLifetimeSeconds(options.renew);
         if (options.keys !== undefined && (options.device || options.manifest)) {
@@ -3049,7 +3049,7 @@ export async function refreshOpenKeySession(
   const expectedOwner = expectedOwnerFor(profileName, profile, options.expectedOwner);
   const replication = options.replication ?? profile.replication ?? { prefixes: [] };
   if (options.renewalLeaseSeconds !== undefined && (options.paste === true || options.keys !== undefined || replication.prefixes.length > 0)) {
-    throw new CLIError("INVALID_ARGUMENT", "--renew can't be used with --paste, --keys or a replica sign-in: those sign-ins can't carry a renewal.", ExitCode.USAGE_ERROR);
+    throw new CLIError("INVALID_ARGUMENT", "--renew can't be used with --paste, --keys or a replica sign-in, because those sign-ins can't carry a renewal.", ExitCode.USAGE_ERROR);
   }
   const previousSession = options.replication === undefined && profile.replication?.prefixes.length
     ? await ProfileManager.getSession(profileName) as Record<string, unknown> | null
