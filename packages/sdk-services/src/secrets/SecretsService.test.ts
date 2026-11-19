@@ -11,6 +11,7 @@ import type {
   VaultPutOptions,
 } from "../vault/types";
 import { SecretsService } from "./index";
+import { resolveSecretPath, secretNamedKeyPath } from "./paths";
 
 class MockVault implements IDataVaultService {
   readonly config = {};
@@ -166,6 +167,23 @@ describe("SecretsService", () => {
     expect(vault.delete).toHaveBeenCalledWith(
       "secrets/scoped/food-tracker/ANTHROPIC_API_KEY",
     );
+  });
+
+  it("does not let scope or name separators alias another isolated secret", () => {
+    const space = "tinycloud:pkh:eip155:1:0x1111111111111111111111111111111111111111:secrets";
+    const key = (name: string, scope?: string) => {
+      const row = resolveSecretPath(name, { isolated: true, scope });
+      return secretNamedKeyPath(space, row.vaultKey);
+    };
+
+    expect(() => key("B/C", "a")).toThrow("Invalid secret name");
+    expect(() => key("", "a")).toThrow("Invalid secret name");
+    expect(() => key("C", "")).toThrow("Secret scope must be non-empty");
+    expect(() => key("C", "/")).toThrow("Secret scope must contain");
+    const keys = [key("C"), key("C", "a"), key("C", "a/b"), key("B_C", "a")];
+    expect(keys.every((path) => typeof path === "string")).toBe(true);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(key("C", "a/b")).toBe(key("C", "a-b"));
   });
 
   it("forwards ifAbsent as ifNoneMatch and keeps the 2-argument call without it", async () => {
