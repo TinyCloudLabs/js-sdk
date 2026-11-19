@@ -23,9 +23,9 @@ function npxCliVersion(bin: string): string | undefined {
 /**
  * The command hints and messages tell users to run. The CLI installs as both `tc` and `tinycloud` (Ubuntu's
  * iproute2 ships `/usr/sbin/tc`), so the name follows the invoked bin. Under npx, the CLI name is the full npx
- * command, pinned to the version of the CLI package that is running. `--prefix "$HOME"` keeps it independent of the
- * current folder, and `-p … tinycloud` runs the `tinycloud` bin. That needs the CLI's own manifest next to the bin,
- * so any other host process (the MCP server, say) gets `tc`, as before.
+ * command, pinned to the version of the CLI package that is running. `--prefix "$(mktemp -d)"` runs it from a fresh
+ * empty folder, independent of the current folder, and `-p … tinycloud` runs the `tinycloud` bin. That needs the
+ * CLI's own manifest next to the bin, so any other host process (the MCP server, say) gets `tc`, as before.
  */
 export function cliNameFor(
   argv1: string,
@@ -34,7 +34,7 @@ export function cliNameFor(
 ): string {
   if (env.npm_command === "exec" && NPX_CACHE.test(argv1)) {
     const version = versionOf(argv1);
-    if (version) return `npx --prefix "$HOME" -y -p @tinycloud/cli@${version} tinycloud`;
+    if (version) return `npx --prefix "$(mktemp -d)" -y -p @tinycloud/cli@${version} tinycloud`;
   }
   return basename(argv1) === "tinycloud" ? "tinycloud" : "tc";
 }

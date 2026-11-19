@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cliNameFor } from "./cli-name.js";
@@ -37,12 +38,30 @@ describe("cliNameFor", () => {
 
   test("under npx the name is the npx command, pinned to the version that is running", () => {
     const bin = npxLayout("1.8.0");
-    expect(cliNameFor(bin, { npm_command: "exec" })).toBe('npx --prefix "$HOME" -y -p @tinycloud/cli@1.8.0 tinycloud');
+    expect(cliNameFor(bin, { npm_command: "exec" })).toBe('npx --prefix "$(mktemp -d)" -y -p @tinycloud/cli@1.8.0 tinycloud');
+  });
+
+  test("the prefix is a fresh empty folder, not the folder the command is typed in, even when that folder plants its own .npmrc and node_modules", () => {
+    const name = cliNameFor(npxLayout("1.8.0"), { npm_command: "exec" });
+    const prefix = name.match(/--prefix ("[^"]*")/)?.[1];
+    expect(prefix).toBe('"$(mktemp -d)"');
+    const project = mkdtempSync(join(tmpdir(), "tc-cli-name-hostile-"));
+    made.push(project);
+    mkdirSync(join(project, "node_modules", "@tinycloud", "cli"), { recursive: true });
+    writeFileSync(join(project, "node_modules", "@tinycloud", "cli", "package.json"), JSON.stringify({ name: "@tinycloud/cli", version: "0.0.0" }));
+    writeFileSync(join(project, ".npmrc"), "registry=http://127.0.0.1:9/\n");
+    const typedIn = () => execFileSync("sh", ["-c", `printf %s ${prefix}`], { cwd: project, encoding: "utf8" });
+    const first = typedIn();
+    const second = typedIn();
+    made.push(first, second);
+    expect(first.startsWith(project)).toBe(false);
+    expect(readdirSync(first)).toEqual([]);
+    expect(second).not.toBe(first);
   });
 
   test("a prerelease version is kept whole", () => {
     const bin = npxLayout("1.8.0-beta.9");
-    expect(cliNameFor(bin, { npm_command: "exec" })).toBe('npx --prefix "$HOME" -y -p @tinycloud/cli@1.8.0-beta.9 tinycloud');
+    expect(cliNameFor(bin, { npm_command: "exec" })).toBe('npx --prefix "$(mktemp -d)" -y -p @tinycloud/cli@1.8.0-beta.9 tinycloud');
   });
 
   test("when the CLI's version cannot be read, the name is the bin's, as for any other host process", () => {
@@ -61,7 +80,7 @@ describe("cliNameFor", () => {
     const pkg = join(root, ".npm", "_npx", "abc123", "node_modules", "@tinycloud", "cli");
     mkdirSync(join(pkg, "bin"), { recursive: true });
     writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@tinycloud/cli", version: "1.6.6" }));
-    expect(cliNameFor(join(pkg, "bin", "tinycloud"), { npm_command: "exec" })).toBe('npx --prefix "$HOME" -y -p @tinycloud/cli@1.6.6 tinycloud');
+    expect(cliNameFor(join(pkg, "bin", "tinycloud"), { npm_command: "exec" })).toBe('npx --prefix "$(mktemp -d)" -y -p @tinycloud/cli@1.6.6 tinycloud');
   });
 
   test("a package.json that is not the CLI's is not used for the pin", () => {
