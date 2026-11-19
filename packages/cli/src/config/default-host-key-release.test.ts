@@ -18,7 +18,7 @@ afterAll(async () => {
 });
 
 // TC-2923: the CLI's default host is node.tinycloud.xyz, but key release
-// (encryption-network calls) stays on the TEE-terminated origin.
+// (encryption-network calls) stays on the end-to-end origin.
 test("with no --host or TC_HOST the CLI uses node.tinycloud.xyz, and its key-release calls still go only to tee.node.tinycloud.xyz", async () => {
   const previousHost = process.env.TC_HOST;
   delete process.env.TC_HOST;

@@ -29,6 +29,12 @@ describe("end-to-end routing of vault traffic", () => {
     ["a legacy vault grant", `${owner}:apps/kv/grants/did:key:z6Mk/api-key`],
     ["any path in the secrets space", `${owner}:secrets/kv/notes`],
     ["the secrets space root listing", `${owner}:secrets/kv/`],
+    ["the kv root listing", `${owner}:default/kv/`],
+    ["the kv root without a slash", `${owner}:default/kv`],
+    ["a prefix above the vault namespace", `${owner}:default/kv/v`],
+    ["a prefix above the grants namespace", `${owner}:apps/kv/gr`],
+    ["the whole space", `${owner}:default`],
+    ["the whole space with a slash", `${owner}:default/`],
   ])("%s is end-to-end", async (_label, uri) => {
     expect(await routedEndToEnd(token(uri))).toBe(true);
   });
@@ -38,6 +44,8 @@ describe("end-to-end routing of vault traffic", () => {
     ["a name that only starts like a vault namespace", `${owner}:default/kv/vaulted/notes`],
     ["a vault-named path under another prefix", `${owner}:default/kv/apps/vault/notes`],
     ["a space whose name ends in secrets", `${owner}:mysecrets/kv/notes`],
+    ["a prefix that leaves the vault namespaces", `${owner}:default/kv/n`],
+    ["another service's root", `${owner}:default/sql/`],
   ])("%s keeps ordinary routing", async (_label, uri) => {
     expect(await routedEndToEnd(token(uri))).toBe(false);
   });

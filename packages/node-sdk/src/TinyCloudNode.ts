@@ -7,7 +7,7 @@ import {
   createResourceRoutingFetch,
   routeResourceRequest,
   routingResourceOf,
-  isVaultResourceUri,
+  isVaultSpace,
   verifyResourceDestination,
   NodeNotRespondingError,
   NodeIdentityMismatchError,
@@ -2348,13 +2348,11 @@ export class TinyCloudNode {
 
   private async routingDestinations(resource: string, access: ResourceAccess, noEntryHosts?: readonly string[], dataRead?: boolean, endToEnd?: boolean): Promise<ResourceDestination[]> {
     const destinations = await this.registryDestinations(resource, access, noEntryHosts, dataRead);
-    // Encryption-network traffic carries key material and public keys, and
-    // vault traffic carries secret values and names, so both only use the
-    // origin whose TLS terminates inside the node (TC-2923, TC-2944). The
-    // identity check that follows runs against that origin; nothing retries on
-    // the other production name.
+    // Encryption-network and vault traffic use only the node's end-to-end
+    // origin (TC-2923, TC-2944). The identity check that follows runs against
+    // that origin; nothing retries on the other production name.
     // The secrets space is vault data at space level, whatever the caller says.
-    return access === "encryption" || endToEnd || isVaultResourceUri(resource)
+    return access === "encryption" || endToEnd || isVaultSpace(resource)
       ? destinations.map((destination) => ({ ...destination, url: endToEndNodeHost(destination.url) }))
       : destinations;
   }

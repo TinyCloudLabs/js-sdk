@@ -84,7 +84,7 @@ import {
   NodeNotRespondingError,
   PartialNodeWriteError,
   routingFailure,
-  isVaultResourceUri,
+  isVaultSpace,
   type ResourceAccess,
   type ResourceDestination,
 } from "@tinycloud/sdk-services";
@@ -1425,7 +1425,7 @@ export class NodeUserAuthorization implements IUserAuthorization {
     const host = context?.host ?? this.primaryTinyCloudHost;
     const spaceId = context?.spaceId ?? (typeof targetSpaceId === "string" ? targetSpaceId : this._tinyCloudSession.spaceId);
     // The secrets space, or a session that names vault data, activates only on end-to-end origins.
-    const endToEnd = isVaultResourceUri(spaceId) || await sessionTouchesVault(this._tinyCloudSession);
+    const endToEnd = isVaultSpace(spaceId) || await sessionTouchesVault(this._tinyCloudSession);
     const destinations = (await this.resolveResourceDestinations(spaceId, "host"))
       .map((destination) => endToEnd ? { ...destination, url: endToEndNodeHost(destination.url) } : destination);
     if (this.registryVerdict?.status === "registered") {
@@ -1505,7 +1505,7 @@ export class NodeUserAuthorization implements IUserAuthorization {
     const headers = this.wasm.siweToDelegationHeaders({ siwe, signature });
     checkCurrent();
     // Hosting the secrets space is posted only to the end-to-end origin.
-    return submitHostDelegation(isVaultResourceUri(spaceId) ? endToEndNodeHost(host) : host, headers, signal);
+    return submitHostDelegation(isVaultSpace(spaceId) ? endToEndNodeHost(host) : host, headers, signal);
   }
 
   /**

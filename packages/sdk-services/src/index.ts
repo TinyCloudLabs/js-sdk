@@ -146,6 +146,7 @@ export {
   routeResourceRequest,
   routingResourceOf,
   isVaultResourceUri,
+  isVaultSpace,
   verifyResourceDestination,
   NodeNotRespondingError,
   NodeIdentityMismatchError,

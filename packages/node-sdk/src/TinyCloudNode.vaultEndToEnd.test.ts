@@ -14,8 +14,8 @@ import { NodeWasmBindings } from "./NodeWasmBindings";
 import { PrivateKeySigner } from "./signers/PrivateKeySigner";
 import { PROOF_PRIVATE_KEY, signedRestorableSession } from "./test-support/signed-restorable-session";
 
-// TC-2944: vault values and names, like encryption calls, only use the
-// TEE-terminated origin of the production node; other data keeps its route.
+// TC-2944: vault values and names, like encryption calls, use only the
+// production node's end-to-end origin; other data keeps its route.
 const REGISTRY = "https://registry.test";
 const PROXIED = "https://node.tinycloud.xyz";
 const TEE = "https://tee.node.tinycloud.xyz";
@@ -117,6 +117,16 @@ test("ordinary data keeps the routed production name", async () => {
   expect(origins(invocations(attempts))).toEqual(new Set([PROXIED]));
 });
 
+test("listings of the kv root, or of a prefix above the vault namespaces, go only to the TEE origin", async () => {
+  const { node, attempts } = await fixture();
+  await node.kv.list();
+  await node.kv.list({ prefix: "v" });
+  expect(invocations(attempts).length).toBeGreaterThanOrEqual(2);
+  expect(attempts.filter((attempt) => new URL(attempt.url).origin === PROXIED)).toEqual([]);
+  expect(origins(attempts)).toEqual(new Set([TEE]));
+  expect(attempts.every((attempt) => attempt.redirect === "error")).toBe(true);
+});
+
 test("a TEE failure fails the vault call and never reaches the proxied name", async () => {
   const { node, attempts } = await fixture({ teeDown: true });
   const result = await node.vault.get("api-key", { source: "network" });
@@ -130,7 +140,7 @@ test("a TEE failure fails the vault call and never reaches the proxied name", as
   expect(origins(attempts)).toEqual(new Set([TEE]));
 });
 
-test("grants are posted to the TEE origin when they name vault data or cannot be read, and keep their route otherwise", async () => {
+test("grants are posted to the TEE origin when they reach vault data or cannot be read, and keep their route otherwise", async () => {
   const posted: string[] = [];
   const redirects: Array<RequestRedirect | undefined> = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -138,8 +148,9 @@ test("grants are posted to the TEE origin when they name vault data or cannot be
     redirects.push(init?.redirect);
     return Response.json({ activated: [], skipped: [] });
   }) as typeof fetch;
-  const ordinary = await signedRestorableSession({ abilities: KV_ABILITIES });
-  const secrets = await signedRestorableSession({ abilities: KV_ABILITIES, ownedSpaceAbilities: { secrets: KV_ABILITIES } });
+  const ordinary = await signedRestorableSession({ abilities: { kv: { "notes/": ["tinycloud.kv/get"] } } });
+  const kvRoot = await signedRestorableSession({ abilities: KV_ABILITIES });
+  const secrets = await signedRestorableSession({ abilities: { kv: { "notes/": ["tinycloud.kv/get"] } }, ownedSpaceAbilities: { secrets: KV_ABILITIES } });
   const vaultPath = await signedRestorableSession({ abilities: { kv: { "vault/api-key": ["tinycloud.kv/get"] } } });
   const unreadable = { Authorization: "not-a-signed-grant" };
   const importOn = (delegationHeader: { Authorization: string }) => importPortableDelegation(globalThis.fetch, PROXIED, {
@@ -148,11 +159,11 @@ test("grants are posted to the TEE origin when they name vault data or cannot be
     delegateDID: NODE_DID,
   });
 
-  for (const header of [ordinary.delegationHeader, secrets.delegationHeader, vaultPath.delegationHeader, unreadable]) {
+  for (const header of [ordinary.delegationHeader, kvRoot.delegationHeader, secrets.delegationHeader, vaultPath.delegationHeader, unreadable]) {
     await importOn(header);
   }
-  expect(posted).toEqual([PROXIED, TEE, TEE, TEE]);
-  expect(redirects).toEqual(["error", "error", "error", "error"]);
+  expect(posted).toEqual([PROXIED, TEE, TEE, TEE, TEE]);
+  expect(redirects).toEqual(["error", "error", "error", "error", "error"]);
 });
 
 test("a self-hosted node keeps its own origin for vault traffic", async () => {

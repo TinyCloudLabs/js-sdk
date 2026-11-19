@@ -156,13 +156,29 @@ export function routingResourceOf(uri: string): string {
 }
 
 /**
- * Vault values and their names: the vault namespaces in any space, and the
- * whole `secrets` space (its root listing names every secret). Their traffic,
- * including grants that name them, may only use origins whose TLS terminates
- * inside the node (TC-2944). Accepts a signed resource URI or a bare space id.
+ * The `secrets` space, which is vault data at space level. Accepts a bare
+ * space id or a resource URI.
  */
-const VAULT_KV_PATH = /^kv\/(?:vault|keys|grants)(?:\/|$)/;
+export function isVaultSpace(spaceOrUri: string): boolean {
+  if (spaceOrUri.startsWith("urn:tinycloud:encryption:")) return false;
+  try {
+    const resource = routingResourceOf(spaceOrUri);
+    return resource.startsWith("tinycloud:") && resource.endsWith(":secrets");
+  } catch {
+    return false;
+  }
+}
 
+const VAULT_KV_PATH = /^kv\/(?:vault|keys|grants)(?:\/|$)/;
+const VAULT_KV_ROOTS = ["kv/vault/", "kv/keys/", "kv/grants/"] as const;
+
+/**
+ * Whether a capability URI (a grant's attenuation or an invocation's target)
+ * reaches vault values or their names: anything in the `secrets` space, the
+ * whole space, a vault path, or a kv path above one (the kv root, `kv/v`).
+ * Their traffic, including grants that name them, uses only end-to-end
+ * origins (TC-2944). For a space's own classification use {@link isVaultSpace}.
+ */
 export function isVaultResourceUri(uri: string): boolean {
   if (uri.startsWith("urn:tinycloud:encryption:")) return false;
   let resource: string;
@@ -173,7 +189,9 @@ export function isVaultResourceUri(uri: string): boolean {
   }
   if (!resource.startsWith("tinycloud:")) return false;
   if (resource.endsWith(":secrets")) return true;
-  return VAULT_KV_PATH.test(uri.slice(uri.indexOf(resource) + resource.length + 1));
+  const path = uri.slice(uri.indexOf(resource) + resource.length + 1);
+  if (path === "" || VAULT_KV_PATH.test(path)) return true;
+  return (path === "kv" || path.startsWith("kv/")) && VAULT_KV_ROOTS.some((root) => root.startsWith(path));
 }
 
 function invocationResources(authorization: string): { resources: Array<{ resource: string; access: ResourceAccess }>; endToEnd: boolean } {
