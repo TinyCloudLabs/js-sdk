@@ -208,7 +208,10 @@ export class CredentialsService {
       const failure = timed.signal.aborted && timed.signal.reason instanceof CredentialError ? timed.signal.reason : credentialError(cause);
       // The issuer reports the request as expired, canceled or out of proof attempts: it can never finish. Transient errors keep it for the next attempt.
       const state = failure.details.state;
-      if (state === "expired" || state === "canceled" || state === "proof_attempts_exhausted") await redirectStore?.clear();
+      if (state === "expired" || state === "canceled" || state === "proof_attempts_exhausted") {
+        // A storage failure here must not replace the issuer's failure; the request stays stored and the next attempt clears it.
+        try { await redirectStore?.clear(); } catch { /* original failure is thrown below */ }
+      }
       throw failure;
     } finally { surface?.close(); if (completed) await redirectStore?.clear(); timed.clear(); }
   }

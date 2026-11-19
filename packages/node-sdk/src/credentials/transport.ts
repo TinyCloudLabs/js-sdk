@@ -12,24 +12,26 @@ function opaque(value: unknown, label: string): string { if (typeof value !== "s
 function timestamp(value: unknown, label: string): string { if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) throw new CredentialError("VERIFICATION_FAILED", `${label} is invalid`); return new Date(value).toISOString(); }
 function jwtPayload(credential: string): Record<string, unknown> { const part = credential.split("~", 1)[0]?.split(".")[1]; if (!part) throw new CredentialError("VERIFICATION_FAILED", "Issued SD-JWT is invalid"); try { return object(JSON.parse(new TextDecoder().decode(decodeBase64Url(part))), "SD-JWT payload"); } catch (cause) { if (cause instanceof CredentialError) throw cause; throw new CredentialError("VERIFICATION_FAILED", "Issued SD-JWT is invalid", { cause }); } }
 const SERVER_CODES = new Set(["REQUEST_EXPIRED", "ISSUER_UNREADY", "UNSUPPORTED_PROFILE", "UNSUPPORTED_VERSION", "SIGNATURE_REJECTED"] as const);
-function serverError(value: unknown, response: Response, honorServerRecoverable: boolean): CredentialError | undefined {
+function serverError(value: unknown, response: Response, honorServerRecoverable: boolean, requestScoped: boolean): CredentialError | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   const body = value as Record<string, unknown>;
   const keys = Object.keys(body).sort();
   if (keys.join(",") !== "code,correlationId,recoverable,state,type" || body.type !== "tinycloud.credentials/error/v1" || typeof body.code !== "string" || typeof body.recoverable !== "boolean" || typeof body.state !== "string" || typeof body.correlationId !== "string") return undefined;
+  // An expired or canceled state only describes the stored request when the endpoint is scoped to it (it carries the request id); from any other endpoint it is not reported as the request's state.
+  const reported = (state: string): string | undefined => requestScoped || (state !== "expired" && state !== "canceled") ? state : undefined;
   // A rejected proof is retryable only while the issuer still has attempts
   // left for this challenge; once exhausted the acquisition cannot finish.
   if (body.code === "PROOF_REJECTED") return body.recoverable
-    ? new CredentialError("PROOF_REJECTED", "The proof was not accepted", { state: body.state, correlationId: body.correlationId })
+    ? new CredentialError("PROOF_REJECTED", "The proof was not accepted", { state: reported(body.state), correlationId: body.correlationId })
     : new CredentialError("VERIFICATION_FAILED", "The proof attempt limit was reached", { state: "proof_attempts_exhausted", correlationId: body.correlationId });
   if (body.code === "RATE_LIMITED") return new CredentialError("ISSUER_UNREADY", "Too many verification codes were requested", { state: "rate_limited", correlationId: body.correlationId, retryAfterMs: Number(response.headers.get("retry-after")) * 1000 || undefined, recoverable: honorServerRecoverable ? body.recoverable : undefined });
-  if (body.code === "CHALLENGE_EXPIRED") return new CredentialError("REQUEST_EXPIRED", "The credential challenge expired", { state: body.state, correlationId: body.correlationId, recoverable: honorServerRecoverable ? body.recoverable : undefined });
+  if (body.code === "CHALLENGE_EXPIRED") return new CredentialError("REQUEST_EXPIRED", "The credential challenge expired", { state: reported(body.state), correlationId: body.correlationId, recoverable: honorServerRecoverable ? body.recoverable : undefined });
   // The witness changed its descriptor between the catalog read and the create: the pinned profile is no longer offered.
   if (body.code === "DESCRIPTOR_MISMATCH") body.code = "UNSUPPORTED_PROFILE";
   if (!SERVER_CODES.has(body.code as any)) return undefined;
   const code = body.code as "REQUEST_EXPIRED" | "ISSUER_UNREADY" | "UNSUPPORTED_PROFILE" | "UNSUPPORTED_VERSION" | "SIGNATURE_REJECTED";
   return new CredentialError(code, `OpenCredentials rejected the request: ${code}`, {
-    state: body.state,
+    state: reported(body.state),
     correlationId: body.correlationId,
     retryAfterMs: Number(response.headers.get("retry-after")) * 1000 || undefined,
     recoverable: honorServerRecoverable ? body.recoverable : undefined,
@@ -54,7 +56,7 @@ export class OpenCredentialsHttpTransport implements CredentialAcquisitionTransp
     if (!response.ok) {
       let parsed: unknown;
       try { parsed = await response.json(); } catch { parsed = undefined; }
-      const typed = serverError(parsed, response, this.options.honorServerRecoverable === true);
+      const typed = serverError(parsed, response, this.options.honorServerRecoverable === true, input.id !== undefined);
       if (typed) throw typed;
       // Only a request-scoped endpoint (it carries the request id) reports the request itself as expired; a 410 elsewhere, such as issuer metadata, says nothing about a stored request.
       if (response.status === 410) throw new CredentialError("REQUEST_EXPIRED", "Credential request expired", { state: input.id && "expired" });
