@@ -10,11 +10,12 @@ const deployEnvKeys = [
   "TC_MCP_NATIVE_SERVICE_CREDENTIAL",
   "BETTERSTACK_SOURCE_TOKEN",
   "TC_MCP_ERASE_OPERATOR_KEY",
+  "TC_MCP_MUSE_CHALLENGE",
   "CERTBOT_EMAIL",
 ];
 
 // Left out of the environment file when it has no value, so a missing one never blocks a deploy or a rollback.
-const optionalEnvKeys = ["BETTERSTACK_SOURCE_TOKEN", "TC_MCP_ERASE_OPERATOR_KEY"];
+const optionalEnvKeys = ["BETTERSTACK_SOURCE_TOKEN", "TC_MCP_ERASE_OPERATOR_KEY", "TC_MCP_MUSE_CHALLENGE"];
 
 export function mergeAllowedEnvKeys(currentAllowed, deployKeys) {
   return [...new Set([...currentAllowed, ...deployKeys])];
