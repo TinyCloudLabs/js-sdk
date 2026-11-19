@@ -75,12 +75,11 @@ export class SecretsService implements ISecretsService {
     const secretPath = resolveSecretPathResult(name, options);
     if ("ok" in secretPath) return secretPath;
 
-    const result =
-      options?.source === undefined
-        ? await this.vault.get<SecretPayload>(secretPath.vaultKey)
-        : await this.vault.get<SecretPayload>(secretPath.vaultKey, {
-            source: options.source,
-          });
+    // A secret is read only from an envelope bound to its own space and name.
+    const result = await this.vault.get<SecretPayload>(secretPath.vaultKey, {
+      expectAad: true,
+      ...(options?.source === undefined ? {} : { source: options.source }),
+    });
     if (!result.ok) {
       return result;
     }

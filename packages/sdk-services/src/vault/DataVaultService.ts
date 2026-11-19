@@ -246,13 +246,15 @@ function canonicalAadSpaceId(spaceId: string): string {
  * number, a string, an array, or an object missing the fields every envelope
  * carries), so it is reported exactly as without `expectAad`. `mismatch`: an
  * envelope whose AAD is not `tinycloud.vault:<spaceId>:<key>` for this vault's
- * space (spelling-insensitive) and this exact key, or has none.
+ * space (spelling-insensitive) and this exact key, or has none. `key` is the
+ * entry name under `vault/`.
  *
  * The AAD is authenticated by the cipher, so a tampered value fails decryption
  * too; this rejects a genuine envelope written for another key. It is decoded
- * with the decoder the decrypt itself uses.
+ * with the decoder the decrypt itself uses. Exported for readers that fetch
+ * envelopes themselves.
  */
-function checkEnvelopeAad(
+export function checkVaultEnvelopeAad(
   value: unknown,
   spaceId: string,
   key: string,
@@ -851,7 +853,7 @@ export class DataVaultService extends BaseService implements IDataVaultService {
         typeof rawEnvelope === "string" ? JSON.parse(rawEnvelope) : rawEnvelope
       ) as InlineEncryptedEnvelope;
       if (options?.expectAad === true) {
-        const verdict = checkEnvelopeAad(envelope, this.vaultConfig.spaceId, key);
+        const verdict = checkVaultEnvelopeAad(envelope, this.vaultConfig.spaceId, key);
         if (verdict === "corrupt") {
           return vaultError({ code: "DECRYPTION_FAILED", message: "envelope is malformed" });
         }
@@ -965,7 +967,7 @@ export class DataVaultService extends BaseService implements IDataVaultService {
     }
 
     if (options?.expectAad === true) {
-      const verdict = checkEnvelopeAad(envelope, this.vaultConfig.spaceId, key);
+      const verdict = checkVaultEnvelopeAad(envelope, this.vaultConfig.spaceId, key);
       if (verdict !== "ok") {
         return { status: verdict === "corrupt" ? "corrupt_envelope" : "aad_mismatch" };
       }

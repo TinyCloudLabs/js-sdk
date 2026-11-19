@@ -7471,8 +7471,10 @@ export class TinyCloudNode {
     const targetSpace = input.space.startsWith("tinycloud:")
       ? input.space
       : this.ownedSpaceId(input.space);
+    // A secret is read only from an envelope bound to its own space and name.
     const result = await this.getBaseVault(targetSpace).readNetworkEncrypted<unknown>(
       resolved.vaultKey,
+      { expectAad: true },
     );
 
     if (result.status !== "ok") {
@@ -7489,7 +7491,7 @@ export class TinyCloudNode {
           },
         };
       }
-      // `aad_mismatch` needs `expectAad`, which this read never sets.
+      // An envelope bound to another space or name is not this secret.
       if (result.status === "aad_mismatch") return { status: "read_failed" };
       return { status: result.status };
     }

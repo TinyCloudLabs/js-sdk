@@ -8,7 +8,7 @@ import {
   type PortableDelegation,
   type TinyCloudNode,
 } from "@tinycloud/node-sdk";
-import { appSecretScope, SECRET_TYPES } from "@tinycloud/sdk-core";
+import { appSecretScope, checkVaultEnvelopeAad, SECRET_TYPES } from "@tinycloud/sdk-core";
 import { invokeOperation } from "@tinycloud/operations";
 import { isLocalOwnerProfile, liveStoredLease, ownerSessionLacksProof } from "@tinycloud/operations/profile";
 import {
@@ -1061,6 +1061,15 @@ async function readDelegatedSecretValue(params: {
       "PERMISSION_DENIED",
       `Delegation "${params.delegationCid}" does not include ${SECRET_DECRYPT_CAPABILITY} for ${networkId}.`,
       ExitCode.PERMISSION_DENIED,
+    );
+  }
+
+  // A secret is read only from an envelope bound to its own space and name.
+  if (checkVaultEnvelopeAad(envelope, access.spaceId, params.secretPath.slice("vault/".length)) !== "ok") {
+    throw new CLIError(
+      "SECRET_READ_FAILED",
+      "The secret ciphertext could not be read.",
+      ExitCode.ERROR,
     );
   }
 

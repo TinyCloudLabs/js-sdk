@@ -8,7 +8,7 @@
 export type { IDataVaultService } from "./IDataVaultService";
 
 // Implementation
-export { DataVaultService, type VaultCrypto } from "./DataVaultService";
+export { DataVaultService, checkVaultEnvelopeAad, type VaultCrypto } from "./DataVaultService";
 
 // Types
 export {

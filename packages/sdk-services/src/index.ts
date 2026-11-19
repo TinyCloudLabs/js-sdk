@@ -405,6 +405,7 @@ export type { QuotaConfig, QuotaStatus } from "./quota";
 // Vault service
 export {
   DataVaultService,
+  checkVaultEnvelopeAad,
   VaultHeaders,
   VaultPublicSpaceKVActions,
   createVaultCrypto,

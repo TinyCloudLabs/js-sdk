@@ -126,7 +126,7 @@ async function withSessionRefresh(node, fn) {
 import {
   deserializeDelegation
 } from "@tinycloud/node-sdk";
-import { resolveSecretPath } from "@tinycloud/sdk-core";
+import { checkVaultEnvelopeAad, resolveSecretPath } from "@tinycloud/sdk-core";
 function createServerDelegateClient(options) {
   const delegation = parseDelegation(options.delegation);
   let nodePromise;
@@ -160,7 +160,8 @@ function createServerDelegateClient(options) {
   };
 }
 async function readDelegatedSecret(node, delegation, name, options) {
-  const secretKey = resolveSecretPath(name, options).permissionPaths.vault;
+  const resolved = resolveSecretPath(name, options);
+  const secretKey = resolved.permissionPaths.vault;
   const access = await node.useDelegation(delegation);
   const result = await access.kv.get(secretKey, { raw: true, prefix: "" });
   if (!result.ok) {
@@ -171,6 +172,9 @@ async function readDelegatedSecret(node, delegation, name, options) {
     result.data?.data,
     name
   );
+  if (checkVaultEnvelopeAad(envelope, delegation.spaceId, resolved.vaultKey) !== "ok") {
+    throw new Error(`delegated secret ${name} is not bound to this space and name`);
+  }
   const proofCid = access.restorable?.delegationCid ?? access.delegation.cid;
   if (!proofCid) {
     throw new Error(`delegated secret ${name} has no decrypt proof`);

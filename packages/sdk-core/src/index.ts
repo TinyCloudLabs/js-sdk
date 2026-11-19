@@ -588,6 +588,7 @@ export {
   type HooksServiceConfig,
   // Vault Service
   DataVaultService,
+  checkVaultEnvelopeAad,
   VaultHeaders,
   VaultPublicSpaceKVActions,
   createVaultCrypto,
