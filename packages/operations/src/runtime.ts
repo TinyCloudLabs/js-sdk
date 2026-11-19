@@ -23,6 +23,7 @@ import { operationSpaceResolver } from "./secrets.js";
 import {
   createProfileRegistryCacheStore,
   createProfileRegistrySequenceStore,
+  createProfileVaultVersionStore,
   profilePath,
   readAdditionalDelegations,
   readJson,
@@ -169,6 +170,7 @@ export async function createInvocationRuntime(
       host: summary.host,
       registryCacheStore: createProfileRegistryCacheStore(profileName),
       registrySequenceStore: createProfileRegistrySequenceStore(profileName),
+      vaultVersionStore: createProfileVaultVersionStore(profileName),
       onRegistryFallback: (_message, reason) => collectRegistryFallbackWarning(warnings, reason),
       ...(tinycloudRegistryUrl === undefined ? {} : { tinycloudRegistryUrl }),
       ...(privateKey === undefined ? {} : { privateKey }),
@@ -356,6 +358,7 @@ async function createRestoredRuntime(
       host: summary.host,
       registryCacheStore: createProfileRegistryCacheStore(profileName),
       registrySequenceStore: createProfileRegistrySequenceStore(profileName),
+      vaultVersionStore: createProfileVaultVersionStore(profileName),
       onRegistryFallback: (_message, reason) => collectRegistryFallbackWarning(warnings, reason),
       ...(tinycloudRegistryUrl === undefined ? {} : { tinycloudRegistryUrl }),
       ...(typeof profile.privateKey === "string" ? { privateKey: profile.privateKey } : {}),

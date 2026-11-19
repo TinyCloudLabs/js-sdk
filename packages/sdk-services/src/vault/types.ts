@@ -10,6 +10,7 @@ import type {
 } from "../encryption";
 import type { PermissionHint, ServiceError } from "../types";
 import type { RoutingFailure } from "../resourceRouting";
+import type { VaultWriterAuthority, VaultWriterRefusal } from "./writerProof";
 
 export interface VaultNetworkEncryptionConfig {
   /** Default encryption network used for inline vault envelopes. */
@@ -32,6 +33,8 @@ export interface DataVaultConfig {
   keyRotation?: "per-write" | "per-key"; // default: "per-write"
   /** Network-envelope encryption mode. When set, vault.unlock/key grants are not used. */
   encryption?: VaultNetworkEncryptionConfig;
+  /** Writer proofs for network-encrypted values: signed on write, checked before decrypt. */
+  writers?: VaultWriterAuthority;
 }
 
 /**
@@ -142,6 +145,12 @@ export interface VaultEntry<T> {
    * (always for `readNetworkEncrypted`); never taken from a replica.
    */
   etag?: string;
+  /**
+   * Network-encrypted reads with writer proofs configured: true when the value
+   * carries a valid proof from a writer the space owner authorized, false for
+   * an entry written without one.
+   */
+  verified?: boolean;
 }
 
 /**
@@ -161,7 +170,9 @@ export type VaultNetworkReadResult<T> =
   | { status: "decrypt_failed" }
   | { status: "invalid_payload" }
   /** Only with `expectAad`: the envelope is not bound to this space and key. */
-  | { status: "aad_mismatch" };
+  | { status: "aad_mismatch" }
+  /** Refused before decryption: a forged or invalid writer proof, an older version, or an unsigned entry where one is required. */
+  | { status: "writer_refused"; reason: VaultWriterRefusal };
 
 /**
  * Structured error codes for vault operations.
@@ -248,6 +259,13 @@ export type VaultErrorInput =
       code: "STORAGE_QUOTA_EXCEEDED" | "STORAGE_LIMIT_REACHED";
       message: string;
       meta?: Record<string, unknown>;
+    }
+  | {
+      /** Refused before decryption: a forged or invalid writer proof, an older version, or an unsigned entry where one is required. */
+      code: "WRITER_REFUSED";
+      key: string;
+      reason: VaultWriterRefusal;
+      message: string;
     };
 
 /**

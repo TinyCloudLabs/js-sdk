@@ -949,6 +949,14 @@ function parseDecryptedSecretPayload(
   return (parsed as { value: string }).value;
 }
 
+/** A read secret; `unverified` when the stored value carries no writer proof. */
+type SecretValue = { value: string; unverified?: true };
+
+/** Value-only output has no field for it, so an unverified value is noted on stderr. */
+function noteUnverified(name: string, secret: SecretValue): void {
+  if (secret.unverified) process.stderr.write(`${theme.warn("!")} secret ${name} is unverified: it has no writer proof\n`);
+}
+
 async function readDelegatedSecretValue(params: {
   node: TinyCloudNode;
   delegation: PortableDelegation;
@@ -960,7 +968,7 @@ async function readDelegatedSecretValue(params: {
   scope?: string;
   /** D4: computed before the node exists, from the profile and the explicit key. */
   local: boolean;
-}): Promise<string> {
+}): Promise<SecretValue> {
   if (!delegationCoversPath(params.permissions, params.secretPath, params.space ?? SECRETS_SPACE)) {
     throw new CLIError(
       "PERMISSION_DENIED",
@@ -1064,15 +1072,25 @@ async function readDelegatedSecretValue(params: {
     );
   }
 
-  const decrypted = await params.node.encryption.decryptEnvelope(
+  // The value's writer proof is checked before it is decrypted.
+  const opened = await params.node.openVaultValue(
+    params.space?.startsWith("tinycloud:") ? params.space : params.delegation.spaceId,
+    params.secretPath.slice("vault/".length),
     envelope as never,
-    { proofs: [params.delegationCid] },
+    async (checked) => {
+      const decrypted = await params.node.encryption.decryptEnvelope(checked, { proofs: [params.delegationCid] });
+      if (!decrypted.ok) throw mapEncryptionResultError(decrypted.error);
+      return parseDecryptedSecretPayload(decrypted.data, params.secretPath);
+    },
   );
-  if (!decrypted.ok) {
-    throw mapEncryptionResultError(decrypted.error);
+  if (!opened.ok) {
+    throw new CLIError(
+      "WRITER_REFUSED",
+      `Secret "${params.name}" could not be verified as written by an authorized writer.`,
+      ExitCode.ERROR,
+    );
   }
-
-  return parseDecryptedSecretPayload(decrypted.data, params.secretPath);
+  return { value: opened.value, ...(opened.unverified ? { unverified: true as const } : {}) };
 }
 
 /** Past its original grant; a session saved with an owner renewal lease counts as live until the lease's signed end. */
@@ -1200,7 +1218,7 @@ async function readSecret(params: {
   target: SecretReadTarget;
   options: SecretReadOptions;
   openKeyAcquisition?: OpenKeyAcquisition;
-}): Promise<{ value: string; warnings?: CanonicalSecretGetResult["warnings"] }> {
+}): Promise<SecretValue & { warnings?: CanonicalSecretGetResult["warnings"] }> {
   const { ctx, target, options } = params;
   const { name } = target;
   if (options.delegation) {
@@ -1214,7 +1232,7 @@ async function readSecret(params: {
     // Decide D4 before the node exists: the profile or an explicit key.
     const local = effectiveLocal(await ProfileManager.getProfile(ctx.profile).catch(() => null), options);
     const node = await ensureSecretsNode(delegatedCtx, options);
-    const value = await withSpinner(
+    return withSpinner(
       `Getting secret ${name}...`,
       () => readDelegatedSecretValue({
         node,
@@ -1228,7 +1246,6 @@ async function readSecret(params: {
         local,
       }),
     );
-    return { value };
   }
 
   // An explicit local key changes the authenticated owner. Keep a short
@@ -1258,7 +1275,11 @@ async function readSecret(params: {
       throw withOperationWarnings(error, result.warnings);
     }
   }
-  return { value: result.output.value, warnings: result.warnings };
+  return {
+    value: result.output.value,
+    ...(result.output.unverified ? { unverified: true as const } : {}),
+    warnings: result.warnings,
+  };
 }
 
 /** Environment variable names `secrets run` sets: the portable POSIX form. */
@@ -1623,20 +1644,22 @@ export function registerSecretsCommand(
         if (options.output) await validatePrivateOutput(options.output, "Secret output");
         const secret = await readSecret({ ctx, host: globalOpts.host, target, options, openKeyAcquisition });
         const value = secret.value;
+        const flag = secret.unverified ? { unverified: true as const } : {};
 
         if (options.delegation) {
           if (options.output) {
             await writePrivateOutput(options.output, value, "Secret output");
-            outputJson({ name, written: options.output });
+            outputJson({ name, written: options.output, ...flag });
             return;
           }
 
           if (options.raw) {
             process.stdout.write(value);
+            noteUnverified(name, secret);
             return;
           }
 
-          outputJson({ name, value });
+          outputJson({ name, value, ...flag });
           return;
         }
 
@@ -1645,11 +1668,12 @@ export function registerSecretsCommand(
         try {
           if (options.output) {
             await writePrivateOutput(options.output, value, "Secret output");
-            outputJson({ name, written: options.output });
+            outputJson({ name, written: options.output, ...flag });
           } else if (options.raw || options.valueOnly) {
             process.stdout.write(value);
+            noteUnverified(name, secret);
           } else {
-            outputJson({ name, value });
+            outputJson({ name, value, ...flag });
           }
         } catch (error) {
           throw withOperationWarnings(error, secret.warnings);
@@ -1698,6 +1722,7 @@ export function registerSecretsCommand(
             );
           }
           values.set(target.name, secret.value);
+          noteUnverified(target.name, secret);
           warnings = mergeWarnings(warnings, secret.warnings ?? []);
         }
         outputWarnings(operationWarnings(warnings));

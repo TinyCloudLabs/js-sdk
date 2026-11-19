@@ -11,7 +11,7 @@ import { TinyCloudNode, grantAuthRequest, principalDidEquals, REPLICA_LOGOUT_PEN
 import type { ProfileReplicaApprovalEntry, ProfileReplicaDeferredToken, ProfileReplicaLogoutPending, ProfileReplicaPreflight, ProfileReplicaPurge } from "@tinycloud/sdk-services/kv/replication";
 import { composeManifestRequest } from "@tinycloud/sdk-core";
 import { invokeOperation } from "@tinycloud/operations";
-import { createProfileRegistryCacheStore, createProfileRegistrySequenceStore, namedProfilePath, profilePath } from "@tinycloud/operations/state";
+import { createProfileRegistryCacheStore, createProfileRegistrySequenceStore, createProfileVaultVersionStore, namedProfilePath, profilePath } from "@tinycloud/operations/state";
 import { principalHashOf, readGateSnapshot, REPLICA_DENY_FLOOR_FILE } from "@tinycloud/replica/profile-gate";
 import { isReplicaError, ReplicaErrorCode } from "@tinycloud/replica";
 import { REPLICA_GATE_FILE } from "@tinycloud/sdk-services/kv/replication/contractConstants";
@@ -2052,6 +2052,7 @@ async function nodeFromOpenKeyApproval(ctx: CLIContext, session: VerifiedScopedS
   const node = new TinyCloudNode({
     host, registryCacheStore: createProfileRegistryCacheStore(ctx.profile),
     registrySequenceStore: createProfileRegistrySequenceStore(ctx.profile),
+    vaultVersionStore: createProfileVaultVersionStore(ctx.profile),
     onRegistryFallback: recordRegistryFallbackWarning,
     tinycloudRegistryUrl: process.env.TC_REGISTRY_URL || ctx.tinycloudRegistryUrl,
   });
@@ -2782,6 +2783,7 @@ async function refreshPreparedOpenKeySession(params: {
   const node = new TinyCloudNode({
     registryCacheStore: createProfileRegistryCacheStore(profileName),
     registrySequenceStore: createProfileRegistrySequenceStore(profileName),
+    vaultVersionStore: createProfileVaultVersionStore(profileName),
     onRegistryFallback: recordRegistryFallbackWarning,
     tinycloudRegistryUrl: process.env.TC_REGISTRY_URL || profile.tinycloudRegistryUrl,
     host, signer: ownerIdentitySigner(owner), capabilityRequest,
@@ -2937,6 +2939,7 @@ async function refreshPreparedKeysSession(params: {
   const node = new TinyCloudNode({
     registryCacheStore: createProfileRegistryCacheStore(profileName),
     registrySequenceStore: createProfileRegistrySequenceStore(profileName),
+    vaultVersionStore: createProfileVaultVersionStore(profileName),
     onRegistryFallback: recordRegistryFallbackWarning,
     tinycloudRegistryUrl: process.env.TC_REGISTRY_URL || profile.tinycloudRegistryUrl,
     host, signer: ownerIdentitySigner(owner),

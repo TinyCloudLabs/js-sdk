@@ -28,6 +28,8 @@ const NODE_NOT_RESPONDING_MESSAGE =
 
 interface SecretsGetOutput {
   readonly value: string;
+  /** Present when the stored value carries no writer proof. */
+  readonly unverified?: true;
 }
 
 const SecretsGetInputSchema: z.ZodType<SecretsGetInput> = z.object({
@@ -44,6 +46,7 @@ const SecretsGetInputSchema: z.ZodType<SecretsGetInput> = z.object({
 
 const SecretsGetOutputSchema: z.ZodType<SecretsGetOutput> = z.object({
   value: z.string(),
+  unverified: z.literal(true).optional(),
 }).strict();
 
 const SECRETS_GET_POSTURES: readonly TinyCloudPosture[] = [
@@ -171,7 +174,7 @@ function classifySecretRead(
 ): OperationExecutionOutcome<SecretsGetOutput> {
   switch (result.status) {
     case "ok":
-      return { status: "ok", output: { value: result.value } };
+      return { status: "ok", output: { value: result.value, ...(result.unverified ? { unverified: true } : {}) } };
     case "not_found":
       return missingSecretOutcome(reference, localOwner);
     case "permission_required":
@@ -201,6 +204,14 @@ function classifySecretRead(
         error: operationError(
           "SECRET_READ_FAILED",
           "The secret ciphertext could not be read.",
+        ),
+      };
+    case "writer_refused":
+      return {
+        status: "error",
+        error: operationError(
+          "SECRET_READ_FAILED",
+          "The stored secret could not be verified as written by an authorized writer.",
         ),
       };
     case "decrypt_failed":

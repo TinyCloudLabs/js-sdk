@@ -37,12 +37,22 @@ type TinyCloudNodeLike = {
   signIn(): Promise<unknown>;
   useDelegation(delegation: PortableDelegation): Promise<DelegatedAccessLike>;
   encryption: EncryptionLike;
+  /** A TinyCloudNode checks each value's writer proof here; a custom node without it decrypts unchecked. */
+  openVaultValue?: TinyCloudNode["openVaultValue"];
 };
 
 export type DelegationInput = PortableDelegation | string;
 
+/** A read secret; `unverified` when the stored value carries no writer proof. */
+export interface DelegatedSecretEntry {
+  value: string;
+  unverified?: true;
+}
+
 export interface ServerDelegateClient {
   getSecret(name: string, options?: SecretScopeOptions): Promise<string>;
+  /** Like `getSecret`, and reports whether the value carries a writer proof. */
+  readSecret(name: string, options?: SecretScopeOptions): Promise<DelegatedSecretEntry>;
 }
 
 export interface CreateServerDelegateClientOptions {
@@ -91,6 +101,10 @@ export function createServerDelegateClient(
       const node = await getNode();
       return readDelegatedSecret(node, delegation, name, secretOptions);
     },
+    async readSecret(name: string, secretOptions?: SecretScopeOptions): Promise<DelegatedSecretEntry> {
+      const node = await getNode();
+      return readDelegatedSecretEntry(node, delegation, name, secretOptions);
+    },
   };
 }
 
@@ -100,6 +114,15 @@ export async function readDelegatedSecret(
   name: string,
   options?: SecretScopeOptions,
 ): Promise<string> {
+  return (await readDelegatedSecretEntry(node, delegation, name, options)).value;
+}
+
+export async function readDelegatedSecretEntry(
+  node: TinyCloudNodeLike | TinyCloudNode,
+  delegation: PortableDelegation,
+  name: string,
+  options?: SecretScopeOptions,
+): Promise<DelegatedSecretEntry> {
   const secretKey = resolveSecretPath(name, options).permissionPaths.vault;
 
   const access = await node.useDelegation(delegation);
@@ -118,12 +141,21 @@ export async function readDelegatedSecret(
     throw new Error(`delegated secret ${name} has no decrypt proof`);
   }
 
-  const decrypted = await node.encryption.decryptEnvelope(envelope, { proofs: [proofCid] });
-  if (!decrypted.ok) {
-    throw new Error(`delegated secret ${name} decrypt failed: ${decrypted.error.message}`);
-  }
+  const open = async (checked: InlineEncryptedEnvelope): Promise<string> => {
+    const decrypted = await node.encryption.decryptEnvelope(checked, { proofs: [proofCid] });
+    if (!decrypted.ok) {
+      throw new Error(`delegated secret ${name} decrypt failed: ${decrypted.error.message}`);
+    }
+    return parseSecretPayload(decrypted.data, name);
+  };
+  if (node.openVaultValue === undefined) return { value: await open(envelope) };
 
-  return parseSecretPayload(decrypted.data, name);
+  // The value's writer proof is checked before it is decrypted.
+  const opened = await node.openVaultValue(delegation.spaceId, secretKey.slice("vault/".length), envelope, open);
+  if (!opened.ok) {
+    throw new Error(`delegated secret ${name} was refused: it could not be verified as written by an authorized writer (${opened.refusal})`);
+  }
+  return { value: opened.value, ...(opened.unverified ? { unverified: true as const } : {}) };
 }
 
 export function parseDelegation(delegation: DelegationInput): PortableDelegation {

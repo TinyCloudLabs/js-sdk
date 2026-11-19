@@ -240,11 +240,20 @@ import {
   endToEndNodeHost,
 } from "@tinycloud/sdk-core";
 import {
+  checkVaultValue,
+  createMemoryVaultVersionStore,
   parsePermissionHint,
   tinyCloudDebugLogger,
+  vaultVersionScope,
+  type InlineEncryptedEnvelope,
   type RequestLogReader,
   type RequestSink,
+  type StoredVaultValue,
+  type VaultVersionStore,
+  type VaultWriterAuthority,
+  type VaultWriterRefusal,
 } from "@tinycloud/sdk-services";
+import { createVaultWriterAuthority } from "./vaultWriters";
 import { RequestLog, observeReplicaReads, readOnlyRequestLog } from "@tinycloud/sdk-services/telemetry/requestLog";
 import { parseEncryptionResource } from "@tinycloud/sdk-services/encryption/resource";
 import type { NamedKeyClient } from "./encryption-keys";
@@ -300,6 +309,11 @@ export interface SecretPermissionHint {
   readonly actions: readonly string[];
 }
 
+/** {@link TinyCloudNode.openVaultValue}: the opened value, or why the stored value was refused before decryption. */
+export type VaultValueOpening<T> =
+  | { ok: true; value: T; unverified?: true }
+  | { ok: false; refusal: VaultWriterRefusal };
+
 /**
  * Safe classified result for an explicit-space secret read.
  *
@@ -307,14 +321,17 @@ export interface SecretPermissionHint {
  * tokens, or delegation data.
  */
 export type SecretReadResult =
-  | { status: "ok"; value: string }
+  /** `unverified`: the stored value carries no writer proof (written before writer proofs, or by a writer that cannot sign). */
+  | { status: "ok"; value: string; unverified?: true }
   | { status: "not_found" }
   | { status: "permission_required"; hint: SecretPermissionHint }
   | { status: "node_unreachable" }
   | { status: "read_failed" }
   | { status: "corrupt_envelope" }
   | { status: "decrypt_failed" }
-  | { status: "invalid_payload" };
+  | { status: "invalid_payload" }
+  /** Refused before decryption: no valid proof from a writer the space owner authorized, or older than a version already read. */
+  | { status: "writer_refused" };
 
 function isSecretPayload(
   value: unknown,
@@ -943,6 +960,10 @@ export interface TinyCloudNodeConfig {
   registrySequenceStore?: RegistrySequenceStore;
   /** Exact signed-v2 responses; pass a persistent adapter to survive restarts. */
   registryCacheStore?: RegistryCacheStore;
+  /** Highest vault entry version seen, per space and entry name; older versions are refused. Default: in-memory for this client. */
+  vaultVersionStore?: VaultVersionStore;
+  /** Refuse vault entries that carry no writer proof. Default false: they read as `verified: false`. */
+  vaultRequireWriterProofs?: boolean;
   /**
    * Opt-in reuse of registry verdicts, shareable across clients in one process: a registered record or a confirmed
    * absence for 60 s; failures and outage fallbacks are never reused. Default: every lookup asks the registry.
@@ -2060,6 +2081,7 @@ export class TinyCloudNode {
       registrySequenceStore:
         config.registrySequenceStore ?? createInMemoryRegistrySequenceStore(),
       registryCacheStore: config.registryCacheStore ?? createInMemoryRegistryCacheStore(),
+      vaultVersionStore: config.vaultVersionStore ?? createMemoryVaultVersionStore(),
     };
     if (this.config.replication?.enabled) {
       const runtime = getNodeReplicationLoaders()
@@ -5451,6 +5473,7 @@ export class TinyCloudNode {
       address: input.address,
       chainId: input.chainId,
       serviceGraph: graph,
+      session: input.serviceSession,
     });
     vault.initialize(serviceContext);
     serviceContext.registerService('vault', vault);
@@ -5589,6 +5612,7 @@ export class TinyCloudNode {
           address: input.address,
           chainId: input.chainId,
           serviceGraph: graph,
+          session: input.serviceSession,
         });
         scopedVault.initialize(context);
         return scopedVault;
@@ -6500,6 +6524,8 @@ export class TinyCloudNode {
       address: string | undefined;
       chainId: number;
       serviceGraph?: ServiceGraphLifetime;
+      /** The writing session; default: this client's session. */
+      session?: ServiceSession;
     },
   ): DataVaultService {
     const wasm = this.wasmBindings;
@@ -6525,6 +6551,7 @@ export class TinyCloudNode {
           proofs: [this.requireServiceSession().delegationCid],
         }),
       },
+      writers: this.vaultWriters(() => nodeContext?.session ?? this._serviceContext?.session ?? undefined),
       tc: {
         kv,
         ensurePublicSpace: async () => {
@@ -7496,7 +7523,40 @@ export class TinyCloudNode {
     if (!isSecretPayload(result.entry.value)) {
       return { status: "invalid_payload" };
     }
-    return { status: "ok", value: result.entry.value.value };
+    return {
+      status: "ok",
+      value: result.entry.value.value,
+      ...(result.entry.verified === false ? { unverified: true as const } : {}),
+    };
+  }
+
+  /** Writer proofs for vaults this client opens, signed by `session` when it is an owner session. */
+  private vaultWriters(session: () => ServiceSession | undefined): VaultWriterAuthority {
+    return createVaultWriterAuthority({
+      session,
+      sign: signBytesWithJwk,
+      versions: this.config.vaultVersionStore!,
+      ...(this.config.vaultRequireWriterProofs === undefined ? {} : { requireSigned: this.config.vaultRequireWriterProofs }),
+    });
+  }
+
+  /**
+   * For readers that fetch a vault value themselves: checks its writer proof
+   * against this client's accepted versions, decrypts with `open` only if it
+   * passes, then records the version. `key` is the entry name under `vault/`.
+   */
+  async openVaultValue<T>(
+    spaceId: string,
+    key: string,
+    stored: StoredVaultValue,
+    open: (envelope: InlineEncryptedEnvelope) => Promise<T>,
+  ): Promise<VaultValueOpening<T>> {
+    const writers = this.vaultWriters(() => undefined);
+    const checked = await checkVaultValue(writers, (bytes) => this.wasmBindings.vault_sha256(bytes), spaceId, key, stored);
+    if (!checked.ok) return checked;
+    const value = await open(checked.envelope);
+    if (checked.accepted !== undefined) await writers.versions.set(vaultVersionScope(spaceId, key), checked.accepted);
+    return { ok: true, value, ...(checked.verified === false ? { unverified: true as const } : {}) };
   }
 
   private getBaseSecrets(spaceId: string): ISecretsService {

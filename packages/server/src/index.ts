@@ -16,7 +16,9 @@ export {
   parseEncryptedEnvelope,
   parseSecretPayload,
   readDelegatedSecret,
+  readDelegatedSecretEntry,
   type CreateServerDelegateClientOptions,
+  type DelegatedSecretEntry,
   type DelegationInput,
   type ServerDelegateClient,
 } from "./delegated-secrets.js";

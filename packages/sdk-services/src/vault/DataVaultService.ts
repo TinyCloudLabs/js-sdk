@@ -52,6 +52,15 @@ import {
   cacheSignature,
   clearSignatureCache,
 } from "./SignatureCache";
+import {
+  checkVaultValue,
+  signVaultValue,
+  vaultVersionScope,
+  type SignedVaultValue,
+  type VaultValueCheck,
+  type VaultVersionRecord,
+  type VaultWriterRefusal,
+} from "./writerProof";
 
 // =============================================================================
 // Crypto Interface
@@ -289,6 +298,16 @@ function checkEnvelopeAad(
  * a gateway or proxy can answer for a write the node committed.
  */
 const AMBIGUOUS_WRITE_STATUSES = [500, 502, 503, 504, 520, 522, 524];
+
+const WRITER_REFUSAL_MESSAGES: Record<VaultWriterRefusal, string> = {
+  forged: "has no valid proof from a writer the space owner authorized",
+  rollback: "is older than a version already read",
+  unsigned: "has no writer proof",
+};
+
+function writerRefused(key: string, reason: VaultWriterRefusal): VaultErrorInput {
+  return { code: "WRITER_REFUSED", key, reason, message: `The stored value at ${key} ${WRITER_REFUSAL_MESSAGES[reason]}` };
+}
 
 /**
  * Classify a failed `ifMatch` write into a distinct vault code. Returns
@@ -776,7 +795,11 @@ export class DataVaultService extends BaseService implements IDataVaultService {
       }
 
       const valuePath = `vault/${key}`;
-      const valueBody = JSON.stringify(envelopeResult.data);
+      const writers = this.vaultConfig.writers;
+      const signed: SignedVaultValue = writers === undefined
+        ? { value: envelopeResult.data }
+        : await signVaultValue(writers, (bytes) => this.crypto.sha256(bytes), this.vaultConfig.spaceId, key, envelopeResult.data);
+      const valueBody = JSON.stringify(signed.value);
       const putOptions = options?.ifMatch !== undefined
         ? { ifMatch: options.ifMatch }
         : options?.ifNoneMatch !== undefined
@@ -806,6 +829,9 @@ export class DataVaultService extends BaseService implements IDataVaultService {
         return kvWriteError("Failed to store encrypted value", valuePutResult.error);
       }
 
+      if (writers !== undefined && signed.accepted !== undefined) {
+        await writers.versions.set(vaultVersionScope(this.vaultConfig.spaceId, key), signed.accepted);
+      }
       return { ok: true, data: undefined };
     } catch (error) {
       const routing = routingFailure(error);
@@ -847,9 +873,12 @@ export class DataVaultService extends BaseService implements IDataVaultService {
       }
 
       const rawEnvelope = unwrapKVData<string>(valueResult.data);
-      const envelope = (
+      const stored = (
         typeof rawEnvelope === "string" ? JSON.parse(rawEnvelope) : rawEnvelope
       ) as InlineEncryptedEnvelope;
+      const checked = await this.checkWriter(key, stored);
+      if (!checked.ok) return vaultError(writerRefused(key, checked.refusal));
+      const envelope = checked.envelope;
       if (options?.expectAad === true) {
         const verdict = checkEnvelopeAad(envelope, this.vaultConfig.spaceId, key);
         if (verdict === "corrupt") {
@@ -873,6 +902,7 @@ export class DataVaultService extends BaseService implements IDataVaultService {
           message: plaintextResult.error.message,
         });
       }
+      await this.acceptVersion(key, checked.accepted);
 
       const metadata: Record<string, string> = envelope.metadata ?? {};
       const contentType =
@@ -890,7 +920,11 @@ export class DataVaultService extends BaseService implements IDataVaultService {
         options?.source === "network" ? valueResult.data.headers?.etag : undefined;
       return {
         ok: true,
-        data: { value, metadata, keyId, ...(etag === undefined ? {} : { etag }) },
+        data: {
+          value, metadata, keyId,
+          ...(etag === undefined ? {} : { etag }),
+          ...(checked.verified === undefined ? {} : { verified: checked.verified }),
+        },
       };
     } catch (error) {
       const routing = routingFailure(error);
@@ -954,15 +988,19 @@ export class DataVaultService extends BaseService implements IDataVaultService {
       return { status: "read_failed" };
     }
 
-    let envelope: InlineEncryptedEnvelope;
+    let checked: VaultValueCheck;
     try {
       const rawEnvelope = unwrapKVData<string>(valueResult.data);
-      envelope = (
+      const stored = (
         typeof rawEnvelope === "string" ? JSON.parse(rawEnvelope) : rawEnvelope
       ) as InlineEncryptedEnvelope;
+      if (stored === null || typeof stored !== "object") return { status: "corrupt_envelope" };
+      checked = await this.checkWriter(key, stored);
     } catch {
       return { status: "corrupt_envelope" };
     }
+    if (!checked.ok) return { status: "writer_refused", reason: checked.refusal };
+    const envelope = checked.envelope;
 
     if (options?.expectAad === true) {
       const verdict = checkEnvelopeAad(envelope, this.vaultConfig.spaceId, key);
@@ -996,6 +1034,7 @@ export class DataVaultService extends BaseService implements IDataVaultService {
       }
       return { status: "decrypt_failed" };
     }
+    await this.acceptVersion(key, checked.accepted);
 
     try {
       const metadata: Record<string, string> = envelope.metadata ?? {};
@@ -1012,11 +1051,31 @@ export class DataVaultService extends BaseService implements IDataVaultService {
       const etag = valueResult.data.headers?.etag;
       return {
         status: "ok",
-        entry: { value, metadata, keyId, ...(etag === undefined ? {} : { etag }) },
+        entry: {
+          value, metadata, keyId,
+          ...(etag === undefined ? {} : { etag }),
+          ...(checked.verified === undefined ? {} : { verified: checked.verified }),
+        },
       };
     } catch {
       return { status: "invalid_payload" };
     }
+  }
+
+  /** Checks a stored value's writer proof before decryption; without configured writers the value is used as stored. */
+  private async checkWriter(key: string, stored: InlineEncryptedEnvelope): Promise<VaultValueCheck> {
+    const writers = this.vaultConfig.writers;
+    if (writers === undefined) {
+      const { writer: _writer, ...envelope } = stored as InlineEncryptedEnvelope & { writer?: unknown };
+      return { ok: true, envelope };
+    }
+    return checkVaultValue(writers, (bytes) => this.crypto.sha256(bytes), this.vaultConfig.spaceId, key, stored);
+  }
+
+  /** Remembers a verified version once its value has decrypted. */
+  private async acceptVersion(key: string, accepted: VaultVersionRecord | undefined): Promise<void> {
+    if (accepted === undefined) return;
+    await this.vaultConfig.writers?.versions.set(vaultVersionScope(this.vaultConfig.spaceId, key), accepted);
   }
 
   private async headNetworkEncrypted(

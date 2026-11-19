@@ -15,7 +15,7 @@ import { ExitCode, PROFILE_COMMIT_LOCK_TIMEOUT_MS } from "../config/constants.js
 import { CLIError } from "../output/errors.js";
 import { isSessionExpiredError } from "../auth/session-expired.js";
 import { recordRegistryFallbackWarning } from "../output/warnings.js";
-import { createProfileRegistryCacheStore, createProfileRegistrySequenceStore, writeJsonAtomic } from "@tinycloud/operations/state";
+import { createProfileRegistryCacheStore, createProfileRegistrySequenceStore, createProfileVaultVersionStore, writeJsonAtomic } from "@tinycloud/operations/state";
 import { withoutBearer } from "@tinycloud/operations/delegation-binding";
 import {
   ArtifactError,
@@ -1202,6 +1202,7 @@ export function createShareAuthorityAdapters(input: {
       const registry = selected === undefined ? {} : {
         registryCacheStore: createProfileRegistryCacheStore(selectedProfile),
         registrySequenceStore: createProfileRegistrySequenceStore(selectedProfile),
+        vaultVersionStore: createProfileVaultVersionStore(selectedProfile),
         tinycloudRegistryUrl: process.env.TC_REGISTRY_URL || selected.tinycloudRegistryUrl,
       };
       // A sender the registry verifies has no record is read from the default node (TC-3181).

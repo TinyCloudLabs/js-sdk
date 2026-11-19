@@ -1,4 +1,4 @@
-import { createProfileRegistryCacheStore, createProfileRegistrySequenceStore } from "@tinycloud/operations/state";
+import { createProfileRegistryCacheStore, createProfileRegistrySequenceStore, createProfileVaultVersionStore } from "@tinycloud/operations/state";
 import { TCWSessionManager, importKey, initPanicHook } from "@tinycloud/node-sdk-wasm";
 import { PrivateKeySigner, type TinyCloudNode } from "@tinycloud/node-sdk";
 import { randomBytes } from "node:crypto";
@@ -116,6 +116,7 @@ export async function localKeySignIn(options: {
   const node = new TinyCloudNode({
     registryCacheStore: createProfileRegistryCacheStore(profile),
     registrySequenceStore: createProfileRegistrySequenceStore(profile),
+    vaultVersionStore: createProfileVaultVersionStore(profile),
     onRegistryFallback: recordRegistryFallbackWarning,
     tinycloudRegistryUrl: process.env.TC_REGISTRY_URL || options.tinycloudRegistryUrl,
     privateKey: options.privateKey,

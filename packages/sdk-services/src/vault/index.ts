@@ -29,4 +29,17 @@ export {
 
 export { createVaultCrypto, type WasmVaultFunctions } from "./createVaultCrypto";
 
+export {
+  checkVaultValue,
+  createMemoryVaultVersionStore,
+  vaultVersionScope,
+  type StoredVaultValue,
+  type VaultValueCheck,
+  type VaultVersionRecord,
+  type VaultVersionStore,
+  type VaultWriteClaim,
+  type VaultWriterAuthority,
+  type VaultWriterRefusal,
+} from "./writerProof";
+
 export { clearSignatureCache } from "./SignatureCache";

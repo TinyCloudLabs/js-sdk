@@ -408,6 +408,9 @@ export {
   VaultHeaders,
   VaultPublicSpaceKVActions,
   createVaultCrypto,
+  createMemoryVaultVersionStore,
+  checkVaultValue,
+  vaultVersionScope,
 } from "./vault";
 export type {
   IDataVaultService,
@@ -424,6 +427,13 @@ export type {
   VaultEntry,
   VaultNetworkReadResult,
   VaultError,
+  StoredVaultValue,
+  VaultValueCheck,
+  VaultVersionRecord,
+  VaultVersionStore,
+  VaultWriteClaim,
+  VaultWriterAuthority,
+  VaultWriterRefusal,
 } from "./vault";
 
 export {

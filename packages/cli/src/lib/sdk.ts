@@ -1,4 +1,4 @@
-import { createProfileRegistryCacheStore, createProfileRegistrySequenceStore } from "@tinycloud/operations/state";
+import { createProfileRegistryCacheStore, createProfileRegistrySequenceStore, createProfileVaultVersionStore } from "@tinycloud/operations/state";
 import { TinyCloudNode, signedCompactUcanExpiry, type PortableDelegation } from "@tinycloud/node-sdk";
 import type { ProfileReplicaLogoutPending } from "@tinycloud/sdk-services/kv/replication";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
@@ -169,6 +169,7 @@ export async function restoreProfileSessionNode(
     const node = new TinyCloudNode({
       registryCacheStore: createProfileRegistryCacheStore(ctx.profile),
       registrySequenceStore: createProfileRegistrySequenceStore(ctx.profile),
+      vaultVersionStore: createProfileVaultVersionStore(ctx.profile),
       onRegistryFallback: recordRegistryFallbackWarning,
       ...(tinycloudRegistryUrl === undefined ? {} : { tinycloudRegistryUrl }),
       host: ctx.host,
@@ -207,6 +208,7 @@ export async function storedSessionVerifiesLocally(profileName: string): Promise
     const node = new TinyCloudNode({
       registryCacheStore: createProfileRegistryCacheStore(profileName),
       registrySequenceStore: createProfileRegistrySequenceStore(profileName),
+      vaultVersionStore: createProfileVaultVersionStore(profileName),
       onRegistryFallback: recordRegistryFallbackWarning,
       ...cliRetryPolicy(),
       ...(tinycloudRegistryUrl === undefined ? {} : { tinycloudRegistryUrl }),
@@ -282,6 +284,7 @@ export async function createSDKInstance(
     const node = new TinyCloudNode({
       registryCacheStore: createProfileRegistryCacheStore(ctx.profile),
       registrySequenceStore: createProfileRegistrySequenceStore(ctx.profile),
+      vaultVersionStore: createProfileVaultVersionStore(ctx.profile),
       onRegistryFallback: recordRegistryFallbackWarning,
       ...cliRetryPolicy(),
       ...(tinycloudRegistryUrl === undefined ? {} : { tinycloudRegistryUrl }),
@@ -330,6 +333,7 @@ export async function createSDKInstance(
   const node = new TinyCloudNode({
     registryCacheStore: createProfileRegistryCacheStore(ctx.profile),
     registrySequenceStore: createProfileRegistrySequenceStore(ctx.profile),
+    vaultVersionStore: createProfileVaultVersionStore(ctx.profile),
     onRegistryFallback: recordRegistryFallbackWarning,
     ...cliRetryPolicy(),
     ...(tinycloudRegistryUrl === undefined ? {} : { tinycloudRegistryUrl }),

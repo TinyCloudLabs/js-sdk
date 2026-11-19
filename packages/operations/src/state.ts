@@ -1,4 +1,5 @@
 import type { RegistryCacheEntry, RegistryCacheRecord, RegistryCacheStore, RegistryCacheTombstone, RegistryRegistrationEvidence, RegistryRegistrationKind, RegistrySequenceStore } from "@tinycloud/sdk-core";
+import type { VaultVersionRecord, VaultVersionStore } from "@tinycloud/sdk-services";
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { constants as fsConstants, fstatSync, readFileSync, readlinkSync } from "node:fs";
@@ -379,7 +380,8 @@ export type ProfileStoreName =
   | "additional-delegations"
   | "auth-requests"
   | "registry-cache"
-  | "registry-sequences";
+  | "registry-sequences"
+  | "vault-versions";
 
 export interface StoreMetadata {
   formatVersion: number;
@@ -1167,6 +1169,41 @@ export function createProfileRegistrySequenceStore(profile: string): RegistrySeq
     },
   };
 }
+
+/**
+ * Highest accepted vault entry version per space and entry name, kept with the
+ * profile so a restart cannot be fed an older value. Only ever raised.
+ */
+export function createProfileVaultVersionStore(profile: string): VaultVersionStore {
+  type Entry = { scope: string } & VaultVersionRecord;
+  const find = (records: readonly Entry[], scope: string): VaultVersionRecord | undefined => {
+    let found: VaultVersionRecord | undefined;
+    for (const entry of records) {
+      if (!entry || typeof entry.scope !== "string" || !Number.isSafeInteger(entry.version) || entry.version < 0 ||
+          typeof entry.digest !== "string") {
+        throw new Error("Invalid vault version store");
+      }
+      if (entry.scope === scope) found = { version: entry.version, digest: entry.digest };
+    }
+    return found;
+  };
+  return {
+    async get(scope) {
+      return find((await readProfileStore<Entry>(profile, "vault-versions")).records, scope);
+    },
+    async set(scope, record) {
+      await updateProfileStore<Entry, void>(profile, "vault-versions", (records) => {
+        const current = find(records, scope);
+        if (current !== undefined && current.version >= record.version) return { records, result: undefined };
+        return {
+          records: [...records.filter((entry) => entry.scope !== scope), { scope, version: record.version, digest: record.digest }],
+          result: undefined,
+        };
+      });
+    },
+  };
+}
+
 export async function writeSession<T extends object>(
   profile: string,
   session: T,

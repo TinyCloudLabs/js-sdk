@@ -144,23 +144,27 @@ export function registerVaultCommand(program: Command): void {
         }
 
         const data = result.data.data ?? result.data;
+        const flag = result.data.verified === false ? { unverified: true as const } : {};
 
         if (options.output) {
           const content = data instanceof Uint8Array ? Buffer.from(data) : typeof data === "string" ? data : JSON.stringify(data);
           await writePrivateOutput(options.output, content);
-          outputJson({ key, written: options.output });
+          outputJson({ key, written: options.output, ...flag });
           return;
         }
 
         if (options.raw) {
           const content = data instanceof Uint8Array ? Buffer.from(data) : typeof data === "string" ? data : JSON.stringify(data);
           process.stdout.write(content);
+          // Raw output has no field for it.
+          if (result.data.verified === false) process.stderr.write(`${theme.warn("!")} ${key} is unverified: it has no writer proof\n`);
           return;
         }
 
         outputJson({
           key,
           data: data instanceof Uint8Array ? Buffer.from(data).toString("base64") : data,
+          ...flag,
         });
       } catch (error) {
         return handleError(error);
