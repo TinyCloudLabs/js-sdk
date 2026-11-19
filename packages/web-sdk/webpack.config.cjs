@@ -243,6 +243,7 @@ const gatedCjsConfig = {
 // The root loads each by relative sibling path, at first use, and never bundles it.
 const LAZY_ENTRIES = [
   { request: "@tinycloud/sdk-services/request-priority", dir: "../sdk-services/dist", file: "request-priority" },
+  { request: "./request-priority-entry", dir: "src", file: "request-priority" },
   { request: "./panel-entry", dir: "src/ui", file: "panel" },
   { request: "./panel-data-entry", dir: "src/ui", file: "panel-data" },
   { request: "./modals-entry", dir: "src/notifications", file: "modals" },
@@ -313,10 +314,20 @@ const lazyExternals = (moduleType, ext) => ({ context, request }, callback) => {
   callback();
 };
 
-const rootEsmConfig = { ...esmConfig, externals: [linksExternal, lazyLoaderExternals("import", "mjs")] };
+// The eager root's response ownership is the lane chunk's copy, loaded with the first node request.
+const lazyResponseBody = new webpack.NormalModuleReplacementPlugin(
+  /^@tinycloud\/sdk-services\/internal\/response-body$/,
+  path.resolve(__dirname, "src/response-body-lazy.ts"),
+);
+const rootEsmConfig = {
+  ...esmConfig,
+  externals: [linksExternal, lazyLoaderExternals("import", "mjs")],
+  plugins: [...esmConfig.plugins, lazyResponseBody],
+};
 const rootCjsConfig = {
   ...cjsConfig,
   externals: [linksExternal, lazyLoaderExternals("commonjs", "cjs")],
+  plugins: [...cjsConfig.plugins, lazyResponseBody],
   output: { ...cjsConfig.output, environment: { dynamicImport: true } },
 };
 
