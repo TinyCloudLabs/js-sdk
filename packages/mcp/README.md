@@ -357,6 +357,10 @@ call is answered with 500 `server_error`.
 The account owner can see the hosted MCP's delegation, and revoke it, on the
 account site at https://account.tinycloud.xyz/delegations.
 
+The OpenAI plugin portal's domain-verification token is public. `TC_MCP_OPENAI_APPS_CHALLENGE` holds it and the
+hosted address serves it as plain text at `/.well-known/openai-apps-challenge`; unset or blank, that path answers 404.
+Production sets it as a literal line in `docker-compose.phala.yml`, not as a workflow secret.
+
 `TC_MCP_BOOTSTRAP_DELEGATION_EXPIRY` (default `30d`) is the longest lifetime
 the signed, server-bound connection request asks for. The owner chooses the
 actual lifetime on OpenKey's approval screen, and it may be shorter. The

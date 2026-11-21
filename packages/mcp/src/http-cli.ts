@@ -53,6 +53,9 @@ export async function main(): Promise<void> {
     ...(process.env.TC_MCP_ERASE_OPERATOR_KEY === undefined || process.env.TC_MCP_ERASE_OPERATOR_KEY.trim() === ""
       ? {}
       : { eraseOperatorPublicKey: process.env.TC_MCP_ERASE_OPERATOR_KEY }),
+    ...(process.env.TC_MCP_OPENAI_APPS_CHALLENGE === undefined
+      ? {}
+      : { openaiAppsChallenge: process.env.TC_MCP_OPENAI_APPS_CHALLENGE }),
     oauthMetadata,
     ...(rateLimit === undefined ? {} : { rateLimit }),
     introspection: {
