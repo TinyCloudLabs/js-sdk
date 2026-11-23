@@ -5,6 +5,7 @@ export {
   exactHttpOrigin,
   LocationRecordValidationError,
   LocationRegistryHttpError,
+  LocationRegistryTimestampError,
   OWNER_NODE_BINDING_TIMEOUT_MS,
   signLocationRecordV2,
   validateLocationRecordV2,

@@ -1047,6 +1047,7 @@ export {
   OWNER_NODE_BINDING_TIMEOUT_MS,
   LocationRecordValidationError,
   LocationRegistryHttpError,
+  LocationRegistryTimestampError,
   canonicalLocationPayload,
   createInMemoryLocalNodeIdentityStore,
   createLocalStorageLocalNodeIdentityStore,

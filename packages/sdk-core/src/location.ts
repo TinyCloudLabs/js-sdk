@@ -340,6 +340,16 @@ export class LocationRegistryHttpError extends Error {
   }
 }
 
+/** The registry refused a signed update outside its timestamp window. */
+export class LocationRegistryTimestampError extends LocationRegistryHttpError {
+  readonly code = "updated_at_out_of_window";
+
+  constructor(message: string) {
+    super(message, 400);
+    this.name = "LocationRegistryTimestampError";
+  }
+}
+
 export class CloudLocationResolutionError extends Error {
   public readonly attempts: LocationResolutionAttempt[];
   public readonly cause?: Error;
@@ -877,13 +887,14 @@ export async function fetchLocationRecord(
 export async function publishLocationRecord(
   options: PublishLocationRecordOptions,
 ): Promise<LocationRecord> {
-  validateSubject(options.subject);
+  const subject = options.subject;
+  validateSubject(subject);
   const registryUrl = exactHttpOrigin(options.registryUrl, "registry URL");
   const nodeOrigin = exactHttpOrigin(options.nodeOrigin, "node origin");
   const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis);
-  const current = await fetchLocationRecord(registryUrl, options.subject, fetchFn);
+  const current = await fetchLocationRecord(registryUrl, subject, fetchFn);
   if (current !== null) {
-    if (current.subject !== options.subject || !(await verifyLocationRecord(current))) {
+    if (current.subject !== subject || !(await verifyLocationRecord(current))) {
       throw new LocationRecordValidationError("existing location record signature is invalid");
     }
     if (publishedHttpOrigins(current).includes(nodeOrigin)) {
@@ -891,15 +902,12 @@ export async function publishLocationRecord(
     }
   }
 
-  const record = await signLocationRecord({
-    version: 1,
-    subject: options.subject,
-    multiaddrs: [...(current?.multiaddrs ?? []), httpUrlToMultiaddr(nodeOrigin)],
-    updated_at: (options.now?.() ?? new Date()).toISOString(),
-    sequence: (current?.sequence ?? -1) + 1,
-  }, options.signer);
+  const multiaddrs = [...(current?.multiaddrs ?? []), httpUrlToMultiaddr(nodeOrigin)];
+  const sequence = (current?.sequence ?? -1) + 1;
+  const updated_at = (options.now?.() ?? new Date()).toISOString();
+  const record = await signLocationRecord({ version: 1, subject, multiaddrs, updated_at, sequence }, options.signer);
   const response = await fetchFn(
-    `${registryUrl}/v1/locations/${encodeURIComponent(options.subject)}`,
+    `${registryUrl}/v1/locations/${encodeURIComponent(subject)}`,
     {
       method: "PUT",
       redirect: "error",
@@ -908,6 +916,8 @@ export async function publishLocationRecord(
     },
   );
   if (!response.ok) {
+    const message = await readRegistryTimestampRefusal(response);
+    if (message !== undefined) throw new LocationRegistryTimestampError(message);
     throw new LocationRegistryHttpError(`location registry publish returned HTTP ${response.status}`, response.status);
   }
   const text = await boundedResponseText(response, "location registry", 64 * 1024);
@@ -1365,6 +1375,18 @@ async function boundedResponseText(
     throw new LocationRecordValidationError(`${label} response is too large`);
   }
   return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+}
+
+/** Read only the known publication refusal, leaving all other HTTP errors generic. */
+export async function readRegistryTimestampRefusal(response: Response): Promise<string | undefined> {
+  if (response.status !== 400) return undefined;
+  try {
+    const body: unknown = JSON.parse(await boundedResponseText(response, "location registry", 4096));
+    if (body && typeof body === "object" && "code" in body && body.code === "updated_at_out_of_window" &&
+        "error" in body && typeof body.error === "string" && body.error.trim()) return body.error;
+  } catch {
+    // Malformed or oversized error bodies don't change the HTTP verdict.
+  }
 }
 
 /**

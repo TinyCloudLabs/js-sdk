@@ -15,7 +15,7 @@ import {
 } from "@tinycloud/operations/secret-request";
 import { operationWarnings, outputError, outputJson, type ErrorOutputDetails } from "./formatter.js";
 import { safeBlock } from "./safe-text.js";
-import { authorizationVerdictOf, NAMED_KEYS_CHECK_FAILED, NAMED_KEYS_CHECK_FAILED_MESSAGE, NAMED_KEYS_UNSUPPORTED, NAMED_KEYS_UNSUPPORTED_MESSAGE, parseCapabilityResource, SERVICE_LONG_TO_SHORT, validatedCapabilityOf } from "@tinycloud/sdk-core";
+import { authorizationVerdictOf, LocationRegistryTimestampError, NAMED_KEYS_CHECK_FAILED, NAMED_KEYS_CHECK_FAILED_MESSAGE, NAMED_KEYS_UNSUPPORTED, NAMED_KEYS_UNSUPPORTED_MESSAGE, parseCapabilityResource, SERVICE_LONG_TO_SHORT, validatedCapabilityOf } from "@tinycloud/sdk-core";
 import { describeStorageRejection, storageRejection } from "./storage.js";
 import { drainWarnings, mergeWarnings } from "./warnings.js";
 import { routingFailure } from "@tinycloud/sdk-services";
@@ -172,6 +172,9 @@ export function wrapError(error: unknown): CLIError {
   const storageFull = storageFullError(error);
   if (storageFull) return storageFull;
   if (error instanceof CLIError) return error;
+  if (error instanceof LocationRegistryTimestampError) {
+    return new CLIError("REGISTRY_TIMESTAMP_OUT_OF_WINDOW", error.message);
+  }
   const message = error instanceof Error ? error.message : String(error);
 
   // A typed HTTP refusal wins over misleading response text, including text

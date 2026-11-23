@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { ProfileManager } from "../config/profiles.js";
 import { ExitCode, PROFILE_COMMIT_LOCK_TIMEOUT_MS } from "../config/constants.js";
-import { CLIError } from "../output/errors.js";
+import { CLIError, wrapError } from "../output/errors.js";
 import { isSessionExpiredError } from "../auth/session-expired.js";
 import { recordRegistryFallbackWarning } from "../output/warnings.js";
 import { createProfileRegistryCacheStore, createProfileRegistrySequenceStore, writeJsonAtomic } from "@tinycloud/operations/state";
@@ -52,6 +52,7 @@ import {
   DEFAULT_TINYCLOUD_FALLBACK_HOST,
   LocationRecordValidationError,
   LocationRegistryHttpError,
+  LocationRegistryTimestampError,
   parseSignedCompactUcanAttenuation,
   parseSignedSiweCacao,
   revokePolicyRootV3,
@@ -959,6 +960,7 @@ export function createShareAuthorityAdapters(input: {
     try {
       await node.publishActiveNodeLocation(config.registryOrigin, fetchFn);
     } catch (error) {
+      if (error instanceof LocationRegistryTimestampError) throw wrapError(error);
       // An unreachable or failing registry (network error, 5xx, 408, 429) may
       // recover; a refused or invalid record will not, so don't suggest a retry.
       const rejected = error instanceof LocationRecordValidationError

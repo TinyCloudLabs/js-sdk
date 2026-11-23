@@ -1,10 +1,11 @@
 import { verifyResourceDestination } from "@tinycloud/sdk-services";
-import { boundedResponseBytes } from "./location";
+import { boundedResponseBytes, readRegistryTimestampRefusal } from "./location";
 import {
   canonicalLocationPayloadV2,
   exactHttpOrigin,
   LocationRecordValidationError,
   LocationRegistryHttpError,
+  LocationRegistryTimestampError,
   OWNER_NODE_BINDING_TIMEOUT_MS,
   signLocationRecordV2,
   validateLocationRecordV2,
@@ -38,7 +39,10 @@ export interface PublishLocationRecordV2Options {
   /** Supply the owning client's sequence/cache stores when it has registration history. */
   sequenceStore?: Pick<RegistrySequenceStore, "get" | "getRegistration">;
   cacheStore?: RegistryCacheStore;
-  /** The complete public result, before signing or writing. False cancels publication. */
+  /**
+   * The complete public result before signing or writing. False cancels publication.
+   * The preview's `updated_at` is provisional; only that field is refreshed before signing.
+   */
   onPrepared?: (payload: Readonly<LocationRecordV2Payload>, current: Readonly<LocationRecordV2> | null) => boolean | Promise<boolean>;
   fetch?: PublicationFetch;
   signal?: AbortSignal;
@@ -165,21 +169,22 @@ export async function publishLocationRecordV2(options: PublishLocationRecordV2Op
     encryptionNode: encryption === undefined ? current?.encryptionNode ?? null : encryption?.did ?? null,
     updated_at: intent.updated_at, sequence: (current?.sequence ?? -1) + 1,
   });
-  if (current && canonicalLocationPayloadV2({ ...payload, sequence: current.sequence, updated_at: current.updated_at }) === canonicalLocationPayloadV2(current)) return current;
+  const currentCanonical = current && canonicalLocationPayloadV2(current);
+  if (current && canonicalLocationPayloadV2({ ...payload, sequence: current.sequence, updated_at: current.updated_at }) === currentCanonical) return current;
   for (const node of intent.nodes) await verifyResourceDestination({ url: node.url, nodeDid: node.did }, request);
-  const prepared = canonicalLocationPayloadV2(payload);
+  const prepared = options.onPrepared ? canonicalLocationPayloadV2(payload) : undefined;
   if (options.onPrepared && await options.onPrepared(payload, current) !== true) throw new DOMException("Publication cancelled", "AbortError");
   parentSignal?.throwIfAborted();
-  if (canonicalLocationPayloadV2(payload) !== prepared) throw new LocationRecordValidationError("publication payload changed after preview");
   const latest = await readCurrent();
-  if ((latest === null) !== (current === null) || (latest && current && canonicalLocationPayloadV2(latest) !== canonicalLocationPayloadV2(current))) {
+  if ((latest && canonicalLocationPayloadV2(latest)) !== currentCanonical) {
     throw new LocationRegistryHttpError("storage settings changed after preview", 409);
   }
-  const record = await signLocationRecordV2(payload, signer);
+  if (prepared !== undefined && canonicalLocationPayloadV2(payload) !== prepared) throw new LocationRecordValidationError("publication payload changed after preview");
+  const record = await signLocationRecordV2({ ...payload, updated_at: now().toISOString() }, signer);
   parentSignal?.throwIfAborted();
   if (cache && await cache.getRevision(key) !== revision) throw new LocationRegistryHttpError("registration changed before publication", 409);
   const latestRemembered = await readRememberedV2Sequence();
-  if (latestRemembered !== undefined && (!Number.isSafeInteger(latestRemembered) || latestRemembered < 0 || latestRemembered > (current?.sequence ?? -1))) {
+  if (latestRemembered !== undefined && (!Number.isSafeInteger(latestRemembered) || latestRemembered < 0 || latestRemembered > record.sequence - 1)) {
     throw new LocationRegistryHttpError("registration sequence changed before publication", 409);
   }
   const body = JSON.stringify(record);
@@ -188,12 +193,14 @@ export async function publishLocationRecordV2(options: PublishLocationRecordV2Op
   }
   const response = await request(endpoint, { method: "PUT", headers: { accept: "application/json", "content-type": "application/json" }, body });
   if (response.status !== 200 && response.status !== 201) {
+    const message = await readRegistryTimestampRefusal(response);
+    if (message !== undefined) throw new LocationRegistryTimestampError(message);
     throw new LocationRegistryHttpError(`registry publication returned HTTP ${response.status}`, response.status);
   }
   const reply = await readJson(response);
   if (!reply || typeof reply !== "object" || !("record" in reply)) throw new LocationRecordValidationError("registry publication response is missing its record");
   const accepted = validateLocationRecordV2(reply.record);
-  if (canonicalLocationPayloadV2(accepted) !== prepared || accepted.signature !== record.signature || !(await verifyLocationRecordV2(accepted))) {
+  if (accepted.signature !== record.signature || canonicalLocationPayloadV2(accepted) !== canonicalLocationPayloadV2(record) || !(await verifyLocationRecordV2(accepted))) {
     throw new LocationRecordValidationError("registry publication response does not match the signed record");
   }
   return accepted;
