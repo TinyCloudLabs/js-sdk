@@ -19,10 +19,12 @@ import {
   canonicalHashHex,
 } from "./canonical";
 import {
+  AAD_AUTH_GCM_V1,
   DEFAULT_ENCRYPTION_ALG,
   DEFAULT_KEY_VERSION,
   ENVELOPE_VERSION,
   encryptionError,
+  type AadStatus,
   type EncryptionCrypto,
   type EncryptionError,
   type InlineEncryptedEnvelope,
@@ -234,7 +236,33 @@ export function decryptEnvelopeWithKey(
   symmetricKey: Uint8Array,
 ): Uint8Array {
   validateEnvelopeKeyWrap(envelope);
+  return openEnvelopePayload(crypto, envelope, symmetricKey).plaintext;
+}
+
+/**
+ * Open an envelope payload and report what the open proved about its `aad`.
+ * The path is chosen by the envelope, never by a failed attempt:
+ *
+ * - `aadAuth` = `AAD_AUTH_GCM_V1`: `aad` is bound into the tag. A tag failure
+ *   throws; the payload is not retried without `aad`.
+ * - `aad` without `aadAuth`: a legacy envelope whose `aad` was stored but never
+ *   authenticated. It opens without `aad` and is reported `legacy-unverified`.
+ * - no `aad`: opens as always, reported `none`.
+ */
+export function openEnvelopePayload(
+  crypto: EncryptionCrypto,
+  envelope: Pick<InlineEncryptedEnvelope, "ciphertext" | "aad" | "aadAuth">,
+  symmetricKey: Uint8Array,
+): { plaintext: Uint8Array; aad: AadStatus } {
   const ciphertext = base64Decode(envelope.ciphertext);
-  const aad = envelope.aad !== undefined ? base64Decode(envelope.aad) : undefined;
-  return crypto.authDecrypt(symmetricKey, ciphertext, aad);
+  if (envelope.aadAuth !== undefined) {
+    if (envelope.aadAuth !== AAD_AUTH_GCM_V1 || envelope.aad === undefined) {
+      throw new Error("Unsupported or malformed envelope aadAuth");
+    }
+    return { plaintext: crypto.authDecrypt(symmetricKey, ciphertext, base64Decode(envelope.aad)), aad: "authenticated" };
+  }
+  return {
+    plaintext: crypto.authDecrypt(symmetricKey, ciphertext),
+    aad: envelope.aad === undefined ? "none" : "legacy-unverified",
+  };
 }

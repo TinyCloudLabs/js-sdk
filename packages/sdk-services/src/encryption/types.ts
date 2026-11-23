@@ -18,6 +18,20 @@ export const DEFAULT_ENCRYPTION_ALG = "x25519-aes256gcm/v1" as const;
 /** Inline-envelope schema version. */
 export const ENVELOPE_VERSION = 1 as const;
 
+/**
+ * Envelope marker: the payload tag covers `aad` (AES-256-GCM associated data).
+ * Absent on every envelope written so far, whose `aad` is stored beside the
+ * ciphertext but was never authenticated.
+ */
+export const AAD_AUTH_GCM_V1 = "aes-256-gcm/aad-v1" as const;
+
+/**
+ * What a successful open proves about the envelope's `aad`:
+ * `none` - no `aad`; `authenticated` - the tag covered it;
+ * `legacy-unverified` - an `aad` field the cipher never authenticated.
+ */
+export type AadStatus = "none" | "authenticated" | "legacy-unverified";
+
 /** Default key version on freshly-created networks. */
 export const DEFAULT_KEY_VERSION = 1 as const;
 
@@ -66,6 +80,8 @@ export interface InlineEncryptedEnvelope {
   ciphertext: string;
   /** Base64-encoded associated data, if any. */
   aad?: string;
+  /** `AAD_AUTH_GCM_V1` when the payload tag covers `aad`; absent on legacy envelopes. */
+  aadAuth?: typeof AAD_AUTH_GCM_V1;
   /** Caller metadata; v2 wraps bind it to the node-authenticated header. */
   metadata?: Record<string, string>;
 }

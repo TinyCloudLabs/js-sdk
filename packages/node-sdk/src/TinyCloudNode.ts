@@ -1,5 +1,6 @@
 import type { SharePlacement, SharePlacementParent } from "@tinycloud/sdk-core/share-placement";
 import { decryptColumn, isKeyWrapV2, openKeyV2, sealKeyV2, type ColumnFormat } from "@tinycloud/sdk-services/encryption";
+import { authDecrypt as aeadDecrypt } from "./encryption-aead";
 import { createServiceContext } from "./recordingServiceContext";
 import { unrecordedFetchOf } from "./recordingRegistry";
 import { MissingSpacesError, signedCompactUcanExpiry } from "./delegation";
@@ -6546,8 +6547,11 @@ export class TinyCloudNode {
       x25519FromSeed: (seed) => wasm.vault_x25519_from_seed(seed),
       x25519Dh: (privateKey, publicKey) =>
         wasm.vault_x25519_dh(privateKey, publicKey),
+      // Reader-first: writers still seal without `aad` and emit no `aadAuth`
+      // marker, so this value is never authenticated. Readers open it as
+      // legacy-unverified; a later writer change authenticates and marks it.
       authEncrypt: (key, plaintext) => wasm.vault_encrypt(key, plaintext),
-      authDecrypt: (key, ciphertext) => wasm.vault_decrypt(key, ciphertext),
+      authDecrypt: (key, ciphertext, aad) => aeadDecrypt(wasm, key, ciphertext, aad),
       sealToNetworkKey: (networkPublicKey, symmetricKey, options) => {
         if (options?.keyWrapV2) return sealKeyV2(networkPublicKey, symmetricKey, options.context);
         let ephemeral;

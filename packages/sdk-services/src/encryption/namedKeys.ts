@@ -31,7 +31,7 @@ import {
 import { parseNetworkId } from "./networkId";
 import { generateRandomReceiverKey } from "./receiverKey";
 import { openWrappedKey, verifyDecryptResponse } from "./response";
-import { validateEnvelopeKeyWrap } from "./envelope";
+import { openEnvelopePayload, validateEnvelopeKeyWrap } from "./envelope";
 import { KEY_WRAP_V2_ALG, sealKeyV2 } from "./keyWrap";
 import {
   formatKeyResource,
@@ -910,11 +910,7 @@ export class NamedKeyClient {
       keyVersion: body.keyVersion, metadata: {},
     });
     try {
-      return crypto.authDecrypt(
-        symmetricKey,
-        base64Decode(envelope.ciphertext),
-        envelope.aad !== undefined ? base64Decode(envelope.aad) : undefined,
-      );
+      return openEnvelopePayload(crypto, envelope, symmetricKey).plaintext;
     } catch (error) {
       throw new NamedKeyError("DECRYPT_FAILED", "local decryption failed", { cause: error });
     }
