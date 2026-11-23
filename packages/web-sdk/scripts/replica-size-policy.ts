@@ -505,6 +505,7 @@ export type Ledger = {
   tc3969SecretKeyCoverageRoot?: LogoutRatchet;
   tc3823BotHistoryKeyRoot?: LogoutRatchet;
   tc3802SecretKeyCapRoot?: LogoutRatchet;
+  tc3975SignInWarningsRoot?: LogoutRatchet;
   tc2773LazyRestoreReplicaWorker?: Omit<WorkerRatchet, "worker"> & { replicaWorker: { delta: number; ceiling: number } };
 };
 
@@ -1164,6 +1165,7 @@ export function ancestryPins(root: Ledger, hasGatedOnly: boolean): Array<{ row: 
   if (root.tc3969SecretKeyCoverageRoot !== undefined) pins.push({ row: "tc3969SecretKeyCoverageRoot", pin: root.tc3969SecretKeyCoverageRoot.sourceCommits.at(-1)! });
   if (root.tc3823BotHistoryKeyRoot !== undefined) pins.push({ row: "tc3823BotHistoryKeyRoot", pin: root.tc3823BotHistoryKeyRoot.sourceCommits.at(-1)! });
   if (root.tc3802SecretKeyCapRoot !== undefined) pins.push({ row: "tc3802SecretKeyCapRoot", pin: root.tc3802SecretKeyCapRoot.sourceCommits.at(-1)! });
+  if (root.tc3975SignInWarningsRoot !== undefined) pins.push({ row: "tc3975SignInWarningsRoot", pin: root.tc3975SignInWarningsRoot.sourceCommits.at(-1)! });
   if (hasGatedOnly) pins.push({ row: "gatedOnlyRatchet", pin: approvedGatedOnlyRatchet.sourceCommit });
   return pins;
 }
@@ -1293,6 +1295,7 @@ export function rootCeilings(root: Ledger): Array<{ row: string; ceiling: GzipSi
     ["tc3969SecretKeyCoverageRoot", root.tc3969SecretKeyCoverageRoot?.root.ceiling],
     ["tc3823BotHistoryKeyRoot", root.tc3823BotHistoryKeyRoot?.root.ceiling],
     ["tc3802SecretKeyCapRoot", root.tc3802SecretKeyCapRoot?.root.ceiling],
+    ["tc3975SignInWarningsRoot", root.tc3975SignInWarningsRoot?.root.ceiling],
   ];
   return rows.flatMap(([row, ceiling]) => ceiling === undefined ? [] : [{ row, ceiling }]);
 }
@@ -4087,6 +4090,25 @@ export const approvedTc3802SecretKeyCapRoot: LogoutRatchet = {
   "reason": "A secret name over 64 characters has no key of its own, so the manifest's isSecretKeyPath refuses it: one added check in sdk-core, bundled into the web root. migrateSecrets ships at @tinycloud/sdk-services/secrets/migrate and is not part of the root bundle."
 };
 
+const approvedTc3975SignInWarningsRoot: LogoutRatchet = {
+  "label": "sign-in named-key warnings (TC-3975)",
+  "ruling": "Naomi approved #1144 size-ruling +167 B ESM / +152 B CJS root-only and the test packet exactly: 39 `tc3975SignInWarningsRoot: undefined` adds, deletes at replica-optional-size-policy.test.ts:547 and :751, replica-size-policy.test.ts:117, tc2931-optional-size-policy.test.ts:12, historical filter at replica-size-policy.test.ts:80. No expectation changes.",
+  "base": "c70e31715dbc62741625dfe2dfc6f30cece6deed",
+  "sourceCommits": ["e11cfa271a872df5e9fed3f978e0d3f3ecb82b67"],
+  "canonicalCI": {
+    "run": "45177867274",
+    "jobs": [
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/45177867274/job/137703708459",
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/45177867274/job/137703708160"
+    ]
+  },
+  "root": {
+    "delta": { "index.mjs": 167, "index.cjs": 152 },
+    "ceiling": { "index.mjs": 1539683, "index.cjs": 1471605 }
+  },
+  "reason": "The Web SDK returns named-key omissions alongside the fresh sign-in result. Canonical CI measured 1539683 and 1471605 gzip -9 bytes; optional and worker ceilings stay unchanged. Details: TC-3975"
+};
+
 export const approvedLedgerRows: Record<string, unknown> = {
   phase2Ratchet: approvedPhase2,
   fixRequiredRatchet: approvedFixRequiredRatchet,
@@ -4213,6 +4235,7 @@ export const approvedLedgerRows: Record<string, unknown> = {
   tc3969SecretKeyCoverageRoot: approvedTc3969SecretKeyCoverageRoot,
   tc3823BotHistoryKeyRoot: approvedTc3823BotHistoryKeyRoot,
   tc3802SecretKeyCapRoot: approvedTc3802SecretKeyCapRoot,
+  tc3975SignInWarningsRoot: approvedTc3975SignInWarningsRoot,
 };
 
 /** Only a git merge-base ledger may retain the pre-correction toolchain. */
@@ -4801,6 +4824,11 @@ export function validateLedger(value: Ledger, historicalBase = false): void {
       (!value.tc3823BotHistoryKeyRoot ||
         JSON.stringify(value.tc3802SecretKeyCapRoot) !== JSON.stringify(approvedTc3802SecretKeyCapRoot))) {
     throw new Error("Only the exact TC-3802 root admission is approved.");
+  }
+  if (value.tc3975SignInWarningsRoot !== undefined &&
+      (!value.tc3802SecretKeyCapRoot ||
+        JSON.stringify(value.tc3975SignInWarningsRoot) !== JSON.stringify(approvedTc3975SignInWarningsRoot))) {
+    throw new Error("Only the exact TC-3975 root admission is approved.");
   }
 }
 
@@ -5877,5 +5905,12 @@ export function validateTc3802SecretKeyCapRootTransition(base?: LogoutRatchet, c
   if (current !== undefined && JSON.stringify(current) !== JSON.stringify(approvedTc3802SecretKeyCapRoot) ||
       base !== undefined && JSON.stringify(current) !== JSON.stringify(base)) {
     throw new Error("The TC-3802 root admission may be introduced once and cannot change later.");
+  }
+}
+
+export function validateTc3975SignInWarningsRootTransition(base?: LogoutRatchet, current?: LogoutRatchet): void {
+  if (current !== undefined && JSON.stringify(current) !== JSON.stringify(approvedTc3975SignInWarningsRoot) ||
+      base !== undefined && JSON.stringify(current) !== JSON.stringify(base)) {
+    throw new Error("The TC-3975 root admission may be introduced once and cannot change later.");
   }
 }
