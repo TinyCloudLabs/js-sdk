@@ -15,6 +15,7 @@
 
 import {
   base64Decode,
+  utf8Encode,
   base64Encode,
   canonicalHashHex,
 } from "./canonical";
@@ -240,11 +241,30 @@ export function decryptEnvelopeWithKey(
 }
 
 /**
+ * The bytes an `aadAuth` envelope's tag covers, always nonempty:
+ *
+ *   utf8("tinycloud.encryption.aad/v1") || 0x00 || u32be(len(aad)) || aad
+ *
+ * AES-GCM treats empty associated data as absent, so binding `aad` bare would
+ * let an empty caller context strip the marker's guarantee. The fixed prefix
+ * domain-separates these bytes; the length keeps them unambiguous if fields
+ * are ever appended after `aad`.
+ */
+export function authenticatedAadBytes(aad: Uint8Array): Uint8Array {
+  const prefix = utf8Encode("tinycloud.encryption.aad/v1\0");
+  const out = new Uint8Array(prefix.length + 4 + aad.length);
+  out.set(prefix, 0);
+  new DataView(out.buffer).setUint32(prefix.length, aad.length, false);
+  out.set(aad, prefix.length + 4);
+  return out;
+}
+
+/**
  * Open an envelope payload and report what the open proved about its `aad`.
  * The path is chosen by the envelope, never by a failed attempt:
  *
- * - `aadAuth` = `AAD_AUTH_GCM_V1`: `aad` is bound into the tag. A tag failure
- *   throws; the payload is not retried without `aad`.
+ * - `aadAuth` = `AAD_AUTH_GCM_V1`: `authenticatedAadBytes(aad)` is bound into
+ *   the tag. A tag failure throws; the payload is not retried without it.
  * - `aad` without `aadAuth`: a legacy envelope whose `aad` was stored but never
  *   authenticated. It opens without `aad` and is reported `legacy-unverified`.
  * - no `aad`: opens as always, reported `none`.
@@ -259,7 +279,10 @@ export function openEnvelopePayload(
     if (envelope.aadAuth !== AAD_AUTH_GCM_V1 || envelope.aad === undefined) {
       throw new Error("Unsupported or malformed envelope aadAuth");
     }
-    return { plaintext: crypto.authDecrypt(symmetricKey, ciphertext, base64Decode(envelope.aad)), aad: "authenticated" };
+    return {
+      plaintext: crypto.authDecrypt(symmetricKey, ciphertext, authenticatedAadBytes(base64Decode(envelope.aad))),
+      aad: "authenticated",
+    };
   }
   return {
     plaintext: crypto.authDecrypt(symmetricKey, ciphertext),

@@ -4,7 +4,7 @@ import { gcm } from "@noble/ciphers/aes";
 import type { EncryptionCrypto } from "@tinycloud/sdk-services";
 import { TinyCloudNode } from "./TinyCloudNode";
 import { NodeWasmBindings } from "./NodeWasmBindings";
-import { decryptEnvelopeWithKey, encryptToNetwork, openEnvelopePayload } from "../../sdk-services/src/encryption/envelope";
+import { authenticatedAadBytes, decryptEnvelopeWithKey, encryptToNetwork, openEnvelopePayload } from "../../sdk-services/src/encryption/envelope";
 import { AAD_AUTH_GCM_V1, type InlineEncryptedEnvelope } from "../../sdk-services/src/encryption/types";
 import { ENCRYPTION_NETWORK_URN_PREFIX } from "../../sdk-services/src/encryption/networkId";
 import { base64Encode } from "../../sdk-services/src/encryption/canonical";
@@ -43,7 +43,7 @@ function authenticatedEnvelope(aad: Uint8Array): { envelope: InlineEncryptedEnve
     networkId: NETWORK_ID, networkPublicKey: receiver.publicKey, plaintext: PLAINTEXT, aad,
   });
   const nonce = randomBytes(12);
-  const sealed = gcm(symmetricKey, nonce, aad).encrypt(PLAINTEXT);
+  const sealed = gcm(symmetricKey, nonce, authenticatedAadBytes(aad)).encrypt(PLAINTEXT);
   const ciphertext = Uint8Array.from([...nonce, ...sealed]);
   return { envelope: { ...envelope, ciphertext: base64Encode(ciphertext), aadAuth: AAD_AUTH_GCM_V1 }, key: symmetricKey };
 }
@@ -101,6 +101,26 @@ describe("envelope reader", () => {
   test("a marked envelope opens as authenticated", () => {
     const { envelope, key } = authenticatedEnvelope(AAD);
     expect(openEnvelopePayload(crypto, envelope, key)).toEqual({ plaintext: PLAINTEXT, aad: "authenticated" });
+  });
+
+  test("authenticated bytes are the fixed prefix, a u32be length and the context", () => {
+    const prefix = "74696e79636c6f75642e656e6372797074696f6e2e6161642f763100";
+    expect(Buffer.from(authenticatedAadBytes(new Uint8Array(0))).toString("hex")).toBe(`${prefix}00000000`);
+    expect(Buffer.from(authenticatedAadBytes(bytes("abc"))).toString("hex")).toBe(`${prefix}00000003616263`);
+  });
+
+  test("empty caller context is still authenticated: stripping the marker fails", () => {
+    const { envelope, key } = authenticatedEnvelope(new Uint8Array(0));
+    expect(openEnvelopePayload(crypto, envelope, key)).toEqual({ plaintext: PLAINTEXT, aad: "authenticated" });
+    const { aadAuth: _marker, ...stripped } = envelope;
+    expect(() => openEnvelopePayload(crypto, stripped, key)).toThrow();
+  });
+
+  test("a marked envelope sealed with bare (unprefixed) associated data is refused", () => {
+    const { envelope, key } = authenticatedEnvelope(AAD);
+    const nonce = randomBytes(12);
+    const bare = Uint8Array.from([...nonce, ...gcm(key, nonce, AAD).encrypt(PLAINTEXT)]);
+    expect(() => openEnvelopePayload(crypto, { ...envelope, ciphertext: base64Encode(bare) }, key)).toThrow();
   });
 
   test("a marked envelope with altered aad fails and is not retried without it", () => {
