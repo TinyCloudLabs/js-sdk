@@ -4092,7 +4092,7 @@ export const approvedTc3802SecretKeyCapRoot: LogoutRatchet = {
 
 const approvedTc3975SignInWarningsRoot: LogoutRatchet = {
   "label": "sign-in named-key warnings (TC-3975)",
-  "ruling": "Naomi approved #1144 size-ruling +167 B ESM / +152 B CJS root-only and the test packet exactly: 39 `tc3975SignInWarningsRoot: undefined` adds, deletes at replica-optional-size-policy.test.ts:547 and :751, replica-size-policy.test.ts:117, tc2931-optional-size-policy.test.ts:12, historical filter at replica-size-policy.test.ts:80. No expectation changes.",
+  "ruling": "#1144: size-ruling: +167 B ESM / +152 B CJS root-only is approved.",
   "base": "c70e31715dbc62741625dfe2dfc6f30cece6deed",
   "sourceCommits": ["e11cfa271a872df5e9fed3f978e0d3f3ecb82b67"],
   "canonicalCI": {
