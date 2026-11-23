@@ -25,12 +25,23 @@ export const ENVELOPE_VERSION = 1 as const;
  */
 export const AAD_AUTH_GCM_V1 = "aes-256-gcm/aad-v1" as const;
 
+/** Why an envelope's `aad` (or its absence) is not cipher-authenticated. */
+export type LegacyBindingReason =
+  /** `aad` is stored beside the ciphertext but was never part of the tag. */
+  | "aad_unbound"
+  /** No `aad` at all (a v1 envelope without context). */
+  | "no_aad"
+  /** Sealed to the network root key, not the record's own named key. */
+  | "network_key";
+
 /**
- * What a successful open proves about the envelope's `aad`:
- * `none` - no `aad`; `authenticated` - the tag covered it;
- * `legacy-unverified` - an `aad` field the cipher never authenticated.
+ * What a successful open proves. `authenticated`: the tag covered the
+ * envelope's `aad`. `legacy_unverified`: it did not; `keyBound` says whether
+ * the envelope is sealed to the record's own named key.
  */
-export type AadStatus = "none" | "authenticated" | "legacy-unverified";
+export type EnvelopeBinding =
+  | { binding: "authenticated" }
+  | { binding: "legacy_unverified"; reason: LegacyBindingReason; keyBound: boolean };
 
 /** Default key version on freshly-created networks. */
 export const DEFAULT_KEY_VERSION = 1 as const;
@@ -205,6 +216,14 @@ export interface EncryptionCrypto {
     ciphertext: Uint8Array,
     aad?: Uint8Array,
   ): Uint8Array;
+  /**
+   * Open a legacy envelope whose `aad` was stored but never authenticated:
+   * the adapter's earlier writers sealed it without `aad`. The reader calls
+   * this once, for a markerless envelope carrying `aad`, and never retries.
+   * Absent, the reader calls `authDecrypt(key, ciphertext, aad)` with the raw
+   * stored `aad`, exactly as before. Marked envelopes never reach an adapter.
+   */
+  authDecryptLegacy?(key: Uint8Array, ciphertext: Uint8Array): Uint8Array;
   /**
    * Wrap a symmetric key for the network's public encryption key using
    * a sealed-box / hpke / x25519+symmetric construction. Implementation

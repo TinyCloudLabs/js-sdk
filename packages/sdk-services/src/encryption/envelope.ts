@@ -15,17 +15,17 @@
 
 import {
   base64Decode,
-  utf8Encode,
   base64Encode,
   canonicalHashHex,
 } from "./canonical";
+import { aesGcmOpen, authenticatedAadBytes } from "./aead";
 import {
   AAD_AUTH_GCM_V1,
   DEFAULT_ENCRYPTION_ALG,
   DEFAULT_KEY_VERSION,
   ENVELOPE_VERSION,
   encryptionError,
-  type AadStatus,
+  type EnvelopeBinding,
   type EncryptionCrypto,
   type EncryptionError,
   type InlineEncryptedEnvelope,
@@ -241,51 +241,54 @@ export function decryptEnvelopeWithKey(
 }
 
 /**
- * The bytes an `aadAuth` envelope's tag covers, always nonempty:
+ * What a successful open of this envelope proves. The open path is chosen by
+ * the envelope alone, so a success implies this binding:
  *
- *   utf8("tinycloud.encryption.aad/v1") || 0x00 || u32be(len(aad)) || aad
- *
- * AES-GCM treats empty associated data as absent, so binding `aad` bare would
- * let an empty caller context strip the marker's guarantee. The fixed prefix
- * domain-separates these bytes; the length keeps them unambiguous if fields
- * are ever appended after `aad`.
+ * - `aadAuth` = `AAD_AUTH_GCM_V1`: the SDK's own AES-GCM bound the prefixed,
+ *   length-prefixed `aad` into the tag: `authenticated`.
+ * - anything else is `legacy_unverified`, with the reason in precedence order:
+ *   no `keyPath` (sealed to the network root key), `aad` present but never
+ *   authenticated, no `aad`.
  */
-export function authenticatedAadBytes(aad: Uint8Array): Uint8Array {
-  const prefix = utf8Encode("tinycloud.encryption.aad/v1\0");
-  const out = new Uint8Array(prefix.length + 4 + aad.length);
-  out.set(prefix, 0);
-  new DataView(out.buffer).setUint32(prefix.length, aad.length, false);
-  out.set(aad, prefix.length + 4);
-  return out;
+export function envelopeBinding(
+  envelope: Pick<InlineEncryptedEnvelope, "keyPath" | "aad" | "aadAuth">,
+): EnvelopeBinding {
+  if (envelope.aadAuth !== undefined) return { binding: "authenticated" };
+  const keyBound = envelope.keyPath !== undefined;
+  return {
+    binding: "legacy_unverified",
+    reason: !keyBound ? "network_key" : envelope.aad !== undefined ? "aad_unbound" : "no_aad",
+    keyBound,
+  };
 }
 
 /**
- * Open an envelope payload and report what the open proved about its `aad`.
- * The path is chosen by the envelope, never by a failed attempt:
+ * Open an envelope payload, dispatching exactly once and never falling back
+ * after a failure:
  *
- * - `aadAuth` = `AAD_AUTH_GCM_V1`: `authenticatedAadBytes(aad)` is bound into
- *   the tag. A tag failure throws; the payload is not retried without it.
- * - `aad` without `aadAuth`: a legacy envelope whose `aad` was stored but never
- *   authenticated. It opens without `aad` and is reported `legacy-unverified`.
- * - no `aad`: opens as always, reported `none`.
+ * - `aadAuth` = `AAD_AUTH_GCM_V1`: the SDK's own AES-GCM with
+ *   `authenticatedAadBytes(aad)`. The injected adapter is not consulted, so it
+ *   cannot confer a verified result. A tag failure throws.
+ * - `aad` without `aadAuth` (every envelope written so far): the adapter's
+ *   `authDecryptLegacy` when it has one, else `authDecrypt` with the raw `aad`.
+ * - no `aad`: `authDecrypt` as always.
  */
 export function openEnvelopePayload(
   crypto: EncryptionCrypto,
-  envelope: Pick<InlineEncryptedEnvelope, "ciphertext" | "aad" | "aadAuth">,
+  envelope: Pick<InlineEncryptedEnvelope, "ciphertext" | "keyPath" | "aad" | "aadAuth">,
   symmetricKey: Uint8Array,
-): { plaintext: Uint8Array; aad: AadStatus } {
+): { plaintext: Uint8Array } & EnvelopeBinding {
   const ciphertext = base64Decode(envelope.ciphertext);
   if (envelope.aadAuth !== undefined) {
     if (envelope.aadAuth !== AAD_AUTH_GCM_V1 || envelope.aad === undefined) {
       throw new Error("Unsupported or malformed envelope aadAuth");
     }
-    return {
-      plaintext: crypto.authDecrypt(symmetricKey, ciphertext, authenticatedAadBytes(base64Decode(envelope.aad))),
-      aad: "authenticated",
-    };
+    const plaintext = aesGcmOpen(symmetricKey, ciphertext, authenticatedAadBytes(base64Decode(envelope.aad)));
+    return { plaintext, ...envelopeBinding(envelope) };
   }
-  return {
-    plaintext: crypto.authDecrypt(symmetricKey, ciphertext),
-    aad: envelope.aad === undefined ? "none" : "legacy-unverified",
-  };
+  const aad = envelope.aad !== undefined ? base64Decode(envelope.aad) : undefined;
+  const plaintext = aad !== undefined && crypto.authDecryptLegacy
+    ? crypto.authDecryptLegacy(symmetricKey, ciphertext)
+    : crypto.authDecrypt(symmetricKey, ciphertext, aad);
+  return { plaintext, ...envelopeBinding(envelope) };
 }

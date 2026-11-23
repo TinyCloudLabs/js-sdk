@@ -4,8 +4,9 @@ import { gcm } from "@noble/ciphers/aes";
 import type { EncryptionCrypto } from "@tinycloud/sdk-services";
 import { TinyCloudNode } from "./TinyCloudNode";
 import { NodeWasmBindings } from "./NodeWasmBindings";
-import { authenticatedAadBytes, decryptEnvelopeWithKey, encryptToNetwork, openEnvelopePayload } from "../../sdk-services/src/encryption/envelope";
-import { AAD_AUTH_GCM_V1, type InlineEncryptedEnvelope } from "../../sdk-services/src/encryption/types";
+import { decryptEnvelopeWithKey, encryptToNetwork, openEnvelopePayload } from "../../sdk-services/src/encryption/envelope";
+import { authenticatedAadBytes } from "../../sdk-services/src/encryption/aead";
+import { AAD_AUTH_GCM_V1, type InlineEncryptedEnvelope, type LegacyBindingReason } from "../../sdk-services/src/encryption/types";
 import { ENCRYPTION_NETWORK_URN_PREFIX } from "../../sdk-services/src/encryption/networkId";
 import { base64Encode } from "../../sdk-services/src/encryption/canonical";
 
@@ -76,31 +77,45 @@ describe("default adapter authDecrypt", () => {
   });
 });
 
-describe("envelope reader", () => {
-  test("a legacy envelope (aad stored, never authenticated) opens as legacy-unverified", () => {
-    const receiver = wasm.vault_x25519_from_seed(new Uint8Array(32).fill(9));
-    // Written by the unchanged default adapter: `aad` is stored beside the ciphertext.
-    const { envelope, symmetricKey } = encryptToNetwork(crypto, {
-      networkId: NETWORK_ID, networkPublicKey: receiver.publicKey, plaintext: PLAINTEXT, aad: AAD,
-    });
+function seal(options: { aad?: Uint8Array; keyPath?: string; crypto?: EncryptionCrypto }) {
+  const receiver = wasm.vault_x25519_from_seed(new Uint8Array(32).fill(9));
+  return encryptToNetwork(options.crypto ?? crypto, {
+    networkId: NETWORK_ID,
+    networkPublicKey: receiver.publicKey,
+    plaintext: PLAINTEXT,
+    ...(options.aad === undefined ? {} : { aad: options.aad }),
+    ...(options.keyPath === undefined ? {} : { keyPath: options.keyPath }),
+  });
+}
+
+const legacy = (reason: LegacyBindingReason, keyBound: boolean) => ({ binding: "legacy_unverified", reason, keyBound });
+
+describe("envelope reader with the default adapter", () => {
+  test("tonight's named envelope (aad stored, never authenticated) opens as legacy_unverified, key bound", () => {
+    // Written by the unchanged default adapter.
+    const { envelope, symmetricKey } = seal({ aad: AAD, keyPath: "secrets/example" });
     expect(envelope.aad).toBeDefined();
     expect(envelope.aadAuth).toBeUndefined();
     expect(nodeOpen(symmetricKey, Buffer.from(envelope.ciphertext, "base64"))).toEqual(PLAINTEXT);
-    expect(openEnvelopePayload(crypto, envelope, symmetricKey)).toEqual({ plaintext: PLAINTEXT, aad: "legacy-unverified" });
+    expect(openEnvelopePayload(crypto, envelope, symmetricKey)).toEqual({ plaintext: PLAINTEXT, ...legacy("aad_unbound", true) });
     expect(decryptEnvelopeWithKey(crypto, envelope, symmetricKey)).toEqual(PLAINTEXT);
   });
 
-  test("an envelope without aad opens unchanged and reports none", () => {
-    const receiver = wasm.vault_x25519_from_seed(new Uint8Array(32).fill(9));
-    const { envelope, symmetricKey } = encryptToNetwork(crypto, {
-      networkId: NETWORK_ID, networkPublicKey: receiver.publicKey, plaintext: PLAINTEXT,
-    });
-    expect(openEnvelopePayload(crypto, envelope, symmetricKey)).toEqual({ plaintext: PLAINTEXT, aad: "none" });
+  test("a named envelope with no aad is legacy no_aad, key bound", () => {
+    const { envelope, symmetricKey } = seal({ keyPath: "secrets/example" });
+    expect(openEnvelopePayload(crypto, envelope, symmetricKey)).toEqual({ plaintext: PLAINTEXT, ...legacy("no_aad", true) });
+  });
+
+  test("a network-root envelope is legacy network_key, not key bound, with or without aad", () => {
+    for (const aad of [AAD, undefined]) {
+      const { envelope, symmetricKey } = seal({ ...(aad === undefined ? {} : { aad }) });
+      expect(openEnvelopePayload(crypto, envelope, symmetricKey)).toEqual({ plaintext: PLAINTEXT, ...legacy("network_key", false) });
+    }
   });
 
   test("a marked envelope opens as authenticated", () => {
     const { envelope, key } = authenticatedEnvelope(AAD);
-    expect(openEnvelopePayload(crypto, envelope, key)).toEqual({ plaintext: PLAINTEXT, aad: "authenticated" });
+    expect(openEnvelopePayload(crypto, envelope, key)).toEqual({ plaintext: PLAINTEXT, binding: "authenticated" });
   });
 
   test("authenticated bytes are the fixed prefix, a u32be length and the context", () => {
@@ -111,7 +126,7 @@ describe("envelope reader", () => {
 
   test("empty caller context is still authenticated: stripping the marker fails", () => {
     const { envelope, key } = authenticatedEnvelope(new Uint8Array(0));
-    expect(openEnvelopePayload(crypto, envelope, key)).toEqual({ plaintext: PLAINTEXT, aad: "authenticated" });
+    expect(openEnvelopePayload(crypto, envelope, key)).toEqual({ plaintext: PLAINTEXT, binding: "authenticated" });
     const { aadAuth: _marker, ...stripped } = envelope;
     expect(() => openEnvelopePayload(crypto, stripped, key)).toThrow();
   });
@@ -123,7 +138,7 @@ describe("envelope reader", () => {
     expect(() => openEnvelopePayload(crypto, { ...envelope, ciphertext: base64Encode(bare) }, key)).toThrow();
   });
 
-  test("a marked envelope with altered aad fails and is not retried without it", () => {
+  test("a marked envelope with altered aad fails", () => {
     const { envelope, key } = authenticatedEnvelope(AAD);
     expect(() => openEnvelopePayload(crypto, { ...envelope, aad: base64Encode(OTHER_AAD) }, key)).toThrow();
   });
@@ -134,11 +149,8 @@ describe("envelope reader", () => {
     expect(() => openEnvelopePayload(crypto, stripped, key)).toThrow();
   });
 
-  test("a marker on a legacy-sealed value fails, with no fallback to the legacy open", () => {
-    const receiver = wasm.vault_x25519_from_seed(new Uint8Array(32).fill(9));
-    const { envelope, symmetricKey } = encryptToNetwork(crypto, {
-      networkId: NETWORK_ID, networkPublicKey: receiver.publicKey, plaintext: PLAINTEXT, aad: AAD,
-    });
+  test("a marker on a legacy-sealed value fails", () => {
+    const { envelope, symmetricKey } = seal({ aad: AAD, keyPath: "secrets/example" });
     expect(() => openEnvelopePayload(crypto, { ...envelope, aadAuth: AAD_AUTH_GCM_V1 }, symmetricKey)).toThrow();
   });
 
@@ -147,5 +159,62 @@ describe("envelope reader", () => {
     expect(() => openEnvelopePayload(crypto, { ...envelope, aadAuth: "future/v9" as never }, key)).toThrow();
     const { aad: _aad, ...noAad } = envelope;
     expect(() => openEnvelopePayload(crypto, noAad, key)).toThrow();
+  });
+});
+
+/** An adapter that counts calls; `authDecryptLegacy` is added only when asked for. */
+function countingAdapter(base: EncryptionCrypto, withLegacy: boolean) {
+  const calls = { authDecrypt: 0, authDecryptLegacy: 0 };
+  const adapter: EncryptionCrypto = {
+    ...base,
+    authDecrypt: (key, ciphertext, aad) => { calls.authDecrypt++; return base.authDecrypt(key, ciphertext, aad); },
+  };
+  if (withLegacy) {
+    adapter.authDecryptLegacy = (key, ciphertext) => { calls.authDecryptLegacy++; return base.authDecrypt(key, ciphertext); };
+  }
+  return { adapter, calls };
+}
+
+describe("envelope reader with injected adapters", () => {
+  /** An AAD-honoring adapter of the kind an integrator may have injected: it sealed markerless data with `aad` authenticated. */
+  const { authDecryptLegacy: _defaultLegacy, ...withoutLegacy } = crypto;
+  const aadHonoring: EncryptionCrypto = {
+    ...withoutLegacy,
+    authEncrypt: (key, plaintext, aad) => nodeSeal(key, plaintext, aad),
+    authDecrypt: (key, ciphertext, aad) => nodeOpen(key, ciphertext, aad),
+  };
+
+  test("an AAD-honoring adapter without authDecryptLegacy still opens its own markerless data, once, with the raw aad", () => {
+    const { envelope, symmetricKey } = seal({ aad: AAD, keyPath: "secrets/example", crypto: aadHonoring });
+    const { adapter, calls } = countingAdapter(aadHonoring, false);
+    expect(openEnvelopePayload(adapter, envelope, symmetricKey)).toEqual({ plaintext: PLAINTEXT, ...legacy("aad_unbound", true) });
+    expect(calls).toEqual({ authDecrypt: 1, authDecryptLegacy: 0 });
+    expect(() => nodeOpen(symmetricKey, Buffer.from(envelope.ciphertext, "base64"))).toThrow();
+  });
+
+  test("an adapter with authDecryptLegacy is dispatched to it exactly once and authDecrypt is not called", () => {
+    const { envelope, symmetricKey } = seal({ aad: AAD, keyPath: "secrets/example" });
+    const { adapter, calls } = countingAdapter(crypto, true);
+    expect(openEnvelopePayload(adapter, envelope, symmetricKey).plaintext).toEqual(PLAINTEXT);
+    expect(calls).toEqual({ authDecrypt: 0, authDecryptLegacy: 1 });
+  });
+
+  test("an adapter that accepts anything cannot confer a verified result", () => {
+    const acceptAll: EncryptionCrypto = {
+      ...crypto,
+      authDecrypt: () => PLAINTEXT,
+      authDecryptLegacy: () => PLAINTEXT,
+    };
+    const { envelope, key } = authenticatedEnvelope(AAD);
+    expect(() => openEnvelopePayload(acceptAll, { ...envelope, ciphertext: base64Encode(new Uint8Array(40)) }, key)).toThrow();
+    const markerless = seal({ aad: AAD, keyPath: "secrets/example" });
+    expect(openEnvelopePayload(acceptAll, markerless.envelope, markerless.symmetricKey).binding).toBe("legacy_unverified");
+  });
+
+  test("a strict failure never falls back to the adapter", () => {
+    const { envelope, key } = authenticatedEnvelope(AAD);
+    const { adapter, calls } = countingAdapter(crypto, true);
+    expect(() => openEnvelopePayload(adapter, { ...envelope, aad: base64Encode(OTHER_AAD) }, key)).toThrow();
+    expect(calls).toEqual({ authDecrypt: 0, authDecryptLegacy: 0 });
   });
 });

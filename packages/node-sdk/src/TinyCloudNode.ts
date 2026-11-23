@@ -1,6 +1,5 @@
 import type { SharePlacement, SharePlacementParent } from "@tinycloud/sdk-core/share-placement";
-import { decryptColumn, isKeyWrapV2, openKeyV2, sealKeyV2, type ColumnFormat } from "@tinycloud/sdk-services/encryption";
-import { authDecrypt as aeadDecrypt } from "./encryption-aead";
+import { aesGcmOpen, decryptColumn, isKeyWrapV2, openKeyV2, sealKeyV2, type ColumnFormat } from "@tinycloud/sdk-services/encryption";
 import { createServiceContext } from "./recordingServiceContext";
 import { unrecordedFetchOf } from "./recordingRegistry";
 import { MissingSpacesError, signedCompactUcanExpiry } from "./delegation";
@@ -6551,7 +6550,11 @@ export class TinyCloudNode {
       // marker, so this value is never authenticated. Readers open it as
       // legacy-unverified; a later writer change authenticates and marks it.
       authEncrypt: (key, plaintext) => wasm.vault_encrypt(key, plaintext),
-      authDecrypt: (key, ciphertext, aad) => aeadDecrypt(wasm, key, ciphertext, aad),
+      // Strict for any caller that supplies `aad`; the reader opens legacy envelopes through `authDecryptLegacy`.
+      authDecrypt: (key, ciphertext, aad) =>
+        aad === undefined ? wasm.vault_decrypt(key, ciphertext) : aesGcmOpen(key, ciphertext, aad),
+      // Envelopes written so far stored `aad` but sealed without it; open them once, without `aad`.
+      authDecryptLegacy: (key, ciphertext) => wasm.vault_decrypt(key, ciphertext),
       sealToNetworkKey: (networkPublicKey, symmetricKey, options) => {
         if (options?.keyWrapV2) return sealKeyV2(networkPublicKey, symmetricKey, options.context);
         let ephemeral;

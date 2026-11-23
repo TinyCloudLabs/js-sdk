@@ -54,10 +54,13 @@ export {
 export {
   encryptToNetwork,
   decryptEnvelopeWithKey,
+  envelopeBinding,
   validateEnvelope,
   type EncryptToNetworkInput,
   type EncryptToNetworkResult,
 } from "./envelope";
+
+export { aesGcmOpen } from "./aead";
 
 export {
   generateRandomReceiverKey,
@@ -98,6 +101,7 @@ export {
 
 export {
   DEFAULT_ENCRYPTION_ALG,
+  AAD_AUTH_GCM_V1,
   ENVELOPE_VERSION,
   DEFAULT_KEY_VERSION,
   DECRYPT_FACT_TYPE,
@@ -115,7 +119,9 @@ export {
   type EncryptionCrypto,
   type EncryptionError,
   type EncryptionErrorInput,
+  type EnvelopeBinding,
   type InlineEncryptedEnvelope,
+  type LegacyBindingReason,
   type NetworkDescriptor,
   type ReceiverKeyPair,
   type ReceiverKeySigner,
