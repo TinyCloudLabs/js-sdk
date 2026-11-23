@@ -32,7 +32,12 @@ export type LegacyBindingReason =
   /** No `aad` at all (a v1 envelope without context). */
   | "no_aad"
   /** Sealed to the network root key, not the record's own named key. */
-  | "network_key";
+  | "network_key"
+  /**
+   * The envelope is marked, but the SDK's own open did not produce the plaintext:
+   * an injected service or client opened it, so nothing here was verified.
+   */
+  | "unattested";
 
 /**
  * What a successful open proves. `authenticated`: the tag covered the
@@ -217,11 +222,19 @@ export interface EncryptionCrypto {
     aad?: Uint8Array,
   ): Uint8Array;
   /**
-   * Open a legacy envelope whose `aad` was stored but never authenticated:
-   * the adapter's earlier writers sealed it without `aad`. The reader calls
-   * this once, for a markerless envelope carrying `aad`, and never retries.
-   * Absent, the reader calls `authDecrypt(key, ciphertext, aad)` with the raw
-   * stored `aad`, exactly as before. Marked envelopes never reach an adapter.
+   * Optional, and supplied only by the SDK's default adapter. Open a legacy
+   * envelope whose `aad` was stored but never authenticated: the earlier
+   * writers sealed it without `aad`. The reader calls this once, for a
+   * markerless envelope carrying `aad`, and never retries. Absent, the
+   * reader calls `authDecrypt(key, ciphertext, aad)` with the raw stored
+   * `aad`, exactly as before. Marked envelopes never reach an adapter.
+   *
+   * Do not inherit it by accident. Spreading the default adapter into your
+   * own (`{ ...defaultCrypto, authDecrypt }`) copies this hook too, and the
+   * reader would then open legacy data through it and never call your
+   * `authDecrypt` for it. Leave it out when you wrap an adapter:
+   * `const { authDecryptLegacy: _, ...rest } = defaultCrypto`. Implement it
+   * only if your adapter's earlier writers really sealed without `aad`.
    */
   authDecryptLegacy?(key: Uint8Array, ciphertext: Uint8Array): Uint8Array;
   /**

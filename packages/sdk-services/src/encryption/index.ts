@@ -54,7 +54,7 @@ export {
 export {
   encryptToNetwork,
   decryptEnvelopeWithKey,
-  envelopeBinding,
+  openedBinding,
   validateEnvelope,
   type EncryptToNetworkInput,
   type EncryptToNetworkResult,

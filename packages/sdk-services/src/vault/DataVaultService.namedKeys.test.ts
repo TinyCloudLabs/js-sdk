@@ -5,6 +5,9 @@ import { AAD_AUTH_GCM_V1, base64Decode, base64Encode, utf8Encode } from "../encr
 import { NamedKeyError } from "../encryption/namedKeys";
 import { SecretsService } from "../secrets/SecretsService";
 import { secretKeyPath, secretReadPermissions } from "../secrets/paths";
+import { gcm } from "@noble/ciphers/aes";
+import { authenticatedAadBytes } from "../encryption/aead";
+import { openEnvelopePayload } from "../encryption/envelope";
 import { DataVaultService } from "./DataVaultService";
 
 // TC-3284: secrets are sealed to their own named key (envelope v2). The
@@ -29,7 +32,7 @@ function envelope(fields: { v: 1 | 2; keyPath?: string; aadKey?: string; network
   };
 }
 
-function harness(options: { keyDecryptStatus?: number; reopenAs?: Uint8Array } = {}) {
+function harness(options: { keyDecryptStatus?: number; reopenAs?: Uint8Array; decrypt?: (envelope: unknown) => Uint8Array } = {}) {
   const records = new Map<string, string>();
   const versions = new Map<string, number>();
   const calls = { networkDecrypt: 0, keyDecrypt: 0, encrypt: [] as { keyPath: string; options: Record<string, unknown> }[], puts: 0 };
@@ -85,7 +88,7 @@ function harness(options: { keyDecryptStatus?: number; reopenAs?: Uint8Array } =
           if (options.keyDecryptStatus !== undefined) {
             throw new NamedKeyError("NODE_ERROR", "refused", { status: options.keyDecryptStatus });
           }
-          return options.reopenAs ?? open(e);
+          return options.decrypt?.(e) ?? options.reopenAs ?? open(e);
         },
       }),
     },
@@ -379,14 +382,53 @@ describe("secret reads say whether the context was authenticated", () => {
     expect(entry.ok && Object.keys(entry.data).sort()).toEqual(["keyId", "metadata", "value"]);
   });
 
-  test("a marked envelope reads as authenticated", async () => {
-    const h = harness();
-    h.store(KEY, marked());
+  // The binding is the SDK's own open result carried back through the client, never a reading of the envelope's fields.
+  describe("provenance of `authenticated`", () => {
+    const SYMMETRIC_KEY = new Uint8Array(32).fill(7);
+    const sealed = () => {
+      const aad = utf8Encode(`tinycloud.vault:${SPACE_ID}:${KEY}`);
+      const body = utf8Encode(JSON.stringify({ value: "v", createdAt: "t", updatedAt: "t" }));
+      const nonce = new Uint8Array(12).fill(9);
+      const sealedBody = gcm(SYMMETRIC_KEY, nonce, authenticatedAadBytes(aad)).encrypt(body);
+      const blob = new Uint8Array(nonce.length + sealedBody.length);
+      blob.set(nonce);
+      blob.set(sealedBody, nonce.length);
+      return { ...envelope({ v: 2, keyPath: OWN_KEY }), ciphertext: base64Encode(blob), aad: base64Encode(aad), aadAuth: AAD_AUTH_GCM_V1 };
+    };
+    /** What `NamedKeyClient.decrypt` does for a marked envelope: the SDK's own open. */
+    const sdkOpen = (e: unknown) => openEnvelopePayload({} as never, e as never, SYMMETRIC_KEY).plaintext;
 
-    expect(await read(h, true)).toMatchObject({ status: "ok", binding: { binding: "authenticated" } });
-    expect(await h.secrets.getWithBinding("API_KEY", { namedKeyOnly: true })).toEqual({
-      ok: true,
-      data: { value: "v", binding: { binding: "authenticated" } },
+    test("the SDK's own open reaches the read result as authenticated", async () => {
+      const h = harness({ decrypt: sdkOpen });
+      h.store(KEY, sealed());
+
+      expect(await read(h, true)).toMatchObject({ status: "ok", binding: { binding: "authenticated" } });
+      expect(await h.secrets.getWithBinding("API_KEY", { namedKeyOnly: true })).toEqual({
+        ok: true,
+        data: { value: "v", binding: { binding: "authenticated" } },
+      });
+    });
+
+    test("a decorator that returns a copy of the SDK's plaintext does not carry the attestation", async () => {
+      const h = harness({ decrypt: (e) => new Uint8Array(sdkOpen(e)) });
+      h.store(KEY, sealed());
+
+      const expected = { binding: "legacy_unverified", reason: "unattested", keyBound: true } as const;
+      expect(await read(h, true)).toMatchObject({ status: "ok", binding: expected });
+      expect(await h.secrets.getWithBinding("API_KEY", { namedKeyOnly: true })).toEqual({
+        ok: true,
+        data: { value: "v", binding: expected },
+      });
+    });
+
+    test("a marked envelope opened by a client that never verified it is legacy_unverified", async () => {
+      const h = harness();
+      h.store(KEY, { ...envelope({ v: 2, keyPath: OWN_KEY }), aadAuth: AAD_AUTH_GCM_V1 });
+
+      expect(await read(h, true)).toMatchObject({
+        status: "ok",
+        binding: { binding: "legacy_unverified", reason: "unattested", keyBound: true },
+      });
     });
   });
 

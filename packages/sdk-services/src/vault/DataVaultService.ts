@@ -31,7 +31,7 @@ import type {
   InlineEncryptedEnvelope,
   EnvelopeBinding,
 } from "../encryption";
-import { envelopeBinding } from "../encryption/envelope";
+import { openedBinding } from "../encryption/envelope";
 import type { NamedKeyClient, NamedKeyEnvelope } from "../encryption/namedKeys";
 import type { PermissionHint } from "../types";
 import { base64Decode as envelopeBase64Decode } from "../encryption/canonical";
@@ -991,7 +991,7 @@ export class DataVaultService extends BaseService implements IDataVaultService {
         ok: true,
         data: {
           entry: { value, metadata, keyId, ...(etag === undefined ? {} : { etag }) },
-          binding: envelopeBinding(envelope),
+          binding: openedBinding(envelope, plaintextResult.data),
         },
       };
     } catch (error) {
@@ -1044,7 +1044,7 @@ export class DataVaultService extends BaseService implements IDataVaultService {
       return {
         status: "ok",
         entry: { value, metadata, keyId, ...(etag === undefined ? {} : { etag }) },
-        binding: envelopeBinding(envelope),
+        binding: openedBinding(envelope, opened.plaintext),
       };
     } catch {
       return { status: "invalid_payload" };

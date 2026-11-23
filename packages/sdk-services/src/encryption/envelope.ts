@@ -241,23 +241,35 @@ export function decryptEnvelopeWithKey(
 }
 
 /**
- * What a successful open of this envelope proves. The open path is chosen by
- * the envelope alone, so a success implies this binding:
- *
- * - `aadAuth` = `AAD_AUTH_GCM_V1`: the SDK's own AES-GCM bound the prefixed,
- *   length-prefixed `aad` into the tag: `authenticated`.
- * - anything else is `legacy_unverified`, with the reason in precedence order:
- *   no `keyPath` (sealed to the network root key), `aad` present but never
- *   authenticated, no `aad`.
+ * Plaintexts the SDK's own `aadAuth` open produced. An injected service or
+ * client hands back a buffer this set has never seen, so it cannot earn
+ * `authenticated`; only the identity of a buffer returned by
+ * {@link openEnvelopePayload}'s verified branch does. Module-private on purpose.
  */
-export function envelopeBinding(
+const verifiedOpens = new WeakSet<Uint8Array>();
+
+/**
+ * What opening this envelope into `plaintext` proves.
+ *
+ * - `authenticated`: the envelope is marked `AAD_AUTH_GCM_V1` and `plaintext`
+ *   came from the SDK's own AES-GCM, which bound the prefixed, length-prefixed
+ *   `aad` into the tag. Nothing else confers it: the envelope's fields alone
+ *   never do.
+ * - otherwise `legacy_unverified`, with the reason in precedence order: a marked
+ *   envelope the SDK did not open (`unattested`), no `keyPath` (sealed to the
+ *   network root key), `aad` present but never authenticated, no `aad`.
+ */
+export function openedBinding(
   envelope: Pick<InlineEncryptedEnvelope, "keyPath" | "aad" | "aadAuth">,
+  plaintext: Uint8Array,
 ): EnvelopeBinding {
-  if (envelope.aadAuth !== undefined) return { binding: "authenticated" };
+  if (envelope.aadAuth === AAD_AUTH_GCM_V1 && verifiedOpens.has(plaintext)) return { binding: "authenticated" };
   const keyBound = envelope.keyPath !== undefined;
   return {
     binding: "legacy_unverified",
-    reason: !keyBound ? "network_key" : envelope.aad !== undefined ? "aad_unbound" : "no_aad",
+    reason: envelope.aadAuth !== undefined
+      ? "unattested"
+      : !keyBound ? "network_key" : envelope.aad !== undefined ? "aad_unbound" : "no_aad",
     keyBound,
   };
 }
@@ -284,11 +296,12 @@ export function openEnvelopePayload(
       throw new Error("Unsupported or malformed envelope aadAuth");
     }
     const plaintext = aesGcmOpen(symmetricKey, ciphertext, authenticatedAadBytes(base64Decode(envelope.aad)));
-    return { plaintext, ...envelopeBinding(envelope) };
+    verifiedOpens.add(plaintext);
+    return { plaintext, ...openedBinding(envelope, plaintext) };
   }
   const aad = envelope.aad !== undefined ? base64Decode(envelope.aad) : undefined;
   const plaintext = aad !== undefined && crypto.authDecryptLegacy
     ? crypto.authDecryptLegacy(symmetricKey, ciphertext)
     : crypto.authDecrypt(symmetricKey, ciphertext, aad);
-  return { plaintext, ...envelopeBinding(envelope) };
+  return { plaintext, ...openedBinding(envelope, plaintext) };
 }
