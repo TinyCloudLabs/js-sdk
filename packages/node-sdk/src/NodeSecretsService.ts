@@ -12,6 +12,8 @@ import {
   type PermissionEntry,
   type Result,
   type SecretGetOptions,
+  type SecretsError,
+  type EnvelopeBinding,
   type SecretScopeOptions,
   type SecretPutOptions,
   type ServiceError,
@@ -195,6 +197,20 @@ export class NodeSecretsService implements ISecretsService {
     return options === undefined
       ? this.service.getEntry(name)
       : this.service.getEntry(name, options);
+  }
+
+  async getWithBinding(
+    name: string,
+    options?: SecretGetOptions,
+  ): Promise<Result<{ value: string; binding: EnvelopeBinding }, SecretsError>> {
+    const permission = await this.ensurePermission(name, options, "get");
+    if (!permission.ok) return permission;
+    if (this.service.getWithBinding === undefined) {
+      return secretsError(ErrorCodes.INVALID_INPUT, "This secrets service does not report whether a secret's context is authenticated.");
+    }
+    return options === undefined
+      ? this.service.getWithBinding(name)
+      : this.service.getWithBinding(name, options);
   }
 
   async put(

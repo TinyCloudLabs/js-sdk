@@ -244,8 +244,10 @@ import {
 import {
   parsePermissionHint,
   tinyCloudDebugLogger,
+  type LegacyBindingReason,
   type RequestLogReader,
   type RequestSink,
+  type VaultNetworkReadResult,
 } from "@tinycloud/sdk-services";
 import { RequestLog, observeReplicaReads, readOnlyRequestLog } from "@tinycloud/sdk-services/telemetry/requestLog";
 import { parseEncryptionResource } from "@tinycloud/sdk-services/encryption/resource";
@@ -324,6 +326,18 @@ export type SecretReadResult =
   | { status: "invalid_payload" }
   /** The secret is still sealed to the network key and this reader has no network decrypt (TC-3284). */
   | { status: "legacy_envelope" };
+
+/**
+ * {@link SecretReadResult} that tells a verified secret from a legacy one.
+ * `ok` always carries `binding: "authenticated"`: the open covered the
+ * secret's context. `legacy_unverified` carries the value too, so data
+ * written before authenticated context stays readable, and says why it is
+ * unverified and whether the record is sealed to its own key (`keyBound`).
+ */
+export type SecretBindingReadResult =
+  | { status: "ok"; value: string; binding: "authenticated" }
+  | { status: "legacy_unverified"; value: string; reason: LegacyBindingReason; keyBound: boolean }
+  | Exclude<SecretReadResult, { status: "ok" }>;
 
 /**
  * Full actions the session key's root delegation grants over a space. Used for
@@ -7873,11 +7887,34 @@ export class TinyCloudNode {
    * `legacy_envelope` unless the session or a grant decrypts with the network.
    */
   async readSecret(input: SecretReadInput): Promise<SecretReadResult> {
+    const result = await this.readSecretRecord(input);
+    // Not a static import on purpose: web-sdk's root size budget has no room for it, so bundlers ship it as its own file.
+    // A file that fails to load is a failed read: readSecret never rejects after the read, and nothing here caches the failure.
+    const loaded = await import("./secret-read.js").catch(() => undefined);
+    return loaded ? loaded.secretReadResult(result, parsePermissionHint) : { status: "read_failed" };
+  }
+
+  /**
+   * {@link readSecret} that also says what the open proved about the secret's
+   * context: `ok` with `binding: "authenticated"`, or `legacy_unverified`
+   * (value included) for a secret whose context was stored but never
+   * authenticated. A legacy secret on its own key stays readable under
+   * `namedKeyOnly`; one sealed to the network key is still `legacy_envelope`
+   * without network decrypt.
+   */
+  async readSecretWithBinding(input: SecretReadInput): Promise<SecretBindingReadResult> {
+    const result = await this.readSecretRecord(input);
+    // Dynamic for the same size-budget reason as readSecret.
+    const loaded = await import("./secret-read.js").catch(() => undefined);
+    return loaded ? loaded.secretBindingResult(result, parsePermissionHint) : { status: "read_failed" };
+  }
+
+  private async readSecretRecord(input: SecretReadInput): Promise<VaultNetworkReadResult<unknown>> {
     const resolved = resolveSecretPath(input.name, { scope: input.scope });
     const targetSpace = input.space.startsWith("tinycloud:")
       ? input.space
       : this.ownedSpaceId(input.space);
-    const result = await this.getBaseVault(targetSpace).readNetworkEncrypted<unknown>(
+    return this.getBaseVault(targetSpace).readNetworkEncrypted<unknown>(
       resolved.vaultKey,
       {
         expectAad: true,
@@ -7885,11 +7922,6 @@ export class TinyCloudNode {
         namedKeyOnly: !this.decryptsWithNetwork(this.getEncryptionNetworkIdForSpace(targetSpace)),
       },
     );
-
-    // Not a static import on purpose: web-sdk's root size budget has no room for it, so bundlers ship it as its own file.
-    // A file that fails to load is a failed read: readSecret never rejects after the read, and nothing here caches the failure.
-    const loaded = await import("./secret-read.js").catch(() => undefined);
-    return loaded ? loaded.secretReadResult(result, parsePermissionHint) : { status: "read_failed" };
   }
 
   /**

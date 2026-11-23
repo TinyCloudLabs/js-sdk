@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { ServiceContext } from "../context";
-import { base64Decode, base64Encode, utf8Encode } from "../encryption";
+import { AAD_AUTH_GCM_V1, base64Decode, base64Encode, utf8Encode } from "../encryption";
 import { NamedKeyError } from "../encryption/namedKeys";
 import { SecretsService } from "../secrets/SecretsService";
 import { secretKeyPath, secretReadPermissions } from "../secrets/paths";
@@ -347,5 +347,74 @@ describe("resealToKey verifies before it writes", () => {
     }
     expect(h.calls).toMatchObject({ networkDecrypt: 0, keyDecrypt: 0, puts: 0, encrypt: [] });
     expect(h.stored(KEY)).toMatchObject({ v: 1 });
+  });
+});
+
+describe("secret reads say whether the context was authenticated", () => {
+  const KEY = "secrets/API_KEY";
+  const OWN_KEY = "secrets/api_key";
+  const marked = () => ({ ...envelope({ v: 2, keyPath: OWN_KEY }), aadAuth: AAD_AUTH_GCM_V1 });
+  const withoutAad = (keyPath?: string) => {
+    const { aad: _aad, ...rest } = envelope(keyPath === undefined ? { v: 1 } : { v: 2, keyPath });
+    return rest;
+  };
+  const read = (h: ReturnType<typeof harness>, namedKeyOnly: boolean) =>
+    h.vault.readNetworkEncrypted(KEY, { expectAad: true, keyPath: OWN_KEY, namedKeyOnly });
+
+  test("a named-key envelope stored with an AAD it never authenticated stays readable under namedKeyOnly, as legacy_unverified", async () => {
+    const h = harness();
+    h.store(KEY, envelope({ v: 2, keyPath: OWN_KEY }));
+
+    expect(await read(h, true)).toMatchObject({
+      status: "ok",
+      binding: { binding: "legacy_unverified", reason: "aad_unbound", keyBound: true },
+    });
+    expect(await h.secrets.getWithBinding(KEY.slice("secrets/".length), { namedKeyOnly: true })).toEqual({
+      ok: true,
+      data: { value: "v", binding: { binding: "legacy_unverified", reason: "aad_unbound", keyBound: true } },
+    });
+    // `get` is unchanged: the same read, no binding anywhere in its result.
+    expect(await h.secrets.get("API_KEY", { namedKeyOnly: true })).toEqual({ ok: true, data: "v" });
+    const entry = await h.vault.get(KEY, { expectAad: true, keyPath: OWN_KEY, namedKeyOnly: true });
+    expect(entry.ok && Object.keys(entry.data).sort()).toEqual(["keyId", "metadata", "value"]);
+  });
+
+  test("a marked envelope reads as authenticated", async () => {
+    const h = harness();
+    h.store(KEY, marked());
+
+    expect(await read(h, true)).toMatchObject({ status: "ok", binding: { binding: "authenticated" } });
+    expect(await h.secrets.getWithBinding("API_KEY", { namedKeyOnly: true })).toEqual({
+      ok: true,
+      data: { value: "v", binding: { binding: "authenticated" } },
+    });
+  });
+
+  test("a record with no AAD, and a network-key record, are legacy_unverified; namedKeyOnly still refuses the network-key one", async () => {
+    const h = harness();
+    h.store(KEY, withoutAad(OWN_KEY));
+    // A secret read demands the AAD: a named-key record without one is refused, never reported as legacy.
+    expect(await read(h, true)).toEqual({ status: "aad_mismatch" });
+    // A network-key record with no AAD is still readable (until migrate); it is unverified because of its key.
+    h.store(KEY, withoutAad());
+    expect(await h.vault.readNetworkEncrypted(KEY)).toMatchObject({
+      status: "ok",
+      binding: { binding: "legacy_unverified", reason: "network_key", keyBound: false },
+    });
+
+    h.store(KEY, envelope({ v: 1 }));
+    expect(await read(h, false)).toMatchObject({
+      status: "ok",
+      binding: { binding: "legacy_unverified", reason: "network_key", keyBound: false },
+    });
+    expect(await read(h, true)).toEqual({ status: "legacy_envelope" });
+    const viaSecrets = await h.secrets.getWithBinding("API_KEY", { namedKeyOnly: true });
+    expect(viaSecrets.ok ? undefined : viaSecrets.error.code).toBe("LEGACY_ENVELOPE");
+  });
+
+  test("getWithBinding is refused by a master-key vault, which has no envelope binding to report", async () => {
+    const vault = new DataVaultService({ spaceId: SPACE_ID, tc: { kv: {}, did: "did:key:z6MkPrincipal", address: "0xabc", chainId: 1, hosts: [] } } as never);
+    const result = await vault.getWithBinding(KEY);
+    expect(result.ok).toBe(false);
   });
 });

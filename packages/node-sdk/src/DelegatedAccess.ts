@@ -26,7 +26,7 @@ import {
 import { createServiceContext } from "./recordingServiceContext";
 import { PortableDelegation } from "./delegation";
 import type { DelegatedSecrets } from "./secret-read";
-import type { SecretReadResult } from "./TinyCloudNode";
+import type { SecretBindingReadResult, SecretReadResult } from "./TinyCloudNode";
 
 /**
  * Builds the encryption and vault services of a {@link DelegatedAccess}. Both
@@ -264,10 +264,28 @@ export class DelegatedAccess {
     return (await this.secrets()).read(resolved.vaultKey, {
       expectAad: true,
       keyPath: resolved.keyPath,
-      namedKeyOnly: !(this._delegation.resources ?? [this._delegation]).some((resource) =>
-        /^urn:tinycloud:encryption:[^/]+$/.test(resource.path) &&
-        resource.actions.some((action) => action.endsWith("decrypt"))),
+      namedKeyOnly: !this.decryptsWithBareNetwork(),
     });
+  }
+
+  /**
+   * {@link readSecret} that also says what the open proved about the secret's
+   * context: `ok` (authenticated), or `legacy_unverified` with the value for a
+   * secret whose context was never authenticated. Same authority as `readSecret`.
+   */
+  async readSecretWithBinding(input: DelegatedSecretReadInput): Promise<SecretBindingReadResult> {
+    const resolved = resolveSecretPath(input.name, { scope: input.scope });
+    return (await this.secrets()).readWithBinding(resolved.vaultKey, {
+      expectAad: true,
+      keyPath: resolved.keyPath,
+      namedKeyOnly: !this.decryptsWithBareNetwork(),
+    });
+  }
+
+  private decryptsWithBareNetwork(): boolean {
+    return (this._delegation.resources ?? [this._delegation]).some((resource) =>
+      /^urn:tinycloud:encryption:[^/]+$/.test(resource.path) &&
+      resource.actions.some((action) => action.endsWith("decrypt")));
   }
 
   /** One load and one set of services per access; a failed load is retried by the next call. */

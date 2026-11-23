@@ -6,7 +6,7 @@
 import type { KVService, ServiceContext } from "@tinycloud/sdk-core";
 import type { EncryptionService, parsePermissionHint, VaultGetOptions, VaultNetworkReadResult } from "@tinycloud/sdk-services";
 import type { DelegatedEncryptionFactory } from "./DelegatedAccess";
-import type { SecretReadResult } from "./TinyCloudNode";
+import type { SecretBindingReadResult, SecretReadResult } from "./TinyCloudNode";
 
 /**
  * A {@link DelegatedAccess}'s decrypt service and its secret read, both signing with the access's session.
@@ -15,6 +15,7 @@ import type { SecretReadResult } from "./TinyCloudNode";
 export interface DelegatedSecrets {
   encryption: EncryptionService;
   read(vaultKey: string, options: VaultGetOptions<unknown>): Promise<SecretReadResult>;
+  readWithBinding(vaultKey: string, options: VaultGetOptions<unknown>): Promise<SecretBindingReadResult>;
 }
 
 /**
@@ -40,6 +41,7 @@ export function delegatedSecrets(
   return {
     encryption,
     read: async (vaultKey, options) => secretReadResult(await vault.readNetworkEncrypted<unknown>(vaultKey, options), parseHint),
+    readWithBinding: async (vaultKey, options) => secretBindingResult(await vault.readNetworkEncrypted<unknown>(vaultKey, options), parseHint),
   };
 }
 
@@ -90,4 +92,23 @@ export function secretReadResult(
     return { status: "invalid_payload" };
   }
   return { status: "ok", value: result.entry.value.value };
+}
+
+/**
+ * {@link secretReadResult} plus the envelope binding of an `ok` read: `ok` only for an authenticated
+ * secret, `legacy_unverified` (value kept) otherwise. Every other status is unchanged.
+ * @internal
+ */
+export function secretBindingResult(
+  result: VaultNetworkReadResult<unknown>,
+  parseHint: typeof parsePermissionHint,
+): SecretBindingReadResult {
+  const read = secretReadResult(result, parseHint);
+  if (read.status !== "ok") return read;
+  // An `ok` projection comes only from an `ok` read; this narrows without a cast.
+  if (result.status !== "ok") return { status: "read_failed" };
+  const { binding } = result;
+  return binding.binding === "authenticated"
+    ? { status: "ok", value: read.value, binding: "authenticated" }
+    : { status: "legacy_unverified", value: read.value, reason: binding.reason, keyBound: binding.keyBound };
 }

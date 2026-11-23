@@ -164,6 +164,7 @@ export {
   type SecretReadInput,
   type SecretPermissionHint,
   type SecretReadResult,
+  type SecretBindingReadResult,
   type CreateOwnerDelegationParams,
   type OwnerDelegationReceipt,
   type RegisterPolicyV3Input,

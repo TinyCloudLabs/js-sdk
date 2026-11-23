@@ -6,6 +6,7 @@
 
 import type {
   DecryptCapabilityProof,
+  EnvelopeBinding,
   IEncryptionService,
 } from "../encryption";
 import type { NamedKeyClient } from "../encryption/namedKeys";
@@ -181,7 +182,7 @@ export interface VaultEntry<T> {
  * absence from a failed read should use this instead of {@link IDataVaultService.get}.
  */
 export type VaultNetworkReadResult<T> =
-  | { status: "ok"; entry: VaultEntry<T> }
+  | { status: "ok"; entry: VaultEntry<T>; binding: EnvelopeBinding }
   | { status: "not_found" }
   | { status: "node_unreachable" }
   | { status: "permission_required"; hint: PermissionHint }

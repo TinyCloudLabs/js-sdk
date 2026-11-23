@@ -1,6 +1,7 @@
 import type { IDataVaultService } from "../vault/IDataVaultService";
 import type { VaultError } from "../vault/types";
 import type { Result, ServiceError } from "../types";
+import type { EnvelopeBinding } from "../encryption";
 import type { SecretType } from "./secretTypes";
 import type { SecretGetOptions, SecretPutOptions, SecretScopeOptions } from "./paths";
 
@@ -48,6 +49,16 @@ export interface ISecretsService {
     name: string,
     options?: SecretGetOptions,
   ): Promise<Result<SecretEntry, SecretsError>>;
+  /**
+   * Like `get`, plus what the open proved about the secret's context:
+   * `authenticated`, or `legacy_unverified` with the reason. A legacy secret
+   * still reads; it is never reported as verified. Optional so services
+   * implemented outside the SDK still type-check.
+   */
+  getWithBinding?(
+    name: string,
+    options?: SecretGetOptions,
+  ): Promise<Result<{ value: string; binding: EnvelopeBinding }, SecretsError>>;
   put(
     name: string,
     value: string,

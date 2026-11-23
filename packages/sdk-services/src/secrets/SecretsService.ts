@@ -1,6 +1,7 @@
 import { ErrorCodes, err, type Result, type ServiceError } from "../types";
 import type { IDataVaultService } from "../vault/IDataVaultService";
-import type { VaultError } from "../vault/types";
+import type { VaultError, VaultGetOptions } from "../vault/types";
+import type { EnvelopeBinding } from "../encryption";
 import type {
   ISecretsService,
   SecretCatalogEntry,
@@ -71,6 +72,16 @@ export class SecretsService implements ISecretsService {
     this.vault.lock();
   }
 
+  /** A secret opens only from its own key, or from an old network-wrapped copy, and only when bound to this space and name (TC-3284). */
+  private vaultReadOptions(secretPath: ResolvedSecretPath, options?: SecretGetOptions): VaultGetOptions<SecretPayload> {
+    return {
+      expectAad: true,
+      keyPath: secretPath.keyPath,
+      ...(options?.source === undefined ? {} : { source: options.source }),
+      ...(options?.namedKeyOnly === true ? { namedKeyOnly: true } : {}),
+    };
+  }
+
   private async readPayload(
     name: string,
     options?: SecretGetOptions,
@@ -78,14 +89,7 @@ export class SecretsService implements ISecretsService {
     const secretPath = resolveSecretPathResult(name, options);
     if ("ok" in secretPath) return secretPath;
 
-    // A secret opens only from its own key, or from an old network-wrapped
-    // copy, and only when bound to this space and name (TC-3284).
-    const result = await this.vault.get<SecretPayload>(secretPath.vaultKey, {
-      expectAad: true,
-      keyPath: secretPath.keyPath,
-      ...(options?.source === undefined ? {} : { source: options.source }),
-      ...(options?.namedKeyOnly === true ? { namedKeyOnly: true } : {}),
-    });
+    const result = await this.vault.get<SecretPayload>(secretPath.vaultKey, this.vaultReadOptions(secretPath, options));
     if (!result.ok) {
       return result;
     }
@@ -99,6 +103,20 @@ export class SecretsService implements ISecretsService {
     const payload = await this.readPayload(name, options);
     if (!payload.ok) return payload;
     return { ok: true, data: payload.data.value };
+  }
+
+  async getWithBinding(
+    name: string,
+    options?: SecretGetOptions,
+  ): Promise<Result<{ value: string; binding: EnvelopeBinding }, SecretsError>> {
+    const secretPath = resolveSecretPathResult(name, options);
+    if ("ok" in secretPath) return secretPath;
+    if (this.vault.getWithBinding === undefined) {
+      return invalidSecretInput("This vault does not report whether a secret's context is authenticated.");
+    }
+    const result = await this.vault.getWithBinding<SecretPayload>(secretPath.vaultKey, this.vaultReadOptions(secretPath, options));
+    if (!result.ok) return result;
+    return { ok: true, data: { value: result.data.entry.value.value, binding: result.data.binding } };
   }
 
   async getEntry(

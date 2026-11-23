@@ -108,3 +108,50 @@ describe("TinyCloudNode.readSecret", () => {
     });
   });
 });
+
+describe("TinyCloudNode.readSecretWithBinding", () => {
+  const entry = { value: { value: "secret value", createdAt: "t", updatedAt: "t" } };
+
+  test("an authenticated secret is ok with its binding; readSecret is unchanged", async () => {
+    const { node } = makeNode({ status: "ok", entry, binding: { binding: "authenticated" } });
+
+    await expect(node.readSecretWithBinding({ space: TARGET_SPACE, name: "API_KEY" })).resolves.toEqual({
+      status: "ok",
+      value: "secret value",
+      binding: "authenticated",
+    });
+    await expect(node.readSecret({ space: TARGET_SPACE, name: "API_KEY" })).resolves.toEqual({
+      status: "ok",
+      value: "secret value",
+    });
+  });
+
+  test("a legacy secret keeps its value and says why it is unverified", async () => {
+    const { node } = makeNode({
+      status: "ok",
+      entry,
+      binding: { binding: "legacy_unverified", reason: "aad_unbound", keyBound: true },
+    });
+
+    await expect(node.readSecretWithBinding({ space: TARGET_SPACE, name: "API_KEY" })).resolves.toEqual({
+      status: "legacy_unverified",
+      value: "secret value",
+      reason: "aad_unbound",
+      keyBound: true,
+    });
+  });
+
+  test.each([
+    ["not_found", { status: "not_found" }],
+    ["decrypt_failed", { status: "decrypt_failed", message: "decrypt canary" }],
+    ["legacy_envelope", { status: "legacy_envelope" }],
+    ["invalid_payload", { status: "ok", entry: { value: { value: "plaintext canary" } }, binding: { binding: "authenticated" } }],
+  ] as const)("a failed or invalid read stays %s, never legacy_unverified", async (status, read) => {
+    const { node } = makeNode(read);
+
+    const result = await node.readSecretWithBinding({ space: TARGET_SPACE, name: "API_KEY" });
+
+    expect(result).toEqual({ status });
+    expect(JSON.stringify(result)).not.toContain("canary");
+  });
+});

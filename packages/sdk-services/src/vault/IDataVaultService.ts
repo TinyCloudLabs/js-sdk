@@ -6,6 +6,7 @@
  */
 
 import type { IService, Result } from "../types";
+import type { EnvelopeBinding } from "../encryption";
 import type {
   VaultEntry,
   VaultError,
@@ -98,6 +99,16 @@ export interface IDataVaultService extends IService {
     key: string,
     options?: VaultGetOptions<T>,
   ): Promise<VaultNetworkReadResult<T>>;
+
+  /**
+   * {@link get} plus what the open proved about the envelope's `aad`
+   * (`authenticated`, or `legacy_unverified` with the reason). Optional so
+   * vaults implemented outside the SDK still type-check.
+   */
+  getWithBinding?<T = unknown>(
+    key: string,
+    options?: VaultGetOptions<T>,
+  ): Promise<Result<{ entry: VaultEntry<T>; binding: EnvelopeBinding }, VaultError>>;
 
   /**
    * Move one record onto its own key, verifying before it writes: read it from

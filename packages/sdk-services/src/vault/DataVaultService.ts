@@ -29,7 +29,9 @@ import type { KVService } from "../kv/KVService";
 import type {
   DecryptCapabilityProof,
   InlineEncryptedEnvelope,
+  EnvelopeBinding,
 } from "../encryption";
+import { envelopeBinding } from "../encryption/envelope";
 import type { NamedKeyClient, NamedKeyEnvelope } from "../encryption/namedKeys";
 import type { PermissionHint } from "../types";
 import { base64Decode as envelopeBase64Decode } from "../encryption/canonical";
@@ -910,6 +912,15 @@ export class DataVaultService extends BaseService implements IDataVaultService {
     key: string,
     options?: VaultGetOptions<T>,
   ): Promise<Result<VaultEntry<T>, VaultError>> {
+    const read = await this.getNetworkEncryptedBound<T>(key, options);
+    return read.ok ? { ok: true, data: read.data.entry } : read;
+  }
+
+  /** {@link getNetworkEncrypted} plus what the open proved about the envelope's `aad`. */
+  private async getNetworkEncryptedBound<T = unknown>(
+    key: string,
+    options?: VaultGetOptions<T>,
+  ): Promise<Result<{ entry: VaultEntry<T>; binding: EnvelopeBinding }, VaultError>> {
     const config = this.networkEncryption;
     if (!config) {
       return vaultError({
@@ -978,7 +989,10 @@ export class DataVaultService extends BaseService implements IDataVaultService {
         options?.source === "network" ? valueResult.data.headers?.etag : undefined;
       return {
         ok: true,
-        data: { value, metadata, keyId, ...(etag === undefined ? {} : { etag }) },
+        data: {
+          entry: { value, metadata, keyId, ...(etag === undefined ? {} : { etag }) },
+          binding: envelopeBinding(envelope),
+        },
       };
     } catch (error) {
       const routing = routingFailure(error);
@@ -1030,6 +1044,7 @@ export class DataVaultService extends BaseService implements IDataVaultService {
       return {
         status: "ok",
         entry: { value, metadata, keyId, ...(etag === undefined ? {} : { etag }) },
+        binding: envelopeBinding(envelope),
       };
     } catch {
       return { status: "invalid_payload" };
@@ -1354,6 +1369,26 @@ export class DataVaultService extends BaseService implements IDataVaultService {
         });
       }
     }) as Promise<Result<void, VaultError>>;
+  }
+
+  /**
+   * {@link get} for a network-encrypted vault, plus what the open proved about
+   * the envelope's `aad`: `authenticated`, or `legacy_unverified` with the
+   * reason. A legacy envelope still opens; it is never reported as verified.
+   */
+  async getWithBinding<T = unknown>(
+    key: string,
+    options?: VaultGetOptions<T>,
+  ): Promise<Result<{ entry: VaultEntry<T>; binding: EnvelopeBinding }, VaultError>> {
+    return this.withTelemetry("get", key, async () => {
+      if (!this.usesNetworkEncryption) {
+        return vaultError({
+          code: "STORAGE_ERROR",
+          cause: new Error("getWithBinding is only supported by network-encrypted vaults"),
+        });
+      }
+      return this.getNetworkEncryptedBound<T>(key, options);
+    }) as Promise<Result<{ entry: VaultEntry<T>; binding: EnvelopeBinding }, VaultError>>;
   }
 
   /**

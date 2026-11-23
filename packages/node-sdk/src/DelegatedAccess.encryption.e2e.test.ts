@@ -151,6 +151,15 @@ describe.skipIf(!nodeBinary)(
         value: "secrets-space-value",
       });
 
+      // The writer stores the AAD but does not authenticate it, so this record reads as legacy_unverified,
+      // still readable on its own key under namedKeyOnly.
+      expect(await access.readSecretWithBinding({ name: "API_KEY" })).toEqual({
+        status: "legacy_unverified",
+        value: "secrets-space-value",
+        reason: "aad_unbound",
+        keyBound: true,
+      });
+
       // The delegation names one secret's key, not the network: the node
       // refuses a raw network decrypt.
       const decrypted = await decrypt(access);
