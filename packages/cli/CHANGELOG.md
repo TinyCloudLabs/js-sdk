@@ -1,5 +1,37 @@
 # @tinycloud/cli
 
+## 1.11.0
+
+### Minor Changes
+
+- 7a7a7b8: The CLI updates itself. After a command, it installs a newer patch or minor release of your channel in the background, once your CLI has seen that release on your channel for 6 hours and it passes the provenance and npm signature checks; your next command uses it. Major releases are never installed automatically. A new major release gets a notice only. Turn it off with `TC_NO_AUTO_UPDATE=1` or `"autoUpdate": false` in `~/.tinycloud/config.json`; it is off when `CI` is set to anything but `false` or `0`.
+
+  `tinycloud upgrade` checks provenance and npm signatures, installs the exact version next to the current one and switches only after the new version runs. `--to <version>` switches to an exact version and pauses automatic updates. Outside a terminal it needs `--yes`. Exit codes: 12 refused, 13 failed (the previous version runs), 14 failed and not restored.
+
+  Versions live in `~/.tinycloud/versions`. To uninstall, run `npm uninstall -g @tinycloud/cli` (or `bun remove -g @tinycloud/cli`), then delete `~/.tinycloud/versions`. The standalone `courier` (`npm i -g @tinycloud/courier`) isn't updated this way; reinstall it by hand.
+
+  Details: TC-4276
+
+### Patch Changes
+
+- 7a7a7b8: `account apps list --live` and `account spaces list --live` no longer refuse with `ACCOUNT_ACCESS_REQUIRED` after a normal `tinycloud onboard`. They check only what the live read uses, kv get and list on the `account` space's `applications/` or `spaces/`, which onboarding already grants. The refusal text no longer says a session holds only the `default` space when it lacks those abilities. No grant changes.
+
+  Details: TC-4437
+
+- 7a7a7b8: On Node 20, a command that succeeds exits 0 when stopping live replication takes more than 3 seconds, with no `Promise.withResolvers is not a function` error.
+
+  Details: TC-4279
+
+- 7a7a7b8: When a newer version is available, the CLI says so after a command succeeds in a terminal. It checks the npm registry at most once a day in the background, so no command waits for it. The notice appears on the next successful command, never on the one that ran the check. Beta installs are told about a newer stable release too. `--quiet`, `--json` and `tinycloud courier` never show it. Set `TC_NO_AUTO_UPDATE=1` to turn the check off; it's also off when `CI` is set to anything but `false` or `0`.
+
+  Details: TC-2769
+
+- Updated dependencies [03d49fe]
+  - @tinycloud/share-sdk@1.7.0
+  - @tinycloud/node-sdk@3.18.1
+  - @tinycloud/sdk-core@3.18.1
+  - @tinycloud/operations@0.10.3
+
 ## 1.10.0
 
 ### Minor Changes

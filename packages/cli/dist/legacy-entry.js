@@ -21578,6 +21578,14 @@ import { ACCOUNT_MANIFEST_PERMISSIONS } from "@tinycloud/sdk-core";
 import { CLI_NAME as CLI_NAME10 } from "@tinycloud/operations/cli-name";
 var PRIMARY_SPACE = "default";
 function accountPermissionEntries(need = "registry") {
+  if (need === "liveApplications" || need === "liveSpaces") {
+    return [{
+      service: "tinycloud.kv",
+      space: "account",
+      path: need === "liveApplications" ? "applications/" : "spaces/",
+      actions: ["tinycloud.kv/get", "tinycloud.kv/list"]
+    }];
+  }
   const entries = ACCOUNT_MANIFEST_PERMISSIONS.map((resource) => ({
     service: resource.service,
     space: resource.space,
@@ -21614,7 +21622,7 @@ function accessRequired(profile, entries, what) {
   const approvals = new Set(entries.map((entry) => entry.space)).size;
   return new CLIError(
     "ACCOUNT_ACCESS_REQUIRED",
-    `This session lacks account permissions this command needs (${what}). A plain OpenKey login grants only the \`default\` space.`,
+    `This session lacks account permissions this command needs (${what}). This session was not granted them: a plain OpenKey login grants only the \`default\` space, and \`${CLI_NAME10} onboard\` grants the \`account\` space kv get and list on applications/ and spaces/, and capabilities read.`,
     ExitCode.PERMISSION_DENIED,
     {
       hint: `Grant account access (${approvals} OpenKey approval${approvals === 1 ? "" : "s"}), then retry: ${grant}
@@ -21635,7 +21643,21 @@ async function assertAccountAccess(node, profile, need = "registry", cid) {
   const entries = accountPermissionEntries(need);
   const required = await resolvePermissionSpaces(entries, profile);
   if (node.hasRuntimePermissions(required)) return;
-  throw accessRequired(profile, entries, need === "registry" ? "kv applications/ and spaces/, sql account, delegation list, capabilities read on `account`" : `the \`account\` registry set plus ${need === "remove" ? "kv del on applications/ and spaces/" : "space list and capabilities read on `default`"}`);
+  throw accessRequired(profile, entries, describeNeed(need));
+}
+function describeNeed(need) {
+  switch (need) {
+    case "liveApplications":
+      return "kv get and list on `account` applications/";
+    case "liveSpaces":
+      return "kv get and list on `account` spaces/";
+    case "registry":
+      return "kv applications/ and spaces/, sql account, delegation list, capabilities read on `account`";
+    case "remove":
+      return "the `account` registry set plus kv del on applications/ and spaces/";
+    default:
+      return "the `account` registry set plus space list and capabilities read on `default`";
+  }
 }
 
 // src/commands/account.ts
@@ -21660,7 +21682,7 @@ function registerAccountCommand(program) {
   apps.command("list").description("List applications registered under account/applications").option("--live", "Read canonical account KV records instead of the SQLite index").action(async (_options, cmd) => {
     try {
       const options = _options;
-      const node = await authenticatedNode(cmd);
+      const node = await authenticatedNode(cmd, options.live ? "liveApplications" : "registry");
       const result = options.live ? await node.account.applications.list() : await node.account.applications.list({ preferIndex: true });
       assertOk(result);
       const payload = { applications: result.data, count: result.data.length };
@@ -21690,7 +21712,7 @@ function registerAccountCommand(program) {
   const spaces = account.command("spaces").description("Manage account space registry");
   spaces.command("list").description("List spaces registered under account/spaces").option("--live", "Read canonical account KV records instead of the SQLite index").action(async (options, cmd) => {
     try {
-      const node = await authenticatedNode(cmd, "spaces");
+      const node = await authenticatedNode(cmd, options.live ? "liveSpaces" : "spaces");
       const result = options.live ? await node.account.spaces.list() : await node.account.spaces.list({ preferIndex: true });
       assertOk(result);
       const payload = { spaces: result.data.map(formatSpace), count: result.data.length };
