@@ -169,9 +169,13 @@ jobs:
 
       # A published package must not pin another workspace package to a version
       # this release replaces (TC-2014). Runs before the version commit is pushed.
+      # When the release publishes the CLI, its prepack must also be able to
+      # shrinkwrap the tree: the same check, before the push (TC-4437).
       - name: Check internal dependency pins
         if: steps.check.outputs.pending != '0'
-        run: node scripts/check-internal-dep-pins.mjs
+        run: |
+          node scripts/check-internal-dep-pins.mjs
+          node .github/scripts/check-cli-shrinkwrap-tree.mjs
 
       # Commit the version bump locally; nothing leaves the runner until the
       # npm check below has passed (TC-1457). The push still comes before any
