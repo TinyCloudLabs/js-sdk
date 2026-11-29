@@ -30,8 +30,15 @@ const delegated = createServerDelegateClient({
 
 const token = await delegated.getSecret("GITHUB_TOKEN", { scope: "my-agent" });
 
-const sessions = createSiweSession({ jwtSecret: privateKey });
+const sessions = createSiweSession({
+  jwtSecret: privateKey,
+  allowedOrigins: ["https://app.example.com"], // required: the origins you sign people in for
+});
 ```
+
+`allowedOrigins` is required. `sessions.verify` refuses a SIWE message whose domain or
+`URI:` isn't one of those origins, or whose `Expiration Time` is missing or past, or
+whose `Not Before` is more than 60 s ahead, before spending the nonce.
 
 Owner flow:
 
