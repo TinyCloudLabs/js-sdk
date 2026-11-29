@@ -24,6 +24,11 @@ const WAKE_RETRY_MS = 60_000;
 const RECONNECT_CATCH_UP_MS = 2000;
 /** Spec §8: while every hook subscription is healthy, the full catch-up listing runs this often (otherwise every `pollMs`). */
 const HEALTHY_RECONCILE_MS = 300_000;
+/** Repeated timing or unattributed hook-ticket refusals (after the one in-cycle fresh signature): first wait, doubling to the cap. */
+const HOOK_REFUSAL_BACKOFF_MS = 5_000;
+const HOOK_REFUSAL_BACKOFF_MAX_MS = 300_000;
+/** Shown only for a refusal the node attributed to the request's own validity window. */
+const HOOK_CLOCK_HINT = "The node refused this machine's signed request as not currently valid. Check that this machine's clock is synchronized.";
 /** The scheduled renewal and authority check (TC-2917): idle revocation detection and sibling cleanup take up to this. */
 const AUTHORITY_CHECK_MS = 300_000;
 /** A same-agent state conflict: first standby window, doubling to the cap. */
@@ -220,7 +225,7 @@ interface HookEventLike {
 interface HooksLike {
   subscribe(
     subscriptions: HookSubscription[],
-    options: { ttlSeconds: number; signal: AbortSignal },
+    options: { ttlSeconds: number; signal: AbortSignal; onReady?: () => void },
   ): AsyncIterable<HookEventLike>;
 }
 
@@ -2024,6 +2029,10 @@ export class Watcher {
     let failures = 0;
     let opened = false;
     let retriedRefusal = false;
+    let refusals = 0;
+    const source = id.split(':').slice(0, 2).join(':');
+    // A ticket minted (or an event delivered) ends a refusal streak: the next one signs afresh once, then backs off again.
+    const minted = () => { retriedRefusal = false; refusals = 0; };
     while (!signal.aborted) {
       try {
         this.deps.log('hook-subscribe', { source: id.split(':').slice(0, 2).join(':'), ttlSeconds: this.opts.ticketSeconds });
@@ -2036,11 +2045,11 @@ export class Watcher {
         if (signal.aborted) return;
         const stream = { openedAt: this.now(), proven: false };
         this.hookStreams.set(id, stream);
-        for await (const event of service.subscribe([sub], { ttlSeconds: this.opts.ticketSeconds, signal })) {
+        for await (const event of service.subscribe([sub], { ttlSeconds: this.opts.ticketSeconds, signal, onReady: minted })) {
           if (signal.aborted) return;
           failures = 0;
           stream.proven = true;
-          retriedRefusal = false;
+          minted();
           this.deps.log('hook-event', { source: id.split(':').slice(0, 2).join(':'), path: event.path ?? null });
           onEvent(event);
         }
@@ -2060,8 +2069,14 @@ export class Watcher {
             if (!onRefused || signal.aborted) return;
           }
           if (!retriedRefusal) { retriedRefusal = true; continue; }
+          const delayMs = Math.min(HOOK_REFUSAL_BACKOFF_MAX_MS, HOOK_REFUSAL_BACKOFF_MS * 2 ** Math.min(refusals++, 6));
+          // Status and fixed text only: the error's own message and metadata can come from signed request data.
+          this.deps.log('hook-refused', {
+            source, code: errInfo(error).code, retryInMs: delayMs,
+            ...(isInvocationTimeRefusal(error) ? { hint: HOOK_CLOCK_HINT } : {}),
+          });
           onEvent();
-          await sleep(5_000, signal);
+          await sleep(delayMs, signal);
           continue;
         }
         failures++;
