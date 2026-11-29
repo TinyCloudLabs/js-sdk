@@ -138,3 +138,89 @@ test("malformed purported owner artifact refuses revocation before a partial loc
   ]));
   await expect(inventory(queryNode([]))).rejects.toMatchObject({ code: "REVOKE_INVENTORY_UNVERIFIED" });
 }));
+
+// TC-4047: the query reads a grant's signed end; a renewal keeps it live past that, and only the exact-CID status says so.
+function lifecycleNode(records: object[], status: (cid: string) => unknown): TinyCloudNode & { statusReads: string[] } {
+  const statusReads: string[] = [];
+  const node = queryNode(records) as TinyCloudNode & { statusReads: string[] };
+  Object.assign(node, {
+    statusReads,
+    async getDelegationStatus(cid: string) {
+      statusReads.push(cid);
+      return status(cid);
+    },
+  });
+  return node;
+}
+
+const lifecycle = (cid: string, status: "active" | "expired" | "revoked" | "unavailable" | "not_found", effectiveExpiry?: number) => ({
+  ok: true,
+  data: {
+    cid, status, exists: status !== "not_found", active: status === "active", revoked: status === "revoked",
+    expired: status === "expired", ...(effectiveExpiry !== undefined ? { effective_expiry: effectiveExpiry } : {}),
+  },
+});
+
+async function historyOnly(...cids: string[]) {
+  await writeFile(join(profilePath(PROFILE), "auth-grants.jsonl"),
+    cids.map((delegationCid) => JSON.stringify({ source: "cli", delegationCid })).join("\n") + "\n");
+}
+
+const listedExpired = (cid: string, direction: "granted" | "received" = "granted") =>
+  ({ ...record(cid, direction), status: "expired", expiresAt: new Date(Date.now() - 3_600_000) });
+
+test("TC-4047: an owner grant the query lists expired but the node confirms renewed is revoked before the session", () => inHome(async () => {
+  await historyOnly("bafy-renewed");
+  const node = lifecycleNode([listedExpired("bafy-renewed")],
+    (cid) => lifecycle(cid, "active", Math.floor(Date.now() / 1000) + 3600));
+  const result = await inventory(node);
+  expect(result.cids).toEqual(["bafy-renewed", "bafy-session"]);
+  expect(result.excluded).toEqual([]);
+  expect(node.statusReads).toEqual(["bafy-renewed"]);
+}));
+
+test("TC-4047: a grant the node confirms expired or revoked stays out of the revoke plan", () => inHome(async () => {
+  await historyOnly("bafy-expired", "bafy-revoked");
+  const node = lifecycleNode([listedExpired("bafy-expired"), listedExpired("bafy-revoked")],
+    (cid) => lifecycle(cid, cid === "bafy-expired" ? "expired" : "revoked"));
+  const result = await inventory(node);
+  expect(result.cids).toEqual(["bafy-session"]);
+  expect(result.excluded).toEqual([
+    { cid: "bafy-expired", reason: "expired" },
+    { cid: "bafy-revoked", reason: "already_revoked" },
+  ]);
+}));
+
+test("TC-4047: a status read that fails, is refused, answers another CID, or is not a lifecycle fails closed", () => inHome(async () => {
+  await historyOnly("bafy-listed");
+  const answers: Array<(cid: string) => unknown> = [
+    () => ({ ok: false, error: { code: "NETWORK_ERROR", message: "node unavailable" } }),
+    () => ({ ok: false, error: { code: "PERMISSION_DENIED", message: "refused" } }),
+    () => lifecycle("bafy-other", "active", Math.floor(Date.now() / 1000) + 3600),
+    (cid) => lifecycle(cid, "not_found"),
+    (cid) => lifecycle(cid, "unavailable"),
+    () => { throw new Error("socket closed"); },
+  ];
+  for (const answer of answers) {
+    await expect(inventory(lifecycleNode([listedExpired("bafy-listed")], answer)))
+      .rejects.toMatchObject({ code: "REVOKE_INVENTORY_UNVERIFIED", metadata: { cid: "bafy-listed" } });
+  }
+}));
+
+test("TC-4047: received or other-account grants listed expired keep their exclusion without a status read", () => inHome(async () => {
+  await historyOnly("bafy-inbound", "bafy-foreign");
+  const foreign = {
+    ...listedExpired("bafy-foreign"),
+    resources: [{ resource: "tinycloud:pkh:eip155:1:0x0000000000000000000000000000000000000002:default/kv/notes/",
+      actions: ["tinycloud.kv/get"], caveats: [] }],
+  };
+  const node = lifecycleNode([listedExpired("bafy-inbound", "received"), foreign],
+    (cid) => lifecycle(cid, "active", Math.floor(Date.now() / 1000) + 3600));
+  const result = await inventory(node);
+  expect(result.cids).toEqual(["bafy-session"]);
+  expect(result.excluded).toEqual([
+    { cid: "bafy-inbound", reason: "expired" },
+    { cid: "bafy-foreign", reason: "expired" },
+  ]);
+  expect(node.statusReads).toEqual([]);
+}));

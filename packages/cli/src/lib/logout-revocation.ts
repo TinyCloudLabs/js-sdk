@@ -8,6 +8,7 @@ import { ExitCode } from "../config/constants.js";
 import type { ProfileConfig } from "../config/types.js";
 import { CLIError } from "../output/errors.js";
 import { loadAdditionalDelegations } from "./permissions.js";
+import { confirmLifecycle } from "./delegation-lifecycle.js";
 
 export interface LogoutRevocationPlan {
   cids: string[];
@@ -195,7 +196,14 @@ export async function planLogoutRevocations(input: {
     for (const cid of unresolved) {
       const target = records.get(cid);
       if (!target) throw inventoryError(cid, "the node returned no matching target record");
-      if (target.status === "expired") excluded.push({ cid, reason: "expired" });
+      if (target.status === "expired" && target.direction === "granted" && target.owner === "owner") {
+        // A renewal keeps a grant live past the signed end the query reads; only its exact-CID status says it ended.
+        const lifecycle = await confirmLifecycle(node, cid);
+        if (lifecycle.status === "active") included.add(cid);
+        else if (lifecycle.status === "expired") excluded.push({ cid, reason: "expired" });
+        else if (lifecycle.status === "revoked") excluded.push({ cid, reason: "already_revoked" });
+        else throw inventoryError(cid, `the node could not confirm whether the grant it lists as expired was renewed (${lifecycle.detail})`);
+      } else if (target.status === "expired") excluded.push({ cid, reason: "expired" });
       else if (target.status === "revoked" || target.status === "ancestor_revoked") excluded.push({ cid, reason: "already_revoked" });
       else if (target.direction === "received") {
         if (principalDidEquals(target.delegatorDid, session.ownerDid)) {

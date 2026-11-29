@@ -285,11 +285,18 @@ const SHOWN_TONE: Record<Shown, StatusTone> = {
   unknown: "info",
 };
 
-/** What the card says. An active grant whose end has passed reads as expired, so it offers no revoke. */
+/**
+ * What the card says. An active grant whose end has passed reads as expired, so it offers no revoke. A row the node
+ * confirmed by its exact CID reads as the node said: a renewed grant stays active up to its effective end, and one the
+ * node could not confirm is unknown, never ended.
+ */
 export function shownStatus(row: DelegationRow, now: number): Shown {
-  switch (row.status) {
+  const confirmed = row.confirmation?.state;
+  if (confirmed === "unconfirmed") return "unknown";
+  if (confirmed === "expired" || confirmed === "revoked") return confirmed;
+  switch (confirmed === "active" ? "active" : row.status) {
     case "active": {
-      const end = row.expiresAt?.getTime();
+      const end = shownEnd(row)?.getTime();
       if (end !== undefined && !Number.isNaN(end) && end <= now) return "expired";
       return row.expiringSoon ? "soon" : "active";
     }
@@ -303,6 +310,18 @@ export function shownStatus(row: DelegationRow, now: number): Shown {
     default:
       // A status this panel does not know is not "not active yet" or anything else specific.
       return "unknown";
+  }
+}
+
+/** The end the card shows: a renewed grant's confirmed effective end, none when the node could not confirm the row, else the signed end. */
+function shownEnd(row: DelegationRow): Date | null {
+  switch (row.confirmation?.state) {
+    case "active":
+      return row.confirmation.effectiveExpiresAt;
+    case "unconfirmed":
+      return null;
+    default:
+      return row.expiresAt;
   }
 }
 
@@ -385,9 +404,10 @@ function metaLine(row: DelegationRow, shown: Shown, parsed: readonly ParsedResou
   if (validDate(row.issuedAt) && row.issuedAt.getTime() <= now + CLOCK_SKEW_MS) {
     parts.push(panelText("delegations.meta.created", { when: agoText(row.issuedAt, now) }));
   } else parts.push(panelText("delegations.meta.created.unknown"));
-  if (validDate(row.expiresAt)) {
-    const gone = row.expiresAt.getTime() <= now;
-    const when = panelText(gone ? "delegations.time.ago" : "delegations.time.in", { t: relative(row.expiresAt.getTime() - now) });
+  const end = shownEnd(row);
+  if (validDate(end)) {
+    const gone = end.getTime() <= now;
+    const when = panelText(gone ? "delegations.time.ago" : "delegations.time.in", { t: relative(end.getTime() - now) });
     parts.push(panelText(gone || shown === "expired" ? "delegations.meta.expired" : "delegations.meta.expires", { when }));
   } else parts.push(panelText("delegations.meta.expires.unknown"));
   return parts.join(panelText("delegations.meta.sep"));
@@ -981,6 +1001,7 @@ function mountDelegations(el: HTMLElement, ctx: SectionContext): () => void {
       `${describeAbilities(row.resources).plain}${row.terminal === true ? `. ${text("delegations.d.noforward")}` : "."}`,
     );
     const list = node("dl", "dl-kv");
+    const end = shownEnd(row);
     const status = node("dd");
     status.append(statusNode({ text: text(`delegations.st.${shown}`), tone: SHOWN_TONE[shown] }));
     const statusLine = node("div");
@@ -993,8 +1014,8 @@ function mountDelegations(el: HTMLElement, ctx: SectionContext): () => void {
       kvRow("delegations.d.issued", dateText(row.issuedAt)),
       kvRow("delegations.d.notbefore", dateText(row.notBefore)),
       kvRow(
-        validDate(row.expiresAt) && row.expiresAt.getTime() <= now ? "delegations.d.expired" : "delegations.d.expires",
-        dateText(row.expiresAt),
+        validDate(end) && end.getTime() <= now ? "delegations.d.expired" : "delegations.d.expires",
+        dateText(end),
       ),
       kvRow(
         "delegations.d.parents",

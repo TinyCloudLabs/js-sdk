@@ -7,6 +7,7 @@ import { handleError, CLIError, cliErrorFromService } from "../output/errors.js"
 import { ExitCode } from "../config/constants.js";
 import { ensureAuthenticated } from "../lib/sdk.js";
 import { revokeDelegationOnNode } from "../lib/revoke-delegation.js";
+import { confirmLifecycles, needsLifecycleConfirmation, type DelegationLifecycle } from "../lib/delegation-lifecycle.js";
 import { parseExpiry } from "../lib/duration.js";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import { PermissionNotInManifestError, type AccountDelegationRecord, type TinyCloudNode } from "@tinycloud/node-sdk";
@@ -39,7 +40,11 @@ async function queryDelegations(
   return found;
 }
 
-function listedDelegation(d: AccountDelegationRecord) {
+/**
+ * One row as the CLI prints it. `status` is the exact-CID one where it was confirmed (`unknown` when the node could
+ * not confirm it); `expiry` stays the signed end, and a renewed grant's confirmed end is `effectiveExpiry`.
+ */
+function listedDelegation(d: AccountDelegationRecord, lifecycle?: DelegationLifecycle) {
   const resources = d.resources.map((r) => {
     const [space, service, ...path] = r.resource.split("/");
     return { space, service, path: path.join("/"), actions: r.actions };
@@ -49,10 +54,21 @@ function listedDelegation(d: AccountDelegationRecord) {
     delegatee: d.delegateDid,
     delegator: d.delegatorDid,
     direction: d.direction,
-    status: d.status,
+    status: lifecycle === undefined ? d.status : lifecycle.status === "unconfirmed" ? "unknown" : lifecycle.status,
     expiry: d.expiresAt?.toISOString() ?? null,
+    ...(lifecycle?.status === "active" ? { effectiveExpiry: lifecycle.effectiveExpiry?.toISOString() ?? null } : {}),
     resources,
   };
+}
+
+/** The rows as listed, with the exact-CID status of each granted row whose listed state may predate a renewal. */
+async function listedDelegations(node: TinyCloudNode, records: readonly AccountDelegationRecord[]) {
+  const now = Date.now();
+  const lifecycles = await confirmLifecycles(
+    node,
+    records.filter((d) => needsLifecycleConfirmation(d, now)).map((d) => d.cid),
+  );
+  return records.map((d) => listedDelegation(d, lifecycles.get(d.cid)));
 }
 
 const ISSUED_ORDER_NOTE = "Sorted by delegation ID, not by date.";
@@ -242,7 +258,7 @@ export function registerDelegationCommand(
           const issued = await node.delegationManager.queryAllIssued({ space: options.space });
           if (!issued.ok) throw issuedFailure(issued.error, ctx.host);
           outputJson({
-            delegations: issued.data.map(listedDelegation),
+            delegations: issued.data.map((d) => listedDelegation(d)),
             count: issued.data.length,
             note: ISSUED_ORDER_NOTE,
           });
@@ -256,7 +272,7 @@ export function registerDelegationCommand(
         });
 
         outputJson({
-          delegations: delegations.map(listedDelegation),
+          delegations: await listedDelegations(node, delegations),
           count: delegations.length,
         });
       } catch (error) {
@@ -280,7 +296,8 @@ export function registerDelegationCommand(
           throw new CLIError("NOT_FOUND", `Delegation "${cid}" not found in this account's delegations`, ExitCode.NOT_FOUND);
         }
 
-        outputJson(listedDelegation(found));
+        const [listed] = await listedDelegations(node, [found]);
+        outputJson(listed);
       } catch (error) {
         return handleError(error);
       }

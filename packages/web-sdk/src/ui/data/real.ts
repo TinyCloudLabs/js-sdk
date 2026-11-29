@@ -1,6 +1,7 @@
 import type {
   AccountInfo,
   ActionResult,
+  DelegationConfirmation,
   DelegationPage,
   LocalCopyStatus,
   LocalNodeState,
@@ -16,7 +17,7 @@ import type { PanelClient } from "../slots";
 import { viewError, viewLoading, viewNeedsPermission, viewReady } from "../view-result";
 
 import { ACCOUNT_INDEX_READ, delegationQuerySpaces, sessionHolds, spaceInfoOn } from "./authority";
-import { toDelegationRow } from "./map";
+import { needsConfirmation, toDelegationRow } from "./map";
 
 /** One bounded retry for a first account read that failed (no ready value yet). */
 const ACCOUNT_RETRY_MS = 5_000;
@@ -61,6 +62,9 @@ const ACCOUNT_TTL_MS = 60_000;
 const STORAGE_TTL_MS = 60_000;
 const DELEGATIONS_TTL_MS = 10_000;
 const PAGE_LIMIT = 50;
+/** Status reads in flight while a page is confirmed. A page confirms at most its own PAGE_LIMIT rows. */
+const CONFIRM_CONCURRENCY = 4;
+const UNCONFIRMED: DelegationConfirmation = { state: "unconfirmed" };
 
 /** Cached sections. Local node, nodes and local copy read in place (no network). */
 type SectionKey = "account" | "delegations" | "storage";
@@ -218,10 +222,49 @@ export function createRealPanelData(
     }
     const now = Date.now();
     if (res.data.nextCursor) cursors.add(res.data.nextCursor);
+    const confirmations = await confirmPage(
+      [...new Set(res.data.items.filter((r) => needsConfirmation(r, now)).map((r) => r.cid))],
+      run,
+    );
+    if (run !== epoch) return viewError("stale");
     return viewReady({
-      rows: res.data.items.map((r) => toDelegationRow(r, host.sessionDid, now)),
+      rows: res.data.items.map((r) => toDelegationRow(r, host.sessionDid, now, confirmations.get(r.cid))),
       ...(res.data.nextCursor ? { nextCursor: res.data.nextCursor } : {}),
     });
+  }
+
+  /** The node's exact-CID status for one candidate row. Only a well-formed answer for this CID confirms anything. */
+  async function confirm(cid: string): Promise<DelegationConfirmation> {
+    const res = await host.delegations.status(cid).catch(() => undefined);
+    if (res?.ok !== true || res.data.cid !== cid) return UNCONFIRMED;
+    switch (res.data.status) {
+      case "active": {
+        const end = res.data.effective_expiry;
+        return {
+          state: "active",
+          effectiveExpiresAt: typeof end === "number" && Number.isSafeInteger(end) ? new Date(end * 1000) : null,
+        };
+      }
+      case "expired":
+      case "revoked":
+        return { state: res.data.status };
+      default:
+        return UNCONFIRMED;
+    }
+  }
+
+  /** Candidate rows of one page, at most CONFIRM_CONCURRENCY at a time. A reset stops further reads for the old account. */
+  async function confirmPage(cids: readonly string[], run: number): Promise<Map<string, DelegationConfirmation>> {
+    const confirmed = new Map<string, DelegationConfirmation>();
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < cids.length && run === epoch) {
+        const cid = cids[next++]!;
+        confirmed.set(cid, await confirm(cid));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(CONFIRM_CONCURRENCY, cids.length) }, worker));
+    return confirmed;
   }
 
   async function fetchAccount(): Promise<ViewResult<AccountInfo>> {
@@ -344,7 +387,9 @@ export function createRealPanelData(
         if (run !== epoch) return { ok: false, code: "stale" };
         const page = listed?.state === "ready" ? listed.data : undefined;
         const row = page?.rows.find((r) => r.cid === cid);
-        const gone = page !== undefined && (row === undefined ? page.nextCursor === undefined : row.status === "revoked");
+        const gone = page !== undefined && (row === undefined
+          ? page.nextCursor === undefined
+          : row.status === "revoked" || row.confirmation?.state === "revoked");
         return { ok: false, code: gone ? "NOT_FOUND" : "REVOCATION_FAILED" };
       }
 

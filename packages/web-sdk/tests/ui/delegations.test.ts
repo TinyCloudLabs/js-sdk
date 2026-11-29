@@ -1720,3 +1720,116 @@ describe("details", () => {
     expect(words).toContain("Revoked through");
   });
 });
+
+// TC-4047: the query reads a grant's signed end; a renewal keeps it live past that. The real source confirms such rows
+// by exact CID and the card follows the confirmation, using only words the panel already has.
+describe("rows confirmed by the node's exact-CID status", () => {
+  const revokeOf = (card: HTMLElement | undefined) => card?.querySelector<HTMLButtonElement>('[aria-label^="Revoke access for"]');
+  const statusOf = (card: HTMLElement | undefined) => card?.querySelector(".st")?.textContent;
+  const metaOfCard = (card: HTMLElement | undefined) => card?.querySelector(".dl-meta")?.textContent ?? "";
+
+  test("a renewed grant past its signed end is Active, shows its effective end and offers Revoke", async () => {
+    const renewed = row("renewed", {
+      status: "expired",
+      expiresAt: minutes(-60),
+      confirmation: { state: "active", effectiveExpiresAt: minutes(60 * 24 * 3) },
+    });
+    expect(shownStatus(renewed, NOW)).toBe("active");
+    expect(shownStatus({ ...renewed, status: "active" }, NOW)).toBe("active");
+    const h = await mountSection({ rows: [renewed] });
+    const [card] = cards(h.el);
+    expect(statusOf(card)).toBe("Active");
+    expect(metaOfCard(card)).toContain("Expires in 3d");
+    expect(metaOfCard(card)).not.toContain("Expired");
+    expect(revokeOf(card)?.hidden).toBe(false);
+    revokeOf(card)?.click();
+    await flush();
+    buttonIn(h.el.querySelector<HTMLElement>('[role="alertdialog"]') ?? h.el, "Revoke access")?.click();
+    await flush();
+    expect(h.revoked).toEqual(["renewed"]);
+  });
+
+  test("a renewed grant's effective end drives Expiring soon, and an effective end that has passed reads Expired", () => {
+    const soon = row("soon", {
+      status: "expired",
+      expiresAt: minutes(-60),
+      expiringSoon: true,
+      confirmation: { state: "active", effectiveExpiresAt: minutes(60) },
+    });
+    expect(shownStatus(soon, NOW)).toBe("soon");
+    const lapsed = row("lapsed", {
+      status: "expired",
+      expiresAt: minutes(-60),
+      confirmation: { state: "active", effectiveExpiresAt: minutes(-5) },
+    });
+    expect(shownStatus(lapsed, NOW)).toBe("expired");
+  });
+
+  test("a renewed grant with no effective end from the node is Active with 'Expiry unknown'", async () => {
+    const h = await mountSection({
+      rows: [row("open", { status: "expired", expiresAt: minutes(-60), confirmation: { state: "active", effectiveExpiresAt: null } })],
+    });
+    const [card] = cards(h.el);
+    expect(statusOf(card)).toBe("Active");
+    expect(metaOfCard(card)).toContain("Expiry unknown");
+    expect(revokeOf(card)?.hidden).toBe(false);
+  });
+
+  test("a grant the node confirms expired or revoked reads so and offers no Revoke, whatever the query listed", async () => {
+    const h = await mountSection({
+      rows: [
+        row("expired", { status: "active", expiresAt: minutes(-60), confirmation: { state: "expired" } }),
+        row("revoked", { status: "expired", expiresAt: minutes(-60), confirmation: { state: "revoked" } }),
+      ],
+    });
+    const [expired, revoked] = cards(h.el);
+    expect(statusOf(expired)).toBe("Expired");
+    expect(statusOf(revoked)).toBe("Revoked");
+    expect(revokeOf(expired)?.hidden).toBe(true);
+    expect(revokeOf(revoked)?.hidden).toBe(true);
+    expect(expired?.textContent).toContain("Expired grants can't be used. Nothing to revoke.");
+    expect(revoked?.textContent).toContain("Already revoked. Nothing to revoke.");
+  });
+
+  test("a row the node could not confirm is Unknown, never Expired, offers no Revoke and claims no end", async () => {
+    const h = await mountSection({
+      rows: [row("unsure", { status: "expired", expiresAt: minutes(-60), confirmation: { state: "unconfirmed" } })],
+    });
+    const [card] = cards(h.el);
+    expect(statusOf(card)).toBe("Unknown");
+    expect(revokeOf(card)?.hidden).toBe(true);
+    expect(card?.textContent).toContain("Status unknown. Nothing to revoke here.");
+    expect(metaOfCard(card)).toContain("Expiry unknown");
+    expect(card?.textContent).not.toContain("Expired");
+  });
+
+  test("a received grant stays read-only even when confirmed active", async () => {
+    const h = await mountSection({
+      rows: [
+        row("theirs", {
+          group: "received",
+          direction: "received",
+          status: "expired",
+          expiresAt: minutes(-60),
+          confirmation: { state: "active", effectiveExpiresAt: minutes(60 * 24 * 3) },
+        }),
+      ],
+    });
+    expect(revokeOf(cards(h.el)[0])?.hidden).toBe(true);
+  });
+
+  test("the drawer shows the confirmed effective end, not the passed signed end", async () => {
+    const effective = minutes(60 * 24 * 3);
+    const h = await mountSection({
+      rows: [row("renewed", { status: "expired", expiresAt: minutes(-60), confirmation: { state: "active", effectiveExpiresAt: effective } })],
+    });
+    h.el.querySelector<HTMLButtonElement>('[aria-label^="See details"]')?.click();
+    await flush();
+    const drawer = h.el.querySelector(".drawer") as HTMLElement;
+    const rowsByLabel = [...drawer.querySelectorAll("dl > div")].map((r) => r.querySelector("dt")?.textContent);
+    expect(rowsByLabel).toContain("Expires");
+    expect(rowsByLabel).not.toContain("Expired");
+    const expires = [...drawer.querySelectorAll("dl > div")].find((r) => r.querySelector("dt")?.textContent === "Expires");
+    expect(expires?.querySelector("dd")?.textContent).toBe(effective.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }));
+  });
+});

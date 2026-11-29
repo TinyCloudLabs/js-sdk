@@ -108,6 +108,8 @@ tinycloud delegation revoke <cid>
 
 Actions are auto-prefixed with `tinycloud.` if not already.
 
+A renewal can keep a grant live past its signed end, which the account query does not show. For each granted row the query lists as `expired`, or as `active` with its signed end passed, `delegation list` and `delegation info` ask the node for that exact CID's status (at most four reads at a time). Such a row shows the node's answer: `active` with an added `effectiveExpiry` (the renewed end, or `null` if the node gave none), `expired` or `revoked`. When the node cannot confirm it (the read fails or is refused, or the node answers for another CID or with no lifecycle), the row shows `unknown`, never `expired`. `expiry` is always the signed end. Received rows and the delegate `--granted` listing are shown as the query lists them.
+
 `delegation revoke <cid>` is a generic exact-CID operation. When `<cid>` is
 the current sign-in session, it requires `--yes` or an interactive confirmation
 warning that revocation signs you out. After the node confirms that exact CID,
@@ -360,6 +362,10 @@ repeating node revocations. OpenKey
 owner revocation currently fails closed with `REVOCATION_AUTHORITY_UNAVAILABLE`,
 retaining credentials and denied replica files until signed owner revoke
 authority is supported.
+`auth logout --revoke` asks the node for the exact-CID status of each owner grant
+it would revoke that the query lists as expired: a renewed one is revoked before
+the session, one the node confirms expired or revoked is excluded, and one it
+cannot confirm refuses logout with `REVOKE_INVENTORY_UNVERIFIED` before any revoke.
 When the replica gate belongs to a different account than the signed-in
 session, logout signs that session out and removes only the profile's legacy
 `replicas/` tree; the other account's gate and flag-owned replicas stay. An

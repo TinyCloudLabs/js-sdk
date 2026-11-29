@@ -171,6 +171,17 @@ export type DelegationStatus = AccountDelegationRecord["status"];
  */
 export type DelegationGroup = "this-app" | "to-others" | "received";
 
+/**
+ * The node's exact-CID `/delegation/status` answer for a granted row the query listed as expired, or as active past
+ * its signed `expiresAt`: a renewal can keep a grant live past its signed end, which the query does not reflect.
+ * `active` carries the node's effective end (`null` when it gave none); `unconfirmed` is a status read that failed,
+ * was refused, or did not answer for this CID with active, expired or revoked.
+ */
+export type DelegationConfirmation =
+  | { readonly state: "active"; readonly effectiveExpiresAt: Date | null }
+  | { readonly state: "expired" | "revoked" }
+  | { readonly state: "unconfirmed" };
+
 export interface DelegationResource {
   readonly resource: string;
   readonly actions: readonly string[];
@@ -197,9 +208,12 @@ export interface DelegationRow extends Tagged {
   readonly parents: readonly string[];
   readonly issuedAt: Date | null;
   readonly notBefore: Date | null;
+  /** The signed end. A renewed grant's effective end is in `confirmation`. */
   readonly expiresAt: Date | null;
-  /** Derived: `expiresAt` falls within 24 h of now. */
+  /** Derived: the shown end (the confirmed effective end, else `expiresAt`) falls within 24 h of now. */
   readonly expiringSoon: boolean;
+  /** Set only on rows the real source checked; see {@link DelegationConfirmation}. `status` stays the query's. */
+  readonly confirmation?: DelegationConfirmation;
   readonly revokedAt?: AccountDelegationRecord["revokedAt"];
   readonly revokedBy?: AccountDelegationRecord["revokedBy"];
   readonly revokedAncestorCid?: AccountDelegationRecord["revokedAncestorCid"];
