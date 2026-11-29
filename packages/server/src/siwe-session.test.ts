@@ -9,6 +9,7 @@ import {
   checkSiwePolicy,
   createSiweSession,
   resolveAllowedOrigins,
+  verifySiweMessage,
   type SiweRejection,
 } from "./index.js";
 
@@ -188,5 +189,37 @@ describe("checkSiwePolicy", () => {
   test("does not cap the validity window, like billing's checkSiwePolicy", () => {
     const message = build("abc", { expiration: "2999-01-01T00:00:00.000Z" });
     expect(() => checkSiwePolicy(message, policy)).not.toThrow();
+  });
+});
+
+describe("verifySiweMessage nonce", () => {
+  const signed = async (message: string) => ACCOUNT.signMessage({ message });
+
+  test.each([
+    ["a carriage return", "\r"],
+    ["a line separator (U+2028)", "\u2028"],
+    ["a paragraph separator (U+2029)", "\u2029"],
+  ])("takes the real Nonce line when the Statement holds an earlier \"Nonce:\" after %s", async (_name, separator) => {
+    const message = build("real-nonce").replace("Sign in", `Sign in${separator}Nonce: evil`);
+    expect(message).toContain(`${separator}Nonce: evil`);
+    await expect(verifySiweMessage(message, await signed(message))).resolves.toEqual({
+      address: ACCOUNT.address,
+      nonce: "real-nonce",
+    });
+  });
+
+  test("refuses a message with two Nonce lines", async () => {
+    const message = build("first", { extra: ["Nonce: second"] });
+    await expect(verifySiweMessage(message, await signed(message))).rejects.toMatchObject({ code: "siwe_malformed" });
+  });
+
+  test("refuses a message whose only Nonce is not on its own line", async () => {
+    const message = build("real-nonce").replace("Nonce: real-nonce", "Sign in\rNonce: evil");
+    await expect(verifySiweMessage(message, await signed(message))).rejects.toThrow("missing a Nonce line");
+  });
+
+  test("refuses a Nonce line with no value", async () => {
+    const message = build("").replace("Nonce: ", "Nonce:  ");
+    await expect(verifySiweMessage(message, await signed(message))).rejects.toThrow("missing a Nonce line");
   });
 });

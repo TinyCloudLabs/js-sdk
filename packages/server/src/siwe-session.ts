@@ -151,6 +151,10 @@ export interface VerifiedSiwe {
   nonce: string;
 }
 
+/**
+ * Signature and nonce extraction only. Not a login check: use createSiweSession, or call checkSiwePolicy first.
+ * The nonce is the message's own `Nonce: ` line of a `\n` split; a repeated one is malformed.
+ */
 export async function verifySiweMessage(
   message: string,
   signature: string,
@@ -163,11 +167,10 @@ export async function verifySiweMessage(
     throw new ServerAuthError("SIWE message is missing a valid address on line 2");
   }
 
-  const nonceMatch = message.match(/^Nonce: (.+)$/m);
-  if (!nonceMatch || nonceMatch[1] === undefined) {
+  const nonce = singleField(lines, "Nonce")?.trim();
+  if (!nonce) {
     throw new ServerAuthError("SIWE message is missing a Nonce line");
   }
-  const nonce = nonceMatch[1].trim();
 
   let recovered: string;
   try {
