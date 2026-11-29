@@ -154,6 +154,10 @@ jobs:
             cmp -s bun.lock "$RUNNER_TEMP/bun.lock.before" && break
             if [ "$pass" = 3 ]; then echo "::error::bun.lock still changes after 3 installs"; exit 1; fi
           done
+          # Bun 1.3.14 leaves the workspace dependency specs in bun.lock as they were, but the CLI's
+          # prepack reads them there (TC-4437): make them the manifests' and let bun accept the result.
+          node .github/scripts/sync-bun-lock-workspace-specs.mjs
+          bun install --frozen-lockfile
           bun run build:release
         env:
           BUILD_SETUP_ENABLED: true
