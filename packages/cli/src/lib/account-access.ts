@@ -92,7 +92,7 @@ function accessRequired(profile: string, entries: PermissionEntry[], what: strin
     "ACCOUNT_ACCESS_REQUIRED",
     `This session lacks account permissions this command needs (${what}). ` +
       "This session was not granted them: a plain OpenKey login grants only the `default` space, " +
-      `and \`${CLI_NAME} onboard\` grants the \`account\` space at most kv get and list on applications/ and spaces/.`,
+      `and \`${CLI_NAME} onboard\` grants the \`account\` space kv get and list on applications/ and spaces/, and capabilities read.`,
     ExitCode.PERMISSION_DENIED,
     {
       hint: `Grant account access (${approvals} OpenKey approval${approvals === 1 ? "" : "s"}), then retry: ${grant}\n` +
