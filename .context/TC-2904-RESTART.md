@@ -1,0 +1,16 @@
+# TC-2904 supervisor restart checkpoint — 2026-11-13 18:28Z
+
+Owner Paseo70d5338a-1113-4c0c-bdc1-210109b2b2d6. No active owned test/build/live process or watcher. No new action straddles18:55Z. All code committed; no push needed. This local state note is intentionally untracked.
+
+- Worktree: /home/tinycloud/github/tinycloud-dev/worktrees/js-sdk/feat/tc-2904-courier-owner-lease; branch feat/tc-2904-courier-owner-lease; frozen local/review head837fd3c60d99c1d6f285f05ed43dda1f42f58a2c (#941 draft). Do not assume current CI or remote status without a read after resume.
+- Exact envelope1.6.0-beta.1 matches OpenKey#501. Core/node.23 pins inherited published masterf6a4d094. No codec source delta remains. ONE codec only; no second shape/release.
+- #946 codec-only e3cd63be merged40e71435 and published envelope1.6.0-beta.1; verified tarballSHAf06f76de9c25564a742efc69d9b9c26cf2df97b1eed5b8946dd39d9b619b38fb. Separate codec worktree feat/tc-2904-renewal-codec is clean.
+- Bobbie carryPASS837fd3c6. Local publishedgraph buildsPASS;9focused/20assertionsPASS; fullCourier1571PASS0fail2optin skips. Logs /tmp/tc2904/published-graph-{build,focused,courier}.log.
+- Honest nativeproof baselinea8decb40: no node restart/testclock;960soriginal/1200slease; install/read-after-original-expiry/latecrash/missingpairfreshapproval/lease-end refusal PASS;1lease1stamp. Private runtime/keys removed.
+- Durable proof /home/tinycloud/scratch/research/renewals/tc2904-courier-native-a8decb40-evidence.json SHA4033e72c11b955f8b601a6883f8913b91db0dd5b82c652dc179edd28a0968eeb; harness alongside*-harness.mjs SHAfabe173f86ac01111e6f027106d6efc6bfc67ea85205c1f2e81ac8ae9d8802f1. One-shot proof heartbeat consumed; do not recreate.
+- Local pending-purpose branch feat/tc-2904-courier-purpose-pending: consumer-only commitbb249b6607e4ef95b809c54b53ca3fff1dafe9a3 changes requestSpec purpose:'standing'+contract prose; NO codec changes in that commit. Parent4ce122fd3 is an old duplicate codec staging commit: do NOT merge/cherry-pick parent; only consumer commit when authorized. No purpose/renewal request emission enabled in remote#941.
+- Rollout holds: reviewed/deployed TC2933 producer (89cda52e-d677-468c-a7e8-94c76fd9d4fd), C6 TC2946 lease-stop/deletion/signout, Monica consent, Naomi GO. Old producer1f7ca39b did no runtime implementation. No merge/publish/deploy authority to this builder.
+- Incident audit14:00–15:35: own known production links0, no tests/auth runs inwindow, last own tests11:37; no children. NO auth/link/test loop restart without Naomi. No production probes or new sign-in requests.
+- If Sam genuinely needs a sign-in/approval URL under existing authorization: direct URL+expiry+one-line grant to BOTH Holden-Sam be8b5532-9cd3-4e3f-8c20-852a33ddf5ab and Holden19aedd8c-6be2-469f-a774-a03d7b174919, plus board card. No paste flows or fixture links.
+
+After explicit resume notice: read this note and git status; read TC2904/PR941 for current instruction/status. Preserve frozen review head and unrelated files. Re-arm no watcher unless still authorized; none currently owned. Continue only authorized source/review work or the next explicit producer/emission instruction. Naomi752f0c85-daf8-4193-b6c6-f503149e88b8; driver8764d4d1-2066-4618-9124-f8ec29a5dcbf. Do not infer rollout GO from supervisor restart.
