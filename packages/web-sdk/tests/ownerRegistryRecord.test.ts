@@ -84,7 +84,7 @@ function signedInAtOne() {
 }
 
 test("sign-in on One creates the owner's record when none exists, signed once through OpenKey", async () => {
-  const { tcw, subject, space, signMessage } = signedInAtOne();
+  const { tcw, account, subject, signMessage } = signedInAtOne();
 
   expect(await tcw.ensureOwnerRegistryRecord()).toBe("published");
 
@@ -96,7 +96,12 @@ test("sign-in on One creates the owner's record when none exists, signed once th
   expect(record.version).toBe(2);
   expect(record.subject).toBe(subject);
   expect(record.nodes).toEqual([NODE]);
-  expect(record.spaces).toEqual([{ space, nodes: [{ did: NODE.did, mode: "read-write" }] }]);
+  // Every account space, not just the session's, so the router can still reach the others.
+  expect(record.spaces).toEqual(["default", "applications", "account", "secrets", "public", "agents"].map((name) => ({
+    space: `tinycloud:pkh:eip155:1:${account.address}:${name}`,
+    nodes: [{ did: NODE.did, mode: "read-write" }],
+  })));
+  expect(record.encryptionNode).toBe(NODE.did);
   expect(await verifyLocationRecordV2(record)).toBe(true);
 
   // A second call (the next sign-in) finds the record and asks for nothing.

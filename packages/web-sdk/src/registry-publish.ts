@@ -17,8 +17,11 @@ import type {
   RegistryVerdictCache,
 } from "@tinycloud/sdk-core";
 import {
+  BOOTSTRAP_SPACE_NAMES,
+  bootstrapSpaceId,
   DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL,
   lookupOwnerRegistryVerdict,
+  parsePkhDid,
 } from "@tinycloud/sdk-core";
 // publishLocationRecordV2 lives on the registry-publication subpath only; sdk-core's
 // root index exports `publishLocationRecord` (the V1 publisher), not V2.
@@ -110,6 +113,10 @@ export interface EnsureOwnerRegistryRecordOptions {
  *    `"needs-one"` before anything is signed.
  * 3. The record's node identity comes only from `node.activeNodeIdentity()`, never from
  *    caller input: a signed record pointing at the wrong node is the real attacker gain.
+ *    The record lists every account space (`BOOTSTRAP_SPACE_NAMES`, as OpenKey's account
+ *    setup does) plus `node.spaceId`, all on that node, and names it as the encryption
+ *    node. The router treats a record as complete: a space it leaves out, or a null
+ *    encryption node, stops routing for that owner.
  * 4. An existing record is never overwritten or merged. `publishLocationRecordV2`'s
  *    pre-sign re-read refuses the publish if a record has appeared since the verdict.
  * 5. `assertCurrent` runs after each await here and last in `onPrepared`, before the
@@ -146,6 +153,11 @@ export async function ensureOwnerRegistryRecord(options: EnsureOwnerRegistryReco
     assertCurrent?.();
     const space = node.spaceId;
     if (typeof space !== "string" || !space.startsWith("tinycloud:")) return "unavailable";
+    const owner = parsePkhDid(subject);
+    if (!owner) return "unavailable";
+    const spaces: string[] = BOOTSTRAP_SPACE_NAMES.map((name) => bootstrapSpaceId(owner.address, owner.chainId, name));
+    if (!spaces.some((listed) => listed.toLowerCase() === space.toLowerCase())) spaces.push(space);
+    const recordNode = { did: activeNode.nodeDid, url: activeNode.origin };
 
     const signer = await resolveSigner().catch((error) => {
       onError?.(error);
@@ -166,11 +178,8 @@ export async function ensureOwnerRegistryRecord(options: EnsureOwnerRegistryReco
         registryUrl,
         subject,
         signer: recordSigner,
-        memberships: [{
-          space,
-          node: { did: activeNode.nodeDid, url: activeNode.origin },
-          mode: "read-write",
-        }],
+        memberships: spaces.map((listed) => ({ space: listed, node: recordNode, mode: "read-write" as const })),
+        encryptionNode: recordNode,
         // Authoritative no-overwrite guarantee: the live pre-sign read must still be empty.
         // The session check sits here so the only remaining window is the signature prompt.
         onPrepared: async (_prepared, current) => {
