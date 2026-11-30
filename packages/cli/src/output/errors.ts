@@ -251,7 +251,7 @@ export async function handleError(error: unknown): Promise<never> {
   await recordDiagnosticFailure(cliError, CONFIG_DIR).catch(() => undefined);
   const pending = approvalPendingOf(cliError);
   if (pending) {
-    // Not a failure: the owner has not answered yet. stdout carries the one JSON object an agent acts on.
+    // Not a failure: stdout carries the one JSON object an agent acts on.
     outputJson({ pending });
     process.stderr.write(`${safeBlock(cliError.message)}\n`);
     await finishUpdateNotice();
