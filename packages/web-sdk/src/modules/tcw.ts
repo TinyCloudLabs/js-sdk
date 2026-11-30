@@ -97,7 +97,12 @@ import {
   type IStorageService,
 } from "@tinycloud/sdk-core";
 import { routingFailure } from "@tinycloud/sdk-services";
-import type { RegistryPublishOutcome } from "../registry-publish";
+import type {
+  EnsureOwnerRegistryRecordOptions,
+  OwnerRegistryRecordState,
+  RegistryPublishOutcome,
+  RegistryRepairOutcome,
+} from "../registry-publish";
 import { closeActiveModal, showPermissionRequestModal } from "../notifications/lazy-prompts";
 import { applyLegacyNotificationKeys } from "../notifications/legacy-config";
 import {
@@ -351,8 +356,10 @@ export interface Config extends ClientConfig {
   ui?: UiConfig | false;
 
   /**
-   * Notified on every error from {@link TinyCloudWeb.ensureOwnerRegistryRecord} (verdict
-   * lookup, signer resolution, registry 4xx/5xx). Hosts can fold it into their own
+   * Notified on every error from {@link TinyCloudWeb.ensureOwnerRegistryRecord},
+   * {@link TinyCloudWeb.inspectOwnerRegistryRecord} and
+   * {@link TinyCloudWeb.repairOwnerRegistryRecord} (verdict lookup, signer resolution,
+   * registry 4xx/5xx). Hosts can fold it into their own
    * telemetry. The method's return value carries the outcome.
    */
   onRegistryPublishError?: (error: unknown) => void;
@@ -1746,11 +1753,56 @@ export class TinyCloudWeb {
    * This method never throws.
    */
   async ensureOwnerRegistryRecord(): Promise<RegistryPublishOutcome> {
+    return this.withOwnerRegistry("already-current", (registry, options) => registry.ensureOwnerRegistryRecord(options));
+  }
+
+  /**
+   * Read the owner's verified registry record and say whether it routes every account space.
+   * Read-only: never signs or writes.
+   *
+   * Returns `"complete"` (all six account spaces listed and an encryption node named),
+   * `"incomplete"` (an account space is missing or the encryption node is null; offer
+   * {@link TinyCloudWeb.repairOwnerRegistryRecord}), `"absent"` (no record; see
+   * {@link TinyCloudWeb.ensureOwnerRegistryRecord}) or `"unavailable"` (registry unreachable,
+   * not signed in, or not a `did:pkh` owner). This method never throws.
+   */
+  async inspectOwnerRegistryRecord(): Promise<OwnerRegistryRecordState> {
+    return this.withOwnerRegistry("unavailable", (registry, options) => registry.inspectOwnerRegistryRecord(options));
+  }
+
+  /**
+   * Complete an owner's existing registry record that is missing account spaces or the
+   * encryption node. The owner's wallet or OpenKey signature prompt is the consent: one
+   * signature, only when something is missing.
+   *
+   * The repair only adds: each missing account space, read-write on the record's node, and
+   * that node as the encryption node when there is none. Existing entries are never removed or
+   * changed, and the signature is not requested if the registry's record changed since it was
+   * read. Only TinyCloud One and Home repair; elsewhere (or when OpenKey refuses) an
+   * incomplete record gets `"needs-one"`.
+   *
+   * Returns `"repaired"`, `"already-complete"`, `"absent"` (use
+   * {@link TinyCloudWeb.ensureOwnerRegistryRecord}), `"needs-one"` or `"unavailable"`.
+   * This method never throws.
+   */
+  async repairOwnerRegistryRecord(): Promise<RegistryRepairOutcome> {
+    return this.withOwnerRegistry("unavailable", (registry, options) => registry.repairOwnerRegistryRecord(options));
+  }
+
+  /**
+   * Shared by the owner registry record methods: the owner's options for the registry-publish
+   * module, or `signedOut` without a `did:pkh` session. Errors are reported through
+   * `onRegistryPublishError` and return `"unavailable"`.
+   */
+  private async withOwnerRegistry<T extends string>(
+    signedOut: T,
+    run: (registry: typeof import("../registry-publish"), options: EnsureOwnerRegistryRecordOptions) => Promise<T>,
+  ): Promise<T | "unavailable"> {
     const node = this._node;
     const session = node?.session;
-    if (!node || !session || !session.address) return "already-current";
+    if (!node || !session || !session.address) return signedOut;
     const subject = node.did;
-    if (!subject.startsWith("did:pkh:")) return "already-current";
+    if (!subject.startsWith("did:pkh:")) return signedOut;
     // Capture the sign-out generation and the owner address at entry. The helper calls
     // `assertCurrent()` after each of its awaits and last in `onPrepared`, before the
     // signature prompt. A sign-out or account switch by then throws: nothing is signed or
@@ -1778,8 +1830,8 @@ export class TinyCloudWeb {
     try {
       // The root build pins one chunk, so this import is merged into the root; its bytes are the
       // tc3891OwnerRegistryRecordRoot TC-858 row. A lazy entry would carry all of sdk-core.
-      const { ensureOwnerRegistryRecord } = await import("../registry-publish");
-      return await ensureOwnerRegistryRecord({
+      const registry = await import("../registry-publish");
+      return await run(registry, {
         node,
         subject,
         ...(this.config.tinycloudRegistryUrl !== undefined ? { registryUrl: this.config.tinycloudRegistryUrl } : {}),
