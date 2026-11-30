@@ -346,7 +346,9 @@ function skipped(reason: StoredGrantSkipReason): StoredDelegationReplay {
  * The single stored-grant replay path for CLI and canonical runtimes.
  * Migration runs before the store read; CID deduplication affects authority
  * only, not the per-record fixed-code skip diagnostics.
- * Routing failures abort replay rather than labeling valid authority skipped.
+ * Routing failures abort replay rather than labeling valid authority skipped,
+ * except a grant the owner's verified registry record routes nowhere
+ * (`unrouted`), which is skipped so the grants that do route still work.
  */
 export async function replayProfileDelegations(
   profile: string,
@@ -525,6 +527,7 @@ async function assess(
     });
     return { status: "installed", delegation: installed };
   } catch (error) {
+    if (unroutedByOwnerRecord(error)) return skipped("unrouted");
     if (routingFailure(error)) throw error;
     if (outsideRequest) return skipped("outside_request");
     if (effectivePermissions !== undefined && !mode.activate) {
@@ -542,6 +545,25 @@ async function assess(
     }
     return skipped(rejectionReason(error));
   }
+}
+
+/**
+ * Whether activation failed because the owner's verified registry record names
+ * no storage server for any resource the grant covers: `node_not_found` with a
+ * `registered` verdict (sdk-core `denyRoute`, or a record with no usable
+ * host). That is the owner's own signed answer, not an outage, so retrying
+ * cannot help and the grant can grant nothing until the record changes; it is
+ * skipped like any other unusable grant instead of failing every operation,
+ * including ones on spaces the record does route. Every other routing failure
+ * still aborts the runtime: `registry_unavailable`, `NODE_NOT_RESPONDING` and
+ * partial writes are transient, an `unregistered` verdict says nothing about
+ * where a registered owner keeps data, and identity or registry-entry
+ * mismatches must stay visible rather than read as a quietly missing grant.
+ * Read structurally, as `routingFailure` does, so duplicated SDK copies agree.
+ */
+function unroutedByOwnerRecord(error: unknown): boolean {
+  if (routingFailure(error)?.code !== "node_not_found" || !isRecord(error)) return false;
+  return isRecord(error.verdict) && error.verdict.status === "registered";
 }
 
 /** Compact grants must pass the strict local verifier before any installation. */
