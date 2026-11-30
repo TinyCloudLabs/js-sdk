@@ -1,0 +1,20 @@
+{
+  "name": "tinycloud-web-sdk-rs",
+  "collaborators": [
+    "TinyCloud, Inc."
+  ],
+  "description": "Library for use in tinycloud-web-sdk.",
+  "version": "0.1.0",
+  "license": "Apache-2.0 OR MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tinycloudlabs/web-sdk/"
+  },
+  "files": [
+    "tinycloud_web_sdk_rs_bg.wasm",
+    "tinycloud_web_sdk_rs.js",
+    "tinycloud_web_sdk_rs.d.ts"
+  ],
+  "main": "tinycloud_web_sdk_rs.js",
+  "types": "tinycloud_web_sdk_rs.d.ts"
+}
