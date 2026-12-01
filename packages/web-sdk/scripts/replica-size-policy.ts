@@ -517,6 +517,7 @@ export type Ledger = {
   tc4344OpenKeyAccountSetupRoot?: LogoutRatchet;
   tc4344HostedOwnerSetupOfferRoot?: LogoutRatchet;
   tc3891OwnerRegistryRepairRoot?: LogoutRatchet;
+  tc4343OpenKeySkipModalRoot?: LogoutRatchet;
   tc3522InvocationRefusalKvWorker?: WorkerRatchet;
   tc3522InvocationRefusalReplicaWorker?: Omit<WorkerRatchet, "worker"> & { replicaWorker: { delta: number; ceiling: number } };
   tc2773LazyRestoreReplicaWorker?: Omit<WorkerRatchet, "worker"> & { replicaWorker: { delta: number; ceiling: number } };
@@ -1190,6 +1191,7 @@ export function ancestryPins(root: Ledger, hasGatedOnly: boolean): Array<{ row: 
   if (root.tc4344OpenKeyAccountSetupRoot !== undefined) pins.push({ row: "tc4344OpenKeyAccountSetupRoot", pin: root.tc4344OpenKeyAccountSetupRoot.sourceCommits.at(-1)! });
   if (root.tc4344HostedOwnerSetupOfferRoot !== undefined) pins.push({ row: "tc4344HostedOwnerSetupOfferRoot", pin: root.tc4344HostedOwnerSetupOfferRoot.sourceCommits.at(-1)! });
   if (root.tc3891OwnerRegistryRepairRoot !== undefined) pins.push({ row: "tc3891OwnerRegistryRepairRoot", pin: root.tc3891OwnerRegistryRepairRoot.sourceCommits.at(-1)! });
+  if (root.tc4343OpenKeySkipModalRoot !== undefined) pins.push({ row: "tc4343OpenKeySkipModalRoot", pin: root.tc4343OpenKeySkipModalRoot.sourceCommits.at(-1)! });
   if (root.tc3522InvocationRefusalKvWorker !== undefined) pins.push({ row: "tc3522InvocationRefusalKvWorker", pin: root.tc3522InvocationRefusalKvWorker.sourceCommits.at(-1)! });
   if (root.tc3522InvocationRefusalReplicaWorker !== undefined) pins.push({ row: "tc3522InvocationRefusalReplicaWorker", pin: root.tc3522InvocationRefusalReplicaWorker.sourceCommits.at(-1)! });
   if (hasGatedOnly) pins.push({ row: "gatedOnlyRatchet", pin: approvedGatedOnlyRatchet.sourceCommit });
@@ -1333,6 +1335,7 @@ export function rootCeilings(root: Ledger): Array<{ row: string; ceiling: GzipSi
     ["tc4344OpenKeyAccountSetupRoot", root.tc4344OpenKeyAccountSetupRoot?.root.ceiling],
     ["tc4344HostedOwnerSetupOfferRoot", root.tc4344HostedOwnerSetupOfferRoot?.root.ceiling],
     ["tc3891OwnerRegistryRepairRoot", root.tc3891OwnerRegistryRepairRoot?.root.ceiling],
+    ["tc4343OpenKeySkipModalRoot", root.tc4343OpenKeySkipModalRoot?.root.ceiling],
   ];
   return rows.flatMap(([row, ceiling]) => ceiling === undefined ? [] : [{ row, ceiling }]);
 }
@@ -4483,6 +4486,33 @@ export const approvedTc3891OwnerRegistryRepairRoot: LogoutRatchet = {
   "reason": "Both canonical jobs (SQLite and Postgres, run 46497354957 at 7ccd6ccf4, base 6ae36b0e0) measured 1503132/1490185 gzip bytes against tc4344HostedOwnerSetupOfferRoot's 1542479/1489567; #1233 alone (run 46480932742) measured 1502386/1489636. The owner registry record that ensureOwnerRegistryRecord publishes now names all six account spaces (default, applications, account, secrets, public, agents) and the encryption node, and an owner whose record misses spaces can repair it (TinyCloudWeb.inspectOwnerRegistryRecord / repairOwnerRegistryRecord). As for tc3891OwnerRegistryRecordRoot, the registry-publish module is merged into the root because the web build pins LimitChunkCountPlugin({ maxChunks: 1 }); a lazy entry was not taken because @tinycloud/sdk-core/registry-publication imports the sdk-core root. Details: TC-3891"
 };
 
+export const approvedTc4343OpenKeySkipModalRoot: LogoutRatchet = {
+  "label": "skip the SDK permission dialog whenever OpenKey is used (TC-4343)",
+  "ruling": "Naomi 2026-12-01: admit only the exact index.cjs gzip bytes reproduced by SQLite and PostgreSQL (+265 B, zero headroom). index.mjs, optional, and worker ceilings are unchanged.",
+  "base": "1cdeed8864e1d3043481fc47be0d88a2f0035492",
+  "sourceCommits": [
+    "813d305d12f33062f6154dd86632ba2cbd264124"
+  ],
+  "canonicalCI": {
+    "run": "46658539353",
+    "jobs": [
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/46658539353/job/142681485651",
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/46658539353/job/142681485761"
+    ]
+  },
+  "root": {
+    "delta": {
+      "index.mjs": 0,
+      "index.cjs": 265
+    },
+    "ceiling": {
+      "index.mjs": 1542479,
+      "index.cjs": 1490450
+    }
+  },
+  "reason": "Both canonical jobs (SQLite and Postgres, run 46658539353 at 813d305d, base 1cdeed88) measured 1503415/1490450 gzip bytes against tc3891OwnerRegistryRepairRoot's 1542479/1490185. TinyCloudWeb now skips the SDK permission dialog across all OpenKey session and provider paths (OpenKey config, OpenKey EIP-1193 providers, OpenKey callback strategies, runtime permission signers on OpenKey sessions, and restored OpenKey sessions persisted via BrowserSessionStorage). Details: TC-4343"
+};
+
 export const approvedLedgerRows: Record<string, unknown> = {
   phase2Ratchet: approvedPhase2,
   fixRequiredRatchet: approvedFixRequiredRatchet,
@@ -4621,6 +4651,7 @@ export const approvedLedgerRows: Record<string, unknown> = {
   tc4344OpenKeyAccountSetupRoot: approvedTc4344OpenKeyAccountSetupRoot,
   tc4344HostedOwnerSetupOfferRoot: approvedTc4344HostedOwnerSetupOfferRoot,
   tc3891OwnerRegistryRepairRoot: approvedTc3891OwnerRegistryRepairRoot,
+  tc4343OpenKeySkipModalRoot: approvedTc4343OpenKeySkipModalRoot,
   tc3522InvocationRefusalKvWorker: approvedTc3522InvocationRefusalKvWorker,
   tc3522InvocationRefusalReplicaWorker: approvedTc3522InvocationRefusalReplicaWorker,
 };
@@ -5271,6 +5302,11 @@ export function validateLedger(value: Ledger, historicalBase = false): void {
       (!value.tc4344HostedOwnerSetupOfferRoot ||
         JSON.stringify(value.tc3891OwnerRegistryRepairRoot) !== JSON.stringify(approvedTc3891OwnerRegistryRepairRoot))) {
     throw new Error("Only the exact TC-3891 owner registry repair root admission is approved.");
+  }
+  if (value.tc4343OpenKeySkipModalRoot !== undefined &&
+      (!value.tc3891OwnerRegistryRepairRoot ||
+        JSON.stringify(value.tc4343OpenKeySkipModalRoot) !== JSON.stringify(approvedTc4343OpenKeySkipModalRoot))) {
+    throw new Error("Only the exact TC-4343 OpenKey permission prompt skip root admission is approved.");
   }
   if (value.tc3522InvocationRefusalKvWorker !== undefined || value.tc3522InvocationRefusalReplicaWorker !== undefined) {
     if (!value.tc3947ReplicaRevokeRoot ||

@@ -4071,6 +4071,32 @@
     },
     "reason": "Both canonical jobs (SQLite and Postgres, run 46497354957 at 7ccd6ccf4, base 6ae36b0e0) measured 1503132/1490185 gzip bytes against tc4344HostedOwnerSetupOfferRoot's 1542479/1489567; #1233 alone (run 46480932742) measured 1502386/1489636. The owner registry record that ensureOwnerRegistryRecord publishes now names all six account spaces (default, applications, account, secrets, public, agents) and the encryption node, and an owner whose record misses spaces can repair it (TinyCloudWeb.inspectOwnerRegistryRecord / repairOwnerRegistryRecord). As for tc3891OwnerRegistryRecordRoot, the registry-publish module is merged into the root because the web build pins LimitChunkCountPlugin({ maxChunks: 1 }); a lazy entry was not taken because @tinycloud/sdk-core/registry-publication imports the sdk-core root. Details: TC-3891"
   },
+  "tc4343OpenKeySkipModalRoot": {
+    "label": "skip the SDK permission dialog whenever OpenKey is used (TC-4343)",
+    "ruling": "Naomi 2026-12-01: admit only the exact index.cjs gzip bytes reproduced by SQLite and PostgreSQL (+265 B, zero headroom). index.mjs, optional, and worker ceilings are unchanged.",
+    "base": "1cdeed8864e1d3043481fc47be0d88a2f0035492",
+    "sourceCommits": [
+      "813d305d12f33062f6154dd86632ba2cbd264124"
+    ],
+    "canonicalCI": {
+      "run": "46658539353",
+      "jobs": [
+        "https://github.com/TinyCloudLabs/js-sdk/actions/runs/46658539353/job/142681485651",
+        "https://github.com/TinyCloudLabs/js-sdk/actions/runs/46658539353/job/142681485761"
+      ]
+    },
+    "root": {
+      "delta": {
+        "index.mjs": 0,
+        "index.cjs": 265
+      },
+      "ceiling": {
+        "index.mjs": 1542479,
+        "index.cjs": 1490450
+      }
+    },
+    "reason": "Both canonical jobs (SQLite and Postgres, run 46658539353 at 813d305d, base 1cdeed88) measured 1503415/1490450 gzip bytes against tc3891OwnerRegistryRepairRoot's 1542479/1490185. TinyCloudWeb now skips the SDK permission dialog across all OpenKey session and provider paths (OpenKey config, OpenKey EIP-1193 providers, OpenKey callback strategies, runtime permission signers on OpenKey sessions, and restored OpenKey sessions persisted via BrowserSessionStorage). Details: TC-4343"
+  },
   "tc3522InvocationRefusalKvWorker": {
     "label": "retain invocation-refusal attribution in the kv-storage worker (TC-3522)",
     "ruling": "Naomi ACBX 2026-11-23: admit only the exact worker gzip bytes reproduced by SQLite and PostgreSQL, with zero headroom. Root, optional and gated ceilings are unchanged.",
