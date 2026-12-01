@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { Command } from "commander";
 import {
   chmodSync,
@@ -12,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { registerFeedCommand } from "../commands/feed.js";
 import { CLIError } from "../output/errors.js";
 import {
@@ -372,5 +373,147 @@ describe("install, dry-run, 0600 logs, uninstall, and status lifecycle", () => {
     writeFileSync(join(lingerDir, "alice"), "");
     expect(checkLinuxLinger({ user: "alice", lingerDir, run: () => ({ status: 1, stdout: "", stderr: "" }) })).toBe(true);
     expect(linuxLingerNotice("alice")).toContain("sudo loginctl enable-linger alice");
+  });
+
+  test("refuses symlinked ancestor dirs before creating subdirs outside home and rejects FIFO targets", () => {
+    const home = makeTempDir("tc2205-anc-home-");
+    const outside = makeTempDir("tc2205-anc-outside-");
+    const profileDir = join(home, ".tinycloud", "profiles", "default");
+    const logFile = join(profileDir, "feed-watch-a.log");
+    mkdirSync(join(home, ".config"), { recursive: true });
+    symlinkSync(outside, join(home, ".config", "systemd"));
+
+    expect(() => installFeedWatchService({
+      platform: "linux",
+      home,
+      profileDir,
+      handoffPath: join(profileDir, "feed.sqlite"),
+      deliveryMode: "runner",
+      spec: {
+        name: "anc",
+        argv: ["/usr/bin/node", "/opt/cli.js"],
+        cwd: profileDir,
+        env: { PATH: "/usr/bin", TC_HOME: join(home, ".tinycloud") },
+        logFile,
+      },
+    })).toThrow(CLIError);
+    expect(existsSync(join(outside, "user"))).toBe(false);
+
+    if (process.platform !== "win32") {
+      const fifoHome = makeTempDir("tc2205-fifo-home-");
+      const fifoProfile = join(fifoHome, ".tinycloud", "profiles", "default");
+      const fifoLog = join(fifoProfile, "feed-watch-fifo.log");
+      const unitDir = join(fifoHome, ".config", "systemd", "user");
+      mkdirSync(unitDir, { recursive: true });
+      const fifoUnit = join(unitDir, "tinycloud-feed-watch-fifo.service");
+      if (spawnSync("mkfifo", [fifoUnit]).status === 0) {
+        expect(() => installFeedWatchService({
+          platform: "linux",
+          home: fifoHome,
+          profileDir: fifoProfile,
+          handoffPath: join(fifoProfile, "feed.sqlite"),
+          deliveryMode: "runner",
+          spec: {
+            name: "fifo",
+            argv: ["/usr/bin/node", "/opt/cli.js"],
+            cwd: fifoProfile,
+            env: { PATH: "/usr/bin", TC_HOME: join(fifoHome, ".tinycloud") },
+            logFile: fifoLog,
+          },
+        })).toThrow(CLIError);
+      }
+    }
+  });
+
+  test("preserves not-installed status on Linux when systemctl show reports inactive for missing unit", () => {
+    const home = makeTempDir("tc2205-uninst-");
+    const profileDir = join(home, ".tinycloud", "profiles", "default");
+    const status = getFeedWatchServiceStatus({
+      platform: "linux",
+      home,
+      serviceName: "missing-unit",
+      handoffPath: join(profileDir, "feed-writer.sqlite"),
+      logFile: join(profileDir, "feed-watch-missing-unit.log"),
+      run: () => ({ status: 0, stdout: "ActiveState=inactive\nSubState=dead\nMainPID=0\n", stderr: "" }),
+      checkLinger: () => false,
+    });
+    expect(status).toMatchObject({
+      installed: false,
+      running: false,
+      activeState: "not-installed",
+      pid: null,
+      lingerEnabled: false,
+    });
+  });
+
+  test("CLI resolves relative paths for dry-run install, validates --agent, and skips linger notice when uninstalled", () => {
+    if (process.platform !== "linux" && process.platform !== "darwin") return;
+    const home = makeTempDir("tc2205-cli-home-");
+    const tcHome = makeTempDir("tc2205-cli-state-");
+    const work = makeTempDir("tc2205-cli-work-");
+    const tinycloudDir = join(tcHome, ".tinycloud");
+    const profileDir = join(tinycloudDir, "profiles", "default");
+    mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(tinycloudDir, "config.json"), JSON.stringify({ defaultProfile: "default", version: 1 }));
+    writeFileSync(join(profileDir, "profile.json"), JSON.stringify({
+      name: "default",
+      host: "https://node.invalid",
+      chainId: 1,
+      spaceName: "applications",
+      did: "did:key:zabc",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    }));
+    const relSecret = "./webhook.secret";
+    const absSecret = join(work, "webhook.secret");
+    writeFileSync(absSecret, "super-secret-value\n", { mode: 0o600 });
+
+    const repoRoot = resolve(import.meta.dir, "../../../../");
+    const entryRel = "packages/cli/src/index.ts";
+    const runCli = (cwd: string, args: string[]) => spawnSync(
+      process.execPath,
+      ["run", entryRel, ...args],
+      {
+        cwd,
+        env: { ...process.env, HOME: home, TC_HOME: tcHome, TINYCLOUD_CLI_LOGS: "0" },
+        encoding: "utf8",
+        timeout: 30_000,
+      },
+    );
+
+    const entryAbs = resolve(repoRoot, entryRel);
+    const installRes = spawnSync(
+      process.execPath,
+      [
+        "run",
+        entryAbs,
+        "feed",
+        "watch",
+        "--agent",
+        "writer",
+        "--recipient",
+        "rt-1",
+        "--webhook",
+        "https://hooks.example.test/feed",
+        "--webhook-secret-file",
+        relSecret,
+        "--install-service",
+        "--dry-run",
+      ],
+      {
+        cwd: work,
+        env: { ...process.env, HOME: home, TC_HOME: tcHome, TINYCLOUD_CLI_LOGS: "0" },
+        encoding: "utf8",
+        timeout: 30_000,
+      },
+    );
+    expect(installRes.status).toBe(0);
+    expect(installRes.stdout).toContain(absSecret);
+
+    const badAgent = runCli(repoRoot, ["feed", "watch", "--agent", "../escape", "--service-status"]);
+    expect(badAgent.status).not.toBe(0);
+
+    const statusRes = runCli(repoRoot, ["feed", "watch", "--agent", "writer", "--service-status"]);
+    expect(statusRes.status).toBe(0);
+    expect(statusRes.stderr).not.toContain("enable-linger");
   });
 });

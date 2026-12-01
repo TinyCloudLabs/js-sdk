@@ -17,6 +17,8 @@ const TRANSIENT_ERROR_CODES = new Set<string>([
   ErrorCodes.OUTCOME_UNKNOWN,
 ]);
 
+const TRANSIENT_TYPE_ERROR_PATTERN = /\b(?:fetch failed|failed to fetch|load failed|network ?error|network\b.*\b(?:fail|error|lost|unavailable|timeout)|socket\b.*\b(?:closed|reset|hang ?up|ended|timed out)|econnreset|econnrefused|etimedout|eai_again|enotfound|connection (?:reset|refused|terminated|closed|aborted|timed out))\b/i;
+
 export function equalJitterBackoff(attempt: number): number {
   const safeAttempt = Math.max(0, Math.min(6, Math.floor(attempt)));
   const cap = Math.min(DEFAULT_RETRY_MAX_MS, DEFAULT_RETRY_BASE_MS * 2 ** safeAttempt);
@@ -26,7 +28,7 @@ export function equalJitterBackoff(attempt: number): number {
 
 export function isTransientFeedListenerError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
-  if (error instanceof TypeError) return true;
+  if (error instanceof TypeError) return TRANSIENT_TYPE_ERROR_PATTERN.test(error.message);
   const candidate = error as {
     code?: unknown;
     status?: unknown;

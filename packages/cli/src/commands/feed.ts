@@ -358,6 +358,7 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
 
         if (serviceAction !== undefined) {
           clearInterval(alive);
+          value(feedResourceNames(FEED_PREFIX, options.agent));
           const globals = command.optsWithGlobals();
           const resolvedProfile = await ProfileManager.resolveContext(globals, { storedSession: "unused" });
           const profileDir = namedProfilePath(resolvedProfile.profile);
@@ -381,7 +382,7 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
             }
             const argv = buildFeedWatchArgv({
               execPath: process.execPath,
-              entryScript,
+              entryScript: resolve(entryScript),
               profile: resolvedProfile.profile,
               host: globals.host,
               retry: globals.retry,
@@ -391,7 +392,7 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
               handoffPath,
               runnerArgv: runner,
               webhookUrl: webhook?.url,
-              webhookSecretFile: options.webhookSecretFile,
+              webhookSecretFile: options.webhookSecretFile ? resolve(options.webhookSecretFile) : undefined,
               webhookFormat: options.webhookFormat,
               autoAck: options.autoAck === true,
             });
@@ -450,7 +451,7 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
             `Log: ${status.logFile}`,
             ...(status.lingerEnabled !== undefined ? [`Linger: ${status.lingerEnabled === null ? "unknown" : status.lingerEnabled ? "enabled" : "disabled"}`] : []),
           ].join("\n"));
-          if (status.platform === "linux" && status.lingerEnabled === false) {
+          if (status.installed && status.platform === "linux" && status.lingerEnabled === false) {
             process.stderr.write(`${linuxLingerNotice()}\n`);
           }
           return;
