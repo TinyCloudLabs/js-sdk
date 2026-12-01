@@ -5,6 +5,7 @@ import { signedCompactUcanExpiry } from "@tinycloud/node-sdk";
 import { publishFeedCard, type FeedCard, type FeedDatabase } from "@tinycloud/sdk-services/feed";
 import { ProfileManager } from "../../config/profiles.js";
 import { loadAdditionalDelegations } from "../../lib/permissions.js";
+import { safeInline } from "../../output/safe-text.js";
 import type { WatchLedger } from "../ledger.js";
 import type { WatchSource, WatchSourceRunContext } from "../types.js";
 
@@ -142,9 +143,13 @@ export async function inspectLocalAuthCredentials(
     if (rawSession) {
       const lease = liveStoredLease(rawSession, nowMs);
       const renewalReceipt = asRecord(asRecord(rawSession.renewal)?.receipt);
+      const hasLeaseAuthorization = typeof renewalReceipt?.leaseAuthorization === "string"
+        && renewalReceipt.leaseAuthorization.trim().length > 0;
       const leaseExpiryMs = lease !== undefined
         ? parseTimestampMs(lease.expiresAt)
-        : parseTimestampMs(renewalReceipt?.leaseExpiresAt);
+        : hasLeaseAuthorization
+          ? parseTimestampMs(renewalReceipt?.leaseExpiresAt)
+          : null;
       const signedExpiryMs = extractSessionSignedExpiryMs(rawSession);
       const effectiveExpiryMs = leaseExpiryMs ?? signedExpiryMs;
       if (effectiveExpiryMs !== null) {
@@ -350,9 +355,10 @@ export function createAuthWatchSource(options: CreateAuthWatchSourceOptions): Wa
 
       const expiresAtIso = new Date(credential.expiresAtMs).toISOString();
       const remainingSec = Math.max(0, Math.floor((credential.expiresAtMs - nowMs) / 1000));
+      const quotedProfile = `'${safeInline(options.profile).replace(/'/g, "'\\''")}'`;
       const reauthCommand = credential.domain === "session"
-        ? `${CLI_NAME} --profile ${options.profile} auth login`
-        : `${CLI_NAME} --profile ${options.profile} auth grants list`;
+        ? `${CLI_NAME} --profile ${quotedProfile} auth login`
+        : `${CLI_NAME} --profile ${quotedProfile} auth grants list`;
       const type = credential.domain === "session"
         ? (bucket === "expired" ? "auth.session_expired" : "auth.session_expiring")
         : (bucket === "expired" ? "auth.delegation_expired" : "auth.delegation_expiring");

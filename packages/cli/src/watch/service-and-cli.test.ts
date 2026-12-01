@@ -569,4 +569,63 @@ describe("tinycloud watch CLI subprocess integration", () => {
     expect(parsedFeedDry.plan).toContain(`TC_HOME=${home}`);
     expect(parsedFeedDry.plan).not.toContain(`TC_HOME=${tcHome}`);
   }, 15_000);
+
+  test("ignores renewal.receipt.leaseExpiresAt when leaseAuthorization is missing", () => {
+    const root = makeTempDir();
+    const home = join(root, "home");
+    const tcHome = join(home, ".tinycloud");
+    const profileDir = join(tcHome, "profiles", "no-lease-auth");
+    mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(tcHome, "config.json"),
+      JSON.stringify({ defaultProfile: "no-lease-auth", autoUpdate: false }),
+      { mode: 0o600 },
+    );
+    writeFileSync(
+      join(profileDir, "profile.json"),
+      JSON.stringify({
+        name: "no-lease-auth",
+        host: "https://node.example.test",
+        posture: "delegate-session",
+        operator: "agent",
+      }),
+      { mode: 0o600 },
+    );
+    const nowMs = Date.now();
+    const signedExpiresAt = new Date(nowMs + 60 * 60_000).toISOString(); // 1h -> expiring_urgent
+    const unauthLeaseExpiresAt = new Date(nowMs + 20 * 24 * 3600_000).toISOString(); // 20d -> would suppress if trusted
+    writeFileSync(
+      join(profileDir, "session.json"),
+      JSON.stringify({
+        did: "did:key:zNoLeaseAuth",
+        expiresAt: signedExpiresAt,
+        renewal: {
+          receipt: {
+            leaseExpiresAt: unauthLeaseExpiresAt,
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    const res = spawnSync(
+      "bun",
+      [cliEntry, "--profile", "no-lease-auth", "watch", "--sources", "auth", "--once"],
+      {
+        env: {
+          ...process.env,
+          HOME: home,
+          TC_HOME: home,
+          TC_NO_AUTO_UPDATE: "1",
+          CI: "1",
+        },
+        encoding: "utf8",
+      },
+    );
+    expect(res.status).toBe(0);
+    const event = JSON.parse(res.stdout.trim()) as WatchEventEnvelope;
+    expect(event.type).toBe("auth.session_expiring");
+    expect(event.data.bucket).toBe("expiring_urgent");
+    expect(event.data.expiresAt).toBe(signedExpiresAt);
+    expect(event.data.reauthCommand).toContain("--profile 'no-lease-auth' auth login");
+  }, 15_000);
 });
