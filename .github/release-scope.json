@@ -10,19 +10,12 @@
     "@tinycloud/cli"
   ],
   "baselines": {
-    "@tinycloud/sdk-services": "3.15.0",
-    "@tinycloud/replica": "0.4.8",
-    "@tinycloud/sdk-core": "3.18.1",
-    "@tinycloud/node-sdk": "3.18.1",
-    "@tinycloud/operations": "0.10.3",
-    "@tinycloud/cli": "1.11.0"
-  },
-  "expect": {
     "@tinycloud/sdk-services": "3.19.2",
     "@tinycloud/replica": "0.4.9",
     "@tinycloud/sdk-core": "3.19.2",
     "@tinycloud/node-sdk": "3.19.2",
     "@tinycloud/operations": "0.10.4",
     "@tinycloud/cli": "1.12.0"
-  }
+  },
+  "expect": {}
 }

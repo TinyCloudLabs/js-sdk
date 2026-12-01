@@ -36726,10 +36726,17 @@ configureShareCommandServices({
 var argv = process.argv.slice(2);
 var globalLongOptionsWithValues = { "--profile": true, "--host": true };
 var globalShortOptionsWithValues = { p: true, H: true };
-function firstCommandToken(values) {
+function commandTokens(values, limit = 2) {
+  const tokens = [];
   for (let index = 0; index < values.length; index += 1) {
     const value = values[index];
-    if (value === "--") return values[index + 1];
+    if (value === "--") {
+      for (const trailing of values.slice(index + 1)) {
+        tokens.push(trailing);
+        if (tokens.length >= limit) break;
+      }
+      break;
+    }
     if (value.startsWith("--")) {
       if (globalLongOptionsWithValues[value]) index += 1;
       continue;
@@ -36742,9 +36749,10 @@ function firstCommandToken(values) {
       }
       continue;
     }
-    return value;
+    tokens.push(value);
+    if (tokens.length >= limit) break;
   }
-  return void 0;
+  return tokens;
 }
 program.addHelpText("before", () => `${theme.label("Version:")} ${theme.value(version)}
 `);
@@ -36765,7 +36773,7 @@ ${theme.muted("Docs:")} ${theme.accent("https://docs.tinycloud.xyz/cli")}
 ${theme.muted("Repo:")} ${theme.accent("https://github.com/tinycloudlabs/web-sdk")}
 `;
 });
-var commandToken = firstCommandToken(argv);
+var [commandToken, subcommandToken] = commandTokens(argv, 2);
 setDiagnosticCommandContext({
   command: commandToken ?? "unknown",
   args: argv,
@@ -36821,7 +36829,8 @@ function pinnedHere() {
   const pointer = readPointer(base5.root);
   return pointer?.base === base5.version && pointer.pinned === true;
 }
-if (selfUpdating && (argv[0] === "courier" || version !== base5.version)) {
+var isFeedWatchDaemon = commandToken === "feed" && subcommandToken === "watch" && !argv.includes("--install-service") && !argv.includes("--uninstall-service") && !argv.includes("--service-status");
+if (selfUpdating && (argv[0] === "courier" || isFeedWatchDaemon || version !== base5.version)) {
   writeLease(base5.root, { version, courier: argv[0] === "courier" });
 }
 if (argv[0] === "courier") {
