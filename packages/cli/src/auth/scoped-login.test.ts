@@ -16,6 +16,7 @@ const home = await mkdtemp(join(tmpdir(), "tc-scoped-login-"));
 process.env.TC_HOME = home;
 const { ProfileManager } = await import("../config/profiles.js");
 const { refreshOpenKeySession } = await import("../commands/auth.js");
+const { assertSessionReplaceable, readProfileSnapshot } = await import("./login-commit.js");
 const { loadManifestPermissions } = await import("../lib/permissions.js");
 const { declinedPermissions, permissionTuples, sessionExpiresAt, validateLoginPermissions, verifySignedSession } = await import("./scoped-login.js");
 const host = "https://node.example.test";
@@ -34,8 +35,10 @@ const network = `urn:tinycloud:encryption:${ownerDid}:default`;
 const secretsManifest = `base64:${Buffer.from(JSON.stringify({ app_id: "xyz.tinycloud.agent", space: "secrets", secrets: { OPENAI_API_KEY: true } })).toString("base64")}`;
 
 /** A real owner-signed session for kv `example/`; `caveat` is signed onto every action. */
-async function proof(options: { write?: boolean; expired?: boolean; lifetimeMs?: number; caveat?: Record<string, unknown>; spaces?: string[] } = {}) {
+async function proof(options: { write?: boolean; expired?: boolean; lifetimeMs?: number; caveat?: Record<string, unknown>; spaces?: string[]; jwk?: unknown; did?: string } = {}) {
   const now = Date.now();
+  const targetJwk = (options.jwk ?? key) as typeof key;
+  const targetDid = options.did ?? did;
   const spaces = options.spaces ?? ["applications"];
   const primarySpace = spaces.includes("applications") ? "applications" : spaces[0]!;
   const spaceId = wasm.makeSpaceId(address, 1, primarySpace);
@@ -50,14 +53,14 @@ async function proof(options: { write?: boolean; expired?: boolean; lifetimeMs?:
   const prepared = wasm.prepareSession({
     abilities: spaceAbilities[spaceId]!,
     spaceAbilities,
-    address, chainId: 1, domain: "cli.example.test", spaceId, jwk: key,
+    address, chainId: 1, domain: "cli.example.test", spaceId, jwk: targetJwk,
     issuedAt: new Date(now - 60_000).toISOString(),
     expirationTime: new Date(now + (options.expired ? -30_000 : options.lifetimeMs ?? 3600_000)).toISOString(),
   });
   if (options.caveat) prepared.siwe = withRecapCaveat(prepared.siwe, options.caveat);
   const signature = await signer.signMessage(prepared.siwe);
   const session = wasm.completeSessionSetup({ ...prepared, signature });
-  return { ...session, jwk: { kty: key.kty, crv: key.crv, x: key.x }, verificationMethod: did,
+  return { ...session, jwk: { kty: targetJwk.kty, crv: targetJwk.crv, x: targetJwk.x }, verificationMethod: targetDid,
     address, chainId: 1, spaceId, ownerDid, siwe: prepared.siwe, signature,
     ...(options.spaces ? { requestedSpaces: spaces.map(space => ({ space, spaceId: wasm.makeSpaceId(address, 1, space), spaceReady: true })), spaceReady: true } : {}) };
 }
@@ -313,6 +316,23 @@ describe("scoped first login", () => {
     const { siwe: _siwe, signature: _signature, ...unverified } = liveAppSession();
     await ProfileManager.setSession("scoped", unverified);
     await refreshOpenKeySession("scoped", host, { permissions: requested, openKeyAcquisition: async () => proof() });
+    expect(await ProfileManager.getSession("scoped")).toMatchObject({ spaceId });
+  });
+
+  test("a stored session whose key.json is missing and session.jwk holds no private key does not trigger SESSION_IN_USE (TC-4507)", async () => {
+    await refreshOpenKeySession("scoped", host, { permissions: requested, openKeyAcquisition: async () => proof() });
+    await ProfileManager.removeKey("scoped");
+    const snapshot = await readProfileSnapshot("scoped");
+    expect(() => assertSessionReplaceable("scoped", snapshot, ownerDid, requested)).not.toThrow();
+    let calls = 0;
+    await refreshOpenKeySession("scoped", host, {
+      permissions: requested,
+      openKeyAcquisition: async (requestDid, flowOptions) => {
+        calls += 1;
+        return proof({ did: requestDid, jwk: flowOptions?.jwk });
+      },
+    });
+    expect(calls).toBe(1);
     expect(await ProfileManager.getSession("scoped")).toMatchObject({ spaceId });
   });
 

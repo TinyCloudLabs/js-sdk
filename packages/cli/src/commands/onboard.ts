@@ -3,6 +3,7 @@ import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import type { PermissionEntry, TinyCloudNode } from "@tinycloud/node-sdk";
 import { startAuthFlow, delegationFromInput } from "../auth/browser-auth.js";
 import { sessionStateIsUsable, storedSessionState } from "../auth/scoped-login.js";
+import { isSessionExpiredError } from "../auth/session-expired.js";
 import { completeApprovalResult } from "../auth/approval-request.js";
 import { APPROVAL_TIMEOUT_OPTION_DESCRIPTION, parseApprovalTimeout, spaceSetupTimeoutMs } from "../auth/approval-wait.js";
 import { onboardingHandoff } from "../auth/onboarding-handoff.js";
@@ -12,7 +13,7 @@ import { ExitCode } from "../config/constants.js";
 import { ProfileManager } from "../config/profiles.js";
 import { resolveProfilePosture } from "../config/types.js";
 import { resolvePermissionSpaces } from "../lib/permissions.js";
-import { ensureAuthenticated } from "../lib/sdk.js";
+import { ensureAuthenticated, jwkHasPrivateParameter } from "../lib/sdk.js";
 import { CLIError, handleError } from "../output/errors.js";
 import { output } from "../output/formatter.js";
 import { ensureDelegationAuthority, refreshOpenKeySession, type OpenKeyAcquisition } from "./auth.js";
@@ -81,13 +82,14 @@ export function registerOnboardCommand(program: Command): void {
           const leaseable = !profile.replication?.prefixes.length;
           currentStep = index + 1;
           const session = await ProfileManager.getSession(ctx.profile) as Record<string, unknown> | null;
-          if (!sessionStateIsUsable(storedSessionState(session, profile).state)) {
+          const refreshSession = async (replaceSession = false): Promise<void> => {
             const { delegationData } = await refreshOpenKeySession(ctx.profile, ctx.host, {
               permissions: step.permissions,
               reason: leaseable ? plan.asks : plan.finiteAsks,
               expiry: plan.expiry,
               renew: leaseable ? plan.renewalLeaseSeconds ?? false : false,
               persistHost: globalOpts.host !== undefined,
+              ...(replaceSession ? { replaceSession: true } : {}),
               openKeyAcquisition: acquire,
               ...(created === undefined ? {} : { createdProfile: { previousDefaultProfile: created.previousDefaultProfile } }),
             });
@@ -97,11 +99,26 @@ export function registerOnboardCommand(program: Command): void {
             // OpenKey's report has decided about the space for this run; no later step asks the node again.
             spaceRecheck.settle();
             profile = await ProfileManager.getProfile(ctx.profile);
+          };
+          if (!sessionStateIsUsable(storedSessionState(session, profile).state)) {
+            await refreshSession();
             continue;
           }
           await spaceRecheck.check({ profile: ctx.profile, host: ctx.host }, String(session?.spaceId), step.permissions,
             deadlineMs === undefined ? {} : { timeoutMs: spaceSetupTimeoutMs({ deadlineMs, step: currentStep, of: steps.length }) });
-          const node = await ensureAuthenticated(ctx);
+          let node: TinyCloudNode;
+          try {
+            node = await ensureAuthenticated(ctx);
+          } catch (error) {
+            const expired = isSessionExpiredError(error);
+            const missingKey = error instanceof CLIError && error.code === "AUTH_REQUIRED" &&
+              profile.authSignedOut !== true &&
+              await ProfileManager.getKey(ctx.profile) === null &&
+              !jwkHasPrivateParameter(session?.jwk);
+            if (!expired && !missingKey) throw error;
+            await refreshSession(expired);
+            continue;
+          }
           const requested = await resolvePermissionSpaces(step.permissions, ctx.profile);
           // ensureDelegationAuthority returns nothing on the OpenKey path, so whether it adds a grant is decided here, as it decides.
           const needsGrant = !node.hasRuntimePermissions(requested);
