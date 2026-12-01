@@ -183,6 +183,7 @@ or launchd supervision (--dry-run prints the unit/plist without writing; stdout-
               spec: {
                 argv,
                 cwd: profileDir,
+                // tinycloudHomePath() joins ".tinycloud" onto TC_HOME, so pass dirname(CONFIG_DIR).
                 env: buildWatchServiceEnv(process.env, dirname(CONFIG_DIR), {
                   courierHome: resolvedCourierHome ?? undefined,
                 }),
