@@ -18,6 +18,8 @@ import { cliErrorFromService, handleError } from "../output/errors.js";
 import { openFeedHandoff } from "../feed/local.js";
 import type { LocalFeedHandoff } from "../feed/local.js";
 import { parseFeedRunner, printFeedResponse, runFeedRunner } from "../feed/runner.js";
+import { wrapDeliverWithAutoAck } from "../feed/auto-ack.js";
+import { deliverFeedWebhook, resolveFeedWebhookConfig } from "../feed/webhook.js";
 import { connectFeedAgent, feedAgentPermissions } from "../feed/connection.js";
 import { disconnectFeedAgent } from "../feed/disconnect.js";
 import { revokeIssuedDelegation } from "./delegation.js";
@@ -78,15 +80,18 @@ Messages never answer cards; saving an answer is not acknowledgement or completi
 
 watch requires Bun or Node.js 22.13+ (built-in SQLite). It subscribes to response hooks,
 reconnects on its own, and keeps a durable per-recipient ledger, so a restart delivers only
-responses that recipient has not had. Without --runner it prints each response header as
-one JSON line on stdout. --runner is a JSON argv array, never a shell command; the runner
-receives allowlisted response-header JSON on stdin and must exit zero only after durable
-acceptance. --once exits after the first batch it hands off, to wake a runtime whose tools
-return when a command exits. Uncertain delivery remains unconfirmed and is never
-automatically repeated. Renewal reconciles durable rows at most every five minutes while
-connected; hook notifications are wakeups, not replay or execution proof. stdout lines
-carry the owner's response content, as sensitive as the runner's stdin: never pipe them
-into shared logs.
+responses that recipient has not had. Without --runner or --webhook it prints each response
+header as one JSON line on stdout. --runner is a JSON argv array, never a shell command; the
+runner receives allowlisted response-header JSON on stdin and must exit zero only after durable
+acceptance. --webhook POSTs a signed JSON envelope to an HTTPS URL (or local loopback HTTP)
+using the secret in --webhook-secret-file (--webhook-format standard|openbot, default standard);
+redirects are rejected and only HTTP 2xx confirms delivery. --auto-ack records an idempotent
+acknowledged handling receipt only after delivery confirms. --once exits after the first batch
+it hands off, to wake a runtime whose tools return when a command exits. Uncertain delivery
+remains unconfirmed and is never automatically repeated. Renewal reconciles durable rows at
+most every five minutes while connected; hook notifications are wakeups, not replay or
+execution proof. stdout lines carry the owner's response content, as sensitive as the runner's
+stdin: never pipe them into shared logs.
 Private typed payloads are saved atomically with respond/message --payload-file and read
 explicitly with feed payload. Default notifications include metadata, never payload data.
 
@@ -293,9 +298,13 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
       } catch (error) { return handleError(error); }
     });
 
-  agentOptions(feed.command("watch").description("Agent: deliver durable owner responses as JSON lines or to an external argv runner"))
+  agentOptions(feed.command("watch").description("Agent: deliver durable owner responses as JSON lines, to an argv runner, or to a signed webhook"))
     .requiredOption("--recipient <id>", "Stable runtime recipient identity used by the handoff ledger")
     .option("--runner <json>", "JSON argv array run once per response, e.g. '[\"node\",\"agent-handler.js\"]' (default: print JSON lines)")
+    .option("--webhook <url>", "HTTPS webhook URL (or local loopback HTTP) to POST signed response envelopes; mutually exclusive with --runner")
+    .option("--webhook-secret-file <path>", "UTF-8 file containing the webhook HMAC signing secret (required with --webhook)")
+    .option("--webhook-format <format>", "Webhook signing header format: standard or openbot (default: standard; requires --webhook)")
+    .option("--auto-ack", "Record an idempotent acknowledged handling receipt after each response is durably delivered")
     .option("--once", "Exit after the first batch of new responses is handed off")
     .option("--handoff <path>", "Durable local SQLite handoff path (default: profile feed ledger)")
     .action(async (options, command) => {
@@ -307,14 +316,26 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
       // and Node would exit 0 mid-watch. Hold it until the watch ends.
       const alive = setInterval(() => {}, 60_000);
       try {
+        const webhook = await resolveFeedWebhookConfig({
+          runner: options.runner,
+          webhook: options.webhook,
+          webhookSecretFile: options.webhookSecretFile,
+          webhookFormat: options.webhookFormat,
+        });
         const runner = options.runner === undefined ? undefined : parseFeedRunner(options.runner);
-        const { profile, node, space, responses, resources } = await context(command);
+        const { profile, node, space, output, responses, resources } = await context(command);
         const directory = await ProfileManager.ensureProfileDir(profile.profile);
         local = await openFeedHandoff(options.handoff ?? join(directory, `feed-${options.agent}.sqlite`));
         process.on("SIGINT", stop);
         process.on("SIGTERM", stop);
-        const deliver = runner === undefined ? printFeedResponse
-          : (response: FeedResponse) => runFeedRunner(runner, response, abort.signal);
+        const baseDeliver = webhook !== undefined
+          ? (response: FeedResponse) => deliverFeedWebhook(webhook, response, { signal: abort.signal })
+          : runner !== undefined
+            ? (response: FeedResponse) => runFeedRunner(runner, response, abort.signal)
+            : printFeedResponse;
+        const deliver = options.autoAck === true
+          ? wrapDeliverWithAutoAck({ output, recipient: options.recipient, deliver: baseDeliver })
+          : baseDeliver;
         await listenFeedResponses({
           responses, handoff: local.handle, recipient: options.recipient, hooks: node.hooks, once: options.once === true,
           subscription: { space, service: "sql", pathPrefix: resources.responseResource },
