@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Command } from "commander";
 import { createHmac } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +13,7 @@ import { openFeedHandoff } from "./local.js";
 import {
   buildFeedWebhookEnvelope,
   deliverFeedWebhook,
+  MAX_FEED_WEBHOOK_SECRET_BYTES,
   parseFeedWebhookFormat,
   parseFeedWebhookUrl,
   readFeedWebhookSecret,
@@ -89,7 +90,7 @@ describe("webhook URL and option validation", () => {
     expect(parseFeedWebhookUrl("http://[::1]:8787/hook")).toBe("http://[::1]:8787/hook");
   });
 
-  test("rejects non-loopback http, unsupported schemes, and embedded credentials", () => {
+  test("rejects non-loopback http, unsupported schemes, control chars, blocked IPs, and embedded credentials", () => {
     for (const bad of [
       "http://hooks.example.test/v1/feed",
       "http://127.0.0.2:8787/hook",
@@ -97,6 +98,17 @@ describe("webhook URL and option validation", () => {
       "ftp://hooks.example.test/feed",
       "file:///etc/passwd",
       "not-a-url",
+      "https://hooks.example.test/v1/\nfeed",
+      "https://hooks.example.test/v1/\rfeed",
+      "https://hooks.example.test/v1/\tfeed",
+      "https://hooks.example.test/v1/\0feed",
+      "https://169.254.169.254/latest/meta-data",
+      "https://0.0.0.0/hook",
+      "https://[::]/hook",
+      "https://[fe80::1]/hook",
+      "https://[fd00:ec2::254]/hook",
+      "https://[::ffff:169.254.169.254]/hook",
+      "https://[::ffff:127.0.0.1]/hook",
       "https://user:pass@hooks.example.test/feed",
       "http://user@127.0.0.1:8787/hook",
       "http://:secret@localhost:8787/hook",
@@ -145,16 +157,37 @@ describe("webhook URL and option validation", () => {
     });
   });
 
-  test("rejects missing, directory, empty, or malformed whsec_ secret files without leaking contents", async () => {
+  test("rejects symlinks, group/world-readable, oversized, multiline, empty, or malformed whsec_ secret files without leaking contents", async () => {
     const dir = tempDir();
     const subdir = join(dir, "a-directory");
     mkdirSync(subdir);
+    const validTarget = writeSecret(dir, "top-secret-crlf\r\n", "crlf.txt");
+    expect(await readFeedWebhookSecret(validTarget)).toBe("top-secret-crlf");
+
+    const linkPath = join(dir, "secret-link.txt");
+    symlinkSync(validTarget, linkPath);
+    const worldReadable = writeSecret(dir, "secret-too-open\n", "open.txt");
+    chmodSync(worldReadable, 0o644);
+    const oversized = writeSecret(dir, "a".repeat(MAX_FEED_WEBHOOK_SECRET_BYTES + 1), "oversized.txt");
+    const multiline = writeSecret(dir, "line-one\nline-two\n", "multiline.txt");
+    const withCarriage = writeSecret(dir, "part-a\rpart-b\n", "cr.txt");
+    const withNull = writeSecret(dir, "part-a\0part-b\n", "null.txt");
     const emptyFile = writeSecret(dir, "   \r\n\t\n", "empty.txt");
+    const whitespaceOnly = writeSecret(dir, "   \t  \n", "spaces.txt");
     const badWhsec = writeSecret(dir, "whsec_not*valid*base64!\n", "bad-whsec.txt");
 
     await expect(readFeedWebhookSecret(join(dir, "missing.txt"))).rejects.toMatchObject({ code: "INVALID_INPUT" });
     await expect(readFeedWebhookSecret(subdir)).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(readFeedWebhookSecret(linkPath)).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    if (process.platform !== "win32") {
+      await expect(readFeedWebhookSecret(worldReadable)).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    }
+    await expect(readFeedWebhookSecret(oversized)).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(readFeedWebhookSecret(multiline)).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(readFeedWebhookSecret(withCarriage)).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(readFeedWebhookSecret(withNull)).rejects.toMatchObject({ code: "INVALID_INPUT" });
     await expect(readFeedWebhookSecret(emptyFile)).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(readFeedWebhookSecret(whitespaceOnly)).rejects.toMatchObject({ code: "INVALID_INPUT" });
     await expect(readFeedWebhookSecret(badWhsec, "standard")).rejects.toMatchObject({ code: "INVALID_INPUT" });
 
     try {
@@ -162,6 +195,44 @@ describe("webhook URL and option validation", () => {
     } catch (error) {
       expect((error as Error).message).not.toContain("not*valid*base64!");
     }
+  });
+
+  test("enforces strict loopback resolution on http://localhost at config and delivery", async () => {
+    const dir = tempDir();
+    const secretFile = writeSecret(dir, "localhost-secret\n");
+
+    const okConfig = await resolveFeedWebhookConfig(
+      { webhook: "http://localhost:8787/hook", webhookSecretFile: secretFile },
+      { lookupImpl: async () => [{ address: "127.0.0.1" }, { address: "::1" }] },
+    );
+    expect(okConfig?.url).toBe("http://localhost:8787/hook");
+
+    await expect(
+      resolveFeedWebhookConfig(
+        { webhook: "http://localhost:8787/hook", webhookSecretFile: secretFile },
+        { lookupImpl: async () => [{ address: "10.0.0.5" }] },
+      ),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+
+    let fetched = false;
+    const warnings: string[] = [];
+    const blockedResult = await deliverFeedWebhook(
+      { url: "http://localhost:8787/hook", secret: "localhost-secret", format: "standard" },
+      sampleResponse,
+      {
+        lookupImpl: async () => [{ address: "127.0.0.1" }, { address: "192.168.1.10" }],
+        fetchImpl: async () => {
+          fetched = true;
+          return new Response("ok", { status: 200 });
+        },
+        onWarning: (line) => warnings.push(line),
+      },
+    );
+    expect(blockedResult).toBe("unconfirmed");
+    expect(fetched).toBe(false);
+    expect(warnings).toEqual([
+      `feed watch: webhook delivery failed for response ${sampleResponse.responseId} (loopback check failed)`,
+    ]);
   });
 
   test("registers --webhook, --webhook-secret-file, --webhook-format, and --auto-ack on feed watch", () => {
@@ -178,8 +249,12 @@ describe("webhook URL and option validation", () => {
 });
 
 describe("webhook envelope and HMAC signing", () => {
-  test("builds standard envelope using response.createdAt or fallback clock", () => {
-    expect(buildFeedWebhookEnvelope(sampleResponse)).toEqual({
+  test("builds standard envelope using projected notification fields and response.createdAt or fallback clock", () => {
+    const extraPolluted = {
+      ...sampleResponse,
+      payload: { secretToken: "must-be-stripped" },
+    } as FeedResponse;
+    expect(buildFeedWebhookEnvelope(extraPolluted)).toEqual({
       type: "tinycloud.feed.response",
       occurredAt: "2026-11-01T12:00:00Z",
       data: sampleResponse,
@@ -388,6 +463,18 @@ describe("webhook HTTP delivery integration", () => {
     expect(warnings[0]).not.toContain(sampleResponse.text!);
   });
 
+  test("rejects invalid or out-of-range timeoutMs bounds", async () => {
+    for (const timeoutMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 500, 60_001, 1_500.5]) {
+      await expect(
+        deliverFeedWebhook(
+          { url: "https://hooks.example.test/feed", secret: "timeout-secret", format: "standard" },
+          sampleResponse,
+          { timeoutMs, fetchImpl: async () => new Response("ok", { status: 200 }) },
+        ),
+      ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    }
+  });
+
   test("returns unconfirmed on request timeout and caller abort", async () => {
     const openResponses: import("node:http").ServerResponse[] = [];
     const { url } = await startServer((_req, res) => {
@@ -399,7 +486,7 @@ describe("webhook HTTP delivery integration", () => {
       const timedOut = await deliverFeedWebhook(
         { url, secret: "timeout-secret", format: "standard" },
         sampleResponse,
-        { timeoutMs: 40, onWarning: (line) => warnings.push(line) },
+        { timeoutMs: 1_000, onWarning: (line) => warnings.push(line) },
       );
       expect(timedOut).toBe("unconfirmed");
       expect(warnings).toEqual([`feed watch: webhook delivery failed for response ${sampleResponse.responseId} (timeout)`]);
