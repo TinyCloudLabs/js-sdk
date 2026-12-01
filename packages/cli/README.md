@@ -233,7 +233,9 @@ tinycloud --profile feed-agent feed watch --agent writer --recipient agent-runti
 Run `watch` in the agent terminal, then save `response.json` from the owner
 profile in another terminal, or answer the card in TinyCloud One.
 
-Without `--runner`, `watch` prints each new response as one JSON line on stdout.
+Without `--runner` or `--webhook`, `watch` prints each new response as one JSON line on stdout.
+With `--webhook <url> --webhook-secret-file <path>`, `watch` POSTs a signed JSON envelope (`{ type: "tinycloud.feed.response", occurredAt, data }`) to an HTTPS URL (or local loopback HTTP) using `--webhook-format standard` (default, Standard Webhooks headers) or `openbot`; redirects are rejected and only HTTP 2xx confirms delivery (`--webhook` is mutually exclusive with `--runner`).
+With `--auto-ack`, `watch` records an idempotent `acknowledged` handling receipt in the agent output database after each response is durably delivered.
 With `--once`, it exits after the first batch of new responses, which wakes an
 agent whose tools report a background command only when it ends. A restart
 delivers only responses that `--recipient` has not had. Those lines carry the
