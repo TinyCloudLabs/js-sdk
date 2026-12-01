@@ -249,6 +249,7 @@ export function buildAuthWarningFeedCard(data: AuthExpiryEventData, nowIso: stri
   const targetLine = data.domain === "delegation" && data.cid
     ? `Delegation ${data.cid} for profile "${data.profile}" expires at ${data.expiresAt}.`
     : `The active session for profile "${data.profile}" expires at ${data.expiresAt}.`;
+  const actionLabel = data.domain === "session" ? "Renew with:" : "Inspect with:";
   return {
     cardId: `auth-expiry-${data.domain}-${hash}`,
     revision: 1,
@@ -256,7 +257,7 @@ export function buildAuthWarningFeedCard(data: AuthExpiryEventData, nowIso: stri
     kind: "information",
     needsResponse: false,
     title,
-    body: `${targetLine}\n\nRenew with: \`${data.reauthCommand}\``,
+    body: `${targetLine}\n\n${actionLabel} \`${data.reauthCommand}\``,
     urgency: 2,
     createdAt: nowIso,
     payload: {

@@ -411,7 +411,7 @@ describe("auth expiry monitor milestones, deduplication, and 24h Feed warning ca
   });
 
   test("buildAuthWarningFeedCard builds deterministic metadata-only information card", () => {
-    const card = buildAuthWarningFeedCard(
+    const sessionCard = buildAuthWarningFeedCard(
       {
         domain: "session",
         profile: "agent-a",
@@ -422,9 +422,26 @@ describe("auth expiry monitor milestones, deduplication, and 24h Feed warning ca
       },
       "2026-12-01T12:00:00.000Z",
     );
-    expect(card.kind).toBe("information");
-    expect(card.needsResponse).toBe(false);
-    expect(card.body).toContain("tinycloud --profile agent-a auth login");
+    expect(sessionCard.kind).toBe("information");
+    expect(sessionCard.needsResponse).toBe(false);
+    expect(sessionCard.body).toContain("Renew with: `tinycloud --profile agent-a auth login`");
+
+    const delegationCard = buildAuthWarningFeedCard(
+      {
+        domain: "delegation",
+        profile: "agent-a",
+        cid: "bafy-deleg-01",
+        expiresAt: "2026-12-02T12:00:00.000Z",
+        remainingSec: 36000,
+        bucket: "expiring_soon",
+        reauthCommand: "tinycloud --profile agent-a auth grants list",
+      },
+      "2026-12-01T12:00:00.000Z",
+    );
+    expect(delegationCard.kind).toBe("information");
+    expect(delegationCard.needsResponse).toBe(false);
+    expect(delegationCard.body).toContain("Inspect with: `tinycloud --profile agent-a auth grants list`");
+    expect(delegationCard.body).not.toContain("Renew with:");
   });
 });
 

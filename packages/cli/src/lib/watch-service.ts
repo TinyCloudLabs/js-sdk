@@ -333,9 +333,14 @@ export function renderSystemdUnitFile(
   ].join('\n');
 }
 
+/**
+ * Build the minimal allowlisted environment for a watch service daemon.
+ * `tcHome` is the parent directory passed as `TC_HOME` (since `tinycloudHomePath()`
+ * resolves `<TC_HOME>/.tinycloud`, the default is `dirname(CONFIG_DIR)`).
+ */
 export function buildWatchServiceEnv(
   env: Readonly<Record<string, string | undefined>> = process.env,
-  tcHome: string = CONFIG_DIR,
+  tcHome: string = dirname(CONFIG_DIR),
   options: { readonly courierHome?: string } = {},
 ): Record<string, string> {
   const out: Record<string, string> = {

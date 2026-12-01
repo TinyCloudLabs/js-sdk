@@ -466,5 +466,107 @@ describe("tinycloud watch CLI subprocess integration", () => {
     expect(parsedDry.plan).toContain(`TC_HOME=${home}`);
     expect(parsedDry.plan).not.toContain(`TC_HOME=${tcHome}`);
     expect(parsedDry.plan).not.toContain("super-secret-for-dry-run-only");
-  });
+  }, 15_000);
+
+  test("rendered TC_HOME from watch and feed watch --install-service --dry-run resolves profiles with HOME unset", () => {
+    const root = makeTempDir();
+    const home = join(root, "home");
+    const tcHome = join(home, ".tinycloud");
+    const profileDir = join(tcHome, "profiles", "test-agent");
+    mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(tcHome, "config.json"),
+      JSON.stringify({ defaultProfile: "test-agent", autoUpdate: false }),
+      { mode: 0o600 },
+    );
+    writeFileSync(
+      join(profileDir, "profile.json"),
+      JSON.stringify({
+        name: "test-agent",
+        host: "https://node.example.test",
+        posture: "delegate-session",
+        operator: "agent",
+      }),
+      { mode: 0o600 },
+    );
+    const secretFile = join(root, "webhook-secret.txt");
+    writeFileSync(secretFile, "super-secret-for-dry-run-only", { mode: 0o600 });
+    chmodSync(secretFile, 0o600);
+
+    const env = {
+      ...process.env,
+      HOME: home,
+      TC_HOME: home,
+      TC_NO_AUTO_UPDATE: "1",
+      CI: "1",
+    };
+
+    const dryInstall = spawnSync(
+      "bun",
+      [
+        cliEntry,
+        "--profile",
+        "test-agent",
+        "--json",
+        "watch",
+        "--webhook",
+        "https://hooks.example.test/watch",
+        "--webhook-secret-file",
+        secretFile,
+        "--install-service",
+        "--dry-run",
+      ],
+      { env, encoding: "utf8" },
+    );
+    expect(dryInstall.status).toBe(0);
+    const parsedDry = JSON.parse(dryInstall.stdout) as { dryRun: boolean; plan: string };
+    const renderedTcHome = parsedDry.plan.match(/TC_HOME=([^\n"<]+)/)?.[1];
+    expect(renderedTcHome).toBe(home);
+
+    // Round-trip proof: running the CLI with HOME=/nonexistent and ONLY the rendered TC_HOME resolves the profile
+    const daemonProbe = spawnSync(
+      "bun",
+      [cliEntry, "--profile", "test-agent", "watch", "--sources", "auth", "--once"],
+      {
+        env: {
+          PATH: process.env.PATH,
+          HOME: join(root, "nonexistent-home"),
+          TC_HOME: renderedTcHome,
+          TC_NO_AUTO_UPDATE: "1",
+          CI: "1",
+        },
+        encoding: "utf8",
+      },
+    );
+    expect(daemonProbe.status).toBe(0);
+    expect(daemonProbe.stderr).toContain("Watching sources: auth");
+
+    // feed watch --install-service --dry-run also renders TC_HOME=<parent> (not <parent>/.tinycloud)
+    const feedDryInstall = spawnSync(
+      "bun",
+      [
+        cliEntry,
+        "--profile",
+        "test-agent",
+        "--json",
+        "feed",
+        "watch",
+        "--agent",
+        "writer",
+        "--recipient",
+        "r1",
+        "--webhook",
+        "https://hooks.example.test/feed",
+        "--webhook-secret-file",
+        secretFile,
+        "--install-service",
+        "--dry-run",
+      ],
+      { env, encoding: "utf8" },
+    );
+    expect(feedDryInstall.status).toBe(0);
+    const parsedFeedDry = JSON.parse(feedDryInstall.stdout) as { dryRun: boolean; plan: string };
+    expect(parsedFeedDry.plan).toContain(`TC_HOME=${home}`);
+    expect(parsedFeedDry.plan).not.toContain(`TC_HOME=${tcHome}`);
+  }, 15_000);
 });

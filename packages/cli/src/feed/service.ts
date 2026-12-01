@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { CONFIG_DIR } from "../config/constants.js";
 import {
   assertAbsoluteCleanPath,
@@ -79,7 +79,7 @@ export const renderFeedServicePlan = renderWatchServicePlan;
 
 export function buildFeedServiceEnv(
   env: Readonly<Record<string, string | undefined>> = process.env,
-  tcHome: string = CONFIG_DIR,
+  tcHome: string = dirname(CONFIG_DIR),
 ): Record<string, string> {
   const out = buildWatchServiceEnv(env, tcHome);
   delete out.COURIER_HOME;
