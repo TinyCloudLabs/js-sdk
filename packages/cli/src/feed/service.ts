@@ -6,6 +6,7 @@ import {
   existsSync,
   fchmodSync,
   fstatSync,
+  ftruncateSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -509,9 +510,17 @@ export function renderFeedServicePlan(plan: FeedServicePlan): string {
   return `${header}# commands:\n${cmds}\n`;
 }
 
-export function ensurePrivateLogFile(profileDir: string, logFile: string): void {
+export function ensurePrivateLogFile(profileDir: string, logFile: string, home?: string): void {
   const absProfile = assertAbsoluteCleanPath(profileDir, "profile directory");
   const absLog = assertAbsoluteCleanPath(logFile, "log file");
+  const resolvedHome = home !== undefined ? resolve(home) : undefined;
+  const resolvedConfigDir = resolve(CONFIG_DIR);
+  const stopAt = resolvedHome && (absProfile === resolvedHome || absProfile.startsWith(`${resolvedHome}${sep}`))
+    ? resolvedHome
+    : absProfile === resolvedConfigDir || absProfile.startsWith(`${resolvedConfigDir}${sep}`)
+      ? resolvedConfigDir
+      : dirname(absProfile);
+  assertNoSymlinkPath(absProfile, stopAt);
   mkdirSync(absProfile, { recursive: true, mode: 0o700 });
   const dirInfo = lstatSync(absProfile);
   if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) {
@@ -520,9 +529,23 @@ export function ensurePrivateLogFile(profileDir: string, logFile: string): void 
   if (process.platform !== "win32") {
     chmodSync(absProfile, 0o700);
   }
-  assertNoSymlinkPath(absLog, absProfile);
-  const flags = fsConstants.O_CREAT | fsConstants.O_APPEND | fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW ?? 0);
-  const fd = openSync(absLog, flags, 0o600);
+  const logStop = absLog.startsWith(`${absProfile}${sep}`) ? absProfile : dirname(absLog);
+  assertNoSymlinkPath(absLog, logStop);
+  const flags = fsConstants.O_CREAT | fsConstants.O_APPEND | fsConstants.O_WRONLY
+    | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+  let fd: number;
+  try {
+    fd = openSync(absLog, flags, 0o600);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === "ELOOP") {
+      throw invalidInput(`Refusing symlink in service path: ${absLog}`);
+    }
+    if (code === "ENXIO") {
+      throw invalidInput(`Log path must be a regular file: ${absLog}`);
+    }
+    throw error;
+  }
   try {
     const info = fstatSync(fd);
     if (!info.isFile()) {
@@ -627,17 +650,23 @@ export function installFeedWatchService(options: {
       plan: renderFeedServicePlan(plan),
     };
   }
-  ensurePrivateLogFile(options.profileDir, options.spec.logFile);
+  ensurePrivateLogFile(options.profileDir, options.spec.logFile, home);
   const targetDir = targetDirFor(platform, home);
+  assertNoSymlinkPath(targetDir, home);
   mkdirSync(targetDir, { recursive: true });
   assertNoSymlinkPath(plan.file, home);
-  const writeFlags = fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  const writeFlags = fsConstants.O_CREAT | fsConstants.O_WRONLY
+    | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
   let fd: number;
   try {
     fd = openSync(plan.file, writeFlags, 0o644);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException | null)?.code === "ELOOP") {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === "ELOOP") {
       throw invalidInput(`Refusing symlink in service path: ${plan.file}`);
+    }
+    if (code === "ENXIO") {
+      throw invalidInput(`Service target must be a regular file: ${plan.file}`);
     }
     throw new CLIError("SERVICE_INSTALL_FAILED", `Could not write service file: ${plan.file}`, ExitCode.ERROR);
   }
@@ -647,8 +676,13 @@ export function installFeedWatchService(options: {
       throw invalidInput(`Service target must be a regular file: ${plan.file}`);
     }
     if (process.platform !== "win32") {
+      const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+      if (uid !== undefined && info.uid !== uid) {
+        throw invalidInput(`Service target must be owned by the current user: ${plan.file}`);
+      }
       fchmodSync(fd, 0o644);
     }
+    ftruncateSync(fd, 0);
     writeFileSync(fd, plan.content ?? "", "utf8");
   } finally {
     closeSync(fd);
@@ -808,10 +842,10 @@ export function getFeedWatchServiceStatus(options: {
         if (eq > 0) map.set(line.slice(0, eq).trim(), line.slice(eq + 1).trim());
       }
       const state = map.get("ActiveState");
-      if (state) activeState = state;
-      running = state === "active";
+      if (installed && state) activeState = state;
+      running = installed && state === "active";
       const parsedPid = Number(map.get("MainPID") ?? "");
-      pid = Number.isInteger(parsedPid) && parsedPid > 0 ? parsedPid : null;
+      pid = installed && Number.isInteger(parsedPid) && parsedPid > 0 ? parsedPid : null;
     }
     const lingerEnabled = options.checkLinger ? options.checkLinger() : checkLinuxLinger({ run });
     return {
@@ -835,9 +869,9 @@ export function getFeedWatchServiceStatus(options: {
   if (printed.status === 0 && printed.stdout) {
     const pidMatch = /\bpid\s*=\s*(\d+)/.exec(printed.stdout);
     const stateMatch = /\bstate\s*=\s*([A-Za-z0-9_-]+)/.exec(printed.stdout);
-    if (stateMatch?.[1]) activeState = stateMatch[1];
-    pid = pidMatch?.[1] ? Number(pidMatch[1]) : null;
-    running = activeState === "running" || (pid !== null && pid > 0);
+    if (installed && stateMatch?.[1]) activeState = stateMatch[1];
+    pid = installed && pidMatch?.[1] ? Number(pidMatch[1]) : null;
+    running = installed && (activeState === "running" || (pid !== null && pid > 0));
   }
   return {
     action: "status",

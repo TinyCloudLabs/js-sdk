@@ -297,3 +297,94 @@ test("runs fallback catch-up drain when hook readiness stalls at startup", async
     await listening;
   }
 });
+
+test("fails fast on non-network TypeError bugs while still retrying fetch network TypeErrors", async () => {
+  const responses = database();
+  const handoff = database();
+  unwrap(await initializeFeedHandoff(handoff));
+
+  let bugSubscriptions = 0;
+  const bugHooks: FeedHooks = {
+    async *subscribe() {
+      bugSubscriptions += 1;
+      throw new TypeError("Cannot read properties of undefined (reading 'fetch')");
+    },
+  };
+
+  const abort = new AbortController();
+  let retries = 0;
+  const listening = listenFeedResponses({
+    responses,
+    handoff,
+    recipient: "runtime-typeerror-bug",
+    hooks: bugHooks,
+    subscription: { space: "owner-space", service: "sql", pathPrefix: "app/feed_responses_agentone" },
+    signal: abort.signal,
+    retryDelayMs: () => {
+      retries += 1;
+      return 5;
+    },
+    deliver: async () => "delivered",
+  });
+
+  await expect(listening).rejects.toThrow("Cannot read properties of undefined");
+  expect(bugSubscriptions).toBe(1);
+  expect(retries).toBe(0);
+
+  const output = database();
+  const fetchResponses = database();
+  const fetchHandoff = database();
+  unwrap(await initializeFeedDatabases({ output, responses: fetchResponses }));
+  unwrap(await initializeFeedHandoff(fetchHandoff));
+  unwrap(await publishFeedCard(output, card));
+  unwrap(await appendFeedResponse(output, fetchResponses, {
+    cardId: card.cardId,
+    revision: card.revision,
+    issuanceId: card.issuanceId,
+    responseId: "resp-fetch-typeerror-01",
+    kind: "answer",
+    text: "Delivered after fetch TypeError reconnect",
+    createdAt: card.createdAt,
+  }));
+
+  let fetchSubscriptions = 0;
+  const fetchHooks: FeedHooks = {
+    async *subscribe(_subscriptions, options) {
+      fetchSubscriptions += 1;
+      if (fetchSubscriptions === 1) throw new TypeError("fetch failed");
+      options?.onReady?.();
+      const stopped = Promise.withResolvers<void>();
+      options?.signal?.addEventListener("abort", () => stopped.resolve(), { once: true });
+      if (!options?.signal?.aborted) await stopped.promise;
+    },
+  };
+  const fetchAbort = new AbortController();
+  const fetchWarnings: string[] = [];
+  const delivered: string[] = [];
+  const fetchDone = Promise.withResolvers<void>();
+  const fetchListening = listenFeedResponses({
+    responses: fetchResponses,
+    handoff: fetchHandoff,
+    recipient: "runtime-typeerror-fetch",
+    hooks: fetchHooks,
+    subscription: { space: "owner-space", service: "sql", pathPrefix: "app/feed_responses_agentone" },
+    signal: fetchAbort.signal,
+    retryDelayMs: () => 5,
+    onWarning: (line) => fetchWarnings.push(line),
+    deliver: async (item) => {
+      delivered.push(item.responseId);
+      fetchDone.resolve();
+      return "delivered";
+    },
+  });
+  try {
+    await fetchDone.promise;
+    expect(fetchSubscriptions).toBe(2);
+    expect(fetchWarnings).toHaveLength(1);
+    expect(fetchWarnings[0]).toContain("TypeError");
+    expect(delivered).toEqual(["resp-fetch-typeerror-01"]);
+  } finally {
+    fetchAbort.abort();
+    await fetchListening;
+  }
+});
