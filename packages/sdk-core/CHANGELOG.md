@@ -1,5 +1,12 @@
 # @tinycloudlabs/sdk-core
 
+## 3.19.2
+
+### Patch Changes
+
+- Updated dependencies [77c3305]
+  - @tinycloud/sdk-services@3.19.2
+
 ## 3.18.1
 
 ### Patch Changes
