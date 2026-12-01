@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import type { CourierWatchEvent, WatchCourierEventsOptions } from "../../courier-entry.js";
 import { loadCourierEntry } from "../../lib/courier-loader.js";
 import { assertCleanValue } from "../../lib/watch-service.js";
+import { safeInline } from "../../output/safe-text.js";
 import type { WatchSource, WatchSourceRunContext } from "../types.js";
 
 export interface CreateCourierWatchSourceOptions {
@@ -73,15 +74,16 @@ export function createCourierWatchSource(options: CreateCourierWatchSourceOption
         courierHome: home,
         once: ctx.once,
         signal: ctx.signal,
-        onWarning: ctx.onWarning,
+        onWarning: (line) => ctx.onWarning(safeInline(line)),
         onEvent: async (ev: CourierWatchEvent) => {
+          const safePeer = safeInline(ev.peer);
           // Strict metadata-only projection: never forward message bodies, delegations, or signatures.
           await ctx.emit({
-            id: `courier:${ev.peer}:${ev.thread}:${ev.eventId}`,
+            id: `courier:${safePeer}:${ev.thread}:${ev.eventId}`,
             type: ev.type,
             data: {
               kind: ev.kind,
-              peer: ev.peer,
+              peer: safePeer,
               thread: ev.thread,
               count: ev.count,
               eventId: ev.eventId,

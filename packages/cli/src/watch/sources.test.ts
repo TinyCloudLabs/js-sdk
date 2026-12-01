@@ -192,12 +192,14 @@ describe("courier watch source metadata allowlist and trust-domain isolation", (
     expect(resolveCourierHomeDir(undefined, { COURIER_HOME: courierHome, HOME: "/unused" })).toBe(courierHome);
 
     const emitted: WatchEventEnvelope[] = [];
+    const warnings: string[] = [];
     const ledger = await openWatchLedger(join(dir, "watch.sqlite"), { stopAt: dir });
     try {
       const source = createCourierWatchSource({
         courierHome,
         watchCourierImpl: async (opts) => {
           expect(opts.courierHome).toBe(courierHome);
+          opts.onWarning?.("watch [courier]: error (bob\x1b[31m\nfake)");
           await opts.onEvent({
             type: "courier.message",
             kind: "new-message",
@@ -221,7 +223,7 @@ describe("courier watch source metadata allowlist and trust-domain isolation", (
         },
         once: true,
         signal: new AbortController().signal,
-        onWarning: () => {},
+        onWarning: (line) => warnings.push(line),
       });
 
       expect(emitted).toHaveLength(1);
@@ -235,6 +237,11 @@ describe("courier watch source metadata allowlist and trust-domain isolation", (
         count: 1,
         eventId: "message:11",
       });
+      const courierWarning = warnings.find((w) => w.includes("watch [courier]: error"));
+      expect(courierWarning).toBeDefined();
+      expect(courierWarning).not.toContain("\x1b");
+      expect(courierWarning).not.toContain("\n");
+      expect(courierWarning).toContain("\\u{1b}");
     } finally {
       ledger.close();
     }
@@ -314,6 +321,7 @@ describe("auth expiry monitor milestones, deduplication, and 24h Feed warning ca
       expect(emitted).toHaveLength(1);
       expect(emitted[0]?.type).toBe("auth.session_expiring");
       expect(emitted[0]?.data.bucket).toBe("expiring_soon");
+      expect(emitted[0]?.data.reauthCommand).toContain("--profile 'agent-alpha' auth login");
       expect(publishedCards).toHaveLength(1);
       expect(publishedCards[0]?.kind).toBe("information");
       expect(publishedCards[0]?.needsResponse).toBe(false);
@@ -442,6 +450,46 @@ describe("auth expiry monitor milestones, deduplication, and 24h Feed warning ca
     expect(delegationCard.needsResponse).toBe(false);
     expect(delegationCard.body).toContain("Inspect with: `tinycloud --profile agent-a auth grants list`");
     expect(delegationCard.body).not.toContain("Renew with:");
+  });
+
+  test("shell-quotes profile names containing quotes or metacharacters in reauthCommand", async () => {
+    const dir = makeTempDir();
+    const ledger = await openWatchLedger(join(dir, "watch.sqlite"), { stopAt: dir });
+    const emitted: WatchEventEnvelope[] = [];
+    const expiresAtMs = Date.parse("2026-12-02T12:00:00Z");
+    try {
+      const source = createAuthWatchSource({
+        profile: "odd'profile;rm -rf /",
+        ledger,
+        now: () => expiresAtMs - 12 * 3600_000,
+        profileExistsImpl: async () => true,
+        loadCredentialsImpl: async () => [
+          {
+            domain: "session",
+            credentialId: "session",
+            expiresAtMs,
+            initialLifetimeMs: 7 * 24 * 3600_000,
+          },
+        ],
+      });
+      await runWatchCoordinator({
+        profile: "odd'profile;rm -rf /",
+        recipient: "r1",
+        sources: [source],
+        ledger,
+        sink: async (env) => {
+          emitted.push(env);
+          return "delivered";
+        },
+        once: true,
+        signal: new AbortController().signal,
+        onWarning: () => {},
+      });
+      expect(emitted).toHaveLength(1);
+      expect(emitted[0]?.data.reauthCommand).toContain("--profile 'odd'\\''profile;rm -rf /' auth login");
+    } finally {
+      ledger.close();
+    }
   });
 });
 

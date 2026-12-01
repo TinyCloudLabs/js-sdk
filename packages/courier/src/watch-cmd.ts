@@ -392,7 +392,10 @@ export async function watchCourierEvents(options: WatchCourierEventsOptions): Pr
     localCache: fileWatchCache(node.credentialHolderDid, profile.spaceId, () => Object.values(loadProfile().peers).filter(peer => watchPeerEligible(peer))),
     log: (event, fields) => {
       if (event === 'error' || event === 'authority-refused' || event === 'state-conflict') {
-        const peer = typeof fields?.peer === 'string' ? ` (${fields.peer})` : '';
+        const rawPeer = typeof fields?.peer === 'string'
+          ? fields.peer.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/g, (ch) => `\\u{${ch.codePointAt(0)!.toString(16)}}`)
+          : '';
+        const peer = rawPeer ? ` (${rawPeer})` : '';
         options.onWarning?.(`watch [courier]: ${event}${peer}`);
       }
     },
