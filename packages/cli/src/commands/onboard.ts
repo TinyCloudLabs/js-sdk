@@ -82,14 +82,13 @@ export function registerOnboardCommand(program: Command): void {
           const leaseable = !profile.replication?.prefixes.length;
           currentStep = index + 1;
           const session = await ProfileManager.getSession(ctx.profile) as Record<string, unknown> | null;
-          const refreshSession = async (replaceSession = false): Promise<void> => {
+          const refreshSession = async (): Promise<void> => {
             const { delegationData } = await refreshOpenKeySession(ctx.profile, ctx.host, {
               permissions: step.permissions,
               reason: leaseable ? plan.asks : plan.finiteAsks,
               expiry: plan.expiry,
               renew: leaseable ? plan.renewalLeaseSeconds ?? false : false,
               persistHost: globalOpts.host !== undefined,
-              ...(replaceSession ? { replaceSession: true } : {}),
               openKeyAcquisition: acquire,
               ...(created === undefined ? {} : { createdProfile: { previousDefaultProfile: created.previousDefaultProfile } }),
             });
@@ -110,13 +109,12 @@ export function registerOnboardCommand(program: Command): void {
           try {
             node = await ensureAuthenticated(ctx);
           } catch (error) {
-            const expired = isSessionExpiredError(error);
             const missingKey = error instanceof CLIError && error.code === "AUTH_REQUIRED" &&
               profile.authSignedOut !== true &&
               await ProfileManager.getKey(ctx.profile) === null &&
               !jwkHasPrivateParameter(session?.jwk);
-            if (!expired && !missingKey) throw error;
-            await refreshSession(expired);
+            if (!isSessionExpiredError(error) && !missingKey) throw error;
+            await refreshSession();
             continue;
           }
           const requested = await resolvePermissionSpaces(step.permissions, ctx.profile);

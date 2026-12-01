@@ -30,6 +30,7 @@ const spaceId = wasm.makeSpaceId(await wallet.getAddress(), 1, "applications");
 
 let posted: unknown[] = [];
 let nodeRequests: string[] = [];
+let stderrChunks: string[] = [];
 let fetchSpy: Mock<typeof fetch> | undefined;
 let exitSpy: Mock<typeof process.exit> | undefined;
 let errorSpy: Mock<typeof console.error> | undefined;
@@ -72,13 +73,19 @@ beforeEach(() => {
   Object.assign(process.env, fixtureEnvironment);
   posted = [];
   nodeRequests = [];
+  stderrChunks = [];
   fetchSpy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(mockFetch, { preconnect: globalThis.fetch.preconnect }));
   exitSpy = spyOn(process, "exit").mockImplementation(((code?: number) => { throw new Exited(code); }) as never);
-  errorSpy = spyOn(console, "error").mockImplementation(() => undefined);
+  errorSpy = spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+    stderrChunks.push(args.map((arg) => (typeof arg === "string" ? arg : String(arg))).join(" "));
+  });
   stdoutWrite = process.stdout.write;
   stderrWrite = process.stderr.write;
   process.stdout.write = (() => true) as never;
-  process.stderr.write = (() => true) as never;
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    stderrChunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+    return true;
+  }) as never;
 });
 
 afterEach(() => {
@@ -206,4 +213,65 @@ test("onboard recovers through a new OpenKey approval when stored session is exp
   expect(posted).toHaveLength(1);
   const pending = await readJson<Array<{ approvalUrl: string }>>(join(profilePath(profileName), "approval-pending.json")) ?? [];
   expect(pending).toHaveLength(1);
+});
+
+test("onboard refuses replacement and preserves session.json when session key mismatches profile (PROFILE_STATE_INCONSISTENT)", async () => {
+  const profileName = `mismatched-key-${++profileNumber}`;
+  const keyManager = wasm.createSessionManager();
+  const keyJwk = JSON.parse(keyManager.jwk("default")!) as { kty: string; crv: string; x: string; d: string };
+  const keyDid = keyManager.getDID("default");
+
+  const otherManager = wasm.createSessionManager();
+  const otherJwk = JSON.parse(otherManager.jwk("default")!) as { kty: string; crv: string; x: string; d: string };
+  const otherDid = otherManager.getDID("default");
+
+  const futureIssued = new Date(Date.now() - 60_000).toISOString();
+  const futureExp = new Date(Date.now() + 3600_000).toISOString();
+  const prepared = wasm.prepareSession({
+    abilities: { kv: { "": ["tinycloud.kv/list"] } },
+    address: await wallet.getAddress(),
+    chainId: 1,
+    domain: "cli.example",
+    spaceId,
+    jwk: otherJwk,
+    issuedAt: futureIssued,
+    expirationTime: futureExp,
+  });
+  const signature = await wallet.signMessage(prepared.siwe);
+  const delegation = wasm.completeSessionSetup({ ...prepared, signature });
+
+  await ProfileManager.setProfile(profileName, {
+    name: profileName,
+    did: keyDid,
+    sessionDid: keyDid,
+    ownerDid,
+    host: NODE,
+    chainId: 1,
+    spaceId,
+    spaceName: "applications",
+    createdAt: new Date().toISOString(),
+    authMethod: "openkey",
+    posture: "owner-openkey",
+  });
+  await ProfileManager.setKey(profileName, keyJwk);
+  const storedSession = {
+    ...delegation,
+    jwk: { kty: otherJwk.kty, crv: otherJwk.crv, x: otherJwk.x },
+    verificationMethod: otherDid,
+    address: await wallet.getAddress(),
+    chainId: 1,
+    spaceId,
+    ownerDid,
+    siwe: prepared.siwe,
+    signature,
+    expiresAt: futureExp,
+  };
+  await ProfileManager.setSession(profileName, storedSession);
+
+  const result = await runOnboard(profileName);
+  expect(result.code).toBe(1);
+  expect(stderrChunks.join("")).toContain("PROFILE_STATE_INCONSISTENT");
+  expect(posted).toHaveLength(0);
+  const persisted = await readJson<{ verificationMethod: string }>(join(profilePath(profileName), "session.json"));
+  expect(persisted?.verificationMethod).toBe(otherDid);
 });
