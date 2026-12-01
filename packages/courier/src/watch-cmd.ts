@@ -6,17 +6,17 @@ import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { cmd, programName } from './program.js';
 import { CourierError } from './errors.js';
-import { loadProfile, profileDir, writeSecure, type StoredPeer } from './profile.js';
+import { loadProfile, profileDir, profileExists, writeSecure, type StoredPeer } from './profile.js';
 import { peerHooks, peerKv } from './node.js';
 import type { ParsedArgs } from './args.js';
 import { WATCH_DEFAULTS, Watcher, type WatchOptions } from './watch.js';
 import { fileWatchCache } from './watch-cache.js';
-import { UNGUARDED_REFUSAL, agentCliRefusal, createWaker, jsonLineLog, killAllRunners, spawnRunner, type SessionStore, type WakeConfig } from './wake.js';
+import { UNGUARDED_REFUSAL, agentCliRefusal, createWaker, jsonLineLog, killAllRunners, noWaker, spawnRunner, type SessionStore, type WakeConfig } from './wake.js';
 import { agentCliStarted, startsAgentCli } from './guard/policy.js';
 import { homeFileRefusal } from './guard/cleanhome.js';
 import { guardArgv } from './guard/command.js';
 import { writeGuardSettings } from './guard/install.js';
-import { createNotifier, type NotifyConfig } from './notify.js';
+import { createNotifier, type Notice, type NotifyConfig } from './notify.js';
 import { postPausedInform } from './pause.js';
 import {
   applyPlan, launchdPlan, renderPlan, serviceName, systemdPlan, type ServiceSpec,
@@ -290,4 +290,113 @@ export async function cmdWatch(args: ParsedArgs): Promise<void> {
   } finally {
     killAllRunners(); // stopping (SIGTERM, state-conflict): wakes still running go down with the watcher
   }
+}
+
+export type CourierWatchEventType = 'courier.message' | 'courier.approval' | 'courier.notice';
+
+/** Strict allowlisted metadata event emitted by programmatic Courier watching (never message bodies or delegations). */
+export interface CourierWatchEvent {
+  readonly type: CourierWatchEventType;
+  readonly kind: Notice['kind'];
+  readonly peer: string;
+  readonly thread: string;
+  readonly count: number;
+  readonly eventId: string;
+}
+
+/** Project a Courier Notice into strict metadata-only fields for external watchers. */
+export function projectCourierNotice(notice: Notice): CourierWatchEvent {
+  const type: CourierWatchEventType = notice.kind === 'new-message'
+    ? 'courier.message'
+    : notice.kind === 'new-approval'
+      ? 'courier.approval'
+      : 'courier.notice';
+  const rawCount = notice.kind === 'new-message' || notice.kind === 'new-approval'
+    ? notice.count
+    : notice.repeats;
+  const parsedCount = /^[0-9]{1,6}$/.test(rawCount ?? '') ? Number(rawCount) : 1;
+  const count = Number.isFinite(parsedCount) && parsedCount >= 1 ? parsedCount : 1;
+  const eventId = typeof notice.eventId === 'string' && notice.eventId.trim() !== ''
+    ? notice.eventId.trim()
+    : `${notice.kind}:${notice.threadId}:${count}`;
+  return {
+    type,
+    kind: notice.kind,
+    peer: notice.peer,
+    thread: notice.threadId,
+    count,
+    eventId,
+  };
+}
+
+/** Resolve whether a Courier home directory has an initialized profile.json without mutating disk state. */
+export function isCourierHomeConfigured(courierHome?: string): boolean {
+  const previous = process.env.COURIER_HOME;
+  if (courierHome !== undefined) process.env.COURIER_HOME = courierHome;
+  try {
+    return profileExists();
+  } catch {
+    return false;
+  } finally {
+    if (courierHome !== undefined) {
+      if (previous === undefined) delete process.env.COURIER_HOME;
+      else process.env.COURIER_HOME = previous;
+    }
+  }
+}
+
+export interface WatchCourierEventsOptions {
+  readonly courierHome?: string;
+  readonly once?: boolean;
+  readonly signal: AbortSignal;
+  readonly onEvent: (event: CourierWatchEvent) => Promise<void>;
+  readonly onWarning?: (line: string) => void;
+  readonly watchOptions?: Partial<WatchOptions>;
+}
+
+/**
+ * Run Courier's Watcher in programmatic metadata-only event-emitter mode.
+ * Suppresses all agent wake adapters (`notifyOnly: true`, `wake: noWaker`) and
+ * keeps Courier's `$COURIER_HOME` credentials isolated from `$TC_HOME`.
+ */
+export async function watchCourierEvents(options: WatchCourierEventsOptions): Promise<void> {
+  if (options.courierHome !== undefined) {
+    process.env.COURIER_HOME = path.resolve(options.courierHome);
+  }
+  const profile = loadProfile();
+  if (!profile.spaceId) {
+    throw new CourierError('bad-profile', 'Courier profile is not ready (missing spaceId).');
+  }
+  let node = await createRuntimeNode();
+  const onRenewed = (peer: StoredPeer): void => watcher.inboundRenewed(peer);
+  const watcher = new Watcher({
+    beforePoll: async () => { node = await watchOwnerPreflight(node); },
+    checkAuthority: (handle) => handle === undefined ? maintainPeerSet(node) : maintainPeerSet(node, handle, true, true, onRenewed),
+    onAuthorityRefusal: recordAuthorityRefusal,
+    notificationHome: profileDir(),
+    notifyOnly: true,
+    get selfKv() { return node.kv; },
+    agent: node.credentialHolderDid,
+    spaceId: profile.spaceId,
+    get selfHooks() { return node.hooks; },
+    peerHooks: (peer) => peerHooks(node, loadProfile(), peer, onRenewed),
+    loadPeers: () => Object.values(loadProfile().peers).filter(peer => watchPeerEligible(peer)),
+    peerHandles: () => Object.keys(loadProfile().peers),
+    kvFor: (peer, renew) => peerKv(node, loadProfile(), peer, { renew, onRenewed }),
+    wake: noWaker,
+    postInform: async (peer, threadId, text, pauseId) => { await postPausedInform(node.kv, loadProfile(), peer, threadId, text, pauseId); },
+    notify: async (notice) => {
+      await options.onEvent(projectCourierNotice(notice));
+    },
+    holder: { profileId: watcherProfileId() },
+    localCache: fileWatchCache(node.credentialHolderDid, profile.spaceId, () => Object.values(loadProfile().peers).filter(peer => watchPeerEligible(peer))),
+    log: (event, fields) => {
+      if (event === 'error' || event === 'authority-refused' || event === 'state-conflict') {
+        const peer = typeof fields?.peer === 'string' ? ` (${fields.peer})` : '';
+        options.onWarning?.(`watch [courier]: ${event}${peer}`);
+      }
+    },
+  }, { ...WATCH_DEFAULTS, ...options.watchOptions });
+
+  await watcher.run(options.signal, { once: options.once === true });
 }
