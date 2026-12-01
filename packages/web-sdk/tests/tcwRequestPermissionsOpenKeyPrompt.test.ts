@@ -1,12 +1,12 @@
 /*
- * TinyCloudWeb.requestPermissions when OpenKey signs the grant: OpenKey's own approval replaces the SDK's "additional
- * permissions" prompt, and the app's name reaches it as a display-only presentation on the sign request. A signer that is
- * not OpenKey (a wallet, including OpenKey injected as a wallet without `openkey` configured, or a custom signer that did
- * not declare itself OpenKey) keeps the SDK prompt, with its 30-day option as for any other signer.
+ * TinyCloudWeb.requestPermissions when OpenKey is used: the SDK permission dialog is skipped across OpenKey clients
+ * (managed, external-wallet, or unconnected), OpenKey EIP-1193 providers, OpenKey callback strategies, and runtime
+ * permission signers declared as OpenKey (or bound on an OpenKey session). Plain injected wallets and non-OpenKey custom
+ * signers on non-OpenKey sessions keep the SDK prompt, with its 30-day option.
  */
 import "./support/browserGlobalsShim";
 import { describe, expect, mock, test } from "bun:test";
-import type { PermissionEntry } from "@tinycloud/sdk-core";
+import { createOpenKeyCallbackSigningStrategy, type PermissionEntry } from "@tinycloud/sdk-core";
 import type { RuntimePermissionGrantOptions } from "@tinycloud/node-sdk/core";
 import type { TinyCloudWeb as TinyCloudWebType } from "../src/modules/tcw";
 import { openKeySignPresentation } from "../src/modules/openKeySignPresentation";
@@ -116,25 +116,31 @@ describe("an OpenKey client that does not accept a presentation", () => {
   });
 });
 
-describe("an OpenKey client whose connected key signs in an external wallet", () => {
-  test("keeps the SDK prompt with its 30-day option, because the wallet shows only the raw message", async () => {
-    const { config } = openKeyConfig(1, false);
+describe("an OpenKey client whose connected key signs in an external wallet or is not yet connected", () => {
+  test("shows no SDK prompt for an external-wallet key even when signMessageShowsApproval is false", async () => {
+    const { signMessage, config } = openKeyConfig(1, false);
+    (config.openkey.client as { lastAuth: unknown }).lastAuth = { address: ALICE, keyId: `external:${ALICE}`, keyType: "EXTERNAL" };
     const { tcw, showModal } = web(node(), config);
 
-    await tcw.requestPermissions([ENTRY]);
+    const result = await tcw.requestPermissions([ENTRY]);
 
-    expect(showModal).toHaveBeenCalledTimes(1);
-    expect(showModal.mock.calls[0]![0].allowSuppression).toBeUndefined();
+    expect(result.approved).toBe(true);
+    expect(showModal).not.toHaveBeenCalled();
+    expect(signMessage).toHaveBeenCalledTimes(1);
   });
 
-  test("the SDK prompt names the app the request is made for", async () => {
-    const { config } = openKeyConfig(1, false);
+  test("shows no SDK prompt for an external-wallet key with onBehalfOf", async () => {
+    const { signMessage, config } = openKeyConfig(1, false);
+    (config.openkey.client as { lastAuth: unknown }).lastAuth = { address: ALICE, keyId: `external:${ALICE}`, keyType: "EXTERNAL" };
     const { tcw, showModal } = web(node(), config);
 
     await tcw.requestPermissions([ENTRY], { onBehalfOf: "Account" });
 
-    expect(showModal).toHaveBeenCalledTimes(1);
-    expect(showModal.mock.calls[0]![0].onBehalfOf).toBe("Account");
+    expect(showModal).not.toHaveBeenCalled();
+    expect(signMessage).toHaveBeenCalledWith(
+      { message: SIWE, keyId: `external:${ALICE}`, presentation: { protocolVersion: 1, displayName: "Test App", onBehalfOf: "Account", iconUrl: ICON } },
+      { mode: "popup" },
+    );
   });
 
   test("shows no SDK prompt when the client does not say whether its approval shows the request", async () => {
@@ -142,6 +148,16 @@ describe("an OpenKey client whose connected key signs in an external wallet", ()
     const { tcw, showModal } = web(node(), config);
 
     await tcw.requestPermissions([ENTRY]);
+
+    expect(showModal).not.toHaveBeenCalled();
+  });
+
+  test("shows no SDK prompt when lastAuth is null (unconnected OpenKey client)", async () => {
+    const { config } = openKeyConfig(1, true);
+    (config.openkey.client as { lastAuth: unknown }).lastAuth = null;
+    const { tcw, showModal } = web(node(), config);
+
+    await expect(tcw.requestPermissions([ENTRY])).rejects.toMatchObject({ name: "OpenKeySigningKeyError", code: "OPENKEY_KEY_MISSING" });
 
     expect(showModal).not.toHaveBeenCalled();
   });
@@ -158,16 +174,76 @@ describe("a wallet session", () => {
     expect(showModal.mock.calls[0]![0].allowSuppression).toBeUndefined();
     expect(stub.personalSign).toHaveBeenCalledTimes(1);
   });
-});
 
-describe("OpenKey injected as an EIP-1193 wallet, without `openkey` configured", () => {
-  test("keeps the SDK prompt, because the SDK cannot tell the wallet is OpenKey (known gap, TC-4343)", async () => {
+  test("keeps the SDK prompt for a plain MetaMask-like EIP-1193 provider", async () => {
     const stub = node();
-    const { tcw, showModal } = web(stub, {});
+    const metamaskProvider = { isMetaMask: true, request: mock(async () => [ALICE]) };
+    const { tcw, showModal } = web(stub, { provider: metamaskProvider });
 
     await tcw.requestPermissions([ENTRY]);
 
     expect(showModal).toHaveBeenCalledTimes(1);
+    expect(stub.personalSign).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("OpenKey injected as an EIP-1193 wallet, without `openkey` configured", () => {
+  test("skips the SDK prompt when config.provider is an OpenKeyProvider instance", async () => {
+    class OpenKeyProvider {
+      request = mock(async () => [ALICE]);
+    }
+    const stub = node();
+    const { tcw, showModal } = web(stub, { provider: new OpenKeyProvider() });
+
+    const result = await tcw.requestPermissions([ENTRY]);
+
+    expect(result.approved).toBe(true);
+    expect(showModal).not.toHaveBeenCalled();
+    expect(stub.personalSign).toHaveBeenCalledTimes(1);
+  });
+
+  test("skips the SDK prompt when config.provider is an OpenKeyEIP1193Provider instance", async () => {
+    class OpenKeyEIP1193Provider {
+      request = mock(async () => [ALICE]);
+    }
+    const stub = node();
+    const { tcw, showModal } = web(stub, { provider: new OpenKeyEIP1193Provider() });
+
+    await tcw.requestPermissions([ENTRY]);
+
+    expect(showModal).not.toHaveBeenCalled();
+    expect(stub.personalSign).toHaveBeenCalledTimes(1);
+  });
+
+  test("skips the SDK prompt when provider carries isOpenKey or isOpenKeyProvider flags", async () => {
+    for (const cfg of [
+      { provider: { isOpenKey: true, request: mock(async () => [ALICE]) } },
+      { providers: { web3: { driver: { isOpenKeyProvider: true, request: mock(async () => [ALICE]) } } } },
+    ]) {
+      const stub = node();
+      const { tcw, showModal } = web(stub, cfg);
+
+      await tcw.requestPermissions([ENTRY]);
+
+      expect(showModal).not.toHaveBeenCalled();
+      expect(stub.personalSign).toHaveBeenCalledTimes(1);
+    }
+  });
+});
+
+describe("OpenKey callback signing strategy (establishOpenKeySession)", () => {
+  test("skips the SDK prompt when config.signStrategy came from createOpenKeyCallbackSigningStrategy", async () => {
+    const stub = node();
+    const signStrategy = createOpenKeyCallbackSigningStrategy({
+      endpoint: "https://openkey.example/api/delegate/sign",
+      keyId: "key-1",
+    });
+    const { tcw, showModal } = web(stub, { signStrategy });
+
+    const result = await tcw.requestPermissions([ENTRY]);
+
+    expect(result.approved).toBe(true);
+    expect(showModal).not.toHaveBeenCalled();
     expect(stub.personalSign).toHaveBeenCalledTimes(1);
   });
 });
@@ -184,7 +260,31 @@ describe("a runtime permission signer", () => {
     expect(signMessage).toHaveBeenCalledWith(SIWE, { protocolVersion: 1, displayName: "Test App", onBehalfOf: "Account", iconUrl: ICON });
   });
 
-  test("not declared as OpenKey: the SDK prompt keeps its 30-day option and the signer receives the message alone", async () => {
+  test("not declared as OpenKey on an OpenKey-backed session: preserves OpenKey detection and skips the SDK prompt", async () => {
+    const { config } = openKeyConfig(1);
+    const { tcw, showModal } = web(node(), config);
+    const signMessage = mock(async (_message: string) => "0xapp");
+    tcw.setRuntimePermissionSigner({ signMessage });
+
+    await tcw.requestPermissions([ENTRY], { onBehalfOf: "Account" });
+
+    expect(showModal).not.toHaveBeenCalled();
+    expect(signMessage.mock.calls[0]).toEqual([SIWE]);
+  });
+
+  test("declared as OpenKey on an OpenKey-backed session: skips the SDK prompt and passes the presentation", async () => {
+    const { config } = openKeyConfig(1);
+    const { tcw, showModal } = web(node(), config);
+    const signMessage = mock(async (_message: string, _presentation?: unknown) => "0xapp");
+    tcw.setRuntimePermissionSigner({ signMessage }, { openKey: true });
+
+    await tcw.requestPermissions([ENTRY], { onBehalfOf: "Account" });
+
+    expect(showModal).not.toHaveBeenCalled();
+    expect(signMessage).toHaveBeenCalledWith(SIWE, { protocolVersion: 1, displayName: "Test App", onBehalfOf: "Account", iconUrl: ICON });
+  });
+
+  test("not declared as OpenKey on a non-OpenKey session: the SDK prompt keeps its 30-day option and the signer receives the message alone", async () => {
     const { tcw, showModal } = web(node(), {});
     const signMessage = mock(async (_message: string) => "0xapp");
     tcw.setRuntimePermissionSigner({ signMessage });

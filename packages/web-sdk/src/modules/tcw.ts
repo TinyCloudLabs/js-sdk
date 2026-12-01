@@ -165,16 +165,22 @@ export interface RuntimePermissionSigner {
 
 /**
  * The byte-exact message signing the OpenKey SDK's `OpenKey` class offers beside `authorizeTinyCloud`. The SDK always sends a `keyId`.
- * `signMessagePresentation` is 1 on an OpenKey SDK that accepts a `presentation` on the request. `signMessageShowsApproval` is
- * false when the connected key signs in an external wallet, so OpenKey shows no approval screen of its own.
+ * `signMessagePresentation` is 1 on an OpenKey SDK that accepts a `presentation` on the request.
  */
 interface OpenKeyMessageSigner extends OpenKeyConnection {
   readonly signMessagePresentation?: number;
-  readonly signMessageShowsApproval?: boolean;
   signMessage?: (
     request: { message: string; keyId: string; presentation?: OpenKeySignPresentation },
     opts?: { mode?: "iframe" | "popup" | "redirect" },
   ) => Promise<{ signature: string }>;
+}
+
+function isOpenKeyProvider(provider: unknown): boolean {
+  if (provider === null || typeof provider !== "object") return false;
+  const candidate = provider as { isOpenKey?: unknown; isOpenKeyProvider?: unknown; constructor?: { name?: unknown } };
+  if (candidate.isOpenKey === true || candidate.isOpenKeyProvider === true) return true;
+  const name = candidate.constructor?.name;
+  return name === "OpenKeyProvider" || name === "OpenKeyEIP1193Provider";
 }
 
 /**
@@ -413,10 +419,12 @@ export interface SessionRestoreResult {
 
 // Share Link Utilities (static, no auth required)
 
-/** A session storage that can fence a signed-out session (BrowserSessionStorage); others rely on the in-memory block. */
+/** A session storage that can fence a signed-out session and record OpenKey session markers (BrowserSessionStorage); others rely on in-memory state. */
 export type FenceCapableStorage = ISessionStorage & {
   markSignedOut?: (address: string, signature: string) => void;
   isSignedOut?: (address: string, signature: string) => boolean;
+  markOpenKeySession?: (address: string, signature: string) => void;
+  isOpenKeySession?: (address: string, signature: string) => boolean;
 };
 
 
@@ -506,6 +514,8 @@ export class TinyCloudWeb {
   private signOutCount = 0;
   /** The signer set with `setRuntimePermissionSigner`, with the session it was set for. */
   private runtimeSigner?: { readonly signer: RuntimePermissionSigner; readonly address: string; readonly signOuts: number; readonly openKey: boolean };
+  /** Set when the active session was established or restored from an OpenKey sign-in. */
+  private openKeySession?: { readonly address: string; readonly signOuts: number };
   private signOutInFlight = 0;
   private signOutOperation?: { node?: TinyCloudNode; remote?: Promise<void>; result: Promise<void> };
   /** The node the latest sign-out ended; it holds that sign-out's node status. */
@@ -1098,6 +1108,7 @@ export class TinyCloudWeb {
     const signOuts = this.signOutCount;
     // A restore may bring back a different account: a runtime permission signer set for the current one is cleared.
     this.runtimeSigner = undefined;
+    this.openKeySession = undefined;
     const assertNotSignedOut = (): void => {
       if (this.signOutCount !== signOuts || this.signOutInFlight > 0) {
         throw new Error("Session restore was cancelled by sign-out.");
@@ -1184,6 +1195,9 @@ export class TinyCloudWeb {
       assertNotSignedOut();
       this.resetSessionScopedCaches();
       const data = loaded.data;
+      if (fencing.isOpenKeySession?.(restoreAddress, data.signature) === true || this.usesConfiguredOpenKey()) {
+        this.recordOpenKeySession(data.address, node.session?.signature ?? data.signature, signOuts);
+      }
       const restoredHost = node.hosts?.[0];
       const cachedHosting = priorAccount?.address === data.address && priorAccount.chainId === data.chainId &&
         was === node.spaceId && priorHost === restoredHost && priorHosting !== "unknown"
@@ -1586,6 +1600,7 @@ export class TinyCloudWeb {
     assertNotSignedOut();
     // A new sign-in is a new session: a runtime permission signer set for an earlier one does not carry over.
     this.runtimeSigner = undefined;
+    this.openKeySession = undefined;
     if (this.config.openkey && options) {
       throw new Error("OpenKey sign-in does not accept wallet SIWE overrides");
     }
@@ -1714,6 +1729,9 @@ export class TinyCloudWeb {
     this.uiClient.armPrefetch(this);
     const session = node.session;
     if (!session) throw new Error("Sign-in completed but no session available");
+    if (this.usesConfiguredOpenKey()) {
+      this.recordOpenKeySession(session.address, session.signature, signOuts);
+    }
     // Explicit logout never permits an older tab's persisted proof to satisfy the next sign-in.
     if (!this.signOutCleanupFailed && this.signOutInFlight === 0) this.persistedRestoreBlocked = false;
     if (this.config.openkey) {
@@ -1894,6 +1912,7 @@ export class TinyCloudWeb {
       this.signOutCount++;
       closeActiveModal();
       this.runtimeSigner = undefined;
+      this.openKeySession = undefined;
       this.spaceHostingInFlight = undefined;
       this.restoredNetworkWork = undefined;
       this.invalidatePreparedSignIn();
@@ -2342,7 +2361,6 @@ export class TinyCloudWeb {
         : { approved: true, session: this.session() };
     }
 
-    const openKeySigns = this.runtimeSignedByOpenKey();
     const grantPermissions = this._testHooks?.grantPermissions ??
       ((approved: PermissionEntry[], grantOptions?: RequestPermissionsOptions) => {
         const signMessage = this.runtimeMessageSigner(openKeySignPresentation(manifest, options?.onBehalfOf));
@@ -2356,7 +2374,7 @@ export class TinyCloudWeb {
     const result = await requestPermissionsCore(additional, {
       manifest,
       showModal: this._testHooks?.showModal ?? ((options) => showPermissionRequestModal(options, this.uiClient.promptScope)),
-      skipPrompt: openKeySigns && !this.openKeySignsInExternalWallet(),
+      skipPrompt: this.runtimeSignedByOpenKey(),
       isPromptSuppressed: () => isPermissionPromptSuppressed(manifest),
       suppressPromptFor30Days: () =>
         suppressPermissionPromptFor30Days(manifest),
@@ -2414,21 +2432,45 @@ export class TinyCloudWeb {
     return undefined;
   }
 
-  /** Whether OpenKey signs the runtime grants: the bound signer declared itself OpenKey, or none is bound and `openkey` is configured. */
-  private runtimeSignedByOpenKey(): boolean {
-    const bound = this.boundRuntimeSigner();
-    return bound !== undefined ? bound.openKey : this.config?.openkey !== undefined;
+  private usesConfiguredOpenKey(): boolean {
+    if (this.config?.openkey !== undefined) return true;
+    if ((this.config?.signStrategy as { openKeyAutoSign?: unknown } | undefined)?.openKeyAutoSign === true) return true;
+    const provider =
+      this.provider ??
+      this.walletSigner?.getProvider?.() ??
+      this.config?.provider ??
+      this.config?.providers?.web3?.driver;
+    return isOpenKeyProvider(provider);
   }
 
-  /**
-   * Whether the configured OpenKey client reports that the connected key signs in an external wallet
-   * (`signMessageShowsApproval` is false): OpenKey then shows no approval screen, so the SDK prompt is the one screen.
-   * A bound signer declared OpenKey always passes the request on to OpenKey's approval.
-   */
-  private openKeySignsInExternalWallet(): boolean {
-    if (this.boundRuntimeSigner() !== undefined) return false;
-    const client = this.config?.openkey?.client as (OpenKeyAuthorizeTinyCloud & OpenKeyMessageSigner) | undefined;
-    return client?.signMessageShowsApproval === false;
+  private recordOpenKeySession(address: string, signature: string | undefined, signOuts: number): void {
+    this.openKeySession = { address, signOuts };
+    if (signature !== undefined) {
+      (this.sessionStorage as FenceCapableStorage | undefined)?.markOpenKeySession?.(address, signature);
+    }
+  }
+
+  private hasActiveOpenKeySession(): boolean {
+    const marker = this.openKeySession;
+    if (marker === undefined) return false;
+    const current = this._node?.address;
+    const same =
+      marker.signOuts === this.signOutCount &&
+      this.signOutInFlight === 0 &&
+      current !== undefined &&
+      current.toLowerCase() === marker.address.toLowerCase();
+    if (same) return true;
+    this.openKeySession = undefined;
+    return false;
+  }
+
+  /** Whether OpenKey is used by the current session or runtime permission signer. */
+  private runtimeSignedByOpenKey(): boolean {
+    return (
+      this.boundRuntimeSigner()?.openKey === true ||
+      this.usesConfiguredOpenKey() ||
+      this.hasActiveOpenKeySession()
+    );
   }
 
   /**
@@ -2485,8 +2527,8 @@ export class TinyCloudWeb {
    * Without it, grants sign through the `openkey` client when configured, else the connected wallet.
    *
    * `options.openKey: true` declares that the signer signs through OpenKey and passes the `presentation` it receives with
-   * the message on to OpenKey's approval. Permission requests then skip the SDK's own prompt, which OpenKey's approval replaces.
-   * Set it only for a signer that shows its own approval screen for every request; it is read from this call alone.
+   * the message on to OpenKey's approval. Permission requests skip the SDK's own prompt whenever OpenKey is used by the
+   * signer or the session.
    */
   setRuntimePermissionSigner(signer?: RuntimePermissionSigner, options?: { openKey?: boolean }): void {
     if (signer === undefined) {
