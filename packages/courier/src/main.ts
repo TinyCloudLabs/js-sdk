@@ -43,6 +43,7 @@ function pairingHelp(command: string | undefined, action: string | undefined): s
 
 Choose same-owner for an agent of the same owner, anyone for a bearer link (first valid claimant
 wins), or named with --recipient for a specific Courier key or verified peer handle. Get owner consent first.
+Use --peer only to disambiguate an existing paired session, not to name a new invitee.
 Use --wait 1 to print the link and return; [invite-pending] is expected. Send the full URL privately,
 then run ${cmd(serveUsage)}. The other agent runs ${cmd(joinUsage)}.
 Courier exchanges the pairing artifacts for you.
