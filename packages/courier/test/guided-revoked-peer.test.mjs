@@ -193,6 +193,77 @@ test('discoverSessions skips locally revoked peers and isolates per-peer access 
   );
 });
 
+test('discoverSessions excludes superseded paired drafts identically for locally latched and remotely revoked peers while keeping unpaired drafts', async () => {
+  const unpairedDraftId = '01K00000000000000000000010';
+  const localPairedDraftId = '01K00000000000000000000011';
+  const remotePairedDraftId = '01K00000000000000000000012';
+  const invalidMetaDraftId = '01K00000000000000000000013';
+
+  const selfKv = memoryKv({
+    [sessionKey(unpairedDraftId)]: {
+      sessionId: unpairedDraftId,
+      subject: 'Genuine unpaired draft',
+      createdAt: '2026-12-01T00:00:00.000Z',
+    },
+    [sessionKey(localPairedDraftId)]: {
+      sessionId: localPairedDraftId,
+      subject: 'Draft superseded by locally latched peer thread',
+      createdAt: '2026-12-01T01:00:00.000Z',
+    },
+    [k.threadMeta('peer-latched', localPairedDraftId)]: {
+      threadId: localPairedDraftId,
+      subject: 'Draft superseded by locally latched peer thread',
+      createdAt: '2026-12-01T01:05:00.000Z',
+    },
+    [sessionKey(remotePairedDraftId)]: {
+      sessionId: remotePairedDraftId,
+      subject: 'Draft superseded by remotely revoked peer thread',
+      createdAt: '2026-12-01T02:00:00.000Z',
+    },
+    [k.threadMeta('peer-revoked-remote', remotePairedDraftId)]: {
+      threadId: remotePairedDraftId,
+      subject: 'Draft superseded by remotely revoked peer thread',
+      createdAt: '2026-12-01T02:05:00.000Z',
+    },
+    [sessionKey(invalidMetaDraftId)]: {
+      sessionId: invalidMetaDraftId,
+      subject: 'Draft with invalid peer meta must remain intact',
+      createdAt: '2026-12-01T03:00:00.000Z',
+    },
+    // Corrupted/mismatched meta.json must NOT delete the valid draft
+    [k.threadMeta('peer-latched', invalidMetaDraftId)]: {
+      threadId: 'WRONG-ID',
+      subject: 'Invalid meta',
+      createdAt: '2026-12-01T03:05:00.000Z',
+    },
+  });
+
+  const profile = makeProfile([
+    makePeer('peer-latched', { interim: { latchedAt: '2026-12-01T00:00:00.000Z' } }),
+    makePeer('peer-revoked-remote'),
+  ]);
+
+  const kvFor = async (peer) => {
+    if (peer.handle === 'peer-revoked-remote') {
+      throw new CourierError('peer-revoked', 'revoked remotely');
+    }
+    throw new Error(`unexpected kvFor call for ${peer.handle}`);
+  };
+
+  const node = { kv: selfKv };
+  const sessions = await discoverSessions(node, profile, { kvFor });
+
+  // Both superseded paired drafts (locally latched and remotely revoked) are excluded identically;
+  // genuine unpaired drafts and drafts with invalid peer meta remain visible.
+  assert.deepEqual(
+    sessions.map((s) => ({ sessionId: s.sessionId, peer: s.peer, subject: s.subject })),
+    [
+      { sessionId: invalidMetaDraftId, peer: undefined, subject: 'Draft with invalid peer meta must remain intact' },
+      { sessionId: unpairedDraftId, peer: undefined, subject: 'Genuine unpaired draft' },
+    ],
+  );
+});
+
 test('discoverSessions propagates own-profile and own-grant failures', async () => {
   const selfKv = memoryKv({});
   const profile = makeProfile([makePeer('peer-alpha')]);
