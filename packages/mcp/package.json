@@ -74,7 +74,7 @@
     "@tinycloud/node-sdk": "3.19.2",
     "@tinycloud/sdk-core": "3.19.2",
     "@tinycloud/node-sdk-wasm": "1.8.0",
-    "@tinycloud/operations": "0.10.4",
+    "@tinycloud/operations": "0.10.5",
     "@tinycloud/share-envelope": "1.7.0",
     "jose": "6.2.4"
   },

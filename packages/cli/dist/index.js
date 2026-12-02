@@ -16892,11 +16892,15 @@ function readsStdin(argv2) {
   }
   return true;
 }
-function approvalNextLine(created, argv2 = process.argv.slice(2)) {
+function safeRerunPhrase(argv2 = process.argv.slice(2)) {
   const stdin = readsStdin(argv2);
   const command = !stdin && argv2.length > 0 && safeToEcho(argv2) ? `\`${[CLI_NAME17, ...argv2.map(shellWord)].join(" ")}\`` : "this same command";
   const again = stdin ? "again with the same input" : "again";
-  return created ? `Next: send the owner the link above in your reply now. When the owner next writes to you, run ${command} ${again}.` : `Next: if you have not sent the owner the link above yet, send it in your reply now. When the owner next writes to you, run ${command} ${again}.`;
+  return `${command} ${again}`;
+}
+function approvalNextLine(created, argv2 = process.argv.slice(2)) {
+  const rerun = safeRerunPhrase(argv2);
+  return created ? `Next: send the owner the link above in your reply now. When the owner next writes to you, run ${rerun}.` : `Next: if you have not sent the owner the link above yet, send it in your reply now. When the owner next writes to you, run ${rerun}.`;
 }
 var shellWord, WORDS, VALUE_FLAGS, BOOLEAN_FLAGS, isKnown, SOURCE_FILE, PLAIN_VALUE, LONG_TOKEN, JWT_LIKE, safeValue;
 var init_next_line = __esm({
@@ -16904,7 +16908,15 @@ var init_next_line = __esm({
     "use strict";
     shellWord = (arg) => /^[A-Za-z0-9_@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`;
     WORDS = { onboard: true, auth: true, grant: true };
-    VALUE_FLAGS = { "--timeout": true, "--profile": true, "-p": true, "--host": true, "-H": true };
+    VALUE_FLAGS = {
+      "--timeout": true,
+      "--with": true,
+      "--expiry": true,
+      "--profile": true,
+      "-p": true,
+      "--host": true,
+      "-H": true
+    };
     BOOLEAN_FLAGS = {
       "--json": true,
       "--yes": true,
@@ -16919,7 +16931,7 @@ var init_next_line = __esm({
     };
     isKnown = (table, name) => Object.hasOwn(table, name);
     SOURCE_FILE = /^[A-Za-z0-9._/-]{1,64}\.json$/;
-    PLAIN_VALUE = /^[A-Za-z0-9._:@/+ -]{1,64}$/;
+    PLAIN_VALUE = /^[A-Za-z0-9._:@/+, -]{1,64}$/;
     LONG_TOKEN = /^[A-Za-z0-9+/_-]{24,}={0,2}$/;
     JWT_LIKE = /^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*$/;
     safeValue = (value) => PLAIN_VALUE.test(value) && !LONG_TOKEN.test(value) && !JWT_LIKE.test(value);
@@ -17167,22 +17179,28 @@ async function throwRemoteError(profile, entry, response, action) {
   const body = await response.clone().json().catch(() => null);
   const code5 = typeof body?.code === "string" ? body.code : "";
   if (code5 === "expired_request") {
-    await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
-    throw new CLIError("APPROVAL_REQUEST_EXPIRED", "This approval request expired before it was approved. Start a new request.", ExitCode.AUTH_REQUIRED);
+    throw await expiredRequest(profile, entry, true);
   }
   if (code5 === "expired_result") {
     await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
-    throw new CLIError("APPROVAL_RESULT_EXPIRED", "The approved result expired before it was saved. Start a new request.", ExitCode.AUTH_REQUIRED);
+    throw new CLIError(
+      "APPROVAL_RESULT_EXPIRED",
+      `The approved OpenKey result for profile "${profile}" expired before it was saved and has been cleared.`,
+      ExitCode.AUTH_REQUIRED,
+      { hint: `Run ${safeRerunPhrase()} to request a fresh approval.` }
+    );
   }
   if (code5 === "acknowledged") {
     throw new CLIError("APPROVAL_RESULT_ACKNOWLEDGED", "OpenKey has acknowledged this result; its local commit may already be complete.", ExitCode.PENDING);
   }
   if (code5 === "not_found") {
     await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
+    const noun = action === "discover" ? "request" : "result";
     throw new CLIError(
       action === "discover" ? "APPROVAL_REQUEST_NOT_FOUND" : "APPROVAL_RESULT_NOT_FOUND",
-      action === "discover" ? "OpenKey cannot find this approval request." : "OpenKey cannot find this approval result.",
-      ExitCode.AUTH_REQUIRED
+      `The previous OpenKey approval ${noun} for profile "${profile}" is no longer on OpenKey (expired or cleaned up) and has been cleared.`,
+      ExitCode.AUTH_REQUIRED,
+      { hint: `Run ${safeRerunPhrase()} to create a new approval link.` }
     );
   }
   if (code5 === "ack_conflict") throw invalid("OpenKey rejected a conflicting approval ACK intent.");
@@ -17314,11 +17332,21 @@ The link is valid until ${entry.requestExpiresAt}.
   }
 }
 async function expiredRequest(profile, entry, drop) {
-  if (drop) await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
+  const rerun = safeRerunPhrase();
+  if (drop) {
+    await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
+    return new CLIError(
+      "APPROVAL_REQUEST_EXPIRED",
+      `The previous OpenKey approval link for profile "${profile}" expired before it was approved and has been cleared; the next run makes a new request.`,
+      ExitCode.AUTH_REQUIRED,
+      { hint: `Run ${rerun} to create a new approval link.` }
+    );
+  }
   return new CLIError(
     "APPROVAL_REQUEST_EXPIRED",
-    "This approval request expired before it was approved. Run the command again: the next run makes a new request with a new link.",
-    ExitCode.AUTH_REQUIRED
+    `The previous OpenKey approval link for profile "${profile}" passed its expiry and OpenKey could not be reached to confirm whether it was approved.`,
+    ExitCode.AUTH_REQUIRED,
+    { hint: `Run ${rerun} to check once more or start a new link once OpenKey confirms expiry.` }
   );
 }
 async function discoverRefusedAsExpired(entry, response, now) {
@@ -17417,9 +17445,9 @@ async function acquireApprovalRequest(_did, options) {
   let entry = matching[0];
   let isNewRequest = entry === void 0;
   const clock = approvalWait?.now ?? Date.now;
-  let linkWithheld = false;
+  let locallyExpired = false;
   if (entry && !entry.resultRef && !entry.resultEnvelope && clock() >= Date.parse(entry.requestExpiresAt)) {
-    linkWithheld = true;
+    locallyExpired = true;
     if (lapsedPastRetention(entry, clock())) {
       if (approvalWait) throw await expiredRequest(profile, entry, true);
       if (await openKeySaysExpired(entry, signingKey)) {
@@ -17427,7 +17455,7 @@ async function acquireApprovalRequest(_did, options) {
         await updatePending(profile, (items) => items.filter((item) => item.requestId !== staleRequestId));
         entry = void 0;
         isNewRequest = true;
-        linkWithheld = false;
+        locallyExpired = false;
       }
     }
   }
@@ -17463,9 +17491,14 @@ async function acquireApprovalRequest(_did, options) {
     };
     await updatePending(profile, (items) => [...items, entry]);
   }
+  let linkWithheld = false;
   if (!entry.resultRef && !entry.resultEnvelope) {
-    if (!linkWithheld) await showApprovalLink(options, entry);
-    else if (!options.onApprovalRequest) console.error("Checking the saved request with OpenKey...");
+    if (isNewRequest) {
+      await showApprovalLink(options, entry);
+    } else {
+      linkWithheld = true;
+      if (locallyExpired && !options.onApprovalRequest) console.error("Checking the saved request with OpenKey...");
+    }
     if (isNewRequest && approvalWait) throw pendingApproval(entry, approvalWait, true);
   }
   if (!entry.resultEnvelope) {
@@ -17600,6 +17633,7 @@ var init_approval_request = __esm({
     init_scoped_login();
     init_approval_wait();
     init_invitation_key_grant();
+    init_next_line();
     acquisitions = /* @__PURE__ */ new WeakMap();
     approvalWaits = /* @__PURE__ */ new WeakMap();
     renewals = /* @__PURE__ */ new WeakMap();
@@ -36618,7 +36652,8 @@ var approveEmailInviteKey = async (request) => {
 // src/lib/courier-loader.ts
 async function loadCourierEntry() {
   const load = new Function("specifier", "return import(specifier)");
-  return load(new URL("./courier-entry.js", import.meta.url).href);
+  const specifier = import.meta.url.endsWith(".ts") ? new URL("../courier-entry.ts", import.meta.url).href : new URL("./courier-entry.js", import.meta.url).href;
+  return load(specifier);
 }
 
 // src/index.ts
@@ -36830,7 +36865,8 @@ function pinnedHere() {
   return pointer?.base === base5.version && pointer.pinned === true;
 }
 var isFeedWatchDaemon = commandToken === "feed" && subcommandToken === "watch" && !argv.includes("--install-service") && !argv.includes("--uninstall-service") && !argv.includes("--service-status");
-if (selfUpdating && (argv[0] === "courier" || isFeedWatchDaemon || version !== base5.version)) {
+var isUnifiedWatchDaemon = commandToken === "watch" && !argv.includes("--install-service") && !argv.includes("--uninstall-service") && !argv.includes("--service-status");
+if (selfUpdating && (argv[0] === "courier" || isFeedWatchDaemon || isUnifiedWatchDaemon || version !== base5.version)) {
   writeLease(base5.root, { version, courier: argv[0] === "courier" });
 }
 if (argv[0] === "courier") {
