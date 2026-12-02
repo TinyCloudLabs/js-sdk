@@ -99,14 +99,14 @@ export async function discoverSessions(
     for (const key of await listAll(kv, prefix)) {
       const match = /\/threads\/([0-9A-HJKMNP-TV-Z]{26})\/meta\.json$/.exec(key);
       if (!match) continue;
-      const handle = peer ?? /\/to\/([^/]+)\/threads\//.exec(key)?.[1];
-      if (handle && inaccessiblePeers.has(handle)) continue;
       const got = await getJson<ThreadMeta>(kv, key);
       const meta = got?.value;
       if (!isRecord(meta) || meta.threadId !== match[1] || typeof meta.subject !== 'string' || typeof meta.createdAt !== 'string') continue;
-      const identity = `${match[1]}:${handle ?? ''}`;
+      const handle = peer ?? /\/to\/([^/]+)\/threads\//.exec(key)?.[1];
       // A draft and its first real thread are the same session.
       found.delete(match[1]);
+      if (handle && inaccessiblePeers.has(handle)) continue;
+      const identity = `${match[1]}:${handle ?? ''}`;
       found.set(identity, { sessionId: match[1], subject: meta.subject, createdAt: meta.createdAt, ...(handle ? { peer: handle } : {}) });
     }
   };
