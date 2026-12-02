@@ -3477,6 +3477,13 @@ async function loadManifestPermissions(source, profile, options = {}) {
 function appManifestEntries(manifest) {
   return (manifest.permissions ?? []).filter((entry) => entry !== null && typeof entry === "object").map((entry) => appManifestEntry(entry, manifest));
 }
+function appManifestPath(entry, appId) {
+  const skip = entry.skipPrefix === true || normalizeService(entry.service) === ENCRYPTION_PERMISSION_SERVICE;
+  if (!skip && appId === "") {
+    throw new CLIError("INVALID_MANIFEST", "Manifest app_id must not be empty.", ExitCode.USAGE_ERROR);
+  }
+  return applyPrefix(appId, entry.path ?? "", skip);
+}
 function appManifestEntry(entry, manifest) {
   const service = normalizeService(String(entry.service ?? ""));
   const path = String(entry.path ?? "");
@@ -3489,7 +3496,7 @@ function appManifestEntry(entry, manifest) {
   return {
     service,
     space: ownSpace ?? String(manifest.space ?? "applications"),
-    path: encryption || entry.skipPrefix === true ? path : prefixAppManifestPath(path, manifest.app_id),
+    path: appManifestPath({ service, path, skipPrefix: entry.skipPrefix === true }, manifest.app_id),
     actions,
     ...Array.isArray(entry.caveats) ? { caveats: entry.caveats } : {}
   };
@@ -3676,11 +3683,6 @@ function splitSpaceAndPath(input) {
     space: input.slice(0, colon),
     path: input.slice(colon + 1)
   };
-}
-function prefixAppManifestPath(path, appId) {
-  const slash = path.indexOf("/");
-  if (slash === -1) return `${appId}/${path}`;
-  return `${path.slice(0, slash)}/${appId}/${path.slice(slash + 1)}`;
 }
 function serviceFromActions(actions) {
   const first = actions[0] ?? "tinycloud.unknown/read";
@@ -43116,6 +43118,8 @@ async function deliverFeedWebhook(config, response, options = {}) {
 
 // src/feed/connection.ts
 init_errors();
+var FEED_PREFIX = "xyz.tinycloud.tinychat/feed";
+var FEED_REGISTRY = "xyz.tinycloud.tinychat/home_feed";
 function value(result) {
   if (!result.ok) throw cliErrorFromService(result.error);
   return result.data;
@@ -43463,7 +43467,7 @@ import {
   restoreFeedRecords
 } from "@tinycloud/sdk-services/feed";
 var OWNER_RESOURCE = "xyz.tinycloud.tinychat/home_feed";
-var FEED_PREFIX = "xyz.tinycloud.tinychat/feed";
+var FEED_PREFIX2 = "xyz.tinycloud.tinychat/feed";
 var ARCHIVE_SCHEMA = `CREATE TABLE IF NOT EXISTS feed_owner_imports (
   source_space_id TEXT NOT NULL, namespace TEXT NOT NULL, snapshot_id TEXT NOT NULL,
   bundle_json TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -43647,7 +43651,7 @@ async function verifyRegistry(owner, publishers) {
   for (const raw of result.rows) {
     const row = registryRow.parse(raw);
     if (registered.has(row[0])) refuse4();
-    const expected = value2(feedResourceNames(FEED_PREFIX, row[0]));
+    const expected = value2(feedResourceNames(FEED_PREFIX2, row[0]));
     if (row[3] !== expected.outputResource || row[4] !== expected.responseResource) refuse4();
     for (const resource of [row[3], row[4]]) {
       const basename7 = resource.split("/").at(-1);
@@ -44050,8 +44054,6 @@ async function copyCardMdToAgent(master, agentResponses) {
 }
 
 // src/commands/feed.ts
-var FEED_PREFIX2 = "xyz.tinycloud.tinychat/feed";
-var REGISTRY = "xyz.tinycloud.tinychat/home_feed";
 function value3(result) {
   if (!result.ok) throw cliErrorFromService(result.error);
   return result.data;
@@ -44062,7 +44064,7 @@ async function context(command) {
   const node = await ensureAuthenticated(profile);
   const space = await resolveFeedSpace(node.spaceId, opts.space ?? "applications", profile.profile);
   if (!space) throw new Error("Feed requires an explicit owner space");
-  const resources = value3(feedResourceNames2(FEED_PREFIX2, opts.agent));
+  const resources = value3(feedResourceNames2(FEED_PREFIX, opts.agent));
   const sql2 = node.sqlForSpace(space);
   return {
     profile,
@@ -44091,7 +44093,7 @@ function registerFeedCommand(program) {
   const feed = program.command("feed").description("SQLite agent cards, owner responses and durable runtime handoff").addHelpText("after", `
 Owner connection provisions separate output and response databases and activates one
 bundled delegation. Agent labels and tokens select resources, never confer authority.
-TinyCloud One's owner grant uses ${FEED_PREFIX2}/ (trailing slash namespace); agent grants
+TinyCloud One's owner grant uses ${FEED_PREFIX}/ (trailing slash namespace); agent grants
 name exact output, response and response-hook resources. No agent schema or response write.
 
 publish/respond/message/handling read JSON files carrying full card/revision/issuance
@@ -44172,7 +44174,7 @@ slash prefix and output are explicit; source get/sync grants are separate from f
         output: { spaceId: space, database: resources.outputResource },
         responses: { spaceId: space, database: resources.responseResource }
       };
-      const delegation = await connectFeedAgent(sql2.db(REGISTRY), source, async () => {
+      const delegation = await connectFeedAgent(sql2.db(FEED_REGISTRY), source, async () => {
         value3(await initializeFeedDatabases2({ output: output2, responses }));
         await copyCardMdToAgent(sql2.db(CARD_MD_RESOURCE), responses);
         const expiry = parseExpiry3(options.expiry).getTime() - Date.now();
@@ -44191,7 +44193,7 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
 `).action(async (options, command) => {
     try {
       const { node, sql: sql2, profile } = await context(command);
-      outputJson(await disconnectFeedAgent(sql2.db(REGISTRY), options.agent, async (cid) => {
+      outputJson(await disconnectFeedAgent(sql2.db(FEED_REGISTRY), options.agent, async (cid) => {
         await revokeIssuedDelegation(node, profile, cid);
       }));
     } catch (error) {
@@ -44332,7 +44334,7 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
       const runner = options.runner === void 0 ? void 0 : parseFeedRunner(options.runner);
       if (serviceAction !== void 0) {
         clearInterval(alive);
-        value3(feedResourceNames2(FEED_PREFIX2, options.agent));
+        value3(feedResourceNames2(FEED_PREFIX, options.agent));
         const globals = command.optsWithGlobals();
         const resolvedProfile = await ProfileManager.resolveContext(globals, { storedSession: "unused" });
         const profileDir = namedProfilePath4(resolvedProfile.profile);
@@ -45090,6 +45092,7 @@ function registerKeysCommand(program, deps = defaultDeps) {
 }
 
 // src/commands/manifest.ts
+init_permissions();
 init_profiles();
 init_sdk();
 init_space();
@@ -45103,7 +45106,7 @@ import { readFile as readFile17 } from "fs/promises";
 var DEFAULT_APP_SPACE = "applications";
 function registerManifestCommand(program) {
   const manifest = program.command("manifest").description("Inspect TinyCloud app manifests");
-  manifest.command("resolve <source>").description("Resolve a manifest file or URL to its effective space, paths, and DB basenames").addHelpText("after", `
+  manifest.command("resolve <source>").description("Resolve a manifest file or URL to its effective space, paths, and SQL databases").addHelpText("after", `
 
 Examples:
   $ ${CLI_NAME29} manifest resolve ./manifest.json
@@ -45113,7 +45116,7 @@ What it shows:
   - app_id, name, manifest_version
   - effective space name (default: "applications") and full space URI for the active profile
   - per-permission: service, fully-qualified path, actions
-  - inferred SQL database basenames for sql/<db>/... paths
+  - SQL database names: each tinycloud.sql path that names one database (a trailing slash names a namespace)
 
 This command is read-only and does NOT contact the node \u2014 it just resolves
 the manifest against the active profile's address/chain so you know which
@@ -45136,12 +45139,12 @@ the manifest against the active profile's address/chain so you know which
       const spaceUri = await resolveSpaceUri(spaceName, ctx.profile);
       const knowledgeRoot = resolveManifestKnowledgeRoot2(parsed.knowledge);
       const permissions = (parsed.permissions ?? []).map((p) => {
-        const resolvedPath = p.skipPrefix ? p.path : prefixWithAppId(p.path, parsed.app_id);
+        const resolvedPath = appManifestPath(p, parsed.app_id);
         return {
           service: p.service,
           path: resolvedPath,
           actions: p.actions,
-          sqlDb: extractSqlDbName(resolvedPath)
+          sqlDb: sqlDatabaseName(p.service, resolvedPath)
         };
       });
       const sqlDbs = unique2(
@@ -45215,19 +45218,9 @@ async function loadManifestSource2(source) {
   }
   return readFile17(source, "utf8");
 }
-function prefixWithAppId(path, appId) {
-  const slash = path.indexOf("/");
-  if (slash === -1) return `${appId}/${path}`;
-  const head = path.slice(0, slash);
-  const tail = path.slice(slash + 1);
-  return `${head}/${appId}/${tail}`;
-}
-function extractSqlDbName(path) {
-  if (!path.startsWith("sql/")) return void 0;
-  const rest = path.slice(4);
-  const segments = rest.split("/");
-  if (segments.length < 2) return rest;
-  return segments.slice(0, -1).join("/");
+function sqlDatabaseName(service, path) {
+  if (service !== "tinycloud.sql" && service !== "sql") return void 0;
+  return path === "" || path.endsWith("/") ? void 0 : path;
 }
 function unique2(arr) {
   return Array.from(new Set(arr));
@@ -58754,7 +58747,7 @@ function readTarballFiles(tgz, wanted) {
 }
 
 // src/lib/provenance.ts
-var REGISTRY2 = "https://registry.npmjs.org";
+var REGISTRY = "https://registry.npmjs.org";
 var RELEASE_IDENTITY = {
   certificateIssuer: "https://token.actions.githubusercontent.com",
   certificateIdentityURI: "https://github.com/TinyCloudLabs/js-sdk/.github/workflows/changesets.yml@refs/heads/master",
@@ -58909,7 +58902,7 @@ function isRegistryTarball(resolved, name) {
   } catch {
     return false;
   }
-  return url.origin === REGISTRY2 && url.search === "" && url.hash === "" && url.pathname.startsWith(`/${name}/-/`) && url.pathname.endsWith(".tgz") && !url.pathname.slice(name.length + 4).includes("/");
+  return url.origin === REGISTRY && url.search === "" && url.hash === "" && url.pathname.startsWith(`/${name}/-/`) && url.pathname.endsWith(".tgz") && !url.pathname.slice(name.length + 4).includes("/");
 }
 function sha512Base64(data) {
   return createHash9("sha512").update(data).digest("base64");
@@ -58985,10 +58978,10 @@ function npmRegistry(timeoutMs = 3e4) {
   };
   return {
     async manifest(name, version) {
-      return await expect(`${REGISTRY2}/${packageUrlPath(name)}/${version}`);
+      return await expect(`${REGISTRY}/${packageUrlPath(name)}/${version}`);
     },
     async attestations(name, version) {
-      const { status, body } = await getJson(`${REGISTRY2}/-/npm/v1/attestations/${packageUrlPath(name)}@${version}`, timeoutMs);
+      const { status, body } = await getJson(`${REGISTRY}/-/npm/v1/attestations/${packageUrlPath(name)}@${version}`, timeoutMs);
       if (status === 404) return null;
       if (status !== 200 || !body || typeof body !== "object" || !("attestations" in body) || !Array.isArray(body.attestations)) {
         throw new Error(`attestations for ${name}@${version} returned ${status}`);
@@ -58996,7 +58989,7 @@ function npmRegistry(timeoutMs = 3e4) {
       return body.attestations;
     },
     keys() {
-      keys ??= expect(`${REGISTRY2}/-/npm/v1/keys`).then((body) => {
+      keys ??= expect(`${REGISTRY}/-/npm/v1/keys`).then((body) => {
         if (!body || typeof body !== "object" || !("keys" in body) || !Array.isArray(body.keys)) throw new Error("registry keys unreadable");
         return body.keys;
       });
@@ -59004,14 +58997,14 @@ function npmRegistry(timeoutMs = 3e4) {
     },
     async publishedAt(name, version) {
       let packument = packuments.get(name);
-      if (!packument) packuments.set(name, packument = expect(`${REGISTRY2}/${packageUrlPath(name)}`));
+      if (!packument) packuments.set(name, packument = expect(`${REGISTRY}/${packageUrlPath(name)}`));
       const body = await packument;
       const time = body && typeof body === "object" && "time" in body && body.time && typeof body.time === "object" && version in body.time ? Date.parse(String(body.time[version])) : NaN;
       if (!Number.isFinite(time)) throw new Error(`no publish time for ${name}@${version}`);
       return time;
     },
     async tarball(name, version) {
-      const url = `${REGISTRY2}/${name}/-/${name.split("/").pop()}-${version}.tgz`;
+      const url = `${REGISTRY}/${name}/-/${name.split("/").pop()}-${version}.tgz`;
       const response = await fetch(url, { signal: AbortSignal.timeout(Math.max(timeoutMs, 12e4)) });
       if (response.status !== 200) throw new Error(`${url} returned ${response.status}`);
       return new Uint8Array(await response.arrayBuffer());
@@ -59349,7 +59342,7 @@ function productionDeps(root, base6, registry, verifyBundle, log, fetchedTags) {
       tarball: (name, version) => registry.tarball(name, version),
       async distTags() {
         if (fetchedTags) return fetchedTags;
-        const response = await fetch(`${REGISTRY2}/-/package/${packageUrlPath(CLI_PACKAGE)}/dist-tags`, { signal: AbortSignal.timeout(3e4) });
+        const response = await fetch(`${REGISTRY}/-/package/${packageUrlPath(CLI_PACKAGE)}/dist-tags`, { signal: AbortSignal.timeout(3e4) });
         if (!response.ok) throw new Error(`dist-tags returned ${response.status}`);
         const tags = stringEntries(await response.json());
         if (!tags) throw new Error("dist-tags unreadable");
@@ -59367,12 +59360,12 @@ function productionDeps(root, base6, registry, verifyBundle, log, fetchedTags) {
         "--no-audit",
         "--no-fund",
         "--registry",
-        `${REGISTRY2}/`
+        `${REGISTRY}/`
       ], directory, 5 * 60 * 1e3);
       if (result.code !== 0) throw new Error(`npm install --package-lock-only exited ${result.code}: ${result.stderr.trim().split("\n").slice(-3).join(" ")}`);
     },
     async install(directory) {
-      const result = await runNpm(["ci", "--ignore-scripts", "--no-audit", "--no-fund", "--registry", `${REGISTRY2}/`], directory, 15 * 60 * 1e3);
+      const result = await runNpm(["ci", "--ignore-scripts", "--no-audit", "--no-fund", "--registry", `${REGISTRY}/`], directory, 15 * 60 * 1e3);
       if (result.code !== 0) throw new Error(`npm ci exited ${result.code}: ${result.stderr.trim().split("\n").slice(-3).join(" ")}`);
     },
     async run(bin, args) {
