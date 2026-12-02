@@ -33,15 +33,12 @@ import {
   validateServiceName,
 } from "../feed/service.js";
 import { deliverFeedWebhook, resolveFeedWebhookConfig } from "../feed/webhook.js";
-import { connectFeedAgent, feedAgentPermissions } from "../feed/connection.js";
+import { connectFeedAgent, feedAgentPermissions, FEED_PREFIX, FEED_REGISTRY } from "../feed/connection.js";
 import { disconnectFeedAgent } from "../feed/disconnect.js";
 import { revokeIssuedDelegation } from "./delegation.js";
 import { exportFeedRawSnapshot } from "../feed/export.js";
 import { importFeedPreparedBundle } from "../feed/import.js";
 import { CARD_MD_RESOURCE, DEFAULT_CARD_MD, cardMdChangedText, cardMdOrDefaultForPublish, copyCardMdToAgent, markDefault, rememberCardMdVersion } from "../feed/card-md.js";
-
-const FEED_PREFIX = "xyz.tinycloud.tinychat/feed";
-const REGISTRY = "xyz.tinycloud.tinychat/home_feed";
 
 function value<T>(result: Result<T>): T {
   if (!result.ok) throw cliErrorFromService(result.error);
@@ -171,7 +168,7 @@ slash prefix and output are explicit; source get/sync grants are separate from f
           output: { spaceId: space, database: resources.outputResource },
           responses: { spaceId: space, database: resources.responseResource },
         };
-        const delegation = await connectFeedAgent(sql.db(REGISTRY), source, async () => {
+        const delegation = await connectFeedAgent(sql.db(FEED_REGISTRY), source, async () => {
           value(await initializeFeedDatabases({ output, responses }));
           // The agent has the owner's card.md from its first read, not from the Feed's next open.
           await copyCardMdToAgent(sql.db(CARD_MD_RESOURCE), responses);
@@ -192,7 +189,7 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
     .action(async (options, command) => {
       try {
         const { node, sql, profile } = await context(command);
-        outputJson(await disconnectFeedAgent(sql.db(REGISTRY), options.agent, async (cid) => {
+        outputJson(await disconnectFeedAgent(sql.db(FEED_REGISTRY), options.agent, async (cid) => {
           await revokeIssuedDelegation(node, profile, cid);
         }));
       } catch (error) { return handleError(error); }
