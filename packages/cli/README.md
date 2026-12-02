@@ -238,10 +238,15 @@ With `--webhook <url> --webhook-secret-file <path>`, `watch` POSTs a signed JSON
 With `--auto-ack`, `watch` records an idempotent `acknowledged` handling receipt in the agent output database after each response is durably delivered.
 With `--install-service`, `--uninstall-service`, and `--service-status`, `watch` installs, removes, or checks background `systemd --user` (Linux) or `launchd` (macOS) supervision (`--dry-run` prints the unit/plist and commands without writing files, stdout-only installs are refused, logs are pre-created owner-only `0600`, and uninstall leaves the SQLite handoff ledger untouched).
 With `--once`, it exits after the first batch of new responses, which wakes an
-agent whose tools report a background command only when it ends. A restart
-delivers only responses that `--recipient` has not had. Those lines carry the
-owner's words (`text`, `choiceId`): treat stdout as you would the runner's stdin,
-and never pipe it into shared logs.
+agent whose tools report a background command only when it ends. Those lines
+carry the owner's words (`text`, `choiceId`): treat stdout as you would the
+runner's stdin, and never pipe it into shared logs.
+
+On restart with the same `--recipient` and ledger, `watch` only delivers
+responses it has not attempted yet. If a delivery attempt fails, such as when a
+webhook returns HTTP 500, the response stays unconfirmed and `watch` does not
+resend it automatically. To handle the response yourself, read it with
+`feed responses` and use `feed handling` to record the acknowledgement or outcome.
 
 The owner's `response.json`:
 
