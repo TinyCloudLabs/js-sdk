@@ -17,6 +17,34 @@ import { theme } from "../output/theme.js";
 
 type KnowledgeResult = OperationResult<unknown>;
 
+export interface KnowledgeListCommandOutput {
+  apps: { app_id: string; name?: string; root: string; has_index: boolean; concepts: string[] }[];
+  truncated: boolean;
+}
+
+/** Write human `knowledge list` output and always emit a truncation warning when keys exceeded the listing bound. */
+export function writeKnowledgeListOutput(
+  output: KnowledgeListCommandOutput,
+  writeStdout: (chunk: string) => unknown = (chunk) => process.stdout.write(chunk),
+  writeStderr: (chunk: string) => unknown = (chunk) => process.stderr.write(chunk),
+): void {
+  if (output.apps.length === 0) {
+    writeStdout(theme.muted("No installed apps with a knowledge bundle found.") + "\n");
+  } else {
+    // App ids and names are written by other parties: the renderer escapes them.
+    writeStdout(
+      formatTable(["App ID", "Name", "Root", "Concepts"], knowledgeListRows(output.apps)) + "\n",
+    );
+  }
+  if (output.truncated) {
+    writeStderr(
+      theme.warn(
+        `The applications space has more keys than one listing covers; some apps may be missing. Run \`${CLI_NAME} knowledge list --app <app_id>\` to check a specific app.`,
+      ) + "\n",
+    );
+  }
+}
+
 export function registerKnowledgeCommand(program: Command): void {
   const knowledge = program
     .command("knowledge")
@@ -38,25 +66,12 @@ export function registerKnowledgeCommand(program: Command): void {
             appId === undefined ? {} : { app_id: appId },
           ));
         if (result.status !== "ok") throw knowledgeFailure(result, ctx.profile, appId);
-        const output = result.output as {
-          apps: { app_id: string; name?: string; root: string; has_index: boolean; concepts: string[] }[];
-          truncated: boolean;
-        };
+        const output = result.output as KnowledgeListCommandOutput;
         if (shouldOutputJson()) {
           outputJson(result.output);
           return;
         }
-        if (output.apps.length === 0) {
-          process.stdout.write(theme.muted("No installed apps with a knowledge bundle found.") + "\n");
-          return;
-        }
-        // App ids and names are written by other parties: the renderer escapes them.
-        process.stdout.write(
-          formatTable(["App ID", "Name", "Root", "Concepts"], knowledgeListRows(output.apps)) + "\n",
-        );
-        if (output.truncated) {
-          process.stderr.write(theme.warn("The applications space has more keys than one listing covers; some apps may be missing.") + "\n");
-        }
+        writeKnowledgeListOutput(output);
       } catch (error) {
         return handleError(error);
       }
