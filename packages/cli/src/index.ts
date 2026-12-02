@@ -294,7 +294,11 @@ const isFeedWatchDaemon = commandToken === "feed"
   && !argv.includes("--install-service")
   && !argv.includes("--uninstall-service")
   && !argv.includes("--service-status");
-if (selfUpdating && (argv[0] === "courier" || isFeedWatchDaemon || version !== base.version)) {
+const isUnifiedWatchDaemon = commandToken === "watch"
+  && !argv.includes("--install-service")
+  && !argv.includes("--uninstall-service")
+  && !argv.includes("--service-status");
+if (selfUpdating && (argv[0] === "courier" || isFeedWatchDaemon || isUnifiedWatchDaemon || version !== base.version)) {
   writeLease(base.root, { version, courier: argv[0] === "courier" });
 }
 

@@ -18,6 +18,14 @@ export {
 export type { Profile, StoredPeer, AgentKey, OwnerGrant } from './profile.js';
 export type { DelegateRequest, GrantPayload } from './grant.js';
 export * from './watch.js';
+export {
+  isCourierHomeConfigured,
+  projectCourierNotice,
+  watchCourierEvents,
+  type CourierWatchEvent,
+  type CourierWatchEventType,
+  type WatchCourierEventsOptions,
+} from './watch-cmd.js';
 export * from './wake.js';
 export * from './service.js';
 export * from './canonical.js';

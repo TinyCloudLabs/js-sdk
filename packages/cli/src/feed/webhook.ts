@@ -322,17 +322,18 @@ export function buildFeedWebhookEnvelope(
   };
 }
 
-export function signFeedWebhook(options: {
+export function signWebhookPayload(options: {
   readonly format: FeedWebhookFormat;
   readonly secret: string;
-  readonly responseId: string;
+  readonly deliveryToken: string;
+  readonly openbotPrefix: string;
   readonly body: string;
   readonly timestampSeconds?: number;
 }): Record<string, string> {
   const ts = String(options.timestampSeconds ?? Math.floor(Date.now() / 1000));
-  const token = sanitizeHeaderToken(options.responseId);
+  const token = sanitizeHeaderToken(options.deliveryToken);
   if (options.format === "openbot") {
-    const deliveryId = `feed-${token}`;
+    const deliveryId = `${sanitizeHeaderToken(options.openbotPrefix)}-${token}`;
     const digest = createHmac("sha256", Buffer.from(options.secret, "utf8"))
       .update(`${ts}.${deliveryId}.${options.body}`, "utf8")
       .digest("hex");
@@ -354,6 +355,23 @@ export function signFeedWebhook(options: {
   };
 }
 
+export function signFeedWebhook(options: {
+  readonly format: FeedWebhookFormat;
+  readonly secret: string;
+  readonly responseId: string;
+  readonly body: string;
+  readonly timestampSeconds?: number;
+}): Record<string, string> {
+  return signWebhookPayload({
+    format: options.format,
+    secret: options.secret,
+    deliveryToken: options.responseId,
+    openbotPrefix: "feed",
+    body: options.body,
+    timestampSeconds: options.timestampSeconds,
+  });
+}
+
 function classifyFetchError(error: unknown, timedOut: boolean, callerAborted: boolean): string {
   if (timedOut) return "timeout";
   if (callerAborted) return "aborted";
@@ -373,13 +391,17 @@ function defaultWarning(line: string): void {
 }
 
 /**
- * Deliver one feed response over HTTP POST with HMAC signatures.
- * HTTP 2xx confirms delivery; any other outcome returns "unconfirmed" so the
- * durable ledger preserves at-most-once semantics without automatic resends.
+ * Deliver one serialized JSON envelope over HTTP POST with HMAC signatures.
+ * HTTP 2xx confirms delivery; redirects are rejected and response bodies are never read or logged.
  */
-export async function deliverFeedWebhook(
+export async function deliverSignedWebhookPayload(
   config: FeedWebhookConfig,
-  response: FeedResponse,
+  payload: {
+    readonly deliveryToken: string;
+    readonly openbotPrefix: string;
+    readonly body: string;
+    readonly warningLabel: string;
+  },
   options: DeliverFeedWebhookOptions = {},
 ): Promise<"delivered" | "unconfirmed"> {
   const timeoutMs = options.timeoutMs ?? FEED_WEBHOOK_TIMEOUT_MS;
@@ -402,17 +424,16 @@ export async function deliverFeedWebhook(
   try {
     await verifyLocalhostLoopback(config.url, options.lookupImpl);
   } catch {
-    warn(`feed watch: webhook delivery failed for response ${safeInline(response.responseId)} (loopback check failed)`);
+    warn(`${payload.warningLabel} (loopback check failed)`);
     return "unconfirmed";
   }
 
-  const envelope = buildFeedWebhookEnvelope(response, now);
-  const body = JSON.stringify(envelope);
-  const headers = signFeedWebhook({
+  const headers = signWebhookPayload({
     format: config.format,
     secret: config.secret,
-    responseId: response.responseId,
-    body,
+    deliveryToken: payload.deliveryToken,
+    openbotPrefix: payload.openbotPrefix,
+    body: payload.body,
     timestampSeconds: Math.floor(now().getTime() / 1000),
   });
 
@@ -434,7 +455,7 @@ export async function deliverFeedWebhook(
         "content-type": "application/json",
         ...headers,
       },
-      body,
+      body: payload.body,
       redirect: "error",
       signal: controller.signal,
     });
@@ -446,14 +467,38 @@ export async function deliverFeedWebhook(
     if (reply.status >= 200 && reply.status < 300) {
       return "delivered";
     }
-    warn(`feed watch: webhook delivery failed for response ${safeInline(response.responseId)} (status ${reply.status})`);
+    warn(`${payload.warningLabel} (status ${reply.status})`);
     return "unconfirmed";
   } catch (error) {
     const reason = classifyFetchError(error, timedOut, options.signal?.aborted === true);
-    warn(`feed watch: webhook delivery failed for response ${safeInline(response.responseId)} (${reason})`);
+    warn(`${payload.warningLabel} (${reason})`);
     return "unconfirmed";
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener("abort", onAbort);
   }
+}
+
+/**
+ * Deliver one feed response over HTTP POST with HMAC signatures.
+ * HTTP 2xx confirms delivery; any other outcome returns "unconfirmed" so the
+ * durable ledger preserves at-most-once semantics without automatic resends.
+ */
+export async function deliverFeedWebhook(
+  config: FeedWebhookConfig,
+  response: FeedResponse,
+  options: DeliverFeedWebhookOptions = {},
+): Promise<"delivered" | "unconfirmed"> {
+  const now = options.now ?? (() => new Date());
+  const envelope = buildFeedWebhookEnvelope(response, now);
+  return deliverSignedWebhookPayload(
+    config,
+    {
+      deliveryToken: response.responseId,
+      openbotPrefix: "feed",
+      body: JSON.stringify(envelope),
+      warningLabel: `feed watch: webhook delivery failed for response ${safeInline(response.responseId)}`,
+    },
+    { ...options, now },
+  );
 }
