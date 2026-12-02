@@ -1,5 +1,30 @@
 # @tinycloud/cli
 
+## 1.13.0
+
+### Minor Changes
+
+- 01d6a21: Add unified `tinycloud watch` profile watcher and background service daemon covering `feed`, `courier`, and `auth` event sources through a single versioned event envelope, durable metadata-only SQLite ledger, and shared stdout, runner, or signed webhook sink.
+  - `tinycloud watch` auto-includes configured sources when `--sources` is omitted (`auth` when the profile is configured, `feed` when `--agent` is provided, and `courier` when `$COURIER_HOME` / `~/.courier` or `--courier-home` is initialized) and fails fast with setup guidance when an unconfigured source is explicitly requested.
+  - `auth` monitors local session renewal ceilings (`renewsUntil`) and delegation expirations read-only on startup and every 15 minutes, emitting deduplicated `24h` (skipped when initial lifetime is under 24 hours), `2h`, and `expired` milestones, and optionally publishing a metadata-only `information` warning card to the agent's Feed on the `24h` milestone when Feed output is configured and authorized.
+  - `courier` runs `@tinycloud/courier`'s read-only event stream (`watchCourierEvents` with `notifyOnly: true`) in its own `$COURIER_HOME` trust domain and emits metadata-only event summaries without spawning nested wake commands or copying message bodies.
+  - `tinycloud watch --install-service` / `--uninstall-service` / `--service-status` installs and manages `systemd --user` (`tinycloud-watch-<name>.service`) or `launchd` (`xyz.tinycloud.watch.<name>`) daemons with hardened `0600`/`0700` state and log files. On first run for an agent, `feed` performs a one-time non-destructive import of delivered/unconfirmed rows from any legacy `feed-<agent>.sqlite` ledger to prevent duplicate redeliveries across cutover while keeping `tinycloud feed watch` backwards-compatible.
+
+  Details: TC-2205
+
+### Patch Changes
+
+- 8d747c6: Stream-filter `knowledge list` across pages past 10k non-knowledge keys, add a cursor-cycle guard and registry prefix fallback when truncated, and always warn on `stderr` when truncated.
+
+  Details: TC-4506
+
+- c51ed1a: Defer resumed approval-link display until OpenKey confirms the request is still open (`202`), add self-contained rerun hints for exit-3 approval errors and `--with`/`--expiry` echo support, and recover unrestorable sessions in `tinycloud onboard`.
+
+  Details: TC-4507
+
+- Updated dependencies [8d747c6]
+  - @tinycloud/operations@0.10.5
+
 ## 1.12.1
 
 ### Patch Changes

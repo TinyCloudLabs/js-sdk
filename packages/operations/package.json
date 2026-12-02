@@ -1,6 +1,6 @@
 {
   "name": "@tinycloud/operations",
-  "version": "0.10.4",
+  "version": "0.10.5",
   "description": "TinyCloud shared operations contracts and runtime",
   "author": "TinyCloud, Inc.",
   "license": "EGPL",
