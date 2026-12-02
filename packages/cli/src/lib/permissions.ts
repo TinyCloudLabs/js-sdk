@@ -536,6 +536,20 @@ function appManifestEntries(manifest: Record<string, unknown>): PermissionEntry[
 }
 
 /**
+ * The path an app-manifest permission is requested at: `<app id>/<path>`, the SDK's rule (sdk-core `applyPrefix`), unless
+ * `skipPrefix` or an encryption entry (a network, never a path under the app). `tinycloud manifest resolve` shows this
+ * same path, so what it prints is what the sign-in asks for.
+ */
+export function appManifestPath(entry: { service: string; path?: string; skipPrefix?: boolean }, appId: string): string {
+  const skip = entry.skipPrefix === true || normalizeService(entry.service) === ENCRYPTION_PERMISSION_SERVICE;
+  if (!skip && appId === "") {
+    // applyPrefix leaves a path unprefixed under an empty prefix, which would ask for it outside the app's folder.
+    throw new CLIError("INVALID_MANIFEST", "Manifest app_id must not be empty.", ExitCode.USAGE_ERROR);
+  }
+  return applyPrefix(appId, entry.path ?? "", skip);
+}
+
+/**
  * One app-manifest permission as it will be requested. Paths get the app prefix unless `skipPrefix`. An encryption
  * entry names a network, not a path in a space, so the prefix never applies (as in sdk-core resolveManifest), and its
  * network is its own `space`, else the manifest's. The device check and the login resolve the same entry.
@@ -554,7 +568,7 @@ function appManifestEntry(entry: Record<string, unknown>, manifest: Record<strin
   return {
     service,
     space: ownSpace ?? String(manifest.space ?? "applications"),
-    path: applyPrefix(manifest.app_id as string, path, encryption || entry.skipPrefix === true),
+    path: appManifestPath({ service, path, skipPrefix: entry.skipPrefix === true }, manifest.app_id as string),
     actions,
     ...(Array.isArray(entry.caveats) ? { caveats: entry.caveats as PermissionEntry["caveats"] } : {}),
   };

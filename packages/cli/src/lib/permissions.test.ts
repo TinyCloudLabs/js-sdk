@@ -82,6 +82,7 @@ const {
   loadLocalGrantArtifacts,
   localGrantArtifactsPath,
   loadManifestPermissions,
+  appManifestPath,
   resolvePermissionSpaces,
 } = await import("./permissions.js");
 
@@ -681,17 +682,30 @@ describe("an app manifest grants the paths `feed connect` writes", () => {
     ];
   };
 
+  const feedEntries = [
+    { service: "tinycloud.sql", path: "home_feed", actions: sqlActions },
+    { service: "tinycloud.sql", path: "feed/", actions: sqlActions },
+    { service: "tinycloud.hooks", path: `sql/${FEED_PREFIX}/`, skipPrefix: true, actions: ["tinycloud.hooks/subscribe"] },
+  ];
+
   test("the manifest spelling `feed/` resolves to the namespace connect writes, not `feed/<app id>/`", async () => {
-    const permissions = await loadManifestPermissions(
-      feedManifest([
-        { service: "tinycloud.sql", path: "home_feed", actions: sqlActions },
-        { service: "tinycloud.sql", path: "feed/", actions: sqlActions },
-        { service: "tinycloud.hooks", path: `sql/${FEED_PREFIX}/`, skipPrefix: true, actions: ["tinycloud.hooks/subscribe"] },
-      ]),
-      "default", { allowLogicalSpaces: true },
-    );
+    const permissions = await loadManifestPermissions(feedManifest(feedEntries), "default", { allowLogicalSpaces: true });
     expect(permissions.filter((permission) => permission.service === "tinycloud.sql").map((permission) => permission.path))
       .toEqual([FEED_REGISTRY, `${FEED_PREFIX}/`]);
     expect(isCapabilitySubset(connectNeeds(), permissions)).toMatchObject({ subset: true, missing: [] });
+  });
+
+  // `tinycloud manifest resolve` prints appManifestPath, so it must be the path the sign-in requests.
+  test("the path `manifest resolve` prints is the path the sign-in requests", async () => {
+    const permissions = await loadManifestPermissions(feedManifest(feedEntries), "default", { allowLogicalSpaces: true });
+    const printed = feedEntries.map((entry) => appManifestPath(entry, "xyz.tinycloud.tinychat"));
+    expect(permissions.filter((permission) => permission.service !== "tinycloud.capabilities").map((permission) => permission.path))
+      .toEqual(printed);
+  });
+
+  test("an empty app_id is refused instead of requesting the path outside the app's folder", async () => {
+    await expect(loadManifestPermissions(
+      manifestSource({ app_id: "", space: "applications", permissions: feedEntries }), "default", { allowLogicalSpaces: true },
+    )).rejects.toMatchObject({ code: "INVALID_MANIFEST" });
   });
 });
