@@ -22,6 +22,7 @@ import {
   writeJsonAtomic,
 } from "@tinycloud/operations/state";
 import {
+  applyPrefix,
   ENCRYPTION_MANIFEST_SPACE,
   ENCRYPTION_PERMISSION_SERVICE,
   expandActionShortNames,
@@ -553,7 +554,7 @@ function appManifestEntry(entry: Record<string, unknown>, manifest: Record<strin
   return {
     service,
     space: ownSpace ?? String(manifest.space ?? "applications"),
-    path: encryption || entry.skipPrefix === true ? path : prefixAppManifestPath(path, manifest.app_id as string),
+    path: applyPrefix(manifest.app_id as string, path, encryption || entry.skipPrefix === true),
     actions,
     ...(Array.isArray(entry.caveats) ? { caveats: entry.caveats as PermissionEntry["caveats"] } : {}),
   };
@@ -812,12 +813,6 @@ function splitSpaceAndPath(input: string): { space: string; path: string } {
     space: input.slice(0, colon),
     path: input.slice(colon + 1),
   };
-}
-
-function prefixAppManifestPath(path: string, appId: string): string {
-  const slash = path.indexOf("/");
-  if (slash === -1) return `${appId}/${path}`;
-  return `${path.slice(0, slash)}/${appId}/${path.slice(slash + 1)}`;
 }
 
 function serviceFromActions(actions: string[]): string {
