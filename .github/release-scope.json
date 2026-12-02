@@ -5,9 +5,7 @@
     "@tinycloud/cli"
   ],
   "baselines": {
-    "@tinycloud/cli": "1.12.0"
-  },
-  "expect": {
     "@tinycloud/cli": "1.12.1"
-  }
+  },
+  "expect": {}
 }
