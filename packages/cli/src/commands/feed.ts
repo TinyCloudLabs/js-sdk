@@ -1,6 +1,6 @@
 import { Command } from "commander";
 import { readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parseSpaceUri } from "@tinycloud/sdk-core";
 import { namedProfilePath } from "@tinycloud/operations/state";
 import {
@@ -397,7 +397,8 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
               spec: {
                 argv,
                 cwd: profileDir,
-                env: buildFeedServiceEnv(process.env, CONFIG_DIR),
+                // tinycloudHomePath() joins ".tinycloud" onto TC_HOME, so pass dirname(CONFIG_DIR).
+                env: buildFeedServiceEnv(process.env, dirname(CONFIG_DIR)),
                 logFile,
                 name: serviceName,
               },
