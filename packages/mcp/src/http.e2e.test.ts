@@ -1888,6 +1888,7 @@ test(`a tenant created on production name ${storedHost} is moved to TC_HOST, so 
   expect(outcome.storedHost).toBe(outcome.nodeHost);
   expect(outcome.diagnostics).toEqual([
     `[tinycloud-mcp-http] tenant node host migrated: from=${storedHost} to=${new URL(outcome.nodeHost).origin}`,
+    expect.stringMatching(/^\[tinycloud-mcp-http\] approval stored: duration_ms=\d+$/),
   ]);
   expect((await outcome.client.callTool({ name: "tinycloud_kv_get", arguments: outcome.kvGet })).structuredContent)
     .toMatchObject({ status: "ok", output: { value: { name: "Ada", role: "operator" } } });
