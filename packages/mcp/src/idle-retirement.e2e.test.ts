@@ -54,7 +54,7 @@ async function proveRetirement(collect: boolean, schedulerBinary?: string, use =
   });
   installMcpRegistryFixture(node.host);
   const upstream = globalThis.fetch;
-  let retireMode: "unavailable" | "not-recorded" | "node" = "node";
+  let retireMode: "unavailable" | "node" = "node";
   let leaseAuthorization: string | undefined;
   const leaseReplies: Array<{ status: number; body: string }> = [];
   let retirePosts = 0;
@@ -75,7 +75,6 @@ async function proveRetirement(collect: boolean, schedulerBinary?: string, use =
     if (url !== `${node.host}/session/retire`) return upstream(input, init);
     retirePosts++;
     if (retireMode === "unavailable") return new Response(null, { status: 503 });
-    if (retireMode === "not-recorded") return Response.json({ recorded: false });
     carried.push(init?.body === undefined ? null : JSON.parse(String(init.body)));
     const response = await upstream(input, init);
     receipts.push(await response.clone().json());
@@ -214,18 +213,16 @@ async function proveRetirement(collect: boolean, schedulerBinary?: string, use =
     store = new RemoteTenantStore(config);
     expect(await sweep(anchor + 6 * day - 60_000)).toBe(0);
     expect(retirePosts).toBe(0);
-    for (const mode of ["unavailable", "not-recorded"] as const) {
-      retireMode = mode;
-      expect(await sweep(anchor + 6 * day + 60_000)).toBe(0);
-      if (saved === null) await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
-      else expect(await readFile(path, "utf8")).toBe(saved);
-      expect(await readFile(keyPath, "utf8")).toBe(key);
-      expect(await readFile(join(root, ".tinycloud/retiring"), "utf8")).toBe("true\n");
-      expect((await read()).ok).toBe(true);
-      await store.close();
-      store = new RemoteTenantStore(config);
-    }
-    expect(openkey.diagnostics.filter((line) => line.endsWith("idle tenant retirement not confirmed"))).toHaveLength(2);
+    retireMode = "unavailable";
+    expect(await sweep(anchor + 6 * day + 60_000)).toBe(0);
+    if (saved === null) await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+    else expect(await readFile(path, "utf8")).toBe(saved);
+    expect(await readFile(keyPath, "utf8")).toBe(key);
+    expect(await readFile(join(root, ".tinycloud/retiring"), "utf8")).toBe("true\n");
+    expect((await read()).ok).toBe(true);
+    await store.close();
+    store = new RemoteTenantStore(config);
+    expect(openkey.diagnostics.filter((line) => line.endsWith("idle tenant retirement not confirmed: reason=unavailable"))).toHaveLength(1);
     retireMode = "node";
     expect(await sweep(anchor + 6 * day + 3_600_000)).toBe(1);
     expect(carried).toEqual([collect ? { delegations: [authorization] } : null]);

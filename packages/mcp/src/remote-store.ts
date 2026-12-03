@@ -82,6 +82,12 @@ export const TENANT_IDLE_MS = 6 * 86_400_000;
 /** First sweep after startup, then on an hourly cadence without overlapping passes. */
 const IDLE_SWEEP_DELAY_MS = 60_000;
 const IDLE_SWEEP_INTERVAL_MS = 3_600_000;
+/**
+ * The node allows 10 `POST /session/retire` a minute per client IP, and a sweep spends one per tenant (more when it
+ * retries). The sweep leaves this long (ms) per request before the next one, and stops its retires for the pass at the
+ * first 429, so a large sweep never runs into the limit. The rest wait for the next pass.
+ */
+const RETIRE_SPACING_MS = 6_500;
 /** A pending link for an already-active holder must leave time to retire that holder by day seven. */
 const IDLE_APPROVAL_HEADROOM_MS = 12 * 3_600_000;
 const NATIVE_GRANT_IMPORT_REJECTION_CODES = new Set([
@@ -130,6 +136,8 @@ export interface RemoteStoreConfig {
   readonly delegationExpiry: string;
   /** Lifetime of the signed connection (bootstrap) grant, which may carry an approved renewal lease. Defaults to 30 days. */
   readonly bootstrapDelegationExpiry?: string;
+  /** Minimum time between the idle sweep's retire requests to the node; defaults to the node's limit of 10 a minute. */
+  readonly retireSpacingMs?: number;
   /** Shared secret used only by the Exo native client, never logged. */
   readonly nativeServiceCredential?: string;
 }
@@ -255,6 +263,36 @@ class RenewalAdmissionUnavailableError extends Error {
   }
 }
 
+/**
+ * Why an idle tenant's retirement at the node was not confirmed. Logged as is, so only these values exist.
+ * The node's answer by status (`rate_limited` 429, `unavailable` 503, `refused` 401, `unsupported` 404, else its class),
+ * `bad_response` for a 2xx that is not a `recorded` answer, `unreachable` for no answer, `local_state` for a failure
+ * on this server's own files.
+ */
+export type IdleRetirementFailure =
+  | "unreachable"
+  | "refused"
+  | "unsupported"
+  | "rate_limited"
+  | "unavailable"
+  | "client_error"
+  | "server_error"
+  | "bad_response"
+  | "failed"
+  | "local_state";
+
+/** How one idle tenant's removal ended: removed (confirmed, or the node held nothing live), or why it was kept. */
+type IdleRemoval = "retired" | "nothing_live" | IdleRetirementFailure;
+
+class IdleRetirementUnconfirmedError extends Error {
+  readonly reason: IdleRetirementFailure;
+  constructor(reason: IdleRetirementFailure) {
+    super("Node did not record session retirement.");
+    this.name = "IdleRetirementUnconfirmedError";
+    this.reason = reason;
+  }
+}
+
 /** Why an approval link was refused before its approval was read. */
 export type ApprovalRequestDetail =
   | "state_missing"
@@ -333,10 +371,13 @@ export class RemoteTenantStore {
   /** Serialize durable updates to a tenant's idle markers and approval exposures. */
   readonly #idleSignalWrites = new Map<string, Promise<void>>();
   readonly #liveExposureUntil = new Map<string, number>();
-  readonly #idleRemovals = new Map<string, Promise<boolean>>();
+  readonly #idleRemovals = new Map<string, Promise<IdleRemoval>>();
   #sweepTimer?: NodeJS.Timeout;
   #sweeping?: Promise<number>;
   #closed = false;
+  /** `performance.now()` before which the sweep sends no further retire request. */
+  #retireNotBefore = 0;
+  #wakePacing?: () => void;
   readonly #endpoints: OpenKeyEndpoints;
   readonly #taskGrantLifetimeSeconds: number;
   readonly #bootstrapGrantLifetimeSeconds: number;
@@ -1015,7 +1056,7 @@ export class RemoteTenantStore {
     }
     let collected: OpenKeyCollection;
     try {
-      collected = await collectOpenKeyResult(openkey, this.#requester.jwk, timeoutMs);
+      collected = await collectOpenKeyResult(openkey, { target: tenant.jwk, requester: this.#requester.jwk }, timeoutMs);
     } catch (error) {
       if (!isApprovalClientError(error)) throw error;
       return this.#collectionRefused(path, pending, error);
@@ -1106,7 +1147,8 @@ export class RemoteTenantStore {
 
   async #acknowledge(stateRoot: string, openkey: OpenKeyRequestState): Promise<void> {
     try {
-      await ackOpenKeyResult(openkey, this.#requester.jwk, POLL_COLLECTION_TIMEOUT_MS);
+      const tenant = await this.#readTenant(basename(stateRoot));
+      await ackOpenKeyResult(openkey, tenant.jwk, POLL_COLLECTION_TIMEOUT_MS);
     } catch (error) {
       // OpenKey drops an unacknowledged result when its retention ends.
       writeDiagnostic(`approval acknowledgement failed: code=${collectionErrorCode(error)}`);
@@ -1148,6 +1190,7 @@ export class RemoteTenantStore {
   async close(): Promise<void> {
     this.#closed = true;
     clearTimeout(this.#sweepTimer);
+    this.#wakePacing?.();
     for (const { timer } of this.#polls.values()) clearTimeout(timer);
     this.#polls.clear();
     await Promise.allSettled([...this.#collections.values(), this.#sweeping]);
@@ -1175,32 +1218,48 @@ export class RemoteTenantStore {
       if (this.#closed) break;
       if (!/^[a-f0-9]{64}$/.test(tenantId)) continue;
       const stateRoot = join(tenants, tenantId);
-      const lastActivity = await this.#lastActivity(stateRoot).catch(() => {
-        writeDiagnostic("idle tenant activity unavailable");
-        return undefined;
-      });
-      // Read again with no await before the removal is registered: a call seen meanwhile keeps the tenant.
-      if (lastActivity === undefined ||
-        Date.now() - Math.max(lastActivity, this.#lastCalls.get(stateRoot) ?? 0) < TENANT_IDLE_MS) continue;
-      if (this.#idleSignalWrites.has(stateRoot)) continue;
-      if ((this.#liveExposureUntil.get(stateRoot) ?? 0) > Date.now()) continue;
-      // Do not let a slow approval for one account block every other account's retirement.
-      const pending = `${this.#pendingDirectory(stateRoot)}/`;
-      for (const work of [this.#linkCreations, this.#collections]) {
-        for (const path of work.keys()) {
-          if (path.startsWith(pending)) continue tenants;
+      for (;;) {
+        const lastActivity = await this.#lastActivity(stateRoot).catch(() => {
+          writeDiagnostic("idle tenant activity unavailable");
+          return undefined;
+        });
+        const keyed = await fileModifiedAt(this.#keyPath(stateRoot)) !== undefined;
+        // Read again with no await before the removal is registered: a call seen meanwhile keeps the tenant.
+        if (lastActivity === undefined ||
+          Date.now() - Math.max(lastActivity, this.#lastCalls.get(stateRoot) ?? 0) < TENANT_IDLE_MS) continue tenants;
+        if (this.#idleSignalWrites.has(stateRoot)) continue tenants;
+        if ((this.#liveExposureUntil.get(stateRoot) ?? 0) > Date.now()) continue tenants;
+        // Do not let a slow approval for one account block every other account's retirement.
+        const pending = `${this.#pendingDirectory(stateRoot)}/`;
+        for (const work of [this.#linkCreations, this.#collections]) {
+          for (const path of work.keys()) {
+            if (path.startsWith(pending)) continue tenants;
+          }
         }
+        // Only a tenant that still has its key sends a retire request; one finishing local files costs the node nothing.
+        if (!keyed || this.#retireNotBefore <= performance.now()) break;
+        // Idle, but the node's retire limit needs the last retire's spacing first. Look again afterwards: a call
+        // may have kept the tenant meanwhile.
+        if (!await this.#awaitRetireSlot()) break tenants;
       }
-      const removal = this.#removeTenant(tenantId, stateRoot)
-        .catch(() => {
-          writeDiagnostic("idle tenant retirement not confirmed");
-          return false;
+      const removal: Promise<IdleRemoval> = this.#removeTenant(tenantId, stateRoot)
+        .catch((error: unknown) => {
+          const failure = error instanceof IdleRetirementUnconfirmedError ? error.reason : "local_state";
+          writeDiagnostic(`idle tenant retirement not confirmed: reason=${failure}`);
+          return failure;
         })
         .finally(() => this.#idleRemovals.delete(stateRoot));
       this.#idleRemovals.set(stateRoot, removal);
-      if (await removal) {
+      const result = await removal;
+      if (result === "retired") {
         removed++;
         writeDiagnostic("idle tenant removed");
+      } else if (result === "nothing_live") {
+        removed++;
+        writeDiagnostic("idle tenant removed nothing live");
+      } else if (result === "rate_limited") {
+        // The node's limit is spent. Retiring the rest now would only be refused; they wait for the next pass.
+        break;
       }
     }
     return removed;
@@ -1315,8 +1374,22 @@ export class RemoteTenantStore {
     }
   }
 
-  /** Fence new approval work, then retire the key at the node before touching saved authority. */
-  async #removeTenant(tenantId: string, stateRoot: string): Promise<true> {
+  /** Wait until the node's retire limit leaves room for another request. False when the store closed meanwhile. */
+  async #awaitRetireSlot(): Promise<boolean> {
+    for (let wait = this.#retireNotBefore - performance.now(); wait > 0 && !this.#closed; wait = this.#retireNotBefore - performance.now()) {
+      const woken = new AbortController();
+      this.#wakePacing = () => woken.abort();
+      await sleep(wait, undefined, { signal: woken.signal }).catch(() => undefined);
+      this.#wakePacing = undefined;
+    }
+    return !this.#closed;
+  }
+
+  /**
+   * Fence new approval work, then retire the key at the node before touching saved authority. A node holding no live
+   * grant for the key has nothing to record: no authority is left for the node to refuse, so the tenant goes the same way.
+   */
+  async #removeTenant(tenantId: string, stateRoot: string): Promise<"retired" | "nothing_live"> {
     const retiring = this.#retiringPath(stateRoot);
     const fenced = await fileModifiedAt(retiring) !== undefined;
     if (!fenced) {
@@ -1327,7 +1400,7 @@ export class RemoteTenantStore {
       await this.#removeCustody(stateRoot);
       this.#lastCalls.delete(stateRoot);
       this.#liveExposureUntil.delete(stateRoot);
-      return true;
+      return "retired";
     }
     const tenant = await this.#readTenant(tenantId);
     const [session, additional] = await Promise.all([
@@ -1340,6 +1413,10 @@ export class RemoteTenantStore {
     for (const entry of additional ?? []) delegations.push(retirementRoot(isRecord(entry) ? entry.delegation : undefined));
     const host = new URL(this.#config.nodeHost).origin;
     const key = createPrivateKey({ key: tenant.jwk, format: "jwk" });
+    const startedAt = performance.now();
+    let requests = 0;
+    let rateLimited = false;
+    let unclear = false;
     const receipt = await retireSessionKey({
       hosts: [host],
       delegations,
@@ -1350,13 +1427,35 @@ export class RemoteTenantStore {
           return `${input}.${sign(null, Buffer.from(input), key).toString("base64url")}`;
         },
       },
+      // After one 429 the node's limit is spent: answer the retries here instead of sending them. A 2xx counts as
+      // "nothing live" only when it says `recorded: false`; anything else is no answer to act on.
+      fetch: Object.assign(async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+        if (rateLimited) return new Response("Rate limit exceeded", { status: 429 });
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const retire = url.endsWith("/session/retire");
+        if (retire) requests++;
+        const response = await globalThis.fetch(input, init);
+        if (response.status === 429) rateLimited = true;
+        if (retire && response.ok) {
+          const body: unknown = await response.clone().json().catch(() => undefined);
+          if (!isRecord(body) || typeof body.recorded !== "boolean") unclear = true;
+        }
+        return response;
+      }, { preconnect: globalThis.fetch.preconnect }),
+      sleep: (ms) => rateLimited ? Promise.resolve() : sleep(ms),
     });
-    if (!receipt.confirmed.includes(host)) throw new Error("Node did not record session retirement.");
+    // Every request the node saw spent a token of its limit.
+    this.#retireNotBefore = startedAt + (this.#config.retireSpacingMs ?? RETIRE_SPACING_MS) * Math.max(1, requests);
+    const nothingLive = receipt.nothingToRecord.includes(host);
+    if (nothingLive && unclear) throw new IdleRetirementUnconfirmedError("bad_response");
+    if (!nothingLive && !receipt.confirmed.includes(host)) {
+      throw new IdleRetirementUnconfirmedError(retirementFailure(receipt.notConfirmed.find((entry) => entry.host === host)));
+    }
     await this.#clearAuthority(tenant);
     await this.#removeCustody(stateRoot);
     this.#lastCalls.delete(stateRoot);
     this.#liveExposureUntil.delete(stateRoot);
-    return true;
+    return nothingLive ? "nothing_live" : "retired";
   }
 
   /**
@@ -2137,6 +2236,17 @@ async function removeNamed(directory: string, matches: (name: string) => boolean
     throw error;
   }
   for (const name of names) if (matches(name)) await rm(join(directory, name), { recursive: true, force: true });
+}
+
+function retirementFailure(failure: { readonly reason: "unreachable" | "refused" | "unsupported" | "failed"; readonly status?: number } | undefined): IdleRetirementFailure {
+  const status = failure?.status;
+  if (status === 429) return "rate_limited";
+  if (status === 503) return "unavailable";
+  if (failure === undefined) return "failed";
+  if (failure.reason !== "failed") return failure.reason;
+  if (status !== undefined && status >= 400 && status < 500) return "client_error";
+  if (status !== undefined && status >= 500 && status < 600) return "server_error";
+  return "failed";
 }
 
 function retirementRoot(delegation: unknown): string {
