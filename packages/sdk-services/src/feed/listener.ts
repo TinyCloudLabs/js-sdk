@@ -28,8 +28,12 @@ export function equalJitterBackoff(attempt: number): number {
 }
 
 function httpStatusOf(candidate: { status?: unknown; statusCode?: unknown; meta?: Record<string, unknown> }): number | undefined {
-  const raw = candidate.status ?? candidate.statusCode ?? candidate.meta?.status;
-  return typeof raw === "number" && raw >= 100 && raw <= 599 ? raw : undefined;
+  // Take the first field holding a real HTTP status, so a non-HTTP placeholder such as
+  // `status: 0` does not hide a valid status reported in another field.
+  for (const raw of [candidate.status, candidate.statusCode, candidate.meta?.status]) {
+    if (typeof raw === "number" && raw >= 100 && raw <= 599) return raw;
+  }
+  return undefined;
 }
 
 export function isTransientFeedListenerError(error: unknown): boolean {

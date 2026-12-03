@@ -803,6 +803,43 @@ describe("unified watch --once with the real feed listener", () => {
     }
   });
 
+  test("timeoutMs 0 runs one full catch-up pass with the real feed listener instead of stopping at 0ms", async () => {
+    const dir = makeTempDir();
+    const ledger = await openWatchLedger(join(dir, "watch-r1.sqlite"), { stopAt: dir });
+    const { output, responses, append } = await feedFixture();
+    const delivered: string[] = [];
+    const run = (sink: "delivered" | "unconfirmed" = "delivered") => runWatchCoordinator({
+      profile: "agent-p",
+      recipient: "r1",
+      sources: [feedSource(dir, ledger, output, responses)],
+      ledger,
+      sink: async (env) => { delivered.push(env.id); return sink; },
+      once: false,
+      timeoutMs: 0,
+      signal: new AbortController().signal,
+      onWarning: () => {},
+    });
+    try {
+      await run();
+      expect(delivered).toEqual([]);
+
+      await append("resp-zero");
+      await run();
+      expect(delivered).toEqual(["feed:writer:resp-zero"]);
+      expect(ledger.getEventState("r1", "feed:writer:resp-zero")).toBe("delivered");
+
+      await append("resp-zero-unconfirmed");
+      let caught: unknown;
+      try { await run("unconfirmed"); } catch (error) { caught = error; }
+      expect(caught).toBeInstanceOf(CLIError);
+      expect(caught).toMatchObject({ code: "DELIVERY_UNCONFIRMED", exitCode: 1 });
+      expect(ledger.getEventState("r1", "feed:writer:resp-zero-unconfirmed")).toBe("unconfirmed");
+      expect(delivered).toEqual(["feed:writer:resp-zero", "feed:writer:resp-zero-unconfirmed"]);
+    } finally {
+      ledger.close();
+    }
+  });
+
   test("timeoutMs stops continuous sources and returns without error", async () => {
     const dir = makeTempDir();
     const ledger = await openWatchLedger(join(dir, "watch-r1.sqlite"), { stopAt: dir });
