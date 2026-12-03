@@ -194,6 +194,20 @@ services:
                     out = {"ts": ts, "level": "error", "event": "mcp_introspection_refused", "svc": "mcp"}
                   } else if body == "approval dropped: reason=openkey_origin_changed" {
                     out = {"ts": ts, "level": "warn", "event": "mcp_approval_dropped", "svc": "mcp", "reason": "openkey_origin_changed"}
+                  } else if body == "approval dropped: reason=grant_lifetime_over_ceiling" {
+                    out = {"ts": ts, "level": "warn", "event": "mcp_approval_dropped", "svc": "mcp", "reason": "grant_lifetime_over_ceiling"}
+                  } else if body == "approval dropped: reason=request_ask_changed" {
+                    out = {"ts": ts, "level": "warn", "event": "mcp_approval_dropped", "svc": "mcp", "reason": "request_ask_changed"}
+                  } else if body == "approval held: reason=grant_lifetime_over_ceiling" {
+                    out = {"ts": ts, "level": "warn", "event": "mcp_approval_held", "svc": "mcp", "reason": "grant_lifetime_over_ceiling"}
+                  } else if body == "idle tenant removed" {
+                    out = {"ts": ts, "level": "info", "event": "mcp_idle_tenant_removed", "svc": "mcp"}
+                  } else if body == "idle tenant retirement not confirmed" {
+                    out = {"ts": ts, "level": "warn", "event": "mcp_idle_retirement_unconfirmed", "svc": "mcp"}
+                  } else if body == "idle tenant activity unavailable" {
+                    out = {"ts": ts, "level": "warn", "event": "mcp_idle_activity_unavailable", "svc": "mcp"}
+                  } else if body == "idle sweep failed" {
+                    out = {"ts": ts, "level": "error", "event": "mcp_idle_sweep_failed", "svc": "mcp"}
                   } else if body == "approval renewal admission deferred: code=NODE_UNAVAILABLE" {
                     out = {"ts": ts, "level": "warn", "event": "mcp_approval_renewal_deferred", "svc": "mcp", "code": "NODE_UNAVAILABLE"}
                   } else {

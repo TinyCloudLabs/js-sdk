@@ -64,6 +64,15 @@ for code in $(vrl_array approval_codes) $(vrl_array status_codes); do
   grep -rqF "${code}" "${pkgs}/mcp/src" "${pkgs}/node-sdk/src" "${pkgs}/sdk-core/src/delegations" "${pkgs}/operations/src" \
     || fail "${code} no longer appears in the code that can emit it"
 done
+# Lines the shipper matches whole: each approval drop/hold reason the code writes is mapped, and each idle-sweep line
+# still exists. A reworded line would otherwise become an unclassified drop.
+src_approval_lines="$(grep -o '"approval \(dropped\|held\): reason=[a-z_]*"' "${pkgs}/mcp/src/remote-store.ts" | tr -d '"')"
+[ -n "${src_approval_lines}" ] || fail "could not read the approval drop and hold lines from the source"
+same_set "approval drop and hold lines" "${src_approval_lines}" "$(grep -o 'body == "approval \(dropped\|held\): reason=[a-z_]*"' "${work}/vector.yaml" | sed 's/^body == "//; s/"$//')"
+for line in "idle tenant removed" "idle tenant retirement not confirmed" "idle tenant activity unavailable" "idle sweep failed"; do
+  grep -qF "writeDiagnostic(\"${line}\")" "${pkgs}/mcp/src/remote-store.ts" || fail "\"${line}\" is no longer written by remote-store.ts"
+  grep -qF "body == \"${line}\"" "${work}/vector.yaml" || fail "the shipper does not map \"${line}\""
+done
 
 # fields.json declares exactly these values, plus "other".
 schema() { jq -r --arg f "$1" '.services["tinycloud-mcp"].fields[$f].values[]' "${here}/fields.json"; }
@@ -72,7 +81,7 @@ same_set "fields.json tool" "$(vrl_array tools)"$'\n'"other" "$(schema tool)"
 same_set "fields.json code" "${all_codes}"$'\n'"other" "$(schema code)"
 same_set "fields.json stage" "$(vrl_array stages)"$'\n'"other" "$(schema stage)"
 same_set "fields.json detail" "$(vrl_array details)"$'\n'"other" "$(schema detail)"
-same_set "fields.json reason" "$(vrl_array connect_reasons; vrl_array delegation_reasons)"$'\n'"openkey_origin_changed"$'\n'"malformed_envelope"$'\n'"unexpected_label"$'\n'"partial"$'\n'"oversized"$'\n'"unclassified"$'\n'"other" "$(schema reason)"
+same_set "fields.json reason" "$(vrl_array connect_reasons; vrl_array delegation_reasons; sed 's/.*reason=//' <<<"${src_approval_lines}")"$'\n'"malformed_envelope"$'\n'"unexpected_label"$'\n'"partial"$'\n'"oversized"$'\n'"unclassified"$'\n'"other" "$(schema reason)"
 # Every event the VRL emits is declared.
 declared="$(jq -r '.services["tinycloud-mcp"].events[]' "${here}/fields.json")"
 while IFS= read -r event; do
