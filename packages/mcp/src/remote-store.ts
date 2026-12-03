@@ -1377,13 +1377,9 @@ export class RemoteTenantStore {
   /** Wait until the node's retire limit leaves room for another request. False when the store closed meanwhile. */
   async #awaitRetireSlot(): Promise<boolean> {
     for (let wait = this.#retireNotBefore - performance.now(); wait > 0 && !this.#closed; wait = this.#retireNotBefore - performance.now()) {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      const timer = setTimeout(resolve, wait);
-      this.#wakePacing = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-      await promise;
+      const woken = new AbortController();
+      this.#wakePacing = () => woken.abort();
+      await sleep(wait, undefined, { signal: woken.signal }).catch(() => undefined);
       this.#wakePacing = undefined;
     }
     return !this.#closed;
