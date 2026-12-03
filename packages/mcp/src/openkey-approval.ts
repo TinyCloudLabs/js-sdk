@@ -17,10 +17,13 @@ import {
   discoverApprovalResult,
   fetchApprovalResult,
   generateRelayKey,
+  isApprovalClientError,
   openRelayResult,
   signerFromJwk,
   type ApprovalRequesterState,
+  type ApprovalTransportOptions,
   type CheckedApprovalResult,
+  type DiscoverResult,
   type Ed25519PrivateJwk,
   type LinkRecord,
   type OpenKeyApprovalRequestV1,
@@ -79,7 +82,7 @@ const boundedFetch = Object.assign(async (input: string | URL | Request, init?: 
 export async function createOpenKeyRequest(
   endpoints: OpenKeyEndpoints,
   input: {
-    /** The server's requester key for this address: the request's issuer and requester. Collection is signed with it. */
+    /** The server's requester key for this address: the request's issuer and requester. It signs only the request. */
     readonly requesterJwk: Ed25519PrivateJwk;
     /** The tenant's session key: the request's target and the grant's audience. Only its public part is sent. */
     readonly targetJwk: Record<string, unknown>;
@@ -143,25 +146,42 @@ export type OpenKeyCollection =
   | { readonly status: "ready"; readonly checked: CheckedApprovalResult };
 
 /**
+ * The keys a result proof can be signed with. OpenKey's result API checks the proof against two different keys
+ * (openkey `apps/api/src/routes/approval-requests.ts` `/approval-requests/:id/result`, and
+ * `services/approval-results.ts` `authenticate`):
+ * - once its approval page has opened the request, and for every fetch and acknowledgement, the request's
+ *   TARGET key: the tenant's session key;
+ * - until then, only the signed link header is known, so the ISSUER key: this address's requester key.
+ * A proof signed by the wrong one is a 401 `invalid_proof`, which the client reports as `request_binding`.
+ */
+export interface ResultKeys {
+  /** The tenant's session key, the request's target. */
+  readonly target: Record<string, unknown>;
+  /** This address's requester key, the request's issuer. */
+  readonly requester: Ed25519PrivateJwk;
+}
+
+/**
  * One step towards the result: discover its reference, or fetch, open and
  * bind it. The caller saves a discovered reference before the next step.
  * Throws `ApprovalClientError` for every OpenKey refusal and transport failure.
  */
 export async function collectOpenKeyResult(
   state: OpenKeyRequestState,
-  requesterJwk: Ed25519PrivateJwk,
+  keys: ResultKeys,
   timeoutMs: number,
 ): Promise<OpenKeyCollection> {
-  const requester = requesterState(state, requesterJwk);
+  const target = resultState(state, ed25519PrivateJwk(keys.target));
+  const options = { timeoutMs, fetch: boundedFetch };
   if (state.resultRef === undefined || state.resultExpiresAt === undefined) {
-    const discovered = await discoverApprovalResult(requester, { timeoutMs, fetch: boundedFetch });
+    const discovered = await discoverResult(state, keys, target, options);
     if (discovered.status === "pending") return discovered;
     return { status: "discovered", resultRef: discovered.resultRef, resultExpiresAt: discovered.expiresAt };
   }
   const relay = await fetchApprovalResult(
-    requester,
+    target,
     { resultRef: state.resultRef, expiresAt: state.resultExpiresAt },
-    { timeoutMs, fetch: boundedFetch },
+    options,
   );
   const opened = await openRelayResult(relay, state.requestId, state.relayPrivateKey);
   return {
@@ -174,14 +194,40 @@ export async function collectOpenKeyResult(
   };
 }
 
+/**
+ * Discover with the delegate key; if OpenKey refuses it, the approval page has not opened the request yet, so
+ * discover with the requester key. The page can open the request between those two calls, which leaves the
+ * requester-key proof refused as well: try the delegate key once more. That is the last try; a refusal after it is
+ * a real one.
+ */
+async function discoverResult(
+  state: OpenKeyRequestState,
+  keys: ResultKeys,
+  target: ApprovalRequesterState,
+  options: ApprovalTransportOptions,
+): Promise<DiscoverResult> {
+  const refusedAsBinding = (error: unknown): boolean => isApprovalClientError(error) && error.code === "request_binding";
+  try {
+    return await discoverApprovalResult(target, options);
+  } catch (error) {
+    if (!refusedAsBinding(error)) throw error;
+  }
+  try {
+    return await discoverApprovalResult(resultState(state, keys.requester), options);
+  } catch (error) {
+    if (!refusedAsBinding(error)) throw error;
+  }
+  return discoverApprovalResult(target, options);
+}
+
 /** Acknowledge a stored result so OpenKey can discard it. */
 export async function ackOpenKeyResult(
   state: OpenKeyRequestState,
-  requesterJwk: Ed25519PrivateJwk,
+  targetJwk: Record<string, unknown>,
   timeoutMs: number,
 ): Promise<void> {
   if (state.resultRef === undefined) return;
-  await ackApprovalResult(requesterState(state, requesterJwk), state.resultRef, state.ackId, { timeoutMs, fetch: boundedFetch });
+  await ackApprovalResult(resultState(state, ed25519PrivateJwk(targetJwk)), state.resultRef, state.ackId, { timeoutMs, fetch: boundedFetch });
 }
 
 /** Parse a delegation lifetime such as `30d`, `1h` or `90s` into seconds. */
@@ -195,13 +241,16 @@ export function lifetimeSeconds(value: string): number {
   return seconds;
 }
 
-function requesterState(state: OpenKeyRequestState, requesterJwk: Ed25519PrivateJwk): ApprovalRequesterState {
+/**
+ * The proof state for the result API, signed by `signingKey`. See `ResultKeys` for which key OpenKey accepts when.
+ */
+function resultState(state: OpenKeyRequestState, signingKey: Ed25519PrivateJwk): ApprovalRequesterState {
   return {
     requestId: state.requestId,
     bodyCid: state.bodyCid,
     record: state.record,
     apiOrigin: state.apiOrigin,
-    signingKey: requesterJwk,
+    signingKey,
   };
 }
 

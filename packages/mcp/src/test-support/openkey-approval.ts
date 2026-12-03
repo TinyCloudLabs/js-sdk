@@ -301,6 +301,8 @@ export class FakeOpenKey {
   /** How long every result-API reply is held back; an aborted request gets none. */
   replyDelayMs = 0;
   readonly #records = new Map<string, LinkRecord>();
+  /** The target key (base64url) of each request its approval page has opened. */
+  readonly #opened = new Map<string, string>();
   readonly #results = new Map<string, StoredResult>();
   readonly #byRef = new Map<string, { readonly requestId: string; readonly bodyCid: string }>();
   /** Diagnostics logged before each approval; a refusal is looked for after its mark. */
@@ -343,11 +345,23 @@ export class FakeOpenKey {
     const record = this.#records.get(parsed.id);
     if (record === undefined) throw new Error("OpenKey has no such approval request.");
     const opened = await openLinkRecord(record, parsed.key);
-    return {
-      id: parsed.id,
-      bodyCid: opened.header.bodyCid,
-      request: opened.value as unknown as OpenKeyApprovalRequestV1,
-    };
+    const request = opened.value as unknown as OpenKeyApprovalRequestV1;
+    // Opening the request registers it with OpenKey's API, which from then on checks result proofs against its target key.
+    this.#opened.set(parsed.id, request.targetPublicJwk.x);
+    return { id: parsed.id, bodyCid: opened.header.bodyCid, request };
+  }
+
+  /**
+   * The key OpenKey checks a result proof against, as a base64url Ed25519 public key. This follows OpenKey's API
+   * (`apps/api/src/routes/approval-requests.ts` `/approval-requests/:id/result`, and `services/approval-results.ts`
+   * `authenticate`, lines 270-277): a request its approval page has not opened is known only by its signed header,
+   * so the proof must be the issuer's; once opened (`requestFor`), it must be the request's target key's.
+   */
+  #proofSigner(requestId: string, record: LinkRecord): string | null {
+    const opened = this.#opened.get(requestId);
+    if (opened !== undefined) return opened;
+    const issuer = linkIssuerPublicKey(record.header.issuer);
+    return issuer === null ? null : Buffer.from(issuer).toString("base64url");
   }
 
   /**
@@ -454,7 +468,7 @@ export class FakeOpenKey {
       if (record === undefined || body.bodyCid !== record.header.bodyCid) {
         return Response.json({ code: "not_found" }, { status: 404 });
       }
-      if (!sessionProofValid(request, record, ["discover", requestId, record.header.bodyCid, "", ""])) {
+      if (!sessionProofValid(request, this.#proofSigner(requestId, record), ["discover", requestId, record.header.bodyCid, "", ""])) {
         return Response.json({ code: "invalid_proof" }, { status: 401 });
       }
       const result = this.#results.get(requestId);
@@ -469,7 +483,7 @@ export class FakeOpenKey {
     }
     const ackId = action[2] === "ack" && typeof body.ackId === "string" ? body.ackId : "";
     const record = this.#records.get(owner.requestId)!;
-    if (!sessionProofValid(request, record, [action[2]!, owner.requestId, owner.bodyCid, action[1]!, ackId])) {
+    if (!sessionProofValid(request, this.#proofSigner(owner.requestId, record), [action[2]!, owner.requestId, owner.bodyCid, action[1]!, ackId])) {
       return Response.json({ code: "invalid_proof" }, { status: 401 });
     }
     const result = this.#results.get(owner.requestId)!;
@@ -510,17 +524,13 @@ export class FakeOpenKey {
 }
 
 /**
- * Whether a request carries the `OpenKey-Session-Proof` the request's issuer key signed for this exact
- * URL and binding (`[action, requestId, bodyCid, resultRef, ackId]`), as OpenKey checks it.
+ * Whether a request carries the `OpenKey-Session-Proof` that `signerX` (a base64url Ed25519 public key) signed for
+ * this exact URL and binding (`[action, requestId, bodyCid, resultRef, ackId]`), as OpenKey checks it.
  */
-function sessionProofValid(request: Request, record: LinkRecord, binding: readonly string[]): boolean {
+function sessionProofValid(request: Request, signerX: string | null, binding: readonly string[]): boolean {
   const [header, payload, signature] = (request.headers.get("openkey-session-proof") ?? "").split(".");
-  const issuerKey = linkIssuerPublicKey(record.header.issuer);
-  if (!header || !payload || !signature || issuerKey === null) return false;
-  const publicKey = createPublicKey({
-    key: { kty: "OKP", crv: "Ed25519", x: Buffer.from(issuerKey).toString("base64url") },
-    format: "jwk",
-  });
+  if (!header || !payload || !signature || signerX === null) return false;
+  const publicKey = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: signerX }, format: "jwk" });
   if (!verify(null, Buffer.from(`${header}.${payload}`), publicKey, Buffer.from(signature, "base64url"))) return false;
   const claims: unknown = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
   if (typeof claims !== "object" || claims === null) return false;
