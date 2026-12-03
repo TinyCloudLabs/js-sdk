@@ -4098,30 +4098,30 @@
     "reason": "Both canonical jobs (SQLite and Postgres, run 46658539353 at 813d305d, base 1cdeed88) measured 1503415/1490450 gzip bytes against tc3891OwnerRegistryRepairRoot's 1542479/1490185. TinyCloudWeb now skips the SDK permission dialog across all OpenKey session and provider paths (OpenKey config, OpenKey EIP-1193 providers, OpenKey callback strategies, runtime permission signers on OpenKey sessions, and restored OpenKey sessions persisted via BrowserSessionStorage). Details: TC-4343"
   },
   "tc3617AcceptedInvocationRoot": {
-    "label": "report signed data invocations the node accepted, for the hosted MCP's idle retirement (TC-3617)",
-    "ruling": "Naomi 2026-12-03: admit only the exact +78 gzip bytes on web-sdk index.cjs (1490450 → 1490528) from #1155's 10-line onAcceptedInvocation hook in node-sdk TinyCloudNode.ts, which web-sdk bundles; evidence: run 47090168999. No other growth admitted.",
+    "label": "report signed data invocations the node accepted, for the hosted MCP's idle retirement: hook + its try/catch (TC-3617)",
+    "ruling": "Naomi 2026-12-03: admit only the exact +78 gzip bytes on web-sdk index.cjs (1490450 → 1490528) from #1155's 10-line onAcceptedInvocation hook in node-sdk TinyCloudNode.ts, which web-sdk bundles; evidence: run 47090168999. No other growth admitted. Naomi 2026-12-03 11:09Z: if the observer's try/catch changes the size, write the exact new number, labelled 'hook + its try/catch': 1490539 (+89), run 47093541052.",
     "base": "615886e44624ee268d412b900e8e856c3859711f",
     "sourceCommits": [
-      "a68eb8e8b3275fd02748b39658640b067f5f2094"
+      "7df8382c1dfc81dc8fc8bb347275b7c2f8ccff86"
     ],
     "canonicalCI": {
-      "run": "47090168999",
+      "run": "47093541052",
       "jobs": [
-        "https://github.com/TinyCloudLabs/js-sdk/actions/runs/47090168999/job/144196781332",
-        "https://github.com/TinyCloudLabs/js-sdk/actions/runs/47090168999/job/144196781388"
+        "https://github.com/TinyCloudLabs/js-sdk/actions/runs/47093541052/job/144208427251",
+        "https://github.com/TinyCloudLabs/js-sdk/actions/runs/47093541052/job/144208427646"
       ]
     },
     "root": {
       "delta": {
         "index.mjs": 0,
-        "index.cjs": 78
+        "index.cjs": 89
       },
       "ceiling": {
         "index.mjs": 1542479,
-        "index.cjs": 1490528
+        "index.cjs": 1490539
       }
     },
-    "reason": "Both canonical jobs (SQLite and Postgres, run 47090168999 at a68eb8e8b, base 615886e44) measured 1503496/1490528 gzip bytes against tc4343OpenKeySkipModalRoot's 1542479/1490450. TinyCloudNode (bundled by web-sdk) gains onAcceptedInvocation and reportAcceptedInvocation, which tell the hosted MCP when the node accepted a signed /invoke so an account in use is not retired as idle. Details: TC-3617"
+    "reason": "Both canonical jobs (SQLite and Postgres, run 47093541052 at 7df8382c1, base 615886e44) measured 1503497/1490539 gzip bytes against tc4343OpenKeySkipModalRoot's 1542479/1490450. TinyCloudNode (bundled by web-sdk) gains onAcceptedInvocation and reportAcceptedInvocation with a try/catch around the observer, which tell the hosted MCP when the node accepted a signed /invoke so an account in use is not retired as idle. Details: TC-3617"
   },
   "tc3522InvocationRefusalKvWorker": {
     "label": "retain invocation-refusal attribution in the kv-storage worker (TC-3522)",
