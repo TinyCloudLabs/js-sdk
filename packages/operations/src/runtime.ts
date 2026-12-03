@@ -101,11 +101,13 @@ export function createInvocationRuntime(
   target: InvocationTarget,
   requirement: OperationRuntimeRequirement,
   registryVerdictCache?: RegistryVerdictCache,
+  onAcceptedInvocation?: () => void,
 ): Promise<InvocationRuntimeResolution>;
 export async function createInvocationRuntime(
   target: InvocationTarget,
   requirement: OperationRuntimeRequirement = "authenticated",
   registryVerdictCache?: RegistryVerdictCache,
+  onAcceptedInvocation?: () => void,
 ): Promise<InvocationRuntimeResolution> {
   const resolved = await resolveInvocationProfile(target);
   if (!resolved.ok) {
@@ -180,6 +182,7 @@ export async function createInvocationRuntime(
       registrySequenceStore: createProfileRegistrySequenceStore(profileName),
       registryVerdictCache,
       onRegistryFallback: (_message, reason) => collectRegistryFallbackWarning(warnings, reason),
+      onAcceptedInvocation,
       ...(tinycloudRegistryUrl === undefined ? {} : { tinycloudRegistryUrl }),
       ...(privateKey === undefined ? {} : { privateKey, ...nodeSdk.ownerFullAccess() }),
       sessionExpirationMs: OWNER_SESSION_EXPIRY_MS,
