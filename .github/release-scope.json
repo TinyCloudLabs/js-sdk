@@ -5,9 +5,7 @@
     "@tinycloud/mcp"
   ],
   "baselines": {
-    "@tinycloud/mcp": "0.12.2"
-  },
-  "expect": {
     "@tinycloud/mcp": "0.12.3"
-  }
+  },
+  "expect": {}
 }
