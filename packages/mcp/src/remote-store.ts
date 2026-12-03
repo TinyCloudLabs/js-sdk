@@ -48,6 +48,7 @@ import {
   type OpenKeyEndpoints,
   type OpenKeyRequestState,
 } from "./openkey-approval.js";
+import { deriveRequesterKey, type RequesterKey, type RequesterLabel } from "./requester-keys.js";
 
 import type { McpOperationInvocation } from "./tools.js";
 const PROFILE = "agent";
@@ -112,6 +113,8 @@ export interface RemoteStoreConfig {
   readonly publicUrl: URL;
   /** Separate public-plugin approvals from the existing root approval link. */
   readonly approvalPath?: string;
+  /** Which hosted address this store serves; its requester key signs OpenKey approval requests. Defaults to `hosted`. */
+  readonly requesterLabel?: RequesterLabel;
   readonly nodeHost: string;
   /** OpenKey web origin approval links open on. */
   readonly openkeyHost: string;
@@ -337,6 +340,7 @@ export class RemoteTenantStore {
   readonly #endpoints: OpenKeyEndpoints;
   readonly #taskGrantLifetimeSeconds: number;
   readonly #bootstrapGrantLifetimeSeconds: number;
+  readonly #requester: RequesterKey;
   #nativeIdentity?: Promise<{ did: string; jwk: Record<string, unknown> }>;
   readonly #nativeGrantQueues = new Map<string, Promise<void>>();
 
@@ -357,6 +361,7 @@ export class RemoteTenantStore {
     };
     this.#taskGrantLifetimeSeconds = lifetimeSeconds(config.delegationExpiry);
     this.#bootstrapGrantLifetimeSeconds = lifetimeSeconds(config.bootstrapDelegationExpiry ?? DEFAULT_BOOTSTRAP_GRANT_EXPIRY);
+    this.#requester = deriveRequesterKey(config.stateSecret, config.requesterLabel ?? "hosted");
     this.#scheduleSweep(IDLE_SWEEP_DELAY_MS);
   }
 
@@ -797,8 +802,8 @@ export class RemoteTenantStore {
 
   /**
    * The OpenKey link behind one of this server's `/connect?state=` links. The
-   * first visit creates the OpenKey approval request, signed by the tenant's
-   * own key; later visits reuse it. Collection starts in the background and on
+   * first visit creates the OpenKey approval request, signed by this address's
+   * requester key and targeting the tenant's own key; later visits reuse it. Collection starts in the background and on
    * the tenant's next call.
    */
   async approvalLink(state: string): Promise<string> {
@@ -859,7 +864,8 @@ export class RemoteTenantStore {
     let openkey: OpenKeyRequestState;
     try {
       openkey = await createOpenKeyRequest(this.#endpoints, {
-        jwk: tenant.jwk,
+        requesterJwk: this.#requester.jwk,
+        targetJwk: tenant.jwk,
         nodeHost: this.#config.nodeHost,
         permissions: pending.permissions,
         reason: approvalReason(pending),
@@ -873,7 +879,7 @@ export class RemoteTenantStore {
     if (Date.parse(openkey.expiresAt) > lastPossibleEnd) {
       throw new ApprovalRequestError("state_expired", "Approval state has expired.");
     }
-    if (!samePrincipal(openkey.request.issuer, tenant.sessionDid)) {
+    if (!samePrincipal(openkey.request.targetDid, tenant.sessionDid) || openkey.request.issuer !== this.#requester.did) {
       throw new ApprovalLinkUnavailableError(new Error("The approval request does not name this tenant's key."));
     }
     // Record the exposure before revealing the link. A stopped/restarted server may never see the result.
@@ -985,6 +991,13 @@ export class RemoteTenantStore {
       await rm(path, { force: true });
       return "done";
     }
+    // A request signed by another requester key (a tenant's own key, or a key derived from another secret) is not
+    // one OpenKey names this server for, and this server's key cannot collect its result.
+    if (openkey.request.requesterDid !== this.#requester.did) {
+      writeDiagnostic("approval dropped: reason=request_ask_changed");
+      await rm(path, { force: true });
+      return "done";
+    }
     // A scoped request that asks for more than the configured task lifetime is never collected, so its result is
     // never admitted or stored. The file stays until it expires; the owner's next visit asks again.
     if (!this.#withinGrantCeiling(pending.kind, openkey)) {
@@ -1002,7 +1015,7 @@ export class RemoteTenantStore {
     }
     let collected: OpenKeyCollection;
     try {
-      collected = await collectOpenKeyResult(openkey, tenant.jwk, timeoutMs);
+      collected = await collectOpenKeyResult(openkey, this.#requester.jwk, timeoutMs);
     } catch (error) {
       if (!isApprovalClientError(error)) throw error;
       return this.#collectionRefused(path, pending, error);
@@ -1093,8 +1106,7 @@ export class RemoteTenantStore {
 
   async #acknowledge(stateRoot: string, openkey: OpenKeyRequestState): Promise<void> {
     try {
-      const tenant = await this.#readTenant(basename(stateRoot));
-      await ackOpenKeyResult(openkey, tenant.jwk, POLL_COLLECTION_TIMEOUT_MS);
+      await ackOpenKeyResult(openkey, this.#requester.jwk, POLL_COLLECTION_TIMEOUT_MS);
     } catch (error) {
       // OpenKey drops an unacknowledged result when its retention ends.
       writeDiagnostic(`approval acknowledgement failed: code=${collectionErrorCode(error)}`);
@@ -1385,11 +1397,13 @@ export class RemoteTenantStore {
   }
 
   /**
-   * Whether a stored request is the ask this server makes now, so a link is served or reused only for it. A
-   * connection request signs a standing purpose and the current lease; a scoped one signs neither.
+   * Whether a stored request is the ask this server makes now, so a link is served or reused only for it. It is
+   * signed by this address's requester key. A connection request signs a standing purpose and the current lease; a
+   * scoped one signs neither.
    */
   #askCurrent(kind: PendingApproval["kind"], openkey: OpenKeyRequestState): boolean {
-    const { renewal, purpose } = openkey.request;
+    const { renewal, purpose, requesterDid } = openkey.request;
+    if (requesterDid !== this.#requester.did) return false;
     return kind === "bootstrap"
       ? renewal?.version === 1 && renewal.leaseLifetimeSeconds === BOOTSTRAP_LEASE_SECONDS && purpose === "standing"
       : renewal === undefined && purpose === undefined && this.#withinGrantCeiling(kind, openkey);

@@ -9,6 +9,7 @@ import { invokeOperation } from "@tinycloud/operations";
 import { RenewalRenewerChangedError } from "@tinycloud/sdk-core/delegations/renewal";
 
 import { BOOTSTRAP_LEASE_SECONDS, RemoteTenantStore, TENANT_IDLE_MS, type ConnectStatus } from "./remote-store.js";
+import { deriveRequesterKey } from "./requester-keys.js";
 import { resetMcpRegistryFixture } from "./test-support/registry-fixture.mjs";
 import {
   LINKS_API_ORIGIN,
@@ -26,6 +27,8 @@ import {
   type FakeOpenKey,
   type RenewerIdentity,
 } from "./test-support/openkey-approval.js";
+
+const STATE_SECRET = "test-secret-that-is-at-least-thirty-two-bytes";
 
 const BOOTSTRAP_ABILITIES = {
   kv: {
@@ -191,13 +194,94 @@ test("approval requests send OpenKey only the public delegate key", async () => 
   expect(request.targetPublicJwk).toEqual({ kty: "OKP", crv: "Ed25519", x: jwk.x });
   expect(JSON.stringify(request)).not.toContain(jwk.d);
   expect(link).not.toContain(jwk.d);
-  // The request names the delegate's key (its DID without the verification-method fragment).
-  expect(request.issuer).toBe(status.sessionDid.split("#")[0]!);
-  expect(request.targetDid).toBe(request.issuer);
+  // The request is signed and issued by the server's requester key for this address, which OpenKey lists by DID.
+  // The tenant's delegate key (its DID without the verification-method fragment) is only the grant's target.
+  const requesterKey = deriveRequesterKey(STATE_SECRET, "hosted");
+  expect(request.issuer).toBe(requesterKey.did);
+  expect(request.requesterDid).toBe(requesterKey.did);
+  expect(request.targetDid).toBe(status.sessionDid.split("#")[0]!);
+  expect(request.targetDid).not.toBe(request.issuer);
+  expect(JSON.stringify(request)).not.toContain(requesterKey.jwk.d);
+  expect(link).not.toContain(requesterKey.jwk.d);
   expect(request.permissions).toHaveLength(2);
   expect(openkey.calls.filter((call) => call.origin === LINKS_API_ORIGIN)).toEqual([
     { origin: LINKS_API_ORIGIN, path: "/v1/links" },
   ]);
+});
+
+test("every account's connection request shares the address's requester and names its own tenant key as the target", async () => {
+  const store = await testStore();
+  const requests = [];
+  for (const subject of ["openkey-user-a", "openkey-user-b"]) {
+    const status = await store.connectStatus(subject, [await ownerDid(REQUESTER_KEY)]);
+    const { request } = await openkey.requestFor(await store.approvalLink(stateOf(status.approvalUrl!)));
+    requests.push({ request, sessionDid: status.sessionDid.split("#")[0]! });
+  }
+  const [a, b] = requests as [(typeof requests)[number], (typeof requests)[number]];
+  expect(a.request.requesterDid).toBe(deriveRequesterKey(STATE_SECRET, "hosted").did);
+  expect(b.request.requesterDid).toBe(a.request.requesterDid);
+  expect(a.request.targetDid).toBe(a.sessionDid);
+  expect(b.request.targetDid).toBe(b.sessionDid);
+  expect(a.request.targetDid).not.toBe(b.request.targetDid);
+  // The connection ask OpenKey verifies is what the signed request carries: standing, 30 days, a 90 day lease.
+  expect(a.request).toMatchObject({
+    purpose: "standing",
+    grantLifetimeSeconds: 30 * 86_400,
+    renewal: { version: 1, leaseLifetimeSeconds: BOOTSTRAP_LEASE_SECONDS },
+  });
+});
+
+test("a request signed by the tenant's own key, as 0.12.0 made it, is replaced and never collected", async () => {
+  const store = await testStore();
+  const requester = await ownerDid(REQUESTER_KEY);
+  const status = await store.connectStatus("openkey-user-a", [requester]);
+  const state = stateOf(status.approvalUrl!);
+  const first = await openkey.requestFor(await store.approvalLink(state));
+  expect(first.request.requesterDid).toBe(deriveRequesterKey(STATE_SECRET, "hosted").did);
+
+  const pendingDir = join(store.tenantStateRoot("openkey-user-a"), ".tinycloud/profiles/agent/pending");
+  const [name] = await readdir(pendingDir);
+  const pending = JSON.parse(await readFile(join(pendingDir, name!), "utf8")) as {
+    openkey: { request: Record<string, unknown> };
+  };
+  const { requesterDid: _requester, ...legacy } = pending.openkey.request;
+  await writeFile(join(pendingDir, name!), JSON.stringify({
+    ...pending,
+    openkey: { ...pending.openkey, request: { ...legacy, issuer: legacy.targetDid } },
+  }));
+
+  // The next connection check does not reuse the tenant-signed link; the new link is signed by the requester key.
+  const next = await store.connectStatus("openkey-user-a", [requester]);
+  expect(stateOf(next.approvalUrl!)).not.toBe(state);
+  const second = await openkey.requestFor(await store.approvalLink(stateOf(next.approvalUrl!)));
+  expect(second.id).not.toBe(first.id);
+  expect(second.request.requesterDid).toBe(deriveRequesterKey(STATE_SECRET, "hosted").did);
+});
+
+test("an account already connected stays connected after a restart and asks OpenKey for nothing", async () => {
+  const hermetic = await createHermeticNode();
+  const store = await testStore(hermetic.host);
+  const requester = hermetic.ownerDid;
+  const connect = await store.connectStatus("openkey-user-a", [requester]);
+  const bootstrap = await openKeyDelegation({
+    tenantStateRoot: store.tenantStateRoot("openkey-user-a"),
+    privateKey: hermetic.ownerPrivateKey,
+    space: "account",
+    abilities: BOOTSTRAP_ABILITIES,
+  });
+  await activateOnNode(hermetic.host, bootstrap);
+  expect(await deliver(store, "openkey-user-a", [requester], stateOf(connect.approvalUrl!), bootstrap))
+    .toEqual({ status: "stored" });
+  const stateDir = dirname(dirname(store.tenantStateRoot("openkey-user-a")));
+  const linkRequests = () => openkey.calls.filter((call) => call.origin === LINKS_API_ORIGIN).length;
+  const before = linkRequests();
+  await store.close();
+
+  const restarted = await testStore(hermetic.host, stateDir);
+  expect(await restarted.connectStatus("openkey-user-a", [requester]))
+    .toMatchObject({ connected: true, sessionDid: connect.sessionDid });
+  expect(linkRequests()).toBe(before);
+  hermetic.stop();
 });
 
 test("connect refuses a session signed by another OpenKey owner before storing it", async () => {

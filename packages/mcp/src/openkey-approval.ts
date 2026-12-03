@@ -1,7 +1,9 @@
 /**
- * The hosted server's side of an OpenKey approval request. The tenant's own
- * session key signs the request (the request's issuer is the key being
- * delegated to), a fresh P-256 relay key receives the encrypted result, and
+ * The hosted server's side of an OpenKey approval request. The server's own
+ * requester key for the address (`requester-keys.ts`) signs the request, so
+ * OpenKey can name who asked; the tenant's session key is the request's
+ * target, the key being delegated to. A fresh P-256 relay key receives the
+ * encrypted result, and
  * the result is collected from the configured OpenKey API origin only. Every
  * value a restart needs is in `OpenKeyRequestState`, which the caller keeps in
  * the pending-approval file.
@@ -77,7 +79,10 @@ const boundedFetch = Object.assign(async (input: string | URL | Request, init?: 
 export async function createOpenKeyRequest(
   endpoints: OpenKeyEndpoints,
   input: {
-    readonly jwk: Record<string, unknown>;
+    /** The server's requester key for this address: the request's issuer and requester. Collection is signed with it. */
+    readonly requesterJwk: Ed25519PrivateJwk;
+    /** The tenant's session key: the request's target and the grant's audience. Only its public part is sent. */
+    readonly targetJwk: Record<string, unknown>;
     readonly nodeHost: string;
     readonly permissions: readonly PermissionEntry[];
     readonly reason: string;
@@ -89,14 +94,17 @@ export async function createOpenKeyRequest(
     readonly expiresAt: Date;
   },
 ): Promise<OpenKeyRequestState> {
-  const signingKey = ed25519PrivateJwk(input.jwk);
-  const signer = signerFromJwk(signingKey);
+  const requesterKey = input.requesterJwk;
+  const requester = signerFromJwk(requesterKey);
+  const targetKey = ed25519PrivateJwk(input.targetJwk);
+  const target = signerFromJwk(targetKey);
   const relay = generateRelayKey();
   const request: OpenKeyApprovalRequestV1 = {
-    issuer: signer.did,
+    issuer: requester.did,
+    requesterDid: requester.did,
     requestVersion: 1,
-    targetDid: signer.did,
-    targetPublicJwk: { kty: signingKey.kty, crv: signingKey.crv, x: signingKey.x },
+    targetDid: target.did,
+    targetPublicJwk: { kty: targetKey.kty, crv: targetKey.crv, x: targetKey.x },
     nodeOrigin: new URL(input.nodeHost).origin,
     permissions: input.permissions.map(requestPermission),
     reason: input.reason,
@@ -110,7 +118,7 @@ export async function createOpenKeyRequest(
   const expiresAt = new Date(Math.max(input.expiresAt.getTime(), Date.now() + MIN_REQUEST_LIFE_MS));
   const created = await createApprovalRequest({
     request,
-    issuerKey: signer,
+    issuerKey: requester,
     apiOrigin: endpoints.linksApiOrigin,
     openkeyOrigin: endpoints.openkeyOrigin,
     expiresAt,
@@ -141,10 +149,10 @@ export type OpenKeyCollection =
  */
 export async function collectOpenKeyResult(
   state: OpenKeyRequestState,
-  jwk: Record<string, unknown>,
+  requesterJwk: Ed25519PrivateJwk,
   timeoutMs: number,
 ): Promise<OpenKeyCollection> {
-  const requester = requesterState(state, jwk);
+  const requester = requesterState(state, requesterJwk);
   if (state.resultRef === undefined || state.resultExpiresAt === undefined) {
     const discovered = await discoverApprovalResult(requester, { timeoutMs, fetch: boundedFetch });
     if (discovered.status === "pending") return discovered;
@@ -169,11 +177,11 @@ export async function collectOpenKeyResult(
 /** Acknowledge a stored result so OpenKey can discard it. */
 export async function ackOpenKeyResult(
   state: OpenKeyRequestState,
-  jwk: Record<string, unknown>,
+  requesterJwk: Ed25519PrivateJwk,
   timeoutMs: number,
 ): Promise<void> {
   if (state.resultRef === undefined) return;
-  await ackApprovalResult(requesterState(state, jwk), state.resultRef, state.ackId, { timeoutMs, fetch: boundedFetch });
+  await ackApprovalResult(requesterState(state, requesterJwk), state.resultRef, state.ackId, { timeoutMs, fetch: boundedFetch });
 }
 
 /** Parse a delegation lifetime such as `30d`, `1h` or `90s` into seconds. */
@@ -187,13 +195,13 @@ export function lifetimeSeconds(value: string): number {
   return seconds;
 }
 
-function requesterState(state: OpenKeyRequestState, jwk: Record<string, unknown>): ApprovalRequesterState {
+function requesterState(state: OpenKeyRequestState, requesterJwk: Ed25519PrivateJwk): ApprovalRequesterState {
   return {
     requestId: state.requestId,
     bodyCid: state.bodyCid,
     record: state.record,
     apiOrigin: state.apiOrigin,
-    signingKey: ed25519PrivateJwk(jwk),
+    signingKey: requesterJwk,
   };
 }
 
@@ -213,7 +221,7 @@ function requestPermission(entry: PermissionEntry): OpenKeyApprovalRequestV1["pe
 function ed25519PrivateJwk(jwk: Record<string, unknown>): Ed25519PrivateJwk {
   const { kty, crv, x, d } = jwk;
   if (kty !== "OKP" || crv !== "Ed25519" || typeof x !== "string" || typeof d !== "string") {
-    throw new Error("The tenant key is not an Ed25519 private key.");
+    throw new Error("The key is not an Ed25519 private key.");
   }
   return { kty, crv, x, d };
 }
