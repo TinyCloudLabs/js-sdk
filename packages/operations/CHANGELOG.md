@@ -1,5 +1,61 @@
 # @tinycloud/operations
 
+## 0.10.5
+
+### Patch Changes
+
+- 8d747c6: Stream-filter `knowledge list` across pages past 10k non-knowledge keys, add a cursor-cycle guard and registry prefix fallback when truncated, and always warn on `stderr` when truncated.
+
+  Details: TC-4506
+
+## 0.10.4
+
+### Patch Changes
+
+- Updated dependencies [77c3305]
+  - @tinycloud/sdk-services@3.19.2
+  - @tinycloud/node-sdk@3.19.2
+  - @tinycloud/sdk-core@3.19.2
+
+## 0.10.3
+
+### Patch Changes
+
+- @tinycloud/node-sdk@3.18.1
+- @tinycloud/sdk-core@3.18.1
+
+## 0.10.2
+
+### Patch Changes
+
+- d44a3f4: `invokeOperation` and the authenticated and restored runtime constructors take an optional last parameter, `registryVerdictCache`, to share registry lookups. Callers that leave it out look up the registry on each call.
+
+  Details: TC-4373
+
+- Updated dependencies [31faaff]
+  - @tinycloud/node-sdk@3.16.1
+
+## 0.10.1
+
+### Patch Changes
+
+- Updated dependencies [8727180]
+- Updated dependencies [a3ec199]
+- Updated dependencies [8727180]
+- Updated dependencies [03d49fe]
+- Updated dependencies [8727180]
+  - @tinycloud/sdk-core@3.15.0
+  - @tinycloud/node-sdk@3.15.0
+  - @tinycloud/sdk-services@3.15.0
+
+## 0.10.0-beta.20
+
+### Patch Changes
+
+- Updated dependencies [03d49fe]
+  - @tinycloud/sdk-core@3.14.0-beta.21
+  - @tinycloud/node-sdk@3.14.0-beta.21
+
 ## 0.10.0-beta.19
 
 ### Patch Changes

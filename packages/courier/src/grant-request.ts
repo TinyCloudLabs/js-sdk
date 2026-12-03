@@ -3,15 +3,15 @@ import { verifyOwnerRenewal } from './owner-renewal.js';
 import { randomUUID } from 'node:crypto';
 import {
   ackApprovalResult, checkApprovalResultBinding, collectApprovalResult, createApprovalRequest, DEFAULT_LINKS_API_ORIGIN, discoverApprovalResult, generateRelayKey,
-  isApprovalClientError, isLinkError, MAX_APPROVAL_LEASE_SECONDS, openRelayResult, signerFromJwk,
+  isApprovalClientError, isLinkError, openRelayResult, signerFromJwk,
   type ApprovalClientError, type ApprovalRequesterState, type CollectedApprovalResult, type CreatedLink, type Ed25519PrivateJwk, type LinkRecord,
   type LinkSigner, type OpenKeyApprovalRequestV1,
 } from '@tinycloud/share-envelope/links';
 import { canonicalJson } from './canonical.js';
 import { cmd } from './program.js';
 import { CourierError } from './errors.js';
-import { AGENT_GRANT, AGENT_GRANT_EXPIRY, COURIER_DEFAULT_LEASE_SECONDS } from './keys.js';
-import { profileDir, loadKey, loadProfile, withProfileLock, withProfileTransaction, type AgentKey, type Profile } from './profile.js';
+import { AGENT_GRANT, AGENT_GRANT_EXPIRY, COURIER_DEFAULT_LEASE_SECONDS, COURIER_MAX_LEASE_SECONDS } from './keys.js';
+import { profileDir, profileExists, loadKey, loadProfile, withProfileLock, withProfileTransaction, type AgentKey, type Profile } from './profile.js';
 import {
   ackRef, clearPending, holdsApproval, knownResult, loadPendingForWrite, markCommitted, recordResultEnvelope, recordResultRef, resultEnvelopeOf,
   resultSeen, savePending, stageOf, approvalPhase, type PendingGrantRequest,
@@ -81,25 +81,26 @@ interface WantedRequest {
 /**
  * The lease `--renew` asks for beside a grant of `lifetimeSeconds`: `off` asks for none; no flag asks for
  * COURIER_DEFAULT_LEASE_SECONDS when it outlasts the grant, and for none otherwise. A lease counts from the approval,
- * so a named one that ends no later than the grant adds nothing and is refused, as is one over a year.
+ * so a named one that ends no later than the grant adds nothing and is refused, as is one over COURIER_MAX_LEASE_SECONDS.
  */
 export function renewalLeaseFor(renew: string | undefined, lifetimeSeconds: number): number | null {
   if (renew === 'off') return null;
   if (renew === undefined) return COURIER_DEFAULT_LEASE_SECONDS > lifetimeSeconds ? COURIER_DEFAULT_LEASE_SECONDS : null;
   const ms = durationMs(renew);
   const seconds = ms === undefined ? undefined : Math.floor(ms / 1000);
-  if (seconds === undefined || seconds <= 0 || seconds > MAX_APPROVAL_LEASE_SECONDS) {
-    throw new CourierError('usage', '--renew must be off or a duration such as 90d, at most 365d.');
+  if (seconds === undefined || seconds <= 0 || seconds > COURIER_MAX_LEASE_SECONDS) {
+    throw new CourierError('usage', `--renew must be off or a duration such as 60d, at most ${COURIER_MAX_LEASE_SECONDS / 86_400}d.`);
   }
   if (seconds <= lifetimeSeconds) throw new CourierError('usage', '--renew must be longer than the grant\'s --expiry: a renewal counts from the approval, so a shorter one adds no time.');
   return seconds;
 }
 
-function wanted(profile: Profile, key: AgentKey, expiry: string | undefined, openkeyApiHost: string | undefined, renew: string | undefined): WantedRequest {
+/** `savedLifetime` (seconds) stands in for an unset `--expiry`: `init --wait` checks `--renew` against the saved request's lifetime. */
+function wanted(profile: Profile, key: AgentKey, expiry: string | undefined, openkeyApiHost: string | undefined, renew: string | undefined, savedLifetime?: number): WantedRequest {
   const jwk = requesterJwk(key);
   const signer = signerFromJwk(jwk);
   if (signer.did !== bareDid(key.did)) throw new CourierError('bad-profile', 'The agent key file does not match its did:key.');
-  const lifetimeMs = durationMs(expiry ?? AGENT_GRANT_EXPIRY);
+  const lifetimeMs = expiry === undefined && savedLifetime !== undefined ? savedLifetime * 1000 : durationMs(expiry ?? AGENT_GRANT_EXPIRY);
   if (!lifetimeMs) throw new CourierError('usage', `Invalid --expiry ${expiry}.`);
   const openkeyOrigin = configuredOrigin(profile.openkeyHost, 'The OpenKey host');
   const lifetime = Math.floor(lifetimeMs / 1000);
@@ -122,18 +123,87 @@ function requestSpec(profile: Profile, want: WantedRequest): Omit<OpenKeyApprova
 }
 
 /**
- * The saved request is the one this run would make: same canonical request (permissions, target, reason, host) and origins,
- * and the same renewal ask. A saved request without a lease never answers an ask for one, and one with a lease never answers
- * an ask for none; its lease length must match only a named `--renew`, as its lifetime must match only a named `--expiry`.
+ * How the saved request's ask differs from this run's, one item per setting (saved value first, with the flag or variable that sets
+ * it); empty when it is the same ask. The lifetime and the lease are not compared here, nor, for an approved request, the permissions.
+ */
+function settingsDiff(pending: PendingGrantRequest, profile: Profile, want: WantedRequest, comparePermissions = true): string[] {
+  const { resultEncryptionPublicJwk: _relay, grantLifetimeSeconds: _lifetime, renewal: _renewal, nodeOrigin, ...saved } = pending.request;
+  const { nodeOrigin: nodeNow, ...spec } = requestSpec(profile, want);
+  const items: string[] = [];
+  const compare = (label: string, was: string, now: string) => { if (was !== now) items.push(`${label}: saved ${was}, this run ${now}`); };
+  compare('node host (--host)', nodeOrigin, nodeNow);
+  compare('OpenKey host (--openkey-host)', pending.openkeyOrigin, want.openkeyOrigin);
+  compare('OpenKey API host (--openkey-api-host or COURIER_OPENKEY_API_HOST)', pending.apiOrigin, want.apiOrigin);
+  compare('links API host (TC_LINKS_API_ORIGIN)', pending.linkApiOrigin, want.linkApiOrigin);
+  // Permissions, reason and target: the target is this key (the issuer is checked first), so a difference is a Courier version's grant.
+  if (comparePermissions && canonicalJson(saved) !== canonicalJson(spec)) {
+    items.push(`permissions: this version of Courier asks for different ones, and only \`${cmd('init --request')}\` can replace this request`);
+  }
+  return items;
+}
+
+/**
+ * The saved request is the one this run would make: the same settings (see settingsDiff) and the same renewal ask. A saved request without a
+ * lease never answers an ask for one, and one with a lease never answers an ask for none; its lease length must match only a named
+ * `--renew`, as its lifetime must match only a named `--expiry`.
  */
 function matches(pending: PendingGrantRequest, profile: Profile, want: WantedRequest): boolean {
-  const { resultEncryptionPublicJwk: _relay, grantLifetimeSeconds, renewal, ...saved } = pending.request;
+  const { grantLifetimeSeconds, renewal } = pending.request;
   const sameLease = want.lease === null
     ? renewal === undefined
     : renewal !== undefined && (!want.explicitLease || renewal.leaseLifetimeSeconds === want.lease);
-  return canonicalJson(saved) === canonicalJson(requestSpec(profile, want)) && sameLease
-    && (!want.explicitLifetime || grantLifetimeSeconds === want.lifetime)
-    && pending.openkeyOrigin === want.openkeyOrigin && pending.apiOrigin === want.apiOrigin && pending.linkApiOrigin === want.linkApiOrigin;
+  return settingsDiff(pending, profile, want).length === 0 && sameLease && (!want.explicitLifetime || grantLifetimeSeconds === want.lifetime);
+}
+
+function durationText(seconds: number): string {
+  for (const [unit, size] of [['d', 86_400], ['h', 3_600], ['m', 60]] as const) {
+    if (seconds % size === 0) return `${seconds / size}${unit}`;
+  }
+  return `${seconds}s`;
+}
+
+/**
+ * `init --wait` only collects the saved request; it never replaces it, since the owner may have approved it already. Its settings must
+ * be this run's: an approval is never installed against a host the owner did not approve. For an unapproved request, an `--expiry` or
+ * `--renew` (`off` too) given to it must also equal the saved terms (unrepeated ones are not compared: the saved lifetime and lease
+ * stand). An approved request's terms are the owner's answer, so they are not compared; nor are its permissions, since `init --request`
+ * cannot replace it. Otherwise the run is refused and nothing is replaced.
+ */
+function assertKeepsSaved(pending: PendingGrantRequest, profile: Profile, want: WantedRequest, renewGiven: boolean): void {
+  if (holdsApproval(pending)) {
+    const diffs = settingsDiff(pending, profile, want, false);
+    if (diffs.length > 0) {
+      throw new CourierError('usage', `Approval request ${pending.requestId} was approved by the owner with different settings: ${diffs.join('; ')}. \`${cmd('init --wait')}\` installs that approval only with the settings it was made with; nothing was changed. Run \`${cmd('init --wait')}\` with those settings.`);
+    }
+    return;
+  }
+  const { grantLifetimeSeconds, renewal } = pending.request;
+  const savedLease = renewal?.leaseLifetimeSeconds ?? null;
+  if ((want.explicitLifetime && grantLifetimeSeconds !== want.lifetime) || (renewGiven && savedLease !== want.lease)) {
+    const saved = `--expiry ${durationText(grantLifetimeSeconds)} --renew ${savedLease === null ? 'off' : durationText(savedLease)}`;
+    throw new CourierError('usage', `Approval request ${pending.requestId} is saved with ${saved}. \`${cmd('init --wait')}\` collects that request as it was made and takes no other --expiry or --renew; nothing was changed. Run \`${cmd('init --wait')}\` without them. To ask the owner for other terms, run \`${cmd('init --request')}\` with the new flags and send the owner the new link.`);
+  }
+  const diffs = settingsDiff(pending, profile, want);
+  if (diffs.length > 0) {
+    const lapsed = requestLapsed(pending) ? ` This link expired at ${pending.requestExpiresAt}.` : '';
+    throw new CourierError('usage', `Approval request ${pending.requestId} was made with different settings: ${diffs.join('; ')}. \`${cmd('init --wait')}\` collects that request as it was made; nothing was changed. Run \`${cmd('init --wait')}\` with the settings it was made with, or run \`${cmd('init --request')}\` with the new settings and send the owner the new link.${lapsed}`);
+  }
+}
+
+/** The saved request, when it is this key's: the one `init --wait` must collect. */
+function savedForKey(key: AgentKey): { existing: PendingGrantRequest | undefined; mine: PendingGrantRequest | undefined } {
+  const existing = withProfileLock(() => loadPendingForWrite());
+  return { existing, mine: existing && existing.request.issuer === bareDid(key.did) ? existing : undefined };
+}
+
+/**
+ * Run by `init --wait` before it saves any profile change from its flags, so a refusal leaves every file as it was; waitApproval checks
+ * again inside its transaction. It also checks `--renew` (when no `--expiry` is given) against the saved request's lifetime.
+ */
+export function assertWaitKeepsSaved(profile: Profile, key: AgentKey, expiry: string | undefined, options: ApprovalAsk = {}): void {
+  const { mine } = profileExists() ? savedForKey(key) : { mine: undefined };
+  const want = wanted(profile, key, expiry, options.openkeyApiHost, options.renew, mine?.request.grantLifetimeSeconds);
+  if (mine) assertKeepsSaved(mine, profile, want, options.renew !== undefined);
 }
 
 /**
@@ -234,7 +304,7 @@ export async function requestApprovalInTransaction(profile: Profile, key: AgentK
       if (settled === 'expired') { clearPending(existing); existing = undefined; }
     }
     if (existing && holdsApproval(existing)) {
-      throw new CourierError('usage', `Approval request ${existing.requestId} has already been approved by the owner. Run \`${cmd('init --wait')}\` to finish it first; \`${cmd('init --request')}\` can ask for another approval after that. To discard that approval instead, run \`${cmd('init --rotate-key --request')}\`: it replaces the agent key, CLEARS every pairing (peers must be re-paired by hand), deletes grant.json and puts the profile back to awaiting-grant, so there is no working grant until the owner approves.`);
+      throw new CourierError('usage', `Approval request ${existing.requestId} has already been approved by the owner. Run \`${cmd('init --wait')}\` to finish it first; \`${cmd('init --request')}\` can ask for another approval after that. To discard that approval instead, run \`${cmd('init --rotate-key --request')}\`: it replaces the agent key, clears every pairing, deletes grant.json, and returns the profile to awaiting-grant. Collect the new owner approval with \`${cmd('init --wait')}\`, then re-pair with fresh private links (\`${cmd('invite --help')}\`).`);
     }
     if (existing && matches(existing, profile, want) && !requestLapsed(existing)) return existing;
   }
@@ -252,26 +322,26 @@ function expiredError(): CourierError {
 }
 
 /**
- * `init --wait`: resumes the saved request for this key, or makes a new one. A request that holds an approval is resumed whatever
- * flags this run has; an unapproved one is replaced only when it differs from what this run asks for. A lapsed unapproved request
- * is asked about once (see settleLapsed) and dropped and reported only when OpenKey too says it is expired.
+ * `init --wait`: resumes the saved request for this key, or makes one when none is saved for this key (a request saved for another key
+ * is replaced). A saved request is resumed as it was made (see assertKeepsSaved): a different setting, or for an unapproved request a
+ * different `--expiry` or `--renew`, is refused, never answered with a new request; asking for other terms is `init --request`'s job.
+ * A lapsed unapproved request is asked about once (see settleLapsed) and dropped and reported only when OpenKey too says it is expired.
  */
 export async function waitApproval(profile: Profile, key: AgentKey, expiry: string | undefined, options: ApprovalAsk = {}): Promise<{ pending: PendingGrantRequest; resumed: boolean }> {
   return withProfileTransaction(async current => {
     if (loadKey().did !== key.did || current.courierDid !== profile.courierDid) throw new CourierError('profile-changed', 'The Courier key changed while requesting approval.');
-    const want = wanted(current, key, expiry, options.openkeyApiHost, options.renew);
-    const existing = withProfileLock(() => loadPendingForWrite());
-    if (existing && existing.request.issuer === want.signer.did) {
-      if (holdsApproval(existing)) return { pending: existing, resumed: true };
-      if (matches(existing, current, want)) {
-        if (requestLapsed(existing)) {
-          if (await settleLapsed(existing, key) === 'expired') {
-            clearPending(existing);
-            throw expiredError();
-          }
+    const { existing, mine } = savedForKey(key);
+    const want = wanted(current, key, expiry, options.openkeyApiHost, options.renew, mine?.request.grantLifetimeSeconds);
+    if (mine) {
+      assertKeepsSaved(mine, current, want, options.renew !== undefined);
+      if (holdsApproval(mine)) return { pending: mine, resumed: true };
+      if (requestLapsed(mine)) {
+        if (await settleLapsed(mine, key) === 'expired') {
+          clearPending(mine);
+          throw expiredError();
         }
-        return { pending: existing, resumed: true };
       }
+      return { pending: mine, resumed: true };
     }
     return { pending: await createPending(current, want, existing), resumed: false };
   });
@@ -334,7 +404,7 @@ async function verifiedPayload(profile: Profile, pending: PendingGrantRequest, k
     }
     // A renewal stays with the owner that holds the grant: with no code to paste back, whoever approves the link first would win.
     if (profile.ownerDid && checked.ownerDid.toLowerCase() !== profile.ownerDid.toLowerCase()) {
-      throw new CourierError('approval-result-invalid', `This agent is bound to owner ${profile.ownerDid}, but a different owner (${checked.ownerDid}) approved the request. Send the link only to the owner, privately. If the owner changed on purpose, run \`${cmd('init --rotate-key --request')}\` it replaces the agent key, clears every pairing (peers must be re-paired by hand) and deletes grant.json.`);
+      throw new CourierError('approval-result-invalid', `This agent is bound to owner ${profile.ownerDid}, but a different owner (${checked.ownerDid}) approved the request. Send the link only to the owner, privately. If the owner changed on purpose, \`${cmd('init --rotate-key --request')}\` replaces the agent key, clears every pairing and deletes grant.json. Collect the new owner approval with \`${cmd('init --wait')}\`, then re-pair with fresh private links (\`${cmd('invite --help')}\`).`);
     }
     if (checked.renewal) {
       await verifyOwnerRenewal(payload, checked.ownerDid, checked.renewal);

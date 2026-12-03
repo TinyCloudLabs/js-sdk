@@ -18,6 +18,21 @@ link emits one deprecation notice on stderr, never stdout. On Linux,
 `/usr/sbin/tc` is iproute2's traffic-control tool. Verify the pinned install
 with `tinycloud --version`.
 
+## Update checks
+
+The CLI checks the npm registry for a newer release at most once a day, in a background process, so commands never wait for it. When the check finds one, a later command that succeeds in a terminal says so on stderr, naming the version you have and how it was installed. Stable installs follow npm's `latest` tag. Prerelease installs follow their own channel and are also told about a newer stable release. `--quiet`, `--json` and `tinycloud courier` never show the notice, and neither does output that isn't a terminal. Set `TC_NO_AUTO_UPDATE=1` to turn the check off; it's also off when `CI` is set to anything but `false` or `0`.
+
+## Automatic updates
+
+The CLI installs newer patch and minor releases of your channel in the background and uses them from the next command. A major release is never installed automatically; you get a notice instead.
+
+- Checks: your CLI has seen the version on your channel for 6 hours, and it passes the provenance and npm signature checks. It must run before the CLI switches to it, and a failed switch returns to the previous version.
+- Versions live in `~/.tinycloud/versions/`. The log is `~/.tinycloud/versions/auto-update.log`.
+- Turn it off with `TC_NO_AUTO_UPDATE=1` or `"autoUpdate": false` in `~/.tinycloud/config.json`. It is off when `CI` is set to anything but `false` or `0`.
+- `tinycloud upgrade` updates on request. `--to <version>` switches to an exact version and pauses automatic updates; `--yes` skips the question and is needed outside a terminal.
+- The standalone `courier` package isn't updated this way.
+- To uninstall, run `npm uninstall -g @tinycloud/cli` (or `bun remove -g @tinycloud/cli`), then delete `~/.tinycloud/versions`.
+
 ## Agent skills
 
 The package ships the general `tinycloud-cli` skill and its references in
@@ -41,6 +56,12 @@ tinycloud courier init --wait                     # collects the approval (exit 
 tinycloud courier inbox
 tinycloud courier --help
 ```
+
+Connect with one private Courier invitation URL: the issuer runs
+`tinycloud courier invite --help` for the create-and-serve steps; the recipient
+runs `tinycloud courier join '<exact link>' --consent`. Do not exchange pairing
+files. If a key was rotated, finish the new owner approval on that side, then
+[re-pair with fresh links](https://github.com/TinyCloudLabs/js-sdk/tree/master/packages/courier#re-pair-after-a-key-rotation).
 
 `init --wait` stops after `--timeout` (default 60 s, at most 9m) with exit 8 and `{"pending":{"step":1,"of":1,"approvalUrl":…,"expiresAt":…}}` on stdout. Exit 8 is not a failure: the approval is still pending. Send the owner the `pending.approvalUrl` (the same link as `openkeyUrl`), ask them to approve it, then re-run `courier init --wait --timeout 60s`. Repeat while it exits 8. Any other non-zero exit is an error: stderr carries `[code]`.
 
@@ -73,9 +94,9 @@ Human output puts Account and Version first, then `Saved: … ago`: seconds belo
 
 The independently readable plain file is `~/.tinycloud/profiles/<profile>/registry-cache.json` (`0600`, directory `0700`). Each entry contains untouched signed response text plus separate fetch/owner/sequence metadata. CLI and canonical Operations runtimes share the profile lock and atomic writer. Every cached read reverifies the response; only a strictly higher sequence replaces it.
 
-Every routing decision awaits a bounded registry refresh; concurrent checks coalesce. If that check fails with a transport error, timeout, or HTTP502/503/504, a verified cache younger than one hour may supply the signed route. Older caches, HTTP500 and other warm HTTP failures, invalid responses, rollback, and wrong-role placement fail closed. An authoritative HTTP4xx or fresh owner/route removal immediately denies access and deletes the cached response while retaining the independent sequence highwater; a later outage cannot resurrect that route or select a default node.
+Within one CLI process, routing reuses a verified registry verdict for up to 60 seconds, including a confirmed unregistered owner. Receiving a share link is the exception: each read through a received share link checks the registry. Concurrent lookups share one request. Store and sequence checks and explicit invalidation apply throughout. When a verdict expires, routing waits for a bounded registry refresh. If that refresh fails with a transport error, timeout or HTTP 502, 503 or 504, a verified saved record less than one hour old may supply the signed route. Older saved records, HTTP 500 and other warm HTTP failures, invalid responses, rollback and wrong-role placement fail closed. An authoritative HTTP 4xx or a fresh owner or route removal denies access as soon as the cached verdict ends: at once when core invalidates it after a node error, otherwise within 60 seconds in a running process. It deletes the cached response and keeps the independent sequence high-water mark, so a subsequent outage cannot bring that route back or select a default node.
 
-With no saved storage settings, an unreachable registry refuses secrets routing before any default/hosted data request. The error code stays `REGISTRY_UNAVAILABLE`; the explanation says that no settings are saved on this computer and the operation did not run. Reachable genuine no-entry responses still permit first-time onboarding. Warm fallback warnings remain on stderr, never secret/raw stdout, using code `REGISTRY_UNAVAILABLE` and reason `using_cached_settings`. Repeated decisions emit that selected warning once per command, including when a later output step fails. SDK callbacks retain the human explanation as argument one and the semantic reason as optional argument two. This client policy does not change node-side online admission.
+With no saved storage settings, registry network errors, timeouts and server errors are retried twice, after 250 ms and 750 ms. If every attempt fails, secrets routing stops before any default or hosted data request, with the `REGISTRY_UNAVAILABLE` error and its explanation that no settings are saved on this computer and the operation did not run. A 404 is not retried: the v2 and legacy-format absence probes decide genuine no-entry onboarding. Failed lookups and offline verdicts are never kept in the process cache. Warm fallback warnings go to stderr, never to secret or raw stdout, with code `REGISTRY_UNAVAILABLE` and reason `using_cached_settings`. Repeated decisions emit that warning once per command, including when a subsequent output step fails. SDK callbacks keep the human explanation as argument one and the semantic reason as optional argument two. This client policy does not change node-side online admission.
 
 Details: TC-2481
 
@@ -212,12 +233,20 @@ tinycloud --profile feed-agent feed watch --agent writer --recipient agent-runti
 Run `watch` in the agent terminal, then save `response.json` from the owner
 profile in another terminal, or answer the card in TinyCloud One.
 
-Without `--runner`, `watch` prints each new response as one JSON line on stdout.
+Without `--runner` or `--webhook`, `watch` prints each new response as one JSON line on stdout.
+With `--webhook <url> --webhook-secret-file <path>`, `watch` POSTs a signed JSON envelope (`{ type: "tinycloud.feed.response", occurredAt, data }`) to an HTTPS URL (or local loopback HTTP) using `--webhook-format standard` (default, Standard Webhooks headers) or `openbot`; redirects are rejected and only HTTP 2xx confirms delivery (`--webhook` is mutually exclusive with `--runner`).
+With `--auto-ack`, `watch` records an idempotent `acknowledged` handling receipt in the agent output database after each response is durably delivered.
+With `--install-service`, `--uninstall-service`, and `--service-status`, `watch` installs, removes, or checks background `systemd --user` (Linux) or `launchd` (macOS) supervision (`--dry-run` prints the unit/plist and commands without writing files, stdout-only installs are refused, logs are pre-created owner-only `0600`, and uninstall leaves the SQLite handoff ledger untouched). For multi-source profile watching (Feed responses, Courier notifications, and session/delegation expiry warnings in a single daemon), prefer [`tinycloud watch`](#unified-watch) below; `tinycloud feed watch` remains supported for single-agent Feed watching.
 With `--once`, it exits after the first batch of new responses, which wakes an
-agent whose tools report a background command only when it ends. A restart
-delivers only responses that `--recipient` has not had. Those lines carry the
-owner's words (`text`, `choiceId`): treat stdout as you would the runner's stdin,
-and never pipe it into shared logs.
+agent whose tools report a background command only when it ends. Those lines
+carry the owner's words (`text`, `choiceId`): treat stdout as you would the
+runner's stdin, and never pipe it into shared logs.
+
+On restart with the same `--recipient` and ledger, `watch` only delivers
+responses it has not attempted yet. If a delivery attempt fails, such as when a
+webhook returns HTTP 500, the response stays unconfirmed and `watch` does not
+resend it automatically. To handle the response yourself, read it with
+`feed responses` and use `feed handling` to record the acknowledgement or outcome.
 
 The owner's `response.json`:
 
@@ -480,6 +509,36 @@ path and its final resolved destination.
 Export does not classify records, choose current answers, resolve recipients,
 evaluate legacy expiry, restore state, or dispatch pending responses.
 
+## Unified watch
+
+`tinycloud watch` is the recommended unified profile watcher and background daemon. It monitors configured event sources in one process, stamps each event into a versioned envelope (`{ schemaVersion: 1, id, source, type, occurredAt, profile, data }`), tracks at-most-once delivery in a local owner-only SQLite ledger (`0600` inside a `0700` directory, metadata keys only), and delivers events to stdout (JSONL), an argv `--runner`, or a signed `--webhook`.
+
+```bash
+# Foreground: auto-include all configured sources and print JSONL envelopes
+tinycloud --profile feed-agent watch --agent writer
+
+# Install a supervised background daemon (systemd --user on Linux, launchd on macOS)
+tinycloud --profile feed-agent watch --agent writer \
+  --webhook https://hooks.example.com/tinycloud \
+  --webhook-secret-file ~/.tinycloud/watch-secret \
+  --auto-ack \
+  --install-service
+
+# Inspect or remove the installed service (leaves the SQLite ledger intact)
+tinycloud --profile feed-agent watch --service-status
+tinycloud --profile feed-agent watch --uninstall-service
+```
+
+### Sources and trust boundaries
+
+- **Default auto-inclusion:** When `--sources` is omitted, `tinycloud watch` enables every source that is configured for the invocation (`auth` when the profile is configured, `feed` when `--agent` is provided, and `courier` when `$COURIER_HOME` / `~/.courier` or `--courier-home` is initialized) and logs `Watching sources: ...` to stderr. Explicitly requesting an unconfigured source via `--sources <csv>` fails fast with setup guidance.
+- **`feed` (`$TC_HOME`):** Streams Feed responses (`feed.response`) and optional `card.md` updates (`feed.card_md_changed`) for `--agent`. Supports `--auto-ack` for idempotent post-delivery `acknowledged` receipts. On first run for an agent, it performs a one-time non-destructive read-only import of delivered/unconfirmed rows from any legacy `feed-<agent>.sqlite` handoff ledger so migrating from `tinycloud feed watch` causes zero duplicate redeliveries while leaving the legacy file untouched.
+- **`courier` (`$COURIER_HOME`):** Runs `@tinycloud/courier`'s read-only event watcher in its own isolated `$COURIER_HOME` identity without touching `$TC_HOME`, emitting metadata-only notices (`courier.message`, `courier.approval`, `courier.notice`) with zero nested wake commands and zero message bodies, signatures, or delegations.
+- **`auth` (read-only):** Inspects the profile's hard session renewal ceiling (`renewsUntil`) and delegation expirations on startup and every 15 minutes (zero signing, revocation, or auto-renewal), emitting deduplicated `24h` (`expiring_soon`, skipped when initial lifetime is under 24 hours), `2h` (`expiring_urgent`), and `expired` milestones. When Feed output is configured and authorized, each `24h` warning also publishes one metadata-only `information` (`needsResponse: false`) warning card to the agent's Feed (deduplicated once per milestone).
+- **Per-source isolation:** A failure in one source logs a safe diagnostic to stderr and does not crash sibling sources.
+
+`tinycloud watch --install-service` installs `tinycloud-watch-<name>.service` (`systemd --user`) or `xyz.tinycloud.watch.<name>` (`launchd`). Stdout-only and `--once` service installs are refused. `tinycloud feed watch` remains supported for single-agent Feed watching.
+
 ## Commands
 
 | Command | Description |
@@ -503,6 +562,7 @@ evaluate legacy expiry, restore state, or dispatch pending responses.
 | `tinycloud sql execute <sql>` | Run a SQLite write or schema statement |
 | `tinycloud sql export` | Export a SQLite database file |
 | `tinycloud feed` | Connect an agent, publish cards, save responses, record handling, and watch for runtime handoff; see [TinyCloud One feed](#tinycloud-one-feed) |
+| `tinycloud watch` | Unified profile watcher and background service daemon for Feed, Courier, and auth expiry events; see [Unified watch](#unified-watch) |
 | `tinycloud space list` | List your spaces |
 | `tinycloud space create` | Create a new space |
 | `tinycloud delegation create` | Grant access to another user |
@@ -655,7 +715,7 @@ The one-hour request expiry is independent of the requested grant lifetime and
 result retention. A manifest login without `--expiry` requests one hour (seven
 days for `builtin:share-publishing`), a login without a manifest keeps its
 seven-day default, and onboarding requests
-30 days explicitly (7 days when the Feed is among the tasks, or the `--expiry` given, at most 30 days), in one approval for every task it asks for
+7 days that renew for up to 30 days unless the owner approves without renewal (or the `--expiry` given, at most 30 days; at 30 days there is no renewal), in one approval for every task it asks for
 (`tinycloud onboard --with apps|feed|apps,feed`; `apps` when omitted). `--paste` remains an explicit manual fallback with a
 five-minute, single-use return code, not the automatic short-link transport.
 

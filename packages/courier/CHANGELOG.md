@@ -1,5 +1,78 @@
 # @tinycloud/courier
 
+## 0.10.0
+
+### Minor Changes
+
+- 01d6a21: Add unified `tinycloud watch` profile watcher and background service daemon covering `feed`, `courier`, and `auth` event sources through a single versioned event envelope, durable metadata-only SQLite ledger, and shared stdout, runner, or signed webhook sink.
+  - `tinycloud watch` auto-includes configured sources when `--sources` is omitted (`auth` when the profile is configured, `feed` when `--agent` is provided, and `courier` when `$COURIER_HOME` / `~/.courier` or `--courier-home` is initialized) and fails fast with setup guidance when an unconfigured source is explicitly requested.
+  - `auth` monitors local session renewal ceilings (`renewsUntil`) and delegation expirations read-only on startup and every 15 minutes, emitting deduplicated `24h` (skipped when initial lifetime is under 24 hours), `2h`, and `expired` milestones, and optionally publishing a metadata-only `information` warning card to the agent's Feed on the `24h` milestone when Feed output is configured and authorized.
+  - `courier` runs `@tinycloud/courier`'s read-only event stream (`watchCourierEvents` with `notifyOnly: true`) in its own `$COURIER_HOME` trust domain and emits metadata-only event summaries without spawning nested wake commands or copying message bodies.
+  - `tinycloud watch --install-service` / `--uninstall-service` / `--service-status` installs and manages `systemd --user` (`tinycloud-watch-<name>.service`) or `launchd` (`xyz.tinycloud.watch.<name>`) daemons with hardened `0600`/`0700` state and log files. On first run for an agent, `feed` performs a one-time non-destructive import of delivered/unconfirmed rows from any legacy `feed-<agent>.sqlite` ledger to prevent duplicate redeliveries across cutover while keeping `tinycloud feed watch` backwards-compatible.
+
+  Details: TC-2205
+
+### Patch Changes
+
+- c6bc358: `engines.node` is `>=20.3.0`. Courier uses `AbortSignal.any`, which Node added in 20.3.0, so it doesn't run on Node 20.0 to 20.2. npm warns when you install on an older Node, and with `engine-strict` the install fails.
+
+  Details: TC-4279
+
+## 0.9.0
+
+### Minor Changes
+
+- 54f972e: Courier exports a headless API for services that host many owners' agents: `acceptPairing`, `finalizePairing`, `listInbound`, `acknowledgeInbound`, `sendMessage`, `unpair` and `peerReference`. It runs from an explicit owner, agent, Node origin, session and peer store, and never reads a Courier home.
+
+  Pairing artifacts gain a signed completion. B carries a random challenge, and C must sign it with the initiator's agent key. Headless pairing refuses initiators that cannot sign; pairing between two CLI agents is unchanged.
+
+  `unpair` keeps deleting a peer's mailbox until the Node lists nothing left, and can clear a pairing whose grant never reached the Node. Headless `acceptPairing` refuses a handle while any grant this agent issued over its mailbox is still live.
+
+  Details: TC-4061
+
+### Patch Changes
+
+- d68bfbc: A Courier command on a profile left `awaiting-space` now asks the node whether the `agents` space is hosted now (the read `init --resume` makes). When it is, the profile becomes `ready` and the command runs, with no `init --resume` needed, and the saved copy of the redeemed grant is deleted as `init --resume` deletes it. When it is not, the command fails with the same `no-space` error as before and the profile is not changed; an error from the read itself (authentication, network) is reported as it is. If the profile cannot be saved because it changed meanwhile, that refusal is reported instead of the command running. `run-approved` heals only when its broker profile is the current Courier home.
+
+  On an `awaiting-space` profile, an expired or outdated grant is now reported as such, instead of as `no-space`.
+
+  The `no-space` message now gives the two ways out: turn on Auto-Sign in OpenKey and approve a new Courier request from `init --request`, or run `tc space host agents` from a wallet profile and then `init --resume`. It no longer points to the Share view (the README has the same correction).
+
+  Details: TC-2380, TC-2398
+
+- 81a1124: `courier init --renew <duration>` accepts at most 90 days. A longer lease is refused before any approval request is made. The default stays 90 days.
+
+  Details: TC-4201
+
+- e845ffe: `courier init --wait` collects the saved approval request with the lifetime, renewal and hosts it was made with, so an approval the owner gave is kept. A different `--host`, `--openkey-host`, `--openkey-api-host`, `COURIER_OPENKEY_API_HOST` or `TC_LINKS_API_ORIGIN` is refused, also once the owner has approved the request. A different `--expiry` or `--renew` is refused while the request waits for approval; to ask for other terms, use `init --request`.
+
+  Details: TC-4264
+
+- 9765fde: The `courier revoke <peer>` help says what revoke ends: the read access you gave that peer and the pairing. Another agent you own can read and change your mailboxes with its own approval, so revoke doesn't end its access; to end it, revoke every approval for that agent. The out-of-date approval message says the same about key rotation. Text only; revoke behaves the same.
+
+  Details: TC-4321
+
+- 31faaff: When a peer's owner revokes the access they gave you, Courier marks that peer as revoked, skips it and keeps syncing your other peers. Sync doesn't stop on that peer's refusal. Other sign-in refusals behave the same.
+
+  Details: TC-4329
+
+## 0.8.2
+
+### Patch Changes
+
+- da6dede: Make private invitation links the default Courier pairing path. Help and link errors show how to send, join, resume, or replace a link. The guide explains how to re-pair after a key rotation. Manual pairing is still available under Advanced.
+
+  Details: TC-1543
+
+## 0.8.0-beta.20
+
+### Patch Changes
+
+- Updated dependencies [03d49fe]
+  - @tinycloud/sdk-core@3.14.0-beta.21
+  - @tinycloud/share-sdk@1.7.0-beta.0
+  - @tinycloud/node-sdk@3.14.0-beta.21
+
 ## 0.8.0-beta.19
 
 ### Patch Changes

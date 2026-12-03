@@ -30,6 +30,7 @@ import { registerStatusCommand } from "./commands/status.js";
 import { registerUpgradeCommand } from "./commands/upgrade.js";
 import { registerVaultCommand } from "./commands/vault.js";
 import { registerVarsCommand } from "./commands/vars.js";
+import { registerWatchCommand } from "./commands/watch.js";
 
 /** Register the complete Commander projection without parsing argv. */
 export function registerTinyCloudCommands(program: Command): void {
@@ -63,4 +64,5 @@ export function registerTinyCloudCommands(program: Command): void {
   registerStatusCommand(program);
   registerAccountCommand(program);
   registerBugReportCommand(program);
+  registerWatchCommand(program);
 }

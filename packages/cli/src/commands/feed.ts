@@ -1,7 +1,8 @@
 import { Command } from "commander";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parseSpaceUri } from "@tinycloud/sdk-core";
+import { namedProfilePath } from "@tinycloud/operations/state";
 import {
   appendFeedMessage, appendFeedResponse, feedCardSchema, feedHandlingSchema, feedResourceNames, feedResponsePayloadSchema,
   getFeedCardState, initializeFeedDatabases, listFeedCards, listFeedResponses,
@@ -9,24 +10,35 @@ import {
 } from "@tinycloud/sdk-services/feed";
 import type { Result } from "@tinycloud/sdk-services";
 import type { FeedResponse, FeedResponsePayload, FeedSource, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
+import { CONFIG_DIR, ExitCode } from "../config/constants.js";
 import { ProfileManager } from "../config/profiles.js";
 import { ensureAuthenticated } from "../lib/sdk.js";
 import { resolveFeedSpace } from "../feed/space.js";
 import { parseExpiry } from "../lib/duration.js";
-import { outputJson } from "../output/formatter.js";
-import { cliErrorFromService, handleError } from "../output/errors.js";
+import { output, outputJson } from "../output/formatter.js";
+import { CLIError, cliErrorFromService, handleError } from "../output/errors.js";
 import { openFeedHandoff } from "../feed/local.js";
 import type { LocalFeedHandoff } from "../feed/local.js";
 import { parseFeedRunner, printFeedResponse, runFeedRunner } from "../feed/runner.js";
-import { connectFeedAgent, feedAgentPermissions } from "../feed/connection.js";
+import { wrapDeliverWithAutoAck } from "../feed/auto-ack.js";
+import {
+  buildFeedServiceEnv,
+  buildFeedWatchArgv,
+  defaultFeedServiceName,
+  getFeedWatchServiceStatus,
+  installFeedWatchService,
+  linuxLingerNotice,
+  resolveFeedServiceAction,
+  uninstallFeedWatchService,
+  validateServiceName,
+} from "../feed/service.js";
+import { deliverFeedWebhook, resolveFeedWebhookConfig } from "../feed/webhook.js";
+import { connectFeedAgent, feedAgentPermissions, FEED_PREFIX, FEED_REGISTRY } from "../feed/connection.js";
 import { disconnectFeedAgent } from "../feed/disconnect.js";
 import { revokeIssuedDelegation } from "./delegation.js";
 import { exportFeedRawSnapshot } from "../feed/export.js";
 import { importFeedPreparedBundle } from "../feed/import.js";
 import { CARD_MD_RESOURCE, DEFAULT_CARD_MD, cardMdChangedText, cardMdOrDefaultForPublish, copyCardMdToAgent, markDefault, rememberCardMdVersion } from "../feed/card-md.js";
-
-const FEED_PREFIX = "xyz.tinycloud.tinychat/feed";
-const REGISTRY = "xyz.tinycloud.tinychat/home_feed";
 
 function value<T>(result: Result<T>): T {
   if (!result.ok) throw cliErrorFromService(result.error);
@@ -78,15 +90,20 @@ Messages never answer cards; saving an answer is not acknowledgement or completi
 
 watch requires Bun or Node.js 22.13+ (built-in SQLite). It subscribes to response hooks,
 reconnects on its own, and keeps a durable per-recipient ledger, so a restart delivers only
-responses that recipient has not had. Without --runner it prints each response header as
-one JSON line on stdout. --runner is a JSON argv array, never a shell command; the runner
-receives allowlisted response-header JSON on stdin and must exit zero only after durable
-acceptance. --once exits after the first batch it hands off, to wake a runtime whose tools
-return when a command exits. Uncertain delivery remains unconfirmed and is never
-automatically repeated. Renewal reconciles durable rows at most every five minutes while
-connected; hook notifications are wakeups, not replay or execution proof. stdout lines
-carry the owner's response content, as sensitive as the runner's stdin: never pipe them
-into shared logs.
+responses that recipient has not had. Without --runner or --webhook it prints each response
+header as one JSON line on stdout. --runner is a JSON argv array, never a shell command; the
+runner receives allowlisted response-header JSON on stdin and must exit zero only after durable
+acceptance. --webhook POSTs a signed JSON envelope to an HTTPS URL (or local loopback HTTP)
+using the secret in --webhook-secret-file (--webhook-format standard|openbot, default standard);
+redirects are rejected and only HTTP 2xx confirms delivery. --auto-ack records an idempotent
+acknowledged handling receipt only after delivery confirms. --install-service, --uninstall-service,
+and --service-status manage background systemd user or launchd supervision (--dry-run prints
+the unit or plist without writing; stdout-only installs are refused). --once exits after the
+first batch it hands off, to wake a runtime whose tools return when a command exits. Uncertain
+delivery remains unconfirmed and is never automatically repeated. Renewal and periodic
+reconciliation keep catching up after disconnects or stalls with bounded retry backoff; hook
+notifications are wakeups, not replay or execution proof. stdout lines carry the owner's response
+content, as sensitive as the runner's stdin: never pipe them into shared logs.
 Private typed payloads are saved atomically with respond/message --payload-file and read
 explicitly with feed payload. Default notifications include metadata, never payload data.
 
@@ -151,7 +168,7 @@ slash prefix and output are explicit; source get/sync grants are separate from f
           output: { spaceId: space, database: resources.outputResource },
           responses: { spaceId: space, database: resources.responseResource },
         };
-        const delegation = await connectFeedAgent(sql.db(REGISTRY), source, async () => {
+        const delegation = await connectFeedAgent(sql.db(FEED_REGISTRY), source, async () => {
           value(await initializeFeedDatabases({ output, responses }));
           // The agent has the owner's card.md from its first read, not from the Feed's next open.
           await copyCardMdToAgent(sql.db(CARD_MD_RESOURCE), responses);
@@ -172,7 +189,7 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
     .action(async (options, command) => {
       try {
         const { node, sql, profile } = await context(command);
-        outputJson(await disconnectFeedAgent(sql.db(REGISTRY), options.agent, async (cid) => {
+        outputJson(await disconnectFeedAgent(sql.db(FEED_REGISTRY), options.agent, async (cid) => {
           await revokeIssuedDelegation(node, profile, cid);
         }));
       } catch (error) { return handleError(error); }
@@ -293,11 +310,20 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
       } catch (error) { return handleError(error); }
     });
 
-  agentOptions(feed.command("watch").description("Agent: deliver durable owner responses as JSON lines or to an external argv runner"))
-    .requiredOption("--recipient <id>", "Stable runtime recipient identity used by the handoff ledger")
+  agentOptions(feed.command("watch").description("Agent: deliver durable owner responses as JSON lines, to an argv runner, or to a signed webhook"))
+    .option("--recipient <id>", "Stable runtime recipient identity used by the handoff ledger")
     .option("--runner <json>", "JSON argv array run once per response, e.g. '[\"node\",\"agent-handler.js\"]' (default: print JSON lines)")
+    .option("--webhook <url>", "HTTPS webhook URL (or local loopback HTTP) to POST signed response envelopes; mutually exclusive with --runner")
+    .option("--webhook-secret-file <path>", "UTF-8 file containing the webhook HMAC signing secret (required with --webhook)")
+    .option("--webhook-format <format>", "Webhook signing header format: standard or openbot (default: standard; requires --webhook)")
+    .option("--auto-ack", "Record an idempotent acknowledged handling receipt after each response is durably delivered")
     .option("--once", "Exit after the first batch of new responses is handed off")
     .option("--handoff <path>", "Durable local SQLite handoff path (default: profile feed ledger)")
+    .option("--install-service", "Install and start a background systemd user or launchd service (requires --runner or --webhook)")
+    .option("--uninstall-service", "Stop and remove the background service unit/plist without deleting local state")
+    .option("--service-status", "Report read-only background service status")
+    .option("--dry-run", "Print the service unit/plist and commands without writing files or changing daemons")
+    .option("--service-name <name>", "Custom service name (lowercase alphanumeric and hyphens, max 32 chars)")
     .action(async (options, command) => {
       let local: LocalFeedHandoff | undefined;
       const abort = new AbortController();
@@ -307,18 +333,146 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
       // and Node would exit 0 mid-watch. Hold it until the watch ends.
       const alive = setInterval(() => {}, 60_000);
       try {
+        const serviceAction = resolveFeedServiceAction({
+          installService: options.installService,
+          uninstallService: options.uninstallService,
+          serviceStatus: options.serviceStatus,
+          dryRun: options.dryRun,
+          once: options.once,
+          runner: options.runner,
+          webhook: options.webhook,
+        });
+        if ((serviceAction === undefined || serviceAction === "install") && (!options.recipient || !String(options.recipient).trim())) {
+          throw new CLIError("INVALID_INPUT", "--recipient <id> is required", ExitCode.USAGE_ERROR);
+        }
+        const webhook = await resolveFeedWebhookConfig({
+          runner: options.runner,
+          webhook: options.webhook,
+          webhookSecretFile: options.webhookSecretFile,
+          webhookFormat: options.webhookFormat,
+        });
         const runner = options.runner === undefined ? undefined : parseFeedRunner(options.runner);
-        const { profile, node, space, responses, resources } = await context(command);
+
+        if (serviceAction !== undefined) {
+          clearInterval(alive);
+          value(feedResourceNames(FEED_PREFIX, options.agent));
+          const globals = command.optsWithGlobals();
+          const resolvedProfile = await ProfileManager.resolveContext(globals, { storedSession: "unused" });
+          const profileDir = namedProfilePath(resolvedProfile.profile);
+          const serviceName = options.serviceName !== undefined
+            ? validateServiceName(String(options.serviceName))
+            : defaultFeedServiceName(resolvedProfile.profile, options.agent);
+          const handoffPath = resolve(options.handoff ?? join(profileDir, `feed-${options.agent}.sqlite`));
+          const logFile = join(profileDir, `feed-watch-${serviceName}.log`);
+          const deliveryMode = webhook !== undefined ? "webhook" : runner !== undefined ? "runner" : undefined;
+
+          if (serviceAction === "install") {
+            if (!(await ProfileManager.profileExists(resolvedProfile.profile))) {
+              throw new CLIError(
+                "PROFILE_NOT_FOUND",
+                `Profile "${resolvedProfile.profile}" is not initialized. Run \`tinycloud init\` first.`,
+              );
+            }
+            const entryScript = process.argv[1];
+            if (!entryScript) {
+              throw new CLIError("INVALID_INPUT", "Cannot resolve CLI entrypoint path for service installation", ExitCode.USAGE_ERROR);
+            }
+            const argv = buildFeedWatchArgv({
+              execPath: process.execPath,
+              entryScript: resolve(entryScript),
+              profile: resolvedProfile.profile,
+              host: globals.host,
+              retry: globals.retry,
+              agent: options.agent,
+              space: options.space ?? "applications",
+              recipient: options.recipient,
+              handoffPath,
+              runnerArgv: runner,
+              webhookUrl: webhook?.url,
+              webhookSecretFile: options.webhookSecretFile ? resolve(options.webhookSecretFile) : undefined,
+              webhookFormat: options.webhookFormat,
+              autoAck: options.autoAck === true,
+            });
+            const result = installFeedWatchService({
+              spec: {
+                argv,
+                cwd: profileDir,
+                // tinycloudHomePath() joins ".tinycloud" onto TC_HOME, so pass dirname(CONFIG_DIR).
+                env: buildFeedServiceEnv(process.env, dirname(CONFIG_DIR)),
+                logFile,
+                name: serviceName,
+              },
+              profileDir,
+              handoffPath,
+              deliveryMode: deliveryMode!,
+              dryRun: options.dryRun === true,
+            });
+            output(result, () =>
+              result.dryRun
+                ? (result.plan ?? "")
+                : `Installed service ${result.serviceName} (${result.file}). Logs: ${result.logFile}`,
+            );
+            if (!result.dryRun && result.platform === "linux" && result.lingerEnabled === false) {
+              process.stderr.write(`${linuxLingerNotice()}\n`);
+            }
+            return;
+          }
+
+          if (serviceAction === "uninstall") {
+            const result = uninstallFeedWatchService({
+              serviceName,
+              handoffPath,
+              logFile,
+              dryRun: options.dryRun === true,
+            });
+            output(result, () =>
+              result.dryRun
+                ? (result.plan ?? "")
+                : result.removed
+                  ? `Removed service ${result.serviceName} (${result.file}). Kept local handoff ledger at ${result.handoffPath}.`
+                  : `Service ${result.serviceName} was not installed. Kept local handoff ledger at ${result.handoffPath}.`,
+            );
+            return;
+          }
+
+          const status = getFeedWatchServiceStatus({
+            serviceName,
+            handoffPath,
+            logFile,
+            ...(deliveryMode ? { deliveryMode } : {}),
+          });
+          output(status, () => [
+            `Service: ${status.serviceName} (${status.unit})`,
+            `Installed: ${status.installed ? "yes" : "no"} (${status.file})`,
+            `Running: ${status.running ? "yes" : "no"} (${status.activeState}${status.pid ? `, pid ${status.pid}` : ""})`,
+            `Handoff: ${status.handoffPath}`,
+            `Log: ${status.logFile}`,
+            ...(status.lingerEnabled !== undefined ? [`Linger: ${status.lingerEnabled === null ? "unknown" : status.lingerEnabled ? "enabled" : "disabled"}`] : []),
+          ].join("\n"));
+          if (status.installed && status.platform === "linux" && status.lingerEnabled === false) {
+            process.stderr.write(`${linuxLingerNotice()}\n`);
+          }
+          return;
+        }
+
+        const { profile, node, space, output: feedOutput, responses, resources } = await context(command);
         const directory = await ProfileManager.ensureProfileDir(profile.profile);
         local = await openFeedHandoff(options.handoff ?? join(directory, `feed-${options.agent}.sqlite`));
         process.on("SIGINT", stop);
         process.on("SIGTERM", stop);
-        const deliver = runner === undefined ? printFeedResponse
-          : (response: FeedResponse) => runFeedRunner(runner, response, abort.signal);
+        const baseDeliver = webhook !== undefined
+          ? (response: FeedResponse) => deliverFeedWebhook(webhook, response, { signal: abort.signal })
+          : runner !== undefined
+            ? (response: FeedResponse) => runFeedRunner(runner, response, abort.signal)
+            : printFeedResponse;
+        const deliver = options.autoAck === true
+          ? wrapDeliverWithAutoAck({ output: feedOutput, recipient: options.recipient, deliver: baseDeliver })
+          : baseDeliver;
         await listenFeedResponses({
           responses, handoff: local.handle, recipient: options.recipient, hooks: node.hooks, once: options.once === true,
           subscription: { space, service: "sql", pathPrefix: resources.responseResource },
           signal: abort.signal, deliver,
+          onWarning: (line) => process.stderr.write(`${line}\n`),
           // The owner's card.md write wakes the watch with no response; show it once per version, on stderr.
           onWake: async () => {
             const { changed } = await cardMdOrDefaultForPublish(responses, directory, options.agent);

@@ -28,6 +28,7 @@ const { ProfileManager } = await import("../config/profiles.js");
 const { profilePath } = await import("@tinycloud/operations/state");
 const { acquireApprovalRequest } = await import("./approval-request.js");
 const { approvalPendingError } = await import("./approval-wait.js");
+const { safeRerunPhrase } = await import("./next-line.js");
 const { CLIError, handleError } = await import("../output/errors.js");
 restoreEnvironment(original);
 let caseEnvironment = original;
@@ -300,10 +301,12 @@ describe("the command the Next line names", () => {
   test("command lines made only of allowlisted tokens are echoed in full: onboard, and auth grant with a request file", async () => {
     for (const [args, expected] of [
       [["onboard", "--timeout", "60s", "--profile", "my agent"], `${CLI_NAME} onboard --timeout 60s --profile 'my agent'`],
+      [["onboard", "--with", "apps,feed", "--expiry", "14d", "--timeout", "60s"], `${CLI_NAME} onboard --with apps,feed --expiry 14d --timeout 60s`],
       [["--profile", "work", "--json", "onboard", "--timeout", "60s"], `${CLI_NAME} --profile work --json onboard --timeout 60s`],
       [["auth", "grant", "request.json", "--timeout", "60s", "--yes"], `${CLI_NAME} auth grant request.json --timeout 60s --yes`],
     ] as Array<[string[], string]>) {
       process.argv = ["bun", "/opt/bin/tc", ...args];
+      expect(safeRerunPhrase()).toBe(`\`${expected}\` again`);
       stderr = []; stdout = []; clock = START;
       const run = await endedWith(() => acquireApprovalRequest(did, withDeadline(60_000)));
       const next = nextLines(run.stderr);
@@ -311,6 +314,8 @@ describe("the command the Next line names", () => {
       expect(next[0]).toContain(`\`${expected}\``);
       expect(next[0]).not.toContain("with the same input");
     }
+    expect(safeRerunPhrase(["onboard", "--with", "bad;cmd", "--timeout", "60s"])).toBe("this same command again");
+    expect(safeRerunPhrase(["onboard", "--expiry", "a\nb", "--timeout", "60s"])).toBe("this same command again");
   });
 });
 
