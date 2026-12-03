@@ -218,6 +218,18 @@ services:
                     if stored_ms >= 0 && stored_ms <= 86400000 {
                       out = {"ts": ts, "level": "info", "event": "mcp_approval_stored", "svc": "mcp", "duration_ms": stored_ms}
                     }
+                  } else if match(body, r'^session probe not confirmed: outcome=(timeout|error|refused) duration_ms=[0-9]{1,8}\z') {
+                    probe_outcome = if starts_with(body, "session probe not confirmed: outcome=timeout ") {
+                      "timeout"
+                    } else if starts_with(body, "session probe not confirmed: outcome=error ") {
+                      "error"
+                    } else {
+                      "refused"
+                    }
+                    probe_ms = parse_int(replace(body, r'^[^=]*=[a-z]+ duration_ms=', ""), 10) ?? -1
+                    if probe_ms >= 0 && probe_ms <= 86400000 {
+                      out = {"ts": ts, "level": "warn", "event": "mcp_session_probe_unconfirmed", "svc": "mcp", "outcome": probe_outcome, "duration_ms": probe_ms}
+                    }
                   } else if body == "approval renewal admission deferred: code=NODE_UNAVAILABLE" {
                     out = {"ts": ts, "level": "warn", "event": "mcp_approval_renewal_deferred", "svc": "mcp", "code": "NODE_UNAVAILABLE"}
                   } else {

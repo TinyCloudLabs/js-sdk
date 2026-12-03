@@ -6,4 +6,8 @@ A brand-new hosted account no longer gets a second approval link right after it 
 
 Background polls of an approval the owner has not opened yet start with the requester key OpenKey accepted last time, so each poll sends one result request instead of a refused one and a second. The server logs `approval stored: duration_ms=<n>` when a claimed approval is stored; the log shipper forwards it as `mcp_approval_stored` with that one integer, and `approval_finishing` joins the tool-call codes it forwards.
 
+The approval-required text of `tinycloud_connect` now says that if the owner has already approved, the caller should wait a few seconds and call again with the same link: OpenKey publishes an approval's result about five seconds after the owner approves, and a call before that gets the same link back.
+
+The node check a connect makes right after the approval is stored now waits up to 10 seconds (a data call still waits 2): a cold first check from a distant host took longer than 2 seconds and the connect answered `unavailable` with no link although the approval was stored. A check that times out, or fails within 30 seconds of storing an approval, now answers `finishing: true` instead. One connect call takes at most 25 seconds in total (3 s collection, 12 s claim wait, 10 s node check). The server logs `session probe not confirmed: outcome=<timeout|error|refused> duration_ms=<n>` and the log shipper forwards it as `mcp_session_probe_unconfirmed`.
+
 Details: TC-3617
