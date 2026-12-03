@@ -3,6 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { access, mkdtemp, readdir, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { RemoteTenantStore, TENANT_IDLE_MS } from "./remote-store.js";
 import { resetMcpRegistryFixture } from "./test-support/registry-fixture.mjs";
@@ -99,6 +100,33 @@ test("a 503 keeps the tenant and the sweep goes on to the next one", async () =>
   expect(node.statuses).toEqual(Array(6).fill(503));
   expect(diagnostics.lines).toEqual(Array(2).fill(`${LINE}idle tenant retirement not confirmed: reason=unavailable`));
   expect(await readdir(join(stateDir, "tenants"))).toHaveLength(2);
+}, 30_000);
+
+test("a tenant used while the sweep waits for its retire slot is kept", async () => {
+  const firstRetire = Promise.withResolvers<void>();
+  const node = retireNode(() => {
+    firstRetire.resolve();
+    return Response.json({ recorded: true });
+  });
+  const stateDir = await seedIdleTenants(2, node.origin);
+  // The wait is real time on purpose: it is the pacing under test.
+  const store = await sweepingStore(node.origin, stateDir, 600);
+  // The sweep goes through the tenants in this order; the second waits out the spacing after the first's retire.
+  const [, second] = await readdir(join(stateDir, "tenants"));
+  const subject = ["openkey-user-0", "openkey-user-1"].find((name) => store.tenantStateRoot(name).endsWith(second!))!;
+  const diagnostics = captureDiagnostics();
+
+  const sweeping = store.sweepIdleTenants();
+  await firstRetire.promise;
+  // Real time on purpose: the sweep must be inside its wait for the second tenant, which only the clock gets it to.
+  await sleep(150);
+  // A call succeeds for the waiting tenant before its turn comes.
+  await store.decorateAuthorityResult(subject, [], { status: "ok" }, undefined, true);
+
+  expect(await sweeping).toBe(1);
+  expect(node.statuses).toEqual([200]);
+  expect(await readdir(join(stateDir, "tenants"))).toEqual([second!]);
+  expect(diagnostics.lines).toEqual([`${LINE}idle tenant removed`]);
 }, 30_000);
 
 for (const [name, answer, reason] of [

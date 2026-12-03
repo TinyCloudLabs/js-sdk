@@ -8,7 +8,9 @@
  *   bun packages/mcp/scripts/live-approval-check.ts --owner did:pkh:eip155:<chain>:0x<address>
  *
  * Exit 0 only when the account ended up connected and the data call answered `ok`. Nothing is written outside a
- * temporary directory that is removed at the end. The delegate it is granted ends within an hour.
+ * temporary directory that is removed at the end. The grant the approval creates is the standing 30-day one: it stays
+ * live at OpenKey and the node until it expires or the owner revokes it, and its delegate key is deleted with the
+ * directory, so nothing can use it.
  */
 import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";

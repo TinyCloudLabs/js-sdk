@@ -510,6 +510,42 @@ test("an approval is collected before and after OpenKey's page opens the request
     .toMatchObject({ status: "ok" });
 });
 
+test("an approval whose request OpenKey's page opens between the two discover attempts is kept, not dropped", async () => {
+  // The poll signs with the delegate key and is refused (page not open yet), then retries with the requester key. If
+  // the page opens in between, that retry is refused too; the poll must try the delegate key once more instead of
+  // treating it as a refusal, which would drop the request and make the user approve a new link.
+  const store = await testStore();
+  const requester = await ownerDid(REQUESTER_KEY);
+  const connect = await store.connectStatus("openkey-user-a", [requester]);
+  const link = await store.approvalLink(stateOf(connect.approvalUrl!));
+  const pendingDirectory = join(store.tenantStateRoot("openkey-user-a"), ".tinycloud/profiles/agent/pending");
+  // Whichever poll gets the first refusal, the page opens right after it.
+  const upstream = globalThis.fetch;
+  let raced = false;
+  globalThis.fetch = Object.assign(async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const response = await upstream(input, init);
+    const url = input instanceof Request ? input.url : String(input);
+    if (!raced && url.endsWith("/result") && response.status === 401) {
+      raced = true;
+      await openkey.requestFor(link);
+    }
+    return response;
+  }, upstream);
+  try {
+    await store.connectStatus("openkey-user-a", [requester]);
+  } finally {
+    globalThis.fetch = upstream;
+  }
+
+  expect(raced).toBe(true);
+  expect(openkey.diagnostics.filter((line) => line.includes("approval result rejected"))).toEqual([]);
+  const kept = await Promise.all((await readdir(pendingDirectory)).map(
+    async (name) => JSON.parse(await readFile(join(pendingDirectory, name), "utf8")) as { openkey?: unknown },
+  ));
+  expect(kept).toHaveLength(1);
+  expect(kept[0]!.openkey).toBeDefined();
+});
+
 test("approval results are fetched only from the configured OpenKey origin", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "tinycloud-hosted-mcp-"));
   directories.push(stateDir);
