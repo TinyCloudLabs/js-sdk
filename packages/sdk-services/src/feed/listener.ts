@@ -1,8 +1,9 @@
 import { ErrorCodes } from "../types";
+import type { ServiceError } from "../types";
 import { initializeFeedHandoff, deliverFeedResponse } from "./handoff";
 import { listFeedResponseDeliveries } from "./delivery-policy";
 import { isDispatchDeadlineFailure } from "./dispatch";
-import type { FeedApi } from "./types";
+import type { FeedApi, FeedListenerOptions, FeedResponse } from "./types";
 
 const DEFAULT_RETRY_BASE_MS = 1_000;
 const DEFAULT_RETRY_MAX_MS = 60_000;
@@ -26,6 +27,11 @@ export function equalJitterBackoff(attempt: number): number {
   return Math.floor(half + Math.random() * half);
 }
 
+function httpStatusOf(candidate: { status?: unknown; statusCode?: unknown; meta?: Record<string, unknown> }): number | undefined {
+  const raw = candidate.status ?? candidate.statusCode ?? candidate.meta?.status;
+  return typeof raw === "number" && raw >= 100 && raw <= 599 ? raw : undefined;
+}
+
 export function isTransientFeedListenerError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   if (error instanceof TypeError) return TRANSIENT_TYPE_ERROR_PATTERN.test(error.message);
@@ -35,19 +41,15 @@ export function isTransientFeedListenerError(error: unknown): boolean {
     statusCode?: unknown;
     meta?: Record<string, unknown>;
   };
-  if (candidate.meta?.retryable === true) return true;
-  if (typeof candidate.code === "string" && TRANSIENT_ERROR_CODES.has(candidate.code)) return true;
-  const status = typeof candidate.status === "number"
-    ? candidate.status
-    : typeof candidate.statusCode === "number"
-      ? candidate.statusCode
-      : typeof candidate.meta?.status === "number"
-        ? candidate.meta.status
-        : undefined;
+  // A typed HTTP status decides first: other 4xx responses (including 401/403) are terminal
+  // even when the transport labels them with a generic network code.
+  const status = httpStatusOf(candidate);
   if (status !== undefined) {
     return status === 408 || status === 429 || (status >= 500 && status <= 599);
   }
-  return false;
+  if (candidate.meta?.retryable === false) return false;
+  if (candidate.meta?.retryable === true) return true;
+  return typeof candidate.code === "string" && TRANSIENT_ERROR_CODES.has(candidate.code);
 }
 
 function errorTag(error: unknown): string {
@@ -72,6 +74,14 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+function deliveryUnconfirmedError(count: number): ServiceError {
+  return {
+    code: "DELIVERY_UNCONFIRMED",
+    message: `Feed delivery unconfirmed for ${count} response(s); marked unconfirmed in the handoff ledger and will not be automatically retried.`,
+    service: "feed",
+  };
+}
+
 export const listenFeedResponses: FeedApi["listenFeedResponses"] = async (options) => {
   const { signal } = options;
   const renewalSeconds = options.renewalSeconds ?? 300;
@@ -82,6 +92,13 @@ export const listenFeedResponses: FeedApi["listenFeedResponses"] = async (option
   if (!Number.isFinite(fallbackDrainMs) || fallbackDrainMs < 0) {
     throw new Error("Feed fallbackDrainMs must be a non-negative finite number");
   }
+  if (options.noWait && !options.once) {
+    throw new Error("Feed noWait requires once");
+  }
+  const { timeoutMs } = options;
+  if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs < 0)) {
+    throw new Error("Feed timeoutMs must be a non-negative finite number");
+  }
   if (options.subscription.service !== "sql" || !options.subscription.pathPrefix) {
     throw new Error("Feed listener requires the exact response SQL resource subscription");
   }
@@ -89,6 +106,53 @@ export const listenFeedResponses: FeedApi["listenFeedResponses"] = async (option
   const initialized = await initializeFeedHandoff(options.handoff);
   if (!initialized.ok) throw initialized.error;
 
+  // Every handoff this run attempts and does not confirm. Rows left unconfirmed by an
+  // earlier run are skipped by deliverFeedResponse before the callback, so they never count.
+  let unconfirmedCount = 0;
+  const noteUnconfirmed = (response: FeedResponse) => {
+    unconfirmedCount += 1;
+    if (!options.once) {
+      options.onWarning?.(`feed watch: delivery unconfirmed for response ${response.responseId}; it will not be retried automatically`);
+    }
+  };
+  const countedDeliver: typeof options.deliver = async (response) => {
+    let result: Awaited<ReturnType<typeof options.deliver>>;
+    try {
+      result = await options.deliver(response);
+    } catch (error) {
+      noteUnconfirmed(response);
+      throw error;
+    }
+    if (result !== "delivered") noteUnconfirmed(response);
+    return result;
+  };
+
+  // The loop signal stops listing, waiting and new handoffs. A bounded timeout aborts only
+  // the loop; a delivery already in progress stays bound to the caller's signal and finishes.
+  const loop = new AbortController();
+  const stopLoop = () => loop.abort();
+  signal.addEventListener("abort", stopLoop, { once: true });
+  if (signal.aborted) stopLoop();
+  const immediate = options.noWait === true || timeoutMs === 0;
+  const timeout = !immediate && timeoutMs !== undefined ? setTimeout(stopLoop, timeoutMs) : undefined;
+  timeout?.unref?.();
+  try {
+    await listen(options, loop.signal, countedDeliver, { renewalSeconds, fallbackDrainMs, immediate });
+  } finally {
+    if (timeout !== undefined) clearTimeout(timeout);
+    signal.removeEventListener("abort", stopLoop);
+  }
+  if (options.once && unconfirmedCount > 0 && !signal.aborted) {
+    throw deliveryUnconfirmedError(unconfirmedCount);
+  }
+};
+
+async function listen(
+  options: FeedListenerOptions,
+  signal: AbortSignal,
+  countedDeliver: FeedListenerOptions["deliver"],
+  { renewalSeconds, fallbackDrainMs, immediate }: { renewalSeconds: number; fallbackDrainMs: number; immediate: boolean },
+): Promise<void> {
   const retryDelayMs = options.retryDelayMs ?? equalJitterBackoff;
   let ready = false;
   let dirty = false;
@@ -111,9 +175,9 @@ export const listenFeedResponses: FeedApi["listenFeedResponses"] = async (option
   const onParentAbort = () => clearDrainRetry();
   signal.addEventListener("abort", onParentAbort, { once: true });
 
-  const deliver: typeof options.deliver = options.once
-    ? (response) => { attempted = true; return options.deliver(response); }
-    : options.deliver;
+  const deliver: typeof countedDeliver = options.once
+    ? (response) => { attempted = true; return countedDeliver(response); }
+    : countedDeliver;
 
   const drain = async (): Promise<void> => {
     try { await options.onWake?.(); } catch { /* advisory only */ }
@@ -140,6 +204,16 @@ export const listenFeedResponses: FeedApi["listenFeedResponses"] = async (option
     } while (dirty && !signal.aborted && !attempted);
     drainAttempt = 0;
   };
+
+  // One catch-up pass without a hook subscription: hand off what is unread now, then return.
+  if (immediate) {
+    try {
+      if (!signal.aborted) await drain();
+    } finally {
+      signal.removeEventListener("abort", onParentAbort);
+    }
+    return;
+  }
 
   const schedule = (allowWithoutReady = false): void => {
     if ((!ready && !allowWithoutReady) || signal.aborted || failed || done) return;
@@ -244,4 +318,4 @@ export const listenFeedResponses: FeedApi["listenFeedResponses"] = async (option
     clearDrainRetry();
     signal.removeEventListener("abort", onParentAbort);
   }
-};
+}

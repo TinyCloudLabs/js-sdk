@@ -237,10 +237,15 @@ Without `--runner` or `--webhook`, `watch` prints each new response as one JSON 
 With `--webhook <url> --webhook-secret-file <path>`, `watch` POSTs a signed JSON envelope (`{ type: "tinycloud.feed.response", occurredAt, data }`) to an HTTPS URL (or local loopback HTTP) using `--webhook-format standard` (default, Standard Webhooks headers) or `openbot`; redirects are rejected and only HTTP 2xx confirms delivery (`--webhook` is mutually exclusive with `--runner`).
 With `--auto-ack`, `watch` records an idempotent `acknowledged` handling receipt in the agent output database after each response is durably delivered.
 With `--install-service`, `--uninstall-service`, and `--service-status`, `watch` installs, removes, or checks background `systemd --user` (Linux) or `launchd` (macOS) supervision (`--dry-run` prints the unit/plist and commands without writing files, stdout-only installs are refused, logs are pre-created owner-only `0600`, and uninstall leaves the SQLite handoff ledger untouched). For multi-source profile watching (Feed responses, Courier notifications, and session/delegation expiry warnings in a single daemon), prefer [`tinycloud watch`](#unified-watch) below; `tinycloud feed watch` remains supported for single-agent Feed watching.
-With `--once`, it exits after the first batch of new responses, which wakes an
+With `--once`, it waits for and exits after the first batch of new responses, which wakes an
 agent whose tools report a background command only when it ends. Those lines
 carry the owner's words (`text`, `choiceId`): treat stdout as you would the
-runner's stdin, and never pipe it into shared logs.
+runner's stdin, and never pipe it into shared logs. If a response that `--once`
+handed off is not confirmed, it exits non-zero with `DELIVERY_UNCONFIRMED`.
+With `--once --no-wait`, it runs one catch-up pass over unread responses and exits,
+even when none are pending (empty stdout, exit 0). With `--timeout <duration>`
+(`0`, `30s`, `5m`, `1h`; at most `24h`), it stops waiting after that long and exits 0;
+a delivery already started still finishes. Neither combines with `--install-service`.
 
 On restart with the same `--recipient` and ledger, `watch` only delivers
 responses it has not attempted yet. If a delivery attempt fails, such as when a
@@ -537,7 +542,9 @@ tinycloud --profile feed-agent watch --uninstall-service
 - **`auth` (read-only):** Inspects the profile's hard session renewal ceiling (`renewsUntil`) and delegation expirations on startup and every 15 minutes (zero signing, revocation, or auto-renewal), emitting deduplicated `24h` (`expiring_soon`, skipped when initial lifetime is under 24 hours), `2h` (`expiring_urgent`), and `expired` milestones. When Feed output is configured and authorized, each `24h` warning also publishes one metadata-only `information` (`needsResponse: false`) warning card to the agent's Feed (deduplicated once per milestone).
 - **Per-source isolation:** A failure in one source logs a safe diagnostic to stderr and does not crash sibling sources.
 
-`tinycloud watch --install-service` installs `tinycloud-watch-<name>.service` (`systemd --user`) or `xyz.tinycloud.watch.<name>` (`launchd`). Stdout-only and `--once` service installs are refused. `tinycloud feed watch` remains supported for single-agent Feed watching.
+`tinycloud watch --once` makes one pass across active sources and exits, including when nothing is pending; it exits non-zero with `DELIVERY_UNCONFIRMED` when an event it handed off is not confirmed. `tinycloud watch --timeout <duration>` stops every source after a bounded time and exits 0.
+
+`tinycloud watch --install-service` installs `tinycloud-watch-<name>.service` (`systemd --user`) or `xyz.tinycloud.watch.<name>` (`launchd`). Stdout-only, `--once`, and `--timeout` service installs are refused. `tinycloud feed watch` remains supported for single-agent Feed watching.
 
 ## Commands
 

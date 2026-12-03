@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { ProfileLockTimeoutError } from "@tinycloud/operations/state";
-import { CLIError, GRANT_REVOKED_EXIT_CODE, cliErrorFromService, handleError, setActiveProfileName, storageFullError, wrapError } from "./errors.js";
+import { CLIError, GRANT_REVOKED_EXIT_CODE, cliErrorFromService, handleError, isServiceErrorLike, setActiveProfileName, storageFullError, wrapError } from "./errors.js";
 import { buildSecretRequestUrl, secretSetupFor } from "@tinycloud/operations/secret-request";
 
 afterEach(() => {
@@ -655,4 +655,78 @@ describe("cliErrorFromService: a secrets put that could not check the node", () 
     expect(refused).toMatchObject({ code: "NAMED_KEYS_CHECK_FAILED", exitCode: 6 });
     expect(refused.message).toBe("Couldn't reach this TinyCloud node to check that it can save secrets. Nothing was saved. Try again in a moment.");
   });
+});
+
+describe("plain service error objects", () => {
+  const cases = [
+    {
+      name: "hook refusal 401",
+      error: { code: "NETWORK_ERROR", message: "Hook ticket refused: 401 Unauthorized", service: "hooks", meta: { status: 401 } },
+      code: "AUTH_REQUIRED", exitCode: 3,
+    },
+    {
+      name: "hook refusal 403",
+      error: { code: "NETWORK_ERROR", message: "Hook ticket refused: 403 Forbidden", service: "hooks", meta: { status: 403 } },
+      code: "PERMISSION_DENIED", exitCode: 5,
+    },
+    {
+      name: "revoked grant 401",
+      error: { code: "SQL_ERROR", message: "Query failed: 401 - delegation-revoked: bafkr4icid", service: "sql", meta: { status: 401 } },
+      code: "GRANT_REVOKED", exitCode: GRANT_REVOKED_EXIT_CODE,
+    },
+    {
+      name: "SQL error",
+      error: { code: "SQL_ERROR", message: "no such table: feed_responses", service: "sql" },
+      code: "SQL_ERROR", exitCode: 1,
+    },
+    {
+      name: "unconfirmed delivery",
+      error: {
+        code: "DELIVERY_UNCONFIRMED",
+        message: "Feed delivery unconfirmed for 1 response(s); marked unconfirmed in the handoff ledger and will not be automatically retried.",
+        service: "feed",
+      },
+      code: "DELIVERY_UNCONFIRMED", exitCode: 1,
+    },
+  ] as const;
+
+  test("isServiceErrorLike matches plain objects with a code and message only", () => {
+    expect(isServiceErrorLike({ code: "SQL_ERROR", message: "failed", service: "sql" })).toBe(true);
+    expect(isServiceErrorLike({ code: "", message: "failed" })).toBe(false);
+    expect(isServiceErrorLike({ code: "SQL_ERROR" })).toBe(false);
+    expect(isServiceErrorLike({ message: "failed" })).toBe(false);
+    expect(isServiceErrorLike(Object.assign(new Error("failed"), { code: "SQL_ERROR" }))).toBe(false);
+    expect(isServiceErrorLike(new CLIError("SQL_ERROR", "failed"))).toBe(false);
+    expect(isServiceErrorLike(null)).toBe(false);
+    expect(isServiceErrorLike("SQL_ERROR")).toBe(false);
+  });
+
+  for (const { name, error, code, exitCode } of cases) {
+    test(`wrapError and handleError keep the real code and message for a ${name}`, async () => {
+      const wrapped = wrapError({ ...error });
+      expect(wrapped).toMatchObject({ code, exitCode });
+      expect(wrapped.message).not.toContain("[object Object]");
+      if (code !== "GRANT_REVOKED") expect(wrapped.message).toBe(error.message);
+
+      const stderr = process.stderr as unknown as { write: (chunk: unknown) => boolean };
+      const originalWrite = stderr.write;
+      const originalExit = process.exit;
+      let rendered = "";
+      let exited: number | undefined;
+      stderr.write = (chunk: unknown) => { rendered += String(chunk); return true; };
+      process.exit = ((value?: number): never => {
+        exited = value;
+        throw new Error("expected process exit");
+      }) as typeof process.exit;
+      try {
+        await expect(handleError({ ...error })).rejects.toThrow("expected process exit");
+      } finally {
+        stderr.write = originalWrite;
+        process.exit = originalExit;
+      }
+      expect(exited).toBe(exitCode);
+      expect(rendered).not.toContain("[object Object]");
+      expect(JSON.parse(rendered).error.code).toBe(code);
+    });
+  }
 });

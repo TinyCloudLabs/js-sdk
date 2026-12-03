@@ -17,12 +17,13 @@ import {
   getWatchServiceStatus,
   installWatchService,
   linuxLingerNotice,
+  parseWatchTimeoutMs,
   resolveWatchServiceAction,
   uninstallWatchService,
   validateServiceName,
   WATCH_SERVICE_NAMESPACE,
 } from "../lib/watch-service.js";
-import { CLIError, cliErrorFromService, handleError } from "../output/errors.js";
+import { CLIError, cliErrorFromService, handleError, isServiceErrorLike } from "../output/errors.js";
 import { output } from "../output/formatter.js";
 import { runWatchCoordinator, resolveActiveWatchSources } from "../watch/coordinator.js";
 import { createWatchSink } from "../watch/delivery.js";
@@ -56,9 +57,14 @@ per credential (24h expiring_soon, 2h expiring_urgent, expired). For 24h milesto
 a feed output is configured via --agent, one metadata-only information warning card is also
 published to the feed (at most once per milestone).
 
+--once makes one pass across active sources and exits, including when nothing is pending; it
+exits non-zero (DELIVERY_UNCONFIRMED) when an event it handed off stays unconfirmed.
+--timeout <duration> (0, 30s, 5m, 1h; at most 24h) stops every source after that long and
+exits 0; a delivery already started still finishes.
+
 --install-service, --uninstall-service, and --service-status manage background systemd user
-or launchd supervision (--dry-run prints the unit/plist without writing; stdout-only and
---once installs are refused). \`${CLI_NAME} feed watch\` remains available as a single-agent alias.
+or launchd supervision (--dry-run prints the unit/plist without writing; stdout-only, --once
+and --timeout installs are refused). \`${CLI_NAME} feed watch\` remains available as a single-agent alias.
 `)
     .option("--sources <list>", "Comma-separated watch sources: feed,courier,auth (default: auto-include configured)")
     .option("--agent <token>", "Stable owner-scoped agent token for the feed source (and 24h auth warning cards)")
@@ -71,6 +77,7 @@ or launchd supervision (--dry-run prints the unit/plist without writing; stdout-
     .option("--webhook-format <format>", "Webhook signing header format: standard or openbot (default: standard; requires --webhook)")
     .option("--auto-ack", "Record an idempotent acknowledged handling receipt after each feed response is durably delivered")
     .option("--once", "Exit after the first pass across active sources")
+    .option("--timeout <duration>", "Stop watching after a bounded duration (e.g. 0, 30s, 5m, 1h); exits 0 when it elapses")
     .option("--handoff <path>", "Durable local SQLite watch ledger path (default: profile watch-<recipient>.sqlite)")
     .option("--install-service", "Install and start a background systemd user or launchd service (requires --runner or --webhook)")
     .option("--uninstall-service", "Stop and remove the background service unit/plist without deleting local state")
@@ -89,9 +96,11 @@ or launchd supervision (--dry-run prints the unit/plist without writing; stdout-
           serviceStatus: options.serviceStatus,
           dryRun: options.dryRun,
           once: options.once,
+          timeout: options.timeout,
           runner: options.runner,
           webhook: options.webhook,
         });
+        const timeoutMs = options.timeout === undefined ? undefined : parseWatchTimeoutMs(String(options.timeout));
 
         const requestedSources: WatchSourceName[] | undefined = options.sources !== undefined
           ? parseWatchSources(String(options.sources))
@@ -334,9 +343,10 @@ or launchd supervision (--dry-run prints the unit/plist without writing; stdout-
           sink,
           once: options.once === true,
           signal: abort.signal,
+          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
         });
       } catch (error) {
-        return handleError(error);
+        return handleError(isServiceErrorLike(error) ? cliErrorFromService(error) : error);
       } finally {
         clearInterval(alive);
         process.off("SIGINT", stop);
