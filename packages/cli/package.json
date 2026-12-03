@@ -1,6 +1,6 @@
 {
   "name": "@tinycloud/cli",
-  "version": "1.9.0-beta.20",
+  "version": "1.13.0",
   "description": "TinyCloud CLI - manage data, delegations, and nodes from the terminal",
   "author": "TinyCloud, Inc.",
   "license": "EGPL",
@@ -14,7 +14,8 @@
   "files": [
     "dist",
     "bin",
-    "skills"
+    "skills",
+    "npm-shrinkwrap.json"
   ],
   "engines": {
     "node": ">=20"
@@ -30,28 +31,40 @@
     "check:node-release": "bun scripts/generate-node-release.ts --check",
     "smoke:delegated-secrets": "bun scripts/live-delegated-secrets-smoke.ts",
     "check:skill-pack": "node scripts/check-skill-pack.mjs",
-    "sync:courier-skill": "rm -rf skills/courier && cp -R ../courier/skills/courier skills/courier"
+    "sync:courier-skill": "rm -rf skills/courier && cp -R ../courier/skills/courier skills/courier",
+    "prepack": "node scripts/release-shrinkwrap.mjs prepack",
+    "postpack": "node scripts/release-shrinkwrap.mjs postpack"
   },
   "dependencies": {
-    "@tinycloud/share-sdk": "1.6.0",
-    "@tinycloud/share-envelope": "1.6.0",
-    "@tinycloud/node-sdk": "3.14.0-beta.20",
-    "@tinycloud/node-sdk-wasm": "1.8.0-beta.0",
-    "@tinycloud/sdk-core": "3.14.0-beta.20",
-    "@tinycloud/sdk-services": "3.14.0-beta.20",
-    "@tinycloud/operations": "0.10.0-beta.19",
+    "@tinycloud/share-sdk": "1.7.0",
+    "@tinycloud/share-envelope": "1.7.0",
+    "@tinycloud/node-sdk": "3.19.2",
+    "@tinycloud/node-sdk-wasm": "1.8.0",
+    "@tinycloud/sdk-core": "3.19.2",
+    "@tinycloud/sdk-services": "3.19.2",
+    "@tinycloud/operations": "0.10.5",
     "chalk": "^5.3.0",
     "commander": "^14.0.0",
     "jsdom": "26.1.0",
     "open": "^11.0.0",
     "ora": "^9.3.0",
+    "sigstore": "4.1.1",
     "siwe": "^3.0.0"
   },
   "devDependencies": {
-    "@tinycloud/courier": "0.8.0-beta.19",
-    "@tinycloud/replica": "0.4.7-beta.6",
+    "@tinycloud/courier": "0.10.0",
+    "@tinycloud/replica": "0.4.9",
     "@types/node": "^20",
     "tsup": "^8.0.0",
     "typescript": "^5.9.3"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TinyCloudLabs/js-sdk.git",
+    "directory": "packages/cli"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   }
 }

@@ -1,5 +1,183 @@
 # @tinycloud/cli
 
+## 1.13.0
+
+### Minor Changes
+
+- 01d6a21: Add unified `tinycloud watch` profile watcher and background service daemon covering `feed`, `courier`, and `auth` event sources through a single versioned event envelope, durable metadata-only SQLite ledger, and shared stdout, runner, or signed webhook sink.
+  - `tinycloud watch` auto-includes configured sources when `--sources` is omitted (`auth` when the profile is configured, `feed` when `--agent` is provided, and `courier` when `$COURIER_HOME` / `~/.courier` or `--courier-home` is initialized) and fails fast with setup guidance when an unconfigured source is explicitly requested.
+  - `auth` monitors local session renewal ceilings (`renewsUntil`) and delegation expirations read-only on startup and every 15 minutes, emitting deduplicated `24h` (skipped when initial lifetime is under 24 hours), `2h`, and `expired` milestones, and optionally publishing a metadata-only `information` warning card to the agent's Feed on the `24h` milestone when Feed output is configured and authorized.
+  - `courier` runs `@tinycloud/courier`'s read-only event stream (`watchCourierEvents` with `notifyOnly: true`) in its own `$COURIER_HOME` trust domain and emits metadata-only event summaries without spawning nested wake commands or copying message bodies.
+  - `tinycloud watch --install-service` / `--uninstall-service` / `--service-status` installs and manages `systemd --user` (`tinycloud-watch-<name>.service`) or `launchd` (`xyz.tinycloud.watch.<name>`) daemons with hardened `0600`/`0700` state and log files. On first run for an agent, `feed` performs a one-time non-destructive import of delivered/unconfirmed rows from any legacy `feed-<agent>.sqlite` ledger to prevent duplicate redeliveries across cutover while keeping `tinycloud feed watch` backwards-compatible.
+
+  Details: TC-2205
+
+### Patch Changes
+
+- 8d747c6: Stream-filter `knowledge list` across pages past 10k non-knowledge keys, add a cursor-cycle guard and registry prefix fallback when truncated, and always warn on `stderr` when truncated.
+
+  Details: TC-4506
+
+- c51ed1a: Defer resumed approval-link display until OpenKey confirms the request is still open (`202`), add self-contained rerun hints for exit-3 approval errors and `--with`/`--expiry` echo support, and recover unrestorable sessions in `tinycloud onboard`.
+
+  Details: TC-4507
+
+- Updated dependencies [8d747c6]
+  - @tinycloud/operations@0.10.5
+
+## 1.12.1
+
+### Patch Changes
+
+- 472467f: `tinycloud feed connect` works again. A sign-in manifest path like `feed/` is now prefixed with the app id as `xyz.tinycloud.tinychat/feed/` (the SDK's rule, `<app id>/<path>`). 1.12.0 put the app id after the path's first segment (`feed/xyz.tinycloud.tinychat/`), so the owner's grant didn't cover the databases `feed connect` writes and it failed with `PERMISSION_DENIED` (HTTP 401, `tinycloud.sql/schema`). The same rule applies to every other path in an app manifest that doesn't set `skipPrefix`, and `tinycloud manifest resolve` prints those same paths. Its SQL database list now names each `tinycloud.sql` path that ends without a slash. An empty `app_id` is refused.
+
+  Upgrading: a manifest that spelled a nested path as `service-folder/path` and relied on the app id landing after the first segment must now write the full path with `skipPrefix: true`. A path of `feed/` or `home_feed` needs no change.
+
+  Details: TC-4514
+
+## 1.12.0
+
+### Minor Changes
+
+- 96f3a69: Add signed webhook delivery (`--webhook`, `--webhook-secret-file`, `--webhook-format standard|openbot`) and idempotent post-delivery acknowledgement (`--auto-ack`) to `tinycloud feed watch`.
+
+  `--webhook` posts `{ type: "tinycloud.feed.response", occurredAt, data }` over HTTPS (or local loopback HTTP), reads the HMAC signing secret from a regular UTF-8 file (never from command-line arguments), supports Standard Webhooks (`webhook-id`, `webhook-timestamp`, `webhook-signature` with `whsec_` or plain UTF-8 secrets) and OpenBot (`x-openbot-timestamp`, `x-openbot-delivery-id`, `x-openbot-signature`) signing headers, rejects redirects and embedded URL credentials, enforces a 15-second request timeout, and confirms delivery only on HTTP 2xx so unconfirmed deliveries keep at-most-once handoff semantics.
+
+  `--auto-ack` records an `acknowledged` handling receipt with deterministic `auto-ack:<recipient>:<responseId>` identity only after delivery confirms, pre-checking existing handling rows to stay idempotent across retries and logging only safe metadata if a transient handling write fails.
+
+  Details: TC-2205
+
+- 77c3305: Add systemd user and launchd background service supervision to `tinycloud feed watch` and add bounded retry backoff and startup catch-up resilience to `listenFeedResponses`.
+
+  Details: TC-2205
+
+### Patch Changes
+
+- Updated dependencies [77c3305]
+  - @tinycloud/sdk-services@3.19.2
+  - @tinycloud/node-sdk@3.19.2
+  - @tinycloud/operations@0.10.4
+  - @tinycloud/sdk-core@3.19.2
+
+## 1.11.0
+
+### Minor Changes
+
+- 7a7a7b8: The CLI updates itself. After a command, it installs a newer patch or minor release of your channel in the background, once your CLI has seen that release on your channel for 6 hours and it passes the provenance and npm signature checks; your next command uses it. Major releases are never installed automatically. A new major release gets a notice only. Turn it off with `TC_NO_AUTO_UPDATE=1` or `"autoUpdate": false` in `~/.tinycloud/config.json`; it is off when `CI` is set to anything but `false` or `0`.
+
+  `tinycloud upgrade` checks provenance and npm signatures, installs the exact version next to the current one and switches only after the new version runs. `--to <version>` switches to an exact version and pauses automatic updates. Outside a terminal it needs `--yes`. Exit codes: 12 refused, 13 failed (the previous version runs), 14 failed and not restored.
+
+  Versions live in `~/.tinycloud/versions`. To uninstall, run `npm uninstall -g @tinycloud/cli` (or `bun remove -g @tinycloud/cli`), then delete `~/.tinycloud/versions`. The standalone `courier` (`npm i -g @tinycloud/courier`) isn't updated this way; reinstall it by hand.
+
+  Details: TC-4276
+
+### Patch Changes
+
+- 7a7a7b8: `account apps list --live` and `account spaces list --live` no longer refuse with `ACCOUNT_ACCESS_REQUIRED` after a normal `tinycloud onboard`. They check only what the live read uses, kv get and list on the `account` space's `applications/` or `spaces/`, which onboarding already grants. The refusal text no longer says a session holds only the `default` space when it lacks those abilities. No grant changes.
+
+  Details: TC-4437
+
+- 7a7a7b8: On Node 20, a command that succeeds exits 0 when stopping live replication takes more than 3 seconds, with no `Promise.withResolvers is not a function` error.
+
+  Details: TC-4279
+
+- 7a7a7b8: When a newer version is available, the CLI says so after a command succeeds in a terminal. It checks the npm registry at most once a day in the background, so no command waits for it. The notice appears on the next successful command, never on the one that ran the check. Beta installs are told about a newer stable release too. `--quiet`, `--json` and `tinycloud courier` never show it. Set `TC_NO_AUTO_UPDATE=1` to turn the check off; it's also off when `CI` is set to anything but `false` or `0`.
+
+  Details: TC-2769
+
+- Updated dependencies [03d49fe]
+  - @tinycloud/share-sdk@1.7.0
+  - @tinycloud/node-sdk@3.18.1
+  - @tinycloud/sdk-core@3.18.1
+  - @tinycloud/operations@0.10.3
+
+## 1.10.0
+
+### Minor Changes
+
+- ac08ab8: `tc secrets migrate` asks the owner for one approval to move secrets. It first lists and checks the secrets with read access only, which needs no prompt when the sign-in already includes it. Then one request covers writing the secrets, decrypting the older format with the network key and creating a key for each secret left to move. The approval lasts one hour and is not renewed. The request is split only when it would not fit the node's header limit; the first part then carries the write and network access with its keys, and the others carry keys only.
+
+  Details: TC-4246
+
+### Patch Changes
+
+- 9765fde: The `tc courier revoke <peer>` help says what revoke ends: the read access you gave that peer and the pairing. Another agent you own can read and change your mailboxes with its own approval, so revoke doesn't end its access; to end it, revoke every approval for that agent. The out-of-date approval message says the same about key rotation. Text only; revoke behaves the same.
+
+  Details: TC-4321
+
+- 31faaff: When a peer's owner revokes the access they gave you, Courier marks that peer as revoked, skips it and keeps syncing your other peers. Sync doesn't stop on that peer's refusal. Other sign-in refusals behave the same.
+
+  Details: TC-4329
+
+- d44a3f4: The CLI reuses an owner's registry location for up to 60 seconds within one process. For an owner with no saved settings, a lookup that fails with a network error, timeout or server error is tried up to three times; if all fail, the command stops with `REGISTRY_UNAVAILABLE`. A 404 means the owner is unregistered and is not retried.
+
+  Details: TC-4373
+
+- Updated dependencies [31faaff]
+- Updated dependencies [d44a3f4]
+  - @tinycloud/node-sdk@3.16.1
+  - @tinycloud/operations@0.10.2
+
+## 1.9.3
+
+### Patch Changes
+
+- e845ffe: `tc courier init --wait` collects the saved approval request with the lifetime, renewal and hosts it was made with. A different host setting on `--wait` is refused, also once the owner has approved the request. A different `--expiry` or `--renew` is refused while the request waits for approval.
+
+  Details: TC-4264
+
+- d635dc8: `tc onboard` asks for a 7-day sign-in that renews for up to 30 days. In OpenKey the renewal box starts ticked and the owner can untick it. The reason it sends reads "Set up TinyCloud on this computer: use your apps and see your spaces, for 7 days. It renews for up to 30 days unless you turn renewal off." For `tc auth login` the box starts unticked. A 30-day sign-in that does not renew keeps its reason.
+
+  Details: TC-4247
+
+- a3ec199: `tc secrets migrate` splits the per-secret key approval so each signed request fits the node's header limit. Before asking, it sends one `GET /version` with a padding header to the node that will activate the keys. If that is refused as too large, it halves the size up to three times, then falls back to a size that fits a 32 KiB header. On a node with large header buffers, 140 keys are still one approval. The JSON output and a stderr line report how many key approvals the run needs and how large each may be.
+
+  Details: TC-4248
+
+- Updated dependencies [8727180]
+- Updated dependencies [a3ec199]
+- Updated dependencies [8727180]
+- Updated dependencies [03d49fe]
+- Updated dependencies [8727180]
+  - @tinycloud/sdk-core@3.15.0
+  - @tinycloud/node-sdk@3.15.0
+  - @tinycloud/sdk-services@3.15.0
+  - @tinycloud/operations@0.10.1
+
+## 1.9.2
+
+### Patch Changes
+
+- 6e38152: `tc auth login --renew <duration>` accepts at most 90 days. A longer lease is refused before any sign-in starts. The default stays 30 days.
+
+  Details: TC-4201
+
+- cd5b982: `tinycloud onboard` now asks for a sign-in that renews itself, as `tinycloud auth login` does: a 7-day grant with a renewal lease of up to 30 days from approval, for every `--with` selection. The approval line says so, for example "Set up TinyCloud on this computer: use your apps and see your spaces, for 7 days, renewing for up to 30 days." The owner can approve it without renewal, and the sign-in then ends after its 7 days. With `--expiry 30d` no renewal is asked. A re-run that adds a grant to an existing sign-in is unchanged: that grant does not renew (30 days, or 7 with the Feed).
+
+  Details: TC-3522
+
+## 1.9.1
+
+### Patch Changes
+
+- b29e5d3: Prepared CLI login is ready to show the secret-key warnings from TC-3975 and add a `warnings` field to its JSON output; they appear once the CLI uses a node-sdk whose sign-in returns them.
+
+  Details: TC-3975
+
+- da6dede: Make private invitation links the default Courier pairing path. Help and link errors show how to send, join, resume, or replace a link. The guide explains how to re-pair after a key rotation. Manual pairing is still available under Advanced.
+
+  Details: TC-1543
+
+## 1.9.0-beta.21
+
+### Patch Changes
+
+- Updated dependencies [03d49fe]
+  - @tinycloud/sdk-core@3.14.0-beta.21
+  - @tinycloud/share-sdk@1.7.0-beta.0
+  - @tinycloud/node-sdk@3.14.0-beta.21
+  - @tinycloud/operations@0.10.0-beta.20
+
 ## 1.9.0-beta.20
 
 ### Patch Changes

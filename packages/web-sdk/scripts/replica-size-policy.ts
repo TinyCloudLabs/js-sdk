@@ -507,6 +507,17 @@ export type Ledger = {
   tc3802SecretKeyCapRoot?: LogoutRatchet;
   tc3862ExplorerOriginRoot?: LogoutRatchet;
   tc3522InvocationRefusalRoot?: LogoutRatchet;
+  tc3810ReaderRoot?: LogoutRatchet;
+  tc3975NamedKeyWarningRoot?: LogoutRatchet;
+  tc4082HostedOwnerRoot?: LogoutRatchet;
+  tc3891OwnerRegistryRecordRoot?: LogoutRatchet;
+  tc4222PermissionLineRoot?: LogoutRatchet;
+  tc4322ReservedKeyRoot?: LogoutRatchet;
+  tc4329ActivationCauseRoot?: LogoutRatchet;
+  tc4344OpenKeyAccountSetupRoot?: LogoutRatchet;
+  tc4344HostedOwnerSetupOfferRoot?: LogoutRatchet;
+  tc3891OwnerRegistryRepairRoot?: LogoutRatchet;
+  tc4343OpenKeySkipModalRoot?: LogoutRatchet;
   tc3522InvocationRefusalKvWorker?: WorkerRatchet;
   tc3522InvocationRefusalReplicaWorker?: Omit<WorkerRatchet, "worker"> & { replicaWorker: { delta: number; ceiling: number } };
   tc2773LazyRestoreReplicaWorker?: Omit<WorkerRatchet, "worker"> & { replicaWorker: { delta: number; ceiling: number } };
@@ -1170,6 +1181,17 @@ export function ancestryPins(root: Ledger, hasGatedOnly: boolean): Array<{ row: 
   if (root.tc3802SecretKeyCapRoot !== undefined) pins.push({ row: "tc3802SecretKeyCapRoot", pin: root.tc3802SecretKeyCapRoot.sourceCommits.at(-1)! });
   if (root.tc3862ExplorerOriginRoot !== undefined) pins.push({ row: "tc3862ExplorerOriginRoot", pin: root.tc3862ExplorerOriginRoot.sourceCommits.at(-1)! });
   if (root.tc3522InvocationRefusalRoot !== undefined) pins.push({ row: "tc3522InvocationRefusalRoot", pin: root.tc3522InvocationRefusalRoot.sourceCommits.at(-1)! });
+  if (root.tc3810ReaderRoot !== undefined) pins.push({ row: "tc3810ReaderRoot", pin: root.tc3810ReaderRoot.sourceCommits.at(-1)! });
+  if (root.tc3975NamedKeyWarningRoot !== undefined) pins.push({ row: "tc3975NamedKeyWarningRoot", pin: root.tc3975NamedKeyWarningRoot.sourceCommits.at(-1)! });
+  if (root.tc4082HostedOwnerRoot !== undefined) pins.push({ row: "tc4082HostedOwnerRoot", pin: root.tc4082HostedOwnerRoot.sourceCommits.at(-1)! });
+  if (root.tc3891OwnerRegistryRecordRoot !== undefined) pins.push({ row: "tc3891OwnerRegistryRecordRoot", pin: root.tc3891OwnerRegistryRecordRoot.sourceCommits.at(-1)! });
+  if (root.tc4222PermissionLineRoot !== undefined) pins.push({ row: "tc4222PermissionLineRoot", pin: root.tc4222PermissionLineRoot.sourceCommits.at(-1)! });
+  if (root.tc4322ReservedKeyRoot !== undefined) pins.push({ row: "tc4322ReservedKeyRoot", pin: root.tc4322ReservedKeyRoot.sourceCommits.at(-1)! });
+  if (root.tc4329ActivationCauseRoot !== undefined) pins.push({ row: "tc4329ActivationCauseRoot", pin: root.tc4329ActivationCauseRoot.sourceCommits.at(-1)! });
+  if (root.tc4344OpenKeyAccountSetupRoot !== undefined) pins.push({ row: "tc4344OpenKeyAccountSetupRoot", pin: root.tc4344OpenKeyAccountSetupRoot.sourceCommits.at(-1)! });
+  if (root.tc4344HostedOwnerSetupOfferRoot !== undefined) pins.push({ row: "tc4344HostedOwnerSetupOfferRoot", pin: root.tc4344HostedOwnerSetupOfferRoot.sourceCommits.at(-1)! });
+  if (root.tc3891OwnerRegistryRepairRoot !== undefined) pins.push({ row: "tc3891OwnerRegistryRepairRoot", pin: root.tc3891OwnerRegistryRepairRoot.sourceCommits.at(-1)! });
+  if (root.tc4343OpenKeySkipModalRoot !== undefined) pins.push({ row: "tc4343OpenKeySkipModalRoot", pin: root.tc4343OpenKeySkipModalRoot.sourceCommits.at(-1)! });
   if (root.tc3522InvocationRefusalKvWorker !== undefined) pins.push({ row: "tc3522InvocationRefusalKvWorker", pin: root.tc3522InvocationRefusalKvWorker.sourceCommits.at(-1)! });
   if (root.tc3522InvocationRefusalReplicaWorker !== undefined) pins.push({ row: "tc3522InvocationRefusalReplicaWorker", pin: root.tc3522InvocationRefusalReplicaWorker.sourceCommits.at(-1)! });
   if (hasGatedOnly) pins.push({ row: "gatedOnlyRatchet", pin: approvedGatedOnlyRatchet.sourceCommit });
@@ -1303,6 +1325,17 @@ export function rootCeilings(root: Ledger): Array<{ row: string; ceiling: GzipSi
     ["tc3802SecretKeyCapRoot", root.tc3802SecretKeyCapRoot?.root.ceiling],
     ["tc3862ExplorerOriginRoot", root.tc3862ExplorerOriginRoot?.root.ceiling],
     ["tc3522InvocationRefusalRoot", root.tc3522InvocationRefusalRoot?.root.ceiling],
+    ["tc3810ReaderRoot", root.tc3810ReaderRoot?.root.ceiling],
+    ["tc3975NamedKeyWarningRoot", root.tc3975NamedKeyWarningRoot?.root.ceiling],
+    ["tc4082HostedOwnerRoot", root.tc4082HostedOwnerRoot?.root.ceiling],
+    ["tc3891OwnerRegistryRecordRoot", root.tc3891OwnerRegistryRecordRoot?.root.ceiling],
+    ["tc4222PermissionLineRoot", root.tc4222PermissionLineRoot?.root.ceiling],
+    ["tc4322ReservedKeyRoot", root.tc4322ReservedKeyRoot?.root.ceiling],
+    ["tc4329ActivationCauseRoot", root.tc4329ActivationCauseRoot?.root.ceiling],
+    ["tc4344OpenKeyAccountSetupRoot", root.tc4344OpenKeyAccountSetupRoot?.root.ceiling],
+    ["tc4344HostedOwnerSetupOfferRoot", root.tc4344HostedOwnerSetupOfferRoot?.root.ceiling],
+    ["tc3891OwnerRegistryRepairRoot", root.tc3891OwnerRegistryRepairRoot?.root.ceiling],
+    ["tc4343OpenKeySkipModalRoot", root.tc4343OpenKeySkipModalRoot?.root.ceiling],
   ];
   return rows.flatMap(([row, ceiling]) => ceiling === undefined ? [] : [{ row, ceiling }]);
 }
@@ -4164,6 +4197,322 @@ export const approvedTc3522InvocationRefusalReplicaWorker: NonNullable<Ledger["t
   "reason": "The SDK Services KV refusal path ships in replica.worker.js. Both canonical jobs measured 775076 gzip -9 bytes, 156 above the TC-3947 ceiling of 774920."
 };
 
+export const approvedTc3810ReaderRoot: LogoutRatchet = {
+  "label": "read wallet-signed ReCap delegation modes (TC-3810 A1)",
+  "ruling": "Naomi 15:40:24Z approved the exact combined canonical CI measurement up to +181 B ESM and +107 B CJS over #1148's measured bytes. Naomi 17:23Z: ceilings set to the canonical measurement from Replica run 45220085215 (+179/+110 over #1148); the CJS +3 B over the earlier allowance is accepted as minifier variance of the ruled reader change.",
+  "base": "eb4a66fd4525575618679e3204e8082a90c640ce",
+  "sourceCommits": [
+    "fde4cc70a2dc0e2c64cd9638f2f01dc1e696e117"
+  ],
+  "canonicalCI": {
+    "run": "45220085215",
+    "jobs": [
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/45220085215/job/137851673053",
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/45220085215/job/137851672657"
+    ]
+  },
+  "root": {
+    "delta": {
+      "index.mjs": 179,
+      "index.cjs": 110
+    },
+    "ceiling": {
+      "index.mjs": 1540015,
+      "index.cjs": 1470863
+    }
+  },
+  "reason": "Both canonical jobs (SQLite and Postgres, run 45220085215, provisional head 3b44e890) measured 1540015/1470863 gzip bytes, 179/110 over #1148's measured 1539836/1470753. The Web SDK root reads signed attenuable and terminal ReCap delegation modes. Details: TC-3810"
+};
+
+export const approvedTc3975NamedKeyWarningRoot: LogoutRatchet = {
+  "label": "report named-key omissions during sign-in (TC-3975)",
+  "ruling": "Naomi 2026-11-23 22:50:03Z: root-only allowance of up to +167 B ESM and +152 B CJS gzip for js-sdk #1144. Naomi 2026-11-23 23:26:47Z re-grant: exactly +149 B ESM and +193 B CJS over the TC-3810 ceilings, minifier drift after the master merge, source unchanged.",
+  "base": "c70e31715dbc62741625dfe2dfc6f30cece6deed",
+  "sourceCommits": [
+    "e11cfa271a872df5e9fed3f978e0d3f3ecb82b67"
+  ],
+  "canonicalCI": {
+    "run": "45285882988",
+    "jobs": [
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/45285882988/job/138081954243",
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/45285882988/job/138081954136"
+    ]
+  },
+  "root": {
+    "delta": {
+      "index.mjs": 149,
+      "index.cjs": 193
+    },
+    "ceiling": {
+      "index.mjs": 1540164,
+      "index.cjs": 1471056
+    }
+  },
+  "reason": "Both canonical jobs (SQLite and Postgres, run 45285882988, head 7a6d21ed8 after the master merge) measured 1540164/1471056 gzip bytes, 149/193 over the TC-3810 ceilings of 1540015/1470863. Run 45177867274 at e11cfa27 before the merge measured 167/152 over the then-newest TC-3802 ceilings; the difference is minifier drift, source unchanged. The bytes are the Web SDK root's sign-in warning for secret key resources omitted when the node lacks encryption-named-keys-v1. Details: TC-3975"
+};
+
+export const approvedTc4082HostedOwnerRoot: LogoutRatchet = {
+  "label": "sign in a hosted owner with no registry record (TC-4082)",
+  "ruling": "Naomi 2026-11-24 00:37:34Z: re-grant tc4082HostedOwnerRoot to exactly 1542306/1472943 (+2291/+2080 over tc3810ReaderRoot). Earlier grant, 2026-11-23 22:50:03Z: up to +2139/+1916 for the sign-in proof alone. Re-based onto tc3975NamedKeyWarningRoot after #1144 merged (Naomi 01:17Z: may move only by master's movement): the same +2291/+2080 now sits over tc3975NamedKeyWarningRoot's 1540164/1471056, so the ceilings are 1542455/1473136; CI decides. Naomi R2 2026-11-24 01:45:37Z: set tc4082HostedOwnerRoot to exactly 1542479/1473127 (+2315/+2071 over tc3975NamedKeyWarningRoot), ledger + policy only.",
+  "base": "878291c9f6e36812ba5785deb398a4117700c628",
+  "sourceCommits": [
+    "98f7a2e4932a40c5d56273177f50d5e0443a436a",
+    "952c889d8eedf252352bea7bf706a06a54c39c87",
+    "79534a0bc6e83e1e9489a5658b814086e3a09185",
+    "dc3282e0e9496e4089656c83d72d4064928fca91",
+    "bd7ce999c1d81017baa3cc20bd9c00e93ace96ad",
+    "d3ff712f8b2ca63b2fac3da31c9c40a833c8648a",
+    "63dfefb58a1384dc9b66faaf1e772e5edcecf75f"
+  ],
+  "canonicalCI": {
+    "run": "45305691554",
+    "jobs": [
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/45305691554/job/138148858055",
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/45305691554/job/138148858149"
+    ]
+  },
+  "root": {
+    "delta": {
+      "index.mjs": 2315,
+      "index.cjs": 2071
+    },
+    "ceiling": {
+      "index.mjs": 1542479,
+      "index.cjs": 1473127
+    }
+  },
+  "reason": "5 reviewed TC-4082 commits + no-read fix 63dfefb58; Naomi 00:38Z. Both canonical jobs (SQLite and Postgres, run 45296681183 at debfa194e) measured 1542306/1472943 gzip bytes, 2291/2080 over tc3810ReaderRoot's 1540015/1470863. The Web SDK root carries the hosted-owner proof: the proof state in NodeUserAuthorization (begin, confirm, fail, restore candidate and adoption, proven-space routing, per-proof landed state), the TinyCloudNode restore, retire-on-failed-proof and sign-in handling around it, and one allowHostedOwnerProof line in TinyCloudWeb. The assess and read helpers load from the lazy space-hosting chunk, not the root. Details: TC-4082 Re-based onto tc3975NamedKeyWarningRoot after #1144 merged (Naomi 01:17Z: may move only by master's movement): the same +2291/+2080 now sits over tc3975NamedKeyWarningRoot's 1540164/1471056, so the ceilings are 1542455/1473136; CI decides. Run 45305691554 at 6ad3a0f2f (master 878291c9f merged) measured 1542479/1473127 on both SQLite and Postgres (the SQLite job 138148858055, the Postgres job 138148858149), +2315/+2071 over tc3975NamedKeyWarningRoot's 1540164/1471056: gzip non-additivity after the #1144 merge, source unchanged; Naomi 01:46Z"
+};
+
+export const approvedTc3891OwnerRegistryRecordRoot: LogoutRatchet = {
+  "label": "TinyCloud One sign-in creates the owner's registry record (TC-3891)",
+  "ruling": "Naomi 2026-11-24 10:27Z TC-858: tc3891OwnerRegistryRecordRoot: web-sdk root cjs ceiling 1473127 → 1487555 (+14428, measured on CI cc3792132) for ensureOwnerRegistryRecord; mjs ceiling unchanged at 1542479 (measured 1501514, same 243 exports).",
+  "base": "cd5b9826dabff48cca74deafd067242e6b32c3eb",
+  "sourceCommits": [
+    "faf1a6689588403d6a14d0c9671b52dfd79f81c7",
+    "f3697c164871ec6d183ef13d78a3e0a68db16961",
+    "cc3792132fd5cabca449c675ecd50b3e8731404a"
+  ],
+  "canonicalCI": {
+    "run": "45367645133",
+    "jobs": [
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/45367645133/job/138353435697",
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/45367645133/job/138353436205"
+    ]
+  },
+  "root": {
+    "delta": {
+      "index.mjs": 0,
+      "index.cjs": 14428
+    },
+    "ceiling": {
+      "index.mjs": 1542479,
+      "index.cjs": 1487555
+    }
+  },
+  "reason": "Both canonical jobs (SQLite and Postgres, run 45367645133 at cc3792132, merged with master cd5b9826d) measured 1501514/1487555 gzip bytes against tc4082HostedOwnerRoot's 1542479/1473127. The Web SDK root carries TinyCloudWeb.ensureOwnerRegistryRecord and the registry-publish module it imports: the create-only owner-signed v2 location record publish (publishLocationRecordV2 from @tinycloud/sdk-core/registry-publication), the TinyCloud One and Home origin gate, and the OpenKey or wallet signer. The import() is merged into the root because the web build pins LimitChunkCountPlugin({ maxChunks: 1 }); with it webpack stops concatenating sdk-core into index.mjs, which is why index.mjs fell by 40965 bytes with the same 243 exports. Not taken: a lazy entry, because @tinycloud/sdk-core/registry-publication imports the sdk-core root, so the chunk carried all of sdk-core (about 297 KB gzip) plus the links and issued-delegation async chunks, and its computed chunk import broke the openkey-example build. Details: TC-3891"
+};
+
+export const approvedTc4222PermissionLineRoot: LogoutRatchet = {
+  "label": "permission dialog states exactly what a request grants (TC-4222)",
+  "ruling": "test-ruling: TC-4222 (13:06Z) - size ledger row tc4222PermissionLineRoot: web-sdk root cjs ceiling 1487555→1487567 (+12, CI a31ed78c, both jobs), mjs unchanged; scripts/*size-policy*.test.ts add the row beside every tc3891OwnerRegistryRecordRoot delete/undefined, and the replica-size-policy.test.ts filter gains it; no assertion value changes.",
+  "base": "ba48c9aa24b3a81665bbb29bbd139f4258984ca9",
+  "sourceCommits": [
+    "e2eb5662991f91caba3cbcbb73aed0bd6da401a7",
+    "625ca01a3bf5b4fd99b875686cb91073523a122f",
+    "9f57c0662087e8eb8157117aa1e31d488cea2883",
+    "b370dccc3aa88f0188c3c5536b705ba8c50827cf",
+    "a31ed78c89381164877789cbd3e86787786a7ac9"
+  ],
+  "canonicalCI": {
+    "run": "45397431219",
+    "jobs": [
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/45397431219/job/138456809591",
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/45397431219/job/138456809184"
+    ]
+  },
+  "root": {
+    "delta": {
+      "index.mjs": 0,
+      "index.cjs": 12
+    },
+    "ceiling": {
+      "index.mjs": 1542479,
+      "index.cjs": 1487567
+    }
+  },
+  "reason": "Both canonical jobs (SQLite and Postgres, run 45397431219 at a31ed78c, base ba48c9aa) measured 1501525/1487567 gzip bytes against tc3891OwnerRegistryRecordRoot's 1542479/1487555. The Web SDK root passes the request's expiry and the app's optional caption to the permission prompt (requestPermissionsCore showModal); the derived line and its escaping render in the prompt. Not taken: hiding the expiry line unless a caption is passed (Naomi 13:06Z). Details: TC-4222"
+};
+
+export const approvedTc4322ReservedKeyRoot: LogoutRatchet = {
+  "label": "sign-in accepts the reserved bot-history key on the owner's own network (TC-4322)",
+  "ruling": "size-ruling: TC-4322 (Naomi 14:23Z) - size ledger row tc4322ReservedKeyRoot: web-sdk root cjs ceiling 1487567→1487573 (+6, CI f7e8d6eb, both jobs), mjs unchanged; scripts/*size-policy*.test.ts add the row beside every tc4222PermissionLineRoot delete/undefined, and the replica-size-policy.test.ts filter gains it; no assertion value changes.",
+  "base": "88c660988bd9f2c7fe309b1eb5c9d6f7fd087d82",
+  "sourceCommits": [
+    "ef1db0967289004453b23456235754f737501d06",
+    "2c800c9a9ab2d403b94da36021283877ac860c01",
+    "f7e8d6eb74191886ae5a79eec92073c404bdf5d5"
+  ],
+  "canonicalCI": {
+    "run": "45636642055",
+    "jobs": [
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/45636642055/job/139283766612",
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/45636642055/job/139283767464"
+    ]
+  },
+  "root": {
+    "delta": {
+      "index.mjs": 0,
+      "index.cjs": 6
+    },
+    "ceiling": {
+      "index.mjs": 1542479,
+      "index.cjs": 1487573
+    }
+  },
+  "reason": "Both canonical jobs (SQLite and Postgres, run 45636642055 at f7e8d6eb, base 88c660988) measured 1501533/1487573 gzip bytes against tc4222PermissionLineRoot's 1542479/1487567, and master 88c660988 measured 1501525/1487567 (+8/+6). The Web SDK root carries node-sdk's sign-in host resolution, which accepts the reserved bot-history key on the owner's own network (NodeUserAuthorization). Details: TC-4322"
+};
+
+export const approvedTc4329ActivationCauseRoot: LogoutRatchet = {
+  "label": "a revoked peer's activation refusal skips that peer (TC-4329)",
+  "ruling": "test-ruling: TC-4329 (Naomi 16:59Z). New ledger row tc4329ActivationCauseRoot in replica-size-ledger.json after tc4322ReservedKeyRoot (:3930), web-sdk root cjs ceiling 1487573 → 1487585 (+12), mjs unchanged 1542479, base f4c3a74d, CI run 45657409735. Mirror it at replica-size-policy.ts :515, :1184, :1323, :4334, :4494 and :5121-5123. Add tc4329ActivationCauseRoot beside every tc4322ReservedKeyRoot delete/undefined in scripts/*size-policy*.test.ts (the 46 sites listed, including the :80 filter). No assertion value changes. Anything else stops and comes to me.",
+  "base": "f4c3a74dbd161396a981cc9ef1e0f509e23af604",
+  "sourceCommits": [
+    "430c71d3015229453cb91cbabb9f96ec6bed1f19",
+    "8996f1bf2c08b70e4a436ffd323f23c5667646ba",
+    "9c1ff6564560dd34726a46145ef29ae20fd467eb"
+  ],
+  "canonicalCI": {
+    "run": "45657409735",
+    "jobs": [
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/45657409735/job/139357697474",
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/45657409735/job/139357696942"
+    ]
+  },
+  "root": {
+    "delta": {
+      "index.mjs": 0,
+      "index.cjs": 12
+    },
+    "ceiling": {
+      "index.mjs": 1542479,
+      "index.cjs": 1487585
+    }
+  },
+  "reason": "Both canonical jobs (SQLite and Postgres, run 45657409735 at 9c1ff656, base f4c3a74d) measured 1501551/1487585 gzip bytes against tc4322ReservedKeyRoot's 1542479/1487573. The node-sdk activation refusal carries the host response as cause, compiled into the Web SDK root. Details: TC-4329"
+};
+
+export const approvedTc4344OpenKeyAccountSetupRoot: LogoutRatchet = {
+  "label": "OpenKey account setup on a missing registry record (TC-4344)",
+  "ruling": "test-ruling: TC-4344 (Naomi 18:27Z). New ledger row tc4344OpenKeyAccountSetupRoot in replica-size-ledger.json after tc4329ActivationCauseRoot, web-sdk root cjs ceiling 1487585 → 1489180 (+1595, the measured sqlite number; +1700 at most), mjs unchanged 1542479, base 09760efe6, canonicalCI both Replica jobs at 6335d4cc (run 46047647106). Mirror it in replica-size-policy.ts beside each tc4329ActivationCauseRoot site. Add tc4344OpenKeyAccountSetupRoot beside every tc4329ActivationCauseRoot delete/undefined/filter site in scripts/*size-policy*.test.ts. No assertion value changes; no other test edits.",
+  "base": "09760efe6861c08849cb4511408698ed31d385d7",
+  "sourceCommits": [
+    "472a4018afac3da32c235ca9f8d02923f625fef0",
+    "6335d4cce36ad1b3c56e0e86d702fffcd634ce83"
+  ],
+  "canonicalCI": {
+    "run": "46047647106",
+    "jobs": [
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/46047647106/job/140670812678",
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/46047647106/job/140670812946"
+    ]
+  },
+  "root": {
+    "delta": {
+      "index.mjs": 0,
+      "index.cjs": 1595
+    },
+    "ceiling": {
+      "index.mjs": 1542479,
+      "index.cjs": 1489180
+    }
+  },
+  "reason": "Both canonical jobs (SQLite and Postgres, run 46047647106 at 6335d4cc, base 09760efe6) measured 1502085/1489180 gzip bytes against tc4329ActivationCauseRoot's 1542479/1487585, and master 09760efe6 measured 1501551/1487585. The Web SDK root carries the OpenKey account setup flow (setupAccount, one retry, the iframe fallback) and node-sdk's hosted-owner proof refusal brand. Details: TC-4344"
+};
+
+export const approvedTc4344HostedOwnerSetupOfferRoot: LogoutRatchet = {
+  "label": "account setup offer after a hosted-owner sign-in (TC-4344)",
+  "ruling": "test-ruling: TC-4344 (release captain 21:55Z). New ledger row tc4344HostedOwnerSetupOfferRoot in replica-size-ledger.json after tc4344OpenKeyAccountSetupRoot, same shape, the exact canonical Replica numbers: web-sdk root cjs ceiling 1489180 → 1489567 (+387), mjs unchanged 1542479, base c493f6f55, canonicalCI both Replica jobs at 42ebf735 (run 46073817482). Mirror it in replica-size-policy.ts beside each tc4344OpenKeyAccountSetupRoot site. Add tc4344HostedOwnerSetupOfferRoot beside every tc4344OpenKeyAccountSetupRoot delete/undefined/filter site in scripts/*size-policy*.test.ts. No existing values change.",
+  "base": "c493f6f55e5f7685720246c14450cb6767fd6aca",
+  "sourceCommits": [
+    "2e311e46548489f40d3bd012a90e730167b3fa7b",
+    "42ebf735fee3288b212ceda0f72379144a5f9cad"
+  ],
+  "canonicalCI": {
+    "run": "46073817482",
+    "jobs": [
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/46073817482/job/140758513399",
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/46073817482/job/140758513804"
+    ]
+  },
+  "root": {
+    "delta": {
+      "index.mjs": 0,
+      "index.cjs": 387
+    },
+    "ceiling": {
+      "index.mjs": 1542479,
+      "index.cjs": 1489567
+    }
+  },
+  "reason": "Both canonical jobs (SQLite and Postgres, run 46073817482 at 42ebf735, base c493f6f55) measured 1502475/1489567 gzip bytes against tc4344OpenKeyAccountSetupRoot's 1542479/1489180, and master c493f6f55 measured 1502085/1489180. The Web SDK root carries the hosted-owner account setup offer (the action toast, on(\"account.setup.pending\"), finishSetup's guards) and node-sdk's accountSetupPending. Details: TC-4344"
+};
+
+export const approvedTc3891OwnerRegistryRepairRoot: LogoutRatchet = {
+  "label": "complete and repair the owner's registry record (TC-3891)",
+  "ruling": "Incident 2026-11-30: owner record with only the applications space made every other space unreachable; repair shipped without size review at the owner's request (Roman)",
+  "base": "6ae36b0e02fd506fa1ad0633fe98f466cf6dc7fb",
+  "sourceCommits": [
+    "d08f93042bcff612069fee6bd05f3253406e20d9",
+    "7ccd6ccf4329243f2498b8142d4500b5d6db3c5f"
+  ],
+  "canonicalCI": {
+    "run": "46497354957",
+    "jobs": [
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/46497354957/job/142125699241",
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/46497354957/job/142125699273"
+    ]
+  },
+  "root": {
+    "delta": {
+      "index.mjs": 0,
+      "index.cjs": 618
+    },
+    "ceiling": {
+      "index.mjs": 1542479,
+      "index.cjs": 1490185
+    }
+  },
+  "reason": "Both canonical jobs (SQLite and Postgres, run 46497354957 at 7ccd6ccf4, base 6ae36b0e0) measured 1503132/1490185 gzip bytes against tc4344HostedOwnerSetupOfferRoot's 1542479/1489567; #1233 alone (run 46480932742) measured 1502386/1489636. The owner registry record that ensureOwnerRegistryRecord publishes now names all six account spaces (default, applications, account, secrets, public, agents) and the encryption node, and an owner whose record misses spaces can repair it (TinyCloudWeb.inspectOwnerRegistryRecord / repairOwnerRegistryRecord). As for tc3891OwnerRegistryRecordRoot, the registry-publish module is merged into the root because the web build pins LimitChunkCountPlugin({ maxChunks: 1 }); a lazy entry was not taken because @tinycloud/sdk-core/registry-publication imports the sdk-core root. Details: TC-3891"
+};
+
+export const approvedTc4343OpenKeySkipModalRoot: LogoutRatchet = {
+  "label": "skip the SDK permission dialog whenever OpenKey is used (TC-4343)",
+  "ruling": "Naomi 2026-12-01: admit only the exact index.cjs gzip bytes reproduced by SQLite and PostgreSQL (+265 B, zero headroom). index.mjs, optional, and worker ceilings are unchanged.",
+  "base": "1cdeed8864e1d3043481fc47be0d88a2f0035492",
+  "sourceCommits": [
+    "813d305d12f33062f6154dd86632ba2cbd264124"
+  ],
+  "canonicalCI": {
+    "run": "46658539353",
+    "jobs": [
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/46658539353/job/142681485651",
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/46658539353/job/142681485761"
+    ]
+  },
+  "root": {
+    "delta": {
+      "index.mjs": 0,
+      "index.cjs": 265
+    },
+    "ceiling": {
+      "index.mjs": 1542479,
+      "index.cjs": 1490450
+    }
+  },
+  "reason": "Both canonical jobs (SQLite and Postgres, run 46658539353 at 813d305d, base 1cdeed88) measured 1503415/1490450 gzip bytes against tc3891OwnerRegistryRepairRoot's 1542479/1490185. TinyCloudWeb now skips the SDK permission dialog across all OpenKey session and provider paths (OpenKey config, OpenKey EIP-1193 providers, OpenKey callback strategies, runtime permission signers on OpenKey sessions, and restored OpenKey sessions persisted via BrowserSessionStorage). Details: TC-4343"
+};
+
 export const approvedLedgerRows: Record<string, unknown> = {
   phase2Ratchet: approvedPhase2,
   fixRequiredRatchet: approvedFixRequiredRatchet,
@@ -4292,6 +4641,17 @@ export const approvedLedgerRows: Record<string, unknown> = {
   tc3802SecretKeyCapRoot: approvedTc3802SecretKeyCapRoot,
   tc3862ExplorerOriginRoot: approvedTc3862ExplorerOriginRoot,
   tc3522InvocationRefusalRoot: approvedTc3522InvocationRefusalRoot,
+  tc3810ReaderRoot: approvedTc3810ReaderRoot,
+  tc3975NamedKeyWarningRoot: approvedTc3975NamedKeyWarningRoot,
+  tc4082HostedOwnerRoot: approvedTc4082HostedOwnerRoot,
+  tc3891OwnerRegistryRecordRoot: approvedTc3891OwnerRegistryRecordRoot,
+  tc4222PermissionLineRoot: approvedTc4222PermissionLineRoot,
+  tc4322ReservedKeyRoot: approvedTc4322ReservedKeyRoot,
+  tc4329ActivationCauseRoot: approvedTc4329ActivationCauseRoot,
+  tc4344OpenKeyAccountSetupRoot: approvedTc4344OpenKeyAccountSetupRoot,
+  tc4344HostedOwnerSetupOfferRoot: approvedTc4344HostedOwnerSetupOfferRoot,
+  tc3891OwnerRegistryRepairRoot: approvedTc3891OwnerRegistryRepairRoot,
+  tc4343OpenKeySkipModalRoot: approvedTc4343OpenKeySkipModalRoot,
   tc3522InvocationRefusalKvWorker: approvedTc3522InvocationRefusalKvWorker,
   tc3522InvocationRefusalReplicaWorker: approvedTc3522InvocationRefusalReplicaWorker,
 };
@@ -4892,6 +5252,61 @@ export function validateLedger(value: Ledger, historicalBase = false): void {
       (!value.tc3862ExplorerOriginRoot ||
         JSON.stringify(value.tc3522InvocationRefusalRoot) !== JSON.stringify(approvedTc3522InvocationRefusalRoot))) {
     throw new Error("Only the exact TC-3522 invocation-refusal root admission is approved.");
+  }
+  if (value.tc3810ReaderRoot !== undefined &&
+      (!value.tc3522InvocationRefusalRoot ||
+        JSON.stringify(value.tc3810ReaderRoot) !== JSON.stringify(approvedTc3810ReaderRoot))) {
+    throw new Error("Only the exact TC-3810 reader root admission is approved.");
+  }
+  if (value.tc3975NamedKeyWarningRoot !== undefined &&
+      (!value.tc3810ReaderRoot ||
+        JSON.stringify(value.tc3975NamedKeyWarningRoot) !== JSON.stringify(approvedTc3975NamedKeyWarningRoot))) {
+    throw new Error("Only the exact TC-3975 named-key warning root admission is approved.");
+  }
+  if (value.tc4082HostedOwnerRoot !== undefined &&
+      (!value.tc3810ReaderRoot ||
+        JSON.stringify(value.tc4082HostedOwnerRoot) !== JSON.stringify(approvedTc4082HostedOwnerRoot))) {
+    throw new Error("Only the exact TC-4082 hosted-owner root admission is approved.");
+  }
+  if (value.tc3891OwnerRegistryRecordRoot !== undefined &&
+      (!value.tc4082HostedOwnerRoot ||
+        JSON.stringify(value.tc3891OwnerRegistryRecordRoot) !== JSON.stringify(approvedTc3891OwnerRegistryRecordRoot))) {
+    throw new Error("Only the exact TC-3891 owner registry record root admission is approved.");
+  }
+  if (value.tc4222PermissionLineRoot !== undefined &&
+      (!value.tc3891OwnerRegistryRecordRoot ||
+        JSON.stringify(value.tc4222PermissionLineRoot) !== JSON.stringify(approvedTc4222PermissionLineRoot))) {
+    throw new Error("Only the exact TC-4222 permission line root admission is approved.");
+  }
+  if (value.tc4322ReservedKeyRoot !== undefined &&
+      (!value.tc4222PermissionLineRoot ||
+        JSON.stringify(value.tc4322ReservedKeyRoot) !== JSON.stringify(approvedTc4322ReservedKeyRoot))) {
+    throw new Error("Only the exact TC-4322 reserved key root admission is approved.");
+  }
+  if (value.tc4329ActivationCauseRoot !== undefined &&
+      (!value.tc4322ReservedKeyRoot ||
+        JSON.stringify(value.tc4329ActivationCauseRoot) !== JSON.stringify(approvedTc4329ActivationCauseRoot))) {
+    throw new Error("Only the exact TC-4329 activation cause root admission is approved.");
+  }
+  if (value.tc4344OpenKeyAccountSetupRoot !== undefined &&
+      (!value.tc4329ActivationCauseRoot ||
+        JSON.stringify(value.tc4344OpenKeyAccountSetupRoot) !== JSON.stringify(approvedTc4344OpenKeyAccountSetupRoot))) {
+    throw new Error("Only the exact TC-4344 OpenKey account setup root admission is approved.");
+  }
+  if (value.tc4344HostedOwnerSetupOfferRoot !== undefined &&
+      (!value.tc4344OpenKeyAccountSetupRoot ||
+        JSON.stringify(value.tc4344HostedOwnerSetupOfferRoot) !== JSON.stringify(approvedTc4344HostedOwnerSetupOfferRoot))) {
+    throw new Error("Only the exact TC-4344 hosted-owner setup offer root admission is approved.");
+  }
+  if (value.tc3891OwnerRegistryRepairRoot !== undefined &&
+      (!value.tc4344HostedOwnerSetupOfferRoot ||
+        JSON.stringify(value.tc3891OwnerRegistryRepairRoot) !== JSON.stringify(approvedTc3891OwnerRegistryRepairRoot))) {
+    throw new Error("Only the exact TC-3891 owner registry repair root admission is approved.");
+  }
+  if (value.tc4343OpenKeySkipModalRoot !== undefined &&
+      (!value.tc3891OwnerRegistryRepairRoot ||
+        JSON.stringify(value.tc4343OpenKeySkipModalRoot) !== JSON.stringify(approvedTc4343OpenKeySkipModalRoot))) {
+    throw new Error("Only the exact TC-4343 OpenKey permission prompt skip root admission is approved.");
   }
   if (value.tc3522InvocationRefusalKvWorker !== undefined || value.tc3522InvocationRefusalReplicaWorker !== undefined) {
     if (!value.tc3947ReplicaRevokeRoot ||

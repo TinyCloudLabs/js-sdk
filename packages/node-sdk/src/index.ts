@@ -49,6 +49,9 @@ export type {
   ISessionStorage,
   IUserAuthorization,
   ClientSession,
+  ClientSignInResult,
+  SignInResult,
+  SignInWarning,
   Extension,
   SignInOptions,
   PersistedSessionData,
@@ -164,6 +167,7 @@ export { FileSessionStorage } from "./storage/FileSessionStorage";
 // Authorization
 export {
   NodeUserAuthorization,
+  isHostedOwnerProofRefusal,
   type NodeUserAuthorizationConfig,
   type OpenKeyAuthorizeInput,
   type OpenKeyAuthorizationResultV1,

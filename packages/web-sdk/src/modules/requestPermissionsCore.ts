@@ -26,13 +26,15 @@ export interface RequestPermissionsCoreDeps {
     appName: string;
     appIcon?: string;
     additional: PermissionEntry[];
+    expiryMs?: number;
+    caption?: string;
     onBehalfOf?: string;
     allowSuppression?: boolean;
   }) => Promise<{
     approved: boolean;
     suppressPromptFor30Days?: boolean;
   }>;
-  /** True when the signer shows the request itself (OpenKey): the SDK prompt is skipped and no opt-out is read or stored. */
+  /** True when OpenKey is used: the SDK permission dialog is skipped and no opt-out is read or stored. */
   skipPrompt?: boolean;
   /** Whether this page/app has opted out of the SDK explainer prompt. */
   isPromptSuppressed?: () => boolean;
@@ -64,6 +66,13 @@ export interface RequestPermissionsOptions {
    * the prompt offers none, and none is stored. Default `true`.
    */
   allowPromptSuppression?: boolean;
+  /**
+   * The app's own short label for what this request is for, e.g. `"TrustBot's chat history"`. The prompt shows it as
+   * plain text, attributed to the app, beneath the line it derives from the request (the exact resource, each action
+   * and the expiry). It never replaces that line. Whitespace is folded and it is cut to 120 characters. A signer that
+   * shows the request itself (OpenKey) does not show it.
+   */
+  caption?: string;
 }
 
 /**
@@ -108,6 +117,8 @@ export async function requestPermissionsCore(
       appName: deps.manifest.name,
       appIcon: deps.manifest.icon,
       additional,
+      expiryMs,
+      caption: options?.caption,
       ...(onBehalfOf !== undefined ? { onBehalfOf } : {}),
       ...(allowSuppression ? {} : { allowSuppression: false }),
     });

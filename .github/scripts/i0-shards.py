@@ -22,6 +22,12 @@ CONTRACT_TESTS = [
     "packages/cli/src/commands/courier.test.ts",
     "packages/cli/src/lib/permissions.test.ts",
     "packages/cli/src/output/errors.test.ts",
+    "packages/cli/scripts/release-shrinkwrap.test.ts",
+    "packages/cli/src/lib/self-update.test.ts",
+    "packages/cli/src/lib/provenance.test.ts",
+    "packages/cli/src/lib/provenance-identity.test.ts",
+    "packages/cli/src/lib/npm-command.test.ts",
+    "packages/cli/src/commands/upgrade.test.ts",
     "tests/mcp-sdk-contract/contract.test.ts",
     "tests/mcp-sdk-contract/prerequisites.test.ts",
 ]
@@ -29,10 +35,12 @@ CHECKS = [
     "packages/cli/scripts/check-skill-pack.mjs",
     "tests/mcp-sdk-contract/scripts/verify-packed-public-api.ts",
 ]
-# These two entire files were already opt-in/skip-only in the serial gate.
+# These entire files are opt-in/skip-only: each needs a local TinyCloud Node binary
+# (interim-local and revoke-issued-local predate the sharded gate; headless-local is TC-4061's loopback).
 # Keep them visible as SKIPPED, never count them as executed, and fail if they
 # disappear or start running so this exception cannot silently become stale.
 KNOWN_SKIP_ONLY = [
+    "packages/courier/test/headless-local.test.mjs",
     "packages/courier/test/interim-local.test.mjs",
     "packages/courier/test/revoke-issued-local.test.mjs",
 ]

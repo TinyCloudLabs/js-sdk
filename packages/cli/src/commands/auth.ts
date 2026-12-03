@@ -9,8 +9,8 @@ import { createInterface } from "node:readline";
 import type { IncomingMessage } from "node:http";
 import { TinyCloudNode, grantAuthRequest, principalDidEquals, REPLICA_LOGOUT_PENDING_FILE, signedCompactUcanExpiry, type AuthDelegationArtifact, type PermissionEntry, type PortableDelegation, type RuntimeDelegationActivator, type TinyCloudSession } from "@tinycloud/node-sdk";
 import type { ProfileReplicaApprovalEntry, ProfileReplicaDeferredToken, ProfileReplicaLogoutPending, ProfileReplicaPreflight, ProfileReplicaPurge } from "@tinycloud/sdk-services/kv/replication";
-import { composeManifestRequest, ownerFullAccess } from "@tinycloud/sdk-core";
-import { invokeOperation } from "@tinycloud/operations";
+import { composeManifestRequest, ownerFullAccess, type SignInResult } from "@tinycloud/sdk-core";
+import { invokeOperation } from "../lib/operations.js";
 import { createProfileRegistryCacheStore, createProfileRegistrySequenceStore, namedProfilePath, profilePath } from "@tinycloud/operations/state";
 import { principalHashOf, readGateSnapshot, REPLICA_DENY_FLOOR_FILE } from "@tinycloud/replica/profile-gate";
 import { isReplicaError, ReplicaErrorCode } from "@tinycloud/replica";
@@ -34,6 +34,8 @@ import {
 } from "../output/formatter.js";
 import { handleError, CLIError, cliErrorFromService } from "../output/errors.js";
 import { recordRegistryFallbackWarning } from "../output/warnings.js";
+import { cliRegistryVerdictCache } from "../lib/registry-verdict-cache.js";
+import { safeInline } from "../output/safe-text.js";
 import { ExitCode, CLI_DEFAULT_SESSION_EXPIRY_MS, DEFAULT_CHAIN_ID, DEFAULT_HOST, DEFAULT_OPENKEY_HOST, DEFAULT_SHARE_ORIGIN } from "../config/constants.js";
 import {
   resolveProfileOperatorType,
@@ -659,7 +661,7 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
     .option("--method <method>", "Authentication method: local or openkey")
     .option("--manifest <fileOrBase64>", `Request only this manifest's permissions (one space, plus raw encryption network entries such as a secrets decrypt grant); ${SHARE_PUBLISHING_MANIFEST_REF} covers \`${CLI_NAME} share publish\``)
     .option("--expiry <duration>", `OpenKey session lifetime, e.g. 1h or 7d (with --manifest: default 1h, or 7d for ${SHARE_PUBLISHING_MANIFEST_REF} so Share links keep their 7-day life; device login: at most 30d, default 30d)`)
-    .option("--renew <duration>", "Ask the owner to let this sign-in renew itself for up to this long after approval, for example 30d. Default 30d, or none when the sign-in asks for encryption or secrets permissions. Must be longer than --expiry and at most 365d. The owner can approve it without renewal.")
+    .option("--renew <duration>", "Ask the owner to let this sign-in renew itself for up to this long after approval, for example 30d. Default 30d, or none when the sign-in asks for encryption or secrets permissions. Must be longer than --expiry and at most 90d. The owner can approve it without renewal.")
     .option("--no-renew", "Ask for a sign-in that ends at its --expiry, with no renewal")
     .option("--owner <did>", "Sign in as this owner (did:pkh:eip155:CHAIN:ADDRESS): OpenKey preselects that key, e.g. one that is not the account's primary key, and an approval by any other identity is refused. With --manifest, also names the secrets owner for a manifest's `secrets` on a profile with no recorded owner")
     .option("--replace-session", "Scoped or device login: replace this profile's live session even though the new scope would narrow, change or shorten it (prefer a new profile)")
@@ -2122,6 +2124,7 @@ async function nodeFromOpenKeyApproval(ctx: CLIContext, session: VerifiedScopedS
   const node = new TinyCloudNode({
     host, registryCacheStore: createProfileRegistryCacheStore(ctx.profile),
     registrySequenceStore: createProfileRegistrySequenceStore(ctx.profile),
+    registryVerdictCache: cliRegistryVerdictCache,
     onRegistryFallback: recordRegistryFallbackWarning,
     tinycloudRegistryUrl: process.env.TC_REGISTRY_URL || ctx.tinycloudRegistryUrl,
   });
@@ -2740,9 +2743,15 @@ async function handleOpenKeyAuth(
   host: string,
   options: OpenKeyLoginOptions = {},
 ): Promise<boolean> {
-  const { profile, delegationData, declined, legacyNested } = await refreshOpenKeySession(profileName, host, options);
+  const { profile, delegationData, declined, legacyNested, warnings } = await refreshOpenKeySession(profileName, host, options);
 
   reportDeclined(declined, legacyNested);
+  for (const warning of warnings ?? []) {
+    process.stderr.write(
+      `${theme.warn("Warning:")} This node does not advertise ${warning.feature}. Sign-in continued without:\n` +
+      `${warning.resources.map((resource) => `  ${safeInline(resource)}`).join("\n")}\nDetails: TC-3975\n`,
+    );
+  }
   await ensureSpaceSetup({ profile: profileName, host }, delegationData, delegationData.permissions as PermissionEntry[] | undefined);
   outputJson({
     authenticated: true,
@@ -2751,6 +2760,7 @@ async function handleOpenKeyAuth(
     spaceId: delegationData.spaceId,
     ownerDid: profile.ownerDid ?? null,
     authMethod: "openkey",
+    ...(warnings === undefined ? {} : { warnings }),
     ...(options.permissions
       ? {
           scoped: true,
@@ -2797,6 +2807,13 @@ function writeReplicationSecretsWarning(): void {
   process.stderr.write(`${theme.warn("Warning:")} replication copies encrypted secret material to this device. The allow-secrets option does not grant decrypt.\n`);
 }
 
+type OpenKeyLoginResult = SignInResult & {
+  profile: ProfileConfig;
+  delegationData: Record<string, unknown>;
+  declined: PermissionEntry[];
+  legacyNested: PermissionEntry[];
+};
+
 interface OpenKeyLoginOptions {
   paste?: boolean;
   noPopup?: boolean;
@@ -2835,7 +2852,7 @@ async function refreshPreparedOpenKeySession(params: {
   permissions: PermissionEntry[] | undefined;
   expectedOwner: string | undefined;
   expiry: RequestedExpiry | undefined;
-}): Promise<{ profile: ProfileConfig; delegationData: Record<string, unknown>; declined: PermissionEntry[]; legacyNested: PermissionEntry[] }> {
+}): Promise<OpenKeyLoginResult> {
   const { profileName, host, profile, snapshot, options, replication, permissions, expectedOwner, expiry } = params;
   assertNoCaveatLimits(permissions);
   const storedOwner = snapshot.session && snapshot.key && profile.sessionDid
@@ -2864,6 +2881,7 @@ async function refreshPreparedOpenKeySession(params: {
   const node = new TinyCloudNode({
     registryCacheStore: createProfileRegistryCacheStore(profileName),
     registrySequenceStore: createProfileRegistrySequenceStore(profileName),
+    registryVerdictCache: cliRegistryVerdictCache,
     onRegistryFallback: recordRegistryFallbackWarning,
     tinycloudRegistryUrl: process.env.TC_REGISTRY_URL || profile.tinycloudRegistryUrl,
     host, signer: ownerIdentitySigner(owner), capabilityRequest,
@@ -2880,7 +2898,7 @@ async function refreshPreparedOpenKeySession(params: {
     .then((gate) => gate !== undefined && gate.principalHash !== null, () => true);
   try {
     if (namedKeys !== undefined) process.stderr.write(KEYS_APPROVAL_NOTE(namedKeys.prefix));
-    await node.signInWithOpenKey(async (prepared) => {
+    const signIn = await node.signInWithOpenKey(async (prepared) => {
       preparedDid = prepared.verificationMethod;
       handoff = await startPreparedOpenKeyHandoff({
         prepared, openKeyHost: resolveOpenKeyHost(profile),
@@ -2891,6 +2909,7 @@ async function refreshPreparedOpenKeySession(params: {
         return result;
       });
     }, preparedSignInOptions(expiry));
+    const warnings = signIn?.warnings;
     const active = node.restorableSession;
     if (!active || !preparedDid || node.sessionDid !== preparedDid || active.verificationMethod !== preparedDid) {
       throw new CLIError("OPENKEY_SESSION_MISMATCH", "OpenKey signed a different SDK session key; no profile or session was saved.", ExitCode.PERMISSION_DENIED);
@@ -2934,10 +2953,13 @@ async function refreshPreparedOpenKeySession(params: {
       if (grant === "both") await readyNamedKeysNetwork(node);
       else process.stderr.write(keysNotGrantedAfterLogin(profileName));
     }
+    const proposed = warnings === undefined ? permissions : permissions.filter((permission) =>
+      !isVerifiedRawEncryptionPermission(permission) || !warnings.some((warning) => warning.resources.includes(permission.path)));
     return {
       profile: updatedProfile, delegationData: session,
-      declined: declinedPermissions(permissions, session.permissions as PermissionEntry[], owner),
+      declined: declinedPermissions(proposed, session.permissions as PermissionEntry[], owner),
       legacyNested: verified.legacyNested,
+      ...(warnings === undefined ? {} : { warnings }),
     };
   } catch (error) {
     await handoff?.complete(false);
@@ -2996,7 +3018,7 @@ async function refreshPreparedKeysSession(params: {
   options: OpenKeyLoginOptions;
   expectedOwner: string | undefined;
   expiry: RequestedExpiry | undefined;
-}): Promise<{ profile: ProfileConfig; delegationData: Record<string, unknown>; declined: PermissionEntry[]; legacyNested: PermissionEntry[] }> {
+}): Promise<OpenKeyLoginResult> {
   const { profileName, host, profile, snapshot, options, expectedOwner, expiry } = params;
   const storedOwner = snapshot.session && snapshot.key && profile.sessionDid
     ? verifySignedSession(snapshot.session, snapshot.key, profile.sessionDid).ownerDid
@@ -3019,6 +3041,7 @@ async function refreshPreparedKeysSession(params: {
   const node = new TinyCloudNode({
     registryCacheStore: createProfileRegistryCacheStore(profileName),
     registrySequenceStore: createProfileRegistrySequenceStore(profileName),
+    registryVerdictCache: cliRegistryVerdictCache,
     onRegistryFallback: recordRegistryFallbackWarning,
     tinycloudRegistryUrl: process.env.TC_REGISTRY_URL || profile.tinycloudRegistryUrl,
     host, signer: ownerIdentitySigner(owner),
@@ -3121,7 +3144,7 @@ export async function refreshOpenKeySession(
   profileName: string,
   host: string,
   options: OpenKeyLoginOptions = {},
-): Promise<{ profile: ProfileConfig; delegationData: Record<string, unknown>; declined: PermissionEntry[]; legacyNested: PermissionEntry[] }> {
+): Promise<OpenKeyLoginResult> {
   await recoverPendingLogout(profileName);
   // Acquisition must reuse a matching pending result before save-then-ACK retires it.
   const snapshot = await readProfileSnapshot(profileName);
