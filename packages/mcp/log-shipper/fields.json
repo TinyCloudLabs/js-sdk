@@ -242,6 +242,7 @@
         "mcp_introspection_refused",
         "mcp_startup_failed",
         "mcp_approval_stored",
+        "mcp_session_probe_unconfirmed",
         "mcp_approval_held",
         "mcp_idle_tenant_removed",
         "mcp_idle_tenant_removed_nothing_live",
@@ -263,7 +264,8 @@
         "detail": { "type": "enum", "values": ["state_missing", "state_invalid", "state_expired", "state_not_pending", "tenant_missing", "none", "other"] },
         "from_host": { "type": "enum", "values": ["node", "tee_node", "other"] },
         "to_host": { "type": "enum", "values": ["node", "tee_node", "other"] },
-        "event_name": { "type": "enum", "values": ["mcp_listening", "mcp_tool_call", "mcp_connect_rejected", "mcp_approval_dropped", "mcp_approval_renewal_deferred", "mcp_approval_collection_failed", "mcp_approval_ack_failed", "mcp_approval_result_rejected", "mcp_node_host_migrated", "mcp_request_failed", "mcp_introspection_refused", "mcp_startup_failed", "mcp_approval_held", "mcp_approval_stored", "mcp_idle_tenant_removed", "mcp_idle_tenant_removed_nothing_live", "mcp_idle_retirement_unconfirmed", "mcp_idle_activity_unavailable", "mcp_idle_sweep_failed"] },
+        "event_name": { "type": "enum", "values": ["mcp_listening", "mcp_tool_call", "mcp_connect_rejected", "mcp_approval_dropped", "mcp_approval_renewal_deferred", "mcp_approval_collection_failed", "mcp_approval_ack_failed", "mcp_approval_result_rejected", "mcp_node_host_migrated", "mcp_request_failed", "mcp_introspection_refused", "mcp_startup_failed", "mcp_approval_held", "mcp_approval_stored", "mcp_session_probe_unconfirmed", "mcp_idle_tenant_removed", "mcp_idle_tenant_removed_nothing_live", "mcp_idle_retirement_unconfirmed", "mcp_idle_activity_unavailable", "mcp_idle_sweep_failed"] },
+        "outcome": { "type": "enum", "values": ["timeout", "error", "refused"] },
         "count": { "type": "integer", "min": 0, "max": 1000000000 }
       }
     },

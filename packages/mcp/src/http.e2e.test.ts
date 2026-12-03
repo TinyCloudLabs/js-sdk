@@ -1354,11 +1354,12 @@ test("a node request timeout preserves saved grants and tool discovery", async (
     const pending = client.callTool({ name: "tinycloud_connect", arguments: {} });
     await arrived;
     const status = await pending;
-    expect(performance.now() - started).toBeLessThan(4_000);
+    expect(performance.now() - started).toBeLessThan(15_000);
     assertPublicReplyOmitsNodeData(
       status, String(bootstrap.delegationCid), String(record(bootstrap.delegationHeader).Authorization),
     );
-    expect(status.structuredContent).toMatchObject({ connected: false });
+    // A node that does not answer the connect's 10 s check leaves the saved session unconfirmed: "finishing", no link.
+    expect(status.structuredContent).toMatchObject({ connected: false, finishing: true });
     expect(record(status.structuredContent).approvalUrl).toBeUndefined();
     expect((await client.listTools()).tools.length).toBeGreaterThan(0);
     expect(await readFile(sessionPath, "utf8") === initial).toBe(true);

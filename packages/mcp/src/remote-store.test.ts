@@ -553,6 +553,8 @@ interface NodeHold {
   readonly arm: () => void;
   readonly entered: Promise<void>;
   readonly release: () => void;
+  /** From now on, node requests wait for `until`. */
+  readonly holdInvokes: (until: Promise<void>) => void;
 }
 
 interface SlowApproval {
@@ -560,6 +562,7 @@ interface SlowApproval {
   readonly requester: string;
   readonly tenantRoot: string;
   readonly release: () => void;
+  readonly holdInvokes: (until: Promise<void>) => void;
 }
 
 /**
@@ -570,12 +573,14 @@ function holdNode(upstreamHost: string, identity: RenewerIdentity): NodeHold {
   const entered = Promise.withResolvers<void>();
   const released = Promise.withResolvers<void>();
   let armed = false;
+  let invokesHeldUntil: Promise<void> | undefined;
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     async fetch(request) {
       const url = new URL(request.url);
       if (url.pathname === "/.well-known/tinycloud/node-keys") return Response.json(identity);
+      if (url.pathname === "/invoke" && invokesHeldUntil !== undefined) await invokesHeldUntil;
       if (url.pathname === "/delegate" && armed) {
         entered.resolve();
         await released.promise;
@@ -600,14 +605,15 @@ function holdNode(upstreamHost: string, identity: RenewerIdentity): NodeHold {
     arm: () => { armed = true; },
     entered: entered.promise,
     release: () => released.resolve(),
+    holdInvokes: (until) => { invokesHeldUntil = until; },
   };
 }
 
-async function approveWithSlowStore(claimWaitMs?: number): Promise<SlowApproval> {
+async function approveWithSlowStore(options: { readonly claimWaitMs?: number; readonly connectProbeMs?: number } = {}): Promise<SlowApproval> {
   const hermetic = await createHermeticNode();
   const identity = renewerIdentity();
   const node = holdNode(hermetic.host, identity);
-  const store = await testStore(node.host, undefined, OPENKEY_API_ORIGIN, claimWaitMs);
+  const store = await testStore(node.host, undefined, OPENKEY_API_ORIGIN, options);
   const requester = hermetic.ownerDid;
   const connect = await store.connectStatus("openkey-user-a", [requester]);
   const link = await store.approvalLink(stateOf(connect.approvalUrl!));
@@ -623,7 +629,7 @@ async function approveWithSlowStore(claimWaitMs?: number): Promise<SlowApproval>
   await openkey.approve(link, bootstrap, { renewal });
   // The background poll collects the approved result and starts storing it; the node holds the lease admission.
   await node.entered;
-  return { store, requester, tenantRoot, release: node.release };
+  return { store, requester, tenantRoot, release: node.release, holdInvokes: node.holdInvokes };
 }
 
 test("a connect made while the approval is being stored waits for it and does not issue a new link", async () => {
@@ -643,7 +649,7 @@ test("a connect made while the approval is being stored waits for it and does no
 }, 30_000);
 
 test("a connect that waits out its limit says the approval is being finished and issues no link", async () => {
-  const { store, release, requester, tenantRoot } = await approveWithSlowStore(200);
+  const { store, release, requester, tenantRoot } = await approveWithSlowStore({ claimWaitMs: 200 });
   const pendingDirectory = join(tenantRoot, ".tinycloud/profiles/agent/pending");
 
   const status = await store.connectStatus("openkey-user-a", [requester]);
@@ -655,6 +661,40 @@ test("a connect that waits out its limit says the approval is being finished and
   release();
   expect(await store.connectStatus("openkey-user-a", [requester])).toMatchObject({ connected: true });
   expect(await readdir(pendingDirectory)).toEqual([]);
+}, 30_000);
+
+test("a connect whose node check is slow still confirms the stored approval instead of reporting unavailable", async () => {
+  // The first node check after a fresh approval is cold and, from a distant host, takes seconds. A data call gives
+  // it 2 s; a connect that gave up then said "unavailable" with no link though the approval was stored (TC-3617).
+  const { store, release, holdInvokes, requester } = await approveWithSlowStore();
+  // Real time on purpose: the node's slowness is what is under test.
+  const open = Promise.withResolvers<void>();
+  const answering = setTimeout(() => open.resolve(), 2_500);
+  cleanups.push(async () => clearTimeout(answering));
+  holdInvokes(open.promise);
+  release();
+
+  const status = await store.connectStatus("openkey-user-a", [requester]);
+
+  expect(status).toEqual({ connected: true, sessionDid: expect.any(String) });
+}, 30_000);
+
+test("a connect whose node check times out says the approval is being finished and issues no link", async () => {
+  const { store, release, holdInvokes, requester, tenantRoot } = await approveWithSlowStore({ connectProbeMs: 300 });
+  const open = Promise.withResolvers<void>();
+  cleanups.push(async () => open.resolve());
+  holdInvokes(open.promise);
+  release();
+
+  const status = await store.connectStatus("openkey-user-a", [requester]);
+
+  expect(status).toEqual({ connected: false, sessionDid: expect.any(String), finishing: true });
+  expect(await readdir(join(tenantRoot, ".tinycloud/profiles/agent/pending"))).toEqual([]);
+  expect(openkey.diagnostics.filter((line) => line.includes("session probe not confirmed: outcome=timeout duration_ms=")))
+    .toHaveLength(1);
+
+  open.resolve();
+  expect(await store.connectStatus("openkey-user-a", [requester])).toMatchObject({ connected: true });
 }, 30_000);
 
 test("a poll starts with the key OpenKey accepted last time instead of paying a refusal first", async () => {
@@ -1396,7 +1436,7 @@ async function testStore(
   nodeHost = "https://node.tinycloud.test",
   existingStateDir?: string,
   openkeyApiHost = OPENKEY_API_ORIGIN,
-  claimWaitMs?: number,
+  options: { readonly claimWaitMs?: number; readonly connectProbeMs?: number } = {},
 ): Promise<RemoteTenantStore> {
   const stateDir = existingStateDir ?? await mkdtemp(join(tmpdir(), "tinycloud-hosted-mcp-"));
   if (existingStateDir === undefined) directories.push(stateDir);
@@ -1414,7 +1454,7 @@ async function testStore(
     linksApiOrigin: LINKS_API_ORIGIN,
     approvalTtlSeconds: 300,
     delegationExpiry: "1h",
-    ...(claimWaitMs === undefined ? {} : { claimWaitMs }),
+    ...options,
   });
   cleanups.push(() => store.close());
   return store;

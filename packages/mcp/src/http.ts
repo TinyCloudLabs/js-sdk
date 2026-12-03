@@ -632,13 +632,13 @@ function registerConnectTool(
           text = "TinyCloud is connected.";
         } else if (status.finishing === true) {
           code = "approval_finishing";
-          text = "TinyCloud received your approval and is finishing setup. Call this tool again in a few seconds; do not open another link.";
+          text = "TinyCloud has your approval and is still finishing setup with the node. Call this tool again in a few seconds; do not open another link.";
         } else if (status.approvalUrl === undefined) {
           code = "unavailable";
           text = "TinyCloud is unavailable. Call this tool again shortly.";
         } else {
           code = "authority_required";
-          text = `TinyCloud approval is required. Open ${status.approvalUrl}, then call this tool again. This link expires at ${status.expiresAt}.`;
+          text = `TinyCloud approval is required. Open ${status.approvalUrl}, then call this tool again. If the owner has already approved, wait a few seconds and call this tool again with the same link; a new one is not needed. This link expires at ${status.expiresAt}.`;
         }
         const visibleStatus = surface === "hosted" ? status : {
           connected: status.connected,
