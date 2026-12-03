@@ -10,7 +10,7 @@ import { RenewalRenewerChangedError } from "@tinycloud/sdk-core/delegations/rene
 
 import { BOOTSTRAP_LEASE_SECONDS, RemoteTenantStore, TENANT_IDLE_MS, type ConnectStatus } from "./remote-store.js";
 import { deriveRequesterKey } from "./requester-keys.js";
-import { resetMcpRegistryFixture } from "./test-support/registry-fixture.mjs";
+import { installMcpRegistryFixture, resetMcpRegistryFixture } from "./test-support/registry-fixture.mjs";
 import {
   LINKS_API_ORIGIN,
   OPENKEY_API_ORIGIN,
@@ -544,6 +544,179 @@ test("an approval whose request OpenKey's page opens between the two discover at
   ));
   expect(kept).toHaveLength(1);
   expect(kept[0]!.openkey).toBeDefined();
+});
+
+interface NodeHold {
+  /** Where the store reaches the node. */
+  readonly host: string;
+  /** From now on, admitting a lease waits for `release`. */
+  readonly arm: () => void;
+  readonly entered: Promise<void>;
+  readonly release: () => void;
+  /** From now on, node requests wait for `until`. */
+  readonly holdInvokes: (until: Promise<void>) => void;
+}
+
+interface SlowApproval {
+  readonly store: RemoteTenantStore;
+  readonly requester: string;
+  readonly tenantRoot: string;
+  readonly release: () => void;
+  readonly holdInvokes: (until: Promise<void>) => void;
+}
+
+/**
+ * A loopback front for the hermetic node that also advertises a renewer and admits owner leases, as the production
+ * node does. Once armed, a lease is admitted only after `release`: storing an approval takes as long as the test says.
+ */
+function holdNode(upstreamHost: string, identity: RenewerIdentity): NodeHold {
+  const entered = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  let armed = false;
+  let invokesHeldUntil: Promise<void> | undefined;
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === "/.well-known/tinycloud/node-keys") return Response.json(identity);
+      if (url.pathname === "/invoke" && invokesHeldUntil !== undefined) await invokesHeldUntil;
+      if (url.pathname === "/delegate" && armed) {
+        entered.resolve();
+        await released.promise;
+        return Response.json({ cid: "admitted", activated: [] });
+      }
+      return fetch(`${upstreamHost}${url.pathname}${url.search}`, {
+        method: request.method,
+        headers: request.headers,
+        body: request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer(),
+      });
+    },
+  });
+  cleanups.push(async () => {
+    released.resolve();
+    await server.stop(true);
+  });
+  const host = `http://127.0.0.1:${server.port}`;
+  // The suite's fetch guard refuses origins it does not know.
+  installMcpRegistryFixture(host);
+  return {
+    host,
+    arm: () => { armed = true; },
+    entered: entered.promise,
+    release: () => released.resolve(),
+    holdInvokes: (until) => { invokesHeldUntil = until; },
+  };
+}
+
+async function approveWithSlowStore(options: { readonly claimWaitMs?: number; readonly connectProbeMs?: number } = {}): Promise<SlowApproval> {
+  const hermetic = await createHermeticNode();
+  const identity = renewerIdentity();
+  const node = holdNode(hermetic.host, identity);
+  const store = await testStore(node.host, undefined, OPENKEY_API_ORIGIN, options);
+  const requester = hermetic.ownerDid;
+  const connect = await store.connectStatus("openkey-user-a", [requester]);
+  const link = await store.approvalLink(stateOf(connect.approvalUrl!));
+  const tenantRoot = store.tenantStateRoot("openkey-user-a");
+  const bootstrap = await openKeyDelegation({
+    tenantStateRoot: tenantRoot, privateKey: hermetic.ownerPrivateKey, space: "account", abilities: BOOTSTRAP_ABILITIES,
+  });
+  await activateOnNode(hermetic.host, bootstrap);
+  const renewal = await ownerRenewalLease({
+    privateKey: hermetic.ownerPrivateKey, original: bootstrap, identity, lifetimeSeconds: BOOTSTRAP_LEASE_SECONDS,
+  });
+  node.arm();
+  await openkey.approve(link, bootstrap, { renewal });
+  // The background poll collects the approved result and starts storing it; the node holds the lease admission.
+  await node.entered;
+  return { store, requester, tenantRoot, release: node.release, holdInvokes: node.holdInvokes };
+}
+
+test("a connect made while the approval is being stored waits for it and does not issue a new link", async () => {
+  // Storing an approval takes the node a few seconds (renewal lease admission). In that time the result is claimed
+  // but there is no session yet; a connect that decided then said "not connected" and issued a new link (TC-3617).
+  const { store, release, requester, tenantRoot } = await approveWithSlowStore();
+  const pendingDirectory = join(tenantRoot, ".tinycloud/profiles/agent/pending");
+  // Real time on purpose: the node's slowness is what is under test.
+  const releasing = setTimeout(release, 500);
+  cleanups.push(async () => clearTimeout(releasing));
+
+  const status = await store.connectStatus("openkey-user-a", [requester]);
+
+  expect(status).toEqual({ connected: true, sessionDid: expect.any(String) });
+  expect(await readdir(pendingDirectory)).toEqual([]);
+  expect(openkey.diagnostics.filter((line) => line.includes("approval stored: duration_ms="))).toHaveLength(1);
+}, 30_000);
+
+test("a connect that waits out its limit says the approval is being finished and issues no link", async () => {
+  const { store, release, requester, tenantRoot } = await approveWithSlowStore({ claimWaitMs: 200 });
+  const pendingDirectory = join(tenantRoot, ".tinycloud/profiles/agent/pending");
+
+  const status = await store.connectStatus("openkey-user-a", [requester]);
+
+  expect(status).toEqual({ connected: false, sessionDid: expect.any(String), finishing: true, approvalReceived: true });
+  // Only the claimed result exists: no second pending approval was written.
+  expect(await readdir(pendingDirectory)).toHaveLength(1);
+
+  release();
+  expect(await store.connectStatus("openkey-user-a", [requester])).toMatchObject({ connected: true });
+  expect(await readdir(pendingDirectory)).toEqual([]);
+}, 30_000);
+
+test("a connect whose node check is slow still confirms the stored approval instead of reporting unavailable", async () => {
+  // The first node check after a fresh approval is cold and, from a distant host, takes seconds. A data call gives
+  // it 2 s; a connect that gave up then said "unavailable" with no link though the approval was stored (TC-3617).
+  const { store, release, holdInvokes, requester } = await approveWithSlowStore();
+  // Real time on purpose: the node's slowness is what is under test.
+  const open = Promise.withResolvers<void>();
+  const answering = setTimeout(() => open.resolve(), 2_500);
+  cleanups.push(async () => clearTimeout(answering));
+  holdInvokes(open.promise);
+  release();
+
+  const status = await store.connectStatus("openkey-user-a", [requester]);
+
+  expect(status).toEqual({ connected: true, sessionDid: expect.any(String) });
+}, 30_000);
+
+test("a connect whose node check times out says the approval is being finished and issues no link", async () => {
+  const { store, release, holdInvokes, requester, tenantRoot } = await approveWithSlowStore({ connectProbeMs: 300 });
+  const open = Promise.withResolvers<void>();
+  cleanups.push(async () => open.resolve());
+  holdInvokes(open.promise);
+  release();
+
+  const status = await store.connectStatus("openkey-user-a", [requester]);
+
+  expect(status).toEqual({ connected: false, sessionDid: expect.any(String), finishing: true, approvalReceived: true });
+  expect(await readdir(join(tenantRoot, ".tinycloud/profiles/agent/pending"))).toEqual([]);
+  expect(openkey.diagnostics.filter((line) => line.includes("session probe not confirmed: outcome=timeout duration_ms=")))
+    .toHaveLength(1);
+
+  open.resolve();
+  expect(await store.connectStatus("openkey-user-a", [requester])).toMatchObject({ connected: true });
+}, 30_000);
+
+test("a poll starts with the key OpenKey accepted last time instead of paying a refusal first", async () => {
+  const store = await testStore();
+  const requester = await ownerDid(REQUESTER_KEY);
+  const status = await store.connectStatus("openkey-user-a", [requester]);
+  const link = await store.approvalLink(stateOf(status.approvalUrl!));
+  const resultRequests = (): number => openkey.calls.filter((call) => call.path.endsWith("/result")).length;
+  const poll = async (): Promise<number> => {
+    const before = resultRequests();
+    await store.connectStatus("openkey-user-a", [requester]);
+    return resultRequests() - before;
+  };
+
+  // Until the page opens the request only the requester key works: the delegate key is refused first, once.
+  expect(await poll()).toBe(2);
+  expect(await poll()).toBe(1);
+  expect(await poll()).toBe(1);
+  // The page opens the request: the requester key is now refused and the delegate key answers, once.
+  await openkey.requestFor(link);
+  expect(await poll()).toBe(2);
+  expect(await poll()).toBe(1);
 });
 
 test("approval results are fetched only from the configured OpenKey origin", async () => {
@@ -1263,6 +1436,7 @@ async function testStore(
   nodeHost = "https://node.tinycloud.test",
   existingStateDir?: string,
   openkeyApiHost = OPENKEY_API_ORIGIN,
+  options: { readonly claimWaitMs?: number; readonly connectProbeMs?: number } = {},
 ): Promise<RemoteTenantStore> {
   const stateDir = existingStateDir ?? await mkdtemp(join(tmpdir(), "tinycloud-hosted-mcp-"));
   if (existingStateDir === undefined) directories.push(stateDir);
@@ -1280,6 +1454,7 @@ async function testStore(
     linksApiOrigin: LINKS_API_ORIGIN,
     approvalTtlSeconds: 300,
     delegationExpiry: "1h",
+    ...options,
   });
   cleanups.push(() => store.close());
   return store;

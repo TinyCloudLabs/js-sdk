@@ -59,6 +59,21 @@ const CALL_COLLECTION_TIMEOUT_MS = 3_000;
 /** How long a call waits for all of its tenant's approval results; the rest continue in the background. */
 const CALL_COLLECTION_BUDGET_MS = 3_000;
 const POLL_COLLECTION_TIMEOUT_MS = 10_000;
+/** How long a call waits for an approval result being stored: more than the node's 10 s renewal-lease timeout. */
+const CLAIM_WAIT_MS = 12_000;
+/** The node check of a connect call, and of any other call. */
+const CONNECT_PROBE_MS = 10_000;
+const SESSION_PROBE_MS = 2_000;
+/**
+ * One connect call in total: the collection budget (3 s) + the claim wait (12 s) + the node check (10 s). The node
+ * check gets what is left of this, so the call cannot outlast it. The one path outside it: when the session is
+ * invalid and no claim is in flight the call goes on to create a link, one OpenKey request with its own transport
+ * timeout, on top of the budget.
+ */
+const CONNECT_BUDGET_MS = CALL_COLLECTION_BUDGET_MS + CLAIM_WAIT_MS + CONNECT_PROBE_MS;
+/** How long after storing an approval a connect that cannot confirm it says "finishing" rather than "unavailable". */
+const RECENT_STORE_MS = 30_000;
+const PROBE_TIMED_OUT = Symbol("session probe timed out");
 /** Background polls run every 2 s for the first minute, then every 10 s. */
 const FAST_POLL_WINDOW_MS = 60_000;
 const SLOW_POLL_INTERVAL_MS = 10_000;
@@ -138,6 +153,10 @@ export interface RemoteStoreConfig {
   readonly bootstrapDelegationExpiry?: string;
   /** Minimum time between the idle sweep's retire requests to the node; defaults to the node's limit of 10 a minute. */
   readonly retireSpacingMs?: number;
+  /** How long a call waits for an approval result being stored before saying so; defaults to 12 s. */
+  readonly claimWaitMs?: number;
+  /** How long a connect call waits for the node to confirm the stored session; defaults to 10 s. */
+  readonly connectProbeMs?: number;
   /** Shared secret used only by the Exo native client, never logged. */
   readonly nativeServiceCredential?: string;
 }
@@ -203,9 +222,14 @@ export interface ConnectStatus {
   readonly sessionDid: string;
   readonly approvalUrl?: string;
   readonly expiresAt?: string;
+  /** The owner's approval was received and its setup has not finished; there is no new link to open. */
+  readonly finishing?: true;
+  /** With `finishing`: the cause is an approval received moments ago, not a node that did not answer. Never sent to callers. */
+  readonly approvalReceived?: true;
 }
 
-type SessionState = "valid" | "invalid" | "unknown";
+/** "unconfirmed": the node did not answer the check in time; "unknown": it answered otherwise, or not at all. */
+type SessionState = "valid" | "invalid" | "unknown" | "unconfirmed";
 
 interface CallbackSession {
   readonly delegationHeader: { Authorization: string };
@@ -363,8 +387,14 @@ export class RemoteTenantStore {
   readonly #scopedClearing = new Map<string, Promise<void>>();
   readonly #clearedScoped = new Map<string, Set<string>>();
   readonly #approvalProcessing = new Map<string, Promise<void>>();
+  /** The bootstrap approvals among them: until one is stored the tenant has no session to connect with. */
+  readonly #bootstrapProcessing = new Map<string, Promise<void>>();
+  /** When this process last stored a bootstrap approval for each tenant (performance.now()). */
+  readonly #bootstrapStoredAt = new Map<string, number>();
   readonly #linkCreations = new Map<string, Promise<string>>();
   readonly #collections = new Map<string, Promise<CollectionOutcome>>();
+  /** Requests OpenKey's page has not opened yet: their results are discovered with the requester key. */
+  readonly #requesterKeyWorked = new Set<string>();
   readonly #polls = new Map<string, { readonly stateRoot: string; timer: NodeJS.Timeout }>();
   /** state root -> last verified approval or successful authenticated use (ms). */
   readonly #lastCalls = new Map<string, number>();
@@ -641,15 +671,35 @@ export class RemoteTenantStore {
   }
 
   async connectStatus(subject: string, ownerDids: readonly string[]): Promise<ConnectStatus> {
+    const startedAt = performance.now();
     const tenant = await this.#ensureTenant(subject);
-    await this.#collectApprovals(tenant);
-    const state = await this.#sessionState(tenant, ownerDids, true);
+    const finishing = await this.#collectApprovals(tenant);
+    // The call as a whole stays within CONNECT_BUDGET_MS: the probe gets what the collection and the claim wait left.
+    const probeMs = Math.min(
+      this.#config.connectProbeMs ?? CONNECT_PROBE_MS,
+      Math.max(0, CONNECT_BUDGET_MS - (performance.now() - startedAt)),
+    );
+    const state = await this.#sessionState(tenant, ownerDids, true, probeMs);
     if (state === "valid") {
       await this.#recordSuccessfulUse(tenant.stateRoot);
       return { connected: true, sessionDid: tenant.sessionDid };
     }
+    // A node that did not answer, or an approval stored moments ago that the node has not confirmed yet, is
+    // not a reason to ask the owner again, nor to say the service is down: the owner is done, the call is early.
+    const storedAt = this.#bootstrapStoredAt.get(tenant.stateRoot);
+    const approvalReceived = storedAt !== undefined && performance.now() - storedAt < RECENT_STORE_MS;
+    if (state === "unconfirmed" || (state === "unknown" && approvalReceived)) {
+      return {
+        connected: false,
+        sessionDid: tenant.sessionDid,
+        finishing: true,
+        ...(approvalReceived ? { approvalReceived: true as const } : {}),
+      };
+    }
     // An unconfirmed session is not connected, but no new approval is issued for it.
     if (state === "unknown") return { connected: false, sessionDid: tenant.sessionDid };
+    // The owner's approval was received and is still being stored: a new link would only ask them again.
+    if (finishing) return { connected: false, sessionDid: tenant.sessionDid, finishing: true, approvalReceived: true };
     const pending = await this.#createPending(subject, ownerDids, "bootstrap", BOOTSTRAP_PERMISSIONS);
     return {
       connected: false,
@@ -941,13 +991,26 @@ export class RemoteTenantStore {
    * `CALL_COLLECTION_BUDGET_MS` in total; whatever is still running then
    * finishes in the background, and a failure leaves the pending approval for
    * the next call or poll.
+   *
+   * A result already claimed is being stored (the node may take seconds to admit its lease), and until it is
+   * stored the tenant has no session. The call waits for it, at most `CLAIM_WAIT_MS`, rather than decide on a
+   * half-stored approval. True when the result is still being stored after that.
    */
-  async #collectApprovals(tenant: TenantProfile): Promise<void> {
+  async #collectApprovals(tenant: TenantProfile): Promise<boolean> {
     const budget = new AbortController();
     await Promise.race([
       this.#collectEach(tenant),
       sleep(CALL_COLLECTION_BUDGET_MS, undefined, { signal: budget.signal, ref: false }).catch(() => undefined),
     ]).finally(() => budget.abort());
+    if (!this.#bootstrapProcessing.has(tenant.stateRoot)) return false;
+    const pending = `${this.#pendingDirectory(tenant.stateRoot)}/`;
+    const running = [...this.#collections].filter(([path]) => path.startsWith(pending)).map(([, collecting]) => collecting);
+    const waiting = new AbortController();
+    await Promise.race([
+      Promise.allSettled(running),
+      sleep(this.#config.claimWaitMs ?? CLAIM_WAIT_MS, undefined, { signal: waiting.signal, ref: false }).catch(() => undefined),
+    ]).finally(() => waiting.abort());
+    return this.#bootstrapProcessing.has(tenant.stateRoot);
   }
 
   async #collectEach(tenant: TenantProfile): Promise<void> {
@@ -1056,11 +1119,19 @@ export class RemoteTenantStore {
     }
     let collected: OpenKeyCollection;
     try {
-      collected = await collectOpenKeyResult(openkey, { target: tenant.jwk, requester: this.#requester.jwk }, timeoutMs);
+      collected = await collectOpenKeyResult(
+        openkey,
+        { target: tenant.jwk, requester: this.#requester.jwk, requesterFirst: this.#requesterKeyWorked.has(openkey.requestId) },
+        timeoutMs,
+      );
     } catch (error) {
       if (!isApprovalClientError(error)) throw error;
+      this.#requesterKeyWorked.delete(openkey.requestId);
       return this.#collectionRefused(path, pending, error);
     }
+    // Which key OpenKey accepts for a request tells whether its page has opened it; the next poll starts there.
+    if (collected.status === "pending" && collected.via === "requester") this.#requesterKeyWorked.add(openkey.requestId);
+    else this.#requesterKeyWorked.delete(openkey.requestId);
     if (collected.status === "pending") return "pending";
     if (collected.status === "discovered") {
       await secureWrite(path, {
@@ -1076,9 +1147,11 @@ export class RemoteTenantStore {
       if (isRecord(error) && error.code === "ENOENT") return "done";
       throw error;
     }
-    await secureWrite(claimed, { ...pending, claimedAt: new Date().toISOString() });
+    const claimedAt = performance.now();
+    // The claim is visible to callers (#approvalProcessing) in the same tick as the rename: no await in between.
     const prior = this.#approvalProcessing.get(stateRoot);
     const processing = (async () => {
+      await secureWrite(claimed, { ...pending, claimedAt: new Date().toISOString() });
       if (prior) await prior.catch(() => undefined);
       const current = await this.#readTenant(pending.tenantId);
       if ((pending.approvalEpoch ?? 0) !== current.approvalEpoch) {
@@ -1095,6 +1168,7 @@ export class RemoteTenantStore {
       await secureWrite(claimed, { ...pending, openkey: { ...openkey, storedCid: stored.cid } });
     })();
     this.#approvalProcessing.set(stateRoot, processing);
+    if (pending.kind === "bootstrap") this.#bootstrapProcessing.set(stateRoot, processing);
     try {
       await processing;
     } catch (error) {
@@ -1113,7 +1187,10 @@ export class RemoteTenantStore {
       return "done";
     } finally {
       if (this.#approvalProcessing.get(stateRoot) === processing) this.#approvalProcessing.delete(stateRoot);
+      if (this.#bootstrapProcessing.get(stateRoot) === processing) this.#bootstrapProcessing.delete(stateRoot);
     }
+    writeDiagnostic(`approval stored: duration_ms=${Math.round(performance.now() - claimedAt)}`);
+    if (pending.kind === "bootstrap") this.#bootstrapStoredAt.set(stateRoot, performance.now());
     await this.#acknowledge(stateRoot, openkey);
     await rm(claimed, { force: true });
     return "done";
@@ -1399,6 +1476,7 @@ export class RemoteTenantStore {
       // so only local files are left, and there is no key to retire with: finish them, with the fence last.
       await this.#removeCustody(stateRoot);
       this.#lastCalls.delete(stateRoot);
+      this.#bootstrapStoredAt.delete(stateRoot);
       this.#liveExposureUntil.delete(stateRoot);
       return "retired";
     }
@@ -1454,6 +1532,7 @@ export class RemoteTenantStore {
     await this.#clearAuthority(tenant);
     await this.#removeCustody(stateRoot);
     this.#lastCalls.delete(stateRoot);
+    this.#bootstrapStoredAt.delete(stateRoot);
     this.#liveExposureUntil.delete(stateRoot);
     return nothingLive ? "nothing_live" : "retired";
   }
@@ -1728,12 +1807,13 @@ export class RemoteTenantStore {
     tenant: TenantProfile,
     ownerDids: readonly string[],
     fresh = false,
+    probeMs = SESSION_PROBE_MS,
   ): Promise<SessionState> {
     if (this.#renewalRequired.has(tenant.stateRoot)) return "invalid";
-    const key = JSON.stringify([tenant.stateRoot, ownerDids.map(normalizeDid), fresh]);
+    const key = JSON.stringify([tenant.stateRoot, ownerDids.map(normalizeDid), fresh, probeMs]);
     const current = this.#sessionChecks.get(key);
     if (current) return current;
-    const checking = this.#checkSession(tenant, ownerDids, fresh).finally(() => {
+    const checking = this.#checkSession(tenant, ownerDids, fresh, probeMs).finally(() => {
       this.#sessionChecks.delete(key);
     });
     this.#sessionChecks.set(key, checking);
@@ -1744,6 +1824,7 @@ export class RemoteTenantStore {
     tenant: TenantProfile,
     ownerDids: readonly string[],
     fresh: boolean,
+    probeMs: number,
   ): Promise<SessionState> {
     let raw: Record<string, unknown> | null;
     try {
@@ -1791,15 +1872,17 @@ export class RemoteTenantStore {
     const cached = this.#activeSessions.get(tenant.stateRoot);
     if (!fresh && cached?.cids === fingerprint && cached.until > Date.now()) return "valid";
     // A node refusal is actionable only when it names this stored permission.
+    const probeStarted = performance.now();
     let timer: NodeJS.Timeout | undefined;
-    const timeout = new Promise<undefined>((resolve) => {
-      timer = setTimeout(() => resolve(undefined), 2_000);
+    const timeout = new Promise<typeof PROBE_TIMED_OUT>((resolve) => {
+      timer = setTimeout(() => resolve(PROBE_TIMED_OUT), probeMs);
       timer.unref();
     });
-    const probe = await Promise.race([
+    const answer = await Promise.race([
       node.kvForSpace(String(raw.spaceId)).list({ prefix: "spaces/" }).catch(() => undefined),
       timeout,
     ]).finally(() => clearTimeout(timer));
+    const probe = answer === PROBE_TIMED_OUT ? undefined : answer;
     const refusal = probe !== undefined && !probe.ok ? nodeRevocationOf(probe.error) : undefined;
     if (refusal !== undefined &&
       (refusal.revokedCid === raw.delegationCid ||
@@ -1813,8 +1896,13 @@ export class RemoteTenantStore {
       return "valid";
     }
     // Timeouts, transport errors and refusals that do not name this permission
-    // leave the stored session in place without confirming it.
-    return "unknown";
+    // leave the stored session in place without confirming it. Only a timeout is "unconfirmed": the node
+    // did not answer, so a later call may still confirm it.
+    const outcome = answer === PROBE_TIMED_OUT ? "timeout" : probe === undefined ? "error" : "refused";
+    if (fresh) {
+      writeDiagnostic(`session probe not confirmed: outcome=${outcome} duration_ms=${Math.round(performance.now() - probeStarted)}`);
+    }
+    return outcome === "timeout" ? "unconfirmed" : "unknown";
   }
 
   async #clearAuthority(tenant: TenantProfile): Promise<void> {

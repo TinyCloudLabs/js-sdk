@@ -141,7 +141,7 @@ export async function createOpenKeyRequest(
 
 /** What one collection attempt found. */
 export type OpenKeyCollection =
-  | { readonly status: "pending" }
+  | { readonly status: "pending"; readonly via: "target" | "requester" }
   | { readonly status: "discovered"; readonly resultRef: string; readonly resultExpiresAt: string }
   | { readonly status: "ready"; readonly checked: CheckedApprovalResult };
 
@@ -159,6 +159,8 @@ export interface ResultKeys {
   readonly target: Record<string, unknown>;
   /** This address's requester key, the request's issuer. */
   readonly requester: Ed25519PrivateJwk;
+  /** Start with the requester key: the last attempt found the request not yet opened by its page. */
+  readonly requesterFirst?: boolean;
 }
 
 /**
@@ -174,8 +176,8 @@ export async function collectOpenKeyResult(
   const target = resultState(state, ed25519PrivateJwk(keys.target));
   const options = { timeoutMs, fetch: boundedFetch };
   if (state.resultRef === undefined || state.resultExpiresAt === undefined) {
-    const discovered = await discoverResult(state, keys, target, options);
-    if (discovered.status === "pending") return discovered;
+    const { discovered, via } = await discoverResult(state, keys, target, options);
+    if (discovered.status === "pending") return { status: "pending", via };
     return { status: "discovered", resultRef: discovered.resultRef, resultExpiresAt: discovered.expiresAt };
   }
   const relay = await fetchApprovalResult(
@@ -199,25 +201,36 @@ export async function collectOpenKeyResult(
  * discover with the requester key. The page can open the request between those two calls, which leaves the
  * requester-key proof refused as well: try the delegate key once more. That is the last try; a refusal after it is
  * a real one.
+ *
+ * A request the requester key worked for is not yet opened, so the next attempt starts with that key and pays one
+ * request per poll, not two. The page opening it is then the requester key's refusal, and the delegate key's turn.
  */
 async function discoverResult(
   state: OpenKeyRequestState,
   keys: ResultKeys,
   target: ApprovalRequesterState,
   options: ApprovalTransportOptions,
-): Promise<DiscoverResult> {
+): Promise<{ readonly discovered: DiscoverResult; readonly via: "target" | "requester" }> {
   const refusedAsBinding = (error: unknown): boolean => isApprovalClientError(error) && error.code === "request_binding";
+  if (keys.requesterFirst === true) {
+    try {
+      return { discovered: await discoverApprovalResult(resultState(state, keys.requester), options), via: "requester" };
+    } catch (error) {
+      if (!refusedAsBinding(error)) throw error;
+    }
+    return { discovered: await discoverApprovalResult(target, options), via: "target" };
+  }
   try {
-    return await discoverApprovalResult(target, options);
+    return { discovered: await discoverApprovalResult(target, options), via: "target" };
   } catch (error) {
     if (!refusedAsBinding(error)) throw error;
   }
   try {
-    return await discoverApprovalResult(resultState(state, keys.requester), options);
+    return { discovered: await discoverApprovalResult(resultState(state, keys.requester), options), via: "requester" };
   } catch (error) {
     if (!refusedAsBinding(error)) throw error;
   }
-  return discoverApprovalResult(target, options);
+  return { discovered: await discoverApprovalResult(target, options), via: "target" };
 }
 
 /** Acknowledge a stored result so OpenKey can discard it. */
