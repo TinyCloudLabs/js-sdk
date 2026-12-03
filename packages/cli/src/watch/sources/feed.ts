@@ -10,7 +10,7 @@ import type { SqlValue } from "@tinycloud/sdk-services/sql";
 import type { Result } from "@tinycloud/sdk-services";
 import { autoAckFeedResponse } from "../../feed/auto-ack.js";
 import { cardMdChangedText, cardMdOrDefaultForPublish } from "../../feed/card-md.js";
-import { cliErrorFromService } from "../../output/errors.js";
+import { cliErrorFromService, isServiceErrorLike } from "../../output/errors.js";
 import { importLegacyFeedLedger, type WatchLedger } from "../ledger.js";
 import type { WatchSource, WatchSourceRunContext } from "../types.js";
 
@@ -40,10 +40,23 @@ export interface CreateFeedWatchSourceOptions {
  * Ephemeral in-memory FeedDatabase used only to satisfy `listenFeedResponses`'s
  * internal `feed_handoffs` state machine while durable at-most-once state lives
  * strictly as metadata keys in `WatchLedger` (`watch-<recipient>.sqlite`).
+ *
+ * With `ledger` and `agent`, a response the ledger already recorded as delivered
+ * or unconfirmed starts in that state, so the listener skips it exactly like a
+ * durable handoff row. Only the ledger's metadata state is read; no response
+ * content is written to the ledger.
  */
-export function createEphemeralFeedHandoffDb(): FeedDatabase {
+export function createEphemeralFeedHandoffDb(options: {
+  readonly ledger?: WatchLedger;
+  readonly agent?: string;
+} = {}): FeedDatabase {
   const rows = new Map<string, { responseJson: string; state: string }>();
   const key = (responseId: unknown, recipient: unknown) => `${String(recipient)}\0${String(responseId)}`;
+  const initialState = (responseId: unknown, recipient: unknown): string => {
+    if (!options.ledger || !options.agent) return "prepared";
+    const handled = options.ledger.getEventState(String(recipient), `feed:${options.agent}:${String(responseId)}`);
+    return handled === "delivered" || handled === "unconfirmed" ? handled : "prepared";
+  };
 
   return {
     async query<T>(sql: string, params: SqlValue[] = []): Promise<Result<{ columns: string[]; rows: T[][]; rowCount: number }>> {
@@ -63,7 +76,7 @@ export function createEphemeralFeedHandoffDb(): FeedDatabase {
       if (normalized.startsWith("INSERT INTO FEED_HANDOFFS")) {
         const k = key(params[0], params[1]);
         if (!rows.has(k)) {
-          rows.set(k, { responseJson: String(params[2] ?? ""), state: "prepared" });
+          rows.set(k, { responseJson: String(params[2] ?? ""), state: initialState(params[0], params[1]) });
           return { ok: true, data: { changes: 1, lastInsertRowId: null } };
         }
         return { ok: true, data: { changes: 0, lastInsertRowId: null } };
@@ -136,59 +149,65 @@ export function createFeedWatchSource(options: CreateFeedWatchSourceOptions): Wa
       }
 
       const runtime = await options.resolveContext();
-      const ephemeralHandoff = createEphemeralFeedHandoffDb();
+      const ephemeralHandoff = createEphemeralFeedHandoffDb({ ledger: options.ledger, agent });
 
-      await listen({
-        responses: runtime.responses,
-        handoff: ephemeralHandoff,
-        recipient: ctx.recipient,
-        hooks: runtime.hooks,
-        once: ctx.once,
-        subscription: {
-          space: runtime.space,
-          service: "sql",
-          pathPrefix: runtime.resources.responseResource,
-        },
-        signal: ctx.signal,
-        deliver: async (response: FeedResponse) => {
-          const projected = projectFeedResponseNotification(response);
-          const deliveryState = await ctx.emit({
-            id: `feed:${agent}:${projected.responseId}`,
-            type: "feed.response",
-            occurredAt: projected.createdAt,
-            data: projected as unknown as Record<string, unknown>,
-          });
-          if (typeof projected.sequence === "number" && Number.isFinite(projected.sequence)) {
-            options.ledger.setCursor("feed", agent, String(projected.sequence));
-          }
-          if (deliveryState === "delivered" && options.autoAck === true) {
-            await runAutoAck(runtime.output, ctx.recipient, projected, {
-              onWarning: ctx.onWarning,
+      try {
+        await listen({
+          responses: runtime.responses,
+          handoff: ephemeralHandoff,
+          recipient: ctx.recipient,
+          hooks: runtime.hooks,
+          // A unified --once is one pass across sources: hand off what is unread now, then return.
+          once: ctx.once,
+          ...(ctx.once ? { noWait: true } : {}),
+          subscription: {
+            space: runtime.space,
+            service: "sql",
+            pathPrefix: runtime.resources.responseResource,
+          },
+          signal: ctx.signal,
+          deliver: async (response: FeedResponse) => {
+            const projected = projectFeedResponseNotification(response);
+            const deliveryState = await ctx.emit({
+              id: `feed:${agent}:${projected.responseId}`,
+              type: "feed.response",
+              occurredAt: projected.createdAt,
+              data: projected as unknown as Record<string, unknown>,
             });
-          }
-          return deliveryState === "unconfirmed" ? "unconfirmed" : "delivered";
-        },
-        onWarning: (line) => ctx.onWarning(line),
-        onWake: async () => {
-          try {
-            const { changed } = await checkCardMd(runtime.responses, options.profileDir, agent);
-            if (changed) {
-              ctx.onWarning(cardMdChangedText(changed));
-              await ctx.emit({
-                id: `feed:${agent}:card-md:${changed.version}`,
-                type: "feed.card_md_changed",
-                data: {
-                  agent,
-                  version: changed.version,
-                  ...(changed.default === true ? { default: true } : {}),
-                },
+            if (typeof projected.sequence === "number" && Number.isFinite(projected.sequence)) {
+              options.ledger.setCursor("feed", agent, String(projected.sequence));
+            }
+            if (deliveryState === "delivered" && options.autoAck === true) {
+              await runAutoAck(runtime.output, ctx.recipient, projected, {
+                onWarning: ctx.onWarning,
               });
             }
-          } catch {
-            // Card instructions check is advisory and never interrupts response delivery.
-          }
-        },
-      });
+            return deliveryState === "unconfirmed" ? "unconfirmed" : "delivered";
+          },
+          onWarning: (line) => ctx.onWarning(line),
+          onWake: async () => {
+            try {
+              const { changed } = await checkCardMd(runtime.responses, options.profileDir, agent);
+              if (changed) {
+                ctx.onWarning(cardMdChangedText(changed));
+                await ctx.emit({
+                  id: `feed:${agent}:card-md:${changed.version}`,
+                  type: "feed.card_md_changed",
+                  data: {
+                    agent,
+                    version: changed.version,
+                    ...(changed.default === true ? { default: true } : {}),
+                  },
+                });
+              }
+            } catch {
+              // Card instructions check is advisory and never interrupts response delivery.
+            }
+          },
+        });
+      } catch (error) {
+        throw isServiceErrorLike(error) ? cliErrorFromService(error) : error;
+      }
     },
   };
 }

@@ -85,6 +85,11 @@ export interface RunWatchCoordinatorOptions {
   readonly sink: WatchSinkDeliver;
   readonly once: boolean;
   readonly signal: AbortSignal;
+  /**
+   * Stop every source after this many ms and return without error. Deliveries
+   * already handed to the sink keep the caller's `signal` and finish.
+   */
+  readonly timeoutMs?: number;
   readonly onWarning?: (line: string) => void;
   readonly now?: () => Date;
 }
@@ -105,6 +110,9 @@ export async function runWatchCoordinator(options: RunWatchCoordinatorOptions): 
   });
 
   warn(`Watching sources: ${summaries.join(", ")}`);
+
+  // Events this run handed to the sink that did not confirm (never retried).
+  let unconfirmedCount = 0;
 
   const emitForSource = (sourceName: WatchSourceName) => async (
     event: WatchSourceEventInput,
@@ -135,8 +143,10 @@ export async function runWatchCoordinator(options: RunWatchCoordinatorOptions): 
         options.ledger.markDelivered(options.recipient, envelope.id, now().toISOString());
         return "delivered";
       }
+      unconfirmedCount += 1;
       return "unconfirmed";
     } catch {
+      unconfirmedCount += 1;
       return "unconfirmed";
     }
   };
@@ -144,32 +154,59 @@ export async function runWatchCoordinator(options: RunWatchCoordinatorOptions): 
   let failures = 0;
   let lastError: unknown;
 
-  await Promise.all(
-    active.map(async (source) => {
-      try {
-        await source.start({
-          profile: options.profile,
-          recipient: options.recipient,
-          once: options.once,
-          signal: options.signal,
-          emit: emitForSource(source.name),
-          onWarning: warn,
-        });
-      } catch (error) {
-        if (options.signal.aborted) return;
-        failures += 1;
-        lastError = error;
-        const code = typeof error === "object" && error !== null && "code" in error
-          ? safeInline(String((error as { code?: unknown }).code))
-          : "error";
-        // Fail closed for this source alone without crashing sibling sources or leaking secrets.
-        warn(`watch [${source.name}]: stopped (${code})`);
-      }
-    }),
-  );
+  // A zero timeout means one full catch-up pass across sources, like `--once`, rather
+  // than stopping sources before their async setup has run.
+  const immediatePass = options.timeoutMs === 0;
+  const effectiveOnce = options.once || immediatePass;
+
+  // Sources stop on the caller's signal or the bounded timeout; the sink keeps the caller's signal.
+  const sourcesStop = new AbortController();
+  const stopSources = () => sourcesStop.abort();
+  options.signal.addEventListener("abort", stopSources, { once: true });
+  if (options.signal.aborted) stopSources();
+  const timeout = !immediatePass && options.timeoutMs !== undefined
+    ? setTimeout(stopSources, options.timeoutMs)
+    : undefined;
+  timeout?.unref?.();
+
+  try {
+    await Promise.all(
+      active.map(async (source) => {
+        try {
+          await source.start({
+            profile: options.profile,
+            recipient: options.recipient,
+            once: effectiveOnce,
+            signal: sourcesStop.signal,
+            emit: emitForSource(source.name),
+            onWarning: warn,
+          });
+        } catch (error) {
+          if (sourcesStop.signal.aborted) return;
+          failures += 1;
+          lastError = error;
+          const code = typeof error === "object" && error !== null && "code" in error
+            ? safeInline(String((error as { code?: unknown }).code))
+            : "error";
+          // Fail closed for this source alone without crashing sibling sources or leaking secrets.
+          warn(`watch [${source.name}]: stopped (${code})`);
+        }
+      }),
+    );
+  } finally {
+    if (timeout !== undefined) clearTimeout(timeout);
+    options.signal.removeEventListener("abort", stopSources);
+  }
 
   if (!options.signal.aborted && failures === active.length && lastError !== undefined) {
     throw lastError;
+  }
+  if (!options.signal.aborted && effectiveOnce && unconfirmedCount > 0) {
+    throw new CLIError(
+      "DELIVERY_UNCONFIRMED",
+      `Watch delivery unconfirmed for ${unconfirmedCount} event(s); marked unconfirmed in the watch ledger and will not be automatically retried.`,
+      ExitCode.ERROR,
+    );
   }
 
   return { sources: active.map((source) => source.name) };

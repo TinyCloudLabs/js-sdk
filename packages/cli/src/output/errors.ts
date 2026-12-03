@@ -162,6 +162,19 @@ function nodeRetryError(error: unknown): CLIError | undefined {
   );
 }
 
+/**
+ * A plain service error object (`{ code, message, ... }`) thrown or rejected
+ * as-is rather than as an `Error` instance, such as a `ServiceError` from a
+ * service listener.
+ */
+export function isServiceErrorLike(
+  error: unknown,
+): error is { code: string; message: string; meta?: Record<string, unknown>; status?: number; statusCode?: number } {
+  if (typeof error !== "object" || error === null || error instanceof Error) return false;
+  const { code, message } = error as { code?: unknown; message?: unknown };
+  return typeof code === "string" && code.length > 0 && typeof message === "string";
+}
+
 export function wrapError(error: unknown): CLIError {
   // A node retry signal (busy, deadline, unknown outcome) is not a network problem.
   const nodeRetry = nodeRetryError(error);
@@ -172,6 +185,7 @@ export function wrapError(error: unknown): CLIError {
   const storageFull = storageFullError(error);
   if (storageFull) return storageFull;
   if (error instanceof CLIError) return error;
+  if (isServiceErrorLike(error)) return cliErrorFromService(error);
   const message = error instanceof Error ? error.message : String(error);
 
   // A typed HTTP refusal wins over misleading response text, including text

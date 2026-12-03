@@ -163,12 +163,34 @@ export function resolveServicePlatform(platform: string = process.platform): Ser
   throw invalidInput(`Service supervision supports Linux (systemd --user) and macOS (launchd) only (got ${platform})`);
 }
 
+/** Upper bound for `--timeout`: 24h, safely below the 32-bit `setTimeout` limit. */
+export const MAX_WATCH_TIMEOUT_MS = 86_400_000;
+
+const WATCH_TIMEOUT_UNITS_MS = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000 } as const;
+
+/**
+ * Parse a watch `--timeout <duration>`: `0` or an integer with a unit
+ * (`ms`, `s`, `m`, `h`), for example `30s`, `5m`, `1h`. At most 24h.
+ */
+export function parseWatchTimeoutMs(raw: string): number {
+  const value = String(raw).trim();
+  if (value === "0") return 0;
+  const match = /^(\d+)(ms|s|m|h)$/.exec(value);
+  const ms = match ? Number(match[1]) * WATCH_TIMEOUT_UNITS_MS[match[2] as keyof typeof WATCH_TIMEOUT_UNITS_MS] : Number.NaN;
+  if (!Number.isSafeInteger(ms) || ms < 0 || ms > MAX_WATCH_TIMEOUT_MS) {
+    throw invalidInput(`--timeout must be 0 or a duration such as 500ms, 30s, 5m or 1h, at most 24h (got "${value.slice(0, 32)}").`);
+  }
+  return ms;
+}
+
 export function resolveWatchServiceAction(options: {
   readonly installService?: boolean;
   readonly uninstallService?: boolean;
   readonly serviceStatus?: boolean;
   readonly dryRun?: boolean;
   readonly once?: boolean;
+  readonly noWait?: boolean;
+  readonly timeout?: string;
   readonly runner?: string;
   readonly webhook?: string;
 }): ServiceAction | undefined {
@@ -190,6 +212,12 @@ export function resolveWatchServiceAction(options: {
   if (action === "install") {
     if (options.once === true) {
       throw invalidInput("--install-service runs continuously and cannot be combined with --once.");
+    }
+    if (options.noWait === true) {
+      throw invalidInput("--install-service runs continuously and cannot be combined with --no-wait.");
+    }
+    if (options.timeout !== undefined) {
+      throw invalidInput("--install-service runs continuously and cannot be combined with --timeout.");
     }
     if (options.runner === undefined && options.webhook === undefined) {
       throw invalidInput("Cannot install a background service in stdout mode: pass --runner or --webhook so responses have a delivery target.");
