@@ -16,7 +16,7 @@ import { ensureAuthenticated } from "../lib/sdk.js";
 import { resolveFeedSpace } from "../feed/space.js";
 import { parseExpiry } from "../lib/duration.js";
 import { output, outputJson } from "../output/formatter.js";
-import { CLIError, cliErrorFromService, handleError } from "../output/errors.js";
+import { CLIError, cliErrorFromService, handleError, isServiceErrorLike } from "../output/errors.js";
 import { openFeedHandoff } from "../feed/local.js";
 import type { LocalFeedHandoff } from "../feed/local.js";
 import { parseFeedRunner, printFeedResponse, runFeedRunner } from "../feed/runner.js";
@@ -32,6 +32,7 @@ import {
   uninstallFeedWatchService,
   validateServiceName,
 } from "../feed/service.js";
+import { parseWatchTimeoutMs } from "../lib/watch-service.js";
 import { deliverFeedWebhook, resolveFeedWebhookConfig } from "../feed/webhook.js";
 import { connectFeedAgent, feedAgentPermissions, FEED_PREFIX, FEED_REGISTRY } from "../feed/connection.js";
 import { disconnectFeedAgent } from "../feed/disconnect.js";
@@ -98,9 +99,13 @@ using the secret in --webhook-secret-file (--webhook-format standard|openbot, de
 redirects are rejected and only HTTP 2xx confirms delivery. --auto-ack records an idempotent
 acknowledged handling receipt only after delivery confirms. --install-service, --uninstall-service,
 and --service-status manage background systemd user or launchd supervision (--dry-run prints
-the unit or plist without writing; stdout-only installs are refused). --once exits after the
-first batch it hands off, to wake a runtime whose tools return when a command exits. Uncertain
-delivery remains unconfirmed and is never automatically repeated. Renewal and periodic
+the unit or plist without writing; stdout-only installs are refused). --once waits for and exits
+after the first batch it hands off, to wake a runtime whose tools return when a command exits.
+--once --no-wait runs one catch-up pass over unread responses and exits, even when none are
+pending. --timeout <duration> (0, 30s, 5m, 1h; at most 24h) stops waiting after that long and
+exits 0 when no response arrived; a delivery already started still finishes. Uncertain delivery
+remains unconfirmed and is never automatically repeated; with --once it exits non-zero
+(DELIVERY_UNCONFIRMED). Renewal and periodic
 reconciliation keep catching up after disconnects or stalls with bounded retry backoff; hook
 notifications are wakeups, not replay or execution proof. stdout lines carry the owner's response
 content, as sensitive as the runner's stdin: never pipe them into shared logs.
@@ -317,7 +322,9 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
     .option("--webhook-secret-file <path>", "UTF-8 file containing the webhook HMAC signing secret (required with --webhook)")
     .option("--webhook-format <format>", "Webhook signing header format: standard or openbot (default: standard; requires --webhook)")
     .option("--auto-ack", "Record an idempotent acknowledged handling receipt after each response is durably delivered")
-    .option("--once", "Exit after the first batch of new responses is handed off")
+    .option("--once", "Exit after the first batch of new responses is handed off (waits for one unless --no-wait or --timeout)")
+    .option("--no-wait", "With --once, run one catch-up drain pass and exit even if no new responses are pending")
+    .option("--timeout <duration>", "Stop watching after a bounded duration (e.g. 0, 30s, 5m, 1h); exits 0 when no responses arrive")
     .option("--handoff <path>", "Durable local SQLite handoff path (default: profile feed ledger)")
     .option("--install-service", "Install and start a background systemd user or launchd service (requires --runner or --webhook)")
     .option("--uninstall-service", "Stop and remove the background service unit/plist without deleting local state")
@@ -339,9 +346,20 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
           serviceStatus: options.serviceStatus,
           dryRun: options.dryRun,
           once: options.once,
+          // Commander sets wait to false for --no-wait (default true).
+          noWait: options.wait === false,
+          timeout: options.timeout,
           runner: options.runner,
           webhook: options.webhook,
         });
+        const noWait = options.wait === false;
+        if (noWait && options.once !== true) {
+          throw new CLIError("INVALID_INPUT", "--no-wait requires --once", ExitCode.USAGE_ERROR);
+        }
+        if (noWait && options.timeout !== undefined) {
+          throw new CLIError("INVALID_INPUT", "Choose only one of --no-wait or --timeout", ExitCode.USAGE_ERROR);
+        }
+        const timeoutMs = options.timeout === undefined ? undefined : parseWatchTimeoutMs(String(options.timeout));
         if ((serviceAction === undefined || serviceAction === "install") && (!options.recipient || !String(options.recipient).trim())) {
           throw new CLIError("INVALID_INPUT", "--recipient <id> is required", ExitCode.USAGE_ERROR);
         }
@@ -470,6 +488,8 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
           : baseDeliver;
         await listenFeedResponses({
           responses, handoff: local.handle, recipient: options.recipient, hooks: node.hooks, once: options.once === true,
+          ...(noWait ? { noWait: true } : {}),
+          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
           subscription: { space, service: "sql", pathPrefix: resources.responseResource },
           signal: abort.signal, deliver,
           onWarning: (line) => process.stderr.write(`${line}\n`),
@@ -479,7 +499,7 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
             if (changed) process.stderr.write(`${cardMdChangedText(changed)}\n`);
           },
         });
-      } catch (error) { return handleError(error); }
+      } catch (error) { return handleError(isServiceErrorLike(error) ? cliErrorFromService(error) : error); }
       finally {
         clearInterval(alive);
         process.off("SIGINT", stop);

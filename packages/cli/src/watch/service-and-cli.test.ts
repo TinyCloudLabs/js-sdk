@@ -6,6 +6,7 @@ import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Command } from "commander";
+import { registerFeedCommand } from "../commands/feed.js";
 import { registerWatchCommand } from "../commands/watch.js";
 import {
   buildUnifiedWatchArgv,
@@ -13,6 +14,8 @@ import {
   defaultWatchServiceName,
   getWatchServiceStatus,
   installWatchService,
+  MAX_WATCH_TIMEOUT_MS,
+  parseWatchTimeoutMs,
   renderLaunchdPlist,
   renderSystemdUnitFile,
   resolveWatchServiceAction,
@@ -628,4 +631,77 @@ describe("tinycloud watch CLI subprocess integration", () => {
     expect(event.data.expiresAt).toBe(signedExpiresAt);
     expect(event.data.reauthCommand).toContain("--profile 'no-lease-auth' auth login");
   }, 15_000);
+});
+
+describe("watch --timeout and feed watch --no-wait", () => {
+  const cliEntry = resolve(import.meta.dir, "../index.ts");
+
+  test("parseWatchTimeoutMs accepts 0 and unit durations up to 24h and rejects anything else", () => {
+    expect(parseWatchTimeoutMs("0")).toBe(0);
+    expect(parseWatchTimeoutMs("0s")).toBe(0);
+    expect(parseWatchTimeoutMs("250ms")).toBe(250);
+    expect(parseWatchTimeoutMs("30s")).toBe(30_000);
+    expect(parseWatchTimeoutMs("5m")).toBe(300_000);
+    expect(parseWatchTimeoutMs("1h")).toBe(3_600_000);
+    expect(parseWatchTimeoutMs("24h")).toBe(MAX_WATCH_TIMEOUT_MS);
+    expect(MAX_WATCH_TIMEOUT_MS).toBe(86_400_000);
+    for (const raw of ["", "30", "-1s", "1.5s", "25h", "1441m", "86400001ms", "1d", "abc", "5 m", "9".repeat(30) + "ms"]) {
+      let caught: unknown;
+      try { parseWatchTimeoutMs(raw); } catch (error) { caught = error; }
+      expect(caught).toBeInstanceOf(CLIError);
+      expect(caught).toMatchObject({ code: "INVALID_INPUT", exitCode: 2 });
+    }
+  });
+
+  test("--install-service refuses --no-wait and --timeout", () => {
+    const webhook = "https://hooks.example.test/w";
+    expect(() => resolveWatchServiceAction({ installService: true, noWait: true, webhook })).toThrow("--no-wait");
+    expect(() => resolveWatchServiceAction({ installService: true, timeout: "5m", webhook })).toThrow("--timeout");
+    expect(resolveWatchServiceAction({ installService: true, webhook })).toBe("install");
+  });
+
+  test("Commander wires --no-wait to wait=false and registers --timeout on feed watch and watch", async () => {
+    const program = new Command();
+    registerFeedCommand(program);
+    registerWatchCommand(program);
+    const feedWatch = program.commands.find((c) => c.name() === "feed")?.commands.find((c) => c.name() === "watch");
+    const watch = program.commands.find((c) => c.name() === "watch");
+    expect(feedWatch?.options.map((o) => o.long)).toEqual(expect.arrayContaining(["--once", "--no-wait", "--timeout"]));
+    expect(watch?.options.map((o) => o.long)).toEqual(expect.arrayContaining(["--once", "--timeout"]));
+
+    const parsed: Record<string, unknown>[] = [];
+    const probe = new Command().exitOverride();
+    probe.command("watch").option("--once").option("--no-wait").option("--timeout <duration>")
+      .action((options) => { parsed.push(options); });
+    await probe.parseAsync(["node", "tc", "watch", "--once", "--no-wait"]);
+    await probe.parseAsync(["node", "tc", "watch", "--once", "--timeout", "30s"]);
+    expect(parsed[0]).toMatchObject({ once: true, wait: false });
+    expect(parsed[1]).toMatchObject({ once: true, wait: true, timeout: "30s" });
+  });
+
+  test("feed watch and watch reject invalid --no-wait and --timeout combinations with exit 2", () => {
+    const root = makeTempDir();
+    const env = { ...process.env, HOME: root, TC_HOME: root, TC_NO_AUTO_UPDATE: "1", CI: "1" };
+    const run = (...args: string[]) => spawnSync("bun", [cliEntry, ...args], { env, encoding: "utf8" });
+    const feed = ["feed", "watch", "--agent", "writer", "--recipient", "r1"];
+    for (const [args, text] of [
+      [[...feed, "--no-wait"], "--no-wait requires --once"],
+      [[...feed, "--once", "--no-wait", "--timeout", "5s"], "Choose only one of --no-wait or --timeout"],
+      [[...feed, "--once", "--timeout", "2d"], "--timeout must be"],
+      [[...feed, "--install-service", "--no-wait", "--webhook", "https://hooks.example.test/w"], "--no-wait"],
+      [[...feed, "--install-service", "--timeout", "5m", "--webhook", "https://hooks.example.test/w"], "--timeout"],
+      [["watch", "--timeout", "-5s"], "--timeout must be"],
+      [["watch", "--install-service", "--timeout", "5m", "--webhook", "https://hooks.example.test/w"], "--timeout"],
+    ] as const) {
+      const result = run(...args);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain("INVALID_INPUT");
+      expect(result.stderr).toContain(text);
+      expect(result.stderr).not.toContain("[object Object]");
+    }
+    const help = run("feed", "watch", "--help");
+    expect(help.status).toBe(0);
+    expect(help.stdout).toContain("--no-wait");
+    expect(help.stdout).toContain("--timeout <duration>");
+  }, 60_000);
 });

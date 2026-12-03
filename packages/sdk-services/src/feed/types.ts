@@ -118,7 +118,15 @@ export interface FeedListenerOptions {
   renewalSeconds?: number;
   // Return after the first drain that attempted at least one new handoff,
   // so a caller whose runtime wakes on process exit gets one batch per run.
+  // A handoff this run attempted that ends unconfirmed rejects with DELIVERY_UNCONFIRMED
+  // (the row stays unconfirmed and is never automatically retried).
   once?: boolean;
+  // With once: run one catch-up pass over unread responses without subscribing, then return,
+  // even when nothing is unread.
+  noWait?: boolean;
+  // Stop waiting after this many ms and return without error (0 behaves like noWait).
+  // A handoff already in progress still finishes on the caller's signal.
+  timeoutMs?: number;
   // Runs at the start of every drain (the first one, each wake, each reconnect), before responses are listed.
   // For advice that lives beside the responses, such as the owner's card.md. A throw or rejection is ignored:
   // it never delays or stops delivery.

@@ -3,7 +3,9 @@ import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { FeedCard, FeedDatabase, FeedResponse } from "@tinycloud/sdk-services/feed";
+import type { FeedCard, FeedDatabase, FeedHooks, FeedResponse } from "@tinycloud/sdk-services/feed";
+import { appendFeedResponse, initializeFeedDatabases, publishFeedCard } from "@tinycloud/sdk-services/feed";
+import { sqliteHandle, unwrap } from "../../../sdk-services/src/feed/sqlite.test-helper";
 import { projectCourierNotice } from "@tinycloud/courier";
 import { CLIError } from "../output/errors.js";
 import { resolveActiveWatchSources, runWatchCoordinator } from "./coordinator.js";
@@ -595,6 +597,240 @@ describe("feed watch source adapter with legacy import, auto-ack, and card.md", 
       expect(delivered[1]?.type).toBe("feed.response");
       expect(acked).toEqual(["resp-new-2"]);
       expect(ledger.getCursor("feed", "writer")).toBe("2");
+    } finally {
+      ledger.close();
+    }
+  });
+});
+
+describe("unified watch --once with the real feed listener", () => {
+  const card: FeedCard = {
+    cardId: "card-watch-once", revision: 1, issuanceId: "issuance-watch-once",
+    kind: "decision", needsResponse: true, title: "Draft", body: "Create draft only",
+    urgency: 1, createdAt: "2026-12-01T12:00:00.000Z",
+  };
+  // A unified --once pass reads unread responses without opening a hook stream.
+  const noSubscribe: FeedHooks = {
+    // eslint-disable-next-line require-yield
+    async *subscribe() { throw new Error("watch --once must not subscribe"); },
+  };
+  const closers: Array<() => void> = [];
+  afterEach(() => { for (const close of closers.splice(0).reverse()) close(); });
+
+  async function feedFixture() {
+    const out = sqliteHandle();
+    const resp = sqliteHandle();
+    closers.push(out.close, resp.close);
+    unwrap(await initializeFeedDatabases({ output: out.handle, responses: resp.handle }));
+    unwrap(await publishFeedCard(out.handle, card));
+    const append = async (responseId: string) => unwrap(await appendFeedResponse(out.handle, resp.handle, {
+      cardId: card.cardId, revision: card.revision, issuanceId: card.issuanceId,
+      responseId, kind: "followup", text: "synthetic", createdAt: card.createdAt,
+    }));
+    return { output: out.handle, responses: resp.handle, append };
+  }
+
+  function feedSource(
+    dir: string,
+    ledger: Awaited<ReturnType<typeof openWatchLedger>>,
+    output: FeedDatabase,
+    responses: FeedDatabase,
+    hooks: FeedHooks = noSubscribe,
+  ) {
+    return createFeedWatchSource({
+      profileDir: dir,
+      agent: "writer",
+      ledger,
+      legacyLedgerPath: join(dir, "no-legacy.sqlite"),
+      resolveContext: async () => ({
+        space: "space-01",
+        resources: {
+          outputResource: "xyz.tinycloud.tinychat/feed/feed_output_writer",
+          responseResource: "xyz.tinycloud.tinychat/feed/feed_responses_writer",
+        },
+        output,
+        responses,
+        hooks: hooks as never,
+      }),
+      cardMdImpl: async () => ({ cardMd: { version: "v1" } }) as never,
+    });
+  }
+
+  const idleSource = (name: "auth" | "courier"): WatchSource => ({
+    name,
+    preflight: async () => ({ configured: true }),
+    start: async () => {},
+  });
+
+  test("exits cleanly on zero rows and on already-delivered rows, delivers unread rows, and never re-delivers", async () => {
+    const dir = makeTempDir();
+    const ledger = await openWatchLedger(join(dir, "watch-r1.sqlite"), { stopAt: dir });
+    const { output, responses, append } = await feedFixture();
+    const delivered: string[] = [];
+    const run = (sink: "delivered" | "unconfirmed" = "delivered") => runWatchCoordinator({
+      profile: "agent-p",
+      recipient: "r1",
+      sources: [feedSource(dir, ledger, output, responses)],
+      ledger,
+      sink: async (env) => { delivered.push(env.id); return sink; },
+      once: true,
+      signal: new AbortController().signal,
+      onWarning: () => {},
+    });
+    try {
+      await run();
+      expect(delivered).toEqual([]);
+
+      await append("resp-one");
+      await append("resp-two");
+      await run();
+      expect(delivered).toEqual(["feed:writer:resp-one", "feed:writer:resp-two"]);
+
+      await run();
+      expect(delivered).toEqual(["feed:writer:resp-one", "feed:writer:resp-two"]);
+
+      await append("resp-three");
+      let caught: unknown;
+      try { await run("unconfirmed"); } catch (error) { caught = error; }
+      expect(caught).toBeInstanceOf(CLIError);
+      expect(caught).toMatchObject({ code: "DELIVERY_UNCONFIRMED", exitCode: 1 });
+      expect((caught as Error).message).not.toContain("[object Object]");
+      expect(ledger.getEventState("r1", "feed:writer:resp-three")).toBe("unconfirmed");
+
+      await run();
+      expect(delivered).toEqual(["feed:writer:resp-one", "feed:writer:resp-two", "feed:writer:resp-three"]);
+    } finally {
+      ledger.close();
+    }
+  });
+
+  test("exits non-zero on an unconfirmed feed event even when sibling sources succeed", async () => {
+    const dir = makeTempDir();
+    const ledger = await openWatchLedger(join(dir, "watch-r1.sqlite"), { stopAt: dir });
+    const { output, responses, append } = await feedFixture();
+    await append("resp-unconfirmed");
+    const warnings: string[] = [];
+    try {
+      let caught: unknown;
+      try {
+        await runWatchCoordinator({
+          profile: "agent-p",
+          recipient: "r1",
+          sources: [feedSource(dir, ledger, output, responses), idleSource("auth")],
+          ledger,
+          sink: async () => { throw new Error("runner exited 1"); },
+          once: true,
+          signal: new AbortController().signal,
+          onWarning: (line) => warnings.push(line),
+        });
+      } catch (error) { caught = error; }
+      expect(caught).toBeInstanceOf(CLIError);
+      expect(caught).toMatchObject({ code: "DELIVERY_UNCONFIRMED", exitCode: 1 });
+      expect(ledger.getEventState("r1", "feed:writer:resp-unconfirmed")).toBe("unconfirmed");
+      expect(warnings.join("\n")).not.toContain("synthetic");
+    } finally {
+      ledger.close();
+    }
+  });
+
+  test("fails fast with PERMISSION_DENIED when the response hook is refused with HTTP 403", async () => {
+    const dir = makeTempDir();
+    const ledger = await openWatchLedger(join(dir, "watch-r1.sqlite"), { stopAt: dir });
+    const { output, responses } = await feedFixture();
+    let subscribes = 0;
+    const warnings: string[] = [];
+    const refusedHooks: FeedHooks = {
+      // eslint-disable-next-line require-yield
+      async *subscribe() {
+        subscribes += 1;
+        throw { code: "NETWORK_ERROR", message: "Hook ticket refused: 403 Forbidden", service: "hooks", meta: { status: 403 } };
+      },
+    };
+    try {
+      let caught: unknown;
+      try {
+        await runWatchCoordinator({
+          profile: "agent-p",
+          recipient: "r1",
+          sources: [feedSource(dir, ledger, output, responses, refusedHooks)],
+          ledger,
+          sink: async () => "delivered",
+          once: false,
+          signal: new AbortController().signal,
+          onWarning: (line) => warnings.push(line),
+        });
+      } catch (error) { caught = error; }
+      expect(caught).toBeInstanceOf(CLIError);
+      expect(caught).toMatchObject({ code: "PERMISSION_DENIED", exitCode: 5 });
+      expect((caught as Error).message).toBe("Hook ticket refused: 403 Forbidden");
+      expect(subscribes).toBe(1);
+      expect(warnings.some((line) => line.includes("reconnecting"))).toBe(false);
+    } finally {
+      ledger.close();
+    }
+  });
+
+  test("a refused response read in --once fails fast with its real code instead of an object string", async () => {
+    const dir = makeTempDir();
+    const ledger = await openWatchLedger(join(dir, "watch-r1.sqlite"), { stopAt: dir });
+    const { output } = await feedFixture();
+    let reads = 0;
+    const refused = {
+      query: async () => {
+        reads += 1;
+        return { ok: false, error: { code: "SQL_PERMISSION_DENIED", message: "403 Forbidden", service: "sql", meta: { status: 403 } } };
+      },
+    } as unknown as FeedDatabase;
+    try {
+      let caught: unknown;
+      try {
+        await runWatchCoordinator({
+          profile: "agent-p",
+          recipient: "r1",
+          sources: [feedSource(dir, ledger, output, refused)],
+          ledger,
+          sink: async () => "delivered",
+          once: true,
+          signal: new AbortController().signal,
+          onWarning: () => {},
+        });
+      } catch (error) { caught = error; }
+      expect(caught).toBeInstanceOf(CLIError);
+      expect(caught).toMatchObject({ code: "SQL_PERMISSION_DENIED", message: "Could not read feed response delivery headers" });
+      expect(reads).toBe(1);
+    } finally {
+      ledger.close();
+    }
+  });
+
+  test("timeoutMs stops continuous sources and returns without error", async () => {
+    const dir = makeTempDir();
+    const ledger = await openWatchLedger(join(dir, "watch-r1.sqlite"), { stopAt: dir });
+    let stoppedBy: boolean | undefined;
+    const waiting: WatchSource = {
+      name: "courier",
+      preflight: async () => ({ configured: true }),
+      start: (ctx) => new Promise<void>((done) => {
+        ctx.signal.addEventListener("abort", () => { stoppedBy = true; done(); }, { once: true });
+      }),
+    };
+    const parent = new AbortController();
+    try {
+      const started = Date.now();
+      await runWatchCoordinator({
+        profile: "agent-p",
+        recipient: "r1",
+        sources: [waiting],
+        ledger,
+        sink: async () => "delivered",
+        once: false,
+        timeoutMs: 40,
+        signal: parent.signal,
+        onWarning: () => {},
+      });
+      expect(stoppedBy).toBe(true);
+      expect(parent.signal.aborted).toBe(false);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(30);
     } finally {
       ledger.close();
     }
