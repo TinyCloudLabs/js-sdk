@@ -914,8 +914,11 @@ export class RemoteTenantStore {
     }
     const nonces = new Set<string>();
     for (const name of names) {
-      const match = /^([A-Za-z0-9_-]{32})\.json(?:\.processing)?$/.exec(name);
-      if (match !== null) nonces.add(match[1]!);
+      const match = /^([A-Za-z0-9_-]{32})\.json(\.processing)?$/.exec(name);
+      if (match === null) continue;
+      // A claim this process is finishing is not waited for: a call never blocks behind an approval in flight.
+      if (match[2] !== undefined && this.#collections.has(this.#pendingPath(tenant.stateRoot, match[1]!))) continue;
+      nonces.add(match[1]!);
     }
     for (const nonce of nonces) {
       await this.#collectApproval(tenant.stateRoot, nonce, CALL_COLLECTION_TIMEOUT_MS);
