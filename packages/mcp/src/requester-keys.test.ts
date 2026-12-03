@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
 
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
 import { signerFromJwk } from "@tinycloud/share-envelope/links";
 
 import { REQUESTER_LABELS, deriveRequesterKey, requesterDidLines } from "./requester-keys.js";
@@ -29,4 +32,23 @@ test("the printed lines hold public DIDs only", () => {
     expect(lines.join("\n")).not.toContain(jwk.d);
     expect(lines.join("\n")).not.toContain(SECRET);
   }
+});
+
+// The release workflow's `print_requester_dids` mode runs this script with the production secret, so what OpenKey
+// is told to list comes from it: it must print the server's own DIDs and nothing else.
+test("the workflow script prints exactly the server's DIDs, trimmed as the server trims the secret", () => {
+  const script = fileURLToPath(new URL("../../../.github/scripts/print-requester-dids.mjs", import.meta.url));
+  const run = (secret: string) =>
+    spawnSync(process.execPath, [script], { env: { PATH: process.env.PATH ?? "", TC_MCP_STATE_SECRET: secret }, encoding: "utf8" });
+  for (const secret of [SECRET, `${SECRET}\n`, ` ${SECRET} `]) {
+    const result = run(secret);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toBe(`${requesterDidLines(SECRET).join("\n")}\n`);
+  }
+  const short = run("too-short");
+  expect(short.status).toBe(1);
+  expect(short.stdout).toBe("");
+  expect(short.stderr).not.toContain("too-short");
+  expect(run("").status).toBe(1);
 });
