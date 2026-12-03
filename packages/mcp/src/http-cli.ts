@@ -6,8 +6,16 @@ import { toNodeHandler } from "@modelcontextprotocol/node";
 import { createHostedMcpApp } from "./http.js";
 import { loadOAuthMetadata } from "./oauth.js";
 import { rateLimitFromEnv } from "./rate-limit.js";
+import { requesterDidLines } from "./requester-keys.js";
 
 export async function main(): Promise<void> {
+  if (process.argv.includes("--print-requester-dids")) {
+    // Public keys only: the DIDs OpenKey's requester list names for this secret. Starts no server.
+    const secret = requiredString("TC_MCP_STATE_SECRET");
+    if (Buffer.byteLength(secret) < 32) throw new Error("TC_MCP_STATE_SECRET must contain at least 32 bytes.");
+    process.stdout.write(`${requesterDidLines(secret).join("\n")}\n`);
+    return;
+  }
   process.umask(0o077);
   const publicUrl = requiredUrl("TC_MCP_PUBLIC_URL");
   const stateDir = requiredAbsolutePath("TC_MCP_STATE_DIR");
@@ -52,6 +60,8 @@ export async function main(): Promise<void> {
   const port = positiveInteger(process.env.PORT, 3000);
   server.listen(port, host, () => {
     process.stderr.write(`[tinycloud-mcp-http] listening on ${host}:${port}\n`);
+    // Public keys only: the signers OpenKey's requester list must name. Compare with `TINYCLOUD_MCP_REQUESTER_DIDS`.
+    process.stderr.write(`[tinycloud-mcp-http] requester dids: ${requesterDidLines(stateSecret).join(" ").replaceAll(" did:", "=did:")}\n`);
   });
   const shutdown = () => {
     server.close(() => void app.close());

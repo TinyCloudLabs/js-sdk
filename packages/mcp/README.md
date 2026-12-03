@@ -134,8 +134,18 @@ personal-record tools, and omits local-only `tinycloud_secrets_status` and
 exact requested operation; approved delegations arrive only through that flow,
 which binds them to the requesting OpenKey account and stored request.
 
-Opening an approval URL creates an OpenKey approval request signed by the
-tenant's own key and redirects to its OpenKey link. The server collects the
+Opening an approval URL creates an OpenKey approval request and redirects to its
+OpenKey link. The request is signed by the server's requester key for that
+address, so OpenKey can name who asked; the account's own key is the request's
+target, the key the grant is made to. Each address (`/mcp`, `/chatgpt/mcp`,
+`/claude/mcp`, `/grok/mcp`, `/muse/mcp`) has one requester key, derived from
+`TC_MCP_STATE_SECRET`, so it needs no extra secret and survives restarts.
+`tinycloud-mcp-http --print-requester-dids` prints the five public DIDs for the
+secret in the environment and starts no server, and the server logs the same
+DIDs once at start. The hosted deployment's DIDs come from the release
+workflow's `print_requester_dids` mode (`docs/hosted-mcp-requester-dids.md`).
+OpenKey's requester list must name them, and rotating the secret changes them.
+The server collects the
 approved delegation from OpenKey's result API: in the background every 2
 seconds for the first minute and every 10 seconds after that, and before each
 call from that account. The server can finish an approval even if the client
