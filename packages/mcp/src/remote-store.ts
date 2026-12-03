@@ -59,6 +59,8 @@ const CALL_COLLECTION_TIMEOUT_MS = 3_000;
 /** How long a call waits for all of its tenant's approval results; the rest continue in the background. */
 const CALL_COLLECTION_BUDGET_MS = 3_000;
 const POLL_COLLECTION_TIMEOUT_MS = 10_000;
+/** How long a call waits for an approval result being stored: more than the node's 10 s renewal-lease timeout. */
+const CLAIM_WAIT_MS = 12_000;
 /** Background polls run every 2 s for the first minute, then every 10 s. */
 const FAST_POLL_WINDOW_MS = 60_000;
 const SLOW_POLL_INTERVAL_MS = 10_000;
@@ -138,6 +140,8 @@ export interface RemoteStoreConfig {
   readonly bootstrapDelegationExpiry?: string;
   /** Minimum time between the idle sweep's retire requests to the node; defaults to the node's limit of 10 a minute. */
   readonly retireSpacingMs?: number;
+  /** How long a call waits for an approval result being stored before saying so; defaults to 12 s. */
+  readonly claimWaitMs?: number;
   /** Shared secret used only by the Exo native client, never logged. */
   readonly nativeServiceCredential?: string;
 }
@@ -203,6 +207,8 @@ export interface ConnectStatus {
   readonly sessionDid: string;
   readonly approvalUrl?: string;
   readonly expiresAt?: string;
+  /** The owner's approval was received and its setup has not finished; there is no new link to open. */
+  readonly finishing?: true;
 }
 
 type SessionState = "valid" | "invalid" | "unknown";
@@ -365,6 +371,8 @@ export class RemoteTenantStore {
   readonly #approvalProcessing = new Map<string, Promise<void>>();
   readonly #linkCreations = new Map<string, Promise<string>>();
   readonly #collections = new Map<string, Promise<CollectionOutcome>>();
+  /** Requests OpenKey's page has not opened yet: their results are discovered with the requester key. */
+  readonly #requesterKeyWorked = new Set<string>();
   readonly #polls = new Map<string, { readonly stateRoot: string; timer: NodeJS.Timeout }>();
   /** state root -> last verified approval or successful authenticated use (ms). */
   readonly #lastCalls = new Map<string, number>();
@@ -642,7 +650,7 @@ export class RemoteTenantStore {
 
   async connectStatus(subject: string, ownerDids: readonly string[]): Promise<ConnectStatus> {
     const tenant = await this.#ensureTenant(subject);
-    await this.#collectApprovals(tenant);
+    const finishing = await this.#collectApprovals(tenant);
     const state = await this.#sessionState(tenant, ownerDids, true);
     if (state === "valid") {
       await this.#recordSuccessfulUse(tenant.stateRoot);
@@ -650,6 +658,8 @@ export class RemoteTenantStore {
     }
     // An unconfirmed session is not connected, but no new approval is issued for it.
     if (state === "unknown") return { connected: false, sessionDid: tenant.sessionDid };
+    // The owner's approval was received and is still being stored: a new link would only ask them again.
+    if (finishing) return { connected: false, sessionDid: tenant.sessionDid, finishing: true };
     const pending = await this.#createPending(subject, ownerDids, "bootstrap", BOOTSTRAP_PERMISSIONS);
     return {
       connected: false,
@@ -941,13 +951,26 @@ export class RemoteTenantStore {
    * `CALL_COLLECTION_BUDGET_MS` in total; whatever is still running then
    * finishes in the background, and a failure leaves the pending approval for
    * the next call or poll.
+   *
+   * A result already claimed is being stored (the node may take seconds to admit its lease), and until it is
+   * stored the tenant has no session. The call waits for it, at most `CLAIM_WAIT_MS`, rather than decide on a
+   * half-stored approval. True when the result is still being stored after that.
    */
-  async #collectApprovals(tenant: TenantProfile): Promise<void> {
+  async #collectApprovals(tenant: TenantProfile): Promise<boolean> {
     const budget = new AbortController();
     await Promise.race([
       this.#collectEach(tenant),
       sleep(CALL_COLLECTION_BUDGET_MS, undefined, { signal: budget.signal, ref: false }).catch(() => undefined),
     ]).finally(() => budget.abort());
+    if (!this.#approvalProcessing.has(tenant.stateRoot)) return false;
+    const pending = `${this.#pendingDirectory(tenant.stateRoot)}/`;
+    const running = [...this.#collections].filter(([path]) => path.startsWith(pending)).map(([, collecting]) => collecting);
+    const waiting = new AbortController();
+    await Promise.race([
+      Promise.allSettled(running),
+      sleep(this.#config.claimWaitMs ?? CLAIM_WAIT_MS, undefined, { signal: waiting.signal, ref: false }).catch(() => undefined),
+    ]).finally(() => waiting.abort());
+    return this.#approvalProcessing.has(tenant.stateRoot);
   }
 
   async #collectEach(tenant: TenantProfile): Promise<void> {
@@ -1056,11 +1079,19 @@ export class RemoteTenantStore {
     }
     let collected: OpenKeyCollection;
     try {
-      collected = await collectOpenKeyResult(openkey, { target: tenant.jwk, requester: this.#requester.jwk }, timeoutMs);
+      collected = await collectOpenKeyResult(
+        openkey,
+        { target: tenant.jwk, requester: this.#requester.jwk, requesterFirst: this.#requesterKeyWorked.has(openkey.requestId) },
+        timeoutMs,
+      );
     } catch (error) {
       if (!isApprovalClientError(error)) throw error;
+      this.#requesterKeyWorked.delete(openkey.requestId);
       return this.#collectionRefused(path, pending, error);
     }
+    // Which key OpenKey accepts for a request tells whether its page has opened it; the next poll starts there.
+    if (collected.status === "pending" && collected.via === "requester") this.#requesterKeyWorked.add(openkey.requestId);
+    else this.#requesterKeyWorked.delete(openkey.requestId);
     if (collected.status === "pending") return "pending";
     if (collected.status === "discovered") {
       await secureWrite(path, {
@@ -1076,9 +1107,11 @@ export class RemoteTenantStore {
       if (isRecord(error) && error.code === "ENOENT") return "done";
       throw error;
     }
-    await secureWrite(claimed, { ...pending, claimedAt: new Date().toISOString() });
+    const claimedAt = performance.now();
+    // The claim is visible to callers (#approvalProcessing) in the same tick as the rename: no await in between.
     const prior = this.#approvalProcessing.get(stateRoot);
     const processing = (async () => {
+      await secureWrite(claimed, { ...pending, claimedAt: new Date().toISOString() });
       if (prior) await prior.catch(() => undefined);
       const current = await this.#readTenant(pending.tenantId);
       if ((pending.approvalEpoch ?? 0) !== current.approvalEpoch) {
@@ -1114,6 +1147,7 @@ export class RemoteTenantStore {
     } finally {
       if (this.#approvalProcessing.get(stateRoot) === processing) this.#approvalProcessing.delete(stateRoot);
     }
+    writeDiagnostic(`approval stored: duration_ms=${Math.round(performance.now() - claimedAt)}`);
     await this.#acknowledge(stateRoot, openkey);
     await rm(claimed, { force: true });
     return "done";

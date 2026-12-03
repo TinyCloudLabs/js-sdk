@@ -157,7 +157,7 @@ services:
                 ts = format_timestamp!(now(), format: "%Y-%m-%dT%H:%M:%S%.3fZ")
                 tools = ["tinycloud_status", "tinycloud_auth_status", "tinycloud_auth_capabilities", "tinycloud_auth_request", "tinycloud_auth_read_scope", "tinycloud_auth_import", "tinycloud_account_spaces_list", "tinycloud_account_applications_list", "tinycloud_kv_list", "tinycloud_kv_get", "tinycloud_read", "tinycloud_kv_head", "tinycloud_kv_put", "tinycloud_kv_delete", "tinycloud_knowledge_list", "tinycloud_knowledge_read", "tinycloud_sql_schema_inspect", "tinycloud_sql_query", "tinycloud_sql_execute", "tinycloud_secrets_get", "tinycloud_secrets_status", "tinycloud_apps_context", "tinycloud_apps_read", "tinycloud_apps_write", "tinycloud_apps_query", "tinycloud_connect"]
                 stable_codes = ["INPUT_INVALID", "OPERATION_NOT_FOUND", "OPERATION_VERSION_UNSUPPORTED", "PROFILE_NOT_FOUND", "PROFILE_POSTURE_NOT_ALLOWED", "PROFILE_OWNER_OPT_IN_REQUIRED", "PROFILE_MIGRATION_REQUIRED", "AUTH_REQUIRED", "PERMISSION_DENIED", "SESSION_NOT_FOUND", "PERMISSION_HINT_INVALID", "DELEGATION_ARTIFACT_INVALID", "DELEGATION_EXPIRED", "DELEGATION_AUDIENCE_MISMATCH", "DELEGATION_HOST_MISMATCH", "DELEGATION_REJECTED", "ENCRYPTION_NETWORK_UNRESOLVED", "NODE_UNREACHABLE", "NODE_NOT_RESPONDING", "DECRYPTION_DEPENDENCY_UNAVAILABLE", "NODE_IDENTITY_MISMATCH", "PARTIAL_NODE_WRITE", "RESOURCE_NOT_ROUTED", "REGISTRY_UNAVAILABLE", "NODE_NOT_FOUND", "NODE_REGISTRY_ENTRY_EXISTS", "NODE_ERROR", "STORAGE_QUOTA_EXCEEDED", "KV_NOT_FOUND", "KV_PRECONDITION_FAILED", "KV_CONFLICT", "KV_RESPONSE_TOO_LARGE", "SQL_QUERY_INVALID", "SQL_EXECUTION_FAILED", "SQL_RESULT_LIMIT_EXCEEDED", "SQL_VALUE_UNSAFE", "READ_SOURCE_CHANGED", "READ_CONTEXT_MISMATCH", "SECRET_READ_FAILED", "SECRET_DECRYPT_FAILED", "SECRET_LEGACY_ENVELOPE", "OUTPUT_INVALID", "INTERNAL_ERROR"]
-                status_codes = ["ok", "unavailable", "authority_required", "setup_required", "COPY_PARTIAL", "PARTIAL"]
+                status_codes = ["ok", "unavailable", "authority_required", "approval_finishing", "setup_required", "COPY_PARTIAL", "PARTIAL"]
                 client_codes = ["REQUEST_EXPIRED", "RESULT_EXPIRED", "ACKNOWLEDGED", "NOT_FOUND", "ACK_CONFLICT", "REQUEST_BINDING", "UNAVAILABLE", "NETWORK", "RESULT_INVALID"]
                 detail_codes = ["STATE_MISSING", "STATE_INVALID", "STATE_EXPIRED", "STATE_NOT_PENDING", "TENANT_MISSING"]
                 approval_codes = ["UNKNOWN", "NODE_UNAVAILABLE", "APPROVAL_OWNER_MISMATCH", "RENEWAL_LEASE_MISMATCH", "RENEWAL_GRANT_ENDS_TOO_SOON", "RENEWAL_RENEWER_CHANGED", "RENEWAL_LEASE_ORIGINAL_EXPIRED", "CALLBACK_INCOMPLETE", "SESSION_RESTORE_FAILED", "SESSION_MISMATCH", "RESULT_OWNER_MISMATCH", "APPROVAL_PREDATES_REQUEST", "RESTORE_SESSION_KEY_REPLACEMENT_UNSUPPORTED", "AUTH_EXPIRED"]
@@ -213,6 +213,11 @@ services:
                     out = {"ts": ts, "level": "warn", "event": "mcp_idle_activity_unavailable", "svc": "mcp"}
                   } else if body == "idle sweep failed" {
                     out = {"ts": ts, "level": "error", "event": "mcp_idle_sweep_failed", "svc": "mcp"}
+                  } else if match(body, r'^approval stored: duration_ms=[0-9]{1,8}\z') {
+                    stored_ms = parse_int(slice(body, 29) ?? "", 10) ?? -1
+                    if stored_ms >= 0 && stored_ms <= 86400000 {
+                      out = {"ts": ts, "level": "info", "event": "mcp_approval_stored", "svc": "mcp", "duration_ms": stored_ms}
+                    }
                   } else if body == "approval renewal admission deferred: code=NODE_UNAVAILABLE" {
                     out = {"ts": ts, "level": "warn", "event": "mcp_approval_renewal_deferred", "svc": "mcp", "code": "NODE_UNAVAILABLE"}
                   } else {

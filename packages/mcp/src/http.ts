@@ -596,6 +596,7 @@ function registerConnectTool(
       ...(surface === "hosted" ? { sessionDid: { type: "string" } } : {}),
       approvalUrl: { type: "string", format: "uri" },
       expiresAt: { type: "string", format: "date-time" },
+      finishing: { type: "boolean" },
     },
     required: surface === "hosted" ? ["connected", "sessionDid"] : ["connected"],
     additionalProperties: false,
@@ -629,6 +630,9 @@ function registerConnectTool(
         if (status.connected) {
           code = "ok";
           text = "TinyCloud is connected.";
+        } else if (status.finishing === true) {
+          code = "approval_finishing";
+          text = "TinyCloud received your approval and is finishing setup. Call this tool again in a few seconds; do not open another link.";
         } else if (status.approvalUrl === undefined) {
           code = "unavailable";
           text = "TinyCloud is unavailable. Call this tool again shortly.";
@@ -640,6 +644,7 @@ function registerConnectTool(
           connected: status.connected,
           ...(status.approvalUrl === undefined ? {} : { approvalUrl: status.approvalUrl }),
           ...(status.expiresAt === undefined ? {} : { expiresAt: status.expiresAt }),
+          ...(status.finishing === undefined ? {} : { finishing: status.finishing }),
         };
         return {
           content: [{ type: "text" as const, text }],

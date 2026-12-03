@@ -56,12 +56,16 @@ tests:
         type: log
         log_fields:
           message: '{"tool":"tinycloud_kv_get","code":"KV_NOT_FOUND","durationMs":3,"replayedGrants":2}'
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: '{"tool":"tinycloud_connect","code":"approval_finishing","durationMs":3,"replayedGrants":0}'
     outputs:
       - extract_from: classify
         conditions:
           - type: vrl
             source: |
-              .event == "mcp_tool_call" && includes(["tinycloud_connect", "tinycloud_kv_get"], .tool) && includes(["authority_required", "KV_NOT_FOUND"], .code)
+              .event == "mcp_tool_call" && includes(["tinycloud_connect", "tinycloud_kv_get"], .tool) && includes(["authority_required", "approval_finishing", "KV_NOT_FOUND"], .code)
 
   - name: tool call with an invalid number is counted, never forwarded
     inputs:
@@ -267,6 +271,36 @@ tests:
         type: log
         log_fields:
           message: "[tinycloud-mcp-http] idle tenant removed sentinel-tenant"
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .reason == "unclassified" && length(keys(.)) == 1
+
+  - name: an approval stored line keeps only its duration
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] approval stored: duration_ms=3120"
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .event == "mcp_approval_stored" && .level == "info" && .svc == "mcp" && .duration_ms == 3120 && length(keys(.)) == 5
+
+  - name: an approval stored line with extra text or an out-of-range duration is an unclassified drop
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] approval stored: duration_ms=12 sentinel-tenant"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] approval stored: duration_ms=99999999"
     outputs:
       - extract_from: classify
         conditions:
