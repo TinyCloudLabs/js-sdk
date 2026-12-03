@@ -654,7 +654,7 @@ test("a connect that waits out its limit says the approval is being finished and
 
   const status = await store.connectStatus("openkey-user-a", [requester]);
 
-  expect(status).toEqual({ connected: false, sessionDid: expect.any(String), finishing: true });
+  expect(status).toEqual({ connected: false, sessionDid: expect.any(String), finishing: true, approvalReceived: true });
   // Only the claimed result exists: no second pending approval was written.
   expect(await readdir(pendingDirectory)).toHaveLength(1);
 
@@ -688,7 +688,7 @@ test("a connect whose node check times out says the approval is being finished a
 
   const status = await store.connectStatus("openkey-user-a", [requester]);
 
-  expect(status).toEqual({ connected: false, sessionDid: expect.any(String), finishing: true });
+  expect(status).toEqual({ connected: false, sessionDid: expect.any(String), finishing: true, approvalReceived: true });
   expect(await readdir(join(tenantRoot, ".tinycloud/profiles/agent/pending"))).toEqual([]);
   expect(openkey.diagnostics.filter((line) => line.includes("session probe not confirmed: outcome=timeout duration_ms=")))
     .toHaveLength(1);
