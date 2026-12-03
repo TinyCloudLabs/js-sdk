@@ -481,6 +481,35 @@ test("a stored session the node cannot confirm reports unavailable, not a new ap
   expect(await exists(sessionPath)).toBe(true);
 });
 
+test("an approval is collected before and after OpenKey's page opens the request, and a data call then works", async () => {
+  // OpenKey checks a result proof against the request's issuer key until its page opens the request, then against
+  // its target key (the tenant's). The hosted server signs the request with its requester key, so a collector that
+  // signs with one key only is refused in one of the two states and never collects (TC-3617).
+  const hermetic = await createHermeticNode();
+  const store = await testStore(hermetic.host);
+  const requester = hermetic.ownerDid;
+  const connect = await store.connectStatus("openkey-user-a", [requester]);
+  const link = await store.approvalLink(stateOf(connect.approvalUrl!));
+  const tenantRoot = store.tenantStateRoot("openkey-user-a");
+
+  // Nothing has opened the request: the poll is accepted and the approval stays pending.
+  expect(await store.connectStatus("openkey-user-a", [requester])).toMatchObject({ connected: false });
+  expect(openkey.diagnostics.filter((line) => line.includes("approval result rejected"))).toEqual([]);
+  expect(await readdir(join(tenantRoot, ".tinycloud/profiles/agent/pending"))).toHaveLength(1);
+
+  // The owner opens the request and approves it; the next collection stores the session.
+  const bootstrap = await openKeyDelegation({
+    tenantStateRoot: tenantRoot, privateKey: hermetic.ownerPrivateKey, space: "account", abilities: BOOTSTRAP_ABILITIES,
+  });
+  await activateOnNode(hermetic.host, bootstrap);
+  const { id } = await openkey.approve(link, bootstrap);
+  expect(await openkey.delivery(id, () => store.validateTenant("openkey-user-a", [requester]))).toEqual({ status: "stored" });
+  expect(await store.connectStatus("openkey-user-a", [requester])).toMatchObject({ connected: true });
+  expect(openkey.diagnostics.filter((line) => line.includes("approval result rejected"))).toEqual([]);
+  expect(await invokeOperation("tinycloud.account.spaces.list", 1, { profile: "agent", stateRoot: tenantRoot }, {}))
+    .toMatchObject({ status: "ok" });
+});
+
 test("approval results are fetched only from the configured OpenKey origin", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "tinycloud-hosted-mcp-"));
   directories.push(stateDir);
