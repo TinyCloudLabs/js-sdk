@@ -369,6 +369,8 @@ export class RemoteTenantStore {
   readonly #scopedClearing = new Map<string, Promise<void>>();
   readonly #clearedScoped = new Map<string, Set<string>>();
   readonly #approvalProcessing = new Map<string, Promise<void>>();
+  /** The bootstrap approvals among them: until one is stored the tenant has no session to connect with. */
+  readonly #bootstrapProcessing = new Map<string, Promise<void>>();
   readonly #linkCreations = new Map<string, Promise<string>>();
   readonly #collections = new Map<string, Promise<CollectionOutcome>>();
   /** Requests OpenKey's page has not opened yet: their results are discovered with the requester key. */
@@ -962,7 +964,7 @@ export class RemoteTenantStore {
       this.#collectEach(tenant),
       sleep(CALL_COLLECTION_BUDGET_MS, undefined, { signal: budget.signal, ref: false }).catch(() => undefined),
     ]).finally(() => budget.abort());
-    if (!this.#approvalProcessing.has(tenant.stateRoot)) return false;
+    if (!this.#bootstrapProcessing.has(tenant.stateRoot)) return false;
     const pending = `${this.#pendingDirectory(tenant.stateRoot)}/`;
     const running = [...this.#collections].filter(([path]) => path.startsWith(pending)).map(([, collecting]) => collecting);
     const waiting = new AbortController();
@@ -970,7 +972,7 @@ export class RemoteTenantStore {
       Promise.allSettled(running),
       sleep(this.#config.claimWaitMs ?? CLAIM_WAIT_MS, undefined, { signal: waiting.signal, ref: false }).catch(() => undefined),
     ]).finally(() => waiting.abort());
-    return this.#approvalProcessing.has(tenant.stateRoot);
+    return this.#bootstrapProcessing.has(tenant.stateRoot);
   }
 
   async #collectEach(tenant: TenantProfile): Promise<void> {
@@ -1128,6 +1130,7 @@ export class RemoteTenantStore {
       await secureWrite(claimed, { ...pending, openkey: { ...openkey, storedCid: stored.cid } });
     })();
     this.#approvalProcessing.set(stateRoot, processing);
+    if (pending.kind === "bootstrap") this.#bootstrapProcessing.set(stateRoot, processing);
     try {
       await processing;
     } catch (error) {
@@ -1146,6 +1149,7 @@ export class RemoteTenantStore {
       return "done";
     } finally {
       if (this.#approvalProcessing.get(stateRoot) === processing) this.#approvalProcessing.delete(stateRoot);
+      if (this.#bootstrapProcessing.get(stateRoot) === processing) this.#bootstrapProcessing.delete(stateRoot);
     }
     writeDiagnostic(`approval stored: duration_ms=${Math.round(performance.now() - claimedAt)}`);
     await this.#acknowledge(stateRoot, openkey);
