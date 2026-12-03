@@ -66,7 +66,9 @@ const CONNECT_PROBE_MS = 10_000;
 const SESSION_PROBE_MS = 2_000;
 /**
  * One connect call in total: the collection budget (3 s) + the claim wait (12 s) + the node check (10 s). The node
- * check gets what is left of this, so the call cannot outlast it.
+ * check gets what is left of this, so the call cannot outlast it. The one path outside it: when the session is
+ * invalid and no claim is in flight the call goes on to create a link, one OpenKey request with its own transport
+ * timeout, on top of the budget.
  */
 const CONNECT_BUDGET_MS = CALL_COLLECTION_BUDGET_MS + CLAIM_WAIT_MS + CONNECT_PROBE_MS;
 /** How long after storing an approval a connect that cannot confirm it says "finishing" rather than "unavailable". */
@@ -222,6 +224,8 @@ export interface ConnectStatus {
   readonly expiresAt?: string;
   /** The owner's approval was received and its setup has not finished; there is no new link to open. */
   readonly finishing?: true;
+  /** With `finishing`: the cause is an approval received moments ago, not a node that did not answer. Never sent to callers. */
+  readonly approvalReceived?: true;
 }
 
 /** "unconfirmed": the node did not answer the check in time; "unknown": it answered otherwise, or not at all. */
@@ -683,13 +687,19 @@ export class RemoteTenantStore {
     // A node that did not answer, or an approval stored moments ago that the node has not confirmed yet, is
     // not a reason to ask the owner again, nor to say the service is down: the owner is done, the call is early.
     const storedAt = this.#bootstrapStoredAt.get(tenant.stateRoot);
-    if (state === "unconfirmed" || (state === "unknown" && storedAt !== undefined && performance.now() - storedAt < RECENT_STORE_MS)) {
-      return { connected: false, sessionDid: tenant.sessionDid, finishing: true };
+    const approvalReceived = storedAt !== undefined && performance.now() - storedAt < RECENT_STORE_MS;
+    if (state === "unconfirmed" || (state === "unknown" && approvalReceived)) {
+      return {
+        connected: false,
+        sessionDid: tenant.sessionDid,
+        finishing: true,
+        ...(approvalReceived ? { approvalReceived: true as const } : {}),
+      };
     }
     // An unconfirmed session is not connected, but no new approval is issued for it.
     if (state === "unknown") return { connected: false, sessionDid: tenant.sessionDid };
     // The owner's approval was received and is still being stored: a new link would only ask them again.
-    if (finishing) return { connected: false, sessionDid: tenant.sessionDid, finishing: true };
+    if (finishing) return { connected: false, sessionDid: tenant.sessionDid, finishing: true, approvalReceived: true };
     const pending = await this.#createPending(subject, ownerDids, "bootstrap", BOOTSTRAP_PERMISSIONS);
     return {
       connected: false,
@@ -1466,6 +1476,7 @@ export class RemoteTenantStore {
       // so only local files are left, and there is no key to retire with: finish them, with the fence last.
       await this.#removeCustody(stateRoot);
       this.#lastCalls.delete(stateRoot);
+      this.#bootstrapStoredAt.delete(stateRoot);
       this.#liveExposureUntil.delete(stateRoot);
       return "retired";
     }
@@ -1521,6 +1532,7 @@ export class RemoteTenantStore {
     await this.#clearAuthority(tenant);
     await this.#removeCustody(stateRoot);
     this.#lastCalls.delete(stateRoot);
+    this.#bootstrapStoredAt.delete(stateRoot);
     this.#liveExposureUntil.delete(stateRoot);
     return nothingLive ? "nothing_live" : "retired";
   }

@@ -182,7 +182,7 @@ for (const [surface, resourcePath] of [["hosted", undefined], ["public", "/chatg
     });
     const sessionDid = "did:key:z6MkfinishingFinishingFinishingFinishingFinish1";
     const finishing = spyOn(RemoteTenantStore.prototype, "connectStatus")
-      .mockResolvedValue({ connected: false, sessionDid, finishing: true });
+      .mockResolvedValue({ connected: false, sessionDid, finishing: true, approvalReceived: true });
     try {
       const result = await client.callTool({ name: "tinycloud_connect", arguments: {} });
       expect(result.isError).toBeUndefined();
@@ -193,6 +193,12 @@ for (const [surface, resourcePath] of [["hosted", undefined], ["public", "/chatg
       });
       expect(JSON.stringify(result.content)).toContain("finishing setup");
       expect(JSON.stringify(result.content)).not.toContain("https://");
+      // No recent approval: the same answer without the claim that the owner just approved.
+      finishing.mockResolvedValue({ connected: false, sessionDid, finishing: true });
+      const neutral = await client.callTool({ name: "tinycloud_connect", arguments: {} });
+      expect(neutral.structuredContent).toEqual(result.structuredContent);
+      expect(JSON.stringify(neutral.content)).toContain("still confirming the session");
+      expect(JSON.stringify(neutral.content)).not.toContain("approval");
     } finally {
       finishing.mockRestore();
     }
