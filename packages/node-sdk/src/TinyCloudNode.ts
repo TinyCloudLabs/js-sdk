@@ -2612,7 +2612,11 @@ export class TinyCloudNode {
   private reportAcceptedInvocation(url: string, init: Parameters<FetchFunction>[1], response: Response): void {
     const observe = this.config.onAcceptedInvocation;
     if (observe === undefined || !response.ok || init?.method !== "POST") return;
-    if (new URL(url).pathname === "/invoke" && new Headers(init.headers).has("Authorization")) observe();
+    try {
+      if (new URL(url).pathname === "/invoke" && new Headers(init.headers).has("Authorization")) observe();
+    } catch {
+      // A failing observer must not turn an accepted response into a failure.
+    }
   }
 
   /** A resource-specific transport bound to the current service graph. */

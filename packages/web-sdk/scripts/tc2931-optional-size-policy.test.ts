@@ -23,6 +23,7 @@ delete root.tc4344OpenKeyAccountSetupRoot;
 delete root.tc4344HostedOwnerSetupOfferRoot;
 delete root.tc3891OwnerRegistryRepairRoot;
 delete root.tc4343OpenKeySkipModalRoot;
+delete root.tc3617AcceptedInvocationRoot;
 delete root.tc3947ReplicaRevokeRoot;
 delete root.tc3522InvocationRefusalKvWorker;
 delete root.tc3522InvocationRefusalReplicaWorker;
