@@ -173,6 +173,32 @@ test("official Streamable HTTP client authenticates and starts delegated setup",
   expect(await exists(join(stateDir, "tenants", tenantId!, ".tinycloud/profiles/agent/session.json"))).toBe(false);
 }, 60_000);
 
+for (const [surface, resourcePath] of [["hosted", undefined], ["public", "/chatgpt/mcp"]] as const) {
+  test(`${surface}: tinycloud_connect says an approval being finished is not a new link to open`, async () => {
+    const { client } = await startHostedMcp({
+      nodeHost: "https://node.tinycloud.test",
+      ownerDids: ["did:pkh:eip155:1:0x1111111111111111111111111111111111111111"],
+      ...(resourcePath === undefined ? {} : { resourcePath }),
+    });
+    const sessionDid = "did:key:z6MkfinishingFinishingFinishingFinishingFinish1";
+    const finishing = spyOn(RemoteTenantStore.prototype, "connectStatus")
+      .mockResolvedValue({ connected: false, sessionDid, finishing: true });
+    try {
+      const result = await client.callTool({ name: "tinycloud_connect", arguments: {} });
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent).toEqual({
+        connected: false,
+        ...(surface === "hosted" ? { sessionDid } : {}),
+        finishing: true,
+      });
+      expect(JSON.stringify(result.content)).toContain("finishing setup");
+      expect(JSON.stringify(result.content)).not.toContain("https://");
+    } finally {
+      finishing.mockRestore();
+    }
+  }, 60_000);
+}
+
 test("a hosted tool refuses a bad input by naming the field, with the same code, shape and isError as before", async () => {
   const { client } = await startHostedMcp({
     nodeHost: "https://node.tinycloud.test",
