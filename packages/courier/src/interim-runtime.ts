@@ -66,6 +66,8 @@ export async function maintainPeerSet(node: TinyCloudNode, target?: string, coll
           if (result.state === 'lapsed' || result.state === 'owner-revoked') canRequestApproval = false;
           if (result.state === 'unavailable') {
             canRequestApproval = false;
+            // Never silent: the reason is a fixed code (no node text, keys or delegations).
+            console.error(`Courier couldn't renew access for ${oneLine(handle)} (unavailable: ${result.reason ?? 'unknown'}). Its current access is unchanged.`);
             if (!peer.interim?.unavailableAt) {
               peer.interim ??= { cleanup: {} };
               peer.interim.unavailableAt = new Date().toISOString();
@@ -81,6 +83,7 @@ export async function maintainPeerSet(node: TinyCloudNode, target?: string, coll
           if (isAuthorizationRefusal(error) || (error instanceof CourierError && error.code === 'owner-authority-refused')) throw error;
           canRequestApproval = false;
           verdicts.set(handle, `error: ${errInfo(error).code ?? 'unknown'}`);
+          console.error(`Courier couldn't renew access for ${oneLine(handle)} (error: ${errInfo(error).code ?? 'unknown'}). Its current access is unchanged.`);
           peer.interim ??= { cleanup: {} };
           peer.interim.unavailableAt ??= new Date().toISOString();
           profile.version = 4; save();
