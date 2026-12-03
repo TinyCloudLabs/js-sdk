@@ -60,6 +60,8 @@ export async function main(): Promise<void> {
   const port = positiveInteger(process.env.PORT, 3000);
   server.listen(port, host, () => {
     process.stderr.write(`[tinycloud-mcp-http] listening on ${host}:${port}\n`);
+    // Public keys only: the signers OpenKey's requester list must name. Compare with `TINYCLOUD_MCP_REQUESTER_DIDS`.
+    process.stderr.write(`[tinycloud-mcp-http] requester dids: ${requesterDidLines(stateSecret).join(" ").replaceAll(" did:", "=did:")}\n`);
   });
   const shutdown = () => {
     server.close(() => void app.close());
