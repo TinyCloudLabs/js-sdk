@@ -154,12 +154,19 @@ export async function runWatchCoordinator(options: RunWatchCoordinatorOptions): 
   let failures = 0;
   let lastError: unknown;
 
+  // A zero timeout means one full catch-up pass across sources, like `--once`, rather
+  // than stopping sources before their async setup has run.
+  const immediatePass = options.timeoutMs === 0;
+  const effectiveOnce = options.once || immediatePass;
+
   // Sources stop on the caller's signal or the bounded timeout; the sink keeps the caller's signal.
   const sourcesStop = new AbortController();
   const stopSources = () => sourcesStop.abort();
   options.signal.addEventListener("abort", stopSources, { once: true });
   if (options.signal.aborted) stopSources();
-  const timeout = options.timeoutMs !== undefined ? setTimeout(stopSources, options.timeoutMs) : undefined;
+  const timeout = !immediatePass && options.timeoutMs !== undefined
+    ? setTimeout(stopSources, options.timeoutMs)
+    : undefined;
   timeout?.unref?.();
 
   try {
@@ -169,7 +176,7 @@ export async function runWatchCoordinator(options: RunWatchCoordinatorOptions): 
           await source.start({
             profile: options.profile,
             recipient: options.recipient,
-            once: options.once,
+            once: effectiveOnce,
             signal: sourcesStop.signal,
             emit: emitForSource(source.name),
             onWarning: warn,
@@ -194,7 +201,7 @@ export async function runWatchCoordinator(options: RunWatchCoordinatorOptions): 
   if (!options.signal.aborted && failures === active.length && lastError !== undefined) {
     throw lastError;
   }
-  if (!options.signal.aborted && options.once && unconfirmedCount > 0) {
+  if (!options.signal.aborted && effectiveOnce && unconfirmedCount > 0) {
     throw new CLIError(
       "DELIVERY_UNCONFIRMED",
       `Watch delivery unconfirmed for ${unconfirmedCount} event(s); marked unconfirmed in the watch ledger and will not be automatically retried.`,

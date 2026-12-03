@@ -93,6 +93,8 @@ describe("isTransientFeedListenerError", () => {
       expect(isTransientFeedListenerError({ code: ErrorCodes.NETWORK_ERROR, message: "busy", service: "hooks", meta: { status } })).toBe(true);
     }
     expect(isTransientFeedListenerError({ code: ErrorCodes.NETWORK_ERROR, message: "offline", service: "hooks" })).toBe(true);
+    expect(isTransientFeedListenerError({ code: ErrorCodes.NETWORK_ERROR, status: 0, meta: { status: 403 } })).toBe(false);
+    expect(isTransientFeedListenerError({ code: ErrorCodes.NETWORK_ERROR, status: 0, statusCode: 503 })).toBe(true);
     expect(isTransientFeedListenerError({ code: ErrorCodes.NETWORK_ERROR, meta: { retryable: false } })).toBe(false);
     expect(isTransientFeedListenerError({ code: "SQL_ERROR", meta: { retryable: true } })).toBe(true);
     expect(isTransientFeedListenerError({ code: "SQL_ERROR" })).toBe(false);
