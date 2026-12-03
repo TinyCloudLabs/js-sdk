@@ -21,7 +21,9 @@ import {
   openRelayResult,
   signerFromJwk,
   type ApprovalRequesterState,
+  type ApprovalTransportOptions,
   type CheckedApprovalResult,
+  type DiscoverResult,
   type Ed25519PrivateJwk,
   type LinkRecord,
   type OpenKeyApprovalRequestV1,
@@ -172,11 +174,7 @@ export async function collectOpenKeyResult(
   const target = resultState(state, ed25519PrivateJwk(keys.target));
   const options = { timeoutMs, fetch: boundedFetch };
   if (state.resultRef === undefined || state.resultExpiresAt === undefined) {
-    const discovered = await discoverApprovalResult(target, options).catch((error: unknown) => {
-      if (!isApprovalClientError(error) || error.code !== "request_binding") throw error;
-      // The approval page has not opened this request yet: OpenKey still holds only the issuer-signed header.
-      return discoverApprovalResult(resultState(state, keys.requester), options);
-    });
+    const discovered = await discoverResult(state, keys, target, options);
     if (discovered.status === "pending") return discovered;
     return { status: "discovered", resultRef: discovered.resultRef, resultExpiresAt: discovered.expiresAt };
   }
@@ -194,6 +192,32 @@ export async function collectOpenKeyResult(
       request: state.request,
     }),
   };
+}
+
+/**
+ * Discover with the delegate key; if OpenKey refuses it, the approval page has not opened the request yet, so
+ * discover with the requester key. The page can open the request between those two calls, which leaves the
+ * requester-key proof refused as well: try the delegate key once more. That is the last try; a refusal after it is
+ * a real one.
+ */
+async function discoverResult(
+  state: OpenKeyRequestState,
+  keys: ResultKeys,
+  target: ApprovalRequesterState,
+  options: ApprovalTransportOptions,
+): Promise<DiscoverResult> {
+  const refusedAsBinding = (error: unknown): boolean => isApprovalClientError(error) && error.code === "request_binding";
+  try {
+    return await discoverApprovalResult(target, options);
+  } catch (error) {
+    if (!refusedAsBinding(error)) throw error;
+  }
+  try {
+    return await discoverApprovalResult(resultState(state, keys.requester), options);
+  } catch (error) {
+    if (!refusedAsBinding(error)) throw error;
+  }
+  return discoverApprovalResult(target, options);
 }
 
 /** Acknowledge a stored result so OpenKey can discard it. */
