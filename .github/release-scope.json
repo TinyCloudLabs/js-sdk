@@ -6,11 +6,8 @@
     "@tinycloud/cli"
   ],
   "baselines": {
-    "@tinycloud/courier": "0.10.0",
-    "@tinycloud/cli": "1.13.0"
-  },
-  "expect": {
     "@tinycloud/courier": "0.10.1",
     "@tinycloud/cli": "1.13.1"
-  }
+  },
+  "expect": {}
 }
