@@ -1,15 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { x25519 } from "@noble/curves/ed25519";
+import { gcm } from "@noble/ciphers/aes";
 import { hkdf } from "@noble/hashes/hkdf";
 import { sha256 } from "@noble/hashes/sha256";
 import { ml_kem768 } from "@noble/post-quantum/ml-kem";
 import { base64Decode, base64Encode, canonicalize, utf8Encode } from "./canonical";
+import { KEY_WRAP_V2_ALG, assertKeyWrapAlgorithm, isKeyWrapV2, isKeyWrapV3, openKeyV1, openKeyV2, readKeyWrapV2, type KeyWrapContext } from "./keyWrap";
 import {
-  KEY_WRAP_V2_ALG, KEY_WRAP_V3_ALG, ML_KEM_768_CIPHERTEXT_BYTES, ML_KEM_768_PUBLIC_KEY_BYTES,
-  assertKeyWrapAlgorithm, assertKeyWrapV3KemPublicKey, generateKeyWrapV3KemSeed, isKeyWrapV2, isKeyWrapV3, mlKem768PublicKeyIsReduced,
-  keyWrapRecipientOf, keyWrapV3KemKeyId, keyWrapV3KemPublicKey, openKeyV1, openKeyV2, openKeyV3, readKeyWrapV2,
-  readKeyWrapV3, sealKeyForRecipient, sealKeyV3, sealKeyV3WithRandomness, type KeyWrapContext,
-} from "./keyWrap";
+  KEY_WRAP_V3_ALG, ML_KEM_768_CIPHERTEXT_BYTES, ML_KEM_768_PUBLIC_KEY_BYTES, assertKeyWrapV3KemPublicKey, generateKeyWrapV3KemSeed, mlKem768PublicKeyIsReduced, keyWrapRecipientOf, keyWrapV3KemKeyId, keyWrapV3KemPublicKey, openKeyV3, readKeyWrapV3, sealKeyForRecipient, sealKeyV3, sealKeyV3WithRandomness,
+} from "./keyWrapV3";
 import v3 from "./fixtures/key-wrap-v3.json";
 import v2 from "./fixtures/key-wrap-v2.json";
 import acvp from "./fixtures/ml-kem-768-acvp.json";
@@ -105,9 +104,30 @@ describe("key wrap v3 known-answer vectors", () => {
       "other-x25519": { x25519PrivateKey: d(v3.otherRecipient.x25519PrivateKey), kemSeed: d(root.recipientKemSeed) },
     };
     expect(v3.negative.length).toBeGreaterThanOrEqual(20);
+    // Each vector must fail at its own layer, so a vector caught by an earlier check cannot hide a missing later one.
+    const AEAD = "aes/gcm: invalid ghash tag";
+    const layer: Record<string, string> = {
+      "tampered-header-key-version": AEAD, "tampered-header-salt": AEAD, "tampered-header-metadata": AEAD,
+      "non-canonical-header": "Non-canonical v3 key wrap header",
+      "header-claims-v2": "Invalid v3 key wrap header", "unknown-header-field": "Invalid v3 key wrap header",
+      "tampered-mlkem-ciphertext-first-byte": AEAD, "tampered-mlkem-ciphertext-last-byte": AEAD,
+      "truncated-mlkem-ciphertext": "Invalid key wrap encoding",
+      "tampered-x25519-ephemeral": AEAD, "tampered-x25519-ephemeral-bit": AEAD,
+      "tampered-recipient-x25519": "Key wrap recipient mismatch", "tampered-recipient-kem-key-id": "Key wrap recipient mismatch",
+      "tampered-aead-tag": AEAD, "tampered-aead-ciphertext": AEAD, "tampered-nonce": AEAD,
+      "swapped-recipient": "Key wrap recipient mismatch", "swapped-recipient-kem-only": "Key wrap recipient mismatch",
+      "swapped-recipient-x25519-only": "Key wrap recipient mismatch",
+      "truncated-tag": "Invalid v3 key wrap length", "truncated-after-nonce": "Invalid v3 key wrap length",
+      "truncated-mid-header": "Invalid v3 key wrap length", "truncated-prefix": "Invalid v3 key wrap frame",
+      "header-length-overflow": "Invalid v3 key wrap length",
+    };
+    expect(Object.keys(layer).sort()).toEqual(v3.negative.map((vector) => vector.name).sort());
     for (const vector of v3.negative) {
       const expected = { ...contextOf(root), ...((vector as { context?: Partial<KeyWrapContext> }).context ?? {}) };
-      expect(() => openKeyV3(recipients[vector.recipient as keyof typeof recipients], d(vector.wrappedKey), expected), vector.name).toThrow();
+      let message = "opened";
+      try { openKeyV3(recipients[vector.recipient as keyof typeof recipients], d(vector.wrappedKey), expected); }
+      catch (error) { message = (error as Error).message; }
+      expect(`${vector.name}: ${message}`).toBe(`${vector.name}: ${layer[vector.name]}`);
     }
   });
 
@@ -284,5 +304,119 @@ describe("our own FIPS 203 §7.2 encapsulation-key check", () => {
 
   test("it rejects the NIST ACVP invalid keys on its own", () => {
     for (const vector of acvp.encapsulationKeyCheck) expect(mlKem768PublicKeyIsReduced(d(vector.ek))).toBe(vector.testPassed);
+  });
+});
+
+// A reference v3 sealer written from the spec, so a test can change one input of the KDF or the frame and nothing else.
+function referenceSeal(options: {
+  headerEphemeral?: (ephemeral: Uint8Array) => Uint8Array;
+  plaintext?: Uint8Array;
+  pad?: number;
+} = {}): Uint8Array {
+  const e = new Uint8Array(32).fill(11);
+  const salt = new Uint8Array(32).fill(12);
+  const nonce = new Uint8Array(12).fill(13);
+  const ephemeral = x25519.getPublicKey(e);
+  const { cipherText, sharedSecret } = ml_kem768.encapsulate(recipient.kemPublicKey, new Uint8Array(32).fill(14));
+  const ssX = x25519.getSharedSecret(e, recipient.x25519PublicKey);
+  const kemKeyId = keyWrapV3KemKeyId(recipient.kemPublicKey);
+  const metadata = options.pad === undefined ? context.metadata : { ...context.metadata, pad: "x".repeat(options.pad) };
+  const header = {
+    ...context, metadata, v: 3, alg: KEY_WRAP_V3_ALG, kem: "x25519+ml-kem-768", kdf: "hkdf-sha256", aead: "aes-256-gcm",
+    salt: base64Encode(salt), ephemeralPublicKey: base64Encode((options.headerEphemeral ?? ((x) => x))(ephemeral)),
+    recipientPublicKey: base64Encode(recipient.x25519PublicKey), recipientKemKeyId: base64Encode(kemKeyId),
+    kemCiphertext: base64Encode(cipherText),
+  };
+  const bytes = utf8Encode(canonicalize(header));
+  const aad = new Uint8Array(8 + bytes.length);
+  aad.set(utf8Encode("TCW3"));
+  new DataView(aad.buffer).setUint32(4, bytes.length);
+  aad.set(bytes, 8);
+  // The KDF always binds the ephemeral key the sealer really used.
+  const info = new Uint8Array([...utf8Encode("tinycloud.encryption.key-wrap/v3"), ...cipherText, ...ephemeral, ...recipient.x25519PublicKey, ...kemKeyId]);
+  const key = hkdf(sha256, new Uint8Array([...sharedSecret, ...ssX]), salt, info, 32);
+  const sealed = gcm(key, nonce, aad).encrypt(options.plaintext ?? plaintext);
+  return new Uint8Array([...aad, ...nonce, ...sealed]);
+}
+
+const headerLength = (wrapped: Uint8Array) => new DataView(wrapped.buffer, wrapped.byteOffset).getUint32(4);
+
+describe("key wrap v3 hardening", () => {
+  test("the reference sealer matches openKeyV3", () => {
+    expect(openKeyV3(secret, referenceSeal(), context)).toEqual(plaintext);
+  });
+
+  test("an equivalent ephemeral key with the top bit flipped fails at the KDF, not at a parser", () => {
+    const flip = (ephemeral: Uint8Array) => { const out = ephemeral.slice(); out[31]! ^= 0x80; return out; };
+    const flipped = flip(x25519.getPublicKey(new Uint8Array(32).fill(11)));
+    // X25519 ignores the top bit, so both encodings give the same shared secret...
+    expect(x25519.getSharedSecret(secret.x25519PrivateKey, flipped)).toEqual(x25519.getSharedSecret(secret.x25519PrivateKey, x25519.getPublicKey(new Uint8Array(32).fill(11))));
+    // ...and the frame is well formed with a consistent AAD; only the KDF input (the exact ephemeral bytes) differs.
+    const wrapped = referenceSeal({ headerEphemeral: flip });
+    expect(readKeyWrapV3(wrapped).header.ephemeralPublicKey).toBe(base64Encode(flipped));
+    expect(() => openKeyV3(secret, wrapped, context)).toThrow("aes/gcm: invalid ghash tag");
+  });
+
+  test("a low-order or non-canonical X25519 ephemeral key is refused on open", () => {
+    const p = (1n << 255n) - 19n;
+    const le = (value: bigint) => { const out = new Uint8Array(32); for (let i = 0; i < 32; i++) { out[i] = Number(value & 0xffn); value >>= 8n; } return out; };
+    const points = [0n, 1n, 325606250916557431795983626356110631294008115727848805560023387167927233504n,
+      39382357235489614581723060781553021112529911719440698176882885853963445705823n, p - 1n, p, p + 1n];
+    for (const point of points) {
+      const wrapped = referenceSeal({ headerEphemeral: () => le(point) });
+      expect(() => openKeyV3(secret, wrapped, context)).toThrow(/Invalid key agreement|invalid private or public key received/);
+    }
+  });
+
+  test("frame edges: the declared header length, the 64 KiB header limit, a trailing byte and a swapped marker", () => {
+    const wrapped = referenceSeal();
+    const length = headerLength(wrapped);
+    for (const declared of [length - 1, length + 1]) {
+      const changed = wrapped.slice();
+      new DataView(changed.buffer).setUint32(4, declared);
+      expect(() => openKeyV3(secret, changed, context)).toThrow();
+    }
+    for (const declared of [65536, 65537]) {
+      const changed = wrapped.slice();
+      new DataView(changed.buffer).setUint32(4, declared);
+      expect(() => openKeyV3(secret, changed, context)).toThrow("Invalid v3 key wrap length");
+    }
+    // A header of exactly 64 KiB is accepted by both sealer and reader; one byte more is refused by both.
+    const base = headerLength(referenceSeal({ pad: 0 }));
+    const atLimit = referenceSeal({ pad: 65536 - base });
+    expect(headerLength(atLimit)).toBe(65536);
+    expect(openKeyV3(secret, atLimit, { ...context, metadata: { ...context.metadata, pad: "x".repeat(65536 - base) } })).toEqual(plaintext);
+    const overLimit = referenceSeal({ pad: 65537 - base });
+    expect(() => readKeyWrapV3(overLimit)).toThrow("Invalid v3 key wrap length");
+    expect(() => sealKeyV3(recipient, plaintext, { ...context, metadata: { ...context.metadata, pad: "x".repeat(65537 - base) } })).toThrow("Key wrap header too large");
+    expect(sealKeyV3(recipient, plaintext, { ...context, metadata: { ...context.metadata, pad: "x".repeat(65536 - base) } }).length).toBe(wrapped.length + 65536 - length);
+    const trailing = new Uint8Array([...wrapped, 0]);
+    expect(() => openKeyV3(secret, trailing, context)).toThrow("Invalid v3 key wrap length");
+    const swapped = wrapped.slice();
+    swapped.set(utf8Encode("TCW2"));
+    expect(() => openKeyV3(secret, swapped, context)).toThrow("Invalid v3 key wrap frame");
+    expect(() => readKeyWrapV2(swapped)).toThrow("Invalid v2 key wrap header");
+  });
+
+  test("a v3 wrap carries exactly one 32-byte key", () => {
+    for (const length of [0, 16, 31, 33, 64]) {
+      expect(() => sealKeyV3(recipient, new Uint8Array(length), context)).toThrow("Invalid wrapped key length");
+      // Correctly sealed and tagged, but not 32 bytes: refused before decryption.
+      expect(() => openKeyV3(secret, referenceSeal({ plaintext: new Uint8Array(length) }), context)).toThrow("Invalid v3 key wrap length");
+    }
+  });
+
+  test("a v1-declared wrap that carries a TCW3 marker is refused, as a v2 marker is", () => {
+    const wrapped = sealKeyV3(recipient, plaintext, context);
+    expect(() => assertKeyWrapAlgorithm(wrapped, "x25519-aes256gcm/v1")).toThrow("Key wrap algorithm mismatch");
+    expect(() => assertKeyWrapAlgorithm(wrapped, KEY_WRAP_V2_ALG)).toThrow("Key wrap algorithm mismatch");
+  });
+
+  test("a __proto__ metadata key is refused when sealing and opening", () => {
+    const metadata = JSON.parse('{"__proto__":"x"}') as Record<string, string>;
+    expect(Object.keys(metadata)).toEqual(["__proto__"]);
+    expect(() => sealKeyV3(recipient, plaintext, { ...context, metadata })).toThrow("Invalid key wrap context");
+    const wrapped = replaceHeader(sealKeyV3(recipient, plaintext, context), (h) => { h.metadata = metadata; });
+    expect(() => openKeyV3(secret, wrapped, { ...context, metadata })).toThrow("Invalid key wrap context");
   });
 });

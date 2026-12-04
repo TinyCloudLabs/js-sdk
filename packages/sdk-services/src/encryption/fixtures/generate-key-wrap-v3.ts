@@ -6,7 +6,10 @@ import { hkdf } from "@noble/hashes/hkdf";
 import { sha256 } from "@noble/hashes/sha256";
 import { ml_kem768 } from "@noble/post-quantum/ml-kem";
 import { base64Decode, base64Encode, canonicalize, utf8Encode } from "../canonical";
-import { keyWrapV3KemKeyId, keyWrapV3KemPublicKey, readKeyWrapV3, sealKeyV3WithRandomness, type KeyWrapContext } from "../keyWrap";
+import { type KeyWrapContext } from "../keyWrap";
+import {
+  keyWrapV3KemKeyId, keyWrapV3KemPublicKey, readKeyWrapV3, sealKeyV3WithRandomness,
+} from "../keyWrapV3";
 
 const fill = (length: number, byte: number) => new Uint8Array(length).fill(byte);
 const run = (length: number, start: number) => Uint8Array.from({ length }, (_, i) => (start + i) & 0xff);

@@ -125,16 +125,7 @@ export {
   KEY_WRAP_V2_ALG, sealKeyV2, openKeyV2, readKeyWrapV2, isKeyWrapV2,
   assertKeyWrapAlgorithm, assertKeyWrapContext, decryptColumn,
   type KeyWrapContext, type KeyWrapV2Header, type ColumnFormat,
-  KEY_WRAP_V3_ALG, ML_KEM_768_PUBLIC_KEY_BYTES, ML_KEM_768_CIPHERTEXT_BYTES, ML_KEM_768_SEED_BYTES,
-  sealKeyV3, openKeyV3, readKeyWrapV3, isKeyWrapV3, openKeyV1,
-  generateKeyWrapV3KemSeed, keyWrapV3KemPublicKey, keyWrapV3KemKeyId, assertKeyWrapV3KemPublicKey,
-  sealKeyForRecipient, keyWrapRecipientOf,
-  type KeyWrapV3Header, type KeyWrapV3RecipientPublic, type KeyWrapV3RecipientSecret,
-  type KeyWrapRecipientKeys, type KeyWrapV2Fallback, type SealedKey,
+  // The v3 (hybrid ML-KEM) format itself is in "@tinycloud/sdk-services/encryption/key-wrap-v3", so this entry point
+  // carries no ML-KEM code. Only its frame marker check is here.
+  isKeyWrapV3, openKeyV1,
 } from "./keyWrap";
-
-export {
-  KEY_WRAP_V1_ALG, KEY_WRAP_V3_UPGRADE_DEFAULT_ENABLED, upgradeKeyWrapToV3, rewrapKeyToV3, openStoredKeyWrap,
-  type StoredKeyWrap, type StoredKeyWrapAlg, type KeyWrapStore, type KeyWrapUpgradeStatus, type KeyWrapUpgradeResult,
-  type UpgradeKeyWrapInput,
-} from "./keyWrapUpgrade";
