@@ -84,6 +84,11 @@ export interface NetworkDescriptor {
   state: "pending" | "generating" | "active" | "rotating" | "revoked" | "failed";
   /** Base64-encoded network public key. */
   publicEncryptionKey: string;
+  /**
+   * Base64-encoded ML-KEM-768 encapsulation key (1184 bytes) for key wrap v3, when the network has one. Optional: a
+   * node that has not generated one omits it. When present, senders must use v3 (see `keyWrapRecipientOf`).
+   */
+  publicKemKey?: string;
   alg: string;
   keyVersion: number;
   keyBackend: "local-one-of-one" | "dstack" | "threshold";

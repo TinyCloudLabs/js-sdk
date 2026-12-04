@@ -1,5 +1,5 @@
 import type { SharePlacement, SharePlacementParent } from "@tinycloud/sdk-core/share-placement";
-import { decryptColumn, isKeyWrapV2, openKeyV2, sealKeyV2, type ColumnFormat } from "@tinycloud/sdk-services/encryption";
+import { decryptColumn, isKeyWrapV2, isKeyWrapV3, openKeyV2, sealKeyV2, type ColumnFormat } from "@tinycloud/sdk-services/encryption";
 import { createServiceContext } from "./recordingServiceContext";
 import { unrecordedFetchOf } from "./recordingRegistry";
 import { MissingSpacesError, signedCompactUcanExpiry } from "./delegation";
@@ -6705,7 +6705,8 @@ export class TinyCloudNode {
         let ephemeral;
         do {
           ephemeral = wasm.vault_x25519_from_seed(wasm.vault_random_bytes(32));
-        } while (isKeyWrapV2(ephemeral.publicKey));
+          // A v1 wrap starts with its ephemeral key: never one that reads as a TCW2 or TCW3 marker.
+        } while (isKeyWrapV2(ephemeral.publicKey) || isKeyWrapV3(ephemeral.publicKey));
         const shared = wasm.vault_x25519_dh(
           ephemeral.privateKey,
           networkPublicKey,
@@ -6718,6 +6719,8 @@ export class TinyCloudNode {
         return out;
       },
       openWithReceiverKey: (receiverPrivateKey, wrappedKey, expected) => {
+        // v3 (hybrid ML-KEM) wraps are opened only with an ML-KEM key (openKeyV3); a receiver key never guesses.
+        if (isKeyWrapV3(wrappedKey)) throw new Error("V3 key wrap requires an ML-KEM key");
         if (isKeyWrapV2(wrappedKey)) {
           if (!expected) throw new Error("V2 key wrap requires expected context");
           return openKeyV2(receiverPrivateKey, wrappedKey, expected);
