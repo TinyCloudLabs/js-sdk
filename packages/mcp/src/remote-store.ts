@@ -149,7 +149,7 @@ export interface RemoteStoreConfig {
   readonly approvalTtlSeconds: number;
   /** Lifetime of a scoped (task) grant. It asks for no renewal. */
   readonly delegationExpiry: string;
-  /** Lifetime of the signed connection (bootstrap) grant, which may carry an approved renewal lease. Defaults to 30 days. */
+  /** Lifetime of the signed connection (bootstrap) grant, which may carry an approved renewal lease. Defaults to 7 days. */
   readonly bootstrapDelegationExpiry?: string;
   /** Minimum time between the idle sweep's retire requests to the node; defaults to the node's limit of 10 a minute. */
   readonly retireSpacingMs?: number;
