@@ -9,10 +9,10 @@
  * in with an atomic compare-and-swap. Two upgraders on one key: one wins the swap, the other reports a conflict. A crash at any step leaves the old wrap readable; the next run finishes or
  * redoes the work. Running it again on an upgraded key does nothing (idempotent).
  */
+import { KEY_WRAP_V2_ALG, isKeyWrapV2, isKeyWrapV3, openKeyV1, openKeyV2, readKeyWrapV2, type KeyWrapContext } from "./keyWrap";
 import {
-  KEY_WRAP_V2_ALG, KEY_WRAP_V3_ALG, isKeyWrapV2, isKeyWrapV3, openKeyV1, openKeyV2, openKeyV3, readKeyWrapV2, sealKeyV3,
-  type KeyWrapContext, type KeyWrapV3RecipientSecret,
-} from "./keyWrap";
+  KEY_WRAP_V3_ALG, openKeyV3, sealKeyV3, type KeyWrapV3RecipientSecret,
+} from "./keyWrapV3";
 import { x25519 } from "@noble/curves/ed25519";
 import { ml_kem768 } from "@noble/post-quantum/ml-kem";
 

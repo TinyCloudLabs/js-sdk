@@ -3,7 +3,10 @@ import { describe, expect, test } from "bun:test";
 import { gcm } from "@noble/ciphers/aes";
 import { x25519 } from "@noble/curves/ed25519";
 import { randomBytes } from "@noble/hashes/utils";
-import { KEY_WRAP_V2_ALG, KEY_WRAP_V3_ALG, isKeyWrapV3, keyWrapV3KemPublicKey, sealKeyV2, sealKeyV3, type KeyWrapContext } from "./keyWrap";
+import { KEY_WRAP_V2_ALG, isKeyWrapV3, sealKeyV2, type KeyWrapContext } from "./keyWrap";
+import {
+  KEY_WRAP_V3_ALG, keyWrapV3KemPublicKey, sealKeyV3,
+} from "./keyWrapV3";
 import {
   KEY_WRAP_V1_ALG, KEY_WRAP_V3_UPGRADE_DEFAULT_ENABLED, openStoredKeyWrap, rewrapKeyToV3, upgradeKeyWrapToV3,
   type KeyWrapStore, type StoredKeyWrap,
