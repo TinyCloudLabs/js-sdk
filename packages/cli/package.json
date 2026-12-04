@@ -52,7 +52,7 @@
     "siwe": "^3.0.0"
   },
   "devDependencies": {
-    "@tinycloud/courier": "0.10.1",
+    "@tinycloud/courier": "0.10.2",
     "@tinycloud/replica": "0.4.9",
     "@types/node": "^20",
     "tsup": "^8.0.0",
