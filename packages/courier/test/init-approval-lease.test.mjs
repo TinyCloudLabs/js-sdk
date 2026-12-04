@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
-import { AGENT_GRANT_EXPIRY, COURIER_DEFAULT_LEASE_SECONDS, COURIER_MAX_LEASE_SECONDS } from '../dist/keys.js';
-import { AGENT_GRANT_MAX_MS } from '../dist/authority.js';
+import { AGENT_GRANT_EXPIRY, AGENT_GRANT_MAX_EXPIRY, COURIER_DEFAULT_LEASE_SECONDS, COURIER_MAX_LEASE_SECONDS } from '../dist/keys.js';
+import { AGENT_GRANT_MAX_MS, durationMs } from '../dist/authority.js';
 import { renewalLeaseFor } from '../dist/grant-request.js';
 import { loadOwnerEpisode, OWNER_ASK_AHEAD_MS, preflightOwner } from '../dist/interim-owner.js';
 import { readHome, homeFile, readySpace, scenario, stubSpaceProbe, DAY } from './support/approval-fixture.mjs';
@@ -10,7 +10,7 @@ import { readHome, homeFile, readySpace, scenario, stubSpaceProbe, DAY } from '.
 // TC-3522: the approval link asks the owner for a renewal lease by default. The owner may answer with a grant that ends at its
 // expiry; that answer is kept and the automatic re-approval does not ask for a lease again.
 
-const GRANT_SECONDS = AGENT_GRANT_MAX_MS / 1000;
+const GRANT_SECONDS = durationMs(AGENT_GRANT_EXPIRY) / 1000;
 const days = (seconds) => `${seconds / 86_400}d`;
 const usage = (error) => error?.code === 'usage';
 const askedLease = async (fx, link) => (await fx.openRequest(link)).renewal;
@@ -142,4 +142,23 @@ scenario('an automatic request made without a lease, by a Courier that asked for
   assert.equal(third.approvalUrl, again.approvalUrl, 'asked again once, then the new request is kept');
   assert.equal(loadOwnerEpisode().phase, 'requested');
   assert.equal(fx.created.length, 3);
+});
+
+test('the default grant is 7 days, --expiry may ask for up to 30, and the default lease outlasts either', () => {
+  assert.equal(AGENT_GRANT_EXPIRY, '7d');
+  assert.equal(AGENT_GRANT_MAX_EXPIRY, '30d');
+  assert.equal(durationMs(AGENT_GRANT_MAX_EXPIRY), AGENT_GRANT_MAX_MS);
+  const max = AGENT_GRANT_MAX_MS / 1000;
+  assert.equal(renewalLeaseFor(undefined, max), COURIER_DEFAULT_LEASE_SECONDS);
+  assert.throws(() => renewalLeaseFor(days(max), max), usage);
+});
+
+scenario('--expiry above 30 days is refused before any request; 30 days is asked for as given', async ({ fx, courier, request }) => {
+  const over = await courier('--request', '--expiry', '31d');
+  assert.notEqual(over.code, 0);
+  assert.match(over.stderr, /at most 30d/);
+  assert.equal(fx.created.length, 0);
+  const longest = await request('--expiry', '30d');
+  assert.equal((await fx.openRequest(longest.openkeyUrl)).grantLifetimeSeconds, 30 * 86_400);
+  assert.deepEqual(await askedLease(fx, longest.openkeyUrl), { version: 1, leaseLifetimeSeconds: COURIER_DEFAULT_LEASE_SECONDS });
 });

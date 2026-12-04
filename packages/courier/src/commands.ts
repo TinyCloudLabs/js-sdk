@@ -11,7 +11,7 @@ import type { PortableDelegation } from '@tinycloud/node-sdk';
 import { cmd, tcCmd } from './program.js';
 import { initRequestNextLine } from './next-line.js';
 import { CourierError, CourierPending, errInfo } from './errors.js';
-import { AGENT_GRANT, AGENT_GRANT_EXPIRY, COURIER_SPACE, DEFAULT_HOST, EXT, k } from './keys.js';
+import { AGENT_GRANT, AGENT_GRANT_EXPIRY, AGENT_GRANT_MAX_EXPIRY, COURIER_SPACE, DEFAULT_HOST, EXT, k } from './keys.js';
 import {
   loadProfile, saveProfile, withProfileTransaction, assertNotPaired, getPeer, profileDir, profileExists, loadKey, saveKey,
   type AgentKey, type Profile, type ProfileSave, type StoredPeer,
@@ -103,7 +103,7 @@ export async function cmdInit(args: ParsedArgs) {
   const handleFlag = initValue(args, 'handle');
   const expiry = args.get('expiry') ?? AGENT_GRANT_EXPIRY;
   const expiryMs = durationMs(expiry);
-  if (!expiryMs || expiryMs > AGENT_GRANT_MAX_MS) fail('usage', `--expiry must be a duration such as 7d, at most ${AGENT_GRANT_EXPIRY}.`);
+  if (!expiryMs || expiryMs > AGENT_GRANT_MAX_MS) fail('usage', `--expiry must be a duration such as 7d, at most ${AGENT_GRANT_MAX_EXPIRY}.`);
   // A renewal lease travels only in the signed approval request (--request, --wait): a pasted code or grant file cannot carry one.
   const renewFlag = initValue(args, 'renew');
   if (renewFlag !== undefined && !args.has('request') && !args.has('wait') && !args.has('resume')) {

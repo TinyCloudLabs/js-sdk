@@ -63,7 +63,7 @@ function buildSiwe(expirationTime: string | null): string {
   return lines.join("\n");
 }
 
-const futureExpiry = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+const futureExpiry = new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString();
 
 function makeFakeSessionManager(): ISessionManager {
   const keys = new Set<string>();

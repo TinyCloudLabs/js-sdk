@@ -40,16 +40,16 @@ const SIGNED_READ_URL_MS = 5 * 60 * 1000; // 5 minutes
  * Length tracks how long the user/agent is expected to be working
  * without re-prompt.
  *
- * Sized at 7 days, matching CLI OpenKey login, `auth request` and share
- * links. Long-running services and agents that need longer set
- * `sessionExpirationMs` explicitly. Delegations minted from a session are
+ * Sized at 24 hours. The CLI login, share links and app delegations keep
+ * their own longer defaults. Long-running services and agents that need
+ * longer set `sessionExpirationMs` explicitly. Delegations minted from a session are
  * still bounded by it (TinyCloud Node enforces child expiry <= parent
  * expiry).
  *
  * Use for: TinyCloudNode session expiry, runtime permission grants
  * (which are capped by the session anyway).
  */
-const SESSION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const SESSION_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 /**
  * Ad-hoc third-party delegations the caller often forgets to revoke.
@@ -62,8 +62,8 @@ const SESSION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const SHARE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 /**
- * Manifest-declared delegations for installed apps. Same length as a
- * session; an app that needs longer sets the manifest `expiry`.
+ * Manifest-declared delegations for installed apps: 7 days. An app that
+ * needs longer sets the manifest `expiry`.
  *
  * Use for: manifest `expiry` defaults.
  */

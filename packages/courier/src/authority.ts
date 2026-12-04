@@ -2,7 +2,7 @@ import { extractSiweExpiration } from '@tinycloud/node-sdk';
 import type { PermissionEntry } from '@tinycloud/node-sdk';
 import { SiweMessage } from '@tinycloud/sdk-core';
 import { CourierError } from './errors.js';
-import { AGENT_GRANT, AGENT_GRANT_EXPIRY, peerReadPermissions } from './keys.js';
+import { AGENT_GRANT, AGENT_GRANT_MAX_EXPIRY, peerReadPermissions } from './keys.js';
 import { PEER_DELEGATION_EXPIRY } from './pairing.js';
 
 const DAY_MS = 24 * 3600 * 1000;
@@ -16,7 +16,7 @@ export function durationMs(value: string): number | undefined {
   return Number.isFinite(duration) ? duration : undefined;
 }
 
-export const AGENT_GRANT_MAX_MS = durationMs(AGENT_GRANT_EXPIRY)!;
+export const AGENT_GRANT_MAX_MS = durationMs(AGENT_GRANT_MAX_EXPIRY)!;
 export const PEER_DELEGATION_MAX_MS = durationMs(PEER_DELEGATION_EXPIRY)!;
 export const CLOCK_SKEW_MS = 5 * 60 * 1000;
 

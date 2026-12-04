@@ -48,7 +48,7 @@ function auth(extra: Partial<ConstructorParameters<typeof NodeUserAuthorization>
 const genericWarnings = () =>
   warn.mock.calls.filter(([message]) => String(message).startsWith("TinyCloud: this app signed in without a manifest"));
 
-test("a sign-in that declares nothing signs only the app's own folder, for 7 days", async () => {
+test("a sign-in that declares nothing signs only the app's own folder, for 24 hours", async () => {
   const before = Date.now();
   const session = await auth().signIn();
   const resources = Object.keys(extractRecapAttenuations(session.siwe!)).map((uri) => uri.replace(/^.*?:(?=[a-z]+\/)/, ""));
@@ -58,8 +58,8 @@ test("a sign-in that declares nothing signs only the app's own folder, for 7 day
     "applications/sql/com.example.notes_8443/",
   ]);
   const expiry = new Date(new SiweMessage(session.siwe!).expirationTime!).getTime();
-  expect(expiry - before).toBeGreaterThan(7 * DAY_MS - 60_000);
-  expect(expiry - before).toBeLessThanOrEqual(7 * DAY_MS + 60_000);
+  expect(expiry - before).toBeGreaterThan(DAY_MS - 60_000);
+  expect(expiry - before).toBeLessThanOrEqual(DAY_MS + 60_000);
 });
 
 test("each generic sign-in warns once, on the plain and the prepared path", async () => {

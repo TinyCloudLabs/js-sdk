@@ -972,7 +972,7 @@ export interface TinyCloudNodeConfig {
   domain?: string;
   /** SIWE URI (default: `https://<domain>`). web-sdk defaults it to the page origin when domain is derived from the window. */
   uri?: string;
-  /** Session expiration time in milliseconds (default: 7 days, `EXPIRY.SESSION_MS`) */
+  /** Session expiration time in milliseconds (default: 24 hours, `EXPIRY.SESSION_MS`) */
   sessionExpirationMs?: number;
   /** Whether to automatically create space if it doesn't exist (default: false) */
   autoCreateSpace?: boolean;
@@ -1088,7 +1088,7 @@ function resolveNotBeforeSecs(notBefore: Date | undefined, expiration: Date, now
  *
  * `expiry` accepts either an ms-format duration string (e.g. `"7d"`, `"1h"`)
  * or a raw number of milliseconds. When omitted, the default is
- * `EXPIRY.SESSION_MS` (7 days), still capped at the session's own expiry.
+ * `EXPIRY.SESSION_MS` (24 hours), still capped at the session's own expiry.
  *
  * `forceWalletSign` bypasses the derivability check and sends the
  * delegation through the legacy wallet-signed SIWE path, which always
@@ -1105,7 +1105,7 @@ function resolveNotBeforeSecs(notBefore: Date | undefined, expiration: Date, now
  */
 export interface DelegateToOptions {
   /**
-   * Override expiry. ms-format string ("7d", "1h") or raw milliseconds. Default 7 d (`EXPIRY.SESSION_MS`). When any entry is
+   * Override expiry. ms-format string ("7d", "1h") or raw milliseconds. Default 24 h (`EXPIRY.SESSION_MS`). When any entry is
    * an encryption grant on a secret's key (or keys under `secrets`), the default is 1 h and an expiry over 7 d is capped to
    * 7 d (TC-3801); the returned `delegation.expiry` is the expiry signed.
    */
@@ -7282,7 +7282,7 @@ export class TinyCloudNode {
    * @internal
    */
   private getSessionExpiry(): Date {
-    // Default to the SESSION tier (7 days) if not explicitly set
+    // Default to the SESSION tier (24 hours) if not explicitly set
     const expirationMs = this.config.sessionExpirationMs ?? DEFAULT_SESSION_EXPIRATION_MS;
     return new Date(Date.now() + expirationMs);
   }
