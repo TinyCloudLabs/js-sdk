@@ -5,9 +5,7 @@
     "@tinycloud/courier"
   ],
   "baselines": {
-    "@tinycloud/courier": "0.10.1"
-  },
-  "expect": {
     "@tinycloud/courier": "0.10.2"
-  }
+  },
+  "expect": {}
 }
