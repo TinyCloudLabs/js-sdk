@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { profilePath, withTinyCloudStateRoot } from "@tinycloud/operations/state";
-import { DEFAULT_HOST } from "../config/constants.js";
+import { CLI_DEFAULT_SESSION_EXPIRY_MS, DEFAULT_HOST } from "../config/constants.js";
 
 const testHome = await mkdtemp(join(tmpdir(), "tc858-auth-mocks-"));
 afterAll(async () => { await rm(testHome, { recursive: true, force: true }); });
@@ -2641,6 +2641,34 @@ describe("auth grant on a local-key profile signs entries beyond the preset with
     expect(stderr).not.toContain("--yes");
     expect(recorded.errors).toEqual([]);
     expect(recorded.grantedRequests).toHaveLength(1);
+  });
+
+  test("a request with no lifetime is signed for the CLI default of 7 days, as the scope text says", async () => {
+    const source = await writeBeyondPresetRequest();
+
+    const { stderr } = await grantWith([source], { stdin: false, stdout: false, stderr: false });
+
+    expect(recorded.errors).toEqual([]);
+    expect(recorded.grantedExpiries).toEqual([CLI_DEFAULT_SESSION_EXPIRY_MS]);
+    expect(CLI_DEFAULT_SESSION_EXPIRY_MS).toBe(7 * 24 * 60 * 60 * 1000);
+    expect(stderr).toContain("7 days");
+  });
+
+  test("a request that names a lifetime is signed for that lifetime", async () => {
+    const source = join(tempDir, "named-lifetime.json");
+    await writeFile(source, JSON.stringify({
+      kind: "tinycloud.auth.request",
+      version: 1,
+      requestId: "req_named_lifetime",
+      sessionDid: "did:key:z6MkSession",
+      requestedExpiry: "2d",
+      requested: [{ service: "tinycloud.kv", space: "applications", path: "xyz.example.app/", actions: ["tinycloud.kv/del"] }],
+    }), "utf8");
+
+    await grantWith([source], { stdin: false, stdout: false, stderr: false });
+
+    expect(recorded.errors).toEqual([]);
+    expect(recorded.grantedExpiries).toEqual(["2d"]);
   });
 });
 

@@ -7,10 +7,13 @@ export const EXT = 'https://tinycloud.xyz/ext/courier/v0';
 export const DEFAULT_HOST = 'https://node.tinycloud.xyz';
 /** Must equal @tinycloud/bootstrap AGENTS_SPACE; created at TinyCloud onboarding, never by Courier. */
 export const COURIER_SPACE = 'agents';
-export const AGENT_GRANT_EXPIRY = '30d';
+/** The agent grant `init` asks for when `--expiry` names none. */
+export const AGENT_GRANT_EXPIRY = '7d';
+/** The longest agent grant `--expiry` may name. */
+export const AGENT_GRANT_MAX_EXPIRY = '30d';
 /**
  * The renewal lease `init --request` asks the owner for unless `--renew` names one, in seconds. A lease counts from the
- * owner's approval, so it must outlast the AGENT_GRANT_EXPIRY grant to add any time.
+ * owner's approval, so it must outlast the AGENT_GRANT_EXPIRY grant (and the AGENT_GRANT_MAX_EXPIRY one) to add any time.
  */
 export const COURIER_DEFAULT_LEASE_SECONDS = 90 * 86_400;
 /** The longest lease `--renew` may name: 90 days (Sam, 2026-11-22: "up to 90 days"), below OpenKey's one-year limit. */

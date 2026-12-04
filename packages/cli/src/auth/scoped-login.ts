@@ -67,7 +67,7 @@ export function expiryLimit(expiry: RequestedExpiry): number {
 
 /**
  * Latest signed expiry when no `--expiry` was given: the CLI's default login lifetime (`CLI_DEFAULT_SESSION_EXPIRY_MS`,
- * 30 days) from now, plus the same clock-skew allowance, evaluated when the approval arrives.
+ * 7 days) from now, plus the same clock-skew allowance, evaluated when the approval arrives.
  */
 export function defaultExpiryLimit(): number {
   return Date.now() + CLI_DEFAULT_SESSION_EXPIRY_MS + CLOCK_SKEW_MS;

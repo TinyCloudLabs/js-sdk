@@ -167,7 +167,7 @@ const SECRET_KEY_RESOURCE = /^urn:tinycloud:encryption:[^/]+\/secrets(?:\/|$)/;
 // so any such import brings all of it, about 0.9 MB, into the chunk. These two are copies, pinned to sdk-core by a test;
 // expandPermissionEntries comes from the root bundle (see permissionExpansion.ts).
 /** sdk-core expiry.ts `EXPIRY.SESSION_MS`. */
-const SESSION_MS = 7 * DAY_MS;
+const SESSION_MS = DAY_MS;
 /** sdk-core manifest.ts `SERVICE_SHORT_TO_LONG`. */
 const SERVICE_SHORT_TO_LONG: Readonly<Record<string, string>> = {
   kv: "tinycloud.kv",

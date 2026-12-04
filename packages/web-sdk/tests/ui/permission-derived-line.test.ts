@@ -114,7 +114,7 @@ describe("the derived line for TinyChat's bot-history key", () => {
   test("the lifetimes it states are the node's", () => {
     expect(SECRET_KEY_GRANT_DEFAULT_MS).toBe(60 * 60_000);
     expect(SECRET_KEY_GRANT_MAX_MS).toBe(7 * DAY_MS);
-    expect(EXPIRY.SESSION_MS).toBe(7 * DAY_MS);
+    expect(EXPIRY.SESSION_MS).toBe(DAY_MS);
   });
 });
 
@@ -154,7 +154,7 @@ describe("derived lines for other requests", () => {
     const root = render({ additional: [{ service: "tinycloud.encryption", path: NETWORK, actions: ["decrypt"] }] });
 
     expect(lines(root)).toEqual([
-      "Decrypt data encrypted to the whole encryption network default, not just one key, for up to 7 days.",
+      "Decrypt data encrypted to the whole encryption network default, not just one key, for up to 1 day.",
     ]);
   });
 
@@ -234,7 +234,7 @@ describe("hidden characters in the request", () => {
     });
 
     expect(lines(root)).toEqual([
-      "Read and use “sy\\u{0007}nc” on everything under items\\u{200B}/ in the de\\u{2066}fault space, for up to 7 days.",
+      "Read and use “sy\\u{0007}nc” on everything under items\\u{200B}/ in the de\\u{2066}fault space, for up to 1 day.",
     ]);
     expect(root.innerHTML).not.toMatch(/[\u0007\u200B\u2066]/);
   });
@@ -302,11 +302,11 @@ describe("the stated lifetime is the node's, and the longer one on any doubt", (
     });
   }
 
-  test("a shape the node does not treat as a secret's key gets 7 days, never the 1-hour default", () => {
+  test("a shape the node does not treat as a secret's key gets the 24-hour session default, never the 1-hour default", () => {
     for (const path of [`${NETWORK}/secrets`, `${NETWORK}/secrets/`, `${NETWORK}/secrets/API_KEY`]) {
-      expect(lines(render({ additional: [encryption(path)] }))[0]).toEndWith("for up to 7 days.");
+      expect(lines(render({ additional: [encryption(path)] }))[0]).toEndWith("for up to 1 day.");
     }
     expect(lines(render({ additional: [{ service: "encryption", path: KEY, actions: ["decrypt"] }] }))[0])
-      .toEndWith("for up to 7 days.");
+      .toEndWith("for up to 1 day.");
   });
 });

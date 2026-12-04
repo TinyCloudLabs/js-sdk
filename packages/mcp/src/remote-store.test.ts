@@ -223,10 +223,10 @@ test("every account's connection request shares the address's requester and name
   expect(a.request.targetDid).toBe(a.sessionDid);
   expect(b.request.targetDid).toBe(b.sessionDid);
   expect(a.request.targetDid).not.toBe(b.request.targetDid);
-  // The connection ask OpenKey verifies is what the signed request carries: standing, 30 days, a 90 day lease.
+  // The connection ask OpenKey verifies is what the signed request carries: standing, 7 days, a 90 day lease.
   expect(a.request).toMatchObject({
     purpose: "standing",
-    grantLifetimeSeconds: 30 * 86_400,
+    grantLifetimeSeconds: 7 * 86_400,
     renewal: { version: 1, leaseLifetimeSeconds: BOOTSTRAP_LEASE_SECONDS },
   });
 });

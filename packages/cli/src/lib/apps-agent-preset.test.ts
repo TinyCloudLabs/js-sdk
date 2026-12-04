@@ -215,9 +215,13 @@ describe("matchAppsAgentRequest (the owner side)", () => {
   });
 
   test("a different lifetime is not the preset", () => {
-    for (const expiry of ["365d", "30d", "1d", "8d", undefined, "forever"]) {
+    for (const expiry of ["365d", "30d", "1d", "8d", "forever"]) {
       expect(matchAppsAgentRequest(asRequested("read"), expiry, OWNER_SPACE)).toBeUndefined();
     }
+  });
+
+  test("no lifetime is the CLI default, 7 days, which is the preset's", () => {
+    expect(matchAppsAgentRequest(asRequested("read"), undefined, OWNER_SPACE)).toEqual({ mode: "read", appIds: [] });
   });
 
   test("a different permission, path, action, caveat or per-entry lifetime is not the preset", () => {
@@ -310,8 +314,8 @@ describe("describeGrantScope: the text follows what will be signed", () => {
   });
 
   test("a request with no lifetime says it is the default", () => {
-    const { text } = describeGrantScope(asRequested("read"), undefined, OWNER_SPACE);
-    expect(text).toContain("30 days");
+    const { text } = describeGrantScope(asRequested("read").slice(0, 1), undefined, OWNER_SPACE);
+    expect(text).toContain("7 days");
     expect(text).toContain("no lifetime was requested");
   });
 

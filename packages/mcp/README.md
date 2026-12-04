@@ -357,7 +357,7 @@ call is answered with 500 `server_error`.
 The account owner can see the hosted MCP's delegation, and revoke it, on the
 account site at https://account.tinycloud.xyz/delegations.
 
-`TC_MCP_BOOTSTRAP_DELEGATION_EXPIRY` (default `30d`) is the longest lifetime
+`TC_MCP_BOOTSTRAP_DELEGATION_EXPIRY` (default `7d`) is the longest lifetime
 the signed, server-bound connection request asks for. The owner chooses the
 actual lifetime on OpenKey's approval screen, and it may be shorter. The
 request is signed as standing access and offers a renewal lease of up to 90

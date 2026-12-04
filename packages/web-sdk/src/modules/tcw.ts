@@ -310,7 +310,7 @@ export interface Config extends ClientConfig {
    */
   spaceCreationTimeoutMs?: number;
 
-  /** Session expiration time in milliseconds (default: 7 days, `EXPIRY.SESSION_MS`) */
+  /** Session expiration time in milliseconds (default: 24 hours, `EXPIRY.SESSION_MS`) */
   sessionExpirationMs?: number;
 
   /** Persist browser sessions so signIn() can restore before prompting. Default true. */
