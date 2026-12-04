@@ -660,7 +660,7 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
     .option("--no-popup", "Print the OpenKey URL without opening a browser")
     .option("--method <method>", "Authentication method: local or openkey")
     .option("--manifest <fileOrBase64>", `Request only this manifest's permissions (one space, plus raw encryption network entries such as a secrets decrypt grant); ${SHARE_PUBLISHING_MANIFEST_REF} covers \`${CLI_NAME} share publish\``)
-    .option("--expiry <duration>", `OpenKey session lifetime, e.g. 1h or 7d (with --manifest: default 1h, or 7d for ${SHARE_PUBLISHING_MANIFEST_REF} so Share links keep their 7-day life; device login: at most 30d, default 30d)`)
+    .option("--expiry <duration>", `OpenKey session lifetime, e.g. 1h or 7d (with --manifest: default 1h, or 7d for ${SHARE_PUBLISHING_MANIFEST_REF} so Share links keep their 7-day life; device login: default 7d, at most 30d)`)
     .option("--renew <duration>", "Ask the owner to let this sign-in renew itself for up to this long after approval, for example 30d. Default 30d, or none when the sign-in asks for encryption or secrets permissions. Must be longer than --expiry and at most 90d. The owner can approve it without renewal.")
     .option("--no-renew", "Ask for a sign-in that ends at its --expiry, with no renewal")
     .option("--owner <did>", "Sign in as this owner (did:pkh:eip155:CHAIN:ADDRESS): OpenKey preselects that key, e.g. one that is not the account's primary key, and an approval by any other identity is refused. With --manifest, also names the secrets owner for a manifest's `secrets` on a profile with no recorded owner")
@@ -1523,7 +1523,10 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
                 expiryOption: parsed.requestedExpiry,
               });
             }
-            return grantAuthRequest(signer, resolvedRequest);
+            // No --expiry: the CLI's own default (7 days), which is also what the scope text tells the owner, never the
+            // SDK's shorter session default. A secret's own key keeps its own default (see withExactKeyNode).
+            const grantExpiry = parsed.requestedExpiry ?? (keyEntries.length === 0 ? CLI_DEFAULT_SESSION_EXPIRY_MS : undefined);
+            return grantAuthRequest(signer, resolvedRequest, grantExpiry === undefined ? undefined : { expiry: grantExpiry });
           };
           grant = keyEntries.length === 0
             ? await signWith(node)

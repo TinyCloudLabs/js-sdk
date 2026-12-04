@@ -8,7 +8,7 @@ import {
 } from "node:crypto";
 import type { PermissionEntry } from "@tinycloud/node-sdk";
 import { publicJwk } from "@tinycloud/sdk-core";
-import { DEFAULT_CHAIN_ID, DEFAULT_OPENKEY_DEVICE_API_HOST, ExitCode } from "../config/constants.js";
+import { CLI_DEFAULT_SESSION_EXPIRY_MS, DEFAULT_CHAIN_ID, DEFAULT_OPENKEY_DEVICE_API_HOST, ExitCode } from "../config/constants.js";
 import type { ProfileConfig } from "../config/types.js";
 import { CLIError } from "../output/errors.js";
 import { assertNoCaveatLimits } from "../lib/caveat-refusal.js";
@@ -452,7 +452,8 @@ export async function acquireDeviceDelegation(input: DeviceAuthorizationInput): 
       ExitCode.USAGE_ERROR,
     );
   }
-  const expiry = input.expiry ?? { durationMs: DEVICE_DELEGATION_MAX_SECONDS * 1000 };
+  // No --expiry: the CLI default login lifetime (7 days). --expiry may ask for up to the 30-day device maximum.
+  const expiry = input.expiry ?? { durationMs: CLI_DEFAULT_SESSION_EXPIRY_MS };
   const ttlSeconds = Math.floor(expiry.durationMs / 1000);
   if (!Number.isSafeInteger(ttlSeconds) || ttlSeconds < 60 || ttlSeconds > DEVICE_DELEGATION_MAX_SECONDS) {
     throw new CLIError("INVALID_EXPIRY", "Device authorization --expiry must be between 1 minute and 30 days.", ExitCode.USAGE_ERROR);
@@ -608,7 +609,7 @@ export async function loginWithDeviceAuthorization(input: Omit<DeviceAuthorizati
   const permissions = scopedLoginPermissions(input.permissions);
   // Early refusal on the request; the commit re-checks the approved scope.
   if (input.replaceSession !== true) {
-    const estimatedExpiry = new Date(Date.now() + (input.expiry?.durationMs ?? DEVICE_DELEGATION_MAX_SECONDS * 1000)).toISOString();
+    const estimatedExpiry = new Date(Date.now() + (input.expiry?.durationMs ?? CLI_DEFAULT_SESSION_EXPIRY_MS)).toISOString();
     assertSessionReplaceable(input.profileName, snapshot, expectedOwner, permissions, estimatedExpiry);
   }
   const key = snapshot.key ?? generateKey().jwk;

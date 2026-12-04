@@ -162,3 +162,13 @@ scenario('--expiry above 30 days is refused before any request; 30 days is asked
   assert.equal((await fx.openRequest(longest.openkeyUrl)).grantLifetimeSeconds, 30 * 86_400);
   assert.deepEqual(await askedLease(fx, longest.openkeyUrl), { version: 1, leaseLifetimeSeconds: COURIER_DEFAULT_LEASE_SECONDS });
 });
+
+test('init help shows the 7-day default grant and the 30-day limit', async () => {
+  const { main } = await import('../dist/main.js');
+  const { captureStdout } = await import('./support/approval-fixture.mjs');
+  const { result, stdout } = await captureStdout(() => main(['--help'], { prog: 'courier' }));
+  assert.equal(result, 0);
+  assert.match(stdout, /\[--expiry 7d\]/);
+  assert.doesNotMatch(stdout, /--expiry 30d/);
+  assert.match(stdout, /--expiry is the grant's lifetime \(default 7d, at most 30d\)/);
+});
