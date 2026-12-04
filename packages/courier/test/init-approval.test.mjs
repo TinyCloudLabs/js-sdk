@@ -37,12 +37,12 @@ scenario('init --request prints the short link in the existing JSON shape and sa
   assert.match(printed.openkeyUrl, /^https:\/\/openkey\.so\/a\/[a-z2-7]{26}#v=4&k=[A-Za-z0-9_-]+&c=[A-Za-z0-9_-]+$/);
   assert.equal('d' in printed.publicJwk, false);
   assert.deepEqual(printed.permissions, AGENT_GRANT);
-  assert.equal(printed.expiry, '30d');
+  assert.equal(printed.expiry, '7d');
   assert.equal(printed.space, 'agents');
   assert.equal(await request().then((again) => again.openkeyUrl), printed.openkeyUrl);
 });
 
-scenario('the stored approval request is bound to the agent key, exact AGENT_GRANT permissions and a 30 day lifetime', async ({ fx, request }) => {
+scenario('the stored approval request is bound to the agent key, exact AGENT_GRANT permissions and a 7 day lifetime', async ({ fx, request }) => {
   const printed = await request();
   assert.equal(fx.created.length, 1);
   const sealed = await fx.openRequest(printed.openkeyUrl);
@@ -54,7 +54,7 @@ scenario('the stored approval request is bound to the agent key, exact AGENT_GRA
   assert.equal(sealed.nodeOrigin, printed.host);
   assert.deepEqual(sealed.permissions, AGENT_GRANT);
   assert.ok(sealed.permissions.some((entry) => entry.service === 'tinycloud.hooks' && entry.actions.includes('tinycloud.hooks/subscribe')));
-  assert.equal(sealed.grantLifetimeSeconds, 2_592_000);
+  assert.equal(sealed.grantLifetimeSeconds, 604_800);
   // The relay key in the request is the one whose private half the pending record keeps.
   const relay = createECDH('prime256v1');
   relay.setPrivateKey(Buffer.from(pendingFile().relayPrivateKey, 'base64url'));
@@ -78,10 +78,10 @@ scenario('a second --request reuses the pending request; a different lifetime or
   const again = await request();
   assert.equal(again.openkeyUrl, first.openkeyUrl);
   assert.equal(fx.created.length, 1);
-  const shorter = await request('--expiry', '7d');
+  const shorter = await request('--expiry', '3d');
   assert.notEqual(shorter.openkeyUrl, first.openkeyUrl);
   assert.equal(fx.created.length, 2);
-  assert.equal((await fx.openRequest(shorter.openkeyUrl)).grantLifetimeSeconds, 604_800);
+  assert.equal((await fx.openRequest(shorter.openkeyUrl)).grantLifetimeSeconds, 259_200);
   assert.equal(pendingFile().requestId, requestId(shorter.openkeyUrl));
   const rotated = await request('--rotate-key');
   assert.notEqual(rotated.did, first.did);

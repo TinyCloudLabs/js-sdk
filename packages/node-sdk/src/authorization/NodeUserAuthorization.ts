@@ -330,7 +330,7 @@ export interface NodeUserAuthorizationConfig {
    * `capabilityRequest` is set, sign-in uses {@link genericAppManifest}.
    */
   defaultActions?: Record<string, Record<string, string[]>>;
-  /** Session expiration time in milliseconds (default: 7 days, `EXPIRY.SESSION_MS`) */
+  /** Session expiration time in milliseconds (default: 24 hours, `EXPIRY.SESSION_MS`) */
   sessionExpirationMs?: number;
   /** Automatically create space if it doesn't exist (default: false) */
   autoCreateSpace?: boolean;

@@ -979,7 +979,7 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
     .option("--manifest <fileOrBase64>", "Manifest file, base64:<json>, or raw base64 JSON")
     .option(
       "--expiry <duration>",
-      "Grant lifetime (e.g. 1h, 7d). Defaults to 30d and never outlasts your session.",
+      "Grant lifetime (e.g. 1h, 7d). Defaults to 7d and never outlasts your session.",
     )
     .option("--emit [file]", "Emit the request artifact to stdout, or write it to file when provided")
     .option("--grant", "Grant the requested permissions immediately with this owner profile")
@@ -2974,7 +2974,7 @@ async function refreshPreparedOpenKeySession(params: {
  * so makes it accept and sign with the picked expiry. The CLI ceiling is handed to the SDK too, read when the approval
  * arrives, so an above-ceiling pick is refused before any session is activated; `verifyScopedLogin` still checks an
  * explicit `--expiry` afterwards. The ceiling is `--expiry` + the clock-skew allowance, or, without `--expiry`, the SDK's
- * default 30 day session request + the same allowance, so the default request is held as tightly as an explicit one.
+ * default 7 day session request + the same allowance, so the default request is held as tightly as an explicit one.
  * The SDK checks every other field of the signed message as before.
  */
 function preparedSignInOptions(expiry: RequestedExpiry | undefined) {

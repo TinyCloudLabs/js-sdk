@@ -37,14 +37,14 @@ const SCOPED_AUTHORITY = {
   },
 } as const;
 
-test("the signed connection request is standing, asks for up to 30 days and a 90 day lease, and reaches no secrets; a scoped task request is 1 hour with no lease and no purpose", async () => {
+test("the signed connection request is standing, asks for up to 7 days and a 90 day lease, and reaches no secrets; a scoped task request is 1 hour with no lease and no purpose", async () => {
   const { store, openkey } = await storeWith({ delegationExpiry: "1h" });
   const requester = await ownerDid(REQUESTER_KEY);
 
   const connect = await store.connectStatus("openkey-user-a", [requester]);
   const bootstrap = (await openkey.requestFor(await store.approvalLink(stateOf(connect.approvalUrl!)))).request;
   // The request carries the signed maximums. What the owner approves, and whether the lease stays ticked, is OpenKey's screen.
-  expect(bootstrap.grantLifetimeSeconds).toBe(30 * DAY);
+  expect(bootstrap.grantLifetimeSeconds).toBe(7 * DAY);
   expect(bootstrap.purpose).toBe("standing");
   expect(bootstrap.renewal).toEqual({ version: 1, leaseLifetimeSeconds: 90 * DAY });
   expect(BOOTSTRAP_LEASE_SECONDS).toBe(90 * DAY);

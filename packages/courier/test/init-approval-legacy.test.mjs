@@ -58,6 +58,6 @@ scenario('with an open request and no flags, --request reprints the same link (r
   const first = await request();
   assert.equal((await request()).openkeyUrl, first.openkeyUrl);
   assert.equal(fx.created.length, 1);
-  assert.notEqual((await request('--expiry', '7d')).openkeyUrl, first.openkeyUrl);
+  assert.notEqual((await request('--expiry', '3d')).openkeyUrl, first.openkeyUrl);
   assert.equal(fx.created.length, 2);
 });
