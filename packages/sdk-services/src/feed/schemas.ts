@@ -77,6 +77,16 @@ export const feedCardSchema: z.ZodType<FeedCard> = z.object({
   choices: z.array(feedChoiceSchema).optional(),
   urgency: z.number().finite(), createdAt: z.string().min(1), payload: z.record(z.unknown()).optional(),
 });
+/**
+ * A card as read back from storage. Writes refuse malformed edit settings (storeFeedCard), but a row written by an
+ * older SDK or a raw write may still carry one: reading it must not fail the whole page. The edit is kept as stored and
+ * `feedChoiceEdit` reports it as malformed (null), so no reader treats that choice as editable.
+ */
+export const feedStoredCardSchema: z.ZodType<FeedCard> = z.object({
+  ...identity, kind: z.string().min(1), needsResponse: z.boolean(), title: z.string(), body: z.string(),
+  choices: z.array(z.object({ id: z.string().min(1), label: z.string(), edit: z.unknown().optional() })).optional(),
+  urgency: z.number().finite(), createdAt: z.string().min(1), payload: z.record(z.unknown()).optional(),
+}) as z.ZodType<FeedCard>;
 export const newFeedResponseSchema: z.ZodType<NewFeedResponse> = z.object({
   ...identity, responseId: z.string().min(1), kind: z.enum(["answer", "followup"]),
   choiceId: z.string().min(1).optional(), text: z.string().optional(),
