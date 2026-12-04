@@ -20,6 +20,7 @@ export default defineConfig({
     "encryption/index": "src/encryption/index.ts",
     "encryption/resource": "src/encryption/resource.ts",
     "encryption/named-keys": "src/encryption/namedKeys.ts",
+    "encryption/key-wrap-v3": "src/encryption/keyWrapV3Entry.ts",
     "secrets/totp": "src/secrets/totp.ts",
     "secrets/migrate": "src/secrets/migrate.ts",
     "internal/decrypt-transport-response-error":

@@ -2,7 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { x25519 } from "@noble/curves/ed25519";
 import { TinyCloudNode } from "./TinyCloudNode";
 import { NodeWasmBindings } from "./NodeWasmBindings";
-import { isKeyWrapV3, keyWrapV3KemPublicKey, sealKeyV3, type KeyWrapContext } from "../../sdk-services/src/encryption/keyWrap";
+import { isKeyWrapV3, openKeyV1, type KeyWrapContext } from "../../sdk-services/src/encryption/keyWrap";
+import {
+  keyWrapV3KemPublicKey, sealKeyV3,
+} from "../../sdk-services/src/encryption/keyWrapV3";
 import { utf8Encode } from "../../sdk-services/src/encryption/canonical";
 import type { EncryptionCrypto } from "@tinycloud/sdk-services";
 
@@ -36,5 +39,18 @@ describe("node adapter and key wrap v3", () => {
     const wrapped = sealKeyV3({ x25519PublicKey: x25519.getPublicKey(secret), kemPublicKey: keyWrapV3KemPublicKey(new Uint8Array(64).fill(4)) }, new Uint8Array(32).fill(6), context);
     expect(() => crypto.openWithReceiverKey(secret, wrapped)).toThrow("V3 key wrap requires an ML-KEM key");
     expect(() => crypto.openWithReceiverKey(secret, utf8Encode("TCW3"))).toThrow("V3 key wrap requires an ML-KEM key");
+  });
+
+  test("v1 wraps the WASM writer produces open with openKeyV1", () => {
+    const bindings = new NodeWasmBindings();
+    const node = new TinyCloudNode({ wasmBindings: bindings });
+    const crypto: EncryptionCrypto = Reflect.get(node, "createEncryptionCrypto").call(node);
+    const receiver = bindings.vault_x25519_from_seed(new Uint8Array(32).fill(5));
+    for (let i = 0; i < 16; i++) {
+      const key = bindings.vault_random_bytes(32);
+      const wrapped = crypto.sealToNetworkKey(receiver.publicKey, key);
+      expect(openKeyV1(receiver.privateKey, wrapped)).toEqual(key);
+      expect(() => openKeyV1(new Uint8Array(32).fill(6), wrapped)).toThrow();
+    }
   });
 });
