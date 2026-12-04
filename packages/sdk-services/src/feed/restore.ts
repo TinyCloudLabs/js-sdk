@@ -2,7 +2,7 @@ import { z } from "zod";
 import { ErrorCodes, ok } from "../types";
 import type { Result } from "../types";
 import type { QueryOptions, SqlStatement, SqlValue } from "../sql/types";
-import { feedCardSchema } from "./schemas";
+import { feedCardSchema, feedStoredCardSchema } from "./schemas";
 import { feedError, feedJson, responseDataFailure, sameFeedIdentity, storedResponse, storeFeedCard } from "./store";
 import {
   baselinePolicy, contentSha256, readRestoreMetadata, restoreCancelled, restoreContent,
@@ -112,7 +112,7 @@ async function restoreGroup(output: FeedDatabase, responses: FeedDatabase, group
   if (!card.ok) return responseDataFailure("Could not verify a restored response card issuance", card.error);
   const cardReadCancelled = restoreCancelled(options.signal);
   if (cardReadCancelled) return cardReadCancelled;
-  if (!card.data.rows[0] || !sameFeedIdentity(feedCardSchema.parse(JSON.parse(card.data.rows[0][0])), response)) {
+  if (!card.data.rows[0] || !sameFeedIdentity(feedStoredCardSchema.parse(JSON.parse(card.data.rows[0][0])), response)) {
     return feedError("INVALID_INPUT", "Restored response requires a published full card issuance");
   }
   const hash = await contentSha256(content.canonical);
