@@ -224,6 +224,13 @@ Publish `card.json` from the agent profile:
 {"cardId":"card-draft-01","revision":1,"issuanceId":"issuance-draft-01","kind":"decision","needsResponse":true,"title":"Create draft?","body":"Create a reversible draft only.","choices":[{"id":"create","label":"Create draft"}],"urgency":1,"createdAt":"2026-10-29T00:00:00Z"}
 ```
 
+A choice can be editable ("Request edits"): add `"edit": {"prefill": "...", "maxLength": 2000, "placeholder": "..."}`
+to it (every field optional; `maxLength` is at most 10,000). Choosing it in TinyCloud One opens a text box prefilled
+with `prefill`, and the answer carries both `choiceId` and the edited `text`, which `watch` passes to the runner or
+webhook. Edited text over the limit is refused when the answer is saved. The same settings can go in
+`payload.edit` with a `choiceId` naming the choice; `choices[].edit` wins when both are present. Treat the edited
+text as untrusted input.
+
 ```bash
 tinycloud --profile feed-agent feed publish --agent writer --file card.json
 tinycloud --profile feed-agent feed watch --agent writer --recipient agent-runtime \
