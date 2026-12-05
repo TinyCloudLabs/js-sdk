@@ -1,9 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { CLIError } from "../output/errors.js";
 import {
+  NODE_BINARY_NAME,
   NODE_TARGETS,
   loadNodeRelease,
+  nodeArchiveMember,
+  nodeArchiveMemberCandidates,
   nodeArchiveUrl,
+  nodeInstallPaths,
   parseNodeRelease,
   resolveNodeTarget,
 } from "./node-release.js";
@@ -101,6 +105,17 @@ describe("parseNodeRelease", () => {
 });
 
 describe("resolveNodeTarget", () => {
+  test("resolves install path and archive member candidates with tinycloud-node", () => {
+    expect(nodeInstallPaths().binary.endsWith(`/bin/${NODE_BINARY_NAME}`)).toBe(true);
+    for (const target of NODE_TARGETS) {
+      expect(nodeArchiveMember(target)).toBe(`tinycloud-node-${target}/tinycloud-node`);
+      expect(nodeArchiveMemberCandidates(target)).toEqual([
+        `tinycloud-node-${target}/tinycloud-node`,
+        `tinycloud-node-${target}/tinycloud`,
+      ]);
+    }
+  });
+
   test("maps the four supported platforms and nothing else", () => {
     expect(resolveNodeTarget("darwin", "arm64")).toBe("aarch64-apple-darwin");
     expect(resolveNodeTarget("darwin", "x64")).toBe("x86_64-apple-darwin");

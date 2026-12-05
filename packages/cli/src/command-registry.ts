@@ -23,6 +23,7 @@ import { registerProfileCommand } from "./commands/profile.js";
 import { registerReplicaCommand } from "./commands/replica.js";
 import { registerRegistryCommand } from "./commands/registry.js";
 import { registerSecretsCommand } from "./commands/secrets.js";
+import { registerSetupCommand } from "./commands/setup.js";
 import { registerShareCommand } from "./commands/share.js";
 import { registerSpaceCommand } from "./commands/space.js";
 import { registerSqlCommand } from "./commands/sql.js";
@@ -47,6 +48,7 @@ export function registerTinyCloudCommands(program: Command): void {
   registerDelegationCommand(program);
   registerShareCommand(program);
   registerNodeCommand(program);
+  registerSetupCommand(program);
   registerProfileCommand(program);
   registerRegistryCommand(program);
   registerCompletionCommand(program);
