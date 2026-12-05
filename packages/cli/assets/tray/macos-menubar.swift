@@ -21,6 +21,7 @@ final class TinyCloudMenuBarDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        menu.autoenablesItems = false
         if let button = statusItem.button {
             button.title = "TC ○"
             button.toolTip = "TinyCloud Local Node"
@@ -61,7 +62,7 @@ final class TinyCloudMenuBarDelegate: NSObject, NSApplicationDelegate {
             process.arguments = args
             let pipe = Pipe()
             process.standardOutput = pipe
-            process.standardError = Pipe()
+            process.standardError = FileHandle.nullDevice
             do {
                 try process.run()
                 let data = pipe.fileHandleForReading.readDataToEndOfFile()

@@ -7,10 +7,10 @@
 // the file from the upstream release; `check:node-release` fails when the two
 // disagree.
 //
-// The pinned release is v1.21.0. That binary has no `node` subcommand (the
-// wiring ships with a later node release), so nothing in the CLI executes it
-// yet. The pin has to move to a release that has `node` before any command
-// runs the installed binary.
+// The pinned release is v1.26.32 (supports `serve --config`, still packaging
+// legacy archive member `tinycloud`, which `node-fetch` installs as
+// `tinycloud-node` via `nodeArchiveMemberCandidates` until the post-#812 release
+// is tagged).
 import { join } from "node:path";
 import { tinycloudHomePath } from "@tinycloud/operations/state";
 import { ExitCode } from "../config/constants.js";

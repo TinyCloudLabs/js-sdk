@@ -348,12 +348,16 @@ export function isMatchingProcess(
   pid: number,
   expectedMarkers: readonly string[],
   deps: NodeServiceDeps,
+  requiredMarker?: string,
 ): boolean {
   const isAlive = deps.isPidAlive ?? defaultIsPidAlive;
   if (!isAlive(pid)) return false;
   const readCmdline = deps.readPidCmdline ?? defaultReadPidCmdline;
   const cmdline = readCmdline(pid);
   if (cmdline === null) return false;
+  if (requiredMarker && requiredMarker.length > 0 && !cmdline.includes(requiredMarker)) {
+    return false;
+  }
   return expectedMarkers.some((marker) => marker.length > 0 && cmdline.includes(marker));
 }
 
@@ -361,6 +365,7 @@ async function stopPidSafely(
   pidFile: string,
   expectedMarkers: readonly string[],
   deps: NodeServiceDeps,
+  requiredMarker?: string,
 ): Promise<boolean> {
   const record = readPidRecord(pidFile);
   if (!record) {
@@ -370,7 +375,7 @@ async function stopPidSafely(
 
   const sendSignal = deps.sendSignal ?? ((pid: number, sig: NodeJS.Signals) => process.kill(pid, sig));
   const isAlive = deps.isPidAlive ?? defaultIsPidAlive;
-  if (!isMatchingProcess(record.pid, expectedMarkers, deps)) {
+  if (!isMatchingProcess(record.pid, expectedMarkers, deps, requiredMarker)) {
     removeFileIfExists(pidFile);
     return false;
   }
@@ -389,7 +394,7 @@ async function stopPidSafely(
   while (Date.now() < deadline && isAlive(record.pid)) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  if (isAlive(record.pid) && isMatchingProcess(record.pid, expectedMarkers, deps)) {
+  if (isAlive(record.pid) && isMatchingProcess(record.pid, expectedMarkers, deps, requiredMarker)) {
     try {
       sendSignal(record.pid, "SIGKILL");
     } catch {
@@ -430,19 +435,25 @@ function launchDetachedNode(
   deps: NodeServiceDeps,
 ): number | undefined {
   const existing = readPidRecord(paths.pidFile);
-  if (existing && isMatchingProcess(existing.pid, [NODE_BINARY_NAME, binaryPath, paths.configFile], deps)) {
+  if (existing && isMatchingProcess(existing.pid, [NODE_BINARY_NAME, binaryPath], deps, paths.configFile)) {
     return existing.pid;
   }
   removeFileIfExists(paths.pidFile);
 
   ensurePrivateLogFile(paths.logsDir, paths.stdoutLog, paths.osHome);
   ensurePrivateLogFile(paths.logsDir, paths.stderrLog, paths.osHome);
+  const sanitizedEnv: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    if (key.startsWith("TINYCLOUD_") || key.startsWith("ROCKET_")) continue;
+    sanitizedEnv[key] = value;
+  }
   const secretEnv = readNodeSecretEnvForSpawn(paths.envFile);
   const spawnFn = deps.spawnDetached ?? defaultSpawnDetached;
   const { pid } = spawnFn(binaryPath, ["serve", "--config", paths.configFile], {
     cwd: paths.dataDir,
     env: {
-      ...process.env,
+      ...sanitizedEnv,
       ...secretEnv,
     },
     outLog: paths.stdoutLog,
@@ -477,6 +488,7 @@ export async function installLocalNodeService(options: {
   ensurePrivateLogFile(paths.logsDir, paths.stdoutLog, paths.osHome);
   ensurePrivateLogFile(paths.logsDir, paths.stderrLog, paths.osHome);
 
+  const prevState = readLocalNodeState(paths.stateFile);
   const detected = detectServiceManager({ ...deps, homeDir: paths.osHome });
   let systemdUnitWritten = false;
   let launchdPlistWritten = false;
@@ -509,6 +521,12 @@ export async function installLocalNodeService(options: {
         runChecked(run, ["systemctl", "--user", "restart", LOCAL_NODE_SYSTEMD_UNIT], paths.envFile);
       }
     } else if (options.start !== false) {
+      await stopPidSafely(
+        paths.pidFile,
+        [NODE_BINARY_NAME, prevState?.binaryPath ?? "", binaryPath],
+        deps,
+        paths.configFile,
+      );
       launchDetachedNode(paths, binaryPath, port, deps);
     }
   } else {
@@ -537,11 +555,9 @@ export async function installLocalNodeService(options: {
     runChecked(run, ["launchctl", "bootout", `${domain}/${LOCAL_NODE_LAUNCHD_LABEL}`], paths.envFile, true);
     if (options.start !== false) {
       runChecked(run, ["launchctl", "bootstrap", domain, serviceFile], paths.envFile);
-      runChecked(run, ["launchctl", "kickstart", "-k", `${domain}/${LOCAL_NODE_LAUNCHD_LABEL}`], paths.envFile, true);
     }
   }
 
-  const prevState = readLocalNodeState(paths.stateFile);
   const nextState: LocalNodeState = {
     version: 1,
     binaryPath,
@@ -616,7 +632,7 @@ export function getLocalNodeServiceStatus(options: {
     }
   } else {
     const record = readPidRecord(paths.pidFile);
-    if (record && isMatchingProcess(record.pid, [NODE_BINARY_NAME, state?.binaryPath ?? "", paths.configFile], deps)) {
+    if (record && isMatchingProcess(record.pid, [NODE_BINARY_NAME, state?.binaryPath ?? ""], deps, paths.configFile)) {
       pid = record.pid;
       running = true;
       activeState = "running";
@@ -685,8 +701,9 @@ export async function startLocalNodeService(options: {
     const print = run(["launchctl", "print", `${domain}/${LOCAL_NODE_LAUNCHD_LABEL}`]);
     if (print.status !== 0) {
       runChecked(run, ["launchctl", "bootstrap", domain, detected.launchdPlistFile], paths.envFile);
+    } else {
+      runChecked(run, ["launchctl", "kickstart", "-k", `${domain}/${LOCAL_NODE_LAUNCHD_LABEL}`], paths.envFile);
     }
-    runChecked(run, ["launchctl", "kickstart", "-k", `${domain}/${LOCAL_NODE_LAUNCHD_LABEL}`], paths.envFile);
   } else {
     launchDetachedNode(paths, binaryPath, port, deps);
   }
@@ -717,7 +734,7 @@ export async function stopLocalNodeService(options: {
   } else if (manager === "launchd-user") {
     runChecked(run, ["launchctl", "bootout", `gui/${uid}/${LOCAL_NODE_LAUNCHD_LABEL}`], paths.envFile, true);
   } else {
-    await stopPidSafely(paths.pidFile, [NODE_BINARY_NAME, state?.binaryPath ?? "", paths.configFile], deps);
+    await stopPidSafely(paths.pidFile, [NODE_BINARY_NAME, state?.binaryPath ?? ""], deps, paths.configFile);
   }
 
   const status = getLocalNodeServiceStatus({ paths, deps });
@@ -765,8 +782,9 @@ export async function restartLocalNodeService(options: {
     const print = run(["launchctl", "print", `${domain}/${LOCAL_NODE_LAUNCHD_LABEL}`]);
     if (print.status !== 0) {
       runChecked(run, ["launchctl", "bootstrap", domain, detected.launchdPlistFile], paths.envFile);
+    } else {
+      runChecked(run, ["launchctl", "kickstart", "-k", `${domain}/${LOCAL_NODE_LAUNCHD_LABEL}`], paths.envFile);
     }
-    runChecked(run, ["launchctl", "kickstart", "-k", `${domain}/${LOCAL_NODE_LAUNCHD_LABEL}`], paths.envFile);
     const status = getLocalNodeServiceStatus({ paths, deps });
     return {
       ...status,
@@ -792,7 +810,7 @@ export async function uninstallLocalNodeService(options: {
   const uid = deps.uid ?? process.getuid?.() ?? 0;
   const detected = detectServiceManager({ ...deps, homeDir: paths.osHome });
 
-  await stopPidSafely(paths.pidFile, [NODE_BINARY_NAME, state?.binaryPath ?? "", paths.configFile], deps);
+  await stopPidSafely(paths.pidFile, [NODE_BINARY_NAME, state?.binaryPath ?? ""], deps, paths.configFile);
   if (detected.platform === "linux") {
     if (detected.manager === "systemd-user") {
       runChecked(run, ["systemctl", "--user", "disable", "--now", LOCAL_NODE_SYSTEMD_UNIT], paths.envFile, true);

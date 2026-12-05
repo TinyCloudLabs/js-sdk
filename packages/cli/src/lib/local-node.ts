@@ -754,19 +754,25 @@ function listProfilesPointingToLocal(profilesDir: string, localUrls: readonly st
   return results.sort();
 }
 
-function querySqliteViaCli(dbPath: string, sql: string): Array<Record<string, unknown>> | null {
+function querySqliteViaCli(
+  dbPath: string,
+  sql: string,
+): { readonly available: boolean; readonly rows: Array<Record<string, unknown>> | null } {
   try {
-    const res = spawnSync("sqlite3", ["-readonly", "-json", dbPath, sql], {
+    const res = spawnSync("sqlite3", ["-readonly", "-json", "-cmd", ".timeout 1000", dbPath, sql], {
       encoding: "utf8",
       timeout: 2_000,
     });
-    if (res.status !== 0 || !res.stdout) return null;
+    if ((res.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+      return { available: false, rows: null };
+    }
+    if (res.status !== 0 || !res.stdout) return { available: true, rows: null };
     const trimmed = res.stdout.trim();
-    if (!trimmed) return [];
+    if (!trimmed) return { available: true, rows: [] };
     const parsed = JSON.parse(trimmed);
-    return Array.isArray(parsed) ? (parsed as Array<Record<string, unknown>>) : [];
+    return { available: true, rows: Array.isArray(parsed) ? (parsed as Array<Record<string, unknown>>) : [] };
   } catch {
-    return null;
+    return { available: true, rows: null };
   }
 }
 
@@ -793,97 +799,140 @@ export async function inspectConnectedClients(
     };
   }
 
-  const nowIso = new Date().toISOString();
   let spacesCount = 0;
   let delegates: string[] = [];
   let hooksCount = 0;
   let sqliteReadOk = false;
 
-  const queryAll = async (sql: string, params: readonly unknown[] = []): Promise<Array<Record<string, unknown>>> => {
-    const runtime = globalThis as { Bun?: unknown; process?: NodeJS.Process };
-    const loadModule = (specifier: string): Promise<Record<string, unknown>> => import(specifier);
-    if (runtime.Bun !== undefined) {
-      const mod = await loadModule(["bun", "sqlite"].join(":"));
-      const Database = mod.Database as new (p: string, o: { readonly?: boolean; create?: boolean }) => {
-        prepare: (s: string) => { all: (...a: unknown[]) => unknown[] };
-        close: () => void;
-      };
-      const db = new Database(dbPath, { readonly: true, create: false });
-      try {
-        return db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
-      } finally {
-        db.close();
-      }
-    }
+  const runtime = globalThis as { Bun?: unknown; process?: NodeJS.Process };
+  const loadModule = (specifier: string): Promise<Record<string, unknown>> => import(specifier);
+  const nodeVersion = runtime.process?.versions?.node ?? "0.0.0";
+  const [major = 0, minor = 0] = nodeVersion.split(".").map(Number);
 
-    const nodeVersion = runtime.process?.versions?.node ?? "0.0.0";
-    const [major = 0, minor = 0] = nodeVersion.split(".").map(Number);
-    if (major > 22 || (major === 22 && minor >= 13)) {
+  const tryBuiltinQueries = async (driver: "bun" | "node"): Promise<boolean> => {
+    let anyRead = false;
+    const queryAll = async (sql: string): Promise<Array<Record<string, unknown>>> => {
+      if (driver === "bun") {
+        const mod = await loadModule(["bun", "sqlite"].join(":"));
+        const Database = mod.Database as new (p: string, o: { readonly?: boolean; create?: boolean }) => {
+          run?: (s: string) => void;
+          prepare: (s: string) => { all: (...a: unknown[]) => unknown[] };
+          close: () => void;
+        };
+        const db = new Database(dbPath, { readonly: true, create: false });
+        try {
+          try {
+            db.run?.("PRAGMA busy_timeout = 1000");
+          } catch {
+            // Ignore PRAGMA errors on read-only handles.
+          }
+          return db.prepare(sql).all() as Array<Record<string, unknown>>;
+        } finally {
+          db.close();
+        }
+      }
+
       const mod = await loadModule(["node", "sqlite"].join(":"));
       const DatabaseSync = mod.DatabaseSync as new (p: string, o: { readOnly?: boolean }) => {
+        exec?: (s: string) => void;
         prepare: (s: string) => { all: (...a: unknown[]) => unknown[] };
         close: () => void;
       };
       const db = new DatabaseSync(dbPath, { readOnly: true });
       try {
-        return db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+        try {
+          db.exec?.("PRAGMA busy_timeout = 1000");
+        } catch {
+          // Ignore PRAGMA errors on read-only handles.
+        }
+        return db.prepare(sql).all() as Array<Record<string, unknown>>;
       } finally {
         db.close();
       }
-    }
+    };
 
-    throw new Error("no-builtin-sqlite");
-  };
-
-  try {
     try {
       const rows = await queryAll("SELECT COUNT(*) AS count FROM space");
       spacesCount = Number(rows[0]?.count ?? 0);
-      sqliteReadOk = true;
+      anyRead = true;
     } catch {
       // Ignore if table absent.
     }
     try {
       const rows = await queryAll(
-        "SELECT DISTINCT d.delegatee AS delegatee FROM delegation d LEFT JOIN revocation r ON r.revoked = d.id WHERE r.id IS NULL AND (d.expiry IS NULL OR d.expiry > ?)",
-        [nowIso],
+        "SELECT DISTINCT d.delegatee AS delegatee FROM delegation d LEFT JOIN revocation r ON r.revoked = d.id WHERE r.id IS NULL AND (d.expiry IS NULL OR datetime(d.expiry) > datetime('now'))",
       );
       delegates = rows
         .map((row) => row.delegatee)
         .filter((val): val is string => typeof val === "string" && val.length > 0);
-      sqliteReadOk = true;
+      anyRead = true;
     } catch {
       // Ignore if table absent.
     }
     try {
       const rows = await queryAll("SELECT COUNT(*) AS count FROM hook_subscription WHERE active = 1");
       hooksCount = Number(rows[0]?.count ?? 0);
-      sqliteReadOk = true;
+      anyRead = true;
     } catch {
       // Ignore if table absent.
     }
-  } catch {
-    // Builtin sqlite unavailable (e.g. Node 20): fallback to sqlite3 CLI if present.
-  }
+    return anyRead;
+  };
 
-  if (!sqliteReadOk) {
-    const spacesRows = querySqliteViaCli(dbPath, "SELECT COUNT(*) AS count FROM space;");
-    if (spacesRows !== null) {
-      sqliteReadOk = true;
-      spacesCount = Number(spacesRows[0]?.count ?? 0);
-      const safeNowIso = nowIso.replace(/'/g, "");
-      const delRows = querySqliteViaCli(
-        dbPath,
-        `SELECT DISTINCT d.delegatee AS delegatee FROM delegation d LEFT JOIN revocation r ON r.revoked = d.id WHERE r.id IS NULL AND (d.expiry IS NULL OR d.expiry > '${safeNowIso}');`,
-      );
-      if (delRows) {
-        delegates = delRows
-          .map((row) => row.delegatee)
-          .filter((val): val is string => typeof val === "string" && val.length > 0);
-      }
-      const hookRows = querySqliteViaCli(dbPath, "SELECT COUNT(*) AS count FROM hook_subscription WHERE active = 1;");
-      if (hookRows) {
-        hooksCount = Number(hookRows[0]?.count ?? 0);
+  const tryCliQueries = (): { readonly available: boolean; readonly ok: boolean } => {
+    let anyRead = false;
+    const spacesRes = querySqliteViaCli(dbPath, "SELECT COUNT(*) AS count FROM space;");
+    if (!spacesRes.available) return { available: false, ok: false };
+    if (spacesRes.rows !== null) {
+      anyRead = true;
+      spacesCount = Number(spacesRes.rows[0]?.count ?? 0);
+    }
+    const delRes = querySqliteViaCli(
+      dbPath,
+      "SELECT DISTINCT d.delegatee AS delegatee FROM delegation d LEFT JOIN revocation r ON r.revoked = d.id WHERE r.id IS NULL AND (d.expiry IS NULL OR datetime(d.expiry) > datetime('now'));",
+    );
+    if (delRes.rows !== null) {
+      anyRead = true;
+      delegates = delRes.rows
+        .map((row) => row.delegatee)
+        .filter((val): val is string => typeof val === "string" && val.length > 0);
+    }
+    const hookRes = querySqliteViaCli(dbPath, "SELECT COUNT(*) AS count FROM hook_subscription WHERE active = 1;");
+    if (hookRes.rows !== null) {
+      anyRead = true;
+      hooksCount = Number(hookRes.rows[0]?.count ?? 0);
+    }
+    return { available: true, ok: anyRead };
+  };
+
+  if (runtime.Bun !== undefined) {
+    try {
+      sqliteReadOk = await tryBuiltinQueries("bun");
+    } catch {
+      sqliteReadOk = false;
+    }
+    if (!sqliteReadOk) {
+      sqliteReadOk = tryCliQueries().ok;
+    }
+  } else if (major >= 24) {
+    try {
+      sqliteReadOk = await tryBuiltinQueries("node");
+    } catch {
+      sqliteReadOk = false;
+    }
+    if (!sqliteReadOk) {
+      sqliteReadOk = tryCliQueries().ok;
+    }
+  } else {
+    // On Node < 24 (including Node 22.x), prefer sqlite3 CLI first to avoid
+    // `ExperimentalWarning: SQLite` stderr noise from `import("node:sqlite")`.
+    const cli = tryCliQueries();
+    sqliteReadOk = cli.ok;
+    if (!sqliteReadOk && !cli.available && (major > 22 || (major === 22 && minor >= 13))) {
+      try {
+        sqliteReadOk = await tryBuiltinQueries("node");
+      } catch {
+        sqliteReadOk = false;
       }
     }
   }

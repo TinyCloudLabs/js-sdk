@@ -10,6 +10,7 @@ import {
   launchTrayApp,
   renderLinuxTrayDesktopEntry,
   renderMacosTrayLaunchdPlist,
+  resolveCliBinaryPath,
   uninstallTrayAutostart,
 } from "./node-tray.js";
 
@@ -100,11 +101,41 @@ describe("node-tray", () => {
     });
     expect(existsSync(compiledOut)).toBe(true);
     expect(existsSync(plistInstall.file)).toBe(true);
-    expect(readFileSync(plistInstall.file, "utf8")).toContain("LimitLoadToSessionType");
-    expect(uninstallTrayAutostart({ paths, deps: { platform: "darwin" } }).removed).toBe(true);
+    const plistXml = readFileSync(plistInstall.file, "utf8");
+    expect(plistXml).toContain("LimitLoadToSessionType");
+    expect(plistXml).toContain("<key>EnvironmentVariables</key>");
+    expect(plistXml).toContain("<key>PATH</key>");
+    expect(plistXml).toContain("<key>TC_HOME</key>");
+
+    const launchctlCalls: string[][] = [];
+    const uninstalledMac = uninstallTrayAutostart({
+      paths,
+      deps: {
+        platform: "darwin",
+        uid: 501,
+        run: (argv) => {
+          launchctlCalls.push([...argv]);
+          return { status: 0, stdout: "", stderr: "" };
+        },
+      },
+    });
+    expect(uninstalledMac.removed).toBe(true);
+    expect(launchctlCalls).toContainEqual(["launchctl", "bootout", "gui/501/xyz.tinycloud.node.tray"]);
 
     expect(renderLinuxTrayDesktopEntry({ cliBin: "/bin/tc", trayScript: "/opt/linux-tray.py" })).toContain("--cli");
-    expect(renderMacosTrayLaunchdPlist({ menubarBinary: "/bin/mb", cliBin: "/bin/tc", logFile: "/tmp/t.log" })).toContain("Aqua");
+    const renderedPlist = renderMacosTrayLaunchdPlist({
+      menubarBinary: "/bin/mb",
+      cliBin: "/bin/tc",
+      logFile: "/tmp/t.log",
+      env: { PATH: "/custom/bin" },
+      tcHome: "/Users/alice",
+    });
+    expect(renderedPlist).toContain("Aqua");
+    expect(renderedPlist).toContain("<key>EnvironmentVariables</key>");
+    expect(renderedPlist).toContain("/custom/bin");
+    expect(renderedPlist).toContain("/Users/alice");
+
+    expect(resolveCliBinaryPath().endsWith("/tinycloud")).toBe(true);
   });
 
   test("launchTrayApp refuses cleanly without DISPLAY/WAYLAND_DISPLAY on headless Linux", () => {
