@@ -92,9 +92,20 @@ export function nodeArchiveRoot(target: NodeTarget): string {
   return `tinycloud-node-${target}`;
 }
 
-/** Archive member holding the `tinycloud` executable. */
+export const NODE_BINARY_NAME = "tinycloud-node";
+export const LEGACY_NODE_BINARY_NAME = "tinycloud";
+
+/** Archive member holding the `tinycloud-node` executable. */
 export function nodeArchiveMember(target: NodeTarget): string {
-  return `${nodeArchiveRoot(target)}/tinycloud`;
+  return `${nodeArchiveRoot(target)}/${NODE_BINARY_NAME}`;
+}
+
+/**
+ * Acceptable archive member paths during the transition from `tinycloud` (v1.21.0
+ * pinned tarballs) to `tinycloud-node` (renamed upstream releases).
+ */
+export function nodeArchiveMemberCandidates(target: NodeTarget): readonly [string, string] {
+  return [`${nodeArchiveRoot(target)}/${NODE_BINARY_NAME}`, `${nodeArchiveRoot(target)}/${LEGACY_NODE_BINARY_NAME}`];
 }
 
 /** Loose shape of the untrusted pin document; every field is checked below before use. */
@@ -190,5 +201,5 @@ export interface NodeInstallPaths {
 export function nodeInstallPaths(): NodeInstallPaths {
   const root = join(tinycloudHomePath(), "node");
   const binDir = join(root, "bin");
-  return { root, binDir, binary: join(binDir, "tinycloud") };
+  return { root, binDir, binary: join(binDir, NODE_BINARY_NAME) };
 }
