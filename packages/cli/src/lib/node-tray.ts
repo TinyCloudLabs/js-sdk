@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { ExitCode } from "../config/constants.js";
 import { CLIError } from "../output/errors.js";
 import {
+  isExecutableFile,
   inspectConnectedClients,
   measureNodeStorage,
   probeNodeHealthAndInfo,
@@ -23,6 +24,7 @@ import {
   assertAbsoluteCleanPath,
   assertCleanValue,
   assertNoSymlinkPath,
+  defaultCommandRunner,
   type ServiceCommandRunner,
   type ServicePlatform,
 } from "./watch-service.js";
@@ -122,14 +124,78 @@ function xmlEsc(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+export function resolveCliBinaryPath(options: {
+  readonly argv1?: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+} = {}): string {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const packaged = [resolve(here, "../../bin/tinycloud"), resolve(here, "../bin/tinycloud")];
+  for (const candidate of packaged) {
+    if (isExecutableFile(candidate)) return candidate;
+  }
+
+  const argv1 = options.argv1?.trim();
+  if (argv1) {
+    const resolvedArgv = resolve(assertCleanValue(argv1, "tinycloud CLI path"));
+    if (isExecutableFile(resolvedArgv)) return resolvedArgv;
+  }
+
+  const env = options.env ?? process.env;
+  const pathDirs = (env.PATH ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+    .split(":")
+    .filter(Boolean);
+  for (const dir of [...pathDirs, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]) {
+    const candidate = join(dir, "tinycloud");
+    if (isExecutableFile(candidate)) return resolve(candidate);
+  }
+
+  throw new CLIError(
+    "CLI_BINARY_NOT_FOUND",
+    "Could not locate an executable tinycloud CLI binary.",
+    ExitCode.NOT_FOUND,
+  );
+}
+
+function buildSanitizedLaunchdPath(
+  cliBin: string,
+  env: Readonly<Record<string, string | undefined>>,
+): string {
+  const rawSegments = [
+    dirname(process.execPath),
+    dirname(cliBin),
+    ...(env.PATH ? env.PATH.split(":") : []),
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin",
+  ];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const seg of rawSegments) {
+    const trimmed = seg.trim();
+    if (!trimmed || /[\0\r\n]/.test(trimmed)) continue;
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out.join(":");
+}
+
 export function renderMacosTrayLaunchdPlist(options: {
   readonly menubarBinary: string;
   readonly cliBin: string;
   readonly logFile: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly tcHome?: string;
 }): string {
   const menubarBinary = assertAbsoluteCleanPath(options.menubarBinary, "tinycloud-node-menubar");
   const cliBin = assertAbsoluteCleanPath(options.cliBin, "tinycloud CLI binary");
   const logFile = assertAbsoluteCleanPath(options.logFile, "tray log");
+  const pathEnv = buildSanitizedLaunchdPath(cliBin, options.env ?? process.env);
+  const tcHome = options.tcHome ? assertAbsoluteCleanPath(options.tcHome, "TC_HOME") : undefined;
 
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -144,6 +210,12 @@ export function renderMacosTrayLaunchdPlist(options: {
     "    <string>--cli</string>",
     `    <string>${xmlEsc(cliBin)}</string>`,
     "  </array>",
+    "  <key>EnvironmentVariables</key>",
+    "  <dict>",
+    "    <key>PATH</key>",
+    `    <string>${xmlEsc(pathEnv)}</string>`,
+    ...(tcHome ? ["    <key>TC_HOME</key>", `    <string>${xmlEsc(tcHome)}</string>`] : []),
+    "  </dict>",
     "  <key>LimitLoadToSessionType</key>",
     "  <string>Aqua</string>",
     "  <key>RunAtLoad</key>",
@@ -163,6 +235,7 @@ export function renderMacosTrayLaunchdPlist(options: {
 export interface TrayLaunchDeps {
   readonly platform?: ServicePlatform;
   readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly uid?: number;
   readonly spawnFn?: (command: string, args: readonly string[]) => { readonly pid: number | undefined };
   readonly compileSwift?: (srcPath: string, outPath: string) => void;
   readonly run?: ServiceCommandRunner;
@@ -266,6 +339,8 @@ export function installTrayAutostart(options: {
     menubarBinary: outBin,
     cliBin: options.cliBin,
     logFile: join(paths.logsDir, "tray.log"),
+    env: deps.env ?? process.env,
+    tcHome: paths.osHome,
   });
   writePrivateFileAtomic(file, plist, 0o600);
   return { installed: true, platform, file };
@@ -278,9 +353,19 @@ export function uninstallTrayAutostart(options: {
   const deps = options.deps ?? {};
   const platform = deps.platform ?? (process.platform === "darwin" ? "darwin" : "linux");
   const paths = options.paths ?? resolveLocalNodePaths();
+  const uid = deps.uid ?? process.getuid?.() ?? 0;
+  const run = deps.run ?? defaultCommandRunner;
   const file = platform === "linux"
     ? join(paths.osHome, ".config", "autostart", TRAY_DESKTOP_FILE)
     : join(paths.osHome, "Library", "LaunchAgents", `${TRAY_LAUNCHD_LABEL}.plist`);
+
+  if (platform === "darwin") {
+    try {
+      run(["launchctl", "bootout", `gui/${uid}/${TRAY_LAUNCHD_LABEL}`]);
+    } catch {
+      // Ignore if launchctl is unavailable or agent is not loaded.
+    }
+  }
 
   let removed = false;
   try {

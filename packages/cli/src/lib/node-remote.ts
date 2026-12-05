@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { closeSync, constants as fsConstants, existsSync, lstatSync, openSync, readFileSync, unlinkSync } from "node:fs";
+import { closeSync, constants as fsConstants, existsSync, lstatSync, openSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ExitCode } from "../config/constants.js";
 import { CLIError } from "../output/errors.js";
@@ -7,6 +7,7 @@ import {
   isExecutableFile,
   readLocalNodeState,
   resolveLocalNodePaths,
+  validateLocalPort,
   writeLocalNodeState,
   writePrivateFileAtomic,
   type LocalNodePaths,
@@ -167,19 +168,21 @@ export function renderCloudflaredConfigYaml(options: {
   if (!TUNNEL_NAME_RE.test(tunnelName)) {
     throw new CLIError("INVALID_INPUT", "--tunnel-name may contain only letters, numbers, '.', '_' and '-'", ExitCode.USAGE_ERROR);
   }
+  const port = validateLocalPort(options.port);
+  let host: string | undefined;
   if (options.hostname !== undefined) {
-    const host = assertCleanValue(options.hostname, "--hostname");
+    host = assertCleanValue(options.hostname, "--hostname");
     if (!HOSTNAME_RE.test(host)) {
       throw new CLIError("INVALID_INPUT", `--hostname is not a valid DNS hostname: ${host}`, ExitCode.USAGE_ERROR);
     }
   }
   const lines = [`tunnel: ${tunnelName}`, "ingress:"];
-  if (options.hostname) {
-    lines.push(`  - hostname: ${options.hostname}`, `    service: http://127.0.0.1:${options.port}`);
+  if (host !== undefined) {
+    lines.push(`  - hostname: ${host}`, `    service: http://127.0.0.1:${port}`, "  - service: http_status:404");
   } else {
-    lines.push(`  - service: http://127.0.0.1:${options.port}`);
+    lines.push(`  - service: http://127.0.0.1:${port}`);
   }
-  lines.push("  - service: http_status:404", "");
+  lines.push("");
   return lines.join("\n");
 }
 
@@ -326,27 +329,30 @@ export async function enableCloudflareRemote(options: {
   const env = deps.env ?? process.env;
   const paths = options.paths ?? resolveLocalNodePaths();
   const state = readLocalNodeState(paths.stateFile);
-  const port = options.port ?? state?.port ?? NODE_SERVICE_DEFAULT_PORT;
+  const port = validateLocalPort(options.port ?? state?.port ?? NODE_SERVICE_DEFAULT_PORT);
   const target = `http://127.0.0.1:${port}`;
   const run = deps.run ?? defaultCommandRunner;
 
-  const cfBin = findCloudflaredBinary(env);
-  if (!cfBin) {
-    throw new CLIError(
-      "CLOUDFLARED_NOT_FOUND",
-      "cloudflared CLI is not installed on this machine.",
-      ExitCode.NOT_FOUND,
-      {
-        hint: "Install cloudflared first (macOS: `brew install cloudflared`; Linux: install from https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/).",
-      },
-    );
-  }
-
-  stopRemotePid(paths.remotePidFile, deps);
-  ensurePrivateLogFile(paths.logsDir, paths.remoteLog, paths.osHome);
-
   if (options.tunnelName) {
     const tunnelName = assertCleanValue(options.tunnelName, "--tunnel-name");
+    const yaml = renderCloudflaredConfigYaml({
+      tunnelName,
+      hostname: options.hostname,
+      port,
+    });
+
+    const cfBin = findCloudflaredBinary(env);
+    if (!cfBin) {
+      throw new CLIError(
+        "CLOUDFLARED_NOT_FOUND",
+        "cloudflared CLI is not installed on this machine.",
+        ExitCode.NOT_FOUND,
+        {
+          hint: "Install cloudflared first (macOS: `brew install cloudflared`; Linux: install from https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/).",
+        },
+      );
+    }
+
     const infoRes = run([cfBin, "tunnel", "info", tunnelName]);
     if (infoRes.status !== 0) {
       throw new CLIError(
@@ -357,13 +363,10 @@ export async function enableCloudflareRemote(options: {
       );
     }
 
+    stopRemotePid(paths.remotePidFile, deps);
+    ensurePrivateLogFile(paths.logsDir, paths.remoteLog, paths.osHome);
     assertNoSymlinkPath(paths.remoteDir, paths.root);
     assertNoSymlinkPath(paths.cloudflaredConfig, paths.remoteDir);
-    const yaml = renderCloudflaredConfigYaml({
-      tunnelName,
-      hostname: options.hostname,
-      port,
-    });
     writePrivateFileAtomic(paths.cloudflaredConfig, yaml, 0o600);
 
     const spawnCf = deps.spawnCloudflared ?? defaultSpawnCloudflared;
@@ -403,7 +406,24 @@ export async function enableCloudflareRemote(options: {
     };
   }
 
-  // Quick tunnel: ephemeral trycloudflare.com URL parsed from log.
+  const cfBin = findCloudflaredBinary(env);
+  if (!cfBin) {
+    throw new CLIError(
+      "CLOUDFLARED_NOT_FOUND",
+      "cloudflared CLI is not installed on this machine.",
+      ExitCode.NOT_FOUND,
+      {
+        hint: "Install cloudflared first (macOS: `brew install cloudflared`; Linux: install from https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/).",
+      },
+    );
+  }
+
+  stopRemotePid(paths.remotePidFile, deps);
+  ensurePrivateLogFile(paths.logsDir, paths.remoteLog, paths.osHome);
+
+  // Quick tunnel: ephemeral trycloudflare.com URL parsed from newly appended log bytes.
+  const startOffset = existsSync(paths.remoteLog) ? statSync(paths.remoteLog).size : 0;
+  const isAlive = deps.isPidAlive ?? defaultIsPidAlive;
   const spawnCf = deps.spawnCloudflared ?? defaultSpawnCloudflared;
   const { pid } = spawnCf({
     binaryPath: cfBin,
@@ -423,14 +443,23 @@ export async function enableCloudflareRemote(options: {
   let url: string | null = null;
   while (Date.now() < deadline) {
     try {
-      const logContent = readFileSync(paths.remoteLog, "utf8");
-      const match = TRYCLOUDFLARE_URL_RE.exec(logContent);
+      const raw = readFileSync(paths.remoteLog);
+      const slice = raw.length < startOffset ? raw : raw.subarray(startOffset);
+      const match = TRYCLOUDFLARE_URL_RE.exec(slice.toString("utf8"));
       if (match) {
         url = match[0];
         break;
       }
     } catch {
       // Wait for cloudflared to write log.
+    }
+    if (typeof pid === "number" && Number.isInteger(pid) && pid > 0 && !isAlive(pid)) {
+      stopRemotePid(paths.remotePidFile, deps);
+      throw new CLIError(
+        "CLOUDFLARE_QUICK_TUNNEL_FAILED",
+        "cloudflared quick tunnel exited before emitting a https://<slug>.trycloudflare.com URL.",
+        ExitCode.NODE_ERROR,
+      );
     }
     await new Promise((r) => setTimeout(r, 250));
   }

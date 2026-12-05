@@ -45418,42 +45418,42 @@ import { tinycloudHomePath as tinycloudHomePath2 } from "@tinycloud/operations/s
 // src/lib/node-release.json
 var node_release_default = {
   schemaVersion: 1,
-  recommended: "1.21.0",
+  recommended: "1.26.32",
   targets: {
     "aarch64-apple-darwin": {
-      url: "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.21.0/tinycloud-node-aarch64-apple-darwin.tar.xz",
-      sha256: "df349c93e1050c98c65c51e95908858c79b6ef876bb1e093483385da20a83a93",
-      size: 9023152,
+      url: "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.32/tinycloud-node-aarch64-apple-darwin.tar.xz",
+      sha256: "4b35b4acedd0e0b230901116d8441234f0988ec536af4f5a084235a1067dc095",
+      size: 12722532,
       binary: {
-        sha256: "3b5c30c68907e94fb0c856cf3025c854c63ca9b624d2322fe4168c023a60f5c8",
-        size: 30423952
+        sha256: "0d0705a470f5e6500975e781d6bea0e357d54de5fb21734a283c20850f1c4b0e",
+        size: 4583e4
       }
     },
     "x86_64-apple-darwin": {
-      url: "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.21.0/tinycloud-node-x86_64-apple-darwin.tar.xz",
-      sha256: "57c6d9223a0d6dd9b2f890ab9e1288dcc461c62a8e1ce7e766348f8e4cb8368a",
-      size: 10262644,
+      url: "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.32/tinycloud-node-x86_64-apple-darwin.tar.xz",
+      sha256: "2d6605b868e5b6200fbec9045b42d122ed2cb92a70ec445010bd97a0c77353bb",
+      size: 14894736,
       binary: {
-        sha256: "0395a8bee52323449573709cbe7715dfe6d0ced871f71838414cfafee46be1fe",
-        size: 33072484
+        sha256: "f5f009290598764903531ed2e40a5fb74f382b6ca95536d43a4526912f17d74a",
+        size: 50736708
       }
     },
     "aarch64-unknown-linux-gnu": {
-      url: "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.21.0/tinycloud-node-aarch64-unknown-linux-gnu.tar.xz",
-      sha256: "ffbb28699483ddcb2319014fe4624fa59f040b350d9858a1ee084b02d45377ce",
-      size: 11214928,
+      url: "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.32/tinycloud-node-aarch64-unknown-linux-gnu.tar.xz",
+      sha256: "9ae4d3349c4bfa80b7fc3e6c1e21abed31eaee26e974771f9b13adb8d121a9ec",
+      size: 15355480,
       binary: {
-        sha256: "a23660e8c3c0c962df8822aa77b5eb90658936e87e988e80bf6c5051b6c7ce09",
-        size: 36411152
+        sha256: "20ca3f486bcf6f350b5f18f422d3ff0ad6f52731e8b5e55e96679569f7a32b39",
+        size: 52872464
       }
     },
     "x86_64-unknown-linux-gnu": {
-      url: "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.21.0/tinycloud-node-x86_64-unknown-linux-gnu.tar.xz",
-      sha256: "f3262ce59888bbbd104b4f46e46d6e6d282aa76bc3df20c5f202a4278756bac2",
-      size: 10496080,
+      url: "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.32/tinycloud-node-x86_64-unknown-linux-gnu.tar.xz",
+      sha256: "f148c4b34e2d884d2145ca00d0a6bb128b71ecd04a020db5a0f03b708d6fa44b",
+      size: 15159916,
       binary: {
-        sha256: "551d61a5aecce80c7f1f1df3c0973681b8b1ba1ff10fea2b987ce417af1d5455",
-        size: 35672056
+        sha256: "7886373b44156ead29054b0628bcf5f1eb1497263adc4930289bec3941d3cdac",
+        size: 54220312
       }
     }
   }
@@ -46028,17 +46028,20 @@ function listProfilesPointingToLocal(profilesDir, localUrls) {
 }
 function querySqliteViaCli(dbPath, sql2) {
   try {
-    const res = spawnSync2("sqlite3", ["-readonly", "-json", dbPath, sql2], {
+    const res = spawnSync2("sqlite3", ["-readonly", "-json", "-cmd", ".timeout 1000", dbPath, sql2], {
       encoding: "utf8",
       timeout: 2e3
     });
-    if (res.status !== 0 || !res.stdout) return null;
+    if (res.error?.code === "ENOENT") {
+      return { available: false, rows: null };
+    }
+    if (res.status !== 0 || !res.stdout) return { available: true, rows: null };
     const trimmed = res.stdout.trim();
-    if (!trimmed) return [];
+    if (!trimmed) return { available: true, rows: [] };
     const parsed = JSON.parse(trimmed);
-    return Array.isArray(parsed) ? parsed : [];
+    return { available: true, rows: Array.isArray(parsed) ? parsed : [] };
   } catch {
-    return null;
+    return { available: true, rows: null };
   }
 }
 async function inspectConnectedClients(dataDir, options = {}) {
@@ -46059,78 +46062,115 @@ async function inspectConnectedClients(dataDir, options = {}) {
       source: "profiles-only"
     };
   }
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   let spacesCount = 0;
   let delegates = [];
   let hooksCount = 0;
   let sqliteReadOk = false;
-  const queryAll2 = async (sql2, params = []) => {
-    const runtime = globalThis;
-    const loadModule = (specifier) => import(specifier);
-    if (runtime.Bun !== void 0) {
-      const mod2 = await loadModule(["bun", "sqlite"].join(":"));
-      const Database = mod2.Database;
-      const db = new Database(dbPath, { readonly: true, create: false });
-      try {
-        return db.prepare(sql2).all(...params);
-      } finally {
-        db.close();
+  const runtime = globalThis;
+  const loadModule = (specifier) => import(specifier);
+  const nodeVersion = runtime.process?.versions?.node ?? "0.0.0";
+  const [major = 0, minor = 0] = nodeVersion.split(".").map(Number);
+  const tryBuiltinQueries = async (driver) => {
+    let anyRead = false;
+    const queryAll2 = async (sql2) => {
+      if (driver === "bun") {
+        const mod3 = await loadModule(["bun", "sqlite"].join(":"));
+        const Database = mod3.Database;
+        const db2 = new Database(dbPath, { readonly: true, create: false });
+        try {
+          try {
+            db2.run?.("PRAGMA busy_timeout = 1000");
+          } catch {
+          }
+          return db2.prepare(sql2).all();
+        } finally {
+          db2.close();
+        }
       }
-    }
-    const nodeVersion = runtime.process?.versions?.node ?? "0.0.0";
-    const [major = 0, minor = 0] = nodeVersion.split(".").map(Number);
-    if (major > 22 || major === 22 && minor >= 13) {
       const mod2 = await loadModule(["node", "sqlite"].join(":"));
       const DatabaseSync = mod2.DatabaseSync;
       const db = new DatabaseSync(dbPath, { readOnly: true });
       try {
-        return db.prepare(sql2).all(...params);
+        try {
+          db.exec?.("PRAGMA busy_timeout = 1000");
+        } catch {
+        }
+        return db.prepare(sql2).all();
       } finally {
         db.close();
       }
-    }
-    throw new Error("no-builtin-sqlite");
-  };
-  try {
+    };
     try {
       const rows = await queryAll2("SELECT COUNT(*) AS count FROM space");
       spacesCount = Number(rows[0]?.count ?? 0);
-      sqliteReadOk = true;
+      anyRead = true;
     } catch {
     }
     try {
       const rows = await queryAll2(
-        "SELECT DISTINCT d.delegatee AS delegatee FROM delegation d LEFT JOIN revocation r ON r.revoked = d.id WHERE r.id IS NULL AND (d.expiry IS NULL OR d.expiry > ?)",
-        [nowIso]
+        "SELECT DISTINCT d.delegatee AS delegatee FROM delegation d LEFT JOIN revocation r ON r.revoked = d.id WHERE r.id IS NULL AND (d.expiry IS NULL OR datetime(d.expiry) > datetime('now'))"
       );
       delegates = rows.map((row) => row.delegatee).filter((val) => typeof val === "string" && val.length > 0);
-      sqliteReadOk = true;
+      anyRead = true;
     } catch {
     }
     try {
       const rows = await queryAll2("SELECT COUNT(*) AS count FROM hook_subscription WHERE active = 1");
       hooksCount = Number(rows[0]?.count ?? 0);
-      sqliteReadOk = true;
+      anyRead = true;
     } catch {
     }
-  } catch {
-  }
-  if (!sqliteReadOk) {
-    const spacesRows = querySqliteViaCli(dbPath, "SELECT COUNT(*) AS count FROM space;");
-    if (spacesRows !== null) {
-      sqliteReadOk = true;
-      spacesCount = Number(spacesRows[0]?.count ?? 0);
-      const safeNowIso = nowIso.replace(/'/g, "");
-      const delRows = querySqliteViaCli(
-        dbPath,
-        `SELECT DISTINCT d.delegatee AS delegatee FROM delegation d LEFT JOIN revocation r ON r.revoked = d.id WHERE r.id IS NULL AND (d.expiry IS NULL OR d.expiry > '${safeNowIso}');`
-      );
-      if (delRows) {
-        delegates = delRows.map((row) => row.delegatee).filter((val) => typeof val === "string" && val.length > 0);
-      }
-      const hookRows = querySqliteViaCli(dbPath, "SELECT COUNT(*) AS count FROM hook_subscription WHERE active = 1;");
-      if (hookRows) {
-        hooksCount = Number(hookRows[0]?.count ?? 0);
+    return anyRead;
+  };
+  const tryCliQueries = () => {
+    let anyRead = false;
+    const spacesRes = querySqliteViaCli(dbPath, "SELECT COUNT(*) AS count FROM space;");
+    if (!spacesRes.available) return { available: false, ok: false };
+    if (spacesRes.rows !== null) {
+      anyRead = true;
+      spacesCount = Number(spacesRes.rows[0]?.count ?? 0);
+    }
+    const delRes = querySqliteViaCli(
+      dbPath,
+      "SELECT DISTINCT d.delegatee AS delegatee FROM delegation d LEFT JOIN revocation r ON r.revoked = d.id WHERE r.id IS NULL AND (d.expiry IS NULL OR datetime(d.expiry) > datetime('now'));"
+    );
+    if (delRes.rows !== null) {
+      anyRead = true;
+      delegates = delRes.rows.map((row) => row.delegatee).filter((val) => typeof val === "string" && val.length > 0);
+    }
+    const hookRes = querySqliteViaCli(dbPath, "SELECT COUNT(*) AS count FROM hook_subscription WHERE active = 1;");
+    if (hookRes.rows !== null) {
+      anyRead = true;
+      hooksCount = Number(hookRes.rows[0]?.count ?? 0);
+    }
+    return { available: true, ok: anyRead };
+  };
+  if (runtime.Bun !== void 0) {
+    try {
+      sqliteReadOk = await tryBuiltinQueries("bun");
+    } catch {
+      sqliteReadOk = false;
+    }
+    if (!sqliteReadOk) {
+      sqliteReadOk = tryCliQueries().ok;
+    }
+  } else if (major >= 24) {
+    try {
+      sqliteReadOk = await tryBuiltinQueries("node");
+    } catch {
+      sqliteReadOk = false;
+    }
+    if (!sqliteReadOk) {
+      sqliteReadOk = tryCliQueries().ok;
+    }
+  } else {
+    const cli = tryCliQueries();
+    sqliteReadOk = cli.ok;
+    if (!sqliteReadOk && !cli.available && (major > 22 || major === 22 && minor >= 13)) {
+      try {
+        sqliteReadOk = await tryBuiltinQueries("node");
+      } catch {
+        sqliteReadOk = false;
       }
     }
   }
@@ -46148,7 +46188,7 @@ async function inspectConnectedClients(dataDir, options = {}) {
 init_constants();
 init_errors();
 import { spawn as spawn4 } from "child_process";
-import { closeSync as closeSync5, constants as fsConstants11, lstatSync as lstatSync5, openSync as openSync5, readFileSync as readFileSync4, unlinkSync as unlinkSync4 } from "fs";
+import { closeSync as closeSync5, constants as fsConstants11, existsSync as existsSync4, lstatSync as lstatSync5, openSync as openSync5, readFileSync as readFileSync4, statSync as statSync4, unlinkSync as unlinkSync4 } from "fs";
 import { join as join27, resolve as resolve11 } from "path";
 
 // src/lib/node-service.ts
@@ -46366,15 +46406,18 @@ function removeFileIfExists(path) {
     throw error;
   }
 }
-function isMatchingProcess(pid, expectedMarkers, deps) {
+function isMatchingProcess(pid, expectedMarkers, deps, requiredMarker) {
   const isAlive = deps.isPidAlive ?? defaultIsPidAlive;
   if (!isAlive(pid)) return false;
   const readCmdline = deps.readPidCmdline ?? defaultReadPidCmdline;
   const cmdline = readCmdline(pid);
   if (cmdline === null) return false;
+  if (requiredMarker && requiredMarker.length > 0 && !cmdline.includes(requiredMarker)) {
+    return false;
+  }
   return expectedMarkers.some((marker) => marker.length > 0 && cmdline.includes(marker));
 }
-async function stopPidSafely(pidFile, expectedMarkers, deps) {
+async function stopPidSafely(pidFile, expectedMarkers, deps, requiredMarker) {
   const record4 = readPidRecord(pidFile);
   if (!record4) {
     removeFileIfExists(pidFile);
@@ -46382,7 +46425,7 @@ async function stopPidSafely(pidFile, expectedMarkers, deps) {
   }
   const sendSignal = deps.sendSignal ?? ((pid, sig) => process.kill(pid, sig));
   const isAlive = deps.isPidAlive ?? defaultIsPidAlive;
-  if (!isMatchingProcess(record4.pid, expectedMarkers, deps)) {
+  if (!isMatchingProcess(record4.pid, expectedMarkers, deps, requiredMarker)) {
     removeFileIfExists(pidFile);
     return false;
   }
@@ -46399,7 +46442,7 @@ async function stopPidSafely(pidFile, expectedMarkers, deps) {
   while (Date.now() < deadline && isAlive(record4.pid)) {
     await new Promise((resolve23) => setTimeout(resolve23, 100));
   }
-  if (isAlive(record4.pid) && isMatchingProcess(record4.pid, expectedMarkers, deps)) {
+  if (isAlive(record4.pid) && isMatchingProcess(record4.pid, expectedMarkers, deps, requiredMarker)) {
     try {
       sendSignal(record4.pid, "SIGKILL");
     } catch {
@@ -46426,18 +46469,24 @@ function runChecked(run2, argv, envFile, ignoreFailure = false) {
 }
 function launchDetachedNode(paths, binaryPath, port, deps) {
   const existing = readPidRecord(paths.pidFile);
-  if (existing && isMatchingProcess(existing.pid, [NODE_BINARY_NAME, binaryPath, paths.configFile], deps)) {
+  if (existing && isMatchingProcess(existing.pid, [NODE_BINARY_NAME, binaryPath], deps, paths.configFile)) {
     return existing.pid;
   }
   removeFileIfExists(paths.pidFile);
   ensurePrivateLogFile(paths.logsDir, paths.stdoutLog, paths.osHome);
   ensurePrivateLogFile(paths.logsDir, paths.stderrLog, paths.osHome);
+  const sanitizedEnv = {};
+  for (const [key, value4] of Object.entries(process.env)) {
+    if (value4 === void 0) continue;
+    if (key.startsWith("TINYCLOUD_") || key.startsWith("ROCKET_")) continue;
+    sanitizedEnv[key] = value4;
+  }
   const secretEnv = readNodeSecretEnvForSpawn(paths.envFile);
   const spawnFn = deps.spawnDetached ?? defaultSpawnDetached;
   const { pid } = spawnFn(binaryPath, ["serve", "--config", paths.configFile], {
     cwd: paths.dataDir,
     env: {
-      ...process.env,
+      ...sanitizedEnv,
       ...secretEnv
     },
     outLog: paths.stdoutLog,
@@ -46462,6 +46511,7 @@ async function installLocalNodeService(options) {
   ensureLocalNodeDirs(paths);
   ensurePrivateLogFile(paths.logsDir, paths.stdoutLog, paths.osHome);
   ensurePrivateLogFile(paths.logsDir, paths.stderrLog, paths.osHome);
+  const prevState = readLocalNodeState(paths.stateFile);
   const detected = detectServiceManager({ ...deps, homeDir: paths.osHome });
   let systemdUnitWritten = false;
   let launchdPlistWritten = false;
@@ -46492,6 +46542,12 @@ async function installLocalNodeService(options) {
         runChecked(run2, ["systemctl", "--user", "restart", LOCAL_NODE_SYSTEMD_UNIT], paths.envFile);
       }
     } else if (options.start !== false) {
+      await stopPidSafely(
+        paths.pidFile,
+        [NODE_BINARY_NAME, prevState?.binaryPath ?? "", binaryPath],
+        deps,
+        paths.configFile
+      );
       launchDetachedNode(paths, binaryPath, port, deps);
     }
   } else {
@@ -46518,10 +46574,8 @@ async function installLocalNodeService(options) {
     runChecked(run2, ["launchctl", "bootout", `${domain}/${LOCAL_NODE_LAUNCHD_LABEL}`], paths.envFile, true);
     if (options.start !== false) {
       runChecked(run2, ["launchctl", "bootstrap", domain, serviceFile], paths.envFile);
-      runChecked(run2, ["launchctl", "kickstart", "-k", `${domain}/${LOCAL_NODE_LAUNCHD_LABEL}`], paths.envFile, true);
     }
   }
-  const prevState = readLocalNodeState(paths.stateFile);
   const nextState = {
     version: 1,
     binaryPath,
@@ -46589,7 +46643,7 @@ function getLocalNodeServiceStatus(options = {}) {
     }
   } else {
     const record4 = readPidRecord(paths.pidFile);
-    if (record4 && isMatchingProcess(record4.pid, [NODE_BINARY_NAME, state2?.binaryPath ?? "", paths.configFile], deps)) {
+    if (record4 && isMatchingProcess(record4.pid, [NODE_BINARY_NAME, state2?.binaryPath ?? ""], deps, paths.configFile)) {
       pid = record4.pid;
       running = true;
       activeState = "running";
@@ -46649,8 +46703,9 @@ async function startLocalNodeService(options = {}) {
     const print = run2(["launchctl", "print", `${domain}/${LOCAL_NODE_LAUNCHD_LABEL}`]);
     if (print.status !== 0) {
       runChecked(run2, ["launchctl", "bootstrap", domain, detected.launchdPlistFile], paths.envFile);
+    } else {
+      runChecked(run2, ["launchctl", "kickstart", "-k", `${domain}/${LOCAL_NODE_LAUNCHD_LABEL}`], paths.envFile);
     }
-    runChecked(run2, ["launchctl", "kickstart", "-k", `${domain}/${LOCAL_NODE_LAUNCHD_LABEL}`], paths.envFile);
   } else {
     launchDetachedNode(paths, binaryPath, port, deps);
   }
@@ -46675,7 +46730,7 @@ async function stopLocalNodeService(options = {}) {
   } else if (manager === "launchd-user") {
     runChecked(run2, ["launchctl", "bootout", `gui/${uid}/${LOCAL_NODE_LAUNCHD_LABEL}`], paths.envFile, true);
   } else {
-    await stopPidSafely(paths.pidFile, [NODE_BINARY_NAME, state2?.binaryPath ?? "", paths.configFile], deps);
+    await stopPidSafely(paths.pidFile, [NODE_BINARY_NAME, state2?.binaryPath ?? ""], deps, paths.configFile);
   }
   const status = getLocalNodeServiceStatus({ paths, deps });
   return {
@@ -46714,8 +46769,9 @@ async function restartLocalNodeService(options = {}) {
     const print = run2(["launchctl", "print", `${domain}/${LOCAL_NODE_LAUNCHD_LABEL}`]);
     if (print.status !== 0) {
       runChecked(run2, ["launchctl", "bootstrap", domain, detected.launchdPlistFile], paths.envFile);
+    } else {
+      runChecked(run2, ["launchctl", "kickstart", "-k", `${domain}/${LOCAL_NODE_LAUNCHD_LABEL}`], paths.envFile);
     }
-    runChecked(run2, ["launchctl", "kickstart", "-k", `${domain}/${LOCAL_NODE_LAUNCHD_LABEL}`], paths.envFile);
     const status = getLocalNodeServiceStatus({ paths, deps });
     return {
       ...status,
@@ -46735,7 +46791,7 @@ async function uninstallLocalNodeService(options = {}) {
   const run2 = deps.run ?? defaultCommandRunner;
   const uid = deps.uid ?? process.getuid?.() ?? 0;
   const detected = detectServiceManager({ ...deps, homeDir: paths.osHome });
-  await stopPidSafely(paths.pidFile, [NODE_BINARY_NAME, state2?.binaryPath ?? "", paths.configFile], deps);
+  await stopPidSafely(paths.pidFile, [NODE_BINARY_NAME, state2?.binaryPath ?? ""], deps, paths.configFile);
   if (detected.platform === "linux") {
     if (detected.manager === "systemd-user") {
       runChecked(run2, ["systemctl", "--user", "disable", "--now", LOCAL_NODE_SYSTEMD_UNIT], paths.envFile, true);
@@ -46864,19 +46920,21 @@ function renderCloudflaredConfigYaml(options) {
   if (!TUNNEL_NAME_RE.test(tunnelName)) {
     throw new CLIError("INVALID_INPUT", "--tunnel-name may contain only letters, numbers, '.', '_' and '-'", ExitCode.USAGE_ERROR);
   }
+  const port = validateLocalPort(options.port);
+  let host;
   if (options.hostname !== void 0) {
-    const host = assertCleanValue(options.hostname, "--hostname");
+    host = assertCleanValue(options.hostname, "--hostname");
     if (!HOSTNAME_RE.test(host)) {
       throw new CLIError("INVALID_INPUT", `--hostname is not a valid DNS hostname: ${host}`, ExitCode.USAGE_ERROR);
     }
   }
   const lines = [`tunnel: ${tunnelName}`, "ingress:"];
-  if (options.hostname) {
-    lines.push(`  - hostname: ${options.hostname}`, `    service: http://127.0.0.1:${options.port}`);
+  if (host !== void 0) {
+    lines.push(`  - hostname: ${host}`, `    service: http://127.0.0.1:${port}`, "  - service: http_status:404");
   } else {
-    lines.push(`  - service: http://127.0.0.1:${options.port}`);
+    lines.push(`  - service: http://127.0.0.1:${port}`);
   }
-  lines.push("  - service: http_status:404", "");
+  lines.push("");
   return lines.join("\n");
 }
 function updateRemoteState(paths, remote) {
@@ -46994,25 +47052,28 @@ async function enableCloudflareRemote(options) {
   const env = deps.env ?? process.env;
   const paths = options.paths ?? resolveLocalNodePaths();
   const state2 = readLocalNodeState(paths.stateFile);
-  const port = options.port ?? state2?.port ?? NODE_SERVICE_DEFAULT_PORT;
+  const port = validateLocalPort(options.port ?? state2?.port ?? NODE_SERVICE_DEFAULT_PORT);
   const target = `http://127.0.0.1:${port}`;
   const run2 = deps.run ?? defaultCommandRunner;
-  const cfBin = findCloudflaredBinary(env);
-  if (!cfBin) {
-    throw new CLIError(
-      "CLOUDFLARED_NOT_FOUND",
-      "cloudflared CLI is not installed on this machine.",
-      ExitCode.NOT_FOUND,
-      {
-        hint: "Install cloudflared first (macOS: `brew install cloudflared`; Linux: install from https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)."
-      }
-    );
-  }
-  stopRemotePid(paths.remotePidFile, deps);
-  ensurePrivateLogFile(paths.logsDir, paths.remoteLog, paths.osHome);
   if (options.tunnelName) {
     const tunnelName = assertCleanValue(options.tunnelName, "--tunnel-name");
-    const infoRes = run2([cfBin, "tunnel", "info", tunnelName]);
+    const yaml = renderCloudflaredConfigYaml({
+      tunnelName,
+      hostname: options.hostname,
+      port
+    });
+    const cfBin2 = findCloudflaredBinary(env);
+    if (!cfBin2) {
+      throw new CLIError(
+        "CLOUDFLARED_NOT_FOUND",
+        "cloudflared CLI is not installed on this machine.",
+        ExitCode.NOT_FOUND,
+        {
+          hint: "Install cloudflared first (macOS: `brew install cloudflared`; Linux: install from https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)."
+        }
+      );
+    }
+    const infoRes = run2([cfBin2, "tunnel", "info", tunnelName]);
     if (infoRes.status !== 0) {
       throw new CLIError(
         "CLOUDFLARE_TUNNEL_NOT_FOUND",
@@ -47021,17 +47082,14 @@ async function enableCloudflareRemote(options) {
         { hint: `Run: cloudflared tunnel login && cloudflared tunnel create ${tunnelName}` }
       );
     }
+    stopRemotePid(paths.remotePidFile, deps);
+    ensurePrivateLogFile(paths.logsDir, paths.remoteLog, paths.osHome);
     assertNoSymlinkPath(paths.remoteDir, paths.root);
     assertNoSymlinkPath(paths.cloudflaredConfig, paths.remoteDir);
-    const yaml = renderCloudflaredConfigYaml({
-      tunnelName,
-      hostname: options.hostname,
-      port
-    });
     writePrivateFileAtomic(paths.cloudflaredConfig, yaml, 384);
     const spawnCf2 = deps.spawnCloudflared ?? defaultSpawnCloudflared;
     const { pid: pid2 } = spawnCf2({
-      binaryPath: cfBin,
+      binaryPath: cfBin2,
       args: ["tunnel", "--no-autoupdate", "--config", paths.cloudflaredConfig, "run", tunnelName],
       cwd: paths.remoteDir,
       logFile: paths.remoteLog
@@ -47063,6 +47121,21 @@ async function enableCloudflareRemote(options) {
       pid: pid2 ?? null
     };
   }
+  const cfBin = findCloudflaredBinary(env);
+  if (!cfBin) {
+    throw new CLIError(
+      "CLOUDFLARED_NOT_FOUND",
+      "cloudflared CLI is not installed on this machine.",
+      ExitCode.NOT_FOUND,
+      {
+        hint: "Install cloudflared first (macOS: `brew install cloudflared`; Linux: install from https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)."
+      }
+    );
+  }
+  stopRemotePid(paths.remotePidFile, deps);
+  ensurePrivateLogFile(paths.logsDir, paths.remoteLog, paths.osHome);
+  const startOffset = existsSync4(paths.remoteLog) ? statSync4(paths.remoteLog).size : 0;
+  const isAlive = deps.isPidAlive ?? defaultIsPidAlive;
   const spawnCf = deps.spawnCloudflared ?? defaultSpawnCloudflared;
   const { pid } = spawnCf({
     binaryPath: cfBin,
@@ -47081,13 +47154,22 @@ async function enableCloudflareRemote(options) {
   let url = null;
   while (Date.now() < deadline) {
     try {
-      const logContent = readFileSync4(paths.remoteLog, "utf8");
-      const match = TRYCLOUDFLARE_URL_RE.exec(logContent);
+      const raw = readFileSync4(paths.remoteLog);
+      const slice = raw.length < startOffset ? raw : raw.subarray(startOffset);
+      const match = TRYCLOUDFLARE_URL_RE.exec(slice.toString("utf8"));
       if (match) {
         url = match[0];
         break;
       }
     } catch {
+    }
+    if (typeof pid === "number" && Number.isInteger(pid) && pid > 0 && !isAlive(pid)) {
+      stopRemotePid(paths.remotePidFile, deps);
+      throw new CLIError(
+        "CLOUDFLARE_QUICK_TUNNEL_FAILED",
+        "cloudflared quick tunnel exited before emitting a https://<slug>.trycloudflare.com URL.",
+        ExitCode.NODE_ERROR
+      );
     }
     await new Promise((r) => setTimeout(r, 250));
   }
@@ -47207,7 +47289,7 @@ async function getRemoteAccessStatus(options = {}) {
 init_constants();
 init_errors();
 import { spawn as spawn5, spawnSync as spawnSync4 } from "child_process";
-import { existsSync as existsSync5, mkdirSync as mkdirSync5, statSync as statSync4, unlinkSync as unlinkSync5 } from "fs";
+import { existsSync as existsSync5, mkdirSync as mkdirSync5, statSync as statSync5, unlinkSync as unlinkSync5 } from "fs";
 import { dirname as dirname15, join as join28, resolve as resolve12 } from "path";
 import { fileURLToPath } from "url";
 var TRAY_LAUNCHD_LABEL = "xyz.tinycloud.node.tray";
@@ -47271,10 +47353,59 @@ function xmlEsc(value4) {
   assertCleanValue(value4, "plist value");
   return value4.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
+function resolveCliBinaryPath(options = {}) {
+  const here = dirname15(fileURLToPath(import.meta.url));
+  const packaged = [resolve12(here, "../../bin/tinycloud"), resolve12(here, "../bin/tinycloud")];
+  for (const candidate of packaged) {
+    if (isExecutableFile(candidate)) return candidate;
+  }
+  const argv1 = options.argv1?.trim();
+  if (argv1) {
+    const resolvedArgv = resolve12(assertCleanValue(argv1, "tinycloud CLI path"));
+    if (isExecutableFile(resolvedArgv)) return resolvedArgv;
+  }
+  const env = options.env ?? process.env;
+  const pathDirs = (env.PATH ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin").split(":").filter(Boolean);
+  for (const dir of [...pathDirs, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]) {
+    const candidate = join28(dir, "tinycloud");
+    if (isExecutableFile(candidate)) return resolve12(candidate);
+  }
+  throw new CLIError(
+    "CLI_BINARY_NOT_FOUND",
+    "Could not locate an executable tinycloud CLI binary.",
+    ExitCode.NOT_FOUND
+  );
+}
+function buildSanitizedLaunchdPath(cliBin, env) {
+  const rawSegments = [
+    dirname15(process.execPath),
+    dirname15(cliBin),
+    ...env.PATH ? env.PATH.split(":") : [],
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin"
+  ];
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const seg of rawSegments) {
+    const trimmed = seg.trim();
+    if (!trimmed || /[\0\r\n]/.test(trimmed)) continue;
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out.join(":");
+}
 function renderMacosTrayLaunchdPlist(options) {
   const menubarBinary = assertAbsoluteCleanPath(options.menubarBinary, "tinycloud-node-menubar");
   const cliBin = assertAbsoluteCleanPath(options.cliBin, "tinycloud CLI binary");
   const logFile = assertAbsoluteCleanPath(options.logFile, "tray log");
+  const pathEnv = buildSanitizedLaunchdPath(cliBin, options.env ?? process.env);
+  const tcHome = options.tcHome ? assertAbsoluteCleanPath(options.tcHome, "TC_HOME") : void 0;
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
@@ -47288,6 +47419,12 @@ function renderMacosTrayLaunchdPlist(options) {
     "    <string>--cli</string>",
     `    <string>${xmlEsc(cliBin)}</string>`,
     "  </array>",
+    "  <key>EnvironmentVariables</key>",
+    "  <dict>",
+    "    <key>PATH</key>",
+    `    <string>${xmlEsc(pathEnv)}</string>`,
+    ...tcHome ? ["    <key>TC_HOME</key>", `    <string>${xmlEsc(tcHome)}</string>`] : [],
+    "  </dict>",
     "  <key>LimitLoadToSessionType</key>",
     "  <string>Aqua</string>",
     "  <key>RunAtLoad</key>",
@@ -47307,7 +47444,7 @@ function compileMacosMenubarIfNeeded(swiftSource, outputBinary, compileSwift) {
   mkdirSync5(dirname15(outputBinary), { recursive: true, mode: 448 });
   let needsBuild = !existsSync5(outputBinary);
   if (!needsBuild) {
-    needsBuild = statSync4(swiftSource).mtimeMs > statSync4(outputBinary).mtimeMs;
+    needsBuild = statSync5(swiftSource).mtimeMs > statSync5(outputBinary).mtimeMs;
   }
   if (needsBuild) {
     if (compileSwift) {
@@ -47382,7 +47519,9 @@ function installTrayAutostart(options) {
   const plist = renderMacosTrayLaunchdPlist({
     menubarBinary: outBin,
     cliBin: options.cliBin,
-    logFile: join28(paths.logsDir, "tray.log")
+    logFile: join28(paths.logsDir, "tray.log"),
+    env: deps.env ?? process.env,
+    tcHome: paths.osHome
   });
   writePrivateFileAtomic(file, plist, 384);
   return { installed: true, platform, file };
@@ -47391,7 +47530,15 @@ function uninstallTrayAutostart(options = {}) {
   const deps = options.deps ?? {};
   const platform = deps.platform ?? (process.platform === "darwin" ? "darwin" : "linux");
   const paths = options.paths ?? resolveLocalNodePaths();
+  const uid = deps.uid ?? process.getuid?.() ?? 0;
+  const run2 = deps.run ?? defaultCommandRunner;
   const file = platform === "linux" ? join28(paths.osHome, ".config", "autostart", TRAY_DESKTOP_FILE) : join28(paths.osHome, "Library", "LaunchAgents", `${TRAY_LAUNCHD_LABEL}.plist`);
+  if (platform === "darwin") {
+    try {
+      run2(["launchctl", "bootout", `gui/${uid}/${TRAY_LAUNCHD_LABEL}`]);
+    } catch {
+    }
+  }
   let removed = false;
   try {
     unlinkSync5(file);
@@ -47503,8 +47650,23 @@ function registerNodeCommand(program) {
       const prevState = readLocalNodeState(paths.stateFile);
       const port = options.port !== void 0 ? validateLocalPort(Number.parseInt(options.port, 10)) : prevState?.port ?? NODE_SERVICE_DEFAULT_PORT;
       const binaryPath = options.nodeBin ? findNodeBinary({ explicitPath: options.nodeBin, paths })?.path : prevState?.binaryPath ?? findNodeBinary({ paths })?.path;
-      const started = await startLocalNodeService({ paths, binaryPath, port });
-      const url = prevState?.url ?? `http://127.0.0.1:${port}`;
+      const portChanged = options.port !== void 0 && port !== prevState?.port;
+      const binChanged = options.nodeBin !== void 0 && Boolean(binaryPath) && binaryPath !== prevState?.binaryPath;
+      if (portChanged) {
+        ensureLocalNodeDirs(paths);
+        writeNodeConfig(paths.configFile, { port, dataDir: prevState?.dataDir ?? paths.dataDir, stopAt: paths.root });
+      }
+      const url = `http://127.0.0.1:${port}`;
+      if (prevState && (portChanged || binChanged)) {
+        writeLocalNodeState(paths.stateFile, {
+          ...prevState,
+          port,
+          url,
+          ...binaryPath ? { binaryPath } : {},
+          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        });
+      }
+      const started = (portChanged || binChanged) && binaryPath ? await installLocalNodeService({ paths, binaryPath, port, start: true }) : await startLocalNodeService({ paths, binaryPath, port });
       const ready = await waitForNodeReady(url, {
         timeoutMs: parsePositiveInt(options.timeout ?? "15000", "--timeout"),
         ...started.serviceManager === "detached-pid" ? { pid: started.pid, stderrLog: paths.stderrLog, envFile: paths.envFile } : {}
@@ -47513,6 +47675,9 @@ function registerNodeCommand(program) {
       if (latest) {
         writeLocalNodeState(paths.stateFile, {
           ...latest,
+          port,
+          url,
+          ...binaryPath ? { binaryPath } : {},
           nodeDid: ready.nodeId,
           ...ready.version ? { nodeVersion: ready.version } : {},
           updatedAt: (/* @__PURE__ */ new Date()).toISOString()
@@ -47620,7 +47785,11 @@ function registerNodeCommand(program) {
       if (!found) {
         throw new CLIError("NODE_BINARY_NOT_FOUND", "No tinycloud-node binary found. Pass --node-bin <path> or run `tinycloud setup --download`.", ExitCode.NOT_FOUND);
       }
-      const port = options.port !== void 0 ? validateLocalPort(Number.parseInt(options.port, 10)) : NODE_SERVICE_DEFAULT_PORT;
+      const prevState = readLocalNodeState(paths.stateFile);
+      const port = options.port !== void 0 ? validateLocalPort(Number.parseInt(options.port, 10)) : prevState?.port ?? NODE_SERVICE_DEFAULT_PORT;
+      ensureLocalNodeDirs(paths);
+      ensureNodeSecretEnv(paths.envFile, { stopAt: paths.root });
+      writeNodeConfig(paths.configFile, { port, dataDir: paths.dataDir, stopAt: paths.root });
       const result = await installLocalNodeService({
         paths,
         binaryPath: found.path,
@@ -47709,9 +47878,9 @@ function registerNodeCommand(program) {
       if (options.installAutostart && options.uninstallAutostart) {
         throw new CLIError("INVALID_INPUT", "Choose only one of --install-autostart or --uninstall-autostart.", ExitCode.USAGE_ERROR);
       }
-      const cliBin = process.argv[1] || "tinycloud";
       if (options.installAutostart) {
-        outputJson(installTrayAutostart({ cliBin, paths }));
+        const cliBin2 = resolveCliBinaryPath({ argv1: process.argv[1] });
+        outputJson(installTrayAutostart({ cliBin: cliBin2, paths }));
         return;
       }
       if (options.uninstallAutostart) {
@@ -47747,6 +47916,7 @@ function registerNodeCommand(program) {
         }
         return;
       }
+      const cliBin = resolveCliBinaryPath({ argv1: process.argv[1] });
       const launched = launchTrayApp({ cliBin, paths });
       outputJson(launched);
     } catch (error) {
@@ -57973,7 +58143,7 @@ init_errors();
 import { createHash as createHash9 } from "crypto";
 import { spawn as spawn7 } from "child_process";
 import { once } from "events";
-import { accessSync as accessSync2, constants as constants2, createReadStream as createReadStream2, statSync as statSync5 } from "fs";
+import { accessSync as accessSync2, constants as constants2, createReadStream as createReadStream2, statSync as statSync6 } from "fs";
 import { chmod as chmod7, mkdir as mkdir8, mkdtemp, open as open20, rename as rename6, rm as rm10 } from "fs/promises";
 import { tmpdir } from "os";
 import { dirname as dirname17, isAbsolute as isAbsolute3, join as join31 } from "path";
@@ -58023,7 +58193,7 @@ function resolveXz(explicit, candidates = XZ_LOCATIONS) {
   for (const candidate of candidates) {
     if (!isAbsolute3(candidate)) continue;
     try {
-      const info = statSync5(candidate);
+      const info = statSync6(candidate);
       if (!info.isFile() || (info.mode & 2) !== 0) continue;
       accessSync2(candidate, constants2.X_OK);
       return candidate;
@@ -61632,20 +61802,20 @@ function isWithin(parent, child) {
 // src/lib/self-update.ts
 init_constants();
 import { spawn as spawn9 } from "child_process";
-import { appendFileSync as appendFileSync2, existsSync as existsSync8, mkdirSync as mkdirSync8, readdirSync as readdirSync6, readFileSync as readFileSync10, renameSync as renameSync4, rmSync as rmSync3, statSync as statSync9, truncateSync } from "fs";
+import { appendFileSync as appendFileSync2, existsSync as existsSync8, mkdirSync as mkdirSync8, readdirSync as readdirSync6, readFileSync as readFileSync10, renameSync as renameSync4, rmSync as rmSync3, statSync as statSync10, truncateSync } from "fs";
 import { homedir as homedir7 } from "os";
 import { dirname as dirname22, isAbsolute as isAbsolute5, join as join37, relative, resolve as resolve19, sep as sep8 } from "path";
 import { fileURLToPath as fileURLToPath2 } from "url";
 
 // src/lib/install-lock.ts
 import { randomUUID as randomUUID6 } from "crypto";
-import { mkdirSync as mkdirSync7, readdirSync as readdirSync5, readFileSync as readFileSync8, rmSync as rmSync2, statSync as statSync7, writeFileSync as writeFileSync3 } from "fs";
+import { mkdirSync as mkdirSync7, readdirSync as readdirSync5, readFileSync as readFileSync8, rmSync as rmSync2, statSync as statSync8, writeFileSync as writeFileSync3 } from "fs";
 import { hostname as hostname2 } from "os";
 import { join as join35 } from "path";
 
 // src/lib/versions.ts
 import { spawnSync as spawnSync5 } from "child_process";
-import { closeSync as closeSync6, fsyncSync as fsyncSync2, mkdirSync as mkdirSync6, openSync as openSync6, readFileSync as readFileSync7, readdirSync as readdirSync4, realpathSync, renameSync as renameSync3, rmSync, statSync as statSync6, unlinkSync as unlinkSync6, writeSync as writeSync2 } from "fs";
+import { closeSync as closeSync6, fsyncSync as fsyncSync2, mkdirSync as mkdirSync6, openSync as openSync6, readFileSync as readFileSync7, readdirSync as readdirSync4, realpathSync, renameSync as renameSync3, rmSync, statSync as statSync7, unlinkSync as unlinkSync6, writeSync as writeSync2 } from "fs";
 import { homedir as homedir5 } from "os";
 import { dirname as dirname21, join as join34, resolve as resolve17, sep as sep7 } from "path";
 var CLI_PACKAGE = "@tinycloud/cli";
@@ -61755,7 +61925,7 @@ function liveLeases(root, alive = processAlive) {
     try {
       const value4 = JSON.parse(readFileSync7(file, "utf8"));
       if (typeof value4.pid !== "number" || !Number.isSafeInteger(value4.pid) || !isVersion(value4.version)) continue;
-      if (!alive(value4.pid) || Date.now() - statSync6(file).mtimeMs > LEASE_MAX_AGE_MS || startChanged(value4.start, value4.pid)) {
+      if (!alive(value4.pid) || Date.now() - statSync7(file).mtimeMs > LEASE_MAX_AGE_MS || startChanged(value4.start, value4.pid)) {
         rmSync(file, { force: true });
         continue;
       }
@@ -61864,14 +62034,14 @@ function readOwner(directory, generation) {
 }
 function held(directory, generation, now, alive) {
   try {
-    statSync7(join35(directory, `${generation}.released`));
+    statSync8(join35(directory, `${generation}.released`));
     return false;
   } catch {
   }
   const owner = readOwner(directory, generation);
   if (!owner) {
     try {
-      return now - statSync7(join35(directory, `${generation}.json`)).mtimeMs < UNWRITTEN_GRACE_MS;
+      return now - statSync8(join35(directory, `${generation}.json`)).mtimeMs < UNWRITTEN_GRACE_MS;
     } catch {
       return false;
     }
@@ -61916,12 +62086,12 @@ function realpathOrNull(path) {
 }
 
 // src/lib/npm-command.ts
-import { accessSync as accessSync3, constants as constants5, statSync as statSync8 } from "fs";
+import { accessSync as accessSync3, constants as constants5, statSync as statSync9 } from "fs";
 import { posix, win32 } from "path";
 function isExecutableFile2(file) {
   try {
     accessSync3(file, constants5.X_OK);
-    return statSync8(file).isFile();
+    return statSync9(file).isFile();
   } catch {
     return false;
   }
@@ -62513,7 +62683,7 @@ function appendUpdateLog(root, line, now = /* @__PURE__ */ new Date()) {
   const file = join37(root, "auto-update.log");
   try {
     mkdirSync8(root, { recursive: true, mode: 448 });
-    if (existsSync8(file) && statSync9(file).size > 256 * 1024) truncateSync(file, 0);
+    if (existsSync8(file) && statSync10(file).size > 256 * 1024) truncateSync(file, 0);
     appendFileSync2(file, `${now.toISOString()} ${line}
 `, { mode: 384 });
   } catch {

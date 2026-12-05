@@ -110,6 +110,7 @@ describe("tinycloud setup command", () => {
 
     // Verify default=false leaves profile untouched when --no-default is passed
     const profile2 = `setup-nodefault-${Date.now()}`;
+    let pid2Alive = true;
     const res2 = await runSetupWorkflow(
       {
         nodeBin: fakeBin,
@@ -124,9 +125,15 @@ describe("tinycloud setup command", () => {
           platform: "linux",
           homeDir: testHome,
           run: () => ({ status: 1, stdout: "", stderr: "no dbus" }),
-          spawnDetached: () => ({ pid: 515151 }),
-          isPidAlive: () => true,
-          readPidCmdline: () => `${fakeBin} serve`,
+          spawnDetached: () => {
+            pid2Alive = true;
+            return { pid: 515151 };
+          },
+          isPidAlive: () => pid2Alive,
+          readPidCmdline: () => `${fakeBin} serve --config ${paths.configFile}`,
+          sendSignal: (_pid, sig) => {
+            if (sig === "SIGTERM") pid2Alive = false;
+          },
         },
         waitReadyImpl: async () => ({
           healthy: true,

@@ -13,12 +13,14 @@ import {
 import {
   getLocalNodeServiceStatus,
   installLocalNodeService,
+  isMatchingProcess,
   LOCAL_NODE_LAUNCHD_LABEL,
   LOCAL_NODE_SYSTEMD_UNIT,
   readLocalNodeLogs,
   renderLocalNodeLaunchdPlist,
   renderLocalNodeSystemdUnit,
   renderMacosLaunchWrapper,
+  restartLocalNodeService,
   startLocalNodeService,
   stopLocalNodeService,
   uninstallLocalNodeService,
@@ -187,12 +189,73 @@ describe("node-service supervisor", () => {
     expect(readFileSync(plistPath, "utf8")).not.toContain(secret);
     expect(lstatSync(paths.launchWrapper).mode & 0o777).toBe(0o700);
     expect(calls.some((c) => c[0] === "launchctl" && c[1] === "bootstrap" && c[2] === "gui/501")).toBe(true);
+    // Fresh bootstrap (with RunAtLoad) must NOT immediately kickstart -k on install.
+    expect(calls.some((c) => c[0] === "launchctl" && c[1] === "kickstart")).toBe(false);
+
+    // When already loaded, restartLocalNodeService invokes kickstart -k without re-bootstrapping.
+    calls.length = 0;
+    await restartLocalNodeService({ paths, deps });
+    expect(calls.some((c) => c[0] === "launchctl" && c[1] === "bootstrap")).toBe(false);
+    expect(calls.some((c) => c[0] === "launchctl" && c[1] === "kickstart" && c[2] === "-k")).toBe(true);
 
     const status = getLocalNodeServiceStatus({ paths, deps });
     expect(status.running).toBe(true);
     await uninstallLocalNodeService({ paths, deps });
     expect(existsSync(plistPath)).toBe(false);
     expect(existsSync(paths.launchWrapper)).toBe(false);
+  });
+
+  test("re-running installLocalNodeService in detached-pid mode stops old PID, and isMatchingProcess requires config path", async () => {
+    const home = makeTempHome();
+    const paths = resolveLocalNodePaths({ homeDir: home });
+    ensureLocalNodeDirs(paths);
+    ensureNodeSecretEnv(paths.envFile, { stopAt: paths.root });
+    writeNodeConfig(paths.configFile, { port: 18082, dataDir: paths.dataDir, stopAt: paths.root });
+
+    const fakeBin = join(home, "tinycloud-node");
+    writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n");
+
+    let currentPid = 111111;
+    let alivePid: number | null = null;
+    const signals: Array<{ pid: number; sig: string }> = [];
+
+    const deps = {
+      platform: "linux" as const,
+      homeDir: home,
+      run: () => ({ status: 1, stdout: "", stderr: "no dbus" }),
+      spawnDetached: () => {
+        const pid = currentPid;
+        currentPid += 1;
+        alivePid = pid;
+        return { pid };
+      },
+      isPidAlive: (pid: number) => pid === alivePid,
+      readPidCmdline: (pid: number) => (pid === alivePid ? `${fakeBin} serve --config ${paths.configFile}` : null),
+      sendSignal: (pid: number, sig: NodeJS.Signals) => {
+        signals.push({ pid, sig });
+        if (sig === "SIGTERM" && pid === alivePid) alivePid = null;
+      },
+    };
+
+    const first = await installLocalNodeService({ paths, binaryPath: fakeBin, port: 18082, start: true, deps });
+    expect(first.pid).toBe(111111);
+
+    const second = await installLocalNodeService({ paths, binaryPath: fakeBin, port: 18083, start: true, deps });
+    expect(second.pid).toBe(111112);
+    expect(signals).toEqual([{ pid: 111111, sig: "SIGTERM" }]);
+
+    // Process cmdline containing `tinycloud-node` (e.g., `tail -f`) without configFile must NOT match.
+    expect(
+      isMatchingProcess(
+        777777,
+        ["tinycloud-node", fakeBin],
+        {
+          isPidAlive: () => true,
+          readPidCmdline: () => "tail -f /var/log/tinycloud-node.log",
+        },
+        paths.configFile,
+      ),
+    ).toBe(false);
   });
 
   test("readLocalNodeLogs redacts any leaked secret", () => {

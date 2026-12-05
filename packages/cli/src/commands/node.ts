@@ -2,6 +2,8 @@ import { Command } from "commander";
 import { ExitCode } from "../config/constants.js";
 import { ProfileManager } from "../config/profiles.js";
 import {
+  ensureLocalNodeDirs,
+  ensureNodeSecretEnv,
   findNodeBinary,
   measureNodeStorage,
   probeNodeHealthAndInfo,
@@ -10,6 +12,7 @@ import {
   validateLocalPort,
   waitForNodeReady,
   writeLocalNodeState,
+  writeNodeConfig,
 } from "../lib/local-node.js";
 import { NODE_SERVICE_DEFAULT_PORT } from "../lib/node-release.js";
 import {
@@ -31,6 +34,7 @@ import {
   collectTraySnapshot,
   installTrayAutostart,
   launchTrayApp,
+  resolveCliBinaryPath,
   uninstallTrayAutostart,
 } from "../lib/node-tray.js";
 import { CLIError, handleError } from "../output/errors.js";
@@ -168,8 +172,26 @@ export function registerNodeCommand(program: Command): void {
           ? findNodeBinary({ explicitPath: options.nodeBin, paths })?.path
           : prevState?.binaryPath ?? findNodeBinary({ paths })?.path;
 
-        const started = await startLocalNodeService({ paths, binaryPath, port });
-        const url = prevState?.url ?? `http://127.0.0.1:${port}`;
+        const portChanged = options.port !== undefined && port !== prevState?.port;
+        const binChanged = options.nodeBin !== undefined && Boolean(binaryPath) && binaryPath !== prevState?.binaryPath;
+        if (portChanged) {
+          ensureLocalNodeDirs(paths);
+          writeNodeConfig(paths.configFile, { port, dataDir: prevState?.dataDir ?? paths.dataDir, stopAt: paths.root });
+        }
+        const url = `http://127.0.0.1:${port}`;
+        if (prevState && (portChanged || binChanged)) {
+          writeLocalNodeState(paths.stateFile, {
+            ...prevState,
+            port,
+            url,
+            ...(binaryPath ? { binaryPath } : {}),
+            updatedAt: new Date().toISOString(),
+          });
+        }
+
+        const started = (portChanged || binChanged) && binaryPath
+          ? await installLocalNodeService({ paths, binaryPath, port, start: true })
+          : await startLocalNodeService({ paths, binaryPath, port });
         const ready = await waitForNodeReady(url, {
           timeoutMs: parsePositiveInt(options.timeout ?? "15000", "--timeout"),
           ...(started.serviceManager === "detached-pid"
@@ -181,6 +203,9 @@ export function registerNodeCommand(program: Command): void {
         if (latest) {
           writeLocalNodeState(paths.stateFile, {
             ...latest,
+            port,
+            url,
+            ...(binaryPath ? { binaryPath } : {}),
             nodeDid: ready.nodeId,
             ...(ready.version ? { nodeVersion: ready.version } : {}),
             updatedAt: new Date().toISOString(),
@@ -313,9 +338,13 @@ export function registerNodeCommand(program: Command): void {
         if (!found) {
           throw new CLIError("NODE_BINARY_NOT_FOUND", "No tinycloud-node binary found. Pass --node-bin <path> or run `tinycloud setup --download`.", ExitCode.NOT_FOUND);
         }
+        const prevState = readLocalNodeState(paths.stateFile);
         const port = options.port !== undefined
           ? validateLocalPort(Number.parseInt(options.port, 10))
-          : NODE_SERVICE_DEFAULT_PORT;
+          : prevState?.port ?? NODE_SERVICE_DEFAULT_PORT;
+        ensureLocalNodeDirs(paths);
+        ensureNodeSecretEnv(paths.envFile, { stopAt: paths.root });
+        writeNodeConfig(paths.configFile, { port, dataDir: paths.dataDir, stopAt: paths.root });
         const result = await installLocalNodeService({
           paths,
           binaryPath: found.path,
@@ -460,8 +489,8 @@ export function registerNodeCommand(program: Command): void {
         if (options.installAutostart && options.uninstallAutostart) {
           throw new CLIError("INVALID_INPUT", "Choose only one of --install-autostart or --uninstall-autostart.", ExitCode.USAGE_ERROR);
         }
-        const cliBin = process.argv[1] || "tinycloud";
         if (options.installAutostart) {
+          const cliBin = resolveCliBinaryPath({ argv1: process.argv[1] });
           outputJson(installTrayAutostart({ cliBin, paths }));
           return;
         }
@@ -493,6 +522,7 @@ export function registerNodeCommand(program: Command): void {
           }
           return;
         }
+        const cliBin = resolveCliBinaryPath({ argv1: process.argv[1] });
         const launched = launchTrayApp({ cliBin, paths });
         outputJson(launched);
       } catch (error) {
