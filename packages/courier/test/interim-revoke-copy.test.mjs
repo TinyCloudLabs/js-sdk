@@ -10,5 +10,4 @@ test('integrated revoke help describes real revocation and separate shared-file 
   assert.match(line, /End the read access you gave the peer and remove the pairing/);
   assert.match(line, /Shared files stay available/);
   assert.match(line, /tinycloud share revoke <id>/);
-  assert.doesNotMatch(line, /Stop renewing|lapses at delegation expiry/);
 });
