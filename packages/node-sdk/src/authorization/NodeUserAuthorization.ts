@@ -91,6 +91,7 @@ import {
   PartialNodeWriteError,
   routingFailure,
   isVaultResourceUri,
+  isReservedSecretSpaceKeyPath,
   parseSecretKeyPath,
   type ResourceAccess,
   type ResourceDestination,
@@ -196,6 +197,24 @@ export interface HostedOwnerProof {
   delegationCid?: string;
   /** `pending` until the signed read answers 2xx. */
   status: "pending" | "proven";
+}
+
+const hostedOwnerProofRefusals = new WeakSet<object>();
+
+/**
+ * The refusal a sign-in's hosted-owner proof (TC-4082) ends with, after the owner approved: the default node does not
+ * host the owner's own `applications` space, or refused the proof's read. The owner has no registry record, so a caller
+ * may offer account setup for it. A node that did not answer is a `NodeNotRespondingError` instead.
+ */
+export function hostedOwnerProofRefusal(): AccountSetupRequiredError {
+  const refusal = new AccountSetupRequiredError();
+  hostedOwnerProofRefusals.add(refusal);
+  return refusal;
+}
+
+/** Whether `error` is exactly a {@link hostedOwnerProofRefusal}; every other `AccountSetupRequiredError` is not. */
+export function isHostedOwnerProofRefusal(error: unknown): boolean {
+  return typeof error === "object" && error !== null && hostedOwnerProofRefusals.has(error);
 }
 
 type JsonValue =
@@ -1618,12 +1637,13 @@ export class NodeUserAuthorization implements IUserAuthorization {
       const sharePrefix = ownDefault && parsed.kind === "prefix" && parsed.prefix === "share" &&
         entry.actions.every((action) => action === DECRYPT_ACTION);
       // The owner's secrets' own keys (TC-3284): an exact key as secretKeyPath
-      // derives it, or the whole `secrets/` prefix from an explicit
-      // capabilityRequest only; decrypt and key.create, nothing else.
+      // derives it, the reserved bot-history key (TC-4322), or the whole
+      // `secrets/` prefix from an explicit capabilityRequest only; decrypt and
+      // key.create, nothing else.
       const ownSecrets = ownDefault && entry.space === "encryption" &&
         entry.actions.every((action) => action === DECRYPT_ACTION || action === KEY_CREATE_ACTION) &&
         (parsed.kind === "key"
-          ? parseSecretKeyPath(parsed.path) !== undefined
+          ? parseSecretKeyPath(parsed.path) !== undefined || isReservedSecretSpaceKeyPath(parsed.path)
           : parsed.prefix === "secrets" && !MANIFEST_COMPOSED.has(request));
       if (parsed.kind !== "network" && !sharePrefix && !ownSecrets) {
         throw new ManifestValidationError("named keys go in manifest.keys");
@@ -2014,7 +2034,7 @@ export class NodeUserAuthorization implements IUserAuthorization {
     const hostsPrimary = activated.success && (activated.activated ?? []).some((space) => pkhSpaceIdentity(space) === pkhSpaceIdentity(proof.spaceId));
     if (!hostsPrimary) {
       this.failHostedOwnerProof(proof, activated.success);
-      throw new AccountSetupRequiredError();
+      throw hostedOwnerProofRefusal();
     }
     if (this._pendingHostedOwnerProof !== proof) throw new Error("Sign-in was replaced before the hosted-space check finished.");
     this._pendingHostedOwnerProof = { ...proof, delegationCid: session.delegationCid };

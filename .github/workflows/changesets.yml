@@ -42,10 +42,10 @@ jobs:
     outputs:
       enabled: ${{ steps.gate.outputs.enabled }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '20'
       - name: Read the release switch
@@ -74,22 +74,30 @@ jobs:
     steps:
       # The deploy key is not left in git config or ~/.ssh for install and
       # build steps; only the push step below uses it.
-      - uses: actions/checkout@v4
+      # Keep these display names (and their Post names) for the exact step
+      # inventory used by the cancelled-release provenance check.
+      - name: Run actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: oven-sh/setup-bun@v1
+      - name: Run oven-sh/setup-bun@v1
+        uses: oven-sh/setup-bun@f4d14e03ff726c06358e5557344e1da148b56cf7 # v1.2.2
         with:
-          bun-version: latest
+          bun-version: '1.3.14'
           no-cache: true
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Run dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
         with:
+          toolchain: '1.100.0'
           targets: wasm32-unknown-unknown
 
       - name: Install wasm-pack
         uses: ./.github/actions/install-wasm-pack
+        with:
+          rust-version: '1.100.0'
 
       # The checkout's lockfile is used as committed; only the versioning step below may change it (TC-1155).
       - run: bun install --frozen-lockfile
@@ -138,7 +146,7 @@ jobs:
         if: steps.check.outputs.pending != '0'
         run: |
           node .github/scripts/scoped-version.mjs version
-          # After a version bump bun 1.4 can need a second install to settle workspace dependency
+          # After a version bump Bun can need a second install to settle workspace dependency
           # specs; commit a lockfile that a later install leaves unchanged (TC-1155).
           for pass in 1 2 3; do
             cp bun.lock "$RUNNER_TEMP/bun.lock.before"
@@ -146,6 +154,10 @@ jobs:
             cmp -s bun.lock "$RUNNER_TEMP/bun.lock.before" && break
             if [ "$pass" = 3 ]; then echo "::error::bun.lock still changes after 3 installs"; exit 1; fi
           done
+          # Bun 1.3.14 leaves the workspace dependency specs in bun.lock as they were, but the CLI's
+          # prepack reads them there (TC-4437): make them the manifests' and let bun accept the result.
+          node .github/scripts/sync-bun-lock-workspace-specs.mjs
+          bun install --frozen-lockfile
           bun run build:release
         env:
           BUILD_SETUP_ENABLED: true
@@ -161,9 +173,13 @@ jobs:
 
       # A published package must not pin another workspace package to a version
       # this release replaces (TC-2014). Runs before the version commit is pushed.
+      # When the release publishes the CLI, its prepack must also be able to
+      # shrinkwrap the tree: the same check, before the push (TC-4437).
       - name: Check internal dependency pins
         if: steps.check.outputs.pending != '0'
-        run: node scripts/check-internal-dep-pins.mjs
+        run: |
+          node scripts/check-internal-dep-pins.mjs
+          node .github/scripts/check-cli-shrinkwrap-tree.mjs
 
       # Commit the version bump locally; nothing leaves the runner until the
       # npm check below has passed (TC-1457). The push still comes before any
@@ -186,7 +202,7 @@ jobs:
 
       - name: Setup Node for npm publish
         if: steps.check.outputs.pending != '0'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '20'
           registry-url: 'https://registry.npmjs.org'
@@ -303,7 +319,7 @@ jobs:
       # separate job so that only it holds contents: write.
       - name: Keep the publish log for github-releases
         if: always() && steps.published.outputs.published == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-publish-log
           path: ${{ runner.temp }}/announce/changeset-publish.log
@@ -313,9 +329,17 @@ jobs:
       # Fails red when a published version requires an internal version npm
       # does not show (even one npm accepted), and prints the commands that move
       # its dist-tag back and forward. It never moves a dist-tag itself.
+      # Then fails red when a CLI version this run published is not marked
+      # _hasShrinkwrap by npm: the CLI's prepack writes the npm-shrinkwrap.json
+      # that pins its runtime tree into the published tarball
+      # (packages/cli/scripts/release-shrinkwrap.mjs, TC-4276), and a prepack
+      # that did not run would publish it unpinned. Same step, so the attempt
+      # shapes in check-npm-release-provenance.mjs stay as they are.
       - name: Confirm npm has every released version
         if: steps.check.outputs.pending != '0'
-        run: node .github/scripts/check-npm-release-provenance.mjs post-publish "$RUNNER_TEMP/changeset-publish.log"
+        run: |
+          node .github/scripts/check-npm-release-provenance.mjs post-publish "$RUNNER_TEMP/changeset-publish.log"
+          node packages/cli/scripts/release-shrinkwrap.mjs published "$RUNNER_TEMP/changeset-publish.log"
         env:
           RELEASE_DIST_TAGS_FILE: ${{ runner.temp }}/npm-dist-tags.json
           RELEASE_SCOPE_FILE: .github/release-scope.json
@@ -346,7 +370,7 @@ jobs:
       published: ${{ steps.published.outputs.published }}
       release-sha: ${{ steps.unfinished.outputs.sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           ref: master
@@ -357,17 +381,20 @@ jobs:
       - name: Keep the release scripts
         run: cp -R .github/scripts "$RUNNER_TEMP/release-scripts"
 
-      - uses: oven-sh/setup-bun@v1
+      - uses: oven-sh/setup-bun@f4d14e03ff726c06358e5557344e1da148b56cf7 # v1.2.2
         with:
-          bun-version: latest
+          bun-version: '1.3.14'
           no-cache: true
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
         with:
+          toolchain: '1.100.0'
           targets: wasm32-unknown-unknown
 
       - name: Install wasm-pack
         uses: ./.github/actions/install-wasm-pack
+        with:
+          rust-version: '1.100.0'
 
       # Keep the checkout clean before selecting a previously pushed release.
       - run: bun install --frozen-lockfile
@@ -422,7 +449,7 @@ jobs:
 
       - name: Setup Node for npm publish
         if: steps.unfinished.outputs.sha != ''
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '20'
           registry-url: 'https://registry.npmjs.org'
@@ -494,16 +521,21 @@ jobs:
 
       - name: Keep the publish log for github-releases
         if: always() && steps.published.outputs.published == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-publish-log
           path: ${{ runner.temp }}/announce/changeset-publish.log
           retention-days: 1
           if-no-files-found: error
 
+      # As in the release job; a release commit from before the CLI's shrinkwrap has no script and is not checked for it.
       - name: Confirm npm has every released version
         if: steps.unfinished.outputs.sha != ''
-        run: node "$RUNNER_TEMP/release-scripts/check-npm-release-provenance.mjs" post-publish "$RUNNER_TEMP/changeset-publish.log"
+        run: |
+          node "$RUNNER_TEMP/release-scripts/check-npm-release-provenance.mjs" post-publish "$RUNNER_TEMP/changeset-publish.log"
+          if [ -f packages/cli/scripts/release-shrinkwrap.mjs ]; then
+            node packages/cli/scripts/release-shrinkwrap.mjs published "$RUNNER_TEMP/changeset-publish.log"
+          fi
         env:
           RELEASE_DIST_TAGS_FILE: ${{ runner.temp }}/npm-dist-tags.json
           RELEASE_SCOPE_FILE: .github/release-scope.json
@@ -521,16 +553,16 @@ jobs:
       # Checked out at the version commit the release job published, so the
       # CHANGELOG sections match the published versions. That commit's copy of
       # the script is the one the release job ran.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.release.outputs.release-sha || needs.release-resume.outputs.release-sha }}
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '20'
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-publish-log
           path: ${{ runner.temp }}/release-publish

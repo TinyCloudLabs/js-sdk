@@ -38,7 +38,7 @@ export function registerAccountCommand(program: Command): void {
     .action(async (_options, cmd) => {
       try {
         const options = _options as { live?: boolean };
-        const node = await authenticatedNode(cmd);
+        const node = await authenticatedNode(cmd, options.live ? "liveApplications" : "registry");
         const result = options.live
           ? await node.account.applications.list()
           : await node.account.applications.list({ preferIndex: true });
@@ -76,7 +76,7 @@ export function registerAccountCommand(program: Command): void {
     .option("--live", "Read canonical account KV records instead of the SQLite index")
     .action(async (options, cmd) => {
       try {
-        const node = await authenticatedNode(cmd, "spaces");
+        const node = await authenticatedNode(cmd, options.live ? "liveSpaces" : "spaces");
         const result = options.live
           ? await node.account.spaces.list()
           : await node.account.spaces.list({ preferIndex: true });

@@ -151,6 +151,7 @@
     { "command": "feed responses", "status": "legacy" },
     { "command": "feed payload", "status": "legacy" },
     { "command": "feed watch", "status": "legacy" },
+    { "command": "watch", "status": "legacy" },
     { "command": "duckdb", "status": "legacy" },
     { "command": "duckdb query <sql>", "status": "legacy" },
     { "command": "duckdb execute <sql>", "status": "legacy" },

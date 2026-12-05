@@ -11,7 +11,8 @@ services:
       - TC_MCP_INTROSPECTION_URL=https://api.openkey.so/api/oauth/resource/introspect
       - TC_MCP_INTROSPECTION_CLIENT_ID=${TC_MCP_INTROSPECTION_CLIENT_ID}
       - TC_MCP_INTROSPECTION_CLIENT_SECRET=${TC_MCP_INTROSPECTION_CLIENT_SECRET}
-      - TC_MCP_DELEGATION_EXPIRY=30d
+      - TC_MCP_DELEGATION_EXPIRY=1h
+      - TC_MCP_BOOTSTRAP_DELEGATION_EXPIRY=30d
       - TC_MCP_APPROVAL_TTL_SECONDS=900
       - TC_MCP_OAUTH_METADATA_URL=https://api.openkey.so/.well-known/oauth-authorization-server/api/auth
       - TC_OPENKEY_HOST=https://openkey.so
@@ -249,7 +250,7 @@ services:
                 ts = format_timestamp!(now(), format: "%Y-%m-%dT%H:%M:%S%.3fZ")
                 tools = ["tinycloud_status", "tinycloud_auth_status", "tinycloud_auth_capabilities", "tinycloud_auth_request", "tinycloud_auth_read_scope", "tinycloud_auth_import", "tinycloud_account_spaces_list", "tinycloud_account_applications_list", "tinycloud_kv_list", "tinycloud_kv_get", "tinycloud_read", "tinycloud_kv_head", "tinycloud_kv_put", "tinycloud_kv_delete", "tinycloud_knowledge_list", "tinycloud_knowledge_read", "tinycloud_sql_schema_inspect", "tinycloud_sql_query", "tinycloud_sql_execute", "tinycloud_secrets_get", "tinycloud_secrets_status", "tinycloud_apps_context", "tinycloud_apps_read", "tinycloud_apps_write", "tinycloud_apps_query", "tinycloud_connect"]
                 stable_codes = ["INPUT_INVALID", "OPERATION_NOT_FOUND", "OPERATION_VERSION_UNSUPPORTED", "PROFILE_NOT_FOUND", "PROFILE_POSTURE_NOT_ALLOWED", "PROFILE_OWNER_OPT_IN_REQUIRED", "PROFILE_MIGRATION_REQUIRED", "AUTH_REQUIRED", "PERMISSION_DENIED", "SESSION_NOT_FOUND", "PERMISSION_HINT_INVALID", "DELEGATION_ARTIFACT_INVALID", "DELEGATION_EXPIRED", "DELEGATION_AUDIENCE_MISMATCH", "DELEGATION_HOST_MISMATCH", "DELEGATION_REJECTED", "ENCRYPTION_NETWORK_UNRESOLVED", "NODE_UNREACHABLE", "NODE_NOT_RESPONDING", "DECRYPTION_DEPENDENCY_UNAVAILABLE", "NODE_IDENTITY_MISMATCH", "PARTIAL_NODE_WRITE", "RESOURCE_NOT_ROUTED", "REGISTRY_UNAVAILABLE", "NODE_NOT_FOUND", "NODE_REGISTRY_ENTRY_EXISTS", "NODE_ERROR", "STORAGE_QUOTA_EXCEEDED", "KV_NOT_FOUND", "KV_PRECONDITION_FAILED", "KV_CONFLICT", "KV_RESPONSE_TOO_LARGE", "SQL_QUERY_INVALID", "SQL_EXECUTION_FAILED", "SQL_RESULT_LIMIT_EXCEEDED", "SQL_VALUE_UNSAFE", "READ_SOURCE_CHANGED", "READ_CONTEXT_MISMATCH", "SECRET_READ_FAILED", "SECRET_DECRYPT_FAILED", "SECRET_LEGACY_ENVELOPE", "OUTPUT_INVALID", "INTERNAL_ERROR"]
-                status_codes = ["ok", "unavailable", "authority_required", "setup_required", "COPY_PARTIAL", "PARTIAL"]
+                status_codes = ["ok", "unavailable", "authority_required", "approval_finishing", "setup_required", "COPY_PARTIAL", "PARTIAL"]
                 client_codes = ["REQUEST_EXPIRED", "RESULT_EXPIRED", "ACKNOWLEDGED", "NOT_FOUND", "ACK_CONFLICT", "REQUEST_BINDING", "UNAVAILABLE", "NETWORK", "RESULT_INVALID"]
                 detail_codes = ["STATE_MISSING", "STATE_INVALID", "STATE_EXPIRED", "STATE_NOT_PENDING", "TENANT_MISSING"]
                 approval_codes = ["UNKNOWN", "NODE_UNAVAILABLE", "APPROVAL_OWNER_MISMATCH", "RENEWAL_LEASE_MISMATCH", "RENEWAL_GRANT_ENDS_TOO_SOON", "RENEWAL_RENEWER_CHANGED", "RENEWAL_LEASE_ORIGINAL_EXPIRED", "CALLBACK_INCOMPLETE", "SESSION_RESTORE_FAILED", "SESSION_MISMATCH", "RESULT_OWNER_MISMATCH", "APPROVAL_PREDATES_REQUEST", "RESTORE_SESSION_KEY_REPLACEMENT_UNSUPPORTED", "AUTH_EXPIRED"]
@@ -257,6 +258,7 @@ services:
                 details = ["state_missing", "state_invalid", "state_expired", "state_not_pending", "tenant_missing", "none"]
                 connect_reasons = ["state_missing", "state_invalid", "state_expired", "state_not_pending", "tenant_missing", "openkey_unavailable", "unknown"]
                 delegation_reasons = ["host_mismatch", "expired", "cid_mismatch", "authority_invalid", "proof_missing", "proof_invalid", "owner_mismatch", "audience_mismatch", "resources_mismatch", "unsupported", "activation_rejected", "activation_unavailable", "activation_unauthenticated", "unknown"]
+                retire_failures = ["unreachable", "refused", "unsupported", "rate_limited", "unavailable", "client_error", "server_error", "bad_response", "failed", "local_state"]
                 codes = append(append(append(append(stable_codes, status_codes), client_codes), detail_codes), approval_codes)
                 out = {"reason": "unclassified"}
                 if length(msg) > 2048 {
@@ -286,6 +288,41 @@ services:
                     out = {"ts": ts, "level": "error", "event": "mcp_introspection_refused", "svc": "mcp"}
                   } else if body == "approval dropped: reason=openkey_origin_changed" {
                     out = {"ts": ts, "level": "warn", "event": "mcp_approval_dropped", "svc": "mcp", "reason": "openkey_origin_changed"}
+                  } else if body == "approval dropped: reason=grant_lifetime_over_ceiling" {
+                    out = {"ts": ts, "level": "warn", "event": "mcp_approval_dropped", "svc": "mcp", "reason": "grant_lifetime_over_ceiling"}
+                  } else if body == "approval dropped: reason=request_ask_changed" {
+                    out = {"ts": ts, "level": "warn", "event": "mcp_approval_dropped", "svc": "mcp", "reason": "request_ask_changed"}
+                  } else if body == "approval held: reason=grant_lifetime_over_ceiling" {
+                    out = {"ts": ts, "level": "warn", "event": "mcp_approval_held", "svc": "mcp", "reason": "grant_lifetime_over_ceiling"}
+                  } else if body == "idle tenant removed" {
+                    out = {"ts": ts, "level": "info", "event": "mcp_idle_tenant_removed", "svc": "mcp"}
+                  } else if body == "idle tenant removed nothing live" {
+                    out = {"ts": ts, "level": "info", "event": "mcp_idle_tenant_removed_nothing_live", "svc": "mcp"}
+                  } else if match(body, r'^idle tenant retirement not confirmed: reason=[a-z_]{1,32}\z') {
+                    reason = slice(body, 45) ?? "other"
+                    if !includes(retire_failures, reason) { reason = "other" }
+                    out = {"ts": ts, "level": "warn", "event": "mcp_idle_retirement_unconfirmed", "svc": "mcp", "reason": reason}
+                  } else if body == "idle tenant activity unavailable" {
+                    out = {"ts": ts, "level": "warn", "event": "mcp_idle_activity_unavailable", "svc": "mcp"}
+                  } else if body == "idle sweep failed" {
+                    out = {"ts": ts, "level": "error", "event": "mcp_idle_sweep_failed", "svc": "mcp"}
+                  } else if match(body, r'^approval stored: duration_ms=[0-9]{1,8}\z') {
+                    stored_ms = parse_int(slice(body, 29) ?? "", 10) ?? -1
+                    if stored_ms >= 0 && stored_ms <= 86400000 {
+                      out = {"ts": ts, "level": "info", "event": "mcp_approval_stored", "svc": "mcp", "duration_ms": stored_ms}
+                    }
+                  } else if match(body, r'^session probe not confirmed: outcome=(timeout|error|refused) duration_ms=[0-9]{1,8}\z') {
+                    probe_outcome = if starts_with(body, "session probe not confirmed: outcome=timeout ") {
+                      "timeout"
+                    } else if starts_with(body, "session probe not confirmed: outcome=error ") {
+                      "error"
+                    } else {
+                      "refused"
+                    }
+                    probe_ms = parse_int(replace(body, r'^[^=]*=[a-z]+ duration_ms=', ""), 10) ?? -1
+                    if probe_ms >= 0 && probe_ms <= 86400000 {
+                      out = {"ts": ts, "level": "warn", "event": "mcp_session_probe_unconfirmed", "svc": "mcp", "outcome": probe_outcome, "duration_ms": probe_ms}
+                    }
                   } else if body == "approval renewal admission deferred: code=NODE_UNAVAILABLE" {
                     out = {"ts": ts, "level": "warn", "event": "mcp_approval_renewal_deferred", "svc": "mcp", "code": "NODE_UNAVAILABLE"}
                   } else {

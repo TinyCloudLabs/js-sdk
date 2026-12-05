@@ -10,6 +10,7 @@ import {
 } from "@tinycloud/node-sdk";
 import { jcsCanonicalize } from "@tinycloud/sdk-core/policy";
 import type { ZodError } from "zod";
+import type { RegistryVerdictCache } from "@tinycloud/sdk-core/registry-verdict-cache";
 
 import {
   type ApprovalAction,
@@ -55,6 +56,8 @@ import {
 /** Value-free counters; the caller owns this optional diagnostic sink. */
 export interface OperationMetrics {
   replayedGrants: number;
+  /** Set to false by callers that need to distinguish successful signed node activity. */
+  acceptedNodeInvocation?: boolean;
 }
 
 /** The sole projection-facing execution API. */
@@ -64,6 +67,7 @@ export async function invokeOperation(
   invocationTarget: InvocationTarget,
   unknownInput: unknown,
   metrics?: OperationMetrics,
+  registryVerdictCache?: RegistryVerdictCache,
 ): Promise<OperationResult<unknown>> {
   if (metrics !== undefined) metrics.replayedGrants = 0;
   const target = normalizeInvocationTarget(invocationTarget);
@@ -75,17 +79,30 @@ export async function invokeOperation(
     );
   }
   const run = withTinyCloudStateRoot(target.stateRoot, async () => {
+    let executedWithNode = false;
+    let executing = false;
+    const observe = metrics?.acceptedNodeInvocation === undefined ? undefined : () => {
+      if (executing) executedWithNode = true;
+    };
     const prepared = await prepareInvocation(
       operationId,
       operationVersion,
       target,
       unknownInput,
+      registryVerdictCache,
+      observe,
     );
     if (isPreparedError(prepared)) return prepared.result;
     if (metrics !== undefined) {
       metrics.replayedGrants = prepared.runtimeResolution.context.runtime?.replayedGrants ?? 0;
     }
-    return withRuntimeWarnings(await executePreparedInvocation(prepared), prepared);
+    executing = true;
+    const result = await executePreparedInvocation(prepared);
+    executing = false;
+    if (observe !== undefined && metrics !== undefined) {
+      metrics.acceptedNodeInvocation = result.status === "ok" && executedWithNode;
+    }
+    return withRuntimeWarnings(result, prepared);
   });
   // Lazy like prepareInvocation's lookup: the packed root entrypoint stays
   // free of registry/SDK initialization until a call is made.
@@ -138,6 +155,7 @@ export async function invokeOperationWithLocalAuthorityRetry(
   operationVersion: number,
   invocationTarget: InvocationTarget,
   unknownInput: unknown,
+  registryVerdictCache?: RegistryVerdictCache,
 ): Promise<OperationResult<unknown>> {
   const target = normalizeInvocationTarget(invocationTarget);
   if (target === undefined) {
@@ -164,6 +182,7 @@ export async function invokeOperationWithLocalAuthorityRetry(
       operationVersion,
       target,
       unknownInput,
+      registryVerdictCache,
     )
   );
 }
@@ -173,12 +192,14 @@ async function invokeLocalAuthorityRetry(
   operationVersion: number,
   target: InvocationTarget,
   unknownInput: unknown,
+  registryVerdictCache?: RegistryVerdictCache,
 ): Promise<OperationResult<unknown>> {
   const prepared = await prepareInvocation(
     operationId,
     operationVersion,
     target,
     unknownInput,
+    registryVerdictCache,
   );
   if (isPreparedError(prepared)) return prepared.result;
   return withRuntimeWarnings(await retryWithLocalAuthority(prepared), prepared);
@@ -349,6 +370,8 @@ async function prepareInvocation(
   operationVersion: number,
   invocationTarget: InvocationTarget,
   unknownInput: unknown,
+  registryVerdictCache?: RegistryVerdictCache,
+  onAcceptedInvocation?: () => void,
 ): Promise<PreparedInvocation> {
   const operation: OperationRef = { operationId, operationVersion };
   const target = normalizeInvocationTarget(invocationTarget);
@@ -450,7 +473,7 @@ async function prepareInvocation(
   const runtimeResolution =
     definition.runtime === "inspection"
       ? inspectionResolution
-      : await resolveRuntime(target, definition.runtime);
+      : await resolveRuntime(target, definition.runtime, registryVerdictCache, onAcceptedInvocation);
   if (!runtimeResolution.ok) {
     // Runtime-preparation errors share the execution errors' detail allowlist.
     const result = errorResult(
@@ -788,13 +811,15 @@ function normalizeInvocationTarget(
 async function resolveRuntime(
   target: InvocationTarget,
   requirement: OperationRuntimeRequirement,
+  registryVerdictCache?: RegistryVerdictCache,
+  onAcceptedInvocation?: () => void,
 ): Promise<InvocationRuntimeResolution> {
   try {
     // Keep the root package loadable for projections that only inspect its
     // public invocation export. The SDK runtime is needed only once a valid
     // operation reaches runtime construction.
     const { createInvocationRuntime } = await import("./runtime.js");
-    return await createInvocationRuntime(target, requirement);
+    return await createInvocationRuntime(target, requirement, registryVerdictCache, onAcceptedInvocation);
   } catch (error) {
     return {
       ok: false,

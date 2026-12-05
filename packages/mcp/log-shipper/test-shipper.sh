@@ -46,7 +46,8 @@ src_client="$(sed -n '/^export type ApprovalClientErrorCode/,/;$/p' "${pkgs}/sha
 src_detail="$(sed -n '/^export type ApprovalRequestDetail/,/;$/p' "${pkgs}/mcp/src/remote-store.ts" | quoted)"
 src_stage="$(grep '^export type ApprovalStage ' "${pkgs}/mcp/src/remote-store.ts" | quoted)"
 src_delegation="$(sed -n '/^export const RUNTIME_DELEGATION_REJECTIONS/,/\] as const/p' "${pkgs}/node-sdk/src/delegation.ts" | quoted)"
-for list in src_tools src_stable src_client src_detail src_stage src_delegation; do
+src_retire="$(sed -n '/^export type IdleRetirementFailure =/,/;$/p' "${pkgs}/mcp/src/remote-store.ts" | quoted)"
+for list in src_tools src_stable src_client src_detail src_stage src_delegation src_retire; do
   [ -n "${!list}" ] || fail "could not read ${list} from the source"
 done
 
@@ -57,6 +58,7 @@ same_set "detail_codes" "$(upper <<<"${src_detail}")" "$(vrl_array detail_codes)
 same_set "stages" "${src_stage}"$'\n'"collect"$'\n'"owner"$'\n'"unknown" "$(vrl_array stages)"
 same_set "details" "${src_detail}"$'\n'"none" "$(vrl_array details)"
 same_set "connect_reasons" "${src_detail}"$'\n'"openkey_unavailable"$'\n'"unknown" "$(vrl_array connect_reasons)"
+same_set "retire_failures" "${src_retire}" "$(vrl_array retire_failures)"
 same_set "delegation_reasons" "${src_delegation}"$'\n'"unknown" "$(vrl_array delegation_reasons)"
 grep -q 'openkey_unavailable' "${pkgs}/mcp/src/http.ts" || fail "openkey_unavailable is no longer a connect rejection reason"
 # The remaining codes are literals in the code; each must still exist.
@@ -64,6 +66,18 @@ for code in $(vrl_array approval_codes) $(vrl_array status_codes); do
   grep -rqF "${code}" "${pkgs}/mcp/src" "${pkgs}/node-sdk/src" "${pkgs}/sdk-core/src/delegations" "${pkgs}/operations/src" \
     || fail "${code} no longer appears in the code that can emit it"
 done
+# Lines the shipper matches whole: each approval drop/hold reason the code writes is mapped, and each idle-sweep line
+# still exists. A reworded line would otherwise become an unclassified drop.
+src_approval_lines="$(grep -o '"approval \(dropped\|held\): reason=[a-z_]*"' "${pkgs}/mcp/src/remote-store.ts" | tr -d '"')"
+[ -n "${src_approval_lines}" ] || fail "could not read the approval drop and hold lines from the source"
+same_set "approval drop and hold lines" "${src_approval_lines}" "$(grep -o 'body == "approval \(dropped\|held\): reason=[a-z_]*"' "${work}/vector.yaml" | sed 's/^body == "//; s/"$//')"
+for line in "idle tenant removed" "idle tenant removed nothing live" "idle tenant activity unavailable" "idle sweep failed"; do
+  grep -qF "writeDiagnostic(\"${line}\")" "${pkgs}/mcp/src/remote-store.ts" || fail "\"${line}\" is no longer written by remote-store.ts"
+  grep -qF "body == \"${line}\"" "${work}/vector.yaml" || fail "the shipper does not map \"${line}\""
+done
+# The unconfirmed-retirement line carries a reason; the shipper maps it by shape and keeps only known reasons.
+grep -qF 'writeDiagnostic(`idle tenant retirement not confirmed: reason=${' "${pkgs}/mcp/src/remote-store.ts" || fail "\"idle tenant retirement not confirmed: reason=\" is no longer written by remote-store.ts"
+grep -qF "idle tenant retirement not confirmed: reason=" "${work}/vector.yaml" || fail "the shipper does not map \"idle tenant retirement not confirmed\""
 
 # fields.json declares exactly these values, plus "other".
 schema() { jq -r --arg f "$1" '.services["tinycloud-mcp"].fields[$f].values[]' "${here}/fields.json"; }
@@ -72,7 +86,7 @@ same_set "fields.json tool" "$(vrl_array tools)"$'\n'"other" "$(schema tool)"
 same_set "fields.json code" "${all_codes}"$'\n'"other" "$(schema code)"
 same_set "fields.json stage" "$(vrl_array stages)"$'\n'"other" "$(schema stage)"
 same_set "fields.json detail" "$(vrl_array details)"$'\n'"other" "$(schema detail)"
-same_set "fields.json reason" "$(vrl_array connect_reasons; vrl_array delegation_reasons)"$'\n'"openkey_origin_changed"$'\n'"malformed_envelope"$'\n'"unexpected_label"$'\n'"partial"$'\n'"oversized"$'\n'"unclassified"$'\n'"other" "$(schema reason)"
+same_set "fields.json reason" "$(vrl_array connect_reasons; vrl_array delegation_reasons; vrl_array retire_failures; sed 's/.*reason=//' <<<"${src_approval_lines}")"$'\n'"malformed_envelope"$'\n'"unexpected_label"$'\n'"partial"$'\n'"oversized"$'\n'"unclassified"$'\n'"other" "$(schema reason)"
 # Every event the VRL emits is declared.
 declared="$(jq -r '.services["tinycloud-mcp"].events[]' "${here}/fields.json")"
 while IFS= read -r event; do

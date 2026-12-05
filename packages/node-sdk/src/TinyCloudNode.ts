@@ -252,7 +252,12 @@ import {
 import { RequestLog, observeReplicaReads, readOnlyRequestLog } from "@tinycloud/sdk-services/telemetry/requestLog";
 import { parseEncryptionResource } from "@tinycloud/sdk-services/encryption/resource";
 import type { NamedKeyClient } from "./encryption-keys";
-import { NodeUserAuthorization, type PreparedOpenKeyAuthorization, type SpaceHosting } from "./authorization/NodeUserAuthorization";
+import {
+  hostedOwnerProofRefusal,
+  NodeUserAuthorization,
+  type PreparedOpenKeyAuthorization,
+  type SpaceHosting,
+} from "./authorization/NodeUserAuthorization";
 import { refuseCaveated } from "./authorization/caveatRefusal";
 import type { SignStrategy } from "./authorization/strategies";
 import { AccountService } from "./account/AccountService";
@@ -707,6 +712,7 @@ class ServiceGraphLifetime {
     // aborting signal's own reason; the listeners below abort without one. Trade-off: on Node its composites stay
     // reachable while the long-lived signal lives (about 65 B per request on Node 20, 180 B on Node 22; a listener
     // that is never removed retains about 1 KB). Where it is missing (older browsers) the listeners are unchanged.
+    // node-floor-ok: the typeof check on the next line guards it
     if (typeof AbortSignal.any === "function") return AbortSignal.any([signal, this.abortController.signal]);
     const combined = new AbortController();
     const abort = () => combined.abort();
@@ -923,6 +929,8 @@ export interface TinyCloudNodeConfig {
   host?: string;
   /** Build a developer request log (sanitized, in-memory, bounded). Off by default. */
   requestLog?: boolean;
+  /** Observe successful signed data invocations without exposing credentials or response bodies. */
+  onAcceptedInvocation?: () => void;
   /** TinyCloud location registry URL. Default: https://registry.tinycloud.xyz. */
   tinycloudRegistryUrl?: string | null;
   /** Host hints for genuine no-entry onboarding. Never used for registered or unavailable owners. */
@@ -1695,6 +1703,15 @@ export class TinyCloudNode {
     return this._bootstrapStatus;
   }
 
+  /**
+   * True while the session stands on the hosted-owner proof (TC-4082): the registry had no record for the owner and
+   * the default node showed it hosts their own space. The owner may use this app, but has no account record yet;
+   * an app may offer them setup. A registered owner's session, or no session, is false.
+   */
+  get accountSetupPending(): boolean {
+    return this.auth?.activeHostedOwnerProof()?.status === "proven";
+  }
+
   private _freshEncryptionNetworkCreated = false;
 
   /** Whether the last sign-in's fresh account bootstrap created its encryption network. */
@@ -1984,7 +2001,7 @@ export class TinyCloudNode {
     }
     auth.failHostedOwnerProof(proof, true);
     throw outcome === "refused" || outcome === "no-read"
-      ? new AccountSetupRequiredError()
+      ? hostedOwnerProofRefusal()
       : new NodeNotRespondingError([proof.host], new Error("The hosted-space check did not answer."));
   }
 
@@ -2032,6 +2049,7 @@ export class TinyCloudNode {
       // A session saved but never registered on this node is refused: it registers once.
       activate: (signal) => {
         assertCurrent();
+        // node-floor-ok: Node 20.3+; floor raise tracked in TC-4280
         const activationSignal = AbortSignal.any([signal, graph.signal]);
         if (primary && primary.delegationCid === session.delegationCid) {
           return this.activateSignedSession(primary, primary.siwe, activationSignal, true);
@@ -2485,6 +2503,7 @@ export class TinyCloudNode {
           if (response.status === 403 || response.status === 503) {
             this.throwRegistryRefusal(response.status, await response.clone().text());
           }
+          this.reportAcceptedInvocation(url, init, response);
           return response;
         } catch (error) {
           if (routingFailure(error)) throw error;
@@ -2581,11 +2600,23 @@ export class TinyCloudNode {
   private fetchForGraph(graph: ServiceGraphLifetime): FetchFunction {
     return async (url, init) => {
       graph.assertActive();
+      // node-floor-ok: Node 20.3+; floor raise tracked in TC-4280
       const signal = init?.signal ? AbortSignal.any([init.signal, graph.signal]) : graph.signal;
       const response = await globalThis.fetch(url, { ...init, signal });
       graph.assertActive();
+      this.reportAcceptedInvocation(url, init, response);
       return response;
     };
+  }
+
+  private reportAcceptedInvocation(url: string, init: Parameters<FetchFunction>[1], response: Response): void {
+    const observe = this.config.onAcceptedInvocation;
+    if (observe === undefined || !response.ok || init?.method !== "POST") return;
+    try {
+      if (new URL(url).pathname === "/invoke" && new Headers(init.headers).has("Authorization")) observe();
+    } catch {
+      // A failing observer must not turn an accepted response into a failure.
+    }
   }
 
   /** A resource-specific transport bound to the current service graph. */
@@ -2669,6 +2700,7 @@ export class TinyCloudNode {
             const parsed = new URL(url);
             if (parsed.origin !== target.url || parsed.username || parsed.password || parsed.hash) throw new ResourceNotRoutedError(resources.map(({ resource }) => resource).join(", "));
             const timeout = AbortSignal.timeout(5_000);
+            // node-floor-ok: Node 20.3+; floor raise tracked in TC-4280
             const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
             try {
               return await rawFetch(url, { ...init, signal, redirect: "error" });
@@ -3019,6 +3051,7 @@ export class TinyCloudNode {
       } },
       fetch: async (url, init) => {
         graph.assertActive();
+        // node-floor-ok: Node 20.3+; floor raise tracked in TC-4280
         const signal = init?.signal ? AbortSignal.any([init.signal, graph.signal]) : graph.signal;
         const response = await fetchFn(url, { ...init, signal });
         graph.assertActive();
@@ -4446,6 +4479,7 @@ export class TinyCloudNode {
         parent.assertActive();
         return routedFetch(url, {
           ...init,
+          // node-floor-ok: Node 20.3+; floor raise tracked in TC-4280
           signal: init?.signal ? AbortSignal.any([init.signal, parent.signal]) : parent.signal,
         });
       },
@@ -4683,6 +4717,7 @@ export class TinyCloudNode {
         context.fetch(url, {
           ...init,
           signal: init?.signal
+            // node-floor-ok: Node 20.3+; floor raise tracked in TC-4280
             ? AbortSignal.any([init.signal, signal])
             : signal,
         }),
@@ -6798,6 +6833,7 @@ export class TinyCloudNode {
     const timeout = AbortSignal.timeout(5_000);
     try {
       response = await fetchFn(`${host}/encryption/networks/${encodeURIComponent(networkId)}`, {
+        // node-floor-ok: Node 20.3+; floor raise tracked in TC-4280
         signal: callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout, redirect: "error",
       });
     } catch (error) {
@@ -8341,6 +8377,7 @@ export class TinyCloudNode {
         const timeout = AbortSignal.timeout(5_000);
         this.sessionHosts.add(target.url);
         const result = await activateSessionWithHost(target.url, delegationHeader,
+          // node-floor-ok: Node 20.3+; floor raise tracked in TC-4280
           AbortSignal.any([signal, timeout]));
         signal.throwIfAborted();
         this.throwRegistryRefusal(result.status, result.error ?? "");

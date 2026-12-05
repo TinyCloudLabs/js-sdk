@@ -1,5 +1,21 @@
 # @tinycloudlabs/sdk-services
 
+## 3.19.2
+
+### Patch Changes
+
+- 77c3305: Add systemd user and launchd background service supervision to `tinycloud feed watch` and add bounded retry backoff and startup catch-up resilience to `listenFeedResponses`.
+
+  Details: TC-2205
+
+## 3.15.0
+
+### Minor Changes
+
+- a3ec199: `migrateSecrets` with `authorizeKeys` asks only for the keys of secrets that still have to move. It first checks each secret with a read-only dry run, so secrets already on their own key and secrets that cannot be read are left out of the request. A rerun after a stopped move asks only for the rest. A new `previewKeys` option reports, on a dry run, the keys an approval would name.
+
+  Details: TC-4248
+
 ## 3.14.0-beta.20
 
 ### Patch Changes
