@@ -1,5 +1,75 @@
 # @tinycloudlabs/web-sdk
 
+## 3.19.1
+
+### Patch Changes
+
+- 065d32d: Skip the SDK permission request dialog whenever OpenKey is used, including OpenKey clients with external-wallet or unconnected keys, OpenKey EIP-1193 providers, OpenKey callback signing strategies, restored OpenKey sessions, and runtime permission signers bound on an OpenKey session. Plain injected wallets and custom non-OpenKey signers on non-OpenKey sessions continue to show the SDK permission request dialog.
+
+  Details: TC-4343
+
+## 3.19.0
+
+### Minor Changes
+
+- 29d492f: Add `tcw.inspectOwnerRegistryRecord()` and `tcw.repairOwnerRegistryRecord()` for an owner whose registry record is missing account spaces or the encryption node, such as a first record published by an earlier `ensureOwnerRegistryRecord` that listed only the session's space. The router treats a registered record as complete, so every space it leaves out stops working.
+
+  `inspectOwnerRegistryRecord()` only reads the record and returns `"complete"`, `"incomplete"`, `"absent"` or `"unavailable"`. `repairOwnerRegistryRecord()` asks for one owner signature, and only on TinyCloud One or Home, when something is missing. It adds each missing account space, read-write, on the record's node, and sets that node as the encryption node if the record has none. Nothing already in the record is removed or changed. If the record changed since it was read, nothing is signed. It returns `"repaired"`, `"already-complete"`, `"absent"`, `"needs-one"` or `"unavailable"`. The new `OwnerRegistryRecordState` and `RegistryRepairOutcome` types are exported from the package root. Neither method throws.
+
+  Details: TC-3891
+
+### Patch Changes
+
+- 29d492f: The owner registry record that `ensureOwnerRegistryRecord` creates on TinyCloud One or Home lists every account space (`default`, `applications`, `account`, `secrets`, `public` and `agents`) on the active node and names that node as the encryption node, as OpenKey's account setup does. It listed only the signed-in session's space and no encryption node. The router treats a registered record as complete, so for an account whose first record came from this path, every other space and encryption failed with `NodeNotFoundError`. If the session's space is not one of those six it is listed too.
+
+  Accounts that already got a one-space record need it republished with the full space list; this change does not repair existing records.
+
+  Details: TC-3891
+
+## 3.18.0
+
+### Minor Changes
+
+- 9bdf39a: Offer account setup to an owner who signed in without an account record. When OpenKey sign-in succeeds through the hosted-owner check (the registry has no record for the owner, and the default node hosts their own space), the owner is offered a way to create a record:
+  - **Toast:** web-sdk shows a toast, "Finish setting up your TinyCloud account", with a "Set up" button. The click opens OpenKey's account setup for the signing key.
+  - **Never blocks:** nothing opens by itself, and the sign-in and its session are not held up. The toast stays until the owner clicks it or closes it.
+  - **Event for apps with their own UI:** `on("account.setup.pending", handler)` gets `{ address, finishSetup() }`; call `finishSetup()` from the owner's click. While any handler is subscribed, the SDK shows no toast of its own.
+  - **Who is offered it:** only a managed OpenKey key of the signed-in owner. Registered owners, and owners the hosted-owner check refuses, keep their current paths.
+
+  node-sdk adds `accountSetupPending`: true while the session stands on a proven hosted-owner check.
+
+  Details: TC-4344
+
+### Patch Changes
+
+- Updated dependencies [6335d4c]
+- Updated dependencies [9bdf39a]
+  - @tinycloud/node-sdk@3.18.0
+
+## 3.17.0
+
+### Minor Changes
+
+- 472a401: On a third-party site, signing in with OpenKey no longer stops at `AccountSetupRequiredError` when the owner has no registry record and OpenKey can set the account up. `signIn()` opens OpenKey's account setup page, using `setupAccount()` from `@openkey/sdk` 0.13.0-beta.5 or later. The owner sets the account up there, and the sign-in then runs again: it reads the registry afresh and asks OpenKey to approve. In popup mode, if the browser blocks that approval popup (the owner's clicks went to OpenKey's window), the SDK asks once more in OpenKey's frame.
+
+  Setup is offered for two refusals, and only for a managed OpenKey key that matches the account signing in:
+  - the registry's refusal, which comes before OpenKey is asked to approve anything
+  - the hosted-owner check's refusal, which comes after the approval: the app asks only for its own `applications` space, and the default node does not host that space. The sign-in after setup needs the owner's approval a second time.
+
+  `signIn()` still rejects with the same `AccountSetupRequiredError` when:
+  - the owner cancels, or setup doesn't finish
+  - the key is a wallet key (those are set up in TinyCloud One)
+  - the OpenKey client has no `setupAccount`
+  - any other refusal comes after OpenKey's approval
+
+  Details: TC-4344
+
+### Patch Changes
+
+- 1ff5441: Opening the permission prompt loads about 50 KB, because the prompt uses the copy of the SDK the page has loaded.
+
+  Details: TC-4294
+
 ## 3.16.0
 
 ### Minor Changes

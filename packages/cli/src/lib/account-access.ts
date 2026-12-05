@@ -20,11 +20,25 @@ import { resolvePermissionSpaces } from "./permissions.js";
  *   owner's wallet when the node has one (local-key profiles), and otherwise
  *   invokes `tinycloud.delegation/revoke` on `urn:cid:<cid>`, which no OpenKey
  *   grant can carry (see ensureDelegationAuthority in auth.ts).
+ * - `liveApplications` / `liveSpaces`: `account apps|spaces list --live` only
+ *   read the registry with kv get and list on `applications/` or `spaces/` of
+ *   the `account` space, so they need exactly that and none of the above.
  */
+export type AccountNeed =
+  | "registry" | "remove" | "spaces" | "delegations" | "revoke" | "liveApplications" | "liveSpaces";
+
 const PRIMARY_SPACE = "default";
 
 /** The abilities an `account` command needs, in the shape `auth request --grant` takes. */
 export function accountPermissionEntries(need: AccountNeed = "registry"): PermissionEntry[] {
+  if (need === "liveApplications" || need === "liveSpaces") {
+    return [{
+      service: "tinycloud.kv",
+      space: "account",
+      path: need === "liveApplications" ? "applications/" : "spaces/",
+      actions: ["tinycloud.kv/get", "tinycloud.kv/list"],
+    }];
+  }
   const entries: PermissionEntry[] = ACCOUNT_MANIFEST_PERMISSIONS.map((resource) => ({
     service: resource.service,
     space: resource.space,
@@ -77,7 +91,8 @@ function accessRequired(profile: string, entries: PermissionEntry[], what: strin
   return new CLIError(
     "ACCOUNT_ACCESS_REQUIRED",
     `This session lacks account permissions this command needs (${what}). ` +
-      "A plain OpenKey login grants only the `default` space.",
+      "This session was not granted them: a plain OpenKey login grants only the `default` space, " +
+      `and \`${CLI_NAME} onboard\` grants the \`account\` space kv get and list on applications/ and spaces/, and capabilities read.`,
     ExitCode.PERMISSION_DENIED,
     {
       hint: `Grant account access (${approvals} OpenKey approval${approvals === 1 ? "" : "s"}), then retry: ${grant}\n` +
@@ -111,7 +126,15 @@ export async function assertAccountAccess(
   const entries = accountPermissionEntries(need);
   const required = await resolvePermissionSpaces(entries, profile);
   if (node.hasRuntimePermissions(required)) return;
-  throw accessRequired(profile, entries, need === "registry"
-    ? "kv applications/ and spaces/, sql account, delegation list, capabilities read on `account`"
-    : `the \`account\` registry set plus ${need === "remove" ? "kv del on applications/ and spaces/" : "space list and capabilities read on `default`"}`);
+  throw accessRequired(profile, entries, describeNeed(need));
+}
+
+function describeNeed(need: AccountNeed): string {
+  switch (need) {
+    case "liveApplications": return "kv get and list on `account` applications/";
+    case "liveSpaces": return "kv get and list on `account` spaces/";
+    case "registry": return "kv applications/ and spaces/, sql account, delegation list, capabilities read on `account`";
+    case "remove": return "the `account` registry set plus kv del on applications/ and spaces/";
+    default: return "the `account` registry set plus space list and capabilities read on `default`";
+  }
 }

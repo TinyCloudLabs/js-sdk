@@ -524,8 +524,9 @@ globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: Parameters<typeo
     expect((await cli("agent", ["kv", "get", "--space", "account", "spaces/applications"])).stderr).toContain("AUTH_REQUIRED");
     const done = await onboardWithApprovals("agent", () => ownerSigner, ["onboard", "--timeout", "1s"]);
     expect(done.exitCode).toBe(0);
-    expect(done.offered.map(entry => entry.id)).toEqual([approval.id]);
-    expect(done.links).toEqual(first.links);
+    // The saved request was already approved before resume, so discover collects it without re-emitting the link.
+    expect(done.offered).toEqual([]);
+    expect(done.links).toEqual([]);
     expect(approvalRequests.size - countBefore).toBe(1);
     const result = JSON.parse(done.stdout) as { onboarded: boolean; profile: string; ownerDid: string };
     expect(result.onboarded).toBe(true);

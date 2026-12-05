@@ -100,6 +100,9 @@ export function assertSessionReplaceable(
   if (session === null) return;
   // An unverified owner session holds no authority to protect (TC-1053, TC-1059).
   if (ownerSessionLacksProof(session, snapshot.profile)) return;
+  // A stored session whose private key material is missing cannot sign requests, so it holds no usable authority.
+  const jwk = session.jwk as { d?: unknown } | undefined;
+  if (snapshot.key === null && !(typeof jwk?.d === "string" && jwk.d.length > 0)) return;
   const expiresAt = sessionExpiresAt(session);
   if (expiresAt !== null && Date.parse(expiresAt) <= Date.now()) return;
   const held = Array.isArray(session.permissions) ? (session.permissions as PermissionEntry[]).filter((permission) =>

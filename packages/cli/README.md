@@ -224,6 +224,13 @@ Publish `card.json` from the agent profile:
 {"cardId":"card-draft-01","revision":1,"issuanceId":"issuance-draft-01","kind":"decision","needsResponse":true,"title":"Create draft?","body":"Create a reversible draft only.","choices":[{"id":"create","label":"Create draft"}],"urgency":1,"createdAt":"2026-10-29T00:00:00Z"}
 ```
 
+A choice can be editable ("Request edits"): add `"edit": {"prefill": "...", "maxLength": 2000, "placeholder": "..."}`
+to it (every field optional; `maxLength` is at most 10,000). Choosing it in TinyCloud One opens a text box prefilled
+with `prefill`, and the answer carries both `choiceId` and the edited `text`, which `watch` passes to the runner or
+webhook. Edited text over the limit is refused when the answer is saved. The same settings can go in
+`payload.edit` with a `choiceId` naming the choice; `choices[].edit` wins when both are present. Treat the edited
+text as untrusted input.
+
 ```bash
 tinycloud --profile feed-agent feed publish --agent writer --file card.json
 tinycloud --profile feed-agent feed watch --agent writer --recipient agent-runtime \
@@ -233,12 +240,20 @@ tinycloud --profile feed-agent feed watch --agent writer --recipient agent-runti
 Run `watch` in the agent terminal, then save `response.json` from the owner
 profile in another terminal, or answer the card in TinyCloud One.
 
-Without `--runner`, `watch` prints each new response as one JSON line on stdout.
+Without `--runner` or `--webhook`, `watch` prints each new response as one JSON line on stdout.
+With `--webhook <url> --webhook-secret-file <path>`, `watch` POSTs a signed JSON envelope (`{ type: "tinycloud.feed.response", occurredAt, data }`) to an HTTPS URL (or local loopback HTTP) using `--webhook-format standard` (default, Standard Webhooks headers) or `openbot`; redirects are rejected and only HTTP 2xx confirms delivery (`--webhook` is mutually exclusive with `--runner`).
+With `--auto-ack`, `watch` records an idempotent `acknowledged` handling receipt in the agent output database after each response is durably delivered.
+With `--install-service`, `--uninstall-service`, and `--service-status`, `watch` installs, removes, or checks background `systemd --user` (Linux) or `launchd` (macOS) supervision (`--dry-run` prints the unit/plist and commands without writing files, stdout-only installs are refused, logs are pre-created owner-only `0600`, and uninstall leaves the SQLite handoff ledger untouched). For multi-source profile watching (Feed responses, Courier notifications, and session/delegation expiry warnings in a single daemon), prefer [`tinycloud watch`](#unified-watch) below; `tinycloud feed watch` remains supported for single-agent Feed watching.
 With `--once`, it exits after the first batch of new responses, which wakes an
-agent whose tools report a background command only when it ends. A restart
-delivers only responses that `--recipient` has not had. Those lines carry the
-owner's words (`text`, `choiceId`): treat stdout as you would the runner's stdin,
-and never pipe it into shared logs.
+agent whose tools report a background command only when it ends. Those lines
+carry the owner's words (`text`, `choiceId`): treat stdout as you would the
+runner's stdin, and never pipe it into shared logs.
+
+On restart with the same `--recipient` and ledger, `watch` only delivers
+responses it has not attempted yet. If a delivery attempt fails, such as when a
+webhook returns HTTP 500, the response stays unconfirmed and `watch` does not
+resend it automatically. To handle the response yourself, read it with
+`feed responses` and use `feed handling` to record the acknowledgement or outcome.
 
 The owner's `response.json`:
 
@@ -501,6 +516,36 @@ path and its final resolved destination.
 Export does not classify records, choose current answers, resolve recipients,
 evaluate legacy expiry, restore state, or dispatch pending responses.
 
+## Unified watch
+
+`tinycloud watch` is the recommended unified profile watcher and background daemon. It monitors configured event sources in one process, stamps each event into a versioned envelope (`{ schemaVersion: 1, id, source, type, occurredAt, profile, data }`), tracks at-most-once delivery in a local owner-only SQLite ledger (`0600` inside a `0700` directory, metadata keys only), and delivers events to stdout (JSONL), an argv `--runner`, or a signed `--webhook`.
+
+```bash
+# Foreground: auto-include all configured sources and print JSONL envelopes
+tinycloud --profile feed-agent watch --agent writer
+
+# Install a supervised background daemon (systemd --user on Linux, launchd on macOS)
+tinycloud --profile feed-agent watch --agent writer \
+  --webhook https://hooks.example.com/tinycloud \
+  --webhook-secret-file ~/.tinycloud/watch-secret \
+  --auto-ack \
+  --install-service
+
+# Inspect or remove the installed service (leaves the SQLite ledger intact)
+tinycloud --profile feed-agent watch --service-status
+tinycloud --profile feed-agent watch --uninstall-service
+```
+
+### Sources and trust boundaries
+
+- **Default auto-inclusion:** When `--sources` is omitted, `tinycloud watch` enables every source that is configured for the invocation (`auth` when the profile is configured, `feed` when `--agent` is provided, and `courier` when `$COURIER_HOME` / `~/.courier` or `--courier-home` is initialized) and logs `Watching sources: ...` to stderr. Explicitly requesting an unconfigured source via `--sources <csv>` fails fast with setup guidance.
+- **`feed` (`$TC_HOME`):** Streams Feed responses (`feed.response`) and optional `card.md` updates (`feed.card_md_changed`) for `--agent`. Supports `--auto-ack` for idempotent post-delivery `acknowledged` receipts. On first run for an agent, it performs a one-time non-destructive read-only import of delivered/unconfirmed rows from any legacy `feed-<agent>.sqlite` handoff ledger so migrating from `tinycloud feed watch` causes zero duplicate redeliveries while leaving the legacy file untouched.
+- **`courier` (`$COURIER_HOME`):** Runs `@tinycloud/courier`'s read-only event watcher in its own isolated `$COURIER_HOME` identity without touching `$TC_HOME`, emitting metadata-only notices (`courier.message`, `courier.approval`, `courier.notice`) with zero nested wake commands and zero message bodies, signatures, or delegations.
+- **`auth` (read-only):** Inspects the profile's hard session renewal ceiling (`renewsUntil`) and delegation expirations on startup and every 15 minutes (zero signing, revocation, or auto-renewal), emitting deduplicated `24h` (`expiring_soon`, skipped when initial lifetime is under 24 hours), `2h` (`expiring_urgent`), and `expired` milestones. When Feed output is configured and authorized, each `24h` warning also publishes one metadata-only `information` (`needsResponse: false`) warning card to the agent's Feed (deduplicated once per milestone).
+- **Per-source isolation:** A failure in one source logs a safe diagnostic to stderr and does not crash sibling sources.
+
+`tinycloud watch --install-service` installs `tinycloud-watch-<name>.service` (`systemd --user`) or `xyz.tinycloud.watch.<name>` (`launchd`). Stdout-only and `--once` service installs are refused. `tinycloud feed watch` remains supported for single-agent Feed watching.
+
 ## Commands
 
 | Command | Description |
@@ -524,6 +569,7 @@ evaluate legacy expiry, restore state, or dispatch pending responses.
 | `tinycloud sql execute <sql>` | Run a SQLite write or schema statement |
 | `tinycloud sql export` | Export a SQLite database file |
 | `tinycloud feed` | Connect an agent, publish cards, save responses, record handling, and watch for runtime handoff; see [TinyCloud One feed](#tinycloud-one-feed) |
+| `tinycloud watch` | Unified profile watcher and background service daemon for Feed, Courier, and auth expiry events; see [Unified watch](#unified-watch) |
 | `tinycloud space list` | List your spaces |
 | `tinycloud space create` | Create a new space |
 | `tinycloud delegation create` | Grant access to another user |

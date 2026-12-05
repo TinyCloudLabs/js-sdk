@@ -22,9 +22,32 @@ export interface FeedCardIdentity {
   issuanceId: string;
 }
 
+/**
+ * Marks a choice as editable ("Request edits"): choosing it opens a text box, prefilled with
+ * `prefill`, and the answer carries the edited words in `NewFeedResponse.text`.
+ */
+export interface FeedChoiceEdit {
+  /** The draft the text box starts with, e.g. the post the agent wants to publish. */
+  prefill?: string;
+  /** The most characters the edited text may have; never more than `FEED_EDIT_TEXT_MAX`. */
+  maxLength?: number;
+  /** Hint shown in the empty text box. */
+  placeholder?: string;
+}
+
 export interface FeedChoice {
   id: string;
   label: string;
+  edit?: FeedChoiceEdit;
+}
+
+/**
+ * The same edit settings carried in `payload.edit`, naming the editable choice. Older CLIs drop
+ * unknown keys on `choices[]` but keep `payload`, so publishers can send this shape today.
+ * `choices[].edit` wins when both are present.
+ */
+export interface FeedPayloadEdit extends FeedChoiceEdit {
+  choiceId: string;
 }
 
 export interface FeedCard extends FeedCardIdentity {
@@ -123,6 +146,12 @@ export interface FeedListenerOptions {
   // For advice that lives beside the responses, such as the owner's card.md. A throw or rejection is ignored:
   // it never delays or stops delivery.
   onWake?: () => void | Promise<void>;
+  // Delay in ms before a startup catch-up drain runs if hook readiness stalls (default 15000; 0 disables).
+  fallbackDrainMs?: number;
+  // Backoff delay (ms) between transient drain or stream-reconnect attempts (default 1000..60000 equal jitter).
+  retryDelayMs?: (attempt: number) => number;
+  // Metadata-only operational notice (never includes response bodies, tokens, or secrets).
+  onWarning?: (message: string) => void;
 }
 
 // Registry, view state, and preferences belong to the owner's separate store.

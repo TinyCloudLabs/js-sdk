@@ -1,5 +1,13 @@
 # @tinycloudlabs/sdk-services
 
+## 3.19.2
+
+### Patch Changes
+
+- 77c3305: Add systemd user and launchd background service supervision to `tinycloud feed watch` and add bounded retry backoff and startup catch-up resilience to `listenFeedResponses`.
+
+  Details: TC-2205
+
 ## 3.15.0
 
 ### Minor Changes
