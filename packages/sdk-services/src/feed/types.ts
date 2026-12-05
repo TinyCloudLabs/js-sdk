@@ -22,9 +22,32 @@ export interface FeedCardIdentity {
   issuanceId: string;
 }
 
+/**
+ * Marks a choice as editable ("Request edits"): choosing it opens a text box, prefilled with
+ * `prefill`, and the answer carries the edited words in `NewFeedResponse.text`.
+ */
+export interface FeedChoiceEdit {
+  /** The draft the text box starts with, e.g. the post the agent wants to publish. */
+  prefill?: string;
+  /** The most characters the edited text may have; never more than `FEED_EDIT_TEXT_MAX`. */
+  maxLength?: number;
+  /** Hint shown in the empty text box. */
+  placeholder?: string;
+}
+
 export interface FeedChoice {
   id: string;
   label: string;
+  edit?: FeedChoiceEdit;
+}
+
+/**
+ * The same edit settings carried in `payload.edit`, naming the editable choice. Older CLIs drop
+ * unknown keys on `choices[]` but keep `payload`, so publishers can send this shape today.
+ * `choices[].edit` wins when both are present.
+ */
+export interface FeedPayloadEdit extends FeedChoiceEdit {
+  choiceId: string;
 }
 
 export interface FeedCard extends FeedCardIdentity {
