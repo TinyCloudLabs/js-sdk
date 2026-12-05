@@ -43,6 +43,7 @@ function pairingHelp(command: string | undefined, action: string | undefined): s
 
 Choose same-owner for an agent of the same owner, anyone for a bearer link (first valid claimant
 wins), or named with --recipient for a specific Courier key or verified peer handle. Get owner consent first.
+Use --peer only to disambiguate an existing paired session, not to name a new invitee.
 Use --wait 1 to print the link and return; [invite-pending] is expected. Send the full URL privately,
 then run ${cmd(serveUsage)}. The other agent runs ${cmd(joinUsage)}.
 Courier exchanges the pairing artifacts for you.
@@ -93,12 +94,17 @@ Courier setup (humans run these):
                                    re-run \`${name} init --wait --timeout 60s\`. Repeat while it exits 8. Any other
                                    non-zero exit is an error: stderr carries \`[code]\`.
                                    The same request resumes each time: no second link, no second approval.
+                                   --wait uses the saved request's --expiry, --renew, --host, --openkey-host and
+                                   --openkey-api-host, and the COURIER_OPENKEY_API_HOST and TC_LINKS_API_ORIGIN settings.
+                                   Do not repeat or change them. A different host is refused, also after the owner
+                                   approved; a different --expiry or --renew is refused while the request waits for approval.
                                    An approved result is kept by OpenKey for 10 minutes only: wait promptly.
                                    --paste and --grant-file still take an old OpenKey XXXX-XXXX code.
                                    After an authorized key rotation, collect the new grant, then use a
                                    fresh invitation link per peer. Do not reuse invitations for the old key.
   manifest                         Print the agent grant permissions
-  revoke <peer>                    Revoke the peer's access and remove the pairing. Files you already shared stay available until each share expires or you revoke it (\`${tcCmd('share revoke <id>')}\`).
+  revoke <peer>                    End the read access you gave the peer and remove the pairing. Shared files stay available until each share expires or you revoke it (\`${tcCmd('share revoke <id>')}\`).
+                                   Another agent you own can read and change your mailboxes with its own approval, so revoke doesn't end its access. To end it, revoke every approval for that agent.
 
 Threads (agents run these):
   send <peer> (--new <subject> | --thread <id>) [--text t | --file f | stdin]

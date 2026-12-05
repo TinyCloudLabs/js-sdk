@@ -84,7 +84,7 @@ function signedInAtOne() {
 }
 
 test("sign-in on One creates the owner's record when none exists, signed once through OpenKey", async () => {
-  const { tcw, subject, space, signMessage } = signedInAtOne();
+  const { tcw, account, subject, signMessage } = signedInAtOne();
 
   expect(await tcw.ensureOwnerRegistryRecord()).toBe("published");
 
@@ -96,7 +96,12 @@ test("sign-in on One creates the owner's record when none exists, signed once th
   expect(record.version).toBe(2);
   expect(record.subject).toBe(subject);
   expect(record.nodes).toEqual([NODE]);
-  expect(record.spaces).toEqual([{ space, nodes: [{ did: NODE.did, mode: "read-write" }] }]);
+  // Every account space, not just the session's, so the router can still reach the others.
+  expect(record.spaces).toEqual(["default", "applications", "account", "secrets", "public", "agents"].map((name) => ({
+    space: `tinycloud:pkh:eip155:1:${account.address}:${name}`,
+    nodes: [{ did: NODE.did, mode: "read-write" }],
+  })));
+  expect(record.encryptionNode).toBe(NODE.did);
   expect(await verifyLocationRecordV2(record)).toBe(true);
 
   // A second call (the next sign-in) finds the record and asks for nothing.
@@ -123,4 +128,54 @@ test("an existing record is untouched: no signature, no PUT, the stored record i
   expect(signMessage).not.toHaveBeenCalled();
   expect(puts).toHaveLength(0);
   expect(registered).toEqual(existing);
+});
+
+/** The 2026-11-30 incident record: the session's `applications` space only, no encryption node. */
+async function incidentRecord(account: ReturnType<typeof privateKeyToAccount>, subject: string) {
+  return signLocationRecordV2({
+    version: 2,
+    subject,
+    nodes: [NODE],
+    spaces: [{ space: `tinycloud:pkh:eip155:1:${account.address.toLowerCase()}:applications`, nodes: [{ did: NODE.did, mode: "read-write" }] }],
+    encryptionNode: null,
+    updated_at: "2026-11-30T13:33:48.000Z",
+    sequence: 0,
+  }, { type: "did:pkh", signMessage: (message) => account.signMessage({ message }) });
+}
+
+test("an incomplete record is reported, then repaired on One with one OpenKey signature", async () => {
+  const { tcw, account, subject, signMessage } = signedInAtOne();
+  registered = await incidentRecord(account, subject);
+
+  expect(await tcw.inspectOwnerRegistryRecord()).toBe("incomplete");
+  expect(signMessage).not.toHaveBeenCalled();
+
+  expect(await tcw.repairOwnerRegistryRecord()).toBe("repaired");
+  expect(signMessage).toHaveBeenCalledTimes(1);
+  expect(signMessage.mock.calls[0]![1]).toEqual({ mode: "iframe" });
+  expect(puts).toHaveLength(1);
+  const record = puts[0]!;
+  expect(record.sequence).toBe(1);
+  expect(record.spaces.map(({ space }) => space.split(":").pop())).toEqual(["applications", "default", "account", "secrets", "public", "agents"]);
+  expect(record.encryptionNode).toBe(NODE.did);
+  expect(await verifyLocationRecordV2(record)).toBe(true);
+
+  expect(await tcw.inspectOwnerRegistryRecord()).toBe("complete");
+  expect(await tcw.repairOwnerRegistryRecord()).toBe("already-complete");
+  expect(signMessage).toHaveBeenCalledTimes(1);
+});
+
+test("repair on a third-party origin: needs-one, nothing signed; signed out: unavailable", async () => {
+  const { tcw, account, subject, signMessage } = signedInAtOne();
+  registered = await incidentRecord(account, subject);
+  globals.window = { location: { origin: "https://chat.example.com" } };
+
+  expect(await tcw.inspectOwnerRegistryRecord()).toBe("incomplete");
+  expect(await tcw.repairOwnerRegistryRecord()).toBe("needs-one");
+  expect(signMessage).not.toHaveBeenCalled();
+  expect(puts).toHaveLength(0);
+
+  (tcw as unknown as { _node: unknown })._node = undefined;
+  expect(await tcw.inspectOwnerRegistryRecord()).toBe("unavailable");
+  expect(await tcw.repairOwnerRegistryRecord()).toBe("unavailable");
 });

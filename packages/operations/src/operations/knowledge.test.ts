@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import type { RuntimeOperationContext } from "../contract.js";
-import { knowledgeOperationDefinitions } from "./knowledge.js";
+import { knowledgeOperationDefinitions, MAX_KNOWLEDGE_LIST_PAGES } from "./knowledge.js";
 
 const OWNER = "0x1111111111111111111111111111111111111111";
 const SPACE = (name: string) => `tinycloud:pkh:eip155:1:${OWNER}:${name}`;
@@ -185,10 +185,80 @@ describe("tinycloud.knowledge.list@1", () => {
     const paged = await listOperation.execute(context(fakeNode({ applications: many }, 10).node), {});
     expect(paged).toMatchObject({ status: "ok", output: { count: 25, truncated: false } });
 
-    const huge: Entry[] = Array.from({ length: 10 * 3 + 1 }, (_, index) =>
+    const huge: Entry[] = Array.from({ length: MAX_KNOWLEDGE_LIST_PAGES * 3 + 1 }, (_, index) =>
       [`app.n${String(index).padStart(3, "0")}/knowledge/index.md`, "# x"]);
     const capped = await listOperation.execute(context(fakeNode({ applications: huge }, 3).node), {});
-    expect(capped).toMatchObject({ status: "ok", output: { count: 30, truncated: true } });
+    expect(capped).toMatchObject({ status: "ok", output: { count: MAX_KNOWLEDGE_LIST_PAGES * 3, truncated: true } });
+  });
+
+  test("stream-filters past 10,000 non-knowledge keys without truncating", async () => {
+    const entries: Entry[] = [
+      ...Array.from({ length: 10_005 }, (_, index) =>
+        [`a.heavy.app/data/k${String(index).padStart(5, "0")}`, "{}"] as const),
+      ["xyz.tinycloud.health/knowledge/index.md", HEALTH_INDEX],
+      ["xyz.tinycloud.health/knowledge/app.md", "---\ntype: TinyCloud App\n---\n"],
+    ];
+    const result = await listOperation.execute(context(fakeNode({ applications: entries }).node), {});
+    expect(result).toMatchObject({
+      status: "ok",
+      output: {
+        truncated: false,
+        count: 1,
+        apps: [{ app_id: "xyz.tinycloud.health", has_index: true, concepts: ["app.md"] }],
+      },
+    });
+  });
+
+  test("when whole-space listing truncates, probes registered apps past the cap and straddling apps directly", async () => {
+    const customEntries: Entry[] = [
+      ...Array.from({ length: MAX_KNOWLEDGE_LIST_PAGES * 2 - 1 }, (_, index) =>
+        [`a.heavy.app/data/k${String(index).padStart(5, "0")}`, "{}"] as const),
+      ["m.straddle.app/knowledge/index.md", "# Straddle"],
+      ["m.straddle.app/knowledge/second.md", "# second"],
+      ["xyz.tinycloud.health/knowledge/index.md", HEALTH_INDEX],
+      ["xyz.tinycloud.health/knowledge/app.md", "---\ntype: TinyCloud App\n---\n"],
+    ];
+    const accountKeys: Entry[] = [
+      ["applications/m.straddle.app", JSON.stringify({ app_id: "m.straddle.app", manifests: [{ app_id: "m.straddle.app", name: "Straddle" }] })],
+      ["applications/xyz.tinycloud.health", JSON.stringify({ app_id: "xyz.tinycloud.health", manifests: [{ app_id: "xyz.tinycloud.health", name: "TinyHealth" }] })],
+    ];
+    const { node, calls } = fakeNode({ applications: customEntries, account: accountKeys }, 2);
+    const result = await listOperation.execute(context(node, registryGrant), {});
+    expect(result).toMatchObject({
+      status: "ok",
+      output: {
+        truncated: true,
+        registry: "merged",
+        count: 2,
+        apps: [
+          { app_id: "m.straddle.app", name: "Straddle", has_index: true, concepts: ["second.md"], registered: true },
+          { app_id: "xyz.tinycloud.health", name: "TinyHealth", has_index: true, concepts: ["app.md"], registered: true },
+        ],
+      },
+    });
+    expect(calls.some((c) => c.method === "list" && (c.value as { prefix?: string }).prefix === "m.straddle.app/knowledge/")).toBe(true);
+    expect(calls.some((c) => c.method === "list" && (c.value as { prefix?: string }).prefix === "xyz.tinycloud.health/knowledge/")).toBe(true);
+  });
+
+  test("stops with truncated: true if a node repeats a listing cursor", async () => {
+    const loopingNode = {
+      kvForSpace() {
+        return {
+          async list() {
+            return {
+              ok: true as const,
+              data: {
+                keys: ["xyz.tinycloud.health/knowledge/index.md"],
+                truncated: true,
+                nextCursor: "same-cursor",
+              },
+            };
+          },
+        };
+      },
+    };
+    const result = await listOperation.execute(context(loopingNode), {});
+    expect(result).toMatchObject({ status: "ok", output: { count: 1, truncated: true } });
   });
 
   test("rejects app ids that could escape their prefix", () => {

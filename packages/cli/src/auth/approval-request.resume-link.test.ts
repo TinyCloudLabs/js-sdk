@@ -61,6 +61,7 @@ let fetchCalls = 0;
 let acks: Array<{ ackId: string; resultRef: string }> = [];
 let ackSeenSaved: Array<{ committed: boolean; envelopeOnDisk: boolean; sessionOnDisk: boolean }> = [];
 let expireRequests = false;
+let notFoundRequests = false;
 /** What production OpenKey answers a discover for a request whose signed header has expired: HTTP 400, code invalid_request (not expired_request). */
 let discoverRefusal: { error: string; code?: string } | undefined;
 let lastRequestId = "";
@@ -81,6 +82,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
   if (discover) {
     discoverCalls++;
     if (discoverRefusal) return Response.json(discoverRefusal, { status: 400 });
+    if (notFoundRequests) return Response.json({ code: "not_found" }, { status: 404 });
     if (expireRequests) return Response.json({ code: "expired_request" }, { status: 410 });
     const result = results.get(discover[1]!);
     if (!result) return new Response(null, { status: 202 });
@@ -184,7 +186,7 @@ async function commitAndAcknowledge(delegation: Record<string, unknown>): Promis
 beforeEach(async () => {
   caseEnvironment = snapshotEnvironment();
   Object.assign(process.env, fixtureEnvironment);
-  results.clear(); linkPosts = 0; discoverCalls = 0; fetchCalls = 0; acks = []; ackSeenSaved = []; expireRequests = false; discoverRefusal = undefined;
+  results.clear(); linkPosts = 0; discoverCalls = 0; fetchCalls = 0; acks = []; ackSeenSaved = []; expireRequests = false; notFoundRequests = false; discoverRefusal = undefined;
   networkFault = () => false; openkeyCalls = 0; onRequest = () => undefined; offered = [];
   await rm(pendingPath(), { force: true });
   await ProfileManager.setProfile("approval", { name: "approval", did, sessionDid: did, ownerDid, host, chainId: 1, spaceName: "applications", createdAt: new Date().toISOString(), authMethod: "openkey", posture: "owner-openkey" });
@@ -280,13 +282,56 @@ describe("a resumed request past its own expiry never shows its dead link", () =
     expect(error.metadata).toMatchObject({ pending: { approvalUrl: saved.approvalUrl } });
   });
 
-  test("a request that has not expired yet still shows its own link, as before", async () => {
+  test("a resumed request that is still open checks OpenKey (202) before offering its link", async () => {
     const saved = await createPending();
     await expireLocally(-5_000);
     offered = [];
     await expect(acquireApprovalRequest(did, options((approvalUrl) => { offered.push(approvalUrl); throw LEFT; }))).rejects.toBe(LEFT);
     expect(offered).toEqual([saved.approvalUrl]);
-    expect(discoverCalls).toBe(0);
+    expect(discoverCalls).toBe(1);
+  });
+
+  test("an unexpired resumed request that OpenKey reports expired (410) does not offer a dead link and throws self-contained exit 3", async () => {
+    const stale = await createPending();
+    await expireLocally(-5_000);
+    expireRequests = true;
+    offered = [];
+    const error = await pendingOf(() => acquireApprovalRequest(did, options()));
+    expect(error.code).toBe("APPROVAL_REQUEST_EXPIRED");
+    expect(error.exitCode).toBe(3);
+    expect(error.message).toContain('"approval"');
+    expect(error.message).not.toContain("Next:");
+    expect(typeof error.metadata?.hint).toBe("string");
+    expect(offered).toEqual([]);
+    expect(discoverCalls).toBe(1);
+    expect((await entries()).map((item) => item.requestId)).not.toContain(stale.requestId);
+  });
+
+  test("an unexpired resumed request missing on OpenKey (404) does not offer a dead link and throws self-contained exit 3", async () => {
+    const missing = await createPending();
+    await expireLocally(-5_000);
+    notFoundRequests = true;
+    offered = [];
+    const error = await pendingOf(() => acquireApprovalRequest(did, options()));
+    expect(error.code).toBe("APPROVAL_REQUEST_NOT_FOUND");
+    expect(error.exitCode).toBe(3);
+    expect(error.message).toContain('"approval"');
+    expect(error.message).not.toContain("Next:");
+    expect(typeof error.metadata?.hint).toBe("string");
+    expect(offered).toEqual([]);
+    expect(discoverCalls).toBe(1);
+    expect((await entries()).map((item) => item.requestId)).not.toContain(missing.requestId);
+  });
+
+  test("an unexpired resumed request already approved (200) collects without offering its link", async () => {
+    await createPending();
+    await approve();
+    await expireLocally(-5_000);
+    offered = [];
+    const delegation = await acquireApprovalRequest(did, options());
+    expect(delegation).toBeDefined();
+    expect(offered).toEqual([]);
+    expect(fetchCalls).toBe(1);
   });
 });
 

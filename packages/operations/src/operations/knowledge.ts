@@ -30,7 +30,8 @@ export const KNOWLEDGE_SPACE = "applications";
 
 const MAX_KNOWLEDGE_BYTES = 1024 * 1024;
 const LIST_PAGE_SIZE = 1000;
-const MAX_LIST_PAGES = 10;
+export const MAX_KNOWLEDGE_LIST_PAGES = 100;
+const MAX_APP_KNOWLEDGE_PAGES = 10;
 
 interface KnowledgeListInput {
   readonly app_id?: string;
@@ -272,27 +273,21 @@ async function executeKnowledgeList(
     const kv = knowledgeKv(runtime, space);
     const prefix = input.app_id === undefined ? "" : `${input.app_id}/knowledge/`;
 
-    const keys: string[] = [];
-    let truncated = false;
-    let cursor: string | undefined;
-    for (let page = 0; ; page += 1) {
-      const listed = await kv.list({
-        ...(prefix === "" ? {} : { prefix }),
-        limit: LIST_PAGE_SIZE,
-        ...(cursor === undefined ? {} : { cursor }),
-      });
-      if (!listed.ok) return kvFailure(listed.error, "list the applications space");
-      keys.push(...listed.data.keys);
-      if (listed.data.truncated !== true) break;
-      cursor = listed.data.nextCursor;
-      if (cursor === undefined || page + 1 >= MAX_LIST_PAGES) {
-        truncated = true;
-        break;
+    const bundles = new Map<string, Bundle>();
+    const scan = await scanKnowledgePrefix(kv, prefix, MAX_KNOWLEDGE_LIST_PAGES, bundles);
+    if (!scan.ok) return kvFailure(scan.error, "list the applications space");
+
+    const registry = await readRegistry(runtime, input.app_id);
+    if (input.app_id === undefined && scan.truncated && registry.status === "merged") {
+      for (const appId of registry.names.keys()) {
+        if (!APP_ID_PATTERN.test(appId) || appId.length > 200) continue;
+        const existing = bundles.get(appId);
+        // Probe registered apps absent from the truncated scan, straddling the final page, or missing index.md.
+        if (existing !== undefined && existing.hasIndex && appId !== scan.lastAppId) continue;
+        await scanKnowledgePrefix(kv, `${appId}/knowledge/`, MAX_APP_KNOWLEDGE_PAGES, bundles);
       }
     }
 
-    const bundles = groupBundles(keys);
-    const registry = await readRegistry(runtime, input.app_id);
     const apps = new Map<string, KnowledgeApp>();
     for (const [appId, bundle] of bundles) {
       if (!bundle.hasIndex) continue;
@@ -319,7 +314,7 @@ async function executeKnowledgeList(
     const sorted = [...apps.values()].sort((left, right) => left.app_id.localeCompare(right.app_id));
     return {
       status: "ok",
-      output: { space, apps: sorted, count: sorted.length, truncated, registry: registry.status },
+      output: { space, apps: sorted, count: sorted.length, truncated: scan.truncated, registry: registry.status },
     };
   } catch (error) {
     return caughtKvFailure(error, "list the applications space");
@@ -328,23 +323,59 @@ async function executeKnowledgeList(
 
 interface Bundle {
   hasIndex: boolean;
-  readonly concepts: string[];
+  readonly concepts: Set<string>;
 }
 
-/** Group `<app_id>/knowledge/<path>` keys by app. Other keys (`<app_id>/app/…`, data) are not bundles. */
-function groupBundles(keys: readonly string[]): Map<string, Bundle> {
-  const bundles = new Map<string, Bundle>();
+/** Stream KV pages for `prefix` directly into `bundles` with a seen-cursor cycle guard. */
+async function scanKnowledgePrefix(
+  kv: KnowledgeKvHandle,
+  prefix: string,
+  maxPages: number,
+  bundles: Map<string, Bundle>,
+): Promise<
+  | Readonly<{ ok: true; truncated: boolean; lastAppId?: string }>
+  | Readonly<{ ok: false; error: Readonly<{ code?: string; meta?: Readonly<Record<string, unknown>> }> }>
+> {
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+  let lastAppId: string | undefined;
+  for (let page = 0; ; page += 1) {
+    const listed = await kv.list({
+      ...(prefix === "" ? {} : { prefix }),
+      limit: LIST_PAGE_SIZE,
+      ...(cursor === undefined ? {} : { cursor }),
+    });
+    if (!listed.ok) return { ok: false, error: listed.error };
+    const pageLastAppId = addBundleKeys(bundles, listed.data.keys);
+    if (pageLastAppId !== undefined) lastAppId = pageLastAppId;
+    if (listed.data.truncated !== true) return { ok: true, truncated: false, lastAppId };
+    cursor = listed.data.nextCursor;
+    if (cursor === undefined || seenCursors.has(cursor) || page + 1 >= maxPages) {
+      return { ok: true, truncated: true, lastAppId };
+    }
+    seenCursors.add(cursor);
+  }
+}
+
+/** Fold `<app_id>/knowledge/<path>` keys into `bundles`. Other keys (`<app_id>/app/…`, data) are not bundles. */
+function addBundleKeys(bundles: Map<string, Bundle>, keys: readonly string[]): string | undefined {
+  let lastAppId: string | undefined;
   for (const key of keys) {
     // Keys written by another party may carry any text; only well-formed app ids are bundles.
+    const slash = key.indexOf("/");
+    if (slash > 0 && slash <= 200) {
+      const candidate = key.slice(0, slash);
+      if (APP_ID_PATTERN.test(candidate)) lastAppId = candidate;
+    }
     const match = /^([^/]+)\/knowledge\/(.+\.md)$/.exec(key);
     if (match === null || !APP_ID_PATTERN.test(match[1]!) || match[1]!.length > 200) continue;
     const [, appId, path] = match as unknown as [string, string, string];
-    const bundle = bundles.get(appId) ?? { hasIndex: false, concepts: [] };
+    const bundle = bundles.get(appId) ?? { hasIndex: false, concepts: new Set<string>() };
     if (path === "index.md") bundle.hasIndex = true;
-    else bundle.concepts.push(path);
+    else bundle.concepts.add(path);
     bundles.set(appId, bundle);
   }
-  return bundles;
+  return lastAppId;
 }
 
 const REGISTRY_REQUIREMENT: readonly CapabilityRequirement[] = [{
