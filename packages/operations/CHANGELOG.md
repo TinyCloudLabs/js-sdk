@@ -1,5 +1,40 @@
 # @tinycloud/operations
 
+## 0.10.6
+
+### Patch Changes
+
+- 8e00079: A caller can learn whether an operation reached the node with a signed data invocation the node accepted. `TinyCloudNodeConfig.onAcceptedInvocation` is called, with no arguments, for each successful signed `/invoke` request; no credential or response body is passed. `invokeOperation` takes `acceptedNodeInvocation` on its optional metrics object: when the caller sets it to `false`, the operation sets it to `true` only if the result is `ok` and the node accepted a signed invocation during the call. The hosted MCP uses this to count only real use, not a refused or local-only call, as activity.
+
+  Details: TC-3617
+
+- Updated dependencies [8e00079]
+  - @tinycloud/node-sdk@3.19.3
+
+## 0.10.5
+
+### Patch Changes
+
+- 8d747c6: Stream-filter `knowledge list` across pages past 10k non-knowledge keys, add a cursor-cycle guard and registry prefix fallback when truncated, and always warn on `stderr` when truncated.
+
+  Details: TC-4506
+
+## 0.10.4
+
+### Patch Changes
+
+- Updated dependencies [77c3305]
+  - @tinycloud/sdk-services@3.19.2
+  - @tinycloud/node-sdk@3.19.2
+  - @tinycloud/sdk-core@3.19.2
+
+## 0.10.3
+
+### Patch Changes
+
+- @tinycloud/node-sdk@3.18.1
+- @tinycloud/sdk-core@3.18.1
+
 ## 0.10.2
 
 ### Patch Changes

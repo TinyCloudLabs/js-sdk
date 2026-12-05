@@ -68,6 +68,12 @@ var init_constants = __esm({
       STORAGE_FULL: 10,
       /** A secrets write was refused because the node has no per-secret keys (`NAMED_KEYS_UNSUPPORTED`); nothing was saved. */
       NAMED_KEYS_UNSUPPORTED: 11,
+      /** `tc upgrade` refused before switching anything (`status: "refused"`, with a `reason`). */
+      UPGRADE_REFUSED: 12,
+      /** `tc upgrade` failed and the previous version is still the one that runs. */
+      UPGRADE_FAILED_ROLLED_BACK: 13,
+      /** `tc upgrade` failed and the previous version could not be restored; the output names the recovery command. */
+      UPGRADE_FAILED_NOT_ROLLED_BACK: 14,
       /** Interrupted by SIGINT/SIGTERM (`CANCELLED`). */
       CANCELLED: 130
     };
@@ -246,15 +252,15 @@ function closeReplication(schedule = scheduleTimeout) {
   removeSignalHandlers();
   let resolveClosing;
   let rejectClosing;
-  const closing = new Promise((resolve10, reject) => {
-    resolveClosing = resolve10;
+  const closing = new Promise((resolve19, reject) => {
+    resolveClosing = resolve19;
     rejectClosing = reject;
   });
   state.closing = closing;
   void (async () => {
     let timeout;
-    const deadline = new Promise((resolve10) => {
-      timeout = schedule(() => resolve10(true), CLOSE_TIMEOUT_MS);
+    const deadline = new Promise((resolve19) => {
+      timeout = schedule(() => resolve19(true), CLOSE_TIMEOUT_MS);
     });
     let timedOut = false;
     const abandonQueuedControls = () => {
@@ -280,7 +286,7 @@ function closeReplication(schedule = scheduleTimeout) {
           if (state.generation === generation && state.allControls.size === 0) break;
         }
         if (timedOut) break;
-        const turn = new Promise((resolve10) => setImmediate(() => resolve10(false)));
+        const turn = new Promise((resolve19) => setImmediate(() => resolve19(false)));
         timedOut ||= await Promise.race([turn, deadline]);
         if (timedOut) abandonQueuedControls();
         else if (state.allControls.size === 0) break;
@@ -455,9 +461,9 @@ async function appendDiagnosticLog(options) {
   const lineBytes = Buffer.byteLength(line);
   if (lineBytes >= maximum) return;
   try {
-    const current = await lstat(path);
-    if (current.isSymbolicLink() || !current.isFile()) throw new Error("Diagnostic log path is not a regular file.");
-    if (current.size + lineBytes > maximum) {
+    const current2 = await lstat(path);
+    if (current2.isSymbolicLink() || !current2.isFile()) throw new Error("Diagnostic log path is not a regular file.");
+    if (current2.size + lineBytes > maximum) {
       const old = await readFile2(path);
       const tail = old.subarray(Math.max(0, old.length - Math.floor(maximum / 2)));
       const firstNewline = tail.indexOf(10);
@@ -3471,6 +3477,13 @@ async function loadManifestPermissions(source, profile, options = {}) {
 function appManifestEntries(manifest) {
   return (manifest.permissions ?? []).filter((entry) => entry !== null && typeof entry === "object").map((entry) => appManifestEntry(entry, manifest));
 }
+function appManifestPath(entry, appId) {
+  const skip = entry.skipPrefix === true || normalizeService(entry.service) === ENCRYPTION_PERMISSION_SERVICE;
+  if (!skip && appId === "") {
+    throw new CLIError("INVALID_MANIFEST", "Manifest app_id must not be empty.", ExitCode.USAGE_ERROR);
+  }
+  return applyPrefix(appId, entry.path ?? "", skip);
+}
 function appManifestEntry(entry, manifest) {
   const service = normalizeService(String(entry.service ?? ""));
   const path = String(entry.path ?? "");
@@ -3483,7 +3496,7 @@ function appManifestEntry(entry, manifest) {
   return {
     service,
     space: ownSpace ?? String(manifest.space ?? "applications"),
-    path: encryption || entry.skipPrefix === true ? path : prefixAppManifestPath(path, manifest.app_id),
+    path: appManifestPath({ service, path, skipPrefix: entry.skipPrefix === true }, manifest.app_id),
     actions,
     ...Array.isArray(entry.caveats) ? { caveats: entry.caveats } : {}
   };
@@ -3671,11 +3684,6 @@ function splitSpaceAndPath(input) {
     path: input.slice(colon + 1)
   };
 }
-function prefixAppManifestPath(path, appId) {
-  const slash = path.indexOf("/");
-  if (slash === -1) return `${appId}/${path}`;
-  return `${path.slice(0, slash)}/${appId}/${path.slice(slash + 1)}`;
-}
 function serviceFromActions(actions) {
   const first = actions[0] ?? "tinycloud.unknown/read";
   return first.includes("/") ? first.slice(0, first.indexOf("/")) : "tinycloud.unknown";
@@ -3728,6 +3736,9 @@ function withSignInHint(error, profileName2, posture) {
     ...error.metadata,
     hint: signInAgainHint(profileName2, posture)
   });
+}
+function isSessionExpiredError(error) {
+  return error instanceof CLIError && error.metadata?.reason === SESSION_EXPIRED_REASON;
 }
 var SESSION_EXPIRED_REASON;
 var init_session_expired = __esm({
@@ -4349,9 +4360,9 @@ function _validateObject(object3, fields, optFields = {}) {
     const val = object3[fieldName];
     if (isOpt && val === void 0)
       return;
-    const current = typeof val;
-    if (current !== expectedType || val === null)
-      throw new Error(`param "${fieldName}" is invalid: expected ${expectedType}, got ${current}`);
+    const current2 = typeof val;
+    if (current2 !== expectedType || val === null)
+      throw new Error(`param "${fieldName}" is invalid: expected ${expectedType}, got ${current2}`);
   }
   Object.entries(fields).forEach(([k, v]) => checkField(k, v, false));
   Object.entries(optFields).forEach(([k, v]) => checkField(k, v, true));
@@ -6730,9 +6741,9 @@ var init_dist = __esm({
           changes.push({ key: change.key, deleted: false, etag: change.etag, hash, metadata: change.metadata, content: unchanged });
           if (!unchanged) candidates.push({ index: changes.length - 1, key: change.key, etag: change.etag, hash });
         }
-        const held = await this.#store.hasContent([...new Set(candidates.map((candidate) => candidate.hash))]);
+        const held2 = await this.#store.hasContent([...new Set(candidates.map((candidate) => candidate.hash))]);
         const needed = candidates.filter((candidate) => {
-          if (!held.has(candidate.hash)) return true;
+          if (!held2.has(candidate.hash)) return true;
           changes[candidate.index].content = true;
           return false;
         });
@@ -7355,18 +7366,18 @@ function fileKind(details) {
 async function pathComponents(path) {
   const absolute = resolve(path);
   const parts = absolute.slice(parse(absolute).root.length).split(sep).filter(Boolean);
-  let current = parse(absolute).root;
+  let current2 = parse(absolute).root;
   const components = [];
   for (const part of ["", ...parts]) {
-    if (part) current = join8(current, part);
-    const details = await lstat3(current, { bigint: true });
-    if (details.isSymbolicLink()) throw new Error(`Symlink in replica path: ${current}`);
-    if (!details.isDirectory()) throw new Error(`Replica path component is not a directory: ${current}`);
-    components.push({ path: current, identity: details });
+    if (part) current2 = join8(current2, part);
+    const details = await lstat3(current2, { bigint: true });
+    if (details.isSymbolicLink()) throw new Error(`Symlink in replica path: ${current2}`);
+    if (!details.isDirectory()) throw new Error(`Replica path component is not a directory: ${current2}`);
+    components.push({ path: current2, identity: details });
   }
   return components;
 }
-async function pinnedDirectory(path, parent, relative = "") {
+async function pinnedDirectory(path, parent, relative2 = "") {
   const components = process.platform === "linux" ? void 0 : parent?.components ?? await pathComponents(path);
   const before = await lstat3(path, { bigint: true });
   if (before.isSymbolicLink()) throw new Error(`Symlink in replica path: ${path}`);
@@ -7382,7 +7393,7 @@ async function pinnedDirectory(path, parent, relative = "") {
       parent,
       components,
       children: [],
-      relative,
+      relative: relative2,
       name: path,
       path: process.platform === "linux" ? `/proc/self/fd/${handle.fd}` : path
     };
@@ -7399,8 +7410,8 @@ async function checkDirectory(directory) {
   if (directory.parent) await checkDirectory(directory.parent);
   else if (directory.components) {
     for (const component of directory.components) {
-      const current = await lstat3(component.path, { bigint: true });
-      if (current.isSymbolicLink() || !current.isDirectory() || !sameFile(component.identity, current)) {
+      const current2 = await lstat3(component.path, { bigint: true });
+      if (current2.isSymbolicLink() || !current2.isDirectory() || !sameFile(component.identity, current2)) {
         throw new Error(`Replica path component changed: ${component.path}`);
       }
     }
@@ -7418,27 +7429,27 @@ async function inspect(dir, allowAdapterFence) {
       await checkDirectory(parent);
       for (const name of (await readdir3(parent.path)).sort()) {
         await checkDirectory(parent);
-        const relative = parent.relative ? `${parent.relative}/${name}` : name;
+        const relative2 = parent.relative ? `${parent.relative}/${name}` : name;
         const path = join8(parent.path, name);
         const details = await lstat3(path, { bigint: true });
         if (process.platform !== "linux" && details.isSymbolicLink()) {
-          throw new Error(`Symlink in replica path: ${relative}`);
+          throw new Error(`Symlink in replica path: ${relative2}`);
         }
         const kind = fileKind(details);
-        const child = { path, relative, kind, identity: details, parent };
+        const child = { path, relative: relative2, kind, identity: details, parent };
         parent.children.push(child);
         if (parent.relative === "" && name === "replica.db" && kind === "file") hasDatabase = true;
         if (sourceKind(parent.relative, name, allowAdapterFence) !== kind) {
-          unknownPaths.push(relative);
-          unknownEntries.push(identityOf(relative, kind, details));
+          unknownPaths.push(relative2);
+          unknownEntries.push(identityOf(relative2, kind, details));
         } else {
-          knownEntries.push(identityOf(relative, kind, details));
+          knownEntries.push(identityOf(relative2, kind, details));
         }
         if (kind === "directory") {
-          const directory = await pinnedDirectory(path, parent, relative);
+          const directory = await pinnedDirectory(path, parent, relative2);
           if (!sameFile(details, directory.identity)) {
             await directory.handle.close();
-            throw new Error(`Replica directory changed during inspection: ${relative}`);
+            throw new Error(`Replica directory changed during inspection: ${relative2}`);
           }
           child.directory = directory;
           directories.push(directory);
@@ -7469,8 +7480,8 @@ async function inspect(dir, allowAdapterFence) {
         if (pathIndex >= 0) unknownPaths.splice(pathIndex, 1);
         continue;
       }
-      const current = await lstat3(child.path, { bigint: true });
-      if (!sameFile(child.identity, current) || fileKind(current) !== child.kind) {
+      const current2 = await lstat3(child.path, { bigint: true });
+      if (!sameFile(child.identity, current2) || fileKind(current2) !== child.kind) {
         throw new Error(`Replica child changed during schema inspection: ${child.relative}`);
       }
     }
@@ -7580,9 +7591,9 @@ async function acquireSqliteOpen() {
 }
 async function captureNamedPath(path) {
   const names = [];
-  for (let current = resolve2(path); ; current = dirname3(current)) {
-    names.push(current);
-    if (dirname3(current) === current) break;
+  for (let current2 = resolve2(path); ; current2 = dirname3(current2)) {
+    names.push(current2);
+    if (dirname3(current2) === current2) break;
   }
   const identities = [];
   for (const name of names.reverse()) {
@@ -8768,16 +8779,16 @@ CREATE TABLE IF NOT EXISTS grant_install (
       }
       async hasContent(hashes) {
         this.#assertAccepting();
-        const held = /* @__PURE__ */ new Set();
+        const held2 = /* @__PURE__ */ new Set();
         for (let start = 0; start < hashes.length; start += 500) {
           const chunk = hashes.slice(start, start + 500);
           const rows = this.#db.all(
             `SELECT DISTINCT hash FROM entry WHERE content = 1 AND hash IN (${chunk.map(() => "?").join(",")})`,
             ...chunk
           );
-          for (const row of rows) held.add(row.hash);
+          for (const row of rows) held2.add(row.hash);
         }
-        return held;
+        return held2;
       }
       #blobPath(hash) {
         return join22(this.#pinnedDir, "blobs", hash.slice(0, 2), hash);
@@ -9044,17 +9055,17 @@ CREATE TABLE IF NOT EXISTS grant_install (
               throw new ReplicaError3(ReplicaErrorCode3.RUNTIME_UNSUPPORTED, "Replica removal requires an opened or identity-checked directory.");
             }
             const assertDirectory2 = async () => {
-              const current = await lstat2(this.dir, { bigint: true });
-              if (!current.isDirectory() || current.dev !== expected.dev || current.ino !== expected.ino) {
+              const current2 = await lstat2(this.dir, { bigint: true });
+              if (!current2.isDirectory() || current2.dev !== expected.dev || current2.ino !== expected.ino) {
                 throw new ReplicaError3(ReplicaErrorCode3.NOT_FOUND, "The replica directory changed during removal.");
               }
-              return current;
+              return current2;
             };
             const pinned = await assertDirectory2();
             const assertNamedPath = async () => {
               for (const ancestor of this.#namedAncestors) {
-                const current = await lstat2(ancestor.path, { bigint: true });
-                if (current.dev !== ancestor.dev || current.ino !== ancestor.ino) {
+                const current2 = await lstat2(ancestor.path, { bigint: true });
+                if (current2.dev !== ancestor.dev || current2.ino !== ancestor.ino) {
                   throw new ReplicaError3(ReplicaErrorCode3.NOT_FOUND, "The replica ancestry changed during removal.");
                 }
               }
@@ -9365,8 +9376,8 @@ async function pinReplicaRoot(profile, named, operation, allowNamedLogout = fals
           throw refuseUnsafeReplicaPath(profile, `replica path component "${component.path}" changed during cleanup`, operation);
         }
       }
-      const current = await lstat4(named, { bigint: true });
-      if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== initial?.dev || current.ino !== initial?.ino || current.dev !== pinned.dev || current.ino !== pinned.ino) {
+      const current2 = await lstat4(named, { bigint: true });
+      if (!current2.isDirectory() || current2.isSymbolicLink() || current2.dev !== initial?.dev || current2.ino !== initial?.ino || current2.dev !== pinned.dev || current2.ino !== pinned.ino) {
         throw refuseUnsafeReplicaPath(profile, "the replicas directory changed during cleanup", operation);
       }
     };
@@ -9393,8 +9404,8 @@ async function withPinnedReplicaForReset(profile, name, action) {
       if (!entry) throw new ReplicaError(ReplicaErrorCode.NOT_FOUND, `Replica "${name}" was not found.`);
       const { path, identity: initial } = await safeReplicaEntry(profile, fdRoot, entry, "reset");
       const recheck = async () => {
-        const current = await lstat4(path);
-        if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== initial.dev || current.ino !== initial.ino) {
+        const current2 = await lstat4(path);
+        if (!current2.isDirectory() || current2.isSymbolicLink() || current2.dev !== initial.dev || current2.ino !== initial.ino) {
           throw refuseUnsafeReplicaPath(profile, `replica entry "${name}" changed during removal`, "reset");
         }
       };
@@ -9474,8 +9485,8 @@ function assertRecordedChild(profile, name, layout, inventory, empty6) {
   }
 }
 async function inspectApprovedUnknownRoot(profile, root, entry, inventory) {
-  const relative = `replicas/${entry.name}`;
-  if (inventory.roots.has(relative)) {
+  const relative2 = `replicas/${entry.name}`;
+  if (inventory.roots.has(relative2)) {
     throw refuseUnsafeReplicaPath(profile, `legacy entry "${entry.name}" has conflicting recorded identities`);
   }
   const path = join9(root, entry.name);
@@ -9484,15 +9495,15 @@ async function inspectApprovedUnknownRoot(profile, root, entry, inventory) {
   if (kind === null || process.platform !== "linux" && kind === "symlink") {
     throw refuseUnsafeReplicaPath(profile, `legacy entry "${entry.name}" cannot be removed safely`);
   }
-  const identity2 = { path: relative, kind, dev: info.dev.toString(), ino: info.ino.toString() };
-  assertApprovedEntry(profile, relative, identity2, inventory.approvedUnknown);
+  const identity2 = { path: relative2, kind, dev: info.dev.toString(), ino: info.ino.toString() };
+  assertApprovedEntry(profile, relative2, identity2, inventory.approvedUnknown);
   const layout = kind === "directory" ? await inspectSqliteReplicaLayout(path) : null;
   if (layout) {
     if (layout.rootIdentity.dev !== identity2.dev || layout.rootIdentity.ino !== identity2.ino) {
       throw refuseUnsafeReplicaPath(profile, `legacy entry "${entry.name}" changed during inspection`);
     }
     for (const child of [...layout.knownEntries, ...layout.unknownEntries]) {
-      assertApprovedEntry(profile, `${relative}/${child.path}`, child, inventory.approvedUnknown);
+      assertApprovedEntry(profile, `${relative2}/${child.path}`, child, inventory.approvedUnknown);
     }
   }
   return { entry, path, identity: identity2, layout };
@@ -9554,22 +9565,22 @@ async function removeProfileReplicas(profile, options = {}) {
         for (const { entry, identity: identity2, empty: empty6 } of checked) {
           if (!empty6) continue;
           await pinned.assertNamed();
-          const current = await safeReplicaEntry(profile, root, entry);
-          if (current.identity.dev !== identity2.dev || current.identity.ino !== identity2.ino) {
+          const current2 = await safeReplicaEntry(profile, root, entry);
+          if (current2.identity.dev !== identity2.dev || current2.identity.ino !== identity2.ino) {
             throw refuseUnsafeReplicaPath(profile, `empty replica entry "${entry.name}" changed during cleanup`);
           }
-          const handle = await open5(current.path, fsConstants4.O_RDONLY | fsConstants4.O_DIRECTORY | fsConstants4.O_NOFOLLOW);
+          const handle = await open5(current2.path, fsConstants4.O_RDONLY | fsConstants4.O_DIRECTORY | fsConstants4.O_NOFOLLOW);
           try {
             const pinnedEntry = await handle.stat();
-            if (pinnedEntry.dev !== identity2.dev || pinnedEntry.ino !== identity2.ino || (await readdir4(process.platform === "linux" ? `/proc/self/fd/${handle.fd}` : current.path)).length !== 0) {
+            if (pinnedEntry.dev !== identity2.dev || pinnedEntry.ino !== identity2.ino || (await readdir4(process.platform === "linux" ? `/proc/self/fd/${handle.fd}` : current2.path)).length !== 0) {
               throw refuseUnsafeReplicaPath(profile, `empty replica entry "${entry.name}" changed during cleanup`);
             }
             await pinned.assertNamed();
-            const namedEntry = await lstat4(current.path);
+            const namedEntry = await lstat4(current2.path);
             if (!namedEntry.isDirectory() || namedEntry.dev !== pinnedEntry.dev || namedEntry.ino !== pinnedEntry.ino) {
               throw refuseUnsafeReplicaPath(profile, `empty replica entry "${entry.name}" changed at removal`);
             }
-            await rmdir3(current.path);
+            await rmdir3(current2.path);
           } finally {
             await handle.close();
           }
@@ -9622,11 +9633,11 @@ async function removeProfileReplicas(profile, options = {}) {
               await replica.store.close();
               replica.closed = true;
             }
-            const current = inventory && replica ? await inspectSqliteReplicaLayout(path) : null;
-            if (current && inventory) assertRecordedChild(profile, entry.name, current, inventory, false);
+            const current2 = inventory && replica ? await inspectSqliteReplicaLayout(path) : null;
+            if (current2 && inventory) assertRecordedChild(profile, entry.name, current2, inventory, false);
             const layoutOptions = {
               approvedUnknown: inventory ? childEntries(entry.name, inventory.approvedUnknown) : [],
-              expectedKnown: current?.knownEntries ?? (inventory ? childEntries(entry.name, inventory.knownEntries) : void 0),
+              expectedKnown: current2?.knownEntries ?? (inventory ? childEntries(entry.name, inventory.knownEntries) : void 0),
               expectedRoot: inventory?.roots.get(`replicas/${entry.name}`),
               allowMissingDatabase: inventory?.missingDatabases.has(`replicas/${entry.name}/replica.db`) === true || layout?.unknownEntries.some((item) => item.path === "replica.db") === true,
               allowAdapterFence: false
@@ -9654,9 +9665,9 @@ async function removeProfileReplicas(profile, options = {}) {
         }
         for (const { entry, path, identity: identity2, layout } of unknownRoots) {
           await pinned.assertNamed();
-          const current = await lstat4(path, { bigint: true });
-          const kind = current.isDirectory() ? "directory" : current.isSymbolicLink() ? "symlink" : current.isFile() ? "file" : null;
-          if (kind !== identity2.kind || current.dev.toString() !== identity2.dev || current.ino.toString() !== identity2.ino || process.platform !== "linux" && kind === "symlink") {
+          const current2 = await lstat4(path, { bigint: true });
+          const kind = current2.isDirectory() ? "directory" : current2.isSymbolicLink() ? "symlink" : current2.isFile() ? "file" : null;
+          if (kind !== identity2.kind || current2.dev.toString() !== identity2.dev || current2.ino.toString() !== identity2.ino || process.platform !== "linux" && kind === "symlink") {
             throw refuseUnsafeReplicaPath(profile, `approved legacy entry "${entry.name}" changed at removal`);
           }
           if (layout) {
@@ -9848,9 +9859,9 @@ async function finishSignedOutCredentialRemoval(name) {
       throw error;
     }
     await ProfileManager.withLock(name, async () => {
-      const current = await ProfileManager.getProfile(name);
-      if (current.authSignedOut === true) {
-        await clearProfileCredentials(name, true, false, current.authKeyRetained === true);
+      const current2 = await ProfileManager.getProfile(name);
+      if (current2.authSignedOut === true) {
+        await clearProfileCredentials(name, true, false, current2.authKeyRetained === true);
       }
     }, { requireProfile: true });
     return;
@@ -9890,8 +9901,8 @@ async function recoverPendingLogout(name) {
     }
     if (profile.authSignedOut === true && profile.legacyReplicaCleanup === true) {
       await ProfileManager.withLock(name, async () => {
-        const current = await ProfileManager.getProfile(name);
-        if (current.authSignedOut === true && current.legacyReplicaCleanup === true) await finishLegacyReplicaCleanup(name);
+        const current2 = await ProfileManager.getProfile(name);
+        if (current2.authSignedOut === true && current2.legacyReplicaCleanup === true) await finishLegacyReplicaCleanup(name);
       }, { requireProfile: true });
     }
     let remaining;
@@ -10370,8 +10381,8 @@ async function restoreBeforeBootstrap(profileName2, previousProfile, previousSes
   const failures = [];
   for (const write2 of [
     () => previousSession === null ? ProfileManager.clearSession(profileName2) : ProfileManager.setSession(profileName2, previousSession),
-    () => ProfileManager.updateProfile(profileName2, (current) => {
-      const restored = { ...current };
+    () => ProfileManager.updateProfile(profileName2, (current2) => {
+      const restored = { ...current2 };
       for (const field of BOOTSTRAP_PROFILE_FIELDS) {
         if (previousProfile[field] === void 0) delete restored[field];
         else Object.assign(restored, { [field]: previousProfile[field] });
@@ -18099,6 +18110,7 @@ async function post(state2, action, resultRef, ackId, options) {
         "OpenKey-Session-Proof": approvalSessionProof(state2, action, resultRef, ackId)
       },
       body: JSON.stringify(body),
+      // node-floor-ok: Node 20.3+; floor raise tracked in TC-4280
       signal: options.signal ? AbortSignal.any([timeout, options.signal]) : timeout
     });
   } catch (error) {
@@ -18505,7 +18517,7 @@ var init_links = __esm({
         this.status = status;
       }
     };
-    defaultSleep = (ms2) => new Promise((resolve10) => setTimeout(resolve10, ms2));
+    defaultSleep = (ms2) => new Promise((resolve19) => setTimeout(resolve19, ms2));
   }
 });
 
@@ -18518,15 +18530,15 @@ async function tryOpenBrowser(url) {
   } catch {
     return false;
   }
-  return new Promise((resolve10) => {
-    const timer = setTimeout(() => resolve10(true), LAUNCH_CHECK_MS);
+  return new Promise((resolve19) => {
+    const timer = setTimeout(() => resolve19(true), LAUNCH_CHECK_MS);
     launcher.once("error", () => {
       clearTimeout(timer);
-      resolve10(false);
+      resolve19(false);
     });
     launcher.once("exit", (code6) => {
       clearTimeout(timer);
-      resolve10(code6 === 0);
+      resolve19(code6 === 0);
     });
   });
 }
@@ -19171,7 +19183,7 @@ function caveatRestriction(caveats) {
   const restrictions = (caveats ?? []).filter((caveat) => Object.keys(caveat).length > 0).map(canonicalJson).sort();
   return restrictions.length === 0 ? "" : JSON.stringify(restrictions);
 }
-function scopeCovers(granted, held, ownerDid) {
+function scopeCovers(granted, held2, ownerDid) {
   const grants = /* @__PURE__ */ new Map();
   for (const permission2 of granted) {
     const restriction = caveatRestriction(permission2.caveats);
@@ -19181,7 +19193,7 @@ function scopeCovers(granted, held, ownerDid) {
       grants.set(tuple, restrictions);
     }
   }
-  return held.every((permission2) => {
+  return held2.every((permission2) => {
     const restriction = caveatRestriction(permission2.caveats);
     return actionTuples(permission2, ownerDid).every((tuple) => {
       const restrictions = grants.get(tuple);
@@ -19673,10 +19685,12 @@ function assertSessionReplaceable(profileName2, snapshot, ownerDid, scope, newEx
   const { session } = snapshot;
   if (session === null) return;
   if (ownerSessionLacksProof3(session, snapshot.profile)) return;
+  const jwk = session.jwk;
+  if (snapshot.key === null && !(typeof jwk?.d === "string" && jwk.d.length > 0)) return;
   const expiresAt = sessionExpiresAt(session);
   if (expiresAt !== null && Date.parse(expiresAt) <= Date.now()) return;
-  const held = Array.isArray(session.permissions) ? session.permissions.filter((permission2) => ownerDid === void 0 || typeof session.spaceId !== "string" || !isLegacyNestedDecrypt(permission2, scope, ownerDid, session.spaceId)) : void 0;
-  const keepsScope = ownerDid !== void 0 && session.permissionsSource === SIGNED_RECAP && held !== void 0 && scopeCovers(scope, held, ownerDid);
+  const held2 = Array.isArray(session.permissions) ? session.permissions.filter((permission2) => ownerDid === void 0 || typeof session.spaceId !== "string" || !isLegacyNestedDecrypt(permission2, scope, ownerDid, session.spaceId)) : void 0;
+  const keepsScope = ownerDid !== void 0 && session.permissionsSource === SIGNED_RECAP && held2 !== void 0 && scopeCovers(scope, held2, ownerDid);
   const shortens = newExpiresAt !== void 0 && expiresAt !== null && Date.parse(newExpiresAt) < Date.parse(expiresAt) - CLOCK_SKEW_MS;
   if (keepsScope && !shortens) return;
   const space = typeof session.spaceId === "string" ? session.spaceId : "an unknown space";
@@ -19712,8 +19726,8 @@ function errorMessage(error) {
 }
 async function commitLogin(profileName2, snapshot, commit) {
   await ProfileManager.withLock(profileName2, async () => {
-    const current = await readProfileSnapshot(profileName2);
-    if (canonicalJson(current.profile) !== canonicalJson(snapshot.profile) || canonicalJson(current.key) !== canonicalJson(snapshot.key) || canonicalJson(current.session) !== canonicalJson(snapshot.session)) {
+    const current2 = await readProfileSnapshot(profileName2);
+    if (canonicalJson(current2.profile) !== canonicalJson(snapshot.profile) || canonicalJson(current2.key) !== canonicalJson(snapshot.key) || canonicalJson(current2.session) !== canonicalJson(snapshot.session)) {
       throw new CLIError(
         "PROFILE_CHANGED_DURING_LOGIN",
         `Profile "${profileName2}" changed while this login was in progress (another login, key rotation or logout). Nothing was saved; check \`${CLI_NAME14} --profile ${profileName2} context\` and run the login again if it is still needed.`,
@@ -19732,13 +19746,13 @@ async function commitLogin(profileName2, snapshot, commit) {
     }
     if (commit.approved && !commit.approved.replaceSession) {
       const newExpiresAt = sessionExpiresAt(commit.session) ?? void 0;
-      assertSessionReplaceable(profileName2, current, commit.approved.ownerDid, commit.approved.scope, newExpiresAt);
+      assertSessionReplaceable(profileName2, current2, commit.approved.ownerDid, commit.approved.scope, newExpiresAt);
     }
     try {
       const profile = withVerifiedNamedKeys(commit.profile, commit.session);
       await ProfileManager.setKey(profileName2, commit.key);
       await ProfileManager.setSession(profileName2, commit.session);
-      if (current.profile?.authSignedOut === true || commit.durable === true) {
+      if (current2.profile?.authSignedOut === true || commit.durable === true) {
         await syncAuthCredentialFiles(profilePath9(profileName2));
         const { authKeyRetained: _authKeyRetained, ...signedIn } = profile;
         await ProfileManager.setProfileDurable(profileName2, { ...signedIn, authSignedOut: false });
@@ -19746,7 +19760,7 @@ async function commitLogin(profileName2, snapshot, commit) {
         await ProfileManager.setProfile(profileName2, profile);
       }
     } catch (error) {
-      const failures = await restore(profileName2, current);
+      const failures = await restore(profileName2, current2);
       if (failures.length === 0) throw error;
       throw new CLIError(
         "PROFILE_STATE_INCONSISTENT",
@@ -20212,7 +20226,7 @@ async function acquireDeviceDelegation(input) {
     expiresAt: new Date(deadline).toISOString().replace(/\.\d{3}Z$/, "Z")
   });
   let interval = started.interval;
-  const wait2 = input.wait ?? ((milliseconds) => new Promise((resolve10) => setTimeout(resolve10, milliseconds)));
+  const wait2 = input.wait ?? ((milliseconds) => new Promise((resolve19) => setTimeout(resolve19, milliseconds)));
   while (Date.now() < deadline) {
     await wait2(interval * 1e3);
     let response;
@@ -20371,11 +20385,15 @@ function readsStdin(argv) {
   }
   return true;
 }
-function approvalNextLine(created, argv = process.argv.slice(2)) {
+function safeRerunPhrase(argv = process.argv.slice(2)) {
   const stdin2 = readsStdin(argv);
   const command = !stdin2 && argv.length > 0 && safeToEcho(argv) ? `\`${[CLI_NAME16, ...argv.map(shellWord2)].join(" ")}\`` : "this same command";
   const again = stdin2 ? "again with the same input" : "again";
-  return created ? `Next: send the owner the link above in your reply now. When the owner next writes to you, run ${command} ${again}.` : `Next: if you have not sent the owner the link above yet, send it in your reply now. When the owner next writes to you, run ${command} ${again}.`;
+  return `${command} ${again}`;
+}
+function approvalNextLine(created, argv = process.argv.slice(2)) {
+  const rerun = safeRerunPhrase(argv);
+  return created ? `Next: send the owner the link above in your reply now. When the owner next writes to you, run ${rerun}.` : `Next: if you have not sent the owner the link above yet, send it in your reply now. When the owner next writes to you, run ${rerun}.`;
 }
 var shellWord2, WORDS, VALUE_FLAGS, BOOLEAN_FLAGS, isKnown, SOURCE_FILE, PLAIN_VALUE, LONG_TOKEN, JWT_LIKE, safeValue;
 var init_next_line = __esm({
@@ -20383,7 +20401,15 @@ var init_next_line = __esm({
     "use strict";
     shellWord2 = (arg) => /^[A-Za-z0-9_@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`;
     WORDS = { onboard: true, auth: true, grant: true };
-    VALUE_FLAGS = { "--timeout": true, "--profile": true, "-p": true, "--host": true, "-H": true };
+    VALUE_FLAGS = {
+      "--timeout": true,
+      "--with": true,
+      "--expiry": true,
+      "--profile": true,
+      "-p": true,
+      "--host": true,
+      "-H": true
+    };
     BOOLEAN_FLAGS = {
       "--json": true,
       "--yes": true,
@@ -20398,7 +20424,7 @@ var init_next_line = __esm({
     };
     isKnown = (table, name) => Object.hasOwn(table, name);
     SOURCE_FILE = /^[A-Za-z0-9._/-]{1,64}\.json$/;
-    PLAIN_VALUE = /^[A-Za-z0-9._:@/+ -]{1,64}$/;
+    PLAIN_VALUE = /^[A-Za-z0-9._:@/+, -]{1,64}$/;
     LONG_TOKEN = /^[A-Za-z0-9+/_-]{24,}={0,2}$/;
     JWT_LIKE = /^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*$/;
     safeValue = (value4) => PLAIN_VALUE.test(value4) && !LONG_TOKEN.test(value4) && !JWT_LIKE.test(value4);
@@ -20622,12 +20648,12 @@ function approvalCommandIntent(request) {
 }
 async function commandParent(profile, entry) {
   const key = await ProfileManager.getKey(profile);
-  const current = await ProfileManager.getProfile(profile);
-  if (!key || current.authSignedOut === true || signerFromJwk(key).did !== entry.request.targetDid || !principalDidEquals2(current.sessionDid ?? current.did, entry.request.targetDid)) {
+  const current2 = await ProfileManager.getProfile(profile);
+  if (!key || current2.authSignedOut === true || signerFromJwk(key).did !== entry.request.targetDid || !principalDidEquals2(current2.sessionDid ?? current2.did, entry.request.targetDid)) {
     throw invalid2("The command's profile or signing key changed.");
   }
   const verified = verifyPendingResult(entry, key);
-  if (current.ownerDid?.toLowerCase() !== verified.session.ownerDid.toLowerCase()) throw invalid2("The command's owner changed.");
+  if (current2.ownerDid?.toLowerCase() !== verified.session.ownerDid.toLowerCase()) throw invalid2("The command's owner changed.");
   return verified;
 }
 async function verifyApprovalCommand(profile, entry, request, result, checkedParent) {
@@ -20774,13 +20800,13 @@ async function dropRefusedApproval(profile, delegation) {
 }
 async function dropApprovalsHoldingKey(profile, x) {
   if (typeof x !== "string") return { dropped: false, approved: false };
-  const held = (await activePending(profile)).filter((entry) => entry.signingKey?.x === x);
-  if (held.length === 0) return { dropped: false, approved: false };
+  const held2 = (await activePending(profile)).filter((entry) => entry.signingKey?.x === x);
+  if (held2.length === 0) return { dropped: false, approved: false };
   await updatePending(profile, (items) => items.filter((item) => item.signingKey?.x !== x));
-  const ends = held.filter((entry) => entry.resultRef !== void 0).map((entry) => Date.parse(entry.requestExpiresAt) + entry.request.grantLifetimeSeconds * 1e3).filter(Number.isFinite);
+  const ends = held2.filter((entry) => entry.resultRef !== void 0).map((entry) => Date.parse(entry.requestExpiresAt) + entry.request.grantLifetimeSeconds * 1e3).filter(Number.isFinite);
   return {
     dropped: true,
-    approved: ends.length > 0 || held.some((entry) => entry.resultRef !== void 0),
+    approved: ends.length > 0 || held2.some((entry) => entry.resultRef !== void 0),
     ...ends.length > 0 ? { latestEnd: new Date(Math.max(...ends)).toISOString() } : {}
   };
 }
@@ -20825,22 +20851,28 @@ async function throwRemoteError(profile, entry, response, action) {
   const body = await response.clone().json().catch(() => null);
   const code6 = typeof body?.code === "string" ? body.code : "";
   if (code6 === "expired_request") {
-    await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
-    throw new CLIError("APPROVAL_REQUEST_EXPIRED", "This approval request expired before it was approved. Start a new request.", ExitCode.AUTH_REQUIRED);
+    throw await expiredRequest(profile, entry, true);
   }
   if (code6 === "expired_result") {
     await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
-    throw new CLIError("APPROVAL_RESULT_EXPIRED", "The approved result expired before it was saved. Start a new request.", ExitCode.AUTH_REQUIRED);
+    throw new CLIError(
+      "APPROVAL_RESULT_EXPIRED",
+      `The approved OpenKey result for profile "${profile}" expired before it was saved and has been cleared.`,
+      ExitCode.AUTH_REQUIRED,
+      { hint: `Run ${safeRerunPhrase()} to request a fresh approval.` }
+    );
   }
   if (code6 === "acknowledged") {
     throw new CLIError("APPROVAL_RESULT_ACKNOWLEDGED", "OpenKey has acknowledged this result; its local commit may already be complete.", ExitCode.PENDING);
   }
   if (code6 === "not_found") {
     await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
+    const noun = action === "discover" ? "request" : "result";
     throw new CLIError(
       action === "discover" ? "APPROVAL_REQUEST_NOT_FOUND" : "APPROVAL_RESULT_NOT_FOUND",
-      action === "discover" ? "OpenKey cannot find this approval request." : "OpenKey cannot find this approval result.",
-      ExitCode.AUTH_REQUIRED
+      `The previous OpenKey approval ${noun} for profile "${profile}" is no longer on OpenKey (expired or cleaned up) and has been cleared.`,
+      ExitCode.AUTH_REQUIRED,
+      { hint: `Run ${safeRerunPhrase()} to create a new approval link.` }
     );
   }
   if (code6 === "ack_conflict") throw invalid2("OpenKey rejected a conflicting approval ACK intent.");
@@ -20972,11 +21004,21 @@ The link is valid until ${entry.requestExpiresAt}.
   }
 }
 async function expiredRequest(profile, entry, drop) {
-  if (drop) await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
+  const rerun = safeRerunPhrase();
+  if (drop) {
+    await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
+    return new CLIError(
+      "APPROVAL_REQUEST_EXPIRED",
+      `The previous OpenKey approval link for profile "${profile}" expired before it was approved and has been cleared; the next run makes a new request.`,
+      ExitCode.AUTH_REQUIRED,
+      { hint: `Run ${rerun} to create a new approval link.` }
+    );
+  }
   return new CLIError(
     "APPROVAL_REQUEST_EXPIRED",
-    "This approval request expired before it was approved. Run the command again: the next run makes a new request with a new link.",
-    ExitCode.AUTH_REQUIRED
+    `The previous OpenKey approval link for profile "${profile}" passed its expiry and OpenKey could not be reached to confirm whether it was approved.`,
+    ExitCode.AUTH_REQUIRED,
+    { hint: `Run ${rerun} to check once more or start a new link once OpenKey confirms expiry.` }
   );
 }
 async function discoverRefusedAsExpired(entry, response, now) {
@@ -21075,9 +21117,9 @@ async function acquireApprovalRequest(_did, options) {
   let entry = matching[0];
   let isNewRequest = entry === void 0;
   const clock = approvalWait?.now ?? Date.now;
-  let linkWithheld = false;
+  let locallyExpired = false;
   if (entry && !entry.resultRef && !entry.resultEnvelope && clock() >= Date.parse(entry.requestExpiresAt)) {
-    linkWithheld = true;
+    locallyExpired = true;
     if (lapsedPastRetention(entry, clock())) {
       if (approvalWait) throw await expiredRequest(profile, entry, true);
       if (await openKeySaysExpired(entry, signingKey)) {
@@ -21085,7 +21127,7 @@ async function acquireApprovalRequest(_did, options) {
         await updatePending(profile, (items) => items.filter((item) => item.requestId !== staleRequestId));
         entry = void 0;
         isNewRequest = true;
-        linkWithheld = false;
+        locallyExpired = false;
       }
     }
   }
@@ -21121,9 +21163,14 @@ async function acquireApprovalRequest(_did, options) {
     };
     await updatePending(profile, (items) => [...items, entry]);
   }
+  let linkWithheld = false;
   if (!entry.resultRef && !entry.resultEnvelope) {
-    if (!linkWithheld) await showApprovalLink(options, entry);
-    else if (!options.onApprovalRequest) console.error("Checking the saved request with OpenKey...");
+    if (isNewRequest) {
+      await showApprovalLink(options, entry);
+    } else {
+      linkWithheld = true;
+      if (locallyExpired && !options.onApprovalRequest) console.error("Checking the saved request with OpenKey...");
+    }
     if (isNewRequest && approvalWait) throw pendingApproval(entry, approvalWait, true);
   }
   if (!entry.resultEnvelope) {
@@ -21230,12 +21277,12 @@ async function completeApprovalResult(profile, delegation) {
         return;
       }
       const { delegation: verifiedDelegation, session: verifiedSession } = verified;
-      const current = await ProfileManager.getProfile(profile);
-      if (current.ownerDid?.toLowerCase() !== verifiedSession.ownerDid.toLowerCase()) return;
+      const current2 = await ProfileManager.getProfile(profile);
+      if (current2.ownerDid?.toLowerCase() !== verifiedSession.ownerDid.toLowerCase()) return;
       const session = await ProfileManager.getSession(profile);
       if (session && session.delegationCid === verifiedDelegation.delegationCid && session.signature === verifiedDelegation.signature && session.siwe === verifiedDelegation.siwe) {
         await syncAuthCredentialFiles(profilePath11(profile));
-        await ProfileManager.setProfileDurable(profile, current);
+        await ProfileManager.setProfileDurable(profile, current2);
         saved = true;
       } else {
         const grants = await loadAdditionalDelegations(profile);
@@ -21346,6 +21393,7 @@ var init_approval_request = __esm({
     init_scoped_login();
     init_approval_wait();
     init_invitation_key_grant();
+    init_next_line();
     acquisitions = /* @__PURE__ */ new WeakMap();
     approvalWaits = /* @__PURE__ */ new WeakMap();
     renewals = /* @__PURE__ */ new WeakMap();
@@ -21510,13 +21558,13 @@ Open this URL in a browser to authenticate:
     input: process.stdin,
     output: process.stderr
   });
-  return new Promise((resolve10, reject) => {
+  return new Promise((resolve19, reject) => {
     let answered = false;
     rl.on("line", (input) => {
       if (answered || input.trim() === "") return;
       answered = true;
       rl.close();
-      void delegationFromInput(input, did2, options).then(resolve10, reject);
+      void delegationFromInput(input, did2, options).then(resolve19, reject);
     });
     rl.on("close", () => {
       if (answered) return;
@@ -21571,6 +21619,14 @@ import { ACCOUNT_MANIFEST_PERMISSIONS } from "@tinycloud/sdk-core";
 import { CLI_NAME as CLI_NAME10 } from "@tinycloud/operations/cli-name";
 var PRIMARY_SPACE = "default";
 function accountPermissionEntries(need = "registry") {
+  if (need === "liveApplications" || need === "liveSpaces") {
+    return [{
+      service: "tinycloud.kv",
+      space: "account",
+      path: need === "liveApplications" ? "applications/" : "spaces/",
+      actions: ["tinycloud.kv/get", "tinycloud.kv/list"]
+    }];
+  }
   const entries = ACCOUNT_MANIFEST_PERMISSIONS.map((resource) => ({
     service: resource.service,
     space: resource.space,
@@ -21607,7 +21663,7 @@ function accessRequired(profile, entries, what) {
   const approvals = new Set(entries.map((entry) => entry.space)).size;
   return new CLIError(
     "ACCOUNT_ACCESS_REQUIRED",
-    `This session lacks account permissions this command needs (${what}). A plain OpenKey login grants only the \`default\` space.`,
+    `This session lacks account permissions this command needs (${what}). This session was not granted them: a plain OpenKey login grants only the \`default\` space, and \`${CLI_NAME10} onboard\` grants the \`account\` space kv get and list on applications/ and spaces/, and capabilities read.`,
     ExitCode.PERMISSION_DENIED,
     {
       hint: `Grant account access (${approvals} OpenKey approval${approvals === 1 ? "" : "s"}), then retry: ${grant}
@@ -21628,7 +21684,21 @@ async function assertAccountAccess(node, profile, need = "registry", cid) {
   const entries = accountPermissionEntries(need);
   const required = await resolvePermissionSpaces(entries, profile);
   if (node.hasRuntimePermissions(required)) return;
-  throw accessRequired(profile, entries, need === "registry" ? "kv applications/ and spaces/, sql account, delegation list, capabilities read on `account`" : `the \`account\` registry set plus ${need === "remove" ? "kv del on applications/ and spaces/" : "space list and capabilities read on `default`"}`);
+  throw accessRequired(profile, entries, describeNeed(need));
+}
+function describeNeed(need) {
+  switch (need) {
+    case "liveApplications":
+      return "kv get and list on `account` applications/";
+    case "liveSpaces":
+      return "kv get and list on `account` spaces/";
+    case "registry":
+      return "kv applications/ and spaces/, sql account, delegation list, capabilities read on `account`";
+    case "remove":
+      return "the `account` registry set plus kv del on applications/ and spaces/";
+    default:
+      return "the `account` registry set plus space list and capabilities read on `default`";
+  }
 }
 
 // src/commands/account.ts
@@ -21653,7 +21723,7 @@ function registerAccountCommand(program) {
   apps.command("list").description("List applications registered under account/applications").option("--live", "Read canonical account KV records instead of the SQLite index").action(async (_options, cmd) => {
     try {
       const options = _options;
-      const node = await authenticatedNode(cmd);
+      const node = await authenticatedNode(cmd, options.live ? "liveApplications" : "registry");
       const result = options.live ? await node.account.applications.list() : await node.account.applications.list({ preferIndex: true });
       assertOk(result);
       const payload = { applications: result.data, count: result.data.length };
@@ -21683,7 +21753,7 @@ function registerAccountCommand(program) {
   const spaces = account.command("spaces").description("Manage account space registry");
   spaces.command("list").description("List spaces registered under account/spaces").option("--live", "Read canonical account KV records instead of the SQLite index").action(async (options, cmd) => {
     try {
-      const node = await authenticatedNode(cmd, "spaces");
+      const node = await authenticatedNode(cmd, options.live ? "liveSpaces" : "spaces");
       const result = options.live ? await node.account.spaces.list() : await node.account.spaces.list({ preferIndex: true });
       assertOk(result);
       const payload = { spaces: result.data.map(formatSpace), count: result.data.length };
@@ -21961,14 +22031,14 @@ var MAX_CONTENT_BYTES = 128 * 1024;
 var ATTACHMENT_URL = "https://feedback.tinycloud.xyz/reports";
 async function readToken(useStdin) {
   if (useStdin && stdin.isTTY) throw new CLIError("BUG_REPORT_TOKEN_INPUT", "Give the attachment token by piping it to --token-stdin or setting TINYCLOUD_BUG_ATTACH_TOKEN.");
-  const token = useStdin ? await new Promise((resolve10) => {
+  const token = useStdin ? await new Promise((resolve19) => {
     const prompt = createInterface({ input: stdin });
     let settled = false;
     const finish = (value4) => {
       if (settled) return;
       settled = true;
       prompt.close();
-      resolve10(value4);
+      resolve19(value4);
     };
     prompt.once("line", (line) => finish(line.trim()));
     prompt.once("close", () => finish(""));
@@ -22057,8 +22127,8 @@ async function attachLogs(reportId, tokenStdin, dependencies) {
   }
   const fetchImpl = dependencies.fetchImpl ?? fetch;
   const endpoint = dependencies.attachmentUrl ?? ATTACHMENT_URL;
-  const sleep = dependencies.sleep ?? ((milliseconds) => new Promise((resolve10) => {
-    setTimeout(resolve10, milliseconds);
+  const sleep = dependencies.sleep ?? ((milliseconds) => new Promise((resolve19) => {
+    setTimeout(resolve19, milliseconds);
   }));
   let response;
   for (let attempt = 0; ; attempt += 1) {
@@ -36808,9 +36878,9 @@ function createEncryptedProfileHistory(profileName2, sessionSigner) {
     }
     if (readable) return null;
     return ProfileManager.withLock(profile, async () => {
-      const current = await readIfPresent(found.file);
-      if (current === void 0) return null;
-      if (!current.equals(found.bytes)) throw new ShareHistoryRetryError(profile);
+      const current2 = await readIfPresent(found.file);
+      if (current2 === void 0) return null;
+      if (!current2.equals(found.bytes)) throw new ShareHistoryRetryError(profile);
       const target = `${found.file}.unreadable-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}`;
       await link2(found.file, target);
       await chmod4(target, PRIVATE_HISTORY_MODE);
@@ -37016,7 +37086,7 @@ async function awaitSpaceSetup(report, deps) {
     process.stderr.write(`${line}
 `);
   });
-  const sleep = deps.sleep ?? ((ms2) => new Promise((resolve10) => setTimeout(resolve10, ms2)));
+  const sleep = deps.sleep ?? ((ms2) => new Promise((resolve19) => setTimeout(resolve19, ms2)));
   const now = deps.now ?? Date.now;
   const timeoutMs = deps.timeoutMs ?? SPACE_SETUP_TIMEOUT_MS;
   const started = now();
@@ -37057,9 +37127,9 @@ async function awaitSpaceSetup(report, deps) {
   );
   let lastProgress = started;
   for (let attempt = 0; ; attempt++) {
-    const current = now();
-    if (current >= deadline) break;
-    await sleep(Math.min(POLL_DELAYS_MS[Math.min(attempt, POLL_DELAYS_MS.length - 1)], deadline - current));
+    const current2 = now();
+    if (current2 >= deadline) break;
+    await sleep(Math.min(POLL_DELAYS_MS[Math.min(attempt, POLL_DELAYS_MS.length - 1)], deadline - current2));
     result = await probe();
     if (result === "hosted") {
       write2("Your space is ready.");
@@ -37094,13 +37164,13 @@ function readTarget(permissions) {
   return { op: "get", key: get.path === "" || get.path.endsWith("/") ? `${get.path}.tinycloud-space-probe` : get.path };
 }
 var UNHOSTED = /space not found/i;
-function kvSpaceProbe(ctx, permissions, restore2 = restoreProfileSessionNode, spaceId, ownSpaceThroughNode = false) {
+function kvSpaceProbe(ctx, permissions, restore3 = restoreProfileSessionNode, spaceId, ownSpaceThroughNode = false) {
   const target = readTarget(permissions);
   const sql2 = permissions?.find((p) => (p.service === "tinycloud.sql" || p.service === "sql") && p.actions.some((a) => a === "read" || a === "tinycloud.sql/read") && p.path !== "" && !p.path.endsWith("/"));
   let restored;
   return async () => {
     if (!target && !sql2) return "unreadable";
-    restored ??= await restore2(ctx);
+    restored ??= await restore3(ctx);
     if ("unavailable" in restored) return "unreadable";
     const primary = restored.node.spaceId;
     const scoped = Boolean(spaceId) && (!ownSpaceThroughNode || primary !== void 0 && normalizePkhIdentifier(spaceId) !== normalizePkhIdentifier(primary));
@@ -37113,7 +37183,7 @@ function kvSpaceProbe(ctx, permissions, restore2 = restoreProfileSessionNode, sp
     return result.error.code === "KV_NOT_FOUND" || status === 404 ? "hosted" : "transient";
   };
 }
-async function ensureSpaceSetup(ctx, delegation, permissions, timeoutMs, restore2 = restoreProfileSessionNode) {
+async function ensureSpaceSetup(ctx, delegation, permissions, timeoutMs, restore3 = restoreProfileSessionNode) {
   if (Array.isArray(delegation.requestedSpaces)) {
     const deadline = Date.now() + (timeoutMs ?? SPACE_SETUP_TIMEOUT_MS);
     for (const entry of delegation.requestedSpaces) {
@@ -37122,7 +37192,7 @@ async function ensureSpaceSetup(ctx, delegation, permissions, timeoutMs, restore
       const id = entry.spaceId;
       const scoped = permissions?.filter((p) => normalizePkhIdentifier(p.space ?? "") === normalizePkhIdentifier(id) || p.space === entry.space);
       await awaitSpaceSetup(report2, {
-        probe: kvSpaceProbe(ctx, scoped, restore2, id),
+        probe: kvSpaceProbe(ctx, scoped, restore3, id),
         timeoutMs: Math.max(0, deadline - Date.now()),
         write: (line) => process.stderr.write(`${id}: ${line}
 `)
@@ -37133,7 +37203,7 @@ async function ensureSpaceSetup(ctx, delegation, permissions, timeoutMs, restore
   const report = spaceSetupReport(delegation);
   if (!report) return;
   const spaceId = typeof delegation.spaceId === "string" ? delegation.spaceId : void 0;
-  await awaitSpaceSetup(report, { probe: kvSpaceProbe(ctx, permissions, restore2, spaceId, true), ...timeoutMs === void 0 ? {} : { timeoutMs } });
+  await awaitSpaceSetup(report, { probe: kvSpaceProbe(ctx, permissions, restore3, spaceId, true), ...timeoutMs === void 0 ? {} : { timeoutMs } });
 }
 async function recheckSpaceHosting(ctx, sessionSpaceId, permissions, options) {
   if (options.confirmed.has(sessionSpaceId)) return;
@@ -37293,8 +37363,8 @@ async function startPreparedOpenKeyHandoff(options) {
   let acceptResponse;
   let resolveResult;
   let rejectResult;
-  const result = new Promise((resolve10, reject) => {
-    resolveResult = resolve10;
+  const result = new Promise((resolve19, reject) => {
+    resolveResult = resolve19;
     rejectResult = reject;
   });
   let delivered = false;
@@ -37386,9 +37456,9 @@ async function startPreparedOpenKeyHandoff(options) {
     });
     server.headersTimeout = 1e4;
     server.requestTimeout = 1e4;
-    await new Promise((resolve10, reject) => {
+    await new Promise((resolve19, reject) => {
       server.once("error", reject);
-      server.listen(0, "127.0.0.1", resolve10);
+      server.listen(0, "127.0.0.1", resolve19);
     });
   }
   const address = server?.address();
@@ -37703,7 +37773,7 @@ async function confirmCurrentSessionRevoke(yes) {
 `);
   const prompt = createInterface4({ input: process.stdin, output: process.stderr });
   try {
-    const answer = await new Promise((resolve10) => prompt.question("Revoke this session? [y/N] ", resolve10));
+    const answer = await new Promise((resolve19) => prompt.question("Revoke this session? [y/N] ", resolve19));
     if (!/^y(es)?$/i.test(answer.trim())) {
       throw new CLIError("REQUEST_CANCELLED", "Current session revocation cancelled.", ExitCode.ERROR);
     }
@@ -38478,7 +38548,7 @@ async function promptAuthMethod() {
     input: process.stdin,
     output: process.stderr
   });
-  return new Promise((resolve10) => {
+  return new Promise((resolve19) => {
     process.stderr.write("\n" + theme.heading("Choose authentication method:") + "\n");
     process.stderr.write(`  ${theme.accent("1)")} OpenKey ${theme.muted("(browser-based, for interactive use)")}
 `);
@@ -38489,9 +38559,9 @@ async function promptAuthMethod() {
       rl.close();
       const trimmed = answer.trim();
       if (trimmed === "2" || trimmed.toLowerCase() === "local") {
-        resolve10("local");
+        resolve19("local");
       } else {
-        resolve10("openkey");
+        resolve19("openkey");
       }
     });
   });
@@ -38616,15 +38686,15 @@ async function prepareProfileRemoteLogout(ctx, expectedSessionCid, discardLocalC
         }
         token = denied.resumeToken;
       } else {
-        const current = await purge.deferredErase();
-        if (!current || current.deniedEpoch !== marker.deniedEpoch || current.principalHash !== marker.principalHash) {
+        const current2 = await purge.deferredErase();
+        if (!current2 || current2.deniedEpoch !== marker.deniedEpoch || current2.principalHash !== marker.principalHash) {
           throw new CLIError(
             "REPLICA_GATED",
             "The pending revocation belongs to a different session; no online revoke or local erase was attempted.",
             ExitCode.ERROR
           );
         }
-        token = current;
+        token = current2;
       }
     }
     return {
@@ -39835,13 +39905,13 @@ async function readStdin() {
   return Buffer.concat(chunks).toString("utf8");
 }
 function readUrl(source) {
-  return new Promise((resolve10, reject) => {
+  return new Promise((resolve19, reject) => {
     const getter = source.startsWith("https://") ? httpsGet : httpGet;
     const request = getter(source, (response) => {
       const status = response.statusCode ?? 0;
       if (status >= 300 && status < 400 && response.headers.location) {
         response.resume();
-        readUrl(new URL(response.headers.location, source).toString()).then(resolve10, reject);
+        readUrl(new URL(response.headers.location, source).toString()).then(resolve19, reject);
         return;
       }
       if (status < 200 || status >= 300) {
@@ -39857,7 +39927,7 @@ function readUrl(source) {
       response.on("data", (chunk) => {
         chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
       });
-      response.on("end", () => resolve10(Buffer.concat(chunks).toString("utf8")));
+      response.on("end", () => resolve19(Buffer.concat(chunks).toString("utf8")));
     });
     request.on("error", reject);
   });
@@ -40186,7 +40256,7 @@ function assertOpenKeyAgentRequest(requested) {
   }
 }
 function execCapturedCommand(command) {
-  return new Promise((resolve10, reject) => {
+  return new Promise((resolve19, reject) => {
     const child = spawn(process.execPath, [process.argv[1], ...command.argv], {
       cwd: command.cwd,
       env: process.env,
@@ -40205,7 +40275,7 @@ function execCapturedCommand(command) {
       if (code6 && code6 !== 0) {
         process.exitCode = code6;
       }
-      resolve10();
+      resolve19();
     });
   });
 }
@@ -40407,8 +40477,8 @@ async function persistCurrentLocalSession(profileName2, profile, session, replic
       ...replicaStamp === void 0 ? {} : { replicaStamp }
     });
     if (profile.sessionDid !== session.verificationMethod || profile.spaceId !== session.spaceId || profile.namedKeys !== void 0) {
-      await ProfileManager.updateProfile(profileName2, (current) => withVerifiedNamedKeys({
-        ...current,
+      await ProfileManager.updateProfile(profileName2, (current2) => withVerifiedNamedKeys({
+        ...current2,
         sessionDid: session.verificationMethod,
         spaceId: session.spaceId
       }, session));
@@ -40815,15 +40885,15 @@ async function undoPreparedAttempt(profileName2, node, owner, gateWasActive) {
   }
   await node.replication?.close();
 }
-function rotatedProfile(current, host, did2) {
-  const { namedKeys: _rotated, ...currentFields } = current;
+function rotatedProfile(current2, host, did2) {
+  const { namedKeys: _rotated, ...currentFields } = current2;
   return {
     ...currentFields,
     host,
     did: did2,
     sessionDid: did2,
-    posture: current.posture ?? "owner-openkey",
-    operatorType: current.operatorType ?? "human",
+    posture: current2.posture ?? "owner-openkey",
+    operatorType: current2.operatorType ?? "human",
     authMethod: "openkey"
   };
 }
@@ -41631,9 +41701,9 @@ async function inspectKnowledge(appId, app, verified, io) {
   const unchanged = [];
   const conflicts = [];
   for (const path of knowledgePaths(app)) {
-    const current = await readKv(`${appId}/${path}`, io);
-    if (current === void 0) missing.push(path);
-    else if (bytesEqual(current, verified.get(path))) unchanged.push(path);
+    const current2 = await readKv(`${appId}/${path}`, io);
+    if (current2 === void 0) missing.push(path);
+    else if (bytesEqual(current2, verified.get(path))) unchanged.push(path);
     else conflicts.push(path);
   }
   return { missing, unchanged, conflicts };
@@ -41824,11 +41894,13 @@ function printResult(result) {
 }
 
 // src/commands/feed.ts
+init_constants();
 init_profiles();
 init_sdk();
 import { readFile as readFile14 } from "fs/promises";
-import { join as join20 } from "path";
+import { dirname as dirname11, join as join21, resolve as resolve8 } from "path";
 import { parseSpaceUri as parseSpaceUri3 } from "@tinycloud/sdk-core";
+import { namedProfilePath as namedProfilePath4 } from "@tinycloud/operations/state";
 import {
   appendFeedMessage,
   appendFeedResponse,
@@ -41846,7 +41918,7 @@ import {
   publishFeedCard,
   readFeedCardMd as readFeedCardMd2,
   readFeedResponsePayload,
-  recordFeedHandling,
+  recordFeedHandling as recordFeedHandling2,
   resolveFeedCard
 } from "@tinycloud/sdk-services/feed";
 
@@ -41935,14 +42007,14 @@ function parseFeedRunner(json) {
   return [argv[0], ...argv.slice(1)];
 }
 function printFeedResponse(response) {
-  return new Promise((resolve10) => {
+  return new Promise((resolve19) => {
     process.stdout.write(`${JSON.stringify(response)}
-`, (error) => resolve10(error ? "unconfirmed" : "delivered"));
+`, (error) => resolve19(error ? "unconfirmed" : "delivered"));
   });
 }
 function runFeedRunner(argv, response, signal) {
   if (signal?.aborted) return Promise.resolve("unconfirmed");
-  return new Promise((resolve10) => {
+  return new Promise((resolve19) => {
     let settled = false;
     let interrupted = false;
     let failed = false;
@@ -41951,7 +42023,7 @@ function runFeedRunner(argv, response, signal) {
       if (settled) return;
       settled = true;
       if (stop) signal?.removeEventListener("abort", stop);
-      resolve10(state2);
+      resolve19(state2);
     };
     try {
       const child = spawn2(argv[0], argv.slice(1), { shell: false, stdio: ["pipe", "inherit", "inherit"] });
@@ -41977,8 +42049,1222 @@ function runFeedRunner(argv, response, signal) {
   });
 }
 
+// src/feed/auto-ack.ts
+init_safe_text();
+import { readFeedResponseHandling, recordFeedHandling } from "@tinycloud/sdk-services/feed";
+function autoAckHandlingId(recipient, responseId) {
+  return `auto-ack:${recipient}:${responseId}`;
+}
+function defaultWarning(line) {
+  process.stderr.write(`${line}
+`);
+}
+function responseIdentity(response) {
+  return {
+    responseId: response.responseId,
+    cardId: response.cardId,
+    revision: response.revision,
+    issuanceId: response.issuanceId
+  };
+}
+async function autoAckFeedResponse(output2, recipient, response, options = {}) {
+  const now = options.now ?? (() => /* @__PURE__ */ new Date());
+  const warn = options.onWarning ?? defaultWarning;
+  const identity2 = responseIdentity(response);
+  const handlingId = autoAckHandlingId(recipient, response.responseId);
+  try {
+    const existing = await readFeedResponseHandling(output2, identity2);
+    if (existing.ok) {
+      if (existing.data.acknowledgement !== null || existing.data.outcome !== null) {
+        return { status: "already_acknowledged" };
+      }
+    } else if (existing.error.code !== "NOT_FOUND") {
+      warn(`feed watch: auto-ack failed for response ${safeInline(response.responseId)} (${safeInline(existing.error.code)})`);
+      return { status: "failed", code: existing.error.code };
+    }
+    const recorded = await recordFeedHandling(output2, {
+      ...identity2,
+      handlingId,
+      phase: "acknowledged",
+      createdAt: now().toISOString()
+    });
+    if (recorded.ok) {
+      return { status: "acknowledged", handlingId };
+    }
+    if (recorded.error.code === "INVALID_INPUT") {
+      const recheck = await readFeedResponseHandling(output2, identity2);
+      if (recheck.ok && (recheck.data.acknowledgement !== null || recheck.data.outcome !== null)) {
+        return { status: "already_acknowledged" };
+      }
+    }
+    warn(`feed watch: auto-ack failed for response ${safeInline(response.responseId)} (${safeInline(recorded.error.code)})`);
+    return { status: "failed", code: recorded.error.code };
+  } catch {
+    warn(`feed watch: auto-ack failed for response ${safeInline(response.responseId)} (unexpected_error)`);
+    return { status: "failed", code: "UNEXPECTED_ERROR" };
+  }
+}
+function wrapDeliverWithAutoAck(options) {
+  return async (response) => {
+    const state2 = await options.deliver(response);
+    if (state2 !== "delivered") return state2;
+    await autoAckFeedResponse(options.output, options.recipient, response, {
+      now: options.now,
+      onWarning: options.onWarning
+    });
+    return "delivered";
+  };
+}
+
+// src/feed/service.ts
+init_constants();
+import { dirname as dirname9, resolve as resolve6 } from "path";
+
+// src/lib/watch-service.ts
+init_constants();
+init_errors();
+import { spawnSync } from "child_process";
+import {
+  chmodSync as chmodSync2,
+  closeSync as closeSync2,
+  constants as fsConstants7,
+  existsSync,
+  fchmodSync,
+  fstatSync as fstatSync2,
+  ftruncateSync,
+  lstatSync as lstatSync2,
+  mkdirSync as mkdirSync2,
+  openSync as openSync2,
+  statSync as statSync2,
+  unlinkSync,
+  writeFileSync as writeFileSync2
+} from "fs";
+import { homedir, userInfo } from "os";
+import { dirname as dirname8, isAbsolute, join as join18, resolve as resolve5, sep as sep3 } from "path";
+var WATCH_SERVICE_NAMESPACE = {
+  systemdPrefix: "tinycloud-watch-",
+  launchdPrefix: "xyz.tinycloud.watch.",
+  description: "TinyCloud watcher"
+};
+var FEED_WATCH_SERVICE_NAMESPACE = {
+  systemdPrefix: "tinycloud-feed-watch-",
+  launchdPrefix: "xyz.tinycloud.feed.watch.",
+  description: "TinyCloud feed watcher"
+};
+var SERVICE_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/;
+var ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+var CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
+function invalidInput(message) {
+  return new CLIError("INVALID_INPUT", message, ExitCode.USAGE_ERROR);
+}
+function assertCleanValue(value4, label) {
+  if (CONTROL_CHAR_PATTERN.test(value4)) {
+    throw invalidInput(`${label} must not contain control or newline characters`);
+  }
+  return value4;
+}
+function assertAbsoluteCleanPath(value4, label) {
+  assertCleanValue(value4, label);
+  if (!isAbsolute(value4)) {
+    throw invalidInput(`${label} must be an absolute path`);
+  }
+  return resolve5(value4);
+}
+function validateServiceName(name) {
+  assertCleanValue(name, "--service-name");
+  if (!SERVICE_NAME_PATTERN.test(name)) {
+    throw invalidInput(`--service-name must match ${SERVICE_NAME_PATTERN} (lowercase alphanumeric and hyphens, max 32 chars)`);
+  }
+  return name;
+}
+function sanitizeServiceName(...parts) {
+  const sanitized = parts.filter((part) => typeof part === "string" && part.length > 0).join("-").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/-+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32).replace(/-+$/g, "");
+  return sanitized && SERVICE_NAME_PATTERN.test(sanitized) ? sanitized : "default";
+}
+function defaultWatchServiceName(profile, recipient) {
+  return sanitizeServiceName(profile, recipient);
+}
+function resolveServicePlatform(platform = process.platform) {
+  if (platform === "linux" || platform === "darwin") return platform;
+  throw invalidInput(`Service supervision supports Linux (systemd --user) and macOS (launchd) only (got ${platform})`);
+}
+function resolveWatchServiceAction(options) {
+  const activeCount = [options.installService, options.uninstallService, options.serviceStatus].filter((flag) => flag === true).length;
+  if (activeCount > 1) {
+    throw invalidInput("Choose only one of --install-service, --uninstall-service, or --service-status.");
+  }
+  const action = options.installService === true ? "install" : options.uninstallService === true ? "uninstall" : options.serviceStatus === true ? "status" : void 0;
+  if (options.dryRun === true && action !== "install" && action !== "uninstall") {
+    throw invalidInput("--dry-run requires --install-service or --uninstall-service.");
+  }
+  if (action === "install") {
+    if (options.once === true) {
+      throw invalidInput("--install-service runs continuously and cannot be combined with --once.");
+    }
+    if (options.runner === void 0 && options.webhook === void 0) {
+      throw invalidInput("Cannot install a background service in stdout mode: pass --runner or --webhook so responses have a delivery target.");
+    }
+  }
+  return action;
+}
+var serviceLaunchdLabel = (name, namespace = WATCH_SERVICE_NAMESPACE) => `${namespace.launchdPrefix}${validateServiceName(name)}`;
+var serviceSystemdUnit = (name, namespace = WATCH_SERVICE_NAMESPACE) => `${namespace.systemdPrefix}${validateServiceName(name)}.service`;
+function escapeXml(value4) {
+  assertCleanValue(value4, "plist field");
+  return value4.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+}
+function escapeSystemdPercent(value4, label) {
+  assertCleanValue(value4, label);
+  return value4.replace(/%/g, "%%");
+}
+function escapeSystemdQuoted(value4, label, expandDollar) {
+  assertCleanValue(value4, label);
+  const escaped = value4.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%");
+  return `"${expandDollar ? escaped.replace(/\$/g, "$$$$") : escaped}"`;
+}
+function validateSpec(spec) {
+  const name = validateServiceName(spec.name);
+  if (spec.argv.length === 0) {
+    throw invalidInput("Service command argv cannot be empty");
+  }
+  const argv = spec.argv.map((arg, index) => assertCleanValue(arg, `service argv[${index}]`));
+  const cwd = assertAbsoluteCleanPath(spec.cwd, "service working directory");
+  const logFile = assertAbsoluteCleanPath(spec.logFile, "service log file");
+  const env = Object.entries(spec.env).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, value4]) => {
+    if (!ENV_KEY_PATTERN.test(key)) {
+      throw invalidInput(`Invalid service environment variable name: ${key}`);
+    }
+    assertCleanValue(value4, `env ${key}`);
+    return [key, value4];
+  });
+  return { name, cwd, logFile, argv, env };
+}
+function renderLaunchdPlist(spec, namespace = WATCH_SERVICE_NAMESPACE) {
+  const checked = validateSpec(spec);
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0">',
+    "<dict>",
+    "  <key>Label</key>",
+    `  <string>${escapeXml(serviceLaunchdLabel(checked.name, namespace))}</string>`,
+    "  <key>ProgramArguments</key>",
+    "  <array>",
+    ...checked.argv.map((arg) => `    <string>${escapeXml(arg)}</string>`),
+    "  </array>",
+    "  <key>WorkingDirectory</key>",
+    `  <string>${escapeXml(checked.cwd)}</string>`,
+    "  <key>EnvironmentVariables</key>",
+    "  <dict>",
+    ...checked.env.flatMap(([key, value4]) => [
+      `    <key>${escapeXml(key)}</key>`,
+      `    <string>${escapeXml(value4)}</string>`
+    ]),
+    "  </dict>",
+    "  <key>Umask</key>",
+    "  <integer>63</integer>",
+    "  <key>AbandonProcessGroup</key>",
+    "  <false/>",
+    "  <key>RunAtLoad</key>",
+    "  <true/>",
+    "  <key>KeepAlive</key>",
+    "  <true/>",
+    "  <key>ThrottleInterval</key>",
+    "  <integer>30</integer>",
+    "  <key>ProcessType</key>",
+    "  <string>Background</string>",
+    "  <key>StandardOutPath</key>",
+    `  <string>${escapeXml(checked.logFile)}</string>`,
+    "  <key>StandardErrorPath</key>",
+    `  <string>${escapeXml(checked.logFile)}</string>`,
+    "</dict>",
+    "</plist>",
+    ""
+  ].join("\n");
+}
+function renderSystemdUnitFile(spec, namespace = WATCH_SERVICE_NAMESPACE) {
+  const checked = validateSpec(spec);
+  return [
+    "[Unit]",
+    `Description=${assertCleanValue(namespace.description, "Description")}`,
+    "After=network-online.target",
+    "Wants=network-online.target",
+    "",
+    "[Service]",
+    "Type=simple",
+    "UMask=0077",
+    `WorkingDirectory=${escapeSystemdPercent(checked.cwd, "WorkingDirectory")}`,
+    ...checked.env.map(([key, value4]) => `Environment=${escapeSystemdQuoted(`${key}=${value4}`, `Environment ${key}`, false)}`),
+    `ExecStart=${checked.argv.map((arg, index) => escapeSystemdQuoted(arg, `ExecStart[${index}]`, true)).join(" ")}`,
+    "KillMode=control-group",
+    "SendSIGKILL=yes",
+    "TimeoutStopSec=15",
+    "Restart=always",
+    "RestartSec=30",
+    `StandardOutput=append:${escapeSystemdPercent(checked.logFile, "StandardOutput")}`,
+    `StandardError=append:${escapeSystemdPercent(checked.logFile, "StandardError")}`,
+    "",
+    "[Install]",
+    "WantedBy=default.target",
+    ""
+  ].join("\n");
+}
+function buildWatchServiceEnv(env = process.env, tcHome = dirname8(CONFIG_DIR), options = {}) {
+  const out = {
+    PATH: env.PATH && !CONTROL_CHAR_PATTERN.test(env.PATH) ? env.PATH : "/usr/bin:/bin",
+    TC_HOME: assertAbsoluteCleanPath(tcHome, "TC_HOME")
+  };
+  if (env.TC_HOST && env.TC_HOST.trim()) {
+    out.TC_HOST = assertCleanValue(env.TC_HOST, "TC_HOST");
+  }
+  if (env.TINYCLOUD_RETRY !== void 0 && env.TINYCLOUD_RETRY !== "") {
+    out.TINYCLOUD_RETRY = assertCleanValue(env.TINYCLOUD_RETRY, "TINYCLOUD_RETRY");
+  }
+  const courierHome = options.courierHome ?? (env.COURIER_HOME && env.COURIER_HOME.trim() ? env.COURIER_HOME : void 0);
+  if (courierHome) {
+    out.COURIER_HOME = assertAbsoluteCleanPath(courierHome, "COURIER_HOME");
+  }
+  return out;
+}
+function resolveExecutableOnPath(command, pathEnv = process.env.PATH) {
+  assertCleanValue(command, "runner binary");
+  if (command.includes("/") || command.includes("\\")) {
+    return resolve5(command);
+  }
+  const dirs = (pathEnv ?? "/usr/bin:/bin").split(":").filter(Boolean);
+  for (const dir of dirs) {
+    const candidate = join18(dir, command);
+    try {
+      const info = statSync2(candidate);
+      if (info.isFile() && (process.platform === "win32" || (info.mode & 73) !== 0)) {
+        return resolve5(candidate);
+      }
+    } catch {
+    }
+  }
+  return command;
+}
+function buildUnifiedWatchArgv(input) {
+  const execPath = assertAbsoluteCleanPath(input.execPath, "node executable");
+  const entryScript = assertAbsoluteCleanPath(input.entryScript, "CLI entrypoint");
+  const handoffPath = assertAbsoluteCleanPath(input.handoffPath, "--handoff path");
+  const argv = [
+    execPath,
+    entryScript,
+    "--profile",
+    assertCleanValue(input.profile, "--profile")
+  ];
+  if (input.host) {
+    argv.push("--host", assertCleanValue(input.host, "--host"));
+  }
+  if (input.retry === false) {
+    argv.push("--no-retry");
+  }
+  argv.push("watch");
+  if (input.sources && input.sources.length > 0) {
+    argv.push("--sources", assertCleanValue(input.sources.join(","), "--sources"));
+  }
+  if (input.agent) {
+    argv.push("--agent", assertCleanValue(input.agent, "--agent"));
+  }
+  if (input.space) {
+    argv.push("--space", assertCleanValue(input.space, "--space"));
+  }
+  if (input.courierHome) {
+    argv.push("--courier-home", assertAbsoluteCleanPath(input.courierHome, "--courier-home"));
+  }
+  argv.push(
+    "--recipient",
+    assertCleanValue(input.recipient, "--recipient"),
+    "--handoff",
+    handoffPath
+  );
+  if (input.runnerArgv) {
+    const [bin, ...rest] = input.runnerArgv;
+    const pinned = [resolveExecutableOnPath(bin, input.pathEnv), ...rest];
+    argv.push("--runner", assertCleanValue(JSON.stringify(pinned), "--runner"));
+  }
+  if (input.webhookUrl) {
+    argv.push("--webhook", assertCleanValue(input.webhookUrl, "--webhook"));
+    if (input.webhookSecretFile) {
+      argv.push("--webhook-secret-file", assertAbsoluteCleanPath(input.webhookSecretFile, "--webhook-secret-file"));
+    }
+    if (input.webhookFormat) {
+      argv.push("--webhook-format", assertCleanValue(input.webhookFormat, "--webhook-format"));
+    }
+  }
+  if (input.autoAck) {
+    argv.push("--auto-ack");
+  }
+  return argv;
+}
+function targetDirFor(platform, home) {
+  const absHome = assertAbsoluteCleanPath(home, "home directory");
+  return platform === "linux" ? join18(absHome, ".config", "systemd", "user") : join18(absHome, "Library", "LaunchAgents");
+}
+function assertContainedTarget(baseDir, fileName) {
+  const resolvedBase = resolve5(baseDir);
+  const resolvedTarget = resolve5(baseDir, fileName);
+  if (!resolvedTarget.startsWith(`${resolvedBase}${sep3}`) || dirname8(resolvedTarget) !== resolvedBase) {
+    throw invalidInput(`Service target path escaped base directory: ${fileName}`);
+  }
+  return resolvedTarget;
+}
+function assertNoSymlinkPath(targetPath, stopAt) {
+  const resolvedStop = resolve5(stopAt);
+  let current2 = resolve5(targetPath);
+  while (true) {
+    try {
+      const info = lstatSync2(current2);
+      if (info.isSymbolicLink()) {
+        throw invalidInput(`Refusing symlink in service path: ${current2}`);
+      }
+    } catch (error) {
+      if (error?.code !== "ENOENT") {
+        if (error instanceof CLIError) throw error;
+        throw invalidInput(`Unable to inspect service path: ${current2}`);
+      }
+    }
+    if (current2 === resolvedStop || dirname8(current2) === current2) break;
+    current2 = dirname8(current2);
+  }
+}
+function buildInstallWatchServicePlan(options) {
+  const home = options.home ?? homedir();
+  const uid = options.uid ?? process.getuid?.() ?? 0;
+  const namespace = options.namespace ?? WATCH_SERVICE_NAMESPACE;
+  const serviceName = validateServiceName(options.spec.name);
+  const targetDir = targetDirFor(options.platform, home);
+  if (options.platform === "linux") {
+    const unit = serviceSystemdUnit(serviceName, namespace);
+    return {
+      platform: "linux",
+      action: "install",
+      serviceName,
+      unit,
+      file: assertContainedTarget(targetDir, unit),
+      content: renderSystemdUnitFile(options.spec, namespace),
+      logFile: options.spec.logFile,
+      handoffPath: options.handoffPath,
+      commands: [
+        { argv: ["systemctl", "--user", "daemon-reload"] },
+        { argv: ["systemctl", "--user", "enable", "--now", unit] },
+        { argv: ["systemctl", "--user", "restart", unit] }
+      ]
+    };
+  }
+  const label = serviceLaunchdLabel(serviceName, namespace);
+  const domain = `gui/${uid}`;
+  return {
+    platform: "darwin",
+    action: "install",
+    serviceName,
+    unit: label,
+    file: assertContainedTarget(targetDir, `${label}.plist`),
+    content: renderLaunchdPlist(options.spec, namespace),
+    logFile: options.spec.logFile,
+    handoffPath: options.handoffPath,
+    commands: [
+      { argv: ["launchctl", "bootout", `${domain}/${label}`], ignoreFailure: true },
+      { argv: ["launchctl", "bootstrap", domain, assertContainedTarget(targetDir, `${label}.plist`)] }
+    ]
+  };
+}
+function buildUninstallWatchServicePlan(options) {
+  const home = options.home ?? homedir();
+  const uid = options.uid ?? process.getuid?.() ?? 0;
+  const namespace = options.namespace ?? WATCH_SERVICE_NAMESPACE;
+  const serviceName = validateServiceName(options.serviceName);
+  const targetDir = targetDirFor(options.platform, home);
+  if (options.platform === "linux") {
+    const unit = serviceSystemdUnit(serviceName, namespace);
+    return {
+      platform: "linux",
+      action: "uninstall",
+      serviceName,
+      unit,
+      file: assertContainedTarget(targetDir, unit),
+      handoffPath: options.handoffPath,
+      commands: [
+        { argv: ["systemctl", "--user", "disable", "--now", unit], ignoreFailure: true },
+        { argv: ["systemctl", "--user", "daemon-reload"] },
+        { argv: ["systemctl", "--user", "reset-failed", unit], ignoreFailure: true }
+      ]
+    };
+  }
+  const label = serviceLaunchdLabel(serviceName, namespace);
+  const domain = `gui/${uid}`;
+  return {
+    platform: "darwin",
+    action: "uninstall",
+    serviceName,
+    unit: label,
+    file: assertContainedTarget(targetDir, `${label}.plist`),
+    handoffPath: options.handoffPath,
+    commands: [{ argv: ["launchctl", "bootout", `${domain}/${label}`], ignoreFailure: true }]
+  };
+}
+var shellWord3 = (word) => /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`;
+function renderWatchServicePlan(plan) {
+  const header = `# ${plan.file}
+${plan.content ? `${plan.content}
+` : "# remove service unit/plist file\n"}`;
+  const cmds = plan.commands.map((cmd) => cmd.argv.map(shellWord3).join(" ")).join("\n");
+  return `${header}# commands:
+${cmds}
+`;
+}
+function ensurePrivateLogFile(profileDir, logFile, home) {
+  const absProfile = assertAbsoluteCleanPath(profileDir, "profile directory");
+  const absLog = assertAbsoluteCleanPath(logFile, "log file");
+  const resolvedHome = home !== void 0 ? resolve5(home) : void 0;
+  const resolvedConfigDir = resolve5(CONFIG_DIR);
+  const stopAt = resolvedHome && (absProfile === resolvedHome || absProfile.startsWith(`${resolvedHome}${sep3}`)) ? resolvedHome : absProfile === resolvedConfigDir || absProfile.startsWith(`${resolvedConfigDir}${sep3}`) ? resolvedConfigDir : dirname8(absProfile);
+  assertNoSymlinkPath(absProfile, stopAt);
+  mkdirSync2(absProfile, { recursive: true, mode: 448 });
+  const dirInfo = lstatSync2(absProfile);
+  if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) {
+    throw invalidInput(`Profile directory is invalid: ${absProfile}`);
+  }
+  if (process.platform !== "win32") {
+    chmodSync2(absProfile, 448);
+  }
+  const logStop = absLog.startsWith(`${absProfile}${sep3}`) ? absProfile : dirname8(absLog);
+  assertNoSymlinkPath(absLog, logStop);
+  const flags = fsConstants7.O_CREAT | fsConstants7.O_APPEND | fsConstants7.O_WRONLY | (fsConstants7.O_NOFOLLOW ?? 0) | (fsConstants7.O_NONBLOCK ?? 0);
+  let fd;
+  try {
+    fd = openSync2(absLog, flags, 384);
+  } catch (error) {
+    const code6 = error?.code;
+    if (code6 === "ELOOP") {
+      throw invalidInput(`Refusing symlink in service path: ${absLog}`);
+    }
+    if (code6 === "ENXIO") {
+      throw invalidInput(`Log path must be a regular file: ${absLog}`);
+    }
+    throw error;
+  }
+  try {
+    const info = fstatSync2(fd);
+    if (!info.isFile()) {
+      throw invalidInput(`Log path must be a regular file: ${absLog}`);
+    }
+    if (process.platform !== "win32") {
+      const uid = typeof process.getuid === "function" ? process.getuid() : void 0;
+      if (uid !== void 0 && info.uid !== uid) {
+        throw invalidInput(`Log file must be owned by the current user: ${absLog}`);
+      }
+      fchmodSync(fd, 384);
+    }
+  } finally {
+    closeSync2(fd);
+  }
+}
+function defaultCommandRunner(argv) {
+  const result = spawnSync(argv[0], argv.slice(1), { encoding: "utf8" });
+  return {
+    status: result.status,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? ""
+  };
+}
+function checkLinuxLinger(options = {}) {
+  const username = options.user ?? process.env.USER ?? (() => {
+    try {
+      return userInfo().username;
+    } catch {
+      return "";
+    }
+  })();
+  if (!username || !/^[a-zA-Z0-9._-]+$/.test(username)) return null;
+  const lingerDir = options.lingerDir ?? "/var/lib/systemd/linger";
+  try {
+    if (existsSync(join18(lingerDir, username))) return true;
+  } catch {
+  }
+  const run2 = options.run ?? defaultCommandRunner;
+  try {
+    const res = run2(["loginctl", "show-user", username, "--property=Linger", "--value"]);
+    if (res.status === 0 && typeof res.stdout === "string") {
+      const val = res.stdout.trim().toLowerCase();
+      if (val === "yes") return true;
+      if (val === "no") return false;
+    }
+  } catch {
+  }
+  return existsSync(lingerDir) ? false : null;
+}
+function linuxLingerNotice(user = process.env.USER || "$USER") {
+  const cleanUser = /^[a-zA-Z0-9._-]+$/.test(user) ? user : "$USER";
+  return `Note: user lingering is off, so this service stops when you log out. To keep it running across logouts/reboots, run: sudo loginctl enable-linger ${cleanUser}`;
+}
+function installWatchService(options) {
+  const platform = options.platform ?? resolveServicePlatform();
+  const home = options.home ?? homedir();
+  const plan = buildInstallWatchServicePlan({
+    platform,
+    spec: options.spec,
+    handoffPath: options.handoffPath,
+    home,
+    uid: options.uid,
+    namespace: options.namespace
+  });
+  if (options.dryRun) {
+    return {
+      action: "install",
+      platform,
+      serviceName: plan.serviceName,
+      unit: plan.unit,
+      file: plan.file,
+      dryRun: true,
+      installed: false,
+      deliveryMode: options.deliveryMode,
+      handoffPath: options.handoffPath,
+      logFile: options.spec.logFile,
+      plan: renderWatchServicePlan(plan)
+    };
+  }
+  ensurePrivateLogFile(options.profileDir, options.spec.logFile, home);
+  const targetDir = targetDirFor(platform, home);
+  assertNoSymlinkPath(targetDir, home);
+  mkdirSync2(targetDir, { recursive: true });
+  assertNoSymlinkPath(plan.file, home);
+  const writeFlags = fsConstants7.O_CREAT | fsConstants7.O_WRONLY | (fsConstants7.O_NOFOLLOW ?? 0) | (fsConstants7.O_NONBLOCK ?? 0);
+  let fd;
+  try {
+    fd = openSync2(plan.file, writeFlags, 420);
+  } catch (error) {
+    const code6 = error?.code;
+    if (code6 === "ELOOP") {
+      throw invalidInput(`Refusing symlink in service path: ${plan.file}`);
+    }
+    if (code6 === "ENXIO") {
+      throw invalidInput(`Service target must be a regular file: ${plan.file}`);
+    }
+    throw new CLIError("SERVICE_INSTALL_FAILED", `Could not write service file: ${plan.file}`, ExitCode.ERROR);
+  }
+  try {
+    const info = fstatSync2(fd);
+    if (!info.isFile()) {
+      throw invalidInput(`Service target must be a regular file: ${plan.file}`);
+    }
+    if (process.platform !== "win32") {
+      const uid = typeof process.getuid === "function" ? process.getuid() : void 0;
+      if (uid !== void 0 && info.uid !== uid) {
+        throw invalidInput(`Service target must be owned by the current user: ${plan.file}`);
+      }
+      fchmodSync(fd, 420);
+    }
+    ftruncateSync(fd, 0);
+    writeFileSync2(fd, plan.content ?? "", "utf8");
+  } finally {
+    closeSync2(fd);
+  }
+  const run2 = options.run ?? defaultCommandRunner;
+  for (const command of plan.commands) {
+    const result = run2(command.argv);
+    if (result.status !== 0 && !command.ignoreFailure) {
+      throw new CLIError(
+        "SERVICE_INSTALL_FAILED",
+        `\`${command.argv.join(" ")}\` exited ${result.status}: ${(result.stderr ?? "").trim().slice(-300)}`,
+        ExitCode.ERROR
+      );
+    }
+  }
+  const lingerEnabled = platform === "linux" ? options.checkLinger ? options.checkLinger() : checkLinuxLinger({ run: run2 }) : null;
+  return {
+    action: "install",
+    platform,
+    serviceName: plan.serviceName,
+    unit: plan.unit,
+    file: plan.file,
+    installed: true,
+    running: true,
+    deliveryMode: options.deliveryMode,
+    handoffPath: options.handoffPath,
+    logFile: options.spec.logFile,
+    ...platform === "linux" ? { lingerEnabled } : {}
+  };
+}
+function uninstallWatchService(options) {
+  const platform = options.platform ?? resolveServicePlatform();
+  const home = options.home ?? homedir();
+  const plan = buildUninstallWatchServicePlan({
+    platform,
+    serviceName: options.serviceName,
+    handoffPath: options.handoffPath,
+    home,
+    uid: options.uid,
+    namespace: options.namespace
+  });
+  if (options.dryRun) {
+    return {
+      action: "uninstall",
+      platform,
+      serviceName: plan.serviceName,
+      unit: plan.unit,
+      file: plan.file,
+      dryRun: true,
+      handoffPath: options.handoffPath,
+      logFile: options.logFile,
+      plan: renderWatchServicePlan(plan)
+    };
+  }
+  const run2 = options.run ?? defaultCommandRunner;
+  run2(plan.commands[0].argv);
+  assertNoSymlinkPath(plan.file, home);
+  let removed = false;
+  try {
+    const info = lstatSync2(plan.file);
+    if (!info.isFile()) {
+      throw invalidInput(`Refusing to remove non-regular service file: ${plan.file}`);
+    }
+    unlinkSync(plan.file);
+    removed = true;
+  } catch (error) {
+    if (error?.code !== "ENOENT") {
+      if (error instanceof CLIError) throw error;
+      throw new CLIError("SERVICE_UNINSTALL_FAILED", `Could not remove service file: ${plan.file}`, ExitCode.ERROR);
+    }
+  }
+  if (platform === "linux") {
+    for (const command of plan.commands.slice(1)) {
+      const result = run2(command.argv);
+      if (result.status !== 0 && !command.ignoreFailure) {
+        throw new CLIError(
+          "SERVICE_UNINSTALL_FAILED",
+          `\`${command.argv.join(" ")}\` exited ${result.status}: ${(result.stderr ?? "").trim().slice(-300)}`,
+          ExitCode.ERROR
+        );
+      }
+    }
+  }
+  return {
+    action: "uninstall",
+    platform,
+    serviceName: plan.serviceName,
+    unit: plan.unit,
+    file: plan.file,
+    installed: false,
+    removed,
+    handoffPath: options.handoffPath,
+    logFile: options.logFile
+  };
+}
+function getWatchServiceStatus(options) {
+  const platform = options.platform ?? resolveServicePlatform();
+  const home = options.home ?? homedir();
+  const uid = options.uid ?? process.getuid?.() ?? 0;
+  const namespace = options.namespace ?? WATCH_SERVICE_NAMESPACE;
+  const serviceName = validateServiceName(options.serviceName);
+  const targetDir = targetDirFor(platform, home);
+  const unit = platform === "linux" ? serviceSystemdUnit(serviceName, namespace) : serviceLaunchdLabel(serviceName, namespace);
+  const file = assertContainedTarget(targetDir, platform === "linux" ? unit : `${unit}.plist`);
+  assertNoSymlinkPath(file, home);
+  let installed = false;
+  try {
+    installed = lstatSync2(file).isFile();
+  } catch {
+    installed = false;
+  }
+  const run2 = options.run ?? defaultCommandRunner;
+  let running = false;
+  let activeState = installed ? "inactive" : "not-installed";
+  let pid = null;
+  if (platform === "linux") {
+    const show = run2([
+      "systemctl",
+      "--user",
+      "show",
+      unit,
+      "--property=ActiveState,SubState,MainPID",
+      "--no-pager"
+    ]);
+    if (show.status === 0 && show.stdout) {
+      const map = /* @__PURE__ */ new Map();
+      for (const line of show.stdout.split(/\r?\n/)) {
+        const eq = line.indexOf("=");
+        if (eq > 0) map.set(line.slice(0, eq).trim(), line.slice(eq + 1).trim());
+      }
+      const state2 = map.get("ActiveState");
+      if (installed && state2) activeState = state2;
+      running = installed && state2 === "active";
+      const parsedPid = Number(map.get("MainPID") ?? "");
+      pid = installed && Number.isInteger(parsedPid) && parsedPid > 0 ? parsedPid : null;
+    }
+    const lingerEnabled = options.checkLinger ? options.checkLinger() : checkLinuxLinger({ run: run2 });
+    return {
+      action: "status",
+      platform,
+      serviceName,
+      unit,
+      file,
+      installed,
+      running,
+      activeState,
+      pid,
+      ...options.deliveryMode ? { deliveryMode: options.deliveryMode } : {},
+      handoffPath: options.handoffPath,
+      logFile: options.logFile,
+      lingerEnabled
+    };
+  }
+  const printed = run2(["launchctl", "print", `gui/${uid}/${unit}`]);
+  if (printed.status === 0 && printed.stdout) {
+    const pidMatch = /\bpid\s*=\s*(\d+)/.exec(printed.stdout);
+    const stateMatch = /\bstate\s*=\s*([A-Za-z0-9_-]+)/.exec(printed.stdout);
+    if (installed && stateMatch?.[1]) activeState = stateMatch[1];
+    pid = installed && pidMatch?.[1] ? Number(pidMatch[1]) : null;
+    running = installed && (activeState === "running" || pid !== null && pid > 0);
+  }
+  return {
+    action: "status",
+    platform,
+    serviceName,
+    unit,
+    file,
+    installed,
+    running,
+    activeState,
+    pid,
+    ...options.deliveryMode ? { deliveryMode: options.deliveryMode } : {},
+    handoffPath: options.handoffPath,
+    logFile: options.logFile
+  };
+}
+
+// src/feed/service.ts
+var defaultFeedServiceName = (profile, agent) => sanitizeServiceName(profile, agent);
+var resolveFeedServiceAction = resolveWatchServiceAction;
+function buildFeedServiceEnv(env = process.env, tcHome = dirname9(CONFIG_DIR)) {
+  const out = buildWatchServiceEnv(env, tcHome);
+  delete out.COURIER_HOME;
+  return out;
+}
+function buildFeedWatchArgv(input) {
+  const execPath = assertAbsoluteCleanPath(input.execPath, "node executable");
+  const entryScript = assertAbsoluteCleanPath(input.entryScript, "CLI entrypoint");
+  const handoffPath = assertAbsoluteCleanPath(input.handoffPath, "--handoff path");
+  const argv = [
+    execPath,
+    entryScript,
+    "--profile",
+    assertCleanValue(input.profile, "--profile")
+  ];
+  if (input.host) {
+    argv.push("--host", assertCleanValue(input.host, "--host"));
+  }
+  if (input.retry === false) {
+    argv.push("--no-retry");
+  }
+  argv.push(
+    "feed",
+    "watch",
+    "--agent",
+    assertCleanValue(input.agent, "--agent"),
+    "--space",
+    assertCleanValue(input.space, "--space"),
+    "--recipient",
+    assertCleanValue(input.recipient, "--recipient"),
+    "--handoff",
+    handoffPath
+  );
+  if (input.runnerArgv) {
+    const [bin, ...rest] = input.runnerArgv;
+    const pinned = [resolveExecutableOnPath(bin, input.pathEnv), ...rest];
+    argv.push("--runner", assertCleanValue(JSON.stringify(pinned), "--runner"));
+  }
+  if (input.webhookUrl) {
+    argv.push("--webhook", assertCleanValue(input.webhookUrl, "--webhook"));
+    if (input.webhookSecretFile) {
+      argv.push("--webhook-secret-file", assertAbsoluteCleanPath(resolve6(input.webhookSecretFile), "--webhook-secret-file"));
+    }
+    if (input.webhookFormat) {
+      argv.push("--webhook-format", assertCleanValue(input.webhookFormat, "--webhook-format"));
+    }
+  }
+  if (input.autoAck) {
+    argv.push("--auto-ack");
+  }
+  return argv;
+}
+function installFeedWatchService(options) {
+  return installWatchService({ ...options, namespace: FEED_WATCH_SERVICE_NAMESPACE });
+}
+function uninstallFeedWatchService(options) {
+  return uninstallWatchService({ ...options, namespace: FEED_WATCH_SERVICE_NAMESPACE });
+}
+function getFeedWatchServiceStatus(options) {
+  return getWatchServiceStatus({ ...options, namespace: FEED_WATCH_SERVICE_NAMESPACE });
+}
+
+// src/feed/webhook.ts
+init_constants();
+init_errors();
+init_safe_text();
+import { createHmac as createHmac2 } from "crypto";
+import { lookup as dnsLookup } from "dns/promises";
+import { constants as fsConstants8 } from "fs";
+import { open as open16 } from "fs/promises";
+import { isIP } from "net";
+import { projectFeedResponseNotification } from "@tinycloud/sdk-services/feed";
+var FEED_WEBHOOK_TIMEOUT_MS = 15e3;
+var MIN_FEED_WEBHOOK_TIMEOUT_MS = 1e3;
+var MAX_FEED_WEBHOOK_TIMEOUT_MS = 6e4;
+var MAX_FEED_WEBHOOK_SECRET_BYTES = 4096;
+var LOCAL_LOOPBACK_HOSTS = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+var LOOPBACK_IP_ADDRESSES = /* @__PURE__ */ new Set(["127.0.0.1", "::1"]);
+var BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+var CONTROL_CHAR_PATTERN2 = /[\u0000-\u001f\u007f]/;
+function invalidInput2(message) {
+  return new CLIError("INVALID_INPUT", message, ExitCode.USAGE_ERROR);
+}
+function parseIpv4Octets(addr) {
+  const parts = addr.split(".");
+  if (parts.length !== 4) return void 0;
+  const nums = [];
+  for (const part of parts) {
+    if (!/^(0|[1-9]\d{0,2})$/.test(part)) return void 0;
+    const value4 = Number(part);
+    if (value4 < 0 || value4 > 255) return void 0;
+    nums.push(value4);
+  }
+  return [nums[0], nums[1], nums[2], nums[3]];
+}
+function parseIpv6Hextets(addr) {
+  const doubleColonIndex = addr.indexOf("::");
+  if (doubleColonIndex !== addr.lastIndexOf("::")) return void 0;
+  const [headRaw, tailRaw] = doubleColonIndex === -1 ? [addr, void 0] : [addr.slice(0, doubleColonIndex), addr.slice(doubleColonIndex + 2)];
+  const parseSide = (segment) => {
+    if (!segment) return [];
+    const parts = segment.split(":");
+    const hextets = [];
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i];
+      if (part.includes(".")) {
+        if (i !== parts.length - 1) return void 0;
+        const octets = parseIpv4Octets(part);
+        if (!octets) return void 0;
+        hextets.push(octets[0] << 8 | octets[1], octets[2] << 8 | octets[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/i.test(part)) return void 0;
+        hextets.push(Number.parseInt(part, 16));
+      }
+    }
+    return hextets;
+  };
+  const head = parseSide(headRaw);
+  const tail = parseSide(tailRaw);
+  if (!head || !tail) return void 0;
+  if (tailRaw === void 0) {
+    return head.length === 8 ? head : void 0;
+  }
+  const missing = 8 - head.length - tail.length;
+  if (missing < 1) return void 0;
+  return [...head, ...Array(missing).fill(0), ...tail];
+}
+function isBlockedWebhookIp(hostname3) {
+  const bare = hostname3.startsWith("[") && hostname3.endsWith("]") ? hostname3.slice(1, -1) : hostname3;
+  if (bare.includes("%")) return true;
+  const family = isIP(bare);
+  if (family === 4) {
+    const octets = parseIpv4Octets(bare);
+    if (!octets) return true;
+    const [a, b] = octets;
+    return a === 0 || a === 169 && b === 254;
+  }
+  if (family === 6) {
+    const hextets = parseIpv6Hextets(bare);
+    if (!hextets) return true;
+    if (hextets.every((h) => h === 0)) return true;
+    if ((hextets[0] & 65472) === 65152) return true;
+    if (hextets[0] === 64768 && hextets[1] === 3778 && hextets[2] === 0 && hextets[3] === 0 && hextets[4] === 0 && hextets[5] === 0 && hextets[6] === 0 && hextets[7] === 596) {
+      return true;
+    }
+    if (hextets[0] === 0 && hextets[1] === 0 && hextets[2] === 0 && hextets[3] === 0 && hextets[4] === 0 && hextets[5] === 65535) {
+      const a = hextets[6] >> 8;
+      const b = hextets[6] & 255;
+      return a === 0 || a === 169 && b === 254 || a === 127;
+    }
+  }
+  return false;
+}
+async function verifyLocalhostLoopback(rawUrl, lookupImpl = (hostname3) => dnsLookup(hostname3, { all: true, verbatim: true })) {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== "http:" || parsed.hostname.toLowerCase() !== "localhost") {
+    return;
+  }
+  let resolved;
+  try {
+    resolved = await lookupImpl(parsed.hostname);
+  } catch {
+    throw invalidInput2("--webhook http://localhost did not resolve to local loopback");
+  }
+  if (resolved.length === 0 || !resolved.every((entry) => LOOPBACK_IP_ADDRESSES.has(entry.address.toLowerCase()))) {
+    throw invalidInput2("--webhook http://localhost must resolve strictly to 127.0.0.1 or ::1");
+  }
+}
+function parseFeedWebhookUrl(rawUrl) {
+  if (CONTROL_CHAR_PATTERN2.test(rawUrl)) {
+    throw invalidInput2("--webhook URL must not contain control characters");
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw invalidInput2("--webhook must be a valid URL");
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw invalidInput2("--webhook URL must not include embedded credentials");
+  }
+  const hostname3 = parsed.hostname.toLowerCase();
+  if (!hostname3) {
+    throw invalidInput2("--webhook must include a hostname");
+  }
+  if (isBlockedWebhookIp(hostname3)) {
+    throw invalidInput2("--webhook URL must not target link-local, metadata, or unspecified IP addresses");
+  }
+  if (parsed.protocol === "https:") {
+    return parsed.toString();
+  }
+  if (parsed.protocol === "http:" && LOCAL_LOOPBACK_HOSTS.has(hostname3)) {
+    return parsed.toString();
+  }
+  throw invalidInput2("--webhook must use https:// (http:// is allowed only for localhost, 127.0.0.1, or [::1])");
+}
+function parseFeedWebhookFormat(rawFormat) {
+  if (rawFormat === void 0) return "standard";
+  if (rawFormat === "standard" || rawFormat === "openbot") return rawFormat;
+  throw invalidInput2('--webhook-format must be "standard" or "openbot"');
+}
+function resolveStandardWebhookKey(secret) {
+  if (!secret.startsWith("whsec_")) return Buffer.from(secret, "utf8");
+  const encoded = secret.slice("whsec_".length);
+  if (!encoded || encoded.length % 4 === 1 || !BASE64_PATTERN.test(encoded)) {
+    throw invalidInput2("Webhook secret with whsec_ prefix must contain valid base64 bytes");
+  }
+  const decoded = Buffer.from(encoded, "base64");
+  if (decoded.length === 0) {
+    throw invalidInput2("Webhook secret with whsec_ prefix must not be empty");
+  }
+  return decoded;
+}
+async function readFeedWebhookSecret(filePath, format6 = "standard") {
+  if (!filePath.trim()) {
+    throw invalidInput2("--webhook-secret-file must be a non-empty file path");
+  }
+  const openFlags = fsConstants8.O_RDONLY | (fsConstants8.O_NOFOLLOW ?? 0) | (fsConstants8.O_NONBLOCK ?? 0);
+  let handle;
+  try {
+    handle = await open16(filePath, openFlags);
+  } catch (error) {
+    if (error?.code === "ELOOP") {
+      throw invalidInput2("--webhook-secret-file must not be a symlink");
+    }
+    throw invalidInput2("Could not read a valid webhook secret file");
+  }
+  let raw;
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) {
+      throw invalidInput2("--webhook-secret-file must point to a regular file");
+    }
+    if (process.platform !== "win32") {
+      const uid = typeof process.getuid === "function" ? process.getuid() : void 0;
+      if (uid !== void 0 && info.uid !== uid) {
+        throw invalidInput2("--webhook-secret-file must be owned by the current user");
+      }
+      if ((info.mode & 63) !== 0) {
+        throw invalidInput2("--webhook-secret-file must have owner-only permissions (for example chmod 600)");
+      }
+    }
+    if (info.size > MAX_FEED_WEBHOOK_SECRET_BYTES) {
+      throw invalidInput2(`--webhook-secret-file must not exceed ${MAX_FEED_WEBHOOK_SECRET_BYTES} bytes`);
+    }
+    const buffer = Buffer.allocUnsafe(MAX_FEED_WEBHOOK_SECRET_BYTES + 1);
+    let totalRead = 0;
+    while (totalRead < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, totalRead, buffer.length - totalRead, totalRead);
+      if (bytesRead === 0) break;
+      totalRead += bytesRead;
+    }
+    if (totalRead > MAX_FEED_WEBHOOK_SECRET_BYTES) {
+      throw invalidInput2(`--webhook-secret-file must not exceed ${MAX_FEED_WEBHOOK_SECRET_BYTES} bytes`);
+    }
+    raw = buffer.subarray(0, totalRead).toString("utf8");
+  } catch (error) {
+    if (error instanceof CLIError) throw error;
+    throw invalidInput2("Could not read a valid webhook secret file");
+  } finally {
+    await handle.close();
+  }
+  const secret = raw.replace(/\r?\n$/, "");
+  if (/[\r\n\0]/.test(secret)) {
+    throw invalidInput2("--webhook-secret-file must be a single line without control characters");
+  }
+  if (secret.trim().length === 0) {
+    throw invalidInput2("Webhook secret file must not be empty");
+  }
+  if (format6 === "standard") {
+    resolveStandardWebhookKey(secret);
+  }
+  return secret;
+}
+async function resolveFeedWebhookConfig(options, deps = {}) {
+  if (options.webhook !== void 0 && options.runner !== void 0) {
+    throw invalidInput2("--webhook and --runner cannot be used together");
+  }
+  if (options.webhook === void 0) {
+    if (options.webhookSecretFile !== void 0) {
+      throw invalidInput2("--webhook-secret-file requires --webhook");
+    }
+    if (options.webhookFormat !== void 0) {
+      throw invalidInput2("--webhook-format requires --webhook");
+    }
+    return void 0;
+  }
+  if (options.webhookSecretFile === void 0) {
+    throw invalidInput2("--webhook requires --webhook-secret-file");
+  }
+  const format6 = parseFeedWebhookFormat(options.webhookFormat);
+  const url = parseFeedWebhookUrl(options.webhook);
+  await verifyLocalhostLoopback(url, deps.lookupImpl);
+  const secret = await readFeedWebhookSecret(options.webhookSecretFile, format6);
+  return { url, secret, format: format6 };
+}
+function sanitizeHeaderToken(value4) {
+  const cleaned = value4.replace(/[^A-Za-z0-9._-]/g, "_");
+  return cleaned.length > 0 ? cleaned : "unknown";
+}
+function buildFeedWebhookEnvelope(response, now = () => /* @__PURE__ */ new Date()) {
+  const projected = projectFeedResponseNotification(response);
+  return {
+    type: "tinycloud.feed.response",
+    occurredAt: projected.createdAt || now().toISOString(),
+    data: projected
+  };
+}
+function signWebhookPayload(options) {
+  const ts = String(options.timestampSeconds ?? Math.floor(Date.now() / 1e3));
+  const token = sanitizeHeaderToken(options.deliveryToken);
+  if (options.format === "openbot") {
+    const deliveryId = `${sanitizeHeaderToken(options.openbotPrefix)}-${token}`;
+    const digest4 = createHmac2("sha256", Buffer.from(options.secret, "utf8")).update(`${ts}.${deliveryId}.${options.body}`, "utf8").digest("hex");
+    return {
+      "x-openbot-timestamp": ts,
+      "x-openbot-delivery-id": deliveryId,
+      "x-openbot-signature": `sha256=${digest4}`
+    };
+  }
+  const webhookId = `msg_${token}`;
+  const key = resolveStandardWebhookKey(options.secret);
+  const digest3 = createHmac2("sha256", key).update(`${webhookId}.${ts}.${options.body}`, "utf8").digest("base64");
+  return {
+    "webhook-id": webhookId,
+    "webhook-timestamp": ts,
+    "webhook-signature": `v1,${digest3}`
+  };
+}
+function classifyFetchError(error, timedOut, callerAborted) {
+  if (timedOut) return "timeout";
+  if (callerAborted) return "aborted";
+  const inspect2 = (value4) => {
+    if (value4 instanceof Error) {
+      const causeText = "cause" in value4 ? inspect2(value4.cause) : "";
+      return `${value4.name} ${value4.message} ${causeText}`.toLowerCase();
+    }
+    return "";
+  };
+  if (inspect2(error).includes("redirect")) return "redirect rejected";
+  return "network error";
+}
+function defaultWarning2(line) {
+  process.stderr.write(`${line}
+`);
+}
+async function deliverSignedWebhookPayload(config, payload, options = {}) {
+  const timeoutMs = options.timeoutMs ?? FEED_WEBHOOK_TIMEOUT_MS;
+  if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || !Number.isInteger(timeoutMs) || timeoutMs < MIN_FEED_WEBHOOK_TIMEOUT_MS || timeoutMs > MAX_FEED_WEBHOOK_TIMEOUT_MS) {
+    throw invalidInput2(
+      `Webhook timeout must be an integer between ${MIN_FEED_WEBHOOK_TIMEOUT_MS} and ${MAX_FEED_WEBHOOK_TIMEOUT_MS} ms`
+    );
+  }
+  if (options.signal?.aborted) return "unconfirmed";
+  const now = options.now ?? (() => /* @__PURE__ */ new Date());
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const warn = options.onWarning ?? defaultWarning2;
+  try {
+    await verifyLocalhostLoopback(config.url, options.lookupImpl);
+  } catch {
+    warn(`${payload.warningLabel} (loopback check failed)`);
+    return "unconfirmed";
+  }
+  const headers = signWebhookPayload({
+    format: config.format,
+    secret: config.secret,
+    deliveryToken: payload.deliveryToken,
+    openbotPrefix: payload.openbotPrefix,
+    body: payload.body,
+    timestampSeconds: Math.floor(now().getTime() / 1e3)
+  });
+  const controller = new AbortController();
+  let timedOut = false;
+  const onAbort = () => controller.abort();
+  options.signal?.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  timer.unref?.();
+  try {
+    const reply = await fetchImpl(config.url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...headers
+      },
+      body: payload.body,
+      redirect: "error",
+      signal: controller.signal
+    });
+    try {
+      await reply.body?.cancel();
+    } catch {
+    }
+    if (reply.status >= 200 && reply.status < 300) {
+      return "delivered";
+    }
+    warn(`${payload.warningLabel} (status ${reply.status})`);
+    return "unconfirmed";
+  } catch (error) {
+    const reason = classifyFetchError(error, timedOut, options.signal?.aborted === true);
+    warn(`${payload.warningLabel} (${reason})`);
+    return "unconfirmed";
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener("abort", onAbort);
+  }
+}
+async function deliverFeedWebhook(config, response, options = {}) {
+  const now = options.now ?? (() => /* @__PURE__ */ new Date());
+  const envelope = buildFeedWebhookEnvelope(response, now);
+  return deliverSignedWebhookPayload(
+    config,
+    {
+      deliveryToken: response.responseId,
+      openbotPrefix: "feed",
+      body: JSON.stringify(envelope),
+      warningLabel: `feed watch: webhook delivery failed for response ${safeInline(response.responseId)}`
+    },
+    { ...options, now }
+  );
+}
+
 // src/feed/connection.ts
 init_errors();
+var FEED_PREFIX = "xyz.tinycloud.tinychat/feed";
+var FEED_REGISTRY = "xyz.tinycloud.tinychat/home_feed";
 function value(result) {
   if (!result.ok) throw cliErrorFromService(result.error);
   return result.data;
@@ -42082,8 +43368,8 @@ init_errors();
 import { createHash as createHash6, randomUUID as randomUUID3 } from "crypto";
 import { isUtf8 } from "buffer";
 import { constants } from "fs";
-import { link as link3, lstat as lstat9, open as open16, readFile as readFile12, readlink, realpath as realpath2, rm as rm8, unlink as unlink5 } from "fs/promises";
-import { basename as basename2, dirname as dirname8, join as join18, resolve as resolve5 } from "path";
+import { link as link3, lstat as lstat9, open as open17, readFile as readFile12, readlink, realpath as realpath2, rm as rm8, unlink as unlink5 } from "fs/promises";
+import { basename as basename2, dirname as dirname10, join as join19, resolve as resolve7 } from "path";
 var RawExportRefusal = class extends Error {
 };
 function refuse3(message) {
@@ -42145,7 +43431,7 @@ async function assertTrustedDirectoryChain(directory, uid, leaf = true, childUid
       if (!isUtf8(targetBytes)) refuse3("Raw export cannot verify a directory alias with an invalid UTF-8 target.");
       const target = targetBytes.toString("utf8");
       await assertTrustedDirectoryChain(
-        target.startsWith("/") ? target : `${dirname8(path)}/${target}`,
+        target.startsWith("/") ? target : `${dirname10(path)}/${target}`,
         uid,
         leaf,
         childUid,
@@ -42159,7 +43445,7 @@ async function assertTrustedDirectoryChain(directory, uid, leaf = true, childUid
         refuse3("Raw export refuses an output path writable or replaceable by other users.");
       }
     }
-    const parent = dirname8(path);
+    const parent = dirname10(path);
     if (parent === path) return;
     childUid = entry.uid;
     path = parent;
@@ -42186,28 +43472,28 @@ async function sidecarRows(options, keys) {
     }
     const sidecar = value4;
     claimSourceKey(keys, sidecar.sourceKey);
-    const path = resolve5(dirname8(options.sidecarsFile), sidecar.path);
+    const path = resolve7(dirname10(options.sidecarsFile), sidecar.path);
     const data = await readFile12(path, { signal: options.signal });
     rows.push(rawRow(sidecar.sourceKey, sidecar.sourceArea, data));
   }
   return rows;
 }
 async function publishSnapshot(outFile, snapshot, signal) {
-  const parentPath = dirname8(outFile);
+  const parentPath = dirname10(outFile);
   await assertTrustedOutputDirectory(parentPath);
-  const parent = await open16(parentPath, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0));
-  const temporary = join18(parentPath, `.${basename2(outFile)}.${randomUUID3()}.tmp`);
+  const parent = await open17(parentPath, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0));
+  const temporary = join19(parentPath, `.${basename2(outFile)}.${randomUUID3()}.tmp`);
   let created = false;
   try {
     const identity2 = await parent.stat();
     const assertStableParent = async () => {
-      const current = await lstat9(parentPath);
-      if (!current.isDirectory() || current.dev !== identity2.dev || current.ino !== identity2.ino) {
+      const current2 = await lstat9(parentPath);
+      if (!current2.isDirectory() || current2.dev !== identity2.dev || current2.ino !== identity2.ino) {
         refuse3("The raw export output directory changed during publication.");
       }
     };
     await assertStableParent();
-    const file = await open16(temporary, "wx", 384);
+    const file = await open17(temporary, "wx", 384);
     created = true;
     try {
       await file.chmod(384);
@@ -42234,8 +43520,8 @@ async function exportFeedRawSnapshot(options) {
       refuse3("Raw export requires an explicit full source-space URI, relative slash prefix and output file.");
     }
     checkAbort(options.signal);
-    const outFile = resolve5(options.outFile);
-    await assertTrustedOutputDirectory(dirname8(outFile));
+    const outFile = resolve7(options.outFile);
+    await assertTrustedOutputDirectory(dirname10(outFile));
     await assertUnusedOutput(outFile);
     const rows = [];
     const deletions = [];
@@ -42326,7 +43612,7 @@ import {
   restoreFeedRecords
 } from "@tinycloud/sdk-services/feed";
 var OWNER_RESOURCE = "xyz.tinycloud.tinychat/home_feed";
-var FEED_PREFIX = "xyz.tinycloud.tinychat/feed";
+var FEED_PREFIX2 = "xyz.tinycloud.tinychat/feed";
 var ARCHIVE_SCHEMA = `CREATE TABLE IF NOT EXISTS feed_owner_imports (
   source_space_id TEXT NOT NULL, namespace TEXT NOT NULL, snapshot_id TEXT NOT NULL,
   bundle_json TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -42510,7 +43796,7 @@ async function verifyRegistry(owner, publishers) {
   for (const raw of result.rows) {
     const row = registryRow.parse(raw);
     if (registered.has(row[0])) refuse4();
-    const expected = value2(feedResourceNames(FEED_PREFIX, row[0]));
+    const expected = value2(feedResourceNames(FEED_PREFIX2, row[0]));
     if (row[3] !== expected.outputResource || row[4] !== expected.responseResource) refuse4();
     for (const resource of [row[3], row[4]]) {
       const basename7 = resource.split("/").at(-1);
@@ -42536,8 +43822,8 @@ async function priorCards(owner, bundle, bytes) {
     if (bundle.source.previousSnapshotId) refuse4();
     return known;
   }
-  const current = await archiveRow(owner, bundle, bundle.source.snapshotId);
-  if (current !== void 0 && current !== bytes) refuse4();
+  const current2 = await archiveRow(owner, bundle, bundle.source.snapshotId);
+  if (current2 !== void 0 && current2 !== bytes) refuse4();
   const publishers = new Map(bundle.publishers.map((publisher) => [publisher.publisherId, publisher]));
   const visited = /* @__PURE__ */ new Set([bundle.source.snapshotId]);
   let predecessor = bundle.source.previousSnapshotId;
@@ -42639,7 +43925,7 @@ async function importFeedPreparedBundle(options) {
 
 // src/feed/card-md.ts
 import { chmod as chmod6, readFile as readFile13, rename as rename3, writeFile as writeFile5 } from "fs/promises";
-import { join as join19 } from "path";
+import { join as join20 } from "path";
 import { readFeedCardMd } from "@tinycloud/sdk-services/feed";
 
 // src/feed/card-md-default.ts
@@ -42849,7 +44135,7 @@ None. The owner can add their own rules here.
 init_safe_text();
 var CARD_MD_RESOURCE = "xyz.tinycloud.tinychat/feed/card_md";
 var DEFAULT_CARD_MD = { text: CARD_MD_DEFAULT, version: CARD_MD_DEFAULT_VERSION, default: true };
-var seenPath = (directory, agent) => join19(directory, `feed-card-md-${encodeURIComponent(agent)}.json`);
+var seenPath = (directory, agent) => join20(directory, `feed-card-md-${encodeURIComponent(agent)}.json`);
 async function seenCardMdVersion(directory, agent) {
   try {
     const parsed = JSON.parse(await readFile13(seenPath(directory, agent), "utf8"));
@@ -42913,8 +44199,6 @@ async function copyCardMdToAgent(master, agentResponses) {
 }
 
 // src/commands/feed.ts
-var FEED_PREFIX2 = "xyz.tinycloud.tinychat/feed";
-var REGISTRY = "xyz.tinycloud.tinychat/home_feed";
 function value3(result) {
   if (!result.ok) throw cliErrorFromService(result.error);
   return result.data;
@@ -42925,7 +44209,7 @@ async function context(command) {
   const node = await ensureAuthenticated(profile);
   const space = await resolveFeedSpace(node.spaceId, opts.space ?? "applications", profile.profile);
   if (!space) throw new Error("Feed requires an explicit owner space");
-  const resources = value3(feedResourceNames2(FEED_PREFIX2, opts.agent));
+  const resources = value3(feedResourceNames2(FEED_PREFIX, opts.agent));
   const sql2 = node.sqlForSpace(space);
   return {
     profile,
@@ -42954,7 +44238,7 @@ function registerFeedCommand(program) {
   const feed = program.command("feed").description("SQLite agent cards, owner responses and durable runtime handoff").addHelpText("after", `
 Owner connection provisions separate output and response databases and activates one
 bundled delegation. Agent labels and tokens select resources, never confer authority.
-TinyCloud One's owner grant uses ${FEED_PREFIX2}/ (trailing slash namespace); agent grants
+TinyCloud One's owner grant uses ${FEED_PREFIX}/ (trailing slash namespace); agent grants
 name exact output, response and response-hook resources. No agent schema or response write.
 
 publish/respond/message/handling read JSON files carrying full card/revision/issuance
@@ -42963,15 +44247,20 @@ Messages never answer cards; saving an answer is not acknowledgement or completi
 
 watch requires Bun or Node.js 22.13+ (built-in SQLite). It subscribes to response hooks,
 reconnects on its own, and keeps a durable per-recipient ledger, so a restart delivers only
-responses that recipient has not had. Without --runner it prints each response header as
-one JSON line on stdout. --runner is a JSON argv array, never a shell command; the runner
-receives allowlisted response-header JSON on stdin and must exit zero only after durable
-acceptance. --once exits after the first batch it hands off, to wake a runtime whose tools
-return when a command exits. Uncertain delivery remains unconfirmed and is never
-automatically repeated. Renewal reconciles durable rows at most every five minutes while
-connected; hook notifications are wakeups, not replay or execution proof. stdout lines
-carry the owner's response content, as sensitive as the runner's stdin: never pipe them
-into shared logs.
+responses that recipient has not had. Without --runner or --webhook it prints each response
+header as one JSON line on stdout. --runner is a JSON argv array, never a shell command; the
+runner receives allowlisted response-header JSON on stdin and must exit zero only after durable
+acceptance. --webhook POSTs a signed JSON envelope to an HTTPS URL (or local loopback HTTP)
+using the secret in --webhook-secret-file (--webhook-format standard|openbot, default standard);
+redirects are rejected and only HTTP 2xx confirms delivery. --auto-ack records an idempotent
+acknowledged handling receipt only after delivery confirms. --install-service, --uninstall-service,
+and --service-status manage background systemd user or launchd supervision (--dry-run prints
+the unit or plist without writing; stdout-only installs are refused). --once exits after the
+first batch it hands off, to wake a runtime whose tools return when a command exits. Uncertain
+delivery remains unconfirmed and is never automatically repeated. Renewal and periodic
+reconciliation keep catching up after disconnects or stalls with bounded retry backoff; hook
+notifications are wakeups, not replay or execution proof. stdout lines carry the owner's response
+content, as sensitive as the runner's stdin: never pipe them into shared logs.
 Private typed payloads are saved atomically with respond/message --payload-file and read
 explicitly with feed payload. Default notifications include metadata, never payload data.
 
@@ -43030,7 +44319,7 @@ slash prefix and output are explicit; source get/sync grants are separate from f
         output: { spaceId: space, database: resources.outputResource },
         responses: { spaceId: space, database: resources.responseResource }
       };
-      const delegation = await connectFeedAgent(sql2.db(REGISTRY), source, async () => {
+      const delegation = await connectFeedAgent(sql2.db(FEED_REGISTRY), source, async () => {
         value3(await initializeFeedDatabases2({ output: output2, responses }));
         await copyCardMdToAgent(sql2.db(CARD_MD_RESOURCE), responses);
         const expiry = parseExpiry3(options.expiry).getTime() - Date.now();
@@ -43049,7 +44338,7 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
 `).action(async (options, command) => {
     try {
       const { node, sql: sql2, profile } = await context(command);
-      outputJson(await disconnectFeedAgent(sql2.db(REGISTRY), options.agent, async (cid) => {
+      outputJson(await disconnectFeedAgent(sql2.db(FEED_REGISTRY), options.agent, async (cid) => {
         await revokeIssuedDelegation(node, profile, cid);
       }));
     } catch (error) {
@@ -43119,7 +44408,7 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
     try {
       const { output: output2 } = await context(command);
       const handling = feedHandlingSchema.parse(JSON.parse(await readFile14(options.file, "utf8")));
-      outputJson(value3(await recordFeedHandling(output2, handling)));
+      outputJson(value3(await recordFeedHandling2(output2, handling)));
     } catch (error) {
       return handleError(error);
     }
@@ -43162,20 +44451,133 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
       return handleError(error);
     }
   });
-  agentOptions(feed.command("watch").description("Agent: deliver durable owner responses as JSON lines or to an external argv runner")).requiredOption("--recipient <id>", "Stable runtime recipient identity used by the handoff ledger").option("--runner <json>", `JSON argv array run once per response, e.g. '["node","agent-handler.js"]' (default: print JSON lines)`).option("--once", "Exit after the first batch of new responses is handed off").option("--handoff <path>", "Durable local SQLite handoff path (default: profile feed ledger)").action(async (options, command) => {
+  agentOptions(feed.command("watch").description("Agent: deliver durable owner responses as JSON lines, to an argv runner, or to a signed webhook")).option("--recipient <id>", "Stable runtime recipient identity used by the handoff ledger").option("--runner <json>", `JSON argv array run once per response, e.g. '["node","agent-handler.js"]' (default: print JSON lines)`).option("--webhook <url>", "HTTPS webhook URL (or local loopback HTTP) to POST signed response envelopes; mutually exclusive with --runner").option("--webhook-secret-file <path>", "UTF-8 file containing the webhook HMAC signing secret (required with --webhook)").option("--webhook-format <format>", "Webhook signing header format: standard or openbot (default: standard; requires --webhook)").option("--auto-ack", "Record an idempotent acknowledged handling receipt after each response is durably delivered").option("--once", "Exit after the first batch of new responses is handed off").option("--handoff <path>", "Durable local SQLite handoff path (default: profile feed ledger)").option("--install-service", "Install and start a background systemd user or launchd service (requires --runner or --webhook)").option("--uninstall-service", "Stop and remove the background service unit/plist without deleting local state").option("--service-status", "Report read-only background service status").option("--dry-run", "Print the service unit/plist and commands without writing files or changing daemons").option("--service-name <name>", "Custom service name (lowercase alphanumeric and hyphens, max 32 chars)").action(async (options, command) => {
     let local;
     const abort = new AbortController();
     const stop = () => abort.abort();
     const alive = setInterval(() => {
     }, 6e4);
     try {
+      const serviceAction = resolveFeedServiceAction({
+        installService: options.installService,
+        uninstallService: options.uninstallService,
+        serviceStatus: options.serviceStatus,
+        dryRun: options.dryRun,
+        once: options.once,
+        runner: options.runner,
+        webhook: options.webhook
+      });
+      if ((serviceAction === void 0 || serviceAction === "install") && (!options.recipient || !String(options.recipient).trim())) {
+        throw new CLIError("INVALID_INPUT", "--recipient <id> is required", ExitCode.USAGE_ERROR);
+      }
+      const webhook = await resolveFeedWebhookConfig({
+        runner: options.runner,
+        webhook: options.webhook,
+        webhookSecretFile: options.webhookSecretFile,
+        webhookFormat: options.webhookFormat
+      });
       const runner = options.runner === void 0 ? void 0 : parseFeedRunner(options.runner);
-      const { profile, node, space, responses, resources } = await context(command);
+      if (serviceAction !== void 0) {
+        clearInterval(alive);
+        value3(feedResourceNames2(FEED_PREFIX, options.agent));
+        const globals = command.optsWithGlobals();
+        const resolvedProfile = await ProfileManager.resolveContext(globals, { storedSession: "unused" });
+        const profileDir = namedProfilePath4(resolvedProfile.profile);
+        const serviceName = options.serviceName !== void 0 ? validateServiceName(String(options.serviceName)) : defaultFeedServiceName(resolvedProfile.profile, options.agent);
+        const handoffPath = resolve8(options.handoff ?? join21(profileDir, `feed-${options.agent}.sqlite`));
+        const logFile = join21(profileDir, `feed-watch-${serviceName}.log`);
+        const deliveryMode = webhook !== void 0 ? "webhook" : runner !== void 0 ? "runner" : void 0;
+        if (serviceAction === "install") {
+          if (!await ProfileManager.profileExists(resolvedProfile.profile)) {
+            throw new CLIError(
+              "PROFILE_NOT_FOUND",
+              `Profile "${resolvedProfile.profile}" is not initialized. Run \`tinycloud init\` first.`
+            );
+          }
+          const entryScript = process.argv[1];
+          if (!entryScript) {
+            throw new CLIError("INVALID_INPUT", "Cannot resolve CLI entrypoint path for service installation", ExitCode.USAGE_ERROR);
+          }
+          const argv = buildFeedWatchArgv({
+            execPath: process.execPath,
+            entryScript: resolve8(entryScript),
+            profile: resolvedProfile.profile,
+            host: globals.host,
+            retry: globals.retry,
+            agent: options.agent,
+            space: options.space ?? "applications",
+            recipient: options.recipient,
+            handoffPath,
+            runnerArgv: runner,
+            webhookUrl: webhook?.url,
+            webhookSecretFile: options.webhookSecretFile ? resolve8(options.webhookSecretFile) : void 0,
+            webhookFormat: options.webhookFormat,
+            autoAck: options.autoAck === true
+          });
+          const result = installFeedWatchService({
+            spec: {
+              argv,
+              cwd: profileDir,
+              // tinycloudHomePath() joins ".tinycloud" onto TC_HOME, so pass dirname(CONFIG_DIR).
+              env: buildFeedServiceEnv(process.env, dirname11(CONFIG_DIR)),
+              logFile,
+              name: serviceName
+            },
+            profileDir,
+            handoffPath,
+            deliveryMode,
+            dryRun: options.dryRun === true
+          });
+          output(
+            result,
+            () => result.dryRun ? result.plan ?? "" : `Installed service ${result.serviceName} (${result.file}). Logs: ${result.logFile}`
+          );
+          if (!result.dryRun && result.platform === "linux" && result.lingerEnabled === false) {
+            process.stderr.write(`${linuxLingerNotice()}
+`);
+          }
+          return;
+        }
+        if (serviceAction === "uninstall") {
+          const result = uninstallFeedWatchService({
+            serviceName,
+            handoffPath,
+            logFile,
+            dryRun: options.dryRun === true
+          });
+          output(
+            result,
+            () => result.dryRun ? result.plan ?? "" : result.removed ? `Removed service ${result.serviceName} (${result.file}). Kept local handoff ledger at ${result.handoffPath}.` : `Service ${result.serviceName} was not installed. Kept local handoff ledger at ${result.handoffPath}.`
+          );
+          return;
+        }
+        const status = getFeedWatchServiceStatus({
+          serviceName,
+          handoffPath,
+          logFile,
+          ...deliveryMode ? { deliveryMode } : {}
+        });
+        output(status, () => [
+          `Service: ${status.serviceName} (${status.unit})`,
+          `Installed: ${status.installed ? "yes" : "no"} (${status.file})`,
+          `Running: ${status.running ? "yes" : "no"} (${status.activeState}${status.pid ? `, pid ${status.pid}` : ""})`,
+          `Handoff: ${status.handoffPath}`,
+          `Log: ${status.logFile}`,
+          ...status.lingerEnabled !== void 0 ? [`Linger: ${status.lingerEnabled === null ? "unknown" : status.lingerEnabled ? "enabled" : "disabled"}`] : []
+        ].join("\n"));
+        if (status.installed && status.platform === "linux" && status.lingerEnabled === false) {
+          process.stderr.write(`${linuxLingerNotice()}
+`);
+        }
+        return;
+      }
+      const { profile, node, space, output: feedOutput, responses, resources } = await context(command);
       const directory = await ProfileManager.ensureProfileDir(profile.profile);
-      local = await openFeedHandoff(options.handoff ?? join20(directory, `feed-${options.agent}.sqlite`));
+      local = await openFeedHandoff(options.handoff ?? join21(directory, `feed-${options.agent}.sqlite`));
       process.on("SIGINT", stop);
       process.on("SIGTERM", stop);
-      const deliver = runner === void 0 ? printFeedResponse : (response) => runFeedRunner(runner, response, abort.signal);
+      const baseDeliver = webhook !== void 0 ? (response) => deliverFeedWebhook(webhook, response, { signal: abort.signal }) : runner !== void 0 ? (response) => runFeedRunner(runner, response, abort.signal) : printFeedResponse;
+      const deliver = options.autoAck === true ? wrapDeliverWithAutoAck({ output: feedOutput, recipient: options.recipient, deliver: baseDeliver }) : baseDeliver;
       await listenFeedResponses({
         responses,
         handoff: local.handle,
@@ -43185,6 +44587,8 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
         subscription: { space, service: "sql", pathPrefix: resources.responseResource },
         signal: abort.signal,
         deliver,
+        onWarning: (line) => process.stderr.write(`${line}
+`),
         // The owner's card.md write wakes the watch with no response; show it once per version, on stderr.
         onWake: async () => {
           const { changed } = await cardMdOrDefaultForPublish(responses, directory, options.agent);
@@ -43235,6 +44639,22 @@ function knowledgeReadParts(output2) {
 
 // src/commands/knowledge.ts
 init_theme();
+function writeKnowledgeListOutput(output2, writeStdout = (chunk) => process.stdout.write(chunk), writeStderr = (chunk) => process.stderr.write(chunk)) {
+  if (output2.apps.length === 0) {
+    writeStdout(theme.muted("No installed apps with a knowledge bundle found.") + "\n");
+  } else {
+    writeStdout(
+      formatTable(["App ID", "Name", "Root", "Concepts"], knowledgeListRows(output2.apps)) + "\n"
+    );
+  }
+  if (output2.truncated) {
+    writeStderr(
+      theme.warn(
+        `The applications space has more keys than one listing covers; some apps may be missing. Run \`${CLI_NAME27} knowledge list --app <app_id>\` to check a specific app.`
+      ) + "\n"
+    );
+  }
+}
 function registerKnowledgeCommand(program) {
   const knowledge = program.command("knowledge").description("Read the knowledge bundles of apps installed in a user's TinyCloud");
   knowledge.command("list").description("List installed apps that carry a knowledge bundle (`<app_id>/knowledge/index.md` in the applications space)").option("--app <app_id>", "Only this app; works with a grant scoped to that app").action(async (options, cmd) => {
@@ -43253,16 +44673,7 @@ function registerKnowledgeCommand(program) {
         outputJson(result.output);
         return;
       }
-      if (output2.apps.length === 0) {
-        process.stdout.write(theme.muted("No installed apps with a knowledge bundle found.") + "\n");
-        return;
-      }
-      process.stdout.write(
-        formatTable(["App ID", "Name", "Root", "Concepts"], knowledgeListRows(output2.apps)) + "\n"
-      );
-      if (output2.truncated) {
-        process.stderr.write(theme.warn("The applications space has more keys than one listing covers; some apps may be missing.") + "\n");
-      }
+      writeKnowledgeListOutput(output2);
     } catch (error) {
       return handleError(error);
     }
@@ -43366,8 +44777,8 @@ init_storage();
 init_errors();
 init_constants();
 import { randomUUID as randomUUID4 } from "crypto";
-import { lstat as lstat10, open as open17, rename as rename4, rm as rm9 } from "fs/promises";
-import { basename as basename3, dirname as dirname9, join as join21 } from "path";
+import { lstat as lstat10, open as open18, rename as rename4, rm as rm9 } from "fs/promises";
+import { basename as basename3, dirname as dirname12, join as join23 } from "path";
 async function validatePrivateOutput(path, label = "output") {
   try {
     const destination = await lstat10(path);
@@ -43378,7 +44789,7 @@ async function validatePrivateOutput(path, label = "output") {
     if (error?.code !== "ENOENT") throw error;
   }
   try {
-    const parent = await lstat10(dirname9(path));
+    const parent = await lstat10(dirname12(path));
     if (!parent.isDirectory()) {
       throw new CLIError("INVALID_ARGUMENT", `${label} "${path}" requires an existing directory parent.`, ExitCode.USAGE_ERROR);
     }
@@ -43389,11 +44800,11 @@ async function validatePrivateOutput(path, label = "output") {
 }
 async function writePrivateOutput(path, value4, label = "output") {
   await validatePrivateOutput(path, label);
-  const parentPath = dirname9(path);
-  const temp = join21(parentPath, `.${basename3(path)}.${randomUUID4()}.tmp`);
+  const parentPath = dirname12(path);
+  const temp = join23(parentPath, `.${basename3(path)}.${randomUUID4()}.tmp`);
   let created = false;
   try {
-    const handle = await open17(temp, "wx", PRIVATE_FILE_MODE);
+    const handle = await open18(temp, "wx", PRIVATE_FILE_MODE);
     created = true;
     try {
       await handle.writeFile(value4);
@@ -43408,7 +44819,7 @@ async function writePrivateOutput(path, value4, label = "output") {
     throw new CLIError("ERROR", `Could not write ${label.toLowerCase()} "${path}"${code6}.`, ExitCode.ERROR);
   }
   try {
-    const parent = await open17(parentPath, "r");
+    const parent = await open18(parentPath, "r");
     try {
       await parent.sync();
     } finally {
@@ -43834,6 +45245,7 @@ function registerKeysCommand(program, deps = defaultDeps) {
 }
 
 // src/commands/manifest.ts
+init_permissions();
 init_profiles();
 init_sdk();
 init_space();
@@ -43847,7 +45259,7 @@ import { readFile as readFile17 } from "fs/promises";
 var DEFAULT_APP_SPACE = "applications";
 function registerManifestCommand(program) {
   const manifest = program.command("manifest").description("Inspect TinyCloud app manifests");
-  manifest.command("resolve <source>").description("Resolve a manifest file or URL to its effective space, paths, and DB basenames").addHelpText("after", `
+  manifest.command("resolve <source>").description("Resolve a manifest file or URL to its effective space, paths, and SQL databases").addHelpText("after", `
 
 Examples:
   $ ${CLI_NAME29} manifest resolve ./manifest.json
@@ -43857,7 +45269,7 @@ What it shows:
   - app_id, name, manifest_version
   - effective space name (default: "applications") and full space URI for the active profile
   - per-permission: service, fully-qualified path, actions
-  - inferred SQL database basenames for sql/<db>/... paths
+  - SQL database names: each tinycloud.sql path that names one database (a trailing slash names a namespace)
 
 This command is read-only and does NOT contact the node \u2014 it just resolves
 the manifest against the active profile's address/chain so you know which
@@ -43880,12 +45292,12 @@ the manifest against the active profile's address/chain so you know which
       const spaceUri = await resolveSpaceUri(spaceName, ctx.profile);
       const knowledgeRoot = resolveManifestKnowledgeRoot2(parsed.knowledge);
       const permissions = (parsed.permissions ?? []).map((p) => {
-        const resolvedPath = p.skipPrefix ? p.path : prefixWithAppId(p.path, parsed.app_id);
+        const resolvedPath = appManifestPath(p, parsed.app_id);
         return {
           service: p.service,
           path: resolvedPath,
           actions: p.actions,
-          sqlDb: extractSqlDbName(resolvedPath)
+          sqlDb: sqlDatabaseName(p.service, resolvedPath)
         };
       });
       const sqlDbs = unique2(
@@ -43959,19 +45371,9 @@ async function loadManifestSource2(source) {
   }
   return readFile17(source, "utf8");
 }
-function prefixWithAppId(path, appId) {
-  const slash = path.indexOf("/");
-  if (slash === -1) return `${appId}/${path}`;
-  const head = path.slice(0, slash);
-  const tail = path.slice(slash + 1);
-  return `${head}/${appId}/${tail}`;
-}
-function extractSqlDbName(path) {
-  if (!path.startsWith("sql/")) return void 0;
-  const rest = path.slice(4);
-  const segments = rest.split("/");
-  if (segments.length < 2) return rest;
-  return segments.slice(0, -1).join("/");
+function sqlDatabaseName(service, path) {
+  if (service !== "tinycloud.sql" && service !== "sql") return void 0;
+  return path === "" || path.endsWith("/") ? void 0 : path;
 }
 function unique2(arr) {
   return Array.from(new Set(arr));
@@ -44048,6 +45450,7 @@ function registerNodeCommand(program) {
 // src/commands/onboard.ts
 init_browser_auth();
 init_scoped_login();
+init_session_expired();
 init_approval_request();
 init_approval_wait();
 import { CLI_NAME as CLI_NAME30 } from "@tinycloud/operations/cli-name";
@@ -50621,7 +52024,7 @@ ${deadlineMs === void 0 ? "\nWaiting for approval. Re-run this command after an 
         const leaseable = !profile.replication?.prefixes.length;
         currentStep = index + 1;
         const session2 = await ProfileManager.getSession(ctx.profile);
-        if (!sessionStateIsUsable(storedSessionState(session2, profile).state)) {
+        const refreshSession = async () => {
           const { delegationData } = await refreshOpenKeySession(ctx.profile, ctx.host, {
             permissions: step.permissions,
             reason: leaseable ? plan.asks : plan.finiteAsks,
@@ -50639,6 +52042,9 @@ ${deadlineMs === void 0 ? "\nWaiting for approval. Re-run this command after an 
           );
           spaceRecheck.settle();
           profile = await ProfileManager.getProfile(ctx.profile);
+        };
+        if (!sessionStateIsUsable(storedSessionState(session2, profile).state)) {
+          await refreshSession();
           continue;
         }
         await spaceRecheck.check(
@@ -50647,7 +52053,15 @@ ${deadlineMs === void 0 ? "\nWaiting for approval. Re-run this command after an 
           step.permissions,
           deadlineMs === void 0 ? {} : { timeoutMs: spaceSetupTimeoutMs({ deadlineMs, step: currentStep, of: steps.length }) }
         );
-        const node = await ensureAuthenticated(ctx);
+        let node;
+        try {
+          node = await ensureAuthenticated(ctx);
+        } catch (error) {
+          const missingKey = error instanceof CLIError && error.code === "AUTH_REQUIRED" && profile.authSignedOut !== true && await ProfileManager.getKey(ctx.profile) === null && !jwkHasPrivateParameter(session2?.jwk);
+          if (!isSessionExpiredError(error) && !missingKey) throw error;
+          await refreshSession();
+          continue;
+        }
         const requested = await resolvePermissionSpaces(step.permissions, ctx.profile);
         const needsGrant = !node.hasRuntimePermissions(requested);
         await ensureDelegationAuthority({
@@ -50924,8 +52338,8 @@ Examples:
     try {
       if (isInteractive()) {
         const rl = createInterface6({ input: process.stdin, output: process.stderr });
-        const answer = await new Promise((resolve10) => {
-          rl.question(`Delete profile "${name}"? This cannot be undone. [y/N] `, resolve10);
+        const answer = await new Promise((resolve19) => {
+          rl.question(`Delete profile "${name}"? This cannot be undone. [y/N] `, resolve19);
         });
         rl.close();
         if (answer.toLowerCase() !== "y") {
@@ -50963,9 +52377,9 @@ function parseOperatorType(raw) {
 init_profile_replicas();
 import { CLI_NAME as CLI_NAME32 } from "@tinycloud/operations/cli-name";
 import { randomBytes as randomBytes7 } from "crypto";
-import { constants as fsConstants7 } from "fs";
-import { mkdir as mkdir7, open as open18, readdir as readdir6, rename as rename5, unlink as unlink6, lstat as lstat11 } from "fs/promises";
-import { basename as basename4, dirname as dirname10, join as join23, resolve as resolve6 } from "path";
+import { constants as fsConstants9 } from "fs";
+import { mkdir as mkdir7, open as open19, readdir as readdir6, rename as rename5, unlink as unlink6, lstat as lstat11 } from "fs/promises";
+import { basename as basename4, dirname as dirname13, join as join24, resolve as resolve9 } from "path";
 
 // src/lib/replication-report.ts
 function percentile(values, fraction) {
@@ -51140,7 +52554,7 @@ async function replicaNames(profile) {
       if (entry.isSymbolicLink()) throw localPathChanged(profile);
       if (!NAME.test(entry.name) || !entry.isDirectory()) continue;
       const present = await withPinnedLocalDirectory(profile, root, entry.name, async (directory) => {
-        const database = await lstat11(join23(directory, "replica.db"), { bigint: true }).catch((error) => {
+        const database = await lstat11(join24(directory, "replica.db"), { bigint: true }).catch((error) => {
           if (error.code === "ENOENT") return null;
           throw error;
         });
@@ -51164,7 +52578,7 @@ async function withReplicaRoot(profile, action, create6 = false) {
   const readRoot = async (directory, recheckProfile) => {
     if (create6) {
       if (recheckProfile) await recheckProfile();
-      await mkdir7(join23(directory, "replicas"), { mode: 448 }).catch((error) => {
+      await mkdir7(join24(directory, "replicas"), { mode: 448 }).catch((error) => {
         if (error.code !== "EEXIST") throw error;
       });
     }
@@ -51178,7 +52592,7 @@ async function withReplicaRoot(profile, action, create6 = false) {
   if (process.platform === "linux") return readRoot(profileDirectory);
   const checked = await withPinnedLocalDirectory(
     profile,
-    dirname10(profileDirectory),
+    dirname13(profileDirectory),
     basename4(profileDirectory),
     (directory, _named, _identity, recheckProfile) => readRoot(directory, recheckProfile)
   );
@@ -51190,7 +52604,7 @@ async function withReplicaDirectory(profile, name, action, create6 = false) {
   const result = await withReplicaRoot(profile, async (root, recheckRoot, recheckProfile) => {
     if (create6) {
       await recheckRoot();
-      await mkdir7(join23(root, name), { mode: 448 }).catch((error) => {
+      await mkdir7(join24(root, name), { mode: 448 }).catch((error) => {
         if (error.code !== "EEXIST") throw error;
       });
     }
@@ -51201,7 +52615,7 @@ async function withReplicaDirectory(profile, name, action, create6 = false) {
       async (_directory, path, expectedDirectory, recheckChild) => {
         await recheckRoot();
         await recheckChild();
-        const database = await lstat11(join23(_directory, "replica.db"), { bigint: true }).catch((error) => {
+        const database = await lstat11(join24(_directory, "replica.db"), { bigint: true }).catch((error) => {
           if (error.code === "ENOENT") return null;
           throw error;
         });
@@ -51430,9 +52844,9 @@ function describeStatus(status) {
   ].join("\n");
 }
 async function writeFileAtomic(path, bytes) {
-  const target = resolve6(path);
-  const temp = join23(dirname10(target), `.${basename4(target)}.${randomBytes7(6).toString("hex")}.tmp`);
-  const handle = await open18(temp, fsConstants7.O_CREAT | fsConstants7.O_EXCL | fsConstants7.O_WRONLY, 384);
+  const target = resolve9(path);
+  const temp = join24(dirname13(target), `.${basename4(target)}.${randomBytes7(6).toString("hex")}.tmp`);
+  const handle = await open19(temp, fsConstants9.O_CREAT | fsConstants9.O_EXCL | fsConstants9.O_WRONLY, 384);
   try {
     await handle.writeFile(bytes);
     await handle.sync();
@@ -51470,18 +52884,18 @@ function localPathChanged(profile) {
   return new ProfileSymlinkError3(profile, "its local replica files contain a symlink or changed while reading");
 }
 async function assertNamedLocalEntry(profile, path, expected, kind) {
-  const current = await lstat11(path, { bigint: true }).catch(() => null);
-  if (!current || current.isSymbolicLink() || (kind === "directory" ? !current.isDirectory() : !current.isFile()) || !sameLocalEntry(expected, current)) throw localPathChanged(profile);
+  const current2 = await lstat11(path, { bigint: true }).catch(() => null);
+  if (!current2 || current2.isSymbolicLink() || (kind === "directory" ? !current2.isDirectory() : !current2.isFile()) || !sameLocalEntry(expected, current2)) throw localPathChanged(profile);
 }
 async function withPinnedLocalDirectory(profile, parent, name, action) {
-  const path = join23(parent, name);
+  const path = join24(parent, name);
   const before = await lstat11(path, { bigint: true }).catch((error) => {
     if (error.code === "ENOENT") return null;
     throw error;
   });
   if (!before) return null;
   if (before.isSymbolicLink() || !before.isDirectory()) throw localPathChanged(profile);
-  const handle = await open18(path, fsConstants7.O_RDONLY | fsConstants7.O_DIRECTORY | fsConstants7.O_NOFOLLOW).catch((error) => {
+  const handle = await open19(path, fsConstants9.O_RDONLY | fsConstants9.O_DIRECTORY | fsConstants9.O_NOFOLLOW).catch((error) => {
     if (error.code === "ELOOP" || error.code === "ENOTDIR" || error.code === "ENOENT") throw localPathChanged(profile);
     throw error;
   });
@@ -51503,14 +52917,14 @@ async function withPinnedLocalDirectory(profile, parent, name, action) {
   }
 }
 async function readReportFile(profile, parent, name) {
-  const path = join23(parent, name);
+  const path = join24(parent, name);
   const before = await lstat11(path, { bigint: true }).catch((error) => {
     if (error.code === "ENOENT") return null;
     throw error;
   });
   if (!before) return null;
   if (before.isSymbolicLink() || !before.isFile()) throw localPathChanged(profile);
-  const handle = await open18(path, fsConstants7.O_RDONLY | fsConstants7.O_NOFOLLOW).catch((error) => {
+  const handle = await open19(path, fsConstants9.O_RDONLY | fsConstants9.O_NOFOLLOW).catch((error) => {
     if (error.code === "ELOOP" || error.code === "ENOTDIR" || error.code === "ENOENT") throw localPathChanged(profile);
     throw error;
   });
@@ -51613,7 +53027,7 @@ or coverage incomplete; 5 grant expired, revoked or not yet valid; 6 network;
           return createReplicationReport(options.since, persisted?.events ?? [], persisted?.partitions ?? []);
         };
         if (process.platform === "linux") return readPersistedReport(directory);
-        const checked = await withPinnedLocalDirectory(profile, dirname10(directory), basename4(directory), readPersistedReport);
+        const checked = await withPinnedLocalDirectory(profile, dirname13(directory), basename4(directory), readPersistedReport);
         if (checked === null) throw localPathChanged(profile);
         return checked;
       });
@@ -51710,12 +53124,12 @@ or coverage incomplete; 5 grant expired, revoked or not yet valid; 6 network;
             if (options.retentionGrant !== void 0 && options.retentionGrant !== state2.config.retentionGrantCid) {
               await store.setRetentionGrant(options.retentionGrant === "" ? null : options.retentionGrant);
             }
-            const current = await store.open();
-            const transportFor = await grantTransports({ host, space, deviceDid: current.config.deviceDid, jwk });
+            const current2 = await store.open();
+            const transportFor = await grantTransports({ host, space, deviceDid: current2.config.deviceDid, jwk });
             const warning2 = replicaSecretsWarning(space, prefix, options.allowSecrets === true || state2.config.allowSecrets);
             const report2 = await new Replica({ store, transportFor }).sync(options.limit === void 0 ? {} : { limit: options.limit });
             const status2 = await store.status();
-            return { replica: current.config.name, report: report2, status: status2, warning: warning2 };
+            return { replica: current2.config.name, report: report2, status: status2, warning: warning2 };
           } finally {
             await store.close();
           }
@@ -51896,7 +53310,7 @@ async function nodeAt(value4, option) {
   if (!info || typeof info !== "object" || !("nodeId" in info) || typeof info.nodeId !== "string") throw invalid4();
   return { did: info.nodeId, url };
 }
-function preview(payload, current, includeDisclosure) {
+function preview(payload, current2, includeDisclosure) {
   const quote = (value4) => JSON.stringify(value4);
   const nodes = new Map(payload.nodes.map((node) => [node.did, node.url]));
   process.stderr.write(`Account: ${quote(payload.subject)}
@@ -51907,7 +53321,7 @@ Storage servers:
   process.stderr.write("Spaces:\n");
   let hasChanges = false;
   for (const entry of payload.spaces) {
-    const previous = current?.spaces.find(({ space }) => space === entry.space);
+    const previous = current2?.spaces.find(({ space }) => space === entry.space);
     const changed = !previous || JSON.stringify([...previous.nodes].sort((a, b) => a.did.localeCompare(b.did))) !== JSON.stringify([...entry.nodes].sort((a, b) => a.did.localeCompare(b.did)));
     hasChanges ||= changed;
     process.stderr.write(`  ${quote(entry.space)}${changed ? " *" : ""}
@@ -51957,8 +53371,8 @@ function registerRegistryPublishCommand(registry) {
           ...encryptionNode === void 0 ? {} : { encryptionNode },
           cacheStore: cache6,
           sequenceStore: sequences,
-          onPrepared: async (payload, current) => {
-            preview(payload, current, options.yes === true);
+          onPrepared: async (payload, current2) => {
+            preview(payload, current2, options.yes === true);
             previewShown = true;
             if (options.yes) return true;
             const terminal = createInterface7({ input: process.stdin, output: process.stderr });
@@ -52042,8 +53456,8 @@ Saved: ${ageCount} ${ageUnit}${ageCount === 1 ? "" : "s"} ago
 // src/commands/secrets.ts
 import { CLI_NAME as CLI_NAME34 } from "@tinycloud/operations/cli-name";
 import { readFile as readFile18 } from "fs/promises";
-import { join as join24 } from "path";
-import { constants as osConstants, homedir, hostname, userInfo } from "os";
+import { join as join25 } from "path";
+import { constants as osConstants, homedir as homedir2, hostname, userInfo as userInfo2 } from "os";
 import * as nodeSdk from "@tinycloud/node-sdk";
 import { appSecretScope, MAX_SECRET_NAME_LENGTH, SECRET_TYPES as SECRET_TYPES2, secretNameTooLongRefusal } from "@tinycloud/sdk-core";
 init_profiles();
@@ -52138,14 +53552,14 @@ function runProbeChild(request, options = {}) {
   const args = options.argv ?? probeChildArgv(request);
   const budgetMs = options.budgetMs ?? ATTEMPT_BUDGET_MS;
   const killGraceMs = options.killGraceMs ?? KILL_GRACE_MS;
-  const spawn4 = options.spawn ?? nodeSpawn;
+  const spawn7 = options.spawn ?? nodeSpawn;
   const signal = options.signal;
-  return new Promise((resolve10) => {
+  return new Promise((resolve19) => {
     if (signal?.aborted) {
-      resolve10({ kind: "cancelled" });
+      resolve19({ kind: "cancelled" });
       return;
     }
-    const child = spawn4(command, args, { env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn7(command, args, { env: process.env, stdio: ["ignore", "pipe", "pipe"] });
     let outcome;
     let stdout = Buffer.alloc(0);
     let stderr2 = Buffer.alloc(0);
@@ -52178,7 +53592,7 @@ function runProbeChild(request, options = {}) {
         const envelope = stdout.length > 0 && stdout.length <= MAX_PROBE_LINE_BYTES ? parseStatusEnvelope(stdout.toString("utf8")) : void 0;
         outcome = envelope !== void 0 ? { kind: "ok", envelope } : probeFailed(stderr2.toString("utf8"));
       }
-      resolve10(outcome);
+      resolve19(outcome);
     };
     if (child.pid !== void 0) options.onSpawn?.(child.pid);
     child.stdout?.on("data", (chunk) => {
@@ -52259,7 +53673,7 @@ function parseStatusEnvelope(line) {
 
 // src/lib/run-command.ts
 import { execFileSync, spawn as spawn3 } from "child_process";
-import { existsSync, readFileSync as readFileSync2 } from "fs";
+import { existsSync as existsSync2, readFileSync as readFileSync2 } from "fs";
 var FORWARDED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"];
 var TERMINAL_SIGNALS = { SIGINT: true, SIGQUIT: true, SIGHUP: true };
 function psGroupArgs(pid) {
@@ -52274,13 +53688,13 @@ function parsePsGroups(output2) {
 }
 function processGroups() {
   try {
-    const stat8 = readFileSync2("/proc/self/stat", "utf8");
-    const fields = stat8.slice(stat8.lastIndexOf(")") + 2).split(" ");
+    const stat9 = readFileSync2("/proc/self/stat", "utf8");
+    const fields = stat9.slice(stat9.lastIndexOf(")") + 2).split(" ");
     return { group: Number(fields[2]), foreground: Number(fields[5]) };
   } catch {
   }
   try {
-    const ps = existsSync("/bin/ps") ? "/bin/ps" : "/usr/bin/ps";
+    const ps = existsSync2("/bin/ps") ? "/bin/ps" : "/usr/bin/ps";
     return parsePsGroups(execFileSync(ps, psGroupArgs(process.pid), {
       env: {},
       encoding: "utf8",
@@ -52296,13 +53710,13 @@ function inTerminalForeground() {
   return groups !== void 0 && groups.foreground > 0 && groups.group === groups.foreground;
 }
 function runCommand(argv, env) {
-  return new Promise((resolve10) => {
+  return new Promise((resolve19) => {
     let child;
     try {
       child = spawn3(argv[0], argv.slice(1), { stdio: "inherit", env, shell: false });
     } catch (error) {
       const code6 = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : void 0;
-      resolve10({ kind: "not_started", ...code6 === void 0 ? {} : { errno: code6 } });
+      resolve19({ kind: "not_started", ...code6 === void 0 ? {} : { errno: code6 } });
       return;
     }
     const forward = (signal) => {
@@ -52312,7 +53726,7 @@ function runCommand(argv, env) {
     for (const signal of FORWARDED_SIGNALS) process.on(signal, forward);
     const settle = (outcome) => {
       for (const signal of FORWARDED_SIGNALS) process.off(signal, forward);
-      resolve10(outcome);
+      resolve19(outcome);
     };
     child.on("error", (error) => {
       if (child.pid === void 0) settle({ kind: "not_started", ...error.code === void 0 ? {} : { errno: error.code } });
@@ -52339,15 +53753,15 @@ var TIMEOUT_RE = /^(0|\d+s|\d+m)$/;
 var RETRYABLE_STATUS_ERRORS = { NODE_UNREACHABLE: true, NODE_ERROR: true };
 var EXPLICIT_KEY_HINT = `${CLI_NAME33} secrets wait never signs in, and an explicit private key has no stored session. Use a local profile signed in once with ${CLI_NAME33} --profile <profile> auth login --method local, without TC_PRIVATE_KEY.`;
 function abortableSleep(ms2, signal) {
-  return new Promise((resolve10) => {
+  return new Promise((resolve19) => {
     if (signal.aborted) {
-      resolve10();
+      resolve19();
       return;
     }
     const done = () => {
       clearTimeout(timer);
       signal.removeEventListener("abort", done);
-      resolve10();
+      resolve19();
     };
     const timer = setTimeout(done, ms2);
     signal.addEventListener("abort", done, { once: true });
@@ -52565,19 +53979,19 @@ function estimateBatchBytes(resources) {
 }
 function batchKeyPaths(keyPaths, resourceOf, budgetBytes, leadBytes = 0) {
   const batches = [];
-  let current = [];
+  let current2 = [];
   let bytes = BASE_RESERVE_BYTES + leadBytes;
   for (const keyPath of [...new Set(keyPaths)].sort()) {
     const cost = estimateKeyBytes(resourceOf(keyPath));
-    if (current.length > 0 && bytes + cost > budgetBytes) {
-      batches.push(current);
-      current = [];
+    if (current2.length > 0 && bytes + cost > budgetBytes) {
+      batches.push(current2);
+      current2 = [];
       bytes = BASE_RESERVE_BYTES;
     }
-    current.push(keyPath);
+    current2.push(keyPath);
     bytes += cost;
   }
-  if (current.length > 0) batches.push(current);
+  if (current2.length > 0) batches.push(current2);
   return batches;
 }
 async function checkHeaderFits(origin2, bytes, fetchImpl = globalThis.fetch) {
@@ -52687,7 +54101,7 @@ function requestedSecretScope(options) {
 var CONTROL_OR_FORMAT = /[\p{Cc}\p{Cf}]/u;
 function defaultRequester() {
   try {
-    const requester = `${userInfo().username}@${hostname().split(".")[0]}`;
+    const requester = `${userInfo2().username}@${hostname().split(".")[0]}`;
     return requester.length <= 64 && !CONTROL_OR_FORMAT.test(requester) ? requester : void 0;
   } catch {
     return void 0;
@@ -52759,8 +54173,8 @@ function resolveSecretListPrefix(options = {}) {
   return scope === void 0 ? "vault/secrets/" : `vault/secrets/scoped/${scope}/`;
 }
 function resolveProfilesDir() {
-  const home = process.env.TC_HOME ?? process.env.HOME ?? process.env.USERPROFILE ?? homedir();
-  return join24(home, ".tinycloud", "profiles");
+  const home = process.env.TC_HOME ?? process.env.HOME ?? process.env.USERPROFILE ?? homedir2();
+  return join25(home, ".tinycloud", "profiles");
 }
 async function ensureSecretsNode(ctx, options, openKeyAcquisition, selectedProfile) {
   const auth = authOptions(options);
@@ -53181,7 +54595,7 @@ async function loadDelegationCandidates(source) {
     }
   }
   try {
-    const importedPath = join24(resolveProfilesDir(), source, "additional-delegations.json");
+    const importedPath = join25(resolveProfilesDir(), source, "additional-delegations.json");
     const raw = JSON.parse(await readFile18(importedPath, "utf8"));
     return normalizeDelegationCandidates(raw, source);
   } catch (error) {
@@ -53472,9 +54886,9 @@ function secretMigrateApprovalDeclined(error, index, count, heldUntil) {
   if (!(error instanceof CLIError) || error.exitCode === ExitCode.NETWORK_ERROR) return error;
   if (index > 1 && heldUntil === void 0) return error;
   const until = heldUntil?.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
-  const held = index === 1 ? "" : index === 2 ? ` Approval 1 stays valid until ${until}.` : ` Approvals 1 to ${index - 1} stay valid until ${until}.`;
+  const held2 = index === 1 ? "" : index === 2 ? ` Approval 1 stays valid until ${until}.` : ` Approvals 1 to ${index - 1} stay valid until ${until}.`;
   return Object.assign(
-    new CLIError(error.code, `Approval ${index} of ${count} was declined, so no secret was moved.${held} To move the secrets, run \`${CLI_NAME34} secrets migrate\`.`, error.exitCode, error.metadata),
+    new CLIError(error.code, `Approval ${index} of ${count} was declined, so no secret was moved.${held2} To move the secrets, run \`${CLI_NAME34} secrets migrate\`.`, error.exitCode, error.metadata),
     { cause: error }
   );
 }
@@ -54324,9 +55738,9 @@ function receiveJson(result, path) {
 
 // src/share/io.ts
 import { constants as constants2 } from "fs";
-import { lstat as lstat12, mkdir as mkdir8, mkdtemp, open as open19, readFile as readFile19, realpath as realpath3, stat as stat6, link as link4, rename as rename6, rm as rm10, unlink as unlink7 } from "fs/promises";
+import { lstat as lstat12, mkdir as mkdir8, mkdtemp, open as open20, readFile as readFile19, realpath as realpath3, stat as stat6, link as link4, rename as rename6, rm as rm10, unlink as unlink7 } from "fs/promises";
 import { randomBytes as randomBytes8 } from "crypto";
-import { basename as basename5, join as join25, resolve as resolve7, sep as sep3 } from "path";
+import { basename as basename5, join as join26, resolve as resolve10, sep as sep4 } from "path";
 init_errors();
 var MAX_SHARE_STDIN_BYTES = 95 * 1024 * 1024;
 var MAX_ADDRESSED_SHARE_BYTES = 71 * 1024 * 1024;
@@ -54364,12 +55778,12 @@ function shareFilename(value4) {
   }
 }
 function shareInputFilename(input, name) {
-  return shareFilename(name ?? (input === "-" ? "stdin.md" : basename5(resolve7(input))));
+  return shareFilename(name ?? (input === "-" ? "stdin.md" : basename5(resolve10(input))));
 }
 async function readShareInput(input, name, limit = MAX_SHARE_STDIN_BYTES) {
   const filename = shareInputFilename(input, name);
   if (input === "-") return { bytes: await readBoundedStdin(limit), filename };
-  const path = resolve7(input);
+  const path = resolve10(input);
   const info = await stat6(path);
   if (!info.isFile() || info.size > limit) throw new Error("MAX_BYTES_EXCEEDED");
   const bytes = new Uint8Array(await readFile19(path));
@@ -54377,43 +55791,43 @@ async function readShareInput(input, name, limit = MAX_SHARE_STDIN_BYTES) {
   return { bytes, filename };
 }
 async function assertDirectory(path) {
-  const absolute = resolve7(path);
-  const segments = absolute.split(sep3).filter(Boolean);
-  let current = absolute.startsWith(sep3) ? sep3 : "";
+  const absolute = resolve10(path);
+  const segments = absolute.split(sep4).filter(Boolean);
+  let current2 = absolute.startsWith(sep4) ? sep4 : "";
   for (const segment of segments) {
-    current = current === sep3 ? join25(current, segment) : join25(current, segment);
+    current2 = current2 === sep4 ? join26(current2, segment) : join26(current2, segment);
     try {
-      const info = await lstat12(current);
+      const info = await lstat12(current2);
       if (info.isSymbolicLink()) {
-        const canonical = await realpath3(current);
-        if (current !== "/tmp" && current !== "/var") throw new Error("OUTPUT_EXISTS");
-        if (canonical !== `/private${current}`) throw new Error("OUTPUT_EXISTS");
+        const canonical = await realpath3(current2);
+        if (current2 !== "/tmp" && current2 !== "/var") throw new Error("OUTPUT_EXISTS");
+        if (canonical !== `/private${current2}`) throw new Error("OUTPUT_EXISTS");
       } else if (!info.isDirectory()) throw new Error("OUTPUT_EXISTS");
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
-      await mkdir8(current, { mode: 448 });
-      const created = await lstat12(current);
+      await mkdir8(current2, { mode: 448 });
+      const created = await lstat12(current2);
       if (created.isSymbolicLink() || !created.isDirectory()) throw new Error("OUTPUT_EXISTS");
     }
   }
 }
 async function writeShareOutput(directory, filename, bytes, force) {
-  const outputDirectory = resolve7(directory);
+  const outputDirectory = resolve10(directory);
   await assertDirectory(outputDirectory);
   const safeName = safeFilename(filename);
-  const directoryHandle = await open19(outputDirectory, constants2.O_RDONLY | (constants2.O_DIRECTORY ?? 0) | (constants2.O_NOFOLLOW ?? 0));
+  const directoryHandle = await open20(outputDirectory, constants2.O_RDONLY | (constants2.O_DIRECTORY ?? 0) | (constants2.O_NOFOLLOW ?? 0));
   const stableDirectory = await realpath3(outputDirectory);
-  const outputPath = join25(stableDirectory, safeName);
+  const outputPath = join26(stableDirectory, safeName);
   const directoryIdentity = await directoryHandle.stat();
   const assertStableDirectory = async () => {
-    const current = await stat6(stableDirectory);
-    if (current.dev !== directoryIdentity.dev || current.ino !== directoryIdentity.ino) throw new Error("OUTPUT_EXISTS");
+    const current2 = await stat6(stableDirectory);
+    if (current2.dev !== directoryIdentity.dev || current2.ino !== directoryIdentity.ino) throw new Error("OUTPUT_EXISTS");
   };
   await assertStableDirectory();
-  const stagingDirectory = await mkdtemp(join25(stableDirectory, ".tinycloud-share-stage-"));
+  const stagingDirectory = await mkdtemp(join26(stableDirectory, ".tinycloud-share-stage-"));
   const stagingInfo = await lstat12(stagingDirectory);
   if (!stagingInfo.isDirectory() || (stagingInfo.mode & 511) !== 448) throw new Error("OUTPUT_EXISTS");
-  const stagingPath = join25(stagingDirectory, `.tinycloud-share-${randomBytes8(16).toString("hex")}.tmp`);
+  const stagingPath = join26(stagingDirectory, `.tinycloud-share-${randomBytes8(16).toString("hex")}.tmp`);
   let temporaryPath;
   let handle;
   try {
@@ -54425,7 +55839,7 @@ async function writeShareOutput(directory, filename, bytes, force) {
       if (error.code !== "ENOENT") throw error;
     }
     temporaryPath = stagingPath;
-    handle = await open19(temporaryPath, constants2.O_WRONLY | constants2.O_CREAT | constants2.O_EXCL | (constants2.O_NOFOLLOW ?? 0), 384);
+    handle = await open20(temporaryPath, constants2.O_WRONLY | constants2.O_CREAT | constants2.O_EXCL | (constants2.O_NOFOLLOW ?? 0), 384);
     await handle.writeFile(bytes);
     await handle.close();
     handle = void 0;
@@ -54450,16 +55864,16 @@ async function writeShareOutput(directory, filename, bytes, force) {
     await rm10(stagingDirectory, { recursive: true, force: true });
     await directoryHandle.close();
   }
-  return join25(outputDirectory, safeName);
+  return join26(outputDirectory, safeName);
 }
 
 // src/commands/share.ts
 init_profiles();
 
 // src/share/html-folder.ts
-import { constants as constants3, existsSync as existsSync2 } from "fs";
-import { lstat as lstat13, open as open20, readdir as readdir7, realpath as realpath4, stat as stat7 } from "fs/promises";
-import { basename as basename6, dirname as dirname11, isAbsolute, join as join26, relative as relativePath, resolve as resolve8, sep as sep4 } from "path";
+import { constants as constants3, existsSync as existsSync3 } from "fs";
+import { lstat as lstat13, open as open21, readdir as readdir7, realpath as realpath4, stat as stat7 } from "fs/promises";
+import { basename as basename6, dirname as dirname14, isAbsolute as isAbsolute2, join as join27, relative as relativePath, resolve as resolve11, sep as sep5 } from "path";
 
 // ../share-sdk/dist/html-bundle.js
 var UNSAFE_FILENAME_CODE_POINT3 = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u;
@@ -54813,9 +56227,9 @@ function scanMarkup(html, options) {
     if (comments > MAX_ARTIFACT_COMMENTS) fail("limit", "artifact page has too many comments");
   };
   while (index < length6) {
-    const open21 = html.indexOf("<", index);
-    if (open21 === -1) return;
-    index = open21 + 1;
+    const open24 = html.indexOf("<", index);
+    if (open24 === -1) return;
+    index = open24 + 1;
     const next = html[index] ?? "";
     if (html.startsWith("!--", index)) {
       countComment();
@@ -55376,7 +56790,7 @@ var FOLDER_NOT_AVAILABLE = "Folders can only be published as a single page for a
 async function isDirectoryInput(input) {
   if (input === "-") return false;
   try {
-    return (await stat7(resolve8(input))).isDirectory();
+    return (await stat7(resolve11(input))).isDirectory();
   } catch {
     return false;
   }
@@ -55386,7 +56800,7 @@ function limitError(message) {
 }
 function isWithinFolder(root, candidate) {
   const path = relativePath(root, candidate);
-  return path !== "" && path !== ".." && !path.startsWith(`..${sep4}`) && !isAbsolute(path);
+  return path !== "" && path !== ".." && !path.startsWith(`..${sep5}`) && !isAbsolute2(path);
 }
 var CHANGED = "changed while it was read";
 function isRaceError(error) {
@@ -55395,20 +56809,20 @@ function isRaceError(error) {
 }
 var PROC_FD = "/proc/self/fd";
 async function linuxDescriptorPath(fd) {
-  if (process.platform !== "linux" || !existsSync2(PROC_FD)) return void 0;
+  if (process.platform !== "linux" || !existsSync3(PROC_FD)) return void 0;
   return realpath4(`${PROC_FD}/${fd}`);
 }
 async function parentChainIsRealDirectories(root, path) {
-  let current = dirname11(path);
-  while (current !== root && isWithinFolder(root, current)) {
-    const info = await lstat13(current);
+  let current2 = dirname14(path);
+  while (current2 !== root && isWithinFolder(root, current2)) {
+    const info = await lstat13(current2);
     if (info.isSymbolicLink() || !info.isDirectory()) return false;
-    current = dirname11(current);
+    current2 = dirname14(current2);
   }
-  return current === root;
+  return current2 === root;
 }
-async function readRegularFile(root, path, relative, remaining, limit, hooks = {}) {
-  const problem = (reason) => ({ code: "UNSUPPORTED_FOLDER_ENTRY", path: relative, reason });
+async function readRegularFile(root, path, relative2, remaining, limit, hooks = {}) {
+  const problem = (reason) => ({ code: "UNSUPPORTED_FOLDER_ENTRY", path: relative2, reason });
   const descriptorPath = hooks.descriptorPath ?? linuxDescriptorPath;
   let handle;
   let before;
@@ -55416,7 +56830,7 @@ async function readRegularFile(root, path, relative, remaining, limit, hooks = {
     await hooks.beforeOpen?.();
     before = await lstat13(path);
     await hooks.afterLstat?.();
-    handle = await open20(path, constants3.O_RDONLY | (constants3.O_NOFOLLOW ?? 0) | (constants3.O_NONBLOCK ?? 0));
+    handle = await open21(path, constants3.O_RDONLY | (constants3.O_NOFOLLOW ?? 0) | (constants3.O_NONBLOCK ?? 0));
   } catch (error) {
     if (error.code === "ELOOP") return problem("symbolic link");
     if (isRaceError(error)) return problem(CHANGED);
@@ -55440,7 +56854,7 @@ async function readRegularFile(root, path, relative, remaining, limit, hooks = {
       if (isRaceError(error)) return problem(CHANGED);
       throw error;
     }
-    if (info.size > remaining) throw limitError(`folder is larger than the ${limit} byte limit (at "${safeClipped(relative)}")`);
+    if (info.size > remaining) throw limitError(`folder is larger than the ${limit} byte limit (at "${safeClipped(relative2)}")`);
     const chunks = [];
     let total = 0;
     for (; ; ) {
@@ -55448,7 +56862,7 @@ async function readRegularFile(root, path, relative, remaining, limit, hooks = {
       const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
       if (bytesRead === 0) break;
       total += bytesRead;
-      if (total > remaining) throw limitError(`folder is larger than the ${limit} byte limit (at "${safeClipped(relative)}")`);
+      if (total > remaining) throw limitError(`folder is larger than the ${limit} byte limit (at "${safeClipped(relative2)}")`);
       chunks.push(chunk.subarray(0, bytesRead));
     }
     await hooks.afterRead?.();
@@ -55466,8 +56880,8 @@ async function readRegularFile(root, path, relative, remaining, limit, hooks = {
     await handle.close();
   }
 }
-async function listFolderDirectory(root, absolute, relative, hooks = {}) {
-  const problem = (reason) => ({ code: "UNSUPPORTED_FOLDER_ENTRY", path: relative === "" ? "." : relative, reason });
+async function listFolderDirectory(root, absolute, relative2, hooks = {}) {
+  const problem = (reason) => ({ code: "UNSUPPORTED_FOLDER_ENTRY", path: relative2 === "" ? "." : relative2, reason });
   const descriptorPath = hooks.descriptorPath ?? linuxDescriptorPath;
   try {
     await hooks.beforeOpen?.();
@@ -55475,7 +56889,7 @@ async function listFolderDirectory(root, absolute, relative, hooks = {}) {
     if (before.isSymbolicLink()) return problem("symbolic link");
     if (!before.isDirectory()) return problem(CHANGED);
     await hooks.afterLstat?.();
-    const handle = await open20(absolute, constants3.O_RDONLY | (constants3.O_DIRECTORY ?? 0) | (constants3.O_NOFOLLOW ?? 0));
+    const handle = await open21(absolute, constants3.O_RDONLY | (constants3.O_DIRECTORY ?? 0) | (constants3.O_NOFOLLOW ?? 0));
     try {
       await hooks.afterOpen?.();
       const info = await handle.stat();
@@ -55514,13 +56928,13 @@ function problemError(problems) {
   );
 }
 async function readHtmlFolder(directory, limit) {
-  const root = await realpath4(resolve8(directory));
+  const root = await realpath4(resolve11(directory));
   const files = [];
   const problems = [];
   let skippedHidden = 0;
   let total = 0;
-  const walk = async (absolute, relative, depth) => {
-    const listed = await listFolderDirectory(root, absolute, relative);
+  const walk = async (absolute, relative2, depth) => {
+    const listed = await listFolderDirectory(root, absolute, relative2);
     if ("reason" in listed) {
       problems.push(listed);
       return;
@@ -55531,8 +56945,8 @@ async function readHtmlFolder(directory, limit) {
         skippedHidden += 1;
         continue;
       }
-      const path = relative === "" ? entry.name : `${relative}/${entry.name}`;
-      const child = join26(absolute, entry.name);
+      const path = relative2 === "" ? entry.name : `${relative2}/${entry.name}`;
+      const child = join27(absolute, entry.name);
       if (entry.isSymbolicLink()) {
         problems.push({ code: "UNSUPPORTED_FOLDER_ENTRY", path, reason: "symbolic link" });
       } else if (entry.isDirectory()) {
@@ -55592,7 +57006,7 @@ async function jsdomParser() {
   return { parseHtml: (html) => parser.parseFromString(html, "text/html"), close: () => window.close() };
 }
 function htmlFolderFilename(directory, name) {
-  const filename = shareFilename(name ?? `${basename6(resolve8(directory))}.html`);
+  const filename = shareFilename(name ?? `${basename6(resolve11(directory))}.html`);
   if (!/\.html?$/i.test(filename)) throw new CLIError("INVALID_ARGUMENT", "a folder is published as an .html file; --name must end in .html", 2);
   return filename;
 }
@@ -55875,9 +57289,9 @@ async function notifyRecordedShare(record4, recipient, adapter, storage, publish
     if (!record4.deliveredRecipients?.includes(mailbox)) {
       try {
         if (storage.update === void 0) throw new Error("atomic sender history update is unavailable");
-        const updated = await storage.update(record4.shareId, (current) => ({
-          ...current,
-          deliveredRecipients: current.deliveredRecipients?.includes(mailbox) ? current.deliveredRecipients : [...current.deliveredRecipients ?? [], mailbox]
+        const updated = await storage.update(record4.shareId, (current2) => ({
+          ...current2,
+          deliveredRecipients: current2.deliveredRecipients?.includes(mailbox) ? current2.deliveredRecipients : [...current2.deliveredRecipients ?? [], mailbox]
         }));
         if (updated === void 0) throw new Error("sender history record was removed");
       } catch (error) {
@@ -56248,7 +57662,7 @@ import { CLI_NAME as CLI_NAME36 } from "@tinycloud/operations/cli-name";
 import { ACCOUNT_REGISTRY_SPACE } from "@tinycloud/node-sdk";
 import { randomBytes as randomBytes9 } from "crypto";
 import { mkdir as mkdir9, writeFile as writeFile6 } from "fs/promises";
-import { dirname as dirname12 } from "path";
+import { dirname as dirname15 } from "path";
 function didWithoutFragment2(did2) {
   const fragment = did2.indexOf("#");
   return fragment === -1 ? did2 : did2.slice(0, fragment);
@@ -56404,7 +57818,7 @@ it directly with \`${CLI_NAME36} space host <name>\` (no request needed).
 }
 async function emitHostRequestArtifact(artifact, emitOption) {
   if (typeof emitOption === "string" && emitOption.length > 0) {
-    await mkdir9(dirname12(emitOption), { recursive: true });
+    await mkdir9(dirname15(emitOption), { recursive: true });
     await writeFile6(emitOption, JSON.stringify(artifact, null, 2) + "\n", "utf8");
     outputJson({
       emitted: true,
@@ -56430,7 +57844,7 @@ init_host();
 init_theme();
 import { CLI_NAME as CLI_NAME37 } from "@tinycloud/operations/cli-name";
 import { writeFile as writeFile7 } from "fs/promises";
-import { resolve as resolve9 } from "path";
+import { resolve as resolve12 } from "path";
 async function dbHandle(node, dbName, spaceInput, profileName2) {
   const spaceUri = await resolveSpaceUri(spaceInput, profileName2);
   const sql2 = spaceUri ? node.sqlForSpace(spaceUri) : node.sql;
@@ -56572,7 +57986,7 @@ Output:
       }
       const blob = result.data;
       const buffer = Buffer.from(await blob.arrayBuffer());
-      const outputPath = resolve9(options.output);
+      const outputPath = resolve12(options.output);
       await writeFile7(outputPath, buffer);
       outputJson({
         file: outputPath,
@@ -57065,77 +58479,1204 @@ function plural(count, label) {
 }
 
 // src/commands/upgrade.ts
-init_theme();
-init_errors();
-import { execSync } from "child_process";
+init_constants();
+import { homedir as homedir6 } from "os";
+import { join as join32 } from "path";
+import { createInterface as createInterface8 } from "readline/promises";
+import { CLI_NAME as CLI_NAME39 } from "@tinycloud/operations/cli-name";
+
+// src/lib/auto-update.ts
+import { spawn as spawn4 } from "child_process";
 import { readFileSync as readFileSync3 } from "fs";
-var PACKAGE_NAME = "@tinycloud/cli";
-function getCurrentVersion() {
-  const pkg = JSON.parse(
-    readFileSync3(new URL("../package.json", import.meta.url), "utf-8")
-  );
-  return pkg.version;
+import { mkdir as mkdir10, open as open23, readFile as readFile20, rename as rename7, rm as rm11, stat as stat8 } from "fs/promises";
+import { dirname as dirname16 } from "path";
+function selectUpdateVersion(currentVersion, distTags) {
+  const current2 = parseVersion(currentVersion);
+  if (!current2) return null;
+  const channel = current2.prerelease[0];
+  const candidateString = distTags[channel ?? "latest"];
+  if (!candidateString) return null;
+  const candidate = parseVersion(candidateString);
+  if (!candidate) return null;
+  if (channel === void 0 ? candidate.prerelease.length > 0 : candidate.prerelease[0] !== channel) return null;
+  return compareVersions(candidate, current2) > 0 ? formatVersion(candidate) : null;
 }
-async function getLatestVersion() {
-  const res = await fetch(`https://registry.npmjs.org/${PACKAGE_NAME}/latest`);
-  if (!res.ok) {
-    throw new Error(`Failed to fetch latest version: ${res.status} ${res.statusText}`);
+function parseVersion(value4) {
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(value4);
+  if (!match) return null;
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: match[4] === void 0 ? [] : match[4].split(".")
+  };
+}
+function formatVersion(version) {
+  const core = `${version.major}.${version.minor}.${version.patch}`;
+  return version.prerelease.length === 0 ? core : `${core}-${version.prerelease.join(".")}`;
+}
+function compareVersionStrings(left, right) {
+  const a = parseVersion(left);
+  const b = parseVersion(right);
+  return a && b ? compareVersions(a, b) : null;
+}
+function compareVersions(left, right) {
+  for (const key of ["major", "minor", "patch"]) {
+    if (left[key] !== right[key]) return left[key] > right[key] ? 1 : -1;
   }
-  const data = await res.json();
-  return data.version;
+  if (left.prerelease.length === 0 || right.prerelease.length === 0) {
+    return left.prerelease.length === right.prerelease.length ? 0 : left.prerelease.length === 0 ? 1 : -1;
+  }
+  const length6 = Math.max(left.prerelease.length, right.prerelease.length);
+  for (let index = 0; index < length6; index += 1) {
+    const a = left.prerelease[index];
+    const b = right.prerelease[index];
+    if (a === void 0 || b === void 0) return a === b ? 0 : a === void 0 ? -1 : 1;
+    if (a === b) continue;
+    const aNumeric = /^\d+$/.test(a);
+    const bNumeric = /^\d+$/.test(b);
+    if (aNumeric && bNumeric) return Number(a) > Number(b) ? 1 : -1;
+    if (aNumeric !== bNumeric) return aNumeric ? -1 : 1;
+    return a > b ? 1 : -1;
+  }
+  return 0;
 }
-function detectPackageManager() {
+var DAY_MS5 = 24 * 60 * 60 * 1e3;
+function isAutoUpdateEnabled(env) {
+  const ci = env.CI?.toLowerCase();
+  const inCi = ci !== void 0 && ci !== "" && ci !== "false" && ci !== "0";
+  return env.TC_NO_AUTO_UPDATE !== "1" && !inCi;
+}
+function detectInstallKind(packagePath, workingDirectory, homeDirectory) {
+  const normalized = packagePath.replaceAll("\\", "/");
+  if (normalized.includes("/Cellar/")) return "homebrew";
+  if (normalized.includes("/_npx/") || normalized.includes("/_bunx/")) return "npx";
+  if (isWithin(`${workingDirectory.replaceAll("\\", "/")}/node_modules`, normalized)) return "project";
+  if (normalized.includes("/.bun/install/global/node_modules/")) return "bun-global";
+  if (normalized.includes("/lib/node_modules/")) return "npm-global";
+  if (normalized.startsWith(`${homeDirectory.replaceAll("\\", "/")}/.nvm/`)) return "npm-global";
+  return "unknown";
+}
+function isWithin(parent, child) {
+  const normalizedParent = parent.endsWith("/") ? parent : `${parent}/`;
+  return child.startsWith(normalizedParent);
+}
+
+// src/lib/self-update.ts
+init_constants();
+import { spawn as spawn5 } from "child_process";
+import { appendFileSync as appendFileSync2, existsSync as existsSync4, mkdirSync as mkdirSync5, readdirSync as readdirSync5, readFileSync as readFileSync7, renameSync as renameSync3, rmSync as rmSync3, statSync as statSync6, truncateSync } from "fs";
+import { homedir as homedir5 } from "os";
+import { dirname as dirname18, isAbsolute as isAbsolute3, join as join31, relative, resolve as resolve15, sep as sep7 } from "path";
+import { fileURLToPath } from "url";
+
+// src/lib/install-lock.ts
+import { randomUUID as randomUUID5 } from "crypto";
+import { mkdirSync as mkdirSync4, readdirSync as readdirSync4, readFileSync as readFileSync5, rmSync as rmSync2, statSync as statSync4, writeFileSync as writeFileSync3 } from "fs";
+import { hostname as hostname2 } from "os";
+import { join as join29 } from "path";
+
+// src/lib/versions.ts
+import { spawnSync as spawnSync2 } from "child_process";
+import { closeSync as closeSync3, fsyncSync, mkdirSync as mkdirSync3, openSync as openSync3, readFileSync as readFileSync4, readdirSync as readdirSync3, realpathSync, renameSync as renameSync2, rmSync, statSync as statSync3, unlinkSync as unlinkSync2, writeSync } from "fs";
+import { homedir as homedir3 } from "os";
+import { dirname as dirname17, join as join28, resolve as resolve13, sep as sep6 } from "path";
+var CLI_PACKAGE = "@tinycloud/cli";
+var VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/;
+var LAUNCH_CONTEXT = /* @__PURE__ */ Symbol.for("tinycloud.cli.launchContext");
+function isVersion(value4) {
+  return typeof value4 === "string" && VERSION.test(value4);
+}
+function versionsRoot(env = process.env, home = homedir3()) {
+  return env.TC_VERSIONS_DIR ? resolve13(env.TC_VERSIONS_DIR) : join28(home, ".tinycloud", "versions");
+}
+function versionPackageDir(root, version) {
+  return join28(root, version, "node_modules", "@tinycloud", "cli");
+}
+function readPackageVersion(packageDir) {
   try {
-    const bunGlobals = execSync("bun pm ls -g", { encoding: "utf-8", stdio: ["pipe", "pipe", "pipe"] });
-    if (bunGlobals.includes(PACKAGE_NAME)) {
-      return "bun";
+    const { name, version } = JSON.parse(readFileSync4(join28(packageDir, "package.json"), "utf8"));
+    return name === CLI_PACKAGE && isVersion(version) ? version : null;
+  } catch {
+    return null;
+  }
+}
+function readPointer(root) {
+  try {
+    const value4 = JSON.parse(readFileSync4(join28(root, "current.json"), "utf8"));
+    if (!isVersion(value4.version) || !isVersion(value4.base) || typeof value4.auto !== "boolean" || typeof value4.pinned !== "boolean") return null;
+    if (value4.previous !== void 0 && !isVersion(value4.previous)) return null;
+    if (value4.floor !== void 0 && !isVersion(value4.floor)) return null;
+    return { version: value4.version, base: value4.base, auto: value4.auto, pinned: value4.pinned, ...value4.previous ? { previous: value4.previous } : {}, ...value4.floor ? { floor: value4.floor } : {} };
+  } catch {
+    return null;
+  }
+}
+function writeFileAtomic2(file, content) {
+  mkdirSync3(dirname17(file), { recursive: true, mode: 448 });
+  const temporary = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  try {
+    const fd = openSync3(temporary, "wx", 384);
+    try {
+      writeSync(fd, content);
+      fsyncSync(fd);
+    } finally {
+      closeSync3(fd);
     }
+    renameSync2(temporary, file);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
+}
+function writePointer(root, pointer) {
+  writeFileAtomic2(join28(root, "current.json"), `${JSON.stringify(pointer)}
+`);
+}
+function removePointer(root) {
+  rmSync(join28(root, "current.json"), { force: true });
+}
+function isVerified(root, version) {
+  if (!isVersion(version) || readPackageVersion(versionPackageDir(root, version)) !== version) return false;
+  try {
+    return JSON.parse(readFileSync4(join28(root, version, ".verified"), "utf8")).version === version;
+  } catch {
+    return false;
+  }
+}
+function markVerified(directory, version, integrity) {
+  writeFileAtomic2(join28(directory, ".verified"), `${JSON.stringify({ version, integrity })}
+`);
+}
+function isWithin2(parent, child) {
+  const realParent = realpathOr(parent);
+  const realChild = realpathOr(child);
+  return realChild.startsWith(realParent.endsWith(sep6) ? realParent : `${realParent}${sep6}`);
+}
+function realpathOr(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve13(path);
+  }
+}
+function activeVersion(root, basePackageDir, baseVersion) {
+  const own = { version: baseVersion, packageDir: basePackageDir };
+  if (isWithin2(root, basePackageDir)) return own;
+  const pointer = readPointer(root);
+  if (!pointer || pointer.base !== baseVersion || pointer.version === baseVersion || !isVerified(root, pointer.version)) return own;
+  return { version: pointer.version, packageDir: versionPackageDir(root, pointer.version) };
+}
+function launchContext() {
+  return globalThis[LAUNCH_CONTEXT];
+}
+var LEASE_MAX_AGE_MS = 24 * 60 * 60 * 1e3;
+var LEASE_RENEW_MS = 60 * 60 * 1e3;
+var START_SLACK_MS = 5e3;
+function liveLeases(root, alive = processAlive) {
+  const directory = join28(root, ".leases");
+  let names;
+  try {
+    names = readdirSync3(directory);
+  } catch {
+    return [];
+  }
+  const leases = [];
+  for (const name of names) {
+    if (!/^\d+\.json$/.test(name)) continue;
+    const file = join28(directory, name);
+    try {
+      const value4 = JSON.parse(readFileSync4(file, "utf8"));
+      if (typeof value4.pid !== "number" || !Number.isSafeInteger(value4.pid) || !isVersion(value4.version)) continue;
+      if (!alive(value4.pid) || Date.now() - statSync3(file).mtimeMs > LEASE_MAX_AGE_MS || startChanged(value4.start, value4.pid)) {
+        rmSync(file, { force: true });
+        continue;
+      }
+      leases.push({ pid: value4.pid, version: value4.version, courier: value4.courier === true });
+    } catch {
+    }
+  }
+  return leases;
+}
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+function processStartTime(pid) {
+  if (process.platform === "win32") return null;
+  if (process.platform === "linux") {
+    try {
+      const stat9 = readFileSync4(`/proc/${pid}/stat`, "utf8");
+      const ticks = stat9.slice(stat9.lastIndexOf(")") + 2).split(" ")[19] ?? "";
+      return /^\d+$/.test(ticks) ? `${readFileSync4("/proc/sys/kernel/random/boot_id", "utf8").trim()}:${ticks}` : null;
+    } catch {
+      return null;
+    }
+  }
+  if (pid === process.pid) return `@${Math.round(performance.timeOrigin)}`;
+  const ps = spawnSync2("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 2e3, env: { ...process.env, LC_ALL: "C", TZ: "UTC" } });
+  const started = ps.status === 0 ? Date.parse(`${ps.stdout.trim()} UTC`) : Number.NaN;
+  return Number.isFinite(started) ? `@${started}` : null;
+}
+function startChanged(recorded, pid) {
+  if (typeof recorded !== "string") return false;
+  const current2 = processStartTime(pid);
+  if (current2 === null) return false;
+  if (recorded.startsWith("@") && current2.startsWith("@")) return Math.abs(Number(recorded.slice(1)) - Number(current2.slice(1))) > START_SLACK_MS;
+  return recorded !== current2;
+}
+function installedVersions(root) {
+  try {
+    return readdirSync3(root).filter(isVersion);
+  } catch {
+    return [];
+  }
+}
+
+// src/lib/install-lock.ts
+var LOCK_MAX_AGE_MS = 45 * 60 * 1e3;
+var HOLDER_MARGIN_MS = 5 * 60 * 1e3;
+var UNWRITTEN_GRACE_MS = 1e4;
+var heldTokens = /* @__PURE__ */ new Set();
+function acquireInstallLock(root, options = {}) {
+  const now = options.now ?? Date.now;
+  const alive = options.alive ?? processAlive;
+  const directory = join29(root, ".install-lock");
+  mkdirSync4(directory, { recursive: true, mode: 448 });
+  const latest = latestGeneration(directory);
+  if (latest > 0 && held(directory, latest, now(), alive)) return null;
+  const generation = latest + 1;
+  const owner = { pid: process.pid, host: hostname2(), startedAt: now(), token: randomUUID5() };
+  try {
+    writeFileSync3(join29(directory, `${generation}.json`), JSON.stringify(owner), { flag: "wx", mode: 384 });
+  } catch (error) {
+    if (error.code === "EEXIST") return null;
+    throw error;
+  }
+  if (latestGeneration(directory) !== generation) {
+    rmSync2(join29(directory, `${generation}.json`), { force: true });
+    return null;
+  }
+  heldTokens.add(owner.token);
+  for (const name of readdirSync4(directory)) {
+    const number = Number.parseInt(name, 10);
+    if (Number.isSafeInteger(number) && number < generation - 1) rmSync2(join29(directory, name), { force: true });
+  }
+  return {
+    generation,
+    valid: () => heldTokens.has(owner.token) && now() - owner.startedAt < LOCK_MAX_AGE_MS - HOLDER_MARGIN_MS && latestGeneration(directory) === generation && readOwner(directory, generation)?.token === owner.token,
+    release: () => {
+      if (!heldTokens.delete(owner.token)) return;
+      try {
+        writeFileSync3(join29(directory, `${generation}.released`), "", { flag: "wx", mode: 384 });
+      } catch {
+      }
+    }
+  };
+}
+function latestGeneration(directory) {
+  let latest = 0;
+  for (const name of readdirSync4(directory)) {
+    const match = /^(\d+)\.json$/.exec(name);
+    if (match) latest = Math.max(latest, Number(match[1]));
+  }
+  return latest;
+}
+function readOwner(directory, generation) {
+  try {
+    const value4 = JSON.parse(readFileSync5(join29(directory, `${generation}.json`), "utf8"));
+    if (typeof value4.pid !== "number" || typeof value4.host !== "string" || typeof value4.startedAt !== "number" || typeof value4.token !== "string") return null;
+    return value4;
+  } catch {
+    return null;
+  }
+}
+function held(directory, generation, now, alive) {
+  try {
+    statSync4(join29(directory, `${generation}.released`));
+    return false;
   } catch {
   }
-  try {
-    const npmGlobals = execSync("npm ls -g --depth=0", { encoding: "utf-8", stdio: ["pipe", "pipe", "pipe"] });
-    if (npmGlobals.includes(PACKAGE_NAME)) {
-      return "npm";
+  const owner = readOwner(directory, generation);
+  if (!owner) {
+    try {
+      return now - statSync4(join29(directory, `${generation}.json`)).mtimeMs < UNWRITTEN_GRACE_MS;
+    } catch {
+      return false;
     }
+  }
+  if (now - owner.startedAt >= LOCK_MAX_AGE_MS) return false;
+  if (owner.host !== hostname2()) return true;
+  if (owner.pid === process.pid) return heldTokens.has(owner.token);
+  return alive(owner.pid);
+}
+
+// src/lib/install-kind.ts
+import { readFileSync as readFileSync6, realpathSync as realpathSync2 } from "fs";
+import { homedir as homedir4 } from "os";
+import { join as join30, resolve as resolve14 } from "path";
+function bunGlobalModules(env = process.env, home = homedir4()) {
+  const globalDir = env.BUN_INSTALL_GLOBAL_DIR || join30(env.BUN_INSTALL || join30(home, ".bun"), "install", "global");
+  return join30(globalDir, "node_modules");
+}
+async function verifyInstallKind(packageDir, roots) {
+  const actual = realpathOrNull(packageDir);
+  if (!actual) return null;
+  if (realpathOrNull(join30(roots.bun(), CLI_PACKAGE)) === actual) return "bun-global";
+  const npmRoot = await roots.npm();
+  if (npmRoot && realpathOrNull(join30(npmRoot, CLI_PACKAGE)) === actual) return "npm-global";
+  return null;
+}
+function recordInstallKind(root, packageDir, version, kind) {
+  const actual = realpathOrNull(packageDir);
+  if (!actual) return;
+  try {
+    writeFileAtomic2(join30(root, "install.json"), `${JSON.stringify({ packageDir: actual, version, kind })}
+`);
   } catch {
   }
-  return "bun";
+}
+function realpathOrNull(path) {
+  try {
+    return realpathSync2(resolve14(path));
+  } catch {
+    return null;
+  }
+}
+
+// src/lib/npm-command.ts
+import { accessSync, constants as constants4, statSync as statSync5 } from "fs";
+import { posix, win32 } from "path";
+function isExecutableFile(file) {
+  try {
+    accessSync(file, constants4.X_OK);
+    return statSync5(file).isFile();
+  } catch {
+    return false;
+  }
+}
+function resolveNpm(env = process.env, platform = process.platform, execPath = process.execPath, exists = isExecutableFile) {
+  const path = platform === "win32" ? win32 : posix;
+  const directories = (env.PATH ?? env.Path ?? "").split(path.delimiter).filter((directory) => directory !== "" && path.isAbsolute(directory));
+  if (platform !== "win32") {
+    const npm = directories.map((directory) => path.join(directory, "npm")).find(exists);
+    return npm ? { command: npm, args: [] } : null;
+  }
+  const npmDirectories = [path.dirname(execPath), ...directories.filter((directory) => exists(path.join(directory, "npm.cmd")))];
+  for (const directory of npmDirectories) {
+    const cli = path.join(directory, "node_modules", "npm", "bin", "npm-cli.js");
+    if (exists(cli)) return { command: execPath, args: [cli] };
+  }
+  return null;
+}
+
+// src/lib/provenance.ts
+import { createHash as createHash9, createPublicKey, verify as verifySignature2 } from "crypto";
+
+// src/lib/tarball.ts
+import { gunzipSync } from "zlib";
+function readTarballFiles(tgz, wanted) {
+  const tar = gunzipSync(tgz);
+  const found = /* @__PURE__ */ new Map();
+  let offset = 0;
+  let paxPath;
+  while (offset + 512 <= tar.length) {
+    const header = tar.subarray(offset, offset + 512);
+    if (header.every((byte) => byte === 0)) break;
+    const field = (start, length6) => {
+      const raw = header.subarray(start, start + length6);
+      const end = raw.indexOf(0);
+      return raw.subarray(0, end === -1 ? length6 : end).toString("utf8");
+    };
+    const size = parseInt(field(124, 12).trim() || "0", 8);
+    if (!Number.isFinite(size) || size < 0) throw new Error("unreadable tarball");
+    const type = field(156, 1);
+    const prefix = field(345, 155);
+    const name = paxPath ?? (prefix ? `${prefix}/${field(0, 100)}` : field(0, 100));
+    const body = tar.subarray(offset + 512, offset + 512 + size);
+    offset += 512 + Math.ceil(size / 512) * 512;
+    if (type === "x") {
+      paxPath = /(?:^|\n)\d+ path=([^\n]*)\n/.exec(body.toString("utf8"))?.[1];
+      continue;
+    }
+    paxPath = void 0;
+    if (type !== "0" && type !== "") continue;
+    const relative2 = name.replace(/^\.?\/?[^/]+\//, "");
+    if (wanted.includes(relative2)) found.set(relative2, Buffer.from(body));
+  }
+  return found;
+}
+
+// src/lib/provenance.ts
+var REGISTRY = "https://registry.npmjs.org";
+var RELEASE_IDENTITY = {
+  certificateIssuer: "https://token.actions.githubusercontent.com",
+  certificateIdentityURI: "https://github.com/TinyCloudLabs/js-sdk/.github/workflows/changesets.yml@refs/heads/master",
+  /** Fulcio extensions 1.3.6.1.4.1.57264.1.12 / .14 / .15: source repository URI, ref and (rename-proof) id. */
+  sourceRepositoryURI: "https://github.com/TinyCloudLabs/js-sdk",
+  sourceRepositoryRef: "refs/heads/master",
+  sourceRepositoryId: "913991042"
+};
+var SLSA_PROVENANCE = "https://slsa.dev/provenance/v1";
+var FULCIO_SOURCE_OIDS = {
+  "1.3.6.1.4.1.57264.1.12": RELEASE_IDENTITY.sourceRepositoryURI,
+  "1.3.6.1.4.1.57264.1.14": RELEASE_IDENTITY.sourceRepositoryRef,
+  "1.3.6.1.4.1.57264.1.15": RELEASE_IDENTITY.sourceRepositoryId
+};
+var VerificationError = class extends Error {
+  constructor(code6, packageId, detail) {
+    super(`${packageId}: ${detail}`);
+    this.code = code6;
+    this.packageId = packageId;
+    this.name = "VerificationError";
+  }
+};
+var ProvenanceUnavailableError = class extends Error {
+  constructor(cause) {
+    super(`sigstore trust root unavailable: ${cause instanceof Error ? cause.message : String(cause)}`);
+    this.name = "ProvenanceUnavailableError";
+  }
+};
+function derUtf8(value4) {
+  const bytes = Buffer.from(value4);
+  if (bytes[0] !== 12 || bytes.length < 2) return null;
+  let length6 = bytes[1];
+  let offset = 2;
+  if (length6 & 128) {
+    const count = length6 & 127;
+    if (count === 0 || count > 2 || bytes.length < 2 + count) return null;
+    length6 = 0;
+    for (let index = 0; index < count; index += 1) length6 = length6 * 256 + bytes[2 + index];
+    offset = 2 + count;
+  }
+  return bytes.length === offset + length6 ? bytes.subarray(offset).toString("utf8") : null;
+}
+function releaseIdentityMismatch(identity2) {
+  if (identity2.subjectAlternativeName !== RELEASE_IDENTITY.certificateIdentityURI) {
+    return `signed by ${JSON.stringify(identity2.subjectAlternativeName)}, not the Release workflow`;
+  }
+  if (identity2.extensions?.issuer !== RELEASE_IDENTITY.certificateIssuer) return `issuer ${JSON.stringify(identity2.extensions?.issuer)}`;
+  for (const [oid, expected] of Object.entries(FULCIO_SOURCE_OIDS)) {
+    const values = (identity2.oids ?? []).filter((entry) => entry.oid?.id.join(".") === oid).map((entry) => derUtf8(entry.value));
+    if (values.length !== 1 || values[0] !== expected) return `certificate extension ${oid} is ${JSON.stringify(values)}, not ${JSON.stringify(expected)}`;
+  }
+  return null;
+}
+function packageUrlPath(name) {
+  return name.startsWith("@") ? `@${encodeURIComponent(name.slice(1))}` : encodeURIComponent(name);
+}
+function purl(name, version) {
+  return `pkg:npm/${name.startsWith("@") ? `%40${name.slice(1)}` : name}@${version}`;
+}
+function sha512Hex(integrity) {
+  const sri = integrity.split(/\s+/).find((part) => part.startsWith("sha512-"));
+  return sri ? Buffer.from(sri.slice("sha512-".length), "base64").toString("hex") : null;
+}
+async function verifyRegistrySignature(registry, manifest, keys) {
+  const id = `${manifest.name}@${manifest.version}`;
+  const signatures = manifest.dist.signatures ?? [];
+  if (signatures.length === 0) throw new VerificationError("SIGNATURE_INVALID", id, "no registry signature");
+  const message = Buffer.from(`${id}:${manifest.dist.integrity}`);
+  for (const { keyid, sig } of signatures) {
+    const key = keys.find((candidate) => candidate.keyid === keyid);
+    if (!key) continue;
+    if (key.expires && Date.parse(key.expires) < await registry.publishedAt(manifest.name, manifest.version)) continue;
+    const publicKey = createPublicKey({ key: Buffer.from(key.key, "base64"), format: "der", type: "spki" });
+    if (verifySignature2("sha256", message, publicKey, Buffer.from(sig, "base64"))) return;
+  }
+  throw new VerificationError("SIGNATURE_INVALID", id, "registry signature does not verify");
+}
+async function verifyProvenance(registry, verifyBundle, manifest) {
+  const id = `${manifest.name}@${manifest.version}`;
+  const attestations = await registry.attestations(manifest.name, manifest.version);
+  const provenance = attestations?.find((attestation) => attestation.predicateType === SLSA_PROVENANCE);
+  if (!provenance) return false;
+  const statement = dsseStatement(provenance.bundle);
+  const subject = statement?.subject?.[0];
+  if (!subject || subject.name !== purl(manifest.name, manifest.version) || subject.digest?.sha512 !== sha512Hex(manifest.dist.integrity)) {
+    throw new VerificationError("PROVENANCE_INVALID", id, "provenance does not name this package's tarball");
+  }
+  let signer;
+  try {
+    signer = await verifyBundle(provenance.bundle);
+  } catch (error) {
+    if (error instanceof ProvenanceUnavailableError) throw new VerificationError("PROVENANCE_UNAVAILABLE", id, error.message);
+    const code6 = error.code;
+    throw new VerificationError("PROVENANCE_INVALID", id, `provenance does not verify: ${typeof code6 === "string" ? `${code6}: ` : ""}${error.message}`);
+  }
+  const mismatch = releaseIdentityMismatch(signer);
+  if (mismatch) throw new VerificationError("PROVENANCE_INVALID", id, `provenance ${mismatch}`);
+  return true;
+}
+function dsseStatement(bundle) {
+  if (!bundle || typeof bundle !== "object" || !("dsseEnvelope" in bundle)) return null;
+  const envelope = bundle.dsseEnvelope;
+  if (!envelope || typeof envelope !== "object" || !("payload" in envelope) || typeof envelope.payload !== "string") return null;
+  try {
+    const statement = JSON.parse(Buffer.from(envelope.payload, "base64").toString("utf8"));
+    return statement && typeof statement === "object" ? statement : null;
+  } catch {
+    return null;
+  }
+}
+async function verifyCliRelease(registry, verifyBundle, version) {
+  const manifest = await registry.manifest(CLI_PACKAGE, version);
+  if (manifest.name !== CLI_PACKAGE || manifest.version !== version) {
+    throw new VerificationError("SIGNATURE_INVALID", `${CLI_PACKAGE}@${version}`, "registry returned a different package");
+  }
+  await verifyRegistrySignature(registry, manifest, await registry.keys());
+  if (!await verifyProvenance(registry, verifyBundle, manifest)) {
+    throw new VerificationError("PROVENANCE_MISSING", `${CLI_PACKAGE}@${version}`, "no provenance attestation");
+  }
+  return manifest;
+}
+function lockedPackages(lockfile) {
+  if (!lockfile || typeof lockfile !== "object" || !("packages" in lockfile) || !lockfile.packages || typeof lockfile.packages !== "object") {
+    throw new VerificationError("SIGNATURE_INVALID", "package-lock.json", "unreadable lockfile");
+  }
+  const packages = [];
+  for (const [path, entry] of Object.entries(lockfile.packages)) {
+    if (path === "" || !entry || typeof entry !== "object") continue;
+    if ("inBundle" in entry && entry.inBundle === true) continue;
+    const name = "name" in entry && typeof entry.name === "string" ? entry.name : path.slice(path.lastIndexOf("node_modules/") + "node_modules/".length);
+    const version = "version" in entry ? entry.version : void 0;
+    const integrity = "integrity" in entry ? entry.integrity : void 0;
+    const resolved = "resolved" in entry ? entry.resolved : void 0;
+    const link5 = "link" in entry && entry.link === true;
+    if (link5 || typeof version !== "string" || typeof integrity !== "string" || typeof resolved !== "string" || !isRegistryTarball(resolved, name)) {
+      throw new VerificationError("DEPENDENCY_NOT_FROM_REGISTRY", path, `not a package from the npm registry (${JSON.stringify(resolved ?? null)})`);
+    }
+    packages.push({
+      name,
+      version,
+      integrity,
+      ..."dev" in entry && entry.dev === true ? { dev: true } : {},
+      ..."optional" in entry && entry.optional === true ? { optional: true } : {}
+    });
+  }
+  return packages;
+}
+function isRegistryTarball(resolved, name) {
+  let url;
+  try {
+    url = new URL(resolved);
+  } catch {
+    return false;
+  }
+  return url.origin === REGISTRY && url.search === "" && url.hash === "" && url.pathname.startsWith(`/${name}/-/`) && url.pathname.endsWith(".tgz") && !url.pathname.slice(name.length + 4).includes("/");
+}
+function sha512Base64(data) {
+  return createHash9("sha512").update(data).digest("base64");
+}
+async function releaseShrinkwrap(registry, cli) {
+  const id = `${cli.name}@${cli.version}`;
+  const tarball = await registry.tarball(cli.name, cli.version);
+  const expected = cli.dist.integrity.split(/\s+/).find((part) => part.startsWith("sha512-"))?.slice("sha512-".length);
+  if (!expected || sha512Base64(tarball) !== expected) throw new VerificationError("SIGNATURE_INVALID", id, "downloaded tarball is not the one the registry signed");
+  let file;
+  try {
+    file = readTarballFiles(tarball, ["npm-shrinkwrap.json"]).get("npm-shrinkwrap.json");
+  } catch {
+    throw new VerificationError("SIGNATURE_INVALID", id, "unreadable tarball");
+  }
+  if (!file) return null;
+  let shrinkwrap;
+  try {
+    shrinkwrap = JSON.parse(file.toString("utf8"));
+  } catch {
+    throw new VerificationError("SIGNATURE_INVALID", id, "unreadable npm-shrinkwrap.json");
+  }
+  return lockedPackages(shrinkwrap).filter((entry) => !entry.dev);
+}
+function checkResolvedAgainstShrinkwrap(resolved, shrinkwrap, cli) {
+  const key = (entry) => `${entry.name}@${entry.version} ${entry.integrity}`;
+  const want = /* @__PURE__ */ new Set([...shrinkwrap.map(key), key({ name: cli.name, version: cli.version, integrity: cli.dist.integrity })]);
+  const got = new Set(resolved.filter((entry) => !entry.dev).map(key));
+  const extra = [...got].filter((entry) => !want.has(entry));
+  const missing = [...want].filter((entry) => !got.has(entry));
+  if (extra.length > 0 || missing.length > 0) {
+    throw new VerificationError(
+      "SIGNATURE_INVALID",
+      `${cli.name}@${cli.version}`,
+      `resolved tree differs from the release's npm-shrinkwrap.json (extra: ${extra.slice(0, 3).join(", ") || "none"}; missing: ${missing.slice(0, 3).join(", ") || "none"})`
+    );
+  }
+}
+async function verifyStagedTree(registry, verifyBundle, packages, cli, concurrency = 8) {
+  const cliEntries = packages.filter((entry) => entry.name === CLI_PACKAGE);
+  if (cliEntries.length !== 1 || cliEntries[0].version !== cli.version || cliEntries[0].integrity !== cli.dist.integrity) {
+    throw new VerificationError("SIGNATURE_INVALID", `${CLI_PACKAGE}@${cli.version}`, "the installed CLI is not the verified release");
+  }
+  const keys = await registry.keys();
+  const unattested = [];
+  const queue = [...new Map(packages.map((entry) => [`${entry.name}@${entry.version}\0${entry.integrity}`, entry])).values()];
+  const worker = async () => {
+    for (let entry = queue.shift(); entry; entry = queue.shift()) {
+      const id = `${entry.name}@${entry.version}`;
+      const manifest = entry.name === CLI_PACKAGE ? cli : await registry.manifest(entry.name, entry.version);
+      if (manifest.name !== entry.name || manifest.version !== entry.version || manifest.dist.integrity !== entry.integrity) {
+        throw new VerificationError("SIGNATURE_INVALID", id, "installed tarball is not the one the registry signed");
+      }
+      if (entry.name === CLI_PACKAGE) continue;
+      await verifyRegistrySignature(registry, manifest, keys);
+      if (entry.name.startsWith("@tinycloud/") && !await verifyProvenance(registry, verifyBundle, manifest) && !unattested.includes(id)) unattested.push(id);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker));
+  return unattested.sort();
+}
+async function getJson(url, timeoutMs) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: "application/json" } });
+  return { status: response.status, body: response.status === 200 ? await response.json() : null };
+}
+function npmRegistry(timeoutMs = 3e4) {
+  let keys;
+  const packuments = /* @__PURE__ */ new Map();
+  const expect = async (url) => {
+    const { status, body } = await getJson(url, timeoutMs);
+    if (status !== 200) throw new Error(`${url} returned ${status}`);
+    return body;
+  };
+  return {
+    async manifest(name, version) {
+      return await expect(`${REGISTRY}/${packageUrlPath(name)}/${version}`);
+    },
+    async attestations(name, version) {
+      const { status, body } = await getJson(`${REGISTRY}/-/npm/v1/attestations/${packageUrlPath(name)}@${version}`, timeoutMs);
+      if (status === 404) return null;
+      if (status !== 200 || !body || typeof body !== "object" || !("attestations" in body) || !Array.isArray(body.attestations)) {
+        throw new Error(`attestations for ${name}@${version} returned ${status}`);
+      }
+      return body.attestations;
+    },
+    keys() {
+      keys ??= expect(`${REGISTRY}/-/npm/v1/keys`).then((body) => {
+        if (!body || typeof body !== "object" || !("keys" in body) || !Array.isArray(body.keys)) throw new Error("registry keys unreadable");
+        return body.keys;
+      });
+      return keys;
+    },
+    async publishedAt(name, version) {
+      let packument = packuments.get(name);
+      if (!packument) packuments.set(name, packument = expect(`${REGISTRY}/${packageUrlPath(name)}`));
+      const body = await packument;
+      const time = body && typeof body === "object" && "time" in body && body.time && typeof body.time === "object" && version in body.time ? Date.parse(String(body.time[version])) : NaN;
+      if (!Number.isFinite(time)) throw new Error(`no publish time for ${name}@${version}`);
+      return time;
+    },
+    async tarball(name, version) {
+      const url = `${REGISTRY}/${name}/-/${name.split("/").pop()}-${version}.tgz`;
+      const response = await fetch(url, { signal: AbortSignal.timeout(Math.max(timeoutMs, 12e4)) });
+      if (response.status !== 200) throw new Error(`${url} returned ${response.status}`);
+      return new Uint8Array(await response.arrayBuffer());
+    }
+  };
+}
+function sigstoreVerifier(tufCachePath) {
+  let verifier;
+  return async (bundle) => {
+    const pending = verifier ??= import("sigstore").then(({ createVerifier }) => createVerifier({ tufCachePath })).catch((error) => {
+      verifier = void 0;
+      throw new ProvenanceUnavailableError(error);
+    });
+    const { identity: identity2 } = (await pending).verify(bundle);
+    if (!identity2) throw new Error("the bundle has no certificate identity");
+    return identity2;
+  };
+}
+
+// src/lib/self-update.ts
+function baseInstall() {
+  const context2 = launchContext();
+  const packageDir = context2?.basePackageDir ?? fileURLToPath(new URL("../", import.meta.url));
+  const version = context2?.baseVersion ?? readPackageVersion(packageDir) ?? "0.0.0";
+  return { version, packageDir, bin: join31(packageDir, "bin", "tinycloud"), root: context2?.root ?? versionsRoot() };
+}
+var HOUR_MS2 = 60 * 60 * 1e3;
+var DAY_MS6 = 24 * HOUR_MS2;
+var SOAK_MS = 6 * HOUR_MS2;
+var SPAWN_CLAIM_MS = 15 * 60 * 1e3;
+var MIN_TARGET_VERSION = "1.10.0";
+var MIN_BUN_VERSION = "1.4.0";
+function runtimeRefusal(deps) {
+  if (deps.bunVersion === void 0 || (compareVersionStrings(deps.bunVersion, MIN_BUN_VERSION) ?? -1) >= 0) return null;
+  return { status: "refused", reason: "UNSUPPORTED_RUNTIME", from: current(deps), detail: `Bun ${deps.bunVersion}` };
+}
+var UpdateStop = class extends Error {
+  constructor(result) {
+    super(result.status);
+    this.result = result;
+  }
+};
+function channelOf(version) {
+  return /^[^-+]+-([0-9A-Za-z-]+)/.exec(version)?.[1] ?? "latest";
+}
+function readJson3(file) {
+  try {
+    return JSON.parse(readFileSync7(file, "utf8"));
+  } catch {
+    return void 0;
+  }
+}
+function readState2(root) {
+  const value4 = readJson3(join31(root, "auto-update.json"));
+  if (!value4 || typeof value4 !== "object") return {};
+  const state2 = {};
+  if ("pending" in value4 && isVersion(value4.pending)) state2.pending = value4.pending;
+  if ("soak" in value4 && value4.soak && typeof value4.soak === "object") {
+    const soak = value4.soak;
+    if ("channel" in soak && typeof soak.channel === "string" && "version" in soak && isVersion(soak.version) && "firstSeen" in soak && typeof soak.firstSeen === "number" && Number.isFinite(soak.firstSeen)) {
+      state2.soak = { channel: soak.channel, version: soak.version, firstSeen: soak.firstSeen };
+    }
+  }
+  return state2;
+}
+function writeState(root, state2) {
+  writeFileAtomic2(join31(root, "auto-update.json"), `${JSON.stringify(state2)}
+`);
+}
+function courierRunning(deps, version) {
+  return liveLeases(deps.root, deps.alive ?? processAlive).some((lease) => lease.courier && lease.version === version);
+}
+function current(deps) {
+  return activeVersion(deps.root, deps.base.packageDir, deps.base.version).version;
+}
+function livePointer(deps) {
+  const pointer = readPointer(deps.root);
+  return pointer && pointer.base === deps.base.version && current(deps) === pointer.version ? pointer : null;
+}
+async function prepareVersion(deps, version, from6) {
+  if (version === deps.base.version || isVerified(deps.root, version)) return [];
+  const refused = (error) => new UpdateStop(error instanceof VerificationError ? { status: "refused", reason: error.code, from: from6, to: version, detail: error.message } : { status: "refused", reason: /\b404\b/.test(String(error.message)) ? "VERSION_NOT_FOUND" : "REGISTRY_UNAVAILABLE", from: from6, to: version });
+  let manifest;
+  let shrinkwrap;
+  try {
+    manifest = await verifyCliRelease(deps.registry, deps.verifyBundle, version);
+    shrinkwrap = await releaseShrinkwrap(deps.registry, manifest);
+  } catch (error) {
+    throw refused(error);
+  }
+  if (!shrinkwrap) throw new UpdateStop({ status: "refused", reason: "TARGET_TOO_OLD", from: from6, to: version, detail: "the release has no npm-shrinkwrap.json" });
+  mkdirSync5(deps.root, { recursive: true, mode: 448 });
+  const staging = join31(deps.root, `.staging-${version}-${process.pid}-${Math.random().toString(36).slice(2)}`);
+  const failed = (reason, detail) => new UpdateStop({ status: "failed-rolled-back", reason, from: from6, to: version, current: from6, ...detail ? { detail } : {} });
+  const npmStep = async (step) => {
+    try {
+      await step();
+    } catch (error) {
+      if (error.code === "ENOENT") throw new UpdateStop({ status: "refused", reason: "NPM_NOT_FOUND", from: from6, to: version });
+      throw failed("INSTALL_FAILED", error.message);
+    }
+  };
+  try {
+    mkdirSync5(staging, { mode: 448 });
+    await npmStep(() => deps.resolve(staging, version));
+    const lockfile = readJson3(join31(staging, "package-lock.json"));
+    let unattested;
+    try {
+      const locked = lockedPackages(lockfile);
+      checkResolvedAgainstShrinkwrap(locked, shrinkwrap, manifest);
+      unattested = await verifyStagedTree(deps.registry, deps.verifyBundle, locked, manifest);
+    } catch (error) {
+      throw refused(error);
+    }
+    for (const id of unattested) deps.log(`${id} has no provenance attestation; its registry signature verified`);
+    await npmStep(() => deps.install(staging));
+    const mismatch = installedTreeMismatch(staging, lockfile);
+    if (mismatch) throw failed("INSTALL_FAILED", mismatch);
+    const packageDir = join31(staging, "node_modules", "@tinycloud", "cli");
+    if (!existsSync4(join31(packageDir, "dist", "launcher.js"))) throw new UpdateStop({ status: "refused", reason: "TARGET_TOO_OLD", from: from6, to: version });
+    const smoke = await deps.run(join31(packageDir, "bin", "tinycloud"), ["--version"]);
+    if (smoke.code !== 0 || smoke.stdout.trim() !== version) throw failed("SMOKE_FAILED", `staged --version printed ${JSON.stringify(smoke.stdout.trim())}`);
+    const courier = await deps.run(join31(packageDir, "bin", "tinycloud"), ["courier", "--version"]);
+    if (courier.code !== 0) throw failed("SMOKE_FAILED", `staged courier --version exited ${courier.code}`);
+    markVerified(staging, version, manifest.dist.integrity);
+    const final = join31(deps.root, version);
+    if (!holdsLock(deps)) throw new UpdateStop({ status: "refused", reason: "LOCKED", from: from6, to: version });
+    if (existsSync4(final)) discard(deps.root, final);
+    renameSync3(staging, final);
+    return unattested;
+  } finally {
+    rmSync3(staging, { recursive: true, force: true });
+  }
+}
+function installedTreeMismatch(directory, lockfile) {
+  const locked = lockfile?.packages ?? {};
+  const hidden = readJson3(join31(directory, "node_modules", ".package-lock.json"));
+  const installed = hidden && typeof hidden === "object" && "packages" in hidden && hidden.packages && typeof hidden.packages === "object" ? Object.keys(hidden.packages) : null;
+  if (!installed) return "npm left no record of the install";
+  const extra = installed.filter((path) => !(path in locked) || locked[path]?.dev === true);
+  if (extra.length > 0) return `installed ${extra[0]}, which the verified lockfile doesn't hold`;
+  for (const [path, entry] of Object.entries(locked)) {
+    if (path === "" || entry.dev === true || entry.inBundle === true) continue;
+    const name = typeof entry.name === "string" ? entry.name : path.slice(path.lastIndexOf("node_modules/") + "node_modules/".length);
+    const manifest = readJson3(join31(directory, path, "package.json"));
+    if (manifest === void 0 && entry.optional === true && !installed.includes(path)) continue;
+    const got = manifest && typeof manifest === "object" && "name" in manifest && "version" in manifest ? `${String(manifest.name)}@${String(manifest.version)}` : "nothing";
+    if (got !== `${name}@${String(entry.version)}`) return `${path} holds ${got}, not the verified ${name}@${String(entry.version)}`;
+  }
+  return null;
+}
+function discard(root, directory) {
+  const trash = join31(root, `.trash-${process.pid}-${Math.random().toString(36).slice(2)}`);
+  renameSync3(directory, trash);
+  rmSync3(trash, { recursive: true, force: true });
+}
+async function switchTo(deps, version, flags) {
+  const from6 = current(deps);
+  const before = readPointer(deps.root);
+  const floor = flags.auto ? livePointer(deps)?.floor : version;
+  const failure = (detail) => restore2(deps, before, from6, version, detail);
+  if (!holdsLock(deps)) return { status: "refused", reason: "LOCKED", from: from6, to: version };
+  try {
+    writePointer(deps.root, { version, base: deps.base.version, ...flags, ...from6 !== version ? { previous: from6 } : before?.previous ? { previous: before.previous } : {}, ...floor ? { floor } : {} });
+  } catch (error) {
+    return failure(error.message);
+  }
+  const check = await deps.run(deps.base.bin, ["--version"]);
+  if (check.code !== 0 || check.stdout.trim() !== version) return failure(`tinycloud --version printed ${JSON.stringify(check.stdout.trim())}`);
+  return { status: "ok", from: from6, to: version, changed: from6 !== version };
+}
+async function restore2(deps, before, from6, to, detail) {
+  try {
+    if (!holdsLock(deps)) return { status: "failed-not-rolled-back", reason: "SWITCH_FAILED", from: from6, to, detail };
+    if (before) writePointer(deps.root, before);
+    else removePointer(deps.root);
+    const check = await deps.run(deps.base.bin, ["--version"]);
+    if (check.code === 0 && check.stdout.trim() === from6) return { status: "failed-rolled-back", reason: "SWITCH_FAILED", from: from6, to, current: from6, detail };
+  } catch {
+  }
+  return { status: "failed-not-rolled-back", reason: "SWITCH_FAILED", from: from6, to, detail };
+}
+function prune(deps) {
+  if (!holdsLock(deps)) return;
+  const pointer = readPointer(deps.root);
+  const keep = /* @__PURE__ */ new Set([deps.base.version, current(deps), pointer?.version, pointer?.previous, readState2(deps.root).pending]);
+  for (const lease of liveLeases(deps.root, deps.alive ?? processAlive)) keep.add(lease.version);
+  for (const version of installedVersions(deps.root)) {
+    if (!keep.has(version)) discard(deps.root, join31(deps.root, version));
+  }
+  let entries = [];
+  try {
+    entries = readdirSync5(deps.root);
+  } catch {
+  }
+  for (const leftover of entries) {
+    if (leftover.startsWith(".staging-") || leftover.startsWith(".trash-")) rmSync3(join31(deps.root, leftover), { recursive: true, force: true });
+  }
+}
+async function withLock(deps, locked, busy) {
+  mkdirSync5(deps.root, { recursive: true, mode: 448 });
+  const lock = acquireInstallLock(deps.root, deps.alive ? { alive: deps.alive } : {});
+  if (!lock) return busy();
+  try {
+    return await locked({ ...deps, lock });
+  } finally {
+    lock.release();
+  }
+}
+function holdsLock(deps) {
+  return deps.lock === void 0 || deps.lock.valid();
+}
+async function recoverFromUnexpected(deps, before, from6, to, error) {
+  if (to === void 0 || JSON.stringify(readPointer(deps.root)) === JSON.stringify(before)) throw error;
+  return restore2(deps, before, from6, to, error instanceof Error ? error.message : String(error));
+}
+async function runManualUpgrade(deps, options) {
+  const from6 = current(deps);
+  const unsupported = runtimeRefusal(deps);
+  if (unsupported) return unsupported;
+  if (options.installKind !== "npm-global" && options.installKind !== "bun-global") return { status: "refused", reason: "UNSUPPORTED_INSTALL", from: from6 };
+  if (options.to !== void 0 && !isVersion(options.to)) return { status: "refused", reason: "INVALID_VERSION", from: from6, to: options.to };
+  if (options.to !== void 0 && (compareVersionStrings(options.to, MIN_TARGET_VERSION) ?? -1) < 0) {
+    return { status: "refused", reason: "TARGET_TOO_OLD", from: from6, to: options.to };
+  }
+  return withLock(deps, async (locked) => {
+    const before = readPointer(locked.root);
+    const attempt = {};
+    try {
+      return await manualLocked(locked, options, from6, attempt);
+    } catch (error) {
+      if (error instanceof UpdateStop) return error.result;
+      return recoverFromUnexpected(locked, before, from6, attempt.to, error);
+    }
+  }, () => ({ status: "refused", reason: "LOCKED", from: from6 }));
+}
+async function manualLocked(deps, options, from6, attempt) {
+  const pointer = livePointer(deps);
+  let target = options.to;
+  if (target === void 0) {
+    let tags;
+    try {
+      tags = await deps.registry.distTags();
+    } catch {
+      return { status: "refused", reason: "REGISTRY_UNAVAILABLE", from: from6 };
+    }
+    const channel = channelOf(from6);
+    const tag = tags[channel];
+    if (!isVersion(tag) || selectUpdateVersion(from6, { [channel]: tag }) !== tag) {
+      if (pointer?.pinned && holdsLock(deps)) writePointer(deps.root, { ...pointer, pinned: false });
+      return { status: "ok", from: from6, to: from6, changed: false };
+    }
+    target = tag;
+  }
+  if (target === from6) {
+    if (options.to !== void 0 && holdsLock(deps)) writePointer(deps.root, { version: from6, base: deps.base.version, auto: false, pinned: true, ...pointer?.previous ? { previous: pointer.previous } : {}, floor: from6 });
+    return { status: "ok", from: from6, to: from6, changed: false };
+  }
+  if (options.confirm && !await options.confirm(from6, target)) return { status: "refused", reason: "DECLINED", from: from6, to: target };
+  attempt.to = target;
+  const unattested = await prepareVersion(deps, target, from6);
+  if (courierRunning(deps, from6)) return { status: "refused", reason: "COURIER_RUNNING", from: from6, to: target };
+  const result = await switchTo(deps, target, { auto: false, pinned: options.to !== void 0 });
+  if (result.status === "ok") {
+    writeState(deps.root, {});
+    rmSync3(join31(deps.root, LAST_SWITCH_FILE), { force: true });
+    prune(deps);
+    return unattested.length > 0 ? { ...result, unattested } : result;
+  }
+  return result;
+}
+var LAST_SWITCH_FILE = "last-switch.json";
+function appendUpdateLog(root, line, now = /* @__PURE__ */ new Date()) {
+  const file = join31(root, "auto-update.log");
+  try {
+    mkdirSync5(root, { recursive: true, mode: 448 });
+    if (existsSync4(file) && statSync6(file).size > 256 * 1024) truncateSync(file, 0);
+    appendFileSync2(file, `${now.toISOString()} ${line}
+`, { mode: 384 });
+  } catch {
+  }
+}
+function runProcess(command, args, options) {
+  return new Promise((done, reject) => {
+    const child = spawn5(command, args, { env: options.env, cwd: options.cwd, shell: false, stdio: ["ignore", "pipe", "pipe"], timeout: options.timeoutMs });
+    let stdout = "";
+    let stderr2 = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr2 = (stderr2 + chunk).slice(-4096);
+    });
+    child.on("error", reject);
+    child.on("close", (code6) => done({ code: code6, stdout, stderr: stderr2 }));
+  });
+}
+function runNpm(args, cwd, timeoutMs, env = process.env) {
+  const npm = resolveNpm(env);
+  if (!npm) return Promise.reject(Object.assign(new Error("npm not found"), { code: "ENOENT" }));
+  return runProcess(npm.command, [...npm.args, ...args], { env, cwd, timeoutMs });
+}
+function systemGlobalRoots(env = process.env) {
+  return {
+    async npm() {
+      try {
+        const result = await runNpm(["root", "-g"], homedir5(), 3e4, env);
+        return result.code === 0 && result.stdout.trim() ? result.stdout.trim() : null;
+      } catch {
+        return null;
+      }
+    },
+    bun: () => bunGlobalModules(env)
+  };
+}
+function defaultUpdater(install, log, fetchedTags) {
+  const { root, ...base6 } = install;
+  const deps = productionDeps(root, base6, npmRegistry(), sigstoreVerifier(join31(root, ".tuf")), log, fetchedTags);
+  return process.versions.bun !== void 0 ? { ...deps, bunVersion: process.versions.bun } : deps;
+}
+function stringEntries(value4) {
+  if (!value4 || typeof value4 !== "object") return void 0;
+  return Object.fromEntries(Object.entries(value4).filter((entry) => typeof entry[1] === "string"));
+}
+function productionDeps(root, base6, registry, verifyBundle, log, fetchedTags) {
+  return {
+    root,
+    base: base6,
+    now: Date.now,
+    registry: {
+      manifest: (name, version) => registry.manifest(name, version),
+      attestations: (name, version) => registry.attestations(name, version),
+      keys: () => registry.keys(),
+      publishedAt: (name, version) => registry.publishedAt(name, version),
+      tarball: (name, version) => registry.tarball(name, version),
+      async distTags() {
+        if (fetchedTags) return fetchedTags;
+        const response = await fetch(`${REGISTRY}/-/package/${packageUrlPath(CLI_PACKAGE)}/dist-tags`, { signal: AbortSignal.timeout(3e4) });
+        if (!response.ok) throw new Error(`dist-tags returned ${response.status}`);
+        const tags = stringEntries(await response.json());
+        if (!tags) throw new Error("dist-tags unreadable");
+        return tags;
+      }
+    },
+    verifyBundle,
+    async resolve(directory, version) {
+      writeFileAtomic2(join31(directory, "package.json"), `${JSON.stringify({ private: true, dependencies: { [CLI_PACKAGE]: version } })}
+`);
+      const result = await runNpm([
+        "install",
+        "--package-lock-only",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund",
+        "--registry",
+        `${REGISTRY}/`
+      ], directory, 5 * 60 * 1e3);
+      if (result.code !== 0) throw new Error(`npm install --package-lock-only exited ${result.code}: ${result.stderr.trim().split("\n").slice(-3).join(" ")}`);
+    },
+    async install(directory) {
+      const result = await runNpm(["ci", "--ignore-scripts", "--no-audit", "--no-fund", "--registry", `${REGISTRY}/`], directory, 15 * 60 * 1e3);
+      if (result.code !== 0) throw new Error(`npm ci exited ${result.code}: ${result.stderr.trim().split("\n").slice(-3).join(" ")}`);
+    },
+    async run(bin, args) {
+      const { code: code6, stdout } = await runProcess(process.execPath, [bin, ...args], { env: { ...process.env, TC_NO_AUTO_UPDATE: "1" }, cwd: dirname18(bin), timeoutMs: 12e4 });
+      return { code: code6, stdout };
+    },
+    log
+  };
+}
+
+// src/commands/upgrade.ts
+init_formatter();
+init_theme();
+var EXIT_FOR_STATUS = {
+  ok: ExitCode.SUCCESS,
+  refused: ExitCode.UPGRADE_REFUSED,
+  "failed-rolled-back": ExitCode.UPGRADE_FAILED_ROLLED_BACK,
+  "failed-not-rolled-back": ExitCode.UPGRADE_FAILED_NOT_ROLLED_BACK
+};
+function manualCommand(kind, version) {
+  const spec = `${CLI_PACKAGE}@${version}`;
+  if (kind === "npx") return `npx ${spec}`;
+  if (kind === "project") return `npm install ${spec}`;
+  return `npm install -g ${spec}`;
+}
+var FAILURE_PHRASE = {
+  INSTALL_FAILED: "the install failed",
+  SMOKE_FAILED: "the new version didn't start",
+  SWITCH_FAILED: "the switch failed"
+};
+function resultLines(result, extra) {
+  switch (result.status) {
+    case "ok":
+      if (!result.changed) return [`TinyCloud CLI ${result.from} is the newest version on the ${channelOf(result.from)} channel.`];
+      return [
+        `Updated TinyCloud CLI from ${result.from} to ${result.to}. Your next ${CLI_NAME39} command uses ${result.to}.`,
+        "Next steps:",
+        `  Run one normal command for each profile, for example: ${CLI_NAME39} --profile <name> auth caps`,
+        `  Restart any running Courier (${CLI_NAME39} courier watch, ${CLI_NAME39} courier broker): it keeps the old version until it restarts.`
+      ];
+    case "refused":
+      return [refusalLine(result, extra.manualCommand)];
+    case "failed-rolled-back":
+      return [`The update to ${result.to} failed (${FAILURE_PHRASE[result.reason]}). You're on ${result.current}.`];
+    case "failed-not-rolled-back":
+      return [
+        `The update to ${result.to} failed (${FAILURE_PHRASE[result.reason]}) and the previous version couldn't be restored.`,
+        `To go back to the version npm installed, run: ${extra.recoveryCommand}`
+      ];
+  }
+}
+function refusalLine(result, manual) {
+  const to = result.to ?? "the new version";
+  switch (result.reason) {
+    case "UNSUPPORTED_INSTALL":
+      return `This TinyCloud CLI wasn't installed globally with npm or bun, so ${CLI_NAME39} upgrade can't update it. Update it with: ${manual}`;
+    case "NEEDS_YES":
+      return `${CLI_NAME39} upgrade needs --yes when it doesn't run in a terminal or when CI is set to anything but false or 0.`;
+    case "DECLINED":
+      return "Nothing was changed.";
+    case "LOCKED":
+      return "Another TinyCloud CLI update is running. Retry in a few minutes.";
+    case "NPM_NOT_FOUND":
+      return `${CLI_NAME39} upgrade needs npm to download and verify ${to}, and npm isn't on your PATH.`;
+    case "INVALID_VERSION":
+      return `${to} isn't a version number (for example ${MIN_TARGET_VERSION}).`;
+    case "VERSION_NOT_FOUND":
+      return `TinyCloud CLI ${to} isn't on npm.`;
+    case "TARGET_TOO_OLD":
+      return `${CLI_NAME39} upgrade can't install versions before ${MIN_TARGET_VERSION}. To install ${to} anyway, run: npm install -g ${CLI_PACKAGE}@${to}`;
+    case "REGISTRY_UNAVAILABLE":
+      return "Couldn't reach the npm registry. Retry in a few minutes.";
+    case "COURIER_RUNNING":
+      return `Courier is running, so ${to} was downloaded and verified but not switched on. Stop Courier, rerun ${CLI_NAME39} upgrade, then start Courier.`;
+    // Monica (TC-4276, 21:06Z), verbatim; detail is "Bun <version>".
+    case "UNSUPPORTED_RUNTIME":
+      return `TinyCloud CLI can't verify updates under ${result.detail}; it needs Node or Bun 1.4 or newer. Nothing was installed. Run ${CLI_NAME39} with Node (without \`bun --bun\`).`;
+    case "PROVENANCE_MISSING":
+      return `TinyCloud CLI ${to} has no provenance record, so it can't be verified and wasn't installed.`;
+    case "PROVENANCE_INVALID":
+      return `TinyCloud CLI ${to} failed the provenance check, so it wasn't installed.`;
+    case "SIGNATURE_INVALID":
+      return `A package in TinyCloud CLI ${to} failed npm's signature check, so it wasn't installed.`;
+    case "PROVENANCE_UNAVAILABLE":
+      return `Couldn't reach the provenance service to verify TinyCloud CLI ${to}, so nothing was installed. Check your network and retry in a few minutes.`;
+    case "DEPENDENCY_NOT_FROM_REGISTRY":
+      return `TinyCloud CLI ${to} depends on a package that isn't from the npm registry, so it can't be verified and nothing was installed.`;
+  }
+}
+async function confirmInTerminal(from6, to) {
+  const prompt = createInterface8({ input: process.stdin, output: process.stderr });
+  try {
+    return /^y(es)?$/i.test((await prompt.question(`Update TinyCloud CLI from ${from6} to ${to}? [y/N] `)).trim());
+  } finally {
+    prompt.close();
+  }
+}
+function confirmation(yes, stdinIsTTY, env) {
+  if (yes) return "skip";
+  return stdinIsTTY && isAutoUpdateEnabled({ CI: env.CI }) ? "ask" : "refuse";
 }
 function registerUpgradeCommand(program) {
-  program.command("upgrade").description("Upgrade the TinyCloud CLI to the latest version").action(async () => {
-    try {
-      const current = getCurrentVersion();
-      process.stderr.write(theme.muted("Checking for updates...") + "\n");
-      const latest = await getLatestVersion();
-      if (current === latest) {
-        process.stdout.write(theme.success(`Already on latest version (${current})`) + "\n");
-        return;
-      }
-      process.stdout.write(`Current: ${theme.warn(current)} \u2192 Latest: ${theme.success(latest)}
-`);
-      const pm = detectPackageManager();
-      const cmd = pm === "bun" ? `bun install -g ${PACKAGE_NAME}@latest` : `npm install -g ${PACKAGE_NAME}@latest`;
-      process.stderr.write(theme.muted(`Upgrading via ${pm}...`) + "\n\n");
-      try {
-        execSync(cmd, { stdio: "inherit" });
-        process.stdout.write("\n" + theme.success(`Upgraded to ${latest}`) + "\n");
-      } catch {
-        process.stderr.write("\n" + theme.warn("Automatic upgrade failed.") + "\n");
-        process.stderr.write(theme.muted("Try running manually:") + "\n");
-        process.stderr.write(`  ${theme.command(`bun install -g ${PACKAGE_NAME}@latest`)}
-`);
-        process.stderr.write(theme.muted("  or") + "\n");
-        process.stderr.write(`  ${theme.command(`npm install -g ${PACKAGE_NAME}@latest`)}
-`);
-      }
-    } catch (error) {
-      return handleError(error);
+  program.command("upgrade").description("Update the TinyCloud CLI to a newer verified version").option("--to <version>", "Switch to this exact version; automatic updates pause until a plain upgrade").option("-y, --yes", "Don't ask before switching (needed outside a terminal)").action(async (options) => {
+    const json = shouldOutputJson();
+    const base6 = baseInstall();
+    const guessedKind = detectInstallKind(base6.packageDir, process.cwd(), homedir6());
+    const verifiedKind = await verifyInstallKind(base6.packageDir, systemGlobalRoots());
+    if (verifiedKind) recordInstallKind(base6.root, base6.packageDir, base6.version, verifiedKind);
+    const deps = defaultUpdater(base6, (line) => appendUpdateLog(base6.root, line));
+    const mode = confirmation(options.yes === true, Boolean(process.stdin.isTTY), process.env);
+    let result;
+    const unsupported = runtimeRefusal(deps);
+    if (unsupported) {
+      result = unsupported;
+    } else if (mode === "refuse" && verifiedKind) {
+      result = { status: "refused", reason: "NEEDS_YES", from: deps.base.version };
+    } else {
+      if (!json) process.stderr.write(theme.muted("Checking for a verified update\u2026") + "\n");
+      result = await runManualUpgrade(deps, {
+        installKind: verifiedKind ?? "unknown",
+        ...options.to !== void 0 ? { to: options.to } : {},
+        ...mode === "ask" ? { confirm: confirmInTerminal } : {}
+      });
     }
+    const extra = {};
+    if (result.status === "refused" && result.reason === "UNSUPPORTED_INSTALL") {
+      const channel = channelOf(result.from);
+      const target = options.to ?? (await deps.registry.distTags().catch(() => ({})))[channel] ?? channel;
+      extra.manualCommand = manualCommand(guessedKind, target);
+    }
+    if (result.status === "failed-not-rolled-back") extra.recoveryCommand = `rm "${join32(base6.root, "current.json")}"`;
+    if (json) {
+      outputJson({ ...result, ...extra });
+    } else {
+      const lines = resultLines(result, extra);
+      const write2 = result.status === "ok" ? (line) => process.stdout.write(`${line}
+`) : (line) => process.stderr.write(`${line}
+`);
+      for (const line of lines) write2(line);
+    }
+    process.exitCode = EXIT_FOR_STATUS[result.status];
   });
 }
 
 // src/commands/vault.ts
-import { readFile as readFile20 } from "fs/promises";
+import { readFile as readFile21 } from "fs/promises";
 init_profiles();
 init_formatter();
 init_errors();
@@ -57197,7 +59738,7 @@ function registerVaultCommand(program) {
         throw new CLIError("USAGE_ERROR", "Provide only one of: value argument, --file, or --stdin", ExitCode.USAGE_ERROR);
       }
       if (options.file) {
-        putValue = new Uint8Array(await readFile20(options.file));
+        putValue = new Uint8Array(await readFile21(options.file));
       } else if (options.stdin) {
         putValue = new Uint8Array(await readStdin5());
       } else {
@@ -57312,7 +59853,7 @@ function registerVaultCommand(program) {
 }
 
 // src/commands/vars.ts
-import { readFile as readFile21 } from "fs/promises";
+import { readFile as readFile22 } from "fs/promises";
 init_profiles();
 init_formatter();
 init_errors();
@@ -57417,7 +59958,7 @@ function registerVarsCommand(program) {
         throw new CLIError("USAGE_ERROR", "Provide only one of: value argument, --file, or --stdin", ExitCode.USAGE_ERROR);
       }
       if (options.file) {
-        varValue = await readFile21(options.file, "utf-8");
+        varValue = await readFile22(options.file, "utf-8");
       } else if (options.stdin) {
         varValue = (await readStdin6()).toString("utf-8");
       } else {
@@ -57455,6 +59996,1317 @@ function registerVarsCommand(program) {
   });
 }
 
+// src/commands/watch.ts
+init_constants();
+init_profiles();
+import { dirname as dirname20, join as join35, resolve as resolve18 } from "path";
+import { CLI_NAME as CLI_NAME41 } from "@tinycloud/operations/cli-name";
+import { namedProfilePath as namedProfilePath5 } from "@tinycloud/operations/state";
+import { feedResourceNames as feedResourceNames4 } from "@tinycloud/sdk-services/feed";
+init_sdk();
+init_errors();
+init_formatter();
+
+// src/watch/coordinator.ts
+init_constants();
+init_errors();
+init_safe_text();
+
+// src/watch/types.ts
+init_constants();
+init_errors();
+var WATCH_SOURCES = ["feed", "courier", "auth"];
+var VALID_SOURCES = new Set(WATCH_SOURCES);
+function parseWatchSources(raw) {
+  const parts = raw.split(",").map((part) => part.trim().toLowerCase()).filter((part) => part.length > 0);
+  if (parts.length === 0) {
+    throw new CLIError(
+      "INVALID_INPUT",
+      `--sources must include at least one of: ${WATCH_SOURCES.join(", ")}`,
+      ExitCode.USAGE_ERROR
+    );
+  }
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const part of parts) {
+    if (!VALID_SOURCES.has(part)) {
+      throw new CLIError(
+        "INVALID_INPUT",
+        `Unknown watch source "${part}". Supported sources: ${WATCH_SOURCES.join(", ")}`,
+        ExitCode.USAGE_ERROR
+      );
+    }
+    const name = part;
+    if (!seen.has(name)) {
+      seen.add(name);
+      out.push(name);
+    }
+  }
+  return out;
+}
+function makeWatchEnvelope(params) {
+  const now = params.now ?? (() => /* @__PURE__ */ new Date());
+  const occurredAt = params.event.occurredAt && params.event.occurredAt.trim().length > 0 ? params.event.occurredAt : now().toISOString();
+  return {
+    schemaVersion: 1,
+    id: params.event.id,
+    source: params.source,
+    type: params.event.type,
+    occurredAt,
+    profile: params.profile,
+    data: params.event.data
+  };
+}
+
+// src/watch/coordinator.ts
+async function resolveActiveWatchSources(options) {
+  const byName = /* @__PURE__ */ new Map();
+  for (const source of options.sources) {
+    byName.set(source.name, source);
+  }
+  const ordered = options.requested ? options.requested.map((name) => {
+    const found = byName.get(name);
+    if (!found) {
+      throw new CLIError("INVALID_INPUT", `Unknown watch source "${name}"`, ExitCode.USAGE_ERROR);
+    }
+    return found;
+  }) : [...options.sources];
+  const active = [];
+  const summaries = [];
+  const unconfiguredReasons = [];
+  for (const source of ordered) {
+    const check = await source.preflight();
+    if (check.configured) {
+      active.push(source);
+      summaries.push(check.summary ?? source.name);
+    } else if (options.requested !== void 0) {
+      throw new CLIError(
+        "INVALID_INPUT",
+        check.reason ?? `Requested watch source "${source.name}" is not configured.`,
+        ExitCode.USAGE_ERROR
+      );
+    } else if (check.reason) {
+      unconfiguredReasons.push(`${source.name}: ${check.reason}`);
+    }
+  }
+  if (active.length === 0) {
+    const details = unconfiguredReasons.length > 0 ? ` (${unconfiguredReasons.join("; ")})` : "";
+    throw new CLIError(
+      "INVALID_INPUT",
+      `No configured watch sources found for this profile${details}`,
+      ExitCode.USAGE_ERROR
+    );
+  }
+  return { active, summaries };
+}
+async function runWatchCoordinator(options) {
+  const warn = options.onWarning ?? ((line) => {
+    process.stderr.write(`${line}
+`);
+  });
+  const now = options.now ?? (() => /* @__PURE__ */ new Date());
+  const { active, summaries } = await resolveActiveWatchSources({
+    sources: options.sources,
+    requested: options.requestedSources
+  });
+  warn(`Watching sources: ${summaries.join(", ")}`);
+  const emitForSource = (sourceName) => async (event) => {
+    const envelope = makeWatchEnvelope({
+      source: sourceName,
+      profile: options.profile,
+      event,
+      now
+    });
+    const preparedState = options.ledger.prepareEvent({
+      recipient: options.recipient,
+      eventId: envelope.id,
+      source: sourceName,
+      type: envelope.type,
+      thresholdBucket: event.thresholdBucket,
+      nowIso: envelope.occurredAt
+    });
+    if (preparedState !== "prepared") {
+      return "already_handled";
+    }
+    if (!options.ledger.claimEvent(options.recipient, envelope.id)) {
+      return "already_handled";
+    }
+    try {
+      const result = await options.sink(envelope, options.signal);
+      if (result === "delivered") {
+        options.ledger.markDelivered(options.recipient, envelope.id, now().toISOString());
+        return "delivered";
+      }
+      return "unconfirmed";
+    } catch {
+      return "unconfirmed";
+    }
+  };
+  let failures = 0;
+  let lastError;
+  await Promise.all(
+    active.map(async (source) => {
+      try {
+        await source.start({
+          profile: options.profile,
+          recipient: options.recipient,
+          once: options.once,
+          signal: options.signal,
+          emit: emitForSource(source.name),
+          onWarning: warn
+        });
+      } catch (error) {
+        if (options.signal.aborted) return;
+        failures += 1;
+        lastError = error;
+        const code6 = typeof error === "object" && error !== null && "code" in error ? safeInline(String(error.code)) : "error";
+        warn(`watch [${source.name}]: stopped (${code6})`);
+      }
+    })
+  );
+  if (!options.signal.aborted && failures === active.length && lastError !== void 0) {
+    throw lastError;
+  }
+  return { sources: active.map((source) => source.name) };
+}
+
+// src/watch/delivery.ts
+import { spawn as spawn6 } from "child_process";
+init_safe_text();
+function printWatchEvent(envelope, write2 = (line, cb) => {
+  process.stdout.write(line, cb);
+}) {
+  return new Promise((resolve19) => {
+    write2(`${JSON.stringify(envelope)}
+`, (error) => resolve19(error ? "unconfirmed" : "delivered"));
+  });
+}
+function runWatchRunner(argv, envelope, signal) {
+  if (signal?.aborted) return Promise.resolve("unconfirmed");
+  return new Promise((resolve19) => {
+    let settled = false;
+    let interrupted = false;
+    let failed = false;
+    let stop;
+    const finish = (state2) => {
+      if (settled) return;
+      settled = true;
+      if (stop) signal?.removeEventListener("abort", stop);
+      resolve19(state2);
+    };
+    try {
+      const child = spawn6(argv[0], argv.slice(1), { shell: false, stdio: ["pipe", "inherit", "inherit"] });
+      child.once("error", () => {
+        failed = true;
+        finish("unconfirmed");
+      });
+      child.stdin.on("error", () => {
+        failed = true;
+      });
+      child.once("close", (code6, exitSignal) => finish(!interrupted && !failed && code6 === 0 && exitSignal === null ? "delivered" : "unconfirmed"));
+      stop = () => {
+        interrupted = true;
+        child.kill("SIGKILL");
+      };
+      signal?.addEventListener("abort", stop, { once: true });
+      if (signal?.aborted) stop();
+      else child.stdin.end(`${JSON.stringify(envelope)}
+`);
+    } catch {
+      finish("unconfirmed");
+    }
+  });
+}
+async function deliverWatchWebhook(config, envelope, options = {}) {
+  const body = JSON.stringify(envelope);
+  return deliverSignedWebhookPayload(
+    config,
+    {
+      deliveryToken: envelope.id,
+      openbotPrefix: "watch",
+      body,
+      warningLabel: `watch: webhook delivery failed for event ${safeInline(envelope.id)}`
+    },
+    options
+  );
+}
+function createWatchSink(options) {
+  if (options.webhook !== void 0) {
+    const config = options.webhook;
+    return (envelope, signal) => deliverWatchWebhook(config, envelope, { ...options.webhookOptions, signal });
+  }
+  if (options.runner !== void 0) {
+    const runner = options.runner;
+    return (envelope, signal) => runWatchRunner(runner, envelope, signal);
+  }
+  return (envelope) => printWatchEvent(envelope, options.writeStdout);
+}
+
+// src/watch/ledger.ts
+init_constants();
+import {
+  chmodSync as chmodSync3,
+  closeSync as closeSync4,
+  constants as fsConstants10,
+  existsSync as existsSync5,
+  fchmodSync as fchmodSync2,
+  fstatSync as fstatSync3,
+  lstatSync as lstatSync3,
+  mkdirSync as mkdirSync6,
+  openSync as openSync4
+} from "fs";
+import { dirname as dirname19, resolve as resolve16, sep as sep8 } from "path";
+init_errors();
+function invalidInput3(message) {
+  return new CLIError("INVALID_INPUT", message, ExitCode.USAGE_ERROR);
+}
+async function loadSqliteConstructor() {
+  const bun = "Bun" in globalThis;
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  if (!bun && !(major > 22 || major === 22 && minor >= 13)) {
+    throw new CLIError(
+      "RUNTIME_UNSUPPORTED",
+      "Unified watch requires Bun or Node.js 22.13+ for its durable SQLite ledger",
+      ExitCode.ERROR
+    );
+  }
+  const specifier = [bun ? "bun" : "node", "sqlite"].join(":");
+  const mod2 = await import(specifier);
+  const Database = bun ? mod2.Database : mod2.DatabaseSync;
+  return { bun, Database };
+}
+function ensurePrivateLedgerFile(filePath, stopAt) {
+  const absFile = assertAbsoluteCleanPath(filePath, "watch ledger path");
+  const absDir = dirname19(absFile);
+  const resolvedConfigDir = resolve16(CONFIG_DIR);
+  const resolvedStop = stopAt !== void 0 ? resolve16(stopAt) : absDir === resolvedConfigDir || absDir.startsWith(`${resolvedConfigDir}${sep8}`) ? resolvedConfigDir : dirname19(absDir);
+  assertNoSymlinkPath(absDir, resolvedStop);
+  mkdirSync6(absDir, { recursive: true, mode: 448 });
+  const dirInfo = lstatSync3(absDir);
+  if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) {
+    throw invalidInput3(`Watch ledger directory is invalid: ${absDir}`);
+  }
+  if (process.platform !== "win32") {
+    chmodSync3(absDir, 448);
+  }
+  assertNoSymlinkPath(absFile, absDir);
+  const flags = fsConstants10.O_CREAT | fsConstants10.O_RDWR | (fsConstants10.O_NOFOLLOW ?? 0) | (fsConstants10.O_NONBLOCK ?? 0);
+  let fd;
+  try {
+    fd = openSync4(absFile, flags, 384);
+  } catch (error) {
+    const code6 = error?.code;
+    if (code6 === "ELOOP") {
+      throw invalidInput3(`Refusing symlink for watch ledger path: ${absFile}`);
+    }
+    if (code6 === "ENXIO") {
+      throw invalidInput3(`Watch ledger path must be a regular file: ${absFile}`);
+    }
+    throw error;
+  }
+  try {
+    const info = fstatSync3(fd);
+    if (!info.isFile()) {
+      throw invalidInput3(`Watch ledger path must be a regular file: ${absFile}`);
+    }
+    if (process.platform !== "win32") {
+      const uid = typeof process.getuid === "function" ? process.getuid() : void 0;
+      if (uid !== void 0 && info.uid !== uid) {
+        throw invalidInput3(`Watch ledger file must be owned by the current user: ${absFile}`);
+      }
+      fchmodSync2(fd, 384);
+    }
+  } finally {
+    closeSync4(fd);
+  }
+  return absFile;
+}
+async function openWatchLedger(path, options = {}) {
+  const absPath = ensurePrivateLedgerFile(path, options.stopAt);
+  const { Database } = await loadSqliteConstructor();
+  const db = new Database(absPath);
+  if (process.platform !== "win32") {
+    chmodSync3(absPath, 384);
+  }
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = FULL;
+    PRAGMA busy_timeout = 5000;
+    CREATE TABLE IF NOT EXISTS delivered_events (
+      recipient TEXT NOT NULL,
+      event_id TEXT NOT NULL,
+      source TEXT NOT NULL,
+      type TEXT NOT NULL,
+      threshold_bucket TEXT NOT NULL DEFAULT '',
+      state TEXT NOT NULL CHECK (state IN ('prepared', 'unconfirmed', 'delivered')),
+      delivered_at TEXT NOT NULL,
+      PRIMARY KEY (recipient, event_id)
+    );
+    CREATE TABLE IF NOT EXISTS source_cursors (
+      source TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      cursor TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (source, scope)
+    );
+    CREATE TABLE IF NOT EXISTS imported_ledgers (
+      ledger_key TEXT PRIMARY KEY,
+      source_path TEXT NOT NULL,
+      imported_count INTEGER NOT NULL,
+      imported_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS ledger_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+  `);
+  const setMetaIfUnset = (key, value4) => {
+    if (!value4) return;
+    db.prepare("INSERT OR IGNORE INTO ledger_meta (key, value) VALUES (?, ?)").run(key, value4);
+  };
+  setMetaIfUnset("profile", options.profile);
+  setMetaIfUnset("space_id", options.spaceId);
+  const getEventState = (recipient, eventId) => {
+    const rows = db.prepare("SELECT state FROM delivered_events WHERE recipient = ? AND event_id = ?").all(recipient, eventId);
+    const state2 = rows[0]?.state;
+    if (state2 === "prepared" || state2 === "unconfirmed" || state2 === "delivered") return state2;
+    return null;
+  };
+  return {
+    path: absPath,
+    getEventState,
+    prepareEvent(params) {
+      const nowIso = params.nowIso ?? (/* @__PURE__ */ new Date()).toISOString();
+      db.prepare(
+        `INSERT INTO delivered_events (recipient, event_id, source, type, threshold_bucket, state, delivered_at)
+         VALUES (?, ?, ?, ?, ?, 'prepared', ?)
+         ON CONFLICT (recipient, event_id) DO NOTHING`
+      ).run(
+        params.recipient,
+        params.eventId,
+        params.source,
+        params.type,
+        params.thresholdBucket ?? "",
+        nowIso
+      );
+      return getEventState(params.recipient, params.eventId) ?? "prepared";
+    },
+    claimEvent(recipient, eventId) {
+      const result = db.prepare(
+        "UPDATE delivered_events SET state = 'unconfirmed' WHERE recipient = ? AND event_id = ? AND state = 'prepared'"
+      ).run(recipient, eventId);
+      return Number(result.changes) === 1;
+    },
+    markDelivered(recipient, eventId, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
+      db.prepare(
+        "UPDATE delivered_events SET state = 'delivered', delivered_at = ? WHERE recipient = ? AND event_id = ? AND state = 'unconfirmed'"
+      ).run(nowIso, recipient, eventId);
+    },
+    getCursor(source, scope) {
+      const rows = db.prepare("SELECT cursor FROM source_cursors WHERE source = ? AND scope = ?").all(source, scope);
+      return typeof rows[0]?.cursor === "string" ? rows[0].cursor : null;
+    },
+    setCursor(source, scope, cursor, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
+      db.prepare(
+        `INSERT INTO source_cursors (source, scope, cursor, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT (source, scope) DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at`
+      ).run(source, scope, cursor, nowIso);
+    },
+    hasImportedLedger(ledgerKey) {
+      const rows = db.prepare("SELECT 1 AS ok FROM imported_ledgers WHERE ledger_key = ?").all(ledgerKey);
+      return rows.length > 0;
+    },
+    recordImportedEvents(params) {
+      const nowIso = params.nowIso ?? (/* @__PURE__ */ new Date()).toISOString();
+      let inserted = 0;
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const existing = db.prepare("SELECT 1 AS ok FROM imported_ledgers WHERE ledger_key = ?").all(params.ledgerKey);
+        if (existing.length > 0) {
+          db.exec("COMMIT");
+          return 0;
+        }
+        const stmt = db.prepare(
+          `INSERT INTO delivered_events (recipient, event_id, source, type, threshold_bucket, state, delivered_at)
+           VALUES (?, ?, ?, ?, '', ?, ?)
+           ON CONFLICT (recipient, event_id) DO NOTHING`
+        );
+        for (const item of params.events) {
+          const res = stmt.run(
+            params.recipient,
+            item.eventId,
+            params.source,
+            params.type,
+            item.state,
+            nowIso
+          );
+          inserted += Number(res.changes);
+        }
+        db.prepare(
+          "INSERT INTO imported_ledgers (ledger_key, source_path, imported_count, imported_at) VALUES (?, ?, ?, ?)"
+        ).run(params.ledgerKey, params.sourcePath, inserted, nowIso);
+        db.exec("COMMIT");
+        return inserted;
+      } catch (error) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+        }
+        throw error;
+      }
+    },
+    getMeta(key) {
+      const rows = db.prepare("SELECT value FROM ledger_meta WHERE key = ?").all(key);
+      return typeof rows[0]?.value === "string" ? rows[0].value : null;
+    },
+    close() {
+      db.close();
+    }
+  };
+}
+async function importLegacyFeedLedger(params) {
+  const ledgerKey = `feed:${params.agent}:${params.recipient}`;
+  if (params.ledger.hasImportedLedger(ledgerKey)) {
+    return { imported: 0, skipped: true };
+  }
+  const absLegacy = assertAbsoluteCleanPath(params.legacyPath, "legacy feed ledger path");
+  if (!existsSync5(absLegacy)) {
+    return { imported: 0, skipped: true };
+  }
+  assertNoSymlinkPath(absLegacy, params.stopAt ?? dirname19(absLegacy));
+  const info = lstatSync3(absLegacy);
+  if (info.isSymbolicLink() || !info.isFile()) {
+    throw invalidInput3(`Legacy feed ledger must be a regular file: ${absLegacy}`);
+  }
+  const { bun, Database } = await loadSqliteConstructor();
+  const legacyDb = bun ? new Database(absLegacy, { readonly: true }) : new Database(absLegacy, { readOnly: true });
+  try {
+    const tables = legacyDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'feed_handoffs'").all();
+    if (tables.length === 0) {
+      return { imported: 0, skipped: true };
+    }
+    const rows = legacyDb.prepare(
+      "SELECT response_id, state FROM feed_handoffs WHERE recipient = ? AND state IN ('delivered', 'unconfirmed')"
+    ).all(params.recipient);
+    const events = [];
+    for (const row of rows) {
+      if (typeof row.response_id !== "string" || row.response_id.length === 0) continue;
+      if (row.state !== "delivered" && row.state !== "unconfirmed") continue;
+      events.push({
+        eventId: `feed:${params.agent}:${row.response_id}`,
+        state: row.state
+      });
+    }
+    const imported = params.ledger.recordImportedEvents({
+      ledgerKey,
+      sourcePath: absLegacy,
+      recipient: params.recipient,
+      source: "feed",
+      type: "feed.response",
+      events
+    });
+    return { imported, skipped: false };
+  } finally {
+    legacyDb.close();
+  }
+}
+function sanitizeWatchFilenameToken(value4) {
+  const cleaned = value4.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
+  return cleaned.length > 0 ? cleaned : "default";
+}
+
+// src/watch/sources/auth.ts
+init_profiles();
+init_permissions();
+init_safe_text();
+import { createHash as createHash10 } from "crypto";
+import { CLI_NAME as CLI_NAME40 } from "@tinycloud/operations/cli-name";
+import { liveStoredLease as liveStoredLease5 } from "@tinycloud/operations/profile";
+import { signedCompactUcanExpiry as signedCompactUcanExpiry4 } from "@tinycloud/node-sdk";
+import { publishFeedCard as publishFeedCard2 } from "@tinycloud/sdk-services/feed";
+var DEFAULT_AUTH_POLL_MS = 15 * 6e4;
+var AUTH_SOON_MS = 24 * 3600 * 1e3;
+var AUTH_URGENT_MS = 2 * 3600 * 1e3;
+function classifyExpiryBucket(expiresAtMs, nowMs, initialLifetimeMs = null) {
+  if (!Number.isFinite(expiresAtMs)) return null;
+  const remainingMs = expiresAtMs - nowMs;
+  if (remainingMs <= 0) return "expired";
+  if (remainingMs <= AUTH_URGENT_MS) return "expiring_urgent";
+  if (remainingMs <= AUTH_SOON_MS) {
+    if (initialLifetimeMs !== null && Number.isFinite(initialLifetimeMs) && initialLifetimeMs < AUTH_SOON_MS) {
+      return null;
+    }
+    return "expiring_soon";
+  }
+  return null;
+}
+function parseTimestampMs(value4) {
+  if (value4 instanceof Date) {
+    const ms3 = value4.getTime();
+    return Number.isNaN(ms3) ? null : ms3;
+  }
+  if (typeof value4 === "number" && Number.isFinite(value4)) {
+    return value4 > 0 && value4 < 1e12 ? value4 * 1e3 : value4;
+  }
+  if (typeof value4 !== "string" || value4.trim() === "") return null;
+  const ms2 = Date.parse(value4);
+  return Number.isNaN(ms2) ? null : ms2;
+}
+function asRecord2(value4) {
+  return value4 !== null && typeof value4 === "object" && !Array.isArray(value4) ? value4 : null;
+}
+function extractSessionSignedExpiryMs(session) {
+  for (const key of ["expiresAt", "expiry", "expirationTime"]) {
+    const parsed = parseTimestampMs(session[key]);
+    if (parsed !== null) return parsed;
+  }
+  if (typeof session.siwe !== "string") return null;
+  const match = session.siwe.match(/^Expiration Time:\s*(.+)$/im);
+  return match ? parseTimestampMs(match[1].trim()) : null;
+}
+function extractSessionIssuedAtMs(session) {
+  for (const key of ["issuedAt", "createdAt"]) {
+    const parsed = parseTimestampMs(session[key]);
+    if (parsed !== null) return parsed;
+  }
+  if (typeof session.siwe !== "string") return null;
+  const match = session.siwe.match(/^Issued At:\s*(.+)$/im);
+  return match ? parseTimestampMs(match[1].trim()) : null;
+}
+async function inspectLocalAuthCredentials(profile, options = {}) {
+  const nowMs = options.nowMs ?? Date.now();
+  const credentials = [];
+  const seenDelegations = /* @__PURE__ */ new Map();
+  try {
+    const rawSession = asRecord2(await ProfileManager.getSession(profile));
+    if (rawSession) {
+      const lease = liveStoredLease5(rawSession, nowMs);
+      const renewalReceipt = asRecord2(asRecord2(rawSession.renewal)?.receipt);
+      const hasLeaseAuthorization = typeof renewalReceipt?.leaseAuthorization === "string" && renewalReceipt.leaseAuthorization.trim().length > 0;
+      const leaseExpiryMs = lease !== void 0 ? parseTimestampMs(lease.expiresAt) : hasLeaseAuthorization ? parseTimestampMs(renewalReceipt?.leaseExpiresAt) : null;
+      const signedExpiryMs = extractSessionSignedExpiryMs(rawSession);
+      const effectiveExpiryMs = leaseExpiryMs ?? signedExpiryMs;
+      if (effectiveExpiryMs !== null) {
+        const leaseIssuedMs = leaseExpiryMs !== null ? parseTimestampMs(renewalReceipt?.issuedAt ?? renewalReceipt?.createdAt) : null;
+        const issuedMs = leaseIssuedMs ?? extractSessionIssuedAtMs(rawSession);
+        const initialLifetimeMs = issuedMs !== null && effectiveExpiryMs > issuedMs ? effectiveExpiryMs - issuedMs : null;
+        credentials.push({
+          domain: "session",
+          credentialId: "session",
+          expiresAtMs: effectiveExpiryMs,
+          initialLifetimeMs
+        });
+      }
+    }
+  } catch {
+  }
+  try {
+    const entries = await loadAdditionalDelegations(profile);
+    const { storedDelegationKind: storedDelegationKind2 } = await import("@tinycloud/operations/delegation-binding");
+    for (const raw of entries) {
+      if (storedDelegationKind2(raw) === "refused") continue;
+      const entry = asRecord2(raw);
+      const delegation = asRecord2(entry?.delegation);
+      const cid = typeof delegation?.cid === "string" ? delegation.cid.trim() : "";
+      if (!cid) continue;
+      let expiresAtMs = parseTimestampMs(delegation?.expiry ?? delegation?.expiresAt);
+      if (expiresAtMs === null) {
+        const header = asRecord2(delegation?.delegationHeader);
+        const auth = typeof header?.Authorization === "string" ? header.Authorization : void 0;
+        if (auth) {
+          const parsed = signedCompactUcanExpiry4(auth);
+          if (parsed) expiresAtMs = parsed.getTime();
+        }
+      }
+      if (expiresAtMs === null) continue;
+      const issuedMs = parseTimestampMs(entry?.addedAt ?? delegation?.issuedAt ?? delegation?.createdAt);
+      const initialLifetimeMs = issuedMs !== null && expiresAtMs > issuedMs ? expiresAtMs - issuedMs : null;
+      seenDelegations.set(cid, {
+        domain: "delegation",
+        credentialId: cid,
+        cid,
+        expiresAtMs,
+        initialLifetimeMs
+      });
+    }
+  } catch {
+  }
+  if (options.queryRemoteDelegations) {
+    try {
+      const remote = await options.queryRemoteDelegations();
+      for (const item of remote) {
+        const cid = typeof item.cid === "string" ? item.cid.trim() : "";
+        if (!cid) continue;
+        if (item.status === "revoked" || item.revokedAt) continue;
+        const expiresAtMs = parseTimestampMs(item.expiresAt ?? item.expiry);
+        if (expiresAtMs === null) continue;
+        const issuedMs = parseTimestampMs(item.issuedAt ?? item.createdAt);
+        const initialLifetimeMs = issuedMs !== null && expiresAtMs > issuedMs ? expiresAtMs - issuedMs : null;
+        if (!seenDelegations.has(cid)) {
+          seenDelegations.set(cid, {
+            domain: "delegation",
+            credentialId: cid,
+            cid,
+            expiresAtMs,
+            initialLifetimeMs
+          });
+        }
+      }
+    } catch (error) {
+      const code6 = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+      if (code6 !== "PERMISSION_DENIED" && code6 !== "AUTH_REQUIRED") {
+        options.onWarning?.("watch [auth]: skipped remote delegation check (unavailable)");
+      }
+    }
+  }
+  credentials.push(...seenDelegations.values());
+  return credentials;
+}
+function buildAuthWarningFeedCard(data, nowIso) {
+  const hash = createHash10("sha256").update(`${data.domain}:${data.profile}:${data.cid ?? "session"}:${data.expiresAt}`).digest("hex").slice(0, 16);
+  const title = data.domain === "session" ? `Session expires within 24 hours (${data.profile})` : `Delegation expires within 24 hours (${data.profile})`;
+  const targetLine = data.domain === "delegation" && data.cid ? `Delegation ${data.cid} for profile "${data.profile}" expires at ${data.expiresAt}.` : `The active session for profile "${data.profile}" expires at ${data.expiresAt}.`;
+  const actionLabel = data.domain === "session" ? "Renew with:" : "Inspect with:";
+  return {
+    cardId: `auth-expiry-${data.domain}-${hash}`,
+    revision: 1,
+    issuanceId: `auth-expiry-24h-${hash}`,
+    kind: "information",
+    needsResponse: false,
+    title,
+    body: `${targetLine}
+
+${actionLabel} \`${data.reauthCommand}\``,
+    urgency: 2,
+    createdAt: nowIso,
+    payload: {
+      summary: title,
+      expiresAt: data.expiresAt,
+      type: "alert"
+    }
+  };
+}
+function sleepAbortable(ms2, signal) {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve19) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve19();
+    };
+    const timer = setTimeout(done, ms2);
+    timer.unref?.();
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+function createAuthWatchSource(options) {
+  const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_AUTH_POLL_MS;
+  const now = options.now ?? (() => Date.now());
+  const checkProfileExists = options.profileExistsImpl ?? ((name) => ProfileManager.profileExists(name));
+  const publishCard = options.publishCardImpl ?? publishFeedCard2;
+  const publishWarningCardOnce = async (ctx, credential, data, nowIso) => {
+    if (!options.resolveFeedOutput) return;
+    const markerId = `auth-feed-card:${credential.domain}:${credential.credentialId}:${data.expiresAt}:expiring_soon`;
+    const existing = options.ledger.getEventState(ctx.recipient, markerId);
+    if (existing === "delivered" || existing === "unconfirmed") return;
+    let feedOutput;
+    try {
+      feedOutput = await options.resolveFeedOutput();
+    } catch {
+      ctx.onWarning("watch [auth]: skipped 24h feed warning card (feed output unavailable)");
+      return;
+    }
+    if (!feedOutput) return;
+    const prepared = options.ledger.prepareEvent({
+      recipient: ctx.recipient,
+      eventId: markerId,
+      source: "auth",
+      type: "auth.feed_warning_card",
+      thresholdBucket: "expiring_soon",
+      nowIso
+    });
+    if (prepared !== "prepared") return;
+    if (!options.ledger.claimEvent(ctx.recipient, markerId)) return;
+    try {
+      const card = buildAuthWarningFeedCard(data, nowIso);
+      const published = await publishCard(feedOutput, card);
+      if (published.ok) {
+        options.ledger.markDelivered(ctx.recipient, markerId, nowIso);
+      } else {
+        ctx.onWarning(`watch [auth]: skipped 24h feed warning card (${published.error.code})`);
+      }
+    } catch {
+      ctx.onWarning("watch [auth]: skipped 24h feed warning card (publish failed)");
+    }
+  };
+  const pollOnce = async (ctx) => {
+    const nowMs = now();
+    const nowIso = new Date(nowMs).toISOString();
+    const credentials = options.loadCredentialsImpl ? await options.loadCredentialsImpl() : await inspectLocalAuthCredentials(options.profile, {
+      nowMs,
+      queryRemoteDelegations: options.queryRemoteDelegations,
+      onWarning: ctx.onWarning
+    });
+    for (const credential of credentials) {
+      if (ctx.signal.aborted) break;
+      const bucket = classifyExpiryBucket(credential.expiresAtMs, nowMs, credential.initialLifetimeMs);
+      if (bucket === null) continue;
+      const expiresAtIso = new Date(credential.expiresAtMs).toISOString();
+      const remainingSec = Math.max(0, Math.floor((credential.expiresAtMs - nowMs) / 1e3));
+      const quotedProfile = `'${safeInline(options.profile).replace(/'/g, "'\\''")}'`;
+      const reauthCommand = credential.domain === "session" ? `${CLI_NAME40} --profile ${quotedProfile} auth login` : `${CLI_NAME40} --profile ${quotedProfile} auth grants list`;
+      const type = credential.domain === "session" ? bucket === "expired" ? "auth.session_expired" : "auth.session_expiring" : bucket === "expired" ? "auth.delegation_expired" : "auth.delegation_expiring";
+      const data = {
+        domain: credential.domain,
+        profile: options.profile,
+        ...credential.cid ? { cid: credential.cid } : {},
+        expiresAt: expiresAtIso,
+        remainingSec,
+        bucket,
+        reauthCommand
+      };
+      await ctx.emit({
+        id: `auth:${credential.domain}:${credential.credentialId}:${expiresAtIso}:${bucket}`,
+        type,
+        occurredAt: nowIso,
+        thresholdBucket: bucket,
+        data
+      });
+      if (bucket === "expiring_soon") {
+        await publishWarningCardOnce(ctx, credential, data, nowIso);
+      }
+    }
+    options.ledger.setCursor("auth", options.profile, nowIso, nowIso);
+  };
+  return {
+    name: "auth",
+    async preflight() {
+      const exists = await checkProfileExists(options.profile);
+      if (!exists) {
+        return {
+          configured: false,
+          reason: `Profile "${options.profile}" is not initialized. Run \`${CLI_NAME40} init\` first.`
+        };
+      }
+      return { configured: true, summary: "auth" };
+    },
+    async start(ctx) {
+      await pollOnce(ctx);
+      if (ctx.once) return;
+      while (!ctx.signal.aborted) {
+        await sleepAbortable(pollIntervalMs, ctx.signal);
+        if (ctx.signal.aborted) break;
+        await pollOnce(ctx);
+      }
+    }
+  };
+}
+
+// src/watch/sources/courier.ts
+import { existsSync as existsSync6, lstatSync as lstatSync4 } from "fs";
+import { homedir as homedir7 } from "os";
+import { join as join33, resolve as resolve17 } from "path";
+
+// src/lib/courier-loader.ts
+async function loadCourierEntry() {
+  const load = new Function("specifier", "return import(specifier)");
+  const specifier = import.meta.url.endsWith(".ts") ? new URL("../courier-entry.ts", import.meta.url).href : new URL("./courier-entry.js", import.meta.url).href;
+  return load(specifier);
+}
+
+// src/watch/sources/courier.ts
+init_safe_text();
+function resolveCourierHomeDir(courierHome, env = process.env) {
+  if (courierHome !== void 0) {
+    const trimmed = assertCleanValue(courierHome, "--courier-home").trim();
+    return trimmed.length > 0 ? resolve17(trimmed) : null;
+  }
+  const fromEnv = env.COURIER_HOME?.trim();
+  if (fromEnv) {
+    return resolve17(assertCleanValue(fromEnv, "COURIER_HOME"));
+  }
+  const home = env.HOME?.trim() || homedir7();
+  return home ? resolve17(join33(home, ".courier")) : null;
+}
+function defaultCourierConfigured(courierHome) {
+  try {
+    const profileFile = join33(courierHome, "profile.json");
+    if (!existsSync6(profileFile)) return false;
+    const info = lstatSync4(profileFile);
+    return !info.isSymbolicLink() && info.isFile();
+  } catch {
+    return false;
+  }
+}
+function createCourierWatchSource(options = {}) {
+  const env = options.env ?? process.env;
+  const checkConfigured = options.isConfiguredImpl ?? defaultCourierConfigured;
+  return {
+    name: "courier",
+    async preflight() {
+      const home = resolveCourierHomeDir(options.courierHome, env);
+      if (!home || !checkConfigured(home)) {
+        return {
+          configured: false,
+          reason: `Courier profile is not configured${home ? ` at ${home}` : ""}. Initialize Courier with \`tinycloud courier init\` or pass --courier-home <dir>.`
+        };
+      }
+      return { configured: true, summary: "courier" };
+    },
+    async start(ctx) {
+      const home = resolveCourierHomeDir(options.courierHome, env);
+      if (!home) {
+        throw new Error("Courier home directory is not configured");
+      }
+      const watchImpl = options.watchCourierImpl ?? (await loadCourierEntry()).watchCourierEvents;
+      await watchImpl({
+        courierHome: home,
+        once: ctx.once,
+        signal: ctx.signal,
+        onWarning: (line) => ctx.onWarning(safeInline(line)),
+        onEvent: async (ev) => {
+          const safePeer = safeInline(ev.peer);
+          await ctx.emit({
+            id: `courier:${safePeer}:${ev.thread}:${ev.eventId}`,
+            type: ev.type,
+            data: {
+              kind: ev.kind,
+              peer: safePeer,
+              thread: ev.thread,
+              count: ev.count,
+              eventId: ev.eventId
+            }
+          });
+        }
+      });
+    }
+  };
+}
+
+// src/watch/sources/feed.ts
+import { join as join34 } from "path";
+import {
+  feedResourceNames as feedResourceNames3,
+  listenFeedResponses as listenFeedResponses2,
+  projectFeedResponseNotification as projectFeedResponseNotification2
+} from "@tinycloud/sdk-services/feed";
+init_errors();
+var FEED_PREFIX3 = "xyz.tinycloud.tinychat/feed";
+function createEphemeralFeedHandoffDb() {
+  const rows = /* @__PURE__ */ new Map();
+  const key = (responseId, recipient) => `${String(recipient)}\0${String(responseId)}`;
+  return {
+    async query(sql2, params = []) {
+      const normalized = sql2.trim().toUpperCase();
+      if (normalized.startsWith("SELECT RESPONSE_JSON, STATE FROM FEED_HANDOFFS")) {
+        const entry = rows.get(key(params[0], params[1]));
+        const out = entry ? [[entry.responseJson, entry.state]] : [];
+        return { ok: true, data: { columns: ["response_json", "state"], rows: out, rowCount: out.length } };
+      }
+      return { ok: true, data: { columns: [], rows: [], rowCount: 0 } };
+    },
+    async execute(sql2, params = []) {
+      const normalized = sql2.trim().toUpperCase();
+      if (normalized.startsWith("CREATE TABLE")) {
+        return { ok: true, data: { changes: 0, lastInsertRowId: null } };
+      }
+      if (normalized.startsWith("INSERT INTO FEED_HANDOFFS")) {
+        const k = key(params[0], params[1]);
+        if (!rows.has(k)) {
+          rows.set(k, { responseJson: String(params[2] ?? ""), state: "prepared" });
+          return { ok: true, data: { changes: 1, lastInsertRowId: null } };
+        }
+        return { ok: true, data: { changes: 0, lastInsertRowId: null } };
+      }
+      if (normalized.startsWith("UPDATE FEED_HANDOFFS SET STATE = 'UNCONFIRMED'")) {
+        const k = key(params[0], params[1]);
+        const entry = rows.get(k);
+        if (entry && entry.state === "prepared") {
+          entry.state = "unconfirmed";
+          return { ok: true, data: { changes: 1, lastInsertRowId: null } };
+        }
+        return { ok: true, data: { changes: 0, lastInsertRowId: null } };
+      }
+      if (normalized.startsWith("UPDATE FEED_HANDOFFS SET STATE = 'DELIVERED'")) {
+        const k = key(params[0], params[1]);
+        const entry = rows.get(k);
+        if (entry && entry.state === "unconfirmed") {
+          entry.state = "delivered";
+          return { ok: true, data: { changes: 1, lastInsertRowId: null } };
+        }
+        return { ok: true, data: { changes: 0, lastInsertRowId: null } };
+      }
+      return { ok: true, data: { changes: 0, lastInsertRowId: null } };
+    },
+    async batch(statements) {
+      const results = [];
+      for (const statement of statements) {
+        const res = await this.execute(statement.sql, statement.params);
+        if (!res.ok) return res;
+        results.push(res.data);
+      }
+      return { ok: true, data: { results } };
+    }
+  };
+}
+function createFeedWatchSource(options) {
+  const listen = options.listenImpl ?? listenFeedResponses2;
+  const checkCardMd = options.cardMdImpl ?? cardMdOrDefaultForPublish;
+  const runAutoAck = options.autoAckImpl ?? autoAckFeedResponse;
+  return {
+    name: "feed",
+    async preflight() {
+      const agent = options.agent?.trim();
+      if (!agent) {
+        return {
+          configured: false,
+          reason: "Feed source requires --agent <token> (for example: tinycloud watch --agent my-agent --recipient r1)"
+        };
+      }
+      const names = feedResourceNames3(FEED_PREFIX3, agent);
+      if (!names.ok) {
+        throw cliErrorFromService(names.error);
+      }
+      return { configured: true, summary: `feed(${agent})` };
+    },
+    async start(ctx) {
+      const agent = options.agent.trim();
+      const legacyPath = options.legacyLedgerPath ?? join34(options.profileDir, `feed-${agent}.sqlite`);
+      const importOutcome = await importLegacyFeedLedger({
+        ledger: options.ledger,
+        legacyPath,
+        agent,
+        recipient: ctx.recipient,
+        stopAt: options.profileDir
+      });
+      if (!importOutcome.skipped && importOutcome.imported > 0) {
+        ctx.onWarning(`watch [feed]: imported ${importOutcome.imported} prior feed handoff record(s) from ${legacyPath}`);
+      }
+      const runtime = await options.resolveContext();
+      const ephemeralHandoff = createEphemeralFeedHandoffDb();
+      await listen({
+        responses: runtime.responses,
+        handoff: ephemeralHandoff,
+        recipient: ctx.recipient,
+        hooks: runtime.hooks,
+        once: ctx.once,
+        subscription: {
+          space: runtime.space,
+          service: "sql",
+          pathPrefix: runtime.resources.responseResource
+        },
+        signal: ctx.signal,
+        deliver: async (response) => {
+          const projected = projectFeedResponseNotification2(response);
+          const deliveryState = await ctx.emit({
+            id: `feed:${agent}:${projected.responseId}`,
+            type: "feed.response",
+            occurredAt: projected.createdAt,
+            data: projected
+          });
+          if (typeof projected.sequence === "number" && Number.isFinite(projected.sequence)) {
+            options.ledger.setCursor("feed", agent, String(projected.sequence));
+          }
+          if (deliveryState === "delivered" && options.autoAck === true) {
+            await runAutoAck(runtime.output, ctx.recipient, projected, {
+              onWarning: ctx.onWarning
+            });
+          }
+          return deliveryState === "unconfirmed" ? "unconfirmed" : "delivered";
+        },
+        onWarning: (line) => ctx.onWarning(line),
+        onWake: async () => {
+          try {
+            const { changed } = await checkCardMd(runtime.responses, options.profileDir, agent);
+            if (changed) {
+              ctx.onWarning(cardMdChangedText(changed));
+              await ctx.emit({
+                id: `feed:${agent}:card-md:${changed.version}`,
+                type: "feed.card_md_changed",
+                data: {
+                  agent,
+                  version: changed.version,
+                  ...changed.default === true ? { default: true } : {}
+                }
+              });
+            }
+          } catch {
+          }
+        }
+      });
+    }
+  };
+}
+
+// src/commands/watch.ts
+function registerWatchCommand(program) {
+  program.command("watch").description("Watch feed responses, Courier metadata events, and credential expiry on a unified stream").addHelpText("after", `
+Unified profile-level watcher for TinyCloud feed responses, Courier peer/approval metadata,
+and local session/delegation expiry alerts. Each source runs inside its own isolated trust
+domain ($TC_HOME vs $COURIER_HOME); credentials and grants are never merged across sources.
+
+Without --sources, configured sources for the active profile are auto-included and logged
+on stderr (Watching sources: ...). Explicitly naming an unconfigured source via --sources
+fails fast with setup guidance.
+
+Events use a versioned JSON envelope (schemaVersion: 1) delivered to stdout JSONL, a
+non-shell --runner JSON argv array, or a signed HTTPS/loopback --webhook (--webhook-format
+standard|openbot). A durable 0600 SQLite ledger (watch-<recipient>.sqlite) deduplicates
+delivery at-most-once using metadata keys only, and non-destructively imports prior
+feed-<agent>.sqlite handoffs once on first run.
+
+Auth monitoring is read-only (startup + 15-minute poll) and emits at most three milestones
+per credential (24h expiring_soon, 2h expiring_urgent, expired). For 24h milestones, when
+a feed output is configured via --agent, one metadata-only information warning card is also
+published to the feed (at most once per milestone).
+
+--install-service, --uninstall-service, and --service-status manage background systemd user
+or launchd supervision (--dry-run prints the unit/plist without writing; stdout-only and
+--once installs are refused). \`${CLI_NAME41} feed watch\` remains available as a single-agent alias.
+`).option("--sources <list>", "Comma-separated watch sources: feed,courier,auth (default: auto-include configured)").option("--agent <token>", "Stable owner-scoped agent token for the feed source (and 24h auth warning cards)").option("--space <name|uri>", "Owner space containing the feed resources", "applications").option("--courier-home <dir>", "Override Courier home directory (default: $COURIER_HOME or ~/.courier)").option("--recipient <id>", "Stable runtime recipient identity used by the watch ledger (default: active profile)").option("--runner <json>", `JSON argv array run once per event, e.g. '["node","handler.js"]' (default: stdout JSONL)`).option("--webhook <url>", "HTTPS webhook URL (or local loopback HTTP) to POST signed envelopes; mutually exclusive with --runner").option("--webhook-secret-file <path>", "UTF-8 owner-only file containing the webhook HMAC signing secret (required with --webhook)").option("--webhook-format <format>", "Webhook signing header format: standard or openbot (default: standard; requires --webhook)").option("--auto-ack", "Record an idempotent acknowledged handling receipt after each feed response is durably delivered").option("--once", "Exit after the first pass across active sources").option("--handoff <path>", "Durable local SQLite watch ledger path (default: profile watch-<recipient>.sqlite)").option("--install-service", "Install and start a background systemd user or launchd service (requires --runner or --webhook)").option("--uninstall-service", "Stop and remove the background service unit/plist without deleting local state").option("--service-status", "Report read-only background service status").option("--dry-run", "Print the service unit/plist and commands without writing files or changing daemons").option("--service-name <name>", "Custom service name (lowercase alphanumeric and hyphens, max 32 chars)").action(async (options, command) => {
+    let ledger;
+    const abort = new AbortController();
+    const stop = () => abort.abort();
+    const alive = setInterval(() => {
+    }, 6e4);
+    try {
+      const serviceAction = resolveWatchServiceAction({
+        installService: options.installService,
+        uninstallService: options.uninstallService,
+        serviceStatus: options.serviceStatus,
+        dryRun: options.dryRun,
+        once: options.once,
+        runner: options.runner,
+        webhook: options.webhook
+      });
+      const requestedSources = options.sources !== void 0 ? parseWatchSources(String(options.sources)) : void 0;
+      if (options.recipient !== void 0 && String(options.recipient).trim() === "") {
+        throw new CLIError("INVALID_INPUT", "--recipient must not be empty", ExitCode.USAGE_ERROR);
+      }
+      const webhook = await resolveFeedWebhookConfig({
+        runner: options.runner,
+        webhook: options.webhook,
+        webhookSecretFile: options.webhookSecretFile,
+        webhookFormat: options.webhookFormat
+      });
+      const runner = options.runner === void 0 ? void 0 : parseFeedRunner(options.runner);
+      const globals = command.optsWithGlobals();
+      const resolvedProfile = await ProfileManager.resolveContext(globals, { storedSession: "unused" });
+      const profileDir = namedProfilePath5(resolvedProfile.profile);
+      const recipient = assertCleanValue(
+        options.recipient !== void 0 ? String(options.recipient).trim() : resolvedProfile.profile,
+        "--recipient"
+      );
+      const handoffPath = resolve18(
+        options.handoff ?? join35(profileDir, `watch-${sanitizeWatchFilenameToken(recipient)}.sqlite`)
+      );
+      const resolvedCourierHome = options.courierHome !== void 0 ? resolveCourierHomeDir(String(options.courierHome)) : void 0;
+      if (serviceAction !== void 0) {
+        clearInterval(alive);
+        const serviceName = options.serviceName !== void 0 ? validateServiceName(String(options.serviceName)) : defaultWatchServiceName(resolvedProfile.profile, options.recipient ? recipient : void 0);
+        const logFile = join35(profileDir, `watch-${serviceName}.log`);
+        const deliveryMode = webhook !== void 0 ? "webhook" : runner !== void 0 ? "runner" : void 0;
+        if (serviceAction === "install") {
+          if (!await ProfileManager.profileExists(resolvedProfile.profile)) {
+            throw new CLIError(
+              "PROFILE_NOT_FOUND",
+              `Profile "${resolvedProfile.profile}" is not initialized. Run \`${CLI_NAME41} init\` first.`
+            );
+          }
+          if (options.agent !== void 0) {
+            const names = feedResourceNames4(FEED_PREFIX3, String(options.agent));
+            if (!names.ok) throw cliErrorFromService(names.error);
+          }
+          const dummyLedger = {};
+          await resolveActiveWatchSources({
+            requested: requestedSources,
+            sources: [
+              createFeedWatchSource({
+                profileDir,
+                agent: options.agent ? String(options.agent) : void 0,
+                ledger: dummyLedger,
+                resolveContext: async () => {
+                  throw new Error("unreachable during preflight");
+                }
+              }),
+              createCourierWatchSource({ courierHome: resolvedCourierHome ?? void 0 }),
+              createAuthWatchSource({ profile: resolvedProfile.profile, ledger: dummyLedger })
+            ]
+          });
+          const entryScript = process.argv[1];
+          if (!entryScript) {
+            throw new CLIError("INVALID_INPUT", "Cannot resolve CLI entrypoint path for service installation", ExitCode.USAGE_ERROR);
+          }
+          const argv = buildUnifiedWatchArgv({
+            execPath: process.execPath,
+            entryScript: resolve18(entryScript),
+            profile: resolvedProfile.profile,
+            host: globals.host,
+            retry: globals.retry,
+            sources: requestedSources,
+            agent: options.agent ? String(options.agent) : void 0,
+            space: options.agent ? String(options.space ?? "applications") : void 0,
+            courierHome: resolvedCourierHome ?? void 0,
+            recipient,
+            handoffPath,
+            runnerArgv: runner,
+            webhookUrl: webhook?.url,
+            webhookSecretFile: options.webhookSecretFile ? resolve18(String(options.webhookSecretFile)) : void 0,
+            webhookFormat: options.webhookFormat ? String(options.webhookFormat) : void 0,
+            autoAck: options.autoAck === true
+          });
+          const result = installWatchService({
+            spec: {
+              argv,
+              cwd: profileDir,
+              // tinycloudHomePath() joins ".tinycloud" onto TC_HOME, so pass dirname(CONFIG_DIR).
+              env: buildWatchServiceEnv(process.env, dirname20(CONFIG_DIR), {
+                courierHome: resolvedCourierHome ?? void 0
+              }),
+              logFile,
+              name: serviceName
+            },
+            profileDir,
+            handoffPath,
+            deliveryMode,
+            dryRun: options.dryRun === true,
+            namespace: WATCH_SERVICE_NAMESPACE
+          });
+          output(
+            result,
+            () => result.dryRun ? result.plan ?? "" : `Installed service ${result.serviceName} (${result.file}). Logs: ${result.logFile}`
+          );
+          if (!result.dryRun && result.platform === "linux" && result.lingerEnabled === false) {
+            process.stderr.write(`${linuxLingerNotice()}
+`);
+          }
+          return;
+        }
+        if (serviceAction === "uninstall") {
+          const result = uninstallWatchService({
+            serviceName,
+            handoffPath,
+            logFile,
+            dryRun: options.dryRun === true,
+            namespace: WATCH_SERVICE_NAMESPACE
+          });
+          output(
+            result,
+            () => result.dryRun ? result.plan ?? "" : result.removed ? `Removed service ${result.serviceName} (${result.file}). Kept local watch ledger at ${result.handoffPath}.` : `Service ${result.serviceName} was not installed. Kept local watch ledger at ${result.handoffPath}.`
+          );
+          return;
+        }
+        const status = getWatchServiceStatus({
+          serviceName,
+          handoffPath,
+          logFile,
+          ...deliveryMode ? { deliveryMode } : {},
+          namespace: WATCH_SERVICE_NAMESPACE
+        });
+        output(status, () => [
+          `Service: ${status.serviceName} (${status.unit})`,
+          `Installed: ${status.installed ? "yes" : "no"} (${status.file})`,
+          `Running: ${status.running ? "yes" : "no"} (${status.activeState}${status.pid ? `, pid ${status.pid}` : ""})`,
+          `Handoff: ${status.handoffPath}`,
+          `Log: ${status.logFile}`,
+          ...status.lingerEnabled !== void 0 ? [`Linger: ${status.lingerEnabled === null ? "unknown" : status.lingerEnabled ? "enabled" : "disabled"}`] : []
+        ].join("\n"));
+        if (status.installed && status.platform === "linux" && status.lingerEnabled === false) {
+          process.stderr.write(`${linuxLingerNotice()}
+`);
+        }
+        return;
+      }
+      const directory = await ProfileManager.ensureProfileDir(resolvedProfile.profile);
+      const profileConfig = await ProfileManager.getProfile(resolvedProfile.profile).catch(() => null);
+      ledger = await openWatchLedger(handoffPath, {
+        profile: resolvedProfile.profile,
+        spaceId: profileConfig?.spaceId,
+        stopAt: directory
+      });
+      let cachedNode;
+      const getAuthenticatedNode = () => {
+        if (!cachedNode) {
+          cachedNode = (async () => {
+            const ctx = await ProfileManager.resolveContext(globals);
+            return ensureAuthenticated(ctx);
+          })();
+        }
+        return cachedNode;
+      };
+      let cachedFeedContext;
+      const resolveFeedRuntimeContext = () => {
+        if (!cachedFeedContext) {
+          cachedFeedContext = (async () => {
+            const node = await getAuthenticatedNode();
+            const space = await resolveFeedSpace(node.spaceId, String(options.space ?? "applications"), resolvedProfile.profile);
+            if (!space) throw new CLIError("INVALID_INPUT", "Feed requires an explicit owner space", ExitCode.USAGE_ERROR);
+            const names = feedResourceNames4(FEED_PREFIX3, String(options.agent));
+            if (!names.ok) throw cliErrorFromService(names.error);
+            const sql2 = node.sqlForSpace(space);
+            return {
+              space,
+              resources: names.data,
+              output: sql2.db(names.data.outputResource),
+              responses: sql2.db(names.data.responseResource),
+              hooks: node.hooks
+            };
+          })();
+        }
+        return cachedFeedContext;
+      };
+      const queryRemoteDelegations = async () => {
+        const node = await getAuthenticatedNode();
+        const account = node.account;
+        if (typeof account?.delegations?.query !== "function") return [];
+        const result = await account.delegations.query({ direction: "all" });
+        if (Array.isArray(result)) return result;
+        if (result && typeof result === "object" && "delegations" in result && Array.isArray(result.delegations)) {
+          return result.delegations;
+        }
+        return [];
+      };
+      const feedSource = createFeedWatchSource({
+        profileDir: directory,
+        agent: options.agent ? String(options.agent) : void 0,
+        autoAck: options.autoAck === true,
+        ledger,
+        resolveContext: resolveFeedRuntimeContext
+      });
+      const courierSource = createCourierWatchSource({
+        courierHome: resolvedCourierHome ?? void 0
+      });
+      const authSource = createAuthWatchSource({
+        profile: resolvedProfile.profile,
+        ledger,
+        queryRemoteDelegations,
+        resolveFeedOutput: options.agent ? async () => (await resolveFeedRuntimeContext()).output : void 0
+      });
+      process.on("SIGINT", stop);
+      process.on("SIGTERM", stop);
+      const sink = createWatchSink({ webhook, runner });
+      await runWatchCoordinator({
+        profile: resolvedProfile.profile,
+        recipient,
+        sources: [feedSource, courierSource, authSource],
+        requestedSources,
+        ledger,
+        sink,
+        once: options.once === true,
+        signal: abort.signal
+      });
+    } catch (error) {
+      return handleError(error);
+    } finally {
+      clearInterval(alive);
+      process.off("SIGINT", stop);
+      process.off("SIGTERM", stop);
+      ledger?.close();
+    }
+  });
+}
+
 // src/command-registry.ts
 function registerTinyCloudCommands(program) {
   registerInitCommand(program);
@@ -57487,6 +61339,7 @@ function registerTinyCloudCommands(program) {
   registerStatusCommand(program);
   registerAccountCommand(program);
   registerBugReportCommand(program);
+  registerWatchCommand(program);
 }
 export {
   registerTinyCloudCommands

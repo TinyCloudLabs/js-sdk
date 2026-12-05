@@ -116,6 +116,7 @@ export function createHostedMcpApp(config: HostedMcpConfig): HostedMcpApp {
       nativeServiceCredential: undefined,
       stateDir: join(config.stateDir, prefix),
       approvalPath: connectUrl.pathname,
+      requesterLabel: prefix,
     }, restrictedUrl, "public", statusFor(restrictedUrl), ANNOTATION_TITLE_PREFIXES.has(prefix), limits);
     surfaces.push(restricted);
     for (const owned of [
@@ -202,8 +203,8 @@ function createHostedSurface(
           refuseTool(limits, subject, tool.name, tool.destructive),
       } : {}),
       ...(nativeOwner === undefined ? {
-        transformOperationResult: (result: unknown, invocation: McpOperationInvocation) =>
-          store.decorateAuthorityResult(subject, ownerDids, result, invocation),
+        transformOperationResult: (result: unknown, invocation: McpOperationInvocation, acceptedNodeInvocation: boolean) =>
+          store.decorateAuthorityResult(subject, ownerDids, result, invocation, acceptedNodeInvocation),
       } : {}),
     }, validator);
     if (nativeOwner === undefined) registerConnectTool(server, validator, store, identity, surface, annotationTitles, limits);
@@ -595,6 +596,7 @@ function registerConnectTool(
       ...(surface === "hosted" ? { sessionDid: { type: "string" } } : {}),
       approvalUrl: { type: "string", format: "uri" },
       expiresAt: { type: "string", format: "date-time" },
+      finishing: { type: "boolean" },
     },
     required: surface === "hosted" ? ["connected", "sessionDid"] : ["connected"],
     additionalProperties: false,
@@ -628,17 +630,24 @@ function registerConnectTool(
         if (status.connected) {
           code = "ok";
           text = "TinyCloud is connected.";
+        } else if (status.finishing === true) {
+          code = "approval_finishing";
+          text = status.approvalReceived === true
+            ? "TinyCloud has your approval and is still finishing setup with the node. Call this tool again in a few seconds; do not open another link."
+            : "TinyCloud is still confirming the session. Call tinycloud_connect again in a few seconds; do not open another link.";
         } else if (status.approvalUrl === undefined) {
           code = "unavailable";
           text = "TinyCloud is unavailable. Call this tool again shortly.";
         } else {
           code = "authority_required";
-          text = `TinyCloud approval is required. Open ${status.approvalUrl}, then call this tool again. This link expires at ${status.expiresAt}.`;
+          text = `TinyCloud approval is required. Open ${status.approvalUrl}, then call this tool again. If the owner has already approved, wait a few seconds and call this tool again with the same link; a new one is not needed. This link expires at ${status.expiresAt}.`;
         }
-        const visibleStatus = surface === "hosted" ? status : {
+        const { approvalReceived: _cause, ...hostedStatus } = status;
+        const visibleStatus = surface === "hosted" ? hostedStatus : {
           connected: status.connected,
           ...(status.approvalUrl === undefined ? {} : { approvalUrl: status.approvalUrl }),
           ...(status.expiresAt === undefined ? {} : { expiresAt: status.expiresAt }),
+          ...(status.finishing === undefined ? {} : { finishing: status.finishing }),
         };
         return {
           content: [{ type: "text" as const, text }],

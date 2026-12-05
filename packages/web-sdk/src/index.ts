@@ -3,6 +3,7 @@ export { sharePlacementCore as __sharePlacementCore } from "./share-placement-co
 // Main class and config
 export {
   TinyCloudWeb,
+  type AccountSetupPendingEvent,
   type Config,
   type RuntimePermissionSigner,
   type ShareReceiveResult,
@@ -10,7 +11,11 @@ export {
   type SessionRestoreStatus,
 } from "./modules/tcw";
 export type { TinyCloudUI, UiConfig, UiPosition } from "./ui";
-export type { RegistryPublishOutcome } from "./registry-publish";
+export type {
+  OwnerRegistryRecordState,
+  RegistryPublishOutcome,
+  RegistryRepairOutcome,
+} from "./registry-publish";
 export {
   establishOpenKeySession,
   type EstablishOpenKeySessionOptions,

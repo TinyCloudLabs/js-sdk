@@ -169,10 +169,17 @@ const argv = process.argv.slice(2);
 // attached values (-Hurl, --host=url), separate values and `--`.
 const globalLongOptionsWithValues: Record<string, true> = { "--profile": true, "--host": true };
 const globalShortOptionsWithValues: Record<string, true> = { p: true, H: true };
-function firstCommandToken(values: readonly string[]): string | undefined {
+function commandTokens(values: readonly string[], limit = 2): string[] {
+  const tokens: string[] = [];
   for (let index = 0; index < values.length; index += 1) {
     const value = values[index]!;
-    if (value === "--") return values[index + 1];
+    if (value === "--") {
+      for (const trailing of values.slice(index + 1)) {
+        tokens.push(trailing);
+        if (tokens.length >= limit) break;
+      }
+      break;
+    }
     if (value.startsWith("--")) {
       if (globalLongOptionsWithValues[value]) index += 1;
       continue;
@@ -185,9 +192,10 @@ function firstCommandToken(values: readonly string[]): string | undefined {
       }
       continue;
     }
-    return value;
+    tokens.push(value);
+    if (tokens.length >= limit) break;
   }
-  return undefined;
+  return tokens;
 }
 program.addHelpText("before", () => `${theme.label("Version:")} ${theme.value(version)}\n`);
 
@@ -209,7 +217,7 @@ ${theme.muted("Repo:")} ${theme.accent("https://github.com/tinycloudlabs/web-sdk
 `;
 });
 
-const commandToken = firstCommandToken(argv);
+const [commandToken, subcommandToken] = commandTokens(argv, 2);
 setDiagnosticCommandContext({
   command: commandToken ?? "unknown",
   args: argv,
@@ -281,7 +289,16 @@ function pinnedHere(): boolean {
 // prunes it nor switches away from the version a running Courier uses (TC-4276). The verified kind counts even where
 // the path guess misses the install, and a guessed one counts before the first verification, so no Courier the
 // updater could act on runs unleased.
-if (selfUpdating && (argv[0] === "courier" || version !== base.version)) {
+const isFeedWatchDaemon = commandToken === "feed"
+  && subcommandToken === "watch"
+  && !argv.includes("--install-service")
+  && !argv.includes("--uninstall-service")
+  && !argv.includes("--service-status");
+const isUnifiedWatchDaemon = commandToken === "watch"
+  && !argv.includes("--install-service")
+  && !argv.includes("--uninstall-service")
+  && !argv.includes("--service-status");
+if (selfUpdating && (argv[0] === "courier" || isFeedWatchDaemon || isUnifiedWatchDaemon || version !== base.version)) {
   writeLease(base.root, { version, courier: argv[0] === "courier" });
 }
 

@@ -252,7 +252,12 @@ import {
 import { RequestLog, observeReplicaReads, readOnlyRequestLog } from "@tinycloud/sdk-services/telemetry/requestLog";
 import { parseEncryptionResource } from "@tinycloud/sdk-services/encryption/resource";
 import type { NamedKeyClient } from "./encryption-keys";
-import { NodeUserAuthorization, type PreparedOpenKeyAuthorization, type SpaceHosting } from "./authorization/NodeUserAuthorization";
+import {
+  hostedOwnerProofRefusal,
+  NodeUserAuthorization,
+  type PreparedOpenKeyAuthorization,
+  type SpaceHosting,
+} from "./authorization/NodeUserAuthorization";
 import { refuseCaveated } from "./authorization/caveatRefusal";
 import type { SignStrategy } from "./authorization/strategies";
 import { AccountService } from "./account/AccountService";
@@ -924,6 +929,8 @@ export interface TinyCloudNodeConfig {
   host?: string;
   /** Build a developer request log (sanitized, in-memory, bounded). Off by default. */
   requestLog?: boolean;
+  /** Observe successful signed data invocations without exposing credentials or response bodies. */
+  onAcceptedInvocation?: () => void;
   /** TinyCloud location registry URL. Default: https://registry.tinycloud.xyz. */
   tinycloudRegistryUrl?: string | null;
   /** Host hints for genuine no-entry onboarding. Never used for registered or unavailable owners. */
@@ -1696,6 +1703,15 @@ export class TinyCloudNode {
     return this._bootstrapStatus;
   }
 
+  /**
+   * True while the session stands on the hosted-owner proof (TC-4082): the registry had no record for the owner and
+   * the default node showed it hosts their own space. The owner may use this app, but has no account record yet;
+   * an app may offer them setup. A registered owner's session, or no session, is false.
+   */
+  get accountSetupPending(): boolean {
+    return this.auth?.activeHostedOwnerProof()?.status === "proven";
+  }
+
   private _freshEncryptionNetworkCreated = false;
 
   /** Whether the last sign-in's fresh account bootstrap created its encryption network. */
@@ -1985,7 +2001,7 @@ export class TinyCloudNode {
     }
     auth.failHostedOwnerProof(proof, true);
     throw outcome === "refused" || outcome === "no-read"
-      ? new AccountSetupRequiredError()
+      ? hostedOwnerProofRefusal()
       : new NodeNotRespondingError([proof.host], new Error("The hosted-space check did not answer."));
   }
 
@@ -2487,6 +2503,7 @@ export class TinyCloudNode {
           if (response.status === 403 || response.status === 503) {
             this.throwRegistryRefusal(response.status, await response.clone().text());
           }
+          this.reportAcceptedInvocation(url, init, response);
           return response;
         } catch (error) {
           if (routingFailure(error)) throw error;
@@ -2587,8 +2604,19 @@ export class TinyCloudNode {
       const signal = init?.signal ? AbortSignal.any([init.signal, graph.signal]) : graph.signal;
       const response = await globalThis.fetch(url, { ...init, signal });
       graph.assertActive();
+      this.reportAcceptedInvocation(url, init, response);
       return response;
     };
+  }
+
+  private reportAcceptedInvocation(url: string, init: Parameters<FetchFunction>[1], response: Response): void {
+    const observe = this.config.onAcceptedInvocation;
+    if (observe === undefined || !response.ok || init?.method !== "POST") return;
+    try {
+      if (new URL(url).pathname === "/invoke" && new Headers(init.headers).has("Authorization")) observe();
+    } catch {
+      // A failing observer must not turn an accepted response into a failure.
+    }
   }
 
   /** A resource-specific transport bound to the current service graph. */

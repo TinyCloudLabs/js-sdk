@@ -15,6 +15,7 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { serializeDelegation, NodeWasmBindings, TinyCloudNode, type TinyCloudSession } from "@tinycloud/node-sdk";
 
 import { RemoteTenantStore } from "./remote-store.js";
+import { deriveRequesterKey } from "./requester-keys.js";
 import { createHostedMcpApp, type HostedMcpApp } from "./http.js";
 import { registerMcpFixtureServer, resetMcpRegistryFixture } from "./test-support/registry-fixture.mjs";
 import {
@@ -34,6 +35,7 @@ import {
 
 const resources: Array<() => Promise<void>> = [];
 const nodeBinary = process.env.TC_MCP_TEST_NODE;
+const STATE_SECRET = "test-secret-that-is-at-least-thirty-two-bytes";
 /** The running test's fake OpenKey, installed with its first hosted server. */
 let openkey: FakeOpenKey | undefined;
 
@@ -171,6 +173,38 @@ test("official Streamable HTTP client authenticates and starts delegated setup",
   expect(await exists(join(stateDir, "tenants", tenantId!, ".tinycloud/profiles/agent/session.json"))).toBe(false);
 }, 60_000);
 
+for (const [surface, resourcePath] of [["hosted", undefined], ["public", "/chatgpt/mcp"]] as const) {
+  test(`${surface}: tinycloud_connect says an approval being finished is not a new link to open`, async () => {
+    const { client } = await startHostedMcp({
+      nodeHost: "https://node.tinycloud.test",
+      ownerDids: ["did:pkh:eip155:1:0x1111111111111111111111111111111111111111"],
+      ...(resourcePath === undefined ? {} : { resourcePath }),
+    });
+    const sessionDid = "did:key:z6MkfinishingFinishingFinishingFinishingFinish1";
+    const finishing = spyOn(RemoteTenantStore.prototype, "connectStatus")
+      .mockResolvedValue({ connected: false, sessionDid, finishing: true, approvalReceived: true });
+    try {
+      const result = await client.callTool({ name: "tinycloud_connect", arguments: {} });
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent).toEqual({
+        connected: false,
+        ...(surface === "hosted" ? { sessionDid } : {}),
+        finishing: true,
+      });
+      expect(JSON.stringify(result.content)).toContain("finishing setup");
+      expect(JSON.stringify(result.content)).not.toContain("https://");
+      // No recent approval: the same answer without the claim that the owner just approved.
+      finishing.mockResolvedValue({ connected: false, sessionDid, finishing: true });
+      const neutral = await client.callTool({ name: "tinycloud_connect", arguments: {} });
+      expect(neutral.structuredContent).toEqual(result.structuredContent);
+      expect(JSON.stringify(neutral.content)).toContain("still confirming the session");
+      expect(JSON.stringify(neutral.content)).not.toContain("approval");
+    } finally {
+      finishing.mockRestore();
+    }
+  }, 60_000);
+}
+
 test("a hosted tool refuses a bad input by naming the field, with the same code, shape and isError as before", async () => {
   const { client } = await startHostedMcp({
     nodeHost: "https://node.tinycloud.test",
@@ -250,6 +284,10 @@ test("public plugin enforces its tools, OAuth audience and separate approval sta
   const { request: publicRequest } = await fakeOpenKey().requestFor(redirect);
   expect(publicRequest.targetDid).toBe(await tenantKeyDid(join(stateDir, "chatgpt", "tenants")));
   expect(publicRequest.targetDid).not.toBe(String(privateStatus.sessionDid).split("#")[0]);
+  // The plugin address signs with its own requester key, which OpenKey lists as ChatGPT via TinyCloud.
+  expect(publicRequest.requesterDid).toBe(deriveRequesterKey(STATE_SECRET, "chatgpt").did);
+  expect(publicRequest.issuer).toBe(publicRequest.requesterDid!);
+  expect(publicRequest.requesterDid).not.toBe(deriveRequesterKey(STATE_SECRET, "hosted").did);
   publicApproval.pathname = "/connect";
   privateApproval.pathname = "/chatgpt/connect";
   expect((await hostedFetch(app, publicApproval)).status).toBe(400);
@@ -264,7 +302,7 @@ test("each assistant's address serves the plugin's tools under its own audience,
     resourcePath: "/chatgpt/mcp",
   });
   const pluginTools = (await client.listTools()).tools;
-  for (const prefix of ["claude", "grok", "muse"]) {
+  for (const prefix of ["claude", "grok", "muse"] as const) {
     const path = `/${prefix}/mcp`;
     const assistant = await createClient("openkey-user-1", ownerDids, { path });
     // Claude's address repeats each title in the annotations; see the next test. Nothing else may differ.
@@ -284,8 +322,9 @@ test("each assistant's address serves the plugin's tools under its own audience,
     const approval = new URL(String(status.approvalUrl));
     expect(approval.pathname).toBe(`/${prefix}/connect`);
     const redirect = await openKeyRedirect(app, approval.toString());
-    expect((await fakeOpenKey().requestFor(redirect)).request.targetDid)
-      .toBe(await tenantKeyDid(join(stateDir, prefix, "tenants")));
+    const { request } = await fakeOpenKey().requestFor(redirect);
+    expect(request.targetDid).toBe(await tenantKeyDid(join(stateDir, prefix, "tenants")));
+    expect(request.requesterDid).toBe(deriveRequesterKey(STATE_SECRET, prefix).did);
     // An approval link belongs to the address that issued it.
     approval.pathname = "/chatgpt/connect";
     expect((await hostedFetch(app, approval)).status).toBe(400);
@@ -1321,11 +1360,12 @@ test("a node request timeout preserves saved grants and tool discovery", async (
     const pending = client.callTool({ name: "tinycloud_connect", arguments: {} });
     await arrived;
     const status = await pending;
-    expect(performance.now() - started).toBeLessThan(4_000);
+    expect(performance.now() - started).toBeLessThan(15_000);
     assertPublicReplyOmitsNodeData(
       status, String(bootstrap.delegationCid), String(record(bootstrap.delegationHeader).Authorization),
     );
-    expect(status.structuredContent).toMatchObject({ connected: false });
+    // A node that does not answer the connect's 10 s check leaves the saved session unconfirmed: "finishing", no link.
+    expect(status.structuredContent).toMatchObject({ connected: false, finishing: true });
     expect(record(status.structuredContent).approvalUrl).toBeUndefined();
     expect((await client.listTools()).tools.length).toBeGreaterThan(0);
     expect(await readFile(sessionPath, "utf8") === initial).toBe(true);
@@ -1855,6 +1895,7 @@ test(`a tenant created on production name ${storedHost} is moved to TC_HOST, so 
   expect(outcome.storedHost).toBe(outcome.nodeHost);
   expect(outcome.diagnostics).toEqual([
     `[tinycloud-mcp-http] tenant node host migrated: from=${storedHost} to=${new URL(outcome.nodeHost).origin}`,
+    expect.stringMatching(/^\[tinycloud-mcp-http\] approval stored: duration_ms=\d+$/),
   ]);
   expect((await outcome.client.callTool({ name: "tinycloud_kv_get", arguments: outcome.kvGet })).structuredContent)
     .toMatchObject({ status: "ok", output: { value: { name: "Ada", role: "operator" } } });

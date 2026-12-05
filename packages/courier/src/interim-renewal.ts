@@ -38,7 +38,10 @@ export interface InterimState {
 export type InterimPeer = StoredPeer & { interim?: InterimState };
 type LedgerEntry = StoredPeer['outbound'][number] & { priorCid?: string; delegation?: string; revokedAt?: string };
 type Resource = AccountDelegationRecord['resources'][number];
-export type InterimResult = { state: 'live' | 'renewed' | 'lapsed' | 'revoked' | 'owner-revoked' | 'unavailable'; delegation?: PortableDelegation; reason?: 'no-extension' | 'overlong' };
+/** Why a check gave no verdict; a fixed code, never node text or key material. */
+export type UnavailableReason = 'no-ledger-tip' | 'tip-not-listed' | 'sibling-unconfirmed' | 'orphan-cleanup' | 'issued-not-active'
+  | 'peer-not-paired' | 'tip-window-unknown' | 'marker-no-etag' | 'marker-mismatch';
+export type InterimResult = { state: 'live' | 'renewed' | 'lapsed' | 'revoked' | 'owner-revoked' | 'unavailable'; delegation?: PortableDelegation; reason?: 'no-extension' | 'overlong' | UnavailableReason };
 
 /** Per-action canonical equality includes conditions, never just permission subsets. */
 export function issuedAuthority(resources: readonly Resource[]): string {
@@ -203,9 +206,9 @@ async function checkSiblings(node: TinyCloudNode, profile: Profile, peer: Interi
   const records = await issued(node, profile);
   const ledger = peer.outbound as LedgerEntry[];
   const current = ledgerTip(peer);
-  if (!current) return { state: 'unavailable' };
+  if (!current) return { state: 'unavailable', reason: 'no-ledger-tip' };
   const tip = records.find(item => item.cid === current.cid);
-  if (!tip || !sameBinding(profile, peer, tip)) return { state: 'unavailable' };
+  if (!tip || !sameBinding(profile, peer, tip)) return { state: 'unavailable', reason: 'tip-not-listed' };
   const siblings = records.filter(item => sameBinding(profile, peer, item) && issuedAuthority(item.resources) === issuedAuthority(tip.resources));
   const bad = ledger.map(entry => ({ entry, record: siblings.find(item => item.cid === entry.cid) }))
     .filter(({ entry, record }) => !stateOf(peer).cleanup[entry.cid]?.intentAt && record
@@ -230,7 +233,7 @@ async function checkSiblings(node: TinyCloudNode, profile: Profile, peer: Interi
   for (const record of siblings) {
     const confirmation = confirmSignedLiveSibling(node, record, parent, now);
     if (!confirmation) continue;
-    if (!(await confirmation)) return { state: 'unavailable' };
+    if (!(await confirmation)) return { state: 'unavailable', reason: 'sibling-unconfirmed' };
     (confirmedActive ??= new Set()).add(record.cid);
   }
   const active = (record: AccountDelegationRecord): boolean => record.status === 'active' || confirmedActive?.has(record.cid) === true;
@@ -247,12 +250,12 @@ async function checkSiblings(node: TinyCloudNode, profile: Profile, peer: Interi
       });
     }
   }
-  if (orphaned) return { state: 'unavailable' };
+  if (orphaned) return { state: 'unavailable', reason: 'orphan-cleanup' };
   for (const entry of ledger) {
     if (entry.revokedAt || stateOf(peer).cleanup[entry.cid]?.intentAt) continue;
     if (entry.cid !== current.cid && Date.parse(entry.expiresAt) <= now) continue;
     const record = siblings.find(item => item.cid === entry.cid);
-    if (!record || !active(record)) return { state: 'unavailable' };
+    if (!record || !active(record)) return { state: 'unavailable', reason: 'issued-not-active' };
     liveEnd(record.expiresAt, Date.now());
   }
   liveEnd(tip.expiresAt, Date.now());
@@ -304,12 +307,34 @@ export function assertSuccessor(profile: Profile, peer: StoredPeer, prior: Accou
   }
 }
 
+/** What a renewal marker publishes: the CID, and the signed end when it carries the delegation. One this code cannot decode publishes nothing. */
+function markerPublication(marker: { cid?: string; delegation?: string } | undefined): { cid?: string; expiry?: number } {
+  if (typeof marker?.delegation === 'string') {
+    try {
+      const published = deserializeDelegation(marker.delegation);
+      return { cid: published.cid, expiry: published.expiry.getTime() };
+    } catch { return {}; }
+  }
+  return typeof marker?.cid === 'string' ? { cid: marker.cid } : {};
+}
+
+/**
+ * A marker that may be replaced: it names a CID this pairing never issued (a leftover from an earlier pairing with the
+ * same handle), is unreadable, or names a delegation that has already ended. A marker naming a still-valid entry of this
+ * pairing's own ledger is never touched here.
+ */
+function staleMarker(peer: InterimPeer, marker: { cid?: string; delegation?: string }, now: number): boolean {
+  const { cid, expiry } = markerPublication(marker);
+  if (cid === undefined || !peer.outbound.some(entry => entry.cid === cid)) return true;
+  return expiry !== undefined && expiry <= now;
+}
+
 /** Issue only our own child; persist intent and issued children before subsequent network actions. */
 export async function maintainOutbound(node: TinyCloudNode, profile: Profile, peer: InterimPeer, persist: ProfileSave, options: { force?: boolean; manual?: boolean; extendOnly?: boolean } = {}): Promise<InterimResult> {
   const save: ProfileSave = beforeSave => { profile.version = 4; persist(beforeSave); };
   const local = interimLocalState(peer);
   if (local !== 'live') return { state: local };
-  if (peer.status !== 'paired') return { state: 'unavailable' };
+  if (peer.status !== 'paired') return { state: 'unavailable', reason: 'peer-not-paired' };
   const checked = await checkSiblings(node, profile, peer, save, Date.now());
   if ('state' in checked) return checked;
   const { tip } = checked;
@@ -317,7 +342,7 @@ export async function maintainOutbound(node: TinyCloudNode, profile: Profile, pe
   const parent = parentOf(node, profile, Date.now());
   const ledger = peer.outbound.find(entry => entry.cid === tip.cid);
   const started = (tip.notBefore ?? tip.issuedAt)?.getTime() ?? (ledger ? Date.parse(ledger.issuedAt) : undefined);
-  if (started === undefined || !Number.isFinite(started) || started >= end) return { state: 'unavailable' };
+  if (started === undefined || !Number.isFinite(started) || started >= end) return { state: 'unavailable', reason: 'tip-window-unknown' };
   const period = end - started;
   const halfLife = period / 2;
   // Use the actual child period, including a short parent clamp, rather than the requested lifetime.
@@ -334,18 +359,29 @@ export async function maintainOutbound(node: TinyCloudNode, profile: Profile, pe
   if (!options.force && ((!options.manual && !overlong && now < started + halfLife)
     || (lastAttempt !== undefined && now - lastAttempt < throttleMs))) return { state: 'live' };
   if (!overlong && Math.floor(Math.min(now + limitMs, parent.end) / 1000) * 1000 <= end) return { state: 'live', reason: options.extendOnly && outlives ? 'overlong' : 'no-extension' };
-  state.lastAttemptAt = new Date(now).toISOString();
-  save();
   const key = k.peerDelegation(peer.handle, peer.sessionId);
   const readMarker = () => getJson<{ cid?: string; delegation?: string }>(node.kv, key);
+  const tipMarker = { v: 0, cid: tip.cid, issuedAt: tip.issuedAt?.toISOString() };
   let before = await retryInvocationTime(readMarker);
   if (!before) {
     // Existing pairings may have only a node-issued prior record. Establish a CAS marker, never a new grant.
-    await retryInvocationTime(() => putCreate(node.kv, key, { v: 0, cid: tip.cid, issuedAt: tip.issuedAt?.toISOString() }));
+    await retryInvocationTime(() => putCreate(node.kv, key, tipMarker));
+    before = await retryInvocationTime(readMarker);
+  } else if (staleMarker(peer, before.value, now)) {
+    // The key is per handle, so a marker left by an earlier pairing with the same handle is still there. Only this
+    // Courier writes it (the peer reads), and it names nothing this pairing issued or nothing still valid, so replace it
+    // under its etag with the tip's marker instead of refusing to renew for the rest of the grant's life.
+    if (!before.etag) return { state: 'unavailable', reason: 'marker-no-etag' };
+    const etag = before.etag;
+    await retryInvocationTime(() => putMatch(node.kv, key, tipMarker, etag));
     before = await retryInvocationTime(readMarker);
   }
-  const publishedCid = before?.value.delegation ? deserializeDelegation(before.value.delegation).cid : before?.value.cid;
-  if (!before?.etag || publishedCid !== tip.cid) return { state: 'unavailable' };
+  const publishedCid = markerPublication(before?.value).cid;
+  if (!before?.etag) return { state: 'unavailable', reason: 'marker-no-etag' };
+  if (publishedCid !== tip.cid) return { state: 'unavailable', reason: 'marker-mismatch' };
+  // The attempt counts only once the marker is reconciled: a marker failure must not use up the throttle and so the renewal window.
+  state.lastAttemptAt = new Date(now).toISOString();
+  save();
   // No grace: recheck the original and parent immediately before delegateTo signs.
   liveEnd(tip.expiresAt, Date.now());
   parentOf(node, profile, Date.now());

@@ -1,5 +1,5 @@
 export type {
-  FeedApi, FeedCard, FeedCardIdentity, FeedChoice, FeedDatabase, FeedDatabases,
+  FeedApi, FeedCard, FeedCardIdentity, FeedChoice, FeedChoiceEdit, FeedPayloadEdit, FeedDatabase, FeedDatabases,
   FeedDeliveryOptions, FeedHandling, FeedHandoff, FeedHooks, FeedListenerOptions,
   FeedOwnerSettings, FeedOwnerView, FeedReadDatabase, FeedResponse, FeedSelector,
   FeedSource, FeedCardState, FeedResponseHandling, NewFeedMessage, NewFeedResponse, FeedResponseIdentity, FeedResponsePayload, JSONValue,
@@ -13,7 +13,7 @@ export { listenFeedResponses } from "./listener";
 export { feedResourceNames } from "./resources";
 export { readFeedCardMd } from "./card-md";
 export type { FeedCardMd } from "./card-md";
-export { feedCardSchema, newFeedResponseSchema, newFeedMessageSchema, feedHandlingSchema, feedResponsePayloadSchema } from "./schemas";
+export { FEED_EDIT_TEXT_MAX, feedEditTextLimit, feedChoiceEdit, feedChoiceEditSchema, feedPayloadEditSchema, feedCardSchema, newFeedResponseSchema, newFeedMessageSchema, feedHandlingSchema, feedResponsePayloadSchema } from "./schemas";
 export { projectFeedResponseNotification } from "./notification";
 export type { FeedRestoreOrigin, FeedRestoreDeliveryPolicy, FeedRestoreResponse, FeedRestoreRecords, FeedResponseDeliveryPage } from "./restore-types";
 export { restoreFeedRecords } from "./restore";

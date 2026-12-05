@@ -1,5 +1,5 @@
 name: Publish hosted MCP image
-run-name: Hosted MCP ${{ inputs.preflight_only && 'credentials preflight' || format('{0}{1}', inputs.package_version, inputs.image_digest) }}
+run-name: Hosted MCP ${{ inputs.print_requester_dids && 'requester DIDs' || inputs.preflight_only && 'credentials preflight' || format('{0}{1}', inputs.package_version, inputs.image_digest) }}
 
 on:
   workflow_dispatch:
@@ -17,6 +17,11 @@ on:
         required: false
         type: boolean
         default: false
+      print_requester_dids:
+        description: Only print the five OpenKey requester DIDs (label and did:key, public values) derived from the production TC_MCP_STATE_SECRET, from master only. Builds and deploys nothing and touches no CVM, Cloudflare or Phala credential.
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,8 +29,8 @@ permissions:
 
 env:
   # Production dstack OS the tinycloud-mcp CVM must run (the Phala KMS only releases app keys to this image).
-  PHALA_OS_IMAGE: dstack-0.5.12
-  PHALA_OS_IMAGE_HASH: 8db40cb23008d6213668b5816702d100b37b859a8a5bfd18d938ae3a1b3715bd
+  PHALA_OS_IMAGE: dstack-0.5.15
+  PHALA_OS_IMAGE_HASH: 4597735f1a38ad8ec9f781356b88737fc052062deb7c9aaa4be89bf1b35643ca
 
 jobs:
   resolve:
@@ -34,6 +39,7 @@ jobs:
       image: ${{ steps.pick.outputs.image }}
       build: ${{ steps.pick.outputs.build }}
       deploy: ${{ steps.pick.outputs.deploy }}
+      print_dids: ${{ steps.pick.outputs.print_dids }}
       version: ${{ steps.pick.outputs.version }}
       stable: ${{ steps.pick.outputs.stable }}
     steps:
@@ -43,7 +49,18 @@ jobs:
           PACKAGE_VERSION: ${{ inputs.package_version }}
           IMAGE_DIGEST: ${{ inputs.image_digest }}
           PREFLIGHT_ONLY: ${{ inputs.preflight_only }}
+          PRINT_REQUESTER_DIDS: ${{ inputs.print_requester_dids }}
         run: |
+          if [ "$PRINT_REQUESTER_DIDS" = "true" ]; then
+            if [ -n "$PACKAGE_VERSION$IMAGE_DIGEST" ] || [ "$PREFLIGHT_ONLY" = "true" ]; then
+              echo "::error::print_requester_dids prints the requester DIDs only; leave package_version, image_digest and preflight_only empty"
+              exit 1
+            fi
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            echo "print_dids=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ "$PREFLIGHT_ONLY" = "true" ]; then
             if [ -n "$PACKAGE_VERSION$IMAGE_DIGEST" ]; then
               echo "::error::preflight_only checks credentials only; leave package_version and image_digest empty"
@@ -85,6 +102,7 @@ jobs:
           fi
   preflight:
     # Credentials check before any build or deploy: a stale key must stop the run before anything changes.
+    if: ${{ !inputs.print_requester_dids }}
     runs-on: ubuntu-latest
     # Read the production secrets without creating a deployment record; the token only reads this repo's guard script.
     environment:
@@ -131,7 +149,8 @@ jobs:
           echo "Phala: CVM tinycloud-mcp readable; status=$(jq -r '.status // .cvm_status // "unknown"' <<<"$cvm")"
       # Fail closed before any build or deploy unless the CVM runs the pinned production OS, or the one pinned dev OS
       # in .github/scripts/phala-dev-os-allowlist.txt after a fresh integrity check (.github/scripts/phala-os-guard.sh).
-      # To fix it, set the OS by hand: `phala api -X PATCH /cvms/<id>/os-image -F os_image_name=dstack-0.5.12`.
+      # If it fails, do not change the OS from here or by hand to match the pin: find out why the CVM moved, and if the
+      # move was intended, update PHALA_OS_IMAGE / PHALA_OS_IMAGE_HASH from a read-back of the CVM in a reviewed PR.
       - name: Test the OS guard and complete Phala deploy environment
         env:
           PHALA_BIN: ${{ runner.temp }}/mcp-deploy-tools/node_modules/.bin/phala
@@ -189,6 +208,30 @@ jobs:
           records=$(cf "/zones/$zone_id/dns_records?name=mcp.tinycloud.xyz")
           jq -e '.success == true' <<<"$records" >/dev/null || { echo "::error::CLOUDFLARE_API_TOKEN cannot read the mcp.tinycloud.xyz DNS records"; exit 1; }
           echo "Cloudflare: token-verify active; zone tinycloud.xyz and $(jq -r '.result | length' <<<"$records") mcp.tinycloud.xyz record(s) readable"
+  requester-dids:
+    # Prints the public OpenKey requester DIDs for the production state secret and nothing else. It runs from master only
+    # (a dispatch from another ref never gets the secret here), reads only TC_MCP_STATE_SECRET, and uses no Phala,
+    # Cloudflare, registry or log-shipping credential. The script prints five `label did` lines; the secret is a masked
+    # Actions secret and is never echoed.
+    needs: [resolve]
+    if: ${{ needs.resolve.outputs.print_dids == 'true' && github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      deployment: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts/print-requester-dids.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Print the requester DIDs
+        env:
+          TC_MCP_STATE_SECRET: ${{ secrets.TC_MCP_STATE_SECRET }}
+        shell: bash
+        run: node .github/scripts/print-requester-dids.mjs
   image:
     needs: [resolve, preflight]
     if: needs.resolve.outputs.build == 'true'
