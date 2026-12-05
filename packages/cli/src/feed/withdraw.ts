@@ -1,0 +1,59 @@
+import { listFeedCards, publishFeedCard } from "@tinycloud/sdk-services/feed";
+import type { FeedCard, FeedDatabase } from "@tinycloud/sdk-services/feed";
+import { ExitCode } from "../config/constants.js";
+import { CLIError, cliErrorFromService } from "../output/errors.js";
+
+export interface WithdrawnFeedCard {
+  cardId: string;
+  /** The revision that carries the withdrawal (the card's own revision when it was already withdrawn). */
+  revision: number;
+  issuanceId: string;
+  withdrawnAt: string;
+  /** True when the card was already withdrawn: nothing was written. */
+  alreadyWithdrawn: boolean;
+}
+
+function withdrawal(card: FeedCard): { at: string } | undefined {
+  const withdrawn = card.payload?.withdrawn;
+  if (withdrawn === null || typeof withdrawn !== "object") return undefined;
+  const { at } = withdrawn as { at?: unknown };
+  return typeof at === "string" ? { at } : undefined;
+}
+
+/**
+ * Withdraw a published card. The Feed keeps every revision and shows the newest one per card ID, so a withdrawal is a
+ * new revision of the same card: it no longer takes an answer (`needsResponse: false`) and expires now
+ * (`payload.expiresAt`), which moves it from the live feed to History. Earlier revisions stay readable. Nothing is
+ * deleted. Withdrawing a card that is already withdrawn writes nothing.
+ */
+export async function withdrawFeedCard(
+  output: FeedDatabase,
+  cardId: string,
+  options: { now?: Date; supersededBy?: string } = {},
+): Promise<WithdrawnFeedCard> {
+  const listed = await listFeedCards(output);
+  if (!listed.ok) throw cliErrorFromService(listed.error);
+  const latest = listed.data.find((card) => card.cardId === cardId);
+  if (!latest) throw new CLIError("NOT_FOUND", `No published card has the ID ${JSON.stringify(cardId)}`, ExitCode.NOT_FOUND);
+  const earlier = withdrawal(latest);
+  if (earlier) {
+    return { cardId, revision: latest.revision, issuanceId: latest.issuanceId, withdrawnAt: earlier.at, alreadyWithdrawn: true };
+  }
+  const at = (options.now ?? new Date()).toISOString();
+  const withdrawn: FeedCard = {
+    ...latest,
+    revision: latest.revision + 1,
+    // Fixed from the card it replaces, so a retry that lost its reply finds the withdrawal instead of adding a second.
+    issuanceId: `${latest.issuanceId}-withdrawn`,
+    needsResponse: false,
+    createdAt: at,
+    payload: {
+      ...latest.payload,
+      expiresAt: at,
+      withdrawn: { at, ...(options.supersededBy === undefined ? {} : { supersededBy: options.supersededBy }) },
+    },
+  };
+  const published = await publishFeedCard(output, withdrawn);
+  if (!published.ok) throw cliErrorFromService(published.error);
+  return { cardId, revision: withdrawn.revision, issuanceId: withdrawn.issuanceId, withdrawnAt: at, alreadyWithdrawn: false };
+}

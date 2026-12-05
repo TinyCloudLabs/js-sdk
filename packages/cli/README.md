@@ -240,6 +240,16 @@ tinycloud --profile feed-agent feed watch --agent writer --recipient agent-runti
 Run `watch` in the agent terminal, then save `response.json` from the owner
 profile in another terminal, or answer the card in TinyCloud One.
 
+`publish` refuses a card that fails the outer schema and names each failing field and why. A card that passes is
+always published; the payload is then checked, and anything TinyCloud One will not draw as intended is reported as
+a warning on stderr and in the JSON `warnings` list: a page card without `payload.page.image` or
+`payload.page.questions` (shown as a plain card), a top-level field that was dropped, a `payload.priority` outside
+0-5, an unknown `payload.render`, and a decision with no `payload.brief`.
+
+To retire a card, `feed withdraw --agent writer --card <cardId>` publishes a closed, expired revision of it: it
+leaves the live feed for History, takes no more answers, and earlier revisions stay readable. To replace a card with a
+corrected one under a new ID, `feed publish --supersedes <cardId>` publishes the new card and then withdraws the old one.
+
 Without `--runner` or `--webhook`, `watch` prints each new response as one JSON line on stdout.
 With `--webhook <url> --webhook-secret-file <path>`, `watch` POSTs a signed JSON envelope (`{ type: "tinycloud.feed.response", occurredAt, data }`) to an HTTPS URL (or local loopback HTTP) using `--webhook-format standard` (default, Standard Webhooks headers) or `openbot`; redirects are rejected and only HTTP 2xx confirms delivery (`--webhook` is mutually exclusive with `--runner`).
 With `--auto-ack`, `watch` records an idempotent `acknowledged` handling receipt in the agent output database after each response is durably delivered.
