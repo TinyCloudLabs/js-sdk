@@ -1,5 +1,29 @@
 # @tinycloud/cli
 
+## 1.14.0
+
+### Minor Changes
+
+- 9c70976: Rename local node binary lookup/install to `tinycloud-node`, add `tinycloud setup` zero-config local node onboarding, `tinycloud node` lifecycle/service/remote/tray subcommands, and lightweight Linux/macOS tray helpers.
+
+  Details: TC-1441
+
+- 05c4871: `feed publish` now checks the payload after it publishes a card and reports what Home will not draw as intended, as warnings on stderr and in a `warnings` list in the JSON (the card is published either way): a page card without `payload.page.image` or `payload.page.questions` (Home shows a plain card), a top-level field that was dropped, a `payload.priority` outside 0-5, an unknown `payload.render`, and a decision with no `payload.brief`. A card that fails the outer schema is refused with each failing field and its reason. New `feed withdraw --card <cardId>` publishes a closed, expired revision of the card, so Home moves it out of the live feed to Expired and stops asking for an answer (earlier revisions stay readable); `feed publish --supersedes <cardId>` publishes a corrected card and withdraws the old one in one step.
+
+  Details: TC-4107
+
+- c8ad61f: `tinycloud watch` sends credential expiry milestones only to its sink (stdout, `--runner` or `--webhook`) and no longer publishes a Feed warning card at the 24-hour milestone. Each milestone event still carries a `reauthCommand` hint, and `--agent` now only selects the feed source.
+
+  `tinycloud watch --install-service` is the recommended background service per profile or agent. With `--agent`, install now prints the `feed watch --uninstall-service` command on stderr when a `feed watch` service for the same profile and agent is still installed, because both would deliver the same responses. When an agent's `feed-<agent>.sqlite` ledger only has deliveries for other recipients, `watch` now says on stderr to pass the same `--recipient`, without printing recipient IDs. `tinycloud feed watch` is unchanged and remains a single-agent alias.
+
+  Details: TC-4557
+
+### Patch Changes
+
+- c518f6d: Feed cards can mark a choice as editable with `choices[].edit` (`prefill`, `maxLength`, `placeholder`), or with `payload.edit` naming the choice. `feed publish` keeps these settings instead of dropping them, an answer to an editable choice carries the edited `text` alongside `choiceId`, and edited text longer than the choice allows (at most 10,000 characters) is refused when the answer is saved. `feed watch` already passes `text` to runners and webhooks. A stored card whose edit settings are malformed (from an older SDK or a raw write) still reads in card history: only writes refuse it, and readers treat that choice as not editable.
+
+  Details: TC-2205
+
 ## 1.13.1
 
 ### Patch Changes
