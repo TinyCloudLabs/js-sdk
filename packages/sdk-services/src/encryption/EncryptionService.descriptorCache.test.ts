@@ -1,7 +1,6 @@
 /**
- * TC-1441: `encryptToNetwork` and `decryptEnvelope` keep `active` network
- * descriptors in memory for a bounded TTL instead of running discovery on
- * every call.
+ * TC-1441: decrypt can reuse active network descriptors. Encrypt shares
+ * pending discovery but cannot reuse a settled descriptor.
  */
 import { describe, expect, test } from "bun:test";
 
@@ -149,19 +148,28 @@ async function encrypt(service: EncryptionService, networkId = NETWORK_ID): Prom
   return result.data;
 }
 
+test("the next network encrypt uses a rotated descriptor without waiting for decryption's TTL", async () => {
+  const h = harness();
+  expect((await encrypt(h.service)).keyVersion).toBe(1);
+  h.state.next = async (networkId) => descriptor({ networkId, keyVersion: 2 });
+
+  expect((await encrypt(h.service)).keyVersion).toBe(2);
+});
+
 describe("EncryptionService descriptor cache", () => {
   test("defaults to five minutes", () => {
     expect(DEFAULT_NETWORK_DESCRIPTOR_CACHE_TTL_MS).toBe(300_000);
   });
 
-  test("encrypt and decrypt share one discovery while the descriptor is fresh", async () => {
+  test("decrypt reuses a discovered descriptor but encrypt reads again", async () => {
     const h = harness();
-    const first = await encrypt(h.service);
-    await encrypt(h.service);
-    const decrypted = await h.service.decryptEnvelope(first, { proofs: [] });
-    expect(decrypted).toEqual({ ok: true, data: plaintext });
-    await h.service.decryptEnvelope(first, { proofs: [] });
+    const envelope = await encrypt(h.service);
+    for (let i = 0; i < 2; i++) {
+      expect(await h.service.decryptEnvelope(envelope, { proofs: [] })).toEqual({ ok: true, data: plaintext });
+    }
     expect(h.state.discoveries).toEqual([NETWORK_ID]);
+    await encrypt(h.service);
+    expect(h.state.discoveries).toEqual([NETWORK_ID, NETWORK_ID]);
   });
 
   test("the public discoverNetwork is never served from the cache", async () => {
@@ -174,29 +182,31 @@ describe("EncryptionService descriptor cache", () => {
 
   test("entries are separate per network", async () => {
     const h = harness();
-    await encrypt(h.service);
-    await encrypt(h.service, OTHER_NETWORK_ID);
-    await encrypt(h.service);
-    await encrypt(h.service, OTHER_NETWORK_ID);
+    const first = await encrypt(h.service);
+    const other = await encrypt(h.service, OTHER_NETWORK_ID);
+    for (const envelope of [first, other, first, other]) {
+      expect(await h.service.decryptEnvelope(envelope, { proofs: [] })).toEqual({ ok: true, data: plaintext });
+    }
     expect(h.state.discoveries).toEqual([NETWORK_ID, OTHER_NETWORK_ID]);
   });
 
   test("re-reads after the TTL and not before", async () => {
     const h = harness();
-    await encrypt(h.service);
+    const envelope = await encrypt(h.service);
     h.advance(DEFAULT_NETWORK_DESCRIPTOR_CACHE_TTL_MS - 1);
-    await encrypt(h.service);
+    expect((await h.service.decryptEnvelope(envelope, { proofs: [] })).ok).toBe(true);
     expect(h.state.discoveries).toHaveLength(1);
     h.advance(1);
-    await encrypt(h.service);
+    expect((await h.service.decryptEnvelope(envelope, { proofs: [] })).ok).toBe(true);
     expect(h.state.discoveries).toHaveLength(2);
   });
 
   test("a TTL of 0 disables the cache", async () => {
     const h = harness({ descriptorCacheTtlMs: 0 });
-    await encrypt(h.service);
-    await encrypt(h.service);
-    expect(h.state.discoveries).toHaveLength(2);
+    const envelope = await encrypt(h.service);
+    expect((await h.service.decryptEnvelope(envelope, { proofs: [] })).ok).toBe(true);
+    expect((await h.service.decryptEnvelope(envelope, { proofs: [] })).ok).toBe(true);
+    expect(h.state.discoveries).toHaveLength(3);
   });
 
   test("concurrent calls share one in-flight discovery", async () => {
@@ -229,17 +239,20 @@ describe("EncryptionService descriptor cache", () => {
 
   test.each(["rotating", "pending", "revoked"] as const)("a %s descriptor is not cached", async (state) => {
     const h = harness();
+    const envelope = await encrypt(h.service);
+    h.service.clearDescriptorCache();
     h.state.next = async (networkId) => descriptor({ networkId, state });
-    await h.service.encryptToNetwork(NETWORK_ID, plaintext);
-    await h.service.encryptToNetwork(NETWORK_ID, plaintext);
-    expect(h.state.discoveries).toHaveLength(2);
+    for (let i = 0; i < 2; i++) {
+      expect((await h.service.decryptEnvelope(envelope, { proofs: [] })).ok).toBe(state === "rotating");
+    }
+    expect(h.state.discoveries).toHaveLength(3);
   });
 
   test("clearDescriptorCache drops every entry", async () => {
     const h = harness();
-    await encrypt(h.service);
+    const envelope = await encrypt(h.service);
     h.service.clearDescriptorCache();
-    await encrypt(h.service);
+    expect((await h.service.decryptEnvelope(envelope, { proofs: [] })).ok).toBe(true);
     expect(h.state.discoveries).toHaveLength(2);
   });
 
@@ -251,12 +264,14 @@ describe("EncryptionService descriptor cache", () => {
   ] as const)("a decrypt failure from %s drops the network's entry", async (_name, post) => {
     const h = harness();
     const envelope = await encrypt(h.service);
-    await encrypt(h.service, OTHER_NETWORK_ID);
+    const other = await encrypt(h.service, OTHER_NETWORK_ID);
+    const normalPost = h.state.post;
     h.state.post = post;
     const failed = await h.service.decryptEnvelope(envelope, { proofs: [] });
     expect(failed.ok).toBe(false);
-    await encrypt(h.service);
-    await encrypt(h.service, OTHER_NETWORK_ID);
+    h.state.post = normalPost;
+    expect((await h.service.decryptEnvelope(envelope, { proofs: [] })).ok).toBe(true);
+    expect((await h.service.decryptEnvelope(other, { proofs: [] })).ok).toBe(true);
     expect(h.state.discoveries).toEqual([NETWORK_ID, OTHER_NETWORK_ID, NETWORK_ID]);
   });
 
@@ -267,10 +282,9 @@ describe("EncryptionService descriptor cache", () => {
     destination = "did:key:z6MkMovedNode";
     const failed = await h.service.decryptEnvelope(envelope, { proofs: [] });
     expect(failed).toMatchObject({ ok: false, error: { code: "INVALID_INPUT" } });
-    // The re-read sees the node's current membership.
-    h.state.next = async (networkId) => descriptor({ networkId, members: [{ nodeId: destination, role: "primary" }] });
+    destination = TARGET_NODE;
     expect(h.state.discoveries).toHaveLength(1);
-    await encrypt(h.service);
+    expect((await h.service.decryptEnvelope(envelope, { proofs: [] })).ok).toBe(true);
     expect(h.state.discoveries).toHaveLength(2);
   });
 
@@ -279,11 +293,10 @@ describe("EncryptionService descriptor cache", () => {
     const envelope = await encrypt(h.service);
     h.state.next = async (networkId) => descriptor({ networkId, keyVersion: 2 });
     const rotated = { ...envelope, keyVersion: 2 };
-    await h.service.decryptEnvelope(rotated, { proofs: [] });
+    expect((await h.service.decryptEnvelope(rotated, { proofs: [] })).ok).toBe(true);
     expect(h.state.discoveries).toHaveLength(2);
-    // The fresh v2 descriptor is now cached.
-    const next = await encrypt(h.service);
-    expect(next.keyVersion).toBe(2);
+    // Decrypt can reuse the new descriptor; no settled read is reusable for encrypt.
+    expect((await h.service.decryptEnvelope(rotated, { proofs: [] })).ok).toBe(true);
     expect(h.state.discoveries).toHaveLength(2);
   });
 
@@ -298,9 +311,9 @@ describe("EncryptionService descriptor cache", () => {
   test("an inactive service graph still refuses a cached call", async () => {
     let active = true;
     const h = harness({ assertActive: () => { if (!active) throw new Error("retired"); } });
-    await encrypt(h.service);
+    const envelope = await encrypt(h.service);
     active = false;
-    const result = await h.service.encryptToNetwork(NETWORK_ID, plaintext);
+    const result = await h.service.decryptEnvelope(envelope, { proofs: [] });
     expect(result.ok).toBe(false);
     expect(h.state.discoveries).toHaveLength(1);
   });

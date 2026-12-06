@@ -1,8 +1,7 @@
 /**
- * Memory-only, TTL-bounded cache of descriptor reads shared by
- * `NamedKeyClient` (public-key descriptors) and `EncryptionService`
- * (network descriptors). Entries are never persisted; concurrent misses
- * share one in-flight read.
+ * Memory-only, TTL-bounded cache of network descriptors for decryption.
+ * Concurrent callers can share a pending read; the reuse predicate
+ * decides whether a caller can use a settled value.
  *
  * @packageDocumentation
  */
