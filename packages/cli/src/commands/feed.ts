@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { parseSpaceUri } from "@tinycloud/sdk-core";
 import { namedProfilePath } from "@tinycloud/operations/state";
 import {
-  appendFeedMessage, appendFeedResponse, feedCardSchema, feedHandlingSchema, feedResourceNames, feedResponsePayloadSchema,
+  appendFeedMessage, appendFeedResponse, feedHandlingSchema, feedResourceNames, feedResponsePayloadSchema,
   getFeedCardState, initializeFeedDatabases, listFeedCards, listFeedResponses,
   listenFeedResponses, newFeedMessageSchema, newFeedResponseSchema, publishFeedCard, readFeedCardMd, readFeedResponsePayload, recordFeedHandling, resolveFeedCard,
 } from "@tinycloud/sdk-services/feed";
@@ -16,7 +16,7 @@ import { ensureAuthenticated } from "../lib/sdk.js";
 import { resolveFeedSpace } from "../feed/space.js";
 import { parseExpiry } from "../lib/duration.js";
 import { output, outputJson } from "../output/formatter.js";
-import { CLIError, cliErrorFromService, handleError } from "../output/errors.js";
+import { CLIError, cliErrorFromService, handleError, wrapError } from "../output/errors.js";
 import { openFeedHandoff } from "../feed/local.js";
 import type { LocalFeedHandoff } from "../feed/local.js";
 import { parseFeedRunner, printFeedResponse, runFeedRunner } from "../feed/runner.js";
@@ -38,6 +38,9 @@ import { disconnectFeedAgent } from "../feed/disconnect.js";
 import { revokeIssuedDelegation } from "./delegation.js";
 import { exportFeedRawSnapshot } from "../feed/export.js";
 import { importFeedPreparedBundle } from "../feed/import.js";
+import { prepareFeedCard } from "../feed/card-check.js";
+import { withdrawFeedCard } from "../feed/withdraw.js";
+import type { WithdrawnFeedCard } from "../feed/withdraw.js";
 import { CARD_MD_RESOURCE, DEFAULT_CARD_MD, cardMdChangedText, cardMdOrDefaultForPublish, copyCardMdToAgent, markDefault, rememberCardMdVersion } from "../feed/card-md.js";
 
 function value<T>(result: Result<T>): T {
@@ -104,6 +107,10 @@ delivery remains unconfirmed and is never automatically repeated. Renewal and pe
 reconciliation keep catching up after disconnects or stalls with bounded retry backoff; hook
 notifications are wakeups, not replay or execution proof. stdout lines carry the owner's response
 content, as sensitive as the runner's stdin: never pipe them into shared logs.
+For background services, \`tinycloud watch --agent <token> --recipient <id> --install-service\`
+is the recommended unified service (feed, Courier and credential expiry on one stream); it
+imports this agent's feed-<agent>.sqlite deliveries once for the same recipient, so cutover
+does not repeat them. feed watch stays a backwards-compatible single-agent alias.
 Private typed payloads are saved atomically with respond/message --payload-file and read
 explicitly with feed payload. Default notifications include metadata, never payload data.
 
@@ -197,16 +204,62 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
 
   agentOptions(feed.command("publish").description("Agent: publish an immutable card issuance"))
     .requiredOption("--file <path>", "Card JSON file")
+    .option("--supersedes <cardId>", "After publishing, withdraw this earlier card so a corrected re-post leaves no duplicate")
+    .addHelpText("after", `
+publish checks the card's outer fields and refuses a card that fails, naming each failing field and why. A card that passes
+is always published; the payload is then checked and anything Home will not draw as intended is reported as a warning on
+stderr and in the JSON "warnings" list: a page without payload.page.image or payload.page.questions (Home shows a plain
+card), a top-level field that was dropped, a payload.priority outside 0-5, an unknown payload.render, a decision with no
+payload.brief. --supersedes <cardId> then withdraws that earlier card (see feed withdraw); it is checked before anything
+is published.
+`)
     .action(async (options, command) => {
       try {
+        const { card, warnings } = prepareFeedCard(await readFile(options.file, "utf8"));
+        if (options.supersedes === card.cardId) {
+          throw new CLIError("INVALID_INPUT", "--supersedes names this card's own ID: publish a higher revision of it instead.", ExitCode.USAGE_ERROR);
+        }
         const { output, responses, profile } = await context(command);
-        const card = feedCardSchema.parse(JSON.parse(await readFile(options.file, "utf8")));
+        // Refuse before publishing, so a wrong ID never leaves the new card published beside the old one.
+        if (options.supersedes !== undefined && !value(await listFeedCards(output)).some((current) => current.cardId === options.supersedes)) {
+          throw new CLIError("NOT_FOUND", `--supersedes: no published card has the ID ${JSON.stringify(options.supersedes)}. Nothing was published.`, ExitCode.NOT_FOUND);
+        }
         const published = value(await publishFeedCard(output, card));
+        for (const { message } of warnings) process.stderr.write(`${message}\n`);
+        let superseded: WithdrawnFeedCard | undefined;
+        if (options.supersedes !== undefined) {
+          try {
+            superseded = await withdrawFeedCard(output, options.supersedes, { supersededBy: card.cardId });
+          } catch (error) {
+            const cause = wrapError(error);
+            throw new CLIError(cause.code, `Published ${card.cardId}, but could not withdraw ${options.supersedes}: ${cause.message}. Run feed withdraw --agent ${options.agent} --space ${options.space} --card ${options.supersedes} to retry.`, cause.exitCode);
+          }
+        }
         // card.md is advice about the next card: it never changes whether this one was published.
         const directory = await ProfileManager.ensureProfileDir(profile.profile).catch(() => undefined);
         const { cardMd, changed } = directory === undefined ? {} : await cardMdOrDefaultForPublish(responses, directory, options.agent);
         if (changed) process.stderr.write(`${cardMdChangedText(changed)}\n`);
-        outputJson(cardMd === undefined ? published : { ...published, cardMd });
+        outputJson({
+          ...published,
+          ...(cardMd === undefined ? {} : { cardMd }),
+          ...(warnings.length === 0 ? {} : { warnings }),
+          ...(superseded === undefined ? {} : { superseded }),
+        });
+      } catch (error) { return handleError(error); }
+    });
+
+  agentOptions(feed.command("withdraw").description("Agent: withdraw a published card, so Home moves it out of the live feed and stops asking for an answer"))
+    .requiredOption("--card <cardId>", "ID of the card to withdraw")
+    .addHelpText("after", `
+The Feed is append-only: it keeps every revision and shows the newest per card ID, and nothing is deleted. withdraw publishes a new
+revision of the same card with needsResponse false and payload.expiresAt a few minutes ago, so Home files it under Expired. Earlier
+revisions stay readable, and a card that is already withdrawn is reported, not written again. To replace a card with a
+corrected one under a new ID, use feed publish --supersedes <cardId>.
+`)
+    .action(async (options, command) => {
+      try {
+        const { output } = await context(command);
+        outputJson(await withdrawFeedCard(output, options.card));
       } catch (error) { return handleError(error); }
     });
 

@@ -313,7 +313,12 @@ export async function importLegacyFeedLedger(params: {
   readonly agent: string;
   readonly recipient: string;
   readonly stopAt?: string;
-}): Promise<{ readonly imported: number; readonly skipped: boolean }> {
+}): Promise<{
+  readonly imported: number;
+  readonly skipped: boolean;
+  /** Distinct other recipients with handed-off rows, reported only when none match this recipient. */
+  readonly otherRecipients?: number;
+}> {
   const ledgerKey = `feed:${params.agent}:${params.recipient}`;
   if (params.ledger.hasImportedLedger(ledgerKey)) {
     return { imported: 0, skipped: true };
@@ -353,6 +358,15 @@ export async function importLegacyFeedLedger(params: {
         state: row.state,
       });
     }
+    let otherRecipients = 0;
+    if (events.length === 0) {
+      const others = legacyDb
+        .prepare(
+          "SELECT COUNT(DISTINCT recipient) AS n FROM feed_handoffs WHERE recipient <> ? AND state IN ('delivered', 'unconfirmed')",
+        )
+        .all(params.recipient);
+      otherRecipients = Number(others[0]?.n ?? 0) || 0;
+    }
     const imported = params.ledger.recordImportedEvents({
       ledgerKey,
       sourcePath: absLegacy,
@@ -361,7 +375,7 @@ export async function importLegacyFeedLedger(params: {
       type: "feed.response",
       events,
     });
-    return { imported, skipped: false };
+    return { imported, skipped: false, ...(otherRecipients > 0 ? { otherRecipients } : {}) };
   } finally {
     legacyDb.close();
   }

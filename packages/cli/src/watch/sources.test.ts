@@ -3,15 +3,15 @@ import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { FeedCard, FeedDatabase, FeedResponse } from "@tinycloud/sdk-services/feed";
+import type { FeedDatabase, FeedResponse } from "@tinycloud/sdk-services/feed";
 import { projectCourierNotice } from "@tinycloud/courier";
+import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import { CLIError } from "../output/errors.js";
 import { resolveActiveWatchSources, runWatchCoordinator } from "./coordinator.js";
 import { openWatchLedger } from "./ledger.js";
 import {
   AUTH_SOON_MS,
   AUTH_URGENT_MS,
-  buildAuthWarningFeedCard,
   classifyExpiryBucket,
   createAuthWatchSource,
   inspectLocalAuthCredentials,
@@ -248,7 +248,7 @@ describe("courier watch source metadata allowlist and trust-domain isolation", (
   });
 });
 
-describe("auth expiry monitor milestones, deduplication, and 24h Feed warning card", () => {
+describe("auth expiry monitor milestones, deduplication, and sink-only delivery", () => {
   test("classifies 24h, 2h, and expired milestones and skips 24h when initial lifetime < 24h", () => {
     const now = Date.parse("2026-12-01T12:00:00Z");
     // > 24h remaining -> null
@@ -264,18 +264,16 @@ describe("auth expiry monitor milestones, deduplication, and 24h Feed warning ca
     expect(classifyExpiryBucket(now - 5000, now, null)).toBe("expired");
   });
 
-  test("emits 24h -> 2h -> expired milestones once each and publishes ONE metadata-only 24h Feed warning card", async () => {
+  test("emits 24h -> 2h -> expired milestones once each, only to the sink", async () => {
     const dir = makeTempDir();
-    const ledger = await openWatchLedger(join(dir, "watch.sqlite"), { stopAt: dir });
-    const publishedCards: FeedCard[] = [];
+    const ledgerPath = join(dir, "watch.sqlite");
+    const ledger = await openWatchLedger(ledgerPath, { stopAt: dir });
     const emitted: WatchEventEnvelope[] = [];
     const warnings: string[] = [];
 
     const expiresAtMs = Date.parse("2026-12-02T12:00:00Z");
     const sevenDaysMs = 7 * 24 * 3600_000;
     let currentNow = expiresAtMs - 18 * 3600_000; // 18h left -> expiring_soon
-
-    const fakeOutputDb = {} as FeedDatabase;
 
     const runPoll = async () => {
       const source = createAuthWatchSource({
@@ -291,11 +289,6 @@ describe("auth expiry monitor milestones, deduplication, and 24h Feed warning ca
             initialLifetimeMs: sevenDaysMs,
           },
         ],
-        resolveFeedOutput: async () => fakeOutputDb,
-        publishCardImpl: async (_db, card) => {
-          publishedCards.push(card);
-          return { ok: true as const, data: card };
-        },
       });
       await runWatchCoordinator({
         profile: "agent-alpha",
@@ -313,76 +306,79 @@ describe("auth expiry monitor milestones, deduplication, and 24h Feed warning ca
     };
 
     try {
-      // Poll 1: 18h left -> emits 24h sink event + publishes 1 information Feed card
+      // Poll 1: 18h left -> one 24h sink event
       await runPoll();
-      // Poll 2: 10h left -> same 24h milestone, fully deduplicated (0 new events, 0 new cards)
+      // Poll 2: 10h left -> same 24h milestone, fully deduplicated
       currentNow = expiresAtMs - 10 * 3600_000;
       await runPoll();
       expect(emitted).toHaveLength(1);
       expect(emitted[0]?.type).toBe("auth.session_expiring");
       expect(emitted[0]?.data.bucket).toBe("expiring_soon");
-      expect(emitted[0]?.data.reauthCommand).toContain("--profile 'agent-alpha' auth login");
-      expect(publishedCards).toHaveLength(1);
-      expect(publishedCards[0]?.kind).toBe("information");
-      expect(publishedCards[0]?.needsResponse).toBe(false);
-      expect(JSON.stringify(publishedCards[0])).not.toMatch(/privateKey|jwk|ucan|bearer/i);
+      expect(emitted[0]?.data.reauthCommand).toBe(`${CLI_NAME} --profile 'agent-alpha' auth login`);
+      expect(emitted[0]?.id).toBe("auth:session:session:2026-12-02T12:00:00.000Z:expiring_soon");
 
-      // Poll 3: 1h left -> emits 2h urgent event, NO second Feed card
+      // Poll 3: 1h left -> 2h urgent event
       currentNow = expiresAtMs - 3600_000;
       await runPoll();
       expect(emitted).toHaveLength(2);
       expect(emitted[1]?.type).toBe("auth.session_expiring");
       expect(emitted[1]?.data.bucket).toBe("expiring_urgent");
-      expect(publishedCards).toHaveLength(1);
 
-      // Poll 4: past expiry -> emits terminal expired event
+      // Poll 4: past expiry -> terminal expired event
       currentNow = expiresAtMs + 60_000;
       await runPoll();
       expect(emitted).toHaveLength(3);
       expect(emitted[2]?.type).toBe("auth.session_expired");
       expect(emitted[2]?.data.bucket).toBe("expired");
-      expect(publishedCards).toHaveLength(1);
+      expect(emitted[2]?.data.remainingSec).toBe(0);
 
-      // Poll 5: still expired -> deduplicated
+      // Poll 5: still expired -> deduplicated; at most three milestones per (credentialId, expiresAt)
       currentNow = expiresAtMs + 3600_000;
       await runPoll();
       expect(emitted).toHaveLength(3);
     } finally {
       ledger.close();
     }
+
+    // The ledger holds exactly the three sink milestones: no Feed card side-channel rows.
+    const db = new Database(ledgerPath, { readonly: true });
+    try {
+      const rows = db.query("SELECT event_id, type, threshold_bucket, state FROM delivered_events ORDER BY delivered_at").all() as {
+        event_id: string; type: string; threshold_bucket: string; state: string;
+      }[];
+      expect(rows.map((row) => row.threshold_bucket)).toEqual(["expiring_soon", "expiring_urgent", "expired"]);
+      expect(rows.every((row) => row.event_id.startsWith("auth:session:session:") && row.state === "delivered")).toBe(true);
+      expect(rows.some((row) => /feed_warning_card|auth-feed-card/.test(`${row.event_id}${row.type}`))).toBe(false);
+    } finally {
+      db.close();
+    }
   });
 
-  test("degrades cleanly when 24h Feed warning card publish is denied or unavailable", async () => {
+  test("short-lived grants skip the 24h milestone; a new expiresAt starts a new milestone series", async () => {
     const dir = makeTempDir();
     const ledger = await openWatchLedger(join(dir, "watch.sqlite"), { stopAt: dir });
-    const warnings: string[] = [];
     const emitted: WatchEventEnvelope[] = [];
-    const expiresAtMs = Date.parse("2026-12-02T12:00:00Z");
+    let expiresAtMs = Date.parse("2026-12-02T12:00:00Z");
+    let currentNow = expiresAtMs - 5 * 3600_000; // 5h left on a 6h grant
 
-    try {
+    const runPoll = async () => {
       const source = createAuthWatchSource({
-        profile: "agent-beta",
+        profile: "agent-short",
         ledger,
-        now: () => expiresAtMs - 12 * 3600_000,
+        now: () => currentNow,
         profileExistsImpl: async () => true,
         loadCredentialsImpl: async () => [
           {
             domain: "delegation",
-            credentialId: "bafy-deleg-01",
-            cid: "bafy-deleg-01",
+            credentialId: "bafy-short",
+            cid: "bafy-short",
             expiresAtMs,
-            initialLifetimeMs: 7 * 24 * 3600_000,
+            initialLifetimeMs: 6 * 3600_000,
           },
         ],
-        resolveFeedOutput: async () => ({} as FeedDatabase),
-        publishCardImpl: async () => ({
-          ok: false as const,
-          error: { code: "PERMISSION_DENIED", message: "denied", retryable: false },
-        }),
       });
-
       await runWatchCoordinator({
-        profile: "agent-beta",
+        profile: "agent-short",
         recipient: "r1",
         sources: [source],
         ledger,
@@ -392,14 +388,80 @@ describe("auth expiry monitor milestones, deduplication, and 24h Feed warning ca
         },
         once: true,
         signal: new AbortController().signal,
-        onWarning: (line) => warnings.push(line),
+        onWarning: () => {},
+      });
+    };
+
+    try {
+      await runPoll(); // 5h left, initial lifetime 6h -> 24h milestone skipped
+      expect(emitted).toHaveLength(0);
+      currentNow = expiresAtMs - 30 * 60_000;
+      await runPoll();
+      currentNow = expiresAtMs + 1000;
+      await runPoll();
+      expect(emitted.map((env) => env.data.bucket)).toEqual(["expiring_urgent", "expired"]);
+      expect(emitted.map((env) => env.type)).toEqual(["auth.delegation_expiring", "auth.delegation_expired"]);
+      expect(emitted[0]?.data.reauthCommand).toBe(`${CLI_NAME} --profile 'agent-short' auth grants list`);
+
+      // A re-issued grant with a new expiresAt is a new (credentialId, expiresAt) series.
+      expiresAtMs += 6 * 3600_000;
+      currentNow = expiresAtMs - 60 * 60_000;
+      await runPoll();
+      expect(emitted).toHaveLength(3);
+      expect(emitted[2]?.id).toBe(`auth:delegation:bafy-short:${new Date(expiresAtMs).toISOString()}:expiring_urgent`);
+    } finally {
+      ledger.close();
+    }
+  });
+
+  test("auth envelopes carry allowlisted metadata only and the source exposes no Feed publishing hook", async () => {
+    const dir = makeTempDir();
+    const ledger = await openWatchLedger(join(dir, "watch.sqlite"), { stopAt: dir });
+    const emitted: WatchEventEnvelope[] = [];
+    const expiresAtMs = Date.parse("2026-12-02T12:00:00Z");
+    const leakyOptions = {
+      profile: "agent-beta",
+      ledger,
+      now: () => expiresAtMs - 12 * 3600_000,
+      profileExistsImpl: async () => true,
+      loadCredentialsImpl: async () => [
+        {
+          domain: "delegation" as const,
+          credentialId: "bafy-deleg-01",
+          cid: "bafy-deleg-01",
+          expiresAtMs,
+          initialLifetimeMs: 7 * 24 * 3600_000,
+          // Extra fields a buggy loader might carry must never reach the envelope.
+          delegationHeader: { Authorization: "Bearer ucan-secret" },
+          jwk: { d: "private" },
+        },
+      ],
+      // Former Feed card hooks are ignored; nothing may publish to Feed.
+      resolveFeedOutput: async () => { throw new Error("must not resolve feed output"); },
+      publishCardImpl: async () => { throw new Error("must not publish a feed card"); },
+    };
+    try {
+      await runWatchCoordinator({
+        profile: "agent-beta",
+        recipient: "r1",
+        sources: [createAuthWatchSource(leakyOptions as Parameters<typeof createAuthWatchSource>[0])],
+        ledger,
+        sink: async (env) => {
+          emitted.push(env);
+          return "delivered";
+        },
+        once: true,
+        signal: new AbortController().signal,
+        onWarning: () => {},
       });
 
-      // Sink event still delivered; Feed card failure degrades cleanly with metadata-only warning
       expect(emitted).toHaveLength(1);
-      expect(emitted[0]?.type).toBe("auth.delegation_expiring");
-      expect(emitted[0]?.data.cid).toBe("bafy-deleg-01");
-      expect(warnings.some((w) => w.includes("skipped 24h feed warning card (PERMISSION_DENIED)"))).toBe(true);
+      const env = emitted[0]!;
+      expect(Object.keys(env).sort()).toEqual(["data", "id", "occurredAt", "profile", "schemaVersion", "source", "type"]);
+      expect(env.source).toBe("auth");
+      expect(env.type).toBe("auth.delegation_expiring");
+      expect(Object.keys(env.data).sort()).toEqual(["bucket", "cid", "domain", "expiresAt", "profile", "reauthCommand", "remainingSec"]);
+      expect(JSON.stringify(env)).not.toMatch(/privateKey|jwk|ucan|bearer|"d":/i);
     } finally {
       ledger.close();
     }
@@ -416,40 +478,6 @@ describe("auth expiry monitor milestones, deduplication, and 24h Feed warning ca
     });
     expect(records).toEqual([]);
     expect(warnings).toEqual([]);
-  });
-
-  test("buildAuthWarningFeedCard builds deterministic metadata-only information card", () => {
-    const sessionCard = buildAuthWarningFeedCard(
-      {
-        domain: "session",
-        profile: "agent-a",
-        expiresAt: "2026-12-02T12:00:00.000Z",
-        remainingSec: 36000,
-        bucket: "expiring_soon",
-        reauthCommand: "tinycloud --profile agent-a auth login",
-      },
-      "2026-12-01T12:00:00.000Z",
-    );
-    expect(sessionCard.kind).toBe("information");
-    expect(sessionCard.needsResponse).toBe(false);
-    expect(sessionCard.body).toContain("Renew with: `tinycloud --profile agent-a auth login`");
-
-    const delegationCard = buildAuthWarningFeedCard(
-      {
-        domain: "delegation",
-        profile: "agent-a",
-        cid: "bafy-deleg-01",
-        expiresAt: "2026-12-02T12:00:00.000Z",
-        remainingSec: 36000,
-        bucket: "expiring_soon",
-        reauthCommand: "tinycloud --profile agent-a auth grants list",
-      },
-      "2026-12-01T12:00:00.000Z",
-    );
-    expect(delegationCard.kind).toBe("information");
-    expect(delegationCard.needsResponse).toBe(false);
-    expect(delegationCard.body).toContain("Inspect with: `tinycloud --profile agent-a auth grants list`");
-    expect(delegationCard.body).not.toContain("Renew with:");
   });
 
   test("shell-quotes profile names containing quotes or metacharacters in reauthCommand", async () => {
@@ -595,6 +623,68 @@ describe("feed watch source adapter with legacy import, auto-ack, and card.md", 
       expect(delivered[1]?.type).toBe("feed.response");
       expect(acked).toEqual(["resp-new-2"]);
       expect(ledger.getCursor("feed", "writer")).toBe("2");
+    } finally {
+      ledger.close();
+    }
+  });
+});
+
+describe("feed watch cutover recipient guidance", () => {
+  test("warns without echoing recipient ids when the legacy ledger only has other recipients' deliveries", async () => {
+    const dir = makeTempDir();
+    const legacyPath = join(dir, "feed-writer.sqlite");
+    const legacyDb = new Database(legacyPath);
+    try {
+      legacyDb.exec(`
+        CREATE TABLE feed_handoffs (
+          response_id TEXT NOT NULL,
+          recipient TEXT NOT NULL,
+          response_json TEXT NOT NULL,
+          state TEXT NOT NULL,
+          PRIMARY KEY (response_id, recipient)
+        );
+      `);
+      legacyDb
+        .prepare("INSERT INTO feed_handoffs (response_id, recipient, response_json, state) VALUES (?, ?, ?, ?)")
+        .run("resp-old-1", "legacy-runtime-id", "{}", "delivered");
+    } finally {
+      legacyDb.close();
+    }
+
+    const ledger = await openWatchLedger(join(dir, "watch-default.sqlite"), { stopAt: dir });
+    const warnings: string[] = [];
+    try {
+      const source = createFeedWatchSource({
+        profileDir: dir,
+        agent: "writer",
+        ledger,
+        legacyLedgerPath: legacyPath,
+        resolveContext: async () => ({
+          space: "space-01",
+          resources: {
+            outputResource: "xyz.tinycloud.tinychat/feed/feed_output_writer",
+            responseResource: "xyz.tinycloud.tinychat/feed/feed_responses_writer",
+          },
+          output: {} as FeedDatabase,
+          responses: {} as FeedDatabase,
+          hooks: {} as never,
+        }),
+        listenImpl: async () => {},
+      });
+      await runWatchCoordinator({
+        profile: "agent-p",
+        recipient: "default",
+        sources: [source],
+        ledger,
+        sink: async () => "delivered",
+        once: true,
+        signal: new AbortController().signal,
+        onWarning: (line) => warnings.push(line),
+      });
+      const hint = warnings.find((line) => line.includes("other recipient(s)"));
+      expect(hint).toContain("1 other recipient(s)");
+      expect(hint).toContain("--recipient");
+      expect(warnings.join("\n")).not.toContain("legacy-runtime-id");
     } finally {
       ledger.close();
     }

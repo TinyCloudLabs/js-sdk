@@ -134,6 +134,13 @@ export function createFeedWatchSource(options: CreateFeedWatchSourceOptions): Wa
       if (!importOutcome.skipped && importOutcome.imported > 0) {
         ctx.onWarning(`watch [feed]: imported ${importOutcome.imported} prior feed handoff record(s) from ${legacyPath}`);
       }
+      if (importOutcome.otherRecipients !== undefined && importOutcome.otherRecipients > 0) {
+        // Recipient ids are not echoed; the count is enough to explain why nothing was imported.
+        ctx.onWarning(
+          `watch [feed]: ${legacyPath} has deliveries for ${importOutcome.otherRecipients} other recipient(s) but none for this one; `
+          + "pass the same --recipient used with feed watch to avoid redelivering them",
+        );
+      }
 
       const runtime = await options.resolveContext();
       const ephemeralHandoff = createEphemeralFeedHandoffDb();

@@ -1,8 +1,6 @@
-import { createHash } from "node:crypto";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import { liveStoredLease } from "@tinycloud/operations/profile";
 import { signedCompactUcanExpiry } from "@tinycloud/node-sdk";
-import { publishFeedCard, type FeedCard, type FeedDatabase } from "@tinycloud/sdk-services/feed";
 import { ProfileManager } from "../../config/profiles.js";
 import { loadAdditionalDelegations } from "../../lib/permissions.js";
 import { safeInline } from "../../output/safe-text.js";
@@ -52,8 +50,6 @@ export interface CreateAuthWatchSourceOptions {
   readonly profileExistsImpl?: (profile: string) => Promise<boolean>;
   readonly loadCredentialsImpl?: () => Promise<readonly AuthCredentialRecord[]>;
   readonly queryRemoteDelegations?: () => Promise<readonly RemoteDelegationRecord[]>;
-  readonly resolveFeedOutput?: () => Promise<FeedDatabase | null>;
-  readonly publishCardImpl?: typeof publishFeedCard;
 }
 
 /**
@@ -242,37 +238,6 @@ export async function inspectLocalAuthCredentials(
   return credentials;
 }
 
-/** Build a metadata-only, non-interactive Feed warning card for a 24-hour expiry milestone. */
-export function buildAuthWarningFeedCard(data: AuthExpiryEventData, nowIso: string): FeedCard {
-  const hash = createHash("sha256")
-    .update(`${data.domain}:${data.profile}:${data.cid ?? "session"}:${data.expiresAt}`)
-    .digest("hex")
-    .slice(0, 16);
-  const title = data.domain === "session"
-    ? `Session expires within 24 hours (${data.profile})`
-    : `Delegation expires within 24 hours (${data.profile})`;
-  const targetLine = data.domain === "delegation" && data.cid
-    ? `Delegation ${data.cid} for profile "${data.profile}" expires at ${data.expiresAt}.`
-    : `The active session for profile "${data.profile}" expires at ${data.expiresAt}.`;
-  const actionLabel = data.domain === "session" ? "Renew with:" : "Inspect with:";
-  return {
-    cardId: `auth-expiry-${data.domain}-${hash}`,
-    revision: 1,
-    issuanceId: `auth-expiry-24h-${hash}`,
-    kind: "information",
-    needsResponse: false,
-    title,
-    body: `${targetLine}\n\n${actionLabel} \`${data.reauthCommand}\``,
-    urgency: 2,
-    createdAt: nowIso,
-    payload: {
-      summary: title,
-      expiresAt: data.expiresAt,
-      type: "alert",
-    },
-  };
-}
-
 function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.resolve();
   return new Promise((resolve) => {
@@ -287,55 +252,15 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/**
+ * Read-only auth expiry monitor. Milestones are delivered only through the watch sink
+ * (stdout, --runner, or --webhook) with a `reauthCommand` hint; this source never
+ * publishes Feed cards, signs, renews, or revokes anything.
+ */
 export function createAuthWatchSource(options: CreateAuthWatchSourceOptions): WatchSource {
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_AUTH_POLL_MS;
   const now = options.now ?? (() => Date.now());
   const checkProfileExists = options.profileExistsImpl ?? ((name: string) => ProfileManager.profileExists(name));
-  const publishCard = options.publishCardImpl ?? publishFeedCard;
-
-  const publishWarningCardOnce = async (
-    ctx: WatchSourceRunContext,
-    credential: AuthCredentialRecord,
-    data: AuthExpiryEventData,
-    nowIso: string,
-  ): Promise<void> => {
-    if (!options.resolveFeedOutput) return;
-    const markerId = `auth-feed-card:${credential.domain}:${credential.credentialId}:${data.expiresAt}:expiring_soon`;
-    const existing = options.ledger.getEventState(ctx.recipient, markerId);
-    if (existing === "delivered" || existing === "unconfirmed") return;
-
-    let feedOutput: FeedDatabase | null;
-    try {
-      feedOutput = await options.resolveFeedOutput();
-    } catch {
-      ctx.onWarning("watch [auth]: skipped 24h feed warning card (feed output unavailable)");
-      return;
-    }
-    if (!feedOutput) return;
-
-    const prepared = options.ledger.prepareEvent({
-      recipient: ctx.recipient,
-      eventId: markerId,
-      source: "auth",
-      type: "auth.feed_warning_card",
-      thresholdBucket: "expiring_soon",
-      nowIso,
-    });
-    if (prepared !== "prepared") return;
-    if (!options.ledger.claimEvent(ctx.recipient, markerId)) return;
-
-    try {
-      const card = buildAuthWarningFeedCard(data, nowIso);
-      const published = await publishCard(feedOutput, card);
-      if (published.ok) {
-        options.ledger.markDelivered(ctx.recipient, markerId, nowIso);
-      } else {
-        ctx.onWarning(`watch [auth]: skipped 24h feed warning card (${published.error.code})`);
-      }
-    } catch {
-      ctx.onWarning("watch [auth]: skipped 24h feed warning card (publish failed)");
-    }
-  };
 
   const pollOnce = async (ctx: WatchSourceRunContext): Promise<void> => {
     const nowMs = now();
@@ -378,10 +303,6 @@ export function createAuthWatchSource(options: CreateAuthWatchSourceOptions): Wa
         thresholdBucket: bucket,
         data,
       });
-
-      if (bucket === "expiring_soon") {
-        await publishWarningCardOnce(ctx, credential, data, nowIso);
-      }
     }
     options.ledger.setCursor("auth", options.profile, nowIso, nowIso);
   };
