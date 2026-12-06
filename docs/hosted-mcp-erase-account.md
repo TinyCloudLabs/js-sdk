@@ -55,7 +55,7 @@ The privacy contact confirms the request came from the account holder, using one
 
 ## 2. Map the person
 
-- **Email path.** The OpenKey operator returns every OAuth subject (`sub`) OpenKey has issued for the account to any of the five MCP resources, and every owner DID on the account (the `https://tinycloud.xyz/owner_dids` claim). The TinyCloud One operator adds the owner DID of its transcript path if the account used it. Write each owner DID in canonical form (lowercase address).
+- **Email path.** The OpenKey operator returns every OAuth subject (`sub`) OpenKey has issued for the account to any of the five MCP resources, and every owner DID on the account (the `https://tinycloud.xyz/owner_dids` claim). The TinyCloud One operator adds the owner DID of its transcript path if the account used it. Write each owner DID in canonical form (lowercase address). **Every case needs at least one verified owner DID, because the native tenant is found by it: if no DID can be established, stop and resolve it with the OpenKey and TinyCloud One operators first. The service refuses a case without one (`400 erase_request_invalid`), so a case is never reported complete on subjects alone.**
 - **Wallet path.** The case names the verified owner DID (`did:pkh:eip155:<chain id>:<lowercase address>`) and no subjects. The erase finds OAuth tenants whose `profile.json` or pending approvals record exactly that DID, and the native tenant derived from it. A tenant that records that DID together with another, or whose files cannot be read, is left alone and counted as `ambiguous`. A tenant that never completed an approval records no owner and holds only the connector's own key and session identifiers; a wallet cannot find it. The preview reports how many such tenants exist (`withoutOwnerBinding`) so the ticket says plainly what was not reachable.
 
 Record in the ticket which path was used.
@@ -110,6 +110,8 @@ erase_call() (  # $1 = body file with exactly the bytes to send; each call signs
 ```
 
 For the wallet path use `"identity":"wallet"`, `"subjects":[]` and the verified DID in `ownerDids`. The reply lists, per surface and native tenant, whether it exists, how many files it holds and how many of each kind (`key`, `profile`, `session`, `additional-delegations`, `auth-requests`, `tc-apps`, `pending`, `native-grant`, `other`). It holds no contents and no identifiers. Check the totals against what the case should hold, put the reply in the ticket, and note `unresolved`.
+
+**Deployment precondition.** The erase is correct for one service process per `mcp-state` volume, which is how the hosted compose runs (one `mcp` service, one process). The ordering it enforces and the in-memory state it clears live inside that process: do not run a second replica or process on the same volume while erasing.
 
 **Execute.** Send the same body with `"mode":"execute"` and `"planDigest":"<the preview's planDigest>"`, signed with a fresh challenge. The service:
 

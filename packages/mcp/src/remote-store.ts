@@ -932,7 +932,7 @@ export class RemoteTenantStore {
       return this.#clearRefusedAuthority(tenant, refusal);
     }
     if (!affected) return undefined;
-    const clearing = (async () => {
+    const clearing = this.#detached(async () => {
       const latest = await readJson<unknown>(this.#additionalPath(tenant.stateRoot));
       if (!Array.isArray(latest)) return;
       const remaining = latest.filter((entry) => {
@@ -951,7 +951,7 @@ export class RemoteTenantStore {
       const cleared = removed ?? new Set<string>();
       cleared.add(refusal.revokedCid);
       this.#clearedScoped.set(tenant.stateRoot, cleared);
-    })().finally(() => this.#scopedClearing.delete(key));
+    }).finally(() => this.#scopedClearing.delete(key));
     this.#scopedClearing.set(key, clearing);
     await clearing;
     return "scoped";
@@ -977,7 +977,7 @@ export class RemoteTenantStore {
     const path = this.#pendingPath(located.stateRoot, located.pending.nonce);
     const prior = this.#linkCreations.get(path);
     if (prior) return prior;
-    const creating = this.#createApprovalLink(located.stateRoot, located.pending)
+    const creating = this.#detached(() => this.#createApprovalLink(located.stateRoot, located.pending))
       .finally(() => this.#linkCreations.delete(path));
     this.#linkCreations.set(path, creating);
     return creating;
@@ -1131,13 +1131,22 @@ export class RemoteTenantStore {
     await rm(claimed, { force: true });
   }
 
+  /**
+   * Work shared between callers (single-flight) and able to outlive the request that started it runs in its own
+   * scope that holds what the starting request holds. It never borrows that request's lease, which ends with
+   * the response.
+   */
+  #detached<T>(work: () => Promise<T>): Promise<T> {
+    return tenantFence.detach(work);
+  }
+
   /** One collection attempt for one pending approval, single-flight per approval. */
   async #collectApproval(stateRoot: string, nonce: string, timeoutMs: number): Promise<CollectionOutcome> {
     if (this.#idleRemovals.has(stateRoot)) return "pending";
     const path = this.#pendingPath(stateRoot, nonce);
     const running = this.#collections.get(path);
     if (running) return running;
-    const collecting = this.#collectStep(stateRoot, nonce, timeoutMs)
+    const collecting = this.#detached(() => this.#collectStep(stateRoot, nonce, timeoutMs))
       .catch((error: unknown) => {
         writeDiagnostic(`approval collection failed: code=${collectionErrorCode(error)}`);
         return "retry" as const;
@@ -1866,7 +1875,7 @@ export class RemoteTenantStore {
     }
     let initializing = this.#initializing.get(tenantId);
     if (initializing === undefined) {
-      initializing = this.#initializeTenant(tenantId).finally(() => {
+      initializing = this.#detached(() => this.#initializeTenant(tenantId)).finally(() => {
         this.#initializing.delete(tenantId);
       });
       this.#initializing.set(tenantId, initializing);
@@ -1892,7 +1901,7 @@ export class RemoteTenantStore {
     const key = JSON.stringify([tenant.stateRoot, ownerDids.map(normalizeDid), fresh, probeMs]);
     const current = this.#sessionChecks.get(key);
     if (current) return current;
-    const checking = this.#checkSession(tenant, ownerDids, fresh, probeMs).finally(() => {
+    const checking = this.#detached(() => this.#checkSession(tenant, ownerDids, fresh, probeMs)).finally(() => {
       this.#sessionChecks.delete(key);
     });
     this.#sessionChecks.set(key, checking);
@@ -1994,7 +2003,7 @@ export class RemoteTenantStore {
       tenant.stateRoot,
       (this.#approvalEpochs.get(tenant.stateRoot) ?? tenant.approvalEpoch) + 1,
     );
-    const clearing = (async () => {
+    const clearing = this.#detached(async () => {
       const processing = this.#approvalProcessing.get(tenant.stateRoot);
       if (processing) await processing.catch(() => undefined);
       const scoped = this.#scopedClearing.get(tenant.stateRoot);
@@ -2010,7 +2019,7 @@ export class RemoteTenantStore {
       await rm(join(tenant.stateRoot, ".tinycloud", "profiles", PROFILE, "auth-requests.json"), { force: true });
       await rm(this.#pendingDirectory(tenant.stateRoot), { recursive: true, force: true });
       await rm(this.#sessionPath(tenant.stateRoot), { force: true });
-    })().finally(() => this.#clearing.delete(tenant.stateRoot));
+    }).finally(() => this.#clearing.delete(tenant.stateRoot));
     this.#clearing.set(tenant.stateRoot, clearing);
     await clearing;
   }
@@ -2093,7 +2102,7 @@ export class RemoteTenantStore {
     const key = JSON.stringify([tenantId, tenant.approvalEpoch, kind, requestId, permissions, normalizedOwners]);
     const current = this.#pendingWrites.get(key);
     if (current) return current;
-    const writing = this.#writePending(tenant, tenantId, kind, permissions, normalizedOwners, requestId)
+    const writing = this.#detached(() => this.#writePending(tenant, tenantId, kind, permissions, normalizedOwners, requestId))
       .finally(() => this.#pendingWrites.delete(key));
     this.#pendingWrites.set(key, writing);
     return writing;

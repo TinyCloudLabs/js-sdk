@@ -522,10 +522,10 @@ test("a tenant path that is, or contains, a symlink is refused and nothing outsi
 
 test("an absent person is reported absent; a target that cannot be removed is never reported erased", async () => {
   const w = await world();
-  const absent = await call(w, caseFor("preview", { subjects: ["nobody"], ownerDids: [] }));
+  const absent = await call(w, caseFor("preview", { subjects: ["nobody"], ownerDids: [DID_A] }));
   expect(absent.status).toBe(200);
   expect((absent.json.totals as Record<string, number>).present).toBe(0);
-  const done = await call(w, caseFor("execute", { subjects: ["nobody"], ownerDids: [], planDigest: absent.json.planDigest }));
+  const done = await call(w, caseFor("execute", { subjects: ["nobody"], ownerDids: [DID_A], planDigest: absent.json.planDigest }));
   expect(done.status).toBe(200);
   expect(done.json.status).toBe("erased");
 
@@ -788,4 +788,54 @@ test("a tenant replaced by a same-named copy, or a same-named file rewritten, ma
   // A fresh preview of the new state executes.
   const third = await call(w, caseFor("preview"));
   expect((await call(w, caseFor("execute", { planDigest: third.json.planDigest }))).json.status).toBe("erased");
+}, 240_000);
+
+test("signed subjects without any verified owner DID are refused on both routes and erase nothing", async () => {
+  const w = await world();
+  await connectEverywhere(w, SUBJECT_A, DID_A);
+  const roots = w.roots(SUBJECT_A, DID_A);
+  const before = await snapshot(w.stateDir);
+  for (const mode of ["preview", "execute"]) {
+    for (const identity of ["openkey", "wallet"]) {
+      const reply = await call(w, caseFor(mode, {
+        identity, ownerDids: [], subjects: identity === "openkey" ? [SUBJECT_A] : [],
+        ...(mode === "execute" ? { planDigest: "0".repeat(64) } : {}),
+      }));
+      expect(reply.status).toBe(400);
+      expect(reply.json).toEqual({ error: "erase_request_invalid" });
+    }
+  }
+  expect(await snapshot(w.stateDir)).toEqual(before);
+  for (const root of roots.slice(0, 5)) expect(await present(root)).toBe(true);
+}, 120_000);
+
+test("an approval collection still running after its request ended does not block a later erase", async () => {
+  const w = await world({ hermetic: true });
+  const hermetic = w.hermetic!;
+  const did = hermetic.ownerDid.toLowerCase();
+  const client = await w.client(SUBJECT_A, [did], "/mcp");
+  const root = w.roots(SUBJECT_A, did)[0]!;
+  const connect = await client.callTool({ name: "tinycloud_connect", arguments: {} });
+  const redirect = await redirectOf(w, String((connect.structuredContent as Record<string, unknown>).approvalUrl));
+  const { request } = await w.fake.requestFor(redirect);
+  const body = await openKeyApprovalDelegation({ request, tenantStateRoot: root, privateKey: hermetic.ownerPrivateKey });
+  await activateOnNode(hermetic.host, body);
+
+  const gate = hold((url) => url.origin === OPENKEY_API_ORIGIN && url.pathname.endsWith("/result"));
+  resources.push(async () => gate.restore());
+  const { id } = await w.fake.approve(redirect, body);
+  await until(() => gate.held > 0, "a collection in flight");
+  // This request gives up waiting for the collection after its budget and returns; the collection goes on.
+  await client.callTool({ name: "tinycloud_connect", arguments: {} });
+  gate.release();
+  const session = join(root, ".tinycloud/profiles/agent/session.json");
+  await until(() => w.fake.acknowledged(id), "the old collection to finish");
+  await sleep(300);
+  expect(await present(session)).toBe(true);
+
+  const preview = await call(w, caseFor("preview", { ownerDids: [did] }));
+  const done = await call(w, caseFor("execute", { ownerDids: [did], planDigest: preview.json.planDigest }));
+  expect(done.status).toBe(200);
+  expect(done.json.status).toBe("erased");
+  expect(await present(root)).toBe(false);
 }, 240_000);
