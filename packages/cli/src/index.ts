@@ -114,7 +114,9 @@ program.hook("preAction", async (hookedCommand, actionCommand) => {
     cliVersion: version,
   });
   commandStartedAt = Date.now();
-  const skipGuard = isRootCommand || ["init", "doctor", "completion", "help", "upgrade", "status"].includes(commandName) ||
+  const actionFullCommand = fullCommandName(actionCommand);
+  const skipGuard = isRootCommand || ["init", "setup", "node", "doctor", "completion", "help", "upgrade", "status"].includes(commandName) ||
+                    actionFullCommand === "setup" || actionFullCommand === "node" || actionFullCommand.startsWith("node ") ||
                     fullCommand === "profile create" || fullCommand === "registry show";
   if (!skipGuard && !opts.quiet && !shouldOutputJson()) {
     try {

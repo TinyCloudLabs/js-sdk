@@ -28,7 +28,8 @@ import { CLIError } from "../output/errors.js";
 import {
   NODE_ARTIFACT_MAX_BYTES,
   NODE_BINARY_MAX_BYTES,
-  nodeArchiveMember,
+  NODE_BINARY_NAME,
+  nodeArchiveMemberCandidates,
   nodeArchiveRoot,
   type NodeArchivePin,
   type NodeArtifact,
@@ -467,11 +468,11 @@ function entryPath(name: string, root: string): string {
   return clean.join("/");
 }
 
-/** Read the tar stream, vet every entry, and write the one member to `outPath`. */
+/** Read the tar stream, vet every entry, and write the one matching executable member to `outPath`. */
 async function extractMember(
   source: AsyncIterable<Buffer>,
   root: string,
-  member: string,
+  members: readonly string[],
   outPath: string,
 ): Promise<{ sha256: string; size: number }> {
   const reader = new ByteReader(source);
@@ -529,13 +530,13 @@ async function extractMember(
     const path = entryPath(name, root);
     if (type === "5") {
       if (size !== 0) throw invalidArchive("a directory entry has content");
-      if (path === member) throw unsafeArchive(`${member} is a directory`);
+      if (members.includes(path)) throw unsafeArchive(`${path} is a directory`);
       continue;
     }
 
-    if (path === member) {
-      if (found) throw unsafeArchive(`${member} appears twice`);
-      if (size < 1 || size > MAX_BINARY_BYTES) throw unsafeArchive(`${member} has an unreasonable size (${size})`);
+    if (members.includes(path)) {
+      if (found) throw unsafeArchive(`archive contains multiple binary entries (${path})`);
+      if (size < 1 || size > MAX_BINARY_BYTES) throw unsafeArchive(`${path} has an unreasonable size (${size})`);
       const hash = createHash("sha256");
       const out = await open(outPath, "wx", 0o600);
       try {
@@ -555,7 +556,7 @@ async function extractMember(
   }
 
   await reader.drain();
-  if (!found) throw invalidArchive(`it does not contain ${member}`);
+  if (!found) throw invalidArchive(`it does not contain ${members.join(" or ")}`);
   return found;
 }
 
@@ -574,11 +575,11 @@ async function downloadAndUnpack(artifact: NodeArchivePin, staging: string, opti
   const archive = join(staging, "archive");
   await downloadArchive(artifact, archive, fetchImpl, options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS, options.signal);
 
-  const staged = join(staging, "tinycloud");
+  const staged = join(staging, NODE_BINARY_NAME);
   const chunks = xzPath ? xzChunks(archive, xzPath) : gzipChunks(archive);
   let extracted: { sha256: string; size: number };
   try {
-    extracted = await extractMember(chunks, nodeArchiveRoot(artifact.target), nodeArchiveMember(artifact.target), staged);
+    extracted = await extractMember(chunks, nodeArchiveRoot(artifact.target), nodeArchiveMemberCandidates(artifact.target), staged);
   } finally {
     // Stops the xz child if extraction gave up before reading everything.
     await chunks.return(undefined);
