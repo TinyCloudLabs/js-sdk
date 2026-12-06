@@ -228,7 +228,7 @@ is published.
             superseded = await withdrawFeedCard(output, options.supersedes, { supersededBy: card.cardId });
           } catch (error) {
             const cause = wrapError(error);
-            throw new CLIError(cause.code, `Published ${card.cardId}, but could not withdraw ${options.supersedes}: ${cause.message}. Run feed withdraw --card ${options.supersedes} to retry.`, cause.exitCode);
+            throw new CLIError(cause.code, `Published ${card.cardId}, but could not withdraw ${options.supersedes}: ${cause.message}. Run feed withdraw --agent ${options.agent} --space ${options.space} --card ${options.supersedes} to retry.`, cause.exitCode);
           }
         }
         // card.md is advice about the next card: it never changes whether this one was published.
@@ -244,11 +244,11 @@ is published.
       } catch (error) { return handleError(error); }
     });
 
-  agentOptions(feed.command("withdraw").description("Agent: withdraw a published card, so it leaves the live feed and takes no more answers"))
+  agentOptions(feed.command("withdraw").description("Agent: withdraw a published card, so Home moves it out of the live feed and stops asking for an answer"))
     .requiredOption("--card <cardId>", "ID of the card to withdraw")
     .addHelpText("after", `
 The Feed is append-only: it keeps every revision and shows the newest per card ID, and nothing is deleted. withdraw publishes a new
-revision of the same card with needsResponse false and payload.expiresAt now, so Home moves it to History. Earlier
+revision of the same card with needsResponse false and payload.expiresAt a few minutes ago, so Home files it under Expired. Earlier
 revisions stay readable, and a card that is already withdrawn is reported, not written again. To replace a card with a
 corrected one under a new ID, use feed publish --supersedes <cardId>.
 `)

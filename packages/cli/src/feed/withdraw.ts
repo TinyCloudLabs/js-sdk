@@ -20,11 +20,15 @@ function withdrawal(card: FeedCard): { at: string } | undefined {
   return typeof at === "string" ? { at } : undefined;
 }
 
+/** How far back `payload.expiresAt` is set, so a viewer's slow clock cannot show a withdrawn card as live. */
+const EXPIRY_SKEW_MS = 5 * 60_000;
+
 /**
  * Withdraw a published card. The Feed keeps every revision and shows the newest one per card ID, so a withdrawal is a
- * new revision of the same card: it no longer takes an answer (`needsResponse: false`) and expires now
- * (`payload.expiresAt`), which moves it from the live feed to History. Earlier revisions stay readable. Nothing is
- * deleted. Withdrawing a card that is already withdrawn writes nothing.
+ * new revision of the same card: Home no longer asks for an answer (`needsResponse: false`) and the card is expired
+ * (`payload.expiresAt`, a few minutes back so a viewer whose clock runs slow still sees it expired), which moves it from
+ * the live feed to Expired. Earlier revisions stay readable, and an answer already on its way to an earlier revision is
+ * still stored against that revision. Nothing is deleted. Withdrawing a card that is already withdrawn writes nothing.
  */
 export async function withdrawFeedCard(
   output: FeedDatabase,
@@ -49,7 +53,7 @@ export async function withdrawFeedCard(
     createdAt: at,
     payload: {
       ...latest.payload,
-      expiresAt: at,
+      expiresAt: new Date(Date.parse(at) - EXPIRY_SKEW_MS).toISOString(),
       withdrawn: { at, ...(options.supersededBy === undefined ? {} : { supersededBy: options.supersededBy }) },
     },
   };

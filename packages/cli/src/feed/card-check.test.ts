@@ -89,7 +89,13 @@ test("a decision without a brief is reported; a malformed brief is reported; a u
   expect(warningsFor(decision)).toEqual([{ field: "payload.brief", message: "published, but this decision has no brief: payload.brief is missing" }]);
   expect(warningsFor({ ...decision, payload: { brief: { markdown: "no title" } } }).map((warning) => warning.field)).toEqual(["payload.brief"]);
   expect(warningsFor({ ...decision, payload: { brief } })).toEqual([]);
-  expect(warningsFor({ ...decision, payload: { brief: { title: "T", url: "https://example.org/brief" } } })).toEqual([]);
+  expect(warningsFor({ ...decision, payload: { brief: { title: "T", url: "/briefs/choice.md" } } })).toEqual([]);
+  // Home keeps only a path on its own origin ending .md or .html, and markdown up to 100,000 characters.
+  for (const url of ["https://example.org/brief", "//example.org/x.md", "/briefs/choice", "/briefs/choice.pdf"]) {
+    expect(warningsFor({ ...decision, payload: { brief: { title: "T", url } } }).map((warning) => warning.field)).toEqual(["payload.brief"]);
+  }
+  expect(warningsFor({ ...decision, payload: { brief: { title: "T", markdown: "x".repeat(100_001) } } }).map((warning) => warning.field)).toEqual(["payload.brief"]);
+  expect(warningsFor({ ...decision, payload: { brief: { title: "T", markdown: "x".repeat(100_000) } } })).toEqual([]);
   // Only decisions need one.
   expect(warningsFor({})).toEqual([]);
 });
@@ -109,4 +115,10 @@ test("a schema failure names each failing field and the reason, and publishes no
 
 test("a card file that is not JSON is refused", () => {
   expect(() => prepareFeedCard("{ nope")).toThrow(/not valid JSON/);
+});
+
+test("a payload.page.questions item without a text id and question is reported by index", () => {
+  const questions = [{ id: "a", question: "Fine?" }, null, { question: "No id" }, { id: "c" }];
+  const warnings = warningsFor({ kind: "page", payload: { page: { image: page.image, questions } } });
+  expect(warnings.map((warning) => warning.field)).toEqual(["payload.page.questions[1]", "payload.page.questions[2]", "payload.page.questions[3]"]);
 });

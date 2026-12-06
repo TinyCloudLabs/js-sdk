@@ -247,7 +247,7 @@ a warning on stderr and in the JSON `warnings` list: a page card without `payloa
 0-5, an unknown `payload.render`, and a decision with no `payload.brief`.
 
 To retire a card, `feed withdraw --agent writer --card <cardId>` publishes a closed, expired revision of it: it
-leaves the live feed for History, takes no more answers, and earlier revisions stay readable. To replace a card with a
+moves out of the live feed to Expired, Home stops asking for an answer, and earlier revisions stay readable. To replace a card with a
 corrected one under a new ID, `feed publish --supersedes <cardId>` publishes the new card and then withdraws the old one.
 
 Without `--runner` or `--webhook`, `watch` prints each new response as one JSON line on stdout.
