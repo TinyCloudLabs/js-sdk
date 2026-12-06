@@ -61,7 +61,15 @@ validate_mcp_erase_operator_key() {
   local key=${TC_MCP_ERASE_OPERATOR_KEY-}
   local pattern='^ssh-ed25519 [A-Za-z0-9+/]{68}( [^[:cntrl:]]{0,128})?$'
   [ -n "$key" ] || return 0
-  if [[ ! $key =~ $pattern ]]; then
+  # The decoded blob must be the OpenSSH ed25519 public key structure the runtime accepts: a 4-byte length (11) and
+  # "ssh-ed25519", then a 4-byte length (32) and the 32 key bytes, 51 bytes in all.
+  local blob hex=
+  if [[ $key =~ $pattern ]]; then
+    blob=${key#ssh-ed25519 }
+    blob=${blob%% *}
+    hex=$(printf '%s' "$blob" | base64 -d 2>/dev/null | od -An -v -tx1 | tr -d ' \n') || hex=
+  fi
+  if [[ ! $hex =~ ^0000000b7373682d6564323535313900000020[0-9a-f]{64}$ ]]; then
     echo "::error::TC_MCP_ERASE_OPERATOR_KEY must be one OpenSSH ssh-ed25519 public key line" >&2
     return 1
   fi

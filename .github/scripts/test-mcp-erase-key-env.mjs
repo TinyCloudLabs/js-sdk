@@ -43,13 +43,41 @@ try {
     await rm(absentFile, { force: true });
   }
 
+  // Well-formed base64 of the right size whose decoded blob is not an OpenSSH ed25519 public key.
+  const shaped = (type, keyLength) => Buffer.concat([
+    Buffer.from([0, 0, 0, 11]), Buffer.from(type), Buffer.from([0, 0, 0, keyLength]), Buffer.alloc(32, 7),
+  ]).toString("base64");
+  const structurallyBad = [
+    `ssh-ed25519 ${"A".repeat(68)}`,
+    `ssh-ed25519 ${shaped("ssh-ed25518", 32)} op@example`,
+    `ssh-ed25519 ${shaped("ssh-ed25519", 33)}`,
+    `ssh-ed25519 ${shaped("ssh-ed25519", 31)}`,
+    `ssh-ed25519 ${shaped("ecdsa-sha2-n", 32)}`,
+  ];
   for (const bad of [
     "not a key", `ssh-rsa ${blob}`, `ssh-ed25519 ${blob.slice(1)}`, `${pinned}\nssh-ed25519 ${blob}`, `${pinned}\rX=1`, " ",
-    `ssh-ed25519 ${blob.replace(/.$/, "")}`,
+    `ssh-ed25519 ${blob.replace(/.$/, "")}`, ...structurallyBad,
   ]) {
     const refused = run(script, { ...env, TC_MCP_ERASE_OPERATOR_KEY: bad });
     if (refused.status === 0 || (await readdir(dir)).length !== 0) fail("a malformed key was accepted or left a partial file.");
-    if (refused.stdout.includes(blob) || refused.stderr.includes(blob)) fail("a malformed key was echoed.");
+    const body = bad.split(" ")[1] ?? "";
+    for (const text of [refused.stdout, refused.stderr]) {
+      if (text.includes(blob) || (body.length > 8 && text.includes(body)) || text.includes(bad.trim() || "\u0000")) fail("a malformed key was echoed.");
+    }
+  }
+
+  // A real key from ssh-keygen passes the same check as the runtime parser.
+  const keyDir = await mkdtemp(join(tmpdir(), "mcp-erase-keygen-"));
+  try {
+    const generated = spawnSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "disposable", "-f", join(keyDir, "k")], { encoding: "utf8" });
+    if (generated.status === 0) {
+      const real = (await readFile(join(keyDir, "k.pub"), "utf8")).trim();
+      const realRun = run(script, { ...env, TC_MCP_ERASE_OPERATOR_KEY: real });
+      if (realRun.status !== 0) fail("a real ssh-keygen ed25519 key was refused.");
+      await rm(realRun.stdout.trim().split("\n").at(-1), { force: true });
+    }
+  } finally {
+    await rm(keyDir, { recursive: true, force: true });
   }
 
   const { extraEnvKeys, missingRequiredEnvKeys } = await import("./mcp-sync-allowed-envs.mjs");
