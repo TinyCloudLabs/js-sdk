@@ -1756,6 +1756,9 @@ export class TinyCloudWeb {
    * calls it, for example from TinyCloud One's `finish-setup=registry` link. The owner's
    * wallet or OpenKey signature prompt is the consent: one signature, only when a record is
    * missing.
+   * Pass `signer` to sign these same bytes for this call when the restored wallet provider
+   * cannot sign. It must return the session owner's EIP-191 signature. It does not replace
+   * the session or change the signer for any other call.
    *
    * Only TinyCloud One and Home publish; elsewhere the SDK asks for no signature. On any
    * other host, or when OpenKey refuses, an owner who has no
@@ -1771,8 +1774,8 @@ export class TinyCloudWeb {
    * Returns `"published"`, `"already-current"`, `"needs-one"` or `"unavailable"`.
    * This method never throws.
    */
-  async ensureOwnerRegistryRecord(): Promise<RegistryPublishOutcome> {
-    return this.withOwnerRegistry("already-current", (registry, options) => registry.ensureOwnerRegistryRecord(options));
+  async ensureOwnerRegistryRecord(options?: { signer?: (message: string) => Promise<string> }): Promise<RegistryPublishOutcome> {
+    return this.withOwnerRegistry("already-current", (registry, request) => registry.ensureOwnerRegistryRecord(request), options?.signer);
   }
 
   /**
@@ -1832,6 +1835,7 @@ export class TinyCloudWeb {
   private async withOwnerRegistry<T extends string>(
     signedOut: T,
     run: (registry: typeof import("../registry-publish"), options: EnsureOwnerRegistryRecordOptions) => Promise<T>,
+    signMessage?: (message: string) => Promise<string>,
   ): Promise<T | "unavailable"> {
     const node = this._node;
     const session = node?.session;
@@ -1877,6 +1881,7 @@ export class TinyCloudWeb {
         ...(onError ? { onError } : {}),
         assertCurrent,
         resolveSigner: async () => {
+          if (signMessage) return { subject, signMessage };
           if (walletSigner) {
             return {
               subject,
