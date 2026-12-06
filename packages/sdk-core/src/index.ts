@@ -1057,6 +1057,40 @@ export {
   type BootstrapStepKind,
 } from "@tinycloud/bootstrap";
 
+// Biometric consent links: match-only capabilities and the hosted
+// OpenKey request/callback contract (Details: TC-4610)
+export {
+  BIOMETRIC_CONSENT_CALLBACK_FIELDS,
+  BIOMETRIC_CONSENT_LINK_REQUEST_SCHEMA,
+  BIOMETRIC_CONSENT_MAX_DURATION_SECONDS,
+  BIOMETRIC_CONSENT_PURPOSES,
+  BIOMETRIC_CONSENT_REJECTED_RAW_ACTIONS,
+  BIOMETRIC_CONSENT_SCOPE_PRESETS,
+  BIOMETRIC_PROCESSING_SURFACES,
+  BIOMETRICS_VOICEPRINT_SERVICE,
+  BiometricConsentLinkError,
+  biometricConsentLinkUrl,
+  buildBiometricMatchCapabilities,
+  createBiometricConsentLinkRequest,
+  parseBiometricConsentLinkCallback,
+  resolveBiometricConsentDuration,
+  validateBiometricConsentUrl,
+  type BiometricConsentDurationOptions,
+  type BiometricConsentLinkCallback,
+  type BiometricConsentLinkErrorCode,
+  type BiometricConsentLinkRequest,
+  type BiometricConsentLinkRequestOptions,
+  type BiometricConsentLinkRequestPayload,
+  type BiometricConsentPurpose,
+  type BiometricConsentScopePreset,
+  type BiometricConsentUrlOptions,
+  type BiometricMatchCapabilityOptions,
+  type BiometricMatchCapabilityRequest,
+  type BiometricProcessingSurface,
+  type ParseBiometricConsentLinkCallbackOptions,
+  type ResolvedBiometricConsentDuration,
+} from "./biometrics-consent-link";
+
 // TinyCloud location registry helpers
 export {
   CloudLocationResolutionError,
