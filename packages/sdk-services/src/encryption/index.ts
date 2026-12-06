@@ -125,4 +125,7 @@ export {
   KEY_WRAP_V2_ALG, sealKeyV2, openKeyV2, readKeyWrapV2, isKeyWrapV2,
   assertKeyWrapAlgorithm, assertKeyWrapContext, decryptColumn,
   type KeyWrapContext, type KeyWrapV2Header, type ColumnFormat,
+  // The v3 (hybrid ML-KEM) format itself is in "@tinycloud/sdk-services/encryption/key-wrap-v3", so this entry point
+  // carries no ML-KEM code. Only its frame marker check is here.
+  isKeyWrapV3, openKeyV1,
 } from "./keyWrap";

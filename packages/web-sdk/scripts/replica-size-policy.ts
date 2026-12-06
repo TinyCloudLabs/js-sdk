@@ -519,6 +519,7 @@ export type Ledger = {
   tc3891OwnerRegistryRepairRoot?: LogoutRatchet;
   tc4343OpenKeySkipModalRoot?: LogoutRatchet;
   tc3617AcceptedInvocationRoot?: LogoutRatchet;
+  tc2518KeyWrapV3Root?: LogoutRatchet;
   tc3522InvocationRefusalKvWorker?: WorkerRatchet;
   tc3522InvocationRefusalReplicaWorker?: Omit<WorkerRatchet, "worker"> & { replicaWorker: { delta: number; ceiling: number } };
   tc2773LazyRestoreReplicaWorker?: Omit<WorkerRatchet, "worker"> & { replicaWorker: { delta: number; ceiling: number } };
@@ -1194,6 +1195,7 @@ export function ancestryPins(root: Ledger, hasGatedOnly: boolean): Array<{ row: 
   if (root.tc3891OwnerRegistryRepairRoot !== undefined) pins.push({ row: "tc3891OwnerRegistryRepairRoot", pin: root.tc3891OwnerRegistryRepairRoot.sourceCommits.at(-1)! });
   if (root.tc4343OpenKeySkipModalRoot !== undefined) pins.push({ row: "tc4343OpenKeySkipModalRoot", pin: root.tc4343OpenKeySkipModalRoot.sourceCommits.at(-1)! });
   if (root.tc3617AcceptedInvocationRoot !== undefined) pins.push({ row: "tc3617AcceptedInvocationRoot", pin: root.tc3617AcceptedInvocationRoot.sourceCommits.at(-1)! });
+  if (root.tc2518KeyWrapV3Root !== undefined) pins.push({ row: "tc2518KeyWrapV3Root", pin: root.tc2518KeyWrapV3Root.sourceCommits.at(-1)! });
   if (root.tc3522InvocationRefusalKvWorker !== undefined) pins.push({ row: "tc3522InvocationRefusalKvWorker", pin: root.tc3522InvocationRefusalKvWorker.sourceCommits.at(-1)! });
   if (root.tc3522InvocationRefusalReplicaWorker !== undefined) pins.push({ row: "tc3522InvocationRefusalReplicaWorker", pin: root.tc3522InvocationRefusalReplicaWorker.sourceCommits.at(-1)! });
   if (hasGatedOnly) pins.push({ row: "gatedOnlyRatchet", pin: approvedGatedOnlyRatchet.sourceCommit });
@@ -1339,6 +1341,7 @@ export function rootCeilings(root: Ledger): Array<{ row: string; ceiling: GzipSi
     ["tc3891OwnerRegistryRepairRoot", root.tc3891OwnerRegistryRepairRoot?.root.ceiling],
     ["tc4343OpenKeySkipModalRoot", root.tc4343OpenKeySkipModalRoot?.root.ceiling],
     ["tc3617AcceptedInvocationRoot", root.tc3617AcceptedInvocationRoot?.root.ceiling],
+    ["tc2518KeyWrapV3Root", root.tc2518KeyWrapV3Root?.root.ceiling],
   ];
   return rows.flatMap(([row, ceiling]) => ceiling === undefined ? [] : [{ row, ceiling }]);
 }
@@ -4543,6 +4546,33 @@ export const approvedTc3617AcceptedInvocationRoot: LogoutRatchet = {
   "reason": "Both canonical jobs (SQLite and Postgres, run 47093541052 at 7df8382c1, base 615886e44) measured 1503497/1490539 gzip bytes against tc4343OpenKeySkipModalRoot's 1542479/1490450. TinyCloudNode (bundled by web-sdk) gains onAcceptedInvocation and reportAcceptedInvocation with a try/catch around the observer, which tell the hosted MCP when the node accepted a signed /invoke so an account in use is not retired as idle. Details: TC-3617"
 };
 
+export const approvedTc2518KeyWrapV3Root: LogoutRatchet = {
+  "label": "key wrap v3 in the Node adapter: TCW3 reroll and receiver-key v3 refusal (TC-2518)",
+  "ruling": "Naomi 2026-12-04: pre-approved; admit only the exact index.cjs gzip bytes reproduced by both canonical jobs of 060713fb7, with zero headroom (index.mjs delta 0, under 1542479), strictly for TinyCloudNode's TCW3 reroll and receiver-key v3 refusal.",
+  "base": "ac46d066c22c0152b40fc258243b13d59ca890ce",
+  "sourceCommits": [
+    "060713fb72b175fb5af6b5ebf7a48f92b1f5654a"
+  ],
+  "canonicalCI": {
+    "run": "47355101180",
+    "jobs": [
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/47355101180/job/145117398471",
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/47355101180/job/145117398442"
+    ]
+  },
+  "root": {
+    "delta": {
+      "index.mjs": 0,
+      "index.cjs": 70
+    },
+    "ceiling": {
+      "index.mjs": 1542479,
+      "index.cjs": 1490609
+    }
+  },
+  "reason": "Both canonical jobs (SQLite and Postgres, run 47355101180 at 060713fb7, base ac46d066c) measured 1503655/1490609 gzip bytes against tc3617AcceptedInvocationRoot's 1542479/1490539. TinyCloudNode (bundled by web-sdk) rerolls a v1 ephemeral key that starts with the TCW3 marker and refuses a v3 wrap on the receiver-key path, using isKeyWrapV3 from @tinycloud/sdk-services/encryption. The v3 format itself is in its own entry point, so web-sdk carries no ML-KEM code. Details: TC-2518"
+};
+
 export const approvedLedgerRows: Record<string, unknown> = {
   phase2Ratchet: approvedPhase2,
   fixRequiredRatchet: approvedFixRequiredRatchet,
@@ -4683,6 +4713,7 @@ export const approvedLedgerRows: Record<string, unknown> = {
   tc3891OwnerRegistryRepairRoot: approvedTc3891OwnerRegistryRepairRoot,
   tc4343OpenKeySkipModalRoot: approvedTc4343OpenKeySkipModalRoot,
   tc3617AcceptedInvocationRoot: approvedTc3617AcceptedInvocationRoot,
+  tc2518KeyWrapV3Root: approvedTc2518KeyWrapV3Root,
   tc3522InvocationRefusalKvWorker: approvedTc3522InvocationRefusalKvWorker,
   tc3522InvocationRefusalReplicaWorker: approvedTc3522InvocationRefusalReplicaWorker,
 };
@@ -5343,6 +5374,11 @@ export function validateLedger(value: Ledger, historicalBase = false): void {
       (!value.tc4343OpenKeySkipModalRoot ||
         JSON.stringify(value.tc3617AcceptedInvocationRoot) !== JSON.stringify(approvedTc3617AcceptedInvocationRoot))) {
     throw new Error("Only the exact TC-3617 accepted-invocation root admission is approved.");
+  }
+  if (value.tc2518KeyWrapV3Root !== undefined &&
+      (!value.tc3617AcceptedInvocationRoot ||
+        JSON.stringify(value.tc2518KeyWrapV3Root) !== JSON.stringify(approvedTc2518KeyWrapV3Root))) {
+    throw new Error("Only the exact TC-2518 root admission is approved.");
   }
   if (value.tc3522InvocationRefusalKvWorker !== undefined || value.tc3522InvocationRefusalReplicaWorker !== undefined) {
     if (!value.tc3947ReplicaRevokeRoot ||
