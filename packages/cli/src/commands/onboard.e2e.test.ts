@@ -689,7 +689,8 @@ globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: Parameters<typeo
     assertSevenDaysRenewing(onboarded.offered[0]!);
     expect(spacesOf(onboarded.offered[0]!.request!)).toEqual(["account", "applications"]);
     const result = JSON.parse(onboarded.stdout) as { onboarded: boolean; next: string };
-    expect(result).toMatchObject({ onboarded: true, next: expect.stringMatching(/^(tc|tinycloud) courier init --request$/) });
+    expect(result.onboarded).toBe(true);
+    expect(result.next).toMatch(/^(tc|tinycloud) courier init --request$/);
     expect(onboarded.stderr).toContain(`Next: run \`${result.next}\``);
   });
 
