@@ -3,7 +3,8 @@ import { requireFlag } from './args.js';
 import { CourierError } from './errors.js';
 import { loadOwnerEpisode } from './interim-owner.js';
 import { peerLimitNote } from './interim-renewal.js';
-import { getPeer, loadGrant, loadProfile, type OwnerGrant, type StoredPeer } from './profile.js';
+import { getPeer, loadGrant, loadProfile, peerDisplayName, peerHandleFor, type OwnerGrant, type StoredPeer } from './profile.js';
+import { localPendingInvitations } from './invitation-local.js';
 import { cmd } from './program.js';
 import { oneLine } from './a2a.js';
 
@@ -41,7 +42,7 @@ export function peerExpiryStatus(peer: StoredPeer, now = Date.now()) {
   }
   if (stopped) warnings.push(`Sharing with ${oneLine(peer.handle)} was revoked. A new pairing is required.`);
   return {
-    peer: peer.handle, pairing: peer.status, inbound, outbound,
+    peer: peer.handle, ...(peer.alias ? { alias: peer.alias } : {}), ...(peer.label ? { label: peer.label } : {}), pairing: peer.status, inbound, outbound,
     remoteReadability: 'not-checked' as const,
     renewal: { state: stopped ? 'revoked' : peer.interim?.unavailableAt ? 'unavailable' : peer.interim ? 'automatic' : 'unknown', command: renewalCommand },
     ...(peerLimitNote(peer, now) ? { peerLimit: peerLimitNote(peer, now)!.replace(/^peer limit /, '') } : {}),
@@ -83,13 +84,16 @@ export function cmdStatus(args: ParsedArgs): void {
   const requested = args.has('peer') ? requireFlag(args, 'peer', statusUsage()) : undefined;
   if (requested !== undefined && !requested.trim()) throw new CourierError('usage', statusUsage());
   const profile = loadProfile();
-  const peers = requested === undefined ? Object.values(profile.peers) : [getPeer(profile, requested)];
+  const peers = requested === undefined ? Object.values(profile.peers) : [getPeer(profile, peerHandleFor(profile, requested)!)];
   const now = Date.now();
   const episode = loadOwnerEpisode();
   const saved = savedOwnerGrant();
   const grant = saved === null ? { grant: 'unreadable' as const, grantExpiresAt: null, renewsUntil: null, remainingDays: null } : ownerGrantStatus(saved, now);
   const owner = { ...(episode ? { state: episode.phase, expiresAt: episode.expiresAt, requestId: episode.requestId } : { state: 'unknown' }), ...grant };
-  const output = { owner, source: 'saved-profile', checkedAt: new Date(now).toISOString(), peers: peers.map(peer => peerExpiryStatus(peer, now)) };
+  // Pending invitations as this machine recorded them (files only); the next command or `invite complete` finishes them.
+  const invitations = requested === undefined ? localPendingInvitations(undefined, now) : { joining: [], issued: [] };
+  const output = { owner, source: 'saved-profile', checkedAt: new Date(now).toISOString(), peers: peers.map(peer => peerExpiryStatus(peer, now)),
+    ...(invitations.joining.length || invitations.issued.length ? { invitations } : {}) };
   if (args.has('json')) {
     console.log(JSON.stringify(output, null, 2));
     return;
@@ -102,7 +106,8 @@ export function cmdStatus(args: ParsedArgs): void {
   console.log("Inbound: your access to the peer. Outbound: the peer's access to you (latest saved grant).");
   if (!output.peers.length) console.log('No saved peers.');
   for (const peer of output.peers) {
-    console.log(`${oneLine(peer.peer)} (${peer.pairing})`);
+    const name = peerDisplayName({ handle: peer.peer, alias: peer.alias, label: peer.label });
+    console.log(`${oneLine(peer.peer)}${name ? ` "${oneLine(name, 120)}"` : ''} (${peer.pairing})`);
     for (const side of ['inbound', 'outbound'] as const) {
       const grant = peer[side];
       console.log(`  ${side}: ${grant.state}${grant.expiresAt ? ` — ${utcTime(grant.expiresAt)}` : ''}`);
@@ -117,6 +122,13 @@ export function cmdStatus(args: ParsedArgs): void {
     if ('peerLimit' in peer) console.log(`  Renewals: peer limit ${peer.peerLimit}`);
     if (peer.renewal.command) console.log(`  To renew${peer.outbound.state === 'expired' ? ' (the node is checked for a revocation first)' : ' before it expires'}, run: ${peer.renewal.command}`);
   }
+  for (const join of invitations.joining) {
+    console.log(`Joining invitation ${join.invitationId}${join.peer ? ` as ${oneLine(join.peer)}` : ''}: waiting for the sender to answer (until ${utcTime(join.expiresAt)}).`);
+  }
+  for (const issued of invitations.issued) {
+    console.log(`Invitation ${issued.invitationId}: waiting for someone to join${issued.expiresAt ? ` (until ${utcTime(issued.expiresAt)})` : ''}.`);
+  }
+  if (invitations.joining.length || invitations.issued.length) console.log(`Pending invitations finish on your next Courier command, or run \`${cmd('invite complete')}\`.`);
 }
 
 function ownerLine(owner: { grant: string; grantExpiresAt: string | null; renewsUntil: string | null; remainingDays: number | null }): string {

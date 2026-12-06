@@ -270,12 +270,12 @@ export async function peerKv(node: TinyCloudNode, profile: Profile, peer: Stored
 }
 
 
-/** Ignore outbound issuance and display labels; compare identity, both mailbox handles and the original grant. */
+/** Ignore outbound issuance, display labels and local aliases; compare identity, both mailbox handles and the original grant. */
 export function renewalBinding(profile: Profile, peer: StoredPeer | undefined): string {
   return canonicalJson({
     host: profile.host, courierDid: profile.courierDid, ownerDid: profile.ownerDid,
     spaceId: profile.spaceId, selfHandle: profile.selfHandle, status: profile.status,
-    peer: peer ? { ...peer, outbound: undefined, label: undefined, peerDelegationDays: undefined, interim: peer.interim?.latchedAt || peer.interim?.inboundRefusedAt || peer.interim?.ownerRevoked
+    peer: peer ? { ...peer, outbound: undefined, label: undefined, alias: undefined, peerDelegationDays: undefined, interim: peer.interim?.latchedAt || peer.interim?.inboundRefusedAt || peer.interim?.ownerRevoked
       ? { latchedAt: peer.interim.latchedAt, inboundRefusedAt: peer.interim.inboundRefusedAt, ownerRevoked: peer.interim.ownerRevoked, ownerRevokedCid: peer.interim.ownerRevokedCid } : undefined } : undefined,
   });
 }
