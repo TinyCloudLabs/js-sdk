@@ -241,6 +241,8 @@ export interface FetchRequestInit {
   body?: Blob | FormData | string;
   signal?: AbortSignal;
   redirect?: "error";
+  /** Internal SQL export: time allowed for the routed invocation's response headers. */
+  headersTimeoutMs?: number;
 }
 
 /**
