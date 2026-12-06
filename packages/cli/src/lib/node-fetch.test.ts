@@ -584,7 +584,7 @@ describe("fetchNodeBinary", () => {
       ["an absolute path", [...goodEntries(), { name: "/tmp/evil", data: Buffer.from("x") }], "absolute"],
       ["a backslash path", [...goodEntries(), { name: `${ROOT}\\..\\evil`, data: Buffer.from("x") }], "invalid name"],
       ["an entry outside the archive root", [...goodEntries(), { name: "other-root/tinycloud", data: Buffer.from("x") }], "outside"],
-      ["the member twice", [...goodEntries(), { name: MEMBER, data: Buffer.from("second") }], "twice"],
+      ["the member twice", [...goodEntries(), { name: MEMBER, data: Buffer.from("second") }], "multiple binary entries"],
       ["the member as a directory", [{ name: MEMBER, type: "5" }], "directory"],
       ["an empty member", [{ name: MEMBER }], "size"],
     ];
@@ -593,6 +593,28 @@ describe("fetchNodeBinary", () => {
         await expectRefused(entries, "NODE_ARCHIVE_UNSAFE", messageHas);
       });
     }
+
+    test("extracts a legacy tinycloud archive member cleanly", async () => {
+      const legacyMember = `${ROOT}/tinycloud`;
+      const archive = xz(buildTar([
+        { name: `${ROOT}/`, type: "5" },
+        { name: legacyMember, data: BINARY },
+      ]));
+      const artifact = artifactFor(archive);
+      serveRelease(artifact, sendBytes(archive));
+
+      const fetched = await install(artifact);
+      expect(fetched.binarySha256).toBe(sha256Of(BINARY));
+      expect(await readFile(destination)).toEqual(BINARY);
+    });
+
+    test("rejects an archive containing both tinycloud-node and legacy tinycloud", async () => {
+      await expectRefused(
+        [...goodEntries(), { name: `${ROOT}/tinycloud`, data: Buffer.from("legacy-dup") }],
+        "NODE_ARCHIVE_UNSAFE",
+        "multiple binary entries",
+      );
+    });
 
     test("rejects a GNU long name that escapes the root", async () => {
       await expectRefused(

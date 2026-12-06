@@ -2,9 +2,13 @@ import { createInterface } from "node:readline/promises";
 import { Command } from "commander";
 import { PrivateKeySigner } from "@tinycloud/node-sdk";
 import {
-  DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL, exactHttpOrigin,
-  principalDidEquals, registryOwnerKeyV2,
-  verifyRegistryCacheEntry, type LocationRecordV2, type LocationRecordV2Payload,
+  DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL,
+  exactHttpOrigin,
+  principalDidEquals,
+  registryOwnerKeyV2,
+  verifyRegistryCacheEntry,
+  type LocationRecordV2,
+  type LocationRecordV2Payload,
 } from "@tinycloud/sdk-core";
 import { boundedResponseBytes, publishLocationRecordV2 } from "@tinycloud/sdk-core/registry-publication";
 import { createProfileRegistryCacheStore, createProfileRegistrySequenceStore } from "@tinycloud/operations/state";
@@ -57,6 +61,91 @@ function preview(payload: Readonly<LocationRecordV2Payload>, current: Readonly<L
   if (includeDisclosure) process.stderr.write(`${DISCLOSURE}\n`);
 }
 
+export interface PublishSpacesToRegistryInput {
+  readonly globalOpts: Record<string, unknown>;
+  readonly spaces: readonly string[];
+  readonly serverUrl: string;
+  readonly readOnly?: boolean;
+  readonly decryptionServerUrl?: string;
+  readonly yes?: boolean;
+}
+
+export interface PublishSpacesToRegistryResult {
+  readonly published: true;
+  readonly changed: boolean;
+  readonly record: LocationRecordV2;
+  readonly disclosure: string;
+  readonly effect: string;
+}
+
+export async function publishSpacesToRegistry(
+  input: PublishSpacesToRegistryInput,
+): Promise<PublishSpacesToRegistryResult> {
+  if (!input.yes && (!process.stdin.isTTY || !process.stderr.isTTY || Boolean(input.globalOpts.json))) {
+    throw new CLIError("CONFIRMATION_REQUIRED", "Publishing lets anyone who knows your account ID look up these server addresses and space names. Run this in a terminal to review them, or add --yes to publish without asking.");
+  }
+  // Explicit --server must not trigger discovery or a saved-host resolution.
+  const context = await ProfileManager.resolveContext({ ...input.globalOpts, host: input.serverUrl }, { storedSession: "unused" });
+  return ProfileManager.withLock(context.profile, async () => {
+    const profile = await ProfileManager.getProfile(context.profile);
+    if (resolveProfilePosture(profile) !== "local-owner-key" || profile.authMethod !== "local" || !profile.privateKey || profile.authSignedOut) {
+      throw new CLIError("AUTH_REQUIRED", "This profile can't sign storage settings for this account. Use a profile that holds the account's own key (signed in with --method local).", ExitCode.AUTH_REQUIRED);
+    }
+    const signer = new PrivateKeySigner(profile.privateKey);
+    const address = await signer.getAddress();
+    const subject = `did:pkh:eip155:${profile.chainId}:${address}`;
+    if ((profile.ownerDid && !principalDidEquals(profile.ownerDid, subject)) ||
+        (profile.address && profile.address.toLowerCase() !== address.toLowerCase())) {
+      throw new CLIError("AUTH_REQUIRED", "This profile can't sign storage settings for this account. Use a profile that holds the account's own key (signed in with --method local).", ExitCode.AUTH_REQUIRED);
+    }
+    const storage = await nodeAt(input.serverUrl, "--server");
+    const encryptionNode = input.decryptionServerUrl === undefined ? undefined : await nodeAt(input.decryptionServerUrl, "--decryption-server");
+    const cache = createProfileRegistryCacheStore(context.profile);
+    const sequences = createProfileRegistrySequenceStore(context.profile);
+    let previewShown = false;
+    const record = await publishLocationRecordV2({
+      registryUrl: context.tinycloudRegistryUrl ?? DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL,
+      subject,
+      signer: { type: "did:pkh", signMessage: (message) => signer.signMessage(message) },
+      memberships: input.spaces.map((name) => ({
+        space: name.startsWith("tinycloud:") ? name : `tinycloud:pkh:eip155:${profile.chainId}:${address.toLowerCase()}:${name}`,
+        node: storage,
+        mode: input.readOnly ? "read-only" : "read-write",
+      })),
+      ...(encryptionNode === undefined ? {} : { encryptionNode }),
+      cacheStore: cache,
+      sequenceStore: sequences,
+      onPrepared: async (payload, current) => {
+        preview(payload, current, input.yes === true);
+        previewShown = true;
+        if (input.yes) return true;
+        const terminal = createInterface({ input: process.stdin, output: process.stderr });
+        try {
+          const answer = await terminal.question(`${DISCLOSURE} Publish these storage settings for this account? [y/N] `);
+          if (answer.trim().toLowerCase() !== "y") throw new CLIError("PUBLICATION_CANCELLED", "Nothing was published.");
+          return true;
+        } finally { terminal.close(); }
+      },
+    });
+    if (!previewShown) preview(record, record, true);
+    // Publication has already happened. Report that fact even if local persistence fails.
+    const ownerKey = registryOwnerKeyV2(subject);
+    try {
+      await cache.update(ownerKey, async (previous, revision) => {
+        if (previous) {
+          const accepted = await verifyRegistryCacheEntry(subject, ownerKey, previous);
+          if (accepted.sequence > record.sequence) return previous;
+        }
+        await sequences.set(ownerKey, record.sequence);
+        return { ownerKey, responseBody: JSON.stringify({ record }), fetchedAt: Date.now(), sequence: record.sequence, revision };
+      });
+    } catch {
+      throw new CLIError("REGISTRY_CACHE_WRITE_FAILED", "Storage settings were published, but this computer couldn't save its copy. Run this command again to save it.");
+    }
+    return { published: true, changed: previewShown, record, disclosure: DISCLOSURE, effect: EFFECT };
+  });
+}
+
 export function registerRegistryPublishCommand(registry: Command): void {
   registry.command("publish")
     .description("Sign and publish this account's storage settings, so TinyCloud knows which servers to use for your data.")
@@ -67,65 +156,13 @@ export function registerRegistryPublishCommand(registry: Command): void {
     .option("--yes", "Publish without asking. Anyone who knows your account ID can look up the server addresses and space names you list.")
     .action(async (names: string[], options: { server: string; readOnly?: boolean; decryptionServer?: string; yes?: boolean }, command: Command) => {
       try {
-        if (!options.yes && (!process.stdin.isTTY || !process.stderr.isTTY || command.optsWithGlobals().json)) {
-          throw new CLIError("CONFIRMATION_REQUIRED", "Publishing lets anyone who knows your account ID look up these server addresses and space names. Run this in a terminal to review them, or add --yes to publish without asking.");
-        }
-        // Explicit --server must not trigger discovery or a saved-host resolution.
-        const context = await ProfileManager.resolveContext({ ...command.optsWithGlobals(), host: options.server }, { storedSession: "unused" });
-        const result = await ProfileManager.withLock(context.profile, async () => {
-          const profile = await ProfileManager.getProfile(context.profile);
-          if (resolveProfilePosture(profile) !== "local-owner-key" || profile.authMethod !== "local" || !profile.privateKey || profile.authSignedOut) {
-            throw new CLIError("AUTH_REQUIRED", "This profile can't sign storage settings for this account. Use a profile that holds the account's own key (signed in with --method local).", ExitCode.AUTH_REQUIRED);
-          }
-          const signer = new PrivateKeySigner(profile.privateKey);
-          const address = await signer.getAddress();
-          const subject = `did:pkh:eip155:${profile.chainId}:${address}`;
-          if ((profile.ownerDid && !principalDidEquals(profile.ownerDid, subject)) ||
-              (profile.address && profile.address.toLowerCase() !== address.toLowerCase())) {
-            throw new CLIError("AUTH_REQUIRED", "This profile can't sign storage settings for this account. Use a profile that holds the account's own key (signed in with --method local).", ExitCode.AUTH_REQUIRED);
-          }
-          const storage = await nodeAt(options.server, "--server");
-          const encryptionNode = options.decryptionServer === undefined ? undefined : await nodeAt(options.decryptionServer, "--decryption-server");
-          const cache = createProfileRegistryCacheStore(context.profile);
-          const sequences = createProfileRegistrySequenceStore(context.profile);
-          let previewShown = false;
-          const record = await publishLocationRecordV2({
-            registryUrl: context.tinycloudRegistryUrl ?? DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL,
-            subject, signer: { type: "did:pkh", signMessage: (message) => signer.signMessage(message) },
-            memberships: names.map((name) => ({
-              space: name.startsWith("tinycloud:") ? name : `tinycloud:pkh:eip155:${profile.chainId}:${address.toLowerCase()}:${name}`,
-              node: storage, mode: options.readOnly ? "read-only" : "read-write",
-            })),
-            ...(encryptionNode === undefined ? {} : { encryptionNode }),
-            cacheStore: cache, sequenceStore: sequences,
-            onPrepared: async (payload, current) => {
-              preview(payload, current, options.yes === true);
-              previewShown = true;
-              if (options.yes) return true;
-              const terminal = createInterface({ input: process.stdin, output: process.stderr });
-              try {
-                const answer = await terminal.question(`${DISCLOSURE} Publish these storage settings for this account? [y/N] `);
-                if (answer.trim().toLowerCase() !== "y") throw new CLIError("PUBLICATION_CANCELLED", "Nothing was published.");
-                return true;
-              } finally { terminal.close(); }
-            },
-          });
-          if (!previewShown) preview(record, record, true);
-          // Publication has already happened. Report that fact even if local persistence fails.
-          const ownerKey = registryOwnerKeyV2(subject);
-          try {
-            await cache.update(ownerKey, async (previous, revision) => {
-              if (previous) {
-                const accepted = await verifyRegistryCacheEntry(subject, ownerKey, previous);
-                if (accepted.sequence > record.sequence) return previous;
-              }
-              await sequences.set(ownerKey, record.sequence);
-              return { ownerKey, responseBody: JSON.stringify({ record }), fetchedAt: Date.now(), sequence: record.sequence, revision };
-            });
-          } catch {
-            throw new CLIError("REGISTRY_CACHE_WRITE_FAILED", "Storage settings were published, but this computer couldn't save its copy. Run this command again to save it.");
-          }
-          return { published: true, changed: previewShown, record, disclosure: DISCLOSURE, effect: EFFECT };
+        const result = await publishSpacesToRegistry({
+          globalOpts: command.optsWithGlobals(),
+          spaces: names,
+          serverUrl: options.server,
+          readOnly: options.readOnly,
+          decryptionServerUrl: options.decryptionServer,
+          yes: options.yes,
         });
         if (shouldOutputJson()) outputJson(result);
         else process.stdout.write(result.changed
