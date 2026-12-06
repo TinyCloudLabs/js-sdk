@@ -365,11 +365,11 @@ function redactDiagnosticLog(input) {
     }
     if (Array.isArray(value4)) return value4.map(redactValue);
     if (value4 && typeof value4 === "object") {
-      const record4 = value4;
-      if (typeof record4.localRedactions === "number" && Number.isFinite(record4.localRedactions)) {
-        count += Math.max(0, record4.localRedactions);
+      const record5 = value4;
+      if (typeof record5.localRedactions === "number" && Number.isFinite(record5.localRedactions)) {
+        count += Math.max(0, record5.localRedactions);
       }
-      return Object.fromEntries(Object.entries(record4).map(([key, child]) => [key, redactValue(child)]));
+      return Object.fromEntries(Object.entries(record5).map(([key, child]) => [key, redactValue(child)]));
     }
     return value4;
   };
@@ -780,20 +780,20 @@ var init_formatter = __esm({
 function storageRejection(error) {
   let node = error;
   for (let depth = 0; depth < MAX_CAUSE_DEPTH && typeof node === "object" && node !== null; depth += 1) {
-    const record4 = node;
+    const record5 = node;
     let code6;
-    if (record4.code === "STORAGE_QUOTA_EXCEEDED" || record4.code === "STORAGE_LIMIT_REACHED") {
-      code6 = record4.code;
-    } else if (record4.code !== void 0) {
+    if (record5.code === "STORAGE_QUOTA_EXCEEDED" || record5.code === "STORAGE_LIMIT_REACHED") {
+      code6 = record5.code;
+    } else if (record5.code !== void 0) {
       return void 0;
-    } else if (isStorageStatus(record4)) {
-      code6 = storageCodeFromText(record4.message);
+    } else if (isStorageStatus(record5)) {
+      code6 = storageCodeFromText(record5.message);
     }
     if (code6) {
-      const account = accountTotals(record4) ?? accountTotals(record4.meta) ?? accountTotals(record4.metadata);
+      const account = accountTotals(record5) ?? accountTotals(record5.meta) ?? accountTotals(record5.metadata);
       return account ? { code: code6, account } : { code: code6 };
     }
-    node = record4.cause;
+    node = record5.cause;
   }
   return void 0;
 }
@@ -827,11 +827,11 @@ function storageCodeFromText(message) {
   }
   return void 0;
 }
-function isStorageStatus(record4) {
-  const meta = "meta" in record4 && typeof record4.meta === "object" && record4.meta !== null ? record4.meta : {};
+function isStorageStatus(record5) {
+  const meta = "meta" in record5 && typeof record5.meta === "object" && record5.meta !== null ? record5.meta : {};
   const statuses = [
-    "status" in record4 ? record4.status : void 0,
-    "statusCode" in record4 ? record4.statusCode : void 0,
+    "status" in record5 ? record5.status : void 0,
+    "statusCode" in record5 ? record5.statusCode : void 0,
     "status" in meta ? meta.status : void 0
   ];
   return statuses.some((value4) => value4 === 402 || value4 === 413);
@@ -3294,7 +3294,7 @@ async function appendLocalGrantArtifact(profile, delegation) {
     await ProfileManager.ensureProfileDir(profile);
     await refuseWriteToDeletedProfile(profile);
     const records = await loadLocalGrantArtifacts(profile);
-    if (records.some((record4) => record4.delegationCid === delegation.cid)) return;
+    if (records.some((record5) => record5.delegationCid === delegation.cid)) return;
     await writeJsonAtomic(localGrantArtifactsPath(profile), [
       ...records,
       { delegationCid: delegation.cid, delegation }
@@ -6921,30 +6921,30 @@ function parseState(text2) {
     throw gateRefusal("gate_unavailable", "The replica gate file is not valid JSON.");
   }
   if (typeof raw !== "object" || raw === null) throw gateRefusal("gate_unavailable", "The replica gate file is malformed.");
-  const record4 = raw;
-  if (record4.v !== GATE_FILE_VERSION) throw gateRefusal("gate_unavailable", "The replica gate file has an unknown version.");
-  if (typeof record4.incarnation !== "string" || record4.incarnation.length === 0) {
+  const record5 = raw;
+  if (record5.v !== GATE_FILE_VERSION) throw gateRefusal("gate_unavailable", "The replica gate file has an unknown version.");
+  if (typeof record5.incarnation !== "string" || record5.incarnation.length === 0) {
     throw gateRefusal("gate_unavailable", "The replica gate file has no incarnation.");
   }
-  if (typeof record4.salt !== "string" || Buffer.from(record4.salt, "base64url").toString("base64url") !== record4.salt || Buffer.from(record4.salt, "base64url").length < 32) {
+  if (typeof record5.salt !== "string" || Buffer.from(record5.salt, "base64url").toString("base64url") !== record5.salt || Buffer.from(record5.salt, "base64url").length < 32) {
     throw gateRefusal("gate_unavailable", "The replica gate file has an invalid salt.");
   }
-  if (record4.principalHash !== null && (typeof record4.principalHash !== "string" || !/^[0-9a-f]{64}$/.test(record4.principalHash))) {
+  if (record5.principalHash !== null && (typeof record5.principalHash !== "string" || !/^[0-9a-f]{64}$/.test(record5.principalHash))) {
     throw gateRefusal("gate_unavailable", "The replica gate file has an invalid principal hash.");
   }
-  if (typeof record4.lifecycleEpoch !== "number" || !Number.isSafeInteger(record4.lifecycleEpoch) || record4.lifecycleEpoch < 0) {
+  if (typeof record5.lifecycleEpoch !== "number" || !Number.isSafeInteger(record5.lifecycleEpoch) || record5.lifecycleEpoch < 0) {
     throw gateRefusal("gate_unavailable", "The replica gate file has an invalid lifecycle epoch.");
   }
-  if (record4.deniedAt !== null && (typeof record4.deniedAt !== "number" || !Number.isSafeInteger(record4.deniedAt) || record4.deniedAt < 0)) {
+  if (record5.deniedAt !== null && (typeof record5.deniedAt !== "number" || !Number.isSafeInteger(record5.deniedAt) || record5.deniedAt < 0)) {
     throw gateRefusal("gate_unavailable", "The replica gate file has an invalid deniedAt.");
   }
-  if (!Array.isArray(record4.intents)) throw gateRefusal("gate_unavailable", "The replica gate file has no intents list.");
-  for (const intent of record4.intents) {
+  if (!Array.isArray(record5.intents)) throw gateRefusal("gate_unavailable", "The replica gate file has no intents list.");
+  for (const intent of record5.intents) {
     if (typeof intent !== "object" || intent === null || typeof intent.id !== "string" || !/^[0-9a-f]{64}$/.test(intent.principalHash) || !Number.isSafeInteger(intent.recordedAt) || intent.recordedAt < 0 || (intent.kind === "pending" ? !/^[0-9a-f]{64}$/.test(intent.identityKeyHash) || intent.id !== `pending:${intent.identityKeyHash}` : intent.kind !== "partition" || typeof intent.partitionId !== "string" || intent.partitionId.length === 0 || intent.id !== intent.partitionId)) {
       throw gateRefusal("gate_unavailable", "The replica gate file has an invalid purge intent.");
     }
   }
-  const firstInstall = record4.firstInstall;
+  const firstInstall = record5.firstInstall;
   if (typeof firstInstall !== "object" || firstInstall === null || Array.isArray(firstInstall)) {
     throw gateRefusal("gate_unavailable", "The replica gate file has no valid firstInstall map.");
   }
@@ -6953,7 +6953,7 @@ function parseState(text2) {
       throw gateRefusal("gate_unavailable", "The replica gate file has an invalid firstInstall entry.");
     }
   }
-  const grantInstall = Object.prototype.hasOwnProperty.call(record4, "grantInstall") ? record4.grantInstall : {};
+  const grantInstall = Object.prototype.hasOwnProperty.call(record5, "grantInstall") ? record5.grantInstall : {};
   if (typeof grantInstall !== "object" || grantInstall === null || Array.isArray(grantInstall)) {
     throw gateRefusal("gate_unavailable", "The replica gate has an invalid grantInstall map.");
   }
@@ -6962,7 +6962,7 @@ function parseState(text2) {
       throw gateRefusal("gate_unavailable", "The replica gate has an invalid grant install time.");
     }
   }
-  const pendingGenerations = record4.pendingGenerations;
+  const pendingGenerations = record5.pendingGenerations;
   if (typeof pendingGenerations !== "object" || pendingGenerations === null || Array.isArray(pendingGenerations)) {
     throw gateRefusal("gate_unavailable", "The replica gate file has an invalid pending generation map.");
   }
@@ -6971,18 +6971,18 @@ function parseState(text2) {
       throw gateRefusal("gate_unavailable", "The replica gate file has an invalid pending generation.");
     }
   }
-  const eraseDeferred = Object.prototype.hasOwnProperty.call(record4, "eraseDeferred") ? record4.eraseDeferred : false;
-  const deferredPrincipalHash = Object.prototype.hasOwnProperty.call(record4, "deferredPrincipalHash") ? record4.deferredPrincipalHash : null;
-  if (typeof eraseDeferred !== "boolean" || deferredPrincipalHash !== null && (typeof deferredPrincipalHash !== "string" || !/^[0-9a-f]{64}$/.test(deferredPrincipalHash)) || eraseDeferred && (record4.principalHash !== null || deferredPrincipalHash === null)) {
+  const eraseDeferred = Object.prototype.hasOwnProperty.call(record5, "eraseDeferred") ? record5.eraseDeferred : false;
+  const deferredPrincipalHash = Object.prototype.hasOwnProperty.call(record5, "deferredPrincipalHash") ? record5.deferredPrincipalHash : null;
+  if (typeof eraseDeferred !== "boolean" || deferredPrincipalHash !== null && (typeof deferredPrincipalHash !== "string" || !/^[0-9a-f]{64}$/.test(deferredPrincipalHash)) || eraseDeferred && (record5.principalHash !== null || deferredPrincipalHash === null)) {
     throw gateRefusal("gate_unavailable", "The replica gate has an invalid deferred erase state.");
   }
   return {
-    incarnation: record4.incarnation,
-    salt: record4.salt,
-    principalHash: record4.principalHash,
-    lifecycleEpoch: record4.lifecycleEpoch,
-    deniedAt: record4.deniedAt,
-    intents: record4.intents,
+    incarnation: record5.incarnation,
+    salt: record5.salt,
+    principalHash: record5.principalHash,
+    lifecycleEpoch: record5.lifecycleEpoch,
+    deniedAt: record5.deniedAt,
+    intents: record5.intents,
     firstInstall,
     grantInstall,
     pendingGenerations,
@@ -7004,17 +7004,17 @@ async function readStoredState(profileDir) {
   return parseState(text2);
 }
 async function readDenyFloor(profileDir) {
-  let record4;
+  let record5;
   try {
-    record4 = JSON.parse(await readFile4(join7(profileDir, DENY_FLOOR_FILE), "utf8"));
+    record5 = JSON.parse(await readFile4(join7(profileDir, DENY_FLOOR_FILE), "utf8"));
   } catch (error) {
     if (isNotFound2(error)) return void 0;
     throw gateRefusal("gate_unavailable", "The replica deny floor cannot be read.");
   }
-  if (typeof record4 !== "object" || record4 === null || Array.isArray(record4) || Object.keys(record4).length !== 2 || !("epoch" in record4) || !("deniedAt" in record4) || !Number.isSafeInteger(record4.epoch) || record4.epoch < 1 || !Number.isSafeInteger(record4.deniedAt) || record4.deniedAt < 0) {
+  if (typeof record5 !== "object" || record5 === null || Array.isArray(record5) || Object.keys(record5).length !== 2 || !("epoch" in record5) || !("deniedAt" in record5) || !Number.isSafeInteger(record5.epoch) || record5.epoch < 1 || !Number.isSafeInteger(record5.deniedAt) || record5.deniedAt < 0) {
     throw gateRefusal("gate_unavailable", "The replica deny floor is malformed.");
   }
-  return { epoch: record4.epoch, deniedAt: record4.deniedAt };
+  return { epoch: record5.epoch, deniedAt: record5.deniedAt };
 }
 function behindFloor(state2, floor) {
   return state2.lifecycleEpoch < floor.epoch || state2.deniedAt === null || state2.deniedAt < floor.deniedAt;
@@ -17673,21 +17673,21 @@ function parseLink(href, options) {
   if (raw2 === null) throw new LinkError("record_encoding");
   if (raw2.length > MAX_FULL_RECORD_JSON_BYTES) throw new LinkError("record_json");
   let text2;
-  let record4;
+  let record5;
   try {
     text2 = new TextDecoder("utf-8", { fatal: true }).decode(raw2);
-    record4 = JSON.parse(text2);
+    record5 = JSON.parse(text2);
   } catch {
     throw new LinkError("record_json");
   }
   let canonical;
   try {
-    canonical = canonicalize(record4);
+    canonical = canonicalize(record5);
   } catch {
     throw new LinkError("record_not_canonical");
   }
   if (canonical !== text2) throw new LinkError("record_not_canonical");
-  return { form: "full", origin: url.origin, k, key, record: record4 };
+  return { form: "full", origin: url.origin, k, key, record: record5 };
 }
 function buildShortLink(input) {
   if (!canonicalHttpsOrigin(input.origin)) throw new LinkError("invalid_argument", "the link origin is not a canonical https origin");
@@ -17713,9 +17713,9 @@ function toEpochMs(now) {
   if (Number.isNaN(new Date(ms2).getTime())) throw new LinkError("timestamp_format");
   return ms2;
 }
-async function checkLinkRecord(record4, nowMs) {
-  if (!isPlainObject(record4)) throw new LinkError("record_shape");
-  const fields = record4;
+async function checkLinkRecord(record5, nowMs) {
+  if (!isPlainObject(record5)) throw new LinkError("record_shape");
+  const fields = record5;
   const names = Object.keys(fields).sort().join(",");
   if (names !== "body,header,signature" && names !== "body,header") throw new LinkError("record_fields");
   const signed = "signature" in fields;
@@ -17729,8 +17729,8 @@ async function checkLinkRecord(record4, nowMs) {
   if ((parseLinkTimestamp(header.expiresAt) ?? 0) <= nowMs) throw new LinkError("expired");
   return { header, signature, body };
 }
-async function openRecordChecked(record4, key, nowMs) {
-  const { header, signature, body } = await checkLinkRecord(record4, nowMs);
+async function openRecordChecked(record5, key, nowMs) {
+  const { header, signature, body } = await checkLinkRecord(record5, nowMs);
   if (key.length !== 32) throw new LinkError("invalid_argument", "a link key is 32 bytes");
   let plaintext;
   try {
@@ -17761,8 +17761,8 @@ async function runBodyValidator(opened, validateBody) {
     throw new LinkError("body_validation_failed", "the opened body was refused by the caller's validator", { cause });
   }
 }
-async function openLinkRecord(record4, key, options = {}) {
-  const opened = await openRecordChecked(record4, key, toEpochMs(options.now));
+async function openLinkRecord(record5, key, options = {}) {
+  const opened = await openRecordChecked(record5, key, toEpochMs(options.now));
   await runBodyValidator(opened, options.validateBody);
   return opened;
 }
@@ -17918,13 +17918,13 @@ async function prepareLinkRecord(input) {
   return { record: { header, signature, body: toBase64Url(blob) }, key, bodyCid };
 }
 async function createLink(input) {
-  const { record: record4, key, bodyCid } = await prepareLinkRecord({ ...input, enforceServiceLife: true });
-  const response = await send(`${checkApiOrigin(input.apiOrigin)}/v1/links`, { method: "POST", body: JSON.stringify(record4) }, input, "application/json");
+  const { record: record5, key, bodyCid } = await prepareLinkRecord({ ...input, enforceServiceLife: true });
+  const response = await send(`${checkApiOrigin(input.apiOrigin)}/v1/links`, { method: "POST", body: JSON.stringify(record5) }, input, "application/json");
   if (response.status !== 201) throw await refusal(response);
   const created = createdSchema.safeParse(await readJson2(response));
-  if (!created.success || !LINK_ID_PATTERN.test(created.data.id) || created.data.expiresAt !== record4.header.expiresAt) throw new LinkError("invalid_response");
+  if (!created.success || !LINK_ID_PATTERN.test(created.data.id) || created.data.expiresAt !== record5.header.expiresAt) throw new LinkError("invalid_response");
   const { id } = created.data;
-  return { link: buildShortLink({ origin: input.linkOrigin, type: input.type, id, key, bodyCid }), id, expiresAt: record4.header.expiresAt, bodyCid };
+  return { link: buildShortLink({ origin: input.linkOrigin, type: input.type, id, key, bodyCid }), id, expiresAt: record5.header.expiresAt, bodyCid };
 }
 async function createApprovalRequest(input) {
   const request = parseApprovalRequest(input.request, { issuer: input.issuerKey.did });
@@ -18004,14 +18004,14 @@ async function fetchShortRecord(parsed, input) {
   if (response.status === 404) throw new LinkError("gone", "the link is unknown, expired, deleted or already used", { status: 404, serviceError: "not_found" });
   if (response.status !== 200) throw await refusal(response);
   if (!(response.headers.get("content-type") ?? "").toLowerCase().startsWith("application/octet-stream")) throw new LinkError("invalid_response");
-  const record4 = parseRecordHeader(response.headers.get("x-link-record"));
+  const record5 = parseRecordHeader(response.headers.get("x-link-record"));
   const body = await readCapped(response, MAX_LINK_BODY_BYTES);
-  return { ...record4, body: toBase64Url(body) };
+  return { ...record5, body: toBase64Url(body) };
 }
 async function resolveLink(link5, input) {
   const parsed = parseLink(link5, { trustedOrigins: input.trustedOrigins });
-  const record4 = parsed.form === "short" ? await fetchShortRecord(parsed, input) : parsed.record;
-  const opened = await openRecordChecked(record4, parsed.key, toEpochMs(input.now));
+  const record5 = parsed.form === "short" ? await fetchShortRecord(parsed, input) : parsed.record;
+  const opened = await openRecordChecked(record5, parsed.key, toEpochMs(input.now));
   if (parsed.form === "short") {
     if (parsed.pathType !== opened.type) throw new LinkError("type_path_mismatch");
     if (parsed.c !== opened.header.bodyCid) throw new LinkError("link_cid_mismatch");
@@ -19473,7 +19473,7 @@ async function live(profile) {
     if ((info.mode & 63) !== 0) await handle.chmod(384).catch(() => void 0);
     const stored = JSON.parse(await handle.readFile("utf8"));
     if (stored?.version !== 1 || !Array.isArray(stored.records)) throw new Error("unknown format");
-    records = stored.records.filter((record4) => typeof record4?.codeHash === "string" && Number.isFinite(Date.parse(record4.expiresAt)) && typeof record4.delegation === "object" && record4.delegation !== null);
+    records = stored.records.filter((record5) => typeof record5?.codeHash === "string" && Number.isFinite(Date.parse(record5.expiresAt)) && typeof record5.delegation === "object" && record5.delegation !== null);
   } catch (error) {
     const code6 = error.code;
     if (code6 !== "ENOENT" && code6 !== "ELOOP") await rm7(file, { force: true });
@@ -19481,26 +19481,26 @@ async function live(profile) {
   } finally {
     await handle?.close();
   }
-  const unexpired = records.filter((record4) => Date.parse(record4.expiresAt) > Date.now());
+  const unexpired = records.filter((record5) => Date.parse(record5.expiresAt) > Date.now());
   if (unexpired.length !== records.length) await write(profile, unexpired);
   return unexpired;
 }
 async function pendingDelegationFor(profile, code6) {
   const hash = hashOf(code6);
-  return (await live(profile)).find((record4) => record4.codeHash === hash)?.delegation;
+  return (await live(profile)).find((record5) => record5.codeHash === hash)?.delegation;
 }
 async function savePendingDelegation(profile, code6, delegation) {
   const expiresAt = sessionExpiresAt(delegation);
   if (expiresAt === null || Date.parse(expiresAt) <= Date.now()) return;
   const hash = hashOf(code6);
-  const records = (await live(profile)).filter((record4) => record4.codeHash !== hash);
+  const records = (await live(profile)).filter((record5) => record5.codeHash !== hash);
   records.push({ codeHash: hash, expiresAt, savedAt: (/* @__PURE__ */ new Date()).toISOString(), delegation });
   await write(profile, records);
 }
 async function dropPendingDelegationFor(profile, code6) {
   const hash = hashOf(code6);
   const records = await live(profile);
-  const kept = records.filter((record4) => record4.codeHash !== hash);
+  const kept = records.filter((record5) => record5.codeHash !== hash);
   if (kept.length !== records.length) await write(profile, kept);
 }
 async function dropCommittedDelegation(profile, delegation) {
@@ -19508,7 +19508,7 @@ async function dropCommittedDelegation(profile, delegation) {
   if (!isCid(committed)) return;
   try {
     const records = await live(profile);
-    const kept = records.filter((record4) => record4.delegation.delegationCid !== committed);
+    const kept = records.filter((record5) => record5.delegation.delegationCid !== committed);
     if (kept.length !== records.length) await write(profile, kept);
   } catch (error) {
     console.error(`warning: could not remove the saved delegation code record (${error.message}); it expires on its own.`);
@@ -22310,9 +22310,9 @@ async function planLogoutRevocations(input) {
       throw inventoryError("artifact file", "invalid JSON");
     }
     if (!Array.isArray(records)) throw inventoryError("artifact file", "expected an array of signed grants");
-    for (const record4 of records) {
-      const cid = record4 && typeof record4 === "object" && "delegationCid" in record4 && typeof record4.delegationCid === "string" ? record4.delegationCid : "artifact entry";
-      const delegation = record4 && typeof record4 === "object" && "delegation" in record4 ? record4.delegation : void 0;
+    for (const record5 of records) {
+      const cid = record5 && typeof record5 === "object" && "delegationCid" in record5 && typeof record5.delegationCid === "string" ? record5.delegationCid : "artifact entry";
+      const delegation = record5 && typeof record5 === "object" && "delegation" in record5 ? record5.delegation : void 0;
       const authorization = delegation && typeof delegation === "object" && "delegationHeader" in delegation && delegation.delegationHeader && typeof delegation.delegationHeader === "object" && "Authorization" in delegation.delegationHeader ? delegation.delegationHeader.Authorization : void 0;
       if (!cid || !delegation || typeof delegation !== "object" || !("cid" in delegation) || delegation.cid !== cid || typeof authorization !== "string") throw inventoryError(cid, "the issued grant record is malformed");
       let owner;
@@ -22341,16 +22341,16 @@ async function planLogoutRevocations(input) {
   const historyText = await optionalFile(join12(root, "auth-grants.jsonl"));
   if (historyText !== null) {
     for (const line of historyText.split("\n").filter((row) => row.trim().length > 0)) {
-      let record4;
+      let record5;
       try {
-        record4 = JSON.parse(line);
+        record5 = JSON.parse(line);
       } catch {
         throw inventoryError("history file", "invalid JSONL");
       }
-      if (!record4 || typeof record4 !== "object" || !("source" in record4) || typeof record4.source !== "string") {
+      if (!record5 || typeof record5 !== "object" || !("source" in record5) || typeof record5.source !== "string") {
         throw inventoryError("history file", "malformed history row");
       }
-      const cid = "delegationCid" in record4 ? record4.delegationCid : void 0;
+      const cid = "delegationCid" in record5 ? record5.delegationCid : void 0;
       if (cid === void 0) continue;
       if (typeof cid !== "string" || !cid) throw inventoryError("history file", "invalid CID");
       if (cid !== sessionCid && !included.has(cid) && !foreign.has(cid)) unresolved.add(cid);
@@ -27833,15 +27833,15 @@ function parseArtifactManifest(bytes) {
     throw new ArtifactError("corrupt", "artifact manifest is malformed");
   };
   if (value4 === null || typeof value4 !== "object" || Array.isArray(value4)) return fail2();
-  const record4 = value4;
+  const record5 = value4;
   const allowed = ["v", "files", "createdAt", "parent", "note"];
-  if (Object.keys(record4).some((key) => !allowed.includes(key)) || record4.v !== ARTIFACT_MANIFEST_VERSION) return fail2();
-  if (!Array.isArray(record4.files) || record4.files.length === 0) return fail2();
-  if (typeof record4.createdAt !== "string" || Number.isNaN(Date.parse(record4.createdAt))) return fail2();
-  if (record4.parent !== null && (typeof record4.parent !== "number" || !Number.isSafeInteger(record4.parent) || record4.parent < 1)) return fail2();
-  if (record4.note !== void 0 && (typeof record4.note !== "string" || record4.note.length > 1024)) return fail2();
+  if (Object.keys(record5).some((key) => !allowed.includes(key)) || record5.v !== ARTIFACT_MANIFEST_VERSION) return fail2();
+  if (!Array.isArray(record5.files) || record5.files.length === 0) return fail2();
+  if (typeof record5.createdAt !== "string" || Number.isNaN(Date.parse(record5.createdAt))) return fail2();
+  if (record5.parent !== null && (typeof record5.parent !== "number" || !Number.isSafeInteger(record5.parent) || record5.parent < 1)) return fail2();
+  if (record5.note !== void 0 && (typeof record5.note !== "string" || record5.note.length > 1024)) return fail2();
   const seen = /* @__PURE__ */ new Set();
-  const files = record4.files.map((entry) => {
+  const files = record5.files.map((entry) => {
     if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return fail2();
     const file = entry;
     if (Object.keys(file).some((key) => !["path", "sha256", "bytes"].includes(key))) return fail2();
@@ -27859,9 +27859,9 @@ function parseArtifactManifest(bytes) {
   return {
     v: ARTIFACT_MANIFEST_VERSION,
     files,
-    createdAt: record4.createdAt,
-    parent: record4.parent,
-    ...record4.note === void 0 ? {} : { note: record4.note }
+    createdAt: record5.createdAt,
+    parent: record5.parent,
+    ...record5.note === void 0 ? {} : { note: record5.note }
   };
 }
 async function listArtifactVersions(store, artifactId) {
@@ -36461,16 +36461,16 @@ var ShareNotifyError = class extends Error {
   }
   code = "delivery-failed";
 };
-function recipientMatchesShareRecord(record4, recipient) {
-  const matcher = record4.recipientMatcher;
+function recipientMatchesShareRecord(record5, recipient) {
+  const matcher = record5.recipientMatcher;
   const mailbox = canonicalMailbox2(recipient);
   if (mailbox === void 0) return false;
   if (matcher.kind === "exactEmail") return canonicalMailbox2(matcher.value)?.email === mailbox.email;
   if (matcher.kind === "emailDomain") return mailbox.domain === matcher.value;
   return false;
 }
-function shareDeliveryWindowExpiresAt(record4) {
-  const expiresAt = Math.min(Date.parse(record4.expiresAt), Date.parse(record4.registeredAt) + 5 * 60 * 1e3);
+function shareDeliveryWindowExpiresAt(record5) {
+  const expiresAt = Math.min(Date.parse(record5.expiresAt), Date.parse(record5.registeredAt) + 5 * 60 * 1e3);
   if (!Number.isFinite(expiresAt)) throw new ShareNotifyError("share delivery history has invalid timestamps");
   return expiresAt;
 }
@@ -36556,17 +36556,17 @@ var ShareRevocationIncompleteError = class extends Error {
     this.name = "ShareRevocationIncompleteError";
   }
 };
-function targetKind2(record4) {
-  if (record4.targetKind !== void 0) return record4.targetKind;
-  return record4.recipientMatcher.kind === "exactEmail" ? "email" : record4.recipientMatcher.kind === "emailDomain" ? "emailDomain" : record4.recipientMatcher.kind === "recipientDid" ? "recipientDid" : "bearer";
+function targetKind2(record5) {
+  if (record5.targetKind !== void 0) return record5.targetKind;
+  return record5.recipientMatcher.kind === "exactEmail" ? "email" : record5.recipientMatcher.kind === "emailDomain" ? "emailDomain" : record5.recipientMatcher.kind === "recipientDid" ? "recipientDid" : "bearer";
 }
-function policyNodeAudience(record4) {
-  const envelope = record4.deliveryMaterial?.envelope;
-  if (typeof envelope !== "object" || envelope === null || Array.isArray(envelope)) return record4.target.nodeAudience;
+function policyNodeAudience(record5) {
+  const envelope = record5.deliveryMaterial?.envelope;
+  if (typeof envelope !== "object" || envelope === null || Array.isArray(envelope)) return record5.target.nodeAudience;
   const binding = envelope.attestedEnforcerBinding;
-  if (typeof binding !== "object" || binding === null || Array.isArray(binding)) return record4.target.nodeAudience;
+  if (typeof binding !== "object" || binding === null || Array.isArray(binding)) return record5.target.nodeAudience;
   const nodeAudience = binding.nodeAudience;
-  return typeof nodeAudience === "string" ? nodeAudience : record4.target.nodeAudience;
+  return typeof nodeAudience === "string" ? nodeAudience : record5.target.nodeAudience;
 }
 async function revokeShare(input) {
   const target = targetKind2(input.record);
@@ -36617,7 +36617,7 @@ async function revokeShare(input) {
   }
   let revokedAt = input.record.revokedAt ?? (input.now?.() ?? /* @__PURE__ */ new Date()).toISOString();
   if (input.records?.update !== void 0) {
-    const updated = await input.records.update(input.record.shareId, (record4) => ({ ...record4, revokedAt: record4.revokedAt ?? revokedAt }));
+    const updated = await input.records.update(input.record.shareId, (record5) => ({ ...record5, revokedAt: record5.revokedAt ?? revokedAt }));
     revokedAt = updated?.revokedAt ?? revokedAt;
   } else if (input.records !== void 0) {
     const latest = await input.records.get(input.record.shareId);
@@ -36626,26 +36626,26 @@ async function revokeShare(input) {
   }
   return { state: "revoked", target, delegationCid, ...roots === void 0 ? {} : { roots }, revokedAt };
 }
-function redactRecord(record4, revealLink, link5) {
-  const matcher = record4.recipientMatcher;
-  const revealedLink = revealLink ? link5 ?? record4.link : void 0;
+function redactRecord(record5, revealLink, link5) {
+  const matcher = record5.recipientMatcher;
+  const revealedLink = revealLink ? link5 ?? record5.link : void 0;
   return {
-    shareId: record4.shareId,
+    shareId: record5.shareId,
     target: matcher.kind === "exactEmail" ? "email" : matcher.kind === "emailDomain" ? "email-domain" : matcher.kind === "recipientDid" ? "recipient-did" : "bearer",
     ...matcher.kind === "exactEmail" ? { recipient: matcher.value } : matcher.kind === "emailDomain" ? { recipient: `*@${matcher.value}` } : matcher.kind === "recipientDid" ? { recipient: matcher.value } : {},
-    expiresAt: record4.expiresAt,
-    revoked: record4.revokedAt !== void 0,
+    expiresAt: record5.expiresAt,
+    revoked: record5.revokedAt !== void 0,
     ...revealedLink === void 0 ? {} : { link: revealedLink }
   };
 }
 async function listShares(storage) {
   const records = await storage.list();
-  return records.map((record4) => redactRecord(record4, false));
+  return records.map((record5) => redactRecord(record5, false));
 }
 async function showShare(input) {
-  const record4 = await input.storage.get(input.shareId);
-  if (record4 === void 0) throw new Error("share not found");
-  return redactRecord(record4, input.revealLink === true, input.link);
+  const record5 = await input.storage.get(input.shareId);
+  if (record5 === void 0) throw new Error("share not found");
+  return redactRecord(record5, input.revealLink === true, input.link);
 }
 var SHARE_V2_PROTOCOL = Object.freeze({
   challengeDomain: "xyz.tinycloud.share/policy-challenge/v2\0",
@@ -36895,19 +36895,19 @@ function createEncryptedProfileHistory(profileName2, sessionSigner) {
     });
   });
   return {
-    async put(record4) {
+    async put(record5) {
       return locked(async (profile, ready) => {
         const values = await read7(profile, ready);
-        const index = values.findIndex((value4) => value4.shareId === record4.shareId);
-        if (index >= 0) values[index] = record4;
-        else values.push(record4);
+        const index = values.findIndex((value4) => value4.shareId === record5.shareId);
+        if (index >= 0) values[index] = record5;
+        else values.push(record5);
         await write2(profile, values, ready);
       }, true);
     },
     async update(shareId, change) {
       return locked(async (profile, ready) => {
         const values = await read7(profile, ready);
-        const index = values.findIndex((record4) => record4.shareId === shareId);
+        const index = values.findIndex((record5) => record5.shareId === shareId);
         if (index < 0) return void 0;
         const updated = await change(values[index]);
         values[index] = updated;
@@ -36919,11 +36919,11 @@ function createEncryptedProfileHistory(profileName2, sessionSigner) {
       return locked((profile, ready) => read7(profile, ready));
     },
     async get(shareId) {
-      return locked(async (profile, ready) => (await read7(profile, ready)).find((record4) => record4.shareId === shareId));
+      return locked(async (profile, ready) => (await read7(profile, ready)).find((record5) => record5.shareId === shareId));
     },
     async delete(shareId) {
       return locked(async (profile, ready) => {
-        await write2(profile, (await read7(profile, ready)).filter((record4) => record4.shareId !== shareId), ready);
+        await write2(profile, (await read7(profile, ready)).filter((record5) => record5.shareId !== shareId), ready);
       }, true);
     },
     quarantineUnreadable
@@ -36953,7 +36953,7 @@ async function checkShareHistoryForKeyDrop(profileName2, now = /* @__PURE__ */ n
   let shareIds;
   try {
     const records = await createEncryptedProfileHistory(async () => profileName2, signShareHistoryBytes).list();
-    shareIds = records.filter((record4) => record4.revokedAt === void 0 && !(Date.parse(record4.expiresAt) <= now.getTime())).map((record4) => record4.shareId);
+    shareIds = records.filter((record5) => record5.revokedAt === void 0 && !(Date.parse(record5.expiresAt) <= now.getTime())).map((record5) => record5.shareId);
   } catch (error) {
     return { status: "unavailable", reason: error instanceof ShareHistoryUnreadableError ? "unreadable" : "unavailable" };
   }
@@ -37622,7 +37622,7 @@ function ownerOfSpace(space) {
 }
 function ownerSpaceFromNodeRecords(records, cid, ownerDid, sessionDid) {
   if (records.length > MAX_RECORDS) return void 0;
-  const matches = records.filter((record4) => record4.cid === cid);
+  const matches = records.filter((record5) => record5.cid === cid);
   const target = matches[0];
   if (!target || new Set(matches.map(({ delegatorDid, delegateDid, resources }) => JSON.stringify([delegatorDid, delegateDid, resources]))).size !== 1) return void 0;
   const owner = normalizeDid(ownerDid);
@@ -37636,20 +37636,20 @@ function ownerSpaceFromNodeRecords(records, cid, ownerDid, sessionDid) {
   if (spaces.size !== 1) return void 0;
   const session = sessionDid === void 0 ? void 0 : normalizeDid(sessionDid);
   const byCid = /* @__PURE__ */ new Map();
-  for (const record4 of records) {
-    const sameCid = byCid.get(record4.cid);
-    if (sameCid === void 0) byCid.set(record4.cid, [record4]);
-    else sameCid.push(record4);
+  for (const record5 of records) {
+    const sameCid = byCid.get(record5.cid);
+    if (sameCid === void 0) byCid.set(record5.cid, [record5]);
+    else sameCid.push(record5);
   }
   const verdicts = /* @__PURE__ */ new Map();
-  const rooted = (record4, depth) => {
-    const issuer = normalizeDid(record4.delegatorDid);
+  const rooted = (record5, depth) => {
+    const issuer = normalizeDid(record5.delegatorDid);
     if (issuer === owner || issuer === session) return true;
-    const known = verdicts.get(record4.cid);
+    const known = verdicts.get(record5.cid);
     if (known !== void 0) return known;
-    verdicts.set(record4.cid, false);
-    const verdict = depth < MAX_CHAIN_DEPTH && record4.parents.some((parentCid) => (byCid.get(parentCid) ?? []).some((parent) => normalizeDid(parent.delegateDid) === issuer && rooted(parent, depth + 1)));
-    verdicts.set(record4.cid, verdict);
+    verdicts.set(record5.cid, false);
+    const verdict = depth < MAX_CHAIN_DEPTH && record5.parents.some((parentCid) => (byCid.get(parentCid) ?? []).some((parent) => normalizeDid(parent.delegateDid) === issuer && rooted(parent, depth + 1)));
+    verdicts.set(record5.cid, verdict);
     return verdict;
   };
   return rooted(target, 0) ? [...spaces][0] : void 0;
@@ -37932,8 +37932,8 @@ function ownerDidFromSpace(spaceId) {
   if (!owner) return void 0;
   return owner.startsWith("did:") ? owner : `did:${owner}`;
 }
-async function cidBoundOwnerSpace(record4, ownerDid, node, host) {
-  const { delegation } = record4;
+async function cidBoundOwnerSpace(record5, ownerDid, node, host) {
+  const { delegation } = record5;
   const authorization = delegation.delegationHeader?.Authorization;
   if (typeof authorization !== "string" || typeof delegation.cid !== "string") return void 0;
   if (!delegation.siweProof && withoutBearer3(authorization).split(".").length === 3) {
@@ -37951,7 +37951,7 @@ async function cidBoundOwnerSpace(record4, ownerDid, node, host) {
     return void 0;
   }
   if (!node || !delegation.siweProof) return void 0;
-  const inspected = await inspectStoredDelegation(record4, { node, host: host ?? delegation.host });
+  const inspected = await inspectStoredDelegation(record5, { node, host: host ?? delegation.host });
   if (inspected.local !== "verified" || inspected.cid !== delegation.cid) return void 0;
   for (const permission2 of inspected.effectivePermissions) {
     const space = permission2.space;
@@ -39541,9 +39541,9 @@ ${appsAgentScopeNotice(preset.mode, preset.appIds)}
       let activated = false;
       let permissions = imported.permissions;
       if (targetsSessionKey) {
-        let record4;
+        let record5;
         try {
-          record4 = await activateUnboundImport(
+          record5 = await activateUnboundImport(
             node,
             imported.delegation,
             ctx.host
@@ -39559,21 +39559,21 @@ ${appsAgentScopeNotice(preset.mode, preset.appIds)}
           if (bootstrap) await bootstrap.abandon(refusal2);
           throw refusal2;
         }
-        await appendAdditionalDelegation(ctx.profile, record4);
-        importExpiry = record4.delegation.expiry;
-        permissions = record4.permissions;
+        await appendAdditionalDelegation(ctx.profile, record5);
+        importExpiry = record5.delegation.expiry;
+        permissions = record5.permissions;
         activated = true;
       } else {
-        const record4 = storedAdditionalDelegation(
+        const record5 = storedAdditionalDelegation(
           { ...imported.delegation, expiry: importExpiry },
           imported.permissions
         );
         if (!targetsSessionKey && kind === "compact") {
-          if (!await appendAdditionalDelegationIfUnexpired(ctx.profile, record4, signedExpiry)) {
+          if (!await appendAdditionalDelegationIfUnexpired(ctx.profile, record5, signedExpiry)) {
             throw delegationExpiredError();
           }
         } else {
-          await appendAdditionalDelegation(ctx.profile, record4);
+          await appendAdditionalDelegation(ctx.profile, record5);
         }
       }
       await appendGrantHistory(ctx.profile, {
@@ -41904,18 +41904,17 @@ import { namedProfilePath as namedProfilePath4 } from "@tinycloud/operations/sta
 import {
   appendFeedMessage,
   appendFeedResponse,
-  feedCardSchema as feedCardSchema2,
   feedHandlingSchema,
   feedResourceNames as feedResourceNames2,
   feedResponsePayloadSchema as feedResponsePayloadSchema2,
   getFeedCardState,
   initializeFeedDatabases as initializeFeedDatabases2,
-  listFeedCards,
+  listFeedCards as listFeedCards2,
   listFeedResponses,
   listenFeedResponses,
   newFeedMessageSchema as newFeedMessageSchema2,
   newFeedResponseSchema as newFeedResponseSchema2,
-  publishFeedCard,
+  publishFeedCard as publishFeedCard2,
   readFeedCardMd as readFeedCardMd2,
   readFeedResponsePayload,
   recordFeedHandling as recordFeedHandling2,
@@ -42123,6 +42122,7 @@ import { dirname as dirname9, resolve as resolve6 } from "path";
 // src/lib/watch-service.ts
 init_constants();
 init_errors();
+init_safe_text();
 import { spawnSync } from "child_process";
 import {
   chmodSync as chmodSync2,
@@ -42752,6 +42752,37 @@ function uninstallWatchService(options) {
     logFile: options.logFile
   };
 }
+function isWatchServiceInstalled(options) {
+  try {
+    const platform = options.platform ?? resolveServicePlatform();
+    const serviceName = validateServiceName(options.serviceName);
+    const unit = platform === "linux" ? serviceSystemdUnit(serviceName, options.namespace) : serviceLaunchdLabel(serviceName, options.namespace);
+    const file = assertContainedTarget(
+      targetDirFor(platform, options.home ?? homedir()),
+      platform === "linux" ? unit : `${unit}.plist`
+    );
+    return lstatSync2(file).isFile();
+  } catch {
+    return false;
+  }
+}
+function legacyFeedServiceConflictNotice(options) {
+  const legacyName = sanitizeServiceName(options.profile, options.agent);
+  if (!isWatchServiceInstalled({
+    serviceName: legacyName,
+    namespace: FEED_WATCH_SERVICE_NAMESPACE,
+    platform: options.platform,
+    home: options.home
+  })) {
+    return null;
+  }
+  const quote = (value4) => `'${safeInline(value4).replace(/'/g, "'\\''")}'`;
+  return [
+    `Note: a legacy feed watch service (${legacyName}) is also installed for agent ${quote(options.agent)}.`,
+    "Both services would deliver the same feed responses. After confirming the unified service, remove the legacy one with:",
+    `  ${options.cliName} --profile ${quote(options.profile)} feed watch --agent ${quote(options.agent)} --uninstall-service`
+  ].join("\n");
+}
 function getWatchServiceStatus(options) {
   const platform = options.platform ?? resolveServicePlatform();
   const home = options.home ?? homedir();
@@ -42773,7 +42804,7 @@ function getWatchServiceStatus(options) {
   let activeState = installed ? "inactive" : "not-installed";
   let pid = null;
   if (platform === "linux") {
-    const show = run2([
+    const show2 = run2([
       "systemctl",
       "--user",
       "show",
@@ -42781,9 +42812,9 @@ function getWatchServiceStatus(options) {
       "--property=ActiveState,SubState,MainPID",
       "--no-pager"
     ]);
-    if (show.status === 0 && show.stdout) {
+    if (show2.status === 0 && show2.stdout) {
       const map = /* @__PURE__ */ new Map();
-      for (const line of show.stdout.split(/\r?\n/)) {
+      for (const line of show2.stdout.split(/\r?\n/)) {
         const eq = line.indexOf("=");
         if (eq > 0) map.set(line.slice(0, eq).trim(), line.slice(eq + 1).trim());
       }
@@ -43923,6 +43954,182 @@ async function importFeedPreparedBundle(options) {
   }
 }
 
+// src/feed/card-check.ts
+init_constants();
+init_errors();
+import { feedCardSchema as feedCardSchema2 } from "@tinycloud/sdk-services/feed";
+var CARD_FIELDS = {
+  cardId: true,
+  revision: true,
+  issuanceId: true,
+  kind: true,
+  needsResponse: true,
+  title: true,
+  body: true,
+  choices: true,
+  urgency: true,
+  createdAt: true,
+  payload: true
+};
+var CHOICE_FIELDS = { id: true, label: true, edit: true };
+var FEED_RENDERS = ["post", "image", "thread", "article", "link"];
+var PRIORITY_MIN = 0;
+var PRIORITY_MAX = 5;
+var BRIEF_TITLE_MAX = 200;
+var BRIEF_MARKDOWN_MAX = 1e5;
+var BRIEF_URL_MAX = 2048;
+var BRIEF_PAGE_PATH = /^\/(?!\/)[^?#]*\.(md|markdown|html?)(?:[?#].*)?$/i;
+var PAYLOAD_FIELDS = {
+  summary: true,
+  agent: true,
+  brief: true,
+  render: true,
+  url: true,
+  deadline: true,
+  expiresAt: true,
+  page: true,
+  image: true,
+  body: true,
+  source: true,
+  report: true,
+  project: true
+};
+function record2(value4) {
+  return value4 !== null && typeof value4 === "object" && !Array.isArray(value4) ? value4 : void 0;
+}
+function show(value4) {
+  const text2 = JSON.stringify(value4) ?? String(value4);
+  return text2.length > 40 ? `${text2.slice(0, 37)}...` : text2;
+}
+function droppedHint(key) {
+  if (key === "priority") return "put it in payload.priority, a whole number from 0 to 5";
+  if (key === "options") return 'decisions list their options in choices, as {"id", "label"}';
+  if (Object.hasOwn(PAYLOAD_FIELDS, key)) return `put it in payload.${key}`;
+  return "put it in payload to keep it";
+}
+function filled(value4) {
+  return typeof value4 === "string" && value4.trim() !== "";
+}
+function shownMarkdown(value4) {
+  return filled(value4) && value4.length <= BRIEF_MARKDOWN_MAX;
+}
+function shownBriefPage(value4) {
+  return typeof value4 === "string" && value4.length <= BRIEF_URL_MAX && BRIEF_PAGE_PATH.test(value4);
+}
+function checkFeedCard(raw) {
+  const card = record2(raw);
+  if (!card) return [];
+  const warnings = [];
+  const warn = (field, message) => warnings.push({ field, message: `published, but ${message}` });
+  for (const key of Object.keys(card)) {
+    if (!Object.hasOwn(CARD_FIELDS, key)) warn(key, `${key} is not a card field and was dropped: ${droppedHint(key)}`);
+  }
+  if (Array.isArray(card.choices)) {
+    card.choices.forEach((choice, index) => {
+      for (const key of Object.keys(record2(choice) ?? {})) {
+        if (!Object.hasOwn(CHOICE_FIELDS, key)) warn(`choices[${index}].${key}`, `choices[${index}].${key} is not a choice field and was dropped: a choice keeps only id, label and edit`);
+      }
+    });
+  }
+  const payload = record2(card.payload) ?? {};
+  if (payload.priority !== void 0) {
+    const { priority } = payload;
+    if (typeof priority !== "number" || !Number.isInteger(priority) || priority < PRIORITY_MIN || priority > PRIORITY_MAX) {
+      warn("payload.priority", `payload.priority must be a whole number from ${PRIORITY_MIN} to ${PRIORITY_MAX} (got ${show(priority)}); Home ignores it`);
+    }
+  }
+  if (payload.render !== void 0 && !FEED_RENDERS.includes(payload.render)) {
+    warn("payload.render", `payload.render ${show(payload.render)} is not a known render (${FEED_RENDERS.join(", ")}); Home shows it as a post`);
+  }
+  if (card.kind === "page" || payload.page !== void 0) {
+    const plain = "Home will show this as a plain card:";
+    const page = record2(payload.page);
+    if (!page) {
+      warn("payload.page", `${plain} payload.page is ${payload.page === void 0 ? "missing" : "not an object"}`);
+    } else {
+      if (typeof page.image !== "string") {
+        warn("payload.page.image", `${plain} payload.page.image is ${page.image === void 0 ? "missing" : "not a string"}`);
+      } else if (!page.image.startsWith("https://")) {
+        warn("payload.page.image", "payload.page.image must be a public https:// image URL; Home cannot load any other");
+      }
+      if (!Array.isArray(page.questions)) {
+        warn("payload.page.questions", `${plain} payload.page.questions is ${page.questions === void 0 ? "missing" : "not a list"}`);
+      } else {
+        page.questions.forEach((question, index) => {
+          const entry = record2(question);
+          if (!entry || !filled(entry.id) || !filled(entry.question)) {
+            warn(`payload.page.questions[${index}]`, `Home may not draw this page: payload.page.questions[${index}] needs a text id and a text question`);
+          }
+        });
+      }
+    }
+  }
+  if (card.kind === "decision") {
+    const brief = record2(payload.brief);
+    if (payload.brief === void 0) {
+      warn("payload.brief", "this decision has no brief: payload.brief is missing");
+    } else if (!brief || !filled(brief.title) || brief.title.length > BRIEF_TITLE_MAX || !(shownMarkdown(brief.markdown) || shownBriefPage(brief.url))) {
+      warn("payload.brief", `Home will not show this decision's brief: payload.brief needs a title (at most ${BRIEF_TITLE_MAX} characters) and either markdown (at most ${BRIEF_MARKDOWN_MAX} characters) or a url that is a path on the Feed's own origin ending .md or .html, such as /briefs/x.md`);
+    }
+  }
+  return warnings;
+}
+function describeCardSchemaError(error) {
+  return error.issues.map((issue) => `${issue.path.length === 0 ? "(card)" : issue.path.map(String).join(".")}: ${issue.message}`).join("; ");
+}
+function prepareFeedCard(text2) {
+  let raw;
+  try {
+    raw = JSON.parse(text2);
+  } catch (error) {
+    throw new CLIError("INVALID_CARD", `The card file is not valid JSON: ${error instanceof Error ? error.message : String(error)}`, ExitCode.USAGE_ERROR);
+  }
+  const parsed = feedCardSchema2.safeParse(raw);
+  if (!parsed.success) {
+    throw new CLIError("INVALID_CARD", `The card is not valid, nothing was published. ${describeCardSchemaError(parsed.error)}`, ExitCode.USAGE_ERROR);
+  }
+  return { card: parsed.data, warnings: checkFeedCard(raw) };
+}
+
+// src/feed/withdraw.ts
+init_constants();
+init_errors();
+import { listFeedCards, publishFeedCard } from "@tinycloud/sdk-services/feed";
+function withdrawal(card) {
+  const withdrawn = card.payload?.withdrawn;
+  if (withdrawn === null || typeof withdrawn !== "object") return void 0;
+  const { at } = withdrawn;
+  return typeof at === "string" ? { at } : void 0;
+}
+var EXPIRY_SKEW_MS2 = 5 * 6e4;
+async function withdrawFeedCard(output2, cardId, options = {}) {
+  const listed = await listFeedCards(output2);
+  if (!listed.ok) throw cliErrorFromService(listed.error);
+  const latest = listed.data.find((card) => card.cardId === cardId);
+  if (!latest) throw new CLIError("NOT_FOUND", `No published card has the ID ${JSON.stringify(cardId)}`, ExitCode.NOT_FOUND);
+  const earlier = withdrawal(latest);
+  if (earlier) {
+    return { cardId, revision: latest.revision, issuanceId: latest.issuanceId, withdrawnAt: earlier.at, alreadyWithdrawn: true };
+  }
+  const at = (options.now ?? /* @__PURE__ */ new Date()).toISOString();
+  const withdrawn = {
+    ...latest,
+    revision: latest.revision + 1,
+    // Fixed from the card it replaces, so a retry that lost its reply finds the withdrawal instead of adding a second.
+    issuanceId: `${latest.issuanceId}-withdrawn`,
+    needsResponse: false,
+    createdAt: at,
+    payload: {
+      ...latest.payload,
+      expiresAt: new Date(Date.parse(at) - EXPIRY_SKEW_MS2).toISOString(),
+      withdrawn: { at, ...options.supersededBy === void 0 ? {} : { supersededBy: options.supersededBy } }
+    }
+  };
+  const published = await publishFeedCard(output2, withdrawn);
+  if (!published.ok) throw cliErrorFromService(published.error);
+  return { cardId, revision: withdrawn.revision, issuanceId: withdrawn.issuanceId, withdrawnAt: at, alreadyWithdrawn: false };
+}
+
 // src/feed/card-md.ts
 import { chmod as chmod6, readFile as readFile13, rename as rename3, writeFile as writeFile5 } from "fs/promises";
 import { join as join20 } from "path";
@@ -44261,6 +44468,10 @@ delivery remains unconfirmed and is never automatically repeated. Renewal and pe
 reconciliation keep catching up after disconnects or stalls with bounded retry backoff; hook
 notifications are wakeups, not replay or execution proof. stdout lines carry the owner's response
 content, as sensitive as the runner's stdin: never pipe them into shared logs.
+For background services, \`tinycloud watch --agent <token> --recipient <id> --install-service\`
+is the recommended unified service (feed, Courier and credential expiry on one stream); it
+imports this agent's feed-<agent>.sqlite deliveries once for the same recipient, so cutover
+does not repeat them. feed watch stays a backwards-compatible single-agent alias.
 Private typed payloads are saved atomically with respond/message --payload-file and read
 explicitly with feed payload. Default notifications include metadata, never payload data.
 
@@ -44345,16 +44556,58 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
       return handleError(error);
     }
   });
-  agentOptions(feed.command("publish").description("Agent: publish an immutable card issuance")).requiredOption("--file <path>", "Card JSON file").action(async (options, command) => {
+  agentOptions(feed.command("publish").description("Agent: publish an immutable card issuance")).requiredOption("--file <path>", "Card JSON file").option("--supersedes <cardId>", "After publishing, withdraw this earlier card so a corrected re-post leaves no duplicate").addHelpText("after", `
+publish checks the card's outer fields and refuses a card that fails, naming each failing field and why. A card that passes
+is always published; the payload is then checked and anything Home will not draw as intended is reported as a warning on
+stderr and in the JSON "warnings" list: a page without payload.page.image or payload.page.questions (Home shows a plain
+card), a top-level field that was dropped, a payload.priority outside 0-5, an unknown payload.render, a decision with no
+payload.brief. --supersedes <cardId> then withdraws that earlier card (see feed withdraw); it is checked before anything
+is published.
+`).action(async (options, command) => {
     try {
+      const { card, warnings } = prepareFeedCard(await readFile14(options.file, "utf8"));
+      if (options.supersedes === card.cardId) {
+        throw new CLIError("INVALID_INPUT", "--supersedes names this card's own ID: publish a higher revision of it instead.", ExitCode.USAGE_ERROR);
+      }
       const { output: output2, responses, profile } = await context(command);
-      const card = feedCardSchema2.parse(JSON.parse(await readFile14(options.file, "utf8")));
-      const published = value3(await publishFeedCard(output2, card));
+      if (options.supersedes !== void 0 && !value3(await listFeedCards2(output2)).some((current2) => current2.cardId === options.supersedes)) {
+        throw new CLIError("NOT_FOUND", `--supersedes: no published card has the ID ${JSON.stringify(options.supersedes)}. Nothing was published.`, ExitCode.NOT_FOUND);
+      }
+      const published = value3(await publishFeedCard2(output2, card));
+      for (const { message } of warnings) process.stderr.write(`${message}
+`);
+      let superseded;
+      if (options.supersedes !== void 0) {
+        try {
+          superseded = await withdrawFeedCard(output2, options.supersedes, { supersededBy: card.cardId });
+        } catch (error) {
+          const cause = wrapError(error);
+          throw new CLIError(cause.code, `Published ${card.cardId}, but could not withdraw ${options.supersedes}: ${cause.message}. Run feed withdraw --agent ${options.agent} --space ${options.space} --card ${options.supersedes} to retry.`, cause.exitCode);
+        }
+      }
       const directory = await ProfileManager.ensureProfileDir(profile.profile).catch(() => void 0);
       const { cardMd, changed } = directory === void 0 ? {} : await cardMdOrDefaultForPublish(responses, directory, options.agent);
       if (changed) process.stderr.write(`${cardMdChangedText(changed)}
 `);
-      outputJson(cardMd === void 0 ? published : { ...published, cardMd });
+      outputJson({
+        ...published,
+        ...cardMd === void 0 ? {} : { cardMd },
+        ...warnings.length === 0 ? {} : { warnings },
+        ...superseded === void 0 ? {} : { superseded }
+      });
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  agentOptions(feed.command("withdraw").description("Agent: withdraw a published card, so Home moves it out of the live feed and stops asking for an answer")).requiredOption("--card <cardId>", "ID of the card to withdraw").addHelpText("after", `
+The Feed is append-only: it keeps every revision and shows the newest per card ID, and nothing is deleted. withdraw publishes a new
+revision of the same card with needsResponse false and payload.expiresAt a few minutes ago, so Home files it under Expired. Earlier
+revisions stay readable, and a card that is already withdrawn is reported, not written again. To replace a card with a
+corrected one under a new ID, use feed publish --supersedes <cardId>.
+`).action(async (options, command) => {
+    try {
+      const { output: output2 } = await context(command);
+      outputJson(await withdrawFeedCard(output2, options.card));
     } catch (error) {
       return handleError(error);
     }
@@ -44415,7 +44668,7 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
   });
   agentOptions(feed.command("list").description("List current card issuances")).action(async (_options, command) => {
     try {
-      outputJson(value3(await listFeedCards((await context(command)).output)));
+      outputJson(value3(await listFeedCards2((await context(command)).output)));
     } catch (error) {
       return handleError(error);
     }
@@ -46418,19 +46671,19 @@ function isMatchingProcess(pid, expectedMarkers, deps, requiredMarker) {
   return expectedMarkers.some((marker) => marker.length > 0 && cmdline.includes(marker));
 }
 async function stopPidSafely(pidFile, expectedMarkers, deps, requiredMarker) {
-  const record4 = readPidRecord(pidFile);
-  if (!record4) {
+  const record5 = readPidRecord(pidFile);
+  if (!record5) {
     removeFileIfExists(pidFile);
     return false;
   }
   const sendSignal = deps.sendSignal ?? ((pid, sig) => process.kill(pid, sig));
   const isAlive = deps.isPidAlive ?? defaultIsPidAlive;
-  if (!isMatchingProcess(record4.pid, expectedMarkers, deps, requiredMarker)) {
+  if (!isMatchingProcess(record5.pid, expectedMarkers, deps, requiredMarker)) {
     removeFileIfExists(pidFile);
     return false;
   }
   try {
-    sendSignal(record4.pid, "SIGTERM");
+    sendSignal(record5.pid, "SIGTERM");
   } catch (error) {
     if (error?.code === "ESRCH") {
       removeFileIfExists(pidFile);
@@ -46439,12 +46692,12 @@ async function stopPidSafely(pidFile, expectedMarkers, deps, requiredMarker) {
     throw error;
   }
   const deadline = Date.now() + 5e3;
-  while (Date.now() < deadline && isAlive(record4.pid)) {
+  while (Date.now() < deadline && isAlive(record5.pid)) {
     await new Promise((resolve23) => setTimeout(resolve23, 100));
   }
-  if (isAlive(record4.pid) && isMatchingProcess(record4.pid, expectedMarkers, deps, requiredMarker)) {
+  if (isAlive(record5.pid) && isMatchingProcess(record5.pid, expectedMarkers, deps, requiredMarker)) {
     try {
-      sendSignal(record4.pid, "SIGKILL");
+      sendSignal(record5.pid, "SIGKILL");
     } catch {
     }
   }
@@ -46642,9 +46895,9 @@ function getLocalNodeServiceStatus(options = {}) {
       activeState = running ? "running" : "loaded";
     }
   } else {
-    const record4 = readPidRecord(paths.pidFile);
-    if (record4 && isMatchingProcess(record4.pid, [NODE_BINARY_NAME, state2?.binaryPath ?? ""], deps, paths.configFile)) {
-      pid = record4.pid;
+    const record5 = readPidRecord(paths.pidFile);
+    if (record5 && isMatchingProcess(record5.pid, [NODE_BINARY_NAME, state2?.binaryPath ?? ""], deps, paths.configFile)) {
+      pid = record5.pid;
       running = true;
       activeState = "running";
     } else if (existsSync3(paths.configFile) && existsSync3(paths.envFile)) {
@@ -46889,8 +47142,8 @@ function readRemotePid(pidFile) {
   }
 }
 function stopRemotePid(pidFile, deps) {
-  const record4 = readRemotePid(pidFile);
-  if (!record4) {
+  const record5 = readRemotePid(pidFile);
+  if (!record5) {
     try {
       unlinkSync4(pidFile);
     } catch {
@@ -46900,11 +47153,11 @@ function stopRemotePid(pidFile, deps) {
   const isAlive = deps.isPidAlive ?? defaultIsPidAlive;
   const readCmd = deps.readPidCmdline ?? defaultReadPidCmdline;
   const sendSignal = deps.sendSignal ?? ((pid, sig) => process.kill(pid, sig));
-  if (isAlive(record4.pid)) {
-    const cmd = readCmd(record4.pid);
+  if (isAlive(record5.pid)) {
+    const cmd = readCmd(record5.pid);
     if (cmd && cmd.includes("cloudflared")) {
       try {
-        sendSignal(record4.pid, "SIGTERM");
+        sendSignal(record5.pid, "SIGTERM");
       } catch {
       }
     }
@@ -54178,7 +54431,7 @@ function encodeCID23(version, code32, multihash) {
 var cidSymbol23 = /* @__PURE__ */ Symbol.for("@ipld/js-cid/CID");
 var MAX_CONTENT_BYTES3 = 100 * 1024 * 1024;
 var MAX_UCAN_LENGTH = 32 * 1024;
-function record2(value4) {
+function record3(value4) {
   return value4 !== null && typeof value4 === "object" && !Array.isArray(value4);
 }
 function principalOf(did2) {
@@ -54201,8 +54454,8 @@ function parseSignedUcan(authorization, expectedCid) {
   } catch {
     throw new Error("UCAN segments are not JSON");
   }
-  if (!record2(header) || !record2(header.jwk) || header.alg !== "EdDSA" || header.typ !== "JWT" || header.ucv !== "0.10.0" || header.jwk.kty !== "OKP" || header.jwk.crv !== "Ed25519" || typeof header.jwk.x !== "string") throw new Error("UCAN header is invalid");
-  if (!record2(payload) || typeof payload.iss !== "string" || typeof payload.aud !== "string" || payload.aud.length === 0) throw new Error("UCAN issuer or audience is invalid");
+  if (!record3(header) || !record3(header.jwk) || header.alg !== "EdDSA" || header.typ !== "JWT" || header.ucv !== "0.10.0" || header.jwk.kty !== "OKP" || header.jwk.crv !== "Ed25519" || typeof header.jwk.x !== "string") throw new Error("UCAN header is invalid");
+  if (!record3(payload) || typeof payload.iss !== "string" || typeof payload.aud !== "string" || payload.aud.length === 0) throw new Error("UCAN issuer or audience is invalid");
   const issuer = principalOf(payload.iss);
   const publicKey = ed25519PublicKeyFromDidKey3(issuer);
   const jwkKey = fromBase64Url5(header.jwk.x);
@@ -54212,7 +54465,7 @@ function parseSignedUcan(authorization, expectedCid) {
   const cid2 = ucanCid2(authorization);
   if (expectedCid !== void 0 && cid2 !== expectedCid) throw new Error("UCAN CID does not match its exact bytes");
   const att = payload.att;
-  if (!record2(att) || Object.keys(att).length === 0 || !Object.values(att).every((abilities) => record2(abilities) && Object.keys(abilities).length > 0 && Object.values(abilities).every((caveats) => Array.isArray(caveats) && caveats.length > 0))) throw new Error("UCAN attenuation is invalid");
+  if (!record3(att) || Object.keys(att).length === 0 || !Object.values(att).every((abilities) => record3(abilities) && Object.keys(abilities).length > 0 && Object.values(abilities).every((caveats) => Array.isArray(caveats) && caveats.length > 0))) throw new Error("UCAN attenuation is invalid");
   const prf = payload.prf ?? [];
   if (!Array.isArray(prf) || !prf.every((item) => typeof item === "string")) throw new Error("UCAN proofs are invalid");
   if (!Number.isSafeInteger(payload.exp) || payload.nbf !== void 0 && (!Number.isSafeInteger(payload.nbf) || payload.nbf >= payload.exp)) throw new Error("UCAN validity window is invalid");
@@ -54357,7 +54610,7 @@ ${parentCid}`).slice(0, 32);
     }
   });
   if (result.prompted || handoff === void 0 || result.delegation.expiry.getTime() <= Date.now()) return { message: NO_HANDOFF };
-  const record4 = JSON.stringify({
+  const record5 = JSON.stringify({
     version: 1,
     agent_name: IDENTITY_LABELS.agent,
     machine_label: IDENTITY_LABELS.machinePrefix + sha256Hex3(issuer).slice(0, 6).toUpperCase(),
@@ -54366,8 +54619,8 @@ ${parentCid}`).slice(0, 32);
     abilities: ["apps_data", "account_index", ...permissions.some((permission2) => permission2.service === "tinycloud.hooks") ? ["feed"] : []],
     ...apps
   });
-  if (Buffer.byteLength(record4) > 4096) return { message: NO_HANDOFF };
-  const written = await kv2.put(key, record4, { contentType: "application/json" });
+  if (Buffer.byteLength(record5) > 4096) return { message: NO_HANDOFF };
+  const written = await kv2.put(key, record5, { contentType: "application/json" });
   return written.ok && result.delegation.expiry.getTime() > Date.now() ? handoff : { message: NO_HANDOFF };
 }
 async function onboardingHandoff(permissions, approvalCid, authenticatedNode2) {
@@ -55203,8 +55456,8 @@ async function storedGrants(profile) {
   const records = await readAdditionalDelegations2(profile).catch(
     () => []
   );
-  for (const record4 of records) {
-    const authorization = record4.delegation?.delegationHeader?.Authorization;
+  for (const record5 of records) {
+    const authorization = record5.delegation?.delegationHeader?.Authorization;
     if (typeof authorization === "string") authorizations.push(authorization);
   }
   const grants = [];
@@ -55450,7 +55703,7 @@ async function replicationPartitions(profile, root) {
     const partition = await withPinnedLocalDirectory(profile, root, entry.name, async (pinned) => {
       const identity2 = await readReportJson(profile, pinned, "identity.json");
       const pending = await readReportJson(profile, pinned, "pending.json");
-      const pinnedCount = pending?.records?.filter((record4) => record4.state === "in_flight" || record4.state === "ambiguous").length ?? 0;
+      const pinnedCount = pending?.records?.filter((record5) => record5.state === "in_flight" || record5.state === "ambiguous").length ?? 0;
       return {
         idHash: entry.name,
         host: typeof identity2?.host === "string" ? identity2.host : null,
@@ -55835,7 +56088,7 @@ async function publishSpacesToRegistry(input) {
     const cache6 = createProfileRegistryCacheStore6(context2.profile);
     const sequences = createProfileRegistrySequenceStore6(context2.profile);
     let previewShown = false;
-    const record4 = await publishLocationRecordV2({
+    const record5 = await publishLocationRecordV2({
       registryUrl: context2.tinycloudRegistryUrl ?? DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL,
       subject,
       signer: { type: "did:pkh", signMessage: (message) => signer.signMessage(message) },
@@ -55861,21 +56114,21 @@ async function publishSpacesToRegistry(input) {
         }
       }
     });
-    if (!previewShown) preview(record4, record4, true);
+    if (!previewShown) preview(record5, record5, true);
     const ownerKey = registryOwnerKeyV2(subject);
     try {
       await cache6.update(ownerKey, async (previous, revision) => {
         if (previous) {
           const accepted = await verifyRegistryCacheEntry(subject, ownerKey, previous);
-          if (accepted.sequence > record4.sequence) return previous;
+          if (accepted.sequence > record5.sequence) return previous;
         }
-        await sequences.set(ownerKey, record4.sequence);
-        return { ownerKey, responseBody: JSON.stringify({ record: record4 }), fetchedAt: Date.now(), sequence: record4.sequence, revision };
+        await sequences.set(ownerKey, record5.sequence);
+        return { ownerKey, responseBody: JSON.stringify({ record: record5 }), fetchedAt: Date.now(), sequence: record5.sequence, revision };
       });
     } catch {
       throw new CLIError("REGISTRY_CACHE_WRITE_FAILED", "Storage settings were published, but this computer couldn't save its copy. Run this command again to save it.");
     }
-    return { published: true, changed: previewShown, record: record4, disclosure: DISCLOSURE, effect: EFFECT };
+    return { published: true, changed: previewShown, record: record5, disclosure: DISCLOSURE, effect: EFFECT };
   });
 }
 function registerRegistryPublishCommand(registry) {
@@ -56941,9 +57194,9 @@ function shouldRequestSecretPermissions(error) {
   return /permission|session expired|autosign|capabilit/i.test(error.message);
 }
 function thrownPermissionError(error) {
-  const record4 = error;
-  const message = typeof record4?.message === "string" ? record4.message : String(error);
-  const code6 = typeof record4?.code === "string" ? record4.code : "PERMISSION_DENIED";
+  const record5 = error;
+  const message = typeof record5?.message === "string" ? record5.message : String(error);
+  const code6 = typeof record5?.code === "string" ? record5.code : "PERMISSION_DENIED";
   if (code6 !== "PERMISSION_DENIED" && !/permission|session expired|autosign|capabilit/i.test(message)) {
     return null;
   }
@@ -57266,11 +57519,11 @@ async function readDelegatedSecretValue(params) {
   return parseDecryptedSecretPayload(decrypted.data, params.secretPath);
 }
 function isStoredSessionExpired(session) {
-  const record4 = session;
-  const direct = parseDate(record4.expiresAt ?? record4.expiry ?? record4.expirationTime);
-  const signedOrSiweExpiry = direct ? direct.toISOString() : sessionExpiresAt(record4);
+  const record5 = session;
+  const direct = parseDate(record5.expiresAt ?? record5.expiry ?? record5.expirationTime);
+  const signedOrSiweExpiry = direct ? direct.toISOString() : sessionExpiresAt(record5);
   if (signedOrSiweExpiry === null || Date.parse(signedOrSiweExpiry) > Date.now()) return false;
-  return liveStoredLease3(record4) === void 0;
+  return liveStoredLease3(record5) === void 0;
 }
 function parseDate(value4) {
   if (value4 instanceof Date) {
@@ -58464,10 +58717,10 @@ function parsePax(data) {
     if (space === -1 || !Number.isInteger(length6) || length6 <= space - pos + 1 || pos + length6 > data.length) {
       throw invalidArchive("malformed pax header");
     }
-    const record4 = data.toString("utf8", space + 1, pos + length6 - 1);
-    const eq = record4.indexOf("=");
+    const record5 = data.toString("utf8", space + 1, pos + length6 - 1);
+    const eq = record5.indexOf("=");
     if (eq === -1) throw invalidArchive("malformed pax header");
-    records[record4.slice(0, eq)] = record4.slice(eq + 1);
+    records[record5.slice(0, eq)] = record5.slice(eq + 1);
     pos += length6;
   }
   return records;
@@ -58888,7 +59141,7 @@ import { ProfileLockTimeoutError as ProfileLockTimeoutError3 } from "@tinycloud/
 init_constants();
 import { authorizationVerdictOf as authorizationVerdictOf2 } from "@tinycloud/sdk-core";
 var NETWORK_FAILURE = /\b(?:fetch failed|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|UND_ERR_[A-Z_]+)\b|network ?error|failed to fetch/i;
-function record3(value4) {
+function record4(value4) {
   return typeof value4 === "object" && value4 !== null ? value4 : void 0;
 }
 function httpStatus(value4) {
@@ -58896,13 +59149,13 @@ function httpStatus(value4) {
   return status;
 }
 function statusOf(error, depth = 0) {
-  const fields = record3(error);
+  const fields = record4(error);
   if (fields === void 0) return void 0;
-  const direct = httpStatus(fields.status) ?? httpStatus(fields.statusCode) ?? httpStatus(record3(fields.meta)?.status);
+  const direct = httpStatus(fields.status) ?? httpStatus(fields.statusCode) ?? httpStatus(record4(fields.meta)?.status);
   return direct ?? (depth === 0 ? statusOf(fields.cause, 1) : void 0);
 }
 function codeOf(error) {
-  const code6 = record3(error)?.code;
+  const code6 = record4(error)?.code;
   return typeof code6 === "string" && /^[A-Z][A-Z0-9_]{2,63}$/.test(code6) ? code6 : void 0;
 }
 function classifyShareFailure(error, loginHint) {
@@ -58932,7 +59185,7 @@ function classifyShareFailure(error, loginHint) {
   if (status !== void 0) {
     return { code: "NODE_REJECTED", exitCode: ExitCode.ERROR, reason: detail("the node rejected the request") };
   }
-  if (NETWORK_FAILURE.test(message) || typeof record3(error)?.code === "string" && NETWORK_FAILURE.test(String(record3(error)?.code))) {
+  if (NETWORK_FAILURE.test(message) || typeof record4(error)?.code === "string" && NETWORK_FAILURE.test(String(record4(error)?.code))) {
     return { code: "NETWORK_ERROR", exitCode: ExitCode.NETWORK_ERROR, reason: "the TinyCloud node could not be reached; check the connection and retry" };
   }
   return void 0;
@@ -60504,29 +60757,29 @@ function expires(value4) {
   }
 }
 async function rememberPublishedShare(result, link5) {
-  const record4 = { ...historyRecordForPublishedShare(result), link: link5 };
+  const record5 = { ...historyRecordForPublishedShare(result), link: link5 };
   try {
     if (shareServices.records === void 0) throw new Error("sender history is not configured");
-    await shareServices.records.put(record4);
-    return { record: record4, history: { recorded: true } };
+    await shareServices.records.put(record5);
+    return { record: record5, history: { recorded: true } };
   } catch (error) {
     const reason = shareHistoryReason(error);
     process.stderr.write(`Warning: share was published but not recorded in sender history (${reason}); future share list, share notify, and share revoke by ID will not find it. Keep share ID ${result.metadata.shareId} and CID ${result.link.cid}.
 `);
-    return { record: record4, history: { recorded: false, reason } };
+    return { record: record5, history: { recorded: false, reason } };
   }
 }
 function assertInvitationsAvailable(outcome) {
   if (shareServices.shortLinkInvitations !== true) throw new CLIError("UNAVAILABLE", `${INVITATIONS_UNAVAILABLE_MESSAGE} ${outcome}`, 4);
 }
-async function notifyRecordedShare(record4, recipient, adapter, storage, published) {
-  const result = await notifyShare({ shareId: record4.shareId, recipient, record: record4, adapter, checkDeliveryWindow: true });
+async function notifyRecordedShare(record5, recipient, adapter, storage, published) {
+  const result = await notifyShare({ shareId: record5.shareId, recipient, record: record5, adapter, checkDeliveryWindow: true });
   if (result.state !== "partial-failure" && storage !== void 0) {
     const mailbox = canonicalMailbox(recipient).email;
-    if (!record4.deliveredRecipients?.includes(mailbox)) {
+    if (!record5.deliveredRecipients?.includes(mailbox)) {
       try {
         if (storage.update === void 0) throw new Error("atomic sender history update is unavailable");
-        const updated = await storage.update(record4.shareId, (current2) => ({
+        const updated = await storage.update(record5.shareId, (current2) => ({
           ...current2,
           deliveredRecipients: current2.deliveredRecipients?.includes(mailbox) ? current2.deliveredRecipients : [...current2.deliveredRecipients ?? [], mailbox]
         }));
@@ -60658,7 +60911,7 @@ function registerShareCommand(program) {
       const shown = shareServices.links === void 0 || result.link.kind !== "policy" ? { url: result.url, short: false } : await shareServices.links.show(result, { fullLink: options.fullLink === true });
       if (shown.notice !== void 0) process.stderr.write(`${shown.notice}
 `);
-      const { record: record4, history: history2 } = await rememberPublishedShare(result, shown.url);
+      const { record: record5, history: history2 } = await rememberPublishedShare(result, shown.url);
       let notification;
       if (notifyRecipient !== void 0) {
         if (shareServices.delivery === void 0) throw new CLIError("AUTH_REQUIRED", "delivery authority is not configured", 3);
@@ -60667,7 +60920,7 @@ function registerShareCommand(program) {
 `);
           process.exitCode = 9;
         } else {
-          notification = await notifyRecordedShare(record4, notifyRecipient, shareServices.delivery, history2.recorded ? shareServices.records : void 0, { shareId: result.metadata.shareId, cid: result.link.cid });
+          notification = await notifyRecordedShare(record5, notifyRecipient, shareServices.delivery, history2.recorded ? shareServices.records : void 0, { shareId: result.metadata.shareId, cid: result.link.cid });
           if (notification.state === "partial-failure") process.exitCode = 9;
           if (notification.reason === "delivery-window-expired") process.stderr.write(NOTIFY_WINDOW_MESSAGE);
         }
@@ -60701,11 +60954,11 @@ function registerShareCommand(program) {
       if (shareServices.artifactStore === void 0) throw new CLIError("AUTH_REQUIRED", "artifact storage is not configured", 3);
       const versions = await listArtifactVersions(await shareServices.artifactStore(), id);
       const pinned = /* @__PURE__ */ new Map();
-      for (const record4 of await shareServices.records?.list() ?? []) {
-        const path = parseArtifactVersionPath(record4.resource.path);
+      for (const record5 of await shareServices.records?.list() ?? []) {
+        const path = parseArtifactVersionPath(record5.resource.path);
         if (path === void 0 || path.artifactId !== id) continue;
         const shares = pinned.get(path.version) ?? [];
-        shares.push({ shareId: record4.shareId, target: record4.targetKind ?? record4.recipientMatcher.kind, expiresAt: record4.expiresAt, ...record4.revokedAt === void 0 ? {} : { revokedAt: record4.revokedAt } });
+        shares.push({ shareId: record5.shareId, target: record5.targetKind ?? record5.recipientMatcher.kind, expiresAt: record5.expiresAt, ...record5.revokedAt === void 0 ? {} : { revokedAt: record5.revokedAt } });
         pinned.set(path.version, shares);
       }
       const view = versions.map((version) => ({
@@ -60809,20 +61062,20 @@ function registerShareCommand(program) {
       assertInvitationsAvailable("No invitation was sent.");
       if (shareServices.delivery === void 0) throw new CLIError("AUTH_REQUIRED", "delivery authority is not configured", 3);
       if (shareServices.records === void 0) throw new CLIError("AUTH_REQUIRED", "sender history storage is not configured", 3);
-      const record4 = await shareServices.records.get(id);
-      if (record4 === void 0) throw new CLIError("NOT_FOUND", "share not found", 4);
-      if (!record4.actions.includes("tinycloud.kv/get")) {
+      const record5 = await shareServices.records.get(id);
+      if (record5 === void 0) throw new CLIError("NOT_FOUND", "share not found", 4);
+      if (!record5.actions.includes("tinycloud.kv/get")) {
         throw new CLIError("INVALID_ARGUMENT", "share notify requires a stored share with the read action; no invitation was sent", 2);
       }
-      if (shortLinkId(record4.link) === void 0) throw new CLIError("NO_SHORT_LINK", NOTIFY_NEEDS_SHORT_LINK_MESSAGE, 2);
+      if (shortLinkId(record5.link) === void 0) throw new CLIError("NO_SHORT_LINK", NOTIFY_NEEDS_SHORT_LINK_MESSAGE, 2);
       const mailbox = canonicalMailbox(options.to);
       if (mailbox === void 0) throw new ShareNotifyError("recipient is invalid");
-      if (!recipientMatchesShareRecord(record4, mailbox.email)) throw new ShareNotifyError("recipient does not match the stored share target");
-      if (record4.recipientMatcher.kind === "emailDomain" && shareDeliveryWindowExpiresAt(record4) > Date.now()) {
+      if (!recipientMatchesShareRecord(record5, mailbox.email)) throw new ShareNotifyError("recipient does not match the stored share target");
+      if (record5.recipientMatcher.kind === "emailDomain" && shareDeliveryWindowExpiresAt(record5) > Date.now()) {
         if (shareServices.assertDomainDelivery === void 0) throw new CLIError("UNAVAILABLE", "could not verify TinyCloud node 1.17.3 domain delivery support; no invitation was sent", 4);
         await shareServices.assertDomainDelivery();
       }
-      const result = await notifyRecordedShare(record4, options.to, shareServices.delivery, shareServices.records);
+      const result = await notifyRecordedShare(record5, options.to, shareServices.delivery, shareServices.records);
       if (json) writeJson2(result);
       else process.stdout.write(`${result.state}
 `);
@@ -60836,9 +61089,9 @@ function registerShareCommand(program) {
     try {
       const json = jsonOutput(options, command);
       if (shareServices.records === void 0) throw new CLIError("AUTH_REQUIRED", "sender history storage is not configured", 3);
-      const record4 = shareServices.getRecord ? await shareServices.getRecord(id) : await shareServices.records.get(id);
-      if (record4 === void 0) throw new CLIError("NOT_FOUND", "share not found", 4);
-      const result = await revokeShare({ record: record4, records: shareServices.records, adapter: shareServices.revocation, scope: options.ancestor ? "ancestor" : "direct" });
+      const record5 = shareServices.getRecord ? await shareServices.getRecord(id) : await shareServices.records.get(id);
+      if (record5 === void 0) throw new CLIError("NOT_FOUND", "share not found", 4);
+      const result = await revokeShare({ record: record5, records: shareServices.records, adapter: shareServices.revocation, scope: options.ancestor ? "ancestor" : "direct" });
       if (result.state === "unsupported") {
         throw new CLIError("UNSUPPORTED_TARGET", result.reason, 2);
       }
@@ -60854,9 +61107,9 @@ function registerShareCommand(program) {
       const json = jsonOutput(options, command);
       if (shareServices.records === void 0) throw new CLIError("AUTH_REQUIRED", "sender history storage is not configured", 3);
       if (shareServices.links === void 0) throw new CLIError("AUTH_REQUIRED", "link authority is not configured", 3);
-      const record4 = shareServices.getRecord ? await shareServices.getRecord(id) : await shareServices.records.get(id);
-      if (record4 === void 0) throw new CLIError("NOT_FOUND", "share not found", 4);
-      const linkId = shortLinkId(record4.link);
+      const record5 = shareServices.getRecord ? await shareServices.getRecord(id) : await shareServices.records.get(id);
+      if (record5 === void 0) throw new CLIError("NOT_FOUND", "share not found", 4);
+      const linkId = shortLinkId(record5.link);
       if (linkId === void 0) throw new CLIError("NO_SHORT_LINK", "this share has no short link to delete: it was shared as a full link, or its link was not recorded", 2);
       let state2;
       try {
@@ -60864,7 +61117,7 @@ function registerShareCommand(program) {
       } catch (error) {
         throw new CLIError("UNAVAILABLE", `the short link was not deleted: ${linkFailureReason(error, "delete")}; try again shortly`, 4);
       }
-      if (json) writeJson2({ protocol: "tinycloud-share", version: 1, result: { state: state2, shareId: record4.shareId } });
+      if (json) writeJson2({ protocol: "tinycloud-share", version: 1, result: { state: state2, shareId: record5.shareId } });
       else process.stdout.write(`${state2}
 `);
     } catch (error) {
@@ -61531,12 +61784,12 @@ function sessionPermissionsFromRecap(session) {
   }
 }
 function permissionFromRawRecap(value4) {
-  const record4 = asRecord(value4);
-  if (!record4) return null;
-  const service = stringValue(record4.service);
-  const space = stringValue(record4.space);
-  const path = stringValue(record4.path);
-  const actions = Array.isArray(record4.actions) ? record4.actions.map(String).filter(Boolean) : [];
+  const record5 = asRecord(value4);
+  if (!record5) return null;
+  const service = stringValue(record5.service);
+  const space = stringValue(record5.space);
+  const path = stringValue(record5.path);
+  const actions = Array.isArray(record5.actions) ? record5.actions.map(String).filter(Boolean) : [];
   if (!service || !space || path === null || actions.length === 0) return null;
   return {
     service: normalizeService2(service),
@@ -61554,12 +61807,12 @@ function normalizePermissions(entries) {
   return uniquePermissions(permissions);
 }
 function permissionFromUnknown(value4) {
-  const record4 = asRecord(value4);
-  if (!record4) return null;
-  const service = stringValue(record4.service);
-  const space = stringValue(record4.space);
-  const path = stringValue(record4.path);
-  const actions = Array.isArray(record4.actions) ? record4.actions.map(String).filter(Boolean) : [];
+  const record5 = asRecord(value4);
+  if (!record5) return null;
+  const service = stringValue(record5.service);
+  const space = stringValue(record5.space);
+  const path = stringValue(record5.path);
+  const actions = Array.isArray(record5.actions) ? record5.actions.map(String).filter(Boolean) : [];
   if (!service || !space || path === null || actions.length === 0) return null;
   return {
     service: normalizeService2(service),
@@ -63735,6 +63988,13 @@ async function importLegacyFeedLedger(params) {
         state: row.state
       });
     }
+    let otherRecipients = 0;
+    if (events.length === 0) {
+      const others = legacyDb.prepare(
+        "SELECT COUNT(DISTINCT recipient) AS n FROM feed_handoffs WHERE recipient <> ? AND state IN ('delivered', 'unconfirmed')"
+      ).all(params.recipient);
+      otherRecipients = Number(others[0]?.n ?? 0) || 0;
+    }
     const imported = params.ledger.recordImportedEvents({
       ledgerKey,
       sourcePath: absLegacy,
@@ -63743,7 +64003,7 @@ async function importLegacyFeedLedger(params) {
       type: "feed.response",
       events
     });
-    return { imported, skipped: false };
+    return { imported, skipped: false, ...otherRecipients > 0 ? { otherRecipients } : {} };
   } finally {
     legacyDb.close();
   }
@@ -63757,11 +64017,9 @@ function sanitizeWatchFilenameToken(value4) {
 init_profiles();
 init_permissions();
 init_safe_text();
-import { createHash as createHash11 } from "crypto";
 import { CLI_NAME as CLI_NAME40 } from "@tinycloud/operations/cli-name";
 import { liveStoredLease as liveStoredLease5 } from "@tinycloud/operations/profile";
 import { signedCompactUcanExpiry as signedCompactUcanExpiry4 } from "@tinycloud/node-sdk";
-import { publishFeedCard as publishFeedCard2 } from "@tinycloud/sdk-services/feed";
 var DEFAULT_AUTH_POLL_MS = 15 * 6e4;
 var AUTH_SOON_MS = 24 * 3600 * 1e3;
 var AUTH_URGENT_MS = 2 * 3600 * 1e3;
@@ -63900,30 +64158,6 @@ async function inspectLocalAuthCredentials(profile, options = {}) {
   credentials.push(...seenDelegations.values());
   return credentials;
 }
-function buildAuthWarningFeedCard(data, nowIso) {
-  const hash = createHash11("sha256").update(`${data.domain}:${data.profile}:${data.cid ?? "session"}:${data.expiresAt}`).digest("hex").slice(0, 16);
-  const title = data.domain === "session" ? `Session expires within 24 hours (${data.profile})` : `Delegation expires within 24 hours (${data.profile})`;
-  const targetLine = data.domain === "delegation" && data.cid ? `Delegation ${data.cid} for profile "${data.profile}" expires at ${data.expiresAt}.` : `The active session for profile "${data.profile}" expires at ${data.expiresAt}.`;
-  const actionLabel = data.domain === "session" ? "Renew with:" : "Inspect with:";
-  return {
-    cardId: `auth-expiry-${data.domain}-${hash}`,
-    revision: 1,
-    issuanceId: `auth-expiry-24h-${hash}`,
-    kind: "information",
-    needsResponse: false,
-    title,
-    body: `${targetLine}
-
-${actionLabel} \`${data.reauthCommand}\``,
-    urgency: 2,
-    createdAt: nowIso,
-    payload: {
-      summary: title,
-      expiresAt: data.expiresAt,
-      type: "alert"
-    }
-  };
-}
 function sleepAbortable(ms2, signal) {
   if (signal.aborted) return Promise.resolve();
   return new Promise((resolve23) => {
@@ -63941,42 +64175,6 @@ function createAuthWatchSource(options) {
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_AUTH_POLL_MS;
   const now = options.now ?? (() => Date.now());
   const checkProfileExists = options.profileExistsImpl ?? ((name) => ProfileManager.profileExists(name));
-  const publishCard = options.publishCardImpl ?? publishFeedCard2;
-  const publishWarningCardOnce = async (ctx, credential, data, nowIso) => {
-    if (!options.resolveFeedOutput) return;
-    const markerId = `auth-feed-card:${credential.domain}:${credential.credentialId}:${data.expiresAt}:expiring_soon`;
-    const existing = options.ledger.getEventState(ctx.recipient, markerId);
-    if (existing === "delivered" || existing === "unconfirmed") return;
-    let feedOutput;
-    try {
-      feedOutput = await options.resolveFeedOutput();
-    } catch {
-      ctx.onWarning("watch [auth]: skipped 24h feed warning card (feed output unavailable)");
-      return;
-    }
-    if (!feedOutput) return;
-    const prepared = options.ledger.prepareEvent({
-      recipient: ctx.recipient,
-      eventId: markerId,
-      source: "auth",
-      type: "auth.feed_warning_card",
-      thresholdBucket: "expiring_soon",
-      nowIso
-    });
-    if (prepared !== "prepared") return;
-    if (!options.ledger.claimEvent(ctx.recipient, markerId)) return;
-    try {
-      const card = buildAuthWarningFeedCard(data, nowIso);
-      const published = await publishCard(feedOutput, card);
-      if (published.ok) {
-        options.ledger.markDelivered(ctx.recipient, markerId, nowIso);
-      } else {
-        ctx.onWarning(`watch [auth]: skipped 24h feed warning card (${published.error.code})`);
-      }
-    } catch {
-      ctx.onWarning("watch [auth]: skipped 24h feed warning card (publish failed)");
-    }
-  };
   const pollOnce = async (ctx) => {
     const nowMs = now();
     const nowIso = new Date(nowMs).toISOString();
@@ -64010,9 +64208,6 @@ function createAuthWatchSource(options) {
         thresholdBucket: bucket,
         data
       });
-      if (bucket === "expiring_soon") {
-        await publishWarningCardOnce(ctx, credential, data, nowIso);
-      }
     }
     options.ledger.setCursor("auth", options.profile, nowIso, nowIso);
   };
@@ -64220,6 +64415,11 @@ function createFeedWatchSource(options) {
       if (!importOutcome.skipped && importOutcome.imported > 0) {
         ctx.onWarning(`watch [feed]: imported ${importOutcome.imported} prior feed handoff record(s) from ${legacyPath}`);
       }
+      if (importOutcome.otherRecipients !== void 0 && importOutcome.otherRecipients > 0) {
+        ctx.onWarning(
+          `watch [feed]: ${legacyPath} has deliveries for ${importOutcome.otherRecipients} other recipient(s) but none for this one; pass the same --recipient used with feed watch to avoid redelivering them`
+        );
+      }
       const runtime = await options.resolveContext();
       const ephemeralHandoff = createEphemeralFeedHandoffDb();
       await listen({
@@ -64294,14 +64494,16 @@ delivery at-most-once using metadata keys only, and non-destructively imports pr
 feed-<agent>.sqlite handoffs once on first run.
 
 Auth monitoring is read-only (startup + 15-minute poll) and emits at most three milestones
-per credential (24h expiring_soon, 2h expiring_urgent, expired). For 24h milestones, when
-a feed output is configured via --agent, one metadata-only information warning card is also
-published to the feed (at most once per milestone).
+per credential and expiry (24h expiring_soon, skipped for grants issued with under 24h of
+lifetime; 2h expiring_urgent; expired). Milestones go only to the configured sink (stdout,
+--runner, or --webhook) with a reauthCommand hint; watch never publishes Feed cards.
 
 --install-service, --uninstall-service, and --service-status manage background systemd user
 or launchd supervision (--dry-run prints the unit/plist without writing; stdout-only and
---once installs are refused). \`${CLI_NAME41} feed watch\` remains available as a single-agent alias.
-`).option("--sources <list>", "Comma-separated watch sources: feed,courier,auth (default: auto-include configured)").option("--agent <token>", "Stable owner-scoped agent token for the feed source (and 24h auth warning cards)").option("--space <name|uri>", "Owner space containing the feed resources", "applications").option("--courier-home <dir>", "Override Courier home directory (default: $COURIER_HOME or ~/.courier)").option("--recipient <id>", "Stable runtime recipient identity used by the watch ledger (default: active profile)").option("--runner <json>", `JSON argv array run once per event, e.g. '["node","handler.js"]' (default: stdout JSONL)`).option("--webhook <url>", "HTTPS webhook URL (or local loopback HTTP) to POST signed envelopes; mutually exclusive with --runner").option("--webhook-secret-file <path>", "UTF-8 owner-only file containing the webhook HMAC signing secret (required with --webhook)").option("--webhook-format <format>", "Webhook signing header format: standard or openbot (default: standard; requires --webhook)").option("--auto-ack", "Record an idempotent acknowledged handling receipt after each feed response is durably delivered").option("--once", "Exit after the first pass across active sources").option("--handoff <path>", "Durable local SQLite watch ledger path (default: profile watch-<recipient>.sqlite)").option("--install-service", "Install and start a background systemd user or launchd service (requires --runner or --webhook)").option("--uninstall-service", "Stop and remove the background service unit/plist without deleting local state").option("--service-status", "Report read-only background service status").option("--dry-run", "Print the service unit/plist and commands without writing files or changing daemons").option("--service-name <name>", "Custom service name (lowercase alphanumeric and hyphens, max 32 chars)").action(async (options, command) => {
+--once installs are refused). This is the recommended background service per profile/agent;
+\`${CLI_NAME41} feed watch\` remains available as a backwards-compatible single-agent alias, and
+an installed feed watch service for the same agent should be uninstalled to avoid double delivery.
+`).option("--sources <list>", "Comma-separated watch sources: feed,courier,auth (default: auto-include configured)").option("--agent <token>", "Stable owner-scoped agent token for the feed source").option("--space <name|uri>", "Owner space containing the feed resources", "applications").option("--courier-home <dir>", "Override Courier home directory (default: $COURIER_HOME or ~/.courier)").option("--recipient <id>", "Stable runtime recipient identity used by the watch ledger (default: active profile)").option("--runner <json>", `JSON argv array run once per event, e.g. '["node","handler.js"]' (default: stdout JSONL)`).option("--webhook <url>", "HTTPS webhook URL (or local loopback HTTP) to POST signed envelopes; mutually exclusive with --runner").option("--webhook-secret-file <path>", "UTF-8 owner-only file containing the webhook HMAC signing secret (required with --webhook)").option("--webhook-format <format>", "Webhook signing header format: standard or openbot (default: standard; requires --webhook)").option("--auto-ack", "Record an idempotent acknowledged handling receipt after each feed response is durably delivered").option("--once", "Exit after the first pass across active sources").option("--handoff <path>", "Durable local SQLite watch ledger path (default: profile watch-<recipient>.sqlite)").option("--install-service", "Install and start a background systemd user or launchd service (requires --runner or --webhook)").option("--uninstall-service", "Stop and remove the background service unit/plist without deleting local state").option("--service-status", "Report read-only background service status").option("--dry-run", "Print the service unit/plist and commands without writing files or changing daemons").option("--service-name <name>", "Custom service name (lowercase alphanumeric and hyphens, max 32 chars)").action(async (options, command) => {
     let ledger;
     const abort = new AbortController();
     const stop = () => abort.abort();
@@ -64418,6 +64620,16 @@ or launchd supervision (--dry-run prints the unit/plist without writing; stdout-
             process.stderr.write(`${linuxLingerNotice()}
 `);
           }
+          if (options.agent !== void 0) {
+            const conflict = legacyFeedServiceConflictNotice({
+              cliName: CLI_NAME41,
+              profile: resolvedProfile.profile,
+              agent: String(options.agent),
+              platform: result.platform
+            });
+            if (conflict) process.stderr.write(`${conflict}
+`);
+          }
           return;
         }
         if (serviceAction === "uninstall") {
@@ -64517,8 +64729,7 @@ or launchd supervision (--dry-run prints the unit/plist without writing; stdout-
       const authSource = createAuthWatchSource({
         profile: resolvedProfile.profile,
         ledger,
-        queryRemoteDelegations,
-        resolveFeedOutput: options.agent ? async () => (await resolveFeedRuntimeContext()).output : void 0
+        queryRemoteDelegations
       });
       process.on("SIGINT", stop);
       process.on("SIGTERM", stop);

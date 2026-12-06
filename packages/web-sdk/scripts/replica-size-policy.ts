@@ -519,6 +519,7 @@ export type Ledger = {
   tc3891OwnerRegistryRepairRoot?: LogoutRatchet;
   tc4343OpenKeySkipModalRoot?: LogoutRatchet;
   tc3617AcceptedInvocationRoot?: LogoutRatchet;
+  tc3628ClearOwnerRegistryRecordRoot?: LogoutRatchet;
   tc3522InvocationRefusalKvWorker?: WorkerRatchet;
   tc3522InvocationRefusalReplicaWorker?: Omit<WorkerRatchet, "worker"> & { replicaWorker: { delta: number; ceiling: number } };
   tc2773LazyRestoreReplicaWorker?: Omit<WorkerRatchet, "worker"> & { replicaWorker: { delta: number; ceiling: number } };
@@ -1194,6 +1195,7 @@ export function ancestryPins(root: Ledger, hasGatedOnly: boolean): Array<{ row: 
   if (root.tc3891OwnerRegistryRepairRoot !== undefined) pins.push({ row: "tc3891OwnerRegistryRepairRoot", pin: root.tc3891OwnerRegistryRepairRoot.sourceCommits.at(-1)! });
   if (root.tc4343OpenKeySkipModalRoot !== undefined) pins.push({ row: "tc4343OpenKeySkipModalRoot", pin: root.tc4343OpenKeySkipModalRoot.sourceCommits.at(-1)! });
   if (root.tc3617AcceptedInvocationRoot !== undefined) pins.push({ row: "tc3617AcceptedInvocationRoot", pin: root.tc3617AcceptedInvocationRoot.sourceCommits.at(-1)! });
+  if (root.tc3628ClearOwnerRegistryRecordRoot !== undefined) pins.push({ row: "tc3628ClearOwnerRegistryRecordRoot", pin: root.tc3628ClearOwnerRegistryRecordRoot.sourceCommits.at(-1)! });
   if (root.tc3522InvocationRefusalKvWorker !== undefined) pins.push({ row: "tc3522InvocationRefusalKvWorker", pin: root.tc3522InvocationRefusalKvWorker.sourceCommits.at(-1)! });
   if (root.tc3522InvocationRefusalReplicaWorker !== undefined) pins.push({ row: "tc3522InvocationRefusalReplicaWorker", pin: root.tc3522InvocationRefusalReplicaWorker.sourceCommits.at(-1)! });
   if (hasGatedOnly) pins.push({ row: "gatedOnlyRatchet", pin: approvedGatedOnlyRatchet.sourceCommit });
@@ -1339,6 +1341,7 @@ export function rootCeilings(root: Ledger): Array<{ row: string; ceiling: GzipSi
     ["tc3891OwnerRegistryRepairRoot", root.tc3891OwnerRegistryRepairRoot?.root.ceiling],
     ["tc4343OpenKeySkipModalRoot", root.tc4343OpenKeySkipModalRoot?.root.ceiling],
     ["tc3617AcceptedInvocationRoot", root.tc3617AcceptedInvocationRoot?.root.ceiling],
+    ["tc3628ClearOwnerRegistryRecordRoot", root.tc3628ClearOwnerRegistryRecordRoot?.root.ceiling],
   ];
   return rows.flatMap(([row, ceiling]) => ceiling === undefined ? [] : [{ row, ceiling }]);
 }
@@ -4543,6 +4546,33 @@ export const approvedTc3617AcceptedInvocationRoot: LogoutRatchet = {
   "reason": "Both canonical jobs (SQLite and Postgres, run 47093541052 at 7df8382c1, base 615886e44) measured 1503497/1490539 gzip bytes against tc4343OpenKeySkipModalRoot's 1542479/1490450. TinyCloudNode (bundled by web-sdk) gains onAcceptedInvocation and reportAcceptedInvocation with a try/catch around the observer, which tell the hosted MCP when the node accepted a signed /invoke so an account in use is not retired as idle. Details: TC-3617"
 };
 
+export const approvedTc3628ClearOwnerRegistryRecordRoot: LogoutRatchet = {
+  "label": "clear the owner's v2 registry record: clearLocationRecordV2 and clearOwnerRegistryRecord (TC-3628)",
+  "ruling": "size-ruling: Naomi 12-06 00:58Z: admit only the exact index.cjs ceiling 1491337 (+798 over tc3617AcceptedInvocationRoot's 1490539, no headroom); the index.mjs ceiling stays 1542479 (observed 1504963 against 1503497 at the prior row; no new cap). No worker, optional or gated change. Evidence: run 47588235976 (PostgreSQL job 145888239678, SQLite job 145888239798); no application code was cut.",
+  "base": "64bc3ac8506ae6fbba3afd12ac9b3e6ef5e9c244",
+  "sourceCommits": [
+    "092987544f78899dd6c3ef5c7a09a4d7a5bba71e"
+  ],
+  "canonicalCI": {
+    "run": "47588235976",
+    "jobs": [
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/47588235976/job/145888239678",
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/47588235976/job/145888239798"
+    ]
+  },
+  "root": {
+    "delta": {
+      "index.mjs": 0,
+      "index.cjs": 798
+    },
+    "ceiling": {
+      "index.mjs": 1542479,
+      "index.cjs": 1491337
+    }
+  },
+  "reason": "Both canonical jobs (SQLite and PostgreSQL, run 47588235976 at 092987544f78, base 64bc3ac8506a) measured index.mjs 1504963 and index.cjs 1491337 gzip bytes. sdk-core adds clearLocationRecordV2 beside the owner registry publisher, and web-sdk adds clearOwnerRegistryRecord, which the root bundles; index.cjs is 798 above tc3617AcceptedInvocationRoot's 1490539. Details: TC-3628"
+};
+
 export const approvedLedgerRows: Record<string, unknown> = {
   phase2Ratchet: approvedPhase2,
   fixRequiredRatchet: approvedFixRequiredRatchet,
@@ -4683,6 +4713,7 @@ export const approvedLedgerRows: Record<string, unknown> = {
   tc3891OwnerRegistryRepairRoot: approvedTc3891OwnerRegistryRepairRoot,
   tc4343OpenKeySkipModalRoot: approvedTc4343OpenKeySkipModalRoot,
   tc3617AcceptedInvocationRoot: approvedTc3617AcceptedInvocationRoot,
+  tc3628ClearOwnerRegistryRecordRoot: approvedTc3628ClearOwnerRegistryRecordRoot,
   tc3522InvocationRefusalKvWorker: approvedTc3522InvocationRefusalKvWorker,
   tc3522InvocationRefusalReplicaWorker: approvedTc3522InvocationRefusalReplicaWorker,
 };
@@ -5343,6 +5374,11 @@ export function validateLedger(value: Ledger, historicalBase = false): void {
       (!value.tc4343OpenKeySkipModalRoot ||
         JSON.stringify(value.tc3617AcceptedInvocationRoot) !== JSON.stringify(approvedTc3617AcceptedInvocationRoot))) {
     throw new Error("Only the exact TC-3617 accepted-invocation root admission is approved.");
+  }
+  if (value.tc3628ClearOwnerRegistryRecordRoot !== undefined &&
+      (!value.tc3617AcceptedInvocationRoot ||
+        JSON.stringify(value.tc3628ClearOwnerRegistryRecordRoot) !== JSON.stringify(approvedTc3628ClearOwnerRegistryRecordRoot))) {
+    throw new Error("Only the exact TC-3628 owner registry clear root admission is approved.");
   }
   if (value.tc3522InvocationRefusalKvWorker !== undefined || value.tc3522InvocationRefusalReplicaWorker !== undefined) {
     if (!value.tc3947ReplicaRevokeRoot ||
@@ -6395,6 +6431,14 @@ export function validateTc3617HostedMcpLeaseRootTransition(base?: LogoutRatchet,
   if (current !== undefined && JSON.stringify(current) !== JSON.stringify(approvedTc3617HostedMcpLeaseRoot) ||
       base !== undefined && JSON.stringify(current) !== JSON.stringify(base)) {
     throw new Error("The TC-3617 root admission may be introduced once and cannot change later.");
+  }
+}
+
+/** The exact TC-3628 owner registry clear root admission is introduced once and immutable. */
+export function validateTc3628ClearOwnerRegistryRecordRootTransition(base?: LogoutRatchet, current?: LogoutRatchet): void {
+  if (current !== undefined && JSON.stringify(current) !== JSON.stringify(approvedTc3628ClearOwnerRegistryRecordRoot) ||
+      base !== undefined && JSON.stringify(current) !== JSON.stringify(base)) {
+    throw new Error("The TC-3628 root admission may be introduced once and cannot change later.");
   }
 }
 
