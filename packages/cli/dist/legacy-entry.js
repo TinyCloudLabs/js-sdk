@@ -60883,9 +60883,9 @@ function renewDuration(value4) {
   }
   return ms2;
 }
-function expires(value4) {
+function expires(value4, nowMs = Date.now()) {
   try {
-    return new Date(Date.now() + parseDuration(value4));
+    return new Date(nowMs + parseDuration(value4));
   } catch {
     throw new CLIError("INVALID_ARGUMENT", "invalid expiry duration", 2);
   }
@@ -61016,6 +61016,7 @@ function registerShareCommand(program) {
         throw new CLIError("INVALID_ARGUMENT", "--notify requires an email target, or a domain target with --notify-to on node 1.17.3+", 2);
       }
       if (notifyRecipient !== void 0) assertInvitationsAvailable("Nothing was shared and no invitation was sent.");
+      const nowMs = Date.now();
       const result = await publishTargetShare({
         source: inputs[0].bytes,
         filename: inputs[0].filename,
@@ -61025,7 +61026,8 @@ function registerShareCommand(program) {
         target,
         resourceKind: options.prefix || inputs.length > 1 ? "prefix" : "exact",
         actions,
-        expiresAt: expires(options.expires ?? "7d"),
+        expiresAt: expires(options.expires ?? "7d", nowMs),
+        now: () => nowMs,
         expiryWasExplicit: options.expires !== void 0,
         // The duration the user chose ("7d", or the default), so a rerun of the same choice resumes an open approval with its own absolute date.
         ...relativeExpiryMs(options.expires ?? "7d") === void 0 ? {} : { expiresInMs: relativeExpiryMs(options.expires ?? "7d") },

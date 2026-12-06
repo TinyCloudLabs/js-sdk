@@ -376,8 +376,8 @@ function renewDuration(value: string): number {
   return ms;
 }
 
-function expires(value: string): Date {
-  try { return new Date(Date.now() + parseDuration(value)); }
+function expires(value: string, nowMs = Date.now()): Date {
+  try { return new Date(nowMs + parseDuration(value)); }
   catch { throw new CLIError("INVALID_ARGUMENT", "invalid expiry duration", 2); }
 }
 
@@ -567,6 +567,7 @@ export function registerShareCommand(program: Command): void {
         }
         // Invitation emails carry a short link. Refuse before anything is published when the services that send them cannot take one.
         if (notifyRecipient !== undefined) assertInvitationsAvailable("Nothing was shared and no invitation was sent.");
+        const nowMs = Date.now();
         const result = await publishTargetShare({
           source: inputs[0]!.bytes,
           filename: inputs[0]!.filename,
@@ -576,7 +577,8 @@ export function registerShareCommand(program: Command): void {
           target,
           resourceKind: options.prefix || inputs.length > 1 ? "prefix" : "exact",
           actions,
-          expiresAt: expires(options.expires ?? "7d"),
+          expiresAt: expires(options.expires ?? "7d", nowMs),
+          now: () => nowMs,
           expiryWasExplicit: options.expires !== undefined,
           // The duration the user chose ("7d", or the default), so a rerun of the same choice resumes an open approval with its own absolute date.
           ...(relativeExpiryMs(options.expires ?? "7d") === undefined ? {} : { expiresInMs: relativeExpiryMs(options.expires ?? "7d")! }),

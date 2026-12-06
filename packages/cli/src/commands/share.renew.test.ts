@@ -78,11 +78,32 @@ describe("tc share publish --renew", () => {
       [["--renew", "31d"], "INVALID_RENEW"],
       [["--renew", "soon"], "INVALID_RENEW"],
       [["--renew", "7d"], "INVALID_ARGUMENT"],
+      [["--expires", "10d", "--renew", "10d"], "INVALID_ARGUMENT"],
       [["--renew", "30d", "--to", "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"], "INVALID_RENEW"],
     ] as const) {
       const output = await runShareCaptured(["share", "publish", file, ...args, "--json"]);
       expect(output.exitCode).toBe(2);
       expect(output.stdout + output.stderr).toContain(code);
+    }
+    expect(publishes).toBe(0);
+  });
+
+  test("refuses renewal matching lifetime even if wall clock ticks between expiry and publish calculation", async () => {
+    let publishes = 0;
+    configureShareCommandServices({ records: new MemorySenderShareRecordStorage(), targetAdapter: { async publish(input) { publishes++; return published(input); } } });
+    const file = await note();
+    const realDateNow = Date.now;
+    let fakeNow = realDateNow();
+    Date.now = () => {
+      fakeNow += 5;
+      return fakeNow;
+    };
+    try {
+      const output = await runShareCaptured(["share", "publish", file, "--renew", "7d", "--json"]);
+      expect(output.exitCode).toBe(2);
+      expect(output.stdout + output.stderr).toContain("INVALID_ARGUMENT");
+    } finally {
+      Date.now = realDateNow;
     }
     expect(publishes).toBe(0);
   });
