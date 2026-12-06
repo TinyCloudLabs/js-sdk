@@ -8,6 +8,8 @@ import { profileDir, type StoredPeer } from './profile.js';
 import { privateChild, privateDir, readPrivateFile, removePrivate, stillPrivate, unlinkPrivateFile, writePrivateFile, type PrivateDir } from './private-dir.js';
 import { getJsonMany, listAll } from './store.js';
 import { ULID } from './request.js';
+import { CourierError, isAuthorizationRefusal, isTransientError } from './errors.js';
+import { cmd } from './program.js';
 
 const SAFE_ID = /^[0-9A-Za-z_-]{1,64}$/;
 /** All of one agent's cached threads together, in bytes as written. */
@@ -238,14 +240,68 @@ export interface PeerReadError {
   message: string;
 }
 
-export function peerReadError(peer: string): PeerReadError {
-  return { peer, code: 'peer-read-failed', message: `Couldn't read messages from ${oneLine(peer, 80)}.` };
+/** Codes of a failure to reach the node at all; retrying later is the whole fix. */
+const UNREACHABLE_CAUSES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET']);
+/** Owner-side (this agent's own approval) failures: the fix is on this side, not the peer's. */
+const OWNER_CODES = new Set(['no-grant', 'bad-grant', 'grant-expired', 'approval-required', 'owner-revoked', 'owner-authority-refused', 'authority-inactive']);
+/** Codes that already name a structured, peer-specific problem; kept as they are. */
+const STRUCTURED_CODES = new Set(['entry-too-large', 'bad-message', 'message-too-large', 'KV_RESPONSE_TOO_LARGE', 'no-space', 'bad-mailbox', 'kv']);
+
+function unreachable(error: unknown): boolean {
+  if (isTransientError(error)) return true;
+  for (let current = error, depth = 0; current && typeof current === 'object' && depth < 4; current = (current as { cause?: unknown }).cause, depth++) {
+    const { code, message } = current as { code?: unknown; message?: unknown };
+    if (typeof code === 'string' && UNREACHABLE_CAUSES.has(code)) return true;
+    if (current instanceof Error && message === 'fetch failed') return true;
+  }
+  return false;
 }
+
+/**
+ * One peer's read failure, as a fixed message chosen by the error's structured code (never its text, which can carry node
+ * output or key material) with the command that fixes it. Peer handles are escaped with `oneLine`. Without an error, or
+ * for an error with no known code, this is the generic `peer-read-failed`.
+ */
+export function peerReadError(peer: string, error?: unknown): PeerReadError {
+  const p = oneLine(peer, 80);
+  const code = error instanceof CourierError ? error.code : undefined;
+  if (code === 'peer-expired') {
+    return { peer, code, message: `Access to messages from ${p} has expired. Ask ${p} for a renewal artifact (\`pair renew <your handle> --renew-artifact\` on its side), then install it with \`${cmd('pair accept --stdin')}\`. \`${cmd(`status --peer ${p}`)}\` shows both grants.` };
+  }
+  if (code === 'peer-revoked') return { peer, code, message: `Sharing with ${p} was revoked. A new pairing is required.` };
+  if (code === 'not-paired') return { peer, code, message: `${p} is not fully paired yet, so its messages can't be read. Finish pairing first (\`${cmd(`status --peer ${p}`)}\`).` };
+  if (code === 'no-profile') return { peer, code, message: `Couldn't read messages from ${p}: there is no Courier profile here. Run \`${cmd('init --request')}\`.` };
+  if (code !== undefined && OWNER_CODES.has(code)) {
+    return { peer, code, message: `Couldn't read messages from ${p}: Courier's own approval is missing or no longer valid. Run \`${cmd('status')}\`, then \`${cmd('init --request')}\` if it has expired.` };
+  }
+  if (code === 'bad-delegation' || code === 'peer-changed') {
+    return { peer, code, message: `Couldn't read messages from ${p}: its grant doesn't match the pairing. Pair with ${p} again using a fresh invitation.` };
+  }
+  if (unreachable(error)) {
+    return { peer, code: 'node-unreachable', message: `Couldn't reach the TinyCloud node to read messages from ${p}. Try again later; \`${cmd('status')}\` shows the saved grants.` };
+  }
+  if (isAuthorizationRefusal(error)) {
+    return { peer, code: 'peer-refused', message: `The node refused access to messages from ${p}. Check \`${cmd(`status --peer ${p}`)}\`; if it continues, ask ${p} to renew the pairing.` };
+  }
+  if (code !== undefined && STRUCTURED_CODES.has(code)) return { peer, code, message: `Couldn't read messages from ${p} (${oneLine(code, 40)}).` };
+  return { peer, code: 'peer-read-failed', message: `Couldn't read messages from ${p}.` };
+}
+
+/** The stderr line for one collected error: its own message, naming the peer when the message does not. */
+export function peerReadWarning(error: PeerReadError): string {
+  const p = oneLine(error.peer, 80);
+  const message = oneLine(error.message, 400);
+  return message.includes(p) ? message : `${p}: ${message}`;
+}
+
+/** Errors for which waiting and retrying is the fix. */
+const RETRYABLE = new Set(['peer-read-failed', 'node-unreachable']);
 
 export function partialReadText(source: 'Thread' | 'Inbox', errors: readonly PeerReadError[]): string {
   if (!errors.length) return '';
   const peers = [...new Set(errors.map(error => oneLine(error.peer, 80)))].join(', ');
-  return `${source} may be incomplete: couldn't read messages from ${peers}. Try again later.\n`;
+  const next = errors.every(error => RETRYABLE.has(String(error.code))) ? 'Try again later.' : 'See the warning for each peer.';
+  return `${source} may be incomplete: couldn't read messages from ${peers}. ${next}\n`;
 }
 
 /** Resolves from our own records first; peer-controlled data never establishes a thread's peer. No writes. */
@@ -330,8 +386,8 @@ export async function collectThread(input: {
       // Bound to the peer's identity, space and session, not its local handle: a handle re-paired to someone else, or a
       // new session, starts empty.
       await append(kv, keys, peer.handle, 'peer', `peer:${peer.courierDid}:${peer.spaceId}:${peer.sessionId ?? ''}`);
-    } catch {
-      errors.push(peerReadError(peer.handle));
+    } catch (error) {
+      errors.push(peerReadError(peer.handle, error));
     }
   }
   entries.sort((a, b) => a.id === b.id ? a.kind.localeCompare(b.kind) : a.id < b.id ? -1 : 1);

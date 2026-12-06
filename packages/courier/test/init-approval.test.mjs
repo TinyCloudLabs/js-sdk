@@ -37,12 +37,12 @@ scenario('init --request prints the short link in the existing JSON shape and sa
   assert.match(printed.openkeyUrl, /^https:\/\/openkey\.so\/a\/[a-z2-7]{26}#v=4&k=[A-Za-z0-9_-]+&c=[A-Za-z0-9_-]+$/);
   assert.equal('d' in printed.publicJwk, false);
   assert.deepEqual(printed.permissions, AGENT_GRANT);
-  assert.equal(printed.expiry, '30d');
+  assert.equal(printed.expiry, '90d');
   assert.equal(printed.space, 'agents');
   assert.equal(await request().then((again) => again.openkeyUrl), printed.openkeyUrl);
 });
 
-scenario('the stored approval request is bound to the agent key, exact AGENT_GRANT permissions and a 30 day lifetime', async ({ fx, request }) => {
+scenario('the stored approval request is bound to the agent key, exact AGENT_GRANT permissions and a 90 day lifetime', async ({ fx, request }) => {
   const printed = await request();
   assert.equal(fx.created.length, 1);
   const sealed = await fx.openRequest(printed.openkeyUrl);
@@ -54,7 +54,7 @@ scenario('the stored approval request is bound to the agent key, exact AGENT_GRA
   assert.equal(sealed.nodeOrigin, printed.host);
   assert.deepEqual(sealed.permissions, AGENT_GRANT);
   assert.ok(sealed.permissions.some((entry) => entry.service === 'tinycloud.hooks' && entry.actions.includes('tinycloud.hooks/subscribe')));
-  assert.equal(sealed.grantLifetimeSeconds, 2_592_000);
+  assert.equal(sealed.grantLifetimeSeconds, 7_776_000);
   // The relay key in the request is the one whose private half the pending record keeps.
   const relay = createECDH('prime256v1');
   relay.setPrivateKey(Buffer.from(pendingFile().relayPrivateKey, 'base64url'));

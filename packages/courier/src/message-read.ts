@@ -94,17 +94,19 @@ export async function collectMessages(input: {
   }
 
   for (const id of ids) await read(input.selfKv, peer.handle, 'me', id);
+  let peerFailure: unknown;
   try {
-    if (!peer.inbound || !peer.theirHandleForMe) throw new Error('Peer is not paired.');
+    if (!peer.inbound || !peer.theirHandleForMe) throw new CourierError('not-paired', 'Peer is not paired.');
     if (signal.aborted) {
       for (const id of ids) outcomes.push({ messageId: id, side: 'peer', status: 'timed-out' });
     } else {
       const kv = await input.kvFor(peer);
       for (const id of ids) await read(kv, peer.theirHandleForMe, 'peer', id);
     }
-  } catch {
+  } catch (error) {
+    peerFailure = error;
     for (const id of ids) outcomes.push({ messageId: id, side: 'peer', status: 'unreadable' });
   }
   const partial = outcomes.some(outcome => outcome.status !== 'found' && outcome.status !== 'missing');
-  return { entries, outcomes, errors: partial ? [peerReadError(peer.handle)] : [], partial };
+  return { entries, outcomes, errors: partial ? [peerReadError(peer.handle, peerFailure)] : [], partial };
 }

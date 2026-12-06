@@ -111,3 +111,55 @@ test('peer read warnings strip terminal controls and cap the peer label', () => 
   assert.doesNotMatch(error.message, /\u001b|\u202e/i);
   assert.ok(error.message.length < 120);
 });
+
+// TC-4597: a failed peer read says why, with the command that fixes it, instead of a generic "try again later".
+test('peer read errors keep their classified cause and recovery command; untrusted text never leaks', async () => {
+  const { CourierError } = await import('../dist/errors.js');
+  const cases = [
+    [new CourierError('peer-expired', 'Access from x has expired. PRIVATE_TOKEN'), 'peer-expired', /has expired.*renewal artifact.*courier pair accept --stdin.*courier status --peer alice/],
+    [new CourierError('peer-revoked', 'PRIVATE_TOKEN'), 'peer-revoked', /was revoked\. A new pairing is required/],
+    [new CourierError('not-paired', 'PRIVATE_TOKEN'), 'not-paired', /not fully paired yet/],
+    [new CourierError('no-profile', 'PRIVATE_TOKEN'), 'no-profile', /no Courier profile.*courier init --request/],
+    [new CourierError('grant-expired', 'PRIVATE_TOKEN'), 'grant-expired', /own approval.*courier init --request/],
+    [new CourierError('bad-delegation', 'PRIVATE_TOKEN'), 'bad-delegation', /doesn't match the pairing/],
+    [new CourierError('NODE_NOT_RESPONDING', 'PRIVATE_TOKEN'), 'node-unreachable', /Couldn't reach the TinyCloud node.*Try again later/],
+    [Object.assign(new Error('fetch failed'), { cause: { code: 'ECONNREFUSED' } }), 'node-unreachable', /Couldn't reach/],
+    [{ code: 'NETWORK_ERROR', message: 'PRIVATE_TOKEN' }, 'node-unreachable', /Couldn't reach/],
+    [{ status: 503, message: 'PRIVATE_TOKEN' }, 'node-unreachable', /Couldn't reach/],
+    [{ status: 401, message: 'PRIVATE_TOKEN' }, 'peer-refused', /refused access.*courier status --peer alice/],
+    [new CourierError('entry-too-large', 'PRIVATE_TOKEN'), 'entry-too-large', /\(entry-too-large\)/],
+    [new Error('Runtime delegation is expired: PRIVATE_TOKEN'), 'peer-read-failed', /^Couldn't read messages from alice\.$/],
+  ];
+  for (const [error, code, message] of cases) {
+    const result = peerReadError('alice', error);
+    assert.equal(result.code, code, String(error.message ?? error.code));
+    assert.match(result.message, message);
+    assert.doesNotMatch(result.message, /PRIVATE_TOKEN/);
+  }
+  assert.deepEqual(peerReadError('alice'), { peer: 'alice', code: 'peer-read-failed', message: "Couldn't read messages from alice." });
+  const hostile = peerReadError('bad\u001b[2J‮name', new CourierError('peer-expired', 'x'));
+  assert.doesNotMatch(hostile.message, /\u001b|‮/i);
+});
+
+test('collected thread and inbox errors carry the classified cause; the partial notice says what to do', async () => {
+  const { CourierError } = await import('../dist/errors.js');
+  const expired = () => { throw new CourierError('peer-expired', 'expired'); };
+  const thread = await collectThread({ selfKv: memoryKv(), threadId: 'T', peers: [peer('alice')], kvFor: expired });
+  assert.equal(thread.errors[0].code, 'peer-expired');
+  assert.match(partialReadText('Thread', thread.errors), /See the warning for each peer\.\n$/);
+  const inbox = await collectInbound({ selfKv: memoryKv(), peers: [peer('alice')], kvFor: async () => { throw Object.assign(new Error('fetch failed'), { cause: { code: 'ECONNRESET' } }); } });
+  assert.equal(inbox.errors[0].code, 'node-unreachable');
+  assert.equal(renderInboxText([], inbox.errors), "Inbox may be incomplete: couldn't read messages from alice. Try again later.\n");
+  const { peerReadWarning } = await import('../dist/thread.js');
+  assert.equal(peerReadWarning(inbox.errors[0]), inbox.errors[0].message);
+  assert.equal(peerReadWarning({ peer: 'alice', code: 'bad-message', message: 'message M in thread T: ignored malformed text' }), 'alice: message M in thread T: ignored malformed text');
+});
+
+test('an exact message read reports why the peer side failed', async () => {
+  const { CourierError } = await import('../dist/errors.js');
+  const { collectMessages } = await import('../dist/message-read.js');
+  const ids = ['01M5DZW1ED8Q95XH7DJ39YG412'];
+  const result = await collectMessages({ threadId: '01M5DZW1ED8Q95XH7DJ39YG413', peer: { ...peer('alice'), sessionId: undefined }, messageIds: ids, selfKv: memoryKv(),
+    kvFor: async () => { throw new CourierError('peer-revoked', 'x'); } });
+  assert.equal(result.errors[0].code, 'peer-revoked');
+});

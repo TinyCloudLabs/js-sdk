@@ -8,10 +8,20 @@ import type { StoredPeer } from './profile.js';
 import { courierNode, peerKv } from './node.js';
 import { clearLocalCaches } from './thread.js';
 import { maintainOutbound } from './interim-renewal.js';
-import { markOwnerRefused, preflightOwner, type OwnerPreflight } from './interim-owner.js';
+import { delegationRefusalVerdict, ownerRefusal, preflightOwner, type OwnerPreflight, type RefusalVerdict } from './interim-owner.js';
 
 function ownerAuthorityRefused(): CourierError {
   return new CourierError('owner-authority-refused', `Courier's access was refused, so automatic renewal has stopped. Run \`${cmd('init --request')}\` to request new approval.`);
+}
+
+/**
+ * The error for a 401/403 on this agent's own grant, by what the node confirmed: only a revocation stops renewal for good
+ * (`ownerRefusal` latched it); an expired grant needs a new approval; anything else is transient and nothing was recorded.
+ */
+function ownerRefusalError(verdict: RefusalVerdict, cause?: unknown): CourierError {
+  if (verdict === 'revoked') return ownerAuthorityRefused();
+  if (verdict === 'expired') return new CourierError('approval-required', `Courier access has expired. Run \`${cmd('init --request')}\` to request new approval.`, { cause });
+  return new CourierError('owner-authority-unconfirmed', "The node refused Courier's access, but did not confirm it was revoked, so nothing was stopped. Courier tries again on its next run.", { cause });
 }
 
 function requireOwnerAccess(result: OwnerPreflight) {
@@ -58,7 +68,9 @@ export async function maintainPeerSet(node: TinyCloudNode, target?: string, coll
     try {
       const checkOutbound = () => checkOutboundInOrder(handle, () => withProfileTransaction(async (profile, save) => {
         const peer = profile.peers[handle];
-        if (!peer || !watchPeerEligible(peer)) { verdicts.set(handle, 'ineligible'); return; }
+        // Our grant to the peer is kept up even when its grant to us lapsed: renewing ours (or re-issuing it once the node
+        // confirms it was not revoked) lets the peer keep reading us and renew its own. Only a revocation stops it.
+        if (!peer || !outboundEligible(peer)) { verdicts.set(handle, 'ineligible'); return; }
         if (node.credentialHolderDid !== profile.courierDid) { canRequestApproval = false; verdicts.set(handle, 'holder-mismatch'); return; }
         try {
           const result = await maintainOutbound(node, profile, peer, save);
@@ -110,7 +122,7 @@ export async function maintainPeerSet(node: TinyCloudNode, target?: string, coll
             }
             const refused = refusedInvocationCid(error);
             if (refused !== undefined && loadProfile().peers[handle]?.inbound?.cid === refused) {
-              await recordAuthorityRefusal(`peer:${handle}`, refused);
+              await recordAuthorityRefusal(`peer:${handle}`, refused, error, node);
             }
             const latest = loadProfile().peers[handle];
             if (!latest || !watchPeerEligible(latest)) { verdicts.set(handle, 'ineligible'); break; }
@@ -126,8 +138,7 @@ export async function maintainPeerSet(node: TinyCloudNode, target?: string, coll
       }
     } catch (error) {
       if (isAuthorizationRefusal(error) || (error instanceof CourierError && error.code === 'owner-authority-refused')) {
-        await markOwnerRefused();
-        throw ownerAuthorityRefused();
+        throw ownerRefusalError(await ownerRefusal(node), error);
       }
       if (!(error instanceof CourierError)) throw error;
       canRequestApproval = false;
@@ -150,8 +161,7 @@ export async function maintainPeerSet(node: TinyCloudNode, target?: string, coll
       authenticated = true; // A signed, authorized 404 also proves the read was accepted.
     } catch (error) {
       if (isAuthorizationRefusal(error) && !isInvocationTimeRefusal(error)) {
-        await markOwnerRefused();
-        throw ownerAuthorityRefused();
+        throw ownerRefusalError(await ownerRefusal(node), error);
       }
       // Unknown and transient results cannot authorize an automatic request.
     }
@@ -165,16 +175,34 @@ export async function maintainPeerSet(node: TinyCloudNode, target?: string, coll
   }
 }
 
+/** Whether our own grant to this peer is maintained: any completed pairing the peer has not revoked. */
+export function outboundEligible(peer: StoredPeer): boolean {
+  return peer.status === 'paired' && !!peer.theirHandleForMe && !peer.interim?.latchedAt && !peer.interim?.inboundRefusedAt;
+}
+
 export function watchPeerEligible(peer: StoredPeer, now = Date.now()): boolean {
   return peer.status === 'paired' && !!peer.inbound && !!peer.theirHandleForMe
     && Number.isFinite(Date.parse(peer.inbound.expiresAt)) && Date.parse(peer.inbound.expiresAt) > now
     && !peer.interim?.latchedAt && !peer.interim?.inboundRefusedAt;
 }
 
-export async function recordAuthorityRefusal(source: string, inboundCid?: string): Promise<void> {
+/**
+ * A 401/403 from a read, hook or activation (the arguments a Watcher passes to `onAuthorityRefusal`, plus the node to ask).
+ * Nothing permanent is recorded on the status code alone: the peer's grant
+ * is latched as refused only when its activation was refused as revoked or the node reports it revoked, and the owner
+ * refusal only when the node reports this agent's own grant revoked (`ownerRefusal`). Anything else is transient.
+ */
+export async function recordAuthorityRefusal(source: string, inboundCid?: string, error?: unknown, node?: Pick<TinyCloudNode, 'getDelegationStatus'>): Promise<void> {
   clearLocalCaches();
-  if (!source.startsWith('peer:')) { await markOwnerRefused(); return; }
+  if (!source.startsWith('peer:')) { await ownerRefusal(node); return; }
   const [, handle] = source.split(':');
+  // A late refusal from a retired hook or read says nothing about the installed successor: no network check for it.
+  if (inboundCid === undefined || loadProfile().peers[handle]?.inbound?.cid !== inboundCid) return;
+  const verdict = isRevokedInbound(error) ? 'revoked' : await delegationRefusalVerdict(node, inboundCid);
+  if (verdict !== 'revoked') {
+    console.error(`Courier's access to ${oneLine(handle)} was refused, but it was not confirmed revoked${verdict === 'expired' ? ' (the grant has expired)' : ''}; nothing was stopped.`);
+    return;
+  }
   withProfileLock(() => {
     const profile = loadProfile();
     const peer = profile.peers[handle];
@@ -186,20 +214,43 @@ export async function recordAuthorityRefusal(source: string, inboundCid?: string
   });
 }
 
-export async function createRuntimeNode(): Promise<TinyCloudNode> {
-  await prepareOwnerAccess();
-  try { return await courierNode(loadProfile()); }
-  catch (error) {
-    if (isAuthorizationRefusal(error)) await markOwnerRefused();
-    throw error;
-  }
+/** A refusal `currentInbound` classified from the node's own revocation code (never from message text). */
+function isRevokedInbound(error: unknown): boolean {
+  const meta = error instanceof CourierError && typeof error.cause === 'object' && error.cause !== null ? (error.cause as { meta?: { inboundRevoked?: unknown } }).meta : undefined;
+  return meta?.inboundRevoked === true;
 }
 
-/** A changed CID still needs a restart; a verified extension of the same grant swaps in the new SDK node. */
+/**
+ * Without a restored node there is nothing to ask whether the grant was revoked, so a refusal here is not latched; the
+ * error still stops this run, and the next run checks again.
+ */
+export async function createRuntimeNode(): Promise<TinyCloudNode> {
+  await prepareOwnerAccess();
+  return courierNode(loadProfile());
+}
+
+/**
+ * A verified extension of the same grant swaps in the new SDK node; so does a newly installed owner grant for the same
+ * Courier key and space (hot swap). A changed key or space still needs a restart.
+ */
 export async function watchOwnerPreflight(node: TinyCloudNode): Promise<TinyCloudNode> {
-  const { node: verified } = requireOwnerAccess(await preflightOwner({ watchSession: true }));
   const cid = node.restorableSession?.delegationCid;
-  if (loadGrant()?.delegationCid !== cid || (verified && verified.restorableSession?.delegationCid !== cid)) {
+  if (loadGrant()?.delegationCid !== cid) {
+    const profile = loadProfile();
+    if (profile.courierDid !== node.credentialHolderDid || profile.spaceId?.toLowerCase() !== node.restorableSession?.spaceId?.toLowerCase()) {
+      throw new CourierError('owner-grant-changed', `Your approval for Courier changed. Run your \`${cmd('watch')}\` command again to use it.`);
+    }
+    const { node: fresh } = requireOwnerAccess(await preflightOwner({ watchSession: true }));
+    const swapped = fresh ?? await courierNode(loadProfile());
+    const installed = loadGrant()?.delegationCid;
+    if (swapped.restorableSession?.delegationCid !== installed || swapped.credentialHolderDid !== profile.courierDid) {
+      throw new CourierError('owner-grant-changed', `Your approval for Courier changed. Run your \`${cmd('watch')}\` command again to use it.`);
+    }
+    if ((swapped.sessionEnd?.getTime() ?? 0) <= Date.now()) requireOwnerAccess({ state: 'approval-required' });
+    return swapped;
+  }
+  const { node: verified } = requireOwnerAccess(await preflightOwner({ watchSession: true }));
+  if (verified && verified.restorableSession?.delegationCid !== cid) {
     throw new CourierError('owner-grant-changed', `Your approval for Courier changed. Run your \`${cmd('watch')}\` command again to use it.`);
   }
   const end = node.sessionEnd?.getTime() ?? 0;

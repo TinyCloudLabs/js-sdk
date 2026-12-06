@@ -62,8 +62,9 @@ test('old hook refusal cannot latch a successor, and installation rebinds hooks 
       await stream.reply.promise;
       throw refuse(peer.inbound.cid);
     } }),
-    onAuthorityRefusal: async (source, ...rest) => {
-      await recordAuthorityRefusal(source, ...rest);
+    // The node confirms each refused grant as revoked; only the refusal of the installed grant may latch (TC-4598).
+    onAuthorityRefusal: async (source, cid, error) => {
+      await recordAuthorityRefusal(source, cid, error, { getDelegationStatus: async ask => ({ ok: true, data: { cid: ask, status: 'revoked' } }) });
       hooks.get(source.split(':')[2])?.handled.resolve();
     },
   }, { pollMs: 60_000, ticketSeconds: 25, debounceMs: 30_000, wakeBudget: 12 });

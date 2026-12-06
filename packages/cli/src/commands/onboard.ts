@@ -23,9 +23,9 @@ import { createKeyOnlyProfile } from "./init.js";
 export function registerOnboardCommand(program: Command): void {
   program
     .command("onboard")
-    .description("Sets up this computer with its owner's OpenKey approval: a 7-day starting grant that renews for up to 30 days (with --with feed, only what the Feed needs). Prints a short approval link, then collects, checks and saves the result. An interrupted run resumes when the same command runs again.")
-    .option("--with <tasks>", "Tasks to authorize: apps (default), feed (the Feed only) or apps,feed (keeps the account listing that apps needs)")
-    .option("--expiry <duration>", "How long the approval lasts: a number and m, h, d or w, at most 30d. Default 7d, renewing for up to 30 days unless the owner approves without renewal; at 30d there is no renewal")
+    .description("Sets up this computer with its owner's OpenKey approval: a 7-day starting grant that renews for up to 90 days (with --with feed, only what the Feed needs). Prints a short approval link, then collects, checks and saves the result. An interrupted run resumes when the same command runs again.")
+    .option("--with <tasks>", "Tasks to authorize: apps (default), feed (the Feed only) or apps,feed (keeps the account listing that apps needs). Add courier (courier, apps,courier or feed,courier) to be shown the next step, courier init --request; it adds no permissions here")
+    .option("--expiry <duration>", "How long the approval lasts: a number and m, h, d or w, at most 30d. Default 7d; every lifetime renews for up to 90 days unless the owner approves without renewal")
     .option("--code <code>", "Manual fallback return code only; automatic short-link approvals do not produce a code")
     .option("--timeout <duration>", APPROVAL_TIMEOUT_OPTION_DESCRIPTION)
     .action(async (options, cmd) => {
@@ -156,7 +156,10 @@ export function registerOnboardCommand(program: Command): void {
           granted: [...new Set(permissions.map(p => p.space))].map(space => ({ space, asks })),
           expiresAt: storedSessionState(session, profile).expiresAt,
           handoff,
+          ...(plan.next === undefined ? {} : { next: plan.next }),
         }, () => `Onboarded: profile ${ctx.profile} acts for ${profile.ownerDid ?? "the owner"}.\n  ${asks}\n${"url" in handoff ? handoff.url : handoff.message}`);
+        // Courier asks the owner for its own access; onboarding only names that step (TC-4598).
+        if (plan.next !== undefined) process.stderr.write(`Next: run \`${plan.next}\` to ask the owner for Courier's own access.\n`);
       } catch (error) {
         return handleError(error);
       }
