@@ -117,7 +117,27 @@ export interface EncryptionServiceConfig {
   resolveTargetNode?: (networkId: string) => Promise<string>;
   /** Bound by an owning service graph to prevent cross-session authority use. */
   assertActive?: () => void;
+  /**
+   * How long an `active` network descriptor read for `encryptToNetwork` or
+   * `decryptEnvelope` stays in this service's memory, in milliseconds.
+   * Default {@link DEFAULT_NETWORK_DESCRIPTOR_CACHE_TTL_MS}; `0` disables it.
+   * The cache is never persisted.
+   */
+  descriptorCacheTtlMs?: number;
+  /** Clock for the descriptor cache; defaults to `Date.now`. */
+  now?: () => number;
   [key: string]: unknown;
+}
+
+/** Default lifetime of a cached network descriptor: five minutes. */
+export const DEFAULT_NETWORK_DESCRIPTOR_CACHE_TTL_MS = 5 * 60 * 1000;
+
+interface NetworkDescriptorCacheEntry {
+  promise: Promise<Result<NetworkDescriptor, EncryptionError>>;
+  /** Set once an `active` descriptor arrives. */
+  value?: NetworkDescriptor;
+  /** Absent while in flight. */
+  expiresAt?: number;
 }
 
 export class EncryptionService
@@ -127,6 +147,13 @@ export class EncryptionService
   static readonly serviceName = "encryption";
 
   declare protected _config: EncryptionServiceConfig;
+
+  /**
+   * Memory-only network descriptors keyed by network id. One service talks to
+   * one node fetcher, so the instance is the node half of the key. Only
+   * `active` descriptors are kept; concurrent misses share one read.
+   */
+  private readonly networkDescriptors = new Map<string, NetworkDescriptorCacheEntry>();
 
   constructor(config: EncryptionServiceConfig) {
     super();
@@ -159,14 +186,79 @@ export class EncryptionService
     return encOk(result.data.descriptor);
   }
 
+  /** Drop every cached network descriptor (for example on sign-out). */
+  clearDescriptorCache(): void {
+    this.networkDescriptors.clear();
+  }
+
+  private invalidateNetworkDescriptor(networkId: string): void {
+    this.networkDescriptors.delete(networkId);
+  }
+
+  /**
+   * `discoverNetwork` served from memory while fresh. A cached descriptor
+   * older than `minKeyVersion` is a rotated key and is read again.
+   */
+  private async cachedDiscoverNetwork(
+    networkId: string,
+    minKeyVersion?: number,
+  ): Promise<Result<NetworkDescriptor, EncryptionError>> {
+    const configured = this._config.descriptorCacheTtlMs ?? DEFAULT_NETWORK_DESCRIPTOR_CACHE_TTL_MS;
+    const ttl = Number.isFinite(configured) && configured > 0 ? configured : 0;
+    if (ttl === 0) return this.discoverNetwork(networkId);
+    const now = this._config.now ?? Date.now;
+
+    const cached = this.networkDescriptors.get(networkId);
+    if (cached !== undefined) {
+      const expired = cached.expiresAt !== undefined && cached.expiresAt <= now();
+      const stale = minKeyVersion !== undefined && cached.value !== undefined &&
+        cached.value.keyVersion < minKeyVersion;
+      if (!expired && !stale) {
+        const result = await cached.promise;
+        this.assertActive();
+        return result;
+      }
+      this.networkDescriptors.delete(networkId);
+    }
+
+    const promise = this.discoverNetwork(networkId);
+    const entry: NetworkDescriptorCacheEntry = { promise };
+    this.networkDescriptors.set(networkId, entry);
+    const drop = () => {
+      if (this.networkDescriptors.get(networkId) === entry) this.networkDescriptors.delete(networkId);
+    };
+    promise.then(
+      (result) => {
+        if (result.ok && result.data.state === "active") {
+          entry.value = result.data;
+          entry.expiresAt = now() + ttl;
+        } else {
+          drop();
+        }
+      },
+      drop,
+    );
+    return promise;
+  }
+
   async encryptToNetwork(
+    networkId: string,
+    plaintext: Uint8Array,
+    options?: EncryptToNetworkOptions,
+  ): Promise<Result<InlineEncryptedEnvelope, EncryptionError>> {
+    const result = await this.encryptToNetworkOnce(networkId, plaintext, options);
+    if (!result.ok) this.invalidateNetworkDescriptor(networkId);
+    return result;
+  }
+
+  private async encryptToNetworkOnce(
     networkId: string,
     plaintext: Uint8Array,
     options?: EncryptToNetworkOptions,
   ): Promise<Result<InlineEncryptedEnvelope, EncryptionError>> {
     try {
       this.assertActive();
-      const discovered = await this.discoverNetwork(networkId);
+      const discovered = await this.cachedDiscoverNetwork(networkId);
       if (!discovered.ok) return discovered;
       const usable = ensureNetworkUsableForDecrypt(discovered.data);
       // For encryption we tolerate "rotating" but reject revoked/failed/pending —
@@ -207,6 +299,18 @@ export class EncryptionService
     capabilityProof: DecryptCapabilityProof,
     options?: DecryptEnvelopeOptions,
   ): Promise<Result<Uint8Array, EncryptionError>> {
+    const result = await this.decryptEnvelopeOnce(envelope, capabilityProof, options);
+    if (!result.ok && typeof envelope?.networkId === "string") {
+      this.invalidateNetworkDescriptor(envelope.networkId);
+    }
+    return result;
+  }
+
+  private async decryptEnvelopeOnce(
+    envelope: InlineEncryptedEnvelope,
+    capabilityProof: DecryptCapabilityProof,
+    options?: DecryptEnvelopeOptions,
+  ): Promise<Result<Uint8Array, EncryptionError>> {
     try {
       this.assertActive();
       const validated = validateEnvelope(this.crypto, envelope, this._config.requireKeyWrapV2 ?? false);
@@ -227,7 +331,7 @@ export class EncryptionService
       if (options?.descriptor !== undefined) {
         descriptor = options.descriptor;
       } else {
-        const discovered = await this.discoverNetwork(envelope.networkId);
+        const discovered = await this.cachedDiscoverNetwork(envelope.networkId, envelope.keyVersion);
         if (!discovered.ok) return encErr(decryptionError(discovered.error));
         descriptor = discovered.data;
       }
