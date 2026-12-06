@@ -8,6 +8,8 @@ services:
       - TC_MCP_STATE_DIR=/var/lib/tinycloud-mcp
       - TC_MCP_STATE_SECRET=${TC_MCP_STATE_SECRET}
       - TC_MCP_NATIVE_SERVICE_CREDENTIAL
+      # Optional public key (not a secret) that enables the operator erase endpoint; blank or unset leaves it disabled.
+      - TC_MCP_ERASE_OPERATOR_KEY
       - TC_MCP_INTROSPECTION_URL=https://api.openkey.so/api/oauth/resource/introspect
       - TC_MCP_INTROSPECTION_CLIENT_ID=${TC_MCP_INTROSPECTION_CLIENT_ID}
       - TC_MCP_INTROSPECTION_CLIENT_SECRET=${TC_MCP_INTROSPECTION_CLIENT_SECRET}

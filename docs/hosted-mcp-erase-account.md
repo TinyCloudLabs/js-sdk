@@ -62,11 +62,11 @@ Record in the ticket which path was used.
 
 ## 3. Ask the requester to disconnect the assistant first
 
-Tell the requester: **disconnect the assistant first, or it can reconnect.** The erase does not revoke, retire or block anything. An assistant that is still authorised starts a fresh, empty tenant on its next request. If the account was on TinyCloud One's MCP transcript path, the TinyCloud One operator removes it from `MCP_CHAT_TEST_ACCOUNTS` (or confirms it was never listed). The erase issues no OpenKey or TinyCloud One writes; disconnecting grants there is a separate step for their operators.
+Tell the requester: **disconnect the assistant first, or it can reconnect.** The erase does not revoke, retire or block anything. An assistant that is still authorised starts a fresh, empty tenant on its next request. The erase issues no OpenKey or TinyCloud One writes and needs no change there: disconnecting grants, or removing an account from a TinyCloud One allowlist, is a separate step owned by their operators, and the mapping in step 2 is read-only.
 
 ## 4. Preview, then execute
 
-The API is `POST https://mcp.tinycloud.xyz/operator/erase-account`. It exists only when the service is configured with the operator's public key (`TC_MCP_ERASE_OPERATOR_KEY`, an OpenSSH `ssh-ed25519` public key line). It accepts requests signed by that key and no other credential: OAuth and native tokens do not work. Requests carrying an `Origin` header are refused.
+The API is `POST https://mcp.tinycloud.xyz/operator/erase-account`. It exists only when the service is configured with the operator's public key. To enable it, set the production GitHub environment variable `TC_MCP_ERASE_OPERATOR_KEY` (a variable, not a secret) to one OpenSSH `ssh-ed25519` public key line and run the normal MCP image deploy: the deploy checks the value, passes it to the container, and leaves the endpoint disabled when the variable is blank. A malformed value stops the deploy and is never printed. It accepts requests signed by that key and no other credential: OAuth and native tokens do not work. Requests carrying an `Origin` header are refused.
 
 A request is a JSON body, a one-use challenge and an OpenSSH signature:
 
@@ -91,15 +91,16 @@ Any change to the body, mode, case, challenge or origin invalidates the signatur
 ORIGIN=https://mcp.tinycloud.xyz
 ENDPOINT="$ORIGIN/operator/erase-account"
 KEY=<path to the private key matching TC_MCP_ERASE_OPERATOR_KEY>
-W=$(mktemp -d)
-erase_call() {  # $1 = body file with exactly the bytes to send
-  CH=$(curl -fsS -H 'content-type: application/json' -d '{"mode":"challenge"}' "$ENDPOINT" | jq -r .challenge)
+erase_call() (  # $1 = body file with exactly the bytes to send; each call signs in its own scratch directory
+  S=$(mktemp -d) || exit 1
+  trap 'rm -rf -- "$S"' EXIT
+  CH=$(curl -fsS -H 'content-type: application/json' -d '{"mode":"challenge"}' "$ENDPOINT" | jq -er .challenge) || exit 1
   printf 'tinycloud-mcp-erase-account v1\norigin: %s\npath: /operator/erase-account\nmode: %s\ncase: %s\nchallenge: %s\nbody-sha256: %s\n' \
-    "$ORIGIN" "$(jq -r .mode "$1")" "$(jq -r .caseRef "$1")" "$CH" "$(sha256sum "$1" | cut -d' ' -f1)" > "$W/message"
-  ssh-keygen -Y sign -q -f "$KEY" -n tinycloud-mcp-erase-account@tinycloud.xyz "$W/message"
+    "$ORIGIN" "$(jq -r .mode "$1")" "$(jq -r .caseRef "$1")" "$CH" "$(sha256sum "$1" | cut -d' ' -f1)" > "$S/message"
+  ssh-keygen -Y sign -q -f "$KEY" -n tinycloud-mcp-erase-account@tinycloud.xyz "$S/message" || exit 1
   curl -sS -H 'content-type: application/json' -H "X-Erase-Challenge: $CH" \
-    -H "X-Erase-Signature: $(base64 -w0 "$W/message.sig")" --data-binary @"$1" "$ENDPOINT"
-}
+    -H "X-Erase-Signature: $(base64 -w0 "$S/message.sig")" --data-binary @"$1" "$ENDPOINT"
+)
 ```
 
 **Preview.** Body:
@@ -121,7 +122,7 @@ For the wallet path use `"identity":"wallet"`, `"subjects":[]` and the verified 
 
 Work that started before the erase (an approval collection, an approval poll, idle cleanup, a native grant being verified, a request in flight) cannot write after it. A request that arrives while the tenant is being erased gets `503` and can retry; the service keeps no record of the erased person and blocks no authorisation.
 
-When the reply is `erased`, put it in the ticket, delete the temporary directory (`rm -r -- "$W"`) and the privacy contact replies to the requester.
+When the reply is `erased`, put it in the ticket, and the privacy contact replies to the requester.
 
 ## What the erase does not touch
 

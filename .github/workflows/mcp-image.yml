@@ -168,6 +168,15 @@ jobs:
           else
             echo "::notice::MCP log shipping token: not set; the shipper would idle and MCP log status is NOT AVAILABLE"
           fi
+      # Optional and public: unset or empty leaves the erase endpoint disabled; a malformed value stops the run before
+      # any build or deploy, without printing it.
+      - name: Validate optional erase operator key
+        env:
+          TC_MCP_ERASE_OPERATOR_KEY: ${{ vars.TC_MCP_ERASE_OPERATOR_KEY }}
+        shell: bash
+        run: |
+          source .github/scripts/mcp-deploy-env.sh
+          validate_mcp_erase_operator_key
       - name: CVM tinycloud-mcp runs a permitted OS image
         env:
           PHALA_CLOUD_API_KEY: ${{ secrets.PHALA_CLOUD_API_KEY }}
