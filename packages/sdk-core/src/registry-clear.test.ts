@@ -54,7 +54,7 @@ function fixture(initial: LocationRecordV2 | null) {
       current = record;
       return Response.json(reply ? reply(record) : { record, status: "updated" }, { status: putStatus });
     }
-    const visible = init?.cache === "no-store" && readBack ? readBack() : current;
+    const visible = puts > 0 && readBack ? readBack() : current;
     return visible ? Response.json({ record: visible }) : Response.json({ error: "location record not found" }, { status: 404 });
   };
   const options: ClearLocationRecordV2Options = { registryUrl: REGISTRY, subject: SUBJECT, signer, fetch: fetchFn, now: () => NOW };
@@ -78,6 +78,7 @@ describe("clearLocationRecordV2", () => {
     expect(f.current()).toEqual(record!);
     expect(methods(f)).toEqual(["GET", "GET", "PUT", "GET"]);
     expect(f.seen.at(-1)).toMatchObject({ method: "GET", cache: "no-store", redirect: "error" });
+    expect(f.seen.filter((s) => s.method === "GET").every((s) => s.cache === "no-store")).toBe(true);
     expect(f.seen.filter((s) => s.method === "PUT")).toHaveLength(1);
   });
 
