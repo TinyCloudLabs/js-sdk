@@ -4123,6 +4123,32 @@
     },
     "reason": "Both canonical jobs (SQLite and Postgres, run 47093541052 at 7df8382c1, base 615886e44) measured 1503497/1490539 gzip bytes against tc4343OpenKeySkipModalRoot's 1542479/1490450. TinyCloudNode (bundled by web-sdk) gains onAcceptedInvocation and reportAcceptedInvocation with a try/catch around the observer, which tell the hosted MCP when the node accepted a signed /invoke so an account in use is not retired as idle. Details: TC-3617"
   },
+  "tc3628ClearOwnerRegistryRecordRoot": {
+    "label": "clear the owner's v2 registry record: clearLocationRecordV2 and clearOwnerRegistryRecord (TC-3628)",
+    "ruling": "size-ruling: Naomi 12-06 00:58Z: admit only the exact index.cjs ceiling 1491337 (+798 over tc3617AcceptedInvocationRoot's 1490539, no headroom); the index.mjs ceiling stays 1542479 (observed 1504963 against 1503497 at the prior row; no new cap). No worker, optional or gated change. Evidence: run 47588235976 (PostgreSQL job 145888239678, SQLite job 145888239798); no application code was cut.",
+    "base": "64bc3ac8506ae6fbba3afd12ac9b3e6ef5e9c244",
+    "sourceCommits": [
+      "092987544f78899dd6c3ef5c7a09a4d7a5bba71e"
+    ],
+    "canonicalCI": {
+      "run": "47588235976",
+      "jobs": [
+        "https://github.com/TinyCloudLabs/js-sdk/actions/runs/47588235976/job/145888239678",
+        "https://github.com/TinyCloudLabs/js-sdk/actions/runs/47588235976/job/145888239798"
+      ]
+    },
+    "root": {
+      "delta": {
+        "index.mjs": 0,
+        "index.cjs": 798
+      },
+      "ceiling": {
+        "index.mjs": 1542479,
+        "index.cjs": 1491337
+      }
+    },
+    "reason": "Both canonical jobs (SQLite and PostgreSQL, run 47588235976 at 092987544f78, base 64bc3ac8506a) measured index.mjs 1504963 and index.cjs 1491337 gzip bytes. sdk-core adds clearLocationRecordV2 beside the owner registry publisher, and web-sdk adds clearOwnerRegistryRecord, which the root bundles; index.cjs is 798 above tc3617AcceptedInvocationRoot's 1490539. Details: TC-3628"
+  },
   "tc3522InvocationRefusalKvWorker": {
     "label": "retain invocation-refusal attribution in the kv-storage worker (TC-3522)",
     "ruling": "Naomi ACBX 2026-11-23: admit only the exact worker gzip bytes reproduced by SQLite and PostgreSQL, with zero headroom. Root, optional and gated ceilings are unchanged.",
