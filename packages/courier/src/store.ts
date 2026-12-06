@@ -94,7 +94,7 @@ export async function getJson<T>(kv: KV, key: string): Promise<{ value: T; etag:
  */
 const BATCH_TOTAL_BYTES = 32 * 1024 * 1024;
 const ENTRY_VALUE_BYTES = 2 * 1024 * 1024;
-const TASK_VALUE_BYTES = 8 * 1024 * 1024;
+export const TASK_VALUE_BYTES = 8 * 1024 * 1024;
 const isTaskKey = (key: string) => /\/task\/[^/]+\.json$/.test(key);
 
 /** A key read as `getJson` reads it: the value and its etag, or undefined if the key is missing. */
