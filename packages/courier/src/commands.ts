@@ -29,8 +29,9 @@ import { assertPairCompletion, inboundGrant, issuePairDelegation, pairChallenge,
 import {
   authRequiredTask, buildTask, COUNTERPARTY_NOTICE, isRecord, messageView, oneLine, safeText,
   parseTaskState, taskView,
-  type CourierMessage, type CourierTask, type Intent, INTENTS,
+  type CourierMessage, type CourierTask, type Intent, type TaskState, INTENTS,
 } from './a2a.js';
+import { assertTaskFitsLimit, readTaskArtifact, type TaskArtifact } from './artifact.js';
 import { collectMessages, validateMessageSelection, renderMessageOutcomes, type MessageReadOutcome } from './message-read.js';
 import { clearLocalCaches, collectThread, diskOwnerSpaceIndex, diskThreadCache, partialReadText, peerReadError, recordOwnerSpaceWrite, type ThreadEntry } from './thread.js';
 import { commitReceipts, collectInbound, renderInboxText, writeOut } from './inbox.js';
@@ -704,30 +705,40 @@ function indent(s: string): string {
 
 // ---------- task ----------
 
-export async function cmdTask(args: ParsedArgs) {
-  const { profile, node } = await ctx(true, args.get('peer'));
-  const taskIdArg = args.positional[0] ?? fail('usage', taskUsage());
-  const peerHandle = requireFlag(args, 'peer', taskUsage());
-  getPeer(profile, peerHandle);
-  const threadId = requireFlag(args, 'thread', taskUsage());
-  const state = parseTaskState(requireFlag(args, 'state', taskUsage()));
-  const note = args.get('note');
+export interface PublishTaskInput {
+  taskId: string;
+  threadId: string;
+  state: TaskState;
+  note?: string;
+  /** Files to read as artifacts; each must be UTF-8 text within MAX_ARTIFACT_BYTES. */
+  artifactPaths?: readonly string[];
+  /** Artifacts already read (and validated) by the caller. */
+  artifacts?: TaskArtifact[];
+  ask?: string;
+  requestMessageId?: string;
+}
 
-  const taskId = taskIdArg === 'new' ? ulid() : taskIdArg;
+export interface PublishedTask {
+  taskId: string;
+  threadId: string;
+  state: TaskState;
+  updated: boolean;
+  task: CourierTask;
+}
+
+/** Creates or updates one task in the peer's mirror. Artifacts and the task's size are checked before any write. */
+export async function publishTask(node: TinyCloudNode, profile: Profile, peerHandle: string, input: PublishTaskInput): Promise<PublishedTask> {
+  const { taskId, threadId, state, note } = input;
+  const added = [...(input.artifacts ?? []), ...(input.artifactPaths ?? []).map((f) => readTaskArtifact(f))];
+  assertTaskFitsLimit(buildTask({ threadId, taskId, state, note, artifacts: added, role: 'ROLE_AGENT' }));
   const key = k.task(peerHandle, threadId, taskId);
-
-  const artifacts = args.all('artifact').map((f) => {
-    const name = f.split('/').pop() ?? 'artifact';
-    return { artifactId: name.replace(/\W+/g, '-'), name, parts: [{ text: fs.readFileSync(f, 'utf8'), mediaType: 'text/markdown' }] };
-  });
-
   const existing = await getJson<CourierTask>(node.kv, key);
   const priorExt = (existing?.value.metadata?.[EXT] ?? {}) as Record<string, unknown>;
   const task = buildTask({
     threadId, taskId, state, note,
-    artifacts: artifacts.length ? [...(existing?.value.artifacts ?? []), ...artifacts] : existing?.value.artifacts,
-    ask: args.get('ask') ?? (typeof priorExt.ask === 'string' ? priorExt.ask : undefined),
-    requestMessageId: args.get('request-message') ?? (typeof priorExt.requestMessageId === 'string' ? priorExt.requestMessageId : undefined),
+    artifacts: added.length ? [...(existing?.value.artifacts ?? []), ...added] : existing?.value.artifacts,
+    ask: input.ask ?? (typeof priorExt.ask === 'string' ? priorExt.ask : undefined),
+    requestMessageId: input.requestMessageId ?? (typeof priorExt.requestMessageId === 'string' ? priorExt.requestMessageId : undefined),
     role: 'ROLE_AGENT',
   });
   // Preserve immutable provenance fields on update.
@@ -735,12 +746,40 @@ export async function cmdTask(args: ParsedArgs) {
     task.id = existing.value.id;
     task.contextId = existing.value.contextId;
     task.metadata[EXT] = { ...priorExt, ...task.metadata[EXT] };
-    await putMatch(node.kv, key, task, existing.etag ?? fail('conflict', `task ${taskId} exists without an etag`));
-  } else {
-    await putCreate(node.kv, key, task);
   }
+  assertTaskFitsLimit(task);
+  if (existing) await putMatch(node.kv, key, task, existing.etag ?? fail('conflict', `task ${taskId} exists without an etag`));
+  else await putCreate(node.kv, key, task);
   recordOwnerSpaceWrite(profile.courierDid, profile.spaceId, threadId, key);
-  printJson({ ok: true, taskId, threadId, state, updated: Boolean(existing) });
+  return { taskId, threadId, state, updated: Boolean(existing), task };
+}
+
+/** Every `--artifact` value; a bare `--artifact` (parsed as 'true') or an empty one is a usage error. */
+function artifactPathsArg(args: ParsedArgs): string[] {
+  const paths = args.all('artifact');
+  if (paths.some((f) => f === 'true' || f === '')) fail('usage', `--artifact needs a file path. ${taskUsage()}`);
+  return paths;
+}
+
+export async function cmdTask(args: ParsedArgs) {
+  const taskIdArg = args.positional[0] ?? fail('usage', taskUsage());
+  const peerHandle = requireFlag(args, 'peer', taskUsage());
+  const threadId = requireFlag(args, 'thread', taskUsage());
+  const state = parseTaskState(requireFlag(args, 'state', taskUsage()));
+  const note = args.get('note');
+  const taskId = taskIdArg === 'new' ? ulid() : taskIdArg;
+  // Fail closed on unreadable, binary or oversized artifacts before any profile, network or KV work.
+  const artifacts = artifactPathsArg(args).map((f) => readTaskArtifact(f));
+  assertTaskFitsLimit(buildTask({ threadId, taskId, state, note, artifacts, role: 'ROLE_AGENT' }));
+
+  const { profile, node } = await ctx(true, peerHandle);
+  getPeer(profile, peerHandle);
+  const published = await publishTask(node, profile, peerHandle, {
+    taskId, threadId, state, note, artifacts,
+    ask: args.get('ask'),
+    requestMessageId: args.get('request-message'),
+  });
+  printJson({ ok: true, taskId, threadId, state, updated: published.updated });
 }
 
 const taskUsage = () => `Usage: ${cmd('task <taskId|new> --peer <p> --thread <id> --state <s> [--note …] [--artifact f]… [--ask a1]')}`;
