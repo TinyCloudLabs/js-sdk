@@ -45,6 +45,10 @@ export async function main(): Promise<void> {
     ...(process.env.TC_MCP_NATIVE_SERVICE_CREDENTIAL === undefined
       ? {}
       : { nativeServiceCredential: process.env.TC_MCP_NATIVE_SERVICE_CREDENTIAL }),
+    // Blank leaves the erase endpoint disabled; anything else must be one valid public key line or startup fails.
+    ...(process.env.TC_MCP_ERASE_OPERATOR_KEY === undefined || process.env.TC_MCP_ERASE_OPERATOR_KEY.trim() === ""
+      ? {}
+      : { eraseOperatorPublicKey: process.env.TC_MCP_ERASE_OPERATOR_KEY }),
     oauthMetadata,
     ...(rateLimit === undefined ? {} : { rateLimit }),
     introspection: {

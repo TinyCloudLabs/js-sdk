@@ -49,6 +49,7 @@ import {
   type OpenKeyRequestState,
 } from "./openkey-approval.js";
 import { deriveRequesterKey, type RequesterKey, type RequesterLabel } from "./requester-keys.js";
+import { tenantFence } from "./tenant-fence.js";
 
 import type { McpOperationInvocation } from "./tools.js";
 const PROFILE = "agent";
@@ -468,6 +469,17 @@ export class RemoteTenantStore {
     expiresAt: string;
     stateRoot: string;
   }> {
+    // The scope starts before the grant is verified: an erase that finishes while the verification waits on the
+    // network refuses this admission's first write.
+    return tenantFence.scope(() => this.#acceptNativeGrant(serializedDelegation));
+  }
+
+  async #acceptNativeGrant(serializedDelegation: string): Promise<{
+    ownerDid: string;
+    serviceDid: string;
+    expiresAt: string;
+    stateRoot: string;
+  }> {
     if (Buffer.byteLength(serializedDelegation) > MAX_CALLBACK_BYTES) {
       throw new NativeGrantValidationError("rejected");
     }
@@ -659,18 +671,61 @@ export class RemoteTenantStore {
     return join(this.#config.stateDir, "tenants", this.#tenantId(subject));
   }
 
+  /** The directory holding this surface's OAuth tenants. */
+  get tenantsDirectory(): string {
+    return join(this.#config.stateDir, "tenants");
+  }
+
+  /** The directory holding native tenants (the hosted `/mcp` surface only). */
+  get nativeTenantsDirectory(): string {
+    return join(this.#config.stateDir, "native-tenants");
+  }
+
+  /**
+   * Drop what this process remembers about one erased tenant directory (a root from `tenantStateRoot` or
+   * `nativeTenantStateRoot`): single-flight work, cached sessions, epochs, activity marks and approval polls.
+   * Nothing in memory outlives the files.
+   */
+  forgetTenant(stateRoot: string): void {
+    const prefix = `${stateRoot}/`;
+    const tenantId = basename(stateRoot);
+    for (const map of [
+      this.#clearing, this.#activeSessions, this.#approvalEpochs, this.#scopedClearing, this.#clearedScoped,
+      this.#approvalProcessing, this.#bootstrapProcessing, this.#bootstrapStoredAt, this.#lastCalls,
+      this.#idleSignalWrites, this.#liveExposureUntil,
+    ] as Array<Map<string, unknown>>) map.delete(stateRoot);
+    this.#renewalRequired.delete(stateRoot);
+    this.#initializing.delete(tenantId);
+    for (const key of [...this.#sessionChecks.keys()]) if (key.startsWith(`["${stateRoot}",`)) this.#sessionChecks.delete(key);
+    for (const key of [...this.#pendingWrites.keys()]) if (key.startsWith(`["${tenantId}",`)) this.#pendingWrites.delete(key);
+    for (const map of [this.#linkCreations, this.#collections] as Array<Map<string, unknown>>) {
+      for (const key of [...map.keys()]) if (key.startsWith(prefix)) map.delete(key);
+    }
+    for (const [key, poll] of [...this.#polls]) {
+      if (poll.stateRoot !== stateRoot) continue;
+      clearTimeout(poll.timer);
+      this.#polls.delete(key);
+    }
+  }
+
   /** Prepare only this authenticated account's profile before its first operation. */
   async initializeTenant(subject: string): Promise<string> {
-    return (await this.#ensureTenant(subject)).stateRoot;
+    return tenantFence.scope(async () => (await this.#ensureTenant(subject)).stateRoot);
   }
   /** Check stored node authority before an authenticated operation uses it. */
   async validateTenant(subject: string, ownerDids: readonly string[]): Promise<void> {
-    const tenant = await this.#ensureTenant(subject);
-    await this.#collectApprovals(tenant);
-    await this.#hasValidSession(tenant, ownerDids);
+    return tenantFence.scope(async () => {
+      const tenant = await this.#ensureTenant(subject);
+      await this.#collectApprovals(tenant);
+      await this.#hasValidSession(tenant, ownerDids);
+    });
   }
 
   async connectStatus(subject: string, ownerDids: readonly string[]): Promise<ConnectStatus> {
+    return tenantFence.scope(() => this.#connectStatus(subject, ownerDids));
+  }
+
+  async #connectStatus(subject: string, ownerDids: readonly string[]): Promise<ConnectStatus> {
     const startedAt = performance.now();
     const tenant = await this.#ensureTenant(subject);
     const finishing = await this.#collectApprovals(tenant);
@@ -710,6 +765,16 @@ export class RemoteTenantStore {
   }
 
   async decorateAuthorityResult(
+    subject: string,
+    ownerDids: readonly string[],
+    result: unknown,
+    invocation?: McpOperationInvocation,
+    acceptedNodeInvocation = false,
+  ): Promise<unknown> {
+    return tenantFence.scope(() => this.#decorateAuthorityResult(subject, ownerDids, result, invocation, acceptedNodeInvocation));
+  }
+
+  async #decorateAuthorityResult(
     subject: string,
     ownerDids: readonly string[],
     result: unknown,
@@ -799,6 +864,7 @@ export class RemoteTenantStore {
     result: Record<string, unknown>,
     invocation: McpOperationInvocation,
   ): Promise<unknown> {
+    tenantFence.touch(tenant.stateRoot);
     const planned = await invokeOperation(
       "tinycloud.auth.request",
       1,
@@ -866,7 +932,7 @@ export class RemoteTenantStore {
       return this.#clearRefusedAuthority(tenant, refusal);
     }
     if (!affected) return undefined;
-    const clearing = (async () => {
+    const clearing = this.#detached(async () => {
       const latest = await readJson<unknown>(this.#additionalPath(tenant.stateRoot));
       if (!Array.isArray(latest)) return;
       const remaining = latest.filter((entry) => {
@@ -885,7 +951,7 @@ export class RemoteTenantStore {
       const cleared = removed ?? new Set<string>();
       cleared.add(refusal.revokedCid);
       this.#clearedScoped.set(tenant.stateRoot, cleared);
-    })().finally(() => this.#scopedClearing.delete(key));
+    }).finally(() => this.#scopedClearing.delete(key));
     this.#scopedClearing.set(key, clearing);
     await clearing;
     return "scoped";
@@ -898,6 +964,10 @@ export class RemoteTenantStore {
    * the tenant's next call.
    */
   async approvalLink(state: string): Promise<string> {
+    return tenantFence.scope(() => this.#approvalLink(state));
+  }
+
+  async #approvalLink(state: string): Promise<string> {
     const located = await this.#readPending(state);
     const removal = this.#idleRemovals.get(located.stateRoot);
     if (removal !== undefined) {
@@ -907,7 +977,7 @@ export class RemoteTenantStore {
     const path = this.#pendingPath(located.stateRoot, located.pending.nonce);
     const prior = this.#linkCreations.get(path);
     if (prior) return prior;
-    const creating = this.#createApprovalLink(located.stateRoot, located.pending)
+    const creating = this.#detached(() => this.#createApprovalLink(located.stateRoot, located.pending))
       .finally(() => this.#linkCreations.delete(path));
     this.#linkCreations.set(path, creating);
     return creating;
@@ -1061,13 +1131,22 @@ export class RemoteTenantStore {
     await rm(claimed, { force: true });
   }
 
+  /**
+   * Work shared between callers (single-flight) and able to outlive the request that started it runs in its own
+   * scope that holds what the starting request holds. It never borrows that request's lease, which ends with
+   * the response.
+   */
+  #detached<T>(work: () => Promise<T>): Promise<T> {
+    return tenantFence.detach(work);
+  }
+
   /** One collection attempt for one pending approval, single-flight per approval. */
   async #collectApproval(stateRoot: string, nonce: string, timeoutMs: number): Promise<CollectionOutcome> {
     if (this.#idleRemovals.has(stateRoot)) return "pending";
     const path = this.#pendingPath(stateRoot, nonce);
     const running = this.#collections.get(path);
     if (running) return running;
-    const collecting = this.#collectStep(stateRoot, nonce, timeoutMs)
+    const collecting = this.#detached(() => this.#collectStep(stateRoot, nonce, timeoutMs))
       .catch((error: unknown) => {
         writeDiagnostic(`approval collection failed: code=${collectionErrorCode(error)}`);
         return "retry" as const;
@@ -1142,6 +1221,7 @@ export class RemoteTenantStore {
     }
     const claimed = `${path}.processing`;
     try {
+      tenantFence.touchPath(path);
       await rename(path, claimed);
     } catch (error) {
       if (isRecord(error) && error.code === "ENOENT") return "done";
@@ -1246,6 +1326,7 @@ export class RemoteTenantStore {
     for (const poll of this.#polls.values()) if (poll.stateRoot === stateRoot) tenantPolls++;
     if (tenantPolls >= MAX_COLLECTION_POLLS_PER_TENANT) return;
     const startedAt = Date.now();
+    const since = tenantFence.generation;
     const schedule = (): void => {
       const delay = Date.now() - startedAt < FAST_POLL_WINDOW_MS ? APPROVAL_POLL_INTERVAL_MS : SLOW_POLL_INTERVAL_MS;
       const timer = setTimeout(() => void tick(), delay);
@@ -1253,7 +1334,12 @@ export class RemoteTenantStore {
       this.#polls.set(key, { stateRoot, timer });
     };
     const tick = async (): Promise<void> => {
-      const outcome = await this.#collectApproval(stateRoot, nonce, POLL_COLLECTION_TIMEOUT_MS);
+      // A timer inherits the scope that created it: run in a new one that dates from the poll's start, so an erase
+      // that finishes first refuses this poll's writes.
+      const outcome = await tenantFence.scope(
+        () => this.#collectApproval(stateRoot, nonce, POLL_COLLECTION_TIMEOUT_MS),
+        { fresh: true, since },
+      );
       if (this.#closed || outcome === "done" || outcome === "idle") {
         this.#polls.delete(key);
         return;
@@ -1278,13 +1364,14 @@ export class RemoteTenantStore {
    * Resolves to the number of tenants removed.
    */
   async sweepIdleTenants(): Promise<number> {
-    this.#sweeping ??= this.#sweepIdle().finally(() => {
+    const since = tenantFence.generation;
+    this.#sweeping ??= this.#sweepIdle(since).finally(() => {
       this.#sweeping = undefined;
     });
     return this.#sweeping;
   }
 
-  async #sweepIdle(): Promise<number> {
+  async #sweepIdle(since: number): Promise<number> {
     const tenants = join(this.#config.stateDir, "tenants");
     const names = await readdir(tenants).catch((error: unknown) => {
       if (isRecord(error) && error.code === "ENOENT") return [];
@@ -1296,7 +1383,7 @@ export class RemoteTenantStore {
       if (!/^[a-f0-9]{64}$/.test(tenantId)) continue;
       const stateRoot = join(tenants, tenantId);
       for (;;) {
-        const lastActivity = await this.#lastActivity(stateRoot).catch(() => {
+        const lastActivity = await tenantFence.scope(() => this.#lastActivity(stateRoot), { fresh: true, since }).catch(() => {
           writeDiagnostic("idle tenant activity unavailable");
           return undefined;
         });
@@ -1319,7 +1406,7 @@ export class RemoteTenantStore {
         // may have kept the tenant meanwhile.
         if (!await this.#awaitRetireSlot()) break tenants;
       }
-      const removal: Promise<IdleRemoval> = this.#removeTenant(tenantId, stateRoot)
+      const removal: Promise<IdleRemoval> = tenantFence.scope(() => this.#removeTenant(tenantId, stateRoot), { fresh: true, since })
         .catch((error: unknown) => {
           const failure = error instanceof IdleRetirementUnconfirmedError ? error.reason : "local_state";
           writeDiagnostic(`idle tenant retirement not confirmed: reason=${failure}`);
@@ -1675,6 +1762,7 @@ export class RemoteTenantStore {
     data: Record<string, unknown>,
     resultOwner: string,
   ): Promise<{ cid: string; approvedAt: number }> {
+    tenantFence.touch(tenant.stateRoot);
     if (pending.requestId === undefined) throw new Error("Authority request is missing.");
     // Unlike bootstrap there is no empty-list exemption: a delegation is only
     // imported when its verified signer is the OAuth principal that asked.
@@ -1787,7 +1875,7 @@ export class RemoteTenantStore {
     }
     let initializing = this.#initializing.get(tenantId);
     if (initializing === undefined) {
-      initializing = this.#initializeTenant(tenantId).finally(() => {
+      initializing = this.#detached(() => this.#initializeTenant(tenantId)).finally(() => {
         this.#initializing.delete(tenantId);
       });
       this.#initializing.set(tenantId, initializing);
@@ -1813,7 +1901,7 @@ export class RemoteTenantStore {
     const key = JSON.stringify([tenant.stateRoot, ownerDids.map(normalizeDid), fresh, probeMs]);
     const current = this.#sessionChecks.get(key);
     if (current) return current;
-    const checking = this.#checkSession(tenant, ownerDids, fresh, probeMs).finally(() => {
+    const checking = this.#detached(() => this.#checkSession(tenant, ownerDids, fresh, probeMs)).finally(() => {
       this.#sessionChecks.delete(key);
     });
     this.#sessionChecks.set(key, checking);
@@ -1915,7 +2003,7 @@ export class RemoteTenantStore {
       tenant.stateRoot,
       (this.#approvalEpochs.get(tenant.stateRoot) ?? tenant.approvalEpoch) + 1,
     );
-    const clearing = (async () => {
+    const clearing = this.#detached(async () => {
       const processing = this.#approvalProcessing.get(tenant.stateRoot);
       if (processing) await processing.catch(() => undefined);
       const scoped = this.#scopedClearing.get(tenant.stateRoot);
@@ -1931,7 +2019,7 @@ export class RemoteTenantStore {
       await rm(join(tenant.stateRoot, ".tinycloud", "profiles", PROFILE, "auth-requests.json"), { force: true });
       await rm(this.#pendingDirectory(tenant.stateRoot), { recursive: true, force: true });
       await rm(this.#sessionPath(tenant.stateRoot), { force: true });
-    })().finally(() => this.#clearing.delete(tenant.stateRoot));
+    }).finally(() => this.#clearing.delete(tenant.stateRoot));
     this.#clearing.set(tenant.stateRoot, clearing);
     await clearing;
   }
@@ -2014,7 +2102,7 @@ export class RemoteTenantStore {
     const key = JSON.stringify([tenantId, tenant.approvalEpoch, kind, requestId, permissions, normalizedOwners]);
     const current = this.#pendingWrites.get(key);
     if (current) return current;
-    const writing = this.#writePending(tenant, tenantId, kind, permissions, normalizedOwners, requestId)
+    const writing = this.#detached(() => this.#writePending(tenant, tenantId, kind, permissions, normalizedOwners, requestId))
       .finally(() => this.#pendingWrites.delete(key));
     this.#pendingWrites.set(key, writing);
     return writing;
@@ -2507,6 +2595,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 async function secureDirectory(path: string): Promise<void> {
+  tenantFence.touchPath(path);
   await mkdir(path, { recursive: true, mode: 0o700 });
   await chmod(path, 0o700);
 }
