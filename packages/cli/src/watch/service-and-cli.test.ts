@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -13,6 +13,9 @@ import {
   defaultWatchServiceName,
   getWatchServiceStatus,
   installWatchService,
+  isWatchServiceInstalled,
+  legacyFeedServiceConflictNotice,
+  FEED_WATCH_SERVICE_NAMESPACE,
   renderLaunchdPlist,
   renderSystemdUnitFile,
   resolveWatchServiceAction,
@@ -347,6 +350,43 @@ describe("unified watch OS service supervision (tinycloud-watch-<name>)", () => 
   });
 });
 
+describe("unified service cutover from legacy feed watch services", () => {
+  test("detects an installed legacy feed watch unit/plist read-only and prints a safe uninstall command", () => {
+    const home = makeTempDir();
+    expect(legacyFeedServiceConflictNotice({ cliName: "tinycloud", profile: "default", agent: "writer", platform: "linux", home })).toBeNull();
+
+    const systemdDir = join(home, ".config", "systemd", "user");
+    mkdirSync(systemdDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(systemdDir, "tinycloud-feed-watch-default-writer.service"), "[Unit]\n", { mode: 0o600 });
+    expect(isWatchServiceInstalled({ serviceName: "default-writer", namespace: FEED_WATCH_SERVICE_NAMESPACE, platform: "linux", home })).toBe(true);
+    // The unified namespace is distinct: the legacy unit is not the unified service.
+    expect(isWatchServiceInstalled({ serviceName: "default-writer", namespace: WATCH_SERVICE_NAMESPACE, platform: "linux", home })).toBe(false);
+
+    const notice = legacyFeedServiceConflictNotice({ cliName: "tinycloud", profile: "default", agent: "writer", platform: "linux", home });
+    expect(notice).toContain("legacy feed watch service (default-writer)");
+    expect(notice).toContain("tinycloud --profile 'default' feed watch --agent 'writer' --uninstall-service");
+
+    // Other agents and platforms are independent.
+    expect(legacyFeedServiceConflictNotice({ cliName: "tinycloud", profile: "default", agent: "reader", platform: "linux", home })).toBeNull();
+    expect(legacyFeedServiceConflictNotice({ cliName: "tinycloud", profile: "default", agent: "writer", platform: "darwin", home })).toBeNull();
+    const agentsDir = join(home, "Library", "LaunchAgents");
+    mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(agentsDir, "xyz.tinycloud.feed.watch.default-writer.plist"), "<plist/>", { mode: 0o600 });
+    expect(legacyFeedServiceConflictNotice({ cliName: "tinycloud", profile: "default", agent: "writer", platform: "darwin", home })).not.toBeNull();
+  });
+
+  test("ignores symlinked legacy units and invalid names", () => {
+    const home = makeTempDir();
+    const systemdDir = join(home, ".config", "systemd", "user");
+    mkdirSync(systemdDir, { recursive: true, mode: 0o700 });
+    const real = join(home, "elsewhere.service");
+    writeFileSync(real, "[Unit]\n", { mode: 0o600 });
+    symlinkSync(real, join(systemdDir, "tinycloud-feed-watch-default-writer.service"));
+    expect(isWatchServiceInstalled({ serviceName: "default-writer", namespace: FEED_WATCH_SERVICE_NAMESPACE, platform: "linux", home })).toBe(false);
+    expect(isWatchServiceInstalled({ serviceName: "../escape", namespace: FEED_WATCH_SERVICE_NAMESPACE, platform: "linux", home })).toBe(false);
+  });
+});
+
 describe("tinycloud watch CLI subprocess integration", () => {
   const cliEntry = resolve(import.meta.dir, "../index.ts");
 
@@ -407,6 +447,8 @@ describe("tinycloud watch CLI subprocess integration", () => {
     expect(help.status).toBe(0);
     expect(help.stdout).toContain("--sources");
     expect(help.stdout).toContain("--install-service");
+    expect(help.stdout).toContain("never publishes Feed cards");
+    expect(help.stdout).not.toContain("warning card");
 
     // 2. Explicit --sources feed without --agent fails fast with exit 2
     const badFeed = spawnSync("bun", [cliEntry, "--profile", "test-agent", "watch", "--sources", "feed", "--once"], {
@@ -466,7 +508,36 @@ describe("tinycloud watch CLI subprocess integration", () => {
     expect(parsedDry.plan).toContain(`TC_HOME=${home}`);
     expect(parsedDry.plan).not.toContain(`TC_HOME=${tcHome}`);
     expect(parsedDry.plan).not.toContain("super-secret-for-dry-run-only");
-  }, 15_000);
+
+    // 6. Cutover: with a legacy feed watch unit installed for the same profile/agent, the unified
+    //    install (dry-run here) prints the uninstall command for the legacy service on stderr.
+    if (process.platform === "linux") {
+      const systemdDir = join(home, ".config", "systemd", "user");
+      mkdirSync(systemdDir, { recursive: true, mode: 0o700 });
+      writeFileSync(join(systemdDir, "tinycloud-feed-watch-test-agent-writer.service"), "[Unit]\n", { mode: 0o600 });
+      const cutover = spawnSync(
+        "bun",
+        [
+          cliEntry,
+          "--profile",
+          "test-agent",
+          "--json",
+          "watch",
+          "--agent",
+          "writer",
+          "--runner",
+          '["true"]',
+          "--install-service",
+          "--dry-run",
+        ],
+        { env, encoding: "utf8" },
+      );
+      expect(cutover.status).toBe(0);
+      expect(JSON.parse(cutover.stdout).dryRun).toBe(true);
+      expect(cutover.stderr).toContain("legacy feed watch service (test-agent-writer)");
+      expect(cutover.stderr).toContain("feed watch --agent 'writer' --uninstall-service");
+    }
+  }, 30_000);
 
   test("rendered TC_HOME from watch and feed watch --install-service --dry-run resolves profiles with HOME unset", () => {
     const root = makeTempDir();
