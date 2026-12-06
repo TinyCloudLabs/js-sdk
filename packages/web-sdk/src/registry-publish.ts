@@ -26,7 +26,7 @@ import {
 } from "@tinycloud/sdk-core";
 // publishLocationRecordV2 lives on the registry-publication subpath only; sdk-core's
 // root index exports `publishLocationRecord` (the V1 publisher), not V2.
-import { publishLocationRecordV2 } from "@tinycloud/sdk-core/registry-publication";
+import { clearLocationRecordV2, publishLocationRecordV2 } from "@tinycloud/sdk-core/registry-publication";
 
 import type { TinyCloudNode } from "@tinycloud/node-sdk";
 
@@ -406,6 +406,81 @@ export async function repairOwnerRegistryRecord(options: EnsureOwnerRegistryReco
       return "unavailable";
     }
   } catch (error) {
+    onError?.(error);
+    return "unavailable";
+  }
+}
+
+/** Outcome of `tcw.clearOwnerRegistryRecord`. */
+export type RegistryClearOutcome =
+  | "cleared"       // The registry accepted an empty signed record and an independent read returned it.
+  | "already-empty" // The verified record already lists no node, space or encryption node; nothing was signed.
+  | "absent"        // The registry has no v2 record for the owner; nothing was signed.
+  | "needs-one"     // This host cannot sign the clear (not TinyCloud One or Home, or OpenKey refused).
+  | "unavailable";  // Registry unreachable or disabled, signer missing, session or record changed, or the write could not be confirmed.
+
+/**
+ * Called by `tcw.clearOwnerRegistryRecord`. Replaces the owner's v2 record with an empty one
+ * signed by the owner; never merges and never contacts a storage node.
+ *
+ * 1. `"absent"` and `"already-empty"` return without a signature, from any origin.
+ * 2. When a write would follow, an origin outside `REGISTRY_PUBLISH_ORIGINS` returns
+ *    `"needs-one"` before anything is signed or written; OpenKey's sign refusal also maps to
+ *    `"needs-one"`.
+ * 3. The signer is resolved only once a write is due. `assertCurrent` runs in `onPrepared`,
+ *    after the signature and immediately before the PUT, so a sign-out or account switch during
+ *    the signature prompt is refused before anything is written.
+ * 4. A live record that is not the one inspected, a changed remembered sequence, a rejected
+ *    PUT or a read-back that differs from the signed record returns `"unavailable"`. Nothing is
+ *    retried. Never throws.
+ */
+export async function clearOwnerRegistryRecord(options: EnsureOwnerRegistryRecordOptions): Promise<RegistryClearOutcome> {
+  const { subject, onError, assertCurrent } = options;
+  const registryUrl = options.registryUrl === undefined ? DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL : options.registryUrl;
+  if (registryUrl === null || !parsePkhDid(subject)) return "unavailable";
+  const baseFetch = options.fetch ?? globalThis.fetch.bind(globalThis);
+  let prepared = false;
+  let originRefused = false;
+  const recordSigner: LocationRecordSigner = {
+    type: "did:pkh",
+    signMessage: async (message) => {
+      const signer = await options.resolveSigner();
+      assertCurrent?.();
+      if (!signer) throw new Error("No owner signer is available to clear the registry record.");
+      const signature = await signer.signMessage(message);
+      assertCurrent?.();
+      return signature;
+    },
+  };
+  try {
+    const cleared = await clearLocationRecordV2({
+      registryUrl,
+      subject,
+      signer: recordSigner,
+      ...(options.registrySequenceStore ? { sequenceStore: options.registrySequenceStore } : {}),
+      ...(options.registryCacheStore ? { cacheStore: options.registryCacheStore } : {}),
+      onPrepared: () => {
+        assertCurrent?.();
+        if (!options.origin || !REGISTRY_PUBLISH_ORIGINS.includes(options.origin)) {
+          originRefused = true;
+          return false;
+        }
+        prepared = true;
+        return true;
+      },
+      fetch: (input, init) => {
+        if (init?.method === "PUT") assertCurrent?.();
+        return baseFetch(input, init);
+      },
+      ...(options.now ? { now: options.now } : {}),
+    });
+    assertCurrent?.();
+    if (cleared === null) return "absent";
+    if (!prepared) return "already-empty";
+    options.registryVerdictCache?.invalidate(registryUrl, subject);
+    return "cleared";
+  } catch (error) {
+    if (originRefused || isRegistryRecordSignRefusal(error)) return "needs-one";
     onError?.(error);
     return "unavailable";
   }
