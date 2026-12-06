@@ -4123,6 +4123,32 @@
     },
     "reason": "Both canonical jobs (SQLite and Postgres, run 47093541052 at 7df8382c1, base 615886e44) measured 1503497/1490539 gzip bytes against tc4343OpenKeySkipModalRoot's 1542479/1490450. TinyCloudNode (bundled by web-sdk) gains onAcceptedInvocation and reportAcceptedInvocation with a try/catch around the observer, which tell the hosted MCP when the node accepted a signed /invoke so an account in use is not retired as idle. Details: TC-3617"
   },
+  "tc2518ShorterLifetimesRoot": {
+    "label": "shorter default session lifetime: EXPIRY.SESSION_MS 7d to 24h literal and copy (TC-2518)",
+    "ruling": "Naomi 2026-12-04: approved; admit only the exact +3 gzip bytes on web-sdk index.cjs (1490539 → 1490542, zero headroom; index.mjs delta 0, ceiling unchanged at 1542479), citing run 47351273810, strictly for the EXPIRY.SESSION_MS 7d → 24h literal/copy change.",
+    "base": "b61c61a00db731114543490dae45d93dd06be53d",
+    "sourceCommits": [
+      "0c0327d90f1db0d5d1f1c2eb77ce381022c8a654"
+    ],
+    "canonicalCI": {
+      "run": "47351273810",
+      "jobs": [
+        "https://github.com/TinyCloudLabs/js-sdk/actions/runs/47351273810/job/145104043671",
+        "https://github.com/TinyCloudLabs/js-sdk/actions/runs/47351273810/job/145104043915"
+      ]
+    },
+    "root": {
+      "delta": {
+        "index.mjs": 0,
+        "index.cjs": 3
+      },
+      "ceiling": {
+        "index.mjs": 1542479,
+        "index.cjs": 1490542
+      }
+    },
+    "reason": "Both canonical jobs (SQLite and Postgres, run 47351273810 at 0c0327d90, base b61c61a00) measured 1503500/1490542 gzip bytes against tc3617AcceptedInvocationRoot's 1542479/1490539. sdk-core's EXPIRY.SESSION_MS (bundled by web-sdk through node-sdk) is 24 hours instead of 7 days, and the web-sdk permission line's copy of it follows; the changed literals shift index.cjs compression by 3 bytes. Details: TC-2518"
+  },
   "tc3522InvocationRefusalKvWorker": {
     "label": "retain invocation-refusal attribution in the kv-storage worker (TC-3522)",
     "ruling": "Naomi ACBX 2026-11-23: admit only the exact worker gzip bytes reproduced by SQLite and PostgreSQL, with zero headroom. Root, optional and gated ceilings are unchanged.",

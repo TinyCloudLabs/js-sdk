@@ -53,7 +53,7 @@ scenario('a permanently stale held episode blocks plain request; explicit key ro
   assert.equal(fs.existsSync(homeFile('grant.json')), false);
   assert.notEqual(readHome('approval-pending.json').requestId, pending.requestId);
   assert.equal(fx.created.length, 2);
-  await fx.approve(JSON.parse(rotated.stdout).openkeyUrl, { grant: { wallet, lifetimeMs: 20 * DAY } });
+  await fx.approve(JSON.parse(rotated.stdout).openkeyUrl, { grant: { wallet, lifetimeMs: 6 * DAY } });
   const recovered = await courier('--wait', '--timeout', '1s');
   assert.equal(recovered.code, 0, recovered.stderr);
   assert.equal(loadProfile().status, 'ready');

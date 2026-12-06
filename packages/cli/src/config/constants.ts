@@ -22,10 +22,10 @@ export const DEFAULT_CHAIN_ID = 1;
 
 /**
  * Lifetime of a CLI login session and of a CLI grant or delegation that names no `--expiry`.
- * The CLI keeps 30 days; the SDK's own default (`EXPIRY.SESSION_MS`) is shorter, so every
- * CLI call that would fall back to it passes this instead.
+ * The CLI keeps 7 days; the SDK's own default (`EXPIRY.SESSION_MS`, 24 hours) is shorter, so
+ * every CLI call that would fall back to it passes this instead.
  */
-export const CLI_DEFAULT_SESSION_EXPIRY_DAYS = 30;
+export const CLI_DEFAULT_SESSION_EXPIRY_DAYS = 7;
 export const CLI_DEFAULT_SESSION_EXPIRY_MS = CLI_DEFAULT_SESSION_EXPIRY_DAYS * 24 * 60 * 60 * 1000;
 
 /**

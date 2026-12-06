@@ -519,6 +519,7 @@ export type Ledger = {
   tc3891OwnerRegistryRepairRoot?: LogoutRatchet;
   tc4343OpenKeySkipModalRoot?: LogoutRatchet;
   tc3617AcceptedInvocationRoot?: LogoutRatchet;
+  tc2518ShorterLifetimesRoot?: LogoutRatchet;
   tc3522InvocationRefusalKvWorker?: WorkerRatchet;
   tc3522InvocationRefusalReplicaWorker?: Omit<WorkerRatchet, "worker"> & { replicaWorker: { delta: number; ceiling: number } };
   tc2773LazyRestoreReplicaWorker?: Omit<WorkerRatchet, "worker"> & { replicaWorker: { delta: number; ceiling: number } };
@@ -1194,6 +1195,7 @@ export function ancestryPins(root: Ledger, hasGatedOnly: boolean): Array<{ row: 
   if (root.tc3891OwnerRegistryRepairRoot !== undefined) pins.push({ row: "tc3891OwnerRegistryRepairRoot", pin: root.tc3891OwnerRegistryRepairRoot.sourceCommits.at(-1)! });
   if (root.tc4343OpenKeySkipModalRoot !== undefined) pins.push({ row: "tc4343OpenKeySkipModalRoot", pin: root.tc4343OpenKeySkipModalRoot.sourceCommits.at(-1)! });
   if (root.tc3617AcceptedInvocationRoot !== undefined) pins.push({ row: "tc3617AcceptedInvocationRoot", pin: root.tc3617AcceptedInvocationRoot.sourceCommits.at(-1)! });
+  if (root.tc2518ShorterLifetimesRoot !== undefined) pins.push({ row: "tc2518ShorterLifetimesRoot", pin: root.tc2518ShorterLifetimesRoot.sourceCommits.at(-1)! });
   if (root.tc3522InvocationRefusalKvWorker !== undefined) pins.push({ row: "tc3522InvocationRefusalKvWorker", pin: root.tc3522InvocationRefusalKvWorker.sourceCommits.at(-1)! });
   if (root.tc3522InvocationRefusalReplicaWorker !== undefined) pins.push({ row: "tc3522InvocationRefusalReplicaWorker", pin: root.tc3522InvocationRefusalReplicaWorker.sourceCommits.at(-1)! });
   if (hasGatedOnly) pins.push({ row: "gatedOnlyRatchet", pin: approvedGatedOnlyRatchet.sourceCommit });
@@ -1339,6 +1341,7 @@ export function rootCeilings(root: Ledger): Array<{ row: string; ceiling: GzipSi
     ["tc3891OwnerRegistryRepairRoot", root.tc3891OwnerRegistryRepairRoot?.root.ceiling],
     ["tc4343OpenKeySkipModalRoot", root.tc4343OpenKeySkipModalRoot?.root.ceiling],
     ["tc3617AcceptedInvocationRoot", root.tc3617AcceptedInvocationRoot?.root.ceiling],
+    ["tc2518ShorterLifetimesRoot", root.tc2518ShorterLifetimesRoot?.root.ceiling],
   ];
   return rows.flatMap(([row, ceiling]) => ceiling === undefined ? [] : [{ row, ceiling }]);
 }
@@ -4543,6 +4546,33 @@ export const approvedTc3617AcceptedInvocationRoot: LogoutRatchet = {
   "reason": "Both canonical jobs (SQLite and Postgres, run 47093541052 at 7df8382c1, base 615886e44) measured 1503497/1490539 gzip bytes against tc4343OpenKeySkipModalRoot's 1542479/1490450. TinyCloudNode (bundled by web-sdk) gains onAcceptedInvocation and reportAcceptedInvocation with a try/catch around the observer, which tell the hosted MCP when the node accepted a signed /invoke so an account in use is not retired as idle. Details: TC-3617"
 };
 
+export const approvedTc2518ShorterLifetimesRoot: LogoutRatchet = {
+  "label": "shorter default session lifetime: EXPIRY.SESSION_MS 7d to 24h literal and copy (TC-2518)",
+  "ruling": "Naomi 2026-12-04: approved; admit only the exact +3 gzip bytes on web-sdk index.cjs (1490539 → 1490542, zero headroom; index.mjs delta 0, ceiling unchanged at 1542479), citing run 47351273810, strictly for the EXPIRY.SESSION_MS 7d → 24h literal/copy change.",
+  "base": "b61c61a00db731114543490dae45d93dd06be53d",
+  "sourceCommits": [
+    "0c0327d90f1db0d5d1f1c2eb77ce381022c8a654"
+  ],
+  "canonicalCI": {
+    "run": "47351273810",
+    "jobs": [
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/47351273810/job/145104043671",
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/47351273810/job/145104043915"
+    ]
+  },
+  "root": {
+    "delta": {
+      "index.mjs": 0,
+      "index.cjs": 3
+    },
+    "ceiling": {
+      "index.mjs": 1542479,
+      "index.cjs": 1490542
+    }
+  },
+  "reason": "Both canonical jobs (SQLite and Postgres, run 47351273810 at 0c0327d90, base b61c61a00) measured 1503500/1490542 gzip bytes against tc3617AcceptedInvocationRoot's 1542479/1490539. sdk-core's EXPIRY.SESSION_MS (bundled by web-sdk through node-sdk) is 24 hours instead of 7 days, and the web-sdk permission line's copy of it follows; the changed literals shift index.cjs compression by 3 bytes. Details: TC-2518"
+};
+
 export const approvedLedgerRows: Record<string, unknown> = {
   phase2Ratchet: approvedPhase2,
   fixRequiredRatchet: approvedFixRequiredRatchet,
@@ -4683,6 +4713,7 @@ export const approvedLedgerRows: Record<string, unknown> = {
   tc3891OwnerRegistryRepairRoot: approvedTc3891OwnerRegistryRepairRoot,
   tc4343OpenKeySkipModalRoot: approvedTc4343OpenKeySkipModalRoot,
   tc3617AcceptedInvocationRoot: approvedTc3617AcceptedInvocationRoot,
+  tc2518ShorterLifetimesRoot: approvedTc2518ShorterLifetimesRoot,
   tc3522InvocationRefusalKvWorker: approvedTc3522InvocationRefusalKvWorker,
   tc3522InvocationRefusalReplicaWorker: approvedTc3522InvocationRefusalReplicaWorker,
 };
@@ -5343,6 +5374,11 @@ export function validateLedger(value: Ledger, historicalBase = false): void {
       (!value.tc4343OpenKeySkipModalRoot ||
         JSON.stringify(value.tc3617AcceptedInvocationRoot) !== JSON.stringify(approvedTc3617AcceptedInvocationRoot))) {
     throw new Error("Only the exact TC-3617 accepted-invocation root admission is approved.");
+  }
+  if (value.tc2518ShorterLifetimesRoot !== undefined &&
+      (!value.tc3617AcceptedInvocationRoot ||
+        JSON.stringify(value.tc2518ShorterLifetimesRoot) !== JSON.stringify(approvedTc2518ShorterLifetimesRoot))) {
+    throw new Error("Only the exact TC-2518 root admission is approved.");
   }
   if (value.tc3522InvocationRefusalKvWorker !== undefined || value.tc3522InvocationRefusalReplicaWorker !== undefined) {
     if (!value.tc3947ReplicaRevokeRoot ||

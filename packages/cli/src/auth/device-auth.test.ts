@@ -850,3 +850,14 @@ describe("device login persistence", () => {
     }
   });
 });
+
+describe("device login lifetime", () => {
+  test("no --expiry asks OpenKey for the CLI default of 7 days; --expiry may still ask for up to 30 days", async () => {
+    const byDefault = openKeyRelayStub((start, id) => approved(start, id, { signed: requested }));
+    await acquire(byDefault);
+    expect(byDefault.startBodies[0]!.delegationTtlSeconds).toBe(7 * 24 * 60 * 60);
+    const longest = openKeyRelayStub((start, id) => approved(start, id, { signed: requested }));
+    await acquire(longest, { expiry: { durationMs: 30 * 24 * 60 * 60 * 1000 } });
+    expect(longest.startBodies[0]!.delegationTtlSeconds).toBe(30 * 24 * 60 * 60);
+  });
+});

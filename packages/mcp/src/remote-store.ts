@@ -91,7 +91,7 @@ const PROCESSING_STALE_MS = 120_000;
  */
 export const BOOTSTRAP_LEASE_SECONDS = 90 * 86_400;
 /** How long the signed connection grant lasts unless configured otherwise. Scoped task grants use `delegationExpiry`. */
-export const DEFAULT_BOOTSTRAP_GRANT_EXPIRY = "30d";
+export const DEFAULT_BOOTSTRAP_GRANT_EXPIRY = "7d";
 /** Idle tenants become eligible before seven days to leave time for the sweep and retries. */
 export const TENANT_IDLE_MS = 6 * 86_400_000;
 /** First sweep after startup, then on an hourly cadence without overlapping passes. */
@@ -149,7 +149,7 @@ export interface RemoteStoreConfig {
   readonly approvalTtlSeconds: number;
   /** Lifetime of a scoped (task) grant. It asks for no renewal. */
   readonly delegationExpiry: string;
-  /** Lifetime of the signed connection (bootstrap) grant, which may carry an approved renewal lease. Defaults to 30 days. */
+  /** Lifetime of the signed connection (bootstrap) grant, which may carry an approved renewal lease. Defaults to 7 days. */
   readonly bootstrapDelegationExpiry?: string;
   /** Minimum time between the idle sweep's retire requests to the node; defaults to the node's limit of 10 a minute. */
   readonly retireSpacingMs?: number;

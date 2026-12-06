@@ -72,8 +72,8 @@ describe("legacyParamsToPermissionEntries", () => {
 });
 
 describe("resolveExpiryMs", () => {
-  test("undefined → 7 day session default", () => {
-    expect(resolveExpiryMs(undefined)).toBe(7 * 24 * 60 * 60 * 1000);
+  test("undefined → 24 hour session default", () => {
+    expect(resolveExpiryMs(undefined)).toBe(24 * 60 * 60 * 1000);
   });
 
   test("positive number passes through unchanged", () => {
