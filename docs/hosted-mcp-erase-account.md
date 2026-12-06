@@ -1,110 +1,95 @@
 # Erasing one account's hosted MCP connector data
 
-> **As of 27 Nov, production has no shell; this runbook can't be run until an in-service erase path exists (TC-4420).**
-
-Runbook for an emailed request to erase what the hosted MCP server (`https://mcp.tinycloud.xyz`, Phala CVM `tinycloud-mcp`) stores for one account. It covers the connector's own state on the CVM volume only. Line references are to `packages/mcp` at master `cd055616`.
+Runbook for an emailed request to erase what the hosted MCP server (`https://mcp.tinycloud.xyz`) stores for one account. It covers the connector's own state on the server volume only. The erase runs inside the service, through one operator-signed API; no shell on the host is needed.
 
 **Deadline.** The privacy policy (§14) promises a reply within 30 days. This runbook sets no other deadline.
 
-**Completeness.** Every request covers all five state roots (`/mcp`, `/chatgpt/mcp`, `/claude/mcp`, `/grok/mcp`, `/muse/mcp`) and `native-tenants/`. Do this every time, even if the account says it used only one client.
+**Completeness.** Every request covers all five OAuth surfaces (`/mcp`, `/chatgpt/mcp`, `/claude/mcp`, `/grok/mcp`, `/muse/mcp`) and the native tenants. Do this every time, even if the account says it used only one client.
+
+**There is no undo.** An erase deletes the tenant directories. It does not disconnect anything: see step 3.
 
 ## Roles
 
 | Role | Does |
 |---|---|
 | Privacy contact | Receives the email, verifies the requester, owns the ticket, replies to the requester. |
-| OpenKey operator | Maps the email to the OpenKey account's OAuth subject(s) and owner DIDs; revokes the account's MCP OAuth grants. |
-| TinyCloud One operator | Confirms whether the account was enabled for TinyCloud One's MCP transcript path, and which chain id that path uses. |
-| MCP operator | Runs the steps on the CVM. Has Phala access with an SSH key. |
+| OpenKey operator | Maps the verified email to the OpenKey account's OAuth subject(s) and owner DIDs. |
+| TinyCloud One operator | Confirms whether the account was enabled for TinyCloud One's MCP transcript path, and which owner DID it uses. |
+| MCP operator | Holds the pinned erase key and runs the signed requests below. |
 
 Identifiers (email, subject, address) stay in the ticket. Do not paste them into chat, commits or logs.
 
 ## What the connector stores
 
-All state lives on the `mcp-state` volume, mounted at `/var/lib/tinycloud-mcp` (`TC_MCP_STATE_DIR`, `docker-compose.phala.yml:8,21`). There are two kinds of record.
+All state lives on the `mcp-state` volume (`TC_MCP_STATE_DIR`).
 
-**OAuth tenants (one per OpenKey subject, per surface).** The directory name is `HMAC-SHA256(TC_MCP_STATE_SECRET, "tenant:" + subject)` in hex (`remote-store.ts:1679-1681`). The same subject gives the same id on every surface, because all five surfaces share the secret (`http.ts:114-119`). Only the parent directory differs:
+**OAuth tenants (one per OpenKey subject, per surface).** The directory name is `HMAC-SHA256(TC_MCP_STATE_SECRET, "tenant:" + subject)` in hex. The same subject gives the same id on every surface; only the parent directory differs:
 
 ```text
-/var/lib/tinycloud-mcp/tenants/<id>            /mcp
-/var/lib/tinycloud-mcp/chatgpt/tenants/<id>    /chatgpt/mcp
-/var/lib/tinycloud-mcp/claude/tenants/<id>     /claude/mcp
-/var/lib/tinycloud-mcp/grok/tenants/<id>       /grok/mcp
-/var/lib/tinycloud-mcp/muse/tenants/<id>       /muse/mcp
+<state>/tenants/<id>            /mcp
+<state>/chatgpt/tenants/<id>    /chatgpt/mcp
+<state>/claude/tenants/<id>     /claude/mcp
+<state>/grok/tenants/<id>       /grok/mcp
+<state>/muse/tenants/<id>       /muse/mcp
 ```
 
-Under `<id>/.tinycloud/profiles/agent/` (`remote-store.ts:1689-1711`):
+Each holds `.tinycloud/profiles/agent/` with `key.json`, `profile.json`, `session.json`, `additional-delegations.json`, `auth-requests.json`, `tc-apps.json` and `pending/<nonce>.json`, plus bookkeeping files.
 
-| File | Holds |
-|---|---|
-| `key.json` | The connector's session key for this account. |
-| `profile.json` | The session DID and node host; after the first approval, also the owner DID and space id. |
-| `session.json` | The delegated session. |
-| `additional-delegations.json` | Extra delegations. |
-| `pending/<nonce>.json` | Open approval requests, including the owner DIDs from the OAuth token. |
-| `auth-requests.json` | Approval bookkeeping. |
-| `tc-apps.json` | The account's tc-apps settings (timezone). |
-| `.lock` and `delegation-binding-migration.json` | Bookkeeping, written by `@tinycloud/operations`. |
+**Native tenants (TinyCloud One's transcript grant, `/mcp` only).** The directory name is `HMAC-SHA256(TC_MCP_STATE_SECRET, "native-tenant:" + ownerDid)` in hex, with `ownerDid` the canonical `did:pkh:eip155:<chain id>:<lowercase address>`. It holds `.tinycloud/native-grant.json` plus the profile, key and session files.
 
-**Native tenants (TinyCloud One's transcript grant, `/mcp` only).** The directory name is `HMAC-SHA256(TC_MCP_STATE_SECRET, "native-tenant:" + ownerDid)` in hex. Here `ownerDid` is the canonical `did:pkh:eip155:<decimal chain id>:<lowercase address>` (`remote-store.ts:332-338`, `native-auth.ts:27-33`). The path is `/var/lib/tinycloud-mcp/native-tenants/<id>/`. It holds `.tinycloud/native-grant.json` (the signed delegation, owner DID, space id, permissions and expiry) plus the profile, key and session files. Restricted surfaces never take native grants (`http.ts:116`).
+The erase uses the server's own derivations; no operator computes an id.
 
-Disconnecting is not deleting:
-- **"Disconnect agent" in TinyCloud One** revokes the grant on the TinyCloud node and leaves every file in the native tenant in place. An expired grant also stays on disk.
-- **Disconnecting a client** (ChatGPT, Claude and so on) leaves its tenant in place.
-- Nothing in the server deletes a tenant directory. Only these steps remove one.
+## 1. Verify the requester
 
-## 1. Verify and map
+The privacy contact confirms the request came from the account holder, using one of these and recording which in the ticket:
 
-1. The privacy contact confirms the request came from the account holder, using one of these two methods and recording which in the ticket:
-   - **Email path: a one-time code.** The OpenKey operator confirms that the email on file for the account is the address the request came from. The privacy contact then sends a random one-time code to that address. The request is verified when the requester replies from that address with the code.
-   - **Address path (step 3 below): a signed message.** The privacy contact sends the exact text to sign, naming the ticket id and the date: `Erase my TinyCloud hosted MCP connector data. Ticket: <ticket id>. Date: <YYYY-MM-DD>. Address: <0x address>`. The requester signs it with that address (an EIP-191 personal message) and sends back the signature. The privacy contact checks it on their own machine with this one command:
+- **Reply from the verified OpenKey email.** The OpenKey operator confirms the address the request came from is the email on file for the account.
+- **One-time code sent there.** The privacy contact sends a random one-time code to that address. The request is verified when the requester replies from that address with the code.
+- **A dated, case-named wallet-signed text.** For a requester who cannot use the email. The privacy contact sends the exact text to sign: `Erase my TinyCloud hosted MCP connector data. Case: <case ref>. Date: <YYYY-MM-DD>. Address: <0x address>`. The requester signs it with that address (an EIP-191 personal message) and sends back the signature. The privacy contact checks it on their own machine:
 
-     ```bash
-     ERASE_ADDRESS='0x…' ERASE_MESSAGE='<the exact text>' ERASE_SIGNATURE='0x…' sh -c 'cd "$(mktemp -d)" && npm i -s --no-audit --no-fund viem@2.58.8 && node --input-type=module -e '"'"'import { verifyMessage } from "viem"; const { ERASE_ADDRESS: address, ERASE_MESSAGE: message, ERASE_SIGNATURE: signature } = process.env; console.log((await verifyMessage({ address, message, signature })) ? "VALID" : "INVALID")'"'"''
-     ```
+  ```bash
+  ERASE_ADDRESS='0x…' ERASE_MESSAGE='<the exact text>' ERASE_SIGNATURE='0x…' sh -c 'cd "$(mktemp -d)" && npm i -s --no-audit --no-fund viem@2.58.8 && node --input-type=module -e '"'"'import { verifyMessage } from "viem"; const { ERASE_ADDRESS: address, ERASE_MESSAGE: message, ERASE_SIGNATURE: signature } = process.env; console.log((await verifyMessage({ address, message, signature })) ? "VALID" : "INVALID")'"'"''
+  ```
 
-     Act only on `VALID`, and only if the ticket id and date in the text match this request. A smart-contract wallet prints `INVALID` here. Escalate that case; do not act on it.
-2. **Email known to OpenKey.** The OpenKey operator returns:
-   - every OAuth subject (`sub`) OpenKey has issued for the account to any of the five MCP resources;
-   - every owner DID on the account (the `https://tinycloud.xyz/owner_dids` claim, `oauth.ts:13`).
+  Act only on `VALID`, and only if the case ref and date in the text match this request. A smart-contract wallet prints `INVALID`; escalate that case and do not act on it.
 
-   The MCP server never sees the email (`http.ts:659-669`), so only OpenKey can make this mapping.
-3. **Email cannot be mapped** (no email on file, or the OpenKey account is already deleted). Ask the requester for the wallet address (`0x…`) the account signed in with, and verify it with the signed message in item 1. Addresses are public, so never act on an address without that signature. From the address alone:
-   - **Native tenants:** found by scanning each native grant's owner DID (step 3, `find`). This covers every chain.
-   - **OAuth tenants:** found only where a file still names the address:
-     - `profile.json` after a completed approval;
-     - a `pending/` request that has not yet been cleaned up.
+## 2. Map the person
 
-     A tenant that never completed an approval holds no address, so the address cannot find it. Such a tenant holds only the connector's key, session DID, node host and timestamps. Once a tenant id is found on any one surface, step 4 deletes that id on all five surfaces. That also covers surfaces where the tenant holds no address.
-4. Record in the ticket which path was used (email or address) and why.
+- **Email path.** The OpenKey operator returns every OAuth subject (`sub`) OpenKey has issued for the account to any of the five MCP resources, and every owner DID on the account (the `https://tinycloud.xyz/owner_dids` claim). The TinyCloud One operator adds the owner DID of its transcript path if the account used it. Write each owner DID in canonical form (lowercase address).
+- **Wallet path.** The case names the verified owner DID (`did:pkh:eip155:<chain id>:<lowercase address>`) and no subjects. The erase finds OAuth tenants whose `profile.json` or pending approvals record exactly that DID, and the native tenant derived from it. A tenant that records that DID together with another, or whose files cannot be read, is left alone and counted as `ambiguous`. A tenant that never completed an approval records no owner and holds only the connector's own key and session identifiers; a wallet cannot find it. The preview reports how many such tenants exist (`withoutOwnerBinding`) so the ticket says plainly what was not reachable.
 
-## 2. Stop new writes first
+Record in the ticket which path was used.
 
-The server recreates an OAuth tenant on the next request from a still-authorised client (`http.ts:172-174`, `remote-store.ts:1365-1414`). It also rewrites the native tenant when TinyCloud One posts a new grant. So, before deleting:
+## 3. Ask the requester to disconnect the assistant first
 
-1. The OpenKey operator revokes the account's OAuth grants and refresh tokens for all five MCP resources, unless the OpenKey account is already deleted.
-2. If the account was on TinyCloud One's MCP transcript path, the TinyCloud One operator removes it from `MCP_CHAT_TEST_ACCOUNTS` (or confirms it was never listed).
-3. Wait at least `TC_MCP_APPROVAL_TTL_SECONDS` (900 s in `docker-compose.phala.yml:15`). This lets any approval that was already open expire; otherwise a collection that finishes after the delete could write into a recreated directory.
+Tell the requester: **disconnect the assistant first, or it can reconnect.** The erase does not revoke, retire or block anything. An assistant that is still authorised starts a fresh, empty tenant on its next request. If the account was on TinyCloud One's MCP transcript path, the TinyCloud One operator removes it from `MCP_CHAT_TEST_ACCOUNTS` (or confirms it was never listed). The erase issues no OpenKey or TinyCloud One writes; disconnecting grants there is a separate step for their operators.
 
-## 3. Find the tenant ids on the CVM
+## 4. Preview, then execute
 
-**Check the OS first.** Shell access exists only on a dev OS image. The deploy pins the production image `dstack-0.5.12` and allows one dev image (`mcp-image.yml:26-28`, `.github/scripts/phala-dev-os-allowlist.txt`).
+The API is `POST https://mcp.tinycloud.xyz/operator/erase-account`. It exists only when the service is configured with the operator's public key (`TC_MCP_ERASE_OPERATOR_KEY`, an OpenSSH `ssh-ed25519` public key line). It accepts requests signed by that key and no other credential: OAuth and native tokens do not work. Requests carrying an `Origin` header are refused.
+
+A request is a JSON body, a one-use challenge and an OpenSSH signature:
+
+1. Ask for a challenge with `{"mode":"challenge"}`. It expires after two minutes and works once.
+2. Sign this text (`ssh-keygen -Y sign`, namespace `tinycloud-mcp-erase-account@tinycloud.xyz`):
+
+   ```text
+   tinycloud-mcp-erase-account v1
+   origin: https://mcp.tinycloud.xyz
+   path: /operator/erase-account
+   mode: <preview|execute>
+   case: <case ref>
+   challenge: <the challenge>
+   body-sha256: <hex SHA-256 of the exact body bytes>
+   ```
+
+3. Send the body with `X-Erase-Challenge: <challenge>` and `X-Erase-Signature: <base64 of the armored signature, one line>`.
+
+Any change to the body, mode, case, challenge or origin invalidates the signature.
 
 ```bash
-phala cvms get tinycloud-mcp --json | jq '.os.is_dev'
-```
-
-If this prints `false`, there is no SSH. **Stop** and escalate: this runbook cannot be carried out on that image. Do not change the OS image to get in.
-
-**Open a shell and stage the helper.** Open a shell with `phala ssh tinycloud-mcp`. Turn shell history off before anything else, so no subject, address or id is written to the CVM's history (`command` keeps shells without a `history` option running):
-
-```bash
-unset HISTFILE; command set +o history 2>/dev/null
-```
-
-Every command below runs inside the `mcp` container as its own user, so the state secret stays in the container and is never printed. Inputs reach the container as variable names (`-e NAME`), so their values never appear in a process list. Write the helper to a private directory on the CVM:
-
-```bash
+ORIGIN=https://mcp.tinycloud.xyz
+KEY=<path to the private key matching TC_MCP_ERASE_OPERATOR_KEY>
 W=$(mktemp -d)
 cat > "$W/erase-account.cjs" <<'JS'
 "use strict";
@@ -201,22 +186,17 @@ switch (process.env.ERASE_MODE) {
   default:
     fail("set ERASE_MODE to ids, find, plan, delete or verify");
 }
-JS
-C=$(docker ps --filter label=com.docker.compose.service=mcp --format '{{.Names}}')
-echo "$C"   # exactly one name; stop if empty or more than one
-erase() { docker exec -i -e ERASE_MODE="$1" -e ERASE_SUBJECTS -e ERASE_DIDS -e ERASE_ADDRESSES \
-  -e ERASE_TENANT_IDS -e ERASE_NATIVE_IDS -e ERASE_CONFIRM "$C" node - < "$W/erase-account.cjs"; }
 ```
 
-**Precondition: token introspection.** Check by name only that the server checks tokens with OpenKey:
+**Preview.** Body:
 
-```bash
-docker exec "$C" sh -c 'test -n "$TC_MCP_INTROSPECTION_URL" && echo configured || echo missing'
+```json
+{"mode":"preview","caseRef":"<case ref>","identity":"openkey","subjects":["<sub>"],"ownerDids":["did:pkh:eip155:1:0x…"]}
 ```
 
-If it prints `configured`, the server refuses a revoked access token within about 90 s. Its cache keeps an "active" answer for 30 s and tolerates OpenKey being unreachable for 60 s (`token-status.ts:46,52`), and the 900 s wait in step 2 covers both. If it prints `missing`, only the token's own signature and expiry are checked. Then the second `verify` in step 4 must also wait until OpenKey's access-token lifetime has passed since the revocation; ask the OpenKey operator for that lifetime.
+For the wallet path use `"identity":"wallet"`, `"subjects":[]` and the verified DID in `ownerDids`. The reply lists, per surface and native tenant, whether it exists, how many files it holds and how many of each kind (`key`, `profile`, `session`, `additional-delegations`, `auth-requests`, `tc-apps`, `pending`, `native-grant`, `other`). It holds no contents and no identifiers. Check the totals against what the case should hold, put the reply in the ticket, and note `unresolved`.
 
-**Compute or find the ids.** Values are newline-separated. Set inputs with `export`, not as a prefix on the `erase` call: some shells (busybox `sh`) do not pass prefix assignments through a function. Then the helper sees no input and stops.
+**Execute.** Send the same body with `"mode":"execute"` and `"planDigest":"<the preview's planDigest>"`, signed with a fresh challenge. The service:
 
 ```bash
 # Email path: ids from OpenKey's subjects and owner DIDs.
@@ -224,56 +204,21 @@ export ERASE_SUBJECTS='<sub 1>
 <sub 2>' ERASE_DIDS='did:pkh:eip155:1:0x…'
 erase ids
 
-# Address path (and a cross-check on the email path): ids whose stored owner matches the address.
-export ERASE_ADDRESSES='0x…'
-erase find
-```
+Work that started before the erase (an approval collection, an approval poll, idle cleanup, a native grant being verified, a request in flight) cannot write after it. A request that arrives while the tenant is being erased gets `503` and can retry; the service keeps no record of the erased person and blocks no authorisation.
 
-`ids` prints `tenant <id>` per subject and `native <id>` per owner DID. `find` prints each matching `tenant <id>` with the surface it was found on, each matching `native <id>`, and how many directories it scanned. It reads other accounts' `profile.json`, `pending/*.json` and `native-grant.json` to compare owners, and prints nothing from them. Run `find` on the email path too, to catch subjects OpenKey did not list. Set `ERASE_TENANT_IDS` and `ERASE_NATIVE_IDS` to the union of the tenant ids and native ids from both commands.
+When the reply is `erased`, put it in the ticket, delete the temporary directory (`rm -r -- "$W"`) and the privacy contact replies to the requester.
 
-## 4. Dry run, delete, read back
+## What the erase does not touch
 
-```bash
-export ERASE_TENANT_IDS='<tenant id 1>
-<tenant id 2>' ERASE_NATIVE_IDS='<native id>'
-erase plan                              # each target: PRESENT files=N <path> | absent <path>; then per-root counts
-export ERASE_CONFIRM=delete
-erase delete                            # removes exactly those directories
-unset ERASE_CONFIRM
-erase verify                            # every target must print "absent"; exits 1 if any remain
-```
+- Parent directories (`tenants/`, `native-tenants/`, the surface directories) and the `mcp-state` volume.
+- `<state>/.tinycloud/native-service-key.json`, the connector's shared service identity.
+- Other people's tenants.
+- Logs. The log shipper forwards only allowlisted event names and codes, with no subject, address or path. The erase writes its outcome as counts only.
+- Data outside this server: the account's TinyCloud spaces on the node, its OpenKey account, and TinyCloud One's own records.
 
-- `plan` lists each tenant id under all five roots and each native id under `native-tenants/`, with a file count. Copy its output into the ticket.
-- `delete` refuses to run without `ERASE_CONFIRM=delete`. It refuses any id that is not 64 lowercase hex characters, so it cannot be pointed at a parent directory. It removes only `<root>/tenants/<id>` and `native-tenants/<id>`.
+## Open points
 
-**Read-back proof.** The per-target `absent` lines are the proof. The per-root counts are only a sanity check: other accounts can add or remove tenants between `plan` and `verify`, so a count that moves by a different amount does not, on its own, mean the erase failed. Paste the following into the ticket:
-1. The `verify` output, with every target `absent` and the exit status 0.
-2. A second `verify` at least `TC_MCP_APPROVAL_TTL_SECONDS` (900 s) after the delete, which shows nothing was recreated. If introspection is `missing`, also wait until the access-token lifetime has passed since the revocation (step 3 precondition).
+- Whether Phala keeps snapshots or backups of the `mcp-state` volume.
+- Whether OpenKey issues one subject per account or one per OAuth client; the email path needs all of them.
 
-If the second run shows a target `PRESENT`, a client is still authorised. Go back to step 2.
-
-When the second `verify` passes, remove the helper with `rm -r -- "$W"` and close the shell. Then the privacy contact replies to the requester.
-
-## What not to touch
-
-- `/var/lib/tinycloud-mcp/.tinycloud/native-service-key.json`. It is the connector's shared service identity for every native grant (`remote-store.ts:1558-1559`).
-- Any other tenant directory, or the parent `tenants/` and `native-tenants/` directories. Never use globs, and never `rm` anything under `/var/lib/tinycloud-mcp` by hand.
-- The `mcp-state` volume itself. Do not restart, redeploy or change the OS image to do this work.
-- `TC_MCP_STATE_SECRET` and the other environment values. Do not print them. No `env`, `printenv` or `docker inspect` of the container config. Do not copy state files off the CVM, and do not `cat` them.
-- Data outside this server, which this runbook does not erase:
-  - the account's TinyCloud spaces on the node;
-  - its OpenKey account;
-  - TinyCloud One's own records.
-
-  This runbook does not cover them.
-- Logs. The Better Stack shipper sends only allowlisted event names and codes, with no subject, address or path (`docker-compose.phala.yml:63-66`). The local Docker log cache rotates at 3 × 10 MB (`:34-35`). Neither is touched here.
-
-Unknowns to settle before the first live run:
-- whether Phala keeps snapshots or backups of the `mcp-state` volume;
-- whether OpenKey issues one subject per account, or one per OAuth client;
-- whether the `phala ssh` shell on the dev image has the `docker` CLI and finds exactly one `mcp` container.
-
-How it was tested:
-- The history line, the helper, the introspection check and the session commands were run under `dash` and busybox `sh` with Node 22. They ran against a synthetic state directory built with `RemoteTenantStore`, with `docker exec` stubbed to run Node locally. The helper's ids matched the ids the server's own code derives.
-- The signature check printed `VALID` for a freshly signed message and `INVALID` once the ticket id in the text was changed.
-- None of it has been run on the CVM.
+Details: TC-4420
