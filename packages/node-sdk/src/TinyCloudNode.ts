@@ -7811,6 +7811,9 @@ export class TinyCloudNode {
         if (property === "refreshNodeInfo") {
           return () => { void this._namedKeyClient?.then((client) => client.refreshNodeInfo()); };
         }
+        if (property === "clearDescriptorCache") {
+          return () => { void this._namedKeyClient?.then((client) => client.clearDescriptorCache()); };
+        }
         if (typeof property !== "string" || ![
           "getPublicKey", "describeKey", "createKey", "blockKey", "unblockKey",
           "ensureKey", "encrypt", "decrypt", "decryptMany",
