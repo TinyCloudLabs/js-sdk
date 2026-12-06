@@ -42123,6 +42123,7 @@ import { dirname as dirname9, resolve as resolve6 } from "path";
 // src/lib/watch-service.ts
 init_constants();
 init_errors();
+init_safe_text();
 import { spawnSync } from "child_process";
 import {
   chmodSync as chmodSync2,
@@ -42751,6 +42752,37 @@ function uninstallWatchService(options) {
     handoffPath: options.handoffPath,
     logFile: options.logFile
   };
+}
+function isWatchServiceInstalled(options) {
+  try {
+    const platform = options.platform ?? resolveServicePlatform();
+    const serviceName = validateServiceName(options.serviceName);
+    const unit = platform === "linux" ? serviceSystemdUnit(serviceName, options.namespace) : serviceLaunchdLabel(serviceName, options.namespace);
+    const file = assertContainedTarget(
+      targetDirFor(platform, options.home ?? homedir()),
+      platform === "linux" ? unit : `${unit}.plist`
+    );
+    return lstatSync2(file).isFile();
+  } catch {
+    return false;
+  }
+}
+function legacyFeedServiceConflictNotice(options) {
+  const legacyName = sanitizeServiceName(options.profile, options.agent);
+  if (!isWatchServiceInstalled({
+    serviceName: legacyName,
+    namespace: FEED_WATCH_SERVICE_NAMESPACE,
+    platform: options.platform,
+    home: options.home
+  })) {
+    return null;
+  }
+  const quote = (value4) => `'${safeInline(value4).replace(/'/g, "'\\''")}'`;
+  return [
+    `Note: a legacy feed watch service (${legacyName}) is also installed for agent ${quote(options.agent)}.`,
+    "Both services would deliver the same feed responses. After confirming the unified service, remove the legacy one with:",
+    `  ${options.cliName} --profile ${quote(options.profile)} feed watch --agent ${quote(options.agent)} --uninstall-service`
+  ].join("\n");
 }
 function getWatchServiceStatus(options) {
   const platform = options.platform ?? resolveServicePlatform();
@@ -44261,6 +44293,10 @@ delivery remains unconfirmed and is never automatically repeated. Renewal and pe
 reconciliation keep catching up after disconnects or stalls with bounded retry backoff; hook
 notifications are wakeups, not replay or execution proof. stdout lines carry the owner's response
 content, as sensitive as the runner's stdin: never pipe them into shared logs.
+For background services, \`tinycloud watch --agent <token> --recipient <id> --install-service\`
+is the recommended unified service (feed, Courier and credential expiry on one stream); it
+imports this agent's feed-<agent>.sqlite deliveries once for the same recipient, so cutover
+does not repeat them. feed watch stays a backwards-compatible single-agent alias.
 Private typed payloads are saved atomically with respond/message --payload-file and read
 explicitly with feed payload. Default notifications include metadata, never payload data.
 
@@ -60498,6 +60534,13 @@ async function importLegacyFeedLedger(params) {
         state: row.state
       });
     }
+    let otherRecipients = 0;
+    if (events.length === 0) {
+      const others = legacyDb.prepare(
+        "SELECT COUNT(DISTINCT recipient) AS n FROM feed_handoffs WHERE recipient <> ? AND state IN ('delivered', 'unconfirmed')"
+      ).all(params.recipient);
+      otherRecipients = Number(others[0]?.n ?? 0) || 0;
+    }
     const imported = params.ledger.recordImportedEvents({
       ledgerKey,
       sourcePath: absLegacy,
@@ -60506,7 +60549,7 @@ async function importLegacyFeedLedger(params) {
       type: "feed.response",
       events
     });
-    return { imported, skipped: false };
+    return { imported, skipped: false, ...otherRecipients > 0 ? { otherRecipients } : {} };
   } finally {
     legacyDb.close();
   }
@@ -60520,11 +60563,9 @@ function sanitizeWatchFilenameToken(value4) {
 init_profiles();
 init_permissions();
 init_safe_text();
-import { createHash as createHash10 } from "crypto";
 import { CLI_NAME as CLI_NAME40 } from "@tinycloud/operations/cli-name";
 import { liveStoredLease as liveStoredLease5 } from "@tinycloud/operations/profile";
 import { signedCompactUcanExpiry as signedCompactUcanExpiry4 } from "@tinycloud/node-sdk";
-import { publishFeedCard as publishFeedCard2 } from "@tinycloud/sdk-services/feed";
 var DEFAULT_AUTH_POLL_MS = 15 * 6e4;
 var AUTH_SOON_MS = 24 * 3600 * 1e3;
 var AUTH_URGENT_MS = 2 * 3600 * 1e3;
@@ -60663,30 +60704,6 @@ async function inspectLocalAuthCredentials(profile, options = {}) {
   credentials.push(...seenDelegations.values());
   return credentials;
 }
-function buildAuthWarningFeedCard(data, nowIso) {
-  const hash = createHash10("sha256").update(`${data.domain}:${data.profile}:${data.cid ?? "session"}:${data.expiresAt}`).digest("hex").slice(0, 16);
-  const title = data.domain === "session" ? `Session expires within 24 hours (${data.profile})` : `Delegation expires within 24 hours (${data.profile})`;
-  const targetLine = data.domain === "delegation" && data.cid ? `Delegation ${data.cid} for profile "${data.profile}" expires at ${data.expiresAt}.` : `The active session for profile "${data.profile}" expires at ${data.expiresAt}.`;
-  const actionLabel = data.domain === "session" ? "Renew with:" : "Inspect with:";
-  return {
-    cardId: `auth-expiry-${data.domain}-${hash}`,
-    revision: 1,
-    issuanceId: `auth-expiry-24h-${hash}`,
-    kind: "information",
-    needsResponse: false,
-    title,
-    body: `${targetLine}
-
-${actionLabel} \`${data.reauthCommand}\``,
-    urgency: 2,
-    createdAt: nowIso,
-    payload: {
-      summary: title,
-      expiresAt: data.expiresAt,
-      type: "alert"
-    }
-  };
-}
 function sleepAbortable(ms2, signal) {
   if (signal.aborted) return Promise.resolve();
   return new Promise((resolve19) => {
@@ -60704,42 +60721,6 @@ function createAuthWatchSource(options) {
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_AUTH_POLL_MS;
   const now = options.now ?? (() => Date.now());
   const checkProfileExists = options.profileExistsImpl ?? ((name) => ProfileManager.profileExists(name));
-  const publishCard = options.publishCardImpl ?? publishFeedCard2;
-  const publishWarningCardOnce = async (ctx, credential, data, nowIso) => {
-    if (!options.resolveFeedOutput) return;
-    const markerId = `auth-feed-card:${credential.domain}:${credential.credentialId}:${data.expiresAt}:expiring_soon`;
-    const existing = options.ledger.getEventState(ctx.recipient, markerId);
-    if (existing === "delivered" || existing === "unconfirmed") return;
-    let feedOutput;
-    try {
-      feedOutput = await options.resolveFeedOutput();
-    } catch {
-      ctx.onWarning("watch [auth]: skipped 24h feed warning card (feed output unavailable)");
-      return;
-    }
-    if (!feedOutput) return;
-    const prepared = options.ledger.prepareEvent({
-      recipient: ctx.recipient,
-      eventId: markerId,
-      source: "auth",
-      type: "auth.feed_warning_card",
-      thresholdBucket: "expiring_soon",
-      nowIso
-    });
-    if (prepared !== "prepared") return;
-    if (!options.ledger.claimEvent(ctx.recipient, markerId)) return;
-    try {
-      const card = buildAuthWarningFeedCard(data, nowIso);
-      const published = await publishCard(feedOutput, card);
-      if (published.ok) {
-        options.ledger.markDelivered(ctx.recipient, markerId, nowIso);
-      } else {
-        ctx.onWarning(`watch [auth]: skipped 24h feed warning card (${published.error.code})`);
-      }
-    } catch {
-      ctx.onWarning("watch [auth]: skipped 24h feed warning card (publish failed)");
-    }
-  };
   const pollOnce = async (ctx) => {
     const nowMs = now();
     const nowIso = new Date(nowMs).toISOString();
@@ -60773,9 +60754,6 @@ function createAuthWatchSource(options) {
         thresholdBucket: bucket,
         data
       });
-      if (bucket === "expiring_soon") {
-        await publishWarningCardOnce(ctx, credential, data, nowIso);
-      }
     }
     options.ledger.setCursor("auth", options.profile, nowIso, nowIso);
   };
@@ -60983,6 +60961,11 @@ function createFeedWatchSource(options) {
       if (!importOutcome.skipped && importOutcome.imported > 0) {
         ctx.onWarning(`watch [feed]: imported ${importOutcome.imported} prior feed handoff record(s) from ${legacyPath}`);
       }
+      if (importOutcome.otherRecipients !== void 0 && importOutcome.otherRecipients > 0) {
+        ctx.onWarning(
+          `watch [feed]: ${legacyPath} has deliveries for ${importOutcome.otherRecipients} other recipient(s) but none for this one; pass the same --recipient used with feed watch to avoid redelivering them`
+        );
+      }
       const runtime = await options.resolveContext();
       const ephemeralHandoff = createEphemeralFeedHandoffDb();
       await listen({
@@ -61057,14 +61040,16 @@ delivery at-most-once using metadata keys only, and non-destructively imports pr
 feed-<agent>.sqlite handoffs once on first run.
 
 Auth monitoring is read-only (startup + 15-minute poll) and emits at most three milestones
-per credential (24h expiring_soon, 2h expiring_urgent, expired). For 24h milestones, when
-a feed output is configured via --agent, one metadata-only information warning card is also
-published to the feed (at most once per milestone).
+per credential and expiry (24h expiring_soon, skipped for grants issued with under 24h of
+lifetime; 2h expiring_urgent; expired). Milestones go only to the configured sink (stdout,
+--runner, or --webhook) with a reauthCommand hint; watch never publishes Feed cards.
 
 --install-service, --uninstall-service, and --service-status manage background systemd user
 or launchd supervision (--dry-run prints the unit/plist without writing; stdout-only and
---once installs are refused). \`${CLI_NAME41} feed watch\` remains available as a single-agent alias.
-`).option("--sources <list>", "Comma-separated watch sources: feed,courier,auth (default: auto-include configured)").option("--agent <token>", "Stable owner-scoped agent token for the feed source (and 24h auth warning cards)").option("--space <name|uri>", "Owner space containing the feed resources", "applications").option("--courier-home <dir>", "Override Courier home directory (default: $COURIER_HOME or ~/.courier)").option("--recipient <id>", "Stable runtime recipient identity used by the watch ledger (default: active profile)").option("--runner <json>", `JSON argv array run once per event, e.g. '["node","handler.js"]' (default: stdout JSONL)`).option("--webhook <url>", "HTTPS webhook URL (or local loopback HTTP) to POST signed envelopes; mutually exclusive with --runner").option("--webhook-secret-file <path>", "UTF-8 owner-only file containing the webhook HMAC signing secret (required with --webhook)").option("--webhook-format <format>", "Webhook signing header format: standard or openbot (default: standard; requires --webhook)").option("--auto-ack", "Record an idempotent acknowledged handling receipt after each feed response is durably delivered").option("--once", "Exit after the first pass across active sources").option("--handoff <path>", "Durable local SQLite watch ledger path (default: profile watch-<recipient>.sqlite)").option("--install-service", "Install and start a background systemd user or launchd service (requires --runner or --webhook)").option("--uninstall-service", "Stop and remove the background service unit/plist without deleting local state").option("--service-status", "Report read-only background service status").option("--dry-run", "Print the service unit/plist and commands without writing files or changing daemons").option("--service-name <name>", "Custom service name (lowercase alphanumeric and hyphens, max 32 chars)").action(async (options, command) => {
+--once installs are refused). This is the recommended background service per profile/agent;
+\`${CLI_NAME41} feed watch\` remains available as a backwards-compatible single-agent alias, and
+an installed feed watch service for the same agent should be uninstalled to avoid double delivery.
+`).option("--sources <list>", "Comma-separated watch sources: feed,courier,auth (default: auto-include configured)").option("--agent <token>", "Stable owner-scoped agent token for the feed source").option("--space <name|uri>", "Owner space containing the feed resources", "applications").option("--courier-home <dir>", "Override Courier home directory (default: $COURIER_HOME or ~/.courier)").option("--recipient <id>", "Stable runtime recipient identity used by the watch ledger (default: active profile)").option("--runner <json>", `JSON argv array run once per event, e.g. '["node","handler.js"]' (default: stdout JSONL)`).option("--webhook <url>", "HTTPS webhook URL (or local loopback HTTP) to POST signed envelopes; mutually exclusive with --runner").option("--webhook-secret-file <path>", "UTF-8 owner-only file containing the webhook HMAC signing secret (required with --webhook)").option("--webhook-format <format>", "Webhook signing header format: standard or openbot (default: standard; requires --webhook)").option("--auto-ack", "Record an idempotent acknowledged handling receipt after each feed response is durably delivered").option("--once", "Exit after the first pass across active sources").option("--handoff <path>", "Durable local SQLite watch ledger path (default: profile watch-<recipient>.sqlite)").option("--install-service", "Install and start a background systemd user or launchd service (requires --runner or --webhook)").option("--uninstall-service", "Stop and remove the background service unit/plist without deleting local state").option("--service-status", "Report read-only background service status").option("--dry-run", "Print the service unit/plist and commands without writing files or changing daemons").option("--service-name <name>", "Custom service name (lowercase alphanumeric and hyphens, max 32 chars)").action(async (options, command) => {
     let ledger;
     const abort = new AbortController();
     const stop = () => abort.abort();
@@ -61181,6 +61166,16 @@ or launchd supervision (--dry-run prints the unit/plist without writing; stdout-
             process.stderr.write(`${linuxLingerNotice()}
 `);
           }
+          if (options.agent !== void 0) {
+            const conflict = legacyFeedServiceConflictNotice({
+              cliName: CLI_NAME41,
+              profile: resolvedProfile.profile,
+              agent: String(options.agent),
+              platform: result.platform
+            });
+            if (conflict) process.stderr.write(`${conflict}
+`);
+          }
           return;
         }
         if (serviceAction === "uninstall") {
@@ -61280,8 +61275,7 @@ or launchd supervision (--dry-run prints the unit/plist without writing; stdout-
       const authSource = createAuthWatchSource({
         profile: resolvedProfile.profile,
         ledger,
-        queryRemoteDelegations,
-        resolveFeedOutput: options.agent ? async () => (await resolveFeedRuntimeContext()).output : void 0
+        queryRemoteDelegations
       });
       process.on("SIGINT", stop);
       process.on("SIGTERM", stop);
