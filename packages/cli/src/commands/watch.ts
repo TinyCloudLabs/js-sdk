@@ -16,6 +16,7 @@ import {
   defaultWatchServiceName,
   getWatchServiceStatus,
   installWatchService,
+  legacyFeedServiceConflictNotice,
   linuxLingerNotice,
   resolveWatchServiceAction,
   uninstallWatchService,
@@ -52,16 +53,18 @@ delivery at-most-once using metadata keys only, and non-destructively imports pr
 feed-<agent>.sqlite handoffs once on first run.
 
 Auth monitoring is read-only (startup + 15-minute poll) and emits at most three milestones
-per credential (24h expiring_soon, 2h expiring_urgent, expired). For 24h milestones, when
-a feed output is configured via --agent, one metadata-only information warning card is also
-published to the feed (at most once per milestone).
+per credential and expiry (24h expiring_soon, skipped for grants issued with under 24h of
+lifetime; 2h expiring_urgent; expired). Milestones go only to the configured sink (stdout,
+--runner, or --webhook) with a reauthCommand hint; watch never publishes Feed cards.
 
 --install-service, --uninstall-service, and --service-status manage background systemd user
 or launchd supervision (--dry-run prints the unit/plist without writing; stdout-only and
---once installs are refused). \`${CLI_NAME} feed watch\` remains available as a single-agent alias.
+--once installs are refused). This is the recommended background service per profile/agent;
+\`${CLI_NAME} feed watch\` remains available as a backwards-compatible single-agent alias, and
+an installed feed watch service for the same agent should be uninstalled to avoid double delivery.
 `)
     .option("--sources <list>", "Comma-separated watch sources: feed,courier,auth (default: auto-include configured)")
-    .option("--agent <token>", "Stable owner-scoped agent token for the feed source (and 24h auth warning cards)")
+    .option("--agent <token>", "Stable owner-scoped agent token for the feed source")
     .option("--space <name|uri>", "Owner space containing the feed resources", "applications")
     .option("--courier-home <dir>", "Override Courier home directory (default: $COURIER_HOME or ~/.courier)")
     .option("--recipient <id>", "Stable runtime recipient identity used by the watch ledger (default: active profile)")
@@ -204,6 +207,15 @@ or launchd supervision (--dry-run prints the unit/plist without writing; stdout-
             if (!result.dryRun && result.platform === "linux" && result.lingerEnabled === false) {
               process.stderr.write(`${linuxLingerNotice()}\n`);
             }
+            if (options.agent !== undefined) {
+              const conflict = legacyFeedServiceConflictNotice({
+                cliName: CLI_NAME,
+                profile: resolvedProfile.profile,
+                agent: String(options.agent),
+                platform: result.platform,
+              });
+              if (conflict) process.stderr.write(`${conflict}\n`);
+            }
             return;
           }
 
@@ -316,9 +328,6 @@ or launchd supervision (--dry-run prints the unit/plist without writing; stdout-
           profile: resolvedProfile.profile,
           ledger,
           queryRemoteDelegations,
-          resolveFeedOutput: options.agent
-            ? async () => (await resolveFeedRuntimeContext()).output
-            : undefined,
         });
 
         process.on("SIGINT", stop);

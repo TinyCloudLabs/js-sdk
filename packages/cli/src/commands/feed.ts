@@ -104,6 +104,10 @@ delivery remains unconfirmed and is never automatically repeated. Renewal and pe
 reconciliation keep catching up after disconnects or stalls with bounded retry backoff; hook
 notifications are wakeups, not replay or execution proof. stdout lines carry the owner's response
 content, as sensitive as the runner's stdin: never pipe them into shared logs.
+For background services, \`tinycloud watch --agent <token> --recipient <id> --install-service\`
+is the recommended unified service (feed, Courier and credential expiry on one stream); it
+imports this agent's feed-<agent>.sqlite deliveries once for the same recipient, so cutover
+does not repeat them. feed watch stays a backwards-compatible single-agent alias.
 Private typed payloads are saved atomically with respond/message --payload-file and read
 explicitly with feed payload. Default notifications include metadata, never payload data.
 

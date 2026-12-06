@@ -194,6 +194,46 @@ describe("watch ledger permissions, symlink hardening, and CAS state machine", (
     expect(unifiedRaw).not.toContain("sensitive-unconfirmed-body");
   });
 
+  test("reports other recipients (count only) when the legacy ledger has no rows for this recipient", async () => {
+    const root = makeTempDir();
+    const legacyPath = join(root, "feed-writer.sqlite");
+    const legacyDb = new Database(legacyPath);
+    try {
+      legacyDb.exec(`
+        CREATE TABLE feed_handoffs (
+          response_id TEXT NOT NULL,
+          recipient TEXT NOT NULL,
+          response_json TEXT NOT NULL,
+          state TEXT NOT NULL,
+          PRIMARY KEY (response_id, recipient)
+        );
+      `);
+      const insert = legacyDb.prepare(
+        "INSERT INTO feed_handoffs (response_id, recipient, response_json, state) VALUES (?, ?, ?, ?)",
+      );
+      insert.run("resp-a", "r2", "{}", "delivered");
+      insert.run("resp-b", "r2", "{}", "unconfirmed");
+      insert.run("resp-c", "r3", "{}", "delivered");
+      insert.run("resp-d", "r4", "{}", "prepared");
+    } finally {
+      legacyDb.close();
+    }
+
+    const ledger = await openWatchLedger(join(root, "watch-r1.sqlite"), { stopAt: root });
+    try {
+      const mismatch = await importLegacyFeedLedger({ ledger, legacyPath, agent: "writer", recipient: "r1", stopAt: root });
+      // r4 only has a prepared row, which never counts as a delivery.
+      expect(mismatch).toEqual({ imported: 0, skipped: false, otherRecipients: 2 });
+
+      // The matching recipient is a separate (agent, recipient) import key and imports its rows.
+      const matched = await importLegacyFeedLedger({ ledger, legacyPath, agent: "writer", recipient: "r2", stopAt: root });
+      expect(matched).toEqual({ imported: 2, skipped: false });
+      expect(ledger.getEventState("r2", "feed:writer:resp-a")).toBe("delivered");
+    } finally {
+      ledger.close();
+    }
+  });
+
   test("sanitizes filename tokens safely", () => {
     expect(sanitizeWatchFilenameToken("Agent/One:Two")).toBe("agent-one-two");
     expect(sanitizeWatchFilenameToken("../../../etc/passwd")).toBe("..-..-..-etc-passwd");
