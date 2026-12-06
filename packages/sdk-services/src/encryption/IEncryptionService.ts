@@ -60,6 +60,12 @@ export interface IEncryptionService extends IService {
   ): Promise<Result<NetworkDescriptor, EncryptionError>>;
 
   /**
+   * Forget the network descriptors `encryptToNetwork` and `decryptEnvelope`
+   * keep in memory, so the next call reads the node again.
+   */
+  clearDescriptorCache?(): void;
+
+  /**
    * Encrypt plaintext to the network's public key locally. The result
    * is an inline envelope ready to persist (KV/SQL).
    */

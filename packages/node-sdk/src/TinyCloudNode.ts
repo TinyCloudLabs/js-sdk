@@ -7808,8 +7808,9 @@ export class TinyCloudNode {
   get keys(): NamedKeyClient {
     return new Proxy({} as NamedKeyClient, {
       get: (_target, property) => {
-        if (property === "refreshNodeInfo") {
-          return () => { void this._namedKeyClient?.then((client) => client.refreshNodeInfo()); };
+        // Cache resets: nothing to reset before the client loads.
+        if (property === "refreshNodeInfo" || property === "clearDescriptorCache") {
+          return () => { void this._namedKeyClient?.then((client) => client[property]()); };
         }
         if (typeof property !== "string" || ![
           "getPublicKey", "describeKey", "createKey", "blockKey", "unblockKey",
