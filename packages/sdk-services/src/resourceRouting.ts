@@ -346,18 +346,27 @@ export function createResourceRoutingFetch(fetchFn: FetchFunction, routing: Reso
       const signed = target.nodeDid ? await routing.bindAudience(authorization, target.nodeDid) : authorization;
       const headers = (Array.isArray(init?.headers) ? init.headers : Object.entries(init?.headers ?? {})).filter(([name]) => name.toLowerCase() !== "authorization");
       headers.push(["Authorization", signed]);
-      const timeout = AbortSignal.timeout(5_000);
+      const headerController = init?.headersTimeoutMs === undefined ? undefined : new AbortController();
+      const headerTimer = headerController ? setTimeout(
+        () => headerController.abort(new DOMException("SQL export headers timeout", "TimeoutError")),
+        init!.headersTimeoutMs,
+      ) : undefined;
+      const timeout = headerController?.signal ?? AbortSignal.timeout(5_000);
       // node-floor-ok: Node 20.3+; floor raise tracked in TC-4280
       const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
       try {
-        const response = await fetchFn(`${target.url}${parsed.pathname}${parsed.search}`, { ...init, headers, signal, redirect: "error" });
+        const { headersTimeoutMs: _headersTimeoutMs, ...requestInit } = init ?? {};
+        const response = await fetchFn(`${target.url}${parsed.pathname}${parsed.search}`, { ...requestInit, headers, signal, redirect: "error" });
         const refusal = classifyInvocationRefusal(response.status, signed);
         if (refusal !== undefined) refusedInvocations.set(response, refusal);
         return response;
       } catch (error) {
+        if (headerController?.signal.aborted) throw headerController.signal.reason;
         if (init?.signal?.aborted) throw error;
         if (routingFailure(error)) throw error;
         throw new NodeNotRespondingError([target.url], error);
+      } finally {
+        clearTimeout(headerTimer);
       }
     };
     return routeResourceRequest(resources, routing, send, { dataRead: true, endToEnd });

@@ -10,6 +10,7 @@ import type {
   QueryOptions,
   ExecuteOptions,
   BatchOptions,
+  ExportOptions,
   SqlValue,
   SqlStatement,
   QueryResponse,
@@ -77,7 +78,7 @@ export interface IDatabaseHandle {
   /**
    * Export the raw SQLite database file.
    */
-  export(options?: QueryOptions): Promise<Result<Blob>>;
+  export(options?: ExportOptions): Promise<Result<Blob>>;
 }
 
 /**
