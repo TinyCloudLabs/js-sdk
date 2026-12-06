@@ -264,7 +264,7 @@ export async function clearLocationRecordV2(options: ClearLocationRecordV2Option
     registryUrl, subject: options.subject, sequenceStore: options.sequenceStore, cacheStore: options.cacheStore,
     fetchFn: options.fetch ?? globalThis.fetch.bind(globalThis), signal: parentSignal,
   });
-  const current = await channel.readCurrent();
+  const current = await channel.readCurrent({ cache: "no-store" });
   if (current === null) return null;
   if (current.nodes.length === 0 && current.spaces.length === 0 && current.encryptionNode === null) return current;
   const sequence = current.sequence + 1;
@@ -274,11 +274,12 @@ export async function clearLocationRecordV2(options: ClearLocationRecordV2Option
     updated_at: now().toISOString(), sequence,
   });
   const prepared = canonicalLocationPayloadV2(payload);
+  const inspected = { canonical: canonicalLocationPayloadV2(current), signature: current.signature };
   if (options.onPrepared && await options.onPrepared(payload, current) !== true) throw new DOMException("Clear cancelled", "AbortError");
   parentSignal?.throwIfAborted();
   if (canonicalLocationPayloadV2(payload) !== prepared) throw new LocationRecordValidationError("clear payload changed after preview");
-  const latest = await channel.readCurrent();
-  if (latest === null || canonicalLocationPayloadV2(latest) !== canonicalLocationPayloadV2(current) || latest.signature !== current.signature) {
+  const latest = await channel.readCurrent({ cache: "no-store" });
+  if (latest === null || canonicalLocationPayloadV2(latest) !== inspected.canonical || latest.signature !== inspected.signature) {
     throw new LocationRegistryHttpError("storage settings changed after preview", 409);
   }
   const record = await signLocationRecordV2(payload, options.signer);
