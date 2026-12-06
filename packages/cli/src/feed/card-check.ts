@@ -22,6 +22,10 @@ export const FEED_RENDERS = ["post", "image", "thread", "article", "link"] as co
 const PRIORITY_MIN = 0;
 const PRIORITY_MAX = 5;
 const BRIEF_TITLE_MAX = 200;
+/** What Home keeps of a brief: markdown up to 100,000 characters, or a .md or .html page on its own origin (a path here). */
+const BRIEF_MARKDOWN_MAX = 100_000;
+const BRIEF_URL_MAX = 2048;
+const BRIEF_PAGE_PATH = /^\/(?!\/)[^?#]*\.(md|markdown|html?)(?:[?#].*)?$/i;
 
 /** Fields the Feed reads from `payload`, which authors often put at the top level by mistake. */
 const PAYLOAD_FIELDS: Record<string, true> = {
@@ -47,6 +51,14 @@ function droppedHint(key: string): string {
 
 function filled(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== "";
+}
+
+function shownMarkdown(value: unknown): boolean {
+  return filled(value) && value.length <= BRIEF_MARKDOWN_MAX;
+}
+
+function shownBriefPage(value: unknown): boolean {
+  return typeof value === "string" && value.length <= BRIEF_URL_MAX && BRIEF_PAGE_PATH.test(value);
 }
 
 /**
@@ -97,6 +109,13 @@ export function checkFeedCard(raw: unknown): FeedCardWarning[] {
       }
       if (!Array.isArray(page.questions)) {
         warn("payload.page.questions", `${plain} payload.page.questions is ${page.questions === undefined ? "missing" : "not a list"}`);
+      } else {
+        page.questions.forEach((question, index) => {
+          const entry = record(question);
+          if (!entry || !filled(entry.id) || !filled(entry.question)) {
+            warn(`payload.page.questions[${index}]`, `Home may not draw this page: payload.page.questions[${index}] needs a text id and a text question`);
+          }
+        });
       }
     }
   }
@@ -105,8 +124,8 @@ export function checkFeedCard(raw: unknown): FeedCardWarning[] {
     const brief = record(payload.brief);
     if (payload.brief === undefined) {
       warn("payload.brief", "this decision has no brief: payload.brief is missing");
-    } else if (!brief || !filled(brief.title) || brief.title.length > BRIEF_TITLE_MAX || !(filled(brief.markdown) || typeof brief.url === "string")) {
-      warn("payload.brief", `Home will not show this decision's brief: payload.brief needs a title (at most ${BRIEF_TITLE_MAX} characters) and markdown or a url`);
+    } else if (!brief || !filled(brief.title) || brief.title.length > BRIEF_TITLE_MAX || !(shownMarkdown(brief.markdown) || shownBriefPage(brief.url))) {
+      warn("payload.brief", `Home will not show this decision's brief: payload.brief needs a title (at most ${BRIEF_TITLE_MAX} characters) and either markdown (at most ${BRIEF_MARKDOWN_MAX} characters) or a url that is a path on the Feed's own origin ending .md or .html, such as /briefs/x.md`);
     }
   }
 

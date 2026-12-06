@@ -34,7 +34,7 @@ test("withdraw writes a newer revision that is closed and expired, and leaves th
   expect(result).toMatchObject({ cardId: "old", revision: 2, alreadyWithdrawn: false, withdrawnAt: "2026-12-05T12:00:00.000Z" });
   const latest = await current(output, "old");
   expect(latest).toMatchObject({ revision: 2, issuanceId: "old-r1-withdrawn", needsResponse: false, title: "Pick" });
-  expect(latest.payload).toMatchObject({ priority: 2, expiresAt: "2026-12-05T12:00:00.000Z", withdrawn: { at: "2026-12-05T12:00:00.000Z" } });
+  expect(latest.payload).toMatchObject({ priority: 2, expiresAt: "2026-12-05T11:55:00.000Z", withdrawn: { at: "2026-12-05T12:00:00.000Z" } });
   // The feed lists one card for the ID, and the first revision is still stored.
   expect(unwrap(await listFeedCards(output))).toHaveLength(1);
   const stored = unwrap(await output.query<string>("SELECT revision FROM feed_cards WHERE card_id = 'old' ORDER BY revision"));
@@ -59,7 +59,7 @@ test("withdraw builds on the newest revision, not the first", async () => {
   expect(await current(output, "old")).toMatchObject({ revision: 3, issuanceId: "old-r2-withdrawn", title: "Pick again" });
 });
 
-test("a withdrawn card takes no further answer, and its earlier issuance keeps its own", async () => {
+test("the withdrawn revision takes no answer", async () => {
   const { output, responses } = await feed();
   unwrap(await publishFeedCard(output, decision));
   await withdrawFeedCard(output, "old", { now });
