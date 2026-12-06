@@ -270,7 +270,8 @@ function parseRequest(body: Record<string, unknown>, mode: "preview" | "execute"
   const subjects = identifierList(body.subjects, (value) =>
     value.length >= 1 && value.length <= MAX_SUBJECT_LENGTH && !/[\u0000-\u001f]/.test(value));
   const ownerDids = identifierList(body.ownerDids, (value) => canonicalOwnerDid(value) === value);
-  if (identity === "openkey" ? subjects.length === 0 : subjects.length !== 0 || ownerDids.length === 0) {
+  // Native state is per owner DID, so both routes need at least one verified canonical DID; otherwise the native tenant would go unchecked.
+  if (ownerDids.length === 0 || (identity === "openkey" ? subjects.length === 0 : subjects.length !== 0)) {
     throw new RequestError("erase_request_invalid");
   }
   let planDigest: string | undefined;

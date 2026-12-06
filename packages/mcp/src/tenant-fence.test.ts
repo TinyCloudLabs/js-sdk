@@ -95,3 +95,54 @@ test("only paths inside a tenant directory are guarded", async () => {
   expect(() => fence.touchPath(`/state/tenants/${"f".repeat(64)}/x`)).not.toThrow();
   fence.release([target]);
 });
+
+test("a closed request scope never holds a tenant again, so a later erase is not blocked", async () => {
+  const fence = new TenantFence();
+  const target = root("g");
+  const lease = fence.open();
+  const late = Promise.withResolvers<void>();
+  // A background continuation of the request that touches only after the response ended.
+  const straggler = lease.run(async () => {
+    await late.promise;
+    fence.touch(target);
+  });
+  lease.close();
+  late.resolve();
+  await expect(straggler).rejects.toBeInstanceOf(TenantFencedError);
+  expect(await fence.fence([target], 100)).toBe(true);
+  fence.release([target]);
+  await fence.scope(async () => fence.touch(target));
+});
+
+test("shared work with its own scope outlives the request lease and the erase waits for it, then succeeds", async () => {
+  const fence = new TenantFence();
+  const target = root("h");
+  const lease = fence.open();
+  const finish = Promise.withResolvers<void>();
+  let shared!: Promise<string>;
+  await lease.run(async () => {
+    fence.touch(target);
+    // Started inside the request, like a single-flight approval collection another caller may join.
+    shared = fence.detach(async () => {
+      fence.touch(target);
+      await finish.promise;
+      fence.touch(target);
+      return "stored";
+    });
+  });
+  lease.close();
+  let drained = false;
+  const fenced = fence.fence([target], 5_000).then((ok) => {
+    drained = ok;
+    return ok;
+  });
+  await sleep(50);
+  expect(drained).toBe(false);
+  finish.resolve();
+  expect(await shared).toBe("stored");
+  expect(await fenced).toBe(true);
+  fence.release([target]);
+  // Nothing is left holding the tenant: the next erase drains at once.
+  expect(await fence.fence([target], 100)).toBe(true);
+  fence.release([target]);
+});

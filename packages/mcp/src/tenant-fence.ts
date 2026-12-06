@@ -22,6 +22,7 @@ export class TenantFencedError extends Error {
 interface Scope {
   readonly since: number;
   readonly held: Set<string>;
+  closed: boolean;
 }
 
 const TENANT_ROOT = /^(.*\/(?:native-)?tenants\/[0-9a-f]{64})(?:\/|$)/;
@@ -61,20 +62,47 @@ export class TenantFence {
    * response). `close` must be called once, after the last write.
    */
   open(since: number = this.#generation): { run: <T>(work: () => Promise<T>) => Promise<T>; close: () => void } {
-    const scope: Scope = { since, held: new Set() };
+    const scope: Scope = { since, held: new Set(), closed: false };
     return {
       run: (work) => this.#scopes.run(scope, work),
       close: () => {
+        scope.closed = true;
         for (const root of scope.held) this.#leave(root, scope);
         scope.held.clear();
       },
     };
   }
 
+  /**
+   * Run shared work that can outlive the scope that started it (a single-flight another caller may join) in a
+   * scope of its own. It is dated like its starter and holds the roots its starter holds, so an erase waits for it
+   * exactly as it waits for the starter, and it ends when the work does, not when the starter's request does.
+   */
+  async detach<T>(work: () => Promise<T>): Promise<T> {
+    const parent = this.#scopes.getStore();
+    const scope: Scope = { since: parent?.since ?? this.#generation, held: new Set(), closed: false };
+    if (parent !== undefined && !parent.closed) {
+      for (const root of parent.held) {
+        scope.held.add(root);
+        let holders = this.#holders.get(root);
+        if (holders === undefined) this.#holders.set(root, holders = new Set());
+        holders.add(scope);
+      }
+    }
+    try {
+      return await this.#scopes.run(scope, work);
+    } finally {
+      scope.closed = true;
+      for (const root of scope.held) this.#leave(root, scope);
+      scope.held.clear();
+    }
+  }
+
   /** Called before the current scope's writes to `root`. Throws `TenantFencedError` when they must not happen. */
   touch(root: string): void {
     const scope = this.#scopes.getStore();
     if (scope?.held.has(root) === true) return;
+    if (scope?.closed === true) throw new TenantFencedError();
     if (this.#fenced.has(root)) throw new TenantFencedError();
     if (scope === undefined) return;
     if ((this.#erased.get(root) ?? this.#floor) > scope.since) throw new TenantFencedError();
