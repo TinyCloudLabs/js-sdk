@@ -9,6 +9,7 @@ import { ed25519 } from "@noble/curves/ed25519";
 import { base58btc } from "multiformats/bases/base58";
 import { signLocationRecordV2, verifyLocationRecordV2, type LocationRecordV2 } from "@tinycloud/sdk-core";
 import type { TinyCloudWeb as TinyCloudWebType } from "../src/modules/tcw";
+import { signedBrowserSession } from "./fixtures/signed-browser-session";
 
 const { TinyCloudWeb } = require("../src/modules/tcw") as { TinyCloudWeb: typeof TinyCloudWebType };
 
@@ -178,4 +179,84 @@ test("repair on a third-party origin: needs-one, nothing signed; signed out: una
   (tcw as unknown as { _node: unknown })._node = undefined;
   expect(await tcw.inspectOwnerRegistryRecord()).toBe("unavailable");
   expect(await tcw.repairOwnerRegistryRecord()).toBe("unavailable");
+});
+
+async function restoredAtOne() {
+  const privateKey = generatePrivateKey();
+  const account = privateKeyToAccount(privateKey);
+  const persisted = await signedBrowserSession(undefined, privateKey.slice(2));
+  const request = mock(async ({ method }: { method: string }) => {
+    if (method === "eth_accounts") return [account.address];
+    if (method === "eth_chainId") return "0x1";
+    throw Object.assign(new Error(`Read-only provider: ${method}`), { code: 4200 });
+  });
+  const onRegistryPublishError = mock((_error: unknown) => {});
+  const save = mock(async () => {});
+  const tcw = new TinyCloudWeb({
+    ui: false,
+    provider: { request },
+    autoDiscoverLocalNode: false,
+    tinycloudHosts: [NODE.url],
+    tinycloudRegistryUrl: REGISTRY_URL,
+    sessionStorage: {
+      load: async () => ({ ...persisted, tinycloudHosts: [NODE.url] }),
+      save,
+      clear: async () => {},
+    },
+    onRegistryPublishError,
+  });
+  expect(await tcw.restoreSession(account.address)).toMatchObject({ status: "restored" });
+  request.mockClear();
+  return { tcw, account, request, onRegistryPublishError, save };
+}
+
+test("a restored owner can publish with a signer for this call and keep the same session", async () => {
+  const { tcw, account, request, save } = await restoredAtOne();
+  const session = tcw.session();
+  const cid = tcw.accountAuthorizationCid();
+  const signer = mock((message: string) => account.signMessage({ message }));
+
+  expect(await tcw.ensureOwnerRegistryRecord({ signer })).toBe("published");
+  expect(signer).toHaveBeenCalledTimes(1);
+  expect(request).not.toHaveBeenCalled();
+  expect(puts).toHaveLength(1);
+  expect(puts[0]!.subject).toBe(`did:pkh:eip155:1:${account.address}`);
+  expect(await verifyLocationRecordV2(puts[0]!)).toBe(true);
+  expect(tcw.session()).toEqual(session);
+  expect(tcw.accountAuthorizationCid()).toBe(cid);
+  expect(save).not.toHaveBeenCalled();
+});
+
+test("a refused publish does not retry or fall back to the wallet; a new call can publish", async () => {
+  const { tcw, account, request } = await restoredAtOne();
+  const signer = mock((message: string) => account.signMessage({ message })).mockRejectedValueOnce(
+    Object.assign(new Error("User rejected the request"), { code: 4001 }),
+  );
+
+  expect(await tcw.ensureOwnerRegistryRecord({ signer })).toBe("unavailable");
+  expect(signer).toHaveBeenCalledTimes(1);
+  expect(request).not.toHaveBeenCalled();
+  expect(puts).toHaveLength(0);
+
+  expect(await tcw.ensureOwnerRegistryRecord({ signer })).toBe("published");
+  expect(signer).toHaveBeenCalledTimes(2);
+  expect(puts).toHaveLength(1);
+});
+
+test("a restored read-only provider still cannot publish without an explicit signer", async () => {
+  const { tcw, onRegistryPublishError } = await restoredAtOne();
+
+  expect(await tcw.ensureOwnerRegistryRecord()).toBe("unavailable");
+  expect(onRegistryPublishError.mock.calls[0]?.[0]).toMatchObject({ code: 4200 });
+  expect(puts).toHaveLength(0);
+});
+
+test("a signer supplied by a third-party origin is not called", async () => {
+  const { tcw, account } = await restoredAtOne();
+  globals.window = { location: { origin: "https://chat.example.com" } };
+  const signer = mock((message: string) => account.signMessage({ message }));
+
+  expect(await tcw.ensureOwnerRegistryRecord({ signer })).toBe("needs-one");
+  expect(signer).not.toHaveBeenCalled();
+  expect(puts).toHaveLength(0);
 });
