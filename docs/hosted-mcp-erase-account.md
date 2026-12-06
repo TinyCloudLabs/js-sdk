@@ -89,102 +89,16 @@ Any change to the body, mode, case, challenge or origin invalidates the signatur
 
 ```bash
 ORIGIN=https://mcp.tinycloud.xyz
+ENDPOINT="$ORIGIN/operator/erase-account"
 KEY=<path to the private key matching TC_MCP_ERASE_OPERATOR_KEY>
 W=$(mktemp -d)
-cat > "$W/erase-account.cjs" <<'JS'
-"use strict";
-// Hosted MCP account erasure helper. Runs inside the mcp container: node - < erase-account.cjs
-// Prints tenant ids, paths and file counts only; never file contents or the state secret.
-const { createHmac } = require("node:crypto");
-const { existsSync, readdirSync, readFileSync, rmSync } = require("node:fs");
-const { join } = require("node:path");
-
-const fail = (message) => { console.error(`STOP: ${message}`); process.exit(1); };
-const STATE = process.env.TC_MCP_STATE_DIR || fail("TC_MCP_STATE_DIR is not set");
-const SURFACES = ["root", "chatgpt", "claude", "grok", "muse"];
-const ID = /^[0-9a-f]{64}$/;
-const DID = /^did:pkh:eip155:([1-9][0-9]*):(0x[0-9a-fA-F]{40})$/;
-const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
-const list = (name) => (process.env[name] || "").split("\n").map((v) => v.trim()).filter(Boolean);
-const canonical = (did) => {
-  const m = DID.exec(did);
-  if (!m) fail(`not an eip155 did:pkh: ${did}`);
-  return `did:pkh:eip155:${Number(m[1])}:${m[2].toLowerCase()}`;
-};
-const addressOf = (did) => (typeof did === "string" ? DID.exec(did.split("#", 1)[0])?.[2].toLowerCase() : undefined);
-const tenantsDir = (surface) => (surface === "root" ? join(STATE, "tenants") : join(STATE, surface, "tenants"));
-const nativeDir = join(STATE, "native-tenants");
-const readJson = (path) => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return undefined; } };
-const children = (dir) => (existsSync(dir) ? readdirSync(dir).filter((name) => ID.test(name)) : []);
-const countFiles = (dir) => readdirSync(dir, { withFileTypes: true, recursive: true }).filter((e) => e.isFile()).length;
-const ids = (name) => list(name).map((id) => (ID.test(id) ? id : fail(`${name} holds a value that is not a 64-hex id`)));
-const targets = () => {
-  const dirs = [
-    ...ids("ERASE_TENANT_IDS").flatMap((id) => SURFACES.map((s) => join(tenantsDir(s), id))),
-    ...ids("ERASE_NATIVE_IDS").map((id) => join(nativeDir, id)),
-  ];
-  return dirs.length > 0 ? dirs : fail("ERASE_TENANT_IDS and ERASE_NATIVE_IDS are both empty");
-};
-
-switch (process.env.ERASE_MODE) {
-  case "ids": {
-    const secret = process.env.TC_MCP_STATE_SECRET;
-    if (!secret || Buffer.byteLength(secret) < 32) fail("TC_MCP_STATE_SECRET is not set in this container");
-    const hmac = (value) => createHmac("sha256", secret).update(value).digest("hex");
-    if (list("ERASE_SUBJECTS").length + list("ERASE_DIDS").length === 0) fail("ERASE_SUBJECTS and ERASE_DIDS are both empty");
-    for (const subject of list("ERASE_SUBJECTS")) console.log(`tenant ${hmac(`tenant:${subject}`)}`);
-    for (const did of list("ERASE_DIDS")) console.log(`native ${hmac(`native-tenant:${canonical(did)}`)}`);
-    break;
-  }
-  case "find": {
-    const wanted = new Set(list("ERASE_ADDRESSES").map((a) => (ADDRESS.test(a) ? a.toLowerCase() : fail(`not a 0x address: ${a}`))));
-    if (wanted.size === 0) fail("ERASE_ADDRESSES is empty");
-    let scanned = 0;
-    for (const surface of SURFACES) {
-      for (const id of children(tenantsDir(surface))) {
-        scanned++;
-        const agent = join(tenantsDir(surface), id, ".tinycloud", "profiles", "agent");
-        const owners = [readJson(join(agent, "profile.json"))?.ownerDid];
-        const pending = join(agent, "pending");
-        if (existsSync(pending)) {
-          for (const file of readdirSync(pending)) {
-            if (file.endsWith(".json")) owners.push(...[readJson(join(pending, file))?.ownerDids].flat());
-          }
-        }
-        if (owners.some((did) => wanted.has(addressOf(did)))) console.log(`tenant ${id} (found on ${surface})`);
-      }
-    }
-    for (const id of children(nativeDir)) {
-      scanned++;
-      const grant = readJson(join(nativeDir, id, ".tinycloud", "native-grant.json"));
-      if (wanted.has(addressOf(grant?.ownerDid))) console.log(`native ${id}`);
-    }
-    console.log(`scanned ${scanned} tenant directories`);
-    break;
-  }
-  case "plan":
-  case "verify": {
-    let present = 0;
-    for (const dir of targets()) {
-      if (existsSync(dir)) { present++; console.log(`PRESENT files=${countFiles(dir)} ${dir}`); }
-      else console.log(`absent ${dir}`);
-    }
-    for (const surface of SURFACES) console.log(`count ${surface} tenants=${children(tenantsDir(surface)).length}`);
-    console.log(`count native-tenants=${children(nativeDir).length}`);
-    if (process.env.ERASE_MODE === "verify" && present > 0) fail(`${present} target directories still exist`);
-    break;
-  }
-  case "delete": {
-    if (process.env.ERASE_CONFIRM !== "delete") fail("set ERASE_CONFIRM=delete to delete");
-    for (const dir of targets()) {
-      if (!existsSync(dir)) { console.log(`absent ${dir}`); continue; }
-      rmSync(dir, { recursive: true, force: true });
-      console.log(`deleted ${dir}`);
-    }
-    break;
-  }
-  default:
-    fail("set ERASE_MODE to ids, find, plan, delete or verify");
+erase_call() {  # $1 = body file with exactly the bytes to send
+  CH=$(curl -fsS -H 'content-type: application/json' -d '{"mode":"challenge"}' "$ENDPOINT" | jq -r .challenge)
+  printf 'tinycloud-mcp-erase-account v1\norigin: %s\npath: /operator/erase-account\nmode: %s\ncase: %s\nchallenge: %s\nbody-sha256: %s\n' \
+    "$ORIGIN" "$(jq -r .mode "$1")" "$(jq -r .caseRef "$1")" "$CH" "$(sha256sum "$1" | cut -d' ' -f1)" > "$W/message"
+  ssh-keygen -Y sign -q -f "$KEY" -n tinycloud-mcp-erase-account@tinycloud.xyz "$W/message"
+  curl -sS -H 'content-type: application/json' -H "X-Erase-Challenge: $CH" \
+    -H "X-Erase-Signature: $(base64 -w0 "$W/message.sig")" --data-binary @"$1" "$ENDPOINT"
 }
 ```
 
@@ -198,11 +112,12 @@ For the wallet path use `"identity":"wallet"`, `"subjects":[]` and the verified 
 
 **Execute.** Send the same body with `"mode":"execute"` and `"planDigest":"<the preview's planDigest>"`, signed with a fresh challenge. The service:
 
-```bash
-# Email path: ids from OpenKey's subjects and owner DIDs.
-export ERASE_SUBJECTS='<sub 1>
-<sub 2>' ERASE_DIDS='did:pkh:eip155:1:0x…'
-erase ids
+1. checks the plan is still the previewed one: tenant names, files, and each file's identity and change time, from this running service (`409 erase_plan_stale` if anything differs, including a tenant recreated or a file rewritten, or a restart since the preview: preview again);
+2. stops new writers to those tenants and waits for work already writing to them (`503 erase_busy` if it does not finish in time: nothing was deleted, try again);
+3. reads the plan again and refuses to go on if it moved, or if any path is a symlink or leaves its fixed root (`409 erase_path_unsafe`);
+4. deletes each tenant directory (never a parent directory, the shared native service key, logs or any other person's tenant);
+5. forgets what the process held in memory for those tenants, and
+6. answers `200 {"status":"erased","complete":true}` only after every target is read back as absent and no tenant was left unattributed. If tenants were left alone as `ambiguous` or without an owner binding, the answer is `200 {"status":"targets_erased","complete":false}`: the named targets are gone, the case is not finished, and the ticket stays open. If any target remains, or any step failed after deleting began, the answer is `500 {"status":"partial"}` naming the surfaces left (`interrupted: true` when a step failed); do not tell the requester it is done. Run `preview` again to see what is left.
 
 Work that started before the erase (an approval collection, an approval poll, idle cleanup, a native grant being verified, a request in flight) cannot write after it. A request that arrives while the tenant is being erased gets `503` and can retry; the service keeps no record of the erased person and blocks no authorisation.
 
