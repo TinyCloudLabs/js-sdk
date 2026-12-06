@@ -23,7 +23,7 @@ import { courierGrantRequest, grantFromInput, installRefusing, isShortCode, noSp
 import { assertWaitKeepsSaved, completeApproval, DEFAULT_WAIT_MS, MAX_WAIT_MS, renewalLeaseFor, requestApproval, waitApproval } from './grant-request.js';
 import { approvalPhase, assertPendingReadable, clearPending, holdsApproval, loadPending, readApprovalEntry, stageOf } from './approval-phase.js';
 import {
-  artifactA, artifactWithDelegation, parseArtifact, peerRecordBody, validateArtifactIdentity,
+  artifactA, artifactWithDelegation, parseArtifact, peerDaysOf, peerRecordBody, validateArtifactIdentity,
 } from './pairing.js';
 import { assertPairCompletion, inboundGrant, issuePairDelegation, pairChallenge, pendingFromA, recordOutbound, signPairCompletion, verifyPairDelegation } from './pairing-flow.js';
 import {
@@ -33,7 +33,7 @@ import {
 } from './a2a.js';
 import { assertTaskFitsLimit, readTaskArtifact, type TaskArtifact } from './artifact.js';
 import { collectMessages, validateMessageSelection, renderMessageOutcomes, type MessageReadOutcome } from './message-read.js';
-import { clearLocalCaches, collectThread, diskOwnerSpaceIndex, diskThreadCache, partialReadText, peerReadError, recordOwnerSpaceWrite, type ThreadEntry } from './thread.js';
+import { clearLocalCaches, collectThread, diskOwnerSpaceIndex, diskThreadCache, partialReadText, peerReadWarning, recordOwnerSpaceWrite, type ThreadEntry } from './thread.js';
 import { commitReceipts, collectInbound, renderInboxText, writeOut } from './inbox.js';
 import { getJson, listAll, putCreate, putMatch, del } from './store.js';
 import { DEFAULT_ORDERS } from './orders.js';
@@ -292,7 +292,15 @@ async function collectApproval(profile: Profile, key: AgentKey, options: { expir
 async function finishInit(profile: Profile, host: string): Promise<void> {
   const active = await ctx();
   for (const peer of Object.values(active.profile.peers)) {
-    if (peer.status === 'paired' && interimLocalState(peer) === 'live') await renewOutbound(active, peer, true);
+    if (peer.status !== 'paired') continue;
+    const local = interimLocalState(peer);
+    if (local === 'live') await renewOutbound(active, peer, true);
+    else if (local === 'lapsed') {
+      // A pairing whose grant lapsed while approval was missing is re-issued now, unless the node shows it was revoked.
+      try { await renewOutbound(active, peer, true); } catch (error) {
+        console.error(`Courier couldn't restore access for ${oneLine(peer.handle)} (${oneLine(String(errInfo(error).code ?? 'error'), 40)}). Run \`${cmd(`pair renew ${oneLine(peer.handle)}`)}\` to try again.`);
+      }
+    }
   }
   printJson({ ok: true, profileDir: profileDir(), ownerDid: profile.ownerDid, courierDid: profile.courierDid, spaceId: profile.spaceId, host, grantExpiresAt: profile.grantExpiresAt });
 }
@@ -373,6 +381,7 @@ async function pairAccept(args: ParsedArgs) {
       label: art.from.label,
       spaceId: art.spaceId,
       theirHandleForMe: art.peer,
+      ...peerDaysOf(art),
     };
     const incoming = await verifyPairDelegation(node, profile, candidate, art.delegation!);
     Object.assign(peer, candidate);
@@ -392,6 +401,26 @@ async function pairAccept(args: ParsedArgs) {
   if (!peer) fail('unknown-peer', `No paired peer for "${art.callMe}".`);
   assertPairCompletion(peer, art);
   const binding = renewalBinding(profile, peer);
+  // A paired peer whose grant to us lapsed (never revoked) installs a renewal artifact in place: the new grant is
+  // verified exactly as at pairing, so no re-pairing is needed. A revoked or refused pairing still fails closed.
+  if (peer.status === 'paired' && peer.inbound && !peer.interim?.latchedAt && !peer.interim?.inboundRefusedAt
+    && !(Date.parse(peer.inbound.expiresAt) > Date.now())) {
+    const incoming = inboundGrant(await verifyPairDelegation(node, profile, peer, art.delegation!));
+    const lapsedAt = Date.parse(peer.inbound.expiresAt);
+    if (!(Date.parse(incoming.expiresAt) > Math.max(Number.isFinite(lapsedAt) ? lapsedAt : 0, Date.now()))) {
+      fail('stale-artifact', `Artifact C does not extend the expired inbound delegation for ${peer.handle}.`);
+    }
+    await withProfileTransaction(async (disk, save) => {
+      const stored = disk.peers[peer.handle];
+      if (renewalBinding(disk, stored) !== binding) fail('peer-changed', 'The pairing changed while Courier was renewing. Run the command again.');
+      assertInboundLive({ ...stored, inbound: incoming });
+      stored.inbound = incoming;
+      Object.assign(stored, peerDaysOf(art));
+      save();
+    });
+    printJson({ ok: true, paired: peer.handle, peerDid: peer.courierDid, peerSpace: peer.spaceId, delegationExpiresAt: incoming.expiresAt, restored: true });
+    return;
+  }
   const original = peer.status === 'paired' ? await currentInbound(node, profile, peer) : undefined;
   const incoming = inboundGrant(await verifyPairDelegation(node, profile, peer, art.delegation!, original));
   if (original) {
@@ -408,6 +437,7 @@ async function pairAccept(args: ParsedArgs) {
       assertInboundLive(stored, original.expiry);
       assertInboundLive(stored, new Date(incoming.expiresAt));
       stored.inbound = incoming;
+      Object.assign(stored, peerDaysOf(art));
       save();
     });
     printJson({ ok: true, paired: peer.handle, peerDid: peer.courierDid, peerSpace: peer.spaceId, delegationExpiresAt: incoming.expiresAt });
@@ -415,6 +445,7 @@ async function pairAccept(args: ParsedArgs) {
   }
   peer.inbound = incoming;
   peer.status = 'paired';
+  Object.assign(peer, peerDaysOf(art));
   saveProfile(profile);
   await writePeerRecord(node, peer);
   printJson({ ok: true, paired: peer.handle, peerDid: peer.courierDid, peerSpace: peer.spaceId, delegationExpiresAt: peer.inbound.expiresAt });
@@ -486,14 +517,19 @@ async function issueOutbound(active: Ctx, peer: StoredPeer, force: boolean, save
     console.error(`Courier couldn't extend access for ${oneLine(peer.handle)} yet. Their current access is unchanged.`);
     return undefined;
   }
-  if (result.state === 'lapsed') fail('peer-expired', `Sharing with ${oneLine(peer.handle)} has expired. A new pairing is required.`);
+  if (result.state === 'lapsed') fail('peer-expired', `Sharing with ${oneLine(peer.handle)} has expired and can't be restored here. A new pairing is required.`);
   if (result.state === 'revoked' || result.state === 'owner-revoked') fail('peer-revoked', `Sharing with ${oneLine(peer.handle)} was revoked. A new pairing is required.`);
-  if (result.state === 'unavailable') fail('renewal-unavailable', "Courier couldn't safely renew access, so your current access is unchanged. Try again later.");
+  if (result.state === 'unavailable') fail('renewal-unavailable', `Courier couldn't safely renew access (${result.reason ?? 'unavailable'}), so your current access is unchanged. Try again later.`);
   return result.delegation;
 }
 
 async function installInbound(active: Ctx, peer: StoredPeer): Promise<void> {
   if (!peer.inbound || !peer.theirHandleForMe) return;
+  if (!(Date.parse(peer.inbound.expiresAt) > Date.now())) {
+    // Its grant to us lapsed, so its renewal marker can't be read with it: the peer hands over a renewal artifact instead.
+    console.error(`${oneLine(peer.handle)}'s access to its messages for you has expired. Ask ${oneLine(peer.handle)} for a renewal artifact (\`pair renew ${oneLine(peer.theirHandleForMe)} --renew-artifact\` on its side), then run \`${cmd('pair accept --stdin')}\`.`);
+    return;
+  }
   await peerKv(active.node, active.profile, peer);
 }
 
@@ -617,7 +653,7 @@ export async function cmdInbox(args: ParsedArgs) {
   };
   const status = output.notifications.length ? `\nRecent notifications (delivery receipts may already be current):\n${output.notifications.map(n => `${n.title}: ${n.body}`).join('\n')}\n` : '';
   await writeOut(args.has('json') ? JSON.stringify(output, null, 2) + '\n' : renderInboxText(collection.items, collection.errors) + status);
-  for (const error of collection.errors) console.error(`Warning: ${peerReadError(error.peer).message}`);
+  for (const error of collection.errors) console.error(`Warning: ${peerReadWarning(error)}`);
   if (!args.has('peek')) await commitReceipts(node.kv, collection.pending);
 }
 
@@ -665,7 +701,7 @@ export async function cmdRead(args: ParsedArgs) {
   } else {
     await writeOut(renderThreadText(threadId, result.entries) + partialReadText('Thread', result.errors) + (result.outcomes ? renderMessageOutcomes(args.get('peer')!, result.outcomes) : ''));
   }
-  for (const error of result.errors) console.error(`Warning: ${peerReadError(error.peer).message}`);
+  for (const error of result.errors) console.error(`Warning: ${peerReadWarning(error)}`);
 }
 
 export function renderThreadText(threadId: string, entries: readonly ThreadEntry[]): string {

@@ -137,7 +137,8 @@ function lifecycleFixture() {
       counts.sign++;
       assert.equal(audience, peer.courierDid);
       assert.equal(options.requireActivation, true);
-      assert.equal(options.expiry, 30 * DAY);
+      // The fixture peer signs 30-day grants (a 0.10 peer): it is renewed for 30 days less the clock-skew margin.
+      assert.equal(options.expiry, 30 * DAY - 5 * 60_000);
       nodeRecord = { ...structuredClone(nodeRecord), cid: 'new', parents: [parent.cid], notBefore: new Date(at), expiresAt: new Date(at + 20 * DAY) };
       records.push(nodeRecord);
       return { delegation: portable(nodeRecord, parent.cid) };

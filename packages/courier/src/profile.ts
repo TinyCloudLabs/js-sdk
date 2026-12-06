@@ -50,6 +50,8 @@ export interface StoredPeer {
   /** Guided pairing is restricted to this one thread, never the peer's other chats. */
   sessionId?: string;
   pairedAt: string;
+  /** The longest peer grant this peer said it accepts (its artifacts and renewal markers); absent for Courier 0.10 and earlier. */
+  peerDelegationDays?: number;
 }
 
 export interface Profile {

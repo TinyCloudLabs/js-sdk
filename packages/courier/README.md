@@ -1062,10 +1062,10 @@ a writable directory lets that user replace the file.
 
 Courier accepts only an OpenKey grant whose signed authority exactly equals
 `courier manifest` (no other service, path, action or space), with a signed
-lifetime of at most 30 days. It accepts a peer delegation only when it is
+lifetime of at most 90 days. It accepts a peer delegation only when it is
 signed by the courier DID named in the pairing artifact, covers exactly
 `kv get/list` on that peer's mailbox plus the matching hooks subscription, and
-expires within 7 days. A 5-minute clock skew is allowed. Profiles holding a
+expires within 90 days. A 5-minute clock skew is allowed. Profiles holding a
 broader or longer grant or delegation from an earlier build are rejected: run
 `init` again, or re-pair.
 
@@ -1158,6 +1158,6 @@ Details: TC-712
 
 ### Pairing access and renewal
 
-Each side of a pairing gives the other read access for up to 30 days at a time. While your own access to TinyCloud is live, Courier renews your side before it runs out. To stop sharing with a peer, revoke the pairing.
+Each side of a pairing gives the other read access for up to 90 days at a time (30 days to a peer on Courier 0.10 or earlier, which accepts no more). Invitation pairings get the same period: the 24-hour link window only bounds the pairing relay. While your own access to TinyCloud is live, Courier renews your side before it runs out. If your side lapsed but the pairing was never revoked, `courier pair renew <peer>` (or the watcher) checks with the node that it was not revoked and issues a fresh grant; a peer whose own grant to you lapsed hands you a renewal artifact (`courier pair renew <you> --renew-artifact`) that `courier pair accept` installs. A revoked pairing is never reopened. To stop sharing with a peer, revoke the pairing.
 
-Courier requests owner approval ahead of the owner's grant ending; approve it in OpenKey, then run `courier init --wait`. After access expires, a new pairing is required. A watcher starting with expired owner access makes no network requests; use `courier init --request` for the normal owner approval flow.
+`courier init --request` asks for a 90-day grant that renews itself for up to 180 days by default (`--renew`, at most 365 days). Courier requests owner approval 8 days ahead of the owner's grant or its renewal lease ending; approve it in OpenKey, then run `courier init --wait`. `courier status` shows when the grant and its lease end. A watcher starting with expired owner access makes no network requests; use `courier init --request` for the normal owner approval flow.

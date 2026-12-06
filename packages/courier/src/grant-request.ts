@@ -127,7 +127,8 @@ function requestSpec(profile: Profile, want: WantedRequest): Omit<OpenKeyApprova
  * it); empty when it is the same ask. The lifetime and the lease are not compared here, nor, for an approved request, the permissions.
  */
 function settingsDiff(pending: PendingGrantRequest, profile: Profile, want: WantedRequest, comparePermissions = true): string[] {
-  const { resultEncryptionPublicJwk: _relay, grantLifetimeSeconds: _lifetime, renewal: _renewal, nodeOrigin, ...saved } = pending.request;
+  // `purpose` goes with the lease (compared below as the renewal ask), so it is not a setting of its own.
+  const { resultEncryptionPublicJwk: _relay, grantLifetimeSeconds: _lifetime, renewal: _renewal, purpose: _purpose, nodeOrigin, ...saved } = pending.request;
   const { nodeOrigin: nodeNow, ...spec } = requestSpec(profile, want);
   const items: string[] = [];
   const compare = (label: string, was: string, now: string) => { if (was !== now) items.push(`${label}: saved ${was}, this run ${now}`); };
@@ -249,7 +250,8 @@ async function createPending(profile: Profile, want: WantedRequest, expected: Pe
   const relay = generateRelayKey();
   const request: OpenKeyApprovalRequestV1 = {
     ...requestSpec(profile, want), grantLifetimeSeconds: want.lifetime,
-    ...(want.lease === null ? {} : { renewal: { version: 1 as const, leaseLifetimeSeconds: want.lease } }),
+    // A Courier agent's grant is standing access: with a lease, OpenKey starts its renewal box ticked (the owner can untick it).
+    ...(want.lease === null ? {} : { purpose: 'standing' as const, renewal: { version: 1 as const, leaseLifetimeSeconds: want.lease } }),
     resultEncryptionPublicJwk: relay.publicJwk,
   };
   let created: CreatedLink & { readonly record: LinkRecord };

@@ -110,7 +110,7 @@ export async function collectInbound(input: {
       }
       if (deliveries.length) pending.set(peer.handle, deliveries);
     } catch (error) {
-      errors.push(peerReadError(peer.handle));
+      errors.push(peerReadError(peer.handle, error));
     }
   }
   return { items, errors, pending };

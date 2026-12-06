@@ -37029,8 +37029,9 @@ init_constants();
 init_raw_encryption();
 init_errors();
 init_scoped_login();
-var DEFAULT_RENEWAL_LEASE_SECONDS = 30 * 86400;
-var MAX_RENEWAL_LEASE_SECONDS = 90 * 86400;
+var DEFAULT_RENEWAL_LEASE_SECONDS = 90 * 86400;
+var MAX_RENEWAL_LEASE_SECONDS = 365 * 86400;
+var SENSITIVE_MAX_RENEWAL_LEASE_SECONDS = 30 * 86400;
 function withoutDefaultRenewal(permissions) {
   return permissions.some((entry) => entry.service === ENCRYPTION_PERMISSION_SERVICE || entry.service === "encryption" || isSecretsSpacePermission(entry));
 }
@@ -37046,6 +37047,14 @@ function parseRenewOption(value4) {
     throw new CLIError("INVALID_RENEW", `--renew must be a duration of at most ${MAX_RENEWAL_LEASE_SECONDS / 86400} days (${MAX_RENEWAL_LEASE_SECONDS / 86400}d).`, ExitCode.USAGE_ERROR);
   }
   return seconds;
+}
+function renewalChoiceFor(choice, permissions) {
+  if (!withoutDefaultRenewal(permissions)) return choice;
+  if (typeof choice === "number" && choice > SENSITIVE_MAX_RENEWAL_LEASE_SECONDS) {
+    const days = SENSITIVE_MAX_RENEWAL_LEASE_SECONDS / 86400;
+    throw new CLIError("INVALID_RENEW", `--renew beside encryption or secrets permissions can be at most ${days} days (${days}d).`, ExitCode.USAGE_ERROR);
+  }
+  return choice ?? false;
 }
 function renewalLeaseFor(choice, grantSeconds) {
   if (choice === false) return void 0;
@@ -38977,7 +38986,7 @@ async function finishProfileLogout(ctx, options = {}) {
 function registerAuthCommand(program, options) {
   const auth = program.command("auth").description("Authentication management");
   registerAuthGrantsCommand(auth, { openKeyAcquisition: options?.openKeyAcquisition });
-  auth.command("login").description("Authenticate with TinyCloud").option("--device", "Approve on another device, such as a phone, through OpenKey. Needs a KV-scoped --manifest. It can ask for decrypt on the default network, which covers every encrypted item in it. Secrets and SQL need browser or --paste login.").option("--paste", "Use manual paste mode; OpenKey return codes expire after 5 minutes").option("--no-popup", "Print the OpenKey URL without opening a browser").option("--method <method>", "Authentication method: local or openkey").option("--manifest <fileOrBase64>", `Request only this manifest's permissions (one space, plus raw encryption network entries such as a secrets decrypt grant); ${SHARE_PUBLISHING_MANIFEST_REF} covers \`${CLI_NAME21} share publish\``).option("--expiry <duration>", `OpenKey session lifetime, e.g. 1h or 7d (with --manifest: default 1h, or 7d for ${SHARE_PUBLISHING_MANIFEST_REF} so Share links keep their 7-day life; device login: at most 30d, default 30d)`).option("--renew <duration>", "Ask the owner to let this sign-in renew itself for up to this long after approval, for example 30d. Default 30d, or none when the sign-in asks for encryption or secrets permissions. Must be longer than --expiry and at most 90d. The owner can approve it without renewal.").option("--no-renew", "Ask for a sign-in that ends at its --expiry, with no renewal").option("--owner <did>", "Sign in as this owner (did:pkh:eip155:CHAIN:ADDRESS): OpenKey preselects that key, e.g. one that is not the account's primary key, and an approval by any other identity is refused. With --manifest, also names the secrets owner for a manifest's `secrets` on a profile with no recorded owner").option("--replace-session", "Scoped or device login: replace this profile's live session even though the new scope would narrow, change or shorten it (prefer a new profile)").option("--force", "Replica-enabled OpenKey login: replace the stored session key even when recorded shares could not be checked or hold unexpired shares that need the current key").option("--keys <folder>", "Also let this sign-in create and use encryption keys in this folder (for example `qa`). The node must support named keys. With OpenKey, the first time on a profile also needs `--owner`.").option("--replication-prefix <prefix>", "Add replication get+sync authority for a folder prefix ending in /, or root (repeatable)", (prefix, values = []) => [...values, prefix]).option("--replication-allow-secrets", "Allow replication of secret material (network-wide decrypt warning)").action(async (options2, cmd) => {
+  auth.command("login").description("Authenticate with TinyCloud").option("--device", "Approve on another device, such as a phone, through OpenKey. Needs a KV-scoped --manifest. It can ask for decrypt on the default network, which covers every encrypted item in it. Secrets and SQL need browser or --paste login.").option("--paste", "Use manual paste mode; OpenKey return codes expire after 5 minutes").option("--no-popup", "Print the OpenKey URL without opening a browser").option("--method <method>", "Authentication method: local or openkey").option("--manifest <fileOrBase64>", `Request only this manifest's permissions (one space, plus raw encryption network entries such as a secrets decrypt grant); ${SHARE_PUBLISHING_MANIFEST_REF} covers \`${CLI_NAME21} share publish\``).option("--expiry <duration>", `OpenKey session lifetime, e.g. 1h or 7d (with --manifest: default 1h, or 7d for ${SHARE_PUBLISHING_MANIFEST_REF} so Share links keep their 7-day life; device login: at most 30d, default 30d)`).option("--renew <duration>", "Ask the owner to let this sign-in renew itself for up to this long after approval, for example 90d. Default 90d, or none when the sign-in asks for encryption or secrets permissions. Must be longer than --expiry and at most 365d (at most 30d beside encryption or secrets permissions). The owner can approve it without renewal.").option("--no-renew", "Ask for a sign-in that ends at its --expiry, with no renewal").option("--owner <did>", "Sign in as this owner (did:pkh:eip155:CHAIN:ADDRESS): OpenKey preselects that key, e.g. one that is not the account's primary key, and an approval by any other identity is refused. With --manifest, also names the secrets owner for a manifest's `secrets` on a profile with no recorded owner").option("--replace-session", "Scoped or device login: replace this profile's live session even though the new scope would narrow, change or shorten it (prefer a new profile)").option("--force", "Replica-enabled OpenKey login: replace the stored session key even when recorded shares could not be checked or hold unexpired shares that need the current key").option("--keys <folder>", "Also let this sign-in create and use encryption keys in this folder (for example `qa`). The node must support named keys. With OpenKey, the first time on a profile also needs `--owner`.").option("--replication-prefix <prefix>", "Add replication get+sync authority for a folder prefix ending in /, or root (repeatable)", (prefix, values = []) => [...values, prefix]).option("--replication-allow-secrets", "Allow replication of secret material (network-wide decrypt warning)").action(async (options2, cmd) => {
     try {
       if (options2.device && options2.paste) {
         throw new CLIError("INVALID_ARGUMENT", "--device and --paste are mutually exclusive.", ExitCode.USAGE_ERROR);
@@ -40924,7 +40933,7 @@ async function refreshOpenKeySession(profileName2, host, options = {}) {
   if (!approvalRequestPath && typeof options.renew === "number") {
     throw new CLIError("INVALID_ARGUMENT", "--renew needs OpenKey sign-in through an approval link: it can't be used with --paste, --keys or --replication-prefix.", ExitCode.USAGE_ERROR);
   }
-  const renewalLeaseSeconds = approvalRequestPath ? renewalLeaseFor(options.renew ?? (withoutDefaultRenewal(permissions ?? ownerLoginPermissions(expectedOwner)) ? false : void 0), grantLifetimeSeconds(openKeyExpiry)) : void 0;
+  const renewalLeaseSeconds = approvalRequestPath ? renewalLeaseFor(renewalChoiceFor(options.renew, permissions ?? ownerLoginPermissions(expectedOwner)), grantLifetimeSeconds(openKeyExpiry)) : void 0;
   if (permissions !== void 0 && options.replaceSession !== true) {
     const estimatedExpiry = expiry === void 0 || plainPasteLink ? void 0 : new Date(Date.now() + expiry.durationMs).toISOString();
     assertSessionReplaceable(profileName2, snapshot, expectedOwner, permissions, estimatedExpiry);
@@ -48184,7 +48193,7 @@ init_scoped_login();
 init_session_expired();
 init_approval_request();
 init_approval_wait();
-import { CLI_NAME as CLI_NAME30 } from "@tinycloud/operations/cli-name";
+import { CLI_NAME as CLI_NAME31 } from "@tinycloud/operations/cli-name";
 
 // src/auth/onboarding-handoff.ts
 import { createHash as createHash8 } from "crypto";
@@ -54637,11 +54646,13 @@ async function onboardingHandoff(permissions, approvalCid, authenticatedNode2) {
 init_errors();
 init_constants();
 init_duration();
+import { CLI_NAME as CLI_NAME30 } from "@tinycloud/operations/cli-name";
 var kv = (space, path, actions) => ({ service: "tinycloud.kv", space, path, actions: actions.map((a) => `tinycloud.kv/${a}`) });
 var sql = (path, actions = ["read", "write"]) => ({ service: "tinycloud.sql", space: "applications", path, actions: actions.map((a) => `tinycloud.sql/${a}`) });
 var ONBOARD_EXPIRY = "7d";
 var GRANT_EXPIRY = "30d";
 var FEED_GRANT_EXPIRY = "7d";
+var COURIER_NEXT_STEP = `${CLI_NAME30} courier init --request`;
 var MAX_EXPIRY_MS = 30 * 24 * 60 * 60 * 1e3;
 function parseOnboardExpiry(raw) {
   if (raw === void 0) return void 0;
@@ -54657,10 +54668,13 @@ function parseOnboardExpiry(raw) {
   return { expiry, words: `${match[1]} ${unit}${match[1] === "1" ? "" : "s"}` };
 }
 function onboardingPlan(selector = "apps", expiryOption) {
-  const tasks = [...new Set(selector.split(",").map((s) => s.trim()))].sort();
-  if (!tasks.length || tasks.some((task) => task !== "apps" && task !== "feed")) {
-    throw new CLIError("INVALID_ONBOARD_TASK", "--with accepts apps, feed or apps,feed.", ExitCode.USAGE_ERROR);
+  const selected = [...new Set(selector.split(",").map((s) => s.trim()))];
+  if (!selected.length || selected.some((task) => task !== "apps" && task !== "feed" && task !== "courier")) {
+    throw new CLIError("INVALID_ONBOARD_TASK", "--with accepts apps, feed, courier, or a comma-separated list of them such as apps,feed or apps,courier.", ExitCode.USAGE_ERROR);
   }
+  const courier = selected.includes("courier");
+  const scoped = selected.filter((task) => task !== "courier");
+  const tasks = (scoped.length ? scoped : ["apps"]).sort();
   const feedOnly = tasks.length === 1 && tasks[0] === "feed";
   const requested = parseOnboardExpiry(expiryOption);
   const expiry = requested?.expiry ?? ONBOARD_EXPIRY;
@@ -54688,7 +54702,8 @@ function onboardingPlan(selector = "apps", expiryOption) {
     finiteAsks: `${line(lifetime)}.`,
     expiry,
     ...renewalLeaseSeconds === void 0 ? {} : { renewalLeaseSeconds },
-    grant: { asks: `${line(grantLifetime)}.`, expiry: grantExpiry }
+    grant: { asks: `${line(grantLifetime)}.`, expiry: grantExpiry },
+    ...courier ? { next: COURIER_NEXT_STEP } : {}
   };
 }
 
@@ -54701,7 +54716,7 @@ init_sdk();
 init_errors();
 init_formatter();
 function registerOnboardCommand(program) {
-  program.command("onboard").description("Sets up this computer with its owner's OpenKey approval: a 7-day starting grant that renews for up to 30 days (with --with feed, only what the Feed needs). Prints a short approval link, then collects, checks and saves the result. An interrupted run resumes when the same command runs again.").option("--with <tasks>", "Tasks to authorize: apps (default), feed (the Feed only) or apps,feed (keeps the account listing that apps needs)").option("--expiry <duration>", "How long the approval lasts: a number and m, h, d or w, at most 30d. Default 7d, renewing for up to 30 days unless the owner approves without renewal; at 30d there is no renewal").option("--code <code>", "Manual fallback return code only; automatic short-link approvals do not produce a code").option("--timeout <duration>", APPROVAL_TIMEOUT_OPTION_DESCRIPTION).action(async (options, cmd) => {
+  program.command("onboard").description("Sets up this computer with its owner's OpenKey approval: a 7-day starting grant that renews for up to 90 days (with --with feed, only what the Feed needs). Prints a short approval link, then collects, checks and saves the result. An interrupted run resumes when the same command runs again.").option("--with <tasks>", "Tasks to authorize: apps (default), feed (the Feed only) or apps,feed (keeps the account listing that apps needs). Add courier (courier, apps,courier or feed,courier) to be shown the next step, courier init --request; it adds no permissions here").option("--expiry <duration>", "How long the approval lasts: a number and m, h, d or w, at most 30d. Default 7d; every lifetime renews for up to 90 days unless the owner approves without renewal").option("--code <code>", "Manual fallback return code only; automatic short-link approvals do not produce a code").option("--timeout <duration>", APPROVAL_TIMEOUT_OPTION_DESCRIPTION).action(async (options, cmd) => {
     try {
       const plan = onboardingPlan(options.with, options.expiry);
       const { permissions } = plan;
@@ -54721,7 +54736,7 @@ function registerOnboardCommand(program) {
       if (resolveProfilePosture(profile) !== "owner-openkey") {
         throw new CLIError(
           "PROFILE_NOT_ONBOARDABLE",
-          `Profile "${ctx.profile}" doesn't sign in with OpenKey, so onboarding can't use it. Run \`${CLI_NAME30} --profile <new name> onboard\` instead.`,
+          `Profile "${ctx.profile}" doesn't sign in with OpenKey, so onboarding can't use it. Run \`${CLI_NAME31} --profile <new name> onboard\` instead.`,
           ExitCode.USAGE_ERROR
         );
       }
@@ -54834,10 +54849,13 @@ ${deadlineMs === void 0 ? "\nWaiting for approval. Re-run this command after an 
         host: ctx.host,
         granted: [...new Set(permissions.map((p) => p.space))].map((space) => ({ space, asks })),
         expiresAt: storedSessionState(session, profile).expiresAt,
-        handoff
+        handoff,
+        ...plan.next === void 0 ? {} : { next: plan.next }
       }, () => `Onboarded: profile ${ctx.profile} acts for ${profile.ownerDid ?? "the owner"}.
   ${asks}
 ${"url" in handoff ? handoff.url : handoff.message}`);
+      if (plan.next !== void 0) process.stderr.write(`Next: run \`${plan.next}\` to ask the owner for Courier's own access.
+`);
     } catch (error) {
       return handleError(error);
     }
@@ -54852,7 +54870,7 @@ init_constants();
 init_local_key();
 init_theme();
 init_types();
-import { CLI_NAME as CLI_NAME31 } from "@tinycloud/operations/cli-name";
+import { CLI_NAME as CLI_NAME32 } from "@tinycloud/operations/cli-name";
 import { createInterface as createInterface6 } from "readline";
 function registerProfileCommand(program) {
   const profile = program.command("profile").description("Profile management");
@@ -55033,9 +55051,9 @@ profile at command time. Precedence for every kv/sql command:
   explicit --space flag  >  profile defaultSpace  >  primary space.
 
 Examples:
-  $ ${CLI_NAME31} profile set-default-space applications
-  $ ${CLI_NAME31} profile set-default-space applications --profile cli-test
-  $ ${CLI_NAME31} profile set-default-space --unset
+  $ ${CLI_NAME32} profile set-default-space applications
+  $ ${CLI_NAME32} profile set-default-space applications --profile cli-test
+  $ ${CLI_NAME32} profile set-default-space --unset
 `).action(async (name, options, cmd) => {
     try {
       const globalOpts = cmd.optsWithGlobals();
@@ -55047,7 +55065,7 @@ Examples:
       if (!options.unset && (name === void 0 || name === "")) {
         throw new CLIError(
           "USAGE_ERROR",
-          `Provide a space name (e.g. \`${CLI_NAME31} profile set-default-space applications\`) or pass --unset.`,
+          `Provide a space name (e.g. \`${CLI_NAME32} profile set-default-space applications\`) or pass --unset.`,
           ExitCode.USAGE_ERROR
         );
       }
@@ -55106,7 +55124,7 @@ function parseOperatorType(raw) {
 
 // src/commands/replica.ts
 init_profile_replicas();
-import { CLI_NAME as CLI_NAME32 } from "@tinycloud/operations/cli-name";
+import { CLI_NAME as CLI_NAME33 } from "@tinycloud/operations/cli-name";
 import { randomBytes as randomBytes8 } from "crypto";
 import { constants as fsConstants12 } from "fs";
 import { mkdir as mkdir7, open as open19, readdir as readdir6, rename as rename5, unlink as unlink6, lstat as lstat11 } from "fs/promises";
@@ -55248,11 +55266,11 @@ var EXIT_BY_CODE = {
 var READ_FAILURE = {
   absent: { code: "KEY_ABSENT", exit: ExitCode.NOT_FOUND, what: "is not in the replica (the replica covers its whole prefix)" },
   deleted: { code: "KEY_DELETED", exit: ExitCode.NOT_FOUND, what: "was deleted at the source" },
-  content_missing: { code: "CONTENT_MISSING", exit: ExitCode.NOT_FOUND, what: `is known but its content has not been fetched yet; run ${CLI_NAME32} replica sync` },
+  content_missing: { code: "CONTENT_MISSING", exit: ExitCode.NOT_FOUND, what: `is known but its content has not been fetched yet; run ${CLI_NAME33} replica sync` },
   coverage_incomplete: {
     code: "COVERAGE_INCOMPLETE",
     exit: ExitCode.NOT_FOUND,
-    what: `is not in the replica, which has not finished its first sync; run ${CLI_NAME32} replica sync`
+    what: `is not in the replica, which has not finished its first sync; run ${CLI_NAME33} replica sync`
   },
   not_covered: { code: "NOT_COVERED", exit: ExitCode.USAGE_ERROR, what: "is outside the replica's prefix" }
 };
@@ -55370,7 +55388,7 @@ async function existingReplicaName(profile, option) {
   const names = await replicaNames(profile);
   if (names.length === 1) return names[0];
   if (names.length === 0) {
-    throw new ReplicaError(ReplicaErrorCode.NOT_FOUND, `Profile "${profile}" has no replicas. Create one with: ${CLI_NAME32} replica sync --prefix <prefix>`);
+    throw new ReplicaError(ReplicaErrorCode.NOT_FOUND, `Profile "${profile}" has no replicas. Create one with: ${CLI_NAME33} replica sync --prefix <prefix>`);
   }
   throw new CLIError("USAGE_ERROR", `Profile "${profile}" has several replicas (${names.join(", ")}); pass --replica <name>.`, ExitCode.USAGE_ERROR);
 }
@@ -55478,9 +55496,9 @@ async function storedGrants(profile) {
 function grantHint(space, prefix) {
   return [
     "A replica needs a device grant with get and sync on its prefix:",
-    `  device: ${CLI_NAME32} auth request --cap tinycloud.kv:${space}:${prefix}:get,list,metadata,sync --expiry 30d --emit req.json`,
-    `  owner:  ${CLI_NAME32} auth grant req.json > grant.json`,
-    `  device: ${CLI_NAME32} auth import grant.json`
+    `  device: ${CLI_NAME33} auth request --cap tinycloud.kv:${space}:${prefix}:get,list,metadata,sync --expiry 30d --emit req.json`,
+    `  owner:  ${CLI_NAME33} auth grant req.json > grant.json`,
+    `  device: ${CLI_NAME33} auth import grant.json`
   ].join("\n");
 }
 function resolveSpace(input, prefix, grants) {
@@ -55571,7 +55589,7 @@ function describeStatus(status) {
     formatField("Size", formatBytes(status.bytes)),
     formatField("Grant", status.device.delegationCid),
     formatField("Last error", status.lastError ? `${status.lastError.code}: ${status.lastError.message}` : null),
-    formatField("Purge", status.purgePending ? `incomplete: content files remain; the next ${CLI_NAME32} replica command retries` : null)
+    formatField("Purge", status.purgePending ? `incomplete: content files remain; the next ${CLI_NAME33} replica command retries` : null)
   ].join("\n");
 }
 async function writeFileAtomic(path, bytes) {
@@ -55735,7 +55753,7 @@ or coverage incomplete; 5 grant expired, revoked or not yet valid; 6 network;
     (options, cmd) => run(async () => {
       const profile = await profileName(cmd);
       if (options.purge) {
-        throw new CLIError("REPORT_READ_ONLY", `Replica report is read-only. To remove a named local replica, run ${CLI_NAME32} replica reset --replica <name> --purge; flag-owned purge has no equivalent yet (TC-1309).`, ExitCode.USAGE_ERROR);
+        throw new CLIError("REPORT_READ_ONLY", `Replica report is read-only. To remove a named local replica, run ${CLI_NAME33} replica reset --replica <name> --purge; flag-owned purge has no equivalent yet (TC-1309).`, ExitCode.USAGE_ERROR);
       }
       if (options.clearPending) {
         throw new CLIError("REPORT_READ_ONLY", "Clearing pending replica writes has no equivalent yet; see TC-1309 for a safe replacement command.", ExitCode.USAGE_ERROR);
@@ -55837,7 +55855,7 @@ or coverage incomplete; 5 grant expired, revoked or not yet valid; 6 network;
               if (differs !== void 0) {
                 throw new ReplicaError(
                   ReplicaErrorCode.CONFIG_MISMATCH,
-                  `Replica ${name} already follows ${differs}. Use another --replica name, or ${CLI_NAME32} replica reset --replica ${name} --purge first.`
+                  `Replica ${name} already follows ${differs}. Use another --replica name, or ${CLI_NAME33} replica reset --replica ${name} --purge first.`
                 );
               }
             }
@@ -56195,7 +56213,7 @@ Saved: ${ageCount} ${ageUnit}${ageCount === 1 ? "" : "s"} ago
 }
 
 // src/commands/secrets.ts
-import { CLI_NAME as CLI_NAME34 } from "@tinycloud/operations/cli-name";
+import { CLI_NAME as CLI_NAME35 } from "@tinycloud/operations/cli-name";
 import { readFile as readFile18 } from "fs/promises";
 import { join as join30 } from "path";
 import { constants as osConstants, homedir as homedir4, hostname, userInfo as userInfo2 } from "os";
@@ -56484,7 +56502,7 @@ init_safe_text();
 // src/lib/secrets-wait.ts
 init_constants();
 init_errors();
-import { CLI_NAME as CLI_NAME33 } from "@tinycloud/operations/cli-name";
+import { CLI_NAME as CLI_NAME34 } from "@tinycloud/operations/cli-name";
 var WAIT_BACKOFF_MS = [3e3, 4500, 6750, 10125];
 var WAIT_STEADY_INTERVAL_MS = 15e3;
 var DEFAULT_WAIT_TIMEOUT = "5m";
@@ -56492,7 +56510,7 @@ var MAX_WAIT_TIMEOUT_MS = 9 * 6e4;
 var MAX_CONSECUTIVE_FAILURES = 5;
 var TIMEOUT_RE = /^(0|\d+s|\d+m)$/;
 var RETRYABLE_STATUS_ERRORS = { NODE_UNREACHABLE: true, NODE_ERROR: true };
-var EXPLICIT_KEY_HINT = `${CLI_NAME33} secrets wait never signs in, and an explicit private key has no stored session. Use a local profile signed in once with ${CLI_NAME33} --profile <profile> auth login --method local, without TC_PRIVATE_KEY.`;
+var EXPLICIT_KEY_HINT = `${CLI_NAME34} secrets wait never signs in, and an explicit private key has no stored session. Use a local profile signed in once with ${CLI_NAME34} --profile <profile> auth login --method local, without TC_PRIVATE_KEY.`;
 function abortableSleep(ms2, signal) {
   return new Promise((resolve23) => {
     if (signal.aborted) {
@@ -56528,7 +56546,7 @@ async function runSecretsWait(request, deps) {
   let step = 0;
   const cancelled = () => new CLIError(
     "CANCELLED",
-    `Interrupted: ${CLI_NAME33} secrets wait stopped before the secrets were ready.`,
+    `Interrupted: ${CLI_NAME34} secrets wait stopped before the secrets were ready.`,
     ExitCode.CANCELLED,
     progress === void 0 ? {} : { progress }
   );
@@ -56672,13 +56690,13 @@ function statusError(error, profile, warnings) {
   if (error.code === "AUTH_REQUIRED" || error.code === "SESSION_NOT_FOUND") {
     const recovery = recoveryOf(error, "sign_in");
     if (recovery !== void 0) {
-      const hint = recovery.command !== void 0 ? `Sign in once with: ${recovery.command}, then retry.` : `Sign in to profile "${profile}" once with ${CLI_NAME33} auth login, then retry.`;
+      const hint = recovery.command !== void 0 ? `Sign in once with: ${recovery.command}, then retry.` : `Sign in to profile "${profile}" once with ${CLI_NAME34} auth login, then retry.`;
       return new CLIError("AUTH_REQUIRED", error.message, ExitCode.AUTH_REQUIRED, { hint, recovery, ...extra });
     }
   }
   if (error.code === "PROFILE_MIGRATION_REQUIRED") {
     const recovery = recoveryOf(error, "complete_migration");
-    const hint = recovery?.command !== void 0 ? `Run ${recovery.command} once to finish this profile's one-time upgrade, then retry wait.` : `Run ${CLI_NAME33} auth caps once with profile "${profile}" to finish its one-time upgrade, then retry wait.`;
+    const hint = recovery?.command !== void 0 ? `Run ${recovery.command} once to finish this profile's one-time upgrade, then retry wait.` : `Run ${CLI_NAME34} auth caps once with profile "${profile}" to finish its one-time upgrade, then retry wait.`;
     return new CLIError("PROFILE_MIGRATION_REQUIRED", error.message, ExitCode.ERROR, {
       hint,
       ...recovery === void 0 ? {} : { recovery },
@@ -56992,7 +57010,7 @@ async function runSecretOperation(params) {
 }
 function assertOwnerApprovalPossible(profileName2, profile, action, name, missing = []) {
   if (profile.authMethod !== "openkey" || process.stdin.isTTY || process.stderr.isTTY) return;
-  const command = `${CLI_NAME34} secrets ${action === "del" ? "delete" : action}${name ? ` ${name}` : ""}`;
+  const command = `${CLI_NAME35} secrets ${action === "del" ? "delete" : action}${name ? ` ${name}` : ""}`;
   throw new CLIError(
     "PERMISSION_DENIED",
     action === "get" ? missing.length > 0 && missing.every((permission2) => permission2.service === "tinycloud.encryption" && Array.isArray(permission2.actions) && permission2.actions.length > 0 && permission2.actions.every((capability) => capability === SECRET_DECRYPT_CAPABILITY)) ? `Profile "${profileName2}" lacks the scoped decrypt authority (${SECRET_DECRYPT_CAPABILITY}) needed to read secret "${name}", and requesting it needs an interactive browser approval.` : `Profile "${profileName2}" lacks a scoped read or decrypt grant needed to read secret "${name}", and requesting it needs an interactive browser approval.` : `Profile "${profileName2}" holds no grant for \`${command}\`, and requesting one needs an interactive browser approval.`,
@@ -57003,7 +57021,7 @@ function assertOwnerApprovalPossible(profileName2, profile, action, name, missin
   );
 }
 function scopedSecretLoginHint(profileName2) {
-  return `Have the owner approve a scoped login whose manifest names the secret: ${CLI_NAME34} --profile ${profileName2} auth login --method openkey --paste --manifest <manifest.json>. Pass the owner's code on stdin, newline-terminated.`;
+  return `Have the owner approve a scoped login whose manifest names the secret: ${CLI_NAME35} --profile ${profileName2} auth login --method openkey --paste --manifest <manifest.json>. Pass the owner's code on stdin, newline-terminated.`;
 }
 function networkGrantNotice(recipientDid, networkName, expiry) {
   const until = expiry instanceof Date && Number.isFinite(expiry.getTime()) ? `until ${expiry.toISOString().slice(0, 16).replace("T", " ")} UTC` : "for as long as this grant lasts";
@@ -57134,7 +57152,7 @@ function ownerSecretApproval(result, name) {
   return {
     // The operation may name the network with a lowercase owner; ask in the EIP-55 spelling every other entry uses.
     missing: [{ service: "tinycloud.encryption", path: canonicalNetworkUrn(details.decrypt), actions: [SECRET_DECRYPT_CAPABILITY] }],
-    reason: `Read the secret ${name}. It's stored in the older format, so reading it needs access to all your encrypted data. Running \`${CLI_NAME34} secrets migrate\` gives it its own key, and then this wider access isn't needed.`
+    reason: `Read the secret ${name}. It's stored in the older format, so reading it needs access to all your encrypted data. Running \`${CLI_NAME35} secrets migrate\` gives it its own key, and then this wider access isn't needed.`
   };
 }
 function throwCanonicalSecretGetError(result, name) {
@@ -57165,7 +57183,7 @@ ${message}`,
           "AUTH_REQUIRED",
           "Not signed in to TinyCloud.",
           ExitCode.AUTH_REQUIRED,
-          { hint: `Sign in with: ${CLI_NAME34} --profile ${result.context.profile} auth login` }
+          { hint: `Sign in with: ${CLI_NAME35} --profile ${result.context.profile} auth login` }
         );
       }
       if (result.error.code === "NODE_NOT_RESPONDING" || result.error.code === "DECRYPTION_DEPENDENCY_UNAVAILABLE") {
@@ -57629,7 +57647,7 @@ function secretMigrateApprovalDeclined(error, index, count, heldUntil) {
   const until = heldUntil?.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
   const held2 = index === 1 ? "" : index === 2 ? ` Approval 1 stays valid until ${until}.` : ` Approvals 1 to ${index - 1} stay valid until ${until}.`;
   return Object.assign(
-    new CLIError(error.code, `Approval ${index} of ${count} was declined, so no secret was moved.${held2} To move the secrets, run \`${CLI_NAME34} secrets migrate\`.`, error.exitCode, error.metadata),
+    new CLIError(error.code, `Approval ${index} of ${count} was declined, so no secret was moved.${held2} To move the secrets, run \`${CLI_NAME35} secrets migrate\`.`, error.exitCode, error.metadata),
     { cause: error }
   );
 }
@@ -57748,7 +57766,7 @@ function argvAfterSeparator(cmd) {
   return void 0;
 }
 function secretRunPlan(cmd, operands, maps) {
-  const usage3 = `${CLI_NAME34} secrets run NAME... [--map NAME=ENV_VAR] -- <command> [args...]`;
+  const usage3 = `${CLI_NAME35} secrets run NAME... [--map NAME=ENV_VAR] -- <command> [args...]`;
   const after = argvAfterSeparator(cmd);
   if (after === void 0 || after.length > operands.length) {
     throw new CLIError("USAGE_ERROR", `Put the command after \`--\`: ${usage3}`, ExitCode.USAGE_ERROR);
@@ -57808,7 +57826,7 @@ function exitAsCommand(outcome, program) {
     return process.exit(128 + (osConstants.signals[outcome.signal] ?? 0));
   }
   const reason = outcome.errno === "ENOENT" ? "command not found" : outcome.errno === "EACCES" ? "permission denied" : `cannot run (${outcome.errno ?? "unknown error"})`;
-  process.stderr.write(`${CLI_NAME34} secrets run: ${safeInline(program)}: ${reason}
+  process.stderr.write(`${CLI_NAME35} secrets run: ${safeInline(program)}: ${reason}
 `);
   return process.exit(outcome.errno === "ENOENT" ? 127 : 126);
 }
@@ -57873,7 +57891,7 @@ function registerSecretsCommand(program, openKeyAcquisition) {
           name: "Encryption network",
           ok: false,
           detail: `${networkName} not found`,
-          hint: `${CLI_NAME34} secrets network init ${networkName}`
+          hint: `${CLI_NAME35} secrets network init ${networkName}`
         }
       ];
       let secret;
@@ -57921,7 +57939,7 @@ function registerSecretsCommand(program, openKeyAcquisition) {
             name: "Secret access",
             ok: false,
             detail: notFound ? `${resolved.permissionPaths.vault} not found` : result.error.message,
-            hint: notFound ? local ? `${CLI_NAME34} secrets put ${resolved.name}${formatSecretScopeFlag(scopeOptions)} --stdin` : `${CLI_NAME34} secrets request ${resolved.name}${formatSecretScopeFlag(scopeOptions)}` : `Ask the owner profile to grant ${secretCapabilityAction("get")} and ${SECRET_DECRYPT_CAPABILITY}.`
+            hint: notFound ? local ? `${CLI_NAME35} secrets put ${resolved.name}${formatSecretScopeFlag(scopeOptions)} --stdin` : `${CLI_NAME35} secrets request ${resolved.name}${formatSecretScopeFlag(scopeOptions)}` : `Ask the owner profile to grant ${secretCapabilityAction("get")} and ${SECRET_DECRYPT_CAPABILITY}.`
           });
         }
       } else {
@@ -58260,7 +58278,7 @@ function registerSecretsCommand(program, openKeyAcquisition) {
       if (effectiveLocal(profile, options)) {
         throw new CLIError(
           "LOCAL_OWNER_PROFILE",
-          `Profile "${ctx.profile}" uses a local key, which owns its secrets: store them with ${CLI_NAME34} secrets put NAME --stdin instead of requesting them.`,
+          `Profile "${ctx.profile}" uses a local key, which owns its secrets: store them with ${CLI_NAME35} secrets put NAME --stdin instead of requesting them.`,
           ExitCode.USAGE_ERROR
         );
       }
@@ -59132,7 +59150,7 @@ ${theme.muted(result.defaultHint)}
 
 // src/commands/share.ts
 import { Option } from "commander";
-import { CLI_NAME as CLI_NAME35 } from "@tinycloud/operations/cli-name";
+import { CLI_NAME as CLI_NAME36 } from "@tinycloud/operations/cli-name";
 init_duration();
 init_errors();
 import { ProfileLockTimeoutError as ProfileLockTimeoutError3 } from "@tinycloud/operations/state";
@@ -60597,7 +60615,7 @@ function shareCliError(error, operation = "publish") {
       "SHARE_HISTORY_UNREADABLE",
       "sender history cannot be read with the current session key",
       1,
-      { hint: `Run \`${CLI_NAME35} share history recover\` to move the unreadable file aside. The old file is kept, not deleted.` }
+      { hint: `Run \`${CLI_NAME36} share history recover\` to move the unreadable file aside. The old file is kept, not deleted.` }
     );
   }
   if (error instanceof ShareRevocationIncompleteError) {
@@ -60613,12 +60631,12 @@ function shareCliError(error, operation = "publish") {
     const profileName2 = "profileName" in failure ? failure.profileName : void 0;
     const localKey = "localKey" in failure && failure.localKey === true;
     const profileHint = profileName2 === void 0 ? "" : `--profile ${profileName2} `;
-    const loginHint = localKey ? `\`${CLI_NAME35} ${profileHint}auth login --method local\`` : `\`${CLI_NAME35} ${profileHint}auth login --manifest builtin:share-publishing\` (or \`${CLI_NAME35} ${profileHint}enable share\`)`;
+    const loginHint = localKey ? `\`${CLI_NAME36} ${profileHint}auth login --method local\`` : `\`${CLI_NAME36} ${profileHint}auth login --manifest builtin:share-publishing\` (or \`${CLI_NAME36} ${profileHint}enable share\`)`;
     if (failure.kind === "caveated-session") {
       const holder = profileName2 === void 0 ? "this session" : `profile ${profileName2}'s session`;
       return new CLIError(
         "PERMISSION_DENIED",
-        `${holder} carries signed restrictions (caveats) on the authority an anyone-with-link share needs, so it cannot create the share link; nothing was shared. Approve Share publishing without restrictions on a new, dedicated profile (any unused name): \`${CLI_NAME35} init --name publisher --key-only && ${CLI_NAME35} --profile publisher enable share\``,
+        `${holder} carries signed restrictions (caveats) on the authority an anyone-with-link share needs, so it cannot create the share link; nothing was shared. Approve Share publishing without restrictions on a new, dedicated profile (any unused name): \`${CLI_NAME36} init --name publisher --key-only && ${CLI_NAME36} --profile publisher enable share\``,
         5
       );
     }
@@ -60678,7 +60696,7 @@ function shareCliError(error, operation = "publish") {
       return new CLIError("UPLOAD_FAILED", "share source upload failed; nothing was shared", 4);
     }
     if (failure.kind === "decrypt-not-held") {
-      return new CLIError("PERMISSION_DENIED", `Email shares need a paste sign-in: run ${CLI_NAME35} auth login --paste --manifest builtin:share-publishing`, 5);
+      return new CLIError("PERMISSION_DENIED", `Email shares need a paste sign-in: run ${CLI_NAME36} auth login --paste --manifest builtin:share-publishing`, 5);
     }
     if (failure.kind === "invite-access-too-long") {
       return new CLIError("INVALID_ARGUMENT", `Couldn't create the invitation: file access can last at most ${failure.limitDays} days, and you asked for ${failure.requestedDays} days. Choose ${failure.limitDays} days or less and try again. Run it again with --expires ${failure.limitDays}d or less.`, 2);
@@ -60717,7 +60735,7 @@ function shareCliError(error, operation = "publish") {
   if (nodeCode === "ENOENT") return new CLIError("INVALID_ARGUMENT", "share input was not found", 2);
   if (nodeCode === "EISDIR") return new CLIError("INVALID_ARGUMENT", "share input must be a Markdown file", 2);
   const mapped = typeof nodeCode === "string" && known[nodeCode] !== void 0 ? known[nodeCode] : known[message];
-  const classified = mapped === void 0 ? classifyShareFailure(error, `\`${CLI_NAME35} auth login\``) : void 0;
+  const classified = mapped === void 0 ? classifyShareFailure(error, `\`${CLI_NAME36} auth login\``) : void 0;
   if (classified !== void 0) return Object.assign(new CLIError(classified.code, classified.reason, classified.exitCode), { cause: error });
   if (error instanceof TypeError) return new CLIError("INVALID_ARGUMENT", "share input is invalid", 2);
   return new CLIError(mapped?.code ?? "INVALID_ARGUMENT", mapped ? mapped.code : "share operation failed", mapped?.exit ?? 2);
@@ -61148,7 +61166,7 @@ init_constants();
 init_sdk();
 init_host();
 init_theme();
-import { CLI_NAME as CLI_NAME36 } from "@tinycloud/operations/cli-name";
+import { CLI_NAME as CLI_NAME37 } from "@tinycloud/operations/cli-name";
 import { ACCOUNT_REGISTRY_SPACE } from "@tinycloud/node-sdk";
 import { randomBytes as randomBytes10 } from "crypto";
 import { mkdir as mkdir10, writeFile as writeFile6 } from "fs/promises";
@@ -61195,7 +61213,7 @@ function registerSpaceCommand(program) {
       } else {
         const profile = await ProfileManager.getProfile(ctx.profile);
         const cap = "tinycloud.kv:account:spaces/:get,list";
-        const hint = resolveProfilePosture(profile) === "delegate-session" ? `Ask the space owner to grant it. Create the request with: ${CLI_NAME36} --profile ${ctx.profile} auth request --cap ${cap} --emit` : `Grant it to this session with: ${CLI_NAME36} --profile ${ctx.profile} auth request --grant --cap ${cap}. The default OpenKey owner sign-in covers only the default space, so it includes neither.`;
+        const hint = resolveProfilePosture(profile) === "delegate-session" ? `Ask the space owner to grant it. Create the request with: ${CLI_NAME37} --profile ${ctx.profile} auth request --cap ${cap} --emit` : `Grant it to this session with: ${CLI_NAME37} --profile ${ctx.profile} auth request --grant --cap ${cap}. The default OpenKey owner sign-in covers only the default space, so it includes neither.`;
         throw new CLIError(
           "PERMISSION_DENIED",
           `Listing spaces needs tinycloud.kv/get and tinycloud.kv/list on the account space's spaces/ registry (${accountSpaceId ?? ACCOUNT_REGISTRY_SPACE}), or tinycloud.space/list. This session holds neither.`,
@@ -61232,10 +61250,10 @@ function registerSpaceCommand(program) {
 
 A delegate cannot host a space \u2014 only its owner (root authority) can. This
 emits a tinycloud.host.request artifact naming the space and its owner so you
-can hand it to the owner; they run \`${CLI_NAME36} space host <name>\` and confirm.
+can hand it to the owner; they run \`${CLI_NAME37} space host <name>\` and confirm.
 
 If you ARE the owner of the resolved space, this refuses and tells you to host
-it directly with \`${CLI_NAME36} space host <name>\` (no request needed).
+it directly with \`${CLI_NAME37} space host <name>\` (no request needed).
 `).action(async (name, options, cmd) => {
     try {
       const globalOpts = cmd.optsWithGlobals();
@@ -61246,7 +61264,7 @@ it directly with \`${CLI_NAME36} space host <name>\` (no request needed).
       if (await isRootAuthority(spaceId, ctx.profile)) {
         throw new CLIError(
           "ALREADY_ROOT_AUTHORITY",
-          `You are the owner of ${spaceId}. Host it directly: ${CLI_NAME36} space host ${spaceName}`,
+          `You are the owner of ${spaceId}. Host it directly: ${CLI_NAME37} space host ${spaceName}`,
           ExitCode.USAGE_ERROR
         );
       }
@@ -61332,7 +61350,7 @@ init_sdk();
 init_space();
 init_host();
 init_theme();
-import { CLI_NAME as CLI_NAME37 } from "@tinycloud/operations/cli-name";
+import { CLI_NAME as CLI_NAME38 } from "@tinycloud/operations/cli-name";
 import { writeFile as writeFile7 } from "fs/promises";
 import { resolve as resolve16 } from "path";
 async function dbHandle(node, dbName, spaceInput, profileName2) {
@@ -61356,12 +61374,12 @@ database for simple apps, or pass --db to target a named database. Pass
 --space to target a non-primary space (e.g. the manifest "applications" space).
 
 Common workflows:
-  $ ${CLI_NAME37} sql execute "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT)"
-  $ ${CLI_NAME37} sql execute "INSERT INTO notes (body) VALUES (?)" --params '["ship docs"]'
-  $ ${CLI_NAME37} sql query "SELECT id, body FROM notes ORDER BY id"
-  $ ${CLI_NAME37} sql query "SELECT * FROM events WHERE type = ?" --db analytics --params '["signup"]'
-  $ ${CLI_NAME37} sql query "SELECT count(*) FROM conversation" --space applications --db xyz.tinycloud.listen/conversations
-  $ ${CLI_NAME37} sql export --db analytics --output analytics.db
+  $ ${CLI_NAME38} sql execute "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT)"
+  $ ${CLI_NAME38} sql execute "INSERT INTO notes (body) VALUES (?)" --params '["ship docs"]'
+  $ ${CLI_NAME38} sql query "SELECT id, body FROM notes ORDER BY id"
+  $ ${CLI_NAME38} sql query "SELECT * FROM events WHERE type = ?" --db analytics --params '["signup"]'
+  $ ${CLI_NAME38} sql query "SELECT count(*) FROM conversation" --space applications --db xyz.tinycloud.listen/conversations
+  $ ${CLI_NAME38} sql export --db analytics --output analytics.db
 
 Commands:
   query     Read rows with SELECT statements
@@ -61378,10 +61396,10 @@ Tips:
   sql2.command("query <sql>").description("Run a read-only SELECT query").option("--db <name>", "SQLite database name within the current space", "default").option("--space <name|uri>", "Target a non-primary space (short name or full URI)").option("--params <json>", "Bind parameters as a JSON array for ? placeholders").addHelpText("after", `
 
 Examples:
-  $ ${CLI_NAME37} sql query "SELECT * FROM notes ORDER BY id"
-  $ ${CLI_NAME37} sql query "SELECT * FROM notes WHERE id = ?" --params '[42]'
-  $ ${CLI_NAME37} sql query "SELECT count(*) AS total FROM events" --db analytics --json
-  $ ${CLI_NAME37} sql query "SELECT count(*) FROM conversation" --space applications --db xyz.tinycloud.listen/conversations
+  $ ${CLI_NAME38} sql query "SELECT * FROM notes ORDER BY id"
+  $ ${CLI_NAME38} sql query "SELECT * FROM notes WHERE id = ?" --params '[42]'
+  $ ${CLI_NAME38} sql query "SELECT count(*) AS total FROM events" --db analytics --json
+  $ ${CLI_NAME38} sql query "SELECT count(*) FROM conversation" --space applications --db xyz.tinycloud.listen/conversations
 
 Output:
   Human output is formatted as a table. Piped output or --json returns
@@ -61422,11 +61440,11 @@ ${rowCount} row${rowCount === 1 ? "" : "s"} returned`) + "\n");
   sql2.command("execute <sql>").description("Run a write or schema statement").option("--db <name>", "SQLite database name within the current space", "default").option("--space <name|uri>", "Target a non-primary space (short name or full URI)").option("--params <json>", "Bind parameters as a JSON array for ? placeholders").addHelpText("after", `
 
 Examples:
-  $ ${CLI_NAME37} sql execute "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT)"
-  $ ${CLI_NAME37} sql execute "INSERT INTO notes (body) VALUES (?)" --params '["first note"]'
-  $ ${CLI_NAME37} sql execute "UPDATE notes SET body = ? WHERE id = ?" --params '["edited", 1]'
-  $ ${CLI_NAME37} sql execute "DROP TABLE old_notes" --db archive
-  $ ${CLI_NAME37} sql execute "DELETE FROM conversation WHERE id = ?" --space applications --db xyz.tinycloud.listen/conversations --params '["abc"]'
+  $ ${CLI_NAME38} sql execute "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT)"
+  $ ${CLI_NAME38} sql execute "INSERT INTO notes (body) VALUES (?)" --params '["first note"]'
+  $ ${CLI_NAME38} sql execute "UPDATE notes SET body = ? WHERE id = ?" --params '["edited", 1]'
+  $ ${CLI_NAME38} sql execute "DROP TABLE old_notes" --db archive
+  $ ${CLI_NAME38} sql execute "DELETE FROM conversation WHERE id = ?" --space applications --db xyz.tinycloud.listen/conversations --params '["abc"]'
 
 Output:
   Returns JSON with the changed row count and last inserted row id when available.
@@ -61455,9 +61473,9 @@ Output:
   sql2.command("export").description("Export a SQLite database as a binary .db file").option("--db <name>", "SQLite database name within the current space", "default").option("--space <name|uri>", "Target a non-primary space (short name or full URI)").option("-o, --output <file>", "Output file path", "export.db").addHelpText("after", `
 
 Examples:
-  $ ${CLI_NAME37} sql export
-  $ ${CLI_NAME37} sql export --db analytics --output analytics.db
-  $ ${CLI_NAME37} sql export --space applications --db xyz.tinycloud.listen/conversations --output listen.db
+  $ ${CLI_NAME38} sql export
+  $ ${CLI_NAME38} sql export --db analytics --output analytics.db
+  $ ${CLI_NAME38} sql export --space applications --db xyz.tinycloud.listen/conversations --output listen.db
 
 Output:
   Writes the database file locally and returns JSON with the path and size.
@@ -61490,19 +61508,19 @@ Output:
   sql2.command("copy").description("Copy rows between SQL databases (optionally across spaces)").requiredOption("--from-db <name>", "Source database name").requiredOption("--to-db <name>", "Destination database name").option("--from-space <name|uri>", "Source space (defaults to primary)").option("--to-space <name|uri>", "Destination space (defaults to primary)").option("--table <name...>", "Restrict copy to specific tables (repeat or comma-separated)").option("--dry-run", "Print the plan without writing", false).addHelpText("after", `
 
 Examples:
-  $ ${CLI_NAME37} sql copy --from-db com.tinycloud.conversation-sync/conversations \\
+  $ ${CLI_NAME38} sql copy --from-db com.tinycloud.conversation-sync/conversations \\
                 --to-db xyz.tinycloud.listen/conversations \\
                 --space applications --dry-run
-  $ ${CLI_NAME37} sql copy --from-space applications --from-db com.foo/data \\
+  $ ${CLI_NAME38} sql copy --from-space applications --from-db com.foo/data \\
                 --to-space applications --to-db com.bar/data \\
                 --table conversation --table participant
 
 Notes:
   - Refuses to run when (resolved space, db) is identical for source and destination.
-  - Does NOT create destination tables. Run the target app once (or use \`${CLI_NAME37} sql execute\`)
+  - Does NOT create destination tables. Run the target app once (or use \`${CLI_NAME38} sql execute\`)
     to materialize the schema before copying.
   - One row at a time; suitable for small/medium datasets. Large copies should
-    use \`${CLI_NAME37} sql export\` + bulk import.
+    use \`${CLI_NAME38} sql export\` + bulk import.
   - Authorization: the active session/delegation must cover sql/read on source
     AND sql/write on destination. Otherwise the relevant operation will fail.
 `).action(async (options, cmd) => {
@@ -61602,7 +61620,7 @@ init_errors();
 init_formatter();
 init_theme();
 init_permissions();
-import { CLI_NAME as CLI_NAME38 } from "@tinycloud/operations/cli-name";
+import { CLI_NAME as CLI_NAME39 } from "@tinycloud/operations/cli-name";
 import {
   NodeWasmBindings as NodeWasmBindings3
 } from "@tinycloud/node-sdk";
@@ -61880,7 +61898,7 @@ function formatStatus(summary) {
   lines.push(`Default profile: ${theme.value(summary.defaultProfile)}`);
   lines.push("");
   if (summary.profiles.length === 0) {
-    lines.push(theme.muted(`No profiles configured. Run: ${CLI_NAME38} init`));
+    lines.push(theme.muted(`No profiles configured. Run: ${CLI_NAME39} init`));
     return `${lines.join("\n")}
 `;
   }
@@ -61973,7 +61991,7 @@ init_constants();
 import { homedir as homedir8 } from "os";
 import { join as join38 } from "path";
 import { createInterface as createInterface9 } from "readline/promises";
-import { CLI_NAME as CLI_NAME39 } from "@tinycloud/operations/cli-name";
+import { CLI_NAME as CLI_NAME40 } from "@tinycloud/operations/cli-name";
 
 // src/lib/auto-update.ts
 import { spawn as spawn8 } from "child_process";
@@ -63056,10 +63074,10 @@ function resultLines(result, extra) {
     case "ok":
       if (!result.changed) return [`TinyCloud CLI ${result.from} is the newest version on the ${channelOf(result.from)} channel.`];
       return [
-        `Updated TinyCloud CLI from ${result.from} to ${result.to}. Your next ${CLI_NAME39} command uses ${result.to}.`,
+        `Updated TinyCloud CLI from ${result.from} to ${result.to}. Your next ${CLI_NAME40} command uses ${result.to}.`,
         "Next steps:",
-        `  Run one normal command for each profile, for example: ${CLI_NAME39} --profile <name> auth caps`,
-        `  Restart any running Courier (${CLI_NAME39} courier watch, ${CLI_NAME39} courier broker): it keeps the old version until it restarts.`
+        `  Run one normal command for each profile, for example: ${CLI_NAME40} --profile <name> auth caps`,
+        `  Restart any running Courier (${CLI_NAME40} courier watch, ${CLI_NAME40} courier broker): it keeps the old version until it restarts.`
       ];
     case "refused":
       return [refusalLine(result, extra.manualCommand)];
@@ -63076,28 +63094,28 @@ function refusalLine(result, manual) {
   const to = result.to ?? "the new version";
   switch (result.reason) {
     case "UNSUPPORTED_INSTALL":
-      return `This TinyCloud CLI wasn't installed globally with npm or bun, so ${CLI_NAME39} upgrade can't update it. Update it with: ${manual}`;
+      return `This TinyCloud CLI wasn't installed globally with npm or bun, so ${CLI_NAME40} upgrade can't update it. Update it with: ${manual}`;
     case "NEEDS_YES":
-      return `${CLI_NAME39} upgrade needs --yes when it doesn't run in a terminal or when CI is set to anything but false or 0.`;
+      return `${CLI_NAME40} upgrade needs --yes when it doesn't run in a terminal or when CI is set to anything but false or 0.`;
     case "DECLINED":
       return "Nothing was changed.";
     case "LOCKED":
       return "Another TinyCloud CLI update is running. Retry in a few minutes.";
     case "NPM_NOT_FOUND":
-      return `${CLI_NAME39} upgrade needs npm to download and verify ${to}, and npm isn't on your PATH.`;
+      return `${CLI_NAME40} upgrade needs npm to download and verify ${to}, and npm isn't on your PATH.`;
     case "INVALID_VERSION":
       return `${to} isn't a version number (for example ${MIN_TARGET_VERSION}).`;
     case "VERSION_NOT_FOUND":
       return `TinyCloud CLI ${to} isn't on npm.`;
     case "TARGET_TOO_OLD":
-      return `${CLI_NAME39} upgrade can't install versions before ${MIN_TARGET_VERSION}. To install ${to} anyway, run: npm install -g ${CLI_PACKAGE}@${to}`;
+      return `${CLI_NAME40} upgrade can't install versions before ${MIN_TARGET_VERSION}. To install ${to} anyway, run: npm install -g ${CLI_PACKAGE}@${to}`;
     case "REGISTRY_UNAVAILABLE":
       return "Couldn't reach the npm registry. Retry in a few minutes.";
     case "COURIER_RUNNING":
-      return `Courier is running, so ${to} was downloaded and verified but not switched on. Stop Courier, rerun ${CLI_NAME39} upgrade, then start Courier.`;
+      return `Courier is running, so ${to} was downloaded and verified but not switched on. Stop Courier, rerun ${CLI_NAME40} upgrade, then start Courier.`;
     // Monica (TC-4276, 21:06Z), verbatim; detail is "Bun <version>".
     case "UNSUPPORTED_RUNTIME":
-      return `TinyCloud CLI can't verify updates under ${result.detail}; it needs Node or Bun 1.4 or newer. Nothing was installed. Run ${CLI_NAME39} with Node (without \`bun --bun\`).`;
+      return `TinyCloud CLI can't verify updates under ${result.detail}; it needs Node or Bun 1.4 or newer. Nothing was installed. Run ${CLI_NAME40} with Node (without \`bun --bun\`).`;
     case "PROVENANCE_MISSING":
       return `TinyCloud CLI ${to} has no provenance record, so it can't be verified and wasn't installed.`;
     case "PROVENANCE_INVALID":
@@ -63490,7 +63508,7 @@ function registerVarsCommand(program) {
 init_constants();
 init_profiles();
 import { dirname as dirname24, join as join41, resolve as resolve22 } from "path";
-import { CLI_NAME as CLI_NAME41 } from "@tinycloud/operations/cli-name";
+import { CLI_NAME as CLI_NAME42 } from "@tinycloud/operations/cli-name";
 import { namedProfilePath as namedProfilePath5 } from "@tinycloud/operations/state";
 import { feedResourceNames as feedResourceNames4 } from "@tinycloud/sdk-services/feed";
 init_sdk();
@@ -64017,7 +64035,7 @@ function sanitizeWatchFilenameToken(value4) {
 init_profiles();
 init_permissions();
 init_safe_text();
-import { CLI_NAME as CLI_NAME40 } from "@tinycloud/operations/cli-name";
+import { CLI_NAME as CLI_NAME41 } from "@tinycloud/operations/cli-name";
 import { liveStoredLease as liveStoredLease5 } from "@tinycloud/operations/profile";
 import { signedCompactUcanExpiry as signedCompactUcanExpiry4 } from "@tinycloud/node-sdk";
 var DEFAULT_AUTH_POLL_MS = 15 * 6e4;
@@ -64190,7 +64208,7 @@ function createAuthWatchSource(options) {
       const expiresAtIso = new Date(credential.expiresAtMs).toISOString();
       const remainingSec = Math.max(0, Math.floor((credential.expiresAtMs - nowMs) / 1e3));
       const quotedProfile = `'${safeInline(options.profile).replace(/'/g, "'\\''")}'`;
-      const reauthCommand = credential.domain === "session" ? `${CLI_NAME40} --profile ${quotedProfile} auth login` : `${CLI_NAME40} --profile ${quotedProfile} auth grants list`;
+      const reauthCommand = credential.domain === "session" ? `${CLI_NAME41} --profile ${quotedProfile} auth login` : `${CLI_NAME41} --profile ${quotedProfile} auth grants list`;
       const type = credential.domain === "session" ? bucket === "expired" ? "auth.session_expired" : "auth.session_expiring" : bucket === "expired" ? "auth.delegation_expired" : "auth.delegation_expiring";
       const data = {
         domain: credential.domain,
@@ -64218,7 +64236,7 @@ function createAuthWatchSource(options) {
       if (!exists) {
         return {
           configured: false,
-          reason: `Profile "${options.profile}" is not initialized. Run \`${CLI_NAME40} init\` first.`
+          reason: `Profile "${options.profile}" is not initialized. Run \`${CLI_NAME41} init\` first.`
         };
       }
       return { configured: true, summary: "auth" };
@@ -64501,7 +64519,7 @@ lifetime; 2h expiring_urgent; expired). Milestones go only to the configured sin
 --install-service, --uninstall-service, and --service-status manage background systemd user
 or launchd supervision (--dry-run prints the unit/plist without writing; stdout-only and
 --once installs are refused). This is the recommended background service per profile/agent;
-\`${CLI_NAME41} feed watch\` remains available as a backwards-compatible single-agent alias, and
+\`${CLI_NAME42} feed watch\` remains available as a backwards-compatible single-agent alias, and
 an installed feed watch service for the same agent should be uninstalled to avoid double delivery.
 `).option("--sources <list>", "Comma-separated watch sources: feed,courier,auth (default: auto-include configured)").option("--agent <token>", "Stable owner-scoped agent token for the feed source").option("--space <name|uri>", "Owner space containing the feed resources", "applications").option("--courier-home <dir>", "Override Courier home directory (default: $COURIER_HOME or ~/.courier)").option("--recipient <id>", "Stable runtime recipient identity used by the watch ledger (default: active profile)").option("--runner <json>", `JSON argv array run once per event, e.g. '["node","handler.js"]' (default: stdout JSONL)`).option("--webhook <url>", "HTTPS webhook URL (or local loopback HTTP) to POST signed envelopes; mutually exclusive with --runner").option("--webhook-secret-file <path>", "UTF-8 owner-only file containing the webhook HMAC signing secret (required with --webhook)").option("--webhook-format <format>", "Webhook signing header format: standard or openbot (default: standard; requires --webhook)").option("--auto-ack", "Record an idempotent acknowledged handling receipt after each feed response is durably delivered").option("--once", "Exit after the first pass across active sources").option("--handoff <path>", "Durable local SQLite watch ledger path (default: profile watch-<recipient>.sqlite)").option("--install-service", "Install and start a background systemd user or launchd service (requires --runner or --webhook)").option("--uninstall-service", "Stop and remove the background service unit/plist without deleting local state").option("--service-status", "Report read-only background service status").option("--dry-run", "Print the service unit/plist and commands without writing files or changing daemons").option("--service-name <name>", "Custom service name (lowercase alphanumeric and hyphens, max 32 chars)").action(async (options, command) => {
     let ledger;
@@ -64550,7 +64568,7 @@ an installed feed watch service for the same agent should be uninstalled to avoi
           if (!await ProfileManager.profileExists(resolvedProfile.profile)) {
             throw new CLIError(
               "PROFILE_NOT_FOUND",
-              `Profile "${resolvedProfile.profile}" is not initialized. Run \`${CLI_NAME41} init\` first.`
+              `Profile "${resolvedProfile.profile}" is not initialized. Run \`${CLI_NAME42} init\` first.`
             );
           }
           if (options.agent !== void 0) {
@@ -64622,7 +64640,7 @@ an installed feed watch service for the same agent should be uninstalled to avoi
           }
           if (options.agent !== void 0) {
             const conflict = legacyFeedServiceConflictNotice({
-              cliName: CLI_NAME41,
+              cliName: CLI_NAME42,
               profile: resolvedProfile.profile,
               agent: String(options.agent),
               platform: result.platform

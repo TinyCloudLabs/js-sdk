@@ -232,7 +232,8 @@ export interface WatchDeps {
    * every cycle, and before anything is imported from a peer whose last check is older than `pollMs`.
    */
   checkAuthority?(handle?: string): Promise<void>;
-  onAuthorityRefusal?(source: string, inboundCid?: string): Promise<void>;
+  /** A 401/403 on `source` (`self`, or `peer:<handle>` with the refused grant's CID) and the error itself; only a confirmed revocation may be recorded. */
+  onAuthorityRefusal?(source: string, inboundCid?: string, error?: unknown): Promise<void>;
   selfKv: KV;
   /**
    * This side's Courier agent DID. Its watch state, pause markers and wake claims live under its own keys
@@ -544,9 +545,10 @@ export class Watcher {
       // A copy, so the body sent is exactly the one remembered if the outcome is unknown.
       const sent = structuredClone(this.state);
       try {
+        // No store retry here: an unknown outcome is this watcher's own unconfirmedState/confirmState protocol.
         const written = this.stateEtag
-          ? await putMatch(selfKv, this.keys.watch, sent, this.stateEtag)
-          : await putCreate(selfKv, this.keys.watch, sent);
+          ? await putMatch(selfKv, this.keys.watch, sent, this.stateEtag, { retry: false })
+          : await putCreate(selfKv, this.keys.watch, sent, { retry: false });
         this.stateEtag = written ?? undefined;
       } catch (error) {
         if (error instanceof CourierError && error.code === 'conflict') throw this.stateConflict(STATE_CHANGED);
@@ -740,7 +742,7 @@ export class Watcher {
           }
           if (!renewed) {
             if (this.syncing.get(peer.handle)?.successor) continue;
-            await this.deps.onAuthorityRefusal?.(`peer:${peer.handle}`, refused);
+            await this.deps.onAuthorityRefusal?.(`peer:${peer.handle}`, refused, error);
             const installed = this.deps.loadPeers().find(candidate => candidate.handle === peer.handle);
             if (installed?.inbound && installed.inbound.cid !== refused && !retriedRefusal) {
               retriedRefusal = true;
@@ -1994,7 +1996,7 @@ export class Watcher {
         }
       }
     } catch (error) {
-      if (isAuthorizationRefusal(error) && !isInvocationTimeRefusal(error)) await this.deps.onAuthorityRefusal?.('self');
+      if (isAuthorizationRefusal(error) && !isInvocationTimeRefusal(error)) await this.deps.onAuthorityRefusal?.('self', undefined, error);
       throw error;
     } finally {
       this.reconcileHooks = undefined;
@@ -2055,7 +2057,7 @@ export class Watcher {
         if (isAuthorizationRefusal(error)) {
           const refused = refusedInvocationCid(error);
           if (!isInvocationTimeRefusal(error) && (!onRefused || refused !== undefined)) {
-            await this.deps.onAuthorityRefusal?.(id, refused);
+            await this.deps.onAuthorityRefusal?.(id, refused, error);
             if (!signal.aborted) onRefused?.();
             if (!onRefused || signal.aborted) return;
           }

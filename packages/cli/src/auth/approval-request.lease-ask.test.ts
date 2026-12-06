@@ -30,7 +30,7 @@ const { acquireApprovalRequest } = await import("./approval-request.js");
 const { refreshOpenKeySession } = await import("../commands/auth.js");
 const { registerStatusCommand } = await import("../commands/status.js");
 const { relayPublicJwkOf } = await import("./device-auth.js");
-const { DEFAULT_RENEWAL_LEASE_SECONDS, MAX_RENEWAL_LEASE_SECONDS, parseRenewOption, renewalLeaseFor } = await import("./renewal-lease.js");
+const { DEFAULT_RENEWAL_LEASE_SECONDS, MAX_RENEWAL_LEASE_SECONDS, SENSITIVE_MAX_RENEWAL_LEASE_SECONDS, parseRenewOption, renewalLeaseFor } = await import("./renewal-lease.js");
 function restoreEnvironment(): void {
   for (const [name, value] of Object.entries(original)) {
     if (value === undefined) delete process.env[name]; else process.env[name] = value;
@@ -176,10 +176,21 @@ async function captured(stream: NodeJS.WriteStream, run: () => Promise<unknown>)
   return text;
 }
 
-async function status(): Promise<string> {
+/**
+ * `tc status` with stdout as a terminal (`isTTY` true: human text) or not (JSON). Set either way, so the JSON read does not
+ * depend on whether the test runner's own stdout is a terminal: run standalone in one, status printed "TinyCloud Status"
+ * and the JSON parse failed with `Unexpected identifier "TinyCloud"`.
+ */
+async function status(isTTY = false): Promise<string> {
   const program = new Command().option("--profile <name>");
   registerStatusCommand(program);
-  return captured(process.stdout, () => program.parseAsync(["node", "tc", "status"], { from: "node" }));
+  const tty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+  Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: isTTY });
+  try {
+    return await captured(process.stdout, () => program.parseAsync(["node", "tc", "status"], { from: "node" }));
+  } finally {
+    if (tty) Object.defineProperty(process.stdout, "isTTY", tty); else Reflect.deleteProperty(process.stdout, "isTTY");
+  }
 }
 
 beforeEach(async () => {
@@ -199,7 +210,11 @@ afterAll(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-test("--renew accepts a duration up to the 90-day renewal maximum and refuses anything else", () => {
+test("the default lease is 90 days, --renew goes up to OpenKey's 365 days, and 30 days beside encryption or secrets", () => {
+  expect([DEFAULT_RENEWAL_LEASE_SECONDS, MAX_RENEWAL_LEASE_SECONDS, SENSITIVE_MAX_RENEWAL_LEASE_SECONDS]).toEqual([90 * DAY, 365 * DAY, 30 * DAY]);
+});
+
+test("--renew accepts a duration up to the 365-day renewal maximum and refuses anything else", () => {
   expect(parseRenewOption(`${MAX_RENEWAL_LEASE_SECONDS / DAY}d`)).toBe(MAX_RENEWAL_LEASE_SECONDS);
   expect(() => parseRenewOption(`${MAX_RENEWAL_LEASE_SECONDS / DAY + 1}d`)).toThrow(expect.objectContaining({ code: "INVALID_RENEW" }));
   expect(() => parseRenewOption("soon")).toThrow(expect.objectContaining({ code: "INVALID_RENEW" }));
@@ -216,7 +231,9 @@ test("the default lease is asked only beside a shorter grant; a named lease must
 
 test("sign-in through an approval link asks for the default lease unless told otherwise", async () => {
   expect(await leaseAsked({})).toBe(DEFAULT_RENEWAL_LEASE_SECONDS);
-  expect(await leaseAsked({ renew: 90 * DAY })).toBe(90 * DAY);
+  expect(await leaseAsked({ renew: 365 * DAY })).toBe(365 * DAY);
+  // TC-4513: a 30-day sign-in used to ask no lease, because the 30-day default did not outlast it.
+  expect(await leaseAsked({ expiry: "30d" })).toBe(DEFAULT_RENEWAL_LEASE_SECONDS);
   expect(await leaseAsked({ renew: false })).toBeUndefined();
   // A grant already as long as the default lease gains nothing from it.
   expect(await leaseAsked({ expiry: `${DEFAULT_RENEWAL_LEASE_SECONDS / DAY}d` })).toBeUndefined();
@@ -229,12 +246,19 @@ test("a sign-in asking for decrypt or the secrets space asks for no renewal by d
   for (const permissions of [[...requested, decrypt], [secret], [secret, decrypt]]) {
     expect(await leaseAsked({ permissions, expiry: "1h" })).toBeUndefined();
     expect(await leaseAsked({ permissions, expiry: "1h", renew: 7 * DAY })).toBe(7 * DAY);
+    expect(await leaseAsked({ permissions, expiry: "1h", renew: SENSITIVE_MAX_RENEWAL_LEASE_SECONDS })).toBe(SENSITIVE_MAX_RENEWAL_LEASE_SECONDS);
+    // Longer than 30 days beside them is a usage error, before OpenKey is asked.
+    for (const renew of [SENSITIVE_MAX_RENEWAL_LEASE_SECONDS + 1, DEFAULT_RENEWAL_LEASE_SECONDS, MAX_RENEWAL_LEASE_SECONDS]) {
+      await expect(leaseAsked({ permissions, expiry: "1h", renew })).rejects.toMatchObject({ code: "INVALID_RENEW", exitCode: 2 });
+    }
   }
+  // The same lengths stay allowed beside other permissions.
+  expect(await leaseAsked({ permissions: requested, expiry: "1h", renew: MAX_RENEWAL_LEASE_SECONDS })).toBe(MAX_RENEWAL_LEASE_SECONDS);
 });
 
 test("a paste link never asks for a lease, and a named --renew with one is refused before OpenKey is asked", async () => {
   expect(await leaseAsked({ paste: true })).toBeUndefined();
-  await expect(leaseAsked({ paste: true, renew: 90 * DAY })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+  await expect(leaseAsked({ paste: true, renew: 365 * DAY })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
   await expect(leaseAsked({ expiry: "7d", renew: 7 * DAY })).rejects.toMatchObject({ code: "INVALID_RENEW" });
 });
 
@@ -253,13 +277,7 @@ test("a leased sign-in saves its lease in a 0600 session, and status shows both 
   const shown = summary.profiles.find((profile) => profile.name === PROFILE)!.session;
   expect(shown).toMatchObject({ expiresAt: grantEnd, renewsUntil: renewal.receipt.leaseExpiresAt });
 
-  const tty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
-  Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: true });
-  try {
-    expect(await status()).toContain(`, renews until ${renewal.receipt.leaseExpiresAt}`);
-  } finally {
-    if (tty) Object.defineProperty(process.stdout, "isTTY", tty); else Reflect.deleteProperty(process.stdout, "isTTY");
-  }
+  expect(await status(true)).toContain(`, renews until ${renewal.receipt.leaseExpiresAt}`);
 });
 
 test("an owner who approves without renewal gets a sign-in that ends at its expiry, one note, and no second request", async () => {

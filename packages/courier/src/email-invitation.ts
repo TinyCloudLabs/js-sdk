@@ -9,6 +9,7 @@ import type { TinyCloudNode } from '@tinycloud/node-sdk';
 import { bindPathBoundContentSource, deliverCredentialInvitation, encryptAddressedShareContent, planPathBoundShare, prepareAddressedShare, ShareReceiveError } from '@tinycloud/share-sdk';
 import type { PathBoundContentSource } from '@tinycloud/share-sdk';
 import { isEnvelopeDeliveryEmail } from '@tinycloud/share-envelope';
+import { sameTinyCloudNode } from '@tinycloud/sdk-core';
 import type { ShareEnvelopeV3 } from '@tinycloud/share-envelope';
 import { createLink, signerFromJwk } from '@tinycloud/share-envelope/links';
 import type { Ed25519PrivateJwk } from '@tinycloud/share-envelope/links';
@@ -274,7 +275,8 @@ async function preflight(envelope: ShareEnvelopeV3, deps: EmailReceiveDeps, home
   if (Date.parse(envelope.expiry) <= (deps.now?.() ?? Date.now())) throw new CourierError('invite-expired', 'Invitation expired; no code was entered and nothing was changed.');
   const profile = loadProfile(home);
   await (deps.node ?? courierNode)(profile, home);
-  if (new URL(envelope.target.origin).origin !== new URL(profile.host).origin) {
+  // The two production origins of one node are the same node (TC-4513); every other origin must match exactly.
+  if (!sameTinyCloudNode(new URL(envelope.target.origin).origin, new URL(profile.host).origin)) {
     throw new CourierError('bad-invitation', 'Invitation uses another node host; no code was entered and nothing was changed.');
   }
   if (bareDid(envelope.policy.ownerDid) === profile.courierDid) throw new CourierError('bad-invitation', 'Refusing to join this agent identity.');
@@ -285,7 +287,7 @@ async function preflight(envelope: ShareEnvelopeV3, deps: EmailReceiveDeps, home
 /** The decrypted body must be the one the signed envelope described. */
 function assertBodyMatchesEnvelope(body: CourierInvitation, envelope: ShareEnvelopeV3, bindings: EnvelopeBindings): void {
   const same = body.id === bindings.invitationId
-    && body.host === new URL(envelope.target.origin).origin
+    && sameTinyCloudNode(body.host, new URL(envelope.target.origin).origin)
     && body.issuer === bareDid(envelope.policy.ownerDid)
     && Date.parse(body.expiresAt) === Date.parse(envelope.expiry)
     // Canonical resource identifiers, used verbatim as a KV space path: no case folding.

@@ -5,7 +5,7 @@ import type { JsonWebKey } from 'node:crypto';
 import { ulid } from 'ulid';
 import { DelegatedAccess, NodeWasmBindings, activateValidatedRuntimeDelegation, deserializeDelegation, serializeDelegation } from '@tinycloud/node-sdk';
 import type { IKVService, PortableDelegation, TinyCloudNode, TinyCloudSession } from '@tinycloud/node-sdk';
-import { activateSessionWithHost } from '@tinycloud/sdk-core';
+import { activateSessionWithHost, sameTinyCloudNode } from '@tinycloud/sdk-core';
 import { createLink, isLinkError, resolveLink, signerFromJwk, linkIssuerPublicKey } from '@tinycloud/share-envelope/links';
 import type { Ed25519PrivateJwk } from '@tinycloud/share-envelope/links';
 import { CourierError } from './errors.js';
@@ -13,7 +13,7 @@ import { cmd } from './program.js';
 import { canonicalJson, requestHash } from './canonical.js';
 import { assertExactAuthority, assertPeerDelegation, bareDid } from './authority.js';
 import { k, PREFIX, peerReadPermissions } from './keys.js';
-import { artifactA, artifactWithDelegation, parseArtifact, validateArtifactIdentity } from './pairing.js';
+import { artifactA, artifactWithDelegation, parseArtifact, peerDaysOf, peerDelegationExpiryFor, validateArtifactIdentity } from './pairing.js';
 import type { PairArtifact } from './pairing.js';
 import { loadKey, loadProfile, profileDir, saveProfile, writeSecure } from './profile.js';
 import type { AgentKey, Profile, StoredPeer } from './profile.js';
@@ -117,8 +117,12 @@ function relayPermissions(body: CourierInvitation) {
   return [{ service: 'tinycloud.kv', space: body.artifact.spaceId, path: relayRoot(body.id), actions: ['tinycloud.kv/get', 'tinycloud.kv/put'] }];
 }
 
-/** Verify the inviter's owner→agent chain before granting the inviter any read access. */
-async function relayKv(body: CourierInvitation, node: TinyCloudNode): Promise<IKVService> {
+/**
+ * Verify the inviter's owner→agent chain before granting the inviter any read access. Every request goes to this
+ * profile's own pinned node (`host`), never to the origin named in the invitation: the caller has already checked that
+ * the two are the same TinyCloud node (`sameTinyCloudNode`), and the relay is activated and used on the pinned one.
+ */
+async function relayKv(body: CourierInvitation, node: TinyCloudNode, host: string): Promise<IKVService> {
   const delegation = deserializeDelegation(body.relay.delegation);
   const key = body.relay.key;
   const signer = signerFromJwk(key.jwk as unknown as Ed25519PrivateJwk);
@@ -131,13 +135,13 @@ async function relayKv(body: CourierInvitation, node: TinyCloudNode): Promise<IK
     sessionDid: key.did,
     computeDelegationCid: (authorization) => node.computeDelegationCid(authorization),
     async useRuntimeDelegation(candidate) {
-      const receipt = await activateSessionWithHost(body.host, candidate.delegationHeader);
+      const receipt = await activateSessionWithHost(host, candidate.delegationHeader);
       if (!receipt.success) refuse('The node refused the inviter owner proof.');
       installed.push(candidate);
     },
     getRuntimePermissionDelegations: () => installed,
   }, delegation, {
-    host: body.host,
+    host,
     authorize: (permissions) => { assertExactAuthority(permissions, relayPermissions(body), 'Pairing relay'); return true; },
   });
   if (bareDid(active.delegation.delegatorDID ?? '') !== body.issuer || active.delegation.spaceId !== body.artifact.spaceId) refuse('Relay signer does not match the inviter.');
@@ -147,7 +151,7 @@ async function relayKv(body: CourierInvitation, node: TinyCloudNode): Promise<IK
     spaceId: delegation.spaceId, delegationCid: delegation.cid, delegationHeader: delegation.delegationHeader,
     verificationMethod: key.did, siwe: '', signature: '',
   };
-  return new DelegatedAccess(session, delegation, body.host, wasm.invoke, wasm.invokeAny).kv;
+  return new DelegatedAccess(session, delegation, host, wasm.invoke, wasm.invokeAny).kv;
 }
 
 async function validateIncoming(node: TinyCloudNode, profile: Profile, body: CourierInvitation, art: PairArtifact): Promise<PortableDelegation> {
@@ -176,6 +180,7 @@ function installPeer(profile: Profile, body: CourierInvitation, incoming: PairAr
     theirHandleForMe: incoming.peer, status: 'paired', sessionId: body.session.sessionId, pairedAt: new Date().toISOString(),
     inbound: { delegation: serializeDelegation(inbound), cid: inbound.cid, expiresAt: inbound.expiry.toISOString() },
     outbound: [{ cid: outbound.cid, expiresAt: outbound.expiry.toISOString(), issuedAt: new Date().toISOString() }],
+    ...peerDaysOf(incoming),
   };
   profile.peers[handle] = peer;
   saveProfile(profile);
@@ -238,7 +243,8 @@ export async function serveInvitation(node: TinyCloudNode, profile: Profile, bod
       const inbound = await validateIncoming(node, profile, body, artB);
       let answer = await getJson<Signed<Answer>>(node.kv, answerKey(body.id));
       if (!answer) {
-        const outbound = await node.delegateTo(artB.from.courier, peerReadPermissions(body.artifact.peer, profile.spaceId!, body.session.sessionId), { expiry: Math.min(7 * 86400000, Date.parse(body.expiresAt) - Date.now()), requireActivation: true });
+        // A peer grant, not the link: it lasts the peer period (clamped to the owner grant), never the 24-hour link window.
+        const outbound = await node.delegateTo(artB.from.courier, peerReadPermissions(body.artifact.peer, profile.spaceId!, body.session.sessionId), { expiry: peerDelegationExpiryFor(artB), requireActivation: true });
         const artC = artifactWithDelegation('C', profile, outbound.delegation, body.artifact.peer, body.artifact.callMe);
         const response = signed<Answer>({ invitationId: body.id, invitationHash, sessionId: body.session.sessionId, claimHash: requestHash(claim), artifact: artC }, loadKey());
         try { await putCreate(node.kv, answerKey(body.id), response); } catch (error) {
@@ -261,13 +267,22 @@ export async function serveInvitation(node: TinyCloudNode, profile: Profile, bod
   }
 }
 
+/**
+ * When the owner authority this node holds ends: the restored session's end, which for a leased owner grant the node has
+ * renewed is past the grant's first signed end (`profile.grantExpiresAt`). The saved end is used only without a session.
+ */
+export function ownerAuthorityEnd(node: Pick<TinyCloudNode, 'sessionEnd'>, profile: Pick<Profile, 'grantExpiresAt'>): number {
+  const end = node.sessionEnd?.getTime();
+  return end !== undefined && Number.isFinite(end) ? end : Date.parse(profile.grantExpiresAt!);
+}
+
 /** Build one invitation with its pairing relay and store it as this issuer's state. Sends nothing. */
 export async function issueInvitation(node: TinyCloudNode, profile: Profile, session: CourierSession, mode: CourierInvitation['mode'], recipient: string | undefined, fixed?: { id: string; expiresAt: string }): Promise<CourierInvitation> {
   const id = fixed?.id ?? ulid();
   const manager = new NodeWasmBindings().createSessionManager();
   const keyId = manager.createSessionKey('courier-relay');
   const key: AgentKey = { v: 1, did: manager.getDID(keyId), jwk: JSON.parse(manager.jwk(keyId)!), createdAt: new Date().toISOString() };
-  const expiresAt = fixed?.expiresAt ?? new Date(Math.floor(Math.min(Date.now() + 86400000, Date.parse(profile.grantExpiresAt!)) / 1000) * 1000).toISOString();
+  const expiresAt = fixed?.expiresAt ?? new Date(Math.floor(Math.min(Date.now() + 86400000, ownerAuthorityEnd(node, profile)) / 1000) * 1000).toISOString();
   const body: CourierInvitation = {
     type: 'courier-invitation', v: 1, id, issuer: profile.courierDid, host: profile.host, session, mode,
     ...(recipient ? { recipient } : {}), expiresAt, artifact: artifactA(profile, `chat-${id}-recipient`, `chat-${id}-issuer`), relay: { key, delegation: '' },
@@ -303,7 +318,7 @@ export async function runInvite(args: ParsedArgs, deps: InviteDeps): Promise<voi
     const state = await getJson<InviteState>(node.kv, inviteStateKey(id));
     if (!state) refuse(`No invitation issued by this profile. Use the original issuer profile, or get owner consent to make a fresh private link with \`${cmd('invite --help')}\`.`);
     const body = parseInvitation(state.value.body);
-    if (body.issuer !== profile.courierDid || !sameIdentity(body.artifact.from.owner, profile.ownerDid!) || body.host !== profile.host) refuse('Invitation belongs to another issuer.');
+    if (body.issuer !== profile.courierDid || !sameIdentity(body.artifact.from.owner, profile.ownerDid!) || !sameTinyCloudNode(body.host, profile.host)) refuse('Invitation belongs to another issuer.');
     expiryCheck(body);
     if (!await getJson(node.kv, winnerKey(id))) console.error(inviteServeNextLine(state.value.link));
     return serveInvitation(node, profile, body, wait).catch(nextOnInvitePending(invitePendingNextLine(id, wait)));
@@ -331,7 +346,7 @@ export async function runInvite(args: ParsedArgs, deps: InviteDeps): Promise<voi
   let pending: PendingInvite | undefined;
   if (mode === 'email') {
     const now = Date.now();
-    pending = findPendingInvite(profile, session.sessionId, recipient!, now) ?? newPendingInvite(profile, { sessionId: session.sessionId, subjectName: session.subject, recipient: recipient! }, now);
+    pending = findPendingInvite(profile, session.sessionId, recipient!, now) ?? newPendingInvite(profile, { sessionId: session.sessionId, subjectName: session.subject, recipient: recipient! }, now, ownerAuthorityEnd(node, profile));
     savePendingInvite(pending);
     let approved;
     try {
@@ -435,8 +450,10 @@ export async function joinInvitation(link: string, args: ParsedArgs): Promise<vo
 export async function joinWithBody(body: CourierInvitation, wait: number): Promise<void> {
   expiryCheck(body);
   const profile = loadProfile();
+  // Before any node is contacted: the two production origins of one node are the same node (TC-4513); anything else is
+  // refused. All traffic then stays on profile.host, never the origin the invitation names.
+  if (!sameTinyCloudNode(body.host, profile.host)) refuse('Invitation uses another node host; no setup or session was changed.');
   const node = await courierNode(profile);
-  if (body.host !== profile.host) refuse('Invitation uses another node host; no setup or session was changed.');
   if (body.issuer === profile.courierDid) refuse('Refusing to join this agent identity.');
   if (body.mode === 'same-owner' && !sameIdentity(body.artifact.from.owner, profile.ownerDid!)) refuse('Invitation requires another agent of the same owner.');
   if (body.mode === 'named' && body.recipient !== profile.courierDid) refuse('Invitation is addressed to another agent key. Use the intended profile or ask the sender for a fresh private link addressed to your current Courier key.');
@@ -451,9 +468,10 @@ export async function joinWithBody(body: CourierInvitation, wait: number): Promi
       : ` Use \`${cmd('start')}\` to find your chat.`;
     throw new CourierError('invite-used', `Invitation already joined or changed. No other session was activated.${hint}`);
   }
-  const relay = await relayKv(body, node);
+  const relay = await relayKv(body, node, profile.host);
   if (!state) {
-    const outbound = await node.delegateTo(body.issuer, peerReadPermissions(body.artifact.callMe, profile.spaceId!, body.session.sessionId), { expiry: Date.parse(body.expiresAt) - Date.now(), requireActivation: true });
+    // A peer grant, not the link: it lasts the peer period (clamped to the owner grant), never the 24-hour link window.
+    const outbound = await node.delegateTo(body.issuer, peerReadPermissions(body.artifact.callMe, profile.spaceId!, body.session.sessionId), { expiry: peerDelegationExpiryFor(body.artifact), requireActivation: true });
     const artB = artifactWithDelegation('B', profile, outbound.delegation, body.artifact.callMe, body.artifact.peer);
     state = { invitationHash: hash, claim: signed<Claim>({ invitationId: body.id, invitationHash: hash, sessionId: body.session.sessionId, artifact: artB }, loadKey()) };
     writeSecure(localFile, state);

@@ -18,7 +18,7 @@ import { courierVersion } from './version.js';
 import { cmdStart } from './guided.js';
 import { cmdStatus } from './status.js';
 import { cmdInvite, cmdJoin } from './invitation.js';
-import { COURIER_DEFAULT_LEASE_SECONDS, COURIER_MAX_LEASE_SECONDS } from './keys.js';
+import { AGENT_GRANT_EXPIRY, COURIER_DEFAULT_LEASE_SECONDS, COURIER_MAX_LEASE_SECONDS } from './keys.js';
 
 const startUsage = 'start [--new <subject> | --session <id> [--peer p] | --link <invitation> --consent]';
 const inviteUsage = 'invite --session <id> --mode same-owner|anyone|named [--recipient <did:key|peer>] --consent [--peer p] [--wait 1]';
@@ -79,7 +79,7 @@ Connect with an invitation link (owner consent required):
 
 Courier setup (humans run these):
   init [--request | --wait [--timeout 60s] | --grant-file f|- | --paste | --resume] [--host url]
-       [--openkey-host url] [--openkey-api-host url] [--label s] [--handle h] [--expiry 30d] [--renew ${COURIER_DEFAULT_LEASE_SECONDS / 86_400}d|off] [--rotate-key]
+       [--openkey-host url] [--openkey-api-host url] [--label s] [--handle h] [--expiry ${AGENT_GRANT_EXPIRY}] [--renew ${COURIER_DEFAULT_LEASE_SECONDS / 86_400}d|off] [--rotate-key]
                                    Create/renew the agent key's restricted grant in OpenKey.
                                    --request prints {"openkeyUrl": …}, a short https://openkey.so/a/… link for the
                                    owner (send it to the owner only, privately), and exits. --wait then collects the
