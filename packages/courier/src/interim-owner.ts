@@ -67,7 +67,8 @@ function pendingForEpisode(episode: OwnerEpisode, profile: Profile, renew: strin
 
 /** No node, KV, approval discovery, or grant activation is involved in terminal startup states. */
 export async function preflightOwner(options: { request?: boolean; watchSession?: boolean } = {}): Promise<OwnerPreflight> {
-  const local = withProfileLock<OwnerPreflight | { renewalProfile: Profile } | { requestProfile: Profile; key: AgentKey; episode: OwnerEpisode; renew: string | undefined }>(() => {
+  type Ask = { requestProfile: Profile; key: AgentKey; episode: OwnerEpisode; renew: string | undefined };
+  const local = withProfileLock<OwnerPreflight | { renewalProfile: Profile; ask?: OwnerPreflight | Ask } | Ask>(() => {
     const profile = loadProfile();
     const grant = loadGrant();
     const old = loadOwnerEpisode();
@@ -81,59 +82,77 @@ export async function preflightOwner(options: { request?: boolean; watchSession?
     const identity = { ownerGrantCid: grant.delegationCid, expiresAt: grant.expiresAt, courierDid: profile.courierDid };
     const same = old && old.ownerGrantCid === identity.ownerGrantCid && old.expiresAt === identity.expiresAt && old.courierDid === identity.courierDid;
     if (old && !same && old.phase !== 'complete') writeSecure(episodeFile(), { ...old, phase: 'complete' });
-    if (grant.renewal) {
-      if (Date.parse(grant.renewal.receipt.leaseExpiresAt) <= Date.now()) return { state: 'approval-required' };
-      return { renewalProfile: profile };
-    }
+    // The end the owner's approval runs to: a leased grant's lease end (the node renews the grant until then), else its
+    // signed end. Either way the owner is asked OWNER_ASK_AHEAD_MS before it, never only once it has passed.
+    const leaseEnd = grant.renewal ? Date.parse(grant.renewal.receipt.leaseExpiresAt) : undefined;
+    const authorityEnd = leaseEnd ?? (end && Number.isFinite(savedEnd) ? Math.min(end, savedEnd) : undefined);
     // Lapsed startup never makes a network request, including on supervisor restart.
-    if (!end || !Number.isFinite(savedEnd) || Math.min(end, savedEnd) <= Date.now()) {
+    if (!authorityEnd || !Number.isFinite(authorityEnd) || authorityEnd <= Date.now()) {
       return { state: 'approval-required', ...(same && old ? { approvalUrl: pendingForEpisode(old, profile, renew) } : {}) };
     }
-    if (options.request !== true) return { state: 'live', requestDue: end - Date.now() <= OWNER_ASK_AHEAD_MS && !same };
-    if (end - Date.now() > OWNER_ASK_AHEAD_MS) return { state: 'live' };
-    const key = loadKey();
-    const intentHash = requestHash(approvalIntent(profile, key, renew));
-    // An episode whose request asked for no lease, made by a Courier that did not ask for one, is asked again once with this
-    // run's ask: a request without a lease never answers an ask for one, and its link is not shown again.
-    let reask = false;
-    if (same && old) {
-      if (old.intentHash !== intentHash) {
-        if (old.intentHash !== requestHash(approvalIntent(profile, key, 'off'))) return { state: 'approval-unavailable' };
-        reask = true;
-      } else {
-        const approvalUrl = pendingForEpisode(old, profile, renew);
-        return approvalUrl ? { state: 'live', approvalUrl } : { state: 'approval-unavailable' };
+    const ask = ((): OwnerPreflight | Ask | undefined => {
+      if (options.request !== true) return { state: 'live', requestDue: authorityEnd - Date.now() <= OWNER_ASK_AHEAD_MS && !same };
+      if (authorityEnd - Date.now() > OWNER_ASK_AHEAD_MS) return undefined;
+      return askAhead();
+    })();
+    // A leased grant is restored through its lease (below) whatever the ask's outcome: the ask only adds its link.
+    if (grant.renewal) return { renewalProfile: profile, ask };
+    return ask ?? { state: 'live' };
+
+    function askAhead(): OwnerPreflight | Ask {
+      const key = loadKey();
+      const intentHash = requestHash(approvalIntent(profile, key, renew));
+      // An episode whose request asked for no lease, made by a Courier that did not ask for one, is asked again once with this
+      // run's ask: a request without a lease never answers an ask for one, and its link is not shown again.
+      let reask = false;
+      if (same && old) {
+        if (old.intentHash !== intentHash) {
+          if (old.intentHash !== requestHash(approvalIntent(profile, key, 'off'))) return { state: 'approval-unavailable' };
+          reask = true;
+        } else {
+          const approvalUrl = pendingForEpisode(old, profile, renew);
+          return approvalUrl ? { state: 'live', approvalUrl } : { state: 'approval-unavailable' };
+        }
       }
-    }
-    const entry = readApprovalEntry();
-    // On a re-ask the old episode's own request is replaced, unless it already holds the owner's approval.
-    const replaced = reask && entry.kind === 'ok' && entry.pending.requestId === old?.requestId && !holdsApproval(entry.pending);
-    if (entry.kind !== 'none' && !replaced) {
-      // An existing request is reused only after binding its exact full request; held results are never replaced.
-      if (entry.kind !== 'ok' || !matchesApprovalIntent(entry.pending, profile, key, renew) || old?.requestId === entry.pending.requestId) {
-        return { state: 'approval-unavailable' };
+      const entry = readApprovalEntry();
+      // On a re-ask the old episode's own request is replaced, unless it already holds the owner's approval.
+      const replaced = reask && entry.kind === 'ok' && entry.pending.requestId === old?.requestId && !holdsApproval(entry.pending);
+      if (entry.kind !== 'none' && !replaced) {
+        // An existing request is reused only after binding its exact full request; held results are never replaced.
+        if (entry.kind !== 'ok' || !matchesApprovalIntent(entry.pending, profile, key, renew) || old?.requestId === entry.pending.requestId) {
+          return { state: 'approval-unavailable' };
+        }
+        const episode: OwnerEpisode = { ...identity, intentHash, requestId: entry.pending.requestId, requestHash: requestHash(entry.pending.request), phase: 'requested' };
+        profile.version = 4; saveProfile(profile); writeSecure(episodeFile(), episode);
+        return { state: 'live', approvalUrl: entry.pending.approvalUrl, notify: true };
       }
-      const episode: OwnerEpisode = { ...identity, intentHash, requestId: entry.pending.requestId, requestHash: requestHash(entry.pending.request), phase: 'requested' };
+      const episode: OwnerEpisode = { ...identity, intentHash, requestId: null, requestHash: null, phase: 'creating' };
       profile.version = 4; saveProfile(profile); writeSecure(episodeFile(), episode);
-      return { state: 'live', approvalUrl: entry.pending.approvalUrl, notify: true };
+      return { requestProfile: profile, key, episode, renew };
     }
-    const episode: OwnerEpisode = { ...identity, intentHash, requestId: null, requestHash: null, phase: 'creating' };
-    profile.version = 4; saveProfile(profile); writeSecure(episodeFile(), episode);
-    return { requestProfile: profile, key, episode, renew };
   });
   if ('renewalProfile' in local) {
+    // The ask runs first: an episode it reserved is always completed, even if restoring through the lease then fails.
+    const asked: OwnerPreflight = local.ask === undefined ? { state: 'live' } : 'requestProfile' in local.ask ? await requestOwnerApproval(local.ask) : local.ask;
+    const link = asked.approvalUrl ? { approvalUrl: asked.approvalUrl, ...(asked.notify ? { notify: true } : {}) } : {};
+    let node: TinyCloudNode;
     try {
-      const node = await courierNode(local.renewalProfile);
-      return options.watchSession ? { state: 'live', node } : { state: 'live' };
+      node = await courierNode(local.renewalProfile);
     } catch (error) {
       if (options.watchSession) {
         if (error instanceof RenewalAuthorityInactiveError) return { state: 'authority-inactive' };
-        if (error instanceof RenewalLeaseExpiredError) return { state: 'approval-required' };
+        if (error instanceof RenewalLeaseExpiredError) return { state: 'approval-required', ...link };
       }
-      return { state: 'approval-unavailable' };
+      return { state: 'approval-unavailable', ...link };
     }
+    return options.watchSession ? { ...asked, node } : asked;
   }
   if (!('requestProfile' in local)) return local;
+  return requestOwnerApproval(local);
+}
+
+/** Creates the owner approval request an ask-ahead episode reserved, and records it (or its failure) on the episode. */
+async function requestOwnerApproval(local: { requestProfile: Profile; key: AgentKey; episode: OwnerEpisode; renew: string | undefined }): Promise<OwnerPreflight> {
   const { requestProfile: profile, key, episode, renew } = local;
   const expected = requestHash(episode);
   const commit = (next: OwnerEpisode): void => withProfileLock(() => {
@@ -154,6 +173,39 @@ export async function preflightOwner(options: { request?: boolean; watchSession?
   }
   commit({ ...episode, requestId: pending.requestId, requestHash: requestHash(pending.request), phase: 'requested' });
   return { state: 'live', approvalUrl: pending.approvalUrl, notify: true };
+}
+
+/** What the node says about a delegation behind a 401/403: only `revoked` is a verdict a refusal may be latched on. */
+export type RefusalVerdict = 'revoked' | 'expired' | 'unconfirmed';
+
+/**
+ * Asks the node for the lifecycle state of `cid` (the status call is signed by this agent's session and works on an
+ * expired grant). A failed call, an unknown CID or a still-active delegation is `unconfirmed`: a single 401/403 is not
+ * evidence of revocation, so nothing permanent may be recorded on it.
+ */
+export async function delegationRefusalVerdict(node: Pick<TinyCloudNode, 'getDelegationStatus'> | undefined, cid: string | undefined): Promise<RefusalVerdict> {
+  if (!node || !cid || typeof node.getDelegationStatus !== 'function') return 'unconfirmed';
+  try {
+    const result = await node.getDelegationStatus(cid);
+    if (!result.ok) return 'unconfirmed';
+    if (result.data.status === 'revoked' || result.data.revoked) return 'revoked';
+    if (result.data.status === 'expired' || result.data.expired) return 'expired';
+    return 'unconfirmed';
+  } catch {
+    return 'unconfirmed';
+  }
+}
+
+/**
+ * An owner-authority refusal (401/403 on this agent's own grant). The terminal `refused` episode is written only when the
+ * node confirms the installed grant was revoked; an expired grant is left to `preflightOwner` (approval-required), and
+ * anything else is transient. Returns the verdict so the caller can say which.
+ */
+export async function ownerRefusal(node?: Pick<TinyCloudNode, 'getDelegationStatus'>): Promise<RefusalVerdict> {
+  clearLocalCaches();
+  const verdict = await delegationRefusalVerdict(node, loadGrant()?.delegationCid);
+  if (verdict === 'revoked') await markOwnerRefused();
+  return verdict;
 }
 
 /** A terminal owner-authority refusal never triggers an automatic approval retry. */

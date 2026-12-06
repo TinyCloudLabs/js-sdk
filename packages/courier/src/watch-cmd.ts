@@ -254,7 +254,8 @@ export async function cmdWatch(args: ParsedArgs): Promise<void> {
     // One peer, before acting for it: a strict verdict (inbound grant probed too; anything but positive throws, so the
     // action fails closed). Every peer: the 300 s housekeeping.
     checkAuthority: (handle) => handle === undefined ? maintainPeerSet(node) : maintainPeerSet(node, handle, true, true, onRenewed),
-    onAuthorityRefusal: recordAuthorityRefusal,
+    // Checked against the current node: only a revocation it confirms is recorded.
+    onAuthorityRefusal: (source, cid, error) => recordAuthorityRefusal(source, cid, error, node),
     notificationHome: config.home,
     notifyOnly: config.adapter === 'none',
     get selfKv() { return node.kv; },
@@ -372,7 +373,8 @@ export async function watchCourierEvents(options: WatchCourierEventsOptions): Pr
   const watcher = new Watcher({
     beforePoll: async () => { node = await watchOwnerPreflight(node); },
     checkAuthority: (handle) => handle === undefined ? maintainPeerSet(node) : maintainPeerSet(node, handle, true, true, onRenewed),
-    onAuthorityRefusal: recordAuthorityRefusal,
+    // Checked against the current node: only a revocation it confirms is recorded.
+    onAuthorityRefusal: (source, cid, error) => recordAuthorityRefusal(source, cid, error, node),
     notificationHome: profileDir(),
     notifyOnly: true,
     get selfKv() { return node.kv; },

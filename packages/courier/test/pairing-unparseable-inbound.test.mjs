@@ -166,6 +166,8 @@ test('unparseable inbound: the export is refused with a clear message rather tha
   await pairAll(issuer, 'to-recipient', recipient, 'to-issuer');
   const corrupt = profileAt(issuer.home);
   corrupt.peers['to-recipient'].inbound.delegation = 'not-a-valid-delegation';
+  // A 0.6 peer never advertised the 90-day period (TC-4598): only its unreadable inbound says what it accepts.
+  delete corrupt.peers['to-recipient'].peerDelegationDays;
   writeProfile(issuer.home, corrupt);
   await approveLater(issuer);
   const before = profileBytes(issuer.home);

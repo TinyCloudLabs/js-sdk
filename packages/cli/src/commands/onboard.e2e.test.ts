@@ -24,6 +24,7 @@ const NODE_BIN = process.env.TC_REPLICATION_E2E_NODE_BIN;
 const cliEntry = join(import.meta.dir, "../index.ts");
 const TEST_BOOTSTRAP = join(import.meta.dir, "../../../operations/test-support/test-bootstrap.mjs");
 const THIRTY_DAYS_S = 30 * 86400;
+const NINETY_DAYS_S = 90 * 86400;
 setDefaultTimeout(240_000);
 
 describe.skipIf(!NODE_BIN)("tinycloud onboard, against a real node", () => {
@@ -356,7 +357,7 @@ describe.skipIf(!NODE_BIN)("tinycloud onboard, against a real node", () => {
 
   function assertSevenDaysRenewing(entry: ApprovalEntry) {
     expect(entry.request!.grantLifetimeSeconds).toBe(7 * 86400);
-    expect(entry.request!.renewal?.leaseLifetimeSeconds).toBe(THIRTY_DAYS_S);
+    expect(entry.request!.renewal?.leaseLifetimeSeconds).toBe(NINETY_DAYS_S);
     expect(entry.signedLifetimeSeconds).toBe(7 * 86400);
     expect(Date.parse(entry.record.header.expiresAt)).toBe(Math.floor(Date.parse(entry.record.header.issuedAt) / 1000) * 1000 + 3600_000);
   }
@@ -501,7 +502,7 @@ globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: Parameters<typeo
     expect(first.links).toEqual([pending.approvalUrl]);
     const approval = first.offered[0]!;
     expect(approval.request).toMatchObject({
-      reason: "Set up TinyCloud on this computer: use your apps and see your spaces, for 7 days. It renews for up to 30 days unless you turn renewal off.",
+      reason: "Set up TinyCloud on this computer: use your apps and see your spaces, for 7 days. It renews for up to 90 days unless you turn renewal off.",
     });
     expect(approval.request!.reason).not.toMatch(/tinycloud\.[a-z0-9_-]+:/i);
     assertSevenDaysRenewing(approval);
@@ -617,7 +618,7 @@ globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: Parameters<typeo
     expect(onboarded.exitCode, onboarded.stderr).toBe(0);
     expect(onboarded.offered).toHaveLength(1);
     const approval = onboarded.offered[0]!;
-    expect(approval.request).toMatchObject({ reason: "Set up TinyCloud on this computer: use your Feed, for 7 days. It renews for up to 30 days unless you turn renewal off." });
+    expect(approval.request).toMatchObject({ reason: "Set up TinyCloud on this computer: use your Feed, for 7 days. It renews for up to 90 days unless you turn renewal off." });
     expect(spacesOf(approval.request!)).toEqual(["applications"]);
     expect(approval.request!.permissions.map(permission => [permission.service, permission.path])).toEqual([
       ["tinycloud.capabilities", ""],
@@ -659,24 +660,38 @@ globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: Parameters<typeo
     expect(ownerList.exitCode, ownerList.stderr).toBe(0);
     expect(ownerList.stdout).toContain("demo-card-1");
   });
-  test("plain onboard: the owner approves with renewal, the node admits the 30-day lease and the session keeps it", async () => {
+  test("plain onboard: the owner approves with renewal, the node admits the 90-day lease and the session keeps it", async () => {
     await mkdir(home("leased"), { recursive: true, mode: 0o700 });
     ownerRenews = true;
     try {
       const onboarded = await onboardWithApprovals("leased", () => ownerSigner);
       expect(onboarded.exitCode, onboarded.stderr).toBe(0);
       expect(onboarded.offered).toHaveLength(1);
-      expect(onboarded.offered[0]!.request!.renewal).toEqual({ version: 1, leaseLifetimeSeconds: THIRTY_DAYS_S });
+      expect(onboarded.offered[0]!.request!.renewal).toEqual({ version: 1, leaseLifetimeSeconds: NINETY_DAYS_S });
       expect(onboarded.stderr).not.toContain("without renewal");
       expect(JSON.parse(onboarded.stdout).granted.map((granted: { asks: string }) => granted.asks)).toEqual([
-        "Set up TinyCloud on this computer: use your apps and see your spaces, for 7 days. It renews for up to 30 days unless you turn renewal off.",
-        "Set up TinyCloud on this computer: use your apps and see your spaces, for 7 days. It renews for up to 30 days unless you turn renewal off.",
+        "Set up TinyCloud on this computer: use your apps and see your spaces, for 7 days. It renews for up to 90 days unless you turn renewal off.",
+        "Set up TinyCloud on this computer: use your apps and see your spaces, for 7 days. It renews for up to 90 days unless you turn renewal off.",
       ]);
       const { session } = await savedState("leased");
-      expect(session?.renewal).toMatchObject({ approvedLeaseLifetimeSeconds: THIRTY_DAYS_S, receipt: { originalCid: session?.delegationCid } });
+      expect(session?.renewal).toMatchObject({ approvedLeaseLifetimeSeconds: NINETY_DAYS_S, receipt: { originalCid: session?.delegationCid } });
     } finally {
       ownerRenews = false;
     }
+  });
+
+  // TC-4598: courier adds nothing to the onboarding approval; Courier's own access comes from `courier init`.
+  test("onboard --with courier asks what plain onboard asks, and names courier init --request as the next step", async () => {
+    await mkdir(home("courier-next"), { recursive: true, mode: 0o700 });
+    const onboarded = await onboardWithApprovals("courier-next", () => ownerSigner, ["onboard", "--with", "courier"]);
+    expect(onboarded.exitCode, onboarded.stderr).toBe(0);
+    expect(onboarded.offered).toHaveLength(1);
+    assertSevenDaysRenewing(onboarded.offered[0]!);
+    expect(spacesOf(onboarded.offered[0]!.request!)).toEqual(["account", "applications"]);
+    const result = JSON.parse(onboarded.stdout) as { onboarded: boolean; next: string };
+    expect(result.onboarded).toBe(true);
+    expect(result.next).toMatch(/^(tc|tinycloud) courier init --request$/);
+    expect(onboarded.stderr).toContain(`Next: run \`${result.next}\``);
   });
 
   test("onboard on a live sign-in that lacks its scope adds one non-renewing 30-day grant and reports that grant's lifetime", async () => {

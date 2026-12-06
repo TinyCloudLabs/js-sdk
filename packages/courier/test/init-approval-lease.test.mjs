@@ -33,10 +33,15 @@ test('--renew: default, off, a named lease, and the refused lengths', () => {
 scenario('init --request asks for the default lease; --renew names one; --renew off asks for none', async ({ fx, request }) => {
   const asked = await request();
   assert.deepEqual(await askedLease(fx, asked.openkeyUrl), { version: 1, leaseLifetimeSeconds: COURIER_DEFAULT_LEASE_SECONDS });
-  const named = await request('--renew', '60d');
-  assert.deepEqual(await askedLease(fx, named.openkeyUrl), { version: 1, leaseLifetimeSeconds: 60 * 86_400 });
+  // A named lease must outlast the 90-day default grant.
+  const named = await request('--renew', '120d');
+  assert.deepEqual(await askedLease(fx, named.openkeyUrl), { version: 1, leaseLifetimeSeconds: 120 * 86_400 });
   const off = await request('--renew', 'off');
   assert.equal(await askedLease(fx, off.openkeyUrl), undefined);
+  // A Courier agent's leased grant is standing access, so OpenKey starts its renewal box ticked (TC-4598); none without a lease.
+  assert.equal((await fx.openRequest(named.openkeyUrl)).purpose, 'standing');
+  assert.equal((await fx.openRequest(asked.openkeyUrl)).purpose, 'standing');
+  assert.equal((await fx.openRequest(off.openkeyUrl)).purpose, undefined);
 });
 
 scenario('a refused --renew stops before any request is made', async ({ fx, courier }) => {
@@ -60,7 +65,7 @@ scenario('a saved request is resumed only for the same lease ask: a request with
   const leased = await request();
   assert.equal((await request()).openkeyUrl, leased.openkeyUrl);
   assert.equal((await request('--renew', days(COURIER_DEFAULT_LEASE_SECONDS))).openkeyUrl, leased.openkeyUrl);
-  const other = await request('--renew', '60d');
+  const other = await request('--renew', '120d');
   assert.notEqual(other.openkeyUrl, leased.openkeyUrl, 'a named lease of another length is a new request');
   assert.equal((await request()).openkeyUrl, other.openkeyUrl, 'the default ask resumes a leased request of any length');
   const off = await request('--renew', 'off');

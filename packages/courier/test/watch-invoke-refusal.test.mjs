@@ -38,7 +38,19 @@ test('watch attributes /invoke refusals to the signed proof and retries a suspen
   let refuseTimeOnce = false;
   let refusePausedOnce = false;
   const pausedProofs = [];
+  const statusChecks = [];
   const server = http.createServer(async (req, res) => {
+    // A refusal is latched only once the node confirms the refused grant was revoked (TC-4598).
+    if (req.url === '/delegation/status') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const { cid } = JSON.parse(body);
+      statusChecks.push(cid);
+      const revoked = refuseCurrent && cid !== oldCid;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ cid, status: revoked ? 'revoked' : 'active', exists: true, active: !revoked, revoked, expired: false }));
+      return;
+    }
     if (req.url === '/delegation/query' && outboundUnverified && (outboundQueries++ === 0 || keepOutboundUnverified)) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ schemaVersion: 2, items: [] }));
@@ -184,9 +196,11 @@ test('watch attributes /invoke refusals to the signed proof and retries a suspen
   assert.deepEqual(pausedProofs, Array(2).fill(alice.node.restorableSession.delegationCid), 're-signs the owner pause-list invocation once');
   assert.equal(loadProfile().peers.bob.interim?.unavailableAt, undefined, 'successful re-sign promptly runs an outbound recheck');
 
+  assert.deepEqual(statusChecks, [], 'no refusal so far needed a revocation check');
   refuseCurrent = true;
   await collect();
   assert.equal(loadProfile().peers.bob.interim?.inboundRefusedAt, iso(Date.now()));
+  assert.deepEqual(statusChecks, [successor.cid], 'the genuine denial was latched only after the node confirmed the revocation');
   assert.deepEqual(probes, [oldCid, ...Array(7).fill(successor.cid)],
     'only the successor is used after installation, and a genuine denial is not retried');
 });

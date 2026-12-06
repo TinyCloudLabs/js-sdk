@@ -1,0 +1,18 @@
+---
+"@tinycloud/courier": minor
+---
+
+Courier pairings and approvals now last much longer and recover from routine lapses on their own.
+
+- **Invitation pairings get full peer grants.** `courier invite` + `courier join` used to give both peers grants that ended with the 24-hour link (or sooner if joined late). Both sides now get the full peer period, limited by the owner grant. The 24-hour window applies only to the temporary pairing relay.
+- **Longer defaults.** Peer grants last 90 days, and Courier renews them at half-life. A peer still on Courier 0.10 or earlier gets 30 days, the most it accepts: every pairing artifact and renewal marker now carries `peerDelegationDays`, and an upgraded agent sends 90-day grants only to a peer that advertises them. `courier init --request` asks for a 90-day grant (`--expiry` at most 90d), with a renewal lease of 180 days by default (`--renew` at most 365d). The request is marked as standing access, so OpenKey starts its renewal box ticked.
+- **`node.tinycloud.xyz` and `tee.node.tinycloud.xyz` pair with each other.** These are the two names of the production node. Join, email-invitation and headless host checks now accept them as the same node; every other origin must still match exactly. A joining agent sends relay traffic only to its own configured node, never to the origin named in the invitation, and refuses any other host before it contacts a node.
+- **Lapsed pairings recover without re-pairing.** When your grant to a peer has lapsed and nothing was revoked, `courier pair renew <peer>`, `courier init --wait` and the watcher issue a fresh grant. They do this only after the node confirms that the old grant merely expired. The node must list no revoked or ancestor-revoked grant for the pairing and no other live grant. A peer whose own grant to you lapsed can send a renewal artifact, which `courier pair accept` now installs. A revoked or refused pairing is never reopened.
+- **One 401/403 is no longer a permanent stop.** A refusal latches a peer as revoked, or stops owner auto-renewal, only after the node confirms the grant was revoked. That confirmation is a revocation code on activation or the delegation status. An expired owner grant asks for approval, and other refusals are retried on the next run.
+- **Leased owner grants ask for approval ahead of time.** The approval request now goes out 8 days before the renewal lease ends, not when it runs out. The 3-day stderr warning also covers the lease end.
+- **`courier watch` picks up a new owner grant without a restart.** This works when the new grant is for the same Courier key and space. A rotated key or a different space still needs a restart.
+- **`courier status` shows the owner grant.** It shows when the grant's signed term ends, how long its lease renews it (`owner.grantExpiresAt`, `owner.renewsUntil`, `owner.leaseDays`, `owner.remainingDays`) and how many days are left. It reads only local files and never shows grant or lease authority. A lapsed but unrevoked pairing now shows `courier pair renew <peer>`.
+- **Read failures say why.** `courier read` and `courier inbox` report each peer's failure by cause: expired, revoked, not paired, the agent's own approval, node unreachable, or refused. Each message comes with the command that fixes it, instead of a generic "try again later".
+- **KV writes retry node blips.** A write that fails with `NODE_NOT_RESPONDING`, a 5xx, a reset, a timeout or `fetch failed` is retried a few times with backoff. Before each retry the key is read back, so a write that landed but whose reply was lost is never written twice or reported as a conflict. The watcher's own state keeps its existing recovery.
+
+Details: TC-4513, TC-4597, TC-4598

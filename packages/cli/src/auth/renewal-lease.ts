@@ -9,10 +9,16 @@ import { parseRequestedExpiry } from "./scoped-login.js";
  * The renewal lease an OpenKey approval request asks for when the caller names none. A lease counts from the owner's
  * approval, so it adds time only past the end of the grant it renews.
  */
-export const DEFAULT_RENEWAL_LEASE_SECONDS = 30 * 86_400;
+export const DEFAULT_RENEWAL_LEASE_SECONDS = 90 * 86_400;
 
-/** The longest lease `--renew` may name: 90 days (Sam, 2026-11-22: "up to 90 days"), below OpenKey's one-year limit. */
-export const MAX_RENEWAL_LEASE_SECONDS = 90 * 86_400;
+/** The longest lease `--renew` may name: 365 days, OpenKey's one-year limit (TC-4597). */
+export const MAX_RENEWAL_LEASE_SECONDS = 365 * 86_400;
+
+/**
+ * The longest lease `--renew` may name beside encryption or secrets permissions (see `withoutDefaultRenewal`): 30 days.
+ * Those sign-ins ask for no lease by default; a named one is kept short.
+ */
+export const SENSITIVE_MAX_RENEWAL_LEASE_SECONDS = 30 * 86_400;
 
 /**
  * A request with any encryption entry (decrypt included) or any entry in a secrets space is never renewed by default;
@@ -34,6 +40,19 @@ export function parseRenewOption(value: string): number {
     throw new CLIError("INVALID_RENEW", `--renew must be a duration of at most ${MAX_RENEWAL_LEASE_SECONDS / 86_400} days (${MAX_RENEWAL_LEASE_SECONDS / 86_400}d).`, ExitCode.USAGE_ERROR);
   }
   return seconds;
+}
+
+/**
+ * The lease choice for a sign-in asking for `permissions`: unchanged, except that encryption or secrets permissions ask
+ * for no lease by default and refuse a named one longer than SENSITIVE_MAX_RENEWAL_LEASE_SECONDS.
+ */
+export function renewalChoiceFor(choice: number | false | undefined, permissions: readonly PermissionEntry[]): number | false | undefined {
+  if (!withoutDefaultRenewal(permissions)) return choice;
+  if (typeof choice === "number" && choice > SENSITIVE_MAX_RENEWAL_LEASE_SECONDS) {
+    const days = SENSITIVE_MAX_RENEWAL_LEASE_SECONDS / 86_400;
+    throw new CLIError("INVALID_RENEW", `--renew beside encryption or secrets permissions can be at most ${days} days (${days}d).`, ExitCode.USAGE_ERROR);
+  }
+  return choice ?? false;
 }
 
 /**

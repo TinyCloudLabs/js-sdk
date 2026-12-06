@@ -36,10 +36,36 @@ export interface PairArtifact {
   challengeVersion?: 1;
   challenge?: string;
   completion?: { x: string; signature: string };
+  /**
+   * The longest peer delegation this side accepts, in days (Courier 0.11+: PEER_DELEGATION_DAYS). Older Courier omits it and
+   * refuses anything over 30 days, so a delegation for a side that does not advertise it is issued for LEGACY_PEER_DELEGATION_EXPIRY.
+   */
+  peerDelegationDays?: number;
   issuedAt: string;
 }
 
-export const PEER_DELEGATION_EXPIRY = '30d';
+/** The longest peer delegation Courier issues and accepts; `delegateTo` clamps it to the owner grant's end. */
+export const PEER_DELEGATION_EXPIRY = '90d';
+export const PEER_DELEGATION_DAYS = 90;
+/** What Courier 0.6–0.10 accept: the lifetime for a side whose artifact does not advertise `peerDelegationDays`. */
+export const LEGACY_PEER_DELEGATION_EXPIRY = '30d';
+
+/** A side's advertised `peerDelegationDays`, when it is a plausible whole number of days; undefined otherwise. */
+export function advertisedPeerDays(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 3650 ? value : undefined;
+}
+
+/** The lifetime to issue to the side that sent `art`: the full period only when it says it accepts it. */
+export function peerDelegationExpiryFor(art: Pick<PairArtifact, 'peerDelegationDays'>): string {
+  return (advertisedPeerDays(art.peerDelegationDays) ?? 0) >= PEER_DELEGATION_DAYS ? PEER_DELEGATION_EXPIRY : LEGACY_PEER_DELEGATION_EXPIRY;
+}
+
+/** The advertisement to record on a stored peer (omitted when the artifact has none). */
+export function peerDaysOf(art: { peerDelegationDays?: unknown }): { peerDelegationDays?: number } {
+  const days = advertisedPeerDays(art.peerDelegationDays);
+  return days === undefined ? {} : { peerDelegationDays: days };
+}
+
 export function validateArtifactIdentity(art: PairArtifact): void {
   if (!/^did:pkh:eip155:\d+:0x[a-fA-F0-9]{40}$/.test(art.from.owner)) {
     throw new CourierError('bad-artifact', 'Artifact owner must be a did:pkh identity.');
@@ -90,6 +116,7 @@ export function artifactA(profile: Profile, peerHandle: string, callMe: string):
     spaceId: profile.spaceId!,
     peer: peerHandle,
     callMe,
+    peerDelegationDays: PEER_DELEGATION_DAYS,
     issuedAt: new Date().toISOString(),
   };
 }
@@ -111,6 +138,7 @@ export function artifactWithDelegation(
     callMe,
     delegation: serializeDelegation(delegation),
     delegationExpiresAt: delegation.expiry instanceof Date ? delegation.expiry.toISOString() : new Date(delegation.expiry).toISOString(),
+    peerDelegationDays: PEER_DELEGATION_DAYS,
     issuedAt: new Date().toISOString(),
   };
 }
