@@ -8,7 +8,7 @@ import type { KV } from './inbox.js';
 import type { ParsedArgs } from './args.js';
 import { cmd } from './program.js';
 import { courierNode, peerKv } from './node.js';
-import { getPeer, loadProfile, type Profile } from './profile.js';
+import { getPeer, loadProfile, peerHandleFor, type Profile } from './profile.js';
 import { recordOwnerSpaceWrite } from './thread.js';
 
 const SAFE = /^[0-9A-Za-z_-]{1,64}$/;
@@ -86,9 +86,11 @@ const resumeUsage = () => `Usage: ${cmd('resume <peer> <threadId>')}`;
 
 /** Humans only: stop waking this side's agent for a thread and tell the peer with an `inform`. */
 export async function cmdPause(args: ParsedArgs, deps: { profile?: typeof loadProfile; node?: typeof courierNode } = {}): Promise<void> {
-  const { peer, threadId } = target(args, pauseUsage());
+  const { peer: name, threadId } = target(args, pauseUsage());
   const profile = (deps.profile ?? loadProfile)();
-  const paired = getPeer(profile, peer);
+  const paired = getPeer(profile, peerHandleFor(profile, name)!);
+  // The handle, never an alias: marker and thread keys are built from it.
+  const peer = paired.handle;
   const node = await (deps.node ?? courierNode)(profile);
   const markerKey = stateKeys(profile.courierDid).paused(peer, threadId);
   let exists = await getJson(node.kv, k.threadMeta(peer, threadId)) ?? await getJson(node.kv, k.mirrorMeta(peer, threadId));
@@ -119,9 +121,9 @@ export async function cmdPause(args: ParsedArgs, deps: { profile?: typeof loadPr
 
 /** Humans only: wake this side's agent for the thread again; the wake budget starts over. */
 export async function cmdResume(args: ParsedArgs, deps: { profile?: typeof loadProfile; node?: typeof courierNode } = {}): Promise<void> {
-  const { peer, threadId } = target(args, resumeUsage());
+  const { peer: name, threadId } = target(args, resumeUsage());
   const profile = (deps.profile ?? loadProfile)();
-  getPeer(profile, peer);
+  const peer = getPeer(profile, peerHandleFor(profile, name)!).handle;
   const node = await (deps.node ?? courierNode)(profile);
   const markerKey = stateKeys(profile.courierDid).paused(peer, threadId);
   const legacyKey = await adoptLegacyPause(node.kv, peer, threadId, markerKey);

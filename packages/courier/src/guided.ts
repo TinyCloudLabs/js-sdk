@@ -8,7 +8,7 @@ import { getJson, listAll, putCreate } from './store.js';
 import { isRecord, type ThreadMeta } from './a2a.js';
 import { requireFlag, type ParsedArgs } from './args.js';
 import path from 'node:path';
-import { joinInvitation } from './invitation.js';
+import { finishPendingInvitations, joinInvitation } from './invitation.js';
 
 export const INVITATION_MODES = ['same-owner', 'anyone', 'named'] as const;
 export type InvitationMode = typeof INVITATION_MODES[number];
@@ -19,6 +19,8 @@ export interface CourierSession {
   peer?: string;
 }
 const sessionPrefix = `${PREFIX}/me/state/sessions/`;
+/** Flags `start` reads only with `--link` (they set up a new agent or name the mailbox for the invitation). */
+const JOIN_SETUP_FLAGS = ['as', 'code-stdin', 'host', 'openkey-host', 'openkey-api-host', 'label', 'handle', 'timeout', 'expiry', 'renew'];
 export const sessionKey = (id: string) => `${sessionPrefix}${id}.json`;
 export const validSessionId = (id: string) => /^[0-9A-HJKMNP-TV-Z]{26}$/.test(id);
 
@@ -155,12 +157,17 @@ export async function cmdStart(args: ParsedArgs): Promise<void> {
   if (incoming !== undefined) {
     return joinInvitation(incoming, args);
   }
+  // Setup and naming flags only apply while joining an invitation link.
+  const joinOnly = JOIN_SETUP_FLAGS.filter((flag) => args.has(flag));
+  if (joinOnly.length) throw new CourierError('usage', `${joinOnly.map((flag) => `--${flag}`).join(', ')} ${joinOnly.length > 1 ? 'apply' : 'applies'} only with --link <invitation>.`);
   if (!profileExists()) {
     console.log(JSON.stringify({ status: 'setup-required', command: 'courier init', permissions: 'existing restricted Courier grant', invitationModes: INVITATION_MODES }));
     return;
   }
+  const node = await courierNode(loadProfile());
+  // Invitations this machine has pending are finished first (local records only), so a chat they open is found below.
+  await finishPendingInvitations(node);
   const profile = loadProfile();
-  const node = await courierNode(profile);
   if (args.has('session') && args.has('new')) throw new CourierError('usage', '--session and --new are mutually exclusive.');
   let session: CourierSession;
   if (args.has('session')) {
