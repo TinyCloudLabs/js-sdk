@@ -157,6 +157,7 @@ jobs:
         run: |
           bash .github/scripts/test-phala-os-guard.sh
           node .github/scripts/test-mcp-deploy-env.mjs
+          node .github/scripts/test-mcp-erase-key-env.mjs
       # Log shipping is optional: a missing token never blocks a deploy or a rollback, but the logging stage needs it.
       - name: Report whether the MCP log shipping token is present
         env:
@@ -316,6 +317,8 @@ jobs:
           TINYCLOUD_MCP_IMAGE: ${{ needs.resolve.outputs.image }}
           TC_MCP_NATIVE_SERVICE_CREDENTIAL: ${{ secrets.TC_MCP_NATIVE_SERVICE_CREDENTIAL }}
           BETTERSTACK_SOURCE_TOKEN: ${{ secrets.BETTERSTACK_SOURCE_TOKEN }}
+          # A public key, not a secret: unset or empty leaves the erase endpoint disabled.
+          TC_MCP_ERASE_OPERATOR_KEY: ${{ vars.TC_MCP_ERASE_OPERATOR_KEY }}
           CERTBOT_EMAIL: ops@tinycloud.xyz
         shell: bash
         run: |
@@ -326,7 +329,7 @@ jobs:
           export PHALA_CVM_ID=tinycloud-mcp
           unset CLOUDFLARE_API_TOKEN TC_MCP_STATE_SECRET
           unset TC_MCP_INTROSPECTION_CLIENT_ID TC_MCP_INTROSPECTION_CLIENT_SECRET
-          unset TINYCLOUD_MCP_IMAGE TC_MCP_NATIVE_SERVICE_CREDENTIAL BETTERSTACK_SOURCE_TOKEN CERTBOT_EMAIL
+          unset TINYCLOUD_MCP_IMAGE TC_MCP_NATIVE_SERVICE_CREDENTIAL BETTERSTACK_SOURCE_TOKEN TC_MCP_ERASE_OPERATOR_KEY CERTBOT_EMAIL
           node "$MCP_DEPLOY_TOOLS/mcp-sync-allowed-envs.mjs"
           # The exact encrypted environment file used for allowlist sync is also used for deploy.
           phala deploy \
