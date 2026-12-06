@@ -8,9 +8,9 @@ import { mkdirOwnerOnly, profileDir, writeSecure } from './profile.js';
  * invitation, claim and answer. The files only say which invitations may still need finishing, so ordinary commands can
  * finish them without a network call when there is nothing to finish.
  *
- * - `invitation-joins/<id>.json` (joiner, 0600): `{ invitationHash, claim, body? , joined? , expired? , stale? }`. `body` (the
+ * - `invitation-joins/<id>.json` (joiner, 0600): `{ invitationHash, claim, body? , joined? , expired? , stale? , used? }`. `body` (the
  *   invitation, including its relay key) is kept only while the join is pending, and removed once it is joined or ends.
- * - `invitation-issued/<id>.json` (issuer, 0600): `{ v, id, expiresAt, done? }`, written when the invitation is issued.
+ * - `invitation-issued/<id>.json` (issuer, 0600): `{ v, id, expiresAt, installed?, done? }`, written when the invitation is issued.
  */
 export const JOINS_DIR = 'invitation-joins';
 export const ISSUED_DIR = 'invitation-issued';
@@ -43,7 +43,7 @@ export function localInvitationIds(dir: string, home = profileDir()): string[] {
 
 /** Why an issued invitation needs no more work: paired, expired, issued by another agent of this owner, or its state is gone. */
 export type IssuedDone = 'paired' | 'expired' | 'foreign' | 'gone';
-export interface IssuedEntry { v: 1; id: string; expiresAt?: string; done?: IssuedDone }
+export interface IssuedEntry { v: 1; id: string; expiresAt?: string; installed?: true; done?: IssuedDone }
 
 export function issuedFile(id: string, home = profileDir()): string {
   return path.join(home, ISSUED_DIR, `${id}.json`);
@@ -75,7 +75,7 @@ export function localPendingInvitations(home = profileDir(), now = Date.now()): 
   for (const id of localInvitationIds(JOINS_DIR, home)) {
     let state: unknown;
     try { state = JSON.parse(fs.readFileSync(joinStateFile(id, home), 'utf8')); } catch { continue; }
-    if (!isRecord(state) || state.joined === true || !isRecord(state.body)) continue;
+    if (!isRecord(state) || state.joined === true || state.expired === true || state.stale === true || state.used === true || !isRecord(state.body)) continue;
     const body = state.body;
     const expiresAt = typeof body.expiresAt === 'string' ? body.expiresAt : '';
     if (!(Date.parse(expiresAt) > now)) continue;

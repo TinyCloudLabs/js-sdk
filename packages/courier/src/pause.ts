@@ -8,7 +8,7 @@ import type { KV } from './inbox.js';
 import type { ParsedArgs } from './args.js';
 import { cmd } from './program.js';
 import { courierNode, peerKv } from './node.js';
-import { getPeer, loadProfile, peerHandleFor, type Profile } from './profile.js';
+import { getPeer, loadProfile, peerHandleFor, type Profile, type StoredPeer } from './profile.js';
 import { recordOwnerSpaceWrite } from './thread.js';
 
 const SAFE = /^[0-9A-Za-z_-]{1,64}$/;
@@ -74,11 +74,17 @@ async function adoptLegacyPause(kv: KV, peer: string, threadId: string, markerKe
   await writePauseMarker(kv, legacy.value, markerKey);
   return legacyKey;
 }
-function target(args: ParsedArgs, usage: string): { peer: string; threadId: string } {
-  const [peer, threadId] = args.positional;
-  if (!peer || !threadId) throw new CourierError('usage', usage);
-  if (!SAFE.test(peer) || !SAFE.test(threadId)) throw new CourierError('usage', `Invalid peer or thread id. ${usage}`);
-  return { peer, threadId };
+function target(args: ParsedArgs, usage: string): { name: string; threadId: string } {
+  const [name, threadId] = args.positional;
+  if (!name || !threadId) throw new CourierError('usage', usage);
+  if (!SAFE.test(threadId)) throw new CourierError('usage', `Invalid peer or thread id. ${usage}`);
+  return { name, threadId };
+}
+
+function resolveSafePeer(profile: Profile, name: string, usage: string): StoredPeer {
+  const handle = peerHandleFor(profile, name)!;
+  if (!SAFE.test(handle)) throw new CourierError('usage', `Invalid peer or thread id. ${usage}`);
+  return getPeer(profile, handle);
 }
 
 const pauseUsage = () => `Usage: ${cmd('pause <peer> <threadId> [--reason "…"]')}`;
@@ -86,9 +92,9 @@ const resumeUsage = () => `Usage: ${cmd('resume <peer> <threadId>')}`;
 
 /** Humans only: stop waking this side's agent for a thread and tell the peer with an `inform`. */
 export async function cmdPause(args: ParsedArgs, deps: { profile?: typeof loadProfile; node?: typeof courierNode } = {}): Promise<void> {
-  const { peer: name, threadId } = target(args, pauseUsage());
+  const { name, threadId } = target(args, pauseUsage());
   const profile = (deps.profile ?? loadProfile)();
-  const paired = getPeer(profile, peerHandleFor(profile, name)!);
+  const paired = resolveSafePeer(profile, name, pauseUsage());
   // The handle, never an alias: marker and thread keys are built from it.
   const peer = paired.handle;
   const node = await (deps.node ?? courierNode)(profile);
@@ -121,9 +127,9 @@ export async function cmdPause(args: ParsedArgs, deps: { profile?: typeof loadPr
 
 /** Humans only: wake this side's agent for the thread again; the wake budget starts over. */
 export async function cmdResume(args: ParsedArgs, deps: { profile?: typeof loadProfile; node?: typeof courierNode } = {}): Promise<void> {
-  const { peer: name, threadId } = target(args, resumeUsage());
+  const { name, threadId } = target(args, resumeUsage());
   const profile = (deps.profile ?? loadProfile)();
-  const peer = getPeer(profile, peerHandleFor(profile, name)!).handle;
+  const peer = resolveSafePeer(profile, name, resumeUsage()).handle;
   const node = await (deps.node ?? courierNode)(profile);
   const markerKey = stateKeys(profile.courierDid).paused(peer, threadId);
   const legacyKey = await adoptLegacyPause(node.kv, peer, threadId, markerKey);

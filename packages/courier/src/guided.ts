@@ -2,7 +2,7 @@ import { ulid } from 'ulid';
 import type { TinyCloudNode, IKVService } from '@tinycloud/node-sdk';
 import { CourierError, isAuthorizationRefusal } from './errors.js';
 import { k, PREFIX } from './keys.js';
-import { loadProfile, profileExists, profileDir, writeSecure, type Profile, type StoredPeer } from './profile.js';
+import { loadProfile, peerHandleFor, profileExists, profileDir, writeSecure, type Profile, type StoredPeer } from './profile.js';
 import { courierNode, peerKv } from './node.js';
 import { getJson, listAll, putCreate } from './store.js';
 import { isRecord, type ThreadMeta } from './a2a.js';
@@ -171,7 +171,7 @@ export async function cmdStart(args: ParsedArgs): Promise<void> {
   if (args.has('session') && args.has('new')) throw new CourierError('usage', '--session and --new are mutually exclusive.');
   let session: CourierSession;
   if (args.has('session')) {
-    session = await selectedSession(node, profile, requireFlag(args, 'session', 'courier start --session <id>'), args.get('peer'));
+    session = await selectedSession(node, profile, requireFlag(args, 'session', 'courier start --session <id>'), peerHandleFor(profile, args.get('peer')));
   } else if (args.has('new')) {
     const subject = requireFlag(args, 'new', 'courier start --new <subject>');
     session = { sessionId: ulid(), subject, createdAt: new Date().toISOString() };

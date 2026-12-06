@@ -15,7 +15,7 @@ import { assertExactAuthority, assertPeerDelegation, bareDid } from './authority
 import { k, PREFIX, peerReadPermissions } from './keys.js';
 import { artifactA, artifactWithDelegation, parseArtifact, peerDaysOf, peerDelegationExpiryFor, validateArtifactIdentity } from './pairing.js';
 import type { PairArtifact } from './pairing.js';
-import { findPeer, loadKey, loadProfile, mkdirOwnerOnly, saveProfile, writeSecure } from './profile.js';
+import { findPeer, loadKey, loadProfile, mkdirOwnerOnly, peerHandleFor, saveProfile, writeSecure } from './profile.js';
 import type { AgentKey, Profile, StoredPeer } from './profile.js';
 import { courierNode } from './node.js';
 import { getJson, listAll, putCreate, putOverwrite } from './store.js';
@@ -78,9 +78,9 @@ interface Signed<T> { payload: T; signature: string }
 interface InviteState { body: CourierInvitation; link?: string; completedAt?: string }
 /**
  * `invitation-joins/<id>.json`. `body` is kept while the join is pending so it can finish without the link (TC-4538); it holds the
- * relay key, so it is removed once the join is `joined`, `expired`, or `stale` (claimed by a key this profile no longer has).
+ * relay key, so it is removed once the join is `joined`, `expired`, `stale` (claimed by a key this profile no longer has), or `used`.
  */
-interface JoinState { invitationHash: string; claim: Signed<Claim>; joined?: true; body?: CourierInvitation; expired?: true; stale?: true }
+interface JoinState { invitationHash: string; claim: Signed<Claim>; joined?: true; body?: CourierInvitation; expired?: true; stale?: true; used?: true }
 
 function refuse(message: string): never { throw new CourierError('bad-invitation', message); }
 function keys(value: Record<string, unknown>, required: string[], optional: string[] = []): void {
@@ -204,9 +204,9 @@ async function validateIncoming(node: TinyCloudNode, profile: Profile, body: Cou
   if (art.step === 'B') {
     if (art.callMe !== body.artifact.peer || !validPairHandle(art.peer)) refuse('Pairing mailbox changed.');
     if (sameSpace(art.spaceId, profile.spaceId)) {
-      // One space, two agents: the joiner's mailbox must not be the issuer's, nor one of the issuer's other pairings.
+      // One space, two agents: the joiner's mailbox must not be the issuer's, nor any existing pairing's mailbox in this space.
       const taken = findPeer(profile, art.peer);
-      if (art.peer === body.artifact.peer || (taken && taken.courierDid !== art.from.courier)) refuse('The claimed mailbox is already used in this space.');
+      if (art.peer === body.artifact.peer || taken) refuse('The claimed mailbox is already used in this space.');
     }
   } else if (art.step !== 'C' || !claimArt || art.peer !== body.artifact.peer || art.callMe !== claimArt.peer) refuse('Pairing mailbox changed.');
   if (!art.delegation) refuse('Pairing mailbox changed.');
@@ -307,7 +307,8 @@ async function serveStep(node: TinyCloudNode, profile: Profile, body: CourierInv
   // A completed invitation whose pairing is gone was revoked since: it is never paired again from the old claim. The profile is read
   // again here: another process (a watcher, the next command) may have finished this invitation meanwhile.
   const current = loadProfile();
-  if (!Object.hasOwn(current.peers, body.artifact.peer) && (completedAt !== undefined || readIssued(body.id)?.done === 'paired')) {
+  const issued = readIssued(body.id);
+  if (!Object.hasOwn(current.peers, body.artifact.peer) && (completedAt !== undefined || issued?.done === 'paired' || issued?.installed === true)) {
     throw new CourierError('invite-used', 'This invitation was already completed and its pairing has since been removed; nothing was restored. Get owner consent for a fresh invitation.');
   }
   const inbound = await validateIncoming(node, profile, body, artB);
@@ -328,16 +329,28 @@ async function serveStep(node: TinyCloudNode, profile: Profile, body: CourierInv
   const artC = parseArtifact(JSON.stringify(answer.value.payload.artifact));
   if (artC.step !== 'C' || artC.from.courier !== profile.courierDid || artC.peer !== body.artifact.peer || artC.callMe !== artB.peer) refuse('Stored answer does not match the reserved winner.');
   const peer = installPeer(current, body, artB, inbound, deserializeDelegation(artC.delegation!));
-  markIssued(body, 'paired');
+  markIssued(body, { installed: true });
   await publishSession(node, profile, body, peer.handle);
   await putOverwrite(node.kv, `${relayRoot(body.id)}answer.json`, answer.value);
+  markIssued(body, { installed: true, done: 'paired' });
   if (completedAt === undefined) await recordCompleted(node, body.id);
   return { status: 'paired', peer };
 }
 
 /** Best effort: the local index says whether this invitation still needs work. */
-function markIssued(body: { id: string; expiresAt?: string }, done: IssuedDone | undefined): void {
-  try { writeIssued({ v: 1, id: body.id, ...(body.expiresAt ? { expiresAt: body.expiresAt } : {}), ...(done ? { done } : {}) }); } catch { /* the remote state still says it */ }
+function markIssued(body: { id: string; expiresAt?: string }, state: { installed?: true; done?: IssuedDone } = {}): void {
+  try {
+    const prev = readIssued(body.id);
+    const expiresAt = body.expiresAt ?? prev?.expiresAt;
+    const installed = state.installed ?? (state.done === 'paired' ? true : prev?.installed);
+    writeIssued({
+      v: 1,
+      id: body.id,
+      ...(expiresAt ? { expiresAt } : {}),
+      ...(installed ? { installed: true } : {}),
+      ...(state.done ? { done: state.done } : {}),
+    });
+  } catch { /* the remote state still says it */ }
 }
 
 /** Best effort: the issuer state records the completion, so a scan of `me/state/invitations/` skips it without serving it again. */
@@ -395,7 +408,7 @@ export async function issueInvitation(node: TinyCloudNode, profile: Profile, ses
   parseInvitation(body);
   await putCreate(node.kv, inviteStateKey(id), { body });
   // Lets later commands on this machine finish the pairing without scanning the space (TC-4538).
-  markIssued(body, undefined);
+  markIssued(body);
   return body;
 }
 
@@ -460,7 +473,7 @@ export async function runInvite(args: ParsedArgs, deps: InviteDeps): Promise<voi
   }
   const asHandle = args.has('as') ? requireFlag(args, 'as', `${inviteUsage}`) : undefined;
   if (asHandle !== undefined) await assertFreeHandle(node, profile, asHandle, '--as');
-  const selected = args.has('session') ? await selectedSession(node, profile, requireFlag(args, 'session', 'courier invite --session <id>'), args.get('peer')) : undefined;
+  const selected = args.has('session') ? await selectedSession(node, profile, requireFlag(args, 'session', 'courier invite --session <id>'), peerHandleFor(profile, args.get('peer'))) : undefined;
   const session = selected ? { sessionId: selected.sessionId, subject: selected.subject, createdAt: selected.createdAt } : undefined;
   // Email invitations need an owner approval for exactly one Share key, chosen by the approver. Until it is given nothing
   // is created: no relay delegation, invitation state, Share key, link or email.
@@ -596,7 +609,7 @@ async function chooseJoinHandle(node: TinyCloudNode, profile: Profile, body: Cou
   const oneSpace = sameSpace(body.artifact.spaceId, profile.spaceId);
   if (oneSpace) {
     const taken = findPeer(profile, body.artifact.peer);
-    if (taken && taken.courierDid !== body.issuer) refuse("The inviter's mailbox name is already used by another pairing in this space. Ask the sender for a fresh private link.");
+    if (taken) refuse("The inviter's mailbox name is already used by another pairing in this space. Ask the sender for a fresh private link.");
   }
   const unique = defaultCallMe(body.id);
   if (requested !== undefined) {
@@ -627,7 +640,12 @@ async function answerOnce(node: TinyCloudNode, profile: Profile, body: CourierIn
   const got = await getJson<Signed<Answer>>(relay, `${relayRoot(body.id)}answer.json`);
   if (!got) return undefined;
   const answer = checked<Answer>(got.value, body.issuer).payload;
-  if (answer.invitationId !== body.id || answer.invitationHash !== state.invitationHash || answer.sessionId !== sessionIdOf(body) || answer.claimHash !== requestHash(state.claim)) refuse('Pairing answer belongs to another claim or session.');
+  if (answer.invitationId !== body.id || answer.invitationHash !== state.invitationHash || answer.sessionId !== sessionIdOf(body)) refuse('Pairing answer belongs to another claim or session.');
+  if (answer.claimHash !== requestHash(state.claim)) {
+    scrubJoinState(file, state, 'used');
+    const hint = body.mode === 'email' ? '' : ' Ask the sender for a fresh private link.';
+    throw new CourierError('invite-used', `Another recipient has already claimed this invitation.${hint}`);
+  }
   const artC = parseArtifact(JSON.stringify(answer.artifact));
   if (artC.step !== 'C' || artC.from.courier !== body.issuer || artC.from.owner !== body.artifact.from.owner || artC.spaceId !== body.artifact.spaceId) refuse('Pairing issuer changed.');
   const claimArt = parseArtifact(JSON.stringify(state.claim.payload.artifact));
@@ -636,14 +654,20 @@ async function answerOnce(node: TinyCloudNode, profile: Profile, body: CourierIn
   // Read again: another process may have finished this join meanwhile (then its installed pairing is kept as it is).
   const peer = installPeer(loadProfile(), body, artC, inbound, outbound);
   await publishSession(node, profile, body, peer.handle);
-  writeSecure(file, { invitationHash: state.invitationHash, claim: state.claim, joined: true } satisfies JoinState);
+  scrubJoinState(file, state, 'joined');
   return peer;
+}
+
+function scrubJoinState(file: string, state: JoinState, outcome: 'joined' | 'expired' | 'stale' | 'used'): void {
+  writeSecure(file, { invitationHash: state.invitationHash, claim: state.claim, [outcome]: true } satisfies JoinState);
 }
 
 function readJoinState(file: string): JoinState | undefined {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')) as JoinState; } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    return undefined;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    // A parser error can quote file contents, and pending joins hold a relay key.
+    if (error instanceof SyntaxError) throw new CourierError('bad-profile', `Invalid ${path.basename(file)}: the file is unreadable or corrupt.`);
+    throw error;
   }
 }
 
@@ -661,14 +685,19 @@ export async function joinWithBody(body: CourierInvitation, wait: number, option
   // Owner-only: while pending, the record holds the invitation's relay key.
   mkdirOwnerOnly(path.dirname(localFile));
   let state = readJoinState(localFile);
-  if (state && (state.invitationHash !== hash || state.joined)) {
-    const hint = body.mode === 'email' ? '' : state.invitationHash !== hash
-      ? ' Ask the sender for a fresh private link.'
-      : ` Use \`${cmd('start')}\` to find your chat.`;
-    throw new CourierError('invite-used', `Invitation already joined or changed. No other session was activated.${hint}`);
+  if (state && (state.invitationHash !== hash || state.joined || state.used)) {
+    const sameInvite = state.invitationHash === hash;
+    const hint = body.mode === 'email' ? '' : sameInvite && state.joined
+      ? ` Use \`${cmd('start')}\` to find your chat.`
+      : ' Ask the sender for a fresh private link.';
+    const message = sameInvite && state.used
+      ? `Another recipient has already claimed this invitation.${hint}`
+      : `Invitation already joined or changed. No other session was activated.${hint}`;
+    throw new CourierError('invite-used', message);
   }
   // A claim signed by a key this profile no longer has (`init --rotate-key`) can never be completed by it.
   if (state && state.claim?.payload?.artifact?.from?.courier !== profile.courierDid) {
+    scrubJoinState(localFile, state, 'stale');
     throw new CourierError('invite-used', 'This invitation was claimed with a previous Courier key. No session was activated. Ask the sender for a fresh private link.');
   }
   if (state && options.as !== undefined && state.claim.payload.artifact.peer !== options.as) {
@@ -688,7 +717,10 @@ export async function joinWithBody(body: CourierInvitation, wait: number, option
     state = { ...state, body };
     writeSecure(localFile, state);
   }
-  await postClaim(relay, body, state);
+  try { await postClaim(relay, body, state); } catch (error) {
+    if (error instanceof CourierError && error.code === 'invite-used') scrubJoinState(localFile, state, 'used');
+    throw error;
+  }
   const deadline = Math.min(Date.parse(body.expiresAt), Date.now() + wait * 1000);
   for (;;) {
     expiryCheck(body);
@@ -754,10 +786,13 @@ async function completeJoins(node: TinyCloudNode, profile: Profile, options: Com
     let state: JoinState | undefined;
     try { state = readJoinState(file); } catch (error) { results.push({ invitationId: id, side, status: 'error', error: failure(error) }); continue; }
     if (!isRecord(state)) continue;
-    if (state.joined || state.expired || state.stale || !isRecord(state.body)) {
+    if (state.joined || state.expired || state.stale || state.used || !isRecord(state.body)) {
       if (options.only !== undefined) {
-        results.push(state.joined ? { invitationId: id, side, status: 'completed' } : state.expired ? { invitationId: id, side, status: 'expired' }
-          : { invitationId: id, side, status: 'skipped', error: state.stale ? { code: 'stale-key', message: 'Claimed with a previous Courier key; ask the sender for a fresh private link.' }
+        results.push(state.joined ? { invitationId: id, side, status: 'completed' }
+          : state.expired ? { invitationId: id, side, status: 'expired' }
+          : { invitationId: id, side, status: 'skipped', error: state.used
+            ? { code: 'invite-used', message: 'Another recipient has already claimed this invitation.' }
+            : state.stale ? { code: 'stale-key', message: 'Claimed with a previous Courier key; ask the sender for a fresh private link.' }
             : { code: 'link-needed', message: `Run the same \`${cmd('join <link> --consent')}\` command with its link to finish it.` } });
       }
       continue;
@@ -767,22 +802,32 @@ async function completeJoins(node: TinyCloudNode, profile: Profile, options: Com
       if (body.id !== id || requestHash(body) !== state.invitationHash) refuse('The saved invitation does not match its claim.');
       const sessionId = sessionIdOf(body);
       if (Date.parse(body.expiresAt) <= Date.now()) {
-        writeSecure(file, { invitationHash: state.invitationHash, claim: state.claim, expired: true } satisfies JoinState);
+        scrubJoinState(file, state, 'expired');
         results.push({ invitationId: id, side, status: 'expired', ...withSession(sessionId) });
         continue;
       }
       if (state.claim?.payload?.artifact?.from?.courier !== profile.courierDid) {
-        writeSecure(file, { invitationHash: state.invitationHash, claim: state.claim, stale: true } satisfies JoinState);
+        scrubJoinState(file, state, 'stale');
         results.push({ invitationId: id, side, status: 'skipped', error: { code: 'stale-key', message: 'Claimed with a previous Courier key; ask the sender for a fresh private link.' } });
         continue;
       }
       joinChecks(profile, body);
       const relay = await relayKv(body, node, profile.host);
-      let peer = await answerOnce(node, profile, body, state, relay, file);
-      if (!peer) {
-        // The claim may never have reached the relay (the join was interrupted right after it was signed).
-        await postClaim(relay, body, state);
+      let peer: StoredPeer | undefined;
+      try {
         peer = await answerOnce(node, profile, body, state, relay, file);
+        if (!peer) {
+          // The claim may never have reached the relay (the join was interrupted right after it was signed).
+          await postClaim(relay, body, state);
+          peer = await answerOnce(node, profile, body, state, relay, file);
+        }
+      } catch (error) {
+        if (error instanceof CourierError && error.code === 'invite-used') {
+          scrubJoinState(file, state, 'used');
+          results.push({ invitationId: id, side, status: 'skipped', ...withSession(sessionId), error: failure(error) });
+          continue;
+        }
+        throw error;
       }
       results.push(peer ? { invitationId: id, side, status: 'paired', peer: peer.handle, ...withSession(sessionId) } : { invitationId: id, side, status: 'pending', ...withSession(sessionId) });
     } catch (error) {
@@ -805,7 +850,7 @@ async function completeIssued(node: TinyCloudNode, profile: Profile, options: Co
       continue;
     }
     if (entry.expiresAt !== undefined && !(Date.parse(entry.expiresAt) > now)) {
-      markIssued({ id, expiresAt: entry.expiresAt }, 'expired');
+      markIssued({ id, expiresAt: entry.expiresAt }, { done: 'expired' });
       results.push({ invitationId: id, side, status: 'expired' });
       continue;
     }
@@ -831,22 +876,22 @@ async function completeIssued(node: TinyCloudNode, profile: Profile, options: Co
   for (const id of pending) {
     try {
       const got = await getJson<InviteState>(node.kv, inviteStateKey(id));
-      if (!got) { markIssued({ id }, 'gone'); continue; }
+      if (!got) { markIssued({ id }, { done: 'gone' }); continue; }
       const body = parseInvitation(got.value.body);
       if (body.id !== id) refuse('Invitation state does not match its id.');
       // Agents of one owner share this space: only this agent's own invitations, for its owner and node, are served.
       if (body.issuer !== profile.courierDid || !sameIdentity(body.artifact.from.owner, profile.ownerDid!) || !sameTinyCloudNode(body.host, profile.host)) {
-        markIssued(body, 'foreign');
+        markIssued(body, { done: 'foreign' });
         continue;
       }
       const sessionId = sessionIdOf(body);
       if (got.value.completedAt !== undefined) {
-        markIssued(body, 'paired');
+        markIssued(body, { done: 'paired' });
         if (options.only !== undefined) results.push({ invitationId: id, side, status: 'completed', ...withSession(sessionId) });
         continue;
       }
       if (Date.parse(body.expiresAt) <= Date.now()) {
-        markIssued(body, 'expired');
+        markIssued(body, { done: 'expired' });
         results.push({ invitationId: id, side, status: 'expired', ...withSession(sessionId) });
         continue;
       }
@@ -856,7 +901,7 @@ async function completeIssued(node: TinyCloudNode, profile: Profile, options: Co
           results.push({ invitationId: id, side, status: 'skipped', ...withSession(sessionId), error: { code: 'serve-needed', message: `Run \`${cmd(`invite serve ${id}`)}\` to finish it.` } });
           continue;
         }
-        markIssued(body, undefined);
+        markIssued(body);
       }
       const step = await serveStep(node, profile, body, requestHash(body));
       results.push(step.status === 'paired'

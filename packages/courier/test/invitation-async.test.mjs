@@ -178,3 +178,137 @@ test('a local alias names a peer on the command line and in status, never changi
   assert.deepEqual(await fixture.run(a, ['peer', 'alias', 'Bobby', '--clear']), { ok: true, peer: handle });
   assert.equal(profileAt(a).peers[handle].alias, undefined);
 });
+
+test('a failed answer publish does not mark an issued invitation paired, retries cleanly, and still refuses re-pairing if removed', async () => {
+  const a = await fixture.home('pubfail-a');
+  const b = await fixture.home('pubfail-b');
+  const started = await fixture.run(a, ['start']);
+  const invitation = await pendingInvite(a, ['--session', started.session.sessionId, '--mode', 'anyone', '--as', 'bob']);
+  assert.equal((await fixture.launch(b, ['join', invitation.link, '--consent', '--wait', '1']).done).code, 1);
+
+  const answerKey = `${PREFIX}/to/invite-${invitation.invitationId}/pairing/answer.json`;
+  fixture.controls.failOncePutKey = answerKey;
+  const firstPass = await fixture.launch(a, ['inbox', '--json', '--peek']).done;
+  assert.equal(firstPass.code, 0, firstPass.stderr);
+  assert.match(firstPass.stderr, /warning: invitation/);
+  assert.equal(fixture.values.has(`${a.profile.spaceId}/${answerKey}`), false);
+  const midIssued = JSON.parse(fs.readFileSync(path.join(a.home, 'invitation-issued', `${invitation.invitationId}.json`), 'utf8'));
+  assert.equal(midIssued.installed, true);
+  assert.equal(midIssued.done, undefined);
+
+  // Subsequent command retries answer publish cleanly and unblocks the joiner.
+  const secondPass = await fixture.launch(a, ['inbox', '--json', '--peek']).done;
+  assert.equal(secondPass.code, 0, secondPass.stderr);
+  assert.match(secondPass.stderr, new RegExp(`finished invitation ${invitation.invitationId}`));
+  const doneIssued = JSON.parse(fs.readFileSync(path.join(a.home, 'invitation-issued', `${invitation.invitationId}.json`), 'utf8'));
+  assert.equal(doneIssued.done, 'paired');
+  const joinerPass = await fixture.launch(b, ['inbox', '--json', '--peek']).done;
+  assert.equal(joinerPass.code, 0, joinerPass.stderr);
+  assert.match(joinerPass.stderr, new RegExp(`finished invitation ${invitation.invitationId}`));
+
+  // If the peer is removed after installPeer succeeded before done:'paired' was written, re-pairing stays refused.
+  const rev = await fixture.home('pubfail-rev-a');
+  const revJoiner = await fixture.home('pubfail-rev-b');
+  const inv2 = await pendingInvite(rev, ['--mode', 'anyone', '--as', 'bob']);
+  assert.equal((await fixture.launch(revJoiner, ['join', inv2.link, '--consent', '--wait', '1']).done).code, 1);
+  fixture.controls.failOncePutKey = `${PREFIX}/to/invite-${inv2.invitationId}/pairing/answer.json`;
+  await fixture.launch(rev, ['inbox', '--json', '--peek']).done;
+  const revProf = profileAt(rev);
+  delete revProf.peers.bob;
+  fs.writeFileSync(path.join(rev.home, 'profile.json'), JSON.stringify(revProf), { mode: 0o600 });
+  const blocked = await fixture.launch(rev, ['invite', 'complete', inv2.invitationId]).done;
+  assert.equal(blocked.code, 1);
+  assert.match(blocked.stderr, /\[invite-used\]/);
+  assert.deepEqual(profileAt(rev).peers, {});
+});
+
+test('a lost join claim, rotated key, or corrupt join state scrubs relay keys, avoids repeat network calls, and never leaks secrets', async () => {
+  const a = await fixture.home('lost-a');
+  const b = await fixture.home('lost-b');
+  const c = await fixture.home('lost-c');
+  const inv = await pendingInvite(a, ['--mode', 'anyone']);
+  assert.equal((await fixture.launch(b, ['join', inv.link, '--consent', '--wait', '1']).done).code, 1);
+  // Overwrite the relay claim so b's claim loses the race to another recipient.
+  const claimKey = `${a.profile.spaceId}/${PREFIX}/to/invite-${inv.invitationId}/pairing/claim.json`;
+  fixture.values.set(claimKey, { bytes: Buffer.from(JSON.stringify({ payload: { other: true }, signature: 'other' })), etag: '"winner-c"' });
+  const complete = await fixture.run(b, ['invite', 'complete']);
+  assert.equal(complete.results.find((r) => r.invitationId === inv.invitationId).status, 'skipped');
+  const scrubbed = JSON.parse(fs.readFileSync(joinFile(b, inv.invitationId), 'utf8'));
+  assert.equal(scrubbed.used, true);
+  assert.equal(scrubbed.body, undefined);
+  assert.equal((await fixture.run(b, ['status', '--json'])).invitations, undefined);
+
+  // Subsequent ordinary commands make no relay requests for the lost invitation.
+  const beforeReqs = fixture.requests.length;
+  await fixture.run(b, ['inbox', '--json', '--peek']);
+  const relayCalls = fixture.requests.slice(beforeReqs).filter((r) => JSON.stringify(r).includes(`invite-${inv.invitationId}`));
+  assert.equal(relayCalls.length, 0);
+  const rejoin = await fixture.launch(b, ['join', inv.link, '--consent']).done;
+  assert.equal(rejoin.code, 1);
+  assert.match(rejoin.stderr, /\[invite-used\]/);
+
+  // When another recipient already won and the issuer published answer.json, `answerOnce` scrubs `body` immediately too.
+  const winA = await fixture.home('won-a');
+  const winB = await fixture.home('won-b');
+  const winC = await fixture.home('won-c');
+  const winInv = await pendingInvite(winA, ['--mode', 'anyone']);
+  assert.equal((await fixture.launch(winB, ['join', winInv.link, '--consent', '--wait', '1']).done).code, 1);
+  fixture.values.delete(`${winA.profile.spaceId}/${PREFIX}/to/invite-${winInv.invitationId}/pairing/claim.json`);
+  const issuerWin = fixture.launch(winA, ['invite', 'serve', winInv.invitationId, '--wait', '15']);
+  await fixture.run(winC, ['join', winInv.link, '--consent', '--wait', '15']);
+  assert.equal((await issuerWin.done).code, 0);
+  const bCompleteAfterAnswer = await fixture.run(winB, ['invite', 'complete']);
+  assert.equal(bCompleteAfterAnswer.results.find((r) => r.invitationId === winInv.invitationId).status, 'skipped');
+  const bScrubbedAfterAnswer = JSON.parse(fs.readFileSync(joinFile(winB, winInv.invitationId), 'utf8'));
+  assert.equal(bScrubbedAfterAnswer.used, true);
+  assert.equal(bScrubbedAfterAnswer.body, undefined);
+
+  // Stale key detection during `join` immediately scrubs `body`, and corrupt join files do not leak file bytes.
+  const inv2 = await pendingInvite(a, ['--mode', 'anyone']);
+  assert.equal((await fixture.launch(c, ['join', inv2.link, '--consent', '--wait', '1']).done).code, 1);
+  const rotated = await fixture.home('lost-c-rotated');
+  for (const name of ['key.json', 'grant.json', 'profile.json']) {
+    fs.copyFileSync(path.join(rotated.home, name), path.join(c.home, name));
+  }
+  const staleJoin = await fixture.launch(c, ['join', inv2.link, '--consent']).done;
+  assert.equal(staleJoin.code, 1);
+  assert.match(staleJoin.stderr, /\[invite-used\]/);
+  const staleState = JSON.parse(fs.readFileSync(joinFile(c, inv2.invitationId), 'utf8'));
+  assert.equal(staleState.stale, true);
+  assert.equal(staleState.body, undefined);
+
+  const inv3 = await pendingInvite(a, ['--mode', 'anyone']);
+  fs.mkdirSync(path.dirname(joinFile(c, inv3.invitationId)), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(joinFile(c, inv3.invitationId), '{"jwk":{"d":"SECRET_RELAY_MARKER', { mode: 0o600 });
+  const corrupt = await fixture.launch(c, ['join', inv3.link, '--consent']).done;
+  assert.equal(corrupt.code, 1);
+  assert.match(corrupt.stderr, /\[bad-profile\]/);
+  assert.equal(corrupt.stderr.includes('SECRET_RELAY_MARKER'), false);
+});
+
+test('local aliases with spaces and punctuation work in pause, resume, start --session --peer, invite --session --peer, and --clear <peer>', async () => {
+  const a = await fixture.home('al-a');
+  const b = await fixture.home('al-b');
+  const started = await fixture.run(a, ['start']);
+  const issuer = fixture.launch(a, ['invite', '--session', started.session.sessionId, '--mode', 'anyone', '--as', 'bobby', '--consent', '--wait', '15']);
+  const invitation = await issuer.first();
+  await fixture.run(b, ['join', invitation.link, '--consent', '--as', 'ally', '--wait', '15']);
+  assert.equal((await issuer.done).code, 0);
+
+  const alias = "Bob's Bot.";
+  assert.deepEqual(await fixture.run(a, ['peer', 'alias', 'bobby', alias]), { ok: true, peer: 'bobby', alias });
+  const startedViaAlias = await fixture.run(a, ['start', '--session', started.session.sessionId, '--peer', alias]);
+  assert.equal(startedViaAlias.session.peer, 'bobby');
+  const invitedViaAlias = await fixture.launch(a, ['invite', '--session', started.session.sessionId, '--peer', alias, '--mode', 'anyone', '--consent', '--wait', '1']).done;
+  assert.equal(invitedViaAlias.code, 1, invitedViaAlias.stderr);
+  assert.match(invitedViaAlias.stderr, /\[invite-pending\]/);
+  assert.equal(JSON.parse(invitedViaAlias.stdout.split('\n')[0]).sessionId, started.session.sessionId);
+
+  const paused = await fixture.launch(a, ['pause', alias, started.session.sessionId]).done;
+  assert.equal(paused.code, 0, paused.stderr);
+  const resumed = await fixture.launch(a, ['resume', alias, started.session.sessionId]).done;
+  assert.equal(resumed.code, 0, resumed.stderr);
+
+  assert.deepEqual(await fixture.run(a, ['peer', 'alias', '--clear', alias]), { ok: true, peer: 'bobby' });
+  assert.equal(profileAt(a).peers.bobby.alias, undefined);
+});
