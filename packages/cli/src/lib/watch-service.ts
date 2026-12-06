@@ -18,6 +18,7 @@ import { homedir, userInfo } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { CONFIG_DIR, ExitCode } from "../config/constants.js";
 import { CLIError } from "../output/errors.js";
+import { safeInline } from "../output/safe-text.js";
 
 export type ServicePlatform = "linux" | "darwin";
 export type ServiceAction = "install" | "uninstall" | "status";
@@ -852,6 +853,60 @@ export function uninstallWatchService(options: {
     handoffPath: options.handoffPath,
     logFile: options.logFile,
   };
+}
+
+/**
+ * Read-only check for an installed unit/plist file in the given namespace. Never runs
+ * systemctl/launchctl and treats symlinks or unreadable paths as not installed.
+ */
+export function isWatchServiceInstalled(options: {
+  readonly serviceName: string;
+  readonly namespace: WatchServiceNamespace;
+  readonly platform?: ServicePlatform;
+  readonly home?: string;
+}): boolean {
+  try {
+    const platform = options.platform ?? resolveServicePlatform();
+    const serviceName = validateServiceName(options.serviceName);
+    const unit = platform === "linux"
+      ? serviceSystemdUnit(serviceName, options.namespace)
+      : serviceLaunchdLabel(serviceName, options.namespace);
+    const file = assertContainedTarget(
+      targetDirFor(platform, options.home ?? homedir()),
+      platform === "linux" ? unit : `${unit}.plist`,
+    );
+    return lstatSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Cutover guidance when `tinycloud watch --install-service` covers an agent that already has a
+ * legacy `feed watch` service installed: both daemons would deliver the same responses.
+ */
+export function legacyFeedServiceConflictNotice(options: {
+  readonly cliName: string;
+  readonly profile: string;
+  readonly agent: string;
+  readonly platform?: ServicePlatform;
+  readonly home?: string;
+}): string | null {
+  const legacyName = sanitizeServiceName(options.profile, options.agent);
+  if (!isWatchServiceInstalled({
+    serviceName: legacyName,
+    namespace: FEED_WATCH_SERVICE_NAMESPACE,
+    platform: options.platform,
+    home: options.home,
+  })) {
+    return null;
+  }
+  const quote = (value: string) => `'${safeInline(value).replace(/'/g, "'\\''")}'`;
+  return [
+    `Note: a legacy feed watch service (${legacyName}) is also installed for agent ${quote(options.agent)}.`,
+    "Both services would deliver the same feed responses. After confirming the unified service, remove the legacy one with:",
+    `  ${options.cliName} --profile ${quote(options.profile)} feed watch --agent ${quote(options.agent)} --uninstall-service`,
+  ].join("\n");
 }
 
 export function getWatchServiceStatus(options: {
