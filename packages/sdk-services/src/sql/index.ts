@@ -13,6 +13,7 @@ export {
   type SQLActionType,
   type SQLServiceConfig,
   type QueryOptions,
+  type ExportOptions,
   type ExecuteOptions,
   type BatchOptions,
   type SqlValue,

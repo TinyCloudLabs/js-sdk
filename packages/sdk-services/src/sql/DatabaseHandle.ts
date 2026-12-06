@@ -17,6 +17,7 @@ import type {
   QueryOptions,
   ExecuteOptions,
   BatchOptions,
+  ExportOptions,
 } from "./types";
 
 export class DatabaseHandle implements IDatabaseHandle {
@@ -61,7 +62,7 @@ export class DatabaseHandle implements IDatabaseHandle {
     return this.service.executeStatementOnDb(this.name, name, params, options);
   }
 
-  async export(options?: QueryOptions): Promise<Result<Blob>> {
+  async export(options?: ExportOptions): Promise<Result<Blob>> {
     return this.service.exportDb(this.name, options);
   }
 }
