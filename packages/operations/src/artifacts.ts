@@ -79,7 +79,7 @@ export const PermissionRequestArtifactSchema = z.object({
   command: CommandSchema.optional(),
 }).strict();
 
-const renewalDid = z.string().startsWith("did:key:z");
+const renewalDid = () => z.string().regex(/^did:key:z/);
 const renewalSeconds = z.number().int().positive().safe().max(365 * 86_400);
 
 /**
@@ -98,8 +98,8 @@ export const DelegationRenewalSchema = z.object({
     leaseExpiresAt: z.string().datetime({ offset: true }),
     leaseGeneration: z.number().int().positive().safe(),
     nodeIdentity: z.object({
-      nodeDid: renewalDid,
-      renewerDid: renewalDid,
+      nodeDid: renewalDid(),
+      renewerDid: renewalDid(),
       renewerPublicKey: z.string().min(1),
       renewerEpoch: z.number().int().nonnegative().safe(),
     }).strict(),

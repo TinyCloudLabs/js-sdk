@@ -26,6 +26,15 @@ export const SENSITIVE_MAX_RENEWAL_LEASE_SECONDS = 30 * 86_400;
  */
 export const SECRET_GRANT_DEFAULT_EXPIRY = "1h";
 
+/** Only uncaveated Share decrypt (`default/share/[32hex]` or raw `:default/share/[32hex]`) stays outside secrets. */
+function isShareDecryptOnly(entry: PermissionEntry): boolean {
+  if (entry.service !== ENCRYPTION_PERMISSION_SERVICE && entry.service !== "encryption") return false;
+  if (entry.actions.length !== 1 || entry.actions[0] !== "tinycloud.encryption/decrypt" || entry.caveats?.length) return false;
+  const path = entry.path ?? "";
+  return ((entry.space === undefined || entry.space === "default") && /^share\/(?:[0-9a-f]{32})?$/.test(path)) ||
+    ((entry.space === undefined || entry.space === "encryption") && /^urn:tinycloud:encryption:did:[^/]+:default\/share\/(?:[0-9a-f]{32})?$/.test(path));
+}
+
 /**
  * Whether a request reaches secrets (TC-4600): an entry in a secrets space, or an encryption entry other than a Share
  * prefix decrypt (`share/`, or one Share key). Such a grant lasts `SECRET_GRANT_DEFAULT_EXPIRY` unless `--expiry`
@@ -34,7 +43,7 @@ export const SECRET_GRANT_DEFAULT_EXPIRY = "1h";
 export function reachesSecrets(permissions: readonly PermissionEntry[]): boolean {
   return permissions.some((entry) => isSecretsSpacePermission(entry) ||
     ((entry.service === ENCRYPTION_PERMISSION_SERVICE || entry.service === "encryption") &&
-      !/(?:^|\/)share\/(?:[0-9a-f]{32})?$/.test(entry.path ?? "")));
+      !isShareDecryptOnly(entry)));
 }
 
 /**

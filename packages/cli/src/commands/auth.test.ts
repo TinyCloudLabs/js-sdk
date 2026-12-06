@@ -1940,8 +1940,10 @@ describe("CLI auth request command", () => {
       address: "0xLocalOwner",
     }));
     await runAuthCommand(["auth", "request", "--grant", "--paste", "--cap", "tinycloud.kv:default/:list"]);
+    await runAuthCommand(["auth", "request", "--grant", "--renew", "30d", "--cap", "tinycloud.kv:default/:list"]);
     expect(recorded.startAuthFlows).toEqual([]);
     expect(recorded.errors).toEqual([
+      expect.objectContaining({ code: "INVALID_ARGUMENT" }),
       expect.objectContaining({ code: "INVALID_ARGUMENT" }),
       expect.objectContaining({ code: "INVALID_ARGUMENT" }),
       expect.objectContaining({ code: "INVALID_ARGUMENT" }),

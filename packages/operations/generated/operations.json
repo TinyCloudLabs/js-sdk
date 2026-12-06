@@ -9946,10 +9946,11 @@
                     "properties": {
                       "nodeDid": {
                         "type": "string",
-                        "pattern": "^did\\:key\\:z"
+                        "pattern": "^did:key:z"
                       },
                       "renewerDid": {
-                        "$ref": "#/properties/renewal/properties/receipt/properties/nodeIdentity/properties/nodeDid"
+                        "type": "string",
+                        "pattern": "^did:key:z"
                       },
                       "renewerPublicKey": {
                         "type": "string",

@@ -14,9 +14,22 @@ test("secrets are a secrets-space entry or any decrypt other than a Share prefix
   for (const path of [NETWORK, `${NETWORK}/secrets/openai_api_key`]) {
     expect(reachesSecrets([{ service: "tinycloud.encryption", space: "encryption", path, actions: ["tinycloud.encryption/decrypt"] }])).toBe(true);
   }
+  const hex = "0123456789abcdef0123456789abcdef";
   const share = { service: "tinycloud.encryption", space: "encryption", path: `${NETWORK}/share/`, actions: ["tinycloud.encryption/decrypt"] };
+  const exactShare = { service: "tinycloud.encryption", space: "default", path: "share/", actions: ["tinycloud.encryption/decrypt"] };
+  const exactShareKey = { service: "tinycloud.encryption", space: "encryption", path: `${NETWORK}/share/${hex}`, actions: ["tinycloud.encryption/decrypt"] };
   expect(reachesSecrets([share])).toBe(false);
+  expect(reachesSecrets([exactShare])).toBe(false);
+  expect(reachesSecrets([exactShareKey])).toBe(false);
   expect(withoutDefaultRenewal([share])).toBe(true);
+
+  // Security regressions: secret paths ending in share/<32hex>, non-default networks, non-decrypt actions, caveats, or wrong space must NOT bypass secrets gating.
+  expect(reachesSecrets([{ service: "tinycloud.encryption", space: "encryption", path: `${NETWORK}/secrets/share/${hex}`, actions: ["tinycloud.encryption/decrypt"] }])).toBe(true);
+  expect(reachesSecrets([{ service: "tinycloud.encryption", space: "encryption", path: `${NETWORK.replace(/:default$/, ":other")}/share/`, actions: ["tinycloud.encryption/decrypt"] }])).toBe(true);
+  expect(reachesSecrets([{ service: "tinycloud.encryption", space: "default", path: "share/", actions: ["tinycloud.encryption/key.create"] }])).toBe(true);
+  expect(reachesSecrets([{ service: "tinycloud.encryption", space: "default", path: "share/", actions: ["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"] }])).toBe(true);
+  expect(reachesSecrets([{ service: "tinycloud.encryption", space: "default", path: "share/", actions: ["tinycloud.encryption/decrypt"], caveats: [{ max: 1 }] }])).toBe(true);
+  expect(reachesSecrets([{ service: "tinycloud.encryption", space: "applications", path: "share/", actions: ["tinycloud.encryption/decrypt"] }])).toBe(true);
 });
 
 test("a lease beside secrets is off by default and at most 30 days", () => {

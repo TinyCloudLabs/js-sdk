@@ -1039,6 +1039,9 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
         if (options.fresh && (!options.grant || resolveProfilePosture(profile) !== "owner-openkey")) {
           throw new CLIError("INVALID_ARGUMENT", "--fresh requires --grant on an OpenKey owner profile: it asks the owner for a new approval although the current grants already cover the request.", ExitCode.USAGE_ERROR);
         }
+        if (renew !== undefined && resolveProfilePosture(profile) !== "owner-openkey") {
+          throw new CLIError("INVALID_ARGUMENT", "--renew requires --grant through an OpenKey approval link on an OpenKey owner profile.", ExitCode.USAGE_ERROR);
+        }
         const preset = resolveAppsAgentRequest(options);
         const resolutionOptions = { allowLogicalSpaces: true };
         const requested = preset === undefined
@@ -1169,10 +1172,12 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
               }
               seen.result = delegationData;
               const approval = verifyOpenKeyApproval(delegationData, request, ctx.host, proof);
-              if (keyOnlyOpenKey && index === 0) bootstrapSessionData = approval.session;
               // The lease was verified against this grant and admitted at the node when the result was collected.
               const renewal = approvalRenewalOf(delegationData);
               if (renewal !== undefined) grantRenewals.set(approval.delegation, renewal);
+              if (keyOnlyOpenKey && index === 0) {
+                bootstrapSessionData = renewal ? { ...approval.session, renewal } : approval.session;
+              }
               return approval.delegation;
             });
             if (bootstrapSessionData) {

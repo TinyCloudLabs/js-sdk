@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { createCipheriv, createECDH, createHmac, randomBytes } from "node:crypto";
 import { join } from "node:path";
+import { Command } from "commander";
 import { ed25519 } from "@noble/curves/ed25519";
 import { bases } from "multiformats/basics";
 import { SiweMessage } from "siwe";
@@ -24,7 +25,7 @@ const { ProfileManager } = await import("../config/profiles.js");
 const { profilePath } = await import("@tinycloud/operations/state");
 const { readJson, writeJsonDurable } = await import("../config/storage.js");
 const { acquireApprovalRequest, approvalRenewalOf } = await import("./approval-request.js");
-const { refreshOpenKeySession } = await import("../commands/auth.js");
+const { refreshOpenKeySession, registerAuthCommand } = await import("../commands/auth.js");
 const { relayPublicJwkOf } = await import("./device-auth.js");
 function restoreEnvironment(): void {
   for (const [name, value] of Object.entries(original)) {
@@ -67,8 +68,12 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
 } });
 const host = server.url.origin;
 
-async function signedDelegation(lifetimeSeconds = 3600) {
-  const prepared = wasm.prepareSession({ abilities: { kv: { "": ["tinycloud.kv/list"] } }, address, chainId: 1,
+async function signedDelegation(lifetimeSeconds = 3600, includeCapabilities = false) {
+  const abilities: Record<string, Record<string, string[]>> = {
+    kv: { "": ["tinycloud.kv/list"] },
+    ...(includeCapabilities ? { capabilities: { "": ["tinycloud.capabilities/read"] } } : {}),
+  };
+  const prepared = wasm.prepareSession({ abilities, address, chainId: 1,
     domain: "cli.example", spaceId, jwk: key, issuedAt: new Date(Date.now() - 1000).toISOString(),
     expirationTime: new Date(Date.now() + lifetimeSeconds * 1000).toISOString() });
   const signature = await wallet.signMessage(prepared.siwe);
@@ -117,11 +122,11 @@ async function renewalFor(target: string, options: { signer?: PrivateKeySigner; 
 }
 
 /** Save a pending approval whose encrypted result OpenKey has already delivered, as a resumed login finds it. */
-async function stage(delegation: Record<string, unknown>, result: Record<string, unknown>, askRenewal = true, purpose?: "standing") {
+async function stage(delegation: Record<string, unknown>, result: Record<string, unknown>, askRenewal = true, purpose?: "standing", permissions: readonly Record<string, unknown>[] = requested) {
   const relay = createECDH("prime256v1"); relay.generateKeys();
   const recipientJwk = relayPublicJwkOf(relay);
   const request = { issuer: did, requestVersion: 1 as const, targetDid: did,
-    targetPublicJwk: { kty: key.kty, crv: key.crv, x: key.x }, nodeOrigin: host, permissions: requested, grantLifetimeSeconds: 3600,
+    targetPublicJwk: { kty: key.kty, crv: key.crv, x: key.x }, nodeOrigin: host, permissions, grantLifetimeSeconds: 3600,
     ...(askRenewal ? { renewal: { version: 1, leaseLifetimeSeconds: LEASE_SECONDS }, ...(purpose ? { purpose } : {}) } : {}), resultEncryptionPublicJwk: recipientJwk };
   const prepared = await prepareLinkRecord({ type: "openkey-approval-request", plaintext: new TextEncoder().encode(JSON.stringify(request)),
     issuerKey: signerFromJwk(key), apiOrigin: "https://api.tinycloud.xyz", expiresAt: new Date(Date.now() + 3600_000) });
@@ -164,7 +169,11 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await rm(join(profilePath("renewal"), "approval-pending.json"), { force: true });
+  await rm(join(profilePath("renewal"), "session.json"), { force: true });
+  await rm(join(profilePath("renewal"), "additional-delegations.json"), { force: true });
   delete process.env.TC_LINKS_API_ORIGIN;
+  delete process.env.TC_OPENKEY_HOST;
+  delete process.env.TC_OPENKEY_API_HOST;
   restoreEnvironment();
 });
 afterAll(async () => {
@@ -307,4 +316,23 @@ test("a lease attached to the sign-in result outside the verified approval is ne
   });
   expect(await session()).not.toHaveProperty("renewal");
   expect(admitted).toEqual([]);
+});
+
+test("a key-only request --grant --renew saves the verified renewal lease with the bootstrapped session", async () => {
+  const delegation = await signedDelegation(3600, true);
+  const renewal = await renewalFor(delegation.delegationCid);
+  const requestPermissions = [
+    { service: "tinycloud.capabilities", space: spaceId, path: "", actions: ["tinycloud.capabilities/read"] },
+    { service: "tinycloud.kv", space: spaceId, path: "", actions: ["tinycloud.kv/list"] },
+  ];
+  await stage(delegation, { renewalChoice: "leased", renewal }, true, "standing", requestPermissions);
+  process.env.TC_OPENKEY_HOST = "https://openkey.example";
+  process.env.TC_OPENKEY_API_HOST = server.url.origin;
+  const program = new Command().option("--profile <name>");
+  registerAuthCommand(program);
+  await program.parseAsync([
+    "node", "tc", "--profile", "renewal", "auth", "request", "--grant",
+    "--cap", "tinycloud.kv:applications::list", "--expiry", "1h", "--renew", "24h", "--no-popup",
+  ], { from: "node" });
+  expect((await session()).renewal).toEqual(renewal);
 });

@@ -37088,8 +37088,14 @@ var DEFAULT_RENEWAL_LEASE_SECONDS = 90 * 86400;
 var MAX_RENEWAL_LEASE_SECONDS = 365 * 86400;
 var SENSITIVE_MAX_RENEWAL_LEASE_SECONDS = 30 * 86400;
 var SECRET_GRANT_DEFAULT_EXPIRY = "1h";
+function isShareDecryptOnly(entry) {
+  if (entry.service !== ENCRYPTION_PERMISSION_SERVICE && entry.service !== "encryption") return false;
+  if (entry.actions.length !== 1 || entry.actions[0] !== "tinycloud.encryption/decrypt" || entry.caveats?.length) return false;
+  const path = entry.path ?? "";
+  return (entry.space === void 0 || entry.space === "default") && /^share\/(?:[0-9a-f]{32})?$/.test(path) || (entry.space === void 0 || entry.space === "encryption") && /^urn:tinycloud:encryption:did:[^/]+:default\/share\/(?:[0-9a-f]{32})?$/.test(path);
+}
 function reachesSecrets(permissions) {
-  return permissions.some((entry) => isSecretsSpacePermission(entry) || (entry.service === ENCRYPTION_PERMISSION_SERVICE || entry.service === "encryption") && !/(?:^|\/)share\/(?:[0-9a-f]{32})?$/.test(entry.path ?? ""));
+  return permissions.some((entry) => isSecretsSpacePermission(entry) || (entry.service === ENCRYPTION_PERMISSION_SERVICE || entry.service === "encryption") && !isShareDecryptOnly(entry));
 }
 function withoutDefaultRenewal(permissions) {
   return permissions.some((entry) => entry.service === ENCRYPTION_PERMISSION_SERVICE || entry.service === "encryption" || isSecretsSpacePermission(entry));
@@ -39352,6 +39358,9 @@ ${signInAgainHint(ctx.profile, posture ?? void 0)}
       if (options2.fresh && (!options2.grant || resolveProfilePosture(profile) !== "owner-openkey")) {
         throw new CLIError("INVALID_ARGUMENT", "--fresh requires --grant on an OpenKey owner profile: it asks the owner for a new approval although the current grants already cover the request.", ExitCode.USAGE_ERROR);
       }
+      if (renew !== void 0 && resolveProfilePosture(profile) !== "owner-openkey") {
+        throw new CLIError("INVALID_ARGUMENT", "--renew requires --grant through an OpenKey approval link on an OpenKey owner profile.", ExitCode.USAGE_ERROR);
+      }
       const preset = resolveAppsAgentRequest(options2);
       const resolutionOptions = { allowLogicalSpaces: true };
       const requested = preset === void 0 ? await collectRequestedPermissions(options2, ctx.profile, resolutionOptions) : await resolvePermissionSpaces(appsAgentPermissions(preset.mode, preset.appIds), ctx.profile, resolutionOptions);
@@ -39461,9 +39470,11 @@ ${appsAgentScopeNotice(preset.mode, preset.appIds)}
             }
             seen.result = delegationData;
             const approval = verifyOpenKeyApproval(delegationData, request, ctx.host, proof);
-            if (keyOnlyOpenKey && index === 0) bootstrapSessionData = approval.session;
             const renewal = approvalRenewalOf(delegationData);
             if (renewal !== void 0) grantRenewals.set(approval.delegation, renewal);
+            if (keyOnlyOpenKey && index === 0) {
+              bootstrapSessionData = renewal ? { ...approval.session, renewal } : approval.session;
+            }
             return approval.delegation;
           });
           if (bootstrapSessionData) {
