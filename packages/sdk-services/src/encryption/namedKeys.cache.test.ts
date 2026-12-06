@@ -1,6 +1,6 @@
 /**
- * TC-1441: the memory-only public-key descriptor cache `encrypt` uses, and
- * bounded-concurrency `decryptMany`. Hermetic: `fetch` is a recording stub
+ * TC-1441: fresh named-key reads, in-flight dedupe and bounded-concurrency
+ * `decryptMany`. Hermetic: `fetch` is a recording stub
  * node, so every assertion is on the requests that would have been sent.
  */
 import { describe, expect, it } from "bun:test";
@@ -14,7 +14,6 @@ import {
 } from "./canonical";
 import {
   DEFAULT_DECRYPT_MANY_CONCURRENCY,
-  DEFAULT_DESCRIPTOR_CACHE_TTL_MS,
   NamedKeyClient,
   NamedKeyError,
   type NamedKeyClientConfig,
@@ -100,6 +99,8 @@ interface NodeState {
   /** Keys that exist, by `${networkId} ${path}`. Deterministic keys always answer a public GET. */
   existing: Set<string>;
   keyVersion: number;
+  /** Shared server state for the cross-client blocking test. */
+  blocked?: Set<string>;
   /** Next `/invoke` answers with this error instead of decrypting. */
   invokeError?: () => Response;
   /** Next key GET answers with this instead of the descriptor. */
@@ -116,7 +117,6 @@ function harness(over: Partial<NamedKeyClientConfig> = {}, state: Partial<NodeSt
   const node: NodeState = { existing: new Set(), keyVersion: 1, ...state };
   const requests: Recorded[] = [];
   const crypto = makeCrypto();
-  let clock = 1_000_000;
   let invokes = 0;
   let inFlight = 0;
   let maxInFlight = 0;
@@ -180,6 +180,8 @@ function harness(over: Partial<NamedKeyClientConfig> = {}, state: Partial<NodeSt
       if (req.method === "POST") {
         const path = (JSON.parse(req.body!) as { keyPath: string }).keyPath;
         if (route === "keys") node.existing.add(`${networkId} ${path}`);
+        if (route === "key-actions/block") node.blocked?.add(`${networkId} ${path}`);
+        if (route === "key-actions/unblock") node.blocked?.delete(`${networkId} ${path}`);
         return json({
           descriptor: descriptor({
             networkId, keyPath: path, kind: kindFor(path), keyVersion: node.keyVersion,
@@ -192,7 +194,8 @@ function harness(over: Partial<NamedKeyClientConfig> = {}, state: Partial<NodeSt
       const exists = node.existing.has(`${networkId} ${path}`) || (!authenticated && kindFor(path) === "deterministic");
       if (!exists) return text("key_not_found: missing", 404);
       const kind = authenticated && node.describedKind !== undefined ? node.describedKind : kindFor(path);
-      return json(descriptor({ networkId, keyPath: path, kind, keyVersion: node.keyVersion }));
+      const state = node.blocked?.has(`${networkId} ${path}`) ? "blocked" : "active";
+      return json(descriptor({ networkId, keyPath: path, kind, keyVersion: node.keyVersion, state }));
     }
     throw new Error(`unexpected fetch ${req.method} ${url}`);
   }) as typeof fetch;
@@ -208,43 +211,51 @@ function harness(over: Partial<NamedKeyClientConfig> = {}, state: Partial<NodeSt
       return { authorization: `Bearer ${signCount}`, invocationCid: `cid${signCount}` };
     },
     decryptRoot: async () => ({ ok: true, data: utf8Encode("root-plaintext") }),
-    now: () => clock,
     ...over,
   };
   return {
     client: new NamedKeyClient(config),
+    siblingClient: () => new NamedKeyClient(config),
     node,
     crypto,
     requests,
     keyReads: () => requests.filter((r) => r.method === "GET" && r.url.includes("/keys/")),
     creates: () => requests.filter((r) => r.method === "POST" && r.url.endsWith("/keys")),
     invokes: () => requests.filter((r) => r.url.endsWith("/invoke")),
-    advance: (ms: number) => { clock += ms; },
     maxInFlight: () => maxInFlight,
   };
 }
 
 const plaintext = utf8Encode("hello");
 
-describe("descriptor cache: hits", () => {
-  it("a deterministic key is read once for repeated encrypts", async () => {
+it.each([false, true])("named encrypt re-reads after a different client blocks the key (ensureKey: %s)", async (ensureKey) => {
+  const h = harness({}, { existing: new Set([`${NETWORK_ID} ${SEEDED}`]), blocked: new Set() });
+  const options = { ensureKey };
+  await h.client.encrypt(SEEDED, plaintext, options);
+  await h.siblingClient().blockKey(SEEDED);
+
+  await expect(h.client.encrypt(SEEDED, plaintext, options)).rejects.toMatchObject({ code: "KEY_BLOCKED" });
+});
+
+describe("named encrypt reads the key for each write", () => {
+  it("reads a deterministic key anew for repeated encrypts", async () => {
     const h = harness();
     for (let i = 0; i < 5; i++) await h.client.encrypt(DETERMINISTIC, plaintext);
-    expect(h.keyReads()).toHaveLength(1);
-    expect(h.keyReads()[0]!.headers.Authorization).toBeUndefined();
+    expect(h.keyReads()).toHaveLength(5);
+    expect(h.keyReads().every((r) => r.headers.Authorization === undefined)).toBe(true);
   });
 
-  it("a seeded key is described once for repeated encrypts", async () => {
+  it("describes a seeded key anew for repeated encrypts", async () => {
     const h = harness({}, { existing: new Set([`${NETWORK_ID} ${SEEDED}`]) });
     for (let i = 0; i < 3; i++) {
       const env = await h.client.encrypt(SEEDED, plaintext);
       expect(env.keyPath).toBe(SEEDED);
     }
-    expect(h.keyReads()).toHaveLength(1);
-    expect(h.keyReads()[0]!.headers.Authorization).toBeDefined();
+    expect(h.keyReads()).toHaveLength(3);
+    expect(h.keyReads().every((r) => r.headers.Authorization !== undefined)).toBe(true);
   });
 
-  it("cached envelopes still decrypt: the cache changes no envelope bytes", async () => {
+  it("fresh reads keep the same envelope format and decrypt successfully", async () => {
     const h = harness();
     const first = await h.client.encrypt(DETERMINISTIC, plaintext);
     const second = await h.client.encrypt(DETERMINISTIC, plaintext);
@@ -253,23 +264,22 @@ describe("descriptor cache: hits", () => {
     expect(await h.client.decrypt(second)).toEqual(plaintext);
   });
 
-  it("ensureKey creates a missing key once, then encrypts with no node request", async () => {
+  it("ensureKey creates a missing key once and checks it on each write", async () => {
     const h = harness();
     await h.client.encrypt(SEEDED, plaintext, { ensureKey: true });
     expect(h.creates()).toHaveLength(1);
-    const before = h.requests.length;
     await h.client.encrypt(SEEDED, plaintext, { ensureKey: true });
     await h.client.encrypt(SEEDED, plaintext, { ensureKey: true });
-    // A plain encrypt is satisfied by the ensured entry too.
     await h.client.encrypt(SEEDED, plaintext);
-    expect(h.requests.length).toBe(before);
+    expect(h.keyReads()).toHaveLength(4);
+    expect(h.keyReads().every((r) => r.headers.Authorization !== undefined)).toBe(true);
     expect(h.creates()).toHaveLength(1);
   });
 
-  it("ensureKey on an existing key reads it once and never creates", async () => {
+  it("ensureKey checks an existing key on each write without creating it", async () => {
     const h = harness({}, { existing: new Set([`${NETWORK_ID} ${DETERMINISTIC}`]) });
     for (let i = 0; i < 3; i++) await h.client.encrypt(DETERMINISTIC, plaintext, { ensureKey: true });
-    expect(h.keyReads()).toHaveLength(1);
+    expect(h.keyReads()).toHaveLength(3);
     expect(h.creates()).toHaveLength(0);
   });
 
@@ -291,26 +301,40 @@ describe("descriptor cache: hits", () => {
     expect(h.keyReads()).toHaveLength(2);
   });
 
-  it("entries are separate per network and per key", async () => {
-    const h = harness();
-    await h.client.encrypt(DETERMINISTIC, plaintext);
-    await h.client.encrypt("agents/other", plaintext);
-    await h.client.encrypt(DETERMINISTIC, plaintext, { networkId: OTHER_NETWORK_ID });
-    await h.client.encrypt(DETERMINISTIC, plaintext);
-    await h.client.encrypt("agents/other", plaintext);
-    await h.client.encrypt(DETERMINISTIC, plaintext, { networkId: OTHER_NETWORK_ID });
-    expect(h.keyReads()).toHaveLength(3);
+  it("only coalesces pending reads for the same network and key", async () => {
+    const { promise: keyGate, resolve } = Promise.withResolvers<void>();
+    const h = harness({}, { keyGate });
+    const calls = [
+      () => h.client.encrypt(DETERMINISTIC, plaintext),
+      () => h.client.encrypt("agents/other", plaintext),
+      () => h.client.encrypt(DETERMINISTIC, plaintext, { networkId: OTHER_NETWORK_ID }),
+    ];
+    const pending = Promise.all([...calls, ...calls].map((call) => call()));
+    try {
+      await new Promise(setImmediate);
+      expect(h.keyReads()).toHaveLength(3);
+    } finally {
+      resolve();
+      await pending;
+    }
   });
 
-  it("entries are separate per node origin", async () => {
+  it("does not share a pending read across node origins", async () => {
     let origin = "https://one.test";
-    const h = harness({ resolveNode: async () => ({ url: origin, nodeDid: NODE }) });
-    await h.client.encrypt(DETERMINISTIC, plaintext);
-    await h.client.encrypt(DETERMINISTIC, plaintext);
-    origin = "https://two.test";
-    await h.client.encrypt(DETERMINISTIC, plaintext);
-    await h.client.encrypt(DETERMINISTIC, plaintext);
-    expect(h.keyReads().map((r) => new URL(r.url).origin)).toEqual(["https://one.test", "https://two.test"]);
+    const { promise: keyGate, resolve } = Promise.withResolvers<void>();
+    const h = harness({ resolveNode: async () => ({ url: origin, nodeDid: NODE }) }, { keyGate });
+    const first = h.client.encrypt(DETERMINISTIC, plaintext);
+    let second: Promise<NamedKeyEnvelope> | undefined;
+    try {
+      await new Promise(setImmediate);
+      origin = "https://two.test";
+      second = h.client.encrypt(DETERMINISTIC, plaintext);
+      await new Promise(setImmediate);
+      expect(h.keyReads().map((r) => new URL(r.url).origin)).toEqual(["https://one.test", "https://two.test"]);
+    } finally {
+      resolve();
+      await Promise.all([first, second]);
+    }
   });
 
   it("a pinned descriptor bypasses the cache", async () => {
@@ -319,43 +343,6 @@ describe("descriptor cache: hits", () => {
     expect(h.requests).toHaveLength(0);
     await h.client.encrypt(DETERMINISTIC, plaintext);
     expect(h.keyReads()).toHaveLength(1);
-  });
-});
-
-describe("descriptor cache: TTL", () => {
-  it("defaults to five minutes", () => {
-    expect(DEFAULT_DESCRIPTOR_CACHE_TTL_MS).toBe(300_000);
-  });
-
-  it("re-reads after the TTL and not before", async () => {
-    const h = harness();
-    await h.client.encrypt(DETERMINISTIC, plaintext);
-    h.advance(DEFAULT_DESCRIPTOR_CACHE_TTL_MS - 1);
-    await h.client.encrypt(DETERMINISTIC, plaintext);
-    expect(h.keyReads()).toHaveLength(1);
-    h.advance(1);
-    await h.client.encrypt(DETERMINISTIC, plaintext);
-    expect(h.keyReads()).toHaveLength(2);
-  });
-
-  it("honors a configured TTL", async () => {
-    const h = harness({ descriptorCacheTtlMs: 1_000 });
-    await h.client.encrypt(DETERMINISTIC, plaintext);
-    h.advance(999);
-    await h.client.encrypt(DETERMINISTIC, plaintext);
-    h.advance(1);
-    await h.client.encrypt(DETERMINISTIC, plaintext);
-    expect(h.keyReads()).toHaveLength(2);
-  });
-
-  it("a TTL of 0 disables the cache", async () => {
-    const h = harness({ descriptorCacheTtlMs: 0 });
-    for (let i = 0; i < 3; i++) await h.client.encrypt(DETERMINISTIC, plaintext);
-    for (let i = 0; i < 2; i++) await h.client.encrypt(SEEDED, plaintext, { ensureKey: true });
-    expect(h.keyReads().filter((r) => r.url.endsWith(DETERMINISTIC))).toHaveLength(3);
-    // The second ensureKey describes again (and finds the key the first one created).
-    expect(h.keyReads().filter((r) => r.url.endsWith(SEEDED))).toHaveLength(2);
-    expect(h.creates()).toHaveLength(1);
   });
 });
 
@@ -395,142 +382,78 @@ describe("descriptor cache: in-flight dedupe", () => {
     expect(h.keyReads()).toHaveLength(2);
   });
 
-  it("an invalidation during a read keeps that read out of the cache", async () => {
-    let open!: () => void;
-    const h = harness({}, { keyGate: new Promise<void>((resolve) => { open = resolve; }) });
-    const pending = h.client.encrypt(DETERMINISTIC, plaintext);
-    while (h.keyReads().length === 0) await new Promise((resolve) => setTimeout(resolve, 0));
-    h.client.clearDescriptorCache();
-    h.node.keyGate = undefined;
-    open();
-    await pending;
-    await h.client.encrypt(DETERMINISTIC, plaintext);
-    expect(h.keyReads()).toHaveLength(2);
+  it.each([
+    ["clearDescriptorCache", (c: NamedKeyClient) => c.clearDescriptorCache()],
+    ["refreshNodeInfo", (c: NamedKeyClient) => c.refreshNodeInfo()],
+    ["blockKey", (c: NamedKeyClient) => c.blockKey(SEEDED)],
+    ["unblockKey", (c: NamedKeyClient) => c.unblockKey(SEEDED)],
+    ["createKey", (c: NamedKeyClient) => c.createKey(SEEDED)],
+  ] as const)("%s detaches a pending key read before the next write", async (_name, invalidate) => {
+    const { promise: keyGate, resolve } = Promise.withResolvers<void>();
+    const h = harness({}, { keyGate, existing: new Set([`${NETWORK_ID} ${SEEDED}`]) });
+    const first = h.client.encrypt(SEEDED, plaintext);
+    let second: Promise<NamedKeyEnvelope> | undefined;
+    try {
+      await new Promise(setImmediate);
+      expect(h.keyReads()).toHaveLength(1);
+      h.node.keyGate = undefined;
+      await invalidate(h.client);
+      second = h.client.encrypt(SEEDED, plaintext);
+      await new Promise(setImmediate);
+      expect(h.keyReads()).toHaveLength(2);
+    } finally {
+      resolve();
+      await Promise.all([first, second]);
+    }
   });
 });
 
-describe("descriptor cache: invalidation", () => {
-  async function warm(h: ReturnType<typeof harness>, path = DETERMINISTIC, networkId = NETWORK_ID) {
-    await h.client.encrypt(path, plaintext, { networkId });
-    return h.keyReads().length;
-  }
-
-  it("clearDescriptorCache and refreshNodeInfo drop every entry", async () => {
+describe("typed key failures", () => {
+  it("reports a refused unwrap on the named envelope", async () => {
     const h = harness();
-    let reads = await warm(h);
-    h.client.clearDescriptorCache();
-    await h.client.encrypt(DETERMINISTIC, plaintext);
-    expect(h.keyReads()).toHaveLength(++reads);
-    h.client.refreshNodeInfo();
-    await h.client.encrypt(DETERMINISTIC, plaintext);
-    expect(h.keyReads()).toHaveLength(++reads);
-  });
-
-  it("a failed decrypt for the key drops its entry only", async () => {
-    const h = harness();
-    await warm(h);
-    await warm(h, "agents/other");
     const env = await h.client.encrypt(DETERMINISTIC, plaintext);
     h.node.invokeError = () => text("key_unwrap_failed: nope", 400);
     await expect(h.client.decrypt(env)).rejects.toMatchObject({ code: "KEY_UNWRAP_FAILED" });
-    const reads = h.keyReads().length;
-    await h.client.encrypt(DETERMINISTIC, plaintext);
-    await h.client.encrypt("agents/other", plaintext);
-    expect(h.keyReads().length).toBe(reads + 1);
   });
 
-  it("a blocked key on decrypt drops its entry", async () => {
+  it("reports a blocked key on decrypt", async () => {
     const h = harness();
-    const reads = await warm(h, "agents/blocked");
     const env = await h.client.encrypt("agents/blocked", plaintext);
     await expect(h.client.decrypt(env)).rejects.toMatchObject({ code: "KEY_BLOCKED" });
-    await h.client.encrypt("agents/blocked", plaintext);
-    expect(h.keyReads()).toHaveLength(reads + 1);
   });
 
-  it("a network error on decrypt drops every entry in that network, not other networks", async () => {
+  it("reports a missing network on decrypt", async () => {
     const h = harness();
-    await warm(h);
-    await warm(h, DETERMINISTIC, OTHER_NETWORK_ID);
     const env = await h.client.encrypt("agents/gone-network", plaintext);
     await expect(h.client.decrypt(env)).rejects.toMatchObject({ code: "NETWORK_NOT_FOUND" });
-    const reads = h.keyReads().length;
-    await h.client.encrypt(DETERMINISTIC, plaintext);
-    await h.client.encrypt(DETERMINISTIC, plaintext, { networkId: OTHER_NETWORK_ID });
-    expect(h.keyReads().length).toBe(reads + 1);
-    expect(h.keyReads().at(-1)!.url).toContain(`/networks/${NETWORK_ID}/`);
   });
 
-  it("a failed root (v1) decrypt drops that network's entries", async () => {
+  it("reports a failed root envelope decrypt", async () => {
     const h = harness({ decryptRoot: async () => ({ ok: false, error: { message: "no" } }) });
-    const reads = await warm(h);
     const v1: InlineEncryptedEnvelope = {
       v: 1, networkId: NETWORK_ID, alg: "a", keyVersion: 1,
       encryptedSymmetricKey: "AA==", encryptedSymmetricKeyHash: "h", ciphertext: "AA==",
     };
     await expect(h.client.decrypt(v1)).rejects.toMatchObject({ code: "DECRYPT_FAILED" });
-    await h.client.encrypt(DETERMINISTIC, plaintext);
-    expect(h.keyReads()).toHaveLength(reads + 1);
   });
 
-  it("an envelope under a newer key version drops the older cached descriptor", async () => {
+  it("refuses a malformed envelope", async () => {
     const h = harness();
-    const reads = await warm(h);
-    h.node.keyVersion = 2;
-    const rotated = await h.client.encrypt(DETERMINISTIC, plaintext, { descriptor: descriptor({ keyVersion: 2 }) });
-    // Still served from cache: nothing has told this client about the rotation yet.
-    expect((await h.client.encrypt(DETERMINISTIC, plaintext)).keyVersion).toBe(1);
-    expect(await h.client.decrypt(rotated)).toEqual(plaintext);
-    const next = await h.client.encrypt(DETERMINISTIC, plaintext);
-    expect(next.keyVersion).toBe(2);
-    expect(h.keyReads()).toHaveLength(reads + 1);
-  });
-
-  it("a successful decrypt at the cached version keeps the entry", async () => {
-    const h = harness();
-    const reads = await warm(h);
-    const env = await h.client.encrypt(DETERMINISTIC, plaintext);
-    expect(await h.client.decrypt(env)).toEqual(plaintext);
-    await h.client.encrypt(DETERMINISTIC, plaintext);
-    expect(h.keyReads()).toHaveLength(reads);
-  });
-
-  it("a malformed envelope does not touch the cache", async () => {
-    const h = harness();
-    const reads = await warm(h);
     await expect(h.client.decrypt({ v: 2, keyPath: DETERMINISTIC } as unknown as NamedKeyEnvelope)).rejects.toMatchObject({ code: "INVALID_ENVELOPE" });
-    await h.client.encrypt(DETERMINISTIC, plaintext);
-    expect(h.keyReads()).toHaveLength(reads);
   });
 
-  it.each([
-    ["blockKey", (c: NamedKeyClient) => c.blockKey(SEEDED)],
-    ["unblockKey", (c: NamedKeyClient) => c.unblockKey(SEEDED)],
-    ["createKey", (c: NamedKeyClient) => c.createKey(SEEDED)],
-  ] as const)("%s drops the key's entry", async (_name, call) => {
+  it("reports a failed admin call", async () => {
     const h = harness({}, { existing: new Set([`${NETWORK_ID} ${SEEDED}`]) });
-    const reads = await warm(h, SEEDED);
-    await call(h.client).catch(() => undefined);
-    await h.client.encrypt(SEEDED, plaintext);
-    expect(h.keyReads()).toHaveLength(reads + 1);
-  });
-
-  it("a failed admin call still drops the key's entry", async () => {
-    const h = harness({}, { existing: new Set([`${NETWORK_ID} ${SEEDED}`]) });
-    const reads = await warm(h, SEEDED);
     h.node.keyError = () => text("key_not_found: x", 404);
     await expect(h.client.blockKey(SEEDED)).rejects.toBeInstanceOf(NamedKeyError);
-    await h.client.encrypt(SEEDED, plaintext);
-    expect(h.keyReads()).toHaveLength(reads + 1);
   });
 
-  it("a local seal failure drops the entry it used", async () => {
+  it("reports a local seal failure and allows a fresh write", async () => {
     const h = harness();
-    const reads = await warm(h);
     h.crypto.failSeal = 1;
     await expect(h.client.encrypt(DETERMINISTIC, plaintext)).rejects.toThrow("seal failed");
     await h.client.encrypt(DETERMINISTIC, plaintext);
-    expect(h.keyReads()).toHaveLength(reads + 1);
+    expect(h.keyReads()).toHaveLength(2);
   });
 });
 

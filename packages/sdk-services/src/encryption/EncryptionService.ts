@@ -124,8 +124,8 @@ export interface EncryptionServiceConfig {
   /** Bound by an owning service graph to prevent cross-session authority use. */
   assertActive?: () => void;
   /**
-   * How long an `active` network descriptor read for `encryptToNetwork` or
-   * `decryptEnvelope` stays in this service's memory, in milliseconds.
+   * How long decrypt can reuse an `active` network descriptor, in milliseconds.
+   * Encrypt can share a pending read but cannot reuse a settled descriptor.
    * Default {@link DEFAULT_NETWORK_DESCRIPTOR_CACHE_TTL_MS}; `0` disables it.
    * The cache is never persisted.
    */
@@ -197,18 +197,18 @@ export class EncryptionService
   }
 
   /**
-   * `discoverNetwork` served from memory while fresh. Only `active`
-   * descriptors are kept; one older than `minKeyVersion` is a rotated key
-   * and is read again.
+   * Decrypt can reuse an `active` descriptor until it expires or its key
+   * version is too old. Encrypt can join a pending read, but must never
+   * reuse a completed read after the network may have changed.
    */
-  private async cachedDiscoverNetwork(networkId: string, minKeyVersion = 0): Promise<DiscoverResult> {
+  private async cachedDiscoverNetwork(networkId: string, minKeyVersion = 0, fresh = false): Promise<DiscoverResult> {
     const ttl = descriptorCacheTtl(this._config.descriptorCacheTtlMs);
     if (!ttl) return this.discoverNetwork(networkId);
     const result = await cachedRead<DiscoverResult, DescriptorCacheEntry<DiscoverResult>>(
       this.descriptors, networkId, ttl, this._config.now ?? Date.now,
       () => ({ promise: this.discoverNetwork(networkId) }),
       (read) => read.ok && read.data.state === "active",
-      (entry) => !(entry.value?.ok && entry.value.data.keyVersion < minKeyVersion),
+      (entry) => entry.value === undefined || (!fresh && (!entry.value.ok || entry.value.data.keyVersion >= minKeyVersion)),
     );
     // A shared read may have started before the owning graph was retired.
     this.assertActive();
@@ -237,7 +237,7 @@ export class EncryptionService
   ): Promise<Result<InlineEncryptedEnvelope, EncryptionError>> {
     try {
       this.assertActive();
-      const discovered = await this.cachedDiscoverNetwork(networkId);
+      const discovered = await this.cachedDiscoverNetwork(networkId, 0, true);
       if (!discovered.ok) return discovered;
       const usable = ensureNetworkUsableForDecrypt(discovered.data);
       // For encryption we tolerate "rotating" but reject revoked/failed/pending —
