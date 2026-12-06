@@ -55,6 +55,19 @@ quote_mcp_phala_env_value() {
   esac
 }
 
+# The optional erase operator key is a public key, not a secret. Empty or unset leaves the endpoint disabled; a
+# value that is not exactly one OpenSSH ssh-ed25519 public key line stops the deploy. The value is never echoed.
+validate_mcp_erase_operator_key() {
+  local key=${TC_MCP_ERASE_OPERATOR_KEY-}
+  local pattern='^ssh-ed25519 [A-Za-z0-9+/]{68}( [^[:cntrl:]]{0,128})?$'
+  [ -n "$key" ] || return 0
+  if [[ ! $key =~ $pattern ]]; then
+    echo "::error::TC_MCP_ERASE_OPERATOR_KEY must be one OpenSSH ssh-ed25519 public key line" >&2
+    return 1
+  fi
+  quote_mcp_phala_env_value TC_MCP_ERASE_OPERATOR_KEY "$key" >/dev/null
+}
+
 write_mcp_deploy_env_file() {
   local -a keys=(
     TINYCLOUD_MCP_IMAGE
@@ -64,14 +77,16 @@ write_mcp_deploy_env_file() {
     TC_MCP_INTROSPECTION_CLIENT_SECRET
     TC_MCP_NATIVE_SERVICE_CREDENTIAL
     BETTERSTACK_SOURCE_TOKEN
+    TC_MCP_ERASE_OPERATOR_KEY
     CERTBOT_EMAIL
   )
   # Optional values are left out when unset or empty, so a missing one never blocks a deploy or a rollback.
-  local -a optional_keys=(BETTERSTACK_SOURCE_TOKEN)
+  local -a optional_keys=(BETTERSTACK_SOURCE_TOKEN TC_MCP_ERASE_OPERATOR_KEY)
   local -a entries=()
   local key value quoted
 
   validate_mcp_native_service_credential || return 1
+  validate_mcp_erase_operator_key || return 1
 
   for key in "${keys[@]}"; do
     value=
@@ -79,7 +94,11 @@ write_mcp_deploy_env_file() {
     if [ -z "$value" ]; then
       case " ${optional_keys[*]} " in
         *" $key "*)
-          echo "::notice::$key is not set: the MCP log shipper stays idle and MCP log status is NOT AVAILABLE" >&2
+          if [ "$key" = BETTERSTACK_SOURCE_TOKEN ]; then
+            echo "::notice::$key is not set: the MCP log shipper stays idle and MCP log status is NOT AVAILABLE" >&2
+          else
+            echo "::notice::$key is not set: the optional feature it enables stays off" >&2
+          fi
           continue
           ;;
       esac
