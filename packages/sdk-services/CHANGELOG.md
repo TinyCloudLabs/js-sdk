@@ -1,5 +1,25 @@
 # @tinycloudlabs/sdk-services
 
+## 3.20.0
+
+### Minor Changes
+
+- fc157ea: Encryption makes fewer node requests and spends less time in base64.
+
+  Encrypt reads the key or network descriptor from the node rather than reusing a descriptor from a previous write. Concurrent writes to the same destination can share a pending read. Authenticated named-key reads (seeded keys and `ensureKey: true`) refuse blocked keys. The unauthenticated deterministic-key endpoint still does not reveal key state. `ensureKey: true` still creates a missing key. The public `discoverNetwork` always reads the node.
+
+  `EncryptionService.decryptEnvelope` can reuse an active network descriptor for up to 5 minutes. A failed operation or a newer envelope key version makes it read again. Set `descriptorCacheTtlMs` on `EncryptionService` to change the lifetime; `0` turns the cache off. `clearDescriptorCache()` clears stored network descriptors or detaches pending named-key reads. Nothing is persisted.
+
+  `NamedKeyClient.decryptMany` runs up to 8 decrypts at once instead of one at a time. Results keep the input order, and one failure still never stops the others. Pass `{ concurrency }` as the second argument to change the limit.
+
+  `base64Encode` and `base64Decode` use the platform's native base64 (`Buffer` on Node and Bun, `btoa`/`atob` in browsers) and return exactly what they returned before, including for non-canonical input.
+
+  Details: TC-1441
+
+- c518f6d: Feed cards can mark a choice as editable with `choices[].edit` (`prefill`, `maxLength`, `placeholder`), or with `payload.edit` naming the choice. `feed publish` keeps these settings instead of dropping them, an answer to an editable choice carries the edited `text` alongside `choiceId`, and edited text longer than the choice allows (at most 10,000 characters) is refused when the answer is saved. `feed watch` already passes `text` to runners and webhooks. A stored card whose edit settings are malformed (from an older SDK or a raw write) still reads in card history: only writes refuse it, and readers treat that choice as not editable.
+
+  Details: TC-2205
+
 ## 3.19.2
 
 ### Patch Changes
