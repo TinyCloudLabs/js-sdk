@@ -1,3 +1,4 @@
+import { invitationSyncer } from './invitation.js';
 import { createRuntimeNode, maintainPeerSet, recordAuthorityRefusal, watchOwnerPreflight, watchPeerEligible } from './interim-runtime.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -256,6 +257,7 @@ export async function cmdWatch(args: ParsedArgs): Promise<void> {
     checkAuthority: (handle) => handle === undefined ? maintainPeerSet(node) : maintainPeerSet(node, handle, true, true, onRenewed),
     // Checked against the current node: only a revocation it confirms is recorded.
     onAuthorityRefusal: (source, cid, error) => recordAuthorityRefusal(source, cid, error, node),
+    syncInvitations: invitationSyncer(() => node, log),
     notificationHome: config.home,
     notifyOnly: config.adapter === 'none',
     get selfKv() { return node.kv; },
@@ -375,6 +377,7 @@ export async function watchCourierEvents(options: WatchCourierEventsOptions): Pr
     checkAuthority: (handle) => handle === undefined ? maintainPeerSet(node) : maintainPeerSet(node, handle, true, true, onRenewed),
     // Checked against the current node: only a revocation it confirms is recorded.
     onAuthorityRefusal: (source, cid, error) => recordAuthorityRefusal(source, cid, error, node),
+    syncInvitations: invitationSyncer(() => node),
     notificationHome: profileDir(),
     notifyOnly: true,
     get selfKv() { return node.kv; },

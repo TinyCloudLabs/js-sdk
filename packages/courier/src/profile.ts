@@ -40,7 +40,13 @@ export interface StoredPeer {
   ownerDid: string;
   /** Peer's courier DID — bare delegation audience. */
   courierDid: string;
+  /** The display name the peer advertised in its signed pairing artifact (peer-chosen, never used to look a peer up). */
   label?: string;
+  /**
+   * A local display name chosen on this side (`courier peer alias`): resolves to `handle` on the command line and is shown
+   * beside it. Never signed, sent or part of any delegation, so it can change without re-approval or re-pairing.
+   */
+  alias?: string;
   spaceId: string;
   theirHandleForMe?: string;
   inbound?: { delegation: string; cid: string; expiresAt: string };
@@ -515,14 +521,41 @@ export function saveGrant(grant: OwnerGrant): void {
   writeSecure(profilePath('grant.json'), grant);
 }
 
+/** A local peer alias: plain ASCII words, starting with a letter or digit (see `courier peer alias`). */
+export const PEER_ALIAS = /^[A-Za-z0-9][A-Za-z0-9 _.'-]{0,63}$/;
+
+/** The peer whose handle is `name`, else the one whose local alias is `name` (aliases are unique per profile). */
+export function findPeer(p: Profile, name: string): StoredPeer | undefined {
+  if (Object.hasOwn(p.peers, name)) return p.peers[name];
+  return Object.values(p.peers).find((peer) => peer.alias !== undefined && peer.alias === name);
+}
+
+/** A peer's handle, with its local alias and the label it advertised when they differ from it (for display). */
+export function peerDisplayName(peer: Pick<StoredPeer, 'handle' | 'alias' | 'label'>): string | undefined {
+  const names = [peer.alias, peer.label].filter((name): name is string => typeof name === 'string' && name !== '' && name !== peer.handle);
+  return names.length ? [...new Set(names)].join(' · ') : undefined;
+}
+
+/**
+ * The peer with exactly this handle. Aliases are NOT resolved here: a handle is also a signed mailbox path, so commands translate an
+ * alias with `peerHandleFor` once, at the command line, and every later key is built from the handle.
+ */
 export function getPeer(p: Profile, handle: string): StoredPeer {
-  const peer = p.peers[handle];
+  const peer = Object.hasOwn(p.peers, handle) ? p.peers[handle] : undefined;
   if (!peer) {
-    const known = Object.keys(p.peers);
+    const known = Object.values(p.peers).map((entry) => entry.alias ? `${entry.handle} (${entry.alias})` : entry.handle);
     throw new CourierError(
       'unknown-peer',
       `Unknown peer "${handle}".${known.length ? ` Known: ${known.join(', ')}.` : ''} Connect with a private invitation link: \`${cmd('invite --help')}\` to send one, or \`${cmd('join --help')}\` to accept one.`,
     );
   }
   return peer;
+}
+
+/**
+ * The peer handle (the signed mailbox name) for a handle or local alias, for command-line arguments only; `undefined` stays
+ * `undefined`, and an unknown name is returned as given (so `getPeer` reports it).
+ */
+export function peerHandleFor(p: Profile, name: string | undefined): string | undefined {
+  return name === undefined ? undefined : findPeer(p, name)?.handle ?? name;
 }

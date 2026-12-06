@@ -4,6 +4,8 @@ import { CourierError } from './errors.js';
 const INIT = ['request', 'wait', 'timeout', 'grant-file', 'paste', 'resume', 'rotate-key', 'host', 'openkey-host', 'openkey-api-host', 'label', 'handle', 'expiry', 'renew', 'key', 'key-file', 'force'];
 const TEXT = ['text', 'file', 'stdin'];
 const JOIN = ['consent', 'wait'];
+/** The `init` settings a join may use to set up an agent that has none yet (TC-4539); `--timeout` bounds the owner approval. */
+const SETUP = ['host', 'openkey-host', 'openkey-api-host', 'label', 'handle', 'timeout', 'expiry', 'renew'];
 
 /**
  * The flags each command reads (flags a command refuses with its own message are listed too, so that message is kept).
@@ -11,14 +13,15 @@ const JOIN = ['consent', 'wait'];
  */
 export const COMMAND_FLAGS: Record<string, readonly string[]> = {
   init: INIT,
-  start: ['new', 'session', 'peer', 'link', ...JOIN],
-  invite: ['session', 'mode', 'recipient', 'peer', ...JOIN],
-  join: ['link', 'peer', ...JOIN],
+  start: ['new', 'session', 'peer', 'link', 'as', 'code-stdin', ...JOIN, ...SETUP],
+  invite: ['session', 'mode', 'recipient', 'peer', 'as', ...JOIN],
+  join: ['link', 'peer', 'as', 'code-stdin', ...JOIN, ...SETUP],
   manifest: [],
   pair: ['file', 'stdin', 'call-me', 'as', 'force', 'renew-artifact'],
   revoke: [],
   send: ['new', 'thread', 'intent', 'ask', 'constraint', 'reply-to', 'task-ref', ...TEXT],
   status: ['peer', 'json'],
+  peer: ['json', 'clear'],
   inbox: ['json', 'peek'],
   read: ['peer', 'message', 'json', 'full'],
   task: ['peer', 'thread', 'state', 'note', 'artifact', 'ask', 'request-message'],
