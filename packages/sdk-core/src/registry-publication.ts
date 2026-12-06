@@ -45,43 +45,30 @@ export interface PublishLocationRecordV2Options {
   now?: () => Date;
 }
 
-/**
- * Explicitly publish owner-signed v2 placement. Never called automatically by sign-in.
- * Records are publicly readable, including owner, server identities and space names.
- * The caller owns approval UX; onPrepared can review the complete merged record.
- * No cached/legacy record authorizes a write, and conflicts are never retried.
- * Returns the server-verified record; local persistence is a separate caller action.
- */
-export async function publishLocationRecordV2(options: PublishLocationRecordV2Options): Promise<LocationRecordV2> {
-  const subject = options.subject;
-  const registryUrl = exactHttpOrigin(options.registryUrl, "registry URL");
-  const selected = options.memberships.map(({ space, node, mode }) => ({ space, node: { ...node }, mode }));
-  if (selected.length === 0) throw new LocationRecordValidationError("publication requires an explicitly selected space");
-  const encryption = options.encryptionNode === undefined ? undefined
-    : options.encryptionNode === null ? null : { ...options.encryptionNode };
-  const signer = options.signer;
-  const parentSignal = options.signal;
-  const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis);
-  const now = options.now ?? (() => new Date());
-  const selectedNodes = new Map<string, { did: string; url: string }>();
-  const selectNode = (node: { did: string; url: string }) => {
-    const url = exactHttpOrigin(node.url, "storage server URL");
-    if (url !== node.url) throw new LocationRecordValidationError("storage server URL must be canonical");
-    const previous = selectedNodes.get(node.did);
-    if (previous && previous.url !== url) throw new LocationRecordValidationError("one server identity names conflicting origins");
-    selectedNodes.set(node.did, { did: node.did, url });
-  };
-  for (const { node } of selected) selectNode(node);
-  if (encryption) selectNode(encryption);
-  const intent = validateLocationRecordV2Payload({
-    version: 2, subject, nodes: [...selectedNodes.values()],
-    spaces: selected.map(({ space, node, mode }) => ({ space, nodes: [{ did: node.did, mode }] })),
-    encryptionNode: encryption?.did ?? null, updated_at: now().toISOString(), sequence: 0,
-  });
+interface RegistryChannel {
+  key: string;
+  endpoint: string;
+  cache: RegistryCacheStore | undefined;
+  revision: number | undefined;
+  readRememberedV2Sequence: () => Promise<number | undefined>;
+  request: PublicationFetch;
+  readJson: (response: Response) => Promise<unknown>;
+  readCurrent: (init?: { cache?: "no-store" }) => Promise<LocationRecordV2 | null>;
+}
+
+/** Shared request, bounded-read and verified-current machinery for owner v2 writes. */
+async function openRegistry(args: {
+  registryUrl: string;
+  subject: string;
+  sequenceStore: Pick<RegistrySequenceStore, "get" | "getRegistration"> | undefined;
+  cacheStore: RegistryCacheStore | undefined;
+  fetchFn: PublicationFetch;
+  signal: AbortSignal | undefined;
+}): Promise<RegistryChannel> {
+  const { subject, sequenceStore, fetchFn, signal: parentSignal } = args;
   const key = registryOwnerKeyV2(subject);
-  const endpoint = `${registryUrl}/v2/locations/${encodeURIComponent(key)}`;
-  const sequenceStore = options.sequenceStore;
-  const cache = options.cacheStore;
+  const endpoint = `${args.registryUrl}/v2/locations/${encodeURIComponent(key)}`;
+  const cache = args.cacheStore;
   const revision = cache ? await cache.getRevision(key) : undefined;
   if (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 0)) {
     throw new LocationRecordValidationError("invalid registration revision");
@@ -122,8 +109,8 @@ export async function publishLocationRecordV2(options: PublishLocationRecordV2Op
     try { return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
     catch { throw new LocationRecordValidationError("registry response is not valid JSON"); }
   };
-  const readCurrent = async (): Promise<LocationRecordV2 | null> => {
-    const response = await request(endpoint, { headers: { accept: "application/json" } });
+  const readCurrent = async (init?: { cache?: "no-store" }): Promise<LocationRecordV2 | null> => {
+    const response = await request(endpoint, { headers: { accept: "application/json" }, ...(init?.cache ? { cache: init.cache } : {}) });
     if (response.status !== 200 && response.status !== 404) {
       throw new LocationRegistryHttpError(`registry lookup returned HTTP ${response.status}`, response.status);
     }
@@ -147,6 +134,72 @@ export async function publishLocationRecordV2(options: PublishLocationRecordV2Op
     }
     return record;
   };
+  return { key, endpoint, cache, revision, readRememberedV2Sequence, request, readJson, readCurrent };
+}
+
+/** Last guards, one PUT, and verification that the registry accepted exactly the signed record. */
+async function commitRecord(
+  { key, endpoint, cache, revision, readRememberedV2Sequence, request, readJson }: Omit<RegistryChannel, "readCurrent">,
+  current: LocationRecordV2 | null, record: LocationRecordV2, prepared: string,
+): Promise<LocationRecordV2> {
+  if (cache && await cache.getRevision(key) !== revision) throw new LocationRegistryHttpError("registration changed before publication", 409);
+  const latestRemembered = await readRememberedV2Sequence();
+  if (latestRemembered !== undefined && (!Number.isSafeInteger(latestRemembered) || latestRemembered < 0 || latestRemembered > (current?.sequence ?? -1))) {
+    throw new LocationRegistryHttpError("registration sequence changed before publication", 409);
+  }
+  const body = JSON.stringify(record);
+  if (new TextEncoder().encode(JSON.stringify({ record, status: "created" })).byteLength > 64 * 1024) {
+    throw new LocationRecordValidationError("published record response exceeds 64 KiB");
+  }
+  const response = await request(endpoint, { method: "PUT", headers: { accept: "application/json", "content-type": "application/json" }, body });
+  if (response.status !== 200 && response.status !== 201) {
+    throw new LocationRegistryHttpError(`registry publication returned HTTP ${response.status}`, response.status);
+  }
+  const reply = await readJson(response);
+  if (!reply || typeof reply !== "object" || !("record" in reply)) throw new LocationRecordValidationError("registry publication response is missing its record");
+  const accepted = validateLocationRecordV2(reply.record);
+  if (canonicalLocationPayloadV2(accepted) !== prepared || accepted.signature !== record.signature || !(await verifyLocationRecordV2(accepted))) {
+    throw new LocationRecordValidationError("registry publication response does not match the signed record");
+  }
+  return accepted;
+}
+
+/**
+ * Explicitly publish owner-signed v2 placement. Never called automatically by sign-in.
+ * Records are publicly readable, including owner, server identities and space names.
+ * The caller owns approval UX; onPrepared can review the complete merged record.
+ * No cached/legacy record authorizes a write, and conflicts are never retried.
+ * Returns the server-verified record; local persistence is a separate caller action.
+ */
+export async function publishLocationRecordV2(options: PublishLocationRecordV2Options): Promise<LocationRecordV2> {
+  const subject = options.subject;
+  const registryUrl = exactHttpOrigin(options.registryUrl, "registry URL");
+  const selected = options.memberships.map(({ space, node, mode }) => ({ space, node: { ...node }, mode }));
+  if (selected.length === 0) throw new LocationRecordValidationError("publication requires an explicitly selected space");
+  const encryption = options.encryptionNode === undefined ? undefined
+    : options.encryptionNode === null ? null : { ...options.encryptionNode };
+  const signer = options.signer;
+  const parentSignal = options.signal;
+  const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis);
+  const now = options.now ?? (() => new Date());
+  const selectedNodes = new Map<string, { did: string; url: string }>();
+  const selectNode = (node: { did: string; url: string }) => {
+    const url = exactHttpOrigin(node.url, "storage server URL");
+    if (url !== node.url) throw new LocationRecordValidationError("storage server URL must be canonical");
+    const previous = selectedNodes.get(node.did);
+    if (previous && previous.url !== url) throw new LocationRecordValidationError("one server identity names conflicting origins");
+    selectedNodes.set(node.did, { did: node.did, url });
+  };
+  for (const { node } of selected) selectNode(node);
+  if (encryption) selectNode(encryption);
+  const intent = validateLocationRecordV2Payload({
+    version: 2, subject, nodes: [...selectedNodes.values()],
+    spaces: selected.map(({ space, node, mode }) => ({ space, nodes: [{ did: node.did, mode }] })),
+    encryptionNode: encryption?.did ?? null, updated_at: now().toISOString(), sequence: 0,
+  });
+  const { key, endpoint, cache, revision, readRememberedV2Sequence, request, readJson, readCurrent } = await openRegistry({
+    registryUrl, subject, sequenceStore: options.sequenceStore, cacheStore: options.cacheStore, fetchFn, signal: parentSignal,
+  });
   const current = await readCurrent();
   const nodes = new Map(current?.nodes.map((node) => [node.did, node]) ?? []);
   for (const node of intent.nodes) {
@@ -178,24 +231,63 @@ export async function publishLocationRecordV2(options: PublishLocationRecordV2Op
   }
   const record = await signLocationRecordV2(payload, signer);
   parentSignal?.throwIfAborted();
-  if (cache && await cache.getRevision(key) !== revision) throw new LocationRegistryHttpError("registration changed before publication", 409);
-  const latestRemembered = await readRememberedV2Sequence();
-  if (latestRemembered !== undefined && (!Number.isSafeInteger(latestRemembered) || latestRemembered < 0 || latestRemembered > (current?.sequence ?? -1))) {
-    throw new LocationRegistryHttpError("registration sequence changed before publication", 409);
+  return commitRecord({ key, endpoint, cache, revision, readRememberedV2Sequence, request, readJson }, current, record, prepared);
+}
+
+export interface ClearLocationRecordV2Options {
+  registryUrl: string;
+  subject: string;
+  signer: LocationRecordSigner;
+  /** Supply the owning client's sequence/cache stores when it has registration history. */
+  sequenceStore?: Pick<RegistrySequenceStore, "get" | "getRegistration">;
+  cacheStore?: RegistryCacheStore;
+  /** The complete empty record, before signing or writing. False cancels the clear. Called only when a write would follow. */
+  onPrepared?: (payload: Readonly<LocationRecordV2Payload>, current: Readonly<LocationRecordV2>) => boolean | Promise<boolean>;
+  fetch?: PublicationFetch;
+  signal?: AbortSignal;
+  now?: () => Date;
+}
+
+/**
+ * Explicitly replace the owner's signed v2 record with an empty one (no servers, spaces or
+ * encryption service) at the next sequence. Nothing is merged and no server is contacted.
+ * Returns `null` when the registry has no v2 record and the caller remembers none (nothing is
+ * signed or written), and the existing record when it is already empty. Otherwise the record is
+ * signed, written once, and returned only after an independent uncached read returns the same
+ * signed record. Conflicts and mismatches throw; nothing is retried.
+ */
+export async function clearLocationRecordV2(options: ClearLocationRecordV2Options): Promise<LocationRecordV2 | null> {
+  const registryUrl = exactHttpOrigin(options.registryUrl, "registry URL");
+  const parentSignal = options.signal;
+  const now = options.now ?? (() => new Date());
+  const channel = await openRegistry({
+    registryUrl, subject: options.subject, sequenceStore: options.sequenceStore, cacheStore: options.cacheStore,
+    fetchFn: options.fetch ?? globalThis.fetch.bind(globalThis), signal: parentSignal,
+  });
+  const current = await channel.readCurrent();
+  if (current === null) return null;
+  if (current.nodes.length === 0 && current.spaces.length === 0 && current.encryptionNode === null) return current;
+  const sequence = current.sequence + 1;
+  if (!Number.isSafeInteger(sequence)) throw new LocationRecordValidationError("registry sequence cannot advance");
+  const payload = validateLocationRecordV2Payload({
+    version: 2, subject: current.subject, nodes: [], spaces: [], encryptionNode: null,
+    updated_at: now().toISOString(), sequence,
+  });
+  const prepared = canonicalLocationPayloadV2(payload);
+  if (options.onPrepared && await options.onPrepared(payload, current) !== true) throw new DOMException("Clear cancelled", "AbortError");
+  parentSignal?.throwIfAborted();
+  if (canonicalLocationPayloadV2(payload) !== prepared) throw new LocationRecordValidationError("clear payload changed after preview");
+  const latest = await channel.readCurrent();
+  if (latest === null || canonicalLocationPayloadV2(latest) !== canonicalLocationPayloadV2(current) || latest.signature !== current.signature) {
+    throw new LocationRegistryHttpError("storage settings changed after preview", 409);
   }
-  const body = JSON.stringify(record);
-  if (new TextEncoder().encode(JSON.stringify({ record, status: "created" })).byteLength > 64 * 1024) {
-    throw new LocationRecordValidationError("published record response exceeds 64 KiB");
+  const record = await signLocationRecordV2(payload, options.signer);
+  parentSignal?.throwIfAborted();
+  await commitRecord(channel, current, record, prepared);
+  const confirmed = await channel.readCurrent({ cache: "no-store" });
+  parentSignal?.throwIfAborted();
+  if (confirmed === null || canonicalLocationPayloadV2(confirmed) !== prepared || confirmed.signature !== record.signature) {
+    throw new LocationRecordValidationError("registry read-back does not match the cleared record");
   }
-  const response = await request(endpoint, { method: "PUT", headers: { accept: "application/json", "content-type": "application/json" }, body });
-  if (response.status !== 200 && response.status !== 201) {
-    throw new LocationRegistryHttpError(`registry publication returned HTTP ${response.status}`, response.status);
-  }
-  const reply = await readJson(response);
-  if (!reply || typeof reply !== "object" || !("record" in reply)) throw new LocationRecordValidationError("registry publication response is missing its record");
-  const accepted = validateLocationRecordV2(reply.record);
-  if (canonicalLocationPayloadV2(accepted) !== prepared || accepted.signature !== record.signature || !(await verifyLocationRecordV2(accepted))) {
-    throw new LocationRecordValidationError("registry publication response does not match the signed record");
-  }
-  return accepted;
+  return confirmed;
 }
