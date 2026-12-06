@@ -187,9 +187,10 @@ function isOpenKeyProvider(provider: unknown): boolean {
 /**
  * `@openkey/sdk`'s account setup (0.13.0-beta.5 and later): opens OpenKey's own setup page, where the owner sets the
  * account up and OpenKey publishes its registry record. Rejects when the owner cancels or setup does not finish.
+ * Newer clients resolve `skipped` when the owner chose Skip: nothing was written and the app goes on without setup.
  */
 interface OpenKeyAccountSetup {
-  setupAccount?: (opts: { keyId: string }) => Promise<{ outcome: "published" | "present" }>;
+  setupAccount?: (opts: { keyId: string }) => Promise<{ outcome: "published" | "present" | "skipped" }>;
 }
 
 /** An OpenKey key as `connect()` (`lastAuth`) or the sign-in continuation's identity names it. */
@@ -229,8 +230,9 @@ export interface Config extends ClientConfig {
    * that space (the hosted-owner proof). With `@openkey/sdk` >= 0.13.0-beta.5 (`setupAccount`) and a managed OpenKey key,
    * `signIn()` then opens OpenKey's account setup, and once the owner has set the account up it signs in again, which
    * OpenKey asks the owner to approve. In popup mode, if the browser blocks that popup, it asks in OpenKey's frame
-   * instead. When the owner cancels or setup fails, for wallet keys and older clients, and for any other refusal after
-   * the approval, `signIn()` rejects with the `AccountSetupRequiredError` as before.
+   * instead. When the owner cancels, chooses Skip (`outcome: "skipped"`) or setup fails, for wallet keys and older
+   * clients, and for any other refusal after the approval, `signIn()` rejects with the `AccountSetupRequiredError` as
+   * before, and OpenKey is not asked to approve again; a third-party sign-in needs a set-up account.
    */
   openkey?: {
     client: OpenKeyAuthorizeTinyCloud;
@@ -392,8 +394,8 @@ export interface AccountSetupPendingEvent {
   readonly address: string;
   /**
    * Opens OpenKey's account setup for the signing key. Call it from a click: it opens a window. Resolves true once
-   * OpenKey reports the account set up; false when the owner closed it, or the owner signed out or changed since.
-   * Never rejects. The current session keeps working either way.
+   * OpenKey reports the account set up; false when the owner closed it or chose Skip, or the owner signed out or
+   * changed since. Never rejects. The current session keeps working either way.
    */
   finishSetup(): Promise<boolean>;
 }
@@ -1484,12 +1486,14 @@ export class TinyCloudWeb {
 
   /**
    * Opens OpenKey's account setup for `keyId` and waits for it. True when OpenKey reports the account set up; false
-   * when the owner cancelled or setup did not finish, so the caller keeps its `AccountSetupRequiredError`.
+   * when the owner cancelled, chose Skip (`skipped`, a choice and not a failure) or setup did not finish, so the caller
+   * keeps its `AccountSetupRequiredError` and asks for no further approval. Never rejects.
    */
   private async setUpOpenKeyAccount(keyId: string): Promise<boolean> {
     const client = this.config.openkey!.client as OpenKeyAuthorizeTinyCloud & OpenKeyAccountSetup;
     try {
-      const { outcome } = await client.setupAccount!({ keyId });
+      const result = await client.setupAccount!({ keyId });
+      const outcome = result !== null && typeof result === "object" ? result.outcome : undefined;
       return outcome === "published" || outcome === "present";
     } catch {
       return false;

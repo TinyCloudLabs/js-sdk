@@ -7,7 +7,7 @@ import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import type { IncomingMessage } from "node:http";
-import { TinyCloudNode, grantAuthRequest, principalDidEquals, REPLICA_LOGOUT_PENDING_FILE, signedCompactUcanExpiry, type AuthDelegationArtifact, type PermissionEntry, type PortableDelegation, type RuntimeDelegationActivator, type TinyCloudSession } from "@tinycloud/node-sdk";
+import { TinyCloudNode, grantAuthRequest, principalDidEquals, REPLICA_LOGOUT_PENDING_FILE, SECRET_KEY_GRANT_MAX_MS, signedCompactUcanExpiry, type AuthDelegationArtifact, type PermissionEntry, type PortableDelegation, type RuntimeDelegationActivator, type TinyCloudSession } from "@tinycloud/node-sdk";
 import type { ProfileReplicaApprovalEntry, ProfileReplicaDeferredToken, ProfileReplicaLogoutPending, ProfileReplicaPreflight, ProfileReplicaPurge } from "@tinycloud/sdk-services/kv/replication";
 import { composeManifestRequest, ownerFullAccess, type SignInResult } from "@tinycloud/sdk-core";
 import { invokeOperation } from "../lib/operations.js";
@@ -60,7 +60,7 @@ import { startAuthFlow } from "../auth/browser-auth.js";
 import { APPROVAL_TIMEOUT_OPTION_DESCRIPTION, parseApprovalTimeout, type ApprovalWait } from "../auth/approval-wait.js";
 import { storedGrantsCovering } from "../auth/covering-grants.js";
 import { approvalCommandIntent, approvalRenewalChoiceOf, approvalRenewalOf, approvalResultNeedsAck, commitApprovalCommand, completeApprovalResult, grantLifetimeSeconds, pendingApprovalKey, recoverApprovalCommand, trackApprovalResult } from "../auth/approval-request.js";
-import { parseRenewOption, renewalChoiceFor, renewalLeaseFor } from "../auth/renewal-lease.js";
+import { parseRenewOption, reachesSecrets, renewalChoiceFor, renewalLeaseFor, SECRET_GRANT_DEFAULT_EXPIRY, withoutDefaultRenewal } from "../auth/renewal-lease.js";
 import {
   acquireDeviceDelegation,
   loginWithDeviceAuthorization,
@@ -133,6 +133,7 @@ import {
   compactPermission,
   loadAdditionalDelegations,
   loadManifestPermissions,
+  manifestDeclaresSecrets,
   loadPermissionRequest,
   parseCapSpec,
   permissionsFromDelegation,
@@ -659,8 +660,8 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
     .option("--paste", "Use manual paste mode; OpenKey return codes expire after 5 minutes")
     .option("--no-popup", "Print the OpenKey URL without opening a browser")
     .option("--method <method>", "Authentication method: local or openkey")
-    .option("--manifest <fileOrBase64>", `Request only this manifest's permissions (one space, plus raw encryption network entries such as a secrets decrypt grant); ${SHARE_PUBLISHING_MANIFEST_REF} covers \`${CLI_NAME} share publish\``)
-    .option("--expiry <duration>", `OpenKey session lifetime, e.g. 1h or 7d (with --manifest: default 1h, or 7d for ${SHARE_PUBLISHING_MANIFEST_REF} so Share links keep their 7-day life; device login: at most 30d, default 30d)`)
+    .option("--manifest <fileOrBase64>", `Request only this manifest's permissions (one space, plus raw encryption network entries); its \`secrets\` are left out and requested with \`${CLI_NAME} auth request --grant --manifest <m> --secrets-only\`; ${SHARE_PUBLISHING_MANIFEST_REF} covers \`${CLI_NAME} share publish\``)
+    .option("--expiry <duration>", `OpenKey session lifetime, e.g. 1h or 7d (with --manifest: default 7d, renewed by the default lease; 1h when the manifest asks for encryption permissions other than ${SHARE_PUBLISHING_MANIFEST_REF}'s; device login: at most 30d, default 30d)`)
     .option("--renew <duration>", "Ask the owner to let this sign-in renew itself for up to this long after approval, for example 90d. Default 90d, or none when the sign-in asks for encryption or secrets permissions. Must be longer than --expiry and at most 365d (at most 30d beside encryption or secrets permissions). The owner can approve it without renewal.")
     .option("--no-renew", "Ask for a sign-in that ends at its --expiry, with no renewal")
     .option("--owner <did>", "Sign in as this owner (did:pkh:eip155:CHAIN:ADDRESS): OpenKey preselects that key, e.g. one that is not the account's primary key, and an approval by any other identity is refused. With --manifest, also names the secrets owner for a manifest's `secrets` on a profile with no recorded owner")
@@ -696,9 +697,14 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
         const ctx = await ProfileManager.resolveContext(globalOpts, { storedSession: "unused" });
         await recoverPendingLogout(ctx.profile);
         const owner = options.owner === undefined ? undefined : canonicalOwnerDid(options.owner);
+        // A manifest's `secrets` block is requested on its own (`auth request --grant --manifest <m> --secrets-only`), so one
+        // secret never makes the whole sign-in short and unrenewed (TC-4600).
         const permissions = options.manifest
-          ? await loadManifestPermissions(options.manifest, ctx.profile, { allowLogicalSpaces: true, ownerDid: owner, device: options.device === true })
+          ? await loadManifestPermissions(options.manifest, ctx.profile, { allowLogicalSpaces: true, ownerDid: owner, device: options.device === true, secrets: "exclude" })
           : undefined;
+        if (options.manifest && await manifestDeclaresSecrets(options.manifest)) {
+          process.stderr.write(`This manifest's secrets are not part of the sign-in. Request them separately (1h by default, --renew up to 30d): ${CLI_NAME} auth request --grant --manifest ${options.manifest} --secrets-only\n`);
+        }
         const profileConfig = await ProfileManager.getProfile(ctx.profile).catch((error: unknown) => {
           if (error instanceof CLIError && error.code === "PROFILE_NOT_FOUND") return undefined;
           throw error;
@@ -800,7 +806,8 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
             noPopup: options.popup === false,
             permissions: loginPermissions,
             replication: replicationOptions,
-            expiry: parseExpiryOption(options.expiry) ?? (options.manifest === undefined ? undefined : defaultManifestLoginExpiry(options.manifest)),
+            expiry: parseExpiryOption(options.expiry) ?? (options.manifest === undefined ? undefined
+              : defaultManifestLoginExpiry(options.manifest, loginPermissions !== undefined && withoutDefaultRenewal(loginPermissions))),
             expectedOwner: owner,
             replaceSession: options.replaceSession === true,
             persistHost,
@@ -1000,9 +1007,18 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
     .option("--paste", "With --grant on an OpenKey profile: use manual paste mode (return codes expire after 5 minutes)")
     .option("--timeout <duration>", APPROVAL_TIMEOUT_OPTION_DESCRIPTION)
     .option("--fresh", "With --grant on an OpenKey owner profile: ask the owner for a new approval even if the current grants already cover the request. The old grant is kept (not removed, not revoked); the output lists the new CIDs and, from local storage, the stored grants that already covered the request. Revoke is by CID: revoke each to end access")
+    .option("--secrets-only", "With --manifest: request only the manifest's secrets (its vault reads and their decrypt), which `auth login --manifest` leaves out. Lasts 1h unless --expiry names longer, at most 7d")
+    .option("--renew <duration>", "With --grant through an OpenKey approval link: ask the owner to let this grant renew itself for up to this long after approval, for example 30d. Must be longer than --expiry; at most 365d, or 30d when the request asks for encryption or secrets. Off by default")
     .action(async (options, cmd) => {
       try {
         noteUnneededYes(options.yes);
+        if (options.secretsOnly && !options.manifest) {
+          throw new CLIError("INVALID_ARGUMENT", "--secrets-only requires --manifest.", ExitCode.USAGE_ERROR);
+        }
+        const renew = options.renew === undefined ? undefined : parseRenewOption(options.renew);
+        if (renew !== undefined && (!options.grant || options.paste === true || options.device === true)) {
+          throw new CLIError("INVALID_ARGUMENT", "--renew requires --grant through an OpenKey approval link: it can't be used with --paste or --device.", ExitCode.USAGE_ERROR);
+        }
         // Refused before anything is contacted. Only an OpenKey approval request link can be left and resumed: a pasted
         // code and a device authorization are not saved requests, and without --grant nothing is approved.
         if (options.timeout !== undefined && (!options.grant || options.paste === true || options.device === true)) {
@@ -1028,7 +1044,20 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
         const requested = preset === undefined
           ? await collectRequestedPermissions(options, ctx.profile, resolutionOptions)
           : await resolvePermissionSpaces(appsAgentPermissions(preset.mode, preset.appIds), ctx.profile, resolutionOptions);
-        const expiryOption = preset === undefined ? parseExpiryOption(options.expiry) : APPS_AGENT_EXPIRY;
+        // Secrets (TC-4600): 1h unless --expiry names longer, at most the 7-day secret grant cap. Any encryption entry
+        // (`sensitive`) keeps renewal off by default and short, and is never standing access.
+        const sensitive = withoutDefaultRenewal(requested);
+        const secrets = reachesSecrets(requested);
+        const expiryOption = preset === undefined
+          ? parseExpiryOption(options.expiry) ?? (secrets && options.grant ? SECRET_GRANT_DEFAULT_EXPIRY : undefined)
+          : APPS_AGENT_EXPIRY;
+        if (secrets && expiryOption !== undefined && parseRequestedExpiry(expiryOption).durationMs > SECRET_KEY_GRANT_MAX_MS) {
+          throw new CLIError("INVALID_EXPIRY", `A grant of encryption or secrets permissions lasts at most ${SECRET_KEY_GRANT_MAX_MS / 86_400_000} days (7d); renew it with --renew instead.`, ExitCode.USAGE_ERROR);
+        }
+        // Off unless named; a lease beside encryption or secrets is at most 30 days.
+        const renewalLeaseSeconds = renew === undefined
+          ? undefined
+          : renewalLeaseFor(renewalChoiceFor(renew, requested), grantLifetimeSeconds(expiryOption === undefined ? undefined : openKeyExpiryParam(parseRequestedExpiry(expiryOption))));
         // Before any approval link is printed: the plain-words scope of the grant.
         if (preset !== undefined) process.stderr.write(`\n${appsAgentScopeNotice(preset.mode, preset.appIds)}\n\n`);
 
@@ -1095,6 +1124,7 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
             ...(grantLinkOptsIn ? { expiryChangeable: true } : {}),
           };
           const declined: PermissionEntry[] = [];
+          const grantRenewals = new Map<PortableDelegation, ReturnType<typeof approvalRenewalOf>>();
           const groups = groupPermissionsBySpace(requested);
           // OpenKey signs one space per approval; say so before the prompts stall a user at the second.
           const notices = approvalNotices(groups);
@@ -1131,11 +1161,18 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
                   paste: options.paste,
                   ...(deadlineMs === undefined ? {} : { approvalWait: { deadlineMs, step: index + 1, of: groups.length } }),
                   ...(grantLinkOptsIn ? { expiryChangeable: true } : {}),
+                  ...(renewalLeaseSeconds === undefined ? {} : {
+                    renewalLeaseSeconds,
+                    ...(sensitive ? {} : { renewalPurpose: "standing" as const }),
+                  }),
                 });
               }
               seen.result = delegationData;
               const approval = verifyOpenKeyApproval(delegationData, request, ctx.host, proof);
               if (keyOnlyOpenKey && index === 0) bootstrapSessionData = approval.session;
+              // The lease was verified against this grant and admitted at the node when the result was collected.
+              const renewal = approvalRenewalOf(delegationData);
+              if (renewal !== undefined) grantRenewals.set(approval.delegation, renewal);
               return approval.delegation;
             });
             if (bootstrapSessionData) {
@@ -1158,7 +1195,7 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
               await completeApprovalResult(ctx.profile, delegation);
               node = await ensureAuthenticated(ctx);
             }
-            grants.push({ delegation, effective: permissionsFromDelegation(delegation) });
+            grants.push({ delegation, effective: permissionsFromDelegation(delegation), renewal: grantRenewals.get(delegation) });
           }
           if (!node) node = await ensureAuthenticated(ctx);
           const runtimeGrants = keyOnlyOpenKey ? grants.slice(1) : grants;
@@ -2015,6 +2052,8 @@ function normalizePortableDelegation(delegation: PortableDelegation): PortableDe
 interface StagedOpenKeyGrant {
   delegation: PortableDelegation;
   effective: PermissionEntry[];
+  /** The owner renewal lease approved with this grant, already verified and admitted (TC-4600). */
+  renewal?: ReturnType<typeof approvalRenewalOf>;
 }
 
 /** Validate and activate the complete batch before committing any stored authority. */
@@ -2028,8 +2067,10 @@ async function activateAndStoreOpenKeyGrants(
   if (grants.length === 0) return;
   // Bound before anything is activated: a grant whose signed authority the
   // replay rule cannot read fails the batch rather than be stored unusable.
-  const records = await Promise.all(grants.map(({ delegation, effective }) =>
-    cliGrantRecord(node, delegation, effective, host)));
+  const records = await Promise.all(grants.map(async ({ delegation, effective, renewal }) => ({
+    ...await cliGrantRecord(node, delegation, effective, host),
+    ...(renewal === undefined ? {} : { renewal }),
+  })));
   for (const { delegation } of grants) await node.useRuntimeDelegation(delegation);
   await ProfileManager.withLock(profileName, async () => {
     for (const { delegation, effective } of grants) {
@@ -2318,6 +2359,7 @@ async function collectRequestedPermissions(
     permission?: string;
     manifest?: string;
     device?: boolean;
+    secretsOnly?: boolean;
   },
   profile: string,
   resolutionOptions: { allowLogicalSpaces?: boolean } = {},
@@ -2333,6 +2375,7 @@ async function collectRequestedPermissions(
     permissions.push(...await loadManifestPermissions(options.manifest, profile, {
       ...resolutionOptions,
       device: options.device === true,
+      ...(options.secretsOnly === true ? { secrets: "only" as const } : {}),
     }));
   }
   return permissions;
@@ -3190,6 +3233,11 @@ export async function refreshOpenKeySession(
   const renewalLeaseSeconds = approvalRequestPath
     ? renewalLeaseFor(renewalChoiceFor(options.renew, permissions ?? ownerLoginPermissions(expectedOwner)), grantLifetimeSeconds(openKeyExpiry))
     : undefined;
+  // A leased sign-in without encryption or secrets is standing access, so OpenKey starts its renewal box ticked
+  // (TC-4600); beside them it stays a task, unticked, behind OpenKey's sensitive confirm.
+  const renewalPurpose = renewalLeaseSeconds !== undefined && !withoutDefaultRenewal(permissions ?? ownerLoginPermissions(expectedOwner))
+    ? "standing" as const
+    : undefined;
   if (permissions !== undefined && options.replaceSession !== true) {
     // An opted-in link lets the user pick the lifetime, so `--expiry` is not a lifetime this login will have. Do not
     // refuse before consent for "shortening" a live session on that guess: the commit re-checks with the signed expiry.
@@ -3243,6 +3291,7 @@ export async function refreshOpenKeySession(
     ...(plainPasteLink ? { expiryChangeable: true } : {}),
     ...(permissions && options.reason ? { reason: options.reason } : {}),
     ...(renewalLeaseSeconds === undefined ? {} : { renewalLeaseSeconds }),
+    ...(renewalPurpose === undefined ? {} : { renewalPurpose }),
   });
   seen.result = delegationData;
 

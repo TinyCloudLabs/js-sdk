@@ -472,6 +472,12 @@ export async function loadPermissionRequest(
   return resolvePermissionSpaces(raw.permissions, profile, options);
 }
 
+/** Whether a manifest (file, `base64:` or a built-in ref) declares a `secrets` block. */
+export async function manifestDeclaresSecrets(source: string): Promise<boolean> {
+  const manifest = JSON.parse(await loadManifestText(source)) as Record<string, unknown>;
+  return manifest.secrets !== undefined;
+}
+
 export async function loadManifestPermissions(
   source: string,
   profile: string,
@@ -481,10 +487,20 @@ export async function loadManifestPermissions(
     ownerDid?: string;
     /** Reject device-ineligible secrets before an owner network is resolved. */
     device?: boolean;
+    /**
+     * The manifest's `secrets` block (its vault reads and their decrypt): `include` (default) with the rest, `exclude`
+     * to leave it out, as `auth login --manifest` does so one secret never turns renewal off for the whole sign-in, or
+     * `only` for just that block (`auth request --secrets-only`). Encryption entries in `permissions` are not secrets.
+     */
+    secrets?: "include" | "exclude" | "only";
   } = {},
 ): Promise<PermissionEntry[]> {
   const raw = await loadManifestText(source);
   const manifest = JSON.parse(raw) as Record<string, unknown>;
+  const secrets = options.secrets ?? "include";
+  if (secrets === "only" && manifest.secrets === undefined) {
+    throw new CLIError("NO_MANIFEST_SECRETS", "This manifest declares no secrets to request.", ExitCode.USAGE_ERROR);
+  }
   // OpenKey's device sign-in refuses encryption grants, so the built-in Share publishing manifest goes through it
   // without its default-key decrypt entry. A paste sign-in keeps the entry.
   if (options.device && source === SHARE_PUBLISHING_MANIFEST_REF && Array.isArray(manifest.permissions)) {
@@ -495,7 +511,7 @@ export async function loadManifestPermissions(
   // Checked on the manifest as written, before resolution rewrites its entries.
   if (Array.isArray(manifest.permissions)) assertNoCaveatLimits(manifest.permissions);
   if (options.device && typeof manifest.app_id === "string") {
-    const refused = manifest.secrets !== undefined || manifest.space === "secrets" ||
+    const refused = (manifest.secrets !== undefined && secrets !== "exclude") || manifest.space === "secrets" ||
         (typeof manifest.space === "string" && manifest.space.endsWith(":secrets"))
       ? "secrets"
       : deviceRefusal(appManifestEntries(manifest));
@@ -506,16 +522,23 @@ export async function loadManifestPermissions(
 
   if (typeof manifest.id === "string") {
     const resolved = resolveManifest(manifest as Parameters<typeof resolveManifest>[0]);
-    const refused = options.device ? deviceRefusal(resolved.resources) : undefined;
+    let resources = resolved.resources;
+    if (secrets !== "include" && manifest.secrets !== undefined) {
+      const { secrets: _secrets, ...rest } = manifest;
+      const general = resolveManifest(rest as unknown as Parameters<typeof resolveManifest>[0]).resources;
+      const generalKeys = new Set(general.map((entry) => JSON.stringify(entry)));
+      resources = secrets === "exclude" ? general : resources.filter((entry) => !generalKeys.has(JSON.stringify(entry)));
+    }
+    const refused = options.device ? deviceRefusal(resources) : undefined;
     if (refused !== undefined) {
       throw new CLIError("DEVICE_AUTH_UNSUPPORTED_SCOPE", deviceRefusalMessage(refused, DEVICE_MANIFEST_NEXT), ExitCode.USAGE_ERROR);
     }
-    return resolvePermissionSpaces(resolved.resources, profile, options);
+    return resolvePermissionSpaces(resources, profile, options);
   }
 
   if (typeof manifest.app_id === "string") {
-    const permissions = appManifestEntries(manifest);
-    permissions.push(...await secretPermissionsFromAppManifest(manifest, profile, options.ownerDid));
+    const permissions = secrets === "only" ? [] : appManifestEntries(manifest);
+    if (secrets !== "exclude") permissions.push(...await secretPermissionsFromAppManifest(manifest, profile, options.ownerDid));
     return resolvePermissionSpaces(permissions, profile, options);
   }
 

@@ -29,6 +29,8 @@ import {
 import {
   createNativeShare,
   parseNativeShareUrl,
+  planShareRenewal,
+  renewNativeShare,
   SHARE_PUBLISH_RESULT_VERSION,
   prepareAddressedShare,
   type PreparedAddressedShare,
@@ -571,6 +573,8 @@ export function createShareAuthorityAdapters(input: {
   readonly artifactStore: () => Promise<ArtifactStore>;
   /** Links for addressed shares (TC-1737). */
   readonly links: ShareLinks;
+  /** Sharer-only renewal of a share published with `--renew` (TC-4600). */
+  readonly renewBearer: (record: SenderShareRecord, expiresAt?: Date) => Promise<{ readonly record: SenderShareRecord; readonly expiryClamped: boolean }>;
 } {
   const origin = input.origin ?? DEFAULT_SHARE_ORIGIN;
   const fetchFn = input.fetchFn ?? globalThis.fetch;
@@ -1241,6 +1245,47 @@ export function createShareAuthorityAdapters(input: {
       list: (prefix) => mapped(() => store.list(prefix)),
     };
   };
+  /**
+   * Renew a link share as its sharer: a fresh terminal link to the same content from this profile's own authority, within
+   * the record's renewal window. A session-only profile's link never outlives its session (clamped, or refused when asked
+   * for explicitly), as at publication.
+   */
+  const renewBearer = async (record: SenderShareRecord, requested?: Date): Promise<{ record: SenderShareRecord; expiryClamped: boolean }> => {
+    const now = new Date();
+    // Refuse what the record alone decides before signing in or making any request.
+    let expiresAt = planShareRenewal(record, { now, ...(requested === undefined ? {} : { expiresAt: requested }) });
+    const node = await authenticatedNode();
+    const session = node.restorableSession;
+    const localKey = !node.isSessionOnly;
+    let sessionExpiresAt: Date | undefined;
+    try {
+      sessionExpiresAt = node.isSessionOnly && session?.siwe ? extractSiweExpiration(session.siwe) : undefined;
+    } catch {
+      sessionExpiresAt = undefined;
+    }
+    if (session?.spaceId === undefined || session.spaceId !== record.target.spaceId || (node.isSessionOnly && sessionExpiresAt === undefined)) {
+      throw new SharePublishAuthorityError({ kind: "owner-space-unresolved", localKey, profileName: activeProfileName });
+    }
+    const expiryClamped = sessionExpiresAt !== undefined && expiresAt > sessionExpiresAt;
+    if (expiryClamped && requested !== undefined) {
+      throw new SharePublishAuthorityError({ kind: "lifetime-exceeds-session", sessionExpiresAt: sessionExpiresAt!, reason: "beyond-session", localKey, profileName: activeProfileName });
+    }
+    expiresAt = new Date(Math.floor((expiryClamped ? sessionExpiresAt! : expiresAt).getTime() / 1000) * 1000);
+    if (expiresAt.getTime() <= Date.now() + 60_000) {
+      throw new SharePublishAuthorityError({ kind: "lifetime-exceeds-session", sessionExpiresAt: sessionExpiresAt ?? expiresAt, reason: expiryClamped ? "session-too-close" : "below-minimum", localKey, profileName: activeProfileName });
+    }
+    const config = await publicConfig();
+    try {
+      const renewed = await renewNativeShare(node.sharing, record, { viewerOrigin: config.shareOrigin, now, expiresAt });
+      return { record: renewed.record, expiryClamped };
+    } catch (error) {
+      const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+      if (code === "AUTH_UNAUTHORIZED" || code === "PERMISSION_DENIED") {
+        throw new SharePublishAuthorityError({ kind: "scope-denied", capability: "sharing delegation", localKey, profileName: activeProfileName });
+      }
+      throw error;
+    }
+  };
   const links = createShareLinks({
     signer: async () => {
       const node = await authenticatedNode();
@@ -1257,6 +1302,7 @@ export function createShareAuthorityAdapters(input: {
     nativeReader,
     artifactStore,
     links,
+    renewBearer,
   };
 }
 

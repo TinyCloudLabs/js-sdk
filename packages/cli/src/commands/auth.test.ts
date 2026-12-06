@@ -476,6 +476,7 @@ mock.module("../lib/permissions.js", () => ({
   removeStoredDelegations: async () => 0,
   loadAdditionalDelegations: async () => [],
   loadManifestPermissions: async () => manifestPermissions as never,
+  manifestDeclaresSecrets: async () => false,
   loadPermissionRequest: async () => [],
   parseCapSpec: async (spec: string) => spec.includes(":account:")
     ? { service: "tinycloud.kv", space: "account", path: "applications/", actions: ["get"] }

@@ -117,12 +117,12 @@ async function renewalFor(target: string, options: { signer?: PrivateKeySigner; 
 }
 
 /** Save a pending approval whose encrypted result OpenKey has already delivered, as a resumed login finds it. */
-async function stage(delegation: Record<string, unknown>, result: Record<string, unknown>, askRenewal = true) {
+async function stage(delegation: Record<string, unknown>, result: Record<string, unknown>, askRenewal = true, purpose?: "standing") {
   const relay = createECDH("prime256v1"); relay.generateKeys();
   const recipientJwk = relayPublicJwkOf(relay);
   const request = { issuer: did, requestVersion: 1 as const, targetDid: did,
     targetPublicJwk: { kty: key.kty, crv: key.crv, x: key.x }, nodeOrigin: host, permissions: requested, grantLifetimeSeconds: 3600,
-    ...(askRenewal ? { renewal: { version: 1, leaseLifetimeSeconds: LEASE_SECONDS } } : {}), resultEncryptionPublicJwk: recipientJwk };
+    ...(askRenewal ? { renewal: { version: 1, leaseLifetimeSeconds: LEASE_SECONDS }, ...(purpose ? { purpose } : {}) } : {}), resultEncryptionPublicJwk: recipientJwk };
   const prepared = await prepareLinkRecord({ type: "openkey-approval-request", plaintext: new TextEncoder().encode(JSON.stringify(request)),
     issuerKey: signerFromJwk(key), apiOrigin: "https://api.tinycloud.xyz", expiresAt: new Date(Date.now() + 3600_000) });
   const ephemeral = createECDH("prime256v1"); ephemeral.generateKeys();
@@ -289,7 +289,8 @@ const session = async () => JSON.parse(await Bun.file(join(profilePath("renewal"
 test("a sign-in saves the verified lease with its session", async () => {
   const delegation = await signedDelegation();
   const renewal = await renewalFor(delegation.delegationCid);
-  await stage(delegation, { renewalChoice: "leased", renewal });
+  // A leased sign-in without encryption or secrets is standing access (TC-4600), as `refreshOpenKeySession` asks.
+  await stage(delegation, { renewalChoice: "leased", renewal }, true, "standing");
   await refreshOpenKeySession("renewal", host, {
     openKeyAcquisition: (async (d: string, flow: Record<string, unknown>) => acquireApprovalRequest(d, { ...flow, ...acquireOptions() } as never)) as never,
   });

@@ -304,9 +304,11 @@ export async function admitOwnerRenewalLease(input: AdmitOwnerRenewalLeaseInput)
     || leaseEnd <= leaseStart || leaseEnd - leaseStart > year || leaseEnd > now + year) {
     throw new Error("Owner renewal lease validity bounds are invalid or expired");
   }
-  // A lease that names vault data is checked and admitted only on the end-to-end origin.
+  // The lease names only `urn:cid:<original>`; what it renews is the original's authority. A lease that renews a grant
+  // naming or reaching vault data (secrets included) is checked and admitted only on the end-to-end origin.
   const leaseAuthorization = input.leaseAuthorization.replace(/^Bearer\s+/i, "");
-  const host = await delegationTouchesVault(leaseAuthorization) ? endToEndNodeHost(input.host) : input.host;
+  const originalAuthorization = input.originalAuthorization.replace(/^Bearer\s+/i, "");
+  const host = await delegationTouchesVault(originalAuthorization) ? endToEndNodeHost(input.host) : input.host;
   // Check the verified host still advertises the identity being admitted.
   const response = await fetch(`${host}/.well-known/tinycloud/node-keys`, {
     redirect: "error", signal: input.signal,

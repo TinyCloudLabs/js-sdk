@@ -157,7 +157,8 @@ test("onboard --with courier asks exactly what plain onboard asks", async () => 
   }
 });
 
-test("a plain sign-in asks the default renewal lease but stays a task: no purpose", async () => {
+// TC-4600: a leased sign-in that reaches no encryption or secrets is standing access too, so OpenKey starts its box ticked.
+test("a plain sign-in asks the default renewal lease as standing access", async () => {
   const profile = `login-${++profileNumber}`;
   const key = JSON.parse(wasm.createSessionManager().jwk("default")!) as Ed25519PrivateJwk;
   const did = signerFromJwk(key).did;
@@ -172,7 +173,7 @@ test("a plain sign-in asks the default renewal lease but stays a task: no purpos
   expect(failure).toMatchObject({ code: "APPROVAL_PENDING" });
   const request = await signedRequest(profile);
   expect(request.renewal).toEqual({ version: 1, leaseLifetimeSeconds: DEFAULT_RENEWAL_LEASE_SECONDS });
-  expect("purpose" in request).toBe(false);
+  expect(request.purpose).toBe("standing");
 });
 
 test("the signed request carries a purpose only beside a renewal lease", async () => {
