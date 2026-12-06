@@ -1,0 +1,307 @@
+/**
+ * TC-1441: `encryptToNetwork` and `decryptEnvelope` keep `active` network
+ * descriptors in memory for a bounded TTL instead of running discovery on
+ * every call.
+ */
+import { describe, expect, test } from "bun:test";
+
+import {
+  base64Decode,
+  base64Encode,
+  canonicalHashHex,
+  canonicalize,
+  hexEncode,
+  utf8Encode,
+} from "./canonical";
+import {
+  DEFAULT_NETWORK_DESCRIPTOR_CACHE_TTL_MS,
+  DecryptTransportResponseError,
+  EncryptionService,
+  type EncryptionServiceConfig,
+} from "./EncryptionService";
+import {
+  DECRYPT_RESULT_TYPE,
+  type DecryptRequestBody,
+  type DecryptResponseBody,
+  type EncryptionCrypto,
+  type InlineEncryptedEnvelope,
+  type NetworkDescriptor,
+} from "./types";
+
+const NETWORK_ID = "urn:tinycloud:encryption:did:key:z6MkPrincipal:default";
+const OTHER_NETWORK_ID = "urn:tinycloud:encryption:did:key:z6MkPrincipal:other";
+const TARGET_NODE = "did:key:z6MkNode";
+const NETWORK_KEY = new Uint8Array(32).fill(7);
+
+function xor(key: Uint8Array, data: Uint8Array): Uint8Array {
+  return data.map((byte, index) => byte ^ key[index % key.length]!);
+}
+
+function sha256(data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(32);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < data.length; i++) h = Math.imul(h ^ data[i]!, 0x01000193) >>> 0;
+  for (let i = 0; i < 32; i++) {
+    h = Math.imul(h ^ i, 0x01000193) >>> 0;
+    out[i] = h & 0xff;
+  }
+  return out;
+}
+
+function makeCrypto(): EncryptionCrypto {
+  let seed = 1;
+  return {
+    sha256,
+    randomBytes: (length) => {
+      const out = new Uint8Array(length);
+      for (let i = 0; i < length; i++) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        out[i] = seed >>> 24;
+      }
+      return out;
+    },
+    x25519FromSeed: (bytes) => ({ publicKey: bytes, privateKey: bytes }),
+    x25519Dh: (a, b) => sha256(xor(a, b)),
+    authEncrypt: (key, plaintext) => xor(key, plaintext),
+    authDecrypt: (key, ciphertext) => xor(key, ciphertext),
+    sealToNetworkKey: (pub, sym) => xor(pub, sym),
+    openWithReceiverKey: (priv, wrapped) => xor(priv, wrapped),
+    verifyNodeSignature: () => true,
+  };
+}
+
+function descriptor(over: Partial<NetworkDescriptor> = {}): NetworkDescriptor {
+  return {
+    networkId: NETWORK_ID,
+    ownerDid: "did:key:z6MkPrincipal",
+    name: "default",
+    members: [{ nodeId: TARGET_NODE, role: "primary" }],
+    threshold: { n: 1, t: 1 },
+    state: "active",
+    publicEncryptionKey: base64Encode(NETWORK_KEY),
+    alg: "x25519-aes256gcm/v1",
+    keyVersion: 1,
+    keyBackend: "local-one-of-one",
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    ...over,
+  };
+}
+
+function validResponse(crypto: EncryptionCrypto, canonicalBody: string): DecryptResponseBody {
+  const request = JSON.parse(canonicalBody) as DecryptRequestBody;
+  const symmetricKey = xor(NETWORK_KEY, base64Decode(request.encryptedSymmetricKey));
+  const invocationCid = "bafy-descriptor-cache";
+  const requestBodyHash = canonicalHashHex(crypto.sha256, request as never);
+  return {
+    type: DECRYPT_RESULT_TYPE,
+    targetNode: request.targetNode,
+    networkId: request.networkId,
+    invocationCid,
+    encryptedSymmetricKeyHash: request.encryptedSymmetricKeyHash,
+    receiverPublicKeyHash: request.receiverPublicKeyHash,
+    wrappedKey: base64Encode(xor(base64Decode(request.receiverPublicKey), symmetricKey)),
+    alg: request.alg,
+    keyVersion: request.keyVersion,
+    requestHash: hexEncode(crypto.sha256(utf8Encode(`${invocationCid}${requestBodyHash}`))),
+    nodeId: TARGET_NODE,
+    nodeSignature: base64Encode(new Uint8Array(64)),
+  };
+}
+
+function harness(over: Partial<EncryptionServiceConfig> = {}) {
+  const crypto = makeCrypto();
+  let clock = 5_000_000;
+  const state = {
+    discoveries: [] as string[],
+    next: (networkId: string): Promise<NetworkDescriptor | null> =>
+      Promise.resolve(descriptor({ networkId, name: networkId.split(":").at(-1)! })),
+    post: (canonicalBody: string): Promise<DecryptResponseBody> =>
+      Promise.resolve(validResponse(crypto, canonicalBody)),
+  };
+  const service = new EncryptionService({
+    crypto,
+    signer: {
+      signDecryptInvocation: async (input) => ({
+        authorization: "authorization",
+        invocationCid: "bafy-descriptor-cache",
+        canonicalBody: canonicalize(input.body as never),
+      }),
+    },
+    transport: { postDecrypt: ({ canonicalBody }) => state.post(canonicalBody) },
+    node: {
+      fetchByNetworkId: (networkId) => {
+        state.discoveries.push(networkId);
+        return state.next(networkId);
+      },
+    },
+    now: () => clock,
+    ...over,
+  });
+  return { service, state, advance: (ms: number) => { clock += ms; } };
+}
+
+const plaintext = utf8Encode("hello");
+
+async function encrypt(service: EncryptionService, networkId = NETWORK_ID): Promise<InlineEncryptedEnvelope> {
+  const result = await service.encryptToNetwork(networkId, plaintext);
+  if (!result.ok) throw new Error(`encrypt failed: ${result.error.code}`);
+  return result.data;
+}
+
+describe("EncryptionService descriptor cache", () => {
+  test("defaults to five minutes", () => {
+    expect(DEFAULT_NETWORK_DESCRIPTOR_CACHE_TTL_MS).toBe(300_000);
+  });
+
+  test("encrypt and decrypt share one discovery while the descriptor is fresh", async () => {
+    const h = harness();
+    const first = await encrypt(h.service);
+    await encrypt(h.service);
+    const decrypted = await h.service.decryptEnvelope(first, { proofs: [] });
+    expect(decrypted).toEqual({ ok: true, data: plaintext });
+    await h.service.decryptEnvelope(first, { proofs: [] });
+    expect(h.state.discoveries).toEqual([NETWORK_ID]);
+  });
+
+  test("the public discoverNetwork is never served from the cache", async () => {
+    const h = harness();
+    await encrypt(h.service);
+    await h.service.discoverNetwork(NETWORK_ID);
+    await h.service.discoverNetwork(NETWORK_ID);
+    expect(h.state.discoveries).toHaveLength(3);
+  });
+
+  test("entries are separate per network", async () => {
+    const h = harness();
+    await encrypt(h.service);
+    await encrypt(h.service, OTHER_NETWORK_ID);
+    await encrypt(h.service);
+    await encrypt(h.service, OTHER_NETWORK_ID);
+    expect(h.state.discoveries).toEqual([NETWORK_ID, OTHER_NETWORK_ID]);
+  });
+
+  test("re-reads after the TTL and not before", async () => {
+    const h = harness();
+    await encrypt(h.service);
+    h.advance(DEFAULT_NETWORK_DESCRIPTOR_CACHE_TTL_MS - 1);
+    await encrypt(h.service);
+    expect(h.state.discoveries).toHaveLength(1);
+    h.advance(1);
+    await encrypt(h.service);
+    expect(h.state.discoveries).toHaveLength(2);
+  });
+
+  test("a TTL of 0 disables the cache", async () => {
+    const h = harness({ descriptorCacheTtlMs: 0 });
+    await encrypt(h.service);
+    await encrypt(h.service);
+    expect(h.state.discoveries).toHaveLength(2);
+  });
+
+  test("concurrent calls share one in-flight discovery", async () => {
+    const h = harness();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    h.state.next = async (networkId) => {
+      await gate;
+      return descriptor({ networkId });
+    };
+    const pending = Promise.all(Array.from({ length: 6 }, () => encrypt(h.service)));
+    release();
+    expect(await pending).toHaveLength(6);
+    expect(h.state.discoveries).toHaveLength(1);
+  });
+
+  test("a failed discovery is shared by its waiters and not cached", async () => {
+    const h = harness();
+    h.state.next = async () => null;
+    const results = await Promise.all([
+      h.service.encryptToNetwork(NETWORK_ID, plaintext),
+      h.service.encryptToNetwork(NETWORK_ID, plaintext),
+    ]);
+    expect(results.every((r) => !r.ok)).toBe(true);
+    expect(h.state.discoveries).toHaveLength(1);
+    h.state.next = async (networkId) => descriptor({ networkId });
+    await encrypt(h.service);
+    expect(h.state.discoveries).toHaveLength(2);
+  });
+
+  test.each(["rotating", "pending", "revoked"] as const)("a %s descriptor is not cached", async (state) => {
+    const h = harness();
+    h.state.next = async (networkId) => descriptor({ networkId, state });
+    await h.service.encryptToNetwork(NETWORK_ID, plaintext);
+    await h.service.encryptToNetwork(NETWORK_ID, plaintext);
+    expect(h.state.discoveries).toHaveLength(2);
+  });
+
+  test("clearDescriptorCache drops every entry", async () => {
+    const h = harness();
+    await encrypt(h.service);
+    h.service.clearDescriptorCache();
+    await encrypt(h.service);
+    expect(h.state.discoveries).toHaveLength(2);
+  });
+
+  test.each([
+    ["a transport failure", () => Promise.reject(new Error("offline"))],
+    ["a 404", () => Promise.reject(new DecryptTransportResponseError(404))],
+    ["a 403", () => Promise.reject(new DecryptTransportResponseError(403))],
+    ["a malformed response", () => Promise.resolve({} as DecryptResponseBody)],
+  ] as const)("a decrypt failure from %s drops the network's entry", async (_name, post) => {
+    const h = harness();
+    const envelope = await encrypt(h.service);
+    await encrypt(h.service, OTHER_NETWORK_ID);
+    h.state.post = post;
+    const failed = await h.service.decryptEnvelope(envelope, { proofs: [] });
+    expect(failed.ok).toBe(false);
+    await encrypt(h.service);
+    await encrypt(h.service, OTHER_NETWORK_ID);
+    expect(h.state.discoveries).toEqual([NETWORK_ID, OTHER_NETWORK_ID, NETWORK_ID]);
+  });
+
+  test("a registry destination mismatch on decrypt drops the entry", async () => {
+    let destination = TARGET_NODE;
+    const h = harness({ resolveTargetNode: async () => destination });
+    const envelope = await encrypt(h.service);
+    destination = "did:key:z6MkMovedNode";
+    const failed = await h.service.decryptEnvelope(envelope, { proofs: [] });
+    expect(failed).toMatchObject({ ok: false, error: { code: "INVALID_INPUT" } });
+    // The re-read sees the node's current membership.
+    h.state.next = async (networkId) => descriptor({ networkId, members: [{ nodeId: destination, role: "primary" }] });
+    expect(h.state.discoveries).toHaveLength(1);
+    await encrypt(h.service);
+    expect(h.state.discoveries).toHaveLength(2);
+  });
+
+  test("an envelope under a newer key version re-reads the descriptor", async () => {
+    const h = harness();
+    const envelope = await encrypt(h.service);
+    h.state.next = async (networkId) => descriptor({ networkId, keyVersion: 2 });
+    const rotated = { ...envelope, keyVersion: 2 };
+    await h.service.decryptEnvelope(rotated, { proofs: [] });
+    expect(h.state.discoveries).toHaveLength(2);
+    // The fresh v2 descriptor is now cached.
+    const next = await encrypt(h.service);
+    expect(next.keyVersion).toBe(2);
+    expect(h.state.discoveries).toHaveLength(2);
+  });
+
+  test("a caller-supplied descriptor skips discovery and the cache", async () => {
+    const h = harness();
+    const envelope = await encrypt(h.service);
+    const result = await h.service.decryptEnvelope(envelope, { proofs: [] }, { descriptor: descriptor() });
+    expect(result.ok).toBe(true);
+    expect(h.state.discoveries).toHaveLength(1);
+  });
+
+  test("an inactive service graph still refuses a cached call", async () => {
+    let active = true;
+    const h = harness({ assertActive: () => { if (!active) throw new Error("retired"); } });
+    await encrypt(h.service);
+    active = false;
+    const result = await h.service.encryptToNetwork(NETWORK_ID, plaintext);
+    expect(result.ok).toBe(false);
+    expect(h.state.discoveries).toHaveLength(1);
+  });
+});
