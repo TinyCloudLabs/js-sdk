@@ -48,8 +48,7 @@ export interface QueryOptions {
 }
 
 /** SQL export has separate response-header and body-progress deadlines. */
-export interface ExportOptions {
-  signal?: AbortSignal;
+export interface ExportOptions extends QueryOptions {
   /** Time to response headers (default 60 seconds). */
   headersTimeoutMs?: number;
   /** Maximum pause between received body chunks (default 30 seconds). */
