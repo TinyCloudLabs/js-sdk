@@ -13,6 +13,7 @@ export {
 export type { TinyCloudUI, UiConfig, UiPosition } from "./ui";
 export type {
   OwnerRegistryRecordState,
+  RegistryClearOutcome,
   RegistryPublishOutcome,
   RegistryRepairOutcome,
 } from "./registry-publish";

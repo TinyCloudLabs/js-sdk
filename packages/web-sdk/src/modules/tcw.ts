@@ -100,6 +100,7 @@ import { routingFailure } from "@tinycloud/sdk-services";
 import type {
   EnsureOwnerRegistryRecordOptions,
   OwnerRegistryRecordState,
+  RegistryClearOutcome,
   RegistryPublishOutcome,
   RegistryRepairOutcome,
 } from "../registry-publish";
@@ -1805,6 +1806,22 @@ export class TinyCloudWeb {
    */
   async repairOwnerRegistryRecord(): Promise<RegistryRepairOutcome> {
     return this.withOwnerRegistry("unavailable", (registry, options) => registry.repairOwnerRegistryRecord(options));
+  }
+
+  /**
+   * Replaces the owner's v2 registry record with an empty one signed by the owner: no
+   * servers, spaces or encryption service. Only the v2 record changes. Nothing is merged,
+   * no storage node is contacted, and nothing is retried.
+   *
+   * Only TinyCloud One and Home sign the clear; elsewhere (or when OpenKey refuses) a
+   * record that needs clearing gets `"needs-one"`, before anything is signed. A sign-out or
+   * account switch during the signature prompt is refused before the write.
+   *
+   * Returns `"cleared"`, `"already-empty"`, `"absent"`, `"needs-one"` or `"unavailable"`.
+   * This method never throws.
+   */
+  async clearOwnerRegistryRecord(): Promise<RegistryClearOutcome> {
+    return this.withOwnerRegistry("unavailable", (registry, options) => registry.clearOwnerRegistryRecord(options));
   }
 
   /**
