@@ -28,6 +28,13 @@ import {
   canonicalize,
   type Json,
 } from "./canonical";
+import {
+  DEFAULT_DESCRIPTOR_CACHE_TTL_MS,
+  cachedRead,
+  descriptorCacheTtl,
+  freshEntry,
+  type DescriptorCacheEntry,
+} from "./descriptorCache";
 import { parseNetworkId } from "./networkId";
 import { generateRandomReceiverKey } from "./receiverKey";
 import { openWrappedKey, verifyDecryptResponse } from "./response";
@@ -321,8 +328,7 @@ export interface DecryptManyOptions {
   concurrency?: number;
 }
 
-/** Default lifetime of a cached public-key descriptor: five minutes. */
-export const DEFAULT_DESCRIPTOR_CACHE_TTL_MS = 5 * 60 * 1000;
+export { DEFAULT_DESCRIPTOR_CACHE_TTL_MS };
 /** Default {@link DecryptManyOptions.concurrency}. */
 export const DEFAULT_DECRYPT_MANY_CONCURRENCY = 8;
 
@@ -484,16 +490,11 @@ const REQUIRED_ENVELOPE_STRINGS = [
   "ciphertext",
 ] as const;
 
-interface DescriptorCacheEntry {
+interface KeyDescriptorCacheEntry extends DescriptorCacheEntry<PublicKeyDescriptor> {
   networkId: string;
   keyPath: string;
   /** Came from `ensureKey`: authenticated, active and the expected kind. */
   ensured: boolean;
-  promise: Promise<PublicKeyDescriptor>;
-  /** Set once the fetch resolves. */
-  value?: PublicKeyDescriptor;
-  /** Absent while in flight. */
-  expiresAt?: number;
 }
 
 export class NamedKeyClient {
@@ -504,7 +505,7 @@ export class NamedKeyClient {
    * origin, node DID, network, key path and whether `ensureKey` produced it.
    * Concurrent misses share one fetch.
    */
-  private readonly descriptors = new Map<string, DescriptorCacheEntry>();
+  private readonly descriptors = new Map<string, KeyDescriptorCacheEntry>();
 
   constructor(private readonly config: NamedKeyClientConfig) {}
 
@@ -579,15 +580,6 @@ export class NamedKeyClient {
     this.invalidateDescriptors(networkId, networkWide ? undefined : keyPath);
   }
 
-  private descriptorTtl(): number {
-    const ttl = this.config.descriptorCacheTtlMs ?? DEFAULT_DESCRIPTOR_CACHE_TTL_MS;
-    return Number.isFinite(ttl) && ttl > 0 ? ttl : 0;
-  }
-
-  private now(): number {
-    return (this.config.now ?? Date.now)();
-  }
-
   /**
    * The descriptor `encrypt` seals to when no descriptor is pinned. Served
    * from memory while fresh; an `ensureKey` request is satisfied only by an
@@ -604,41 +596,27 @@ export class NamedKeyClient {
         : isSeededKeyPath(path)
           ? this.describePublic(path, options)
           : this.getPublicKey(path, options);
-    const ttl = this.descriptorTtl();
+    const ttl = descriptorCacheTtl(this.config.descriptorCacheTtlMs);
     if (ttl === 0) return load();
 
     const networkId = this.networkFor(options);
     this.keyUrn(networkId, path);
     const node = await this.requireNode(networkId);
     const base = `${node.url} ${node.nodeDid} ${networkId} ${path}`;
-    const now = this.now();
-    const lookups = ensure ? [`${base} ensured`] : [`${base} ensured`, `${base} public`];
-    for (const cacheKey of lookups) {
-      const entry = this.descriptors.get(cacheKey);
-      if (entry === undefined) continue;
-      // A plain read never joins an in-flight `ensureKey`, whose stricter checks could fail it.
-      if (!ensure && entry.ensured && entry.value === undefined) continue;
-      if (entry.expiresAt !== undefined && entry.expiresAt <= now) {
-        this.descriptors.delete(cacheKey);
-        continue;
-      }
-      return entry.promise;
+    const now = this.config.now ?? Date.now;
+    if (!ensure) {
+      // A plain read accepts a settled `ensureKey` entry, but never joins one
+      // in flight, whose stricter checks could fail it.
+      const ensured = freshEntry(this.descriptors, `${base} ensured`, now());
+      if (ensured?.value !== undefined) return ensured.promise;
     }
-
-    const cacheKey = `${base} ${ensure ? "ensured" : "public"}`;
-    const promise = load();
-    const entry: DescriptorCacheEntry = { networkId, keyPath: path, ensured: ensure, promise };
-    this.descriptors.set(cacheKey, entry);
-    promise.then(
-      (value) => {
-        entry.value = value;
-        entry.expiresAt = this.now() + ttl;
-      },
-      () => {
-        if (this.descriptors.get(cacheKey) === entry) this.descriptors.delete(cacheKey);
-      },
+    return cachedRead(
+      this.descriptors,
+      `${base} ${ensure ? "ensured" : "public"}`,
+      ttl,
+      now,
+      () => ({ networkId, keyPath: path, ensured: ensure, promise: load() }),
     );
-    return promise;
   }
 
   private async readNodeInfo(url: string, expectedDid: string | undefined): Promise<string> {
