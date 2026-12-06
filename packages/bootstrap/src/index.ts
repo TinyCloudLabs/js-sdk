@@ -1,7 +1,9 @@
 import { getAddress, isAddress } from "./evm-address.js";
 import { KV, SQL, CAPABILITIES, SPACE, ENCRYPTION } from "./capabilities.js";
+import { BIOMETRICS_SPACE } from "./biometrics.js";
 
 export * from "./capabilities.js";
+export * from "./biometrics.js";
 
 export type ManifestDefaults = boolean | "admin" | "all";
 
@@ -84,6 +86,8 @@ export const BOOTSTRAP_SPACE_NAMES = [
   SECRETS_SPACE,
   BOOTSTRAP_PUBLIC_SPACE,
   AGENTS_SPACE,
+  // BIOMETRICS_SPACE is intentionally excluded: it is provisioned only on
+  // explicit enrollment, never by ordinary sign-in. Details: TC-4603
 ] as const;
 
 export type BootstrapSpaceName = (typeof BOOTSTRAP_SPACE_NAMES)[number];
@@ -756,6 +760,16 @@ export function bootstrapSpaceId(
   space: BootstrapSpaceName,
 ): string {
   return makePkhSpaceId(address, chainId, space);
+}
+
+/**
+ * Space ID of the reserved `:biometrics` space
+ * (`tinycloud:pkh:eip155:<chainId>:<EIP-55 address>:biometrics`). The space is
+ * not part of the bootstrap set; it is provisioned only on explicit
+ * enrollment. Details: TC-4603
+ */
+export function biometricsSpaceId(address: string, chainId: number): string {
+  return makePkhSpaceId(address, chainId, BIOMETRICS_SPACE);
 }
 
 export function bootstrapEncryptionNetworkId(
