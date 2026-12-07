@@ -1,7 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { appendFeedMessage, appendFeedResponse, deliverFeedResponse, initializeFeedDatabases, initializeFeedHandoff, listenFeedResponses, publishFeedCard } from "./index";
+import { ErrorCodes, err } from "../types";
 import { sqliteHandle, unwrap } from "./sqlite.test-helper";
 import type { HookEvent } from "../hooks/types";
+import type { QueryOptions, SqlValue } from "../sql/types";
 import type { FeedCard, FeedDirectMessage, FeedHooks, FeedResponse } from "./types";
 
 const close: Array<() => void> = [];
@@ -129,4 +131,32 @@ test("a live watch catches the first inbox write on its existing SQL subscriptio
     abort.abort();
     await watching;
   }
+});
+
+test("cancelling an in-flight inbox read ends watch without a failed handoff", async () => {
+  const f = await fixture();
+  await f.inbox("pending");
+  const entered = Promise.withResolvers<void>();
+  const abort = new AbortController();
+  const responses: typeof f.responses = {
+    ...f.responses,
+    async query<T>(sql: string, params?: SqlValue[], options?: QueryOptions) {
+      if (!sql.includes("FROM feed_inbox")) return f.responses.query<T>(sql, params, options);
+      entered.resolve();
+      await new Promise<void>((resolve) => options?.signal?.addEventListener("abort", () => resolve(), { once: true }));
+      return err({ code: ErrorCodes.ABORTED, message: "Aborted by caller", service: "sql" });
+    },
+  };
+  const hooks: FeedHooks = { async *subscribe(_subscriptions, options) { options?.onReady?.(); } };
+  let delivered = false;
+  const watching = listenFeedResponses({
+    responses, handoff: f.handoff, recipient: "agent", hooks, subscription, signal: abort.signal,
+    deliver: async () => "delivered",
+    directMessages: { sender: owner, deliver: async () => { delivered = true; return "delivered"; } },
+  });
+  await Promise.race([entered.promise, watching]);
+  abort.abort();
+  await watching;
+  expect(delivered).toBe(false);
+  expect((await drain(f)).messages).toEqual([message("pending")]);
 });

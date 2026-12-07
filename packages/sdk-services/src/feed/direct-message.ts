@@ -1,3 +1,4 @@
+import { ErrorCodes } from "../types";
 import type { SqlValue } from "../sql/types";
 import { deliverFeedDirectMessage } from "./handoff";
 import { responseDataFailure } from "./store";
@@ -11,7 +12,10 @@ export function createFeedInbox(
   const query = async (sql: string, params?: SqlValue[]) => {
     const result = await responses.query<unknown>(sql, params, { signal, redactErrors: true }).catch((error: unknown) =>
       responseDataFailure("Could not read the feed inbox", error));
-    if (!result.ok) throw result.error;
+    if (!result.ok) {
+      if (signal.aborted && result.error.code === ErrorCodes.ABORTED) return [];
+      throw result.error;
+    }
     return result.data.rows;
   };
   const deliverInboxMessage = (message: FeedDirectMessage) => {
