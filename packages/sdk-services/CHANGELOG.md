@@ -1,5 +1,13 @@
 # @tinycloudlabs/sdk-services
 
+## 3.21.1
+
+### Patch Changes
+
+- 8ff062f: Deliver owner direct messages in `tc feed watch` even if an agent has never published a card. Direct messages appear as `direct_message` events keyed by `messageId`; a matching card copy is not delivered again.
+
+  Details: TC-4632
+
 ## 3.21.0
 
 ### Minor Changes
