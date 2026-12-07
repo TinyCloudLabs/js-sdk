@@ -50,7 +50,7 @@ let dropAck = false;
 let savedBeforeAck = false;
 let terminalAckCode: string | undefined;
 /** OpenKey answers the discover or the fetch with this error code (a rejected requester proof, an expired request ...). */
-let rejectWith: { action: "discover" | "fetch"; code: string } | undefined;
+let rejectWith: { action: "discover" | "fetch"; code: string; denied?: true } | undefined;
 let terminalAck: { requestId: string; bodyCid: string; ackId: string } | undefined;
 let retainedResultExpiresAt: string | undefined;
 
@@ -74,7 +74,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
   const credential = JSON.stringify([action, requestId, body.bodyCid, action === "discover" ? "" : resultRef, action === "ack" ? body.ackId : ""]);
   if (claims.htu !== request.url || claims.htm !== "POST" || claims.client_id !== "openkey-approval-result-v1" ||
     claims.cred_hash !== createHash("sha256").update(credential).digest("base64url")) return new Response(null, { status: 401 });
-  if (rejectWith?.action === action) return Response.json({ code: rejectWith.code }, { status: rejectWith.code === "expired_request" ? 410 : 401 });
+  if (rejectWith?.action === action) return Response.json({ code: rejectWith.code, ...(rejectWith.denied ? { status: "denied", deniedAt: "2026-12-07T00:28:15.706Z" } : {}) }, { status: rejectWith.code === "expired_request" ? 410 : 401 });
   if (action === "discover") return Response.json({ resultRef, expiresAt: pending![0]!.resultExpiresAt ?? retainedResultExpiresAt });
   if (action === "fetch") return Response.json({
     requestId, bodyCid: body.bodyCid, resultRef, expiresAt: pending![0]!.resultExpiresAt ?? retainedResultExpiresAt,
@@ -525,6 +525,19 @@ describe("an approval the CLI cannot collect: OpenKey rejects the requester proo
     rejectWith = { action: "discover", code: "expired_request" };
     const { thrown, notices } = await withNotices(rotate);
     expect(thrown).toMatchObject({ code: "APPROVAL_REQUEST_EXPIRED" });
+    expect(notices).toEqual([]);
+    expect(await entries()).toEqual([]);
+  });
+
+  // OpenKey answers a declined request with the 410 `expired_request` of an expired one, plus `status: "denied"` (openkey
+  // apps/api/src/services/approval-results.ts:86-91). The owner said no: exit 5, its own code, the request goes, nothing was granted.
+  test("(c) a rotation whose request the owner DECLINED: APPROVAL_REQUEST_DECLINED (exit 5, not EXPIRED), the request goes, NO notice", async () => {
+    await ProfileManager.setKey("approval", oldKey);
+    await waiting();
+    rejectWith = { action: "discover", code: "expired_request", denied: true };
+    const { thrown, notices } = await withNotices(rotate);
+    expect(thrown).toMatchObject({ code: "APPROVAL_REQUEST_DECLINED", exitCode: 5 });
+    expect((thrown as Error).message).toContain("declined");
     expect(notices).toEqual([]);
     expect(await entries()).toEqual([]);
   });
