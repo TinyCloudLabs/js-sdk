@@ -1,9 +1,8 @@
 import type { PermissionEntry } from "@tinycloud/node-sdk";
-import { ENCRYPTION_PERMISSION_SERVICE } from "../../../sdk-core/src/manifest.js";
 import { ExitCode } from "../config/constants.js";
-import { isSecretsSpacePermission } from "../lib/raw-encryption.js";
 import { CLIError } from "../output/errors.js";
 import { parseRequestedExpiry } from "./scoped-login.js";
+import { renewalNeedsSensitiveConfirm } from "./sensitive-renewal.js";
 
 /**
  * The renewal lease an OpenKey approval request asks for when the caller names none. A lease counts from the owner's
@@ -15,19 +14,11 @@ export const DEFAULT_RENEWAL_LEASE_SECONDS = 90 * 86_400;
 export const MAX_RENEWAL_LEASE_SECONDS = 365 * 86_400;
 
 /**
- * The longest lease `--renew` may name beside encryption or secrets permissions (see `withoutDefaultRenewal`): 30 days.
- * Those sign-ins ask for no lease by default; a named one is kept short.
+ * The longest lease `--renew` may name beside a sensitive sign-in (see `renewalNeedsSensitiveConfirm`): 30 days. This is
+ * OpenKey's SENSITIVE_MAX_LEASE_SECONDS (openkey apps/api/src/services/renewal-lease.ts:125, TC-4599); OpenKey refuses a
+ * longer lease on a sensitive grant with `renewal_refused`. Those sign-ins ask for no lease by default; a named one is kept short.
  */
 export const SENSITIVE_MAX_RENEWAL_LEASE_SECONDS = 30 * 86_400;
-
-/**
- * A request with any encryption entry (decrypt included) or any entry in a secrets space is never renewed by default;
- * only a named `--renew` asks for a lease beside it.
- */
-export function withoutDefaultRenewal(permissions: readonly PermissionEntry[]): boolean {
-  return permissions.some((entry) =>
-    entry.service === ENCRYPTION_PERMISSION_SERVICE || entry.service === "encryption" || isSecretsSpacePermission(entry));
-}
 
 /** `--renew <duration>`: whole seconds, at most MAX_RENEWAL_LEASE_SECONDS. */
 export function parseRenewOption(value: string): number {
@@ -43,14 +34,15 @@ export function parseRenewOption(value: string): number {
 }
 
 /**
- * The lease choice for a sign-in asking for `permissions`: unchanged, except that encryption or secrets permissions ask
- * for no lease by default and refuse a named one longer than SENSITIVE_MAX_RENEWAL_LEASE_SECONDS.
+ * The lease choice for a sign-in asking for `permissions`: unchanged, except that a sensitive one (the rule OpenKey applies;
+ * see `renewalNeedsSensitiveConfirm`) asks for no lease by default and refuses a named one longer than
+ * SENSITIVE_MAX_RENEWAL_LEASE_SECONDS. `ownerDid`: the owner the sign-in is for, when known.
  */
-export function renewalChoiceFor(choice: number | false | undefined, permissions: readonly PermissionEntry[]): number | false | undefined {
-  if (!withoutDefaultRenewal(permissions)) return choice;
+export function renewalChoiceFor(choice: number | false | undefined, permissions: readonly PermissionEntry[], ownerDid?: string): number | false | undefined {
+  if (!renewalNeedsSensitiveConfirm(permissions, ownerDid)) return choice;
   if (typeof choice === "number" && choice > SENSITIVE_MAX_RENEWAL_LEASE_SECONDS) {
     const days = SENSITIVE_MAX_RENEWAL_LEASE_SECONDS / 86_400;
-    throw new CLIError("INVALID_RENEW", `--renew beside encryption or secrets permissions can be at most ${days} days (${days}d).`, ExitCode.USAGE_ERROR);
+    throw new CLIError("INVALID_RENEW", `--renew beside secrets, encryption or other sensitive permissions can be at most ${days} days (${days}d).`, ExitCode.USAGE_ERROR);
   }
   return choice ?? false;
 }
