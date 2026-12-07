@@ -231,6 +231,9 @@ function createHostedSurface(
       beforeOperation: nativeOwner === undefined
         ? () => store.validateTenant(subject, ownerDids)
         : () => store.assertNativeGrantActive(nativeOwner),
+      ...(nativeOwner === undefined ? {} : {
+        dropRefusedGrant: (result: unknown) => store.dropRefusedNativeGrant(nativeOwner, result),
+      }),
       ...(nativeOwner === undefined && limits !== undefined ? {
         rateLimit: (tool: { readonly name: string; readonly destructive: boolean }) =>
           refuseTool(limits, subject, tool.name, tool.destructive),
