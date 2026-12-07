@@ -17178,6 +17178,15 @@ async function post2(entry, action, signingKey, timeoutMs = 1e4) {
 async function throwRemoteError(profile, entry, response, action) {
   const body = await response.clone().json().catch(() => null);
   const code5 = typeof body?.code === "string" ? body.code : "";
+  if (code5 === "expired_request" && body?.status === "denied") {
+    await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
+    throw new CLIError(
+      "APPROVAL_REQUEST_DECLINED",
+      `The owner declined the OpenKey approval request for profile "${profile}". Nothing was shared and no session was saved.`,
+      ExitCode.PERMISSION_DENIED,
+      { hint: `If the owner changes their mind, run ${safeRerunPhrase()} to create a new approval link.` }
+    );
+  }
   if (code5 === "expired_request") {
     throw await expiredRequest(profile, entry, true);
   }

@@ -14,18 +14,6 @@
     "@tinycloud/courier"
   ],
   "baselines": {
-    "@tinycloud/sdk-core": "3.20.0",
-    "@tinycloud/sdk-services": "3.20.0",
-    "@tinycloud/replica": "0.4.10",
-    "@tinycloud/node-sdk": "3.20.0",
-    "@tinycloud/web-sdk": "3.20.0",
-    "@tinycloud/share-sdk": "1.7.0",
-    "@tinycloud/operations": "0.10.6",
-    "@tinycloud/mcp": "0.12.3",
-    "@tinycloud/cli": "1.14.0",
-    "@tinycloud/courier": "0.10.2"
-  },
-  "expect": {
     "@tinycloud/sdk-core": "3.21.0",
     "@tinycloud/sdk-services": "3.21.0",
     "@tinycloud/replica": "0.4.11",
@@ -36,5 +24,6 @@
     "@tinycloud/mcp": "0.13.0",
     "@tinycloud/cli": "1.15.0",
     "@tinycloud/courier": "0.11.0"
-  }
+  },
+  "expect": {}
 }

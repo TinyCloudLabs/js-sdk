@@ -1,5 +1,33 @@
 # @tinycloud/mcp
 
+## 0.13.0
+
+### Minor Changes
+
+- 4de7ee3: The hosted MCP server can erase one verified person's connector data from inside the running service, with no shell on the host. When `TC_MCP_ERASE_OPERATOR_KEY` pins an OpenSSH `ssh-ed25519` public key, `POST /operator/erase-account` accepts requests signed by that key and nothing else; without the variable the path does not exist. The signature is an OpenSSH SSHSIG (namespace `tinycloud-mcp-erase-account@tinycloud.xyz`) over the service origin, the mode, the case reference, a one-use challenge, valid for two minutes and only for the running instance that issued it, and the SHA-256 of the exact request body, checked with `ssh-keygen -Y verify`. The container image now installs `openssh-keygen`, and the MCP image deploy passes the production variable `TC_MCP_ERASE_OPERATOR_KEY` (a public key, optional; blank leaves the endpoint disabled and a malformed value stops the deploy) through to the container.
+
+  A case names the person by OpenKey subjects and canonical owner DIDs, or by a wallet-verified owner DID alone. `preview` reports, for each of the five OAuth surfaces and the native tenants, whether the tenant exists and how many files of each kind it holds, without contents or identifiers. `execute` needs a fresh challenge and the preview's plan digest. It stops new writers for the tenants, waits for work already writing to them, reads the plan again (names, file identities and change times), deletes the tenant directories (including `tc-apps.json`, key, profile, session, delegations, approval requests and the native grant) and answers `erased` only after every directory is verified absent and no tenant was left unattributed; otherwise it says so (`targets_erased`, `partial`). Approval callbacks, approval polls, idle cleanup and native grant admissions that started before the erase can no longer write after it. Parent directories, the shared native service key, logs and other people's data are untouched. A client that is still connected can reconnect and starts a fresh tenant.
+
+  Details: TC-4420
+
+- a07a360: Grants last longer and renew on their own, while secrets stay short and renew only when the owner asks.
+  - **Renewal leases on vault and secrets grants go to the end-to-end origin.** `admitOwnerRenewalLease` decided the origin from the lease, which only names the grant it renews (`urn:cid:...`), so a lease on a vault or secrets grant was admitted on `node.tinycloud.xyz`. It now decides from the renewed grant, and such a lease is checked and admitted only on `tee.node.tinycloud.xyz`.
+  - **Scoped grants keep their renewal lease.** `tinycloud.auth.import` accepts an optional `renewal` (the owner lease OpenKey returns), checks that the owner signed it for exactly the imported grant, and stores it with the grant in `additional-delegations.json`. While the grant's signed term lasts nothing changes. Past it, replay installs the grant only until the end the node verifiably renewed it to (`activateValidatedRuntimeDelegation(..., { renewal })`, node-sdk `renewedRuntimeDelegationExpiry`); an ended or stopped renewal leaves the grant expired, not reported as broken. Installing a CACAO grant past its signed end needs a runtime that implements the new optional `verifySessionGrantForRenewal`; until `TinyCloudNode` does, such a grant is treated as expired.
+  - **Hosted MCP per-tool grants last 30 days and renew.** `TC_MCP_DELEGATION_EXPIRY` now defaults to `30d` (production too), and a per-tool approval that reaches no secrets or decryption is signed as standing access with the 90-day lease, so OpenKey starts its renewal box ticked. The approved lease is admitted at the node and stored with the grant. A per-tool approval that reaches secrets or decryption (an encryption entry, or any entry in a `secrets` space, such as `tinycloud_secrets_get`) asks for `TC_MCP_SECRET_DELEGATION_EXPIRY` (new, default `1h`, at most `7d`) with no lease and no purpose; a lease its owner adds anyway is refused if longer than 30 days. A pending approval opened with the old ask is asked again.
+  - **`tc auth login --manifest` lasts 7 days and renews.** Without `--expiry` a manifest sign-in asks for 7 days (was 1 hour) and the default 90-day lease. A leased sign-in that asks for no encryption or secrets is now signed as standing access, so OpenKey starts its renewal box ticked; beside encryption or secrets it stays a task with no default lease, and a named `--renew` is at most 30 days. A manifest that still asks for encryption (other than `builtin:share-publishing`'s Share decrypt) asks for 1 hour. `--device` sign-ins are unchanged (30 days, no renewal).
+  - **A manifest's secrets are requested on their own.** `tc auth login --manifest` leaves the manifest's `secrets` block out of the sign-in and says how to ask for it, so one secret no longer makes the whole sign-in short and unrenewed. `tc auth request --grant --manifest <m> --secrets-only` asks for just that block. A `tc auth request --grant` that reaches secrets lasts 1 hour unless `--expiry` names longer, at most 7 days. The new `--renew <duration>` (approval links only; at most 30 days beside encryption or secrets) asks for a renewal lease, which is stored with the grant. Encryption entries in a manifest's `permissions`, such as Share publishing's `share/` decrypt, are not secrets and stay with the sign-in.
+  - **OpenKey account setup's Skip is not a failure.** When `@openkey/sdk`'s `setupAccount` resolves `{ outcome: "skipped" }`, the Web SDK treats it like an owner who did not set the account up: a sign-in that needed setup ends with its `AccountSetupRequiredError` without asking OpenKey again, and `finishSetup()` resolves `false`. A signed-in session keeps working.
+
+  Details: TC-4600
+
+### Patch Changes
+
+- Updated dependencies [a07a360]
+- Updated dependencies [a07a360]
+  - @tinycloud/sdk-core@3.21.0
+  - @tinycloud/node-sdk@3.21.0
+  - @tinycloud/operations@0.11.0
+
 ## 0.12.3
 
 ### Patch Changes
