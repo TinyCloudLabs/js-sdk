@@ -163,6 +163,7 @@ configureShareCommandServices({
   nativeReader: shareAuthority.nativeReader,
   artifactStore: shareAuthority.artifactStore,
   links: shareAuthority.links,
+  renewBearer: shareAuthority.renewBearer,
   shortLinkInvitations: true,
 });
 

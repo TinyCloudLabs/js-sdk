@@ -93,6 +93,19 @@ const PROCESSING_STALE_MS = 120_000;
 export const BOOTSTRAP_LEASE_SECONDS = 90 * 86_400;
 /** How long the signed connection grant lasts unless configured otherwise. Scoped task grants use `delegationExpiry`. */
 export const DEFAULT_BOOTSTRAP_GRANT_EXPIRY = "30d";
+/** How long a scoped (per-tool) grant lasts unless configured otherwise; it asks for the standing lease too (TC-4600). */
+export const DEFAULT_TASK_GRANT_EXPIRY = "30d";
+/** The renewal lease a scoped grant without secrets asks for: the connection's, so 30-day grants renew to 90 days. */
+export const TASK_LEASE_SECONDS = BOOTSTRAP_LEASE_SECONDS;
+/**
+ * How long a scoped grant that reaches secrets or decryption lasts unless configured otherwise. It asks for no
+ * renewal lease (TC-4600): secrets are never renewed by default.
+ */
+export const DEFAULT_SECRET_GRANT_EXPIRY = "1h";
+/** The longest a secrets grant may be configured to last: the SDK's per-window secret-key cap, seven days. */
+export const MAX_SECRET_GRANT_SECONDS = 7 * 86_400;
+/** The longest renewal lease a secrets grant may carry, when its owner opted into one: 30 days. */
+export const SENSITIVE_MAX_LEASE_SECONDS = 30 * 86_400;
 /** Idle tenants become eligible before seven days to leave time for the sweep and retries. */
 export const TENANT_IDLE_MS = 6 * 86_400_000;
 /** First sweep after startup, then on an hourly cadence without overlapping passes. */
@@ -148,8 +161,16 @@ export interface RemoteStoreConfig {
   /** Links API origin that stores signed approval requests. */
   readonly linksApiOrigin?: string;
   readonly approvalTtlSeconds: number;
-  /** Lifetime of a scoped (task) grant. It asks for no renewal. */
+  /**
+   * Lifetime of a scoped (task) grant without secrets (`30d` in the hosted server). It asks for the standing
+   * `TASK_LEASE_SECONDS` renewal lease when that lease outlasts it.
+   */
   readonly delegationExpiry: string;
+  /**
+   * Lifetime of a scoped grant that reaches secrets or decryption (`isSensitivePermissions`). Defaults to 1 hour, at
+   * most 7 days. It asks for no renewal lease.
+   */
+  readonly secretDelegationExpiry?: string;
   /** Lifetime of the signed connection (bootstrap) grant, which may carry an approved renewal lease. Defaults to 30 days. */
   readonly bootstrapDelegationExpiry?: string;
   /** Minimum time between the idle sweep's retire requests to the node; defaults to the node's limit of 10 a minute. */
@@ -411,6 +432,7 @@ export class RemoteTenantStore {
   #wakePacing?: () => void;
   readonly #endpoints: OpenKeyEndpoints;
   readonly #taskGrantLifetimeSeconds: number;
+  readonly #secretGrantLifetimeSeconds: number;
   readonly #bootstrapGrantLifetimeSeconds: number;
   readonly #requester: RequesterKey;
   #nativeIdentity?: Promise<{ did: string; jwk: Record<string, unknown> }>;
@@ -432,6 +454,10 @@ export class RemoteTenantStore {
       linksApiOrigin: new URL(config.linksApiOrigin ?? DEFAULT_LINKS_API_ORIGIN).origin,
     };
     this.#taskGrantLifetimeSeconds = lifetimeSeconds(config.delegationExpiry);
+    this.#secretGrantLifetimeSeconds = lifetimeSeconds(config.secretDelegationExpiry ?? DEFAULT_SECRET_GRANT_EXPIRY);
+    if (this.#secretGrantLifetimeSeconds > MAX_SECRET_GRANT_SECONDS) {
+      throw new Error("TC_MCP_SECRET_DELEGATION_EXPIRY must be at most 7 days (7d).");
+    }
     this.#bootstrapGrantLifetimeSeconds = lifetimeSeconds(config.bootstrapDelegationExpiry ?? DEFAULT_BOOTSTRAP_GRANT_EXPIRY);
     this.#requester = deriveRequesterKey(config.stateSecret, config.requesterLabel ?? "hosted");
     this.#scheduleSweep(IDLE_SWEEP_DELAY_MS);
@@ -994,7 +1020,7 @@ export class RemoteTenantStore {
       throw new ApprovalRequestError("state_not_pending", "Approval state is invalid or already used.");
     }
     if (pending.openkey !== undefined && this.#currentRequest(pending.openkey) &&
-      this.#askCurrent(pending.kind, pending.openkey)) {
+      this.#askCurrent(pending.kind, pending.openkey, pending.permissions)) {
       if (Date.parse(pending.openkey.expiresAt) <= Date.now()) {
         throw new ApprovalRequestError("state_expired", "Approval state has expired.");
       }
@@ -1006,7 +1032,7 @@ export class RemoteTenantStore {
       // is never opened or collected on this visit, and this visit asks again.
       writeDiagnostic(!this.#currentRequest(pending.openkey)
         ? "approval dropped: reason=openkey_origin_changed"
-        : !this.#withinGrantCeiling(pending.kind, pending.openkey)
+        : !this.#withinGrantCeiling(pending.kind, pending.openkey, pending.permissions)
           ? "approval dropped: reason=grant_lifetime_over_ceiling"
           : "approval dropped: reason=request_ask_changed");
     }
@@ -1030,8 +1056,7 @@ export class RemoteTenantStore {
         nodeHost: this.#config.nodeHost,
         permissions: pending.permissions,
         reason: approvalReason(pending),
-        grantLifetimeSeconds: pending.kind === "bootstrap" ? this.#bootstrapGrantLifetimeSeconds : this.#taskGrantLifetimeSeconds,
-        ...(pending.kind === "bootstrap" ? { leaseLifetimeSeconds: BOOTSTRAP_LEASE_SECONDS, purpose: "standing" as const } : {}),
+        ...this.#ask(pending.kind, pending.permissions),
         expiresAt: new Date(Math.min(Date.parse(pending.expiresAt), lastPossibleEnd)),
       });
     } catch (error) {
@@ -1183,7 +1208,7 @@ export class RemoteTenantStore {
     }
     // A scoped request that asks for more than the configured task lifetime is never collected, so its result is
     // never admitted or stored. The file stays until it expires; the owner's next visit asks again.
-    if (!this.#withinGrantCeiling(pending.kind, openkey)) {
+    if (!this.#withinGrantCeiling(pending.kind, openkey, pending.permissions)) {
       writeDiagnostic("approval held: reason=grant_lifetime_over_ceiling");
       return "idle";
     }
@@ -1240,7 +1265,7 @@ export class RemoteTenantStore {
       const { checked } = collected;
       const stored = pending.kind === "bootstrap"
         ? await this.#storeBootstrap(current, pending, checked.delegation, checked.ownerDid, checked.renewal)
-        : await this.#storeDelegation(current, pending, checked.delegation, checked.ownerDid);
+        : await this.#storeDelegation(current, pending, checked.delegation, checked.ownerDid, checked.renewal);
       await this.#updateIdleSignals(stateRoot, {
         at: stored.approvedAt,
         ...(openkey.request.renewal === undefined ? {} : { resolved: openkey.requestId }),
@@ -1654,24 +1679,48 @@ export class RemoteTenantStore {
   }
 
   /**
-   * Whether a request asks for no more than this server grants. A scoped request is held to the task lifetime, so
-   * one opened under an older, longer setting never stores a longer scoped grant. A shorter ask is always allowed.
+   * What this server asks OpenKey for now. A connection asks for its lifetime, the standing purpose and the 90-day
+   * lease. A scoped grant without secrets asks for the task lifetime (30 days) and, when it outlasts that, the same
+   * standing lease. A scoped grant that reaches secrets or decryption asks for the secret lifetime (1 hour) and no
+   * lease or purpose: one secret never turns standing renewal on (TC-4600).
    */
-  #withinGrantCeiling(kind: PendingApproval["kind"], openkey: OpenKeyRequestState): boolean {
-    return kind === "bootstrap" || openkey.request.grantLifetimeSeconds <= this.#taskGrantLifetimeSeconds;
+  #ask(kind: PendingApproval["kind"], permissions: readonly PermissionEntry[]): {
+    grantLifetimeSeconds: number; leaseLifetimeSeconds?: number; purpose?: "standing";
+  } {
+    if (kind === "bootstrap") {
+      return { grantLifetimeSeconds: this.#bootstrapGrantLifetimeSeconds, leaseLifetimeSeconds: BOOTSTRAP_LEASE_SECONDS, purpose: "standing" };
+    }
+    if (isSensitivePermissions(permissions)) return { grantLifetimeSeconds: this.#secretGrantLifetimeSeconds };
+    return this.#taskGrantLifetimeSeconds < TASK_LEASE_SECONDS
+      ? { grantLifetimeSeconds: this.#taskGrantLifetimeSeconds, leaseLifetimeSeconds: TASK_LEASE_SECONDS, purpose: "standing" }
+      : { grantLifetimeSeconds: this.#taskGrantLifetimeSeconds };
+  }
+
+  /**
+   * Whether a request asks for no more than this server grants. A scoped request is held to the lifetime for its
+   * kind (secrets or not), so one opened under an older, longer setting never stores a longer scoped grant. A shorter
+   * ask is always allowed.
+   */
+  #withinGrantCeiling(
+    kind: PendingApproval["kind"],
+    openkey: OpenKeyRequestState,
+    permissions: readonly PermissionEntry[],
+  ): boolean {
+    return kind === "bootstrap" || openkey.request.grantLifetimeSeconds <= this.#ask(kind, permissions).grantLifetimeSeconds;
   }
 
   /**
    * Whether a stored request is the ask this server makes now, so a link is served or reused only for it. It is
-   * signed by this address's requester key. A connection request signs a standing purpose and the current lease; a
-   * scoped one signs neither.
+   * signed by this address's requester key and carries exactly the current lease and purpose (see `#ask`).
    */
-  #askCurrent(kind: PendingApproval["kind"], openkey: OpenKeyRequestState): boolean {
+  #askCurrent(kind: PendingApproval["kind"], openkey: OpenKeyRequestState, permissions: readonly PermissionEntry[]): boolean {
     const { renewal, purpose, requesterDid } = openkey.request;
     if (requesterDid !== this.#requester.did) return false;
-    return kind === "bootstrap"
-      ? renewal?.version === 1 && renewal.leaseLifetimeSeconds === BOOTSTRAP_LEASE_SECONDS && purpose === "standing"
-      : renewal === undefined && purpose === undefined && this.#withinGrantCeiling(kind, openkey);
+    const ask = this.#ask(kind, permissions);
+    const leaseCurrent = ask.leaseLifetimeSeconds === undefined
+      ? renewal === undefined
+      : renewal?.version === 1 && renewal.leaseLifetimeSeconds === ask.leaseLifetimeSeconds;
+    return leaseCurrent && purpose === ask.purpose && this.#withinGrantCeiling(kind, openkey, permissions);
   }
 
   async #storeBootstrap(
@@ -1761,6 +1810,7 @@ export class RemoteTenantStore {
     pending: PendingApproval,
     data: Record<string, unknown>,
     resultOwner: string,
+    renewal: ApprovalRenewal | undefined,
   ): Promise<{ cid: string; approvedAt: number }> {
     tenantFence.touch(tenant.stateRoot);
     if (pending.requestId === undefined) throw new Error("Authority request is missing.");
@@ -1769,6 +1819,14 @@ export class RemoteTenantStore {
     const { node, session } = await this.#restoreApproval(tenant, data, resultOwner);
     const issuedAt = this.#assertCurrentApproval(pending, session);
     if (!pending.ownerDids.some((did) => samePrincipal(node.did, did))) throw new ApprovalOwnerMismatchError();
+    // A secrets grant is never renewed by default; a lease its owner chose anyway may last at most 30 days.
+    if (renewal !== undefined && isSensitivePermissions(pending.permissions) &&
+      renewal.approvedLeaseLifetimeSeconds > SENSITIVE_MAX_LEASE_SECONDS) {
+      throw new ApprovalStageError("renewal", "RENEWAL_LEASE_MISMATCH");
+    }
+    // The lease is checked against the grant and admitted at the node before the grant is stored with it, as for the
+    // connection; replay past the grant's signed end then goes through the node's verified renewal.
+    const approvedAt = renewal === undefined ? issuedAt : await this.#admitRenewal(tenant, node.did, session, renewal);
     // OpenKey returns a signed-login (CACAO) delegation. Every field is
     // projected from the verified SIWE; `tinycloud.auth.import` verifies it
     // again and checks it stays within the stored request.
@@ -1802,6 +1860,7 @@ export class RemoteTenantStore {
         requestId: pending.requestId,
         delegationCid: delegation.cid,
         delegation,
+        ...(renewal === undefined ? {} : { renewal }),
       },
     );
     if (result.status === "error") {
@@ -1814,7 +1873,7 @@ export class RemoteTenantStore {
       );
     }
     if (result.status !== "ok") throw new ApprovalStageError("auth_import", "AUTHORITY_REQUIRED");
-    return { cid: session.delegationCid, approvedAt: issuedAt };
+    return { cid: session.delegationCid, approvedAt };
   }
 
   #assertCurrentApproval(pending: PendingApproval, session: CallbackSession): number {
@@ -2119,7 +2178,7 @@ export class RemoteTenantStore {
     const reusable = await reusablePending(
       this.#pendingDirectory(tenant.stateRoot),
       { tenantId, approvalEpoch: tenant.approvalEpoch, kind, requestId, permissions, ownerDids },
-      (openkey) => this.#currentRequest(openkey) && this.#askCurrent(kind, openkey),
+      (openkey) => this.#currentRequest(openkey) && this.#askCurrent(kind, openkey, permissions),
     );
     if (reusable !== undefined) return reusable;
     const nonce = randomBytes(24).toString("base64url");
@@ -2500,6 +2559,17 @@ function sessionFromCallback(data: Record<string, unknown>, privateJwk: Record<s
 }
 
 /** What the approver reads in OpenKey. */
+/**
+ * Whether a scoped request reaches secrets or decryption: any encryption entry (decrypt included) or any entry in a
+ * secrets space. The same rule as the CLI's `withoutDefaultRenewal`: such a grant keeps the short secret lifetime and
+ * asks for no renewal lease (TC-4600).
+ */
+export function isSensitivePermissions(permissions: readonly PermissionEntry[]): boolean {
+  return permissions.some((entry) =>
+    entry.service === "tinycloud.encryption" || entry.service === "encryption" ||
+    entry.space === "secrets" || (typeof entry.space === "string" && entry.space.endsWith(":secrets")));
+}
+
 function approvalReason(pending: PendingApproval): string {
   return [
     pending.kind === "bootstrap"

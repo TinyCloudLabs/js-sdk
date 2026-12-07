@@ -405,6 +405,72 @@ test("delegation approvals from another owner are refused before anything is sto
   )).toMatchObject({ status: "ok", output: { value: { name: "Ada", role: "operator" } } });
 });
 
+test("a leased scoped approval is admitted at the node and stored with its lease in additional-delegations.json", async () => {
+  const hermetic = await createHermeticNode();
+  const identity = renewerIdentity();
+  const leases: string[] = [];
+  const inner = globalThis.fetch;
+  // The loopback node answers like a node with a renewer: it advertises it and admits owner leases.
+  globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const request = input instanceof Request ? new Request(input, init) : new Request(String(input), init);
+    const url = new URL(request.url);
+    if (url.origin === hermetic.host && url.pathname === "/.well-known/tinycloud/node-keys") return Response.json(identity);
+    const authorization = request.headers.get("authorization") ?? "";
+    if (url.origin === hermetic.host && url.pathname === "/delegate" && leases.includes(authorization)) {
+      return Response.json({ cid: "admitted", activated: [] });
+    }
+    return inner(input, init);
+  }) as typeof fetch;
+  cleanups.push(async () => { globalThis.fetch = inner; });
+  const store = await testStore(hermetic.host);
+  const requester = hermetic.ownerDid;
+  const tenantRoot = store.tenantStateRoot("openkey-user-a");
+  const connect = await store.connectStatus("openkey-user-a", [requester]);
+  const bootstrap = await openKeyDelegation({
+    tenantStateRoot: tenantRoot, privateKey: hermetic.ownerPrivateKey, space: "account", abilities: BOOTSTRAP_ABILITIES,
+  });
+  await activateOnNode(hermetic.host, bootstrap);
+  expect(await deliver(store, "openkey-user-a", [requester], stateOf(connect.approvalUrl!), bootstrap))
+    .toEqual({ status: "stored" });
+  const authority = await invokeOperation(
+    "tinycloud.kv.get",
+    1,
+    { profile: "agent", stateRoot: tenantRoot },
+    { space: "applications", key: "agents/demo/profile", representation: "json" },
+  );
+  const decorated = await store.decorateAuthorityResult("openkey-user-a", [requester], authority) as { approval: { url: string } };
+  const state = stateOf(decorated.approval.url);
+  // A per-tool grant without secrets is standing access with the 90-day lease.
+  const { request } = await openkey.requestFor(await store.approvalLink(state));
+  expect(request.purpose).toBe("standing");
+  expect(request.renewal).toEqual({ version: 1, leaseLifetimeSeconds: BOOTSTRAP_LEASE_SECONDS });
+  const approval = await openKeyDelegation({
+    tenantStateRoot: tenantRoot, privateKey: hermetic.ownerPrivateKey, space: "applications",
+    abilities: { kv: { "agents/demo/profile": ["tinycloud.kv/get"] } },
+  });
+  const renewal = await ownerRenewalLease({
+    privateKey: hermetic.ownerPrivateKey, original: approval, identity, lifetimeSeconds: BOOTSTRAP_LEASE_SECONDS,
+  });
+  leases.push(renewal.receipt.leaseAuthorization);
+  expect(await deliver(store, "openkey-user-a", [requester], state, approval, { renewal })).toEqual({ status: "stored" });
+  const stored = JSON.parse(await readFile(
+    join(tenantRoot, ".tinycloud/profiles/agent/additional-delegations.json"),
+    "utf8",
+  )) as Array<Record<string, unknown>>;
+  expect(stored).toHaveLength(1);
+  expect(stored[0]).toMatchObject({
+    delegation: { cid: approval.delegationCid },
+    renewal: { receipt: { originalCid: approval.delegationCid, leaseCid: renewal.receipt.leaseCid } },
+  });
+  // The grant itself still works within its signed term.
+  expect(await invokeOperation(
+    "tinycloud.kv.get",
+    1,
+    { profile: "agent", stateRoot: tenantRoot },
+    { space: "applications", key: "agents/demo/profile", representation: "json" },
+  )).toMatchObject({ status: "ok" });
+});
+
 test("a delegation approval outside the stored request is not imported", async () => {
   const hermetic = await createHermeticNode();
   const store = await testStore(hermetic.host);
