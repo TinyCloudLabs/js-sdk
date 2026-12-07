@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import type { FeedResponse } from "@tinycloud/sdk-services/feed";
+import type { FeedWatchEvent } from "@tinycloud/sdk-services/feed";
 
 export function parseFeedRunner(json: string): [string, ...string[]] {
   const argv: unknown = JSON.parse(json);
@@ -10,7 +10,7 @@ export function parseFeedRunner(json: string): [string, ...string[]] {
 }
 
 /** One JSON line per response; delivered once stdout has accepted the write. */
-export function printFeedResponse(response: FeedResponse): Promise<"delivered" | "unconfirmed"> {
+export function printFeedResponse(response: FeedWatchEvent): Promise<"delivered" | "unconfirmed"> {
   return new Promise((resolve) => {
     process.stdout.write(`${JSON.stringify(response)}\n`, (error) => resolve(error ? "unconfirmed" : "delivered"));
   });
@@ -18,7 +18,7 @@ export function printFeedResponse(response: FeedResponse): Promise<"delivered" |
 
 /** Exit zero must mean this runner durably accepted the response ID. */
 export function runFeedRunner(
-  argv: readonly [string, ...string[]], response: FeedResponse, signal?: AbortSignal,
+  argv: readonly [string, ...string[]], response: FeedWatchEvent, signal?: AbortSignal,
 ): Promise<"delivered" | "unconfirmed"> {
   if (signal?.aborted) return Promise.resolve("unconfirmed");
   // Executor form supports the CLI's Node 20 floor (no Promise.withResolvers).
