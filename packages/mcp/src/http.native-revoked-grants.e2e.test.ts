@@ -9,6 +9,7 @@ import { serializeDelegation, type PortableDelegation } from "@tinycloud/node-sd
 
 import { createHostedMcpApp, type HostedMcpApp } from "./http.js";
 import { RemoteTenantStore } from "./remote-store.js";
+import { MAX_GRANT_REPEATS } from "./tools.js";
 import { createHermeticEncryptedNode, type HermeticEncryptedNode } from "./test-support/hermetic-node.mjs";
 import { registerMcpFixtureServer, resetMcpRegistryFixture } from "./test-support/registry-fixture.mjs";
 
@@ -341,3 +342,26 @@ test("a native call drops only the invoked grant for an ancestor-revoked refusal
   expect(env.proxy.invocations.map(({ proofs }) => proofs)).toEqual([[invoked.cid], [unrelated.cid]]);
   expect(await env.stored(owner)).toEqual([unrelated.cid, live.cid]);
 }, 60_000);
+
+test("a native call ends with the refusal when the node keeps naming a grant that is already dropped", async () => {
+  const env = await startNative();
+  const owner = env.fixture.ownerDid;
+  const older = await env.mint(10);
+  const live = await env.mint(30);
+  await env.submit(older);
+  await env.submit(live);
+  env.proxy.intercept = ({ proofs }) => proofs.includes(older.cid) ? revokedText(older.cid) : undefined;
+  expect((await env.call(owner)).result).toMatchObject({ status: "ok" });
+  expect(await env.stored(owner)).toEqual([live.cid]);
+
+  // Every invocation, whichever grant signs it, is refused naming the grant that is gone from the store.
+  env.proxy.intercept = () => revokedText(older.cid);
+  env.proxy.invocations.length = 0;
+  const refused = await env.call(owner);
+  expect(refused.result).toMatchObject({
+    status: "error",
+    error: { code: "AUTH_REQUIRED", details: { reason: "delegation_revoked", revokedCid: older.cid } },
+  });
+  expect(env.proxy.invocations).toHaveLength(MAX_GRANT_REPEATS + 1);
+  expect(await env.stored(owner)).toEqual([live.cid]);
+}, 10_000);

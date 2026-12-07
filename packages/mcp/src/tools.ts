@@ -11,6 +11,9 @@ import { logToolCall } from "./logging.js";
 import { toMcpJsonSchema } from "./schemas.js";
 import { rateLimitedToolResult, type RateRefusal } from "./rate-limit.js";
 
+/** Repeats of one call after refused stored grants are dropped; the last result is returned as it is. */
+export const MAX_GRANT_REPEATS = 16;
+
 export const TOOL_NAMES = [
   "tinycloud_status",
   "tinycloud_auth_status",
@@ -508,7 +511,9 @@ export function registerTinyCloudTools(
               metrics,
             );
             let result = await run();
-            while (await selection.dropRefusedGrant?.(result)) result = await run();
+            for (let repeats = 0; repeats < MAX_GRANT_REPEATS && await selection.dropRefusedGrant?.(result); repeats += 1) {
+              result = await run();
+            }
             projected = selection.transformOperationResult === undefined
               ? result
               : await selection.transformOperationResult(result, {
