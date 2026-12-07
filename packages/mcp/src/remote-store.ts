@@ -437,6 +437,8 @@ export class RemoteTenantStore {
   readonly #requester: RequesterKey;
   #nativeIdentity?: Promise<{ did: string; jwk: Record<string, unknown> }>;
   readonly #nativeGrantQueues = new Map<string, Promise<void>>();
+  /** native state root -> CIDs of stored grants this process dropped after the node refused them as revoked. */
+  readonly #droppedNativeGrants = new Map<string, Set<string>>();
 
   constructor(config: RemoteStoreConfig) {
     this.#config = config;
@@ -693,6 +695,41 @@ export class RemoteTenantStore {
     if (Date.parse(stored.expiresAt) <= Date.now()) throw new NativeGrantValidationError("expired");
   }
 
+  /**
+   * A native call came back refused because a stored grant it presented was revoked (the node's
+   * `delegation-revoked` or `delegation-ancestor-revoked` 401, seen as `AUTH_REQUIRED` with the refused CID).
+   * Forget that one stored grant, so the owner's other grants serve the next attempt and later calls never
+   * present it. Answers true when the caller should repeat the call: the grant was dropped now, or by a call
+   * that ran at the same time. The grant the owner connected last stays, so a revoked current grant leaves the
+   * refusal as it is. Any other result drops nothing; for an ancestor refusal only the refused (invoked) grant goes.
+   */
+  async dropRefusedNativeGrant(ownerDid: string, result: unknown): Promise<boolean> {
+    const refusal = isRecord(result) && result.status === "error" && isRecord(result.error) &&
+      result.error.code === "AUTH_REQUIRED"
+      ? revocationFromResult(result.error)
+      : undefined;
+    const canonical = canonicalOwnerDid(ownerDid);
+    if (refusal === undefined || canonical === undefined) return false;
+    const stateRoot = this.nativeTenantStateRoot(canonical);
+    return tenantFence.scope(() => this.#withNativeGrantLock(canonical, async () => {
+      const refused = refusal.revokedCid;
+      const current = await readJson<StoredNativeGrant>(this.#nativeGrantPath(stateRoot)).catch(() => null);
+      if (!isRecord(current) || current.delegationCid === refused) return false;
+      const dropped = this.#droppedNativeGrants.get(stateRoot);
+      const additional = await readJson<unknown>(this.#additionalPath(stateRoot)).catch(() => null);
+      if (!Array.isArray(additional)) return dropped?.has(refused) === true;
+      const remaining = additional.filter((entry) =>
+        !(isRecord(entry) && isRecord(entry.delegation) && entry.delegation.cid === refused));
+      if (remaining.length === additional.length) return dropped?.has(refused) === true;
+      tenantFence.touch(stateRoot);
+      if (remaining.length === 0) await rm(this.#additionalPath(stateRoot), { force: true });
+      else await secureWrite(this.#additionalPath(stateRoot), remaining);
+      if (dropped === undefined) this.#droppedNativeGrants.set(stateRoot, new Set([refused]));
+      else dropped.add(refused);
+      return true;
+    }));
+  }
+
   tenantStateRoot(subject: string): string {
     return join(this.#config.stateDir, "tenants", this.#tenantId(subject));
   }
@@ -718,7 +755,7 @@ export class RemoteTenantStore {
     for (const map of [
       this.#clearing, this.#activeSessions, this.#approvalEpochs, this.#scopedClearing, this.#clearedScoped,
       this.#approvalProcessing, this.#bootstrapProcessing, this.#bootstrapStoredAt, this.#lastCalls,
-      this.#idleSignalWrites, this.#liveExposureUntil,
+      this.#idleSignalWrites, this.#liveExposureUntil, this.#droppedNativeGrants,
     ] as Array<Map<string, unknown>>) map.delete(stateRoot);
     this.#renewalRequired.delete(stateRoot);
     this.#initializing.delete(tenantId);
