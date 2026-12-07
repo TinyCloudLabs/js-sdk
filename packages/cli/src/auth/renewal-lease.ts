@@ -1,5 +1,7 @@
 import type { PermissionEntry } from "@tinycloud/node-sdk";
+import { ENCRYPTION_PERMISSION_SERVICE } from "../../../sdk-core/src/manifest.js";
 import { ExitCode } from "../config/constants.js";
+import { isSecretsSpacePermission } from "../lib/raw-encryption.js";
 import { CLIError } from "../output/errors.js";
 import { parseRequestedExpiry } from "./scoped-login.js";
 import { renewalNeedsSensitiveConfirm } from "./sensitive-renewal.js";
@@ -34,12 +36,23 @@ export function parseRenewOption(value: string): number {
 }
 
 /**
- * The lease choice for a sign-in asking for `permissions`: unchanged, except that a sensitive one (the rule OpenKey applies;
- * see `renewalNeedsSensitiveConfirm`) asks for no lease by default and refuses a named one longer than
- * SENSITIVE_MAX_RENEWAL_LEASE_SECONDS. `ownerDid`: the owner the sign-in is for, when known.
+ * A request with any encryption entry (decrypt included) or any entry in a secrets space is never renewed by default;
+ * only a named `--renew` asks for a lease beside it.
+ */
+export function withoutDefaultRenewal(permissions: readonly PermissionEntry[]): boolean {
+  return permissions.some((entry) =>
+    entry.service === ENCRYPTION_PERMISSION_SERVICE || entry.service === "encryption" || isSecretsSpacePermission(entry));
+}
+
+/**
+ * The lease choice for a sign-in asking for `permissions`: unchanged, except that a sensitive one asks for no lease by
+ * default and refuses a named one longer than SENSITIVE_MAX_RENEWAL_LEASE_SECONDS. Sensitive is the union of the CLI's
+ * own rule (`withoutDefaultRenewal`: any encryption entry, any secrets-space entry) and the rule OpenKey applies (see
+ * `renewalNeedsSensitiveConfirm`), so the CLI is only ever stricter than OpenKey, and never looser than before.
+ * `ownerDid`: the owner the sign-in is for, when known.
  */
 export function renewalChoiceFor(choice: number | false | undefined, permissions: readonly PermissionEntry[], ownerDid?: string): number | false | undefined {
-  if (!renewalNeedsSensitiveConfirm(permissions, ownerDid)) return choice;
+  if (!withoutDefaultRenewal(permissions) && !renewalNeedsSensitiveConfirm(permissions, ownerDid)) return choice;
   if (typeof choice === "number" && choice > SENSITIVE_MAX_RENEWAL_LEASE_SECONDS) {
     const days = SENSITIVE_MAX_RENEWAL_LEASE_SECONDS / 86_400;
     throw new CLIError("INVALID_RENEW", `--renew beside secrets, encryption or other sensitive permissions can be at most ${days} days (${days}d).`, ExitCode.USAGE_ERROR);
