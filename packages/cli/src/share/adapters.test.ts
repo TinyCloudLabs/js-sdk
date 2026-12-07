@@ -145,6 +145,9 @@ function nodeRefusesDelivery(input: Record<string, unknown>): boolean {
     || policy?.credentialRequirement?.credentialType?.id !== "opencredentials.email/v1"
     || typeof envelope?.expiry !== "string";
 }
+/** A link delegation carrying the terminal fact, as SharingService signs it for a native share (TC-4600). */
+const TERMINAL_LINK_DELEGATION = [{ alg: "EdDSA", typ: "JWT" }, { fct: [{ "xyz.tinycloud.policy/delegationMode": "terminal" }] }]
+  .map((part) => Buffer.from(JSON.stringify(part)).toString("base64url")).join(".") + ".c2ln";
 const node = {
   did: transportDid,
   get credentialHolderDid() { return invokerDid.split("#", 1)[0]; },
@@ -235,7 +238,7 @@ const node = {
       : { ok: false as const, error: { code: listErrorCode, message: "denied", service: "kv", meta: { status: 401, requiredAction: "tinycloud.kv/list" } } },
   }),
   sharing: {
-    generate: async ({ expiry }: { readonly expiry: Date }) => ({ ok: true, data: { token: "opaque-share-token", delegation: { cid: "bafy-native-share" }, expiresAt: expiry } }),
+    generate: async ({ expiry }: { readonly expiry: Date }) => ({ ok: true, data: { token: "opaque-share-token", delegation: { cid: "bafy-native-share", authHeader: TERMINAL_LINK_DELEGATION }, expiresAt: expiry } }),
     preflightGenerate: (request: { readonly path: string; readonly actions?: string[]; readonly expiry?: Date }) => {
       preflightRequests.push(request);
       return sharingPreflight;

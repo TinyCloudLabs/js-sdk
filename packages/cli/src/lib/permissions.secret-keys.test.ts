@@ -38,6 +38,33 @@ describe("per-secret keys in CLI manifests", () => {
       permission.space === "encryption" && permission.actions.join() === "tinycloud.encryption/decrypt")).toBe(true);
   });
 
+  // TC-4600: `auth login --manifest` leaves the secrets block out; `auth request --secrets-only` asks for only it.
+  test("a secrets block can be left out of, or be all of, the request; the manifest's own encryption entries are not secrets", async () => {
+    const source = manifestSource({
+      app_id: "xyz.tinycloud.agent", space: "default",
+      permissions: [
+        { service: "tinycloud.kv", path: "notes/", actions: ["get"] },
+        { service: "tinycloud.encryption", space: "default", path: "share/", skipPrefix: true, actions: ["decrypt"] },
+      ],
+      secrets: { OPENAI_API_KEY: true },
+    });
+    const all = await loadManifestPermissions(source, "agent", { allowLogicalSpaces: true });
+    const general = await loadManifestPermissions(source, "agent", { allowLogicalSpaces: true, secrets: "exclude" });
+    const secrets = await loadManifestPermissions(source, "agent", { allowLogicalSpaces: true, secrets: "only" });
+    const inSecrets = (permission: { space?: string }) => permission.space === "secrets" || permission.space?.endsWith(":secrets") === true;
+    expect(general.some(inSecrets)).toBe(false);
+    expect(general.map((permission) => permission.path)).toContain("xyz.tinycloud.agent/notes/");
+    // The Share prefix decrypt stays with the sign-in.
+    expect(encryption(general)).toHaveLength(1);
+    expect(encryption(general)[0]!.path).toEndWith("share/");
+    expect(secrets.every((permission) => inSecrets(permission) ||
+      (permission.service === "tinycloud.encryption" && !permission.path.endsWith("share/")))).toBe(true);
+    expect(secrets.some(inSecrets)).toBe(true);
+    expect([...general, ...secrets].length).toBe(all.length);
+    await expect(loadManifestPermissions(manifestSource({ app_id: "xyz.tinycloud.agent", permissions: [] }), "agent",
+      { allowLogicalSpaces: true, secrets: "only" })).rejects.toMatchObject({ code: "NO_MANIFEST_SECRETS" });
+  });
+
   test("a secret name over 64 characters is refused by the manifest, never given the network decrypt", async () => {
     const long = `A${"B".repeat(64)}`;
     await expect(loadManifestPermissions(

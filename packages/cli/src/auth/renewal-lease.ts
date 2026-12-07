@@ -21,6 +21,32 @@ export const MAX_RENEWAL_LEASE_SECONDS = 365 * 86_400;
 export const SENSITIVE_MAX_RENEWAL_LEASE_SECONDS = 30 * 86_400;
 
 /**
+ * How long a grant of encryption or secrets permissions lasts when `--expiry` names nothing: one hour, node-sdk's
+ * `SECRET_KEY_GRANT_DEFAULT_MS`. A caller may name up to the 7-day secret grant cap (TC-4600).
+ */
+export const SECRET_GRANT_DEFAULT_EXPIRY = "1h";
+
+/** Only uncaveated Share decrypt (`default/share/[32hex]` or raw `:default/share/[32hex]`) stays outside secrets. */
+function isShareDecryptOnly(entry: PermissionEntry): boolean {
+  if (entry.service !== ENCRYPTION_PERMISSION_SERVICE && entry.service !== "encryption") return false;
+  if (entry.actions.length !== 1 || entry.actions[0] !== "tinycloud.encryption/decrypt" || entry.caveats?.length) return false;
+  const path = entry.path ?? "";
+  return ((entry.space === undefined || entry.space === "default") && /^share\/(?:[0-9a-f]{32})?$/.test(path)) ||
+    ((entry.space === undefined || entry.space === "encryption") && /^urn:tinycloud:encryption:did:[^/]+:default\/share\/(?:[0-9a-f]{32})?$/.test(path));
+}
+
+/**
+ * Whether a request reaches secrets (TC-4600): an entry in a secrets space, or an encryption entry other than a Share
+ * prefix decrypt (`share/`, or one Share key). Such a grant lasts `SECRET_GRANT_DEFAULT_EXPIRY` unless `--expiry`
+ * names longer, at most the 7-day secret grant cap. Share publishing's decrypt keeps its own lifetimes.
+ */
+export function reachesSecrets(permissions: readonly PermissionEntry[]): boolean {
+  return permissions.some((entry) => isSecretsSpacePermission(entry) ||
+    ((entry.service === ENCRYPTION_PERMISSION_SERVICE || entry.service === "encryption") &&
+      !isShareDecryptOnly(entry)));
+}
+
+/**
  * A request with any encryption entry (decrypt included) or any entry in a secrets space is never renewed by default;
  * only a named `--renew` asks for a lease beside it.
  */

@@ -31,6 +31,9 @@ export { SHARE_V2_PROTOCOL, createShareV2HolderBindingArtifact } from "./protoco
 export { publishPolicyShare, claimShare, resumeShareAuthorization } from "./policy.js";
 export type { SharePolicyPublishAdapter } from "./policy.js";
 export { NATIVE_SHARE_FRAGMENT_PARAMETER, createNativeShare, openNativeShare, parseNativeShareUrl } from "./native.js";
+export { SHARE_RENEWAL_MAX_MS, ShareRenewalError, planShareRenewal, renewNativeShare, shareRenewalWindow } from "./renewal.js";
+export type { ShareRenewal, ShareRenewalErrorCode } from "./renewal.js";
+export { TERMINAL_DELEGATION_FACT, isTerminalDelegation } from "./terminal.js";
 export type { NativeShareResult, NativeSharingService } from "./native.js";
 export { ArtifactPinError, artifactBindingView, assertArtifactBinding, verifyArtifactShare } from "./artifact-pin.js";
 export type { ArtifactBindingView, ArtifactPinErrorCode, ExpectedArtifact, VerifyArtifactShareOptions } from "./artifact-pin.js";

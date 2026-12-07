@@ -6,6 +6,7 @@ import { toNodeHandler } from "@modelcontextprotocol/node";
 import { createHostedMcpApp } from "./http.js";
 import { loadOAuthMetadata } from "./oauth.js";
 import { rateLimitFromEnv } from "./rate-limit.js";
+import { DEFAULT_TASK_GRANT_EXPIRY } from "./remote-store.js";
 import { requesterDidLines } from "./requester-keys.js";
 
 export async function main(): Promise<void> {
@@ -38,7 +39,10 @@ export async function main(): Promise<void> {
     ...(process.env.TC_OPENKEY_API_HOST === undefined ? {} : { openkeyApiHost: process.env.TC_OPENKEY_API_HOST }),
     ...(process.env.TC_LINKS_API_ORIGIN === undefined ? {} : { linksApiOrigin: process.env.TC_LINKS_API_ORIGIN }),
     approvalTtlSeconds: positiveInteger(process.env.TC_MCP_APPROVAL_TTL_SECONDS, 300),
-    delegationExpiry: process.env.TC_MCP_DELEGATION_EXPIRY ?? "1h",
+    delegationExpiry: process.env.TC_MCP_DELEGATION_EXPIRY ?? DEFAULT_TASK_GRANT_EXPIRY,
+    ...(process.env.TC_MCP_SECRET_DELEGATION_EXPIRY === undefined
+      ? {}
+      : { secretDelegationExpiry: process.env.TC_MCP_SECRET_DELEGATION_EXPIRY }),
     ...(process.env.TC_MCP_BOOTSTRAP_DELEGATION_EXPIRY === undefined
       ? {}
       : { bootstrapDelegationExpiry: process.env.TC_MCP_BOOTSTRAP_DELEGATION_EXPIRY }),

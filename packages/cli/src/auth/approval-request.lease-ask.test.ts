@@ -119,7 +119,8 @@ async function stage(delegation: { siwe: string }, result: Record<string, unknow
   const recipientJwk = relayPublicJwkOf(relay);
   const request = { issuer: did, requestVersion: 1 as const, targetDid: did,
     targetPublicJwk: { kty: key.kty, crv: key.crv, x: key.x }, nodeOrigin: host, permissions: requested, grantLifetimeSeconds: 3600,
-    ...(leaseSeconds === undefined ? {} : { renewal: { version: 1, leaseLifetimeSeconds: leaseSeconds } }), resultEncryptionPublicJwk: recipientJwk };
+    // A leased sign-in without encryption or secrets is standing access (TC-4600), as `refreshOpenKeySession` asks.
+    ...(leaseSeconds === undefined ? {} : { renewal: { version: 1, leaseLifetimeSeconds: leaseSeconds }, purpose: "standing" }), resultEncryptionPublicJwk: recipientJwk };
   const prepared = await prepareLinkRecord({ type: "openkey-approval-request", plaintext: new TextEncoder().encode(JSON.stringify(request)),
     issuerKey: signerFromJwk(key), apiOrigin: "https://links.example", expiresAt: new Date(Date.now() + 3600_000) });
   const ephemeral = createECDH("prime256v1"); ephemeral.generateKeys();

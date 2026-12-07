@@ -79,6 +79,34 @@ export const PermissionRequestArtifactSchema = z.object({
   command: CommandSchema.optional(),
 }).strict();
 
+const renewalDid = () => z.string().regex(/^did:key:z/);
+const renewalSeconds = z.number().int().positive().safe().max(365 * 86_400);
+
+/**
+ * An owner renewal lease approved with an OpenKey grant, as OpenKey returns it (TC-4600). Metadata only: import
+ * verifies that the owner-signed lease renews exactly the imported grant, and replay past the grant's signed end
+ * installs it only until the end the node verifiably admitted.
+ */
+export const DelegationRenewalSchema = z.object({
+  version: z.literal(1),
+  approvedLeaseLifetimeSeconds: renewalSeconds,
+  approvedAt: z.string().datetime({ offset: true }),
+  receipt: z.object({
+    originalCid: z.string().min(1),
+    leaseCid: z.string().min(1),
+    leaseAuthorization: z.string().min(1),
+    leaseExpiresAt: z.string().datetime({ offset: true }),
+    leaseGeneration: z.number().int().positive().safe(),
+    nodeIdentity: z.object({
+      nodeDid: renewalDid(),
+      renewerDid: renewalDid(),
+      renewerPublicKey: z.string().min(1),
+      renewerEpoch: z.number().int().nonnegative().safe(),
+    }).strict(),
+  }).strict(),
+}).strict();
+export type DelegationRenewal = z.infer<typeof DelegationRenewalSchema>;
+
 /** Canonical structured v1 delegation import accepted by the auth operation. */
 export const DelegationImportArtifactSchema = z.object({
   kind: z.literal("tinycloud.auth.delegation"),
@@ -91,6 +119,8 @@ export const DelegationImportArtifactSchema = z.object({
   permissions: z.array(PermissionEntrySchema).optional(),
   expiry: z.string().datetime({ offset: true }).optional(),
   prompted: z.boolean().optional(),
+  /** The owner renewal lease approved with this grant, stored with it (TC-4600). */
+  renewal: DelegationRenewalSchema.optional(),
 }).strict();
 
 /**
