@@ -114,8 +114,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: |
-            .github/deploy-tools
-            .github/scripts
+            /.github/deploy-tools/
+            /.github/scripts/
+            /.github/workflows/mcp-image.yml
+            /packages/mcp/docker-compose.phala.yml
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Install pinned Phala deploy tools
         shell: bash
