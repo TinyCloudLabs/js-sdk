@@ -277,3 +277,44 @@ describe("SharingService.delegateReceivedShare refusals", () => {
     });
   }
 });
+
+// TC-4600: a terminal share (allowSubDelegation: false) never rests on a wallet root alone.
+describe("SharingService.generate terminal shares", () => {
+  test("a terminal share without session authority roots at a one-use key that signs the share key a terminal child", async () => {
+    const onRootDelegationNeeded = mock(async (_params: unknown) => rootDelegation());
+    const { service, createDelegationWasm, fetch } = makeService({ onRootDelegationNeeded });
+    const result = await service.generate({ path: TRANSCRIPT, expiry: PARENT_EXPIRY, allowSubDelegation: false });
+
+    expect(result.ok).toBe(true);
+    expect(onRootDelegationNeeded).toHaveBeenCalledTimes(1);
+    const call = createDelegationWasm.mock.calls[0]![0];
+    // The child is signed by the root's audience key, under the root, and is terminal.
+    expect(call.session.delegationHeader.Authorization).toBe(ROOT_AUTHORIZATION);
+    expect(call.session.delegationCid).toBe(ROOT_CID);
+    expect(call.disableSubDelegation).toBe(true);
+    expect(call.delegateDID).toBe(SHARE_DID);
+    // The child is registered before the link is returned.
+    expect(fetch).toHaveBeenCalledTimes(1);
+    if (result.ok) {
+      expect(result.data.delegation.allowSubDelegation).toBe(false);
+      expect(result.data.delegation.parentCid).toBe(ROOT_CID);
+      expect(result.data.delegation.authHeader).not.toBe(ROOT_AUTHORIZATION);
+    }
+  });
+
+  test("a terminal share with session authority is signed terminal from the session, with no root prompt", async () => {
+    const registry = new CapabilityKeyRegistry();
+    registry.registerKey({ id: "session", did: SHARE_DID, type: "session", priority: 0 }, [{
+      cid: "bafy-session", delegateDID: SHARE_DID, spaceId: SPACE, path: "xyz.tinycloud.recordings/",
+      actions: READ, expiry: PARENT_EXPIRY, isRevoked: false, allowSubDelegation: true,
+    }]);
+    const onRootDelegationNeeded = mock(async () => rootDelegation());
+    const { service, createDelegationWasm } = makeService({ registry, onRootDelegationNeeded });
+    const result = await service.generate({ path: TRANSCRIPT, expiry: PARENT_EXPIRY, allowSubDelegation: false });
+
+    expect(result.ok).toBe(true);
+    expect(onRootDelegationNeeded).not.toHaveBeenCalled();
+    expect(createDelegationWasm.mock.calls[0]![0].disableSubDelegation).toBe(true);
+    expect(createDelegationWasm.mock.calls[0]![0].session.delegationCid).toBe("bafy-session");
+  });
+});

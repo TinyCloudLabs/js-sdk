@@ -4,7 +4,8 @@ import { access, chmod, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { BOOTSTRAP_LEASE_SECONDS, RemoteTenantStore, TENANT_IDLE_MS } from "./remote-store.js";
+import type { PermissionEntry } from "@tinycloud/sdk-core";
+import { BOOTSTRAP_LEASE_SECONDS, RemoteTenantStore, TASK_LEASE_SECONDS, TENANT_IDLE_MS, isSensitivePermissions } from "./remote-store.js";
 import { resetMcpRegistryFixture } from "./test-support/registry-fixture.mjs";
 import {
   LINKS_API_ORIGIN,
@@ -37,8 +38,20 @@ const SCOPED_AUTHORITY = {
   },
 } as const;
 
-test("the signed connection request is standing, asks for up to 30 days and a 90 day lease, and reaches no secrets; a scoped task request is 1 hour with no lease and no purpose", async () => {
-  const { store, openkey } = await storeWith({ delegationExpiry: "1h" });
+const SECRET_AUTHORITY = {
+  status: "authority_required",
+  operation: "tinycloud.secrets.get",
+  request: {
+    requestId: "request-secret",
+    requested: [
+      { service: "tinycloud.kv", space: "secrets", path: "vault/secrets/API_KEY", actions: ["tinycloud.kv/get"] },
+      { service: "tinycloud.encryption", space: "encryption", path: "urn:tinycloud:encryption:did:pkh:eip155:1:0x0000000000000000000000000000000000000001:default/secrets/API_KEY", actions: ["tinycloud.encryption/decrypt"] },
+    ],
+  },
+} as const;
+
+test("the signed connection request is standing, asks for up to 30 days and a 90 day lease, and reaches no secrets; a scoped task request without secrets is 30 days, standing, with the 90 day lease", async () => {
+  const { store, openkey } = await storeWith({ delegationExpiry: "30d" });
   const requester = await ownerDid(REQUESTER_KEY);
 
   const connect = await store.connectStatus("openkey-user-a", [requester]);
@@ -56,10 +69,67 @@ test("the signed connection request is standing, asks for up to 30 days and a 90
     approval: { url: string };
   };
   const task = (await openkey.requestFor(await store.approvalLink(stateOf(scoped.approval.url)))).request;
-  expect(task.grantLifetimeSeconds).toBe(3600);
+  expect(task.grantLifetimeSeconds).toBe(30 * DAY);
+  expect(task.renewal).toEqual({ version: 1, leaseLifetimeSeconds: 90 * DAY });
+  expect(TASK_LEASE_SECONDS).toBe(90 * DAY);
+  expect(task.purpose).toBe("standing");
+  expect(task.permissions.flatMap((permission) => permission.actions)).toEqual(["tinycloud.kv/get"]);
+});
+
+test("a scoped request that reaches secrets or decryption is 1 hour with no lease and no purpose, however long tasks last", async () => {
+  const { store, openkey } = await storeWith({ delegationExpiry: "30d" });
+  const requester = await ownerDid(REQUESTER_KEY);
+  const scoped = await store.decorateAuthorityResult("openkey-user-a", [requester], SECRET_AUTHORITY) as {
+    approval: { url: string };
+  };
+  const secret = (await openkey.requestFor(await store.approvalLink(stateOf(scoped.approval.url)))).request;
+  expect(secret.grantLifetimeSeconds).toBe(3600);
+  expect(secret.renewal).toBeUndefined();
+  expect(secret.purpose).toBeUndefined();
+  for (const [label, entry, sensitive] of <Array<[string, PermissionEntry, boolean]>>[
+    ["kv in secrets", { service: "tinycloud.kv", space: "secrets", path: "vault/", actions: ["tinycloud.kv/get"] }, true],
+    ["kv in a named secrets space", { service: "tinycloud.kv", space: "tinycloud:pkh:eip155:1:0xabc:secrets", path: "", actions: ["tinycloud.kv/get"] }, true],
+    ["decrypt", { service: "tinycloud.encryption", space: "encryption", path: "x/secrets/A", actions: ["tinycloud.encryption/decrypt"] }, true],
+    ["kv in applications", { service: "tinycloud.kv", space: "applications", path: "agents/", actions: ["tinycloud.kv/get"] }, false],
+  ]) {
+    expect(isSensitivePermissions([entry]), label).toBe(sensitive);
+  }
+});
+
+test("a secrets lifetime may be configured up to 7 days and is held as the secrets ceiling", async () => {
+  const { store, openkey } = await storeWith({ delegationExpiry: "30d", secretDelegationExpiry: "24h" });
+  const requester = await ownerDid(REQUESTER_KEY);
+  const scoped = await store.decorateAuthorityResult("openkey-user-a", [requester], SECRET_AUTHORITY) as {
+    approval: { url: string };
+  };
+  expect((await openkey.requestFor(await store.approvalLink(stateOf(scoped.approval.url)))).request.grantLifetimeSeconds)
+    .toBe(DAY);
+  const stateDir = await mkdtemp(join(tmpdir(), "tinycloud-hosted-mcp-"));
+  cleanups.push(() => rm(stateDir, { recursive: true, force: true }));
+  expect(() => new RemoteTenantStore({
+    stateDir,
+    stateSecret: "test-secret-that-is-at-least-thirty-two-bytes",
+    publicUrl: new URL("https://mcp.test/mcp"),
+    nodeHost: "https://node.tinycloud.test",
+    openkeyHost: OPENKEY_ORIGIN,
+    openkeyApiHost: OPENKEY_API_ORIGIN,
+    linksApiOrigin: LINKS_API_ORIGIN,
+    approvalTtlSeconds: 300,
+    delegationExpiry: "30d",
+    secretDelegationExpiry: "8d",
+  })).toThrow("at most 7 days");
+});
+
+test("a scoped task lifetime at or beyond the lease asks for no lease", async () => {
+  const { store, openkey } = await storeWith({ delegationExpiry: "90d" });
+  const requester = await ownerDid(REQUESTER_KEY);
+  const scoped = await store.decorateAuthorityResult("openkey-user-a", [requester], SCOPED_AUTHORITY) as {
+    approval: { url: string };
+  };
+  const task = (await openkey.requestFor(await store.approvalLink(stateOf(scoped.approval.url)))).request;
+  expect(task.grantLifetimeSeconds).toBe(90 * DAY);
   expect(task.renewal).toBeUndefined();
   expect(task.purpose).toBeUndefined();
-  expect(task.permissions.flatMap((permission) => permission.actions)).toEqual(["tinycloud.kv/get"]);
 });
 
 test("the configured connection lifetime changes only the connection request, and a task lifetime changes only tasks", async () => {
@@ -303,7 +373,7 @@ function loopbackNode(): { origin: string; retirements: string[] } {
 }
 
 async function storeWith(
-  lifetimes: { delegationExpiry: string; bootstrapDelegationExpiry?: string; nodeHost?: string },
+  lifetimes: { delegationExpiry: string; bootstrapDelegationExpiry?: string; secretDelegationExpiry?: string; nodeHost?: string },
   existingStateDir?: string,
 ): Promise<{ store: RemoteTenantStore; openkey: FakeOpenKey; stateDir: string }> {
   const stateDir = existingStateDir ?? await mkdtemp(join(tmpdir(), "tinycloud-hosted-mcp-"));

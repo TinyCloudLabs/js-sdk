@@ -3,6 +3,7 @@ import type { AddressedOwnerRootInput, AddressedOwnerRootReceipt } from "./addre
 import { decodeOwnerRootCacao, ownerRootCacaoCid, type DecodedOwnerRootCacao } from "./owner-root-cacao.js";
 import { createDelegatedShareKey, type CreateOwnerDelegationParams, type DelegatedShareKey, type OwnerDelegationPermission, type OwnerDelegationReceipt } from "./owner-policy.js";
 import { assertNonExtractableShareKey, signShareKeyDelegation } from "./share-key-signer.js";
+import { TERMINAL_DELEGATION_FACT } from "./terminal.js";
 
 const DAY_MS = 86_400_000;
 
@@ -593,6 +594,8 @@ export class ShareRoot {
       audienceDid: input.linkDid,
       attenuation: { [`${this.spaceId}/kv/${input.path}`]: { "tinycloud.kv/get": [{}] } },
       proofs: [this.cid],
+      // Terminal: whoever holds the link key reads, but the Node refuses any delegation onward from it.
+      facts: [TERMINAL_DELEGATION_FACT],
       // The Node allows no clock skew; back-date a little, never before the root.
       notBefore: Math.max(seconds(this.issuedAt.getTime()), seconds(now) - 30),
       expiresAt: seconds(expiry),

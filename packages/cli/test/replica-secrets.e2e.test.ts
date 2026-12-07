@@ -412,7 +412,7 @@ describe.skipIf(!NODE_BIN)("tc replica Secrets against a real local SQLite node"
     await ok(["profile", "create", "device", "--posture", "delegate-session", "--host", host, "--registry-url", registry.url.origin], "device");
     const deviceProfile = await readProfile("device");
     deviceDid = deviceProfile.did.split("#", 1)[0]!;
-    await ok(["auth", "request", "--cap", `tinycloud.kv:${secretsSpace}:vault/secrets/:get,list,metadata,sync`, "--expiry", "30d", "--emit", "req.json"], "device");
+    await ok(["auth", "request", "--cap", `tinycloud.kv:${secretsSpace}:vault/secrets/:get,list,metadata,sync`, "--expiry", "7d", "--emit", "req.json"], "device");
     const grant = await tc(["auth", "grant", "req.json", "--yes"], "owner");
     if (grant.code !== 0) throw new Error("local owner could not issue replica grant");
     await writeFile(join(home, "grant.json"), grant.stdout);

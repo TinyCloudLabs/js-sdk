@@ -23,6 +23,11 @@ export interface SharePublishOptions {
   readonly origin: string;
   readonly maxBytes?: number;
   readonly now?: () => number;
+  /**
+   * Opt-in renewal (off by default): for this long after publication, at most 30 days, the sharer may issue fresh
+   * links to the same content (`renewNativeShare`). Link (bearer) shares only.
+   */
+  readonly renewMs?: number;
 }
 
 export interface PublishedShareMetadata {
@@ -46,6 +51,8 @@ export interface PublishedShareMetadata {
   readonly enforcerDid?: string;
   readonly envelopeCid?: string;
   readonly shareCid?: string;
+  /** Set when the share was published with opt-in renewal: its sharer may issue fresh links until `renewUntil`. */
+  readonly renewal?: { readonly renewUntil: string };
   /** Set when the content is a numbered artifact version (TC-1428). Pinned: the share can only ever read this version. */
   readonly artifact?: { readonly id: string; readonly version: number; readonly mode: "pinned" };
 }
@@ -95,6 +102,7 @@ export function redactPublishedShare(result: PublishedShare): Omit<PublishedShar
       actions: [...result.metadata.actions],
       ...(result.metadata.expiryClamped === undefined ? {} : { expiryClamped: result.metadata.expiryClamped }),
       expiresAt: result.metadata.expiresAt,
+      ...(result.metadata.renewal === undefined ? {} : { renewal: { ...result.metadata.renewal } }),
       display: { ...result.metadata.display },
     },
   };

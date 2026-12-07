@@ -25,6 +25,8 @@ import {
   ShareNotifyError,
   revokeShare,
   ShareRevocationIncompleteError,
+  ShareRenewalError,
+  SHARE_RENEWAL_MAX_MS,
   redactPublishedShare,
   historyRecordForPublishedShare,
   type ShareTarget,
@@ -75,6 +77,11 @@ export interface ShareCommandServices {
   readonly shortLinkInvitations?: boolean;
   /** The authenticated owner's artifact storage, for `tc share versions`. */
   readonly artifactStore?: () => Promise<ArtifactStore>;
+  /**
+   * Issue a fresh link for a share published with `--renew`, from the signed-in sharer's own authority (TC-4600).
+   * `expiresAt` is the caller's explicit end; without it the share's first lifetime, within its renewal window.
+   */
+  readonly renewBearer?: (record: SenderShareRecord, expiresAt?: Date) => Promise<{ readonly record: SenderShareRecord; readonly expiryClamped: boolean }>;
 }
 
 /** `--ongoing` has no working implementation in v1: every artifact share pins one version. */
@@ -172,6 +179,10 @@ export function shareCliError(error: unknown, operation: "publish" | "notify" = 
       1,
       { hint: error.revoked.length > 0 ? "Recipient access has already ended. Run the same command again to revoke the rest." : "Run the same command again." },
     );
+  }
+  if (error instanceof ShareRenewalError) {
+    if (error.code === "invalid-request" || error.code === "lifetime-exceeds-cap") return new CLIError("INVALID_RENEW", error.message, 2);
+    return new CLIError("SHARE_NOT_RENEWABLE", error.message, 1, { hint: `Publish it again with \`${CLI_NAME} share publish\`.` });
   }
   if (error instanceof SharePublishAuthorityError) {
     const failure = error.failure;
@@ -355,8 +366,18 @@ function relativeExpiryMs(value: string): number | undefined {
   return /^\d+(m|h|d|w)$/.test(value) ? parseDuration(value) : undefined;
 }
 
-function expires(value: string): Date {
-  try { return new Date(Date.now() + parseDuration(value)); }
+/** `--renew <duration>`: at most 30 days. */
+function renewDuration(value: string): number {
+  let ms: number;
+  try { ms = parseDuration(value); } catch { throw new CLIError("INVALID_RENEW", `Invalid --renew "${value}". Use a duration such as 14d.`, 2); }
+  if (!Number.isSafeInteger(ms) || ms <= 0 || ms > SHARE_RENEWAL_MAX_MS) {
+    throw new CLIError("INVALID_RENEW", `--renew must be a duration of at most ${SHARE_RENEWAL_MAX_MS / 86_400_000} days (${SHARE_RENEWAL_MAX_MS / 86_400_000}d); nothing was shared`, 2);
+  }
+  return ms;
+}
+
+function expires(value: string, nowMs = Date.now()): Date {
+  try { return new Date(nowMs + parseDuration(value)); }
   catch { throw new CLIError("INVALID_ARGUMENT", "invalid expiry duration", 2); }
 }
 
@@ -468,7 +489,8 @@ export function registerShareCommand(program: Command): void {
     .option("--issuer-kid <kid>", "Trusted email credential issuer key ID")
     .option("--notify", "Email an exact-email recipient, or a domain mailbox on node 1.17.3+")
     .option("--notify-to <address>", "Mailbox to invite for --to domain:<name> --notify (node 1.17.3+)")
-    .option("--expires <duration>", "Share lifetime")
+    .option("--expires <duration>", "Share lifetime (default 7d)")
+    .option("--renew <duration>", "Opt in to renewal: for this long after publishing (at most 30d), `share renew <id>` issues a fresh link (anyone links only; off by default)")
     .option("--max-bytes <bytes>", "Bound input bytes")
     .option("--media-type <type>", "Media type for a single input")
     .option("--action <actions...>", "Addressed permission: read, list, or edit")
@@ -491,6 +513,8 @@ export function registerShareCommand(program: Command): void {
         if (options.ongoing === true) throw new CLIError("UNSUPPORTED_TARGET", ONGOING_UNAVAILABLE, 2);
         const target = parseShareTarget(options.to);
         if (target.kind === "email") throw new CLIError("UNAVAILABLE", "email-addressed shares are not available in this release; nothing was shared", 4);
+        const renewMs = options.renew === undefined ? undefined : renewDuration(options.renew);
+        if (renewMs !== undefined && target.kind !== "bearer") throw new CLIError("INVALID_RENEW", "--renew is available only with --to anyone: an addressed share signs its expiry into its policy; nothing was shared", 2);
         const maxBytes = byteLimit(options.maxBytes);
         const ceiling = shareCeiling(target);
         if (files.length === 0 || (files.includes("-") && files.length > 1)) throw new CLIError("INVALID_ARGUMENT", "stdin must be the only publish input", 2);
@@ -543,6 +567,7 @@ export function registerShareCommand(program: Command): void {
         }
         // Invitation emails carry a short link. Refuse before anything is published when the services that send them cannot take one.
         if (notifyRecipient !== undefined) assertInvitationsAvailable("Nothing was shared and no invitation was sent.");
+        const nowMs = Date.now();
         const result = await publishTargetShare({
           source: inputs[0]!.bytes,
           filename: inputs[0]!.filename,
@@ -552,12 +577,14 @@ export function registerShareCommand(program: Command): void {
           target,
           resourceKind: options.prefix || inputs.length > 1 ? "prefix" : "exact",
           actions,
-          expiresAt: expires(options.expires ?? "7d"),
+          expiresAt: expires(options.expires ?? "7d", nowMs),
+          now: () => nowMs,
           expiryWasExplicit: options.expires !== undefined,
           // The duration the user chose ("7d", or the default), so a rerun of the same choice resumes an open approval with its own absolute date.
           ...(relativeExpiryMs(options.expires ?? "7d") === undefined ? {} : { expiresInMs: relativeExpiryMs(options.expires ?? "7d")! }),
           origin: options.viewerOrigin,
           ...(maxBytes === undefined ? {} : { maxBytes }),
+          ...(renewMs === undefined ? {} : { renewMs }),
           notify: options.notify === true,
           // The artifact request rides on the adapter call rather than through `publishTargetShare`, whose code is part of
           // the browser bundles (the web-sdk size ceiling counts every byte it carries).
@@ -704,6 +731,32 @@ export function registerShareCommand(program: Command): void {
         const output = await writeShareOutput(options.output ?? ".", result.metadata.display.filename ?? "share.md", result.bytes, options.force === true);
         if (json) receiveJson(result, output);
         else receiveHuman(output);
+      } catch (error) { return handleError(shareCliError(error)); }
+    });
+
+  share.command("renew <id>")
+    .description("Issue a fresh link for a share published with --renew; only its sharer can, and the old link still ends at its own expiry")
+    .option("--expires <duration>", "How long the new link lasts (default: the share's first lifetime, within its renewal window)")
+    .option("--json", "Print versioned redacted JSON")
+    .action(async (id: string, options, command: Command) => {
+      try {
+        const json = jsonOutput(options, command);
+        if (shareServices.records === undefined) throw new CLIError("AUTH_REQUIRED", "sender history storage is not configured", 3);
+        if (shareServices.renewBearer === undefined) throw new CLIError("AUTH_REQUIRED", "share renewal authority is not configured", 3);
+        const record = await shareServices.records.get(id);
+        if (record === undefined) throw new CLIError("NOT_FOUND", `no share ${id} in sender history`, 1);
+        const renewed = await shareServices.renewBearer(record, options.expires === undefined ? undefined : expires(options.expires));
+        let history: ShareHistoryStatus = { recorded: true };
+        try {
+          await shareServices.records.put(renewed.record);
+        } catch (error) {
+          history = { recorded: false, reason: shareHistoryReason(error) };
+          process.stderr.write(`Warning: the share was renewed but the new link was not recorded in sender history (${history.reason}). Keep share ID ${renewed.record.shareId}.\n`);
+        }
+        if (renewed.expiryClamped) process.stderr.write(`Share expiry clamped to session expiry (${renewed.record.expiresAt}).\n`);
+        if (json) {
+          writeJson({ protocol: "tinycloud-share", version: 1, shareId: renewed.record.shareId, renewedFrom: record.shareId, expiresAt: renewed.record.expiresAt, renewUntil: renewed.record.renewal?.renewUntil, expiryClamped: renewed.expiryClamped, history });
+        } else publishHuman(renewed.record.link!);
       } catch (error) { return handleError(shareCliError(error)); }
     });
 

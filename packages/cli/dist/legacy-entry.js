@@ -3442,30 +3442,45 @@ async function loadPermissionRequest(source, profile, options = {}) {
   }
   return resolvePermissionSpaces(raw.permissions, profile, options);
 }
+async function manifestDeclaresSecrets(source) {
+  const manifest = JSON.parse(await loadManifestText(source));
+  return manifest.secrets !== void 0;
+}
 async function loadManifestPermissions(source, profile, options = {}) {
   const raw = await loadManifestText(source);
   const manifest = JSON.parse(raw);
+  const secrets = options.secrets ?? "include";
+  if (secrets === "only" && manifest.secrets === void 0) {
+    throw new CLIError("NO_MANIFEST_SECRETS", "This manifest declares no secrets to request.", ExitCode.USAGE_ERROR);
+  }
   if (options.device && source === SHARE_PUBLISHING_MANIFEST_REF && Array.isArray(manifest.permissions)) {
     manifest.permissions = manifest.permissions.filter((entry) => !(entry !== null && typeof entry === "object" && normalizeService(String(entry.service ?? "")) === "tinycloud.encryption"));
   }
   if (Array.isArray(manifest.permissions)) assertNoCaveatLimits(manifest.permissions);
   if (options.device && typeof manifest.app_id === "string") {
-    const refused = manifest.secrets !== void 0 || manifest.space === "secrets" || typeof manifest.space === "string" && manifest.space.endsWith(":secrets") ? "secrets" : deviceRefusal(appManifestEntries(manifest));
+    const refused = manifest.secrets !== void 0 && secrets !== "exclude" || manifest.space === "secrets" || typeof manifest.space === "string" && manifest.space.endsWith(":secrets") ? "secrets" : deviceRefusal(appManifestEntries(manifest));
     if (refused !== void 0) {
       throw new CLIError("DEVICE_AUTH_UNSUPPORTED_SCOPE", deviceRefusalMessage(refused, DEVICE_MANIFEST_NEXT), ExitCode.USAGE_ERROR);
     }
   }
   if (typeof manifest.id === "string") {
     const resolved = resolveManifest(manifest);
-    const refused = options.device ? deviceRefusal(resolved.resources) : void 0;
+    let resources = resolved.resources;
+    if (secrets !== "include" && manifest.secrets !== void 0) {
+      const { secrets: _secrets, ...rest } = manifest;
+      const general = resolveManifest(rest).resources;
+      const generalKeys = new Set(general.map((entry) => JSON.stringify(entry)));
+      resources = secrets === "exclude" ? general : resources.filter((entry) => !generalKeys.has(JSON.stringify(entry)));
+    }
+    const refused = options.device ? deviceRefusal(resources) : void 0;
     if (refused !== void 0) {
       throw new CLIError("DEVICE_AUTH_UNSUPPORTED_SCOPE", deviceRefusalMessage(refused, DEVICE_MANIFEST_NEXT), ExitCode.USAGE_ERROR);
     }
-    return resolvePermissionSpaces(resolved.resources, profile, options);
+    return resolvePermissionSpaces(resources, profile, options);
   }
   if (typeof manifest.app_id === "string") {
-    const permissions = appManifestEntries(manifest);
-    permissions.push(...await secretPermissionsFromAppManifest(manifest, profile, options.ownerDid));
+    const permissions = secrets === "only" ? [] : appManifestEntries(manifest);
+    if (secrets !== "exclude") permissions.push(...await secretPermissionsFromAppManifest(manifest, profile, options.ownerDid));
     return resolvePermissionSpaces(permissions, profile, options);
   }
   throw new CLIError(
@@ -19047,8 +19062,8 @@ import { technicalExpiryRefusal } from "@tinycloud/sdk-core";
 import { NodeWasmBindings, signedCompactUcanExpiry as signedCompactUcanExpiry2 } from "@tinycloud/node-sdk";
 import { isLocalOwnerProfile as isLocalOwnerProfile2, liveStoredLease as liveStoredLease2, ownerSessionLacksProof as ownerSessionLacksProof2 } from "@tinycloud/operations/profile";
 import { CLI_NAME as CLI_NAME13 } from "@tinycloud/operations/cli-name";
-function defaultManifestLoginExpiry(manifest) {
-  return manifest === SHARE_PUBLISHING_MANIFEST_REF ? "7d" : "1h";
+function defaultManifestLoginExpiry(manifest, sensitive = false) {
+  return manifest === SHARE_PUBLISHING_MANIFEST_REF || !sensitive ? "7d" : "1h";
 }
 function parseRequestedExpiry(value4) {
   if (typeof value4 === "number") return { durationMs: value4 };
@@ -22199,7 +22214,7 @@ import { spawn } from "child_process";
 import { lstat as lstat8, mkdir as mkdir5, readFile as readFile10, writeFile as writeFile3 } from "fs/promises";
 import { dirname as dirname6, join as join17 } from "path";
 import { createInterface as createInterface5 } from "readline";
-import { TinyCloudNode as TinyCloudNode3, grantAuthRequest, principalDidEquals as principalDidEquals3, REPLICA_LOGOUT_PENDING_FILE as REPLICA_LOGOUT_PENDING_FILE4, signedCompactUcanExpiry as signedCompactUcanExpiry3 } from "@tinycloud/node-sdk";
+import { TinyCloudNode as TinyCloudNode3, grantAuthRequest, principalDidEquals as principalDidEquals3, REPLICA_LOGOUT_PENDING_FILE as REPLICA_LOGOUT_PENDING_FILE4, SECRET_KEY_GRANT_MAX_MS, signedCompactUcanExpiry as signedCompactUcanExpiry3 } from "@tinycloud/node-sdk";
 import { composeManifestRequest, ownerFullAccess as ownerFullAccess4 } from "@tinycloud/sdk-core";
 
 // src/lib/operations.ts
@@ -35428,6 +35443,7 @@ function redactPublishedShare(result) {
       actions: [...result.metadata.actions],
       ...result.metadata.expiryClamped === void 0 ? {} : { expiryClamped: result.metadata.expiryClamped },
       expiresAt: result.metadata.expiresAt,
+      ...result.metadata.renewal === void 0 ? {} : { renewal: { ...result.metadata.renewal } },
       display: { ...result.metadata.display }
     }
   };
@@ -35792,6 +35808,36 @@ var base58flickr22 = baseX22({
   prefix: "Z",
   alphabet: "123456789abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ"
 });
+var TERMINAL_DELEGATION_FACT = Object.freeze({
+  "xyz.tinycloud.policy/delegationMode": "terminal"
+});
+var NATIVE_SHARE_FRAGMENT_PARAMETER = "tc1";
+function parseNativeShareUrl(value4) {
+  const url = new URL(value4);
+  if (url.search || url.pathname !== "/viewer") throw new TypeError("native shares must carry tc1 only in the /viewer URL fragment");
+  const fragment = new URLSearchParams(url.hash.slice(1));
+  const token = fragment.get(NATIVE_SHARE_FRAGMENT_PARAMETER);
+  if (!token || fragment.size !== 1) throw new TypeError("missing native share fragment");
+  return token;
+}
+var SHARE_RENEWAL_MAX_MS = 30 * 864e5;
+var ShareRenewalError = class extends Error {
+  constructor(code32, message) {
+    super(message);
+    this.code = code32;
+    this.name = "ShareRenewalError";
+  }
+};
+function shareRenewalWindow(input) {
+  const { publishedAt, expiresAt, renewMs } = input;
+  if (!Number.isSafeInteger(renewMs) || renewMs <= 0) throw new ShareRenewalError("invalid-request", "share renewal must be a positive duration");
+  if (renewMs > SHARE_RENEWAL_MAX_MS) throw new ShareRenewalError("lifetime-exceeds-cap", `share renewal can be at most ${SHARE_RENEWAL_MAX_MS / 864e5} days`);
+  const renewUntil = publishedAt.getTime() + renewMs;
+  if (!Number.isFinite(renewUntil) || !(renewUntil > expiresAt.getTime())) {
+    throw new ShareRenewalError("invalid-request", "share renewal must be longer than the share's lifetime: it counts from publication, so a shorter one adds no time");
+  }
+  return { renewUntil: new Date(renewUntil).toISOString() };
+}
 function validRecipientDid(value4) {
   if (value4.length === 0 || value4.length > 2048 || /[\u0000-\u0020\u007f]/.test(value4)) return false;
   const parts = value4.split(":");
@@ -35887,7 +35933,16 @@ async function publishTargetShare(input) {
   const nowMs = input.now?.() ?? Date.now();
   const expiresAt = input.expiresAt ?? new Date(nowMs + DEFAULT_SHARE_LIFETIME_MS);
   if (!Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= nowMs) throw new SharePublishError("invalid-argument", "expiresAt must be a valid future time");
-  return input.targetAdapter.publish({
+  let renewal;
+  if (input.renewMs !== void 0) {
+    if (target.kind !== "bearer") throw new SharePublishError("invalid-argument", "only link shares can renew");
+    try {
+      renewal = shareRenewalWindow({ publishedAt: new Date(nowMs), expiresAt, renewMs: input.renewMs });
+    } catch (error) {
+      throw new SharePublishError("invalid-argument", error instanceof Error ? error.message : "share renewal is invalid");
+    }
+  }
+  const published = await input.targetAdapter.publish({
     source,
     filename,
     ...files === void 0 ? {} : { files },
@@ -35904,6 +35959,14 @@ async function publishTargetShare(input) {
     ...input.issuerDid === void 0 ? {} : { issuerDid: input.issuerDid },
     ...input.issuerKid === void 0 ? {} : { issuerKid: input.issuerKid }
   });
+  if (renewal === void 0 || "state" in published) return published;
+  return withMetadata(published, { ...published.metadata, renewal });
+}
+function withMetadata(published, metadata) {
+  const { toJSON, ...descriptors } = Object.getOwnPropertyDescriptors(published);
+  const copy = Object.create(Object.getPrototypeOf(published), { ...descriptors, metadata: { value: metadata, enumerable: true } });
+  if (toJSON !== void 0) Object.defineProperty(copy, "toJSON", { enumerable: false, value: () => redactPublishedShare(copy) });
+  return copy;
 }
 var textEncoder2 = new TextEncoder();
 var EMAIL_CREDENTIAL_ISSUER_DID = "did:web:issuer.credentials.org";
@@ -36448,6 +36511,7 @@ function historyRecordForPublishedShare(result, now = /* @__PURE__ */ new Date()
     ...result.metadata.shareCid === void 0 ? {} : { shareCid: result.metadata.shareCid },
     registeredAt: now.toISOString(),
     expiresAt: result.metadata.expiresAt,
+    ...result.metadata.renewal === void 0 ? {} : { renewal: { ...result.metadata.renewal } },
     link: result.url,
     ...result.deliveryMaterial === void 0 ? {} : { deliveryMaterial: result.deliveryMaterial },
     ...result.metadata.display.filename === void 0 ? {} : { filename: result.metadata.display.filename }
@@ -36661,15 +36725,6 @@ var DOMAIN = SHARE_V2_PROTOCOL.challengeDomain;
 var PRESENTATION_DOMAIN = SHARE_V2_PROTOCOL.sessionDomain;
 var SESSION_DOMAIN = SHARE_V2_PROTOCOL.sessionDomain;
 var INVOCATION_DOMAIN = SHARE_V2_PROTOCOL.invocationDomain;
-var NATIVE_SHARE_FRAGMENT_PARAMETER = "tc1";
-function parseNativeShareUrl(value4) {
-  const url = new URL(value4);
-  if (url.search || url.pathname !== "/viewer") throw new TypeError("native shares must carry tc1 only in the /viewer URL fragment");
-  const fragment = new URLSearchParams(url.hash.slice(1));
-  const token = fragment.get(NATIVE_SHARE_FRAGMENT_PARAMETER);
-  if (!token || fragment.size !== 1) throw new TypeError("missing native share fragment");
-  return token;
-}
 
 // src/share/adapters.ts
 import {
@@ -37032,6 +37087,16 @@ init_scoped_login();
 var DEFAULT_RENEWAL_LEASE_SECONDS = 90 * 86400;
 var MAX_RENEWAL_LEASE_SECONDS = 365 * 86400;
 var SENSITIVE_MAX_RENEWAL_LEASE_SECONDS = 30 * 86400;
+var SECRET_GRANT_DEFAULT_EXPIRY = "1h";
+function isShareDecryptOnly(entry) {
+  if (entry.service !== ENCRYPTION_PERMISSION_SERVICE && entry.service !== "encryption") return false;
+  if (entry.actions.length !== 1 || entry.actions[0] !== "tinycloud.encryption/decrypt" || entry.caveats?.length) return false;
+  const path = entry.path ?? "";
+  return (entry.space === void 0 || entry.space === "default") && /^share\/(?:[0-9a-f]{32})?$/.test(path) || (entry.space === void 0 || entry.space === "encryption") && /^urn:tinycloud:encryption:did:[^/]+:default\/share\/(?:[0-9a-f]{32})?$/.test(path);
+}
+function reachesSecrets(permissions) {
+  return permissions.some((entry) => isSecretsSpacePermission(entry) || (entry.service === ENCRYPTION_PERMISSION_SERVICE || entry.service === "encryption") && !isShareDecryptOnly(entry));
+}
 function withoutDefaultRenewal(permissions) {
   return permissions.some((entry) => entry.service === ENCRYPTION_PERMISSION_SERVICE || entry.service === "encryption" || isSecretsSpacePermission(entry));
 }
@@ -38986,7 +39051,7 @@ async function finishProfileLogout(ctx, options = {}) {
 function registerAuthCommand(program, options) {
   const auth = program.command("auth").description("Authentication management");
   registerAuthGrantsCommand(auth, { openKeyAcquisition: options?.openKeyAcquisition });
-  auth.command("login").description("Authenticate with TinyCloud").option("--device", "Approve on another device, such as a phone, through OpenKey. Needs a KV-scoped --manifest. It can ask for decrypt on the default network, which covers every encrypted item in it. Secrets and SQL need browser or --paste login.").option("--paste", "Use manual paste mode; OpenKey return codes expire after 5 minutes").option("--no-popup", "Print the OpenKey URL without opening a browser").option("--method <method>", "Authentication method: local or openkey").option("--manifest <fileOrBase64>", `Request only this manifest's permissions (one space, plus raw encryption network entries such as a secrets decrypt grant); ${SHARE_PUBLISHING_MANIFEST_REF} covers \`${CLI_NAME21} share publish\``).option("--expiry <duration>", `OpenKey session lifetime, e.g. 1h or 7d (with --manifest: default 1h, or 7d for ${SHARE_PUBLISHING_MANIFEST_REF} so Share links keep their 7-day life; device login: at most 30d, default 30d)`).option("--renew <duration>", "Ask the owner to let this sign-in renew itself for up to this long after approval, for example 90d. Default 90d, or none when the sign-in asks for encryption or secrets permissions. Must be longer than --expiry and at most 365d (at most 30d beside encryption or secrets permissions). The owner can approve it without renewal.").option("--no-renew", "Ask for a sign-in that ends at its --expiry, with no renewal").option("--owner <did>", "Sign in as this owner (did:pkh:eip155:CHAIN:ADDRESS): OpenKey preselects that key, e.g. one that is not the account's primary key, and an approval by any other identity is refused. With --manifest, also names the secrets owner for a manifest's `secrets` on a profile with no recorded owner").option("--replace-session", "Scoped or device login: replace this profile's live session even though the new scope would narrow, change or shorten it (prefer a new profile)").option("--force", "Replica-enabled OpenKey login: replace the stored session key even when recorded shares could not be checked or hold unexpired shares that need the current key").option("--keys <folder>", "Also let this sign-in create and use encryption keys in this folder (for example `qa`). The node must support named keys. With OpenKey, the first time on a profile also needs `--owner`.").option("--replication-prefix <prefix>", "Add replication get+sync authority for a folder prefix ending in /, or root (repeatable)", (prefix, values = []) => [...values, prefix]).option("--replication-allow-secrets", "Allow replication of secret material (network-wide decrypt warning)").action(async (options2, cmd) => {
+  auth.command("login").description("Authenticate with TinyCloud").option("--device", "Approve on another device, such as a phone, through OpenKey. Needs a KV-scoped --manifest. It can ask for decrypt on the default network, which covers every encrypted item in it. Secrets and SQL need browser or --paste login.").option("--paste", "Use manual paste mode; OpenKey return codes expire after 5 minutes").option("--no-popup", "Print the OpenKey URL without opening a browser").option("--method <method>", "Authentication method: local or openkey").option("--manifest <fileOrBase64>", `Request only this manifest's permissions (one space, plus raw encryption network entries); its \`secrets\` are left out and requested with \`${CLI_NAME21} auth request --grant --manifest <m> --secrets-only\`; ${SHARE_PUBLISHING_MANIFEST_REF} covers \`${CLI_NAME21} share publish\``).option("--expiry <duration>", `OpenKey session lifetime, e.g. 1h or 7d (with --manifest: default 7d, renewed by the default lease; 1h when the manifest asks for encryption permissions other than ${SHARE_PUBLISHING_MANIFEST_REF}'s; device login: at most 30d, default 30d)`).option("--renew <duration>", "Ask the owner to let this sign-in renew itself for up to this long after approval, for example 90d. Default 90d, or none when the sign-in asks for encryption or secrets permissions. Must be longer than --expiry and at most 365d (at most 30d beside encryption or secrets permissions). The owner can approve it without renewal.").option("--no-renew", "Ask for a sign-in that ends at its --expiry, with no renewal").option("--owner <did>", "Sign in as this owner (did:pkh:eip155:CHAIN:ADDRESS): OpenKey preselects that key, e.g. one that is not the account's primary key, and an approval by any other identity is refused. With --manifest, also names the secrets owner for a manifest's `secrets` on a profile with no recorded owner").option("--replace-session", "Scoped or device login: replace this profile's live session even though the new scope would narrow, change or shorten it (prefer a new profile)").option("--force", "Replica-enabled OpenKey login: replace the stored session key even when recorded shares could not be checked or hold unexpired shares that need the current key").option("--keys <folder>", "Also let this sign-in create and use encryption keys in this folder (for example `qa`). The node must support named keys. With OpenKey, the first time on a profile also needs `--owner`.").option("--replication-prefix <prefix>", "Add replication get+sync authority for a folder prefix ending in /, or root (repeatable)", (prefix, values = []) => [...values, prefix]).option("--replication-allow-secrets", "Allow replication of secret material (network-wide decrypt warning)").action(async (options2, cmd) => {
     try {
       if (options2.device && options2.paste) {
         throw new CLIError("INVALID_ARGUMENT", "--device and --paste are mutually exclusive.", ExitCode.USAGE_ERROR);
@@ -39013,7 +39078,11 @@ function registerAuthCommand(program, options) {
       const ctx = await ProfileManager.resolveContext(globalOpts, { storedSession: "unused" });
       await recoverPendingLogout(ctx.profile);
       const owner = options2.owner === void 0 ? void 0 : canonicalOwnerDid(options2.owner);
-      const permissions = options2.manifest ? await loadManifestPermissions(options2.manifest, ctx.profile, { allowLogicalSpaces: true, ownerDid: owner, device: options2.device === true }) : void 0;
+      const permissions = options2.manifest ? await loadManifestPermissions(options2.manifest, ctx.profile, { allowLogicalSpaces: true, ownerDid: owner, device: options2.device === true, secrets: "exclude" }) : void 0;
+      if (options2.manifest && await manifestDeclaresSecrets(options2.manifest)) {
+        process.stderr.write(`This manifest's secrets are not part of the sign-in. Request them separately (1h by default, --renew up to 30d): ${CLI_NAME21} auth request --grant --manifest ${options2.manifest} --secrets-only
+`);
+      }
       const profileConfig = await ProfileManager.getProfile(ctx.profile).catch((error) => {
         if (error instanceof CLIError && error.code === "PROFILE_NOT_FOUND") return void 0;
         throw error;
@@ -39101,7 +39170,7 @@ function registerAuthCommand(program, options) {
           noPopup: options2.popup === false,
           permissions: loginPermissions,
           replication: replicationOptions,
-          expiry: parseExpiryOption(options2.expiry) ?? (options2.manifest === void 0 ? void 0 : defaultManifestLoginExpiry(options2.manifest)),
+          expiry: parseExpiryOption(options2.expiry) ?? (options2.manifest === void 0 ? void 0 : defaultManifestLoginExpiry(options2.manifest, loginPermissions !== void 0 && withoutDefaultRenewal(loginPermissions))),
           expectedOwner: owner,
           replaceSession: options2.replaceSession === true,
           persistHost,
@@ -39262,9 +39331,16 @@ ${signInAgainHint(ctx.profile, posture ?? void 0)}
     `With --preset ${APPS_AGENT_PRESET}: limit the grant to this app's <app_id>/ prefix (recommended); repeatable`,
     (value4, previous) => [...previous, value4],
     []
-  ).option("--write", `With --preset ${APPS_AGENT_PRESET}: also let the agent add and change the named --app apps' data: write their knowledge/ and prefs/ files (kv put) and add, change or delete their table rows (sql write). Their code, manifest and install record stay read-only. Creating, changing or dropping tables is granted only for an app's catalog database (today Health Log's healthlog)`).option("--paste", "With --grant on an OpenKey profile: use manual paste mode (return codes expire after 5 minutes)").option("--timeout <duration>", APPROVAL_TIMEOUT_OPTION_DESCRIPTION).option("--fresh", "With --grant on an OpenKey owner profile: ask the owner for a new approval even if the current grants already cover the request. The old grant is kept (not removed, not revoked); the output lists the new CIDs and, from local storage, the stored grants that already covered the request. Revoke is by CID: revoke each to end access").action(async (options2, cmd) => {
+  ).option("--write", `With --preset ${APPS_AGENT_PRESET}: also let the agent add and change the named --app apps' data: write their knowledge/ and prefs/ files (kv put) and add, change or delete their table rows (sql write). Their code, manifest and install record stay read-only. Creating, changing or dropping tables is granted only for an app's catalog database (today Health Log's healthlog)`).option("--paste", "With --grant on an OpenKey profile: use manual paste mode (return codes expire after 5 minutes)").option("--timeout <duration>", APPROVAL_TIMEOUT_OPTION_DESCRIPTION).option("--fresh", "With --grant on an OpenKey owner profile: ask the owner for a new approval even if the current grants already cover the request. The old grant is kept (not removed, not revoked); the output lists the new CIDs and, from local storage, the stored grants that already covered the request. Revoke is by CID: revoke each to end access").option("--secrets-only", "With --manifest: request only the manifest's secrets (its vault reads and their decrypt), which `auth login --manifest` leaves out. Lasts 1h unless --expiry names longer, at most 7d").option("--renew <duration>", "With --grant through an OpenKey approval link: ask the owner to let this grant renew itself for up to this long after approval, for example 30d. Must be longer than --expiry; at most 365d, or 30d when the request asks for encryption or secrets. Off by default").action(async (options2, cmd) => {
     try {
       noteUnneededYes(options2.yes);
+      if (options2.secretsOnly && !options2.manifest) {
+        throw new CLIError("INVALID_ARGUMENT", "--secrets-only requires --manifest.", ExitCode.USAGE_ERROR);
+      }
+      const renew = options2.renew === void 0 ? void 0 : parseRenewOption(options2.renew);
+      if (renew !== void 0 && (!options2.grant || options2.paste === true || options2.device === true)) {
+        throw new CLIError("INVALID_ARGUMENT", "--renew requires --grant through an OpenKey approval link: it can't be used with --paste or --device.", ExitCode.USAGE_ERROR);
+      }
       if (options2.timeout !== void 0 && (!options2.grant || options2.paste === true || options2.device === true)) {
         throw new CLIError("INVALID_ARGUMENT", "--timeout requires --grant and cannot be combined with --paste or --device: only the approval request link can be left and resumed.", ExitCode.USAGE_ERROR);
       }
@@ -39282,10 +39358,19 @@ ${signInAgainHint(ctx.profile, posture ?? void 0)}
       if (options2.fresh && (!options2.grant || resolveProfilePosture(profile) !== "owner-openkey")) {
         throw new CLIError("INVALID_ARGUMENT", "--fresh requires --grant on an OpenKey owner profile: it asks the owner for a new approval although the current grants already cover the request.", ExitCode.USAGE_ERROR);
       }
+      if (renew !== void 0 && resolveProfilePosture(profile) !== "owner-openkey") {
+        throw new CLIError("INVALID_ARGUMENT", "--renew requires --grant through an OpenKey approval link on an OpenKey owner profile.", ExitCode.USAGE_ERROR);
+      }
       const preset = resolveAppsAgentRequest(options2);
       const resolutionOptions = { allowLogicalSpaces: true };
       const requested = preset === void 0 ? await collectRequestedPermissions(options2, ctx.profile, resolutionOptions) : await resolvePermissionSpaces(appsAgentPermissions(preset.mode, preset.appIds), ctx.profile, resolutionOptions);
-      const expiryOption = preset === void 0 ? parseExpiryOption(options2.expiry) : APPS_AGENT_EXPIRY;
+      const sensitive = withoutDefaultRenewal(requested);
+      const secrets = reachesSecrets(requested);
+      const expiryOption = preset === void 0 ? parseExpiryOption(options2.expiry) ?? (secrets && options2.grant ? SECRET_GRANT_DEFAULT_EXPIRY : void 0) : APPS_AGENT_EXPIRY;
+      if (secrets && expiryOption !== void 0 && parseRequestedExpiry(expiryOption).durationMs > SECRET_KEY_GRANT_MAX_MS) {
+        throw new CLIError("INVALID_EXPIRY", `A grant of encryption or secrets permissions lasts at most ${SECRET_KEY_GRANT_MAX_MS / 864e5} days (7d); renew it with --renew instead.`, ExitCode.USAGE_ERROR);
+      }
+      const renewalLeaseSeconds = renew === void 0 ? void 0 : renewalLeaseFor(renewalChoiceFor(renew, requested), grantLifetimeSeconds(expiryOption === void 0 ? void 0 : openKeyExpiryParam(parseRequestedExpiry(expiryOption))));
       if (preset !== void 0) process.stderr.write(`
 ${appsAgentScopeNotice(preset.mode, preset.appIds)}
 
@@ -39339,6 +39424,7 @@ ${appsAgentScopeNotice(preset.mode, preset.appIds)}
           ...grantLinkOptsIn ? { expiryChangeable: true } : {}
         };
         const declined = [];
+        const grantRenewals = /* @__PURE__ */ new Map();
         const groups = groupPermissionsBySpace(requested);
         const notices = approvalNotices(groups);
         if (notices) process.stderr.write(`${notices.intro}
@@ -39375,12 +39461,20 @@ ${appsAgentScopeNotice(preset.mode, preset.appIds)}
                 noPopup: options2.popup === false,
                 paste: options2.paste,
                 ...deadlineMs === void 0 ? {} : { approvalWait: { deadlineMs, step: index + 1, of: groups.length } },
-                ...grantLinkOptsIn ? { expiryChangeable: true } : {}
+                ...grantLinkOptsIn ? { expiryChangeable: true } : {},
+                ...renewalLeaseSeconds === void 0 ? {} : {
+                  renewalLeaseSeconds,
+                  ...sensitive ? {} : { renewalPurpose: "standing" }
+                }
               });
             }
             seen.result = delegationData;
             const approval = verifyOpenKeyApproval(delegationData, request, ctx.host, proof);
-            if (keyOnlyOpenKey && index === 0) bootstrapSessionData = approval.session;
+            const renewal = approvalRenewalOf(delegationData);
+            if (renewal !== void 0) grantRenewals.set(approval.delegation, renewal);
+            if (keyOnlyOpenKey && index === 0) {
+              bootstrapSessionData = renewal ? { ...approval.session, renewal } : approval.session;
+            }
             return approval.delegation;
           });
           if (bootstrapSessionData) {
@@ -39401,7 +39495,7 @@ ${appsAgentScopeNotice(preset.mode, preset.appIds)}
             await completeApprovalResult(ctx.profile, delegation);
             node = await ensureAuthenticated(ctx);
           }
-          grants.push({ delegation, effective: permissionsFromDelegation(delegation) });
+          grants.push({ delegation, effective: permissionsFromDelegation(delegation), renewal: grantRenewals.get(delegation) });
         }
         if (!node) node = await ensureAuthenticated(ctx);
         const runtimeGrants = keyOnlyOpenKey ? grants.slice(1) : grants;
@@ -40071,7 +40165,10 @@ function normalizePortableDelegation(delegation) {
 }
 async function activateAndStoreOpenKeyGrants(profileName2, host, node, grants, source) {
   if (grants.length === 0) return;
-  const records = await Promise.all(grants.map(({ delegation, effective }) => cliGrantRecord(node, delegation, effective, host)));
+  const records = await Promise.all(grants.map(async ({ delegation, effective, renewal }) => ({
+    ...await cliGrantRecord(node, delegation, effective, host),
+    ...renewal === void 0 ? {} : { renewal }
+  })));
   for (const { delegation } of grants) await node.useRuntimeDelegation(delegation);
   await ProfileManager.withLock(profileName2, async () => {
     for (const { delegation, effective } of grants) {
@@ -40299,7 +40396,8 @@ async function collectRequestedPermissions(options, profile, resolutionOptions =
   if (options.manifest) {
     permissions.push(...await loadManifestPermissions(options.manifest, profile, {
       ...resolutionOptions,
-      device: options.device === true
+      device: options.device === true,
+      ...options.secretsOnly === true ? { secrets: "only" } : {}
     }));
   }
   return permissions;
@@ -40934,6 +41032,7 @@ async function refreshOpenKeySession(profileName2, host, options = {}) {
     throw new CLIError("INVALID_ARGUMENT", "--renew needs OpenKey sign-in through an approval link: it can't be used with --paste, --keys or --replication-prefix.", ExitCode.USAGE_ERROR);
   }
   const renewalLeaseSeconds = approvalRequestPath ? renewalLeaseFor(renewalChoiceFor(options.renew, permissions ?? ownerLoginPermissions(expectedOwner)), grantLifetimeSeconds(openKeyExpiry)) : void 0;
+  const renewalPurpose = renewalLeaseSeconds !== void 0 && !withoutDefaultRenewal(permissions ?? ownerLoginPermissions(expectedOwner)) ? "standing" : void 0;
   if (permissions !== void 0 && options.replaceSession !== true) {
     const estimatedExpiry = expiry === void 0 || plainPasteLink ? void 0 : new Date(Date.now() + expiry.durationMs).toISOString();
     assertSessionReplaceable(profileName2, snapshot, expectedOwner, permissions, estimatedExpiry);
@@ -40984,7 +41083,8 @@ async function refreshOpenKeySession(profileName2, host, options = {}) {
       // The plain paste link lets the user pick the lifetime; the signed result has no `--expiry` ceiling.
       ...plainPasteLink ? { expiryChangeable: true } : {},
       ...permissions && options.reason ? { reason: options.reason } : {},
-      ...renewalLeaseSeconds === void 0 ? {} : { renewalLeaseSeconds }
+      ...renewalLeaseSeconds === void 0 ? {} : { renewalLeaseSeconds },
+      ...renewalPurpose === void 0 ? {} : { renewalPurpose }
     });
     seen.result = delegationData;
     let sanitizedSession;
@@ -48198,7 +48298,7 @@ import { CLI_NAME as CLI_NAME31 } from "@tinycloud/operations/cli-name";
 // src/auth/onboarding-handoff.ts
 import { createHash as createHash8 } from "crypto";
 import { extractSiweExpiration as extractSiweExpiration2 } from "@tinycloud/node-sdk";
-import { makePkhSpaceId as makePkhSpaceId2, pkhDid, principalDid, TERMINAL_DELEGATION_FACT } from "@tinycloud/sdk-core";
+import { makePkhSpaceId as makePkhSpaceId2, pkhDid, principalDid, TERMINAL_DELEGATION_FACT as TERMINAL_DELEGATION_FACT2 } from "@tinycloud/sdk-core";
 
 // ../share-sdk/dist/share-index.js
 init_links();
@@ -54612,7 +54712,7 @@ ${parentCid}`).slice(0, 32);
       const actions = resource === void 0 ? void 0 : proof.attenuation[resource];
       const caveats = actions?.[KV_GET];
       const expectedResource = `${normalizePkhIdentifier(space)}/kv/${key}`;
-      if (proof.issuer !== issuer || proof.audience !== audience || proof.proofs.length !== 1 || proof.proofs[0] !== parentCid || proof.expiresAt <= Math.floor(now / 1e3) || proof.expiresAt > maxExpiry || prepared.expiry.getTime() !== proof.expiresAt * 1e3 || proof.notBefore !== void 0 && proof.notBefore > Math.floor(now / 1e3) || Object.keys(proof.attenuation).length !== 1 || resource === void 0 || normalizePkhIdentifier(resource) !== expectedResource || actions === void 0 || Object.keys(actions).length !== 1 || JSON.stringify(caveats) !== "[{}]" || JSON.stringify(proof.facts) !== JSON.stringify([TERMINAL_DELEGATION_FACT])) {
+      if (proof.issuer !== issuer || proof.audience !== audience || proof.proofs.length !== 1 || proof.proofs[0] !== parentCid || proof.expiresAt <= Math.floor(now / 1e3) || proof.expiresAt > maxExpiry || prepared.expiry.getTime() !== proof.expiresAt * 1e3 || proof.notBefore !== void 0 && proof.notBefore > Math.floor(now / 1e3) || Object.keys(proof.attenuation).length !== 1 || resource === void 0 || normalizePkhIdentifier(resource) !== expectedResource || actions === void 0 || Object.keys(actions).length !== 1 || JSON.stringify(caveats) !== "[{}]" || JSON.stringify(proof.facts) !== JSON.stringify([TERMINAL_DELEGATION_FACT2])) {
         throw new Error("Unexpected handoff delegation authority");
       }
       handoff = { url: encodeLink(seed, ucan), expiresAt: prepared.expiry.toISOString() };
@@ -60626,6 +60726,10 @@ function shareCliError(error, operation = "publish") {
       { hint: error.revoked.length > 0 ? "Recipient access has already ended. Run the same command again to revoke the rest." : "Run the same command again." }
     );
   }
+  if (error instanceof ShareRenewalError) {
+    if (error.code === "invalid-request" || error.code === "lifetime-exceeds-cap") return new CLIError("INVALID_RENEW", error.message, 2);
+    return new CLIError("SHARE_NOT_RENEWABLE", error.message, 1, { hint: `Publish it again with \`${CLI_NAME36} share publish\`.` });
+  }
   if (error instanceof SharePublishAuthorityError) {
     const failure = error.failure;
     const profileName2 = "profileName" in failure ? failure.profileName : void 0;
@@ -60767,9 +60871,21 @@ function jsonOutput(options, command) {
 function relativeExpiryMs(value4) {
   return /^\d+(m|h|d|w)$/.test(value4) ? parseDuration(value4) : void 0;
 }
-function expires(value4) {
+function renewDuration(value4) {
+  let ms2;
   try {
-    return new Date(Date.now() + parseDuration(value4));
+    ms2 = parseDuration(value4);
+  } catch {
+    throw new CLIError("INVALID_RENEW", `Invalid --renew "${value4}". Use a duration such as 14d.`, 2);
+  }
+  if (!Number.isSafeInteger(ms2) || ms2 <= 0 || ms2 > SHARE_RENEWAL_MAX_MS) {
+    throw new CLIError("INVALID_RENEW", `--renew must be a duration of at most ${SHARE_RENEWAL_MAX_MS / 864e5} days (${SHARE_RENEWAL_MAX_MS / 864e5}d); nothing was shared`, 2);
+  }
+  return ms2;
+}
+function expires(value4, nowMs = Date.now()) {
+  try {
+    return new Date(nowMs + parseDuration(value4));
   } catch {
     throw new CLIError("INVALID_ARGUMENT", "invalid expiry duration", 2);
   }
@@ -60846,12 +60962,14 @@ function assertAggregateInputLimit(inputs, maxBytes, ceiling) {
 }
 function registerShareCommand(program) {
   const share = program.command("share").description("Publish and consume TinyCloud Share links");
-  share.command("publish <files...>").description("Publish one or more bounded files as a Share, or a folder with an index.html as one self-contained page (anyone links only)").option("--name <filename>", "Filename for stdin input, or the published .html name of a folder").option("--to <target>", "Share target", "anyone").option("--credential-descriptor <path>", "Email credential flow descriptor JSON").option("--issuer-did <did>", "Trusted email credential issuer DID").option("--issuer-kid <kid>", "Trusted email credential issuer key ID").option("--notify", "Email an exact-email recipient, or a domain mailbox on node 1.17.3+").option("--notify-to <address>", "Mailbox to invite for --to domain:<name> --notify (node 1.17.3+)").option("--expires <duration>", "Share lifetime").option("--max-bytes <bytes>", "Bound input bytes").option("--media-type <type>", "Media type for a single input").option("--action <actions...>", "Addressed permission: read, list, or edit").option("--prefix", "Publish multiple inputs beneath one addressed prefix").option("--binary", "Allow non-UTF-8 bearer content").option("--artifact <id>", 'Publish as the next write-once version of an artifact ("new" starts one); the share is pinned to that version').addOption(new Option("--ongoing").hideHelp()).option("--note <text>", "Note stored with the artifact version").option("--json", "Print versioned redacted JSON").option("--full-link", "Print the full self-contained link instead of a short link (addressed shares)").option("--viewer-origin <origin>", "Canonical HTTPS viewer origin", SHARE_ORIGIN2).action(async (files, options, command) => {
+  share.command("publish <files...>").description("Publish one or more bounded files as a Share, or a folder with an index.html as one self-contained page (anyone links only)").option("--name <filename>", "Filename for stdin input, or the published .html name of a folder").option("--to <target>", "Share target", "anyone").option("--credential-descriptor <path>", "Email credential flow descriptor JSON").option("--issuer-did <did>", "Trusted email credential issuer DID").option("--issuer-kid <kid>", "Trusted email credential issuer key ID").option("--notify", "Email an exact-email recipient, or a domain mailbox on node 1.17.3+").option("--notify-to <address>", "Mailbox to invite for --to domain:<name> --notify (node 1.17.3+)").option("--expires <duration>", "Share lifetime (default 7d)").option("--renew <duration>", "Opt in to renewal: for this long after publishing (at most 30d), `share renew <id>` issues a fresh link (anyone links only; off by default)").option("--max-bytes <bytes>", "Bound input bytes").option("--media-type <type>", "Media type for a single input").option("--action <actions...>", "Addressed permission: read, list, or edit").option("--prefix", "Publish multiple inputs beneath one addressed prefix").option("--binary", "Allow non-UTF-8 bearer content").option("--artifact <id>", 'Publish as the next write-once version of an artifact ("new" starts one); the share is pinned to that version').addOption(new Option("--ongoing").hideHelp()).option("--note <text>", "Note stored with the artifact version").option("--json", "Print versioned redacted JSON").option("--full-link", "Print the full self-contained link instead of a short link (addressed shares)").option("--viewer-origin <origin>", "Canonical HTTPS viewer origin", SHARE_ORIGIN2).action(async (files, options, command) => {
     try {
       const json = jsonOutput(options, command);
       if (options.ongoing === true) throw new CLIError("UNSUPPORTED_TARGET", ONGOING_UNAVAILABLE, 2);
       const target = parseShareTarget(options.to);
       if (target.kind === "email") throw new CLIError("UNAVAILABLE", "email-addressed shares are not available in this release; nothing was shared", 4);
+      const renewMs = options.renew === void 0 ? void 0 : renewDuration(options.renew);
+      if (renewMs !== void 0 && target.kind !== "bearer") throw new CLIError("INVALID_RENEW", "--renew is available only with --to anyone: an addressed share signs its expiry into its policy; nothing was shared", 2);
       const maxBytes = byteLimit(options.maxBytes);
       const ceiling = shareCeiling(target);
       if (files.length === 0 || files.includes("-") && files.length > 1) throw new CLIError("INVALID_ARGUMENT", "stdin must be the only publish input", 2);
@@ -60898,6 +61016,7 @@ function registerShareCommand(program) {
         throw new CLIError("INVALID_ARGUMENT", "--notify requires an email target, or a domain target with --notify-to on node 1.17.3+", 2);
       }
       if (notifyRecipient !== void 0) assertInvitationsAvailable("Nothing was shared and no invitation was sent.");
+      const nowMs = Date.now();
       const result = await publishTargetShare({
         source: inputs[0].bytes,
         filename: inputs[0].filename,
@@ -60907,12 +61026,14 @@ function registerShareCommand(program) {
         target,
         resourceKind: options.prefix || inputs.length > 1 ? "prefix" : "exact",
         actions,
-        expiresAt: expires(options.expires ?? "7d"),
+        expiresAt: expires(options.expires ?? "7d", nowMs),
+        now: () => nowMs,
         expiryWasExplicit: options.expires !== void 0,
         // The duration the user chose ("7d", or the default), so a rerun of the same choice resumes an open approval with its own absolute date.
         ...relativeExpiryMs(options.expires ?? "7d") === void 0 ? {} : { expiresInMs: relativeExpiryMs(options.expires ?? "7d") },
         origin: options.viewerOrigin,
         ...maxBytes === void 0 ? {} : { maxBytes },
+        ...renewMs === void 0 ? {} : { renewMs },
         notify: options.notify === true,
         // The artifact request rides on the adapter call rather than through `publishTargetShare`, whose code is part of
         // the browser bundles (the web-sdk size ceiling counts every byte it carries).
@@ -61047,6 +61168,31 @@ function registerShareCommand(program) {
       const output2 = await writeShareOutput(options.output ?? ".", result.metadata.display.filename ?? "share.md", result.bytes, options.force === true);
       if (json) receiveJson(result, output2);
       else receiveHuman(output2);
+    } catch (error) {
+      return handleError(shareCliError(error));
+    }
+  });
+  share.command("renew <id>").description("Issue a fresh link for a share published with --renew; only its sharer can, and the old link still ends at its own expiry").option("--expires <duration>", "How long the new link lasts (default: the share's first lifetime, within its renewal window)").option("--json", "Print versioned redacted JSON").action(async (id, options, command) => {
+    try {
+      const json = jsonOutput(options, command);
+      if (shareServices.records === void 0) throw new CLIError("AUTH_REQUIRED", "sender history storage is not configured", 3);
+      if (shareServices.renewBearer === void 0) throw new CLIError("AUTH_REQUIRED", "share renewal authority is not configured", 3);
+      const record5 = await shareServices.records.get(id);
+      if (record5 === void 0) throw new CLIError("NOT_FOUND", `no share ${id} in sender history`, 1);
+      const renewed = await shareServices.renewBearer(record5, options.expires === void 0 ? void 0 : expires(options.expires));
+      let history2 = { recorded: true };
+      try {
+        await shareServices.records.put(renewed.record);
+      } catch (error) {
+        history2 = { recorded: false, reason: shareHistoryReason(error) };
+        process.stderr.write(`Warning: the share was renewed but the new link was not recorded in sender history (${history2.reason}). Keep share ID ${renewed.record.shareId}.
+`);
+      }
+      if (renewed.expiryClamped) process.stderr.write(`Share expiry clamped to session expiry (${renewed.record.expiresAt}).
+`);
+      if (json) {
+        writeJson2({ protocol: "tinycloud-share", version: 1, shareId: renewed.record.shareId, renewedFrom: record5.shareId, expiresAt: renewed.record.expiresAt, renewUntil: renewed.record.renewal?.renewUntil, expiryClamped: renewed.expiryClamped, history: history2 });
+      } else publishHuman(renewed.record.link);
     } catch (error) {
       return handleError(shareCliError(error));
     }

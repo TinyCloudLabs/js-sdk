@@ -10,7 +10,9 @@ import {
   type RuntimeDelegationActivator,
   type TinyCloudNode,
 } from "@tinycloud/node-sdk";
-import { signLocationRecordV2, type PermissionEntry } from "@tinycloud/sdk-core";
+import { parseSignedSiweCacao, signLocationRecordV2, type PermissionEntry } from "@tinycloud/sdk-core";
+import { SiweMessage } from "siwe";
+import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 
 import { canonicalizeCapabilities } from "../authority.js";
@@ -19,6 +21,7 @@ import type {
   RuntimeOperationContext,
 } from "../contract.js";
 import { createInvocationRuntime } from "../runtime.js";
+import { operationSpaceResolver, replayStoredDelegation } from "../delegation-binding.js";
 import { invokeOperation } from "../invoke.js";
 import { createSafeOperationDiagnostic } from "../redaction.js";
 import * as registry from "../registry.js";
@@ -679,6 +682,114 @@ test("a request-bound re-import binds a SIWE delegation stored without its reque
     expect(records[0]).toMatchObject({ authorityRequest: { requestId } });
     expect((await runtimeContext(fixture.profile)).runtime.granted).toContainEqual(SIGNED_LOGIN_GRANT);
   } finally {
+    fixture.hermetic.stop();
+  }
+});
+
+/** Canonical DAG-CBOR for the strings, small integers, byte strings, arrays and maps a CACAO holds. */
+function canonicalCbor(value: unknown): Buffer {
+  const head = (major: number, length: number): Buffer => {
+    if (length < 24) return Buffer.from([(major << 5) | length]);
+    if (length < 0x100) return Buffer.from([(major << 5) | 24, length]);
+    const bytes = Buffer.alloc(length < 0x10000 ? 3 : 5);
+    bytes[0] = (major << 5) | (length < 0x10000 ? 25 : 26);
+    if (length < 0x10000) bytes.writeUInt16BE(length, 1); else bytes.writeUInt32BE(length, 1);
+    return bytes;
+  };
+  if (typeof value === "number") return head(0, value);
+  if (typeof value === "string") {
+    const bytes = Buffer.from(value, "utf8");
+    return Buffer.concat([head(3, bytes.length), bytes]);
+  }
+  if (value instanceof Uint8Array) return Buffer.concat([head(2, value.length), value]);
+  if (Array.isArray(value)) return Buffer.concat([head(4, value.length), ...value.map(canonicalCbor)]);
+  if (typeof value !== "object" || value === null) throw new Error("Unsupported CBOR value.");
+  const entries = Object.entries(value).sort(([left], [right]) =>
+    left.length - right.length || (left < right ? -1 : left > right ? 1 : 0));
+  return Buffer.concat([head(5, entries.length), ...entries.flatMap(([key, item]) => [canonicalCbor(key), canonicalCbor(item)])]);
+}
+
+/** An owner-signed renewal lease on `cid` for a renewer, in the shape OpenKey returns with an approval (TC-4600). */
+async function ownerRenewal(ownerPrivateKey: string, cid: string) {
+  const owner = privateKeyToAccount(`0x${ownerPrivateKey.replace(/^0x/, "")}`);
+  const renewerDid = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
+  const target = `urn:cid:${cid}`;
+  const recap = JSON.stringify({ att: { [target]: { "tinycloud.delegation/renew": [{}] } }, prf: [] });
+  const issuedAt = new Date(Date.now() - 1000).toISOString();
+  const expirationTime = new Date(Math.floor((Date.now() + 30 * 86_400_000) / 1000) * 1000).toISOString();
+  const statement = `I further authorize the stated URI to perform the following actions on my behalf: (1) 'tinycloud.delegation': 'renew' for '${target}'.`;
+  const resources = [`urn:recap:${Buffer.from(recap).toString("base64url")}`];
+  const message = new SiweMessage({ domain: "openkey.test", address: owner.address, uri: renewerDid, version: "1", chainId: 1,
+    nonce: "tc4600lease", issuedAt, expirationTime, statement, resources }).prepareMessage();
+  const signature = await owner.signMessage({ message });
+  const leaseAuthorization = canonicalCbor({
+    h: { t: "eip4361" },
+    p: { domain: "openkey.test", iss: `did:pkh:eip155:1:${owner.address}`, aud: renewerDid, version: 1, nonce: "tc4600lease",
+      iat: issuedAt, exp: expirationTime, statement, resources },
+    s: { t: "eip191", s: new Uint8Array(Buffer.from(signature.slice(2), "hex")) },
+  }).toString("base64url");
+  const lease = await parseSignedSiweCacao(leaseAuthorization);
+  return {
+    version: 1 as const,
+    approvedLeaseLifetimeSeconds: 30 * 86_400,
+    approvedAt: new Date().toISOString(),
+    receipt: {
+      originalCid: cid,
+      leaseCid: lease.cid,
+      leaseAuthorization,
+      leaseExpiresAt: new Date(lease.expiresAt!).toISOString(),
+      leaseGeneration: 1,
+      nodeIdentity: { nodeDid: renewerDid, renewerDid, renewerPublicKey: "A".repeat(43), renewerEpoch: 0 },
+    },
+  };
+}
+
+test("import stores an owner renewal lease on exactly the imported grant, and refuses a lease on another grant", async () => {
+  const fixture = ownerAuthFixture(await createAuthRuntimeFixture());
+  try {
+    const runtime = await runtimeContext(fixture.profile);
+    const delegation = await signedLoginDelegation(fixture, runtime);
+    const other = await signedLoginDelegation(fixture, runtime);
+    const requested = [{
+      service: "tinycloud.kv",
+      space: fixture.hermetic.ownerRestorableSession.spaceId,
+      path: "agents/demo/settings",
+      actions: ["tinycloud.kv/get"],
+    }];
+    const foreign = await ownerRenewal(fixture.hermetic.ownerPrivateKey, other.cid);
+    const refused = await importDefinition().execute(runtime, {
+      ...importArtifact(await storeLegacyRequest(fixture, requested), delegation),
+      renewal: { ...foreign, receipt: { ...foreign.receipt, originalCid: delegation.cid } },
+    });
+    expect(refused).toMatchObject({ status: "error", error: { code: "DELEGATION_ARTIFACT_INVALID" } });
+    expect(await readAdditionalDelegations(fixture.profile)).toEqual([]);
+
+    const renewal = await ownerRenewal(fixture.hermetic.ownerPrivateKey, delegation.cid);
+    const imported = await importDefinition().execute(runtime, {
+      ...importArtifact(await storeLegacyRequest(fixture, requested), delegation),
+      renewal,
+    });
+    expect(imported).toMatchObject({ status: "ok", output: { cid: delegation.cid } });
+    const records = await readAdditionalDelegations<Record<string, unknown>>(fixture.profile);
+    expect(records).toHaveLength(1);
+    expect(records[0]!.renewal).toEqual(renewal);
+    // While the grant's signed term lasts, the lease changes nothing: the next runtime installs it as usual.
+    expect((await runtimeContext(fixture.profile)).runtime.granted).toContainEqual(SIGNED_LOGIN_GRANT);
+    // Past it, the grant is installed only through a node-verified renewal; a runtime that cannot verify one leaves it
+    // expired, without reporting the stored grant as broken.
+    const install = spyOn(runtime.runtime.node as RuntimeDelegationActivator, "useRuntimeDelegation");
+    try {
+      setSystemTime(delegation.expiry.getTime() + 1000);
+      expect(await replayStoredDelegation(runtime.runtime.node as RuntimeDelegationActivator, records[0], {
+        host: fixture.hermetic.host,
+        resolveSpace: operationSpaceResolver(runtime.runtime.node, runtime.summary.space),
+      })).toEqual({ status: "not-replayed" });
+      expect(install).not.toHaveBeenCalled();
+    } finally {
+      install.mockRestore();
+    }
+  } finally {
+    setSystemTime();
     fixture.hermetic.stop();
   }
 });

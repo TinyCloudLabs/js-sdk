@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { ed25519 } from "@noble/curves/ed25519";
 import { didKeyFromEd25519PublicKey, fromBase64Url, verifyCompactUcanAuthorization } from "@tinycloud/share-envelope";
 import { APPLICATIONS, DAY, fakeOwner, rejects } from "./support/fake-owner.js";
-import { parseNativeShareUrl } from "../src/index.js";
+import { parseNativeShareUrl, TERMINAL_DELEGATION_FACT } from "../src/index.js";
 import { ShareRoot, publishRootBearerLink, revokeRootBearerLink } from "../src/share-root-entry.js";
 
 const NODE = "https://node.example";
@@ -58,6 +58,9 @@ describe("publishRootBearerLink", () => {
     expect(ucan.payload.att).toEqual({ [`${APPLICATIONS}/kv/${PATH}`]: { "tinycloud.kv/get": [{}] } });
     expect(new Date(data.delegation.expiry).getTime()).toBe(link.expiresAt.getTime());
     expect(node.delegated).toEqual([data.delegation.authHeader]);
+    // TC-4600: the link delegation is terminal; the viewer never re-delegates it.
+    expect(ucan.payload.fct).toEqual([TERMINAL_DELEGATION_FACT]);
+    expect(data.delegation.allowSubDelegation).toBe(false);
   });
 
   it("refuses broader paths, longer expiries and bad viewer origins before touching the Node or the wallet", async () => {

@@ -554,7 +554,9 @@ export const GenerateShareParamsSchema = z.object({
   /**
    * Whether the recipient may re-delegate the share. Default `true`.
    * `false` issues a terminal delegation: the node refuses onward `/delegate`.
-   * Without a session-key delegation that covers the path, `false` fails with PERMISSION_DENIED.
+   * Without a session-key delegation that covers the path, `false` asks `onRootDelegationNeeded` for a root to a
+   * one-use intermediate key, which signs the terminal delegation to the share key (client-side signing only);
+   * without either it fails with PERMISSION_DENIED.
    * Receive such a share with `receive(link, { autoSubdelegate: false })`; the default auto-subdelegation is refused for it.
    */
   allowSubDelegation: z.boolean().optional(),
