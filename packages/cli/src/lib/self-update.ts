@@ -16,20 +16,10 @@ import { checkForUpdate, compareVersionStrings, isAutoUpdateEnabled, selectUpdat
 import { acquireInstallLock, type InstallLock } from "./install-lock.js";
 import { bunGlobalModules, recordInstallKind, verifyInstallKind, type GlobalRoots } from "./install-kind.js";
 import { resolveNpm } from "./npm-command.js";
-import {
-  checkResolvedAgainstShrinkwrap,
-  lockedPackages,
-  npmRegistry,
-  packageUrlPath,
-  REGISTRY,
-  releaseShrinkwrap,
-  sigstoreVerifier,
-  VerificationError,
-  verifyCliRelease,
-  verifyStagedTree,
-  type BundleVerifier,
-  type ReleaseRegistry,
-  type VerificationCode,
+import type {
+  BundleVerifier,
+  ReleaseRegistry,
+  VerificationCode,
 } from "./provenance.js";
 import {
   activeVersion,
@@ -235,6 +225,14 @@ function livePointer(deps: UpdaterDeps): Pointer | null {
  */
 export async function prepareVersion(deps: UpdaterDeps, version: string, from: string): Promise<string[]> {
   if (version === deps.base.version || isVerified(deps.root, version)) return [];
+  const {
+    VerificationError,
+    checkResolvedAgainstShrinkwrap,
+    lockedPackages,
+    releaseShrinkwrap,
+    verifyCliRelease,
+    verifyStagedTree,
+  } = await import("./provenance.js");
   const refused = (error: unknown) => new UpdateStop(error instanceof VerificationError
     ? { status: "refused", reason: error.code, from, to: version, detail: error.message }
     : { status: "refused", reason: /\b404\b/.test(String((error as Error).message)) ? "VERSION_NOT_FOUND" : "REGISTRY_UNAVAILABLE", from, to: version });
@@ -778,7 +776,32 @@ export function systemGlobalRoots(env: NodeJS.ProcessEnv = process.env): GlobalR
 /** The production updater for the global install `install`, its versions root included. */
 export function defaultUpdater(install: BaseInstall & { root: string }, log: (line: string) => void, fetchedTags?: Record<string, string>): UpdaterDeps {
   const { root, ...base } = install;
-  const deps = productionDeps(root, base, npmRegistry(), sigstoreVerifier(join(root, ".tuf")), log, fetchedTags);
+  let cachedProvenance: Promise<typeof import("./provenance.js")> | undefined;
+  const loadProvenance = () => (cachedProvenance ??= import("./provenance.js"));
+  let cachedVerifier: BundleVerifier | undefined;
+  const verifyBundle: BundleVerifier = async (bundle) => {
+    if (!cachedVerifier) {
+      const { sigstoreVerifier } = await loadProvenance();
+      cachedVerifier = sigstoreVerifier(join(root, ".tuf"));
+    }
+    return cachedVerifier(bundle);
+  };
+  let cachedRegistry: ReleaseRegistry | undefined;
+  const getRegistry = async (): Promise<ReleaseRegistry> => {
+    if (!cachedRegistry) {
+      const { npmRegistry } = await loadProvenance();
+      cachedRegistry = npmRegistry();
+    }
+    return cachedRegistry;
+  };
+  const lazyRegistry: ReleaseRegistry = {
+    manifest: async (name, ver) => (await getRegistry()).manifest(name, ver),
+    attestations: async (name, ver) => (await getRegistry()).attestations(name, ver),
+    keys: async () => (await getRegistry()).keys(),
+    publishedAt: async (name, ver) => (await getRegistry()).publishedAt(name, ver),
+    tarball: async (name, ver) => (await getRegistry()).tarball(name, ver),
+  };
+  const deps = productionDeps(root, base, lazyRegistry, verifyBundle, log, fetchedTags);
   // sigstore needs a runtime that can verify its signatures (runtimeRefusal).
   return process.versions.bun !== undefined ? { ...deps, bunVersion: process.versions.bun } : deps;
 }
@@ -809,6 +832,7 @@ export function productionDeps(
       tarball: (name, version) => registry.tarball(name, version),
       async distTags() {
         if (fetchedTags) return fetchedTags;
+        const { REGISTRY, packageUrlPath } = await import("./provenance.js");
         const response = await fetch(`${REGISTRY}/-/package/${packageUrlPath(CLI_PACKAGE)}/dist-tags`, { signal: AbortSignal.timeout(30_000) });
         if (!response.ok) throw new Error(`dist-tags returned ${response.status}`);
         const tags = stringEntries(await response.json());
@@ -818,6 +842,7 @@ export function productionDeps(
     },
     verifyBundle,
     async resolve(directory, version) {
+      const { REGISTRY } = await import("./provenance.js");
       writeFileAtomic(join(directory, "package.json"), `${JSON.stringify({ private: true, dependencies: { [CLI_PACKAGE]: version } })}\n`);
       const result = await runNpm([
         "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund", "--registry", `${REGISTRY}/`,
@@ -825,6 +850,7 @@ export function productionDeps(
       if (result.code !== 0) throw new Error(`npm install --package-lock-only exited ${result.code}: ${result.stderr.trim().split("\n").slice(-3).join(" ")}`);
     },
     async install(directory) {
+      const { REGISTRY } = await import("./provenance.js");
       const result = await runNpm(["ci", "--ignore-scripts", "--no-audit", "--no-fund", "--registry", `${REGISTRY}/`], directory, 15 * 60 * 1000);
       if (result.code !== 0) throw new Error(`npm ci exited ${result.code}: ${result.stderr.trim().split("\n").slice(-3).join(" ")}`);
     },
