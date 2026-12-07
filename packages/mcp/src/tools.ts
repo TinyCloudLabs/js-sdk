@@ -11,6 +11,9 @@ import { logToolCall } from "./logging.js";
 import { toMcpJsonSchema } from "./schemas.js";
 import { rateLimitedToolResult, type RateRefusal } from "./rate-limit.js";
 
+/** Repeats of one call after refused stored grants are dropped; the last result is returned as it is. */
+export const MAX_GRANT_REPEATS = 16;
+
 export const TOOL_NAMES = [
   "tinycloud_status",
   "tinycloud_auth_status",
@@ -58,6 +61,12 @@ export interface McpStartupSelection {
   readonly beforeOperation?: () => Promise<void>;
   /** Refuse a call before it runs when its caller is over a rate limit (hosted only). */
   readonly rateLimit?: (tool: { readonly name: ToolName; readonly destructive: boolean }) => RateRefusal | undefined;
+  /**
+   * Called with each operation result: forgets a stored grant the node refused as revoked and answers true when
+   * the call should run again on the grants that remain (hosted native tenants only). The repeat runs the whole
+   * operation again, which is safe only because a node's revoked refusal arrives before any write of that operation.
+   */
+  readonly dropRefusedGrant?: (result: unknown) => Promise<boolean>;
   /** Hosted transports may attach a browser approval URL to canonical results. */
   readonly transformOperationResult?: (result: unknown, invocation: McpOperationInvocation, acceptedNodeInvocation: boolean) => Promise<unknown>;
   /** Repeat each tool's title as `annotations.title`, for a directory that takes the listing name from there. */
@@ -495,13 +504,21 @@ export function registerTinyCloudTools(
             : catalogAppRefusal(binding, selection.profile, input);
           if (projected === undefined) {
             await selection.beforeOperation?.();
-            const result = await invokeOperation(
+            const run = () => invokeOperation(
               binding.operationId,
               binding.operationVersion,
               invocationTargetForMcp(selection),
               input,
               metrics,
             );
+            let result = await run();
+            for (let repeats = 0; repeats < MAX_GRANT_REPEATS; repeats += 1) {
+              const refused = refusedGrantCid(result);
+              if (!(await selection.dropRefusedGrant?.(result))) break;
+              result = await run();
+              // The same grant refused again: a second drop would change nothing.
+              if (refusedGrantCid(result) === refused) break;
+            }
             projected = selection.transformOperationResult === undefined
               ? result
               : await selection.transformOperationResult(result, {
@@ -537,6 +554,14 @@ function outcomeCode(result: McpToolResult["structuredContent"]): string {
   if (output?.outcome === "COPY_PARTIAL") return "COPY_PARTIAL";
   if (Array.isArray(output?.ops) && output.ops.some((op) => op.outcome !== "ok")) return "PARTIAL";
   return "ok";
+}
+
+/** The CID a node refused as revoked in an operation result (`error.details.revokedCid`), if it names one. */
+function refusedGrantCid(result: unknown): string | undefined {
+  const error = typeof result === "object" && result !== null ? (result as { error?: unknown }).error : undefined;
+  const details = typeof error === "object" && error !== null ? (error as { details?: unknown }).details : undefined;
+  const cid = typeof details === "object" && details !== null ? (details as { revokedCid?: unknown }).revokedCid : undefined;
+  return typeof cid === "string" ? cid : undefined;
 }
 
 export function toolBindingsForTest(): readonly ToolBinding[] {
