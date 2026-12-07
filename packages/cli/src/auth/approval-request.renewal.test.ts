@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Command } from "commander";
 import { ed25519 } from "@noble/curves/ed25519";
 import { bases } from "multiformats/basics";
-import { SiweMessage } from "siwe";
+import { SiweMessage } from "@tinycloud/sdk-core";
 import { NodeWasmBindings, PrivateKeySigner } from "@tinycloud/node-sdk";
 import { parseSignedSiweCacao } from "@tinycloud/sdk-core";
 import { admitOwnerRenewalLease } from "@tinycloud/sdk-core/delegations/renewal";

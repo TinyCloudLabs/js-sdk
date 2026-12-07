@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { SiweMessage } from "siwe";
+import { SiweMessage } from "../siwe";
 import { privateKeyToAccount } from "viem/accounts";
 import { encodeDagCbor, parseSignedSiweCacao } from "./cacao";
 import fixture from "../../test-fixtures/siwe-cacao/owner-share.json";

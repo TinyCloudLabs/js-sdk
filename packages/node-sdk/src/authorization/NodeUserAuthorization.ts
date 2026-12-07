@@ -1,6 +1,6 @@
 import { EventEmitter } from "events";
 import { createHash } from "node:crypto";
-import { SiweMessage } from "siwe";
+import { SiweMessage } from "@tinycloud/sdk-core";
 import {
   IUserAuthorization,
   ISigner,

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { SiweMessage } from 'siwe';
+import { SiweMessage } from "@tinycloud/sdk-core";
 import { privateKeyToAccount } from 'viem/accounts';
 import { encodeDagCbor } from '../../sdk-core/src/delegations/cacao';
 import { parseSignedSiweCacao } from '@tinycloud/sdk-core';

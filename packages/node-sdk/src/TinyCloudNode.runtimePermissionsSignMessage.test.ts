@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
-import { SiweMessage } from "siwe";
+import { SiweMessage } from "@tinycloud/sdk-core";
 import type { IWasmBindings, ISigner, ISessionManager } from "@tinycloud/sdk-core";
 import { TinyCloudNode } from "./TinyCloudNode";
 import { PrivateKeySigner } from "./signers/PrivateKeySigner";

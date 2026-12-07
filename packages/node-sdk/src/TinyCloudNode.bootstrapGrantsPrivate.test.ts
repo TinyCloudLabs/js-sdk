@@ -1,7 +1,7 @@
 import "../../operations/test-support/test-bootstrap.mjs";
 import { afterEach, describe, expect, test } from "bun:test";
 import { ServiceContext, bootstrapSteps, type BootstrapStep, type ServiceSession } from "@tinycloud/sdk-core";
-import { SiweMessage } from "siwe";
+import { SiweMessage } from "@tinycloud/sdk-core";
 import { TinyCloudNode } from "./TinyCloudNode";
 
 // TC-3443: a bootstrap grant belongs to its bootstrap attempt alone. Public

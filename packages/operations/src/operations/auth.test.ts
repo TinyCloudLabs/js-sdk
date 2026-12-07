@@ -11,7 +11,7 @@ import {
   type TinyCloudNode,
 } from "@tinycloud/node-sdk";
 import { parseSignedSiweCacao, signLocationRecordV2, type PermissionEntry } from "@tinycloud/sdk-core";
-import { SiweMessage } from "siwe";
+import { SiweMessage } from "@tinycloud/sdk-core";
 import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 

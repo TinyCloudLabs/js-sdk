@@ -5,7 +5,7 @@ import { NodeWasmBindings } from "../NodeWasmBindings";
 import { PrivateKeySigner } from "../signers/PrivateKeySigner";
 import { MemorySessionStorage } from "../storage/MemorySessionStorage";
 import { unregisteredLocationRegistryResponse } from "../test-support/unregistered-location-registry";
-import { SiweMessage } from "siwe";
+import { SiweMessage } from "@tinycloud/sdk-core";
 
 const registry = "https://registry.openkey-identity.test";
 const owner = new PrivateKeySigner("1".padStart(64, "0"));
