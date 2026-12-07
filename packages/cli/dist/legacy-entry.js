@@ -20865,6 +20865,15 @@ async function post2(entry, action, signingKey, timeoutMs = 1e4) {
 async function throwRemoteError(profile, entry, response, action) {
   const body = await response.clone().json().catch(() => null);
   const code6 = typeof body?.code === "string" ? body.code : "";
+  if (code6 === "expired_request" && body?.status === "denied") {
+    await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
+    throw new CLIError(
+      "APPROVAL_REQUEST_DECLINED",
+      `The owner declined the OpenKey approval request for profile "${profile}". Nothing was shared and no session was saved.`,
+      ExitCode.PERMISSION_DENIED,
+      { hint: `If the owner changes their mind, run ${safeRerunPhrase()} to create a new approval link.` }
+    );
+  }
   if (code6 === "expired_request") {
     throw await expiredRequest(profile, entry, true);
   }
@@ -37084,6 +37093,136 @@ init_constants();
 init_raw_encryption();
 init_errors();
 init_scoped_login();
+
+// src/auth/sensitive-renewal.ts
+init_manifest();
+init_space();
+var KV_SERVICES = /* @__PURE__ */ new Set(["tinycloud.kv", "kv"]);
+var SQL_SERVICES = /* @__PURE__ */ new Set(["tinycloud.sql", "sql"]);
+var CAPABILITY_SERVICES = /* @__PURE__ */ new Set(["tinycloud.capabilities", "capabilities"]);
+var SECRETS_SERVICES = /* @__PURE__ */ new Set(["tinycloud.secrets", "secrets"]);
+var ENCRYPTION_SERVICES = /* @__PURE__ */ new Set(["tinycloud.encryption", "encryption"]);
+var MUTATION_VERBS = /* @__PURE__ */ new Set(["put", "post", "write", "delete", "del", "admin", "grant", "revoke", "update", "create"]);
+var KV_VERBS = /* @__PURE__ */ new Set(["get", "list", "metadata", "put", "del", "delete", "sync", "retain"]);
+var SQL_DATABASE_VERBS = /* @__PURE__ */ new Set(["read", "select", "write", "schema"]);
+var SECRETS_KNOWN_VERBS = /* @__PURE__ */ new Set(["read", "get", ...MUTATION_VERBS, "list", "metadata"]);
+var WHOLE_VAULT_PATHS = /* @__PURE__ */ new Set(["", "vault", "vault/", "vault/secrets", "vault/secrets/", "secrets", "secrets/"]);
+var verbOf = (action) => action.includes("/") ? action.slice(action.indexOf("/") + 1) : action;
+var allVerbsIn = (actions, allowed) => actions.length > 0 && actions.every((action) => allowed.has(verbOf(action)));
+var isMetadataOnlyAccess = (actions) => actions.length > 0 && actions.every((action) => ["list", "metadata"].includes(verbOf(action)));
+var KEY_RESOURCE_PREFIX = "urn:tinycloud:encryption:";
+var OWNER = "did:[a-z0-9]+:[A-Za-z0-9._:-]+";
+var NETWORK = "[a-z0-9][a-z0-9-]*";
+var SEGMENT = "[a-z0-9][a-z0-9._-]{0,63}";
+var BARE_NETWORK_RE = new RegExp(`^(${OWNER}):(${NETWORK})$`);
+var KEY_RE = new RegExp(`^(${OWNER}):(${NETWORK})/(${SEGMENT}(?:/${SEGMENT}){0,7})$`);
+function parseEncryptionResource2(uri) {
+  if (!uri.startsWith(KEY_RESOURCE_PREFIX)) return null;
+  const body = uri.slice(KEY_RESOURCE_PREFIX.length);
+  if (!body.includes("/")) {
+    const bare = BARE_NETWORK_RE.exec(body);
+    return bare === null ? null : { kind: "network", ownerDid: bare[1], network: bare[2] };
+  }
+  const isPrefix = body.endsWith("/");
+  const keyed = KEY_RE.exec(isPrefix ? body.slice(0, -1) : body);
+  if (keyed === null || keyed[3].length > 255) return null;
+  return { kind: isPrefix ? "prefix" : "key", ownerDid: keyed[1], network: keyed[2], keyPath: isPrefix ? `${keyed[3]}/` : keyed[3] };
+}
+function encryptionResourceOfEntry(entry) {
+  const candidates = entry.path.length > 0 ? [entry.path, `${entry.space}/${entry.path}`] : [entry.space];
+  return candidates.find((value4) => value4.slice(0, KEY_RESOURCE_PREFIX.length).toLowerCase() === KEY_RESOURCE_PREFIX) ?? null;
+}
+function entryVerdict(entry) {
+  const resource = encryptionResourceOfEntry(entry);
+  const encryption = resource !== null || ENCRYPTION_SERVICES.has(entry.service) || entry.actions.some((action) => action.toLowerCase().startsWith("tinycloud.encryption/"));
+  if (!encryption) return "none";
+  const parsed = resource === null ? null : parseEncryptionResource2(resource);
+  if (parsed === null) return "unreadable";
+  if (parsed.kind === "network") return entry.actions.some((action) => ["decrypt", "*"].includes(verbOf(action).toLowerCase())) ? "confirm" : "none";
+  return parsed.keyPath.startsWith("secrets/") ? "confirm" : "none";
+}
+var isSecretsSpace = (space) => space === "secrets" || /:secrets(?:\/|$)/.test(space) || /:secrets:/.test(space);
+var isSecretsPath = (path) => path.startsWith("vault/secrets/") || path.startsWith("secrets/") || path === "vault/secrets" || path === "secrets";
+function reachesSecretDataOrDecryption(entry) {
+  const { service, space, path, actions } = entry;
+  const mutating = actions.some((action) => MUTATION_VERBS.has(verbOf(action)) || verbOf(action) === "schema");
+  const metadataOnly = isMetadataOnlyAccess(actions);
+  if (isSecretsSpace(space) && (KV_SERVICES.has(service) || SQL_SERVICES.has(service))) {
+    const known = allVerbsIn(actions, KV_SERVICES.has(service) ? KV_VERBS : SQL_DATABASE_VERBS);
+    return !known || mutating || !metadataOnly;
+  }
+  if (KV_SERVICES.has(service) && allVerbsIn(actions, KV_VERBS) && isSecretsPath(path)) {
+    return mutating || !metadataOnly;
+  }
+  if (SECRETS_SERVICES.has(service)) {
+    return mutating || actions.some((action) => !SECRETS_KNOWN_VERBS.has(verbOf(action))) || !metadataOnly;
+  }
+  if (ENCRYPTION_SERVICES.has(service)) return actions.some((action) => ["decrypt", "unwrap"].includes(verbOf(action).toLowerCase()));
+  if (isSecretsSpace(space)) {
+    return !(CAPABILITY_SERVICES.has(service) && actions.length > 0 && actions.every((action) => ["tinycloud.capabilities/read", "capabilities/read"].includes(action)));
+  }
+  return false;
+}
+function encryptionUrn(entry) {
+  if (!ENCRYPTION_SERVICES.has(entry.service)) return { kind: "none" };
+  const inSpace = entry.space.startsWith(KEY_RESOURCE_PREFIX);
+  const inPath = entry.path.startsWith(KEY_RESOURCE_PREFIX);
+  if (!inSpace && !inPath) return { kind: "none" };
+  const shapeOk = inSpace && !inPath || inPath && !inSpace && entry.space === "encryption";
+  const parsed = shapeOk ? parseEncryptionResource2(inSpace ? entry.space : entry.path) : null;
+  if (parsed === null) return { kind: "invalid" };
+  if (inSpace && entry.path !== "" && parsed.kind !== "network") return { kind: "invalid" };
+  return { kind: "urn", parsed };
+}
+function isOwnShareFolder(entry, ownerDid) {
+  if (ownerDid === void 0) return false;
+  const view = encryptionUrn(entry);
+  if (view.kind !== "urn" || view.parsed.kind !== "prefix") return false;
+  const { parsed } = view;
+  return normalizePkhIdentifier(parsed.ownerDid) === normalizePkhIdentifier(ownerDid) && parsed.network === "default" && parsed.keyPath.startsWith("share/");
+}
+var coversManySecrets = (parsed) => parsed.network === "default" && (parsed.kind === "prefix" ? parsed.keyPath.toLowerCase().startsWith("secrets/") : parsed.keyPath.toLowerCase() === "secrets");
+function isBroadOnce(entry, ownerDid, serviceMismatch) {
+  if (!reachesSecretDataOrDecryption(entry)) return false;
+  if (serviceMismatch) return true;
+  if (ENCRYPTION_SERVICES.has(entry.service)) {
+    const view = encryptionUrn(entry);
+    if (view.kind !== "urn") return true;
+    const { parsed } = view;
+    if (parsed.kind === "network") return true;
+    if (parsed.kind === "key") return coversManySecrets(parsed);
+    if (isOwnShareFolder(entry, ownerDid)) return false;
+    const segments = parsed.keyPath.slice(0, -1).split("/");
+    return segments.length < 2 || segments[0] !== "apps";
+  }
+  const known = SQL_SERVICES.has(entry.service) ? SQL_DATABASE_VERBS : KV_SERVICES.has(entry.service) ? KV_VERBS : SECRETS_SERVICES.has(entry.service) ? SECRETS_KNOWN_VERBS : null;
+  if (known === null) return true;
+  if (entry.actions.some((action) => !known.has(verbOf(action)))) return true;
+  return !SQL_SERVICES.has(entry.service) && WHOLE_VAULT_PATHS.has(entry.path);
+}
+function hasServiceMismatch(entry) {
+  const bare = (service) => service.replace(/^tinycloud\./, "");
+  return entry.actions.some((action) => action.includes("/") && bare(action.slice(0, action.indexOf("/"))) !== bare(entry.service));
+}
+function renewalNeedsSensitiveConfirm(permissions, ownerDid) {
+  for (const permission2 of permissions) {
+    let expanded;
+    try {
+      expanded = expandPermissionEntry(permission2);
+    } catch {
+      return true;
+    }
+    for (const { service, space, path, actions } of expanded) {
+      const entry = { service, space: space ?? "", path, actions };
+      const mismatch = hasServiceMismatch(entry);
+      if (mismatch || isBroadOnce(entry, ownerDid, mismatch)) return true;
+      if (!isOwnShareFolder(entry, ownerDid) && (reachesSecretDataOrDecryption(entry) || entryVerdict(entry) !== "none")) return true;
+    }
+  }
+  return false;
+}
+
+// src/auth/renewal-lease.ts
 var DEFAULT_RENEWAL_LEASE_SECONDS = 90 * 86400;
 var MAX_RENEWAL_LEASE_SECONDS = 365 * 86400;
 var SENSITIVE_MAX_RENEWAL_LEASE_SECONDS = 30 * 86400;
@@ -37113,11 +37252,14 @@ function parseRenewOption(value4) {
   }
   return seconds;
 }
-function renewalChoiceFor(choice, permissions) {
-  if (!withoutDefaultRenewal(permissions)) return choice;
+function renewalIsSensitive(permissions, ownerDid) {
+  return withoutDefaultRenewal(permissions) || renewalNeedsSensitiveConfirm(permissions, ownerDid);
+}
+function renewalChoiceFor(choice, permissions, ownerDid) {
+  if (!renewalIsSensitive(permissions, ownerDid)) return choice;
   if (typeof choice === "number" && choice > SENSITIVE_MAX_RENEWAL_LEASE_SECONDS) {
     const days = SENSITIVE_MAX_RENEWAL_LEASE_SECONDS / 86400;
-    throw new CLIError("INVALID_RENEW", `--renew beside encryption or secrets permissions can be at most ${days} days (${days}d).`, ExitCode.USAGE_ERROR);
+    throw new CLIError("INVALID_RENEW", `--renew beside secrets, encryption or other sensitive permissions can be at most ${days} days (${days}d).`, ExitCode.USAGE_ERROR);
   }
   return choice ?? false;
 }
@@ -39051,7 +39193,7 @@ async function finishProfileLogout(ctx, options = {}) {
 function registerAuthCommand(program, options) {
   const auth = program.command("auth").description("Authentication management");
   registerAuthGrantsCommand(auth, { openKeyAcquisition: options?.openKeyAcquisition });
-  auth.command("login").description("Authenticate with TinyCloud").option("--device", "Approve on another device, such as a phone, through OpenKey. Needs a KV-scoped --manifest. It can ask for decrypt on the default network, which covers every encrypted item in it. Secrets and SQL need browser or --paste login.").option("--paste", "Use manual paste mode; OpenKey return codes expire after 5 minutes").option("--no-popup", "Print the OpenKey URL without opening a browser").option("--method <method>", "Authentication method: local or openkey").option("--manifest <fileOrBase64>", `Request only this manifest's permissions (one space, plus raw encryption network entries); its \`secrets\` are left out and requested with \`${CLI_NAME21} auth request --grant --manifest <m> --secrets-only\`; ${SHARE_PUBLISHING_MANIFEST_REF} covers \`${CLI_NAME21} share publish\``).option("--expiry <duration>", `OpenKey session lifetime, e.g. 1h or 7d (with --manifest: default 7d, renewed by the default lease; 1h when the manifest asks for encryption permissions other than ${SHARE_PUBLISHING_MANIFEST_REF}'s; device login: at most 30d, default 30d)`).option("--renew <duration>", "Ask the owner to let this sign-in renew itself for up to this long after approval, for example 90d. Default 90d, or none when the sign-in asks for encryption or secrets permissions. Must be longer than --expiry and at most 365d (at most 30d beside encryption or secrets permissions). The owner can approve it without renewal.").option("--no-renew", "Ask for a sign-in that ends at its --expiry, with no renewal").option("--owner <did>", "Sign in as this owner (did:pkh:eip155:CHAIN:ADDRESS): OpenKey preselects that key, e.g. one that is not the account's primary key, and an approval by any other identity is refused. With --manifest, also names the secrets owner for a manifest's `secrets` on a profile with no recorded owner").option("--replace-session", "Scoped or device login: replace this profile's live session even though the new scope would narrow, change or shorten it (prefer a new profile)").option("--force", "Replica-enabled OpenKey login: replace the stored session key even when recorded shares could not be checked or hold unexpired shares that need the current key").option("--keys <folder>", "Also let this sign-in create and use encryption keys in this folder (for example `qa`). The node must support named keys. With OpenKey, the first time on a profile also needs `--owner`.").option("--replication-prefix <prefix>", "Add replication get+sync authority for a folder prefix ending in /, or root (repeatable)", (prefix, values = []) => [...values, prefix]).option("--replication-allow-secrets", "Allow replication of secret material (network-wide decrypt warning)").action(async (options2, cmd) => {
+  auth.command("login").description("Authenticate with TinyCloud").option("--device", "Approve on another device, such as a phone, through OpenKey. Needs a KV-scoped --manifest. It can ask for decrypt on the default network, which covers every encrypted item in it. Secrets and SQL need browser or --paste login.").option("--paste", "Use manual paste mode; OpenKey return codes expire after 5 minutes").option("--no-popup", "Print the OpenKey URL without opening a browser").option("--method <method>", "Authentication method: local or openkey").option("--manifest <fileOrBase64>", `Request only this manifest's permissions (one space, plus raw encryption network entries); its \`secrets\` are left out and requested with \`${CLI_NAME21} auth request --grant --manifest <m> --secrets-only\`; ${SHARE_PUBLISHING_MANIFEST_REF} covers \`${CLI_NAME21} share publish\``).option("--expiry <duration>", `OpenKey session lifetime, e.g. 1h or 7d (with --manifest: default 7d, renewed by the default lease; 1h when the manifest asks for encryption permissions other than ${SHARE_PUBLISHING_MANIFEST_REF}'s; device login: at most 30d, default 30d)`).option("--renew <duration>", "Ask the owner to let this sign-in renew itself for up to this long after approval, for example 90d. Default 90d, or none when the sign-in asks for secrets, encryption or other permissions OpenKey treats as sensitive. Must be longer than --expiry and at most 365d (at most 30d beside those). The owner can approve it without renewal.").option("--no-renew", "Ask for a sign-in that ends at its --expiry, with no renewal").option("--owner <did>", "Sign in as this owner (did:pkh:eip155:CHAIN:ADDRESS): OpenKey preselects that key, e.g. one that is not the account's primary key, and an approval by any other identity is refused. With --manifest, also names the secrets owner for a manifest's `secrets` on a profile with no recorded owner").option("--replace-session", "Scoped or device login: replace this profile's live session even though the new scope would narrow, change or shorten it (prefer a new profile)").option("--force", "Replica-enabled OpenKey login: replace the stored session key even when recorded shares could not be checked or hold unexpired shares that need the current key").option("--keys <folder>", "Also let this sign-in create and use encryption keys in this folder (for example `qa`). The node must support named keys. With OpenKey, the first time on a profile also needs `--owner`.").option("--replication-prefix <prefix>", "Add replication get+sync authority for a folder prefix ending in /, or root (repeatable)", (prefix, values = []) => [...values, prefix]).option("--replication-allow-secrets", "Allow replication of secret material (network-wide decrypt warning)").action(async (options2, cmd) => {
     try {
       if (options2.device && options2.paste) {
         throw new CLIError("INVALID_ARGUMENT", "--device and --paste are mutually exclusive.", ExitCode.USAGE_ERROR);
@@ -39364,7 +39506,7 @@ ${signInAgainHint(ctx.profile, posture ?? void 0)}
       const preset = resolveAppsAgentRequest(options2);
       const resolutionOptions = { allowLogicalSpaces: true };
       const requested = preset === void 0 ? await collectRequestedPermissions(options2, ctx.profile, resolutionOptions) : await resolvePermissionSpaces(appsAgentPermissions(preset.mode, preset.appIds), ctx.profile, resolutionOptions);
-      const sensitive = withoutDefaultRenewal(requested);
+      const sensitive = renewalIsSensitive(requested);
       const secrets = reachesSecrets(requested);
       const expiryOption = preset === void 0 ? parseExpiryOption(options2.expiry) ?? (secrets && options2.grant ? SECRET_GRANT_DEFAULT_EXPIRY : void 0) : APPS_AGENT_EXPIRY;
       if (secrets && expiryOption !== void 0 && parseRequestedExpiry(expiryOption).durationMs > SECRET_KEY_GRANT_MAX_MS) {
@@ -41031,8 +41173,8 @@ async function refreshOpenKeySession(profileName2, host, options = {}) {
   if (!approvalRequestPath && typeof options.renew === "number") {
     throw new CLIError("INVALID_ARGUMENT", "--renew needs OpenKey sign-in through an approval link: it can't be used with --paste, --keys or --replication-prefix.", ExitCode.USAGE_ERROR);
   }
-  const renewalLeaseSeconds = approvalRequestPath ? renewalLeaseFor(renewalChoiceFor(options.renew, permissions ?? ownerLoginPermissions(expectedOwner)), grantLifetimeSeconds(openKeyExpiry)) : void 0;
-  const renewalPurpose = renewalLeaseSeconds !== void 0 && !withoutDefaultRenewal(permissions ?? ownerLoginPermissions(expectedOwner)) ? "standing" : void 0;
+  const renewalLeaseSeconds = approvalRequestPath ? renewalLeaseFor(renewalChoiceFor(options.renew, permissions ?? ownerLoginPermissions(expectedOwner), expectedOwner), grantLifetimeSeconds(openKeyExpiry)) : void 0;
+  const renewalPurpose = renewalLeaseSeconds !== void 0 && !renewalIsSensitive(permissions ?? ownerLoginPermissions(expectedOwner), expectedOwner) ? "standing" : void 0;
   if (permissions !== void 0 && options.replaceSession !== true) {
     const estimatedExpiry = expiry === void 0 || plainPasteLink ? void 0 : new Date(Date.now() + expiry.durationMs).toISOString();
     assertSessionReplaceable(profileName2, snapshot, expectedOwner, permissions, estimatedExpiry);
