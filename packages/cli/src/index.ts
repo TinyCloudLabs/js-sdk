@@ -19,7 +19,6 @@ import { TC_OPTIONS_BEFORE_COURIER } from "./commands/courier.js";
 import { readFileSync } from "node:fs";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import { Command, CommanderError } from "commander";
-import { handleError } from "./output/errors.js";
 import { emitBanner } from "./output/banner.js";
 import { closeReplication } from "./lib/replication-registry.js";
 
@@ -35,14 +34,10 @@ const verifiedKind = recordedInstallKind(base.root, base.packageDir, base.versio
 const selfUpdating = installKind === "npm-global" || installKind === "bun-global" || verifiedKind !== null;
 import { theme } from "./output/theme.js";
 import { setJsonOutputRequested, shouldOutputJson, outputWarnings } from "./output/formatter.js";
-import { ProfileManager } from "./config/profiles.js";
-import { configureShareCommandServices, registerShareCommand } from "./commands/share.js";
-import { createShareAuthorityAdapters } from "./share/adapters.js";
-import { approveEmailInviteKey } from "./share/invite-approval.js";
 import { loadCourierEntry } from "./lib/courier-loader.js";
 import { applyNoRetryFlag } from "./lib/retry-policy.js";
 import { CONFIG_DIR } from "./config/constants.js";
-import { appendDiagnosticLog, setDiagnosticCommandContext } from "./lib/diagnostic-logs.js";
+import { setDiagnosticCommandContext } from "./lib/diagnostic-logs.js";
 
 
 const program = new Command();
@@ -58,21 +53,41 @@ function fullCommandName(command: Command): string {
   }
   return names.reverse().join(" ");
 }
-const shareAuthority = createShareAuthorityAdapters({
-  profileName: async () => selectedShareProfile() ?? (await ProfileManager.getConfig()).defaultProfile,
-  fetchFn: globalThis.fetch,
-  approveEmailInviteKey,
-});
 
-function selectedShareProfile(): string | undefined {
-  const args = process.argv.slice(2);
-  for (let index = 0; index < args.length; index += 1) {
-    const value = args[index];
-    if (value === "--profile" || value === "-p") return args[index + 1];
-    if (value?.startsWith("--profile=")) return value.slice("--profile=".length);
-  }
-  return process.env.TC_PROFILE;
-}
+const COMMAND_LOADERS: Record<string, (target: Command) => Promise<void>> = {
+  account: (p) => import("./commands/account.js").then((m) => m.registerAccountCommand(p)),
+  apps: (p) => import("./commands/apps.js").then((m) => m.registerAppsCommand(p)),
+  auth: (p) => import("./commands/auth.js").then((m) => m.registerAuthCommand(p)),
+  "bug-report": (p) => import("./commands/bug-report.js").then((m) => m.registerBugReportCommand(p)),
+  completion: (p) => import("./commands/completion.js").then((m) => m.registerCompletionCommand(p)),
+  context: (p) => import("./commands/context.js").then((m) => m.registerContextCommand(p)),
+  courier: (p) => import("./commands/courier.js").then((m) => m.registerCourierCommand(p)),
+  delegation: (p) => import("./commands/delegation.js").then((m) => m.registerDelegationCommand(p)),
+  doctor: (p) => import("./commands/doctor.js").then((m) => m.registerDoctorCommand(p)),
+  duckdb: (p) => import("./commands/duckdb.js").then((m) => m.registerDuckdbCommand(p)),
+  enable: (p) => import("./commands/enable.js").then((m) => m.registerEnableCommand(p)),
+  feed: (p) => import("./commands/feed.js").then((m) => m.registerFeedCommand(p)),
+  init: (p) => import("./commands/init.js").then((m) => m.registerInitCommand(p)),
+  keys: (p) => import("./commands/keys.js").then((m) => m.registerKeysCommand(p)),
+  knowledge: (p) => import("./commands/knowledge.js").then((m) => m.registerKnowledgeCommand(p)),
+  kv: (p) => import("./commands/kv.js").then((m) => m.registerKvCommand(p)),
+  manifest: (p) => import("./commands/manifest.js").then((m) => m.registerManifestCommand(p)),
+  node: (p) => import("./commands/node.js").then((m) => m.registerNodeCommand(p)),
+  onboard: (p) => import("./commands/onboard.js").then((m) => m.registerOnboardCommand(p)),
+  profile: (p) => import("./commands/profile.js").then((m) => m.registerProfileCommand(p)),
+  registry: (p) => import("./commands/registry.js").then((m) => m.registerRegistryCommand(p)),
+  replica: (p) => import("./commands/replica.js").then((m) => m.registerReplicaCommand(p)),
+  secrets: (p) => import("./commands/secrets.js").then((m) => m.registerSecretsCommand(p)),
+  setup: (p) => import("./commands/setup.js").then((m) => m.registerSetupCommand(p)),
+  share: (p) => import("./share-entry.js").then((m) => m.registerConfiguredShareCommand(p)),
+  space: (p) => import("./commands/space.js").then((m) => m.registerSpaceCommand(p)),
+  sql: (p) => import("./commands/sql.js").then((m) => m.registerSqlCommand(p)),
+  status: (p) => import("./commands/status.js").then((m) => m.registerStatusCommand(p)),
+  upgrade: (p) => import("./commands/upgrade.js").then((m) => m.registerUpgradeCommand(p)),
+  vars: (p) => import("./commands/vars.js").then((m) => m.registerVarsCommand(p)),
+  vault: (p) => import("./commands/vault.js").then((m) => m.registerVaultCommand(p)),
+  watch: (p) => import("./commands/watch.js").then((m) => m.registerWatchCommand(p)),
+};
 
 // Ubuntu's iproute2 ships /usr/sbin/tc, so the CLI is also installed as `tinycloud`.
 // Help, usage and hints name whichever bin was invoked.
@@ -120,6 +135,7 @@ program.hook("preAction", async (hookedCommand, actionCommand) => {
                     fullCommand === "profile create" || fullCommand === "registry show";
   if (!skipGuard && !opts.quiet && !shouldOutputJson()) {
     try {
+      const { ProfileManager } = await import("./config/profiles.js");
       const config = await ProfileManager.getConfig();
       const profileName = opts.profile || config.defaultProfile;
       const hasProfile = await ProfileManager.profileExists(profileName);
@@ -140,6 +156,7 @@ program.hook("preAction", async (hookedCommand, actionCommand) => {
 program.hook("postAction", async (_hookedCommand, actionCommand) => {
   outputWarnings([]);
   if (actionCommand.name() === "bug-report") return;
+  const { appendDiagnosticLog } = await import("./lib/diagnostic-logs.js");
   await appendDiagnosticLog({
     root: CONFIG_DIR,
     disabled: process.env.TINYCLOUD_CLI_LOGS === "0" || actionCommand.optsWithGlobals().diagnosticLogs === false,
@@ -152,19 +169,6 @@ program.hook("postAction", async (_hookedCommand, actionCommand) => {
       durationMs: Date.now() - commandStartedAt,
     },
   }).catch(() => undefined);
-});
-
-configureShareCommandServices({
-  targetAdapter: shareAuthority.targetAdapter,
-  records: shareAuthority.records,
-  delivery: shareAuthority.delivery,
-  assertDomainDelivery: shareAuthority.assertDomainDelivery,
-  revocation: shareAuthority.revocation,
-  nativeReader: shareAuthority.nativeReader,
-  artifactStore: shareAuthority.artifactStore,
-  links: shareAuthority.links,
-  renewBearer: shareAuthority.renewBearer,
-  shortLinkInvitations: true,
 });
 
 const argv = process.argv.slice(2);
@@ -314,15 +318,17 @@ if (argv[0] === "courier") {
   process.stderr.write(`${TC_OPTIONS_BEFORE_COURIER}\n`);
   process.exit(2);
 } else {
-  if (commandToken === "share") {
-    // Keep the agent-critical surface independent from the legacy command
-    // graph. The latter imports optional Node/WASM authentication packages;
-    // inspecting or receiving a public Share link must not load them.
-    registerShareCommand(program);
+  const isVersionRequest = !commandToken
+    && (argv.includes("--version") || argv.includes("-V"))
+    && !argv.includes("--help")
+    && !argv.includes("-h");
+
+  if (isVersionRequest) {
+    // Version is handled by root Commander options without loading any command modules.
+  } else if (commandToken && Object.hasOwn(COMMAND_LOADERS, commandToken)) {
+    await COMMAND_LOADERS[commandToken]!(program);
   } else {
-    type LegacyEntry = typeof import("./legacy-entry.js");
-    const loadLegacy = new Function("specifier", "return import(specifier)") as (specifier: string) => Promise<LegacyEntry>;
-    const { registerTinyCloudCommands } = await loadLegacy(new URL("./legacy-entry.js", import.meta.url).href);
+    const { registerTinyCloudCommands } = await import("./legacy-entry.js");
     registerTinyCloudCommands(program);
   }
 
@@ -348,6 +354,7 @@ if (argv[0] === "courier") {
       await new Promise<void>((resolve) => process.stderr.write("", () => resolve()));
       process.exit(error.exitCode);
     } else {
+      const { handleError } = await import("./output/errors.js");
       await handleError(error);
     }
   }

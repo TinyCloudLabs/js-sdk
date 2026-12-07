@@ -1,4 +1,3 @@
-import ora from "ora";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import { safeBlock, safeInline, safeJsonStringify } from "./safe-text.js";
 import { theme } from "./theme.js";
@@ -149,6 +148,7 @@ export async function withSpinner<T>(label: string, fn: () => Promise<T>): Promi
       throw error;
     }
   }
+  const { default: ora } = await import("ora");
   const spinner = ora(label).start();
   try {
     const result = await fn();
