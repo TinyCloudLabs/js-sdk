@@ -311,8 +311,18 @@ async function post(entry: PendingApproval, action: "discover" | "fetch" | "ack"
   });
 }
 async function throwRemoteError(profile: string, entry: PendingApproval, response: Response, action: "discover" | "fetch"): Promise<never> {
-  const body = await response.clone().json().catch(() => null) as { code?: unknown } | null;
+  const body = await response.clone().json().catch(() => null) as { code?: unknown; status?: unknown } | null;
   const code = typeof body?.code === "string" ? body.code : "";
+  if (code === "expired_request" && body?.status === "denied") {
+    // OpenKey answers a declined request like an expired one (HTTP 410 `expired_request`, openkey apps/api/src/services/approval-results.ts:86-91) and adds `status: "denied"`.
+    await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
+    throw new CLIError(
+      "APPROVAL_REQUEST_DECLINED",
+      `The owner declined the OpenKey approval request for profile "${profile}". Nothing was shared and no session was saved.`,
+      ExitCode.PERMISSION_DENIED,
+      { hint: `If the owner changes their mind, run ${safeRerunPhrase()} to create a new approval link.` },
+    );
+  }
   if (code === "expired_request") {
     throw await expiredRequest(profile, entry, true);
   }
