@@ -362,6 +362,28 @@ test("a native call ends with the refusal when the node keeps naming a grant tha
     status: "error",
     error: { code: "AUTH_REQUIRED", details: { reason: "delegation_revoked", revokedCid: older.cid } },
   });
-  expect(env.proxy.invocations).toHaveLength(MAX_GRANT_REPEATS + 1);
+  // The first call and one repeat: the same grant named again ends the run.
+  expect(env.proxy.invocations).toHaveLength(2);
   expect(await env.stored(owner)).toEqual([live.cid]);
 }, 10_000);
+
+test("a native call stops repeating after the bound when every attempt names a different stored grant", async () => {
+  const env = await startNative();
+  const owner = env.fixture.ownerDid;
+  const grants: PortableDelegation[] = [];
+  for (let minutes = 1; minutes <= MAX_GRANT_REPEATS + 2; minutes += 1) {
+    const grant = await env.mint(minutes);
+    await env.submit(grant);
+    grants.push(grant);
+  }
+  const current = grants.at(-1)!;
+  // Each attempt is refused naming the grant that signed it, so every drop is a different one.
+  env.proxy.intercept = ({ proofs }) => revokedText(proofs[0]!);
+  env.proxy.invocations.length = 0;
+
+  const refused = await env.call(owner);
+  expect(refused.result).toMatchObject({ status: "error", error: { code: "AUTH_REQUIRED" } });
+  expect(env.proxy.invocations).toHaveLength(MAX_GRANT_REPEATS + 1);
+  expect(new Set(env.proxy.invocations.map(({ proofs }) => proofs[0])).size).toBe(MAX_GRANT_REPEATS + 1);
+  expect(await env.stored(owner)).toEqual([grants[MAX_GRANT_REPEATS]!.cid, current.cid]);
+}, 60_000);
