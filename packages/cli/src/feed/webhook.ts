@@ -3,7 +3,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { constants as fsConstants } from "node:fs";
 import { open } from "node:fs/promises";
 import { isIP } from "node:net";
-import { projectFeedResponseNotification, type FeedResponse } from "@tinycloud/sdk-services/feed";
+import { projectFeedResponseNotification, type FeedResponse, type FeedWatchEvent } from "@tinycloud/sdk-services/feed";
 import { ExitCode } from "../config/constants.js";
 import { CLIError } from "../output/errors.js";
 import { safeInline } from "../output/safe-text.js";
@@ -486,18 +486,21 @@ export async function deliverSignedWebhookPayload(
  */
 export async function deliverFeedWebhook(
   config: FeedWebhookConfig,
-  response: FeedResponse,
+  response: FeedWatchEvent,
   options: DeliverFeedWebhookOptions = {},
 ): Promise<"delivered" | "unconfirmed"> {
   const now = options.now ?? (() => new Date());
-  const envelope = buildFeedWebhookEnvelope(response, now);
+  const envelope = response.kind === "direct_message"
+    ? { type: "tinycloud.feed.direct_message", occurredAt: response.createdAt, data: response }
+    : buildFeedWebhookEnvelope(response, now);
+  const id = response.kind === "direct_message" ? response.messageId : response.responseId;
   return deliverSignedWebhookPayload(
     config,
     {
-      deliveryToken: response.responseId,
+      deliveryToken: id,
       openbotPrefix: "feed",
       body: JSON.stringify(envelope),
-      warningLabel: `feed watch: webhook delivery failed for response ${safeInline(response.responseId)}`,
+      warningLabel: `feed watch: webhook delivery failed for response ${safeInline(id)}`,
     },
     { ...options, now },
   );

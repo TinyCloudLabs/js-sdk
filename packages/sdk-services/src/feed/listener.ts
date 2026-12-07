@@ -2,6 +2,7 @@ import { ErrorCodes } from "../types";
 import { initializeFeedHandoff, deliverFeedResponse } from "./handoff";
 import { listFeedResponseDeliveries } from "./delivery-policy";
 import { isDispatchDeadlineFailure } from "./dispatch";
+import { createFeedInbox } from "./direct-message";
 import type { FeedApi } from "./types";
 
 const DEFAULT_RETRY_BASE_MS = 1_000;
@@ -115,10 +116,15 @@ export const listenFeedResponses: FeedApi["listenFeedResponses"] = async (option
     ? (response) => { attempted = true; return options.deliver(response); }
     : options.deliver;
 
+  const inbox = options.directMessages && createFeedInbox(options, options.directMessages, () => {
+    if (options.once) attempted = true;
+  });
+
   const drain = async (): Promise<void> => {
     try { await options.onWake?.(); } catch { /* advisory only */ }
     do {
       dirty = false;
+      await inbox?.drain();
       let afterSequence = 0;
       while (!signal.aborted) {
         const page = await listFeedResponseDeliveries(options.responses, { recipient: options.recipient, afterSequence, limit: 100, signal });
@@ -126,7 +132,8 @@ export const listenFeedResponses: FeedApi["listenFeedResponses"] = async (option
           if (signal.aborted && page.error.code === ErrorCodes.ABORTED) return;
           throw page.error;
         }
-        for (const response of page.data.responses) {
+        const responses = inbox ? await inbox.withoutEchoes(page.data.responses) : page.data.responses;
+        for (const response of responses) {
           if (signal.aborted) return;
           const handoff = await deliverFeedResponse({
             handoff: options.handoff, recipient: options.recipient, response, deliver,

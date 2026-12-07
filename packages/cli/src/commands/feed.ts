@@ -9,7 +9,7 @@ import {
   listenFeedResponses, newFeedMessageSchema, newFeedResponseSchema, publishFeedCard, readFeedCardMd, readFeedResponsePayload, recordFeedHandling, resolveFeedCard,
 } from "@tinycloud/sdk-services/feed";
 import type { Result } from "@tinycloud/sdk-services";
-import type { FeedResponse, FeedResponsePayload, FeedSource, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
+import type { FeedResponsePayload, FeedSource, FeedWatchEvent, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
 import { CONFIG_DIR, ExitCode } from "../config/constants.js";
 import { ProfileManager } from "../config/profiles.js";
 import { ensureAuthenticated } from "../lib/sdk.js";
@@ -107,10 +107,13 @@ delivery remains unconfirmed and is never automatically repeated. Renewal and pe
 reconciliation keep catching up after disconnects or stalls with bounded retry backoff; hook
 notifications are wakeups, not replay or execution proof. stdout lines carry the owner's response
 content, as sensitive as the runner's stdin: never pipe them into shared logs.
+Direct messages also appear as a single \`kind: "direct_message"\` event keyed by \`messageId\`,
+not by sequence. If the card copy is already stored, the event includes its exact identity.
+Recheck for the copy by that ID before replying. Direct messages do not record auto-acks.
 For background services, \`tinycloud watch --agent <token> --recipient <id> --install-service\`
 is the recommended unified service (feed, Courier and credential expiry on one stream); it
 imports this agent's feed-<agent>.sqlite deliveries once for the same recipient, so cutover
-does not repeat them. feed watch stays a backwards-compatible single-agent alias.
+does not repeat them. Use the single-agent \`feed watch\` command for direct message events.
 Private typed payloads are saved atomically with respond/message --payload-file and read
 explicitly with feed payload. Default notifications include metadata, never payload data.
 
@@ -363,7 +366,7 @@ corrected one under a new ID, use feed publish --supersedes <cardId>.
       } catch (error) { return handleError(error); }
     });
 
-  agentOptions(feed.command("watch").description("Agent: deliver durable owner responses as JSON lines, to an argv runner, or to a signed webhook"))
+  agentOptions(feed.command("watch").description("Agent: deliver owner responses and direct messages as JSON lines, to an argv runner, or to a signed webhook"))
     .option("--recipient <id>", "Stable runtime recipient identity used by the handoff ledger")
     .option("--runner <json>", "JSON argv array run once per response, e.g. '[\"node\",\"agent-handler.js\"]' (default: print JSON lines)")
     .option("--webhook <url>", "HTTPS webhook URL (or local loopback HTTP) to POST signed response envelopes; mutually exclusive with --runner")
@@ -509,14 +512,15 @@ corrected one under a new ID, use feed publish --supersedes <cardId>.
         }
 
         const { profile, node, space, output: feedOutput, responses, resources } = await context(command);
+        const sender = parseSpaceUri(space)?.owner;
         const directory = await ProfileManager.ensureProfileDir(profile.profile);
         local = await openFeedHandoff(options.handoff ?? join(directory, `feed-${options.agent}.sqlite`));
         process.on("SIGINT", stop);
         process.on("SIGTERM", stop);
         const baseDeliver = webhook !== undefined
-          ? (response: FeedResponse) => deliverFeedWebhook(webhook, response, { signal: abort.signal })
+          ? (response: FeedWatchEvent) => deliverFeedWebhook(webhook, response, { signal: abort.signal })
           : runner !== undefined
-            ? (response: FeedResponse) => runFeedRunner(runner, response, abort.signal)
+            ? (response: FeedWatchEvent) => runFeedRunner(runner, response, abort.signal)
             : printFeedResponse;
         const deliver = options.autoAck === true
           ? wrapDeliverWithAutoAck({ output: feedOutput, recipient: options.recipient, deliver: baseDeliver })
@@ -525,6 +529,7 @@ corrected one under a new ID, use feed publish --supersedes <cardId>.
           responses, handoff: local.handle, recipient: options.recipient, hooks: node.hooks, once: options.once === true,
           subscription: { space, service: "sql", pathPrefix: resources.responseResource },
           signal: abort.signal, deliver,
+          ...(sender ? { directMessages: { sender, deliver: baseDeliver } } : {}),
           onWarning: (line) => process.stderr.write(`${line}\n`),
           // The owner's card.md write wakes the watch with no response; show it once per version, on stderr.
           onWake: async () => {
