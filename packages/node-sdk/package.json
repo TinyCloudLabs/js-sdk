@@ -1,6 +1,6 @@
 {
   "name": "@tinycloud/node-sdk",
-  "version": "3.21.0",
+  "version": "3.21.1",
   "description": "TinyCloud SDK for Node.js with configurable authorization strategies",
   "author": "TinyCloud, Inc.",
   "license": "EGPL",
@@ -141,9 +141,9 @@
   "dependencies": {
     "@tinycloud/share-sdk": "1.8.0",
     "@tinycloud/share-envelope": "1.7.0",
-    "@tinycloud/replica": "0.4.11",
-    "@tinycloud/sdk-services": "3.21.0",
-    "@tinycloud/sdk-core": "3.21.0",
+    "@tinycloud/replica": "0.4.12",
+    "@tinycloud/sdk-services": "3.21.1",
+    "@tinycloud/sdk-core": "3.21.1",
     "@tinycloud/node-sdk-wasm": "1.8.0",
     "siwe": "^3.0.0"
   },

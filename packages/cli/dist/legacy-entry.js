@@ -43530,14 +43530,15 @@ async function deliverSignedWebhookPayload(config, payload, options = {}) {
 }
 async function deliverFeedWebhook(config, response, options = {}) {
   const now = options.now ?? (() => /* @__PURE__ */ new Date());
-  const envelope = buildFeedWebhookEnvelope(response, now);
+  const envelope = response.kind === "direct_message" ? { type: "tinycloud.feed.direct_message", occurredAt: response.createdAt, data: response } : buildFeedWebhookEnvelope(response, now);
+  const id = response.kind === "direct_message" ? response.messageId : response.responseId;
   return deliverSignedWebhookPayload(
     config,
     {
-      deliveryToken: response.responseId,
+      deliveryToken: id,
       openbotPrefix: "feed",
       body: JSON.stringify(envelope),
-      warningLabel: `feed watch: webhook delivery failed for response ${safeInline(response.responseId)}`
+      warningLabel: `feed watch: webhook delivery failed for response ${safeInline(id)}`
     },
     { ...options, now }
   );
@@ -44719,10 +44720,13 @@ delivery remains unconfirmed and is never automatically repeated. Renewal and pe
 reconciliation keep catching up after disconnects or stalls with bounded retry backoff; hook
 notifications are wakeups, not replay or execution proof. stdout lines carry the owner's response
 content, as sensitive as the runner's stdin: never pipe them into shared logs.
+Direct messages also appear as a single \`kind: "direct_message"\` event keyed by \`messageId\`,
+not by sequence. If the card copy is already stored, the event includes its exact identity.
+Recheck for the copy by that ID before replying. Direct messages do not record auto-acks.
 For background services, \`tinycloud watch --agent <token> --recipient <id> --install-service\`
 is the recommended unified service (feed, Courier and credential expiry on one stream); it
 imports this agent's feed-<agent>.sqlite deliveries once for the same recipient, so cutover
-does not repeat them. feed watch stays a backwards-compatible single-agent alias.
+does not repeat them. Use the single-agent \`feed watch\` command for direct message events.
 Private typed payloads are saved atomically with respond/message --payload-file and read
 explicitly with feed payload. Default notifications include metadata, never payload data.
 
@@ -44955,7 +44959,7 @@ corrected one under a new ID, use feed publish --supersedes <cardId>.
       return handleError(error);
     }
   });
-  agentOptions(feed.command("watch").description("Agent: deliver durable owner responses as JSON lines, to an argv runner, or to a signed webhook")).option("--recipient <id>", "Stable runtime recipient identity used by the handoff ledger").option("--runner <json>", `JSON argv array run once per response, e.g. '["node","agent-handler.js"]' (default: print JSON lines)`).option("--webhook <url>", "HTTPS webhook URL (or local loopback HTTP) to POST signed response envelopes; mutually exclusive with --runner").option("--webhook-secret-file <path>", "UTF-8 file containing the webhook HMAC signing secret (required with --webhook)").option("--webhook-format <format>", "Webhook signing header format: standard or openbot (default: standard; requires --webhook)").option("--auto-ack", "Record an idempotent acknowledged handling receipt after each response is durably delivered").option("--once", "Exit after the first batch of new responses is handed off").option("--handoff <path>", "Durable local SQLite handoff path (default: profile feed ledger)").option("--install-service", "Install and start a background systemd user or launchd service (requires --runner or --webhook)").option("--uninstall-service", "Stop and remove the background service unit/plist without deleting local state").option("--service-status", "Report read-only background service status").option("--dry-run", "Print the service unit/plist and commands without writing files or changing daemons").option("--service-name <name>", "Custom service name (lowercase alphanumeric and hyphens, max 32 chars)").action(async (options, command) => {
+  agentOptions(feed.command("watch").description("Agent: deliver owner responses and direct messages as JSON lines, to an argv runner, or to a signed webhook")).option("--recipient <id>", "Stable runtime recipient identity used by the handoff ledger").option("--runner <json>", `JSON argv array run once per response, e.g. '["node","agent-handler.js"]' (default: print JSON lines)`).option("--webhook <url>", "HTTPS webhook URL (or local loopback HTTP) to POST signed response envelopes; mutually exclusive with --runner").option("--webhook-secret-file <path>", "UTF-8 file containing the webhook HMAC signing secret (required with --webhook)").option("--webhook-format <format>", "Webhook signing header format: standard or openbot (default: standard; requires --webhook)").option("--auto-ack", "Record an idempotent acknowledged handling receipt after each response is durably delivered").option("--once", "Exit after the first batch of new responses is handed off").option("--handoff <path>", "Durable local SQLite handoff path (default: profile feed ledger)").option("--install-service", "Install and start a background systemd user or launchd service (requires --runner or --webhook)").option("--uninstall-service", "Stop and remove the background service unit/plist without deleting local state").option("--service-status", "Report read-only background service status").option("--dry-run", "Print the service unit/plist and commands without writing files or changing daemons").option("--service-name <name>", "Custom service name (lowercase alphanumeric and hyphens, max 32 chars)").action(async (options, command) => {
     let local;
     const abort = new AbortController();
     const stop = () => abort.abort();
@@ -45076,6 +45080,7 @@ corrected one under a new ID, use feed publish --supersedes <cardId>.
         return;
       }
       const { profile, node, space, output: feedOutput, responses, resources } = await context(command);
+      const sender = parseSpaceUri3(space)?.owner;
       const directory = await ProfileManager.ensureProfileDir(profile.profile);
       local = await openFeedHandoff(options.handoff ?? join21(directory, `feed-${options.agent}.sqlite`));
       process.on("SIGINT", stop);
@@ -45091,6 +45096,7 @@ corrected one under a new ID, use feed publish --supersedes <cardId>.
         subscription: { space, service: "sql", pathPrefix: resources.responseResource },
         signal: abort.signal,
         deliver,
+        ...sender ? { directMessages: { sender, deliver: baseDeliver } } : {},
         onWarning: (line) => process.stderr.write(`${line}
 `),
         // The owner's card.md write wakes the watch with no response; show it once per version, on stderr.
