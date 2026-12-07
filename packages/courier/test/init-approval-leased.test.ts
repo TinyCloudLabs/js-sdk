@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createCipheriv, createECDH, createHmac, randomBytes } from 'node:crypto';
 import { ed25519 } from '@noble/curves/ed25519';
 import { bases } from 'multiformats/basics';
-import { SiweMessage } from 'siwe';
+import { SiweMessage } from "@tinycloud/sdk-core";
 import { NodeWasmBindings, PrivateKeySigner, TinyCloudNode } from '@tinycloud/node-sdk';
 import { DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL, REGISTRY_NOT_FOUND_BODY, parseSignedSiweCacao } from '@tinycloud/sdk-core';
 import { RenewalAuthorityInactiveError } from '@tinycloud/sdk-core/delegations/renewal';

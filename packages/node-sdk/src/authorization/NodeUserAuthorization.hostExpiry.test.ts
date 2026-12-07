@@ -1,6 +1,6 @@
 import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { Wallet, utils } from "ethers";
-import { SiweMessage } from "siwe";
+import { SiweMessage } from "@tinycloud/sdk-core";
 import { NodeUserAuthorization } from "./NodeUserAuthorization";
 import { NodeWasmBindings } from "../NodeWasmBindings";
 import { BrowserWasmBindings } from "../../../web-sdk/src/adapters/BrowserWasmBindings";

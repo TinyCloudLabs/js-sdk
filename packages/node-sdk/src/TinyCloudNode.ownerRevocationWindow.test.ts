@@ -1,6 +1,6 @@
 import { expect, setSystemTime, test } from "bun:test";
 import { parseSignedSiweCacao } from "@tinycloud/sdk-core";
-import { SiweMessage } from "siwe";
+import { SiweMessage } from "@tinycloud/sdk-core";
 
 import { NodeWasmBindings } from "./NodeWasmBindings";
 import { PrivateKeySigner } from "./signers/PrivateKeySigner";

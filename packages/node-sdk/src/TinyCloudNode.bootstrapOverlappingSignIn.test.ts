@@ -1,7 +1,7 @@
 import "../../operations/test-support/test-bootstrap.mjs";
 import { afterEach, describe, expect, test } from "bun:test";
 import { ServiceContext, type BootstrapStep, type ServiceSession } from "@tinycloud/sdk-core";
-import { SiweMessage } from "siwe";
+import { SiweMessage } from "@tinycloud/sdk-core";
 import { TinyCloudNode } from "./TinyCloudNode";
 
 // TC-3931: two sign-ins on one TinyCloudNode that overlap each run their own

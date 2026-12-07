@@ -1,7 +1,7 @@
 // TC-3194: what a recipient may show before claiming a share comes from the owner's signature, never from the
 // token's own claims. A token that names someone's space but carries a root they did not sign says nothing.
 import { describe, expect, test } from "bun:test";
-import { SiweMessage } from "siwe";
+import { SiweMessage } from "../siwe";
 import { privateKeyToAccount } from "viem/accounts";
 import { ed25519 } from "@noble/curves/ed25519";
 import { bases } from "multiformats/basics";

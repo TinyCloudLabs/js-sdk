@@ -7,7 +7,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { SiweMessage } from "siwe";
+import { SiweMessage } from "@tinycloud/sdk-core";
 import { NodeWasmBindings, PrivateKeySigner, type PermissionEntry } from "@tinycloud/node-sdk";
 import { activateSessionWithHost, parseSignedSiweCacao, principalDidEquals } from "@tinycloud/sdk-core";
 import { canonicalize } from "@tinycloud/share-envelope";

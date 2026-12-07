@@ -8,7 +8,7 @@
  */
 
 import { tcwSession } from "@tinycloud/web-sdk-wasm";
-import { AxiosInstance } from "axios";
+import type { AxiosInstance } from "axios";
 import type { BrowserProvider } from "../adapters/browserProvider";
 import type { ClientSession, SiweConfig } from "@tinycloud/sdk-core";
 import type { ClientConfig } from "./config";

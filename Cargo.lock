@@ -2881,17 +2881,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pkcs1"
-version = "0.7.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c8ffb9f10fa047879315e6625af03c164b16962a5368d724ed16323b68ace47f"
-dependencies = [
- "der 0.7.10",
- "pkcs8 0.10.2",
- "spki 0.7.3",
-]
-
-[[package]]
 name = "pkcs8"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3291,30 +3280,10 @@ dependencies = [
  "num-integer",
  "num-iter",
  "num-traits",
- "pkcs1 0.3.3",
+ "pkcs1",
  "pkcs8 0.8.0",
  "rand_core",
  "smallvec",
- "subtle",
- "zeroize",
-]
-
-[[package]]
-name = "rsa"
-version = "0.9.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8573f03f5883dcaebdfcf4725caa1ecb9c15b2ef50c43a07b816e06799bb12d"
-dependencies = [
- "const-oid 0.9.6",
- "digest 0.10.7",
- "num-bigint-dig",
- "num-integer",
- "num-traits",
- "pkcs1 0.7.5",
- "pkcs8 0.10.2",
- "rand_core",
- "signature",
- "spki 0.7.3",
  "subtle",
  "zeroize",
 ]
@@ -4324,7 +4293,7 @@ dependencies = [
  "num-traits",
  "p256",
  "rand",
- "rsa 0.6.1",
+ "rsa",
  "serde",
  "serde_jcs",
  "serde_json",
@@ -4351,7 +4320,7 @@ dependencies = [
  "linked-data",
  "p256",
  "rand",
- "rsa 0.6.1",
+ "rsa",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4990,7 +4959,6 @@ dependencies = [
 name = "tinycloud-web-sdk-rs"
 version = "0.1.0"
 dependencies = [
- "base64 0.21.7",
  "cid",
  "console_error_panic_hook",
  "ed25519-dalek",
@@ -4999,7 +4967,6 @@ dependencies = [
  "iri-string",
  "js-sys",
  "k256",
- "rsa 0.9.10",
  "serde",
  "serde-wasm-bindgen",
  "serde_json",
@@ -5010,7 +4977,6 @@ dependencies = [
  "tinycloud-sdk-wasm",
  "tokio",
  "wasm-bindgen",
- "wasm-bindgen-futures",
  "web-sys",
 ]
 

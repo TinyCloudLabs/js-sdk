@@ -13,7 +13,7 @@ import type { BrowserWalletSigner } from "../adapters/BrowserWalletSigner";
 
 // The optional replica bundle imports shared SDK core and SIWE from this root
 // bundle, never from a separately instantiated registry or session cache.
-// sdk-core re-exports siwe's SiweMessage, so the published types need only
+// sdk-core exports SiweMessage, so the published types need only
 // declared dependencies.
 export {
   actionContains as __replicaActionContains,

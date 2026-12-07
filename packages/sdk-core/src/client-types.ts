@@ -5,9 +5,9 @@
  */
 
 import { z } from "zod";
-import { SiweMessage } from "siwe";
+import { SiweMessage, generateNonce } from "./siwe";
 
-export { SiweMessage };
+export { SiweMessage, generateNonce };
 
 /** ENS data associated with a user session. */
 export interface EnsData {

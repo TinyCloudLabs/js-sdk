@@ -3,7 +3,7 @@ import { JSDOM } from "jsdom";
 import { privateKeyToAccount } from "viem/accounts";
 import { ed25519 } from "@noble/curves/ed25519";
 import { bases } from "multiformats/basics";
-import { SiweMessage } from "siwe";
+import { SiweMessage } from "@tinycloud/sdk-core";
 import { REGISTRY_NOT_FOUND_BODY, pkhDid, createInMemoryRegistryCacheStore, createInMemoryRegistrySequenceStore } from "@tinycloud/sdk-core";
 import { signedLocationRecordForTest, signedRegistryResponseForTest } from "../../../node-sdk/src/test-support/restored-policy-node";
 

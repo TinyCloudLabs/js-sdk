@@ -39,7 +39,6 @@ export default defineConfig({
     '@tinycloud/node-sdk-wasm',
     '@tinycloud/replica',
     '@tinycloud/replica/sqlite',
-    'siwe',
     'events',
     'fs',
     'path',

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { SiweMessage } from "siwe";
+import { SiweMessage } from "../siwe";
 import { privateKeyToAccount } from "viem/accounts";
 import { ed25519 } from "@noble/curves/ed25519";
 import { base58btc } from "multiformats/bases/base58";
