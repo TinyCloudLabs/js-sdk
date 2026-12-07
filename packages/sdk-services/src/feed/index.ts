@@ -1,6 +1,7 @@
 export type {
   FeedApi, FeedCard, FeedCardIdentity, FeedChoice, FeedChoiceEdit, FeedPayloadEdit, FeedDatabase, FeedDatabases,
   FeedDeliveryOptions, FeedHandling, FeedHandoff, FeedHooks, FeedListenerOptions,
+  FeedDirectMessage, FeedWatchEvent,
   FeedOwnerSettings, FeedOwnerView, FeedReadDatabase, FeedResponse, FeedSelector,
   FeedSource, FeedCardState, FeedResponseHandling, NewFeedMessage, NewFeedResponse, FeedResponseIdentity, FeedResponsePayload, JSONValue,
 } from "./types";

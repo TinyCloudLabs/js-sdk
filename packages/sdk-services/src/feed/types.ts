@@ -88,6 +88,19 @@ export interface FeedResponse extends Omit<NewFeedResponse, "kind"> {
   dispatchBefore?: string | null;
 }
 
+/** The owner label comes from the response space, not from signature metadata. */
+export type FeedDirectMessage = {
+  kind: "direct_message";
+  messageId: string;
+  text: string;
+  sender: string;
+  createdAt: string;
+} & (FeedResponseIdentity | { [K in keyof FeedResponseIdentity]?: never });
+
+export type FeedWatchEvent = FeedResponse | FeedDirectMessage;
+
+export type FeedDeliveryState = "delivered" | "unconfirmed";
+
 export interface FeedHandling extends FeedCardIdentity {
   handlingId: string;
   responseId: string;
@@ -136,6 +149,10 @@ export interface FeedListenerOptions {
   hooks: FeedHooks;
   subscription: HookSubscription;
   deliver: FeedDeliveryOptions["deliver"];
+  directMessages?: {
+    sender: string;
+    deliver: (message: FeedDirectMessage) => Promise<FeedDeliveryState>;
+  };
   signal: AbortSignal;
   // Low-frequency ticket renewal, not an idle response SELECT loop.
   renewalSeconds?: number;
