@@ -101,6 +101,7 @@ describe("decrypt builders never yield a secrets/ prefix", () => {
 // file fails here until its builder is reviewed against the rule and listed.
 const DECRYPT_BUILDERS: Record<string, string> = {
   "cli/src/auth/invitation-key-grant.ts": "checks a signed invitation grant: one exact share/<hex> key",
+  "cli/src/auth/renewal-lease.ts": "predicate only (isShareDecryptOnly): checks existing permission entries for Share share/ decrypt vs secrets",
   "cli/src/auth/scoped-login.ts": "checks signed grants: network, share/, one share key or one exact secret key (rawEncryptionOwnerMatches)",
   "cli/src/commands/replica.ts": "warning text only",
   "cli/src/commands/secrets.ts": "secretPermissionEntries (exact key, network root for an older-format secret or a non-default network), ownerSecretApproval (details.decrypt: exact key or network root), secretMigratePermissions (network root), secretMigrateKeyPermissions (exact keys), `secrets network grant` (network root)",

@@ -41,6 +41,10 @@ export interface SenderShareRecord {
   readonly revokedAt?: string;
   readonly envelopeCid?: string;
   readonly shareCid?: string;
+  /** Opt-in renewal window (TC-4600): until `renewUntil` the sharer may issue fresh links (`renewNativeShare`). */
+  readonly renewal?: { readonly renewUntil: string };
+  /** The share id of the link this one renewed. */
+  readonly renewedFrom?: string;
   /** Complete bearer links are encrypted at rest and only revealed explicitly. */
   readonly link?: string;
   readonly filename?: string;
@@ -111,6 +115,7 @@ export function historyRecordForPublishedShare(result: PublishedShare, now: Date
     ...(result.metadata.shareCid === undefined ? {} : { shareCid: result.metadata.shareCid }),
     registeredAt: now.toISOString(),
     expiresAt: result.metadata.expiresAt,
+    ...(result.metadata.renewal === undefined ? {} : { renewal: { ...result.metadata.renewal } }),
     link: result.url,
     ...(result.deliveryMaterial === undefined ? {} : { deliveryMaterial: result.deliveryMaterial }),
     ...(result.metadata.display.filename === undefined ? {} : { filename: result.metadata.display.filename }),

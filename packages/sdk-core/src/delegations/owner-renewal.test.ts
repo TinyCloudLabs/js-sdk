@@ -100,6 +100,28 @@ describe("owner-direct renewal consumer API", () => {
     expect(posted).toEqual([]);
   });
 
+  test("routes a lease renewing vault or secrets authority only over the end-to-end origin", async () => {
+    // The lease itself names only `urn:cid:<original>`; routing follows the original it renews.
+    for (const [target, ability, expected] of [
+      [`${spaceId}/kv/vault/token`, "tinycloud.kv/get", "https://tee.node.tinycloud.xyz"],
+      [`${spaceId.replace(/:[^:]+$/, ":secrets")}/kv/vault/api`, "tinycloud.kv/get", "https://tee.node.tinycloud.xyz"],
+      [`${spaceId}/kv/test`, "tinycloud.kv/get", "https://node.tinycloud.xyz"],
+    ] as const) {
+      const originalAuthorization = await signed({ target, audience: fixture.delegation.audience, ability });
+      const original = await parseSignedSiweCacao(originalAuthorization);
+      const leaseAuthorization = await signed({ target: `urn:cid:${original.cid}` });
+      const lease = await parseSignedSiweCacao(leaseAuthorization);
+      const hosts: string[] = [];
+      globalThis.fetch = (async (url) => {
+        hosts.push(new URL(String(url)).origin);
+        return String(url).endsWith("/node-keys") ? Response.json(nodeIdentity) : Response.json({});
+      }) as typeof fetch;
+      const targetSpace = target.split("/")[0]!;
+      await admitOwnerRenewalLease({ host: "https://node.tinycloud.xyz", originalAuthorization: `Bearer ${originalAuthorization}`, originalCid: original.cid, ownerDid: fixture.ownerDid, agentDid: fixture.delegation.audience, spaceId: targetSpace, nodeIdentity, leaseAuthorization, leaseCid: lease.cid, leaseExpiresAt: lease.expiresAt! });
+      expect(hosts).toEqual([expected, expected]);
+    }
+  });
+
   test("accepts persisted Bearer headers without changing the signed bytes", async () => {
     const data = await input();
     nodeFetch();

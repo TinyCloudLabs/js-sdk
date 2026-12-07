@@ -35,12 +35,14 @@ export interface RequestedExpiry {
 }
 
 /**
- * Lifetime a non-device `auth login --manifest` requests when `--expiry` is omitted: one hour, the shortest practical
- * session. `builtin:share-publishing` asks for seven days instead, because every Share link it publishes ends when
- * the publishing session ends and a published link's own default is seven days.
+ * Lifetime a non-device `auth login --manifest` requests when `--expiry` is omitted (TC-4600): seven days, renewed by
+ * the default lease. A manifest whose sign-in still asks for encryption or secrets permissions (`sensitive`, see
+ * `withoutDefaultRenewal`) asks for one hour and no default renewal. `builtin:share-publishing` keeps seven days either
+ * way, because every Share link it publishes ends when the publishing session ends and a published link's own
+ * default is seven days. A manifest's `secrets` block is never part of the sign-in: it is requested on its own.
  */
-export function defaultManifestLoginExpiry(manifest: string): string {
-  return manifest === SHARE_PUBLISHING_MANIFEST_REF ? "7d" : "1h";
+export function defaultManifestLoginExpiry(manifest: string, sensitive = false): string {
+  return manifest === SHARE_PUBLISHING_MANIFEST_REF || !sensitive ? "7d" : "1h";
 }
 
 /** Parse an OpenKey login `--expiry`: `30m`/`7d`/`1w` or raw milliseconds. */

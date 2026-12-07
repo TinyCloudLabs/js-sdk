@@ -90,7 +90,7 @@ type Mode = "iframe" | "popup" | "redirect" | undefined;
 async function setup(options: {
   keyType?: "MANAGED" | "EXTERNAL";
   /** What the owner does in OpenKey's setup page: set the account up (the default) or close it. */
-  setupOutcome?: "published" | "cancelled";
+  setupOutcome?: "published" | "cancelled" | "skipped";
   /** Answers of the first approvals; a missing entry approves. */
   approvals?: Array<"blocked">;
   mode?: "iframe" | "popup";
@@ -125,6 +125,7 @@ async function setup(options: {
       calls.setup.push(opts);
       calls.events.push("setup");
       if (options.setupOutcome === "cancelled") throw { code: "USER_CANCELLED", message: "The owner closed account setup." };
+      if (options.setupOutcome === "skipped") return { outcome: "skipped" as const };
       await registry.register(ownerKey, NODE, nodeDid);
       registered = true;
       return { outcome: "published" as const };
@@ -195,6 +196,13 @@ test("an app in iframe mode is asked again in iframe mode, once", async () => {
 
 test("an owner who closes setup gets the AccountSetupRequiredError and no approval is asked", async () => {
   const { web, calls } = await setup({ setupOutcome: "cancelled" });
+  await expect(web.signIn()).rejects.toMatchObject({ code: "ACCOUNT_SETUP_REQUIRED", setupUrl: "https://tinycloud.one/?finish-setup=registry" });
+  expect(calls.setup).toHaveLength(1);
+  expect(calls.approvals).toEqual([]);
+});
+
+test("an owner who chooses Skip gets the AccountSetupRequiredError, not a setup failure, and no approval is asked", async () => {
+  const { web, calls } = await setup({ setupOutcome: "skipped" });
   await expect(web.signIn()).rejects.toMatchObject({ code: "ACCOUNT_SETUP_REQUIRED", setupUrl: "https://tinycloud.one/?finish-setup=registry" });
   expect(calls.setup).toHaveLength(1);
   expect(calls.approvals).toEqual([]);

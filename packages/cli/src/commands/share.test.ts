@@ -268,7 +268,7 @@ describe("tc share command contract", () => {
     registerShareCommand(program);
     const share = program.commands.find((command) => command.name() === "share");
     expect(share?.commands.map((command) => command.name())).toEqual([
-      "publish", "inspect", "versions", "receive", "list", "show", "notify", "revoke", "unlink", "history",
+      "publish", "inspect", "versions", "receive", "renew", "list", "show", "notify", "revoke", "unlink", "history",
     ]);
     const history = share?.commands.find((command) => command.name() === "history");
     expect(history?.commands.map((command) => command.name())).toEqual(["recover"]);
