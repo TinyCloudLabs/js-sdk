@@ -58,6 +58,11 @@ export interface McpStartupSelection {
   readonly beforeOperation?: () => Promise<void>;
   /** Refuse a call before it runs when its caller is over a rate limit (hosted only). */
   readonly rateLimit?: (tool: { readonly name: ToolName; readonly destructive: boolean }) => RateRefusal | undefined;
+  /**
+   * Called with each operation result: forgets a stored grant the node refused as revoked and answers true when
+   * the call should run again on the grants that remain (hosted native tenants only).
+   */
+  readonly dropRefusedGrant?: (result: unknown) => Promise<boolean>;
   /** Hosted transports may attach a browser approval URL to canonical results. */
   readonly transformOperationResult?: (result: unknown, invocation: McpOperationInvocation, acceptedNodeInvocation: boolean) => Promise<unknown>;
   /** Repeat each tool's title as `annotations.title`, for a directory that takes the listing name from there. */
@@ -495,13 +500,15 @@ export function registerTinyCloudTools(
             : catalogAppRefusal(binding, selection.profile, input);
           if (projected === undefined) {
             await selection.beforeOperation?.();
-            const result = await invokeOperation(
+            const run = () => invokeOperation(
               binding.operationId,
               binding.operationVersion,
               invocationTargetForMcp(selection),
               input,
               metrics,
             );
+            let result = await run();
+            while (await selection.dropRefusedGrant?.(result)) result = await run();
             projected = selection.transformOperationResult === undefined
               ? result
               : await selection.transformOperationResult(result, {
