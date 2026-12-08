@@ -1,4 +1,4 @@
-FROM node:20-alpine
+FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a
 
 # ssh-keygen verifies the operator-signed account-erase requests (TC_MCP_ERASE_OPERATOR_KEY).
 RUN apk add --no-cache openssh-keygen
