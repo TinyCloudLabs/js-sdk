@@ -9,11 +9,14 @@ import {
   routingResourceOf,
   isVaultResourceUri,
   verifyResourceDestination,
+  createNodeIdentityCache,
+  failureRetiresNodeIdentity,
   NodeNotRespondingError,
   NodeIdentityMismatchError,
   PartialNodeWriteError,
   ResourceNotRoutedError,
   routingFailure,
+  type NodeIdentityCache,
   type ResourceDestination,
   type ResourceAccess,
   type ResourceTransport,
@@ -645,6 +648,8 @@ class ServiceGraphLifetime {
     private readonly fetchFn: FetchFunction,
     private readonly observeContext: (context: ServiceContext) => void,
     readonly requestSink?: RequestSink,
+    /** Verified node identities of this graph's routed invocations; discarded with the graph. */
+    readonly nodeIdentities: NodeIdentityCache = createNodeIdentityCache(),
   ) {}
 
   readonly invoke: InvokeFunction = (session, service, path, action, facts) => {
@@ -676,6 +681,7 @@ class ServiceGraphLifetime {
     if (this.retired) return;
     this.retired = true;
     this.abortController.abort();
+    this.nodeIdentities.clear();
     try {
       for (const context of this.contexts) {
         try {
@@ -2485,17 +2491,19 @@ export class TinyCloudNode {
   }
 
   private createServiceGraphLifetime(session?: ServiceSession): ServiceGraphLifetime {
+    const nodeIdentities = createNodeIdentityCache();
     return new ServiceGraphLifetime(
       this.invokeWithRuntimePermissions,
       this.invokeAnyWithRuntimePermissions,
-      this.createRoutedFetch(session),
+      this.createRoutedFetch(nodeIdentities, session),
       (context) => this.observeServiceContext(context),
       this._requestLog,
+      nodeIdentities,
     );
   }
 
   /** Routes signed /invoke traffic; `grants` are extra sessions whose invocations it may re-bind. */
-  private createRoutedFetch(session?: ServiceSession, grants: readonly RuntimePermissionGrant[] = []): FetchFunction {
+  private createRoutedFetch(nodeIdentities: NodeIdentityCache, session?: ServiceSession, grants: readonly RuntimePermissionGrant[] = []): FetchFunction {
     return createResourceRoutingFetch(
       async (url, init) => {
         try {
@@ -2516,7 +2524,8 @@ export class TinyCloudNode {
       {
         resolveResource: (resource, access, dataRead, endToEnd) => this.routingDestinations(resource, access, undefined, dataRead, endToEnd),
         bindAudience: (authorization, nodeDid) => this.bindRoutedAudience(authorization, nodeDid, session, undefined, grants),
-        verifyDestination: (target) => verifyResourceDestination(target, globalThis.fetch.bind(globalThis)),
+        verifyDestination: (target) => nodeIdentities.verify(target, globalThis.fetch.bind(globalThis)),
+        retireDestination: (target) => nodeIdentities.evict(target),
       },
     );
   }
@@ -2682,37 +2691,48 @@ export class TinyCloudNode {
         },
       }, async (target) => {
         graph.assertActive();
-        const nodeDid = target.nodeDid ?? options?.nodeDid ?? await this.fetchNodeId(target.url);
-        const nodeInfo = await verifyResourceDestination({ url: target.url, nodeDid }, rawFetch);
-        if (!nodeInfo) throw new NodeIdentityMismatchError(target.url, nodeDid);
-        graph.assertActive();
-        const response = await send({
-          url: target.url,
-          nodeDid,
-          nodeInfo,
-          bindAudience: async (authorization) => {
-            graph.assertActive();
-            const signed = await this.bindRoutedAudience(authorization, nodeDid, session, options?.invocationSession);
-            graph.assertActive();
-            return signed;
-          },
-          fetch: async (url, init) => {
-            const parsed = new URL(url);
-            if (parsed.origin !== target.url || parsed.username || parsed.password || parsed.hash) throw new ResourceNotRoutedError(resources.map(({ resource }) => resource).join(", "));
-            const timeout = AbortSignal.timeout(5_000);
-            // node-floor-ok: Node 20.3+; floor raise tracked in TC-4280
-            const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
-            try {
-              return await rawFetch(url, { ...init, signal, redirect: "error" });
-            } catch (error) {
-              if (init?.signal?.aborted || routingFailure(error)) throw error;
+        // An expected DID from routing or from an existing node-bound authority is reusable; one read from the host
+        // itself proves nothing beyond that host, so it is verified on every send exactly as before.
+        const expected = target.nodeDid ?? options?.nodeDid;
+        const nodeDid = expected ?? await this.fetchNodeId(target.url);
+        const destination = { url: target.url, nodeDid };
+        try {
+          const nodeInfo = expected
+            ? await graph.nodeIdentities.verify(destination, rawFetch)
+            : await verifyResourceDestination(destination, rawFetch);
+          if (!nodeInfo) throw new NodeIdentityMismatchError(target.url, nodeDid);
+          graph.assertActive();
+          const response = await send({
+            url: target.url,
+            nodeDid,
+            nodeInfo,
+            bindAudience: async (authorization) => {
               graph.assertActive();
-              throw new NodeNotRespondingError([target.url], error);
-            }
-          },
-        });
-        graph.assertActive();
-        return response;
+              const signed = await this.bindRoutedAudience(authorization, nodeDid, session, options?.invocationSession);
+              graph.assertActive();
+              return signed;
+            },
+            fetch: async (url, init) => {
+              const parsed = new URL(url);
+              if (parsed.origin !== target.url || parsed.username || parsed.password || parsed.hash) throw new ResourceNotRoutedError(resources.map(({ resource }) => resource).join(", "));
+              const timeout = AbortSignal.timeout(5_000);
+              // node-floor-ok: Node 20.3+; floor raise tracked in TC-4280
+              const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+              try {
+                return await rawFetch(url, { ...init, signal, redirect: "error" });
+              } catch (error) {
+                if (init?.signal?.aborted || routingFailure(error)) throw error;
+                graph.assertActive();
+                throw new NodeNotRespondingError([target.url], error);
+              }
+            },
+          });
+          graph.assertActive();
+          return response;
+        } catch (error) {
+          if (failureRetiresNodeIdentity(error)) graph.nodeIdentities.evict(destination);
+          throw error;
+        }
       }, options);
     };
   }
@@ -2839,40 +2859,54 @@ export class TinyCloudNode {
     return Object.freeze({ origin: parsed.origin, nodeDid });
   }
 
-  /** Discover the active node's public renewal identity over that node's verified origin. */
+  /**
+   * A failure that makes the node's discovered identity untrustworthy (a key or signature that does not verify, a
+   * rotated renewer): nothing verified before it is reused for this graph, so the next use verifies again.
+   * @internal
+   */
+  retireNodeDiscovery(): void {
+    this._serviceGraph.nodeIdentities.clear();
+  }
+
+  /** Discover the active node's public renewal identity over that node's verified origin. Always fetched fresh. */
   async renewalNodeIdentity(): Promise<RenewalNodeIdentity> {
     const graph = this._serviceGraph;
     const active = await this.activeNodeIdentity();
     graph.assertActive();
-    const response = await this.fetchForGraph(graph)(
-      `${active.origin}/.well-known/tinycloud/node-keys`,
-      { redirect: "error", signal: AbortSignal.timeout(5_000) },
-    );
-    graph.assertActive();
-    if (!response.ok) throw await httpResponseError(response, "Failed to fetch node renewal identity");
-    const value: unknown = await response.json();
-    if (typeof value !== "object" || value === null || Array.isArray(value)) {
-      throw new Error("Node renewal identity response is invalid");
+    try {
+      const response = await this.fetchForGraph(graph)(
+        `${active.origin}/.well-known/tinycloud/node-keys`,
+        { redirect: "error", signal: AbortSignal.timeout(5_000) },
+      );
+      graph.assertActive();
+      if (!response.ok) throw await httpResponseError(response, "Failed to fetch node renewal identity");
+      const value: unknown = await response.json();
+      if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        throw new Error("Node renewal identity response is invalid");
+      }
+      const keys = value as Record<string, unknown>;
+      if (
+        keys.nodeDid !== active.nodeDid ||
+        typeof keys.renewerDid !== "string" ||
+        typeof keys.renewerPublicKey !== "string" ||
+        !Number.isSafeInteger(keys.renewerEpoch) ||
+        (keys.renewerEpoch as number) < 0
+      ) {
+        throw new Error("Node renewal identity response is invalid");
+      }
+      const identity: RenewalNodeIdentity = {
+        nodeDid: active.nodeDid,
+        renewerDid: keys.renewerDid,
+        renewerPublicKey: keys.renewerPublicKey,
+        renewerEpoch: keys.renewerEpoch as number,
+      };
+      const { assertRenewalNodeIdentity } = await import("@tinycloud/sdk-core/delegations/renewal");
+      assertRenewalNodeIdentity(identity);
+      return identity;
+    } catch (error) {
+      if (!graph.signal.aborted) graph.nodeIdentities.clear();
+      throw error;
     }
-    const keys = value as Record<string, unknown>;
-    if (
-      keys.nodeDid !== active.nodeDid ||
-      typeof keys.renewerDid !== "string" ||
-      typeof keys.renewerPublicKey !== "string" ||
-      !Number.isSafeInteger(keys.renewerEpoch) ||
-      (keys.renewerEpoch as number) < 0
-    ) {
-      throw new Error("Node renewal identity response is invalid");
-    }
-    const identity: RenewalNodeIdentity = {
-      nodeDid: active.nodeDid,
-      renewerDid: keys.renewerDid,
-      renewerPublicKey: keys.renewerPublicKey,
-      renewerEpoch: keys.renewerEpoch as number,
-    };
-    const { assertRenewalNodeIdentity } = await import("@tinycloud/sdk-core/delegations/renewal");
-    assertRenewalNodeIdentity(identity);
-    return identity;
   }
 
   /**
@@ -2965,7 +2999,10 @@ export class TinyCloudNode {
       throw new Error("Renewal lease does not authorize only this session delegation");
     }
     // The lease names the renewer it was issued to; a node that rotated its renewer never renews it.
-    if (lease.audience !== identity.renewerDid) throw new RenewalRenewerChangedError();
+    if (lease.audience !== identity.renewerDid) {
+      this.retireNodeDiscovery();
+      throw new RenewalRenewerChangedError();
+    }
     const leaseExpiresAt = Math.floor(Date.parse(lease.expiresAt) / 1000);
     const now = Math.floor(Date.now() / 1000);
     if (!Number.isSafeInteger(leaseExpiresAt) || leaseExpiresAt <= now) {
@@ -2981,16 +3018,20 @@ export class TinyCloudNode {
     ) {
       throw new RenewalAuthorityInactiveError();
     }
-    const verified = verifyRenewalHistory({
-      originalCid: session.delegationCid,
-      leaseCid: lease.cid,
-      leaseExpiresAt,
-      ancestorEffectiveExpiry: status.effective_expiry,
-      nodeIdentity: identity,
-      history: status.renewal_history ?? [],
-      now,
-    });
-    return verified.effectiveExpiry;
+    try {
+      return verifyRenewalHistory({
+        originalCid: session.delegationCid,
+        leaseCid: lease.cid,
+        leaseExpiresAt,
+        ancestorEffectiveExpiry: status.effective_expiry,
+        nodeIdentity: identity,
+        history: status.renewal_history ?? [],
+        now,
+      }).effectiveExpiry;
+    } catch (error) {
+      this.retireNodeDiscovery();
+      throw error;
+    }
   }
 
   /**
@@ -4465,7 +4506,8 @@ export class TinyCloudNode {
     const grants: RuntimePermissionGrant[] = [];
     const invoke = this.invokeSelecting(grants);
     const invokeAny = this.invokeAnySelecting(grants);
-    const routedFetch = this.createRoutedFetch(undefined, grants);
+    const nodeIdentities = createNodeIdentityCache();
+    const routedFetch = this.createRoutedFetch(nodeIdentities, undefined, grants);
     const graph = new ServiceGraphLifetime(
       (...args) => {
         parent.assertActive();
@@ -4485,6 +4527,7 @@ export class TinyCloudNode {
       },
       (context) => this.observeServiceContext(context),
       this._requestLog,
+      nodeIdentities,
     );
     const signedIn = (): { hosts: string[]; session: ServiceSession } => {
       const base = this._serviceContext;
