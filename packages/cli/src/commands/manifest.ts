@@ -1,10 +1,7 @@
-import { resolveManifestKnowledgeRoot } from "@tinycloud/sdk-core";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import { Command } from "commander";
-import { appManifestPath } from "../lib/permissions.js";
 import { readFile } from "node:fs/promises";
 import { ProfileManager } from "../config/profiles.js";
-import { ensureAuthenticated } from "../lib/sdk.js";
 import { resolveSpaceUri } from "../lib/space.js";
 import { outputJson, shouldOutputJson, formatTable } from "../output/formatter.js";
 import { handleError, CLIError } from "../output/errors.js";
@@ -78,6 +75,11 @@ the manifest against the active profile's address/chain so you know which
 
         // Make sure we have an authenticated profile so we can resolve
         // the user's space URI. We don't use the node — just the profile.
+        const [{ ensureAuthenticated }, { resolveManifestKnowledgeRoot }, { appManifestPath }] = await Promise.all([
+          import("../lib/sdk.js"),
+          import("@tinycloud/sdk-core"),
+          import("../lib/permissions.js"),
+        ]);
         await ensureAuthenticated(ctx);
 
         const spaceName = parsed.space ?? DEFAULT_APP_SPACE;

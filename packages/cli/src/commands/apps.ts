@@ -2,11 +2,7 @@ import { Command } from "commander";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import { ProfileManager } from "../config/profiles.js";
 import { ExitCode } from "../config/constants.js";
-import { ensureAuthenticated } from "../lib/sdk.js";
-import { operationSpaceResolver } from "@tinycloud/operations/delegation-binding";
-import { assertKnowledgeAppId } from "../lib/knowledge-input.js";
-import { pinnedApp } from "../lib/apps-install-pin.js";
-import { AppsInstallError, installApp, type InstallIo, type InstallResult } from "../lib/apps-install.js";
+import type { InstallIo, InstallResult } from "../lib/apps-install.js";
 import { CLIError, handleError } from "../output/errors.js";
 import { formatTable, outputJson, shouldOutputJson, withSpinner } from "../output/formatter.js";
 import { theme } from "../output/theme.js";
@@ -29,19 +25,28 @@ Examples:
     )
     .action(async (appIdInput: string, _options: unknown, cmd: Command) => {
       try {
+        const [{ assertKnowledgeAppId }, { pinnedApp }, { installApp }] = await Promise.all([
+          import("../lib/knowledge-input.js"),
+          import("../lib/apps-install-pin.js"),
+          import("../lib/apps-install.js"),
+        ]);
         const appId = assertKnowledgeAppId(appIdInput);
         const entry = pinnedApp(appId);
         if (!entry) throw new CLIError("UNKNOWN_APP", `No pinned catalog entry for ${appId}`, ExitCode.USAGE_ERROR);
 
         const ctx = await ProfileManager.resolveContext(cmd.optsWithGlobals());
+        const [{ ensureAuthenticated }, { operationSpaceResolver }] = await Promise.all([
+          import("../lib/sdk.js"),
+          import("@tinycloud/operations/delegation-binding"),
+        ]);
         const node = await ensureAuthenticated(ctx);
         const profile = await ProfileManager.getProfile(ctx.profile);
         // Same owner-aware resolution as `knowledge list`: a delegate session's applications space is the owner's, not the delegate's address.
         const spaceUri = operationSpaceResolver(node, profile.spaceId)(APPLICATIONS_SPACE);
         const io = appsInstallIo(node.kvForSpace(spaceUri), node.sqlForSpace(spaceUri).db(entry.database));
 
-        const result = await withSpinner(`Installing ${appId}...`, () => installApp(appId, io)).catch((error: unknown) => {
-          throw installFailure(error);
+        const result = await withSpinner(`Installing ${appId}...`, () => installApp(appId, io)).catch(async (error: unknown) => {
+          throw await installFailure(error);
         });
 
         if (shouldOutputJson()) outputJson(result);
@@ -107,7 +112,8 @@ function tableName(row: unknown): string {
   throw new Error("SQL_ROW_UNEXPECTED");
 }
 
-function installFailure(error: unknown): unknown {
+async function installFailure(error: unknown): Promise<unknown> {
+  const { AppsInstallError } = await import("../lib/apps-install.js");
   if (!(error instanceof AppsInstallError)) return error;
   return new CLIError(error.code, error.message, ExitCode.ERROR);
 }

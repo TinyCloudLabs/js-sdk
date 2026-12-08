@@ -1,5 +1,7 @@
-import { Command } from "commander";
+import type { Command } from "commander";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
+import { registerAuthCommand } from "./auth-command.js";
+export { registerAuthCommand };
 import { get as httpGet } from "node:http";
 import { get as httpsGet } from "node:https";
 import { spawn } from "node:child_process";
@@ -110,7 +112,6 @@ import {
 } from "../auth/local-key.js";
 import { createCliReplicationConfig } from "../lib/replication-config.js";
 import { theme } from "../output/theme.js";
-import { registerAuthGrantsCommand } from "./auth-grants.js";
 import { refusing, type CreatedProfile } from "../auth/refused-approval.js";
 import { createKeyOnlyProfile } from "./init.js";
 import { bootstrapDelegatedSession, ensureAuthenticated, type DelegatedSessionBootstrap } from "../lib/sdk.js";
@@ -649,28 +650,7 @@ export async function finishProfileLogout(
   return replicasRemoved;
 }
 
-export function registerAuthCommand(program: Command, options?: { openKeyAcquisition?: OpenKeyAcquisition }): void {
-  const auth = program.command("auth").description("Authentication management");
-  registerAuthGrantsCommand(auth, { openKeyAcquisition: options?.openKeyAcquisition });
-
-  auth
-    .command("login")
-    .description("Authenticate with TinyCloud")
-    .option("--device", "Approve on another device, such as a phone, through OpenKey. Needs a KV-scoped --manifest. It can ask for decrypt on the default network, which covers every encrypted item in it. Secrets and SQL need browser or --paste login.")
-    .option("--paste", "Use manual paste mode; OpenKey return codes expire after 5 minutes")
-    .option("--no-popup", "Print the OpenKey URL without opening a browser")
-    .option("--method <method>", "Authentication method: local or openkey")
-    .option("--manifest <fileOrBase64>", `Request only this manifest's permissions (one space, plus raw encryption network entries); its \`secrets\` are left out and requested with \`${CLI_NAME} auth request --grant --manifest <m> --secrets-only\`; ${SHARE_PUBLISHING_MANIFEST_REF} covers \`${CLI_NAME} share publish\``)
-    .option("--expiry <duration>", `OpenKey session lifetime, e.g. 1h or 7d (with --manifest: default 7d, renewed by the default lease; 1h when the manifest asks for encryption permissions other than ${SHARE_PUBLISHING_MANIFEST_REF}'s; device login: at most 30d, default 30d)`)
-    .option("--renew <duration>", "Ask the owner to let this sign-in renew itself for up to this long after approval, for example 90d. Default 90d, or none when the sign-in asks for secrets, encryption or other permissions OpenKey treats as sensitive. Must be longer than --expiry and at most 365d (at most 30d beside those). The owner can approve it without renewal.")
-    .option("--no-renew", "Ask for a sign-in that ends at its --expiry, with no renewal")
-    .option("--owner <did>", "Sign in as this owner (did:pkh:eip155:CHAIN:ADDRESS): OpenKey preselects that key, e.g. one that is not the account's primary key, and an approval by any other identity is refused. With --manifest, also names the secrets owner for a manifest's `secrets` on a profile with no recorded owner")
-    .option("--replace-session", "Scoped or device login: replace this profile's live session even though the new scope would narrow, change or shorten it (prefer a new profile)")
-    .option("--force", "Replica-enabled OpenKey login: replace the stored session key even when recorded shares could not be checked or hold unexpired shares that need the current key")
-    .option("--keys <folder>", "Also let this sign-in create and use encryption keys in this folder (for example `qa`). The node must support named keys. With OpenKey, the first time on a profile also needs `--owner`.")
-    .option("--replication-prefix <prefix>", "Add replication get+sync authority for a folder prefix ending in /, or root (repeatable)", (prefix: string, values: string[] = []) => [...values, prefix])
-    .option("--replication-allow-secrets", "Allow replication of secret material (network-wide decrypt warning)")
-    .action(async (options, cmd) => {
+export async function runAuthLogin(options: Record<string, any>, cmd: Command): Promise<void> {
       try {
         if (options.device && options.paste) {
           throw new CLIError("INVALID_ARGUMENT", "--device and --paste are mutually exclusive.", ExitCode.USAGE_ERROR);
@@ -822,17 +802,9 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
       } catch (error) {
         return handleError(error);
       }
-    });
+}
 
-  auth
-    .command("logout")
-    .description(`Clear the local session and remove local replicas. An agent (delegate-session) profile with no local replica state keeps its key, so a new grant can be imported for it; other profiles' keys are deleted and the next sign-in creates a new one. With --revoke, revoke owner-controlled node grants and the session CID before deleting local files.`)
-    .option("--keep-replicas", "Keep legacy replicas only when this profile has no replica gate or flag-owned state")
-    .option("--revoke", "Revoke owner-controlled grants and the session CID on the node before local logout")
-    .option("--discard-local-changes", "Approve deletion of the exact local replica paths and identities listed before logout; with --revoke, deletion waits for every node receipt")
-    .option("--approve-inventory <token>", "After a refused pending remote logout, confirm the exact changed paths printed by the previous command; requires --discard-local-changes")
-    .option("--force", "Log out even when recorded shares could not be checked or hold unexpired shares that need the current session key (no effect when the key is kept)")
-    .action(async (options, cmd) => {
+export async function runAuthLogout(options: Record<string, any>, cmd: Command): Promise<void> {
       try {
         const globalOpts = cmd.optsWithGlobals();
         const ctx = await ProfileManager.resolveContext(globalOpts, { storedSession: "unused" });
@@ -886,15 +858,9 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
       } catch (error) {
         return handleError(error);
       }
-    });
+}
 
-  auth
-    .command("rotate")
-    .description("Rotate the active profile session key")
-    .option("--paste", "Use manual paste mode; OpenKey return codes expire after 5 minutes")
-    .option("--no-popup", "Print the OpenKey URL without opening a browser")
-    .option("--force", "Rotate even when recorded shares could not be checked or hold unexpired shares that need the current session key")
-    .action(async (options, cmd) => {
+export async function runAuthRotate(options: Record<string, any>, cmd: Command): Promise<void> {
       try {
         const globalOpts = cmd.optsWithGlobals();
         const ctx = await ProfileManager.resolveContext(globalOpts, { storedSession: "unused" });
@@ -906,12 +872,9 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
       } catch (error) {
         return handleError(error);
       }
-    });
+}
 
-  auth
-    .command("status")
-    .description("Show current authentication state")
-    .action(async (_options, cmd) => {
+export async function runAuthStatus(_options: Record<string, any>, cmd: Command): Promise<void> {
       try {
         const globalOpts = cmd.optsWithGlobals();
         const ctx = await ProfileManager.resolveContext(globalOpts, { storedSession: "unused" });
@@ -971,45 +934,9 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
       } catch (error) {
         return handleError(error);
       }
-    });
+}
 
-  auth
-    .command("request")
-    .description("Create a TinyCloud permission request artifact")
-    .option(
-      "--cap <spec>",
-      "Capability spec: tinycloud.<service>:<space>:<path>:<actions-csv> (repeatable)",
-      (value, previous: string[]) => [...previous, value],
-      [],
-    )
-    .option("--permission <file>", "JSON permission request: { \"permissions\": PermissionEntry[] }")
-    .option("--manifest <fileOrBase64>", "Manifest file, base64:<json>, or raw base64 JSON")
-    .option(
-      "--expiry <duration>",
-      "Grant lifetime (e.g. 1h, 7d). Defaults to 30d and never outlasts your session.",
-    )
-    .option("--emit [file]", "Emit the request artifact to stdout, or write it to file when provided")
-    .option("--grant", "Grant the requested permissions immediately with this owner profile")
-    .option("--yes", UNNEEDED_YES_DESCRIPTION, false)
-    .option("--no-popup", "Print the OpenKey URL without opening a browser when granting with OpenKey")
-    .option("--device", "With --grant: approve on another device (e.g. a phone) through OpenKey device authorization (KV-scoped; SQL needs browser login)")
-    .option(
-      "--preset <name>",
-      `Request a named permission set instead of --cap: ${APPS_AGENT_PRESET} is READ-ONLY on the applications space (kv get/list + sql read, ${APPS_AGENT_EXPIRY_DAYS} days); add --write --app <app_id> to also let the agent change that app's data (see --write)`,
-    )
-    .option(
-      "--app <app_id>",
-      `With --preset ${APPS_AGENT_PRESET}: limit the grant to this app's <app_id>/ prefix (recommended); repeatable`,
-      (value: string, previous: string[]) => [...previous, value],
-      [],
-    )
-    .option("--write", `With --preset ${APPS_AGENT_PRESET}: also let the agent add and change the named --app apps' data: write their knowledge/ and prefs/ files (kv put) and add, change or delete their table rows (sql write). Their code, manifest and install record stay read-only. Creating, changing or dropping tables is granted only for an app's catalog database (today Health Log's healthlog)`)
-    .option("--paste", "With --grant on an OpenKey profile: use manual paste mode (return codes expire after 5 minutes)")
-    .option("--timeout <duration>", APPROVAL_TIMEOUT_OPTION_DESCRIPTION)
-    .option("--fresh", "With --grant on an OpenKey owner profile: ask the owner for a new approval even if the current grants already cover the request. The old grant is kept (not removed, not revoked); the output lists the new CIDs and, from local storage, the stored grants that already covered the request. Revoke is by CID: revoke each to end access")
-    .option("--secrets-only", "With --manifest: request only the manifest's secrets (its vault reads and their decrypt), which `auth login --manifest` leaves out. Lasts 1h unless --expiry names longer, at most 7d")
-    .option("--renew <duration>", "With --grant through an OpenKey approval link: ask the owner to let this grant renew itself for up to this long after approval, for example 30d. Must be longer than --expiry; at most 365d, or 30d when the request asks for encryption or secrets. Off by default")
-    .action(async (options, cmd) => {
+export async function runAuthRequest(options: Record<string, any>, cmd: Command): Promise<void> {
       try {
         noteUnneededYes(options.yes);
         if (options.secretsOnly && !options.manifest) {
@@ -1263,14 +1190,9 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
       } catch (error) {
         return handleError(error);
       }
-    });
+}
 
-  auth
-    .command("import [source]")
-    .description("Import a TinyCloud delegation or permission request artifact")
-    .option("--stdin", "Read the JSON artifact from stdin")
-    .option("--paste", "Read the JSON artifact from stdin")
-    .action(async (source: string | undefined, options, cmd) => {
+export async function runAuthImport(source: string | undefined, options: Record<string, any>, cmd: Command): Promise<void> {
       try {
         const globalOpts = cmd.optsWithGlobals();
         const ctx = await ProfileManager.resolveContext(globalOpts);
@@ -1445,16 +1367,9 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
       } catch (error) {
         return handleError(error);
       }
-    });
+}
 
-  auth
-    .command("grant [request]")
-    .description("Grant a TinyCloud permission request artifact to its requester")
-    .option("--stdin", "Read the JSON request artifact from stdin")
-    .option("--paste", "Read the JSON request artifact from stdin")
-    .option("--yes", UNNEEDED_YES_DESCRIPTION, false)
-    .option("--timeout <duration>", APPROVAL_TIMEOUT_OPTION_DESCRIPTION)
-    .action(async (source: string | undefined, options, cmd) => {
+export async function runAuthGrant(source: string | undefined, options: Record<string, any>, cmd: Command): Promise<void> {
       try {
         noteUnneededYes(options.yes);
         // Refused before the request is read or anything is contacted. An agent grant is one approval: step 1 of 1.
@@ -1582,14 +1497,9 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
       } catch (error) {
         return handleError(error);
       }
-    });
+}
 
-  auth
-    .command("retry [requestId]")
-    .description("Check whether a stored permission request is now satisfied")
-    .option("--last", "Use the latest stored permission request for this profile")
-    .option("--exec", "Run the captured command when the request is covered")
-    .action(async (requestId: string | undefined, options, cmd) => {
+export async function runAuthRetry(requestId: string | undefined, options: Record<string, any>, cmd: Command): Promise<void> {
       try {
         const globalOpts = cmd.optsWithGlobals();
         const ctx = await ProfileManager.resolveContext(globalOpts);
@@ -1642,14 +1552,9 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
       } catch (error) {
         return handleError(error);
       }
-    });
+}
 
-  auth
-    .command("caps")
-    .description("Show granted capabilities for the active session")
-    .option("--diff <spec>", "Show missing capabilities for a spec")
-    .option("--history", "Show recent permission grants")
-    .action(async (options, cmd) => {
+export async function runAuthCaps(options: Record<string, any>, cmd: Command): Promise<void> {
       try {
         const globalOpts = cmd.optsWithGlobals();
         const ctx = await ProfileManager.resolveContext(globalOpts);
@@ -1714,12 +1619,9 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
       } catch (error) {
         return handleError(error);
       }
-    });
+}
 
-  auth
-    .command("whoami")
-    .description("Show identity information")
-    .action(async (_options, cmd) => {
+export async function runAuthWhoami(_options: Record<string, any>, cmd: Command): Promise<void> {
       try {
         const globalOpts = cmd.optsWithGlobals();
         const ctx = await ProfileManager.resolveContext(globalOpts, { storedSession: "unused" });
@@ -1764,7 +1666,6 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
       } catch (error) {
         return handleError(error);
       }
-    });
 }
 
 function describeSession(state: StoredSessionState, expiresAt: string | null): string {

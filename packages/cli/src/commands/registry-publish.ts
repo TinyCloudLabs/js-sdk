@@ -1,17 +1,6 @@
 import { createInterface } from "node:readline/promises";
 import { Command } from "commander";
-import { PrivateKeySigner } from "@tinycloud/node-sdk";
-import {
-  DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL,
-  exactHttpOrigin,
-  principalDidEquals,
-  registryOwnerKeyV2,
-  verifyRegistryCacheEntry,
-  type LocationRecordV2,
-  type LocationRecordV2Payload,
-} from "@tinycloud/sdk-core";
-import { boundedResponseBytes, publishLocationRecordV2 } from "@tinycloud/sdk-core/registry-publication";
-import { createProfileRegistryCacheStore, createProfileRegistrySequenceStore } from "@tinycloud/operations/state";
+import type { LocationRecordV2, LocationRecordV2Payload } from "@tinycloud/sdk-core";
 import { ProfileManager } from "../config/profiles.js";
 import { ExitCode } from "../config/constants.js";
 import { resolveProfilePosture } from "../config/types.js";
@@ -23,6 +12,10 @@ const EFFECT = "After this, a space that isn't in your storage settings stops wi
 const CONFLICT = "These storage settings changed before they could be published. Run this command again without --yes to review the latest settings.";
 
 async function nodeAt(value: string, option: "--server" | "--decryption-server"): Promise<{ did: string; url: string }> {
+  const [{ exactHttpOrigin }, { boundedResponseBytes }] = await Promise.all([
+    import("@tinycloud/sdk-core"),
+    import("@tinycloud/sdk-core/registry-publication"),
+  ]);
   const url = exactHttpOrigin(value, "storage server URL");
   const unavailable = () => new CLIError("SERVER_IDENTITY_UNAVAILABLE", `Couldn't check this storage server, so nothing was published. Check the ${option} address and try again.`);
   const invalid = () => new CLIError("SERVER_IDENTITY_INVALID", `This doesn't look like a TinyCloud storage server, so nothing was published. Check the ${option} address.`);
@@ -91,6 +84,19 @@ export async function publishSpacesToRegistry(
     if (resolveProfilePosture(profile) !== "local-owner-key" || profile.authMethod !== "local" || !profile.privateKey || profile.authSignedOut) {
       throw new CLIError("AUTH_REQUIRED", "This profile can't sign storage settings for this account. Use a profile that holds the account's own key (signed in with --method local).", ExitCode.AUTH_REQUIRED);
     }
+    const [{ PrivateKeySigner }, sdkCore, { publishLocationRecordV2 }, state] = await Promise.all([
+      import("@tinycloud/node-sdk"),
+      import("@tinycloud/sdk-core"),
+      import("@tinycloud/sdk-core/registry-publication"),
+      import("@tinycloud/operations/state"),
+    ]);
+    const {
+      DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL,
+      principalDidEquals,
+      registryOwnerKeyV2,
+      verifyRegistryCacheEntry,
+    } = sdkCore;
+    const { createProfileRegistryCacheStore, createProfileRegistrySequenceStore } = state;
     const signer = new PrivateKeySigner(profile.privateKey);
     const address = await signer.getAddress();
     const subject = `did:pkh:eip155:${profile.chainId}:${address}`;

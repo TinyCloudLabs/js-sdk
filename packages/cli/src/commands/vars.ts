@@ -5,7 +5,6 @@ import { ProfileManager } from "../config/profiles.js";
 import { outputJson, withSpinner } from "../output/formatter.js";
 import { handleError, CLIError, cliErrorFromService } from "../output/errors.js";
 import { ExitCode } from "../config/constants.js";
-import { ensureAuthenticated } from "../lib/sdk.js";
 
 const VARIABLES_PREFIX = "variables/";
 
@@ -48,6 +47,7 @@ export function registerVarsCommand(program: Command): void {
         const globalOpts = cmd.optsWithGlobals();
         const ctx = await ProfileManager.resolveContext(globalOpts);
         const privateKey = resolvePrivateKey(options);
+        const { ensureAuthenticated } = await import("../lib/sdk.js");
         const node = await ensureAuthenticated(ctx, { privateKey });
 
         const prefixedKv = node.kv.withPrefix(VARIABLES_PREFIX);
@@ -81,6 +81,7 @@ export function registerVarsCommand(program: Command): void {
         const globalOpts = cmd.optsWithGlobals();
         const ctx = await ProfileManager.resolveContext(globalOpts);
         const privateKey = resolvePrivateKey(options);
+        const { ensureAuthenticated } = await import("../lib/sdk.js");
         const node = await ensureAuthenticated(ctx, { privateKey });
 
         const prefixedKv = node.kv.withPrefix(VARIABLES_PREFIX);
@@ -139,6 +140,7 @@ export function registerVarsCommand(program: Command): void {
         const globalOpts = cmd.optsWithGlobals();
         const ctx = await ProfileManager.resolveContext(globalOpts);
         const privateKey = resolvePrivateKey(options);
+        const { ensureAuthenticated } = await import("../lib/sdk.js");
         const node = await ensureAuthenticated(ctx, { privateKey });
 
         // Determine value source
@@ -188,6 +190,7 @@ export function registerVarsCommand(program: Command): void {
         const globalOpts = cmd.optsWithGlobals();
         const ctx = await ProfileManager.resolveContext(globalOpts);
         const privateKey = resolvePrivateKey(options);
+        const { ensureAuthenticated } = await import("../lib/sdk.js");
         const node = await ensureAuthenticated(ctx, { privateKey });
 
         const prefixedKv = node.kv.withPrefix(VARIABLES_PREFIX);

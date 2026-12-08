@@ -124,7 +124,7 @@ mock.module("../config/profiles.js", () => ({
   },
 }));
 
-mock.module("../lib/permissions.js", () => ({
+const mockPermissionHelpers = {
   compactPermission: (permission: PermissionLike) => {
     const space = permission.space.startsWith("tinycloud:")
       ? permission.space.slice(permission.space.lastIndexOf(":") + 1)
@@ -148,7 +148,10 @@ mock.module("../lib/permissions.js", () => ({
         actions: delegation.actions,
       },
     ],
-}));
+};
+
+mock.module("../lib/permissions.js", () => mockPermissionHelpers);
+mock.module("../lib/permission-format.js", () => mockPermissionHelpers);
 
 mock.module("@tinycloud/node-sdk", () => ({
   NodeWasmBindings: class NodeWasmBindings {

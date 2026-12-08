@@ -1,4 +1,4 @@
-import { getAddress, isAddress, recoverMessageAddress, type Hex } from "viem";
+import { getAddress, isAddress, recoverMessageAddress, type Hex } from "./evm";
 
 export type CanonicalAddress = `0x${string}`;
 

@@ -5,9 +5,6 @@ import { outputJson, withSpinner } from "../output/formatter.js";
 import { handleError, CLIError } from "../output/errors.js";
 import type { PermissionEntry } from "@tinycloud/node-sdk";
 import { ExitCode, DEFAULT_HOST, DEFAULT_CHAIN_ID } from "../config/constants.js";
-import { generateKey } from "../auth/local-key.js";
-import { refreshOpenKeySession } from "./auth.js";
-import { ensureSpaceSetup } from "../auth/space-setup.js";
 
 /**
  * A new profile with a fresh session key and no sign-in, as `init --key-only`
@@ -16,6 +13,7 @@ import { ensureSpaceSetup } from "../auth/space-setup.js";
  */
 export async function createKeyOnlyProfile(profileName: string, host: string, defaultSpace?: string): Promise<{ did: string; previousDefaultProfile: string }> {
   await ProfileManager.ensureConfigDir();
+  const { generateKey } = await import("../auth/local-key.js");
   const { jwk, did } = await generateKey();
   await ProfileManager.setKey(profileName, jwk);
   await ProfileManager.setProfile(profileName, {
@@ -82,6 +80,10 @@ export function registerInitCommand(program: Command): void {
 
         // Same verified, lock-protected browser login as `tc auth login`: the
         // owner and expiry come only from the signed proof.
+        const [{ refreshOpenKeySession }, { ensureSpaceSetup }] = await Promise.all([
+          import("./auth.js"),
+          import("../auth/space-setup.js"),
+        ]);
         const { delegationData } = await refreshOpenKeySession(profileName, host, {
           paste: options.paste,
           noPopup: options.popup === false,
