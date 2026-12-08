@@ -153,7 +153,10 @@ export {
   ResourceNotRoutedError,
   PartialNodeWriteError,
   routingFailure,
+  failureRetiresNodeIdentity,
 } from "./resourceRouting";
+export { createNodeIdentityCache, NODE_IDENTITY_CACHE_TTL_MS } from "./nodeIdentityCache";
+export type { NodeIdentityCache } from "./nodeIdentityCache";
 export type { ResourceAccess, ResourceDestination, ResourceNodeInfo, ResourceRoutingConfig, ResourceTransport, ResourceTransportTarget, ResourceTransportOptions } from "./resourceRouting";
 
 // Developer request log
