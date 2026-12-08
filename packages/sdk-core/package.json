@@ -100,7 +100,6 @@
     "multiformats": "^13.4.1",
     "ms": "^2.1.3",
     "siwe": "^3.0.0",
-    "viem": "^2.21.53",
     "zod": "^3.22.0",
     "zod-to-json-schema": "^3.25.2"
   },
@@ -108,7 +107,8 @@
     "@types/ms": "^0.7.34",
     "@types/node": "^20",
     "tsup": "^8.0.0",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "viem": "^2.21.53"
   },
   "repository": {
     "type": "git",

@@ -14,5 +14,6 @@ export default defineConfig({
   clean: true,
   sourcemap: true,
   splitting: false,
-  external: ["viem"],
+  platform: "browser",
+  external: ["@noble/hashes/sha3"],
 });

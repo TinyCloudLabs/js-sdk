@@ -139,6 +139,7 @@
     "test:integration": "echo 'Integration tests live in tests/node-sdk workspace'"
   },
   "dependencies": {
+    "@noble/hashes": "1.8.0",
     "@tinycloud/share-sdk": "1.8.0",
     "@tinycloud/share-envelope": "1.7.0",
     "@tinycloud/replica": "0.4.13",

@@ -8,7 +8,7 @@
  * @packageDocumentation
  */
 
-import { EventEmitter } from "events";
+import type { EventEmitter } from "events";
 
 // Import types for local use in SignStrategy union
 import type {

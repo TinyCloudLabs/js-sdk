@@ -5,11 +5,15 @@ import { ProfileManager } from "../config/profiles.js";
 import { outputJson, withSpinner, shouldOutputJson, formatTable } from "../output/formatter.js";
 import { handleError, CLIError, cliErrorFromService } from "../output/errors.js";
 import { ExitCode } from "../config/constants.js";
-import { ensureAuthenticated } from "../lib/sdk.js";
-import { resolveSpaceUri } from "../lib/space.js";
 import { unhostedSpaceError } from "../lib/host.js";
 import { theme } from "../output/theme.js";
 import type { TinyCloudNode } from "@tinycloud/node-sdk";
+
+const ensureAuthenticated: typeof import("../lib/sdk.js").ensureAuthenticated = async (...args) =>
+  (await import("../lib/sdk.js")).ensureAuthenticated(...args);
+
+const resolveSpaceUri: typeof import("../lib/space.js").resolveSpaceUri = async (...args) =>
+  (await import("../lib/space.js")).resolveSpaceUri(...args);
 
 /**
  * Throw the kv/sql service error, normalized to SPACE_NOT_HOSTED with an

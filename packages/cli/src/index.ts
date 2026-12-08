@@ -1,30 +1,23 @@
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Command, CommanderError } from "commander";
+import { CLI_NAME } from "@tinycloud/operations/cli-name";
+import { loadCommand, registerStubCommands, TC_OPTIONS_BEFORE_COURIER } from "./command-summaries.js";
+import { CONFIG_DIR } from "./config/constants.js";
 import { detectInstallKind, isAutoUpdateEnabled, readUpdateCheck, startUpdateCheck, updateNotice } from "./lib/auto-update.js";
-import {
-  autoUpdateCovers,
-  autoUpdateOffReason,
-  baseInstall,
-  pendingSwitch,
-  readGlobalConfig,
-  startAutoUpdateIfDue,
-  startBackgroundUpdate,
-  takeAutoUpdateNotices,
-} from "./lib/self-update.js";
+import { appendDiagnosticLog, setDiagnosticCommandContext } from "./lib/diagnostic-logs.js";
 import { recordedInstallKind } from "./lib/install-kind.js";
 import { resolveNpm } from "./lib/npm-command.js";
-import { readPointer, writeLease } from "./lib/versions.js";
-import { TC_OPTIONS_BEFORE_COURIER } from "./commands/courier.js";
-import { readFileSync } from "node:fs";
-import { CLI_NAME } from "@tinycloud/operations/cli-name";
-import { Command, CommanderError } from "commander";
-import { handleError } from "./output/errors.js";
-import { emitBanner } from "./output/banner.js";
-import { closeReplication } from "./lib/replication-registry.js";
+import { closeReplication, registeredReplications } from "./lib/replication-registry.js";
+import { applyNoRetryFlag } from "./lib/retry-policy.js";
+import { baseInstall, readPointer, writeLease } from "./lib/versions.js";
+import { setJsonOutputRequested, shouldOutputJson, outputWarnings } from "./output/formatter.js";
+import { theme } from "./output/theme.js";
 
 const { version } = JSON.parse(
-  readFileSync(new URL("../package.json", import.meta.url), "utf-8")
+  readFileSync(new URL("../package.json", import.meta.url), "utf-8"),
 );
 // TC-4276: this process's global install, and whether it may update itself (npm or bun global installs only).
 // `detectInstallKind` is a path guess; `verifiedKind` is what the background pass or `upgrade` verified (with npm and
@@ -33,17 +26,6 @@ const base = baseInstall();
 const installKind = detectInstallKind(base.packageDir, process.cwd(), homedir());
 const verifiedKind = recordedInstallKind(base.root, base.packageDir, base.version);
 const selfUpdating = installKind === "npm-global" || installKind === "bun-global" || verifiedKind !== null;
-import { theme } from "./output/theme.js";
-import { setJsonOutputRequested, shouldOutputJson, outputWarnings } from "./output/formatter.js";
-import { ProfileManager } from "./config/profiles.js";
-import { configureShareCommandServices, registerShareCommand } from "./commands/share.js";
-import { createShareAuthorityAdapters } from "./share/adapters.js";
-import { approveEmailInviteKey } from "./share/invite-approval.js";
-import { loadCourierEntry } from "./lib/courier-loader.js";
-import { applyNoRetryFlag } from "./lib/retry-policy.js";
-import { CONFIG_DIR } from "./config/constants.js";
-import { appendDiagnosticLog, setDiagnosticCommandContext } from "./lib/diagnostic-logs.js";
-
 
 const program = new Command();
 program.exitOverride();
@@ -57,21 +39,6 @@ function fullCommandName(command: Command): string {
     current = current.parent;
   }
   return names.reverse().join(" ");
-}
-const shareAuthority = createShareAuthorityAdapters({
-  profileName: async () => selectedShareProfile() ?? (await ProfileManager.getConfig()).defaultProfile,
-  fetchFn: globalThis.fetch,
-  approveEmailInviteKey,
-});
-
-function selectedShareProfile(): string | undefined {
-  const args = process.argv.slice(2);
-  for (let index = 0; index < args.length; index += 1) {
-    const value = args[index];
-    if (value === "--profile" || value === "-p") return args[index + 1];
-    if (value?.startsWith("--profile=")) return value.slice("--profile=".length);
-  }
-  return process.env.TC_PROFILE;
 }
 
 // Ubuntu's iproute2 ships /usr/sbin/tc, so the CLI is also installed as `tinycloud`.
@@ -92,14 +59,14 @@ program
   .option("--replication-debug", "Write replication diagnostics to stderr")
   .option("--no-diagnostic-logs", "Don't record a CLI log for this command");
 
-
 program.hook("preAction", async (hookedCommand, actionCommand) => {
   const opts = hookedCommand.optsWithGlobals();
   setJsonOutputRequested(opts.json === true);
   applyNoRetryFlag(opts);
   const parentName = hookedCommand.parent?.name();
   const isShareCommand = parentName === "share" || hookedCommand.name() === "share";
-  if (!opts.quiet && !isShareCommand) {
+  if (!opts.quiet && !isShareCommand && !shouldOutputJson() && process.env.TC_HIDE_BANNER !== "1") {
+    const { emitBanner } = await import("./output/banner.js");
     emitBanner(version);
   }
 
@@ -120,6 +87,7 @@ program.hook("preAction", async (hookedCommand, actionCommand) => {
                     fullCommand === "profile create" || fullCommand === "registry show";
   if (!skipGuard && !opts.quiet && !shouldOutputJson()) {
     try {
+      const { ProfileManager } = await import("./config/profiles.js");
       const config = await ProfileManager.getConfig();
       const profileName = opts.profile || config.defaultProfile;
       const hasProfile = await ProfileManager.profileExists(profileName);
@@ -154,26 +122,18 @@ program.hook("postAction", async (_hookedCommand, actionCommand) => {
   }).catch(() => undefined);
 });
 
-configureShareCommandServices({
-  targetAdapter: shareAuthority.targetAdapter,
-  records: shareAuthority.records,
-  delivery: shareAuthority.delivery,
-  assertDomainDelivery: shareAuthority.assertDomainDelivery,
-  revocation: shareAuthority.revocation,
-  nativeReader: shareAuthority.nativeReader,
-  artifactStore: shareAuthority.artifactStore,
-  links: shareAuthority.links,
-  renewBearer: shareAuthority.renewBearer,
-  shortLinkInvitations: true,
-});
-
 const argv = process.argv.slice(2);
 // Mirrors Commander's parsing of tc's global options: clustered shorts (-vp p, -vpp),
 // attached values (-Hurl, --host=url), separate values and `--`.
 const globalLongOptionsWithValues: Record<string, true> = { "--profile": true, "--host": true };
 const globalShortOptionsWithValues: Record<string, true> = { p: true, H: true };
-function commandTokens(values: readonly string[], limit = 2): string[] {
+interface ParsedLeadingTokens {
+  tokens: string[];
+  rootShortCircuit: boolean;
+}
+function parseLeadingTokens(values: readonly string[], limit = 2): ParsedLeadingTokens {
   const tokens: string[] = [];
+  let rootShortCircuit = false;
   for (let index = 0; index < values.length; index += 1) {
     const value = values[index]!;
     if (value === "--") {
@@ -184,12 +144,15 @@ function commandTokens(values: readonly string[], limit = 2): string[] {
       break;
     }
     if (value.startsWith("--")) {
+      if (tokens.length === 0 && (value === "--help" || value === "--version")) rootShortCircuit = true;
       if (globalLongOptionsWithValues[value]) index += 1;
       continue;
     }
     if (value.length > 1 && value.startsWith("-")) {
       for (let char = 1; char < value.length; char += 1) {
-        if (!globalShortOptionsWithValues[value[char]!]) continue;
+        const ch = value[char]!;
+        if (tokens.length === 0 && (ch === "h" || ch === "V")) rootShortCircuit = true;
+        if (!globalShortOptionsWithValues[ch]) continue;
         if (char === value.length - 1) index += 1; // value is the next argument
         break; // otherwise the rest of this argument is the value
       }
@@ -198,8 +161,9 @@ function commandTokens(values: readonly string[], limit = 2): string[] {
     tokens.push(value);
     if (tokens.length >= limit) break;
   }
-  return tokens;
+  return { tokens, rootShortCircuit };
 }
+
 program.addHelpText("before", () => `${theme.label("Version:")} ${theme.value(version)}\n`);
 
 program.addHelpText("afterAll", () => {
@@ -220,7 +184,7 @@ ${theme.muted("Repo:")} ${theme.accent("https://github.com/tinycloudlabs/web-sdk
 `;
 });
 
-const [commandToken, subcommandToken] = commandTokens(argv, 2);
+const { tokens: [commandToken, subcommandToken], rootShortCircuit } = parseLeadingTokens(argv, 2);
 setDiagnosticCommandContext({
   command: commandToken ?? "unknown",
   args: argv,
@@ -228,30 +192,41 @@ setDiagnosticCommandContext({
   cliVersion: version,
 });
 
-/**
- * TC-4276: after a command, start the background auto-update pass when one is due, quiet or not and with or without
- * a terminal. It runs in #1054's detached update-check child, which also refreshes the notice cache, so a run starts
- * at most one child. Returns whether it started.
- */
-function startSelfUpdate(cachePath: string): boolean {
-  if (!selfUpdating || commandToken === "upgrade") return false;
-  if (autoUpdateOffReason(process.env, readGlobalConfig()) !== null) return false;
-  const entry = join(base.packageDir, "dist", "update-check-entry.js");
-  return startAutoUpdateIfDue(base.root, Date.now(), () => startBackgroundUpdate(entry, version, cachePath));
-}
-
 // After a command succeeds in a terminal, name a newer release that an earlier background check found. A missing or
 // day-old result starts a detached check, so the command itself never uses the network or waits (TC-2769).
-function showUpdateNotice(): void {
+async function showUpdateNotice(): Promise<void> {
+  const autoUpdateEnabled = isAutoUpdateEnabled(process.env);
+  const shouldRenderNotice =
+    autoUpdateEnabled &&
+    Number(process.exitCode ?? 0) === 0 &&
+    program.opts().quiet !== true &&
+    !shouldOutputJson() &&
+    process.stderr.isTTY === true;
+  if (!selfUpdating && !shouldRenderNotice) return;
+
+  const {
+    autoUpdateCovers,
+    autoUpdateOffReason,
+    pendingSwitch,
+    readGlobalConfig,
+    startAutoUpdateIfDue,
+    startBackgroundUpdate,
+    takeAutoUpdateNotices,
+  } = await import("./lib/self-update.js");
+
   const cachePath = join(CONFIG_DIR, "update-check.json");
   let backgroundStarted = false;
-  try {
-    backgroundStarted = startSelfUpdate(cachePath);
-  } catch (error) {
-    if (process.env.TC_DEBUG === "1") process.stderr.write(`auto-update start failed: ${error instanceof Error ? error.stack : String(error)}\n`);
+  if (selfUpdating && commandToken !== "upgrade") {
+    try {
+      if (autoUpdateOffReason(process.env, readGlobalConfig()) === null) {
+        const entry = join(base.packageDir, "dist", "update-check-entry.js");
+        backgroundStarted = startAutoUpdateIfDue(base.root, Date.now(), () => startBackgroundUpdate(entry, version, cachePath));
+      }
+    } catch (error) {
+      if (process.env.TC_DEBUG === "1") process.stderr.write(`auto-update start failed: ${error instanceof Error ? error.stack : String(error)}\n`);
+    }
   }
-  if (!isAutoUpdateEnabled(process.env) || Number(process.exitCode ?? 0) !== 0) return;
-  if (program.opts().quiet === true || shouldOutputJson() || !process.stderr.isTTY) return;
+  if (!shouldRenderNotice) return;
   try {
     const check = readUpdateCheck(version, cachePath);
     if (check.due && !backgroundStarted) startUpdateCheck(fileURLToPath(new URL("./update-check-entry.js", import.meta.url)), version, cachePath);
@@ -308,22 +283,19 @@ if (selfUpdating && (argv[0] === "courier" || isFeedWatchDaemon || isUnifiedWatc
 if (argv[0] === "courier") {
   // Courier owns its argv (including --host and --json) and its own profile,
   // so Commander, the banner and the tc profile guard never see it.
+  const { loadCourierEntry } = await import("./lib/courier-loader.js");
   const code = await (await loadCourierEntry()).runCourier(argv.slice(1));
   if (code !== 0) process.exit(code);
 } else if (commandToken === "courier") {
   process.stderr.write(`${TC_OPTIONS_BEFORE_COURIER}\n`);
   process.exit(2);
 } else {
-  if (commandToken === "share") {
-    // Keep the agent-critical surface independent from the legacy command
-    // graph. The latter imports optional Node/WASM authentication packages;
-    // inspecting or receiving a public Share link must not load them.
-    registerShareCommand(program);
-  } else {
-    type LegacyEntry = typeof import("./legacy-entry.js");
-    const loadLegacy = new Function("specifier", "return import(specifier)") as (specifier: string) => Promise<LegacyEntry>;
-    const { registerTinyCloudCommands } = await loadLegacy(new URL("./legacy-entry.js", import.meta.url).href);
-    registerTinyCloudCommands(program);
+  registerStubCommands(program);
+  if (!rootShortCircuit) {
+    const targetCommand = commandToken === "help" ? subcommandToken : commandToken;
+    if (targetCommand) {
+      await loadCommand(targetCommand, program);
+    }
   }
 
   try {
@@ -331,23 +303,24 @@ if (argv[0] === "courier") {
     // The command is done with stdin. A pipe a caller keeps open (an agent
     // harness after `auth login --paste`) must not hold the process (TC-1025).
     process.stdin.unref?.();
-    if (await closeReplication()) {
+    if (registeredReplications().size > 0 && await closeReplication()) {
       process.exitCode = 0;
-      showUpdateNotice();
+      await showUpdateNotice();
       // Executor form: the CLI supports Node 20, which lacks Promise.withResolvers (TC-4279).
       await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
       await new Promise<void>((resolve) => process.stderr.write("", () => resolve()));
       process.exit();
     }
-    showUpdateNotice();
+    await showUpdateNotice();
   } catch (error) {
     if (error instanceof CommanderError) {
       // Commander exits as soon as it has printed help, the version or a usage error; that stays, after the notice.
       process.exitCode = error.exitCode;
-      showUpdateNotice();
+      await showUpdateNotice();
       await new Promise<void>((resolve) => process.stderr.write("", () => resolve()));
       process.exit(error.exitCode);
     } else {
+      const { handleError } = await import("./output/errors.js");
       await handleError(error);
     }
   }

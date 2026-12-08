@@ -28,11 +28,12 @@
     "test": "bun test"
   },
   "dependencies": {
-    "viem": "^2.21.53"
+    "@noble/hashes": "1.8.0"
   },
   "devDependencies": {
     "tsup": "^8.0.0",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "viem": "^2.21.53"
   },
   "repository": {
     "type": "git",
