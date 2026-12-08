@@ -7,11 +7,13 @@
  * stamp is verified independently. Node-reported expiry only ever shortens the result.
  */
 import { parseSignedSiweCacao, principalDidEquals } from "@tinycloud/sdk-core";
-import type { RenewalNodeIdentity, RenewalStampHistoryEntry } from "@tinycloud/sdk-core/delegations/renewal";
+import type { RenewalNodeIdentity, RenewalStampHistoryEntry, VerifiedRenewalHistory } from "@tinycloud/sdk-core/delegations/renewal";
 
 /** The node calls renewal verification needs; `TinyCloudNode` provides both. */
 export interface RuntimeRenewalSource {
   renewalNodeIdentity(): Promise<RenewalNodeIdentity>;
+  /** Drops identities verified before a renewal key or signature failed to verify. */
+  retireNodeDiscovery?(): void;
   getDelegationStatus(cid: string): Promise<
     | { ok: true; data: {
       exists?: boolean; active?: boolean; revoked?: boolean; expired?: boolean;
@@ -60,7 +62,10 @@ export async function renewedRuntimeDelegationExpiry(
     throw new Error("Renewal lease does not authorize only this delegation");
   }
   const identity = await node.renewalNodeIdentity();
-  if (lease.audience !== identity.renewerDid) throw new RenewalRenewerChangedError();
+  if (lease.audience !== identity.renewerDid) {
+    node.retireNodeDiscovery?.();
+    throw new RenewalRenewerChangedError();
+  }
   const now = Math.floor(Date.now() / 1000);
   const leaseExpiresAt = Math.floor(Date.parse(lease.expiresAt) / 1000);
   if (!Number.isSafeInteger(leaseExpiresAt) || leaseExpiresAt <= now) throw new RenewalLeaseExpiredError();
@@ -73,15 +78,21 @@ export async function renewedRuntimeDelegationExpiry(
   ) {
     throw new RenewalAuthorityInactiveError();
   }
-  const verified = verifyRenewalHistory({
-    originalCid: original.cid,
-    leaseCid: lease.cid,
-    leaseExpiresAt,
-    ancestorEffectiveExpiry: data.effective_expiry,
-    nodeIdentity: identity,
-    history: data.renewal_history ?? [],
-    now,
-  });
+  let verified: VerifiedRenewalHistory;
+  try {
+    verified = verifyRenewalHistory({
+      originalCid: original.cid,
+      leaseCid: lease.cid,
+      leaseExpiresAt,
+      ancestorEffectiveExpiry: data.effective_expiry,
+      nodeIdentity: identity,
+      history: data.renewal_history ?? [],
+      now,
+    });
+  } catch (error) {
+    node.retireNodeDiscovery?.();
+    throw error;
+  }
   const end = new Date(verified.effectiveExpiry * 1000);
   if (!Number.isFinite(end.getTime()) || end.getTime() <= Date.now()) throw new RenewalAuthorityInactiveError();
   return end;
