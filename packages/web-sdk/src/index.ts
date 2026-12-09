@@ -517,3 +517,24 @@ export {
   parseExpiry,
   resourceCapabilitiesToSpaceAbilitiesMap,
 } from "@tinycloud/sdk-core";
+
+// Voiceprint biometrics grant at sign-in (manifest `biometrics`) and the
+// session-key biometrics client behind `tcw.biometrics()`.
+export {
+  BiometricsGrantValidationError,
+  BiometricsRequestError,
+  createBiometricsClient,
+  encodeFloat32Base64,
+  parseBiometricsGrantResult,
+  validateManifestBiometrics,
+  type BiometricsClient,
+  type BiometricsGrant,
+  type BiometricsGrantAction,
+  type BiometricsGrantErrorResult,
+  type BiometricsGrantRequestV1,
+  type BiometricsGrantResultV1,
+  type ManifestBiometrics,
+  type VoiceprintEmbeddingInput,
+  type VoiceprintEnrollTemplate,
+  type VoiceprintMatchProbe,
+} from "@tinycloud/sdk-core";
