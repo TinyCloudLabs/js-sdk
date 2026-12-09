@@ -80,6 +80,8 @@ import {
   KV,
   ENCRYPTION,
   publicJwk,
+  parseBiometricsGrantResult,
+  type BiometricsGrant,
   type CapabilityPresentationEnvelopeV1,
   endToEndNodeHost,
   sessionTouchesVault,
@@ -570,6 +572,8 @@ export class NodeUserAuthorization implements IUserAuthorization {
   private extensions: Extension[] = [];
   private _session?: ClientSession;
   private _tinyCloudSession?: TinyCloudSession;
+  /** The biometrics grant from the OpenKey sign-in, bound to the session object it arrived with. In memory only. */
+  private _biometricsGrant?: { grant: BiometricsGrant; session: TinyCloudSession };
   private _address?: string;
   private _chainId?: number;
   private _nodeFeatures: string[] = [];
@@ -706,6 +710,16 @@ export class NodeUserAuthorization implements IUserAuthorization {
    */
   get tinyCloudSession(): TinyCloudSession | undefined {
     return this._tinyCloudSession;
+  }
+
+  /**
+   * The voiceprint biometrics grant OpenKey issued with the current sign-in,
+   * if the manifest asked for one and the user granted it. Undefined after
+   * sign-out, after another sign-in, or after a restore (it is not persisted).
+   */
+  get biometricsGrant(): BiometricsGrant | undefined {
+    const held = this._biometricsGrant;
+    return held !== undefined && held.session === this._tinyCloudSession ? held.grant : undefined;
   }
 
   /**
@@ -2788,6 +2802,7 @@ export class NodeUserAuthorization implements IUserAuthorization {
     //    one so the widget/SDK routes to the specific OpenKey key rather
     //    than the SDK's connected-key default.
     const hostHint = this.primaryTinyCloudHost;
+    const biometricsRequest = this.getCapabilityRequest()?.biometrics;
     const originalRequest: OpenKeyAuthorizeInput = {
       protocolVersion: 1,
       siwe: prepared.siwe,
@@ -2798,6 +2813,8 @@ export class NodeUserAuthorization implements IUserAuthorization {
       presentation,
       // Present only when set, so the default request shape is unchanged.
       ...(options?.expiryChangeable === true ? { expiryChangeable: true } : {}),
+      // Present only when the manifest asks for biometrics.
+      ...(biometricsRequest !== undefined ? { biometrics: biometricsRequest } : {}),
     };
     return {
       ...(identity ? { identity } : {}),
@@ -2880,7 +2897,28 @@ export class NodeUserAuthorization implements IUserAuthorization {
     }
     // Verification retries never repeat network activation or create a new SIWE.
     this.assertSignInCurrent(pending.generation);
-    return this.completePreparedSession(signed, signature, keyId, jwk, pending.generation, pending.identity);
+    const signedIn = await this.completePreparedSession(signed, signature, keyId, jwk, pending.generation, pending.identity);
+    this.acceptBiometricsGrant(originalRequest, result.biometrics, pending.address);
+    return signedIn;
+  }
+
+  /**
+   * Keep a granted biometrics result for the session just activated. Accepted
+   * only when the request carried `biometrics`. A declined, absent or
+   * malformed result leaves the sign-in as it is.
+   */
+  private acceptBiometricsGrant(request: OpenKeyAuthorizeInput, value: unknown, address: string): void {
+    this._biometricsGrant = undefined;
+    const session = this._tinyCloudSession;
+    if (request.biometrics === undefined || value === undefined || session === undefined) return;
+    try {
+      const parsed = parseBiometricsGrantResult(value, { address, actions: request.biometrics.actions });
+      if (parsed.status === "granted") this._biometricsGrant = { grant: parsed, session };
+    } catch (error) {
+      console.warn(
+        `[TinyCloud] Ignoring the biometrics grant from OpenKey: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   /**

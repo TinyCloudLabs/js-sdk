@@ -96,6 +96,7 @@ import {
   type StorageFullEvent,
   type IStorageService,
 } from "@tinycloud/sdk-core";
+import type { BiometricsClient, BiometricsGrant } from "@tinycloud/sdk-core";
 import { routingFailure } from "@tinycloud/sdk-services";
 import type {
   EnsureOwnerRegistryRecordOptions,
@@ -950,6 +951,14 @@ export class TinyCloudWeb {
     return observed === "unknown" && work?.isCurrent() ? work.cachedHosting : observed;
   }
   get accountSpaceId(): string | undefined { return this._node?.accountSpaceId; }
+  /**
+   * The voiceprint biometrics grant OpenKey issued with this sign-in, when the
+   * manifest asked for `biometrics` and the user granted it. Undefined when
+   * declined, absent, or after a restore (it is held in memory only).
+   */
+  get biometricsGrant(): BiometricsGrant | undefined { return this._node?.biometricsGrant; }
+  /** Enroll / match / status / revoke against the grant's `invokeUrl`, signed by the session key. */
+  biometrics(grant?: BiometricsGrant): BiometricsClient { return this.node.biometrics(grant); }
   get account(): AccountService { return this.node.account; }
   get hosts(): string[] { return this.node.hosts; }
   /** Replication control for the local KV mirror; undefined unless `replication` is configured. */

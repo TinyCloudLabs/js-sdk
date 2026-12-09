@@ -245,6 +245,9 @@ import {
   type Result,
   endToEndNodeHost,
   sessionTouchesVault,
+  createBiometricsClient,
+  type BiometricsClient,
+  type BiometricsGrant,
 } from "@tinycloud/sdk-core";
 import {
   parsePermissionHint,
@@ -3290,6 +3293,30 @@ export class TinyCloudNode {
    */
   get session(): TinyCloudSession | undefined {
     return this.auth?.tinyCloudSession;
+  }
+
+  /**
+   * The voiceprint biometrics grant from the current OpenKey sign-in, when the
+   * manifest asked for `biometrics` and the user granted it. Undefined when
+   * declined or absent; never persisted (a restored session has none).
+   */
+  get biometricsGrant(): BiometricsGrant | undefined {
+    return this.auth?.biometricsGrant;
+  }
+
+  /**
+   * A biometrics client (enroll / match / status / revoke) that signs each
+   * request with the current session key. Uses {@link biometricsGrant} unless
+   * a grant (for example one the app saved earlier) is passed.
+   */
+  biometrics(grant?: BiometricsGrant): BiometricsClient {
+    const session = this.currentTinyCloudSession();
+    if (session === undefined) throw new Error("Not signed in. Call signIn() first.");
+    const held = grant ?? this.biometricsGrant;
+    if (held === undefined || held.status !== "granted") {
+      throw new Error("No biometrics grant. Ask for `biometrics` in the manifest and sign in with OpenKey.");
+    }
+    return createBiometricsClient({ grant: held, session, invoke: this.wasmBindings.invoke });
   }
 
   /**
