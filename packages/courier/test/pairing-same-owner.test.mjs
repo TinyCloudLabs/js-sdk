@@ -217,10 +217,22 @@ test('paired renewal exports a C artifact without reading stale inbound and inst
   recipientProfile.peers['recipient-one'].inbound.expiresAt = new Date(0).toISOString();
   fs.writeFileSync(path.join(recipient.home, 'profile.json'), JSON.stringify(recipientProfile));
   const expiredBytes = fs.readFileSync(path.join(recipient.home, 'profile.json'), 'utf8');
-  const expiredOriginal = await runFail(recipient.home, ['pair', 'accept', JSON.stringify(renewedOneLater)]);
-  assert.match(expiredOriginal.stderr, /\[peer-expired\]/);
-  assert.equal(expiredOriginal.stdout, '');
-  assert.equal(fs.readFileSync(path.join(recipient.home, 'profile.json'), 'utf8'), expiredBytes);
+  // A lapsed pairing the peer refused stays closed: no renewal artifact reopens it.
+  const refusedProfile = JSON.parse(expiredBytes);
+  refusedProfile.peers['recipient-one'].interim = { cleanup: {}, inboundRefusedAt: new Date().toISOString() };
+  fs.writeFileSync(path.join(recipient.home, 'profile.json'), JSON.stringify(refusedProfile));
+  const refusedBytes = fs.readFileSync(path.join(recipient.home, 'profile.json'), 'utf8');
+  const refusedOriginal = await runFail(recipient.home, ['pair', 'accept', JSON.stringify(renewedOneLater)]);
+  assert.match(refusedOriginal.stderr, /\[peer-revoked\]/);
+  assert.equal(refusedOriginal.stdout, '');
+  assert.equal(fs.readFileSync(path.join(recipient.home, 'profile.json'), 'utf8'), refusedBytes);
+  // An unrevoked lapsed pairing installs the peer's renewal in place (TC-4598): no new pairing is needed.
+  fs.writeFileSync(path.join(recipient.home, 'profile.json'), expiredBytes);
+  const restored = await run(recipient.home, ['pair', 'accept', JSON.stringify(renewedOneLater)]);
+  assert.equal(restored.ok, true);
+  assert.equal(restored.restored, true);
+  assert.equal(profileAt(recipient.home).peers['recipient-one'].inbound.cid, JSON.parse(renewedOneLater.delegation).cid);
+  assert.deepEqual(profileAt(recipient.home).peers['recipient-two'], unrelated, 'the other peer is untouched');
   recipientProfile.peers['recipient-one'].inbound = structuredClone(before.peers['recipient-one'].inbound);
   recipientProfile.peers['recipient-one'].inbound.expiresAt = before.peers['recipient-one'].inbound.expiresAt;
   fs.writeFileSync(path.join(recipient.home, 'profile.json'), JSON.stringify(recipientProfile));

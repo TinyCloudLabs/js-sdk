@@ -48,6 +48,8 @@ import {
 } from "./native-auth.js";
 import { MCP_SERVER_NAME } from "./server.js";
 import { createJsonSchemaValidator, registerTinyCloudTools } from "./tools.js";
+import { ERASE_PATH, createEraseHandler, type EraseSurface } from "./erase-account.js";
+import { TenantFencedError, tenantFence } from "./tenant-fence.js";
 import type { McpOperationInvocation } from "./tools.js";
 import { MCP_VERSION } from "./version.js";
 
@@ -71,6 +73,11 @@ export interface HostedMcpConfig extends RemoteStoreConfig {
    * State is in memory and per process.
    */
   readonly rateLimit?: RateLimitConfig;
+  /**
+   * OpenSSH `ssh-ed25519` public key of the one operator who may erase an account's connector data
+   * (`TC_MCP_ERASE_OPERATOR_KEY`). Omit and the erase endpoint does not exist. See `erase-account.ts`.
+   */
+  readonly eraseOperatorPublicKey?: string;
 }
 
 export interface HostedMcpApp {
@@ -107,6 +114,7 @@ export function createHostedMcpApp(config: HostedMcpConfig): HostedMcpApp {
   const limits = config.rateLimit === undefined ? undefined : createRateLimits(config.rateLimit);
   const hosted = createHostedSurface(config, resourceUrl, "hosted", statusFor(resourceUrl), false, limits);
   const surfaces = [hosted];
+  const restrictedStores: EraseSurface[] = [];
   const restrictedByPath = new Map<string, HostedMcpApp>();
   for (const prefix of RESTRICTED_ADDRESS_PREFIXES) {
     const restrictedUrl = new URL(`./${prefix}/mcp`, resourceUrl);
@@ -116,8 +124,10 @@ export function createHostedMcpApp(config: HostedMcpConfig): HostedMcpApp {
       nativeServiceCredential: undefined,
       stateDir: join(config.stateDir, prefix),
       approvalPath: connectUrl.pathname,
+      requesterLabel: prefix,
     }, restrictedUrl, "public", statusFor(restrictedUrl), ANNOTATION_TITLE_PREFIXES.has(prefix), limits);
     surfaces.push(restricted);
+    restrictedStores.push({ label: prefix, store: restricted.store });
     for (const owned of [
       restrictedUrl,
       connectUrl,
@@ -126,12 +136,36 @@ export function createHostedMcpApp(config: HostedMcpConfig): HostedMcpApp {
       restrictedByPath.set(owned.pathname, restricted);
     }
   }
+  const eraseHandler = config.eraseOperatorPublicKey === undefined ? undefined : createEraseHandler({
+    operatorPublicKey: config.eraseOperatorPublicKey,
+    origin: resourceUrl.origin,
+    stateDir: config.stateDir,
+    stateSecret: config.stateSecret,
+    surfaces: [
+      { label: "root", store: hosted.store },
+      ...restrictedStores,
+    ],
+    nativeStore: hosted.store,
+    fence: tenantFence,
+  });
   return {
-    fetch: (request) => (restrictedByPath.get(new URL(request.url).pathname) ?? hosted).fetch(request),
+    fetch: (request) => {
+      const path = new URL(request.url).pathname;
+      if (eraseHandler !== undefined && path === ERASE_PATH) {
+        return Promise.resolve(hostHeaderValidationResponse(request, [resourceUrl.hostname])).then(
+          (refused) => refused ?? eraseHandler(request),
+        );
+      }
+      return (restrictedByPath.get(path) ?? hosted).fetch(request);
+    },
     close: async () => {
       await Promise.all(surfaces.map((surface) => surface.close()));
     },
   };
+}
+
+interface HostedSurface extends HostedMcpApp {
+  readonly store: RemoteTenantStore;
 }
 
 function createHostedSurface(
@@ -141,7 +175,7 @@ function createHostedSurface(
   tokenStatus: TokenStatusChecker | undefined,
   annotationTitles = false,
   limits: RateLimits | undefined = undefined,
-): HostedMcpApp {
+): HostedSurface {
   const connectPath = config.approvalPath ?? "/connect";
   const issuer = String(config.oauthMetadata.issuer);
   const jwksUri = String(config.oauthMetadata.jwks_uri);
@@ -197,13 +231,16 @@ function createHostedSurface(
       beforeOperation: nativeOwner === undefined
         ? () => store.validateTenant(subject, ownerDids)
         : () => store.assertNativeGrantActive(nativeOwner),
+      ...(nativeOwner === undefined ? {} : {
+        dropRefusedGrant: (result: unknown) => store.dropRefusedNativeGrant(nativeOwner, result),
+      }),
       ...(nativeOwner === undefined && limits !== undefined ? {
         rateLimit: (tool: { readonly name: string; readonly destructive: boolean }) =>
           refuseTool(limits, subject, tool.name, tool.destructive),
       } : {}),
       ...(nativeOwner === undefined ? {
-        transformOperationResult: (result: unknown, invocation: McpOperationInvocation) =>
-          store.decorateAuthorityResult(subject, ownerDids, result, invocation),
+        transformOperationResult: (result: unknown, invocation: McpOperationInvocation, acceptedNodeInvocation: boolean) =>
+          store.decorateAuthorityResult(subject, ownerDids, result, invocation, acceptedNodeInvocation),
       } : {}),
     }, validator);
     if (nativeOwner === undefined) registerConnectTool(server, validator, store, identity, surface, annotationTitles, limits);
@@ -226,6 +263,7 @@ function createHostedSurface(
   const allowedHosts = [resourceUrl.hostname];
 
   return {
+    store,
     async fetch(request: Request): Promise<Response> {
       const url = new URL(request.url);
       if (url.pathname !== "/healthz") {
@@ -538,14 +576,14 @@ function createHostedSurface(
                 : NATIVE_GRANT_REJECTED;
           return json({ error: code }, status);
         }
-        return handler.fetch(request, {
+        return withTenantLease(grant.stateRoot, () => handler.fetch(request, {
           authInfo: {
             token: "native-service",
             clientId: "tinycloud-native",
             scopes: [],
             extra: { nativeOwnerDid: grant.ownerDid },
           } as AuthInfo,
-        });
+        }));
       }
       if (url.pathname !== resourceUrl.pathname) return json({ error: "Not found" }, 404);
       if (request.method === "OPTIONS") return mcpCors(new Response(null, { status: 204 }), request);
@@ -568,7 +606,14 @@ function createHostedSurface(
         const blocked = refuseAuthenticated(limits, auth.clientId, auth.extra?.subject);
         if (blocked !== undefined) return mcpCors(blocked, request);
       }
-      return mcpCors(auth instanceof Response ? auth : await handler.fetch(request, { authInfo: auth }), request);
+      const subject = auth instanceof Response ? undefined : auth.extra?.subject;
+      const response = auth instanceof Response
+        ? auth
+        : await withTenantLease(
+          typeof subject === "string" ? store.tenantStateRoot(subject) : undefined,
+          () => handler.fetch(request, { authInfo: auth }),
+        );
+      return mcpCors(response, request);
     },
     close: async () => {
       await store.close();
@@ -595,6 +640,7 @@ function registerConnectTool(
       ...(surface === "hosted" ? { sessionDid: { type: "string" } } : {}),
       approvalUrl: { type: "string", format: "uri" },
       expiresAt: { type: "string", format: "date-time" },
+      finishing: { type: "boolean" },
     },
     required: surface === "hosted" ? ["connected", "sessionDid"] : ["connected"],
     additionalProperties: false,
@@ -628,17 +674,24 @@ function registerConnectTool(
         if (status.connected) {
           code = "ok";
           text = "TinyCloud is connected.";
+        } else if (status.finishing === true) {
+          code = "approval_finishing";
+          text = status.approvalReceived === true
+            ? "TinyCloud has your approval and is still finishing setup with the node. Call this tool again in a few seconds; do not open another link."
+            : "TinyCloud is still confirming the session. Call tinycloud_connect again in a few seconds; do not open another link.";
         } else if (status.approvalUrl === undefined) {
           code = "unavailable";
           text = "TinyCloud is unavailable. Call this tool again shortly.";
         } else {
           code = "authority_required";
-          text = `TinyCloud approval is required. Open ${status.approvalUrl}, then call this tool again. This link expires at ${status.expiresAt}.`;
+          text = `TinyCloud approval is required. Open ${status.approvalUrl}, then call this tool again. If the owner has already approved, wait a few seconds and call this tool again with the same link; a new one is not needed. This link expires at ${status.expiresAt}.`;
         }
-        const visibleStatus = surface === "hosted" ? status : {
+        const { approvalReceived: _cause, ...hostedStatus } = status;
+        const visibleStatus = surface === "hosted" ? hostedStatus : {
           connected: status.connected,
           ...(status.approvalUrl === undefined ? {} : { approvalUrl: status.approvalUrl }),
           ...(status.expiresAt === undefined ? {} : { expiresAt: status.expiresAt }),
+          ...(status.finishing === undefined ? {} : { finishing: status.finishing }),
         };
         return {
           content: [{ type: "text" as const, text }],
@@ -798,4 +851,52 @@ function methodNotAllowed(allow: string): Response {
 
 function writeDiagnostic(message: string): void {
   process.stderr.write(`[tinycloud-mcp-http] ${message}\n`);
+}
+
+/**
+ * Run an authenticated request as a tenant-fenced scope that lasts until its response body ends, so an account
+ * erase waits for it, and a request that arrives while the tenant is being erased is turned away to retry.
+ */
+async function withTenantLease(root: string | undefined, run: () => Promise<Response>): Promise<Response> {
+  const lease = tenantFence.open();
+  let handedOver = false;
+  try {
+    return await lease.run(async () => {
+      if (root !== undefined) {
+        try {
+          tenantFence.touch(root);
+        } catch (error) {
+          if (error instanceof TenantFencedError) return json({ error: "This account is being erased. Try again shortly." }, 503);
+          throw error;
+        }
+      }
+      const response = await run();
+      if (response.body === null) return response;
+      handedOver = true;
+      const reader = response.body.getReader();
+      const body = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          try {
+            const { done, value } = await reader.read();
+            if (done) {
+              controller.close();
+              lease.close();
+            } else {
+              controller.enqueue(value);
+            }
+          } catch (error) {
+            controller.error(error);
+            lease.close();
+          }
+        },
+        async cancel(reason) {
+          lease.close();
+          await reader.cancel(reason);
+        },
+      });
+      return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+    });
+  } finally {
+    if (!handedOver) lease.close();
+  }
 }

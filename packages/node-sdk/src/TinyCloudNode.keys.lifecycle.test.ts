@@ -17,7 +17,7 @@ test("keys exposes only named-key operations and is safe to await", async () => 
   expect((node.keys as unknown as Record<string, unknown>).unknown).toBeUndefined();
   for (const method of [
     "getPublicKey", "describeKey", "createKey", "blockKey", "unblockKey",
-    "ensureKey", "encrypt", "decrypt", "decryptMany", "refreshNodeInfo",
+    "ensureKey", "encrypt", "decrypt", "decryptMany", "refreshNodeInfo", "clearDescriptorCache",
   ]) {
     expect(typeof (node.keys as unknown as Record<string, unknown>)[method]).toBe("function");
   }

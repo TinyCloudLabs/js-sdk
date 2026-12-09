@@ -1121,8 +1121,10 @@ describe("SharingService non-transferable shares", () => {
     expect(createDelegation.mock.calls[0]?.[0].disableSubDelegation).toBe(false);
   });
 
-  test("refuses a non-transferable share the session key registry does not cover, without the wallet root path", async () => {
-    const { service, createDelegationWasm, onRootDelegationNeeded } = makeGenerateService({ registryCoverage: false });
+  // With client-side signing, an uncovered terminal share roots at a one-use intermediate key instead
+  // (SharingService.resources.test.ts). Without it there is no way to make the share key's grant terminal.
+  test("refuses a non-transferable share the session key registry does not cover, without the wallet root path, when it cannot sign client-side", async () => {
+    const { service, createDelegationWasm, onRootDelegationNeeded } = makeGenerateService({ registryCoverage: false, wasm: false });
 
     const result = await service.generate({ path: PATH, actions: ACTIONS, allowSubDelegation: false });
 

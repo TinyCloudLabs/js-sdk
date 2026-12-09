@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { decodeTime, ulid } from 'ulid';
 import { DelegatedAccess, NodeWasmBindings, deserializeDelegation, type TinyCloudNode } from '@tinycloud/node-sdk';
+import { sameTinyCloudNode } from '@tinycloud/sdk-core';
 import { isRecord, messageView } from './a2a.js';
 import { assertAgentGrant, siweTimes } from './authority.js';
 import { requestHash } from './canonical.js';
@@ -94,7 +95,8 @@ function verifiedScope(ctx: HeadlessCourierContext, node = ctx.node, allowExpire
 }
 
 async function assertNodeHost(node: TinyCloudNode, host: string): Promise<void> {
-  if ((await node.activeNodeIdentity()).origin !== host) refuse('host-mismatch', 'Courier Node does not match the pinned origin.');
+  // The two production origins of one node are the same node (TC-4513); any other origin must match exactly.
+  if (!sameTinyCloudNode((await node.activeNodeIdentity()).origin, host)) refuse('host-mismatch', 'Courier Node does not match the pinned origin.');
 }
 
 async function inTenant<T>(ctx: HeadlessCourierContext, operation: (scope: CourierTenantScope, tx: CourierPeerTransaction) => Promise<T>): Promise<T> {
@@ -168,6 +170,7 @@ export async function acceptPairing(ctx: HeadlessCourierContext, artifactA: stri
       const challenge = randomBytes(32).toString('base64url');
       const pending: CourierPeerRecord = { version: 1, scope, pairingId: challenge, phase: 'pending', peer };
       const outgoing = await issuePairDelegation(ctx.node, scope.spaceId, peer, {
+        // Kept at 7 days on purpose: A is unsigned, so this bounds what an unauthenticated caller can make Courier sign.
         expiry: '7d', requireActivation: true, disableSubDelegation: true,
         onPrepared: async prepared => {
           pending.artifactB = { ...artifactWithDelegation('B', { ...scope, label: ctx.label }, prepared, handle, art.peer), challenge };
@@ -189,13 +192,13 @@ export async function acceptPairing(ctx: HeadlessCourierContext, artifactA: stri
 
 async function readPeer(ctx: HeadlessCourierContext, scope: CourierTenantScope, peer: StoredPeer, serialized: string) {
   const delegation = deserializeDelegation(serialized);
-  if (delegation.host !== scope.host) return refuse('host-mismatch', 'Peer delegation is not for the pinned Courier Node.');
+  if (delegation.host === undefined || !sameTinyCloudNode(delegation.host, scope.host)) return refuse('host-mismatch', 'Peer delegation is not for the pinned Courier Node.');
   const reader = await ctx.createReader();
   if (reader === ctx.node) return refuse('bad-grant', 'Peer reads require an isolated Courier Node.');
   verifiedScope(ctx, reader);
   await assertNodeHost(reader, scope.host);
   const active = await verifyPairDelegation(reader, scope, peer, serialized);
-  if (active.host !== scope.host) return refuse('host-mismatch', 'Peer delegation activated on a different Courier Node.');
+  if (!sameTinyCloudNode(active.host, scope.host)) return refuse('host-mismatch', 'Peer delegation activated on a different Courier Node.');
   return { active, reader };
 }
 

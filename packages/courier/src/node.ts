@@ -14,6 +14,7 @@ import { dropPendingQuietly } from './pending.js';
 import { canonicalJson } from './canonical.js';
 import { getJson } from './store.js';
 import { assertAgentGrant, assertPeerDelegation, bareDid, siweTimes } from './authority.js';
+import { peerDaysOf } from './pairing.js';
 import { verifySpaceReady } from './space-probe.js';
 
 /**
@@ -107,8 +108,13 @@ async function restoreCourierNode(profile: Profile, key: AgentKey, grant: OwnerG
   if (!Number.isFinite(expiry) || (!grant.renewal && Date.now() >= expiry)) {
     throw new CourierError('grant-expired', `The Courier grant expired; run \`${cmd('init')}\` to renew (the OpenKey owner must approve).`);
   }
-  if (!grant.renewal && expiry - Date.now() < 3 * 24 * 3600 * 1000) {
-    console.error(`warning: Courier grant expires ${new Date(expiry).toISOString()}; renew with [1m${cmd('init')}[0m and owner approval.`);
+  // A leased grant lasts until its lease ends (the node renews it until then), so that end is the one to warn about.
+  const leaseEnd = grant.renewal ? Date.parse(grant.renewal.receipt.leaseExpiresAt) : undefined;
+  const authorityEnd = leaseEnd !== undefined && Number.isFinite(leaseEnd) ? leaseEnd : expiry;
+  if (authorityEnd - Date.now() < 3 * 24 * 3600 * 1000) {
+    console.error(grant.renewal
+      ? `warning: Courier's automatic renewal ends ${new Date(authorityEnd).toISOString()}; approve its renewal request, or run [1m${cmd('init --request')}[0m for owner approval.`
+      : `warning: Courier grant expires ${new Date(expiry).toISOString()}; renew with [1m${cmd('init')}[0m and owner approval.`);
   }
   const node = new TinyCloudNode(nodeOpts(profile.host));
   const sessionData = {
@@ -190,7 +196,8 @@ export async function currentInbound(node: TinyCloudNode, profile: Profile, peer
     } catch (error) {
       if (!isRevokedInboundActivation(error)) throw error;
       throw new CourierError('AUTH_FORBIDDEN', error.message, {
-        cause: { cause: error, meta: { invocationProofCid: delegation.cid } },
+        // The node's own revocation code: a confirmed revocation, which `recordAuthorityRefusal` may latch.
+        cause: { cause: error, meta: { invocationProofCid: delegation.cid, inboundRevoked: true } },
       });
     }
     assertPeerDelegation(activated, {
@@ -222,7 +229,7 @@ export async function peerKv(node: TinyCloudNode, profile: Profile, peer: Stored
   const kv = peerReader(node, peer).kvForSpace(peer.spaceId);
   // Awaiting-C still needs the explicit pairing acknowledgement, not a renewal.
   if (peer.status !== 'paired' || options.renew === false) return kv;
-  const update = await getJson<{ delegation?: string }>(kv, k.peerDelegation(peer.theirHandleForMe!, peer.sessionId));
+  const update = await getJson<{ delegation?: string; peerDelegationDays?: unknown }>(kv, k.peerDelegation(peer.theirHandleForMe!, peer.sessionId));
   assertInboundLive(peer, current.expiry);
   if (!update?.value.delegation) return kv;
   const delegation = deserializeDelegation(update.value.delegation);
@@ -251,6 +258,8 @@ export async function peerKv(node: TinyCloudNode, profile: Profile, peer: Stored
     assertInboundLive(stored, renewed.expiry);
     const inbound = { delegation: serializeDelegation(renewed.delegation), cid: renewed.cid, expiresAt: renewed.expiry.toISOString() };
     stored.inbound = inbound;
+    // The marker says how long a grant the peer accepts (Courier 0.11+), so an older pairing can move to the full period.
+    Object.assign(stored, peerDaysOf(update.value));
     save();
     peer.inbound = inbound;
     if (profile.peers[peer.handle]) profile.peers[peer.handle].inbound = inbound;
@@ -261,12 +270,12 @@ export async function peerKv(node: TinyCloudNode, profile: Profile, peer: Stored
 }
 
 
-/** Ignore outbound issuance and display labels; compare identity, both mailbox handles and the original grant. */
+/** Ignore outbound issuance, display labels and local aliases; compare identity, both mailbox handles and the original grant. */
 export function renewalBinding(profile: Profile, peer: StoredPeer | undefined): string {
   return canonicalJson({
     host: profile.host, courierDid: profile.courierDid, ownerDid: profile.ownerDid,
     spaceId: profile.spaceId, selfHandle: profile.selfHandle, status: profile.status,
-    peer: peer ? { ...peer, outbound: undefined, label: undefined, interim: peer.interim?.latchedAt || peer.interim?.inboundRefusedAt || peer.interim?.ownerRevoked
+    peer: peer ? { ...peer, outbound: undefined, label: undefined, alias: undefined, peerDelegationDays: undefined, interim: peer.interim?.latchedAt || peer.interim?.inboundRefusedAt || peer.interim?.ownerRevoked
       ? { latchedAt: peer.interim.latchedAt, inboundRefusedAt: peer.interim.inboundRefusedAt, ownerRevoked: peer.interim.ownerRevoked, ownerRevokedCid: peer.interim.ownerRevokedCid } : undefined } : undefined,
   });
 }

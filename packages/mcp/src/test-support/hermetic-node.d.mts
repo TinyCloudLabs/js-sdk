@@ -16,4 +16,5 @@ export interface HermeticEncryptedNode {
 
 export function createHermeticEncryptedNode(options?: {
   ownerConnectorCapabilities?: boolean;
+  ownerPrivateKey?: string;
 }): Promise<HermeticEncryptedNode>;

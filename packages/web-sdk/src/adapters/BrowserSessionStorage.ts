@@ -11,6 +11,7 @@ const STORAGE_PREFIX = "tinycloud:session:";
 const ACTIVE_ADDRESS_SUFFIX = "active-address";
 const GRANTS_SEGMENT = "runtime-grants:";
 const FENCE_SEGMENT = "signed-out:";
+const OPENKEY_SEGMENT = "openkey:";
 
 /** A stored entry as a PortableDelegation, or undefined when it lacks the fields a restore needs. */
 function toRuntimeGrant(entry: unknown): PortableDelegation | undefined {
@@ -79,6 +80,10 @@ export class BrowserSessionStorage implements ISessionStorage {
     return `${this.keyPrefix}${FENCE_SEGMENT}${address.toLowerCase()}`;
   }
 
+  private openKeyKey(address: string): string {
+    return `${this.keyPrefix}${OPENKEY_SEGMENT}${address.toLowerCase()}`;
+  }
+
   private retirementKey(address: string, signature: string): string {
     return `${this.keyPrefix}retired:${address.toLowerCase()}:${encodeURIComponent(signature)}`;
   }
@@ -111,6 +116,7 @@ export class BrowserSessionStorage implements ISessionStorage {
           this.storage.removeItem(this.grantsKey(address));
           this.clearActiveAddress(address);
           if (this.storage.getItem(this.grantsKey(address)) !== null ||
+              this.storage.getItem(this.openKeyKey(address)) !== null ||
               this.storage.getItem(this.activeAddressKey()) === address.toLowerCase()) {
             throw new Error("Session storage did not confirm removal.");
           }
@@ -136,7 +142,24 @@ export class BrowserSessionStorage implements ISessionStorage {
       this.storage?.getItem(this.fenceKey(address)) === signature;
   }
 
+  /** Marks the persisted session with `signature` for `address` as established through OpenKey. */
+  markOpenKeySession(address: string, signature: string): void {
+    try {
+      this.storage?.setItem(this.openKeyKey(address), signature);
+    } catch { /* Marker storage failures do not affect the session. */ }
+  }
+
+  /** Whether the persisted session with `signature` for `address` was established through OpenKey. */
+  isOpenKeySession(address: string, signature: string): boolean {
+    try {
+      return this.storage?.getItem(this.openKeyKey(address)) === signature;
+    } catch {
+      return false;
+    }
+  }
+
   private clearActiveAddress(address: string): void {
+    this.storage?.removeItem(this.openKeyKey(address));
     if (this.storage?.getItem(this.activeAddressKey()) === address.toLowerCase()) {
       this.storage.removeItem(this.activeAddressKey());
     }
@@ -171,6 +194,9 @@ export class BrowserSessionStorage implements ISessionStorage {
     this.storage.setItem(this.key(normalizedAddress), JSON.stringify(data));
     // A new session record has a new key; grants made to the previous key do not carry over.
     this.storage.removeItem(this.grantsKey(normalizedAddress));
+    if (this.storage.getItem(this.openKeyKey(normalizedAddress)) !== data.signature) {
+      this.storage.removeItem(this.openKeyKey(normalizedAddress));
+    }
     if (!this.isSignedOut(normalizedAddress, data.signature)) this.storage.removeItem(this.fenceKey(normalizedAddress));
     this.storage.setItem(this.activeAddressKey(), normalizedAddress);
     return Promise.resolve();

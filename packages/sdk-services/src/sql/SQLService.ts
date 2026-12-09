@@ -36,6 +36,7 @@ import { DatabaseHandle } from "./DatabaseHandle";
 import {
   type SQLServiceConfig,
   type QueryOptions,
+  type ExportOptions,
   type ExecuteOptions,
   type BatchOptions,
   type SqlValue,
@@ -327,7 +328,7 @@ export class SQLService extends BaseService implements ISQLService {
 
   async exportDb(
     dbName: string,
-    options?: QueryOptions
+    options?: ExportOptions
   ): Promise<Result<Blob>> {
     return this.withTelemetry("export", dbName, async () => {
       if (!this.requireAuth()) {
@@ -335,6 +336,10 @@ export class SQLService extends BaseService implements ISQLService {
       }
 
       const request = this.createRequestSignal(options?.signal);
+      const idleController = new AbortController();
+      // node-floor-ok: Node 20.3+; floor raise tracked in TC-4280
+      const signal = AbortSignal.any([request.signal, idleController.signal]);
+      let idleTimer: ReturnType<typeof setTimeout> | undefined;
       try {
         // TC-114: mint the dispatchable ability, not the literal method name.
         // The node has no `tinycloud.sql/export` capability — it routes an
@@ -345,27 +350,47 @@ export class SQLService extends BaseService implements ISQLService {
           dbName,
           SQLAction.READ,
           { action: "export" },
-          request.signal
+          signal,
+          options?.headersTimeoutMs ?? 60_000
         );
 
         if (!response.ok) {
           return await this.handleErrorResponse(response, "export", dbName, [SQLAction.READ]);
         }
 
-        // FetchResponse doesn't expose blob(), so access it from the
-        // underlying response which is a standard fetch Response at runtime
-        const resp = response as any;
-        if (typeof resp.blob === "function") {
-          const blob = await resp.blob();
-          return ok(blob as Blob);
+        // A routed export must complete its entire body before it can return a
+        // Blob to the CLI. Keep the caller's signal live and reset the idle
+        // deadline only when bytes actually arrive.
+        const body = response.body as ReadableStream<Uint8Array<ArrayBuffer>> | null | undefined;
+        if (body) {
+          const reader = body.getReader();
+          const chunks: Uint8Array<ArrayBuffer>[] = [];
+          try {
+            for (;;) {
+              idleTimer = setTimeout(
+                () => idleController.abort(new DOMException("SQL export body idle", "TimeoutError")),
+                options?.idleTimeoutMs ?? 30_000,
+              );
+              const { done, value } = await reader.read();
+              clearTimeout(idleTimer);
+              idleTimer = undefined;
+              signal.throwIfAborted();
+              if (done) return ok(new Blob(chunks));
+              chunks.push(value);
+            }
+          } finally {
+            reader.releaseLock();
+          }
         }
-        // If blob() is not available, return the raw text as a Blob-like
-        const text = await response.text();
-        return ok(text as unknown as Blob);
+        // Custom fetch adapters without a stream retain the existing fallback.
+        const blob = await response.blob();
+        signal.throwIfAborted();
+        return ok(blob);
       } catch (error) {
-        return err(wrapError("sql", error));
+        return err(wrapError("sql", idleController.signal.aborted ? idleController.signal.reason : error));
       } finally {
         request.dispose();
+        clearTimeout(idleTimer);
       }
     });
   }
@@ -496,7 +521,8 @@ export class SQLService extends BaseService implements ISQLService {
     dbName: string,
     actions: string | string[],
     body: Record<string, unknown>,
-    signal: AbortSignal
+    signal: AbortSignal,
+    headersTimeoutMs?: number
   ): Promise<FetchResponse> {
     const actionList = Array.isArray(actions) ? actions : [actions];
 
@@ -512,6 +538,7 @@ export class SQLService extends BaseService implements ISQLService {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
         signal,
+        headersTimeoutMs,
       }
     );
   }

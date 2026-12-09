@@ -252,15 +252,15 @@ function closeReplication(schedule = scheduleTimeout) {
   removeSignalHandlers();
   let resolveClosing;
   let rejectClosing;
-  const closing = new Promise((resolve13, reject) => {
-    resolveClosing = resolve13;
+  const closing = new Promise((resolve23, reject) => {
+    resolveClosing = resolve23;
     rejectClosing = reject;
   });
   state.closing = closing;
   void (async () => {
     let timeout;
-    const deadline = new Promise((resolve13) => {
-      timeout = schedule(() => resolve13(true), CLOSE_TIMEOUT_MS);
+    const deadline = new Promise((resolve23) => {
+      timeout = schedule(() => resolve23(true), CLOSE_TIMEOUT_MS);
     });
     let timedOut = false;
     const abandonQueuedControls = () => {
@@ -286,7 +286,7 @@ function closeReplication(schedule = scheduleTimeout) {
           if (state.generation === generation && state.allControls.size === 0) break;
         }
         if (timedOut) break;
-        const turn = new Promise((resolve13) => setImmediate(() => resolve13(false)));
+        const turn = new Promise((resolve23) => setImmediate(() => resolve23(false)));
         timedOut ||= await Promise.race([turn, deadline]);
         if (timedOut) abandonQueuedControls();
         else if (state.allControls.size === 0) break;
@@ -365,11 +365,11 @@ function redactDiagnosticLog(input) {
     }
     if (Array.isArray(value4)) return value4.map(redactValue);
     if (value4 && typeof value4 === "object") {
-      const record4 = value4;
-      if (typeof record4.localRedactions === "number" && Number.isFinite(record4.localRedactions)) {
-        count += Math.max(0, record4.localRedactions);
+      const record5 = value4;
+      if (typeof record5.localRedactions === "number" && Number.isFinite(record5.localRedactions)) {
+        count += Math.max(0, record5.localRedactions);
       }
-      return Object.fromEntries(Object.entries(record4).map(([key, child]) => [key, redactValue(child)]));
+      return Object.fromEntries(Object.entries(record5).map(([key, child]) => [key, redactValue(child)]));
     }
     return value4;
   };
@@ -634,10 +634,10 @@ function outputJson(data) {
   process.stdout.write(safeJsonStringify(data, 2) + "\n");
 }
 function warningLine(warnings) {
-  const cached = warnings.some(({ code: code6, reason }) => code6 === "REGISTRY_UNAVAILABLE" && reason === "using_cached_settings");
+  const cached2 = warnings.some(({ code: code6, reason }) => code6 === "REGISTRY_UNAVAILABLE" && reason === "using_cached_settings");
   const skipped = warnings.filter(({ code: code6 }) => code6 !== "REGISTRY_UNAVAILABLE");
   const parts = [];
-  if (cached) parts.push("Couldn't reach your storage settings, so this used the copy saved on this computer in the last hour.");
+  if (cached2) parts.push("Couldn't reach your storage settings, so this used the copy saved on this computer in the last hour.");
   if (skipped.length > 0) {
     const which = skipped.map((warning) => `${warning.grantCid ?? "unidentified"}: ${warning.reason}`).join(", ");
     const subject = skipped.length === 1 ? "A stored grant was" : `${skipped.length} stored grants were`;
@@ -780,20 +780,20 @@ var init_formatter = __esm({
 function storageRejection(error) {
   let node = error;
   for (let depth = 0; depth < MAX_CAUSE_DEPTH && typeof node === "object" && node !== null; depth += 1) {
-    const record4 = node;
+    const record5 = node;
     let code6;
-    if (record4.code === "STORAGE_QUOTA_EXCEEDED" || record4.code === "STORAGE_LIMIT_REACHED") {
-      code6 = record4.code;
-    } else if (record4.code !== void 0) {
+    if (record5.code === "STORAGE_QUOTA_EXCEEDED" || record5.code === "STORAGE_LIMIT_REACHED") {
+      code6 = record5.code;
+    } else if (record5.code !== void 0) {
       return void 0;
-    } else if (isStorageStatus(record4)) {
-      code6 = storageCodeFromText(record4.message);
+    } else if (isStorageStatus(record5)) {
+      code6 = storageCodeFromText(record5.message);
     }
     if (code6) {
-      const account = accountTotals(record4) ?? accountTotals(record4.meta) ?? accountTotals(record4.metadata);
+      const account = accountTotals(record5) ?? accountTotals(record5.meta) ?? accountTotals(record5.metadata);
       return account ? { code: code6, account } : { code: code6 };
     }
-    node = record4.cause;
+    node = record5.cause;
   }
   return void 0;
 }
@@ -827,11 +827,11 @@ function storageCodeFromText(message) {
   }
   return void 0;
 }
-function isStorageStatus(record4) {
-  const meta = "meta" in record4 && typeof record4.meta === "object" && record4.meta !== null ? record4.meta : {};
+function isStorageStatus(record5) {
+  const meta = "meta" in record5 && typeof record5.meta === "object" && record5.meta !== null ? record5.meta : {};
   const statuses = [
-    "status" in record4 ? record4.status : void 0,
-    "statusCode" in record4 ? record4.statusCode : void 0,
+    "status" in record5 ? record5.status : void 0,
+    "statusCode" in record5 ? record5.statusCode : void 0,
     "status" in meta ? meta.status : void 0
   ];
   return statuses.some((value4) => value4 === 402 || value4 === 413);
@@ -3294,7 +3294,7 @@ async function appendLocalGrantArtifact(profile, delegation) {
     await ProfileManager.ensureProfileDir(profile);
     await refuseWriteToDeletedProfile(profile);
     const records = await loadLocalGrantArtifacts(profile);
-    if (records.some((record4) => record4.delegationCid === delegation.cid)) return;
+    if (records.some((record5) => record5.delegationCid === delegation.cid)) return;
     await writeJsonAtomic(localGrantArtifactsPath(profile), [
       ...records,
       { delegationCid: delegation.cid, delegation }
@@ -3442,30 +3442,45 @@ async function loadPermissionRequest(source, profile, options = {}) {
   }
   return resolvePermissionSpaces(raw.permissions, profile, options);
 }
+async function manifestDeclaresSecrets(source) {
+  const manifest = JSON.parse(await loadManifestText(source));
+  return manifest.secrets !== void 0;
+}
 async function loadManifestPermissions(source, profile, options = {}) {
   const raw = await loadManifestText(source);
   const manifest = JSON.parse(raw);
+  const secrets = options.secrets ?? "include";
+  if (secrets === "only" && manifest.secrets === void 0) {
+    throw new CLIError("NO_MANIFEST_SECRETS", "This manifest declares no secrets to request.", ExitCode.USAGE_ERROR);
+  }
   if (options.device && source === SHARE_PUBLISHING_MANIFEST_REF && Array.isArray(manifest.permissions)) {
     manifest.permissions = manifest.permissions.filter((entry) => !(entry !== null && typeof entry === "object" && normalizeService(String(entry.service ?? "")) === "tinycloud.encryption"));
   }
   if (Array.isArray(manifest.permissions)) assertNoCaveatLimits(manifest.permissions);
   if (options.device && typeof manifest.app_id === "string") {
-    const refused = manifest.secrets !== void 0 || manifest.space === "secrets" || typeof manifest.space === "string" && manifest.space.endsWith(":secrets") ? "secrets" : deviceRefusal(appManifestEntries(manifest));
+    const refused = manifest.secrets !== void 0 && secrets !== "exclude" || manifest.space === "secrets" || typeof manifest.space === "string" && manifest.space.endsWith(":secrets") ? "secrets" : deviceRefusal(appManifestEntries(manifest));
     if (refused !== void 0) {
       throw new CLIError("DEVICE_AUTH_UNSUPPORTED_SCOPE", deviceRefusalMessage(refused, DEVICE_MANIFEST_NEXT), ExitCode.USAGE_ERROR);
     }
   }
   if (typeof manifest.id === "string") {
     const resolved = resolveManifest(manifest);
-    const refused = options.device ? deviceRefusal(resolved.resources) : void 0;
+    let resources = resolved.resources;
+    if (secrets !== "include" && manifest.secrets !== void 0) {
+      const { secrets: _secrets, ...rest } = manifest;
+      const general = resolveManifest(rest).resources;
+      const generalKeys = new Set(general.map((entry) => JSON.stringify(entry)));
+      resources = secrets === "exclude" ? general : resources.filter((entry) => !generalKeys.has(JSON.stringify(entry)));
+    }
+    const refused = options.device ? deviceRefusal(resources) : void 0;
     if (refused !== void 0) {
       throw new CLIError("DEVICE_AUTH_UNSUPPORTED_SCOPE", deviceRefusalMessage(refused, DEVICE_MANIFEST_NEXT), ExitCode.USAGE_ERROR);
     }
-    return resolvePermissionSpaces(resolved.resources, profile, options);
+    return resolvePermissionSpaces(resources, profile, options);
   }
   if (typeof manifest.app_id === "string") {
-    const permissions = appManifestEntries(manifest);
-    permissions.push(...await secretPermissionsFromAppManifest(manifest, profile, options.ownerDid));
+    const permissions = secrets === "only" ? [] : appManifestEntries(manifest);
+    if (secrets !== "exclude") permissions.push(...await secretPermissionsFromAppManifest(manifest, profile, options.ownerDid));
     return resolvePermissionSpaces(permissions, profile, options);
   }
   throw new CLIError(
@@ -3476,6 +3491,13 @@ async function loadManifestPermissions(source, profile, options = {}) {
 }
 function appManifestEntries(manifest) {
   return (manifest.permissions ?? []).filter((entry) => entry !== null && typeof entry === "object").map((entry) => appManifestEntry(entry, manifest));
+}
+function appManifestPath(entry, appId) {
+  const skip = entry.skipPrefix === true || normalizeService(entry.service) === ENCRYPTION_PERMISSION_SERVICE;
+  if (!skip && appId === "") {
+    throw new CLIError("INVALID_MANIFEST", "Manifest app_id must not be empty.", ExitCode.USAGE_ERROR);
+  }
+  return applyPrefix(appId, entry.path ?? "", skip);
 }
 function appManifestEntry(entry, manifest) {
   const service = normalizeService(String(entry.service ?? ""));
@@ -3489,7 +3511,7 @@ function appManifestEntry(entry, manifest) {
   return {
     service,
     space: ownSpace ?? String(manifest.space ?? "applications"),
-    path: encryption || entry.skipPrefix === true ? path : prefixAppManifestPath(path, manifest.app_id),
+    path: appManifestPath({ service, path, skipPrefix: entry.skipPrefix === true }, manifest.app_id),
     actions,
     ...Array.isArray(entry.caveats) ? { caveats: entry.caveats } : {}
   };
@@ -3677,11 +3699,6 @@ function splitSpaceAndPath(input) {
     path: input.slice(colon + 1)
   };
 }
-function prefixAppManifestPath(path, appId) {
-  const slash = path.indexOf("/");
-  if (slash === -1) return `${appId}/${path}`;
-  return `${path.slice(0, slash)}/${appId}/${path.slice(slash + 1)}`;
-}
 function serviceFromActions(actions) {
   const first = actions[0] ?? "tinycloud.unknown/read";
   return first.includes("/") ? first.slice(0, first.indexOf("/")) : "tinycloud.unknown";
@@ -3734,6 +3751,9 @@ function withSignInHint(error, profileName2, posture) {
     ...error.metadata,
     hint: signInAgainHint(profileName2, posture)
   });
+}
+function isSessionExpiredError(error) {
+  return error instanceof CLIError && error.metadata?.reason === SESSION_EXPIRED_REASON;
 }
 var SESSION_EXPIRED_REASON;
 var init_session_expired = __esm({
@@ -5324,7 +5344,7 @@ function eddsa(Point, cHash, eddsaOpts = {}) {
   });
   const { prehash } = eddsaOpts;
   const { BASE, Fp: Fp2, Fn: Fn2 } = Point;
-  const randomBytes10 = eddsaOpts.randomBytes || randomBytes;
+  const randomBytes11 = eddsaOpts.randomBytes || randomBytes;
   const adjustScalarBytes2 = eddsaOpts.adjustScalarBytes || ((bytes) => bytes);
   const domain = eddsaOpts.domain || ((data, ctx, phflag) => {
     _abool2(phflag, "phflag");
@@ -5406,7 +5426,7 @@ function eddsa(Point, cHash, eddsaOpts = {}) {
     signature: 2 * _size,
     seed: _size
   };
-  function randomSecretKey(seed = randomBytes10(lengths.seed)) {
+  function randomSecretKey(seed = randomBytes11(lengths.seed)) {
     return _abytes2(seed, lengths.seed, "seed");
   }
   function keygen(seed) {
@@ -6135,8 +6155,8 @@ function assertGrantInstallable(grant, input) {
   }
 }
 function featuresForHost(host, fetchFn) {
-  const cached = featureCache.get(host);
-  if (cached !== void 0) return cached;
+  const cached2 = featureCache.get(host);
+  if (cached2 !== void 0) return cached2;
   const discovered = fetchFn(`${host.replace(/\/+$/, "")}/info`).then(async (response) => {
     if (!response.ok) return void 0;
     const info = await response.json();
@@ -6916,30 +6936,30 @@ function parseState(text2) {
     throw gateRefusal("gate_unavailable", "The replica gate file is not valid JSON.");
   }
   if (typeof raw !== "object" || raw === null) throw gateRefusal("gate_unavailable", "The replica gate file is malformed.");
-  const record4 = raw;
-  if (record4.v !== GATE_FILE_VERSION) throw gateRefusal("gate_unavailable", "The replica gate file has an unknown version.");
-  if (typeof record4.incarnation !== "string" || record4.incarnation.length === 0) {
+  const record5 = raw;
+  if (record5.v !== GATE_FILE_VERSION) throw gateRefusal("gate_unavailable", "The replica gate file has an unknown version.");
+  if (typeof record5.incarnation !== "string" || record5.incarnation.length === 0) {
     throw gateRefusal("gate_unavailable", "The replica gate file has no incarnation.");
   }
-  if (typeof record4.salt !== "string" || Buffer.from(record4.salt, "base64url").toString("base64url") !== record4.salt || Buffer.from(record4.salt, "base64url").length < 32) {
+  if (typeof record5.salt !== "string" || Buffer.from(record5.salt, "base64url").toString("base64url") !== record5.salt || Buffer.from(record5.salt, "base64url").length < 32) {
     throw gateRefusal("gate_unavailable", "The replica gate file has an invalid salt.");
   }
-  if (record4.principalHash !== null && (typeof record4.principalHash !== "string" || !/^[0-9a-f]{64}$/.test(record4.principalHash))) {
+  if (record5.principalHash !== null && (typeof record5.principalHash !== "string" || !/^[0-9a-f]{64}$/.test(record5.principalHash))) {
     throw gateRefusal("gate_unavailable", "The replica gate file has an invalid principal hash.");
   }
-  if (typeof record4.lifecycleEpoch !== "number" || !Number.isSafeInteger(record4.lifecycleEpoch) || record4.lifecycleEpoch < 0) {
+  if (typeof record5.lifecycleEpoch !== "number" || !Number.isSafeInteger(record5.lifecycleEpoch) || record5.lifecycleEpoch < 0) {
     throw gateRefusal("gate_unavailable", "The replica gate file has an invalid lifecycle epoch.");
   }
-  if (record4.deniedAt !== null && (typeof record4.deniedAt !== "number" || !Number.isSafeInteger(record4.deniedAt) || record4.deniedAt < 0)) {
+  if (record5.deniedAt !== null && (typeof record5.deniedAt !== "number" || !Number.isSafeInteger(record5.deniedAt) || record5.deniedAt < 0)) {
     throw gateRefusal("gate_unavailable", "The replica gate file has an invalid deniedAt.");
   }
-  if (!Array.isArray(record4.intents)) throw gateRefusal("gate_unavailable", "The replica gate file has no intents list.");
-  for (const intent of record4.intents) {
+  if (!Array.isArray(record5.intents)) throw gateRefusal("gate_unavailable", "The replica gate file has no intents list.");
+  for (const intent of record5.intents) {
     if (typeof intent !== "object" || intent === null || typeof intent.id !== "string" || !/^[0-9a-f]{64}$/.test(intent.principalHash) || !Number.isSafeInteger(intent.recordedAt) || intent.recordedAt < 0 || (intent.kind === "pending" ? !/^[0-9a-f]{64}$/.test(intent.identityKeyHash) || intent.id !== `pending:${intent.identityKeyHash}` : intent.kind !== "partition" || typeof intent.partitionId !== "string" || intent.partitionId.length === 0 || intent.id !== intent.partitionId)) {
       throw gateRefusal("gate_unavailable", "The replica gate file has an invalid purge intent.");
     }
   }
-  const firstInstall = record4.firstInstall;
+  const firstInstall = record5.firstInstall;
   if (typeof firstInstall !== "object" || firstInstall === null || Array.isArray(firstInstall)) {
     throw gateRefusal("gate_unavailable", "The replica gate file has no valid firstInstall map.");
   }
@@ -6948,7 +6968,7 @@ function parseState(text2) {
       throw gateRefusal("gate_unavailable", "The replica gate file has an invalid firstInstall entry.");
     }
   }
-  const grantInstall = Object.prototype.hasOwnProperty.call(record4, "grantInstall") ? record4.grantInstall : {};
+  const grantInstall = Object.prototype.hasOwnProperty.call(record5, "grantInstall") ? record5.grantInstall : {};
   if (typeof grantInstall !== "object" || grantInstall === null || Array.isArray(grantInstall)) {
     throw gateRefusal("gate_unavailable", "The replica gate has an invalid grantInstall map.");
   }
@@ -6957,7 +6977,7 @@ function parseState(text2) {
       throw gateRefusal("gate_unavailable", "The replica gate has an invalid grant install time.");
     }
   }
-  const pendingGenerations = record4.pendingGenerations;
+  const pendingGenerations = record5.pendingGenerations;
   if (typeof pendingGenerations !== "object" || pendingGenerations === null || Array.isArray(pendingGenerations)) {
     throw gateRefusal("gate_unavailable", "The replica gate file has an invalid pending generation map.");
   }
@@ -6966,18 +6986,18 @@ function parseState(text2) {
       throw gateRefusal("gate_unavailable", "The replica gate file has an invalid pending generation.");
     }
   }
-  const eraseDeferred = Object.prototype.hasOwnProperty.call(record4, "eraseDeferred") ? record4.eraseDeferred : false;
-  const deferredPrincipalHash = Object.prototype.hasOwnProperty.call(record4, "deferredPrincipalHash") ? record4.deferredPrincipalHash : null;
-  if (typeof eraseDeferred !== "boolean" || deferredPrincipalHash !== null && (typeof deferredPrincipalHash !== "string" || !/^[0-9a-f]{64}$/.test(deferredPrincipalHash)) || eraseDeferred && (record4.principalHash !== null || deferredPrincipalHash === null)) {
+  const eraseDeferred = Object.prototype.hasOwnProperty.call(record5, "eraseDeferred") ? record5.eraseDeferred : false;
+  const deferredPrincipalHash = Object.prototype.hasOwnProperty.call(record5, "deferredPrincipalHash") ? record5.deferredPrincipalHash : null;
+  if (typeof eraseDeferred !== "boolean" || deferredPrincipalHash !== null && (typeof deferredPrincipalHash !== "string" || !/^[0-9a-f]{64}$/.test(deferredPrincipalHash)) || eraseDeferred && (record5.principalHash !== null || deferredPrincipalHash === null)) {
     throw gateRefusal("gate_unavailable", "The replica gate has an invalid deferred erase state.");
   }
   return {
-    incarnation: record4.incarnation,
-    salt: record4.salt,
-    principalHash: record4.principalHash,
-    lifecycleEpoch: record4.lifecycleEpoch,
-    deniedAt: record4.deniedAt,
-    intents: record4.intents,
+    incarnation: record5.incarnation,
+    salt: record5.salt,
+    principalHash: record5.principalHash,
+    lifecycleEpoch: record5.lifecycleEpoch,
+    deniedAt: record5.deniedAt,
+    intents: record5.intents,
     firstInstall,
     grantInstall,
     pendingGenerations,
@@ -6999,17 +7019,17 @@ async function readStoredState(profileDir) {
   return parseState(text2);
 }
 async function readDenyFloor(profileDir) {
-  let record4;
+  let record5;
   try {
-    record4 = JSON.parse(await readFile4(join7(profileDir, DENY_FLOOR_FILE), "utf8"));
+    record5 = JSON.parse(await readFile4(join7(profileDir, DENY_FLOOR_FILE), "utf8"));
   } catch (error) {
     if (isNotFound2(error)) return void 0;
     throw gateRefusal("gate_unavailable", "The replica deny floor cannot be read.");
   }
-  if (typeof record4 !== "object" || record4 === null || Array.isArray(record4) || Object.keys(record4).length !== 2 || !("epoch" in record4) || !("deniedAt" in record4) || !Number.isSafeInteger(record4.epoch) || record4.epoch < 1 || !Number.isSafeInteger(record4.deniedAt) || record4.deniedAt < 0) {
+  if (typeof record5 !== "object" || record5 === null || Array.isArray(record5) || Object.keys(record5).length !== 2 || !("epoch" in record5) || !("deniedAt" in record5) || !Number.isSafeInteger(record5.epoch) || record5.epoch < 1 || !Number.isSafeInteger(record5.deniedAt) || record5.deniedAt < 0) {
     throw gateRefusal("gate_unavailable", "The replica deny floor is malformed.");
   }
-  return { epoch: record4.epoch, deniedAt: record4.deniedAt };
+  return { epoch: record5.epoch, deniedAt: record5.deniedAt };
 }
 function behindFloor(state2, floor) {
   return state2.lifecycleEpoch < floor.epoch || state2.deniedAt === null || state2.deniedAt < floor.deniedAt;
@@ -9306,23 +9326,23 @@ async function safeReplicaRoot(profile, root, operation = "logout") {
   return rootRealPath;
 }
 async function safeReplicaEntry(profile, root, entry, operation = "logout") {
-  const entryPath = join9(root, entry.name);
+  const entryPath2 = join9(root, entry.name);
   const rootRealPath = await safeReplicaRoot(profile, root, operation);
   if (rootRealPath === null) {
     throw refuseUnsafeReplicaPath(profile, `the replicas directory "${root}" disappeared`, operation);
   }
-  const entryStats = await lstat4(entryPath);
+  const entryStats = await lstat4(entryPath2);
   if (entry.isSymbolicLink() || entryStats.isSymbolicLink()) {
     throw refuseUnsafeReplicaPath(profile, `replica entry "${entry.name}" is a symlink`, operation);
   }
   if (!entry.isDirectory() || !entryStats.isDirectory()) {
     throw refuseUnsafeReplicaPath(profile, `replica entry "${entry.name}" is not a real directory`, operation);
   }
-  const entryRealPath = await realpath(entryPath);
+  const entryRealPath = await realpath(entryPath2);
   if (!entryRealPath.startsWith(rootRealPath + sep2)) {
     throw refuseUnsafeReplicaPath(profile, `replica entry "${entry.name}" resolves outside the replicas directory`, operation);
   }
-  return { path: entryPath, identity: { dev: entryStats.dev, ino: entryStats.ino } };
+  return { path: entryPath2, identity: { dev: entryStats.dev, ino: entryStats.ino } };
 }
 async function inspectLegacyReplica(profile, root, entry, allowUnrecognizedDatabase = false) {
   const { path, identity: identity2 } = await safeReplicaEntry(profile, root, entry);
@@ -9588,11 +9608,11 @@ async function removeProfileReplicas(profile, options = {}) {
         for (const { entry, empty: empty6, identity: identity2, layout } of checked) {
           if (empty6 || !layout?.knownEntries.some((item) => item.path === "replica.db")) continue;
           await pinned.assertNamed();
-          const { path: entryPath, identity: expectedDirectory } = await safeReplicaEntry(profile, root, entry);
+          const { path: entryPath2, identity: expectedDirectory } = await safeReplicaEntry(profile, root, entry);
           if (expectedDirectory.dev !== identity2.dev || expectedDirectory.ino !== identity2.ino) {
             throw refuseUnsafeReplicaPath(profile, `replica entry "${entry.name}" changed before its lease`);
           }
-          const store = await SqliteReplicaStore.open(entryPath, {
+          const store = await SqliteReplicaStore.open(entryPath2, {
             create: false,
             expectedDirectory,
             guard: async (action) => {
@@ -16680,7 +16700,7 @@ function ecdsa(Point, hash, ecdsaOpts = {}) {
     bits2int: "function",
     bits2int_modN: "function"
   });
-  const randomBytes10 = ecdsaOpts.randomBytes || randomBytes;
+  const randomBytes11 = ecdsaOpts.randomBytes || randomBytes;
   const hmac2 = ecdsaOpts.hmac || ((key, ...msgs) => hmac(hash, key, concatBytes(...msgs)));
   const { Fp: Fp2, Fn: Fn2 } = Point;
   const { ORDER: CURVE_ORDER, BITS: fnBits } = Fn2;
@@ -16835,7 +16855,7 @@ function ecdsa(Point, hash, ecdsaOpts = {}) {
     const d = _normFnElement(Fn2, privateKey);
     const seedArgs = [int2octets(d), int2octets(h1int)];
     if (extraEntropy != null && extraEntropy !== false) {
-      const e = extraEntropy === true ? randomBytes10(lengths.secretKey) : extraEntropy;
+      const e = extraEntropy === true ? randomBytes11(lengths.secretKey) : extraEntropy;
       seedArgs.push(ensureBytes("extraEntropy", e));
     }
     const seed = concatBytes(...seedArgs);
@@ -17668,21 +17688,21 @@ function parseLink(href, options) {
   if (raw2 === null) throw new LinkError("record_encoding");
   if (raw2.length > MAX_FULL_RECORD_JSON_BYTES) throw new LinkError("record_json");
   let text2;
-  let record4;
+  let record5;
   try {
     text2 = new TextDecoder("utf-8", { fatal: true }).decode(raw2);
-    record4 = JSON.parse(text2);
+    record5 = JSON.parse(text2);
   } catch {
     throw new LinkError("record_json");
   }
   let canonical;
   try {
-    canonical = canonicalize(record4);
+    canonical = canonicalize(record5);
   } catch {
     throw new LinkError("record_not_canonical");
   }
   if (canonical !== text2) throw new LinkError("record_not_canonical");
-  return { form: "full", origin: url.origin, k, key, record: record4 };
+  return { form: "full", origin: url.origin, k, key, record: record5 };
 }
 function buildShortLink(input) {
   if (!canonicalHttpsOrigin(input.origin)) throw new LinkError("invalid_argument", "the link origin is not a canonical https origin");
@@ -17708,9 +17728,9 @@ function toEpochMs(now) {
   if (Number.isNaN(new Date(ms2).getTime())) throw new LinkError("timestamp_format");
   return ms2;
 }
-async function checkLinkRecord(record4, nowMs) {
-  if (!isPlainObject(record4)) throw new LinkError("record_shape");
-  const fields = record4;
+async function checkLinkRecord(record5, nowMs) {
+  if (!isPlainObject(record5)) throw new LinkError("record_shape");
+  const fields = record5;
   const names = Object.keys(fields).sort().join(",");
   if (names !== "body,header,signature" && names !== "body,header") throw new LinkError("record_fields");
   const signed = "signature" in fields;
@@ -17724,8 +17744,8 @@ async function checkLinkRecord(record4, nowMs) {
   if ((parseLinkTimestamp(header.expiresAt) ?? 0) <= nowMs) throw new LinkError("expired");
   return { header, signature, body };
 }
-async function openRecordChecked(record4, key, nowMs) {
-  const { header, signature, body } = await checkLinkRecord(record4, nowMs);
+async function openRecordChecked(record5, key, nowMs) {
+  const { header, signature, body } = await checkLinkRecord(record5, nowMs);
   if (key.length !== 32) throw new LinkError("invalid_argument", "a link key is 32 bytes");
   let plaintext;
   try {
@@ -17756,8 +17776,8 @@ async function runBodyValidator(opened, validateBody) {
     throw new LinkError("body_validation_failed", "the opened body was refused by the caller's validator", { cause });
   }
 }
-async function openLinkRecord(record4, key, options = {}) {
-  const opened = await openRecordChecked(record4, key, toEpochMs(options.now));
+async function openLinkRecord(record5, key, options = {}) {
+  const opened = await openRecordChecked(record5, key, toEpochMs(options.now));
   await runBodyValidator(opened, options.validateBody);
   return opened;
 }
@@ -17913,13 +17933,13 @@ async function prepareLinkRecord(input) {
   return { record: { header, signature, body: toBase64Url(blob) }, key, bodyCid };
 }
 async function createLink(input) {
-  const { record: record4, key, bodyCid } = await prepareLinkRecord({ ...input, enforceServiceLife: true });
-  const response = await send(`${checkApiOrigin(input.apiOrigin)}/v1/links`, { method: "POST", body: JSON.stringify(record4) }, input, "application/json");
+  const { record: record5, key, bodyCid } = await prepareLinkRecord({ ...input, enforceServiceLife: true });
+  const response = await send(`${checkApiOrigin(input.apiOrigin)}/v1/links`, { method: "POST", body: JSON.stringify(record5) }, input, "application/json");
   if (response.status !== 201) throw await refusal(response);
   const created = createdSchema.safeParse(await readJson2(response));
-  if (!created.success || !LINK_ID_PATTERN.test(created.data.id) || created.data.expiresAt !== record4.header.expiresAt) throw new LinkError("invalid_response");
+  if (!created.success || !LINK_ID_PATTERN.test(created.data.id) || created.data.expiresAt !== record5.header.expiresAt) throw new LinkError("invalid_response");
   const { id } = created.data;
-  return { link: buildShortLink({ origin: input.linkOrigin, type: input.type, id, key, bodyCid }), id, expiresAt: record4.header.expiresAt, bodyCid };
+  return { link: buildShortLink({ origin: input.linkOrigin, type: input.type, id, key, bodyCid }), id, expiresAt: record5.header.expiresAt, bodyCid };
 }
 async function createApprovalRequest(input) {
   const request = parseApprovalRequest(input.request, { issuer: input.issuerKey.did });
@@ -17999,14 +18019,14 @@ async function fetchShortRecord(parsed, input) {
   if (response.status === 404) throw new LinkError("gone", "the link is unknown, expired, deleted or already used", { status: 404, serviceError: "not_found" });
   if (response.status !== 200) throw await refusal(response);
   if (!(response.headers.get("content-type") ?? "").toLowerCase().startsWith("application/octet-stream")) throw new LinkError("invalid_response");
-  const record4 = parseRecordHeader(response.headers.get("x-link-record"));
+  const record5 = parseRecordHeader(response.headers.get("x-link-record"));
   const body = await readCapped(response, MAX_LINK_BODY_BYTES);
-  return { ...record4, body: toBase64Url(body) };
+  return { ...record5, body: toBase64Url(body) };
 }
 async function resolveLink(link5, input) {
   const parsed = parseLink(link5, { trustedOrigins: input.trustedOrigins });
-  const record4 = parsed.form === "short" ? await fetchShortRecord(parsed, input) : parsed.record;
-  const opened = await openRecordChecked(record4, parsed.key, toEpochMs(input.now));
+  const record5 = parsed.form === "short" ? await fetchShortRecord(parsed, input) : parsed.record;
+  const opened = await openRecordChecked(record5, parsed.key, toEpochMs(input.now));
   if (parsed.form === "short") {
     if (parsed.pathType !== opened.type) throw new LinkError("type_path_mismatch");
     if (parsed.c !== opened.header.bodyCid) throw new LinkError("link_cid_mismatch");
@@ -18512,7 +18532,7 @@ var init_links = __esm({
         this.status = status;
       }
     };
-    defaultSleep = (ms2) => new Promise((resolve13) => setTimeout(resolve13, ms2));
+    defaultSleep = (ms2) => new Promise((resolve23) => setTimeout(resolve23, ms2));
   }
 });
 
@@ -18525,15 +18545,15 @@ async function tryOpenBrowser(url) {
   } catch {
     return false;
   }
-  return new Promise((resolve13) => {
-    const timer = setTimeout(() => resolve13(true), LAUNCH_CHECK_MS);
+  return new Promise((resolve23) => {
+    const timer = setTimeout(() => resolve23(true), LAUNCH_CHECK_MS);
     launcher.once("error", () => {
       clearTimeout(timer);
-      resolve13(false);
+      resolve23(false);
     });
     launcher.once("exit", (code6) => {
       clearTimeout(timer);
-      resolve13(code6 === 0);
+      resolve23(code6 === 0);
     });
   });
 }
@@ -19042,8 +19062,8 @@ import { technicalExpiryRefusal } from "@tinycloud/sdk-core";
 import { NodeWasmBindings, signedCompactUcanExpiry as signedCompactUcanExpiry2 } from "@tinycloud/node-sdk";
 import { isLocalOwnerProfile as isLocalOwnerProfile2, liveStoredLease as liveStoredLease2, ownerSessionLacksProof as ownerSessionLacksProof2 } from "@tinycloud/operations/profile";
 import { CLI_NAME as CLI_NAME13 } from "@tinycloud/operations/cli-name";
-function defaultManifestLoginExpiry(manifest) {
-  return manifest === SHARE_PUBLISHING_MANIFEST_REF ? "7d" : "1h";
+function defaultManifestLoginExpiry(manifest, sensitive = false) {
+  return manifest === SHARE_PUBLISHING_MANIFEST_REF || !sensitive ? "7d" : "1h";
 }
 function parseRequestedExpiry(value4) {
   if (typeof value4 === "number") return { durationMs: value4 };
@@ -19468,7 +19488,7 @@ async function live(profile) {
     if ((info.mode & 63) !== 0) await handle.chmod(384).catch(() => void 0);
     const stored = JSON.parse(await handle.readFile("utf8"));
     if (stored?.version !== 1 || !Array.isArray(stored.records)) throw new Error("unknown format");
-    records = stored.records.filter((record4) => typeof record4?.codeHash === "string" && Number.isFinite(Date.parse(record4.expiresAt)) && typeof record4.delegation === "object" && record4.delegation !== null);
+    records = stored.records.filter((record5) => typeof record5?.codeHash === "string" && Number.isFinite(Date.parse(record5.expiresAt)) && typeof record5.delegation === "object" && record5.delegation !== null);
   } catch (error) {
     const code6 = error.code;
     if (code6 !== "ENOENT" && code6 !== "ELOOP") await rm7(file, { force: true });
@@ -19476,26 +19496,26 @@ async function live(profile) {
   } finally {
     await handle?.close();
   }
-  const unexpired = records.filter((record4) => Date.parse(record4.expiresAt) > Date.now());
+  const unexpired = records.filter((record5) => Date.parse(record5.expiresAt) > Date.now());
   if (unexpired.length !== records.length) await write(profile, unexpired);
   return unexpired;
 }
 async function pendingDelegationFor(profile, code6) {
   const hash = hashOf(code6);
-  return (await live(profile)).find((record4) => record4.codeHash === hash)?.delegation;
+  return (await live(profile)).find((record5) => record5.codeHash === hash)?.delegation;
 }
 async function savePendingDelegation(profile, code6, delegation) {
   const expiresAt = sessionExpiresAt(delegation);
   if (expiresAt === null || Date.parse(expiresAt) <= Date.now()) return;
   const hash = hashOf(code6);
-  const records = (await live(profile)).filter((record4) => record4.codeHash !== hash);
+  const records = (await live(profile)).filter((record5) => record5.codeHash !== hash);
   records.push({ codeHash: hash, expiresAt, savedAt: (/* @__PURE__ */ new Date()).toISOString(), delegation });
   await write(profile, records);
 }
 async function dropPendingDelegationFor(profile, code6) {
   const hash = hashOf(code6);
   const records = await live(profile);
-  const kept = records.filter((record4) => record4.codeHash !== hash);
+  const kept = records.filter((record5) => record5.codeHash !== hash);
   if (kept.length !== records.length) await write(profile, kept);
 }
 async function dropCommittedDelegation(profile, delegation) {
@@ -19503,7 +19523,7 @@ async function dropCommittedDelegation(profile, delegation) {
   if (!isCid(committed)) return;
   try {
     const records = await live(profile);
-    const kept = records.filter((record4) => record4.delegation.delegationCid !== committed);
+    const kept = records.filter((record5) => record5.delegation.delegationCid !== committed);
     if (kept.length !== records.length) await write(profile, kept);
   } catch (error) {
     console.error(`warning: could not remove the saved delegation code record (${error.message}); it expires on its own.`);
@@ -19680,6 +19700,8 @@ function assertSessionReplaceable(profileName2, snapshot, ownerDid, scope, newEx
   const { session } = snapshot;
   if (session === null) return;
   if (ownerSessionLacksProof3(session, snapshot.profile)) return;
+  const jwk = session.jwk;
+  if (snapshot.key === null && !(typeof jwk?.d === "string" && jwk.d.length > 0)) return;
   const expiresAt = sessionExpiresAt(session);
   if (expiresAt !== null && Date.parse(expiresAt) <= Date.now()) return;
   const held2 = Array.isArray(session.permissions) ? session.permissions.filter((permission2) => ownerDid === void 0 || typeof session.spaceId !== "string" || !isLegacyNestedDecrypt(permission2, scope, ownerDid, session.spaceId)) : void 0;
@@ -20219,7 +20241,7 @@ async function acquireDeviceDelegation(input) {
     expiresAt: new Date(deadline).toISOString().replace(/\.\d{3}Z$/, "Z")
   });
   let interval = started.interval;
-  const wait2 = input.wait ?? ((milliseconds) => new Promise((resolve13) => setTimeout(resolve13, milliseconds)));
+  const wait2 = input.wait ?? ((milliseconds) => new Promise((resolve23) => setTimeout(resolve23, milliseconds)));
   while (Date.now() < deadline) {
     await wait2(interval * 1e3);
     let response;
@@ -20378,11 +20400,15 @@ function readsStdin(argv) {
   }
   return true;
 }
-function approvalNextLine(created, argv = process.argv.slice(2)) {
+function safeRerunPhrase(argv = process.argv.slice(2)) {
   const stdin2 = readsStdin(argv);
   const command = !stdin2 && argv.length > 0 && safeToEcho(argv) ? `\`${[CLI_NAME16, ...argv.map(shellWord2)].join(" ")}\`` : "this same command";
   const again = stdin2 ? "again with the same input" : "again";
-  return created ? `Next: send the owner the link above in your reply now. When the owner next writes to you, run ${command} ${again}.` : `Next: if you have not sent the owner the link above yet, send it in your reply now. When the owner next writes to you, run ${command} ${again}.`;
+  return `${command} ${again}`;
+}
+function approvalNextLine(created, argv = process.argv.slice(2)) {
+  const rerun = safeRerunPhrase(argv);
+  return created ? `Next: send the owner the link above in your reply now. When the owner next writes to you, run ${rerun}.` : `Next: if you have not sent the owner the link above yet, send it in your reply now. When the owner next writes to you, run ${rerun}.`;
 }
 var shellWord2, WORDS, VALUE_FLAGS, BOOLEAN_FLAGS, isKnown, SOURCE_FILE, PLAIN_VALUE, LONG_TOKEN, JWT_LIKE, safeValue;
 var init_next_line = __esm({
@@ -20390,7 +20416,15 @@ var init_next_line = __esm({
     "use strict";
     shellWord2 = (arg) => /^[A-Za-z0-9_@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`;
     WORDS = { onboard: true, auth: true, grant: true };
-    VALUE_FLAGS = { "--timeout": true, "--profile": true, "-p": true, "--host": true, "-H": true };
+    VALUE_FLAGS = {
+      "--timeout": true,
+      "--with": true,
+      "--expiry": true,
+      "--profile": true,
+      "-p": true,
+      "--host": true,
+      "-H": true
+    };
     BOOLEAN_FLAGS = {
       "--json": true,
       "--yes": true,
@@ -20405,7 +20439,7 @@ var init_next_line = __esm({
     };
     isKnown = (table, name) => Object.hasOwn(table, name);
     SOURCE_FILE = /^[A-Za-z0-9._/-]{1,64}\.json$/;
-    PLAIN_VALUE = /^[A-Za-z0-9._:@/+ -]{1,64}$/;
+    PLAIN_VALUE = /^[A-Za-z0-9._:@/+, -]{1,64}$/;
     LONG_TOKEN = /^[A-Za-z0-9+/_-]{24,}={0,2}$/;
     JWT_LIKE = /^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*$/;
     safeValue = (value4) => PLAIN_VALUE.test(value4) && !LONG_TOKEN.test(value4) && !JWT_LIKE.test(value4);
@@ -20831,23 +20865,38 @@ async function post2(entry, action, signingKey, timeoutMs = 1e4) {
 async function throwRemoteError(profile, entry, response, action) {
   const body = await response.clone().json().catch(() => null);
   const code6 = typeof body?.code === "string" ? body.code : "";
-  if (code6 === "expired_request") {
+  if (code6 === "expired_request" && body?.status === "denied") {
     await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
-    throw new CLIError("APPROVAL_REQUEST_EXPIRED", "This approval request expired before it was approved. Start a new request.", ExitCode.AUTH_REQUIRED);
+    throw new CLIError(
+      "APPROVAL_REQUEST_DECLINED",
+      `The owner declined the OpenKey approval request for profile "${profile}". Nothing was shared and no session was saved.`,
+      ExitCode.PERMISSION_DENIED,
+      { hint: `If the owner changes their mind, run ${safeRerunPhrase()} to create a new approval link.` }
+    );
+  }
+  if (code6 === "expired_request") {
+    throw await expiredRequest(profile, entry, true);
   }
   if (code6 === "expired_result") {
     await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
-    throw new CLIError("APPROVAL_RESULT_EXPIRED", "The approved result expired before it was saved. Start a new request.", ExitCode.AUTH_REQUIRED);
+    throw new CLIError(
+      "APPROVAL_RESULT_EXPIRED",
+      `The approved OpenKey result for profile "${profile}" expired before it was saved and has been cleared.`,
+      ExitCode.AUTH_REQUIRED,
+      { hint: `Run ${safeRerunPhrase()} to request a fresh approval.` }
+    );
   }
   if (code6 === "acknowledged") {
     throw new CLIError("APPROVAL_RESULT_ACKNOWLEDGED", "OpenKey has acknowledged this result; its local commit may already be complete.", ExitCode.PENDING);
   }
   if (code6 === "not_found") {
     await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
+    const noun = action === "discover" ? "request" : "result";
     throw new CLIError(
       action === "discover" ? "APPROVAL_REQUEST_NOT_FOUND" : "APPROVAL_RESULT_NOT_FOUND",
-      action === "discover" ? "OpenKey cannot find this approval request." : "OpenKey cannot find this approval result.",
-      ExitCode.AUTH_REQUIRED
+      `The previous OpenKey approval ${noun} for profile "${profile}" is no longer on OpenKey (expired or cleaned up) and has been cleared.`,
+      ExitCode.AUTH_REQUIRED,
+      { hint: `Run ${safeRerunPhrase()} to create a new approval link.` }
     );
   }
   if (code6 === "ack_conflict") throw invalid2("OpenKey rejected a conflicting approval ACK intent.");
@@ -20979,11 +21028,21 @@ The link is valid until ${entry.requestExpiresAt}.
   }
 }
 async function expiredRequest(profile, entry, drop) {
-  if (drop) await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
+  const rerun = safeRerunPhrase();
+  if (drop) {
+    await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
+    return new CLIError(
+      "APPROVAL_REQUEST_EXPIRED",
+      `The previous OpenKey approval link for profile "${profile}" expired before it was approved and has been cleared; the next run makes a new request.`,
+      ExitCode.AUTH_REQUIRED,
+      { hint: `Run ${rerun} to create a new approval link.` }
+    );
+  }
   return new CLIError(
     "APPROVAL_REQUEST_EXPIRED",
-    "This approval request expired before it was approved. Run the command again: the next run makes a new request with a new link.",
-    ExitCode.AUTH_REQUIRED
+    `The previous OpenKey approval link for profile "${profile}" passed its expiry and OpenKey could not be reached to confirm whether it was approved.`,
+    ExitCode.AUTH_REQUIRED,
+    { hint: `Run ${rerun} to check once more or start a new link once OpenKey confirms expiry.` }
   );
 }
 async function discoverRefusedAsExpired(entry, response, now) {
@@ -21082,9 +21141,9 @@ async function acquireApprovalRequest(_did, options) {
   let entry = matching[0];
   let isNewRequest = entry === void 0;
   const clock = approvalWait?.now ?? Date.now;
-  let linkWithheld = false;
+  let locallyExpired = false;
   if (entry && !entry.resultRef && !entry.resultEnvelope && clock() >= Date.parse(entry.requestExpiresAt)) {
-    linkWithheld = true;
+    locallyExpired = true;
     if (lapsedPastRetention(entry, clock())) {
       if (approvalWait) throw await expiredRequest(profile, entry, true);
       if (await openKeySaysExpired(entry, signingKey)) {
@@ -21092,7 +21151,7 @@ async function acquireApprovalRequest(_did, options) {
         await updatePending(profile, (items) => items.filter((item) => item.requestId !== staleRequestId));
         entry = void 0;
         isNewRequest = true;
-        linkWithheld = false;
+        locallyExpired = false;
       }
     }
   }
@@ -21128,9 +21187,14 @@ async function acquireApprovalRequest(_did, options) {
     };
     await updatePending(profile, (items) => [...items, entry]);
   }
+  let linkWithheld = false;
   if (!entry.resultRef && !entry.resultEnvelope) {
-    if (!linkWithheld) await showApprovalLink(options, entry);
-    else if (!options.onApprovalRequest) console.error("Checking the saved request with OpenKey...");
+    if (isNewRequest) {
+      await showApprovalLink(options, entry);
+    } else {
+      linkWithheld = true;
+      if (locallyExpired && !options.onApprovalRequest) console.error("Checking the saved request with OpenKey...");
+    }
     if (isNewRequest && approvalWait) throw pendingApproval(entry, approvalWait, true);
   }
   if (!entry.resultEnvelope) {
@@ -21353,6 +21417,7 @@ var init_approval_request = __esm({
     init_scoped_login();
     init_approval_wait();
     init_invitation_key_grant();
+    init_next_line();
     acquisitions = /* @__PURE__ */ new WeakMap();
     approvalWaits = /* @__PURE__ */ new WeakMap();
     renewals = /* @__PURE__ */ new WeakMap();
@@ -21517,13 +21582,13 @@ Open this URL in a browser to authenticate:
     input: process.stdin,
     output: process.stderr
   });
-  return new Promise((resolve13, reject) => {
+  return new Promise((resolve23, reject) => {
     let answered = false;
     rl.on("line", (input) => {
       if (answered || input.trim() === "") return;
       answered = true;
       rl.close();
-      void delegationFromInput(input, did2, options).then(resolve13, reject);
+      void delegationFromInput(input, did2, options).then(resolve23, reject);
     });
     rl.on("close", () => {
       if (answered) return;
@@ -21578,6 +21643,14 @@ import { ACCOUNT_MANIFEST_PERMISSIONS } from "@tinycloud/sdk-core";
 import { CLI_NAME as CLI_NAME10 } from "@tinycloud/operations/cli-name";
 var PRIMARY_SPACE = "default";
 function accountPermissionEntries(need = "registry") {
+  if (need === "liveApplications" || need === "liveSpaces") {
+    return [{
+      service: "tinycloud.kv",
+      space: "account",
+      path: need === "liveApplications" ? "applications/" : "spaces/",
+      actions: ["tinycloud.kv/get", "tinycloud.kv/list"]
+    }];
+  }
   const entries = ACCOUNT_MANIFEST_PERMISSIONS.map((resource) => ({
     service: resource.service,
     space: resource.space,
@@ -21614,7 +21687,7 @@ function accessRequired(profile, entries, what) {
   const approvals = new Set(entries.map((entry) => entry.space)).size;
   return new CLIError(
     "ACCOUNT_ACCESS_REQUIRED",
-    `This session lacks account permissions this command needs (${what}). A plain OpenKey login grants only the \`default\` space.`,
+    `This session lacks account permissions this command needs (${what}). This session was not granted them: a plain OpenKey login grants only the \`default\` space, and \`${CLI_NAME10} onboard\` grants the \`account\` space kv get and list on applications/ and spaces/, and capabilities read.`,
     ExitCode.PERMISSION_DENIED,
     {
       hint: `Grant account access (${approvals} OpenKey approval${approvals === 1 ? "" : "s"}), then retry: ${grant}
@@ -21635,7 +21708,21 @@ async function assertAccountAccess(node, profile, need = "registry", cid) {
   const entries = accountPermissionEntries(need);
   const required = await resolvePermissionSpaces(entries, profile);
   if (node.hasRuntimePermissions(required)) return;
-  throw accessRequired(profile, entries, need === "registry" ? "kv applications/ and spaces/, sql account, delegation list, capabilities read on `account`" : `the \`account\` registry set plus ${need === "remove" ? "kv del on applications/ and spaces/" : "space list and capabilities read on `default`"}`);
+  throw accessRequired(profile, entries, describeNeed(need));
+}
+function describeNeed(need) {
+  switch (need) {
+    case "liveApplications":
+      return "kv get and list on `account` applications/";
+    case "liveSpaces":
+      return "kv get and list on `account` spaces/";
+    case "registry":
+      return "kv applications/ and spaces/, sql account, delegation list, capabilities read on `account`";
+    case "remove":
+      return "the `account` registry set plus kv del on applications/ and spaces/";
+    default:
+      return "the `account` registry set plus space list and capabilities read on `default`";
+  }
 }
 
 // src/commands/account.ts
@@ -21660,7 +21747,7 @@ function registerAccountCommand(program) {
   apps.command("list").description("List applications registered under account/applications").option("--live", "Read canonical account KV records instead of the SQLite index").action(async (_options, cmd) => {
     try {
       const options = _options;
-      const node = await authenticatedNode(cmd);
+      const node = await authenticatedNode(cmd, options.live ? "liveApplications" : "registry");
       const result = options.live ? await node.account.applications.list() : await node.account.applications.list({ preferIndex: true });
       assertOk(result);
       const payload = { applications: result.data, count: result.data.length };
@@ -21690,7 +21777,7 @@ function registerAccountCommand(program) {
   const spaces = account.command("spaces").description("Manage account space registry");
   spaces.command("list").description("List spaces registered under account/spaces").option("--live", "Read canonical account KV records instead of the SQLite index").action(async (options, cmd) => {
     try {
-      const node = await authenticatedNode(cmd, "spaces");
+      const node = await authenticatedNode(cmd, options.live ? "liveSpaces" : "spaces");
       const result = options.live ? await node.account.spaces.list() : await node.account.spaces.list({ preferIndex: true });
       assertOk(result);
       const payload = { spaces: result.data.map(formatSpace), count: result.data.length };
@@ -21968,14 +22055,14 @@ var MAX_CONTENT_BYTES = 128 * 1024;
 var ATTACHMENT_URL = "https://feedback.tinycloud.xyz/reports";
 async function readToken(useStdin) {
   if (useStdin && stdin.isTTY) throw new CLIError("BUG_REPORT_TOKEN_INPUT", "Give the attachment token by piping it to --token-stdin or setting TINYCLOUD_BUG_ATTACH_TOKEN.");
-  const token = useStdin ? await new Promise((resolve13) => {
+  const token = useStdin ? await new Promise((resolve23) => {
     const prompt = createInterface({ input: stdin });
     let settled = false;
     const finish = (value4) => {
       if (settled) return;
       settled = true;
       prompt.close();
-      resolve13(value4);
+      resolve23(value4);
     };
     prompt.once("line", (line) => finish(line.trim()));
     prompt.once("close", () => finish(""));
@@ -22064,8 +22151,8 @@ async function attachLogs(reportId, tokenStdin, dependencies) {
   }
   const fetchImpl = dependencies.fetchImpl ?? fetch;
   const endpoint = dependencies.attachmentUrl ?? ATTACHMENT_URL;
-  const sleep = dependencies.sleep ?? ((milliseconds) => new Promise((resolve13) => {
-    setTimeout(resolve13, milliseconds);
+  const sleep = dependencies.sleep ?? ((milliseconds) => new Promise((resolve23) => {
+    setTimeout(resolve23, milliseconds);
   }));
   let response;
   for (let attempt = 0; ; attempt += 1) {
@@ -22136,7 +22223,7 @@ import { spawn } from "child_process";
 import { lstat as lstat8, mkdir as mkdir5, readFile as readFile10, writeFile as writeFile3 } from "fs/promises";
 import { dirname as dirname6, join as join17 } from "path";
 import { createInterface as createInterface5 } from "readline";
-import { TinyCloudNode as TinyCloudNode3, grantAuthRequest, principalDidEquals as principalDidEquals3, REPLICA_LOGOUT_PENDING_FILE as REPLICA_LOGOUT_PENDING_FILE4, signedCompactUcanExpiry as signedCompactUcanExpiry3 } from "@tinycloud/node-sdk";
+import { TinyCloudNode as TinyCloudNode3, grantAuthRequest, principalDidEquals as principalDidEquals3, REPLICA_LOGOUT_PENDING_FILE as REPLICA_LOGOUT_PENDING_FILE4, SECRET_KEY_GRANT_MAX_MS, signedCompactUcanExpiry as signedCompactUcanExpiry3 } from "@tinycloud/node-sdk";
 import { composeManifestRequest, ownerFullAccess as ownerFullAccess4 } from "@tinycloud/sdk-core";
 
 // src/lib/operations.ts
@@ -22247,9 +22334,9 @@ async function planLogoutRevocations(input) {
       throw inventoryError("artifact file", "invalid JSON");
     }
     if (!Array.isArray(records)) throw inventoryError("artifact file", "expected an array of signed grants");
-    for (const record4 of records) {
-      const cid = record4 && typeof record4 === "object" && "delegationCid" in record4 && typeof record4.delegationCid === "string" ? record4.delegationCid : "artifact entry";
-      const delegation = record4 && typeof record4 === "object" && "delegation" in record4 ? record4.delegation : void 0;
+    for (const record5 of records) {
+      const cid = record5 && typeof record5 === "object" && "delegationCid" in record5 && typeof record5.delegationCid === "string" ? record5.delegationCid : "artifact entry";
+      const delegation = record5 && typeof record5 === "object" && "delegation" in record5 ? record5.delegation : void 0;
       const authorization = delegation && typeof delegation === "object" && "delegationHeader" in delegation && delegation.delegationHeader && typeof delegation.delegationHeader === "object" && "Authorization" in delegation.delegationHeader ? delegation.delegationHeader.Authorization : void 0;
       if (!cid || !delegation || typeof delegation !== "object" || !("cid" in delegation) || delegation.cid !== cid || typeof authorization !== "string") throw inventoryError(cid, "the issued grant record is malformed");
       let owner;
@@ -22278,16 +22365,16 @@ async function planLogoutRevocations(input) {
   const historyText = await optionalFile(join12(root, "auth-grants.jsonl"));
   if (historyText !== null) {
     for (const line of historyText.split("\n").filter((row) => row.trim().length > 0)) {
-      let record4;
+      let record5;
       try {
-        record4 = JSON.parse(line);
+        record5 = JSON.parse(line);
       } catch {
         throw inventoryError("history file", "invalid JSONL");
       }
-      if (!record4 || typeof record4 !== "object" || !("source" in record4) || typeof record4.source !== "string") {
+      if (!record5 || typeof record5 !== "object" || !("source" in record5) || typeof record5.source !== "string") {
         throw inventoryError("history file", "malformed history row");
       }
-      const cid = "delegationCid" in record4 ? record4.delegationCid : void 0;
+      const cid = "delegationCid" in record5 ? record5.delegationCid : void 0;
       if (cid === void 0) continue;
       if (typeof cid !== "string" || !cid) throw inventoryError("history file", "invalid CID");
       if (cid !== sessionCid && !included.has(cid) && !foreign.has(cid)) unresolved.add(cid);
@@ -27770,15 +27857,15 @@ function parseArtifactManifest(bytes) {
     throw new ArtifactError("corrupt", "artifact manifest is malformed");
   };
   if (value4 === null || typeof value4 !== "object" || Array.isArray(value4)) return fail2();
-  const record4 = value4;
+  const record5 = value4;
   const allowed = ["v", "files", "createdAt", "parent", "note"];
-  if (Object.keys(record4).some((key) => !allowed.includes(key)) || record4.v !== ARTIFACT_MANIFEST_VERSION) return fail2();
-  if (!Array.isArray(record4.files) || record4.files.length === 0) return fail2();
-  if (typeof record4.createdAt !== "string" || Number.isNaN(Date.parse(record4.createdAt))) return fail2();
-  if (record4.parent !== null && (typeof record4.parent !== "number" || !Number.isSafeInteger(record4.parent) || record4.parent < 1)) return fail2();
-  if (record4.note !== void 0 && (typeof record4.note !== "string" || record4.note.length > 1024)) return fail2();
+  if (Object.keys(record5).some((key) => !allowed.includes(key)) || record5.v !== ARTIFACT_MANIFEST_VERSION) return fail2();
+  if (!Array.isArray(record5.files) || record5.files.length === 0) return fail2();
+  if (typeof record5.createdAt !== "string" || Number.isNaN(Date.parse(record5.createdAt))) return fail2();
+  if (record5.parent !== null && (typeof record5.parent !== "number" || !Number.isSafeInteger(record5.parent) || record5.parent < 1)) return fail2();
+  if (record5.note !== void 0 && (typeof record5.note !== "string" || record5.note.length > 1024)) return fail2();
   const seen = /* @__PURE__ */ new Set();
-  const files = record4.files.map((entry) => {
+  const files = record5.files.map((entry) => {
     if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return fail2();
     const file = entry;
     if (Object.keys(file).some((key) => !["path", "sha256", "bytes"].includes(key))) return fail2();
@@ -27796,9 +27883,9 @@ function parseArtifactManifest(bytes) {
   return {
     v: ARTIFACT_MANIFEST_VERSION,
     files,
-    createdAt: record4.createdAt,
-    parent: record4.parent,
-    ...record4.note === void 0 ? {} : { note: record4.note }
+    createdAt: record5.createdAt,
+    parent: record5.parent,
+    ...record5.note === void 0 ? {} : { note: record5.note }
   };
 }
 async function listArtifactVersions(store, artifactId) {
@@ -35365,6 +35452,7 @@ function redactPublishedShare(result) {
       actions: [...result.metadata.actions],
       ...result.metadata.expiryClamped === void 0 ? {} : { expiryClamped: result.metadata.expiryClamped },
       expiresAt: result.metadata.expiresAt,
+      ...result.metadata.renewal === void 0 ? {} : { renewal: { ...result.metadata.renewal } },
       display: { ...result.metadata.display }
     }
   };
@@ -35729,6 +35817,36 @@ var base58flickr22 = baseX22({
   prefix: "Z",
   alphabet: "123456789abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ"
 });
+var TERMINAL_DELEGATION_FACT = Object.freeze({
+  "xyz.tinycloud.policy/delegationMode": "terminal"
+});
+var NATIVE_SHARE_FRAGMENT_PARAMETER = "tc1";
+function parseNativeShareUrl(value4) {
+  const url = new URL(value4);
+  if (url.search || url.pathname !== "/viewer") throw new TypeError("native shares must carry tc1 only in the /viewer URL fragment");
+  const fragment = new URLSearchParams(url.hash.slice(1));
+  const token = fragment.get(NATIVE_SHARE_FRAGMENT_PARAMETER);
+  if (!token || fragment.size !== 1) throw new TypeError("missing native share fragment");
+  return token;
+}
+var SHARE_RENEWAL_MAX_MS = 30 * 864e5;
+var ShareRenewalError = class extends Error {
+  constructor(code32, message) {
+    super(message);
+    this.code = code32;
+    this.name = "ShareRenewalError";
+  }
+};
+function shareRenewalWindow(input) {
+  const { publishedAt, expiresAt, renewMs } = input;
+  if (!Number.isSafeInteger(renewMs) || renewMs <= 0) throw new ShareRenewalError("invalid-request", "share renewal must be a positive duration");
+  if (renewMs > SHARE_RENEWAL_MAX_MS) throw new ShareRenewalError("lifetime-exceeds-cap", `share renewal can be at most ${SHARE_RENEWAL_MAX_MS / 864e5} days`);
+  const renewUntil = publishedAt.getTime() + renewMs;
+  if (!Number.isFinite(renewUntil) || !(renewUntil > expiresAt.getTime())) {
+    throw new ShareRenewalError("invalid-request", "share renewal must be longer than the share's lifetime: it counts from publication, so a shorter one adds no time");
+  }
+  return { renewUntil: new Date(renewUntil).toISOString() };
+}
 function validRecipientDid(value4) {
   if (value4.length === 0 || value4.length > 2048 || /[\u0000-\u0020\u007f]/.test(value4)) return false;
   const parts = value4.split(":");
@@ -35824,7 +35942,16 @@ async function publishTargetShare(input) {
   const nowMs = input.now?.() ?? Date.now();
   const expiresAt = input.expiresAt ?? new Date(nowMs + DEFAULT_SHARE_LIFETIME_MS);
   if (!Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= nowMs) throw new SharePublishError("invalid-argument", "expiresAt must be a valid future time");
-  return input.targetAdapter.publish({
+  let renewal;
+  if (input.renewMs !== void 0) {
+    if (target.kind !== "bearer") throw new SharePublishError("invalid-argument", "only link shares can renew");
+    try {
+      renewal = shareRenewalWindow({ publishedAt: new Date(nowMs), expiresAt, renewMs: input.renewMs });
+    } catch (error) {
+      throw new SharePublishError("invalid-argument", error instanceof Error ? error.message : "share renewal is invalid");
+    }
+  }
+  const published = await input.targetAdapter.publish({
     source,
     filename,
     ...files === void 0 ? {} : { files },
@@ -35841,6 +35968,14 @@ async function publishTargetShare(input) {
     ...input.issuerDid === void 0 ? {} : { issuerDid: input.issuerDid },
     ...input.issuerKid === void 0 ? {} : { issuerKid: input.issuerKid }
   });
+  if (renewal === void 0 || "state" in published) return published;
+  return withMetadata(published, { ...published.metadata, renewal });
+}
+function withMetadata(published, metadata) {
+  const { toJSON, ...descriptors } = Object.getOwnPropertyDescriptors(published);
+  const copy = Object.create(Object.getPrototypeOf(published), { ...descriptors, metadata: { value: metadata, enumerable: true } });
+  if (toJSON !== void 0) Object.defineProperty(copy, "toJSON", { enumerable: false, value: () => redactPublishedShare(copy) });
+  return copy;
 }
 var textEncoder2 = new TextEncoder();
 var EMAIL_CREDENTIAL_ISSUER_DID = "did:web:issuer.credentials.org";
@@ -36385,6 +36520,7 @@ function historyRecordForPublishedShare(result, now = /* @__PURE__ */ new Date()
     ...result.metadata.shareCid === void 0 ? {} : { shareCid: result.metadata.shareCid },
     registeredAt: now.toISOString(),
     expiresAt: result.metadata.expiresAt,
+    ...result.metadata.renewal === void 0 ? {} : { renewal: { ...result.metadata.renewal } },
     link: result.url,
     ...result.deliveryMaterial === void 0 ? {} : { deliveryMaterial: result.deliveryMaterial },
     ...result.metadata.display.filename === void 0 ? {} : { filename: result.metadata.display.filename }
@@ -36398,16 +36534,16 @@ var ShareNotifyError = class extends Error {
   }
   code = "delivery-failed";
 };
-function recipientMatchesShareRecord(record4, recipient) {
-  const matcher = record4.recipientMatcher;
+function recipientMatchesShareRecord(record5, recipient) {
+  const matcher = record5.recipientMatcher;
   const mailbox = canonicalMailbox2(recipient);
   if (mailbox === void 0) return false;
   if (matcher.kind === "exactEmail") return canonicalMailbox2(matcher.value)?.email === mailbox.email;
   if (matcher.kind === "emailDomain") return mailbox.domain === matcher.value;
   return false;
 }
-function shareDeliveryWindowExpiresAt(record4) {
-  const expiresAt = Math.min(Date.parse(record4.expiresAt), Date.parse(record4.registeredAt) + 5 * 60 * 1e3);
+function shareDeliveryWindowExpiresAt(record5) {
+  const expiresAt = Math.min(Date.parse(record5.expiresAt), Date.parse(record5.registeredAt) + 5 * 60 * 1e3);
   if (!Number.isFinite(expiresAt)) throw new ShareNotifyError("share delivery history has invalid timestamps");
   return expiresAt;
 }
@@ -36493,17 +36629,17 @@ var ShareRevocationIncompleteError = class extends Error {
     this.name = "ShareRevocationIncompleteError";
   }
 };
-function targetKind2(record4) {
-  if (record4.targetKind !== void 0) return record4.targetKind;
-  return record4.recipientMatcher.kind === "exactEmail" ? "email" : record4.recipientMatcher.kind === "emailDomain" ? "emailDomain" : record4.recipientMatcher.kind === "recipientDid" ? "recipientDid" : "bearer";
+function targetKind2(record5) {
+  if (record5.targetKind !== void 0) return record5.targetKind;
+  return record5.recipientMatcher.kind === "exactEmail" ? "email" : record5.recipientMatcher.kind === "emailDomain" ? "emailDomain" : record5.recipientMatcher.kind === "recipientDid" ? "recipientDid" : "bearer";
 }
-function policyNodeAudience(record4) {
-  const envelope = record4.deliveryMaterial?.envelope;
-  if (typeof envelope !== "object" || envelope === null || Array.isArray(envelope)) return record4.target.nodeAudience;
+function policyNodeAudience(record5) {
+  const envelope = record5.deliveryMaterial?.envelope;
+  if (typeof envelope !== "object" || envelope === null || Array.isArray(envelope)) return record5.target.nodeAudience;
   const binding = envelope.attestedEnforcerBinding;
-  if (typeof binding !== "object" || binding === null || Array.isArray(binding)) return record4.target.nodeAudience;
+  if (typeof binding !== "object" || binding === null || Array.isArray(binding)) return record5.target.nodeAudience;
   const nodeAudience = binding.nodeAudience;
-  return typeof nodeAudience === "string" ? nodeAudience : record4.target.nodeAudience;
+  return typeof nodeAudience === "string" ? nodeAudience : record5.target.nodeAudience;
 }
 async function revokeShare(input) {
   const target = targetKind2(input.record);
@@ -36554,7 +36690,7 @@ async function revokeShare(input) {
   }
   let revokedAt = input.record.revokedAt ?? (input.now?.() ?? /* @__PURE__ */ new Date()).toISOString();
   if (input.records?.update !== void 0) {
-    const updated = await input.records.update(input.record.shareId, (record4) => ({ ...record4, revokedAt: record4.revokedAt ?? revokedAt }));
+    const updated = await input.records.update(input.record.shareId, (record5) => ({ ...record5, revokedAt: record5.revokedAt ?? revokedAt }));
     revokedAt = updated?.revokedAt ?? revokedAt;
   } else if (input.records !== void 0) {
     const latest = await input.records.get(input.record.shareId);
@@ -36563,26 +36699,26 @@ async function revokeShare(input) {
   }
   return { state: "revoked", target, delegationCid, ...roots === void 0 ? {} : { roots }, revokedAt };
 }
-function redactRecord(record4, revealLink, link5) {
-  const matcher = record4.recipientMatcher;
-  const revealedLink = revealLink ? link5 ?? record4.link : void 0;
+function redactRecord(record5, revealLink, link5) {
+  const matcher = record5.recipientMatcher;
+  const revealedLink = revealLink ? link5 ?? record5.link : void 0;
   return {
-    shareId: record4.shareId,
+    shareId: record5.shareId,
     target: matcher.kind === "exactEmail" ? "email" : matcher.kind === "emailDomain" ? "email-domain" : matcher.kind === "recipientDid" ? "recipient-did" : "bearer",
     ...matcher.kind === "exactEmail" ? { recipient: matcher.value } : matcher.kind === "emailDomain" ? { recipient: `*@${matcher.value}` } : matcher.kind === "recipientDid" ? { recipient: matcher.value } : {},
-    expiresAt: record4.expiresAt,
-    revoked: record4.revokedAt !== void 0,
+    expiresAt: record5.expiresAt,
+    revoked: record5.revokedAt !== void 0,
     ...revealedLink === void 0 ? {} : { link: revealedLink }
   };
 }
 async function listShares(storage) {
   const records = await storage.list();
-  return records.map((record4) => redactRecord(record4, false));
+  return records.map((record5) => redactRecord(record5, false));
 }
 async function showShare(input) {
-  const record4 = await input.storage.get(input.shareId);
-  if (record4 === void 0) throw new Error("share not found");
-  return redactRecord(record4, input.revealLink === true, input.link);
+  const record5 = await input.storage.get(input.shareId);
+  if (record5 === void 0) throw new Error("share not found");
+  return redactRecord(record5, input.revealLink === true, input.link);
 }
 var SHARE_V2_PROTOCOL = Object.freeze({
   challengeDomain: "xyz.tinycloud.share/policy-challenge/v2\0",
@@ -36598,15 +36734,6 @@ var DOMAIN = SHARE_V2_PROTOCOL.challengeDomain;
 var PRESENTATION_DOMAIN = SHARE_V2_PROTOCOL.sessionDomain;
 var SESSION_DOMAIN = SHARE_V2_PROTOCOL.sessionDomain;
 var INVOCATION_DOMAIN = SHARE_V2_PROTOCOL.invocationDomain;
-var NATIVE_SHARE_FRAGMENT_PARAMETER = "tc1";
-function parseNativeShareUrl(value4) {
-  const url = new URL(value4);
-  if (url.search || url.pathname !== "/viewer") throw new TypeError("native shares must carry tc1 only in the /viewer URL fragment");
-  const fragment = new URLSearchParams(url.hash.slice(1));
-  const token = fragment.get(NATIVE_SHARE_FRAGMENT_PARAMETER);
-  if (!token || fragment.size !== 1) throw new TypeError("missing native share fragment");
-  return token;
-}
 
 // src/share/adapters.ts
 import {
@@ -36832,19 +36959,19 @@ function createEncryptedProfileHistory(profileName2, sessionSigner) {
     });
   });
   return {
-    async put(record4) {
+    async put(record5) {
       return locked(async (profile, ready) => {
         const values = await read7(profile, ready);
-        const index = values.findIndex((value4) => value4.shareId === record4.shareId);
-        if (index >= 0) values[index] = record4;
-        else values.push(record4);
+        const index = values.findIndex((value4) => value4.shareId === record5.shareId);
+        if (index >= 0) values[index] = record5;
+        else values.push(record5);
         await write2(profile, values, ready);
       }, true);
     },
     async update(shareId, change) {
       return locked(async (profile, ready) => {
         const values = await read7(profile, ready);
-        const index = values.findIndex((record4) => record4.shareId === shareId);
+        const index = values.findIndex((record5) => record5.shareId === shareId);
         if (index < 0) return void 0;
         const updated = await change(values[index]);
         values[index] = updated;
@@ -36856,11 +36983,11 @@ function createEncryptedProfileHistory(profileName2, sessionSigner) {
       return locked((profile, ready) => read7(profile, ready));
     },
     async get(shareId) {
-      return locked(async (profile, ready) => (await read7(profile, ready)).find((record4) => record4.shareId === shareId));
+      return locked(async (profile, ready) => (await read7(profile, ready)).find((record5) => record5.shareId === shareId));
     },
     async delete(shareId) {
       return locked(async (profile, ready) => {
-        await write2(profile, (await read7(profile, ready)).filter((record4) => record4.shareId !== shareId), ready);
+        await write2(profile, (await read7(profile, ready)).filter((record5) => record5.shareId !== shareId), ready);
       }, true);
     },
     quarantineUnreadable
@@ -36890,7 +37017,7 @@ async function checkShareHistoryForKeyDrop(profileName2, now = /* @__PURE__ */ n
   let shareIds;
   try {
     const records = await createEncryptedProfileHistory(async () => profileName2, signShareHistoryBytes).list();
-    shareIds = records.filter((record4) => record4.revokedAt === void 0 && !(Date.parse(record4.expiresAt) <= now.getTime())).map((record4) => record4.shareId);
+    shareIds = records.filter((record5) => record5.revokedAt === void 0 && !(Date.parse(record5.expiresAt) <= now.getTime())).map((record5) => record5.shareId);
   } catch (error) {
     return { status: "unavailable", reason: error instanceof ShareHistoryUnreadableError ? "unreadable" : "unavailable" };
   }
@@ -36966,8 +37093,149 @@ init_constants();
 init_raw_encryption();
 init_errors();
 init_scoped_login();
-var DEFAULT_RENEWAL_LEASE_SECONDS = 30 * 86400;
-var MAX_RENEWAL_LEASE_SECONDS = 90 * 86400;
+
+// src/auth/sensitive-renewal.ts
+init_manifest();
+init_space();
+var KV_SERVICES = /* @__PURE__ */ new Set(["tinycloud.kv", "kv"]);
+var SQL_SERVICES = /* @__PURE__ */ new Set(["tinycloud.sql", "sql"]);
+var CAPABILITY_SERVICES = /* @__PURE__ */ new Set(["tinycloud.capabilities", "capabilities"]);
+var SECRETS_SERVICES = /* @__PURE__ */ new Set(["tinycloud.secrets", "secrets"]);
+var ENCRYPTION_SERVICES = /* @__PURE__ */ new Set(["tinycloud.encryption", "encryption"]);
+var MUTATION_VERBS = /* @__PURE__ */ new Set(["put", "post", "write", "delete", "del", "admin", "grant", "revoke", "update", "create"]);
+var KV_VERBS = /* @__PURE__ */ new Set(["get", "list", "metadata", "put", "del", "delete", "sync", "retain"]);
+var SQL_DATABASE_VERBS = /* @__PURE__ */ new Set(["read", "select", "write", "schema"]);
+var SECRETS_KNOWN_VERBS = /* @__PURE__ */ new Set(["read", "get", ...MUTATION_VERBS, "list", "metadata"]);
+var WHOLE_VAULT_PATHS = /* @__PURE__ */ new Set(["", "vault", "vault/", "vault/secrets", "vault/secrets/", "secrets", "secrets/"]);
+var verbOf = (action) => action.includes("/") ? action.slice(action.indexOf("/") + 1) : action;
+var allVerbsIn = (actions, allowed) => actions.length > 0 && actions.every((action) => allowed.has(verbOf(action)));
+var isMetadataOnlyAccess = (actions) => actions.length > 0 && actions.every((action) => ["list", "metadata"].includes(verbOf(action)));
+var KEY_RESOURCE_PREFIX = "urn:tinycloud:encryption:";
+var OWNER = "did:[a-z0-9]+:[A-Za-z0-9._:-]+";
+var NETWORK = "[a-z0-9][a-z0-9-]*";
+var SEGMENT = "[a-z0-9][a-z0-9._-]{0,63}";
+var BARE_NETWORK_RE = new RegExp(`^(${OWNER}):(${NETWORK})$`);
+var KEY_RE = new RegExp(`^(${OWNER}):(${NETWORK})/(${SEGMENT}(?:/${SEGMENT}){0,7})$`);
+function parseEncryptionResource2(uri) {
+  if (!uri.startsWith(KEY_RESOURCE_PREFIX)) return null;
+  const body = uri.slice(KEY_RESOURCE_PREFIX.length);
+  if (!body.includes("/")) {
+    const bare = BARE_NETWORK_RE.exec(body);
+    return bare === null ? null : { kind: "network", ownerDid: bare[1], network: bare[2] };
+  }
+  const isPrefix = body.endsWith("/");
+  const keyed = KEY_RE.exec(isPrefix ? body.slice(0, -1) : body);
+  if (keyed === null || keyed[3].length > 255) return null;
+  return { kind: isPrefix ? "prefix" : "key", ownerDid: keyed[1], network: keyed[2], keyPath: isPrefix ? `${keyed[3]}/` : keyed[3] };
+}
+function encryptionResourceOfEntry(entry) {
+  const candidates = entry.path.length > 0 ? [entry.path, `${entry.space}/${entry.path}`] : [entry.space];
+  return candidates.find((value4) => value4.slice(0, KEY_RESOURCE_PREFIX.length).toLowerCase() === KEY_RESOURCE_PREFIX) ?? null;
+}
+function entryVerdict(entry) {
+  const resource = encryptionResourceOfEntry(entry);
+  const encryption = resource !== null || ENCRYPTION_SERVICES.has(entry.service) || entry.actions.some((action) => action.toLowerCase().startsWith("tinycloud.encryption/"));
+  if (!encryption) return "none";
+  const parsed = resource === null ? null : parseEncryptionResource2(resource);
+  if (parsed === null) return "unreadable";
+  if (parsed.kind === "network") return entry.actions.some((action) => ["decrypt", "*"].includes(verbOf(action).toLowerCase())) ? "confirm" : "none";
+  return parsed.keyPath.startsWith("secrets/") ? "confirm" : "none";
+}
+var isSecretsSpace = (space) => space === "secrets" || /:secrets(?:\/|$)/.test(space) || /:secrets:/.test(space);
+var isSecretsPath = (path) => path.startsWith("vault/secrets/") || path.startsWith("secrets/") || path === "vault/secrets" || path === "secrets";
+function reachesSecretDataOrDecryption(entry) {
+  const { service, space, path, actions } = entry;
+  const mutating = actions.some((action) => MUTATION_VERBS.has(verbOf(action)) || verbOf(action) === "schema");
+  const metadataOnly = isMetadataOnlyAccess(actions);
+  if (isSecretsSpace(space) && (KV_SERVICES.has(service) || SQL_SERVICES.has(service))) {
+    const known = allVerbsIn(actions, KV_SERVICES.has(service) ? KV_VERBS : SQL_DATABASE_VERBS);
+    return !known || mutating || !metadataOnly;
+  }
+  if (KV_SERVICES.has(service) && allVerbsIn(actions, KV_VERBS) && isSecretsPath(path)) {
+    return mutating || !metadataOnly;
+  }
+  if (SECRETS_SERVICES.has(service)) {
+    return mutating || actions.some((action) => !SECRETS_KNOWN_VERBS.has(verbOf(action))) || !metadataOnly;
+  }
+  if (ENCRYPTION_SERVICES.has(service)) return actions.some((action) => ["decrypt", "unwrap"].includes(verbOf(action).toLowerCase()));
+  if (isSecretsSpace(space)) {
+    return !(CAPABILITY_SERVICES.has(service) && actions.length > 0 && actions.every((action) => ["tinycloud.capabilities/read", "capabilities/read"].includes(action)));
+  }
+  return false;
+}
+function encryptionUrn(entry) {
+  if (!ENCRYPTION_SERVICES.has(entry.service)) return { kind: "none" };
+  const inSpace = entry.space.startsWith(KEY_RESOURCE_PREFIX);
+  const inPath = entry.path.startsWith(KEY_RESOURCE_PREFIX);
+  if (!inSpace && !inPath) return { kind: "none" };
+  const shapeOk = inSpace && !inPath || inPath && !inSpace && entry.space === "encryption";
+  const parsed = shapeOk ? parseEncryptionResource2(inSpace ? entry.space : entry.path) : null;
+  if (parsed === null) return { kind: "invalid" };
+  if (inSpace && entry.path !== "" && parsed.kind !== "network") return { kind: "invalid" };
+  return { kind: "urn", parsed };
+}
+function isOwnShareFolder(entry, ownerDid) {
+  if (ownerDid === void 0) return false;
+  const view = encryptionUrn(entry);
+  if (view.kind !== "urn" || view.parsed.kind !== "prefix") return false;
+  const { parsed } = view;
+  return normalizePkhIdentifier(parsed.ownerDid) === normalizePkhIdentifier(ownerDid) && parsed.network === "default" && parsed.keyPath.startsWith("share/");
+}
+var coversManySecrets = (parsed) => parsed.network === "default" && (parsed.kind === "prefix" ? parsed.keyPath.toLowerCase().startsWith("secrets/") : parsed.keyPath.toLowerCase() === "secrets");
+function isBroadOnce(entry, ownerDid, serviceMismatch) {
+  if (!reachesSecretDataOrDecryption(entry)) return false;
+  if (serviceMismatch) return true;
+  if (ENCRYPTION_SERVICES.has(entry.service)) {
+    const view = encryptionUrn(entry);
+    if (view.kind !== "urn") return true;
+    const { parsed } = view;
+    if (parsed.kind === "network") return true;
+    if (parsed.kind === "key") return coversManySecrets(parsed);
+    if (isOwnShareFolder(entry, ownerDid)) return false;
+    const segments = parsed.keyPath.slice(0, -1).split("/");
+    return segments.length < 2 || segments[0] !== "apps";
+  }
+  const known = SQL_SERVICES.has(entry.service) ? SQL_DATABASE_VERBS : KV_SERVICES.has(entry.service) ? KV_VERBS : SECRETS_SERVICES.has(entry.service) ? SECRETS_KNOWN_VERBS : null;
+  if (known === null) return true;
+  if (entry.actions.some((action) => !known.has(verbOf(action)))) return true;
+  return !SQL_SERVICES.has(entry.service) && WHOLE_VAULT_PATHS.has(entry.path);
+}
+function hasServiceMismatch(entry) {
+  const bare = (service) => service.replace(/^tinycloud\./, "");
+  return entry.actions.some((action) => action.includes("/") && bare(action.slice(0, action.indexOf("/"))) !== bare(entry.service));
+}
+function renewalNeedsSensitiveConfirm(permissions, ownerDid) {
+  for (const permission2 of permissions) {
+    let expanded;
+    try {
+      expanded = expandPermissionEntry(permission2);
+    } catch {
+      return true;
+    }
+    for (const { service, space, path, actions } of expanded) {
+      const entry = { service, space: space ?? "", path, actions };
+      const mismatch = hasServiceMismatch(entry);
+      if (mismatch || isBroadOnce(entry, ownerDid, mismatch)) return true;
+      if (!isOwnShareFolder(entry, ownerDid) && (reachesSecretDataOrDecryption(entry) || entryVerdict(entry) !== "none")) return true;
+    }
+  }
+  return false;
+}
+
+// src/auth/renewal-lease.ts
+var DEFAULT_RENEWAL_LEASE_SECONDS = 90 * 86400;
+var MAX_RENEWAL_LEASE_SECONDS = 365 * 86400;
+var SENSITIVE_MAX_RENEWAL_LEASE_SECONDS = 30 * 86400;
+var SECRET_GRANT_DEFAULT_EXPIRY = "1h";
+function isShareDecryptOnly(entry) {
+  if (entry.service !== ENCRYPTION_PERMISSION_SERVICE && entry.service !== "encryption") return false;
+  if (entry.actions.length !== 1 || entry.actions[0] !== "tinycloud.encryption/decrypt" || entry.caveats?.length) return false;
+  const path = entry.path ?? "";
+  return (entry.space === void 0 || entry.space === "default") && /^share\/(?:[0-9a-f]{32})?$/.test(path) || (entry.space === void 0 || entry.space === "encryption") && /^urn:tinycloud:encryption:did:[^/]+:default\/share\/(?:[0-9a-f]{32})?$/.test(path);
+}
+function reachesSecrets(permissions) {
+  return permissions.some((entry) => isSecretsSpacePermission(entry) || (entry.service === ENCRYPTION_PERMISSION_SERVICE || entry.service === "encryption") && !isShareDecryptOnly(entry));
+}
 function withoutDefaultRenewal(permissions) {
   return permissions.some((entry) => entry.service === ENCRYPTION_PERMISSION_SERVICE || entry.service === "encryption" || isSecretsSpacePermission(entry));
 }
@@ -36983,6 +37251,17 @@ function parseRenewOption(value4) {
     throw new CLIError("INVALID_RENEW", `--renew must be a duration of at most ${MAX_RENEWAL_LEASE_SECONDS / 86400} days (${MAX_RENEWAL_LEASE_SECONDS / 86400}d).`, ExitCode.USAGE_ERROR);
   }
   return seconds;
+}
+function renewalIsSensitive(permissions, ownerDid) {
+  return withoutDefaultRenewal(permissions) || renewalNeedsSensitiveConfirm(permissions, ownerDid);
+}
+function renewalChoiceFor(choice, permissions, ownerDid) {
+  if (!renewalIsSensitive(permissions, ownerDid)) return choice;
+  if (typeof choice === "number" && choice > SENSITIVE_MAX_RENEWAL_LEASE_SECONDS) {
+    const days = SENSITIVE_MAX_RENEWAL_LEASE_SECONDS / 86400;
+    throw new CLIError("INVALID_RENEW", `--renew beside secrets, encryption or other sensitive permissions can be at most ${days} days (${days}d).`, ExitCode.USAGE_ERROR);
+  }
+  return choice ?? false;
 }
 function renewalLeaseFor(choice, grantSeconds) {
   if (choice === false) return void 0;
@@ -37023,7 +37302,7 @@ async function awaitSpaceSetup(report, deps) {
     process.stderr.write(`${line}
 `);
   });
-  const sleep = deps.sleep ?? ((ms2) => new Promise((resolve13) => setTimeout(resolve13, ms2)));
+  const sleep = deps.sleep ?? ((ms2) => new Promise((resolve23) => setTimeout(resolve23, ms2)));
   const now = deps.now ?? Date.now;
   const timeoutMs = deps.timeoutMs ?? SPACE_SETUP_TIMEOUT_MS;
   const started = now();
@@ -37300,8 +37579,8 @@ async function startPreparedOpenKeyHandoff(options) {
   let acceptResponse;
   let resolveResult;
   let rejectResult;
-  const result = new Promise((resolve13, reject) => {
-    resolveResult = resolve13;
+  const result = new Promise((resolve23, reject) => {
+    resolveResult = resolve23;
     rejectResult = reject;
   });
   let delivered = false;
@@ -37393,9 +37672,9 @@ async function startPreparedOpenKeyHandoff(options) {
     });
     server.headersTimeout = 1e4;
     server.requestTimeout = 1e4;
-    await new Promise((resolve13, reject) => {
+    await new Promise((resolve23, reject) => {
       server.once("error", reject);
-      server.listen(0, "127.0.0.1", resolve13);
+      server.listen(0, "127.0.0.1", resolve23);
     });
   }
   const address = server?.address();
@@ -37559,7 +37838,7 @@ function ownerOfSpace(space) {
 }
 function ownerSpaceFromNodeRecords(records, cid, ownerDid, sessionDid) {
   if (records.length > MAX_RECORDS) return void 0;
-  const matches = records.filter((record4) => record4.cid === cid);
+  const matches = records.filter((record5) => record5.cid === cid);
   const target = matches[0];
   if (!target || new Set(matches.map(({ delegatorDid, delegateDid, resources }) => JSON.stringify([delegatorDid, delegateDid, resources]))).size !== 1) return void 0;
   const owner = normalizeDid(ownerDid);
@@ -37573,20 +37852,20 @@ function ownerSpaceFromNodeRecords(records, cid, ownerDid, sessionDid) {
   if (spaces.size !== 1) return void 0;
   const session = sessionDid === void 0 ? void 0 : normalizeDid(sessionDid);
   const byCid = /* @__PURE__ */ new Map();
-  for (const record4 of records) {
-    const sameCid = byCid.get(record4.cid);
-    if (sameCid === void 0) byCid.set(record4.cid, [record4]);
-    else sameCid.push(record4);
+  for (const record5 of records) {
+    const sameCid = byCid.get(record5.cid);
+    if (sameCid === void 0) byCid.set(record5.cid, [record5]);
+    else sameCid.push(record5);
   }
   const verdicts = /* @__PURE__ */ new Map();
-  const rooted = (record4, depth) => {
-    const issuer = normalizeDid(record4.delegatorDid);
+  const rooted = (record5, depth) => {
+    const issuer = normalizeDid(record5.delegatorDid);
     if (issuer === owner || issuer === session) return true;
-    const known = verdicts.get(record4.cid);
+    const known = verdicts.get(record5.cid);
     if (known !== void 0) return known;
-    verdicts.set(record4.cid, false);
-    const verdict = depth < MAX_CHAIN_DEPTH && record4.parents.some((parentCid) => (byCid.get(parentCid) ?? []).some((parent) => normalizeDid(parent.delegateDid) === issuer && rooted(parent, depth + 1)));
-    verdicts.set(record4.cid, verdict);
+    verdicts.set(record5.cid, false);
+    const verdict = depth < MAX_CHAIN_DEPTH && record5.parents.some((parentCid) => (byCid.get(parentCid) ?? []).some((parent) => normalizeDid(parent.delegateDid) === issuer && rooted(parent, depth + 1)));
+    verdicts.set(record5.cid, verdict);
     return verdict;
   };
   return rooted(target, 0) ? [...spaces][0] : void 0;
@@ -37710,7 +37989,7 @@ async function confirmCurrentSessionRevoke(yes) {
 `);
   const prompt = createInterface4({ input: process.stdin, output: process.stderr });
   try {
-    const answer = await new Promise((resolve13) => prompt.question("Revoke this session? [y/N] ", resolve13));
+    const answer = await new Promise((resolve23) => prompt.question("Revoke this session? [y/N] ", resolve23));
     if (!/^y(es)?$/i.test(answer.trim())) {
       throw new CLIError("REQUEST_CANCELLED", "Current session revocation cancelled.", ExitCode.ERROR);
     }
@@ -37869,8 +38148,8 @@ function ownerDidFromSpace(spaceId) {
   if (!owner) return void 0;
   return owner.startsWith("did:") ? owner : `did:${owner}`;
 }
-async function cidBoundOwnerSpace(record4, ownerDid, node, host) {
-  const { delegation } = record4;
+async function cidBoundOwnerSpace(record5, ownerDid, node, host) {
+  const { delegation } = record5;
   const authorization = delegation.delegationHeader?.Authorization;
   if (typeof authorization !== "string" || typeof delegation.cid !== "string") return void 0;
   if (!delegation.siweProof && withoutBearer3(authorization).split(".").length === 3) {
@@ -37888,7 +38167,7 @@ async function cidBoundOwnerSpace(record4, ownerDid, node, host) {
     return void 0;
   }
   if (!node || !delegation.siweProof) return void 0;
-  const inspected = await inspectStoredDelegation(record4, { node, host: host ?? delegation.host });
+  const inspected = await inspectStoredDelegation(record5, { node, host: host ?? delegation.host });
   if (inspected.local !== "verified" || inspected.cid !== delegation.cid) return void 0;
   for (const permission2 of inspected.effectivePermissions) {
     const space = permission2.space;
@@ -38485,7 +38764,7 @@ async function promptAuthMethod() {
     input: process.stdin,
     output: process.stderr
   });
-  return new Promise((resolve13) => {
+  return new Promise((resolve23) => {
     process.stderr.write("\n" + theme.heading("Choose authentication method:") + "\n");
     process.stderr.write(`  ${theme.accent("1)")} OpenKey ${theme.muted("(browser-based, for interactive use)")}
 `);
@@ -38496,9 +38775,9 @@ async function promptAuthMethod() {
       rl.close();
       const trimmed = answer.trim();
       if (trimmed === "2" || trimmed.toLowerCase() === "local") {
-        resolve13("local");
+        resolve23("local");
       } else {
-        resolve13("openkey");
+        resolve23("openkey");
       }
     });
   });
@@ -38914,7 +39193,7 @@ async function finishProfileLogout(ctx, options = {}) {
 function registerAuthCommand(program, options) {
   const auth = program.command("auth").description("Authentication management");
   registerAuthGrantsCommand(auth, { openKeyAcquisition: options?.openKeyAcquisition });
-  auth.command("login").description("Authenticate with TinyCloud").option("--device", "Approve on another device, such as a phone, through OpenKey. Needs a KV-scoped --manifest. It can ask for decrypt on the default network, which covers every encrypted item in it. Secrets and SQL need browser or --paste login.").option("--paste", "Use manual paste mode; OpenKey return codes expire after 5 minutes").option("--no-popup", "Print the OpenKey URL without opening a browser").option("--method <method>", "Authentication method: local or openkey").option("--manifest <fileOrBase64>", `Request only this manifest's permissions (one space, plus raw encryption network entries such as a secrets decrypt grant); ${SHARE_PUBLISHING_MANIFEST_REF} covers \`${CLI_NAME21} share publish\``).option("--expiry <duration>", `OpenKey session lifetime, e.g. 1h or 7d (with --manifest: default 1h, or 7d for ${SHARE_PUBLISHING_MANIFEST_REF} so Share links keep their 7-day life; device login: at most 30d, default 30d)`).option("--renew <duration>", "Ask the owner to let this sign-in renew itself for up to this long after approval, for example 30d. Default 30d, or none when the sign-in asks for encryption or secrets permissions. Must be longer than --expiry and at most 90d. The owner can approve it without renewal.").option("--no-renew", "Ask for a sign-in that ends at its --expiry, with no renewal").option("--owner <did>", "Sign in as this owner (did:pkh:eip155:CHAIN:ADDRESS): OpenKey preselects that key, e.g. one that is not the account's primary key, and an approval by any other identity is refused. With --manifest, also names the secrets owner for a manifest's `secrets` on a profile with no recorded owner").option("--replace-session", "Scoped or device login: replace this profile's live session even though the new scope would narrow, change or shorten it (prefer a new profile)").option("--force", "Replica-enabled OpenKey login: replace the stored session key even when recorded shares could not be checked or hold unexpired shares that need the current key").option("--keys <folder>", "Also let this sign-in create and use encryption keys in this folder (for example `qa`). The node must support named keys. With OpenKey, the first time on a profile also needs `--owner`.").option("--replication-prefix <prefix>", "Add replication get+sync authority for a folder prefix ending in /, or root (repeatable)", (prefix, values = []) => [...values, prefix]).option("--replication-allow-secrets", "Allow replication of secret material (network-wide decrypt warning)").action(async (options2, cmd) => {
+  auth.command("login").description("Authenticate with TinyCloud").option("--device", "Approve on another device, such as a phone, through OpenKey. Needs a KV-scoped --manifest. It can ask for decrypt on the default network, which covers every encrypted item in it. Secrets and SQL need browser or --paste login.").option("--paste", "Use manual paste mode; OpenKey return codes expire after 5 minutes").option("--no-popup", "Print the OpenKey URL without opening a browser").option("--method <method>", "Authentication method: local or openkey").option("--manifest <fileOrBase64>", `Request only this manifest's permissions (one space, plus raw encryption network entries); its \`secrets\` are left out and requested with \`${CLI_NAME21} auth request --grant --manifest <m> --secrets-only\`; ${SHARE_PUBLISHING_MANIFEST_REF} covers \`${CLI_NAME21} share publish\``).option("--expiry <duration>", `OpenKey session lifetime, e.g. 1h or 7d (with --manifest: default 7d, renewed by the default lease; 1h when the manifest asks for encryption permissions other than ${SHARE_PUBLISHING_MANIFEST_REF}'s; device login: at most 30d, default 30d)`).option("--renew <duration>", "Ask the owner to let this sign-in renew itself for up to this long after approval, for example 90d. Default 90d, or none when the sign-in asks for secrets, encryption or other permissions OpenKey treats as sensitive. Must be longer than --expiry and at most 365d (at most 30d beside those). The owner can approve it without renewal.").option("--no-renew", "Ask for a sign-in that ends at its --expiry, with no renewal").option("--owner <did>", "Sign in as this owner (did:pkh:eip155:CHAIN:ADDRESS): OpenKey preselects that key, e.g. one that is not the account's primary key, and an approval by any other identity is refused. With --manifest, also names the secrets owner for a manifest's `secrets` on a profile with no recorded owner").option("--replace-session", "Scoped or device login: replace this profile's live session even though the new scope would narrow, change or shorten it (prefer a new profile)").option("--force", "Replica-enabled OpenKey login: replace the stored session key even when recorded shares could not be checked or hold unexpired shares that need the current key").option("--keys <folder>", "Also let this sign-in create and use encryption keys in this folder (for example `qa`). The node must support named keys. With OpenKey, the first time on a profile also needs `--owner`.").option("--replication-prefix <prefix>", "Add replication get+sync authority for a folder prefix ending in /, or root (repeatable)", (prefix, values = []) => [...values, prefix]).option("--replication-allow-secrets", "Allow replication of secret material (network-wide decrypt warning)").action(async (options2, cmd) => {
     try {
       if (options2.device && options2.paste) {
         throw new CLIError("INVALID_ARGUMENT", "--device and --paste are mutually exclusive.", ExitCode.USAGE_ERROR);
@@ -38941,7 +39220,11 @@ function registerAuthCommand(program, options) {
       const ctx = await ProfileManager.resolveContext(globalOpts, { storedSession: "unused" });
       await recoverPendingLogout(ctx.profile);
       const owner = options2.owner === void 0 ? void 0 : canonicalOwnerDid(options2.owner);
-      const permissions = options2.manifest ? await loadManifestPermissions(options2.manifest, ctx.profile, { allowLogicalSpaces: true, ownerDid: owner, device: options2.device === true }) : void 0;
+      const permissions = options2.manifest ? await loadManifestPermissions(options2.manifest, ctx.profile, { allowLogicalSpaces: true, ownerDid: owner, device: options2.device === true, secrets: "exclude" }) : void 0;
+      if (options2.manifest && await manifestDeclaresSecrets(options2.manifest)) {
+        process.stderr.write(`This manifest's secrets are not part of the sign-in. Request them separately (1h by default, --renew up to 30d): ${CLI_NAME21} auth request --grant --manifest ${options2.manifest} --secrets-only
+`);
+      }
       const profileConfig = await ProfileManager.getProfile(ctx.profile).catch((error) => {
         if (error instanceof CLIError && error.code === "PROFILE_NOT_FOUND") return void 0;
         throw error;
@@ -39029,7 +39312,7 @@ function registerAuthCommand(program, options) {
           noPopup: options2.popup === false,
           permissions: loginPermissions,
           replication: replicationOptions,
-          expiry: parseExpiryOption(options2.expiry) ?? (options2.manifest === void 0 ? void 0 : defaultManifestLoginExpiry(options2.manifest)),
+          expiry: parseExpiryOption(options2.expiry) ?? (options2.manifest === void 0 ? void 0 : defaultManifestLoginExpiry(options2.manifest, loginPermissions !== void 0 && withoutDefaultRenewal(loginPermissions))),
           expectedOwner: owner,
           replaceSession: options2.replaceSession === true,
           persistHost,
@@ -39190,9 +39473,16 @@ ${signInAgainHint(ctx.profile, posture ?? void 0)}
     `With --preset ${APPS_AGENT_PRESET}: limit the grant to this app's <app_id>/ prefix (recommended); repeatable`,
     (value4, previous) => [...previous, value4],
     []
-  ).option("--write", `With --preset ${APPS_AGENT_PRESET}: also let the agent add and change the named --app apps' data: write their knowledge/ and prefs/ files (kv put) and add, change or delete their table rows (sql write). Their code, manifest and install record stay read-only. Creating, changing or dropping tables is granted only for an app's catalog database (today Health Log's healthlog)`).option("--paste", "With --grant on an OpenKey profile: use manual paste mode (return codes expire after 5 minutes)").option("--timeout <duration>", APPROVAL_TIMEOUT_OPTION_DESCRIPTION).option("--fresh", "With --grant on an OpenKey owner profile: ask the owner for a new approval even if the current grants already cover the request. The old grant is kept (not removed, not revoked); the output lists the new CIDs and, from local storage, the stored grants that already covered the request. Revoke is by CID: revoke each to end access").action(async (options2, cmd) => {
+  ).option("--write", `With --preset ${APPS_AGENT_PRESET}: also let the agent add and change the named --app apps' data: write their knowledge/ and prefs/ files (kv put) and add, change or delete their table rows (sql write). Their code, manifest and install record stay read-only. Creating, changing or dropping tables is granted only for an app's catalog database (today Health Log's healthlog)`).option("--paste", "With --grant on an OpenKey profile: use manual paste mode (return codes expire after 5 minutes)").option("--timeout <duration>", APPROVAL_TIMEOUT_OPTION_DESCRIPTION).option("--fresh", "With --grant on an OpenKey owner profile: ask the owner for a new approval even if the current grants already cover the request. The old grant is kept (not removed, not revoked); the output lists the new CIDs and, from local storage, the stored grants that already covered the request. Revoke is by CID: revoke each to end access").option("--secrets-only", "With --manifest: request only the manifest's secrets (its vault reads and their decrypt), which `auth login --manifest` leaves out. Lasts 1h unless --expiry names longer, at most 7d").option("--renew <duration>", "With --grant through an OpenKey approval link: ask the owner to let this grant renew itself for up to this long after approval, for example 30d. Must be longer than --expiry; at most 365d, or 30d when the request asks for encryption or secrets. Off by default").action(async (options2, cmd) => {
     try {
       noteUnneededYes(options2.yes);
+      if (options2.secretsOnly && !options2.manifest) {
+        throw new CLIError("INVALID_ARGUMENT", "--secrets-only requires --manifest.", ExitCode.USAGE_ERROR);
+      }
+      const renew = options2.renew === void 0 ? void 0 : parseRenewOption(options2.renew);
+      if (renew !== void 0 && (!options2.grant || options2.paste === true || options2.device === true)) {
+        throw new CLIError("INVALID_ARGUMENT", "--renew requires --grant through an OpenKey approval link: it can't be used with --paste or --device.", ExitCode.USAGE_ERROR);
+      }
       if (options2.timeout !== void 0 && (!options2.grant || options2.paste === true || options2.device === true)) {
         throw new CLIError("INVALID_ARGUMENT", "--timeout requires --grant and cannot be combined with --paste or --device: only the approval request link can be left and resumed.", ExitCode.USAGE_ERROR);
       }
@@ -39210,10 +39500,19 @@ ${signInAgainHint(ctx.profile, posture ?? void 0)}
       if (options2.fresh && (!options2.grant || resolveProfilePosture(profile) !== "owner-openkey")) {
         throw new CLIError("INVALID_ARGUMENT", "--fresh requires --grant on an OpenKey owner profile: it asks the owner for a new approval although the current grants already cover the request.", ExitCode.USAGE_ERROR);
       }
+      if (renew !== void 0 && resolveProfilePosture(profile) !== "owner-openkey") {
+        throw new CLIError("INVALID_ARGUMENT", "--renew requires --grant through an OpenKey approval link on an OpenKey owner profile.", ExitCode.USAGE_ERROR);
+      }
       const preset = resolveAppsAgentRequest(options2);
       const resolutionOptions = { allowLogicalSpaces: true };
       const requested = preset === void 0 ? await collectRequestedPermissions(options2, ctx.profile, resolutionOptions) : await resolvePermissionSpaces(appsAgentPermissions(preset.mode, preset.appIds), ctx.profile, resolutionOptions);
-      const expiryOption = preset === void 0 ? parseExpiryOption(options2.expiry) : APPS_AGENT_EXPIRY;
+      const sensitive = renewalIsSensitive(requested);
+      const secrets = reachesSecrets(requested);
+      const expiryOption = preset === void 0 ? parseExpiryOption(options2.expiry) ?? (secrets && options2.grant ? SECRET_GRANT_DEFAULT_EXPIRY : void 0) : APPS_AGENT_EXPIRY;
+      if (secrets && expiryOption !== void 0 && parseRequestedExpiry(expiryOption).durationMs > SECRET_KEY_GRANT_MAX_MS) {
+        throw new CLIError("INVALID_EXPIRY", `A grant of encryption or secrets permissions lasts at most ${SECRET_KEY_GRANT_MAX_MS / 864e5} days (7d); renew it with --renew instead.`, ExitCode.USAGE_ERROR);
+      }
+      const renewalLeaseSeconds = renew === void 0 ? void 0 : renewalLeaseFor(renewalChoiceFor(renew, requested), grantLifetimeSeconds(expiryOption === void 0 ? void 0 : openKeyExpiryParam(parseRequestedExpiry(expiryOption))));
       if (preset !== void 0) process.stderr.write(`
 ${appsAgentScopeNotice(preset.mode, preset.appIds)}
 
@@ -39267,6 +39566,7 @@ ${appsAgentScopeNotice(preset.mode, preset.appIds)}
           ...grantLinkOptsIn ? { expiryChangeable: true } : {}
         };
         const declined = [];
+        const grantRenewals = /* @__PURE__ */ new Map();
         const groups = groupPermissionsBySpace(requested);
         const notices = approvalNotices(groups);
         if (notices) process.stderr.write(`${notices.intro}
@@ -39303,12 +39603,20 @@ ${appsAgentScopeNotice(preset.mode, preset.appIds)}
                 noPopup: options2.popup === false,
                 paste: options2.paste,
                 ...deadlineMs === void 0 ? {} : { approvalWait: { deadlineMs, step: index + 1, of: groups.length } },
-                ...grantLinkOptsIn ? { expiryChangeable: true } : {}
+                ...grantLinkOptsIn ? { expiryChangeable: true } : {},
+                ...renewalLeaseSeconds === void 0 ? {} : {
+                  renewalLeaseSeconds,
+                  ...sensitive ? {} : { renewalPurpose: "standing" }
+                }
               });
             }
             seen.result = delegationData;
             const approval = verifyOpenKeyApproval(delegationData, request, ctx.host, proof);
-            if (keyOnlyOpenKey && index === 0) bootstrapSessionData = approval.session;
+            const renewal = approvalRenewalOf(delegationData);
+            if (renewal !== void 0) grantRenewals.set(approval.delegation, renewal);
+            if (keyOnlyOpenKey && index === 0) {
+              bootstrapSessionData = renewal ? { ...approval.session, renewal } : approval.session;
+            }
             return approval.delegation;
           });
           if (bootstrapSessionData) {
@@ -39329,7 +39637,7 @@ ${appsAgentScopeNotice(preset.mode, preset.appIds)}
             await completeApprovalResult(ctx.profile, delegation);
             node = await ensureAuthenticated(ctx);
           }
-          grants.push({ delegation, effective: permissionsFromDelegation(delegation) });
+          grants.push({ delegation, effective: permissionsFromDelegation(delegation), renewal: grantRenewals.get(delegation) });
         }
         if (!node) node = await ensureAuthenticated(ctx);
         const runtimeGrants = keyOnlyOpenKey ? grants.slice(1) : grants;
@@ -39478,9 +39786,9 @@ ${appsAgentScopeNotice(preset.mode, preset.appIds)}
       let activated = false;
       let permissions = imported.permissions;
       if (targetsSessionKey) {
-        let record4;
+        let record5;
         try {
-          record4 = await activateUnboundImport(
+          record5 = await activateUnboundImport(
             node,
             imported.delegation,
             ctx.host
@@ -39496,21 +39804,21 @@ ${appsAgentScopeNotice(preset.mode, preset.appIds)}
           if (bootstrap) await bootstrap.abandon(refusal2);
           throw refusal2;
         }
-        await appendAdditionalDelegation(ctx.profile, record4);
-        importExpiry = record4.delegation.expiry;
-        permissions = record4.permissions;
+        await appendAdditionalDelegation(ctx.profile, record5);
+        importExpiry = record5.delegation.expiry;
+        permissions = record5.permissions;
         activated = true;
       } else {
-        const record4 = storedAdditionalDelegation(
+        const record5 = storedAdditionalDelegation(
           { ...imported.delegation, expiry: importExpiry },
           imported.permissions
         );
         if (!targetsSessionKey && kind === "compact") {
-          if (!await appendAdditionalDelegationIfUnexpired(ctx.profile, record4, signedExpiry)) {
+          if (!await appendAdditionalDelegationIfUnexpired(ctx.profile, record5, signedExpiry)) {
             throw delegationExpiredError();
           }
         } else {
-          await appendAdditionalDelegation(ctx.profile, record4);
+          await appendAdditionalDelegation(ctx.profile, record5);
         }
       }
       await appendGrantHistory(ctx.profile, {
@@ -39842,13 +40150,13 @@ async function readStdin() {
   return Buffer.concat(chunks).toString("utf8");
 }
 function readUrl(source) {
-  return new Promise((resolve13, reject) => {
+  return new Promise((resolve23, reject) => {
     const getter = source.startsWith("https://") ? httpsGet : httpGet;
     const request = getter(source, (response) => {
       const status = response.statusCode ?? 0;
       if (status >= 300 && status < 400 && response.headers.location) {
         response.resume();
-        readUrl(new URL(response.headers.location, source).toString()).then(resolve13, reject);
+        readUrl(new URL(response.headers.location, source).toString()).then(resolve23, reject);
         return;
       }
       if (status < 200 || status >= 300) {
@@ -39864,7 +40172,7 @@ function readUrl(source) {
       response.on("data", (chunk) => {
         chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
       });
-      response.on("end", () => resolve13(Buffer.concat(chunks).toString("utf8")));
+      response.on("end", () => resolve23(Buffer.concat(chunks).toString("utf8")));
     });
     request.on("error", reject);
   });
@@ -39999,7 +40307,10 @@ function normalizePortableDelegation(delegation) {
 }
 async function activateAndStoreOpenKeyGrants(profileName2, host, node, grants, source) {
   if (grants.length === 0) return;
-  const records = await Promise.all(grants.map(({ delegation, effective }) => cliGrantRecord(node, delegation, effective, host)));
+  const records = await Promise.all(grants.map(async ({ delegation, effective, renewal }) => ({
+    ...await cliGrantRecord(node, delegation, effective, host),
+    ...renewal === void 0 ? {} : { renewal }
+  })));
   for (const { delegation } of grants) await node.useRuntimeDelegation(delegation);
   await ProfileManager.withLock(profileName2, async () => {
     for (const { delegation, effective } of grants) {
@@ -40193,7 +40504,7 @@ function assertOpenKeyAgentRequest(requested) {
   }
 }
 function execCapturedCommand(command) {
-  return new Promise((resolve13, reject) => {
+  return new Promise((resolve23, reject) => {
     const child = spawn(process.execPath, [process.argv[1], ...command.argv], {
       cwd: command.cwd,
       env: process.env,
@@ -40212,7 +40523,7 @@ function execCapturedCommand(command) {
       if (code6 && code6 !== 0) {
         process.exitCode = code6;
       }
-      resolve13();
+      resolve23();
     });
   });
 }
@@ -40227,7 +40538,8 @@ async function collectRequestedPermissions(options, profile, resolutionOptions =
   if (options.manifest) {
     permissions.push(...await loadManifestPermissions(options.manifest, profile, {
       ...resolutionOptions,
-      device: options.device === true
+      device: options.device === true,
+      ...options.secretsOnly === true ? { secrets: "only" } : {}
     }));
   }
   return permissions;
@@ -40861,7 +41173,8 @@ async function refreshOpenKeySession(profileName2, host, options = {}) {
   if (!approvalRequestPath && typeof options.renew === "number") {
     throw new CLIError("INVALID_ARGUMENT", "--renew needs OpenKey sign-in through an approval link: it can't be used with --paste, --keys or --replication-prefix.", ExitCode.USAGE_ERROR);
   }
-  const renewalLeaseSeconds = approvalRequestPath ? renewalLeaseFor(options.renew ?? (withoutDefaultRenewal(permissions ?? ownerLoginPermissions(expectedOwner)) ? false : void 0), grantLifetimeSeconds(openKeyExpiry)) : void 0;
+  const renewalLeaseSeconds = approvalRequestPath ? renewalLeaseFor(renewalChoiceFor(options.renew, permissions ?? ownerLoginPermissions(expectedOwner), expectedOwner), grantLifetimeSeconds(openKeyExpiry)) : void 0;
+  const renewalPurpose = renewalLeaseSeconds !== void 0 && !renewalIsSensitive(permissions ?? ownerLoginPermissions(expectedOwner), expectedOwner) ? "standing" : void 0;
   if (permissions !== void 0 && options.replaceSession !== true) {
     const estimatedExpiry = expiry === void 0 || plainPasteLink ? void 0 : new Date(Date.now() + expiry.durationMs).toISOString();
     assertSessionReplaceable(profileName2, snapshot, expectedOwner, permissions, estimatedExpiry);
@@ -40912,7 +41225,8 @@ async function refreshOpenKeySession(profileName2, host, options = {}) {
       // The plain paste link lets the user pick the lifetime; the signed result has no `--expiry` ceiling.
       ...plainPasteLink ? { expiryChangeable: true } : {},
       ...permissions && options.reason ? { reason: options.reason } : {},
-      ...renewalLeaseSeconds === void 0 ? {} : { renewalLeaseSeconds }
+      ...renewalLeaseSeconds === void 0 ? {} : { renewalLeaseSeconds },
+      ...renewalPurpose === void 0 ? {} : { renewalPurpose }
     });
     seen.result = delegationData;
     let sanitizedSession;
@@ -41831,29 +42145,30 @@ function printResult(result) {
 }
 
 // src/commands/feed.ts
+init_constants();
 init_profiles();
 init_sdk();
 import { readFile as readFile14 } from "fs/promises";
-import { join as join20 } from "path";
+import { dirname as dirname11, join as join21, resolve as resolve8 } from "path";
 import { parseSpaceUri as parseSpaceUri3 } from "@tinycloud/sdk-core";
+import { namedProfilePath as namedProfilePath4 } from "@tinycloud/operations/state";
 import {
   appendFeedMessage,
   appendFeedResponse,
-  feedCardSchema as feedCardSchema2,
   feedHandlingSchema,
   feedResourceNames as feedResourceNames2,
   feedResponsePayloadSchema as feedResponsePayloadSchema2,
   getFeedCardState,
   initializeFeedDatabases as initializeFeedDatabases2,
-  listFeedCards,
+  listFeedCards as listFeedCards2,
   listFeedResponses,
   listenFeedResponses,
   newFeedMessageSchema as newFeedMessageSchema2,
   newFeedResponseSchema as newFeedResponseSchema2,
-  publishFeedCard,
+  publishFeedCard as publishFeedCard2,
   readFeedCardMd as readFeedCardMd2,
   readFeedResponsePayload,
-  recordFeedHandling,
+  recordFeedHandling as recordFeedHandling2,
   resolveFeedCard
 } from "@tinycloud/sdk-services/feed";
 
@@ -41942,14 +42257,14 @@ function parseFeedRunner(json) {
   return [argv[0], ...argv.slice(1)];
 }
 function printFeedResponse(response) {
-  return new Promise((resolve13) => {
+  return new Promise((resolve23) => {
     process.stdout.write(`${JSON.stringify(response)}
-`, (error) => resolve13(error ? "unconfirmed" : "delivered"));
+`, (error) => resolve23(error ? "unconfirmed" : "delivered"));
   });
 }
 function runFeedRunner(argv, response, signal) {
   if (signal?.aborted) return Promise.resolve("unconfirmed");
-  return new Promise((resolve13) => {
+  return new Promise((resolve23) => {
     let settled = false;
     let interrupted = false;
     let failed = false;
@@ -41958,7 +42273,7 @@ function runFeedRunner(argv, response, signal) {
       if (settled) return;
       settled = true;
       if (stop) signal?.removeEventListener("abort", stop);
-      resolve13(state2);
+      resolve23(state2);
     };
     try {
       const child = spawn2(argv[0], argv.slice(1), { shell: false, stdio: ["pipe", "inherit", "inherit"] });
@@ -41984,8 +42299,1255 @@ function runFeedRunner(argv, response, signal) {
   });
 }
 
+// src/feed/auto-ack.ts
+init_safe_text();
+import { readFeedResponseHandling, recordFeedHandling } from "@tinycloud/sdk-services/feed";
+function autoAckHandlingId(recipient, responseId) {
+  return `auto-ack:${recipient}:${responseId}`;
+}
+function defaultWarning(line) {
+  process.stderr.write(`${line}
+`);
+}
+function responseIdentity(response) {
+  return {
+    responseId: response.responseId,
+    cardId: response.cardId,
+    revision: response.revision,
+    issuanceId: response.issuanceId
+  };
+}
+async function autoAckFeedResponse(output2, recipient, response, options = {}) {
+  const now = options.now ?? (() => /* @__PURE__ */ new Date());
+  const warn = options.onWarning ?? defaultWarning;
+  const identity2 = responseIdentity(response);
+  const handlingId = autoAckHandlingId(recipient, response.responseId);
+  try {
+    const existing = await readFeedResponseHandling(output2, identity2);
+    if (existing.ok) {
+      if (existing.data.acknowledgement !== null || existing.data.outcome !== null) {
+        return { status: "already_acknowledged" };
+      }
+    } else if (existing.error.code !== "NOT_FOUND") {
+      warn(`feed watch: auto-ack failed for response ${safeInline(response.responseId)} (${safeInline(existing.error.code)})`);
+      return { status: "failed", code: existing.error.code };
+    }
+    const recorded = await recordFeedHandling(output2, {
+      ...identity2,
+      handlingId,
+      phase: "acknowledged",
+      createdAt: now().toISOString()
+    });
+    if (recorded.ok) {
+      return { status: "acknowledged", handlingId };
+    }
+    if (recorded.error.code === "INVALID_INPUT") {
+      const recheck = await readFeedResponseHandling(output2, identity2);
+      if (recheck.ok && (recheck.data.acknowledgement !== null || recheck.data.outcome !== null)) {
+        return { status: "already_acknowledged" };
+      }
+    }
+    warn(`feed watch: auto-ack failed for response ${safeInline(response.responseId)} (${safeInline(recorded.error.code)})`);
+    return { status: "failed", code: recorded.error.code };
+  } catch {
+    warn(`feed watch: auto-ack failed for response ${safeInline(response.responseId)} (unexpected_error)`);
+    return { status: "failed", code: "UNEXPECTED_ERROR" };
+  }
+}
+function wrapDeliverWithAutoAck(options) {
+  return async (response) => {
+    const state2 = await options.deliver(response);
+    if (state2 !== "delivered") return state2;
+    await autoAckFeedResponse(options.output, options.recipient, response, {
+      now: options.now,
+      onWarning: options.onWarning
+    });
+    return "delivered";
+  };
+}
+
+// src/feed/service.ts
+init_constants();
+import { dirname as dirname9, resolve as resolve6 } from "path";
+
+// src/lib/watch-service.ts
+init_constants();
+init_errors();
+init_safe_text();
+import { spawnSync } from "child_process";
+import {
+  chmodSync as chmodSync2,
+  closeSync as closeSync2,
+  constants as fsConstants7,
+  existsSync,
+  fchmodSync,
+  fstatSync as fstatSync2,
+  ftruncateSync,
+  lstatSync as lstatSync2,
+  mkdirSync as mkdirSync2,
+  openSync as openSync2,
+  statSync as statSync2,
+  unlinkSync,
+  writeFileSync as writeFileSync2
+} from "fs";
+import { homedir, userInfo } from "os";
+import { dirname as dirname8, isAbsolute, join as join18, resolve as resolve5, sep as sep3 } from "path";
+var WATCH_SERVICE_NAMESPACE = {
+  systemdPrefix: "tinycloud-watch-",
+  launchdPrefix: "xyz.tinycloud.watch.",
+  description: "TinyCloud watcher"
+};
+var FEED_WATCH_SERVICE_NAMESPACE = {
+  systemdPrefix: "tinycloud-feed-watch-",
+  launchdPrefix: "xyz.tinycloud.feed.watch.",
+  description: "TinyCloud feed watcher"
+};
+var SERVICE_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/;
+var ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+var CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
+function invalidInput(message) {
+  return new CLIError("INVALID_INPUT", message, ExitCode.USAGE_ERROR);
+}
+function assertCleanValue(value4, label) {
+  if (CONTROL_CHAR_PATTERN.test(value4)) {
+    throw invalidInput(`${label} must not contain control or newline characters`);
+  }
+  return value4;
+}
+function assertAbsoluteCleanPath(value4, label) {
+  assertCleanValue(value4, label);
+  if (!isAbsolute(value4)) {
+    throw invalidInput(`${label} must be an absolute path`);
+  }
+  return resolve5(value4);
+}
+function validateServiceName(name) {
+  assertCleanValue(name, "--service-name");
+  if (!SERVICE_NAME_PATTERN.test(name)) {
+    throw invalidInput(`--service-name must match ${SERVICE_NAME_PATTERN} (lowercase alphanumeric and hyphens, max 32 chars)`);
+  }
+  return name;
+}
+function sanitizeServiceName(...parts) {
+  const sanitized = parts.filter((part) => typeof part === "string" && part.length > 0).join("-").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/-+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32).replace(/-+$/g, "");
+  return sanitized && SERVICE_NAME_PATTERN.test(sanitized) ? sanitized : "default";
+}
+function defaultWatchServiceName(profile, recipient) {
+  return sanitizeServiceName(profile, recipient);
+}
+function resolveServicePlatform(platform = process.platform) {
+  if (platform === "linux" || platform === "darwin") return platform;
+  throw invalidInput(`Service supervision supports Linux (systemd --user) and macOS (launchd) only (got ${platform})`);
+}
+function resolveWatchServiceAction(options) {
+  const activeCount = [options.installService, options.uninstallService, options.serviceStatus].filter((flag) => flag === true).length;
+  if (activeCount > 1) {
+    throw invalidInput("Choose only one of --install-service, --uninstall-service, or --service-status.");
+  }
+  const action = options.installService === true ? "install" : options.uninstallService === true ? "uninstall" : options.serviceStatus === true ? "status" : void 0;
+  if (options.dryRun === true && action !== "install" && action !== "uninstall") {
+    throw invalidInput("--dry-run requires --install-service or --uninstall-service.");
+  }
+  if (action === "install") {
+    if (options.once === true) {
+      throw invalidInput("--install-service runs continuously and cannot be combined with --once.");
+    }
+    if (options.runner === void 0 && options.webhook === void 0) {
+      throw invalidInput("Cannot install a background service in stdout mode: pass --runner or --webhook so responses have a delivery target.");
+    }
+  }
+  return action;
+}
+var serviceLaunchdLabel = (name, namespace = WATCH_SERVICE_NAMESPACE) => `${namespace.launchdPrefix}${validateServiceName(name)}`;
+var serviceSystemdUnit = (name, namespace = WATCH_SERVICE_NAMESPACE) => `${namespace.systemdPrefix}${validateServiceName(name)}.service`;
+function escapeXml(value4) {
+  assertCleanValue(value4, "plist field");
+  return value4.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+}
+function escapeSystemdPercent(value4, label) {
+  assertCleanValue(value4, label);
+  return value4.replace(/%/g, "%%");
+}
+function escapeSystemdQuoted(value4, label, expandDollar) {
+  assertCleanValue(value4, label);
+  const escaped = value4.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%");
+  return `"${expandDollar ? escaped.replace(/\$/g, "$$$$") : escaped}"`;
+}
+function validateSpec(spec) {
+  const name = validateServiceName(spec.name);
+  if (spec.argv.length === 0) {
+    throw invalidInput("Service command argv cannot be empty");
+  }
+  const argv = spec.argv.map((arg, index) => assertCleanValue(arg, `service argv[${index}]`));
+  const cwd = assertAbsoluteCleanPath(spec.cwd, "service working directory");
+  const logFile = assertAbsoluteCleanPath(spec.logFile, "service log file");
+  const env = Object.entries(spec.env).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, value4]) => {
+    if (!ENV_KEY_PATTERN.test(key)) {
+      throw invalidInput(`Invalid service environment variable name: ${key}`);
+    }
+    assertCleanValue(value4, `env ${key}`);
+    return [key, value4];
+  });
+  return { name, cwd, logFile, argv, env };
+}
+function renderLaunchdPlist(spec, namespace = WATCH_SERVICE_NAMESPACE) {
+  const checked = validateSpec(spec);
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0">',
+    "<dict>",
+    "  <key>Label</key>",
+    `  <string>${escapeXml(serviceLaunchdLabel(checked.name, namespace))}</string>`,
+    "  <key>ProgramArguments</key>",
+    "  <array>",
+    ...checked.argv.map((arg) => `    <string>${escapeXml(arg)}</string>`),
+    "  </array>",
+    "  <key>WorkingDirectory</key>",
+    `  <string>${escapeXml(checked.cwd)}</string>`,
+    "  <key>EnvironmentVariables</key>",
+    "  <dict>",
+    ...checked.env.flatMap(([key, value4]) => [
+      `    <key>${escapeXml(key)}</key>`,
+      `    <string>${escapeXml(value4)}</string>`
+    ]),
+    "  </dict>",
+    "  <key>Umask</key>",
+    "  <integer>63</integer>",
+    "  <key>AbandonProcessGroup</key>",
+    "  <false/>",
+    "  <key>RunAtLoad</key>",
+    "  <true/>",
+    "  <key>KeepAlive</key>",
+    "  <true/>",
+    "  <key>ThrottleInterval</key>",
+    "  <integer>30</integer>",
+    "  <key>ProcessType</key>",
+    "  <string>Background</string>",
+    "  <key>StandardOutPath</key>",
+    `  <string>${escapeXml(checked.logFile)}</string>`,
+    "  <key>StandardErrorPath</key>",
+    `  <string>${escapeXml(checked.logFile)}</string>`,
+    "</dict>",
+    "</plist>",
+    ""
+  ].join("\n");
+}
+function renderSystemdUnitFile(spec, namespace = WATCH_SERVICE_NAMESPACE) {
+  const checked = validateSpec(spec);
+  return [
+    "[Unit]",
+    `Description=${assertCleanValue(namespace.description, "Description")}`,
+    "After=network-online.target",
+    "Wants=network-online.target",
+    "",
+    "[Service]",
+    "Type=simple",
+    "UMask=0077",
+    `WorkingDirectory=${escapeSystemdPercent(checked.cwd, "WorkingDirectory")}`,
+    ...checked.env.map(([key, value4]) => `Environment=${escapeSystemdQuoted(`${key}=${value4}`, `Environment ${key}`, false)}`),
+    `ExecStart=${checked.argv.map((arg, index) => escapeSystemdQuoted(arg, `ExecStart[${index}]`, true)).join(" ")}`,
+    "KillMode=control-group",
+    "SendSIGKILL=yes",
+    "TimeoutStopSec=15",
+    "Restart=always",
+    "RestartSec=30",
+    `StandardOutput=append:${escapeSystemdPercent(checked.logFile, "StandardOutput")}`,
+    `StandardError=append:${escapeSystemdPercent(checked.logFile, "StandardError")}`,
+    "",
+    "[Install]",
+    "WantedBy=default.target",
+    ""
+  ].join("\n");
+}
+function buildWatchServiceEnv(env = process.env, tcHome = dirname8(CONFIG_DIR), options = {}) {
+  const out = {
+    PATH: env.PATH && !CONTROL_CHAR_PATTERN.test(env.PATH) ? env.PATH : "/usr/bin:/bin",
+    TC_HOME: assertAbsoluteCleanPath(tcHome, "TC_HOME")
+  };
+  if (env.TC_HOST && env.TC_HOST.trim()) {
+    out.TC_HOST = assertCleanValue(env.TC_HOST, "TC_HOST");
+  }
+  if (env.TINYCLOUD_RETRY !== void 0 && env.TINYCLOUD_RETRY !== "") {
+    out.TINYCLOUD_RETRY = assertCleanValue(env.TINYCLOUD_RETRY, "TINYCLOUD_RETRY");
+  }
+  const courierHome = options.courierHome ?? (env.COURIER_HOME && env.COURIER_HOME.trim() ? env.COURIER_HOME : void 0);
+  if (courierHome) {
+    out.COURIER_HOME = assertAbsoluteCleanPath(courierHome, "COURIER_HOME");
+  }
+  return out;
+}
+function resolveExecutableOnPath(command, pathEnv = process.env.PATH) {
+  assertCleanValue(command, "runner binary");
+  if (command.includes("/") || command.includes("\\")) {
+    return resolve5(command);
+  }
+  const dirs = (pathEnv ?? "/usr/bin:/bin").split(":").filter(Boolean);
+  for (const dir of dirs) {
+    const candidate = join18(dir, command);
+    try {
+      const info = statSync2(candidate);
+      if (info.isFile() && (process.platform === "win32" || (info.mode & 73) !== 0)) {
+        return resolve5(candidate);
+      }
+    } catch {
+    }
+  }
+  return command;
+}
+function buildUnifiedWatchArgv(input) {
+  const execPath = assertAbsoluteCleanPath(input.execPath, "node executable");
+  const entryScript = assertAbsoluteCleanPath(input.entryScript, "CLI entrypoint");
+  const handoffPath = assertAbsoluteCleanPath(input.handoffPath, "--handoff path");
+  const argv = [
+    execPath,
+    entryScript,
+    "--profile",
+    assertCleanValue(input.profile, "--profile")
+  ];
+  if (input.host) {
+    argv.push("--host", assertCleanValue(input.host, "--host"));
+  }
+  if (input.retry === false) {
+    argv.push("--no-retry");
+  }
+  argv.push("watch");
+  if (input.sources && input.sources.length > 0) {
+    argv.push("--sources", assertCleanValue(input.sources.join(","), "--sources"));
+  }
+  if (input.agent) {
+    argv.push("--agent", assertCleanValue(input.agent, "--agent"));
+  }
+  if (input.space) {
+    argv.push("--space", assertCleanValue(input.space, "--space"));
+  }
+  if (input.courierHome) {
+    argv.push("--courier-home", assertAbsoluteCleanPath(input.courierHome, "--courier-home"));
+  }
+  argv.push(
+    "--recipient",
+    assertCleanValue(input.recipient, "--recipient"),
+    "--handoff",
+    handoffPath
+  );
+  if (input.runnerArgv) {
+    const [bin, ...rest] = input.runnerArgv;
+    const pinned = [resolveExecutableOnPath(bin, input.pathEnv), ...rest];
+    argv.push("--runner", assertCleanValue(JSON.stringify(pinned), "--runner"));
+  }
+  if (input.webhookUrl) {
+    argv.push("--webhook", assertCleanValue(input.webhookUrl, "--webhook"));
+    if (input.webhookSecretFile) {
+      argv.push("--webhook-secret-file", assertAbsoluteCleanPath(input.webhookSecretFile, "--webhook-secret-file"));
+    }
+    if (input.webhookFormat) {
+      argv.push("--webhook-format", assertCleanValue(input.webhookFormat, "--webhook-format"));
+    }
+  }
+  if (input.autoAck) {
+    argv.push("--auto-ack");
+  }
+  return argv;
+}
+function targetDirFor(platform, home) {
+  const absHome = assertAbsoluteCleanPath(home, "home directory");
+  return platform === "linux" ? join18(absHome, ".config", "systemd", "user") : join18(absHome, "Library", "LaunchAgents");
+}
+function assertContainedTarget(baseDir, fileName) {
+  const resolvedBase = resolve5(baseDir);
+  const resolvedTarget = resolve5(baseDir, fileName);
+  if (!resolvedTarget.startsWith(`${resolvedBase}${sep3}`) || dirname8(resolvedTarget) !== resolvedBase) {
+    throw invalidInput(`Service target path escaped base directory: ${fileName}`);
+  }
+  return resolvedTarget;
+}
+function assertNoSymlinkPath(targetPath, stopAt) {
+  const resolvedStop = resolve5(stopAt);
+  let current2 = resolve5(targetPath);
+  while (true) {
+    try {
+      const info = lstatSync2(current2);
+      if (info.isSymbolicLink()) {
+        throw invalidInput(`Refusing symlink in service path: ${current2}`);
+      }
+    } catch (error) {
+      if (error?.code !== "ENOENT") {
+        if (error instanceof CLIError) throw error;
+        throw invalidInput(`Unable to inspect service path: ${current2}`);
+      }
+    }
+    if (current2 === resolvedStop || dirname8(current2) === current2) break;
+    current2 = dirname8(current2);
+  }
+}
+function buildInstallWatchServicePlan(options) {
+  const home = options.home ?? homedir();
+  const uid = options.uid ?? process.getuid?.() ?? 0;
+  const namespace = options.namespace ?? WATCH_SERVICE_NAMESPACE;
+  const serviceName = validateServiceName(options.spec.name);
+  const targetDir = targetDirFor(options.platform, home);
+  if (options.platform === "linux") {
+    const unit = serviceSystemdUnit(serviceName, namespace);
+    return {
+      platform: "linux",
+      action: "install",
+      serviceName,
+      unit,
+      file: assertContainedTarget(targetDir, unit),
+      content: renderSystemdUnitFile(options.spec, namespace),
+      logFile: options.spec.logFile,
+      handoffPath: options.handoffPath,
+      commands: [
+        { argv: ["systemctl", "--user", "daemon-reload"] },
+        { argv: ["systemctl", "--user", "enable", "--now", unit] },
+        { argv: ["systemctl", "--user", "restart", unit] }
+      ]
+    };
+  }
+  const label = serviceLaunchdLabel(serviceName, namespace);
+  const domain = `gui/${uid}`;
+  return {
+    platform: "darwin",
+    action: "install",
+    serviceName,
+    unit: label,
+    file: assertContainedTarget(targetDir, `${label}.plist`),
+    content: renderLaunchdPlist(options.spec, namespace),
+    logFile: options.spec.logFile,
+    handoffPath: options.handoffPath,
+    commands: [
+      { argv: ["launchctl", "bootout", `${domain}/${label}`], ignoreFailure: true },
+      { argv: ["launchctl", "bootstrap", domain, assertContainedTarget(targetDir, `${label}.plist`)] }
+    ]
+  };
+}
+function buildUninstallWatchServicePlan(options) {
+  const home = options.home ?? homedir();
+  const uid = options.uid ?? process.getuid?.() ?? 0;
+  const namespace = options.namespace ?? WATCH_SERVICE_NAMESPACE;
+  const serviceName = validateServiceName(options.serviceName);
+  const targetDir = targetDirFor(options.platform, home);
+  if (options.platform === "linux") {
+    const unit = serviceSystemdUnit(serviceName, namespace);
+    return {
+      platform: "linux",
+      action: "uninstall",
+      serviceName,
+      unit,
+      file: assertContainedTarget(targetDir, unit),
+      handoffPath: options.handoffPath,
+      commands: [
+        { argv: ["systemctl", "--user", "disable", "--now", unit], ignoreFailure: true },
+        { argv: ["systemctl", "--user", "daemon-reload"] },
+        { argv: ["systemctl", "--user", "reset-failed", unit], ignoreFailure: true }
+      ]
+    };
+  }
+  const label = serviceLaunchdLabel(serviceName, namespace);
+  const domain = `gui/${uid}`;
+  return {
+    platform: "darwin",
+    action: "uninstall",
+    serviceName,
+    unit: label,
+    file: assertContainedTarget(targetDir, `${label}.plist`),
+    handoffPath: options.handoffPath,
+    commands: [{ argv: ["launchctl", "bootout", `${domain}/${label}`], ignoreFailure: true }]
+  };
+}
+var shellWord3 = (word) => /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`;
+function renderWatchServicePlan(plan) {
+  const header = `# ${plan.file}
+${plan.content ? `${plan.content}
+` : "# remove service unit/plist file\n"}`;
+  const cmds = plan.commands.map((cmd) => cmd.argv.map(shellWord3).join(" ")).join("\n");
+  return `${header}# commands:
+${cmds}
+`;
+}
+function ensurePrivateLogFile(profileDir, logFile, home) {
+  const absProfile = assertAbsoluteCleanPath(profileDir, "profile directory");
+  const absLog = assertAbsoluteCleanPath(logFile, "log file");
+  const resolvedHome = home !== void 0 ? resolve5(home) : void 0;
+  const resolvedConfigDir = resolve5(CONFIG_DIR);
+  const stopAt = resolvedHome && (absProfile === resolvedHome || absProfile.startsWith(`${resolvedHome}${sep3}`)) ? resolvedHome : absProfile === resolvedConfigDir || absProfile.startsWith(`${resolvedConfigDir}${sep3}`) ? resolvedConfigDir : dirname8(absProfile);
+  assertNoSymlinkPath(absProfile, stopAt);
+  mkdirSync2(absProfile, { recursive: true, mode: 448 });
+  const dirInfo = lstatSync2(absProfile);
+  if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) {
+    throw invalidInput(`Profile directory is invalid: ${absProfile}`);
+  }
+  if (process.platform !== "win32") {
+    chmodSync2(absProfile, 448);
+  }
+  const logStop = absLog.startsWith(`${absProfile}${sep3}`) ? absProfile : dirname8(absLog);
+  assertNoSymlinkPath(absLog, logStop);
+  const flags = fsConstants7.O_CREAT | fsConstants7.O_APPEND | fsConstants7.O_WRONLY | (fsConstants7.O_NOFOLLOW ?? 0) | (fsConstants7.O_NONBLOCK ?? 0);
+  let fd;
+  try {
+    fd = openSync2(absLog, flags, 384);
+  } catch (error) {
+    const code6 = error?.code;
+    if (code6 === "ELOOP") {
+      throw invalidInput(`Refusing symlink in service path: ${absLog}`);
+    }
+    if (code6 === "ENXIO") {
+      throw invalidInput(`Log path must be a regular file: ${absLog}`);
+    }
+    throw error;
+  }
+  try {
+    const info = fstatSync2(fd);
+    if (!info.isFile()) {
+      throw invalidInput(`Log path must be a regular file: ${absLog}`);
+    }
+    if (process.platform !== "win32") {
+      const uid = typeof process.getuid === "function" ? process.getuid() : void 0;
+      if (uid !== void 0 && info.uid !== uid) {
+        throw invalidInput(`Log file must be owned by the current user: ${absLog}`);
+      }
+      fchmodSync(fd, 384);
+    }
+  } finally {
+    closeSync2(fd);
+  }
+}
+function defaultCommandRunner(argv) {
+  const result = spawnSync(argv[0], argv.slice(1), { encoding: "utf8" });
+  return {
+    status: result.status,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? ""
+  };
+}
+function checkLinuxLinger(options = {}) {
+  const username = options.user ?? process.env.USER ?? (() => {
+    try {
+      return userInfo().username;
+    } catch {
+      return "";
+    }
+  })();
+  if (!username || !/^[a-zA-Z0-9._-]+$/.test(username)) return null;
+  const lingerDir = options.lingerDir ?? "/var/lib/systemd/linger";
+  try {
+    if (existsSync(join18(lingerDir, username))) return true;
+  } catch {
+  }
+  const run2 = options.run ?? defaultCommandRunner;
+  try {
+    const res = run2(["loginctl", "show-user", username, "--property=Linger", "--value"]);
+    if (res.status === 0 && typeof res.stdout === "string") {
+      const val = res.stdout.trim().toLowerCase();
+      if (val === "yes") return true;
+      if (val === "no") return false;
+    }
+  } catch {
+  }
+  return existsSync(lingerDir) ? false : null;
+}
+function linuxLingerNotice(user = process.env.USER || "$USER") {
+  const cleanUser = /^[a-zA-Z0-9._-]+$/.test(user) ? user : "$USER";
+  return `Note: user lingering is off, so this service stops when you log out. To keep it running across logouts/reboots, run: sudo loginctl enable-linger ${cleanUser}`;
+}
+function installWatchService(options) {
+  const platform = options.platform ?? resolveServicePlatform();
+  const home = options.home ?? homedir();
+  const plan = buildInstallWatchServicePlan({
+    platform,
+    spec: options.spec,
+    handoffPath: options.handoffPath,
+    home,
+    uid: options.uid,
+    namespace: options.namespace
+  });
+  if (options.dryRun) {
+    return {
+      action: "install",
+      platform,
+      serviceName: plan.serviceName,
+      unit: plan.unit,
+      file: plan.file,
+      dryRun: true,
+      installed: false,
+      deliveryMode: options.deliveryMode,
+      handoffPath: options.handoffPath,
+      logFile: options.spec.logFile,
+      plan: renderWatchServicePlan(plan)
+    };
+  }
+  ensurePrivateLogFile(options.profileDir, options.spec.logFile, home);
+  const targetDir = targetDirFor(platform, home);
+  assertNoSymlinkPath(targetDir, home);
+  mkdirSync2(targetDir, { recursive: true });
+  assertNoSymlinkPath(plan.file, home);
+  const writeFlags = fsConstants7.O_CREAT | fsConstants7.O_WRONLY | (fsConstants7.O_NOFOLLOW ?? 0) | (fsConstants7.O_NONBLOCK ?? 0);
+  let fd;
+  try {
+    fd = openSync2(plan.file, writeFlags, 420);
+  } catch (error) {
+    const code6 = error?.code;
+    if (code6 === "ELOOP") {
+      throw invalidInput(`Refusing symlink in service path: ${plan.file}`);
+    }
+    if (code6 === "ENXIO") {
+      throw invalidInput(`Service target must be a regular file: ${plan.file}`);
+    }
+    throw new CLIError("SERVICE_INSTALL_FAILED", `Could not write service file: ${plan.file}`, ExitCode.ERROR);
+  }
+  try {
+    const info = fstatSync2(fd);
+    if (!info.isFile()) {
+      throw invalidInput(`Service target must be a regular file: ${plan.file}`);
+    }
+    if (process.platform !== "win32") {
+      const uid = typeof process.getuid === "function" ? process.getuid() : void 0;
+      if (uid !== void 0 && info.uid !== uid) {
+        throw invalidInput(`Service target must be owned by the current user: ${plan.file}`);
+      }
+      fchmodSync(fd, 420);
+    }
+    ftruncateSync(fd, 0);
+    writeFileSync2(fd, plan.content ?? "", "utf8");
+  } finally {
+    closeSync2(fd);
+  }
+  const run2 = options.run ?? defaultCommandRunner;
+  for (const command of plan.commands) {
+    const result = run2(command.argv);
+    if (result.status !== 0 && !command.ignoreFailure) {
+      throw new CLIError(
+        "SERVICE_INSTALL_FAILED",
+        `\`${command.argv.join(" ")}\` exited ${result.status}: ${(result.stderr ?? "").trim().slice(-300)}`,
+        ExitCode.ERROR
+      );
+    }
+  }
+  const lingerEnabled = platform === "linux" ? options.checkLinger ? options.checkLinger() : checkLinuxLinger({ run: run2 }) : null;
+  return {
+    action: "install",
+    platform,
+    serviceName: plan.serviceName,
+    unit: plan.unit,
+    file: plan.file,
+    installed: true,
+    running: true,
+    deliveryMode: options.deliveryMode,
+    handoffPath: options.handoffPath,
+    logFile: options.spec.logFile,
+    ...platform === "linux" ? { lingerEnabled } : {}
+  };
+}
+function uninstallWatchService(options) {
+  const platform = options.platform ?? resolveServicePlatform();
+  const home = options.home ?? homedir();
+  const plan = buildUninstallWatchServicePlan({
+    platform,
+    serviceName: options.serviceName,
+    handoffPath: options.handoffPath,
+    home,
+    uid: options.uid,
+    namespace: options.namespace
+  });
+  if (options.dryRun) {
+    return {
+      action: "uninstall",
+      platform,
+      serviceName: plan.serviceName,
+      unit: plan.unit,
+      file: plan.file,
+      dryRun: true,
+      handoffPath: options.handoffPath,
+      logFile: options.logFile,
+      plan: renderWatchServicePlan(plan)
+    };
+  }
+  const run2 = options.run ?? defaultCommandRunner;
+  run2(plan.commands[0].argv);
+  assertNoSymlinkPath(plan.file, home);
+  let removed = false;
+  try {
+    const info = lstatSync2(plan.file);
+    if (!info.isFile()) {
+      throw invalidInput(`Refusing to remove non-regular service file: ${plan.file}`);
+    }
+    unlinkSync(plan.file);
+    removed = true;
+  } catch (error) {
+    if (error?.code !== "ENOENT") {
+      if (error instanceof CLIError) throw error;
+      throw new CLIError("SERVICE_UNINSTALL_FAILED", `Could not remove service file: ${plan.file}`, ExitCode.ERROR);
+    }
+  }
+  if (platform === "linux") {
+    for (const command of plan.commands.slice(1)) {
+      const result = run2(command.argv);
+      if (result.status !== 0 && !command.ignoreFailure) {
+        throw new CLIError(
+          "SERVICE_UNINSTALL_FAILED",
+          `\`${command.argv.join(" ")}\` exited ${result.status}: ${(result.stderr ?? "").trim().slice(-300)}`,
+          ExitCode.ERROR
+        );
+      }
+    }
+  }
+  return {
+    action: "uninstall",
+    platform,
+    serviceName: plan.serviceName,
+    unit: plan.unit,
+    file: plan.file,
+    installed: false,
+    removed,
+    handoffPath: options.handoffPath,
+    logFile: options.logFile
+  };
+}
+function isWatchServiceInstalled(options) {
+  try {
+    const platform = options.platform ?? resolveServicePlatform();
+    const serviceName = validateServiceName(options.serviceName);
+    const unit = platform === "linux" ? serviceSystemdUnit(serviceName, options.namespace) : serviceLaunchdLabel(serviceName, options.namespace);
+    const file = assertContainedTarget(
+      targetDirFor(platform, options.home ?? homedir()),
+      platform === "linux" ? unit : `${unit}.plist`
+    );
+    return lstatSync2(file).isFile();
+  } catch {
+    return false;
+  }
+}
+function legacyFeedServiceConflictNotice(options) {
+  const legacyName = sanitizeServiceName(options.profile, options.agent);
+  if (!isWatchServiceInstalled({
+    serviceName: legacyName,
+    namespace: FEED_WATCH_SERVICE_NAMESPACE,
+    platform: options.platform,
+    home: options.home
+  })) {
+    return null;
+  }
+  const quote = (value4) => `'${safeInline(value4).replace(/'/g, "'\\''")}'`;
+  return [
+    `Note: a legacy feed watch service (${legacyName}) is also installed for agent ${quote(options.agent)}.`,
+    "Both services would deliver the same feed responses. After confirming the unified service, remove the legacy one with:",
+    `  ${options.cliName} --profile ${quote(options.profile)} feed watch --agent ${quote(options.agent)} --uninstall-service`
+  ].join("\n");
+}
+function getWatchServiceStatus(options) {
+  const platform = options.platform ?? resolveServicePlatform();
+  const home = options.home ?? homedir();
+  const uid = options.uid ?? process.getuid?.() ?? 0;
+  const namespace = options.namespace ?? WATCH_SERVICE_NAMESPACE;
+  const serviceName = validateServiceName(options.serviceName);
+  const targetDir = targetDirFor(platform, home);
+  const unit = platform === "linux" ? serviceSystemdUnit(serviceName, namespace) : serviceLaunchdLabel(serviceName, namespace);
+  const file = assertContainedTarget(targetDir, platform === "linux" ? unit : `${unit}.plist`);
+  assertNoSymlinkPath(file, home);
+  let installed = false;
+  try {
+    installed = lstatSync2(file).isFile();
+  } catch {
+    installed = false;
+  }
+  const run2 = options.run ?? defaultCommandRunner;
+  let running = false;
+  let activeState = installed ? "inactive" : "not-installed";
+  let pid = null;
+  if (platform === "linux") {
+    const show2 = run2([
+      "systemctl",
+      "--user",
+      "show",
+      unit,
+      "--property=ActiveState,SubState,MainPID",
+      "--no-pager"
+    ]);
+    if (show2.status === 0 && show2.stdout) {
+      const map = /* @__PURE__ */ new Map();
+      for (const line of show2.stdout.split(/\r?\n/)) {
+        const eq = line.indexOf("=");
+        if (eq > 0) map.set(line.slice(0, eq).trim(), line.slice(eq + 1).trim());
+      }
+      const state2 = map.get("ActiveState");
+      if (installed && state2) activeState = state2;
+      running = installed && state2 === "active";
+      const parsedPid = Number(map.get("MainPID") ?? "");
+      pid = installed && Number.isInteger(parsedPid) && parsedPid > 0 ? parsedPid : null;
+    }
+    const lingerEnabled = options.checkLinger ? options.checkLinger() : checkLinuxLinger({ run: run2 });
+    return {
+      action: "status",
+      platform,
+      serviceName,
+      unit,
+      file,
+      installed,
+      running,
+      activeState,
+      pid,
+      ...options.deliveryMode ? { deliveryMode: options.deliveryMode } : {},
+      handoffPath: options.handoffPath,
+      logFile: options.logFile,
+      lingerEnabled
+    };
+  }
+  const printed = run2(["launchctl", "print", `gui/${uid}/${unit}`]);
+  if (printed.status === 0 && printed.stdout) {
+    const pidMatch = /\bpid\s*=\s*(\d+)/.exec(printed.stdout);
+    const stateMatch = /\bstate\s*=\s*([A-Za-z0-9_-]+)/.exec(printed.stdout);
+    if (installed && stateMatch?.[1]) activeState = stateMatch[1];
+    pid = installed && pidMatch?.[1] ? Number(pidMatch[1]) : null;
+    running = installed && (activeState === "running" || pid !== null && pid > 0);
+  }
+  return {
+    action: "status",
+    platform,
+    serviceName,
+    unit,
+    file,
+    installed,
+    running,
+    activeState,
+    pid,
+    ...options.deliveryMode ? { deliveryMode: options.deliveryMode } : {},
+    handoffPath: options.handoffPath,
+    logFile: options.logFile
+  };
+}
+
+// src/feed/service.ts
+var defaultFeedServiceName = (profile, agent) => sanitizeServiceName(profile, agent);
+var resolveFeedServiceAction = resolveWatchServiceAction;
+function buildFeedServiceEnv(env = process.env, tcHome = dirname9(CONFIG_DIR)) {
+  const out = buildWatchServiceEnv(env, tcHome);
+  delete out.COURIER_HOME;
+  return out;
+}
+function buildFeedWatchArgv(input) {
+  const execPath = assertAbsoluteCleanPath(input.execPath, "node executable");
+  const entryScript = assertAbsoluteCleanPath(input.entryScript, "CLI entrypoint");
+  const handoffPath = assertAbsoluteCleanPath(input.handoffPath, "--handoff path");
+  const argv = [
+    execPath,
+    entryScript,
+    "--profile",
+    assertCleanValue(input.profile, "--profile")
+  ];
+  if (input.host) {
+    argv.push("--host", assertCleanValue(input.host, "--host"));
+  }
+  if (input.retry === false) {
+    argv.push("--no-retry");
+  }
+  argv.push(
+    "feed",
+    "watch",
+    "--agent",
+    assertCleanValue(input.agent, "--agent"),
+    "--space",
+    assertCleanValue(input.space, "--space"),
+    "--recipient",
+    assertCleanValue(input.recipient, "--recipient"),
+    "--handoff",
+    handoffPath
+  );
+  if (input.runnerArgv) {
+    const [bin, ...rest] = input.runnerArgv;
+    const pinned = [resolveExecutableOnPath(bin, input.pathEnv), ...rest];
+    argv.push("--runner", assertCleanValue(JSON.stringify(pinned), "--runner"));
+  }
+  if (input.webhookUrl) {
+    argv.push("--webhook", assertCleanValue(input.webhookUrl, "--webhook"));
+    if (input.webhookSecretFile) {
+      argv.push("--webhook-secret-file", assertAbsoluteCleanPath(resolve6(input.webhookSecretFile), "--webhook-secret-file"));
+    }
+    if (input.webhookFormat) {
+      argv.push("--webhook-format", assertCleanValue(input.webhookFormat, "--webhook-format"));
+    }
+  }
+  if (input.autoAck) {
+    argv.push("--auto-ack");
+  }
+  return argv;
+}
+function installFeedWatchService(options) {
+  return installWatchService({ ...options, namespace: FEED_WATCH_SERVICE_NAMESPACE });
+}
+function uninstallFeedWatchService(options) {
+  return uninstallWatchService({ ...options, namespace: FEED_WATCH_SERVICE_NAMESPACE });
+}
+function getFeedWatchServiceStatus(options) {
+  return getWatchServiceStatus({ ...options, namespace: FEED_WATCH_SERVICE_NAMESPACE });
+}
+
+// src/feed/webhook.ts
+init_constants();
+init_errors();
+init_safe_text();
+import { createHmac as createHmac2 } from "crypto";
+import { lookup as dnsLookup } from "dns/promises";
+import { constants as fsConstants8 } from "fs";
+import { open as open16 } from "fs/promises";
+import { isIP } from "net";
+import { projectFeedResponseNotification } from "@tinycloud/sdk-services/feed";
+var FEED_WEBHOOK_TIMEOUT_MS = 15e3;
+var MIN_FEED_WEBHOOK_TIMEOUT_MS = 1e3;
+var MAX_FEED_WEBHOOK_TIMEOUT_MS = 6e4;
+var MAX_FEED_WEBHOOK_SECRET_BYTES = 4096;
+var LOCAL_LOOPBACK_HOSTS = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+var LOOPBACK_IP_ADDRESSES = /* @__PURE__ */ new Set(["127.0.0.1", "::1"]);
+var BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+var CONTROL_CHAR_PATTERN2 = /[\u0000-\u001f\u007f]/;
+function invalidInput2(message) {
+  return new CLIError("INVALID_INPUT", message, ExitCode.USAGE_ERROR);
+}
+function parseIpv4Octets(addr) {
+  const parts = addr.split(".");
+  if (parts.length !== 4) return void 0;
+  const nums = [];
+  for (const part of parts) {
+    if (!/^(0|[1-9]\d{0,2})$/.test(part)) return void 0;
+    const value4 = Number(part);
+    if (value4 < 0 || value4 > 255) return void 0;
+    nums.push(value4);
+  }
+  return [nums[0], nums[1], nums[2], nums[3]];
+}
+function parseIpv6Hextets(addr) {
+  const doubleColonIndex = addr.indexOf("::");
+  if (doubleColonIndex !== addr.lastIndexOf("::")) return void 0;
+  const [headRaw, tailRaw] = doubleColonIndex === -1 ? [addr, void 0] : [addr.slice(0, doubleColonIndex), addr.slice(doubleColonIndex + 2)];
+  const parseSide = (segment) => {
+    if (!segment) return [];
+    const parts = segment.split(":");
+    const hextets = [];
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i];
+      if (part.includes(".")) {
+        if (i !== parts.length - 1) return void 0;
+        const octets = parseIpv4Octets(part);
+        if (!octets) return void 0;
+        hextets.push(octets[0] << 8 | octets[1], octets[2] << 8 | octets[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/i.test(part)) return void 0;
+        hextets.push(Number.parseInt(part, 16));
+      }
+    }
+    return hextets;
+  };
+  const head = parseSide(headRaw);
+  const tail = parseSide(tailRaw);
+  if (!head || !tail) return void 0;
+  if (tailRaw === void 0) {
+    return head.length === 8 ? head : void 0;
+  }
+  const missing = 8 - head.length - tail.length;
+  if (missing < 1) return void 0;
+  return [...head, ...Array(missing).fill(0), ...tail];
+}
+function isBlockedWebhookIp(hostname3) {
+  const bare = hostname3.startsWith("[") && hostname3.endsWith("]") ? hostname3.slice(1, -1) : hostname3;
+  if (bare.includes("%")) return true;
+  const family = isIP(bare);
+  if (family === 4) {
+    const octets = parseIpv4Octets(bare);
+    if (!octets) return true;
+    const [a, b] = octets;
+    return a === 0 || a === 169 && b === 254;
+  }
+  if (family === 6) {
+    const hextets = parseIpv6Hextets(bare);
+    if (!hextets) return true;
+    if (hextets.every((h) => h === 0)) return true;
+    if ((hextets[0] & 65472) === 65152) return true;
+    if (hextets[0] === 64768 && hextets[1] === 3778 && hextets[2] === 0 && hextets[3] === 0 && hextets[4] === 0 && hextets[5] === 0 && hextets[6] === 0 && hextets[7] === 596) {
+      return true;
+    }
+    if (hextets[0] === 0 && hextets[1] === 0 && hextets[2] === 0 && hextets[3] === 0 && hextets[4] === 0 && hextets[5] === 65535) {
+      const a = hextets[6] >> 8;
+      const b = hextets[6] & 255;
+      return a === 0 || a === 169 && b === 254 || a === 127;
+    }
+  }
+  return false;
+}
+async function verifyLocalhostLoopback(rawUrl, lookupImpl = (hostname3) => dnsLookup(hostname3, { all: true, verbatim: true })) {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== "http:" || parsed.hostname.toLowerCase() !== "localhost") {
+    return;
+  }
+  let resolved;
+  try {
+    resolved = await lookupImpl(parsed.hostname);
+  } catch {
+    throw invalidInput2("--webhook http://localhost did not resolve to local loopback");
+  }
+  if (resolved.length === 0 || !resolved.every((entry) => LOOPBACK_IP_ADDRESSES.has(entry.address.toLowerCase()))) {
+    throw invalidInput2("--webhook http://localhost must resolve strictly to 127.0.0.1 or ::1");
+  }
+}
+function parseFeedWebhookUrl(rawUrl) {
+  if (CONTROL_CHAR_PATTERN2.test(rawUrl)) {
+    throw invalidInput2("--webhook URL must not contain control characters");
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw invalidInput2("--webhook must be a valid URL");
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw invalidInput2("--webhook URL must not include embedded credentials");
+  }
+  const hostname3 = parsed.hostname.toLowerCase();
+  if (!hostname3) {
+    throw invalidInput2("--webhook must include a hostname");
+  }
+  if (isBlockedWebhookIp(hostname3)) {
+    throw invalidInput2("--webhook URL must not target link-local, metadata, or unspecified IP addresses");
+  }
+  if (parsed.protocol === "https:") {
+    return parsed.toString();
+  }
+  if (parsed.protocol === "http:" && LOCAL_LOOPBACK_HOSTS.has(hostname3)) {
+    return parsed.toString();
+  }
+  throw invalidInput2("--webhook must use https:// (http:// is allowed only for localhost, 127.0.0.1, or [::1])");
+}
+function parseFeedWebhookFormat(rawFormat) {
+  if (rawFormat === void 0) return "standard";
+  if (rawFormat === "standard" || rawFormat === "openbot") return rawFormat;
+  throw invalidInput2('--webhook-format must be "standard" or "openbot"');
+}
+function resolveStandardWebhookKey(secret) {
+  if (!secret.startsWith("whsec_")) return Buffer.from(secret, "utf8");
+  const encoded = secret.slice("whsec_".length);
+  if (!encoded || encoded.length % 4 === 1 || !BASE64_PATTERN.test(encoded)) {
+    throw invalidInput2("Webhook secret with whsec_ prefix must contain valid base64 bytes");
+  }
+  const decoded = Buffer.from(encoded, "base64");
+  if (decoded.length === 0) {
+    throw invalidInput2("Webhook secret with whsec_ prefix must not be empty");
+  }
+  return decoded;
+}
+async function readFeedWebhookSecret(filePath, format6 = "standard") {
+  if (!filePath.trim()) {
+    throw invalidInput2("--webhook-secret-file must be a non-empty file path");
+  }
+  const openFlags = fsConstants8.O_RDONLY | (fsConstants8.O_NOFOLLOW ?? 0) | (fsConstants8.O_NONBLOCK ?? 0);
+  let handle;
+  try {
+    handle = await open16(filePath, openFlags);
+  } catch (error) {
+    if (error?.code === "ELOOP") {
+      throw invalidInput2("--webhook-secret-file must not be a symlink");
+    }
+    throw invalidInput2("Could not read a valid webhook secret file");
+  }
+  let raw;
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) {
+      throw invalidInput2("--webhook-secret-file must point to a regular file");
+    }
+    if (process.platform !== "win32") {
+      const uid = typeof process.getuid === "function" ? process.getuid() : void 0;
+      if (uid !== void 0 && info.uid !== uid) {
+        throw invalidInput2("--webhook-secret-file must be owned by the current user");
+      }
+      if ((info.mode & 63) !== 0) {
+        throw invalidInput2("--webhook-secret-file must have owner-only permissions (for example chmod 600)");
+      }
+    }
+    if (info.size > MAX_FEED_WEBHOOK_SECRET_BYTES) {
+      throw invalidInput2(`--webhook-secret-file must not exceed ${MAX_FEED_WEBHOOK_SECRET_BYTES} bytes`);
+    }
+    const buffer = Buffer.allocUnsafe(MAX_FEED_WEBHOOK_SECRET_BYTES + 1);
+    let totalRead = 0;
+    while (totalRead < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, totalRead, buffer.length - totalRead, totalRead);
+      if (bytesRead === 0) break;
+      totalRead += bytesRead;
+    }
+    if (totalRead > MAX_FEED_WEBHOOK_SECRET_BYTES) {
+      throw invalidInput2(`--webhook-secret-file must not exceed ${MAX_FEED_WEBHOOK_SECRET_BYTES} bytes`);
+    }
+    raw = buffer.subarray(0, totalRead).toString("utf8");
+  } catch (error) {
+    if (error instanceof CLIError) throw error;
+    throw invalidInput2("Could not read a valid webhook secret file");
+  } finally {
+    await handle.close();
+  }
+  const secret = raw.replace(/\r?\n$/, "");
+  if (/[\r\n\0]/.test(secret)) {
+    throw invalidInput2("--webhook-secret-file must be a single line without control characters");
+  }
+  if (secret.trim().length === 0) {
+    throw invalidInput2("Webhook secret file must not be empty");
+  }
+  if (format6 === "standard") {
+    resolveStandardWebhookKey(secret);
+  }
+  return secret;
+}
+async function resolveFeedWebhookConfig(options, deps = {}) {
+  if (options.webhook !== void 0 && options.runner !== void 0) {
+    throw invalidInput2("--webhook and --runner cannot be used together");
+  }
+  if (options.webhook === void 0) {
+    if (options.webhookSecretFile !== void 0) {
+      throw invalidInput2("--webhook-secret-file requires --webhook");
+    }
+    if (options.webhookFormat !== void 0) {
+      throw invalidInput2("--webhook-format requires --webhook");
+    }
+    return void 0;
+  }
+  if (options.webhookSecretFile === void 0) {
+    throw invalidInput2("--webhook requires --webhook-secret-file");
+  }
+  const format6 = parseFeedWebhookFormat(options.webhookFormat);
+  const url = parseFeedWebhookUrl(options.webhook);
+  await verifyLocalhostLoopback(url, deps.lookupImpl);
+  const secret = await readFeedWebhookSecret(options.webhookSecretFile, format6);
+  return { url, secret, format: format6 };
+}
+function sanitizeHeaderToken(value4) {
+  const cleaned = value4.replace(/[^A-Za-z0-9._-]/g, "_");
+  return cleaned.length > 0 ? cleaned : "unknown";
+}
+function buildFeedWebhookEnvelope(response, now = () => /* @__PURE__ */ new Date()) {
+  const projected = projectFeedResponseNotification(response);
+  return {
+    type: "tinycloud.feed.response",
+    occurredAt: projected.createdAt || now().toISOString(),
+    data: projected
+  };
+}
+function signWebhookPayload(options) {
+  const ts = String(options.timestampSeconds ?? Math.floor(Date.now() / 1e3));
+  const token = sanitizeHeaderToken(options.deliveryToken);
+  if (options.format === "openbot") {
+    const deliveryId = `${sanitizeHeaderToken(options.openbotPrefix)}-${token}`;
+    const digest4 = createHmac2("sha256", Buffer.from(options.secret, "utf8")).update(`${ts}.${deliveryId}.${options.body}`, "utf8").digest("hex");
+    return {
+      "x-openbot-timestamp": ts,
+      "x-openbot-delivery-id": deliveryId,
+      "x-openbot-signature": `sha256=${digest4}`
+    };
+  }
+  const webhookId = `msg_${token}`;
+  const key = resolveStandardWebhookKey(options.secret);
+  const digest3 = createHmac2("sha256", key).update(`${webhookId}.${ts}.${options.body}`, "utf8").digest("base64");
+  return {
+    "webhook-id": webhookId,
+    "webhook-timestamp": ts,
+    "webhook-signature": `v1,${digest3}`
+  };
+}
+function classifyFetchError(error, timedOut, callerAborted) {
+  if (timedOut) return "timeout";
+  if (callerAborted) return "aborted";
+  const inspect2 = (value4) => {
+    if (value4 instanceof Error) {
+      const causeText = "cause" in value4 ? inspect2(value4.cause) : "";
+      return `${value4.name} ${value4.message} ${causeText}`.toLowerCase();
+    }
+    return "";
+  };
+  if (inspect2(error).includes("redirect")) return "redirect rejected";
+  return "network error";
+}
+function defaultWarning2(line) {
+  process.stderr.write(`${line}
+`);
+}
+async function deliverSignedWebhookPayload(config, payload, options = {}) {
+  const timeoutMs = options.timeoutMs ?? FEED_WEBHOOK_TIMEOUT_MS;
+  if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || !Number.isInteger(timeoutMs) || timeoutMs < MIN_FEED_WEBHOOK_TIMEOUT_MS || timeoutMs > MAX_FEED_WEBHOOK_TIMEOUT_MS) {
+    throw invalidInput2(
+      `Webhook timeout must be an integer between ${MIN_FEED_WEBHOOK_TIMEOUT_MS} and ${MAX_FEED_WEBHOOK_TIMEOUT_MS} ms`
+    );
+  }
+  if (options.signal?.aborted) return "unconfirmed";
+  const now = options.now ?? (() => /* @__PURE__ */ new Date());
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const warn = options.onWarning ?? defaultWarning2;
+  try {
+    await verifyLocalhostLoopback(config.url, options.lookupImpl);
+  } catch {
+    warn(`${payload.warningLabel} (loopback check failed)`);
+    return "unconfirmed";
+  }
+  const headers = signWebhookPayload({
+    format: config.format,
+    secret: config.secret,
+    deliveryToken: payload.deliveryToken,
+    openbotPrefix: payload.openbotPrefix,
+    body: payload.body,
+    timestampSeconds: Math.floor(now().getTime() / 1e3)
+  });
+  const controller = new AbortController();
+  let timedOut = false;
+  const onAbort = () => controller.abort();
+  options.signal?.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  timer.unref?.();
+  try {
+    const reply = await fetchImpl(config.url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...headers
+      },
+      body: payload.body,
+      redirect: "error",
+      signal: controller.signal
+    });
+    try {
+      await reply.body?.cancel();
+    } catch {
+    }
+    if (reply.status >= 200 && reply.status < 300) {
+      return "delivered";
+    }
+    warn(`${payload.warningLabel} (status ${reply.status})`);
+    return "unconfirmed";
+  } catch (error) {
+    const reason = classifyFetchError(error, timedOut, options.signal?.aborted === true);
+    warn(`${payload.warningLabel} (${reason})`);
+    return "unconfirmed";
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener("abort", onAbort);
+  }
+}
+async function deliverFeedWebhook(config, response, options = {}) {
+  const now = options.now ?? (() => /* @__PURE__ */ new Date());
+  const envelope = response.kind === "direct_message" ? { type: "tinycloud.feed.direct_message", occurredAt: response.createdAt, data: response } : buildFeedWebhookEnvelope(response, now);
+  const id = response.kind === "direct_message" ? response.messageId : response.responseId;
+  return deliverSignedWebhookPayload(
+    config,
+    {
+      deliveryToken: id,
+      openbotPrefix: "feed",
+      body: JSON.stringify(envelope),
+      warningLabel: `feed watch: webhook delivery failed for response ${safeInline(id)}`
+    },
+    { ...options, now }
+  );
+}
+
 // src/feed/connection.ts
 init_errors();
+var FEED_PREFIX = "xyz.tinycloud.tinychat/feed";
+var FEED_REGISTRY = "xyz.tinycloud.tinychat/home_feed";
 function value(result) {
   if (!result.ok) throw cliErrorFromService(result.error);
   return result.data;
@@ -42089,8 +43651,8 @@ init_errors();
 import { createHash as createHash6, randomUUID as randomUUID3 } from "crypto";
 import { isUtf8 } from "buffer";
 import { constants } from "fs";
-import { link as link3, lstat as lstat9, open as open16, readFile as readFile12, readlink, realpath as realpath2, rm as rm8, unlink as unlink5 } from "fs/promises";
-import { basename as basename2, dirname as dirname8, join as join18, resolve as resolve5 } from "path";
+import { link as link3, lstat as lstat9, open as open17, readFile as readFile12, readlink, realpath as realpath2, rm as rm8, unlink as unlink5 } from "fs/promises";
+import { basename as basename2, dirname as dirname10, join as join19, resolve as resolve7 } from "path";
 var RawExportRefusal = class extends Error {
 };
 function refuse3(message) {
@@ -42152,7 +43714,7 @@ async function assertTrustedDirectoryChain(directory, uid, leaf = true, childUid
       if (!isUtf8(targetBytes)) refuse3("Raw export cannot verify a directory alias with an invalid UTF-8 target.");
       const target = targetBytes.toString("utf8");
       await assertTrustedDirectoryChain(
-        target.startsWith("/") ? target : `${dirname8(path)}/${target}`,
+        target.startsWith("/") ? target : `${dirname10(path)}/${target}`,
         uid,
         leaf,
         childUid,
@@ -42166,7 +43728,7 @@ async function assertTrustedDirectoryChain(directory, uid, leaf = true, childUid
         refuse3("Raw export refuses an output path writable or replaceable by other users.");
       }
     }
-    const parent = dirname8(path);
+    const parent = dirname10(path);
     if (parent === path) return;
     childUid = entry.uid;
     path = parent;
@@ -42193,17 +43755,17 @@ async function sidecarRows(options, keys) {
     }
     const sidecar = value4;
     claimSourceKey(keys, sidecar.sourceKey);
-    const path = resolve5(dirname8(options.sidecarsFile), sidecar.path);
+    const path = resolve7(dirname10(options.sidecarsFile), sidecar.path);
     const data = await readFile12(path, { signal: options.signal });
     rows.push(rawRow(sidecar.sourceKey, sidecar.sourceArea, data));
   }
   return rows;
 }
 async function publishSnapshot(outFile, snapshot, signal) {
-  const parentPath = dirname8(outFile);
+  const parentPath = dirname10(outFile);
   await assertTrustedOutputDirectory(parentPath);
-  const parent = await open16(parentPath, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0));
-  const temporary = join18(parentPath, `.${basename2(outFile)}.${randomUUID3()}.tmp`);
+  const parent = await open17(parentPath, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0));
+  const temporary = join19(parentPath, `.${basename2(outFile)}.${randomUUID3()}.tmp`);
   let created = false;
   try {
     const identity2 = await parent.stat();
@@ -42214,7 +43776,7 @@ async function publishSnapshot(outFile, snapshot, signal) {
       }
     };
     await assertStableParent();
-    const file = await open16(temporary, "wx", 384);
+    const file = await open17(temporary, "wx", 384);
     created = true;
     try {
       await file.chmod(384);
@@ -42241,8 +43803,8 @@ async function exportFeedRawSnapshot(options) {
       refuse3("Raw export requires an explicit full source-space URI, relative slash prefix and output file.");
     }
     checkAbort(options.signal);
-    const outFile = resolve5(options.outFile);
-    await assertTrustedOutputDirectory(dirname8(outFile));
+    const outFile = resolve7(options.outFile);
+    await assertTrustedOutputDirectory(dirname10(outFile));
     await assertUnusedOutput(outFile);
     const rows = [];
     const deletions = [];
@@ -42333,7 +43895,7 @@ import {
   restoreFeedRecords
 } from "@tinycloud/sdk-services/feed";
 var OWNER_RESOURCE = "xyz.tinycloud.tinychat/home_feed";
-var FEED_PREFIX = "xyz.tinycloud.tinychat/feed";
+var FEED_PREFIX2 = "xyz.tinycloud.tinychat/feed";
 var ARCHIVE_SCHEMA = `CREATE TABLE IF NOT EXISTS feed_owner_imports (
   source_space_id TEXT NOT NULL, namespace TEXT NOT NULL, snapshot_id TEXT NOT NULL,
   bundle_json TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -42517,12 +44079,12 @@ async function verifyRegistry(owner, publishers) {
   for (const raw of result.rows) {
     const row = registryRow.parse(raw);
     if (registered.has(row[0])) refuse4();
-    const expected = value2(feedResourceNames(FEED_PREFIX, row[0]));
+    const expected = value2(feedResourceNames(FEED_PREFIX2, row[0]));
     if (row[3] !== expected.outputResource || row[4] !== expected.responseResource) refuse4();
     for (const resource of [row[3], row[4]]) {
-      const basename7 = resource.split("/").at(-1);
-      if (basenames.has(basename7)) refuse4();
-      basenames.add(basename7);
+      const basename9 = resource.split("/").at(-1);
+      if (basenames.has(basename9)) refuse4();
+      basenames.add(basename9);
     }
     registered.set(row[0], row);
   }
@@ -42644,9 +44206,185 @@ async function importFeedPreparedBundle(options) {
   }
 }
 
+// src/feed/card-check.ts
+init_constants();
+init_errors();
+import { feedCardSchema as feedCardSchema2 } from "@tinycloud/sdk-services/feed";
+var CARD_FIELDS = {
+  cardId: true,
+  revision: true,
+  issuanceId: true,
+  kind: true,
+  needsResponse: true,
+  title: true,
+  body: true,
+  choices: true,
+  urgency: true,
+  createdAt: true,
+  payload: true
+};
+var CHOICE_FIELDS = { id: true, label: true, edit: true };
+var FEED_RENDERS = ["post", "image", "thread", "article", "link"];
+var PRIORITY_MIN = 0;
+var PRIORITY_MAX = 5;
+var BRIEF_TITLE_MAX = 200;
+var BRIEF_MARKDOWN_MAX = 1e5;
+var BRIEF_URL_MAX = 2048;
+var BRIEF_PAGE_PATH = /^\/(?!\/)[^?#]*\.(md|markdown|html?)(?:[?#].*)?$/i;
+var PAYLOAD_FIELDS = {
+  summary: true,
+  agent: true,
+  brief: true,
+  render: true,
+  url: true,
+  deadline: true,
+  expiresAt: true,
+  page: true,
+  image: true,
+  body: true,
+  source: true,
+  report: true,
+  project: true
+};
+function record2(value4) {
+  return value4 !== null && typeof value4 === "object" && !Array.isArray(value4) ? value4 : void 0;
+}
+function show(value4) {
+  const text2 = JSON.stringify(value4) ?? String(value4);
+  return text2.length > 40 ? `${text2.slice(0, 37)}...` : text2;
+}
+function droppedHint(key) {
+  if (key === "priority") return "put it in payload.priority, a whole number from 0 to 5";
+  if (key === "options") return 'decisions list their options in choices, as {"id", "label"}';
+  if (Object.hasOwn(PAYLOAD_FIELDS, key)) return `put it in payload.${key}`;
+  return "put it in payload to keep it";
+}
+function filled(value4) {
+  return typeof value4 === "string" && value4.trim() !== "";
+}
+function shownMarkdown(value4) {
+  return filled(value4) && value4.length <= BRIEF_MARKDOWN_MAX;
+}
+function shownBriefPage(value4) {
+  return typeof value4 === "string" && value4.length <= BRIEF_URL_MAX && BRIEF_PAGE_PATH.test(value4);
+}
+function checkFeedCard(raw) {
+  const card = record2(raw);
+  if (!card) return [];
+  const warnings = [];
+  const warn = (field, message) => warnings.push({ field, message: `published, but ${message}` });
+  for (const key of Object.keys(card)) {
+    if (!Object.hasOwn(CARD_FIELDS, key)) warn(key, `${key} is not a card field and was dropped: ${droppedHint(key)}`);
+  }
+  if (Array.isArray(card.choices)) {
+    card.choices.forEach((choice, index) => {
+      for (const key of Object.keys(record2(choice) ?? {})) {
+        if (!Object.hasOwn(CHOICE_FIELDS, key)) warn(`choices[${index}].${key}`, `choices[${index}].${key} is not a choice field and was dropped: a choice keeps only id, label and edit`);
+      }
+    });
+  }
+  const payload = record2(card.payload) ?? {};
+  if (payload.priority !== void 0) {
+    const { priority } = payload;
+    if (typeof priority !== "number" || !Number.isInteger(priority) || priority < PRIORITY_MIN || priority > PRIORITY_MAX) {
+      warn("payload.priority", `payload.priority must be a whole number from ${PRIORITY_MIN} to ${PRIORITY_MAX} (got ${show(priority)}); Home ignores it`);
+    }
+  }
+  if (payload.render !== void 0 && !FEED_RENDERS.includes(payload.render)) {
+    warn("payload.render", `payload.render ${show(payload.render)} is not a known render (${FEED_RENDERS.join(", ")}); Home shows it as a post`);
+  }
+  if (card.kind === "page" || payload.page !== void 0) {
+    const plain = "Home will show this as a plain card:";
+    const page = record2(payload.page);
+    if (!page) {
+      warn("payload.page", `${plain} payload.page is ${payload.page === void 0 ? "missing" : "not an object"}`);
+    } else {
+      if (typeof page.image !== "string") {
+        warn("payload.page.image", `${plain} payload.page.image is ${page.image === void 0 ? "missing" : "not a string"}`);
+      } else if (!page.image.startsWith("https://")) {
+        warn("payload.page.image", "payload.page.image must be a public https:// image URL; Home cannot load any other");
+      }
+      if (!Array.isArray(page.questions)) {
+        warn("payload.page.questions", `${plain} payload.page.questions is ${page.questions === void 0 ? "missing" : "not a list"}`);
+      } else {
+        page.questions.forEach((question, index) => {
+          const entry = record2(question);
+          if (!entry || !filled(entry.id) || !filled(entry.question)) {
+            warn(`payload.page.questions[${index}]`, `Home may not draw this page: payload.page.questions[${index}] needs a text id and a text question`);
+          }
+        });
+      }
+    }
+  }
+  if (card.kind === "decision") {
+    const brief = record2(payload.brief);
+    if (payload.brief === void 0) {
+      warn("payload.brief", "this decision has no brief: payload.brief is missing");
+    } else if (!brief || !filled(brief.title) || brief.title.length > BRIEF_TITLE_MAX || !(shownMarkdown(brief.markdown) || shownBriefPage(brief.url))) {
+      warn("payload.brief", `Home will not show this decision's brief: payload.brief needs a title (at most ${BRIEF_TITLE_MAX} characters) and either markdown (at most ${BRIEF_MARKDOWN_MAX} characters) or a url that is a path on the Feed's own origin ending .md or .html, such as /briefs/x.md`);
+    }
+  }
+  return warnings;
+}
+function describeCardSchemaError(error) {
+  return error.issues.map((issue) => `${issue.path.length === 0 ? "(card)" : issue.path.map(String).join(".")}: ${issue.message}`).join("; ");
+}
+function prepareFeedCard(text2) {
+  let raw;
+  try {
+    raw = JSON.parse(text2);
+  } catch (error) {
+    throw new CLIError("INVALID_CARD", `The card file is not valid JSON: ${error instanceof Error ? error.message : String(error)}`, ExitCode.USAGE_ERROR);
+  }
+  const parsed = feedCardSchema2.safeParse(raw);
+  if (!parsed.success) {
+    throw new CLIError("INVALID_CARD", `The card is not valid, nothing was published. ${describeCardSchemaError(parsed.error)}`, ExitCode.USAGE_ERROR);
+  }
+  return { card: parsed.data, warnings: checkFeedCard(raw) };
+}
+
+// src/feed/withdraw.ts
+init_constants();
+init_errors();
+import { listFeedCards, publishFeedCard } from "@tinycloud/sdk-services/feed";
+function withdrawal(card) {
+  const withdrawn = card.payload?.withdrawn;
+  if (withdrawn === null || typeof withdrawn !== "object") return void 0;
+  const { at } = withdrawn;
+  return typeof at === "string" ? { at } : void 0;
+}
+var EXPIRY_SKEW_MS2 = 5 * 6e4;
+async function withdrawFeedCard(output2, cardId, options = {}) {
+  const listed = await listFeedCards(output2);
+  if (!listed.ok) throw cliErrorFromService(listed.error);
+  const latest = listed.data.find((card) => card.cardId === cardId);
+  if (!latest) throw new CLIError("NOT_FOUND", `No published card has the ID ${JSON.stringify(cardId)}`, ExitCode.NOT_FOUND);
+  const earlier = withdrawal(latest);
+  if (earlier) {
+    return { cardId, revision: latest.revision, issuanceId: latest.issuanceId, withdrawnAt: earlier.at, alreadyWithdrawn: true };
+  }
+  const at = (options.now ?? /* @__PURE__ */ new Date()).toISOString();
+  const withdrawn = {
+    ...latest,
+    revision: latest.revision + 1,
+    // Fixed from the card it replaces, so a retry that lost its reply finds the withdrawal instead of adding a second.
+    issuanceId: `${latest.issuanceId}-withdrawn`,
+    needsResponse: false,
+    createdAt: at,
+    payload: {
+      ...latest.payload,
+      expiresAt: new Date(Date.parse(at) - EXPIRY_SKEW_MS2).toISOString(),
+      withdrawn: { at, ...options.supersededBy === void 0 ? {} : { supersededBy: options.supersededBy } }
+    }
+  };
+  const published = await publishFeedCard(output2, withdrawn);
+  if (!published.ok) throw cliErrorFromService(published.error);
+  return { cardId, revision: withdrawn.revision, issuanceId: withdrawn.issuanceId, withdrawnAt: at, alreadyWithdrawn: false };
+}
+
 // src/feed/card-md.ts
 import { chmod as chmod6, readFile as readFile13, rename as rename3, writeFile as writeFile5 } from "fs/promises";
-import { join as join19 } from "path";
+import { join as join20 } from "path";
 import { readFeedCardMd } from "@tinycloud/sdk-services/feed";
 
 // src/feed/card-md-default.ts
@@ -42856,7 +44594,7 @@ None. The owner can add their own rules here.
 init_safe_text();
 var CARD_MD_RESOURCE = "xyz.tinycloud.tinychat/feed/card_md";
 var DEFAULT_CARD_MD = { text: CARD_MD_DEFAULT, version: CARD_MD_DEFAULT_VERSION, default: true };
-var seenPath = (directory, agent) => join19(directory, `feed-card-md-${encodeURIComponent(agent)}.json`);
+var seenPath = (directory, agent) => join20(directory, `feed-card-md-${encodeURIComponent(agent)}.json`);
 async function seenCardMdVersion(directory, agent) {
   try {
     const parsed = JSON.parse(await readFile13(seenPath(directory, agent), "utf8"));
@@ -42920,8 +44658,6 @@ async function copyCardMdToAgent(master, agentResponses) {
 }
 
 // src/commands/feed.ts
-var FEED_PREFIX2 = "xyz.tinycloud.tinychat/feed";
-var REGISTRY = "xyz.tinycloud.tinychat/home_feed";
 function value3(result) {
   if (!result.ok) throw cliErrorFromService(result.error);
   return result.data;
@@ -42932,7 +44668,7 @@ async function context(command) {
   const node = await ensureAuthenticated(profile);
   const space = await resolveFeedSpace(node.spaceId, opts.space ?? "applications", profile.profile);
   if (!space) throw new Error("Feed requires an explicit owner space");
-  const resources = value3(feedResourceNames2(FEED_PREFIX2, opts.agent));
+  const resources = value3(feedResourceNames2(FEED_PREFIX, opts.agent));
   const sql2 = node.sqlForSpace(space);
   return {
     profile,
@@ -42961,7 +44697,7 @@ function registerFeedCommand(program) {
   const feed = program.command("feed").description("SQLite agent cards, owner responses and durable runtime handoff").addHelpText("after", `
 Owner connection provisions separate output and response databases and activates one
 bundled delegation. Agent labels and tokens select resources, never confer authority.
-TinyCloud One's owner grant uses ${FEED_PREFIX2}/ (trailing slash namespace); agent grants
+TinyCloud One's owner grant uses ${FEED_PREFIX}/ (trailing slash namespace); agent grants
 name exact output, response and response-hook resources. No agent schema or response write.
 
 publish/respond/message/handling read JSON files carrying full card/revision/issuance
@@ -42970,15 +44706,27 @@ Messages never answer cards; saving an answer is not acknowledgement or completi
 
 watch requires Bun or Node.js 22.13+ (built-in SQLite). It subscribes to response hooks,
 reconnects on its own, and keeps a durable per-recipient ledger, so a restart delivers only
-responses that recipient has not had. Without --runner it prints each response header as
-one JSON line on stdout. --runner is a JSON argv array, never a shell command; the runner
-receives allowlisted response-header JSON on stdin and must exit zero only after durable
-acceptance. --once exits after the first batch it hands off, to wake a runtime whose tools
-return when a command exits. Uncertain delivery remains unconfirmed and is never
-automatically repeated. Renewal reconciles durable rows at most every five minutes while
-connected; hook notifications are wakeups, not replay or execution proof. stdout lines
-carry the owner's response content, as sensitive as the runner's stdin: never pipe them
-into shared logs.
+responses that recipient has not had. Without --runner or --webhook it prints each response
+header as one JSON line on stdout. --runner is a JSON argv array, never a shell command; the
+runner receives allowlisted response-header JSON on stdin and must exit zero only after durable
+acceptance. --webhook POSTs a signed JSON envelope to an HTTPS URL (or local loopback HTTP)
+using the secret in --webhook-secret-file (--webhook-format standard|openbot, default standard);
+redirects are rejected and only HTTP 2xx confirms delivery. --auto-ack records an idempotent
+acknowledged handling receipt only after delivery confirms. --install-service, --uninstall-service,
+and --service-status manage background systemd user or launchd supervision (--dry-run prints
+the unit or plist without writing; stdout-only installs are refused). --once exits after the
+first batch it hands off, to wake a runtime whose tools return when a command exits. Uncertain
+delivery remains unconfirmed and is never automatically repeated. Renewal and periodic
+reconciliation keep catching up after disconnects or stalls with bounded retry backoff; hook
+notifications are wakeups, not replay or execution proof. stdout lines carry the owner's response
+content, as sensitive as the runner's stdin: never pipe them into shared logs.
+Direct messages also appear as a single \`kind: "direct_message"\` event keyed by \`messageId\`,
+not by sequence. If the card copy is already stored, the event includes its exact identity.
+Recheck for the copy by that ID before replying. Direct messages do not record auto-acks.
+For background services, \`tinycloud watch --agent <token> --recipient <id> --install-service\`
+is the recommended unified service (feed, Courier and credential expiry on one stream); it
+imports this agent's feed-<agent>.sqlite deliveries once for the same recipient, so cutover
+does not repeat them. Use the single-agent \`feed watch\` command for direct message events.
 Private typed payloads are saved atomically with respond/message --payload-file and read
 explicitly with feed payload. Default notifications include metadata, never payload data.
 
@@ -43037,7 +44785,7 @@ slash prefix and output are explicit; source get/sync grants are separate from f
         output: { spaceId: space, database: resources.outputResource },
         responses: { spaceId: space, database: resources.responseResource }
       };
-      const delegation = await connectFeedAgent(sql2.db(REGISTRY), source, async () => {
+      const delegation = await connectFeedAgent(sql2.db(FEED_REGISTRY), source, async () => {
         value3(await initializeFeedDatabases2({ output: output2, responses }));
         await copyCardMdToAgent(sql2.db(CARD_MD_RESOURCE), responses);
         const expiry = parseExpiry3(options.expiry).getTime() - Date.now();
@@ -43056,23 +44804,65 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
 `).action(async (options, command) => {
     try {
       const { node, sql: sql2, profile } = await context(command);
-      outputJson(await disconnectFeedAgent(sql2.db(REGISTRY), options.agent, async (cid) => {
+      outputJson(await disconnectFeedAgent(sql2.db(FEED_REGISTRY), options.agent, async (cid) => {
         await revokeIssuedDelegation(node, profile, cid);
       }));
     } catch (error) {
       return handleError(error);
     }
   });
-  agentOptions(feed.command("publish").description("Agent: publish an immutable card issuance")).requiredOption("--file <path>", "Card JSON file").action(async (options, command) => {
+  agentOptions(feed.command("publish").description("Agent: publish an immutable card issuance")).requiredOption("--file <path>", "Card JSON file").option("--supersedes <cardId>", "After publishing, withdraw this earlier card so a corrected re-post leaves no duplicate").addHelpText("after", `
+publish checks the card's outer fields and refuses a card that fails, naming each failing field and why. A card that passes
+is always published; the payload is then checked and anything Home will not draw as intended is reported as a warning on
+stderr and in the JSON "warnings" list: a page without payload.page.image or payload.page.questions (Home shows a plain
+card), a top-level field that was dropped, a payload.priority outside 0-5, an unknown payload.render, a decision with no
+payload.brief. --supersedes <cardId> then withdraws that earlier card (see feed withdraw); it is checked before anything
+is published.
+`).action(async (options, command) => {
     try {
+      const { card, warnings } = prepareFeedCard(await readFile14(options.file, "utf8"));
+      if (options.supersedes === card.cardId) {
+        throw new CLIError("INVALID_INPUT", "--supersedes names this card's own ID: publish a higher revision of it instead.", ExitCode.USAGE_ERROR);
+      }
       const { output: output2, responses, profile } = await context(command);
-      const card = feedCardSchema2.parse(JSON.parse(await readFile14(options.file, "utf8")));
-      const published = value3(await publishFeedCard(output2, card));
+      if (options.supersedes !== void 0 && !value3(await listFeedCards2(output2)).some((current2) => current2.cardId === options.supersedes)) {
+        throw new CLIError("NOT_FOUND", `--supersedes: no published card has the ID ${JSON.stringify(options.supersedes)}. Nothing was published.`, ExitCode.NOT_FOUND);
+      }
+      const published = value3(await publishFeedCard2(output2, card));
+      for (const { message } of warnings) process.stderr.write(`${message}
+`);
+      let superseded;
+      if (options.supersedes !== void 0) {
+        try {
+          superseded = await withdrawFeedCard(output2, options.supersedes, { supersededBy: card.cardId });
+        } catch (error) {
+          const cause = wrapError(error);
+          throw new CLIError(cause.code, `Published ${card.cardId}, but could not withdraw ${options.supersedes}: ${cause.message}. Run feed withdraw --agent ${options.agent} --space ${options.space} --card ${options.supersedes} to retry.`, cause.exitCode);
+        }
+      }
       const directory = await ProfileManager.ensureProfileDir(profile.profile).catch(() => void 0);
       const { cardMd, changed } = directory === void 0 ? {} : await cardMdOrDefaultForPublish(responses, directory, options.agent);
       if (changed) process.stderr.write(`${cardMdChangedText(changed)}
 `);
-      outputJson(cardMd === void 0 ? published : { ...published, cardMd });
+      outputJson({
+        ...published,
+        ...cardMd === void 0 ? {} : { cardMd },
+        ...warnings.length === 0 ? {} : { warnings },
+        ...superseded === void 0 ? {} : { superseded }
+      });
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  agentOptions(feed.command("withdraw").description("Agent: withdraw a published card, so Home moves it out of the live feed and stops asking for an answer")).requiredOption("--card <cardId>", "ID of the card to withdraw").addHelpText("after", `
+The Feed is append-only: it keeps every revision and shows the newest per card ID, and nothing is deleted. withdraw publishes a new
+revision of the same card with needsResponse false and payload.expiresAt a few minutes ago, so Home files it under Expired. Earlier
+revisions stay readable, and a card that is already withdrawn is reported, not written again. To replace a card with a
+corrected one under a new ID, use feed publish --supersedes <cardId>.
+`).action(async (options, command) => {
+    try {
+      const { output: output2 } = await context(command);
+      outputJson(await withdrawFeedCard(output2, options.card));
     } catch (error) {
       return handleError(error);
     }
@@ -43126,14 +44916,14 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
     try {
       const { output: output2 } = await context(command);
       const handling = feedHandlingSchema.parse(JSON.parse(await readFile14(options.file, "utf8")));
-      outputJson(value3(await recordFeedHandling(output2, handling)));
+      outputJson(value3(await recordFeedHandling2(output2, handling)));
     } catch (error) {
       return handleError(error);
     }
   });
   agentOptions(feed.command("list").description("List current card issuances")).action(async (_options, command) => {
     try {
-      outputJson(value3(await listFeedCards((await context(command)).output)));
+      outputJson(value3(await listFeedCards2((await context(command)).output)));
     } catch (error) {
       return handleError(error);
     }
@@ -43169,20 +44959,134 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
       return handleError(error);
     }
   });
-  agentOptions(feed.command("watch").description("Agent: deliver durable owner responses as JSON lines or to an external argv runner")).requiredOption("--recipient <id>", "Stable runtime recipient identity used by the handoff ledger").option("--runner <json>", `JSON argv array run once per response, e.g. '["node","agent-handler.js"]' (default: print JSON lines)`).option("--once", "Exit after the first batch of new responses is handed off").option("--handoff <path>", "Durable local SQLite handoff path (default: profile feed ledger)").action(async (options, command) => {
+  agentOptions(feed.command("watch").description("Agent: deliver owner responses and direct messages as JSON lines, to an argv runner, or to a signed webhook")).option("--recipient <id>", "Stable runtime recipient identity used by the handoff ledger").option("--runner <json>", `JSON argv array run once per response, e.g. '["node","agent-handler.js"]' (default: print JSON lines)`).option("--webhook <url>", "HTTPS webhook URL (or local loopback HTTP) to POST signed response envelopes; mutually exclusive with --runner").option("--webhook-secret-file <path>", "UTF-8 file containing the webhook HMAC signing secret (required with --webhook)").option("--webhook-format <format>", "Webhook signing header format: standard or openbot (default: standard; requires --webhook)").option("--auto-ack", "Record an idempotent acknowledged handling receipt after each response is durably delivered").option("--once", "Exit after the first batch of new responses is handed off").option("--handoff <path>", "Durable local SQLite handoff path (default: profile feed ledger)").option("--install-service", "Install and start a background systemd user or launchd service (requires --runner or --webhook)").option("--uninstall-service", "Stop and remove the background service unit/plist without deleting local state").option("--service-status", "Report read-only background service status").option("--dry-run", "Print the service unit/plist and commands without writing files or changing daemons").option("--service-name <name>", "Custom service name (lowercase alphanumeric and hyphens, max 32 chars)").action(async (options, command) => {
     let local;
     const abort = new AbortController();
     const stop = () => abort.abort();
     const alive = setInterval(() => {
     }, 6e4);
     try {
+      const serviceAction = resolveFeedServiceAction({
+        installService: options.installService,
+        uninstallService: options.uninstallService,
+        serviceStatus: options.serviceStatus,
+        dryRun: options.dryRun,
+        once: options.once,
+        runner: options.runner,
+        webhook: options.webhook
+      });
+      if ((serviceAction === void 0 || serviceAction === "install") && (!options.recipient || !String(options.recipient).trim())) {
+        throw new CLIError("INVALID_INPUT", "--recipient <id> is required", ExitCode.USAGE_ERROR);
+      }
+      const webhook = await resolveFeedWebhookConfig({
+        runner: options.runner,
+        webhook: options.webhook,
+        webhookSecretFile: options.webhookSecretFile,
+        webhookFormat: options.webhookFormat
+      });
       const runner = options.runner === void 0 ? void 0 : parseFeedRunner(options.runner);
-      const { profile, node, space, responses, resources } = await context(command);
+      if (serviceAction !== void 0) {
+        clearInterval(alive);
+        value3(feedResourceNames2(FEED_PREFIX, options.agent));
+        const globals = command.optsWithGlobals();
+        const resolvedProfile = await ProfileManager.resolveContext(globals, { storedSession: "unused" });
+        const profileDir = namedProfilePath4(resolvedProfile.profile);
+        const serviceName = options.serviceName !== void 0 ? validateServiceName(String(options.serviceName)) : defaultFeedServiceName(resolvedProfile.profile, options.agent);
+        const handoffPath = resolve8(options.handoff ?? join21(profileDir, `feed-${options.agent}.sqlite`));
+        const logFile = join21(profileDir, `feed-watch-${serviceName}.log`);
+        const deliveryMode = webhook !== void 0 ? "webhook" : runner !== void 0 ? "runner" : void 0;
+        if (serviceAction === "install") {
+          if (!await ProfileManager.profileExists(resolvedProfile.profile)) {
+            throw new CLIError(
+              "PROFILE_NOT_FOUND",
+              `Profile "${resolvedProfile.profile}" is not initialized. Run \`tinycloud init\` first.`
+            );
+          }
+          const entryScript = process.argv[1];
+          if (!entryScript) {
+            throw new CLIError("INVALID_INPUT", "Cannot resolve CLI entrypoint path for service installation", ExitCode.USAGE_ERROR);
+          }
+          const argv = buildFeedWatchArgv({
+            execPath: process.execPath,
+            entryScript: resolve8(entryScript),
+            profile: resolvedProfile.profile,
+            host: globals.host,
+            retry: globals.retry,
+            agent: options.agent,
+            space: options.space ?? "applications",
+            recipient: options.recipient,
+            handoffPath,
+            runnerArgv: runner,
+            webhookUrl: webhook?.url,
+            webhookSecretFile: options.webhookSecretFile ? resolve8(options.webhookSecretFile) : void 0,
+            webhookFormat: options.webhookFormat,
+            autoAck: options.autoAck === true
+          });
+          const result = installFeedWatchService({
+            spec: {
+              argv,
+              cwd: profileDir,
+              // tinycloudHomePath() joins ".tinycloud" onto TC_HOME, so pass dirname(CONFIG_DIR).
+              env: buildFeedServiceEnv(process.env, dirname11(CONFIG_DIR)),
+              logFile,
+              name: serviceName
+            },
+            profileDir,
+            handoffPath,
+            deliveryMode,
+            dryRun: options.dryRun === true
+          });
+          output(
+            result,
+            () => result.dryRun ? result.plan ?? "" : `Installed service ${result.serviceName} (${result.file}). Logs: ${result.logFile}`
+          );
+          if (!result.dryRun && result.platform === "linux" && result.lingerEnabled === false) {
+            process.stderr.write(`${linuxLingerNotice()}
+`);
+          }
+          return;
+        }
+        if (serviceAction === "uninstall") {
+          const result = uninstallFeedWatchService({
+            serviceName,
+            handoffPath,
+            logFile,
+            dryRun: options.dryRun === true
+          });
+          output(
+            result,
+            () => result.dryRun ? result.plan ?? "" : result.removed ? `Removed service ${result.serviceName} (${result.file}). Kept local handoff ledger at ${result.handoffPath}.` : `Service ${result.serviceName} was not installed. Kept local handoff ledger at ${result.handoffPath}.`
+          );
+          return;
+        }
+        const status = getFeedWatchServiceStatus({
+          serviceName,
+          handoffPath,
+          logFile,
+          ...deliveryMode ? { deliveryMode } : {}
+        });
+        output(status, () => [
+          `Service: ${status.serviceName} (${status.unit})`,
+          `Installed: ${status.installed ? "yes" : "no"} (${status.file})`,
+          `Running: ${status.running ? "yes" : "no"} (${status.activeState}${status.pid ? `, pid ${status.pid}` : ""})`,
+          `Handoff: ${status.handoffPath}`,
+          `Log: ${status.logFile}`,
+          ...status.lingerEnabled !== void 0 ? [`Linger: ${status.lingerEnabled === null ? "unknown" : status.lingerEnabled ? "enabled" : "disabled"}`] : []
+        ].join("\n"));
+        if (status.installed && status.platform === "linux" && status.lingerEnabled === false) {
+          process.stderr.write(`${linuxLingerNotice()}
+`);
+        }
+        return;
+      }
+      const { profile, node, space, output: feedOutput, responses, resources } = await context(command);
+      const sender = parseSpaceUri3(space)?.owner;
       const directory = await ProfileManager.ensureProfileDir(profile.profile);
-      local = await openFeedHandoff(options.handoff ?? join20(directory, `feed-${options.agent}.sqlite`));
+      local = await openFeedHandoff(options.handoff ?? join21(directory, `feed-${options.agent}.sqlite`));
       process.on("SIGINT", stop);
       process.on("SIGTERM", stop);
-      const deliver = runner === void 0 ? printFeedResponse : (response) => runFeedRunner(runner, response, abort.signal);
+      const baseDeliver = webhook !== void 0 ? (response) => deliverFeedWebhook(webhook, response, { signal: abort.signal }) : runner !== void 0 ? (response) => runFeedRunner(runner, response, abort.signal) : printFeedResponse;
+      const deliver = options.autoAck === true ? wrapDeliverWithAutoAck({ output: feedOutput, recipient: options.recipient, deliver: baseDeliver }) : baseDeliver;
       await listenFeedResponses({
         responses,
         handoff: local.handle,
@@ -43192,6 +45096,9 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
         subscription: { space, service: "sql", pathPrefix: resources.responseResource },
         signal: abort.signal,
         deliver,
+        ...sender ? { directMessages: { sender, deliver: baseDeliver } } : {},
+        onWarning: (line) => process.stderr.write(`${line}
+`),
         // The owner's card.md write wakes the watch with no response; show it once per version, on stderr.
         onWake: async () => {
           const { changed } = await cardMdOrDefaultForPublish(responses, directory, options.agent);
@@ -43242,6 +45149,22 @@ function knowledgeReadParts(output2) {
 
 // src/commands/knowledge.ts
 init_theme();
+function writeKnowledgeListOutput(output2, writeStdout = (chunk) => process.stdout.write(chunk), writeStderr = (chunk) => process.stderr.write(chunk)) {
+  if (output2.apps.length === 0) {
+    writeStdout(theme.muted("No installed apps with a knowledge bundle found.") + "\n");
+  } else {
+    writeStdout(
+      formatTable(["App ID", "Name", "Root", "Concepts"], knowledgeListRows(output2.apps)) + "\n"
+    );
+  }
+  if (output2.truncated) {
+    writeStderr(
+      theme.warn(
+        `The applications space has more keys than one listing covers; some apps may be missing. Run \`${CLI_NAME27} knowledge list --app <app_id>\` to check a specific app.`
+      ) + "\n"
+    );
+  }
+}
 function registerKnowledgeCommand(program) {
   const knowledge = program.command("knowledge").description("Read the knowledge bundles of apps installed in a user's TinyCloud");
   knowledge.command("list").description("List installed apps that carry a knowledge bundle (`<app_id>/knowledge/index.md` in the applications space)").option("--app <app_id>", "Only this app; works with a grant scoped to that app").action(async (options, cmd) => {
@@ -43260,16 +45183,7 @@ function registerKnowledgeCommand(program) {
         outputJson(result.output);
         return;
       }
-      if (output2.apps.length === 0) {
-        process.stdout.write(theme.muted("No installed apps with a knowledge bundle found.") + "\n");
-        return;
-      }
-      process.stdout.write(
-        formatTable(["App ID", "Name", "Root", "Concepts"], knowledgeListRows(output2.apps)) + "\n"
-      );
-      if (output2.truncated) {
-        process.stderr.write(theme.warn("The applications space has more keys than one listing covers; some apps may be missing.") + "\n");
-      }
+      writeKnowledgeListOutput(output2);
     } catch (error) {
       return handleError(error);
     }
@@ -43373,8 +45287,8 @@ init_storage();
 init_errors();
 init_constants();
 import { randomUUID as randomUUID4 } from "crypto";
-import { lstat as lstat10, open as open17, rename as rename4, rm as rm9 } from "fs/promises";
-import { basename as basename3, dirname as dirname9, join as join21 } from "path";
+import { lstat as lstat10, open as open18, rename as rename4, rm as rm9 } from "fs/promises";
+import { basename as basename3, dirname as dirname12, join as join23 } from "path";
 async function validatePrivateOutput(path, label = "output") {
   try {
     const destination = await lstat10(path);
@@ -43385,7 +45299,7 @@ async function validatePrivateOutput(path, label = "output") {
     if (error?.code !== "ENOENT") throw error;
   }
   try {
-    const parent = await lstat10(dirname9(path));
+    const parent = await lstat10(dirname12(path));
     if (!parent.isDirectory()) {
       throw new CLIError("INVALID_ARGUMENT", `${label} "${path}" requires an existing directory parent.`, ExitCode.USAGE_ERROR);
     }
@@ -43396,11 +45310,11 @@ async function validatePrivateOutput(path, label = "output") {
 }
 async function writePrivateOutput(path, value4, label = "output") {
   await validatePrivateOutput(path, label);
-  const parentPath = dirname9(path);
-  const temp = join21(parentPath, `.${basename3(path)}.${randomUUID4()}.tmp`);
+  const parentPath = dirname12(path);
+  const temp = join23(parentPath, `.${basename3(path)}.${randomUUID4()}.tmp`);
   let created = false;
   try {
-    const handle = await open17(temp, "wx", PRIVATE_FILE_MODE);
+    const handle = await open18(temp, "wx", PRIVATE_FILE_MODE);
     created = true;
     try {
       await handle.writeFile(value4);
@@ -43415,7 +45329,7 @@ async function writePrivateOutput(path, value4, label = "output") {
     throw new CLIError("ERROR", `Could not write ${label.toLowerCase()} "${path}"${code6}.`, ExitCode.ERROR);
   }
   try {
-    const parent = await open17(parentPath, "r");
+    const parent = await open18(parentPath, "r");
     try {
       await parent.sync();
     } finally {
@@ -43841,6 +45755,7 @@ function registerKeysCommand(program, deps = defaultDeps) {
 }
 
 // src/commands/manifest.ts
+init_permissions();
 init_profiles();
 init_sdk();
 init_space();
@@ -43854,7 +45769,7 @@ import { readFile as readFile17 } from "fs/promises";
 var DEFAULT_APP_SPACE = "applications";
 function registerManifestCommand(program) {
   const manifest = program.command("manifest").description("Inspect TinyCloud app manifests");
-  manifest.command("resolve <source>").description("Resolve a manifest file or URL to its effective space, paths, and DB basenames").addHelpText("after", `
+  manifest.command("resolve <source>").description("Resolve a manifest file or URL to its effective space, paths, and SQL databases").addHelpText("after", `
 
 Examples:
   $ ${CLI_NAME29} manifest resolve ./manifest.json
@@ -43864,7 +45779,7 @@ What it shows:
   - app_id, name, manifest_version
   - effective space name (default: "applications") and full space URI for the active profile
   - per-permission: service, fully-qualified path, actions
-  - inferred SQL database basenames for sql/<db>/... paths
+  - SQL database names: each tinycloud.sql path that names one database (a trailing slash names a namespace)
 
 This command is read-only and does NOT contact the node \u2014 it just resolves
 the manifest against the active profile's address/chain so you know which
@@ -43887,12 +45802,12 @@ the manifest against the active profile's address/chain so you know which
       const spaceUri = await resolveSpaceUri(spaceName, ctx.profile);
       const knowledgeRoot = resolveManifestKnowledgeRoot2(parsed.knowledge);
       const permissions = (parsed.permissions ?? []).map((p) => {
-        const resolvedPath = p.skipPrefix ? p.path : prefixWithAppId(p.path, parsed.app_id);
+        const resolvedPath = appManifestPath(p, parsed.app_id);
         return {
           service: p.service,
           path: resolvedPath,
           actions: p.actions,
-          sqlDb: extractSqlDbName(resolvedPath)
+          sqlDb: sqlDatabaseName(p.service, resolvedPath)
         };
       });
       const sqlDbs = unique2(
@@ -43966,31 +45881,2197 @@ async function loadManifestSource2(source) {
   }
   return readFile17(source, "utf8");
 }
-function prefixWithAppId(path, appId) {
-  const slash = path.indexOf("/");
-  if (slash === -1) return `${appId}/${path}`;
-  const head = path.slice(0, slash);
-  const tail = path.slice(slash + 1);
-  return `${head}/${appId}/${tail}`;
-}
-function extractSqlDbName(path) {
-  if (!path.startsWith("sql/")) return void 0;
-  const rest = path.slice(4);
-  const segments = rest.split("/");
-  if (segments.length < 2) return rest;
-  return segments.slice(0, -1).join("/");
+function sqlDatabaseName(service, path) {
+  if (service !== "tinycloud.sql" && service !== "sql") return void 0;
+  return path === "" || path.endsWith("/") ? void 0 : path;
 }
 function unique2(arr) {
   return Array.from(new Set(arr));
 }
 
 // src/commands/node.ts
-init_profiles();
-init_formatter();
-init_errors();
 init_constants();
+init_profiles();
+
+// src/lib/local-node.ts
+init_constants();
+init_errors();
+import { spawnSync as spawnSync2 } from "child_process";
+import { randomBytes as randomBytes7, randomUUID as randomUUID5 } from "crypto";
+import {
+  accessSync,
+  chmodSync as chmodSync3,
+  closeSync as closeSync3,
+  constants as fsConstants9,
+  existsSync as existsSync2,
+  fsyncSync,
+  lstatSync as lstatSync3,
+  mkdirSync as mkdirSync3,
+  openSync as openSync3,
+  readdirSync as readdirSync3,
+  readFileSync as readFileSync2,
+  renameSync as renameSync2,
+  statSync as statSync3,
+  unlinkSync as unlinkSync2,
+  writeSync
+} from "fs";
+import { homedir as homedir2 } from "os";
+import { basename as basename4, dirname as dirname13, join as join25, resolve as resolve9, sep as sep4 } from "path";
+import { profilesPath as profilesPath2, tinycloudHomePath as tinycloudHomePath3 } from "@tinycloud/operations/state";
+
+// src/lib/node-release.ts
+init_constants();
+init_errors();
+import { join as join24 } from "path";
+import { tinycloudHomePath as tinycloudHomePath2 } from "@tinycloud/operations/state";
+
+// src/lib/node-release.json
+var node_release_default = {
+  schemaVersion: 1,
+  recommended: "1.26.32",
+  targets: {
+    "aarch64-apple-darwin": {
+      url: "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.32/tinycloud-node-aarch64-apple-darwin.tar.xz",
+      sha256: "4b35b4acedd0e0b230901116d8441234f0988ec536af4f5a084235a1067dc095",
+      size: 12722532,
+      binary: {
+        sha256: "0d0705a470f5e6500975e781d6bea0e357d54de5fb21734a283c20850f1c4b0e",
+        size: 4583e4
+      }
+    },
+    "x86_64-apple-darwin": {
+      url: "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.32/tinycloud-node-x86_64-apple-darwin.tar.xz",
+      sha256: "2d6605b868e5b6200fbec9045b42d122ed2cb92a70ec445010bd97a0c77353bb",
+      size: 14894736,
+      binary: {
+        sha256: "f5f009290598764903531ed2e40a5fb74f382b6ca95536d43a4526912f17d74a",
+        size: 50736708
+      }
+    },
+    "aarch64-unknown-linux-gnu": {
+      url: "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.32/tinycloud-node-aarch64-unknown-linux-gnu.tar.xz",
+      sha256: "9ae4d3349c4bfa80b7fc3e6c1e21abed31eaee26e974771f9b13adb8d121a9ec",
+      size: 15355480,
+      binary: {
+        sha256: "20ca3f486bcf6f350b5f18f422d3ff0ad6f52731e8b5e55e96679569f7a32b39",
+        size: 52872464
+      }
+    },
+    "x86_64-unknown-linux-gnu": {
+      url: "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.32/tinycloud-node-x86_64-unknown-linux-gnu.tar.xz",
+      sha256: "f148c4b34e2d884d2145ca00d0a6bb128b71ecd04a020db5a0f03b708d6fa44b",
+      size: 15159916,
+      binary: {
+        sha256: "7886373b44156ead29054b0628bcf5f1eb1497263adc4930289bec3941d3cdac",
+        size: 54220312
+      }
+    }
+  }
+};
+
+// src/lib/node-release.ts
+var NODE_RELEASE_REPO = "TinyCloudLabs/tinycloud-node";
+var NODE_TARGETS = [
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-unknown-linux-gnu"
+];
+var NODE_ARTIFACT_MAX_BYTES = 64 * 1024 * 1024;
+var NODE_BINARY_MAX_BYTES = 256 * 1024 * 1024;
+var NODE_SERVICE_DEFAULT_HOST = "127.0.0.1";
+var NODE_SERVICE_DEFAULT_PORT = 8081;
+var NODE_SERVICE_LOCAL_URL = `http://${NODE_SERVICE_DEFAULT_HOST}:${NODE_SERVICE_DEFAULT_PORT}`;
+var VERSION_RE = /^\d+\.\d+\.\d+$/;
+var SHA256_RE = /^[0-9a-f]{64}$/;
+function nodeReleaseError(message) {
+  return new CLIError("NODE_RELEASE_INVALID", message, ExitCode.ERROR);
+}
+function nodeArchiveUrl(version, target) {
+  return `https://github.com/${NODE_RELEASE_REPO}/releases/download/v${version}/tinycloud-node-${target}.tar.xz`;
+}
+function nodeArchiveRoot(target) {
+  return `tinycloud-node-${target}`;
+}
+var NODE_BINARY_NAME = "tinycloud-node";
+var LEGACY_NODE_BINARY_NAME = "tinycloud";
+function nodeArchiveMemberCandidates(target) {
+  return [`${nodeArchiveRoot(target)}/${NODE_BINARY_NAME}`, `${nodeArchiveRoot(target)}/${LEGACY_NODE_BINARY_NAME}`];
+}
+function parseNodeRelease(raw) {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw nodeReleaseError("node-release.json must be an object");
+  }
+  const doc = raw;
+  if (doc.schemaVersion !== 1) throw nodeReleaseError("node-release.json schemaVersion must be 1");
+  const { recommended, targets: rawTargets } = doc;
+  if (typeof recommended !== "string" || !VERSION_RE.test(recommended)) {
+    throw nodeReleaseError("node-release.json recommended must be a plain x.y.z version");
+  }
+  if (typeof rawTargets !== "object" || rawTargets === null || Array.isArray(rawTargets)) {
+    throw nodeReleaseError("node-release.json targets must be an object");
+  }
+  const unknown = Object.keys(rawTargets).filter((key) => !NODE_TARGETS.includes(key));
+  if (unknown.length > 0) throw nodeReleaseError(`node-release.json has unsupported targets: ${unknown.join(", ")}`);
+  const targets = {};
+  for (const target of NODE_TARGETS) {
+    const entry = rawTargets[target];
+    if (typeof entry !== "object" || entry === null) throw nodeReleaseError(`node-release.json is missing target ${target}`);
+    const { url, sha256: sha2563, size, binary } = entry;
+    if (url !== nodeArchiveUrl(recommended, target)) {
+      throw nodeReleaseError(`node-release.json ${target} url must be ${nodeArchiveUrl(recommended, target)}`);
+    }
+    if (typeof sha2563 !== "string" || !SHA256_RE.test(sha2563)) {
+      throw nodeReleaseError(`node-release.json ${target} sha256 must be 64 lowercase hex characters`);
+    }
+    if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 1 || size > NODE_ARTIFACT_MAX_BYTES) {
+      throw nodeReleaseError(`node-release.json ${target} size must be an integer between 1 and ${NODE_ARTIFACT_MAX_BYTES}`);
+    }
+    if (typeof binary !== "object" || binary === null) throw nodeReleaseError(`node-release.json ${target} has no binary pin`);
+    if (typeof binary.sha256 !== "string" || !SHA256_RE.test(binary.sha256)) {
+      throw nodeReleaseError(`node-release.json ${target} binary sha256 must be 64 lowercase hex characters`);
+    }
+    if (typeof binary.size !== "number" || !Number.isSafeInteger(binary.size) || binary.size < 1 || binary.size > NODE_BINARY_MAX_BYTES) {
+      throw nodeReleaseError(`node-release.json ${target} binary size must be an integer between 1 and ${NODE_BINARY_MAX_BYTES}`);
+    }
+    targets[target] = { target, url, sha256: sha2563, size, binary: { sha256: binary.sha256, size: binary.size } };
+  }
+  return { recommended, targets };
+}
+var cached;
+function loadNodeRelease() {
+  cached ??= parseNodeRelease(node_release_default);
+  return cached;
+}
+function resolveNodeTarget(platform = process.platform, arch = process.arch) {
+  if (platform === "darwin") {
+    if (arch === "arm64") return "aarch64-apple-darwin";
+    if (arch === "x64") return "x86_64-apple-darwin";
+  }
+  if (platform === "linux") {
+    if (arch === "arm64") return "aarch64-unknown-linux-gnu";
+    if (arch === "x64") return "x86_64-unknown-linux-gnu";
+  }
+  return null;
+}
+
+// src/lib/local-node.ts
+var NODE_SECRET_TYPE_LINE = "TINYCLOUD_KEYS__TYPE=Static";
+var NODE_SECRET_LINE_RE = /^TINYCLOUD_KEYS__SECRET=([A-Za-z0-9_-]{43,})$/;
+function resolveLocalNodePaths(options = {}) {
+  const defaultTinycloudDir = resolve9(tinycloudHomePath3());
+  const tinycloudDir = options.tinycloudDir ? resolve9(options.tinycloudDir) : options.homeDir ? join25(resolve9(options.homeDir), ".tinycloud") : defaultTinycloudDir;
+  const osHome = options.homeDir ? resolve9(options.homeDir) : dirname13(tinycloudDir);
+  const root = join25(tinycloudDir, "node");
+  const binDir = join25(root, "bin");
+  const logsDir = join25(root, "logs");
+  const remoteDir = join25(root, "remote");
+  const runtimeDir = join25(root, "runtime");
+  const dataDir = options.dataDir ? resolve9(options.dataDir) : join25(root, "data");
+  return {
+    osHome,
+    tinycloudDir,
+    profilesDir: options.tinycloudDir || options.homeDir ? join25(tinycloudDir, "profiles") : resolve9(profilesPath2()),
+    root,
+    binDir,
+    installedBinary: join25(binDir, NODE_BINARY_NAME),
+    launchWrapper: join25(binDir, "start-local-node.sh"),
+    configFile: join25(root, "tinycloud.toml"),
+    envFile: join25(root, "node.env"),
+    stateFile: join25(root, "state.json"),
+    logsDir,
+    stdoutLog: join25(logsDir, "tinycloud-node.log"),
+    stderrLog: join25(logsDir, "tinycloud-node.err.log"),
+    remoteLog: join25(logsDir, "remote-cloudflared.log"),
+    remoteDir,
+    cloudflaredConfig: join25(remoteDir, "cloudflared.yml"),
+    runtimeDir,
+    pidFile: join25(runtimeDir, "daemon.pid"),
+    remotePidFile: join25(runtimeDir, "remote.pid"),
+    dataDir
+  };
+}
+function ensurePrivateDir(dirPath, stopAt) {
+  const abs = assertAbsoluteCleanPath(dirPath, "directory path");
+  assertNoSymlinkPath(abs, stopAt);
+  mkdirSync3(abs, { recursive: true, mode: 448 });
+  const info = lstatSync3(abs);
+  if (info.isSymbolicLink() || !info.isDirectory()) {
+    throw new CLIError("INVALID_INPUT", `Expected directory at ${abs}`, ExitCode.USAGE_ERROR);
+  }
+  if (process.platform !== "win32") {
+    chmodSync3(abs, 448);
+  }
+}
+function ensureLocalNodeDirs(paths) {
+  ensurePrivateDir(paths.tinycloudDir, paths.osHome);
+  ensurePrivateDir(paths.root, paths.tinycloudDir);
+  for (const dir of [paths.binDir, paths.logsDir, paths.remoteDir, paths.runtimeDir]) {
+    ensurePrivateDir(dir, paths.root);
+  }
+  const dataStop = paths.dataDir.startsWith(`${paths.root}${sep4}`) ? paths.root : dirname13(paths.dataDir);
+  ensurePrivateDir(paths.dataDir, dataStop);
+}
+function isExecutableFile(candidate) {
+  try {
+    const info = statSync3(candidate);
+    if (!info.isFile()) return false;
+    if (process.platform !== "win32") {
+      accessSync(candidate, fsConstants9.X_OK);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+function findNodeBinary(options = {}) {
+  const env = options.env ?? process.env;
+  const paths = options.paths ?? resolveLocalNodePaths({ homeDir: options.homeDir });
+  const userHome = options.homeDir ?? env.HOME ?? homedir2();
+  if (options.explicitPath !== void 0 && options.explicitPath.trim() !== "") {
+    const candidate = resolve9(assertCleanValue(options.explicitPath.trim(), "--node-bin"));
+    if (!isExecutableFile(candidate)) {
+      throw new CLIError(
+        "NODE_BINARY_NOT_FOUND",
+        `Specified tinycloud-node binary is missing or not executable: ${candidate}`,
+        ExitCode.NOT_FOUND
+      );
+    }
+    return { path: candidate, source: "explicit" };
+  }
+  const envBin = env.TINYCLOUD_NODE_BIN?.trim();
+  if (envBin) {
+    const candidate = resolve9(assertCleanValue(envBin, "TINYCLOUD_NODE_BIN"));
+    if (!isExecutableFile(candidate)) {
+      throw new CLIError(
+        "NODE_BINARY_NOT_FOUND",
+        `TINYCLOUD_NODE_BIN is missing or not executable: ${candidate}`,
+        ExitCode.NOT_FOUND
+      );
+    }
+    return { path: candidate, source: "env" };
+  }
+  if (isExecutableFile(paths.installedBinary)) {
+    return { path: paths.installedBinary, source: "installed" };
+  }
+  const pathDirs = (env.PATH ?? "/usr/local/bin:/usr/bin:/bin").split(":").filter(Boolean);
+  for (const dir of pathDirs) {
+    const candidate = join25(dir, NODE_BINARY_NAME);
+    if (isExecutableFile(candidate)) {
+      return { path: resolve9(candidate), source: "path" };
+    }
+  }
+  const fixed = options.fixedCandidates ?? [
+    join25(userHome, ".cargo", "bin", NODE_BINARY_NAME),
+    join25(userHome, ".local", "bin", NODE_BINARY_NAME),
+    "/opt/homebrew/bin/tinycloud-node",
+    "/usr/local/bin/tinycloud-node",
+    "/usr/bin/tinycloud-node"
+  ];
+  for (const candidate of fixed) {
+    if (isExecutableFile(candidate)) {
+      return { path: resolve9(candidate), source: "fixed" };
+    }
+  }
+  return null;
+}
+function writePrivateFileAtomic(filePath, content, mode = 384) {
+  const dir = dirname13(filePath);
+  mkdirSync3(dir, { recursive: true, mode: 448 });
+  const tempPath = join25(dir, `.${basename4(filePath)}.${process.pid}.${randomUUID5()}.tmp`);
+  const fd = openSync3(tempPath, fsConstants9.O_CREAT | fsConstants9.O_EXCL | fsConstants9.O_WRONLY | (fsConstants9.O_NOFOLLOW ?? 0), mode);
+  try {
+    writeSync(fd, content, void 0, "utf8");
+    fsyncSync(fd);
+  } finally {
+    closeSync3(fd);
+  }
+  try {
+    if (process.platform !== "win32") chmodSync3(tempPath, mode);
+    renameSync2(tempPath, filePath);
+  } catch (err) {
+    try {
+      unlinkSync2(tempPath);
+    } catch {
+    }
+    throw err;
+  }
+}
+function parseValidatedNodeEnv(envPath) {
+  const abs = assertAbsoluteCleanPath(envPath, "node.env");
+  let info;
+  try {
+    info = lstatSync3(abs);
+  } catch (error) {
+    throw new CLIError("NODE_ENV_MISSING", `Local node secret file not found: ${abs}`, ExitCode.NOT_FOUND);
+  }
+  if (info.isSymbolicLink() || !info.isFile()) {
+    throw new CLIError("INVALID_INPUT", `Refusing non-regular file or symlink for node.env: ${abs}`, ExitCode.USAGE_ERROR);
+  }
+  const raw = readFileSync2(abs, "utf8");
+  let sawType = false;
+  let secret;
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    if (line === NODE_SECRET_TYPE_LINE) {
+      sawType = true;
+      continue;
+    }
+    const match = NODE_SECRET_LINE_RE.exec(line);
+    if (match) {
+      secret = match[1];
+      continue;
+    }
+    throw new CLIError("NODE_ENV_INVALID", `Unexpected directive in ${abs}`, ExitCode.ERROR);
+  }
+  if (!sawType || !secret) {
+    throw new CLIError("NODE_ENV_INVALID", `Missing static key secret in ${abs}`, ExitCode.ERROR);
+  }
+  return { type: "Static", secret };
+}
+function ensureNodeSecretEnv(envPath, options = {}) {
+  const abs = assertAbsoluteCleanPath(envPath, "node.env");
+  const parent = dirname13(abs);
+  ensurePrivateDir(parent, options.stopAt ?? dirname13(parent));
+  assertNoSymlinkPath(abs, parent);
+  const alreadyExists = existsSync2(abs);
+  if (alreadyExists && !options.rotate) {
+    const info = lstatSync3(abs);
+    if (info.isSymbolicLink() || !info.isFile()) {
+      throw new CLIError("INVALID_INPUT", `Refusing symlink or non-regular file at ${abs}`, ExitCode.USAGE_ERROR);
+    }
+    if (process.platform !== "win32") chmodSync3(abs, 384);
+    parseValidatedNodeEnv(abs);
+    return { created: false, rotated: false, envPath: abs };
+  }
+  const secret = randomBytes7(48).toString("base64url");
+  const body = `${NODE_SECRET_TYPE_LINE}
+TINYCLOUD_KEYS__SECRET=${secret}
+`;
+  if (!alreadyExists) {
+    const flags = fsConstants9.O_CREAT | fsConstants9.O_EXCL | fsConstants9.O_WRONLY | (fsConstants9.O_NOFOLLOW ?? 0);
+    const fd = openSync3(abs, flags, 384);
+    try {
+      writeSync(fd, body, void 0, "utf8");
+      fsyncSync(fd);
+    } finally {
+      closeSync3(fd);
+    }
+    if (process.platform !== "win32") chmodSync3(abs, 384);
+    return { created: true, rotated: false, envPath: abs };
+  }
+  writePrivateFileAtomic(abs, body, 384);
+  return { created: false, rotated: true, envPath: abs };
+}
+function readNodeSecretEnvForSpawn(envPath) {
+  const parsed = parseValidatedNodeEnv(envPath);
+  return {
+    TINYCLOUD_KEYS__TYPE: parsed.type,
+    TINYCLOUD_KEYS__SECRET: parsed.secret
+  };
+}
+function redactSecret(text2, envFileOrSecret) {
+  let out = text2.replace(/(TINYCLOUD_KEYS__SECRET\s*=\s*)([^\s'"]+)/g, "$1[REDACTED]");
+  if (!envFileOrSecret) return out;
+  let secret = envFileOrSecret;
+  if (envFileOrSecret.includes("/") || envFileOrSecret.includes("\\")) {
+    try {
+      secret = parseValidatedNodeEnv(envFileOrSecret).secret;
+    } catch {
+      return out;
+    }
+  }
+  if (secret && secret.length >= 16) {
+    out = out.split(secret).join("[REDACTED]");
+  }
+  return out;
+}
+function validateLocalPort(port) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new CLIError("INVALID_PORT", `Port must be an integer between 1 and 65535 (got ${port})`, ExitCode.USAGE_ERROR);
+  }
+  return port;
+}
+function escapeTomlBasicString(value4) {
+  return value4.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+function renderNodeConfigToml(options) {
+  const host = options.host ?? NODE_SERVICE_DEFAULT_HOST;
+  if (host !== "127.0.0.1") {
+    throw new CLIError(
+      "INVALID_INPUT",
+      `Local node bind address must stay strictly 127.0.0.1 (got ${host}). Use \`tinycloud node remote\` for private remote access.`,
+      ExitCode.USAGE_ERROR
+    );
+  }
+  const port = validateLocalPort(options.port ?? NODE_SERVICE_DEFAULT_PORT);
+  const dataDir = assertAbsoluteCleanPath(options.dataDir, "data directory");
+  return [
+    "# Managed by tinycloud setup / tinycloud node",
+    "# Static key secret is intentionally kept out of this file (stored in 0600 node.env).",
+    "[global]",
+    `address = "${host}"`,
+    `port = ${port}`,
+    "cors = true",
+    "",
+    "[global.storage]",
+    `datadir = "${escapeTomlBasicString(dataDir)}"`,
+    "",
+    "[global.storage.blocks]",
+    'type = "Local"',
+    "",
+    "[global.keys]",
+    'type = "Static"',
+    ""
+  ].join("\n");
+}
+function writeNodeConfig(configPath, options) {
+  const abs = assertAbsoluteCleanPath(configPath, "tinycloud.toml");
+  const parent = dirname13(abs);
+  ensurePrivateDir(parent, options.stopAt ?? dirname13(parent));
+  assertNoSymlinkPath(abs, parent);
+  const content = renderNodeConfigToml(options);
+  writePrivateFileAtomic(abs, content, 384);
+}
+function readLocalNodeState(stateFile) {
+  try {
+    const info = lstatSync3(stateFile);
+    if (info.isSymbolicLink() || !info.isFile()) return null;
+    const raw = readFileSync2(stateFile, "utf8");
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.version === 1 && typeof parsed.port === "number" && typeof parsed.url === "string") {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+function writeLocalNodeState(stateFile, state2) {
+  const abs = assertAbsoluteCleanPath(stateFile, "state.json");
+  const parent = dirname13(abs);
+  assertNoSymlinkPath(abs, parent);
+  writePrivateFileAtomic(abs, JSON.stringify(state2, null, 2) + "\n", 384);
+}
+async function probeNodeHealthAndInfo(url, fetchImpl = fetch) {
+  const start = Date.now();
+  try {
+    const [healthRes, infoRes] = await Promise.all([
+      fetchImpl(`${url}/healthz`, { signal: AbortSignal.timeout(2500) }),
+      fetchImpl(`${url}/info`, { signal: AbortSignal.timeout(2500) })
+    ]);
+    const latencyMs = Date.now() - start;
+    if (!healthRes.ok) {
+      return { healthy: false, latencyMs, error: `/healthz returned HTTP ${healthRes.status}` };
+    }
+    if (!infoRes.ok) {
+      return { healthy: true, latencyMs };
+    }
+    const info = await infoRes.json();
+    return {
+      healthy: true,
+      latencyMs,
+      ...typeof info.nodeId === "string" ? { nodeId: info.nodeId } : {},
+      ...typeof info.version === "string" ? { version: info.version } : {},
+      ...typeof info.protocol === "string" ? { protocol: info.protocol } : {},
+      ...Array.isArray(info.features) ? { features: info.features.filter((x) => typeof x === "string") } : {}
+    };
+  } catch (error) {
+    return {
+      healthy: false,
+      latencyMs: Date.now() - start,
+      error: error instanceof Error ? error.message : String(error)
+    };
+  }
+}
+function sleepMs(ms2) {
+  return new Promise((resolve23) => setTimeout(resolve23, ms2));
+}
+function isProcessRunning(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    const code6 = error?.code;
+    return code6 === "EPERM";
+  }
+  if (process.platform === "linux") {
+    try {
+      const stat9 = readFileSync2(`/proc/${pid}/stat`, "utf8");
+      const rparen = stat9.lastIndexOf(")");
+      if (rparen !== -1) {
+        const stateChar = stat9.slice(rparen + 1).trimStart()[0];
+        if (stateChar === "Z") return false;
+      }
+    } catch {
+    }
+  }
+  return true;
+}
+function readTrailingRedactedStderr(stderrLog, envFile) {
+  if (!stderrLog) return "";
+  try {
+    const raw = readFileSync2(stderrLog, "utf8");
+    const lines = redactSecret(raw, envFile).split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.length > 0);
+    return lines.slice(-15).join("\n");
+  } catch {
+    return "";
+  }
+}
+async function waitForNodeReady(url, options = {}) {
+  const timeoutMs = options.timeoutMs ?? 15e3;
+  const intervalMs = options.intervalMs ?? 200;
+  const deadline = Date.now() + timeoutMs;
+  const checkAlive = options.isPidAlive ?? isProcessRunning;
+  let lastError;
+  while (Date.now() < deadline) {
+    if (typeof options.pid === "number" && options.pid > 0 && !checkAlive(options.pid)) {
+      const stderrTail = readTrailingRedactedStderr(options.stderrLog, options.envFile);
+      throw new CLIError(
+        "NODE_START_FAILED",
+        `Local tinycloud-node (pid ${options.pid}) exited before becoming ready.${stderrTail ? `
+${stderrTail}` : ""}`,
+        ExitCode.NODE_ERROR
+      );
+    }
+    const probe = await probeNodeHealthAndInfo(url, options.fetchImpl);
+    if (probe.healthy && probe.nodeId) {
+      return { ...probe, nodeId: probe.nodeId };
+    }
+    lastError = probe.error ?? (probe.healthy ? "missing nodeId in /info" : "not ready");
+    await sleepMs(intervalMs);
+  }
+  throw new CLIError(
+    "NODE_START_TIMEOUT",
+    `Local tinycloud-node at ${url} did not become ready within ${Math.round(timeoutMs / 1e3)}s${lastError ? ` (${lastError})` : ""}`,
+    ExitCode.NODE_ERROR
+  );
+}
+function formatStorageBytes2(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+function measureNodeStorage(dataDir) {
+  let databaseBytes = 0;
+  let blocksBytes = 0;
+  let sqlBytes = 0;
+  let duckdbBytes = 0;
+  let otherBytes = 0;
+  if (!existsSync2(dataDir)) {
+    return {
+      totalBytes: 0,
+      databaseBytes: 0,
+      blocksBytes: 0,
+      sqlBytes: 0,
+      duckdbBytes: 0,
+      otherBytes: 0,
+      formatted: formatStorageBytes2(0)
+    };
+  }
+  const walk = (dir, topBucket) => {
+    let entries;
+    try {
+      entries = readdirSync3(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const fullPath = join25(dir, entry.name);
+      let info;
+      try {
+        info = lstatSync3(fullPath);
+      } catch {
+        continue;
+      }
+      if (info.isSymbolicLink()) continue;
+      if (info.isDirectory()) {
+        const nextBucket = topBucket ?? (entry.name === "blocks" ? "blocks" : entry.name === "sql" ? "sql" : entry.name === "duckdb" ? "duckdb" : void 0);
+        walk(fullPath, nextBucket);
+      } else if (info.isFile()) {
+        if (topBucket === "blocks") blocksBytes += info.size;
+        else if (topBucket === "sql") sqlBytes += info.size;
+        else if (topBucket === "duckdb") duckdbBytes += info.size;
+        else if (entry.name.startsWith("caps.db")) databaseBytes += info.size;
+        else otherBytes += info.size;
+      }
+    }
+  };
+  walk(dataDir);
+  const totalBytes = databaseBytes + blocksBytes + sqlBytes + duckdbBytes + otherBytes;
+  return {
+    totalBytes,
+    databaseBytes,
+    blocksBytes,
+    sqlBytes,
+    duckdbBytes,
+    otherBytes,
+    formatted: formatStorageBytes2(totalBytes)
+  };
+}
+function listProfilesPointingToLocal(profilesDir, localUrls) {
+  const results = [];
+  const normalizedTargets = localUrls.map((u) => u.replace(/\/+$/, "").toLowerCase());
+  try {
+    const entries = readdirSync3(profilesDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const profileJsonPath = join25(profilesDir, entry.name, "profile.json");
+      try {
+        const info = lstatSync3(profileJsonPath);
+        if (info.isSymbolicLink() || !info.isFile()) continue;
+        const parsed = JSON.parse(readFileSync2(profileJsonPath, "utf8"));
+        const hostVal = typeof parsed.host === "string" ? parsed.host.replace(/\/+$/, "").toLowerCase() : "";
+        const localVal = typeof parsed.localNodeUrl === "string" ? parsed.localNodeUrl.replace(/\/+$/, "").toLowerCase() : "";
+        if (normalizedTargets.includes(hostVal) || normalizedTargets.includes(localVal)) {
+          results.push(entry.name);
+        }
+      } catch {
+      }
+    }
+  } catch {
+  }
+  return results.sort();
+}
+function querySqliteViaCli(dbPath, sql2) {
+  try {
+    const res = spawnSync2("sqlite3", ["-readonly", "-json", "-cmd", ".timeout 1000", dbPath, sql2], {
+      encoding: "utf8",
+      timeout: 2e3
+    });
+    if (res.error?.code === "ENOENT") {
+      return { available: false, rows: null };
+    }
+    if (res.status !== 0 || !res.stdout) return { available: true, rows: null };
+    const trimmed = res.stdout.trim();
+    if (!trimmed) return { available: true, rows: [] };
+    const parsed = JSON.parse(trimmed);
+    return { available: true, rows: Array.isArray(parsed) ? parsed : [] };
+  } catch {
+    return { available: true, rows: null };
+  }
+}
+async function inspectConnectedClients(dataDir, options = {}) {
+  const port = options.port ?? NODE_SERVICE_DEFAULT_PORT;
+  const profilesDir = options.profilesDir ?? resolve9(profilesPath2());
+  const localProfiles = listProfilesPointingToLocal(profilesDir, [
+    `http://127.0.0.1:${port}`,
+    `http://localhost:${port}`
+  ]);
+  const dbPath = join25(dataDir, "caps.db");
+  if (!existsSync2(dbPath)) {
+    return {
+      spacesCount: 0,
+      activeDelegatesCount: 0,
+      delegates: [],
+      hooksCount: 0,
+      localProfiles,
+      source: "profiles-only"
+    };
+  }
+  let spacesCount = 0;
+  let delegates = [];
+  let hooksCount = 0;
+  let sqliteReadOk = false;
+  const runtime = globalThis;
+  const loadModule = (specifier) => import(specifier);
+  const nodeVersion = runtime.process?.versions?.node ?? "0.0.0";
+  const [major = 0, minor = 0] = nodeVersion.split(".").map(Number);
+  const tryBuiltinQueries = async (driver) => {
+    let anyRead = false;
+    const queryAll2 = async (sql2) => {
+      if (driver === "bun") {
+        const mod3 = await loadModule(["bun", "sqlite"].join(":"));
+        const Database = mod3.Database;
+        const db2 = new Database(dbPath, { readonly: true, create: false });
+        try {
+          try {
+            db2.run?.("PRAGMA busy_timeout = 1000");
+          } catch {
+          }
+          return db2.prepare(sql2).all();
+        } finally {
+          db2.close();
+        }
+      }
+      const mod2 = await loadModule(["node", "sqlite"].join(":"));
+      const DatabaseSync = mod2.DatabaseSync;
+      const db = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        try {
+          db.exec?.("PRAGMA busy_timeout = 1000");
+        } catch {
+        }
+        return db.prepare(sql2).all();
+      } finally {
+        db.close();
+      }
+    };
+    try {
+      const rows = await queryAll2("SELECT COUNT(*) AS count FROM space");
+      spacesCount = Number(rows[0]?.count ?? 0);
+      anyRead = true;
+    } catch {
+    }
+    try {
+      const rows = await queryAll2(
+        "SELECT DISTINCT d.delegatee AS delegatee FROM delegation d LEFT JOIN revocation r ON r.revoked = d.id WHERE r.id IS NULL AND (d.expiry IS NULL OR datetime(d.expiry) > datetime('now'))"
+      );
+      delegates = rows.map((row) => row.delegatee).filter((val) => typeof val === "string" && val.length > 0);
+      anyRead = true;
+    } catch {
+    }
+    try {
+      const rows = await queryAll2("SELECT COUNT(*) AS count FROM hook_subscription WHERE active = 1");
+      hooksCount = Number(rows[0]?.count ?? 0);
+      anyRead = true;
+    } catch {
+    }
+    return anyRead;
+  };
+  const tryCliQueries = () => {
+    let anyRead = false;
+    const spacesRes = querySqliteViaCli(dbPath, "SELECT COUNT(*) AS count FROM space;");
+    if (!spacesRes.available) return { available: false, ok: false };
+    if (spacesRes.rows !== null) {
+      anyRead = true;
+      spacesCount = Number(spacesRes.rows[0]?.count ?? 0);
+    }
+    const delRes = querySqliteViaCli(
+      dbPath,
+      "SELECT DISTINCT d.delegatee AS delegatee FROM delegation d LEFT JOIN revocation r ON r.revoked = d.id WHERE r.id IS NULL AND (d.expiry IS NULL OR datetime(d.expiry) > datetime('now'));"
+    );
+    if (delRes.rows !== null) {
+      anyRead = true;
+      delegates = delRes.rows.map((row) => row.delegatee).filter((val) => typeof val === "string" && val.length > 0);
+    }
+    const hookRes = querySqliteViaCli(dbPath, "SELECT COUNT(*) AS count FROM hook_subscription WHERE active = 1;");
+    if (hookRes.rows !== null) {
+      anyRead = true;
+      hooksCount = Number(hookRes.rows[0]?.count ?? 0);
+    }
+    return { available: true, ok: anyRead };
+  };
+  if (runtime.Bun !== void 0) {
+    try {
+      sqliteReadOk = await tryBuiltinQueries("bun");
+    } catch {
+      sqliteReadOk = false;
+    }
+    if (!sqliteReadOk) {
+      sqliteReadOk = tryCliQueries().ok;
+    }
+  } else if (major >= 24) {
+    try {
+      sqliteReadOk = await tryBuiltinQueries("node");
+    } catch {
+      sqliteReadOk = false;
+    }
+    if (!sqliteReadOk) {
+      sqliteReadOk = tryCliQueries().ok;
+    }
+  } else {
+    const cli = tryCliQueries();
+    sqliteReadOk = cli.ok;
+    if (!sqliteReadOk && !cli.available && (major > 22 || major === 22 && minor >= 13)) {
+      try {
+        sqliteReadOk = await tryBuiltinQueries("node");
+      } catch {
+        sqliteReadOk = false;
+      }
+    }
+  }
+  return {
+    spacesCount,
+    activeDelegatesCount: delegates.length,
+    delegates,
+    hooksCount,
+    localProfiles,
+    source: sqliteReadOk ? "sqlite+profiles" : "profiles-only"
+  };
+}
+
+// src/lib/node-remote.ts
+init_constants();
+init_errors();
+import { spawn as spawn4 } from "child_process";
+import { closeSync as closeSync5, constants as fsConstants11, existsSync as existsSync4, lstatSync as lstatSync5, openSync as openSync5, readFileSync as readFileSync4, statSync as statSync4, unlinkSync as unlinkSync4 } from "fs";
+import { join as join27, resolve as resolve11 } from "path";
+
+// src/lib/node-service.ts
+init_constants();
+init_errors();
+import { spawn as spawn3, spawnSync as spawnSync3 } from "child_process";
+import {
+  chmodSync as chmodSync4,
+  closeSync as closeSync4,
+  constants as fsConstants10,
+  existsSync as existsSync3,
+  lstatSync as lstatSync4,
+  mkdirSync as mkdirSync4,
+  openSync as openSync4,
+  readFileSync as readFileSync3,
+  unlinkSync as unlinkSync3
+} from "fs";
+import { homedir as homedir3 } from "os";
+import { dirname as dirname14, join as join26, resolve as resolve10 } from "path";
+var LOCAL_NODE_SYSTEMD_UNIT = "xyz.tinycloud.node.service";
+var LOCAL_NODE_LAUNCHD_LABEL = "xyz.tinycloud.node";
+function escapeXml2(value4) {
+  assertCleanValue(value4, "plist field");
+  return value4.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+}
+function escapeSystemdPercent2(value4, label) {
+  assertCleanValue(value4, label);
+  return value4.replace(/%/g, "%%");
+}
+function escapeSystemdQuoted2(value4, label) {
+  assertCleanValue(value4, label);
+  return `"${value4.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%")}"`;
+}
+function escapeShellSingleQuote(value4, label) {
+  assertCleanValue(value4, label);
+  return `'${value4.replace(/'/g, `'\\''`)}'`;
+}
+function renderLocalNodeSystemdUnit(options) {
+  const binaryPath = assertAbsoluteCleanPath(options.binaryPath, "tinycloud-node binary");
+  const configFile = assertAbsoluteCleanPath(options.configFile, "tinycloud.toml");
+  const envFile = assertAbsoluteCleanPath(options.envFile, "node.env");
+  const dataDir = assertAbsoluteCleanPath(options.dataDir, "data directory");
+  const stdoutLog = assertAbsoluteCleanPath(options.stdoutLog, "stdout log");
+  const stderrLog = assertAbsoluteCleanPath(options.stderrLog, "stderr log");
+  return [
+    "[Unit]",
+    "Description=TinyCloud Local Personal Node",
+    "After=network-online.target",
+    "Wants=network-online.target",
+    "",
+    "[Service]",
+    "Type=simple",
+    "UMask=0077",
+    `WorkingDirectory=${escapeSystemdPercent2(dataDir, "WorkingDirectory")}`,
+    `EnvironmentFile=${escapeSystemdPercent2(envFile, "EnvironmentFile")}`,
+    `ExecStart=${escapeSystemdQuoted2(binaryPath, "ExecStart binary")} serve --config ${escapeSystemdQuoted2(configFile, "ExecStart config")}`,
+    "KillMode=control-group",
+    "SendSIGKILL=yes",
+    "TimeoutStopSec=15",
+    "Restart=on-failure",
+    "RestartSec=5",
+    `StandardOutput=append:${escapeSystemdPercent2(stdoutLog, "StandardOutput")}`,
+    `StandardError=append:${escapeSystemdPercent2(stderrLog, "StandardError")}`,
+    "",
+    "[Install]",
+    "WantedBy=default.target",
+    ""
+  ].join("\n");
+}
+function renderMacosLaunchWrapper(options) {
+  const binaryPath = assertAbsoluteCleanPath(options.binaryPath, "tinycloud-node binary");
+  const configFile = assertAbsoluteCleanPath(options.configFile, "tinycloud.toml");
+  const envFile = assertAbsoluteCleanPath(options.envFile, "node.env");
+  return [
+    "#!/bin/sh",
+    "set -eu",
+    `ENV_FILE=${escapeShellSingleQuote(envFile, "node.env")}`,
+    'if [ ! -f "$ENV_FILE" ] || [ -L "$ENV_FILE" ]; then',
+    '  echo "Refusing missing or symlinked node.env" >&2',
+    "  exit 1",
+    "fi",
+    `while IFS='=' read -r k v || [ -n "\${k:-}" ]; do`,
+    '  case "$k" in',
+    '    ""|\\#*) continue ;;',
+    "    TINYCLOUD_KEYS__TYPE)",
+    '      if [ "$v" != "Static" ]; then echo "Invalid TINYCLOUD_KEYS__TYPE" >&2; exit 1; fi',
+    '      export TINYCLOUD_KEYS__TYPE="$v"',
+    "      ;;",
+    "    TINYCLOUD_KEYS__SECRET)",
+    '      case "$v" in',
+    '        *[!A-Za-z0-9_-]*) echo "Invalid TINYCLOUD_KEYS__SECRET" >&2; exit 1 ;;',
+    "      esac",
+    '      if [ "${#v}" -lt 43 ]; then echo "TINYCLOUD_KEYS__SECRET too short" >&2; exit 1; fi',
+    '      export TINYCLOUD_KEYS__SECRET="$v"',
+    "      ;;",
+    "    *)",
+    '      echo "Unexpected key in node.env" >&2',
+    "      exit 1",
+    "      ;;",
+    "  esac",
+    'done < "$ENV_FILE"',
+    'if [ -z "${TINYCLOUD_KEYS__TYPE:-}" ] || [ -z "${TINYCLOUD_KEYS__SECRET:-}" ]; then',
+    '  echo "Incomplete node.env" >&2',
+    "  exit 1",
+    "fi",
+    `exec ${escapeShellSingleQuote(binaryPath, "tinycloud-node")} serve --config ${escapeShellSingleQuote(configFile, "tinycloud.toml")}`,
+    ""
+  ].join("\n");
+}
+function renderLocalNodeLaunchdPlist(options) {
+  const wrapperPath = assertAbsoluteCleanPath(options.wrapperPath, "launch wrapper");
+  const dataDir = assertAbsoluteCleanPath(options.dataDir, "data directory");
+  const stdoutLog = assertAbsoluteCleanPath(options.stdoutLog, "stdout log");
+  const stderrLog = assertAbsoluteCleanPath(options.stderrLog, "stderr log");
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0">',
+    "<dict>",
+    "  <key>Label</key>",
+    `  <string>${escapeXml2(LOCAL_NODE_LAUNCHD_LABEL)}</string>`,
+    "  <key>ProgramArguments</key>",
+    "  <array>",
+    `    <string>${escapeXml2(wrapperPath)}</string>`,
+    "  </array>",
+    "  <key>WorkingDirectory</key>",
+    `  <string>${escapeXml2(dataDir)}</string>`,
+    "  <key>Umask</key>",
+    "  <integer>63</integer>",
+    "  <key>AbandonProcessGroup</key>",
+    "  <false/>",
+    "  <key>RunAtLoad</key>",
+    "  <true/>",
+    "  <key>KeepAlive</key>",
+    "  <true/>",
+    "  <key>ThrottleInterval</key>",
+    "  <integer>5</integer>",
+    "  <key>ProcessType</key>",
+    "  <string>Background</string>",
+    "  <key>StandardOutPath</key>",
+    `  <string>${escapeXml2(stdoutLog)}</string>`,
+    "  <key>StandardErrorPath</key>",
+    `  <string>${escapeXml2(stderrLog)}</string>`,
+    "</dict>",
+    "</plist>",
+    ""
+  ].join("\n");
+}
+function detectServiceManager(deps = {}) {
+  const platform = deps.platform ?? resolveServicePlatform();
+  const home = resolve10(deps.homeDir ?? homedir3());
+  const systemdUnitFile = join26(home, ".config", "systemd", "user", LOCAL_NODE_SYSTEMD_UNIT);
+  const launchdPlistFile = join26(home, "Library", "LaunchAgents", `${LOCAL_NODE_LAUNCHD_LABEL}.plist`);
+  if (platform === "darwin") {
+    return { platform, manager: "launchd-user", systemdUnitFile, launchdPlistFile };
+  }
+  const run2 = deps.run ?? defaultCommandRunner;
+  const probe = run2(["systemctl", "--user", "show-environment"]);
+  const manager = probe.status === 0 ? "systemd-user" : "detached-pid";
+  return { platform, manager, systemdUnitFile, launchdPlistFile };
+}
+function defaultSpawnDetached(command, args, options) {
+  const flags = fsConstants10.O_CREAT | fsConstants10.O_APPEND | fsConstants10.O_WRONLY | (fsConstants10.O_NOFOLLOW ?? 0);
+  const outFd = openSync4(options.outLog, flags, 384);
+  const errFd = openSync4(options.errLog, flags, 384);
+  try {
+    const child = spawn3(command, [...args], {
+      cwd: options.cwd,
+      env: options.env,
+      detached: true,
+      stdio: ["ignore", outFd, errFd]
+    });
+    child.unref();
+    return { pid: child.pid };
+  } finally {
+    closeSync4(outFd);
+    closeSync4(errFd);
+  }
+}
+function defaultIsPidAlive(pid) {
+  return isProcessRunning(pid);
+}
+function defaultReadPidCmdline(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (process.platform === "linux") {
+    try {
+      const raw = readFileSync3(`/proc/${pid}/cmdline`);
+      return raw.toString("utf8").replace(/\0+/g, " ").trim();
+    } catch {
+      return null;
+    }
+  }
+  const res = spawnSync3("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8" });
+  return res.status === 0 ? (res.stdout ?? "").trim() : null;
+}
+function readPidRecord(pidFile) {
+  try {
+    const info = lstatSync4(pidFile);
+    if (info.isSymbolicLink() || !info.isFile()) return null;
+    const parsed = JSON.parse(readFileSync3(pidFile, "utf8"));
+    if (typeof parsed.pid === "number" && Number.isInteger(parsed.pid) && parsed.pid > 0) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+function removeFileIfExists(path) {
+  try {
+    unlinkSync3(path);
+    return true;
+  } catch (error) {
+    if (error?.code === "ENOENT") return false;
+    throw error;
+  }
+}
+function isMatchingProcess(pid, expectedMarkers, deps, requiredMarker) {
+  const isAlive = deps.isPidAlive ?? defaultIsPidAlive;
+  if (!isAlive(pid)) return false;
+  const readCmdline = deps.readPidCmdline ?? defaultReadPidCmdline;
+  const cmdline = readCmdline(pid);
+  if (cmdline === null) return false;
+  if (requiredMarker && requiredMarker.length > 0 && !cmdline.includes(requiredMarker)) {
+    return false;
+  }
+  return expectedMarkers.some((marker) => marker.length > 0 && cmdline.includes(marker));
+}
+async function stopPidSafely(pidFile, expectedMarkers, deps, requiredMarker) {
+  const record5 = readPidRecord(pidFile);
+  if (!record5) {
+    removeFileIfExists(pidFile);
+    return false;
+  }
+  const sendSignal = deps.sendSignal ?? ((pid, sig) => process.kill(pid, sig));
+  const isAlive = deps.isPidAlive ?? defaultIsPidAlive;
+  if (!isMatchingProcess(record5.pid, expectedMarkers, deps, requiredMarker)) {
+    removeFileIfExists(pidFile);
+    return false;
+  }
+  try {
+    sendSignal(record5.pid, "SIGTERM");
+  } catch (error) {
+    if (error?.code === "ESRCH") {
+      removeFileIfExists(pidFile);
+      return false;
+    }
+    throw error;
+  }
+  const deadline = Date.now() + 5e3;
+  while (Date.now() < deadline && isAlive(record5.pid)) {
+    await new Promise((resolve23) => setTimeout(resolve23, 100));
+  }
+  if (isAlive(record5.pid) && isMatchingProcess(record5.pid, expectedMarkers, deps, requiredMarker)) {
+    try {
+      sendSignal(record5.pid, "SIGKILL");
+    } catch {
+    }
+  }
+  removeFileIfExists(pidFile);
+  return true;
+}
+function ensureServiceTargetDir(filePath, home) {
+  const dir = dirname14(filePath);
+  assertNoSymlinkPath(dir, home);
+  mkdirSync4(dir, { recursive: true, mode: 448 });
+  assertNoSymlinkPath(filePath, dir);
+}
+function runChecked(run2, argv, envFile, ignoreFailure = false) {
+  const res = run2(argv);
+  const stdout = res.stdout ?? "";
+  const stderr2 = res.stderr ?? "";
+  if (!ignoreFailure && res.status !== 0) {
+    const detail = redactSecret(stderr2.trim() || stdout.trim() || `exit ${res.status}`, envFile);
+    throw new CLIError("SERVICE_COMMAND_FAILED", `Command failed (${argv[0]}): ${detail}`, ExitCode.NODE_ERROR);
+  }
+  return { status: res.status, stdout, stderr: stderr2 };
+}
+function launchDetachedNode(paths, binaryPath, port, deps) {
+  const existing = readPidRecord(paths.pidFile);
+  if (existing && isMatchingProcess(existing.pid, [NODE_BINARY_NAME, binaryPath], deps, paths.configFile)) {
+    return existing.pid;
+  }
+  removeFileIfExists(paths.pidFile);
+  ensurePrivateLogFile(paths.logsDir, paths.stdoutLog, paths.osHome);
+  ensurePrivateLogFile(paths.logsDir, paths.stderrLog, paths.osHome);
+  const sanitizedEnv = {};
+  for (const [key, value4] of Object.entries(process.env)) {
+    if (value4 === void 0) continue;
+    if (key.startsWith("TINYCLOUD_") || key.startsWith("ROCKET_")) continue;
+    sanitizedEnv[key] = value4;
+  }
+  const secretEnv = readNodeSecretEnvForSpawn(paths.envFile);
+  const spawnFn = deps.spawnDetached ?? defaultSpawnDetached;
+  const { pid } = spawnFn(binaryPath, ["serve", "--config", paths.configFile], {
+    cwd: paths.dataDir,
+    env: {
+      ...sanitizedEnv,
+      ...secretEnv
+    },
+    outLog: paths.stdoutLog,
+    errLog: paths.stderrLog
+  });
+  if (typeof pid === "number" && Number.isInteger(pid) && pid > 0) {
+    writePrivateFileAtomic(
+      paths.pidFile,
+      JSON.stringify({ pid, startedAt: (/* @__PURE__ */ new Date()).toISOString(), binaryPath, port }, null, 2) + "\n",
+      384
+    );
+  }
+  return pid;
+}
+async function installLocalNodeService(options) {
+  const deps = options.deps ?? {};
+  const paths = options.paths ?? resolveLocalNodePaths({ homeDir: deps.homeDir });
+  const port = options.port ?? NODE_SERVICE_DEFAULT_PORT;
+  const binaryPath = assertAbsoluteCleanPath(options.binaryPath, "tinycloud-node binary");
+  const run2 = deps.run ?? defaultCommandRunner;
+  const uid = deps.uid ?? process.getuid?.() ?? 0;
+  ensureLocalNodeDirs(paths);
+  ensurePrivateLogFile(paths.logsDir, paths.stdoutLog, paths.osHome);
+  ensurePrivateLogFile(paths.logsDir, paths.stderrLog, paths.osHome);
+  const prevState = readLocalNodeState(paths.stateFile);
+  const detected = detectServiceManager({ ...deps, homeDir: paths.osHome });
+  let systemdUnitWritten = false;
+  let launchdPlistWritten = false;
+  let serviceFile;
+  let serviceUnit;
+  if (detected.platform === "linux") {
+    serviceUnit = LOCAL_NODE_SYSTEMD_UNIT;
+    serviceFile = detected.systemdUnitFile;
+    ensureServiceTargetDir(serviceFile, paths.osHome);
+    const unitContent = renderLocalNodeSystemdUnit({
+      binaryPath,
+      configFile: paths.configFile,
+      envFile: paths.envFile,
+      dataDir: paths.dataDir,
+      stdoutLog: paths.stdoutLog,
+      stderrLog: paths.stderrLog
+    });
+    writePrivateFileAtomic(serviceFile, unitContent, 384);
+    systemdUnitWritten = true;
+    if (detected.manager === "systemd-user") {
+      runChecked(run2, ["systemctl", "--user", "daemon-reload"], paths.envFile);
+      runChecked(
+        run2,
+        ["systemctl", "--user", "enable", ...options.start === false ? [] : ["--now"], LOCAL_NODE_SYSTEMD_UNIT],
+        paths.envFile
+      );
+      if (options.start !== false) {
+        runChecked(run2, ["systemctl", "--user", "restart", LOCAL_NODE_SYSTEMD_UNIT], paths.envFile);
+      }
+    } else if (options.start !== false) {
+      await stopPidSafely(
+        paths.pidFile,
+        [NODE_BINARY_NAME, prevState?.binaryPath ?? "", binaryPath],
+        deps,
+        paths.configFile
+      );
+      launchDetachedNode(paths, binaryPath, port, deps);
+    }
+  } else {
+    serviceUnit = LOCAL_NODE_LAUNCHD_LABEL;
+    serviceFile = detected.launchdPlistFile;
+    assertNoSymlinkPath(paths.launchWrapper, paths.root);
+    const wrapper = renderMacosLaunchWrapper({
+      binaryPath,
+      configFile: paths.configFile,
+      envFile: paths.envFile
+    });
+    writePrivateFileAtomic(paths.launchWrapper, wrapper, 448);
+    chmodSync4(paths.launchWrapper, 448);
+    ensureServiceTargetDir(serviceFile, paths.osHome);
+    const plist = renderLocalNodeLaunchdPlist({
+      wrapperPath: paths.launchWrapper,
+      dataDir: paths.dataDir,
+      stdoutLog: paths.stdoutLog,
+      stderrLog: paths.stderrLog
+    });
+    writePrivateFileAtomic(serviceFile, plist, 384);
+    launchdPlistWritten = true;
+    const domain = `gui/${uid}`;
+    runChecked(run2, ["launchctl", "bootout", `${domain}/${LOCAL_NODE_LAUNCHD_LABEL}`], paths.envFile, true);
+    if (options.start !== false) {
+      runChecked(run2, ["launchctl", "bootstrap", domain, serviceFile], paths.envFile);
+    }
+  }
+  const nextState = {
+    version: 1,
+    binaryPath,
+    host: NODE_SERVICE_DEFAULT_HOST,
+    port,
+    url: `http://${NODE_SERVICE_DEFAULT_HOST}:${port}`,
+    dataDir: paths.dataDir,
+    configFile: paths.configFile,
+    envFile: paths.envFile,
+    ...prevState?.nodeDid ? { nodeDid: prevState.nodeDid } : {},
+    ...prevState?.nodeVersion ? { nodeVersion: prevState.nodeVersion } : {},
+    serviceManager: detected.manager,
+    serviceUnit,
+    serviceFile,
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    ...prevState?.remote !== void 0 ? { remote: prevState.remote } : {}
+  };
+  writeLocalNodeState(paths.stateFile, nextState);
+  const status = getLocalNodeServiceStatus({ paths, deps });
+  return {
+    ...status,
+    action: "install",
+    systemdUnitWritten,
+    launchdPlistWritten
+  };
+}
+function getLocalNodeServiceStatus(options = {}) {
+  const deps = options.deps ?? {};
+  const paths = options.paths ?? resolveLocalNodePaths({ homeDir: deps.homeDir });
+  const run2 = deps.run ?? defaultCommandRunner;
+  const uid = deps.uid ?? process.getuid?.() ?? 0;
+  const detected = detectServiceManager({ ...deps, homeDir: paths.osHome });
+  const state2 = readLocalNodeState(paths.stateFile);
+  const manager = state2?.serviceManager ?? detected.manager;
+  const serviceUnit = detected.platform === "linux" ? LOCAL_NODE_SYSTEMD_UNIT : LOCAL_NODE_LAUNCHD_LABEL;
+  const serviceFile = detected.platform === "linux" ? detected.systemdUnitFile : detected.launchdPlistFile;
+  const installed = existsSync3(serviceFile) && existsSync3(paths.configFile) && existsSync3(paths.envFile);
+  let running = false;
+  let pid = null;
+  let activeState = installed ? "inactive" : "not-installed";
+  let lingerEnabled = null;
+  let lingerNotice;
+  if (manager === "systemd-user") {
+    const res = run2(["systemctl", "--user", "show", LOCAL_NODE_SYSTEMD_UNIT, "--property=ActiveState,MainPID", "--value"]);
+    const lines = (res.stdout ?? "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    if (res.status === 0 && lines.length > 0) {
+      activeState = lines[0] || activeState;
+      const parsedPid = Number(lines[1]);
+      pid = Number.isInteger(parsedPid) && parsedPid > 0 ? parsedPid : null;
+      running = activeState === "active";
+    }
+    lingerEnabled = deps.checkLinger ? deps.checkLinger() : checkLinuxLinger({ run: run2 });
+    if (lingerEnabled === false) {
+      lingerNotice = linuxLingerNotice();
+    }
+  } else if (manager === "launchd-user") {
+    const res = run2(["launchctl", "print", `gui/${uid}/${LOCAL_NODE_LAUNCHD_LABEL}`]);
+    const stdout = res.stdout ?? "";
+    if (res.status === 0) {
+      const pidMatch = /\bpid\s*=\s*(\d+)/.exec(stdout);
+      const parsedPid = pidMatch ? Number(pidMatch[1]) : NaN;
+      pid = Number.isInteger(parsedPid) && parsedPid > 0 ? parsedPid : null;
+      running = /state\s*=\s*running/.test(stdout) || pid !== null;
+      activeState = running ? "running" : "loaded";
+    }
+  } else {
+    const record5 = readPidRecord(paths.pidFile);
+    if (record5 && isMatchingProcess(record5.pid, [NODE_BINARY_NAME, state2?.binaryPath ?? ""], deps, paths.configFile)) {
+      pid = record5.pid;
+      running = true;
+      activeState = "running";
+    } else if (existsSync3(paths.configFile) && existsSync3(paths.envFile)) {
+      activeState = "stopped";
+    }
+  }
+  return {
+    installed,
+    running,
+    serviceManager: manager,
+    serviceUnit,
+    serviceFile,
+    pid,
+    activeState,
+    lingerEnabled,
+    ...lingerNotice ? { lingerNotice } : {},
+    ...state2?.binaryPath ? { binaryPath: state2.binaryPath } : {},
+    ...state2?.url ? { url: state2.url } : {},
+    ...state2?.nodeDid ? { nodeDid: state2.nodeDid } : {}
+  };
+}
+async function startLocalNodeService(options = {}) {
+  const deps = options.deps ?? {};
+  const paths = options.paths ?? resolveLocalNodePaths({ homeDir: deps.homeDir });
+  const state2 = readLocalNodeState(paths.stateFile);
+  const binaryPath = options.binaryPath ?? state2?.binaryPath;
+  if (!binaryPath) {
+    throw new CLIError(
+      "LOCAL_NODE_NOT_CONFIGURED",
+      "Local tinycloud-node is not configured yet. Run `tinycloud setup` first.",
+      ExitCode.NOT_FOUND
+    );
+  }
+  if (!existsSync3(paths.configFile) || !existsSync3(paths.envFile)) {
+    throw new CLIError(
+      "LOCAL_NODE_NOT_CONFIGURED",
+      "Local tinycloud-node config or secret file is missing. Run `tinycloud setup` first.",
+      ExitCode.NOT_FOUND
+    );
+  }
+  const run2 = deps.run ?? defaultCommandRunner;
+  const uid = deps.uid ?? process.getuid?.() ?? 0;
+  const port = options.port ?? state2?.port ?? NODE_SERVICE_DEFAULT_PORT;
+  const detected = detectServiceManager({ ...deps, homeDir: paths.osHome });
+  const manager = state2?.serviceManager ?? detected.manager;
+  if (manager === "systemd-user") {
+    if (!existsSync3(detected.systemdUnitFile)) {
+      return installLocalNodeService({ paths, binaryPath, port, start: true, deps });
+    }
+    runChecked(run2, ["systemctl", "--user", "start", LOCAL_NODE_SYSTEMD_UNIT], paths.envFile);
+  } else if (manager === "launchd-user") {
+    if (!existsSync3(detected.launchdPlistFile)) {
+      return installLocalNodeService({ paths, binaryPath, port, start: true, deps });
+    }
+    const domain = `gui/${uid}`;
+    const print = run2(["launchctl", "print", `${domain}/${LOCAL_NODE_LAUNCHD_LABEL}`]);
+    if (print.status !== 0) {
+      runChecked(run2, ["launchctl", "bootstrap", domain, detected.launchdPlistFile], paths.envFile);
+    } else {
+      runChecked(run2, ["launchctl", "kickstart", "-k", `${domain}/${LOCAL_NODE_LAUNCHD_LABEL}`], paths.envFile);
+    }
+  } else {
+    launchDetachedNode(paths, binaryPath, port, deps);
+  }
+  const status = getLocalNodeServiceStatus({ paths, deps });
+  return {
+    ...status,
+    action: "start",
+    systemdUnitWritten: existsSync3(detected.systemdUnitFile),
+    launchdPlistWritten: existsSync3(detected.launchdPlistFile)
+  };
+}
+async function stopLocalNodeService(options = {}) {
+  const deps = options.deps ?? {};
+  const paths = options.paths ?? resolveLocalNodePaths({ homeDir: deps.homeDir });
+  const state2 = readLocalNodeState(paths.stateFile);
+  const run2 = deps.run ?? defaultCommandRunner;
+  const uid = deps.uid ?? process.getuid?.() ?? 0;
+  const detected = detectServiceManager({ ...deps, homeDir: paths.osHome });
+  const manager = state2?.serviceManager ?? detected.manager;
+  if (manager === "systemd-user") {
+    runChecked(run2, ["systemctl", "--user", "stop", LOCAL_NODE_SYSTEMD_UNIT], paths.envFile, true);
+  } else if (manager === "launchd-user") {
+    runChecked(run2, ["launchctl", "bootout", `gui/${uid}/${LOCAL_NODE_LAUNCHD_LABEL}`], paths.envFile, true);
+  } else {
+    await stopPidSafely(paths.pidFile, [NODE_BINARY_NAME, state2?.binaryPath ?? ""], deps, paths.configFile);
+  }
+  const status = getLocalNodeServiceStatus({ paths, deps });
+  return {
+    ...status,
+    action: "stop",
+    systemdUnitWritten: existsSync3(detected.systemdUnitFile),
+    launchdPlistWritten: existsSync3(detected.launchdPlistFile)
+  };
+}
+async function restartLocalNodeService(options = {}) {
+  const deps = options.deps ?? {};
+  const paths = options.paths ?? resolveLocalNodePaths({ homeDir: deps.homeDir });
+  const state2 = readLocalNodeState(paths.stateFile);
+  const detected = detectServiceManager({ ...deps, homeDir: paths.osHome });
+  const manager = state2?.serviceManager ?? detected.manager;
+  const run2 = deps.run ?? defaultCommandRunner;
+  const uid = deps.uid ?? process.getuid?.() ?? 0;
+  if (manager === "systemd-user") {
+    if (!existsSync3(detected.systemdUnitFile)) {
+      return startLocalNodeService(options);
+    }
+    runChecked(run2, ["systemctl", "--user", "restart", LOCAL_NODE_SYSTEMD_UNIT], paths.envFile);
+    const status = getLocalNodeServiceStatus({ paths, deps });
+    return {
+      ...status,
+      action: "restart",
+      systemdUnitWritten: true,
+      launchdPlistWritten: false
+    };
+  }
+  if (manager === "launchd-user") {
+    if (!existsSync3(detected.launchdPlistFile)) {
+      return startLocalNodeService(options);
+    }
+    const domain = `gui/${uid}`;
+    const print = run2(["launchctl", "print", `${domain}/${LOCAL_NODE_LAUNCHD_LABEL}`]);
+    if (print.status !== 0) {
+      runChecked(run2, ["launchctl", "bootstrap", domain, detected.launchdPlistFile], paths.envFile);
+    } else {
+      runChecked(run2, ["launchctl", "kickstart", "-k", `${domain}/${LOCAL_NODE_LAUNCHD_LABEL}`], paths.envFile);
+    }
+    const status = getLocalNodeServiceStatus({ paths, deps });
+    return {
+      ...status,
+      action: "restart",
+      systemdUnitWritten: false,
+      launchdPlistWritten: true
+    };
+  }
+  await stopLocalNodeService({ paths, deps });
+  const started = await startLocalNodeService(options);
+  return { ...started, action: "restart" };
+}
+async function uninstallLocalNodeService(options = {}) {
+  const deps = options.deps ?? {};
+  const paths = options.paths ?? resolveLocalNodePaths({ homeDir: deps.homeDir });
+  const state2 = readLocalNodeState(paths.stateFile);
+  const run2 = deps.run ?? defaultCommandRunner;
+  const uid = deps.uid ?? process.getuid?.() ?? 0;
+  const detected = detectServiceManager({ ...deps, homeDir: paths.osHome });
+  await stopPidSafely(paths.pidFile, [NODE_BINARY_NAME, state2?.binaryPath ?? ""], deps, paths.configFile);
+  if (detected.platform === "linux") {
+    if (detected.manager === "systemd-user") {
+      runChecked(run2, ["systemctl", "--user", "disable", "--now", LOCAL_NODE_SYSTEMD_UNIT], paths.envFile, true);
+      runChecked(run2, ["systemctl", "--user", "daemon-reload"], paths.envFile, true);
+      runChecked(run2, ["systemctl", "--user", "reset-failed", LOCAL_NODE_SYSTEMD_UNIT], paths.envFile, true);
+    }
+    removeFileIfExists(detected.systemdUnitFile);
+  } else {
+    runChecked(run2, ["launchctl", "bootout", `gui/${uid}/${LOCAL_NODE_LAUNCHD_LABEL}`], paths.envFile, true);
+    removeFileIfExists(detected.launchdPlistFile);
+    removeFileIfExists(paths.launchWrapper);
+  }
+  const status = getLocalNodeServiceStatus({ paths, deps });
+  return {
+    ...status,
+    installed: false,
+    action: "uninstall",
+    systemdUnitWritten: false,
+    launchdPlistWritten: false
+  };
+}
+function readLocalNodeLogs(paths, lines = 50) {
+  const count = Number.isInteger(lines) && lines > 0 ? Math.min(lines, 1e3) : 50;
+  const tailFile = (filePath) => {
+    try {
+      const info = lstatSync4(filePath);
+      if (info.isSymbolicLink() || !info.isFile()) return [];
+      const raw = readFileSync3(filePath, "utf8");
+      const redacted = redactSecret(raw, paths.envFile);
+      const allLines = redacted.split(/\r?\n/);
+      if (allLines.length > 0 && allLines[allLines.length - 1] === "") allLines.pop();
+      return allLines.slice(-count);
+    } catch {
+      return [];
+    }
+  };
+  return {
+    stdout: tailFile(paths.stdoutLog),
+    stderr: tailFile(paths.stderrLog)
+  };
+}
+
+// src/lib/node-remote.ts
+var TUNNEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+var HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+var TRYCLOUDFLARE_URL_RE = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
+function resolveOnPath(name, env, extraCandidates) {
+  const dirs = (env.PATH ?? "/usr/local/bin:/usr/bin:/bin").split(":").filter(Boolean);
+  for (const dir of dirs) {
+    const candidate = join27(dir, name);
+    if (isExecutableFile(candidate)) return resolve11(candidate);
+  }
+  for (const candidate of extraCandidates) {
+    if (isExecutableFile(candidate)) return resolve11(candidate);
+  }
+  return null;
+}
+function findTailscaleBinary(platform = process.platform === "darwin" ? "darwin" : "linux", env = process.env) {
+  const extra = platform === "darwin" ? ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"] : ["/usr/bin/tailscale", "/usr/local/bin/tailscale"];
+  return resolveOnPath("tailscale", env, extra);
+}
+function findCloudflaredBinary(env = process.env) {
+  return resolveOnPath("cloudflared", env, [
+    "/opt/homebrew/bin/cloudflared",
+    "/usr/local/bin/cloudflared",
+    "/usr/bin/cloudflared"
+  ]);
+}
+function defaultSpawnCloudflared(options) {
+  const flags = fsConstants11.O_CREAT | fsConstants11.O_APPEND | fsConstants11.O_WRONLY | (fsConstants11.O_NOFOLLOW ?? 0);
+  const outFd = openSync5(options.logFile, flags, 384);
+  try {
+    const child = spawn4(options.binaryPath, [...options.args], {
+      cwd: options.cwd,
+      detached: true,
+      stdio: ["ignore", outFd, outFd]
+    });
+    child.unref();
+    return { pid: child.pid };
+  } finally {
+    closeSync5(outFd);
+  }
+}
+function readRemotePid(pidFile) {
+  try {
+    const info = lstatSync5(pidFile);
+    if (info.isSymbolicLink() || !info.isFile()) return null;
+    const parsed = JSON.parse(readFileSync4(pidFile, "utf8"));
+    if (typeof parsed.pid === "number" && Number.isInteger(parsed.pid) && parsed.pid > 0) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+function stopRemotePid(pidFile, deps) {
+  const record5 = readRemotePid(pidFile);
+  if (!record5) {
+    try {
+      unlinkSync4(pidFile);
+    } catch {
+    }
+    return false;
+  }
+  const isAlive = deps.isPidAlive ?? defaultIsPidAlive;
+  const readCmd = deps.readPidCmdline ?? defaultReadPidCmdline;
+  const sendSignal = deps.sendSignal ?? ((pid, sig) => process.kill(pid, sig));
+  if (isAlive(record5.pid)) {
+    const cmd = readCmd(record5.pid);
+    if (cmd && cmd.includes("cloudflared")) {
+      try {
+        sendSignal(record5.pid, "SIGTERM");
+      } catch {
+      }
+    }
+  }
+  try {
+    unlinkSync4(pidFile);
+  } catch {
+  }
+  return true;
+}
+function renderCloudflaredConfigYaml(options) {
+  const tunnelName = assertCleanValue(options.tunnelName, "--tunnel-name");
+  if (!TUNNEL_NAME_RE.test(tunnelName)) {
+    throw new CLIError("INVALID_INPUT", "--tunnel-name may contain only letters, numbers, '.', '_' and '-'", ExitCode.USAGE_ERROR);
+  }
+  const port = validateLocalPort(options.port);
+  let host;
+  if (options.hostname !== void 0) {
+    host = assertCleanValue(options.hostname, "--hostname");
+    if (!HOSTNAME_RE.test(host)) {
+      throw new CLIError("INVALID_INPUT", `--hostname is not a valid DNS hostname: ${host}`, ExitCode.USAGE_ERROR);
+    }
+  }
+  const lines = [`tunnel: ${tunnelName}`, "ingress:"];
+  if (host !== void 0) {
+    lines.push(`  - hostname: ${host}`, `    service: http://127.0.0.1:${port}`, "  - service: http_status:404");
+  } else {
+    lines.push(`  - service: http://127.0.0.1:${port}`);
+  }
+  lines.push("");
+  return lines.join("\n");
+}
+function updateRemoteState(paths, remote) {
+  const existing = readLocalNodeState(paths.stateFile);
+  if (!existing) return;
+  writeLocalNodeState(paths.stateFile, {
+    ...existing,
+    remote,
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  });
+}
+function parseTailscaleServeTargets(stdout) {
+  return stdout;
+}
+async function enableTailscaleRemote(options) {
+  const deps = options.deps ?? {};
+  const env = deps.env ?? process.env;
+  const platform = deps.platform ?? (process.platform === "darwin" ? "darwin" : "linux");
+  const paths = options.paths ?? resolveLocalNodePaths();
+  const state2 = readLocalNodeState(paths.stateFile);
+  const port = options.port ?? state2?.port ?? NODE_SERVICE_DEFAULT_PORT;
+  const target = `http://127.0.0.1:${port}`;
+  const run2 = deps.run ?? defaultCommandRunner;
+  const tsBin = findTailscaleBinary(platform, env);
+  if (!tsBin) {
+    throw new CLIError(
+      "TAILSCALE_NOT_FOUND",
+      "Tailscale CLI not found on this machine.",
+      ExitCode.NOT_FOUND,
+      { hint: "Install Tailscale (https://tailscale.com/download) and run `tailscale up` first." }
+    );
+  }
+  const statusRes = run2([tsBin, "status", "--json"]);
+  if (statusRes.status !== 0) {
+    throw new CLIError(
+      "TAILSCALE_NOT_READY",
+      `Tailscale is not ready: ${(statusRes.stderr || statusRes.stdout || `exit ${statusRes.status}`).trim()}`,
+      ExitCode.ERROR,
+      { hint: "Start Tailscale and authenticate with `tailscale up`." }
+    );
+  }
+  let parsedStatus;
+  try {
+    parsedStatus = JSON.parse(statusRes.stdout ?? "{}");
+  } catch {
+    throw new CLIError("TAILSCALE_NOT_READY", "Unable to parse `tailscale status --json` output.", ExitCode.ERROR);
+  }
+  if (parsedStatus.BackendState !== "Running") {
+    throw new CLIError(
+      "TAILSCALE_NOT_READY",
+      `Tailscale backend state is ${String(parsedStatus.BackendState ?? "unknown")} (expected Running).`,
+      ExitCode.ERROR,
+      { hint: "Run: tailscale up" }
+    );
+  }
+  const rawDns = typeof parsedStatus.Self?.DNSName === "string" ? parsedStatus.Self.DNSName : "";
+  const dnsName = rawDns.replace(/\.+$/, "");
+  if (!dnsName) {
+    throw new CLIError(
+      "TAILSCALE_MAGICDNS_REQUIRED",
+      "Tailscale Self.DNSName is empty; MagicDNS must be enabled to serve tailnet HTTPS.",
+      ExitCode.ERROR,
+      { hint: "Enable MagicDNS and HTTPS certificates in your Tailscale admin console DNS settings." }
+    );
+  }
+  const certDomains = Array.isArray(parsedStatus.CertDomains) ? parsedStatus.CertDomains : [];
+  if (certDomains.length === 0) {
+    throw new CLIError(
+      "TAILSCALE_HTTPS_REQUIRED",
+      "Tailscale HTTPS certificates are not enabled on this tailnet.",
+      ExitCode.ERROR,
+      { hint: "Enable MagicDNS and HTTPS Certificates in Tailscale Admin -> DNS settings." }
+    );
+  }
+  const serveRes = run2([tsBin, "serve", "--bg", target]);
+  if (serveRes.status !== 0) {
+    const msg = (serveRes.stderr || serveRes.stdout || `exit ${serveRes.status}`).trim();
+    if (/operator|permission|access denied/i.test(msg)) {
+      throw new CLIError(
+        "TAILSCALE_OPERATOR_REQUIRED",
+        `Tailscale denied permission to configure serve: ${msg}`,
+        ExitCode.PERMISSION_DENIED,
+        { hint: `Run: sudo tailscale set --operator=${env.USER || "$USER"}` }
+      );
+    }
+    throw new CLIError("TAILSCALE_SERVE_FAILED", `tailscale serve failed: ${msg}`, ExitCode.ERROR);
+  }
+  const serveStatusRes = run2([tsBin, "serve", "status", "--json"]);
+  if (serveStatusRes.status !== 0 || !parseTailscaleServeTargets(serveStatusRes.stdout ?? "").includes(`127.0.0.1:${port}`)) {
+    throw new CLIError(
+      "TAILSCALE_SERVE_FAILED",
+      `tailscale serve status did not confirm proxy to ${target}.`,
+      ExitCode.ERROR
+    );
+  }
+  const url = `https://${dnsName}`;
+  updateRemoteState(paths, {
+    provider: "tailscale",
+    mode: "tailscale-serve",
+    url,
+    target,
+    enabledAt: (/* @__PURE__ */ new Date()).toISOString()
+  });
+  return {
+    enabled: true,
+    active: true,
+    provider: "tailscale",
+    mode: "tailscale-serve",
+    url,
+    target
+  };
+}
+async function enableCloudflareRemote(options) {
+  const deps = options.deps ?? {};
+  const env = deps.env ?? process.env;
+  const paths = options.paths ?? resolveLocalNodePaths();
+  const state2 = readLocalNodeState(paths.stateFile);
+  const port = validateLocalPort(options.port ?? state2?.port ?? NODE_SERVICE_DEFAULT_PORT);
+  const target = `http://127.0.0.1:${port}`;
+  const run2 = deps.run ?? defaultCommandRunner;
+  if (options.tunnelName) {
+    const tunnelName = assertCleanValue(options.tunnelName, "--tunnel-name");
+    const yaml = renderCloudflaredConfigYaml({
+      tunnelName,
+      hostname: options.hostname,
+      port
+    });
+    const cfBin2 = findCloudflaredBinary(env);
+    if (!cfBin2) {
+      throw new CLIError(
+        "CLOUDFLARED_NOT_FOUND",
+        "cloudflared CLI is not installed on this machine.",
+        ExitCode.NOT_FOUND,
+        {
+          hint: "Install cloudflared first (macOS: `brew install cloudflared`; Linux: install from https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)."
+        }
+      );
+    }
+    const infoRes = run2([cfBin2, "tunnel", "info", tunnelName]);
+    if (infoRes.status !== 0) {
+      throw new CLIError(
+        "CLOUDFLARE_TUNNEL_NOT_FOUND",
+        `Cloudflare tunnel "${tunnelName}" was not found or cloudflared is not logged in.`,
+        ExitCode.NOT_FOUND,
+        { hint: `Run: cloudflared tunnel login && cloudflared tunnel create ${tunnelName}` }
+      );
+    }
+    stopRemotePid(paths.remotePidFile, deps);
+    ensurePrivateLogFile(paths.logsDir, paths.remoteLog, paths.osHome);
+    assertNoSymlinkPath(paths.remoteDir, paths.root);
+    assertNoSymlinkPath(paths.cloudflaredConfig, paths.remoteDir);
+    writePrivateFileAtomic(paths.cloudflaredConfig, yaml, 384);
+    const spawnCf2 = deps.spawnCloudflared ?? defaultSpawnCloudflared;
+    const { pid: pid2 } = spawnCf2({
+      binaryPath: cfBin2,
+      args: ["tunnel", "--no-autoupdate", "--config", paths.cloudflaredConfig, "run", tunnelName],
+      cwd: paths.remoteDir,
+      logFile: paths.remoteLog
+    });
+    if (typeof pid2 === "number" && Number.isInteger(pid2) && pid2 > 0) {
+      writePrivateFileAtomic(
+        paths.remotePidFile,
+        JSON.stringify({ pid: pid2, startedAt: (/* @__PURE__ */ new Date()).toISOString(), provider: "cloudflare", mode: "cloudflared-named" }, null, 2) + "\n",
+        384
+      );
+    }
+    const url2 = options.hostname ? `https://${options.hostname}` : `tunnel://${tunnelName}`;
+    updateRemoteState(paths, {
+      provider: "cloudflare",
+      mode: "cloudflared-named",
+      url: url2,
+      target,
+      tunnelName,
+      ...options.hostname ? { hostname: options.hostname } : {},
+      enabledAt: (/* @__PURE__ */ new Date()).toISOString()
+    });
+    return {
+      enabled: true,
+      active: true,
+      provider: "cloudflare",
+      mode: "cloudflared-named",
+      url: url2,
+      target,
+      pid: pid2 ?? null
+    };
+  }
+  const cfBin = findCloudflaredBinary(env);
+  if (!cfBin) {
+    throw new CLIError(
+      "CLOUDFLARED_NOT_FOUND",
+      "cloudflared CLI is not installed on this machine.",
+      ExitCode.NOT_FOUND,
+      {
+        hint: "Install cloudflared first (macOS: `brew install cloudflared`; Linux: install from https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)."
+      }
+    );
+  }
+  stopRemotePid(paths.remotePidFile, deps);
+  ensurePrivateLogFile(paths.logsDir, paths.remoteLog, paths.osHome);
+  const startOffset = existsSync4(paths.remoteLog) ? statSync4(paths.remoteLog).size : 0;
+  const isAlive = deps.isPidAlive ?? defaultIsPidAlive;
+  const spawnCf = deps.spawnCloudflared ?? defaultSpawnCloudflared;
+  const { pid } = spawnCf({
+    binaryPath: cfBin,
+    args: ["tunnel", "--no-autoupdate", "--url", target],
+    cwd: paths.remoteDir,
+    logFile: paths.remoteLog
+  });
+  if (typeof pid === "number" && Number.isInteger(pid) && pid > 0) {
+    writePrivateFileAtomic(
+      paths.remotePidFile,
+      JSON.stringify({ pid, startedAt: (/* @__PURE__ */ new Date()).toISOString(), provider: "cloudflare", mode: "cloudflared-quick" }, null, 2) + "\n",
+      384
+    );
+  }
+  const deadline = Date.now() + (deps.quickTunnelTimeoutMs ?? 2e4);
+  let url = null;
+  while (Date.now() < deadline) {
+    try {
+      const raw = readFileSync4(paths.remoteLog);
+      const slice = raw.length < startOffset ? raw : raw.subarray(startOffset);
+      const match = TRYCLOUDFLARE_URL_RE.exec(slice.toString("utf8"));
+      if (match) {
+        url = match[0];
+        break;
+      }
+    } catch {
+    }
+    if (typeof pid === "number" && Number.isInteger(pid) && pid > 0 && !isAlive(pid)) {
+      stopRemotePid(paths.remotePidFile, deps);
+      throw new CLIError(
+        "CLOUDFLARE_QUICK_TUNNEL_FAILED",
+        "cloudflared quick tunnel exited before emitting a https://<slug>.trycloudflare.com URL.",
+        ExitCode.NODE_ERROR
+      );
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  if (!url) {
+    stopRemotePid(paths.remotePidFile, deps);
+    throw new CLIError(
+      "CLOUDFLARE_QUICK_TUNNEL_TIMEOUT",
+      "cloudflared quick tunnel did not emit a https://<slug>.trycloudflare.com URL in time.",
+      ExitCode.NODE_ERROR
+    );
+  }
+  updateRemoteState(paths, {
+    provider: "cloudflare",
+    mode: "cloudflared-quick",
+    url,
+    target,
+    enabledAt: (/* @__PURE__ */ new Date()).toISOString()
+  });
+  return {
+    enabled: true,
+    active: true,
+    provider: "cloudflare",
+    mode: "cloudflared-quick",
+    url,
+    target,
+    pid: pid ?? null,
+    warning: "Quick tunnel URLs are ephemeral and change on restart. Protect this URL behind Cloudflare Access or a named tunnel."
+  };
+}
+async function enableRemoteAccess(options) {
+  if (options.provider === "tailscale") {
+    return enableTailscaleRemote(options);
+  }
+  if (options.provider === "cloudflare") {
+    return enableCloudflareRemote(options);
+  }
+  throw new CLIError(
+    "INVALID_INPUT",
+    `Unsupported remote provider "${String(options.provider)}". Use "tailscale" or "cloudflare".`,
+    ExitCode.USAGE_ERROR
+  );
+}
+async function disableRemoteAccess(options = {}) {
+  const deps = options.deps ?? {};
+  const paths = options.paths ?? resolveLocalNodePaths();
+  const state2 = readLocalNodeState(paths.stateFile);
+  const run2 = deps.run ?? defaultCommandRunner;
+  const platform = deps.platform ?? (process.platform === "darwin" ? "darwin" : "linux");
+  const env = deps.env ?? process.env;
+  stopRemotePid(paths.remotePidFile, deps);
+  if (state2?.remote?.provider === "tailscale") {
+    const tsBin = findTailscaleBinary(platform, env);
+    if (tsBin) {
+      run2([tsBin, "serve", "--https=443", "off"]);
+    }
+  }
+  updateRemoteState(paths, null);
+  return {
+    enabled: false,
+    active: false,
+    provider: null,
+    mode: null,
+    url: null,
+    target: null
+  };
+}
+async function getRemoteAccessStatus(options = {}) {
+  const deps = options.deps ?? {};
+  const paths = options.paths ?? resolveLocalNodePaths();
+  const state2 = readLocalNodeState(paths.stateFile);
+  const remote = state2?.remote;
+  if (!remote) {
+    return {
+      enabled: false,
+      active: false,
+      provider: null,
+      mode: null,
+      url: null,
+      target: null
+    };
+  }
+  const run2 = deps.run ?? defaultCommandRunner;
+  const platform = deps.platform ?? (process.platform === "darwin" ? "darwin" : "linux");
+  const env = deps.env ?? process.env;
+  if (remote.provider === "tailscale") {
+    const tsBin = findTailscaleBinary(platform, env);
+    let active2 = false;
+    if (tsBin) {
+      const res = run2([tsBin, "serve", "status", "--json"]);
+      active2 = res.status === 0 && (res.stdout ?? "").includes(remote.target.replace(/^https?:\/\//, ""));
+    }
+    return {
+      enabled: true,
+      active: active2,
+      provider: "tailscale",
+      mode: remote.mode,
+      url: remote.url,
+      target: remote.target
+    };
+  }
+  const pidRecord = readRemotePid(paths.remotePidFile);
+  const isAlive = deps.isPidAlive ?? defaultIsPidAlive;
+  const readCmd = deps.readPidCmdline ?? defaultReadPidCmdline;
+  const active = Boolean(pidRecord && isAlive(pidRecord.pid) && readCmd(pidRecord.pid)?.includes("cloudflared"));
+  return {
+    enabled: true,
+    active,
+    provider: "cloudflare",
+    mode: remote.mode,
+    url: remote.url,
+    target: remote.target,
+    pid: active && pidRecord ? pidRecord.pid : null
+  };
+}
+
+// src/lib/node-tray.ts
+init_constants();
+init_errors();
+import { spawn as spawn5, spawnSync as spawnSync4 } from "child_process";
+import { existsSync as existsSync5, mkdirSync as mkdirSync5, statSync as statSync5, unlinkSync as unlinkSync5 } from "fs";
+import { dirname as dirname15, join as join28, resolve as resolve12 } from "path";
+import { fileURLToPath } from "url";
+var TRAY_LAUNCHD_LABEL = "xyz.tinycloud.node.tray";
+var TRAY_DESKTOP_FILE = "tinycloud-node-tray.desktop";
+async function collectTraySnapshot(options = {}) {
+  const paths = options.paths ?? resolveLocalNodePaths({ homeDir: options.serviceDeps?.homeDir });
+  const localState = readLocalNodeState(paths.stateFile);
+  const port = localState?.port ?? NODE_SERVICE_DEFAULT_PORT;
+  const url = localState?.url ?? `http://127.0.0.1:${port}`;
+  const serviceStatus = getLocalNodeServiceStatus({ paths, deps: options.serviceDeps });
+  const probe = await probeNodeHealthAndInfo(url, options.fetchImpl);
+  const storage = measureNodeStorage(localState?.dataDir ?? paths.dataDir);
+  const connected = await inspectConnectedClients(localState?.dataDir ?? paths.dataDir, {
+    profilesDir: paths.profilesDir,
+    port
+  });
+  const remote = await getRemoteAccessStatus({ paths });
+  const state2 = probe.healthy ? "running" : serviceStatus.running ? "degraded" : "stopped";
+  return {
+    state: state2,
+    url,
+    port,
+    nodeDid: probe.nodeId ?? localState?.nodeDid ?? null,
+    nodeVersion: probe.version ?? localState?.nodeVersion ?? null,
+    serviceManager: serviceStatus.serviceManager,
+    pid: serviceStatus.pid,
+    storage,
+    connected,
+    remote,
+    checkedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+function resolveTrayAssetPath(filename) {
+  const here = dirname15(fileURLToPath(import.meta.url));
+  const candidates = [
+    resolve12(here, "../../assets/tray", filename),
+    resolve12(here, "../assets/tray", filename)
+  ];
+  for (const candidate of candidates) {
+    if (existsSync5(candidate)) return candidate;
+  }
+  throw new CLIError("TRAY_ASSET_MISSING", `Tray asset not found: ${filename}`, ExitCode.NOT_FOUND);
+}
+function renderLinuxTrayDesktopEntry(options) {
+  const pythonBin = assertAbsoluteCleanPath(options.pythonBin ?? "/usr/bin/python3", "python3 binary");
+  const trayScript = assertAbsoluteCleanPath(options.trayScript, "linux-tray.py");
+  const cliBin = assertAbsoluteCleanPath(options.cliBin, "tinycloud CLI binary");
+  return [
+    "[Desktop Entry]",
+    "Type=Application",
+    "Version=1.0",
+    "Name=TinyCloud Local Node",
+    "Comment=Local TinyCloud Personal Node Status & Control",
+    `Exec="${pythonBin}" "${trayScript}" --cli "${cliBin}"`,
+    "Terminal=false",
+    "X-GNOME-Autostart-enabled=true",
+    ""
+  ].join("\n");
+}
+function xmlEsc(value4) {
+  assertCleanValue(value4, "plist value");
+  return value4.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function resolveCliBinaryPath(options = {}) {
+  const here = dirname15(fileURLToPath(import.meta.url));
+  const packaged = [resolve12(here, "../../bin/tinycloud"), resolve12(here, "../bin/tinycloud")];
+  for (const candidate of packaged) {
+    if (isExecutableFile(candidate)) return candidate;
+  }
+  const argv1 = options.argv1?.trim();
+  if (argv1) {
+    const resolvedArgv = resolve12(assertCleanValue(argv1, "tinycloud CLI path"));
+    if (isExecutableFile(resolvedArgv)) return resolvedArgv;
+  }
+  const env = options.env ?? process.env;
+  const pathDirs = (env.PATH ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin").split(":").filter(Boolean);
+  for (const dir of [...pathDirs, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]) {
+    const candidate = join28(dir, "tinycloud");
+    if (isExecutableFile(candidate)) return resolve12(candidate);
+  }
+  throw new CLIError(
+    "CLI_BINARY_NOT_FOUND",
+    "Could not locate an executable tinycloud CLI binary.",
+    ExitCode.NOT_FOUND
+  );
+}
+function buildSanitizedLaunchdPath(cliBin, env) {
+  const rawSegments = [
+    dirname15(process.execPath),
+    dirname15(cliBin),
+    ...env.PATH ? env.PATH.split(":") : [],
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin"
+  ];
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const seg of rawSegments) {
+    const trimmed = seg.trim();
+    if (!trimmed || /[\0\r\n]/.test(trimmed)) continue;
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out.join(":");
+}
+function renderMacosTrayLaunchdPlist(options) {
+  const menubarBinary = assertAbsoluteCleanPath(options.menubarBinary, "tinycloud-node-menubar");
+  const cliBin = assertAbsoluteCleanPath(options.cliBin, "tinycloud CLI binary");
+  const logFile = assertAbsoluteCleanPath(options.logFile, "tray log");
+  const pathEnv = buildSanitizedLaunchdPath(cliBin, options.env ?? process.env);
+  const tcHome = options.tcHome ? assertAbsoluteCleanPath(options.tcHome, "TC_HOME") : void 0;
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0">',
+    "<dict>",
+    "  <key>Label</key>",
+    `  <string>${TRAY_LAUNCHD_LABEL}</string>`,
+    "  <key>ProgramArguments</key>",
+    "  <array>",
+    `    <string>${xmlEsc(menubarBinary)}</string>`,
+    "    <string>--cli</string>",
+    `    <string>${xmlEsc(cliBin)}</string>`,
+    "  </array>",
+    "  <key>EnvironmentVariables</key>",
+    "  <dict>",
+    "    <key>PATH</key>",
+    `    <string>${xmlEsc(pathEnv)}</string>`,
+    ...tcHome ? ["    <key>TC_HOME</key>", `    <string>${xmlEsc(tcHome)}</string>`] : [],
+    "  </dict>",
+    "  <key>LimitLoadToSessionType</key>",
+    "  <string>Aqua</string>",
+    "  <key>RunAtLoad</key>",
+    "  <true/>",
+    "  <key>KeepAlive</key>",
+    "  <true/>",
+    "  <key>StandardOutPath</key>",
+    `  <string>${xmlEsc(logFile)}</string>`,
+    "  <key>StandardErrorPath</key>",
+    `  <string>${xmlEsc(logFile)}</string>`,
+    "</dict>",
+    "</plist>",
+    ""
+  ].join("\n");
+}
+function compileMacosMenubarIfNeeded(swiftSource, outputBinary, compileSwift) {
+  mkdirSync5(dirname15(outputBinary), { recursive: true, mode: 448 });
+  let needsBuild = !existsSync5(outputBinary);
+  if (!needsBuild) {
+    needsBuild = statSync5(swiftSource).mtimeMs > statSync5(outputBinary).mtimeMs;
+  }
+  if (needsBuild) {
+    if (compileSwift) {
+      compileSwift(swiftSource, outputBinary);
+    } else {
+      const res = spawnSync4("swiftc", ["-O", swiftSource, "-o", outputBinary], { encoding: "utf8" });
+      if (res.status !== 0) {
+        throw new CLIError(
+          "TRAY_BUILD_FAILED",
+          `Failed to compile macOS menu bar helper with swiftc: ${(res.stderr || res.stdout || "").trim()}`,
+          ExitCode.ERROR
+        );
+      }
+    }
+  }
+  return outputBinary;
+}
+function launchTrayApp(options) {
+  const deps = options.deps ?? {};
+  const platform = deps.platform ?? (process.platform === "darwin" ? "darwin" : "linux");
+  const env = deps.env ?? process.env;
+  const paths = options.paths ?? resolveLocalNodePaths();
+  const spawnFn = deps.spawnFn ?? ((cmd, args) => {
+    const child = spawn5(cmd, [...args], { detached: true, stdio: "ignore" });
+    child.unref();
+    return { pid: child.pid };
+  });
+  if (platform === "linux") {
+    if (!env.DISPLAY && !env.WAYLAND_DISPLAY) {
+      throw new CLIError(
+        "NO_GRAPHICAL_SESSION",
+        "No DISPLAY or WAYLAND_DISPLAY found; cannot launch graphical system tray.",
+        ExitCode.ERROR,
+        { hint: "Use `tinycloud node tray --once` or `tinycloud node tray --watch` in headless environments." }
+      );
+    }
+    const script = resolveTrayAssetPath("linux-tray.py");
+    const { pid: pid2 } = spawnFn("python3", [script, "--cli", options.cliBin]);
+    return { launched: true, platform, pid: pid2 ?? null, helperPath: script };
+  }
+  const swiftSrc = resolveTrayAssetPath("macos-menubar.swift");
+  const outBin = join28(paths.binDir, "tinycloud-node-menubar");
+  compileMacosMenubarIfNeeded(swiftSrc, outBin, deps.compileSwift);
+  const { pid } = spawnFn(outBin, ["--cli", options.cliBin]);
+  return { launched: true, platform, pid: pid ?? null, helperPath: outBin };
+}
+function installTrayAutostart(options) {
+  const deps = options.deps ?? {};
+  const platform = deps.platform ?? (process.platform === "darwin" ? "darwin" : "linux");
+  const paths = options.paths ?? resolveLocalNodePaths();
+  if (platform === "linux") {
+    const desktopDir = join28(paths.osHome, ".config", "autostart");
+    assertNoSymlinkPath(desktopDir, paths.osHome);
+    mkdirSync5(desktopDir, { recursive: true, mode: 448 });
+    const file2 = join28(desktopDir, TRAY_DESKTOP_FILE);
+    assertNoSymlinkPath(file2, desktopDir);
+    const content = renderLinuxTrayDesktopEntry({
+      cliBin: options.cliBin,
+      trayScript: resolveTrayAssetPath("linux-tray.py")
+    });
+    writePrivateFileAtomic(file2, content, 384);
+    return { installed: true, platform, file: file2 };
+  }
+  const agentsDir = join28(paths.osHome, "Library", "LaunchAgents");
+  assertNoSymlinkPath(agentsDir, paths.osHome);
+  mkdirSync5(agentsDir, { recursive: true, mode: 448 });
+  const file = join28(agentsDir, `${TRAY_LAUNCHD_LABEL}.plist`);
+  assertNoSymlinkPath(file, agentsDir);
+  const swiftSrc = resolveTrayAssetPath("macos-menubar.swift");
+  const outBin = join28(paths.binDir, "tinycloud-node-menubar");
+  compileMacosMenubarIfNeeded(swiftSrc, outBin, deps.compileSwift);
+  const plist = renderMacosTrayLaunchdPlist({
+    menubarBinary: outBin,
+    cliBin: options.cliBin,
+    logFile: join28(paths.logsDir, "tray.log"),
+    env: deps.env ?? process.env,
+    tcHome: paths.osHome
+  });
+  writePrivateFileAtomic(file, plist, 384);
+  return { installed: true, platform, file };
+}
+function uninstallTrayAutostart(options = {}) {
+  const deps = options.deps ?? {};
+  const platform = deps.platform ?? (process.platform === "darwin" ? "darwin" : "linux");
+  const paths = options.paths ?? resolveLocalNodePaths();
+  const uid = deps.uid ?? process.getuid?.() ?? 0;
+  const run2 = deps.run ?? defaultCommandRunner;
+  const file = platform === "linux" ? join28(paths.osHome, ".config", "autostart", TRAY_DESKTOP_FILE) : join28(paths.osHome, "Library", "LaunchAgents", `${TRAY_LAUNCHD_LABEL}.plist`);
+  if (platform === "darwin") {
+    try {
+      run2(["launchctl", "bootout", `gui/${uid}/${TRAY_LAUNCHD_LABEL}`]);
+    } catch {
+    }
+  }
+  let removed = false;
+  try {
+    unlinkSync5(file);
+    removed = true;
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  return { removed, platform, file };
+}
+
+// src/commands/node.ts
+init_errors();
+init_formatter();
+init_theme();
+function parsePositiveInt(raw, label) {
+  const n = Number.parseInt(raw, 10);
+  if (!Number.isInteger(n) || n <= 0) {
+    throw new CLIError("INVALID_INPUT", `${label} must be a positive integer (got ${raw})`, ExitCode.USAGE_ERROR);
+  }
+  return n;
+}
 function registerNodeCommand(program) {
-  const node = program.command("node").description("Node health and info");
+  const node = program.command("node").description("Local node lifecycle, health, remote access, and system tray");
   node.command("health").description("Check node health").action(async (_options, cmd) => {
     try {
       const globalOpts = cmd.optsWithGlobals();
@@ -44005,7 +48086,11 @@ function registerNodeCommand(program) {
       });
     } catch (error) {
       if (error instanceof TypeError && error.message.includes("fetch")) {
-        outputJson({ healthy: false, host: (await ProfileManager.resolveContext(cmd.optsWithGlobals(), { storedSession: "unused" })).host, error: "Connection refused" });
+        outputJson({
+          healthy: false,
+          host: (await ProfileManager.resolveContext(cmd.optsWithGlobals(), { storedSession: "unused" })).host,
+          error: "Connection refused"
+        });
       } else {
         return handleError(error);
       }
@@ -44025,10 +48110,12 @@ function registerNodeCommand(program) {
       return handleError(error);
     }
   });
-  node.command("status").description("Combined health and version info").action(async (_options, cmd) => {
+  node.command("status").description("Combined health, version, and local node runtime status").action(async (_options, cmd) => {
     try {
       const globalOpts = cmd.optsWithGlobals();
       const ctx = await ProfileManager.resolveContext(globalOpts, { storedSession: "unused" });
+      const paths = resolveLocalNodePaths();
+      const localState = readLocalNodeState(paths.stateFile);
       const start = Date.now();
       const [healthRes, versionRes] = await Promise.allSettled([
         fetch(`${ctx.host}/healthz`),
@@ -44040,12 +48127,308 @@ function registerNodeCommand(program) {
       if (versionRes.status === "fulfilled" && versionRes.value.ok) {
         versionData = await versionRes.value.json();
       }
+      let localNode;
+      if (localState) {
+        const svc = getLocalNodeServiceStatus({ paths });
+        const storage = measureNodeStorage(localState.dataDir);
+        const remote2 = await getRemoteAccessStatus({ paths });
+        localNode = {
+          installed: svc.installed,
+          state: svc.running ? "running" : "stopped",
+          serviceManager: svc.serviceManager,
+          pid: svc.pid,
+          url: localState.url,
+          nodeDid: (typeof versionData.nodeId === "string" ? versionData.nodeId : localState.nodeDid) ?? null,
+          storage,
+          remote: remote2
+        };
+      }
       outputJson({
         healthy,
         host: ctx.host,
         latencyMs,
-        ...versionData
+        ...versionData,
+        ...localNode ? { localNode } : {}
       });
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  node.command("start").description("Start the local TinyCloud node service").option("--node-bin <path>", "Path to tinycloud-node binary").option("--port <port>", "Local loopback port override").option("--timeout <ms>", "Startup readiness timeout in milliseconds", "15000").action(async (options) => {
+    try {
+      const paths = resolveLocalNodePaths();
+      const prevState = readLocalNodeState(paths.stateFile);
+      const port = options.port !== void 0 ? validateLocalPort(Number.parseInt(options.port, 10)) : prevState?.port ?? NODE_SERVICE_DEFAULT_PORT;
+      const binaryPath = options.nodeBin ? findNodeBinary({ explicitPath: options.nodeBin, paths })?.path : prevState?.binaryPath ?? findNodeBinary({ paths })?.path;
+      const portChanged = options.port !== void 0 && port !== prevState?.port;
+      const binChanged = options.nodeBin !== void 0 && Boolean(binaryPath) && binaryPath !== prevState?.binaryPath;
+      if (portChanged) {
+        ensureLocalNodeDirs(paths);
+        writeNodeConfig(paths.configFile, { port, dataDir: prevState?.dataDir ?? paths.dataDir, stopAt: paths.root });
+      }
+      const url = `http://127.0.0.1:${port}`;
+      if (prevState && (portChanged || binChanged)) {
+        writeLocalNodeState(paths.stateFile, {
+          ...prevState,
+          port,
+          url,
+          ...binaryPath ? { binaryPath } : {},
+          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        });
+      }
+      const started = (portChanged || binChanged) && binaryPath ? await installLocalNodeService({ paths, binaryPath, port, start: true }) : await startLocalNodeService({ paths, binaryPath, port });
+      const ready = await waitForNodeReady(url, {
+        timeoutMs: parsePositiveInt(options.timeout ?? "15000", "--timeout"),
+        ...started.serviceManager === "detached-pid" ? { pid: started.pid, stderrLog: paths.stderrLog, envFile: paths.envFile } : {}
+      });
+      const latest = readLocalNodeState(paths.stateFile);
+      if (latest) {
+        writeLocalNodeState(paths.stateFile, {
+          ...latest,
+          port,
+          url,
+          ...binaryPath ? { binaryPath } : {},
+          nodeDid: ready.nodeId,
+          ...ready.version ? { nodeVersion: ready.version } : {},
+          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        });
+      }
+      const payload = {
+        started: true,
+        url,
+        nodeDid: ready.nodeId,
+        nodeVersion: ready.version ?? null,
+        serviceManager: started.serviceManager,
+        pid: started.pid
+      };
+      if (shouldOutputJson()) {
+        outputJson(payload);
+      } else {
+        process.stdout.write(theme.success("\u2713 Local TinyCloud node started") + "\n");
+        process.stdout.write(formatField("URL", url) + "\n");
+        process.stdout.write(formatField("Node DID", ready.nodeId) + "\n");
+      }
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  node.command("stop").description("Stop the local TinyCloud node service").action(async () => {
+    try {
+      const paths = resolveLocalNodePaths();
+      const stopped = await stopLocalNodeService({ paths });
+      const payload = {
+        stopped: !stopped.running,
+        running: stopped.running,
+        serviceManager: stopped.serviceManager,
+        pid: stopped.pid
+      };
+      if (shouldOutputJson()) {
+        outputJson(payload);
+      } else {
+        process.stdout.write(theme.success("\u2713 Local TinyCloud node stopped") + "\n");
+      }
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  node.command("restart").description("Restart the local TinyCloud node service").option("--timeout <ms>", "Startup readiness timeout in milliseconds", "15000").action(async (options) => {
+    try {
+      const paths = resolveLocalNodePaths();
+      const prevState = readLocalNodeState(paths.stateFile);
+      const port = prevState?.port ?? NODE_SERVICE_DEFAULT_PORT;
+      const url = prevState?.url ?? `http://127.0.0.1:${port}`;
+      const restarted = await restartLocalNodeService({ paths, port });
+      const ready = await waitForNodeReady(url, {
+        timeoutMs: parsePositiveInt(options.timeout ?? "15000", "--timeout"),
+        ...restarted.serviceManager === "detached-pid" ? { pid: restarted.pid, stderrLog: paths.stderrLog, envFile: paths.envFile } : {}
+      });
+      const payload = {
+        restarted: true,
+        url,
+        nodeDid: ready.nodeId,
+        nodeVersion: ready.version ?? null,
+        serviceManager: restarted.serviceManager,
+        pid: restarted.pid
+      };
+      if (shouldOutputJson()) {
+        outputJson(payload);
+      } else {
+        process.stdout.write(theme.success("\u2713 Local TinyCloud node restarted") + "\n");
+        process.stdout.write(formatField("URL", url) + "\n");
+        process.stdout.write(formatField("Node DID", ready.nodeId) + "\n");
+      }
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  node.command("logs").description("Show recent local TinyCloud node logs").option("-n, --lines <n>", "Number of trailing log lines to show", "50").action(async (options) => {
+    try {
+      const lines = parsePositiveInt(options.lines ?? "50", "--lines");
+      const paths = resolveLocalNodePaths();
+      const result = readLocalNodeLogs(paths, lines);
+      if (shouldOutputJson()) {
+        outputJson({
+          stdoutLog: paths.stdoutLog,
+          stderrLog: paths.stderrLog,
+          stdout: result.stdout,
+          stderr: result.stderr
+        });
+        return;
+      }
+      if (result.stdout.length === 0 && result.stderr.length === 0) {
+        process.stdout.write(theme.muted("No local node log lines yet.") + "\n");
+        return;
+      }
+      for (const line of result.stdout) process.stdout.write(`${line}
+`);
+      for (const line of result.stderr) process.stderr.write(`${line}
+`);
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  const service = node.command("service").description("Manage the OS background service for the local TinyCloud node");
+  service.command("install").description("Install and optionally start the local node OS service").option("--node-bin <path>", "Path to tinycloud-node binary").option("--port <port>", `Loopback port (default: ${NODE_SERVICE_DEFAULT_PORT})`).option("--data-dir <path>", "Node data directory").option("--no-start", "Install service definition without starting immediately").action(async (options) => {
+    try {
+      const paths = resolveLocalNodePaths({ dataDir: options.dataDir });
+      const found = findNodeBinary({ explicitPath: options.nodeBin, paths });
+      if (!found) {
+        throw new CLIError("NODE_BINARY_NOT_FOUND", "No tinycloud-node binary found. Pass --node-bin <path> or run `tinycloud setup --download`.", ExitCode.NOT_FOUND);
+      }
+      const prevState = readLocalNodeState(paths.stateFile);
+      const port = options.port !== void 0 ? validateLocalPort(Number.parseInt(options.port, 10)) : prevState?.port ?? NODE_SERVICE_DEFAULT_PORT;
+      ensureLocalNodeDirs(paths);
+      ensureNodeSecretEnv(paths.envFile, { stopAt: paths.root });
+      writeNodeConfig(paths.configFile, { port, dataDir: paths.dataDir, stopAt: paths.root });
+      const result = await installLocalNodeService({
+        paths,
+        binaryPath: found.path,
+        port,
+        start: options.start !== false
+      });
+      outputJson(result);
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  service.command("uninstall").description("Stop and remove the local node OS service definition").action(async () => {
+    try {
+      const result = await uninstallLocalNodeService();
+      outputJson(result);
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  service.command("status").description("Show local node service installation and process status").action(async () => {
+    try {
+      const paths = resolveLocalNodePaths();
+      const status = getLocalNodeServiceStatus({ paths });
+      const probe = status.url ? await probeNodeHealthAndInfo(status.url) : null;
+      outputJson({
+        ...status,
+        ...probe ? { healthy: probe.healthy, latencyMs: probe.latencyMs } : {}
+      });
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  service.command("start").description("Start the installed local node service").action(async () => {
+    try {
+      outputJson(await startLocalNodeService());
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  service.command("stop").description("Stop the installed local node service").action(async () => {
+    try {
+      outputJson(await stopLocalNodeService());
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  service.command("restart").description("Restart the installed local node service").action(async () => {
+    try {
+      outputJson(await restartLocalNodeService());
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  const remote = node.command("remote").alias("expose").description("Manage optional private remote reachability (Tailscale Serve or Cloudflare Tunnel) while keeping the node on 127.0.0.1");
+  remote.command("enable <provider>").description("Expose the local loopback node remotely over Tailscale Serve or Cloudflare Tunnel").option("--tunnel-name <name>", "Named Cloudflare tunnel name (with cloudflare provider)").option("--hostname <host>", "Hostname mapped inside a named Cloudflare tunnel").option("--port <port>", "Local loopback port override").action(async (provider, options) => {
+    try {
+      const port = options.port !== void 0 ? validateLocalPort(Number.parseInt(options.port, 10)) : void 0;
+      const result = await enableRemoteAccess({
+        provider: provider.toLowerCase(),
+        port,
+        tunnelName: options.tunnelName,
+        hostname: options.hostname
+      });
+      outputJson(result);
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  remote.command("disable").description("Disable remote reachability for the local node").action(async () => {
+    try {
+      outputJson(await disableRemoteAccess());
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  remote.command("status").description("Check current private remote reachability status").action(async () => {
+    try {
+      outputJson(await getRemoteAccessStatus());
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  node.command("tray").description("Launch or inspect the lightweight local TinyCloud Node system tray / menu bar status").option("--once", "Emit a single status snapshot and exit (no GUI window)").option("--watch", "Continuously emit periodic status updates in the terminal").option("--interval <ms>", "Polling interval in milliseconds for --watch", "5000").option("--install-autostart", "Install login autostart entry for the tray/menu-bar app").option("--uninstall-autostart", "Remove login autostart entry for the tray/menu-bar app").action(async (options) => {
+    try {
+      const paths = resolveLocalNodePaths();
+      if (options.installAutostart && options.uninstallAutostart) {
+        throw new CLIError("INVALID_INPUT", "Choose only one of --install-autostart or --uninstall-autostart.", ExitCode.USAGE_ERROR);
+      }
+      if (options.installAutostart) {
+        const cliBin2 = resolveCliBinaryPath({ argv1: process.argv[1] });
+        outputJson(installTrayAutostart({ cliBin: cliBin2, paths }));
+        return;
+      }
+      if (options.uninstallAutostart) {
+        outputJson(uninstallTrayAutostart({ paths }));
+        return;
+      }
+      if (options.once) {
+        const snapshot = await collectTraySnapshot({ paths });
+        if (shouldOutputJson()) {
+          outputJson(snapshot);
+        } else {
+          process.stdout.write(`State: ${snapshot.state} (${snapshot.url})
+`);
+          process.stdout.write(`Storage Used: ${snapshot.storage.formatted}
+`);
+          process.stdout.write(`Connected: ${snapshot.connected.spacesCount} space(s), ${snapshot.connected.activeDelegatesCount} delegate(s), ${snapshot.connected.localProfiles.length} local profile(s)
+`);
+        }
+        return;
+      }
+      if (options.watch) {
+        const intervalMs = parsePositiveInt(options.interval ?? "5000", "--interval");
+        let running = true;
+        const stop = () => {
+          running = false;
+        };
+        process.once("SIGINT", stop);
+        process.once("SIGTERM", stop);
+        while (running) {
+          const snapshot = await collectTraySnapshot({ paths });
+          process.stdout.write(JSON.stringify(snapshot) + "\n");
+          await new Promise((r) => setTimeout(r, intervalMs));
+        }
+        return;
+      }
+      const cliBin = resolveCliBinaryPath({ argv1: process.argv[1] });
+      const launched = launchTrayApp({ cliBin, paths });
+      outputJson(launched);
     } catch (error) {
       return handleError(error);
     }
@@ -44055,14 +48438,15 @@ function registerNodeCommand(program) {
 // src/commands/onboard.ts
 init_browser_auth();
 init_scoped_login();
+init_session_expired();
 init_approval_request();
 init_approval_wait();
-import { CLI_NAME as CLI_NAME30 } from "@tinycloud/operations/cli-name";
+import { CLI_NAME as CLI_NAME31 } from "@tinycloud/operations/cli-name";
 
 // src/auth/onboarding-handoff.ts
 import { createHash as createHash8 } from "crypto";
 import { extractSiweExpiration as extractSiweExpiration2 } from "@tinycloud/node-sdk";
-import { makePkhSpaceId as makePkhSpaceId2, pkhDid, principalDid, TERMINAL_DELEGATION_FACT } from "@tinycloud/sdk-core";
+import { makePkhSpaceId as makePkhSpaceId2, pkhDid, principalDid, TERMINAL_DELEGATION_FACT as TERMINAL_DELEGATION_FACT2 } from "@tinycloud/sdk-core";
 
 // ../share-sdk/dist/share-index.js
 init_links();
@@ -50304,7 +54688,7 @@ function encodeCID23(version, code32, multihash) {
 var cidSymbol23 = /* @__PURE__ */ Symbol.for("@ipld/js-cid/CID");
 var MAX_CONTENT_BYTES3 = 100 * 1024 * 1024;
 var MAX_UCAN_LENGTH = 32 * 1024;
-function record2(value4) {
+function record3(value4) {
   return value4 !== null && typeof value4 === "object" && !Array.isArray(value4);
 }
 function principalOf(did2) {
@@ -50327,8 +54711,8 @@ function parseSignedUcan(authorization, expectedCid) {
   } catch {
     throw new Error("UCAN segments are not JSON");
   }
-  if (!record2(header) || !record2(header.jwk) || header.alg !== "EdDSA" || header.typ !== "JWT" || header.ucv !== "0.10.0" || header.jwk.kty !== "OKP" || header.jwk.crv !== "Ed25519" || typeof header.jwk.x !== "string") throw new Error("UCAN header is invalid");
-  if (!record2(payload) || typeof payload.iss !== "string" || typeof payload.aud !== "string" || payload.aud.length === 0) throw new Error("UCAN issuer or audience is invalid");
+  if (!record3(header) || !record3(header.jwk) || header.alg !== "EdDSA" || header.typ !== "JWT" || header.ucv !== "0.10.0" || header.jwk.kty !== "OKP" || header.jwk.crv !== "Ed25519" || typeof header.jwk.x !== "string") throw new Error("UCAN header is invalid");
+  if (!record3(payload) || typeof payload.iss !== "string" || typeof payload.aud !== "string" || payload.aud.length === 0) throw new Error("UCAN issuer or audience is invalid");
   const issuer = principalOf(payload.iss);
   const publicKey = ed25519PublicKeyFromDidKey3(issuer);
   const jwkKey = fromBase64Url5(header.jwk.x);
@@ -50338,7 +54722,7 @@ function parseSignedUcan(authorization, expectedCid) {
   const cid2 = ucanCid2(authorization);
   if (expectedCid !== void 0 && cid2 !== expectedCid) throw new Error("UCAN CID does not match its exact bytes");
   const att = payload.att;
-  if (!record2(att) || Object.keys(att).length === 0 || !Object.values(att).every((abilities) => record2(abilities) && Object.keys(abilities).length > 0 && Object.values(abilities).every((caveats) => Array.isArray(caveats) && caveats.length > 0))) throw new Error("UCAN attenuation is invalid");
+  if (!record3(att) || Object.keys(att).length === 0 || !Object.values(att).every((abilities) => record3(abilities) && Object.keys(abilities).length > 0 && Object.values(abilities).every((caveats) => Array.isArray(caveats) && caveats.length > 0))) throw new Error("UCAN attenuation is invalid");
   const prf = payload.prf ?? [];
   if (!Array.isArray(prf) || !prf.every((item) => typeof item === "string")) throw new Error("UCAN proofs are invalid");
   if (!Number.isSafeInteger(payload.exp) || payload.nbf !== void 0 && (!Number.isSafeInteger(payload.nbf) || payload.nbf >= payload.exp)) throw new Error("UCAN validity window is invalid");
@@ -50476,14 +54860,14 @@ ${parentCid}`).slice(0, 32);
       const actions = resource === void 0 ? void 0 : proof.attenuation[resource];
       const caveats = actions?.[KV_GET];
       const expectedResource = `${normalizePkhIdentifier(space)}/kv/${key}`;
-      if (proof.issuer !== issuer || proof.audience !== audience || proof.proofs.length !== 1 || proof.proofs[0] !== parentCid || proof.expiresAt <= Math.floor(now / 1e3) || proof.expiresAt > maxExpiry || prepared.expiry.getTime() !== proof.expiresAt * 1e3 || proof.notBefore !== void 0 && proof.notBefore > Math.floor(now / 1e3) || Object.keys(proof.attenuation).length !== 1 || resource === void 0 || normalizePkhIdentifier(resource) !== expectedResource || actions === void 0 || Object.keys(actions).length !== 1 || JSON.stringify(caveats) !== "[{}]" || JSON.stringify(proof.facts) !== JSON.stringify([TERMINAL_DELEGATION_FACT])) {
+      if (proof.issuer !== issuer || proof.audience !== audience || proof.proofs.length !== 1 || proof.proofs[0] !== parentCid || proof.expiresAt <= Math.floor(now / 1e3) || proof.expiresAt > maxExpiry || prepared.expiry.getTime() !== proof.expiresAt * 1e3 || proof.notBefore !== void 0 && proof.notBefore > Math.floor(now / 1e3) || Object.keys(proof.attenuation).length !== 1 || resource === void 0 || normalizePkhIdentifier(resource) !== expectedResource || actions === void 0 || Object.keys(actions).length !== 1 || JSON.stringify(caveats) !== "[{}]" || JSON.stringify(proof.facts) !== JSON.stringify([TERMINAL_DELEGATION_FACT2])) {
         throw new Error("Unexpected handoff delegation authority");
       }
       handoff = { url: encodeLink(seed, ucan), expiresAt: prepared.expiry.toISOString() };
     }
   });
   if (result.prompted || handoff === void 0 || result.delegation.expiry.getTime() <= Date.now()) return { message: NO_HANDOFF };
-  const record4 = JSON.stringify({
+  const record5 = JSON.stringify({
     version: 1,
     agent_name: IDENTITY_LABELS.agent,
     machine_label: IDENTITY_LABELS.machinePrefix + sha256Hex3(issuer).slice(0, 6).toUpperCase(),
@@ -50492,8 +54876,8 @@ ${parentCid}`).slice(0, 32);
     abilities: ["apps_data", "account_index", ...permissions.some((permission2) => permission2.service === "tinycloud.hooks") ? ["feed"] : []],
     ...apps
   });
-  if (Buffer.byteLength(record4) > 4096) return { message: NO_HANDOFF };
-  const written = await kv2.put(key, record4, { contentType: "application/json" });
+  if (Buffer.byteLength(record5) > 4096) return { message: NO_HANDOFF };
+  const written = await kv2.put(key, record5, { contentType: "application/json" });
   return written.ok && result.delegation.expiry.getTime() > Date.now() ? handoff : { message: NO_HANDOFF };
 }
 async function onboardingHandoff(permissions, approvalCid, authenticatedNode2) {
@@ -50510,11 +54894,13 @@ async function onboardingHandoff(permissions, approvalCid, authenticatedNode2) {
 init_errors();
 init_constants();
 init_duration();
+import { CLI_NAME as CLI_NAME30 } from "@tinycloud/operations/cli-name";
 var kv = (space, path, actions) => ({ service: "tinycloud.kv", space, path, actions: actions.map((a) => `tinycloud.kv/${a}`) });
 var sql = (path, actions = ["read", "write"]) => ({ service: "tinycloud.sql", space: "applications", path, actions: actions.map((a) => `tinycloud.sql/${a}`) });
 var ONBOARD_EXPIRY = "7d";
 var GRANT_EXPIRY = "30d";
 var FEED_GRANT_EXPIRY = "7d";
+var COURIER_NEXT_STEP = `${CLI_NAME30} courier init --request`;
 var MAX_EXPIRY_MS = 30 * 24 * 60 * 60 * 1e3;
 function parseOnboardExpiry(raw) {
   if (raw === void 0) return void 0;
@@ -50530,10 +54916,13 @@ function parseOnboardExpiry(raw) {
   return { expiry, words: `${match[1]} ${unit}${match[1] === "1" ? "" : "s"}` };
 }
 function onboardingPlan(selector = "apps", expiryOption) {
-  const tasks = [...new Set(selector.split(",").map((s) => s.trim()))].sort();
-  if (!tasks.length || tasks.some((task) => task !== "apps" && task !== "feed")) {
-    throw new CLIError("INVALID_ONBOARD_TASK", "--with accepts apps, feed or apps,feed.", ExitCode.USAGE_ERROR);
+  const selected = [...new Set(selector.split(",").map((s) => s.trim()))];
+  if (!selected.length || selected.some((task) => task !== "apps" && task !== "feed" && task !== "courier")) {
+    throw new CLIError("INVALID_ONBOARD_TASK", "--with accepts apps, feed, courier, or a comma-separated list of them such as apps,feed or apps,courier.", ExitCode.USAGE_ERROR);
   }
+  const courier = selected.includes("courier");
+  const scoped = selected.filter((task) => task !== "courier");
+  const tasks = (scoped.length ? scoped : ["apps"]).sort();
   const feedOnly = tasks.length === 1 && tasks[0] === "feed";
   const requested = parseOnboardExpiry(expiryOption);
   const expiry = requested?.expiry ?? ONBOARD_EXPIRY;
@@ -50561,7 +54950,8 @@ function onboardingPlan(selector = "apps", expiryOption) {
     finiteAsks: `${line(lifetime)}.`,
     expiry,
     ...renewalLeaseSeconds === void 0 ? {} : { renewalLeaseSeconds },
-    grant: { asks: `${line(grantLifetime)}.`, expiry: grantExpiry }
+    grant: { asks: `${line(grantLifetime)}.`, expiry: grantExpiry },
+    ...courier ? { next: COURIER_NEXT_STEP } : {}
   };
 }
 
@@ -50574,7 +54964,7 @@ init_sdk();
 init_errors();
 init_formatter();
 function registerOnboardCommand(program) {
-  program.command("onboard").description("Sets up this computer with its owner's OpenKey approval: a 7-day starting grant that renews for up to 30 days (with --with feed, only what the Feed needs). Prints a short approval link, then collects, checks and saves the result. An interrupted run resumes when the same command runs again.").option("--with <tasks>", "Tasks to authorize: apps (default), feed (the Feed only) or apps,feed (keeps the account listing that apps needs)").option("--expiry <duration>", "How long the approval lasts: a number and m, h, d or w, at most 30d. Default 7d, renewing for up to 30 days unless the owner approves without renewal; at 30d there is no renewal").option("--code <code>", "Manual fallback return code only; automatic short-link approvals do not produce a code").option("--timeout <duration>", APPROVAL_TIMEOUT_OPTION_DESCRIPTION).action(async (options, cmd) => {
+  program.command("onboard").description("Sets up this computer with its owner's OpenKey approval: a 7-day starting grant that renews for up to 90 days (with --with feed, only what the Feed needs). Prints a short approval link, then collects, checks and saves the result. An interrupted run resumes when the same command runs again.").option("--with <tasks>", "Tasks to authorize: apps (default), feed (the Feed only) or apps,feed (keeps the account listing that apps needs). Add courier (courier, apps,courier or feed,courier) to be shown the next step, courier init --request; it adds no permissions here").option("--expiry <duration>", "How long the approval lasts: a number and m, h, d or w, at most 30d. Default 7d; every lifetime renews for up to 90 days unless the owner approves without renewal").option("--code <code>", "Manual fallback return code only; automatic short-link approvals do not produce a code").option("--timeout <duration>", APPROVAL_TIMEOUT_OPTION_DESCRIPTION).action(async (options, cmd) => {
     try {
       const plan = onboardingPlan(options.with, options.expiry);
       const { permissions } = plan;
@@ -50594,7 +54984,7 @@ function registerOnboardCommand(program) {
       if (resolveProfilePosture(profile) !== "owner-openkey") {
         throw new CLIError(
           "PROFILE_NOT_ONBOARDABLE",
-          `Profile "${ctx.profile}" doesn't sign in with OpenKey, so onboarding can't use it. Run \`${CLI_NAME30} --profile <new name> onboard\` instead.`,
+          `Profile "${ctx.profile}" doesn't sign in with OpenKey, so onboarding can't use it. Run \`${CLI_NAME31} --profile <new name> onboard\` instead.`,
           ExitCode.USAGE_ERROR
         );
       }
@@ -50628,7 +55018,7 @@ ${deadlineMs === void 0 ? "\nWaiting for approval. Re-run this command after an 
         const leaseable = !profile.replication?.prefixes.length;
         currentStep = index + 1;
         const session2 = await ProfileManager.getSession(ctx.profile);
-        if (!sessionStateIsUsable(storedSessionState(session2, profile).state)) {
+        const refreshSession = async () => {
           const { delegationData } = await refreshOpenKeySession(ctx.profile, ctx.host, {
             permissions: step.permissions,
             reason: leaseable ? plan.asks : plan.finiteAsks,
@@ -50646,6 +55036,9 @@ ${deadlineMs === void 0 ? "\nWaiting for approval. Re-run this command after an 
           );
           spaceRecheck.settle();
           profile = await ProfileManager.getProfile(ctx.profile);
+        };
+        if (!sessionStateIsUsable(storedSessionState(session2, profile).state)) {
+          await refreshSession();
           continue;
         }
         await spaceRecheck.check(
@@ -50654,7 +55047,15 @@ ${deadlineMs === void 0 ? "\nWaiting for approval. Re-run this command after an 
           step.permissions,
           deadlineMs === void 0 ? {} : { timeoutMs: spaceSetupTimeoutMs({ deadlineMs, step: currentStep, of: steps.length }) }
         );
-        const node = await ensureAuthenticated(ctx);
+        let node;
+        try {
+          node = await ensureAuthenticated(ctx);
+        } catch (error) {
+          const missingKey = error instanceof CLIError && error.code === "AUTH_REQUIRED" && profile.authSignedOut !== true && await ProfileManager.getKey(ctx.profile) === null && !jwkHasPrivateParameter(session2?.jwk);
+          if (!isSessionExpiredError(error) && !missingKey) throw error;
+          await refreshSession();
+          continue;
+        }
         const requested = await resolvePermissionSpaces(step.permissions, ctx.profile);
         const needsGrant = !node.hasRuntimePermissions(requested);
         await ensureDelegationAuthority({
@@ -50696,10 +55097,13 @@ ${deadlineMs === void 0 ? "\nWaiting for approval. Re-run this command after an 
         host: ctx.host,
         granted: [...new Set(permissions.map((p) => p.space))].map((space) => ({ space, asks })),
         expiresAt: storedSessionState(session, profile).expiresAt,
-        handoff
+        handoff,
+        ...plan.next === void 0 ? {} : { next: plan.next }
       }, () => `Onboarded: profile ${ctx.profile} acts for ${profile.ownerDid ?? "the owner"}.
   ${asks}
 ${"url" in handoff ? handoff.url : handoff.message}`);
+      if (plan.next !== void 0) process.stderr.write(`Next: run \`${plan.next}\` to ask the owner for Courier's own access.
+`);
     } catch (error) {
       return handleError(error);
     }
@@ -50714,7 +55118,7 @@ init_constants();
 init_local_key();
 init_theme();
 init_types();
-import { CLI_NAME as CLI_NAME31 } from "@tinycloud/operations/cli-name";
+import { CLI_NAME as CLI_NAME32 } from "@tinycloud/operations/cli-name";
 import { createInterface as createInterface6 } from "readline";
 function registerProfileCommand(program) {
   const profile = program.command("profile").description("Profile management");
@@ -50895,9 +55299,9 @@ profile at command time. Precedence for every kv/sql command:
   explicit --space flag  >  profile defaultSpace  >  primary space.
 
 Examples:
-  $ ${CLI_NAME31} profile set-default-space applications
-  $ ${CLI_NAME31} profile set-default-space applications --profile cli-test
-  $ ${CLI_NAME31} profile set-default-space --unset
+  $ ${CLI_NAME32} profile set-default-space applications
+  $ ${CLI_NAME32} profile set-default-space applications --profile cli-test
+  $ ${CLI_NAME32} profile set-default-space --unset
 `).action(async (name, options, cmd) => {
     try {
       const globalOpts = cmd.optsWithGlobals();
@@ -50909,7 +55313,7 @@ Examples:
       if (!options.unset && (name === void 0 || name === "")) {
         throw new CLIError(
           "USAGE_ERROR",
-          `Provide a space name (e.g. \`${CLI_NAME31} profile set-default-space applications\`) or pass --unset.`,
+          `Provide a space name (e.g. \`${CLI_NAME32} profile set-default-space applications\`) or pass --unset.`,
           ExitCode.USAGE_ERROR
         );
       }
@@ -50931,8 +55335,8 @@ Examples:
     try {
       if (isInteractive()) {
         const rl = createInterface6({ input: process.stdin, output: process.stderr });
-        const answer = await new Promise((resolve13) => {
-          rl.question(`Delete profile "${name}"? This cannot be undone. [y/N] `, resolve13);
+        const answer = await new Promise((resolve23) => {
+          rl.question(`Delete profile "${name}"? This cannot be undone. [y/N] `, resolve23);
         });
         rl.close();
         if (answer.toLowerCase() !== "y") {
@@ -50968,11 +55372,11 @@ function parseOperatorType(raw) {
 
 // src/commands/replica.ts
 init_profile_replicas();
-import { CLI_NAME as CLI_NAME32 } from "@tinycloud/operations/cli-name";
-import { randomBytes as randomBytes7 } from "crypto";
-import { constants as fsConstants7 } from "fs";
-import { mkdir as mkdir7, open as open18, readdir as readdir6, rename as rename5, unlink as unlink6, lstat as lstat11 } from "fs/promises";
-import { basename as basename4, dirname as dirname10, join as join23, resolve as resolve6 } from "path";
+import { CLI_NAME as CLI_NAME33 } from "@tinycloud/operations/cli-name";
+import { randomBytes as randomBytes8 } from "crypto";
+import { constants as fsConstants12 } from "fs";
+import { mkdir as mkdir7, open as open19, readdir as readdir6, rename as rename5, unlink as unlink6, lstat as lstat11 } from "fs/promises";
+import { basename as basename6, dirname as dirname16, join as join29, resolve as resolve13 } from "path";
 
 // src/lib/replication-report.ts
 function percentile(values, fraction) {
@@ -51110,11 +55514,11 @@ var EXIT_BY_CODE = {
 var READ_FAILURE = {
   absent: { code: "KEY_ABSENT", exit: ExitCode.NOT_FOUND, what: "is not in the replica (the replica covers its whole prefix)" },
   deleted: { code: "KEY_DELETED", exit: ExitCode.NOT_FOUND, what: "was deleted at the source" },
-  content_missing: { code: "CONTENT_MISSING", exit: ExitCode.NOT_FOUND, what: `is known but its content has not been fetched yet; run ${CLI_NAME32} replica sync` },
+  content_missing: { code: "CONTENT_MISSING", exit: ExitCode.NOT_FOUND, what: `is known but its content has not been fetched yet; run ${CLI_NAME33} replica sync` },
   coverage_incomplete: {
     code: "COVERAGE_INCOMPLETE",
     exit: ExitCode.NOT_FOUND,
-    what: `is not in the replica, which has not finished its first sync; run ${CLI_NAME32} replica sync`
+    what: `is not in the replica, which has not finished its first sync; run ${CLI_NAME33} replica sync`
   },
   not_covered: { code: "NOT_COVERED", exit: ExitCode.USAGE_ERROR, what: "is outside the replica's prefix" }
 };
@@ -51147,7 +55551,7 @@ async function replicaNames(profile) {
       if (entry.isSymbolicLink()) throw localPathChanged(profile);
       if (!NAME.test(entry.name) || !entry.isDirectory()) continue;
       const present = await withPinnedLocalDirectory(profile, root, entry.name, async (directory) => {
-        const database = await lstat11(join23(directory, "replica.db"), { bigint: true }).catch((error) => {
+        const database = await lstat11(join29(directory, "replica.db"), { bigint: true }).catch((error) => {
           if (error.code === "ENOENT") return null;
           throw error;
         });
@@ -51171,7 +55575,7 @@ async function withReplicaRoot(profile, action, create6 = false) {
   const readRoot = async (directory, recheckProfile) => {
     if (create6) {
       if (recheckProfile) await recheckProfile();
-      await mkdir7(join23(directory, "replicas"), { mode: 448 }).catch((error) => {
+      await mkdir7(join29(directory, "replicas"), { mode: 448 }).catch((error) => {
         if (error.code !== "EEXIST") throw error;
       });
     }
@@ -51185,8 +55589,8 @@ async function withReplicaRoot(profile, action, create6 = false) {
   if (process.platform === "linux") return readRoot(profileDirectory);
   const checked = await withPinnedLocalDirectory(
     profile,
-    dirname10(profileDirectory),
-    basename4(profileDirectory),
+    dirname16(profileDirectory),
+    basename6(profileDirectory),
     (directory, _named, _identity, recheckProfile) => readRoot(directory, recheckProfile)
   );
   if (checked === null) throw localPathChanged(profile);
@@ -51197,7 +55601,7 @@ async function withReplicaDirectory(profile, name, action, create6 = false) {
   const result = await withReplicaRoot(profile, async (root, recheckRoot, recheckProfile) => {
     if (create6) {
       await recheckRoot();
-      await mkdir7(join23(root, name), { mode: 448 }).catch((error) => {
+      await mkdir7(join29(root, name), { mode: 448 }).catch((error) => {
         if (error.code !== "EEXIST") throw error;
       });
     }
@@ -51208,7 +55612,7 @@ async function withReplicaDirectory(profile, name, action, create6 = false) {
       async (_directory, path, expectedDirectory, recheckChild) => {
         await recheckRoot();
         await recheckChild();
-        const database = await lstat11(join23(_directory, "replica.db"), { bigint: true }).catch((error) => {
+        const database = await lstat11(join29(_directory, "replica.db"), { bigint: true }).catch((error) => {
           if (error.code === "ENOENT") return null;
           throw error;
         });
@@ -51232,7 +55636,7 @@ async function existingReplicaName(profile, option) {
   const names = await replicaNames(profile);
   if (names.length === 1) return names[0];
   if (names.length === 0) {
-    throw new ReplicaError(ReplicaErrorCode.NOT_FOUND, `Profile "${profile}" has no replicas. Create one with: ${CLI_NAME32} replica sync --prefix <prefix>`);
+    throw new ReplicaError(ReplicaErrorCode.NOT_FOUND, `Profile "${profile}" has no replicas. Create one with: ${CLI_NAME33} replica sync --prefix <prefix>`);
   }
   throw new CLIError("USAGE_ERROR", `Profile "${profile}" has several replicas (${names.join(", ")}); pass --replica <name>.`, ExitCode.USAGE_ERROR);
 }
@@ -51318,8 +55722,8 @@ async function storedGrants(profile) {
   const records = await readAdditionalDelegations2(profile).catch(
     () => []
   );
-  for (const record4 of records) {
-    const authorization = record4.delegation?.delegationHeader?.Authorization;
+  for (const record5 of records) {
+    const authorization = record5.delegation?.delegationHeader?.Authorization;
     if (typeof authorization === "string") authorizations.push(authorization);
   }
   const grants = [];
@@ -51340,9 +55744,9 @@ async function storedGrants(profile) {
 function grantHint(space, prefix) {
   return [
     "A replica needs a device grant with get and sync on its prefix:",
-    `  device: ${CLI_NAME32} auth request --cap tinycloud.kv:${space}:${prefix}:get,list,metadata,sync --expiry 30d --emit req.json`,
-    `  owner:  ${CLI_NAME32} auth grant req.json > grant.json`,
-    `  device: ${CLI_NAME32} auth import grant.json`
+    `  device: ${CLI_NAME33} auth request --cap tinycloud.kv:${space}:${prefix}:get,list,metadata,sync --expiry 30d --emit req.json`,
+    `  owner:  ${CLI_NAME33} auth grant req.json > grant.json`,
+    `  device: ${CLI_NAME33} auth import grant.json`
   ].join("\n");
 }
 function resolveSpace(input, prefix, grants) {
@@ -51433,13 +55837,13 @@ function describeStatus(status) {
     formatField("Size", formatBytes(status.bytes)),
     formatField("Grant", status.device.delegationCid),
     formatField("Last error", status.lastError ? `${status.lastError.code}: ${status.lastError.message}` : null),
-    formatField("Purge", status.purgePending ? `incomplete: content files remain; the next ${CLI_NAME32} replica command retries` : null)
+    formatField("Purge", status.purgePending ? `incomplete: content files remain; the next ${CLI_NAME33} replica command retries` : null)
   ].join("\n");
 }
 async function writeFileAtomic(path, bytes) {
-  const target = resolve6(path);
-  const temp = join23(dirname10(target), `.${basename4(target)}.${randomBytes7(6).toString("hex")}.tmp`);
-  const handle = await open18(temp, fsConstants7.O_CREAT | fsConstants7.O_EXCL | fsConstants7.O_WRONLY, 384);
+  const target = resolve13(path);
+  const temp = join29(dirname16(target), `.${basename6(target)}.${randomBytes8(6).toString("hex")}.tmp`);
+  const handle = await open19(temp, fsConstants12.O_CREAT | fsConstants12.O_EXCL | fsConstants12.O_WRONLY, 384);
   try {
     await handle.writeFile(bytes);
     await handle.sync();
@@ -51481,14 +55885,14 @@ async function assertNamedLocalEntry(profile, path, expected, kind) {
   if (!current2 || current2.isSymbolicLink() || (kind === "directory" ? !current2.isDirectory() : !current2.isFile()) || !sameLocalEntry(expected, current2)) throw localPathChanged(profile);
 }
 async function withPinnedLocalDirectory(profile, parent, name, action) {
-  const path = join23(parent, name);
+  const path = join29(parent, name);
   const before = await lstat11(path, { bigint: true }).catch((error) => {
     if (error.code === "ENOENT") return null;
     throw error;
   });
   if (!before) return null;
   if (before.isSymbolicLink() || !before.isDirectory()) throw localPathChanged(profile);
-  const handle = await open18(path, fsConstants7.O_RDONLY | fsConstants7.O_DIRECTORY | fsConstants7.O_NOFOLLOW).catch((error) => {
+  const handle = await open19(path, fsConstants12.O_RDONLY | fsConstants12.O_DIRECTORY | fsConstants12.O_NOFOLLOW).catch((error) => {
     if (error.code === "ELOOP" || error.code === "ENOTDIR" || error.code === "ENOENT") throw localPathChanged(profile);
     throw error;
   });
@@ -51510,14 +55914,14 @@ async function withPinnedLocalDirectory(profile, parent, name, action) {
   }
 }
 async function readReportFile(profile, parent, name) {
-  const path = join23(parent, name);
+  const path = join29(parent, name);
   const before = await lstat11(path, { bigint: true }).catch((error) => {
     if (error.code === "ENOENT") return null;
     throw error;
   });
   if (!before) return null;
   if (before.isSymbolicLink() || !before.isFile()) throw localPathChanged(profile);
-  const handle = await open18(path, fsConstants7.O_RDONLY | fsConstants7.O_NOFOLLOW).catch((error) => {
+  const handle = await open19(path, fsConstants12.O_RDONLY | fsConstants12.O_NOFOLLOW).catch((error) => {
     if (error.code === "ELOOP" || error.code === "ENOTDIR" || error.code === "ENOENT") throw localPathChanged(profile);
     throw error;
   });
@@ -51565,7 +55969,7 @@ async function replicationPartitions(profile, root) {
     const partition = await withPinnedLocalDirectory(profile, root, entry.name, async (pinned) => {
       const identity2 = await readReportJson(profile, pinned, "identity.json");
       const pending = await readReportJson(profile, pinned, "pending.json");
-      const pinnedCount = pending?.records?.filter((record4) => record4.state === "in_flight" || record4.state === "ambiguous").length ?? 0;
+      const pinnedCount = pending?.records?.filter((record5) => record5.state === "in_flight" || record5.state === "ambiguous").length ?? 0;
       return {
         idHash: entry.name,
         host: typeof identity2?.host === "string" ? identity2.host : null,
@@ -51597,7 +56001,7 @@ or coverage incomplete; 5 grant expired, revoked or not yet valid; 6 network;
     (options, cmd) => run(async () => {
       const profile = await profileName(cmd);
       if (options.purge) {
-        throw new CLIError("REPORT_READ_ONLY", `Replica report is read-only. To remove a named local replica, run ${CLI_NAME32} replica reset --replica <name> --purge; flag-owned purge has no equivalent yet (TC-1309).`, ExitCode.USAGE_ERROR);
+        throw new CLIError("REPORT_READ_ONLY", `Replica report is read-only. To remove a named local replica, run ${CLI_NAME33} replica reset --replica <name> --purge; flag-owned purge has no equivalent yet (TC-1309).`, ExitCode.USAGE_ERROR);
       }
       if (options.clearPending) {
         throw new CLIError("REPORT_READ_ONLY", "Clearing pending replica writes has no equivalent yet; see TC-1309 for a safe replacement command.", ExitCode.USAGE_ERROR);
@@ -51620,7 +56024,7 @@ or coverage incomplete; 5 grant expired, revoked or not yet valid; 6 network;
           return createReplicationReport(options.since, persisted?.events ?? [], persisted?.partitions ?? []);
         };
         if (process.platform === "linux") return readPersistedReport(directory);
-        const checked = await withPinnedLocalDirectory(profile, dirname10(directory), basename4(directory), readPersistedReport);
+        const checked = await withPinnedLocalDirectory(profile, dirname16(directory), basename6(directory), readPersistedReport);
         if (checked === null) throw localPathChanged(profile);
         return checked;
       });
@@ -51671,7 +56075,7 @@ or coverage incomplete; 5 grant expired, revoked or not yet valid; 6 network;
           chooseGrant(grants, deviceDid, space, prefix);
           return {
             name,
-            replicaId: randomBytes7(16).toString("hex"),
+            replicaId: randomBytes8(16).toString("hex"),
             host,
             space,
             prefix,
@@ -51699,7 +56103,7 @@ or coverage incomplete; 5 grant expired, revoked or not yet valid; 6 network;
               if (differs !== void 0) {
                 throw new ReplicaError(
                   ReplicaErrorCode.CONFIG_MISMATCH,
-                  `Replica ${name} already follows ${differs}. Use another --replica name, or ${CLI_NAME32} replica reset --replica ${name} --purge first.`
+                  `Replica ${name} already follows ${differs}. Use another --replica name, or ${CLI_NAME33} replica reset --replica ${name} --purge first.`
                 );
               }
             }
@@ -51929,70 +56333,80 @@ ${EFFECT}
   if (includeDisclosure) process.stderr.write(`${DISCLOSURE}
 `);
 }
+async function publishSpacesToRegistry(input) {
+  if (!input.yes && (!process.stdin.isTTY || !process.stderr.isTTY || Boolean(input.globalOpts.json))) {
+    throw new CLIError("CONFIRMATION_REQUIRED", "Publishing lets anyone who knows your account ID look up these server addresses and space names. Run this in a terminal to review them, or add --yes to publish without asking.");
+  }
+  const context2 = await ProfileManager.resolveContext({ ...input.globalOpts, host: input.serverUrl }, { storedSession: "unused" });
+  return ProfileManager.withLock(context2.profile, async () => {
+    const profile = await ProfileManager.getProfile(context2.profile);
+    if (resolveProfilePosture(profile) !== "local-owner-key" || profile.authMethod !== "local" || !profile.privateKey || profile.authSignedOut) {
+      throw new CLIError("AUTH_REQUIRED", "This profile can't sign storage settings for this account. Use a profile that holds the account's own key (signed in with --method local).", ExitCode.AUTH_REQUIRED);
+    }
+    const signer = new PrivateKeySigner2(profile.privateKey);
+    const address = await signer.getAddress();
+    const subject = `did:pkh:eip155:${profile.chainId}:${address}`;
+    if (profile.ownerDid && !principalDidEquals4(profile.ownerDid, subject) || profile.address && profile.address.toLowerCase() !== address.toLowerCase()) {
+      throw new CLIError("AUTH_REQUIRED", "This profile can't sign storage settings for this account. Use a profile that holds the account's own key (signed in with --method local).", ExitCode.AUTH_REQUIRED);
+    }
+    const storage = await nodeAt(input.serverUrl, "--server");
+    const encryptionNode = input.decryptionServerUrl === void 0 ? void 0 : await nodeAt(input.decryptionServerUrl, "--decryption-server");
+    const cache6 = createProfileRegistryCacheStore6(context2.profile);
+    const sequences = createProfileRegistrySequenceStore6(context2.profile);
+    let previewShown = false;
+    const record5 = await publishLocationRecordV2({
+      registryUrl: context2.tinycloudRegistryUrl ?? DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL,
+      subject,
+      signer: { type: "did:pkh", signMessage: (message) => signer.signMessage(message) },
+      memberships: input.spaces.map((name) => ({
+        space: name.startsWith("tinycloud:") ? name : `tinycloud:pkh:eip155:${profile.chainId}:${address.toLowerCase()}:${name}`,
+        node: storage,
+        mode: input.readOnly ? "read-only" : "read-write"
+      })),
+      ...encryptionNode === void 0 ? {} : { encryptionNode },
+      cacheStore: cache6,
+      sequenceStore: sequences,
+      onPrepared: async (payload, current2) => {
+        preview(payload, current2, input.yes === true);
+        previewShown = true;
+        if (input.yes) return true;
+        const terminal = createInterface7({ input: process.stdin, output: process.stderr });
+        try {
+          const answer = await terminal.question(`${DISCLOSURE} Publish these storage settings for this account? [y/N] `);
+          if (answer.trim().toLowerCase() !== "y") throw new CLIError("PUBLICATION_CANCELLED", "Nothing was published.");
+          return true;
+        } finally {
+          terminal.close();
+        }
+      }
+    });
+    if (!previewShown) preview(record5, record5, true);
+    const ownerKey = registryOwnerKeyV2(subject);
+    try {
+      await cache6.update(ownerKey, async (previous, revision) => {
+        if (previous) {
+          const accepted = await verifyRegistryCacheEntry(subject, ownerKey, previous);
+          if (accepted.sequence > record5.sequence) return previous;
+        }
+        await sequences.set(ownerKey, record5.sequence);
+        return { ownerKey, responseBody: JSON.stringify({ record: record5 }), fetchedAt: Date.now(), sequence: record5.sequence, revision };
+      });
+    } catch {
+      throw new CLIError("REGISTRY_CACHE_WRITE_FAILED", "Storage settings were published, but this computer couldn't save its copy. Run this command again to save it.");
+    }
+    return { published: true, changed: previewShown, record: record5, disclosure: DISCLOSURE, effect: EFFECT };
+  });
+}
 function registerRegistryPublishCommand(registry) {
   registry.command("publish").description("Sign and publish this account's storage settings, so TinyCloud knows which servers to use for your data.").argument("<space...>", "Spaces to include in these storage settings.").requiredOption("--server <url>", "Storage server to use for these spaces.").option("--read-only", "Use this server only for reading these spaces.").option("--decryption-server <url>", "Decryption service to use with these storage settings.").option("--yes", "Publish without asking. Anyone who knows your account ID can look up the server addresses and space names you list.").action(async (names, options, command) => {
     try {
-      if (!options.yes && (!process.stdin.isTTY || !process.stderr.isTTY || command.optsWithGlobals().json)) {
-        throw new CLIError("CONFIRMATION_REQUIRED", "Publishing lets anyone who knows your account ID look up these server addresses and space names. Run this in a terminal to review them, or add --yes to publish without asking.");
-      }
-      const context2 = await ProfileManager.resolveContext({ ...command.optsWithGlobals(), host: options.server }, { storedSession: "unused" });
-      const result = await ProfileManager.withLock(context2.profile, async () => {
-        const profile = await ProfileManager.getProfile(context2.profile);
-        if (resolveProfilePosture(profile) !== "local-owner-key" || profile.authMethod !== "local" || !profile.privateKey || profile.authSignedOut) {
-          throw new CLIError("AUTH_REQUIRED", "This profile can't sign storage settings for this account. Use a profile that holds the account's own key (signed in with --method local).", ExitCode.AUTH_REQUIRED);
-        }
-        const signer = new PrivateKeySigner2(profile.privateKey);
-        const address = await signer.getAddress();
-        const subject = `did:pkh:eip155:${profile.chainId}:${address}`;
-        if (profile.ownerDid && !principalDidEquals4(profile.ownerDid, subject) || profile.address && profile.address.toLowerCase() !== address.toLowerCase()) {
-          throw new CLIError("AUTH_REQUIRED", "This profile can't sign storage settings for this account. Use a profile that holds the account's own key (signed in with --method local).", ExitCode.AUTH_REQUIRED);
-        }
-        const storage = await nodeAt(options.server, "--server");
-        const encryptionNode = options.decryptionServer === void 0 ? void 0 : await nodeAt(options.decryptionServer, "--decryption-server");
-        const cache6 = createProfileRegistryCacheStore6(context2.profile);
-        const sequences = createProfileRegistrySequenceStore6(context2.profile);
-        let previewShown = false;
-        const record4 = await publishLocationRecordV2({
-          registryUrl: context2.tinycloudRegistryUrl ?? DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL,
-          subject,
-          signer: { type: "did:pkh", signMessage: (message) => signer.signMessage(message) },
-          memberships: names.map((name) => ({
-            space: name.startsWith("tinycloud:") ? name : `tinycloud:pkh:eip155:${profile.chainId}:${address.toLowerCase()}:${name}`,
-            node: storage,
-            mode: options.readOnly ? "read-only" : "read-write"
-          })),
-          ...encryptionNode === void 0 ? {} : { encryptionNode },
-          cacheStore: cache6,
-          sequenceStore: sequences,
-          onPrepared: async (payload, current2) => {
-            preview(payload, current2, options.yes === true);
-            previewShown = true;
-            if (options.yes) return true;
-            const terminal = createInterface7({ input: process.stdin, output: process.stderr });
-            try {
-              const answer = await terminal.question(`${DISCLOSURE} Publish these storage settings for this account? [y/N] `);
-              if (answer.trim().toLowerCase() !== "y") throw new CLIError("PUBLICATION_CANCELLED", "Nothing was published.");
-              return true;
-            } finally {
-              terminal.close();
-            }
-          }
-        });
-        if (!previewShown) preview(record4, record4, true);
-        const ownerKey = registryOwnerKeyV2(subject);
-        try {
-          await cache6.update(ownerKey, async (previous, revision) => {
-            if (previous) {
-              const accepted = await verifyRegistryCacheEntry(subject, ownerKey, previous);
-              if (accepted.sequence > record4.sequence) return previous;
-            }
-            await sequences.set(ownerKey, record4.sequence);
-            return { ownerKey, responseBody: JSON.stringify({ record: record4 }), fetchedAt: Date.now(), sequence: record4.sequence, revision };
-          });
-        } catch {
-          throw new CLIError("REGISTRY_CACHE_WRITE_FAILED", "Storage settings were published, but this computer couldn't save its copy. Run this command again to save it.");
-        }
-        return { published: true, changed: previewShown, record: record4, disclosure: DISCLOSURE, effect: EFFECT };
+      const result = await publishSpacesToRegistry({
+        globalOpts: command.optsWithGlobals(),
+        spaces: names,
+        serverUrl: options.server,
+        readOnly: options.readOnly,
+        decryptionServerUrl: options.decryptionServer,
+        yes: options.yes
       });
       if (shouldOutputJson()) outputJson(result);
       else process.stdout.write(result.changed ? "Published this account's storage settings.\n" : "These storage settings are already published. Nothing changed.\n");
@@ -52047,10 +56461,10 @@ Saved: ${ageCount} ${ageUnit}${ageCount === 1 ? "" : "s"} ago
 }
 
 // src/commands/secrets.ts
-import { CLI_NAME as CLI_NAME34 } from "@tinycloud/operations/cli-name";
+import { CLI_NAME as CLI_NAME35 } from "@tinycloud/operations/cli-name";
 import { readFile as readFile18 } from "fs/promises";
-import { join as join24 } from "path";
-import { constants as osConstants, homedir, hostname, userInfo } from "os";
+import { join as join30 } from "path";
+import { constants as osConstants, homedir as homedir4, hostname, userInfo as userInfo2 } from "os";
 import * as nodeSdk from "@tinycloud/node-sdk";
 import { appSecretScope, MAX_SECRET_NAME_LENGTH, SECRET_TYPES as SECRET_TYPES2, secretNameTooLongRefusal } from "@tinycloud/sdk-core";
 init_profiles();
@@ -52145,14 +56559,14 @@ function runProbeChild(request, options = {}) {
   const args = options.argv ?? probeChildArgv(request);
   const budgetMs = options.budgetMs ?? ATTEMPT_BUDGET_MS;
   const killGraceMs = options.killGraceMs ?? KILL_GRACE_MS;
-  const spawn6 = options.spawn ?? nodeSpawn;
+  const spawn11 = options.spawn ?? nodeSpawn;
   const signal = options.signal;
-  return new Promise((resolve13) => {
+  return new Promise((resolve23) => {
     if (signal?.aborted) {
-      resolve13({ kind: "cancelled" });
+      resolve23({ kind: "cancelled" });
       return;
     }
-    const child = spawn6(command, args, { env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn11(command, args, { env: process.env, stdio: ["ignore", "pipe", "pipe"] });
     let outcome;
     let stdout = Buffer.alloc(0);
     let stderr2 = Buffer.alloc(0);
@@ -52185,7 +56599,7 @@ function runProbeChild(request, options = {}) {
         const envelope = stdout.length > 0 && stdout.length <= MAX_PROBE_LINE_BYTES ? parseStatusEnvelope(stdout.toString("utf8")) : void 0;
         outcome = envelope !== void 0 ? { kind: "ok", envelope } : probeFailed(stderr2.toString("utf8"));
       }
-      resolve13(outcome);
+      resolve23(outcome);
     };
     if (child.pid !== void 0) options.onSpawn?.(child.pid);
     child.stdout?.on("data", (chunk) => {
@@ -52265,8 +56679,8 @@ function parseStatusEnvelope(line) {
 }
 
 // src/lib/run-command.ts
-import { execFileSync, spawn as spawn3 } from "child_process";
-import { existsSync, readFileSync as readFileSync2 } from "fs";
+import { execFileSync, spawn as spawn6 } from "child_process";
+import { existsSync as existsSync6, readFileSync as readFileSync5 } from "fs";
 var FORWARDED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"];
 var TERMINAL_SIGNALS = { SIGINT: true, SIGQUIT: true, SIGHUP: true };
 function psGroupArgs(pid) {
@@ -52281,13 +56695,13 @@ function parsePsGroups(output2) {
 }
 function processGroups() {
   try {
-    const stat9 = readFileSync2("/proc/self/stat", "utf8");
+    const stat9 = readFileSync5("/proc/self/stat", "utf8");
     const fields = stat9.slice(stat9.lastIndexOf(")") + 2).split(" ");
     return { group: Number(fields[2]), foreground: Number(fields[5]) };
   } catch {
   }
   try {
-    const ps = existsSync("/bin/ps") ? "/bin/ps" : "/usr/bin/ps";
+    const ps = existsSync6("/bin/ps") ? "/bin/ps" : "/usr/bin/ps";
     return parsePsGroups(execFileSync(ps, psGroupArgs(process.pid), {
       env: {},
       encoding: "utf8",
@@ -52303,13 +56717,13 @@ function inTerminalForeground() {
   return groups !== void 0 && groups.foreground > 0 && groups.group === groups.foreground;
 }
 function runCommand(argv, env) {
-  return new Promise((resolve13) => {
+  return new Promise((resolve23) => {
     let child;
     try {
-      child = spawn3(argv[0], argv.slice(1), { stdio: "inherit", env, shell: false });
+      child = spawn6(argv[0], argv.slice(1), { stdio: "inherit", env, shell: false });
     } catch (error) {
       const code6 = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : void 0;
-      resolve13({ kind: "not_started", ...code6 === void 0 ? {} : { errno: code6 } });
+      resolve23({ kind: "not_started", ...code6 === void 0 ? {} : { errno: code6 } });
       return;
     }
     const forward = (signal) => {
@@ -52319,7 +56733,7 @@ function runCommand(argv, env) {
     for (const signal of FORWARDED_SIGNALS) process.on(signal, forward);
     const settle = (outcome) => {
       for (const signal of FORWARDED_SIGNALS) process.off(signal, forward);
-      resolve13(outcome);
+      resolve23(outcome);
     };
     child.on("error", (error) => {
       if (child.pid === void 0) settle({ kind: "not_started", ...error.code === void 0 ? {} : { errno: error.code } });
@@ -52336,7 +56750,7 @@ init_safe_text();
 // src/lib/secrets-wait.ts
 init_constants();
 init_errors();
-import { CLI_NAME as CLI_NAME33 } from "@tinycloud/operations/cli-name";
+import { CLI_NAME as CLI_NAME34 } from "@tinycloud/operations/cli-name";
 var WAIT_BACKOFF_MS = [3e3, 4500, 6750, 10125];
 var WAIT_STEADY_INTERVAL_MS = 15e3;
 var DEFAULT_WAIT_TIMEOUT = "5m";
@@ -52344,17 +56758,17 @@ var MAX_WAIT_TIMEOUT_MS = 9 * 6e4;
 var MAX_CONSECUTIVE_FAILURES = 5;
 var TIMEOUT_RE = /^(0|\d+s|\d+m)$/;
 var RETRYABLE_STATUS_ERRORS = { NODE_UNREACHABLE: true, NODE_ERROR: true };
-var EXPLICIT_KEY_HINT = `${CLI_NAME33} secrets wait never signs in, and an explicit private key has no stored session. Use a local profile signed in once with ${CLI_NAME33} --profile <profile> auth login --method local, without TC_PRIVATE_KEY.`;
+var EXPLICIT_KEY_HINT = `${CLI_NAME34} secrets wait never signs in, and an explicit private key has no stored session. Use a local profile signed in once with ${CLI_NAME34} --profile <profile> auth login --method local, without TC_PRIVATE_KEY.`;
 function abortableSleep(ms2, signal) {
-  return new Promise((resolve13) => {
+  return new Promise((resolve23) => {
     if (signal.aborted) {
-      resolve13();
+      resolve23();
       return;
     }
     const done = () => {
       clearTimeout(timer);
       signal.removeEventListener("abort", done);
-      resolve13();
+      resolve23();
     };
     const timer = setTimeout(done, ms2);
     signal.addEventListener("abort", done, { once: true });
@@ -52380,7 +56794,7 @@ async function runSecretsWait(request, deps) {
   let step = 0;
   const cancelled = () => new CLIError(
     "CANCELLED",
-    `Interrupted: ${CLI_NAME33} secrets wait stopped before the secrets were ready.`,
+    `Interrupted: ${CLI_NAME34} secrets wait stopped before the secrets were ready.`,
     ExitCode.CANCELLED,
     progress === void 0 ? {} : { progress }
   );
@@ -52524,13 +56938,13 @@ function statusError(error, profile, warnings) {
   if (error.code === "AUTH_REQUIRED" || error.code === "SESSION_NOT_FOUND") {
     const recovery = recoveryOf(error, "sign_in");
     if (recovery !== void 0) {
-      const hint = recovery.command !== void 0 ? `Sign in once with: ${recovery.command}, then retry.` : `Sign in to profile "${profile}" once with ${CLI_NAME33} auth login, then retry.`;
+      const hint = recovery.command !== void 0 ? `Sign in once with: ${recovery.command}, then retry.` : `Sign in to profile "${profile}" once with ${CLI_NAME34} auth login, then retry.`;
       return new CLIError("AUTH_REQUIRED", error.message, ExitCode.AUTH_REQUIRED, { hint, recovery, ...extra });
     }
   }
   if (error.code === "PROFILE_MIGRATION_REQUIRED") {
     const recovery = recoveryOf(error, "complete_migration");
-    const hint = recovery?.command !== void 0 ? `Run ${recovery.command} once to finish this profile's one-time upgrade, then retry wait.` : `Run ${CLI_NAME33} auth caps once with profile "${profile}" to finish its one-time upgrade, then retry wait.`;
+    const hint = recovery?.command !== void 0 ? `Run ${recovery.command} once to finish this profile's one-time upgrade, then retry wait.` : `Run ${CLI_NAME34} auth caps once with profile "${profile}" to finish its one-time upgrade, then retry wait.`;
     return new CLIError("PROFILE_MIGRATION_REQUIRED", error.message, ExitCode.ERROR, {
       hint,
       ...recovery === void 0 ? {} : { recovery },
@@ -52694,7 +57108,7 @@ function requestedSecretScope(options) {
 var CONTROL_OR_FORMAT = /[\p{Cc}\p{Cf}]/u;
 function defaultRequester() {
   try {
-    const requester = `${userInfo().username}@${hostname().split(".")[0]}`;
+    const requester = `${userInfo2().username}@${hostname().split(".")[0]}`;
     return requester.length <= 64 && !CONTROL_OR_FORMAT.test(requester) ? requester : void 0;
   } catch {
     return void 0;
@@ -52766,8 +57180,8 @@ function resolveSecretListPrefix(options = {}) {
   return scope === void 0 ? "vault/secrets/" : `vault/secrets/scoped/${scope}/`;
 }
 function resolveProfilesDir() {
-  const home = process.env.TC_HOME ?? process.env.HOME ?? process.env.USERPROFILE ?? homedir();
-  return join24(home, ".tinycloud", "profiles");
+  const home = process.env.TC_HOME ?? process.env.HOME ?? process.env.USERPROFILE ?? homedir4();
+  return join30(home, ".tinycloud", "profiles");
 }
 async function ensureSecretsNode(ctx, options, openKeyAcquisition, selectedProfile) {
   const auth = authOptions(options);
@@ -52844,7 +57258,7 @@ async function runSecretOperation(params) {
 }
 function assertOwnerApprovalPossible(profileName2, profile, action, name, missing = []) {
   if (profile.authMethod !== "openkey" || process.stdin.isTTY || process.stderr.isTTY) return;
-  const command = `${CLI_NAME34} secrets ${action === "del" ? "delete" : action}${name ? ` ${name}` : ""}`;
+  const command = `${CLI_NAME35} secrets ${action === "del" ? "delete" : action}${name ? ` ${name}` : ""}`;
   throw new CLIError(
     "PERMISSION_DENIED",
     action === "get" ? missing.length > 0 && missing.every((permission2) => permission2.service === "tinycloud.encryption" && Array.isArray(permission2.actions) && permission2.actions.length > 0 && permission2.actions.every((capability) => capability === SECRET_DECRYPT_CAPABILITY)) ? `Profile "${profileName2}" lacks the scoped decrypt authority (${SECRET_DECRYPT_CAPABILITY}) needed to read secret "${name}", and requesting it needs an interactive browser approval.` : `Profile "${profileName2}" lacks a scoped read or decrypt grant needed to read secret "${name}", and requesting it needs an interactive browser approval.` : `Profile "${profileName2}" holds no grant for \`${command}\`, and requesting one needs an interactive browser approval.`,
@@ -52855,7 +57269,7 @@ function assertOwnerApprovalPossible(profileName2, profile, action, name, missin
   );
 }
 function scopedSecretLoginHint(profileName2) {
-  return `Have the owner approve a scoped login whose manifest names the secret: ${CLI_NAME34} --profile ${profileName2} auth login --method openkey --paste --manifest <manifest.json>. Pass the owner's code on stdin, newline-terminated.`;
+  return `Have the owner approve a scoped login whose manifest names the secret: ${CLI_NAME35} --profile ${profileName2} auth login --method openkey --paste --manifest <manifest.json>. Pass the owner's code on stdin, newline-terminated.`;
 }
 function networkGrantNotice(recipientDid, networkName, expiry) {
   const until = expiry instanceof Date && Number.isFinite(expiry.getTime()) ? `until ${expiry.toISOString().slice(0, 16).replace("T", " ")} UTC` : "for as long as this grant lasts";
@@ -52986,7 +57400,7 @@ function ownerSecretApproval(result, name) {
   return {
     // The operation may name the network with a lowercase owner; ask in the EIP-55 spelling every other entry uses.
     missing: [{ service: "tinycloud.encryption", path: canonicalNetworkUrn(details.decrypt), actions: [SECRET_DECRYPT_CAPABILITY] }],
-    reason: `Read the secret ${name}. It's stored in the older format, so reading it needs access to all your encrypted data. Running \`${CLI_NAME34} secrets migrate\` gives it its own key, and then this wider access isn't needed.`
+    reason: `Read the secret ${name}. It's stored in the older format, so reading it needs access to all your encrypted data. Running \`${CLI_NAME35} secrets migrate\` gives it its own key, and then this wider access isn't needed.`
   };
 }
 function throwCanonicalSecretGetError(result, name) {
@@ -53017,7 +57431,7 @@ ${message}`,
           "AUTH_REQUIRED",
           "Not signed in to TinyCloud.",
           ExitCode.AUTH_REQUIRED,
-          { hint: `Sign in with: ${CLI_NAME34} --profile ${result.context.profile} auth login` }
+          { hint: `Sign in with: ${CLI_NAME35} --profile ${result.context.profile} auth login` }
         );
       }
       if (result.error.code === "NODE_NOT_RESPONDING" || result.error.code === "DECRYPTION_DEPENDENCY_UNAVAILABLE") {
@@ -53046,9 +57460,9 @@ function shouldRequestSecretPermissions(error) {
   return /permission|session expired|autosign|capabilit/i.test(error.message);
 }
 function thrownPermissionError(error) {
-  const record4 = error;
-  const message = typeof record4?.message === "string" ? record4.message : String(error);
-  const code6 = typeof record4?.code === "string" ? record4.code : "PERMISSION_DENIED";
+  const record5 = error;
+  const message = typeof record5?.message === "string" ? record5.message : String(error);
+  const code6 = typeof record5?.code === "string" ? record5.code : "PERMISSION_DENIED";
   if (code6 !== "PERMISSION_DENIED" && !/permission|session expired|autosign|capabilit/i.test(message)) {
     return null;
   }
@@ -53188,7 +57602,7 @@ async function loadDelegationCandidates(source) {
     }
   }
   try {
-    const importedPath = join24(resolveProfilesDir(), source, "additional-delegations.json");
+    const importedPath = join30(resolveProfilesDir(), source, "additional-delegations.json");
     const raw = JSON.parse(await readFile18(importedPath, "utf8"));
     return normalizeDelegationCandidates(raw, source);
   } catch (error) {
@@ -53371,11 +57785,11 @@ async function readDelegatedSecretValue(params) {
   return parseDecryptedSecretPayload(decrypted.data, params.secretPath);
 }
 function isStoredSessionExpired(session) {
-  const record4 = session;
-  const direct = parseDate(record4.expiresAt ?? record4.expiry ?? record4.expirationTime);
-  const signedOrSiweExpiry = direct ? direct.toISOString() : sessionExpiresAt(record4);
+  const record5 = session;
+  const direct = parseDate(record5.expiresAt ?? record5.expiry ?? record5.expirationTime);
+  const signedOrSiweExpiry = direct ? direct.toISOString() : sessionExpiresAt(record5);
   if (signedOrSiweExpiry === null || Date.parse(signedOrSiweExpiry) > Date.now()) return false;
-  return liveStoredLease3(record4) === void 0;
+  return liveStoredLease3(record5) === void 0;
 }
 function parseDate(value4) {
   if (value4 instanceof Date) {
@@ -53481,7 +57895,7 @@ function secretMigrateApprovalDeclined(error, index, count, heldUntil) {
   const until = heldUntil?.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
   const held2 = index === 1 ? "" : index === 2 ? ` Approval 1 stays valid until ${until}.` : ` Approvals 1 to ${index - 1} stay valid until ${until}.`;
   return Object.assign(
-    new CLIError(error.code, `Approval ${index} of ${count} was declined, so no secret was moved.${held2} To move the secrets, run \`${CLI_NAME34} secrets migrate\`.`, error.exitCode, error.metadata),
+    new CLIError(error.code, `Approval ${index} of ${count} was declined, so no secret was moved.${held2} To move the secrets, run \`${CLI_NAME35} secrets migrate\`.`, error.exitCode, error.metadata),
     { cause: error }
   );
 }
@@ -53600,7 +58014,7 @@ function argvAfterSeparator(cmd) {
   return void 0;
 }
 function secretRunPlan(cmd, operands, maps) {
-  const usage3 = `${CLI_NAME34} secrets run NAME... [--map NAME=ENV_VAR] -- <command> [args...]`;
+  const usage3 = `${CLI_NAME35} secrets run NAME... [--map NAME=ENV_VAR] -- <command> [args...]`;
   const after = argvAfterSeparator(cmd);
   if (after === void 0 || after.length > operands.length) {
     throw new CLIError("USAGE_ERROR", `Put the command after \`--\`: ${usage3}`, ExitCode.USAGE_ERROR);
@@ -53660,7 +58074,7 @@ function exitAsCommand(outcome, program) {
     return process.exit(128 + (osConstants.signals[outcome.signal] ?? 0));
   }
   const reason = outcome.errno === "ENOENT" ? "command not found" : outcome.errno === "EACCES" ? "permission denied" : `cannot run (${outcome.errno ?? "unknown error"})`;
-  process.stderr.write(`${CLI_NAME34} secrets run: ${safeInline(program)}: ${reason}
+  process.stderr.write(`${CLI_NAME35} secrets run: ${safeInline(program)}: ${reason}
 `);
   return process.exit(outcome.errno === "ENOENT" ? 127 : 126);
 }
@@ -53725,7 +58139,7 @@ function registerSecretsCommand(program, openKeyAcquisition) {
           name: "Encryption network",
           ok: false,
           detail: `${networkName} not found`,
-          hint: `${CLI_NAME34} secrets network init ${networkName}`
+          hint: `${CLI_NAME35} secrets network init ${networkName}`
         }
       ];
       let secret;
@@ -53773,7 +58187,7 @@ function registerSecretsCommand(program, openKeyAcquisition) {
             name: "Secret access",
             ok: false,
             detail: notFound ? `${resolved.permissionPaths.vault} not found` : result.error.message,
-            hint: notFound ? local ? `${CLI_NAME34} secrets put ${resolved.name}${formatSecretScopeFlag(scopeOptions)} --stdin` : `${CLI_NAME34} secrets request ${resolved.name}${formatSecretScopeFlag(scopeOptions)}` : `Ask the owner profile to grant ${secretCapabilityAction("get")} and ${SECRET_DECRYPT_CAPABILITY}.`
+            hint: notFound ? local ? `${CLI_NAME35} secrets put ${resolved.name}${formatSecretScopeFlag(scopeOptions)} --stdin` : `${CLI_NAME35} secrets request ${resolved.name}${formatSecretScopeFlag(scopeOptions)}` : `Ask the owner profile to grant ${secretCapabilityAction("get")} and ${SECRET_DECRYPT_CAPABILITY}.`
           });
         }
       } else {
@@ -54112,7 +58526,7 @@ function registerSecretsCommand(program, openKeyAcquisition) {
       if (effectiveLocal(profile, options)) {
         throw new CLIError(
           "LOCAL_OWNER_PROFILE",
-          `Profile "${ctx.profile}" uses a local key, which owns its secrets: store them with ${CLI_NAME34} secrets put NAME --stdin instead of requesting them.`,
+          `Profile "${ctx.profile}" uses a local key, which owns its secrets: store them with ${CLI_NAME35} secrets put NAME --stdin instead of requesting them.`,
           ExitCode.USAGE_ERROR
         );
       }
@@ -54233,9 +58647,758 @@ function registerSecretsCommand(program, openKeyAcquisition) {
   });
 }
 
+// src/commands/setup.ts
+init_profiles();
+init_constants();
+init_types();
+init_errors();
+init_formatter();
+init_theme();
+import { createInterface as createInterface8 } from "readline/promises";
+
+// src/lib/node-fetch.ts
+init_constants();
+init_errors();
+import { createHash as createHash9 } from "crypto";
+import { spawn as spawn7 } from "child_process";
+import { once } from "events";
+import { accessSync as accessSync2, constants as constants2, createReadStream as createReadStream2, statSync as statSync6 } from "fs";
+import { chmod as chmod7, mkdir as mkdir8, mkdtemp, open as open20, rename as rename6, rm as rm10 } from "fs/promises";
+import { tmpdir } from "os";
+import { dirname as dirname17, isAbsolute as isAbsolute3, join as join31 } from "path";
+import { createGunzip } from "zlib";
+var NODE_DOWNLOAD_HOSTS = [
+  "github.com",
+  "release-assets.githubusercontent.com",
+  "objects.githubusercontent.com"
+];
+var MAX_REDIRECTS = 5;
+var DEFAULT_IDLE_TIMEOUT_MS = 3e4;
+var MAX_UNPACKED_BYTES = 512 * 1024 * 1024;
+var MAX_BINARY_BYTES = NODE_BINARY_MAX_BYTES;
+var MAX_METADATA_BYTES = 64 * 1024;
+var TAR_BLOCK = 512;
+var SHA256_RE2 = /^[0-9a-f]{64}$/;
+var XZ_LOCATIONS = ["/usr/bin/xz", "/bin/xz", "/usr/local/bin/xz", "/opt/homebrew/bin/xz"];
+var downloadError = (code6, message) => new CLIError(code6, message, ExitCode.NETWORK_ERROR);
+var unsafeArchive = (message) => new CLIError("NODE_ARCHIVE_UNSAFE", `Refusing node archive: ${message}`, ExitCode.ERROR);
+var invalidArchive = (message) => new CLIError("NODE_ARCHIVE_INVALID", `Invalid node archive: ${message}`, ExitCode.ERROR);
+async function writeFully(handle, data) {
+  let offset = 0;
+  while (offset < data.length) {
+    const { bytesWritten } = await handle.write(data, offset, data.length - offset);
+    if (bytesWritten <= 0) {
+      throw new CLIError("NODE_WRITE_FAILED", "Could not write the node download to disk: no progress (disk full?)", ExitCode.ERROR);
+    }
+    offset += bytesWritten;
+  }
+}
+async function sha256File(path) {
+  const hash = createHash9("sha256");
+  let size = 0;
+  for await (const chunk of createReadStream2(path)) {
+    hash.update(chunk);
+    size += chunk.length;
+  }
+  return { sha256: hash.digest("hex"), size };
+}
+function resolveXz(explicit, candidates = XZ_LOCATIONS) {
+  if (explicit !== void 0) {
+    if (!isAbsolute3(explicit)) {
+      throw new CLIError("NODE_UNPACK_TOOL_REJECTED", "The xz path must be absolute; PATH is never searched", ExitCode.ERROR);
+    }
+    return explicit;
+  }
+  for (const candidate of candidates) {
+    if (!isAbsolute3(candidate)) continue;
+    try {
+      const info = statSync6(candidate);
+      if (!info.isFile() || (info.mode & 2) !== 0) continue;
+      accessSync2(candidate, constants2.X_OK);
+      return candidate;
+    } catch {
+    }
+  }
+  throw new CLIError(
+    "NODE_UNPACK_TOOL_MISSING",
+    `Unpacking the node archive needs xz at one of ${candidates.join(", ")} (install xz-utils or xz)`,
+    ExitCode.ERROR
+  );
+}
+function checkDownloadUrl(raw) {
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new CLIError("NODE_DOWNLOAD_URL_REJECTED", "Refusing node download: not a valid URL", ExitCode.ERROR);
+  }
+  if (url.protocol !== "https:" || !NODE_DOWNLOAD_HOSTS.includes(url.hostname) || url.username !== "" || url.password !== "" || url.port !== "" && url.port !== "443") {
+    throw new CLIError(
+      "NODE_DOWNLOAD_URL_REJECTED",
+      `Refusing node download from ${url.protocol}//${url.host}: only https://${NODE_DOWNLOAD_HOSTS.join(" and https://")} are allowed`,
+      ExitCode.ERROR
+    );
+  }
+  return url;
+}
+function checkArtifact(artifact) {
+  const { pathname } = checkDownloadUrl(artifact.url);
+  if (!SHA256_RE2.test(artifact.sha256)) {
+    throw new CLIError("NODE_RELEASE_INVALID", "Node artifact sha256 must be 64 lowercase hex characters", ExitCode.ERROR);
+  }
+  if (!Number.isSafeInteger(artifact.size) || artifact.size < 1 || artifact.size > NODE_ARTIFACT_MAX_BYTES) {
+    throw new CLIError("NODE_RELEASE_INVALID", `Node artifact size must be between 1 and ${NODE_ARTIFACT_MAX_BYTES} bytes`, ExitCode.ERROR);
+  }
+  if (pathname.endsWith(".tar.xz")) return "xz";
+  if (pathname.endsWith(".tar.gz")) return "gz";
+  throw new CLIError("NODE_RELEASE_INVALID", "Node artifact must be a .tar.xz or .tar.gz archive", ExitCode.ERROR);
+}
+async function downloadArchive(artifact, file, fetchImpl, idleTimeoutMs, signal) {
+  const controller = new AbortController();
+  let timer;
+  const touch = () => {
+    clearTimeout(timer);
+    timer = setTimeout(
+      () => controller.abort(downloadError("NODE_DOWNLOAD_TIMEOUT", `Node download stalled for ${idleTimeoutMs / 1e3}s`)),
+      idleTimeoutMs
+    );
+  };
+  const onAbort = () => controller.abort(signal?.reason);
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    touch();
+    let url = checkDownloadUrl(artifact.url);
+    let response;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      const current2 = await fetchImpl(url.href, {
+        redirect: "manual",
+        signal: controller.signal,
+        headers: { accept: "application/octet-stream", "accept-encoding": "identity", "user-agent": "tinycloud-cli" }
+      });
+      if (![301, 302, 303, 307, 308].includes(current2.status)) {
+        response = current2;
+        break;
+      }
+      await current2.body?.cancel();
+      const location = current2.headers.get("location");
+      if (!location) throw downloadError("NODE_DOWNLOAD_FAILED", `Node download redirected from ${url.host} without a location`);
+      url = checkDownloadUrl(new URL(location, url).href);
+      touch();
+    }
+    if (!response) throw downloadError("NODE_DOWNLOAD_FAILED", `Node download redirected more than ${MAX_REDIRECTS} times`);
+    if (response.status !== 200 || !response.body) {
+      await response.body?.cancel();
+      throw downloadError("NODE_DOWNLOAD_FAILED", `Node download from ${url.host} failed with HTTP ${response.status}`);
+    }
+    const encoding = response.headers.get("content-encoding");
+    if (encoding && encoding.toLowerCase() !== "identity") {
+      await response.body.cancel();
+      throw downloadError("NODE_DOWNLOAD_FAILED", `Node download used unexpected content-encoding ${encoding}`);
+    }
+    const declared = response.headers.get("content-length");
+    if (declared !== null && Number(declared) !== artifact.size) {
+      await response.body.cancel();
+      throw downloadError(
+        Number(declared) > artifact.size ? "NODE_DOWNLOAD_TOO_LARGE" : "NODE_DOWNLOAD_FAILED",
+        `Node download declares ${declared} bytes; the pin expects ${artifact.size}`
+      );
+    }
+    const hash = createHash9("sha256");
+    let received = 0;
+    const out = await open20(file, "wx", 384);
+    try {
+      const reader = response.body.getReader();
+      for (; ; ) {
+        const { done, value: value4 } = await reader.read();
+        if (done) break;
+        touch();
+        received += value4.byteLength;
+        if (received > artifact.size) {
+          await reader.cancel();
+          throw downloadError("NODE_DOWNLOAD_TOO_LARGE", `Node download exceeds the pinned size of ${artifact.size} bytes`);
+        }
+        hash.update(value4);
+        await writeFully(out, value4);
+      }
+      await out.sync();
+      if ((await out.stat()).size !== received) {
+        throw new CLIError("NODE_WRITE_FAILED", "The node download was not written to disk completely", ExitCode.ERROR);
+      }
+    } finally {
+      await out.close();
+    }
+    if (received !== artifact.size) {
+      throw downloadError("NODE_DOWNLOAD_FAILED", `Node download was truncated: received ${received} of ${artifact.size} bytes`);
+    }
+    const actual = hash.digest("hex");
+    if (actual !== artifact.sha256) {
+      throw new CLIError(
+        "NODE_ARTIFACT_INTEGRITY",
+        `Node archive SHA-256 does not match the pin in this CLI (expected ${artifact.sha256}, got ${actual}); nothing was installed`,
+        ExitCode.ERROR
+      );
+    }
+  } catch (error) {
+    if (error instanceof CLIError) throw error;
+    const reason = (error instanceof Error ? error.message : String(error)).replace(/\S+:\/\/\S+/g, "<url>");
+    throw downloadError("NODE_DOWNLOAD_FAILED", `Node download failed: ${reason}`);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  }
+}
+async function* xzChunks(file, xzPath) {
+  const child = spawn7(xzPath, ["-d", "-c"], {
+    stdio: ["pipe", "pipe", "pipe"],
+    env: { LC_ALL: "C" }
+  });
+  const closed = once(child, "close");
+  closed.catch(() => {
+  });
+  child.stdin.on("error", () => {
+  });
+  let stderr2 = "";
+  child.stderr.on("data", (data) => {
+    if (stderr2.length < 512) stderr2 += data.toString("utf8", 0, 512);
+  });
+  createReadStream2(file).on("error", () => child.kill("SIGKILL")).pipe(child.stdin);
+  let streamError;
+  let outputEnded = false;
+  try {
+    for await (const chunk of child.stdout) yield chunk;
+    outputEnded = true;
+  } catch (error) {
+    streamError = error;
+  } finally {
+    if (!outputEnded && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }
+  let code6;
+  try {
+    [code6] = await closed;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      throw new CLIError(
+        "NODE_UNPACK_TOOL_MISSING",
+        `Unpacking the node archive needs \`${xzPath}\` (install xz-utils or xz)`,
+        ExitCode.ERROR
+      );
+    }
+    throw error;
+  }
+  if (code6 !== 0 || streamError) {
+    throw invalidArchive(`xz could not decompress it (${stderr2.trim() || `exit ${code6}`})`);
+  }
+}
+async function* gzipChunks(file) {
+  const gunzip = createGunzip();
+  createReadStream2(file).on("error", (error) => gunzip.destroy(error)).pipe(gunzip);
+  try {
+    for await (const chunk of gunzip) yield chunk;
+  } catch (error) {
+    throw invalidArchive(`gzip could not decompress it (${error instanceof Error ? error.message : String(error)})`);
+  }
+}
+var ByteReader = class {
+  iterator;
+  chunks = [];
+  buffered = 0;
+  total = 0;
+  constructor(source) {
+    this.iterator = source[Symbol.asyncIterator]();
+  }
+  async fill(n) {
+    while (this.buffered < n) {
+      const { done, value: value4 } = await this.iterator.next();
+      if (done) return false;
+      this.total += value4.length;
+      if (this.total > MAX_UNPACKED_BYTES) throw unsafeArchive(`it expands beyond ${MAX_UNPACKED_BYTES} bytes`);
+      this.chunks.push(value4);
+      this.buffered += value4.length;
+    }
+    return true;
+  }
+  shift(max) {
+    const first = this.chunks[0];
+    let piece = first;
+    if (first.length > max) {
+      piece = first.subarray(0, max);
+      this.chunks[0] = first.subarray(max);
+    } else {
+      this.chunks.shift();
+    }
+    this.buffered -= piece.length;
+    return piece;
+  }
+  /** Exactly `n` bytes, or `null` if the stream ended before any byte of them. */
+  async read(n) {
+    if (!await this.fill(n)) {
+      if (this.buffered === 0) return null;
+      throw invalidArchive("it ends in the middle of an entry");
+    }
+    const parts = [];
+    for (let left = n; left > 0; ) {
+      const piece = this.shift(left);
+      parts.push(piece);
+      left -= piece.length;
+    }
+    return Buffer.concat(parts);
+  }
+  /** The next `n` bytes in pieces, without holding them all. */
+  async *stream(n) {
+    for (let left = n; left > 0; ) {
+      if (!await this.fill(1)) throw invalidArchive("it ends in the middle of an entry");
+      const piece = this.shift(left);
+      left -= piece.length;
+      yield piece;
+    }
+  }
+  async skip(n) {
+    for await (const _ of this.stream(n)) void _;
+  }
+  /** Consume the rest so the decompressor can finish (and the size cap applies). */
+  async drain() {
+    while (await this.fill(this.buffered + 1)) {
+      this.chunks = [];
+      this.buffered = 0;
+    }
+  }
+};
+function cString(buf) {
+  const end = buf.indexOf(0);
+  return buf.toString("utf8", 0, end === -1 ? buf.length : end);
+}
+function octal(buf, field) {
+  if (buf[0] & 128) throw invalidArchive(`${field} uses an unsupported binary encoding`);
+  const text2 = cString(buf).trim();
+  if (!/^[0-7]+$/.test(text2)) throw invalidArchive(`${field} is not an octal number`);
+  return Number.parseInt(text2, 8);
+}
+function parsePax(data) {
+  const records = {};
+  let pos = 0;
+  while (pos < data.length) {
+    const space = data.indexOf(32, pos);
+    const length6 = Number(data.toString("ascii", pos, space));
+    if (space === -1 || !Number.isInteger(length6) || length6 <= space - pos + 1 || pos + length6 > data.length) {
+      throw invalidArchive("malformed pax header");
+    }
+    const record5 = data.toString("utf8", space + 1, pos + length6 - 1);
+    const eq = record5.indexOf("=");
+    if (eq === -1) throw invalidArchive("malformed pax header");
+    records[record5.slice(0, eq)] = record5.slice(eq + 1);
+    pos += length6;
+  }
+  return records;
+}
+function entryPath(name, root) {
+  if (name === "" || name.includes("\0") || name.includes("\\")) throw unsafeArchive("an entry has an invalid name");
+  if (name.startsWith("/")) throw unsafeArchive("an entry has an absolute path");
+  const parts = name.split("/");
+  if (parts.includes("..")) throw unsafeArchive("an entry path contains '..'");
+  const clean2 = parts.filter((part) => part !== "" && part !== ".");
+  if (clean2[0] !== root) throw unsafeArchive(`an entry lies outside ${root}/`);
+  return clean2.join("/");
+}
+async function extractMember(source, root, members, outPath) {
+  const reader = new ByteReader(source);
+  let found;
+  let pax = {};
+  let longName;
+  for (; ; ) {
+    const header = await reader.read(TAR_BLOCK);
+    if (header === null || header.every((byte) => byte === 0)) break;
+    let sum = 0;
+    for (let i = 0; i < TAR_BLOCK; i++) sum += i >= 148 && i < 156 ? 32 : header[i];
+    if (octal(header.subarray(148, 156), "checksum") !== sum) throw invalidArchive("a header checksum is wrong");
+    const type = String.fromCharCode(header[156]);
+    let size = octal(header.subarray(124, 136), "size");
+    let name = cString(header.subarray(0, 100));
+    if (header.toString("latin1", 257, 265) === "ustar\x0000") {
+      const prefix = cString(header.subarray(345, 500));
+      if (prefix !== "") name = `${prefix}/${name}`;
+    }
+    if (type === "x" || type === "g" || type === "L") {
+      if (size > MAX_METADATA_BYTES) throw invalidArchive("a metadata entry is too large");
+      const data = await reader.read(size) ?? Buffer.alloc(0);
+      await reader.skip((TAR_BLOCK - size % TAR_BLOCK) % TAR_BLOCK);
+      if (type === "L") {
+        longName = cString(data);
+      } else {
+        const records = parsePax(data);
+        if (type === "g") {
+          if ("path" in records || "size" in records) throw unsafeArchive("a global pax header overrides entry paths");
+        } else {
+          pax = records;
+        }
+      }
+      continue;
+    }
+    name = pax.path ?? longName ?? name;
+    if (pax.size !== void 0) {
+      size = Number(pax.size);
+      if (!Number.isSafeInteger(size) || size < 0) throw invalidArchive("a pax size is not a valid number");
+    }
+    pax = {};
+    longName = void 0;
+    if (type !== "0" && type !== "\0" && type !== "5") {
+      throw unsafeArchive(`entry ${JSON.stringify(name)} has type ${JSON.stringify(type)}; only files and directories are allowed`);
+    }
+    const path = entryPath(name, root);
+    if (type === "5") {
+      if (size !== 0) throw invalidArchive("a directory entry has content");
+      if (members.includes(path)) throw unsafeArchive(`${path} is a directory`);
+      continue;
+    }
+    if (members.includes(path)) {
+      if (found) throw unsafeArchive(`archive contains multiple binary entries (${path})`);
+      if (size < 1 || size > MAX_BINARY_BYTES) throw unsafeArchive(`${path} has an unreasonable size (${size})`);
+      const hash = createHash9("sha256");
+      const out = await open20(outPath, "wx", 384);
+      try {
+        for await (const piece of reader.stream(size)) {
+          hash.update(piece);
+          await writeFully(out, piece);
+        }
+        await out.sync();
+      } finally {
+        await out.close();
+      }
+      found = { sha256: hash.digest("hex"), size };
+    } else {
+      await reader.skip(size);
+    }
+    await reader.skip((TAR_BLOCK - size % TAR_BLOCK) % TAR_BLOCK);
+  }
+  await reader.drain();
+  if (!found) throw invalidArchive(`it does not contain ${members.join(" or ")}`);
+  return found;
+}
+async function downloadAndUnpack(artifact, staging, options) {
+  const format6 = checkArtifact(artifact);
+  const xzPath = format6 === "xz" ? resolveXz(options.xzBinary, options.xzCandidates) : void 0;
+  const fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
+  const archive = join31(staging, "archive");
+  await downloadArchive(artifact, archive, fetchImpl, options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS, options.signal);
+  const staged = join31(staging, NODE_BINARY_NAME);
+  const chunks = xzPath ? xzChunks(archive, xzPath) : gzipChunks(archive);
+  let extracted;
+  try {
+    extracted = await extractMember(chunks, nodeArchiveRoot(artifact.target), nodeArchiveMemberCandidates(artifact.target), staged);
+  } finally {
+    await chunks.return(void 0);
+  }
+  const onDisk = await sha256File(staged);
+  if (onDisk.sha256 !== extracted.sha256 || onDisk.size !== extracted.size) {
+    throw new CLIError("NODE_WRITE_FAILED", "The unpacked node executable on disk differs from what was extracted", ExitCode.ERROR);
+  }
+  return { staged, ...onDisk };
+}
+async function fetchNodeBinary(options) {
+  const { artifact, destination } = options;
+  if (!SHA256_RE2.test(artifact.binary.sha256) || !Number.isSafeInteger(artifact.binary.size) || artifact.binary.size < 1 || artifact.binary.size > MAX_BINARY_BYTES) {
+    throw new CLIError("NODE_RELEASE_INVALID", "Node artifact has no valid pin for its executable", ExitCode.ERROR);
+  }
+  const dir = dirname17(destination);
+  await mkdir8(dir, { recursive: true });
+  const staging = await mkdtemp(join31(dir, ".tinycloud-fetch-"));
+  try {
+    const { staged, sha256: sha2563, size } = await downloadAndUnpack(artifact, staging, options);
+    if (sha2563 !== artifact.binary.sha256 || size !== artifact.binary.size) {
+      throw new CLIError(
+        "NODE_ARTIFACT_INTEGRITY",
+        `The unpacked node executable does not match the pin in this CLI (expected ${artifact.binary.sha256}, got ${sha2563}); nothing was installed`,
+        ExitCode.ERROR
+      );
+    }
+    await chmod7(staged, 493);
+    await rename6(staged, destination);
+    return { destination, archiveSha256: artifact.sha256, archiveSize: artifact.size, binarySha256: sha2563, binarySize: size };
+  } finally {
+    await rm10(staging, { recursive: true, force: true });
+  }
+}
+
+// src/commands/setup.ts
+async function defaultPromptYesNo(question, defaultYes) {
+  const rl = createInterface8({ input: process.stdin, output: process.stderr });
+  try {
+    const answer = (await rl.question(question)).trim().toLowerCase();
+    if (answer === "") return defaultYes;
+    return answer === "y" || answer === "yes";
+  } finally {
+    rl.close();
+  }
+}
+function parseSetupSpaces(raw) {
+  const parts = (raw ?? "default,applications").split(",").map((s) => s.trim()).filter(Boolean);
+  if (parts.length === 0) {
+    throw new CLIError("INVALID_INPUT", "--spaces must list at least one space name.", ExitCode.USAGE_ERROR);
+  }
+  return parts;
+}
+async function runSetupWorkflow(options, globalOpts, deps = {}) {
+  const port = options.port !== void 0 ? validateLocalPort(Number.parseInt(options.port, 10)) : NODE_SERVICE_DEFAULT_PORT;
+  const host = NODE_SERVICE_DEFAULT_HOST;
+  const url = `http://${host}:${port}`;
+  const startNode = options.start !== false;
+  const interactive = Boolean(process.stdin.isTTY && process.stderr.isTTY && !shouldOutputJson() && !options.yes);
+  const promptYesNo = deps.promptYesNo ?? defaultPromptYesNo;
+  const remoteOption = (options.remote ?? "none").trim().toLowerCase();
+  if (remoteOption !== "none" && remoteOption !== "tailscale" && remoteOption !== "cloudflare") {
+    throw new CLIError("INVALID_INPUT", `Invalid --remote value "${remoteOption}". Use none, tailscale, or cloudflare.`, ExitCode.USAGE_ERROR);
+  }
+  const paths = resolveLocalNodePaths({
+    homeDir: deps.serviceDeps?.homeDir,
+    dataDir: options.dataDir
+  });
+  let found = findNodeBinary({
+    explicitPath: options.nodeBin,
+    paths,
+    homeDir: deps.serviceDeps?.homeDir
+  });
+  let downloadedBinary = false;
+  if (!found) {
+    let shouldDownload = options.download === true;
+    if (!shouldDownload && interactive) {
+      shouldDownload = await promptYesNo(
+        `tinycloud-node binary was not found locally. Download verified release into ${paths.installedBinary}? [Y/n] `,
+        true
+      );
+    }
+    if (!shouldDownload) {
+      throw new CLIError(
+        "NODE_BINARY_NOT_FOUND",
+        "Could not find a `tinycloud-node` binary on PATH or standard install locations.",
+        ExitCode.NOT_FOUND,
+        {
+          hint: "Re-run `tinycloud setup --download`, install via Homebrew (`brew install tinycloudlabs/tap/tinycloud-node`), or pass `--node-bin <path>`."
+        }
+      );
+    }
+    const target = resolveNodeTarget();
+    if (!target) {
+      throw new CLIError(
+        "UNSUPPORTED_PLATFORM",
+        `No prebuilt tinycloud-node release exists for ${process.platform}/${process.arch}. Build from source and pass --node-bin <path>.`,
+        ExitCode.ERROR
+      );
+    }
+    const release = loadNodeRelease();
+    const fetchImpl = deps.fetchNodeImpl ?? fetchNodeBinary;
+    await fetchImpl({ artifact: release.targets[target], destination: paths.installedBinary });
+    downloadedBinary = true;
+    found = { path: paths.installedBinary, source: "installed" };
+  }
+  ensureLocalNodeDirs(paths);
+  const envResult = ensureNodeSecretEnv(paths.envFile, { stopAt: paths.root });
+  writeNodeConfig(paths.configFile, { host, port, dataDir: paths.dataDir, stopAt: paths.root });
+  const serviceResult = await installLocalNodeService({
+    paths,
+    binaryPath: found.path,
+    port,
+    start: startNode,
+    deps: deps.serviceDeps
+  });
+  let nodeDid = serviceResult.nodeDid ?? null;
+  let nodeVersion = null;
+  if (startNode) {
+    const waitFn = deps.waitReadyImpl ?? waitForNodeReady;
+    const ready = await waitFn(url, {
+      timeoutMs: 15e3,
+      ...serviceResult.serviceManager === "detached-pid" ? {
+        pid: serviceResult.pid,
+        isPidAlive: deps.serviceDeps?.isPidAlive,
+        stderrLog: paths.stderrLog,
+        envFile: paths.envFile
+      } : {}
+    });
+    nodeDid = ready.nodeId;
+    nodeVersion = ready.version ?? null;
+  }
+  const prevState = readLocalNodeState(paths.stateFile);
+  const updatedState = {
+    version: 1,
+    binaryPath: found.path,
+    host,
+    port,
+    url,
+    dataDir: paths.dataDir,
+    configFile: paths.configFile,
+    envFile: paths.envFile,
+    ...nodeDid ? { nodeDid } : prevState?.nodeDid ? { nodeDid: prevState.nodeDid } : {},
+    ...nodeVersion ? { nodeVersion } : prevState?.nodeVersion ? { nodeVersion: prevState.nodeVersion } : {},
+    serviceManager: serviceResult.serviceManager,
+    serviceUnit: serviceResult.serviceUnit,
+    serviceFile: serviceResult.serviceFile,
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    ...prevState?.remote !== void 0 ? { remote: prevState.remote } : {}
+  };
+  writeLocalNodeState(paths.stateFile, updatedState);
+  let makeDefault;
+  if (typeof options.default === "boolean") {
+    makeDefault = options.default;
+  } else if (interactive) {
+    makeDefault = await promptYesNo(
+      `Make this local node (${url}) your default TinyCloud node? [Y/n] `,
+      true
+    );
+  } else {
+    makeDefault = options.yes === true;
+  }
+  const globalConfig = await ProfileManager.getConfig();
+  const profileName2 = (typeof globalOpts.profile === "string" ? globalOpts.profile : void 0) ?? process.env.TC_PROFILE ?? globalConfig.defaultProfile ?? DEFAULT_PROFILE;
+  let canSignRegistry = false;
+  if (makeDefault) {
+    await ProfileManager.ensureConfigDir();
+    if (await ProfileManager.profileExists(profileName2)) {
+      const updated = await ProfileManager.updateProfile(profileName2, (profile) => ({
+        ...profile,
+        host: url,
+        localNodeUrl: url,
+        autoDiscoverLocalNode: true,
+        ...nodeDid ? {
+          expectedNodeDid: nodeDid,
+          pinnedLocalNodeDids: { ...profile.pinnedLocalNodeDids, [url]: nodeDid }
+        } : {}
+      }));
+      canSignRegistry = resolveProfilePosture(updated) === "local-owner-key" && updated.authMethod === "local" && Boolean(updated.privateKey) && !updated.authSignedOut;
+    } else {
+      await ProfileManager.setProfile(profileName2, {
+        name: profileName2,
+        host: url,
+        chainId: DEFAULT_CHAIN_ID,
+        spaceName: "default",
+        did: "",
+        createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+        localNodeUrl: url,
+        autoDiscoverLocalNode: true,
+        ...nodeDid ? {
+          expectedNodeDid: nodeDid,
+          pinnedLocalNodeDids: { [url]: nodeDid }
+        } : {}
+      });
+      if (profileName2 === DEFAULT_PROFILE || !await ProfileManager.profileExists(globalConfig.defaultProfile)) {
+        await ProfileManager.setConfig({ ...globalConfig, defaultProfile: profileName2 });
+      }
+    }
+  } else if (await ProfileManager.profileExists(profileName2)) {
+    const existing = await ProfileManager.getProfile(profileName2);
+    canSignRegistry = resolveProfilePosture(existing) === "local-owner-key" && existing.authMethod === "local" && Boolean(existing.privateKey) && !existing.authSignedOut;
+  }
+  const spaces = parseSetupSpaces(options.spaces);
+  let registryPublished = false;
+  let registrySkippedReason;
+  let wantsPublish = options.publishRegistry === true;
+  if (options.publishRegistry === void 0 && makeDefault && canSignRegistry && interactive) {
+    wantsPublish = await promptYesNo(
+      `Publish spaces (${spaces.join(", ")}) for this local node to your TinyCloud location registry? [y/N] `,
+      false
+    );
+  }
+  if (wantsPublish) {
+    if (!startNode) {
+      throw new CLIError(
+        "NODE_NOT_RUNNING",
+        "Cannot publish to the location registry while --no-start is set because the registry checks `/info` on the running node.",
+        ExitCode.ERROR
+      );
+    }
+    const publishFn = deps.publishRegistryImpl ?? publishSpacesToRegistry;
+    await publishFn({
+      globalOpts: { ...globalOpts, profile: profileName2 },
+      spaces,
+      serverUrl: url,
+      yes: options.yes === true
+    });
+    registryPublished = true;
+  } else if (options.publishRegistry === false) {
+    registrySkippedReason = "disabled-by-flag";
+  } else {
+    registrySkippedReason = canSignRegistry ? "not-requested" : "no-local-owner-key";
+  }
+  let remoteResult = null;
+  if (remoteOption !== "none") {
+    const remoteFn = deps.enableRemoteImpl ?? enableRemoteAccess;
+    remoteResult = await remoteFn({
+      provider: remoteOption,
+      port,
+      tunnelName: options.tunnelName,
+      hostname: options.hostname,
+      paths
+    });
+  }
+  const latestServiceStatus = {
+    serviceManager: serviceResult.serviceManager,
+    serviceUnit: serviceResult.serviceUnit,
+    serviceFile: serviceResult.serviceFile,
+    systemdUnitWritten: serviceResult.systemdUnitWritten,
+    launchdPlistWritten: serviceResult.launchdPlistWritten,
+    running: startNode,
+    ...serviceResult.lingerNotice ? { lingerNotice: serviceResult.lingerNotice } : {}
+  };
+  return {
+    configured: true,
+    binaryPath: found.path,
+    binarySource: downloadedBinary ? "downloaded" : found.source,
+    url,
+    host,
+    port,
+    dataDir: paths.dataDir,
+    configFile: paths.configFile,
+    envFile: paths.envFile,
+    secretCreated: envResult.created,
+    nodeDid,
+    nodeVersion,
+    profile: profileName2,
+    madeDefault: makeDefault,
+    registryPublished,
+    ...registrySkippedReason ? { registrySkippedReason } : {},
+    remote: remoteResult,
+    ...latestServiceStatus,
+    ...!makeDefault ? { defaultHint: `To make this your default node later, run: tinycloud setup --default --node-bin ${found.path}` } : {}
+  };
+}
+function registerSetupCommand(program) {
+  program.command("setup").description("Set up and start a local TinyCloud personal node with zero manual configuration").option("--node-bin <path>", "Path to tinycloud-node binary").option("--port <port>", `Loopback port to bind on 127.0.0.1 (default: ${NODE_SERVICE_DEFAULT_PORT})`).option("--data-dir <path>", "Node data directory (default: ~/.tinycloud/node/data)").option("--default", "Make this local node your default TinyCloud node (writes DID pin)").option("--no-default", "Do not modify your active profile host or default-node settings").option("--publish-registry", "Publish this local node to the TinyCloud location registry").option("--no-publish-registry", "Skip location registry publication").option("--spaces <list>", "Comma-separated spaces to publish (default: default,applications)").option("--remote <provider>", "Configure private remote reachability: none | tailscale | cloudflare", "none").option("--tunnel-name <name>", "Cloudflare named tunnel (with --remote cloudflare)").option("--hostname <host>", "Hostname for named Cloudflare tunnel").option("--download", "Download the pinned tinycloud-node binary if not already installed").option("--no-start", "Write config and service files without starting the node").option("--yes", "Non-interactive mode: accept default setup choices without prompting").action(async (options, cmd) => {
+    try {
+      const result = await runSetupWorkflow(options, cmd.optsWithGlobals());
+      if (shouldOutputJson()) {
+        outputJson(result);
+        return;
+      }
+      process.stdout.write(theme.success("\u2713 Local TinyCloud node configured") + "\n");
+      process.stdout.write(formatField("URL", String(result.url)) + "\n");
+      process.stdout.write(formatField("Binary", String(result.binaryPath)) + "\n");
+      process.stdout.write(formatField("Service Manager", String(result.serviceManager)) + "\n");
+      process.stdout.write(formatField("Node DID", result.nodeDid ? String(result.nodeDid) : "pending start") + "\n");
+      process.stdout.write(formatField("Default Profile", `${String(result.profile)} (${result.madeDefault ? "updated & DID-pinned" : "unchanged"})`) + "\n");
+      if (result.registryPublished) {
+        process.stdout.write(formatField("Location Registry", "published") + "\n");
+      }
+      if (result.remote && typeof result.remote === "object") {
+        const remote = result.remote;
+        process.stdout.write(formatField("Remote Access", `${remote.provider} -> ${remote.url}`) + "\n");
+      }
+      if (typeof result.lingerNotice === "string") {
+        process.stdout.write(`
+${theme.warn(result.lingerNotice)}
+`);
+      }
+      if (typeof result.defaultHint === "string") {
+        process.stdout.write(`
+${theme.muted(result.defaultHint)}
+`);
+      }
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+}
+
 // src/commands/share.ts
 import { Option } from "commander";
-import { CLI_NAME as CLI_NAME35 } from "@tinycloud/operations/cli-name";
+import { CLI_NAME as CLI_NAME36 } from "@tinycloud/operations/cli-name";
 init_duration();
 init_errors();
 import { ProfileLockTimeoutError as ProfileLockTimeoutError3 } from "@tinycloud/operations/state";
@@ -54244,7 +59407,7 @@ import { ProfileLockTimeoutError as ProfileLockTimeoutError3 } from "@tinycloud/
 init_constants();
 import { authorizationVerdictOf as authorizationVerdictOf2 } from "@tinycloud/sdk-core";
 var NETWORK_FAILURE = /\b(?:fetch failed|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|UND_ERR_[A-Z_]+)\b|network ?error|failed to fetch/i;
-function record3(value4) {
+function record4(value4) {
   return typeof value4 === "object" && value4 !== null ? value4 : void 0;
 }
 function httpStatus(value4) {
@@ -54252,13 +59415,13 @@ function httpStatus(value4) {
   return status;
 }
 function statusOf(error, depth = 0) {
-  const fields = record3(error);
+  const fields = record4(error);
   if (fields === void 0) return void 0;
-  const direct = httpStatus(fields.status) ?? httpStatus(fields.statusCode) ?? httpStatus(record3(fields.meta)?.status);
+  const direct = httpStatus(fields.status) ?? httpStatus(fields.statusCode) ?? httpStatus(record4(fields.meta)?.status);
   return direct ?? (depth === 0 ? statusOf(fields.cause, 1) : void 0);
 }
 function codeOf(error) {
-  const code6 = record3(error)?.code;
+  const code6 = record4(error)?.code;
   return typeof code6 === "string" && /^[A-Z][A-Z0-9_]{2,63}$/.test(code6) ? code6 : void 0;
 }
 function classifyShareFailure(error, loginHint) {
@@ -54288,7 +59451,7 @@ function classifyShareFailure(error, loginHint) {
   if (status !== void 0) {
     return { code: "NODE_REJECTED", exitCode: ExitCode.ERROR, reason: detail("the node rejected the request") };
   }
-  if (NETWORK_FAILURE.test(message) || typeof record3(error)?.code === "string" && NETWORK_FAILURE.test(String(record3(error)?.code))) {
+  if (NETWORK_FAILURE.test(message) || typeof record4(error)?.code === "string" && NETWORK_FAILURE.test(String(record4(error)?.code))) {
     return { code: "NETWORK_ERROR", exitCode: ExitCode.NETWORK_ERROR, reason: "the TinyCloud node could not be reached; check the connection and retry" };
   }
   return void 0;
@@ -54330,10 +59493,10 @@ function receiveJson(result, path) {
 }
 
 // src/share/io.ts
-import { constants as constants2 } from "fs";
-import { lstat as lstat12, mkdir as mkdir8, mkdtemp, open as open19, readFile as readFile19, realpath as realpath3, stat as stat6, link as link4, rename as rename6, rm as rm10, unlink as unlink7 } from "fs/promises";
-import { randomBytes as randomBytes8 } from "crypto";
-import { basename as basename5, join as join25, resolve as resolve7, sep as sep3 } from "path";
+import { constants as constants3 } from "fs";
+import { lstat as lstat12, mkdir as mkdir9, mkdtemp as mkdtemp2, open as open21, readFile as readFile19, realpath as realpath3, stat as stat6, link as link4, rename as rename7, rm as rm11, unlink as unlink7 } from "fs/promises";
+import { randomBytes as randomBytes9 } from "crypto";
+import { basename as basename7, join as join32, resolve as resolve14, sep as sep5 } from "path";
 init_errors();
 var MAX_SHARE_STDIN_BYTES = 95 * 1024 * 1024;
 var MAX_ADDRESSED_SHARE_BYTES = 71 * 1024 * 1024;
@@ -54371,12 +59534,12 @@ function shareFilename(value4) {
   }
 }
 function shareInputFilename(input, name) {
-  return shareFilename(name ?? (input === "-" ? "stdin.md" : basename5(resolve7(input))));
+  return shareFilename(name ?? (input === "-" ? "stdin.md" : basename7(resolve14(input))));
 }
 async function readShareInput(input, name, limit = MAX_SHARE_STDIN_BYTES) {
   const filename = shareInputFilename(input, name);
   if (input === "-") return { bytes: await readBoundedStdin(limit), filename };
-  const path = resolve7(input);
+  const path = resolve14(input);
   const info = await stat6(path);
   if (!info.isFile() || info.size > limit) throw new Error("MAX_BYTES_EXCEEDED");
   const bytes = new Uint8Array(await readFile19(path));
@@ -54384,11 +59547,11 @@ async function readShareInput(input, name, limit = MAX_SHARE_STDIN_BYTES) {
   return { bytes, filename };
 }
 async function assertDirectory(path) {
-  const absolute = resolve7(path);
-  const segments = absolute.split(sep3).filter(Boolean);
-  let current2 = absolute.startsWith(sep3) ? sep3 : "";
+  const absolute = resolve14(path);
+  const segments = absolute.split(sep5).filter(Boolean);
+  let current2 = absolute.startsWith(sep5) ? sep5 : "";
   for (const segment of segments) {
-    current2 = current2 === sep3 ? join25(current2, segment) : join25(current2, segment);
+    current2 = current2 === sep5 ? join32(current2, segment) : join32(current2, segment);
     try {
       const info = await lstat12(current2);
       if (info.isSymbolicLink()) {
@@ -54398,29 +59561,29 @@ async function assertDirectory(path) {
       } else if (!info.isDirectory()) throw new Error("OUTPUT_EXISTS");
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
-      await mkdir8(current2, { mode: 448 });
+      await mkdir9(current2, { mode: 448 });
       const created = await lstat12(current2);
       if (created.isSymbolicLink() || !created.isDirectory()) throw new Error("OUTPUT_EXISTS");
     }
   }
 }
 async function writeShareOutput(directory, filename, bytes, force) {
-  const outputDirectory = resolve7(directory);
+  const outputDirectory = resolve14(directory);
   await assertDirectory(outputDirectory);
   const safeName = safeFilename(filename);
-  const directoryHandle = await open19(outputDirectory, constants2.O_RDONLY | (constants2.O_DIRECTORY ?? 0) | (constants2.O_NOFOLLOW ?? 0));
+  const directoryHandle = await open21(outputDirectory, constants3.O_RDONLY | (constants3.O_DIRECTORY ?? 0) | (constants3.O_NOFOLLOW ?? 0));
   const stableDirectory = await realpath3(outputDirectory);
-  const outputPath = join25(stableDirectory, safeName);
+  const outputPath = join32(stableDirectory, safeName);
   const directoryIdentity = await directoryHandle.stat();
   const assertStableDirectory = async () => {
     const current2 = await stat6(stableDirectory);
     if (current2.dev !== directoryIdentity.dev || current2.ino !== directoryIdentity.ino) throw new Error("OUTPUT_EXISTS");
   };
   await assertStableDirectory();
-  const stagingDirectory = await mkdtemp(join25(stableDirectory, ".tinycloud-share-stage-"));
+  const stagingDirectory = await mkdtemp2(join32(stableDirectory, ".tinycloud-share-stage-"));
   const stagingInfo = await lstat12(stagingDirectory);
   if (!stagingInfo.isDirectory() || (stagingInfo.mode & 511) !== 448) throw new Error("OUTPUT_EXISTS");
-  const stagingPath = join25(stagingDirectory, `.tinycloud-share-${randomBytes8(16).toString("hex")}.tmp`);
+  const stagingPath = join32(stagingDirectory, `.tinycloud-share-${randomBytes9(16).toString("hex")}.tmp`);
   let temporaryPath;
   let handle;
   try {
@@ -54432,13 +59595,13 @@ async function writeShareOutput(directory, filename, bytes, force) {
       if (error.code !== "ENOENT") throw error;
     }
     temporaryPath = stagingPath;
-    handle = await open19(temporaryPath, constants2.O_WRONLY | constants2.O_CREAT | constants2.O_EXCL | (constants2.O_NOFOLLOW ?? 0), 384);
+    handle = await open21(temporaryPath, constants3.O_WRONLY | constants3.O_CREAT | constants3.O_EXCL | (constants3.O_NOFOLLOW ?? 0), 384);
     await handle.writeFile(bytes);
     await handle.close();
     handle = void 0;
     await assertStableDirectory();
     if (force) {
-      await rename6(temporaryPath, outputPath);
+      await rename7(temporaryPath, outputPath);
     } else {
       await link4(temporaryPath, outputPath);
       await unlink7(temporaryPath);
@@ -54454,19 +59617,19 @@ async function writeShareOutput(directory, filename, bytes, force) {
       if (temporaryPath !== void 0) await unlink7(temporaryPath);
     } catch {
     }
-    await rm10(stagingDirectory, { recursive: true, force: true });
+    await rm11(stagingDirectory, { recursive: true, force: true });
     await directoryHandle.close();
   }
-  return join25(outputDirectory, safeName);
+  return join32(outputDirectory, safeName);
 }
 
 // src/commands/share.ts
 init_profiles();
 
 // src/share/html-folder.ts
-import { constants as constants3, existsSync as existsSync2 } from "fs";
-import { lstat as lstat13, open as open20, readdir as readdir7, realpath as realpath4, stat as stat7 } from "fs/promises";
-import { basename as basename6, dirname as dirname11, isAbsolute, join as join26, relative as relativePath, resolve as resolve8, sep as sep4 } from "path";
+import { constants as constants4, existsSync as existsSync7 } from "fs";
+import { lstat as lstat13, open as open23, readdir as readdir7, realpath as realpath4, stat as stat7 } from "fs/promises";
+import { basename as basename8, dirname as dirname18, isAbsolute as isAbsolute4, join as join33, relative as relativePath, resolve as resolve15, sep as sep6 } from "path";
 
 // ../share-sdk/dist/html-bundle.js
 var UNSAFE_FILENAME_CODE_POINT3 = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u;
@@ -54820,9 +59983,9 @@ function scanMarkup(html, options) {
     if (comments > MAX_ARTIFACT_COMMENTS) fail("limit", "artifact page has too many comments");
   };
   while (index < length6) {
-    const open23 = html.indexOf("<", index);
-    if (open23 === -1) return;
-    index = open23 + 1;
+    const open25 = html.indexOf("<", index);
+    if (open25 === -1) return;
+    index = open25 + 1;
     const next = html[index] ?? "";
     if (html.startsWith("!--", index)) {
       countComment();
@@ -55383,7 +60546,7 @@ var FOLDER_NOT_AVAILABLE = "Folders can only be published as a single page for a
 async function isDirectoryInput(input) {
   if (input === "-") return false;
   try {
-    return (await stat7(resolve8(input))).isDirectory();
+    return (await stat7(resolve15(input))).isDirectory();
   } catch {
     return false;
   }
@@ -55393,7 +60556,7 @@ function limitError(message) {
 }
 function isWithinFolder(root, candidate) {
   const path = relativePath(root, candidate);
-  return path !== "" && path !== ".." && !path.startsWith(`..${sep4}`) && !isAbsolute(path);
+  return path !== "" && path !== ".." && !path.startsWith(`..${sep6}`) && !isAbsolute4(path);
 }
 var CHANGED = "changed while it was read";
 function isRaceError(error) {
@@ -55402,15 +60565,15 @@ function isRaceError(error) {
 }
 var PROC_FD = "/proc/self/fd";
 async function linuxDescriptorPath(fd) {
-  if (process.platform !== "linux" || !existsSync2(PROC_FD)) return void 0;
+  if (process.platform !== "linux" || !existsSync7(PROC_FD)) return void 0;
   return realpath4(`${PROC_FD}/${fd}`);
 }
 async function parentChainIsRealDirectories(root, path) {
-  let current2 = dirname11(path);
+  let current2 = dirname18(path);
   while (current2 !== root && isWithinFolder(root, current2)) {
     const info = await lstat13(current2);
     if (info.isSymbolicLink() || !info.isDirectory()) return false;
-    current2 = dirname11(current2);
+    current2 = dirname18(current2);
   }
   return current2 === root;
 }
@@ -55423,7 +60586,7 @@ async function readRegularFile(root, path, relative2, remaining, limit, hooks = 
     await hooks.beforeOpen?.();
     before = await lstat13(path);
     await hooks.afterLstat?.();
-    handle = await open20(path, constants3.O_RDONLY | (constants3.O_NOFOLLOW ?? 0) | (constants3.O_NONBLOCK ?? 0));
+    handle = await open23(path, constants4.O_RDONLY | (constants4.O_NOFOLLOW ?? 0) | (constants4.O_NONBLOCK ?? 0));
   } catch (error) {
     if (error.code === "ELOOP") return problem("symbolic link");
     if (isRaceError(error)) return problem(CHANGED);
@@ -55482,7 +60645,7 @@ async function listFolderDirectory(root, absolute, relative2, hooks = {}) {
     if (before.isSymbolicLink()) return problem("symbolic link");
     if (!before.isDirectory()) return problem(CHANGED);
     await hooks.afterLstat?.();
-    const handle = await open20(absolute, constants3.O_RDONLY | (constants3.O_DIRECTORY ?? 0) | (constants3.O_NOFOLLOW ?? 0));
+    const handle = await open23(absolute, constants4.O_RDONLY | (constants4.O_DIRECTORY ?? 0) | (constants4.O_NOFOLLOW ?? 0));
     try {
       await hooks.afterOpen?.();
       const info = await handle.stat();
@@ -55521,7 +60684,7 @@ function problemError(problems) {
   );
 }
 async function readHtmlFolder(directory, limit) {
-  const root = await realpath4(resolve8(directory));
+  const root = await realpath4(resolve15(directory));
   const files = [];
   const problems = [];
   let skippedHidden = 0;
@@ -55539,7 +60702,7 @@ async function readHtmlFolder(directory, limit) {
         continue;
       }
       const path = relative2 === "" ? entry.name : `${relative2}/${entry.name}`;
-      const child = join26(absolute, entry.name);
+      const child = join33(absolute, entry.name);
       if (entry.isSymbolicLink()) {
         problems.push({ code: "UNSUPPORTED_FOLDER_ENTRY", path, reason: "symbolic link" });
       } else if (entry.isDirectory()) {
@@ -55599,7 +60762,7 @@ async function jsdomParser() {
   return { parseHtml: (html) => parser.parseFromString(html, "text/html"), close: () => window.close() };
 }
 function htmlFolderFilename(directory, name) {
-  const filename = shareFilename(name ?? `${basename6(resolve8(directory))}.html`);
+  const filename = shareFilename(name ?? `${basename8(resolve15(directory))}.html`);
   if (!/\.html?$/i.test(filename)) throw new CLIError("INVALID_ARGUMENT", "a folder is published as an .html file; --name must end in .html", 2);
   return filename;
 }
@@ -55700,7 +60863,7 @@ function shareCliError(error, operation = "publish") {
       "SHARE_HISTORY_UNREADABLE",
       "sender history cannot be read with the current session key",
       1,
-      { hint: `Run \`${CLI_NAME35} share history recover\` to move the unreadable file aside. The old file is kept, not deleted.` }
+      { hint: `Run \`${CLI_NAME36} share history recover\` to move the unreadable file aside. The old file is kept, not deleted.` }
     );
   }
   if (error instanceof ShareRevocationIncompleteError) {
@@ -55711,17 +60874,21 @@ function shareCliError(error, operation = "publish") {
       { hint: error.revoked.length > 0 ? "Recipient access has already ended. Run the same command again to revoke the rest." : "Run the same command again." }
     );
   }
+  if (error instanceof ShareRenewalError) {
+    if (error.code === "invalid-request" || error.code === "lifetime-exceeds-cap") return new CLIError("INVALID_RENEW", error.message, 2);
+    return new CLIError("SHARE_NOT_RENEWABLE", error.message, 1, { hint: `Publish it again with \`${CLI_NAME36} share publish\`.` });
+  }
   if (error instanceof SharePublishAuthorityError) {
     const failure = error.failure;
     const profileName2 = "profileName" in failure ? failure.profileName : void 0;
     const localKey = "localKey" in failure && failure.localKey === true;
     const profileHint = profileName2 === void 0 ? "" : `--profile ${profileName2} `;
-    const loginHint = localKey ? `\`${CLI_NAME35} ${profileHint}auth login --method local\`` : `\`${CLI_NAME35} ${profileHint}auth login --manifest builtin:share-publishing\` (or \`${CLI_NAME35} ${profileHint}enable share\`)`;
+    const loginHint = localKey ? `\`${CLI_NAME36} ${profileHint}auth login --method local\`` : `\`${CLI_NAME36} ${profileHint}auth login --manifest builtin:share-publishing\` (or \`${CLI_NAME36} ${profileHint}enable share\`)`;
     if (failure.kind === "caveated-session") {
       const holder = profileName2 === void 0 ? "this session" : `profile ${profileName2}'s session`;
       return new CLIError(
         "PERMISSION_DENIED",
-        `${holder} carries signed restrictions (caveats) on the authority an anyone-with-link share needs, so it cannot create the share link; nothing was shared. Approve Share publishing without restrictions on a new, dedicated profile (any unused name): \`${CLI_NAME35} init --name publisher --key-only && ${CLI_NAME35} --profile publisher enable share\``,
+        `${holder} carries signed restrictions (caveats) on the authority an anyone-with-link share needs, so it cannot create the share link; nothing was shared. Approve Share publishing without restrictions on a new, dedicated profile (any unused name): \`${CLI_NAME36} init --name publisher --key-only && ${CLI_NAME36} --profile publisher enable share\``,
         5
       );
     }
@@ -55781,7 +60948,7 @@ function shareCliError(error, operation = "publish") {
       return new CLIError("UPLOAD_FAILED", "share source upload failed; nothing was shared", 4);
     }
     if (failure.kind === "decrypt-not-held") {
-      return new CLIError("PERMISSION_DENIED", `Email shares need a paste sign-in: run ${CLI_NAME35} auth login --paste --manifest builtin:share-publishing`, 5);
+      return new CLIError("PERMISSION_DENIED", `Email shares need a paste sign-in: run ${CLI_NAME36} auth login --paste --manifest builtin:share-publishing`, 5);
     }
     if (failure.kind === "invite-access-too-long") {
       return new CLIError("INVALID_ARGUMENT", `Couldn't create the invitation: file access can last at most ${failure.limitDays} days, and you asked for ${failure.requestedDays} days. Choose ${failure.limitDays} days or less and try again. Run it again with --expires ${failure.limitDays}d or less.`, 2);
@@ -55820,7 +60987,7 @@ function shareCliError(error, operation = "publish") {
   if (nodeCode === "ENOENT") return new CLIError("INVALID_ARGUMENT", "share input was not found", 2);
   if (nodeCode === "EISDIR") return new CLIError("INVALID_ARGUMENT", "share input must be a Markdown file", 2);
   const mapped = typeof nodeCode === "string" && known[nodeCode] !== void 0 ? known[nodeCode] : known[message];
-  const classified = mapped === void 0 ? classifyShareFailure(error, `\`${CLI_NAME35} auth login\``) : void 0;
+  const classified = mapped === void 0 ? classifyShareFailure(error, `\`${CLI_NAME36} auth login\``) : void 0;
   if (classified !== void 0) return Object.assign(new CLIError(classified.code, classified.reason, classified.exitCode), { cause: error });
   if (error instanceof TypeError) return new CLIError("INVALID_ARGUMENT", "share input is invalid", 2);
   return new CLIError(mapped?.code ?? "INVALID_ARGUMENT", mapped ? mapped.code : "share operation failed", mapped?.exit ?? 2);
@@ -55852,37 +61019,49 @@ function jsonOutput(options, command) {
 function relativeExpiryMs(value4) {
   return /^\d+(m|h|d|w)$/.test(value4) ? parseDuration(value4) : void 0;
 }
-function expires(value4) {
+function renewDuration(value4) {
+  let ms2;
   try {
-    return new Date(Date.now() + parseDuration(value4));
+    ms2 = parseDuration(value4);
+  } catch {
+    throw new CLIError("INVALID_RENEW", `Invalid --renew "${value4}". Use a duration such as 14d.`, 2);
+  }
+  if (!Number.isSafeInteger(ms2) || ms2 <= 0 || ms2 > SHARE_RENEWAL_MAX_MS) {
+    throw new CLIError("INVALID_RENEW", `--renew must be a duration of at most ${SHARE_RENEWAL_MAX_MS / 864e5} days (${SHARE_RENEWAL_MAX_MS / 864e5}d); nothing was shared`, 2);
+  }
+  return ms2;
+}
+function expires(value4, nowMs = Date.now()) {
+  try {
+    return new Date(nowMs + parseDuration(value4));
   } catch {
     throw new CLIError("INVALID_ARGUMENT", "invalid expiry duration", 2);
   }
 }
 async function rememberPublishedShare(result, link5) {
-  const record4 = { ...historyRecordForPublishedShare(result), link: link5 };
+  const record5 = { ...historyRecordForPublishedShare(result), link: link5 };
   try {
     if (shareServices.records === void 0) throw new Error("sender history is not configured");
-    await shareServices.records.put(record4);
-    return { record: record4, history: { recorded: true } };
+    await shareServices.records.put(record5);
+    return { record: record5, history: { recorded: true } };
   } catch (error) {
     const reason = shareHistoryReason(error);
     process.stderr.write(`Warning: share was published but not recorded in sender history (${reason}); future share list, share notify, and share revoke by ID will not find it. Keep share ID ${result.metadata.shareId} and CID ${result.link.cid}.
 `);
-    return { record: record4, history: { recorded: false, reason } };
+    return { record: record5, history: { recorded: false, reason } };
   }
 }
 function assertInvitationsAvailable(outcome) {
   if (shareServices.shortLinkInvitations !== true) throw new CLIError("UNAVAILABLE", `${INVITATIONS_UNAVAILABLE_MESSAGE} ${outcome}`, 4);
 }
-async function notifyRecordedShare(record4, recipient, adapter, storage, published) {
-  const result = await notifyShare({ shareId: record4.shareId, recipient, record: record4, adapter, checkDeliveryWindow: true });
+async function notifyRecordedShare(record5, recipient, adapter, storage, published) {
+  const result = await notifyShare({ shareId: record5.shareId, recipient, record: record5, adapter, checkDeliveryWindow: true });
   if (result.state !== "partial-failure" && storage !== void 0) {
     const mailbox = canonicalMailbox(recipient).email;
-    if (!record4.deliveredRecipients?.includes(mailbox)) {
+    if (!record5.deliveredRecipients?.includes(mailbox)) {
       try {
         if (storage.update === void 0) throw new Error("atomic sender history update is unavailable");
-        const updated = await storage.update(record4.shareId, (current2) => ({
+        const updated = await storage.update(record5.shareId, (current2) => ({
           ...current2,
           deliveredRecipients: current2.deliveredRecipients?.includes(mailbox) ? current2.deliveredRecipients : [...current2.deliveredRecipients ?? [], mailbox]
         }));
@@ -55931,12 +61110,14 @@ function assertAggregateInputLimit(inputs, maxBytes, ceiling) {
 }
 function registerShareCommand(program) {
   const share = program.command("share").description("Publish and consume TinyCloud Share links");
-  share.command("publish <files...>").description("Publish one or more bounded files as a Share, or a folder with an index.html as one self-contained page (anyone links only)").option("--name <filename>", "Filename for stdin input, or the published .html name of a folder").option("--to <target>", "Share target", "anyone").option("--credential-descriptor <path>", "Email credential flow descriptor JSON").option("--issuer-did <did>", "Trusted email credential issuer DID").option("--issuer-kid <kid>", "Trusted email credential issuer key ID").option("--notify", "Email an exact-email recipient, or a domain mailbox on node 1.17.3+").option("--notify-to <address>", "Mailbox to invite for --to domain:<name> --notify (node 1.17.3+)").option("--expires <duration>", "Share lifetime").option("--max-bytes <bytes>", "Bound input bytes").option("--media-type <type>", "Media type for a single input").option("--action <actions...>", "Addressed permission: read, list, or edit").option("--prefix", "Publish multiple inputs beneath one addressed prefix").option("--binary", "Allow non-UTF-8 bearer content").option("--artifact <id>", 'Publish as the next write-once version of an artifact ("new" starts one); the share is pinned to that version').addOption(new Option("--ongoing").hideHelp()).option("--note <text>", "Note stored with the artifact version").option("--json", "Print versioned redacted JSON").option("--full-link", "Print the full self-contained link instead of a short link (addressed shares)").option("--viewer-origin <origin>", "Canonical HTTPS viewer origin", SHARE_ORIGIN2).action(async (files, options, command) => {
+  share.command("publish <files...>").description("Publish one or more bounded files as a Share, or a folder with an index.html as one self-contained page (anyone links only)").option("--name <filename>", "Filename for stdin input, or the published .html name of a folder").option("--to <target>", "Share target", "anyone").option("--credential-descriptor <path>", "Email credential flow descriptor JSON").option("--issuer-did <did>", "Trusted email credential issuer DID").option("--issuer-kid <kid>", "Trusted email credential issuer key ID").option("--notify", "Email an exact-email recipient, or a domain mailbox on node 1.17.3+").option("--notify-to <address>", "Mailbox to invite for --to domain:<name> --notify (node 1.17.3+)").option("--expires <duration>", "Share lifetime (default 7d)").option("--renew <duration>", "Opt in to renewal: for this long after publishing (at most 30d), `share renew <id>` issues a fresh link (anyone links only; off by default)").option("--max-bytes <bytes>", "Bound input bytes").option("--media-type <type>", "Media type for a single input").option("--action <actions...>", "Addressed permission: read, list, or edit").option("--prefix", "Publish multiple inputs beneath one addressed prefix").option("--binary", "Allow non-UTF-8 bearer content").option("--artifact <id>", 'Publish as the next write-once version of an artifact ("new" starts one); the share is pinned to that version').addOption(new Option("--ongoing").hideHelp()).option("--note <text>", "Note stored with the artifact version").option("--json", "Print versioned redacted JSON").option("--full-link", "Print the full self-contained link instead of a short link (addressed shares)").option("--viewer-origin <origin>", "Canonical HTTPS viewer origin", SHARE_ORIGIN2).action(async (files, options, command) => {
     try {
       const json = jsonOutput(options, command);
       if (options.ongoing === true) throw new CLIError("UNSUPPORTED_TARGET", ONGOING_UNAVAILABLE, 2);
       const target = parseShareTarget(options.to);
       if (target.kind === "email") throw new CLIError("UNAVAILABLE", "email-addressed shares are not available in this release; nothing was shared", 4);
+      const renewMs = options.renew === void 0 ? void 0 : renewDuration(options.renew);
+      if (renewMs !== void 0 && target.kind !== "bearer") throw new CLIError("INVALID_RENEW", "--renew is available only with --to anyone: an addressed share signs its expiry into its policy; nothing was shared", 2);
       const maxBytes = byteLimit(options.maxBytes);
       const ceiling = shareCeiling(target);
       if (files.length === 0 || files.includes("-") && files.length > 1) throw new CLIError("INVALID_ARGUMENT", "stdin must be the only publish input", 2);
@@ -55983,6 +61164,7 @@ function registerShareCommand(program) {
         throw new CLIError("INVALID_ARGUMENT", "--notify requires an email target, or a domain target with --notify-to on node 1.17.3+", 2);
       }
       if (notifyRecipient !== void 0) assertInvitationsAvailable("Nothing was shared and no invitation was sent.");
+      const nowMs = Date.now();
       const result = await publishTargetShare({
         source: inputs[0].bytes,
         filename: inputs[0].filename,
@@ -55992,12 +61174,14 @@ function registerShareCommand(program) {
         target,
         resourceKind: options.prefix || inputs.length > 1 ? "prefix" : "exact",
         actions,
-        expiresAt: expires(options.expires ?? "7d"),
+        expiresAt: expires(options.expires ?? "7d", nowMs),
+        now: () => nowMs,
         expiryWasExplicit: options.expires !== void 0,
         // The duration the user chose ("7d", or the default), so a rerun of the same choice resumes an open approval with its own absolute date.
         ...relativeExpiryMs(options.expires ?? "7d") === void 0 ? {} : { expiresInMs: relativeExpiryMs(options.expires ?? "7d") },
         origin: options.viewerOrigin,
         ...maxBytes === void 0 ? {} : { maxBytes },
+        ...renewMs === void 0 ? {} : { renewMs },
         notify: options.notify === true,
         // The artifact request rides on the adapter call rather than through `publishTargetShare`, whose code is part of
         // the browser bundles (the web-sdk size ceiling counts every byte it carries).
@@ -56014,7 +61198,7 @@ function registerShareCommand(program) {
       const shown = shareServices.links === void 0 || result.link.kind !== "policy" ? { url: result.url, short: false } : await shareServices.links.show(result, { fullLink: options.fullLink === true });
       if (shown.notice !== void 0) process.stderr.write(`${shown.notice}
 `);
-      const { record: record4, history: history2 } = await rememberPublishedShare(result, shown.url);
+      const { record: record5, history: history2 } = await rememberPublishedShare(result, shown.url);
       let notification;
       if (notifyRecipient !== void 0) {
         if (shareServices.delivery === void 0) throw new CLIError("AUTH_REQUIRED", "delivery authority is not configured", 3);
@@ -56023,7 +61207,7 @@ function registerShareCommand(program) {
 `);
           process.exitCode = 9;
         } else {
-          notification = await notifyRecordedShare(record4, notifyRecipient, shareServices.delivery, history2.recorded ? shareServices.records : void 0, { shareId: result.metadata.shareId, cid: result.link.cid });
+          notification = await notifyRecordedShare(record5, notifyRecipient, shareServices.delivery, history2.recorded ? shareServices.records : void 0, { shareId: result.metadata.shareId, cid: result.link.cid });
           if (notification.state === "partial-failure") process.exitCode = 9;
           if (notification.reason === "delivery-window-expired") process.stderr.write(NOTIFY_WINDOW_MESSAGE);
         }
@@ -56057,11 +61241,11 @@ function registerShareCommand(program) {
       if (shareServices.artifactStore === void 0) throw new CLIError("AUTH_REQUIRED", "artifact storage is not configured", 3);
       const versions = await listArtifactVersions(await shareServices.artifactStore(), id);
       const pinned = /* @__PURE__ */ new Map();
-      for (const record4 of await shareServices.records?.list() ?? []) {
-        const path = parseArtifactVersionPath(record4.resource.path);
+      for (const record5 of await shareServices.records?.list() ?? []) {
+        const path = parseArtifactVersionPath(record5.resource.path);
         if (path === void 0 || path.artifactId !== id) continue;
         const shares = pinned.get(path.version) ?? [];
-        shares.push({ shareId: record4.shareId, target: record4.targetKind ?? record4.recipientMatcher.kind, expiresAt: record4.expiresAt, ...record4.revokedAt === void 0 ? {} : { revokedAt: record4.revokedAt } });
+        shares.push({ shareId: record5.shareId, target: record5.targetKind ?? record5.recipientMatcher.kind, expiresAt: record5.expiresAt, ...record5.revokedAt === void 0 ? {} : { revokedAt: record5.revokedAt } });
         pinned.set(path.version, shares);
       }
       const view = versions.map((version) => ({
@@ -56136,6 +61320,31 @@ function registerShareCommand(program) {
       return handleError(shareCliError(error));
     }
   });
+  share.command("renew <id>").description("Issue a fresh link for a share published with --renew; only its sharer can, and the old link still ends at its own expiry").option("--expires <duration>", "How long the new link lasts (default: the share's first lifetime, within its renewal window)").option("--json", "Print versioned redacted JSON").action(async (id, options, command) => {
+    try {
+      const json = jsonOutput(options, command);
+      if (shareServices.records === void 0) throw new CLIError("AUTH_REQUIRED", "sender history storage is not configured", 3);
+      if (shareServices.renewBearer === void 0) throw new CLIError("AUTH_REQUIRED", "share renewal authority is not configured", 3);
+      const record5 = await shareServices.records.get(id);
+      if (record5 === void 0) throw new CLIError("NOT_FOUND", `no share ${id} in sender history`, 1);
+      const renewed = await shareServices.renewBearer(record5, options.expires === void 0 ? void 0 : expires(options.expires));
+      let history2 = { recorded: true };
+      try {
+        await shareServices.records.put(renewed.record);
+      } catch (error) {
+        history2 = { recorded: false, reason: shareHistoryReason(error) };
+        process.stderr.write(`Warning: the share was renewed but the new link was not recorded in sender history (${history2.reason}). Keep share ID ${renewed.record.shareId}.
+`);
+      }
+      if (renewed.expiryClamped) process.stderr.write(`Share expiry clamped to session expiry (${renewed.record.expiresAt}).
+`);
+      if (json) {
+        writeJson2({ protocol: "tinycloud-share", version: 1, shareId: renewed.record.shareId, renewedFrom: record5.shareId, expiresAt: renewed.record.expiresAt, renewUntil: renewed.record.renewal?.renewUntil, expiryClamped: renewed.expiryClamped, history: history2 });
+      } else publishHuman(renewed.record.link);
+    } catch (error) {
+      return handleError(shareCliError(error));
+    }
+  });
   share.command("list").description("List encrypted sender history without complete bearer URLs").option("--json", "Print versioned redacted JSON").action(async (options, command) => {
     try {
       const json = jsonOutput(options, command);
@@ -56165,20 +61374,20 @@ function registerShareCommand(program) {
       assertInvitationsAvailable("No invitation was sent.");
       if (shareServices.delivery === void 0) throw new CLIError("AUTH_REQUIRED", "delivery authority is not configured", 3);
       if (shareServices.records === void 0) throw new CLIError("AUTH_REQUIRED", "sender history storage is not configured", 3);
-      const record4 = await shareServices.records.get(id);
-      if (record4 === void 0) throw new CLIError("NOT_FOUND", "share not found", 4);
-      if (!record4.actions.includes("tinycloud.kv/get")) {
+      const record5 = await shareServices.records.get(id);
+      if (record5 === void 0) throw new CLIError("NOT_FOUND", "share not found", 4);
+      if (!record5.actions.includes("tinycloud.kv/get")) {
         throw new CLIError("INVALID_ARGUMENT", "share notify requires a stored share with the read action; no invitation was sent", 2);
       }
-      if (shortLinkId(record4.link) === void 0) throw new CLIError("NO_SHORT_LINK", NOTIFY_NEEDS_SHORT_LINK_MESSAGE, 2);
+      if (shortLinkId(record5.link) === void 0) throw new CLIError("NO_SHORT_LINK", NOTIFY_NEEDS_SHORT_LINK_MESSAGE, 2);
       const mailbox = canonicalMailbox(options.to);
       if (mailbox === void 0) throw new ShareNotifyError("recipient is invalid");
-      if (!recipientMatchesShareRecord(record4, mailbox.email)) throw new ShareNotifyError("recipient does not match the stored share target");
-      if (record4.recipientMatcher.kind === "emailDomain" && shareDeliveryWindowExpiresAt(record4) > Date.now()) {
+      if (!recipientMatchesShareRecord(record5, mailbox.email)) throw new ShareNotifyError("recipient does not match the stored share target");
+      if (record5.recipientMatcher.kind === "emailDomain" && shareDeliveryWindowExpiresAt(record5) > Date.now()) {
         if (shareServices.assertDomainDelivery === void 0) throw new CLIError("UNAVAILABLE", "could not verify TinyCloud node 1.17.3 domain delivery support; no invitation was sent", 4);
         await shareServices.assertDomainDelivery();
       }
-      const result = await notifyRecordedShare(record4, options.to, shareServices.delivery, shareServices.records);
+      const result = await notifyRecordedShare(record5, options.to, shareServices.delivery, shareServices.records);
       if (json) writeJson2(result);
       else process.stdout.write(`${result.state}
 `);
@@ -56192,9 +61401,9 @@ function registerShareCommand(program) {
     try {
       const json = jsonOutput(options, command);
       if (shareServices.records === void 0) throw new CLIError("AUTH_REQUIRED", "sender history storage is not configured", 3);
-      const record4 = shareServices.getRecord ? await shareServices.getRecord(id) : await shareServices.records.get(id);
-      if (record4 === void 0) throw new CLIError("NOT_FOUND", "share not found", 4);
-      const result = await revokeShare({ record: record4, records: shareServices.records, adapter: shareServices.revocation, scope: options.ancestor ? "ancestor" : "direct" });
+      const record5 = shareServices.getRecord ? await shareServices.getRecord(id) : await shareServices.records.get(id);
+      if (record5 === void 0) throw new CLIError("NOT_FOUND", "share not found", 4);
+      const result = await revokeShare({ record: record5, records: shareServices.records, adapter: shareServices.revocation, scope: options.ancestor ? "ancestor" : "direct" });
       if (result.state === "unsupported") {
         throw new CLIError("UNSUPPORTED_TARGET", result.reason, 2);
       }
@@ -56210,9 +61419,9 @@ function registerShareCommand(program) {
       const json = jsonOutput(options, command);
       if (shareServices.records === void 0) throw new CLIError("AUTH_REQUIRED", "sender history storage is not configured", 3);
       if (shareServices.links === void 0) throw new CLIError("AUTH_REQUIRED", "link authority is not configured", 3);
-      const record4 = shareServices.getRecord ? await shareServices.getRecord(id) : await shareServices.records.get(id);
-      if (record4 === void 0) throw new CLIError("NOT_FOUND", "share not found", 4);
-      const linkId = shortLinkId(record4.link);
+      const record5 = shareServices.getRecord ? await shareServices.getRecord(id) : await shareServices.records.get(id);
+      if (record5 === void 0) throw new CLIError("NOT_FOUND", "share not found", 4);
+      const linkId = shortLinkId(record5.link);
       if (linkId === void 0) throw new CLIError("NO_SHORT_LINK", "this share has no short link to delete: it was shared as a full link, or its link was not recorded", 2);
       let state2;
       try {
@@ -56220,7 +61429,7 @@ function registerShareCommand(program) {
       } catch (error) {
         throw new CLIError("UNAVAILABLE", `the short link was not deleted: ${linkFailureReason(error, "delete")}; try again shortly`, 4);
       }
-      if (json) writeJson2({ protocol: "tinycloud-share", version: 1, result: { state: state2, shareId: record4.shareId } });
+      if (json) writeJson2({ protocol: "tinycloud-share", version: 1, result: { state: state2, shareId: record5.shareId } });
       else process.stdout.write(`${state2}
 `);
     } catch (error) {
@@ -56251,11 +61460,11 @@ init_constants();
 init_sdk();
 init_host();
 init_theme();
-import { CLI_NAME as CLI_NAME36 } from "@tinycloud/operations/cli-name";
+import { CLI_NAME as CLI_NAME37 } from "@tinycloud/operations/cli-name";
 import { ACCOUNT_REGISTRY_SPACE } from "@tinycloud/node-sdk";
-import { randomBytes as randomBytes9 } from "crypto";
-import { mkdir as mkdir9, writeFile as writeFile6 } from "fs/promises";
-import { dirname as dirname12 } from "path";
+import { randomBytes as randomBytes10 } from "crypto";
+import { mkdir as mkdir10, writeFile as writeFile6 } from "fs/promises";
+import { dirname as dirname19 } from "path";
 function didWithoutFragment2(did2) {
   const fragment = did2.indexOf("#");
   return fragment === -1 ? did2 : did2.slice(0, fragment);
@@ -56298,7 +61507,7 @@ function registerSpaceCommand(program) {
       } else {
         const profile = await ProfileManager.getProfile(ctx.profile);
         const cap = "tinycloud.kv:account:spaces/:get,list";
-        const hint = resolveProfilePosture(profile) === "delegate-session" ? `Ask the space owner to grant it. Create the request with: ${CLI_NAME36} --profile ${ctx.profile} auth request --cap ${cap} --emit` : `Grant it to this session with: ${CLI_NAME36} --profile ${ctx.profile} auth request --grant --cap ${cap}. The default OpenKey owner sign-in covers only the default space, so it includes neither.`;
+        const hint = resolveProfilePosture(profile) === "delegate-session" ? `Ask the space owner to grant it. Create the request with: ${CLI_NAME37} --profile ${ctx.profile} auth request --cap ${cap} --emit` : `Grant it to this session with: ${CLI_NAME37} --profile ${ctx.profile} auth request --grant --cap ${cap}. The default OpenKey owner sign-in covers only the default space, so it includes neither.`;
         throw new CLIError(
           "PERMISSION_DENIED",
           `Listing spaces needs tinycloud.kv/get and tinycloud.kv/list on the account space's spaces/ registry (${accountSpaceId ?? ACCOUNT_REGISTRY_SPACE}), or tinycloud.space/list. This session holds neither.`,
@@ -56335,10 +61544,10 @@ function registerSpaceCommand(program) {
 
 A delegate cannot host a space \u2014 only its owner (root authority) can. This
 emits a tinycloud.host.request artifact naming the space and its owner so you
-can hand it to the owner; they run \`${CLI_NAME36} space host <name>\` and confirm.
+can hand it to the owner; they run \`${CLI_NAME37} space host <name>\` and confirm.
 
 If you ARE the owner of the resolved space, this refuses and tells you to host
-it directly with \`${CLI_NAME36} space host <name>\` (no request needed).
+it directly with \`${CLI_NAME37} space host <name>\` (no request needed).
 `).action(async (name, options, cmd) => {
     try {
       const globalOpts = cmd.optsWithGlobals();
@@ -56349,7 +61558,7 @@ it directly with \`${CLI_NAME36} space host <name>\` (no request needed).
       if (await isRootAuthority(spaceId, ctx.profile)) {
         throw new CLIError(
           "ALREADY_ROOT_AUTHORITY",
-          `You are the owner of ${spaceId}. Host it directly: ${CLI_NAME36} space host ${spaceName}`,
+          `You are the owner of ${spaceId}. Host it directly: ${CLI_NAME37} space host ${spaceName}`,
           ExitCode.USAGE_ERROR
         );
       }
@@ -56365,7 +61574,7 @@ it directly with \`${CLI_NAME36} space host <name>\` (no request needed).
       const artifact = {
         kind: "tinycloud.host.request",
         version: 1,
-        requestId: `hostreq_${Date.now().toString(36)}_${randomBytes9(4).toString("hex")}`,
+        requestId: `hostreq_${Date.now().toString(36)}_${randomBytes10(4).toString("hex")}`,
         createdAt: (/* @__PURE__ */ new Date()).toISOString(),
         spaceName,
         spaceId,
@@ -56411,7 +61620,7 @@ it directly with \`${CLI_NAME36} space host <name>\` (no request needed).
 }
 async function emitHostRequestArtifact(artifact, emitOption) {
   if (typeof emitOption === "string" && emitOption.length > 0) {
-    await mkdir9(dirname12(emitOption), { recursive: true });
+    await mkdir10(dirname19(emitOption), { recursive: true });
     await writeFile6(emitOption, JSON.stringify(artifact, null, 2) + "\n", "utf8");
     outputJson({
       emitted: true,
@@ -56435,9 +61644,9 @@ init_sdk();
 init_space();
 init_host();
 init_theme();
-import { CLI_NAME as CLI_NAME37 } from "@tinycloud/operations/cli-name";
+import { CLI_NAME as CLI_NAME38 } from "@tinycloud/operations/cli-name";
 import { writeFile as writeFile7 } from "fs/promises";
-import { resolve as resolve9 } from "path";
+import { resolve as resolve16 } from "path";
 async function dbHandle(node, dbName, spaceInput, profileName2) {
   const spaceUri = await resolveSpaceUri(spaceInput, profileName2);
   const sql2 = spaceUri ? node.sqlForSpace(spaceUri) : node.sql;
@@ -56459,12 +61668,12 @@ database for simple apps, or pass --db to target a named database. Pass
 --space to target a non-primary space (e.g. the manifest "applications" space).
 
 Common workflows:
-  $ ${CLI_NAME37} sql execute "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT)"
-  $ ${CLI_NAME37} sql execute "INSERT INTO notes (body) VALUES (?)" --params '["ship docs"]'
-  $ ${CLI_NAME37} sql query "SELECT id, body FROM notes ORDER BY id"
-  $ ${CLI_NAME37} sql query "SELECT * FROM events WHERE type = ?" --db analytics --params '["signup"]'
-  $ ${CLI_NAME37} sql query "SELECT count(*) FROM conversation" --space applications --db xyz.tinycloud.listen/conversations
-  $ ${CLI_NAME37} sql export --db analytics --output analytics.db
+  $ ${CLI_NAME38} sql execute "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT)"
+  $ ${CLI_NAME38} sql execute "INSERT INTO notes (body) VALUES (?)" --params '["ship docs"]'
+  $ ${CLI_NAME38} sql query "SELECT id, body FROM notes ORDER BY id"
+  $ ${CLI_NAME38} sql query "SELECT * FROM events WHERE type = ?" --db analytics --params '["signup"]'
+  $ ${CLI_NAME38} sql query "SELECT count(*) FROM conversation" --space applications --db xyz.tinycloud.listen/conversations
+  $ ${CLI_NAME38} sql export --db analytics --output analytics.db
 
 Commands:
   query     Read rows with SELECT statements
@@ -56481,10 +61690,10 @@ Tips:
   sql2.command("query <sql>").description("Run a read-only SELECT query").option("--db <name>", "SQLite database name within the current space", "default").option("--space <name|uri>", "Target a non-primary space (short name or full URI)").option("--params <json>", "Bind parameters as a JSON array for ? placeholders").addHelpText("after", `
 
 Examples:
-  $ ${CLI_NAME37} sql query "SELECT * FROM notes ORDER BY id"
-  $ ${CLI_NAME37} sql query "SELECT * FROM notes WHERE id = ?" --params '[42]'
-  $ ${CLI_NAME37} sql query "SELECT count(*) AS total FROM events" --db analytics --json
-  $ ${CLI_NAME37} sql query "SELECT count(*) FROM conversation" --space applications --db xyz.tinycloud.listen/conversations
+  $ ${CLI_NAME38} sql query "SELECT * FROM notes ORDER BY id"
+  $ ${CLI_NAME38} sql query "SELECT * FROM notes WHERE id = ?" --params '[42]'
+  $ ${CLI_NAME38} sql query "SELECT count(*) AS total FROM events" --db analytics --json
+  $ ${CLI_NAME38} sql query "SELECT count(*) FROM conversation" --space applications --db xyz.tinycloud.listen/conversations
 
 Output:
   Human output is formatted as a table. Piped output or --json returns
@@ -56525,11 +61734,11 @@ ${rowCount} row${rowCount === 1 ? "" : "s"} returned`) + "\n");
   sql2.command("execute <sql>").description("Run a write or schema statement").option("--db <name>", "SQLite database name within the current space", "default").option("--space <name|uri>", "Target a non-primary space (short name or full URI)").option("--params <json>", "Bind parameters as a JSON array for ? placeholders").addHelpText("after", `
 
 Examples:
-  $ ${CLI_NAME37} sql execute "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT)"
-  $ ${CLI_NAME37} sql execute "INSERT INTO notes (body) VALUES (?)" --params '["first note"]'
-  $ ${CLI_NAME37} sql execute "UPDATE notes SET body = ? WHERE id = ?" --params '["edited", 1]'
-  $ ${CLI_NAME37} sql execute "DROP TABLE old_notes" --db archive
-  $ ${CLI_NAME37} sql execute "DELETE FROM conversation WHERE id = ?" --space applications --db xyz.tinycloud.listen/conversations --params '["abc"]'
+  $ ${CLI_NAME38} sql execute "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT)"
+  $ ${CLI_NAME38} sql execute "INSERT INTO notes (body) VALUES (?)" --params '["first note"]'
+  $ ${CLI_NAME38} sql execute "UPDATE notes SET body = ? WHERE id = ?" --params '["edited", 1]'
+  $ ${CLI_NAME38} sql execute "DROP TABLE old_notes" --db archive
+  $ ${CLI_NAME38} sql execute "DELETE FROM conversation WHERE id = ?" --space applications --db xyz.tinycloud.listen/conversations --params '["abc"]'
 
 Output:
   Returns JSON with the changed row count and last inserted row id when available.
@@ -56558,9 +61767,9 @@ Output:
   sql2.command("export").description("Export a SQLite database as a binary .db file").option("--db <name>", "SQLite database name within the current space", "default").option("--space <name|uri>", "Target a non-primary space (short name or full URI)").option("-o, --output <file>", "Output file path", "export.db").addHelpText("after", `
 
 Examples:
-  $ ${CLI_NAME37} sql export
-  $ ${CLI_NAME37} sql export --db analytics --output analytics.db
-  $ ${CLI_NAME37} sql export --space applications --db xyz.tinycloud.listen/conversations --output listen.db
+  $ ${CLI_NAME38} sql export
+  $ ${CLI_NAME38} sql export --db analytics --output analytics.db
+  $ ${CLI_NAME38} sql export --space applications --db xyz.tinycloud.listen/conversations --output listen.db
 
 Output:
   Writes the database file locally and returns JSON with the path and size.
@@ -56579,7 +61788,7 @@ Output:
       }
       const blob = result.data;
       const buffer = Buffer.from(await blob.arrayBuffer());
-      const outputPath = resolve9(options.output);
+      const outputPath = resolve16(options.output);
       await writeFile7(outputPath, buffer);
       outputJson({
         file: outputPath,
@@ -56593,19 +61802,19 @@ Output:
   sql2.command("copy").description("Copy rows between SQL databases (optionally across spaces)").requiredOption("--from-db <name>", "Source database name").requiredOption("--to-db <name>", "Destination database name").option("--from-space <name|uri>", "Source space (defaults to primary)").option("--to-space <name|uri>", "Destination space (defaults to primary)").option("--table <name...>", "Restrict copy to specific tables (repeat or comma-separated)").option("--dry-run", "Print the plan without writing", false).addHelpText("after", `
 
 Examples:
-  $ ${CLI_NAME37} sql copy --from-db com.tinycloud.conversation-sync/conversations \\
+  $ ${CLI_NAME38} sql copy --from-db com.tinycloud.conversation-sync/conversations \\
                 --to-db xyz.tinycloud.listen/conversations \\
                 --space applications --dry-run
-  $ ${CLI_NAME37} sql copy --from-space applications --from-db com.foo/data \\
+  $ ${CLI_NAME38} sql copy --from-space applications --from-db com.foo/data \\
                 --to-space applications --to-db com.bar/data \\
                 --table conversation --table participant
 
 Notes:
   - Refuses to run when (resolved space, db) is identical for source and destination.
-  - Does NOT create destination tables. Run the target app once (or use \`${CLI_NAME37} sql execute\`)
+  - Does NOT create destination tables. Run the target app once (or use \`${CLI_NAME38} sql execute\`)
     to materialize the schema before copying.
   - One row at a time; suitable for small/medium datasets. Large copies should
-    use \`${CLI_NAME37} sql export\` + bulk import.
+    use \`${CLI_NAME38} sql export\` + bulk import.
   - Authorization: the active session/delegation must cover sql/read on source
     AND sql/write on destination. Otherwise the relevant operation will fail.
 `).action(async (options, cmd) => {
@@ -56705,7 +61914,7 @@ init_errors();
 init_formatter();
 init_theme();
 init_permissions();
-import { CLI_NAME as CLI_NAME38 } from "@tinycloud/operations/cli-name";
+import { CLI_NAME as CLI_NAME39 } from "@tinycloud/operations/cli-name";
 import {
   NodeWasmBindings as NodeWasmBindings3
 } from "@tinycloud/node-sdk";
@@ -56887,12 +62096,12 @@ function sessionPermissionsFromRecap(session) {
   }
 }
 function permissionFromRawRecap(value4) {
-  const record4 = asRecord(value4);
-  if (!record4) return null;
-  const service = stringValue(record4.service);
-  const space = stringValue(record4.space);
-  const path = stringValue(record4.path);
-  const actions = Array.isArray(record4.actions) ? record4.actions.map(String).filter(Boolean) : [];
+  const record5 = asRecord(value4);
+  if (!record5) return null;
+  const service = stringValue(record5.service);
+  const space = stringValue(record5.space);
+  const path = stringValue(record5.path);
+  const actions = Array.isArray(record5.actions) ? record5.actions.map(String).filter(Boolean) : [];
   if (!service || !space || path === null || actions.length === 0) return null;
   return {
     service: normalizeService2(service),
@@ -56910,12 +62119,12 @@ function normalizePermissions(entries) {
   return uniquePermissions(permissions);
 }
 function permissionFromUnknown(value4) {
-  const record4 = asRecord(value4);
-  if (!record4) return null;
-  const service = stringValue(record4.service);
-  const space = stringValue(record4.space);
-  const path = stringValue(record4.path);
-  const actions = Array.isArray(record4.actions) ? record4.actions.map(String).filter(Boolean) : [];
+  const record5 = asRecord(value4);
+  if (!record5) return null;
+  const service = stringValue(record5.service);
+  const space = stringValue(record5.space);
+  const path = stringValue(record5.path);
+  const actions = Array.isArray(record5.actions) ? record5.actions.map(String).filter(Boolean) : [];
   if (!service || !space || path === null || actions.length === 0) return null;
   return {
     service: normalizeService2(service),
@@ -56983,7 +62192,7 @@ function formatStatus(summary) {
   lines.push(`Default profile: ${theme.value(summary.defaultProfile)}`);
   lines.push("");
   if (summary.profiles.length === 0) {
-    lines.push(theme.muted(`No profiles configured. Run: ${CLI_NAME38} init`));
+    lines.push(theme.muted(`No profiles configured. Run: ${CLI_NAME39} init`));
     return `${lines.join("\n")}
 `;
   }
@@ -57073,16 +62282,16 @@ function plural(count, label) {
 
 // src/commands/upgrade.ts
 init_constants();
-import { homedir as homedir5 } from "os";
-import { join as join31 } from "path";
-import { createInterface as createInterface8 } from "readline/promises";
-import { CLI_NAME as CLI_NAME39 } from "@tinycloud/operations/cli-name";
+import { homedir as homedir8 } from "os";
+import { join as join38 } from "path";
+import { createInterface as createInterface9 } from "readline/promises";
+import { CLI_NAME as CLI_NAME40 } from "@tinycloud/operations/cli-name";
 
 // src/lib/auto-update.ts
-import { spawn as spawn4 } from "child_process";
-import { readFileSync as readFileSync3 } from "fs";
-import { mkdir as mkdir10, open as open21, readFile as readFile20, rename as rename7, rm as rm11, stat as stat8 } from "fs/promises";
-import { dirname as dirname13 } from "path";
+import { spawn as spawn8 } from "child_process";
+import { readFileSync as readFileSync6 } from "fs";
+import { mkdir as mkdir11, open as open24, readFile as readFile20, rename as rename8, rm as rm12, stat as stat8 } from "fs/promises";
+import { dirname as dirname20 } from "path";
 function selectUpdateVersion(currentVersion, distTags) {
   const current2 = parseVersion(currentVersion);
   if (!current2) return null;
@@ -57157,38 +62366,38 @@ function isWithin(parent, child) {
 
 // src/lib/self-update.ts
 init_constants();
-import { spawn as spawn5 } from "child_process";
-import { appendFileSync as appendFileSync2, existsSync as existsSync3, mkdirSync as mkdirSync4, readdirSync as readdirSync5, readFileSync as readFileSync7, renameSync as renameSync3, rmSync as rmSync3, statSync as statSync5, truncateSync } from "fs";
-import { homedir as homedir4 } from "os";
-import { dirname as dirname15, isAbsolute as isAbsolute2, join as join30, relative, resolve as resolve12, sep as sep6 } from "path";
-import { fileURLToPath } from "url";
+import { spawn as spawn9 } from "child_process";
+import { appendFileSync as appendFileSync2, existsSync as existsSync8, mkdirSync as mkdirSync8, readdirSync as readdirSync6, readFileSync as readFileSync10, renameSync as renameSync4, rmSync as rmSync3, statSync as statSync10, truncateSync } from "fs";
+import { homedir as homedir7 } from "os";
+import { dirname as dirname22, isAbsolute as isAbsolute5, join as join37, relative, resolve as resolve19, sep as sep8 } from "path";
+import { fileURLToPath as fileURLToPath2 } from "url";
 
 // src/lib/install-lock.ts
-import { randomUUID as randomUUID5 } from "crypto";
-import { mkdirSync as mkdirSync3, readdirSync as readdirSync4, readFileSync as readFileSync5, rmSync as rmSync2, statSync as statSync3, writeFileSync as writeFileSync2 } from "fs";
+import { randomUUID as randomUUID6 } from "crypto";
+import { mkdirSync as mkdirSync7, readdirSync as readdirSync5, readFileSync as readFileSync8, rmSync as rmSync2, statSync as statSync8, writeFileSync as writeFileSync3 } from "fs";
 import { hostname as hostname2 } from "os";
-import { join as join28 } from "path";
+import { join as join35 } from "path";
 
 // src/lib/versions.ts
-import { spawnSync } from "child_process";
-import { closeSync as closeSync2, fsyncSync, mkdirSync as mkdirSync2, openSync as openSync2, readFileSync as readFileSync4, readdirSync as readdirSync3, realpathSync, renameSync as renameSync2, rmSync, statSync as statSync2, unlinkSync, writeSync } from "fs";
-import { homedir as homedir2 } from "os";
-import { dirname as dirname14, join as join27, resolve as resolve10, sep as sep5 } from "path";
+import { spawnSync as spawnSync5 } from "child_process";
+import { closeSync as closeSync6, fsyncSync as fsyncSync2, mkdirSync as mkdirSync6, openSync as openSync6, readFileSync as readFileSync7, readdirSync as readdirSync4, realpathSync, renameSync as renameSync3, rmSync, statSync as statSync7, unlinkSync as unlinkSync6, writeSync as writeSync2 } from "fs";
+import { homedir as homedir5 } from "os";
+import { dirname as dirname21, join as join34, resolve as resolve17, sep as sep7 } from "path";
 var CLI_PACKAGE = "@tinycloud/cli";
 var VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/;
 var LAUNCH_CONTEXT = /* @__PURE__ */ Symbol.for("tinycloud.cli.launchContext");
 function isVersion(value4) {
   return typeof value4 === "string" && VERSION.test(value4);
 }
-function versionsRoot(env = process.env, home = homedir2()) {
-  return env.TC_VERSIONS_DIR ? resolve10(env.TC_VERSIONS_DIR) : join27(home, ".tinycloud", "versions");
+function versionsRoot(env = process.env, home = homedir5()) {
+  return env.TC_VERSIONS_DIR ? resolve17(env.TC_VERSIONS_DIR) : join34(home, ".tinycloud", "versions");
 }
 function versionPackageDir(root, version) {
-  return join27(root, version, "node_modules", "@tinycloud", "cli");
+  return join34(root, version, "node_modules", "@tinycloud", "cli");
 }
 function readPackageVersion(packageDir) {
   try {
-    const { name, version } = JSON.parse(readFileSync4(join27(packageDir, "package.json"), "utf8"));
+    const { name, version } = JSON.parse(readFileSync7(join34(packageDir, "package.json"), "utf8"));
     return name === CLI_PACKAGE && isVersion(version) ? version : null;
   } catch {
     return null;
@@ -57196,7 +62405,7 @@ function readPackageVersion(packageDir) {
 }
 function readPointer(root) {
   try {
-    const value4 = JSON.parse(readFileSync4(join27(root, "current.json"), "utf8"));
+    const value4 = JSON.parse(readFileSync7(join34(root, "current.json"), "utf8"));
     if (!isVersion(value4.version) || !isVersion(value4.base) || typeof value4.auto !== "boolean" || typeof value4.pinned !== "boolean") return null;
     if (value4.previous !== void 0 && !isVersion(value4.previous)) return null;
     if (value4.floor !== void 0 && !isVersion(value4.floor)) return null;
@@ -57206,51 +62415,51 @@ function readPointer(root) {
   }
 }
 function writeFileAtomic2(file, content) {
-  mkdirSync2(dirname14(file), { recursive: true, mode: 448 });
+  mkdirSync6(dirname21(file), { recursive: true, mode: 448 });
   const temporary = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
   try {
-    const fd = openSync2(temporary, "wx", 384);
+    const fd = openSync6(temporary, "wx", 384);
     try {
-      writeSync(fd, content);
-      fsyncSync(fd);
+      writeSync2(fd, content);
+      fsyncSync2(fd);
     } finally {
-      closeSync2(fd);
+      closeSync6(fd);
     }
-    renameSync2(temporary, file);
+    renameSync3(temporary, file);
   } catch (error) {
     rmSync(temporary, { force: true });
     throw error;
   }
 }
 function writePointer(root, pointer) {
-  writeFileAtomic2(join27(root, "current.json"), `${JSON.stringify(pointer)}
+  writeFileAtomic2(join34(root, "current.json"), `${JSON.stringify(pointer)}
 `);
 }
 function removePointer(root) {
-  rmSync(join27(root, "current.json"), { force: true });
+  rmSync(join34(root, "current.json"), { force: true });
 }
 function isVerified(root, version) {
   if (!isVersion(version) || readPackageVersion(versionPackageDir(root, version)) !== version) return false;
   try {
-    return JSON.parse(readFileSync4(join27(root, version, ".verified"), "utf8")).version === version;
+    return JSON.parse(readFileSync7(join34(root, version, ".verified"), "utf8")).version === version;
   } catch {
     return false;
   }
 }
 function markVerified(directory, version, integrity) {
-  writeFileAtomic2(join27(directory, ".verified"), `${JSON.stringify({ version, integrity })}
+  writeFileAtomic2(join34(directory, ".verified"), `${JSON.stringify({ version, integrity })}
 `);
 }
 function isWithin2(parent, child) {
   const realParent = realpathOr(parent);
   const realChild = realpathOr(child);
-  return realChild.startsWith(realParent.endsWith(sep5) ? realParent : `${realParent}${sep5}`);
+  return realChild.startsWith(realParent.endsWith(sep7) ? realParent : `${realParent}${sep7}`);
 }
 function realpathOr(path) {
   try {
     return realpathSync(path);
   } catch {
-    return resolve10(path);
+    return resolve17(path);
   }
 }
 function activeVersion(root, basePackageDir, baseVersion) {
@@ -57267,21 +62476,21 @@ var LEASE_MAX_AGE_MS = 24 * 60 * 60 * 1e3;
 var LEASE_RENEW_MS = 60 * 60 * 1e3;
 var START_SLACK_MS = 5e3;
 function liveLeases(root, alive = processAlive) {
-  const directory = join27(root, ".leases");
+  const directory = join34(root, ".leases");
   let names;
   try {
-    names = readdirSync3(directory);
+    names = readdirSync4(directory);
   } catch {
     return [];
   }
   const leases = [];
   for (const name of names) {
     if (!/^\d+\.json$/.test(name)) continue;
-    const file = join27(directory, name);
+    const file = join34(directory, name);
     try {
-      const value4 = JSON.parse(readFileSync4(file, "utf8"));
+      const value4 = JSON.parse(readFileSync7(file, "utf8"));
       if (typeof value4.pid !== "number" || !Number.isSafeInteger(value4.pid) || !isVersion(value4.version)) continue;
-      if (!alive(value4.pid) || Date.now() - statSync2(file).mtimeMs > LEASE_MAX_AGE_MS || startChanged(value4.start, value4.pid)) {
+      if (!alive(value4.pid) || Date.now() - statSync7(file).mtimeMs > LEASE_MAX_AGE_MS || startChanged(value4.start, value4.pid)) {
         rmSync(file, { force: true });
         continue;
       }
@@ -57303,15 +62512,15 @@ function processStartTime(pid) {
   if (process.platform === "win32") return null;
   if (process.platform === "linux") {
     try {
-      const stat9 = readFileSync4(`/proc/${pid}/stat`, "utf8");
+      const stat9 = readFileSync7(`/proc/${pid}/stat`, "utf8");
       const ticks = stat9.slice(stat9.lastIndexOf(")") + 2).split(" ")[19] ?? "";
-      return /^\d+$/.test(ticks) ? `${readFileSync4("/proc/sys/kernel/random/boot_id", "utf8").trim()}:${ticks}` : null;
+      return /^\d+$/.test(ticks) ? `${readFileSync7("/proc/sys/kernel/random/boot_id", "utf8").trim()}:${ticks}` : null;
     } catch {
       return null;
     }
   }
   if (pid === process.pid) return `@${Math.round(performance.timeOrigin)}`;
-  const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 2e3, env: { ...process.env, LC_ALL: "C", TZ: "UTC" } });
+  const ps = spawnSync5("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 2e3, env: { ...process.env, LC_ALL: "C", TZ: "UTC" } });
   const started = ps.status === 0 ? Date.parse(`${ps.stdout.trim()} UTC`) : Number.NaN;
   return Number.isFinite(started) ? `@${started}` : null;
 }
@@ -57324,7 +62533,7 @@ function startChanged(recorded, pid) {
 }
 function installedVersions(root) {
   try {
-    return readdirSync3(root).filter(isVersion);
+    return readdirSync4(root).filter(isVersion);
   } catch {
     return [];
   }
@@ -57338,26 +62547,26 @@ var heldTokens = /* @__PURE__ */ new Set();
 function acquireInstallLock(root, options = {}) {
   const now = options.now ?? Date.now;
   const alive = options.alive ?? processAlive;
-  const directory = join28(root, ".install-lock");
-  mkdirSync3(directory, { recursive: true, mode: 448 });
+  const directory = join35(root, ".install-lock");
+  mkdirSync7(directory, { recursive: true, mode: 448 });
   const latest = latestGeneration(directory);
   if (latest > 0 && held(directory, latest, now(), alive)) return null;
   const generation = latest + 1;
-  const owner = { pid: process.pid, host: hostname2(), startedAt: now(), token: randomUUID5() };
+  const owner = { pid: process.pid, host: hostname2(), startedAt: now(), token: randomUUID6() };
   try {
-    writeFileSync2(join28(directory, `${generation}.json`), JSON.stringify(owner), { flag: "wx", mode: 384 });
+    writeFileSync3(join35(directory, `${generation}.json`), JSON.stringify(owner), { flag: "wx", mode: 384 });
   } catch (error) {
     if (error.code === "EEXIST") return null;
     throw error;
   }
   if (latestGeneration(directory) !== generation) {
-    rmSync2(join28(directory, `${generation}.json`), { force: true });
+    rmSync2(join35(directory, `${generation}.json`), { force: true });
     return null;
   }
   heldTokens.add(owner.token);
-  for (const name of readdirSync4(directory)) {
+  for (const name of readdirSync5(directory)) {
     const number = Number.parseInt(name, 10);
-    if (Number.isSafeInteger(number) && number < generation - 1) rmSync2(join28(directory, name), { force: true });
+    if (Number.isSafeInteger(number) && number < generation - 1) rmSync2(join35(directory, name), { force: true });
   }
   return {
     generation,
@@ -57365,7 +62574,7 @@ function acquireInstallLock(root, options = {}) {
     release: () => {
       if (!heldTokens.delete(owner.token)) return;
       try {
-        writeFileSync2(join28(directory, `${generation}.released`), "", { flag: "wx", mode: 384 });
+        writeFileSync3(join35(directory, `${generation}.released`), "", { flag: "wx", mode: 384 });
       } catch {
       }
     }
@@ -57373,7 +62582,7 @@ function acquireInstallLock(root, options = {}) {
 }
 function latestGeneration(directory) {
   let latest = 0;
-  for (const name of readdirSync4(directory)) {
+  for (const name of readdirSync5(directory)) {
     const match = /^(\d+)\.json$/.exec(name);
     if (match) latest = Math.max(latest, Number(match[1]));
   }
@@ -57381,7 +62590,7 @@ function latestGeneration(directory) {
 }
 function readOwner(directory, generation) {
   try {
-    const value4 = JSON.parse(readFileSync5(join28(directory, `${generation}.json`), "utf8"));
+    const value4 = JSON.parse(readFileSync8(join35(directory, `${generation}.json`), "utf8"));
     if (typeof value4.pid !== "number" || typeof value4.host !== "string" || typeof value4.startedAt !== "number" || typeof value4.token !== "string") return null;
     return value4;
   } catch {
@@ -57390,14 +62599,14 @@ function readOwner(directory, generation) {
 }
 function held(directory, generation, now, alive) {
   try {
-    statSync3(join28(directory, `${generation}.released`));
+    statSync8(join35(directory, `${generation}.released`));
     return false;
   } catch {
   }
   const owner = readOwner(directory, generation);
   if (!owner) {
     try {
-      return now - statSync3(join28(directory, `${generation}.json`)).mtimeMs < UNWRITTEN_GRACE_MS;
+      return now - statSync8(join35(directory, `${generation}.json`)).mtimeMs < UNWRITTEN_GRACE_MS;
     } catch {
       return false;
     }
@@ -57409,50 +62618,50 @@ function held(directory, generation, now, alive) {
 }
 
 // src/lib/install-kind.ts
-import { readFileSync as readFileSync6, realpathSync as realpathSync2 } from "fs";
-import { homedir as homedir3 } from "os";
-import { join as join29, resolve as resolve11 } from "path";
-function bunGlobalModules(env = process.env, home = homedir3()) {
-  const globalDir = env.BUN_INSTALL_GLOBAL_DIR || join29(env.BUN_INSTALL || join29(home, ".bun"), "install", "global");
-  return join29(globalDir, "node_modules");
+import { readFileSync as readFileSync9, realpathSync as realpathSync2 } from "fs";
+import { homedir as homedir6 } from "os";
+import { join as join36, resolve as resolve18 } from "path";
+function bunGlobalModules(env = process.env, home = homedir6()) {
+  const globalDir = env.BUN_INSTALL_GLOBAL_DIR || join36(env.BUN_INSTALL || join36(home, ".bun"), "install", "global");
+  return join36(globalDir, "node_modules");
 }
 async function verifyInstallKind(packageDir, roots) {
   const actual = realpathOrNull(packageDir);
   if (!actual) return null;
-  if (realpathOrNull(join29(roots.bun(), CLI_PACKAGE)) === actual) return "bun-global";
+  if (realpathOrNull(join36(roots.bun(), CLI_PACKAGE)) === actual) return "bun-global";
   const npmRoot = await roots.npm();
-  if (npmRoot && realpathOrNull(join29(npmRoot, CLI_PACKAGE)) === actual) return "npm-global";
+  if (npmRoot && realpathOrNull(join36(npmRoot, CLI_PACKAGE)) === actual) return "npm-global";
   return null;
 }
 function recordInstallKind(root, packageDir, version, kind) {
   const actual = realpathOrNull(packageDir);
   if (!actual) return;
   try {
-    writeFileAtomic2(join29(root, "install.json"), `${JSON.stringify({ packageDir: actual, version, kind })}
+    writeFileAtomic2(join36(root, "install.json"), `${JSON.stringify({ packageDir: actual, version, kind })}
 `);
   } catch {
   }
 }
 function realpathOrNull(path) {
   try {
-    return realpathSync2(resolve11(path));
+    return realpathSync2(resolve18(path));
   } catch {
     return null;
   }
 }
 
 // src/lib/npm-command.ts
-import { accessSync, constants as constants4, statSync as statSync4 } from "fs";
+import { accessSync as accessSync3, constants as constants5, statSync as statSync9 } from "fs";
 import { posix, win32 } from "path";
-function isExecutableFile(file) {
+function isExecutableFile2(file) {
   try {
-    accessSync(file, constants4.X_OK);
-    return statSync4(file).isFile();
+    accessSync3(file, constants5.X_OK);
+    return statSync9(file).isFile();
   } catch {
     return false;
   }
 }
-function resolveNpm(env = process.env, platform = process.platform, execPath = process.execPath, exists = isExecutableFile) {
+function resolveNpm(env = process.env, platform = process.platform, execPath = process.execPath, exists = isExecutableFile2) {
   const path = platform === "win32" ? win32 : posix;
   const directories = (env.PATH ?? env.Path ?? "").split(path.delimiter).filter((directory) => directory !== "" && path.isAbsolute(directory));
   if (platform !== "win32") {
@@ -57468,7 +62677,7 @@ function resolveNpm(env = process.env, platform = process.platform, execPath = p
 }
 
 // src/lib/provenance.ts
-import { createHash as createHash9, createPublicKey, verify as verifySignature2 } from "crypto";
+import { createHash as createHash10, createPublicKey, verify as verifySignature2 } from "crypto";
 
 // src/lib/tarball.ts
 import { gunzipSync } from "zlib";
@@ -57505,7 +62714,7 @@ function readTarballFiles(tgz, wanted) {
 }
 
 // src/lib/provenance.ts
-var REGISTRY2 = "https://registry.npmjs.org";
+var REGISTRY = "https://registry.npmjs.org";
 var RELEASE_IDENTITY = {
   certificateIssuer: "https://token.actions.githubusercontent.com",
   certificateIdentityURI: "https://github.com/TinyCloudLabs/js-sdk/.github/workflows/changesets.yml@refs/heads/master",
@@ -57660,10 +62869,10 @@ function isRegistryTarball(resolved, name) {
   } catch {
     return false;
   }
-  return url.origin === REGISTRY2 && url.search === "" && url.hash === "" && url.pathname.startsWith(`/${name}/-/`) && url.pathname.endsWith(".tgz") && !url.pathname.slice(name.length + 4).includes("/");
+  return url.origin === REGISTRY && url.search === "" && url.hash === "" && url.pathname.startsWith(`/${name}/-/`) && url.pathname.endsWith(".tgz") && !url.pathname.slice(name.length + 4).includes("/");
 }
 function sha512Base64(data) {
-  return createHash9("sha512").update(data).digest("base64");
+  return createHash10("sha512").update(data).digest("base64");
 }
 async function releaseShrinkwrap(registry, cli) {
   const id = `${cli.name}@${cli.version}`;
@@ -57736,10 +62945,10 @@ function npmRegistry(timeoutMs = 3e4) {
   };
   return {
     async manifest(name, version) {
-      return await expect(`${REGISTRY2}/${packageUrlPath(name)}/${version}`);
+      return await expect(`${REGISTRY}/${packageUrlPath(name)}/${version}`);
     },
     async attestations(name, version) {
-      const { status, body } = await getJson(`${REGISTRY2}/-/npm/v1/attestations/${packageUrlPath(name)}@${version}`, timeoutMs);
+      const { status, body } = await getJson(`${REGISTRY}/-/npm/v1/attestations/${packageUrlPath(name)}@${version}`, timeoutMs);
       if (status === 404) return null;
       if (status !== 200 || !body || typeof body !== "object" || !("attestations" in body) || !Array.isArray(body.attestations)) {
         throw new Error(`attestations for ${name}@${version} returned ${status}`);
@@ -57747,7 +62956,7 @@ function npmRegistry(timeoutMs = 3e4) {
       return body.attestations;
     },
     keys() {
-      keys ??= expect(`${REGISTRY2}/-/npm/v1/keys`).then((body) => {
+      keys ??= expect(`${REGISTRY}/-/npm/v1/keys`).then((body) => {
         if (!body || typeof body !== "object" || !("keys" in body) || !Array.isArray(body.keys)) throw new Error("registry keys unreadable");
         return body.keys;
       });
@@ -57755,14 +62964,14 @@ function npmRegistry(timeoutMs = 3e4) {
     },
     async publishedAt(name, version) {
       let packument = packuments.get(name);
-      if (!packument) packuments.set(name, packument = expect(`${REGISTRY2}/${packageUrlPath(name)}`));
+      if (!packument) packuments.set(name, packument = expect(`${REGISTRY}/${packageUrlPath(name)}`));
       const body = await packument;
       const time = body && typeof body === "object" && "time" in body && body.time && typeof body.time === "object" && version in body.time ? Date.parse(String(body.time[version])) : NaN;
       if (!Number.isFinite(time)) throw new Error(`no publish time for ${name}@${version}`);
       return time;
     },
     async tarball(name, version) {
-      const url = `${REGISTRY2}/${name}/-/${name.split("/").pop()}-${version}.tgz`;
+      const url = `${REGISTRY}/${name}/-/${name.split("/").pop()}-${version}.tgz`;
       const response = await fetch(url, { signal: AbortSignal.timeout(Math.max(timeoutMs, 12e4)) });
       if (response.status !== 200) throw new Error(`${url} returned ${response.status}`);
       return new Uint8Array(await response.arrayBuffer());
@@ -57785,9 +62994,9 @@ function sigstoreVerifier(tufCachePath) {
 // src/lib/self-update.ts
 function baseInstall() {
   const context2 = launchContext();
-  const packageDir = context2?.basePackageDir ?? fileURLToPath(new URL("../", import.meta.url));
+  const packageDir = context2?.basePackageDir ?? fileURLToPath2(new URL("../", import.meta.url));
   const version = context2?.baseVersion ?? readPackageVersion(packageDir) ?? "0.0.0";
-  return { version, packageDir, bin: join30(packageDir, "bin", "tinycloud"), root: context2?.root ?? versionsRoot() };
+  return { version, packageDir, bin: join37(packageDir, "bin", "tinycloud"), root: context2?.root ?? versionsRoot() };
 }
 var HOUR_MS2 = 60 * 60 * 1e3;
 var DAY_MS6 = 24 * HOUR_MS2;
@@ -57810,13 +63019,13 @@ function channelOf(version) {
 }
 function readJson3(file) {
   try {
-    return JSON.parse(readFileSync7(file, "utf8"));
+    return JSON.parse(readFileSync10(file, "utf8"));
   } catch {
     return void 0;
   }
 }
 function readState2(root) {
-  const value4 = readJson3(join30(root, "auto-update.json"));
+  const value4 = readJson3(join37(root, "auto-update.json"));
   if (!value4 || typeof value4 !== "object") return {};
   const state2 = {};
   if ("pending" in value4 && isVersion(value4.pending)) state2.pending = value4.pending;
@@ -57829,7 +63038,7 @@ function readState2(root) {
   return state2;
 }
 function writeState(root, state2) {
-  writeFileAtomic2(join30(root, "auto-update.json"), `${JSON.stringify(state2)}
+  writeFileAtomic2(join37(root, "auto-update.json"), `${JSON.stringify(state2)}
 `);
 }
 function courierRunning(deps, version) {
@@ -57854,8 +63063,8 @@ async function prepareVersion(deps, version, from6) {
     throw refused(error);
   }
   if (!shrinkwrap) throw new UpdateStop({ status: "refused", reason: "TARGET_TOO_OLD", from: from6, to: version, detail: "the release has no npm-shrinkwrap.json" });
-  mkdirSync4(deps.root, { recursive: true, mode: 448 });
-  const staging = join30(deps.root, `.staging-${version}-${process.pid}-${Math.random().toString(36).slice(2)}`);
+  mkdirSync8(deps.root, { recursive: true, mode: 448 });
+  const staging = join37(deps.root, `.staging-${version}-${process.pid}-${Math.random().toString(36).slice(2)}`);
   const failed = (reason, detail) => new UpdateStop({ status: "failed-rolled-back", reason, from: from6, to: version, current: from6, ...detail ? { detail } : {} });
   const npmStep = async (step) => {
     try {
@@ -57866,9 +63075,9 @@ async function prepareVersion(deps, version, from6) {
     }
   };
   try {
-    mkdirSync4(staging, { mode: 448 });
+    mkdirSync8(staging, { mode: 448 });
     await npmStep(() => deps.resolve(staging, version));
-    const lockfile = readJson3(join30(staging, "package-lock.json"));
+    const lockfile = readJson3(join37(staging, "package-lock.json"));
     let unattested;
     try {
       const locked = lockedPackages(lockfile);
@@ -57881,17 +63090,17 @@ async function prepareVersion(deps, version, from6) {
     await npmStep(() => deps.install(staging));
     const mismatch = installedTreeMismatch(staging, lockfile);
     if (mismatch) throw failed("INSTALL_FAILED", mismatch);
-    const packageDir = join30(staging, "node_modules", "@tinycloud", "cli");
-    if (!existsSync3(join30(packageDir, "dist", "launcher.js"))) throw new UpdateStop({ status: "refused", reason: "TARGET_TOO_OLD", from: from6, to: version });
-    const smoke = await deps.run(join30(packageDir, "bin", "tinycloud"), ["--version"]);
+    const packageDir = join37(staging, "node_modules", "@tinycloud", "cli");
+    if (!existsSync8(join37(packageDir, "dist", "launcher.js"))) throw new UpdateStop({ status: "refused", reason: "TARGET_TOO_OLD", from: from6, to: version });
+    const smoke = await deps.run(join37(packageDir, "bin", "tinycloud"), ["--version"]);
     if (smoke.code !== 0 || smoke.stdout.trim() !== version) throw failed("SMOKE_FAILED", `staged --version printed ${JSON.stringify(smoke.stdout.trim())}`);
-    const courier = await deps.run(join30(packageDir, "bin", "tinycloud"), ["courier", "--version"]);
+    const courier = await deps.run(join37(packageDir, "bin", "tinycloud"), ["courier", "--version"]);
     if (courier.code !== 0) throw failed("SMOKE_FAILED", `staged courier --version exited ${courier.code}`);
     markVerified(staging, version, manifest.dist.integrity);
-    const final = join30(deps.root, version);
+    const final = join37(deps.root, version);
     if (!holdsLock(deps)) throw new UpdateStop({ status: "refused", reason: "LOCKED", from: from6, to: version });
-    if (existsSync3(final)) discard(deps.root, final);
-    renameSync3(staging, final);
+    if (existsSync8(final)) discard(deps.root, final);
+    renameSync4(staging, final);
     return unattested;
   } finally {
     rmSync3(staging, { recursive: true, force: true });
@@ -57899,7 +63108,7 @@ async function prepareVersion(deps, version, from6) {
 }
 function installedTreeMismatch(directory, lockfile) {
   const locked = lockfile?.packages ?? {};
-  const hidden = readJson3(join30(directory, "node_modules", ".package-lock.json"));
+  const hidden = readJson3(join37(directory, "node_modules", ".package-lock.json"));
   const installed = hidden && typeof hidden === "object" && "packages" in hidden && hidden.packages && typeof hidden.packages === "object" ? Object.keys(hidden.packages) : null;
   if (!installed) return "npm left no record of the install";
   const extra = installed.filter((path) => !(path in locked) || locked[path]?.dev === true);
@@ -57907,7 +63116,7 @@ function installedTreeMismatch(directory, lockfile) {
   for (const [path, entry] of Object.entries(locked)) {
     if (path === "" || entry.dev === true || entry.inBundle === true) continue;
     const name = typeof entry.name === "string" ? entry.name : path.slice(path.lastIndexOf("node_modules/") + "node_modules/".length);
-    const manifest = readJson3(join30(directory, path, "package.json"));
+    const manifest = readJson3(join37(directory, path, "package.json"));
     if (manifest === void 0 && entry.optional === true && !installed.includes(path)) continue;
     const got = manifest && typeof manifest === "object" && "name" in manifest && "version" in manifest ? `${String(manifest.name)}@${String(manifest.version)}` : "nothing";
     if (got !== `${name}@${String(entry.version)}`) return `${path} holds ${got}, not the verified ${name}@${String(entry.version)}`;
@@ -57915,8 +63124,8 @@ function installedTreeMismatch(directory, lockfile) {
   return null;
 }
 function discard(root, directory) {
-  const trash = join30(root, `.trash-${process.pid}-${Math.random().toString(36).slice(2)}`);
-  renameSync3(directory, trash);
+  const trash = join37(root, `.trash-${process.pid}-${Math.random().toString(36).slice(2)}`);
+  renameSync4(directory, trash);
   rmSync3(trash, { recursive: true, force: true });
 }
 async function switchTo(deps, version, flags) {
@@ -57951,19 +63160,19 @@ function prune(deps) {
   const keep = /* @__PURE__ */ new Set([deps.base.version, current(deps), pointer?.version, pointer?.previous, readState2(deps.root).pending]);
   for (const lease of liveLeases(deps.root, deps.alive ?? processAlive)) keep.add(lease.version);
   for (const version of installedVersions(deps.root)) {
-    if (!keep.has(version)) discard(deps.root, join30(deps.root, version));
+    if (!keep.has(version)) discard(deps.root, join37(deps.root, version));
   }
   let entries = [];
   try {
-    entries = readdirSync5(deps.root);
+    entries = readdirSync6(deps.root);
   } catch {
   }
   for (const leftover of entries) {
-    if (leftover.startsWith(".staging-") || leftover.startsWith(".trash-")) rmSync3(join30(deps.root, leftover), { recursive: true, force: true });
+    if (leftover.startsWith(".staging-") || leftover.startsWith(".trash-")) rmSync3(join37(deps.root, leftover), { recursive: true, force: true });
   }
 }
 async function withLock(deps, locked, busy) {
-  mkdirSync4(deps.root, { recursive: true, mode: 448 });
+  mkdirSync8(deps.root, { recursive: true, mode: 448 });
   const lock = acquireInstallLock(deps.root, deps.alive ? { alive: deps.alive } : {});
   if (!lock) return busy();
   try {
@@ -58028,7 +63237,7 @@ async function manualLocked(deps, options, from6, attempt) {
   const result = await switchTo(deps, target, { auto: false, pinned: options.to !== void 0 });
   if (result.status === "ok") {
     writeState(deps.root, {});
-    rmSync3(join30(deps.root, LAST_SWITCH_FILE), { force: true });
+    rmSync3(join37(deps.root, LAST_SWITCH_FILE), { force: true });
     prune(deps);
     return unattested.length > 0 ? { ...result, unattested } : result;
   }
@@ -58036,10 +63245,10 @@ async function manualLocked(deps, options, from6, attempt) {
 }
 var LAST_SWITCH_FILE = "last-switch.json";
 function appendUpdateLog(root, line, now = /* @__PURE__ */ new Date()) {
-  const file = join30(root, "auto-update.log");
+  const file = join37(root, "auto-update.log");
   try {
-    mkdirSync4(root, { recursive: true, mode: 448 });
-    if (existsSync3(file) && statSync5(file).size > 256 * 1024) truncateSync(file, 0);
+    mkdirSync8(root, { recursive: true, mode: 448 });
+    if (existsSync8(file) && statSync10(file).size > 256 * 1024) truncateSync(file, 0);
     appendFileSync2(file, `${now.toISOString()} ${line}
 `, { mode: 384 });
   } catch {
@@ -58047,7 +63256,7 @@ function appendUpdateLog(root, line, now = /* @__PURE__ */ new Date()) {
 }
 function runProcess(command, args, options) {
   return new Promise((done, reject) => {
-    const child = spawn5(command, args, { env: options.env, cwd: options.cwd, shell: false, stdio: ["ignore", "pipe", "pipe"], timeout: options.timeoutMs });
+    const child = spawn9(command, args, { env: options.env, cwd: options.cwd, shell: false, stdio: ["ignore", "pipe", "pipe"], timeout: options.timeoutMs });
     let stdout = "";
     let stderr2 = "";
     child.stdout.on("data", (chunk) => {
@@ -58069,7 +63278,7 @@ function systemGlobalRoots(env = process.env) {
   return {
     async npm() {
       try {
-        const result = await runNpm(["root", "-g"], homedir4(), 3e4, env);
+        const result = await runNpm(["root", "-g"], homedir7(), 3e4, env);
         return result.code === 0 && result.stdout.trim() ? result.stdout.trim() : null;
       } catch {
         return null;
@@ -58080,7 +63289,7 @@ function systemGlobalRoots(env = process.env) {
 }
 function defaultUpdater(install, log, fetchedTags) {
   const { root, ...base6 } = install;
-  const deps = productionDeps(root, base6, npmRegistry(), sigstoreVerifier(join30(root, ".tuf")), log, fetchedTags);
+  const deps = productionDeps(root, base6, npmRegistry(), sigstoreVerifier(join37(root, ".tuf")), log, fetchedTags);
   return process.versions.bun !== void 0 ? { ...deps, bunVersion: process.versions.bun } : deps;
 }
 function stringEntries(value4) {
@@ -58100,7 +63309,7 @@ function productionDeps(root, base6, registry, verifyBundle, log, fetchedTags) {
       tarball: (name, version) => registry.tarball(name, version),
       async distTags() {
         if (fetchedTags) return fetchedTags;
-        const response = await fetch(`${REGISTRY2}/-/package/${packageUrlPath(CLI_PACKAGE)}/dist-tags`, { signal: AbortSignal.timeout(3e4) });
+        const response = await fetch(`${REGISTRY}/-/package/${packageUrlPath(CLI_PACKAGE)}/dist-tags`, { signal: AbortSignal.timeout(3e4) });
         if (!response.ok) throw new Error(`dist-tags returned ${response.status}`);
         const tags = stringEntries(await response.json());
         if (!tags) throw new Error("dist-tags unreadable");
@@ -58109,7 +63318,7 @@ function productionDeps(root, base6, registry, verifyBundle, log, fetchedTags) {
     },
     verifyBundle,
     async resolve(directory, version) {
-      writeFileAtomic2(join30(directory, "package.json"), `${JSON.stringify({ private: true, dependencies: { [CLI_PACKAGE]: version } })}
+      writeFileAtomic2(join37(directory, "package.json"), `${JSON.stringify({ private: true, dependencies: { [CLI_PACKAGE]: version } })}
 `);
       const result = await runNpm([
         "install",
@@ -58118,16 +63327,16 @@ function productionDeps(root, base6, registry, verifyBundle, log, fetchedTags) {
         "--no-audit",
         "--no-fund",
         "--registry",
-        `${REGISTRY2}/`
+        `${REGISTRY}/`
       ], directory, 5 * 60 * 1e3);
       if (result.code !== 0) throw new Error(`npm install --package-lock-only exited ${result.code}: ${result.stderr.trim().split("\n").slice(-3).join(" ")}`);
     },
     async install(directory) {
-      const result = await runNpm(["ci", "--ignore-scripts", "--no-audit", "--no-fund", "--registry", `${REGISTRY2}/`], directory, 15 * 60 * 1e3);
+      const result = await runNpm(["ci", "--ignore-scripts", "--no-audit", "--no-fund", "--registry", `${REGISTRY}/`], directory, 15 * 60 * 1e3);
       if (result.code !== 0) throw new Error(`npm ci exited ${result.code}: ${result.stderr.trim().split("\n").slice(-3).join(" ")}`);
     },
     async run(bin, args) {
-      const { code: code6, stdout } = await runProcess(process.execPath, [bin, ...args], { env: { ...process.env, TC_NO_AUTO_UPDATE: "1" }, cwd: dirname15(bin), timeoutMs: 12e4 });
+      const { code: code6, stdout } = await runProcess(process.execPath, [bin, ...args], { env: { ...process.env, TC_NO_AUTO_UPDATE: "1" }, cwd: dirname22(bin), timeoutMs: 12e4 });
       return { code: code6, stdout };
     },
     log
@@ -58159,10 +63368,10 @@ function resultLines(result, extra) {
     case "ok":
       if (!result.changed) return [`TinyCloud CLI ${result.from} is the newest version on the ${channelOf(result.from)} channel.`];
       return [
-        `Updated TinyCloud CLI from ${result.from} to ${result.to}. Your next ${CLI_NAME39} command uses ${result.to}.`,
+        `Updated TinyCloud CLI from ${result.from} to ${result.to}. Your next ${CLI_NAME40} command uses ${result.to}.`,
         "Next steps:",
-        `  Run one normal command for each profile, for example: ${CLI_NAME39} --profile <name> auth caps`,
-        `  Restart any running Courier (${CLI_NAME39} courier watch, ${CLI_NAME39} courier broker): it keeps the old version until it restarts.`
+        `  Run one normal command for each profile, for example: ${CLI_NAME40} --profile <name> auth caps`,
+        `  Restart any running Courier (${CLI_NAME40} courier watch, ${CLI_NAME40} courier broker): it keeps the old version until it restarts.`
       ];
     case "refused":
       return [refusalLine(result, extra.manualCommand)];
@@ -58179,28 +63388,28 @@ function refusalLine(result, manual) {
   const to = result.to ?? "the new version";
   switch (result.reason) {
     case "UNSUPPORTED_INSTALL":
-      return `This TinyCloud CLI wasn't installed globally with npm or bun, so ${CLI_NAME39} upgrade can't update it. Update it with: ${manual}`;
+      return `This TinyCloud CLI wasn't installed globally with npm or bun, so ${CLI_NAME40} upgrade can't update it. Update it with: ${manual}`;
     case "NEEDS_YES":
-      return `${CLI_NAME39} upgrade needs --yes when it doesn't run in a terminal or when CI is set to anything but false or 0.`;
+      return `${CLI_NAME40} upgrade needs --yes when it doesn't run in a terminal or when CI is set to anything but false or 0.`;
     case "DECLINED":
       return "Nothing was changed.";
     case "LOCKED":
       return "Another TinyCloud CLI update is running. Retry in a few minutes.";
     case "NPM_NOT_FOUND":
-      return `${CLI_NAME39} upgrade needs npm to download and verify ${to}, and npm isn't on your PATH.`;
+      return `${CLI_NAME40} upgrade needs npm to download and verify ${to}, and npm isn't on your PATH.`;
     case "INVALID_VERSION":
       return `${to} isn't a version number (for example ${MIN_TARGET_VERSION}).`;
     case "VERSION_NOT_FOUND":
       return `TinyCloud CLI ${to} isn't on npm.`;
     case "TARGET_TOO_OLD":
-      return `${CLI_NAME39} upgrade can't install versions before ${MIN_TARGET_VERSION}. To install ${to} anyway, run: npm install -g ${CLI_PACKAGE}@${to}`;
+      return `${CLI_NAME40} upgrade can't install versions before ${MIN_TARGET_VERSION}. To install ${to} anyway, run: npm install -g ${CLI_PACKAGE}@${to}`;
     case "REGISTRY_UNAVAILABLE":
       return "Couldn't reach the npm registry. Retry in a few minutes.";
     case "COURIER_RUNNING":
-      return `Courier is running, so ${to} was downloaded and verified but not switched on. Stop Courier, rerun ${CLI_NAME39} upgrade, then start Courier.`;
+      return `Courier is running, so ${to} was downloaded and verified but not switched on. Stop Courier, rerun ${CLI_NAME40} upgrade, then start Courier.`;
     // Monica (TC-4276, 21:06Z), verbatim; detail is "Bun <version>".
     case "UNSUPPORTED_RUNTIME":
-      return `TinyCloud CLI can't verify updates under ${result.detail}; it needs Node or Bun 1.4 or newer. Nothing was installed. Run ${CLI_NAME39} with Node (without \`bun --bun\`).`;
+      return `TinyCloud CLI can't verify updates under ${result.detail}; it needs Node or Bun 1.4 or newer. Nothing was installed. Run ${CLI_NAME40} with Node (without \`bun --bun\`).`;
     case "PROVENANCE_MISSING":
       return `TinyCloud CLI ${to} has no provenance record, so it can't be verified and wasn't installed.`;
     case "PROVENANCE_INVALID":
@@ -58214,7 +63423,7 @@ function refusalLine(result, manual) {
   }
 }
 async function confirmInTerminal(from6, to) {
-  const prompt = createInterface8({ input: process.stdin, output: process.stderr });
+  const prompt = createInterface9({ input: process.stdin, output: process.stderr });
   try {
     return /^y(es)?$/i.test((await prompt.question(`Update TinyCloud CLI from ${from6} to ${to}? [y/N] `)).trim());
   } finally {
@@ -58229,7 +63438,7 @@ function registerUpgradeCommand(program) {
   program.command("upgrade").description("Update the TinyCloud CLI to a newer verified version").option("--to <version>", "Switch to this exact version; automatic updates pause until a plain upgrade").option("-y, --yes", "Don't ask before switching (needed outside a terminal)").action(async (options) => {
     const json = shouldOutputJson();
     const base6 = baseInstall();
-    const guessedKind = detectInstallKind(base6.packageDir, process.cwd(), homedir5());
+    const guessedKind = detectInstallKind(base6.packageDir, process.cwd(), homedir8());
     const verifiedKind = await verifyInstallKind(base6.packageDir, systemGlobalRoots());
     if (verifiedKind) recordInstallKind(base6.root, base6.packageDir, base6.version, verifiedKind);
     const deps = defaultUpdater(base6, (line) => appendUpdateLog(base6.root, line));
@@ -58254,7 +63463,7 @@ function registerUpgradeCommand(program) {
       const target = options.to ?? (await deps.registry.distTags().catch(() => ({})))[channel] ?? channel;
       extra.manualCommand = manualCommand(guessedKind, target);
     }
-    if (result.status === "failed-not-rolled-back") extra.recoveryCommand = `rm "${join31(base6.root, "current.json")}"`;
+    if (result.status === "failed-not-rolled-back") extra.recoveryCommand = `rm "${join38(base6.root, "current.json")}"`;
     if (json) {
       outputJson({ ...result, ...extra });
     } else {
@@ -58589,6 +63798,1275 @@ function registerVarsCommand(program) {
   });
 }
 
+// src/commands/watch.ts
+init_constants();
+init_profiles();
+import { dirname as dirname24, join as join41, resolve as resolve22 } from "path";
+import { CLI_NAME as CLI_NAME42 } from "@tinycloud/operations/cli-name";
+import { namedProfilePath as namedProfilePath5 } from "@tinycloud/operations/state";
+import { feedResourceNames as feedResourceNames4 } from "@tinycloud/sdk-services/feed";
+init_sdk();
+init_errors();
+init_formatter();
+
+// src/watch/coordinator.ts
+init_constants();
+init_errors();
+init_safe_text();
+
+// src/watch/types.ts
+init_constants();
+init_errors();
+var WATCH_SOURCES = ["feed", "courier", "auth"];
+var VALID_SOURCES = new Set(WATCH_SOURCES);
+function parseWatchSources(raw) {
+  const parts = raw.split(",").map((part) => part.trim().toLowerCase()).filter((part) => part.length > 0);
+  if (parts.length === 0) {
+    throw new CLIError(
+      "INVALID_INPUT",
+      `--sources must include at least one of: ${WATCH_SOURCES.join(", ")}`,
+      ExitCode.USAGE_ERROR
+    );
+  }
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const part of parts) {
+    if (!VALID_SOURCES.has(part)) {
+      throw new CLIError(
+        "INVALID_INPUT",
+        `Unknown watch source "${part}". Supported sources: ${WATCH_SOURCES.join(", ")}`,
+        ExitCode.USAGE_ERROR
+      );
+    }
+    const name = part;
+    if (!seen.has(name)) {
+      seen.add(name);
+      out.push(name);
+    }
+  }
+  return out;
+}
+function makeWatchEnvelope(params) {
+  const now = params.now ?? (() => /* @__PURE__ */ new Date());
+  const occurredAt = params.event.occurredAt && params.event.occurredAt.trim().length > 0 ? params.event.occurredAt : now().toISOString();
+  return {
+    schemaVersion: 1,
+    id: params.event.id,
+    source: params.source,
+    type: params.event.type,
+    occurredAt,
+    profile: params.profile,
+    data: params.event.data
+  };
+}
+
+// src/watch/coordinator.ts
+async function resolveActiveWatchSources(options) {
+  const byName = /* @__PURE__ */ new Map();
+  for (const source of options.sources) {
+    byName.set(source.name, source);
+  }
+  const ordered = options.requested ? options.requested.map((name) => {
+    const found = byName.get(name);
+    if (!found) {
+      throw new CLIError("INVALID_INPUT", `Unknown watch source "${name}"`, ExitCode.USAGE_ERROR);
+    }
+    return found;
+  }) : [...options.sources];
+  const active = [];
+  const summaries = [];
+  const unconfiguredReasons = [];
+  for (const source of ordered) {
+    const check = await source.preflight();
+    if (check.configured) {
+      active.push(source);
+      summaries.push(check.summary ?? source.name);
+    } else if (options.requested !== void 0) {
+      throw new CLIError(
+        "INVALID_INPUT",
+        check.reason ?? `Requested watch source "${source.name}" is not configured.`,
+        ExitCode.USAGE_ERROR
+      );
+    } else if (check.reason) {
+      unconfiguredReasons.push(`${source.name}: ${check.reason}`);
+    }
+  }
+  if (active.length === 0) {
+    const details = unconfiguredReasons.length > 0 ? ` (${unconfiguredReasons.join("; ")})` : "";
+    throw new CLIError(
+      "INVALID_INPUT",
+      `No configured watch sources found for this profile${details}`,
+      ExitCode.USAGE_ERROR
+    );
+  }
+  return { active, summaries };
+}
+async function runWatchCoordinator(options) {
+  const warn = options.onWarning ?? ((line) => {
+    process.stderr.write(`${line}
+`);
+  });
+  const now = options.now ?? (() => /* @__PURE__ */ new Date());
+  const { active, summaries } = await resolveActiveWatchSources({
+    sources: options.sources,
+    requested: options.requestedSources
+  });
+  warn(`Watching sources: ${summaries.join(", ")}`);
+  const emitForSource = (sourceName) => async (event) => {
+    const envelope = makeWatchEnvelope({
+      source: sourceName,
+      profile: options.profile,
+      event,
+      now
+    });
+    const preparedState = options.ledger.prepareEvent({
+      recipient: options.recipient,
+      eventId: envelope.id,
+      source: sourceName,
+      type: envelope.type,
+      thresholdBucket: event.thresholdBucket,
+      nowIso: envelope.occurredAt
+    });
+    if (preparedState !== "prepared") {
+      return "already_handled";
+    }
+    if (!options.ledger.claimEvent(options.recipient, envelope.id)) {
+      return "already_handled";
+    }
+    try {
+      const result = await options.sink(envelope, options.signal);
+      if (result === "delivered") {
+        options.ledger.markDelivered(options.recipient, envelope.id, now().toISOString());
+        return "delivered";
+      }
+      return "unconfirmed";
+    } catch {
+      return "unconfirmed";
+    }
+  };
+  let failures = 0;
+  let lastError;
+  await Promise.all(
+    active.map(async (source) => {
+      try {
+        await source.start({
+          profile: options.profile,
+          recipient: options.recipient,
+          once: options.once,
+          signal: options.signal,
+          emit: emitForSource(source.name),
+          onWarning: warn
+        });
+      } catch (error) {
+        if (options.signal.aborted) return;
+        failures += 1;
+        lastError = error;
+        const code6 = typeof error === "object" && error !== null && "code" in error ? safeInline(String(error.code)) : "error";
+        warn(`watch [${source.name}]: stopped (${code6})`);
+      }
+    })
+  );
+  if (!options.signal.aborted && failures === active.length && lastError !== void 0) {
+    throw lastError;
+  }
+  return { sources: active.map((source) => source.name) };
+}
+
+// src/watch/delivery.ts
+import { spawn as spawn10 } from "child_process";
+init_safe_text();
+function printWatchEvent(envelope, write2 = (line, cb) => {
+  process.stdout.write(line, cb);
+}) {
+  return new Promise((resolve23) => {
+    write2(`${JSON.stringify(envelope)}
+`, (error) => resolve23(error ? "unconfirmed" : "delivered"));
+  });
+}
+function runWatchRunner(argv, envelope, signal) {
+  if (signal?.aborted) return Promise.resolve("unconfirmed");
+  return new Promise((resolve23) => {
+    let settled = false;
+    let interrupted = false;
+    let failed = false;
+    let stop;
+    const finish = (state2) => {
+      if (settled) return;
+      settled = true;
+      if (stop) signal?.removeEventListener("abort", stop);
+      resolve23(state2);
+    };
+    try {
+      const child = spawn10(argv[0], argv.slice(1), { shell: false, stdio: ["pipe", "inherit", "inherit"] });
+      child.once("error", () => {
+        failed = true;
+        finish("unconfirmed");
+      });
+      child.stdin.on("error", () => {
+        failed = true;
+      });
+      child.once("close", (code6, exitSignal) => finish(!interrupted && !failed && code6 === 0 && exitSignal === null ? "delivered" : "unconfirmed"));
+      stop = () => {
+        interrupted = true;
+        child.kill("SIGKILL");
+      };
+      signal?.addEventListener("abort", stop, { once: true });
+      if (signal?.aborted) stop();
+      else child.stdin.end(`${JSON.stringify(envelope)}
+`);
+    } catch {
+      finish("unconfirmed");
+    }
+  });
+}
+async function deliverWatchWebhook(config, envelope, options = {}) {
+  const body = JSON.stringify(envelope);
+  return deliverSignedWebhookPayload(
+    config,
+    {
+      deliveryToken: envelope.id,
+      openbotPrefix: "watch",
+      body,
+      warningLabel: `watch: webhook delivery failed for event ${safeInline(envelope.id)}`
+    },
+    options
+  );
+}
+function createWatchSink(options) {
+  if (options.webhook !== void 0) {
+    const config = options.webhook;
+    return (envelope, signal) => deliverWatchWebhook(config, envelope, { ...options.webhookOptions, signal });
+  }
+  if (options.runner !== void 0) {
+    const runner = options.runner;
+    return (envelope, signal) => runWatchRunner(runner, envelope, signal);
+  }
+  return (envelope) => printWatchEvent(envelope, options.writeStdout);
+}
+
+// src/watch/ledger.ts
+init_constants();
+import {
+  chmodSync as chmodSync5,
+  closeSync as closeSync7,
+  constants as fsConstants13,
+  existsSync as existsSync9,
+  fchmodSync as fchmodSync2,
+  fstatSync as fstatSync3,
+  lstatSync as lstatSync6,
+  mkdirSync as mkdirSync9,
+  openSync as openSync7
+} from "fs";
+import { dirname as dirname23, resolve as resolve20, sep as sep9 } from "path";
+init_errors();
+function invalidInput3(message) {
+  return new CLIError("INVALID_INPUT", message, ExitCode.USAGE_ERROR);
+}
+async function loadSqliteConstructor() {
+  const bun = "Bun" in globalThis;
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  if (!bun && !(major > 22 || major === 22 && minor >= 13)) {
+    throw new CLIError(
+      "RUNTIME_UNSUPPORTED",
+      "Unified watch requires Bun or Node.js 22.13+ for its durable SQLite ledger",
+      ExitCode.ERROR
+    );
+  }
+  const specifier = [bun ? "bun" : "node", "sqlite"].join(":");
+  const mod2 = await import(specifier);
+  const Database = bun ? mod2.Database : mod2.DatabaseSync;
+  return { bun, Database };
+}
+function ensurePrivateLedgerFile(filePath, stopAt) {
+  const absFile = assertAbsoluteCleanPath(filePath, "watch ledger path");
+  const absDir = dirname23(absFile);
+  const resolvedConfigDir = resolve20(CONFIG_DIR);
+  const resolvedStop = stopAt !== void 0 ? resolve20(stopAt) : absDir === resolvedConfigDir || absDir.startsWith(`${resolvedConfigDir}${sep9}`) ? resolvedConfigDir : dirname23(absDir);
+  assertNoSymlinkPath(absDir, resolvedStop);
+  mkdirSync9(absDir, { recursive: true, mode: 448 });
+  const dirInfo = lstatSync6(absDir);
+  if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) {
+    throw invalidInput3(`Watch ledger directory is invalid: ${absDir}`);
+  }
+  if (process.platform !== "win32") {
+    chmodSync5(absDir, 448);
+  }
+  assertNoSymlinkPath(absFile, absDir);
+  const flags = fsConstants13.O_CREAT | fsConstants13.O_RDWR | (fsConstants13.O_NOFOLLOW ?? 0) | (fsConstants13.O_NONBLOCK ?? 0);
+  let fd;
+  try {
+    fd = openSync7(absFile, flags, 384);
+  } catch (error) {
+    const code6 = error?.code;
+    if (code6 === "ELOOP") {
+      throw invalidInput3(`Refusing symlink for watch ledger path: ${absFile}`);
+    }
+    if (code6 === "ENXIO") {
+      throw invalidInput3(`Watch ledger path must be a regular file: ${absFile}`);
+    }
+    throw error;
+  }
+  try {
+    const info = fstatSync3(fd);
+    if (!info.isFile()) {
+      throw invalidInput3(`Watch ledger path must be a regular file: ${absFile}`);
+    }
+    if (process.platform !== "win32") {
+      const uid = typeof process.getuid === "function" ? process.getuid() : void 0;
+      if (uid !== void 0 && info.uid !== uid) {
+        throw invalidInput3(`Watch ledger file must be owned by the current user: ${absFile}`);
+      }
+      fchmodSync2(fd, 384);
+    }
+  } finally {
+    closeSync7(fd);
+  }
+  return absFile;
+}
+async function openWatchLedger(path, options = {}) {
+  const absPath = ensurePrivateLedgerFile(path, options.stopAt);
+  const { Database } = await loadSqliteConstructor();
+  const db = new Database(absPath);
+  if (process.platform !== "win32") {
+    chmodSync5(absPath, 384);
+  }
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = FULL;
+    PRAGMA busy_timeout = 5000;
+    CREATE TABLE IF NOT EXISTS delivered_events (
+      recipient TEXT NOT NULL,
+      event_id TEXT NOT NULL,
+      source TEXT NOT NULL,
+      type TEXT NOT NULL,
+      threshold_bucket TEXT NOT NULL DEFAULT '',
+      state TEXT NOT NULL CHECK (state IN ('prepared', 'unconfirmed', 'delivered')),
+      delivered_at TEXT NOT NULL,
+      PRIMARY KEY (recipient, event_id)
+    );
+    CREATE TABLE IF NOT EXISTS source_cursors (
+      source TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      cursor TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (source, scope)
+    );
+    CREATE TABLE IF NOT EXISTS imported_ledgers (
+      ledger_key TEXT PRIMARY KEY,
+      source_path TEXT NOT NULL,
+      imported_count INTEGER NOT NULL,
+      imported_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS ledger_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+  `);
+  const setMetaIfUnset = (key, value4) => {
+    if (!value4) return;
+    db.prepare("INSERT OR IGNORE INTO ledger_meta (key, value) VALUES (?, ?)").run(key, value4);
+  };
+  setMetaIfUnset("profile", options.profile);
+  setMetaIfUnset("space_id", options.spaceId);
+  const getEventState = (recipient, eventId) => {
+    const rows = db.prepare("SELECT state FROM delivered_events WHERE recipient = ? AND event_id = ?").all(recipient, eventId);
+    const state2 = rows[0]?.state;
+    if (state2 === "prepared" || state2 === "unconfirmed" || state2 === "delivered") return state2;
+    return null;
+  };
+  return {
+    path: absPath,
+    getEventState,
+    prepareEvent(params) {
+      const nowIso = params.nowIso ?? (/* @__PURE__ */ new Date()).toISOString();
+      db.prepare(
+        `INSERT INTO delivered_events (recipient, event_id, source, type, threshold_bucket, state, delivered_at)
+         VALUES (?, ?, ?, ?, ?, 'prepared', ?)
+         ON CONFLICT (recipient, event_id) DO NOTHING`
+      ).run(
+        params.recipient,
+        params.eventId,
+        params.source,
+        params.type,
+        params.thresholdBucket ?? "",
+        nowIso
+      );
+      return getEventState(params.recipient, params.eventId) ?? "prepared";
+    },
+    claimEvent(recipient, eventId) {
+      const result = db.prepare(
+        "UPDATE delivered_events SET state = 'unconfirmed' WHERE recipient = ? AND event_id = ? AND state = 'prepared'"
+      ).run(recipient, eventId);
+      return Number(result.changes) === 1;
+    },
+    markDelivered(recipient, eventId, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
+      db.prepare(
+        "UPDATE delivered_events SET state = 'delivered', delivered_at = ? WHERE recipient = ? AND event_id = ? AND state = 'unconfirmed'"
+      ).run(nowIso, recipient, eventId);
+    },
+    getCursor(source, scope) {
+      const rows = db.prepare("SELECT cursor FROM source_cursors WHERE source = ? AND scope = ?").all(source, scope);
+      return typeof rows[0]?.cursor === "string" ? rows[0].cursor : null;
+    },
+    setCursor(source, scope, cursor, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
+      db.prepare(
+        `INSERT INTO source_cursors (source, scope, cursor, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT (source, scope) DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at`
+      ).run(source, scope, cursor, nowIso);
+    },
+    hasImportedLedger(ledgerKey) {
+      const rows = db.prepare("SELECT 1 AS ok FROM imported_ledgers WHERE ledger_key = ?").all(ledgerKey);
+      return rows.length > 0;
+    },
+    recordImportedEvents(params) {
+      const nowIso = params.nowIso ?? (/* @__PURE__ */ new Date()).toISOString();
+      let inserted = 0;
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const existing = db.prepare("SELECT 1 AS ok FROM imported_ledgers WHERE ledger_key = ?").all(params.ledgerKey);
+        if (existing.length > 0) {
+          db.exec("COMMIT");
+          return 0;
+        }
+        const stmt = db.prepare(
+          `INSERT INTO delivered_events (recipient, event_id, source, type, threshold_bucket, state, delivered_at)
+           VALUES (?, ?, ?, ?, '', ?, ?)
+           ON CONFLICT (recipient, event_id) DO NOTHING`
+        );
+        for (const item of params.events) {
+          const res = stmt.run(
+            params.recipient,
+            item.eventId,
+            params.source,
+            params.type,
+            item.state,
+            nowIso
+          );
+          inserted += Number(res.changes);
+        }
+        db.prepare(
+          "INSERT INTO imported_ledgers (ledger_key, source_path, imported_count, imported_at) VALUES (?, ?, ?, ?)"
+        ).run(params.ledgerKey, params.sourcePath, inserted, nowIso);
+        db.exec("COMMIT");
+        return inserted;
+      } catch (error) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+        }
+        throw error;
+      }
+    },
+    getMeta(key) {
+      const rows = db.prepare("SELECT value FROM ledger_meta WHERE key = ?").all(key);
+      return typeof rows[0]?.value === "string" ? rows[0].value : null;
+    },
+    close() {
+      db.close();
+    }
+  };
+}
+async function importLegacyFeedLedger(params) {
+  const ledgerKey = `feed:${params.agent}:${params.recipient}`;
+  if (params.ledger.hasImportedLedger(ledgerKey)) {
+    return { imported: 0, skipped: true };
+  }
+  const absLegacy = assertAbsoluteCleanPath(params.legacyPath, "legacy feed ledger path");
+  if (!existsSync9(absLegacy)) {
+    return { imported: 0, skipped: true };
+  }
+  assertNoSymlinkPath(absLegacy, params.stopAt ?? dirname23(absLegacy));
+  const info = lstatSync6(absLegacy);
+  if (info.isSymbolicLink() || !info.isFile()) {
+    throw invalidInput3(`Legacy feed ledger must be a regular file: ${absLegacy}`);
+  }
+  const { bun, Database } = await loadSqliteConstructor();
+  const legacyDb = bun ? new Database(absLegacy, { readonly: true }) : new Database(absLegacy, { readOnly: true });
+  try {
+    const tables = legacyDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'feed_handoffs'").all();
+    if (tables.length === 0) {
+      return { imported: 0, skipped: true };
+    }
+    const rows = legacyDb.prepare(
+      "SELECT response_id, state FROM feed_handoffs WHERE recipient = ? AND state IN ('delivered', 'unconfirmed')"
+    ).all(params.recipient);
+    const events = [];
+    for (const row of rows) {
+      if (typeof row.response_id !== "string" || row.response_id.length === 0) continue;
+      if (row.state !== "delivered" && row.state !== "unconfirmed") continue;
+      events.push({
+        eventId: `feed:${params.agent}:${row.response_id}`,
+        state: row.state
+      });
+    }
+    let otherRecipients = 0;
+    if (events.length === 0) {
+      const others = legacyDb.prepare(
+        "SELECT COUNT(DISTINCT recipient) AS n FROM feed_handoffs WHERE recipient <> ? AND state IN ('delivered', 'unconfirmed')"
+      ).all(params.recipient);
+      otherRecipients = Number(others[0]?.n ?? 0) || 0;
+    }
+    const imported = params.ledger.recordImportedEvents({
+      ledgerKey,
+      sourcePath: absLegacy,
+      recipient: params.recipient,
+      source: "feed",
+      type: "feed.response",
+      events
+    });
+    return { imported, skipped: false, ...otherRecipients > 0 ? { otherRecipients } : {} };
+  } finally {
+    legacyDb.close();
+  }
+}
+function sanitizeWatchFilenameToken(value4) {
+  const cleaned = value4.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
+  return cleaned.length > 0 ? cleaned : "default";
+}
+
+// src/watch/sources/auth.ts
+init_profiles();
+init_permissions();
+init_safe_text();
+import { CLI_NAME as CLI_NAME41 } from "@tinycloud/operations/cli-name";
+import { liveStoredLease as liveStoredLease5 } from "@tinycloud/operations/profile";
+import { signedCompactUcanExpiry as signedCompactUcanExpiry4 } from "@tinycloud/node-sdk";
+var DEFAULT_AUTH_POLL_MS = 15 * 6e4;
+var AUTH_SOON_MS = 24 * 3600 * 1e3;
+var AUTH_URGENT_MS = 2 * 3600 * 1e3;
+function classifyExpiryBucket(expiresAtMs, nowMs, initialLifetimeMs = null) {
+  if (!Number.isFinite(expiresAtMs)) return null;
+  const remainingMs = expiresAtMs - nowMs;
+  if (remainingMs <= 0) return "expired";
+  if (remainingMs <= AUTH_URGENT_MS) return "expiring_urgent";
+  if (remainingMs <= AUTH_SOON_MS) {
+    if (initialLifetimeMs !== null && Number.isFinite(initialLifetimeMs) && initialLifetimeMs < AUTH_SOON_MS) {
+      return null;
+    }
+    return "expiring_soon";
+  }
+  return null;
+}
+function parseTimestampMs(value4) {
+  if (value4 instanceof Date) {
+    const ms3 = value4.getTime();
+    return Number.isNaN(ms3) ? null : ms3;
+  }
+  if (typeof value4 === "number" && Number.isFinite(value4)) {
+    return value4 > 0 && value4 < 1e12 ? value4 * 1e3 : value4;
+  }
+  if (typeof value4 !== "string" || value4.trim() === "") return null;
+  const ms2 = Date.parse(value4);
+  return Number.isNaN(ms2) ? null : ms2;
+}
+function asRecord2(value4) {
+  return value4 !== null && typeof value4 === "object" && !Array.isArray(value4) ? value4 : null;
+}
+function extractSessionSignedExpiryMs(session) {
+  for (const key of ["expiresAt", "expiry", "expirationTime"]) {
+    const parsed = parseTimestampMs(session[key]);
+    if (parsed !== null) return parsed;
+  }
+  if (typeof session.siwe !== "string") return null;
+  const match = session.siwe.match(/^Expiration Time:\s*(.+)$/im);
+  return match ? parseTimestampMs(match[1].trim()) : null;
+}
+function extractSessionIssuedAtMs(session) {
+  for (const key of ["issuedAt", "createdAt"]) {
+    const parsed = parseTimestampMs(session[key]);
+    if (parsed !== null) return parsed;
+  }
+  if (typeof session.siwe !== "string") return null;
+  const match = session.siwe.match(/^Issued At:\s*(.+)$/im);
+  return match ? parseTimestampMs(match[1].trim()) : null;
+}
+async function inspectLocalAuthCredentials(profile, options = {}) {
+  const nowMs = options.nowMs ?? Date.now();
+  const credentials = [];
+  const seenDelegations = /* @__PURE__ */ new Map();
+  try {
+    const rawSession = asRecord2(await ProfileManager.getSession(profile));
+    if (rawSession) {
+      const lease = liveStoredLease5(rawSession, nowMs);
+      const renewalReceipt = asRecord2(asRecord2(rawSession.renewal)?.receipt);
+      const hasLeaseAuthorization = typeof renewalReceipt?.leaseAuthorization === "string" && renewalReceipt.leaseAuthorization.trim().length > 0;
+      const leaseExpiryMs = lease !== void 0 ? parseTimestampMs(lease.expiresAt) : hasLeaseAuthorization ? parseTimestampMs(renewalReceipt?.leaseExpiresAt) : null;
+      const signedExpiryMs = extractSessionSignedExpiryMs(rawSession);
+      const effectiveExpiryMs = leaseExpiryMs ?? signedExpiryMs;
+      if (effectiveExpiryMs !== null) {
+        const leaseIssuedMs = leaseExpiryMs !== null ? parseTimestampMs(renewalReceipt?.issuedAt ?? renewalReceipt?.createdAt) : null;
+        const issuedMs = leaseIssuedMs ?? extractSessionIssuedAtMs(rawSession);
+        const initialLifetimeMs = issuedMs !== null && effectiveExpiryMs > issuedMs ? effectiveExpiryMs - issuedMs : null;
+        credentials.push({
+          domain: "session",
+          credentialId: "session",
+          expiresAtMs: effectiveExpiryMs,
+          initialLifetimeMs
+        });
+      }
+    }
+  } catch {
+  }
+  try {
+    const entries = await loadAdditionalDelegations(profile);
+    const { storedDelegationKind: storedDelegationKind2 } = await import("@tinycloud/operations/delegation-binding");
+    for (const raw of entries) {
+      if (storedDelegationKind2(raw) === "refused") continue;
+      const entry = asRecord2(raw);
+      const delegation = asRecord2(entry?.delegation);
+      const cid = typeof delegation?.cid === "string" ? delegation.cid.trim() : "";
+      if (!cid) continue;
+      let expiresAtMs = parseTimestampMs(delegation?.expiry ?? delegation?.expiresAt);
+      if (expiresAtMs === null) {
+        const header = asRecord2(delegation?.delegationHeader);
+        const auth = typeof header?.Authorization === "string" ? header.Authorization : void 0;
+        if (auth) {
+          const parsed = signedCompactUcanExpiry4(auth);
+          if (parsed) expiresAtMs = parsed.getTime();
+        }
+      }
+      if (expiresAtMs === null) continue;
+      const issuedMs = parseTimestampMs(entry?.addedAt ?? delegation?.issuedAt ?? delegation?.createdAt);
+      const initialLifetimeMs = issuedMs !== null && expiresAtMs > issuedMs ? expiresAtMs - issuedMs : null;
+      seenDelegations.set(cid, {
+        domain: "delegation",
+        credentialId: cid,
+        cid,
+        expiresAtMs,
+        initialLifetimeMs
+      });
+    }
+  } catch {
+  }
+  if (options.queryRemoteDelegations) {
+    try {
+      const remote = await options.queryRemoteDelegations();
+      for (const item of remote) {
+        const cid = typeof item.cid === "string" ? item.cid.trim() : "";
+        if (!cid) continue;
+        if (item.status === "revoked" || item.revokedAt) continue;
+        const expiresAtMs = parseTimestampMs(item.expiresAt ?? item.expiry);
+        if (expiresAtMs === null) continue;
+        const issuedMs = parseTimestampMs(item.issuedAt ?? item.createdAt);
+        const initialLifetimeMs = issuedMs !== null && expiresAtMs > issuedMs ? expiresAtMs - issuedMs : null;
+        if (!seenDelegations.has(cid)) {
+          seenDelegations.set(cid, {
+            domain: "delegation",
+            credentialId: cid,
+            cid,
+            expiresAtMs,
+            initialLifetimeMs
+          });
+        }
+      }
+    } catch (error) {
+      const code6 = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+      if (code6 !== "PERMISSION_DENIED" && code6 !== "AUTH_REQUIRED") {
+        options.onWarning?.("watch [auth]: skipped remote delegation check (unavailable)");
+      }
+    }
+  }
+  credentials.push(...seenDelegations.values());
+  return credentials;
+}
+function sleepAbortable(ms2, signal) {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve23) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve23();
+    };
+    const timer = setTimeout(done, ms2);
+    timer.unref?.();
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+function createAuthWatchSource(options) {
+  const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_AUTH_POLL_MS;
+  const now = options.now ?? (() => Date.now());
+  const checkProfileExists = options.profileExistsImpl ?? ((name) => ProfileManager.profileExists(name));
+  const pollOnce = async (ctx) => {
+    const nowMs = now();
+    const nowIso = new Date(nowMs).toISOString();
+    const credentials = options.loadCredentialsImpl ? await options.loadCredentialsImpl() : await inspectLocalAuthCredentials(options.profile, {
+      nowMs,
+      queryRemoteDelegations: options.queryRemoteDelegations,
+      onWarning: ctx.onWarning
+    });
+    for (const credential of credentials) {
+      if (ctx.signal.aborted) break;
+      const bucket = classifyExpiryBucket(credential.expiresAtMs, nowMs, credential.initialLifetimeMs);
+      if (bucket === null) continue;
+      const expiresAtIso = new Date(credential.expiresAtMs).toISOString();
+      const remainingSec = Math.max(0, Math.floor((credential.expiresAtMs - nowMs) / 1e3));
+      const quotedProfile = `'${safeInline(options.profile).replace(/'/g, "'\\''")}'`;
+      const reauthCommand = credential.domain === "session" ? `${CLI_NAME41} --profile ${quotedProfile} auth login` : `${CLI_NAME41} --profile ${quotedProfile} auth grants list`;
+      const type = credential.domain === "session" ? bucket === "expired" ? "auth.session_expired" : "auth.session_expiring" : bucket === "expired" ? "auth.delegation_expired" : "auth.delegation_expiring";
+      const data = {
+        domain: credential.domain,
+        profile: options.profile,
+        ...credential.cid ? { cid: credential.cid } : {},
+        expiresAt: expiresAtIso,
+        remainingSec,
+        bucket,
+        reauthCommand
+      };
+      await ctx.emit({
+        id: `auth:${credential.domain}:${credential.credentialId}:${expiresAtIso}:${bucket}`,
+        type,
+        occurredAt: nowIso,
+        thresholdBucket: bucket,
+        data
+      });
+    }
+    options.ledger.setCursor("auth", options.profile, nowIso, nowIso);
+  };
+  return {
+    name: "auth",
+    async preflight() {
+      const exists = await checkProfileExists(options.profile);
+      if (!exists) {
+        return {
+          configured: false,
+          reason: `Profile "${options.profile}" is not initialized. Run \`${CLI_NAME41} init\` first.`
+        };
+      }
+      return { configured: true, summary: "auth" };
+    },
+    async start(ctx) {
+      await pollOnce(ctx);
+      if (ctx.once) return;
+      while (!ctx.signal.aborted) {
+        await sleepAbortable(pollIntervalMs, ctx.signal);
+        if (ctx.signal.aborted) break;
+        await pollOnce(ctx);
+      }
+    }
+  };
+}
+
+// src/watch/sources/courier.ts
+import { existsSync as existsSync10, lstatSync as lstatSync7 } from "fs";
+import { homedir as homedir9 } from "os";
+import { join as join39, resolve as resolve21 } from "path";
+
+// src/lib/courier-loader.ts
+async function loadCourierEntry() {
+  const load = new Function("specifier", "return import(specifier)");
+  const specifier = import.meta.url.endsWith(".ts") ? new URL("../courier-entry.ts", import.meta.url).href : new URL("./courier-entry.js", import.meta.url).href;
+  return load(specifier);
+}
+
+// src/watch/sources/courier.ts
+init_safe_text();
+function resolveCourierHomeDir(courierHome, env = process.env) {
+  if (courierHome !== void 0) {
+    const trimmed = assertCleanValue(courierHome, "--courier-home").trim();
+    return trimmed.length > 0 ? resolve21(trimmed) : null;
+  }
+  const fromEnv = env.COURIER_HOME?.trim();
+  if (fromEnv) {
+    return resolve21(assertCleanValue(fromEnv, "COURIER_HOME"));
+  }
+  const home = env.HOME?.trim() || homedir9();
+  return home ? resolve21(join39(home, ".courier")) : null;
+}
+function defaultCourierConfigured(courierHome) {
+  try {
+    const profileFile = join39(courierHome, "profile.json");
+    if (!existsSync10(profileFile)) return false;
+    const info = lstatSync7(profileFile);
+    return !info.isSymbolicLink() && info.isFile();
+  } catch {
+    return false;
+  }
+}
+function createCourierWatchSource(options = {}) {
+  const env = options.env ?? process.env;
+  const checkConfigured = options.isConfiguredImpl ?? defaultCourierConfigured;
+  return {
+    name: "courier",
+    async preflight() {
+      const home = resolveCourierHomeDir(options.courierHome, env);
+      if (!home || !checkConfigured(home)) {
+        return {
+          configured: false,
+          reason: `Courier profile is not configured${home ? ` at ${home}` : ""}. Initialize Courier with \`tinycloud courier init\` or pass --courier-home <dir>.`
+        };
+      }
+      return { configured: true, summary: "courier" };
+    },
+    async start(ctx) {
+      const home = resolveCourierHomeDir(options.courierHome, env);
+      if (!home) {
+        throw new Error("Courier home directory is not configured");
+      }
+      const watchImpl = options.watchCourierImpl ?? (await loadCourierEntry()).watchCourierEvents;
+      await watchImpl({
+        courierHome: home,
+        once: ctx.once,
+        signal: ctx.signal,
+        onWarning: (line) => ctx.onWarning(safeInline(line)),
+        onEvent: async (ev) => {
+          const safePeer = safeInline(ev.peer);
+          await ctx.emit({
+            id: `courier:${safePeer}:${ev.thread}:${ev.eventId}`,
+            type: ev.type,
+            data: {
+              kind: ev.kind,
+              peer: safePeer,
+              thread: ev.thread,
+              count: ev.count,
+              eventId: ev.eventId
+            }
+          });
+        }
+      });
+    }
+  };
+}
+
+// src/watch/sources/feed.ts
+import { join as join40 } from "path";
+import {
+  feedResourceNames as feedResourceNames3,
+  listenFeedResponses as listenFeedResponses2,
+  projectFeedResponseNotification as projectFeedResponseNotification2
+} from "@tinycloud/sdk-services/feed";
+init_errors();
+var FEED_PREFIX3 = "xyz.tinycloud.tinychat/feed";
+function createEphemeralFeedHandoffDb() {
+  const rows = /* @__PURE__ */ new Map();
+  const key = (responseId, recipient) => `${String(recipient)}\0${String(responseId)}`;
+  return {
+    async query(sql2, params = []) {
+      const normalized = sql2.trim().toUpperCase();
+      if (normalized.startsWith("SELECT RESPONSE_JSON, STATE FROM FEED_HANDOFFS")) {
+        const entry = rows.get(key(params[0], params[1]));
+        const out = entry ? [[entry.responseJson, entry.state]] : [];
+        return { ok: true, data: { columns: ["response_json", "state"], rows: out, rowCount: out.length } };
+      }
+      return { ok: true, data: { columns: [], rows: [], rowCount: 0 } };
+    },
+    async execute(sql2, params = []) {
+      const normalized = sql2.trim().toUpperCase();
+      if (normalized.startsWith("CREATE TABLE")) {
+        return { ok: true, data: { changes: 0, lastInsertRowId: null } };
+      }
+      if (normalized.startsWith("INSERT INTO FEED_HANDOFFS")) {
+        const k = key(params[0], params[1]);
+        if (!rows.has(k)) {
+          rows.set(k, { responseJson: String(params[2] ?? ""), state: "prepared" });
+          return { ok: true, data: { changes: 1, lastInsertRowId: null } };
+        }
+        return { ok: true, data: { changes: 0, lastInsertRowId: null } };
+      }
+      if (normalized.startsWith("UPDATE FEED_HANDOFFS SET STATE = 'UNCONFIRMED'")) {
+        const k = key(params[0], params[1]);
+        const entry = rows.get(k);
+        if (entry && entry.state === "prepared") {
+          entry.state = "unconfirmed";
+          return { ok: true, data: { changes: 1, lastInsertRowId: null } };
+        }
+        return { ok: true, data: { changes: 0, lastInsertRowId: null } };
+      }
+      if (normalized.startsWith("UPDATE FEED_HANDOFFS SET STATE = 'DELIVERED'")) {
+        const k = key(params[0], params[1]);
+        const entry = rows.get(k);
+        if (entry && entry.state === "unconfirmed") {
+          entry.state = "delivered";
+          return { ok: true, data: { changes: 1, lastInsertRowId: null } };
+        }
+        return { ok: true, data: { changes: 0, lastInsertRowId: null } };
+      }
+      return { ok: true, data: { changes: 0, lastInsertRowId: null } };
+    },
+    async batch(statements) {
+      const results = [];
+      for (const statement of statements) {
+        const res = await this.execute(statement.sql, statement.params);
+        if (!res.ok) return res;
+        results.push(res.data);
+      }
+      return { ok: true, data: { results } };
+    }
+  };
+}
+function createFeedWatchSource(options) {
+  const listen = options.listenImpl ?? listenFeedResponses2;
+  const checkCardMd = options.cardMdImpl ?? cardMdOrDefaultForPublish;
+  const runAutoAck = options.autoAckImpl ?? autoAckFeedResponse;
+  return {
+    name: "feed",
+    async preflight() {
+      const agent = options.agent?.trim();
+      if (!agent) {
+        return {
+          configured: false,
+          reason: "Feed source requires --agent <token> (for example: tinycloud watch --agent my-agent --recipient r1)"
+        };
+      }
+      const names = feedResourceNames3(FEED_PREFIX3, agent);
+      if (!names.ok) {
+        throw cliErrorFromService(names.error);
+      }
+      return { configured: true, summary: `feed(${agent})` };
+    },
+    async start(ctx) {
+      const agent = options.agent.trim();
+      const legacyPath = options.legacyLedgerPath ?? join40(options.profileDir, `feed-${agent}.sqlite`);
+      const importOutcome = await importLegacyFeedLedger({
+        ledger: options.ledger,
+        legacyPath,
+        agent,
+        recipient: ctx.recipient,
+        stopAt: options.profileDir
+      });
+      if (!importOutcome.skipped && importOutcome.imported > 0) {
+        ctx.onWarning(`watch [feed]: imported ${importOutcome.imported} prior feed handoff record(s) from ${legacyPath}`);
+      }
+      if (importOutcome.otherRecipients !== void 0 && importOutcome.otherRecipients > 0) {
+        ctx.onWarning(
+          `watch [feed]: ${legacyPath} has deliveries for ${importOutcome.otherRecipients} other recipient(s) but none for this one; pass the same --recipient used with feed watch to avoid redelivering them`
+        );
+      }
+      const runtime = await options.resolveContext();
+      const ephemeralHandoff = createEphemeralFeedHandoffDb();
+      await listen({
+        responses: runtime.responses,
+        handoff: ephemeralHandoff,
+        recipient: ctx.recipient,
+        hooks: runtime.hooks,
+        once: ctx.once,
+        subscription: {
+          space: runtime.space,
+          service: "sql",
+          pathPrefix: runtime.resources.responseResource
+        },
+        signal: ctx.signal,
+        deliver: async (response) => {
+          const projected = projectFeedResponseNotification2(response);
+          const deliveryState = await ctx.emit({
+            id: `feed:${agent}:${projected.responseId}`,
+            type: "feed.response",
+            occurredAt: projected.createdAt,
+            data: projected
+          });
+          if (typeof projected.sequence === "number" && Number.isFinite(projected.sequence)) {
+            options.ledger.setCursor("feed", agent, String(projected.sequence));
+          }
+          if (deliveryState === "delivered" && options.autoAck === true) {
+            await runAutoAck(runtime.output, ctx.recipient, projected, {
+              onWarning: ctx.onWarning
+            });
+          }
+          return deliveryState === "unconfirmed" ? "unconfirmed" : "delivered";
+        },
+        onWarning: (line) => ctx.onWarning(line),
+        onWake: async () => {
+          try {
+            const { changed } = await checkCardMd(runtime.responses, options.profileDir, agent);
+            if (changed) {
+              ctx.onWarning(cardMdChangedText(changed));
+              await ctx.emit({
+                id: `feed:${agent}:card-md:${changed.version}`,
+                type: "feed.card_md_changed",
+                data: {
+                  agent,
+                  version: changed.version,
+                  ...changed.default === true ? { default: true } : {}
+                }
+              });
+            }
+          } catch {
+          }
+        }
+      });
+    }
+  };
+}
+
+// src/commands/watch.ts
+function registerWatchCommand(program) {
+  program.command("watch").description("Watch feed responses, Courier metadata events, and credential expiry on a unified stream").addHelpText("after", `
+Unified profile-level watcher for TinyCloud feed responses, Courier peer/approval metadata,
+and local session/delegation expiry alerts. Each source runs inside its own isolated trust
+domain ($TC_HOME vs $COURIER_HOME); credentials and grants are never merged across sources.
+
+Without --sources, configured sources for the active profile are auto-included and logged
+on stderr (Watching sources: ...). Explicitly naming an unconfigured source via --sources
+fails fast with setup guidance.
+
+Events use a versioned JSON envelope (schemaVersion: 1) delivered to stdout JSONL, a
+non-shell --runner JSON argv array, or a signed HTTPS/loopback --webhook (--webhook-format
+standard|openbot). A durable 0600 SQLite ledger (watch-<recipient>.sqlite) deduplicates
+delivery at-most-once using metadata keys only, and non-destructively imports prior
+feed-<agent>.sqlite handoffs once on first run.
+
+Auth monitoring is read-only (startup + 15-minute poll) and emits at most three milestones
+per credential and expiry (24h expiring_soon, skipped for grants issued with under 24h of
+lifetime; 2h expiring_urgent; expired). Milestones go only to the configured sink (stdout,
+--runner, or --webhook) with a reauthCommand hint; watch never publishes Feed cards.
+
+--install-service, --uninstall-service, and --service-status manage background systemd user
+or launchd supervision (--dry-run prints the unit/plist without writing; stdout-only and
+--once installs are refused). This is the recommended background service per profile/agent;
+\`${CLI_NAME42} feed watch\` remains available as a backwards-compatible single-agent alias, and
+an installed feed watch service for the same agent should be uninstalled to avoid double delivery.
+`).option("--sources <list>", "Comma-separated watch sources: feed,courier,auth (default: auto-include configured)").option("--agent <token>", "Stable owner-scoped agent token for the feed source").option("--space <name|uri>", "Owner space containing the feed resources", "applications").option("--courier-home <dir>", "Override Courier home directory (default: $COURIER_HOME or ~/.courier)").option("--recipient <id>", "Stable runtime recipient identity used by the watch ledger (default: active profile)").option("--runner <json>", `JSON argv array run once per event, e.g. '["node","handler.js"]' (default: stdout JSONL)`).option("--webhook <url>", "HTTPS webhook URL (or local loopback HTTP) to POST signed envelopes; mutually exclusive with --runner").option("--webhook-secret-file <path>", "UTF-8 owner-only file containing the webhook HMAC signing secret (required with --webhook)").option("--webhook-format <format>", "Webhook signing header format: standard or openbot (default: standard; requires --webhook)").option("--auto-ack", "Record an idempotent acknowledged handling receipt after each feed response is durably delivered").option("--once", "Exit after the first pass across active sources").option("--handoff <path>", "Durable local SQLite watch ledger path (default: profile watch-<recipient>.sqlite)").option("--install-service", "Install and start a background systemd user or launchd service (requires --runner or --webhook)").option("--uninstall-service", "Stop and remove the background service unit/plist without deleting local state").option("--service-status", "Report read-only background service status").option("--dry-run", "Print the service unit/plist and commands without writing files or changing daemons").option("--service-name <name>", "Custom service name (lowercase alphanumeric and hyphens, max 32 chars)").action(async (options, command) => {
+    let ledger;
+    const abort = new AbortController();
+    const stop = () => abort.abort();
+    const alive = setInterval(() => {
+    }, 6e4);
+    try {
+      const serviceAction = resolveWatchServiceAction({
+        installService: options.installService,
+        uninstallService: options.uninstallService,
+        serviceStatus: options.serviceStatus,
+        dryRun: options.dryRun,
+        once: options.once,
+        runner: options.runner,
+        webhook: options.webhook
+      });
+      const requestedSources = options.sources !== void 0 ? parseWatchSources(String(options.sources)) : void 0;
+      if (options.recipient !== void 0 && String(options.recipient).trim() === "") {
+        throw new CLIError("INVALID_INPUT", "--recipient must not be empty", ExitCode.USAGE_ERROR);
+      }
+      const webhook = await resolveFeedWebhookConfig({
+        runner: options.runner,
+        webhook: options.webhook,
+        webhookSecretFile: options.webhookSecretFile,
+        webhookFormat: options.webhookFormat
+      });
+      const runner = options.runner === void 0 ? void 0 : parseFeedRunner(options.runner);
+      const globals = command.optsWithGlobals();
+      const resolvedProfile = await ProfileManager.resolveContext(globals, { storedSession: "unused" });
+      const profileDir = namedProfilePath5(resolvedProfile.profile);
+      const recipient = assertCleanValue(
+        options.recipient !== void 0 ? String(options.recipient).trim() : resolvedProfile.profile,
+        "--recipient"
+      );
+      const handoffPath = resolve22(
+        options.handoff ?? join41(profileDir, `watch-${sanitizeWatchFilenameToken(recipient)}.sqlite`)
+      );
+      const resolvedCourierHome = options.courierHome !== void 0 ? resolveCourierHomeDir(String(options.courierHome)) : void 0;
+      if (serviceAction !== void 0) {
+        clearInterval(alive);
+        const serviceName = options.serviceName !== void 0 ? validateServiceName(String(options.serviceName)) : defaultWatchServiceName(resolvedProfile.profile, options.recipient ? recipient : void 0);
+        const logFile = join41(profileDir, `watch-${serviceName}.log`);
+        const deliveryMode = webhook !== void 0 ? "webhook" : runner !== void 0 ? "runner" : void 0;
+        if (serviceAction === "install") {
+          if (!await ProfileManager.profileExists(resolvedProfile.profile)) {
+            throw new CLIError(
+              "PROFILE_NOT_FOUND",
+              `Profile "${resolvedProfile.profile}" is not initialized. Run \`${CLI_NAME42} init\` first.`
+            );
+          }
+          if (options.agent !== void 0) {
+            const names = feedResourceNames4(FEED_PREFIX3, String(options.agent));
+            if (!names.ok) throw cliErrorFromService(names.error);
+          }
+          const dummyLedger = {};
+          await resolveActiveWatchSources({
+            requested: requestedSources,
+            sources: [
+              createFeedWatchSource({
+                profileDir,
+                agent: options.agent ? String(options.agent) : void 0,
+                ledger: dummyLedger,
+                resolveContext: async () => {
+                  throw new Error("unreachable during preflight");
+                }
+              }),
+              createCourierWatchSource({ courierHome: resolvedCourierHome ?? void 0 }),
+              createAuthWatchSource({ profile: resolvedProfile.profile, ledger: dummyLedger })
+            ]
+          });
+          const entryScript = process.argv[1];
+          if (!entryScript) {
+            throw new CLIError("INVALID_INPUT", "Cannot resolve CLI entrypoint path for service installation", ExitCode.USAGE_ERROR);
+          }
+          const argv = buildUnifiedWatchArgv({
+            execPath: process.execPath,
+            entryScript: resolve22(entryScript),
+            profile: resolvedProfile.profile,
+            host: globals.host,
+            retry: globals.retry,
+            sources: requestedSources,
+            agent: options.agent ? String(options.agent) : void 0,
+            space: options.agent ? String(options.space ?? "applications") : void 0,
+            courierHome: resolvedCourierHome ?? void 0,
+            recipient,
+            handoffPath,
+            runnerArgv: runner,
+            webhookUrl: webhook?.url,
+            webhookSecretFile: options.webhookSecretFile ? resolve22(String(options.webhookSecretFile)) : void 0,
+            webhookFormat: options.webhookFormat ? String(options.webhookFormat) : void 0,
+            autoAck: options.autoAck === true
+          });
+          const result = installWatchService({
+            spec: {
+              argv,
+              cwd: profileDir,
+              // tinycloudHomePath() joins ".tinycloud" onto TC_HOME, so pass dirname(CONFIG_DIR).
+              env: buildWatchServiceEnv(process.env, dirname24(CONFIG_DIR), {
+                courierHome: resolvedCourierHome ?? void 0
+              }),
+              logFile,
+              name: serviceName
+            },
+            profileDir,
+            handoffPath,
+            deliveryMode,
+            dryRun: options.dryRun === true,
+            namespace: WATCH_SERVICE_NAMESPACE
+          });
+          output(
+            result,
+            () => result.dryRun ? result.plan ?? "" : `Installed service ${result.serviceName} (${result.file}). Logs: ${result.logFile}`
+          );
+          if (!result.dryRun && result.platform === "linux" && result.lingerEnabled === false) {
+            process.stderr.write(`${linuxLingerNotice()}
+`);
+          }
+          if (options.agent !== void 0) {
+            const conflict = legacyFeedServiceConflictNotice({
+              cliName: CLI_NAME42,
+              profile: resolvedProfile.profile,
+              agent: String(options.agent),
+              platform: result.platform
+            });
+            if (conflict) process.stderr.write(`${conflict}
+`);
+          }
+          return;
+        }
+        if (serviceAction === "uninstall") {
+          const result = uninstallWatchService({
+            serviceName,
+            handoffPath,
+            logFile,
+            dryRun: options.dryRun === true,
+            namespace: WATCH_SERVICE_NAMESPACE
+          });
+          output(
+            result,
+            () => result.dryRun ? result.plan ?? "" : result.removed ? `Removed service ${result.serviceName} (${result.file}). Kept local watch ledger at ${result.handoffPath}.` : `Service ${result.serviceName} was not installed. Kept local watch ledger at ${result.handoffPath}.`
+          );
+          return;
+        }
+        const status = getWatchServiceStatus({
+          serviceName,
+          handoffPath,
+          logFile,
+          ...deliveryMode ? { deliveryMode } : {},
+          namespace: WATCH_SERVICE_NAMESPACE
+        });
+        output(status, () => [
+          `Service: ${status.serviceName} (${status.unit})`,
+          `Installed: ${status.installed ? "yes" : "no"} (${status.file})`,
+          `Running: ${status.running ? "yes" : "no"} (${status.activeState}${status.pid ? `, pid ${status.pid}` : ""})`,
+          `Handoff: ${status.handoffPath}`,
+          `Log: ${status.logFile}`,
+          ...status.lingerEnabled !== void 0 ? [`Linger: ${status.lingerEnabled === null ? "unknown" : status.lingerEnabled ? "enabled" : "disabled"}`] : []
+        ].join("\n"));
+        if (status.installed && status.platform === "linux" && status.lingerEnabled === false) {
+          process.stderr.write(`${linuxLingerNotice()}
+`);
+        }
+        return;
+      }
+      const directory = await ProfileManager.ensureProfileDir(resolvedProfile.profile);
+      const profileConfig = await ProfileManager.getProfile(resolvedProfile.profile).catch(() => null);
+      ledger = await openWatchLedger(handoffPath, {
+        profile: resolvedProfile.profile,
+        spaceId: profileConfig?.spaceId,
+        stopAt: directory
+      });
+      let cachedNode;
+      const getAuthenticatedNode = () => {
+        if (!cachedNode) {
+          cachedNode = (async () => {
+            const ctx = await ProfileManager.resolveContext(globals);
+            return ensureAuthenticated(ctx);
+          })();
+        }
+        return cachedNode;
+      };
+      let cachedFeedContext;
+      const resolveFeedRuntimeContext = () => {
+        if (!cachedFeedContext) {
+          cachedFeedContext = (async () => {
+            const node = await getAuthenticatedNode();
+            const space = await resolveFeedSpace(node.spaceId, String(options.space ?? "applications"), resolvedProfile.profile);
+            if (!space) throw new CLIError("INVALID_INPUT", "Feed requires an explicit owner space", ExitCode.USAGE_ERROR);
+            const names = feedResourceNames4(FEED_PREFIX3, String(options.agent));
+            if (!names.ok) throw cliErrorFromService(names.error);
+            const sql2 = node.sqlForSpace(space);
+            return {
+              space,
+              resources: names.data,
+              output: sql2.db(names.data.outputResource),
+              responses: sql2.db(names.data.responseResource),
+              hooks: node.hooks
+            };
+          })();
+        }
+        return cachedFeedContext;
+      };
+      const queryRemoteDelegations = async () => {
+        const node = await getAuthenticatedNode();
+        const account = node.account;
+        if (typeof account?.delegations?.query !== "function") return [];
+        const result = await account.delegations.query({ direction: "all" });
+        if (Array.isArray(result)) return result;
+        if (result && typeof result === "object" && "delegations" in result && Array.isArray(result.delegations)) {
+          return result.delegations;
+        }
+        return [];
+      };
+      const feedSource = createFeedWatchSource({
+        profileDir: directory,
+        agent: options.agent ? String(options.agent) : void 0,
+        autoAck: options.autoAck === true,
+        ledger,
+        resolveContext: resolveFeedRuntimeContext
+      });
+      const courierSource = createCourierWatchSource({
+        courierHome: resolvedCourierHome ?? void 0
+      });
+      const authSource = createAuthWatchSource({
+        profile: resolvedProfile.profile,
+        ledger,
+        queryRemoteDelegations
+      });
+      process.on("SIGINT", stop);
+      process.on("SIGTERM", stop);
+      const sink = createWatchSink({ webhook, runner });
+      await runWatchCoordinator({
+        profile: resolvedProfile.profile,
+        recipient,
+        sources: [feedSource, courierSource, authSource],
+        requestedSources,
+        ledger,
+        sink,
+        once: options.once === true,
+        signal: abort.signal
+      });
+    } catch (error) {
+      return handleError(error);
+    } finally {
+      clearInterval(alive);
+      process.off("SIGINT", stop);
+      process.off("SIGTERM", stop);
+      ledger?.close();
+    }
+  });
+}
+
 // src/command-registry.ts
 function registerTinyCloudCommands(program) {
   registerInitCommand(program);
@@ -58604,6 +65082,7 @@ function registerTinyCloudCommands(program) {
   registerDelegationCommand(program);
   registerShareCommand(program);
   registerNodeCommand(program);
+  registerSetupCommand(program);
   registerProfileCommand(program);
   registerRegistryCommand(program);
   registerCompletionCommand(program);
@@ -58621,6 +65100,7 @@ function registerTinyCloudCommands(program) {
   registerStatusCommand(program);
   registerAccountCommand(program);
   registerBugReportCommand(program);
+  registerWatchCommand(program);
 }
 export {
   registerTinyCloudCommands

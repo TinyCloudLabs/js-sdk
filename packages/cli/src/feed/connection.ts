@@ -3,6 +3,10 @@ import type { FeedDatabase, FeedSource } from "@tinycloud/sdk-services/feed";
 import type { Result } from "@tinycloud/sdk-services";
 import { cliErrorFromService } from "../output/errors.js";
 
+/** The namespace connect writes agent feed databases under, and the owner registry beside it. A manifest grant must cover both. */
+export const FEED_PREFIX = "xyz.tinycloud.tinychat/feed";
+export const FEED_REGISTRY = "xyz.tinycloud.tinychat/home_feed";
+
 function value<T>(result: Result<T>): T {
   if (!result.ok) throw cliErrorFromService(result.error);
   return result.data;

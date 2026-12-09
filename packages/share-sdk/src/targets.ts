@@ -1,9 +1,10 @@
 import type { ShareAuthorizationRequired, ShareAuthorizationMethod } from "./authorization.js";
 import { authorizationMethodForTarget } from "./authorization.js";
-import { DEFAULT_SHARE_LIFETIME_MS, SharePublishError, SHARE_CONTENT_LIMIT, type PublishedShare, type SharePublishOptions, type SharePublishTarget } from "./publish.js";
+import { DEFAULT_SHARE_LIFETIME_MS, redactPublishedShare, SharePublishError, SHARE_CONTENT_LIMIT, type PublishedShare, type SharePublishOptions, type SharePublishTarget } from "./publish.js";
 import { base58btc } from "multiformats/bases/base58";
 import { canonicalMailbox, isCanonicalEmailDomain } from "@tinycloud/share-envelope";
 import { canonicalShareFilename, hasUnsafeFilenameCodePoint } from "./filename-policy.js";
+import { shareRenewalWindow, type ShareRenewal } from "./renewal.js";
 
 export type ShareTarget = SharePublishTarget;
 
@@ -147,7 +148,14 @@ export async function publishTargetShare(input: SharePublishOptions & {
   const nowMs = input.now?.() ?? Date.now();
   const expiresAt = input.expiresAt ?? new Date(nowMs + DEFAULT_SHARE_LIFETIME_MS);
   if (!Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= nowMs) throw new SharePublishError("invalid-argument", "expiresAt must be a valid future time");
-  return input.targetAdapter.publish({
+  let renewal: ShareRenewal | undefined;
+  if (input.renewMs !== undefined) {
+    // Addressed shares sign their expiry into the policy, envelope, roots and short link: they cannot renew.
+    if (target.kind !== "bearer") throw new SharePublishError("invalid-argument", "only link shares can renew");
+    try { renewal = shareRenewalWindow({ publishedAt: new Date(nowMs), expiresAt, renewMs: input.renewMs }); }
+    catch (error) { throw new SharePublishError("invalid-argument", error instanceof Error ? error.message : "share renewal is invalid"); }
+  }
+  const published = await input.targetAdapter.publish({
     source,
     filename,
     ...(files === undefined ? {} : { files }),
@@ -164,4 +172,14 @@ export async function publishTargetShare(input: SharePublishOptions & {
     ...(input.issuerDid === undefined ? {} : { issuerDid: input.issuerDid }),
     ...(input.issuerKid === undefined ? {} : { issuerKid: input.issuerKid }),
   });
+  if (renewal === undefined || "state" in published) return published;
+  return withMetadata(published, { ...published.metadata, renewal });
+}
+
+/** The same published share with other metadata; the hidden link and `toJSON` stay as the adapter defined them. */
+function withMetadata(published: PublishedShare, metadata: PublishedShare["metadata"]): PublishedShare {
+  const { toJSON, ...descriptors } = Object.getOwnPropertyDescriptors(published) as Record<string, PropertyDescriptor>;
+  const copy = Object.create(Object.getPrototypeOf(published), { ...descriptors, metadata: { value: metadata, enumerable: true } }) as PublishedShare;
+  if (toJSON !== undefined) Object.defineProperty(copy, "toJSON", { enumerable: false, value: () => redactPublishedShare(copy) });
+  return copy;
 }

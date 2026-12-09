@@ -1,6 +1,6 @@
 import { ErrorCodes, ok } from "../types";
 import type { SqlValue } from "../sql/types";
-import { feedCardSchema } from "./schemas";
+import { feedStoredCardSchema } from "./schemas";
 import { feedError, responseDataFailure } from "./store";
 import type { FeedApi, FeedCard, FeedCardIdentity } from "./types";
 
@@ -36,7 +36,8 @@ export const listFeedCardHistory: FeedApi["listFeedCardHistory"] = async (output
       if (typeof row[3] !== "string") throw new Error("Stored card envelope is invalid");
       const card: FeedCard = JSON.parse(row[3]);
       // Validate without replacing the stored envelope: Zod drops literal "__proto__" record keys.
-      feedCardSchema.parse(card);
+      // Leniently on edit settings: a malformed stored edit is ignored by readers, never fatal to the page.
+      feedStoredCardSchema.parse(card);
       if (!validIdentity(card) || row[0] !== card.cardId || row[1] !== card.revision || row[2] !== card.issuanceId) {
         throw new Error("Stored card identity does not match its key");
       }

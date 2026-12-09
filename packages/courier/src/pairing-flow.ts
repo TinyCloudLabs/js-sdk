@@ -5,7 +5,7 @@ import { canonicalJson } from './canonical.js';
 import { base64url32, ed25519DidKey } from './did-key.js';
 import { CourierError } from './errors.js';
 import { peerReadPermissions } from './keys.js';
-import { PEER_DELEGATION_EXPIRY, type PairArtifact } from './pairing.js';
+import { peerDaysOf, peerDelegationExpiryFor, type PairArtifact } from './pairing.js';
 import type { StoredPeer } from './profile.js';
 
 export interface PairIdentity { host: string; courierDid: string }
@@ -13,6 +13,7 @@ export function pendingFromA(art: PairArtifact): StoredPeer {
   return {
     handle: art.callMe, ownerDid: art.from.owner, courierDid: art.from.courier, label: art.from.label,
     spaceId: art.spaceId, outbound: [], theirHandleForMe: art.peer, status: 'awaiting-C', pairedAt: new Date().toISOString(),
+    ...peerDaysOf(art),
   };
 }
 
@@ -59,8 +60,9 @@ export function inboundGrant(active: ValidatedRuntimeDelegation): NonNullable<St
 }
 
 export async function issuePairDelegation(node: TinyCloudNode, spaceId: string, peer: StoredPeer, options?: DelegateToOptions): Promise<PortableDelegation> {
+  // The full period only for a peer that said it accepts it; a 0.10 peer refuses anything over 30 days.
   const result = await node.delegateTo(peer.courierDid, peerReadPermissions(peer.handle, spaceId, peer.sessionId), {
-    expiry: PEER_DELEGATION_EXPIRY, ...options,
+    expiry: peerDelegationExpiryFor(peer), ...options,
   });
   return result.delegation;
 }

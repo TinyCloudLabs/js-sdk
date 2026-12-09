@@ -10,6 +10,11 @@ export interface ResourceRoutingConfig {
   bindAudience(authorization: string, nodeDid: string): Promise<string>;
   /** Defaults to the raw transport's public node identity checks. */
   verifyDestination?(target: ResourceDestination): Promise<void | ResourceNodeInfo>;
+  /**
+   * A send to `target` failed in a way that is evidence against that node ({@link failureRetiresNodeIdentity}); a
+   * verification cache must drop it so the next use verifies again. Never called for caller cancellation.
+   */
+  retireDestination?(target: ResourceDestination): void;
 }
 
 /** An identity-checked destination bound to one live resource-routing decision. */
@@ -136,6 +141,18 @@ export function routingFailure(error: unknown): RoutingFailure | undefined {
     return { code: error.code, message: error.message, ...(error instanceof Error ? { cause: error } : {}), ...(meta ? { meta } : {}) };
   }
   return undefined;
+}
+
+/**
+ * Whether a routed send's failure is evidence against the node it was sent to. Caller cancellation is never evidence
+ * and is handled by the callers before this is asked. The recognised failures are exactly the typed ones: the node did
+ * not respond (transport failure or timeout), its identity did not match, or the registry refused to authorize it for
+ * the resource (`403 registry_hosting_denied:`, surfaced as `node_registry_entry_exists`). Ordinary 401/403 refusals of
+ * the caller's own authority, other 4xx and 5xx responses name no node and are not evidence.
+ */
+export function failureRetiresNodeIdentity(error: unknown): boolean {
+  const code = routingFailure(error)?.code;
+  return code === "NODE_NOT_RESPONDING" || code === "NODE_IDENTITY_MISMATCH" || code === "node_registry_entry_exists";
 }
 
 function authorizationOf(headers: ServiceHeaders | undefined): string | undefined {
@@ -341,23 +358,37 @@ export function createResourceRoutingFetch(fetchFn: FetchFunction, routing: Reso
     const { resources, endToEnd } = invocationResources(authorization);
     const send = async (target: ResourceDestination): Promise<FetchResponse> => {
       init?.signal?.throwIfAborted();
-      if (routing.verifyDestination) await routing.verifyDestination(target);
-      else await verifyResourceDestination(target, fetchFn);
-      const signed = target.nodeDid ? await routing.bindAudience(authorization, target.nodeDid) : authorization;
-      const headers = (Array.isArray(init?.headers) ? init.headers : Object.entries(init?.headers ?? {})).filter(([name]) => name.toLowerCase() !== "authorization");
-      headers.push(["Authorization", signed]);
-      const timeout = AbortSignal.timeout(5_000);
-      // node-floor-ok: Node 20.3+; floor raise tracked in TC-4280
-      const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
       try {
-        const response = await fetchFn(`${target.url}${parsed.pathname}${parsed.search}`, { ...init, headers, signal, redirect: "error" });
-        const refusal = classifyInvocationRefusal(response.status, signed);
-        if (refusal !== undefined) refusedInvocations.set(response, refusal);
-        return response;
+        if (routing.verifyDestination) await routing.verifyDestination(target);
+        else await verifyResourceDestination(target, fetchFn);
+        const signed = target.nodeDid ? await routing.bindAudience(authorization, target.nodeDid) : authorization;
+        const headers = (Array.isArray(init?.headers) ? init.headers : Object.entries(init?.headers ?? {})).filter(([name]) => name.toLowerCase() !== "authorization");
+        headers.push(["Authorization", signed]);
+        const headerController = init?.headersTimeoutMs === undefined ? undefined : new AbortController();
+        const headerTimer = headerController ? setTimeout(
+          () => headerController.abort(new DOMException("SQL export headers timeout", "TimeoutError")),
+          init!.headersTimeoutMs,
+        ) : undefined;
+        const timeout = headerController?.signal ?? AbortSignal.timeout(5_000);
+        // node-floor-ok: Node 20.3+; floor raise tracked in TC-4280
+        const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+        try {
+          const { headersTimeoutMs: _headersTimeoutMs, ...requestInit } = init ?? {};
+          const response = await fetchFn(`${target.url}${parsed.pathname}${parsed.search}`, { ...requestInit, headers, signal, redirect: "error" });
+          const refusal = classifyInvocationRefusal(response.status, signed);
+          if (refusal !== undefined) refusedInvocations.set(response, refusal);
+          return response;
+        } catch (error) {
+          if (headerController?.signal.aborted) throw headerController.signal.reason;
+          if (init?.signal?.aborted) throw error;
+          if (routingFailure(error)) throw error;
+          throw new NodeNotRespondingError([target.url], error);
+        } finally {
+          clearTimeout(headerTimer);
+        }
       } catch (error) {
-        if (init?.signal?.aborted) throw error;
-        if (routingFailure(error)) throw error;
-        throw new NodeNotRespondingError([target.url], error);
+        if (!init?.signal?.aborted && failureRetiresNodeIdentity(error)) routing.retireDestination?.(target);
+        throw error;
       }
     };
     return routeResourceRequest(resources, routing, send, { dataRead: true, endToEnd });

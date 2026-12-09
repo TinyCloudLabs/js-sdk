@@ -1,5 +1,8 @@
 FROM node:20-alpine
 
+# ssh-keygen verifies the operator-signed account-erase requests (TC_MCP_ERASE_OPERATOR_KEY).
+RUN apk add --no-cache openssh-keygen
+
 ARG TINYCLOUD_MCP_VERSION=latest
 RUN npm install --global "@tinycloud/mcp@${TINYCLOUD_MCP_VERSION}" \
   && command -v tinycloud-mcp-http

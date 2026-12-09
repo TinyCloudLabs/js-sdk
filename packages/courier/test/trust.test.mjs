@@ -327,8 +327,9 @@ test('init --resume revalidates the saved grant', async () => withHome(async (ho
   }
 }));
 
-test('init rejects --expiry above 30 days before writing a profile', async () => withHome(async (home) => {
-  await assert.rejects(cmdInit(parseArgs(['--request', '--expiry', '60d'])), { code: 'usage' });
+test('init rejects --expiry above 90 days before writing a profile', async () => withHome(async (home) => {
+  // The trusted-agent default and longest grant is 90 days (TC-4598).
+  await assert.rejects(cmdInit(parseArgs(['--request', '--expiry', '91d'])), { code: 'usage' });
   assert.equal(fs.existsSync(path.join(home, 'profile.json')), false);
 }));
 

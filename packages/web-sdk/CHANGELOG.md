@@ -1,5 +1,74 @@
 # @tinycloudlabs/web-sdk
 
+## 3.21.0
+
+### Patch Changes
+
+- a07a360: Grants last longer and renew on their own, while secrets stay short and renew only when the owner asks.
+  - **Renewal leases on vault and secrets grants go to the end-to-end origin.** `admitOwnerRenewalLease` decided the origin from the lease, which only names the grant it renews (`urn:cid:...`), so a lease on a vault or secrets grant was admitted on `node.tinycloud.xyz`. It now decides from the renewed grant, and such a lease is checked and admitted only on `tee.node.tinycloud.xyz`.
+  - **Scoped grants keep their renewal lease.** `tinycloud.auth.import` accepts an optional `renewal` (the owner lease OpenKey returns), checks that the owner signed it for exactly the imported grant, and stores it with the grant in `additional-delegations.json`. While the grant's signed term lasts nothing changes. Past it, replay installs the grant only until the end the node verifiably renewed it to (`activateValidatedRuntimeDelegation(..., { renewal })`, node-sdk `renewedRuntimeDelegationExpiry`); an ended or stopped renewal leaves the grant expired, not reported as broken. Installing a CACAO grant past its signed end needs a runtime that implements the new optional `verifySessionGrantForRenewal`; until `TinyCloudNode` does, such a grant is treated as expired.
+  - **Hosted MCP per-tool grants last 30 days and renew.** `TC_MCP_DELEGATION_EXPIRY` now defaults to `30d` (production too), and a per-tool approval that reaches no secrets or decryption is signed as standing access with the 90-day lease, so OpenKey starts its renewal box ticked. The approved lease is admitted at the node and stored with the grant. A per-tool approval that reaches secrets or decryption (an encryption entry, or any entry in a `secrets` space, such as `tinycloud_secrets_get`) asks for `TC_MCP_SECRET_DELEGATION_EXPIRY` (new, default `1h`, at most `7d`) with no lease and no purpose; a lease its owner adds anyway is refused if longer than 30 days. A pending approval opened with the old ask is asked again.
+  - **`tc auth login --manifest` lasts 7 days and renews.** Without `--expiry` a manifest sign-in asks for 7 days (was 1 hour) and the default 90-day lease. A leased sign-in that asks for no encryption or secrets is now signed as standing access, so OpenKey starts its renewal box ticked; beside encryption or secrets it stays a task with no default lease, and a named `--renew` is at most 30 days. A manifest that still asks for encryption (other than `builtin:share-publishing`'s Share decrypt) asks for 1 hour. `--device` sign-ins are unchanged (30 days, no renewal).
+  - **A manifest's secrets are requested on their own.** `tc auth login --manifest` leaves the manifest's `secrets` block out of the sign-in and says how to ask for it, so one secret no longer makes the whole sign-in short and unrenewed. `tc auth request --grant --manifest <m> --secrets-only` asks for just that block. A `tc auth request --grant` that reaches secrets lasts 1 hour unless `--expiry` names longer, at most 7 days. The new `--renew <duration>` (approval links only; at most 30 days beside encryption or secrets) asks for a renewal lease, which is stored with the grant. Encryption entries in a manifest's `permissions`, such as Share publishing's `share/` decrypt, are not secrets and stay with the sign-in.
+  - **OpenKey account setup's Skip is not a failure.** When `@openkey/sdk`'s `setupAccount` resolves `{ outcome: "skipped" }`, the Web SDK treats it like an owner who did not set the account up: a sign-in that needed setup ends with its `AccountSetupRequiredError` without asking OpenKey again, and `finishSetup()` resolves `false`. A signed-in session keeps working.
+
+  Details: TC-4600
+
+- Updated dependencies [a07a360]
+- Updated dependencies [a07a360]
+  - @tinycloud/sdk-core@3.21.0
+  - @tinycloud/node-sdk@3.21.0
+  - @tinycloud/share-sdk@1.8.0
+  - @tinycloud/replica@0.4.11
+
+## 3.20.0
+
+### Minor Changes
+
+- 089d081: `@tinycloud/sdk-core/registry-publication` adds `clearLocationRecordV2`, which replaces an owner's signed v2 registry record with an empty one (no servers, spaces or encryption service) at the next sequence. It signs and writes once, and returns the record only after an independent uncached read returns the same signed record. It returns `null` when the registry has no v2 record and none is remembered, and the existing record, unsigned, when it is already empty. A record that changed during review, a remembered sequence or revision that moved, a failed or mismatched write or read-back, and an abort all throw; nothing is retried.
+
+  `@tinycloud/web-sdk` adds `TinyCloudWeb.clearOwnerRegistryRecord()`, returning `"cleared"`, `"already-empty"`, `"absent"`, `"needs-one"` or `"unavailable"` (exported as `RegistryClearOutcome`). It signs only from TinyCloud One and Home, with the wallet or OpenKey owner key, and refuses a sign-out or account switch that happens before the write. It changes only the v2 record; v1 records and copies already made elsewhere are not affected.
+
+  Details: TC-3628
+
+### Patch Changes
+
+- 92638c2: `TinyCloudWeb.ensureOwnerRegistryRecord({ signer })` can publish from a restored session whose wallet provider cannot sign. The supplied callback signs the owner's record for this call only; it does not replace the session or change the usual wallet and OpenKey fallback when omitted.
+
+  Details: TC-4577
+
+- Updated dependencies [fc157ea]
+- Updated dependencies [089d081]
+  - @tinycloud/node-sdk@3.20.0
+  - @tinycloud/sdk-core@3.20.0
+  - @tinycloud/replica@0.4.10
+
+## 3.19.1
+
+### Patch Changes
+
+- 065d32d: Skip the SDK permission request dialog whenever OpenKey is used, including OpenKey clients with external-wallet or unconnected keys, OpenKey EIP-1193 providers, OpenKey callback signing strategies, restored OpenKey sessions, and runtime permission signers bound on an OpenKey session. Plain injected wallets and custom non-OpenKey signers on non-OpenKey sessions continue to show the SDK permission request dialog.
+
+  Details: TC-4343
+
+## 3.19.0
+
+### Minor Changes
+
+- 29d492f: Add `tcw.inspectOwnerRegistryRecord()` and `tcw.repairOwnerRegistryRecord()` for an owner whose registry record is missing account spaces or the encryption node, such as a first record published by an earlier `ensureOwnerRegistryRecord` that listed only the session's space. The router treats a registered record as complete, so every space it leaves out stops working.
+
+  `inspectOwnerRegistryRecord()` only reads the record and returns `"complete"`, `"incomplete"`, `"absent"` or `"unavailable"`. `repairOwnerRegistryRecord()` asks for one owner signature, and only on TinyCloud One or Home, when something is missing. It adds each missing account space, read-write, on the record's node, and sets that node as the encryption node if the record has none. Nothing already in the record is removed or changed. If the record changed since it was read, nothing is signed. It returns `"repaired"`, `"already-complete"`, `"absent"`, `"needs-one"` or `"unavailable"`. The new `OwnerRegistryRecordState` and `RegistryRepairOutcome` types are exported from the package root. Neither method throws.
+
+  Details: TC-3891
+
+### Patch Changes
+
+- 29d492f: The owner registry record that `ensureOwnerRegistryRecord` creates on TinyCloud One or Home lists every account space (`default`, `applications`, `account`, `secrets`, `public` and `agents`) on the active node and names that node as the encryption node, as OpenKey's account setup does. It listed only the signed-in session's space and no encryption node. The router treats a registered record as complete, so for an account whose first record came from this path, every other space and encryption failed with `NodeNotFoundError`. If the session's space is not one of those six it is listed too.
+
+  Accounts that already got a one-space record need it republished with the full space list; this change does not repair existing records.
+
+  Details: TC-3891
+
 ## 3.18.0
 
 ### Minor Changes

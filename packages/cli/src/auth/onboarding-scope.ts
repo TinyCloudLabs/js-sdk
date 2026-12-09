@@ -1,4 +1,5 @@
 import type { PermissionEntry } from "@tinycloud/node-sdk";
+import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import { CLIError } from "../output/errors.js";
 import { ExitCode } from "../config/constants.js";
 import { parseDuration } from "../lib/duration.js";
@@ -7,11 +8,13 @@ import { renewalLeaseFor } from "./renewal-lease.js";
 const kv = (space: string, path: string, actions: string[]): PermissionEntry => ({ service: "tinycloud.kv", space, path, actions: actions.map(a => `tinycloud.kv/${a}`) });
 const sql = (path: string, actions = ["read", "write"]): PermissionEntry => ({ service: "tinycloud.sql", space: "applications", path, actions: actions.map(a => `tinycloud.sql/${a}`) });
 
-/** The default lifetime of an onboarding sign-in, for every selection; its renewal lease carries it to 30 days. */
+/** The default lifetime of an onboarding sign-in, for every selection; its renewal lease carries it to 90 days. */
 export const ONBOARD_EXPIRY = "7d";
 /** The default lifetime of a grant added to an existing sign-in, which cannot renew. Shorter when the Feed is among the tasks. */
 const GRANT_EXPIRY = "30d";
 const FEED_GRANT_EXPIRY = "7d";
+/** The step after `onboard --with courier`: Courier asks the owner for its own access. */
+export const COURIER_NEXT_STEP = `${CLI_NAME} courier init --request`;
 /** OpenKey's longest approval, and so the longest `--expiry`. */
 const MAX_EXPIRY_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -40,18 +43,24 @@ export function onboardingPermissions(selector = "apps"): PermissionEntry[] {
  * The Feed alone asks for exactly the Feed's databases and notifications, with no account listing; every other
  * selection keeps the read-only account listing. `--expiry` sets the lifetime, up to 30 days.
  *
+ * `courier` adds no permissions: Courier's access comes only from the owner's approval through `courier init`, so
+ * onboarding with it alone asks for the default `apps` scope, and `next` names that step.
+ *
  * A new sign-in lasts 7 days by default; one shorter than the default renewal lease asks for that lease (as
  * `auth login` does), and `asks` says it renews. `finiteAsks` is the same line for an owner who approves without
  * renewal. `grant` is a grant added to an existing sign-in, which has no lease: 30 days by default, 7 with the Feed.
  */
 export function onboardingPlan(selector = "apps", expiryOption?: unknown): {
   permissions: PermissionEntry[]; asks: string; finiteAsks: string; expiry: string; renewalLeaseSeconds?: number;
-  grant: { asks: string; expiry: string };
+  grant: { asks: string; expiry: string }; next?: string;
 } {
-  const tasks = [...new Set(selector.split(",").map(s => s.trim()))].sort();
-  if (!tasks.length || tasks.some(task => task !== "apps" && task !== "feed")) {
-    throw new CLIError("INVALID_ONBOARD_TASK", "--with accepts apps, feed or apps,feed.", ExitCode.USAGE_ERROR);
+  const selected = [...new Set(selector.split(",").map(s => s.trim()))];
+  if (!selected.length || selected.some(task => task !== "apps" && task !== "feed" && task !== "courier")) {
+    throw new CLIError("INVALID_ONBOARD_TASK", "--with accepts apps, feed, courier, or a comma-separated list of them such as apps,feed or apps,courier.", ExitCode.USAGE_ERROR);
   }
+  const courier = selected.includes("courier");
+  const scoped = selected.filter(task => task !== "courier");
+  const tasks = (scoped.length ? scoped : ["apps"]).sort();
   const feedOnly = tasks.length === 1 && tasks[0] === "feed";
   const requested = parseOnboardExpiry(expiryOption);
   const expiry = requested?.expiry ?? ONBOARD_EXPIRY;
@@ -81,5 +90,6 @@ export function onboardingPlan(selector = "apps", expiryOption?: unknown): {
     expiry,
     ...(renewalLeaseSeconds === undefined ? {} : { renewalLeaseSeconds }),
     grant: { asks: `${line(grantLifetime)}.`, expiry: grantExpiry },
+    ...(courier ? { next: COURIER_NEXT_STEP } : {}),
   };
 }

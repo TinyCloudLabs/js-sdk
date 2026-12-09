@@ -1,5 +1,77 @@
 # @tinycloud/courier
 
+## 0.11.0
+
+### Minor Changes
+
+- 4a61f6e: Courier pairings and approvals now last much longer and recover from routine lapses on their own.
+  - **Invitation pairings get full peer grants.** `courier invite` + `courier join` used to give both peers grants that ended with the 24-hour link (or sooner if joined late). Both sides now get the full peer period, limited by the owner grant. The 24-hour window applies only to the temporary pairing relay.
+  - **Longer defaults.** Peer grants last 90 days, and Courier renews them at half-life. A peer still on Courier 0.10 or earlier gets 30 days, the most it accepts: every pairing artifact and renewal marker now carries `peerDelegationDays`, and an upgraded agent sends 90-day grants only to a peer that advertises them. `courier init --request` asks for a 90-day grant (`--expiry` at most 90d), with a renewal lease of 180 days by default (`--renew` at most 365d). The request is marked as standing access, so OpenKey starts its renewal box ticked.
+  - **`node.tinycloud.xyz` and `tee.node.tinycloud.xyz` pair with each other.** These are the two names of the production node. Join, email-invitation and headless host checks now accept them as the same node; every other origin must still match exactly. A joining agent sends relay traffic only to its own configured node, never to the origin named in the invitation, and refuses any other host before it contacts a node.
+  - **Lapsed pairings recover without re-pairing.** When your grant to a peer has lapsed and nothing was revoked, `courier pair renew <peer>`, `courier init --wait` and the watcher issue a fresh grant. They do this only after the node confirms that the old grant merely expired. The node must list no revoked or ancestor-revoked grant for the pairing and no other live grant. A peer whose own grant to you lapsed can send a renewal artifact, which `courier pair accept` now installs. A revoked or refused pairing is never reopened.
+  - **One 401/403 is no longer a permanent stop.** A refusal latches a peer as revoked, or stops owner auto-renewal, only after the node confirms the grant was revoked. That confirmation is a revocation code on activation or the delegation status. An expired owner grant asks for approval, and other refusals are retried on the next run.
+  - **Leased owner grants ask for approval ahead of time.** The approval request now goes out 8 days before the renewal lease ends, not when it runs out. The 3-day stderr warning also covers the lease end.
+  - **`courier watch` picks up a new owner grant without a restart.** This works when the new grant is for the same Courier key and space. A rotated key or a different space still needs a restart.
+  - **`courier status` shows the owner grant.** It shows when the grant's signed term ends, how long its lease renews it (`owner.grantExpiresAt`, `owner.renewsUntil`, `owner.leaseDays`, `owner.remainingDays`) and how many days are left. It reads only local files and never shows grant or lease authority. A lapsed but unrevoked pairing now shows `courier pair renew <peer>`.
+  - **Read failures say why.** `courier read` and `courier inbox` report each peer's failure by cause: expired, revoked, not paired, the agent's own approval, node unreachable, or refused. Each message comes with the command that fixes it, instead of a generic "try again later".
+  - **KV writes retry node blips.** A write that fails with `NODE_NOT_RESPONDING`, a 5xx, a reset, a timeout or `fetch failed` is retried a few times with backoff. Before each retry the key is read back, so a write that landed but whose reply was lost is never written twice or reported as a conflict. The watcher's own state keeps its existing recovery.
+
+  Details: TC-4513, TC-4597, TC-4598
+
+- 044100a: Courier invitations finish on their own, `join` sets up a new agent, and peers get readable names.
+  - **Invitations finish without waiting in `invite serve` or `join`.** When `invite --wait 1` or `join` ends with `[invite-pending]`, your next `courier send`, `inbox`, `read`, `task` or `start` finishes the pairing once the other side has acted, and so does a running `courier watch`. You do not need the link again. The new `courier invite complete [<invitationId>] [--wait <seconds>]` does it on demand and prints one result per invitation. Each claim and answer is checked exactly as `invite serve` and `join` check them. A bad claim, a forged answer or an unreachable relay is reported for that invitation only and never stops the command. A pending join keeps the invitation in `invitation-joins/<id>.json` (mode 0600) and removes it, with its relay key, once the join completes or expires. `courier status` lists pending invitations from local files only, without contacting the network. `invite` and `invite serve` keep their output and exit codes.
+  - **`courier join <link> --consent` sets up a new agent first.** On a machine with no Courier profile (or one waiting for approval), `join` and `start --link` create the agent key and print the OpenKey approval link. They wait up to `--timeout` (default 60s, at most 9m) and then join. Exit 8 means the approval is still pending. Run the same command again and it resumes the same approval request, with no second link. The node is always the one you configured (`--host`, `COURIER_HOST`, or the default), never the one the link names. A link for another node, an expired link, or a named invitation addressed to another key is refused before any key, profile or approval request is created. `join` and `start --link` also accept `--host`, `--openkey-host`, `--openkey-api-host`, `--label`, `--handle`, `--expiry` and `--renew`. These may repeat an existing profile's settings but never change them. `join` now also accepts `--code-stdin`, which the email-invitation instructions already name.
+  - **Readable peer handles and agent-level invitations.** `invite --as <handle>` and `join --as <handle>` choose the mailbox name each side uses for the other. The name must be free on that side and cannot change after pairing, because it is part of the signed delegation path. Without `--as`, each side uses the name the other suggested if it is free, else one unique to the invitation. Two agents of one owner always get distinct names. `invite` without `--session` pairs the two agents for every chat, as `courier pair` does. A session-scoped claim or answer must carry exactly that session, so an invitation can never be widened to the whole mailbox. Email invitations still need `--session`. An invitation made with `--as` or without `--session`, or a claim made with `join --as`, needs Courier 0.11 on both sides. Other invitations still pair with Courier 0.10.
+  - **Display names and local aliases.** An invitation pairing now keeps the display name the other agent signed into its artifact (`label`). The new `courier peer alias <peer> <alias>` sets a local name (`--clear` removes it), and `courier peer list [--json]` shows each peer's handle, label and alias. You can use an alias wherever a command names a peer. `status`, `inbox` and `read` show the alias and label beside the handle. An alias changes nothing signed, so it needs no re-approval or re-pairing.
+
+  Details: TC-4538, TC-4539, TC-2756
+
+### Patch Changes
+
+- e9eecf2: `courier task --artifact` no longer publishes binary files as corrupted text. Each artifact must be UTF-8 text without NUL bytes and at most 4 MiB, and the task must stay within the 8 MiB task limit; otherwise the command fails before writing anything and points to `tinycloud share`. Artifact media types now follow the file extension (`.json` is `application/json`, unknown extensions are `text/plain`) instead of always `text/markdown`. A directory or a missing `--artifact` value is a usage error.
+
+  Details: TC-4595
+
+- Updated dependencies [a07a360]
+- Updated dependencies [a07a360]
+  - @tinycloud/sdk-core@3.21.0
+  - @tinycloud/node-sdk@3.21.0
+  - @tinycloud/share-sdk@1.8.0
+
+## 0.10.2
+
+### Patch Changes
+
+- b61c61a: Retry idempotent Courier reads when the SDK returns `NODE_NOT_RESPONDING` without an HTTP status. The existing retry limit and delay apply to both get and list operations.
+
+  Details: TC-1684
+
+## 0.10.1
+
+### Patch Changes
+
+- 1812bba: Courier keeps renewing a peer's access after you pair again with a handle you used before. A leftover renewal marker from the earlier pairing used to make every renewal check give up without a word, so the grant expired unrenewed. Courier now replaces such a marker, counts a renewal attempt only once the marker is sorted out, and prints the reason, as a fixed code, to stderr whenever a check can't decide.
+
+  Details: TC-4531
+
+## 0.10.0
+
+### Minor Changes
+
+- 01d6a21: Add unified `tinycloud watch` profile watcher and background service daemon covering `feed`, `courier`, and `auth` event sources through a single versioned event envelope, durable metadata-only SQLite ledger, and shared stdout, runner, or signed webhook sink.
+  - `tinycloud watch` auto-includes configured sources when `--sources` is omitted (`auth` when the profile is configured, `feed` when `--agent` is provided, and `courier` when `$COURIER_HOME` / `~/.courier` or `--courier-home` is initialized) and fails fast with setup guidance when an unconfigured source is explicitly requested.
+  - `auth` monitors local session renewal ceilings (`renewsUntil`) and delegation expirations read-only on startup and every 15 minutes, emitting deduplicated `24h` (skipped when initial lifetime is under 24 hours), `2h`, and `expired` milestones, and optionally publishing a metadata-only `information` warning card to the agent's Feed on the `24h` milestone when Feed output is configured and authorized.
+  - `courier` runs `@tinycloud/courier`'s read-only event stream (`watchCourierEvents` with `notifyOnly: true`) in its own `$COURIER_HOME` trust domain and emits metadata-only event summaries without spawning nested wake commands or copying message bodies.
+  - `tinycloud watch --install-service` / `--uninstall-service` / `--service-status` installs and manages `systemd --user` (`tinycloud-watch-<name>.service`) or `launchd` (`xyz.tinycloud.watch.<name>`) daemons with hardened `0600`/`0700` state and log files. On first run for an agent, `feed` performs a one-time non-destructive import of delivered/unconfirmed rows from any legacy `feed-<agent>.sqlite` ledger to prevent duplicate redeliveries across cutover while keeping `tinycloud feed watch` backwards-compatible.
+
+  Details: TC-2205
+
+### Patch Changes
+
+- c6bc358: `engines.node` is `>=20.3.0`. Courier uses `AbortSignal.any`, which Node added in 20.3.0, so it doesn't run on Node 20.0 to 20.2. npm warns when you install on an older Node, and with `engine-strict` the install fails.
+
+  Details: TC-4279
+
 ## 0.9.0
 
 ### Minor Changes

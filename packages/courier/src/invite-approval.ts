@@ -98,10 +98,14 @@ export function findPendingInvite(profile: Profile, sessionId: string, recipient
   return undefined;
 }
 
-/** A new pending invitation: fresh id, expiry at most 24 hours out and never past the main grant. */
-export function newPendingInvite(profile: Profile, input: { sessionId: string; subjectName: string; recipient: string }, now: number): PendingInvite {
+/**
+ * A new pending invitation: fresh id, expiry at most 24 hours out and never past the owner authority. `ownerEnd` is when
+ * that authority ends (the restored session's end, which a renewed leased grant extends past `profile.grantExpiresAt`).
+ */
+export function newPendingInvite(profile: Profile, input: { sessionId: string; subjectName: string; recipient: string }, now: number, ownerEnd?: number): PendingInvite {
   if (!profile.ownerDid || !profile.grantExpiresAt) throw new CourierError('no-grant', 'No owner grant is installed.');
-  const expires = new Date(Math.floor(Math.min(now + DAY_MS, Date.parse(profile.grantExpiresAt)) / 1000) * 1000);
+  const end = ownerEnd !== undefined && Number.isFinite(ownerEnd) ? ownerEnd : Date.parse(profile.grantExpiresAt);
+  const expires = new Date(Math.floor(Math.min(now + DAY_MS, end) / 1000) * 1000);
   if (expires.getTime() - now < 60_000) throw new CourierError('grant-expired', 'The Courier grant ends too soon to send an invitation.');
   return {
     v: 1, invitationId: ulid(now), recipient: input.recipient, sessionId: input.sessionId, subjectName: input.subjectName,

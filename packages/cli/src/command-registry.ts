@@ -23,6 +23,7 @@ import { registerProfileCommand } from "./commands/profile.js";
 import { registerReplicaCommand } from "./commands/replica.js";
 import { registerRegistryCommand } from "./commands/registry.js";
 import { registerSecretsCommand } from "./commands/secrets.js";
+import { registerSetupCommand } from "./commands/setup.js";
 import { registerShareCommand } from "./commands/share.js";
 import { registerSpaceCommand } from "./commands/space.js";
 import { registerSqlCommand } from "./commands/sql.js";
@@ -30,6 +31,7 @@ import { registerStatusCommand } from "./commands/status.js";
 import { registerUpgradeCommand } from "./commands/upgrade.js";
 import { registerVaultCommand } from "./commands/vault.js";
 import { registerVarsCommand } from "./commands/vars.js";
+import { registerWatchCommand } from "./commands/watch.js";
 
 /** Register the complete Commander projection without parsing argv. */
 export function registerTinyCloudCommands(program: Command): void {
@@ -46,6 +48,7 @@ export function registerTinyCloudCommands(program: Command): void {
   registerDelegationCommand(program);
   registerShareCommand(program);
   registerNodeCommand(program);
+  registerSetupCommand(program);
   registerProfileCommand(program);
   registerRegistryCommand(program);
   registerCompletionCommand(program);
@@ -63,4 +66,5 @@ export function registerTinyCloudCommands(program: Command): void {
   registerStatusCommand(program);
   registerAccountCommand(program);
   registerBugReportCommand(program);
+  registerWatchCommand(program);
 }

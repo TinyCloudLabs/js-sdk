@@ -305,6 +305,17 @@ export interface KeyEncryptOptions extends KeyCallOptions {
   descriptor?: PublicKeyDescriptor | KeyDescriptor;
 }
 
+export interface DecryptManyOptions {
+  /**
+   * Most decrypts in flight at once. Default {@link DEFAULT_DECRYPT_MANY_CONCURRENCY};
+   * values below 1 are treated as 1.
+   */
+  concurrency?: number;
+}
+
+/** Default {@link DecryptManyOptions.concurrency}. */
+export const DEFAULT_DECRYPT_MANY_CONCURRENCY = 8;
+
 export type DecryptManyResult =
   | { ok: true; data: Uint8Array }
   | { ok: false; error: NamedKeyError };
@@ -463,9 +474,20 @@ const REQUIRED_ENVELOPE_STRINGS = [
   "ciphertext",
 ] as const;
 
+interface PendingKeyDescriptor {
+  networkId: string;
+  keyPath: string;
+  promise: Promise<PublicKeyDescriptor>;
+}
+
 export class NamedKeyClient {
   /** One `/info` read per destination (origin and expected DID): the node DID once the feature is confirmed. */
   private readonly nodeInfo = new Map<string, Promise<string>>();
+  /**
+   * Share only in-flight descriptor reads for the same node, network, key
+   * and ensure mode. A later encrypt must observe remote key changes.
+   */
+  private readonly pendingDescriptors = new Map<string, PendingKeyDescriptor>();
 
   constructor(private readonly config: NamedKeyClientConfig) {}
 
@@ -510,9 +532,66 @@ export class NamedKeyClient {
     return { url, nodeDid: await pending };
   }
 
-  /** Clear the cached `/info` answers; the next call reads them again. */
+  /** Clear `/info` and detach pending descriptor reads, so later calls read again. */
   refreshNodeInfo(): void {
     this.nodeInfo.clear();
+    this.clearDescriptorCache();
+  }
+
+  /**
+   * Detach pending descriptor reads. A later `encrypt` starts its own read.
+   */
+  clearDescriptorCache(): void {
+    this.pendingDescriptors.clear();
+  }
+
+  /** Detach pending reads for a key or, without a path, for its entire network. */
+  private invalidateDescriptors(networkId: string, keyPath?: string): void {
+    for (const [cacheKey, entry] of this.pendingDescriptors) {
+      if (entry.networkId === networkId && (keyPath === undefined || entry.keyPath === keyPath)) {
+        this.pendingDescriptors.delete(cacheKey);
+      }
+    }
+  }
+
+  /** Invalidate after a failed key operation. Network-level failures drop the whole network. */
+  private invalidateAfterError(networkId: string, keyPath: string | undefined, error: unknown): void {
+    const code = error instanceof NamedKeyError ? error.code : undefined;
+    const networkWide = keyPath === undefined || code === "NETWORK_NOT_FOUND" || code === "NETWORK_NOT_ACTIVE";
+    this.invalidateDescriptors(networkId, networkWide ? undefined : keyPath);
+  }
+
+  /**
+   * Read the descriptor for this encrypt from the node. Never share a
+   * public read with `ensureKey`, which performs stricter checks.
+   */
+  private async encryptDescriptor(
+    path: string,
+    options: KeyEncryptOptions | undefined,
+  ): Promise<PublicKeyDescriptor> {
+    const ensure = options?.ensureKey === true;
+    const load = (): Promise<PublicKeyDescriptor> =>
+      ensure
+        ? this.ensureKey(path, options)
+        : isSeededKeyPath(path)
+          ? this.describeSeededKeyForEncrypt(path, options)
+          : this.getPublicKey(path, options);
+
+    const networkId = this.networkFor(options);
+    this.keyUrn(networkId, path);
+    const node = await this.requireNode(networkId);
+    const key = `${node.url} ${node.nodeDid} ${networkId} ${path} ${ensure ? "ensured" : "public"}`;
+    let pending = this.pendingDescriptors.get(key);
+    if (pending === undefined) {
+      const read = { networkId, keyPath: path, promise: load() };
+      this.pendingDescriptors.set(key, read);
+      const drop = () => {
+        if (this.pendingDescriptors.get(key) === read) this.pendingDescriptors.delete(key);
+      };
+      void read.promise.then(drop, drop);
+      pending = read;
+    }
+    return pending.promise;
   }
 
   private async readNodeInfo(url: string, expectedDid: string | undefined): Promise<string> {
@@ -569,14 +648,14 @@ export class NamedKeyClient {
     return body === null ? null : parseFullDescriptor(body, networkId, path);
   }
 
-  /** Public fields of an authenticated describe (decrypt ability); `key_not_found` throws. */
-  private async describePublic(path: string, options?: KeyCallOptions): Promise<PublicKeyDescriptor> {
+  /** Seeded-key encrypt uses the authenticated describe (decrypt ability) and requires an active key. */
+  private async describeSeededKeyForEncrypt(path: string, options?: KeyCallOptions): Promise<PublicKeyDescriptor> {
     const networkId = this.networkFor(options);
     const body = await this.describeBody(path, options);
     if (body === null) {
       throw new NamedKeyError("KEY_NOT_FOUND", `key ${safeEcho(path)} does not exist`, { status: 404 });
     }
-    return parsePublicDescriptor(body, networkId, path);
+    return assertEnsuredDescriptor(parseFullDescriptor(body, networkId, path), "deletable");
   }
 
   /** The authenticated GET response body, or `null` on `key_not_found`. */
@@ -617,9 +696,27 @@ export class NamedKeyClient {
     action: string,
     path: string,
     options?: KeyCallOptions,
+    invalidate = true,
   ): Promise<KeyDescriptor> {
     const networkId = this.networkFor(options);
     const keyResource = this.keyUrn(networkId, path);
+    if (!invalidate) return this.adminRequest(route, action, path, networkId, keyResource);
+    // Detach reads that began before or during a change to the key's state.
+    this.invalidateDescriptors(networkId, path);
+    try {
+      return await this.adminRequest(route, action, path, networkId, keyResource);
+    } finally {
+      this.invalidateDescriptors(networkId, path);
+    }
+  }
+
+  private async adminRequest(
+    route: "keys" | "key-actions/block" | "key-actions/unblock",
+    action: string,
+    path: string,
+    networkId: string,
+    keyResource: string,
+  ): Promise<KeyDescriptor> {
     const body: Json =
       route === "keys" ? { keyPath: path, deletable: isSeededKeyPath(path) } : { keyPath: path };
     const { url, nodeDid: targetNode } = await this.requireNode(networkId);
@@ -677,7 +774,8 @@ export class NamedKeyClient {
     let descriptor = await describe();
     if (descriptor === null) {
       try {
-        descriptor = await this.createKey(path, options);
+        // Do not detach this encrypt's in-flight ensureKey for a key that was missing.
+        descriptor = await this.admin("keys", KEY_CREATE_ABILITY, path, options, false);
       } catch (error) {
         if (!(error instanceof NamedKeyError) || error.code !== "KEY_EXISTS") throw error;
         descriptor = await describe();
@@ -718,16 +816,12 @@ export class NamedKeyClient {
       }
     } else {
       // Seeded public keys need authenticated describe rather than a public GET.
-      descriptor = options?.ensureKey
-        ? await this.ensureKey(path, options)
-        : isSeededKeyPath(path)
-          ? await this.describePublic(path, options)
-          : await this.getPublicKey(path, options);
+      descriptor = await this.encryptDescriptor(path, options);
     }
     const { crypto } = this.config;
+    const keyWrapV2 = options?.keyWrapV2 ?? this.config.keyWrapV2 ?? false;
     const symmetricKey = crypto.randomBytes(32);
     const ciphertext = crypto.authEncrypt(symmetricKey, plaintext, options?.aad);
-    const keyWrapV2 = options?.keyWrapV2 ?? this.config.keyWrapV2 ?? false;
     const publicKey = base64Decode(descriptor.publicEncryptionKey);
     const wrapped = keyWrapV2
       ? sealKeyV2(publicKey, symmetricKey, {
@@ -757,10 +851,21 @@ export class NamedKeyClient {
   async decrypt(envelope: InlineEncryptedEnvelope | NamedKeyEnvelope): Promise<Uint8Array> {
     const candidate = (typeof envelope === "object" && envelope !== null ? envelope : {}) as unknown as Record<string, unknown>;
     if (candidate.v === 1 && candidate.keyPath === undefined) {
-      return this.decryptRoot(candidate as unknown as InlineEncryptedEnvelope);
+      try {
+        return await this.decryptRoot(candidate as unknown as InlineEncryptedEnvelope);
+      } catch (error) {
+        if (typeof candidate.networkId === "string") this.invalidateDescriptors(candidate.networkId);
+        throw error;
+      }
     }
     if (candidate.v === NAMED_KEY_ENVELOPE_VERSION && typeof candidate.keyPath === "string") {
-      return this.decryptKey(this.validateKeyEnvelope(candidate));
+      const validated = this.validateKeyEnvelope(candidate);
+      try {
+        return await this.decryptKey(validated);
+      } catch (error) {
+        this.invalidateAfterError(validated.networkId, validated.keyPath, error);
+        throw error;
+      }
     }
     throw new NamedKeyError(
       "INVALID_ENVELOPE",
@@ -771,24 +876,34 @@ export class NamedKeyClient {
   /**
    * Decrypt a batch. Each envelope is its own invocation with its own single
    * capability, so v1 and v2 (or two different keys) are never combined.
+   * Up to `options.concurrency` decrypts (default 8) run at once; result `i`
+   * always belongs to envelope `i`, and one failure never stops the others.
    */
   async decryptMany(
     envelopes: ReadonlyArray<InlineEncryptedEnvelope | NamedKeyEnvelope>,
+    options?: DecryptManyOptions,
   ): Promise<DecryptManyResult[]> {
-    const results: DecryptManyResult[] = [];
-    for (const envelope of envelopes) {
-      try {
-        results.push({ ok: true, data: await this.decrypt(envelope) });
-      } catch (error) {
-        results.push({
-          ok: false,
-          error:
-            error instanceof NamedKeyError
-              ? error
-              : new NamedKeyError("DECRYPT_FAILED", "decrypt failed", { cause: error }),
-        });
+    const requested = options?.concurrency ?? DEFAULT_DECRYPT_MANY_CONCURRENCY;
+    const limit = Number.isNaN(requested) ? DEFAULT_DECRYPT_MANY_CONCURRENCY : Math.max(1, Math.floor(requested));
+    const results = new Array<DecryptManyResult>(envelopes.length);
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < envelopes.length) {
+        const index = next++;
+        try {
+          results[index] = { ok: true, data: await this.decrypt(envelopes[index]!) };
+        } catch (error) {
+          results[index] = {
+            ok: false,
+            error:
+              error instanceof NamedKeyError
+                ? error
+                : new NamedKeyError("DECRYPT_FAILED", "decrypt failed", { cause: error }),
+          };
+        }
       }
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(limit, envelopes.length) }, worker));
     return results;
   }
 

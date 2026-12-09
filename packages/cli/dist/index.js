@@ -16892,11 +16892,15 @@ function readsStdin(argv2) {
   }
   return true;
 }
-function approvalNextLine(created, argv2 = process.argv.slice(2)) {
+function safeRerunPhrase(argv2 = process.argv.slice(2)) {
   const stdin = readsStdin(argv2);
   const command = !stdin && argv2.length > 0 && safeToEcho(argv2) ? `\`${[CLI_NAME17, ...argv2.map(shellWord)].join(" ")}\`` : "this same command";
   const again = stdin ? "again with the same input" : "again";
-  return created ? `Next: send the owner the link above in your reply now. When the owner next writes to you, run ${command} ${again}.` : `Next: if you have not sent the owner the link above yet, send it in your reply now. When the owner next writes to you, run ${command} ${again}.`;
+  return `${command} ${again}`;
+}
+function approvalNextLine(created, argv2 = process.argv.slice(2)) {
+  const rerun = safeRerunPhrase(argv2);
+  return created ? `Next: send the owner the link above in your reply now. When the owner next writes to you, run ${rerun}.` : `Next: if you have not sent the owner the link above yet, send it in your reply now. When the owner next writes to you, run ${rerun}.`;
 }
 var shellWord, WORDS, VALUE_FLAGS, BOOLEAN_FLAGS, isKnown, SOURCE_FILE, PLAIN_VALUE, LONG_TOKEN, JWT_LIKE, safeValue;
 var init_next_line = __esm({
@@ -16904,7 +16908,15 @@ var init_next_line = __esm({
     "use strict";
     shellWord = (arg) => /^[A-Za-z0-9_@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`;
     WORDS = { onboard: true, auth: true, grant: true };
-    VALUE_FLAGS = { "--timeout": true, "--profile": true, "-p": true, "--host": true, "-H": true };
+    VALUE_FLAGS = {
+      "--timeout": true,
+      "--with": true,
+      "--expiry": true,
+      "--profile": true,
+      "-p": true,
+      "--host": true,
+      "-H": true
+    };
     BOOLEAN_FLAGS = {
       "--json": true,
       "--yes": true,
@@ -16919,7 +16931,7 @@ var init_next_line = __esm({
     };
     isKnown = (table, name) => Object.hasOwn(table, name);
     SOURCE_FILE = /^[A-Za-z0-9._/-]{1,64}\.json$/;
-    PLAIN_VALUE = /^[A-Za-z0-9._:@/+ -]{1,64}$/;
+    PLAIN_VALUE = /^[A-Za-z0-9._:@/+, -]{1,64}$/;
     LONG_TOKEN = /^[A-Za-z0-9+/_-]{24,}={0,2}$/;
     JWT_LIKE = /^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*$/;
     safeValue = (value) => PLAIN_VALUE.test(value) && !LONG_TOKEN.test(value) && !JWT_LIKE.test(value);
@@ -17166,23 +17178,38 @@ async function post2(entry, action, signingKey, timeoutMs = 1e4) {
 async function throwRemoteError(profile, entry, response, action) {
   const body = await response.clone().json().catch(() => null);
   const code5 = typeof body?.code === "string" ? body.code : "";
-  if (code5 === "expired_request") {
+  if (code5 === "expired_request" && body?.status === "denied") {
     await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
-    throw new CLIError("APPROVAL_REQUEST_EXPIRED", "This approval request expired before it was approved. Start a new request.", ExitCode.AUTH_REQUIRED);
+    throw new CLIError(
+      "APPROVAL_REQUEST_DECLINED",
+      `The owner declined the OpenKey approval request for profile "${profile}". Nothing was shared and no session was saved.`,
+      ExitCode.PERMISSION_DENIED,
+      { hint: `If the owner changes their mind, run ${safeRerunPhrase()} to create a new approval link.` }
+    );
+  }
+  if (code5 === "expired_request") {
+    throw await expiredRequest(profile, entry, true);
   }
   if (code5 === "expired_result") {
     await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
-    throw new CLIError("APPROVAL_RESULT_EXPIRED", "The approved result expired before it was saved. Start a new request.", ExitCode.AUTH_REQUIRED);
+    throw new CLIError(
+      "APPROVAL_RESULT_EXPIRED",
+      `The approved OpenKey result for profile "${profile}" expired before it was saved and has been cleared.`,
+      ExitCode.AUTH_REQUIRED,
+      { hint: `Run ${safeRerunPhrase()} to request a fresh approval.` }
+    );
   }
   if (code5 === "acknowledged") {
     throw new CLIError("APPROVAL_RESULT_ACKNOWLEDGED", "OpenKey has acknowledged this result; its local commit may already be complete.", ExitCode.PENDING);
   }
   if (code5 === "not_found") {
     await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
+    const noun = action === "discover" ? "request" : "result";
     throw new CLIError(
       action === "discover" ? "APPROVAL_REQUEST_NOT_FOUND" : "APPROVAL_RESULT_NOT_FOUND",
-      action === "discover" ? "OpenKey cannot find this approval request." : "OpenKey cannot find this approval result.",
-      ExitCode.AUTH_REQUIRED
+      `The previous OpenKey approval ${noun} for profile "${profile}" is no longer on OpenKey (expired or cleaned up) and has been cleared.`,
+      ExitCode.AUTH_REQUIRED,
+      { hint: `Run ${safeRerunPhrase()} to create a new approval link.` }
     );
   }
   if (code5 === "ack_conflict") throw invalid("OpenKey rejected a conflicting approval ACK intent.");
@@ -17314,11 +17341,21 @@ The link is valid until ${entry.requestExpiresAt}.
   }
 }
 async function expiredRequest(profile, entry, drop) {
-  if (drop) await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
+  const rerun = safeRerunPhrase();
+  if (drop) {
+    await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
+    return new CLIError(
+      "APPROVAL_REQUEST_EXPIRED",
+      `The previous OpenKey approval link for profile "${profile}" expired before it was approved and has been cleared; the next run makes a new request.`,
+      ExitCode.AUTH_REQUIRED,
+      { hint: `Run ${rerun} to create a new approval link.` }
+    );
+  }
   return new CLIError(
     "APPROVAL_REQUEST_EXPIRED",
-    "This approval request expired before it was approved. Run the command again: the next run makes a new request with a new link.",
-    ExitCode.AUTH_REQUIRED
+    `The previous OpenKey approval link for profile "${profile}" passed its expiry and OpenKey could not be reached to confirm whether it was approved.`,
+    ExitCode.AUTH_REQUIRED,
+    { hint: `Run ${rerun} to check once more or start a new link once OpenKey confirms expiry.` }
   );
 }
 async function discoverRefusedAsExpired(entry, response, now) {
@@ -17417,9 +17454,9 @@ async function acquireApprovalRequest(_did, options) {
   let entry = matching[0];
   let isNewRequest = entry === void 0;
   const clock = approvalWait?.now ?? Date.now;
-  let linkWithheld = false;
+  let locallyExpired = false;
   if (entry && !entry.resultRef && !entry.resultEnvelope && clock() >= Date.parse(entry.requestExpiresAt)) {
-    linkWithheld = true;
+    locallyExpired = true;
     if (lapsedPastRetention(entry, clock())) {
       if (approvalWait) throw await expiredRequest(profile, entry, true);
       if (await openKeySaysExpired(entry, signingKey)) {
@@ -17427,7 +17464,7 @@ async function acquireApprovalRequest(_did, options) {
         await updatePending(profile, (items) => items.filter((item) => item.requestId !== staleRequestId));
         entry = void 0;
         isNewRequest = true;
-        linkWithheld = false;
+        locallyExpired = false;
       }
     }
   }
@@ -17463,9 +17500,14 @@ async function acquireApprovalRequest(_did, options) {
     };
     await updatePending(profile, (items) => [...items, entry]);
   }
+  let linkWithheld = false;
   if (!entry.resultRef && !entry.resultEnvelope) {
-    if (!linkWithheld) await showApprovalLink(options, entry);
-    else if (!options.onApprovalRequest) console.error("Checking the saved request with OpenKey...");
+    if (isNewRequest) {
+      await showApprovalLink(options, entry);
+    } else {
+      linkWithheld = true;
+      if (locallyExpired && !options.onApprovalRequest) console.error("Checking the saved request with OpenKey...");
+    }
     if (isNewRequest && approvalWait) throw pendingApproval(entry, approvalWait, true);
   }
   if (!entry.resultEnvelope) {
@@ -17600,6 +17642,7 @@ var init_approval_request = __esm({
     init_scoped_login();
     init_approval_wait();
     init_invitation_key_grant();
+    init_next_line();
     acquisitions = /* @__PURE__ */ new WeakMap();
     approvalWaits = /* @__PURE__ */ new WeakMap();
     renewals = /* @__PURE__ */ new WeakMap();
@@ -29936,6 +29979,7 @@ function redactPublishedShare(result) {
       actions: [...result.metadata.actions],
       ...result.metadata.expiryClamped === void 0 ? {} : { expiryClamped: result.metadata.expiryClamped },
       expiresAt: result.metadata.expiresAt,
+      ...result.metadata.renewal === void 0 ? {} : { renewal: { ...result.metadata.renewal } },
       display: { ...result.metadata.display }
     }
   };
@@ -30465,6 +30509,112 @@ var base58flickr22 = baseX22({
   prefix: "Z",
   alphabet: "123456789abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ"
 });
+var TERMINAL_DELEGATION_FACT = Object.freeze({
+  "xyz.tinycloud.policy/delegationMode": "terminal"
+});
+function isTerminalDelegation(authorization) {
+  const parts = authorization.replace(/^Bearer\s+/i, "").split(".");
+  if (parts.length !== 3) return false;
+  try {
+    const payload = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")), (char) => char.charCodeAt(0))));
+    const facts = typeof payload === "object" && payload !== null ? payload.fct : void 0;
+    return Array.isArray(facts) && facts.some((fact) => typeof fact === "object" && fact !== null && fact["xyz.tinycloud.policy/delegationMode"] === "terminal");
+  } catch {
+    return false;
+  }
+}
+var NATIVE_SHARE_FRAGMENT_PARAMETER = "tc1";
+function canonicalViewerUrl(viewerOrigin) {
+  const url = new URL(viewerOrigin);
+  if (url.protocol !== "https:" || url.origin !== viewerOrigin || url.pathname !== "/" || url.search || url.hash) throw new TypeError("viewer origin must be a canonical HTTPS origin");
+  url.pathname = "/viewer";
+  return url;
+}
+async function createNativeShare(sharing, input) {
+  if (!input.path || input.path.startsWith("/") || input.path.endsWith("/") || input.path.includes("..") || input.path.includes("//")) throw new TypeError("native share path must be one canonical TinyCloud KV key");
+  const generated = await sharing.generate({ path: input.path, actions: ["tinycloud.kv/get"], expiry: input.expiresAt, allowSubDelegation: false, ...input.includePlacement === void 0 ? {} : { includePlacement: input.includePlacement } });
+  if (generated.ok !== true) {
+    const error = new Error(typeof generated.error?.message === "string" ? generated.error.message : "TinyCloud sharing service rejected delegation generation");
+    if (typeof generated.error?.code === "string") Object.assign(error, { code: generated.error.code });
+    throw error;
+  }
+  if (typeof generated.data?.token !== "string" || typeof generated.data.delegation?.cid !== "string" || !(generated.data.expiresAt instanceof Date)) throw new Error("TinyCloud sharing service returned incomplete delegation metadata");
+  if (typeof generated.data.delegation.authHeader !== "string" || !isTerminalDelegation(generated.data.delegation.authHeader)) throw new Error("TinyCloud sharing service returned a link delegation that could be delegated onward");
+  const delegation = sharing.decodeLink(generated.data.token);
+  if (typeof delegation.spaceId !== "string" || delegation.spaceId.length === 0 || typeof delegation.path !== "string" || delegation.path.length === 0) throw new Error("TinyCloud sharing service returned a non-canonical delegation authority");
+  const url = canonicalViewerUrl(input.viewerOrigin);
+  url.hash = `${NATIVE_SHARE_FRAGMENT_PARAMETER}=${encodeURIComponent(generated.data.token)}`;
+  return { url: url.toString(), delegationCid: generated.data.delegation.cid, expiresAt: generated.data.expiresAt, spaceId: delegation.spaceId };
+}
+function parseNativeShareUrl(value) {
+  const url = new URL(value);
+  if (url.search || url.pathname !== "/viewer") throw new TypeError("native shares must carry tc1 only in the /viewer URL fragment");
+  const fragment = new URLSearchParams(url.hash.slice(1));
+  const token = fragment.get(NATIVE_SHARE_FRAGMENT_PARAMETER);
+  if (!token || fragment.size !== 1) throw new TypeError("missing native share fragment");
+  return token;
+}
+var SHARE_RENEWAL_MAX_MS = 30 * 864e5;
+var ShareRenewalError = class extends Error {
+  constructor(code32, message) {
+    super(message);
+    this.code = code32;
+    this.name = "ShareRenewalError";
+  }
+};
+function shareRenewalWindow(input) {
+  const { publishedAt, expiresAt, renewMs } = input;
+  if (!Number.isSafeInteger(renewMs) || renewMs <= 0) throw new ShareRenewalError("invalid-request", "share renewal must be a positive duration");
+  if (renewMs > SHARE_RENEWAL_MAX_MS) throw new ShareRenewalError("lifetime-exceeds-cap", `share renewal can be at most ${SHARE_RENEWAL_MAX_MS / 864e5} days`);
+  const renewUntil = publishedAt.getTime() + renewMs;
+  if (!Number.isFinite(renewUntil) || !(renewUntil > expiresAt.getTime())) {
+    throw new ShareRenewalError("invalid-request", "share renewal must be longer than the share's lifetime: it counts from publication, so a shorter one adds no time");
+  }
+  return { renewUntil: new Date(renewUntil).toISOString() };
+}
+function isBearer(record2) {
+  return (record2.targetKind ?? (record2.recipientMatcher.kind === "bearer" ? "bearer" : "addressed")) === "bearer";
+}
+function planShareRenewal(record2, input) {
+  if (!isBearer(record2)) throw new ShareRenewalError("not-renewable", "only link shares renew; publish an addressed share again");
+  if (record2.renewal === void 0) throw new ShareRenewalError("not-renewable", "this share was published without renewal; publish it again");
+  if (record2.revokedAt !== void 0) throw new ShareRenewalError("revoked", "this share was revoked");
+  const now = input.now.getTime();
+  const renewUntil = Date.parse(record2.renewal.renewUntil);
+  if (!Number.isFinite(renewUntil)) throw new ShareRenewalError("invalid-request", "share renewal window is invalid");
+  if (renewUntil <= now) throw new ShareRenewalError("renewal-ended", "this share's renewal window has ended; publish it again");
+  let end;
+  if (input.expiresAt !== void 0) {
+    end = input.expiresAt.getTime();
+    if (!Number.isFinite(end) || end <= now) throw new ShareRenewalError("invalid-request", "a renewed link must end in the future");
+    if (end > renewUntil) throw new ShareRenewalError("lifetime-exceeds-cap", `a renewed link can end no later than ${record2.renewal.renewUntil}`);
+  } else {
+    const lifetime = Date.parse(record2.expiresAt) - Date.parse(record2.registeredAt);
+    end = Math.min(now + (Number.isFinite(lifetime) && lifetime > 0 ? lifetime : SHARE_RENEWAL_MAX_MS), renewUntil);
+  }
+  if (end - now > SHARE_RENEWAL_MAX_MS) throw new ShareRenewalError("lifetime-exceeds-cap", `a renewed link can last at most ${SHARE_RENEWAL_MAX_MS / 864e5} days`);
+  return new Date(end);
+}
+async function renewNativeShare(sharing, record2, input) {
+  const now = input.now ?? /* @__PURE__ */ new Date();
+  const expiresAt = planShareRenewal(record2, { now, ...input.expiresAt === void 0 ? {} : { expiresAt: input.expiresAt } });
+  if (record2.resource.kind !== "exact") throw new ShareRenewalError("not-renewable", "only a single-file link share renews");
+  const share = await createNativeShare(sharing, { path: record2.resource.path, expiresAt, viewerOrigin: input.viewerOrigin });
+  if (share.spaceId !== record2.target.spaceId) throw new Error("renewed link authority does not match the shared space");
+  const { revokedAt: _revoked, deliveredRecipients: _delivered, proofs: _proofs, provenance: _provenance, ...kept } = record2;
+  return {
+    share,
+    record: {
+      ...kept,
+      shareId: share.delegationCid,
+      enforcementDelegationCid: share.delegationCid,
+      link: share.url,
+      registeredAt: now.toISOString(),
+      expiresAt: share.expiresAt.toISOString(),
+      renewedFrom: record2.shareId
+    }
+  };
+}
 function validRecipientDid(value) {
   if (value.length === 0 || value.length > 2048 || /[\u0000-\u0020\u007f]/.test(value)) return false;
   const parts = value.split(":");
@@ -30560,7 +30710,16 @@ async function publishTargetShare(input) {
   const nowMs = input.now?.() ?? Date.now();
   const expiresAt = input.expiresAt ?? new Date(nowMs + DEFAULT_SHARE_LIFETIME_MS);
   if (!Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= nowMs) throw new SharePublishError("invalid-argument", "expiresAt must be a valid future time");
-  return input.targetAdapter.publish({
+  let renewal;
+  if (input.renewMs !== void 0) {
+    if (target.kind !== "bearer") throw new SharePublishError("invalid-argument", "only link shares can renew");
+    try {
+      renewal = shareRenewalWindow({ publishedAt: new Date(nowMs), expiresAt, renewMs: input.renewMs });
+    } catch (error) {
+      throw new SharePublishError("invalid-argument", error instanceof Error ? error.message : "share renewal is invalid");
+    }
+  }
+  const published = await input.targetAdapter.publish({
     source,
     filename,
     ...files === void 0 ? {} : { files },
@@ -30577,6 +30736,14 @@ async function publishTargetShare(input) {
     ...input.issuerDid === void 0 ? {} : { issuerDid: input.issuerDid },
     ...input.issuerKid === void 0 ? {} : { issuerKid: input.issuerKid }
   });
+  if (renewal === void 0 || "state" in published) return published;
+  return withMetadata(published, { ...published.metadata, renewal });
+}
+function withMetadata(published, metadata) {
+  const { toJSON, ...descriptors } = Object.getOwnPropertyDescriptors(published);
+  const copy = Object.create(Object.getPrototypeOf(published), { ...descriptors, metadata: { value: metadata, enumerable: true } });
+  if (toJSON !== void 0) Object.defineProperty(copy, "toJSON", { enumerable: false, value: () => redactPublishedShare(copy) });
+  return copy;
 }
 var POLICY_V1_DOMAIN = "xyz.tinycloud.policy/policy/v1\0";
 var POLICY_V2_DOMAIN = "xyz.tinycloud.policy/policy/v2\0";
@@ -31568,6 +31735,7 @@ function historyRecordForPublishedShare(result, now = /* @__PURE__ */ new Date()
     ...result.metadata.shareCid === void 0 ? {} : { shareCid: result.metadata.shareCid },
     registeredAt: now.toISOString(),
     expiresAt: result.metadata.expiresAt,
+    ...result.metadata.renewal === void 0 ? {} : { renewal: { ...result.metadata.renewal } },
     link: result.url,
     ...result.deliveryMaterial === void 0 ? {} : { deliveryMaterial: result.deliveryMaterial },
     ...result.metadata.display.filename === void 0 ? {} : { filename: result.metadata.display.filename }
@@ -31883,36 +32051,6 @@ var DOMAIN = SHARE_V2_PROTOCOL.challengeDomain;
 var PRESENTATION_DOMAIN = SHARE_V2_PROTOCOL.sessionDomain;
 var SESSION_DOMAIN = SHARE_V2_PROTOCOL.sessionDomain;
 var INVOCATION_DOMAIN = SHARE_V2_PROTOCOL.invocationDomain;
-var NATIVE_SHARE_FRAGMENT_PARAMETER = "tc1";
-function canonicalViewerUrl(viewerOrigin) {
-  const url = new URL(viewerOrigin);
-  if (url.protocol !== "https:" || url.origin !== viewerOrigin || url.pathname !== "/" || url.search || url.hash) throw new TypeError("viewer origin must be a canonical HTTPS origin");
-  url.pathname = "/viewer";
-  return url;
-}
-async function createNativeShare(sharing, input) {
-  if (!input.path || input.path.startsWith("/") || input.path.endsWith("/") || input.path.includes("..") || input.path.includes("//")) throw new TypeError("native share path must be one canonical TinyCloud KV key");
-  const generated = await sharing.generate({ path: input.path, actions: ["tinycloud.kv/get"], expiry: input.expiresAt, ...input.includePlacement === void 0 ? {} : { includePlacement: input.includePlacement } });
-  if (generated.ok !== true) {
-    const error = new Error(typeof generated.error?.message === "string" ? generated.error.message : "TinyCloud sharing service rejected delegation generation");
-    if (typeof generated.error?.code === "string") Object.assign(error, { code: generated.error.code });
-    throw error;
-  }
-  if (typeof generated.data?.token !== "string" || typeof generated.data.delegation?.cid !== "string" || !(generated.data.expiresAt instanceof Date)) throw new Error("TinyCloud sharing service returned incomplete delegation metadata");
-  const delegation = sharing.decodeLink(generated.data.token);
-  if (typeof delegation.spaceId !== "string" || delegation.spaceId.length === 0 || typeof delegation.path !== "string" || delegation.path.length === 0) throw new Error("TinyCloud sharing service returned a non-canonical delegation authority");
-  const url = canonicalViewerUrl(input.viewerOrigin);
-  url.hash = `${NATIVE_SHARE_FRAGMENT_PARAMETER}=${encodeURIComponent(generated.data.token)}`;
-  return { url: url.toString(), delegationCid: generated.data.delegation.cid, expiresAt: generated.data.expiresAt, spaceId: delegation.spaceId };
-}
-function parseNativeShareUrl(value) {
-  const url = new URL(value);
-  if (url.search || url.pathname !== "/viewer") throw new TypeError("native shares must carry tc1 only in the /viewer URL fragment");
-  const fragment = new URLSearchParams(url.hash.slice(1));
-  const token = fragment.get(NATIVE_SHARE_FRAGMENT_PARAMETER);
-  if (!token || fragment.size !== 1) throw new TypeError("missing native share fragment");
-  return token;
-}
 
 // ../share-envelope/dist/index.js
 init_zod();
@@ -34700,6 +34838,41 @@ function createShareAuthorityAdapters(input = {}) {
       list: (prefix) => mapped(() => store.list(prefix))
     };
   };
+  const renewBearer = async (record2, requested) => {
+    const now = /* @__PURE__ */ new Date();
+    let expiresAt = planShareRenewal(record2, { now, ...requested === void 0 ? {} : { expiresAt: requested } });
+    const node = await authenticatedNode();
+    const session = node.restorableSession;
+    const localKey = !node.isSessionOnly;
+    let sessionExpiresAt2;
+    try {
+      sessionExpiresAt2 = node.isSessionOnly && session?.siwe ? extractSiweExpiration(session.siwe) : void 0;
+    } catch {
+      sessionExpiresAt2 = void 0;
+    }
+    if (session?.spaceId === void 0 || session.spaceId !== record2.target.spaceId || node.isSessionOnly && sessionExpiresAt2 === void 0) {
+      throw new SharePublishAuthorityError({ kind: "owner-space-unresolved", localKey, profileName: activeProfileName2 });
+    }
+    const expiryClamped = sessionExpiresAt2 !== void 0 && expiresAt > sessionExpiresAt2;
+    if (expiryClamped && requested !== void 0) {
+      throw new SharePublishAuthorityError({ kind: "lifetime-exceeds-session", sessionExpiresAt: sessionExpiresAt2, reason: "beyond-session", localKey, profileName: activeProfileName2 });
+    }
+    expiresAt = new Date(Math.floor((expiryClamped ? sessionExpiresAt2 : expiresAt).getTime() / 1e3) * 1e3);
+    if (expiresAt.getTime() <= Date.now() + 6e4) {
+      throw new SharePublishAuthorityError({ kind: "lifetime-exceeds-session", sessionExpiresAt: sessionExpiresAt2 ?? expiresAt, reason: expiryClamped ? "session-too-close" : "below-minimum", localKey, profileName: activeProfileName2 });
+    }
+    const config = await publicConfig();
+    try {
+      const renewed = await renewNativeShare(node.sharing, record2, { viewerOrigin: config.shareOrigin, now, expiresAt });
+      return { record: renewed.record, expiryClamped };
+    } catch (error) {
+      const code5 = typeof error === "object" && error !== null && "code" in error ? error.code : void 0;
+      if (code5 === "AUTH_UNAUTHORIZED" || code5 === "PERMISSION_DENIED") {
+        throw new SharePublishAuthorityError({ kind: "scope-denied", capability: "sharing delegation", localKey, profileName: activeProfileName2 });
+      }
+      throw error;
+    }
+  };
   const links = createShareLinks({
     signer: async () => {
       const node = await authenticatedNode();
@@ -34715,7 +34888,8 @@ function createShareAuthorityAdapters(input = {}) {
     assertDomainDelivery,
     nativeReader,
     artifactStore,
-    links
+    links,
+    renewBearer
   };
 }
 async function selectedProfileName() {
@@ -35977,6 +36151,10 @@ function shareCliError(error, operation = "publish") {
       { hint: error.revoked.length > 0 ? "Recipient access has already ended. Run the same command again to revoke the rest." : "Run the same command again." }
     );
   }
+  if (error instanceof ShareRenewalError) {
+    if (error.code === "invalid-request" || error.code === "lifetime-exceeds-cap") return new CLIError("INVALID_RENEW", error.message, 2);
+    return new CLIError("SHARE_NOT_RENEWABLE", error.message, 1, { hint: `Publish it again with \`${CLI_NAME12} share publish\`.` });
+  }
   if (error instanceof SharePublishAuthorityError) {
     const failure = error.failure;
     const profileName = "profileName" in failure ? failure.profileName : void 0;
@@ -36118,9 +36296,21 @@ function jsonOutput(options, command) {
 function relativeExpiryMs(value) {
   return /^\d+(m|h|d|w)$/.test(value) ? parseDuration(value) : void 0;
 }
-function expires(value) {
+function renewDuration(value) {
+  let ms2;
   try {
-    return new Date(Date.now() + parseDuration(value));
+    ms2 = parseDuration(value);
+  } catch {
+    throw new CLIError("INVALID_RENEW", `Invalid --renew "${value}". Use a duration such as 14d.`, 2);
+  }
+  if (!Number.isSafeInteger(ms2) || ms2 <= 0 || ms2 > SHARE_RENEWAL_MAX_MS) {
+    throw new CLIError("INVALID_RENEW", `--renew must be a duration of at most ${SHARE_RENEWAL_MAX_MS / 864e5} days (${SHARE_RENEWAL_MAX_MS / 864e5}d); nothing was shared`, 2);
+  }
+  return ms2;
+}
+function expires(value, nowMs = Date.now()) {
+  try {
+    return new Date(nowMs + parseDuration(value));
   } catch {
     throw new CLIError("INVALID_ARGUMENT", "invalid expiry duration", 2);
   }
@@ -36197,12 +36387,14 @@ function assertAggregateInputLimit(inputs, maxBytes, ceiling) {
 }
 function registerShareCommand(program2) {
   const share = program2.command("share").description("Publish and consume TinyCloud Share links");
-  share.command("publish <files...>").description("Publish one or more bounded files as a Share, or a folder with an index.html as one self-contained page (anyone links only)").option("--name <filename>", "Filename for stdin input, or the published .html name of a folder").option("--to <target>", "Share target", "anyone").option("--credential-descriptor <path>", "Email credential flow descriptor JSON").option("--issuer-did <did>", "Trusted email credential issuer DID").option("--issuer-kid <kid>", "Trusted email credential issuer key ID").option("--notify", "Email an exact-email recipient, or a domain mailbox on node 1.17.3+").option("--notify-to <address>", "Mailbox to invite for --to domain:<name> --notify (node 1.17.3+)").option("--expires <duration>", "Share lifetime").option("--max-bytes <bytes>", "Bound input bytes").option("--media-type <type>", "Media type for a single input").option("--action <actions...>", "Addressed permission: read, list, or edit").option("--prefix", "Publish multiple inputs beneath one addressed prefix").option("--binary", "Allow non-UTF-8 bearer content").option("--artifact <id>", 'Publish as the next write-once version of an artifact ("new" starts one); the share is pinned to that version').addOption(new Option("--ongoing").hideHelp()).option("--note <text>", "Note stored with the artifact version").option("--json", "Print versioned redacted JSON").option("--full-link", "Print the full self-contained link instead of a short link (addressed shares)").option("--viewer-origin <origin>", "Canonical HTTPS viewer origin", SHARE_ORIGIN).action(async (files, options, command) => {
+  share.command("publish <files...>").description("Publish one or more bounded files as a Share, or a folder with an index.html as one self-contained page (anyone links only)").option("--name <filename>", "Filename for stdin input, or the published .html name of a folder").option("--to <target>", "Share target", "anyone").option("--credential-descriptor <path>", "Email credential flow descriptor JSON").option("--issuer-did <did>", "Trusted email credential issuer DID").option("--issuer-kid <kid>", "Trusted email credential issuer key ID").option("--notify", "Email an exact-email recipient, or a domain mailbox on node 1.17.3+").option("--notify-to <address>", "Mailbox to invite for --to domain:<name> --notify (node 1.17.3+)").option("--expires <duration>", "Share lifetime (default 7d)").option("--renew <duration>", "Opt in to renewal: for this long after publishing (at most 30d), `share renew <id>` issues a fresh link (anyone links only; off by default)").option("--max-bytes <bytes>", "Bound input bytes").option("--media-type <type>", "Media type for a single input").option("--action <actions...>", "Addressed permission: read, list, or edit").option("--prefix", "Publish multiple inputs beneath one addressed prefix").option("--binary", "Allow non-UTF-8 bearer content").option("--artifact <id>", 'Publish as the next write-once version of an artifact ("new" starts one); the share is pinned to that version').addOption(new Option("--ongoing").hideHelp()).option("--note <text>", "Note stored with the artifact version").option("--json", "Print versioned redacted JSON").option("--full-link", "Print the full self-contained link instead of a short link (addressed shares)").option("--viewer-origin <origin>", "Canonical HTTPS viewer origin", SHARE_ORIGIN).action(async (files, options, command) => {
     try {
       const json = jsonOutput(options, command);
       if (options.ongoing === true) throw new CLIError("UNSUPPORTED_TARGET", ONGOING_UNAVAILABLE, 2);
       const target = parseShareTarget(options.to);
       if (target.kind === "email") throw new CLIError("UNAVAILABLE", "email-addressed shares are not available in this release; nothing was shared", 4);
+      const renewMs = options.renew === void 0 ? void 0 : renewDuration(options.renew);
+      if (renewMs !== void 0 && target.kind !== "bearer") throw new CLIError("INVALID_RENEW", "--renew is available only with --to anyone: an addressed share signs its expiry into its policy; nothing was shared", 2);
       const maxBytes = byteLimit(options.maxBytes);
       const ceiling = shareCeiling(target);
       if (files.length === 0 || files.includes("-") && files.length > 1) throw new CLIError("INVALID_ARGUMENT", "stdin must be the only publish input", 2);
@@ -36249,6 +36441,7 @@ function registerShareCommand(program2) {
         throw new CLIError("INVALID_ARGUMENT", "--notify requires an email target, or a domain target with --notify-to on node 1.17.3+", 2);
       }
       if (notifyRecipient !== void 0) assertInvitationsAvailable("Nothing was shared and no invitation was sent.");
+      const nowMs = Date.now();
       const result = await publishTargetShare({
         source: inputs[0].bytes,
         filename: inputs[0].filename,
@@ -36258,12 +36451,14 @@ function registerShareCommand(program2) {
         target,
         resourceKind: options.prefix || inputs.length > 1 ? "prefix" : "exact",
         actions,
-        expiresAt: expires(options.expires ?? "7d"),
+        expiresAt: expires(options.expires ?? "7d", nowMs),
+        now: () => nowMs,
         expiryWasExplicit: options.expires !== void 0,
         // The duration the user chose ("7d", or the default), so a rerun of the same choice resumes an open approval with its own absolute date.
         ...relativeExpiryMs(options.expires ?? "7d") === void 0 ? {} : { expiresInMs: relativeExpiryMs(options.expires ?? "7d") },
         origin: options.viewerOrigin,
         ...maxBytes === void 0 ? {} : { maxBytes },
+        ...renewMs === void 0 ? {} : { renewMs },
         notify: options.notify === true,
         // The artifact request rides on the adapter call rather than through `publishTargetShare`, whose code is part of
         // the browser bundles (the web-sdk size ceiling counts every byte it carries).
@@ -36398,6 +36593,31 @@ function registerShareCommand(program2) {
       const output = await writeShareOutput(options.output ?? ".", result.metadata.display.filename ?? "share.md", result.bytes, options.force === true);
       if (json) receiveJson(result, output);
       else receiveHuman(output);
+    } catch (error) {
+      return handleError(shareCliError(error));
+    }
+  });
+  share.command("renew <id>").description("Issue a fresh link for a share published with --renew; only its sharer can, and the old link still ends at its own expiry").option("--expires <duration>", "How long the new link lasts (default: the share's first lifetime, within its renewal window)").option("--json", "Print versioned redacted JSON").action(async (id, options, command) => {
+    try {
+      const json = jsonOutput(options, command);
+      if (shareServices.records === void 0) throw new CLIError("AUTH_REQUIRED", "sender history storage is not configured", 3);
+      if (shareServices.renewBearer === void 0) throw new CLIError("AUTH_REQUIRED", "share renewal authority is not configured", 3);
+      const record2 = await shareServices.records.get(id);
+      if (record2 === void 0) throw new CLIError("NOT_FOUND", `no share ${id} in sender history`, 1);
+      const renewed = await shareServices.renewBearer(record2, options.expires === void 0 ? void 0 : expires(options.expires));
+      let history2 = { recorded: true };
+      try {
+        await shareServices.records.put(renewed.record);
+      } catch (error) {
+        history2 = { recorded: false, reason: shareHistoryReason(error) };
+        process.stderr.write(`Warning: the share was renewed but the new link was not recorded in sender history (${history2.reason}). Keep share ID ${renewed.record.shareId}.
+`);
+      }
+      if (renewed.expiryClamped) process.stderr.write(`Share expiry clamped to session expiry (${renewed.record.expiresAt}).
+`);
+      if (json) {
+        writeJson2({ protocol: "tinycloud-share", version: 1, shareId: renewed.record.shareId, renewedFrom: record2.shareId, expiresAt: renewed.record.expiresAt, renewUntil: renewed.record.renewal?.renewUntil, expiryClamped: renewed.expiryClamped, history: history2 });
+      } else publishHuman(renewed.record.link);
     } catch (error) {
       return handleError(shareCliError(error));
     }
@@ -36618,7 +36838,8 @@ var approveEmailInviteKey = async (request) => {
 // src/lib/courier-loader.ts
 async function loadCourierEntry() {
   const load = new Function("specifier", "return import(specifier)");
-  return load(new URL("./courier-entry.js", import.meta.url).href);
+  const specifier = import.meta.url.endsWith(".ts") ? new URL("../courier-entry.ts", import.meta.url).href : new URL("./courier-entry.js", import.meta.url).href;
+  return load(specifier);
 }
 
 // src/index.ts
@@ -36678,7 +36899,8 @@ program.hook("preAction", async (hookedCommand, actionCommand) => {
     cliVersion: version
   });
   commandStartedAt = Date.now();
-  const skipGuard = isRootCommand || ["init", "doctor", "completion", "help", "upgrade", "status"].includes(commandName) || fullCommand === "profile create" || fullCommand === "registry show";
+  const actionFullCommand = fullCommandName(actionCommand);
+  const skipGuard = isRootCommand || ["init", "setup", "node", "doctor", "completion", "help", "upgrade", "status"].includes(commandName) || actionFullCommand === "setup" || actionFullCommand === "node" || actionFullCommand.startsWith("node ") || fullCommand === "profile create" || fullCommand === "registry show";
   if (!skipGuard && !opts.quiet && !shouldOutputJson()) {
     try {
       const config = await ProfileManager.getConfig();
@@ -36721,15 +36943,23 @@ configureShareCommandServices({
   nativeReader: shareAuthority.nativeReader,
   artifactStore: shareAuthority.artifactStore,
   links: shareAuthority.links,
+  renewBearer: shareAuthority.renewBearer,
   shortLinkInvitations: true
 });
 var argv = process.argv.slice(2);
 var globalLongOptionsWithValues = { "--profile": true, "--host": true };
 var globalShortOptionsWithValues = { p: true, H: true };
-function firstCommandToken(values) {
+function commandTokens(values, limit = 2) {
+  const tokens = [];
   for (let index = 0; index < values.length; index += 1) {
     const value = values[index];
-    if (value === "--") return values[index + 1];
+    if (value === "--") {
+      for (const trailing of values.slice(index + 1)) {
+        tokens.push(trailing);
+        if (tokens.length >= limit) break;
+      }
+      break;
+    }
     if (value.startsWith("--")) {
       if (globalLongOptionsWithValues[value]) index += 1;
       continue;
@@ -36742,9 +36972,10 @@ function firstCommandToken(values) {
       }
       continue;
     }
-    return value;
+    tokens.push(value);
+    if (tokens.length >= limit) break;
   }
-  return void 0;
+  return tokens;
 }
 program.addHelpText("before", () => `${theme.label("Version:")} ${theme.value(version)}
 `);
@@ -36765,7 +36996,7 @@ ${theme.muted("Docs:")} ${theme.accent("https://docs.tinycloud.xyz/cli")}
 ${theme.muted("Repo:")} ${theme.accent("https://github.com/tinycloudlabs/web-sdk")}
 `;
 });
-var commandToken = firstCommandToken(argv);
+var [commandToken, subcommandToken] = commandTokens(argv, 2);
 setDiagnosticCommandContext({
   command: commandToken ?? "unknown",
   args: argv,
@@ -36821,7 +37052,9 @@ function pinnedHere() {
   const pointer = readPointer(base5.root);
   return pointer?.base === base5.version && pointer.pinned === true;
 }
-if (selfUpdating && (argv[0] === "courier" || version !== base5.version)) {
+var isFeedWatchDaemon = commandToken === "feed" && subcommandToken === "watch" && !argv.includes("--install-service") && !argv.includes("--uninstall-service") && !argv.includes("--service-status");
+var isUnifiedWatchDaemon = commandToken === "watch" && !argv.includes("--install-service") && !argv.includes("--uninstall-service") && !argv.includes("--service-status");
+if (selfUpdating && (argv[0] === "courier" || isFeedWatchDaemon || isUnifiedWatchDaemon || version !== base5.version)) {
   writeLease(base5.root, { version, courier: argv[0] === "courier" });
 }
 if (argv[0] === "courier") {
