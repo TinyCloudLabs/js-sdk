@@ -10,7 +10,6 @@ import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, truncateSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
 import { CONFIG_FILE } from "../config/constants.js";
 import { checkForUpdate, compareVersionStrings, isAutoUpdateEnabled, selectUpdateVersion, type InstallKind } from "./auto-update.js";
 import { acquireInstallLock, type InstallLock } from "./install-lock.js";
@@ -33,6 +32,7 @@ import {
 } from "./provenance.js";
 import {
   activeVersion,
+  baseInstall,
   CLI_PACKAGE,
   installedVersions,
   isVerified,
@@ -47,17 +47,11 @@ import {
   versionsRoot,
   writeFileAtomic,
   writePointer,
+  type BaseInstall,
   type Pointer,
 } from "./versions.js";
 
-/** The global install this process belongs to: the launcher's, when the launcher started a newer version. */
-export function baseInstall(): BaseInstall & { root: string } {
-  const context = launchContext();
-  // Every bundle that includes this module sits in the package's dist/, so "../" is the package directory.
-  const packageDir = context?.basePackageDir ?? fileURLToPath(new URL("../", import.meta.url));
-  const version = context?.baseVersion ?? readPackageVersion(packageDir) ?? "0.0.0";
-  return { version, packageDir, bin: join(packageDir, "bin", "tinycloud"), root: context?.root ?? versionsRoot() };
-}
+export { baseInstall, type BaseInstall };
 
 /** The CLI config (`config.json`), for its `autoUpdate` setting; undefined when missing or unreadable. */
 export function readGlobalConfig(): unknown {
@@ -119,14 +113,6 @@ export type AutoOutcome =
   | { action: "switched" | "followed-down"; version: string; from: string }
   | { action: "failed"; version: string; result: UpgradeResult }
   | { action: "refused"; result: Extract<UpgradeResult, { status: "refused" }> };
-
-export interface BaseInstall {
-  /** The global package's version (the launcher's own build). */
-  version: string;
-  packageDir: string;
-  /** The global launcher, `<packageDir>/bin/tinycloud`. */
-  bin: string;
-}
 
 export interface UpdaterDeps {
   root: string;

@@ -1,5 +1,4 @@
 import { Command } from "commander";
-import { invokeOperation } from "../lib/operations.js";
 import { CLIError, handleError } from "../output/errors.js";
 import { outputJson, shouldOutputJson } from "../output/formatter.js";
 import { registerRegistryPublishCommand } from "./registry-publish.js";
@@ -11,6 +10,7 @@ export function registerRegistryCommand(program: Command): void {
     .action(async (did: string | undefined, _options: unknown, command: Command) => {
       try {
         const options = command.optsWithGlobals();
+        const { invokeOperation } = await import("../lib/operations.js");
         const result = await invokeOperation("tinycloud.registry.show", 1, {
           ...(options.profile ? { profile: options.profile } : {}), allowOwnerProfile: true,
         }, did === undefined ? {} : { did });

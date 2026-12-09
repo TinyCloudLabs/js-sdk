@@ -1,15 +1,22 @@
 import { Command } from "commander";
 import { createInterface } from "node:readline";
-import { finishProfileLogout, prepareProfileRemoteLogout, type OpenKeyAcquisition } from "./auth.js";
+import type { OpenKeyAcquisition } from "./auth.js";
 import { ProfileManager } from "../config/profiles.js";
 import { isInteractive, outputJson } from "../output/formatter.js";
 import { handleError, CLIError, cliErrorFromService } from "../output/errors.js";
 import { ExitCode } from "../config/constants.js";
-import { ensureAuthenticated } from "../lib/sdk.js";
-import { revokeDelegationOnNode } from "../lib/revoke-delegation.js";
 import { parseExpiry } from "../lib/duration.js";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
-import { PermissionNotInManifestError, type AccountDelegationRecord, type TinyCloudNode } from "@tinycloud/node-sdk";
+import type { AccountDelegationRecord, TinyCloudNode } from "@tinycloud/node-sdk";
+
+const ensureAuthenticated: typeof import("../lib/sdk.js").ensureAuthenticated = async (...args) =>
+  (await import("../lib/sdk.js")).ensureAuthenticated(...args);
+const finishProfileLogout: typeof import("./auth.js").finishProfileLogout = async (...args) =>
+  (await import("./auth.js")).finishProfileLogout(...args);
+const prepareProfileRemoteLogout: typeof import("./auth.js").prepareProfileRemoteLogout = async (...args) =>
+  (await import("./auth.js")).prepareProfileRemoteLogout(...args);
+const revokeDelegationOnNode: typeof import("../lib/revoke-delegation.js").revokeDelegationOnNode = async (...args) =>
+  (await import("../lib/revoke-delegation.js")).revokeDelegationOnNode(...args);
 
 type DelegationQueryOptions = { direction: "granted" | "received" | "all"; space?: string };
 
@@ -179,7 +186,8 @@ export function registerDelegationCommand(
             actions: serviceActions,
           })),
           { expiry: expiry.getTime() - Date.now(), requireActivation: true },
-        ).catch((error: unknown) => {
+        ).catch(async (error: unknown) => {
+          const { PermissionNotInManifestError } = await import("@tinycloud/node-sdk");
           if (error instanceof PermissionNotInManifestError) {
             const needed = error.missing
               .map((m) => `${m.actions.join(", ")} on space "${m.space ?? "default"}" path "${m.path}"`)

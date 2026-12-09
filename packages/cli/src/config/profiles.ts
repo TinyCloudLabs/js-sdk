@@ -432,7 +432,8 @@ export class ProfileManager {
     const explicitHost = options.host ?? process.env.TC_HOST;
     let host = explicitHost ?? profileHost ?? DEFAULT_HOST;
     let localDiscovery: CLIContext["localDiscovery"];
-    if (explicitHost === undefined) {
+    if (explicitHost === undefined && profileConfig?.autoDiscoverLocalNode !== false &&
+      (profileConfig?.localNodeUrl || profileConfig?.localLinkName)) {
       const { discoverLocalNodeHost } = await import("../lib/host.js");
       const explicitKey = Boolean(options.privateKey || process.env.TC_PRIVATE_KEY);
       const discovered = await discoverLocalNodeHost(profile, {

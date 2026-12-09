@@ -1,23 +1,14 @@
 import { Command } from "commander";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
-import { TinyCloudNode, type PermissionEntry } from "@tinycloud/node-sdk";
-import { DelegationRequestBindingSchema, PermissionEntrySchema } from "@tinycloud/operations/artifacts";
-import {
-  inspectStoredDelegation,
-  operationSpaceResolver,
-  storedDelegationKind,
-  storedDelegationForAnotherKey,
-  storedDelegationSource,
-  withoutBearer,
-  type StoredDelegationInspection,
-  type StoredDelegationSource,
+import type { PermissionEntry } from "@tinycloud/node-sdk";
+import type {
+  StoredDelegationInspection,
+  StoredDelegationSource,
 } from "@tinycloud/operations/delegation-binding";
 import { ProfileManager } from "../config/profiles.js";
 import { resolveProfilePosture, type CLIContext, type ProfileConfig } from "../config/types.js";
 import { ExitCode } from "../config/constants.js";
-import { loadAdditionalDelegations, removeStoredDelegations, type StoredAdditionalDelegation } from "../lib/permissions.js";
-import { ensureAuthenticated, restoreProfileSessionNode } from "../lib/sdk.js";
-import { revokeDelegationOnNode } from "../lib/revoke-delegation.js";
+import { loadAdditionalDelegations, type StoredAdditionalDelegation } from "../lib/permission-format.js";
 import { noteUnneededYes, UNNEEDED_YES_DESCRIPTION } from "../lib/yes-flag.js";
 import { discardWarnings } from "../output/warnings.js";
 import { CLIError, handleError, wrapError } from "../output/errors.js";
@@ -65,32 +56,36 @@ async function localContext(options: { profile?: string; host?: string }): Promi
   return { ctx, profile };
 }
 
-function storedScope(value: unknown): readonly PermissionEntry[] {
+type ArtifactsMod = typeof import("@tinycloud/operations/artifacts");
+type DelegationBindingMod = typeof import("@tinycloud/operations/delegation-binding");
+
+function storedScope(value: unknown, PermissionEntrySchema: ArtifactsMod["PermissionEntrySchema"]): readonly PermissionEntry[] {
   const parsed = PermissionEntrySchema.array().safeParse(record(value)?.permissions);
   return parsed.success ? parsed.data : [];
 }
 
-function storedProof(value: unknown): ListedGrant["proof"] {
-  const kind = storedDelegationKind(value);
+function storedProof(value: unknown, binding: DelegationBindingMod): ListedGrant["proof"] {
+  const kind = binding.storedDelegationKind(value);
   if (kind === "signed-login") return "siwe";
   if (kind === "compact") return "compact";
   if (kind === "other") return "missing";
   const header = record(record(record(value)?.delegation)?.delegationHeader)?.Authorization;
   if (typeof header !== "string") return null;
-  return withoutBearer(header).includes(".") ? "compact" : "missing";
+  return binding.withoutBearer(header).includes(".") ? "compact" : "missing";
 }
 
 async function listedGrant(
   value: unknown,
   index: number,
-  options: NonNullable<Parameters<typeof inspectStoredDelegation>[1]>,
+  options: NonNullable<Parameters<DelegationBindingMod["inspectStoredDelegation"]>[1]>,
+  deps: { artifacts: ArtifactsMod; binding: DelegationBindingMod },
 ): Promise<ListedGrant> {
   const delegation = record(record(value)?.delegation);
   const rawCid = delegation?.cid;
   const expiry = isoDate(delegation?.expiry);
-  const forAnotherKey = options.node !== undefined && storedDelegationForAnotherKey(value, options.node);
-  const inspection = forAnotherKey ? undefined : await inspectStoredDelegation(value, options);
-  const source = storedDelegationSource(value);
+  const forAnotherKey = options.node !== undefined && deps.binding.storedDelegationForAnotherKey(value, options.node);
+  const inspection = forAnotherKey ? undefined : await deps.binding.inspectStoredDelegation(value, options);
+  const source = deps.binding.storedDelegationSource(value);
   return {
     index,
     cid: typeof rawCid === "string" && CID.test(rawCid) ? rawCid : null,
@@ -99,20 +94,24 @@ async function listedGrant(
     local: inspection?.local ?? "for_another_key",
     reason: inspection?.local === "refused" ? inspection.reason : null,
     node: "not_checked",
-    bound: DelegationRequestBindingSchema.safeParse(record(value)?.authorityRequest).success,
-    proof: storedProof(value),
+    bound: deps.artifacts.DelegationRequestBindingSchema.safeParse(record(value)?.authorityRequest).success,
+    proof: storedProof(value, deps.binding),
     source,
-    scope: inspection?.local === "verified" ? inspection.effectivePermissions : storedScope(value),
+    scope: inspection?.local === "verified" ? inspection.effectivePermissions : storedScope(value, deps.artifacts.PermissionEntrySchema),
     scopeSource: inspection?.local === "verified" ? "signed" : "stored",
   };
 }
 
-function localSessionCid(session: Record<string, unknown>, host: string): string | null {
+function localSessionCid(
+  session: Record<string, unknown>,
+  host: string,
+  TinyCloudNodeCtor: typeof import("@tinycloud/node-sdk").TinyCloudNode,
+): string | null {
   const header = record(session.delegationHeader)?.Authorization;
   const cid = session.delegationCid;
   if (typeof header !== "string" || typeof cid !== "string" || !CID.test(cid)) return null;
   try {
-    return new TinyCloudNode({ host }).computeDelegationCid(header) === cid ? cid : null;
+    return new TinyCloudNodeCtor({ host }).computeDelegationCid(header) === cid ? cid : null;
   } catch {
     return null;
   }
@@ -157,6 +156,12 @@ export function registerAuthGrantsCommand(
     .description("Inspect locally stored grants without asking the node (node chain and revocation remain unchecked)")
     .action(async (_options, cmd: Command) => {
       try {
+        const [{ TinyCloudNode }, artifacts, binding, { restoreProfileSessionNode }] = await Promise.all([
+          import("@tinycloud/node-sdk"),
+          import("@tinycloud/operations/artifacts"),
+          import("@tinycloud/operations/delegation-binding"),
+          import("../lib/sdk.js"),
+        ]);
         const { ctx, profile } = await localContext(cmd.optsWithGlobals());
         const session = record(await ProfileManager.getSession(ctx.profile));
         const restored = await restoreProfileSessionNode(ctx);
@@ -165,9 +170,9 @@ export function registerAuthGrantsCommand(
         const grants = await Promise.all(entries.map((entry, index) => listedGrant(entry, index, {
           node,
           host: ctx.host,
-          ...(node ? { resolveSpace: operationSpaceResolver(node, profile.spaceId) } : {}),
-        })));
-        const sessionCid = session === undefined ? null : localSessionCid(session, ctx.host);
+          ...(node ? { resolveSpace: binding.operationSpaceResolver(node, profile.spaceId) } : {}),
+        }, { artifacts, binding })));
+        const sessionCid = session === undefined ? null : localSessionCid(session, ctx.host, TinyCloudNode);
         renderList({
           profile: ctx.profile,
           session: session === undefined ? null : {
@@ -208,9 +213,15 @@ export function registerAuthGrantsCommand(
           throw new CLIError("GRANT_NOT_FOUND", `No locally stored grant has CID ${cid}.`, ExitCode.NOT_FOUND);
         }
 
+        const { removeStoredDelegations } = await import("../lib/permissions.js");
         if (flags.revoke) {
           // Unlike list and local removal, revocation uses the same verified
           // local-node discovery as `tc delegation revoke`.
+          const [{ inspectStoredDelegation, operationSpaceResolver }, { ensureAuthenticated }, { revokeDelegationOnNode }] = await Promise.all([
+            import("@tinycloud/operations/delegation-binding"),
+            import("../lib/sdk.js"),
+            import("../lib/revoke-delegation.js"),
+          ]);
           const revokeCtx = await ProfileManager.resolveContext({ ...cmd.optsWithGlobals(), profile: ctx.profile });
           const node = await ensureAuthenticated(revokeCtx);
           const resolveSpace = operationSpaceResolver(node, profile.spaceId);

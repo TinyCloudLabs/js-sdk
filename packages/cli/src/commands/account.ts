@@ -4,9 +4,14 @@ import { readFile } from "node:fs/promises";
 import type { AccountDelegation, AccountSpace, Manifest, SqlValue } from "@tinycloud/node-sdk";
 import { ProfileManager } from "../config/profiles.js";
 import { ExitCode } from "../config/constants.js";
-import { assertAccountAccess, type AccountNeed } from "../lib/account-access.js";
-import { ensureAuthenticated } from "../lib/sdk.js";
+import type { AccountNeed } from "../lib/account-access.js";
 import { CLIError, handleError, cliErrorFromService } from "../output/errors.js";
+
+const assertAccountAccess: typeof import("../lib/account-access.js").assertAccountAccess = async (...args) =>
+  (await import("../lib/account-access.js")).assertAccountAccess(...args);
+
+const ensureAuthenticated: typeof import("../lib/sdk.js").ensureAuthenticated = async (...args) =>
+  (await import("../lib/sdk.js")).ensureAuthenticated(...args);
 import { formatTable, outputJson, shouldOutputJson } from "../output/formatter.js";
 import { theme } from "../output/theme.js";
 

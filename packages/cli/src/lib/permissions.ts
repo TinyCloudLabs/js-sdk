@@ -13,7 +13,6 @@ import {
   authRequestsPath as sharedAuthRequestsPath,
   profilePath,
   profileStoreMetadataPath,
-  readAdditionalDelegations,
   readAuthRequests,
   refuseWriteToDeletedProfile,
   updateProfileStore,
@@ -45,6 +44,12 @@ import { CLIError } from "../output/errors.js";
 import { ExitCode } from "../config/constants.js";
 import { resolveSpaceUri } from "./space.js";
 import { deviceRefusal, deviceRefusalMessage, isDeviceDefaultDecrypt, isRawEncryptionPermission, isSecretsKeyResource, isSharePublishingPrefixDecrypt } from "./raw-encryption.js";
+import {
+  compactPermission,
+  loadAdditionalDelegations,
+  permissionsFromDelegation,
+  type StoredAdditionalDelegation,
+} from "./permission-format.js";
 import { canonicalOwnerDid } from "./owner-did.js";
 import { assertNoCaveatLimits } from "./caveat-refusal.js";
 import { SHARE_PUBLISHING_MANIFEST, SHARE_PUBLISHING_MANIFEST_REF } from "../share/publishing-manifest.js";
@@ -54,8 +59,13 @@ import {
   type ProfileConfig,
 } from "../config/types.js";
 
-export { isPermissionRequestArtifact };
-export type { PermissionRequestArtifact };
+export {
+  compactPermission,
+  isPermissionRequestArtifact,
+  loadAdditionalDelegations,
+  permissionsFromDelegation,
+};
+export type { PermissionRequestArtifact, StoredAdditionalDelegation };
 
 /**
  * The public node-sdk request transport deliberately has fewer fields than
@@ -77,17 +87,6 @@ function isNodeSdkAuthRequestArtifact(value: unknown): value is AuthRequestArtif
     candidate.version === 1 &&
     typeof candidate.requestId === "string" &&
     Array.isArray(candidate.requested);
-}
-
-/**
- * Stored shape for a runtime delegation appended to a profile.
- * `permissions` mirrors the request that produced this delegation so
- * `tc auth caps` can surface the originally-asked-for entries even after
- * the delegation has been baked into a recap.
- */
-export interface StoredAdditionalDelegation {
-  delegation: PortableDelegation;
-  permissions: PermissionEntry[];
 }
 
 export interface GrantHistoryEntry {
@@ -149,12 +148,6 @@ export function createPermissionRequestArtifact(params: {
 function didWithoutFragment(did: string): string {
   const fragment = did.indexOf("#");
   return fragment === -1 ? did : did.slice(0, fragment);
-}
-
-export async function loadAdditionalDelegations(
-  profile: string,
-): Promise<StoredAdditionalDelegation[]> {
-  return readAdditionalDelegations<StoredAdditionalDelegation>(profile);
 }
 
 export async function loadLocalGrantArtifacts(profile: string): Promise<LocalGrantArtifact[]> {
@@ -695,41 +688,6 @@ export function diffPermissions(
   return isCapabilitySubset(requested, granted).missing;
 }
 
-export function permissionsFromDelegation(
-  delegation: PortableDelegation,
-): PermissionEntry[] {
-  if (delegation.resources?.length) {
-    return delegation.resources.map((resource) => ({
-      service: resource.service.startsWith("tinycloud.")
-        ? resource.service
-        : `tinycloud.${resource.service}`,
-      space: resource.space,
-      path: resource.path,
-      actions: [...resource.actions],
-      ...(resource.caveats?.length ? { caveats: resource.caveats.map((caveat) => structuredClone(caveat)) } : {}),
-    }));
-  }
-  return [{
-    service: serviceFromActions(delegation.actions),
-    space: delegation.spaceId,
-    path: delegation.path,
-    actions: [...delegation.actions],
-  }];
-}
-
-export function compactPermission(permission: PermissionEntry): string {
-  const service = permission.service;
-  // A raw network entry from an operation's `missing` set carries no space.
-  const fullSpace = permission.space ?? (isRawEncryptionPermission(permission) ? ENCRYPTION_MANIFEST_SPACE : "");
-  const space = fullSpace.startsWith("tinycloud:")
-    ? fullSpace.slice(fullSpace.lastIndexOf(":") + 1)
-    : fullSpace;
-  const actions = permission.actions
-    .map((action) => action.startsWith(`${service}/`) ? action.slice(service.length + 1) : action)
-    .join(",");
-  return `${service}:${space}:${permission.path}:${actions}`;
-}
-
 export async function resolvePermissionSpaces(
   entries: PermissionEntry[],
   profile: string,
@@ -850,9 +808,4 @@ function splitSpaceAndPath(input: string): { space: string; path: string } {
     space: input.slice(0, colon),
     path: input.slice(colon + 1),
   };
-}
-
-function serviceFromActions(actions: string[]): string {
-  const first = actions[0] ?? "tinycloud.unknown/read";
-  return first.includes("/") ? first.slice(0, first.indexOf("/")) : "tinycloud.unknown";
 }

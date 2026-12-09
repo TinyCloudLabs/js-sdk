@@ -10,7 +10,7 @@ import { multiaddrToUri } from "@multiformats/multiaddr-to-uri";
 import { uriToMultiaddr } from "@multiformats/uri-to-multiaddr";
 import { ed25519 } from "@noble/curves/ed25519";
 import { bases } from "multiformats/basics";
-import { verifyMessage } from "viem";
+import { verifyMessage } from "./evm";
 
 import { pkhDid } from "./identity";
 import { PRODUCTION_NODE_ORIGINS } from "./tinycloud-node";

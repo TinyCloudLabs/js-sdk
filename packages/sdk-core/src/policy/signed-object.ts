@@ -1,6 +1,6 @@
 import { ed25519 } from "@noble/curves/ed25519";
 import { bases } from "multiformats/basics";
-import { bytesToHex, sha256, verifyMessage } from "viem";
+import { bytesToHex, sha256, verifyMessage } from "../evm";
 import { parsePkhDid } from "../identity";
 import { canonicalizePolicyCapability, normalizePolicyCapability } from "./capability";
 import {

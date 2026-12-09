@@ -60,22 +60,22 @@ const resolveConfig = {
   // Enable browser field support
   mainFields: ["browser", "module", "main"],
   fallback: {
-    // Existing polyfills
-    util: require.resolve("util/"),
-    path: require.resolve("path-browserify"),
+    // Unused / Node-only fallbacks stay disabled to keep the browser bundle minimal.
+    // crypto-browserify (+ stream/events) stays enabled for the ./credentials browser-target contract (`siwe` -> `brorand`/`@stablelib/random`).
+    util: false,
+    path: false,
     buffer: require.resolve("buffer/"),
-    os: require.resolve("os-browserify/browser"),
-    url: require.resolve("url/"),
+    os: false,
+    url: false,
     stream: require.resolve("stream-browserify"),
-    https: require.resolve("https-browserify"),
-    assert: require.resolve("assert/"),
-    http: require.resolve("stream-http"),
+    https: false,
+    assert: false,
+    http: false,
     events: require.resolve("events/"),
     process: require.resolve("process/browser"),
 
-    // Additional polyfills for missing modules
     crypto: require.resolve("crypto-browserify"),
-    zlib: require.resolve("browserify-zlib"),
+    zlib: false,
     vm: require.resolve("vm-browserify"),
 
     // These modules don't work in browsers, so we disable them
@@ -87,16 +87,16 @@ const resolveConfig = {
     // Handle node: scheme imports
     "node:crypto": false,  // Disable node:crypto entirely for browser
     "node:buffer": require.resolve("buffer/"),
-    "node:util": require.resolve("util/"),
+    "node:util": false,
     "node:stream": require.resolve("stream-browserify"),
-    "node:path": require.resolve("path-browserify"),
+    "node:path": false,
     "node:events": require.resolve("events/"),
-    "node:url": require.resolve("url/"),
+    "node:url": false,
     "node:vm": require.resolve("vm-browserify"),
     "node:fs": false,
     "node:net": false,
     "node:tls": false,
-    "node:os": require.resolve("os-browserify/browser"),
+    "node:os": false,
   },
 };
 

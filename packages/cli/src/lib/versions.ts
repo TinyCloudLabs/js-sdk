@@ -14,6 +14,7 @@ import { spawnSync } from "node:child_process";
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const CLI_PACKAGE = "@tinycloud/cli";
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/;
@@ -262,4 +263,21 @@ export function installedVersions(root: string): string[] {
   } catch {
     return [];
   }
+}
+
+export interface BaseInstall {
+  /** The global package's version (the launcher's own build). */
+  version: string;
+  packageDir: string;
+  /** The global launcher, `<packageDir>/bin/tinycloud`. */
+  bin: string;
+}
+
+/** The global install this process belongs to: the launcher's, when the launcher started a newer version. */
+export function baseInstall(): BaseInstall & { root: string } {
+  const context = launchContext();
+  // Every bundle that includes this module sits in the package's dist/, so "../" is the package directory.
+  const packageDir = context?.basePackageDir ?? fileURLToPath(new URL("../", import.meta.url));
+  const version = context?.baseVersion ?? readPackageVersion(packageDir) ?? "0.0.0";
+  return { version, packageDir, bin: join(packageDir, "bin", "tinycloud"), root: context?.root ?? versionsRoot() };
 }

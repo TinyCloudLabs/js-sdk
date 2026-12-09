@@ -1,23 +1,13 @@
 import { Command } from "commander";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import type { PermissionEntry, TinyCloudNode } from "@tinycloud/node-sdk";
-import { startAuthFlow, delegationFromInput } from "../auth/browser-auth.js";
-import { sessionStateIsUsable, storedSessionState } from "../auth/scoped-login.js";
-import { isSessionExpiredError } from "../auth/session-expired.js";
-import { completeApprovalResult } from "../auth/approval-request.js";
-import { APPROVAL_TIMEOUT_OPTION_DESCRIPTION, parseApprovalTimeout, spaceSetupTimeoutMs } from "../auth/approval-wait.js";
-import { onboardingHandoff } from "../auth/onboarding-handoff.js";
-import { onboardingPlan } from "../auth/onboarding-scope.js";
-import { createSpaceRecheck, ensureSpaceSetup } from "../auth/space-setup.js";
 import { ExitCode } from "../config/constants.js";
 import { ProfileManager } from "../config/profiles.js";
 import { resolveProfilePosture } from "../config/types.js";
-import { resolvePermissionSpaces } from "../lib/permissions.js";
-import { ensureAuthenticated, jwkHasPrivateParameter } from "../lib/sdk.js";
 import { CLIError, handleError } from "../output/errors.js";
 import { output } from "../output/formatter.js";
-import { ensureDelegationAuthority, refreshOpenKeySession, type OpenKeyAcquisition } from "./auth.js";
-import { createKeyOnlyProfile } from "./init.js";
+import { APPROVAL_TIMEOUT_OPTION_DESCRIPTION } from "../auth/approval-wait.js";
+import type { OpenKeyAcquisition } from "./auth.js";
 
 
 export function registerOnboardCommand(program: Command): void {
@@ -30,6 +20,33 @@ export function registerOnboardCommand(program: Command): void {
     .option("--timeout <duration>", APPROVAL_TIMEOUT_OPTION_DESCRIPTION)
     .action(async (options, cmd) => {
       try {
+        const [
+          { startAuthFlow, delegationFromInput },
+          { sessionStateIsUsable, storedSessionState },
+          { isSessionExpiredError },
+          { completeApprovalResult },
+          { parseApprovalTimeout, spaceSetupTimeoutMs },
+          { onboardingHandoff },
+          { onboardingPlan },
+          { createSpaceRecheck, ensureSpaceSetup },
+          { resolvePermissionSpaces },
+          { ensureAuthenticated, jwkHasPrivateParameter },
+          { ensureDelegationAuthority, refreshOpenKeySession },
+          { createKeyOnlyProfile },
+        ] = await Promise.all([
+          import("../auth/browser-auth.js"),
+          import("../auth/session-state.js"),
+          import("../auth/session-expired.js"),
+          import("../auth/approval-request.js"),
+          import("../auth/approval-wait.js"),
+          import("../auth/onboarding-handoff.js"),
+          import("../auth/onboarding-scope.js"),
+          import("../auth/space-setup.js"),
+          import("../lib/permissions.js"),
+          import("../lib/sdk.js"),
+          import("./auth.js"),
+          import("./init.js"),
+        ]);
         // Refused before anything is created or contacted. One deadline bounds the whole command, every approval in it.
         const plan = onboardingPlan(options.with, options.expiry);
         const { permissions } = plan;

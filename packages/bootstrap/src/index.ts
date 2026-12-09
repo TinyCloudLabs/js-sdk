@@ -1,4 +1,4 @@
-import { getAddress, isAddress } from "viem";
+import { getAddress, isAddress } from "./evm-address.js";
 import { KV, SQL, CAPABILITIES, SPACE, ENCRYPTION } from "./capabilities.js";
 
 export * from "./capabilities.js";

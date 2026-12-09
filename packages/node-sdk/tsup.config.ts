@@ -27,6 +27,8 @@ export default defineConfig({
   splitting: false,
   // Externalize workspace packages and node_modules
   external: [
+    '@noble/hashes/sha256',
+    '@noble/hashes/utils',
     '@tinycloud/sdk-core',
     '@tinycloud/sdk-services',
     '@tinycloud/sdk-services/kv/replication',
