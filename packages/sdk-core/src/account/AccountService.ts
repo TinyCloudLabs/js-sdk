@@ -17,7 +17,7 @@ import {
   composeManifestRequest,
   type Manifest,
 } from "../manifest";
-import { ACCOUNT_INDEX_SCHEMA } from "@tinycloud/bootstrap";
+import { ACCOUNT_INDEX_SCHEMA, normalizeSpaceHost } from "@tinycloud/bootstrap";
 import type {
   AccountDelegationPage,
   AccountDelegationQueryOptions,
@@ -52,6 +52,13 @@ export interface AccountSpace {
   registeredAt?: string;
   updatedAt?: string;
   expiresAt?: Date;
+  /**
+   * Base URL (origin) of the node that serves the space, for example
+   * `https://node.tinycloud.xyz`. Absent on records written before the field
+   * existed; treat those as served by the configured default node. Invalid
+   * values are dropped on read and write (see `normalizeSpaceHost`).
+   */
+  host?: string;
 }
 
 export interface RegisterBatchSuccess {
@@ -1274,6 +1281,7 @@ interface StoredSpaceRecord {
   updatedAt?: string;
   expires_at?: string;
   expiresAt?: string | Date;
+  host?: unknown;
 }
 
 function spaceKey(spaceId: string): string {
@@ -1298,6 +1306,7 @@ function spaceRecordFromInput(space: SpaceInfo | AccountSpace): Required<Pick<St
         status: "active" as const,
         expiresAt: space.expiresAt,
       };
+  const host = normalizeSpaceHost(accountSpace.host);
 
   return {
     space_id: accountSpace.spaceId,
@@ -1311,11 +1320,13 @@ function spaceRecordFromInput(space: SpaceInfo | AccountSpace): Required<Pick<St
     expires_at: accountSpace.expiresAt instanceof Date
       ? accountSpace.expiresAt.toISOString()
       : accountSpace.expiresAt,
+    ...(host === undefined ? {} : { host }),
   };
 }
 
 function spaceFromRecord(key: string, record: StoredSpaceRecord): AccountSpace {
   const expiresAt = record.expires_at ?? record.expiresAt;
+  const host = normalizeSpaceHost(record.host);
   return {
     spaceId: record.space_id ?? record.spaceId ?? spaceIdFromKey(key),
     name: record.name ?? spaceIdFromKey(key).split(":").pop() ?? spaceIdFromKey(key),
@@ -1326,6 +1337,7 @@ function spaceFromRecord(key: string, record: StoredSpaceRecord): AccountSpace {
     registeredAt: record.registered_at ?? record.registeredAt,
     updatedAt: record.updated_at ?? record.updatedAt,
     expiresAt: expiresAt ? new Date(expiresAt) : undefined,
+    ...(host === undefined ? {} : { host }),
   };
 }
 
