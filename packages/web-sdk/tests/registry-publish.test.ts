@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { privateKeyToAccount, generatePrivateKey, type PrivateKeyAccount } from "viem/accounts";
-import { lookupOwnerRegistryVerdict, signLocationRecordV2 } from "@tinycloud/sdk-core";
+import { BOOTSTRAP_SPACE_NAMES, lookupOwnerRegistryVerdict, signLocationRecordV2 } from "@tinycloud/sdk-core";
 import { ed25519 } from "@noble/curves/ed25519";
 import { base58btc } from "multiformats/bases/base58";
 import type { TinyCloudNode } from "@tinycloud/node-sdk";
@@ -16,14 +16,28 @@ const REGISTRY_URL = "http://localhost:12345";
 const ONE_ORIGIN = "https://tinycloud.one";
 const THIRD_PARTY_ORIGIN = "https://chat.example.com";
 
-function makeWalletOwner() {
+function makeWalletOwner(spaceName = "default") {
   const privateKey = generatePrivateKey();
   const account = privateKeyToAccount(privateKey);
   const address = account.address;
   const subject = `did:pkh:eip155:1:${address}`;
-  const space = `tinycloud:pkh:eip155:1:${address.toLowerCase()}:default`;
+  const space = `tinycloud:pkh:eip155:1:${address.toLowerCase()}:${spaceName}`;
   return { account, address, subject, space };
 }
+
+// Every account space OpenKey's account setup puts in the record, in BOOTSTRAP_SPACE_NAMES order.
+function accountSpaces(address: string): string[] {
+  return ["default", "applications", "account", "secrets", "public", "agents"]
+    .map((name) => `tinycloud:pkh:eip155:1:${address}:${name}`);
+}
+
+type PublishedRecord = {
+  subject: string;
+  nodes: { did: string; url: string }[];
+  spaces: { space: string; nodes: { did: string; mode: string }[] }[];
+  encryptionNode: string | null;
+  sequence: number;
+};
 
 function makeFakeNode(options: { subject: string; space: string }): TinyCloudNode {
   return {
@@ -63,7 +77,11 @@ function makeSigner(subject: string, account: PrivateKeyAccount) {
   return { subject, signMessage: (message: string) => account.signMessage({ message }) };
 }
 
-test("TinyCloud One and Home: unregistered owner is published, and the PUT lists only the SDK's active node", async () => {
+test("the account space list is the six bootstrap spaces", () => {
+  expect([...BOOTSTRAP_SPACE_NAMES]).toEqual(["default", "applications", "account", "secrets", "public", "agents"]);
+});
+
+test("TinyCloud One and Home: unregistered owner is published with every account space and the encryption node on the SDK's active node", async () => {
   expect([...REGISTRY_PUBLISH_ORIGINS].sort()).toEqual(["https://home.tinycloud.xyz", "https://tinycloud.one"]);
   for (const origin of REGISTRY_PUBLISH_ORIGINS) {
     const owner = makeWalletOwner();
@@ -74,11 +92,42 @@ test("TinyCloud One and Home: unregistered owner is published, and the PUT lists
       resolveSigner: async () => makeSigner(owner.subject, owner.account),
     });
     expect(outcome).toBe("published");
-    const put = seenPut as { subject: string; nodes: { did: string; url: string }[]; spaces: { space: string; nodes: { did: string }[] }[] };
+    const put = seenPut as unknown as PublishedRecord;
     expect(put.subject).toBe(owner.subject);
+    expect(put.sequence).toBe(0);
     expect(put.nodes).toEqual([{ did: NODE_DID, url: NODE_ORIGIN }]);
-    expect(put.spaces).toEqual([{ space: owner.space, nodes: [{ did: NODE_DID, mode: "read-write" }] }]);
+    // The session's `default` space is already in the account set, so it is not listed twice.
+    expect(put.spaces).toEqual(accountSpaces(owner.address).map((space) => ({ space, nodes: [{ did: NODE_DID, mode: "read-write" }] })));
+    expect(put.encryptionNode).toBe(NODE_DID);
   }
+});
+
+test("a session on the applications space still publishes every account space, not just its own", async () => {
+  const owner = makeWalletOwner("applications");
+  let seenPut: Record<string, unknown> | undefined;
+  const outcome = await ensureOwnerRegistryRecord({
+    node: makeFakeNode(owner), subject: owner.subject, origin: ONE_ORIGIN, registryUrl: REGISTRY_URL,
+    fetch: makeMockRegistry((record) => { seenPut = record; }),
+    resolveSigner: async () => makeSigner(owner.subject, owner.account),
+  });
+  expect(outcome).toBe("published");
+  const put = seenPut as unknown as PublishedRecord;
+  expect(put.spaces.map((entry) => entry.space)).toEqual(accountSpaces(owner.address));
+  expect(put.encryptionNode).toBe(NODE_DID);
+});
+
+test("a session space outside the account set is listed after the account spaces", async () => {
+  const owner = makeWalletOwner("photos");
+  let seenPut: Record<string, unknown> | undefined;
+  const outcome = await ensureOwnerRegistryRecord({
+    node: makeFakeNode(owner), subject: owner.subject, origin: ONE_ORIGIN, registryUrl: REGISTRY_URL,
+    fetch: makeMockRegistry((record) => { seenPut = record; }),
+    resolveSigner: async () => makeSigner(owner.subject, owner.account),
+  });
+  expect(outcome).toBe("published");
+  const put = seenPut as unknown as PublishedRecord;
+  expect(put.spaces.map((entry) => entry.space)).toEqual([...accountSpaces(owner.address), owner.space]);
+  expect(put.spaces.every((entry) => entry.nodes.length === 1 && entry.nodes[0]!.did === NODE_DID && entry.nodes[0]!.mode === "read-write")).toBe(true);
 });
 
 test("any other origin: unregistered owner gets needs-one, nothing is signed and the registry is never PUT", async () => {

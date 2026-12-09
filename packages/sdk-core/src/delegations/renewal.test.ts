@@ -84,10 +84,18 @@ describe("verifyRenewalHistory", () => {
     expect(verify([stamp])).toEqual({ effectiveExpiry: 1_750_000_000, latestStampCid: stamp.cid });
   });
 
-  test("accepts two node-signed stamps from the same lease generation", () => {
-    const first = makeStamp({ generation: 1, previousStampCid: leaseCid, newEnd: 1_710_000_000 });
-    const second = makeStamp({ generation: 1, previousStampCid: first.cid, newEnd: 1_750_000_000 });
-    expect(verify([second, first])).toEqual({ effectiveExpiry: 1_750_000_000, latestStampCid: second.cid });
+  test.each([2, 3])("accepts %i node-signed stamps from the same lease generation", (length) => {
+    const history: RenewalStampHistoryEntry[] = [];
+    let previousStampCid = leaseCid;
+    for (let index = 1; index <= length; index++) {
+      const stamp = makeStamp({ generation: 1, previousStampCid, newEnd: 1_700_000_000 + index * 10_000_000 });
+      history.push(stamp);
+      previousStampCid = stamp.cid;
+    }
+    expect(verify(history.reverse())).toEqual({
+      effectiveExpiry: 1_700_000_000 + length * 10_000_000,
+      latestStampCid: previousStampCid,
+    });
   });
 
   test("verifies the two-stamp status history captured from loopback node v1.26.22", () => {
@@ -102,6 +110,13 @@ describe("verifyRenewalHistory", () => {
     const first = makeStamp({ generation: 2, previousStampCid: leaseCid, newEnd: 1_710_000_000 });
     const second = makeStamp({ generation: 1, previousStampCid: first.cid, newEnd: 1_750_000_000 });
     expect(() => verify([second, first])).toThrow("Renewal history chain is invalid");
+  });
+
+  test("refuses a generation decrease after an equal-generation pair", () => {
+    const first = makeStamp({ generation: 2, previousStampCid: leaseCid, newEnd: 1_710_000_000 });
+    const second = makeStamp({ generation: 2, previousStampCid: first.cid, newEnd: 1_720_000_000 });
+    const third = makeStamp({ generation: 1, previousStampCid: second.cid, newEnd: 1_730_000_000 });
+    expect(() => verify([third, second, first])).toThrow("Renewal history chain is invalid");
   });
 
   test("refuses a signed first stamp with lease generation zero", () => {

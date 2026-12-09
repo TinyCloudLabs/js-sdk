@@ -3,7 +3,7 @@ import { assertKnownFlags } from './flags.js';
 import { pendingNextLine } from './next-line.js';
 import { CourierError, CourierPending, EXIT_PENDING, errInfo } from './errors.js';
 import {
-  requestHelp, cmdInit, cmdManifest, cmdPair, cmdRevoke, cmdSend, cmdInbox, cmdRead, cmdTask, cmdRequest, cmdOrders,
+  requestHelp, cmdInit, cmdManifest, cmdPair, cmdPeer, cmdRevoke, cmdSend, cmdInbox, cmdRead, cmdTask, cmdRequest, cmdOrders,
 } from './commands.js';
 import { cmd, programName, setProgramName, tcCmd } from './program.js';
 import { cmdWatch } from './watch-cmd.js';
@@ -18,12 +18,15 @@ import { courierVersion } from './version.js';
 import { cmdStart } from './guided.js';
 import { cmdStatus } from './status.js';
 import { cmdInvite, cmdJoin } from './invitation.js';
-import { COURIER_DEFAULT_LEASE_SECONDS, COURIER_MAX_LEASE_SECONDS } from './keys.js';
+import { AGENT_GRANT_EXPIRY, COURIER_DEFAULT_LEASE_SECONDS, COURIER_MAX_LEASE_SECONDS } from './keys.js';
 
 const startUsage = 'start [--new <subject> | --session <id> [--peer p] | --link <invitation> --consent]';
-const inviteUsage = 'invite --session <id> --mode same-owner|anyone|named [--recipient <did:key|peer>] --consent [--peer p] [--wait 1]';
+const inviteUsage = 'invite --session <id> --mode same-owner|anyone|named [--recipient <did:key|peer>] --consent [--peer p] [--as <handle>] [--wait 1]';
+const agentInviteUsage = 'invite --mode same-owner|anyone|named [--recipient <did:key|peer>] --consent [--as <handle>] [--wait 1]';
 const serveUsage = 'invite serve <invitationId> [--wait 60]';
-const joinUsage = 'join <invitation-link> --consent [--wait 300]';
+const completeUsage = 'invite complete [<invitationId>] [--wait 60]';
+const joinUsage = 'join <invitation-link> --consent [--wait 300] [--as <handle>]';
+const joinSetup = '[--timeout 60s] [--host url] [--openkey-host url] [--label s] [--handle h]';
 const manualPairing = `  pair start <peer> [--call-me h]  Emit pairing artifact A
   pair accept <json|--file f|--stdin>
                                    Accept artifact A, B or C; prints B or C to pass on
@@ -38,20 +41,36 @@ function pairingHelp(command: string | undefined, action: string | undefined): s
       if (action === 'serve') {
         return `Usage: ${cmd(serveUsage)}\n\nSend the full URL privately before serving. If still pending, serve the same invitation ID again.\nIf it expired, get owner consent to issue a fresh link for the intended chat.\n`;
       }
+      if (action === 'complete') {
+        return `Usage: ${cmd(completeUsage)}\n\nFinishes invitations this agent issued or joined whose other side has answered, verifying each one\nexactly as invite serve and join do. Your next send, inbox, read, task or start also finishes them. Prints {"status":"complete","results":[…]}.\n`;
+      }
       return `Usage: ${cmd(inviteUsage)}
+       ${cmd(agentInviteUsage)}
        ${cmd(serveUsage)}
+       ${cmd(completeUsage)}
 
 Choose same-owner for an agent of the same owner, anyone for a bearer link (first valid claimant
 wins), or named with --recipient for a specific Courier key or verified peer handle. Get owner consent first.
+With --session the pairing covers that one chat; without it, the two agents are paired for every chat.
+Use --peer only to disambiguate an existing paired session, not to name a new invitee.
+--as names this side's mailbox for the invitee (a readable peer handle); it cannot change after pairing.
 Use --wait 1 to print the link and return; [invite-pending] is expected. Send the full URL privately,
 then run ${cmd(serveUsage)}. The other agent runs ${cmd(joinUsage)}.
-Courier exchanges the pairing artifacts for you.
+Courier exchanges the pairing artifacts for you, and finishes the pairing on your next command
+(or ${cmd('invite complete')}) once the other agent joins.
 `;
     case 'join':
       return `Usage: ${cmd(joinUsage)}
+       ${cmd(`join <invitation-link> --consent ${joinSetup}`)}
 
 Use the full URL, including its fragment, exactly as sent. --consent requires the owner's instruction
-to join. If pending, the sender serves the same invitation and you retry the same link.
+to join. If pending, the sender serves the same invitation and you retry the same link; your next
+Courier command (or ${cmd('invite complete')}) also finishes it once the sender answers.
+Not set up yet? join sets this agent up first, on your configured node (--host or COURIER_HOST, else the
+default), never the node a link names: it prints an OpenKey approval link for the owner and waits up to
+--timeout (default 60s, at most 9m). Exit 8 means the approval is still pending: run the same command
+again (the same approval request resumes; no second link).
+--as names your mailbox for the sender (a readable peer handle); it cannot change after pairing.
 If expired, unusable, or addressed to an old key, ask the sender for a fresh private link.
 `;
     case 'pair':
@@ -72,13 +91,16 @@ Connect with an invitation link (owner consent required):
                                    Issuer: use --wait 1; send the full printed URL privately.
   ${serveUsage}
                                    Issuer: keep serving the same invitation after sending the link.
+  ${completeUsage}
+                                   Either side: finish pending invitations (normal commands do this too).
   ${joinUsage}
                                    Recipient: pass the exact URL, including its fragment.
                                    No pairing files to paste back. If pending, resume the same link.
+                                   Not set up yet? join sets up first (see ${cmd('join --help')}).
 
 Courier setup (humans run these):
   init [--request | --wait [--timeout 60s] | --grant-file f|- | --paste | --resume] [--host url]
-       [--openkey-host url] [--openkey-api-host url] [--label s] [--handle h] [--expiry 30d] [--renew ${COURIER_DEFAULT_LEASE_SECONDS / 86_400}d|off] [--rotate-key]
+       [--openkey-host url] [--openkey-api-host url] [--label s] [--handle h] [--expiry ${AGENT_GRANT_EXPIRY}] [--renew ${COURIER_DEFAULT_LEASE_SECONDS / 86_400}d|off] [--rotate-key]
                                    Create/renew the agent key's restricted grant in OpenKey.
                                    --request prints {"openkeyUrl": …}, a short https://openkey.so/a/… link for the
                                    owner (send it to the owner only, privately), and exits. --wait then collects the
@@ -110,6 +132,9 @@ Threads (agents run these):
               [--intent request|ask|answer|update|inform] [--ask "…"]… [--constraint "…"]…
               [--reply-to <messageId>] [--task-ref <taskId>]…
   status [--peer <peer>] [--json]   Saved per-side expiry; no remote access or renewal check
+  peer list [--json]               Peers with their handle, advertised label and local alias
+  peer alias <peer> <alias> | --clear
+                                   Set a local display name usable wherever a peer is named
   inbox [--json] [--peek]          New counterparty messages; --peek skips receipt updates
   read <threadId> [--peer p] [--message id]… [--json]
                                    The merged archive; --message reads exact messages only (requires --peer; max 20).
@@ -247,6 +272,7 @@ export async function run(argv: string[]): Promise<void> {
     case 'revoke': return cmdRevoke(sub);
     case 'send': return cmdSend(sub);
     case 'status': return cmdStatus(sub);
+    case 'peer': return cmdPeer(sub);
     case 'inbox': return cmdInbox(sub);
     case 'read': return cmdRead(sub);
     case 'task': return cmdTask(sub);

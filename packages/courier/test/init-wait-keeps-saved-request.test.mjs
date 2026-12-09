@@ -65,8 +65,9 @@ scenario('(e) with no saved request, --wait creates one from its flags and the d
   assert.match(plain.stderr, /Created an approval request\./);
   assert.equal(fx.created.length, 1);
   const defaults = readHome('approval-pending.json').request;
-  assert.equal(defaults.grantLifetimeSeconds, 30 * 86_400);
-  assert.deepEqual(defaults.renewal, { version: 1, leaseLifetimeSeconds: 90 * 86_400 });
+  // TC-4598: a 90-day grant renewing for up to 180 days.
+  assert.equal(defaults.grantLifetimeSeconds, 90 * 86_400);
+  assert.deepEqual(defaults.renewal, { version: 1, leaseLifetimeSeconds: 180 * 86_400 });
 
   fs.rmSync(homeFile('approval-pending.json'));
   const flagged = await courier('--wait', '--timeout', '5s', '--expiry', '1d', '--renew', 'off');

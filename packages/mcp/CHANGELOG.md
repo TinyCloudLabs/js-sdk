@@ -1,5 +1,121 @@
 # @tinycloud/mcp
 
+## 0.13.1
+
+### Patch Changes
+
+- 4383828: A hosted native call forgets a stored grant that the node refuses as revoked (or as derived from a revoked grant) and repeats the call on the owner's remaining grants. After an owner disconnects and reconnects, calls succeed on the new grant and no later call presents the revoked one. Only the node's revoked refusal of that grant removes it: an expiry, a 5xx, a network error or any other refusal removes nothing, and another owner's grants are never tried or removed. When the owner's current grant is the revoked one, the call is refused with `AUTH_REQUIRED` as it was.
+
+  Details: TC-4625
+
+## 0.13.0
+
+### Minor Changes
+
+- 4de7ee3: The hosted MCP server can erase one verified person's connector data from inside the running service, with no shell on the host. When `TC_MCP_ERASE_OPERATOR_KEY` pins an OpenSSH `ssh-ed25519` public key, `POST /operator/erase-account` accepts requests signed by that key and nothing else; without the variable the path does not exist. The signature is an OpenSSH SSHSIG (namespace `tinycloud-mcp-erase-account@tinycloud.xyz`) over the service origin, the mode, the case reference, a one-use challenge, valid for two minutes and only for the running instance that issued it, and the SHA-256 of the exact request body, checked with `ssh-keygen -Y verify`. The container image now installs `openssh-keygen`, and the MCP image deploy passes the production variable `TC_MCP_ERASE_OPERATOR_KEY` (a public key, optional; blank leaves the endpoint disabled and a malformed value stops the deploy) through to the container.
+
+  A case names the person by OpenKey subjects and canonical owner DIDs, or by a wallet-verified owner DID alone. `preview` reports, for each of the five OAuth surfaces and the native tenants, whether the tenant exists and how many files of each kind it holds, without contents or identifiers. `execute` needs a fresh challenge and the preview's plan digest. It stops new writers for the tenants, waits for work already writing to them, reads the plan again (names, file identities and change times), deletes the tenant directories (including `tc-apps.json`, key, profile, session, delegations, approval requests and the native grant) and answers `erased` only after every directory is verified absent and no tenant was left unattributed; otherwise it says so (`targets_erased`, `partial`). Approval callbacks, approval polls, idle cleanup and native grant admissions that started before the erase can no longer write after it. Parent directories, the shared native service key, logs and other people's data are untouched. A client that is still connected can reconnect and starts a fresh tenant.
+
+  Details: TC-4420
+
+- a07a360: Grants last longer and renew on their own, while secrets stay short and renew only when the owner asks.
+  - **Renewal leases on vault and secrets grants go to the end-to-end origin.** `admitOwnerRenewalLease` decided the origin from the lease, which only names the grant it renews (`urn:cid:...`), so a lease on a vault or secrets grant was admitted on `node.tinycloud.xyz`. It now decides from the renewed grant, and such a lease is checked and admitted only on `tee.node.tinycloud.xyz`.
+  - **Scoped grants keep their renewal lease.** `tinycloud.auth.import` accepts an optional `renewal` (the owner lease OpenKey returns), checks that the owner signed it for exactly the imported grant, and stores it with the grant in `additional-delegations.json`. While the grant's signed term lasts nothing changes. Past it, replay installs the grant only until the end the node verifiably renewed it to (`activateValidatedRuntimeDelegation(..., { renewal })`, node-sdk `renewedRuntimeDelegationExpiry`); an ended or stopped renewal leaves the grant expired, not reported as broken. Installing a CACAO grant past its signed end needs a runtime that implements the new optional `verifySessionGrantForRenewal`; until `TinyCloudNode` does, such a grant is treated as expired.
+  - **Hosted MCP per-tool grants last 30 days and renew.** `TC_MCP_DELEGATION_EXPIRY` now defaults to `30d` (production too), and a per-tool approval that reaches no secrets or decryption is signed as standing access with the 90-day lease, so OpenKey starts its renewal box ticked. The approved lease is admitted at the node and stored with the grant. A per-tool approval that reaches secrets or decryption (an encryption entry, or any entry in a `secrets` space, such as `tinycloud_secrets_get`) asks for `TC_MCP_SECRET_DELEGATION_EXPIRY` (new, default `1h`, at most `7d`) with no lease and no purpose; a lease its owner adds anyway is refused if longer than 30 days. A pending approval opened with the old ask is asked again.
+  - **`tc auth login --manifest` lasts 7 days and renews.** Without `--expiry` a manifest sign-in asks for 7 days (was 1 hour) and the default 90-day lease. A leased sign-in that asks for no encryption or secrets is now signed as standing access, so OpenKey starts its renewal box ticked; beside encryption or secrets it stays a task with no default lease, and a named `--renew` is at most 30 days. A manifest that still asks for encryption (other than `builtin:share-publishing`'s Share decrypt) asks for 1 hour. `--device` sign-ins are unchanged (30 days, no renewal).
+  - **A manifest's secrets are requested on their own.** `tc auth login --manifest` leaves the manifest's `secrets` block out of the sign-in and says how to ask for it, so one secret no longer makes the whole sign-in short and unrenewed. `tc auth request --grant --manifest <m> --secrets-only` asks for just that block. A `tc auth request --grant` that reaches secrets lasts 1 hour unless `--expiry` names longer, at most 7 days. The new `--renew <duration>` (approval links only; at most 30 days beside encryption or secrets) asks for a renewal lease, which is stored with the grant. Encryption entries in a manifest's `permissions`, such as Share publishing's `share/` decrypt, are not secrets and stay with the sign-in.
+  - **OpenKey account setup's Skip is not a failure.** When `@openkey/sdk`'s `setupAccount` resolves `{ outcome: "skipped" }`, the Web SDK treats it like an owner who did not set the account up: a sign-in that needed setup ends with its `AccountSetupRequiredError` without asking OpenKey again, and `finishSetup()` resolves `false`. A signed-in session keeps working.
+
+  Details: TC-4600
+
+### Patch Changes
+
+- Updated dependencies [a07a360]
+- Updated dependencies [a07a360]
+  - @tinycloud/sdk-core@3.21.0
+  - @tinycloud/node-sdk@3.21.0
+  - @tinycloud/operations@0.11.0
+
+## 0.12.3
+
+### Patch Changes
+
+- 1c11cf2: A brand-new hosted account no longer gets a second approval link right after it approved the first. When the owner's result had been claimed from OpenKey and was still being stored (the node admits the renewal lease, which takes seconds), `tinycloud_connect` saw no pending approval and no session, and issued a new link. It now waits for the claim in flight, up to 12 seconds, and then answers connected. Past that it returns `connected: false` with `finishing: true` and the tool code `approval_finishing`, with no link; calling again a few seconds later finishes. A new link is issued only after a claim failed (that already logs a warning). Data tools wait for the same claim before deciding the tenant has no session.
+
+  Background polls of an approval the owner has not opened yet start with the requester key OpenKey accepted last time, so each poll sends one result request instead of a refused one and a second. The server logs `approval stored: duration_ms=<n>` when a claimed approval is stored; the log shipper forwards it as `mcp_approval_stored` with that one integer, and `approval_finishing` joins the tool-call codes it forwards.
+
+  The approval-required text of `tinycloud_connect` now says that if the owner has already approved, the caller should wait a few seconds and call again with the same link: OpenKey publishes an approval's result about five seconds after the owner approves, and a call before that gets the same link back.
+
+  The node check a connect makes right after the approval is stored now waits up to 10 seconds (a data call still waits 2): a cold first check from a distant host took longer than 2 seconds and the connect answered `unavailable` with no link although the approval was stored. A check that times out, or fails within 30 seconds of storing an approval, now answers `finishing: true` instead. One connect call takes at most 25 seconds in total (3 s collection, 12 s claim wait, 10 s node check). The server logs `session probe not confirmed: outcome=<timeout|error|refused> duration_ms=<n>` and the log shipper forwards it as `mcp_session_probe_unconfirmed`.
+
+  Details: TC-3617
+
+## 0.12.2
+
+### Patch Changes
+
+- fd9252c: The hosted MCP collects a new user's approval again. 0.12.1 signed the requests it makes with a per-address requester key, but OpenKey checks the proof for collecting a result against the request's target key (the account's delegate key) once its approval page has opened the request, so every collection after Approve was refused as `request_binding`: the user saw "Approved", the MCP never stored the session, and the next call asked for a new approval. Collecting now signs with the delegate key, and with the requester key only for a poll made before the page opened the request. Results are acknowledged with the delegate key.
+
+  The hourly idle sweep no longer trips the node's retire limit (10 a minute per client address). Retire requests are spaced 6.5 s apart, and the first 429 ends that sweep's retires without retrying; the accounts left wait for the next sweep. A node that holds no live grant for an idle account's key (`recorded: false`) now counts as retired: the account's MCP-held session, key, grants and pending approvals are removed, never the user's space. It logs `mcp_idle_tenant_removed_nothing_live`. `mcp_idle_retirement_unconfirmed` carries a `reason` (`unreachable`, `refused`, `unsupported`, `rate_limited`, `unavailable`, `client_error`, `server_error`, `bad_response`, `failed`, `local_state`) that separates HTTP status classes.
+
+  Details: TC-3617
+
+## 0.12.1
+
+### Patch Changes
+
+- 5cdb828: The hosted MCP signs its OpenKey approval requests with a requester key of its own, one for each address it serves (`/mcp`, `/chatgpt/mcp`, `/claude/mcp`, `/grok/mcp`, `/muse/mcp`), instead of the account's delegate key. OpenKey can name who asked only when a request is signed by a key it has listed, and a per-account key can never be listed, so every approval screen read "Not verified". The request now names the requester as `issuer` and `requesterDid`, and the account's delegate key as `targetDid`, the audience of the grant. The 30 day grant, the standing purpose and the 90 day renewal lease are unchanged.
+
+  Each requester key is derived from `TC_MCP_STATE_SECRET` and the address, so it needs no new secret and stays the same across restarts and deploys. `tinycloud-mcp-http --print-requester-dids` prints the five public DIDs for a secret and starts no server. OpenKey must list these DIDs before the screen names the MCP; until then the screen says "Not verified", as it does for any unlisted signer. Rotating `TC_MCP_STATE_SECRET` changes the DIDs and needs the same OpenKey update.
+
+  An approval request that an earlier version signed with the account's delegate key is replaced by a new link and its result is not collected. Accounts that are already connected are not asked again.
+
+  Details: TC-3617
+
+## 0.12.0
+
+### Minor Changes
+
+- abc61f4: Added opt-in rate limiting to the hosted connector. It is off unless `TC_MCP_RATE_LIMIT=on` (or `HostedMcpConfig.rateLimit` is set), so nothing changes for existing deployments. When on: a per-user budget for each tool class (connect, read, write) and an overall per-user request ceiling; and an aggregate per-OAuth-client cap. A refused tool call is a retryable `RATE_LIMITED` tool error the model can read; other refusals are HTTP 429 with `Retry-After`. State is in memory per process. Tunable with `TC_MCP_RATE_LIMIT_{CONNECT,READ,WRITE,SUBJECT,CLIENT,IP}_PER_MINUTE`.
+
+  Per-client-address limits are off unless `TC_MCP_TRUSTED_PROXY_HOPS` is set to the exact number of trusted reverse proxies in front of the server (default `0`: off; the address is that many entries from the right of `X-Forwarded-For`). With them on, an address has a budget on the `/connect` approval route and for bearer tokens on `/mcp`. A presented token is charged before it is checked and refunded if valid, so once an address has spent its budget on rejected tokens, `/mcp` refuses valid tokens from that address too until it refills; users behind one shared egress address share that budget. Behind a TLS pass-through ingress (such as Phala dstack-ingress) the server never sees the client address, so `TC_MCP_TRUSTED_PROXY_HOPS` must stay `0` there.
+
+  Details: TC-3145
+
+- 3d5cd63: The hosted MCP asks OpenKey for approval with a signed approval request and collects the approved delegation from OpenKey's result API. Opening a `/connect` link creates the request, signed by the tenant's own key, and redirects to its OpenKey link. The server collects the result in the background (every 2 seconds for the first minute, then every 10 seconds) and before each call from that account, stores it once and acknowledges it. A refused approval leaves the same link usable for a new attempt; the refusal is logged as `approval result rejected:` with its stage and code. Results are fetched only from the configured OpenKey API origin, `TC_OPENKEY_API_HOST` (default `https://api.openkey.so` for `https://openkey.so`). `TC_LINKS_API_ORIGIN` sets the links service that holds the request. The `/connect/callback` routes are removed. When OpenKey cannot create the request, the link answers `503` with a page asking the person to try again in a minute.
+
+  Details: TC-3617
+
+- 3d5cd63: The hosted MCP's connection approval asks the owner for a 90-day renewal lease. An approved lease is checked against the signed grant and admitted at the node before the session is stored, and the session keeps it, so the node renews the account grant until the lease ends. A lease that does not match the grant, was issued to a renewer the node replaced or comes with a grant ending within 15 minutes is refused and logged with stage `renewal`; a node that cannot admit the lease yet leaves the approval for the next collection. Past the grant's signed end, a session whose lease has ended or whose renewer changed starts a fresh connection approval, and a node that cannot answer reports the account unavailable.
+
+  Collection waits at most 3 seconds per call in total, reads at most 256 KiB of each OpenKey result reply, recovers a claimed result by the time recorded in the claim, collects for at most 10 minutes after a request ends and opens a new request when a stored one names other OpenKey origins.
+
+  Details: TC-3617
+
+- 8e00079: The hosted MCP retires an idle delegate after the later of its last verified approval and its last authenticated use accepted by the node. A sweep starts one minute after startup and normally runs hourly; accounts become eligible after six days. After the node confirms retirement, the hosted MCP deletes exactly the paths it keeps for the delegate: under `.tinycloud/profiles/agent/` the key, profile, session, additional grants, auth requests, registry caches and sequences with their metadata, delegation-binding record, `pending/` and `.lock/`; under `.tinycloud/` the native grant, call marker, lease exposures, `profile-locks/` and the `retiring` fence; and any atomic-write temporary of these. The fence goes last, so a removal that stops after the key is finished by the next sweep without asking the node again. Every other file in the account's state directory, such as the owner's `tc-apps.json`, is left as it is. The node refuses further use and renewal. If the node cannot confirm retirement, the server keeps the state and retries.
+
+  Disconnecting an assistant does not immediately stop renewal. To stop renewal directly, use OpenKey Settings → Renewing permissions → Stop renewal.
+
+  Details: TC-3617
+
+### Patch Changes
+
+- 2cb453f: A login, grant or decrypt grant made through the CLI, `@tinycloud/operations` or the MCP server without an expiry still lasts 30 days. The SDK's default for the same requests is 7 days.
+
+  Details: TC-3443
+
+- 8e00079: The hosted MCP creates an approval link only with the account that requested it, and a stored link without one stores nothing, so only one of that link's accounts can approve it. One account's links hold at most four of the 64 background approval polls, so other accounts' links keep being polled. The server refuses to start when the OpenKey API origin (`TC_OPENKEY_API_HOST`) isn't `https`.
+
+  Details: TC-3617
+
+- 8e00079: The hosted MCP's signed connection request is now signed as standing access and asks for up to 30 days (`TC_MCP_BOOTSTRAP_DELEGATION_EXPIRY`, default `30d`) with an optional renewal lease of up to 90 days; OpenKey shows the renewal box ticked for it, since it reaches no secrets or decryption, and the owner chooses the actual lifetime and whether to keep the lease. A scoped task request asks for `TC_MCP_DELEGATION_EXPIRY` (default `1h`) with no purpose and no renewal. Before, both kinds shared `TC_MCP_DELEGATION_EXPIRY`, so the production `30d` setting also gave scoped tasks 30 days. Production `docker-compose.phala.yml` now sets `TC_MCP_DELEGATION_EXPIRY=1h` and `TC_MCP_BOOTSTRAP_DELEGATION_EXPIRY=30d`. A pending approval opened under a longer scoped lifetime, or with an older connection ask (no standing purpose, or another lease), is no longer served or reused, and a longer scoped one is never collected. Idle retirement and the required account match are unchanged.
+
+  Details: TC-3617
+
+- Updated dependencies [8e00079]
+  - @tinycloud/node-sdk@3.19.3
+  - @tinycloud/operations@0.10.6
+
 ## 0.12.0-beta.20
 
 ### Patch Changes

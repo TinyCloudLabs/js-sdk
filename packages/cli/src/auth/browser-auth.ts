@@ -84,8 +84,8 @@ export interface AuthFlowOptions {
   renewalLeaseSeconds?: number;
   /**
    * The signed request's `purpose`, sent only with a renewal lease. OpenKey starts its renewal box ticked only for
-   * `"standing"` access that needs no sensitive confirm; a request without one is a task and starts unticked. Only
-   * `onboard` sets it: onboarding is standing access (TC-4247); `tc auth login` stays a task.
+   * `"standing"` access that needs no sensitive confirm; a request without one is a task and starts unticked.
+   * `onboard` (TC-4247) and a leased `tc auth login` without encryption or secrets (TC-4600) set it.
    */
   renewalPurpose?: "standing";
 }

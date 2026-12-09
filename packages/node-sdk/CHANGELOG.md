@@ -1,5 +1,103 @@
 # @tinycloudlabs/node-sdk
 
+## 3.22.0
+
+### Minor Changes
+
+- 4ec4a43: Signed requests to a registered node reuse that node's verified identity for 30 seconds instead of fetching `/info` and `/.well-known/tinycloud/node-keys` before every request. The reuse is per signed-in client and keyed on the exact node origin and its registered DID. A transport failure, an identity or renewal-key mismatch, or a registry refusal of that node discards it so the next request verifies again; nothing is replayed.
+
+  Details: TC-4636
+
+### Patch Changes
+
+- Updated dependencies [4ec4a43]
+  - @tinycloud/sdk-services@3.22.0
+  - @tinycloud/replica@0.4.13
+  - @tinycloud/sdk-core@3.22.0
+
+## 3.21.1
+
+### Patch Changes
+
+- Updated dependencies [8ff062f]
+  - @tinycloud/sdk-services@3.21.1
+  - @tinycloud/replica@0.4.12
+  - @tinycloud/sdk-core@3.21.1
+
+## 3.21.0
+
+### Minor Changes
+
+- a07a360: Grants last longer and renew on their own, while secrets stay short and renew only when the owner asks.
+  - **Renewal leases on vault and secrets grants go to the end-to-end origin.** `admitOwnerRenewalLease` decided the origin from the lease, which only names the grant it renews (`urn:cid:...`), so a lease on a vault or secrets grant was admitted on `node.tinycloud.xyz`. It now decides from the renewed grant, and such a lease is checked and admitted only on `tee.node.tinycloud.xyz`.
+  - **Scoped grants keep their renewal lease.** `tinycloud.auth.import` accepts an optional `renewal` (the owner lease OpenKey returns), checks that the owner signed it for exactly the imported grant, and stores it with the grant in `additional-delegations.json`. While the grant's signed term lasts nothing changes. Past it, replay installs the grant only until the end the node verifiably renewed it to (`activateValidatedRuntimeDelegation(..., { renewal })`, node-sdk `renewedRuntimeDelegationExpiry`); an ended or stopped renewal leaves the grant expired, not reported as broken. Installing a CACAO grant past its signed end needs a runtime that implements the new optional `verifySessionGrantForRenewal`; until `TinyCloudNode` does, such a grant is treated as expired.
+  - **Hosted MCP per-tool grants last 30 days and renew.** `TC_MCP_DELEGATION_EXPIRY` now defaults to `30d` (production too), and a per-tool approval that reaches no secrets or decryption is signed as standing access with the 90-day lease, so OpenKey starts its renewal box ticked. The approved lease is admitted at the node and stored with the grant. A per-tool approval that reaches secrets or decryption (an encryption entry, or any entry in a `secrets` space, such as `tinycloud_secrets_get`) asks for `TC_MCP_SECRET_DELEGATION_EXPIRY` (new, default `1h`, at most `7d`) with no lease and no purpose; a lease its owner adds anyway is refused if longer than 30 days. A pending approval opened with the old ask is asked again.
+  - **`tc auth login --manifest` lasts 7 days and renews.** Without `--expiry` a manifest sign-in asks for 7 days (was 1 hour) and the default 90-day lease. A leased sign-in that asks for no encryption or secrets is now signed as standing access, so OpenKey starts its renewal box ticked; beside encryption or secrets it stays a task with no default lease, and a named `--renew` is at most 30 days. A manifest that still asks for encryption (other than `builtin:share-publishing`'s Share decrypt) asks for 1 hour. `--device` sign-ins are unchanged (30 days, no renewal).
+  - **A manifest's secrets are requested on their own.** `tc auth login --manifest` leaves the manifest's `secrets` block out of the sign-in and says how to ask for it, so one secret no longer makes the whole sign-in short and unrenewed. `tc auth request --grant --manifest <m> --secrets-only` asks for just that block. A `tc auth request --grant` that reaches secrets lasts 1 hour unless `--expiry` names longer, at most 7 days. The new `--renew <duration>` (approval links only; at most 30 days beside encryption or secrets) asks for a renewal lease, which is stored with the grant. Encryption entries in a manifest's `permissions`, such as Share publishing's `share/` decrypt, are not secrets and stay with the sign-in.
+  - **OpenKey account setup's Skip is not a failure.** When `@openkey/sdk`'s `setupAccount` resolves `{ outcome: "skipped" }`, the Web SDK treats it like an owner who did not set the account up: a sign-in that needed setup ends with its `AccountSetupRequiredError` without asking OpenKey again, and `finishSetup()` resolves `false`. A signed-in session keeps working.
+
+  Details: TC-4600
+
+### Patch Changes
+
+- Updated dependencies [3f4ef10]
+- Updated dependencies [a07a360]
+- Updated dependencies [a07a360]
+  - @tinycloud/sdk-services@3.21.0
+  - @tinycloud/sdk-core@3.21.0
+  - @tinycloud/share-sdk@1.8.0
+  - @tinycloud/replica@0.4.11
+
+## 3.20.0
+
+### Minor Changes
+
+- fc157ea: Encryption makes fewer node requests and spends less time in base64.
+
+  Encrypt reads the key or network descriptor from the node rather than reusing a descriptor from a previous write. Concurrent writes to the same destination can share a pending read. Authenticated named-key reads (seeded keys and `ensureKey: true`) refuse blocked keys. The unauthenticated deterministic-key endpoint still does not reveal key state. `ensureKey: true` still creates a missing key. The public `discoverNetwork` always reads the node.
+
+  `EncryptionService.decryptEnvelope` can reuse an active network descriptor for up to 5 minutes. A failed operation or a newer envelope key version makes it read again. Set `descriptorCacheTtlMs` on `EncryptionService` to change the lifetime; `0` turns the cache off. `clearDescriptorCache()` clears stored network descriptors or detaches pending named-key reads. Nothing is persisted.
+
+  `NamedKeyClient.decryptMany` runs up to 8 decrypts at once instead of one at a time. Results keep the input order, and one failure still never stops the others. Pass `{ concurrency }` as the second argument to change the limit.
+
+  `base64Encode` and `base64Decode` use the platform's native base64 (`Buffer` on Node and Bun, `btoa`/`atob` in browsers) and return exactly what they returned before, including for non-canonical input.
+
+  Details: TC-1441
+
+### Patch Changes
+
+- Updated dependencies [fc157ea]
+- Updated dependencies [c518f6d]
+- Updated dependencies [089d081]
+  - @tinycloud/sdk-services@3.20.0
+  - @tinycloud/sdk-core@3.20.0
+  - @tinycloud/replica@0.4.10
+
+## 3.19.3
+
+### Patch Changes
+
+- 8e00079: A caller can learn whether an operation reached the node with a signed data invocation the node accepted. `TinyCloudNodeConfig.onAcceptedInvocation` is called, with no arguments, for each successful signed `/invoke` request; no credential or response body is passed. `invokeOperation` takes `acceptedNodeInvocation` on its optional metrics object: when the caller sets it to `false`, the operation sets it to `true` only if the result is `ok` and the node accepted a signed invocation during the call. The hosted MCP uses this to count only real use, not a refused or local-only call, as activity.
+
+  Details: TC-3617
+
+## 3.19.2
+
+### Patch Changes
+
+- Updated dependencies [77c3305]
+  - @tinycloud/sdk-services@3.19.2
+  - @tinycloud/replica@0.4.9
+  - @tinycloud/sdk-core@3.19.2
+
+## 3.18.1
+
+### Patch Changes
+
+- Updated dependencies [03d49fe]
+  - @tinycloud/share-sdk@1.7.0
+  - @tinycloud/sdk-core@3.18.1
+
 ## 3.18.0
 
 ### Minor Changes

@@ -11,7 +11,12 @@ export {
   type SessionRestoreStatus,
 } from "./modules/tcw";
 export type { TinyCloudUI, UiConfig, UiPosition } from "./ui";
-export type { RegistryPublishOutcome } from "./registry-publish";
+export type {
+  OwnerRegistryRecordState,
+  RegistryClearOutcome,
+  RegistryPublishOutcome,
+  RegistryRepairOutcome,
+} from "./registry-publish";
 export {
   establishOpenKeySession,
   type EstablishOpenKeySessionOptions,

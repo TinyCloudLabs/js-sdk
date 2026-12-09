@@ -185,6 +185,8 @@ describe("ShareRoot.signBearerLink", () => {
     expect(verified.payload.prf).toEqual([root.cid]);
     expect(verified.payload.att).toEqual({ [`${APPLICATIONS}/kv/${LINK_PATH}`]: { "tinycloud.kv/get": [{}] } });
     expect(verified.payload.exp).toBeLessThanOrEqual(Math.floor(root.expiresAt.getTime() / 1000));
+    // Terminal (TC-4600): the Node refuses any delegation whose parent is this link.
+    expect(verified.payload.fct).toEqual([{ "xyz.tinycloud.policy/delegationMode": "terminal" }]);
   });
 
   it("refuses links outside the prefix, beyond the root, beyond 30 days, or after expiry", async () => {

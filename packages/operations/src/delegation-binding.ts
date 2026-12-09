@@ -13,6 +13,7 @@ import type {
 } from "@tinycloud/node-sdk";
 
 import { DelegationRequestBindingSchema } from "./artifacts.js";
+import { liveStoredLease } from "./profile.js";
 import { delegationWithinRequest, type OperationSpaceResolver } from "./authority.js";
 import { DELEGATION_CID_PATTERN, STORED_GRANT_SKIP_REASONS, type OperationWarning, type StoredGrantSkipReason } from "./contract.js";
 import {
@@ -496,7 +497,11 @@ async function assess(
   const kind = storedDelegationKind(entry);
   const delegation = normalizeStoredDelegation(entry);
   if (kind === "refused" || delegation === undefined) return skipped("malformed");
-  if (delegation.expiry.getTime() <= Date.now()) return NOT_REPLAYED;
+  // Past its signed end, a grant stored with an owner renewal lease is replayed only through the node's verified
+  // renewal (TC-4600); an ended or missing lease leaves it expired.
+  const renewing = delegation.expiry.getTime() <= Date.now();
+  const lease = renewing && mode.activate ? liveStoredLease(entry as object)?.authorization : undefined;
+  if (renewing && lease === undefined) return NOT_REPLAYED;
   if (kind === "other") return skipped("proof_missing");
   const limit = replayLimit(entry);
   if (limit === undefined) return skipped("unbound");
@@ -512,6 +517,7 @@ async function assess(
   try {
     const installed = await nodeSdk.activateValidatedRuntimeDelegation(node, toActivate, {
       host: options.host,
+      ...(lease === undefined ? {} : { renewal: { leaseAuthorization: lease } }),
       authorize: (effective) => {
         verifyCompactProof(toActivate);
         outsideRequest = !delegationWithinRequest(limit, effective, options.resolveSpace);
@@ -527,6 +533,8 @@ async function assess(
   } catch (error) {
     if (routingFailure(error)) throw error;
     if (outsideRequest) return skipped("outside_request");
+    // A renewal that ended, was stopped or cannot be verified here is routine expiry, not a broken grant.
+    if (renewing && rejectionReason(error) === "expired") return NOT_REPLAYED;
     if (effectivePermissions !== undefined && !mode.activate) {
       return { status: "verified", cid: delegation.cid, effectivePermissions, expiry: delegation.expiry };
     }

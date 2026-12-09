@@ -1,6 +1,7 @@
 import { defer } from './defer.js';
 import type { TinyCloudNode } from '@tinycloud/node-sdk';
 import { CourierError, unwrap, isNotFoundError, isPreconditionError, isTransientError, type ResultLike } from './errors.js';
+import { canonicalJson } from './canonical.js';
 
 /** `DelegatedAccess.path` reflects only the first grant entry — always pass full keys (TC-708). */
 const FULL = { prefix: '' };
@@ -54,30 +55,100 @@ function putEtag(res: KVResponse<void> | undefined): string | null {
   return typeof etag === 'string' ? etag : null;
 }
 
-/** Create-only put; throws CourierError('conflict') on 412. */
-export async function putCreate(kv: KV, key: string, value: unknown): Promise<string | null> {
-  const r = (await kv.put(key, value, { ...FULL, ifNoneMatch: '*' })) as ResultLike<KVResponse<void>>;
+/** `retry: false` leaves a transient failure to the caller (the watcher's own state has its own recovery protocol). */
+export interface WriteOptions { retry?: boolean }
+
+/** Bounded transient write retry: attempts in all, and the backoff base (jittered, doubling). Tests shorten `baseMs`. */
+export const writeRetry = { attempts: 3, baseMs: 750, jitterMs: 250 };
+
+/** A node blip or network failure where the write's outcome is unknown: any 5xx, a reachability code, or `fetch failed`. */
+function transientWrite(error: unknown): boolean {
+  if (isTransientError(error)) return true;
+  for (let current = error, depth = 0; current && typeof current === 'object' && depth < 4; current = (current as { cause?: unknown }).cause, depth++) {
+    if (current instanceof Error && current.message === 'fetch failed') return true;
+  }
+  return false;
+}
+
+function backoff(attempt: number): Promise<void> {
+  return nap(writeRetry.baseMs * 2 ** (attempt - 1) + Math.floor(Math.random() * writeRetry.jitterMs));
+}
+
+/** The value as the node stores and returns it: JSON text, so `undefined` members are gone. */
+function storedForm(value: unknown): string {
+  return canonicalJson(value === undefined ? null : JSON.parse(JSON.stringify(value)));
+}
+
+/** One write attempt: the result, or a transient failure (thrown or returned) whose outcome is unknown. */
+async function attemptPut(kv: KV, key: string, value: unknown, options: Record<string, unknown>): Promise<{ r: ResultLike<KVResponse<void>> } | { unknown: unknown }> {
   try {
-    return putEtag(unwrap(r, `put ${key}`));
-  } catch (e) {
-    if (e instanceof CourierError && r.ok === false && isPreconditionError(r.error)) {
-      throw new CourierError('conflict', `${key} already exists (create-only write)`);
-    }
-    throw e;
+    const r = (await kv.put(key, value, { ...FULL, ...options })) as ResultLike<KVResponse<void>>;
+    if (r && typeof r === 'object' && r.ok === false && transientWrite(r.error)) return { unknown: r.error };
+    return { r };
+  } catch (error) {
+    if (transientWrite(error)) return { unknown: error };
+    throw error;
   }
 }
 
-/** Conditional put for updates. Throws CourierError('conflict') on 412. */
-export async function putMatch(kv: KV, key: string, value: unknown, etag: string): Promise<string | null> {
-  const r = (await kv.put(key, value, { ...FULL, ifMatch: etag })) as ResultLike<KVResponse<void>>;
-  try {
-    return putEtag(unwrap(r, `put ${key}`));
-  } catch (e) {
-    if (e instanceof CourierError && r.ok === false && isPreconditionError(r.error)) {
-      throw new CourierError('conflict', `${key} changed under us; re-read and retry`);
+/**
+ * A conditional write with a bounded retry on transient failures. A failure may have landed (only the reply was lost), so
+ * before any retry the key is read back: `probe` says whether our write is already there (done, with its etag), whether the
+ * precondition still holds (retry), or whether someone else's write is there (conflict). Never a blind second write.
+ */
+async function conditionalPut(kv: KV, key: string, value: unknown, condition: Record<string, unknown>, options: WriteOptions,
+  probe: (got: { value: unknown; etag: string | null } | undefined) => { done: string | null } | 'retry' | 'conflict', conflict: () => CourierError): Promise<string | null> {
+  const tries = options.retry === false ? 1 : writeRetry.attempts;
+  let failure: unknown;
+  for (let attempt = 1; attempt <= tries; attempt++) {
+    if (failure !== undefined) {
+      await backoff(attempt - 1);
+      let got: { value: unknown; etag: string | null } | undefined;
+      try { got = await getJson<unknown>(kv, key); } catch (error) {
+        if (!transientWrite(error)) throw error;
+        continue; // still unknown: read back again before writing
+      }
+      const verdict = probe(got);
+      if (verdict === 'conflict') throw conflict();
+      if (verdict !== 'retry') return verdict.done;
     }
-    throw e;
+    const outcome = await attemptPut(kv, key, value, condition);
+    if ('unknown' in outcome) { failure = outcome.unknown; continue; }
+    const { r } = outcome;
+    try {
+      return putEtag(unwrap(r, `put ${key}`));
+    } catch (e) {
+      if (e instanceof CourierError && r.ok === false && isPreconditionError(r.error)) {
+        // A 412 after a lost reply can be our own earlier write: the read-back decides.
+        if (failure !== undefined) {
+          const verdict = probe(await getJson<unknown>(kv, key));
+          if (verdict !== 'retry' && verdict !== 'conflict') return verdict.done;
+        }
+        throw conflict();
+      }
+      throw e;
+    }
   }
+  if (failure instanceof Error) throw failure;
+  return unwrap({ ok: false, error: failure as ResultLike<unknown>['error'] }, `put ${key}`) as never;
+}
+
+/** Create-only put; throws CourierError('conflict') on 412. Transient failures are retried after a read-back (see conditionalPut). */
+export async function putCreate(kv: KV, key: string, value: unknown, options: WriteOptions = {}): Promise<string | null> {
+  // Only computed if a read-back is needed.
+  const mine = () => storedForm(value);
+  return conditionalPut(kv, key, value, { ifNoneMatch: '*' }, options,
+    got => got === undefined ? 'retry' : storedForm(got.value) === mine() ? { done: got.etag } : 'conflict',
+    () => new CourierError('conflict', `${key} already exists (create-only write)`));
+}
+
+/** Conditional put for updates. Throws CourierError('conflict') on 412. Transient failures are retried after a read-back. */
+export async function putMatch(kv: KV, key: string, value: unknown, etag: string, options: WriteOptions = {}): Promise<string | null> {
+  const mine = () => storedForm(value);
+  return conditionalPut(kv, key, value, { ifMatch: etag }, options,
+    // Gone or unchanged: write again and let the node's own precondition decide (a 412 then reads back once more).
+    got => got === undefined || got.etag === etag ? 'retry' : storedForm(got.value) === mine() ? { done: got.etag } : 'conflict',
+    () => new CourierError('conflict', `${key} changed under us; re-read and retry`));
 }
 
 export async function getJson<T>(kv: KV, key: string): Promise<{ value: T; etag: string | null } | undefined> {
@@ -94,7 +165,7 @@ export async function getJson<T>(kv: KV, key: string): Promise<{ value: T; etag:
  */
 const BATCH_TOTAL_BYTES = 32 * 1024 * 1024;
 const ENTRY_VALUE_BYTES = 2 * 1024 * 1024;
-const TASK_VALUE_BYTES = 8 * 1024 * 1024;
+export const TASK_VALUE_BYTES = 8 * 1024 * 1024;
 const isTaskKey = (key: string) => /\/task\/[^/]+\.json$/.test(key);
 
 /** A key read as `getJson` reads it: the value and its etag, or undefined if the key is missing. */
@@ -185,9 +256,22 @@ export async function listAll(kv: KV, prefix: string): Promise<string[]> {
   return data?.keys ?? [];
 }
 
+/** Delete, retrying transient failures. Not found after a failed attempt means that attempt landed. */
 export async function del(kv: KV, key: string): Promise<void> {
-  const r = (await kv.delete(key, FULL)) as ResultLike<unknown>;
-  unwrap(r, `del ${key}`);
+  let failed = false;
+  for (let attempt = 1; ; attempt++) {
+    let r: ResultLike<unknown>;
+    try { r = (await kv.delete(key, FULL)) as ResultLike<unknown>; } catch (error) {
+      if (!transientWrite(error) || attempt >= writeRetry.attempts) throw error;
+      failed = true; await backoff(attempt); continue;
+    }
+    if (r && typeof r === 'object' && r.ok === false) {
+      if (failed && isNotFoundError(r.error)) return;
+      if (transientWrite(r.error) && attempt < writeRetry.attempts) { failed = true; await backoff(attempt); continue; }
+    }
+    unwrap(r, `del ${key}`);
+    return;
+  }
 }
 
 /**
@@ -206,8 +290,16 @@ export async function deleteAll(kv: KV, prefix: string, passes = 64): Promise<bo
   return false;
 }
 
-/** Unconditional put, for single-writer copies such as `me/mirror/` tasks. */
+/** Unconditional put, for single-writer copies such as `me/mirror/` tasks. Idempotent, so transient failures are retried. */
 export async function putOverwrite(kv: KV, key: string, value: unknown): Promise<void> {
-  const r = (await kv.put(key, value, FULL)) as ResultLike<KVResponse<void>>;
-  unwrap(r, `put ${key}`);
+  for (let attempt = 1; ; attempt++) {
+    const outcome = await attemptPut(kv, key, value, {});
+    if ('unknown' in outcome) {
+      if (attempt < writeRetry.attempts) { await backoff(attempt); continue; }
+      if (outcome.unknown instanceof Error) throw outcome.unknown;
+      unwrap({ ok: false, error: outcome.unknown as ResultLike<unknown>['error'] }, `put ${key}`);
+    }
+    unwrap((outcome as { r: ResultLike<KVResponse<void>> }).r, `put ${key}`);
+    return;
+  }
 }

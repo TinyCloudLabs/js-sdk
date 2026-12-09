@@ -47,7 +47,7 @@ export interface ResultLike<T> {
   error?: { code?: unknown; message?: string; status?: unknown; meta?: { status?: unknown } };
 }
 
-const TRANSIENT_CODES = ['NETWORK_ERROR', 'ECONNRESET', 'ETIMEDOUT'];
+const TRANSIENT_CODES = ['NETWORK_ERROR', 'ECONNRESET', 'ETIMEDOUT', 'NODE_NOT_RESPONDING'];
 
 /** Reads one structured field. Message text is never parsed: keys and messages can contain any digits. */
 function fieldOf(source: unknown, name: string): unknown {
@@ -76,7 +76,7 @@ export function isNotFoundError(error: unknown): boolean {
   return fieldOf(error, 'code') === 'KV_NOT_FOUND' || httpStatuses(error).includes(404);
 }
 
-/** Node-side or network failure worth a bounded retry on an idempotent read: any 5xx, or a network code. */
+/** Node-side or network failure worth a bounded retry on an idempotent read: any 5xx, or a network or node reachability code. */
 export function isTransientError(error: unknown): boolean {
   if (httpStatuses(error).some((s) => s >= 500 && s <= 599)) return true;
   const code = fieldOf(error, 'code');

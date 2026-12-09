@@ -9,6 +9,7 @@ import { buildMessage } from '../dist/a2a.js';
 import { k, PREFIX, stateKeys } from '../dist/keys.js';
 import { cmdPause, cmdResume } from '../dist/pause.js';
 import { parseArgs } from '../dist/args.js';
+import { writeRetry } from '../dist/store.js';
 
 const JULIE = 'did:key:z6MkJuLie';
 
@@ -37,7 +38,8 @@ function memoryKv() {
       return { ok: true, data: { data: undefined, headers: { etag } } };
     },
     async delete(key) {
-      if (kv.failDelete === key) { kv.failDelete = undefined; return { ok: false, error: { status: 503, message: 'down' } }; }
+      // An outage outlasting the store's bounded transient retry (TC-4598).
+      if (kv.failDelete === key) { if (--kv.failDeleteTimes <= 0) kv.failDelete = undefined; return { ok: false, error: { status: 503, message: 'down' } }; }
       rows.delete(key);
       return { ok: true, data: undefined };
     },
@@ -100,7 +102,7 @@ test('a thread a human paused before the upgrade stays paused under the upgraded
   assert.deepEqual(await watchOnce(selfKv, bobKv), [], 'after a restart it is still paused');
 });
 
-test('`courier resume` of a thread paused before the upgrade resumes it for good, with one inform', async () => {
+test('`courier resume` of a thread paused before the upgrade resumes it for good, with one inform', async (t) => {
   const selfKv = memoryKv();
   const bobKv = memoryKv();
   const thread = ulid();
@@ -108,7 +110,8 @@ test('`courier resume` of a thread paused before the upgrade resumes it for good
   const args = parseArgs(['bob', thread]);
   // The resume is interrupted while removing the markers: a retry must not copy the shared marker back without the
   // saved resume inform id (that would post a second inform).
-  selfKv.failDelete = k.paused('bob', thread);
+  selfKv.failDelete = k.paused('bob', thread); selfKv.failDeleteTimes = writeRetry.attempts;
+  const saved = { ...writeRetry }; Object.assign(writeRetry, { baseMs: 1, jitterMs: 0 }); t.after(() => Object.assign(writeRetry, saved));
   await assert.rejects(quiet(() => cmdResume(args, deps(selfKv))));
   await quiet(() => cmdResume(args, deps(selfKv)));
   await quiet(() => cmdResume(args, deps(selfKv)));

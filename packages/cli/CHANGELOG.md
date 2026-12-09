@@ -1,5 +1,189 @@
 # @tinycloud/cli
 
+## 1.16.0
+
+### Minor Changes
+
+- 8ff062f: Deliver owner direct messages in `tc feed watch` even if an agent has never published a card. Direct messages appear as `direct_message` events keyed by `messageId`; a matching card copy is not delivered again.
+
+  Details: TC-4632
+
+### Patch Changes
+
+- Updated dependencies [8ff062f]
+  - @tinycloud/sdk-services@3.21.1
+  - @tinycloud/node-sdk@3.21.1
+  - @tinycloud/operations@0.11.1
+  - @tinycloud/sdk-core@3.21.1
+
+## 1.15.0
+
+### Minor Changes
+
+- 4a61f6e: OpenKey sign-ins now ask for a 90-day renewal lease by default (was 30 days). Before, a sign-in with `--expiry 30d` asked for no renewal at all, because the 30-day lease was not longer than the grant; it now asks for the 90-day lease. `--renew` accepts up to 365 days (OpenKey's one-year limit; was 90 days). A sign-in that asks for encryption or secrets permissions still asks for no renewal by default, and a `--renew` beside it may be at most 30 days; anything longer is refused with `INVALID_RENEW` (exit 2).
+
+  `tinycloud onboard` asks for the same 90-day lease, including with `--expiry 30d`, which used to ask for no renewal. `onboard --with courier` (alone, or with `apps` or `feed`) is accepted: it adds no permissions to the onboarding approval (`courier` alone asks for the default `apps` scope), and after onboarding it prints the next step, `tinycloud courier init --request`, on stderr and as `next` in the JSON result. Courier's access still comes only from the owner's own approval through `courier init`.
+
+  Details: TC-4513, TC-4597, TC-4598
+
+- a07a360: Grants last longer and renew on their own, while secrets stay short and renew only when the owner asks.
+  - **Renewal leases on vault and secrets grants go to the end-to-end origin.** `admitOwnerRenewalLease` decided the origin from the lease, which only names the grant it renews (`urn:cid:...`), so a lease on a vault or secrets grant was admitted on `node.tinycloud.xyz`. It now decides from the renewed grant, and such a lease is checked and admitted only on `tee.node.tinycloud.xyz`.
+  - **Scoped grants keep their renewal lease.** `tinycloud.auth.import` accepts an optional `renewal` (the owner lease OpenKey returns), checks that the owner signed it for exactly the imported grant, and stores it with the grant in `additional-delegations.json`. While the grant's signed term lasts nothing changes. Past it, replay installs the grant only until the end the node verifiably renewed it to (`activateValidatedRuntimeDelegation(..., { renewal })`, node-sdk `renewedRuntimeDelegationExpiry`); an ended or stopped renewal leaves the grant expired, not reported as broken. Installing a CACAO grant past its signed end needs a runtime that implements the new optional `verifySessionGrantForRenewal`; until `TinyCloudNode` does, such a grant is treated as expired.
+  - **Hosted MCP per-tool grants last 30 days and renew.** `TC_MCP_DELEGATION_EXPIRY` now defaults to `30d` (production too), and a per-tool approval that reaches no secrets or decryption is signed as standing access with the 90-day lease, so OpenKey starts its renewal box ticked. The approved lease is admitted at the node and stored with the grant. A per-tool approval that reaches secrets or decryption (an encryption entry, or any entry in a `secrets` space, such as `tinycloud_secrets_get`) asks for `TC_MCP_SECRET_DELEGATION_EXPIRY` (new, default `1h`, at most `7d`) with no lease and no purpose; a lease its owner adds anyway is refused if longer than 30 days. A pending approval opened with the old ask is asked again.
+  - **`tc auth login --manifest` lasts 7 days and renews.** Without `--expiry` a manifest sign-in asks for 7 days (was 1 hour) and the default 90-day lease. A leased sign-in that asks for no encryption or secrets is now signed as standing access, so OpenKey starts its renewal box ticked; beside encryption or secrets it stays a task with no default lease, and a named `--renew` is at most 30 days. A manifest that still asks for encryption (other than `builtin:share-publishing`'s Share decrypt) asks for 1 hour. `--device` sign-ins are unchanged (30 days, no renewal).
+  - **A manifest's secrets are requested on their own.** `tc auth login --manifest` leaves the manifest's `secrets` block out of the sign-in and says how to ask for it, so one secret no longer makes the whole sign-in short and unrenewed. `tc auth request --grant --manifest <m> --secrets-only` asks for just that block. A `tc auth request --grant` that reaches secrets lasts 1 hour unless `--expiry` names longer, at most 7 days. The new `--renew <duration>` (approval links only; at most 30 days beside encryption or secrets) asks for a renewal lease, which is stored with the grant. Encryption entries in a manifest's `permissions`, such as Share publishing's `share/` decrypt, are not secrets and stay with the sign-in.
+  - **OpenKey account setup's Skip is not a failure.** When `@openkey/sdk`'s `setupAccount` resolves `{ outcome: "skipped" }`, the Web SDK treats it like an owner who did not set the account up: a sign-in that needed setup ends with its `AccountSetupRequiredError` without asking OpenKey again, and `finishSetup()` resolves `false`. A signed-in session keeps working.
+
+  Details: TC-4600
+
+- a07a360: Anyone-with-the-link shares can no longer be passed on by the people who receive them. The delegation inside every native link (`createNativeShare`, `tc share publish --to anyone`) and every share-root link (`ShareRoot.signBearerLink`, `publishRootBearerLink`) now carries the node's terminal marker, so the node refuses any delegation made from the link's key. `createNativeShare` refuses a sharing service that returns a link delegation without it. Links still last 7 days by default and are not renewed.
+
+  `SharingService.generate({ allowSubDelegation: false })` no longer fails when the session's own authority does not cover the share (for example a share that outlives the session). It asks `onRootDelegationNeeded` for the owner's root to a one-use key, and that key signs the share key a terminal delegation; the one-use key never goes into the link. Without client-side signing (`createDelegationWasm`) it still fails with `PERMISSION_DENIED`.
+
+  A sharer can opt in to renewing a link share. `tc share publish --renew <duration>` (at most `30d`, and longer than the share's lifetime; anyone links only) records a renewal window that counts from publication. `tc share renew <id>` then issues a fresh link to the same file from the sharer's own signed-in authority, ending no later than the window (by default it lasts as long as the first link did; `--expires` picks another end inside the window). The old link is unchanged and still ends at its own expiry; the new link is a separate share in sender history and is revoked on its own. Shares without `--renew`, revoked shares and addressed shares are refused (`SHARE_NOT_RENEWABLE`), and an end past the window is refused (`INVALID_RENEW`, exit 2). In the SDK: `SharePublishOptions.renewMs`, `PublishedShareMetadata.renewal`, `SenderShareRecord.renewal` and `renewedFrom`, `shareRenewalWindow`, `planShareRenewal`, `renewNativeShare`, `ShareRenewalError`, `SHARE_RENEWAL_MAX_MS`, `TERMINAL_DELEGATION_FACT` and `isTerminalDelegation`.
+
+  Details: TC-4600
+
+### Patch Changes
+
+- e8bb910: A named `--renew` of more than 30 days is now refused with `INVALID_RENEW` (exit 2), before OpenKey is asked, beside every grant OpenKey holds to its 30-day cap: secrets in any space (including the whole vault and a secrets space read as a whole), decryption of one secret, a share key, an app key or a whole network, and the other encryption operations OpenKey treats the same way. Until now the CLI recognised only part of that set, so a request such as `--renew 90d` on a secrets grant went to OpenKey and was refused there in the browser while the CLI kept waiting. Anything the CLI already treated as sensitive (any encryption permission, anything in a secrets space) still is, so the CLI is only ever stricter than OpenKey. Grants neither rule covers (the default 90 days, up to 365 days) are unchanged, and a sign-in for such a grant still asks for no renewal unless `--renew` names one.
+
+  When the owner declines an approval request in OpenKey, the command now stops with `APPROVAL_REQUEST_DECLINED` (exit 5), says the owner declined and nothing was shared, and clears the saved request. It was reported as `APPROVAL_REQUEST_EXPIRED` (exit 3).
+
+  Details: TC-4599
+
+- Updated dependencies [3f4ef10]
+- Updated dependencies [a07a360]
+- Updated dependencies [a07a360]
+  - @tinycloud/sdk-services@3.21.0
+  - @tinycloud/sdk-core@3.21.0
+  - @tinycloud/node-sdk@3.21.0
+  - @tinycloud/operations@0.11.0
+  - @tinycloud/share-sdk@1.8.0
+
+## 1.14.0
+
+### Minor Changes
+
+- 9c70976: Rename local node binary lookup/install to `tinycloud-node`, add `tinycloud setup` zero-config local node onboarding, `tinycloud node` lifecycle/service/remote/tray subcommands, and lightweight Linux/macOS tray helpers.
+
+  Details: TC-1441
+
+- 05c4871: `feed publish` now checks the payload after it publishes a card and reports what Home will not draw as intended, as warnings on stderr and in a `warnings` list in the JSON (the card is published either way): a page card without `payload.page.image` or `payload.page.questions` (Home shows a plain card), a top-level field that was dropped, a `payload.priority` outside 0-5, an unknown `payload.render`, and a decision with no `payload.brief`. A card that fails the outer schema is refused with each failing field and its reason. New `feed withdraw --card <cardId>` publishes a closed, expired revision of the card, so Home moves it out of the live feed to Expired and stops asking for an answer (earlier revisions stay readable); `feed publish --supersedes <cardId>` publishes a corrected card and withdraws the old one in one step.
+
+  Details: TC-4107
+
+- c8ad61f: `tinycloud watch` sends credential expiry milestones only to its sink (stdout, `--runner` or `--webhook`) and no longer publishes a Feed warning card at the 24-hour milestone. Each milestone event still carries a `reauthCommand` hint, and `--agent` now only selects the feed source.
+
+  `tinycloud watch --install-service` is the recommended background service per profile or agent. With `--agent`, install now prints the `feed watch --uninstall-service` command on stderr when a `feed watch` service for the same profile and agent is still installed, because both would deliver the same responses. When an agent's `feed-<agent>.sqlite` ledger only has deliveries for other recipients, `watch` now says on stderr to pass the same `--recipient`, without printing recipient IDs. `tinycloud feed watch` is unchanged and remains a single-agent alias.
+
+  Details: TC-4557
+
+### Patch Changes
+
+- c518f6d: Feed cards can mark a choice as editable with `choices[].edit` (`prefill`, `maxLength`, `placeholder`), or with `payload.edit` naming the choice. `feed publish` keeps these settings instead of dropping them, an answer to an editable choice carries the edited `text` alongside `choiceId`, and edited text longer than the choice allows (at most 10,000 characters) is refused when the answer is saved. `feed watch` already passes `text` to runners and webhooks. A stored card whose edit settings are malformed (from an older SDK or a raw write) still reads in card history: only writes refuse it, and readers treat that choice as not editable.
+
+  Details: TC-2205
+
+## 1.13.1
+
+### Patch Changes
+
+- e181715: Bundles Courier 0.10.1: renewal no longer stops silently on a stale pairing marker.
+
+  Details: TC-4531
+
+## 1.13.0
+
+### Minor Changes
+
+- 01d6a21: Add unified `tinycloud watch` profile watcher and background service daemon covering `feed`, `courier`, and `auth` event sources through a single versioned event envelope, durable metadata-only SQLite ledger, and shared stdout, runner, or signed webhook sink.
+  - `tinycloud watch` auto-includes configured sources when `--sources` is omitted (`auth` when the profile is configured, `feed` when `--agent` is provided, and `courier` when `$COURIER_HOME` / `~/.courier` or `--courier-home` is initialized) and fails fast with setup guidance when an unconfigured source is explicitly requested.
+  - `auth` monitors local session renewal ceilings (`renewsUntil`) and delegation expirations read-only on startup and every 15 minutes, emitting deduplicated `24h` (skipped when initial lifetime is under 24 hours), `2h`, and `expired` milestones, and optionally publishing a metadata-only `information` warning card to the agent's Feed on the `24h` milestone when Feed output is configured and authorized.
+  - `courier` runs `@tinycloud/courier`'s read-only event stream (`watchCourierEvents` with `notifyOnly: true`) in its own `$COURIER_HOME` trust domain and emits metadata-only event summaries without spawning nested wake commands or copying message bodies.
+  - `tinycloud watch --install-service` / `--uninstall-service` / `--service-status` installs and manages `systemd --user` (`tinycloud-watch-<name>.service`) or `launchd` (`xyz.tinycloud.watch.<name>`) daemons with hardened `0600`/`0700` state and log files. On first run for an agent, `feed` performs a one-time non-destructive import of delivered/unconfirmed rows from any legacy `feed-<agent>.sqlite` ledger to prevent duplicate redeliveries across cutover while keeping `tinycloud feed watch` backwards-compatible.
+
+  Details: TC-2205
+
+### Patch Changes
+
+- 8d747c6: Stream-filter `knowledge list` across pages past 10k non-knowledge keys, add a cursor-cycle guard and registry prefix fallback when truncated, and always warn on `stderr` when truncated.
+
+  Details: TC-4506
+
+- c51ed1a: Defer resumed approval-link display until OpenKey confirms the request is still open (`202`), add self-contained rerun hints for exit-3 approval errors and `--with`/`--expiry` echo support, and recover unrestorable sessions in `tinycloud onboard`.
+
+  Details: TC-4507
+
+- Updated dependencies [8d747c6]
+  - @tinycloud/operations@0.10.5
+
+## 1.12.1
+
+### Patch Changes
+
+- 472467f: `tinycloud feed connect` works again. A sign-in manifest path like `feed/` is now prefixed with the app id as `xyz.tinycloud.tinychat/feed/` (the SDK's rule, `<app id>/<path>`). 1.12.0 put the app id after the path's first segment (`feed/xyz.tinycloud.tinychat/`), so the owner's grant didn't cover the databases `feed connect` writes and it failed with `PERMISSION_DENIED` (HTTP 401, `tinycloud.sql/schema`). The same rule applies to every other path in an app manifest that doesn't set `skipPrefix`, and `tinycloud manifest resolve` prints those same paths. Its SQL database list now names each `tinycloud.sql` path that ends without a slash. An empty `app_id` is refused.
+
+  Upgrading: a manifest that spelled a nested path as `service-folder/path` and relied on the app id landing after the first segment must now write the full path with `skipPrefix: true`. A path of `feed/` or `home_feed` needs no change.
+
+  Details: TC-4514
+
+## 1.12.0
+
+### Minor Changes
+
+- 96f3a69: Add signed webhook delivery (`--webhook`, `--webhook-secret-file`, `--webhook-format standard|openbot`) and idempotent post-delivery acknowledgement (`--auto-ack`) to `tinycloud feed watch`.
+
+  `--webhook` posts `{ type: "tinycloud.feed.response", occurredAt, data }` over HTTPS (or local loopback HTTP), reads the HMAC signing secret from a regular UTF-8 file (never from command-line arguments), supports Standard Webhooks (`webhook-id`, `webhook-timestamp`, `webhook-signature` with `whsec_` or plain UTF-8 secrets) and OpenBot (`x-openbot-timestamp`, `x-openbot-delivery-id`, `x-openbot-signature`) signing headers, rejects redirects and embedded URL credentials, enforces a 15-second request timeout, and confirms delivery only on HTTP 2xx so unconfirmed deliveries keep at-most-once handoff semantics.
+
+  `--auto-ack` records an `acknowledged` handling receipt with deterministic `auto-ack:<recipient>:<responseId>` identity only after delivery confirms, pre-checking existing handling rows to stay idempotent across retries and logging only safe metadata if a transient handling write fails.
+
+  Details: TC-2205
+
+- 77c3305: Add systemd user and launchd background service supervision to `tinycloud feed watch` and add bounded retry backoff and startup catch-up resilience to `listenFeedResponses`.
+
+  Details: TC-2205
+
+### Patch Changes
+
+- Updated dependencies [77c3305]
+  - @tinycloud/sdk-services@3.19.2
+  - @tinycloud/node-sdk@3.19.2
+  - @tinycloud/operations@0.10.4
+  - @tinycloud/sdk-core@3.19.2
+
+## 1.11.0
+
+### Minor Changes
+
+- 7a7a7b8: The CLI updates itself. After a command, it installs a newer patch or minor release of your channel in the background, once your CLI has seen that release on your channel for 6 hours and it passes the provenance and npm signature checks; your next command uses it. Major releases are never installed automatically. A new major release gets a notice only. Turn it off with `TC_NO_AUTO_UPDATE=1` or `"autoUpdate": false` in `~/.tinycloud/config.json`; it is off when `CI` is set to anything but `false` or `0`.
+
+  `tinycloud upgrade` checks provenance and npm signatures, installs the exact version next to the current one and switches only after the new version runs. `--to <version>` switches to an exact version and pauses automatic updates. Outside a terminal it needs `--yes`. Exit codes: 12 refused, 13 failed (the previous version runs), 14 failed and not restored.
+
+  Versions live in `~/.tinycloud/versions`. To uninstall, run `npm uninstall -g @tinycloud/cli` (or `bun remove -g @tinycloud/cli`), then delete `~/.tinycloud/versions`. The standalone `courier` (`npm i -g @tinycloud/courier`) isn't updated this way; reinstall it by hand.
+
+  Details: TC-4276
+
+### Patch Changes
+
+- 7a7a7b8: `account apps list --live` and `account spaces list --live` no longer refuse with `ACCOUNT_ACCESS_REQUIRED` after a normal `tinycloud onboard`. They check only what the live read uses, kv get and list on the `account` space's `applications/` or `spaces/`, which onboarding already grants. The refusal text no longer says a session holds only the `default` space when it lacks those abilities. No grant changes.
+
+  Details: TC-4437
+
+- 7a7a7b8: On Node 20, a command that succeeds exits 0 when stopping live replication takes more than 3 seconds, with no `Promise.withResolvers is not a function` error.
+
+  Details: TC-4279
+
+- 7a7a7b8: When a newer version is available, the CLI says so after a command succeeds in a terminal. It checks the npm registry at most once a day in the background, so no command waits for it. The notice appears on the next successful command, never on the one that ran the check. Beta installs are told about a newer stable release too. `--quiet`, `--json` and `tinycloud courier` never show it. Set `TC_NO_AUTO_UPDATE=1` to turn the check off; it's also off when `CI` is set to anything but `false` or `0`.
+
+  Details: TC-2769
+
+- Updated dependencies [03d49fe]
+  - @tinycloud/share-sdk@1.7.0
+  - @tinycloud/node-sdk@3.18.1
+  - @tinycloud/sdk-core@3.18.1
+  - @tinycloud/operations@0.10.3
+
 ## 1.10.0
 
 ### Minor Changes

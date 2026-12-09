@@ -35,6 +35,7 @@ const { acquireApprovalRequest } = await import("../auth/approval-request.js");
 const { DEFAULT_RENEWAL_LEASE_SECONDS } = await import("../auth/renewal-lease.js");
 
 const THIRTY_DAYS = 30 * 86_400;
+const NINETY_DAYS = 90 * 86_400;
 const wasm = new NodeWasmBindings();
 const wallet = new PrivateKeySigner("6c8f0d4e2b1a39577e2d94c1b0a8f3e6d5c4b3a291807f6e5d4c3b2a19087f6e");
 const ownerDid = `did:pkh:eip155:1:${await wallet.getAddress()}`;
@@ -115,12 +116,12 @@ afterAll(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-test("onboard asks with the renewal box ticked: the signed request is standing and asks a 30-day lease", async () => {
+test("onboard asks with the renewal box ticked: the signed request is standing and asks a 90-day lease", async () => {
   const profile = `onboard-${++profileNumber}`;
   await onboard(profile);
   const request = await signedRequest(profile);
   expect(request.purpose).toBe("standing");
-  expect(request.renewal).toEqual({ version: 1, leaseLifetimeSeconds: THIRTY_DAYS });
+  expect(request.renewal).toEqual({ version: 1, leaseLifetimeSeconds: NINETY_DAYS });
   expect(request.grantLifetimeSeconds).toBe(7 * 86_400);
 });
 
@@ -129,19 +130,35 @@ test("onboard --with feed asks with the renewal box ticked as well", async () =>
   await onboard(profile, "--with", "feed");
   const request = await signedRequest(profile);
   expect(request.purpose).toBe("standing");
-  expect(request.renewal).toEqual({ version: 1, leaseLifetimeSeconds: THIRTY_DAYS });
+  expect(request.renewal).toEqual({ version: 1, leaseLifetimeSeconds: NINETY_DAYS });
 });
 
-test("onboard --expiry 30d asks no renewal, so the signed request names no purpose", async () => {
+// TC-4513: a 30-day lease beside a 30-day grant added nothing, so this used to ask no renewal at all.
+test("onboard --expiry 30d asks the 90-day lease, standing", async () => {
   const profile = `onboard-${++profileNumber}`;
   await onboard(profile, "--expiry", "30d");
   const request = await signedRequest(profile);
   expect(request.grantLifetimeSeconds).toBe(THIRTY_DAYS);
-  expect("renewal" in request).toBe(false);
-  expect("purpose" in request).toBe(false);
+  expect(request.purpose).toBe("standing");
+  expect(request.renewal).toEqual({ version: 1, leaseLifetimeSeconds: NINETY_DAYS });
 });
 
-test("a plain sign-in asks the default renewal lease but stays a task: no purpose", async () => {
+// TC-4598: courier adds nothing to the onboarding approval; Courier's own access comes from `courier init`.
+test("onboard --with courier asks exactly what plain onboard asks", async () => {
+  const plain = `onboard-${++profileNumber}`;
+  await onboard(plain);
+  const plainRequest = await signedRequest(plain);
+  posted = [];
+  const withCourier = `onboard-${++profileNumber}`;
+  await onboard(withCourier, "--with", "courier");
+  const courierRequest = await signedRequest(withCourier);
+  for (const field of ["permissions", "grantLifetimeSeconds", "renewal", "purpose", "reason"]) {
+    expect(courierRequest[field]).toEqual(plainRequest[field]);
+  }
+});
+
+// TC-4600: a leased sign-in that reaches no encryption or secrets is standing access too, so OpenKey starts its box ticked.
+test("a plain sign-in asks the default renewal lease as standing access", async () => {
   const profile = `login-${++profileNumber}`;
   const key = JSON.parse(wasm.createSessionManager().jwk("default")!) as Ed25519PrivateJwk;
   const did = signerFromJwk(key).did;
@@ -156,6 +173,27 @@ test("a plain sign-in asks the default renewal lease but stays a task: no purpos
   expect(failure).toMatchObject({ code: "APPROVAL_PENDING" });
   const request = await signedRequest(profile);
   expect(request.renewal).toEqual({ version: 1, leaseLifetimeSeconds: DEFAULT_RENEWAL_LEASE_SECONDS });
+  expect(request.purpose).toBe("standing");
+});
+
+// A grant only OpenKey's rule marks sensitive (the CLI's own `withoutDefaultRenewal` does not see a vault/secrets path outside a secrets
+// space) is a task: a named 30-day lease beside it starts OpenKey's box unticked, with no standing purpose.
+test("a grant only OpenKey's rule marks sensitive is not standing access, even beside a named lease", async () => {
+  const profile = `mirror-${++profileNumber}`;
+  const key = JSON.parse(wasm.createSessionManager().jwk("default")!) as Ed25519PrivateJwk;
+  const did = signerFromJwk(key).did;
+  await ProfileManager.setProfile(profile, { name: profile, did, sessionDid: did, ownerDid, host: NODE, chainId: 1, spaceName: "applications",
+    createdAt: new Date().toISOString(), authMethod: "openkey", posture: "owner-openkey" });
+  await ProfileManager.setKey(profile, key);
+  const viaApprovalLink = ((requester: string, flow: Parameters<typeof startAuthFlow>[1]) =>
+    startAuthFlow(requester, { ...flow, approvalWait: { deadlineMs: Date.now() + 300_000, step: 1, of: 1 } })) as never;
+  const failure = await refreshOpenKeySession(profile, NODE, {
+    noPopup: true, openKeyAcquisition: viaApprovalLink, renew: THIRTY_DAYS,
+    permissions: [{ service: "tinycloud.kv", space: "default", path: "vault/secrets/DEPLOY_KEY", actions: ["tinycloud.kv/get"] }],
+  } as never).then(() => undefined, (error: unknown) => error);
+  expect(failure).toMatchObject({ code: "APPROVAL_PENDING" });
+  const request = await signedRequest(profile);
+  expect(request.renewal).toEqual({ version: 1, leaseLifetimeSeconds: THIRTY_DAYS });
   expect("purpose" in request).toBe(false);
 });
 

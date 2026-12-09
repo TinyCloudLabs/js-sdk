@@ -24,7 +24,7 @@ export async function createGuidedFixture(root, cli = new URL('../../dist/cli.js
   const links = new Map();
   const requests = [];
   const children = new Set();
-  const controls = { pausePutKey: undefined, onPaused: undefined };
+  const controls = { pausePutKey: undefined, onPaused: undefined, failOncePutKey: undefined };
   let version = 0;
   const send = (res, status, body, headers = {}) => { res.writeHead(status, { 'content-type': 'application/json', ...headers }); res.end(typeof body === 'string' || body instanceof Uint8Array ? body : JSON.stringify(body)); };
   const publicKey = (did) => createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(linkIssuerPublicKey(bare(did))).toString('base64url') }, format: 'jwk' });
@@ -105,6 +105,10 @@ export async function createGuidedFixture(root, cli = new URL('../../dist/cli.js
       if (action === 'tinycloud.kv/list') return send(res, 200, [...values.keys()].filter((name) => name.startsWith(space + '/' + item)).map((name) => name.slice(space.length + 1)));
       if (action === 'tinycloud.kv/get') return current ? send(res, 200, current.bytes, { etag: current.etag }) : send(res, 404, 'Key not found');
       if (action === 'tinycloud.kv/put') {
+        if (controls.failOncePutKey === item) {
+          controls.failOncePutKey = undefined;
+          return send(res, 400, { code: 'BAD_REQUEST', error: 'simulated put failure' });
+        }
         if ((req.headers['if-none-match'] === '*' && current) || (req.headers['if-match'] && req.headers['if-match'] !== current?.etag)) return send(res, 412, 'precondition failed');
         const etag = `"${++version}"`;
         values.set(mapKey, { bytes, etag });

@@ -45,7 +45,7 @@ Coverage is generated from the Commander registration ledger; legacy commands ar
 
 - 5 migrated registration(s).
 - 1 partially migrated registration(s).
-- 154 legacy registration(s) remain Commander-owned.
+- 174 legacy registration(s) remain Commander-owned.
 - `auth import [source]` → `tinycloud.auth.import@1` (partially-migrated; remaining legacy inputs: v1 delegation artifact, v1 permission artifact without command, bare portable delegation, stored delegation wrapper, cross-user delegation persisted with activated=false).
 - `registry show [account-id]` → `tinycloud.registry.show@1` (migrated).
 - `secrets get <name>` → `tinycloud.secrets.get@1` (migrated).
@@ -56,7 +56,7 @@ Coverage is generated from the Commander registration ledger; legacy commands ar
 
 ## Account and KV exploration
 
-With hosted Streamable HTTP, call `tinycloud_connect`, give the owner the returned `approvalUrl` to approve in OpenKey, then call `tinycloud_connect` again. When a tool returns `authority_required` with `approval.url`, give the owner that link, wait for their approval, then retry the same call unchanged. If the result has no `approval.url`, stop and report it; don't try another route. The `tinycloud_auth_import` instructions below are for local stdio only. See the [hosted MCP guide](https://docs.tinycloud.xyz/cli/mcp).
+With hosted Streamable HTTP, call `tinycloud_connect`, give the owner the returned `approvalUrl` to approve in OpenKey, then call `tinycloud_connect` again. If it returns `finishing: true` with no link, the owner's approval was received and the node has not finished confirming it: call it again in a few seconds and don't open another link. When a tool returns `authority_required` with `approval.url`, give the owner that link, wait for their approval, then retry the same call unchanged. If the result has no `approval.url`, stop and report it; don't try another route. The `tinycloud_auth_import` instructions below are for local stdio only. See the [hosted MCP guide](https://docs.tinycloud.xyz/cli/mcp).
 
 1. For local stdio, sign in once with `tinycloud onboard` and start MCP with
    that profile: `tinycloud-mcp --profile default --allow-owner-profile`.

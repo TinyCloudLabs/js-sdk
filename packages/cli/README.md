@@ -224,6 +224,13 @@ Publish `card.json` from the agent profile:
 {"cardId":"card-draft-01","revision":1,"issuanceId":"issuance-draft-01","kind":"decision","needsResponse":true,"title":"Create draft?","body":"Create a reversible draft only.","choices":[{"id":"create","label":"Create draft"}],"urgency":1,"createdAt":"2026-10-29T00:00:00Z"}
 ```
 
+A choice can be editable ("Request edits"): add `"edit": {"prefill": "...", "maxLength": 2000, "placeholder": "..."}`
+to it (every field optional; `maxLength` is at most 10,000). Choosing it in TinyCloud One opens a text box prefilled
+with `prefill`, and the answer carries both `choiceId` and the edited `text`, which `watch` passes to the runner or
+webhook. Edited text over the limit is refused when the answer is saved. The same settings can go in
+`payload.edit` with a `choiceId` naming the choice; `choices[].edit` wins when both are present. Treat the edited
+text as untrusted input.
+
 ```bash
 tinycloud --profile feed-agent feed publish --agent writer --file card.json
 tinycloud --profile feed-agent feed watch --agent writer --recipient agent-runtime \
@@ -233,12 +240,30 @@ tinycloud --profile feed-agent feed watch --agent writer --recipient agent-runti
 Run `watch` in the agent terminal, then save `response.json` from the owner
 profile in another terminal, or answer the card in TinyCloud One.
 
-Without `--runner`, `watch` prints each new response as one JSON line on stdout.
+`publish` refuses a card that fails the outer schema and names each failing field and why. A card that passes is
+always published; the payload is then checked, and anything TinyCloud One will not draw as intended is reported as
+a warning on stderr and in the JSON `warnings` list: a page card without `payload.page.image` or
+`payload.page.questions` (shown as a plain card), a top-level field that was dropped, a `payload.priority` outside
+0-5, an unknown `payload.render`, and a decision with no `payload.brief`.
+
+To retire a card, `feed withdraw --agent writer --card <cardId>` publishes a closed, expired revision of it: it
+moves out of the live feed to Expired, Home stops asking for an answer, and earlier revisions stay readable. To replace a card with a
+corrected one under a new ID, `feed publish --supersedes <cardId>` publishes the new card and then withdraws the old one.
+
+Without `--runner` or `--webhook`, `watch` prints each new response as one JSON line on stdout.
+With `--webhook <url> --webhook-secret-file <path>`, `watch` POSTs a signed JSON envelope (`{ type: "tinycloud.feed.response", occurredAt, data }`) to an HTTPS URL (or local loopback HTTP) using `--webhook-format standard` (default, Standard Webhooks headers) or `openbot`; redirects are rejected and only HTTP 2xx confirms delivery (`--webhook` is mutually exclusive with `--runner`).
+With `--auto-ack`, `watch` records an idempotent `acknowledged` handling receipt in the agent output database after each response is durably delivered.
+With `--install-service`, `--uninstall-service`, and `--service-status`, `watch` installs, removes, or checks background `systemd --user` (Linux) or `launchd` (macOS) supervision (`--dry-run` prints the unit/plist and commands without writing files, stdout-only installs are refused, logs are pre-created owner-only `0600`, and uninstall leaves the SQLite handoff ledger untouched). For multi-source profile watching (Feed responses, Courier notifications, and session/delegation expiry warnings in a single daemon), prefer [`tinycloud watch`](#unified-watch) below; `tinycloud feed watch` remains supported for single-agent Feed watching.
 With `--once`, it exits after the first batch of new responses, which wakes an
-agent whose tools report a background command only when it ends. A restart
-delivers only responses that `--recipient` has not had. Those lines carry the
-owner's words (`text`, `choiceId`): treat stdout as you would the runner's stdin,
-and never pipe it into shared logs.
+agent whose tools report a background command only when it ends. Those lines
+carry the owner's words (`text`, `choiceId`): treat stdout as you would the
+runner's stdin, and never pipe it into shared logs.
+
+On restart with the same `--recipient` and ledger, `watch` only delivers
+responses it has not attempted yet. If a delivery attempt fails, such as when a
+webhook returns HTTP 500, the response stays unconfirmed and `watch` does not
+resend it automatically. To handle the response yourself, read it with
+`feed responses` and use `feed handling` to record the acknowledgement or outcome.
 
 The owner's `response.json`:
 
@@ -501,6 +526,36 @@ path and its final resolved destination.
 Export does not classify records, choose current answers, resolve recipients,
 evaluate legacy expiry, restore state, or dispatch pending responses.
 
+## Unified watch
+
+`tinycloud watch` is the recommended unified profile watcher and background daemon. It monitors configured event sources in one process, stamps each event into a versioned envelope (`{ schemaVersion: 1, id, source, type, occurredAt, profile, data }`), tracks at-most-once delivery in a local owner-only SQLite ledger (`0600` inside a `0700` directory, metadata keys only), and delivers events to stdout (JSONL), an argv `--runner`, or a signed `--webhook`.
+
+```bash
+# Foreground: auto-include all configured sources and print JSONL envelopes
+tinycloud --profile feed-agent watch --agent writer
+
+# Install a supervised background daemon (systemd --user on Linux, launchd on macOS)
+tinycloud --profile feed-agent watch --agent writer \
+  --webhook https://hooks.example.com/tinycloud \
+  --webhook-secret-file ~/.tinycloud/watch-secret \
+  --auto-ack \
+  --install-service
+
+# Inspect or remove the installed service (leaves the SQLite ledger intact)
+tinycloud --profile feed-agent watch --service-status
+tinycloud --profile feed-agent watch --uninstall-service
+```
+
+### Sources and trust boundaries
+
+- **Default auto-inclusion:** When `--sources` is omitted, `tinycloud watch` enables every source that is configured for the invocation (`auth` when the profile is configured, `feed` when `--agent` is provided, and `courier` when `$COURIER_HOME` / `~/.courier` or `--courier-home` is initialized) and logs `Watching sources: ...` to stderr. Explicitly requesting an unconfigured source via `--sources <csv>` fails fast with setup guidance.
+- **`feed` (`$TC_HOME`):** Streams Feed responses (`feed.response`) and optional `card.md` updates (`feed.card_md_changed`) for `--agent`. Supports `--auto-ack` for idempotent post-delivery `acknowledged` receipts. On first run for an agent, it performs a one-time non-destructive read-only import of delivered/unconfirmed rows from any legacy `feed-<agent>.sqlite` handoff ledger so migrating from `tinycloud feed watch` causes zero duplicate redeliveries while leaving the legacy file untouched. The import matches rows by recipient, so pass the same `--recipient` you used with `feed watch`; if the legacy ledger only has rows for other recipients, `watch` says so on stderr.
+- **`courier` (`$COURIER_HOME`):** Runs `@tinycloud/courier`'s read-only event watcher in its own isolated `$COURIER_HOME` identity without touching `$TC_HOME`, emitting metadata-only notices (`courier.message`, `courier.approval`, `courier.notice`) with zero nested wake commands and zero message bodies, signatures, or delegations.
+- **`auth` (read-only):** Inspects the profile's hard session renewal ceiling (`renewsUntil`) and delegation expirations on startup and every 15 minutes (zero signing, revocation, or auto-renewal), emitting deduplicated `24h` (`expiring_soon`, skipped when initial lifetime is under 24 hours), `2h` (`expiring_urgent`), and `expired` milestones. Milestones are deduplicated per `(credentialId, expiresAt)` and delivered only to the configured sink (stdout, `--runner`, or `--webhook`) with `{ domain, profile, cid?, expiresAt, remainingSec, bucket, reauthCommand }`; `tinycloud watch` never publishes Feed cards.
+- **Per-source isolation:** A failure in one source logs a safe diagnostic to stderr and does not crash sibling sources.
+
+`tinycloud watch --install-service` installs `tinycloud-watch-<name>.service` (`systemd --user`) or `xyz.tinycloud.watch.<name>` (`launchd`). Stdout-only and `--once` service installs are refused. This is the recommended background service per profile/agent; `tinycloud feed watch` remains supported as a backwards-compatible single-agent alias. When `--agent` is given and a legacy `feed watch` service for the same profile and agent is still installed, install prints the `feed watch --uninstall-service` command on stderr, because both services would deliver the same responses.
+
 ## Commands
 
 | Command | Description |
@@ -524,6 +579,7 @@ evaluate legacy expiry, restore state, or dispatch pending responses.
 | `tinycloud sql execute <sql>` | Run a SQLite write or schema statement |
 | `tinycloud sql export` | Export a SQLite database file |
 | `tinycloud feed` | Connect an agent, publish cards, save responses, record handling, and watch for runtime handoff; see [TinyCloud One feed](#tinycloud-one-feed) |
+| `tinycloud watch` | Unified profile watcher and background service daemon for Feed, Courier, and auth expiry events; see [Unified watch](#unified-watch) |
 | `tinycloud space list` | List your spaces |
 | `tinycloud space create` | Create a new space |
 | `tinycloud delegation create` | Grant access to another user |
@@ -676,11 +732,14 @@ The one-hour request expiry is independent of the requested grant lifetime and
 result retention. A manifest login without `--expiry` requests one hour (seven
 days for `builtin:share-publishing`), a login without a manifest keeps its
 seven-day default, and onboarding requests
-7 days that renew for up to 30 days unless the owner approves without renewal (or the `--expiry` given, at most 30 days; at 30 days there is no renewal), in one approval for every task it asks for
-(`tinycloud onboard --with apps|feed|apps,feed`; `apps` when omitted). `--paste` remains an explicit manual fallback with a
+7 days that renew for up to 90 days unless the owner approves without renewal (or the `--expiry` given, at most 30 days, renewing the same way), in one approval for every task it asks for
+(`tinycloud onboard --with apps|feed|apps,feed`; `apps` when omitted). `--with courier` (alone or beside `apps` or `feed`) adds no permissions
+(`courier` alone asks for `apps`) and, once onboarded, names the next step `tinycloud courier init --request` on stderr and as `next` in the JSON result;
+Courier's access comes only from the owner's approval through `courier init`. A sign-in through an approval link asks for a 90-day renewal lease by default;
+`--renew` takes up to 365 days, and beside secrets, encryption or other permissions OpenKey treats as sensitive (no lease by default) at most 30 days (longer is exit 2 `INVALID_RENEW`). `--paste` remains an explicit manual fallback with a
 five-minute, single-use return code, not the automatic short-link transport.
 
-`tinycloud onboard --timeout 60s` and `tinycloud auth grant REQUEST.json --timeout 60s` bound the wait for the owner's OpenKey approval (more than 0, at most 9m; longer values, 0 and garbage are usage errors, exit 2 `INVALID_TIMEOUT`). Use `60s` where a command may not run past 2 minutes. **Exit 8 WITH a `pending` object is not a failure:** `{"pending":{"step":N,"of":M,"approvalUrl":"<link>","expiresAt":"<ISO time>"}}` on stdout means send the owner the `approvalUrl` (only the owner, privately: the link lets anyone who has it view the request), ask them to approve, and re-run the same command with the same `--timeout`; if the link changes, send the new link. It is printed once as soon as a new link has been created (so it can be sent at once), and again when the wait ends with a resumed link still unanswered. `auth grant req.json --timeout 60s > grant.json` writes that object into `grant.json` on exit 8; check the exit code before using the file. stderr keeps its human text. A pending link is reused, never replaced, and a second approval is never requested. `onboard` and `auth grant` are step 1 of 1: onboarding asks for every task in one approval, and an agent grant covers exactly one space. On a profile that does not sign in through OpenKey, `auth grant --timeout` is accepted and has nothing to bound. `onboard` refuses `--timeout` together with `--code` (exit 2). Exit 0 prints the normal result. Exit 3 `APPROVAL_REQUEST_EXPIRED` means the link expired: run the command again. The usual end is one OpenKey call: its HTTP 400 `invalid_request` answer to a status check after the link's own expiry is exit 3 and the saved request is dropped, so the next run makes a new request with a new link (exit 3 can appear twice before that, once when the link expires while the wait is on and once for the 400). A request approved just before its expiry is still collected: OpenKey serves an approved result until its own retention ends (production `APPROVAL_RESULT_RETENTION_SECONDS=600`, `docker-compose.prod.yml:28` in the OpenKey repo). Only a saved request that expired more than 11 minutes ago (10 min retention + 1 min clock skew) and holds no result is dropped without asking OpenKey. Exit 8 WITHOUT a `pending` object (`APPROVAL_REQUEST_UNAVAILABLE`, `APPROVAL_RESULT_UNAVAILABLE`, `APPROVAL_ACK_PENDING`, `APPROVAL_RESULT_ACKNOWLEDGED`) means OpenKey could not be reached or could not confirm in time; run the same command again, the saved state resumes. An HTTP 400 `APPROVAL_REQUEST_UNAVAILABLE` before the link's own `expiresAt` is not an expiry and could be a real fault: if it repeats, ask for help (do not delete anything). A network failure while waiting for a link that is still valid is reported as `pending` too, so check its `expiresAt`. Once the owner has approved, the command never reports that approval as pending: it collects, verifies, saves and acknowledges the result even past the timeout, for up to 30 s more (an acknowledgement whose reply was lost is re-sent on the next run with the same id). The total is at most the timeout plus 30 s plus up to 3 s plus local and node work, so `--timeout 60s` ends in about 95 s at the most for an existing account. A new account's storage can take a moment: after the approval the call also waits for OpenKey to host each requested space (those stderr lines start with the space id), for the time left of the timeout plus the 30 s grace (at least 15 s, instead of the 150 s an unbounded `onboard` waits); on a new account that is about 90 s for `--timeout 60s`, at worst a little under 2 minutes. If a space isn't ready by then, the call ends with exit 1 `SPACE_SETUP_PENDING`. A re-run checks the spaces first and waits for them (up to the same bound), without a new approval. A storage command that says `Space not found` right after setup can succeed a minute later. OpenKey keeps an approved result for 10 minutes, so run the command again right after sending the link. A stale `.lock` left by a killed run is reclaimed after 30 s: wait 30 s and run it again (exit 1 `PROFILE_LOCK_TIMEOUT`). Without `--timeout` the command waits until the approval is answered.
+`tinycloud onboard --timeout 60s` and `tinycloud auth grant REQUEST.json --timeout 60s` bound the wait for the owner's OpenKey approval (more than 0, at most 9m; longer values, 0 and garbage are usage errors, exit 2 `INVALID_TIMEOUT`). Use `60s` where a command may not run past 2 minutes. **Exit 8 WITH a `pending` object is not a failure:** `{"pending":{"step":N,"of":M,"approvalUrl":"<link>","expiresAt":"<ISO time>"}}` on stdout means send the owner the `approvalUrl` (only the owner, privately: the link lets anyone who has it view the request), ask them to approve, and re-run the same command with the same `--timeout`; if the link changes, send the new link. It is printed once as soon as a new link has been created (so it can be sent at once), and again when the wait ends with a resumed link still unanswered. `auth grant req.json --timeout 60s > grant.json` writes that object into `grant.json` on exit 8; check the exit code before using the file. stderr keeps its human text. A pending link is reused, never replaced, and a second approval is never requested. `onboard` and `auth grant` are step 1 of 1: onboarding asks for every task in one approval, and an agent grant covers exactly one space. On a profile that does not sign in through OpenKey, `auth grant --timeout` is accepted and has nothing to bound. `onboard` refuses `--timeout` together with `--code` (exit 2). Exit 0 prints the normal result. Exit 3 `APPROVAL_REQUEST_EXPIRED` means the link expired: run the command again. Exit 5 `APPROVAL_REQUEST_DECLINED` means the owner declined it in OpenKey: nothing was shared, and the saved request is cleared. The usual end is one OpenKey call: its HTTP 400 `invalid_request` answer to a status check after the link's own expiry is exit 3 and the saved request is dropped, so the next run makes a new request with a new link (exit 3 can appear twice before that, once when the link expires while the wait is on and once for the 400). A request approved just before its expiry is still collected: OpenKey serves an approved result until its own retention ends (production `APPROVAL_RESULT_RETENTION_SECONDS=600`, `docker-compose.prod.yml:28` in the OpenKey repo). Only a saved request that expired more than 11 minutes ago (10 min retention + 1 min clock skew) and holds no result is dropped without asking OpenKey. Exit 8 WITHOUT a `pending` object (`APPROVAL_REQUEST_UNAVAILABLE`, `APPROVAL_RESULT_UNAVAILABLE`, `APPROVAL_ACK_PENDING`, `APPROVAL_RESULT_ACKNOWLEDGED`) means OpenKey could not be reached or could not confirm in time; run the same command again, the saved state resumes. An HTTP 400 `APPROVAL_REQUEST_UNAVAILABLE` before the link's own `expiresAt` is not an expiry and could be a real fault: if it repeats, ask for help (do not delete anything). A network failure while waiting for a link that is still valid is reported as `pending` too, so check its `expiresAt`. Once the owner has approved, the command never reports that approval as pending: it collects, verifies, saves and acknowledges the result even past the timeout, for up to 30 s more (an acknowledgement whose reply was lost is re-sent on the next run with the same id). The total is at most the timeout plus 30 s plus up to 3 s plus local and node work, so `--timeout 60s` ends in about 95 s at the most for an existing account. A new account's storage can take a moment: after the approval the call also waits for OpenKey to host each requested space (those stderr lines start with the space id), for the time left of the timeout plus the 30 s grace (at least 15 s, instead of the 150 s an unbounded `onboard` waits); on a new account that is about 90 s for `--timeout 60s`, at worst a little under 2 minutes. If a space isn't ready by then, the call ends with exit 1 `SPACE_SETUP_PENDING`. A re-run checks the spaces first and waits for them (up to the same bound), without a new approval. A storage command that says `Space not found` right after setup can succeed a minute later. OpenKey keeps an approved result for 10 minutes, so run the command again right after sending the link. A stale `.lock` left by a killed run is reclaimed after 30 s: wait 30 s and run it again (exit 1 `PROFILE_LOCK_TIMEOUT`). Without `--timeout` the command waits until the approval is answered.
 
 A resumed approval completes at least one status check of OpenKey whatever the `--timeout`, even a very short one (a new link exits 8 at once, with no check): the command can take up to about 10 s longer than the timeout (with the 30 s collect grace, at most about 9m40s for `--timeout 9m`), and if OpenKey does not answer that check it exits 6 instead of reporting the approval as pending.
 

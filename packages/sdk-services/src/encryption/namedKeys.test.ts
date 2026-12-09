@@ -524,7 +524,7 @@ describe("envelopes", () => {
     }
     if (req.url.startsWith(`${KEYS_URL}/`)) {
       const path = req.url.slice(KEYS_URL.length + 1);
-      return json({ ...descriptor({ keyPath: path }), state: undefined, kind: undefined });
+      return json(descriptor({ keyPath: path, kind: "deletable" }));
     }
     return undefined;
   };
@@ -632,7 +632,7 @@ describe("envelopes", () => {
   });
 
   it("maps a node denial on /invoke to a typed error", async () => {
-    const h = harness((req) => (req.url === `${HOST}/invoke` ? text("key_blocked: blocked", 403) : req.url.startsWith(KEYS_URL) ? json({ ...descriptor(), state: undefined, kind: undefined }) : undefined));
+    const h = harness((req) => (req.url === `${HOST}/invoke` ? text("key_blocked: blocked", 403) : req.url.startsWith(KEYS_URL) ? json(descriptor({ kind: "deletable" })) : undefined));
     const env = await h.client.encrypt(PATH, utf8Encode("x"));
     await expect(h.client.decrypt(env)).rejects.toMatchObject({ code: "KEY_BLOCKED", status: 403 });
   });
@@ -650,7 +650,7 @@ describe("envelopes", () => {
         req.url === `${HOST}/invoke`
           ? text(`${nodeCode}: denied`, 403)
           : req.url.startsWith(KEYS_URL)
-            ? json({ ...descriptor(), state: undefined, kind: undefined })
+            ? json(descriptor({ kind: "deletable" }))
             : undefined,
       );
       const env = await h.client.encrypt(PATH, utf8Encode("x"));
@@ -664,7 +664,7 @@ describe("envelopes", () => {
         req.url === `${HOST}/invoke`
           ? text("", status)
           : req.url.startsWith(KEYS_URL)
-            ? json({ ...descriptor(), state: undefined, kind: undefined })
+            ? json(descriptor({ kind: "deletable" }))
             : undefined,
       );
       const env = await h.client.encrypt(PATH, utf8Encode("x"));
@@ -687,7 +687,7 @@ describe("envelopes", () => {
   it("encrypt takes keyVersion from the key descriptor, never the network, and decrypt requires the response to echo it", async () => {
     const h = harness((req) =>
       req.url === `${KEYS_URL}/${PATH}`
-        ? json({ ...descriptor({ keyVersion: 3 }), state: undefined, kind: undefined })
+        ? json(descriptor({ keyVersion: 3, kind: "deletable" }))
         : undefined,
     );
     const env = await h.client.encrypt(PATH, utf8Encode("x"));

@@ -6,5 +6,8 @@ type CourierEntry = typeof import("../courier-entry.js");
  */
 export async function loadCourierEntry(): Promise<CourierEntry> {
   const load = new Function("specifier", "return import(specifier)") as (specifier: string) => Promise<CourierEntry>;
-  return load(new URL("./courier-entry.js", import.meta.url).href);
+  const specifier = import.meta.url.endsWith(".ts")
+    ? new URL("../courier-entry.ts", import.meta.url).href
+    : new URL("./courier-entry.js", import.meta.url).href;
+  return load(specifier);
 }

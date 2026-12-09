@@ -134,12 +134,23 @@ personal-record tools, and omits local-only `tinycloud_secrets_status` and
 exact requested operation; approved delegations arrive only through that flow,
 which binds them to the requesting OpenKey account and stored request.
 
-Opening an approval URL creates an OpenKey approval request signed by the
-tenant's own key and redirects to its OpenKey link. The server collects the
+Opening an approval URL creates an OpenKey approval request and redirects to its
+OpenKey link. The request is signed by the server's requester key for that
+address, so OpenKey can name who asked; the account's own key is the request's
+target, the key the grant is made to. Each address (`/mcp`, `/chatgpt/mcp`,
+`/claude/mcp`, `/grok/mcp`, `/muse/mcp`) has one requester key, derived from
+`TC_MCP_STATE_SECRET`, so it needs no extra secret and survives restarts.
+`tinycloud-mcp-http --print-requester-dids` prints the five public DIDs for the
+secret in the environment and starts no server, and the server logs the same
+DIDs once at start. The hosted deployment's DIDs come from the release
+workflow's `print_requester_dids` mode (`docs/hosted-mcp-requester-dids.md`).
+OpenKey's requester list must name them, and rotating the secret changes them.
+The server collects the
 approved delegation from OpenKey's result API: in the background every 2
 seconds for the first minute and every 10 seconds after that, and before each
-call from that account. A refused approval leaves the same URL usable for a
-new attempt. `TC_OPENKEY_API_HOST` names the OpenKey API origin results are
+call from that account. The server can finish an approval even if the client
+never returns. A refused approval leaves the same URL usable for a new
+attempt. `TC_OPENKEY_API_HOST` names the OpenKey API origin results are
 fetched from; it defaults to `https://api.openkey.so` when `TC_OPENKEY_HOST` is
 `https://openkey.so`, and to `TC_OPENKEY_HOST` otherwise. Results are fetched
 only from that origin. `TC_LINKS_API_ORIGIN` names the links service that holds
@@ -207,14 +218,12 @@ partial failures. Report partial outcomes rather than replaying the batch.
 `TIMEZONE_REQUIRED` requires setting the owner's timezone before writing.
 
 Production requests 30-day grants and uses 15-minute approval links. The
-connection approval also asks the owner for a 90-day renewal lease: with it,
-the node renews the account grant until the lease ends; without it, the grant
-ends after 30 days. Per-request grants are renewed by the owner. Expired or
-missing sessions return a fresh link in `error.details`; expired grants use
-`authority_required`. A lease the node no longer renews (it ended, or the
-node's renewer changed) starts a fresh connection approval. To stop renewal,
-open OpenKey Settings, go to Renewing permissions and select Stop renewal.
-Removing the connection does not stop renewal.
+connection approval also asks the owner for a 90-day renewal lease. Without
+a lease, the grant ends at its signed expiry. A connection grant that no
+longer renews needs a fresh connection approval. Per-request grants are
+renewed by the owner. To stop renewal directly, open OpenKey Settings, go to
+Renewing permissions and select Stop renewal. Removing the connection does
+not immediately stop renewal.
 
 The hosted server checks the account approval with the node when a client
 connects or calls an authenticated tool. Successful checks are cached for up
@@ -224,13 +233,39 @@ renews only that grant. Other node responses keep stored approvals available for
 tool calls. `tinycloud_connect` reports `connected: true` only after a positive
 check; when the node cannot confirm the account, it reports `connected: false`
 without an approval URL and the caller retries shortly.
-The account's delegate key stays in place while the owner signs new permissions
-through the usual OpenKey approval flow.
+The account becomes eligible for retirement six days after the later of its
+last verified approval and its last authenticated use accepted by the node.
+The sweep starts one minute after startup and runs hourly while the service
+is healthy. If an approval result cannot be recovered, the server retains the
+delegate key and the request's time, and does not retire the key while the
+request remains open. Only after the node confirms retirement does the server
+remove the account's key, session, grants and open approval links. The node
+then refuses further use and renewal. If the node cannot confirm retirement,
+the server retains the account's state and retries. Retirement deletes exactly
+these paths, under `.tinycloud/profiles/agent/`: `key.json`, `profile.json`,
+`session.json`, `additional-delegations.json`, `auth-requests.json`,
+`registry-cache.json`, `registry-sequences.json` with the `.metadata.json` file
+beside each store, `delegation-binding-migration.json`, `pending/`, `.lock/` and
+the owner record staged beside it; and under `.tinycloud/`: `native-grant.json`,
+`last-call`, `lease-exposures.json`, `profile-locks/` and the `retiring` fence,
+with any atomic-write temporary of these files. The key goes next to last and
+the fence last, so a removal that stops between them is finished by the next
+sweep without asking the node again. Every other file in the account's state
+directory, such as the owner's preference file `tc-apps.json` (the timezone),
+is left as it is and is used again by the account's next delegate; a directory
+that still holds one stays.
+The day-seven bound assumes the service and node are available and the sweep
+can process the due holders within its schedule. A refusal, outage or
+excessive backlog can delay confirmation.
 
 HTTP integration tests cover approval renewal with an in-process node by
 default. The additional local-node case uses a v1.21.0 node binary when
 `TC_MCP_TEST_NODE` is set to its absolute path; otherwise that case is skipped.
 The test starts and stops its own node process.
+Use a node supporting `/session/retire` for the idle-retirement tests. To
+exercise the scheduler on the same holder and a live control, set
+`TC_MCP_TEST_CLOCK_NODE` to a debug node built with `renewal-test-clock`.
+The test supplies a temporary clock file and loopback node configuration.
 
 If the owner declines, stop rather than asking again in that conversation.
 
@@ -322,10 +357,31 @@ call is answered with 500 `server_error`.
 The account owner can see the hosted MCP's delegation, and revoke it, on the
 account site at https://account.tinycloud.xyz/delegations.
 
-Standalone defaults are `TC_MCP_DELEGATION_EXPIRY=1h` and
-`TC_MCP_APPROVAL_TTL_SECONDS=300`. Production `docker-compose.phala.yml`
-explicitly overrides these to `30d` and `900`; the container command above
-does not inherit the compose settings.
+`TC_MCP_BOOTSTRAP_DELEGATION_EXPIRY` (default `30d`) is the longest lifetime
+the signed, server-bound connection request asks for. The owner chooses the
+actual lifetime on OpenKey's approval screen, and it may be shorter. The
+request is signed as standing access and offers a renewal lease of up to 90
+days. It reads only the account's `spaces/` and `applications/` listings and
+nothing that reaches secrets or decryption, so OpenKey shows the renewal box
+ticked; the owner can untick it, and without it the grant ends at its signed
+end and is approved again. Scoped (per-tool) task approvals that reach no
+secrets or decryption ask for `TC_MCP_DELEGATION_EXPIRY` (default `30d`), are
+signed as standing access and offer the same 90-day renewal lease, so OpenKey
+shows the renewal box ticked. The approved lease is checked and admitted at the
+node and stored with the grant in `additional-delegations.json`. A scoped
+approval that reaches secrets or decryption (an encryption entry, or any entry
+in a `secrets` space, such as `tinycloud_secrets_get`) asks for
+`TC_MCP_SECRET_DELEGATION_EXPIRY` (default `1h`, at most `7d`) with no purpose
+and no renewal; a lease its owner adds anyway is refused if longer than 30
+days. A pending approval that was opened with a longer scoped lifetime, or
+with an ask that no longer matches (another lease, or another purpose), is not
+served or reused again; the next visit makes a new request. A scoped one is
+also never collected. Standalone default for
+`TC_MCP_APPROVAL_TTL_SECONDS` is `300`.
+Production `docker-compose.phala.yml` sets `TC_MCP_DELEGATION_EXPIRY=30d`,
+`TC_MCP_SECRET_DELEGATION_EXPIRY=1h`,
+`TC_MCP_BOOTSTRAP_DELEGATION_EXPIRY=30d` and `TC_MCP_APPROVAL_TTL_SECONDS=900`;
+the container command above does not inherit the compose settings.
 
 Use one service replica with the filesystem store. Multi-replica deployments
 require a shared transactional state provider, which this release does not
@@ -375,6 +431,20 @@ the known values, otherwise `other`. Lines that do not match are counted
 missing row means the log status is not available, not that nothing happened.
 The allowed events and fields are listed in
 `packages/mcp/log-shipper/fields.json`, a copy of the central logging field list.
+
+The `dstack-ingress` service (TLS for `mcp.tinycloud.xyz`) does not use the
+image's nginx access log, which recorded the client address, the full request
+line (a whole `/connect?state=…` approval link), Referer, User-Agent and
+X-Forwarded-For in an unrotated file. Its `command` in the compose file removes
+that log and the error log file and writes one JSON line per request to stdout:
+known method, route class (`<other>` for a path not in its map), protocol,
+status, bytes and timings. Request errors log only at `emerg`. The container's
+Docker log is capped at 3 × 10 MB. When the server adds a route, add it to the
+map in the compose file. `packages/mcp/ingress/test-redacted-logging.sh`,
+run by the `MCP ingress logging` workflow, runs that command against the pinned
+image and fails if an approval link, token, header or client address reaches the
+container's output or a log file (TC-4260; the node's ingress has the same rule,
+TC-970).
 
 ### Post-deploy knowledge smoke
 

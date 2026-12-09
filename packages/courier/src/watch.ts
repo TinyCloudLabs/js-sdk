@@ -232,7 +232,13 @@ export interface WatchDeps {
    * every cycle, and before anything is imported from a peer whose last check is older than `pollMs`.
    */
   checkAuthority?(handle?: string): Promise<void>;
-  onAuthorityRefusal?(source: string, inboundCid?: string): Promise<void>;
+  /**
+   * Finish invitations that are still pending (TC-4538): runs at startup and before each poll's reconcile, and says whether a peer was
+   * installed (then it is subscribed and read at once). Its failure is logged and never stops the watcher. Default: none.
+   */
+  syncInvitations?(): Promise<boolean>;
+  /** A 401/403 on `source` (`self`, or `peer:<handle>` with the refused grant's CID) and the error itself; only a confirmed revocation may be recorded. */
+  onAuthorityRefusal?(source: string, inboundCid?: string, error?: unknown): Promise<void>;
   selfKv: KV;
   /**
    * This side's Courier agent DID. Its watch state, pause markers and wake claims live under its own keys
@@ -544,9 +550,10 @@ export class Watcher {
       // A copy, so the body sent is exactly the one remembered if the outcome is unknown.
       const sent = structuredClone(this.state);
       try {
+        // No store retry here: an unknown outcome is this watcher's own unconfirmedState/confirmState protocol.
         const written = this.stateEtag
-          ? await putMatch(selfKv, this.keys.watch, sent, this.stateEtag)
-          : await putCreate(selfKv, this.keys.watch, sent);
+          ? await putMatch(selfKv, this.keys.watch, sent, this.stateEtag, { retry: false })
+          : await putCreate(selfKv, this.keys.watch, sent, { retry: false });
         this.stateEtag = written ?? undefined;
       } catch (error) {
         if (error instanceof CourierError && error.code === 'conflict') throw this.stateConflict(STATE_CHANGED);
@@ -740,7 +747,7 @@ export class Watcher {
           }
           if (!renewed) {
             if (this.syncing.get(peer.handle)?.successor) continue;
-            await this.deps.onAuthorityRefusal?.(`peer:${peer.handle}`, refused);
+            await this.deps.onAuthorityRefusal?.(`peer:${peer.handle}`, refused, error);
             const installed = this.deps.loadPeers().find(candidate => candidate.handle === peer.handle);
             if (installed?.inbound && installed.inbound.cid !== refused && !retriedRefusal) {
               retriedRefusal = true;
@@ -1911,6 +1918,13 @@ export class Watcher {
       log('start', { debounceMs: this.opts.debounceMs, pollMs: this.opts.pollMs, ticketSeconds: this.opts.ticketSeconds, once: Boolean(options.once) });
       await this.pruneClaimsIfDue();
       let approvalsHooks: HooksLike | undefined;
+      const syncInvitations = async (): Promise<boolean> => {
+        if (!this.deps.syncInvitations) return false;
+        try { return await this.deps.syncInvitations(); } catch (error) {
+          log('sync-error', { source: 'invitations', ...errInfo(error) });
+          return false;
+        }
+      };
       const reconcile = () => {
         const desired = new Map<string, { sub: HookSubscription; hooks: () => Promise<HooksLike>; onEvent: (event?: HookEventLike) => void; onRefused?: () => void }>();
         for (const peer of this.deps.loadPeers()) {
@@ -1960,10 +1974,12 @@ export class Watcher {
         }
       };
       if (options.once) {
+        await syncInvitations();
         await this.pollOnce('startup', false);
         await this.tick(true);
       } else {
         this.reconcileHooks = reconcile;
+        await syncInvitations();
         // Open the subscriptions first, then catch up: a write between the two is seen by one or the other.
         reconcile();
         await sleep(RECONNECT_CATCH_UP_MS, signal);
@@ -1979,11 +1995,13 @@ export class Watcher {
             authorityAt = this.now();
             await this.checkAuthority();
           }
+          // A peer an invitation just installed is subscribed by this reconcile and read by a full poll now.
+          const paired = await syncInvitations();
           reconcile();
           // Healthy hooks deliver at once, so the full listing is only the fallback for an event they missed: every
           // `--poll` while a subscription is unhealthy, otherwise every 5 minutes (or `--poll`, if longer).
           const fullEvery = this.hooksHealthy(supervisors.keys()) ? Math.max(this.opts.pollMs, HEALTHY_RECONCILE_MS) : this.opts.pollMs;
-          if (this.now() - fullAt >= fullEvery) {
+          if (paired || this.now() - fullAt >= fullEvery) {
             fullAt = this.now();
             await this.pollOnce('poll', false);
           } else {
@@ -1994,7 +2012,7 @@ export class Watcher {
         }
       }
     } catch (error) {
-      if (isAuthorizationRefusal(error) && !isInvocationTimeRefusal(error)) await this.deps.onAuthorityRefusal?.('self');
+      if (isAuthorizationRefusal(error) && !isInvocationTimeRefusal(error)) await this.deps.onAuthorityRefusal?.('self', undefined, error);
       throw error;
     } finally {
       this.reconcileHooks = undefined;
@@ -2055,7 +2073,7 @@ export class Watcher {
         if (isAuthorizationRefusal(error)) {
           const refused = refusedInvocationCid(error);
           if (!isInvocationTimeRefusal(error) && (!onRefused || refused !== undefined)) {
-            await this.deps.onAuthorityRefusal?.(id, refused);
+            await this.deps.onAuthorityRefusal?.(id, refused, error);
             if (!signal.aborted) onRefused?.();
             if (!onRefused || signal.aborted) return;
           }

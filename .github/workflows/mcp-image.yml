@@ -1,5 +1,5 @@
 name: Publish hosted MCP image
-run-name: Hosted MCP ${{ inputs.preflight_only && 'credentials preflight' || format('{0}{1}', inputs.package_version, inputs.image_digest) }}
+run-name: Hosted MCP ${{ inputs.print_requester_dids && 'requester DIDs' || inputs.preflight_only && 'credentials preflight' || format('{0}{1}', inputs.package_version, inputs.image_digest) }}
 
 on:
   workflow_dispatch:
@@ -14,6 +14,11 @@ on:
         type: string
       preflight_only:
         description: Only check the deploy credentials (Phala can read CVM tinycloud-mcp and it runs a permitted OS image; its allowlist holds no name this deploy does not feed; the Cloudflare token is active and can read the mcp.tinycloud.xyz records). Builds and deploys nothing.
+        required: false
+        type: boolean
+        default: false
+      print_requester_dids:
+        description: Only print the five OpenKey requester DIDs (label and did:key, public values) derived from the production TC_MCP_STATE_SECRET, from master only. Builds and deploys nothing and touches no CVM, Cloudflare or Phala credential.
         required: false
         type: boolean
         default: false
@@ -34,6 +39,7 @@ jobs:
       image: ${{ steps.pick.outputs.image }}
       build: ${{ steps.pick.outputs.build }}
       deploy: ${{ steps.pick.outputs.deploy }}
+      print_dids: ${{ steps.pick.outputs.print_dids }}
       version: ${{ steps.pick.outputs.version }}
       stable: ${{ steps.pick.outputs.stable }}
     steps:
@@ -43,7 +49,18 @@ jobs:
           PACKAGE_VERSION: ${{ inputs.package_version }}
           IMAGE_DIGEST: ${{ inputs.image_digest }}
           PREFLIGHT_ONLY: ${{ inputs.preflight_only }}
+          PRINT_REQUESTER_DIDS: ${{ inputs.print_requester_dids }}
         run: |
+          if [ "$PRINT_REQUESTER_DIDS" = "true" ]; then
+            if [ -n "$PACKAGE_VERSION$IMAGE_DIGEST" ] || [ "$PREFLIGHT_ONLY" = "true" ]; then
+              echo "::error::print_requester_dids prints the requester DIDs only; leave package_version, image_digest and preflight_only empty"
+              exit 1
+            fi
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            echo "print_dids=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ "$PREFLIGHT_ONLY" = "true" ]; then
             if [ -n "$PACKAGE_VERSION$IMAGE_DIGEST" ]; then
               echo "::error::preflight_only checks credentials only; leave package_version and image_digest empty"
@@ -85,6 +102,7 @@ jobs:
           fi
   preflight:
     # Credentials check before any build or deploy: a stale key must stop the run before anything changes.
+    if: ${{ !inputs.print_requester_dids }}
     runs-on: ubuntu-latest
     # Read the production secrets without creating a deployment record; the token only reads this repo's guard script.
     environment:
@@ -96,8 +114,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: |
-            .github/deploy-tools
-            .github/scripts
+            /.github/deploy-tools/
+            /.github/scripts/
+            /.github/workflows/mcp-image.yml
+            /packages/mcp/docker-compose.phala.yml
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Install pinned Phala deploy tools
         shell: bash
@@ -139,6 +160,7 @@ jobs:
         run: |
           bash .github/scripts/test-phala-os-guard.sh
           node .github/scripts/test-mcp-deploy-env.mjs
+          node .github/scripts/test-mcp-erase-key-env.mjs
       # Log shipping is optional: a missing token never blocks a deploy or a rollback, but the logging stage needs it.
       - name: Report whether the MCP log shipping token is present
         env:
@@ -150,6 +172,15 @@ jobs:
           else
             echo "::notice::MCP log shipping token: not set; the shipper would idle and MCP log status is NOT AVAILABLE"
           fi
+      # Optional and public: unset or empty leaves the erase endpoint disabled; a malformed value stops the run before
+      # any build or deploy, without printing it.
+      - name: Validate optional erase operator key
+        env:
+          TC_MCP_ERASE_OPERATOR_KEY: ${{ vars.TC_MCP_ERASE_OPERATOR_KEY }}
+        shell: bash
+        run: |
+          source .github/scripts/mcp-deploy-env.sh
+          validate_mcp_erase_operator_key
       - name: CVM tinycloud-mcp runs a permitted OS image
         env:
           PHALA_CLOUD_API_KEY: ${{ secrets.PHALA_CLOUD_API_KEY }}
@@ -190,6 +221,30 @@ jobs:
           records=$(cf "/zones/$zone_id/dns_records?name=mcp.tinycloud.xyz")
           jq -e '.success == true' <<<"$records" >/dev/null || { echo "::error::CLOUDFLARE_API_TOKEN cannot read the mcp.tinycloud.xyz DNS records"; exit 1; }
           echo "Cloudflare: token-verify active; zone tinycloud.xyz and $(jq -r '.result | length' <<<"$records") mcp.tinycloud.xyz record(s) readable"
+  requester-dids:
+    # Prints the public OpenKey requester DIDs for the production state secret and nothing else. It runs from master only
+    # (a dispatch from another ref never gets the secret here), reads only TC_MCP_STATE_SECRET, and uses no Phala,
+    # Cloudflare, registry or log-shipping credential. The script prints five `label did` lines; the secret is a masked
+    # Actions secret and is never echoed.
+    needs: [resolve]
+    if: ${{ needs.resolve.outputs.print_dids == 'true' && github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      deployment: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts/print-requester-dids.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Print the requester DIDs
+        env:
+          TC_MCP_STATE_SECRET: ${{ secrets.TC_MCP_STATE_SECRET }}
+        shell: bash
+        run: node .github/scripts/print-requester-dids.mjs
   image:
     needs: [resolve, preflight]
     if: needs.resolve.outputs.build == 'true'
@@ -265,6 +320,8 @@ jobs:
           TINYCLOUD_MCP_IMAGE: ${{ needs.resolve.outputs.image }}
           TC_MCP_NATIVE_SERVICE_CREDENTIAL: ${{ secrets.TC_MCP_NATIVE_SERVICE_CREDENTIAL }}
           BETTERSTACK_SOURCE_TOKEN: ${{ secrets.BETTERSTACK_SOURCE_TOKEN }}
+          # A public key, not a secret: unset or empty leaves the erase endpoint disabled.
+          TC_MCP_ERASE_OPERATOR_KEY: ${{ vars.TC_MCP_ERASE_OPERATOR_KEY }}
           CERTBOT_EMAIL: ops@tinycloud.xyz
         shell: bash
         run: |
@@ -275,7 +332,7 @@ jobs:
           export PHALA_CVM_ID=tinycloud-mcp
           unset CLOUDFLARE_API_TOKEN TC_MCP_STATE_SECRET
           unset TC_MCP_INTROSPECTION_CLIENT_ID TC_MCP_INTROSPECTION_CLIENT_SECRET
-          unset TINYCLOUD_MCP_IMAGE TC_MCP_NATIVE_SERVICE_CREDENTIAL BETTERSTACK_SOURCE_TOKEN CERTBOT_EMAIL
+          unset TINYCLOUD_MCP_IMAGE TC_MCP_NATIVE_SERVICE_CREDENTIAL BETTERSTACK_SOURCE_TOKEN TC_MCP_ERASE_OPERATOR_KEY CERTBOT_EMAIL
           node "$MCP_DEPLOY_TOOLS/mcp-sync-allowed-envs.mjs"
           # The exact encrypted environment file used for allowlist sync is also used for deploy.
           phala deploy \

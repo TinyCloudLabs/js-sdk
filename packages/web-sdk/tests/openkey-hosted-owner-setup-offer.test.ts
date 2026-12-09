@@ -90,7 +90,7 @@ function newOwner() {
   return { key, account: privateKeyToAccount(key) };
 }
 
-async function setup(owner: "hosted" | "registered" | "refused", options: { keyType?: "MANAGED" | "EXTERNAL" } = {}) {
+async function setup(owner: "hosted" | "registered" | "refused", options: { keyType?: "MANAGED" | "EXTERNAL"; skip?: boolean } = {}) {
   let current = newOwner();
   const account = current.account;
   if (owner === "hosted") hostedOwners.add(account.address);
@@ -110,6 +110,7 @@ async function setup(owner: "hosted" | "registered" | "refused", options: { keyT
     },
     setupAccount: async (opts: { keyId: string }) => {
       calls.setup.push(opts);
+      if (options.skip) return { outcome: "skipped" as const };
       await registry.register(current.key, NODE, nodeDid);
       return { outcome: "published" as const };
     },
@@ -158,6 +159,16 @@ test("an app with its own UI gets the event instead of the toast, and finishSetu
   expect(offers.map((offer) => offer.address)).toEqual([account.address]);
   expect(await offers[0]!.finishSetup()).toBe(true);
   expect(calls.setup).toEqual([{ keyId: "key_7" }]);
+});
+
+test("an owner who chooses Skip in setup keeps the signed-in session; finishSetup resolves false, never rejects", async () => {
+  const { web, calls, account, offers, listen } = await setup("hosted", { skip: true });
+  listen();
+  await web.signIn();
+  expect(await offers[0]!.finishSetup()).toBe(false);
+  expect(calls.setup).toEqual([{ keyId: "key_7" }]);
+  expect(calls.approvals).toBe(1);
+  expect(web.did.toLowerCase()).toBe(`did:pkh:eip155:1:${account.address.toLowerCase()}`);
 });
 
 test("finishSetup after sign-out opens nothing", async () => {
