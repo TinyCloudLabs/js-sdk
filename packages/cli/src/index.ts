@@ -4,9 +4,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command, CommanderError } from "commander";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
-import { loadCommand, registerStubCommands, TC_OPTIONS_BEFORE_COURIER } from "./command-summaries.js";
+import { COMMAND_STUB_NAMES, registerStubCommands, TC_OPTIONS_BEFORE_COURIER } from "./command-stub-list.js";
 import { CONFIG_DIR } from "./config/constants.js";
 import { detectInstallKind, isAutoUpdateEnabled, readUpdateCheck, startUpdateCheck, updateNotice } from "./lib/auto-update.js";
+import { loadCourierEntry } from "./lib/courier-loader.js";
 import { appendDiagnosticLog, setDiagnosticCommandContext } from "./lib/diagnostic-logs.js";
 import { recordedInstallKind } from "./lib/install-kind.js";
 import { resolveNpm } from "./lib/npm-command.js";
@@ -26,6 +27,22 @@ const base = baseInstall();
 const installKind = detectInstallKind(base.packageDir, process.cwd(), homedir());
 const verifiedKind = recordedInstallKind(base.root, base.packageDir, base.version);
 const selfUpdating = installKind === "npm-global" || installKind === "bun-global" || verifiedKind !== null;
+
+type LegacyEntry = typeof import("./legacy-entry.js");
+let legacyEntryPromise: Promise<LegacyEntry> | undefined;
+
+function loadLegacyEntry(): Promise<LegacyEntry> {
+  if (!legacyEntryPromise) {
+    const dynamicImport = new Function("specifier", "return import(specifier)") as (
+      specifier: string,
+    ) => Promise<LegacyEntry>;
+    const specifier = import.meta.url.endsWith(".ts")
+      ? new URL("./legacy-entry.ts", import.meta.url).href
+      : new URL("./legacy-entry.js", import.meta.url).href;
+    legacyEntryPromise = dynamicImport(specifier);
+  }
+  return legacyEntryPromise;
+}
 
 const program = new Command();
 program.exitOverride();
@@ -66,7 +83,7 @@ program.hook("preAction", async (hookedCommand, actionCommand) => {
   const parentName = hookedCommand.parent?.name();
   const isShareCommand = parentName === "share" || hookedCommand.name() === "share";
   if (!opts.quiet && !isShareCommand && !shouldOutputJson() && process.env.TC_HIDE_BANNER !== "1") {
-    const { emitBanner } = await import("./output/banner.js");
+    const { emitBanner } = await loadLegacyEntry();
     emitBanner(version);
   }
 
@@ -87,7 +104,7 @@ program.hook("preAction", async (hookedCommand, actionCommand) => {
                     fullCommand === "profile create" || fullCommand === "registry show";
   if (!skipGuard && !opts.quiet && !shouldOutputJson()) {
     try {
-      const { ProfileManager } = await import("./config/profiles.js");
+      const { ProfileManager } = await loadLegacyEntry();
       const config = await ProfileManager.getConfig();
       const profileName = opts.profile || config.defaultProfile;
       const hasProfile = await ProfileManager.profileExists(profileName);
@@ -212,7 +229,7 @@ async function showUpdateNotice(): Promise<void> {
     startAutoUpdateIfDue,
     startBackgroundUpdate,
     takeAutoUpdateNotices,
-  } = await import("./lib/self-update.js");
+  } = await loadLegacyEntry();
 
   const cachePath = join(CONFIG_DIR, "update-check.json");
   let backgroundStarted = false;
@@ -283,7 +300,6 @@ if (selfUpdating && (argv[0] === "courier" || isFeedWatchDaemon || isUnifiedWatc
 if (argv[0] === "courier") {
   // Courier owns its argv (including --host and --json) and its own profile,
   // so Commander, the banner and the tc profile guard never see it.
-  const { loadCourierEntry } = await import("./lib/courier-loader.js");
   const code = await (await loadCourierEntry()).runCourier(argv.slice(1));
   if (code !== 0) process.exit(code);
 } else if (commandToken === "courier") {
@@ -293,7 +309,8 @@ if (argv[0] === "courier") {
   registerStubCommands(program);
   if (!rootShortCircuit) {
     const targetCommand = commandToken === "help" ? subcommandToken : commandToken;
-    if (targetCommand) {
+    if (targetCommand && COMMAND_STUB_NAMES.has(targetCommand)) {
+      const { loadCommand } = await loadLegacyEntry();
       await loadCommand(targetCommand, program);
     }
   }
@@ -320,7 +337,7 @@ if (argv[0] === "courier") {
       await new Promise<void>((resolve) => process.stderr.write("", () => resolve()));
       process.exit(error.exitCode);
     } else {
-      const { handleError } = await import("./output/errors.js");
+      const { handleError } = await loadLegacyEntry();
       await handleError(error);
     }
   }
