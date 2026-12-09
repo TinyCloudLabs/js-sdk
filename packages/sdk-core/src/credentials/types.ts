@@ -69,6 +69,17 @@ export interface CredentialRequirement {
   readonly credentialType: { readonly id: string; readonly version: 1 };
   readonly claims: Readonly<Record<string, string>>;
   readonly maxAgeSeconds?: number;
+  /**
+   * Rows of a requirement family. Only the org-membership family carries them: the credential's
+   * signed profile selects one entry, and the credential's descriptor digest must equal that entry's.
+   */
+  readonly admittedRows?: readonly CredentialRequirementAdmittedRow[];
+}
+
+/** One admitted row of a requirement family. */
+export interface CredentialRequirementAdmittedRow {
+  readonly profile: { readonly id: string; readonly version: 1 };
+  readonly descriptorDigest: string;
 }
 
 /** The ticket (did:key, EdDSA) holder binding: 19 fields. */

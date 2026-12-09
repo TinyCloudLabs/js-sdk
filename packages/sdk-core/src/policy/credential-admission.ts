@@ -2,7 +2,14 @@ import { ed25519 } from "@noble/curves/ed25519";
 import { sha256 } from "@noble/hashes/sha256";
 import { base58btc } from "multiformats/bases/base58";
 import {
+  admittedRowForProfile,
   credentialRequirementDigest,
+  isOrgMembershipRequirement,
+  ORG_ISSUER_DID_PATTERN,
+  ORG_MEMBERSHIP_CREDENTIAL_TYPE_ID,
+  ORG_MEMBERSHIP_FREE_PROFILE_ID,
+  ORG_MEMBERSHIP_PROFILE_ID,
+  sameAccountPrincipal,
   validateCredentialRequirement,
 } from "../credentials/requirement";
 import {
@@ -50,7 +57,8 @@ export interface PolicyCredentialRequirementV1 {
   readonly requirementDigest: string;
   readonly descriptorDigest: string;
   readonly issuerDid: string;
-  readonly issuerKid: string;
+  /** Pins one issuer key. Omitted: any key of `issuerDid` the node trusts is accepted. */
+  readonly issuerKid?: string;
   readonly profile: { readonly id: string; readonly version: 1 };
   readonly credentialType: { readonly id: string; readonly version: 1 };
 }
@@ -196,7 +204,7 @@ export function validatePolicyCredentialRequirementV1(
       "requirementDigest",
       "descriptorDigest",
       "issuerDid",
-      "issuerKid",
+      ...("issuerKid" in item ? ["issuerKid"] : []),
       "profile",
       "credentialType",
     ],
@@ -210,19 +218,60 @@ export function validatePolicyCredentialRequirementV1(
   ) {
     throw new Error("policy credential requirement is invalid");
   }
+  const issuerDid = nonEmpty(item.issuerDid, "policy credential issuer");
+  const profile = versionPair(item.profile, "policy credential profile");
+  const credentialType = versionPair(item.credentialType, "policy credential type");
+  // The org-membership family: the policy names the paid row, an org issuer
+  // and the org credential type. The free row is admitted only through the
+  // requirement's admittedRows.
+  const orgFamily = profile.id === ORG_MEMBERSHIP_PROFILE_ID;
+  if (
+    profile.id === ORG_MEMBERSHIP_FREE_PROFILE_ID ||
+    orgFamily !== ORG_ISSUER_DID_PATTERN.test(issuerDid) ||
+    (orgFamily && credentialType.id !== ORG_MEMBERSHIP_CREDENTIAL_TYPE_ID)
+  ) {
+    throw new Error("policy credential requirement is invalid");
+  }
   return Object.freeze({
     type: POLICY_CREDENTIAL_REQUIREMENT_V1_TYPE,
     version: 1,
     requirementDigest: item.requirementDigest,
     descriptorDigest: item.descriptorDigest,
-    issuerDid: nonEmpty(item.issuerDid, "policy credential issuer"),
-    issuerKid: nonEmpty(item.issuerKid, "policy credential issuer key"),
-    profile: versionPair(item.profile, "policy credential profile"),
-    credentialType: versionPair(
-      item.credentialType,
-      "policy credential type",
-    ),
+    issuerDid,
+    ...(item.issuerKid === undefined
+      ? {}
+      : { issuerKid: nonEmpty(item.issuerKid, "policy credential issuer key") }),
+    profile,
+    credentialType,
   });
+}
+
+/**
+ * The descriptor digest a credential must carry: the projection's for a
+ * single-row requirement, or the admitted row selected by the credential's
+ * signed profile for the org-membership family. Undefined when the credential
+ * does not match the commitment.
+ */
+function committedDescriptorDigest(
+  requirement: CredentialRequirement,
+  commitment: PolicyCredentialRequirementV1,
+  credential: Pick<VerifiedCredential, "profile" | "credentialType" | "issuerDid" | "issuerKid">,
+): string | undefined {
+  if (
+    credential.issuerDid !== commitment.issuerDid ||
+    (commitment.issuerKid !== undefined && credential.issuerKid !== commitment.issuerKid) ||
+    jcsCanonicalize(credential.credentialType) !== jcsCanonicalize(commitment.credentialType) ||
+    jcsCanonicalize(requirement.profile) !== jcsCanonicalize(commitment.profile) ||
+    jcsCanonicalize(requirement.credentialType) !== jcsCanonicalize(commitment.credentialType)
+  ) return undefined;
+  if (requirement.admittedRows !== undefined) {
+    const row = admittedRowForProfile(requirement, credential.profile);
+    if (row === undefined || requirement.admittedRows[0]?.descriptorDigest !== commitment.descriptorDigest) return undefined;
+    return row.descriptorDigest;
+  }
+  return jcsCanonicalize(credential.profile) === jcsCanonicalize(commitment.profile)
+    ? commitment.descriptorDigest
+    : undefined;
 }
 
 function hex(bytes: Uint8Array): string {
@@ -429,16 +478,15 @@ export async function buildPolicyCredentialPresentationV4(
   const policy = validateUnifiedPolicyV2(input.policy, input.policyCid);
   const requirement = validateCredentialRequirement(input.requirement);
   const commitment = policy.credentialRequirement;
+  if (isOrgMembershipRequirement(requirement)) {
+    throw new Error("credential-profile-requires-account: org-membership credentials are admitted only with an account (presentation v3)");
+  }
   const requirementDigest = await credentialRequirementDigest(requirement);
   const credentialDigest = await sha256Base64Url(input.credential.credential);
   if (
     requirementDigest !== commitment.requirementDigest ||
-    input.credential.descriptorDigest !== commitment.descriptorDigest ||
-    input.credential.credentialDigest !== credentialDigest ||
-    input.credential.issuerDid !== commitment.issuerDid ||
-    input.credential.issuerKid !== commitment.issuerKid ||
-    jcsCanonicalize(input.credential.profile) !== jcsCanonicalize(commitment.profile) ||
-    jcsCanonicalize(input.credential.credentialType) !== jcsCanonicalize(commitment.credentialType)
+    input.credential.descriptorDigest !== committedDescriptorDigest(requirement, commitment, input.credential) ||
+    input.credential.credentialDigest !== credentialDigest
   ) throw new Error("credential does not match the signed Policy/v2 requirement");
   const requestedCapabilities = input.requestedCapabilities.map(normalizeUnifiedPolicyCapability);
   if (
@@ -489,10 +537,33 @@ export interface BuildPolicyCredentialPresentationV3Input {
   readonly requirement: CredentialRequirement;
   readonly credential: VerifiedCredential;
   readonly credentialSpaceOwnerDid: string;
+  /**
+   * The session key (did:key) that signs the presentation and receives the
+   * session. Required for the org-membership family, whose credential names
+   * the account instead. Other credentials name the session key themselves.
+   */
+  readonly recipientDid?: string;
   readonly requestedCapabilities: readonly UnifiedPolicyCapability[];
   readonly sign: (digest: Uint8Array) => Promise<Uint8Array>;
   readonly now?: Date;
   readonly jti?: string;
+}
+
+/** The did:key that holds the presentation and receives the session. */
+function presentationHolderDid(
+  requirement: CredentialRequirement,
+  credential: Pick<VerifiedCredential, "holderDid">,
+  recipientDid: string | undefined,
+): string {
+  if (isOrgMembershipRequirement(requirement)) {
+    if (recipientDid === undefined) throw new Error("org-membership admission requires the recipient session DID");
+    didKeyBytes(recipientDid);
+    return recipientDid;
+  }
+  if (recipientDid !== undefined && recipientDid !== credential.holderDid) {
+    throw new Error("recipient DID does not match the credential holder");
+  }
+  return credential.holderDid;
 }
 
 export async function buildPolicyCredentialPresentationV3(
@@ -503,15 +574,12 @@ export async function buildPolicyCredentialPresentationV3(
   const commitment = policy.credentialRequirement;
   const requirementDigest = await credentialRequirementDigest(requirement);
   const credentialDigest = await sha256Base64Url(input.credential.credential);
+  const descriptorDigest = committedDescriptorDigest(requirement, commitment, input.credential);
   if (
     requirementDigest !== commitment.requirementDigest ||
-    input.credential.descriptorDigest !== commitment.descriptorDigest ||
-    input.credential.credentialDigest !== credentialDigest ||
-    input.credential.issuerDid !== commitment.issuerDid ||
-    input.credential.issuerKid !== commitment.issuerKid ||
-    jcsCanonicalize(input.credential.profile) !== jcsCanonicalize(commitment.profile) ||
-    jcsCanonicalize(input.credential.credentialType) !==
-      jcsCanonicalize(commitment.credentialType)
+    descriptorDigest === undefined ||
+    input.credential.descriptorDigest !== descriptorDigest ||
+    input.credential.credentialDigest !== credentialDigest
   ) {
     throw new Error("credential does not match the signed Policy/v2 requirement");
   }
@@ -530,11 +598,25 @@ export async function buildPolicyCredentialPresentationV3(
     throw new Error("requested capabilities exceed the signed Policy/v2 ceiling");
   }
   const challenge = input.challenge;
-  const holderDid = input.credential.holderDid;
+  const credentialSpaceOwnerDid = nonEmpty(
+    input.credentialSpaceOwnerDid,
+    "credential space owner DID",
+  );
+  // An org-membership credential names the account; the presentation names
+  // the session key that signs it.
+  const orgFamily = isOrgMembershipRequirement(requirement);
+  const holderDid = presentationHolderDid(requirement, input.credential, input.recipientDid);
+  if (
+    orgFamily &&
+    (!sameAccountPrincipal(input.credential.holderDid, credentialSpaceOwnerDid) ||
+      !sameAccountPrincipal(input.credential.subjectDid, credentialSpaceOwnerDid))
+  ) {
+    throw new Error("org-membership credential does not name the account");
+  }
   if (
     challenge.policyCid !== input.policyCid ||
     challenge.recipientDid !== holderDid ||
-    input.credential.subjectDid !== holderDid ||
+    (!orgFamily && input.credential.subjectDid !== holderDid) ||
     typeof challenge.nodeAudience !== "string" ||
     challenge.nodeAudience.length === 0 ||
     typeof challenge.expiresAt !== "string" ||
@@ -562,14 +644,11 @@ export async function buildPolicyCredentialPresentationV3(
     policyCid: input.policyCid,
     nodeAudience: challenge.nodeAudience,
     holderDid,
-    subjectDid: input.credential.subjectDid,
-    credentialSpaceOwnerDid: nonEmpty(
-      input.credentialSpaceOwnerDid,
-      "credential space owner DID",
-    ),
+    subjectDid: holderDid,
+    credentialSpaceOwnerDid,
     credentialDigest,
     requirementDigest,
-    descriptorDigest: input.credential.descriptorDigest,
+    descriptorDigest,
     requestedCapabilities: Object.freeze(requestedCapabilities),
     issuedAt: rfc3339Seconds(now),
     expiresAt: rfc3339Seconds(new Date(expiresAtMs)),
@@ -637,11 +716,16 @@ export async function admitPolicyCredentialV3(
     "credential space ID",
   );
   const fetchFn = input.fetch ?? globalThis.fetch.bind(globalThis);
+  const recipientDid = presentationHolderDid(
+    validateCredentialRequirement(input.requirement),
+    input.credential,
+    input.recipientDid,
+  );
   const challenge = await requestPolicyChallengeV3({
     nodeOrigin,
     policyRuntimePath: input.policyRuntimePath,
     policyCid: input.policyCid,
-    recipientDid: input.credential.holderDid,
+    recipientDid,
     requestedCapabilities: input.requestedCapabilities,
     fetch: fetchFn,
     signal: input.signal,
@@ -685,9 +769,9 @@ export async function admitPolicyCredentialV3(
   );
   if (
     session.cid !== value.sessionCid ||
-    session.aud !== input.credential.holderDid ||
+    session.aud !== recipientDid ||
     session.fact.policyCid !== input.policyCid ||
-    session.fact.recipientDid !== input.credential.holderDid ||
+    session.fact.recipientDid !== recipientDid ||
     session.fact.policyDelegationCid !== input.policyRootCid ||
     session.fact.enforcementDelegationCid !== input.enforcementRootCid ||
     jcsCanonicalize(session.att) !== jcsCanonicalize(expectedAttenuation)
@@ -741,6 +825,9 @@ export async function admitPolicyCredentialV4(
   input: AdmitPolicyCredentialV4Input,
 ): Promise<PolicyCredentialAdmissionV4> {
   const policy = validateUnifiedPolicyV2(input.policy, input.policyCid);
+  if (isOrgMembershipRequirement(validateCredentialRequirement(input.requirement))) {
+    throw new Error("credential-profile-requires-account: org-membership credentials are admitted only with an account (presentation v3)");
+  }
   const nodeOrigin = policyNodeOrigin(input.nodeOrigin);
   const fetchFn = input.fetch ?? globalThis.fetch.bind(globalThis);
   const challenge = await requestPolicyChallengeV3({

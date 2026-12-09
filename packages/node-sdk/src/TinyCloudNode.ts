@@ -225,6 +225,7 @@ import {
   withoutShareLink,
   verifyEip191MessageSignature,
   signCompactUcanRootAuthorization,
+  compactAttenuationForPolicyCapabilities,
   signCompactUcanAuthorization,
   type SessionInvocationSigner,
   markDelegationTerminal,
@@ -283,6 +284,16 @@ import {
   wholeSecondExpiry,
 } from "./delegateToHelpers";
 import { NodeSecretsService } from "./NodeSecretsService";
+import {
+  createTeamSpace as createTeamSpaceFor,
+  grantCredentialAccess as grantCredentialAccessFor,
+  joinTeamSpace as joinTeamSpaceFor,
+  type CreateTeamSpaceInput,
+  type GrantCredentialAccessInput,
+  type JoinTeamSpaceInput,
+  type TeamSpaceMembership,
+} from "./team-space";
+import type { CredentialAccessGrant, TeamSpace } from "@tinycloud/sdk-core";
 
 export type {
   RegisterPolicyV3Input,
@@ -413,18 +424,8 @@ export interface UnifiedOwnerRootReceipt {
 function unifiedRootAttenuation(
   capabilities: readonly UnifiedPolicyCapability[],
 ): Record<string, Record<string, readonly Record<string, unknown>[]>> {
-  const attenuation: Record<string, Record<string, readonly Record<string, unknown>[]>> = {};
-  for (const capability of capabilities) {
-    if (attenuation[capability.resource] !== undefined) throw new Error("unified owner root contains a duplicate resource");
-    attenuation[capability.resource] = capability.kind === "encryption"
-      ? { [capability.action]: [{}] }
-      : Object.fromEntries(capability.actions.map((action) => [action, [{
-          type: "xyz.tinycloud.resource/selector",
-          kind: capability.selector,
-          value: capability.resource,
-        }]]));
-  }
-  return attenuation;
+  // Same-resource entries merge (prefix + writer-prefix on one folder); see sdk-core.
+  return compactAttenuationForPolicyCapabilities(capabilities) as Record<string, Record<string, readonly Record<string, unknown>[]>>;
 }
 
 export function decodeAuthorizationBytes(authorization: string): Uint8Array {
@@ -6307,6 +6308,33 @@ export class TinyCloudNode {
         throw new Error("WASM delegation status invocation returned no Authorization header");
       },
     };
+  }
+
+  /**
+   * Admit every holder of a credential that meets `requirement`, from the pinned issuer, to
+   * `capabilities`. Signs one Policy/v2 and its two owner roots and registers them with this
+   * account's node. Holders join with the returned grant; nothing is sent to them.
+   */
+  async grantCredentialAccess(input: GrantCredentialAccessInput): Promise<CredentialAccessGrant> {
+    return grantCredentialAccessFor(this, input);
+  }
+
+  /**
+   * Open `shared/` of an owned space to the members of an org: every member reads all of
+   * `shared/` and writes only `shared/<their 0x address>/`. The owner keeps full access
+   * through ownership. Hand the returned handle to members; they call `joinTeamSpace`.
+   */
+  async createTeamSpace(input: CreateTeamSpaceInput): Promise<TeamSpace> {
+    return createTeamSpaceFor(this, input);
+  }
+
+  /**
+   * Join a team space with this account's org-membership credential. One admission grants
+   * read on `shared/`, write on `shared/<this account's address>/` and the team-space key,
+   * and installs the session so `kvForSpace(teamSpace.spaceId)` uses it.
+   */
+  async joinTeamSpace(input: JoinTeamSpaceInput): Promise<TeamSpaceMembership> {
+    return joinTeamSpaceFor(this, input);
   }
 
   /** Author a proofless Policy/v3 owner root with the authenticated holder key. */

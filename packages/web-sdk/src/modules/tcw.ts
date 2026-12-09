@@ -32,8 +32,13 @@ import {
   type UnifiedOwnerRootReceipt,
   type RegisterPolicyV3Input,
   type RegisterPolicyV3Receipt,
+  type CreateTeamSpaceInput,
+  type GrantCredentialAccessInput,
+  type JoinTeamSpaceInput,
+  type TeamSpaceMembership,
   refuseCaveated,
 } from "@tinycloud/node-sdk/core";
+import type { CredentialAccessGrant, TeamSpace } from "@tinycloud/sdk-core";
 import type { NodeSignOutStatus } from "@tinycloud/node-sdk";
 import {
   resolveReplicationConfig,
@@ -2114,6 +2119,21 @@ export class TinyCloudWeb {
 
   async createUnifiedOwnerRoot(input: UnifiedOwnerRootInput): Promise<UnifiedOwnerRootReceipt> {
     return this.node.createUnifiedOwnerRoot(input);
+  }
+
+  /** See {@link TinyCloudNode.grantCredentialAccess}. */
+  async grantCredentialAccess(input: GrantCredentialAccessInput): Promise<CredentialAccessGrant> {
+    return this.node.grantCredentialAccess(input);
+  }
+
+  /** See {@link TinyCloudNode.createTeamSpace}. */
+  async createTeamSpace(input: CreateTeamSpaceInput): Promise<TeamSpace> {
+    return this.node.createTeamSpace(input);
+  }
+
+  /** See {@link TinyCloudNode.joinTeamSpace}. */
+  async joinTeamSpace(input: JoinTeamSpaceInput): Promise<TeamSpaceMembership> {
+    return this.node.joinTeamSpace(input);
   }
 
   async autoSignCredentialBytes(bytes: Uint8Array): Promise<Uint8Array | undefined> {

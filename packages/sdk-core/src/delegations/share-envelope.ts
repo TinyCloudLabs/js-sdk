@@ -23,6 +23,8 @@ export type ShareRecipientTarget =
   | { readonly kind: "exactEmail"; readonly value: string }
   | { readonly kind: "emailDomain"; readonly value: string }
   | { readonly kind: "recipientDid"; readonly value: string }
+  /** An X (Twitter) account, by its numeric account id: admitted with an X verification credential naming it. */
+  | { readonly kind: "xAccount"; readonly xAccountId: string }
   | { readonly kind: "bearer" };
 
 export type ShareResource =
@@ -280,6 +282,13 @@ function normalizeActions(actions: readonly ShareAction[]): ShareAction[] {
 function normalizeRecipient(recipient: ShareRecipientTarget | undefined): ShareRecipientTarget | undefined {
   if (recipient === undefined) return undefined;
   if (recipient.kind === "bearer") return { kind: "bearer" };
+  if (recipient.kind === "xAccount") {
+    // Digits only: a handle can change hands, the account id cannot.
+    if (typeof recipient.xAccountId !== "string" || !/^[0-9]{1,20}$/.test(recipient.xAccountId)) {
+      throw new ShareEnvelopeError("invalid-envelope", "recipient X account id is invalid");
+    }
+    return { kind: "xAccount", xAccountId: recipient.xAccountId };
+  }
   if (typeof recipient.value !== "string" || recipient.value.length === 0 || /[\r\n]/.test(recipient.value)) {
     throw new ShareEnvelopeError("invalid-envelope", "recipient value is invalid");
   }
@@ -412,7 +421,7 @@ export function verifyShareEnvelope(envelope: ShareEnvelopeV2, options: VerifySh
     assertKeys(envelope.resource as object, ["kind", "path"], "share resource");
     assertKeys(envelope.content as object, ["mimeType", "size", "digest", "charset"], "share content");
     assertKeys(envelope.signer as object, ["did", "publicKey"], "share signer");
-    if (envelope.recipient !== undefined) assertKeys(envelope.recipient as object, envelope.recipient.kind === "bearer" ? ["kind"] : ["kind", "value"], "share recipient");
+    if (envelope.recipient !== undefined) assertKeys(envelope.recipient as object, envelope.recipient.kind === "bearer" ? ["kind"] : envelope.recipient.kind === "xAccount" ? ["kind", "xAccountId"] : ["kind", "value"], "share recipient");
     if (envelope.schema !== ENVELOPE_SCHEMA || envelope.version !== 2 || typeof envelope.signature !== "string") throw new Error("unsupported envelope");
     if (normalizeOrigin(envelope.origin) !== envelope.origin) throw new Error("origin is not canonical");
     if (options.expectedOrigin !== undefined && normalizeOrigin(options.expectedOrigin) !== envelope.origin) throw new ShareEnvelopeError("origin-mismatch", "envelope origin is not trusted");
@@ -425,10 +434,10 @@ export function verifyShareEnvelope(envelope: ShareEnvelopeV2, options: VerifySh
     if (actions.join("\0") !== envelope.actions.join("\0")) throw new ShareEnvelopeError("invalid-envelope", "actions are not canonical");
     const recipient = normalizeRecipient(envelope.recipient);
     if (recipient !== undefined && JSON.stringify(recipient) !== JSON.stringify(envelope.recipient)) throw new ShareEnvelopeError("invalid-envelope", "recipient is not canonical");
-    if (recipient?.kind === "exactEmail" || recipient?.kind === "emailDomain") throw new ShareEnvelopeError("unsafe-plaintext", "recipient matchers are not public envelope fields");
-    if (envelope.recipientKind !== undefined && !["exactEmail", "emailDomain", "recipientDid", "bearer"].includes(envelope.recipientKind)) throw new ShareEnvelopeError("invalid-envelope", "recipient mode is invalid");
+    if (recipient?.kind === "exactEmail" || recipient?.kind === "emailDomain" || recipient?.kind === "xAccount") throw new ShareEnvelopeError("unsafe-plaintext", "recipient matchers are not public envelope fields");
+    if (envelope.recipientKind !== undefined && !["exactEmail", "emailDomain", "recipientDid", "xAccount", "bearer"].includes(envelope.recipientKind)) throw new ShareEnvelopeError("invalid-envelope", "recipient mode is invalid");
     if (envelope.recipientKind === "bearer" && recipient?.kind !== undefined && recipient.kind !== "bearer") throw new ShareEnvelopeError("invalid-envelope", "recipient mode does not match recipient");
-    if ((envelope.recipientKind === "exactEmail" || envelope.recipientKind === "emailDomain" || envelope.recipientKind === "recipientDid") && !envelope.encrypted) throw new ShareEnvelopeError("unsafe-plaintext", "addressed shares require encryption");
+    if ((envelope.recipientKind === "exactEmail" || envelope.recipientKind === "emailDomain" || envelope.recipientKind === "recipientDid" || envelope.recipientKind === "xAccount") && !envelope.encrypted) throw new ShareEnvelopeError("unsafe-plaintext", "addressed shares require encryption");
     if (typeof envelope.spaceId !== "string" || envelope.spaceId.length === 0 || typeof envelope.content.mimeType !== "string" || envelope.content.mimeType.length === 0 || typeof envelope.content.digest !== "string" || !/^[A-Za-z0-9_-]+$/.test(envelope.content.digest)) throw new ShareEnvelopeError("invalid-envelope", "content metadata is invalid");
     const maxContentBytes = envelope.encrypted
       ? options.maxSealedContentBytes ?? MAX_SEALED_SHARE_CONTENT_BYTES
@@ -607,7 +616,7 @@ function parsePolicyMetadata(policyBytes: string, target: PublishedShareEnvelope
     const matcherValue = policy.recipientMatcher;
     if (!isPlainObject(matcherValue) || (matcherValue.kind !== "exactEmail" && matcherValue.kind !== "emailDomain" && matcherValue.kind !== "recipientDid") || typeof matcherValue.value !== "string") throw new ShareEnvelopeError("invalid-envelope", "policy matcher is invalid");
     const matcher = normalizeRecipient(matcherValue as ShareRecipientTarget);
-    if (matcher === undefined || matcher.kind === "bearer") throw new ShareEnvelopeError("invalid-envelope", "policy matcher is invalid");
+    if (matcher === undefined || matcher.kind === "bearer" || matcher.kind === "xAccount") throw new ShareEnvelopeError("invalid-envelope", "policy matcher is invalid");
     if (!isPlainObject(policy.target)) throw new ShareEnvelopeError("invalid-envelope", "policy target is invalid");
     assertKeys(policy.target, ["origin", "nodeAudience", "spaceId"], "published policy target");
     if (policy.target.origin !== target.origin || policy.target.spaceId !== target.spaceId || policy.target.nodeAudience !== target.nodeAudience) throw new ShareEnvelopeError("invalid-envelope", "policy target is not bound to the envelope");
@@ -709,7 +718,7 @@ function parseCanonicalPublishedV2(value: Record<string, unknown>, options: { re
   const matcher = value.recipientMatcher;
   if (!isPlainObject(matcher) || (matcher.kind !== "exactEmail" && matcher.kind !== "emailDomain" && matcher.kind !== "recipientDid") || typeof matcher.value !== "string") throw new ShareEnvelopeError("invalid-envelope", "published v2 recipient matcher is invalid");
   const normalizedMatcher = normalizeRecipient(matcher as ShareRecipientTarget);
-  if (normalizedMatcher === undefined || normalizedMatcher.kind === "bearer") throw new ShareEnvelopeError("invalid-envelope", "published v2 recipient matcher is invalid");
+  if (normalizedMatcher === undefined || normalizedMatcher.kind === "bearer" || normalizedMatcher.kind === "xAccount") throw new ShareEnvelopeError("invalid-envelope", "published v2 recipient matcher is invalid");
   if (!Array.isArray(value.actions)) throw new ShareEnvelopeError("invalid-envelope", "published v2 actions are invalid");
   const actions = normalizeActions(value.actions as ShareAction[]);
   if (!isPlainObject(value["content-source"])) throw new ShareEnvelopeError("invalid-envelope", "published v2 content source is invalid");

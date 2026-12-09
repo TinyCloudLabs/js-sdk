@@ -47,7 +47,20 @@ export type {
   UnifiedOwnerRootReceipt,
   RegisterPolicyV3Input,
   RegisterPolicyV3Receipt,
+  CreateTeamSpaceInput,
+  GrantCredentialAccessInput,
+  JoinTeamSpaceInput,
+  TeamSpaceMembership,
 } from "@tinycloud/node-sdk/core";
+export {
+  createOrgMembershipRequirement,
+  createXAccountCredentialRequirement,
+  teamSpaceCapabilityCeiling,
+  teamSpaceMemberCapabilities,
+  validateTeamSpace,
+  type CredentialAccessGrant,
+  type TeamSpace,
+} from "@tinycloud/sdk-core";
 export type {
   CreateOwnerDelegationParams,
   OwnerDelegationPermission,
