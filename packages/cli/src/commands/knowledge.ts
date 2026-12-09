@@ -1,19 +1,19 @@
 import type { PermissionEntry } from "@tinycloud/node-sdk";
 import { Command } from "commander";
 import type { OperationResult } from "@tinycloud/operations";
-import { invokeOperation } from "../lib/operations.js";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
 
 import { withSignInHint } from "../auth/session-expired.js";
 import { ExitCode } from "../config/constants.js";
 import { ProfileManager } from "../config/profiles.js";
-import { APPS_AGENT_PRESET, APPS_AGENT_SPACE } from "../lib/apps-agent-preset.js";
-import { assertKnowledgeAppId, assertKnowledgeConcept } from "../lib/knowledge-input.js";
-import { compactPermission } from "../lib/permissions.js";
+import { compactPermission } from "../lib/permission-format.js";
 import { CLIError, cliErrorFromService, handleError } from "../output/errors.js";
 import { formatTable, outputJson, shouldOutputJson, withSpinner } from "../output/formatter.js";
 import { knowledgeListRows, knowledgeReadParts } from "../lib/knowledge-render.js";
 import { theme } from "../output/theme.js";
+
+const APPS_AGENT_PRESET = "apps-agent";
+const APPS_AGENT_SPACE = "applications";
 
 type KnowledgeResult = OperationResult<unknown>;
 
@@ -56,15 +56,18 @@ export function registerKnowledgeCommand(program: Command): void {
     .option("--app <app_id>", "Only this app; works with a grant scoped to that app")
     .action(async (options: { app?: string }, cmd: Command) => {
       try {
+        const { assertKnowledgeAppId } = await import("../lib/knowledge-input.js");
         const appId = options.app === undefined ? undefined : assertKnowledgeAppId(options.app);
         const ctx = await ProfileManager.resolveContext(cmd.optsWithGlobals());
-        const result = await withSpinner("Listing installed apps...", () =>
-          invokeOperation(
+        const result = await withSpinner("Listing installed apps...", async () => {
+          const { invokeOperation } = await import("../lib/operations.js");
+          return invokeOperation(
             "tinycloud.knowledge.list",
             1,
             { profile: ctx.profile, host: ctx.host, allowOwnerProfile: true },
             appId === undefined ? {} : { app_id: appId },
-          ));
+          );
+        });
         if (result.status !== "ok") throw knowledgeFailure(result, ctx.profile, appId);
         const output = result.output as KnowledgeListCommandOutput;
         if (shouldOutputJson()) {
@@ -82,16 +85,19 @@ export function registerKnowledgeCommand(program: Command): void {
     .description("Read an app's knowledge index, or one concept (for example tables/meal.md), with frontmatter parsed")
     .action(async (appIdArgument: string, conceptArgument: string | undefined, _options: unknown, cmd: Command) => {
       try {
+        const { assertKnowledgeAppId, assertKnowledgeConcept } = await import("../lib/knowledge-input.js");
         const appId = assertKnowledgeAppId(appIdArgument);
         const concept = conceptArgument === undefined ? undefined : assertKnowledgeConcept(conceptArgument);
         const ctx = await ProfileManager.resolveContext(cmd.optsWithGlobals());
-        const result = await withSpinner("Reading knowledge...", () =>
-          invokeOperation(
+        const result = await withSpinner("Reading knowledge...", async () => {
+          const { invokeOperation } = await import("../lib/operations.js");
+          return invokeOperation(
             "tinycloud.knowledge.read",
             1,
             { profile: ctx.profile, host: ctx.host, allowOwnerProfile: true },
             { app_id: appId, ...(concept === undefined ? {} : { concept }) },
-          ));
+          );
+        });
         if (result.status !== "ok") throw knowledgeFailure(result, ctx.profile, appId);
         const output = result.output as { key: string; frontmatter: unknown; body: string };
         if (shouldOutputJson()) {

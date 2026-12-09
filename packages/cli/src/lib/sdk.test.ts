@@ -65,6 +65,14 @@ mock.module("@tinycloud/node-sdk", () => ({
   sqliteReplicaStorage() {
     throw new Error("replication storage is not used in these non-replication SDK tests");
   },
+  createProfileReplicaPurge() {
+    throw new Error("createProfileReplicaPurge is not used in these non-replication SDK tests");
+  },
+  logoutPrincipalDigest() {
+    throw new Error("logoutPrincipalDigest is not used in these non-replication SDK tests");
+  },
+  REPLICA_LOGOUT_PENDING_FILE: "replica-logout-pending.json",
+  RESTORED_GATE_MESSAGE: "restored gate",
   signedCompactUcanExpiry: () => undefined,
 }));
 

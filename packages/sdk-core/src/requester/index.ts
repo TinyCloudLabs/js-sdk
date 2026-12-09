@@ -1,4 +1,4 @@
-import { bytesToHex, sha256 } from "viem";
+import { bytesToHex, sha256 } from "../evm";
 import { blake3 } from "@noble/hashes/blake3";
 import { CID } from "multiformats/cid";
 import { create as createDigest } from "multiformats/hashes/digest";

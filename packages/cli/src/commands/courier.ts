@@ -1,8 +1,8 @@
 import { Command } from "commander";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
+import { TC_OPTIONS_BEFORE_COURIER } from "../command-summaries.js";
 
-export const TC_OPTIONS_BEFORE_COURIER =
-  `${CLI_NAME} courier takes no ${CLI_NAME} options and does not use ${CLI_NAME} profiles; Courier keeps its own profile in $COURIER_HOME (default ~/.courier). Put flags after "courier", e.g. ${CLI_NAME} courier init --host <url>.`;
+export { TC_OPTIONS_BEFORE_COURIER };
 
 /**
  * List `courier` in help and completion. `tc courier …` runs from `index.ts` with raw argv

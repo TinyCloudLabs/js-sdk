@@ -1,6 +1,7 @@
 import { technicalExpiryRefusal } from "@tinycloud/sdk-core";
-import { NodeWasmBindings, signedCompactUcanExpiry, type PermissionEntry } from "@tinycloud/node-sdk";
-import { isLocalOwnerProfile, liveStoredLease, ownerSessionLacksProof } from "@tinycloud/operations/profile";
+import { NodeWasmBindings, type PermissionEntry } from "@tinycloud/node-sdk";
+import { isLocalOwnerProfile } from "@tinycloud/operations/profile";
+import { sessionExpiresAt, sessionStateIsUsable, storedSessionState, type StoredSessionState } from "./session-state.js";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import { CLIError } from "../output/errors.js";
 import { CLI_DEFAULT_SESSION_EXPIRY_DAYS, CLI_DEFAULT_SESSION_EXPIRY_MS, ExitCode } from "../config/constants.js";
@@ -166,54 +167,7 @@ export function expectedOwnerFor(profileName: string, profile: ProfileConfig | n
   return pinned ?? requested;
 }
 
-/** Expiry for proof-free imports comes only from signed compact UCAN `exp`; proof-bearing sessions use their SIWE/explicit expiry. */
-export function sessionExpiresAt(session: Record<string, unknown> | null): string | null {
-  if (session === null) return null;
-  const hasProof = ["siwe", "signature", "address", "chainId"].some((field) => session[field] !== undefined);
-  const header = session.delegationHeader;
-  const hasDelegationHeader = typeof header === "object" && header !== null;
-  const authorization = hasDelegationHeader ? (header as { Authorization?: unknown }).Authorization : undefined;
-  // Imported records have no SIWE proof. Their expiry must come from the compact UCAN's signed payload,
-  // never from mutable local metadata such as `expiresAt`.
-  if (!hasProof && hasDelegationHeader) {
-    return typeof authorization === "string" ? signedCompactUcanExpiry(authorization)?.toISOString() ?? null : null;
-  }
-  const candidates = [session.expiresAt, session.expiry, session.expirationTime,
-    typeof session.siwe === "string" ? session.siwe.match(/^Expiration Time:\s*(.+)$/m)?.[1] : undefined];
-  const value = candidates.find((candidate) => typeof candidate === "string" && Number.isFinite(Date.parse(candidate)));
-  if (typeof value === "string") return new Date(value).toISOString();
-  return null;
-}
-
-export type StoredSessionState = "missing" | "expired" | "present" | "renewed" | "unknown-expiry" | "unverified";
-
-/**
- * A stored session's state and expiry, judged the way commands restore it: a
- * signed SIWE `Expiration Time` wins over unsigned expiry metadata, otherwise
- * {@link sessionExpiresAt}. Past that, a session saved with an owner renewal
- * lease is `renewed` until the lease's signed end, and that end is reported.
- * Local metadata only; never contacts the node, so a stopped lease still shows
- * as renewed until a command restores it.
- */
-export function storedSessionState(session: Record<string, unknown> | null, profile: Pick<ProfileConfig, "posture" | "authMethod"> | null): { state: StoredSessionState; expiresAt: string | null } {
-  if (session === null) return { state: "missing", expiresAt: null };
-  if (ownerSessionLacksProof(session, profile)) return { state: "unverified", expiresAt: null };
-  const siweExpiry = typeof session.siwe === "string" ? session.siwe.match(/^Expiration Time:\s*(.+)$/m)?.[1] : undefined;
-  const expiresAt = siweExpiry !== undefined && Number.isFinite(Date.parse(siweExpiry))
-    ? new Date(siweExpiry).toISOString()
-    : sessionExpiresAt(session);
-  if (expiresAt === null) return { state: "unknown-expiry", expiresAt };
-  if (Date.parse(expiresAt) > Date.now()) return { state: "present", expiresAt };
-  const lease = liveStoredLease(session);
-  return lease !== undefined
-    ? { state: "renewed", expiresAt: new Date(lease.expiresAt).toISOString() }
-    : { state: "expired", expiresAt };
-}
-
-/** Whether commands still use a session in this state: unexpired, renewed, or with no recorded expiry to check. */
-export function sessionStateIsUsable(state: StoredSessionState): boolean {
-  return state === "present" || state === "renewed" || state === "unknown-expiry";
-}
+export { sessionExpiresAt, sessionStateIsUsable, storedSessionState, type StoredSessionState };
 
 /** Bind a logical space name (e.g. `default`) to the owner's space URI. */
 export function ownerSpaceId(space: string, ownerDid: string): string {

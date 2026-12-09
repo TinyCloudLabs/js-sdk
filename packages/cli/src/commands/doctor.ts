@@ -5,7 +5,7 @@ import { DEFAULT_HOST } from "../config/constants.js";
 import { outputJson, shouldOutputJson, formatCheck, formatSection } from "../output/formatter.js";
 import { theme } from "../output/theme.js";
 import { handleError } from "../output/errors.js";
-import { sessionStateIsUsable, storedSessionState } from "../auth/scoped-login.js";
+import { sessionStateIsUsable, storedSessionState } from "../auth/session-state.js";
 import { signInAgainHint } from "../auth/session-expired.js";
 import { resolveProfilePosture } from "../config/types.js";
 

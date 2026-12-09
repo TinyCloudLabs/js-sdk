@@ -1,5 +1,6 @@
-import { EventEmitter } from "events";
-import { createHash } from "node:crypto";
+import type { EventEmitter } from "events";
+import { sha256 } from "@noble/hashes/sha256";
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils";
 import { SiweMessage } from "siwe";
 import {
   IUserAuthorization,
@@ -256,9 +257,7 @@ function canonicalizeJsonValue(value: JsonValue): string {
 
 /** SHA-256 hex of the canonical JSON form of a published manifest. */
 export function canonicalOpenKeyManifestSha256Hex(value: unknown): string {
-  return createHash("sha256")
-    .update(canonicalizeOpenKeyManifestJson(value))
-    .digest("hex");
+  return bytesToHex(sha256(utf8ToBytes(canonicalizeOpenKeyManifestJson(value))));
 }
 
 function didPrincipalMatches(actual: string, expected: string): boolean {

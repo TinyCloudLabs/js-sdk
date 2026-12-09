@@ -1,5 +1,7 @@
-import { Command } from "commander";
+import type { Command } from "commander";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
+import { registerReplicaCommand } from "./replica-command.js";
+export { registerReplicaCommand };
 import { randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { mkdir, open, readdir, rename, stat, unlink, lstat } from "node:fs/promises";
@@ -675,323 +677,267 @@ async function replicationPartitions(profile: string, root: string): Promise<Rep
   return partitions.sort((left, right) => left.idHash.localeCompare(right.idHash));
 }
 
-export function registerReplicaCommand(program: Command): void {
-  const replica = program
-    .command("replica")
-    .description("Durable read-only local replicas of a KV prefix (sync online, read offline) [beta]")
-    .addHelpText(
-      "after",
-      `
-Local replicas are a beta feature: commands, output and on-disk format may change in a minor release.
+export function runReplicaReport(options: Record<string, any>, cmd: Command): Promise<void> {
+  return run(async () => {
+    const profile = await profileName(cmd);
+    if (options.purge) {
+      throw new CLIError("REPORT_READ_ONLY", `Replica report is read-only. To remove a named local replica, run ${CLI_NAME} replica reset --replica <name> --purge; flag-owned purge has no equivalent yet (TC-1309).`, ExitCode.USAGE_ERROR);
+    }
+    if (options.clearPending) {
+      throw new CLIError("REPORT_READ_ONLY", "Clearing pending replica writes has no equivalent yet; see TC-1309 for a safe replacement command.", ExitCode.USAGE_ERROR);
+    }
+    let durationMs: number;
+    try {
+      durationMs = parseDuration(options.since);
+    } catch (error) {
+      throw new CLIError("USAGE_ERROR", error instanceof Error ? error.message : String(error), ExitCode.USAGE_ERROR);
+    }
+    const report = await withPinnedProfileDirectory(profile, async (directory) => {
+      if (directory === null) throw new CLIError("PROFILE_NOT_FOUND", `Profile "${profile}" does not exist.`, ExitCode.ERROR);
+      const readPersistedReport = async (root: string) => {
+        await replicaNames(profile);
+        const sinceMs = Date.now() - durationMs;
+        const persisted = await withPinnedLocalDirectory(profile, root, "replication", async (directory) => ({
+          events: await readReplicationEvents(profile, directory, sinceMs),
+          partitions: await replicationPartitions(profile, directory),
+        }));
+        return createReplicationReport(options.since, persisted?.events ?? [], persisted?.partitions ?? []);
+      };
+      if (process.platform === "linux") return readPersistedReport(directory);
+      const checked = await withPinnedLocalDirectory(profile, dirname(directory), basename(directory), readPersistedReport);
+      if (checked === null) throw localPathChanged(profile);
+      return checked;
+    });
+    if (shouldOutputJson()) outputJson(report);
+    else process.stdout.write(`${renderReplicationReport(report)}\n`);
+  }, false);
+}
 
-A replica keeps the latest state of one KV prefix on this device. \`sync\` pulls
-the tinycloud.kv/sync feed from the replica's pinned host under a device grant;
-\`get\`, \`list\`, \`status\` and \`reset\` never touch the network.
-
-Exit codes: 0 ok; 1 busy, runtime or storage error; 2 usage, NOT_COVERED,
-SECRETS_OPT_IN_REQUIRED; 3 grant missing; 4 key absent, deleted, content missing
-or coverage incomplete; 5 grant expired, revoked or not yet valid; 6 network;
-7 node, protocol or integrity error; 10 storage full.`,
-    );
-  replica
-    .command("report")
-    .description("Read-only report of persisted replication events and identity partitions")
-    .option("--since <duration>", "Include events from the last duration (default: 24h)", "24h")
-    .option("--purge", "Refused: named replica reset --replica <name> --purge only; flag-owned purge unavailable (TC-1309)")
-    .option("--clear-pending", "Refused: no equivalent pending-clear command yet (TC-1309)")
-    .action((options, cmd: Command) =>
-      run(async () => {
-        const profile = await profileName(cmd);
-        if (options.purge) {
-          throw new CLIError("REPORT_READ_ONLY", `Replica report is read-only. To remove a named local replica, run ${CLI_NAME} replica reset --replica <name> --purge; flag-owned purge has no equivalent yet (TC-1309).`, ExitCode.USAGE_ERROR);
+export function runReplicaSync(options: Record<string, any>, cmd: Command): Promise<void> {
+  return run(async () => {
+    const profile = await profileName(cmd);
+    if (options.prefix !== undefined) {
+      try {
+        assertFolderPrefix(options.prefix);
+      } catch (error) {
+        throw new CLIError("INVALID_REPLICATION_PREFIX", error instanceof Error ? error.message : String(error), ExitCode.USAGE_ERROR);
+      }
+    }
+    await withPinnedProfileDirectory(profile, async (directory) => {
+      if (directory === null) throw new CLIError("PROFILE_NOT_FOUND", `Profile "${profile}" does not exist.`, ExitCode.ERROR);
+      const globals = cmd.optsWithGlobals() as { host?: string };
+      const config = await ProfileManager.getProfile(profile);
+      const deviceDid = config.sessionDid ?? config.did;
+      const jwk = await ProfileManager.getKey(profile);
+      if (jwk === null) {
+        throw new CLIError("AUTH_REQUIRED", `Profile "${profile}" has no device key.`, ExitCode.AUTH_REQUIRED);
+      }
+      if (options.limit !== undefined && (!Number.isInteger(options.limit) || options.limit < 1 || options.limit > 1000)) {
+        throw new CLIError("USAGE_ERROR", "--limit must be an integer from 1 through 1000.", ExitCode.USAGE_ERROR);
+      }
+      const existing = await replicaNames(profile);
+      const name: string =
+        options.replica !== undefined
+          ? assertName(options.replica)
+          : options.prefix !== undefined
+            ? assertName(options.prefix.replace(/\/+$/, "").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[^A-Za-z0-9]+/, "") || "default")
+            : await existingReplicaName(profile, undefined);
+      const grants = await storedGrants(profile);
+      const initialConfig: ReplicaConfig | null = existing.includes(name) ? null : (() => {
+        const prefix: string | undefined = options.prefix;
+        if (prefix === undefined) {
+          throw new CLIError("USAGE_ERROR", "The first sync of a replica needs --prefix (and a device grant covering it).", ExitCode.USAGE_ERROR);
         }
-        if (options.clearPending) {
-          throw new CLIError("REPORT_READ_ONLY", "Clearing pending replica writes has no equivalent yet; see TC-1309 for a safe replacement command.", ExitCode.USAGE_ERROR);
+        const space = resolveSpace(options.space, prefix, grants);
+        if (requiresSecretsOptIn(space, prefix) && options.allowSecrets !== true) {
+          throw new ReplicaError(
+            ReplicaErrorCode.SECRETS_OPT_IN_REQUIRED,
+            `Replicating ${space}/kv/${prefix} copies encrypted secret material to this disk; pass --allow-secrets to opt in.`,
+          );
         }
-        let durationMs: number;
-        try {
-          durationMs = parseDuration(options.since);
-        } catch (error) {
-          throw new CLIError("USAGE_ERROR", error instanceof Error ? error.message : String(error), ExitCode.USAGE_ERROR);
-        }
-        const report = await withPinnedProfileDirectory(profile, async (directory) => {
-          if (directory === null) throw new CLIError("PROFILE_NOT_FOUND", `Profile "${profile}" does not exist.`, ExitCode.ERROR);
-          const readPersistedReport = async (root: string) => {
-            await replicaNames(profile);
-            const sinceMs = Date.now() - durationMs;
-            const persisted = await withPinnedLocalDirectory(profile, root, "replication", async (directory) => ({
-              events: await readReplicationEvents(profile, directory, sinceMs),
-              partitions: await replicationPartitions(profile, directory),
-            }));
-            return createReplicationReport(options.since, persisted?.events ?? [], persisted?.partitions ?? []);
-          };
-          if (process.platform === "linux") return readPersistedReport(directory);
-          const checked = await withPinnedLocalDirectory(profile, dirname(directory), basename(directory), readPersistedReport);
-          if (checked === null) throw localPathChanged(profile);
-          return checked;
+        const host = (globals.host ?? process.env.TC_HOST ?? config.host)?.replace(/\/+$/, "");
+        if (!host) throw new CLIError("USAGE_ERROR", "Pass --host: the profile has no host to pin.", ExitCode.USAGE_ERROR);
+        // Choose the grant before creating any directory or database.
+        chooseGrant(grants, deviceDid, space, prefix);
+        return {
+          name,
+          replicaId: randomBytes(16).toString("hex"),
+          host,
+          space,
+          prefix,
+          deviceDid,
+          allowSecrets: options.allowSecrets === true,
+          localReadPolicy: "whileGrantValid",
+          retentionGrantCid: null,
+        };
+      })();
+      const { replica, report, status, warning } = await withReplicaDirectory(profile, name, async (path, expectedDirectory) => {
+        const store = await SqliteReplicaStore.open(path, {
+          create: initialConfig !== null, guard: profileGuard(profile), expectedDirectory,
         });
-        if (shouldOutputJson()) outputJson(report);
-        else process.stdout.write(`${renderReplicationReport(report)}\n`);
-      }, false),
-    );
-
-  replica
-    .command("sync")
-    .description("Create or update a replica from its source host")
-    .option("--replica <name>", "Replica name (default: the profile's only replica, or one named after the prefix)")
-    .option("--space <id|name>", "Space to replicate (first sync; default: the space of the sync grant)")
-    .option("--prefix <prefix>", "KV prefix to replicate, e.g. notes/ (first sync)")
-    .option("--retention-grant <cid>", "CID of a tinycloud.kv/retain grant: keep local reads after the sync grant expires")
-    .option("--limit <n>", "Feed page size (1-1000)", (value) => Number.parseInt(value, 10))
-    .option("--allow-secrets", "Opt in to copying ciphertext from a secrets space, vault prefix, or whole space")
-    .action((options, cmd: Command) =>
-      run(async () => {
-        const profile = await profileName(cmd);
-        if (options.prefix !== undefined) {
-          try {
-            assertFolderPrefix(options.prefix);
-          } catch (error) {
-            throw new CLIError("INVALID_REPLICATION_PREFIX", error instanceof Error ? error.message : String(error), ExitCode.USAGE_ERROR);
-          }
-        }
-        await withPinnedProfileDirectory(profile, async (directory) => {
-          if (directory === null) throw new CLIError("PROFILE_NOT_FOUND", `Profile "${profile}" does not exist.`, ExitCode.ERROR);
-          const globals = cmd.optsWithGlobals() as { host?: string };
-          const config = await ProfileManager.getProfile(profile);
-          const deviceDid = config.sessionDid ?? config.did;
-          const jwk = await ProfileManager.getKey(profile);
-          if (jwk === null) {
-            throw new CLIError("AUTH_REQUIRED", `Profile "${profile}" has no device key.`, ExitCode.AUTH_REQUIRED);
-          }
-          if (options.limit !== undefined && (!Number.isInteger(options.limit) || options.limit < 1 || options.limit > 1000)) {
-            throw new CLIError("USAGE_ERROR", "--limit must be an integer from 1 through 1000.", ExitCode.USAGE_ERROR);
-          }
-          const existing = await replicaNames(profile);
-          const name: string =
-            options.replica !== undefined
-              ? assertName(options.replica)
-              : options.prefix !== undefined
-                ? assertName(options.prefix.replace(/\/+$/, "").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[^A-Za-z0-9]+/, "") || "default")
-                : await existingReplicaName(profile, undefined);
-          const grants = await storedGrants(profile);
-          const initialConfig: ReplicaConfig | null = existing.includes(name) ? null : (() => {
-            const prefix: string | undefined = options.prefix;
-            if (prefix === undefined) {
-              throw new CLIError("USAGE_ERROR", "The first sync of a replica needs --prefix (and a device grant covering it).", ExitCode.USAGE_ERROR);
-            }
-            const space = resolveSpace(options.space, prefix, grants);
-            if (requiresSecretsOptIn(space, prefix) && options.allowSecrets !== true) {
+        try {
+          if (initialConfig !== null && (await store.open()) === null) await store.init(initialConfig);
+          const state = (await store.open())!;
+          if (initialConfig === null) {
+            const differs = syncOptionsDiffer(state.config, {
+              ...(options.space === undefined ? {} : { space: options.space }),
+              ...(options.prefix === undefined ? {} : { prefix: options.prefix }),
+              ...(globals.host === undefined ? {} : { host: globals.host }),
+            });
+            if (differs !== undefined) {
               throw new ReplicaError(
-                ReplicaErrorCode.SECRETS_OPT_IN_REQUIRED,
-                `Replicating ${space}/kv/${prefix} copies encrypted secret material to this disk; pass --allow-secrets to opt in.`,
+                ReplicaErrorCode.CONFIG_MISMATCH,
+                `Replica ${name} already follows ${differs}. Use another --replica name, or ${CLI_NAME} replica reset --replica ${name} --purge first.`,
               );
             }
-            const host = (globals.host ?? process.env.TC_HOST ?? config.host)?.replace(/\/+$/, "");
-            if (!host) throw new CLIError("USAGE_ERROR", "Pass --host: the profile has no host to pin.", ExitCode.USAGE_ERROR);
-            // Choose the grant before creating any directory or database.
-            chooseGrant(grants, deviceDid, space, prefix);
-            return {
-              name,
-              replicaId: randomBytes(16).toString("hex"),
-              host,
-              space,
-              prefix,
-              deviceDid,
-              allowSecrets: options.allowSecrets === true,
-              localReadPolicy: "whileGrantValid",
-              retentionGrantCid: null,
-            };
-          })();
-          const { replica, report, status, warning } = await withReplicaDirectory(profile, name, async (path, expectedDirectory) => {
-            const store = await SqliteReplicaStore.open(path, {
-              create: initialConfig !== null, guard: profileGuard(profile), expectedDirectory,
-            });
-            try {
-              if (initialConfig !== null && (await store.open()) === null) await store.init(initialConfig);
-              const state = (await store.open())!;
-              if (initialConfig === null) {
-                const differs = syncOptionsDiffer(state.config, {
-                  ...(options.space === undefined ? {} : { space: options.space }),
-                  ...(options.prefix === undefined ? {} : { prefix: options.prefix }),
-                  ...(globals.host === undefined ? {} : { host: globals.host }),
-                });
-                if (differs !== undefined) {
-                  throw new ReplicaError(
-                    ReplicaErrorCode.CONFIG_MISMATCH,
-                    `Replica ${name} already follows ${differs}. Use another --replica name, or ${CLI_NAME} replica reset --replica ${name} --purge first.`,
-                  );
-                }
-              }
-              const { space, prefix, host } = state.config;
-              if (requiresSecretsOptIn(space, prefix) && !state.config.allowSecrets && options.allowSecrets !== true) {
-                throw new ReplicaError(ReplicaErrorCode.SECRETS_OPT_IN_REQUIRED, `Replicating ${space}/kv/${prefix} needs --allow-secrets.`);
-              }
-              let grant: ParsedUcanGrant | undefined;
-              try {
-                grant = chooseGrant(grants, state.config.deviceDid, space, prefix);
-              } catch (error) {
-                // An expired stored grant is the engine's call (GRANT_EXPIRED), not a missing one.
-                if (!isReplicaError(error, ReplicaErrorCode.GRANT_MISSING) || (state.grant ?? state.pendingGrant) === null) throw error;
-              }
-              if (grant !== undefined) await store.installGrant(grant);
-              if (options.retentionGrant !== undefined && options.retentionGrant !== state.config.retentionGrantCid) {
-                await store.setRetentionGrant(options.retentionGrant === "" ? null : options.retentionGrant);
-              }
-              const current = (await store.open())!;
-              const transportFor = await grantTransports({ host, space, deviceDid: current.config.deviceDid, jwk });
-              const warning = replicaSecretsWarning(space, prefix, options.allowSecrets === true || state.config.allowSecrets);
-              const report = await new Replica({ store, transportFor }).sync(options.limit === undefined ? {} : { limit: options.limit });
-              const status = await store.status();
-              return { replica: current.config.name, report, status, warning };
-            } finally {
-              await store.close();
-            }
-          }, initialConfig !== null);
-          if (warning !== undefined) process.stderr.write(`Warning: ${warning}\n`);
-          if (shouldOutputJson()) {
-            outputJson({ replica, sync: report, status, ...(warning === undefined ? {} : { warning }) });
-          } else {
-            process.stdout.write(
-              `${theme.success("✓")} Synced ${report.changes} change(s) in ${report.pages} page(s), fetched ${report.fetched} value(s).\n${describeStatus(status)}\n`,
-            );
           }
-        });
-      }),
-    );
-
-  replica
-    .command("get <key>")
-    .description("Read a key from the local replica (never touches the network)")
-    .option("--replica <name>", "Replica name")
-    .option("--raw", "Write the value's bytes to stdout")
-    .option("-o, --output <file>", "Write the value to a file (atomically, mode 0600)")
-    .option("--no-verify", "Skip re-hashing the stored content")
-    .action((key: string, options, cmd: Command) =>
-      run(async () => {
-        const profile = await profileName(cmd);
-        await withLegacyReplicaRead(profile, async (checkDelivery) => {
-          const result = await withOpenReplica(profile, await existingReplicaName(profile, options.replica),
-            (store) => new Replica({ store }).get(key, { verify: options.verify !== false }));
-          await checkDelivery();
-          if (result.status !== "present") {
-            const failure = READ_FAILURE[result.status];
-            throw new CLIError(failure.code, `Key ${JSON.stringify(key)} ${failure.what}.`, failure.exit);
+          const { space, prefix, host } = state.config;
+          if (requiresSecretsOptIn(space, prefix) && !state.config.allowSecrets && options.allowSecrets !== true) {
+            throw new ReplicaError(ReplicaErrorCode.SECRETS_OPT_IN_REQUIRED, `Replicating ${space}/kv/${prefix} needs --allow-secrets.`);
           }
-          if (options.output) {
-            await writeFileAtomic(options.output, result.value);
-            outputJson({ key, written: options.output, etag: result.etag, meta: result.meta });
-            return;
+          let grant: ParsedUcanGrant | undefined;
+          try {
+            grant = chooseGrant(grants, state.config.deviceDid, space, prefix);
+          } catch (error) {
+            // An expired stored grant is the engine's call (GRANT_EXPIRED), not a missing one.
+            if (!isReplicaError(error, ReplicaErrorCode.GRANT_MISSING) || (state.grant ?? state.pendingGrant) === null) throw error;
           }
-          if (options.raw) {
-            process.stdout.write(result.value);
-            return;
+          if (grant !== undefined) await store.installGrant(grant);
+          if (options.retentionGrant !== undefined && options.retentionGrant !== state.config.retentionGrantCid) {
+            await store.setRetentionGrant(options.retentionGrant === "" ? null : options.retentionGrant);
           }
-          if (shouldOutputJson()) {
-            outputJson({ key, status: result.status, ...jsonValue(result.value), etag: result.etag, metadata: result.metadata, meta: result.meta });
-            return;
-          }
-          process.stdout.write(result.value);
-          process.stdout.write("\n");
-        });
-      }),
-    );
-
-  replica
-    .command("list [prefix]")
-    .description("List live keys in the local replica (never touches the network)")
-    .option("--replica <name>", "Replica name")
-    .option("--after <key>", "Start after this key")
-    .option("--limit <n>", "Maximum keys", (value) => Number.parseInt(value, 10))
-    .action((prefix: string | undefined, options, cmd: Command) =>
-      run(async () => {
-        if (options.limit !== undefined && (!Number.isInteger(options.limit) || options.limit < 1)) {
-          throw new CLIError("USAGE_ERROR", "--limit must be a positive integer.", ExitCode.USAGE_ERROR);
+          const current = (await store.open())!;
+          const transportFor = await grantTransports({ host, space, deviceDid: current.config.deviceDid, jwk });
+          const warning = replicaSecretsWarning(space, prefix, options.allowSecrets === true || state.config.allowSecrets);
+          const report = await new Replica({ store, transportFor }).sync(options.limit === undefined ? {} : { limit: options.limit });
+          const status = await store.status();
+          return { replica: current.config.name, report, status, warning };
+        } finally {
+          await store.close();
         }
-        const profile = await profileName(cmd);
-        await withLegacyReplicaRead(profile, async (checkDelivery) => {
-          const { entries, meta } = await withOpenReplica(profile, await existingReplicaName(profile, options.replica),
-            (store) => new Replica({ store }).list({
-              ...(prefix === undefined ? {} : { prefix }),
-              ...(options.after === undefined ? {} : { after: options.after }),
-              ...(options.limit === undefined ? {} : { limit: options.limit }),
-            }));
-          await checkDelivery();
-          if (shouldOutputJson()) {
-            outputJson({ keys: entries, count: entries.length, prefix: prefix ?? null, meta });
-          } else if (entries.length === 0) {
-            process.stdout.write(theme.muted("No keys.") + "\n");
-          } else {
-            process.stdout.write(
-              formatTable(
-                ["Key", "Content"],
-                entries.map((entry) => [entry.key, entry.content ? "local" : "missing"]),
-              ) + "\n",
-            );
+      }, initialConfig !== null);
+      if (warning !== undefined) process.stderr.write(`Warning: ${warning}\n`);
+      if (shouldOutputJson()) {
+        outputJson({ replica, sync: report, status, ...(warning === undefined ? {} : { warning }) });
+      } else {
+        process.stdout.write(
+          `${theme.success("✓")} Synced ${report.changes} change(s) in ${report.pages} page(s), fetched ${report.fetched} value(s).\n${describeStatus(status)}\n`,
+        );
+      }
+    });
+  });
+}
+
+export function runReplicaGet(key: string, options: Record<string, any>, cmd: Command): Promise<void> {
+  return run(async () => {
+    const profile = await profileName(cmd);
+    await withLegacyReplicaRead(profile, async (checkDelivery) => {
+      const result = await withOpenReplica(profile, await existingReplicaName(profile, options.replica),
+        (store) => new Replica({ store }).get(key, { verify: options.verify !== false }));
+      await checkDelivery();
+      if (result.status !== "present") {
+        const failure = READ_FAILURE[result.status];
+        throw new CLIError(failure.code, `Key ${JSON.stringify(key)} ${failure.what}.`, failure.exit);
+      }
+      if (options.output) {
+        await writeFileAtomic(options.output, result.value);
+        outputJson({ key, written: options.output, etag: result.etag, meta: result.meta });
+        return;
+      }
+      if (options.raw) {
+        process.stdout.write(result.value);
+        return;
+      }
+      if (shouldOutputJson()) {
+        outputJson({ key, status: result.status, ...jsonValue(result.value), etag: result.etag, metadata: result.metadata, meta: result.meta });
+        return;
+      }
+      process.stdout.write(result.value);
+      process.stdout.write("\n");
+    });
+  });
+}
+
+export function runReplicaList(prefix: string | undefined, options: Record<string, any>, cmd: Command): Promise<void> {
+  return run(async () => {
+    if (options.limit !== undefined && (!Number.isInteger(options.limit) || options.limit < 1)) {
+      throw new CLIError("USAGE_ERROR", "--limit must be a positive integer.", ExitCode.USAGE_ERROR);
+    }
+    const profile = await profileName(cmd);
+    await withLegacyReplicaRead(profile, async (checkDelivery) => {
+      const { entries, meta } = await withOpenReplica(profile, await existingReplicaName(profile, options.replica),
+        (store) => new Replica({ store }).list({
+          ...(prefix === undefined ? {} : { prefix }),
+          ...(options.after === undefined ? {} : { after: options.after }),
+          ...(options.limit === undefined ? {} : { limit: options.limit }),
+        }));
+      await checkDelivery();
+      if (shouldOutputJson()) {
+        outputJson({ keys: entries, count: entries.length, prefix: prefix ?? null, meta });
+      } else if (entries.length === 0) {
+        process.stdout.write(theme.muted("No keys.") + "\n");
+      } else {
+        process.stdout.write(
+          formatTable(
+            ["Key", "Content"],
+            entries.map((entry) => [entry.key, entry.content ? "local" : "missing"]),
+          ) + "\n",
+        );
+      }
+    });
+  });
+}
+
+export function runReplicaStatus(options: Record<string, any>, cmd: Command): Promise<void> {
+  return run(async () => {
+    const profile = await profileName(cmd);
+    await withLegacyReplicaRead(profile, async (checkDelivery) => {
+      const names = options.replica === undefined ? await replicaNames(profile) : [assertName(options.replica)];
+      const statuses: ReplicaStatus[] = [];
+      for (const name of names) {
+        statuses.push(await withOpenReplica(profile, name, (store) => new Replica({ store }).status()));
+      }
+      await checkDelivery();
+      if (shouldOutputJson()) {
+        outputJson(options.replica === undefined ? { replicas: statuses } : statuses[0]);
+      } else if (statuses.length === 0) {
+        process.stdout.write(theme.muted(`Profile "${profile}" has no replicas.`) + "\n");
+      } else {
+        process.stdout.write(statuses.map(describeStatus).join("\n\n") + "\n");
+      }
+    });
+  });
+}
+
+export function runReplicaReset(options: Record<string, any>, cmd: Command): Promise<void> {
+  return run(async () => {
+    const profile = await profileName(cmd);
+    await withProfileLock(profile, async () => {
+      const name = await existingReplicaName(profile, options.replica);
+      if (options.purge) {
+        await withPinnedReplicaForReset(profile, name, async (path, recheck, expectedDirectory) => {
+          const profileLock = profileGuard(profile);
+          const safeGuard: MutationGuard = (section) => profileLock(async () => {
+            await recheck();
+            return section();
+          });
+          const store = await SqliteReplicaStore.open(path, { create: false, guard: safeGuard, expectedDirectory });
+          try {
+            await recheck();
+            // The store fences the database identity and lease; the root fd
+            // keeps deletion in the selected directory if its name moves.
+            const lease = await store.acquireSyncLease(60_000);
+            if (lease === null) throw new ReplicaError(ReplicaErrorCode.BUSY, "Another process is syncing this replica.");
+            await recheck();
+            await store.destroy(lease);
+          } finally {
+            await store.close();
           }
         });
-      }),
-    );
-
-  replica
-    .command("status")
-    .description("Show one replica's sync state, authority and counts, or all of them")
-    .option("--replica <name>", "Replica name")
-    .action((options, cmd: Command) =>
-      run(async () => {
-        const profile = await profileName(cmd);
-        await withLegacyReplicaRead(profile, async (checkDelivery) => {
-          const names = options.replica === undefined ? await replicaNames(profile) : [assertName(options.replica)];
-          const statuses: ReplicaStatus[] = [];
-          for (const name of names) {
-            statuses.push(await withOpenReplica(profile, name, (store) => new Replica({ store }).status()));
-          }
-          await checkDelivery();
-          if (shouldOutputJson()) {
-            outputJson(options.replica === undefined ? { replicas: statuses } : statuses[0]);
-          } else if (statuses.length === 0) {
-            process.stdout.write(theme.muted(`Profile "${profile}" has no replicas.`) + "\n");
-          } else {
-            process.stdout.write(statuses.map(describeStatus).join("\n\n") + "\n");
-          }
-        });
-      }),
-    );
-
-  replica
-    .command("reset")
-    .description("Clear a replica's entries, content and cursor (keeps its configuration and grant)")
-    .option("--replica <name>", "Replica name")
-    .option("--purge", "Remove the replica entirely")
-    .action((options, cmd: Command) =>
-      run(async () => {
-        const profile = await profileName(cmd);
-        await withProfileLock(profile, async () => {
-          const name = await existingReplicaName(profile, options.replica);
-          if (options.purge) {
-            await withPinnedReplicaForReset(profile, name, async (path, recheck, expectedDirectory) => {
-              const profileLock = profileGuard(profile);
-              const safeGuard: MutationGuard = (section) => profileLock(async () => {
-                await recheck();
-                return section();
-              });
-              const store = await SqliteReplicaStore.open(path, { create: false, guard: safeGuard, expectedDirectory });
-              try {
-                await recheck();
-                // The store fences the database identity and lease; the root fd
-                // keeps deletion in the selected directory if its name moves.
-                const lease = await store.acquireSyncLease(60_000);
-                if (lease === null) throw new ReplicaError(ReplicaErrorCode.BUSY, "Another process is syncing this replica.");
-                await recheck();
-                await store.destroy(lease);
-              } finally {
-                await store.close();
-              }
-            });
-          } else {
-            await withOpenReplica(profile, name, (store) => new Replica({ store }).reset("manual"));
-          }
-          outputJson({ replica: name, reset: true, purged: options.purge === true });
-        }, { requireProfile: true });
-      }),
-    );
+      } else {
+        await withOpenReplica(profile, name, (store) => new Replica({ store }).reset("manual"));
+      }
+      outputJson({ replica: name, reset: true, purged: options.purge === true });
+    }, { requireProfile: true });
+  });
 }

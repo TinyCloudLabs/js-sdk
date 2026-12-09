@@ -3,7 +3,7 @@ import { ProfileManager } from "../config/profiles.js";
 import { resolveSpaceUri } from "../lib/space.js";
 import { outputJson } from "../output/formatter.js";
 import { handleError } from "../output/errors.js";
-import { storedSessionState } from "../auth/scoped-login.js";
+import { storedSessionState } from "../auth/session-state.js";
 
 export function registerContextCommand(program: Command): void {
   program.command("context")

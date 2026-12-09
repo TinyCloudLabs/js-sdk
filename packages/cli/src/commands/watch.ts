@@ -1,37 +1,14 @@
 import { Command } from "commander";
 import { dirname, join, resolve } from "node:path";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
-import { namedProfilePath } from "@tinycloud/operations/state";
-import { feedResourceNames } from "@tinycloud/sdk-services/feed";
+import type { RemoteDelegationRecord } from "../watch/sources/auth.js";
+import type { FeedWatchRuntimeContext } from "../watch/sources/feed.js";
+import type { WatchLedger } from "../watch/ledger.js";
+import type { WatchSourceName } from "../watch/types.js";
 import { CONFIG_DIR, ExitCode } from "../config/constants.js";
 import { ProfileManager } from "../config/profiles.js";
-import { parseFeedRunner } from "../feed/runner.js";
-import { resolveFeedSpace } from "../feed/space.js";
-import { resolveFeedWebhookConfig } from "../feed/webhook.js";
-import { ensureAuthenticated } from "../lib/sdk.js";
-import {
-  assertCleanValue,
-  buildUnifiedWatchArgv,
-  buildWatchServiceEnv,
-  defaultWatchServiceName,
-  getWatchServiceStatus,
-  installWatchService,
-  legacyFeedServiceConflictNotice,
-  linuxLingerNotice,
-  resolveWatchServiceAction,
-  uninstallWatchService,
-  validateServiceName,
-  WATCH_SERVICE_NAMESPACE,
-} from "../lib/watch-service.js";
 import { CLIError, cliErrorFromService, handleError } from "../output/errors.js";
 import { output } from "../output/formatter.js";
-import { runWatchCoordinator, resolveActiveWatchSources } from "../watch/coordinator.js";
-import { createWatchSink } from "../watch/delivery.js";
-import { openWatchLedger, sanitizeWatchFilenameToken, type WatchLedger } from "../watch/ledger.js";
-import { createAuthWatchSource, type RemoteDelegationRecord } from "../watch/sources/auth.js";
-import { createCourierWatchSource, resolveCourierHomeDir } from "../watch/sources/courier.js";
-import { createFeedWatchSource, FEED_PREFIX, type FeedWatchRuntimeContext } from "../watch/sources/feed.js";
-import { parseWatchSources, type WatchSourceName } from "../watch/types.js";
 
 export function registerWatchCommand(program: Command): void {
   program
@@ -86,6 +63,51 @@ an installed feed watch service for the same agent should be uninstalled to avoi
       const stop = () => abort.abort();
       const alive = setInterval(() => {}, 60_000);
       try {
+        const [
+          { namedProfilePath },
+          { feedResourceNames },
+          { parseFeedRunner },
+          { resolveFeedSpace },
+          { resolveFeedWebhookConfig },
+          { ensureAuthenticated },
+          watchService,
+          { runWatchCoordinator, resolveActiveWatchSources },
+          { createWatchSink },
+          { openWatchLedger, sanitizeWatchFilenameToken },
+          { createAuthWatchSource },
+          { createCourierWatchSource, resolveCourierHomeDir },
+          { createFeedWatchSource, FEED_PREFIX },
+          { parseWatchSources },
+        ] = await Promise.all([
+          import("@tinycloud/operations/state"),
+          import("@tinycloud/sdk-services/feed"),
+          import("../feed/runner.js"),
+          import("../feed/space.js"),
+          import("../feed/webhook.js"),
+          import("../lib/sdk.js"),
+          import("../lib/watch-service.js"),
+          import("../watch/coordinator.js"),
+          import("../watch/delivery.js"),
+          import("../watch/ledger.js"),
+          import("../watch/sources/auth.js"),
+          import("../watch/sources/courier.js"),
+          import("../watch/sources/feed.js"),
+          import("../watch/types.js"),
+        ]);
+        const {
+          assertCleanValue,
+          buildUnifiedWatchArgv,
+          buildWatchServiceEnv,
+          defaultWatchServiceName,
+          getWatchServiceStatus,
+          installWatchService,
+          legacyFeedServiceConflictNotice,
+          linuxLingerNotice,
+          resolveWatchServiceAction,
+          uninstallWatchService,
+          validateServiceName,
+          WATCH_SERVICE_NAMESPACE,
+        } = watchService;
         const serviceAction = resolveWatchServiceAction({
           installService: options.installService,
           uninstallService: options.uninstallService,

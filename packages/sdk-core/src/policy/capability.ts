@@ -1,5 +1,5 @@
 import { CAPABILITY_REGISTRY } from "@tinycloud/bootstrap";
-import { bytesToHex, sha256 } from "viem";
+import { bytesToHex, sha256 } from "../evm";
 import { jcsCanonicalize, normalizeJson, type JsonValue } from "./jcs";
 
 const POLICY_CAPABILITY_DOMAIN = "xyz.tinycloud.policy/PolicyCapability/v0";

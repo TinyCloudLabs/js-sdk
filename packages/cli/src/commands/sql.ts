@@ -7,10 +7,12 @@ import { ProfileManager } from "../config/profiles.js";
 import { outputJson, withSpinner, shouldOutputJson, formatTable, formatBytes } from "../output/formatter.js";
 import { handleError, CLIError, cliErrorFromService, storageFullError } from "../output/errors.js";
 import { ExitCode } from "../config/constants.js";
-import { ensureAuthenticated } from "../lib/sdk.js";
 import { resolveSpaceUri } from "../lib/space.js";
 import { unhostedSpaceError } from "../lib/host.js";
 import { theme } from "../output/theme.js";
+
+const ensureAuthenticated: typeof import("../lib/sdk.js").ensureAuthenticated = async (...args) =>
+  (await import("../lib/sdk.js")).ensureAuthenticated(...args);
 
 /**
  * Pick a database handle for the requested space + db name.
