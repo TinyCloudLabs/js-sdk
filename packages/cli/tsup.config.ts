@@ -1,33 +1,19 @@
 import { defineConfig } from "tsup";
 
-const sharedExternal = ["siwe"];
-const sharedNoExternal = ["@tinycloud/share-sdk", "@tinycloud/share-envelope", "@tinycloud/replica", "@tinycloud/courier"];
-
-export default defineConfig([
-  {
-    // Code-split the main entry and lazy command modules into demand-loaded chunks so
-    // root `--help`, `--version`, and local commands start without evaluating SDK/WASM.
-    entry: ["src/index.ts", "src/legacy-entry.ts"],
-    format: ["esm"],
-    target: "node20",
-    dts: true,
-    clean: true,
-    sourcemap: true,
-    splitting: true,
-    external: sharedExternal,
-    noExternal: sharedNoExternal,
-  },
-  {
-    // The launcher, courier runner, background update-check, and prepack attestation
-    // stay single-file entries so they never pull shared runtime chunks.
-    entry: ["src/courier-entry.ts", "src/update-check-entry.ts", "src/launcher.ts", "src/release-attestation.ts"],
-    format: ["esm"],
-    target: "node20",
-    dts: true,
-    clean: false,
-    sourcemap: true,
-    splitting: false,
-    external: sharedExternal,
-    noExternal: sharedNoExternal,
-  },
-]);
+export default defineConfig({
+  // The launcher entry chooses which installed version `bin/tinycloud` runs; it imports only Node built-ins.
+  // release-attestation is the CLI's prepack check of same-run @tinycloud provenance (scripts/release-shrinkwrap.mjs).
+  // splitting stays disabled so every dist/*.js entry is self-contained without unmanaged chunk-* files.
+  entry: ["src/index.ts", "src/legacy-entry.ts", "src/courier-entry.ts", "src/update-check-entry.ts", "src/launcher.ts", "src/release-attestation.ts"],
+  format: ["esm"],
+  target: "node20",
+  dts: true,
+  clean: true,
+  sourcemap: true,
+  splitting: false,
+  external: ["siwe"],
+  // The replica engine and store ship inside the CLI; SQLite itself is the
+  // runtime's built-in module, loaded on demand by `tc replica`.
+  // Courier ships inside the CLI as `tc courier`, in its own lazy entry.
+  noExternal: ["@tinycloud/share-sdk", "@tinycloud/share-envelope", "@tinycloud/replica", "@tinycloud/courier"],
+});

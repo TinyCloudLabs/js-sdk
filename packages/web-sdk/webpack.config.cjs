@@ -76,7 +76,7 @@ const resolveConfig = {
 
     crypto: require.resolve("crypto-browserify"),
     zlib: false,
-    vm: false,
+    vm: require.resolve("vm-browserify"),
 
     // These modules don't work in browsers, so we disable them
     fs: false,
@@ -92,7 +92,7 @@ const resolveConfig = {
     "node:path": false,
     "node:events": require.resolve("events/"),
     "node:url": false,
-    "node:vm": false,
+    "node:vm": require.resolve("vm-browserify"),
     "node:fs": false,
     "node:net": false,
     "node:tls": false,
