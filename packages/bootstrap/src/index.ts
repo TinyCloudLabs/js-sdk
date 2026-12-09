@@ -4,6 +4,7 @@ import { BIOMETRICS_SPACE } from "./biometrics.js";
 
 export * from "./capabilities.js";
 export * from "./biometrics.js";
+export * from "./space-host.js";
 
 export type ManifestDefaults = boolean | "admin" | "all";
 
