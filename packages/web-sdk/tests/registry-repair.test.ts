@@ -15,7 +15,7 @@ const OTHER_NODE = { did: nodeKey(9), url: "https://other-node.test.local" };
 const THIRD_NODE = { did: nodeKey(11), url: "https://third-node.test.local" };
 const REGISTRY_URL = "http://localhost:12345";
 const ONE_ORIGIN = "https://tinycloud.one";
-const NAMES = ["default", "applications", "account", "secrets", "public", "agents"] as const;
+const NAMES = ["default", "applications", "account", "secrets", "public", "agents", "credentials", "files-for-you", "messages"] as const;
 
 function makeOwner() {
   const account = privateKeyToAccount(generatePrivateKey());
@@ -231,7 +231,7 @@ test("existing memberships, other nodes and the encryption node are kept exactly
   expect(record.nodes).toEqual([NODE, OTHER_NODE]);
   expect(record.encryptionNode).toBe(OTHER_NODE.did);
   expect(record.spaces.slice(0, 2)).toEqual(existing.spaces);
-  expect(record.spaces.slice(2)).toEqual(["applications", "account", "public", "agents"].map((name) => ({ space: owner.space(name), nodes: [{ did: NODE.did, mode: "read-write" }] })));
+  expect(record.spaces.slice(2)).toEqual(["applications", "account", "public", "agents", "credentials", "files-for-you", "messages"].map((name) => ({ space: owner.space(name), nodes: [{ did: NODE.did, mode: "read-write" }] })));
 });
 
 test("only the encryption node missing: it is set, the spaces are unchanged", async () => {

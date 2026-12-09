@@ -78,7 +78,16 @@ export {
 } from "./header.js";
 export { checkLinkRecord, openLinkRecord, type CheckedLinkRecord, type LinkBodyValidator, type OpenedLink } from "./record.js";
 export { signerFromJwk, signerFromSeed, type Ed25519PrivateJwk, type LinkSigner } from "./signer.js";
-export { buildShareInvitationApprovalSpec, parseApprovalRequest, approvalRequestPurpose, type OpenKeyApprovalRequestV1, type ShareInvitationApprovalContext } from "./approval-request.js";
+export {
+  buildRegistryPublishApprovalSpec,
+  buildShareInvitationApprovalSpec,
+  parseApprovalRequest,
+  approvalRequestPurpose,
+  type OpenKeyApprovalRequestV1,
+  type RegistryPublishApprovalContext,
+  type RegistryPublishApprovalPayload,
+  type ShareInvitationApprovalContext,
+} from "./approval-request.js";
 export {
   APPROVAL_POLL_INTERVAL_MS,
   APPROVAL_RESULT_CLIENT_ID,
@@ -86,6 +95,7 @@ export {
   ackApprovalResult,
   approvalSessionProof,
   checkApprovalResultBinding,
+  checkRegistryPublishResultBinding,
   collectApprovalResult,
   discoverApprovalResult,
   fetchApprovalResult,
@@ -98,6 +108,8 @@ export {
   type ApprovalResultExpectation,
   type ApprovalTransportOptions,
   type CheckedApprovalResult,
+  type CheckedRegistryPublishResult,
+  type RegistryPublishResultExpectation,
   type CollectApprovalOptions,
   type CollectedApprovalResult,
   type DiscoverResult,

@@ -43,13 +43,45 @@ const invitationContext = z.object({
   subjectKind: z.enum(["session", "file"]), subjectName: z.string().min(1).max(120),
   acceptanceExpiresAt: isoUtc, accessExpiresAt: isoUtc,
  }).strict();
+const registryPublishNode = z.object({
+  did: z.string().min(1).max(256),
+  url: origin,
+}).strict();
+const registryPublishSpaceNode = z.object({
+  did: z.string().min(1).max(256),
+  mode: z.enum(["read-write", "read-only"]),
+}).strict();
+const registryPublishSpace = z.object({
+  space: z.string().min(1).max(256),
+  nodes: z.array(registryPublishSpaceNode).min(1).max(16),
+}).strict();
+const registryPublishPayload = z.object({
+  version: z.literal(2),
+  subject: z.string().regex(/^did:pkh:eip155:[1-9]\d*:0x[0-9a-fA-F]{40}$/),
+  nodes: z.array(registryPublishNode).max(32),
+  spaces: z.array(registryPublishSpace).max(64),
+  encryptionNode: z.string().min(1).max(256).nullable(),
+  updated_at: z.string().min(1).max(64),
+  sequence: z.number().int().nonnegative(),
+}).strict();
+/**
+ * A location-registry publication intent (TC-4651), sealed into the signed approval request body.
+ * It carries no delegated permissions: the owner reviews the plain-English storage settings in
+ * OpenKey and returns a single owner signature over the canonical v2 location record payload.
+ */
+const registryPublishContext = z.object({
+  kind: z.literal("registry-publish"),
+  version: z.literal(1),
+  payload: registryPublishPayload,
+}).strict();
+const approvalContext = z.discriminatedUnion("kind", [invitationContext, registryPublishContext]);
 const requestSchema = z.object({
   issuer: z.string(), requestVersion: z.literal(1), targetDid: z.string(),
   requesterDid: z.string().optional(),
   targetPublicJwk: ed25519Jwk, nodeOrigin: origin,
   permissions: z.array(permission), reason: z.string().optional(),
   grantLifetimeSeconds: z.number().int().positive(), resultEncryptionPublicJwk: p256Jwk,
-  context: invitationContext.optional(),
+  context: approvalContext.optional(),
   /** D11: absence means task; keep absent bytes unchanged for signed request compatibility. */
   purpose: z.enum(["task", "standing"]).optional(),
   renewal: approvalRenewalRequestSchema.optional(),
@@ -63,8 +95,52 @@ const requestSchema = z.object({
 
 export type OpenKeyApprovalRequestV1 = z.infer<typeof requestSchema>;
 export type ShareInvitationApprovalContext = z.infer<typeof invitationContext>;
+export type RegistryPublishApprovalPayload = z.infer<typeof registryPublishPayload>;
+export type RegistryPublishApprovalContext = z.infer<typeof registryPublishContext>;
 
 const DAY_SECONDS = 86_400;
+const DEFAULT_REGISTRY_PUBLISH_LIFETIME_SECONDS = 600;
+
+/**
+ * The intent request for ONE v2 location-registry publication: no delegated permissions.
+ * OpenKey verifies the payload against the signed-in owner key and returns an owner signature
+ * over its canonical JSON.
+ */
+export function buildRegistryPublishApprovalSpec(input: {
+  readonly targetDid: string;
+  readonly targetPublicJwk: OpenKeyApprovalRequestV1["targetPublicJwk"];
+  readonly nodeOrigin: string;
+  readonly payload: RegistryPublishApprovalPayload;
+  readonly grantLifetimeSeconds?: number;
+  readonly requesterDid?: string;
+  readonly reason?: string;
+}): Omit<OpenKeyApprovalRequestV1, "resultEncryptionPublicJwk"> {
+  const lifetime = input.grantLifetimeSeconds ?? DEFAULT_REGISTRY_PUBLISH_LIFETIME_SECONDS;
+  if (!Number.isSafeInteger(lifetime) || lifetime <= 0 || lifetime > DAY_SECONDS) {
+    throw new LinkError("body_validation_failed", "approval must expire within 24 hours");
+  }
+  const parsedPayload = registryPublishPayload.safeParse(input.payload);
+  if (!parsedPayload.success) {
+    throw new LinkError("body_validation_failed", "invalid registry publish payload");
+  }
+  return {
+    issuer: input.requesterDid ?? input.targetDid,
+    ...(input.requesterDid === undefined ? null : { requesterDid: input.requesterDid }),
+    requestVersion: 1,
+    targetDid: input.targetDid,
+    targetPublicJwk: input.targetPublicJwk,
+    nodeOrigin: input.nodeOrigin,
+    permissions: [],
+    ...(input.reason === undefined ? null : { reason: input.reason }),
+    grantLifetimeSeconds: lifetime,
+    suggestedLifetimeSeconds: lifetime,
+    context: {
+      kind: "registry-publish",
+      version: 1,
+      payload: parsedPayload.data,
+    },
+  };
+}
 
 /**
  * The intent request for ONE invitation: no permissions and no key id. The approver's service picks the key id and the

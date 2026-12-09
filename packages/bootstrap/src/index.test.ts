@@ -8,16 +8,22 @@ import {
   BOOTSTRAP_SPACE_NAMES,
   ACCOUNT_MANIFEST_PERMISSIONS,
   TINYCLOUD_AGENTS_SPACE_MANIFEST,
+  TINYCLOUD_CREDENTIALS_SPACE_MANIFEST,
+  TINYCLOUD_FILES_FOR_YOU_SPACE_MANIFEST,
+  TINYCLOUD_MESSAGES_SPACE_MANIFEST,
   TINYCLOUD_SECRETS_BOOTSTRAP_MANIFEST,
   bootstrapSteps,
   ACCOUNT_REGISTRY_SPACE,
+  CREDENTIALS_SPACE,
   DEFAULT_MANIFEST_SPACE,
+  FILES_FOR_YOU_SPACE,
+  MESSAGES_SPACE,
   SECRETS_SPACE,
 } from "./index";
 
 test("@tinycloud/bootstrap re-exports the canonical bootstrap surface", () => {
-  expect(BOOTSTRAP_MANIFEST.spaces).toHaveLength(6);
-  expect(BOOTSTRAP_ALLOWLIST).toHaveLength(12);
+  expect(BOOTSTRAP_MANIFEST.spaces).toHaveLength(9);
+  expect(BOOTSTRAP_ALLOWLIST).toHaveLength(18);
   expect(bootstrapSteps("0x1234567890abcdef1234567890abcdef12345678", 1).length)
     .toBeGreaterThan(10);
 });
@@ -58,8 +64,8 @@ test("allowlist contains bootstrap session and host targets plus account network
     (entry) => entry.space === ACCOUNT_REGISTRY_SPACE,
   );
 
-  expect(sessionEntries).toHaveLength(6);
-  expect(hostEntries).toHaveLength(6);
+  expect(sessionEntries).toHaveLength(9);
+  expect(hostEntries).toHaveLength(9);
   expect(new Set(BOOTSTRAP_ALLOWLIST.map((entry) => entry.space))).toEqual(
     new Set(BOOTSTRAP_SPACE_NAMES),
   );
@@ -100,6 +106,9 @@ test("bootstrap steps include public in the seed set and only secrets as an app"
       SECRETS_SPACE,
       "public",
       "agents",
+      CREDENTIALS_SPACE,
+      FILES_FOR_YOU_SPACE,
+      MESSAGES_SPACE,
     ]);
   }
 
@@ -118,7 +127,7 @@ test("bootstrap steps include public in the seed set and only secrets as an app"
 });
 
 test("agents bootstrap manifest grants only whole-space KV access", () => {
-  expect(BOOTSTRAP_SPACE_NAMES.at(-1)).toBe("agents");
+  expect(BOOTSTRAP_SPACE_NAMES).toContain("agents");
   expect(TINYCLOUD_AGENTS_SPACE_MANIFEST).toMatchObject({
     app_id: "xyz.tinycloud.agents",
     name: "TinyCloud Agents Space",
@@ -134,4 +143,41 @@ test("agents bootstrap manifest grants only whole-space KV access", () => {
     }],
   });
   expect(TINYCLOUD_AGENTS_SPACE_MANIFEST.permissions).toHaveLength(1);
+});
+
+test("credentials, files-for-you, and messages are included in bootstrap spaces (TC-4650)", () => {
+  expect([...BOOTSTRAP_SPACE_NAMES]).toEqual([
+    "default",
+    "applications",
+    "account",
+    "secrets",
+    "public",
+    "agents",
+    "credentials",
+    "files-for-you",
+    "messages",
+  ]);
+  expect(TINYCLOUD_CREDENTIALS_SPACE_MANIFEST).toMatchObject({
+    app_id: "xyz.tinycloud.credentials",
+    space: CREDENTIALS_SPACE,
+    permissions: [
+      { service: "tinycloud.kv", space: CREDENTIALS_SPACE, path: "", actions: ["get", "put", "del", "list", "metadata"] },
+      { service: "tinycloud.sql", space: CREDENTIALS_SPACE, path: "", actions: ["read", "write"] },
+    ],
+  });
+  expect(TINYCLOUD_FILES_FOR_YOU_SPACE_MANIFEST).toMatchObject({
+    app_id: "xyz.tinycloud.files-for-you",
+    space: FILES_FOR_YOU_SPACE,
+    permissions: [
+      { service: "tinycloud.kv", space: FILES_FOR_YOU_SPACE, path: "", actions: ["get", "put", "del", "list", "metadata"] },
+    ],
+  });
+  expect(TINYCLOUD_MESSAGES_SPACE_MANIFEST).toMatchObject({
+    app_id: "xyz.tinycloud.messages",
+    space: MESSAGES_SPACE,
+    permissions: [
+      { service: "tinycloud.kv", space: MESSAGES_SPACE, path: "", actions: ["get", "put", "del", "list", "metadata"] },
+      { service: "tinycloud.sql", space: MESSAGES_SPACE, path: "", actions: ["read", "write"] },
+    ],
+  });
 });
