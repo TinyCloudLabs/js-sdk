@@ -24,12 +24,17 @@ export {
 export {
   NonceStore,
   ServerAuthError,
+  SiwePolicyError,
+  checkSiwePolicy,
   createSiweSession,
   issueSessionToken,
+  resolveAllowedOrigins,
   verifySessionToken,
   verifySiweMessage,
   type CreateSiweSessionOptions,
   type SessionClaims,
   type SessionToken,
+  type SiwePolicy,
+  type SiweRejection,
   type VerifiedSiwe,
 } from "./siwe-session.js";
