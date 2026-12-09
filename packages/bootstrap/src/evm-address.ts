@@ -3,14 +3,14 @@ import { keccak_256 } from "@noble/hashes/sha3";
 export type Hex = `0x${string}`;
 
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
-const textEncoder = new TextEncoder();
+const utf8 = (value: string): Uint8Array => new TextEncoder().encode(value);
 
 export function getAddress(address: string): Hex {
   if (!ADDRESS_RE.test(address)) {
     throw new Error(`Address "${address}" is invalid.`);
   }
   const lower = address.slice(2).toLowerCase();
-  const hash = keccak_256(textEncoder.encode(lower));
+  const hash = keccak_256(utf8(lower));
   let out = "0x";
   for (let i = 0; i < 40; i += 1) {
     const nibble = (hash[i >> 1]! >> (i % 2 === 0 ? 4 : 0)) & 0x0f;

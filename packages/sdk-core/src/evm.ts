@@ -6,7 +6,7 @@ import { bytesToHex as nobleBytesToHex } from "@noble/hashes/utils";
 export type Hex = `0x${string}`;
 
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
-const textEncoder = new TextEncoder();
+const utf8 = (value: string): Uint8Array => new TextEncoder().encode(value);
 
 function hexToBytesStrict(hex: string): Uint8Array {
   if (!hex.startsWith("0x")) {
@@ -61,7 +61,7 @@ export function getAddress(address: string): Hex {
     throw new Error(`Address "${address}" is invalid.`);
   }
   const lower = address.slice(2).toLowerCase();
-  const hash = keccak_256(textEncoder.encode(lower));
+  const hash = keccak_256(utf8(lower));
   let out = "0x";
   for (let i = 0; i < 40; i += 1) {
     const nibble = (hash[i >> 1]! >> (i % 2 === 0 ? 4 : 0)) & 0x0f;
@@ -85,11 +85,11 @@ export function isAddress(value: string, options?: { strict?: boolean }): value 
 
 function hashEip191Message(message: string | { raw: Uint8Array | Hex }): Uint8Array {
   const rawBytes = typeof message === "string"
-    ? textEncoder.encode(message)
+    ? utf8(message)
     : typeof message.raw === "string"
       ? hexToBytesStrict(message.raw)
       : message.raw;
-  const prefix = textEncoder.encode(`\x19Ethereum Signed Message:\n${rawBytes.length}`);
+  const prefix = utf8(`\x19Ethereum Signed Message:\n${rawBytes.length}`);
   const prefixed = new Uint8Array(prefix.length + rawBytes.length);
   prefixed.set(prefix, 0);
   prefixed.set(rawBytes, prefix.length);
