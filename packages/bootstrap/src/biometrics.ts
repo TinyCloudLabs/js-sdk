@@ -16,8 +16,6 @@
  * Details: TC-4603
  */
 
-import { ENCRYPTION, KV } from "./capabilities.js";
-
 // ---------------------------------------------------------------------------
 // Space and key paths
 // ---------------------------------------------------------------------------
@@ -48,15 +46,19 @@ export const VOICEPRINT_TEMPLATE_SCHEMA_V1 =
  * without ever receiving the template itself. These are hand-authored and not
  * (yet) present in the vendored node capability registry.
  */
-export const BIOMETRICS = {
-  VOICEPRINT_MATCH: "tinycloud.biometrics.voiceprint/match",
-  VOICEPRINT_EXTRACT: "tinycloud.biometrics.voiceprint/extract",
-} as const;
+const VOICEPRINT_MATCH = "tinycloud.biometrics.voiceprint/match" as const;
+const VOICEPRINT_EXTRACT = "tinycloud.biometrics.voiceprint/extract" as const;
+
+export const BIOMETRICS = { VOICEPRINT_MATCH, VOICEPRINT_EXTRACT } as const;
+
+// The frozen lists below take plain bindings and literals, never property
+// reads, and are marked pure: bundlers then drop them from consumers that do
+// not use them (the replica worker and web-sdk size ratchets, TC-858).
 
 /** Actions that permit match-only use of a voiceprint, never raw access. */
-export const BIOMETRICS_MATCH_ONLY_ACTIONS: readonly string[] = Object.freeze([
-  BIOMETRICS.VOICEPRINT_MATCH,
-  BIOMETRICS.VOICEPRINT_EXTRACT,
+export const BIOMETRICS_MATCH_ONLY_ACTIONS: readonly string[] = /* @__PURE__ */ Object.freeze([
+  VOICEPRINT_MATCH,
+  VOICEPRINT_EXTRACT,
 ]);
 
 /**
@@ -64,9 +66,9 @@ export const BIOMETRICS_MATCH_ONLY_ACTIONS: readonly string[] = Object.freeze([
  * these on the biometrics space are equivalent to handing over the template
  * and must be treated as distinct from match-only access.
  */
-export const BIOMETRICS_RAW_TEMPLATE_ACTIONS: readonly string[] = Object.freeze([
-  KV.GET,
-  ENCRYPTION.DECRYPT,
+export const BIOMETRICS_RAW_TEMPLATE_ACTIONS: readonly string[] = /* @__PURE__ */ Object.freeze([
+  "tinycloud.kv/get", // KV.GET
+  "tinycloud.encryption/decrypt", // ENCRYPTION.DECRYPT
 ]);
 
 /** True when `action` is a match-only biometric invocation. */
@@ -111,7 +113,7 @@ export interface VoiceprintTemplateRecord {
   expires_at: string;
 }
 
-export const VOICEPRINT_TEMPLATE_RECORD_FIELDS = Object.freeze([
+export const VOICEPRINT_TEMPLATE_RECORD_FIELDS = /* @__PURE__ */ Object.freeze([
   "schema",
   "embedding_fp32_b64",
   "dim",
@@ -131,7 +133,7 @@ export const VOICEPRINT_TEMPLATE_RECORD_FIELDS = Object.freeze([
  * rejected with a dedicated error, in addition to the general unknown-field
  * rejection.
  */
-export const VOICEPRINT_FORBIDDEN_AUDIO_FIELDS: readonly string[] = Object.freeze([
+export const VOICEPRINT_FORBIDDEN_AUDIO_FIELDS: readonly string[] = /* @__PURE__ */ Object.freeze([
   "raw_audio",
   "audio",
   "audio_b64",
