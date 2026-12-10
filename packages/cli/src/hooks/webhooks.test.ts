@@ -108,6 +108,25 @@ describe("tinycloud hooks register", () => {
     expect(failure?.message).not.toContain(KEY);
     expect(dropping.calls.removed.map((entry) => entry.id)).toEqual(["wh-9"]);
   });
+
+  test("names the webhook that may still be registered when withdrawal fails", async () => {
+    const input = await resolveHooksRegister(
+      { service: "sql", url: "https://a.example/h", header: [`Authorization: ${KEY}`] },
+      readers(),
+    );
+    const failure = await messageOf(() => registerHookWebhook({
+      register: async () => ({ ok: true, data: record("wh-9", { headerNames: [] }) }),
+      list: async () => ({ ok: true, data: [] }),
+      unregister: async () => ({
+        ok: false,
+        error: { code: "AUTH_REQUIRED", message: `Unexpected echo: ${KEY}`, service: "hooks" },
+      }),
+    }, SPACE, input));
+    expect(failure).toContain("did not store the webhook headers");
+    expect(failure).toContain("could not remove webhook wh-9");
+    expect(failure).toContain("may still be registered");
+    expect(failure).not.toContain(KEY);
+  });
 });
 
 describe("tinycloud hooks list and remove", () => {

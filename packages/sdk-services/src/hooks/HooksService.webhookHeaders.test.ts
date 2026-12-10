@@ -93,6 +93,19 @@ describe("webhook custom headers", () => {
     },
   );
 
+  test("register refuses an embedded tab before sending the header", async () => {
+    let calls = 0;
+    const hooks = service(async () => { calls += 1; throw new Error("unexpected fetch"); });
+    const value = "Bearer\ttest-only-credential";
+    const result = await hooks.register({ ...webhook, headers: { Authorization: value } });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.code).toBe(ErrorCodes.INVALID_INPUT);
+    expect(result.error.message).toContain('"Authorization"');
+    expect(result.error.message).not.toContain("test-only-credential");
+    expect(calls).toBe(0);
+  });
+
   test("list returns header names for each webhook and never values", async () => {
     const hooks = service(async () => Response.json([
       {
