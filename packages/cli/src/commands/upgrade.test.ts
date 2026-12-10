@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
-import { confirmation, resultLines } from "./upgrade.js";
+import { confirmation, manualCommand, resultLines } from "./upgrade.js";
 
 const PACKAGE_DIR = resolve(import.meta.dir, "../..");
 
@@ -22,6 +22,11 @@ describe("tinycloud upgrade", () => {
     expect(resultLines({ status: "refused", reason: "UNSUPPORTED_RUNTIME", from: "1.10.0", detail: "Bun 1.3.14" }, {})).toEqual([
       `TinyCloud CLI can't verify updates under Bun 1.3.14; it needs Node or Bun 1.4 or newer. Nothing was installed. Run ${CLI_NAME} with Node (without \`bun --bun\`).`,
     ]);
+  });
+
+  test("manualCommand returns Homebrew upgrade guidance for homebrew installs", () => {
+    expect(manualCommand("homebrew", "1.17.0")).toBe("brew upgrade tinycloudlabs/tap/tinycloud");
+    expect(manualCommand("npm-global", "1.17.0")).toBe("npm install -g @tinycloud/cli@1.17.0");
   });
 
   test("an install it can't manage exits 12 with the command that updates it", () => {

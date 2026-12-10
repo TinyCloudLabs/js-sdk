@@ -6,28 +6,24 @@ import { resolveProfilePosture } from "../config/types.js";
 import { CLIError, handleError } from "../output/errors.js";
 import { formatField, outputJson, shouldOutputJson } from "../output/formatter.js";
 import { theme } from "../output/theme.js";
+import { ensureLocalNodeDirs, resolveLocalNodePaths, validateLocalPort, waitForNodeReady } from "../lib/local-node.js";
 import {
-  ensureLocalNodeDirs,
-  ensureNodeSecretEnv,
-  findNodeBinary,
-  readLocalNodeState,
-  resolveLocalNodePaths,
-  validateLocalPort,
-  waitForNodeReady,
-  writeLocalNodeState,
-  writeNodeConfig,
-  type LocalNodeState,
-} from "../lib/local-node.js";
-import { fetchNodeBinary } from "../lib/node-fetch.js";
-import { loadNodeRelease, NODE_SERVICE_DEFAULT_HOST, NODE_SERVICE_DEFAULT_PORT, resolveNodeTarget } from "../lib/node-release.js";
+  getServiceStatus,
+  installService,
+  nodeLocalUrl,
+  startService,
+  type NodeControlOptions,
+  type NodeExec,
+} from "../lib/node-control.js";
+import type { fetchNodeBinary } from "../lib/node-fetch.js";
+import { ensureNodeBinary } from "../lib/node-install.js";
+import { NODE_SERVICE_DEFAULT_PORT } from "../lib/node-release.js";
 import { enableRemoteAccess, normalizeRemoteProvider, type RemoteProvider, type RemoteStatusResult } from "../lib/node-remote.js";
-import { installLocalNodeService, type NodeServiceDeps } from "../lib/node-service.js";
 import { publishSpacesToRegistry } from "./registry-publish.js";
 
 export interface SetupCommandOptions {
   readonly nodeBin?: string;
   readonly port?: string;
-  readonly dataDir?: string;
   readonly default?: boolean;
   readonly publishRegistry?: boolean;
   readonly spaces?: string;
@@ -43,9 +39,15 @@ export interface SetupCommandOptions {
 }
 
 export interface RunSetupDeps {
-  readonly serviceDeps?: NodeServiceDeps;
+  /** OS home for the CLI-side `~/.tinycloud/node` paths. */
+  readonly homeDir?: string;
+  /** Environment passed (scrubbed) to `tinycloud-node`. */
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  /** Runner for `tinycloud-node` invocations. */
+  readonly nodeExec?: NodeExec;
   readonly promptYesNo?: (question: string, defaultYes: boolean) => Promise<boolean>;
   readonly fetchNodeImpl?: typeof fetchNodeBinary;
+  readonly readNodeVersion?: (binary: string) => string | null;
   readonly waitReadyImpl?: typeof waitForNodeReady;
   readonly enableRemoteImpl?: typeof enableRemoteAccess;
   readonly publishRegistryImpl?: typeof publishSpacesToRegistry;
@@ -78,11 +80,9 @@ export async function runSetupWorkflow(
   globalOpts: Record<string, unknown>,
   deps: RunSetupDeps = {},
 ): Promise<Record<string, unknown>> {
-  const port = options.port !== undefined
+  const requestedPort = options.port !== undefined
     ? validateLocalPort(Number.parseInt(options.port, 10))
-    : NODE_SERVICE_DEFAULT_PORT;
-  const host = NODE_SERVICE_DEFAULT_HOST;
-  const url = `http://${host}:${port}`;
+    : undefined;
   const startNode = options.start !== false;
   const interactive = Boolean(process.stdin.isTTY && process.stderr.isTTY && !shouldOutputJson() && !options.yes);
   const promptYesNo = deps.promptYesNo ?? defaultPromptYesNo;
@@ -90,105 +90,52 @@ export async function runSetupWorkflow(
   const rawRemoteOption = (options.remote ?? "none").trim().toLowerCase();
   const remoteOption: "none" | RemoteProvider =
     rawRemoteOption === "none" ? "none" : normalizeRemoteProvider(rawRemoteOption);
-
-  const paths = resolveLocalNodePaths({
-    homeDir: deps.serviceDeps?.homeDir,
-    dataDir: options.dataDir,
-  });
-
-  // 1. Locate or download tinycloud-node
-  let found = findNodeBinary({
-    explicitPath: options.nodeBin,
-    paths,
-    homeDir: deps.serviceDeps?.homeDir,
-  });
-  let downloadedBinary = false;
-  if (!found) {
-    let shouldDownload = options.download === true;
-    if (!shouldDownload && interactive) {
-      shouldDownload = await promptYesNo(
-        `tinycloud-node binary was not found locally. Download verified release into ${paths.installedBinary}? [Y/n] `,
-        true,
-      );
-    }
-    if (!shouldDownload) {
-      throw new CLIError(
-        "NODE_BINARY_NOT_FOUND",
-        "Could not find a `tinycloud-node` binary on PATH or standard install locations.",
-        ExitCode.NOT_FOUND,
-        {
-          hint: "Re-run `tinycloud setup --download`, install via Homebrew (`brew install tinycloudlabs/tap/tinycloud-node`), or pass `--node-bin <path>`.",
-        },
-      );
-    }
-    const target = resolveNodeTarget();
-    if (!target) {
-      throw new CLIError(
-        "UNSUPPORTED_PLATFORM",
-        `No prebuilt tinycloud-node release exists for ${process.platform}/${process.arch}. Build from source and pass --node-bin <path>.`,
-        ExitCode.ERROR,
-      );
-    }
-    const release = loadNodeRelease();
-    const fetchImpl = deps.fetchNodeImpl ?? fetchNodeBinary;
-    await fetchImpl({ artifact: release.targets[target], destination: paths.installedBinary });
-    downloadedBinary = true;
-    found = { path: paths.installedBinary, source: "installed" };
+  if (remoteOption !== "none" && !startNode) {
+    throw new CLIError(
+      "INVALID_INPUT",
+      "--remote needs the node running; drop --no-start or configure remote access later with `tinycloud node remote enable`.",
+      ExitCode.USAGE_ERROR,
+    );
+  }
+  if (options.publishRegistry === true && !startNode) {
+    throw new CLIError(
+      "INVALID_INPUT",
+      "--publish-registry needs the node running because the registry checks `/info`; drop --no-start.",
+      ExitCode.USAGE_ERROR,
+    );
   }
 
-  // 2. Provision dirs, atomic 0600 secret (idempotent), and 127.0.0.1 config
+  const paths = resolveLocalNodePaths({ homeDir: deps.homeDir });
   ensureLocalNodeDirs(paths);
-  const envResult = ensureNodeSecretEnv(paths.envFile, { stopAt: paths.root });
-  writeNodeConfig(paths.configFile, { host, port, dataDir: paths.dataDir, stopAt: paths.root });
 
-  // 3. Install OS service supervisor files & start unless --no-start
-  const serviceResult = await installLocalNodeService({
+  // 1. Locate (or download / refresh the CLI-installed copy of) tinycloud-node.
+  const binary = await ensureNodeBinary({
     paths,
-    binaryPath: found.path,
-    port,
-    start: startNode,
-    deps: deps.serviceDeps,
+    nodeBin: options.nodeBin,
+    download: options.download,
+    prompt: interactive ? (question) => promptYesNo(question, true) : undefined,
+    env: deps.env,
+    fetchNodeImpl: deps.fetchNodeImpl,
+    readVersion: deps.readNodeVersion,
   });
+  const ctl: NodeControlOptions = { binary: binary.path, env: deps.env, exec: deps.nodeExec };
 
-  // 4. Probe /healthz + /info when started
-  let nodeDid: string | null = serviceResult.nodeDid ?? null;
-  let nodeVersion: string | null = null;
+  // 2. The node installs its own OS service, config, data dir and key backend.
+  let status = installService({ ...ctl, port: requestedPort });
+
+  // 3. Start and wait for /healthz + /info.
+  let nodeDid: string | null = status.nodeDid;
+  let nodeVersion: string | null = status.version;
   if (startNode) {
+    status = startService(ctl);
     const waitFn = deps.waitReadyImpl ?? waitForNodeReady;
-    const ready = await waitFn(url, {
-      timeoutMs: 15_000,
-      ...(serviceResult.serviceManager === "detached-pid"
-        ? {
-            pid: serviceResult.pid,
-            isPidAlive: deps.serviceDeps?.isPidAlive,
-            stderrLog: paths.stderrLog,
-            envFile: paths.envFile,
-          }
-        : {}),
-    });
+    const ready = await waitFn(nodeLocalUrl(status), { timeoutMs: 30_000 });
     nodeDid = ready.nodeId;
-    nodeVersion = ready.version ?? null;
+    nodeVersion = ready.version ?? nodeVersion;
+    status = getServiceStatus(ctl);
   }
-
-  const prevState = readLocalNodeState(paths.stateFile);
-  const updatedState: LocalNodeState = {
-    version: 1,
-    binaryPath: found.path,
-    host,
-    port,
-    url,
-    dataDir: paths.dataDir,
-    configFile: paths.configFile,
-    envFile: paths.envFile,
-    ...(nodeDid ? { nodeDid } : prevState?.nodeDid ? { nodeDid: prevState.nodeDid } : {}),
-    ...(nodeVersion ? { nodeVersion } : prevState?.nodeVersion ? { nodeVersion: prevState.nodeVersion } : {}),
-    serviceManager: serviceResult.serviceManager,
-    serviceUnit: serviceResult.serviceUnit,
-    serviceFile: serviceResult.serviceFile,
-    updatedAt: new Date().toISOString(),
-    ...(prevState?.remote !== undefined ? { remote: prevState.remote } : {}),
-  };
-  writeLocalNodeState(paths.stateFile, updatedState);
+  const port = status.publicApi.port;
+  const url = nodeLocalUrl(status);
 
   // 5. Default node decision & profile DID-pin wiring
   let makeDefault: boolean;
@@ -273,9 +220,9 @@ export async function runSetupWorkflow(
       linkName: options.linkName,
       serviceUrl: options.linkServiceUrl,
       bind: options.linkBind,
-      nodeBin: found.path,
+      nodeBin: binary.path,
       paths,
-      deps: { nodeBin: found.path, serviceDeps: deps.serviceDeps },
+      deps: { nodeBin: binary.path, env: deps.env, nodeExec: deps.nodeExec },
     });
   }
 
@@ -303,20 +250,13 @@ export async function runSetupWorkflow(
   let registryPublished = false;
   let registrySkippedReason: string | undefined;
   let wantsPublish = options.publishRegistry === true;
-  if (options.publishRegistry === undefined && makeDefault && canSignRegistry && interactive) {
+  if (options.publishRegistry === undefined && startNode && makeDefault && canSignRegistry && interactive) {
     wantsPublish = await promptYesNo(
       `Publish spaces (${spaces.join(", ")}) for this local node to your TinyCloud location registry? [y/N] `,
       false,
     );
   }
   if (wantsPublish) {
-    if (!startNode) {
-      throw new CLIError(
-        "NODE_NOT_RUNNING",
-        "Cannot publish to the location registry while --no-start is set because the registry checks `/info` on the running node.",
-        ExitCode.ERROR,
-      );
-    }
     const publishFn = deps.publishRegistryImpl ?? publishSpacesToRegistry;
     const registryServerUrl =
       remoteResult?.url && /^https?:\/\//.test(remoteResult.url) ? remoteResult.url : url;
@@ -329,31 +269,24 @@ export async function runSetupWorkflow(
     registryPublished = true;
   } else if (options.publishRegistry === false) {
     registrySkippedReason = "disabled-by-flag";
+  } else if (!startNode) {
+    registrySkippedReason = "node-not-started";
   } else {
     registrySkippedReason = canSignRegistry ? "not-requested" : "no-local-owner-key";
   }
 
-  const latestServiceStatus = {
-    serviceManager: serviceResult.serviceManager,
-    serviceUnit: serviceResult.serviceUnit,
-    serviceFile: serviceResult.serviceFile,
-    systemdUnitWritten: serviceResult.systemdUnitWritten,
-    launchdPlistWritten: serviceResult.launchdPlistWritten,
-    running: startNode,
-    ...(serviceResult.lingerNotice ? { lingerNotice: serviceResult.lingerNotice } : {}),
-  };
-
   return {
     configured: true,
-    binaryPath: found.path,
-    binarySource: downloadedBinary ? "downloaded" : found.source,
+    binaryPath: binary.path,
+    binarySource: binary.source,
     url,
-    host,
     port,
-    dataDir: paths.dataDir,
-    configFile: paths.configFile,
-    envFile: paths.envFile,
-    secretCreated: envResult.created,
+    configPath: status.configPath,
+    dataPath: status.dataPath,
+    keyBackend: status.keyBackend,
+    serviceManager: status.manager,
+    serviceState: status.state,
+    enabledAtLogin: status.enabledAtLogin,
     nodeDid,
     nodeVersion,
     profile: profileName,
@@ -361,8 +294,7 @@ export async function runSetupWorkflow(
     registryPublished,
     ...(registrySkippedReason ? { registrySkippedReason } : {}),
     remote: remoteResult,
-    ...latestServiceStatus,
-    ...(!makeDefault ? { defaultHint: `To make this your default node later, run: tinycloud setup --default --node-bin ${found.path}` } : {}),
+    ...(!makeDefault ? { defaultHint: "To make this your default node later, run: tinycloud setup --default" } : {}),
   };
 }
 
@@ -372,7 +304,6 @@ export function registerSetupCommand(program: Command): void {
     .description("Set up and start a local TinyCloud personal node with zero manual configuration")
     .option("--node-bin <path>", "Path to tinycloud-node binary")
     .option("--port <port>", `Loopback port to bind on 127.0.0.1 (default: ${NODE_SERVICE_DEFAULT_PORT})`)
-    .option("--data-dir <path>", "Node data directory (default: ~/.tinycloud/node/data)")
     .option("--default", "Make this local node your default TinyCloud node (writes DID pin)")
     .option("--no-default", "Do not modify your active profile host or default-node settings")
     .option("--publish-registry", "Publish this local node to the TinyCloud location registry")
@@ -384,8 +315,8 @@ export function registerSetupCommand(program: Command): void {
     .option("--link-name <name>", "Custom label under tinycloud.link (with --remote tinycloud-link)")
     .option("--link-service-url <url>", "Override tinycloud.link service URL (with --remote tinycloud-link)")
     .option("--link-bind <addr>", "LAN TLS listener bind address (with --remote tinycloud-link)")
-    .option("--download", "Download the pinned tinycloud-node binary if not already installed")
-    .option("--no-start", "Write config and service files without starting the node")
+    .option("--download", "Download the pinned tinycloud-node release when none is installed (refreshes a previous download)")
+    .option("--no-start", "Install the node service without starting it")
     .option("--yes", "Non-interactive mode: accept default setup choices without prompting")
     .action(async (options: SetupCommandOptions, cmd: Command) => {
       try {
@@ -398,6 +329,8 @@ export function registerSetupCommand(program: Command): void {
         process.stdout.write(formatField("URL", String(result.url)) + "\n");
         process.stdout.write(formatField("Binary", String(result.binaryPath)) + "\n");
         process.stdout.write(formatField("Service Manager", String(result.serviceManager)) + "\n");
+        process.stdout.write(formatField("Data", String(result.dataPath)) + "\n");
+        if (result.keyBackend) process.stdout.write(formatField("Key Storage", String(result.keyBackend)) + "\n");
         process.stdout.write(formatField("Node DID", result.nodeDid ? String(result.nodeDid) : "pending start") + "\n");
         process.stdout.write(formatField("Default Profile", `${String(result.profile)} (${result.madeDefault ? "updated & DID-pinned" : "unchanged"})`) + "\n");
         if (result.registryPublished) {
@@ -407,9 +340,7 @@ export function registerSetupCommand(program: Command): void {
           const remote = result.remote as RemoteStatusResult;
           process.stdout.write(formatField("Remote Access", `${remote.provider} -> ${remote.url}`) + "\n");
         }
-        if (typeof result.lingerNotice === "string") {
-          process.stdout.write(`\n${theme.warn(result.lingerNotice)}\n`);
-        }
+        process.stdout.write(`\n${theme.muted("Back up your node key: tinycloud node key backup")}\n`);
         if (typeof result.defaultHint === "string") {
           process.stdout.write(`\n${theme.muted(result.defaultHint)}\n`);
         }

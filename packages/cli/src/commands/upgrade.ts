@@ -32,6 +32,7 @@ const EXIT_FOR_STATUS: Record<UpgradeResult["status"], number> = {
 /** The command that updates an install `tinycloud upgrade` can't manage. */
 export function manualCommand(kind: InstallKind, version: string): string {
   const spec = `${CLI_PACKAGE}@${version}`;
+  if (kind === "homebrew") return "brew upgrade tinycloudlabs/tap/tinycloud";
   if (kind === "npx") return `npx ${spec}`;
   if (kind === "project") return `npm install ${spec}`;
   return `npm install -g ${spec}`;

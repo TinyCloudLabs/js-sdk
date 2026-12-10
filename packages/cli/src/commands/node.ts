@@ -1,19 +1,30 @@
+import { resolve as resolvePath } from "node:path";
 import { Command } from "commander";
 import { ExitCode } from "../config/constants.js";
 import { ProfileManager } from "../config/profiles.js";
 import {
   ensureLocalNodeDirs,
-  ensureNodeSecretEnv,
-  findNodeBinary,
   measureNodeStorage,
-  probeNodeHealthAndInfo,
-  readLocalNodeState,
   resolveLocalNodePaths,
   validateLocalPort,
   waitForNodeReady,
-  writeLocalNodeState,
-  writeNodeConfig,
 } from "../lib/local-node.js";
+import {
+  backupNodeKey,
+  exportNodeKey,
+  getNodeLogs,
+  getServiceStatus,
+  installService,
+  nodeLocalUrl,
+  restartService,
+  runNodeDoctor,
+  startService,
+  stopService,
+  uninstallService,
+  type NodeControlOptions,
+  type NodeServiceStatus,
+} from "../lib/node-control.js";
+import { ensureNodeBinary, updateNodeBinary } from "../lib/node-install.js";
 import { NODE_SERVICE_DEFAULT_PORT } from "../lib/node-release.js";
 import {
   disableLinkLanHttps,
@@ -24,16 +35,8 @@ import {
   getRemoteAccessStatus,
   normalizeRemoteProvider,
   renewLinkLanCert,
+  resolveNodeControl,
 } from "../lib/node-remote.js";
-import {
-  getLocalNodeServiceStatus,
-  installLocalNodeService,
-  readLocalNodeLogs,
-  restartLocalNodeService,
-  startLocalNodeService,
-  stopLocalNodeService,
-  uninstallLocalNodeService,
-} from "../lib/node-service.js";
 import {
   collectTraySnapshot,
   installTrayAutostart,
@@ -51,6 +54,42 @@ function parsePositiveInt(raw: string, label: string): number {
     throw new CLIError("INVALID_INPUT", `${label} must be a positive integer (got ${raw})`, ExitCode.USAGE_ERROR);
   }
   return n;
+}
+
+function parsePort(raw: string | undefined): number | undefined {
+  return raw === undefined ? undefined : validateLocalPort(Number.parseInt(raw, 10));
+}
+
+function control(nodeBin?: string): NodeControlOptions {
+  return resolveNodeControl(resolveLocalNodePaths(), {}, nodeBin);
+}
+
+function serviceSummary(status: NodeServiceStatus): Record<string, unknown> {
+  return {
+    state: status.state,
+    url: nodeLocalUrl(status),
+    manager: status.manager,
+    pid: status.pid,
+    enabledAtLogin: status.enabledAtLogin,
+    version: status.version,
+    nodeDid: status.nodeDid,
+    keyBackend: status.keyBackend,
+    configPath: status.configPath,
+    dataPath: status.dataPath,
+  };
+}
+
+function printStatusLines(title: string, status: NodeServiceStatus, nodeDid?: string | null): void {
+  process.stdout.write(theme.success(`✓ ${title}`) + "\n");
+  process.stdout.write(formatField("URL", nodeLocalUrl(status)) + "\n");
+  process.stdout.write(formatField("State", status.state) + "\n");
+  const did = nodeDid ?? status.nodeDid;
+  if (did) process.stdout.write(formatField("Node DID", did) + "\n");
+  process.stdout.write(formatField("Data", status.dataPath) + "\n");
+}
+
+async function waitReady(status: NodeServiceStatus, timeoutRaw: string | undefined): Promise<{ nodeId: string; version?: string }> {
+  return waitForNodeReady(nodeLocalUrl(status), { timeoutMs: parsePositiveInt(timeoutRaw ?? "30000", "--timeout") });
 }
 
 export function registerNodeCommand(program: Command): void {
@@ -106,15 +145,14 @@ export function registerNodeCommand(program: Command): void {
       }
     });
 
+
   node
     .command("status")
-    .description("Combined health, version, and local node runtime status")
+    .description("Combined health, version, and local node service status")
     .action(async (_options, cmd) => {
       try {
         const globalOpts = cmd.optsWithGlobals();
         const ctx = await ProfileManager.resolveContext(globalOpts, { storedSession: "unused" });
-        const paths = resolveLocalNodePaths();
-        const localState = readLocalNodeState(paths.stateFile);
 
         const start = Date.now();
         const [healthRes, versionRes] = await Promise.allSettled([
@@ -131,24 +169,24 @@ export function registerNodeCommand(program: Command): void {
         }
 
         let localNode: Record<string, unknown> | undefined;
-        if (localState) {
-          const svc = getLocalNodeServiceStatus({ paths });
-          const storage = measureNodeStorage(localState.dataDir);
-          const [link, remote] = await Promise.all([
-            getLinkLanStatus({ paths }),
-            getRemoteAccessStatus({ paths }),
-          ]);
-          localNode = {
-            installed: svc.installed,
-            state: svc.running ? "running" : "stopped",
-            serviceManager: svc.serviceManager,
-            pid: svc.pid,
-            url: localState.url,
-            nodeDid: (typeof versionData.nodeId === "string" ? versionData.nodeId : localState.nodeDid) ?? null,
-            storage,
-            link,
-            remote,
-          };
+        try {
+          const status = getServiceStatus(control());
+          if (status.state !== "not-installed") {
+            localNode = {
+              ...serviceSummary(status),
+              storage: measureNodeStorage(status.dataPath),
+              link: {
+                enabled: Boolean(status.linkName),
+                linkName: status.linkName ?? null,
+                localUrl: status.localUrl ?? null,
+                certNotAfter: status.certNotAfter ?? null,
+                linkListener: status.linkListener ?? "disabled",
+              },
+              remote: await getRemoteAccessStatus(),
+            };
+          }
+        } catch (error) {
+          if (!(error instanceof CLIError && error.code === "NODE_BINARY_NOT_FOUND")) throw error;
         }
 
         outputJson({
@@ -164,77 +202,85 @@ export function registerNodeCommand(program: Command): void {
     });
 
   node
-    .command("start")
-    .description("Start the local TinyCloud node service")
+    .command("install")
+    .description("Locate or download tinycloud-node and install it as an OS service (then run `tinycloud node start`)")
     .option("--node-bin <path>", "Path to tinycloud-node binary")
-    .option("--port <port>", "Local loopback port override")
-    .option("--timeout <ms>", "Startup readiness timeout in milliseconds", "15000")
-    .action(async (options: { nodeBin?: string; port?: string; timeout?: string }) => {
+    .option("--port <port>", `Loopback port (default: ${NODE_SERVICE_DEFAULT_PORT})`)
+    .option("--download", "Download the pinned tinycloud-node release when none is installed (refreshes a previous download)")
+    .action(async (options: { nodeBin?: string; port?: string; download?: boolean }) => {
+      try {
+        const port = parsePort(options.port);
+        const paths = resolveLocalNodePaths();
+        ensureLocalNodeDirs(paths);
+        const binary = await ensureNodeBinary({ paths, nodeBin: options.nodeBin, download: options.download });
+        const status = installService({ binary: binary.path, port });
+        const payload = { installed: true, binaryPath: binary.path, binarySource: binary.source, ...serviceSummary(status) };
+        if (shouldOutputJson()) {
+          outputJson(payload);
+          return;
+        }
+        printStatusLines("TinyCloud node service installed", status);
+        process.stdout.write(`\n${theme.muted("Start it with: tinycloud node start")}\n`);
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  node
+    .command("update")
+    .description("Update the CLI-installed tinycloud-node to the pinned release and restart it")
+    .option("--timeout <ms>", "Readiness timeout after restart in milliseconds", "30000")
+    .action(async (options: { timeout?: string }) => {
       try {
         const paths = resolveLocalNodePaths();
-        const prevState = readLocalNodeState(paths.stateFile);
-        const port = options.port !== undefined
-          ? validateLocalPort(Number.parseInt(options.port, 10))
-          : prevState?.port ?? NODE_SERVICE_DEFAULT_PORT;
-        const binaryPath = options.nodeBin
-          ? findNodeBinary({ explicitPath: options.nodeBin, paths })?.path
-          : prevState?.binaryPath ?? findNodeBinary({ paths })?.path;
-
-        const portChanged = options.port !== undefined && port !== prevState?.port;
-        const binChanged = options.nodeBin !== undefined && Boolean(binaryPath) && binaryPath !== prevState?.binaryPath;
-        if (portChanged) {
-          ensureLocalNodeDirs(paths);
-          writeNodeConfig(paths.configFile, { port, dataDir: prevState?.dataDir ?? paths.dataDir, stopAt: paths.root });
+        ensureLocalNodeDirs(paths);
+        const result = await updateNodeBinary({ paths });
+        let restarted = false;
+        if (result.updated) {
+          const ctl: NodeControlOptions = { binary: result.path };
+          const before = getServiceStatus(ctl);
+          if (before.state === "running" || before.state === "starting") {
+            await waitReady(restartService(ctl), options.timeout);
+            restarted = true;
+          }
         }
-        const url = `http://127.0.0.1:${port}`;
-        if (prevState && (portChanged || binChanged)) {
-          writeLocalNodeState(paths.stateFile, {
-            ...prevState,
-            port,
-            url,
-            ...(binaryPath ? { binaryPath } : {}),
-            updatedAt: new Date().toISOString(),
-          });
-        }
-
-        const started = (portChanged || binChanged) && binaryPath
-          ? await installLocalNodeService({ paths, binaryPath, port, start: true })
-          : await startLocalNodeService({ paths, binaryPath, port });
-        const ready = await waitForNodeReady(url, {
-          timeoutMs: parsePositiveInt(options.timeout ?? "15000", "--timeout"),
-          ...(started.serviceManager === "detached-pid"
-            ? { pid: started.pid, stderrLog: paths.stderrLog, envFile: paths.envFile }
-            : {}),
-        });
-
-        const latest = readLocalNodeState(paths.stateFile);
-        if (latest) {
-          writeLocalNodeState(paths.stateFile, {
-            ...latest,
-            port,
-            url,
-            ...(binaryPath ? { binaryPath } : {}),
-            nodeDid: ready.nodeId,
-            ...(ready.version ? { nodeVersion: ready.version } : {}),
-            updatedAt: new Date().toISOString(),
-          });
-        }
-
         const payload = {
-          started: true,
-          url,
-          nodeDid: ready.nodeId,
-          nodeVersion: ready.version ?? null,
-          serviceManager: started.serviceManager,
-          pid: started.pid,
+          updated: result.updated,
+          binaryPath: result.path,
+          previousVersion: result.previousVersion,
+          version: result.version,
+          restarted,
         };
         if (shouldOutputJson()) {
           outputJson(payload);
-        } else {
-          process.stdout.write(theme.success("✓ Local TinyCloud node started") + "\n");
-          process.stdout.write(formatField("URL", url) + "\n");
-          process.stdout.write(formatField("Node DID", ready.nodeId) + "\n");
+          return;
         }
+        process.stdout.write(
+          result.updated
+            ? theme.success(`✓ tinycloud-node updated to ${result.version}`) + "\n"
+            : theme.muted(`tinycloud-node ${result.version ?? ""} is the pinned release.`) + "\n",
+        );
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  node
+    .command("start")
+    .description("Start the local TinyCloud node service")
+    .option("--node-bin <path>", "Path to tinycloud-node binary")
+    .option("--timeout <ms>", "Startup readiness timeout in milliseconds", "30000")
+    .action(async (options: { nodeBin?: string; timeout?: string }) => {
+      try {
+        const ctl = control(options.nodeBin);
+        const started = startService(ctl);
+        const ready = await waitReady(started, options.timeout);
+        const payload = { started: true, ...serviceSummary(getServiceStatus(ctl)), nodeDid: ready.nodeId, nodeVersion: ready.version ?? null };
+        if (shouldOutputJson()) {
+          outputJson(payload);
+          return;
+        }
+        printStatusLines("Local TinyCloud node started", started, ready.nodeId);
       } catch (error) {
         return handleError(error);
       }
@@ -243,21 +289,16 @@ export function registerNodeCommand(program: Command): void {
   node
     .command("stop")
     .description("Stop the local TinyCloud node service")
-    .action(async () => {
+    .option("--node-bin <path>", "Path to tinycloud-node binary")
+    .action(async (options: { nodeBin?: string }) => {
       try {
-        const paths = resolveLocalNodePaths();
-        const stopped = await stopLocalNodeService({ paths });
-        const payload = {
-          stopped: !stopped.running,
-          running: stopped.running,
-          serviceManager: stopped.serviceManager,
-          pid: stopped.pid,
-        };
+        const status = stopService(control(options.nodeBin));
+        const payload = { stopped: status.state !== "running", ...serviceSummary(status) };
         if (shouldOutputJson()) {
           outputJson(payload);
-        } else {
-          process.stdout.write(theme.success("✓ Local TinyCloud node stopped") + "\n");
+          return;
         }
+        process.stdout.write(theme.success("✓ Local TinyCloud node stopped") + "\n");
       } catch (error) {
         return handleError(error);
       }
@@ -266,36 +307,19 @@ export function registerNodeCommand(program: Command): void {
   node
     .command("restart")
     .description("Restart the local TinyCloud node service")
-    .option("--timeout <ms>", "Startup readiness timeout in milliseconds", "15000")
-    .action(async (options: { timeout?: string }) => {
+    .option("--node-bin <path>", "Path to tinycloud-node binary")
+    .option("--timeout <ms>", "Startup readiness timeout in milliseconds", "30000")
+    .action(async (options: { nodeBin?: string; timeout?: string }) => {
       try {
-        const paths = resolveLocalNodePaths();
-        const prevState = readLocalNodeState(paths.stateFile);
-        const port = prevState?.port ?? NODE_SERVICE_DEFAULT_PORT;
-        const url = prevState?.url ?? `http://127.0.0.1:${port}`;
-        const restarted = await restartLocalNodeService({ paths, port });
-        const ready = await waitForNodeReady(url, {
-          timeoutMs: parsePositiveInt(options.timeout ?? "15000", "--timeout"),
-          ...(restarted.serviceManager === "detached-pid"
-            ? { pid: restarted.pid, stderrLog: paths.stderrLog, envFile: paths.envFile }
-            : {}),
-        });
-
-        const payload = {
-          restarted: true,
-          url,
-          nodeDid: ready.nodeId,
-          nodeVersion: ready.version ?? null,
-          serviceManager: restarted.serviceManager,
-          pid: restarted.pid,
-        };
+        const ctl = control(options.nodeBin);
+        const restarted = restartService(ctl);
+        const ready = await waitReady(restarted, options.timeout);
+        const payload = { restarted: true, ...serviceSummary(getServiceStatus(ctl)), nodeDid: ready.nodeId, nodeVersion: ready.version ?? null };
         if (shouldOutputJson()) {
           outputJson(payload);
-        } else {
-          process.stdout.write(theme.success("✓ Local TinyCloud node restarted") + "\n");
-          process.stdout.write(formatField("URL", url) + "\n");
-          process.stdout.write(formatField("Node DID", ready.nodeId) + "\n");
+          return;
         }
+        printStatusLines("Local TinyCloud node restarted", restarted, ready.nodeId);
       } catch (error) {
         return handleError(error);
       }
@@ -304,27 +328,88 @@ export function registerNodeCommand(program: Command): void {
   node
     .command("logs")
     .description("Show recent local TinyCloud node logs")
-    .option("-n, --lines <n>", "Number of trailing log lines to show", "50")
-    .action(async (options: { lines?: string }) => {
+    .option("-n, --lines <n>", "Number of trailing log lines to show (1-2000)", "50")
+    .option("--node-bin <path>", "Path to tinycloud-node binary")
+    .action(async (options: { lines?: string; nodeBin?: string }) => {
       try {
         const lines = parsePositiveInt(options.lines ?? "50", "--lines");
-        const paths = resolveLocalNodePaths();
-        const result = readLocalNodeLogs(paths, lines);
+        const tail = getNodeLogs({ ...control(options.nodeBin), lines });
         if (shouldOutputJson()) {
-          outputJson({
-            stdoutLog: paths.stdoutLog,
-            stderrLog: paths.stderrLog,
-            stdout: result.stdout,
-            stderr: result.stderr,
-          });
+          outputJson(tail);
           return;
         }
-        if (result.stdout.length === 0 && result.stderr.length === 0) {
+        if (tail.entries.length === 0) {
           process.stdout.write(theme.muted("No local node log lines yet.") + "\n");
           return;
         }
-        for (const line of result.stdout) process.stdout.write(`${line}\n`);
-        for (const line of result.stderr) process.stderr.write(`${line}\n`);
+        for (const entry of tail.entries) {
+          const ts = typeof entry.timestamp === "string" ? entry.timestamp : "";
+          const level = typeof entry.level === "string" ? entry.level : typeof entry.stream === "string" ? entry.stream : "";
+          const message = typeof entry.message === "string" ? entry.message : JSON.stringify(entry);
+          process.stdout.write(`${[ts, level, message].filter(Boolean).join(" ")}\n`);
+        }
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  node
+    .command("doctor")
+    .description("Diagnose the local TinyCloud node service, control API, identity, and config")
+    .option("--node-bin <path>", "Path to tinycloud-node binary")
+    .action(async (options: { nodeBin?: string }) => {
+      try {
+        const report = runNodeDoctor(control(options.nodeBin));
+        if (shouldOutputJson()) {
+          outputJson(report);
+        } else {
+          for (const check of report.checks) {
+            const mark = check.status === "pass" ? theme.success("✓") : check.status === "warn" ? theme.warn("!") : theme.error("✗");
+            process.stdout.write(`${mark} ${check.name}\n`);
+          }
+          for (const warning of report.warnings) process.stdout.write(theme.warn(`! ${warning}`) + "\n");
+        }
+        if (!report.ok) process.exitCode = ExitCode.NODE_ERROR;
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  const key = node.command("key").description("Back up or export the local node identity key");
+
+  key
+    .command("backup")
+    .description("Write a passphrase-sealed backup of the node identity key (prompts for the passphrase unless --passphrase-file is given)")
+    .option("--output <path>", "Where to write the sealed backup bundle")
+    .option("--passphrase-file <path>", "Read the backup passphrase from this file")
+    .option("--node-bin <path>", "Path to tinycloud-node binary")
+    .action(async (options: { output?: string; passphraseFile?: string; nodeBin?: string }) => {
+      try {
+        const result = backupNodeKey({
+          ...control(options.nodeBin),
+          output: options.output !== undefined ? resolvePath(options.output) : undefined,
+          passphraseFile: options.passphraseFile !== undefined ? resolvePath(options.passphraseFile) : undefined,
+        });
+        if (shouldOutputJson()) {
+          outputJson(result);
+          return;
+        }
+        process.stdout.write(theme.success("✓ Node key backed up") + "\n");
+        process.stdout.write(formatField("Backup", result.backupPath) + "\n");
+        process.stdout.write(formatField("Node DID", result.nodeDid) + "\n");
+        process.stdout.write(`\n${theme.muted("Keep this file and its passphrase somewhere safe and separate; the node key cannot be recovered without them.")}\n`);
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  key
+    .command("export")
+    .description("Show the node's public identity (DID and public key)")
+    .option("--node-bin <path>", "Path to tinycloud-node binary")
+    .action(async (options: { nodeBin?: string }) => {
+      try {
+        outputJson(exportNodeKey(control(options.nodeBin)));
       } catch (error) {
         return handleError(error);
       }
@@ -334,98 +419,36 @@ export function registerNodeCommand(program: Command): void {
 
   service
     .command("install")
-    .description("Install and optionally start the local node OS service")
+    .description("Install the local node OS service (owned by tinycloud-node)")
     .option("--node-bin <path>", "Path to tinycloud-node binary")
     .option("--port <port>", `Loopback port (default: ${NODE_SERVICE_DEFAULT_PORT})`)
-    .option("--data-dir <path>", "Node data directory")
-    .option("--no-start", "Install service definition without starting immediately")
-    .action(async (options: { nodeBin?: string; port?: string; dataDir?: string; start?: boolean }) => {
+    .action(async (options: { nodeBin?: string; port?: string }) => {
       try {
-        const paths = resolveLocalNodePaths({ dataDir: options.dataDir });
-        const found = findNodeBinary({ explicitPath: options.nodeBin, paths });
-        if (!found) {
-          throw new CLIError("NODE_BINARY_NOT_FOUND", "No tinycloud-node binary found. Pass --node-bin <path> or run `tinycloud setup --download`.", ExitCode.NOT_FOUND);
+        outputJson(installService({ ...control(options.nodeBin), port: parsePort(options.port) }));
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  for (const [name, description, run] of [
+    ["uninstall", "Stop and remove the local node OS service definition", uninstallService],
+    ["start", "Start the installed local node service", startService],
+    ["stop", "Stop the installed local node service", stopService],
+    ["restart", "Restart the installed local node service", restartService],
+    ["status", "Show the local node service status (tinycloud-node ServiceStatus)", getServiceStatus],
+  ] as const) {
+    service
+      .command(name)
+      .description(description)
+      .option("--node-bin <path>", "Path to tinycloud-node binary")
+      .action(async (options: { nodeBin?: string }) => {
+        try {
+          outputJson(run(control(options.nodeBin)));
+        } catch (error) {
+          return handleError(error);
         }
-        const prevState = readLocalNodeState(paths.stateFile);
-        const port = options.port !== undefined
-          ? validateLocalPort(Number.parseInt(options.port, 10))
-          : prevState?.port ?? NODE_SERVICE_DEFAULT_PORT;
-        ensureLocalNodeDirs(paths);
-        ensureNodeSecretEnv(paths.envFile, { stopAt: paths.root });
-        writeNodeConfig(paths.configFile, { port, dataDir: paths.dataDir, stopAt: paths.root });
-        const result = await installLocalNodeService({
-          paths,
-          binaryPath: found.path,
-          port,
-          start: options.start !== false,
-        });
-        outputJson(result);
-      } catch (error) {
-        return handleError(error);
-      }
-    });
-
-  service
-    .command("uninstall")
-    .description("Stop and remove the local node OS service definition")
-    .action(async () => {
-      try {
-        const result = await uninstallLocalNodeService();
-        outputJson(result);
-      } catch (error) {
-        return handleError(error);
-      }
-    });
-
-  service
-    .command("status")
-    .description("Show local node service installation and process status")
-    .action(async () => {
-      try {
-        const paths = resolveLocalNodePaths();
-        const status = getLocalNodeServiceStatus({ paths });
-        const probe = status.url ? await probeNodeHealthAndInfo(status.url) : null;
-        outputJson({
-          ...status,
-          ...(probe ? { healthy: probe.healthy, latencyMs: probe.latencyMs } : {}),
-        });
-      } catch (error) {
-        return handleError(error);
-      }
-    });
-
-  service
-    .command("start")
-    .description("Start the installed local node service")
-    .action(async () => {
-      try {
-        outputJson(await startLocalNodeService());
-      } catch (error) {
-        return handleError(error);
-      }
-    });
-
-  service
-    .command("stop")
-    .description("Stop the installed local node service")
-    .action(async () => {
-      try {
-        outputJson(await stopLocalNodeService());
-      } catch (error) {
-        return handleError(error);
-      }
-    });
-
-  service
-    .command("restart")
-    .description("Restart the installed local node service")
-    .action(async () => {
-      try {
-        outputJson(await restartLocalNodeService());
-      } catch (error) {
-        return handleError(error);
-      }
-    });
+      });
+  }
 
   const remote = node
     .command("remote")
@@ -440,8 +463,7 @@ export function registerNodeCommand(program: Command): void {
     .option("--link-name <name>", "Custom label under tinycloud.link (defaults to generated tc-<12 base32> label)")
     .option("--link-service-url <url>", "Override tinycloud.link control service URL (default: https://api.tinycloud.link)")
     .option("--link-bind <addr>", "LAN TLS listener bind address for tinycloud-link (default: 0.0.0.0:8443)")
-    .option("--node-bin <path>", "Path to tinycloud-node binary (with tinycloud-link provider)")
-    .option("--port <port>", "Local loopback port override")
+    .option("--node-bin <path>", "Path to tinycloud-node binary")
     .action(async (provider: string, options: {
       tunnelName?: string;
       hostname?: string;
@@ -449,15 +471,10 @@ export function registerNodeCommand(program: Command): void {
       linkServiceUrl?: string;
       linkBind?: string;
       nodeBin?: string;
-      port?: string;
     }) => {
       try {
-        const port = options.port !== undefined
-          ? validateLocalPort(Number.parseInt(options.port, 10))
-          : undefined;
         const result = await enableRemoteAccess({
           provider: normalizeRemoteProvider(provider),
-          port,
           tunnelName: options.tunnelName,
           hostname: options.hostname,
           linkName: options.linkName,
@@ -474,9 +491,10 @@ export function registerNodeCommand(program: Command): void {
   remote
     .command("disable")
     .description("Disable remote reachability for the local node")
-    .action(async () => {
+    .option("--node-bin <path>", "Path to tinycloud-node binary")
+    .action(async (options: { nodeBin?: string }) => {
       try {
-        outputJson(await disableRemoteAccess());
+        outputJson(await disableRemoteAccess({ nodeBin: options.nodeBin }));
       } catch (error) {
         return handleError(error);
       }
@@ -485,9 +503,10 @@ export function registerNodeCommand(program: Command): void {
   remote
     .command("status")
     .description("Check current private remote reachability status")
-    .action(async () => {
+    .option("--node-bin <path>", "Path to tinycloud-node binary")
+    .action(async (options: { nodeBin?: string }) => {
       try {
-        outputJson(await getRemoteAccessStatus());
+        outputJson(await getRemoteAccessStatus({ nodeBin: options.nodeBin }));
       } catch (error) {
         return handleError(error);
       }
@@ -566,7 +585,7 @@ export function registerNodeCommand(program: Command): void {
     .description("Launch or inspect the lightweight local TinyCloud Node system tray / menu bar status")
     .option("--once", "Emit a single status snapshot and exit (no GUI window)")
     .option("--watch", "Continuously emit periodic status updates in the terminal")
-    .option("--interval <ms>", "Polling interval in milliseconds for --watch", "5000")
+    .option("--interval <ms>", "Polling interval in milliseconds for --watch (default: 15000)")
     .option("--install-autostart", "Install login autostart entry for the tray/menu-bar app")
     .option("--uninstall-autostart", "Remove login autostart entry for the tray/menu-bar app")
     .action(async (options: {
@@ -578,8 +597,16 @@ export function registerNodeCommand(program: Command): void {
     }) => {
       try {
         const paths = resolveLocalNodePaths();
-        if (options.installAutostart && options.uninstallAutostart) {
-          throw new CLIError("INVALID_INPUT", "Choose only one of --install-autostart or --uninstall-autostart.", ExitCode.USAGE_ERROR);
+        const modes = [options.once, options.watch, options.installAutostart, options.uninstallAutostart].filter(Boolean).length;
+        if (modes > 1) {
+          throw new CLIError(
+            "INVALID_INPUT",
+            "Choose only one of --once, --watch, --install-autostart, or --uninstall-autostart.",
+            ExitCode.USAGE_ERROR,
+          );
+        }
+        if (options.interval !== undefined && !options.watch) {
+          throw new CLIError("INVALID_INPUT", "--interval applies only to --watch.", ExitCode.USAGE_ERROR);
         }
         if (options.installAutostart) {
           const cliBin = resolveCliBinaryPath({ argv1: process.argv[1] });
@@ -596,13 +623,19 @@ export function registerNodeCommand(program: Command): void {
             outputJson(snapshot);
           } else {
             process.stdout.write(`State: ${snapshot.state} (${snapshot.url})\n`);
+            if (snapshot.error) process.stdout.write(`Error: ${snapshot.error}\n`);
+            if (snapshot.dataDir) process.stdout.write(`Data: ${snapshot.dataDir}\n`);
+            if (snapshot.keyBackend) process.stdout.write(`Key Storage: ${snapshot.keyBackend}\n`);
             process.stdout.write(`Storage Used: ${snapshot.storage.formatted}\n`);
             process.stdout.write(`Connected: ${snapshot.connected.spacesCount} space(s), ${snapshot.connected.activeDelegatesCount} delegate(s), ${snapshot.connected.localProfiles.length} local profile(s)\n`);
+            if (snapshot.link.localUrl) process.stdout.write(`LAN HTTPS: ${snapshot.link.localUrl}\n`);
+            if (snapshot.remote.url) process.stdout.write(`Remote: ${snapshot.remote.url}\n`);
+            if (snapshot.updates.command) process.stdout.write(`Update available: ${snapshot.updates.command}\n`);
           }
           return;
         }
         if (options.watch) {
-          const intervalMs = parsePositiveInt(options.interval ?? "5000", "--interval");
+          const intervalMs = parsePositiveInt(options.interval ?? "15000", "--interval");
           let running = true;
           const stop = () => { running = false; };
           process.once("SIGINT", stop);

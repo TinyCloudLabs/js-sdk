@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Command } from "commander";
 import { CONFIG_DIR } from "../config/constants.js";
 import { ProfileManager } from "../config/profiles.js";
-import { readNodeSecretEnvForSpawn, resolveLocalNodePaths } from "../lib/local-node.js";
+import { resolveLocalNodePaths } from "../lib/local-node.js";
+import type { NodeExec, NodeServiceStatus } from "../lib/node-control.js";
 import { registerSetupCommand, runSetupWorkflow } from "./setup.js";
 
 const tempDirs: string[] = [];
@@ -16,6 +17,27 @@ function makeTempBinDir(): string {
   return dir;
 }
 
+function makeServiceStatus(dataPath: string, port: number, overrides: Partial<NodeServiceStatus> = {}): NodeServiceStatus {
+  return {
+    contractVersion: "1",
+    profile: "linux-user",
+    platform: "linux",
+    manager: "systemd-user",
+    state: "running",
+    pid: 515151,
+    enabledAtLogin: true,
+    version: "1.26.41",
+    publicApi: { address: "127.0.0.1", port },
+    configPath: join(dataPath, "tinycloud.toml"),
+    dataPath,
+    logMode: "file",
+    keyBackend: "encrypted-file",
+    identityReady: true,
+    nodeDid: "did:key:z6MkSetupMockDid",
+    ...overrides,
+  };
+}
+
 afterEach(() => {
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
@@ -23,7 +45,7 @@ afterEach(() => {
 });
 
 describe("tinycloud setup command", () => {
-  test("registers expected setup CLI options", () => {
+  test("registers expected setup CLI options without --data-dir", () => {
     const program = new Command();
     registerSetupCommand(program);
     const setupCmd = program.commands.find((c) => c.name() === "setup");
@@ -33,7 +55,6 @@ describe("tinycloud setup command", () => {
       expect.arrayContaining([
         "--node-bin",
         "--port",
-        "--data-dir",
         "--default",
         "--no-default",
         "--publish-registry",
@@ -48,19 +69,37 @@ describe("tinycloud setup command", () => {
         "--yes",
       ]),
     );
+    expect(flags).not.toContain("--data-dir");
   });
 
-  test("provisions config, 0600 secret, systemd unit, DID-pinned profile with zero secret leaks", async () => {
+  test("delegates service install and start to tinycloud-node and DID-pins the active profile", async () => {
     const binDir = makeTempBinDir();
     const fakeBin = join(binDir, "tinycloud-node");
     writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n");
     chmodSync(fakeBin, 0o755);
 
     const testHome = dirname(CONFIG_DIR);
-    const paths = resolveLocalNodePaths({ homeDir: testHome });
-    const profileName = `setup-test-${Date.now()}`;
-    let spawnedPid = false;
+    const dataPath = join(testHome, "xdg-data", "tinycloud-node");
+    const calls: string[][] = [];
+    let state: NodeServiceStatus["state"] = "stopped";
 
+    const nodeExec: NodeExec = (_bin, args) => {
+      calls.push([...args]);
+      const cmd = args.join(" ");
+      if (cmd.startsWith("node service install")) {
+        return { status: 0, stdout: JSON.stringify(makeServiceStatus(dataPath, 18095, { state: "stopped" })), stderr: "" };
+      }
+      if (cmd === "node service start") {
+        state = "running";
+        return { status: 0, stdout: "", stderr: "" };
+      }
+      if (cmd === "node service status --json") {
+        return { status: 0, stdout: JSON.stringify(makeServiceStatus(dataPath, 18095, { state })), stderr: "" };
+      }
+      throw new Error(`Unexpected node args: ${cmd}`);
+    };
+
+    const profileName = `setup-test-${Date.now()}`;
     const result = await runSetupWorkflow(
       {
         nodeBin: fakeBin,
@@ -71,38 +110,26 @@ describe("tinycloud setup command", () => {
       },
       { profile: profileName },
       {
-        serviceDeps: {
-          platform: "linux",
-          homeDir: testHome,
-          run: () => ({ status: 1, stdout: "", stderr: "no dbus" }),
-          spawnDetached: () => {
-            spawnedPid = true;
-            return { pid: 515151 };
-          },
-          isPidAlive: () => true,
-          readPidCmdline: () => `${fakeBin} serve --config ${paths.configFile}`,
-        },
+        homeDir: testHome,
+        nodeExec,
+        readNodeVersion: () => "1.26.41",
         waitReadyImpl: async () => ({
           healthy: true,
           latencyMs: 5,
           nodeId: "did:key:z6MkSetupMockDid",
-          version: "1.26.32",
+          version: "1.26.41",
         }),
       },
     );
 
-    expect(spawnedPid).toBe(true);
+    expect(calls[0]).toEqual(["node", "service", "install", "--port", "18095", "--json"]);
+    expect(calls).toContainEqual(["node", "service", "start"]);
     expect(result.configured).toBe(true);
     expect(result.madeDefault).toBe(true);
     expect(result.nodeDid).toBe("did:key:z6MkSetupMockDid");
-    expect(result.systemdUnitWritten).toBe(true);
-    expect(result.serviceManager).toBe("detached-pid");
-
-    const secret = readNodeSecretEnvForSpawn(paths.envFile).TINYCLOUD_KEYS__SECRET;
-    expect(JSON.stringify(result)).not.toContain(secret);
-    expect(readFileSync(paths.configFile, "utf8")).not.toContain(secret);
-    expect(readFileSync(paths.stateFile, "utf8")).not.toContain(secret);
-    expect(existsSync(join(testHome, ".config", "systemd", "user", "xyz.tinycloud.node.service"))).toBe(true);
+    expect(result.serviceManager).toBe("systemd-user");
+    expect(result.keyBackend).toBe("encrypted-file");
+    expect(result.dataPath).toBe(dataPath);
 
     const profile = await ProfileManager.getProfile(profileName);
     expect(profile.host).toBe("http://127.0.0.1:18095");
@@ -111,9 +138,7 @@ describe("tinycloud setup command", () => {
     expect(profile.expectedNodeDid).toBe("did:key:z6MkSetupMockDid");
     expect(profile.pinnedLocalNodeDids?.["http://127.0.0.1:18095"]).toBe("did:key:z6MkSetupMockDid");
 
-    // Verify default=false leaves profile untouched when --no-default is passed
     const profile2 = `setup-nodefault-${Date.now()}`;
-    let pid2Alive = true;
     const res2 = await runSetupWorkflow(
       {
         nodeBin: fakeBin,
@@ -124,20 +149,9 @@ describe("tinycloud setup command", () => {
       },
       { profile: profile2 },
       {
-        serviceDeps: {
-          platform: "linux",
-          homeDir: testHome,
-          run: () => ({ status: 1, stdout: "", stderr: "no dbus" }),
-          spawnDetached: () => {
-            pid2Alive = true;
-            return { pid: 515151 };
-          },
-          isPidAlive: () => pid2Alive,
-          readPidCmdline: () => `${fakeBin} serve --config ${paths.configFile}`,
-          sendSignal: (_pid, sig) => {
-            if (sig === "SIGTERM") pid2Alive = false;
-          },
-        },
+        homeDir: testHome,
+        nodeExec,
+        readNodeVersion: () => "1.26.41",
         waitReadyImpl: async () => ({
           healthy: true,
           latencyMs: 3,
@@ -147,38 +161,38 @@ describe("tinycloud setup command", () => {
     );
     expect(res2.madeDefault).toBe(false);
     expect(await ProfileManager.profileExists(profile2)).toBe(false);
-    // Secret must be reused on second run!
-    expect(res2.secretCreated).toBe(false);
-    expect(readNodeSecretEnvForSpawn(paths.envFile).TINYCLOUD_KEYS__SECRET).toBe(secret);
   });
 
   test("enables tinycloud-link before publishing registry and persists LAN/remote DID pins", async () => {
     const binDir = makeTempBinDir();
     const testHome = dirname(CONFIG_DIR);
     const fakeNodeBin = join(binDir, "tinycloud-node");
-    const fakeDataDir = join(binDir, "node-data");
+    const dataPath = join(testHome, "xdg-data", "tinycloud-node");
     writeFileSync(fakeNodeBin, "#!/bin/sh\nexit 0\n");
     chmodSync(fakeNodeBin, 0o755);
 
     const paths = resolveLocalNodePaths({ homeDir: testHome });
+    expect(paths.tinycloudDir).toBe(join(testHome, ".tinycloud"));
     const profileName = `setup-link-test-${Date.now()}`;
     const callOrder: string[] = [];
     let publishedServerUrl: string | undefined;
 
-    const mockServiceDeps = {
-      platform: "linux" as const,
-      homeDir: testHome,
-      run: () => ({ status: 1, stdout: "", stderr: "no dbus" }),
-      spawnDetached: () => ({ pid: 43210 }),
-      isPidAlive: () => true,
-      readPidCmdline: () => `${fakeNodeBin} serve --config ${paths.configFile}`,
+    const nodeExec: NodeExec = (_bin, args) => {
+      const cmd = args.join(" ");
+      if (cmd.startsWith("node service install")) {
+        return { status: 0, stdout: JSON.stringify(makeServiceStatus(dataPath, 19091, { nodeDid: "did:key:z6MkSetupLinkDid" })), stderr: "" };
+      }
+      if (cmd === "node service start") return { status: 0, stdout: "", stderr: "" };
+      if (cmd === "node service status --json") {
+        return { status: 0, stdout: JSON.stringify(makeServiceStatus(dataPath, 19091, { nodeDid: "did:key:z6MkSetupLinkDid" })), stderr: "" };
+      }
+      throw new Error(`Unexpected node args: ${cmd}`);
     };
 
     const res = await runSetupWorkflow(
       {
         nodeBin: fakeNodeBin,
         port: "19091",
-        dataDir: fakeDataDir,
         default: true,
         publishRegistry: true,
         remote: "link",
@@ -189,7 +203,9 @@ describe("tinycloud setup command", () => {
       },
       { profile: profileName },
       {
-        serviceDeps: mockServiceDeps,
+        homeDir: testHome,
+        nodeExec,
+        readNodeVersion: () => "1.26.41",
         waitReadyImpl: async () => ({
           healthy: true,
           latencyMs: 4,

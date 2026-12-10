@@ -7,10 +7,9 @@
 // the file from the upstream release; `check:node-release` fails when the two
 // disagree.
 //
-// The pinned release is v1.26.32 (supports `serve --config`, still packaging
-// legacy archive member `tinycloud`, which `node-fetch` installs as
-// `tinycloud-node` via `nodeArchiveMemberCandidates` until the post-#812 release
-// is tagged).
+// The pinned release is v1.26.41, whose archives carry the `tinycloud-node`
+// executable and its `node service|status|logs|doctor|key|link|tunnel` control
+// surface that the CLI delegates to.
 import { join } from "node:path";
 import { tinycloudHomePath } from "@tinycloud/operations/state";
 import { ExitCode } from "../config/constants.js";
@@ -31,7 +30,7 @@ export type NodeTarget = (typeof NODE_TARGETS)[number];
 
 /** Largest archive the CLI will download. Real archives are 9-11 MB. */
 export const NODE_ARTIFACT_MAX_BYTES = 64 * 1024 * 1024;
-/** Largest `tinycloud` executable a pin may describe. The real one is about 36 MB. */
+/** Largest `tinycloud-node` executable a pin may describe. The real one is about 50 MB. */
 export const NODE_BINARY_MAX_BYTES = 256 * 1024 * 1024;
 
 /**
@@ -63,7 +62,7 @@ export interface NodeArchivePin {
 /** The archive pin plus the pin of the executable that must come out of it. */
 export interface NodeArtifact extends NodeArchivePin {
   /**
-   * The extracted `tinycloud` executable. Pinned separately so the program that
+   * The extracted `tinycloud-node` executable. Pinned separately so the program that
    * decompresses the archive is not part of what the pin has to trust.
    */
   binary: { sha256: string; size: number };
@@ -93,19 +92,10 @@ export function nodeArchiveRoot(target: NodeTarget): string {
 }
 
 export const NODE_BINARY_NAME = "tinycloud-node";
-export const LEGACY_NODE_BINARY_NAME = "tinycloud";
 
 /** Archive member holding the `tinycloud-node` executable. */
 export function nodeArchiveMember(target: NodeTarget): string {
   return `${nodeArchiveRoot(target)}/${NODE_BINARY_NAME}`;
-}
-
-/**
- * Acceptable archive member paths during the transition from `tinycloud` (v1.21.0
- * pinned tarballs) to `tinycloud-node` (renamed upstream releases).
- */
-export function nodeArchiveMemberCandidates(target: NodeTarget): readonly [string, string] {
-  return [`${nodeArchiveRoot(target)}/${NODE_BINARY_NAME}`, `${nodeArchiveRoot(target)}/${LEGACY_NODE_BINARY_NAME}`];
 }
 
 /** Loose shape of the untrusted pin document; every field is checked below before use. */

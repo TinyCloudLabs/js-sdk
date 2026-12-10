@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   accessSync,
   chmodSync,
@@ -18,15 +18,11 @@ import {
   writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { profilesPath, tinycloudHomePath } from "@tinycloud/operations/state";
 import { ExitCode } from "../config/constants.js";
 import { CLIError } from "../output/errors.js";
-import {
-  NODE_BINARY_NAME,
-  NODE_SERVICE_DEFAULT_HOST,
-  NODE_SERVICE_DEFAULT_PORT,
-} from "./node-release.js";
+import { NODE_BINARY_NAME, NODE_SERVICE_DEFAULT_PORT } from "./node-release.js";
 import { assertAbsoluteCleanPath, assertCleanValue, assertNoSymlinkPath } from "./watch-service.js";
 
 export type LocalNodeBinarySource =
@@ -36,8 +32,12 @@ export type LocalNodeBinarySource =
   | "path"
   | "fixed";
 
-export type ServiceManagerKind = "systemd-user" | "launchd-user" | "detached-pid";
-
+/**
+ * Remote reachability the CLI configured on top of the node, persisted in
+ * `~/.tinycloud/node/remote.json`. The node itself owns its config, data,
+ * key backend and link/tunnel state; this file only records which remote
+ * provider the CLI set up and the URL it produced.
+ */
 export interface LocalNodeRemoteState {
   readonly provider: "tailscale" | "cloudflare" | "tinycloud-link";
   readonly mode: "tailscale-serve" | "cloudflared-named" | "cloudflared-quick" | "tinycloud-link";
@@ -47,41 +47,11 @@ export interface LocalNodeRemoteState {
   readonly hostname?: string;
   readonly linkName?: string;
   readonly lanUrl?: string;
-  readonly certNotAfter?: string;
   readonly serviceUrl?: string;
-  readonly bind?: string;
   readonly enabledAt: string;
 }
 
-export interface LocalNodeLinkState {
-  readonly enabled: boolean;
-  readonly linkName?: string;
-  readonly localUrl?: string;
-  readonly certNotAfter?: string;
-  readonly serviceUrl?: string;
-  readonly bind?: string;
-  readonly updatedAt: string;
-}
-
-export interface LocalNodeState {
-  readonly version: 1;
-  readonly binaryPath: string;
-  readonly host: string;
-  readonly port: number;
-  readonly url: string;
-  readonly dataDir: string;
-  readonly configFile: string;
-  readonly envFile: string;
-  readonly nodeDid?: string;
-  readonly nodeVersion?: string;
-  readonly serviceManager: ServiceManagerKind;
-  readonly serviceUnit?: string;
-  readonly serviceFile?: string;
-  readonly updatedAt: string;
-  readonly link?: LocalNodeLinkState | null;
-  readonly remote?: LocalNodeRemoteState | null;
-}
-
+/** CLI-side auxiliary paths under `~/.tinycloud/node`. The node's own config and data paths come from `tinycloud-node node service status`. */
 export interface LocalNodePaths {
   /** Base home directory containing `.tinycloud` (honors `TC_HOME` / `HOME`). */
   readonly osHome: string;
@@ -92,21 +62,19 @@ export interface LocalNodePaths {
   /** `~/.tinycloud/node` */
   readonly root: string;
   readonly binDir: string;
+  /** `~/.tinycloud/node/bin/tinycloud-node` (written by `--download` / `tinycloud node update`). */
   readonly installedBinary: string;
-  readonly launchWrapper: string;
-  readonly configFile: string;
-  readonly envFile: string;
-  readonly stateFile: string;
+  /** Compiled macOS menu bar helper and its source hash stamp. */
+  readonly trayDir: string;
+  /** CLI-side logs (tray helper, cloudflared). */
   readonly logsDir: string;
-  readonly stdoutLog: string;
-  readonly stderrLog: string;
   readonly remoteLog: string;
   readonly remoteDir: string;
   readonly cloudflaredConfig: string;
   readonly runtimeDir: string;
-  readonly pidFile: string;
   readonly remotePidFile: string;
-  readonly dataDir: string;
+  /** `~/.tinycloud/node/remote.json` */
+  readonly remoteStateFile: string;
 }
 
 export interface ResolveLocalNodePathsOptions {
@@ -114,14 +82,9 @@ export interface ResolveLocalNodePathsOptions {
   readonly homeDir?: string;
   /** Explicit `.tinycloud` directory override (maps directly to `<tinycloudDir>/node`). */
   readonly tinycloudDir?: string;
-  /** Explicit data directory override. */
-  readonly dataDir?: string;
 }
 
-export const NODE_SECRET_TYPE_LINE = "TINYCLOUD_KEYS__TYPE=Static";
-export const NODE_SECRET_LINE_RE = /^TINYCLOUD_KEYS__SECRET=([A-Za-z0-9_-]{43,})$/;
-
-/** Resolve standard `~/.tinycloud/node/...` layout cleanly on demand. */
+/** Resolve the CLI-side `~/.tinycloud/node/...` layout on demand. */
 export function resolveLocalNodePaths(options: ResolveLocalNodePathsOptions = {}): LocalNodePaths {
   const defaultTinycloudDir = resolve(tinycloudHomePath());
   const tinycloudDir = options.tinycloudDir
@@ -137,7 +100,6 @@ export function resolveLocalNodePaths(options: ResolveLocalNodePathsOptions = {}
   const logsDir = join(root, "logs");
   const remoteDir = join(root, "remote");
   const runtimeDir = join(root, "runtime");
-  const dataDir = options.dataDir ? resolve(options.dataDir) : join(root, "data");
 
   return {
     osHome,
@@ -146,20 +108,14 @@ export function resolveLocalNodePaths(options: ResolveLocalNodePathsOptions = {}
     root,
     binDir,
     installedBinary: join(binDir, NODE_BINARY_NAME),
-    launchWrapper: join(binDir, "start-local-node.sh"),
-    configFile: join(root, "tinycloud.toml"),
-    envFile: join(root, "node.env"),
-    stateFile: join(root, "state.json"),
+    trayDir: join(root, "tray"),
     logsDir,
-    stdoutLog: join(logsDir, "tinycloud-node.log"),
-    stderrLog: join(logsDir, "tinycloud-node.err.log"),
     remoteLog: join(logsDir, "remote-cloudflared.log"),
     remoteDir,
     cloudflaredConfig: join(remoteDir, "cloudflared.yml"),
     runtimeDir,
-    pidFile: join(runtimeDir, "daemon.pid"),
     remotePidFile: join(runtimeDir, "remote.pid"),
-    dataDir,
+    remoteStateFile: join(root, "remote.json"),
   };
 }
 
@@ -176,15 +132,13 @@ function ensurePrivateDir(dirPath: string, stopAt: string): void {
   }
 }
 
-/** Ensure `~/.tinycloud/node` directory tree exists with `0700` and no symlinks. */
+/** Ensure the CLI-side `~/.tinycloud/node` tree exists with `0700` and no symlinks. */
 export function ensureLocalNodeDirs(paths: LocalNodePaths): void {
   ensurePrivateDir(paths.tinycloudDir, paths.osHome);
   ensurePrivateDir(paths.root, paths.tinycloudDir);
-  for (const dir of [paths.binDir, paths.logsDir, paths.remoteDir, paths.runtimeDir]) {
+  for (const dir of [paths.binDir, paths.trayDir, paths.logsDir, paths.remoteDir, paths.runtimeDir]) {
     ensurePrivateDir(dir, paths.root);
   }
-  const dataStop = paths.dataDir.startsWith(`${paths.root}${sep}`) ? paths.root : dirname(paths.dataDir);
-  ensurePrivateDir(paths.dataDir, dataStop);
 }
 
 /** Check whether a candidate path is an existing executable regular file (following symlinks like Homebrew Cellar). */
@@ -292,187 +246,23 @@ export function writePrivateFileAtomic(filePath: string, content: string, mode =
   }
 }
 
-/** Parse and validate `node.env` strictly; throws if tampered or invalid. */
-function parseValidatedNodeEnv(envPath: string): { type: "Static"; secret: string } {
-  const abs = assertAbsoluteCleanPath(envPath, "node.env");
-  let info;
+const REMOTE_PROVIDERS = new Set(["tailscale", "cloudflare", "tinycloud-link"]);
+
+/** Read `remote.json`; anything missing, symlinked, or malformed reads as "no remote configured". */
+export function readLocalNodeRemoteState(paths: LocalNodePaths): LocalNodeRemoteState | null {
   try {
-    info = lstatSync(abs);
-  } catch (error) {
-    throw new CLIError("NODE_ENV_MISSING", `Local node secret file not found: ${abs}`, ExitCode.NOT_FOUND);
-  }
-  if (info.isSymbolicLink() || !info.isFile()) {
-    throw new CLIError("INVALID_INPUT", `Refusing non-regular file or symlink for node.env: ${abs}`, ExitCode.USAGE_ERROR);
-  }
-  const raw = readFileSync(abs, "utf8");
-  let sawType = false;
-  let secret: string | undefined;
-  for (const rawLine of raw.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) continue;
-    if (line === NODE_SECRET_TYPE_LINE) {
-      sawType = true;
-      continue;
-    }
-    const match = NODE_SECRET_LINE_RE.exec(line);
-    if (match) {
-      secret = match[1];
-      continue;
-    }
-    throw new CLIError("NODE_ENV_INVALID", `Unexpected directive in ${abs}`, ExitCode.ERROR);
-  }
-  if (!sawType || !secret) {
-    throw new CLIError("NODE_ENV_INVALID", `Missing static key secret in ${abs}`, ExitCode.ERROR);
-  }
-  return { type: "Static", secret };
-}
-
-/**
- * Provision `~/.tinycloud/node/node.env` with a 384-bit random `TINYCLOUD_KEYS__SECRET`.
- * Reuses an existing valid `node.env` so the node DID and encrypted state persist across re-runs.
- * Never returns the secret value.
- */
-export function ensureNodeSecretEnv(
-  envPath: string,
-  options: { readonly rotate?: boolean; readonly stopAt?: string } = {},
-): { readonly created: boolean; readonly rotated: boolean; readonly envPath: string } {
-  const abs = assertAbsoluteCleanPath(envPath, "node.env");
-  const parent = dirname(abs);
-  ensurePrivateDir(parent, options.stopAt ?? dirname(parent));
-  assertNoSymlinkPath(abs, parent);
-
-  const alreadyExists = existsSync(abs);
-  if (alreadyExists && !options.rotate) {
-    const info = lstatSync(abs);
-    if (info.isSymbolicLink() || !info.isFile()) {
-      throw new CLIError("INVALID_INPUT", `Refusing symlink or non-regular file at ${abs}`, ExitCode.USAGE_ERROR);
-    }
-    if (process.platform !== "win32") chmodSync(abs, 0o600);
-    parseValidatedNodeEnv(abs);
-    return { created: false, rotated: false, envPath: abs };
-  }
-
-  const secret = randomBytes(48).toString("base64url");
-  const body = `${NODE_SECRET_TYPE_LINE}\nTINYCLOUD_KEYS__SECRET=${secret}\n`;
-
-  if (!alreadyExists) {
-    const flags =
-      fsConstants.O_CREAT |
-      fsConstants.O_EXCL |
-      fsConstants.O_WRONLY |
-      (fsConstants.O_NOFOLLOW ?? 0);
-    const fd = openSync(abs, flags, 0o600);
-    try {
-      writeSync(fd, body, undefined, "utf8");
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    if (process.platform !== "win32") chmodSync(abs, 0o600);
-    return { created: true, rotated: false, envPath: abs };
-  }
-
-  writePrivateFileAtomic(abs, body, 0o600);
-  return { created: false, rotated: true, envPath: abs };
-}
-
-/** Internal spawn-only reader returning validated env vars for detached child processes. */
-export function readNodeSecretEnvForSpawn(envPath: string): {
-  TINYCLOUD_KEYS__TYPE: "Static";
-  TINYCLOUD_KEYS__SECRET: string;
-} {
-  const parsed = parseValidatedNodeEnv(envPath);
-  return {
-    TINYCLOUD_KEYS__TYPE: parsed.type,
-    TINYCLOUD_KEYS__SECRET: parsed.secret,
-  };
-}
-
-/** Redact `TINYCLOUD_KEYS__SECRET` (or explicit secret) before surfacing log/stderr text. */
-export function redactSecret(text: string, envFileOrSecret?: string): string {
-  let out = text.replace(/(TINYCLOUD_KEYS__SECRET\s*=\s*)([^\s'"]+)/g, "$1[REDACTED]");
-  if (!envFileOrSecret) return out;
-  let secret = envFileOrSecret;
-  if (envFileOrSecret.includes("/") || envFileOrSecret.includes("\\")) {
-    try {
-      secret = parseValidatedNodeEnv(envFileOrSecret).secret;
-    } catch {
-      return out;
-    }
-  }
-  if (secret && secret.length >= 16) {
-    out = out.split(secret).join("[REDACTED]");
-  }
-  return out;
-}
-
-export function validateLocalPort(port: number): number {
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new CLIError("INVALID_PORT", `Port must be an integer between 1 and 65535 (got ${port})`, ExitCode.USAGE_ERROR);
-  }
-  return port;
-}
-
-function escapeTomlBasicString(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-}
-
-export function renderNodeConfigToml(options: {
-  readonly host?: string;
-  readonly port?: number;
-  readonly dataDir: string;
-}): string {
-  const host = options.host ?? NODE_SERVICE_DEFAULT_HOST;
-  if (host !== "127.0.0.1") {
-    throw new CLIError(
-      "INVALID_INPUT",
-      `Local node bind address must stay strictly 127.0.0.1 (got ${host}). Use \`tinycloud node remote\` for private remote access.`,
-      ExitCode.USAGE_ERROR,
-    );
-  }
-  const port = validateLocalPort(options.port ?? NODE_SERVICE_DEFAULT_PORT);
-  const dataDir = assertAbsoluteCleanPath(options.dataDir, "data directory");
-
-  return [
-    "# Managed by tinycloud setup / tinycloud node",
-    "# Static key secret is intentionally kept out of this file (stored in 0600 node.env).",
-    "[global]",
-    `address = "${host}"`,
-    `port = ${port}`,
-    "cors = true",
-    "",
-    "[global.storage]",
-    `datadir = "${escapeTomlBasicString(dataDir)}"`,
-    "",
-    "[global.storage.blocks]",
-    'type = "Local"',
-    "",
-    "[global.keys]",
-    'type = "Static"',
-    "",
-  ].join("\n");
-}
-
-export function writeNodeConfig(
-  configPath: string,
-  options: { readonly host?: string; readonly port?: number; readonly dataDir: string; readonly stopAt?: string },
-): void {
-  const abs = assertAbsoluteCleanPath(configPath, "tinycloud.toml");
-  const parent = dirname(abs);
-  ensurePrivateDir(parent, options.stopAt ?? dirname(parent));
-  assertNoSymlinkPath(abs, parent);
-  const content = renderNodeConfigToml(options);
-  writePrivateFileAtomic(abs, content, 0o600);
-}
-
-export function readLocalNodeState(stateFile: string): LocalNodeState | null {
-  try {
-    const info = lstatSync(stateFile);
+    const info = lstatSync(paths.remoteStateFile);
     if (info.isSymbolicLink() || !info.isFile()) return null;
-    const raw = readFileSync(stateFile, "utf8");
-    const parsed = JSON.parse(raw) as Partial<LocalNodeState>;
-    if (parsed && parsed.version === 1 && typeof parsed.port === "number" && typeof parsed.url === "string") {
-      return parsed as LocalNodeState;
+    const parsed = JSON.parse(readFileSync(paths.remoteStateFile, "utf8")) as Partial<LocalNodeRemoteState>;
+    if (
+      parsed &&
+      typeof parsed.provider === "string" &&
+      REMOTE_PROVIDERS.has(parsed.provider) &&
+      typeof parsed.mode === "string" &&
+      typeof parsed.url === "string" &&
+      typeof parsed.target === "string"
+    ) {
+      return parsed as LocalNodeRemoteState;
     }
     return null;
   } catch {
@@ -480,11 +270,27 @@ export function readLocalNodeState(stateFile: string): LocalNodeState | null {
   }
 }
 
-export function writeLocalNodeState(stateFile: string, state: LocalNodeState): void {
-  const abs = assertAbsoluteCleanPath(stateFile, "state.json");
-  const parent = dirname(abs);
-  assertNoSymlinkPath(abs, parent);
-  writePrivateFileAtomic(abs, JSON.stringify(state, null, 2) + "\n", 0o600);
+/** Persist (or clear, with `null`) the CLI's remote reachability record. */
+export function writeLocalNodeRemoteState(paths: LocalNodePaths, state: LocalNodeRemoteState | null): void {
+  if (state === null) {
+    try {
+      unlinkSync(paths.remoteStateFile);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code !== "ENOENT") throw error;
+    }
+    return;
+  }
+  ensurePrivateDir(paths.tinycloudDir, paths.osHome);
+  ensurePrivateDir(paths.root, paths.tinycloudDir);
+  assertNoSymlinkPath(paths.remoteStateFile, paths.root);
+  writePrivateFileAtomic(paths.remoteStateFile, JSON.stringify(state, null, 2) + "\n", 0o600);
+}
+
+export function validateLocalPort(port: number): number {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new CLIError("INVALID_PORT", `Port must be an integer between 1 and 65535 (got ${port})`, ExitCode.USAGE_ERROR);
+  }
+  return port;
 }
 
 export interface NodeHealthAndInfo {
@@ -560,47 +366,20 @@ export function isProcessRunning(pid: number): boolean {
   return true;
 }
 
-function readTrailingRedactedStderr(stderrLog?: string, envFile?: string): string {
-  if (!stderrLog) return "";
-  try {
-    const raw = readFileSync(stderrLog, "utf8");
-    const lines = redactSecret(raw, envFile)
-      .split(/\r?\n/)
-      .map((l) => l.trimEnd())
-      .filter((l) => l.length > 0);
-    return lines.slice(-15).join("\n");
-  } catch {
-    return "";
-  }
-}
-
 export async function waitForNodeReady(
   url: string,
   options: {
     readonly timeoutMs?: number;
     readonly intervalMs?: number;
     readonly fetchImpl?: typeof fetch;
-    readonly pid?: number | null;
-    readonly isPidAlive?: (pid: number) => boolean;
-    readonly stderrLog?: string;
-    readonly envFile?: string;
   } = {},
 ): Promise<NodeHealthAndInfo & { readonly nodeId: string }> {
   const timeoutMs = options.timeoutMs ?? 15_000;
   const intervalMs = options.intervalMs ?? 200;
   const deadline = Date.now() + timeoutMs;
-  const checkAlive = options.isPidAlive ?? isProcessRunning;
   let lastError: string | undefined;
 
   while (Date.now() < deadline) {
-    if (typeof options.pid === "number" && options.pid > 0 && !checkAlive(options.pid)) {
-      const stderrTail = readTrailingRedactedStderr(options.stderrLog, options.envFile);
-      throw new CLIError(
-        "NODE_START_FAILED",
-        `Local tinycloud-node (pid ${options.pid}) exited before becoming ready.${stderrTail ? `\n${stderrTail}` : ""}`,
-        ExitCode.NODE_ERROR,
-      );
-    }
     const probe = await probeNodeHealthAndInfo(url, options.fetchImpl);
     if (probe.healthy && probe.nodeId) {
       return { ...probe, nodeId: probe.nodeId };
@@ -613,26 +392,42 @@ export async function waitForNodeReady(
     "NODE_START_TIMEOUT",
     `Local tinycloud-node at ${url} did not become ready within ${Math.round(timeoutMs / 1000)}s${lastError ? ` (${lastError})` : ""}`,
     ExitCode.NODE_ERROR,
+    { hint: "Run `tinycloud node logs` and `tinycloud node doctor` to see why." },
   );
 }
 
+/**
+ * Query the node's local control API (`<dataDir>/runtime/control.json` gives
+ * `host`, `port`, and `tokenPath`).
+ */
 export async function probeControlPlane(
   dataDir: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ readonly available: boolean; readonly status?: Record<string, unknown> }> {
   try {
-    const runtimeDir = join(dataDir, "runtime");
-    const controlJsonPath = join(runtimeDir, "control.json");
-    const tokenPath = join(runtimeDir, "control.token");
-    if (!existsSync(controlJsonPath) || !existsSync(tokenPath)) {
+    const controlJsonPath = join(dataDir, "runtime", "control.json");
+    if (!existsSync(controlJsonPath)) return { available: false };
+    const meta = JSON.parse(readFileSync(controlJsonPath, "utf8")) as {
+      host?: unknown;
+      port?: unknown;
+      tokenPath?: unknown;
+    };
+    if (
+      typeof meta.host !== "string" ||
+      !meta.host ||
+      typeof meta.port !== "number" ||
+      !Number.isInteger(meta.port) ||
+      meta.port < 1 ||
+      meta.port > 65535 ||
+      typeof meta.tokenPath !== "string" ||
+      !meta.tokenPath
+    ) {
       return { available: false };
     }
-    const controlMeta = JSON.parse(readFileSync(controlJsonPath, "utf8")) as { url?: unknown };
-    const token = readFileSync(tokenPath, "utf8").trim();
-    if (typeof controlMeta.url !== "string" || !token) {
-      return { available: false };
-    }
-    const response = await fetchImpl(`${controlMeta.url}/v1/status`, {
+    const token = readFileSync(meta.tokenPath, "utf8").trim();
+    if (!token) return { available: false };
+    const host = meta.host.includes(":") ? `[${meta.host}]` : meta.host;
+    const response = await fetchImpl(`http://${host}:${meta.port}/v1/status`, {
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(2_000),
     });
@@ -642,6 +437,25 @@ export async function probeControlPlane(
   } catch {
     return { available: false };
   }
+}
+
+/** Folder the node keeps space content in on macOS so Spotlight does not index it (TC-1445). */
+export const MACOS_CONTENT_DIR = "Storage.noindex";
+
+/**
+ * Directory holding the node's databases and blocks. On macOS that is
+ * `<dataDir>/Storage.noindex` when present; elsewhere `dataDir` itself.
+ */
+export function resolveNodeContentDir(dataDir: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform === "darwin") {
+    const noindex = join(dataDir, MACOS_CONTENT_DIR);
+    try {
+      if (statSync(noindex).isDirectory()) return noindex;
+    } catch {
+      // Not split out (yet); content sits in dataDir.
+    }
+  }
+  return dataDir;
 }
 
 export function formatStorageBytes(bytes: number): string {
@@ -662,14 +476,18 @@ export interface NodeStorageBreakdown {
   readonly formatted: string;
 }
 
-export function measureNodeStorage(dataDir: string): NodeStorageBreakdown {
+export function measureNodeStorage(
+  dataDir: string,
+  options: { readonly platform?: NodeJS.Platform } = {},
+): NodeStorageBreakdown {
+  const contentDir = resolveNodeContentDir(dataDir, options.platform);
   let databaseBytes = 0;
   let blocksBytes = 0;
   let sqlBytes = 0;
   let duckdbBytes = 0;
   let otherBytes = 0;
 
-  if (!existsSync(dataDir)) {
+  if (!existsSync(contentDir)) {
     return {
       totalBytes: 0,
       databaseBytes: 0,
@@ -718,7 +536,7 @@ export function measureNodeStorage(dataDir: string): NodeStorageBreakdown {
     }
   };
 
-  walk(dataDir);
+  walk(contentDir);
   const totalBytes = databaseBytes + blocksBytes + sqlBytes + duckdbBytes + otherBytes;
   return {
     totalBytes,
@@ -794,7 +612,7 @@ function querySqliteViaCli(
 
 export async function inspectConnectedClients(
   dataDir: string,
-  options: { readonly profilesDir?: string; readonly port?: number } = {},
+  options: { readonly profilesDir?: string; readonly port?: number; readonly platform?: NodeJS.Platform } = {},
 ): Promise<ConnectedClientsSnapshot> {
   const port = options.port ?? NODE_SERVICE_DEFAULT_PORT;
   const profilesDir = options.profilesDir ?? resolve(profilesPath());
@@ -803,7 +621,10 @@ export async function inspectConnectedClients(
     `http://localhost:${port}`,
   ]);
 
-  const dbPath = join(dataDir, "caps.db");
+  const noindexDb = join(dataDir, MACOS_CONTENT_DIR, "caps.db");
+  const dbPath = (options.platform ?? process.platform) === "darwin" && existsSync(noindexDb)
+    ? noindexDb
+    : join(dataDir, "caps.db");
   if (!existsSync(dbPath)) {
     return {
       spacesCount: 0,

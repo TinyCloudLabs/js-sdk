@@ -15,15 +15,26 @@ describe("tinycloud node command tree", () => {
         "health",
         "version",
         "status",
+        "install",
+        "update",
         "start",
         "stop",
         "restart",
         "logs",
+        "doctor",
+        "key",
         "service",
         "remote",
+        "link",
         "tray",
       ]),
     );
+
+    const startCmd = nodeCmd!.commands.find((c) => c.name() === "start")!;
+    expect(startCmd.options.map((o) => o.long)).not.toContain("--port");
+
+    const keyCmd = nodeCmd!.commands.find((c) => c.name() === "key")!;
+    expect(keyCmd.commands.map((c) => c.name())).toEqual(expect.arrayContaining(["backup", "export"]));
 
     const serviceCmd = nodeCmd!.commands.find((c) => c.name() === "service")!;
     expect(serviceCmd.commands.map((c) => c.name())).toEqual(
