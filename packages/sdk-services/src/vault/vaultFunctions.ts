@@ -16,9 +16,11 @@
  *   so `privateKey` is the seed itself (or SHA-512(seed)[0..32] for the
  *   Ed25519 conversion). Clamping happens inside each scalar multiplication,
  *   exactly as in noble.
- * - `x25519-dalek` returns whatever the Montgomery ladder produces for any
- *   32-byte public key; noble throws when that result is zero. `x25519Dh`
- *   keeps the WASM behaviour.
+ * - `x25519Dh` matches the previous WASM output for every 32-byte public
+ *   key, including the all-zero result that noble reports as an error.
+ *   Details: TC-4656.
+ * - Every byte argument must be a `Uint8Array` (a `Buffer` is one). Anything
+ *   else throws `<name> must be a Uint8Array`.
  * - `curve25519-dalek` decompresses Edwards points without rejecting
  *   non-canonical `y` or a negative zero `x`; that is ZIP-215 decoding.
  */
@@ -40,7 +42,17 @@ export interface VaultX25519KeyPair {
   privateKey: Uint8Array;
 }
 
-function requireLength(value: Uint8Array, length: number, name: string): void {
+/** noble's message for an all-zero X25519 result. */
+const NOBLE_X25519_ZERO_RESULT = "invalid private or public key received";
+
+function requireBytes(value: unknown, name: string): asserts value is Uint8Array {
+  if (!(value instanceof Uint8Array)) {
+    throw new Error(`${name} must be a Uint8Array`);
+  }
+}
+
+function requireLength(value: unknown, length: number, name: string): asserts value is Uint8Array {
+  requireBytes(value, name);
   if (value.length !== length) {
     throw new Error(`${name} must be ${length} bytes`);
   }
@@ -68,6 +80,7 @@ export function vaultEncryptWithNonce(
 ): Uint8Array {
   requireLength(key, 32, "key");
   requireLength(nonce, NONCE_LEN, "nonce");
+  requireBytes(plaintext, "plaintext");
   const sealed = gcm(key, nonce).encrypt(plaintext);
   const out = new Uint8Array(NONCE_LEN + sealed.length);
   out.set(nonce, 0);
@@ -78,12 +91,14 @@ export function vaultEncryptWithNonce(
 /** AES-256-GCM with a random nonce. Output: nonce(12) || ciphertext || tag(16). */
 export function vaultEncrypt(key: Uint8Array, plaintext: Uint8Array): Uint8Array {
   requireLength(key, 32, "key");
+  requireBytes(plaintext, "plaintext");
   return vaultEncryptWithNonce(key, vaultRandomBytes(NONCE_LEN), plaintext);
 }
 
 /** AES-256-GCM decrypt of nonce(12) || ciphertext || tag(16). */
 export function vaultDecrypt(key: Uint8Array, blob: Uint8Array): Uint8Array {
   requireLength(key, 32, "key");
+  requireBytes(blob, "blob");
   if (blob.length < NONCE_LEN + TAG_LEN) {
     throw new Error("blob too short: need at least 28 bytes (12 nonce + 16 tag)");
   }
@@ -101,6 +116,9 @@ export function vaultDeriveKey(
   signature: Uint8Array,
   info: Uint8Array
 ): Uint8Array {
+  requireBytes(salt, "salt");
+  requireBytes(signature, "signature");
+  requireBytes(info, "info");
   return hkdf(sha256, signature, salt, info, 32);
 }
 
@@ -116,14 +134,18 @@ export function vaultX25519Dh(privateKey: Uint8Array, publicKey: Uint8Array): Ui
   requireLength(publicKey, 32, "public_key");
   try {
     return x25519.getSharedSecret(privateKey, publicKey);
-  } catch {
-    // noble rejects an all-zero result; x25519-dalek returned it as-is.
-    return new Uint8Array(32);
+  } catch (e) {
+    // Matches the previous WASM output for an all-zero result. Details: TC-4656.
+    if (e instanceof Error && e.message === NOBLE_X25519_ZERO_RESULT) {
+      return new Uint8Array(32);
+    }
+    throw e;
   }
 }
 
 /** SHA-256. */
 export function vaultSha256(data: Uint8Array): Uint8Array {
+  requireBytes(data, "data");
   return sha256(data);
 }
 
