@@ -57,7 +57,7 @@ export interface NamedKeySessionBinding {
 }
 
 export interface CreateNamedKeyClientOptions {
-  /** Write TCW2 named-key wraps. Disabled by default. */
+  /** @deprecated Has no effect: named-key wraps are written only as key wrap v3 (TC-2518). */
   keyWrapV2?: boolean;
   /** Require TCW2 incoming network-key wraps. Disabled by default. */
   requireKeyWrapV2?: boolean;

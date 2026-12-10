@@ -213,7 +213,7 @@ function readOpenKeyAuth(client: OpenKeyAuthorizeTinyCloud): OpenKeyKeyLike | un
  * Extends ClientConfig with browser-specific options.
  */
 export interface Config extends ClientConfig {
-  /** Write TCW2 network-key wraps. Disabled by default. */
+  /** @deprecated Has no effect: network-key wraps are written only as key wrap v3 (TC-2518). */
   keyWrapV2?: boolean;
   /** Require TCW2 incoming network-key wraps, not signed receiver responses. Disabled by default. */
   requireKeyWrapV2?: boolean;

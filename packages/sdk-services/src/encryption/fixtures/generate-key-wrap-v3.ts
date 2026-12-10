@@ -4,7 +4,7 @@
 import { x25519 } from "@noble/curves/ed25519";
 import { hkdf } from "@noble/hashes/hkdf";
 import { sha256 } from "@noble/hashes/sha256";
-import { ml_kem768 } from "@noble/post-quantum/ml-kem";
+import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
 import { base64Decode, base64Encode, canonicalize, utf8Encode } from "../canonical";
 import { type KeyWrapContext } from "../keyWrap";
 import {

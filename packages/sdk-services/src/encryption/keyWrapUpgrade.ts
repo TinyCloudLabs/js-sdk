@@ -1,8 +1,8 @@
 /**
  * Re-wrap a stored v1/v2 key to v3 (X25519 + ML-KEM-768) when its owner next unlocks it.
  *
- * OFF BY DEFAULT. Nothing in the SDK calls this on its own, and `upgradeKeyWrapToV3` does nothing (no read, no write)
- * unless the caller passes `enabled: true`. Turning it on for live data is a separate, reviewed change.
+ * On by default (TC-2518): `upgradeKeyWrapToV3` upgrades unless the caller passes `enabled: false`, which reads and
+ * writes nothing.
  *
  * Crash safety: the old wrap is never removed until a v3 wrap has been (1) sealed, (2) opened again and compared with
  * the key, (3) written beside the old one, (4) read back from the store and opened again, and only then (5) swapped
@@ -14,13 +14,13 @@ import {
   KEY_WRAP_V3_ALG, openKeyV3, sealKeyV3, type KeyWrapV3RecipientSecret,
 } from "./keyWrapV3";
 import { x25519 } from "@noble/curves/ed25519";
-import { ml_kem768 } from "@noble/post-quantum/ml-kem";
+import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
 
 export const KEY_WRAP_V1_ALG = "x25519-aes256gcm/v1" as const;
 export type StoredKeyWrapAlg = typeof KEY_WRAP_V1_ALG | typeof KEY_WRAP_V2_ALG | typeof KEY_WRAP_V3_ALG;
 
-/** The default for every caller: re-wrapping stays off until it is explicitly enabled. */
-export const KEY_WRAP_V3_UPGRADE_DEFAULT_ENABLED = false;
+/** The default for every caller: re-wrapping runs unless `enabled: false` is passed. */
+export const KEY_WRAP_V3_UPGRADE_DEFAULT_ENABLED = true;
 
 export interface StoredKeyWrap {
   /** The declared algorithm, as stored beside the bytes. The version is never guessed from the bytes alone. */
@@ -56,7 +56,7 @@ export interface UpgradeKeyWrapInput {
   context: KeyWrapContext;
   /** The owner's unlocked secrets: the X25519 key (v1/v2/v3) and the ML-KEM seed (v3). */
   recipient: KeyWrapV3RecipientSecret;
-  /** Must be exactly `true` to do anything. Defaults to KEY_WRAP_V3_UPGRADE_DEFAULT_ENABLED (false). */
+  /** Anything but `true` does nothing. Defaults to KEY_WRAP_V3_UPGRADE_DEFAULT_ENABLED (true). */
   enabled?: boolean;
 }
 
@@ -122,7 +122,7 @@ function opensToSameKey(recipient: KeyWrapV3RecipientSecret, reference: StoredKe
 }
 
 /**
- * Upgrade one stored wrap to v3. Off unless `enabled: true`. Idempotent and crash-safe (see the file comment).
+ * Upgrade one stored wrap to v3. Off when `enabled` is given and not `true`. Idempotent and crash-safe (see the file comment).
  */
 export async function upgradeKeyWrapToV3(input: UpgradeKeyWrapInput): Promise<KeyWrapUpgradeResult> {
   if ((input.enabled ?? KEY_WRAP_V3_UPGRADE_DEFAULT_ENABLED) !== true) return { status: "disabled" };

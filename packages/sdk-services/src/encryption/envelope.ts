@@ -3,7 +3,7 @@
  *
  * Encryption is fully local: the SDK generates a per-record symmetric
  * key, encrypts the payload, then wraps the symmetric key against the
- * network's public encryption key. The wrapped key (and key hash)
+ * network's attested X25519 + ML-KEM-768 public keys as a v3 wrap. The wrapped key (and key hash)
  * travels alongside the ciphertext inside an
  * {@link InlineEncryptedEnvelope}.
  *
@@ -19,7 +19,6 @@ import {
   canonicalHashHex,
 } from "./canonical";
 import {
-  DEFAULT_ENCRYPTION_ALG,
   DEFAULT_KEY_VERSION,
   ENVELOPE_VERSION,
   encryptionError,
@@ -28,27 +27,29 @@ import {
   type InlineEncryptedEnvelope,
 } from "./types";
 import { NetworkIdError, parseEncryptionResource } from "./networkId";
-import { assertKeyWrapAlgorithm, assertKeyWrapContext, KEY_WRAP_V2_ALG, readKeyWrapV2, sealKeyV2 } from "./keyWrap";
+import { assertKeyWrapAlgorithm, assertKeyWrapContext, isKeyWrapV3, KEY_WRAP_V2_ALG, readKeyWrapV2 } from "./keyWrap";
+import { KEY_WRAP_V3_ALG, readKeyWrapV3, sealKeyV3, type KeyWrapV3RecipientPublic } from "./keyWrapV3";
 
 export interface EncryptToNetworkInput {
   /** Target network id URN. */
   networkId: string;
   /** Exact named-key path; omitted for a network-root key. */
   keyPath?: string;
-  /** Network public key bytes (already discovered). */
-  networkPublicKey: Uint8Array;
+  /**
+   * The key's X25519 and ML-KEM-768 public keys, already checked against the key's attestation (see
+   * `verifyKeyAttestation`).
+   */
+  recipient: KeyWrapV3RecipientPublic;
   /** Payload bytes to encrypt. Callers serialize objects to bytes themselves. */
   plaintext: Uint8Array;
   /** Optional associated authenticated data. */
   aad?: Uint8Array;
-  /** Ciphersuite identifier. Defaults to {@link DEFAULT_ENCRYPTION_ALG}. */
+  /** Key wrap identifier. Only {@link KEY_WRAP_V3_ALG}, the default, is written. */
   alg?: string;
   /** Key version. Defaults to {@link DEFAULT_KEY_VERSION}. */
   keyVersion?: number;
   /** Caller-supplied envelope metadata. */
   metadata?: Record<string, string>;
-  /** Write TCW2 key wraps. Disabled by default. */
-  keyWrapV2?: boolean;
 }
 
 export interface EncryptToNetworkResult {
@@ -59,8 +60,8 @@ export interface EncryptToNetworkResult {
 
 /**
  * Local-only encrypt: generates a symmetric key, encrypts the payload,
- * wraps the key against the network public key, and returns the
- * inline envelope.
+ * wraps the key to the network's two public keys as a v3 wrap, and returns
+ * the inline envelope.
  */
 export function encryptToNetwork(
   crypto: EncryptionCrypto,
@@ -77,20 +78,18 @@ export function encryptToNetwork(
   ) {
     throw new NetworkIdError("keyPath must name an exact encryption key");
   }
-  const alg = input.keyWrapV2 ? KEY_WRAP_V2_ALG : DEFAULT_ENCRYPTION_ALG;
+  const alg = KEY_WRAP_V3_ALG;
   if (input.alg !== undefined && input.alg !== alg) {
-    throw new Error("Algorithm does not match keyWrapV2");
+    throw new Error("Only key wrap v3 is written");
   }
   const keyVersion = input.keyVersion ?? DEFAULT_KEY_VERSION;
 
   const symmetricKey = crypto.randomBytes(32);
   const ciphertext = crypto.authEncrypt(symmetricKey, input.plaintext, input.aad);
-  const wrapped = input.keyWrapV2
-    ? sealKeyV2(input.networkPublicKey, symmetricKey, {
-      purpose: "network-key", networkId: input.networkId, keyPath: input.keyPath ?? "",
-      keyVersion, metadata: input.metadata ?? {},
-    })
-    : crypto.sealToNetworkKey(input.networkPublicKey, symmetricKey);
+  const wrapped = sealKeyV3(input.recipient, symmetricKey, {
+    purpose: "network-key", networkId: input.networkId, keyPath: input.keyPath ?? "",
+    keyVersion, metadata: input.metadata ?? {},
+  });
   const encryptedSymmetricKey = base64Encode(wrapped);
   const encryptedSymmetricKeyHash = canonicalHashHex(
     crypto.sha256,
@@ -212,12 +211,19 @@ export function validateEnvelope(
 /** The node authenticates this header; its signed response binds the exact capsule hash. */
 export function validateEnvelopeKeyWrap(envelope: Pick<InlineEncryptedEnvelope, "alg" | "encryptedSymmetricKey" | "networkId" | "keyPath" | "keyVersion" | "metadata">, requireKeyWrapV2 = false): void {
   const wrapped = base64Decode(envelope.encryptedSymmetricKey);
+  const expected = {
+    purpose: "network-key" as const, networkId: envelope.networkId, keyPath: envelope.keyPath ?? "",
+    keyVersion: envelope.keyVersion, metadata: envelope.metadata ?? {},
+  };
+  // v3 meets `requireKeyWrapV2` as v2 does: both carry an authenticated context header.
+  if (envelope.alg === KEY_WRAP_V3_ALG) {
+    if (!isKeyWrapV3(wrapped)) throw new Error("Key wrap algorithm mismatch");
+    assertKeyWrapContext(readKeyWrapV3(wrapped).header, expected);
+    return;
+  }
   assertKeyWrapAlgorithm(wrapped, envelope.alg, requireKeyWrapV2);
   if (envelope.alg === KEY_WRAP_V2_ALG) {
-    assertKeyWrapContext(readKeyWrapV2(wrapped).header, {
-      purpose: "network-key", networkId: envelope.networkId, keyPath: envelope.keyPath ?? "",
-      keyVersion: envelope.keyVersion, metadata: envelope.metadata ?? {},
-    });
+    assertKeyWrapContext(readKeyWrapV2(wrapped).header, expected);
   }
 }
 

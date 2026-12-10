@@ -922,7 +922,7 @@ function ownerPermissionsToAbilities(
  * All fields are optional - TinyCloudNode can work with zero configuration.
  */
 export interface TinyCloudNodeConfig {
-  /** Write TCW2 network-key wraps. Disabled by default. */
+  /** @deprecated Has no effect: network-key wraps are written only as key wrap v3 (TC-2518). */
   keyWrapV2?: boolean;
   /** Require TCW2 incoming network-key wraps, not signed receiver responses. Disabled by default. */
   requireKeyWrapV2?: boolean;

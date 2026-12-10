@@ -62,6 +62,8 @@ export {
 export {
   generateRandomReceiverKey,
   deriveSignedReceiverKey,
+  generateRandomHybridReceiverKey,
+  type HybridReceiverKey,
   type RandomReceiverKeyInput,
   type SignedReceiverKeyInput,
 } from "./receiverKey";
@@ -125,7 +127,19 @@ export {
   KEY_WRAP_V2_ALG, sealKeyV2, openKeyV2, readKeyWrapV2, isKeyWrapV2,
   assertKeyWrapAlgorithm, assertKeyWrapContext, decryptColumn,
   type KeyWrapContext, type KeyWrapV2Header, type ColumnFormat,
-  // The v3 (hybrid ML-KEM) format itself is in "@tinycloud/sdk-services/encryption/key-wrap-v3", so this entry point
-  // carries no ML-KEM code. Only its frame marker check is here.
+  // The low-level v3 (hybrid ML-KEM) seal and open functions are in "@tinycloud/sdk-services/encryption/key-wrap-v3".
   isKeyWrapV3, openKeyV1,
 } from "./keyWrap";
+
+export { KEY_WRAP_V3_ALG } from "./keyWrapV3";
+
+export {
+  NETWORK_KEY_ATTESTATION_TYPE, KeyAttestationError, verifyKeyAttestation,
+  type NetworkKeyAttestation, type AttestedKeyFields, type VerifyKeyAttestationInput,
+} from "./keyAttestation";
+
+export {
+  ENVELOPE_REWRAP_DEFAULT_ENABLED, rewrapEnvelopeToV3, rewrapEnvelopesToV3, kvEnvelopeRewrapStore,
+  type EnvelopeRewrapStore, type EnvelopeRewrapCheckpoint, type EnvelopeRewrapItemStatus, type EnvelopeRewrapReport,
+  type RewrapEnvelopesInput, type EnvelopeRewrapKV,
+} from "./envelopeRewrap";

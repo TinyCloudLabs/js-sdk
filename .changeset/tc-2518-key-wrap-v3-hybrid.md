@@ -1,8 +1,23 @@
 ---
-"@tinycloud/sdk-services": minor
-"@tinycloud/node-sdk": patch
+"@tinycloud/sdk-services": major
+"@tinycloud/node-sdk": major
+"@tinycloud/share-sdk": major
+"@tinycloud/web-sdk": major
 ---
 
-Adds key wrap v3: a hybrid X25519 + ML-KEM-768 wrap (`TCW3`), opt-in and never the default. It has its own entry point, `@tinycloud/sdk-services/encryption/key-wrap-v3`, so code that only uses v1 and v2 never bundles ML-KEM; `@tinycloud/sdk-services/encryption` adds only `isKeyWrapV3` and `openKeyV1`. A v3 wrap carries exactly one 32-byte key. A sender chooses v3 only when the recipient advertises an ML-KEM public key (`publicKemKey` on the network descriptor), through `sealKeyForRecipient`, which needs an explicit v2 fallback policy, so there is no silent downgrade. v1 and v2 wraps keep working. An optional re-wrap helper (`upgradeKeyWrapToV3`) moves a stored v1 or v2 wrap to v3; it is off unless the caller passes `enabled: true`, and it is idempotent and crash-safe. Envelopes and `assertKeyWrapAlgorithm` still accept only v1 and v2 until nodes support v3, and `assertKeyWrapAlgorithm` now refuses a wrap that carries the `TCW3` marker under any algorithm. Key-wrap contexts refuse a `__proto__` metadata key. The Node adapter's v1 writer never starts a wrap with the `TCW3` marker, and its receiver-key path refuses a v3 wrap.
+Key wrap v3 (hybrid X25519 + ML-KEM-768, `TCW3`) is now the only format the SDK writes, for the network root key and for named keys. v1 and v2 wraps and envelopes still open.
+
+- Writes need an attested ML-KEM-768 half. A network descriptor, or a named-key descriptor, must carry `publicKemKey`, `publicKemKeyHash` and a node-signed `keyAttestation` (`tinycloud.encryption.network-key-attestation/v1`). The SDK checks the attestation and the key hash before it wraps, and refuses to write when they are missing or do not match. It does not fall back to v1 or v2.
+- Decrypt requests send a hybrid receiver key (`receiverKemPublicKey`). The response is a v3 wrap with `receiverKemPublicKeyHash`, and the SDK accepts only that. The share recipient (`@tinycloud/share-sdk`) does the same and opens v3-wrapped shared content.
+- Re-wrap helpers are on by default. `upgradeKeyWrapToV3` (one stored key wrap, atomic compare-and-swap) and `rewrapEnvelopesToV3` (a resumable, checkpointed batch over KV envelopes, with `kvEnvelopeRewrapStore`) move v1 and v2 data to v3. Both are idempotent and safe to restart. Pass `enabled: false` to switch them off.
+- `@noble/post-quantum` moves from 0.4.1 to 0.8.0.
+
+Migration:
+
+1. Deploy a tinycloud-node release with TC-2518 first. It publishes the attested ML-KEM half for new networks and named keys (`network_kem_v3`, on by default). For existing networks, turn on `network_kem_backfill` once. Until a network has an attested half, SDK writes to it fail with a clear error, while reads keep working.
+2. If you build envelopes yourself, `encryptToNetwork` now takes `recipient` (the verified X25519 + ML-KEM public key, from `verifyKeyAttestation`) in place of a bare X25519 key.
+3. `sealKeyForRecipient` and `keyWrapRecipientOf` were removed. Use `verifyKeyAttestation` with `sealKeyV3` from `@tinycloud/sdk-services/encryption/key-wrap-v3`.
+4. The `keyWrapV2` option on `TinyCloudNode`, the node-sdk encryption keys and `TinyCloudWeb` no longer changes anything; you can remove it.
+5. `@noble/post-quantum` 0.8.0 is ESM-only. CommonJS consumers need Node 20.19 or later, so that `require` can load ES modules.
 
 Details: TC-2518

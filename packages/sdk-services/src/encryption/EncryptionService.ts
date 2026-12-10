@@ -43,7 +43,8 @@ import {
   descriptorCacheTtl,
   type DescriptorCacheEntry,
 } from "./descriptorCache";
-import { generateRandomReceiverKey } from "./receiverKey";
+import { generateRandomHybridReceiverKey } from "./receiverKey";
+import { KeyAttestationError, verifyKeyAttestation } from "./keyAttestation";
 import {
   openWrappedKey,
   verifyDecryptResponse,
@@ -110,7 +111,7 @@ export interface DecryptTransport {
 export { DecryptTransportResponseError } from "@tinycloud/sdk-services/internal/decrypt-transport-response-error";
 
 export interface EncryptionServiceConfig {
-  /** Write TCW2 key wraps. Disabled by default. */
+  /** @deprecated Has no effect: envelopes are written only as key wrap v3 (TC-2518). */
   keyWrapV2?: boolean;
   /** Require TCW2 incoming network-key wraps, not signed receiver responses. Disabled by default. */
   requireKeyWrapV2?: boolean;
@@ -245,17 +246,29 @@ export class EncryptionService
       if (!usable.ok) return usable;
 
       const descriptor = usable.data;
-      const networkPublicKey = base64Decode(descriptor.publicEncryptionKey);
+      // Only an attested key is used; there is no classical fallback.
+      let recipient;
+      try {
+        recipient = verifyKeyAttestation({
+          crypto: this.crypto,
+          key: descriptor,
+          networkId: descriptor.networkId,
+          keyVersion: descriptor.keyVersion,
+          trustedNodeIds: descriptor.members.map((member) => member.nodeId),
+        });
+      } catch (error) {
+        if (!(error instanceof KeyAttestationError)) throw error;
+        return encErr(encryptionError({ code: "INVALID_RESPONSE", message: `Network key cannot be used: ${error.message}` }));
+      }
       const result = encryptToNetworkFn(this.crypto, {
         // Discovery returns the node's canonical network identifier. Persist
         // that spelling in the envelope so a later response can be compared
         // byte-for-byte (notably for checksummed did:pkh principals).
         networkId: descriptor.networkId,
         ...(options?.keyPath !== undefined ? { keyPath: options.keyPath } : {}),
-        networkPublicKey,
+        recipient,
         plaintext,
         ...(options?.aad !== undefined ? { aad: options.aad } : {}),
-        keyWrapV2: options?.keyWrapV2 ?? this._config.keyWrapV2 ?? false,
         ...(options?.alg !== undefined ? { alg: options.alg } : {}),
         keyVersion: options?.keyVersion ?? descriptor.keyVersion,
         ...(options?.metadata !== undefined ? { metadata: options.metadata } : {}),
@@ -332,10 +345,9 @@ export class EncryptionService
           !descriptor.members.some((member) => member.nodeId === targetNode))) {
         return encErr(encryptionError({ code: "INVALID_INPUT", message: "Encryption destination does not match the registry" }));
       }
-      // Generate per-request receiver key. We use the random mode by
-      // default; callers wanting deterministic derivation must wrap
-      // this service directly.
-      const receiverKey = generateRandomReceiverKey({ crypto: this.crypto });
+      // A fresh hybrid receiver key per request: the node returns a v3
+      // wrap to both halves.
+      const receiverKey = generateRandomHybridReceiverKey({ crypto: this.crypto });
       const receiverPublicKey = base64Encode(receiverKey.publicKey);
       const receiverPublicKeyHash = canonicalHashHex(
         this.crypto.sha256,
@@ -355,6 +367,7 @@ export class EncryptionService
         encryptedSymmetricKeyHash: envelope.encryptedSymmetricKeyHash,
         receiverPublicKey,
         receiverPublicKeyHash,
+        receiverKemPublicKey: base64Encode(receiverKey.kemPublicKey),
       };
       const canonicalRequest = buildCanonicalDecryptRequest({
         crypto: this.crypto,
@@ -444,7 +457,9 @@ export class EncryptionService
         receiverKey.privateKey,
         verified.data,
         { purpose: "receiver-key", networkId: body.networkId, keyPath: body.keyPath ?? "", keyVersion: body.keyVersion, metadata: {} },
+        receiverKey.kemSeed,
       );
+      receiverKey.kemSeed.fill(0);
       const plaintext = decryptEnvelopeWithKey(
         this.crypto,
         envelope,

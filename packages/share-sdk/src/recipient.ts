@@ -1,4 +1,4 @@
-import { ed25519, x25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519";
 import { sha256 } from "@noble/hashes/sha256";
 import {
   canonicalize,
@@ -14,6 +14,7 @@ import { encryptionNodeOrigin } from "./encryption-origin.js";
 import { artifactBindingView, assertArtifactBinding } from "./artifact-pin.js";
 import type { ShareAuthorizationAdapter, ShareAuthorizedContent, ShareAuthorizationResult } from "./authorization.js";
 import { SHARE_V2_PROTOCOL } from "./protocol.js";
+import { KEY_WRAP_V3_ALG, generateHybridReceiverKey, openReceiverWrapV3, wipeHybridReceiverKey } from "./receiver-key-v3.js";
 
 export interface ShareNodeTrust {
   readonly invitationKid: string;
@@ -346,7 +347,7 @@ interface V3InlineEncryptedEnvelope {
   readonly v: 1 | 2;
   readonly networkId: string;
   readonly keyPath?: string;
-  readonly alg: "x25519-aes256gcm/v1";
+  readonly alg: "x25519-aes256gcm/v1" | typeof KEY_WRAP_V3_ALG;
   readonly keyVersion: number;
   readonly encryptedSymmetricKey: string;
   readonly encryptedSymmetricKeyHash: string;
@@ -367,7 +368,7 @@ function parseV3InlineEncryptedEnvelope(bytes: Uint8Array, expected: ShareEnvelo
     || record.networkId !== expected.encryptionNetwork
     || record.keyPath !== source.encryptionKeyPath
     || record.keyPath !== undefined && (record.keyPath !== `share/${expected.shareId}`)
-    || record.alg !== "x25519-aes256gcm/v1" || record.keyVersion !== source.keyVersion
+    || record.alg !== "x25519-aes256gcm/v1" && record.alg !== KEY_WRAP_V3_ALG || record.keyVersion !== source.keyVersion
     || typeof record.encryptedSymmetricKey !== "string" || typeof record.encryptedSymmetricKeyHash !== "string"
     || registeredWrappedKeyDigest(record.encryptedSymmetricKey, source.encryptionKeyPath !== undefined) !== source.encryptedSymmetricKeyDigestHex
     || record.encryptedSymmetricKeyHash !== canonicalHashHex(record.encryptedSymmetricKey)
@@ -559,10 +560,12 @@ export class ShareRecipientClient {
     const ciphertext = fromBase64(encrypted.ciphertext, "v3 encrypted content");
     if (ciphertext.length < 28) throw new Error("encrypted content is malformed");
     const aad = encrypted.aad === undefined ? undefined : fromBase64(encrypted.aad, "v3 encrypted content AAD");
-    const receiverPrivateKey = crypto.getRandomValues(new Uint8Array(32));
-    const receiverPublicKey = toBase64(x25519.getPublicKey(receiverPrivateKey));
+    // A hybrid (X25519 + ML-KEM-768) receiver key: the node answers with a key wrap v3 bound to both halves (TC-2518).
+    const receiverKey = generateHybridReceiverKey();
+    const receiverPublicKey = toBase64(receiverKey.x25519PublicKey);
     const receiverPublicKeyHash = canonicalHashHex(receiverPublicKey);
-    const body = { type: "tinycloud.encryption.decrypt/v1", targetNode: this.v3NodeAudience, networkId: encrypted.networkId, ...(encrypted.keyPath === undefined ? {} : { keyPath: encrypted.keyPath }), alg: encrypted.alg, keyVersion: encrypted.keyVersion, encryptedSymmetricKey: encrypted.encryptedSymmetricKey, encryptedSymmetricKeyHash: encrypted.encryptedSymmetricKeyHash, receiverPublicKey, receiverPublicKeyHash };
+    const receiverKemPublicKey = toBase64(receiverKey.kemPublicKey);
+    const body = { type: "tinycloud.encryption.decrypt/v1", targetNode: this.v3NodeAudience, networkId: encrypted.networkId, ...(encrypted.keyPath === undefined ? {} : { keyPath: encrypted.keyPath }), alg: encrypted.alg, keyVersion: encrypted.keyVersion, encryptedSymmetricKey: encrypted.encryptedSymmetricKey, encryptedSymmetricKeyHash: encrypted.encryptedSymmetricKeyHash, receiverPublicKey, receiverPublicKeyHash, receiverKemPublicKey };
     const bodyHash = hex(sha256(new TextEncoder().encode(canonicalize(body))));
     const session = verifyCompactUcanAuthorization(this.v3Authorization, this.session.sessionId);
     const now = Math.floor(Date.now() / 1000);
@@ -583,12 +586,12 @@ export class ShareRecipientClient {
       const response = await this.fetchFn(new URL("/invoke", encryptionNodeOrigin(this.options.nodeOrigin)), { method: "POST", redirect: "error", headers: { accept: "application/json", "content-type": "application/json", Authorization: invocation.authorization }, body: JSON.stringify(body), ...(this.options.signal === undefined ? {} : { signal: this.options.signal }) });
       if (!response.ok) throw await recipientHttpError(response, "v3 decrypt invocation rejected");
       const value = object(await response.json(), "v3 decrypt response");
-      const allowed = ["type", "targetNode", "networkId", "invocationCid", "encryptedSymmetricKeyHash", "receiverPublicKeyHash", "wrappedKey", "alg", "keyVersion", "requestHash", "nodeId", "nodeSignature"];
+      const allowed = ["type", "targetNode", "networkId", "invocationCid", "encryptedSymmetricKeyHash", "receiverPublicKeyHash", "receiverKemPublicKeyHash", "wrappedKey", "alg", "keyVersion", "requestHash", "nodeId", "nodeSignature"];
       if (Object.keys(value).length !== allowed.length || Object.keys(value).some((key) => !allowed.includes(key))
         || value.type !== "tinycloud.encryption.decrypt-result/v1" || value.targetNode !== body.targetNode || value.nodeId !== body.targetNode
         || value.networkId !== body.networkId || value.invocationCid !== invocation.cid
         || value.encryptedSymmetricKeyHash !== body.encryptedSymmetricKeyHash || value.receiverPublicKeyHash !== receiverPublicKeyHash
-        || value.alg !== body.alg || value.keyVersion !== body.keyVersion
+        || value.alg !== KEY_WRAP_V3_ALG || value.receiverKemPublicKeyHash !== canonicalHashHex(receiverKemPublicKey) || value.keyVersion !== body.keyVersion
         || value.requestHash !== hex(sha256(new TextEncoder().encode(`${invocation.cid}${bodyHash}`)))
         || typeof value.wrappedKey !== "string" || typeof value.nodeSignature !== "string") throw new Error("v3 decrypt response binding is invalid");
       const unsigned = { ...value };
@@ -596,10 +599,7 @@ export class ShareRecipientClient {
       const signature = fromBase64(value.nodeSignature, "v3 decrypt response signature");
       if (signature.length !== 64 || !ed25519.verify(signature, new TextEncoder().encode(canonicalize(unsigned)), ed25519PublicKeyFromDidKey(body.targetNode), { zip215: false })) throw new Error("v3 decrypt response signature is invalid");
       const wrapped = fromBase64(value.wrappedKey, "v3 wrapped content key");
-      if (wrapped.length < 61 || wrapped[32] !== 1) throw new Error("v3 wrapped content key is malformed");
-      const shared = x25519.getSharedSecret(receiverPrivateKey, wrapped.slice(0, 32));
-      const symmetricKey = await aesGcmDecrypt(shared, wrapped.slice(33));
-      shared.fill(0);
+      const symmetricKey = await openReceiverWrapV3(receiverKey, wrapped, { networkId: body.networkId, keyPath: encrypted.keyPath ?? "", keyVersion: body.keyVersion });
       if (symmetricKey.length !== 32) throw new Error("v3 content key is malformed");
       const plaintext = await aesGcmDecrypt(symmetricKey, ciphertext, aad);
       this.v3ContentKey?.fill(0);
@@ -607,7 +607,7 @@ export class ShareRecipientClient {
       this.v3ContentEnvelope = encrypted;
       return { bytes: plaintext, mediaType: encrypted.metadata?.contentType ?? envelope.metadata.mediaType ?? "application/octet-stream" };
     } finally {
-      receiverPrivateKey.fill(0);
+      wipeHybridReceiverKey(receiverKey);
     }
   }
 

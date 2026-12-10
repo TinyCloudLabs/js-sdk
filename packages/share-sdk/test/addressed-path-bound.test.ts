@@ -10,6 +10,8 @@ import { sha256 } from "@noble/hashes/sha256";
 import { ed25519 } from "@noble/curves/ed25519";
 import { base58btc } from "multiformats/bases/base58";
 import { NamedKeyClient, type NamedKeyClientConfig } from "@tinycloud/sdk-services/encryption/named-keys";
+import { KEY_WRAP_V3_ALG, NETWORK_KEY_ATTESTATION_TYPE, keyWrapV3KemPublicKey } from "@tinycloud/sdk-services/encryption/key-wrap-v3";
+import { canonicalizeEncryptionJson } from "@tinycloud/sdk-services";
 import * as shareSdk from "../src/index.js";
 import type { AddressedPolicyRegistrationInput, AddressedSharePublishOptions, PathBoundContentSource } from "../src/index.js";
 // Read through the namespace so that, against a source without these exports, each test fails on its own instead of the file failing to load.
@@ -57,10 +59,22 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 /** A real `NamedKeyClient` against a stub node that answers /info and the key's public key (unauthenticated GET). Nothing else is served. */
 function realKeys() {
   const requests: { method: string; url: string; body?: string }[] = [];
-  const descriptor = (keyPath: string) => ({
-    networkId: NETWORK, keyPath, alg: "x25519-aes256gcm/v1", keyVersion: 3, publicEncryptionKey: Buffer.from(new Uint8Array(32).fill(9)).toString("base64"),
-    state: "active", kind: "deterministic", createdAt: "t0", updatedAt: "t0",
-  });
+  // Each named key publishes its own ML-KEM-768 half, attested by the node (TC-2518); writes are key wrap v3.
+  const x25519PublicKey = new Uint8Array(32).fill(9);
+  const kemPublicKey = keyWrapV3KemPublicKey(new Uint8Array(64).fill(10));
+  const descriptor = (keyPath: string) => {
+    const publicKemKeyHash = hex(sha256(kemPublicKey));
+    const unsigned = {
+      type: NETWORK_KEY_ATTESTATION_TYPE, networkId: NETWORK, keyPath, keyVersion: 3, alg: KEY_WRAP_V3_ALG,
+      publicEncryptionKeyHash: hex(sha256(x25519PublicKey)), publicKemKeyHash, nodeId: nodeDid,
+    };
+    const nodeSignature = Buffer.from(ed25519.sign(new TextEncoder().encode(canonicalizeEncryptionJson(unsigned)), nodeSeed)).toString("base64");
+    return {
+      networkId: NETWORK, keyPath, alg: "x25519-aes256gcm/v1", keyVersion: 3, publicEncryptionKey: Buffer.from(x25519PublicKey).toString("base64"),
+      publicKemKey: Buffer.from(kemPublicKey).toString("base64"), publicKemKeyHash, keyAttestation: { ...unsigned, nodeSignature },
+      state: "active", kind: "deterministic", createdAt: "t0", updatedAt: "t0",
+    };
+  };
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     requests.push({ method: (init?.method ?? "GET").toUpperCase(), url, ...(typeof init?.body === "string" ? { body: init.body } : {}) });

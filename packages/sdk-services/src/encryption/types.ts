@@ -12,7 +12,8 @@ import type { PermissionHint } from "../types";
 import type { RoutingFailure } from "../resourceRouting";
 
 import type { KeyWrapContext } from "./keyWrap";
-/** Default ciphersuite identifier for v1 envelopes. */
+import type { NetworkKeyAttestation } from "./keyAttestation";
+/** The v1 key wrap identifier. Envelopes are written as key wrap v3; v1 and v2 are still read. */
 export const DEFAULT_ENCRYPTION_ALG = "x25519-aes256gcm/v1" as const;
 
 /** Inline-envelope schema version. */
@@ -85,10 +86,14 @@ export interface NetworkDescriptor {
   /** Base64-encoded network public key. */
   publicEncryptionKey: string;
   /**
-   * Base64-encoded ML-KEM-768 encapsulation key (1184 bytes) for key wrap v3, when the network has one. Optional: a
-   * node that has not generated one omits it. When present, senders must use v3 (see `keyWrapRecipientOf`).
+   * Base64-encoded ML-KEM-768 encapsulation key (1184 bytes) for key wrap v3, when the network has one. Encrypting
+   * needs it: envelopes are written only as v3, to keys whose `keyAttestation` verifies.
    */
   publicKemKey?: string;
+  /** Hex SHA-256 of `publicKemKey`. */
+  publicKemKeyHash?: string;
+  /** The node's signed statement of both public keys; checked before every v3 seal (see `verifyKeyAttestation`). */
+  keyAttestation?: NetworkKeyAttestation;
   alg: string;
   keyVersion: number;
   keyBackend: "local-one-of-one" | "dstack" | "threshold";
@@ -116,6 +121,11 @@ export interface DecryptRequestBody {
   receiverPublicKey: string;
   /** Hash of the receiver public key. */
   receiverPublicKeyHash: string;
+  /**
+   * Base64 per-request receiver ML-KEM-768 encapsulation key. When present, the node returns a v3 wrap to both
+   * receiver keys.
+   */
+  receiverKemPublicKey?: string;
 }
 
 /**
@@ -130,6 +140,8 @@ export interface DecryptResponseBody {
   invocationCid: string;
   encryptedSymmetricKeyHash: string;
   receiverPublicKeyHash: string;
+  /** Canonical hash of the request's `receiverKemPublicKey`; present exactly when the request had one. */
+  receiverKemPublicKeyHash?: string;
   /** Base64-encoded symmetric key re-encrypted to receiverPublicKey. */
   wrappedKey: string;
   alg: string;

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { ed25519 } from "@noble/curves/ed25519";
+import { ed25519, x25519 } from "@noble/curves/ed25519";
 import { base58btc } from "multiformats/bases/base58";
 
 import {
@@ -22,6 +22,14 @@ import {
   ServiceContext,
   PermissionNotInManifestError,
 } from "@tinycloud/sdk-core";
+import {
+  KEY_WRAP_V3_ALG,
+  NETWORK_KEY_ATTESTATION_TYPE,
+  keyWrapV3KemPublicKey,
+  openKeyV3,
+  readKeyWrapV3,
+  sealKeyV3,
+} from "@tinycloud/sdk-services/encryption/key-wrap-v3";
 import { NodeWasmBindings } from "./NodeWasmBindings";
 import { PrivateKeySigner } from "./signers/PrivateKeySigner";
 import { TinyCloudNode } from "./TinyCloudNode";
@@ -182,7 +190,15 @@ function makeEncryptionCrypto(): EncryptionCrypto {
   };
 }
 
+// The mock network key: writes are key wrap v3 only (TC-2518), so the descriptor publishes an attested ML-KEM-768
+// half and the mock node answers each hybrid decrypt request with a v3 receiver wrap.
+const NETWORK_X25519_SECRET = new Uint8Array(32).fill(11);
+const NETWORK_KEM_SEED = new Uint8Array(64).fill(12);
+const NETWORK_KEM_PUBLIC_KEY = keyWrapV3KemPublicKey(NETWORK_KEM_SEED);
+
 function makeEncryptionDescriptor(networkId: string, nodeDid: string): NetworkDescriptor {
+  const publicKey = x25519.getPublicKey(NETWORK_X25519_SECRET);
+  const publicKemKeyHash = hexEncode(deterministicSha256(NETWORK_KEM_PUBLIC_KEY));
   return {
     networkId,
     ownerDid: nodeDid,
@@ -190,12 +206,56 @@ function makeEncryptionDescriptor(networkId: string, nodeDid: string): NetworkDe
     members: [{ nodeId: nodeDid, role: "primary" }],
     threshold: { n: 1, t: 1 },
     state: "active",
-    publicEncryptionKey: encryptionBase64Encode(new Uint8Array(32).fill(11)),
+    publicEncryptionKey: encryptionBase64Encode(publicKey),
     alg: "x25519-aes256gcm/v1",
     keyVersion: 1,
     keyBackend: "local-one-of-one",
     createdAt: "2026-06-02T00:00:00.000Z",
     updatedAt: "2026-06-02T00:00:00.000Z",
+    publicKemKey: encryptionBase64Encode(NETWORK_KEM_PUBLIC_KEY),
+    publicKemKeyHash,
+    keyAttestation: {
+      type: NETWORK_KEY_ATTESTATION_TYPE,
+      networkId,
+      keyVersion: 1,
+      alg: KEY_WRAP_V3_ALG,
+      publicEncryptionKeyHash: hexEncode(deterministicSha256(publicKey)),
+      publicKemKeyHash,
+      nodeId: nodeDid,
+      nodeSignature: encryptionBase64Encode(new Uint8Array(64).fill(9)),
+    },
+  };
+}
+
+/** Opens the request's v3 network wrap and re-wraps the key to the request's hybrid receiver key. */
+function hybridDecryptAnswer(
+  crypto: EncryptionCrypto,
+  request: DecryptRequestBody,
+): Pick<DecryptResponseBody, "wrappedKey" | "alg" | "receiverKemPublicKeyHash"> {
+  const wrapped = encryptionBase64Decode(request.encryptedSymmetricKey);
+  const context = {
+    networkId: request.networkId,
+    keyPath: request.keyPath ?? "",
+    keyVersion: request.keyVersion,
+  };
+  const symmetricKey = openKeyV3(
+    { x25519PrivateKey: NETWORK_X25519_SECRET, kemSeed: NETWORK_KEM_SEED },
+    wrapped,
+    { ...context, purpose: "network-key", metadata: readKeyWrapV3(wrapped).header.metadata },
+  );
+  if (request.receiverKemPublicKey === undefined) throw new Error("expected a hybrid receiver key");
+  const wrappedKey = sealKeyV3(
+    {
+      x25519PublicKey: encryptionBase64Decode(request.receiverPublicKey),
+      kemPublicKey: encryptionBase64Decode(request.receiverKemPublicKey),
+    },
+    symmetricKey,
+    { ...context, purpose: "receiver-key", metadata: {} },
+  );
+  return {
+    wrappedKey: encryptionBase64Encode(wrappedKey),
+    alg: KEY_WRAP_V3_ALG,
+    receiverKemPublicKeyHash: canonicalHashHex(crypto.sha256, request.receiverKemPublicKey),
   };
 }
 
@@ -321,14 +381,6 @@ describe("TinyCloudNode runtime permission delegations", () => {
       if (method === "POST" && url === `${networkUrl}/decrypt`) {
         if (!body) throw new Error("missing decrypt body");
         const request = JSON.parse(body) as DecryptRequestBody;
-        const symmetricKey = xor(
-          encryptionBase64Decode(descriptor.publicEncryptionKey),
-          encryptionBase64Decode(request.encryptedSymmetricKey),
-        );
-        const wrappedKey = xor(
-          encryptionBase64Decode(request.receiverPublicKey),
-          symmetricKey,
-        );
         const invocationCid = "bafy-node-secret-read";
         const requestBodyHash = canonicalHashHex(crypto.sha256, request as any);
         const response: DecryptResponseBody = {
@@ -338,8 +390,7 @@ describe("TinyCloudNode runtime permission delegations", () => {
           invocationCid,
           encryptedSymmetricKeyHash: request.encryptedSymmetricKeyHash,
           receiverPublicKeyHash: request.receiverPublicKeyHash,
-          wrappedKey: encryptionBase64Encode(wrappedKey),
-          alg: request.alg,
+          ...hybridDecryptAnswer(crypto, request),
           keyVersion: request.keyVersion,
           requestHash: hexEncode(
             crypto.sha256(
@@ -2422,17 +2473,6 @@ test("a runtime grant on a secret's own key still ends with a shorter session", 
           throw new Error("expected canonical decrypt body");
         }
         const request = JSON.parse(body) as DecryptRequestBody;
-        const wrappedSymmetricKey = encryptionBase64Decode(
-          request.encryptedSymmetricKey,
-        );
-        const networkPublicKey = encryptionBase64Decode(
-          descriptor.publicEncryptionKey,
-        );
-        const symmetricKey = xor(networkPublicKey, wrappedSymmetricKey);
-        const receiverPublicKey = encryptionBase64Decode(
-          request.receiverPublicKey,
-        );
-        const wrappedKey = xor(receiverPublicKey, symmetricKey);
         const invocationCid = request.keyPath === undefined
           ? "bafy-node-encryption"
           : "bafy-node-encryption-scoped";
@@ -2444,8 +2484,7 @@ test("a runtime grant on a secret's own key still ends with a shorter session", 
           invocationCid,
           encryptedSymmetricKeyHash: request.encryptedSymmetricKeyHash,
           receiverPublicKeyHash: request.receiverPublicKeyHash,
-          wrappedKey: encryptionBase64Encode(wrappedKey),
-          alg: request.alg,
+          ...hybridDecryptAnswer(crypto, request),
           keyVersion: request.keyVersion,
           requestHash: hexEncode(
             crypto.sha256(
@@ -2511,7 +2550,9 @@ test("a runtime grant on a secret's own key still ends with a shorter session", 
       const request = JSON.parse(postCall.body ?? "{}") as DecryptRequestBody;
       expect(request.targetNode).toBe(node.did);
       expect(request.networkId).toBe(networkId);
-      expect(request.alg).toBe(descriptor.alg);
+      // Envelopes are written as key wrap v3 and the request asks for a hybrid response (TC-2518).
+      expect(request.alg).toBe(KEY_WRAP_V3_ALG);
+      expect(request.receiverKemPublicKey).toBeString();
       expect(request.keyVersion).toBe(descriptor.keyVersion);
       expect(request.encryptedSymmetricKeyHash).toBe(
         encryptResult.data.encryptedSymmetricKeyHash,
