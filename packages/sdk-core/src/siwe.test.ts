@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { SiweMessage as UpstreamSiweMessage } from "siwe";
 import { privateKeyToAccount } from "viem/accounts";
+import { secp256k1 } from "@noble/curves/secp256k1";
+import { recoverMessageAddress } from "./evm";
 import { SiweMessage, generateNonce } from "./siwe";
 
 // The local SiweMessage replaces the `siwe` package; `siwe` stays a dev dependency as the oracle here.
@@ -157,5 +159,78 @@ describe("SiweMessage.verify matches the siwe package", () => {
   test("rejects unless suppressExceptions is set", async () => {
     const other = await privateKeyToAccount(`0x${"11".repeat(32)}`).signMessage({ message: text });
     await expect(new SiweMessage(text).verify({ signature: other, time })).rejects.toMatchObject({ success: false });
+  });
+});
+
+describe("SiweMessage.verify signature forms", () => {
+  const message = new SiweMessage({ ...base });
+  const text = message.prepareMessage();
+  const time = "2026-12-09T12:00:00.000Z";
+
+  const withQuietConsole = async <T>(fn: () => Promise<T>): Promise<T> => {
+    const quiet = console.error;
+    console.error = () => {};
+    try {
+      return await fn();
+    } finally {
+      console.error = quiet;
+    }
+  };
+
+  test("accepts only the low-s form of a 65-byte signature", async () => {
+    const signature = await account.signMessage({ message: text });
+    const r = signature.slice(2, 66);
+    const s = BigInt(`0x${signature.slice(66, 130)}`);
+    const v = parseInt(signature.slice(130, 132), 16);
+    expect(s <= secp256k1.CURVE.n >> 1n).toBe(true);
+    const highS = (secp256k1.CURVE.n - s).toString(16).padStart(64, "0");
+    const flipped = `0x${r}${highS}${(v === 27 ? 28 : 27).toString(16)}` as const;
+    expect(parseInt(highS.slice(0, 2), 16) & 0x80).toBe(0x80);
+    // The high-s variant still recovers the same address, so only the s check rejects it.
+    expect(await recoverMessageAddress({ message: text, signature: flipped })).toBe(account.address);
+
+    expect((await new SiweMessage(text).verify({ signature, time }, { suppressExceptions: true })).success).toBe(true);
+    const result = await withQuietConsole(() => new SiweMessage(text).verify({ signature: flipped, time }, { suppressExceptions: true }));
+    expect(result.success).toBe(false);
+    expect(result.error?.type).toBe("Signature does not match address of the message.");
+  });
+
+  describe("EIP-1271 contract wallets", () => {
+    const contract = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
+    const contractText = new SiweMessage({ ...base, address: contract }).prepareMessage();
+    const word = (hex: string) => `0x${hex}${"0".repeat(64 - hex.length)}`;
+
+    const verifyWith = async (result: string | { data?: string }) => {
+      const calls: Array<{ to: string; data: string }> = [];
+      const provider = { call: async (tx: { to: string; data: string }) => { calls.push(tx); return result; } };
+      const signature = await account.signMessage({ message: contractText });
+      const response = await withQuietConsole(() =>
+        new SiweMessage(contractText).verify({ signature, time }, { provider, suppressExceptions: true }));
+      return { response, calls };
+    };
+
+    test("passes when isValidSignature returns the magic value", async () => {
+      const { response, calls } = await verifyWith(word("1626ba7e"));
+      expect(response.success).toBe(true);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.to).toBe(contract);
+      expect(calls[0]!.data.startsWith("0x1626ba7e")).toBe(true);
+    });
+
+    test("passes when the provider returns an object with the magic value", async () => {
+      const { response } = await verifyWith({ data: word("1626ba7e") });
+      expect(response.success).toBe(true);
+    });
+
+    test("fails when isValidSignature returns another value", async () => {
+      const { response } = await verifyWith(word("ffffffff"));
+      expect(response.success).toBe(false);
+      expect(response.error?.type).toBe("Signature does not match address of the message.");
+    });
+
+    test("fails when the call returns empty bytes", async () => {
+      const { response } = await verifyWith("0x");
+      expect(response.success).toBe(false);
+    });
   });
 });
