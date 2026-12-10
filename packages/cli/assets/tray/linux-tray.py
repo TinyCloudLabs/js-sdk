@@ -48,6 +48,10 @@ class TinyCloudTray:
         self.connected_item.set_sensitive(False)
         self.menu.append(self.connected_item)
 
+        self.lan_item = Gtk.MenuItem(label="LAN HTTPS: Off")
+        self.lan_item.set_sensitive(False)
+        self.menu.append(self.lan_item)
+
         self.remote_item = Gtk.MenuItem(label="Remote: Off")
         self.remote_item.set_sensitive(False)
         self.menu.append(self.remote_item)
@@ -145,8 +149,16 @@ class TinyCloudTray:
             f"Connected: {spaces_count} space(s), {clients_count} app/agent(s)"
         )
         remote = data.get("remote") or {}
+        link = data.get("link") or {}
+        lan_url = link.get("localUrl") or remote.get("lanUrl")
+        if lan_url:
+            self.lan_item.set_label(f"LAN HTTPS: {lan_url}")
+        else:
+            self.lan_item.set_label("LAN HTTPS: Off")
+
         if remote.get("enabled") and remote.get("url"):
-            self.remote_item.set_label(f"Remote: {remote['url']}")
+            suffix = "" if remote.get("active", True) else " (connecting)"
+            self.remote_item.set_label(f"Remote: {remote['url']}{suffix}")
         else:
             self.remote_item.set_label("Remote: Off (127.0.0.1 only)")
         return False

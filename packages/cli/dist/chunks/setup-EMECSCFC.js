@@ -15,6 +15,7 @@ import {
   loadNodeRelease,
   nodeArchiveMemberCandidates,
   nodeArchiveRoot,
+  normalizeRemoteProvider,
   readLocalNodeState,
   resolveLocalNodePaths,
   resolveNodeTarget,
@@ -22,7 +23,7 @@ import {
   waitForNodeReady,
   writeLocalNodeState,
   writeNodeConfig
-} from "./chunk-EPBRJNQA.js";
+} from "./chunk-NWYBF25F.js";
 import "./chunk-LUWLI6RU.js";
 import "./chunk-HZQOPFYJ.js";
 import "./chunk-QM6N4F2M.js";
@@ -539,10 +540,8 @@ async function runSetupWorkflow(options, globalOpts, deps = {}) {
   const startNode = options.start !== false;
   const interactive = Boolean(process.stdin.isTTY && process.stderr.isTTY && !shouldOutputJson() && !options.yes);
   const promptYesNo = deps.promptYesNo ?? defaultPromptYesNo;
-  const remoteOption = (options.remote ?? "none").trim().toLowerCase();
-  if (remoteOption !== "none" && remoteOption !== "tailscale" && remoteOption !== "cloudflare") {
-    throw new CLIError("INVALID_INPUT", `Invalid --remote value "${remoteOption}". Use none, tailscale, or cloudflare.`, ExitCode.USAGE_ERROR);
-  }
+  const rawRemoteOption = (options.remote ?? "none").trim().toLowerCase();
+  const remoteOption = rawRemoteOption === "none" ? "none" : normalizeRemoteProvider(rawRemoteOption);
   const paths = resolveLocalNodePaths({
     homeDir: deps.serviceDeps?.homeDir,
     dataDir: options.dataDir
@@ -681,6 +680,38 @@ async function runSetupWorkflow(options, globalOpts, deps = {}) {
     const existing = await ProfileManager.getProfile(profileName);
     canSignRegistry = resolveProfilePosture(existing) === "local-owner-key" && existing.authMethod === "local" && Boolean(existing.privateKey) && !existing.authSignedOut;
   }
+  let remoteResult = null;
+  if (remoteOption !== "none") {
+    const remoteFn = deps.enableRemoteImpl ?? enableRemoteAccess;
+    remoteResult = await remoteFn({
+      provider: remoteOption,
+      port,
+      tunnelName: options.tunnelName,
+      hostname: options.hostname,
+      linkName: options.linkName,
+      serviceUrl: options.linkServiceUrl,
+      bind: options.linkBind,
+      nodeBin: found.path,
+      paths,
+      deps: { nodeBin: found.path, serviceDeps: deps.serviceDeps }
+    });
+  }
+  if (makeDefault && remoteResult) {
+    const remotePins = {};
+    if (nodeDid && remoteResult.lanUrl) {
+      remotePins[remoteResult.lanUrl] = nodeDid;
+    }
+    if (nodeDid && remoteResult.url && /^https?:\/\//.test(remoteResult.url)) {
+      remotePins[remoteResult.url] = nodeDid;
+    }
+    if (remoteResult.linkName || Object.keys(remotePins).length > 0) {
+      await ProfileManager.updateProfile(profileName, (profile) => ({
+        ...profile,
+        ...remoteResult?.linkName ? { localLinkName: remoteResult.linkName } : {},
+        ...Object.keys(remotePins).length > 0 ? { pinnedLocalNodeDids: { ...profile.pinnedLocalNodeDids, ...remotePins } } : {}
+      }));
+    }
+  }
   const spaces = parseSetupSpaces(options.spaces);
   let registryPublished = false;
   let registrySkippedReason;
@@ -700,10 +731,11 @@ async function runSetupWorkflow(options, globalOpts, deps = {}) {
       );
     }
     const publishFn = deps.publishRegistryImpl ?? publishSpacesToRegistry;
+    const registryServerUrl = remoteResult?.url && /^https?:\/\//.test(remoteResult.url) ? remoteResult.url : url;
     await publishFn({
       globalOpts: { ...globalOpts, profile: profileName },
       spaces,
-      serverUrl: url,
+      serverUrl: registryServerUrl,
       yes: options.yes === true
     });
     registryPublished = true;
@@ -711,17 +743,6 @@ async function runSetupWorkflow(options, globalOpts, deps = {}) {
     registrySkippedReason = "disabled-by-flag";
   } else {
     registrySkippedReason = canSignRegistry ? "not-requested" : "no-local-owner-key";
-  }
-  let remoteResult = null;
-  if (remoteOption !== "none") {
-    const remoteFn = deps.enableRemoteImpl ?? enableRemoteAccess;
-    remoteResult = await remoteFn({
-      provider: remoteOption,
-      port,
-      tunnelName: options.tunnelName,
-      hostname: options.hostname,
-      paths
-    });
   }
   const latestServiceStatus = {
     serviceManager: serviceResult.serviceManager,
@@ -755,7 +776,7 @@ async function runSetupWorkflow(options, globalOpts, deps = {}) {
   };
 }
 function registerSetupCommand(program) {
-  program.command("setup").description("Set up and start a local TinyCloud personal node with zero manual configuration").option("--node-bin <path>", "Path to tinycloud-node binary").option("--port <port>", `Loopback port to bind on 127.0.0.1 (default: ${NODE_SERVICE_DEFAULT_PORT})`).option("--data-dir <path>", "Node data directory (default: ~/.tinycloud/node/data)").option("--default", "Make this local node your default TinyCloud node (writes DID pin)").option("--no-default", "Do not modify your active profile host or default-node settings").option("--publish-registry", "Publish this local node to the TinyCloud location registry").option("--no-publish-registry", "Skip location registry publication").option("--spaces <list>", "Comma-separated spaces to publish (default: default,applications)").option("--remote <provider>", "Configure private remote reachability: none | tailscale | cloudflare", "none").option("--tunnel-name <name>", "Cloudflare named tunnel (with --remote cloudflare)").option("--hostname <host>", "Hostname for named Cloudflare tunnel").option("--download", "Download the pinned tinycloud-node binary if not already installed").option("--no-start", "Write config and service files without starting the node").option("--yes", "Non-interactive mode: accept default setup choices without prompting").action(async (options, cmd) => {
+  program.command("setup").description("Set up and start a local TinyCloud personal node with zero manual configuration").option("--node-bin <path>", "Path to tinycloud-node binary").option("--port <port>", `Loopback port to bind on 127.0.0.1 (default: ${NODE_SERVICE_DEFAULT_PORT})`).option("--data-dir <path>", "Node data directory (default: ~/.tinycloud/node/data)").option("--default", "Make this local node your default TinyCloud node (writes DID pin)").option("--no-default", "Do not modify your active profile host or default-node settings").option("--publish-registry", "Publish this local node to the TinyCloud location registry").option("--no-publish-registry", "Skip location registry publication").option("--spaces <list>", "Comma-separated spaces to publish (default: default,applications)").option("--remote <provider>", "Configure private remote reachability: none | tailscale | cloudflare | tinycloud-link", "none").option("--tunnel-name <name>", "Cloudflare named tunnel (with --remote cloudflare)").option("--hostname <host>", "Hostname for named Cloudflare tunnel").option("--link-name <name>", "Custom label under tinycloud.link (with --remote tinycloud-link)").option("--link-service-url <url>", "Override tinycloud.link service URL (with --remote tinycloud-link)").option("--link-bind <addr>", "LAN TLS listener bind address (with --remote tinycloud-link)").option("--download", "Download the pinned tinycloud-node binary if not already installed").option("--no-start", "Write config and service files without starting the node").option("--yes", "Non-interactive mode: accept default setup choices without prompting").action(async (options, cmd) => {
     try {
       const result = await runSetupWorkflow(options, cmd.optsWithGlobals());
       if (shouldOutputJson()) {
@@ -795,4 +816,4 @@ export {
   registerSetupCommand,
   runSetupWorkflow
 };
-//# sourceMappingURL=setup-YOMNJTWY.js.map
+//# sourceMappingURL=setup-EMECSCFC.js.map

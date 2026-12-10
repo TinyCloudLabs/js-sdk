@@ -39,13 +39,28 @@ export type LocalNodeBinarySource =
 export type ServiceManagerKind = "systemd-user" | "launchd-user" | "detached-pid";
 
 export interface LocalNodeRemoteState {
-  readonly provider: "tailscale" | "cloudflare";
-  readonly mode: "tailscale-serve" | "cloudflared-named" | "cloudflared-quick";
+  readonly provider: "tailscale" | "cloudflare" | "tinycloud-link";
+  readonly mode: "tailscale-serve" | "cloudflared-named" | "cloudflared-quick" | "tinycloud-link";
   readonly url: string;
   readonly target: string;
   readonly tunnelName?: string;
   readonly hostname?: string;
+  readonly linkName?: string;
+  readonly lanUrl?: string;
+  readonly certNotAfter?: string;
+  readonly serviceUrl?: string;
+  readonly bind?: string;
   readonly enabledAt: string;
+}
+
+export interface LocalNodeLinkState {
+  readonly enabled: boolean;
+  readonly linkName?: string;
+  readonly localUrl?: string;
+  readonly certNotAfter?: string;
+  readonly serviceUrl?: string;
+  readonly bind?: string;
+  readonly updatedAt: string;
 }
 
 export interface LocalNodeState {
@@ -63,6 +78,7 @@ export interface LocalNodeState {
   readonly serviceUnit?: string;
   readonly serviceFile?: string;
   readonly updatedAt: string;
+  readonly link?: LocalNodeLinkState | null;
   readonly remote?: LocalNodeRemoteState | null;
 }
 

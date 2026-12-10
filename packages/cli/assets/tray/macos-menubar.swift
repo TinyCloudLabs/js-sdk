@@ -8,6 +8,7 @@ final class TinyCloudMenuBarDelegate: NSObject, NSApplicationDelegate {
     private let stateItem = NSMenuItem(title: "TinyCloud Node: Checking...", action: nil, keyEquivalent: "")
     private let storageItem = NSMenuItem(title: "Storage Used: --", action: nil, keyEquivalent: "")
     private let connectedItem = NSMenuItem(title: "Connected: --", action: nil, keyEquivalent: "")
+    private let lanItem = NSMenuItem(title: "LAN HTTPS: Off", action: nil, keyEquivalent: "")
     private let remoteItem = NSMenuItem(title: "Remote: Off", action: nil, keyEquivalent: "")
     private let startItem = NSMenuItem(title: "Start Node", action: #selector(startNode), keyEquivalent: "")
     private let stopItem = NSMenuItem(title: "Stop Node", action: #selector(stopNode), keyEquivalent: "")
@@ -27,7 +28,7 @@ final class TinyCloudMenuBarDelegate: NSObject, NSApplicationDelegate {
             button.toolTip = "TinyCloud Local Node"
         }
 
-        [stateItem, storageItem, connectedItem, remoteItem].forEach {
+        [stateItem, storageItem, connectedItem, lanItem, remoteItem].forEach {
             $0.isEnabled = false
             menu.addItem($0)
         }
@@ -106,10 +107,22 @@ final class TinyCloudMenuBarDelegate: NSObject, NSApplicationDelegate {
                     self.connectedItem.title = "Connected: \(spaces) space(s), \(clients) app/agent(s)"
                 }
 
+                let link = json["link"] as? [String: Any]
+                let linkEnabled = (link?["enabled"] as? Bool) ?? false
+                let lanUrl = (link?["localUrl"] as? String) ?? ((json["remote"] as? [String: Any])?["lanUrl"] as? String)
+                if linkEnabled, let lanUrl {
+                    self.lanItem.title = "LAN HTTPS: \(lanUrl)"
+                } else if let lanUrl {
+                    self.lanItem.title = "LAN HTTPS: \(lanUrl)"
+                } else {
+                    self.lanItem.title = "LAN HTTPS: Off"
+                }
+
                 if let remote = json["remote"] as? [String: Any],
                    let enabled = remote["enabled"] as? Bool, enabled,
                    let remoteUrl = remote["url"] as? String {
-                    self.remoteItem.title = "Remote: \(remoteUrl)"
+                    let active = (remote["active"] as? Bool) ?? true
+                    self.remoteItem.title = active ? "Remote: \(remoteUrl)" : "Remote: \(remoteUrl) (connecting)"
                 } else {
                     self.remoteItem.title = "Remote: Off (127.0.0.1 only)"
                 }
