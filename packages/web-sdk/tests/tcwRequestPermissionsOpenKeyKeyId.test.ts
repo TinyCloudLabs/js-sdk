@@ -154,7 +154,7 @@ describe("the OpenKey client is already connected: its keyId rides on the sign r
 
     expect(connect).not.toHaveBeenCalled();
     expect(sign).toHaveBeenCalledTimes(1);
-    expect(sign).toHaveBeenCalledWith({ message: SIWE, keyId: "key-1" }, { mode: "popup" });
+    expect(sign).toHaveBeenCalledWith(expect.objectContaining({ message: SIWE, keyId: "key-1" }), { mode: "popup" });
     expect(stub.signatures).toEqual(["0xreal"]);
   });
 
@@ -235,7 +235,7 @@ describe("popup mode, the OpenKey client is not connected: connect, then OPENKEY
     await tcw.requestPermissions([ENTRY]);
 
     expect(connect).toHaveBeenCalledTimes(1);
-    expect(sign).toHaveBeenCalledWith({ message: SIWE, keyId: "key-1" }, { mode: "popup" });
+    expect(sign).toHaveBeenCalledWith(expect.objectContaining({ message: SIWE, keyId: "key-1" }), { mode: "popup" });
   });
 
   test("the user cancelling the connect dialog rejects with OpenKey's own error, not the retry error, and no sign request is made", async () => {
@@ -300,7 +300,7 @@ describe("iframe and redirect mode, the OpenKey client is not connected: connect
 
     expect(order).toEqual(["connect", "signMessage"]);
     expect(connect).toHaveBeenCalledTimes(1);
-    expect(sign).toHaveBeenCalledWith({ message: SIWE, keyId: "key-1" }, { mode: "iframe" });
+    expect(sign).toHaveBeenCalledWith(expect.objectContaining({ message: SIWE, keyId: "key-1" }), { mode: "iframe" });
   });
 
   test("a client that exposes no lastAuth (a shape this SDK does not know) is connected first too", async () => {

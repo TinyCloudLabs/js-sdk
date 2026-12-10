@@ -1,5 +1,41 @@
 # @tinycloudlabs/sdk-core
 
+## 3.23.0
+
+### Minor Changes
+
+- 84e1233: Ask for voiceprint access when the user signs in with OpenKey, and call the biometrics API with the session key.
+  - A manifest can carry a `biometrics` block: `modality: "voiceprint"`, `actions` (`"enroll"` and/or `"match"`), `purpose`, `retention`, `exported: false`, `audioStored: false`, an optional `durationSeconds` (60 to 31536000, default 2592000) and an optional `legalEntity`. `validateManifestBiometrics` checks it.
+  - Biometric permission entries are not part of the sign-in ReCap. `splitManifestBiometrics` merges `tinycloud.biometrics.voiceprint/match` and `/enroll` into `biometrics.actions`.
+  - The OpenKey `authorizeTinyCloud` request carries `biometrics` only when the manifest has the block. The result's `biometrics` is surfaced as `biometricsGrant` on `TinyCloudNode` and `TinyCloudWeb`. A declined grant, an error result or no grant leaves the sign-in unchanged.
+  - `tcw.biometrics()` and `node.biometrics()` return a client with `enroll`, `match`, `status` and `revoke`. Each one POSTs JSON to the grant's `invokeUrl`, with a session-key invocation in `Authorization`. `createBiometricsClient` is the same client built from explicit inputs.
+  - A grant's `invokeUrl` must be on the OpenKey API origin: `https://api.openkey.so` by default, or the one derived from `openkey.host` (web) or `openKeyHost` (node). `openKeyBiometricsInvokeOrigin(host)` returns it. Calls do not follow redirects. Each invocation's facts carry `audience`, the API origin. Requester text in the `biometrics` block must not contain control or format characters.
+  - `@tinycloud/bootstrap`: `BIOMETRICS.VOICEPRINT_ENROLL` is added. `VOICEPRINT_MIN_DIM` is now 64.
+
+  Details: TC-4603
+
+- 4f50b13: Reserve the `biometrics` space for voiceprint templates. `BIOMETRICS_SPACE` and `biometricsSpaceId(address, chainId)` (giving `tinycloud:pkh:eip155:<chainId>:<EIP-55 address>:biometrics`) name the space. It is not in `BOOTSTRAP_SPACE_NAMES` or any default bootstrap manifest, so ordinary sign-in never creates it; it is created only when an account explicitly enrolls. `BIOMETRICS_VOICEPRINT_KEY_PATH` (`biometrics/voiceprint/v1`) and `BIOMETRICS_VOICEPRINT_KV_KEY` (`biometrics/voiceprint/v1/active.json`) fix the encryption key path and storage key. `BIOMETRICS` defines match-only capabilities (`tinycloud.biometrics.voiceprint/match`, `tinycloud.biometrics.voiceprint/extract`), kept separate from the raw template read and decrypt actions (`BIOMETRICS_RAW_TEMPLATE_ACTIONS`: `tinycloud.kv/get`, `tinycloud.encryption/decrypt`). `VoiceprintTemplateRecord` and the strict validators `validateVoiceprintTemplateRecord` and `parseVoiceprintTemplateRecord` enforce the `tinycloud.biometrics.voiceprint/v1` record. They check that the embedding is base64 of exactly `dim` finite float32 values, that enrolled speech duration is positive, and that timestamps are valid RFC 3339 and correctly ordered. They reject unknown fields, including raw audio fields such as `raw_audio`, `audio_b64`, `wav` and `pcm`.
+
+  Details: TC-4603
+
+- 58b3cf1: Add biometric consent-link helpers. `buildBiometricMatchCapabilities(ownerAddress, chainId, options?)` builds match-only capability requests on `biometricsSpaceId(ownerAddress, chainId)` (default `tinycloud.biometrics.voiceprint/match`). It accepts only `BIOMETRICS_MATCH_ONLY_ACTIONS` and refuses raw KV and decrypt actions (`tinycloud.kv/get`, `list`, `put`, `del`, `tinycloud.encryption/decrypt`). Scope presets `this_meeting` (24h), `recurring_calls` (90d) and `annual_max` (365d) are exported as `BIOMETRIC_CONSENT_SCOPE_PRESETS`. A custom `durationSeconds` must be in `(0, 365 days]`. `createBiometricConsentLinkRequest(options)` builds the hosted OpenKey consent-link payload, and the `/a/<id>` URL when `openKeyBaseUrl` and `linkId` are given. The payload carries the requester DID, name and legal entity, the purpose (`voiceprint_peer_match` | `voiceprint_app_match`), the duration, an optional meeting ID and group name, the processing surface (`attested_tee` | `on_device`), and optional HTTPS callback and webhook URLs; plain HTTP is accepted only for localhost with `allowInsecureLocalhost`. `displayNameOnly`, `noAppInstall` and `biometricOnly` are always `true`. `parseBiometricConsentLinkCallback(input, options?)` validates the returned delegation callback. It refuses unknown fields and any template, embedding or audio field, and checks that `expiresAt` is in the future and within the requested duration.
+
+  Details: TC-4610
+
+- 6f48ac3: Space registry records can name the node that serves the space. `AccountSpace.host` holds the node's base URL as a bare origin (for example `https://node.tinycloud.xyz`). It is written to and read from the `host` field of `spaces/<spaceId>` records. `normalizeSpaceHost` and `isSpaceHost` from `@tinycloud/bootstrap` define a valid host: an `https` origin with no path, query, fragment or credentials, or a plain `http` origin on a loopback host for local development. Invalid values are dropped. Records without `host` were written before this field existed, and readers treat them as served by their configured default node.
+
+  Details: TC-4649
+
+### Patch Changes
+
+- Updated dependencies [84e1233]
+- Updated dependencies [644ee1f]
+- Updated dependencies [4294bc9]
+- Updated dependencies [4f50b13]
+- Updated dependencies [6f48ac3]
+  - @tinycloud/bootstrap@2.11.0
+  - @tinycloud/sdk-services@3.23.0
+
 ## 3.22.0
 
 ### Patch Changes

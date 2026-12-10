@@ -14,7 +14,12 @@
 // by hand — the wire shape it enforces exactly mirrors what OpenKey
 // emits and what `signInWithOpenKeyResult` accepts.
 
-import { publicJwk, type CapabilityPresentationEnvelopeV1 } from "@tinycloud/sdk-core";
+import {
+  publicJwk,
+  type BiometricsGrantRequestV1,
+  type BiometricsGrantResultV1,
+  type CapabilityPresentationEnvelopeV1,
+} from "@tinycloud/sdk-core";
 
 /**
  * Structural shape of the OpenKey SDK's `authorizeTinyCloud()` method.
@@ -66,6 +71,11 @@ export interface OpenKeyAuthorizeTinyCloud {
      * forwards it; 0.12.x ignores it.
      */
     expiryChangeable?: boolean;
+    /**
+     * Ask OpenKey, in the same approval, for a voiceprint biometrics grant to
+     * the session key. Sent only when the manifest has a `biometrics` block.
+     */
+    biometrics?: BiometricsGrantRequestV1;
   }, opts?: { mode?: "iframe" | "popup" | "redirect" }): Promise<{
     protocolVersion: 1;
     address: string;
@@ -78,6 +88,8 @@ export interface OpenKeyAuthorizeTinyCloud {
       path: string;
       actions: string[];
     }>;
+    /** The biometrics grant outcome; present only when the request carried `biometrics`. */
+    biometrics?: BiometricsGrantResultV1;
   }>;
 }
 
@@ -105,6 +117,12 @@ export interface OpenKeyBridgeInput {
    * carried this flag, and then uses the SIGNED expiry.
    */
   expiryChangeable?: boolean;
+  /**
+   * The validated biometrics grant request from the manifest's `biometrics`
+   * block (`durationSeconds` resolved). Present only when the manifest asks
+   * for biometrics; forwarded to OpenKey as `biometrics`.
+   */
+  biometrics?: BiometricsGrantRequestV1;
 }
 
 export type NodeUserAuthorizationAuthorizeFn = (
@@ -116,6 +134,7 @@ export type NodeUserAuthorizationAuthorizeFn = (
   signedMessage: string;
   selectedActionKeys: string[];
   permissions: Array<{ service: string; space: string; path: string; actions: string[] }>;
+  biometrics?: BiometricsGrantResultV1;
 }>;
 
 /**
@@ -157,6 +176,8 @@ export function wireOpenKeyAuthorize(
       presentation: input.presentation,
       // Sent only when true, so a request without it keeps its prior shape.
       ...(input.expiryChangeable === true ? { expiryChangeable: true } : {}),
+      // Sent only when the manifest asks for biometrics.
+      ...(input.biometrics !== undefined ? { biometrics: input.biometrics } : {}),
     }, opts);
     if (result.protocolVersion !== 1) {
       throw new Error(
@@ -185,6 +206,8 @@ export function wireOpenKeyAuthorize(
       signedMessage: result.signedMessage,
       selectedActionKeys: result.selectedActionKeys,
       permissions: result.permissions,
+      // Validated by NodeUserAuthorization after sign-in; a malformed value never fails the sign-in.
+      ...(result.biometrics !== undefined ? { biometrics: result.biometrics } : {}),
     };
   };
 }

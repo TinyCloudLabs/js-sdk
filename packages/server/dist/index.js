@@ -244,6 +244,67 @@ var NonceStore = class {
     }
   }
 };
+var SiwePolicyError = class extends ServerAuthError {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+};
+var NOT_BEFORE_SKEW_MS = 6e4;
+function resolveAllowedOrigins(origins) {
+  if (!Array.isArray(origins) || origins.length === 0) {
+    throw new TypeError("allowedOrigins is required: list the origins this server signs people in for");
+  }
+  return origins.map((origin) => {
+    let url;
+    try {
+      url = new URL(origin);
+    } catch {
+      throw new TypeError(`allowedOrigins entry is not a URL: ${JSON.stringify(origin)}`);
+    }
+    if (url.protocol !== "https:" && url.protocol !== "http:" || url.origin !== origin || url.host.includes("*")) {
+      throw new TypeError(
+        `allowedOrigins entry must be a bare http(s) origin like "https://host[:port]": ${JSON.stringify(origin)}`
+      );
+    }
+    return origin;
+  });
+}
+function singleField(lines, name) {
+  const found = lines.filter((line) => line.startsWith(`${name}: `));
+  if (found.length > 1) throw new SiwePolicyError("siwe_malformed", `SIWE message has more than one ${name}`);
+  return found[0]?.slice(name.length + 2);
+}
+function checkSiwePolicy(message, policy, now = Date.now()) {
+  const allowedOrigins = resolveAllowedOrigins(policy.allowedOrigins);
+  const lines = message.split("\n");
+  const domain = /^(\S+) wants you to sign in with your Ethereum account:$/.exec(lines[0] ?? "")?.[1]?.toLowerCase();
+  const origin = domain === void 0 ? void 0 : allowedOrigins.find((candidate) => new URL(candidate).host === domain);
+  if (origin === void 0) throw new SiwePolicyError("siwe_domain", "SIWE message is not for this service");
+  const uri = singleField(lines, "URI");
+  let uriOk = false;
+  if (uri !== void 0) {
+    try {
+      uriOk = new URL(uri).origin === origin;
+    } catch {
+      uriOk = false;
+    }
+  }
+  if (!uriOk) throw new SiwePolicyError("siwe_uri", "SIWE message is not for this service");
+  const expiration = singleField(lines, "Expiration Time");
+  if (expiration === void 0) throw new SiwePolicyError("siwe_expired", "SIWE message has no Expiration Time");
+  const expiresAt = Date.parse(expiration);
+  if (!Number.isFinite(expiresAt)) throw new SiwePolicyError("siwe_malformed", "SIWE Expiration Time is not a date");
+  if (now >= expiresAt) throw new SiwePolicyError("siwe_expired", "SIWE message has expired");
+  const notBefore = singleField(lines, "Not Before");
+  if (notBefore !== void 0) {
+    const notBeforeAt = Date.parse(notBefore);
+    if (!Number.isFinite(notBeforeAt)) throw new SiwePolicyError("siwe_malformed", "SIWE Not Before is not a date");
+    if (now + NOT_BEFORE_SKEW_MS < notBeforeAt) {
+      throw new SiwePolicyError("siwe_not_yet_valid", "SIWE message is not valid yet");
+    }
+  }
+}
 async function verifySiweMessage(message, signature) {
   const lines = message.split("\n");
   let claimed;
@@ -252,11 +313,10 @@ async function verifySiweMessage(message, signature) {
   } catch {
     throw new ServerAuthError("SIWE message is missing a valid address on line 2");
   }
-  const nonceMatch = message.match(/^Nonce: (.+)$/m);
-  if (!nonceMatch || nonceMatch[1] === void 0) {
+  const nonce = singleField(lines, "Nonce")?.trim();
+  if (!nonce) {
     throw new ServerAuthError("SIWE message is missing a Nonce line");
   }
-  const nonce = nonceMatch[1].trim();
   let recovered;
   try {
     recovered = await recoverMessageAddress({ message, signature });
@@ -296,11 +356,13 @@ function verifySessionToken(token, secret) {
 function createSiweSession(options) {
   const nonceStore = options.nonceStore ?? new NonceStore();
   const sessionTtlSeconds = options.sessionTtlSeconds ?? DEFAULT_SESSION_TTL_SECONDS;
+  const policy = { allowedOrigins: resolveAllowedOrigins(options.allowedOrigins) };
   return {
     issueNonce(address) {
       return nonceStore.issue(address);
     },
     async verify(message, signature) {
+      checkSiwePolicy(message, policy);
       const verified = await verifySiweMessage(message, signature);
       if (!nonceStore.validate(verified.address, verified.nonce)) {
         throw new ServerAuthError("nonce is invalid, expired, or already used");
@@ -346,6 +408,8 @@ function base64UrlDecode(value) {
 export {
   NonceStore,
   ServerAuthError,
+  SiwePolicyError,
+  checkSiwePolicy,
   createServerDelegateClient,
   createServerIdentity,
   createSiweSession,
@@ -356,6 +420,7 @@ export {
   parseEncryptedEnvelope,
   parseSecretPayload,
   readDelegatedSecret,
+  resolveAllowedOrigins,
   serverDidForPrivateKey,
   verifySessionToken,
   verifySiweMessage,

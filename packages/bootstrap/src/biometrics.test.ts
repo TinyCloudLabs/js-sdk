@@ -15,6 +15,7 @@ import {
   CAPABILITY_REGISTRY,
   ENCRYPTION,
   KV,
+  VOICEPRINT_MIN_DIM,
   VOICEPRINT_TEMPLATE_SCHEMA_V1,
   VoiceprintTemplateValidationError,
   biometricsSpaceId,
@@ -124,6 +125,12 @@ describe("biometrics capabilities", () => {
     expect(urns).not.toContain(BIOMETRICS.VOICEPRINT_MATCH);
     expect(urns).not.toContain(BIOMETRICS.VOICEPRINT_EXTRACT);
   });
+
+  test("enroll is a write-only action outside the match-only set", () => {
+    expect(BIOMETRICS.VOICEPRINT_ENROLL).toBe("tinycloud.biometrics.voiceprint/enroll");
+    expect(isBiometricsMatchOnlyAction(BIOMETRICS.VOICEPRINT_ENROLL)).toBe(false);
+    expect(isBiometricsRawTemplateAction(BIOMETRICS.VOICEPRINT_ENROLL)).toBe(false);
+  });
 });
 
 describe("voiceprint template validator", () => {
@@ -182,6 +189,14 @@ describe("voiceprint template validator", () => {
     expect(errorsOf(validRecord({ schema: "tinycloud.biometrics.voiceprint/v2" }))).toContain(
       `schema must be "${VOICEPRINT_TEMPLATE_SCHEMA_V1}"`,
     );
+  });
+
+  test("dim lower bound is 64", () => {
+    expect(VOICEPRINT_MIN_DIM).toBe(64);
+    const record = (dim: number) => validRecord({ dim, embedding_fp32_b64: embeddingB64(new Array(dim).fill(0.25)) });
+    expect(validateVoiceprintTemplateRecord(record(64)).ok).toBe(true);
+    expect(errorsOf(record(63))).toContain("dim must be an integer in [64, 4096]");
+    expect(errorsOf(record(1))).toContain("dim must be an integer in [64, 4096]");
   });
 
   test.each([0, -1, 1.5, Number.NaN, "192", 5000])("rejects dim %p", (dim) => {

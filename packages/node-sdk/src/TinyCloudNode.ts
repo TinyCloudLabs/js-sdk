@@ -245,6 +245,10 @@ import {
   type Result,
   endToEndNodeHost,
   sessionTouchesVault,
+  createBiometricsClient,
+  openKeyBiometricsInvokeOrigin,
+  type BiometricsClient,
+  type BiometricsGrant,
 } from "@tinycloud/sdk-core";
 import {
   parsePermissionHint,
@@ -941,6 +945,11 @@ export interface TinyCloudNodeConfig {
   tinycloudRegistryUrl?: string | null;
   /** Host hints for genuine no-entry onboarding. Never used for registered or unavailable owners. */
   tinycloudFallbackHosts?: string[] | null;
+  /**
+   * The OpenKey host the sign-in uses (default `https://openkey.so`). A biometrics grant is accepted, and the
+   * biometrics client calls its `invokeUrl`, only on this host's API origin (`https://api.openkey.so` by default).
+   */
+  openKeyHost?: string;
   /** Registry routing is always v2-first and fail-closed. */
   registryPolicy?: RegistryPolicy;
   /** `fail-closed` only: host for owners with no registry record. Default https://node.tinycloud.xyz; `null` refuses them with `NodeNotFoundError`. */
@@ -2438,6 +2447,7 @@ export class TinyCloudNode {
       tinycloudHosts: this.explicitHost ? [this.explicitHost] : undefined,
       tinycloudRegistryUrl: config.tinycloudRegistryUrl,
       tinycloudFallbackHosts: config.tinycloudFallbackHosts,
+      ...(config.openKeyHost === undefined ? {} : { openKeyHost: config.openKeyHost }),
       ...this.registryPolicyConfig(),
       autoDiscoverLocalNode: config.autoDiscoverLocalNode,
       localNodeUrl: config.localNodeUrl,
@@ -3290,6 +3300,35 @@ export class TinyCloudNode {
    */
   get session(): TinyCloudSession | undefined {
     return this.auth?.tinyCloudSession;
+  }
+
+  /**
+   * The voiceprint biometrics grant from the current OpenKey sign-in, when the
+   * manifest asked for `biometrics` and the user granted it. Undefined when
+   * declined or absent; never persisted (a restored session has none).
+   */
+  get biometricsGrant(): BiometricsGrant | undefined {
+    return this.auth?.biometricsGrant;
+  }
+
+  /**
+   * A biometrics client (enroll / match / status / revoke) that signs each
+   * request with the current session key. Uses {@link biometricsGrant} unless
+   * a grant (for example one the app saved earlier) is passed.
+   */
+  biometrics(grant?: BiometricsGrant): BiometricsClient {
+    const session = this.currentTinyCloudSession();
+    if (session === undefined) throw new Error("Not signed in. Call signIn() first.");
+    const held = grant ?? this.biometricsGrant;
+    if (held === undefined || held.status !== "granted") {
+      throw new Error("No biometrics grant. Ask for `biometrics` in the manifest and sign in with OpenKey.");
+    }
+    return createBiometricsClient({
+      grant: held,
+      session,
+      invoke: this.wasmBindings.invoke,
+      invokeOrigin: openKeyBiometricsInvokeOrigin(this.config.openKeyHost),
+    });
   }
 
   /**

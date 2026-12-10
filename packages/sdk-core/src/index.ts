@@ -1097,6 +1097,42 @@ export {
   type ResolvedBiometricConsentDuration,
 } from "./biometrics-consent-link";
 
+// Voiceprint biometrics grant at sign-in and the session-key biometrics client
+export {
+  BIOMETRICS_GRANT_ACTIONS,
+  BIOMETRICS_GRANT_DEFAULT_DURATION_SECONDS,
+  BIOMETRICS_GRANT_MAX_DURATION_SECONDS,
+  BIOMETRICS_GRANT_MAX_LEGAL_ENTITY_LENGTH,
+  BIOMETRICS_GRANT_MAX_TEXT_LENGTH,
+  BIOMETRICS_GRANT_MIN_DURATION_SECONDS,
+  BIOMETRICS_INVOKE_PATH,
+  BIOMETRICS_INVOKE_SERVICE,
+  BIOMETRICS_DEFAULT_OPENKEY_HOST,
+  BiometricsGrantValidationError,
+  BiometricsRequestError,
+  createBiometricsClient,
+  encodeFloat32Base64,
+  isBiometricPermissionEntry,
+  openKeyBiometricsInvokeOrigin,
+  parseBiometricsGrantResult,
+  parseBiometricsInvokeUrl,
+  splitManifestBiometrics,
+  validateManifestBiometrics,
+  type BiometricsClient,
+  type BiometricsClientOptions,
+  type BiometricsGrant,
+  type BiometricsGrantAction,
+  type BiometricsGrantErrorResult,
+  type BiometricsGrantRequestV1,
+  type BiometricsGrantResultV1,
+  type BiometricsOperation,
+  type ManifestBiometrics,
+  type ManifestBiometricsSplit,
+  type VoiceprintEmbeddingInput,
+  type VoiceprintEnrollTemplate,
+  type VoiceprintMatchProbe,
+} from "./biometrics-grant";
+
 // TinyCloud location registry helpers
 export {
   CloudLocationResolutionError,
