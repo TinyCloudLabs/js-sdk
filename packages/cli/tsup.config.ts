@@ -11,7 +11,6 @@ export default defineConfig({
   clean: true,
   sourcemap: true,
   splitting: false,
-  external: ["siwe"],
   // The replica engine and store ship inside the CLI; SQLite itself is the
   // runtime's built-in module, loaded on demand by `tc replica`.
   // Courier ships inside the CLI as `tc courier`, in its own lazy entry.

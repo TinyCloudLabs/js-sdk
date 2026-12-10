@@ -22,7 +22,7 @@ import {
   type ResourceTransport,
   type FetchResponse,
 } from "@tinycloud/sdk-services";
-import { generateNonce, SiweMessage } from "siwe";
+import { generateNonce, SiweMessage } from "@tinycloud/sdk-core";
 /**
  * TinyCloudNode - High-level API for Node.js users.
  *

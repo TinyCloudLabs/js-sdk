@@ -1,3 +1,6 @@
+import { secp256k1 } from "@noble/curves/secp256k1";
+import { keccak_256 } from "@noble/hashes/sha3";
+import { bytesToHex } from "@noble/hashes/utils";
 import { ISigner, Bytes } from "@tinycloud/sdk-core";
 import {
   signEthereumMessage,
@@ -54,27 +57,13 @@ export class PrivateKeySigner implements ISigner {
   }
 
   /**
-   * Derive Ethereum address from private key.
-   * Uses secp256k1 public key derivation via ethers.js.
+   * Derive the Ethereum address: keccak256 of the uncompressed secp256k1 public key (without its
+   * 0x04 prefix), last 20 bytes, EIP-55 checksummed. Throws for a key outside the curve order.
    */
   private deriveAddress(): string {
-    try {
-      // Derive public key from private key using secp256k1
-      const { keccak256 } = require("ethers/lib/utils");
-      const { SigningKey } = require("ethers/lib/utils");
-
-      const signingKey = new SigningKey("0x" + this.privateKeyHex);
-      const publicKey = signingKey.publicKey;
-      // Remove '0x04' prefix (uncompressed point indicator)
-      const pubKeyWithoutPrefix = publicKey.slice(4);
-      const hash = keccak256("0x" + pubKeyWithoutPrefix);
-      // Take last 20 bytes
-      const address = "0x" + hash.slice(-40);
-      return ensureEip55(address);
-    } catch {
-      // Fallback: use dummy address for testing
-      return "0x" + this.privateKeyHex.slice(0, 40);
-    }
+    const publicKey = secp256k1.getPublicKey(this.privateKeyHex, false);
+    const hash = keccak_256(publicKey.subarray(1));
+    return ensureEip55("0x" + bytesToHex(hash.subarray(12)));
   }
 
   /**

@@ -1,7 +1,7 @@
 import type { EventEmitter } from "events";
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils";
-import { SiweMessage } from "siwe";
+import { SiweMessage } from "@tinycloud/sdk-core";
 import {
   IUserAuthorization,
   ISigner,
