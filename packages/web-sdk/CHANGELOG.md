@@ -1,5 +1,25 @@
 # @tinycloudlabs/web-sdk
 
+## 3.24.0
+
+### Patch Changes
+
+- 6ce2532: The SDKs no longer load `siwe` or `ethers`. `SiweMessage` now comes from `@tinycloud/sdk-core`, which builds and parses messages with `@spruceid/siwe-parser` and verifies signatures with the noble code it already ships. Its messages are byte-identical to `siwe` 3.0.0's, and a test compares the two. `verify()` keeps the same options and error types. `sdk-core` also exports `generateNonce`.
+
+  Effect: importing `@tinycloud/sdk-core` or `@tinycloud/node-sdk` no longer pulls in ethers (about 170 ms of module loading in Node), the web-sdk bundle drops its ethers v5 copy (about 357 KB raw, 123 KB gzip), and node-sdk's dist roughly halves. `PrivateKeySigner` derives its address with noble, and an invalid private key now throws.
+
+  Details: TC-4653
+
+- 9d81d31: Vault crypto (AES-256-GCM, HKDF-SHA256, SHA-256, X25519, random bytes) now runs in JavaScript with the `@noble/*` libraries the SDK already ships, instead of the `vault_*` exports of the WASM module. The output bytes are the same; known-answer tests recorded from the WASM check this on Bun, Node, Chromium and WebKit. It also works on plain-http origins, where `crypto.subtle` is missing. Byte arguments must be `Uint8Array`s (a `Buffer` is one); other values throw. New export: `jsVaultFunctions`. This lets the next `tinycloud-sdk-wasm` release drop its vault code.
+
+  Details: TC-4656
+
+- Updated dependencies [6ce2532]
+- Updated dependencies [9d81d31]
+  - @tinycloud/sdk-core@3.24.0
+  - @tinycloud/node-sdk@3.24.0
+  - @tinycloud/replica@0.4.15
+
 ## 3.23.0
 
 ### Minor Changes
