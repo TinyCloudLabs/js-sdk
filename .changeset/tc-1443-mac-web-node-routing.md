@@ -3,6 +3,7 @@
 "@tinycloud/sdk-services": minor
 "@tinycloud/node-sdk": minor
 "@tinycloud/web-sdk": minor
+"@tinycloud/operations": patch
 ---
 
 Align local-node defaults and fail-closed personal-node routing for web and desktop apps:
