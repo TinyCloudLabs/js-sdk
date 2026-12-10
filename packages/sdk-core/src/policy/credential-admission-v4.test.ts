@@ -232,6 +232,28 @@ describe("TC-500 policy presentation v4", () => {
         expect(authorizationVerdictOf(error)).toBe(verdict);
       }
     }
+    // A local Node may serve plain HTTP on loopback; any other origin must be HTTPS.
+    for (const [nodeOrigin, reached] of [
+      ["http://127.0.0.1:9000", true],
+      ["http://localhost:8000", true],
+      ["http://node.example", false],
+    ] as const) {
+      const routes: string[] = [];
+      const fetch = (async (input: string | URL) => {
+        routes.push(String(input));
+        return new Response("Forbidden", { status: 403 });
+      }) as typeof globalThis.fetch;
+      const error: unknown = await admitPolicyCredentialV3({
+        ...base, nodeOrigin, fetch, accountAuthorizationCid: "bafy-account", credentialSpaceId: "credentials",
+        credentialSpaceOwnerDid: holderDid,
+      }).catch((failure: unknown) => failure);
+      expect(error).toBeInstanceOf(Error);
+      if (reached) expect(routes[0]?.startsWith(`${nodeOrigin}/`)).toBe(true);
+      else {
+        expect(routes).toHaveLength(0);
+        expect((error as Error).message).toBe("policy node origin is invalid");
+      }
+    }
   });
 
 });

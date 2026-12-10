@@ -95,9 +95,63 @@ async function orgCredential(input: { seed: Uint8Array; issuerDid: string; kid: 
   };
 }
 
+/**
+ * A member account. Its sign-in covers its own `credentials` space (kv on
+ * `v1/`): the Node admits a credential only for the account whose root
+ * authorization controls the space the credential is kept in.
+ */
 async function signedIn(): Promise<TinyCloudNode> {
-  const node = new TinyCloudNode({ ...config, signer: new PrivateKeySigner(Wallet.createRandom().privateKey.slice(2)) });
+  const node = new TinyCloudNode({
+    ...config,
+    signer: new PrivateKeySigner(Wallet.createRandom().privateKey.slice(2)),
+    manifest: {
+      app_id: "xyz.tinycloud.team-space-live",
+      name: "team space live test",
+      space: "default",
+      prefix: "",
+      defaults: false,
+      includePublicSpace: false,
+      permissions: [
+        { service: "tinycloud.capabilities", path: "", skipPrefix: true, actions: ["tinycloud.capabilities/read"] },
+        { service: "tinycloud.kv", path: "", skipPrefix: true, actions: ["tinycloud.kv/get", "tinycloud.kv/put", "tinycloud.kv/list", "tinycloud.kv/metadata"] },
+        { service: "tinycloud.kv", space: "credentials", path: "v1/", skipPrefix: true, actions: ["tinycloud.kv/get", "tinycloud.kv/put", "tinycloud.kv/list", "tinycloud.kv/metadata"] },
+      ],
+    },
+  });
   await node.signIn();
+  return node;
+}
+
+/**
+ * A team-space admin: full kv on `space`, plus decrypt on its own default
+ * network's `share/` prefix (the team key is a named key there, and a policy
+ * owner must hold every capability its ceiling grants). Its default
+ * encryption network exists, as account setup leaves it.
+ */
+async function signedInOwner(space: string): Promise<TinyCloudNode> {
+  const wallet = Wallet.createRandom();
+  const network = `urn:tinycloud:encryption:did:pkh:eip155:1:${wallet.address}:default`;
+  const node = new TinyCloudNode({
+    ...config,
+    signer: new PrivateKeySigner(wallet.privateKey.slice(2)),
+    manifest: {
+      app_id: "xyz.tinycloud.team-space-live",
+      name: "team space live test",
+      space,
+      prefix: "",
+      defaults: false,
+      includePublicSpace: false,
+      permissions: [
+        { service: "tinycloud.capabilities", path: "", skipPrefix: true, actions: ["tinycloud.capabilities/read"] },
+        { service: "tinycloud.kv", path: "", skipPrefix: true, actions: ["tinycloud.kv/get", "tinycloud.kv/put", "tinycloud.kv/del", "tinycloud.kv/list", "tinycloud.kv/metadata"] },
+        { service: "tinycloud.encryption", path: `${network}/share/`, skipPrefix: true, actions: ["tinycloud.encryption/decrypt"] },
+        { service: "tinycloud.encryption", path: network, skipPrefix: true, actions: ["tinycloud.encryption/network.create"] },
+      ],
+    },
+  });
+  await node.signIn();
+  expect(node.getDefaultEncryptionNetworkId()).toBe(network);
+  await node.ensureEncryptionNetwork(network);
   return node;
 }
 
@@ -124,7 +178,7 @@ describe.skipIf(issuerFile === undefined)("team space (live)", () => {
   beforeAll(checkServerHealth);
 
   test("the admin creates a team space naming the org issuer", async () => {
-    admin = await signedIn();
+    admin = await signedInOwner("team");
     teamSpace = await admin.createTeamSpace({ name: "team", org: { issuerDid: issuer.did, descriptorDigests: { paid: PAID, free: FREE } } });
     expect(teamSpace.sharedResource).toBe(`${teamSpace.spaceId}/kv/shared`);
     expect(teamSpace.policy.credentialRequirement.issuerDid).toBe(issuer.did);
@@ -142,9 +196,9 @@ describe.skipIf(issuerFile === undefined)("team space (live)", () => {
     expect(aliceIn.writerFolder).not.toBe(bobIn.writerFolder);
 
     const put = await aliceIn.kv.put(`${aliceIn.writerFolder}/hello.txt`, "hello from alice");
-    expect(put.ok).toBe(true);
+    expect(put).toMatchObject({ ok: true });
     const got = await aliceIn.kv.get<string>(`${aliceIn.writerFolder}/hello.txt`);
-    expect(got.ok).toBe(true);
+    expect(got).toMatchObject({ ok: true });
     if (got.ok) expect(got.data.data).toBe("hello from alice");
     expect((await bobIn.kv.put(`${bobIn.writerFolder}/hello.txt`, "hello from bob")).ok).toBe(true);
   });

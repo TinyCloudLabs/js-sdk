@@ -284,14 +284,11 @@ import {
   wholeSecondExpiry,
 } from "./delegateToHelpers";
 import { NodeSecretsService } from "./NodeSecretsService";
-import {
-  createTeamSpace as createTeamSpaceFor,
-  grantCredentialAccess as grantCredentialAccessFor,
-  joinTeamSpace as joinTeamSpaceFor,
-  type CreateTeamSpaceInput,
-  type GrantCredentialAccessInput,
-  type JoinTeamSpaceInput,
-  type TeamSpaceMembership,
+import type {
+  CreateTeamSpaceInput,
+  GrantCredentialAccessInput,
+  JoinTeamSpaceInput,
+  TeamSpaceMembership,
 } from "./team-space";
 import type { CredentialAccessGrant, TeamSpace } from "@tinycloud/sdk-core";
 
@@ -1227,6 +1224,22 @@ interface RuntimePermissionOperation {
   action: string;
   /** Exact signed ReCap attenuation for this action, if any. */
   caveats?: Record<string, unknown>[];
+}
+
+/**
+ * A grant signed with one prefix selector (`xyz.tinycloud.resource/selector`,
+ * kind `prefix`, as a Policy/v3 writer-prefix or prefix capability carries)
+ * covers its path and everything below it, though the path has no trailing `/`.
+ */
+function grantedPrefixSelector(granted: RuntimePermissionOperation): boolean {
+  const caveat = granted.caveats?.length === 1 ? granted.caveats[0] : undefined;
+  return caveat?.type === "xyz.tinycloud.resource/selector" && caveat.kind === "prefix";
+}
+
+/** `path` itself or a path below it, on a segment boundary. */
+function pathSegmentContains(path: string, requested: string): boolean {
+  const base = path.replace(/\/+$/, "");
+  return base !== "" && (requested === base || requested.startsWith(`${base}/`));
 }
 
 
@@ -6316,7 +6329,8 @@ export class TinyCloudNode {
    * account's node. Holders join with the returned grant; nothing is sent to them.
    */
   async grantCredentialAccess(input: GrantCredentialAccessInput): Promise<CredentialAccessGrant> {
-    return grantCredentialAccessFor(this, input);
+    const { grantCredentialAccess } = await import("./team-space.js");
+    return grantCredentialAccess(this, input);
   }
 
   /**
@@ -6325,16 +6339,22 @@ export class TinyCloudNode {
    * through ownership. Hand the returned handle to members; they call `joinTeamSpace`.
    */
   async createTeamSpace(input: CreateTeamSpaceInput): Promise<TeamSpace> {
-    return createTeamSpaceFor(this, input);
+    const { createTeamSpace } = await import("./team-space.js");
+    return createTeamSpace(this, input);
   }
 
   /**
    * Join a team space with this account's org-membership credential. One admission grants
-   * read on `shared/`, write on `shared/<this account's address>/` and the team-space key,
-   * and installs the session so `kvForSpace(teamSpace.spaceId)` uses it.
+   * read on `shared/`, write on `shared/<this account's address>/` and the team-space key.
+   * The membership's `kv` signs with that session. The sign-in must cover this account's
+   * `credentials` space (kv on `v1/`, or hosting it): the Node admits a credential only for
+   * the account whose root authorization controls the space it is kept in.
    */
   async joinTeamSpace(input: JoinTeamSpaceInput): Promise<TeamSpaceMembership> {
-    return joinTeamSpaceFor(this, input);
+    const jwk = (this.currentTinyCloudSession() ?? this._activeServiceSession)?.jwk as { d?: unknown } | undefined;
+    if (typeof jwk?.d !== "string") throw new Error("Not signed in. Call signIn() first.");
+    const { joinTeamSpace } = await import("./team-space.js");
+    return joinTeamSpace(this, input, { sessionPrivateKey: base64UrlDecode(jwk.d) });
   }
 
   /** Author a proofless Policy/v3 owner root with the authenticated holder key. */
@@ -10257,7 +10277,8 @@ export class TinyCloudNode {
     return granted.spaceId !== undefined &&
       requested.spaceId !== undefined &&
       this.spaceIdsEqual(granted.spaceId, requested.spaceId) &&
-      this.pathContains(granted.path, requested.path);
+      (this.pathContains(granted.path, requested.path) ||
+        (grantedPrefixSelector(granted) && pathSegmentContains(granted.path, requested.path)));
   }
 
   // Space IDs are `tinycloud:pkh:eip155:<chain>:<0xADDR>:<name>`. Compare

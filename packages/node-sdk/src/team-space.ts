@@ -12,7 +12,12 @@ import {
   type CredentialAccessGrant,
   type CredentialRequirement,
   type IKVService,
+  type InvokeFunction,
+  KVService,
+  parsePolicySessionUcan,
   type PolicySessionUcanV1,
+  ServiceContext,
+  type ServiceSession,
   type RegisterPolicyV3Input,
   type RegisterPolicyV3Receipt,
   type TeamSpace,
@@ -20,6 +25,7 @@ import {
   type UnifiedPolicyCapability,
   type VerifiedCredential,
 } from "@tinycloud/sdk-core";
+import { createCompactPolicyInvocation } from "@tinycloud/sdk-core/policy";
 import { encryptAddressedShareContent, planPathBoundShare, wrappedKeyDigestHex } from "@tinycloud/share-sdk";
 import type { NamedKeyClient } from "./encryption-keys";
 import { activateCompactRuntimeDelegation, type ValidatedRuntimeDelegation } from "./delegation";
@@ -81,8 +87,14 @@ export interface TeamSpaceMembership {
   readonly delegation: ValidatedRuntimeDelegation;
   /** `shared/<0x EIP-55 address>`: the folder this member writes. */
   readonly writerFolder: string;
-  /** KV of the team space: read anything under `shared/`, write under `writerFolder`. */
+  /** KV of the team space, signed with the membership session: read anything under `shared/`, write under `writerFolder`. */
   readonly kv: IKVService;
+}
+
+/** What `joinTeamSpace` needs from the caller's session beyond {@link TeamSpaceHost}. */
+export interface TeamSpaceJoinSigner {
+  /** The Ed25519 private key of the session key the membership session is issued to. */
+  readonly sessionPrivateKey: Uint8Array;
 }
 
 /** The parts of TinyCloudNode the team-space flows use. */
@@ -213,7 +225,11 @@ export async function createTeamSpace(host: TeamSpaceHost, input: CreateTeamSpac
   });
 }
 
-export async function joinTeamSpace(host: TeamSpaceHost & Parameters<typeof activateCompactRuntimeDelegation>[0], input: JoinTeamSpaceInput): Promise<TeamSpaceMembership> {
+export async function joinTeamSpace(
+  host: TeamSpaceHost & Parameters<typeof activateCompactRuntimeDelegation>[0],
+  input: JoinTeamSpaceInput,
+  signer: TeamSpaceJoinSigner,
+): Promise<TeamSpaceMembership> {
   const teamSpace = validateTeamSpace(input.teamSpace);
   const accountDid = host.did;
   const writer = teamSpaceWriterAddress(accountDid);
@@ -260,6 +276,78 @@ export async function joinTeamSpace(host: TeamSpaceHost & Parameters<typeof acti
     session: admission.session,
     delegation,
     writerFolder: `shared/${writer}`,
-    kv: host.kvForSpace(teamSpace.spaceId),
+    kv: membershipKv({
+      origin: teamSpace.nodeOrigin,
+      spaceId: teamSpace.spaceId,
+      authorization: admission.session.authorization,
+      cid: admission.session.cid,
+      recipientDid: host.credentialHolderDid,
+      privateKey: signer.sessionPrivateKey,
+      ...(input.fetch === undefined ? {} : { fetch: input.fetch }),
+    }),
   });
+}
+
+/**
+ * KV over a Policy/v3 membership session. Each request is a 60-second
+ * invocation proven by the session, naming the exact key it touches under the
+ * session's `shared/` (read) or writer-folder (write) grant, under that
+ * grant's own caveat.
+ */
+function membershipKv(input: {
+  readonly origin: string;
+  readonly spaceId: string;
+  readonly authorization: string;
+  readonly cid: string;
+  readonly recipientDid: string;
+  readonly privateKey: Uint8Array;
+  readonly fetch?: typeof globalThis.fetch;
+}): IKVService {
+  const session = parsePolicySessionUcan(input.authorization);
+  if (session.cid !== input.cid) throw new Error("team space session does not match its CID");
+  const invoke: InvokeFunction = (_session, service, path, action, facts) => {
+    const serviceName = service.replace(/^tinycloud\./, "");
+    if (serviceName !== "kv") throw new Error(`team space session does not grant ${service}`);
+    const cleanPath = path.replace(/^\/+/, "").replace(/\/+$/, "");
+    const authority = Object.entries(session.att).find(([resource, abilities]) => {
+      const marker = resource.indexOf("/kv/");
+      if (marker < 1 || resource.slice(0, marker) !== input.spaceId || !(action in abilities)) return false;
+      const granted = resource.slice(marker + 4);
+      const prefix = (abilities[action] ?? []).some((caveat) =>
+        typeof caveat === "object" && caveat !== null && (caveat as { kind?: unknown }).kind === "prefix");
+      return cleanPath === granted || (prefix && cleanPath.startsWith(`${granted}/`));
+    });
+    if (authority === undefined) throw new Error(`team space session does not grant ${action} on ${cleanPath}`);
+    const resource = `${input.spaceId}/kv/${cleanPath}`;
+    const invocation = createCompactPolicyInvocation({
+      sessionAuthorization: input.authorization,
+      sessionCid: input.cid,
+      recipientDid: input.recipientDid,
+      audienceDid: String(session.fact.nodeAudience),
+      resource,
+      action,
+      // The Node requires the session's own caveat, byte for byte.
+      caveat: (authority[1][action]?.[0] ?? {}) as Readonly<Record<string, unknown>>,
+      ...(facts?.length === 1 ? { facts: facts[0] as Readonly<Record<string, unknown>> } : {}),
+      privateKey: input.privateKey,
+    });
+    return { Authorization: invocation.authorization };
+  };
+  const serviceSession: ServiceSession = {
+    delegationHeader: { Authorization: input.authorization },
+    delegationCid: input.cid,
+    spaceId: input.spaceId,
+    verificationMethod: input.recipientDid,
+    jwk: {},
+  };
+  const context = new ServiceContext({
+    hosts: [input.origin],
+    session: serviceSession,
+    invoke,
+    ...(input.fetch === undefined ? {} : { fetch: input.fetch }),
+  });
+  const kv = new KVService({ prefix: "" });
+  context.registerService("kv", kv);
+  kv.initialize(context);
+  return kv;
 }

@@ -3493,3 +3493,27 @@ describe("TinyCloudNode per-entry permission coverage (TC-1781)", () => {
     expect(grant).not.toHaveBeenCalled();
   });
 });
+
+describe("TinyCloudNode prefix-selector grants", () => {
+  test("a prefix-selector grant covers its folder and what is below it, on a segment boundary", () => {
+    const node = new TinyCloudNode({ host: "http://127.0.0.1:1", wasmBindings: new NodeWasmBindings() });
+    const covers = (node as unknown as {
+      operationCovers: (granted: Record<string, unknown>, requested: Record<string, unknown>) => boolean;
+    }).operationCovers.bind(node);
+    const spaceId = "tinycloud:pkh:eip155:1:0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:team";
+    const folder = "shared/0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359";
+    const prefix = {
+      spaceId, service: "kv", path: folder, action: "tinycloud.kv/put",
+      caveats: [{ kind: "prefix", type: "xyz.tinycloud.resource/selector", value: `${spaceId}/kv/${folder}` }],
+    };
+    const request = (path: string) => ({ spaceId, service: "kv", path, action: "tinycloud.kv/put" });
+    expect(covers(prefix, request(`${folder}/hello.txt`))).toBe(true);
+    expect(covers(prefix, request(`${folder}/a/b.txt`))).toBe(true);
+    expect(covers(prefix, request(folder))).toBe(true);
+    expect(covers(prefix, request(`${folder}0/hello.txt`))).toBe(false);
+    expect(covers(prefix, request("shared/other.txt"))).toBe(false);
+    // Without the prefix selector the same path is exact.
+    const exact = { ...prefix, caveats: [{ ...prefix.caveats[0], kind: "exact" }] };
+    expect(covers(exact, request(`${folder}/hello.txt`))).toBe(false);
+  });
+});

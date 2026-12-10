@@ -162,6 +162,9 @@ function nonEmpty(value: unknown, label: string): string {
   return value;
 }
 
+/** Loopback hosts a local Node may serve plain HTTP on (the credential never leaves the machine). */
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
 function policyNodeOrigin(value: string): string {
   let url: URL;
   try {
@@ -170,7 +173,8 @@ function policyNodeOrigin(value: string): string {
     throw new Error("policy node origin is invalid");
   }
   if (
-    url.protocol !== "https:" ||
+    (url.protocol !== "https:" &&
+      !(url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname))) ||
     url.username !== "" ||
     url.password !== "" ||
     url.pathname !== "/" ||
