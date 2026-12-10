@@ -248,7 +248,8 @@ export async function publishSpacesToRegistry(
       sequenceStore: sequences,
       onPrepared: async (payload, current) => {
         preparedPayload = payload;
-        if (!shouldOutputJson()) preview(payload, current, input.yes === true || isOpenKey);
+        // The review goes to stderr, so it is shown with --json too; stdout carries only the JSON result.
+        preview(payload, current, input.yes === true || isOpenKey);
         previewShown = true;
         if (isOpenKey || input.yes) return true;
         const terminal = createInterface({ input: process.stdin, output: process.stderr });
@@ -259,7 +260,7 @@ export async function publishSpacesToRegistry(
         } finally { terminal.close(); }
       },
     });
-    if (!previewShown && !shouldOutputJson()) preview(record, record, true);
+    if (!previewShown) preview(record, record, true);
     if (openKeyOutcome.current) {
       await openKeyOutcome.current.clearPending();
       await openKeyOutcome.current.acknowledge();

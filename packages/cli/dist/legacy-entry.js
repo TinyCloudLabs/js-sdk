@@ -50772,7 +50772,7 @@ __export(onboarding_handoff_exports, {
 });
 import { createHash as createHash5 } from "crypto";
 import { extractSiweExpiration as extractSiweExpiration2 } from "@tinycloud/node-sdk";
-import { makePkhSpaceId as makePkhSpaceId2, pkhDid, principalDid, TERMINAL_DELEGATION_FACT as TERMINAL_DELEGATION_FACT2 } from "@tinycloud/sdk-core";
+import { BOOTSTRAP_SPACE_NAMES, makePkhSpaceId as makePkhSpaceId2, pkhDid, principalDid, TERMINAL_DELEGATION_FACT as TERMINAL_DELEGATION_FACT2 } from "@tinycloud/sdk-core";
 function sha256Hex2(text2) {
   return createHash5("sha256").update(text2).digest("hex");
 }
@@ -50902,7 +50902,7 @@ var init_onboarding_handoff = __esm({
     init_scoped_login();
     RECORD_PREFIX = "xyz.tinycloud.one/handoff/v1/";
     APPS_PREFIX = "applications/";
-    BUILTIN_APPS = new Set(["default", "applications", "account", "secrets", "public", "agents"].map((name) => `xyz.tinycloud.${name}`));
+    BUILTIN_APPS = new Set(BOOTSTRAP_SPACE_NAMES.map((name) => `xyz.tinycloud.${name}`));
     IDENTITY_LABELS = { agent: "TinyCloud agent", machinePrefix: "Computer " };
     HANDOFF_URL_PREFIX = "https://tinycloud.one/handoff#tch1";
     LINK_MAX_LENGTH = 1800;
@@ -59535,7 +59535,7 @@ async function publishSpacesToRegistry(input) {
       sequenceStore: sequences,
       onPrepared: async (payload, current2) => {
         preparedPayload = payload;
-        if (!shouldOutputJson()) preview(payload, current2, input.yes === true || isOpenKey);
+        preview(payload, current2, input.yes === true || isOpenKey);
         previewShown = true;
         if (isOpenKey || input.yes) return true;
         const terminal = createInterface6({ input: process.stdin, output: process.stderr });
@@ -59548,7 +59548,7 @@ async function publishSpacesToRegistry(input) {
         }
       }
     });
-    if (!previewShown && !shouldOutputJson()) preview(record5, record5, true);
+    if (!previewShown) preview(record5, record5, true);
     if (openKeyOutcome.current) {
       await openKeyOutcome.current.clearPending();
       await openKeyOutcome.current.acknowledge();
