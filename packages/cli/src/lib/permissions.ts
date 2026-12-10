@@ -13,7 +13,6 @@ import {
   authRequestsPath as sharedAuthRequestsPath,
   profilePath,
   profileStoreMetadataPath,
-  readAdditionalDelegations,
   readAuthRequests,
   refuseWriteToDeletedProfile,
   updateProfileStore,
@@ -22,11 +21,15 @@ import {
   writeJsonAtomic,
 } from "@tinycloud/operations/state";
 import {
+  applyPrefix,
   ENCRYPTION_MANIFEST_SPACE,
   ENCRYPTION_PERMISSION_SERVICE,
   expandActionShortNames,
+  expandPermissionEntry,
+  ManifestValidationError,
   resolveManifest,
 } from "../../../sdk-core/src/manifest.js";
+import { secretKeyResourceForVaultPath } from "./secret-keys.js";
 import { isCapabilitySubset } from "../../../sdk-core/src/capabilities.js";
 import {
   type AuthRequestArtifact,
@@ -40,7 +43,13 @@ import { ProfileManager } from "../config/profiles.js";
 import { CLIError } from "../output/errors.js";
 import { ExitCode } from "../config/constants.js";
 import { resolveSpaceUri } from "./space.js";
-import { deviceRefusal, deviceRefusalMessage, isDeviceDefaultDecrypt, isRawEncryptionPermission, isSharePublishingPrefixDecrypt } from "./raw-encryption.js";
+import { deviceRefusal, deviceRefusalMessage, isDeviceDefaultDecrypt, isRawEncryptionPermission, isSecretsKeyResource, isSharePublishingPrefixDecrypt } from "./raw-encryption.js";
+import {
+  compactPermission,
+  loadAdditionalDelegations,
+  permissionsFromDelegation,
+  type StoredAdditionalDelegation,
+} from "./permission-format.js";
 import { canonicalOwnerDid } from "./owner-did.js";
 import { assertNoCaveatLimits } from "./caveat-refusal.js";
 import { SHARE_PUBLISHING_MANIFEST, SHARE_PUBLISHING_MANIFEST_REF } from "../share/publishing-manifest.js";
@@ -50,8 +59,13 @@ import {
   type ProfileConfig,
 } from "../config/types.js";
 
-export { isPermissionRequestArtifact };
-export type { PermissionRequestArtifact };
+export {
+  compactPermission,
+  isPermissionRequestArtifact,
+  loadAdditionalDelegations,
+  permissionsFromDelegation,
+};
+export type { PermissionRequestArtifact, StoredAdditionalDelegation };
 
 /**
  * The public node-sdk request transport deliberately has fewer fields than
@@ -73,17 +87,6 @@ function isNodeSdkAuthRequestArtifact(value: unknown): value is AuthRequestArtif
     candidate.version === 1 &&
     typeof candidate.requestId === "string" &&
     Array.isArray(candidate.requested);
-}
-
-/**
- * Stored shape for a runtime delegation appended to a profile.
- * `permissions` mirrors the request that produced this delegation so
- * `tc auth caps` can surface the originally-asked-for entries even after
- * the delegation has been baked into a recap.
- */
-export interface StoredAdditionalDelegation {
-  delegation: PortableDelegation;
-  permissions: PermissionEntry[];
 }
 
 export interface GrantHistoryEntry {
@@ -145,12 +148,6 @@ export function createPermissionRequestArtifact(params: {
 function didWithoutFragment(did: string): string {
   const fragment = did.indexOf("#");
   return fragment === -1 ? did : did.slice(0, fragment);
-}
-
-export async function loadAdditionalDelegations(
-  profile: string,
-): Promise<StoredAdditionalDelegation[]> {
-  return readAdditionalDelegations<StoredAdditionalDelegation>(profile);
 }
 
 export async function loadLocalGrantArtifacts(profile: string): Promise<LocalGrantArtifact[]> {
@@ -468,6 +465,12 @@ export async function loadPermissionRequest(
   return resolvePermissionSpaces(raw.permissions, profile, options);
 }
 
+/** Whether a manifest (file, `base64:` or a built-in ref) declares a `secrets` block. */
+export async function manifestDeclaresSecrets(source: string): Promise<boolean> {
+  const manifest = JSON.parse(await loadManifestText(source)) as Record<string, unknown>;
+  return manifest.secrets !== undefined;
+}
+
 export async function loadManifestPermissions(
   source: string,
   profile: string,
@@ -477,10 +480,20 @@ export async function loadManifestPermissions(
     ownerDid?: string;
     /** Reject device-ineligible secrets before an owner network is resolved. */
     device?: boolean;
+    /**
+     * The manifest's `secrets` block (its vault reads and their decrypt): `include` (default) with the rest, `exclude`
+     * to leave it out, as `auth login --manifest` does so one secret never turns renewal off for the whole sign-in, or
+     * `only` for just that block (`auth request --secrets-only`). Encryption entries in `permissions` are not secrets.
+     */
+    secrets?: "include" | "exclude" | "only";
   } = {},
 ): Promise<PermissionEntry[]> {
   const raw = await loadManifestText(source);
   const manifest = JSON.parse(raw) as Record<string, unknown>;
+  const secrets = options.secrets ?? "include";
+  if (secrets === "only" && manifest.secrets === undefined) {
+    throw new CLIError("NO_MANIFEST_SECRETS", "This manifest declares no secrets to request.", ExitCode.USAGE_ERROR);
+  }
   // OpenKey's device sign-in refuses encryption grants, so the built-in Share publishing manifest goes through it
   // without its default-key decrypt entry. A paste sign-in keeps the entry.
   if (options.device && source === SHARE_PUBLISHING_MANIFEST_REF && Array.isArray(manifest.permissions)) {
@@ -491,27 +504,34 @@ export async function loadManifestPermissions(
   // Checked on the manifest as written, before resolution rewrites its entries.
   if (Array.isArray(manifest.permissions)) assertNoCaveatLimits(manifest.permissions);
   if (options.device && typeof manifest.app_id === "string") {
-    const refused = manifest.secrets !== undefined || manifest.space === "secrets" ||
+    const refused = (manifest.secrets !== undefined && secrets !== "exclude") || manifest.space === "secrets" ||
         (typeof manifest.space === "string" && manifest.space.endsWith(":secrets"))
       ? "secrets"
       : deviceRefusal(appManifestEntries(manifest));
     if (refused !== undefined) {
-      throw new CLIError("DEVICE_AUTH_UNSUPPORTED_SCOPE", deviceRefusalMessage(refused, "this manifest", DEVICE_MANIFEST_NEXT), ExitCode.USAGE_ERROR);
+      throw new CLIError("DEVICE_AUTH_UNSUPPORTED_SCOPE", deviceRefusalMessage(refused, DEVICE_MANIFEST_NEXT), ExitCode.USAGE_ERROR);
     }
   }
 
   if (typeof manifest.id === "string") {
     const resolved = resolveManifest(manifest as Parameters<typeof resolveManifest>[0]);
-    const refused = options.device ? deviceRefusal(resolved.resources) : undefined;
-    if (refused !== undefined) {
-      throw new CLIError("DEVICE_AUTH_UNSUPPORTED_SCOPE", deviceRefusalMessage(refused, "this manifest", DEVICE_MANIFEST_NEXT), ExitCode.USAGE_ERROR);
+    let resources = resolved.resources;
+    if (secrets !== "include" && manifest.secrets !== undefined) {
+      const { secrets: _secrets, ...rest } = manifest;
+      const general = resolveManifest(rest as unknown as Parameters<typeof resolveManifest>[0]).resources;
+      const generalKeys = new Set(general.map((entry) => JSON.stringify(entry)));
+      resources = secrets === "exclude" ? general : resources.filter((entry) => !generalKeys.has(JSON.stringify(entry)));
     }
-    return resolvePermissionSpaces(resolved.resources, profile, options);
+    const refused = options.device ? deviceRefusal(resources) : undefined;
+    if (refused !== undefined) {
+      throw new CLIError("DEVICE_AUTH_UNSUPPORTED_SCOPE", deviceRefusalMessage(refused, DEVICE_MANIFEST_NEXT), ExitCode.USAGE_ERROR);
+    }
+    return resolvePermissionSpaces(resources, profile, options);
   }
 
   if (typeof manifest.app_id === "string") {
-    const permissions = appManifestEntries(manifest);
-    permissions.push(...await secretPermissionsFromAppManifest(manifest, profile, options.ownerDid));
+    const permissions = secrets === "only" ? [] : appManifestEntries(manifest);
+    if (secrets !== "exclude") permissions.push(...await secretPermissionsFromAppManifest(manifest, profile, options.ownerDid));
     return resolvePermissionSpaces(permissions, profile, options);
   }
 
@@ -532,6 +552,20 @@ function appManifestEntries(manifest: Record<string, unknown>): PermissionEntry[
 }
 
 /**
+ * The path an app-manifest permission is requested at: `<app id>/<path>`, the SDK's rule (sdk-core `applyPrefix`), unless
+ * `skipPrefix` or an encryption entry (a network, never a path under the app). `tinycloud manifest resolve` shows this
+ * same path, so what it prints is what the sign-in asks for.
+ */
+export function appManifestPath(entry: { service: string; path?: string; skipPrefix?: boolean }, appId: string): string {
+  const skip = entry.skipPrefix === true || normalizeService(entry.service) === ENCRYPTION_PERMISSION_SERVICE;
+  if (!skip && appId === "") {
+    // applyPrefix leaves a path unprefixed under an empty prefix, which would ask for it outside the app's folder.
+    throw new CLIError("INVALID_MANIFEST", "Manifest app_id must not be empty.", ExitCode.USAGE_ERROR);
+  }
+  return applyPrefix(appId, entry.path ?? "", skip);
+}
+
+/**
  * One app-manifest permission as it will be requested. Paths get the app prefix unless `skipPrefix`. An encryption
  * entry names a network, not a path in a space, so the prefix never applies (as in sdk-core resolveManifest), and its
  * network is its own `space`, else the manifest's. The device check and the login resolve the same entry.
@@ -543,17 +577,35 @@ function appManifestEntry(entry: Record<string, unknown>, manifest: Record<strin
   // A raw encryption network URN is owner-scoped, not a path in the
   // manifest's space (sdk-core resolveManifest keeps it the same way).
   if (isRawEncryptionPermission({ service, path })) {
-    return { service, space: ENCRYPTION_MANIFEST_SPACE, path, actions };
+    return { service, space: ENCRYPTION_MANIFEST_SPACE, ...rawEncryptionEntry(path, actions) };
   }
   const encryption = service === ENCRYPTION_PERMISSION_SERVICE;
   const ownSpace = encryption && typeof entry.space === "string" ? entry.space : undefined;
   return {
     service,
     space: ownSpace ?? String(manifest.space ?? "applications"),
-    path: encryption || entry.skipPrefix === true ? path : prefixAppManifestPath(path, manifest.app_id as string),
+    path: appManifestPath({ service, path, skipPrefix: entry.skipPrefix === true }, manifest.app_id as string),
     actions,
     ...(Array.isArray(entry.caveats) ? { caveats: entry.caveats as PermissionEntry["caveats"] } : {}),
   };
+}
+
+/**
+ * A raw encryption entry as requested. A named key (a path after the network, other than Share's) goes through the
+ * SDK manifest validator: only one secret's exact key on the owner's default network passes, with its owner in
+ * EIP-55 form. Every other named key or prefix is refused here, before any sign-in.
+ */
+function rawEncryptionEntry(path: string, actions: string[]): { path: string; actions: string[] } {
+  const slash = path.indexOf("/");
+  const rest = slash === -1 ? "" : path.slice(slash);
+  if (rest === "" || /^\/share\/(?:[0-9a-f]{32})?$/.test(rest)) return { path, actions };
+  try {
+    const [entry] = expandPermissionEntry({ service: ENCRYPTION_PERMISSION_SERVICE, path, actions, skipPrefix: true });
+    return { path: entry!.path, actions: entry!.actions };
+  } catch (error) {
+    if (!(error instanceof ManifestValidationError)) throw error;
+    throw new CLIError("INVALID_MANIFEST", `Manifest encryption entry ${JSON.stringify(path)} is not allowed: ${error.message}.`, ExitCode.USAGE_ERROR);
+  }
 }
 
 async function secretPermissionsFromAppManifest(
@@ -578,16 +630,20 @@ async function secretPermissionsFromAppManifest(
     resource.path.startsWith("vault/secrets/")
   );
 
-  const needsDecrypt = permissions.some((permission) =>
-    permission.actions.includes("tinycloud.kv/get")
-  );
-  if (needsDecrypt) {
-    permissions.push({
-      service: ENCRYPTION_PERMISSION_SERVICE,
-      space: ENCRYPTION_MANIFEST_SPACE,
-      path: await defaultSecretsNetworkId(profile, requestedOwner),
-      actions: ["tinycloud.encryption/decrypt"],
-    });
+  // Each readable secret gets its own key's decrypt. Until the per-secret flip the block also keeps the network
+  // decrypt, so secrets not yet migrated stay readable; the first CLI release after the flip gate drops it.
+  const reads = permissions.filter((permission) => permission.actions.includes("tinycloud.kv/get"));
+  if (reads.length > 0) {
+    const network = await defaultSecretsNetworkId(profile, requestedOwner);
+    const keys = reads.flatMap((permission) => secretKeyResourceForVaultPath(network, permission.path) ?? []);
+    for (const path of [network, ...new Set(keys)]) {
+      permissions.push({
+        service: ENCRYPTION_PERMISSION_SERVICE,
+        space: ENCRYPTION_MANIFEST_SPACE,
+        path,
+        actions: ["tinycloud.encryption/decrypt"],
+      });
+    }
   }
 
   return permissions;
@@ -632,41 +688,6 @@ export function diffPermissions(
   return isCapabilitySubset(requested, granted).missing;
 }
 
-export function permissionsFromDelegation(
-  delegation: PortableDelegation,
-): PermissionEntry[] {
-  if (delegation.resources?.length) {
-    return delegation.resources.map((resource) => ({
-      service: resource.service.startsWith("tinycloud.")
-        ? resource.service
-        : `tinycloud.${resource.service}`,
-      space: resource.space,
-      path: resource.path,
-      actions: [...resource.actions],
-      ...(resource.caveats?.length ? { caveats: resource.caveats.map((caveat) => structuredClone(caveat)) } : {}),
-    }));
-  }
-  return [{
-    service: serviceFromActions(delegation.actions),
-    space: delegation.spaceId,
-    path: delegation.path,
-    actions: [...delegation.actions],
-  }];
-}
-
-export function compactPermission(permission: PermissionEntry): string {
-  const service = permission.service;
-  // A raw network entry from an operation's `missing` set carries no space.
-  const fullSpace = permission.space ?? (isRawEncryptionPermission(permission) ? ENCRYPTION_MANIFEST_SPACE : "");
-  const space = fullSpace.startsWith("tinycloud:")
-    ? fullSpace.slice(fullSpace.lastIndexOf(":") + 1)
-    : fullSpace;
-  const actions = permission.actions
-    .map((action) => action.startsWith(`${service}/`) ? action.slice(service.length + 1) : action)
-    .join(",");
-  return `${service}:${space}:${permission.path}:${actions}`;
-}
-
 export async function resolvePermissionSpaces(
   entries: PermissionEntry[],
   profile: string,
@@ -686,7 +707,9 @@ export async function resolvePermissionSpaces(
     if (isRawEncryptionPermission({ service, path: entry.path })) {
       // A network URN is never prefixed; send OpenKey the contract shape.
       const { skipPrefix: _skipPrefix, ...raw } = entry;
-      resolved.push({ ...raw, service, space: ENCRYPTION_MANIFEST_SPACE, actions });
+      // A `secrets/` key is checked as a manifest's is: one secret's exact key, never a prefix (TC-3284).
+      const checked = isSecretsKeyResource(entry.path) ? rawEncryptionEntry(entry.path, actions) : { path: entry.path, actions };
+      resolved.push({ ...raw, service, space: ENCRYPTION_MANIFEST_SPACE, ...checked });
       continue;
     }
     // The built-in Share manifest's default/share/ decrypt is a raw encryption prefix,
@@ -785,15 +808,4 @@ function splitSpaceAndPath(input: string): { space: string; path: string } {
     space: input.slice(0, colon),
     path: input.slice(colon + 1),
   };
-}
-
-function prefixAppManifestPath(path: string, appId: string): string {
-  const slash = path.indexOf("/");
-  if (slash === -1) return `${appId}/${path}`;
-  return `${path.slice(0, slash)}/${appId}/${path.slice(slash + 1)}`;
-}
-
-function serviceFromActions(actions: string[]): string {
-  const first = actions[0] ?? "tinycloud.unknown/read";
-  return first.includes("/") ? first.slice(0, first.indexOf("/")) : "tinycloud.unknown";
 }

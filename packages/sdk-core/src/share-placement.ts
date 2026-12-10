@@ -1,4 +1,4 @@
-import { verifyMessage } from "viem";
+import { verifyMessage } from "./evm";
 import { z } from "zod";
 import {
   parseSpaceUri, exactHttpOrigin, validateLocationRecordV2Payload, decodeBase64Url,

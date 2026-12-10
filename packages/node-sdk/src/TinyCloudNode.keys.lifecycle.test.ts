@@ -1,5 +1,5 @@
 import { expect, mock, test } from "bun:test";
-import { makePkhSpaceId, pkhDid } from "@tinycloud/sdk-core";
+import { makePkhSpaceId, ownerFullAccess, pkhDid } from "@tinycloud/sdk-core";
 
 import { TinyCloudNode } from "./TinyCloudNode";
 import { NodeWasmBindings } from "./NodeWasmBindings";
@@ -17,7 +17,7 @@ test("keys exposes only named-key operations and is safe to await", async () => 
   expect((node.keys as unknown as Record<string, unknown>).unknown).toBeUndefined();
   for (const method of [
     "getPublicKey", "describeKey", "createKey", "blockKey", "unblockKey",
-    "ensureKey", "encrypt", "decrypt", "decryptMany", "refreshNodeInfo",
+    "ensureKey", "encrypt", "decrypt", "decryptMany", "refreshNodeInfo", "clearDescriptorCache",
   ]) {
     expect(typeof (node.keys as unknown as Record<string, unknown>)[method]).toBe("function");
   }
@@ -70,6 +70,7 @@ test("named-key calls use the restored host after sign-in", async () => {
       wasmBindings: new NodeWasmBindings(),
       autoBootstrapAccount: false,
       includeAccountRegistryPermissions: false,
+      ...ownerFullAccess(),
     });
     const auth = (node as any).auth;
     auth.tinycloudHosts = ["https://one.example"];

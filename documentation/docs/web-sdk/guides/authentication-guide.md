@@ -17,10 +17,13 @@ The TinyCloud Web SDK provides a simple way to authenticate users using Ethereum
 Authentication is handled by the `UserAuthorization` module, which is automatically initialized when you create a TinyCloudWeb instance:
 
 ```typescript
-import { TinyCloudWeb } from '@tinycloud/web-sdk';
+import { TinyCloudWeb, type Manifest } from '@tinycloud/web-sdk';
+
+const manifest: Manifest = { app_id: 'com.example.notes', name: 'Notes' };
 
 // Initialize the SDK
 const tc = new TinyCloudWeb({
+  manifest,
   siweConfig: {
     domain: 'example.com',
     statement: 'Sign in to Example App',
@@ -70,24 +73,75 @@ The nonce must come from your server or relying party backend. It should be stor
 
 ## Signing in with OpenKey
 
-Use `@openkey/sdk` 0.12.2 or later (`0.12.2-beta.0` on the beta channel). Pass the connected OpenKey client and its provider to TinyCloudWeb:
+Use `@openkey/sdk` 0.13.0-beta.8 or later. Pass the OpenKey client to TinyCloudWeb and call `signIn()` in the click handler:
 
 ```typescript
-import { OpenKey, OpenKeyProvider } from '@openkey/sdk';
-import { TinyCloudWeb } from '@tinycloud/web-sdk';
+import { OpenKey } from '@openkey/sdk';
+import { TinyCloudWeb, type Manifest } from '@tinycloud/web-sdk';
+
+const manifest: Manifest = { app_id: 'com.example.notes', name: 'Notes' };
 
 const openkey = new OpenKey({ appName: 'Example App' });
-const account = await openkey.connect();
-const tc = await TinyCloudWeb.create({
-  provider: new OpenKeyProvider(openkey, account),
-  openkey: { client: openkey },
-});
+const tc = new TinyCloudWeb({ openkey: { client: openkey }, manifest });
 
-await tc.prepareSignIn(); // Complete SIWE and host preparation before showing approval.
-approveButton.addEventListener('click', () => { void tc.signIn(); });
+signInButton.addEventListener('click', () => { void tc.signIn(); });
 ```
 
-OpenKey approval uses a popup by default. You can set `openkey: { client: openkey, mode: 'redirect' }` or `mode: 'iframe'` when your app needs another display mode. `prepareSignIn()` makes the popup start in the click handler, which Safari requires. In Chrome and Firefox, `signIn()` also works without preparation within their user activation window. A prepared request is used once and expires after five minutes. Call `prepareSignIn()` again after every sign-in attempt, including a canceled approval or a failed sign-in, and before the next click. Preparation also needs to be repeated if the button remains visible for more than five minutes.
+`signIn()` opens one OpenKey window in the click. The user signs in to OpenKey and picks a key there, then approves the app's request in the same window. Don't call `openkey.connect()` before `signIn()`: that opens a second window, and the browser usually blocks the second one. TinyCloudWeb checks the signed result against the request it prepared before it builds the session. If the window can't open, `signIn()` rejects with code `POPUP_BLOCKED`; show a button that calls `signIn()` again from its own click.
+
+An app that has already connected OpenKey (`const account = await openkey.connect()`, then `provider: new OpenKeyProvider(openkey, account)` in the config) can call `await tc.prepareSignIn()` before the click. `signIn()` then shows only the approval, in its own popup, starting in the click handler as Safari requires. A prepared request is used once and expires after five minutes. Call `prepareSignIn()` again after every sign-in attempt, including a canceled approval or a failed sign-in, and before the next click. Preparation also needs to be repeated if the button remains visible for more than five minutes.
+
+OpenKey approval uses a popup by default. You can set `openkey: { client: openkey, mode: 'redirect' }` or `mode: 'iframe'` when your app needs another display mode; those modes use the separate approval described above. In an embedded app webview, where popups don't open, the sign-in uses that path as well.
+
+### Asking for a voiceprint
+
+Add a `biometrics` block to the manifest. OpenKey then shows a voiceprint screen in the same window, after the approval, where the user also sees which storage node keeps their voiceprint. Declining it doesn't fail the sign-in. The app computes the voiceprint on the device and sends only the voiceprint, never audio.
+
+```typescript
+const tc = new TinyCloudWeb({
+  openkey: { client: openkey },
+  manifest: {
+    app_id: 'xyz.tinycloud.vp',
+    name: 'TinyCloud Voiceprints',
+    biometrics: {
+      modality: 'voiceprint',
+      actions: ['enroll', 'match'],
+      purpose: 'Sign in with your voice',
+      retention: 'Until you revoke access or delete it in OpenKey',
+      exported: false,
+      audioStored: false,
+      durationSeconds: 30 * 86400, // 60 seconds to one year; 30 days by default
+    },
+  },
+});
+
+signInButton.addEventListener('click', async () => {
+  await tc.signIn();
+  const grant = tc.biometricsGrant; // undefined when the user declined the voiceprint screen
+  if (!grant) return;
+  const voice = tc.biometrics(grant);
+
+  const { enrolled, storageHost } = await voice.status();
+  // Use the same model_id for enroll and match.
+  const embedding: Float32Array = await embedOnDevice(audio); // then discard the audio
+  if (!enrolled) {
+    await voice.enroll({
+      schema: 'tinycloud.biometrics.voiceprint/v1',
+      embedding_fp32_b64: embedding, // a Float32Array; dim defaults to its length
+      model_id: 'sherpa-onnx-nemo-en-titanet-large',
+      model_version: 'sherpa-onnx-nemo-en-titanet-large',
+      enrolled_speech_secs: 8,
+    });
+  }
+  const matched: boolean = await voice.match({
+    embedding_fp32_b64: await embedOnDevice(probeAudio),
+    model_id: 'sherpa-onnx-nemo-en-titanet-large',
+  });
+  // voice.revoke() ends this app's access. The user deletes the voiceprint in OpenKey: Settings, then Biometrics.
+});
+```
+
+`embedding_fp32_b64` also takes standard base64 of little-endian float32 values; pass `dim` with it. `dim` is at least 64. `enroll` creates a voiceprint and never replaces one: when one exists it is refused with `409 template_exists`. A request that fails is a `BiometricsRequestError`.
 
 ### Letting the user change the session expiry
 
@@ -126,12 +180,29 @@ await tc.signOut();
 console.log('Signed in:', tc.isSignedIn()); // false
 ```
 
+Sign-out finishes on this device without waiting for the TinyCloud nodes. It also asks each node the session used to stop accepting its session key and the keys created while setting up the account; `nodeSignOutStatus()` reports which did:
+
+```typescript
+const status = await tc.nodeSignOutStatus();
+if (status && status.nothingToRecord.length === 0 && status.notConfirmed.length === 0) {
+  // Every node the session used confirmed it stopped accepting the key.
+}
+```
+
+Each `notConfirmed` entry names the node and a reason (`unreachable`, `refused`, `unsupported` or `failed`). A node counts as done only when it confirms it recorded this. A node that can't be reached or doesn't support it keeps accepting those keys until the latest grant they hold ends, which can be after the session expires if the session was renewed or holds a longer delegation. A node refuses the whole retire when one root sent with it fails its checks, and names that root. Sign-out then sends that request once more without that root, so the node can still record the retire for the key's other grants. Other requests to that node go ahead. The node stays in `notConfirmed` as `refused` with that root's index, because it can still accept that root. If the second request is refused too, that refusal is reported and the node gets no further requests. A node's first request uses `keepalive` only while the sign-out's request bodies stay under 48 KiB in total (browsers allow 64 KiB per page). A page that unloads right after sign-out can lose the other requests and every retry.
+
+The code that sends these requests loads when the session starts (sign-in or a restored session). A sign-out before it has loaded sends them once it loads, so a page that unloads first sends none. If it can't load, `nodeSignOutStatus()` lists every node in `notConfirmed` as `failed`.
+
+Only the instance that set up the account holds its setup keys. After a reload, sign-out can't send them, and they expire on their own (7 days by default). Roots signed but never posted are held in memory only. After a reload, sign-out can't send them, so a node that receives one later accepts it until it expires. Signing in again while a session is live replaces it without retiring the old key, by design. Sign out first to retire it. Access the user gave apps and agents before signing out stays until they remove it in Settings.
+
 ## Custom Authorization
 
 You can customize the authorization process with additional configuration:
 
 ```typescript
+const manifest = { app_id: 'com.example.notes', name: 'Notes' };
 const tc = new TinyCloudWeb({
+  manifest,
   siweConfig: {
     domain: 'example.com',
     statement: 'Sign in to Example App with your Ethereum account.',

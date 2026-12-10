@@ -3,6 +3,7 @@ import type { AddressedOwnerRootInput, AddressedOwnerRootReceipt } from "./addre
 import { decodeOwnerRootCacao, ownerRootCacaoCid, type DecodedOwnerRootCacao } from "./owner-root-cacao.js";
 import { createDelegatedShareKey, type CreateOwnerDelegationParams, type DelegatedShareKey, type OwnerDelegationPermission, type OwnerDelegationReceipt } from "./owner-policy.js";
 import { assertNonExtractableShareKey, signShareKeyDelegation } from "./share-key-signer.js";
+import { TERMINAL_DELEGATION_FACT } from "./terminal.js";
 
 const DAY_MS = 86_400_000;
 
@@ -213,6 +214,7 @@ export interface ExpectedOwnerDelegation {
 export function validateSignedOwnerDelegation(decoded: DecodedOwnerRootCacao, expected: ExpectedOwnerDelegation): { issuedAt: Date; expiresAt: Date } {
   const { label } = expected;
   const wider = { rootCid: decoded.cid, mustRevoke: true };
+  if (decoded.delegationMode === "terminal") throw new ShareRootError("malformed-root", `${label} must allow delegation`, wider);
   let issuer: Owner;
   try { issuer = parseOwnerDid(decoded.issuer); } catch { throw new ShareRootError("issuer-mismatch", `${label} is not signed by a did:pkh owner`, wider); }
   if (!sameOwner(issuer, expected.owner)) throw new ShareRootError("issuer-mismatch", `${label} is signed by another owner`, wider);
@@ -592,6 +594,8 @@ export class ShareRoot {
       audienceDid: input.linkDid,
       attenuation: { [`${this.spaceId}/kv/${input.path}`]: { "tinycloud.kv/get": [{}] } },
       proofs: [this.cid],
+      // Terminal: whoever holds the link key reads, but the Node refuses any delegation onward from it.
+      facts: [TERMINAL_DELEGATION_FACT],
       // The Node allows no clock skew; back-date a little, never before the root.
       notBefore: Math.max(seconds(this.issuedAt.getTime()), seconds(now) - 30),
       expiresAt: seconds(expiry),

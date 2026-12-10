@@ -16,6 +16,7 @@ const home = await mkdtemp(join(tmpdir(), "tc-scoped-login-"));
 process.env.TC_HOME = home;
 const { ProfileManager } = await import("../config/profiles.js");
 const { refreshOpenKeySession } = await import("../commands/auth.js");
+const { assertSessionReplaceable, readProfileSnapshot } = await import("./login-commit.js");
 const { loadManifestPermissions } = await import("../lib/permissions.js");
 const { declinedPermissions, permissionTuples, sessionExpiresAt, validateLoginPermissions, verifySignedSession } = await import("./scoped-login.js");
 const host = "https://node.example.test";
@@ -34,29 +35,48 @@ const network = `urn:tinycloud:encryption:${ownerDid}:default`;
 const secretsManifest = `base64:${Buffer.from(JSON.stringify({ app_id: "xyz.tinycloud.agent", space: "secrets", secrets: { OPENAI_API_KEY: true } })).toString("base64")}`;
 
 /** A real owner-signed session for kv `example/`; `caveat` is signed onto every action. */
-async function proof(options: { write?: boolean; expired?: boolean; lifetimeMs?: number; caveat?: Record<string, unknown> } = {}) {
+async function proof(options: { write?: boolean; expired?: boolean; lifetimeMs?: number; caveat?: Record<string, unknown>; spaces?: string[]; jwk?: unknown; did?: string } = {}) {
   const now = Date.now();
+  const targetJwk = (options.jwk ?? key) as typeof key;
+  const targetDid = options.did ?? did;
+  const spaces = options.spaces ?? ["applications"];
+  const primarySpace = spaces.includes("applications") ? "applications" : spaces[0]!;
+  const spaceId = wasm.makeSpaceId(address, 1, primarySpace);
+  const spaceAbilities: Record<string, Record<string, Record<string, string[]>>> = {};
+  for (const space of spaces) {
+    const abilities: Record<string, Record<string, string[]>> = {
+      kv: { "example/": options.write ? ["tinycloud.kv/get", "tinycloud.kv/put"] : ["tinycloud.kv/get"] },
+    };
+    if (options.spaces) abilities.capabilities = { "": ["tinycloud.capabilities/read"] };
+    spaceAbilities[wasm.makeSpaceId(address, 1, space)] = abilities;
+  }
   const prepared = wasm.prepareSession({
-    abilities: { kv: { "example/": options.write ? ["tinycloud.kv/get", "tinycloud.kv/put"] : ["tinycloud.kv/get"] } },
-    address, chainId: 1, domain: "cli.example.test", spaceId, jwk: key,
+    abilities: spaceAbilities[spaceId]!,
+    spaceAbilities,
+    address, chainId: 1, domain: "cli.example.test", spaceId, jwk: targetJwk,
     issuedAt: new Date(now - 60_000).toISOString(),
     expirationTime: new Date(now + (options.expired ? -30_000 : options.lifetimeMs ?? 3600_000)).toISOString(),
   });
   if (options.caveat) prepared.siwe = withRecapCaveat(prepared.siwe, options.caveat);
   const signature = await signer.signMessage(prepared.siwe);
   const session = wasm.completeSessionSetup({ ...prepared, signature });
-  return { ...session, jwk: { kty: key.kty, crv: key.crv, x: key.x }, verificationMethod: did,
-    address, chainId: 1, spaceId, ownerDid, siwe: prepared.siwe, signature };
+  return { ...session, jwk: { kty: targetJwk.kty, crv: targetJwk.crv, x: targetJwk.x }, verificationMethod: targetDid,
+    address, chainId: 1, spaceId, ownerDid, siwe: prepared.siwe, signature,
+    ...(options.spaces ? { requestedSpaces: spaces.map(space => ({ space, spaceId: wasm.makeSpaceId(address, 1, space), spaceReady: true })), spaceReady: true } : {}) };
 }
 
-/** A real owner-signed session over the Secret Manager scope; `decrypt: false` is the owner unticking it. */
+/**
+ * A real owner-signed session over the Secret Manager scope: the network decrypt plus OPENAI_API_KEY's own key, as a
+ * `secrets:` block requests until the per-secret flip. `decrypt: false` is the owner unticking both.
+ */
 async function secretsProof(options: { decrypt?: boolean; nestedDecrypt?: boolean; networkId?: string } = {}) {
   const now = Date.now();
   const decryptNetwork = options.networkId ?? network;
+  const decrypt = { [decryptNetwork]: ["tinycloud.encryption/decrypt"], [`${decryptNetwork}/secrets/openai_api_key`]: ["tinycloud.encryption/decrypt"] };
   const prepared = wasm.prepareSession({
     abilities: { kv: { "vault/secrets/OPENAI_API_KEY": ["tinycloud.kv/get"] }, capabilities: { "": ["tinycloud.capabilities/read"] },
-      ...(options.nestedDecrypt ? { encryption: { [decryptNetwork]: ["tinycloud.encryption/decrypt"] } } : {}) },
-    ...(options.decrypt === false || options.nestedDecrypt ? {} : { rawAbilities: { [decryptNetwork]: ["tinycloud.encryption/decrypt"] } }),
+      ...(options.nestedDecrypt ? { encryption: decrypt } : {}) },
+    ...(options.decrypt === false || options.nestedDecrypt ? {} : { rawAbilities: decrypt }),
     address, chainId: 1, domain: "cli.example.test", spaceId: secretsSpaceId, jwk: key,
     issuedAt: new Date(now - 60_000).toISOString(),
     expirationTime: new Date(now + 3600_000).toISOString(),
@@ -130,12 +150,34 @@ describe("scoped first login", () => {
     expect(await ProfileManager.getSession("scoped")).toBeNull();
   });
 
-  test("rejects empty or multi-space first-login requests before opening consent", async () => {
+  test("rejects empty login requests before opening consent", async () => {
     let calls = 0;
     const acquire = async () => { calls++; return proof(); };
-    await expect(refreshOpenKeySession("scoped", host, { permissions: [], openKeyAcquisition: acquire })).rejects.toMatchObject({ code: "INVALID_LOGIN_SCOPE" });
-    await expect(refreshOpenKeySession("scoped", host, { permissions: [...requested, { ...requested[0]!, space: "default" }], openKeyAcquisition: acquire })).rejects.toMatchObject({ code: "INVALID_LOGIN_SCOPE" });
+    await expect(refreshOpenKeySession("scoped", host, { permissions: [], openKeyAcquisition: acquire }))
+      .rejects.toMatchObject({ code: "INVALID_LOGIN_SCOPE" });
     expect(calls).toBe(0);
+  });
+
+  test("accepts a signed multi-space scope and preserves each resource space", async () => {
+    const multiRequested = [...requested, { ...requested[0]!, space: "default" }];
+    const response = await proof({ spaces: ["applications", "default"] });
+    await refreshOpenKeySession("scoped", host, { permissions: multiRequested, openKeyAcquisition: async () => response });
+    const saved = await ProfileManager.getSession("scoped") as Record<string, unknown>;
+    const savedPermissions = saved.permissions as PermissionEntry[];
+    const grantedRequestedPermissions = savedPermissions.filter(permission => permission.service !== "tinycloud.capabilities");
+    expect([...permissionTuples(grantedRequestedPermissions, ownerDid)].sort()).toEqual([...permissionTuples(multiRequested, ownerDid)].sort());
+    expect(new Set(savedPermissions.map(permission => permission.space))).toEqual(new Set([
+      wasm.makeSpaceId(address, 1, "applications"),
+      wasm.makeSpaceId(address, 1, "default"),
+    ]));
+  });
+
+  test("refuses a signed space that was not requested before persistence", async () => {
+    const multiRequested = [...requested, { ...requested[0]!, space: "default" }];
+    const response = await proof({ spaces: ["applications", "default", "secrets"] });
+    await expect(refreshOpenKeySession("scoped", host, { permissions: multiRequested, openKeyAcquisition: async () => response }))
+      .rejects.toMatchObject({ code: "OPENKEY_SCOPE_MISMATCH" });
+    expect(await ProfileManager.getSession("scoped")).toBeNull();
   });
 
   test("enforces --expiry on unscoped login too", async () => {
@@ -274,6 +316,23 @@ describe("scoped first login", () => {
     const { siwe: _siwe, signature: _signature, ...unverified } = liveAppSession();
     await ProfileManager.setSession("scoped", unverified);
     await refreshOpenKeySession("scoped", host, { permissions: requested, openKeyAcquisition: async () => proof() });
+    expect(await ProfileManager.getSession("scoped")).toMatchObject({ spaceId });
+  });
+
+  test("a stored session whose key.json is missing and session.jwk holds no private key does not trigger SESSION_IN_USE (TC-4507)", async () => {
+    await refreshOpenKeySession("scoped", host, { permissions: requested, openKeyAcquisition: async () => proof() });
+    await ProfileManager.removeKey("scoped");
+    const snapshot = await readProfileSnapshot("scoped");
+    expect(() => assertSessionReplaceable("scoped", snapshot, ownerDid, requested)).not.toThrow();
+    let calls = 0;
+    await refreshOpenKeySession("scoped", host, {
+      permissions: requested,
+      openKeyAcquisition: async (requestDid, flowOptions) => {
+        calls += 1;
+        return proof({ did: requestDid, jwk: flowOptions?.jwk });
+      },
+    });
+    expect(calls).toBe(1);
     expect(await ProfileManager.getSession("scoped")).toMatchObject({ spaceId });
   });
 
@@ -448,6 +507,7 @@ describe("scoped first login", () => {
     expect(permissions).toEqual([
       { service: "tinycloud.kv", space: "secrets", path: "vault/secrets/OPENAI_API_KEY", actions: ["tinycloud.kv/get"] },
       { service: "tinycloud.encryption", space: "encryption", path: network, actions: ["tinycloud.encryption/decrypt"] },
+      { service: "tinycloud.encryption", space: "encryption", path: `${network}/secrets/openai_api_key`, actions: ["tinycloud.encryption/decrypt"] },
     ]);
     expect(() => validateLoginPermissions(permissions)).not.toThrow();
     // Raw entries alone are not a login space.
@@ -461,11 +521,12 @@ describe("scoped first login", () => {
     expect(sent[0]).toEqual([{ ...capabilityRead, space: "secrets" }, ...permissions]);
     expect(approved.declined).toEqual([]);
     const rawEntry = { service: "tinycloud.encryption", space: "encryption", path: network, actions: ["tinycloud.encryption/decrypt"] };
+    const keyEntry = { ...rawEntry, path: `${network}/secrets/openai_api_key` };
     expect((await ProfileManager.getSession("scoped") as Record<string, unknown>).permissions).toContainEqual(rawEntry);
     expect([...permissionTuples([rawEntry], ownerDid)].map((tuple) => JSON.parse(tuple)[1])).toEqual(["encryption"]);
 
     const unticked = await refreshOpenKeySession("scoped", host, { permissions, replaceSession: true, openKeyAcquisition: async () => secretsProof({ decrypt: false }) });
-    expect(unticked.declined).toEqual([rawEntry]);
+    expect(unticked.declined).toEqual([rawEntry, keyEntry]);
   });
 
   test("a real nested signed decrypt remains declined, not a raw grant", async () => {

@@ -17,7 +17,7 @@ import {
   composeManifestRequest,
   type Manifest,
 } from "../manifest";
-import { ACCOUNT_INDEX_SCHEMA } from "@tinycloud/bootstrap";
+import { ACCOUNT_INDEX_SCHEMA, normalizeSpaceHost } from "@tinycloud/bootstrap";
 import type {
   AccountDelegationPage,
   AccountDelegationQueryOptions,
@@ -52,6 +52,13 @@ export interface AccountSpace {
   registeredAt?: string;
   updatedAt?: string;
   expiresAt?: Date;
+  /**
+   * Base URL (origin) of the node that serves the space, for example
+   * `https://node.tinycloud.xyz`. Absent on records written before the field
+   * existed; treat those as served by the configured default node. Invalid
+   * values are dropped on read and write (see `normalizeSpaceHost`).
+   */
+  host?: string;
 }
 
 export interface RegisterBatchSuccess {
@@ -145,6 +152,13 @@ export interface AccountServiceConfig {
   getDelegationManager?: () => Pick<DelegationManager, "query" | "revoke">;
   getAccountDb?: () => IDatabaseHandle | undefined;
   ensureAccountSpaceHosted?: () => Promise<void>;
+  /**
+   * Whether the session can write the account index (`tinycloud.sql` write and
+   * schema on `account/account`). Returning `false` makes every best-effort
+   * index write a no-op instead of a request the node refuses; canonical KV
+   * reads and writes are unaffected. Omitted means "attempt the write".
+   */
+  canWriteAccountIndex?: () => boolean;
 }
 
 export class AccountService {
@@ -599,6 +613,8 @@ export class AccountService {
     ensure: async (): Promise<Result<AccountIndexEnsureResult>> => {
       const dbResult = this.accountDb();
       if (!dbResult.ok) return dbResult;
+      // A session that cannot write the index leaves it as it is; reads tolerate its absence.
+      if (this.config.canWriteAccountIndex?.() === false) return ok({ database: ACCOUNT_INDEX_DB });
 
       const schema = await this.ensureAccountIndex(dbResult.data);
       if (!schema.ok) return schema;
@@ -843,8 +859,14 @@ export class AccountService {
     return queried.ok && queried.data.rows.length > 0;
   }
 
+  /** Runs a best-effort index write, or skips it when the session cannot write the index. */
+  private async quietIndexWrite(task: () => Promise<unknown>): Promise<void> {
+    if (this.config.canWriteAccountIndex?.() === false) return;
+    await ignoreIndexFailure(task);
+  }
+
   private async upsertApplicationIndexQuietly(app: AccountApplication): Promise<void> {
-    await ignoreIndexFailure(() => this.upsertApplicationIndex(app));
+    await this.quietIndexWrite(() => this.upsertApplicationIndex(app));
   }
 
   private async upsertApplicationIndex(app: AccountApplication): Promise<Result<void>> {
@@ -879,7 +901,7 @@ export class AccountService {
   }
 
   private async deleteApplicationIndexQuietly(appId: string): Promise<void> {
-    await ignoreIndexFailure(() => this.deleteApplicationIndex(appId));
+    await this.quietIndexWrite(() => this.deleteApplicationIndex(appId));
   }
 
   private async deleteApplicationIndex(appId: string): Promise<Result<void>> {
@@ -897,7 +919,7 @@ export class AccountService {
   }
 
   private async upsertSpaceIndexQuietly(space: AccountSpace): Promise<void> {
-    await ignoreIndexFailure(() => this.upsertSpaceIndex(space));
+    await this.quietIndexWrite(() => this.upsertSpaceIndex(space));
   }
 
   private async upsertSpaceIndex(space: AccountSpace): Promise<Result<void>> {
@@ -929,7 +951,7 @@ export class AccountService {
   }
 
   private async upsertSpacesIndexQuietly(spaces: AccountSpace[]): Promise<void> {
-    await ignoreIndexFailure(() => this.upsertSpacesIndex(spaces));
+    await this.quietIndexWrite(() => this.upsertSpacesIndex(spaces));
   }
 
   /**
@@ -976,7 +998,7 @@ export class AccountService {
   }
 
   private async deleteSpaceIndexQuietly(spaceId: string): Promise<void> {
-    await ignoreIndexFailure(() => this.deleteSpaceIndex(spaceId));
+    await this.quietIndexWrite(() => this.deleteSpaceIndex(spaceId));
   }
 
   private async deleteSpaceIndex(spaceId: string): Promise<Result<void>> {
@@ -1038,7 +1060,7 @@ export class AccountService {
   }
 
   private async replaceApplicationsIndexQuietly(applications: AccountApplication[]): Promise<void> {
-    await ignoreIndexFailure(async () => {
+    await this.quietIndexWrite(async () => {
       const dbResult = this.accountDb();
       if (!dbResult.ok) return;
       const syncedAt = new Date().toISOString();
@@ -1073,7 +1095,7 @@ export class AccountService {
   }
 
   private async replaceSpacesIndexQuietly(spaces: AccountSpace[]): Promise<void> {
-    await ignoreIndexFailure(async () => {
+    await this.quietIndexWrite(async () => {
       const dbResult = this.accountDb();
       if (!dbResult.ok) return;
       const syncedAt = new Date().toISOString();
@@ -1106,7 +1128,7 @@ export class AccountService {
   }
 
   private async replaceDelegationsIndexQuietly(delegations: AccountDelegation[]): Promise<void> {
-    await ignoreIndexFailure(async () => {
+    await this.quietIndexWrite(async () => {
       const dbResult = this.accountDb();
       if (!dbResult.ok) return;
       const syncedAt = new Date().toISOString();
@@ -1259,6 +1281,7 @@ interface StoredSpaceRecord {
   updatedAt?: string;
   expires_at?: string;
   expiresAt?: string | Date;
+  host?: unknown;
 }
 
 function spaceKey(spaceId: string): string {
@@ -1283,6 +1306,7 @@ function spaceRecordFromInput(space: SpaceInfo | AccountSpace): Required<Pick<St
         status: "active" as const,
         expiresAt: space.expiresAt,
       };
+  const host = normalizeSpaceHost(accountSpace.host);
 
   return {
     space_id: accountSpace.spaceId,
@@ -1296,11 +1320,13 @@ function spaceRecordFromInput(space: SpaceInfo | AccountSpace): Required<Pick<St
     expires_at: accountSpace.expiresAt instanceof Date
       ? accountSpace.expiresAt.toISOString()
       : accountSpace.expiresAt,
+    ...(host === undefined ? {} : { host }),
   };
 }
 
 function spaceFromRecord(key: string, record: StoredSpaceRecord): AccountSpace {
   const expiresAt = record.expires_at ?? record.expiresAt;
+  const host = normalizeSpaceHost(record.host);
   return {
     spaceId: record.space_id ?? record.spaceId ?? spaceIdFromKey(key),
     name: record.name ?? spaceIdFromKey(key).split(":").pop() ?? spaceIdFromKey(key),
@@ -1311,6 +1337,7 @@ function spaceFromRecord(key: string, record: StoredSpaceRecord): AccountSpace {
     registeredAt: record.registered_at ?? record.registeredAt,
     updatedAt: record.updated_at ?? record.updatedAt,
     expiresAt: expiresAt ? new Date(expiresAt) : undefined,
+    ...(host === undefined ? {} : { host }),
   };
 }
 

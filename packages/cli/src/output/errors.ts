@@ -6,19 +6,288 @@ import { recordDiagnosticFailure } from "../lib/diagnostic-logs.js";
 import { ProfileDeletedError, ProfileLockTimeoutError, ProfileSymlinkError } from "@tinycloud/operations/state";
 import { isSafeRecovery } from "@tinycloud/operations/recovery";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
-import { isRevokedGrantRefusal, REVOKED_GRANT_MESSAGE } from "@tinycloud/operations/revoked-grant";
-import {
-  buildSecretRequestUrl,
-  isSafeRequestAccessRecovery,
-  isValidSecretName,
-  SECRET_REQUEST_MAX_NAMES,
-} from "@tinycloud/operations/secret-request";
 import { operationWarnings, outputError, outputJson, type ErrorOutputDetails } from "./formatter.js";
 import { safeBlock } from "./safe-text.js";
-import { authorizationVerdictOf, parseCapabilityResource, SERVICE_LONG_TO_SHORT, validatedCapabilityOf } from "@tinycloud/sdk-core";
 import { describeStorageRejection, storageRejection } from "./storage.js";
 import { drainWarnings, mergeWarnings } from "./warnings.js";
-import { routingFailure } from "@tinycloud/sdk-services";
+
+// Light copies of error-classification rules keep CLI startup free of SDK/WASM imports;
+// parity against @tinycloud/sdk-core, @tinycloud/bootstrap, and @tinycloud/operations is tested in errors.test.ts.
+const NAMED_KEYS_UNSUPPORTED = "NAMED_KEYS_UNSUPPORTED";
+const NAMED_KEYS_UNSUPPORTED_MESSAGE =
+  "This TinyCloud node can't save secrets, because it doesn't support per-secret keys (encryption-named-keys-v1). " +
+  "Nothing was saved. Secrets already on it can be read, listed and deleted. " +
+  "To save secrets here, whoever runs the node needs to upgrade it.";
+const NAMED_KEYS_CHECK_FAILED = "NAMED_KEYS_CHECK_FAILED";
+const NAMED_KEYS_CHECK_FAILED_MESSAGE =
+  "Couldn't reach this TinyCloud node to check that it can save secrets. Nothing was saved. Try again in a moment.";
+
+const SERVICE_LONG_TO_SHORT: Readonly<Record<string, string>> = Object.freeze({
+  "tinycloud.kv": "kv",
+  "tinycloud.space": "space",
+  "tinycloud.sql": "sql",
+  "tinycloud.duckdb": "duckdb",
+  "tinycloud.capabilities": "capabilities",
+  "tinycloud.hooks": "hooks",
+  "tinycloud.encryption": "encryption",
+  "tinycloud.delegation": "delegation",
+});
+
+const GRANTABLE_ACTIONS = new Set([
+  "tinycloud.kv/get",
+  "tinycloud.kv/list",
+  "tinycloud.kv/metadata",
+  "tinycloud.kv/put",
+  "tinycloud.kv/del",
+  "tinycloud.kv/delete",
+  "tinycloud.kv/sync",
+  "tinycloud.kv/retain",
+  "tinycloud.sql/read",
+  "tinycloud.sql/select",
+  "tinycloud.sql/write",
+  "tinycloud.sql/schema",
+  "tinycloud.sql/admin",
+  "tinycloud.duckdb/read",
+  "tinycloud.duckdb/write",
+  "tinycloud.duckdb/admin",
+  "tinycloud.duckdb/import",
+  "tinycloud.duckdb/export",
+  "tinycloud.duckdb/select",
+  "tinycloud.capabilities/read",
+  "tinycloud.delegation/status",
+  "tinycloud.delegation/list",
+  "tinycloud.hooks/subscribe",
+  "tinycloud.hooks/register",
+  "tinycloud.hooks/list",
+  "tinycloud.hooks/unregister",
+  "tinycloud.encryption/decrypt",
+  "tinycloud.encryption/network.create",
+  "tinycloud.encryption/network.revoke",
+  "tinycloud.space/host",
+  "tinycloud.space/create",
+  "tinycloud.space/list",
+  "tinycloud.space/info",
+  "tinycloud.vfs/get",
+  "tinycloud.vfs/list",
+  "tinycloud.vfs/metadata",
+  "tinycloud.vfs/put",
+  "tinycloud.vfs/delete",
+]);
+
+const CAPABILITY_SERVICES = new Set([
+  "kv",
+  "sql",
+  "duckdb",
+  "capabilities",
+  "delegation",
+  "hooks",
+  "encryption",
+  "space",
+  "vfs",
+]);
+
+const MAX_CAUSE_DEPTH = 8;
+const SECRET_REQUEST_MAX_NAMES = 10;
+const SECRET_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
+const ENCRYPTION_URN_PREFIX = "urn:tinycloud:encryption:";
+const NETWORK_NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
+const REVOKED_GRANT_BODY =
+  /\b401 - (?:Invalid invocation: )?delegation-(?:revoked: [A-Za-z0-9]+|ancestor-revoked: ancestor=[A-Za-z0-9]+ invoked=[A-Za-z0-9]+)\s*$/;
+const REVOKED_GRANT_CODES: ReadonlySet<unknown> = new Set([
+  "AUTH_DELEGATION_REVOKED",
+  "AUTH_DELEGATION_ANCESTOR_REVOKED",
+]);
+const NODE_REVOCATION_CODES: ReadonlySet<unknown> = new Set([
+  "delegation_revoked",
+  "parent_revoked",
+  "ancestor_revoked",
+]);
+const REVOKED_GRANT_MESSAGE =
+  `This grant was revoked. Ask the owner for a new grant (\`${CLI_NAME} auth request ...\`).`;
+
+function isValidSecretName(name: string): boolean {
+  return name.length <= 64 && SECRET_NAME_RE.test(name);
+}
+
+function isValidEncryptionNetworkId(networkId: string): boolean {
+  if (!networkId.startsWith(ENCRYPTION_URN_PREFIX)) return false;
+  const body = networkId.slice(ENCRYPTION_URN_PREFIX.length);
+  const lastColon = body.lastIndexOf(":");
+  if (lastColon <= 0 || lastColon === body.length - 1) return false;
+  const ownerDid = body.slice(0, lastColon);
+  const name = body.slice(lastColon + 1);
+  if (!ownerDid.startsWith("did:")) return false;
+  const didParts = ownerDid.split(":");
+  if (didParts.length < 3 || didParts.some((p) => p.length === 0)) return false;
+  return NETWORK_NAME_RE.test(name);
+}
+
+function parseCapabilityResource(
+  resource: string,
+  service: string,
+): { space: string; path: string } | undefined {
+  if (
+    resource.length === 0 ||
+    resource.length > 1024 ||
+    !CAPABILITY_SERVICES.has(service) ||
+    /[\s\p{C}*#]/u.test(resource) ||
+    resource.includes("://")
+  ) return undefined;
+
+  const segments = resource.split("/");
+  if (!/^tinycloud:[A-Za-z0-9][A-Za-z0-9:._-]*$/.test(segments[0])) return undefined;
+  const serviceIndex = segments.findIndex((segment, index) =>
+    index > 0 && CAPABILITY_SERVICES.has(segment),
+  );
+  if (serviceIndex < 1 || segments[serviceIndex] !== service) return undefined;
+  if (segments.slice(1, serviceIndex).some((segment) =>
+    segment.length === 0 || segment === "." || segment === "..",
+  )) return undefined;
+  const pathSegments = segments.slice(serviceIndex + 1);
+  if (pathSegments.some((segment) => segment === "." || segment === "..")) return undefined;
+  if (service !== "kv" && (pathSegments.length === 0 || pathSegments[pathSegments.length - 1] === "")) return undefined;
+
+  return {
+    space: segments.slice(0, serviceIndex).join("/"),
+    path: pathSegments.join("/"),
+  };
+}
+
+function safeCapabilityResource(value: unknown, service: string, action: string): value is string {
+  if (typeof value !== "string" || value.length === 0 || value.length > 1024) return false;
+  if (service === "encryption" && value.startsWith(ENCRYPTION_URN_PREFIX)) {
+    if (
+      !/^[A-Za-z0-9_][A-Za-z0-9_.:/-]*$/.test(value) ||
+      value.includes("//") ||
+      value.split("/").some((segment) => segment === "." || segment === "..")
+    ) return false;
+    return isValidEncryptionNetworkId(value);
+  }
+  const parsed = parseCapabilityResource(value, service);
+  return parsed !== undefined &&
+    (!parsed.path.endsWith("/") || (service === "kv" && action === "tinycloud.kv/list")) &&
+    (parsed.path !== "" || (service === "kv" && action === "tinycloud.kv/list"));
+}
+
+function errorStatusOf(node: Record<string, unknown>): number | undefined {
+  const meta = node.meta;
+  const candidates = [
+    node.status,
+    node.statusCode,
+    typeof meta === "object" && meta !== null
+      ? (meta as Record<string, unknown>).status
+      : undefined,
+  ];
+  for (const candidate of candidates) {
+    if (
+      typeof candidate === "number" &&
+      Number.isInteger(candidate) &&
+      candidate >= 400 &&
+      candidate <= 599
+    ) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+function authorizationVerdictOf(error: unknown): "unauthenticated" | "forbidden" | "other" | undefined {
+  const seen = new Set<unknown>();
+  let sawUnauthorizedCode = false;
+  let node: unknown = error;
+  for (
+    let depth = 0;
+    depth < MAX_CAUSE_DEPTH && typeof node === "object" && node !== null && !seen.has(node);
+    depth += 1
+  ) {
+    seen.add(node);
+    const record = node as Record<string, unknown>;
+    const status = errorStatusOf(record);
+    if (status === 401) return "unauthenticated";
+    if (status === 403) return "forbidden";
+    if (status !== undefined) return "other";
+    if (record.code === "AUTH_UNAUTHORIZED") sawUnauthorizedCode = true;
+    node = record.cause;
+  }
+  return sawUnauthorizedCode ? "forbidden" : undefined;
+}
+
+function validatedCapabilityOf(
+  error: unknown,
+): { resource: string; requiredAction: string } | undefined {
+  const verdict = authorizationVerdictOf(error);
+  if (verdict !== "unauthenticated" && verdict !== "forbidden") return undefined;
+
+  const seen = new Set<unknown>();
+  let node: unknown = error;
+  for (
+    let depth = 0;
+    depth < MAX_CAUSE_DEPTH && typeof node === "object" && node !== null && !seen.has(node);
+    depth += 1
+  ) {
+    seen.add(node);
+    const record = node as Record<string, unknown>;
+    const status = errorStatusOf(record);
+    const meta = record.meta;
+    if (
+      (status === 401 || status === 403 || (status === undefined && record.code === "AUTH_UNAUTHORIZED")) &&
+      typeof meta === "object" && meta !== null && !Array.isArray(meta)
+    ) {
+      const metadata = meta as Record<string, unknown>;
+      const { resource, requiredAction } = metadata;
+      if (typeof requiredAction === "string" && GRANTABLE_ACTIONS.has(requiredAction)) {
+        const actionService = requiredAction.slice("tinycloud.".length, requiredAction.indexOf("/"));
+        const explicitService = record.service === undefined ? metadata.service : record.service;
+        if (
+          safeCapabilityResource(resource, actionService, requiredAction) &&
+          (explicitService === undefined ||
+            explicitService === actionService ||
+            explicitService === `tinycloud.${actionService}`)
+        ) {
+          return { resource, requiredAction };
+        }
+      }
+    }
+    node = record.cause;
+  }
+  return undefined;
+}
+
+function nodeRefusalText(body: string): string {
+  const trimmed = body.trim();
+  if (!trimmed.startsWith("{")) return body;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return body;
+  }
+  return typeof parsed === "object" && parsed !== null &&
+    "code" in parsed && NODE_REVOCATION_CODES.has(parsed.code) &&
+    "error" in parsed && typeof parsed.error === "string"
+    ? parsed.error
+    : body;
+}
+
+function isRevokedGrantRefusal(error: unknown): boolean {
+  if (authorizationVerdictOf(error) !== "unauthenticated") return false;
+  const seen = new Set<unknown>();
+  let node: unknown = error;
+  for (let depth = 0; depth < MAX_CAUSE_DEPTH && typeof node === "object" && node !== null && !seen.has(node); depth += 1) {
+    seen.add(node);
+    const { code, message, cause } = node as { code?: unknown; message?: unknown; cause?: unknown };
+    if (REVOKED_GRANT_CODES.has(code)) return true;
+    if (typeof message === "string") {
+      const sep = "401 - ";
+      const start = message.indexOf(sep);
+      const end = start + sep.length;
+      const readable = start < 0 ? message : message.slice(0, end) + nodeRefusalText(message.slice(end));
+      if (REVOKED_GRANT_BODY.test(readable)) return true;
+    }
+    node = cause;
+  }
+  return false;
+}
 
 let activeProfileName: string | undefined;
 
@@ -66,11 +335,24 @@ export class CLIError extends Error {
 
 /** Keep registry failures uniform and value-free across service and thrown errors. */
 function registryUnavailableError(error: unknown): CLIError | undefined {
-  const failure = routingFailure(error);
-  if (failure?.code !== "registry_unavailable") return undefined;
+  if (typeof error !== "object" || error === null) return undefined;
+  const record = error as { code?: unknown; message?: unknown; meta?: unknown; cause?: unknown };
+  let failure: { code?: unknown; meta?: unknown } | undefined;
+  if (record.code === "registry_unavailable" && typeof record.message === "string") {
+    failure = record;
+  } else if (typeof record.cause === "object" && record.cause !== null) {
+    const cause = record.cause as { code?: unknown; message?: unknown; meta?: unknown };
+    if (cause.code === "registry_unavailable" && typeof cause.message === "string") {
+      failure = cause;
+    }
+  }
+  if (!failure) return undefined;
+  const meta = typeof failure.meta === "object" && failure.meta !== null && !Array.isArray(failure.meta)
+    ? failure.meta as Record<string, unknown>
+    : undefined;
   return new CLIError(
     "REGISTRY_UNAVAILABLE",
-    failure.meta?.reason === "no-saved-settings"
+    meta?.reason === "no-saved-settings"
       ? "Couldn't reach your storage settings, and none are saved on this computer yet, so this didn't run. Try again in a few minutes."
       : "Couldn't get your storage settings. Try again in a few minutes.",
     ExitCode.ERROR,
@@ -89,6 +371,13 @@ export function cliErrorFromService(
   message = error.message,
 ): CLIError {
   if (error instanceof CLIError) return error;
+  if (error.code === NAMED_KEYS_UNSUPPORTED) {
+    return new CLIError(NAMED_KEYS_UNSUPPORTED, NAMED_KEYS_UNSUPPORTED_MESSAGE, ExitCode.NAMED_KEYS_UNSUPPORTED);
+  }
+  if (error.code === NAMED_KEYS_CHECK_FAILED) {
+    // Retryable: the node could not be asked. Nothing was saved, so it is a network-class exit.
+    return new CLIError(NAMED_KEYS_CHECK_FAILED, NAMED_KEYS_CHECK_FAILED_MESSAGE, ExitCode.NETWORK_ERROR);
+  }
   const nodeRetry = nodeRetryError(error);
   if (nodeRetry) return nodeRetry;
   const storageFull = storageFullError(error);
@@ -281,11 +570,18 @@ export async function handleError(error: unknown): Promise<never> {
     meta.requiredAction = capability.requiredAction;
   }
   const deniedNames = cliError.metadata?.deniedNames;
-  const recovery = safeCliRecovery(cliError.metadata?.recovery, {
+  const rawRecovery = cliError.metadata?.recovery;
+  const rawSetup = cliError.code === "NOT_FOUND" || cliError.code === "PERMISSION_DENIED"
+    ? cliError.metadata?.setup
+    : undefined;
+  const needsSecretRequestOps = rawSetup !== undefined ||
+    (typeof rawRecovery === "object" && rawRecovery !== null && "action" in rawRecovery && rawRecovery.action === "request_access");
+  const secretRequestOps = needsSecretRequestOps ? await import("@tinycloud/operations/secret-request") : undefined;
+  const recovery = safeCliRecovery(rawRecovery, {
     deniedNames: Array.isArray(deniedNames) && deniedNames.every((name) => typeof name === "string") ? deniedNames : [],
-  });
-  const setup = cliError.code === "NOT_FOUND" || cliError.code === "PERMISSION_DENIED"
-    ? safeCliSetup(cliError.metadata?.setup)
+  }, secretRequestOps?.isSafeRequestAccessRecovery);
+  const setup = rawSetup !== undefined && secretRequestOps
+    ? safeCliSetup(rawSetup, secretRequestOps.buildSecretRequestUrl)
     : undefined;
   const progress = cliError.code === "NETWORK_ERROR" || cliError.code === "CANCELLED"
     ? safeCliProgress(cliError.metadata?.progress)
@@ -311,6 +607,7 @@ export async function handleError(error: unknown): Promise<never> {
 export function safeCliRecovery(
   value: unknown,
   context: { readonly deniedNames: readonly string[] },
+  isSafeRequestAccess?: (value: unknown, deniedNames: readonly string[]) => value is { action: "request_access"; names: readonly string[]; owner: string; scope?: string },
 ): Record<string, unknown> | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value) || !("action" in value)) return undefined;
   const action = value.action;
@@ -319,7 +616,7 @@ export function safeCliRecovery(
     case "complete_migration":
       return isSafeRecovery(value, action) ? { ...value } : undefined;
     case "request_access":
-      return isSafeRequestAccessRecovery(value, context.deniedNames)
+      return isSafeRequestAccess?.(value, context.deniedNames)
         ? { ...value, names: [...value.names] }
         : undefined;
     default:
@@ -333,7 +630,10 @@ const SETUP_KEYS: Record<string, true> = { url: true, names: true, scope: true, 
  * Exactly `{url, names, scope?, owner, action: "add_secret"}`, where `url` is
  * the canonical `/request` link the builder produces for those fields.
  */
-function safeCliSetup(value: unknown): ErrorOutputDetails["setup"] {
+function safeCliSetup(
+  value: unknown,
+  buildUrl: (input: { owner: string; names: readonly string[]; scope?: string }) => { url: string; owner: string; names: readonly string[] },
+): ErrorOutputDetails["setup"] {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   // Plain JSON-like metadata object: the checks below validate every key read.
   const setup: Record<string, unknown> = { ...value };
@@ -343,7 +643,7 @@ function safeCliSetup(value: unknown): ErrorOutputDetails["setup"] {
   if (!Array.isArray(names) || !names.every((name) => typeof name === "string")) return undefined;
   if (scope !== undefined && typeof scope !== "string") return undefined;
   try {
-    const link = buildSecretRequestUrl({ owner, names, ...(scope !== undefined ? { scope } : {}) });
+    const link = buildUrl({ owner, names, ...(scope !== undefined ? { scope } : {}) });
     if (link.url !== url || link.owner !== owner || link.names.length !== names.length) return undefined;
   } catch {
     return undefined;

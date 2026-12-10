@@ -1,5 +1,52 @@
 # @tinycloud/share-sdk
 
+## 1.8.0
+
+### Minor Changes
+
+- a07a360: Anyone-with-the-link shares can no longer be passed on by the people who receive them. The delegation inside every native link (`createNativeShare`, `tc share publish --to anyone`) and every share-root link (`ShareRoot.signBearerLink`, `publishRootBearerLink`) now carries the node's terminal marker, so the node refuses any delegation made from the link's key. `createNativeShare` refuses a sharing service that returns a link delegation without it. Links still last 7 days by default and are not renewed.
+
+  `SharingService.generate({ allowSubDelegation: false })` no longer fails when the session's own authority does not cover the share (for example a share that outlives the session). It asks `onRootDelegationNeeded` for the owner's root to a one-use key, and that key signs the share key a terminal delegation; the one-use key never goes into the link. Without client-side signing (`createDelegationWasm`) it still fails with `PERMISSION_DENIED`.
+
+  A sharer can opt in to renewing a link share. `tc share publish --renew <duration>` (at most `30d`, and longer than the share's lifetime; anyone links only) records a renewal window that counts from publication. `tc share renew <id>` then issues a fresh link to the same file from the sharer's own signed-in authority, ending no later than the window (by default it lasts as long as the first link did; `--expires` picks another end inside the window). The old link is unchanged and still ends at its own expiry; the new link is a separate share in sender history and is revoked on its own. Shares without `--renew`, revoked shares and addressed shares are refused (`SHARE_NOT_RENEWABLE`), and an end past the window is refused (`INVALID_RENEW`, exit 2). In the SDK: `SharePublishOptions.renewMs`, `PublishedShareMetadata.renewal`, `SenderShareRecord.renewal` and `renewedFrom`, `shareRenewalWindow`, `planShareRenewal`, `renewNativeShare`, `ShareRenewalError`, `SHARE_RENEWAL_MAX_MS`, `TERMINAL_DELEGATION_FACT` and `isTerminalDelegation`.
+
+  Details: TC-4600
+
+## 1.7.0
+
+### Minor Changes
+
+- 03d49fe: Read the optional signed ReCap delegation mode on SIWE CACAOs. Both `attenuable` and `terminal` are exposed when present. Existing grants and renewal leases without a mode retain their previous parsed shape.
+
+  Details: TC-3810
+
+## 1.7.0-beta.0
+
+### Minor Changes
+
+- 03d49fe: Read the optional signed ReCap delegation mode on SIWE CACAOs. Both `attenuable` and `terminal` are exposed when present. Existing grants and renewal leases without a mode retain their previous parsed shape.
+
+  Details: TC-3810
+
+## 1.6.0
+
+### Minor Changes
+
+- 2395340: Share one item made of several resources with a single link, and open it in an app.
+  - `sharing.generate({ resources: [{ path, actions? }, …] })` grants up to 16 distinct paths in one share, with one owner approval when a new root is needed. `path`/`actions` keep working for a single resource. `onRootDelegationNeeded` now also receives `resources`, and a root it returns must be the owner's signature over every resource.
+  - `sharing.delegateReceivedShare` signs one child over every shared resource (or narrows to one with `path`), and reports a node refusal for a revoked chain as `REVOKED` and an expired one as `AUTH_EXPIRED`.
+  - `inspectShareToken(token)` checks a share token offline against the owner's wallet signature and returns the owner, the exact resources, when access ends and the root delegation's CID. Use it for anything shown before a share is claimed.
+  - `useDelegation` on a delegation of several resources gives a `kv` that takes full keys; `DelegatedAccess.resources` and `ShareAccess.resources` list every resource.
+  - `@tinycloud/share-sdk/native-link` adds `publishNativeShareLink` and `openNativeShareLink`: a short link to a sealed record carrying the share and up to 8 KiB of app display data, opened without reading the owner's node. The display data is not signed by the owner.
+
+  Details: TC-3194
+
+### Patch Changes
+
+- 313b056: Shares can be up to 95 MiB, the most the TinyCloud node accepts in one upload (99,614,720 bytes). A larger file stops before uploading with "Shared files can be up to 95 MiB. Use a smaller file or split it." When several files together pass the limit, the message reads "These files add up to more than 95 MiB. Share fewer at once or use smaller files." `--max-bytes` accepts 1 byte to 95 MiB, and a file over a smaller `--max-bytes` gets its own message naming that limit.
+
+  Details: TC-3252
+
 ## 1.6.0-beta.1
 
 ### Patch Changes

@@ -18,6 +18,7 @@ import {
   TinyCloudNode,
   TinyCloudNodeConfig,
   wireOpenKeyAuthorize,
+  isHostedOwnerProofRefusal,
   type OpenKeyAuthorizeTinyCloud,
   type PreparedOpenKeyAuthorization,
   type BootstrapWarning,
@@ -33,6 +34,7 @@ import {
   type RegisterPolicyV3Receipt,
   refuseCaveated,
 } from "@tinycloud/node-sdk/core";
+import type { NodeSignOutStatus } from "@tinycloud/node-sdk";
 import {
   resolveReplicationConfig,
   validateReplicationConfig,
@@ -59,6 +61,8 @@ import {
   DelegationError,
   DelegationResult,
   ClientSession,
+  type ClientSignInResult,
+  type SignInResult,
   Extension,
   type TelemetryConfig,
   type RetryPolicy,
@@ -78,7 +82,13 @@ import {
   SignInOptions,
   ACCOUNT_MANIFEST_PERMISSIONS,
   isFirstPartyOrigin,
+  AccountSetupRequiredError,
+  genericAppId,
+  warnOnceWithoutAppHost,
   composeManifestRequest,
+  manifestUsesOwnerPlaceholder,
+  pkhDid,
+  resolveManifestOwner,
   createLocalStorageLocalNodeIdentityStore,
   createLocalStorageRegistrySequenceStore,
   createLocalStorageRegistryCacheStore,
@@ -86,7 +96,15 @@ import {
   type StorageFullEvent,
   type IStorageService,
 } from "@tinycloud/sdk-core";
+import type { BiometricsClient, BiometricsGrant } from "@tinycloud/sdk-core";
 import { routingFailure } from "@tinycloud/sdk-services";
+import type {
+  EnsureOwnerRegistryRecordOptions,
+  OwnerRegistryRecordState,
+  RegistryClearOutcome,
+  RegistryPublishOutcome,
+  RegistryRepairOutcome,
+} from "../registry-publish";
 import { closeActiveModal, showPermissionRequestModal } from "../notifications/lazy-prompts";
 import { applyLegacyNotificationKeys } from "../notifications/legacy-config";
 import {
@@ -94,6 +112,7 @@ import {
   validateAdditionalPermissions,
   type RequestPermissionsOptions,
 } from "./requestPermissionsCore";
+import { openKeySignPresentation, type OpenKeySignPresentation } from "./openKeySignPresentation";
 import {
   isPermissionPromptSuppressed,
   suppressPermissionPromptFor30Days,
@@ -118,7 +137,7 @@ import {
   BrowserSessionStorage,
   type BrowserSessionLoadResult,
 } from "../adapters/BrowserSessionStorage";
-import { isPanelResourceSet, rememberRuntimeGrants, reuseRuntimeGrants, serializeRuntimeGrantMutation, type RuntimeGrantStore } from "./runtimeGrantPersistence";
+import { isElevatedResource, isPanelResourceSet, isRememberableResourceSet, isSecretKeyGrant, isSecretKeyResourceSet, rememberAskedGrants, rememberRuntimeGrants, reuseRuntimeGrants, serializeRuntimeGrantMutation, storedGrantAskers, type RuntimeGrantStore } from "./runtimeGrantPersistence";
 import { RPCProviders, ClientConfig, Extension as ExtensionType } from "../providers";
 import { resolveSpaceCreationHandler } from "../authorization/WebSpaceCreationHandler";
 import { resolveOpenKeySigningKey, type OpenKeyConnection } from "../openkey-signing-key";
@@ -133,19 +152,59 @@ declare global {
   }
 }
 
+/** The SIWE domain outside a browser when the app sets no `domain`. */
+const DOMAIN_WITHOUT_HOST = "app.tinycloud.xyz";
+
 // Config
 
-/** Signs a message for a runtime permission grant; see `TinyCloudWeb.setRuntimePermissionSigner`. */
+/**
+ * Signs a message for a runtime permission grant; see `TinyCloudWeb.setRuntimePermissionSigner`. A signer set with
+ * `{ openKey: true }` also receives the `presentation` to pass on to OpenKey's approval; display-only, never signed.
+ */
 export interface RuntimePermissionSigner {
-  signMessage(message: string): Promise<string>;
+  signMessage(message: string, presentation?: OpenKeySignPresentation): Promise<string>;
 }
 
-/** The byte-exact message signing the OpenKey SDK's `OpenKey` class offers beside `authorizeTinyCloud`. The SDK always sends a `keyId`. */
+/**
+ * The byte-exact message signing the OpenKey SDK's `OpenKey` class offers beside `authorizeTinyCloud`. The SDK always sends a `keyId`.
+ * `signMessagePresentation` is 1 on an OpenKey SDK that accepts a `presentation` on the request.
+ */
 interface OpenKeyMessageSigner extends OpenKeyConnection {
+  readonly signMessagePresentation?: number;
   signMessage?: (
-    request: { message: string; keyId: string },
+    request: { message: string; keyId: string; presentation?: OpenKeySignPresentation },
     opts?: { mode?: "iframe" | "popup" | "redirect" },
   ) => Promise<{ signature: string }>;
+}
+
+function isOpenKeyProvider(provider: unknown): boolean {
+  if (provider === null || typeof provider !== "object") return false;
+  const candidate = provider as { isOpenKey?: unknown; isOpenKeyProvider?: unknown; constructor?: { name?: unknown } };
+  if (candidate.isOpenKey === true || candidate.isOpenKeyProvider === true) return true;
+  const name = candidate.constructor?.name;
+  return name === "OpenKeyProvider" || name === "OpenKeyEIP1193Provider";
+}
+
+/**
+ * `@openkey/sdk`'s account setup (0.13.0-beta.5 and later): opens OpenKey's own setup page, where the owner sets the
+ * account up and OpenKey publishes its registry record. Rejects when the owner cancels or setup does not finish.
+ * Newer clients resolve `skipped` when the owner chose Skip: nothing was written and the app goes on without setup.
+ */
+interface OpenKeyAccountSetup {
+  setupAccount?: (opts: { keyId: string }) => Promise<{ outcome: "published" | "present" | "skipped" }>;
+}
+
+/** An OpenKey key as `connect()` (`lastAuth`) or the sign-in continuation's identity names it. */
+type OpenKeyKeyLike = { readonly keyId?: unknown; readonly keyType?: unknown; readonly address?: unknown };
+
+/** The client's connected key; a `lastAuth` getter that throws reads as not connected. */
+function readOpenKeyAuth(client: OpenKeyAuthorizeTinyCloud): OpenKeyKeyLike | undefined {
+  try {
+    const auth = "lastAuth" in client ? client.lastAuth : undefined;
+    return auth !== null && typeof auth === "object" ? auth : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -166,10 +225,24 @@ export interface Config extends ClientConfig {
    * `expiryChangeable: true` asks OpenKey to let the user change the session expiry in the approval. The SDK then
    * accepts the changed expiry and builds the session with the SIGNED value. It is a pass-through: `@openkey/sdk`
    * >= 0.13.0 (beta: 0.13.0-beta.0) forwards it; it is inert on 0.12.x, so the expiry stays as requested.
+   *
+   * On a third-party site, an owner with no registry record is refused before OpenKey is asked to approve anything, or,
+   * for an app that asks only for its own `applications` space, after the approval when the default node does not host
+   * that space (the hosted-owner proof). With `@openkey/sdk` >= 0.13.0-beta.5 (`setupAccount`) and a managed OpenKey key,
+   * `signIn()` then opens OpenKey's account setup, and once the owner has set the account up it signs in again, which
+   * OpenKey asks the owner to approve. In popup mode, if the browser blocks that popup, it asks in OpenKey's frame
+   * instead. When the owner cancels, chooses Skip (`outcome: "skipped"`) or setup fails, for wallet keys and older
+   * clients, and for any other refusal after the approval, `signIn()` rejects with the `AccountSetupRequiredError` as
+   * before, and OpenKey is not asked to approve again; a third-party sign-in needs a set-up account.
    */
   openkey?: {
     client: OpenKeyAuthorizeTinyCloud;
     mode?: "iframe" | "popup" | "redirect";
+    /**
+     * The `host` the OpenKey client was created with (default `https://openkey.so`). A biometrics grant is accepted,
+     * and `biometrics()` calls its `invokeUrl`, only on this host's API origin (`https://api.openkey.so` by default).
+     */
+    host?: string;
     expiryChangeable?: boolean;
     /**
      * With `expiryChangeable`: the latest expiry you will accept. A signed expiry beyond it is refused before the
@@ -246,7 +319,7 @@ export interface Config extends ClientConfig {
    */
   spaceCreationTimeoutMs?: number;
 
-  /** Session expiration time in milliseconds (default: 30 days, `EXPIRY.SESSION_MS`) */
+  /** Session expiration time in milliseconds (default: 7 days, `EXPIRY.SESSION_MS`) */
   sessionExpirationMs?: number;
 
   /** Persist browser sessions so signIn() can restore before prompting. Default true. */
@@ -276,6 +349,10 @@ export interface Config extends ClientConfig {
    * manifest's `name` and `icon` to title the permission modal. The
    * manifest is forwarded into the underlying {@link TinyCloudNode}
    * so `signIn()` drives its SIWE recap from it directly.
+   *
+   * Without this or `capabilityRequest`, `signIn()` asks only for the app's
+   * own folder (`applications/<reversed host>/`, KV and SQL, 7 days) and
+   * logs a console warning.
    */
   manifest?: Manifest | Manifest[];
   /** Pre-composed manifest request. Takes precedence over `manifest`. */
@@ -292,6 +369,15 @@ export interface Config extends ClientConfig {
   shareReceiver?: ShareReceiverServiceOptions;
   /** Floating button, panel, and toasts. `false` creates no host, button, toasts, or listeners. See {@link UiConfig}. */
   ui?: UiConfig | false;
+
+  /**
+   * Notified on every error from {@link TinyCloudWeb.ensureOwnerRegistryRecord},
+   * {@link TinyCloudWeb.inspectOwnerRegistryRecord} and
+   * {@link TinyCloudWeb.repairOwnerRegistryRecord} (verdict lookup, signer resolution,
+   * registry 4xx/5xx). Hosts can fold it into their own
+   * telemetry. The method's return value carries the outcome.
+   */
+  onRegistryPublishError?: (error: unknown) => void;
 }
 
 /**
@@ -303,6 +389,21 @@ export interface RequestPermissionsResult {
   approved: boolean;
   session?: ClientSession;
   delegations?: readonly PortableDelegation[];
+}
+
+/**
+ * `account.setup.pending`: the owner signed in, but has no account record yet (TC-4344). Their own space is hosted, so
+ * nothing is blocked; OpenKey can set the account up in one step.
+ */
+export interface AccountSetupPendingEvent {
+  /** The signed-in owner's address. */
+  readonly address: string;
+  /**
+   * Opens OpenKey's account setup for the signing key. Call it from a click: it opens a window. Resolves true once
+   * OpenKey reports the account set up; false when the owner closed it or chose Skip, or the owner signed out or
+   * changed since. Never rejects. The current session keeps working either way.
+   */
+  finishSetup(): Promise<boolean>;
 }
 
 export type SessionRestoreStatus =
@@ -327,10 +428,12 @@ export interface SessionRestoreResult {
 
 // Share Link Utilities (static, no auth required)
 
-/** A session storage that can fence a signed-out session (BrowserSessionStorage); others rely on the in-memory block. */
+/** A session storage that can fence a signed-out session and record OpenKey session markers (BrowserSessionStorage); others rely on in-memory state. */
 export type FenceCapableStorage = ISessionStorage & {
   markSignedOut?: (address: string, signature: string) => void;
   isSignedOut?: (address: string, signature: string) => boolean;
+  markOpenKeySession?: (address: string, signature: string) => void;
+  isOpenKeySession?: (address: string, signature: string) => boolean;
 };
 
 
@@ -419,9 +522,13 @@ export class TinyCloudWeb {
   /** Incremented by signOut; a sign-in that started before it does not complete. */
   private signOutCount = 0;
   /** The signer set with `setRuntimePermissionSigner`, with the session it was set for. */
-  private runtimeSigner?: { readonly signer: RuntimePermissionSigner; readonly address: string; readonly signOuts: number };
+  private runtimeSigner?: { readonly signer: RuntimePermissionSigner; readonly address: string; readonly signOuts: number; readonly openKey: boolean };
+  /** Set when the active session was established or restored from an OpenKey sign-in. */
+  private openKeySession?: { readonly address: string; readonly signOuts: number };
   private signOutInFlight = 0;
   private signOutOperation?: { node?: TinyCloudNode; remote?: Promise<void>; result: Promise<void> };
+  /** The node the latest sign-out ended; it holds that sign-out's node status. */
+  private signedOutNode?: TinyCloudNode;
   private persistedRestoreBlocked = false;
   private signOutCleanupFailed = false;
   private remoteSignOutTimeoutMs = 3000;
@@ -431,6 +538,9 @@ export class TinyCloudWeb {
   private _shareReceiverService?: ShareReceiverService;
   private readonly storageFullHandlers = new Set<(event: StorageFullEvent) => void>();
   private readonly purgeFailedHandlers = new Set<(event: LocalCopyPurgeFailedEvent) => void>();
+  private readonly accountSetupHandlers = new Set<(event: AccountSetupPendingEvent) => void>();
+  /** The setup the account-setup toast's button runs: the latest sign-in's offer, which refuses once that session ends. */
+  private latestAccountSetupOffer?: () => Promise<boolean>;
 
   /** Promise that resolves when WASM + node are ready */
   private _initPromise: Promise<void>;
@@ -545,6 +655,14 @@ export class TinyCloudWeb {
     };
   }
 
+  /** Outside a browser, an app with no domain and no manifest gets the folder every such app shares. */
+  private warnIfWithoutAppHost(): void {
+    if (this._manifest !== undefined || this._capabilityRequest !== undefined) return;
+    if (this.config.domain !== undefined || this.config.siweConfig?.domain !== undefined) return;
+    if (typeof window !== "undefined" && window.location?.host) return;
+    warnOnceWithoutAppHost(genericAppId(DOMAIN_WITHOUT_HOST));
+  }
+
   /**
    * Async initialization: ensure WASM is ready, then create TinyCloudNode.
    * @internal
@@ -566,6 +684,7 @@ export class TinyCloudWeb {
       strictEncryption: this.config.strictEncryption ?? false,
       host: this.config.tinycloudHosts?.[0],
       tinycloudRegistryUrl: this.config.tinycloudRegistryUrl,
+      ...(this.config.openkey?.host === undefined ? {} : { openKeyHost: this.config.openkey.host }),
       newUserHost: this.config.newUserHost,
       sharePlacementSigner: this.config.sharePlacementSigner,
       registryChainId: this.config.registryChainId,
@@ -583,7 +702,7 @@ export class TinyCloudWeb {
       localNodeIdentityStore:
         this.config.localNodeIdentityStore ??
         createLocalStorageLocalNodeIdentityStore(),
-      domain: this.config.domain ?? loc?.host ?? 'app.tinycloud.xyz',
+      domain: this.config.domain ?? loc?.host ?? DOMAIN_WITHOUT_HOST,
       uri: this.config.domain === undefined ? loc?.origin : undefined,
       prefix: this.config.spacePrefix,
       autoCreateSpace: this.config.autoCreateSpace ?? true,
@@ -602,6 +721,9 @@ export class TinyCloudWeb {
       capabilityRequest: this._capabilityRequest,
       signStrategy: this.config.signStrategy,
       ...this.bootstrapSignInPolicy(),
+      // TC-4082: outside first-party origins an owner with no registry record may sign in once the default node is
+      // shown to host their own `applications` space; the node-sdk refuses anything else.
+      allowHostedOwnerProof: this.bootstrapSignInPolicy().requireExistingAccount,
       telemetry: this.config.telemetry,
       retryPolicy: this.config.retryPolicy,
     };
@@ -744,15 +866,32 @@ export class TinyCloudWeb {
    * retries now. Safe to call before initialization finishes. Returns the unsubscribe function.
    */
   on(event: "replica.purge.failed", handler: (event: LocalCopyPurgeFailedEvent) => void): () => void;
+  /**
+   * Subscribe to `account.setup.pending`. It fires at the end of a `signIn()` that succeeded for an owner with no
+   * account record whose OpenKey key can be set up from here, so the app can offer "finish setup" in its own UI; call
+   * the event's `finishSetup` from the owner's click. While any handler is subscribed, the SDK shows no setup toast
+   * of its own. Safe to call before initialization finishes. Returns the unsubscribe function.
+   */
+  on(event: "account.setup.pending", handler: (event: AccountSetupPendingEvent) => void): () => void;
   on(
-    event: "storage.full" | "replica.purge.failed",
-    handler: ((event: StorageFullEvent) => void) | ((event: LocalCopyPurgeFailedEvent) => void),
+    event: "storage.full" | "replica.purge.failed" | "account.setup.pending",
+    handler:
+      | ((event: StorageFullEvent) => void)
+      | ((event: LocalCopyPurgeFailedEvent) => void)
+      | ((event: AccountSetupPendingEvent) => void),
   ): () => void {
     if (event === "replica.purge.failed") {
       const listener = handler as (event: LocalCopyPurgeFailedEvent) => void;
       this.purgeFailedHandlers.add(listener);
       return () => {
         this.purgeFailedHandlers.delete(listener);
+      };
+    }
+    if (event === "account.setup.pending") {
+      const listener = handler as (event: AccountSetupPendingEvent) => void;
+      this.accountSetupHandlers.add(listener);
+      return () => {
+        this.accountSetupHandlers.delete(listener);
       };
     }
     if (event !== "storage.full") {
@@ -793,8 +932,12 @@ export class TinyCloudWeb {
       secrets = new WebSecretsService({
         getService: () => this.node.secretsForSpace(resolvedSpace),
         space: resolvedSpace,
-        getManifest: () => this._manifest,
-        requestPermissions: (additional) => this.requestPermissions(additional),
+        getManifest: () => this._manifest === undefined ? undefined : this.node.capabilityRequest?.manifests,
+        requestPermissions: (additional, options) => options === undefined
+          ? this.requestPermissions(additional)
+          : this.requestPermissions(additional, options),
+        getEncryptionNetworkId: () => this.node.getEncryptionNetworkIdForSpace(resolvedSpace),
+        namedKeysSupported: () => this.node.namedKeysSupported(),
         resolveSpace: (space) => space.startsWith("tinycloud:") ? space : this.node.spaces.get(space).id,
         getUnlockSigner: () => this.walletSigner,
       });
@@ -814,6 +957,14 @@ export class TinyCloudWeb {
     return observed === "unknown" && work?.isCurrent() ? work.cachedHosting : observed;
   }
   get accountSpaceId(): string | undefined { return this._node?.accountSpaceId; }
+  /**
+   * The voiceprint biometrics grant OpenKey issued with this sign-in, when the
+   * manifest asked for `biometrics` and the user granted it. Undefined when
+   * declined, absent, or after a restore (it is held in memory only).
+   */
+  get biometricsGrant(): BiometricsGrant | undefined { return this._node?.biometricsGrant; }
+  /** Enroll / match / status / revoke against the grant's `invokeUrl`, signed by the session key. */
+  biometrics(grant?: BiometricsGrant): BiometricsClient { return this.node.biometrics(grant); }
   get account(): AccountService { return this.node.account; }
   get hosts(): string[] { return this.node.hosts; }
   /** Replication control for the local KV mirror; undefined unless `replication` is configured. */
@@ -975,6 +1126,7 @@ export class TinyCloudWeb {
     const signOuts = this.signOutCount;
     // A restore may bring back a different account: a runtime permission signer set for the current one is cleared.
     this.runtimeSigner = undefined;
+    this.openKeySession = undefined;
     const assertNotSignedOut = (): void => {
       if (this.signOutCount !== signOuts || this.signOutInFlight > 0) {
         throw new Error("Session restore was cancelled by sign-out.");
@@ -1061,6 +1213,9 @@ export class TinyCloudWeb {
       assertNotSignedOut();
       this.resetSessionScopedCaches();
       const data = loaded.data;
+      if (fencing.isOpenKeySession?.(restoreAddress, data.signature) === true || this.usesConfiguredOpenKey()) {
+        this.recordOpenKeySession(data.address, node.session?.signature ?? data.signature, signOuts);
+      }
       const restoredHost = node.hosts?.[0];
       const cachedHosting = priorAccount?.address === data.address && priorAccount.chainId === data.chainId &&
         was === node.spaceId && priorHost === restoredHost && priorHosting !== "unknown"
@@ -1115,16 +1270,21 @@ export class TinyCloudWeb {
         await reuseRuntimeGrants(
           grantStore,
           address,
-          (grant) =>
-            activateValidatedRuntimeDelegationOnNode(node, grant, {
+          async (grant) => {
+            const validated = await activateValidatedRuntimeDelegationOnNode(node, grant, {
               host: node.hosts[0]!,
               authorize: (permissions) => {
-                if (!isPanelResourceSet(permissions.map((entry) => ({ ...entry, space: entry.space ?? "" })), owner)) {
-                  throw new RuntimeDelegationRejectedError("authority_invalid", "Stored grant is not a panel grant.");
+                const signed = permissions.map((entry) => ({ ...entry, space: entry.space ?? "" }));
+                if (!isPanelResourceSet(signed, owner) && !isRememberableResourceSet(signed, owner) && !isSecretKeyResourceSet(signed, owner)) {
+                  throw new RuntimeDelegationRejectedError("authority_invalid", "Stored grant is not one that is kept across a reload.");
                 }
                 return true;
               },
-            }),
+            });
+            const askers = storedGrantAskers(grant);
+            if (askers.length > 0) this.grantAskersOf(node).set(validated.cid, new Set(askers));
+            return validated;
+          },
           { isCurrent },
         );
       }
@@ -1238,13 +1398,19 @@ export class TinyCloudWeb {
     }
   }
 
-  private configuredManifestPermissions(node: TinyCloudNode): ResourceCapability[] {
+  private configuredManifestPermissions(
+    node: TinyCloudNode,
+    restored: { readonly address: string; readonly chainId: number },
+  ): ResourceCapability[] {
     if (this._capabilityRequest !== undefined) {
       return this._capabilityRequest.resources;
     }
     if (this._manifest !== undefined) {
+      const manifests = Array.isArray(this._manifest) ? this._manifest : [this._manifest];
+      // A manifest path holding `{owner}` resolves to the restored session's owner, as sign-in resolved it.
+      const ownerDid = manifests.some(manifestUsesOwnerPlaceholder) ? pkhDid(restored.address, restored.chainId) : undefined;
       return composeManifestRequest(
-        Array.isArray(this._manifest) ? this._manifest : [this._manifest],
+        ownerDid === undefined ? manifests : manifests.map((manifest) => resolveManifestOwner(manifest, ownerDid)),
         {
           ...this.bootstrapSignInPolicy(),
         },
@@ -1290,7 +1456,7 @@ export class TinyCloudWeb {
     assertCurrent();
     const node = await this.ensureNode();
     if (restored.status === "restored" && restored.session) {
-      const permissions = this.configuredManifestPermissions(node);
+      const permissions = this.configuredManifestPermissions(node, restored.session);
       if (permissions.length === 0 || node.hasRuntimePermissions(permissions)) {
         await this.restoredNetworkWork?.hosting;
         assertCurrent();
@@ -1319,7 +1485,93 @@ export class TinyCloudWeb {
       : { expiryChangeable: true, maxExpiresAt: openkey.maxExpiresAt };
   }
 
-  signIn = (options?: SignInOptions): Promise<ClientSession> => {
+  /**
+   * The OpenKey key to set up after a refusal setup is offered for, or undefined when OpenKey can't set it up from here:
+   * the client has no `setupAccount` (`@openkey/sdk` before 0.13.0-beta.5), or the key is not a managed OpenKey key
+   * of the account signing in. A wallet key is set up in TinyCloud One; with no keyId, OpenKey would set up the
+   * account's primary key, which may be another account.
+   */
+  private openKeyAccountSetupKey(key: OpenKeyKeyLike | null | undefined, address: string | undefined): string | undefined {
+    const client = this.config.openkey?.client as (OpenKeyAuthorizeTinyCloud & OpenKeyAccountSetup) | undefined;
+    if (typeof client?.setupAccount !== "function" || key?.keyType !== "MANAGED") return undefined;
+    if (typeof key.keyId !== "string" || key.keyId === "" || typeof key.address !== "string" || !address ||
+        key.address.toLowerCase() !== address.toLowerCase()) return undefined;
+    return key.keyId;
+  }
+
+  /**
+   * Opens OpenKey's account setup for `keyId` and waits for it. True when OpenKey reports the account set up; false
+   * when the owner cancelled, chose Skip (`skipped`, a choice and not a failure) or setup did not finish, so the caller
+   * keeps its `AccountSetupRequiredError` and asks for no further approval. Never rejects.
+   */
+  private async setUpOpenKeyAccount(keyId: string): Promise<boolean> {
+    const client = this.config.openkey!.client as OpenKeyAuthorizeTinyCloud & OpenKeyAccountSetup;
+    try {
+      const result = await client.setupAccount!({ keyId });
+      const outcome = result !== null && typeof result === "object" ? result.outcome : undefined;
+      return outcome === "published" || outcome === "present";
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * After a sign-in that succeeded for an owner with no account record (the hosted-owner proof, TC-4344): the
+   * `account.setup.pending` event, or with no handler subscribed, a toast whose button opens OpenKey's setup. It never
+   * opens anything by itself and never blocks the sign-in. Only a managed OpenKey key of the signed-in owner is offered.
+   */
+  private offerAccountSetup(node: TinyCloudNode, address: string, key: OpenKeyKeyLike | null | undefined): void {
+    if (!node.accountSetupPending) return;
+    const keyId = this.openKeyAccountSetupKey(key, address);
+    if (keyId === undefined) return;
+    const signOuts = this.signOutCount;
+    let flight: Promise<boolean> | undefined;
+    const finishSetup = (): Promise<boolean> => {
+      if (this.signOutCount !== signOuts || this.signOutInFlight > 0 || this._node?.session?.address !== address) {
+        return Promise.resolve(false);
+      }
+      flight ??= this.setUpOpenKeyAccount(keyId).finally(() => { flight = undefined; });
+      return flight;
+    };
+    if (this.accountSetupHandlers.size === 0) {
+      // The toast store keeps one visible copy of this toast across sign-ins, so its button runs the latest offer.
+      this.latestAccountSetupOffer = finishSetup;
+      this.showToast({
+        kind: "info",
+        textCode: "toast.account_setup_pending",
+        action: { labelCode: "toast.account_setup_action", run: () => { void this.latestAccountSetupOffer?.(); } },
+      });
+      return;
+    }
+    const event: AccountSetupPendingEvent = { address, finishSetup };
+    for (const handler of [...this.accountSetupHandlers]) {
+      try {
+        handler(event);
+      } catch (error) {
+        console.error('Error in "account.setup.pending" handler:', error);
+      }
+    }
+  }
+
+  /**
+   * The sign-in again once OpenKey set the account up; its preparation reads the registry afresh. The owner's clicks
+   * went to OpenKey's window, so this one may no longer open a popup: a blocked popup asks in OpenKey's frame instead.
+   */
+  private async signInWithOpenKeyAfterAccountSetup(node: TinyCloudNode): Promise<SignInResult | void> {
+    const openkey = this.config.openkey!;
+    const mode = openkey.mode ?? "popup";
+    try {
+      return await node.signInWithOpenKey(wireOpenKeyAuthorize(openkey.client, { mode }), this.openKeySignInOptions());
+    } catch (error) {
+      const blocked = error !== null && typeof error === "object" && "code" in error && error.code === "POPUP_BLOCKED" &&
+        !("reason" in error && error.reason === "embedded-webview");
+      if (mode !== "popup" || !blocked) throw error;
+      return node.signInWithOpenKey(wireOpenKeyAuthorize(openkey.client, { mode: "iframe" }), this.openKeySignInOptions());
+    }
+  }
+
+  signIn = (options?: SignInOptions): Promise<ClientSignInResult> => {
+    this.warnIfWithoutAppHost();
     if (!this.config.openkey) return this.performSignIn(options);
     const client = this.config.openkey.client;
     const state: {
@@ -1356,7 +1608,7 @@ export class TinyCloudWeb {
     handle?: ReturnType<NonNullable<OpenKeyAuthorizeTinyCloud["beginTinyCloudSignIn"]>>;
     pending?: PreparedOpenKeyAuthorization;
     node?: TinyCloudNode;
-  }): Promise<ClientSession> => {
+  }): Promise<ClientSignInResult> => {
     // Refuse a caveated manifest before any restore, signer or network call.
     refuseCaveated(this._capabilityRequest?.manifests ?? this._manifest);
     const signOuts = this.signOutCount;
@@ -1368,6 +1620,7 @@ export class TinyCloudWeb {
     assertNotSignedOut();
     // A new sign-in is a new session: a runtime permission signer set for an earlier one does not carry over.
     this.runtimeSigner = undefined;
+    this.openKeySession = undefined;
     if (this.config.openkey && options) {
       throw new Error("OpenKey sign-in does not accept wallet SIWE overrides");
     }
@@ -1394,7 +1647,7 @@ export class TinyCloudWeb {
       if (restored.status === "restored" && restored.session) {
         const restoredNode = await this.ensureNode();
         assertNotSignedOut();
-        const permissions = this.configuredManifestPermissions(restoredNode);
+        const permissions = this.configuredManifestPermissions(restoredNode, restored.session);
         if (permissions.length === 0 || restoredNode.hasRuntimePermissions(permissions)) {
           await this.restoredNetworkWork?.hosting;
           assertNotSignedOut();
@@ -1412,31 +1665,81 @@ export class TinyCloudWeb {
     this.restoredNetworkWork = undefined;
     this._sessionRestoreStatus = "logging-in";
     const was = node.spaceId;
+    let result: SignInResult | void;
+    // Only two refusals are offered OpenKey's account setup, each kept with its exact error and the key it names:
+    // the registry's refusal before OpenKey is asked to approve anything, and after the approval only the hosted-owner
+    // proof's refusal (TC-4082: the default node does not host the owner's own space). Any other error, including any
+    // other AccountSetupRequiredError after the approval, is the sign-in's error.
+    let setupOffer: { error: unknown; key: OpenKeyKeyLike | null | undefined; address: string | undefined } | undefined;
     try {
-      if (continuation?.handle) {
-        continuation.node = node;
-        const result = await continuation.handle.authorize(async identity => {
+      try {
+        if (continuation?.handle) {
+          continuation.node = node;
+          const signed = await continuation.handle.authorize(async identity => {
+            assertNotSignedOut();
+            // Each prepare starts afresh: an earlier prepare's refusal says nothing about this one.
+            setupOffer = undefined;
+            let prepared: PreparedOpenKeyAuthorization;
+            try {
+              prepared = await node.prepareOpenKeySignIn(this.openKeySignInOptions(), identity);
+            } catch (error) {
+              if (error instanceof AccountSetupRequiredError) setupOffer = { error, key: identity, address: identity.address };
+              throw error;
+            }
+            assertNotSignedOut();
+            continuation.pending = prepared;
+            return prepared.request;
+          });
           assertNotSignedOut();
-          const prepared = await node.prepareOpenKeySignIn(this.openKeySignInOptions(), identity);
-          assertNotSignedOut();
-          continuation.pending = prepared;
-          return prepared.request;
-        });
+          const approved = continuation.pending;
+          if (!approved) throw new Error("OpenKey sign-in was not prepared");
+          try {
+            result = await node.signInWithPreparedOpenKey(approved, async () => signed);
+          } catch (error) {
+            if (isHostedOwnerProofRefusal(error)) setupOffer = { error, key: approved.identity, address: approved.identity?.address };
+            throw error;
+          }
+        } else if (pending) {
+          result = await node.signInWithPreparedOpenKey(
+            pending.request,
+            wireOpenKeyAuthorize(this.config.openkey!.client, { mode: this.config.openkey!.mode ?? "popup" }),
+          );
+        } else if (this.config.openkey) {
+          const authorize = wireOpenKeyAuthorize(this.config.openkey.client, { mode: this.config.openkey.mode ?? "popup" });
+          let approvalAsked = false;
+          try {
+            result = await node.signInWithOpenKey((request) => {
+              approvalAsked = true;
+              return authorize(request);
+            }, this.openKeySignInOptions());
+          } catch (error) {
+            if ((!approvalAsked && error instanceof AccountSetupRequiredError) || isHostedOwnerProofRefusal(error)) {
+              setupOffer = {
+                error,
+                key: readOpenKeyAuth(this.config.openkey.client),
+                address: await this.walletSigner?.getConnectedAddress().catch(() => undefined),
+              };
+            }
+            throw error;
+          }
+        } else {
+          result = await node.signIn(options);
+        }
+      } catch (error) {
+        const offer = setupOffer?.error === error ? setupOffer : undefined;
+        const keyId = offer && this.openKeyAccountSetupKey(offer.key, offer.address);
+        if (keyId === undefined) throw error;
+        // The continuation's window waits on an approval that will not come; close it before OpenKey's setup opens.
+        if (continuation?.handle) {
+          const handle = continuation.handle;
+          continuation.handle = undefined;
+          await handle.cancel();
+        }
         assertNotSignedOut();
-        if (!continuation.pending) throw new Error("OpenKey sign-in was not prepared");
-        await node.signInWithPreparedOpenKey(continuation.pending, async () => result);
-      } else if (pending) {
-        await node.signInWithPreparedOpenKey(
-          pending.request,
-          wireOpenKeyAuthorize(this.config.openkey!.client, { mode: this.config.openkey!.mode ?? "popup" }),
-        );
-      } else if (this.config.openkey) {
-        await node.signInWithOpenKey(
-          wireOpenKeyAuthorize(this.config.openkey.client, { mode: this.config.openkey.mode ?? "popup" }),
-          this.openKeySignInOptions(),
-        );
-      } else {
-        await node.signIn(options);
+        if (!(await this.setUpOpenKeyAccount(keyId))) throw error;
+        assertNotSignedOut();
+        // One more sign-in, which OpenKey asks the owner to approve (again, after a hosted-owner proof's refusal).
+        result = await this.signInWithOpenKeyAfterAccountSetup(node);
       }
     } finally {
       if (was && was !== node.spaceId && this.signOutCount === signOuts && !this.signOutInFlight) this.uiClient.reset();
@@ -1446,8 +1749,16 @@ export class TinyCloudWeb {
     this.uiClient.armPrefetch(this);
     const session = node.session;
     if (!session) throw new Error("Sign-in completed but no session available");
+    if (this.usesConfiguredOpenKey()) {
+      this.recordOpenKeySession(session.address, session.signature, signOuts);
+    }
     // Explicit logout never permits an older tab's persisted proof to satisfy the next sign-in.
     if (!this.signOutCleanupFailed && this.signOutInFlight === 0) this.persistedRestoreBlocked = false;
+    if (this.config.openkey) {
+      this.offerAccountSetup(node, session.address,
+        (continuation?.pending ?? pending?.request)?.identity ?? readOpenKeyAuth(this.config.openkey.client));
+    }
+    const warnings = result ? result.warnings : undefined;
     return {
       address: session.address,
       walletAddress: session.address,
@@ -1455,8 +1766,168 @@ export class TinyCloudWeb {
       sessionKey: session.sessionKey,
       siwe: session.siwe,
       signature: session.signature,
+      ...(warnings === undefined ? {} : { warnings }),
     };
   };
+
+  /**
+   * Publish the owner's registry location record when the registry has none. The host app
+   * calls it, for example from TinyCloud One's `finish-setup=registry` link. The owner's
+   * wallet or OpenKey signature prompt is the consent: one signature, only when a record is
+   * missing.
+   * Pass `signer` to sign these same bytes for this call when the restored wallet provider
+   * cannot sign. It must return the session owner's EIP-191 signature. It does not replace
+   * the session or change the signer for any other call.
+   *
+   * Only TinyCloud One and Home publish; elsewhere the SDK asks for no signature. On any
+   * other host, or when OpenKey refuses, an owner who has no
+   * record gets `"needs-one"`: send them to `AccountSetupRequiredError.setupUrl`
+   * (`https://tinycloud.one/?finish-setup=registry`) and have them sign in to the app
+   * again. A record is only ever created, never overwritten.
+   *
+   * On TinyCloud One or Home, the page that reads the `finish-setup=registry` intent must
+   * set `frame-ancestors 'self'` (or equivalent) so no outside origin can clickjack the
+   * tap, and must strip the query with `history.replaceState` after reading it so a reload
+   * or shared link does not keep reopening the prompt.
+   *
+   * Returns `"published"`, `"already-current"`, `"needs-one"` or `"unavailable"`.
+   * This method never throws.
+   */
+  async ensureOwnerRegistryRecord(options?: { signer?: (message: string) => Promise<string> }): Promise<RegistryPublishOutcome> {
+    return this.withOwnerRegistry("already-current", (registry, request) => registry.ensureOwnerRegistryRecord(request), options?.signer);
+  }
+
+  /**
+   * Read the owner's verified registry record and say whether it routes every account space.
+   * Read-only: never signs or writes.
+   *
+   * Returns `"complete"` (all six account spaces listed and an encryption node named),
+   * `"incomplete"` (an account space is missing or the encryption node is null; offer
+   * {@link TinyCloudWeb.repairOwnerRegistryRecord}), `"absent"` (no record; see
+   * {@link TinyCloudWeb.ensureOwnerRegistryRecord}) or `"unavailable"` (registry unreachable,
+   * not signed in, or not a `did:pkh` owner). This method never throws.
+   */
+  async inspectOwnerRegistryRecord(): Promise<OwnerRegistryRecordState> {
+    return this.withOwnerRegistry("unavailable", (registry, options) => registry.inspectOwnerRegistryRecord(options));
+  }
+
+  /**
+   * Complete an owner's existing registry record that is missing account spaces or the
+   * encryption node. The owner's wallet or OpenKey signature prompt is the consent: one
+   * signature, only when something is missing.
+   *
+   * The repair only adds: each missing account space, read-write on the record's node, and
+   * that node as the encryption node when there is none. Existing entries are never removed or
+   * changed, and the signature is not requested if the registry's record changed since it was
+   * read. Only TinyCloud One and Home repair; elsewhere (or when OpenKey refuses) an
+   * incomplete record gets `"needs-one"`.
+   *
+   * Returns `"repaired"`, `"already-complete"`, `"absent"` (use
+   * {@link TinyCloudWeb.ensureOwnerRegistryRecord}), `"needs-one"` or `"unavailable"`.
+   * This method never throws.
+   */
+  async repairOwnerRegistryRecord(): Promise<RegistryRepairOutcome> {
+    return this.withOwnerRegistry("unavailable", (registry, options) => registry.repairOwnerRegistryRecord(options));
+  }
+
+  /**
+   * Replaces the owner's v2 registry record with an empty one signed by the owner: no
+   * servers, spaces or encryption service. Only the v2 record changes. Nothing is merged,
+   * no storage node is contacted, and nothing is retried.
+   *
+   * Only TinyCloud One and Home sign the clear; elsewhere (or when OpenKey refuses) a
+   * record that needs clearing gets `"needs-one"`, before anything is signed. A sign-out or
+   * account switch during the signature prompt is refused before the write.
+   *
+   * Returns `"cleared"`, `"already-empty"`, `"absent"`, `"needs-one"` or `"unavailable"`.
+   * This method never throws.
+   */
+  async clearOwnerRegistryRecord(): Promise<RegistryClearOutcome> {
+    return this.withOwnerRegistry("unavailable", (registry, options) => registry.clearOwnerRegistryRecord(options));
+  }
+
+  /**
+   * Shared by the owner registry record methods: the owner's options for the registry-publish
+   * module, or `signedOut` without a `did:pkh` session. Errors are reported through
+   * `onRegistryPublishError` and return `"unavailable"`.
+   */
+  private async withOwnerRegistry<T extends string>(
+    signedOut: T,
+    run: (registry: typeof import("../registry-publish"), options: EnsureOwnerRegistryRecordOptions) => Promise<T>,
+    signMessage?: (message: string) => Promise<string>,
+  ): Promise<T | "unavailable"> {
+    const node = this._node;
+    const session = node?.session;
+    if (!node || !session || !session.address) return signedOut;
+    const subject = node.did;
+    if (!subject.startsWith("did:pkh:")) return signedOut;
+    // Capture the sign-out generation and the owner address at entry. The helper calls
+    // `assertCurrent()` after each of its awaits and last in `onPrepared`, before the
+    // signature prompt. A sign-out or account switch by then throws: nothing is signed or
+    // PUT, and the call returns "unavailable". One during the signature prompt or the PUT
+    // is not stopped; the PUT goes ahead and the check after it returns "unavailable".
+    const signOutsAtEntry = this.signOutCount;
+    const addressAtEntry = session.address;
+    const assertCurrent = () => {
+      if (this.signOutCount !== signOutsAtEntry || this.signOutInFlight > 0) {
+        throw new Error("Session signed out during registry publish; aborting.");
+      }
+      if (this._node?.session?.address !== addressAtEntry) {
+        throw new Error("Owner address changed during registry publish; aborting.");
+      }
+    };
+    const walletSigner = this.walletSigner;
+    const openkey = this.config.openkey;
+    // tcw.ts stays clear of a static import on `@tinycloud/sdk-core`; the OpenKey client wears
+    // the library's OpenKeyAuthorizeTinyCloud type, and the owner-message `signMessage` entry
+    // is structurally present on the hosted client but not visible through that type. The same
+    // intersection-cast pattern is already used at the runtime-signer boundary above.
+    const openkeyMessageClient: (OpenKeyAuthorizeTinyCloud & OpenKeyMessageSigner) | undefined =
+      openkey ? openkey.client as (OpenKeyAuthorizeTinyCloud & OpenKeyMessageSigner) : undefined;
+    const onError = this.config.onRegistryPublishError;
+    try {
+      // The root build pins one chunk, so this import is merged into the root; its bytes are the
+      // tc3891OwnerRegistryRecordRoot TC-858 row. A lazy entry would carry all of sdk-core.
+      const registry = await import("../registry-publish");
+      return await run(registry, {
+        node,
+        subject,
+        ...(this.config.tinycloudRegistryUrl !== undefined ? { registryUrl: this.config.tinycloudRegistryUrl } : {}),
+        ...(this.config.registryChainId !== undefined ? { registryChainId: this.config.registryChainId } : {}),
+        ...(this.config.registrySequenceStore ? { registrySequenceStore: this.config.registrySequenceStore } : {}),
+        ...(this.config.registryCacheStore ? { registryCacheStore: this.config.registryCacheStore } : {}),
+        origin: typeof window === "undefined" ? undefined : window.location?.origin,
+        ...(onError ? { onError } : {}),
+        assertCurrent,
+        resolveSigner: async () => {
+          if (signMessage) return { subject, signMessage };
+          if (walletSigner) {
+            return {
+              subject,
+              signMessage: (message) => walletSigner.signMessage(message),
+            };
+          }
+          if (openkeyMessageClient && typeof openkeyMessageClient.signMessage === "function") {
+            const account = node.address;
+            if (!account) return undefined;
+            const mode = openkey?.mode ?? "popup";
+            const keyId = await resolveOpenKeySigningKey(openkeyMessageClient, account, mode, assertCurrent);
+            return {
+              subject,
+              signMessage: async (message) => {
+                const { signature } = await openkeyMessageClient.signMessage!({ message, keyId }, { mode });
+                return signature;
+              },
+            };
+          }
+          return undefined;
+        },
+      });
+    } catch (error) {
+      onError?.(error);
+      return "unavailable";
+    }
+  }
 
   /**
    * Sign out: end the session on this instance and clear the persisted
@@ -1482,6 +1953,7 @@ export class TinyCloudWeb {
       this.signOutCount++;
       closeActiveModal();
       this.runtimeSigner = undefined;
+      this.openKeySession = undefined;
       this.spaceHostingInFlight = undefined;
       this.restoredNetworkWork = undefined;
       this.invalidatePreparedSignIn();
@@ -1526,6 +1998,7 @@ export class TinyCloudWeb {
         }
       })();
       this.signOutOperation = { node, remote, result };
+      if (node) this.signedOutNode = node;
       // A failed node result can precede its cleanup. Repeated calls compare the node's operation identity
       // rather than resolving a new active address and clearing somebody else's session.
       void Promise.all([result, remote]).then(() => {
@@ -1538,6 +2011,15 @@ export class TinyCloudWeb {
       return Promise.reject(error);
     }
   };
+
+  /**
+   * Which nodes stopped accepting the session key at the latest sign-out that ended a session; see
+   * `TinyCloudNode.nodeSignOutStatus()`. Resolves `undefined` before any. `signOut()` does not wait for these node
+   * calls, and only a node's first request, within a 48 KiB keepalive allowance, may outlive a page that unloads
+   * right after it, once the retire code (loaded when the session starts) has loaded.
+   */
+  nodeSignOutStatus = (): Promise<NodeSignOutStatus | undefined> =>
+    this.signedOutNode?.nodeSignOutStatus() ?? Promise.resolve(undefined);
 
   /**
    * Clears the stored session for `address` only while it is the signing-out session (`ownSignature`); a newer
@@ -1582,9 +2064,39 @@ export class TinyCloudWeb {
   address = (): string | undefined => this._node?.address;
   chainId = (): number | undefined => this._node?.session?.chainId;
 
-  /** Returns whether the session or an unexpired runtime grant covers all entries. Never prompts. */
-  hasPermissions(entries: PermissionEntry[]): boolean {
-    return this._node?.hasRuntimePermissions(entries) ?? false;
+  /**
+   * Returns whether the session or an unexpired runtime grant covers all entries. Never prompts. With
+   * `options.onBehalfOf`, only the session's own permissions and the grants approved for that app count; a grant
+   * approved for no app, or for another one, does not. Without it, every grant counts.
+   */
+  hasPermissions(entries: PermissionEntry[], options?: { readonly onBehalfOf?: string }): boolean {
+    const node = this._node;
+    if (!node) return false;
+    const asker = options?.onBehalfOf;
+    return asker === undefined ? node.hasRuntimePermissions(entries) : node.hasRuntimePermissions(entries, { grantCids: this.grantCidsAskedBy(node, asker) });
+  }
+
+  /** The apps each installed grant was approved for, by cid. Per node, so a new sign-in starts empty. */
+  private readonly grantAskers = new WeakMap<TinyCloudNode, Map<string, Set<string>>>();
+
+  private grantAskersOf(node: TinyCloudNode): Map<string, Set<string>> {
+    const known = this.grantAskers.get(node);
+    if (known !== undefined) return known;
+    const created = new Map<string, Set<string>>();
+    this.grantAskers.set(node, created);
+    return created;
+  }
+
+  private grantCidsAskedBy(node: TinyCloudNode, asker: string): string[] {
+    return [...this.grantAskersOf(node)].flatMap(([cid, askers]) => (askers.has(asker) ? [cid] : []));
+  }
+
+  /**
+   * Resolves once the grants kept from before a page reload are active again, or after at most four seconds. Never
+   * rejects. Call it before `hasPermissions` right after a reload, so an app is not under-granted.
+   */
+  async permissionsReady(): Promise<void> {
+    await this.restoredNetworkWork?.grants;
   }
 
   get did(): string { return this.node.did; }
@@ -1827,10 +2339,37 @@ export class TinyCloudWeb {
    * permissions are requested. Permissions already covered by the session
    * or an existing runtime grant return without a new delegation, so
    * `expiryMs` does not apply to them.
+   *
+   * `options.onBehalfOf` names the app the permissions are for when this
+   * app asks on its behalf; the prompt names both. With it, only the session's own
+   * permissions and approvals given for that app count as already covering the request,
+   * and a new approval is signed for it even when another app's approval covers the same
+   * access. `options.allowPromptSuppression: false`
+   * always shows the prompt, ignoring an earlier 30-day opt-out, and offers none; a request
+   * to decrypt, create keys or read secrets always does so.
+   *
+   * The prompt states each entry in plain words derived from the request: the exact resource (for an encryption key,
+   * its key path), each action and the expiry. `options.caption` is the app's own short label for the request, such as
+   * `"TrustBot's chat history"`; the prompt shows it as plain text beneath that line, attributed to the app, and never
+   * in its place. It is cut to 120 characters.
+   *
+   * An approved request that is not elevated (no decrypt or key creation, nothing in the secrets
+   * space, no caveats) is kept with the session and active again after a page reload, with its own
+   * signed expiry. An elevated one is not kept across a reload, except a grant made only of exact keys of the owner's
+   * own secrets (decrypt and/or key creation, any number of keys), which is kept for its signed expiry.
    */
-  async requestPermissions(
+  requestPermissions(
     additional: PermissionEntry[],
     options?: RequestPermissionsOptions,
+  ): Promise<RequestPermissionsResult> {
+    return this.requestPermissionsKeeping(additional, options, true);
+  }
+
+  /** `requestPermissions`; `keep` stores the issued non-elevated grants beside the session. The panel stores its own. */
+  private async requestPermissionsKeeping(
+    additional: PermissionEntry[],
+    options: RequestPermissionsOptions | undefined,
+    keep: boolean,
   ): Promise<RequestPermissionsResult> {
     validateAdditionalPermissions(additional);
 
@@ -1847,11 +2386,17 @@ export class TinyCloudWeb {
     }
 
     const node = await this.ensureNode();
+    const signOuts = this.signOutCount;
+    await this.restoredNetworkWork?.grants;
+    const asker = options?.onBehalfOf;
+    const grantFilter = asker === undefined ? undefined : { grantCids: this.grantCidsAskedBy(node, asker) };
     const hasRuntimePermissions =
       this._testHooks?.hasRuntimePermissions ?? ((requested) =>
-        node.hasRuntimePermissions(requested));
+        grantFilter === undefined ? node.hasRuntimePermissions(requested) : node.hasRuntimePermissions(requested, grantFilter));
     if (hasRuntimePermissions(additional)) {
-      const delegations = node.getRuntimePermissionDelegations(additional);
+      const delegations = grantFilter === undefined
+        ? node.getRuntimePermissionDelegations(additional)
+        : node.getRuntimePermissionDelegations(additional, grantFilter);
       return delegations.length > 0
         ? { approved: true, session: this.session(), delegations }
         : { approved: true, session: this.session() };
@@ -1859,30 +2404,114 @@ export class TinyCloudWeb {
 
     const grantPermissions = this._testHooks?.grantPermissions ??
       ((approved: PermissionEntry[], grantOptions?: RequestPermissionsOptions) => {
-        const signMessage = this.runtimeMessageSigner();
+        const signMessage = this.runtimeMessageSigner(openKeySignPresentation(manifest, options?.onBehalfOf));
         const grant = {
           ...(grantOptions?.expiryMs !== undefined ? { expiry: grantOptions.expiryMs } : {}),
           ...(signMessage !== undefined ? { signMessage } : {}),
+          ...(asker !== undefined ? { reuseExisting: false } : {}),
         };
         return node.grantRuntimePermissions(approved, Object.keys(grant).length > 0 ? grant : undefined);
       });
     const result = await requestPermissionsCore(additional, {
       manifest,
       showModal: this._testHooks?.showModal ?? ((options) => showPermissionRequestModal(options, this.uiClient.promptScope)),
+      skipPrompt: this.runtimeSignedByOpenKey(),
       isPromptSuppressed: () => isPermissionPromptSuppressed(manifest),
       suppressPromptFor30Days: () =>
         suppressPermissionPromptFor30Days(manifest),
       grantPermissions,
-    }, options);
-    return result.approved
-      ? {
-          approved: true,
-          session: this.session(),
-          ...(result.delegations !== undefined
-            ? { delegations: result.delegations }
-            : {}),
-        }
-      : result;
+    // An elevated request (decrypt, key creation, secrets) is always asked: the "don't ask again" opt-out never covers it.
+    }, additional.some((entry) => isElevatedResource(entry)) ? { ...options, allowPromptSuppression: false } : options);
+    if (!result.approved) return result;
+    if (result.delegations !== undefined) await this.keepGrants(node, result.delegations, asker, keep, signOuts);
+    return {
+      approved: true,
+      session: this.session(),
+      ...(result.delegations !== undefined ? { delegations: result.delegations } : {}),
+    };
+  }
+
+  /**
+   * Records which app approved each grant. A grant of one of the owner's secrets' own keys is always stored beside the
+   * session (TC-3284); the other non-elevated grants are stored when `keep`.
+   */
+  private async keepGrants(
+    node: TinyCloudNode,
+    delegations: readonly PortableDelegation[],
+    asker: string | undefined,
+    keep: boolean,
+    signOuts: number,
+  ): Promise<void> {
+    if (asker !== undefined) {
+      const askers = this.grantAskersOf(node);
+      for (const delegation of delegations) askers.set(delegation.cid, new Set([...(askers.get(delegation.cid) ?? []), asker]));
+    }
+    const address = node.address;
+    const store = this.runtimeGrantStore();
+    if (store === undefined || address === undefined || this.signOutCount !== signOuts || this.signOutInFlight !== 0) return;
+    const isCurrent = () => this.signOutCount === signOuts && this.signOutInFlight === 0 && this._node === node;
+    await rememberRuntimeGrants(store, address, delegations.filter((grant) => isSecretKeyGrant(grant, address)), isCurrent);
+    if (keep) await rememberAskedGrants(store, address, delegations, asker, isCurrent);
+  }
+
+  /**
+   * The signer a valid `setRuntimePermissionSigner` call bound to the current session, or undefined. A signer bound to a
+   * session that has ended or been replaced is cleared.
+   */
+  private boundRuntimeSigner(): NonNullable<typeof this.runtimeSigner> | undefined {
+    const bound = this.runtimeSigner;
+    if (bound === undefined) return undefined;
+    const current = this._node?.address;
+    const sameSession =
+      bound.signOuts === this.signOutCount &&
+      this.signOutInFlight === 0 &&
+      current !== undefined &&
+      current.toLowerCase() === bound.address.toLowerCase();
+    if (sameSession) return bound;
+    // The session it was set for has ended or been replaced.
+    this.runtimeSigner = undefined;
+    return undefined;
+  }
+
+  private usesConfiguredOpenKey(): boolean {
+    if (this.config?.openkey !== undefined) return true;
+    if ((this.config?.signStrategy as { openKeyAutoSign?: unknown } | undefined)?.openKeyAutoSign === true) return true;
+    const provider =
+      this.provider ??
+      this.walletSigner?.getProvider?.() ??
+      this.config?.provider ??
+      this.config?.providers?.web3?.driver;
+    return isOpenKeyProvider(provider);
+  }
+
+  private recordOpenKeySession(address: string, signature: string | undefined, signOuts: number): void {
+    this.openKeySession = { address, signOuts };
+    if (signature !== undefined) {
+      (this.sessionStorage as FenceCapableStorage | undefined)?.markOpenKeySession?.(address, signature);
+    }
+  }
+
+  private hasActiveOpenKeySession(): boolean {
+    const marker = this.openKeySession;
+    if (marker === undefined) return false;
+    const current = this._node?.address;
+    const same =
+      marker.signOuts === this.signOutCount &&
+      this.signOutInFlight === 0 &&
+      current !== undefined &&
+      current.toLowerCase() === marker.address.toLowerCase();
+    if (same) return true;
+    this.openKeySession = undefined;
+    return false;
+  }
+
+  /** Whether OpenKey is used by the current session or runtime permission signer. */
+  private runtimeSignedByOpenKey(): boolean {
+    return (
+      this.boundRuntimeSigner()?.openKey === true ||
+      this.usesConfiguredOpenKey() ||
+      this.hasActiveOpenKeySession()
+    );
   }
 
   /**
@@ -1891,19 +2520,12 @@ export class TinyCloudWeb {
    * `personal_sign`), signing with the keyId of the connected account after connecting the client first when it is not
    * connected; a missing or ambiguous key throws `OpenKeySigningKeyError`. Without an OpenKey client or a session account,
    * undefined: the connected wallet signs. Only `requestPermissions` calls this; sign-in and session setup never do.
+   * `presentation` names the app beside the requesting origin in the OpenKey approval.
    */
-  private runtimeMessageSigner(): ((siwe: string) => Promise<string>) | undefined {
-    const bound = this.runtimeSigner;
+  private runtimeMessageSigner(presentation: OpenKeySignPresentation): ((siwe: string) => Promise<string>) | undefined {
+    const bound = this.boundRuntimeSigner();
     if (bound !== undefined) {
-      const current = this._node?.address;
-      const sameSession =
-        bound.signOuts === this.signOutCount &&
-        this.signOutInFlight === 0 &&
-        current !== undefined &&
-        current.toLowerCase() === bound.address.toLowerCase();
-      if (sameSession) return (siwe) => bound.signer.signMessage(siwe);
-      // The session it was set for has ended or been replaced.
-      this.runtimeSigner = undefined;
+      return (siwe) => bound.openKey ? bound.signer.signMessage(siwe, presentation) : bound.signer.signMessage(siwe);
     }
     const openkey = this.config?.openkey;
     const client = openkey?.client as (OpenKeyAuthorizeTinyCloud & OpenKeyMessageSigner) | undefined;
@@ -1926,7 +2548,10 @@ export class TinyCloudWeb {
     };
     return async (siwe) => {
       const keyId = await resolveOpenKeySigningKey(client, account, mode, assertCurrent);
-      const { signature } = await client.signMessage!({ message: siwe, keyId }, { mode });
+      const { signature } = await client.signMessage!(
+        { message: siwe, keyId, ...(client.signMessagePresentation === 1 ? { presentation } : {}) },
+        { mode },
+      );
       assertCurrent();
       return signature;
     };
@@ -1941,15 +2566,19 @@ export class TinyCloudWeb {
    * Call it after the session is established; it throws without one. It is bound to that session: sign-out, a new
    * sign-in, a restore, or a session for another account clear it. It is never used for sign-in or session setup.
    * Without it, grants sign through the `openkey` client when configured, else the connected wallet.
+   *
+   * `options.openKey: true` declares that the signer signs through OpenKey and passes the `presentation` it receives with
+   * the message on to OpenKey's approval. Permission requests skip the SDK's own prompt whenever OpenKey is used by the
+   * signer or the session.
    */
-  setRuntimePermissionSigner(signer?: RuntimePermissionSigner): void {
+  setRuntimePermissionSigner(signer?: RuntimePermissionSigner, options?: { openKey?: boolean }): void {
     if (signer === undefined) {
       this.runtimeSigner = undefined;
       return;
     }
     const address = this._node?.address;
     if (address === undefined) throw new Error("setRuntimePermissionSigner requires a signed-in session.");
-    this.runtimeSigner = { signer, address, signOuts: this.signOutCount };
+    this.runtimeSigner = { signer, address, signOuts: this.signOutCount, openKey: options?.openKey === true };
   }
 
   /** True when the panel may ask for a permission: a manifest, a page signer and a live session exist. */
@@ -1968,7 +2597,7 @@ export class TinyCloudWeb {
   ): Promise<{ approved: boolean }> {
     await this.restoredNetworkWork?.grants;
     const signOuts = this.signOutCount;
-    const result = await this.requestPermissions(entries, options);
+    const result = await this.requestPermissionsKeeping(entries, options, false);
     const address = this._node?.address;
     const store = this.runtimeGrantStore();
     if (

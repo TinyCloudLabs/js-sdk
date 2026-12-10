@@ -1,8 +1,5 @@
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
-import {
-  discoverLocalTinyCloudNode,
-  type LocalNodeIdentityStore,
-} from "@tinycloud/sdk-core";
+import type { LocalNodeIdentityStore } from "@tinycloud/sdk-core";
 import { ProfileManager } from "../config/profiles.js";
 import { ExitCode, OPENKEY_SPACE_SETUP_RETRY_HINT } from "../config/constants.js";
 import { resolveProfilePosture, type CLIContext, type ProfileConfig } from "../config/types.js";
@@ -62,6 +59,7 @@ export async function discoverLocalNodeHost(
     const { storedSessionVerifiesLocally } = await import("./sdk.js");
     if (!await storedSessionVerifiesLocally(profileName)) return { host: null, deferred: true };
   }
+  const { discoverLocalTinyCloudNode } = await import("@tinycloud/sdk-core");
   const discovered = await discoverLocalTinyCloudNode({
     localNodeUrl: profile?.localNodeUrl,
     localLinkName: profile?.localLinkName,

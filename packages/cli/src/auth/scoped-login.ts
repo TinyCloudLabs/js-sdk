@@ -1,9 +1,10 @@
-import { EXPIRY, technicalExpiryRefusal } from "@tinycloud/sdk-core";
-import { NodeWasmBindings, signedCompactUcanExpiry, type PermissionEntry } from "@tinycloud/node-sdk";
-import { isLocalOwnerProfile, liveStoredLease, ownerSessionLacksProof } from "@tinycloud/operations/profile";
+import { technicalExpiryRefusal } from "@tinycloud/sdk-core";
+import { NodeWasmBindings, type PermissionEntry } from "@tinycloud/node-sdk";
+import { isLocalOwnerProfile } from "@tinycloud/operations/profile";
+import { sessionExpiresAt, sessionStateIsUsable, storedSessionState, type StoredSessionState } from "./session-state.js";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import { CLIError } from "../output/errors.js";
-import { ExitCode } from "../config/constants.js";
+import { CLI_DEFAULT_SESSION_EXPIRY_DAYS, CLI_DEFAULT_SESSION_EXPIRY_MS, ExitCode } from "../config/constants.js";
 import type { ProfileConfig } from "../config/types.js";
 import { parseDuration } from "../lib/duration.js";
 import { normalizePkhIdentifier } from "../lib/space.js";
@@ -35,12 +36,14 @@ export interface RequestedExpiry {
 }
 
 /**
- * Lifetime a non-device `auth login --manifest` requests when `--expiry` is omitted: one hour, the shortest practical
- * session. `builtin:share-publishing` asks for seven days instead, because every Share link it publishes ends when
- * the publishing session ends and a published link's own default is seven days.
+ * Lifetime a non-device `auth login --manifest` requests when `--expiry` is omitted (TC-4600): seven days, renewed by
+ * the default lease. A manifest whose sign-in still asks for encryption or secrets permissions (`sensitive`, see
+ * `withoutDefaultRenewal`) asks for one hour and no default renewal. `builtin:share-publishing` keeps seven days either
+ * way, because every Share link it publishes ends when the publishing session ends and a published link's own
+ * default is seven days. A manifest's `secrets` block is never part of the sign-in: it is requested on its own.
  */
-export function defaultManifestLoginExpiry(manifest: string): string {
-  return manifest === SHARE_PUBLISHING_MANIFEST_REF ? "7d" : "1h";
+export function defaultManifestLoginExpiry(manifest: string, sensitive = false): string {
+  return manifest === SHARE_PUBLISHING_MANIFEST_REF || !sensitive ? "7d" : "1h";
 }
 
 /** Parse an OpenKey login `--expiry`: `30m`/`7d`/`1w` or raw milliseconds. */
@@ -66,11 +69,11 @@ export function expiryLimit(expiry: RequestedExpiry): number {
 }
 
 /**
- * Latest signed expiry when no `--expiry` was given: the SDK's default session request (`EXPIRY.SESSION_MS`, 30 days)
- * from now, plus the same clock-skew allowance, evaluated when the approval arrives.
+ * Latest signed expiry when no `--expiry` was given: the CLI's default login lifetime (`CLI_DEFAULT_SESSION_EXPIRY_MS`,
+ * 30 days) from now, plus the same clock-skew allowance, evaluated when the approval arrives.
  */
 export function defaultExpiryLimit(): number {
-  return Date.now() + EXPIRY.SESSION_MS + CLOCK_SKEW_MS;
+  return Date.now() + CLI_DEFAULT_SESSION_EXPIRY_MS + CLOCK_SKEW_MS;
 }
 
 /**
@@ -94,7 +97,7 @@ export function sdkMaxExpiryRefusal(error: unknown, defaultRequest = false): CLI
   const match = /^OpenKey signedMessage expiry is later than the maximum for this request \(the latest allowed is ([^)]+)\)(?:; choose an earlier expiry)?$/.exec(message);
   if (match === null) return undefined;
   const requested = defaultRequest
-    ? `the default ${EXPIRY.SESSION_MS / 86_400_000} day lifetime this login requested`
+    ? `the default ${CLI_DEFAULT_SESSION_EXPIRY_DAYS} day lifetime this login requested`
     : "the requested --expiry";
   return Object.assign(
     new CLIError("OPENKEY_EXPIRY_EXCEEDED", `The signed session outlives ${requested} (the latest allowed is ${match[1]}). Choose an earlier lifetime in OpenKey, or re-run with a longer --expiry. No session was saved.`, ExitCode.PERMISSION_DENIED),
@@ -164,54 +167,7 @@ export function expectedOwnerFor(profileName: string, profile: ProfileConfig | n
   return pinned ?? requested;
 }
 
-/** Expiry for proof-free imports comes only from signed compact UCAN `exp`; proof-bearing sessions use their SIWE/explicit expiry. */
-export function sessionExpiresAt(session: Record<string, unknown> | null): string | null {
-  if (session === null) return null;
-  const hasProof = ["siwe", "signature", "address", "chainId"].some((field) => session[field] !== undefined);
-  const header = session.delegationHeader;
-  const hasDelegationHeader = typeof header === "object" && header !== null;
-  const authorization = hasDelegationHeader ? (header as { Authorization?: unknown }).Authorization : undefined;
-  // Imported records have no SIWE proof. Their expiry must come from the compact UCAN's signed payload,
-  // never from mutable local metadata such as `expiresAt`.
-  if (!hasProof && hasDelegationHeader) {
-    return typeof authorization === "string" ? signedCompactUcanExpiry(authorization)?.toISOString() ?? null : null;
-  }
-  const candidates = [session.expiresAt, session.expiry, session.expirationTime,
-    typeof session.siwe === "string" ? session.siwe.match(/^Expiration Time:\s*(.+)$/m)?.[1] : undefined];
-  const value = candidates.find((candidate) => typeof candidate === "string" && Number.isFinite(Date.parse(candidate)));
-  if (typeof value === "string") return new Date(value).toISOString();
-  return null;
-}
-
-export type StoredSessionState = "missing" | "expired" | "present" | "renewed" | "unknown-expiry" | "unverified";
-
-/**
- * A stored session's state and expiry, judged the way commands restore it: a
- * signed SIWE `Expiration Time` wins over unsigned expiry metadata, otherwise
- * {@link sessionExpiresAt}. Past that, a session saved with an owner renewal
- * lease is `renewed` until the lease's signed end, and that end is reported.
- * Local metadata only; never contacts the node, so a stopped lease still shows
- * as renewed until a command restores it.
- */
-export function storedSessionState(session: Record<string, unknown> | null, profile: Pick<ProfileConfig, "posture" | "authMethod"> | null): { state: StoredSessionState; expiresAt: string | null } {
-  if (session === null) return { state: "missing", expiresAt: null };
-  if (ownerSessionLacksProof(session, profile)) return { state: "unverified", expiresAt: null };
-  const siweExpiry = typeof session.siwe === "string" ? session.siwe.match(/^Expiration Time:\s*(.+)$/m)?.[1] : undefined;
-  const expiresAt = siweExpiry !== undefined && Number.isFinite(Date.parse(siweExpiry))
-    ? new Date(siweExpiry).toISOString()
-    : sessionExpiresAt(session);
-  if (expiresAt === null) return { state: "unknown-expiry", expiresAt };
-  if (Date.parse(expiresAt) > Date.now()) return { state: "present", expiresAt };
-  const lease = liveStoredLease(session);
-  return lease !== undefined
-    ? { state: "renewed", expiresAt: new Date(lease.expiresAt).toISOString() }
-    : { state: "expired", expiresAt };
-}
-
-/** Whether commands still use a session in this state: unexpired, renewed, or with no recorded expiry to check. */
-export function sessionStateIsUsable(state: StoredSessionState): boolean {
-  return state === "present" || state === "renewed" || state === "unknown-expiry";
-}
+export { sessionExpiresAt, sessionStateIsUsable, storedSessionState, type StoredSessionState };
 
 /** Bind a logical space name (e.g. `default`) to the owner's space URI. */
 export function ownerSpaceId(space: string, ownerDid: string): string {
@@ -382,7 +338,7 @@ export function declinedPermissions(requested: readonly PermissionEntry[], signe
 }
 
 /**
- * A first-login scope: one TinyCloud space, plus optional raw encryption
+ * A first-login scope: named TinyCloud spaces, plus optional raw encryption
  * network entries (`space: "encryption"`), which are not a second space.
  */
 export function validateLoginPermissions(permissions: PermissionEntry[]): void {
@@ -394,8 +350,8 @@ export function validateLoginPermissions(permissions: PermissionEntry[]): void {
       : !p.space.startsWith("tinycloud:") && !/^[A-Za-z0-9_-]+$/.test(p.space)) ||
     typeof p.path !== "string" || !p.actions?.length ||
     p.actions.some((action) => !action.startsWith(`${p.service}/`)),
-  ) || new Set(spaced.map((p) => normalizePkhIdentifier(p.space ?? ""))).size !== 1) {
-    throw new CLIError("INVALID_LOGIN_SCOPE", "First login requires non-empty permissions in one TinyCloud space (raw tinycloud.encryption network entries may accompany them). Request additional spaces after login.", ExitCode.USAGE_ERROR);
+  )) {
+    throw new CLIError("INVALID_LOGIN_SCOPE", "Sign-in needs permissions in at least one named TinyCloud space (encryption network entries can be included too).", ExitCode.USAGE_ERROR);
   }
 }
 
@@ -406,8 +362,8 @@ export function validateLoginPermissions(permissions: PermissionEntry[]): void {
  */
 export function scopedLoginPermissions(permissions: PermissionEntry[]): PermissionEntry[] {
   assertNoCaveatLimits(permissions);
-  // Validation guarantees one non-raw entry with a non-empty space.
-  return withCapabilitiesRead(permissions, permissions.find((p) => !isRawEncryptionPermission(p))!.space ?? "");
+  const spaces = [...new Set(permissions.filter(p => !isRawEncryptionPermission(p) && !isRawCidRevocationPermission(p)).map(p => p.space!))].sort();
+  return canonicalSpaceOrder(spaces.reduce((entries, space) => withCapabilitiesRead(entries, space), permissions));
 }
 
 /**
@@ -427,7 +383,21 @@ export function grantRequestPermissions(group: PermissionEntry[], anchorSpace: s
   const capabilitySpace = request.find((permission) =>
     !isRawEncryptionPermission(permission) && !isRawCidRevocationPermission(permission)
   )?.space ?? anchorSpace;
-  return withCapabilitiesRead(request, capabilitySpace);
+  const spaces = [...new Set(request.filter(p => !isRawEncryptionPermission(p) && !isRawCidRevocationPermission(p)).map(p => p.space!))].sort();
+  return canonicalSpaceOrder((spaces.length ? spaces : [capabilitySpace]).reduce((entries, space) => withCapabilitiesRead(entries, space), request));
+}
+
+function canonicalSpaceOrder(permissions: PermissionEntry[]): PermissionEntry[] {
+  const spaces = new Set(permissions.filter(p => !isRawEncryptionPermission(p) && !isRawCidRevocationPermission(p))
+    .map(p => (p.space ?? "").split(":").at(-1)));
+  if (spaces.size <= 1) return permissions;
+  return [...permissions].sort((a, b) => {
+    // OpenKey accepts qualified spaces only for the selected signing account.
+    // Compare their names so mixed logical/qualified spellings use the same route.
+    const left = (a.space ?? "").split(":").at(-1)!;
+    const right = (b.space ?? "").split(":").at(-1)!;
+    return left < right ? -1 : left > right ? 1 : 0;
+  });
 }
 
 function withCapabilitiesRead(permissions: PermissionEntry[], space: string): PermissionEntry[] {
@@ -457,7 +427,7 @@ export interface SignedSessionExpectations {
   expiryChangeable?: boolean;
   /** Grant escalation stores a portable delegation, not a login session. */
   purpose?: "grant";
-  /** Agent grant: the approval must cover every requested action, or no grant is stored. */
+  /** Agent grant: cover every requested action; additional owner-signed authority is allowed. */
   exactApproval?: boolean;
   /** The named-key folder row this login asked for; the only encryption folder row a signed grant may carry. */
   namedKeyRow?: ProfileNamedKeys;
@@ -585,7 +555,7 @@ function withoutRequestedKeyRow(
   return rest;
 }
 
-/** Verify signed authority, and that it stays inside the requested manifest, before a scoped login saves anything. */
+/** Verify signed authority against the whole-request grant or legacy narrowed-manifest contract before saving. */
 export function verifyScopedLogin(
   data: Record<string, unknown>,
   key: object,
@@ -594,6 +564,7 @@ export function verifyScopedLogin(
   expected: SignedSessionExpectations = {},
 ): { session: VerifiedScopedSession; legacyNested: PermissionEntry[] } {
   const notStored = expected.purpose === "grant" ? "No grant was stored." : "No scoped session was saved.";
+  const soNotStored = expected.purpose === "grant" ? "so no grant was stored." : "so no session was saved.";
   let signed: SignedSession;
   try {
     signed = verifySignedSession(data, key, sessionDid, expected);
@@ -612,10 +583,24 @@ export function verifyScopedLogin(
     throw error;
   }
   const spaceId = data.spaceId as string;
-  for (const permission of requested) {
-    if (isRawEncryptionPermission(permission) || isRawCidRevocationPermission(permission)) continue;
-    if (normalizePkhIdentifier(ownerSpaceId(permission.space ?? "", signed.ownerDid)) !== normalizePkhIdentifier(spaceId)) {
-      throw new CLIError("OPENKEY_SCOPE_MISMATCH", `The approved space differs from the requested space. ${notStored}`, ExitCode.PERMISSION_DENIED);
+  const spaces = [...new Set(requested.filter(p => !isRawEncryptionPermission(p) && !isRawCidRevocationPermission(p))
+    .map(p => normalizePkhIdentifier(ownerSpaceId(p.space ?? "", signed.ownerDid))))].sort();
+  const primary = spaces.find(space => space.endsWith(":applications")) ?? spaces[0];
+  if (primary && normalizePkhIdentifier(spaceId) !== primary) {
+    throw new CLIError("OPENKEY_SCOPE_MISMATCH", `OpenKey approved a different space than the one requested, ${soNotStored}`, ExitCode.PERMISSION_DENIED);
+  }
+  if (spaces.length > 1 || data.requestedSpaces !== undefined) {
+    const entries = data.requestedSpaces;
+    if (!Array.isArray(entries) || entries.length !== spaces.length ||
+      new Set(entries.map(entry => typeof entry?.spaceId === "string" ? normalizePkhIdentifier(entry.spaceId) : entry?.spaceId)).size !== spaces.length || entries.some(entry =>
+        !entry || typeof entry.space !== "string" || typeof entry.spaceId !== "string" ||
+        !spaces.includes(normalizePkhIdentifier(entry.spaceId)) ||
+        normalizePkhIdentifier(ownerSpaceId(entry.space, signed.ownerDid)) !== normalizePkhIdentifier(entry.spaceId) ||
+        ![true, false, null].includes(entry.spaceReady) ||
+        (entry.spacePending !== undefined && entry.spacePending !== true) ||
+        (entry.spaceError !== undefined && typeof entry.spaceError !== "string")) ||
+      (data.spaceReady === true) !== entries.every(entry => entry.spaceReady === true)) {
+      throw new CLIError("OPENKEY_SCOPE_MISMATCH", `OpenKey's approval doesn't match the requested spaces, ${soNotStored}`, ExitCode.PERMISSION_DENIED);
     }
   }
   // Old OpenKey signs requested decrypt inside the session space rather than
@@ -635,18 +620,28 @@ export function verifyScopedLogin(
       throw new CLIError("OPENKEY_SCOPE_MISMATCH", `OpenKey signed decrypt for a network not owned by the approving identity. ${notStored}`, ExitCode.PERMISSION_DENIED);
     }
   }
-  // A signed action is inside the request when a requested one covers it: the
-  // same action, unrestricted or with the same caveats (OpenKey may narrow).
-  if (!scopeCovers(requested, approved, signed.ownerDid)) {
+  // Legacy manifest login may narrow the request, but cannot add authority.
+  // A whole-request grant may carry additional authority approved by the signer.
+  if (!expected.exactApproval && !scopeCovers(requested, approved, signed.ownerDid)) {
     throw new CLIError("OPENKEY_GRANT_BROADENED", `The signed grant contains authority beyond the requested ${expected.purpose === "grant" ? "grant" : "manifest"}. ${notStored}`, ExitCode.PERMISSION_DENIED);
   }
-  // An agent grant stands for the whole request. An action the owner unchecked
-  // is not granted, and the grant must not be recorded as if it were.
-  if (expected.exactApproval && !scopeCovers(approved, requested, signed.ownerDid)) {
-    throw new CLIError("OPENKEY_APPROVAL_NARROWER", `The approval was narrower than the request. Approve all of it, or ask the agent to request less. ${notStored}`, ExitCode.PERMISSION_DENIED);
+  // An agent grant stands for the whole request. An action or space the owner
+  // unchecked is not granted, and the request must not be recorded as if it were.
+  if ((expected.exactApproval || spaces.length > 1) && !scopeCovers(approved, requested, signed.ownerDid)) {
+    const approvedSpaces = new Set(approved
+      .filter(permission => !isRawEncryptionPermission(permission) && !isRawCidRevocationPermission(permission))
+      .map(permission => normalizePkhIdentifier(ownerSpaceId(permission.space ?? "default", signed.ownerDid))));
+    const missingSpaces = [...new Set(requested
+      .filter(permission => !isRawEncryptionPermission(permission) && !isRawCidRevocationPermission(permission))
+      .filter(permission => !approvedSpaces.has(normalizePkhIdentifier(ownerSpaceId(permission.space ?? "default", signed.ownerDid))))
+      .map(permission => permission.space ?? "default"))];
+    const message = missingSpaces.length > 0
+      ? `The owner didn't approve access to ${missingSpaces.map(space => `"${space}"`).join(", ")}, and this task needs every requested space, ${soNotStored}`
+      : `The approval was narrower than the request, ${soNotStored}`;
+    throw new CLIError("OPENKEY_APPROVAL_NARROWER", message, ExitCode.PERMISSION_DENIED);
   }
-  // The SIWE proof stays intact for validation/diagnostics. Only effective,
-  // requested authority is recorded as approved and compared on renewals.
+  // The SIWE proof stays intact for validation/diagnostics. Record only verified,
+  // effective authority, including signed extras in a whole-request grant.
   const session = withVerifiedAuthority({ ...data, jwk: key }, { ...signed, permissions: approved });
   return { session, legacyNested };
 }

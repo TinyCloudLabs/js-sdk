@@ -120,6 +120,7 @@ export { FileSessionStorage } from "./storage/FileSessionStorage";
 // Authorization
 export {
   NodeUserAuthorization,
+  isHostedOwnerProofRefusal,
   type NodeUserAuthorizationConfig,
   type PreparedOpenKeyAuthorization,
   type SpaceHosting,
@@ -159,6 +160,7 @@ export {
   type DelegateToOptions,
   type DelegateToResult,
   type RuntimePermissionGrantOptions,
+  type RuntimePermissionCheckOptions,
   type EnsureEncryptionNetworkOptions,
   type SecretReadInput,
   type SecretPermissionHint,
@@ -216,6 +218,7 @@ export {
   PermissionNotInManifestError,
   SessionExpiredError,
   ManifestValidationError,
+  ownerFullAccess,
   composeManifestRequest,
   resolveManifest,
   validateManifest,

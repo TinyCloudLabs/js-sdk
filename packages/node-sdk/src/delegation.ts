@@ -132,6 +132,14 @@ export interface RuntimeDelegationActivator {
    * key. Required to activate a CACAO grant; compact UCANs do not use it.
    */
   verifySessionGrant?(grant: SessionGrantProof): VerifiedSessionGrant;
+  /**
+   * Verify a session grant like {@link verifySessionGrant} except for its signed time window, for a grant whose
+   * renewal the node has admitted (TC-4600). Without it, a renewed grant past its signed end is refused as expired.
+   */
+  verifySessionGrantForRenewal?(grant: SessionGrantProof): VerifiedSessionGrant;
+  /** Renewal verification (`TinyCloudNode` provides both); see `runtime-renewal.ts`. */
+  renewalNodeIdentity?(): Promise<import("@tinycloud/sdk-core/delegations/renewal").RenewalNodeIdentity>;
+  getDelegationStatus?(cid: string): Promise<unknown>;
   /** A verified full-resource registry host; undefined retains no-entry host binding. */
   resolveRegisteredDelegationHost?(
     permissions: readonly PermissionEntry[],
@@ -211,6 +219,7 @@ export type RuntimeDelegationRejection = typeof RUNTIME_DELEGATION_REJECTIONS[nu
 
 export class RuntimeDelegationRejectedError extends Error {
   readonly reason: RuntimeDelegationRejection;
+  declare readonly cause?: unknown;
 
   constructor(reason: RuntimeDelegationRejection, message: string) {
     super(message);
@@ -523,13 +532,14 @@ function comparableSpace(space: string): string {
  * the exact CACAO and verified against this runtime's live session key, so
  * the signer (owner), audience, lifetime, space and ReCap all come from
  * signed bytes. The grant must be signed by the session's own owner, stay in
- * one owner space, and name only raw networks that owner holds.
+ * that owner's spaces, and name only raw networks that owner holds.
  */
 function signedAuthorityFromSessionGrant(
   node: RuntimeDelegationActivator,
   delegation: Pick<PortableDelegation, "siweProof" | "spaceId" | "ownerAddress" | "chainId">,
   authorization: string,
   cid: string,
+  renewing = false,
 ): SignedRuntimeAuthority {
   const proof = delegation.siweProof;
   if (
@@ -541,7 +551,8 @@ function signedAuthorityFromSessionGrant(
       "Runtime delegation is a wallet-signed session grant stored without its signed SIWE proof, so its authority cannot be verified.",
     );
   }
-  if (typeof node.verifySessionGrant !== "function") {
+  const verify = renewing ? node.verifySessionGrantForRenewal : node.verifySessionGrant;
+  if (typeof verify !== "function") {
     reject("unsupported", "This runtime cannot verify wallet-signed session grants.");
   }
   const owner = `did:pkh:eip155:${delegation.chainId}:${delegation.ownerAddress}`;
@@ -550,7 +561,7 @@ function signedAuthorityFromSessionGrant(
   }
   let verified: VerifiedSessionGrant;
   try {
-    verified = node.verifySessionGrant({
+    verified = verify.call(node, {
       delegationHeader: { Authorization: authorization },
       delegationCid: cid,
       spaceId: delegation.spaceId,
@@ -569,6 +580,8 @@ function signedAuthorityFromSessionGrant(
     reject("authority_invalid", "Runtime delegation space is not owned by its signer.");
   }
   const groups = new Map<string, PermissionEntry>();
+  let hasSpacedAuthority = false;
+  let coversPrimary = false;
   for (const entry of verified.recap) {
     const service = entry.service.startsWith("tinycloud.") ? entry.service : `tinycloud.${entry.service}`;
     const raw = entry.space === "encryption";
@@ -580,10 +593,14 @@ function signedAuthorityFromSessionGrant(
       if (!didPrincipalsMatch(networkOwner, owner)) {
         reject("authority_invalid", "Runtime delegation names an encryption network its signer does not own.");
       }
-    } else if (service === "tinycloud.encryption" || comparableSpace(entry.space) !== space) {
-      // Decrypt signed inside a space (older OpenKey) is not a usable network
-      // grant, and one grant covers one space.
-      reject("authority_invalid", "Runtime delegation has signed authority outside its space.");
+    } else {
+      const resourceOwner = PKH_SPACE.exec(entry.space);
+      if (service === "tinycloud.encryption" || !resourceOwner ||
+        !didPrincipalsMatch(`did:pkh:eip155:${resourceOwner[1]}:${resourceOwner[2]}`, owner)) {
+        reject("authority_invalid", "Runtime delegation has signed authority outside its owner's spaces.");
+      }
+      hasSpacedAuthority = true;
+      coversPrimary ||= comparableSpace(entry.space) === space;
     }
     const caveats = signedCaveats(entry.caveats ?? []);
     const key = JSON.stringify([service, raw ? "" : entry.space, entry.path, canonicalizeRecapCaveats(caveats)]);
@@ -598,6 +615,9 @@ function signedAuthorityFromSessionGrant(
       if (!group.actions.includes(action)) group.actions.push(action);
     }
     groups.set(key, group);
+  }
+  if (hasSpacedAuthority && !coversPrimary) {
+    reject("authority_invalid", "Runtime delegation primary route is outside its signed spaces.");
   }
   return canonicalSignedAuthority({
     issuer: owner,
@@ -681,6 +701,11 @@ export async function activateValidatedRuntimeDelegation(
   options: {
     host: string;
     authorize?: (effectivePermissions: readonly PermissionEntry[]) => boolean;
+    /**
+     * The owner renewal lease stored with this delegation (TC-4600). Consulted only once the signed expiry has passed:
+     * the delegation is then installed until the node-verified renewed end, never on the stored expiry alone.
+     */
+    renewal?: { readonly leaseAuthorization: string };
   },
 ): Promise<ValidatedRuntimeDelegation> {
   let host = normalizedHost(options.host);
@@ -688,7 +713,8 @@ export async function activateValidatedRuntimeDelegation(
   if (!(delegation.expiry instanceof Date) || Number.isNaN(delegation.expiry.getTime())) {
     reject("authority_invalid", "Runtime delegation has an invalid expiry.");
   }
-  if (delegation.expiry.getTime() <= Date.now()) {
+  const renewing = delegation.expiry.getTime() <= Date.now() && options.renewal !== undefined;
+  if (delegation.expiry.getTime() <= Date.now() && !renewing) {
     reject("expired", "Runtime delegation is expired.");
   }
 
@@ -702,20 +728,43 @@ export async function activateValidatedRuntimeDelegation(
   }
 
   const compact = authorizationWithoutBearer(authorization).split(".").length === 3;
+  // Only an owner-signed session grant carries an owner renewal lease; a renewing node must verify it past its end.
+  if (renewing && (compact || typeof node.verifySessionGrantForRenewal !== "function")) {
+    reject("expired", "Runtime delegation is expired.");
+  }
   let signed: SignedRuntimeAuthority;
   try {
     signed = compact
       ? signedAuthorityFromCompactUcan(authorization)
-      : signedAuthorityFromSessionGrant(node, delegation, authorization, cid);
+      : signedAuthorityFromSessionGrant(node, delegation, authorization, cid, renewing);
   } catch (error) {
     if (error instanceof RuntimeDelegationRejectedError) throw error;
     reject("authority_invalid", error instanceof Error ? error.message : String(error));
   }
-  if (signed.expiry.getTime() <= Date.now()) {
+  if (!renewing && signed.expiry.getTime() <= Date.now()) {
     reject("expired", "Runtime delegation is expired.");
   }
   if (delegation.expiry.getTime() !== signed.expiry.getTime()) {
     reject("authority_invalid", "Runtime delegation expiry does not match signed authority.");
+  }
+  if (renewing) {
+    let renewedEnd: Date;
+    try {
+      const { renewedRuntimeDelegationExpiry } = await import("./runtime-renewal.js");
+      renewedEnd = await renewedRuntimeDelegationExpiry(
+        node as unknown as import("./runtime-renewal.js").RuntimeRenewalSource,
+        { cid, authorization: authorizationWithoutBearer(authorization), ownerDid: signed.issuer },
+        options.renewal!.leaseAuthorization,
+      );
+    } catch (error) {
+      if (routingFailure(error)) throw error;
+      reject("expired", error instanceof Error ? error.message : String(error));
+    }
+    // Installed until the renewed end the node verifiably admitted; the signed bytes are unchanged.
+    signed = { ...signed, expiry: renewedEnd };
+  }
+  if (signed.expiry.getTime() <= Date.now()) {
+    reject("expired", "Runtime delegation is expired.");
   }
   if (!didPrincipalsMatch(signed.audience, node.sessionDid)) {
     reject(
@@ -770,7 +819,7 @@ export async function activateValidatedRuntimeDelegation(
           disableSubDelegation: signed.remainingRedelegationDepth === 0,
         }),
     authHeader: authorization,
-    spaceId: signedSpace ?? delegation.spaceId,
+    spaceId: compact ? signedSpace ?? delegation.spaceId : delegation.spaceId,
     path: primary.path,
     actions: [...primary.actions],
     ...(primary.caveats === undefined ? {} : { caveats: primary.caveats }),
@@ -797,9 +846,13 @@ export async function activateValidatedRuntimeDelegation(
     }
   } catch (error) {
     if (routingFailure(error)) throw error;
-    reject(
-      activationRejectionReason(error),
-      error instanceof Error ? error.message : String(error),
+    throw Object.defineProperty(
+      new RuntimeDelegationRejectedError(
+        activationRejectionReason(error),
+        error instanceof Error ? error.message : String(error),
+      ),
+      "cause",
+      { value: error instanceof Error && "cause" in error ? error.cause : error, writable: true, configurable: true },
     );
   }
   const installed = node
@@ -890,6 +943,7 @@ export function siweRuntimeDelegation(
   }
   return {
     ...portableFromSignedAuthority(cid, input.authorization, signed, input),
+    spaceId: input.spaceId,
     siweProof: proof,
   };
 }

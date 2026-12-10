@@ -1,4 +1,6 @@
-import { Command, Option } from "commander";
+import type { Command } from "commander";
+import { registerShareCommand } from "./share-command.js";
+export { registerShareCommand };
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import {
   ArtifactError,
@@ -25,6 +27,8 @@ import {
   ShareNotifyError,
   revokeShare,
   ShareRevocationIncompleteError,
+  ShareRenewalError,
+  SHARE_RENEWAL_MAX_MS,
   redactPublishedShare,
   historyRecordForPublishedShare,
   type ShareTarget,
@@ -75,6 +79,11 @@ export interface ShareCommandServices {
   readonly shortLinkInvitations?: boolean;
   /** The authenticated owner's artifact storage, for `tc share versions`. */
   readonly artifactStore?: () => Promise<ArtifactStore>;
+  /**
+   * Issue a fresh link for a share published with `--renew`, from the signed-in sharer's own authority (TC-4600).
+   * `expiresAt` is the caller's explicit end; without it the share's first lifetime, within its renewal window.
+   */
+  readonly renewBearer?: (record: SenderShareRecord, expiresAt?: Date) => Promise<{ readonly record: SenderShareRecord; readonly expiryClamped: boolean }>;
 }
 
 /** `--ongoing` has no working implementation in v1: every artifact share pins one version. */
@@ -172,6 +181,10 @@ export function shareCliError(error: unknown, operation: "publish" | "notify" = 
       1,
       { hint: error.revoked.length > 0 ? "Recipient access has already ended. Run the same command again to revoke the rest." : "Run the same command again." },
     );
+  }
+  if (error instanceof ShareRenewalError) {
+    if (error.code === "invalid-request" || error.code === "lifetime-exceeds-cap") return new CLIError("INVALID_RENEW", error.message, 2);
+    return new CLIError("SHARE_NOT_RENEWABLE", error.message, 1, { hint: `Publish it again with \`${CLI_NAME} share publish\`.` });
   }
   if (error instanceof SharePublishAuthorityError) {
     const failure = error.failure;
@@ -355,8 +368,18 @@ function relativeExpiryMs(value: string): number | undefined {
   return /^\d+(m|h|d|w)$/.test(value) ? parseDuration(value) : undefined;
 }
 
-function expires(value: string): Date {
-  try { return new Date(Date.now() + parseDuration(value)); }
+/** `--renew <duration>`: at most 30 days. */
+function renewDuration(value: string): number {
+  let ms: number;
+  try { ms = parseDuration(value); } catch { throw new CLIError("INVALID_RENEW", `Invalid --renew "${value}". Use a duration such as 14d.`, 2); }
+  if (!Number.isSafeInteger(ms) || ms <= 0 || ms > SHARE_RENEWAL_MAX_MS) {
+    throw new CLIError("INVALID_RENEW", `--renew must be a duration of at most ${SHARE_RENEWAL_MAX_MS / 86_400_000} days (${SHARE_RENEWAL_MAX_MS / 86_400_000}d); nothing was shared`, 2);
+  }
+  return ms;
+}
+
+function expires(value: string, nowMs = Date.now()): Date {
+  try { return new Date(nowMs + parseDuration(value)); }
   catch { throw new CLIError("INVALID_ARGUMENT", "invalid expiry duration", 2); }
 }
 
@@ -456,32 +479,7 @@ function assertAggregateInputLimit(inputs: readonly { readonly bytes: Uint8Array
   }
 }
 
-export function registerShareCommand(program: Command): void {
-  const share = program.command("share").description("Publish and consume TinyCloud Share links");
-
-  share.command("publish <files...>")
-    .description("Publish one or more bounded files as a Share, or a folder with an index.html as one self-contained page (anyone links only)")
-    .option("--name <filename>", "Filename for stdin input, or the published .html name of a folder")
-    .option("--to <target>", "Share target", "anyone")
-    .option("--credential-descriptor <path>", "Email credential flow descriptor JSON")
-    .option("--issuer-did <did>", "Trusted email credential issuer DID")
-    .option("--issuer-kid <kid>", "Trusted email credential issuer key ID")
-    .option("--notify", "Email an exact-email recipient, or a domain mailbox on node 1.17.3+")
-    .option("--notify-to <address>", "Mailbox to invite for --to domain:<name> --notify (node 1.17.3+)")
-    .option("--expires <duration>", "Share lifetime")
-    .option("--max-bytes <bytes>", "Bound input bytes")
-    .option("--media-type <type>", "Media type for a single input")
-    .option("--action <actions...>", "Addressed permission: read, list, or edit")
-    .option("--prefix", "Publish multiple inputs beneath one addressed prefix")
-    .option("--binary", "Allow non-UTF-8 bearer content")
-    .option("--artifact <id>", "Publish as the next write-once version of an artifact (\"new\" starts one); the share is pinned to that version")
-    // Hidden: accepted only so it fails with a clear message instead of "unknown option" (see ONGOING_UNAVAILABLE).
-    .addOption(new Option("--ongoing").hideHelp())
-    .option("--note <text>", "Note stored with the artifact version")
-    .option("--json", "Print versioned redacted JSON")
-    .option("--full-link", "Print the full self-contained link instead of a short link (addressed shares)")
-    .option("--viewer-origin <origin>", "Canonical HTTPS viewer origin", SHARE_ORIGIN)
-    .action(async (files: string[], options, command: Command) => {
+export async function runSharePublish(files: string[], options: Record<string, any>, command: Command): Promise<void> {
       try {
         const json = jsonOutput(options, command);
         // Refused before anything is read or validated, so every combination gets this one message. A share that
@@ -491,6 +489,8 @@ export function registerShareCommand(program: Command): void {
         if (options.ongoing === true) throw new CLIError("UNSUPPORTED_TARGET", ONGOING_UNAVAILABLE, 2);
         const target = parseShareTarget(options.to);
         if (target.kind === "email") throw new CLIError("UNAVAILABLE", "email-addressed shares are not available in this release; nothing was shared", 4);
+        const renewMs = options.renew === undefined ? undefined : renewDuration(options.renew);
+        if (renewMs !== undefined && target.kind !== "bearer") throw new CLIError("INVALID_RENEW", "--renew is available only with --to anyone: an addressed share signs its expiry into its policy; nothing was shared", 2);
         const maxBytes = byteLimit(options.maxBytes);
         const ceiling = shareCeiling(target);
         if (files.length === 0 || (files.includes("-") && files.length > 1)) throw new CLIError("INVALID_ARGUMENT", "stdin must be the only publish input", 2);
@@ -543,6 +543,7 @@ export function registerShareCommand(program: Command): void {
         }
         // Invitation emails carry a short link. Refuse before anything is published when the services that send them cannot take one.
         if (notifyRecipient !== undefined) assertInvitationsAvailable("Nothing was shared and no invitation was sent.");
+        const nowMs = Date.now();
         const result = await publishTargetShare({
           source: inputs[0]!.bytes,
           filename: inputs[0]!.filename,
@@ -552,12 +553,14 @@ export function registerShareCommand(program: Command): void {
           target,
           resourceKind: options.prefix || inputs.length > 1 ? "prefix" : "exact",
           actions,
-          expiresAt: expires(options.expires ?? "7d"),
+          expiresAt: expires(options.expires ?? "7d", nowMs),
+          now: () => nowMs,
           expiryWasExplicit: options.expires !== undefined,
           // The duration the user chose ("7d", or the default), so a rerun of the same choice resumes an open approval with its own absolute date.
           ...(relativeExpiryMs(options.expires ?? "7d") === undefined ? {} : { expiresInMs: relativeExpiryMs(options.expires ?? "7d")! }),
           origin: options.viewerOrigin,
           ...(maxBytes === undefined ? {} : { maxBytes }),
+          ...(renewMs === undefined ? {} : { renewMs }),
           notify: options.notify === true,
           // The artifact request rides on the adapter call rather than through `publishTargetShare`, whose code is part of
           // the browser bundles (the web-sdk size ceiling counts every byte it carries).
@@ -598,14 +601,9 @@ export function registerShareCommand(program: Command): void {
           publishHuman(shown.url);
         }
       } catch (error) { return handleError(shareCliError(error)); }
-    });
+}
 
-  share.command("inspect [url]")
-    .description("Verify a share link and print safe metadata")
-    .option("--stdin", "Read the complete URL from stdin")
-    .option("--json", "Print versioned redacted JSON")
-    .option("--viewer-origin <origin>", "Require this canonical Share origin", SHARE_ORIGIN)
-    .action(async (url: string | undefined, options, command: Command) => {
+export async function runShareInspect(url: string | undefined, options: Record<string, any>, command: Command): Promise<void> {
       try {
         const json = jsonOutput(options, command);
         const result = await inspectShareInputOnce(url, options.stdin === true, options.viewerOrigin);
@@ -614,12 +612,9 @@ export function registerShareCommand(program: Command): void {
       } catch (error) {
         return handleError(shareCliError(error));
       }
-    });
+}
 
-  share.command("versions <artifact-id>")
-    .description("List the write-once versions of an artifact, and the shares pinned to each")
-    .option("--json", "Print versioned JSON")
-    .action(async (artifactId: string, options, command: Command) => {
+export async function runShareVersions(artifactId: string, options: Record<string, any>, command: Command): Promise<void> {
       try {
         const json = jsonOutput(options, command);
         const id = assertArtifactId(artifactId);
@@ -652,18 +647,9 @@ export function registerShareCommand(program: Command): void {
           process.stdout.write(view.map((entry) => `v${entry.version}\t${entry.complete ? (entry.createdAt ?? "") : entry.corrupt === true ? "corrupt" : "incomplete"}\t${entry.pinnedShares.length} pinned share${entry.pinnedShares.length === 1 ? "" : "s"}${entry.note === undefined ? "" : `\t${entry.note}`}`).join("\n") + (view.length ? "\n" : ""));
         }
       } catch (error) { return handleError(shareCliError(error)); }
-    });
+}
 
-  share.command("receive [url]")
-    .description("Verify and receive a share link")
-    .option("--stdin", "Read the complete URL from stdin")
-    .option("--output <directory>", "Create the file in this directory")
-    .option("--stdout", "Write verified plaintext bytes to stdout")
-    .option("--force", "Allow replacing an existing non-symlink output")
-    .option("--max-bytes <bytes>", "Bound received content bytes")
-    .option("--json", "Print versioned redacted JSON")
-    .option("--viewer-origin <origin>", "Require this canonical Share origin", SHARE_ORIGIN)
-    .action(async (url: string | undefined, options, command: Command) => {
+export async function runShareReceive(url: string | undefined, options: Record<string, any>, command: Command): Promise<void> {
       try {
         const json = jsonOutput(options, command);
         if (options.stdout && json) throw new CLIError("INVALID_ARGUMENT", "--stdout and --json are mutually exclusive", 2);
@@ -705,12 +691,31 @@ export function registerShareCommand(program: Command): void {
         if (json) receiveJson(result, output);
         else receiveHuman(output);
       } catch (error) { return handleError(shareCliError(error)); }
-    });
+}
 
-  share.command("list")
-    .description("List encrypted sender history without complete bearer URLs")
-    .option("--json", "Print versioned redacted JSON")
-    .action(async (options, command: Command) => {
+export async function runShareRenew(id: string, options: Record<string, any>, command: Command): Promise<void> {
+      try {
+        const json = jsonOutput(options, command);
+        if (shareServices.records === undefined) throw new CLIError("AUTH_REQUIRED", "sender history storage is not configured", 3);
+        if (shareServices.renewBearer === undefined) throw new CLIError("AUTH_REQUIRED", "share renewal authority is not configured", 3);
+        const record = await shareServices.records.get(id);
+        if (record === undefined) throw new CLIError("NOT_FOUND", `no share ${id} in sender history`, 1);
+        const renewed = await shareServices.renewBearer(record, options.expires === undefined ? undefined : expires(options.expires));
+        let history: ShareHistoryStatus = { recorded: true };
+        try {
+          await shareServices.records.put(renewed.record);
+        } catch (error) {
+          history = { recorded: false, reason: shareHistoryReason(error) };
+          process.stderr.write(`Warning: the share was renewed but the new link was not recorded in sender history (${history.reason}). Keep share ID ${renewed.record.shareId}.\n`);
+        }
+        if (renewed.expiryClamped) process.stderr.write(`Share expiry clamped to session expiry (${renewed.record.expiresAt}).\n`);
+        if (json) {
+          writeJson({ protocol: "tinycloud-share", version: 1, shareId: renewed.record.shareId, renewedFrom: record.shareId, expiresAt: renewed.record.expiresAt, renewUntil: renewed.record.renewal?.renewUntil, expiryClamped: renewed.expiryClamped, history });
+        } else publishHuman(renewed.record.link!);
+      } catch (error) { return handleError(shareCliError(error)); }
+}
+
+export async function runShareList(options: Record<string, any>, command: Command): Promise<void> {
       try {
         const json = jsonOutput(options, command);
         if (shareServices.records === undefined) throw new CLIError("AUTH_REQUIRED", "sender history storage is not configured", 3);
@@ -718,13 +723,9 @@ export function registerShareCommand(program: Command): void {
         if (json) writeJson({ protocol: "tinycloud-share", version: 1, shares: result });
         else process.stdout.write(result.map((item) => `${item.shareId}\t${item.target}\t${item.expiresAt}\t${item.revoked ? "revoked" : Date.parse(item.expiresAt) < Date.now() ? "expired" : "active"}`).join("\n") + (result.length ? "\n" : ""));
       } catch (error) { return handleError(shareCliError(error)); }
-    });
+}
 
-  share.command("show <id>")
-    .description("Show one redacted sender-history record")
-    .option("--reveal-link", "Explicitly include the complete link")
-    .option("--json", "Print versioned redacted JSON")
-    .action(async (id: string, options, command: Command) => {
+export async function runShareShow(id: string, options: Record<string, any>, command: Command): Promise<void> {
       try {
         const json = jsonOutput(options, command);
         if (options.revealLink && json) throw new CLIError("INVALID_ARGUMENT", "--reveal-link cannot be combined with --json", 2);
@@ -732,13 +733,9 @@ export function registerShareCommand(program: Command): void {
         const result = await showShare({ storage: shareServices.records, shareId: id, revealLink: options.revealLink === true });
         if (json) writeJson({ protocol: "tinycloud-share", version: 1, share: result }); else writeJson(result);
       } catch (error) { return handleError(shareCliError(error)); }
-    });
+}
 
-  share.command("notify <id>")
-    .description("Retry idempotent delivery within 5 minutes of publication; after that publish a new share")
-    .requiredOption("--to <address>", "Recipient email")
-    .option("--json", "Print versioned JSON")
-    .action(async (id: string, options, command: Command) => {
+export async function runShareNotify(id: string, options: Record<string, any>, command: Command): Promise<void> {
       try {
         const json = jsonOutput(options, command);
         assertInvitationsAvailable("No invitation was sent.");
@@ -762,13 +759,9 @@ export function registerShareCommand(program: Command): void {
         if (result.reason === "delivery-window-expired") process.stderr.write(NOTIFY_WINDOW_MESSAGE);
         if (result.state === "partial-failure") process.exitCode = 9;
       } catch (error) { return handleError(shareCliError(error, "notify")); }
-    });
+}
 
-  share.command("revoke <id>")
-    .description("Revoke a bearer or addressed share this profile created")
-    .option("--ancestor", "Bearer shares: revoke the owner delegation ancestry (addressed shares always revoke every root)")
-    .option("--json", "Print versioned JSON")
-    .action(async (id: string, options, command: Command) => {
+export async function runShareRevoke(id: string, options: Record<string, any>, command: Command): Promise<void> {
       try {
         const json = jsonOutput(options, command);
         if (shareServices.records === undefined) throw new CLIError("AUTH_REQUIRED", "sender history storage is not configured", 3);
@@ -780,12 +773,9 @@ export function registerShareCommand(program: Command): void {
         }
         if (json) writeJson({ protocol: "tinycloud-share", version: 1, result }); else process.stdout.write(`${result.state}\n`);
       } catch (error) { return handleError(shareCliError(error)); }
-    });
+}
 
-  share.command("unlink <id>")
-    .description("Delete a share's short link now; the share itself is not revoked")
-    .option("--json", "Print versioned JSON")
-    .action(async (id: string, options, command: Command) => {
+export async function runShareUnlink(id: string, options: Record<string, any>, command: Command): Promise<void> {
       try {
         const json = jsonOutput(options, command);
         if (shareServices.records === undefined) throw new CLIError("AUTH_REQUIRED", "sender history storage is not configured", 3);
@@ -803,13 +793,9 @@ export function registerShareCommand(program: Command): void {
         }
         if (json) writeJson({ protocol: "tinycloud-share", version: 1, result: { state, shareId: record.shareId } }); else process.stdout.write(`${state}\n`);
       } catch (error) { return handleError(shareCliError(error)); }
-    });
+}
 
-  const history = share.command("history").description("Inspect and repair the local sender-share history");
-  history.command("recover")
-    .description("Move an unreadable sender-share history file aside under a timestamped name. Nothing is deleted or overwritten, so a new history can start.")
-    .option("--json", "Print versioned JSON")
-    .action(async (options, command: Command) => {
+export async function runShareHistoryRecover(options: Record<string, any>, command: Command): Promise<void> {
       try {
         const json = jsonOutput(options, command);
         const ctx = await ProfileManager.resolveContext(command.optsWithGlobals(), { storedSession: "unused" });
@@ -817,5 +803,4 @@ export function registerShareCommand(program: Command): void {
         if (json) writeJson({ protocol: "tinycloud-share", version: 1, result: { profile: ctx.profile, quarantined } });
         else process.stdout.write(quarantined === null ? "no unreadable sender history to recover\n" : `moved unreadable sender history to ${quarantined}\n`);
       } catch (error) { return handleError(shareHistoryRecoverError(error)); }
-    });
 }

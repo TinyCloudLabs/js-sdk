@@ -3,6 +3,7 @@ export { sharePlacementCore as __sharePlacementCore } from "./share-placement-co
 // Main class and config
 export {
   TinyCloudWeb,
+  type AccountSetupPendingEvent,
   type Config,
   type RuntimePermissionSigner,
   type ShareReceiveResult,
@@ -10,6 +11,12 @@ export {
   type SessionRestoreStatus,
 } from "./modules/tcw";
 export type { TinyCloudUI, UiConfig, UiPosition } from "./ui";
+export type {
+  OwnerRegistryRecordState,
+  RegistryClearOutcome,
+  RegistryPublishOutcome,
+  RegistryRepairOutcome,
+} from "./registry-publish";
 export {
   establishOpenKeySession,
   type EstablishOpenKeySessionOptions,
@@ -32,6 +39,8 @@ export type {
   SecretReadInput,
   SecretReadResult,
   BootstrapWarning,
+  NodeSignOutFailure,
+  NodeSignOutStatus,
 } from "@tinycloud/node-sdk";
 export type {
   UnifiedOwnerRootInput,
@@ -145,6 +154,9 @@ export * from "./providers";
 export {
   // Session and auth types
   type ClientSession,
+  type ClientSignInResult,
+  type SignInResult,
+  type SignInWarning,
   type SiweConfig,
   type EnsData,
   SiweMessage,
@@ -361,6 +373,7 @@ export {
   type ParsedSecretCatalogKey,
   type SecretScopeOptions,
   type SecretPutOptions,
+  type SecretGetOptions,
 } from "@tinycloud/sdk-core";
 
 // Re-export encryption service types and helpers from sdk-core
@@ -503,4 +516,26 @@ export {
   expandPermissionEntry,
   parseExpiry,
   resourceCapabilitiesToSpaceAbilitiesMap,
+} from "@tinycloud/sdk-core";
+
+// Voiceprint biometrics grant at sign-in (manifest `biometrics`) and the
+// session-key biometrics client behind `tcw.biometrics()`.
+export {
+  BiometricsGrantValidationError,
+  BiometricsRequestError,
+  createBiometricsClient,
+  encodeFloat32Base64,
+  openKeyBiometricsInvokeOrigin,
+  parseBiometricsGrantResult,
+  validateManifestBiometrics,
+  type BiometricsClient,
+  type BiometricsGrant,
+  type BiometricsGrantAction,
+  type BiometricsGrantErrorResult,
+  type BiometricsGrantRequestV1,
+  type BiometricsGrantResultV1,
+  type ManifestBiometrics,
+  type VoiceprintEmbeddingInput,
+  type VoiceprintEnrollTemplate,
+  type VoiceprintMatchProbe,
 } from "@tinycloud/sdk-core";

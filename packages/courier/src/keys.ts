@@ -7,7 +7,16 @@ export const EXT = 'https://tinycloud.xyz/ext/courier/v0';
 export const DEFAULT_HOST = 'https://node.tinycloud.xyz';
 /** Must equal @tinycloud/bootstrap AGENTS_SPACE; created at TinyCloud onboarding, never by Courier. */
 export const COURIER_SPACE = 'agents';
-export const AGENT_GRANT_EXPIRY = '30d';
+/** The default and longest owner grant a trusted Courier agent asks for (and accepts): 90 days (TC-4598). */
+export const AGENT_GRANT_EXPIRY = '90d';
+/**
+ * The renewal lease `init --request` asks the owner for unless `--renew` names one, in seconds: 180 days, so an approved
+ * agent keeps renewing itself for about six months without the owner. A lease counts from the owner's approval, so it
+ * must outlast the AGENT_GRANT_EXPIRY grant to add any time. Revocation in OpenKey still ends it at once.
+ */
+export const COURIER_DEFAULT_LEASE_SECONDS = 180 * 86_400;
+/** The longest lease `--renew` may name: one year, OpenKey's own limit (MAX_APPROVAL_LEASE_SECONDS). */
+export const COURIER_MAX_LEASE_SECONDS = 365 * 86_400;
 
 const kv = (path: string, actions: string[]): PermissionEntry => ({
   service: 'tinycloud.kv',

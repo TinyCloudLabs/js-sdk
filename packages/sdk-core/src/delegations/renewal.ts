@@ -161,6 +161,7 @@ export function verifyRenewalHistory(input: VerifyRenewalHistoryInput): Verified
   if (stampsByPrevious.size === 0) throw new Error("Renewal history is missing or too large");
 
   let previousStampCid = leaseCid;
+  // A lease can issue multiple stamps per generation. The signed predecessor and expiry order them.
   let previousGeneration = 0;
   let previousEnd: number | undefined;
   let latest: RenewalStampHistoryEntry | undefined;
@@ -169,7 +170,8 @@ export function verifyRenewalHistory(input: VerifyRenewalHistoryInput): Verified
     if (!entry) throw new Error("Renewal history chain is invalid");
     stampsByPrevious.delete(previousStampCid);
     if (
-      !entry.cid || !Number.isSafeInteger(entry.generation) || entry.generation <= previousGeneration
+      !entry.cid || !Number.isSafeInteger(entry.generation)
+      || entry.generation < 1 || entry.generation < previousGeneration
       || !isSafeUnixSeconds(entry.new_end)
       || (previousEnd !== undefined && entry.new_end <= previousEnd)
       || entry.new_end > leaseExpiresAt
@@ -191,11 +193,13 @@ export function verifyRenewalHistory(input: VerifyRenewalHistoryInput): Verified
       "type", "newEnd", "nodeDid", "version", "leaseCid", "originalCid",
       "renewerEpoch", "leaseGeneration", "previousStampCid",
     ]);
+    if (unsigned.nodeDid !== nodeIdentity.nodeDid || unsigned.renewerEpoch !== nodeIdentity.renewerEpoch) {
+      throw new RenewalRenewerChangedError();
+    }
     if (
       unsigned.type !== "TinyCloudRenewalStamp" || unsigned.version !== 1
       || unsigned.originalCid !== originalCid || unsigned.leaseCid !== leaseCid
       || unsigned.leaseGeneration !== entry.generation || unsigned.previousStampCid !== previousStampCid
-      || unsigned.nodeDid !== nodeIdentity.nodeDid || unsigned.renewerEpoch !== nodeIdentity.renewerEpoch
       || parseCanonicalExpiry(unsigned.newEnd) !== entry.new_end
     ) {
       throw new Error("Renewal stamp binding is invalid");
@@ -300,9 +304,11 @@ export async function admitOwnerRenewalLease(input: AdmitOwnerRenewalLeaseInput)
     || leaseEnd <= leaseStart || leaseEnd - leaseStart > year || leaseEnd > now + year) {
     throw new Error("Owner renewal lease validity bounds are invalid or expired");
   }
-  // A lease that names vault data is checked and admitted only on the end-to-end origin.
+  // The lease names only `urn:cid:<original>`; what it renews is the original's authority. A lease that renews a grant
+  // naming or reaching vault data (secrets included) is checked and admitted only on the end-to-end origin.
   const leaseAuthorization = input.leaseAuthorization.replace(/^Bearer\s+/i, "");
-  const host = await delegationTouchesVault(leaseAuthorization) ? endToEndNodeHost(input.host) : input.host;
+  const originalAuthorization = input.originalAuthorization.replace(/^Bearer\s+/i, "");
+  const host = await delegationTouchesVault(originalAuthorization) ? endToEndNodeHost(input.host) : input.host;
   // Check the verified host still advertises the identity being admitted.
   const response = await fetch(`${host}/.well-known/tinycloud/node-keys`, {
     redirect: "error", signal: input.signal,
@@ -313,7 +319,7 @@ export async function admitOwnerRenewalLease(input: AdmitOwnerRenewalLeaseInput)
   const current = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as Partial<RenewalNodeIdentity>;
   if (!current || Object.keys(input.nodeIdentity).some((key) =>
     current[key as keyof RenewalNodeIdentity] !== input.nodeIdentity[key as keyof RenewalNodeIdentity])) {
-    throw new Error("Renewal node identity changed");
+    throw new RenewalRenewerChangedError();
   }
   // The producer has already admitted the original. Only replay the saved lease.
   const result = await activateSessionWithHost(host, { Authorization: leaseAuthorization }, input.signal);
@@ -338,4 +344,13 @@ export class RenewalLeaseExpiredError extends Error {
 export class RenewalAuthorityInactiveError extends Error {
   readonly code = RENEWAL_AUTHORITY_INACTIVE;
   constructor() { super("Node reports no active renewal authority"); this.name = "RenewalAuthorityInactiveError"; }
+}
+/**
+ * The node no longer advertises the renewer identity or epoch the lease was issued to, so it never renews
+ * that lease again. Only a new owner approval, issued to the current renewer, can renew.
+ */
+export const RENEWAL_RENEWER_CHANGED = "RENEWAL_RENEWER_CHANGED";
+export class RenewalRenewerChangedError extends Error {
+  readonly code = RENEWAL_RENEWER_CHANGED;
+  constructor() { super("Renewal node identity changed"); this.name = "RenewalRenewerChangedError"; }
 }

@@ -108,30 +108,44 @@ function lifecycleFixture() {
   };
   const original = portable(nodeRecord, 'old-owner-grant');
   let failCas = false;
+  let markerVersion = 0;
+  const putCalls = [];
+  let stored = { value: { delegation: serializeDelegation(original) }, etag: '"prior"' };
   let externalRevoke = false;
   const node = {
     credentialHolderDid: profile.courierDid,
     restorableSession: { delegationCid: parent.cid, siwe: `courier.test wants you to sign in with your Ethereum account:\n0x1111111111111111111111111111111111111111\n\nCourier renewal test.\n\nURI: did:key:issuer\nVersion: 1\nChain ID: 1\nNonce: abcdefgh\nIssued At: ${new Date(at - DAY).toISOString()}\nExpiration Time: ${new Date(at + 20 * DAY).toISOString()}` },
+    get sessionEnd() { return new Date(/Expiration Time: (.+)/.exec(this.restorableSession.siwe)[1]); },
     computeDelegationCid: authorization => records.find(record => portable(record, record.cid === 'prior' ? 'old-owner-grant' : parent.cid).delegationHeader.Authorization === authorization)?.cid,
     delegationManager: {
       queryAllIssued: async () => { counts.list++; if (externalRevoke && counts.sign) records[0].status = 'revoked'; return { ok: true, data: structuredClone(records) }; },
       revokeIssued: async cid => { counts.revoke.push(cid); const record = records.find(record => record.cid === cid); if (record) record.status = 'revoked'; return { ok: true, data: { revoked: true, cid } }; },
     },
     kv: {
-      get: async () => ({ ok: true, data: { data: { delegation: serializeDelegation(original) }, headers: { etag: '"prior"' } } }),
-      put: async () => { counts.publish++; return failCas ? { ok: false, error: { code: 'KV_PRECONDITION_FAILED' } } : { ok: true, data: {} }; },
+      get: async () => stored
+        ? { ok: true, data: { data: structuredClone(stored.value), headers: stored.etag ? { etag: stored.etag } : {} } }
+        : { ok: false, error: { status: 404, code: 'KV_NOT_FOUND' } },
+      put: async (key, value, options = {}) => {
+        counts.publish++; putCalls.push({ key, value: structuredClone(value), options: { ...options } });
+        if (failCas) return { ok: false, error: { code: 'KV_PRECONDITION_FAILED' } };
+        if ((options.ifMatch && options.ifMatch !== stored?.etag) || (options.ifNoneMatch && stored)) return { ok: false, error: { status: 412, code: 'KV_PRECONDITION_FAILED' } };
+        stored = { value: structuredClone(value), etag: `"marker-${++markerVersion}"` };
+        return { ok: true, data: { headers: { etag: stored.etag } } };
+      },
     },
     delegateTo: async (audience, entries, options) => {
       counts.sign++;
       assert.equal(audience, peer.courierDid);
       assert.equal(options.requireActivation, true);
-      assert.equal(options.expiry, 30 * DAY);
+      // The fixture peer signs 30-day grants (a 0.10 peer): it is renewed for 30 days less the clock-skew margin.
+      assert.equal(options.expiry, 30 * DAY - 5 * 60_000);
       nodeRecord = { ...structuredClone(nodeRecord), cid: 'new', parents: [parent.cid], notBefore: new Date(at), expiresAt: new Date(at + 20 * DAY) };
       records.push(nodeRecord);
       return { delegation: portable(nodeRecord, parent.cid) };
     },
   };
-  return { node, profile: fixtureProfile, peer: fixturePeer, counts, records,
+  return { node, profile: fixtureProfile, peer: fixturePeer, counts, records, original, putCalls, stored: () => stored,
+    setMarker: next => { stored = next; },
     save: () => counts.saves.push(structuredClone(fixturePeer)), failCas: () => { failCas = true; }, externalRevoke: () => { externalRevoke = true; } };
 }
 
@@ -193,4 +207,60 @@ test('a parent end within the same signed second causes no sign, publication or 
   assert.equal(f.counts.sign, 0);
   assert.equal(f.counts.publish, 0);
   assert.deepEqual(f.counts.revoke, []);
+});
+
+// A marker is keyed by handle only, so a re-pairing with a reused handle finds the earlier pairing's marker.
+const foreignMarkers = (original, at) => [
+  ['expired delegation of an earlier pairing', { delegation: serializeDelegation({ ...original, cid: 'earlier-pairing', expiry: new Date(at - DAY) }) }],
+  ['live delegation of an earlier pairing', { delegation: serializeDelegation({ ...original, cid: 'earlier-pairing', expiry: new Date(at + 20 * DAY) }) }],
+  ['bare CID of an earlier pairing', { v: 0, cid: 'earlier-pairing' }],
+  ['undecodable delegation', { delegation: '{not json' }],
+];
+
+for (const [name, marker] of foreignMarkers(lifecycleFixture().original, Math.floor(Date.now() / 1000) * 1000)) {
+  test(`stale foreign marker (${name}) is replaced under its etag and renewal proceeds`, async () => {
+    const f = lifecycleFixture();
+    f.setMarker({ value: marker, etag: '"foreign"' });
+    const outcome = await maintainOutbound(f.node, f.profile, f.peer, f.save);
+    assert.equal(outcome.state, 'renewed');
+    assert.equal(f.counts.sign, 1);
+    assert.equal(f.putCalls.length, 2);
+    assert.equal(f.putCalls[0].options.ifMatch, '"foreign"', 'the stale marker is overwritten only under its own etag');
+    assert.equal(f.putCalls[0].value.cid, 'prior', 'it now names this pairing\'s tip');
+    assert.equal(f.putCalls[1].options.ifMatch, '"marker-1"', 'the successor is published against the replacement');
+    assert.ok(f.peer.outbound.some(entry => entry.cid === 'new'));
+  });
+}
+
+test('losing the race to replace a stale marker signs and publishes nothing', async () => {
+  const f = lifecycleFixture();
+  f.setMarker({ value: { v: 0, cid: 'earlier-pairing' }, etag: '"foreign"' });
+  const put = f.node.kv.put;
+  f.node.kv.put = async (...args) => { f.setMarker({ value: { v: 0, cid: 'another-writer' }, etag: '"raced"' }); return put(...args); };
+  await assert.rejects(maintainOutbound(f.node, f.profile, f.peer, f.save), /changed|conflict/);
+  assert.equal(f.counts.sign, 0);
+  assert.equal(f.stored().value.cid, 'another-writer');
+});
+
+test('a marker that cannot be replaced does not use up the throttle, so the next check retries at once', async () => {
+  const f = lifecycleFixture();
+  f.setMarker({ value: { v: 0, cid: 'earlier-pairing' }, etag: null });
+  const first = await maintainOutbound(f.node, f.profile, f.peer, f.save);
+  assert.deepEqual([first.state, first.reason], ['unavailable', 'marker-no-etag']);
+  assert.equal(f.counts.sign, 0);
+  assert.equal(f.peer.interim?.lastAttemptAt, undefined, 'a failed reconcile is not an attempt');
+  f.setMarker({ value: { v: 0, cid: 'earlier-pairing' }, etag: '"foreign"' });
+  assert.equal((await maintainOutbound(f.node, f.profile, f.peer, f.save)).state, 'renewed');
+  assert.equal(f.counts.sign, 1);
+  assert.ok(f.peer.interim.lastAttemptAt, 'the attempt counts once the marker is reconciled');
+});
+
+test('a marker naming another entry of this pairing\'s own ledger is never replaced', async () => {
+  const f = lifecycleFixture();
+  f.peer.outbound.unshift({ cid: 'older', issuedAt: new Date(Date.now() - 40 * DAY).toISOString(), expiresAt: new Date(Date.now() - DAY).toISOString() });
+  f.setMarker({ value: { v: 0, cid: 'older' }, etag: '"own"' });
+  const outcome = await maintainOutbound(f.node, f.profile, f.peer, f.save);
+  assert.deepEqual([outcome.state, outcome.reason], ['unavailable', 'marker-mismatch']);
+  assert.equal(f.putCalls.length, 0);
+  assert.equal(f.counts.sign, 0);
 });

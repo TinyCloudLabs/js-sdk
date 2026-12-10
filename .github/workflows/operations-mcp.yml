@@ -6,8 +6,8 @@ on:
     branches: [master]
 
 concurrency:
-  group: operations-mcp-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: operations-mcp-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # The former single `conformance` job ran for ~22 minutes. It is split into
 # parallel jobs that each build the same tree (.github/actions/conformance-setup)
@@ -38,8 +38,11 @@ jobs:
           npm ci --prefix .github/deploy-tools --ignore-scripts --no-audit --no-fund
           PHALA_BIN="$GITHUB_WORKSPACE/.github/deploy-tools/node_modules/.bin/phala" \
             node .github/scripts/test-mcp-deploy-env.mjs
+          node .github/scripts/test-mcp-erase-key-env.mjs
       - name: Run MCP image :latest tag regression
         run: node .github/scripts/test-mcp-image-latest.mjs
+      - name: Run approval-link log redaction regression
+        run: node --test .github/scripts/redact-approval-links.test.mjs
       - name: Generate and scan authored coverage
         run: |
           bun run check:operations-mcp
@@ -170,6 +173,7 @@ jobs:
           BUN_JSC_useConcurrentJIT: "0"
           SHARD_INDEX: ${{ matrix.shard }}
           SHARD_TOTAL: ${{ strategy.job-total }}
+          NO_COLOR: "1"
         run: |
           set -o pipefail
           if [ "$SHARD_INDEX" -lt 0 ] || [ "$SHARD_INDEX" -ge "$SHARD_TOTAL" ]; then
@@ -189,6 +193,7 @@ jobs:
             [packages/cli/src/commands/onboard.rerun-recheck.e2e.test.ts]="needs a live node; run by node-replication-e2e.yml; TC-2380"
             [packages/cli/src/commands/agent-grant.timeout.e2e.test.ts]="needs a live node; run by node-replication-e2e.yml; TC-2299"
             [packages/cli/src/commands/delegation-revoke-lookup.e2e.test.ts]="needs a live node; run by replica-e2e.yml"
+            [packages/cli/src/commands/delegation-revoke-lookup.shipped-node.e2e.test.ts]="needs a live node; run by replica-e2e.yml; TC-3951"
             [packages/cli/src/commands/share-history-revoke.e2e.test.ts]="needs a live node; run by replica-e2e.yml"
             [packages/cli/test/replica.e2e.test.ts]="needs a live node; run by replica-e2e.yml"
             [packages/cli/test/replication-flag.e2e.test.ts]="needs a live node; run by replica-e2e.yml"
@@ -197,6 +202,11 @@ jobs:
             [tests/cli/kv/kv.test.ts]="needs a live node; run by replica-e2e.yml; TC-1902"
             [tests/cli/sql/sql.test.ts]="needs a live node; run by replica-e2e.yml; TC-1902"
             [tests/cli/secrets/secrets-e2e.test.ts]="needs a live node; run by replica-e2e.yml; TC-1902"
+            [tests/cli/secrets/secrets-legacy-node.e2e.test.ts]="needs a live node without named keys (1.20.6); run by node-replication-e2e.yml legacy-node-e2e; TC-3801"
+            [packages/cli/src/commands/secrets-per-secret-keys.e2e.test.ts]="needs a node with per-secret keys (1.26.21); run by node-replication-e2e.yml named-keys-node-e2e; TC-3852"
+            [packages/cli/src/commands/secrets-scoped-get.e2e.test.ts]="needs a node with per-secret keys (1.26.21); run by node-replication-e2e.yml named-keys-node-e2e; TC-3802"
+            [packages/cli/src/commands/secrets-scoped-put.e2e.test.ts]="needs a node with per-secret keys (1.26.21); run by node-replication-e2e.yml named-keys-node-e2e; TC-3802"
+            [packages/cli/src/commands/secrets-migrate.registry.e2e.test.ts]="needs a node with per-secret keys (1.26.21); run by node-replication-e2e.yml named-keys-node-e2e; TC-4373"
             # Run in their own step in conformance-core:
             [packages/cli/src/commands/secrets-private-key-production.test.ts]="run in isolation by its own step"
             # Known failures, tracked:
@@ -247,7 +257,8 @@ jobs:
             fi
             ran=$((ran + 1))
             echo "::group::$file"
-            if ! timeout 300 bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test "./$file" 2>&1 | tee "$log"; then
+            # Approval links, fragments and request ids are redacted before the log (TC-4415).
+            if ! timeout 300 bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test "./$file" 2>&1 | node "$GITHUB_WORKSPACE/.github/scripts/redact-approval-links.mjs" | tee "$log"; then
               failed+=("$file (failed, or ran past 300s)")
               echo "::error title=unit test failed::$file"
             elif ! grep -Eq '^ *[1-9][0-9]* pass' "$log"; then

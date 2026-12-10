@@ -5,8 +5,6 @@ import { ProfileManager } from "../config/profiles.js";
 import { outputJson, withSpinner } from "../output/formatter.js";
 import { handleError, CLIError, cliErrorFromService } from "../output/errors.js";
 import { ExitCode } from "../config/constants.js";
-import { ensureAuthenticated } from "../lib/sdk.js";
-import { PrivateKeySigner } from "@tinycloud/node-sdk";
 
 /**
  * Read all data from stdin.
@@ -41,12 +39,16 @@ async function unlockVault(
   node: { vault: { unlock(signer: { signMessage(message: string): Promise<string> }): Promise<any> } },
   privateKey: string,
 ): Promise<void> {
+  const { PrivateKeySigner } = await import("@tinycloud/node-sdk");
   const signer = new PrivateKeySigner(privateKey);
   const result = await node.vault.unlock(signer);
   if (result && !result.ok) {
     throw cliErrorFromService(result.error);
   }
 }
+
+const ensureAuthenticated: typeof import("../lib/sdk.js").ensureAuthenticated = async (...args) =>
+  (await import("../lib/sdk.js")).ensureAuthenticated(...args);
 
 export function registerVaultCommand(program: Command): void {
   const vault = program.command("vault").description("Encrypted vault operations");

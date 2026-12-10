@@ -1,6 +1,6 @@
 {
   "name": "@tinycloud/share-envelope",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Canonical TinyCloud Share envelope codecs and ordered verifier.",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -44,5 +44,14 @@
     "tsup": "^8.0.0",
     "typescript": "^5.9.3",
     "vitest": "^3.2.4"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TinyCloudLabs/js-sdk.git",
+    "directory": "packages/share-envelope"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   }
 }

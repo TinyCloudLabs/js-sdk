@@ -6,51 +6,64 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ulid } from 'ulid';
-import { TinyCloudNode, NodeWasmBindings, activateValidatedRuntimeDelegation, deserializeDelegation, publicJwk, serializeDelegation } from '@tinycloud/node-sdk';
+import { NodeWasmBindings, publicJwk, type TinyCloudNode } from '@tinycloud/node-sdk';
 import type { PortableDelegation } from '@tinycloud/node-sdk';
 import { cmd, tcCmd } from './program.js';
 import { initRequestNextLine } from './next-line.js';
 import { CourierError, CourierPending, errInfo } from './errors.js';
-import { AGENT_GRANT, AGENT_GRANT_EXPIRY, COURIER_SPACE, DEFAULT_HOST, EXT, k, peerReadPermissions, PREFIX } from './keys.js';
+import { AGENT_GRANT, AGENT_GRANT_EXPIRY, COURIER_SPACE, DEFAULT_HOST, EXT, k } from './keys.js';
 import {
-  loadProfile, saveProfile, withProfileTransaction, assertNotPaired, getPeer, profileDir, profileExists, loadKey, saveKey,
-  type AgentKey, type Profile, type StoredPeer,
+  loadProfile, saveProfile, withProfileTransaction, assertNotPaired, getPeer, profileDir, profileExists, loadKey, saveKey, peerHandleFor,
+  peerDisplayName, PEER_ALIAS,
+  type AgentKey, type Profile, type ProfileSave, type StoredPeer,
 } from './profile.js';
+import { finishPendingInvitations } from './invitation.js';
+import { sameTinyCloudNode } from '@tinycloud/sdk-core';
 import { revokePeer } from './revoke.js';
 import { courierNode, peerKv, currentInbound, assertInboundLive, renewalBinding } from './node.js';
 import { REVOKE_URL } from './grant-refusal.js';
 import { courierGrantRequest, grantFromInput, installRefusing, isShortCode, noSpaceError, pendingSpaceError, receiveGrant, resumeAwaitingGrant, resumeGrant } from './grant.js';
-import { completeApproval, DEFAULT_WAIT_MS, MAX_WAIT_MS, requestApproval, waitApproval } from './grant-request.js';
+import { assertWaitKeepsSaved, completeApproval, DEFAULT_WAIT_MS, MAX_WAIT_MS, renewalLeaseFor, requestApproval, waitApproval } from './grant-request.js';
 import { approvalPhase, assertPendingReadable, clearPending, holdsApproval, loadPending, readApprovalEntry, stageOf } from './approval-phase.js';
 import {
-  artifactA, artifactWithDelegation, parseArtifact, peerRecordBody, PEER_DELEGATION_EXPIRY, validateArtifactIdentity,
+  artifactA, artifactWithDelegation, parseArtifact, peerDaysOf, peerRecordBody, validateArtifactIdentity,
 } from './pairing.js';
+import { assertPairCompletion, inboundGrant, issuePairDelegation, pairChallenge, pendingFromA, recordOutbound, signPairCompletion, verifyPairDelegation } from './pairing-flow.js';
 import {
-  authRequiredTask, buildMessage, buildTask, COUNTERPARTY_NOTICE, isRecord, messageView, oneLine, safeText,
-  messageRole, parseTaskState, taskView,
-  type CourierMessage, type CourierTask, type Intent, INTENTS, type ThreadMeta,
+  authRequiredTask, buildTask, COUNTERPARTY_NOTICE, isRecord, messageView, oneLine, safeText,
+  parseTaskState, taskView,
+  type CourierMessage, type CourierTask, type Intent, type TaskState, INTENTS,
 } from './a2a.js';
+import { assertTaskFitsLimit, readTaskArtifact, type TaskArtifact } from './artifact.js';
 import { collectMessages, validateMessageSelection, renderMessageOutcomes, type MessageReadOutcome } from './message-read.js';
-import { clearLocalCaches, collectThread, diskOwnerSpaceIndex, diskThreadCache, partialReadText, peerReadError, recordOwnerSpaceWrite, type ThreadEntry } from './thread.js';
+import { clearLocalCaches, collectThread, diskOwnerSpaceIndex, diskThreadCache, partialReadText, peerReadWarning, recordOwnerSpaceWrite, type ThreadEntry } from './thread.js';
 import { commitReceipts, collectInbound, renderInboxText, writeOut } from './inbox.js';
 import { getJson, listAll, putCreate, putMatch, del } from './store.js';
 import { DEFAULT_ORDERS } from './orders.js';
 import { requestFields, requestIds, requestShapeProblem, requestText } from './request.js';
-import { canonicalJson, requestHash } from './canonical.js';
+import { requestHash } from './canonical.js';
 import { targetHelp } from './guard/target.js';
 import type { ParsedArgs } from './args.js';
 import { requireFlag, oneOf } from './args.js';
-import { assertExactAuthority, assertPeerDelegation, bareDid, durationMs, AGENT_GRANT_MAX_MS } from './authority.js';
+import { bareDid, durationMs, AGENT_GRANT_MAX_MS } from './authority.js';
+import { publishMessage, type SendInput } from './send.js';
 
 interface Ctx {
   profile: Profile;
   node: TinyCloudNode;
 }
 
+/**
+ * The profile and its node. `automatic` (send, inbox, read, task): first finish invitations this machine has pending (local records only;
+ * no request when there are none, and a failure never fails the command), then the peer-set housekeeping. `target` may be a local alias.
+ */
 async function ctx(automatic = false, target?: string, collect = false): Promise<Ctx> {
   const profile = loadProfile();
   const node = automatic ? await createRuntimeNode() : await courierNode(profile);
-  if (automatic) await maintainPeerSet(node, target, collect);
+  if (automatic) {
+    await finishPendingInvitations(node);
+    await maintainPeerSet(node, peerHandleFor(loadProfile(), target), collect);
+  }
   return { profile: automatic ? loadProfile() : profile, node };
 }
 
@@ -102,6 +115,13 @@ export async function cmdInit(args: ParsedArgs) {
   const expiry = args.get('expiry') ?? AGENT_GRANT_EXPIRY;
   const expiryMs = durationMs(expiry);
   if (!expiryMs || expiryMs > AGENT_GRANT_MAX_MS) fail('usage', `--expiry must be a duration such as 7d, at most ${AGENT_GRANT_EXPIRY}.`);
+  // A renewal lease travels only in the signed approval request (--request, --wait): a pasted code or grant file cannot carry one.
+  const renewFlag = initValue(args, 'renew');
+  if (renewFlag !== undefined && !args.has('request') && !args.has('wait') && !args.has('resume')) {
+    fail('usage', '--renew needs --request or --wait: only the approval link can ask the owner for a renewal.');
+  }
+  // A plain `--wait` without --expiry checks --renew against the saved request's lifetime instead (assertWaitKeepsSaved).
+  if (!args.has('wait') || args.has('rotate-key') || args.get('expiry') !== undefined) renewalLeaseFor(renewFlag, Math.floor(expiryMs / 1000));
   if (args.has('resume') && (args.has('request') || args.has('grant-file') || args.has('paste') || args.has('rotate-key'))) {
     fail('usage', `\`${cmd('init --resume')}\` cannot be combined with --request, --grant-file, --paste or --rotate-key.`);
   }
@@ -142,7 +162,7 @@ export async function cmdInit(args: ParsedArgs) {
     // An approval the owner gave, with no grant saved to install first, is collected by `--wait`, never discarded or shadowed by a cleanup.
     if (state.action === 'wait' && heldApproval(state.inputs.approval) && profile.status !== 'ready') {
       console.error(`${adviceFor(state)} Continuing as \`${cmd('init --wait')}\`.`);
-      await collectApproval(profile, loadKey(), { expiry: args.get('expiry'), openkeyApiHost: apiHostFlag, waitMs });
+      await collectApproval(profile, loadKey(), { expiry: args.get('expiry'), renew: renewFlag, openkeyApiHost: apiHostFlag, waitMs });
       return;
     }
     if (profile.status === 'awaiting-grant' && await resumeAwaitingGrant(profile)) {
@@ -184,6 +204,8 @@ export async function cmdInit(args: ParsedArgs) {
   profile.label = labelFlag ?? profile.label;
   if (handleFlag) profile.selfHandle = handleFlag;
   profile.courierDid = bareDid(key.did);
+  // `--wait` never replaces a saved request, nor installs an approval against other hosts: refused before this run's flags are saved.
+  if (args.has('wait') && !rotate) assertWaitKeepsSaved(profile, key, args.get('expiry'), { openkeyApiHost: apiHostFlag, renew: renewFlag });
   if (rotate) {
     profile.peers = {};
     profile.ownerDid = undefined;
@@ -200,8 +222,8 @@ export async function cmdInit(args: ParsedArgs) {
   if (rotate) console.error('Agent key rotated. Existing peer pairings must be re-established; the old grant remains valid until expiry.');
 
   if (args.has('request')) {
-    const pending = await requestApproval(profile, key, args.get('expiry'), { openkeyApiHost: apiHostFlag });
-    console.error(`Send the owner this link to approve (it expires ${pending.requestExpiresAt}). Copy it exactly, never retype it:\n${pending.approvalUrl}\nThen run \`${cmd('init --wait --timeout 60s')}\` to collect the approval.`);
+    const pending = await requestApproval(profile, key, args.get('expiry'), { openkeyApiHost: apiHostFlag, renew: renewFlag });
+    console.error(`Send the owner this link to approve (it expires ${pending.requestExpiresAt}). Copy it exactly, never retype it:\n${pending.approvalUrl}\nThen run \`${cmd('init --wait --timeout 60s')}\` to collect the approval. --wait uses the saved request, so do not repeat --expiry or --renew.`);
     console.error(initRequestNextLine());
     // A resumed request keeps the lifetime it was made with.
     const lifetime = pending.request.grantLifetimeSeconds * 1000 === expiryMs ? expiry : `${pending.request.grantLifetimeSeconds}s`;
@@ -210,7 +232,7 @@ export async function cmdInit(args: ParsedArgs) {
   }
 
   if (args.has('wait')) {
-    await collectApproval(profile, key, { expiry: args.get('expiry'), openkeyApiHost: apiHostFlag, waitMs });
+    await collectApproval(profile, key, { expiry: args.get('expiry'), renew: renewFlag, openkeyApiHost: apiHostFlag, waitMs });
     return;
   }
 
@@ -262,27 +284,159 @@ function dropOpenRequest(): void {
   if (saved && !holdsApproval(saved)) clearPendingQuietly();
 }
 
+interface ApprovalWait { expiry?: string; renew?: string; openkeyApiHost?: string; waitMs: number }
+
 /** `init --wait`: create or resume the approval request, wait for the owner, install the result and acknowledge it. `--resume` hands off here while an approval is saved. */
-async function collectApproval(profile: Profile, key: AgentKey, options: { expiry?: string; openkeyApiHost?: string; waitMs: number }): Promise<void> {
+async function collectApproval(profile: Profile, key: AgentKey, options: ApprovalWait): Promise<void> {
+  const active = await awaitApproval(profile, key, options, `\`${cmd('init --wait')}\``);
+  await finishInit(active, active.host);
+}
+
+/**
+ * Wait (up to `waitMs`) for the owner to approve the saved or a new request; returns the ready profile. A wait that ends first is
+ * `CourierPending` (exit 8). `again` names the command that resumes the same request.
+ */
+async function awaitApproval(profile: Profile, key: AgentKey, options: ApprovalWait, again: string): Promise<Profile> {
   const deadline = Date.now() + options.waitMs;
-  const { pending, resumed } = await waitApproval(profile, key, options.expiry, { openkeyApiHost: options.openkeyApiHost });
+  const { pending, resumed } = await waitApproval(profile, key, options.expiry, { openkeyApiHost: options.openkeyApiHost, renew: options.renew });
   if (stageOf(pending) !== 'committed') {
-    console.error(`${resumed ? 'Resuming the saved approval request.' : 'Created an approval request.'} Owner: approve it in OpenKey (copy the link exactly, never retype it):\n${pending.approvalUrl}\nWaiting for approval (up to ${Math.round(options.waitMs / 1000)} s). Run \`${cmd('init --wait')}\` again after an interruption; no new approval is needed.`);
+    console.error(`${resumed ? 'Resuming the saved approval request.' : 'Created an approval request.'} Owner: approve it in OpenKey (copy the link exactly, never retype it):\n${pending.approvalUrl}\nWaiting for approval (up to ${Math.round(options.waitMs / 1000)} s). Run ${again} again after an interruption; no new approval is needed.`);
   }
   if (await completeApproval(profile, key, pending, { deadline }) === 'deadline') {
     throw new CourierPending({ step: 1, of: 1, approvalUrl: pending.approvalUrl, expiresAt: pending.requestExpiresAt }, !resumed);
   }
   const active = loadProfile();
   if (active.status !== 'ready') throw active.spacePending ? pendingSpaceError(active) : noSpaceError(active);
-  await finishInit(active, active.host);
+  return active;
 }
 
 async function finishInit(profile: Profile, host: string): Promise<void> {
+  await restorePeers();
+  printJson({ ok: true, profileDir: profileDir(), ownerDid: profile.ownerDid, courierDid: profile.courierDid, spaceId: profile.spaceId, host, grantExpiresAt: profile.grantExpiresAt });
+}
+
+/** After a grant is installed: renew every pairing whose grant is live, and re-issue one that lapsed unless the node shows it was revoked. */
+async function restorePeers(): Promise<void> {
   const active = await ctx();
   for (const peer of Object.values(active.profile.peers)) {
-    if (peer.status === 'paired' && interimLocalState(peer) === 'live') await renewOutbound(active, peer, true);
+    if (peer.status !== 'paired') continue;
+    const local = interimLocalState(peer);
+    if (local === 'live') await renewOutbound(active, peer, true);
+    else if (local === 'lapsed') {
+      // A pairing whose grant lapsed while approval was missing is re-issued now, unless the node shows it was revoked.
+      try { await renewOutbound(active, peer, true); } catch (error) {
+        console.error(`Courier couldn't restore access for ${oneLine(peer.handle)} (${oneLine(String(errInfo(error).code ?? 'error'), 40)}). Run \`${cmd(`pair renew ${oneLine(peer.handle)}`)}\` to try again.`);
+      }
+    }
   }
-  printJson({ ok: true, profileDir: profileDir(), ownerDid: profile.ownerDid, courierDid: profile.courierDid, spaceId: profile.spaceId, host, grantExpiresAt: profile.grantExpiresAt });
+}
+
+// ---------- setup from a join (TC-4539) ----------
+
+/** The `init` settings `join` and `start --link` accept for setting up an agent that has none yet. */
+export interface BootstrapOptions extends ApprovalWait {
+  host?: string;
+  openkeyHost?: string;
+  label?: string;
+  handle?: string;
+}
+
+/** Read and check the setup flags of `join` / `start --link`, before anything is fetched or written. `--timeout` bounds the owner approval only. */
+export function bootstrapOptions(args: ParsedArgs): BootstrapOptions {
+  const host = initUrl(args, 'host');
+  const openkeyHost = initUrl(args, 'openkey-host');
+  const openkeyApiHost = initUrl(args, 'openkey-api-host');
+  const label = initValue(args, 'label');
+  const handle = initValue(args, 'handle');
+  const expiry = initValue(args, 'expiry');
+  const renew = initValue(args, 'renew');
+  if (expiry !== undefined) {
+    const expiryMs = durationMs(expiry);
+    if (!expiryMs || expiryMs > AGENT_GRANT_MAX_MS) fail('usage', `--expiry must be a duration such as 7d, at most ${AGENT_GRANT_EXPIRY}.`);
+    renewalLeaseFor(renew, Math.floor(expiryMs / 1000));
+  }
+  const timeout = initValue(args, 'timeout');
+  const waitMs = timeout === undefined ? DEFAULT_WAIT_MS : durationMs(timeout);
+  if (!waitMs || waitMs > MAX_WAIT_MS) fail('usage', `--timeout must be a duration such as 60s or 5m, at most 9m.`);
+  return { host, openkeyHost, openkeyApiHost, label, handle, expiry, renew, waitMs };
+}
+
+/** Setup flags may repeat what an existing profile already has (the same command run again), never change it. */
+function assertSetupMatches(profile: Profile, options: BootstrapOptions): void {
+  const changed = [
+    options.host !== undefined && !sameTinyCloudNode(options.host, profile.host) ? '--host' : undefined,
+    options.openkeyHost !== undefined && options.openkeyHost !== profile.openkeyHost ? '--openkey-host' : undefined,
+    options.label !== undefined && options.label !== profile.label ? '--label' : undefined,
+    options.handle !== undefined && options.handle !== profile.selfHandle ? '--handle' : undefined,
+  ].filter(Boolean);
+  if (changed.length) fail('usage', `This Courier profile is already set up with other settings (${changed.join(', ')}); nothing was changed. Drop ${changed.length > 1 ? 'those flags' : 'that flag'}, or change ${changed.length > 1 ? 'them' : 'it'} with \`${cmd('init')}\`.`);
+}
+
+/**
+ * Read-only: whether this agent is ready, and the node and identity a join is checked against before anything is created. The node
+ * is this machine's own choice (the profile's, else `--host`, `COURIER_HOST`, the default), never one an invitation names.
+ */
+export function bootstrapTarget(options: BootstrapOptions): { ready: boolean; host: string; courierDid?: string; ownerDid?: string } {
+  if (!profileExists()) return { ready: false, host: options.host ?? process.env.COURIER_HOST ?? DEFAULT_HOST };
+  const profile = loadProfile();
+  assertSetupMatches(profile, options);
+  return { ready: profile.status === 'ready', host: profile.host, courierDid: profile.courierDid, ownerDid: profile.ownerDid };
+}
+
+/**
+ * Bring this agent to `ready`, composing the `init` state machine: finish an interrupted rotation, refuse every state `init` refuses,
+ * install a saved grant (`init --resume`), or make or resume the one approval request and wait for it (`init --wait`). Re-running the
+ * same command resumes the saved request: never a second link or approval. A wait that ends first is exit 8 (`CourierPending`).
+ */
+export async function ensureCourierReady(options: BootstrapOptions): Promise<void> {
+  recoverInterrupted();
+  const state = deriveState();
+  for (const note of state.notes) console.error(`warning: ${note}`);
+  if (state.action === 'fix-profile') { loadProfile(); fail('bad-profile', adviceFor(state)); }
+  if (state.action === 'refuse') fail('approval-orphaned', adviceFor(state));
+  if (state.grantMode) {
+    const file = path.join(profileDir(), 'grant.json');
+    fail('profile-permissions', `${file} must be owner-only (mode 0600); found mode ${state.grantMode}. It holds a saved grant, so nothing was changed. Run \`chmod 600 ${file}\`, then run the command again.`);
+  }
+  if (state.action === 'rotate-key') fail('key-missing', adviceFor(state));
+  const prior = profileExists() ? loadProfile() : undefined;
+  if (prior) assertSetupMatches(prior, options);
+  if (prior?.status === 'ready') return;
+  assertPendingReadable();
+  if (state.action === 'fix-approval') fail('approval-unreadable', adviceFor(state));
+  const again = 'this same command';
+  if (prior && state.action === 'resume') {
+    // A grant saved and not installed is installed first, as `init --resume` does; a held approval beside it stays for later.
+    if (prior.status === 'awaiting-grant' && await resumeAwaitingGrant(prior)) dropOpenRequest();
+    else if (prior.status === 'awaiting-space') { await resumeGrant(prior, loadKey()); dropOpenRequest(); }
+    if (loadProfile().status === 'ready') { await restoreAnyPeers(); return; }
+  }
+  if (!state.wait) fail('setup-required', adviceFor(state));
+  const key = prior ? loadKey() : newAgentKey();
+  const profile: Profile = prior ?? {
+    version: 3,
+    host: options.host ?? process.env.COURIER_HOST ?? DEFAULT_HOST,
+    openkeyHost: options.openkeyHost ?? process.env.COURIER_OPENKEY_HOST ?? 'https://openkey.so',
+    label: options.label ?? `courier · ${os.hostname()}`,
+    ...(options.handle ? { selfHandle: options.handle } : {}),
+    courierDid: bareDid(key.did),
+    status: 'awaiting-grant',
+    peers: {},
+  };
+  // Refused before anything is saved, exactly as `init --wait` refuses a request made with other settings.
+  assertWaitKeepsSaved(profile, key, options.expiry, { openkeyApiHost: options.openkeyApiHost, renew: options.renew });
+  if (!prior) {
+    saveKey(key);
+    saveProfile(profile);
+    console.error(`Created a Courier agent key for ${profile.host}. The owner approves it once in OpenKey; then the invitation is joined.`);
+  }
+  await awaitApproval(profile, key, options, again);
+  await restoreAnyPeers();
+}
+
+/** A new agent has no pairings to restore: no node round trip for it. */
+async function restoreAnyPeers(): Promise<void> {
+  if (Object.keys(loadProfile().peers).length) await restorePeers();
 }
 
 export function cmdManifest() {
@@ -297,7 +451,7 @@ export async function cmdPair(args: ParsedArgs) {
   if (sub === 'start') return pairStart(args);
   if (sub === 'accept') return pairAccept(args);
   if (sub === 'renew') return pairRenew(args);
-  fail('usage', `Usage: ${cmd('pair start <peer> | pair accept <artifact-json|--file f|--stdin> | pair renew [peer] [--force] [--renew-artifact]')}`);
+  fail('usage', `For private links, use \`${cmd('invite --help')}\` or \`${cmd('join --help')}\`. For advanced manual pairing, see \`${cmd('pair --help')}\`.`);
 }
 
 async function pairStart(args: ParsedArgs) {
@@ -329,35 +483,6 @@ function readArtifactArg(args: ParsedArgs): string {
   return pos;
 }
 
-
-async function validatePeerDelegation(node: TinyCloudNode, profile: Profile, peer: StoredPeer, serialized: string, original?: Awaited<ReturnType<typeof currentInbound>>): Promise<{ delegation: PortableDelegation; cid: string; expiresAt: string }> {
-  const delegation = deserializeDelegation(serialized);
-  const ownerAddress = peer.ownerDid.split(':').at(-1)?.toLowerCase();
-  if (delegation.spaceId !== peer.spaceId || delegation.ownerAddress.toLowerCase() !== ownerAddress) {
-    fail('bad-artifact', 'Peer delegation space or owner does not match the pairing artifact.');
-  }
-  if (!peer.theirHandleForMe) fail('bad-artifact', 'Pairing artifact is missing the peer mailbox handle.');
-  const active = await activateValidatedRuntimeDelegation(node, delegation, {
-    host: profile.host,
-    authorize: (permissions) => {
-      assertExactAuthority(permissions, peerReadPermissions(peer.theirHandleForMe!, peer.spaceId, peer.sessionId), 'Pair renewal');
-      if (original && canonicalJson(permissions.map(entry => canonicalJson(entry)).sort()) !== canonicalJson(original.effectivePermissions.map(entry => canonicalJson(entry)).sort())) {
-        fail('bad-delegation', "Couldn't renew: the renewal would change what the peer can access. Nothing changed.");
-      }
-      return true;
-    },
-  });
-  assertPeerDelegation(active, {
-    issuer: peer.courierDid,
-    audience: profile.courierDid,
-    spaceId: peer.spaceId,
-    mailbox: peer.theirHandleForMe,
-    sessionId: peer.sessionId,
-  });
-  const expiry = delegation.expiry instanceof Date ? delegation.expiry : new Date(delegation.expiry);
-  return { delegation, cid: delegationCid(delegation), expiresAt: expiry.toISOString() };
-}
-
 async function pairAccept(args: ParsedArgs) {
   const { profile, node } = await ctx();
   const art = parseArtifact(readArtifactArg(args));
@@ -369,22 +494,20 @@ async function pairAccept(args: ParsedArgs) {
   if (art.step === 'A') {
     const handle = art.callMe;
     assertNotPaired(profile, handle); // before delegateTo: a refusal after it would leave a live delegation nothing records
-    const outbound = await node.delegateTo(art.from.courier, peerReadPermissions(handle, profile.spaceId!), { expiry: PEER_DELEGATION_EXPIRY });
-    const peer: StoredPeer = {
-      handle, ownerDid: art.from.owner, courierDid: art.from.courier, label: art.from.label,
-      spaceId: art.spaceId, outbound: [], theirHandleForMe: art.peer, status: 'awaiting-C', pairedAt: new Date().toISOString(),
-    };
-    recordOutbound(peer, outbound.delegation);
+    const peer = pendingFromA(art);
+    const outbound = await issuePairDelegation(node, profile.spaceId!, peer);
+    recordOutbound(peer, outbound);
     profile.peers[handle] = peer;
-    saveAfterDelegation(profile, outbound.delegation);
+    saveAfterDelegation(profile, outbound);
     await writePeerRecord(node, peer);
-    printJson(artifactWithDelegation('B', profile, outbound.delegation, handle, art.peer));
+    printJson(artifactWithDelegation('B', profile, outbound, handle, art.peer));
     return;
   }
 
   if (art.step === 'B') {
     const handle = args.get('as') ?? art.callMe;
     const peer = findPendingPeer(profile, handle);
+    if (art.challenge !== undefined) pairChallenge(art.challenge);
     const candidate: StoredPeer = {
       ...peer,
       ownerDid: art.from.owner,
@@ -392,36 +515,48 @@ async function pairAccept(args: ParsedArgs) {
       label: art.from.label,
       spaceId: art.spaceId,
       theirHandleForMe: art.peer,
+      ...peerDaysOf(art),
     };
-    const incoming = await validatePeerDelegation(node, profile, candidate, art.delegation!);
+    const incoming = await verifyPairDelegation(node, profile, candidate, art.delegation!);
     Object.assign(peer, candidate);
-    peer.inbound = { delegation: serializeDelegation(incoming.delegation), cid: incoming.cid, expiresAt: incoming.expiresAt };
-    const outgoing = await node.delegateTo(peer.courierDid, peerReadPermissions(peer.handle, profile.spaceId!), { expiry: PEER_DELEGATION_EXPIRY });
-    recordOutbound(peer, outgoing.delegation);
+    peer.inbound = inboundGrant(incoming);
+    const outgoing = await issuePairDelegation(node, profile.spaceId!, peer);
+    recordOutbound(peer, outgoing);
     peer.status = 'paired';
-    saveAfterDelegation(profile, outgoing.delegation);
+    saveAfterDelegation(profile, outgoing);
     await writePeerRecord(node, peer);
-    printJson(artifactWithDelegation('C', profile, outgoing.delegation, peer.handle, art.peer));
+    const completion = artifactWithDelegation('C', profile, outgoing, peer.handle, art.peer);
+    if (art.challenge !== undefined) await signPairCompletion(art, completion, node);
+    printJson(completion);
     return;
   }
 
   const peer = profile.peers[art.callMe] ?? findPeerByCourier(profile, art.from.courier);
   if (!peer) fail('unknown-peer', `No paired peer for "${art.callMe}".`);
-  if (peer.handle !== art.callMe) {
-    fail('bad-artifact', `Artifact C names ${art.callMe}, but the matched peer handle is ${peer.handle}.`);
-  }
-  if (peer.status !== 'awaiting-C' && peer.status !== 'paired') {
-    fail('not-paired', `Cannot install artifact C for ${peer.handle}: pairing is not awaiting C or already paired.`);
-  }
-  if (art.from.courier !== peer.courierDid || art.spaceId !== peer.spaceId || art.from.owner !== peer.ownerDid) {
-    fail('bad-artifact', `Artifact C does not match the pairing with ${peer.handle}.`);
-  }
-  if (!peer.theirHandleForMe || art.peer !== peer.theirHandleForMe) {
-    fail('bad-artifact', `Artifact C changes the established mailbox scope for ${peer.handle}.`);
-  }
+  assertPairCompletion(peer, art);
   const binding = renewalBinding(profile, peer);
+  // A paired peer whose grant to us lapsed (never revoked) installs a renewal artifact in place: the new grant is
+  // verified exactly as at pairing, so no re-pairing is needed. A revoked or refused pairing still fails closed.
+  if (peer.status === 'paired' && peer.inbound && !peer.interim?.latchedAt && !peer.interim?.inboundRefusedAt
+    && !(Date.parse(peer.inbound.expiresAt) > Date.now())) {
+    const incoming = inboundGrant(await verifyPairDelegation(node, profile, peer, art.delegation!));
+    const lapsedAt = Date.parse(peer.inbound.expiresAt);
+    if (!(Date.parse(incoming.expiresAt) > Math.max(Number.isFinite(lapsedAt) ? lapsedAt : 0, Date.now()))) {
+      fail('stale-artifact', `Artifact C does not extend the expired inbound delegation for ${peer.handle}.`);
+    }
+    await withProfileTransaction(async (disk, save) => {
+      const stored = disk.peers[peer.handle];
+      if (renewalBinding(disk, stored) !== binding) fail('peer-changed', 'The pairing changed while Courier was renewing. Run the command again.');
+      assertInboundLive({ ...stored, inbound: incoming });
+      stored.inbound = incoming;
+      Object.assign(stored, peerDaysOf(art));
+      save();
+    });
+    printJson({ ok: true, paired: peer.handle, peerDid: peer.courierDid, peerSpace: peer.spaceId, delegationExpiresAt: incoming.expiresAt, restored: true });
+    return;
+  }
   const original = peer.status === 'paired' ? await currentInbound(node, profile, peer) : undefined;
-  const incoming = await validatePeerDelegation(node, profile, peer, art.delegation!, original);
+  const incoming = inboundGrant(await verifyPairDelegation(node, profile, peer, art.delegation!, original));
   if (original) {
     assertInboundLive(peer, original.expiry);
     const currentExpiry = Math.max(Date.parse(peer.inbound?.expiresAt ?? ''), original.expiry.getTime());
@@ -435,14 +570,16 @@ async function pairAccept(args: ParsedArgs) {
       if (renewalBinding(disk, stored) !== binding) fail('peer-changed', 'The pairing changed while Courier was renewing. Run the command again.');
       assertInboundLive(stored, original.expiry);
       assertInboundLive(stored, new Date(incoming.expiresAt));
-      stored.inbound = { delegation: serializeDelegation(incoming.delegation), cid: incoming.cid, expiresAt: incoming.expiresAt };
+      stored.inbound = incoming;
+      Object.assign(stored, peerDaysOf(art));
       save();
     });
     printJson({ ok: true, paired: peer.handle, peerDid: peer.courierDid, peerSpace: peer.spaceId, delegationExpiresAt: incoming.expiresAt });
     return;
   }
-  peer.inbound = { delegation: serializeDelegation(incoming.delegation), cid: incoming.cid, expiresAt: incoming.expiresAt };
+  peer.inbound = incoming;
   peer.status = 'paired';
+  Object.assign(peer, peerDaysOf(art));
   saveProfile(profile);
   await writePeerRecord(node, peer);
   printJson({ ok: true, paired: peer.handle, peerDid: peer.courierDid, peerSpace: peer.spaceId, delegationExpiresAt: peer.inbound.expiresAt });
@@ -461,18 +598,13 @@ function saveAfterDelegation(profile: Profile, delegation: PortableDelegation): 
   }
 }
 
-function recordOutbound(peer: StoredPeer, delegation: PortableDelegation): void {
-  const expiresAt = delegation.expiry instanceof Date ? delegation.expiry.toISOString() : new Date(delegation.expiry).toISOString();
-  peer.outbound.push({ cid: delegationCid(delegation), issuedAt: new Date().toISOString(), expiresAt, delegation: serializeDelegation(delegation) });
-}
-
 async function pairRenew(args: ParsedArgs) {
   const active = await ctx();
   const requested = args.positional[1];
   if (args.has('renew-artifact') && !requested) {
     fail('usage', `Usage: ${cmd('pair renew <peer> --renew-artifact [--force]')}`);
   }
-  const peers = requested ? [getPeer(active.profile, requested)] : Object.values(active.profile.peers).filter((peer) => peer.status === 'paired');
+  const peers = requested ? [getPeer(active.profile, peerHandleFor(active.profile, requested)!)] : Object.values(active.profile.peers).filter((peer) => peer.status === 'paired');
   if (args.has('renew-artifact')) {
     const peer = peers[0]!;
     if (peer.status !== 'paired') fail('not-paired', `Cannot renew ${peer.handle}: pairing is not complete.`);
@@ -507,7 +639,7 @@ async function renewOutbound(active: Ctx, peer: StoredPeer, force: boolean, arti
   });
 }
 
-async function issueOutbound(active: Ctx, peer: StoredPeer, force: boolean, save: () => void, artifact: boolean): Promise<PortableDelegation | undefined> {
+async function issueOutbound(active: Ctx, peer: StoredPeer, force: boolean, save: ProfileSave, artifact: boolean): Promise<PortableDelegation | undefined> {
   const result = await maintainOutbound(active.node, active.profile, peer, save, { force, manual: true, extendOnly: artifact });
   if (result.reason === 'overlong') {
     fail('renew-throttled', `Access for ${oneLine(peer.handle)} already runs longer than the peer accepts${peerLimitNote(peer) ? ` (${peerLimitNote(peer)})` : ''}. A shorter grant is published automatically on the next renewal tick. Nothing was exported.`);
@@ -519,14 +651,19 @@ async function issueOutbound(active: Ctx, peer: StoredPeer, force: boolean, save
     console.error(`Courier couldn't extend access for ${oneLine(peer.handle)} yet. Their current access is unchanged.`);
     return undefined;
   }
-  if (result.state === 'lapsed') fail('peer-expired', `Sharing with ${oneLine(peer.handle)} has expired. A new pairing is required.`);
+  if (result.state === 'lapsed') fail('peer-expired', `Sharing with ${oneLine(peer.handle)} has expired and can't be restored here. A new pairing is required.`);
   if (result.state === 'revoked' || result.state === 'owner-revoked') fail('peer-revoked', `Sharing with ${oneLine(peer.handle)} was revoked. A new pairing is required.`);
-  if (result.state === 'unavailable') fail('renewal-unavailable', "Courier couldn't safely renew access, so your current access is unchanged. Try again later.");
+  if (result.state === 'unavailable') fail('renewal-unavailable', `Courier couldn't safely renew access (${result.reason ?? 'unavailable'}), so your current access is unchanged. Try again later.`);
   return result.delegation;
 }
 
 async function installInbound(active: Ctx, peer: StoredPeer): Promise<void> {
   if (!peer.inbound || !peer.theirHandleForMe) return;
+  if (!(Date.parse(peer.inbound.expiresAt) > Date.now())) {
+    // Its grant to us lapsed, so its renewal marker can't be read with it: the peer hands over a renewal artifact instead.
+    console.error(`${oneLine(peer.handle)}'s access to its messages for you has expired. Ask ${oneLine(peer.handle)} for a renewal artifact (\`pair renew ${oneLine(peer.theirHandleForMe)} --renew-artifact\` on its side), then run \`${cmd('pair accept --stdin')}\`.`);
+    return;
+  }
   await peerKv(active.node, active.profile, peer);
 }
 
@@ -568,12 +705,19 @@ async function writePeerRecord(node: TinyCloudNode, peer: StoredPeer) {
 // ---------- revoke ----------
 
 export async function cmdRevoke(args: ParsedArgs) {
-  const handle = args.positional[0] ?? fail('usage', `Usage: ${cmd('revoke <peer>')}`);
+  const name = args.positional[0] ?? fail('usage', `Usage: ${cmd('revoke <peer>')}`);
+  const handle = profileExists() ? peerHandleFor(loadProfile(), name)! : name;
   const shown = oneLine(handle);
   await withProfileTransaction(async (profile, save) => {
     const peer = profile.peers[handle] ?? fail('unknown-peer', `No pairing with ${shown}. If you already revoked it, there's nothing left to do.`);
     const node = await courierNode(profile);
-    await revokePeer(node, profile, handle, save);
+    await revokePeer(node, profile, handle, () => {
+      try { save(); }
+      catch (error) {
+        // A concurrent revoke completed this same removal; never restore its peer or mask a recreated pairing.
+        if (!(error instanceof CourierError) || error.code !== 'peer-revoked' || loadProfile().peers[handle]) throw error;
+      }
+    });
     delete profile.peers[handle];
     save();
     clearLocalCaches();
@@ -584,63 +728,20 @@ export async function cmdRevoke(args: ParsedArgs) {
 
 // ---------- send ----------
 
-export type SendInput = {
-  which: 'new' | 'thread';
-  threadId: string;
-  subject?: string;
-  text: string;
-  intent: Intent;
-  asks: { id: string; title: string }[];
-  constraints: string[];
-  inReplyTo: string | null;
-  referenceTaskIds: string[];
-};
-
 /** Writes one outbound message (and thread meta for a new thread) to the peer's mirror. Shared by `courier send` and the outbox. */
 export async function sendMessage(node: TinyCloudNode, profile: Profile, peerHandle: string, peer: StoredPeer, input: SendInput): Promise<CourierMessage> {
-  const { which, threadId, subject, text, intent, asks, constraints, inReplyTo, referenceTaskIds } = input;
-  if (peer.interim?.latchedAt || peer.interim?.inboundRefusedAt) fail('peer-revoked', `Sharing with ${oneLine(peer.handle)} was revoked. A new pairing is required.`);
-  const from = { owner: profile.ownerDid!, agent: profile.courierDid, label: profile.label };
-  if (peer.sessionId && (input.which === 'new' || threadId !== peer.sessionId)) {
-    fail('session-mismatch', 'This pairing permits only its invited session. Start or select another session explicitly.');
-  }
-  const startedByMe = which === 'new' || Boolean(await getJson(node.kv, k.threadMeta(peerHandle, threadId)));
-  let refsOwnTask = false;
-  let refsAnyTask = false;
-  for (const taskId of referenceTaskIds) {
-    if (await getJson(node.kv, k.task(peerHandle, threadId, taskId))) {
-      refsOwnTask = true;
-      refsAnyTask = true;
-      continue;
-    }
-    if (peer.inbound && peer.theirHandleForMe) {
-      const peerSpace = await peerKv(node, profile, peer);
-      const key = `${PREFIX}/to/${peer.theirHandleForMe}/threads/${threadId}/task/${taskId}.json`;
-      if (await getJson(peerSpace, key)) refsAnyTask = true;
-    }
-  }
-  const msg = buildMessage({
-    threadId, text, from, intent, asks, constraints, inReplyTo, referenceTaskIds,
-    role: messageRole({ startedByMe, refsOwnTask, refsAnyTask }),
+  // Mailbox keys follow the profile handle, as before the shared builder.
+  return publishMessage(node.kv, { owner: profile.ownerDid!, agent: profile.courierDid, label: profile.label }, { ...peer, handle: peerHandle }, input, {
+    peerKv: () => peerKv(node, profile, peer),
+    onWrite: key => recordOwnerSpaceWrite(profile.courierDid, profile.spaceId, input.threadId, key),
   });
-  if (which === 'new') {
-    const meta: ThreadMeta = {
-      threadId, subject: subject ?? '(no subject)',
-      startedBy: { owner: profile.ownerDid!, courier: profile.courierDid, label: profile.label },
-      createdAt: new Date().toISOString(),
-    };
-    await putCreate(node.kv, k.threadMeta(peerHandle, threadId), meta);
-    recordOwnerSpaceWrite(profile.courierDid, profile.spaceId, threadId, k.threadMeta(peerHandle, threadId));
-  }
-  await putCreate(node.kv, k.msg(peerHandle, threadId, msg.messageId), msg);
-  recordOwnerSpaceWrite(profile.courierDid, profile.spaceId, threadId, k.msg(peerHandle, threadId, msg.messageId));
-  return msg;
 }
 
 export async function cmdSend(args: ParsedArgs) {
   const { profile, node } = await ctx(true, args.positional[0], true);
-  const peerHandle = args.positional[0] ?? fail('usage', sendUsage());
-  const peer = getPeer(profile, peerHandle);
+  const peer = getPeer(profile, peerHandleFor(profile, args.positional[0]) ?? fail('usage', sendUsage()));
+  // The handle, never an alias: it is the mailbox path the message is written to.
+  const peerHandle = peer.handle;
   const which = oneOf(args, ['new', 'thread']);
   const threadId = which === 'new' ? ulid() : which === 'thread' ? requireFlag(args, 'thread', sendUsage()) : fail('usage', sendUsage());
   const subject = args.get('new');
@@ -682,13 +783,13 @@ export async function cmdInbox(args: ParsedArgs) {
   const output = {
     notice: COUNTERPARTY_NOTICE,
     notifications: recentNotices(profileDir()),
-    items: collection.items.map((item) => ({ authority: 'counterparty', ...item })),
+    items: collection.items.map((item) => ({ authority: 'counterparty', ...item, ...peerNameField(profile, item.peer) })),
     errors: collection.errors,
     partial: collection.errors.length > 0,
   };
   const status = output.notifications.length ? `\nRecent notifications (delivery receipts may already be current):\n${output.notifications.map(n => `${n.title}: ${n.body}`).join('\n')}\n` : '';
-  await writeOut(args.has('json') ? JSON.stringify(output, null, 2) + '\n' : renderInboxText(collection.items, collection.errors) + status);
-  for (const error of collection.errors) console.error(`Warning: ${peerReadError(error.peer).message}`);
+  await writeOut(args.has('json') ? JSON.stringify(output, null, 2) + '\n' : renderInboxText(collection.items, collection.errors, peerNames(profile)) + status);
+  for (const error of collection.errors) console.error(`Warning: ${peerReadWarning(error)}`);
   if (!args.has('peek')) await commitReceipts(node.kv, collection.pending);
 }
 
@@ -704,9 +805,10 @@ export async function cmdRead(args: ParsedArgs) {
   const messageIds = args.all('message');
   if (args.has('message')) validateMessageSelection(threadId, args.get('peer'), messageIds);
   const { profile, node } = await ctx(true, args.get('peer'));
+  const peerArg = peerHandleFor(profile, args.get('peer'));
   let result: Awaited<ReturnType<typeof collectThread>> & { outcomes?: MessageReadOutcome[] };
   if (args.has('message')) {
-    result = await collectMessages({ threadId, peer: getPeer(profile, args.get('peer')!), messageIds, selfKv: node.kv,
+    result = await collectMessages({ threadId, peer: getPeer(profile, peerArg!), messageIds, selfKv: node.kv,
       kvFor: (peer) => peerKv(node, profile, peer) });
   } else {
     const full = args.has('full');
@@ -714,7 +816,7 @@ export async function cmdRead(args: ParsedArgs) {
     result = await collectThread({
       threadId,
       selfKv: node.kv,
-      peers: args.get('peer') ? [getPeer(profile, args.get('peer')!)] : Object.values(profile.peers),
+      peers: peerArg ? [getPeer(profile, peerArg)] : Object.values(profile.peers),
       exactPeer: Boolean(args.get('peer')),
       // The peer's renewal marker is read at most every 5 minutes per thread (always with --full).
       kvFor: (peer) => {
@@ -734,12 +836,22 @@ export async function cmdRead(args: ParsedArgs) {
   if (args.has('json')) {
     await writeOut(JSON.stringify({ notice: COUNTERPARTY_NOTICE, threadId, ...result }, null, args.has('message') ? undefined : 2) + '\n');
   } else {
-    await writeOut(renderThreadText(threadId, result.entries) + partialReadText('Thread', result.errors) + (result.outcomes ? renderMessageOutcomes(args.get('peer')!, result.outcomes) : ''));
+    await writeOut(renderThreadText(threadId, result.entries, peerNames(profile)) + partialReadText('Thread', result.errors) + (result.outcomes ? renderMessageOutcomes(peerArg!, result.outcomes) : ''));
   }
-  for (const error of result.errors) console.error(`Warning: ${peerReadError(error.peer).message}`);
+  for (const error of result.errors) console.error(`Warning: ${peerReadWarning(error)}`);
 }
 
-export function renderThreadText(threadId: string, entries: readonly ThreadEntry[]): string {
+/** Each peer handle's local alias and advertised label, for text output beside the handle. */
+export function peerNames(profile: Profile): (handle: string) => string | undefined {
+  return (handle) => (Object.hasOwn(profile.peers, handle) ? peerDisplayName(profile.peers[handle]) : undefined);
+}
+
+function peerNameField(profile: Profile, handle: string): { peerAlias?: string } {
+  const peer = Object.hasOwn(profile.peers, handle) ? profile.peers[handle] : undefined;
+  return peer?.alias ? { peerAlias: peer.alias } : {};
+}
+
+export function renderThreadText(threadId: string, entries: readonly ThreadEntry[], names?: (handle: string) => string | undefined): string {
   const meta = entries.find((entry) => entry.kind === 'meta')?.body;
   const lines = [COUNTERPARTY_NOTICE, ''];
   if (isRecord(meta) && typeof meta.subject === 'string') {
@@ -747,7 +859,10 @@ export function renderThreadText(threadId: string, entries: readonly ThreadEntry
   }
   for (const entry of entries) {
     if (entry.kind === 'meta') continue;
-    if (entry.peer) lines.push(`Peer: ${oneLine(entry.peer)}`);
+    if (entry.peer) {
+      const name = names?.(entry.peer);
+      lines.push(`Peer: ${oneLine(entry.peer)}${name ? ` (${oneLine(name, 120)})` : ''}`);
+    }
     if (entry.kind === 'msg') {
       const view = messageView(entry.body);
       const who = entry.side === 'me' ? 'me →' : `${oneLine(view.from?.label ?? 'peer', 80)} →`;
@@ -776,30 +891,40 @@ function indent(s: string): string {
 
 // ---------- task ----------
 
-export async function cmdTask(args: ParsedArgs) {
-  const { profile, node } = await ctx(true, args.get('peer'));
-  const taskIdArg = args.positional[0] ?? fail('usage', taskUsage());
-  const peerHandle = requireFlag(args, 'peer', taskUsage());
-  getPeer(profile, peerHandle);
-  const threadId = requireFlag(args, 'thread', taskUsage());
-  const state = parseTaskState(requireFlag(args, 'state', taskUsage()));
-  const note = args.get('note');
+export interface PublishTaskInput {
+  taskId: string;
+  threadId: string;
+  state: TaskState;
+  note?: string;
+  /** Files to read as artifacts; each must be UTF-8 text within MAX_ARTIFACT_BYTES. */
+  artifactPaths?: readonly string[];
+  /** Artifacts already read (and validated) by the caller. */
+  artifacts?: TaskArtifact[];
+  ask?: string;
+  requestMessageId?: string;
+}
 
-  const taskId = taskIdArg === 'new' ? ulid() : taskIdArg;
+export interface PublishedTask {
+  taskId: string;
+  threadId: string;
+  state: TaskState;
+  updated: boolean;
+  task: CourierTask;
+}
+
+/** Creates or updates one task in the peer's mirror. Artifacts and the task's size are checked before any write. */
+export async function publishTask(node: TinyCloudNode, profile: Profile, peerHandle: string, input: PublishTaskInput): Promise<PublishedTask> {
+  const { taskId, threadId, state, note } = input;
+  const added = [...(input.artifacts ?? []), ...(input.artifactPaths ?? []).map((f) => readTaskArtifact(f))];
+  assertTaskFitsLimit(buildTask({ threadId, taskId, state, note, artifacts: added, role: 'ROLE_AGENT' }));
   const key = k.task(peerHandle, threadId, taskId);
-
-  const artifacts = args.all('artifact').map((f) => {
-    const name = f.split('/').pop() ?? 'artifact';
-    return { artifactId: name.replace(/\W+/g, '-'), name, parts: [{ text: fs.readFileSync(f, 'utf8'), mediaType: 'text/markdown' }] };
-  });
-
   const existing = await getJson<CourierTask>(node.kv, key);
   const priorExt = (existing?.value.metadata?.[EXT] ?? {}) as Record<string, unknown>;
   const task = buildTask({
     threadId, taskId, state, note,
-    artifacts: artifacts.length ? [...(existing?.value.artifacts ?? []), ...artifacts] : existing?.value.artifacts,
-    ask: args.get('ask') ?? (typeof priorExt.ask === 'string' ? priorExt.ask : undefined),
-    requestMessageId: args.get('request-message') ?? (typeof priorExt.requestMessageId === 'string' ? priorExt.requestMessageId : undefined),
+    artifacts: added.length ? [...(existing?.value.artifacts ?? []), ...added] : existing?.value.artifacts,
+    ask: input.ask ?? (typeof priorExt.ask === 'string' ? priorExt.ask : undefined),
+    requestMessageId: input.requestMessageId ?? (typeof priorExt.requestMessageId === 'string' ? priorExt.requestMessageId : undefined),
     role: 'ROLE_AGENT',
   });
   // Preserve immutable provenance fields on update.
@@ -807,12 +932,40 @@ export async function cmdTask(args: ParsedArgs) {
     task.id = existing.value.id;
     task.contextId = existing.value.contextId;
     task.metadata[EXT] = { ...priorExt, ...task.metadata[EXT] };
-    await putMatch(node.kv, key, task, existing.etag ?? fail('conflict', `task ${taskId} exists without an etag`));
-  } else {
-    await putCreate(node.kv, key, task);
   }
+  assertTaskFitsLimit(task);
+  if (existing) await putMatch(node.kv, key, task, existing.etag ?? fail('conflict', `task ${taskId} exists without an etag`));
+  else await putCreate(node.kv, key, task);
   recordOwnerSpaceWrite(profile.courierDid, profile.spaceId, threadId, key);
-  printJson({ ok: true, taskId, threadId, state, updated: Boolean(existing) });
+  return { taskId, threadId, state, updated: Boolean(existing), task };
+}
+
+/** Every `--artifact` value; a bare `--artifact` (parsed as 'true') or an empty one is a usage error. */
+function artifactPathsArg(args: ParsedArgs): string[] {
+  const paths = args.all('artifact');
+  if (paths.some((f) => f === 'true' || f === '')) fail('usage', `--artifact needs a file path. ${taskUsage()}`);
+  return paths;
+}
+
+export async function cmdTask(args: ParsedArgs) {
+  const taskIdArg = args.positional[0] ?? fail('usage', taskUsage());
+  const peerName = requireFlag(args, 'peer', taskUsage());
+  const threadId = requireFlag(args, 'thread', taskUsage());
+  const state = parseTaskState(requireFlag(args, 'state', taskUsage()));
+  const note = args.get('note');
+  const taskId = taskIdArg === 'new' ? ulid() : taskIdArg;
+  // Fail closed on unreadable, binary or oversized artifacts before any profile, network or KV work.
+  const artifacts = artifactPathsArg(args).map((f) => readTaskArtifact(f));
+  assertTaskFitsLimit(buildTask({ threadId, taskId, state, note, artifacts, role: 'ROLE_AGENT' }));
+
+  const { profile, node } = await ctx(true, peerName);
+  const peerHandle = getPeer(profile, peerHandleFor(profile, peerName)!).handle;
+  const published = await publishTask(node, profile, peerHandle, {
+    taskId, threadId, state, note, artifacts,
+    ask: args.get('ask'),
+    requestMessageId: args.get('request-message'),
+  });
+  printJson({ ok: true, taskId, threadId, state, updated: published.updated });
 }
 
 const taskUsage = () => `Usage: ${cmd('task <taskId|new> --peer <p> --thread <id> --state <s> [--note …] [--artifact f]… [--ask a1]')}`;
@@ -823,13 +976,13 @@ export async function cmdRequest(args: ParsedArgs) {
   const threadId = args.positional[0] ?? fail('usage', requestUsage());
   const taskId = requireFlag(args, 'task', requestUsage());
   const why = requireFlag(args, 'why', requestUsage());
-  const peerHandle = requireFlag(args, 'peer', requestUsage());
+  const peerName = requireFlag(args, 'peer', requestUsage());
   const flag = (name: string) => (args.get(name) === 'true' ? undefined : args.get(name));
   const pinFlag = (name: string) => args.has(name) ? requireFlag(args, name, requestUsage()) : undefined;
   requestIds({ threadId, taskId });
   const fields = requestFields({ verb: flag('verb'), target: flag('target'), summary: flag('summary'), headSha: pinFlag('head-sha'), base: pinFlag('base') });
   const { profile, node } = await ctx();
-  getPeer(profile, peerHandle);
+  const peerHandle = getPeer(profile, peerHandleFor(profile, peerName)!).handle;
   const risk = args.get('risk');
   const id = ulid();
   const request = {
@@ -868,8 +1021,7 @@ export const requestHelp = () => `${requestUsage()}\n`;
 
 export async function cmdOrders(args: ParsedArgs) {
   const { profile, node } = await ctx();
-  const handle = args.positional[0] ?? fail('usage', `Usage: ${cmd('orders <peer>')}`);
-  getPeer(profile, handle);
+  const handle = getPeer(profile, peerHandleFor(profile, args.positional[0]) ?? fail('usage', `Usage: ${cmd('orders <peer>')}`)).handle;
   const got = await getJson<string>(node.kv, k.orders(handle));
   const body = typeof got?.value === 'string' ? got.value : undefined;
   if (args.has('json')) {
@@ -877,4 +1029,49 @@ export async function cmdOrders(args: ParsedArgs) {
     return;
   }
   console.log(body ?? `# No me/orders/${handle}.md in your space — v0 defaults apply:\n\n${DEFAULT_ORDERS}`);
+}
+
+// ---------- peer names ----------
+
+const peerUsage = () => `Usage: ${cmd('peer list [--json]')}\n       ${cmd('peer alias <peer> <alias> | --clear')}`;
+
+/**
+ * `peer list` shows every pairing with its handle, the label the peer advertised and this side's local alias. `peer alias` sets or
+ * clears that alias: a local display name that also works wherever a peer is named on the command line. The handle (the signed
+ * mailbox path both delegations cover) never changes, so nothing is re-approved or re-paired.
+ */
+export async function cmdPeer(args: ParsedArgs) {
+  const sub = args.positional[0];
+  if (sub === 'list' || sub === undefined) {
+    if (args.positional.length > 1 || args.has('clear')) fail('usage', peerUsage());
+    const profile = loadProfile();
+    const peers = Object.values(profile.peers).sort((a, b) => a.handle.localeCompare(b.handle)).map((peer) => ({
+      handle: peer.handle, ...(peer.alias ? { alias: peer.alias } : {}), ...(peer.label ? { label: peer.label } : {}),
+      status: peer.status, scope: peer.sessionId ? 'session' : 'agent', ...(peer.sessionId ? { sessionId: peer.sessionId } : {}), pairedAt: peer.pairedAt,
+    }));
+    if (args.has('json')) { printJson({ peers }); return; }
+    if (!peers.length) { console.log('No saved peers.'); return; }
+    for (const peer of peers) {
+      const name = peerDisplayName(peer);
+      console.log(`${oneLine(peer.handle)}${name ? ` (${oneLine(name, 120)})` : ''} — ${peer.status}, ${peer.scope === 'session' ? `chat ${peer.sessionId}` : 'every chat'}`);
+    }
+    return;
+  }
+  if (sub !== 'alias' || args.has('json')) fail('usage', peerUsage());
+  const name = args.positional[1] ?? fail('usage', peerUsage());
+  const clear = args.has('clear');
+  const alias = args.positional.slice(2).join(' ').trim();
+  if (clear === Boolean(alias)) fail('usage', peerUsage());
+  if (!clear && !PEER_ALIAS.test(alias)) fail('usage', `An alias is 1-64 letters, digits, spaces and _ . ' - characters, starting with a letter or digit.`);
+  await withProfileTransaction(async (profile, save) => {
+    const peer = getPeer(profile, peerHandleFor(profile, name)!);
+    if (clear) delete peer.alias;
+    else {
+      const clash = Object.values(profile.peers).find((other) => other !== peer && (other.handle === alias || other.alias === alias));
+      if (clash) fail('usage', `${alias} already names ${oneLine(clash.handle)}; choose another alias.`);
+      peer.alias = alias;
+    }
+    save();
+    printJson({ ok: true, peer: peer.handle, ...(peer.alias ? { alias: peer.alias } : {}) });
+  });
 }

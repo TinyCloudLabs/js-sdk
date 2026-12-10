@@ -130,6 +130,7 @@ test('invitation authority: both key.create and decrypt must name exactly the ke
 });
 
 test('agent grant: lifetime capped at 30 days plus skew', () => {
+  // assertLifetime itself, at a 30-day cap; the agent grant's own cap is 90 days (TC-4598), checked below.
   const cap = 30 * DAY + CLOCK_SKEW_MS;
   assert.doesNotThrow(() => assertLifetime('OpenKey grant', new Date(NOW + cap), 30 * DAY, NOW, new Date(NOW)));
   assert.throws(() => assertLifetime('OpenKey grant', new Date(NOW + cap + 1000), 30 * DAY, NOW, new Date(NOW)), { code: 'grant-too-long' });
@@ -137,7 +138,10 @@ test('agent grant: lifetime capped at 30 days plus skew', () => {
   assert.throws(() => assertLifetime('OpenKey grant', new Date(NOW + DAY), 30 * DAY, NOW, new Date(NOW + 10 * 60_000)), { code: 'bad-grant' });
   assert.throws(() => assertAgentGrant(AGENT_GRANT, { expiresAt: new Date(NOW + DAY) }, NOW), { code: 'bad-grant' });
   assert.throws(() => assertLifetime('OpenKey grant', new Date(NOW), 30 * DAY, NOW, new Date(NOW)), { code: 'grant-expired' });
-  assert.equal(AGENT_GRANT_MAX_MS, 30 * DAY);
+  assert.equal(AGENT_GRANT_MAX_MS, 90 * DAY);
+  // A 90-day OpenKey grant is accepted; anything past 90 days plus skew is not.
+  assert.doesNotThrow(() => assertLifetime('OpenKey grant', new Date(NOW + 90 * DAY + CLOCK_SKEW_MS), AGENT_GRANT_MAX_MS, NOW, new Date(NOW)));
+  assert.throws(() => assertLifetime('OpenKey grant', new Date(NOW + 90 * DAY + CLOCK_SKEW_MS + 1000), AGENT_GRANT_MAX_MS, NOW, new Date(NOW)), { code: 'grant-too-long' });
 });
 
 test('peer delegation: exact mailbox accepted', () => {
@@ -167,12 +171,13 @@ test('peer delegation: authority outside the mailbox is rejected', () => {
 
 });
 
-test('peer delegation: lifetime capped at 30 days plus skew', () => {
-  const cap = 30 * DAY + CLOCK_SKEW_MS;
+test('peer delegation: lifetime capped at 90 days plus skew', () => {
+  // Courier 0.11 issues and accepts 90-day peer grants (TC-4598); 0.10 peers are still sent at most 30 days (pairing.ts).
+  const cap = 90 * DAY + CLOCK_SKEW_MS;
   assert.doesNotThrow(() => assertPeerDelegation(signed({ expiry: new Date(NOW + cap) }), expected, NOW));
   assert.throws(() => assertPeerDelegation(signed({ expiry: new Date(NOW + cap + 1000) }), expected, NOW), { code: 'grant-too-long' });
-  assert.throws(() => assertPeerDelegation(signed({ expiry: new Date(NOW + 31 * DAY) }), expected, NOW), { code: 'grant-too-long' });
-  assert.equal(PEER_DELEGATION_MAX_MS, 30 * DAY);
+  assert.throws(() => assertPeerDelegation(signed({ expiry: new Date(NOW + 91 * DAY) }), expected, NOW), { code: 'grant-too-long' });
+  assert.equal(PEER_DELEGATION_MAX_MS, 90 * DAY);
 });
 
 test('peer delegation: expired grants cannot be installed', () => {

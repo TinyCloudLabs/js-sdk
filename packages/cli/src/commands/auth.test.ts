@@ -255,6 +255,7 @@ mock.module("../config/profiles.js", () => ({
       recorded.setProfiles.push({ profile: name, data });
     },
     getKey: async (name: string) => keys.get(name) ?? null,
+    getStoredKey: async (name: string) => keys.get(name) ?? null,
     setKey: async (name: string, jwk: object) => {
       keys.set(name, jwk);
       recorded.setKeys.push({ profile: name, jwk });
@@ -475,6 +476,7 @@ mock.module("../lib/permissions.js", () => ({
   removeStoredDelegations: async () => 0,
   loadAdditionalDelegations: async () => [],
   loadManifestPermissions: async () => manifestPermissions as never,
+  manifestDeclaresSecrets: async () => false,
   loadPermissionRequest: async () => [],
   parseCapSpec: async (spec: string) => spec.includes(":account:")
     ? { service: "tinycloud.kv", space: "account", path: "applications/", actions: ["get"] }
@@ -903,6 +905,8 @@ describe("CLI auth commands on a missing profile (TC-682)", () => {
     expect(recorded.outputs).toEqual([{
       profile: "owner",
       authenticated: false,
+      keyKept: false,
+      message: "Signed out. The key was deleted; the next sign-in creates a new one.",
       replicasRemoved: [],
       replicasKept: false,
       warning: expect.stringContaining("delegations and grants on the node stay valid until they expire"),
@@ -1936,8 +1940,10 @@ describe("CLI auth request command", () => {
       address: "0xLocalOwner",
     }));
     await runAuthCommand(["auth", "request", "--grant", "--paste", "--cap", "tinycloud.kv:default/:list"]);
+    await runAuthCommand(["auth", "request", "--grant", "--renew", "30d", "--cap", "tinycloud.kv:default/:list"]);
     expect(recorded.startAuthFlows).toEqual([]);
     expect(recorded.errors).toEqual([
+      expect.objectContaining({ code: "INVALID_ARGUMENT" }),
       expect.objectContaining({ code: "INVALID_ARGUMENT" }),
       expect.objectContaining({ code: "INVALID_ARGUMENT" }),
       expect.objectContaining({ code: "INVALID_ARGUMENT" }),

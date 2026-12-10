@@ -18,6 +18,21 @@ link emits one deprecation notice on stderr, never stdout. On Linux,
 `/usr/sbin/tc` is iproute2's traffic-control tool. Verify the pinned install
 with `tinycloud --version`.
 
+## Update checks
+
+The CLI checks the npm registry for a newer release at most once a day, in a background process, so commands never wait for it. When the check finds one, a later command that succeeds in a terminal says so on stderr, naming the version you have and how it was installed. Stable installs follow npm's `latest` tag. Prerelease installs follow their own channel and are also told about a newer stable release. `--quiet`, `--json` and `tinycloud courier` never show the notice, and neither does output that isn't a terminal. Set `TC_NO_AUTO_UPDATE=1` to turn the check off; it's also off when `CI` is set to anything but `false` or `0`.
+
+## Automatic updates
+
+The CLI installs newer patch and minor releases of your channel in the background and uses them from the next command. A major release is never installed automatically; you get a notice instead.
+
+- Checks: your CLI has seen the version on your channel for 6 hours, and it passes the provenance and npm signature checks. It must run before the CLI switches to it, and a failed switch returns to the previous version.
+- Versions live in `~/.tinycloud/versions/`. The log is `~/.tinycloud/versions/auto-update.log`.
+- Turn it off with `TC_NO_AUTO_UPDATE=1` or `"autoUpdate": false` in `~/.tinycloud/config.json`. It is off when `CI` is set to anything but `false` or `0`.
+- `tinycloud upgrade` updates on request. `--to <version>` switches to an exact version and pauses automatic updates; `--yes` skips the question and is needed outside a terminal.
+- The standalone `courier` package isn't updated this way.
+- To uninstall, run `npm uninstall -g @tinycloud/cli` (or `bun remove -g @tinycloud/cli`), then delete `~/.tinycloud/versions`.
+
 ## Agent skills
 
 The package ships the general `tinycloud-cli` skill and its references in
@@ -41,6 +56,12 @@ tinycloud courier init --wait                     # collects the approval (exit 
 tinycloud courier inbox
 tinycloud courier --help
 ```
+
+Connect with one private Courier invitation URL: the issuer runs
+`tinycloud courier invite --help` for the create-and-serve steps; the recipient
+runs `tinycloud courier join '<exact link>' --consent`. Do not exchange pairing
+files. If a key was rotated, finish the new owner approval on that side, then
+[re-pair with fresh links](https://github.com/TinyCloudLabs/js-sdk/tree/master/packages/courier#re-pair-after-a-key-rotation).
 
 `init --wait` stops after `--timeout` (default 60 s, at most 9m) with exit 8 and `{"pending":{"step":1,"of":1,"approvalUrl":…,"expiresAt":…}}` on stdout. Exit 8 is not a failure: the approval is still pending. Send the owner the `pending.approvalUrl` (the same link as `openkeyUrl`), ask them to approve it, then re-run `courier init --wait --timeout 60s`. Repeat while it exits 8. Any other non-zero exit is an error: stderr carries `[code]`.
 
@@ -73,9 +94,9 @@ Human output puts Account and Version first, then `Saved: … ago`: seconds belo
 
 The independently readable plain file is `~/.tinycloud/profiles/<profile>/registry-cache.json` (`0600`, directory `0700`). Each entry contains untouched signed response text plus separate fetch/owner/sequence metadata. CLI and canonical Operations runtimes share the profile lock and atomic writer. Every cached read reverifies the response; only a strictly higher sequence replaces it.
 
-Every routing decision awaits a bounded registry refresh; concurrent checks coalesce. If that check fails with a transport error, timeout, or HTTP502/503/504, a verified cache younger than one hour may supply the signed route. Older caches, HTTP500 and other warm HTTP failures, invalid responses, rollback, and wrong-role placement fail closed. An authoritative HTTP4xx or fresh owner/route removal immediately denies access and deletes the cached response while retaining the independent sequence highwater; a later outage cannot resurrect that route or select a default node.
+Within one CLI process, routing reuses a verified registry verdict for up to 60 seconds, including a confirmed unregistered owner. Receiving a share link is the exception: each read through a received share link checks the registry. Concurrent lookups share one request. Store and sequence checks and explicit invalidation apply throughout. When a verdict expires, routing waits for a bounded registry refresh. If that refresh fails with a transport error, timeout or HTTP 502, 503 or 504, a verified saved record less than one hour old may supply the signed route. Older saved records, HTTP 500 and other warm HTTP failures, invalid responses, rollback and wrong-role placement fail closed. An authoritative HTTP 4xx or a fresh owner or route removal denies access as soon as the cached verdict ends: at once when core invalidates it after a node error, otherwise within 60 seconds in a running process. It deletes the cached response and keeps the independent sequence high-water mark, so a subsequent outage cannot bring that route back or select a default node.
 
-With no saved storage settings, an unreachable registry refuses secrets routing before any default/hosted data request. The error code stays `REGISTRY_UNAVAILABLE`; the explanation says that no settings are saved on this computer and the operation did not run. Reachable genuine no-entry responses still permit first-time onboarding. Warm fallback warnings remain on stderr, never secret/raw stdout, using code `REGISTRY_UNAVAILABLE` and reason `using_cached_settings`. Repeated decisions emit that selected warning once per command, including when a later output step fails. SDK callbacks retain the human explanation as argument one and the semantic reason as optional argument two. This client policy does not change node-side online admission.
+With no saved storage settings, registry network errors, timeouts and server errors are retried twice, after 250 ms and 750 ms. If every attempt fails, secrets routing stops before any default or hosted data request, with the `REGISTRY_UNAVAILABLE` error and its explanation that no settings are saved on this computer and the operation did not run. A 404 is not retried: the v2 and legacy-format absence probes decide genuine no-entry onboarding. Failed lookups and offline verdicts are never kept in the process cache. Warm fallback warnings go to stderr, never to secret or raw stdout, with code `REGISTRY_UNAVAILABLE` and reason `using_cached_settings`. Repeated decisions emit that warning once per command, including when a subsequent output step fails. SDK callbacks keep the human explanation as argument one and the semantic reason as optional argument two. This client policy does not change node-side online admission.
 
 Details: TC-2481
 
@@ -155,7 +176,7 @@ tinycloud space create
 tinycloud delegation create --to did:pkh:eip155:1:0x...
 ```
 
-## Home feed
+## TinyCloud One feed
 
 `tinycloud feed` uses separate owner-provisioned SQLite databases for each agent's
 cards/handling and the owner's append-only responses. Owner registry and view
@@ -266,6 +287,13 @@ Publish `card.json` from the agent profile:
 {"cardId":"card-draft-01","revision":1,"issuanceId":"issuance-draft-01","kind":"decision","needsResponse":true,"title":"Create draft?","body":"Create a reversible draft only.","choices":[{"id":"create","label":"Create draft"}],"urgency":1,"createdAt":"2026-10-29T00:00:00Z"}
 ```
 
+A choice can be editable ("Request edits"): add `"edit": {"prefill": "...", "maxLength": 2000, "placeholder": "..."}`
+to it (every field optional; `maxLength` is at most 10,000). Choosing it in TinyCloud One opens a text box prefilled
+with `prefill`, and the answer carries both `choiceId` and the edited `text`, which `watch` passes to the runner or
+webhook. Edited text over the limit is refused when the answer is saved. The same settings can go in
+`payload.edit` with a `choiceId` naming the choice; `choices[].edit` wins when both are present. Treat the edited
+text as untrusted input.
+
 ```bash
 tinycloud --profile feed-agent feed publish --agent writer --file card.json
 tinycloud --profile feed-agent feed watch --agent writer --recipient agent-runtime \
@@ -273,14 +301,32 @@ tinycloud --profile feed-agent feed watch --agent writer --recipient agent-runti
 ```
 
 Run `watch` in the agent terminal, then save `response.json` from the owner
-profile in another terminal, or answer the card through Home.
+profile in another terminal, or answer the card in TinyCloud One.
 
-Without `--runner`, `watch` prints each new response as one JSON line on stdout.
+`publish` refuses a card that fails the outer schema and names each failing field and why. A card that passes is
+always published; the payload is then checked, and anything TinyCloud One will not draw as intended is reported as
+a warning on stderr and in the JSON `warnings` list: a page card without `payload.page.image` or
+`payload.page.questions` (shown as a plain card), a top-level field that was dropped, a `payload.priority` outside
+0-5, an unknown `payload.render`, and a decision with no `payload.brief`.
+
+To retire a card, `feed withdraw --agent writer --card <cardId>` publishes a closed, expired revision of it: it
+moves out of the live feed to Expired, Home stops asking for an answer, and earlier revisions stay readable. To replace a card with a
+corrected one under a new ID, `feed publish --supersedes <cardId>` publishes the new card and then withdraws the old one.
+
+Without `--runner` or `--webhook`, `watch` prints each new response as one JSON line on stdout.
+With `--webhook <url> --webhook-secret-file <path>`, `watch` POSTs a signed JSON envelope (`{ type: "tinycloud.feed.response", occurredAt, data }`) to an HTTPS URL (or local loopback HTTP) using `--webhook-format standard` (default, Standard Webhooks headers) or `openbot`; redirects are rejected and only HTTP 2xx confirms delivery (`--webhook` is mutually exclusive with `--runner`).
+With `--auto-ack`, `watch` records an idempotent `acknowledged` handling receipt in the agent output database after each response is durably delivered.
+With `--install-service`, `--uninstall-service`, and `--service-status`, `watch` installs, removes, or checks background `systemd --user` (Linux) or `launchd` (macOS) supervision (`--dry-run` prints the unit/plist and commands without writing files, stdout-only installs are refused, logs are pre-created owner-only `0600`, and uninstall leaves the SQLite handoff ledger untouched). For multi-source profile watching (Feed responses, Courier notifications, and session/delegation expiry warnings in a single daemon), prefer [`tinycloud watch`](#unified-watch) below; `tinycloud feed watch` remains supported for single-agent Feed watching.
 With `--once`, it exits after the first batch of new responses, which wakes an
-agent whose tools report a background command only when it ends. A restart
-delivers only responses that `--recipient` has not had. Those lines carry the
-owner's words (`text`, `choiceId`): treat stdout as you would the runner's stdin,
-and never pipe it into shared logs.
+agent whose tools report a background command only when it ends. Those lines
+carry the owner's words (`text`, `choiceId`): treat stdout as you would the
+runner's stdin, and never pipe it into shared logs.
+
+On restart with the same `--recipient` and ledger, `watch` only delivers
+responses it has not attempted yet. If a delivery attempt fails, such as when a
+webhook returns HTTP 500, the response stays unconfirmed and `watch` does not
+resend it automatically. To handle the response yourself, read it with
+`feed responses` and use `feed handling` to record the acknowledgement or outcome.
 
 The owner's `response.json`:
 
@@ -490,7 +536,7 @@ History reads use the existing output read capability and perform no DDL or writ
 
 ### Raw owner-only source export
 
-`feed export` captures raw KV source bytes, not resolved Home cards or a restore plan.
+`feed export` captures raw KV source bytes, not resolved TinyCloud One feed cards or a restore plan.
 Supply the full approved source space, a space-relative namespace ending in `/`,
 and an unused output path. There is no installed-legacy or production default:
 
@@ -543,6 +589,36 @@ path and its final resolved destination.
 Export does not classify records, choose current answers, resolve recipients,
 evaluate legacy expiry, restore state, or dispatch pending responses.
 
+## Unified watch
+
+`tinycloud watch` is the recommended unified profile watcher and background daemon. It monitors configured event sources in one process, stamps each event into a versioned envelope (`{ schemaVersion: 1, id, source, type, occurredAt, profile, data }`), tracks at-most-once delivery in a local owner-only SQLite ledger (`0600` inside a `0700` directory, metadata keys only), and delivers events to stdout (JSONL), an argv `--runner`, or a signed `--webhook`.
+
+```bash
+# Foreground: auto-include all configured sources and print JSONL envelopes
+tinycloud --profile feed-agent watch --agent writer
+
+# Install a supervised background daemon (systemd --user on Linux, launchd on macOS)
+tinycloud --profile feed-agent watch --agent writer \
+  --webhook https://hooks.example.com/tinycloud \
+  --webhook-secret-file ~/.tinycloud/watch-secret \
+  --auto-ack \
+  --install-service
+
+# Inspect or remove the installed service (leaves the SQLite ledger intact)
+tinycloud --profile feed-agent watch --service-status
+tinycloud --profile feed-agent watch --uninstall-service
+```
+
+### Sources and trust boundaries
+
+- **Default auto-inclusion:** When `--sources` is omitted, `tinycloud watch` enables every source that is configured for the invocation (`auth` when the profile is configured, `feed` when `--agent` is provided, and `courier` when `$COURIER_HOME` / `~/.courier` or `--courier-home` is initialized) and logs `Watching sources: ...` to stderr. Explicitly requesting an unconfigured source via `--sources <csv>` fails fast with setup guidance.
+- **`feed` (`$TC_HOME`):** Streams Feed responses (`feed.response`) and optional `card.md` updates (`feed.card_md_changed`) for `--agent`. Supports `--auto-ack` for idempotent post-delivery `acknowledged` receipts. On first run for an agent, it performs a one-time non-destructive read-only import of delivered/unconfirmed rows from any legacy `feed-<agent>.sqlite` handoff ledger so migrating from `tinycloud feed watch` causes zero duplicate redeliveries while leaving the legacy file untouched. The import matches rows by recipient, so pass the same `--recipient` you used with `feed watch`; if the legacy ledger only has rows for other recipients, `watch` says so on stderr.
+- **`courier` (`$COURIER_HOME`):** Runs `@tinycloud/courier`'s read-only event watcher in its own isolated `$COURIER_HOME` identity without touching `$TC_HOME`, emitting metadata-only notices (`courier.message`, `courier.approval`, `courier.notice`) with zero nested wake commands and zero message bodies, signatures, or delegations.
+- **`auth` (read-only):** Inspects the profile's hard session renewal ceiling (`renewsUntil`) and delegation expirations on startup and every 15 minutes (zero signing, revocation, or auto-renewal), emitting deduplicated `24h` (`expiring_soon`, skipped when initial lifetime is under 24 hours), `2h` (`expiring_urgent`), and `expired` milestones. Milestones are deduplicated per `(credentialId, expiresAt)` and delivered only to the configured sink (stdout, `--runner`, or `--webhook`) with `{ domain, profile, cid?, expiresAt, remainingSec, bucket, reauthCommand }`; `tinycloud watch` never publishes Feed cards.
+- **Per-source isolation:** A failure in one source logs a safe diagnostic to stderr and does not crash sibling sources.
+
+`tinycloud watch --install-service` installs `tinycloud-watch-<name>.service` (`systemd --user`) or `xyz.tinycloud.watch.<name>` (`launchd`). Stdout-only and `--once` service installs are refused. This is the recommended background service per profile/agent; `tinycloud feed watch` remains supported as a backwards-compatible single-agent alias. When `--agent` is given and a legacy `feed watch` service for the same profile and agent is still installed, install prints the `feed watch --uninstall-service` command on stderr, because both services would deliver the same responses.
+
 ## Commands
 
 | Command | Description |
@@ -565,7 +641,8 @@ evaluate legacy expiry, restore state, or dispatch pending responses.
 | `tinycloud sql query <sql>` | Run a SQLite SELECT query |
 | `tinycloud sql execute <sql>` | Run a SQLite write or schema statement |
 | `tinycloud sql export` | Export a SQLite database file |
-| `tinycloud feed` | Connect an agent, publish cards, save responses, record handling, and watch for runtime handoff; see [Home feed](#home-feed) |
+| `tinycloud feed` | Connect an agent, publish cards, save responses, record handling, and watch for runtime handoff; see [TinyCloud One feed](#tinycloud-one-feed) |
+| `tinycloud watch` | Unified profile watcher and background service daemon for Feed, Courier, and auth expiry events; see [Unified watch](#unified-watch) |
 | `tinycloud space list` | List your spaces |
 | `tinycloud space create` | Create a new space |
 | `tinycloud delegation create` | Grant access to another user |
@@ -580,7 +657,7 @@ evaluate legacy expiry, restore state, or dispatch pending responses.
 | `tinycloud secrets` | Manage network-encrypted secrets |
 | `tinycloud secrets network show` | Show a secrets decryption network |
 | `tinycloud secrets network init` | Create or fetch the default secrets network |
-| `tinycloud secrets network grant` | Grant `tinycloud.encryption/decrypt` on a secrets network |
+| `tinycloud secrets network grant` | Let someone read every secret in an encryption network (`tinycloud.encryption/decrypt` on the whole network) |
 | `tinycloud secrets run` | Run a command with secrets in its environment |
 | `tinycloud secrets request` | Print a Secret Manager link asking the owner to add secrets (offline) |
 | `tinycloud secrets wait` | Wait until secrets exist and are readable (never signs in; needs a stored session; exit 8 pending, 130 interrupted) |
@@ -593,8 +670,12 @@ evaluate legacy expiry, restore state, or dispatch pending responses.
 Secret names are env-style uppercase identifiers such as `FIREFLIES_API_KEY`.
 `tinycloud secrets network show` accepts either a short network name or a full
 `urn:tinycloud:encryption:<ownerDid>:<network>` identifier. `tinycloud secrets
-network grant` takes the short name, resolves the network, and grants
-`tinycloud.encryption/decrypt`.
+network grant` takes the short network name, resolves the network, and grants
+`tinycloud.encryption/decrypt` on the whole network: every secret in it,
+including secrets added later. The JSON output carries `"scope":"whole-network"`.
+Your wallet signs the grant, so `tinycloud account delegations revoke <cid>` ends
+it. It lasts 1 hour unless you pass `--expiry`, and at most 7 days; a longer
+value is cut to 7 days. `expiresAt` in the JSON output shows when it ends.
 
 `tinycloud apps install` re-creates the pinned views on every run (reported as
 `viewsRecreated`). Knowledge notes whose bytes differ from the pinned version
@@ -714,10 +795,14 @@ The one-hour request expiry is independent of the requested grant lifetime and
 result retention. A manifest login without `--expiry` requests one hour (seven
 days for `builtin:share-publishing`), a login without a manifest keeps its
 seven-day default, and onboarding requests
-30 days explicitly. `--paste` remains an explicit manual fallback with a
+7 days that renew for up to 90 days unless the owner approves without renewal (or the `--expiry` given, at most 30 days, renewing the same way), in one approval for every task it asks for
+(`tinycloud onboard --with apps|feed|apps,feed`; `apps` when omitted). `--with courier` (alone or beside `apps` or `feed`) adds no permissions
+(`courier` alone asks for `apps`) and, once onboarded, names the next step `tinycloud courier init --request` on stderr and as `next` in the JSON result;
+Courier's access comes only from the owner's approval through `courier init`. A sign-in through an approval link asks for a 90-day renewal lease by default;
+`--renew` takes up to 365 days, and beside secrets, encryption or other permissions OpenKey treats as sensitive (no lease by default) at most 30 days (longer is exit 2 `INVALID_RENEW`). `--paste` remains an explicit manual fallback with a
 five-minute, single-use return code, not the automatic short-link transport.
 
-`tinycloud onboard --timeout 60s` and `tinycloud auth grant REQUEST.json --timeout 60s` bound the wait for the owner's OpenKey approval (more than 0, at most 9m; longer values, 0 and garbage are usage errors, exit 2 `INVALID_TIMEOUT`). Use `60s` where a command may not run past 2 minutes. **Exit 8 WITH a `pending` object is not a failure:** `{"pending":{"step":N,"of":M,"approvalUrl":"<link>","expiresAt":"<ISO time>"}}` on stdout means send the owner the `approvalUrl` (only the owner, privately: the link lets anyone who has it view the request), ask them to approve, and re-run the same command with the same `--timeout`; when the link changes at step 2 of 2, send the NEW link. It is printed once as soon as a new link has been created (so it can be sent at once), and again when the wait ends with a resumed link still unanswered. `auth grant req.json --timeout 60s > grant.json` writes that object into `grant.json` on exit 8; check the exit code before using the file. stderr keeps its human text. A pending link is reused, never replaced, and a second approval is never requested. `onboard` has 2 steps; `auth grant` is step 1 of 1 (an agent grant covers exactly one space). On a profile that does not sign in through OpenKey, `auth grant --timeout` is accepted and has nothing to bound. `onboard` refuses `--timeout` together with `--code` (exit 2): running it again would send the same code to the next step. Exit 0 prints the normal result. Exit 3 `APPROVAL_REQUEST_EXPIRED` means the link expired: run the command again. The usual end is one OpenKey call: its HTTP 400 `invalid_request` answer to a status check after the link's own expiry is exit 3 and the saved request is dropped, so the next run makes a new request with a new link (exit 3 can appear twice before that, once when the link expires while the wait is on and once for the 400). A request approved just before its expiry is still collected: OpenKey serves an approved result until its own retention ends (production `APPROVAL_RESULT_RETENTION_SECONDS=600`, `docker-compose.prod.yml:28` in the OpenKey repo). Only a saved request that expired more than 11 minutes ago (10 min retention + 1 min clock skew) and holds no result is dropped without asking OpenKey. Exit 8 WITHOUT a `pending` object (`APPROVAL_REQUEST_UNAVAILABLE`, `APPROVAL_RESULT_UNAVAILABLE`, `APPROVAL_ACK_PENDING`, `APPROVAL_RESULT_ACKNOWLEDGED`) means OpenKey could not be reached or could not confirm in time; run the same command again, the saved state resumes. An HTTP 400 `APPROVAL_REQUEST_UNAVAILABLE` before the link's own `expiresAt` is not an expiry and could be a real fault: if it repeats, ask for help (do not delete anything). A network failure while waiting for a link that is still valid is reported as `pending` too, so check its `expiresAt`. Once the owner has approved, the command never reports that approval as pending: it collects, verifies, saves and acknowledges the result even past the timeout, for up to 30 s more (an acknowledgement whose reply was lost is re-sent on the next run with the same id). The total is at most the timeout plus 30 s plus up to 3 s plus local and node work; an `onboard` that moves on to step 2 also creates that link, one request of up to 10 s, so `--timeout 60s` ends in about 105 s at the most for an existing account. A new account's storage can take a moment: after step 1 the call also waits for OpenKey to host the space, for the time left of the timeout plus the 30 s grace (at least 15 s, instead of the 150 s an unbounded `onboard` waits); on a new account that is about 90 s for `--timeout 60s`, at worst a little under 2 minutes. If the space isn't ready by then, the call ends with exit 1 `SPACE_SETUP_PENDING`. A re-run checks the space first and waits for it (up to the same bound), then continues with step 2. A storage command that says `Space not found` right after setup can succeed a minute later. OpenKey keeps an approved result for 10 minutes, so run the command again right after sending the link. A stale `.lock` left by a killed run is reclaimed after 30 s: wait 30 s and run it again (exit 1 `PROFILE_LOCK_TIMEOUT`). Without `--timeout` the command waits until the approval is answered.
+`tinycloud onboard --timeout 60s` and `tinycloud auth grant REQUEST.json --timeout 60s` bound the wait for the owner's OpenKey approval (more than 0, at most 9m; longer values, 0 and garbage are usage errors, exit 2 `INVALID_TIMEOUT`). Use `60s` where a command may not run past 2 minutes. **Exit 8 WITH a `pending` object is not a failure:** `{"pending":{"step":N,"of":M,"approvalUrl":"<link>","expiresAt":"<ISO time>"}}` on stdout means send the owner the `approvalUrl` (only the owner, privately: the link lets anyone who has it view the request), ask them to approve, and re-run the same command with the same `--timeout`; if the link changes, send the new link. It is printed once as soon as a new link has been created (so it can be sent at once), and again when the wait ends with a resumed link still unanswered. `auth grant req.json --timeout 60s > grant.json` writes that object into `grant.json` on exit 8; check the exit code before using the file. stderr keeps its human text. A pending link is reused, never replaced, and a second approval is never requested. `onboard` and `auth grant` are step 1 of 1: onboarding asks for every task in one approval, and an agent grant covers exactly one space. On a profile that does not sign in through OpenKey, `auth grant --timeout` is accepted and has nothing to bound. `onboard` refuses `--timeout` together with `--code` (exit 2). Exit 0 prints the normal result. Exit 3 `APPROVAL_REQUEST_EXPIRED` means the link expired: run the command again. Exit 5 `APPROVAL_REQUEST_DECLINED` means the owner declined it in OpenKey: nothing was shared, and the saved request is cleared. The usual end is one OpenKey call: its HTTP 400 `invalid_request` answer to a status check after the link's own expiry is exit 3 and the saved request is dropped, so the next run makes a new request with a new link (exit 3 can appear twice before that, once when the link expires while the wait is on and once for the 400). A request approved just before its expiry is still collected: OpenKey serves an approved result until its own retention ends (production `APPROVAL_RESULT_RETENTION_SECONDS=600`, `docker-compose.prod.yml:28` in the OpenKey repo). Only a saved request that expired more than 11 minutes ago (10 min retention + 1 min clock skew) and holds no result is dropped without asking OpenKey. Exit 8 WITHOUT a `pending` object (`APPROVAL_REQUEST_UNAVAILABLE`, `APPROVAL_RESULT_UNAVAILABLE`, `APPROVAL_ACK_PENDING`, `APPROVAL_RESULT_ACKNOWLEDGED`) means OpenKey could not be reached or could not confirm in time; run the same command again, the saved state resumes. An HTTP 400 `APPROVAL_REQUEST_UNAVAILABLE` before the link's own `expiresAt` is not an expiry and could be a real fault: if it repeats, ask for help (do not delete anything). A network failure while waiting for a link that is still valid is reported as `pending` too, so check its `expiresAt`. Once the owner has approved, the command never reports that approval as pending: it collects, verifies, saves and acknowledges the result even past the timeout, for up to 30 s more (an acknowledgement whose reply was lost is re-sent on the next run with the same id). The total is at most the timeout plus 30 s plus up to 3 s plus local and node work, so `--timeout 60s` ends in about 95 s at the most for an existing account. A new account's storage can take a moment: after the approval the call also waits for OpenKey to host each requested space (those stderr lines start with the space id), for the time left of the timeout plus the 30 s grace (at least 15 s, instead of the 150 s an unbounded `onboard` waits); on a new account that is about 90 s for `--timeout 60s`, at worst a little under 2 minutes. If a space isn't ready by then, the call ends with exit 1 `SPACE_SETUP_PENDING`. A re-run checks the spaces first and waits for them (up to the same bound), without a new approval. A storage command that says `Space not found` right after setup can succeed a minute later. OpenKey keeps an approved result for 10 minutes, so run the command again right after sending the link. A stale `.lock` left by a killed run is reclaimed after 30 s: wait 30 s and run it again (exit 1 `PROFILE_LOCK_TIMEOUT`). Without `--timeout` the command waits until the approval is answered.
 
 A resumed approval completes at least one status check of OpenKey whatever the `--timeout`, even a very short one (a new link exits 8 at once, with no check): the command can take up to about 10 s longer than the timeout (with the 30 s collect grace, at most about 9m40s for `--timeout 9m`), and if OpenKey does not answer that check it exits 6 instead of reporting the approval as pending.
 
@@ -751,6 +836,15 @@ equivalent yet (TC-1309). On macOS and Windows, `replica reset --purge` and
 `auth logout` with a legacy `replicas/` tree refuse local removal rather than
 delete through an unpinned path; leave that tree intact and retry on a supported
 platform.
+
+An agent (delegate-session) profile with no local replica state keeps its key on
+`auth logout`; only `session.json` is removed, and the output says "Signed out.
+The key is kept, so a new grant can be imported for it. Grants already made for
+this key stay valid until they expire unless the owner revokes them." (`keyKept: true`).
+`tinycloud auth import` of a grant addressed to that key then makes it the
+profile's session, replacing a live, expired or signed-out one. Every other
+logout deletes the key: "Signed out. The key was deleted; the next sign-in
+creates a new one." (`keyKept: false`).
 
 `auth logout` durably fences replica reads, removes both legacy replicas and the
 flag-owned `replication/` root, and shreds `session.json` and `key.json`. If
@@ -787,7 +881,7 @@ record (for example, restored from an older copy) refuses logout; switch the
 default profile if needed, then run `tinycloud profile delete <name>` and sign in
 again.
 
-`auth logout`, `auth rotate`, and replica-enabled `auth login` that replaces the
+`auth logout` (when it deletes the key), `auth rotate`, and replica-enabled `auth login` that replaces the
 profile's share-history key check the sender share history first. If it records
 unexpired shares, or cannot be read, the command refuses with exit 5
 (`SHARE_HISTORY_UNEXPIRED` or `SHARE_HISTORY_UNAVAILABLE`) and changes nothing.

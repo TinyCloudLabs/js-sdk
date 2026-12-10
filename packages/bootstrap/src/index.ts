@@ -1,7 +1,10 @@
-import { getAddress, isAddress } from "viem";
+import { getAddress, isAddress } from "./evm-address.js";
 import { KV, SQL, CAPABILITIES, SPACE, ENCRYPTION } from "./capabilities.js";
+import { BIOMETRICS_SPACE } from "./biometrics.js";
 
 export * from "./capabilities.js";
+export * from "./biometrics.js";
+export * from "./space-host.js";
 
 export type ManifestDefaults = boolean | "admin" | "all";
 
@@ -71,7 +74,7 @@ export const BOOTSTRAP_ENCRYPTION_NETWORK_NAME = "default";
 export const BOOTSTRAP_ENCRYPTION_NETWORK_RESOURCE_TEMPLATE =
   `urn:tinycloud:encryption:{ownerDid}:${BOOTSTRAP_ENCRYPTION_NETWORK_NAME}` as const;
 
-const DEFAULT_EXPIRY_MS = 30 * 24 * 60 * 60 * 1000;
+const DEFAULT_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
 const VAULT_PERMISSION_SERVICE = "tinycloud.vault";
 const ENCRYPTION_PERMISSION_SERVICE = "tinycloud.encryption";
 const ENCRYPTION_MANIFEST_SPACE = "encryption";
@@ -84,6 +87,8 @@ export const BOOTSTRAP_SPACE_NAMES = [
   SECRETS_SPACE,
   BOOTSTRAP_PUBLIC_SPACE,
   AGENTS_SPACE,
+  // BIOMETRICS_SPACE is intentionally excluded: it is provisioned only on
+  // explicit enrollment, never by ordinary sign-in. Details: TC-4603
 ] as const;
 
 export type BootstrapSpaceName = (typeof BOOTSTRAP_SPACE_NAMES)[number];
@@ -756,6 +761,16 @@ export function bootstrapSpaceId(
   space: BootstrapSpaceName,
 ): string {
   return makePkhSpaceId(address, chainId, space);
+}
+
+/**
+ * Space ID of the reserved `:biometrics` space
+ * (`tinycloud:pkh:eip155:<chainId>:<EIP-55 address>:biometrics`). The space is
+ * not part of the bootstrap set; it is provisioned only on explicit
+ * enrollment. Details: TC-4603
+ */
+export function biometricsSpaceId(address: string, chainId: number): string {
+  return makePkhSpaceId(address, chainId, BIOMETRICS_SPACE);
 }
 
 export function bootstrapEncryptionNetworkId(

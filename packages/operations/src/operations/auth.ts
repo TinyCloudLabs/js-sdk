@@ -13,7 +13,9 @@ import {
   canonicalizeOperationCapabilities,
   delegationWithinRequest,
   evaluateAuthority,
+  evaluateOperationAuthority,
   validateExactCapabilities,
+  type OperationAuthorityAlternative,
 } from "../authority.js";
 import {
   createOrReusePermissionRequest,
@@ -289,10 +291,30 @@ async function requestExactAuthority(
         "The operation returned an invalid permission requirement.",
       );
     }
-    const evaluation = evaluateAuthority(
-      context.runtime.granted as unknown as PermissionEntry[],
-      required,
-    );
+    let evaluation;
+    if (target.definition.authorityAlternatives !== undefined) {
+      const rawAlts = await target.definition.authorityAlternatives(context, parsed.data);
+      const alternatives: OperationAuthorityAlternative[] = [];
+      for (const entry of rawAlts) {
+        const replaces = exactCapabilities([entry.replaces]);
+        const satisfiedBy = exactCapabilities([entry.satisfiedBy]);
+        if (replaces?.[0] !== undefined && satisfiedBy?.[0] !== undefined) {
+          alternatives.push({ replaces: replaces[0], satisfiedBy: satisfiedBy[0] });
+        }
+      }
+      const resolveSpace = operationSpaceResolver(context.runtime.node, context.summary.space);
+      evaluation = evaluateOperationAuthority(
+        context.runtime.granted as unknown as PermissionEntry[],
+        required,
+        resolveSpace,
+        alternatives,
+      );
+    } else {
+      evaluation = evaluateAuthority(
+        context.runtime.granted as unknown as PermissionEntry[],
+        required,
+      );
+    }
     if (evaluation.satisfied) {
       // Do not call the artifact store: even a retention-only write is not an
       // allowed side effect for an already-authorized request.
@@ -358,6 +380,14 @@ async function importRequestBoundDelegation(
       expiry,
       host: explicitHost ?? host,
     } as PortableDelegation;
+    // A renewal lease is stored only when the owner signed it for exactly this owner-signed grant to this session.
+    const renewal = input.renewal;
+    if (renewal !== undefined && !await renewsDelegation(delegation, renewal, sessionDid)) {
+      return operationFailure(
+        "DELEGATION_ARTIFACT_INVALID",
+        "The renewal lease does not renew this delegation.",
+      );
+    }
     const node = context.runtime.node as RuntimeDelegationActivator;
     const resolveSpace = operationSpaceResolver(node, context.summary.space);
     const authorityRequest = {
@@ -421,7 +451,12 @@ async function importRequestBoundDelegation(
           context.summary.profile,
           "additional-delegations",
           (records) => {
-            const record = { delegation, permissions: effectivePermissions, authorityRequest };
+            const record = {
+              delegation,
+              permissions: effectivePermissions,
+              authorityRequest,
+              ...(renewal === undefined ? {} : { renewal }),
+            };
             const position = records.findIndex((entry) => delegationCid(entry) === inspected.cid);
             const others = records.filter((entry) => delegationCid(entry) !== inspected.cid);
             return {
@@ -498,6 +533,32 @@ async function importRequestBoundDelegation(
     });
   } catch {
     return internalImportFailure();
+  }
+}
+
+/**
+ * Whether `renewal` is an owner-signed lease on exactly `delegation`, a proofless grant the same owner signed to
+ * `sessionDid`. Local signed bytes only; the node admitted the lease and stays authoritative for its live state.
+ */
+async function renewsDelegation(
+  delegation: PortableDelegation,
+  renewal: NonNullable<DelegationImportArtifact["renewal"]>,
+  sessionDid: string,
+): Promise<boolean> {
+  const authorization = delegation.delegationHeader?.Authorization;
+  if (typeof authorization !== "string" || authorization.replace(/^Bearer\s+/i, "").includes(".") ||
+    typeof delegation.ownerAddress !== "string" || typeof delegation.chainId !== "number" ||
+    renewal.receipt.originalCid !== delegation.cid) return false;
+  try {
+    const { verifyOwnerRenewalLease } = await import("@tinycloud/sdk-core/delegations/renewal-receipt");
+    await verifyOwnerRenewalLease(
+      { delegationHeader: { Authorization: authorization }, delegationCid: delegation.cid, verificationMethod: sessionDid },
+      `did:pkh:eip155:${delegation.chainId}:${delegation.ownerAddress}`,
+      renewal,
+    );
+    return true;
+  } catch {
+    return false;
   }
 }
 

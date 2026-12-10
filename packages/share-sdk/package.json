@@ -1,6 +1,6 @@
 {
   "name": "@tinycloud/share-sdk",
-  "version": "1.6.0-beta.1",
+  "version": "1.8.0",
   "description": "Canonical headless TinyCloud Share operations for browser and Node.",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -67,7 +67,7 @@
   "dependencies": {
     "@noble/curves": "^1.9.2",
     "@noble/hashes": "^1.8.0",
-    "@tinycloud/share-envelope": "1.6.0",
+    "@tinycloud/share-envelope": "1.7.0",
     "multiformats": "^13.3.6"
   },
   "devDependencies": {
@@ -76,5 +76,14 @@
     "tsup": "^8.0.0",
     "typescript": "^5.9.3",
     "vitest": "^3.2.4"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TinyCloudLabs/js-sdk.git",
+    "directory": "packages/share-sdk"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   }
 }

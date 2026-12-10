@@ -311,6 +311,56 @@ function makeAccountService(options: {
   return { batches, db, del, ensureAccountSpaceHosted, migrations, put, queries, records, revoke, service };
 }
 
+describe("AccountService space records", () => {
+  const SPACE_ID = "tinycloud:pkh:eip155:1:0xabc:biometrics";
+
+  test("registers and reads the space host", async () => {
+    const { records, service } = makeAccountService();
+    const registered = await service.spaces.register({
+      spaceId: SPACE_ID,
+      name: "biometrics",
+      ownerDid: "did:pkh:eip155:1:0xabc",
+      type: "owned",
+      permissions: [],
+      status: "active",
+      host: "https://Node.Example.com/",
+    });
+    expect(registered.ok && registered.data.host).toBe("https://node.example.com");
+    expect((records.get(`spaces/${SPACE_ID}`) as { host?: string }).host).toBe("https://node.example.com");
+
+    const read = await service.spaces.get(SPACE_ID);
+    expect(read.ok && read.data.host).toBe("https://node.example.com");
+  });
+
+  test("a record without a host reads without one", async () => {
+    const { records, service } = makeAccountService();
+    records.set(`spaces/${SPACE_ID}`, { space_id: SPACE_ID, name: "biometrics", owner_did: "did:pkh:eip155:1:0xabc", type: "owned" });
+    const read = await service.spaces.get(SPACE_ID);
+    expect(read.ok).toBe(true);
+    expect(read.ok && "host" in read.data).toBe(false);
+  });
+
+  test("drops a host that is not a bare https origin", async () => {
+    const { records, service } = makeAccountService();
+    for (const host of ["http://node.example.com", "https://node.example.com/path", "https://u:p@node.example.com", 7]) {
+      records.set(`spaces/${SPACE_ID}`, { space_id: SPACE_ID, name: "biometrics", owner_did: "did:pkh:eip155:1:0xabc", type: "owned", host });
+      const read = await service.spaces.get(SPACE_ID);
+      expect(read.ok && "host" in read.data).toBe(false);
+    }
+    const registered = await service.spaces.register({
+      spaceId: SPACE_ID,
+      name: "biometrics",
+      ownerDid: "did:pkh:eip155:1:0xabc",
+      type: "owned",
+      permissions: [],
+      status: "active",
+      host: "javascript:alert(1)",
+    });
+    expect(registered.ok && "host" in registered.data).toBe(false);
+    expect("host" in (records.get(`spaces/${SPACE_ID}`) as object)).toBe(false);
+  });
+});
+
 describe("AccountService applications", () => {
   test("lists account application registry records", async () => {
     const { service } = makeAccountService();

@@ -1,5 +1,65 @@
 # @tinycloud/bootstrap
 
+## 2.11.0
+
+### Minor Changes
+
+- 84e1233: Ask for voiceprint access when the user signs in with OpenKey, and call the biometrics API with the session key.
+  - A manifest can carry a `biometrics` block: `modality: "voiceprint"`, `actions` (`"enroll"` and/or `"match"`), `purpose`, `retention`, `exported: false`, `audioStored: false`, an optional `durationSeconds` (60 to 31536000, default 2592000) and an optional `legalEntity`. `validateManifestBiometrics` checks it.
+  - Biometric permission entries are not part of the sign-in ReCap. `splitManifestBiometrics` merges `tinycloud.biometrics.voiceprint/match` and `/enroll` into `biometrics.actions`.
+  - The OpenKey `authorizeTinyCloud` request carries `biometrics` only when the manifest has the block. The result's `biometrics` is surfaced as `biometricsGrant` on `TinyCloudNode` and `TinyCloudWeb`. A declined grant, an error result or no grant leaves the sign-in unchanged.
+  - `tcw.biometrics()` and `node.biometrics()` return a client with `enroll`, `match`, `status` and `revoke`. Each one POSTs JSON to the grant's `invokeUrl`, with a session-key invocation in `Authorization`. `createBiometricsClient` is the same client built from explicit inputs.
+  - A grant's `invokeUrl` must be on the OpenKey API origin: `https://api.openkey.so` by default, or the one derived from `openkey.host` (web) or `openKeyHost` (node). `openKeyBiometricsInvokeOrigin(host)` returns it. Calls do not follow redirects. Each invocation's facts carry `audience`, the API origin. Requester text in the `biometrics` block must not contain control or format characters.
+  - `@tinycloud/bootstrap`: `BIOMETRICS.VOICEPRINT_ENROLL` is added. `VOICEPRINT_MIN_DIM` is now 64.
+
+  Details: TC-4603
+
+- 4f50b13: Reserve the `biometrics` space for voiceprint templates. `BIOMETRICS_SPACE` and `biometricsSpaceId(address, chainId)` (giving `tinycloud:pkh:eip155:<chainId>:<EIP-55 address>:biometrics`) name the space. It is not in `BOOTSTRAP_SPACE_NAMES` or any default bootstrap manifest, so ordinary sign-in never creates it; it is created only when an account explicitly enrolls. `BIOMETRICS_VOICEPRINT_KEY_PATH` (`biometrics/voiceprint/v1`) and `BIOMETRICS_VOICEPRINT_KV_KEY` (`biometrics/voiceprint/v1/active.json`) fix the encryption key path and storage key. `BIOMETRICS` defines match-only capabilities (`tinycloud.biometrics.voiceprint/match`, `tinycloud.biometrics.voiceprint/extract`), kept separate from the raw template read and decrypt actions (`BIOMETRICS_RAW_TEMPLATE_ACTIONS`: `tinycloud.kv/get`, `tinycloud.encryption/decrypt`). `VoiceprintTemplateRecord` and the strict validators `validateVoiceprintTemplateRecord` and `parseVoiceprintTemplateRecord` enforce the `tinycloud.biometrics.voiceprint/v1` record. They check that the embedding is base64 of exactly `dim` finite float32 values, that enrolled speech duration is positive, and that timestamps are valid RFC 3339 and correctly ordered. They reject unknown fields, including raw audio fields such as `raw_audio`, `audio_b64`, `wav` and `pcm`.
+
+  Details: TC-4603
+
+- 6f48ac3: Space registry records can name the node that serves the space. `AccountSpace.host` holds the node's base URL as a bare origin (for example `https://node.tinycloud.xyz`). It is written to and read from the `host` field of `spaces/<spaceId>` records. `normalizeSpaceHost` and `isSpaceHost` from `@tinycloud/bootstrap` define a valid host: an `https` origin with no path, query, fragment or credentials, or a plain `http` origin on a loopback host for local development. Invalid values are dropped. Records without `host` were written before this field existed, and readers treat them as served by their configured default node.
+
+  Details: TC-4649
+
+### Patch Changes
+
+- 644ee1f: A third-party app can sign in for an owner whose account is hosted on the default node (`https://node.tinycloud.xyz`) but has no registry record, instead of failing with `ACCOUNT_SETUP_REQUIRED`. This applies only when the app asks for nothing beyond its own `applications` space and holds an uncaveated `tinycloud.kv/list` or `tinycloud.space/info` on it, with no other `tinycloud.space` ability and no ability ending in `create`. Data abilities such as `tinycloud.kv/put`, `tinycloud.kv/del` and `tinycloud.sql/write` don't stop it. After the owner's consent the SDK sends one `/delegate` to the default node and one read of that space (`kv/list` with limit 1, or `space/info`). A 2xx proves the space is hosted and sign-in continues. Any other answer returns `ACCOUNT_SETUP_REQUIRED`, clears the saved session and never sends a second `/delegate`; a network error, timeout or 5xx during the check fails with a non-setup error and the same cleanup. When the `/delegate` may have been accepted (it was accepted, or the answer was a 5xx, a network error or a timeout), the SDK also sends one `/session/retire` to the default node so the node does not keep that session; this is best effort, and overlapping sign-ins can misattribute it (TC-4154). A `/delegate` the node refused (4xx) is only discarded locally. No account, space or registry record is created; the node may keep the delegation until it is retired or reaches its signed expiry. The same read runs once when a restored session of such an owner first needs a route; a restored session the read refuses is removed from storage. Configured hosts are never used. Registered, first-party and unavailable-registry sign-ins are unchanged.
+
+  Breaking for TinyChat's native webview origins: `https://app.tinycloud.one` and `tinycloudone://app.tinycloud.one` are not first-party origins, so they get the third-party sign-in policy.
+
+  Details: TC-4082
+
+- 4294bc9: Pages on `https://feed.tinycloud.xyz` get the third-party sign-in policy: the SDK doesn't set up an account automatically, and the owner needs a registry record or a TinyCloud-hosted space.
+
+  Details: TC-4299
+
+## 2.10.0-beta.1
+
+### Patch Changes
+
+- 71da2dd: Users can sign in to TinyCloud Explorer at `https://explorer.tinycloud.xyz` even if the owner has no location registry record. OpenKey handles account setup. Other origins do not gain this access.
+
+  Details: TC-3862
+
+## 2.10.0-beta.0
+
+### Minor Changes
+
+- 2cb453f: A sign-in that declares no `manifest`, `capabilityRequest` or `defaultActions` asks only for the app's own folder: KV (get, put, del, list, metadata) and SQL (read, write) under `applications/<app id>/`, plus capabilities read on `applications`, for 7 days. The app id is the sign-in domain reversed (`notes.example.com` → `com.example.notes`), or `node.app` for a Node client without a `domain`. It doesn't get the whole primary space, the secrets vault, account registry entries, the public space or the encryption network, and it logs one console warning per sign-in. `@tinycloud/server`'s `createServerIdentity` without a `manifest` gets the same folder.
+
+  Sessions, app delegations and bootstrap sessions default to 7 days, with or without a manifest. A manifest's `expiry` doesn't set the session length; set `sessionExpirationMs` for a longer session.
+
+  Upgrading: the default was 30 days. Apps that relied on it, including apps with a manifest such as Share's library sign-in, set `sessionExpirationMs` to keep 30 days.
+
+  Owner tools that need every action on their own space pass `...ownerFullAccess(space)` (new, from `@tinycloud/sdk-core` and `@tinycloud/node-sdk`) in the `TinyCloudNode` config; `defaultActions` is a `TinyCloudNode` option.
+
+  A wallet-mode `TinyCloudNode` runs its calls on its own session from the first sign-in: the sessions it signs to set up a new account are used only for that setup, so the manifest bounds what the app can do.
+
+  `createEncryptionNetwork` returns a network that already exists without asking to create it, so calling it for the network account setup created needs no `network.create` in the manifest.
+
+  Details: TC-3443
+
 ## 2.9.0
 
 ### Minor Changes

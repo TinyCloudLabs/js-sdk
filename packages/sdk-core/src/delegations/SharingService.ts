@@ -382,6 +382,13 @@ export interface DelegatedShareAccess {
 export interface SharingServiceConfig {
   createPlacement?: (share: EncodedShareData) => Promise<SharePlacement>;
   receivedPlacementTransport?: (share: EncodedShareData) => Promise<ResourceTransport>;
+  /**
+   * Transport for a v1 share that routes by the owner's registry record and
+   * uses the link's own host only when the owner has no record. Return
+   * undefined for a host that is not a known node. Consulted only when the
+   * share key signs the invocation.
+   */
+  receivedHostHintTransport?: (host: string) => ResourceTransport | undefined;
   /** TinyCloud host URLs */
   hosts: string[];
   /**
@@ -594,6 +601,7 @@ export class SharingService implements ISharingService {
   private readonly resourceTransport?: ResourceTransport;
   private readonly createPlacement?: SharingServiceConfig["createPlacement"];
   private readonly receivedPlacementTransport?: SharingServiceConfig["receivedPlacementTransport"];
+  private readonly receivedHostHintTransport?: SharingServiceConfig["receivedHostHintTransport"];
 
   /**
    * Creates a new SharingService instance.
@@ -619,6 +627,7 @@ export class SharingService implements ISharingService {
     this.resourceTransport = config.resourceTransport;
     this.createPlacement = config.createPlacement;
     this.receivedPlacementTransport = config.receivedPlacementTransport;
+    this.receivedHostHintTransport = config.receivedHostHintTransport;
   }
 
   /**
@@ -809,12 +818,21 @@ export class SharingService implements ISharingService {
         return parsed;
       }
       delegation = parsed as Delegation;
-    } else if (this.onRootDelegationNeeded && params.allowSubDelegation !== false) {
-      // No existing key can satisfy the request - try root delegation
+    } else if (this.onRootDelegationNeeded && (params.allowSubDelegation !== false || this.createDelegationWasmFn)) {
+      // No existing key can satisfy the request - try root delegation.
+      // A terminal share cannot rest on a wallet root alone: a signed login carries no UCAN facts, so the share key
+      // could re-delegate it. The root then goes to a one-use intermediate key, which signs the share key a terminal
+      // child and is never put in the link.
+      const terminal = params.allowSubDelegation === false;
       try {
+        let intermediate: { did: string; jwk: object } | undefined;
+        if (terminal) {
+          const id = await this.keyProvider.createSessionKey(`root:${keyId}`);
+          intermediate = { did: await this.keyProvider.getDID(id), jwk: this.keyProvider.getJWK(id) };
+        }
         const rootDelegation = await this.onRootDelegationNeeded({
-          ...(params.includePlacement ? { onPrepared: preparePlacement } : {}),
-          shareKeyDID: plainDID,
+          ...(params.includePlacement && !terminal ? { onPrepared: preparePlacement } : {}),
+          shareKeyDID: intermediate ? intermediate.did.split("#")[0] : plainDID,
           spaceId: this.session.spaceId,
           path: fullPath,
           actions,
@@ -826,7 +844,7 @@ export class SharingService implements ISharingService {
 
         if (rootDelegation) {
           // A share of several resources must be backed, resource by resource, by the root the callback signed.
-          if (resources.length > 1 && (await verifyShareRoot(rootDelegation, this.session.spaceId, keyDid, resources)) === null) {
+          if (resources.length > 1 && (await verifyShareRoot(rootDelegation, this.session.spaceId, intermediate?.did ?? keyDid, resources)) === null) {
             return {
               ok: false,
               error: createError(
@@ -835,8 +853,21 @@ export class SharingService implements ISharingService {
               ),
             };
           }
-          delegation = rootDelegation;
-          expiry = requestedExpiry;
+          if (intermediate) {
+            const child = handleDelegationResult(await this.createSessionDelegation(plainDID, resources, requestedExpiry, false, params.includePlacement === true, {
+              delegationHeader: { Authorization: rootDelegation.authHeader! },
+              delegationCid: rootDelegation.cid,
+              spaceId: this.session.spaceId,
+              verificationMethod: intermediate.did,
+              jwk: intermediate.jwk,
+            }));
+            if ('ok' in child && child.ok === false) return child;
+            delegation = { ...(child as Delegation), parentCid: rootDelegation.cid };
+            expiry = delegation.expiry;
+          } else {
+            delegation = rootDelegation;
+            expiry = requestedExpiry;
+          }
         } else {
           return {
             ok: false,
@@ -1072,13 +1103,14 @@ export class SharingService implements ISharingService {
     resources: ShareResource[],
     expiry: Date,
     allowSubDelegation: boolean,
-    deferActivation = false
+    deferActivation = false,
+    issuer: ServiceSession | undefined = this.session,
   ): Promise<Delegation | Result<never, DelegationError>> {
     const { path, actions } = resources[0];
     const activeError = this.retiredGraphError();
     if (activeError) return { ok: false, error: activeError };
 
-    if (!this.session) {
+    if (!issuer) {
       return {
         ok: false,
         error: createError(
@@ -1126,9 +1158,9 @@ export class SharingService implements ISharingService {
         }
 
         const wasmResult = this.createDelegationWasmFn({
-          session: this.session,
+          session: issuer,
           delegateDID,
-          spaceId: this.session.spaceId,
+          spaceId: issuer.spaceId,
           abilities,
           expirationSecs: Math.floor(expiry.getTime() / 1000),
           disableSubDelegation: !allowSubDelegation,
@@ -1145,7 +1177,7 @@ export class SharingService implements ISharingService {
           });
           const endToEnd = await delegationTouchesVault(wasmResult.delegation);
           const registerRes = this.resourceTransport
-            ? await this.resourceTransport([{ resource: this.session.spaceId, access: "write" }], (target) => register(target.fetch, target.url), { endToEnd })
+            ? await this.resourceTransport([{ resource: issuer.spaceId, access: "write" }], (target) => register(target.fetch, target.url), { endToEnd })
             : await register(this.fetchFn, endToEnd ? endToEndNodeHost(this.host) : this.host);
           const registrationActiveError = this.retiredGraphError();
           if (registrationActiveError) return { ok: false, error: registrationActiveError };
@@ -1194,7 +1226,7 @@ export class SharingService implements ISharingService {
         return {
           cid: wasmResult.cid,
           delegateDID: wasmResult.delegateDID,
-          spaceId: this.session.spaceId,
+          spaceId: issuer.spaceId,
           path: primary.path,
           actions: primary.actions,
           expiry: wasmResult.expiry,
@@ -1342,6 +1374,8 @@ export class SharingService implements ISharingService {
       if (!this.receivedPlacementTransport || !shareData.placement) throw new Error("Unsupported share placement envelope; update the receiver SDK");
       await this.verifiedReceivedShareResource(shareData);
       resourceTransport = await this.receivedPlacementTransport(shareData);
+    } else if (!(autoSubdelegate && useSessionKey && this.session) && this.receivedHostHintTransport) {
+      resourceTransport = this.receivedHostHintTransport(shareData.host) ?? resourceTransport;
     }
 
     // Step 2: Create KeyInfo and ingest into registry

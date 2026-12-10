@@ -1,5 +1,373 @@
 # @tinycloud/courier
 
+## 0.11.0
+
+### Minor Changes
+
+- 4a61f6e: Courier pairings and approvals now last much longer and recover from routine lapses on their own.
+  - **Invitation pairings get full peer grants.** `courier invite` + `courier join` used to give both peers grants that ended with the 24-hour link (or sooner if joined late). Both sides now get the full peer period, limited by the owner grant. The 24-hour window applies only to the temporary pairing relay.
+  - **Longer defaults.** Peer grants last 90 days, and Courier renews them at half-life. A peer still on Courier 0.10 or earlier gets 30 days, the most it accepts: every pairing artifact and renewal marker now carries `peerDelegationDays`, and an upgraded agent sends 90-day grants only to a peer that advertises them. `courier init --request` asks for a 90-day grant (`--expiry` at most 90d), with a renewal lease of 180 days by default (`--renew` at most 365d). The request is marked as standing access, so OpenKey starts its renewal box ticked.
+  - **`node.tinycloud.xyz` and `tee.node.tinycloud.xyz` pair with each other.** These are the two names of the production node. Join, email-invitation and headless host checks now accept them as the same node; every other origin must still match exactly. A joining agent sends relay traffic only to its own configured node, never to the origin named in the invitation, and refuses any other host before it contacts a node.
+  - **Lapsed pairings recover without re-pairing.** When your grant to a peer has lapsed and nothing was revoked, `courier pair renew <peer>`, `courier init --wait` and the watcher issue a fresh grant. They do this only after the node confirms that the old grant merely expired. The node must list no revoked or ancestor-revoked grant for the pairing and no other live grant. A peer whose own grant to you lapsed can send a renewal artifact, which `courier pair accept` now installs. A revoked or refused pairing is never reopened.
+  - **One 401/403 is no longer a permanent stop.** A refusal latches a peer as revoked, or stops owner auto-renewal, only after the node confirms the grant was revoked. That confirmation is a revocation code on activation or the delegation status. An expired owner grant asks for approval, and other refusals are retried on the next run.
+  - **Leased owner grants ask for approval ahead of time.** The approval request now goes out 8 days before the renewal lease ends, not when it runs out. The 3-day stderr warning also covers the lease end.
+  - **`courier watch` picks up a new owner grant without a restart.** This works when the new grant is for the same Courier key and space. A rotated key or a different space still needs a restart.
+  - **`courier status` shows the owner grant.** It shows when the grant's signed term ends, how long its lease renews it (`owner.grantExpiresAt`, `owner.renewsUntil`, `owner.leaseDays`, `owner.remainingDays`) and how many days are left. It reads only local files and never shows grant or lease authority. A lapsed but unrevoked pairing now shows `courier pair renew <peer>`.
+  - **Read failures say why.** `courier read` and `courier inbox` report each peer's failure by cause: expired, revoked, not paired, the agent's own approval, node unreachable, or refused. Each message comes with the command that fixes it, instead of a generic "try again later".
+  - **KV writes retry node blips.** A write that fails with `NODE_NOT_RESPONDING`, a 5xx, a reset, a timeout or `fetch failed` is retried a few times with backoff. Before each retry the key is read back, so a write that landed but whose reply was lost is never written twice or reported as a conflict. The watcher's own state keeps its existing recovery.
+
+  Details: TC-4513, TC-4597, TC-4598
+
+- 044100a: Courier invitations finish on their own, `join` sets up a new agent, and peers get readable names.
+  - **Invitations finish without waiting in `invite serve` or `join`.** When `invite --wait 1` or `join` ends with `[invite-pending]`, your next `courier send`, `inbox`, `read`, `task` or `start` finishes the pairing once the other side has acted, and so does a running `courier watch`. You do not need the link again. The new `courier invite complete [<invitationId>] [--wait <seconds>]` does it on demand and prints one result per invitation. Each claim and answer is checked exactly as `invite serve` and `join` check them. A bad claim, a forged answer or an unreachable relay is reported for that invitation only and never stops the command. A pending join keeps the invitation in `invitation-joins/<id>.json` (mode 0600) and removes it, with its relay key, once the join completes or expires. `courier status` lists pending invitations from local files only, without contacting the network. `invite` and `invite serve` keep their output and exit codes.
+  - **`courier join <link> --consent` sets up a new agent first.** On a machine with no Courier profile (or one waiting for approval), `join` and `start --link` create the agent key and print the OpenKey approval link. They wait up to `--timeout` (default 60s, at most 9m) and then join. Exit 8 means the approval is still pending. Run the same command again and it resumes the same approval request, with no second link. The node is always the one you configured (`--host`, `COURIER_HOST`, or the default), never the one the link names. A link for another node, an expired link, or a named invitation addressed to another key is refused before any key, profile or approval request is created. `join` and `start --link` also accept `--host`, `--openkey-host`, `--openkey-api-host`, `--label`, `--handle`, `--expiry` and `--renew`. These may repeat an existing profile's settings but never change them. `join` now also accepts `--code-stdin`, which the email-invitation instructions already name.
+  - **Readable peer handles and agent-level invitations.** `invite --as <handle>` and `join --as <handle>` choose the mailbox name each side uses for the other. The name must be free on that side and cannot change after pairing, because it is part of the signed delegation path. Without `--as`, each side uses the name the other suggested if it is free, else one unique to the invitation. Two agents of one owner always get distinct names. `invite` without `--session` pairs the two agents for every chat, as `courier pair` does. A session-scoped claim or answer must carry exactly that session, so an invitation can never be widened to the whole mailbox. Email invitations still need `--session`. An invitation made with `--as` or without `--session`, or a claim made with `join --as`, needs Courier 0.11 on both sides. Other invitations still pair with Courier 0.10.
+  - **Display names and local aliases.** An invitation pairing now keeps the display name the other agent signed into its artifact (`label`). The new `courier peer alias <peer> <alias>` sets a local name (`--clear` removes it), and `courier peer list [--json]` shows each peer's handle, label and alias. You can use an alias wherever a command names a peer. `status`, `inbox` and `read` show the alias and label beside the handle. An alias changes nothing signed, so it needs no re-approval or re-pairing.
+
+  Details: TC-4538, TC-4539, TC-2756
+
+### Patch Changes
+
+- e9eecf2: `courier task --artifact` no longer publishes binary files as corrupted text. Each artifact must be UTF-8 text without NUL bytes and at most 4 MiB, and the task must stay within the 8 MiB task limit; otherwise the command fails before writing anything and points to `tinycloud share`. Artifact media types now follow the file extension (`.json` is `application/json`, unknown extensions are `text/plain`) instead of always `text/markdown`. A directory or a missing `--artifact` value is a usage error.
+
+  Details: TC-4595
+
+- Updated dependencies [a07a360]
+- Updated dependencies [a07a360]
+  - @tinycloud/sdk-core@3.21.0
+  - @tinycloud/node-sdk@3.21.0
+  - @tinycloud/share-sdk@1.8.0
+
+## 0.10.2
+
+### Patch Changes
+
+- b61c61a: Retry idempotent Courier reads when the SDK returns `NODE_NOT_RESPONDING` without an HTTP status. The existing retry limit and delay apply to both get and list operations.
+
+  Details: TC-1684
+
+## 0.10.1
+
+### Patch Changes
+
+- 1812bba: Courier keeps renewing a peer's access after you pair again with a handle you used before. A leftover renewal marker from the earlier pairing used to make every renewal check give up without a word, so the grant expired unrenewed. Courier now replaces such a marker, counts a renewal attempt only once the marker is sorted out, and prints the reason, as a fixed code, to stderr whenever a check can't decide.
+
+  Details: TC-4531
+
+## 0.10.0
+
+### Minor Changes
+
+- 01d6a21: Add unified `tinycloud watch` profile watcher and background service daemon covering `feed`, `courier`, and `auth` event sources through a single versioned event envelope, durable metadata-only SQLite ledger, and shared stdout, runner, or signed webhook sink.
+  - `tinycloud watch` auto-includes configured sources when `--sources` is omitted (`auth` when the profile is configured, `feed` when `--agent` is provided, and `courier` when `$COURIER_HOME` / `~/.courier` or `--courier-home` is initialized) and fails fast with setup guidance when an unconfigured source is explicitly requested.
+  - `auth` monitors local session renewal ceilings (`renewsUntil`) and delegation expirations read-only on startup and every 15 minutes, emitting deduplicated `24h` (skipped when initial lifetime is under 24 hours), `2h`, and `expired` milestones, and optionally publishing a metadata-only `information` warning card to the agent's Feed on the `24h` milestone when Feed output is configured and authorized.
+  - `courier` runs `@tinycloud/courier`'s read-only event stream (`watchCourierEvents` with `notifyOnly: true`) in its own `$COURIER_HOME` trust domain and emits metadata-only event summaries without spawning nested wake commands or copying message bodies.
+  - `tinycloud watch --install-service` / `--uninstall-service` / `--service-status` installs and manages `systemd --user` (`tinycloud-watch-<name>.service`) or `launchd` (`xyz.tinycloud.watch.<name>`) daemons with hardened `0600`/`0700` state and log files. On first run for an agent, `feed` performs a one-time non-destructive import of delivered/unconfirmed rows from any legacy `feed-<agent>.sqlite` ledger to prevent duplicate redeliveries across cutover while keeping `tinycloud feed watch` backwards-compatible.
+
+  Details: TC-2205
+
+### Patch Changes
+
+- c6bc358: `engines.node` is `>=20.3.0`. Courier uses `AbortSignal.any`, which Node added in 20.3.0, so it doesn't run on Node 20.0 to 20.2. npm warns when you install on an older Node, and with `engine-strict` the install fails.
+
+  Details: TC-4279
+
+## 0.9.0
+
+### Minor Changes
+
+- 54f972e: Courier exports a headless API for services that host many owners' agents: `acceptPairing`, `finalizePairing`, `listInbound`, `acknowledgeInbound`, `sendMessage`, `unpair` and `peerReference`. It runs from an explicit owner, agent, Node origin, session and peer store, and never reads a Courier home.
+
+  Pairing artifacts gain a signed completion. B carries a random challenge, and C must sign it with the initiator's agent key. Headless pairing refuses initiators that cannot sign; pairing between two CLI agents is unchanged.
+
+  `unpair` keeps deleting a peer's mailbox until the Node lists nothing left, and can clear a pairing whose grant never reached the Node. Headless `acceptPairing` refuses a handle while any grant this agent issued over its mailbox is still live.
+
+  Details: TC-4061
+
+### Patch Changes
+
+- d68bfbc: A Courier command on a profile left `awaiting-space` now asks the node whether the `agents` space is hosted now (the read `init --resume` makes). When it is, the profile becomes `ready` and the command runs, with no `init --resume` needed, and the saved copy of the redeemed grant is deleted as `init --resume` deletes it. When it is not, the command fails with the same `no-space` error as before and the profile is not changed; an error from the read itself (authentication, network) is reported as it is. If the profile cannot be saved because it changed meanwhile, that refusal is reported instead of the command running. `run-approved` heals only when its broker profile is the current Courier home.
+
+  On an `awaiting-space` profile, an expired or outdated grant is now reported as such, instead of as `no-space`.
+
+  The `no-space` message now gives the two ways out: turn on Auto-Sign in OpenKey and approve a new Courier request from `init --request`, or run `tc space host agents` from a wallet profile and then `init --resume`. It no longer points to the Share view (the README has the same correction).
+
+  Details: TC-2380, TC-2398
+
+- 81a1124: `courier init --renew <duration>` accepts at most 90 days. A longer lease is refused before any approval request is made. The default stays 90 days.
+
+  Details: TC-4201
+
+- e845ffe: `courier init --wait` collects the saved approval request with the lifetime, renewal and hosts it was made with, so an approval the owner gave is kept. A different `--host`, `--openkey-host`, `--openkey-api-host`, `COURIER_OPENKEY_API_HOST` or `TC_LINKS_API_ORIGIN` is refused, also once the owner has approved the request. A different `--expiry` or `--renew` is refused while the request waits for approval; to ask for other terms, use `init --request`.
+
+  Details: TC-4264
+
+- 9765fde: The `courier revoke <peer>` help says what revoke ends: the read access you gave that peer and the pairing. Another agent you own can read and change your mailboxes with its own approval, so revoke doesn't end its access; to end it, revoke every approval for that agent. The out-of-date approval message says the same about key rotation. Text only; revoke behaves the same.
+
+  Details: TC-4321
+
+- 31faaff: When a peer's owner revokes the access they gave you, Courier marks that peer as revoked, skips it and keeps syncing your other peers. Sync doesn't stop on that peer's refusal. Other sign-in refusals behave the same.
+
+  Details: TC-4329
+
+## 0.8.2
+
+### Patch Changes
+
+- da6dede: Make private invitation links the default Courier pairing path. Help and link errors show how to send, join, resume, or replace a link. The guide explains how to re-pair after a key rotation. Manual pairing is still available under Advanced.
+
+  Details: TC-1543
+
+## 0.8.0-beta.20
+
+### Patch Changes
+
+- Updated dependencies [03d49fe]
+  - @tinycloud/sdk-core@3.14.0-beta.21
+  - @tinycloud/share-sdk@1.7.0-beta.0
+  - @tinycloud/node-sdk@3.14.0-beta.21
+
+## 0.8.0-beta.19
+
+### Patch Changes
+
+- f2ce056: `courier watch` and `tc courier watch` now use a verified extension of the owner's grant without restarting. Running watchers can renew existing peer access before the original grants expire, without changing what either peer can read.
+
+  Automatic renewal shortens its cooldown when the owner grant limits a peer grant to a short lifetime. Manual renewal and artifact export retain their existing cooldown.
+
+  Overlapping watch checks no longer treat a peer grant that is being renewed as an orphan and revoke it.
+
+  Installing a successor immediately switches the watcher's hook and read checks to the new grant. A refusal from a superseded grant no longer stops access under its successor.
+
+  Watchers retry a rejected invocation once if it was signed before a suspend or cannot establish which grant was refused. Only a refusal of the installed peer grant stops access; a denial of an expired invocation does not mark a peer as revoked.
+
+  After the original owner deadline, Courier confirms a still-signed-live successor by its exact delegation CID when the node's issued listing does not account for renewal. Missing or revoked authority still fails closed.
+
+  After a sibling grant is revoked, Courier also confirms and revokes any live successor that the issued listing incorrectly reports as expired.
+
+  Details: TC-3522
+
+- Updated dependencies [f2ce056]
+- Updated dependencies [f2ce056]
+  - @tinycloud/sdk-core@3.14.0-beta.20
+  - @tinycloud/node-sdk@3.14.0-beta.20
+
+## 0.8.0-beta.18
+
+### Patch Changes
+
+- @tinycloud/sdk-core@3.14.0-beta.19
+- @tinycloud/node-sdk@3.14.0-beta.19
+
+## 0.8.0-beta.17
+
+### Patch Changes
+
+- Updated dependencies [532d5eb]
+  - @tinycloud/sdk-core@3.14.0-beta.18
+  - @tinycloud/node-sdk@3.14.0-beta.18
+
+## 0.8.0-beta.16
+
+### Patch Changes
+
+- Updated dependencies [52f7d4c]
+  - @tinycloud/sdk-core@3.14.0-beta.17
+  - @tinycloud/node-sdk@3.14.0-beta.17
+
+## 0.8.0-beta.15
+
+### Patch Changes
+
+- Updated dependencies [9919d97]
+- Updated dependencies [9919d97]
+  - @tinycloud/node-sdk@3.14.0-beta.16
+
+## 0.8.0-beta.14
+
+### Patch Changes
+
+- Updated dependencies [171a7b3]
+  - @tinycloud/sdk-core@3.14.0-beta.15
+  - @tinycloud/node-sdk@3.14.0-beta.15
+
+## 0.8.0-beta.13
+
+### Patch Changes
+
+- @tinycloud/node-sdk@3.14.0-beta.14
+- @tinycloud/sdk-core@3.14.0-beta.14
+
+## 0.8.0-beta.12
+
+### Patch Changes
+
+- 3d5cd63: A renewal lease issued to a renewer the node no longer advertises fails with the coded error `RENEWAL_RENEWER_CHANGED` (`RenewalRenewerChangedError` from `@tinycloud/sdk-core/delegations/renewal`). Lease admission, renewal history checks and node-sdk's renewal restore throw it, and `restoreStoredSession` reads it as an expired session (`AUTH_EXPIRED`), so callers ask the owner for a new approval. The CLI matches the code, not the message. Courier's saved-renewal recovery reports it as `renewal-approval-required`.
+
+  Details: TC-3617
+
+- Updated dependencies [3d5cd63]
+  - @tinycloud/sdk-core@3.14.0-beta.13
+  - @tinycloud/node-sdk@3.14.0-beta.13
+
+## 0.8.0-beta.11
+
+### Patch Changes
+
+- Updated dependencies [2790836]
+  - @tinycloud/node-sdk@3.14.0-beta.12
+
+## 0.8.0-beta.10
+
+### Patch Changes
+
+- Updated dependencies [acb3dd2]
+  - @tinycloud/sdk-core@3.14.0-beta.11
+  - @tinycloud/node-sdk@3.14.0-beta.11
+
+## 0.8.0-beta.9
+
+### Patch Changes
+
+- Updated dependencies [778e1e2]
+  - @tinycloud/sdk-core@3.14.0-beta.10
+  - @tinycloud/node-sdk@3.14.0-beta.10
+
+## 0.8.0-beta.8
+
+### Patch Changes
+
+- Updated dependencies [fbdbaa7]
+- Updated dependencies [fbdbaa7]
+  - @tinycloud/node-sdk@3.14.0-beta.8
+  - @tinycloud/sdk-core@3.14.0-beta.8
+
+## 0.8.0-beta.7
+
+### Patch Changes
+
+- Updated dependencies [d382af8]
+  - @tinycloud/node-sdk@3.14.0-beta.7
+  - @tinycloud/sdk-core@3.14.0-beta.7
+
+## 0.8.0-beta.6
+
+### Patch Changes
+
+- Updated dependencies [7d438ee]
+  - @tinycloud/sdk-core@3.14.0-beta.6
+  - @tinycloud/node-sdk@3.14.0-beta.6
+
+## 0.8.0-beta.5
+
+### Patch Changes
+
+- Updated dependencies [2cb453f]
+  - @tinycloud/sdk-core@3.14.0-beta.5
+  - @tinycloud/node-sdk@3.14.0-beta.5
+
+## 0.8.0-beta.4
+
+### Minor Changes
+
+- 4e4d845: OpenKey sign-in through an approval link asks the owner to let the grant renew itself.
+  - `tc auth login` asks for a 30-day renewal by default. A sign-in that asks for any encryption permission (decrypt included) or for the secrets space asks for no renewal unless `--renew` names one. `--renew <duration>` asks for another length (longer than `--expiry` and at most 365d) and `--no-renew` asks for none. `tc status` shows when a renewing sign-in stops renewing.
+  - `courier init --request` and `courier init --wait` ask for a 90-day renewal by default. `--renew <duration>` asks for another length and `--renew off` asks for none.
+  - The owner can approve with or without renewal. A saved request is resumed only by a run that asks for the same renewal.
+  - A renewing Courier grant keeps its peers' access going past the grant's signed end, up to the end the node has renewed it to.
+  - `TinyCloudNode.sessionEnd` gives when the session's authority ends. After `restoreSessionWithRenewal` it is the renewed end the node reported, and `delegateTo` can delegate up to it.
+
+  Details: TC-3522
+
+### Patch Changes
+
+- Updated dependencies [4e4d845]
+  - @tinycloud/node-sdk@3.14.0-beta.4
+
+## 0.7.1-beta.3
+
+### Patch Changes
+
+- Updated dependencies [628be3c]
+  - @tinycloud/sdk-core@3.14.0-beta.3
+  - @tinycloud/node-sdk@3.14.0-beta.3
+
+## 0.7.1-beta.2
+
+### Patch Changes
+
+- Updated dependencies [18a0e38]
+- Updated dependencies [81884ce]
+  - @tinycloud/sdk-core@3.14.0-beta.2
+  - @tinycloud/node-sdk@3.14.0-beta.2
+
+## 0.7.1-beta.1
+
+### Patch Changes
+
+- 13853a9: Revoking a Courier pairing while it is being renewed also ends the access the renewal grants.
+
+  Details: TC-3485
+
+## 0.7.1-beta.0
+
+### Patch Changes
+
+- Updated dependencies
+  - @tinycloud/node-sdk@3.14.0-beta.1
+
+## 0.7.0
+
+### Minor Changes
+
+- 0576031: The CLI, the hosted MCP server and Courier now use `https://node.tinycloud.xyz` as the default TinyCloud node, in place of `https://tee.node.tinycloud.xyz`. Profiles that already store a host keep it. To choose a node: for the CLI, pass `--host <url>`, set `TC_HOST` or create a profile with `tinycloud profile create <name> --host <url>`; for the MCP server, set `TC_HOST`; for Courier, pass `--host <url>` or set `COURIER_HOST`.
+
+  Details: TC-2923
+
+- b228ca4: Read exact messages with `read <thread> --peer <peer> --message <id>` (repeat up to 20 ids), without downloading the thread archive. Each side reports found, missing or incomplete outcomes; message reads use a 64 KiB per-value limit and a shared 10-second data-read deadline. Receipt-update warnings use fixed text.
+
+  Details: TC-2749
+
+### Patch Changes
+
+- 08fec32: Courier holds `profile.json.lock` only while it reads or saves the profile, not during network operations, and saves are safe when several Courier commands run at once. When a running process holds the lock, the error names its pid. `watch` logs a profile lock timeout and retries.
+
+  Details: TC-3431
+
+- 7caf1da: `courier watch` now reads its state back after a state write whose outcome is unknown (a timeout, a dropped connection or `outcome_unknown`). If the stored state is unchanged or is its own write, it keeps running. A write by any other process is still a `state-conflict`: the watcher stands by (`--once` exits).
+
+  Details: TC-2802
+
+- Updated dependencies [9f3ca26]
+- Updated dependencies [2395340]
+- Updated dependencies [634753d]
+- Updated dependencies [b758e71]
+- Updated dependencies [c7741ab]
+- Updated dependencies [9f3ca26]
+- Updated dependencies [1f961e4]
+- Updated dependencies [313b056]
+- Updated dependencies [400cf7f]
+- Updated dependencies [7399b14]
+  - @tinycloud/node-sdk@3.13.0
+  - @tinycloud/sdk-core@3.13.0
+  - @tinycloud/share-sdk@1.6.0
+
+## 0.7.0-beta.12
+
+### Patch Changes
+
+- 08fec32: Courier holds `profile.json.lock` only while it reads or saves the profile, not during network operations, and saves are safe when several Courier commands run at once. When a running process holds the lock, the error names its pid. `watch` logs a profile lock timeout and retries.
+
+  Details: TC-3431
+
+## 0.7.0-beta.11
+
+### Patch Changes
+
+- 7caf1da: `courier watch` now reads its state back after a state write whose outcome is unknown (a timeout, a dropped connection or `outcome_unknown`). If the stored state is unchanged or is its own write, it keeps running. A write by any other process is still a `state-conflict`: the watcher stands by (`--once` exits).
+
+  Details: TC-2802
+
 ## 0.7.0-beta.10
 
 ### Patch Changes

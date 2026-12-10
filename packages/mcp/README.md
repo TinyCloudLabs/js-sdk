@@ -134,14 +134,36 @@ personal-record tools, and omits local-only `tinycloud_secrets_status` and
 exact requested operation; approved delegations arrive only through that flow,
 which binds them to the requesting OpenKey account and stored request.
 
+Opening an approval URL creates an OpenKey approval request and redirects to its
+OpenKey link. The request is signed by the server's requester key for that
+address, so OpenKey can name who asked; the account's own key is the request's
+target, the key the grant is made to. Each address (`/mcp`, `/chatgpt/mcp`,
+`/claude/mcp`, `/grok/mcp`, `/muse/mcp`) has one requester key, derived from
+`TC_MCP_STATE_SECRET`, so it needs no extra secret and survives restarts.
+`tinycloud-mcp-http --print-requester-dids` prints the five public DIDs for the
+secret in the environment and starts no server, and the server logs the same
+DIDs once at start. The hosted deployment's DIDs come from the release
+workflow's `print_requester_dids` mode (`docs/hosted-mcp-requester-dids.md`).
+OpenKey's requester list must name them, and rotating the secret changes them.
+The server collects the
+approved delegation from OpenKey's result API: in the background every 2
+seconds for the first minute and every 10 seconds after that, and before each
+call from that account. The server can finish an approval even if the client
+never returns. A refused approval leaves the same URL usable for a new
+attempt. `TC_OPENKEY_API_HOST` names the OpenKey API origin results are
+fetched from; it defaults to `https://api.openkey.so` when `TC_OPENKEY_HOST` is
+`https://openkey.so`, and to `TC_OPENKEY_HOST` otherwise. Results are fetched
+only from that origin. `TC_LINKS_API_ORIGIN` names the links service that holds
+the request (default `https://api.tinycloud.xyz`). Both must be `https` origins.
+
 The hosted server also serves a restricted surface with only `tinycloud_connect`
 and the four personal-record tools, for assistant directories: `/chatgpt/mcp`,
 `/claude/mcp`, `/grok/mcp` and `/muse/mcp` beside `/mcp`. Every address is its
 own OAuth resource with its own protected-resource metadata, approval route
 (`/<prefix>/connect`) and tenant state, so a token or approval for one opens no
 other. An address works only once OpenKey issues tokens for its audience and
-accepts its approval callback, and the server's token-status client is
-registered for it. The addresses list the same five tools. `/claude/mcp` also
+the server's token-status client is registered for it. The addresses list the
+same five tools. `/claude/mcp` also
 repeats each tool's `title` as `annotations.title`, where Claude's directory
 reads the listing name; the other addresses do not.
 
@@ -195,9 +217,13 @@ move's completed `steps` (`written`, `deleted`): an `ok` envelope can contain
 partial failures. Report partial outcomes rather than replaying the batch.
 `TIMEZONE_REQUIRED` requires setting the owner's timezone before writing.
 
-Production requests 30-day grants and uses 15-minute approval links. Expired or
-missing sessions return a fresh link in `error.details`; expired grants use
-`authority_required`. Approvals are renewed by the owner, not automatically.
+Production requests 30-day grants and uses 15-minute approval links. The
+connection approval also asks the owner for a 90-day renewal lease. Without
+a lease, the grant ends at its signed expiry. A connection grant that no
+longer renews needs a fresh connection approval. Per-request grants are
+renewed by the owner. To stop renewal directly, open OpenKey Settings, go to
+Renewing permissions and select Stop renewal. Removing the connection does
+not immediately stop renewal.
 
 The hosted server checks the account approval with the node when a client
 connects or calls an authenticated tool. Successful checks are cached for up
@@ -207,13 +233,39 @@ renews only that grant. Other node responses keep stored approvals available for
 tool calls. `tinycloud_connect` reports `connected: true` only after a positive
 check; when the node cannot confirm the account, it reports `connected: false`
 without an approval URL and the caller retries shortly.
-The account's delegate key stays in place while the owner signs new permissions
-through the usual OpenKey approval flow.
+The account becomes eligible for retirement six days after the later of its
+last verified approval and its last authenticated use accepted by the node.
+The sweep starts one minute after startup and runs hourly while the service
+is healthy. If an approval result cannot be recovered, the server retains the
+delegate key and the request's time, and does not retire the key while the
+request remains open. Only after the node confirms retirement does the server
+remove the account's key, session, grants and open approval links. The node
+then refuses further use and renewal. If the node cannot confirm retirement,
+the server retains the account's state and retries. Retirement deletes exactly
+these paths, under `.tinycloud/profiles/agent/`: `key.json`, `profile.json`,
+`session.json`, `additional-delegations.json`, `auth-requests.json`,
+`registry-cache.json`, `registry-sequences.json` with the `.metadata.json` file
+beside each store, `delegation-binding-migration.json`, `pending/`, `.lock/` and
+the owner record staged beside it; and under `.tinycloud/`: `native-grant.json`,
+`last-call`, `lease-exposures.json`, `profile-locks/` and the `retiring` fence,
+with any atomic-write temporary of these files. The key goes next to last and
+the fence last, so a removal that stops between them is finished by the next
+sweep without asking the node again. Every other file in the account's state
+directory, such as the owner's preference file `tc-apps.json` (the timezone),
+is left as it is and is used again by the account's next delegate; a directory
+that still holds one stays.
+The day-seven bound assumes the service and node are available and the sweep
+can process the due holders within its schedule. A refusal, outage or
+excessive backlog can delay confirmation.
 
 HTTP integration tests cover approval renewal with an in-process node by
 default. The additional local-node case uses a v1.21.0 node binary when
 `TC_MCP_TEST_NODE` is set to its absolute path; otherwise that case is skipped.
 The test starts and stops its own node process.
+Use a node supporting `/session/retire` for the idle-retirement tests. To
+exercise the scheduler on the same holder and a live control, set
+`TC_MCP_TEST_CLOCK_NODE` to a debug node built with `renewal-test-clock`.
+The test supplies a temporary clock file and loopback node configuration.
 
 If the owner declines, stop rather than asking again in that conversation.
 
@@ -251,6 +303,28 @@ docker run --rm -p 3000:3000 \
   ghcr.io/tinycloudlabs/tinycloud-mcp:latest
 ```
 
+Rate limiting is off by default. `TC_MCP_RATE_LIMIT=on` turns it on, in process memory
+(a restart resets the counters; run one instance, or put a shared limiter in front).
+Each OpenKey user gets a budget per tool class (connect 6/min, read 60/min, write 30/min,
+each with a burst) and an overall 240 requests/min; an OAuth client gets a 6000/min
+aggregate cap. A refused tool call is a retryable `RATE_LIMITED` tool error;
+everything else is HTTP 429 with `Retry-After`. The numbers are starting points, not tuned:
+override with `TC_MCP_RATE_LIMIT_{CONNECT,READ,WRITE,SUBJECT,CLIENT,IP}_PER_MINUTE`.
+An override never raises a burst above its default, except `TC_MCP_RATE_LIMIT_IP_PER_MINUTE`:
+above 60 it raises the address burst in proportion (120/min gives a burst of 40).
+
+Per-client-address limits are off unless `TC_MCP_TRUSTED_PROXY_HOPS` is set to the
+exact number of reverse proxies you run in front of the server (default `0`: off). The
+client address is then that many entries from the right of `X-Forwarded-For`; a larger
+number lets clients forge their address, a smaller one lumps clients together under a proxy's address. With address
+limits on, a client address gets 60/min (burst 20) on the `/connect` approval route and for
+bearer tokens on `/mcp`: every request that presents a token is charged before the token is
+checked and refunded if it proves valid, so once an address has spent its budget on rejected
+tokens, `/mcp` refuses valid tokens from that address too until it refills. Users behind one
+shared egress address (ChatGPT's users share OpenAI's) share that budget. Behind a TLS
+pass-through ingress, such as the Phala dstack-ingress, no proxy appends the client address
+and the server never sees it, so `TC_MCP_TRUSTED_PROXY_HOPS` must stay `0` there.
+
 Set `TC_MCP_OAUTH_METADATA_URL` for a self-hosted OpenKey issuer. The HTTP
 endpoint, hosted or self-hosted, answers calls and CORS preflights from any
 browser Origin: a call is authorized only by an OAuth access token for
@@ -283,10 +357,31 @@ call is answered with 500 `server_error`.
 The account owner can see the hosted MCP's delegation, and revoke it, on the
 account site at https://account.tinycloud.xyz/delegations.
 
-Standalone defaults are `TC_MCP_DELEGATION_EXPIRY=1h` and
-`TC_MCP_APPROVAL_TTL_SECONDS=300`. Production `docker-compose.phala.yml`
-explicitly overrides these to `30d` and `900`; the container command above
-does not inherit the compose settings.
+`TC_MCP_BOOTSTRAP_DELEGATION_EXPIRY` (default `30d`) is the longest lifetime
+the signed, server-bound connection request asks for. The owner chooses the
+actual lifetime on OpenKey's approval screen, and it may be shorter. The
+request is signed as standing access and offers a renewal lease of up to 90
+days. It reads only the account's `spaces/` and `applications/` listings and
+nothing that reaches secrets or decryption, so OpenKey shows the renewal box
+ticked; the owner can untick it, and without it the grant ends at its signed
+end and is approved again. Scoped (per-tool) task approvals that reach no
+secrets or decryption ask for `TC_MCP_DELEGATION_EXPIRY` (default `30d`), are
+signed as standing access and offer the same 90-day renewal lease, so OpenKey
+shows the renewal box ticked. The approved lease is checked and admitted at the
+node and stored with the grant in `additional-delegations.json`. A scoped
+approval that reaches secrets or decryption (an encryption entry, or any entry
+in a `secrets` space, such as `tinycloud_secrets_get`) asks for
+`TC_MCP_SECRET_DELEGATION_EXPIRY` (default `1h`, at most `7d`) with no purpose
+and no renewal; a lease its owner adds anyway is refused if longer than 30
+days. A pending approval that was opened with a longer scoped lifetime, or
+with an ask that no longer matches (another lease, or another purpose), is not
+served or reused again; the next visit makes a new request. A scoped one is
+also never collected. Standalone default for
+`TC_MCP_APPROVAL_TTL_SECONDS` is `300`.
+Production `docker-compose.phala.yml` sets `TC_MCP_DELEGATION_EXPIRY=30d`,
+`TC_MCP_SECRET_DELEGATION_EXPIRY=1h`,
+`TC_MCP_BOOTSTRAP_DELEGATION_EXPIRY=30d` and `TC_MCP_APPROVAL_TTL_SECONDS=900`;
+the container command above does not inherit the compose settings.
 
 Use one service replica with the filesystem store. Multi-replica deployments
 require a shared transactional state provider, which this release does not
@@ -297,7 +392,9 @@ TinyCloud production uses `docker-compose.phala.yml`. The manual
 and deploys that image to the `tinycloud-mcp` Phala CVM. Its `production`
 environment requires `PHALA_CLOUD_API_KEY`, `CLOUDFLARE_API_TOKEN`, a stable
 32-byte-or-longer `TC_MCP_STATE_SECRET`, `TC_MCP_INTROSPECTION_CLIENT_ID`,
-`TC_MCP_INTROSPECTION_CLIENT_SECRET`, and `TC_MCP_NATIVE_SERVICE_CREDENTIAL`.
+`TC_MCP_INTROSPECTION_CLIENT_SECRET`, and `TC_MCP_NATIVE_SERVICE_CREDENTIAL`. The
+Better Stack source token `BETTERSTACK_SOURCE_TOKEN` is optional: without it the
+log shipper idles and the deploy is not blocked.
 
 The workflow writes a mode-`0600` complete application environment file from
 the production values and uses that same file for Phala's encrypted environment
@@ -308,7 +405,7 @@ state secret is reused unchanged.
 
 The workflow fails, before building or deploying, unless the `tinycloud-mcp` CVM
 runs the production OS image pinned in `PHALA_OS_IMAGE` / `PHALA_OS_IMAGE_HASH`
-(`dstack-0.5.12`), or a dev image whose hash is listed in
+(`dstack-0.5.15`), or a dev image whose hash is listed in
 `.github/scripts/phala-dev-os-allowlist.txt` (today only `dstack-dev-0.5.12`) and
 that passes a fresh check in the same job: `download.dstack.org` serves
 `mr_<hash>.tar.gz`, and `sha256sum sha256sum.txt` of the extracted archive equals
@@ -318,8 +415,36 @@ fails closed. The allowlist is changed only by a reviewed PR. The logic is
 `.github/scripts/phala-os-guard.sh`, tested by
 `.github/scripts/test-phala-os-guard.sh` (the preflight job runs it first). The
 workflow checks again after the deploy. It never changes the OS. If the check
-fails, set the OS by hand and re-run:
-`phala api -X PATCH /cvms/<id>/os-image -F os_image_name=dstack-0.5.12`.
+fails, do not change the OS to match the pin: find out why the CVM moved, and if
+the move was intended, update the pin from a read-back of the CVM in a reviewed PR.
+
+The compose file also runs a Vector sidecar that sends the container's stderr to
+the private `tinycloud_mcp` Better Stack source as a small fixed set of events.
+The Vector configuration is embedded in `docker-compose.phala.yml` (the only
+file Phala deploys) and is tested by `packages/mcp/log-shipper/test-shipper.sh`,
+which the `MCP log shipper` workflow runs. Only a fixed set of event names and
+typed fields is forwarded; each tool, code, reason, stage and detail is one of
+the known values, otherwise `other`. Lines that do not match are counted
+(`mcp_logship_dropped_total`), not forwarded. Per-minute counts of each event
+(`mcp_logship_event_total`) show when the forwarding cap applied, and
+`mcp_logship_heartbeat` marks the shipper as running. Logs are best effort: a
+missing row means the log status is not available, not that nothing happened.
+The allowed events and fields are listed in
+`packages/mcp/log-shipper/fields.json`, a copy of the central logging field list.
+
+The `dstack-ingress` service (TLS for `mcp.tinycloud.xyz`) does not use the
+image's nginx access log, which recorded the client address, the full request
+line (a whole `/connect?state=…` approval link), Referer, User-Agent and
+X-Forwarded-For in an unrotated file. Its `command` in the compose file removes
+that log and the error log file and writes one JSON line per request to stdout:
+known method, route class (`<other>` for a path not in its map), protocol,
+status, bytes and timings. Request errors log only at `emerg`. The container's
+Docker log is capped at 3 × 10 MB. When the server adds a route, add it to the
+map in the compose file. `packages/mcp/ingress/test-redacted-logging.sh`,
+run by the `MCP ingress logging` workflow, runs that command against the pinned
+image and fails if an approval link, token, header or client address reaches the
+container's output or a log file (TC-4260; the node's ingress has the same rule,
+TC-970).
 
 ### Post-deploy knowledge smoke
 

@@ -16,7 +16,8 @@ import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 // proves the blocking is on. Only the node (no WASM, no network) and the OpenKey widget pages are stand-ins.
 // Built by `bun run build:e2e-openkey-grant`; the test scripts run from the package root.
 const BUNDLE = readFileSync(resolve("e2e/.build/openkey-grant.bundle.js"), "utf8");
-const APP = "http://tinycloud-ui.test";
+// https: the OpenKey client needs a secure context (crypto.randomUUID), as every real app has.
+const APP = "https://tinycloud-ui.test";
 const OPENKEY = "https://openkey.test";
 const ALICE = "0x96F7fB7ed32640d9D3a982f67CD6c09fc53EBEF1";
 // Longer than Chromium's 5 s transient user activation.

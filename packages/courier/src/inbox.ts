@@ -110,13 +110,13 @@ export async function collectInbound(input: {
       }
       if (deliveries.length) pending.set(peer.handle, deliveries);
     } catch (error) {
-      errors.push(peerReadError(peer.handle));
+      errors.push(peerReadError(peer.handle, error));
     }
   }
   return { items, errors, pending };
 }
 
-export async function commitReceipts(selfKv: KV, pending: Map<string, PendingDelivery[]>): Promise<void> {
+export async function commitReceipts(selfKv: KV, pending: Map<string, PendingDelivery[]>, options?: { strict?: boolean }): Promise<void> {
   for (const [peer, deliveries] of pending) {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
@@ -138,6 +138,7 @@ export async function commitReceipts(selfKv: KV, pending: Map<string, PendingDel
       } catch (error) {
         const conflict = error instanceof CourierError && error.code === 'conflict';
         if (conflict && attempt < 2) continue;
+        if (options?.strict) throw error;
         console.error(`Warning: Couldn't update delivery receipts for ${oneLine(peer, 80)}. Messages you've already read may show up again.`);
         break;
       }
@@ -145,7 +146,8 @@ export async function commitReceipts(selfKv: KV, pending: Map<string, PendingDel
   }
 }
 
-export function renderInboxText(items: readonly InboundItem[], errors: readonly PeerReadError[] = []): string {
+/** `names` gives a peer handle's local alias and advertised label, shown beside the handle (the handle stays the name to use). */
+export function renderInboxText(items: readonly InboundItem[], errors: readonly PeerReadError[] = [], names?: (handle: string) => string | undefined): string {
   if (!items.length && errors.length) return partialReadText('Inbox', errors);
   if (!items.length) return 'Inbox empty.\n';
   const lines = [COUNTERPARTY_NOTICE, ''];
@@ -153,7 +155,8 @@ export function renderInboxText(items: readonly InboundItem[], errors: readonly 
     const asks = item.asks?.length
       ? `\n  asks: ${item.asks.map((ask) => `${oneLine(ask.id)}: ${oneLine(ask.title)}`).join('; ')}`
       : '';
-    lines.push(`── ${oneLine(item.messageId, 40)} · thread ${oneLine(item.threadId, 40)} · from ${oneLine(item.peer)} (${oneLine(item.from?.label ?? item.from?.agent ?? '?', 80)}) · intent ${oneLine(item.intent ?? '?')}`);
+    const known = names?.(item.peer);
+    lines.push(`── ${oneLine(item.messageId, 40)} · thread ${oneLine(item.threadId, 40)} · from ${oneLine(item.peer)}${known ? ` [${oneLine(known, 120)}]` : ''} (${oneLine(item.from?.label ?? item.from?.agent ?? '?', 80)}) · intent ${oneLine(item.intent ?? '?')}`);
     lines.push(`   ↳ a request from the counterparty${asks}`);
     lines.push(`   ${oneLine(item.text.split('\n')[0] ?? '')}`);
   }

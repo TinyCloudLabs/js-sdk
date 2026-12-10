@@ -163,7 +163,11 @@ async function decryptWith(
   const encrypted = await service.encryptToNetwork(NETWORK_ID, utf8Encode("secret-value-canary"));
   expect(encrypted.ok).toBe(true);
   if (!encrypted.ok) throw new Error("test fixture encryption failed");
-  if (options.discover) service.config.node = { fetchByNetworkId: options.discover };
+  if (options.discover) {
+    service.config.node = { fetchByNetworkId: options.discover };
+    // encryptToNetwork cached the descriptor; make decrypt read the swapped fetcher.
+    service.clearDescriptorCache();
+  }
   if (options.resolveTargetNode) service.config.resolveTargetNode = options.resolveTargetNode;
   return service.decryptEnvelope(encrypted.data as InlineEncryptedEnvelope, { proofs: [] });
 }

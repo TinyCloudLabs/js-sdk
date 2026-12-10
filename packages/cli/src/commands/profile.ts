@@ -1,11 +1,9 @@
 import { Command } from "commander";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
-import { createInterface } from "node:readline";
 import { ProfileManager } from "../config/profiles.js";
 import { outputJson, isInteractive, shouldOutputJson, formatField } from "../output/formatter.js";
 import { handleError, CLIError } from "../output/errors.js";
 import { DEFAULT_HOST, ExitCode } from "../config/constants.js";
-import { generateKey } from "../auth/local-key.js";
 import { theme } from "../output/theme.js";
 import {
   CLI_OPERATOR_TYPES,
@@ -100,6 +98,7 @@ export function registerProfileCommand(program: Command): void {
         }
 
         await ProfileManager.ensureConfigDir();
+        const { generateKey } = await import("../auth/local-key.js");
         const { jwk, did } = generateKey();
         await ProfileManager.setKey(name, jwk);
         await ProfileManager.setProfile(name, {
@@ -274,6 +273,7 @@ Examples:
       try {
         // Confirmation prompt if interactive
         if (isInteractive()) {
+          const { createInterface } = await import("node:readline");
           const rl = createInterface({ input: process.stdin, output: process.stderr });
           const answer = await new Promise<string>((resolve) => {
             rl.question(`Delete profile "${name}"? This cannot be undone. [y/N] `, resolve);
