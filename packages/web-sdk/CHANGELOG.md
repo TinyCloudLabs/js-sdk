@@ -1,5 +1,16 @@
 # @tinycloudlabs/web-sdk
 
+## 3.24.1
+
+### Patch Changes
+
+- 98332e0: Default `TinyCloudWeb` OpenKey flows to embedded (`iframe`) mode and forward `mode` through `beginTinyCloudSignIn` and `supportsTinyCloudSignIn`.
+
+  Details: TC-4603, TC-1977
+
+- Updated dependencies [98332e0]
+  - @tinycloud/node-sdk@3.24.1
+
 ## 3.24.0
 
 ### Patch Changes
