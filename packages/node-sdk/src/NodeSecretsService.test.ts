@@ -11,9 +11,6 @@ import { NodeSecretsService } from "./NodeSecretsService";
 function makeBaseSecrets(): ISecretsService {
   return {
     vault: {} as ISecretsService["vault"],
-    isUnlocked: true,
-    unlock: mock(async () => ({ ok: true, data: undefined })),
-    lock: mock(() => {}),
     get: mock(async () => ({ ok: true, data: "stored" })),
     put: mock(async () => ({ ok: true, data: undefined })),
     delete: mock(async () => ({ ok: true, data: undefined })),
@@ -387,40 +384,21 @@ describe("NodeSecretsService", () => {
     ] satisfies PermissionEntry[]);
   });
 
-  it("re-unlocks after autosign when already unlocked", async () => {
+  it("retries the write after autosign grants the permission", async () => {
     const base = makeBaseSecrets();
-    const signer = { signMessage: async () => "0xsig" };
+    const grantPermissions = mock(async () => {});
     const secrets = new NodeSecretsService({
       getService: () => base,
       getManifest: readOnlyManifest,
-      grantPermissions: mock(async () => {}),
+      grantPermissions,
       canEscalate: () => true,
     });
 
-    await secrets.unlock(signer);
     const result = await secrets.put("ANTHROPIC_API_KEY", "secret");
 
     expect(result.ok).toBe(true);
-    expect(base.unlock).toHaveBeenCalledTimes(2);
-    expect(base.unlock).toHaveBeenLastCalledWith(signer);
+    expect(grantPermissions).toHaveBeenCalledTimes(1);
     expect(base.put).toHaveBeenCalledWith("ANTHROPIC_API_KEY", "secret");
-  });
-
-  it("uses the configured signer when unlock is called without one", async () => {
-    const base = makeBaseSecrets();
-    const signer = { signMessage: async () => "0xsig" };
-    const secrets = new NodeSecretsService({
-      getService: () => base,
-      getManifest: readOnlyManifest,
-      grantPermissions: mock(async () => {}),
-      canEscalate: () => true,
-      getUnlockSigner: () => signer,
-    });
-
-    const result = await secrets.unlock();
-
-    expect(result.ok).toBe(true);
-    expect(base.unlock).toHaveBeenCalledWith(signer);
   });
 
   it("returns a permission error when autosign is unavailable", async () => {

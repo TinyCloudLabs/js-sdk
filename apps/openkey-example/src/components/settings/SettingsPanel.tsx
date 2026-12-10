@@ -229,7 +229,7 @@ export function SettingsPanel({
                   <h3 className="text-sm font-heading text-text/70 uppercase tracking-wider">Data Vault</h3>
                   <div className="rounded-base border border-border p-3">
                     <Suspense fallback={<div className="p-2 text-sm text-text/50">Loading...</div>}>
-                      <VaultModule tcw={tcw} web3Provider={web3Provider} />
+                      <VaultModule tcw={tcw} />
                     </Suspense>
                   </div>
                 </div>

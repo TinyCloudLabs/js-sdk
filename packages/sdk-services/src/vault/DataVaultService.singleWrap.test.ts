@@ -116,7 +116,7 @@ function harness() {
       },
       namedKeys: async () => client,
     },
-    tc: { kv, did: "did:key:z6MkPrincipal", address: "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed", chainId: 1, hosts: [HOST] },
+    tc: { kv },
   } as never);
   vault.initialize(context);
   const stored = (key: string) => JSON.parse(records.get(`vault/${key}`)!) as Record<string, unknown>;

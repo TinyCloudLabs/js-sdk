@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Plus, Search, X, FileText, Lock, Unlock } from 'lucide-react';
+import { Plus, Search, X, FileText, Lock } from 'lucide-react';
 import { DocumentCard } from './DocumentCard';
 import { DocumentEnvelope } from '../../types/document';
 
@@ -17,8 +17,6 @@ interface DocumentSidebarProps {
   loading: boolean;
   open: boolean;
   onClose: () => void;
-  vaultUnlocked: boolean;
-  onUnlockVault: () => void;
 }
 
 export function DocumentSidebar({
@@ -30,8 +28,6 @@ export function DocumentSidebar({
   loading,
   open,
   onClose,
-  vaultUnlocked,
-  onUnlockVault,
 }: DocumentSidebarProps) {
   const [search, setSearch] = useState('');
 
@@ -58,23 +54,13 @@ export function DocumentSidebar({
           >
             <Plus className="h-4 w-4" />
           </button>
-          {vaultUnlocked ? (
-            <button
-              onClick={() => onNew(true)}
-              className="p-1.5 rounded text-text/50 hover:text-main hover:bg-main/10 transition-colors"
-              title="New encrypted document"
-            >
-              <Lock className="h-4 w-4" />
-            </button>
-          ) : (
-            <button
-              onClick={onUnlockVault}
-              className="p-1.5 rounded text-text/50 hover:text-yellow-500 hover:bg-yellow-500/10 transition-colors"
-              title="Unlock vault for encrypted documents"
-            >
-              <Unlock className="h-4 w-4" />
-            </button>
-          )}
+          <button
+            onClick={() => onNew(true)}
+            className="p-1.5 rounded text-text/50 hover:text-main hover:bg-main/10 transition-colors"
+            title="New encrypted document"
+          >
+            <Lock className="h-4 w-4" />
+          </button>
           <button
             onClick={onClose}
             className="p-1.5 rounded text-text/50 hover:text-text hover:bg-bg transition-colors md:hidden"

@@ -5,7 +5,7 @@
  * (`src/vault.rs`). They return the same bytes for the same inputs, so the
  * WASM module no longer has to carry AES-GCM, HKDF, SHA-2 and X25519 code.
  *
- * They are synchronous because `VaultCrypto` is synchronous. They use the
+ * They are synchronous, like the WASM exports they replace. They use the
  * `@noble/*` packages that `keyWrap.ts` already bundles, plus
  * `crypto.getRandomValues`, which (unlike `crypto.subtle`) also exists on
  * plain-http origins.
@@ -26,10 +26,8 @@
  */
 import { gcm } from "@noble/ciphers/aes";
 import { ed25519, x25519 } from "@noble/curves/ed25519";
-import { hkdf } from "@noble/hashes/hkdf";
 import { sha256 } from "@noble/hashes/sha256";
 import { sha512 } from "@noble/hashes/sha512";
-import type { WasmVaultFunctions } from "./createVaultCrypto";
 
 const NONCE_LEN = 12;
 const TAG_LEN = 16;
@@ -114,18 +112,6 @@ export function vaultDecrypt(key: Uint8Array, blob: Uint8Array): Uint8Array {
   }
 }
 
-/** HKDF-SHA256(ikm = signature, salt, info) -> 32 bytes. WASM argument order. */
-export function vaultDeriveKey(
-  salt: Uint8Array,
-  signature: Uint8Array,
-  info: Uint8Array
-): Uint8Array {
-  requireBytes(salt, "salt");
-  requireBytes(signature, "signature");
-  requireBytes(info, "info");
-  return hkdf(sha256, signature, salt, info, 32);
-}
-
 /** X25519 key pair whose private key is the (unclamped) 32-byte seed. */
 export function vaultX25519FromSeed(seed: Uint8Array): VaultX25519KeyPair {
   requireLength(seed, 32, "seed");
@@ -201,15 +187,20 @@ function modPow(base: bigint, exponent: bigint): bigint {
 
 /**
  * The `vault_*` functions with the WASM export names and signatures, for
- * `IWasmBindings` implementations and `createVaultCrypto`.
+ * `IWasmBindings` implementations.
  */
-export const jsVaultFunctions: WasmVaultFunctions & {
+export const jsVaultFunctions: {
+  vault_encrypt(key: Uint8Array, plaintext: Uint8Array): Uint8Array;
+  vault_decrypt(key: Uint8Array, blob: Uint8Array): Uint8Array;
+  vault_x25519_from_seed(seed: Uint8Array): VaultX25519KeyPair;
+  vault_x25519_dh(privateKey: Uint8Array, publicKey: Uint8Array): Uint8Array;
+  vault_random_bytes(length: number): Uint8Array;
+  vault_sha256(data: Uint8Array): Uint8Array;
   vault_ed25519_seed_to_x25519(ed25519Seed: Uint8Array): VaultX25519KeyPair;
   vault_ed25519_pub_to_x25519(ed25519Pub: Uint8Array): Uint8Array;
 } = {
   vault_encrypt: vaultEncrypt,
   vault_decrypt: vaultDecrypt,
-  vault_derive_key: vaultDeriveKey,
   vault_x25519_from_seed: vaultX25519FromSeed,
   vault_x25519_dh: vaultX25519Dh,
   vault_random_bytes: vaultRandomBytes,

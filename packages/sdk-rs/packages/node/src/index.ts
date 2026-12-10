@@ -46,7 +46,6 @@ export {
   // Vault crypto
   vault_encrypt,
   vault_decrypt,
-  vault_derive_key,
   vault_x25519_from_seed,
   vault_x25519_dh,
   vault_random_bytes,

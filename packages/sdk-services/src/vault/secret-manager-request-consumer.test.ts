@@ -136,7 +136,6 @@ function secretsOverStubbedNode(answers: { put: NodeAnswer; head: NodeAnswer }) 
   kv.initialize(context);
   const vault = new DataVaultService({
     spaceId: SPACE_ID,
-    crypto: {} as never,
     encryption: {
       networkId: `urn:tinycloud:encryption:did:pkh:eip155:1:${ADDRESS}:default`,
       service: {
@@ -171,7 +170,7 @@ function secretsOverStubbedNode(answers: { put: NodeAnswer; head: NodeAnswer }) 
         },
       }),
     },
-    tc: { kv, did: `did:pkh:eip155:1:${ADDRESS}`, address: ADDRESS, chainId: 1, hosts: [HOST] },
+    tc: { kv },
   } as never);
   vault.initialize(context);
   return { secrets: new SecretsService(vault), kv, actions };

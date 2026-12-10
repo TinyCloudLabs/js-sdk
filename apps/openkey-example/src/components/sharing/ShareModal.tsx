@@ -55,10 +55,8 @@ export function ShareModal({ tcw, documentKey, document, tinyCloudHost, open, on
     const expiryDate = new Date(Date.now() + expiryMs);
 
     try {
-      // For encrypted (vault) documents, generate a KV share link first,
-      // then create a vault grant for the share link's session key DID.
-      // The recipient's session key (embedded in the token) can derive
-      // X25519 keys directly — no wallet signature needed.
+      // For encrypted (vault) documents, share the vault entry path. The
+      // entry stays sealed to the owner's encryption network.
       if (isEncrypted && document) {
         const vaultKey = documentKey.slice(6); // strip "vault:" prefix
 
@@ -77,20 +75,6 @@ export function ShareModal({ tcw, documentKey, document, tinyCloudHost, open, on
           }
           setGenerating(false);
           return;
-        }
-
-        // Create vault grant for the share link's embedded session key
-        // The token embeds a JWK with a did:key DID — grant vault access to that DID
-        try {
-          const tokenData = parseShareToken(result.data.token);
-          if (tokenData?.keyDid) {
-            const grantResult = await tcw.vault.grant(vaultKey, tokenData.keyDid);
-            if (!grantResult.ok) {
-              console.warn('Vault grant failed, recipient may not be able to decrypt:', grantResult.error);
-            }
-          }
-        } catch (grantErr) {
-          console.warn('Failed to create vault grant:', grantErr);
         }
 
         const url = `${window.location.origin}/share?share=${encodeURIComponent(result.data.token)}`;
@@ -233,20 +217,4 @@ export function ShareModal({ tcw, documentKey, document, tinyCloudHost, open, on
       </div>
     </Modal>
   );
-}
-
-/**
- * Parse a share token to extract the embedded session key DID.
- */
-function parseShareToken(token: string): { keyDid?: string } | null {
-  try {
-    let encoded = token;
-    if (encoded.startsWith('tc1:')) encoded = encoded.slice(4);
-    encoded = decodeURIComponent(encoded);
-    const decoded = atob(encoded);
-    const parsed = JSON.parse(decoded);
-    return { keyDid: parsed.keyDid };
-  } catch {
-    return null;
-  }
 }

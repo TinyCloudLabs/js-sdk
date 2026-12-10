@@ -92,7 +92,6 @@ mock.module("@tinycloud/web-sdk-wasm", () => ({
     protocolVersion: () => 1,
     vault_encrypt: () => new Uint8Array(),
     vault_decrypt: () => new Uint8Array(),
-    vault_derive_key: () => new Uint8Array(),
     vault_x25519_from_seed: () => new Uint8Array(),
     vault_x25519_dh: () => new Uint8Array(),
     vault_random_bytes: (length: number) => new Uint8Array(length),
