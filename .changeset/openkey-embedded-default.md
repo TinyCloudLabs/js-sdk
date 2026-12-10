@@ -1,0 +1,6 @@
+---
+"@tinycloud/node-sdk": patch
+"@tinycloud/web-sdk": patch
+---
+
+Default `TinyCloudWeb` OpenKey flows to embedded (`iframe`) mode and forward `mode` through `beginTinyCloudSignIn` and `supportsTinyCloudSignIn`.

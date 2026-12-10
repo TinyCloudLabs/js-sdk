@@ -167,7 +167,7 @@ test("the registry's refusal opens OpenKey's account setup for the signing key, 
   expect(session.address).toBe(owner.address);
   expect(calls.setup).toEqual([{ keyId: "key_1" }]);
   // OpenKey is asked to approve once, after setup, in the app's configured mode.
-  expect(calls.approvals).toEqual(["popup"]);
+  expect(calls.approvals).toEqual(["iframe"]);
   expect(calls.registeredBeforeApproval).toEqual([true]);
 });
 
@@ -177,12 +177,12 @@ test("a refusal while OpenKey's window is reserved closes that window, then sets
   expect(calls.setup).toEqual([{ keyId: "key_1" }]);
   // The reserved window is cancelled before OpenKey's setup opens; the sign-in after setup asks for one approval.
   expect(calls.events.slice(0, 3)).toEqual(["continuation", "cancel", "setup"]);
-  expect(calls.approvals).toEqual(["popup"]);
+  expect(calls.approvals).toEqual(["iframe"]);
   expect(calls.registeredBeforeApproval).toEqual([true]);
 });
 
 test("a blocked approval popup after setup asks in OpenKey's frame", async () => {
-  const { web, calls, owner } = await setup({ approvals: ["blocked"] });
+  const { web, calls, owner } = await setup({ mode: "popup", approvals: ["blocked"] });
   expect((await web.signIn()).address).toBe(owner.address);
   expect(calls.setup).toHaveLength(1);
   expect(calls.approvals).toEqual(["popup", "iframe"]);
@@ -245,7 +245,7 @@ test("the hosted-owner proof's refusal after the approval opens setup, then the 
   // The default node was asked to host the owner's own space and did not.
   expect(defaultNodeCalls).toContain("/delegate");
   expect(calls.setup).toEqual([{ keyId: "key_1" }]);
-  expect(calls.approvals).toEqual(["popup", "popup"]);
+  expect(calls.approvals).toEqual(["iframe", "iframe"]);
   expect(calls.registeredBeforeApproval).toEqual([false, true]);
 });
 
@@ -253,7 +253,7 @@ test("the hosted-owner proof's refusal in OpenKey's reserved window opens setup,
   const { web, calls, owner } = await setup({ manifest: ownSpaceManifest, continuation: true });
   expect((await web.signIn()).address).toBe(owner.address);
   expect(calls.events.slice(0, 3)).toEqual(["continuation", "cancel", "setup"]);
-  expect(calls.approvals).toEqual(["popup"]);
+  expect(calls.approvals).toEqual(["iframe"]);
   expect(calls.registeredBeforeApproval).toEqual([true]);
 });
 
@@ -261,7 +261,7 @@ test("an owner who closes setup after the hosted-owner proof's refusal gets that
   const { web, calls } = await setup({ manifest: ownSpaceManifest, setupOutcome: "cancelled" });
   await expect(web.signIn()).rejects.toMatchObject({ code: "ACCOUNT_SETUP_REQUIRED" });
   expect(calls.setup).toHaveLength(1);
-  expect(calls.approvals).toEqual(["popup"]);
+  expect(calls.approvals).toEqual(["iframe"]);
 });
 
 test("a refused prepare, then a prepare that succeeds, then a refusal after the approval: no setup", async () => {

@@ -41,9 +41,10 @@ export interface OpenKeyContinuation {
 }
 
 export interface OpenKeyAuthorizeTinyCloud {
-  supportsTinyCloudSignIn?(): Promise<boolean>;
+  supportsTinyCloudSignIn?(opts?: { mode?: "iframe" | "popup" | "redirect" }): Promise<boolean>;
   getContinuationProvider?(): { request(args: { method: string; params?: unknown[] }): Promise<unknown> };
   beginTinyCloudSignIn?(options: {
+    mode?: "iframe" | "popup" | "redirect";
     chainId: number | (() => Promise<number>);
     verify: (input: {
       result: Awaited<ReturnType<OpenKeyAuthorizeTinyCloud["authorizeTinyCloud"]>>;
