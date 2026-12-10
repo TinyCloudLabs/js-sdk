@@ -116,7 +116,7 @@ const GRANT = {
   spaceId: `tinycloud:pkh:eip155:1:${address}:biometrics`,
   expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
   actions: ["match"],
-  invokeUrl: "https://biometrics.example.test/v1/voiceprint",
+  invokeUrl: "https://api.openkey.so/api/biometrics/invoke",
   storageHost: "https://node.example.test",
 };
 

@@ -238,6 +238,11 @@ export interface Config extends ClientConfig {
   openkey?: {
     client: OpenKeyAuthorizeTinyCloud;
     mode?: "iframe" | "popup" | "redirect";
+    /**
+     * The `host` the OpenKey client was created with (default `https://openkey.so`). A biometrics grant is accepted,
+     * and `biometrics()` calls its `invokeUrl`, only on this host's API origin (`https://api.openkey.so` by default).
+     */
+    host?: string;
     expiryChangeable?: boolean;
     /**
      * With `expiryChangeable`: the latest expiry you will accept. A signed expiry beyond it is refused before the
@@ -679,6 +684,7 @@ export class TinyCloudWeb {
       strictEncryption: this.config.strictEncryption ?? false,
       host: this.config.tinycloudHosts?.[0],
       tinycloudRegistryUrl: this.config.tinycloudRegistryUrl,
+      ...(this.config.openkey?.host === undefined ? {} : { openKeyHost: this.config.openkey.host }),
       newUserHost: this.config.newUserHost,
       sharePlacementSigner: this.config.sharePlacementSigner,
       registryChainId: this.config.registryChainId,
