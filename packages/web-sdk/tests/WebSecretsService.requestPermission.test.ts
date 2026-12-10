@@ -38,9 +38,6 @@ function harness(answers: boolean[] = []) {
   const read = <T>(data: T) => mock(async (_name: string, _options?: unknown) => (granted ? { ok: true as const, data } : DENIED));
   const base = {
     vault: {},
-    isUnlocked: true,
-    unlock: mock(async () => ({ ok: true, data: undefined })),
-    lock: mock(() => {}),
     get: read("v"),
     getEntry: read(ENTRY),
   };

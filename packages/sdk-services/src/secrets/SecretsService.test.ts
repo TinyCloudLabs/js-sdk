@@ -6,7 +6,6 @@ import type {
   VaultEntry,
   VaultError,
   VaultGetOptions,
-  VaultGrantOptions,
   VaultListOptions,
   VaultPutOptions,
 } from "../vault/types";
@@ -14,16 +13,6 @@ import { SecretsService } from "./index";
 
 class MockVault implements IDataVaultService {
   readonly config = {};
-  isUnlocked = false;
-  publicKey = new Uint8Array([1, 2, 3]);
-  unlock = mock(async () => {
-    this.isUnlocked = true;
-    return { ok: true, data: undefined } as Result<void, VaultError>;
-  });
-  clearCache = mock(async () => {});
-  lock = mock(() => {
-    this.isUnlocked = false;
-  });
   put = mock(
     async (
       _key: string,
@@ -76,21 +65,6 @@ class MockVault implements IDataVaultService {
   );
   putMany = mock(async () => []);
   getMany = mock(async () => []);
-  grant = mock(
-    async (
-      _key: string,
-      _recipientDID: string,
-      _options?: VaultGrantOptions,
-    ): Promise<Result<void, VaultError>> => ({ ok: true, data: undefined }),
-  );
-  reencrypt = this.grant;
-  revoke = this.grant;
-  listGrants = mock(
-    async (): Promise<Result<string[], VaultError>> => ({
-      ok: true,
-      data: [],
-    }),
-  );
   getShared = mock(
     async <T = unknown>(
       _grantorDID: string,
@@ -109,12 +83,6 @@ class MockVault implements IDataVaultService {
       },
     }),
   ) as IDataVaultService["getShared"];
-  resolvePublicKey = mock(
-    async (): Promise<Result<Uint8Array, VaultError>> => ({
-      ok: true,
-      data: new Uint8Array([1]),
-    }),
-  );
   initialize = mock(() => {});
   onSessionChange = mock(() => {});
   onSignOut = mock(() => {});
@@ -311,15 +279,5 @@ describe("SecretsService", () => {
 
     expect(result.ok).toBe(false);
     expect(vault.get).not.toHaveBeenCalled();
-  });
-
-  it("forwards lock state to the backing vault", async () => {
-    const vault = new MockVault();
-    const secrets = new SecretsService(vault);
-
-    await secrets.unlock();
-    expect(secrets.isUnlocked).toBe(true);
-    secrets.lock();
-    expect(secrets.isUnlocked).toBe(false);
   });
 });

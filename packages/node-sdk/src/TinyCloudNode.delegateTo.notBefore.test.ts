@@ -63,7 +63,6 @@ function wasmBindings(sessionRecap: unknown[]): IWasmBindings {
     protocolVersion: () => 1,
     vault_encrypt: mock(() => new Uint8Array()),
     vault_decrypt: mock(() => new Uint8Array()),
-    vault_derive_key: mock(() => new Uint8Array()),
     vault_x25519_from_seed: mock(() => ({ publicKey: new Uint8Array(), privateKey: new Uint8Array() })),
     vault_x25519_dh: mock(() => new Uint8Array()),
     vault_random_bytes: mock(() => new Uint8Array()),

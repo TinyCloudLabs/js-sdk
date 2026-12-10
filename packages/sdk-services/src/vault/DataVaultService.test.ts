@@ -1,73 +1,8 @@
 import { describe, expect, mock, test } from "bun:test";
-import { DataVaultService, type VaultCrypto } from "./DataVaultService";
+import { DataVaultService } from "./DataVaultService";
 import { authorizationVerdictOf, validatedCapabilityOf } from "../errors";
-import {
-  CURRENT_VAULT_VERSION,
-  VaultVersionConfig,
-} from "./types";
 
 const spaceId = "tinycloud:pkh:eip155:1:0xabc:default";
-const address = "0xabc";
-const chainId = 1;
-
-function bytes(input: string, length = 32): Uint8Array {
-  const encoded = new TextEncoder().encode(input);
-  const output = new Uint8Array(length);
-  output.set(encoded.slice(0, length));
-  return output;
-}
-
-function createVault(calls: string[]): DataVaultService {
-  const crypto: VaultCrypto = {
-    encrypt: (_key, plaintext) => plaintext,
-    decrypt: (_key, blob) => blob,
-    deriveKey: (signature, salt, info) =>
-      bytes(`${signature.length}:${salt.length}:${info.length}`),
-    x25519FromSeed: (seed) => ({
-      publicKey: seed.slice(0, 32),
-      privateKey: seed.slice(0, 32),
-    }),
-    x25519Dh: () => bytes("shared-secret"),
-    randomBytes: (length) => bytes("random", length),
-    sha256: (data) => bytes(`hash:${data.length}`),
-  };
-
-  return new DataVaultService({
-    spaceId,
-    crypto,
-    tc: {
-      kv: {},
-      ensurePublicSpace: async () => ({ ok: true, data: undefined }),
-      publicKV: {
-        put: async () => ({ ok: true, data: undefined }),
-      },
-      readPublicSpace: async () => ({
-        ok: false,
-        error: {
-          code: "NOT_FOUND",
-          service: "kv",
-          message: "missing",
-        },
-      }),
-      makePublicSpaceId: (ownerAddress: string, ownerChainId: number) =>
-        `public:${ownerChainId}:${ownerAddress}`,
-      did: `did:pkh:eip155:${chainId}:${address}`,
-      address,
-      chainId,
-      hosts: ["https://tinycloud.test"],
-    },
-  } as any);
-}
-
-function createSigner(calls: string[]) {
-  return {
-    signMessage: async (message: string): Promise<string> => {
-      calls.push(message);
-      await Promise.resolve();
-      return `signature:${message}`;
-    },
-  };
-}
 
 function base64Encode(bytes: Uint8Array): string {
   let binary = "";
@@ -90,19 +25,6 @@ const networkId = "urn:tinycloud:encryption:did:key:z6MkPrincipal:default";
 
 function createNetworkVault() {
   const store = new Map<string, string>();
-  const crypto: VaultCrypto = {
-    encrypt: (_key, plaintext) => plaintext,
-    decrypt: (_key, blob) => blob,
-    deriveKey: (signature, salt, info) =>
-      bytes(`${signature.length}:${salt.length}:${info.length}`),
-    x25519FromSeed: (seed) => ({
-      publicKey: seed.slice(0, 32),
-      privateKey: seed.slice(0, 32),
-    }),
-    x25519Dh: () => bytes("shared-secret"),
-    randomBytes: (length) => bytes("random", length),
-    sha256: (data) => bytes(`hash:${data.length}`),
-  };
   const kv = {
     put: mock(async (key: string, value: string) => {
       store.set(key, value);
@@ -184,26 +106,11 @@ function createNetworkVault() {
 
   const vault = new DataVaultService({
     spaceId,
-    crypto,
     encryption: {
       networkId,
       service: encryption as any,
     },
-    tc: {
-      kv,
-      ensurePublicSpace: async () => ({ ok: true, data: undefined }),
-      publicKV: { put: async () => ({ ok: true, data: undefined }) },
-      readPublicSpace: async () => ({
-        ok: false,
-        error: { code: "NOT_FOUND", service: "kv", message: "missing" },
-      }),
-      makePublicSpaceId: (ownerAddress: string, ownerChainId: number) =>
-        `public:${ownerChainId}:${ownerAddress}`,
-      did: `did:pkh:eip155:${chainId}:${address}`,
-      address,
-      chainId,
-      hosts: ["https://tinycloud.test"],
-    },
+    tc: { kv },
   } as any);
   vault.initialize({
     hosts: ["https://tinycloud.test"],
@@ -222,38 +129,11 @@ function createNetworkVault() {
   return { vault, store, encryption, kv };
 }
 
-describe("DataVaultService.unlock", () => {
-  test("dedupes concurrent unlock calls so the signer is prompted once per vault signature", async () => {
-    const calls: string[] = [];
-    const vault = createVault(calls);
-    const signer = createSigner(calls);
-
-    const results = await Promise.all([
-      vault.unlock(signer),
-      vault.unlock(signer),
-    ]);
-
-    expect(results.every((result) => result.ok)).toBe(true);
-    expect(calls).toEqual([
-      VaultVersionConfig[CURRENT_VAULT_VERSION].masterMessage(spaceId),
-      VaultVersionConfig[CURRENT_VAULT_VERSION].identityMessage,
-    ]);
-  });
-
-  test("does not prompt the signer again when unlock is repeated after key material is present", async () => {
-    const calls: string[] = [];
-    const vault = createVault(calls);
-    const signer = createSigner(calls);
-
-    const first = await vault.unlock(signer);
-    const second = await vault.unlock(signer);
-
-    expect(first.ok).toBe(true);
-    expect(second.ok).toBe(true);
-    expect(calls).toEqual([
-      VaultVersionConfig[CURRENT_VAULT_VERSION].masterMessage(spaceId),
-      VaultVersionConfig[CURRENT_VAULT_VERSION].identityMessage,
-    ]);
+describe("DataVaultService configuration", () => {
+  test("requires an encryption network", () => {
+    expect(
+      () => new DataVaultService({ spaceId, tc: { kv: {} } } as any),
+    ).toThrow(TypeError);
   });
 });
 
@@ -261,7 +141,6 @@ describe("DataVaultService network envelopes", () => {
   test("stores inline envelopes under vault/ without writing keys/", async () => {
     const { vault, store, encryption } = createNetworkVault();
 
-    expect(vault.isUnlocked).toBe(true);
     const put = await vault.put("secrets/API_KEY", { value: "secret" });
     expect(put.ok).toBe(true);
     expect(store.has("vault/secrets/API_KEY")).toBe(true);
@@ -309,15 +188,46 @@ describe("DataVaultService network envelopes", () => {
     });
   });
 
-  test("does not create legacy grant blobs in network mode", async () => {
+  test("reports an entry without a network envelope as an unsupported format", async () => {
+    const { vault, store, encryption } = createNetworkVault();
+    store.set(
+      "vault/old/entry",
+      JSON.stringify({ data: "AQID", metadata: { "x-vault-cipher": "aes-256-gcm" } }),
+    );
+
+    const get = await vault.get("old/entry");
+    expect(get.ok).toBe(false);
+    if (get.ok) return;
+    expect(get.error.code).toBe("UNSUPPORTED_FORMAT");
+    expect(get.error.message).toContain('"old/entry"');
+    expect(get.error.message).toContain("unsupported format");
+
+    const head = await vault.head("old/entry");
+    expect(head.ok).toBe(false);
+    if (head.ok) return;
+    expect(head.error.code).toBe("UNSUPPORTED_FORMAT");
+
+    const read = await vault.readNetworkEncrypted("old/entry");
+    expect(read).toEqual({ status: "corrupt_envelope" });
+
+    expect(encryption.decryptEnvelope).not.toHaveBeenCalled();
+  });
+
+  test("reports a shared entry without a network envelope as an unsupported format", async () => {
     const { vault, store } = createNetworkVault();
+    store.set("vault/old/entry", JSON.stringify({ data: "AQID", metadata: {} }));
+    const { kv: grantorKV } = createNetworkVault();
+    (grantorKV.get as any).mockImplementation(async (key: string) => ({
+      ok: true as const,
+      data: { data: store.get(key) },
+    }));
 
-    const put = await vault.put("secrets/API_KEY", { value: "secret" });
-    expect(put.ok).toBe(true);
-    const grant = await vault.reencrypt("secrets/API_KEY", "did:key:z6MkBackend");
-
-    expect(grant.ok).toBe(false);
-    expect([...store.keys()].some((key) => key.startsWith("grants/"))).toBe(false);
+    const shared = await vault.getShared("did:key:z6MkGrantor", "old/entry", {
+      kv: grantorKV as any,
+    });
+    expect(shared.ok).toBe(false);
+    if (shared.ok) return;
+    expect(shared.error.code).toBe("UNSUPPORTED_FORMAT");
   });
 
 });
@@ -427,20 +337,5 @@ describe("DataVaultService write errors (TC-834)", () => {
     expect(put.error).toMatchObject({ code: "STORAGE_ERROR", meta: { status: 500 } });
     if (put.error.code !== "STORAGE_ERROR") return;
     expect(put.error.cause.cause).toMatchObject({ code: "KV_WRITE_FAILED", service: "kv" });
-  });
-
-  test("a legacy vault refuses ifNoneMatch before any KV call", async () => {
-    const calls: string[] = [];
-    const vault = createVault(calls);
-    const kvPut = mock(async () => ({ ok: true as const, data: undefined }));
-    (vault as any).vaultConfig.tc.kv = { put: kvPut, get: kvPut };
-    expect((await vault.unlock(createSigner(calls))).ok).toBe(true);
-
-    const put = await vault.put("secrets/API_KEY", { value: "secret" }, { ifNoneMatch: "*" });
-
-    expect(put.ok).toBe(false);
-    if (put.ok) return;
-    expect(put.error.code).toBe("STORAGE_ERROR");
-    expect(kvPut).not.toHaveBeenCalled();
   });
 });

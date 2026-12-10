@@ -34,7 +34,6 @@ function makeWasmBindings(): IWasmBindings {
     vault_sha256: mock(() => new Uint8Array(32)),
     vault_encrypt: mock(() => new Uint8Array()),
     vault_decrypt: mock(() => new Uint8Array()),
-    vault_derive_key: mock(() => new Uint8Array()),
     vault_random_bytes: mock(() => new Uint8Array(32)),
     vault_x25519_from_seed: mock(() => ({
       publicKey: new Uint8Array(32),
