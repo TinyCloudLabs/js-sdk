@@ -633,3 +633,78 @@ describe("node retry signals (TC-1413)", () => {
     expect(wrapError(new CLIError("NETWORK_ERROR", "fetch failed", 6))).toMatchObject({ code: "NETWORK_ERROR", exitCode: 6 });
   });
 });
+
+describe("cliErrorFromService: a secrets put on a node without per-secret keys", () => {
+  test("is its own code with its own exit code (11, not the shared node-error 7), with the service's words", () => {
+    const refused = cliErrorFromService({
+      code: "NAMED_KEYS_UNSUPPORTED",
+      message: "ignored: the CLI prints the shared text",
+    });
+    expect(refused).toMatchObject({ code: "NAMED_KEYS_UNSUPPORTED", exitCode: 11 });
+    expect(refused.message).toContain("Nothing was saved.");
+    expect(refused.message).toContain("whoever runs the node needs to upgrade it");
+  });
+});
+
+describe("cliErrorFromService: a secrets put that could not check the node", () => {
+  test("is NAMED_KEYS_CHECK_FAILED with the retry words and the network exit (6)", () => {
+    const refused = cliErrorFromService({
+      code: "NAMED_KEYS_CHECK_FAILED",
+      message: "ignored: the CLI prints the shared text",
+    });
+    expect(refused).toMatchObject({ code: "NAMED_KEYS_CHECK_FAILED", exitCode: 6 });
+    expect(refused.message).toBe("Couldn't reach this TinyCloud node to check that it can save secrets. Nothing was saved. Try again in a moment.");
+  });
+});
+
+describe("lightweight error helpers parity with upstream packages", () => {
+  test("constants and grantable capability rules match @tinycloud/sdk-core, @tinycloud/bootstrap, and @tinycloud/operations", async () => {
+    const sdkCore = await import("@tinycloud/sdk-core");
+    const bootstrap = await import("@tinycloud/bootstrap");
+    const revokedGrant = await import("@tinycloud/operations/revoked-grant");
+    const secretRequest = await import("@tinycloud/operations/secret-request");
+
+    expect(cliErrorFromService({
+      code: sdkCore.NAMED_KEYS_UNSUPPORTED,
+      message: "ignored",
+    }).message).toBe(sdkCore.NAMED_KEYS_UNSUPPORTED_MESSAGE);
+
+    expect(cliErrorFromService({
+      code: sdkCore.NAMED_KEYS_CHECK_FAILED,
+      message: "ignored",
+    }).message).toBe(sdkCore.NAMED_KEYS_CHECK_FAILED_MESSAGE);
+
+    expect(cliErrorFromService({
+      code: "AUTH_DELEGATION_REVOKED",
+      message: "401 - delegation-revoked: bafyabc",
+      status: 401,
+    }).message).toBe(revokedGrant.REVOKED_GRANT_MESSAGE);
+
+    // Every non-wildcard action in CAPABILITY_REGISTRY whose service maps via SERVICE_LONG_TO_SHORT
+    // produces identical validatedCapabilityOf output through handleError JSON metadata.
+    const resourceForService = (serviceShort: string): string => {
+      if (serviceShort === "encryption") return "urn:tinycloud:encryption:did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK:app-net";
+      if (serviceShort === "kv") return "tinycloud:pkh:eip155:1:0xabc:default/kv/path";
+      return `tinycloud:pkh:eip155:1:0xabc:default/${serviceShort}/item`;
+    };
+    for (const entry of bootstrap.CAPABILITY_REGISTRY) {
+      if (entry.urn.endsWith("/*")) continue;
+      const serviceShort = sdkCore.SERVICE_LONG_TO_SHORT[entry.service];
+      if (!serviceShort) continue;
+      const err = new CLIError("PERMISSION_DENIED", "403 - Forbidden", 5, {
+        status: 403,
+        resource: resourceForService(serviceShort),
+        requiredAction: entry.urn,
+      });
+      const expected = sdkCore.validatedCapabilityOf({ meta: err.metadata });
+      const { rendered } = captureHandleError(err);
+      const parsed = JSON.parse(rendered) as { error: { meta?: { resource?: string; requiredAction?: string } } };
+      expect(parsed.error.meta?.resource).toBe(expected?.resource);
+      expect(parsed.error.meta?.requiredAction).toBe(expected?.requiredAction);
+    }
+
+    expect(secretRequest.SECRET_REQUEST_MAX_NAMES).toBe(10);
+    expect(secretRequest.isValidSecretName("MY_SECRET_1")).toBe(true);
+    expect(secretRequest.isValidSecretName("bad-name")).toBe(false);
+  });
+});

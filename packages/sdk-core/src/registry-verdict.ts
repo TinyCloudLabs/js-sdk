@@ -24,7 +24,7 @@
 
 import { ed25519 } from "@noble/curves/ed25519";
 import { bases } from "multiformats/basics";
-import { verifyMessage } from "viem";
+import { verifyMessage } from "./evm";
 import { pkhDid } from "./identity";
 import {
   canonicalLocationPayload,

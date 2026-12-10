@@ -60,7 +60,8 @@ export async function publishRootBearerLink(input: {
         actions: ["tinycloud.kv/get"],
         expiry: link.expiresAt,
         isRevoked: false,
-        allowSubDelegation: true,
+        // The link delegation carries the terminal fact; a viewer never re-delegates it.
+        allowSubDelegation: false,
         createdAt,
         parentCid: input.root.cid,
         authHeader: link.delegation.authorization,

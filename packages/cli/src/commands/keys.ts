@@ -1,14 +1,12 @@
 import { Command } from "commander";
 import { readFile } from "node:fs/promises";
-import { NamedKeyError, createNamedKeyClient, type NamedKeyEnvelope } from "@tinycloud/node-sdk/encryption-keys";
+import type { createNamedKeyClient, NamedKeyEnvelope } from "@tinycloud/node-sdk/encryption-keys";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import { ProfileManager } from "../config/profiles.js";
 import { ExitCode } from "../config/constants.js";
 import { outputJson, withSpinner } from "../output/formatter.js";
 import { CLIError, handleError } from "../output/errors.js";
-import { ensureAuthenticated } from "../lib/sdk.js";
 import type { CLIContext, ProfileConfig } from "../config/types.js";
-import { keyPathInPrefix, namedKeysNetworkId } from "../lib/named-keys.js";
 import { validatePrivateOutput, writePrivateOutput } from "../lib/private-output.js";
 
 async function readStdin(): Promise<Buffer> {
@@ -25,9 +23,14 @@ async function readInput(file: string | undefined): Promise<Buffer> {
 
 type KeysCommand = "ensure" | "encrypt" | "decrypt";
 
+type NamedKeyErrorLike = Error & { code: string; status?: number };
+function isNamedKeyError(error: unknown): error is NamedKeyErrorLike {
+  return error instanceof Error && error.name === "NamedKeyError" && "code" in error && typeof (error as { code: unknown }).code === "string";
+}
+
 /** Map a named-key client failure onto the CLI's error codes, exit codes and one-line messages. */
 function cliErrorFromNamedKey(error: unknown, command: KeysCommand, path: string): unknown {
-  if (!(error instanceof NamedKeyError)) return error;
+  if (!isNamedKeyError(error)) return error;
   switch (error.code) {
     case "NAMED_KEYS_UNSUPPORTED":
       return new CLIError("NAMED_KEYS_UNAVAILABLE", "This node doesn't support named keys.", ExitCode.NODE_ERROR);
@@ -65,7 +68,7 @@ async function withNetworkSetup<T>(node: { ensureEncryptionNetwork(): Promise<un
   try {
     return await call();
   } catch (error) {
-    if (!(error instanceof NamedKeyError) || error.code !== "NETWORK_NOT_FOUND") throw error;
+    if (!isNamedKeyError(error) || error.code !== "NETWORK_NOT_FOUND") throw error;
     await node.ensureEncryptionNetwork();
     return call();
   }
@@ -85,7 +88,8 @@ async function grantedPrefix(deps: KeysCommandDeps, profileName: string): Promis
   return keys.prefix;
 }
 
-function assertInGrantedPrefix(prefix: string, path: string, profileName: string): void {
+async function assertInGrantedPrefix(prefix: string, path: string, profileName: string): Promise<void> {
+  const { keyPathInPrefix } = await import("../lib/named-keys.js");
   if (!keyPathInPrefix(prefix, path)) {
     throw new CLIError(
       "KEY_OUTSIDE_GRANTED_PREFIX",
@@ -113,17 +117,28 @@ function parseEnvelope(bytes: Buffer): NamedKeyEnvelope {
 export interface KeysCommandDeps {
   resolveContext(options: Record<string, unknown>): Promise<CLIContext>;
   getProfile(name: string): Promise<ProfileConfig>;
-  authenticate(ctx: CLIContext): Promise<Awaited<ReturnType<typeof ensureAuthenticated>>>;
+  authenticate(ctx: CLIContext): Promise<Awaited<ReturnType<typeof import("../lib/sdk.js").ensureAuthenticated>>>;
   createClient: typeof createNamedKeyClient;
   outputJson(payload: unknown): void;
   handleError(error: unknown): void | Promise<void>;
 }
 
+let loadedCreateClient: typeof createNamedKeyClient | undefined;
 const defaultDeps: KeysCommandDeps = {
   resolveContext: (options) => ProfileManager.resolveContext(options),
   getProfile: (name) => ProfileManager.getProfile(name),
-  authenticate: (ctx) => ensureAuthenticated(ctx),
-  createClient: createNamedKeyClient,
+  authenticate: async (ctx) => {
+    const [{ ensureAuthenticated }, { createNamedKeyClient: create }] = await Promise.all([
+      import("../lib/sdk.js"),
+      import("@tinycloud/node-sdk/encryption-keys"),
+    ]);
+    loadedCreateClient ??= create;
+    return ensureAuthenticated(ctx);
+  },
+  createClient: (node) => {
+    if (!loadedCreateClient) throw new Error("Named key client must be loaded via authenticate()");
+    return loadedCreateClient(node);
+  },
   outputJson,
   handleError,
 };
@@ -138,7 +153,7 @@ export function registerKeysCommand(program: Command, deps: KeysCommandDeps = de
     .action(async (path: string, _options, cmd) => {
       try {
         const ctx = await deps.resolveContext(cmd.optsWithGlobals());
-        assertInGrantedPrefix(await grantedPrefix(deps, ctx.profile), path, ctx.profile);
+        await assertInGrantedPrefix(await grantedPrefix(deps, ctx.profile), path, ctx.profile);
         const node = await deps.authenticate(ctx);
         const client = deps.createClient(node);
         const descriptor = await withSpinner(`Getting or creating key ${path}…`, () => withNetworkSetup(node, () => client.ensureKey(path))).catch((error) => {
@@ -158,7 +173,7 @@ export function registerKeysCommand(program: Command, deps: KeysCommandDeps = de
     .action(async (path: string, options, cmd) => {
       try {
         const ctx = await deps.resolveContext(cmd.optsWithGlobals());
-        assertInGrantedPrefix(await grantedPrefix(deps, ctx.profile), path, ctx.profile);
+        await assertInGrantedPrefix(await grantedPrefix(deps, ctx.profile), path, ctx.profile);
         if (options.out) await validatePrivateOutput(options.out, "--out");
         const plaintext = await readInput(options.in);
         const node = await deps.authenticate(ctx);
@@ -189,8 +204,9 @@ export function registerKeysCommand(program: Command, deps: KeysCommandDeps = de
         const prefix = await grantedPrefix(deps, ctx.profile);
         if (options.out) await validatePrivateOutput(options.out, "--out");
         const envelope = parseEnvelope(await readInput(options.in));
-        assertInGrantedPrefix(prefix, envelope.keyPath, ctx.profile);
+        await assertInGrantedPrefix(prefix, envelope.keyPath, ctx.profile);
         const profile = await deps.getProfile(ctx.profile);
+        const { namedKeysNetworkId } = await import("../lib/named-keys.js");
         if (profile.ownerDid !== undefined && envelope.networkId !== namedKeysNetworkId(profile.ownerDid)) {
           throw new CLIError(
             "KEY_OUTSIDE_GRANTED_PREFIX",

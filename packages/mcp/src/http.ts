@@ -11,16 +11,24 @@ import {
   type AuthInfo,
   type OAuthMetadata,
 } from "@modelcontextprotocol/server";
-import { RUNTIME_DELEGATION_REJECTIONS } from "@tinycloud/node-sdk";
 
 import { WEBMCP_SCRIPT_PATH, agentDiscoveryRoutes } from "./agent-discovery.js";
 import { createOpenKeyTokenVerifier } from "./oauth.js";
 import { createTokenStatusChecker, type TokenStatusChecker, type TokenStatusConfig } from "./token-status.js";
+import {
+  createRateLimits,
+  rateLimitedToolResult,
+  refuseAddress,
+  refundAddress,
+  refuseAuthenticated,
+  refuseTool,
+  type RateLimitConfig,
+  type RateLimits,
+} from "./rate-limit.js";
 import { logToolCall } from "./logging.js";
 import {
-  ApprovalOwnerMismatchError,
+  ApprovalLinkUnavailableError,
   ApprovalRequestError,
-  ApprovalStageError,
   NativeGrantValidationError,
   RemoteTenantStore,
   type RemoteStoreConfig,
@@ -40,6 +48,8 @@ import {
 } from "./native-auth.js";
 import { MCP_SERVER_NAME } from "./server.js";
 import { createJsonSchemaValidator, registerTinyCloudTools } from "./tools.js";
+import { ERASE_PATH, createEraseHandler, type EraseSurface } from "./erase-account.js";
+import { TenantFencedError, tenantFence } from "./tenant-fence.js";
 import type { McpOperationInvocation } from "./tools.js";
 import { MCP_VERSION } from "./version.js";
 
@@ -58,6 +68,16 @@ export interface HostedMcpConfig extends RemoteStoreConfig {
    * signed token claims are checked.
    */
   readonly introspection?: Omit<TokenStatusConfig, "resourceUrl">;
+  /**
+   * Rate limits for the public connector. Omit to turn limiting off (the default); see `rate-limit.ts`.
+   * State is in memory and per process.
+   */
+  readonly rateLimit?: RateLimitConfig;
+  /**
+   * OpenSSH `ssh-ed25519` public key of the one operator who may erase an account's connector data
+   * (`TC_MCP_ERASE_OPERATOR_KEY`). Omit and the erase endpoint does not exist. See `erase-account.ts`.
+   */
+  readonly eraseOperatorPublicKey?: string;
 }
 
 export interface HostedMcpApp {
@@ -91,8 +111,10 @@ export function createHostedMcpApp(config: HostedMcpConfig): HostedMcpApp {
     config.introspection === undefined
       ? undefined
       : createTokenStatusChecker({ ...config.introspection, resourceUrl: resource.toString() });
-  const hosted = createHostedSurface(config, resourceUrl, "hosted", statusFor(resourceUrl));
+  const limits = config.rateLimit === undefined ? undefined : createRateLimits(config.rateLimit);
+  const hosted = createHostedSurface(config, resourceUrl, "hosted", statusFor(resourceUrl), false, limits);
   const surfaces = [hosted];
+  const restrictedStores: EraseSurface[] = [];
   const restrictedByPath = new Map<string, HostedMcpApp>();
   for (const prefix of RESTRICTED_ADDRESS_PREFIXES) {
     const restrictedUrl = new URL(`./${prefix}/mcp`, resourceUrl);
@@ -102,23 +124,48 @@ export function createHostedMcpApp(config: HostedMcpConfig): HostedMcpApp {
       nativeServiceCredential: undefined,
       stateDir: join(config.stateDir, prefix),
       approvalPath: connectUrl.pathname,
-    }, restrictedUrl, "public", statusFor(restrictedUrl), ANNOTATION_TITLE_PREFIXES.has(prefix));
+      requesterLabel: prefix,
+    }, restrictedUrl, "public", statusFor(restrictedUrl), ANNOTATION_TITLE_PREFIXES.has(prefix), limits);
     surfaces.push(restricted);
+    restrictedStores.push({ label: prefix, store: restricted.store });
     for (const owned of [
       restrictedUrl,
       connectUrl,
-      new URL("./connect/callback", restrictedUrl),
       new URL(getOAuthProtectedResourceMetadataUrl(restrictedUrl)),
     ]) {
       restrictedByPath.set(owned.pathname, restricted);
     }
   }
+  const eraseHandler = config.eraseOperatorPublicKey === undefined ? undefined : createEraseHandler({
+    operatorPublicKey: config.eraseOperatorPublicKey,
+    origin: resourceUrl.origin,
+    stateDir: config.stateDir,
+    stateSecret: config.stateSecret,
+    surfaces: [
+      { label: "root", store: hosted.store },
+      ...restrictedStores,
+    ],
+    nativeStore: hosted.store,
+    fence: tenantFence,
+  });
   return {
-    fetch: (request) => (restrictedByPath.get(new URL(request.url).pathname) ?? hosted).fetch(request),
+    fetch: (request) => {
+      const path = new URL(request.url).pathname;
+      if (eraseHandler !== undefined && path === ERASE_PATH) {
+        return Promise.resolve(hostHeaderValidationResponse(request, [resourceUrl.hostname])).then(
+          (refused) => refused ?? eraseHandler(request),
+        );
+      }
+      return (restrictedByPath.get(path) ?? hosted).fetch(request);
+    },
     close: async () => {
       await Promise.all(surfaces.map((surface) => surface.close()));
     },
   };
+}
+
+interface HostedSurface extends HostedMcpApp {
+  readonly store: RemoteTenantStore;
 }
 
 function createHostedSurface(
@@ -127,9 +174,9 @@ function createHostedSurface(
   surface: "hosted" | "public",
   tokenStatus: TokenStatusChecker | undefined,
   annotationTitles = false,
-): HostedMcpApp {
+  limits: RateLimits | undefined = undefined,
+): HostedSurface {
   const connectPath = config.approvalPath ?? "/connect";
-  const callbackPath = `${connectPath}/callback`;
   const issuer = String(config.oauthMetadata.issuer);
   const jwksUri = String(config.oauthMetadata.jwks_uri);
   const verifier = createOpenKeyTokenVerifier({
@@ -184,12 +231,19 @@ function createHostedSurface(
       beforeOperation: nativeOwner === undefined
         ? () => store.validateTenant(subject, ownerDids)
         : () => store.assertNativeGrantActive(nativeOwner),
+      ...(nativeOwner === undefined ? {} : {
+        dropRefusedGrant: (result: unknown) => store.dropRefusedNativeGrant(nativeOwner, result),
+      }),
+      ...(nativeOwner === undefined && limits !== undefined ? {
+        rateLimit: (tool: { readonly name: string; readonly destructive: boolean }) =>
+          refuseTool(limits, subject, tool.name, tool.destructive),
+      } : {}),
       ...(nativeOwner === undefined ? {
-        transformOperationResult: (result: unknown, invocation: McpOperationInvocation) =>
-          store.decorateAuthorityResult(subject, ownerDids, result, invocation),
+        transformOperationResult: (result: unknown, invocation: McpOperationInvocation, acceptedNodeInvocation: boolean) =>
+          store.decorateAuthorityResult(subject, ownerDids, result, invocation, acceptedNodeInvocation),
       } : {}),
     }, validator);
-    if (nativeOwner === undefined) registerConnectTool(server, validator, store, identity, surface, annotationTitles);
+    if (nativeOwner === undefined) registerConnectTool(server, validator, store, identity, surface, annotationTitles, limits);
     return server;
   }, {
     legacy: "stateless",
@@ -209,6 +263,7 @@ function createHostedSurface(
   const allowedHosts = [resourceUrl.hostname];
 
   return {
+    store,
     async fetch(request: Request): Promise<Response> {
       const url = new URL(request.url);
       if (url.pathname !== "/healthz") {
@@ -418,19 +473,28 @@ function createHostedSurface(
           ? json({ ok: true })
           : methodNotAllowed("GET");
       }
+      if (limits !== undefined && url.pathname === connectPath) {
+        const blocked = refuseAddress(limits, request, "approval");
+        if (blocked !== undefined) return blocked;
+      }
       if (url.pathname === connectPath) {
         if (request.method !== "GET") return methodNotAllowed("GET");
         try {
-          const destination = await store.approvalRedirect(requiredState(url));
+          const destination = await store.approvalLink(requiredState(url));
           return Response.redirect(destination, 302);
         } catch (error) {
-          const reason = error instanceof ApprovalRequestError ? error.detail : "unknown";
+          const unavailable = error instanceof ApprovalLinkUnavailableError;
+          const reason = error instanceof ApprovalRequestError
+            ? error.detail
+            : unavailable ? "openkey_unavailable" : "unknown";
           writeDiagnostic(`connect rejected: reason=${reason} path=${connectPath}`);
           if (request.headers.get("accept")?.includes("text/html")) {
             return new Response(
-              "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>TinyCloud approval unavailable</title><main><h1>This approval link is unavailable</h1><p>It may have expired or already been used. Go back to the assistant that sent it and ask it to connect TinyCloud again.</p><p>If you declined access, no further approval is required. Never paste passwords, codes or approval links into support messages.</p></main></html>",
+              unavailable
+                ? "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>TinyCloud approval unavailable</title><main><h1>The approval page could not be opened</h1><p>TinyCloud could not reach the approval service. Wait a minute, then open this link again.</p><p>Never paste passwords, codes or approval links into support messages.</p></main></html>"
+                : "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>TinyCloud approval unavailable</title><main><h1>This approval link is unavailable</h1><p>It may have expired or already been used. Go back to the assistant that sent it and ask it to connect TinyCloud again.</p><p>If you declined access, no further approval is required. Never paste passwords, codes or approval links into support messages.</p></main></html>",
               {
-                status: 400,
+                status: unavailable ? 503 : 400,
                 headers: {
                   "content-type": "text/html; charset=utf-8",
                   "cache-control": "no-store",
@@ -442,45 +506,9 @@ function createHostedSurface(
               },
             );
           }
-          return json({ error: "The approval link is invalid or expired." }, 400);
-        }
-      }
-      if (url.pathname === callbackPath) {
-        if (request.method === "OPTIONS") return callbackCors(new Response(null, { status: 204 }), config.openkeyHost);
-        if (request.method !== "POST") return methodNotAllowed("POST");
-        const originFailure = validateCallbackOrigin(request, config.openkeyHost);
-        if (originFailure !== undefined) return callbackCors(originFailure, config.openkeyHost);
-        try {
-          await store.completeApproval(requiredState(url), request);
-          return callbackCors(json({ success: true }), config.openkeyHost);
-        } catch (error) {
-          // Only fixed server-authored text reaches OpenKey; callback input is never echoed.
-          if (error instanceof ApprovalOwnerMismatchError) {
-            return callbackCors(json({ error: error.message, code: "approval_owner_mismatch" }, 403), config.openkeyHost);
-          }
-          // Stage, code, reason and detail are identifiers, never callback, delegation or node text.
-          const stage = error instanceof ApprovalStageError ? error.stage : "unknown";
-          const code = error instanceof ApprovalStageError && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code)
-            ? error.code
-            : "UNKNOWN";
-          const reason = !(error instanceof ApprovalStageError) || error.reason === undefined
-            ? undefined
-            : RUNTIME_DELEGATION_REJECTIONS.find((known) => known === error.reason) ?? "unknown";
-          // Only the server log says which state, tenant or body check failed;
-          // the response stays uniform so a caller cannot probe a state.
-          const detail = error instanceof ApprovalRequestError ? error.detail : "none";
-          writeDiagnostic(
-            `connect callback rejected: stage=${stage} code=${code}${reason === undefined ? "" : ` reason=${reason}`} detail=${detail}`,
-          );
-          return callbackCors(
-            json({
-              error: stage,
-              code,
-              ...(reason === undefined ? {} : { reason }),
-              message: "TinyCloud could not accept this delegation.",
-            }, 400),
-            config.openkeyHost,
-          );
+          return unavailable
+            ? json({ error: "The approval service is unavailable. Wait a minute, then open the link again." }, 503)
+            : json({ error: "The approval link is invalid or expired." }, 400);
         }
       }
       if (url.pathname === "/native/grant" && surface === "hosted") {
@@ -548,21 +576,49 @@ function createHostedSurface(
                 : NATIVE_GRANT_REJECTED;
           return json({ error: code }, status);
         }
-        return handler.fetch(request, {
+        return withTenantLease(grant.stateRoot, () => handler.fetch(request, {
           authInfo: {
             token: "native-service",
             clientId: "tinycloud-native",
             scopes: [],
             extra: { nativeOwnerDid: grant.ownerDid },
           } as AuthInfo,
-        });
+        }));
       }
       if (url.pathname !== resourceUrl.pathname) return json({ error: "Not found" }, 404);
       if (request.method === "OPTIONS") return mcpCors(new Response(null, { status: 204 }), request);
+      // Bearer tokens the server must reject cost an OpenKey lookup, so they spend the address's budget. The call is
+      // charged BEFORE the lookup and given back for a token that proves valid: a check-then-charge would let any
+      // number of concurrent bad tokens through before the first one is counted. A request with no token is a cheap
+      // discovery 401 and does not spend: every ChatGPT user shares OpenAI's addresses.
+      const presented = request.headers.has("authorization");
+      if (limits !== undefined && presented) {
+        const blocked = refuseAddress(limits, request, "bad-token");
+        if (blocked !== undefined) return mcpCors(blocked, request);
+      }
       const auth = await authenticate(request);
-      return mcpCors(auth instanceof Response ? auth : await handler.fetch(request, { authInfo: auth }), request);
+      // A valid token is given back its charge, and so is a 5xx: the server failed (OpenKey introspection is
+      // unavailable), which is not evidence of a bad token.
+      if (limits !== undefined && presented && (!(auth instanceof Response) || auth.status >= 500)) {
+        refundAddress(limits, request, "bad-token");
+      }
+      if (limits !== undefined && !(auth instanceof Response)) {
+        const blocked = refuseAuthenticated(limits, auth.clientId, auth.extra?.subject);
+        if (blocked !== undefined) return mcpCors(blocked, request);
+      }
+      const subject = auth instanceof Response ? undefined : auth.extra?.subject;
+      const response = auth instanceof Response
+        ? auth
+        : await withTenantLease(
+          typeof subject === "string" ? store.tenantStateRoot(subject) : undefined,
+          () => handler.fetch(request, { authInfo: auth }),
+        );
+      return mcpCors(response, request);
     },
-    close: () => handler.close(),
+    close: async () => {
+      await store.close();
+      await handler.close();
+    },
   };
 }
 
@@ -573,6 +629,7 @@ function registerConnectTool(
   identity: OAuthIdentity,
   surface: "hosted" | "public",
   annotationTitles: boolean,
+  limits: RateLimits | undefined,
 ): void {
   const title = "Connect TinyCloud";
   const inputSchema = fromJsonSchema({ type: "object", properties: {}, additionalProperties: false }, validator);
@@ -583,6 +640,7 @@ function registerConnectTool(
       ...(surface === "hosted" ? { sessionDid: { type: "string" } } : {}),
       approvalUrl: { type: "string", format: "uri" },
       expiresAt: { type: "string", format: "date-time" },
+      finishing: { type: "boolean" },
     },
     required: surface === "hosted" ? ["connected", "sessionDid"] : ["connected"],
     additionalProperties: false,
@@ -607,21 +665,33 @@ function registerConnectTool(
       let code = "INTERNAL_ERROR";
       let text: string;
       try {
+        const refused = limits === undefined ? undefined : refuseTool(limits, identity.subject, "tinycloud_connect", false);
+        if (refused !== undefined) {
+          code = "rate_limited";
+          return rateLimitedToolResult(refused) as never;
+        }
         const status = await store.connectStatus(identity.subject, identity.ownerDids);
         if (status.connected) {
           code = "ok";
           text = "TinyCloud is connected.";
+        } else if (status.finishing === true) {
+          code = "approval_finishing";
+          text = status.approvalReceived === true
+            ? "TinyCloud has your approval and is still finishing setup with the node. Call this tool again in a few seconds; do not open another link."
+            : "TinyCloud is still confirming the session. Call tinycloud_connect again in a few seconds; do not open another link.";
         } else if (status.approvalUrl === undefined) {
           code = "unavailable";
           text = "TinyCloud is unavailable. Call this tool again shortly.";
         } else {
           code = "authority_required";
-          text = `TinyCloud approval is required. Open ${status.approvalUrl}, then call this tool again. This link expires at ${status.expiresAt}.`;
+          text = `TinyCloud approval is required. Open ${status.approvalUrl}, then call this tool again. If the owner has already approved, wait a few seconds and call this tool again with the same link; a new one is not needed. This link expires at ${status.expiresAt}.`;
         }
-        const visibleStatus = surface === "hosted" ? status : {
+        const { approvalReceived: _cause, ...hostedStatus } = status;
+        const visibleStatus = surface === "hosted" ? hostedStatus : {
           connected: status.connected,
           ...(status.approvalUrl === undefined ? {} : { approvalUrl: status.approvalUrl }),
           ...(status.expiresAt === undefined ? {} : { expiresAt: status.expiresAt }),
+          ...(status.finishing === undefined ? {} : { finishing: status.finishing }),
         };
         return {
           content: [{ type: "text" as const, text }],
@@ -691,22 +761,6 @@ function mcpCors(response: Response, request: Request): Response {
     if (request.method === "OPTIONS") headers.set("access-control-allow-headers", MCP_CORS_ALLOWED_HEADERS);
   }
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
-}
-
-function validateCallbackOrigin(request: Request, openkeyHost: string): Response | undefined {
-  const origin = request.headers.get("origin");
-  return origin === null || origin === new URL(openkeyHost).origin
-    ? undefined
-    : json({ error: "Origin is not allowed." }, 403);
-}
-
-function callbackCors(response: Response, openkeyHost: string): Response {
-  const headers = new Headers(response.headers);
-  headers.set("access-control-allow-origin", new URL(openkeyHost).origin);
-  headers.set("access-control-allow-methods", "POST, OPTIONS");
-  headers.set("access-control-allow-headers", "content-type");
-  headers.set("vary", "Origin");
-  return new Response(response.body, { status: response.status, headers });
 }
 
 async function readBoundedBodyText(request: Request, maxBytes: number): Promise<string | undefined> {
@@ -797,4 +851,52 @@ function methodNotAllowed(allow: string): Response {
 
 function writeDiagnostic(message: string): void {
   process.stderr.write(`[tinycloud-mcp-http] ${message}\n`);
+}
+
+/**
+ * Run an authenticated request as a tenant-fenced scope that lasts until its response body ends, so an account
+ * erase waits for it, and a request that arrives while the tenant is being erased is turned away to retry.
+ */
+async function withTenantLease(root: string | undefined, run: () => Promise<Response>): Promise<Response> {
+  const lease = tenantFence.open();
+  let handedOver = false;
+  try {
+    return await lease.run(async () => {
+      if (root !== undefined) {
+        try {
+          tenantFence.touch(root);
+        } catch (error) {
+          if (error instanceof TenantFencedError) return json({ error: "This account is being erased. Try again shortly." }, 503);
+          throw error;
+        }
+      }
+      const response = await run();
+      if (response.body === null) return response;
+      handedOver = true;
+      const reader = response.body.getReader();
+      const body = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          try {
+            const { done, value } = await reader.read();
+            if (done) {
+              controller.close();
+              lease.close();
+            } else {
+              controller.enqueue(value);
+            }
+          } catch (error) {
+            controller.error(error);
+            lease.close();
+          }
+        },
+        async cancel(reason) {
+          lease.close();
+          await reader.cancel(reason);
+        },
+      });
+      return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+    });
+  } finally {
+    if (!handedOver) lease.close();
+  }
 }

@@ -8,7 +8,7 @@ import { additionalDelegationsPath, profilePath } from "@tinycloud/operations/st
 import { buildShareInvitationApprovalSpec, checkApprovalResultBinding, createApprovalRequest, DEFAULT_LINKS_API_ORIGIN, signerFromJwk, type ApprovalRenewal, type Ed25519PrivateJwk, type LinkRecord, type OpenKeyApprovalRequestV1, type ShareInvitationApprovalContext } from "@tinycloud/share-envelope/links";
 import { principalDidEquals, type AuthDelegationArtifact, type AuthRequestArtifact, type PermissionEntry } from "@tinycloud/node-sdk";
 import { canonicalizeRecapCaveats, parseSignedCompactUcanAttenuation } from "@tinycloud/sdk-core";
-import { admitOwnerRenewalLease, RENEWAL_LEASE_ORIGINAL_EXPIRED } from "@tinycloud/sdk-core/delegations/renewal";
+import { admitOwnerRenewalLease, RENEWAL_LEASE_ORIGINAL_EXPIRED, RENEWAL_RENEWER_CHANGED } from "@tinycloud/sdk-core/delegations/renewal";
 import { RENEWAL_ADMISSION_LEAD_MS, verifyOwnerRenewalLease } from "@tinycloud/sdk-core/delegations/renewal-receipt";
 import { ProfileManager } from "../config/profiles.js";
 import { readJson, writeJsonDurable, syncAuthCredentialFiles } from "../config/storage.js";
@@ -24,6 +24,7 @@ import { decryptRelayResult, relayPublicJwkOf } from "./device-auth.js";
 import { canonicalJson, parseRequestedExpiry, sameLoginSpace, verifyScopedLogin } from "./scoped-login.js";
 import { APPROVAL_POLL_INTERVAL_MS, approvalLimitMs, approvalPendingError, approvalRequestTimeoutMs, firstCheckTimeoutMs, type ApprovalWait } from "./approval-wait.js";
 import { verifyInvitationGrant, type VerifiedInvitationGrant } from "./invitation-key-grant.js";
+import { safeRerunPhrase } from "./next-line.js";
 
 interface PendingApproval {
   version: 1;
@@ -65,6 +66,12 @@ const renewals = new WeakMap<object, ApprovalRenewal>();
 /** The verified renewal lease an approval result carried for this delegation, if it carried one. */
 export function approvalRenewalOf(delegation: object): ApprovalRenewal | undefined {
   return renewals.get(delegation);
+}
+
+/** The owner's answer to the lease this delegation's request asked for; undefined when the request asked for none. */
+export function approvalRenewalChoiceOf(delegation: object): "leased" | "finite" | undefined {
+  if (!acquisitions.get(delegation)?.request.renewal) return undefined;
+  return renewals.has(delegation) ? "leased" : "finite";
 }
 
 /** Remote results require the durable login commit before their delivery can be acknowledged. */
@@ -205,7 +212,7 @@ function configuredOrigin(value: string, label: string): string {
   }
   return url.origin;
 }
-function grantLifetimeSeconds(expiry: AuthFlowOptions["expiry"]): number {
+export function grantLifetimeSeconds(expiry: AuthFlowOptions["expiry"]): number {
   const durationMs = typeof expiry === "string" && /^\d+s$/.test(expiry)
     ? Number(expiry.slice(0, -1)) * 1000
     : parseRequestedExpiry(expiry ?? "7d").durationMs;
@@ -304,23 +311,42 @@ async function post(entry: PendingApproval, action: "discover" | "fetch" | "ack"
   });
 }
 async function throwRemoteError(profile: string, entry: PendingApproval, response: Response, action: "discover" | "fetch"): Promise<never> {
-  const body = await response.clone().json().catch(() => null) as { code?: unknown } | null;
+  const body = await response.clone().json().catch(() => null) as { code?: unknown; status?: unknown } | null;
   const code = typeof body?.code === "string" ? body.code : "";
-  if (code === "expired_request") {
+  if (code === "expired_request" && body?.status === "denied") {
+    // OpenKey answers a declined request like an expired one (HTTP 410 `expired_request`, openkey apps/api/src/services/approval-results.ts:86-91) and adds `status: "denied"`.
     await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
-    throw new CLIError("APPROVAL_REQUEST_EXPIRED", "This approval request expired before it was approved. Start a new request.", ExitCode.AUTH_REQUIRED);
+    throw new CLIError(
+      "APPROVAL_REQUEST_DECLINED",
+      `The owner declined the OpenKey approval request for profile "${profile}". Nothing was shared and no session was saved.`,
+      ExitCode.PERMISSION_DENIED,
+      { hint: `If the owner changes their mind, run ${safeRerunPhrase()} to create a new approval link.` },
+    );
+  }
+  if (code === "expired_request") {
+    throw await expiredRequest(profile, entry, true);
   }
   if (code === "expired_result") {
     await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
-    throw new CLIError("APPROVAL_RESULT_EXPIRED", "The approved result expired before it was saved. Start a new request.", ExitCode.AUTH_REQUIRED);
+    throw new CLIError(
+      "APPROVAL_RESULT_EXPIRED",
+      `The approved OpenKey result for profile "${profile}" expired before it was saved and has been cleared.`,
+      ExitCode.AUTH_REQUIRED,
+      { hint: `Run ${safeRerunPhrase()} to request a fresh approval.` },
+    );
   }
   if (code === "acknowledged") {
     throw new CLIError("APPROVAL_RESULT_ACKNOWLEDGED", "OpenKey has acknowledged this result; its local commit may already be complete.", ExitCode.PENDING);
   }
   if (code === "not_found") {
     await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
-    throw new CLIError(action === "discover" ? "APPROVAL_REQUEST_NOT_FOUND" : "APPROVAL_RESULT_NOT_FOUND",
-      action === "discover" ? "OpenKey cannot find this approval request." : "OpenKey cannot find this approval result.", ExitCode.AUTH_REQUIRED);
+    const noun = action === "discover" ? "request" : "result";
+    throw new CLIError(
+      action === "discover" ? "APPROVAL_REQUEST_NOT_FOUND" : "APPROVAL_RESULT_NOT_FOUND",
+      `The previous OpenKey approval ${noun} for profile "${profile}" is no longer on OpenKey (expired or cleaned up) and has been cleared.`,
+      ExitCode.AUTH_REQUIRED,
+      { hint: `Run ${safeRerunPhrase()} to create a new approval link.` },
+    );
   }
   if (code === "ack_conflict") throw invalid("OpenKey rejected a conflicting approval ACK intent.");
   if (code === "request_binding" || code === "invalid_proof") {
@@ -426,8 +452,8 @@ async function admitApprovedRenewal(host: string, entry: PendingApproval, verifi
     if (error instanceof Error && "code" in error && error.code === RENEWAL_LEASE_ORIGINAL_EXPIRED) {
       throw new CLIError("AUTH_EXPIRED", "The approved session has expired. No session was saved.", ExitCode.AUTH_REQUIRED);
     }
-    // admitOwnerRenewalLease raises this when the host no longer advertises the identity the lease was issued to.
-    if (error instanceof Error && error.message === "Renewal node identity changed") {
+    // The host no longer advertises the renewer identity the lease was issued to.
+    if (error instanceof Error && "code" in error && error.code === RENEWAL_RENEWER_CHANGED) {
       throw refused("This renewal names a different TinyCloud node than the one you signed in to, so it wasn't turned on. Sign in again for a new approval.");
     }
     throw Object.assign(new CLIError("NETWORK_ERROR", "The TinyCloud node didn't accept this session's renewal. Your approval is saved, so run the same command again.",
@@ -480,9 +506,22 @@ async function showApprovalLink(options: AuthFlowOptions, entry: PendingApproval
  * passed, and the next run makes a new request. `drop: false` leaves it in place for a run that may still ask OpenKey.
  */
 async function expiredRequest(profile: string, entry: PendingApproval, drop: boolean): Promise<CLIError> {
-  if (drop) await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
-  return new CLIError("APPROVAL_REQUEST_EXPIRED",
-    "This approval request expired before it was approved. Run the command again: the next run makes a new request with a new link.", ExitCode.AUTH_REQUIRED);
+  const rerun = safeRerunPhrase();
+  if (drop) {
+    await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
+    return new CLIError(
+      "APPROVAL_REQUEST_EXPIRED",
+      `The previous OpenKey approval link for profile "${profile}" expired before it was approved and has been cleared; the next run makes a new request.`,
+      ExitCode.AUTH_REQUIRED,
+      { hint: `Run ${rerun} to create a new approval link.` },
+    );
+  }
+  return new CLIError(
+    "APPROVAL_REQUEST_EXPIRED",
+    `The previous OpenKey approval link for profile "${profile}" passed its expiry and OpenKey could not be reached to confirm whether it was approved.`,
+    ExitCode.AUTH_REQUIRED,
+    { hint: `Run ${rerun} to check once more or start a new link once OpenKey confirms expiry.` },
+  );
 }
 
 /** OpenKey's answer to a discover for a request past its expiry: HTTP 400 invalid_request ("invalid or expired"), not expired_request. */
@@ -556,9 +595,14 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
   const spec = context
     ? buildShareInvitationApprovalSpec({ targetDid: signer.did, targetPublicJwk, nodeOrigin: options.host, context, now: Date.now() })
     : { issuer: signer.did, requestVersion: 1 as const, targetDid: signer.did,
-      targetPublicJwk, nodeOrigin: options.host, permissions: options.permissions as OpenKeyApprovalRequestV1["permissions"],
+      targetPublicJwk, nodeOrigin: options.host,
+      // `skipPrefix` tells the local SDK not to prefix a path; the signed request is strict and its paths are final.
+      permissions: options.permissions!.map(({ skipPrefix: _skipPrefix, ...entry }) => entry) as OpenKeyApprovalRequestV1["permissions"],
       ...(options.reason ? { reason: options.reason } : {}), grantLifetimeSeconds: grantLifetimeSeconds(options.expiry),
-      ...(options.renewalLeaseSeconds === undefined ? {} : { renewal: { version: 1 as const, leaseLifetimeSeconds: options.renewalLeaseSeconds } }) };
+      ...(options.renewalLeaseSeconds === undefined ? {} : {
+        renewal: { version: 1 as const, leaseLifetimeSeconds: options.renewalLeaseSeconds },
+        ...(options.renewalPurpose === undefined ? {} : { purpose: options.renewalPurpose }),
+      }) };
   if (options.commandIntent !== undefined && !/^auth-grant:[0-9a-f]{64}$/.test(options.commandIntent)) {
     throw invalid("Invalid approval command intent.");
   }
@@ -599,9 +643,9 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
   // OpenKey is asked once, and if it confirms the request expired unapproved the entry is dropped and a new request is made
   // in this run. Any other answer (an approved result, still open, no answer) takes the normal path below.
   const clock = approvalWait?.now ?? Date.now;
-  let linkWithheld = false;
+  let locallyExpired = false;
   if (entry && !entry.resultRef && !entry.resultEnvelope && clock() >= Date.parse(entry.requestExpiresAt)) {
-    linkWithheld = true;
+    locallyExpired = true;
     if (lapsedPastRetention(entry, clock())) {
       if (approvalWait) throw await expiredRequest(profile, entry, true);
       if (await openKeySaysExpired(entry, signingKey)) {
@@ -609,7 +653,7 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
         await updatePending(profile, (items) => items.filter((item) => item.requestId !== staleRequestId));
         entry = undefined;
         isNewRequest = true;
-        linkWithheld = false;
+        locallyExpired = false;
       }
     }
   }
@@ -628,10 +672,15 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
       ...(options.commandIntent === undefined ? {} : { commandIntent: options.commandIntent }) };
     await updatePending(profile, (items) => [...items, entry!]);
   }
+  let linkWithheld = false;
   if (!entry.resultRef && !entry.resultEnvelope) {
-    if (!linkWithheld) await showApprovalLink(options, entry);
-    // No link: the saved one is past its expiry. Say what the wait is, without a link nobody can approve.
-    else if (!options.onApprovalRequest) console.error("Checking the saved request with OpenKey...");
+    if (isNewRequest) {
+      await showApprovalLink(options, entry);
+    } else {
+      // Confirm a resumed request is still open (HTTP 202) before printing its link on stderr.
+      linkWithheld = true;
+      if (locallyExpired && !options.onApprovalRequest) console.error("Checking the saved request with OpenKey...");
+    }
     // A new link cannot be approved yet. With a deadline, hand it to the caller at once so it can be sent.
     if (isNewRequest && approvalWait) throw pendingApproval(entry, approvalWait, true);
   }

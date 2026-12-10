@@ -1,9 +1,6 @@
 import { Command } from "commander";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
-import {
-  NodeWasmBindings,
-  type PermissionEntry,
-} from "@tinycloud/node-sdk";
+import type { NodeWasmBindings, PermissionEntry } from "@tinycloud/node-sdk";
 import { ProfileManager } from "../config/profiles.js";
 import {
   resolveProfileOperatorType,
@@ -18,7 +15,7 @@ import {
   loadAdditionalDelegations,
   permissionsFromDelegation,
   type StoredAdditionalDelegation,
-} from "../lib/permissions.js";
+} from "../lib/permission-format.js";
 import { liveStoredLease, ownerSessionLacksProof } from "@tinycloud/operations/profile";
 
 interface StatusSummary {
@@ -63,6 +60,8 @@ interface StatusSession {
   present: boolean;
   expired: boolean | null;
   expiresAt: string | null;
+  /** The signed end of the owner's renewal lease saved with this session, while it lasts; the node decides whether it still renews. */
+  renewsUntil: string | null;
   permissions: PermissionEntry[];
   permissionsCompact: string[];
 }
@@ -136,10 +135,12 @@ async function inspectProfile(params: {
   const session = await readSession(params.name, issues);
   const hasKey = await readHasKey(params.name, issues);
   const storedDelegations = await readDelegations(params.name, issues);
-  const sessionPermissions = session ? sessionPermissionsFromRecap(session) : [];
+  const sessionPermissions = session ? await sessionPermissionsFromRecap(session) : [];
   const signedExpiry = session ? extractSessionExpiry(session) : null;
   // Past its original grant, a session saved with an owner renewal lease lasts until the lease's signed end.
-  const lease = session && signedExpiry !== null && signedExpiry.getTime() <= Date.now() ? liveStoredLease(session) : undefined;
+  // While the original is live, both ends are reported: the grant's own and the lease's.
+  const liveLease = session ? liveStoredLease(session) : undefined;
+  const lease = signedExpiry !== null && signedExpiry.getTime() <= Date.now() ? liveLease : undefined;
   const sessionExpiry = lease !== undefined ? new Date(lease.expiresAt) : signedExpiry;
   const sessionExpired =
     sessionExpiry === null ? null : sessionExpiry.getTime() <= Date.now();
@@ -147,6 +148,7 @@ async function inspectProfile(params: {
     present: session !== null,
     expired: session === null ? null : sessionExpired,
     expiresAt: sessionExpiry?.toISOString() ?? null,
+    renewsUntil: liveLease === undefined ? null : new Date(liveLease.expiresAt).toISOString(),
     permissions: sessionPermissions,
     permissionsCompact: compactPermissions(sessionPermissions),
   };
@@ -239,6 +241,7 @@ async function readDelegations(
 ): Promise<StoredAdditionalDelegation[]> {
   try {
     const entries: readonly unknown[] = await loadAdditionalDelegations(name);
+    if (entries.length === 0) return [];
     // Loaded on use: a static import would evaluate node-sdk and the
     // operations runtime for every status run.
     const { storedDelegationKind } = await import("@tinycloud/operations/delegation-binding");
@@ -289,12 +292,13 @@ function resolveStatus(params: {
   return "signed-out";
 }
 
-function sessionPermissionsFromRecap(
+async function sessionPermissionsFromRecap(
   session: Record<string, unknown>,
-): PermissionEntry[] {
+): Promise<PermissionEntry[]> {
   if (typeof session.siwe !== "string" || session.siwe.length === 0) return [];
   try {
-    const rawEntries = getWasmBindings().parseRecapFromSiwe(session.siwe);
+    const bindings = await getWasmBindings();
+    const rawEntries = bindings.parseRecapFromSiwe(session.siwe);
     if (!Array.isArray(rawEntries)) return [];
     return normalizePermissions(rawEntries.map(permissionFromRawRecap));
   } catch {
@@ -387,8 +391,11 @@ function parseDate(value: unknown): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-function getWasmBindings(): NodeWasmBindings {
-  wasmBindings ??= new NodeWasmBindings();
+async function getWasmBindings(): Promise<NodeWasmBindings> {
+  if (!wasmBindings) {
+    const { NodeWasmBindings: Bindings } = await import("@tinycloud/node-sdk");
+    wasmBindings ??= new Bindings();
+  }
   return wasmBindings;
 }
 
@@ -486,9 +493,14 @@ function formatSession(session: StatusSession): string {
     return `${theme.warn("expired")}${formatExpiresAt(session.expiresAt)}`;
   }
   if (session.expired === false) {
-    return `${theme.success("active")}${formatExpiresAt(session.expiresAt)}`;
+    return `${theme.success("active")}${formatExpiresAt(session.expiresAt)}${formatRenewsUntil(session)}`;
   }
-  return `${theme.success("present")}${formatExpiresAt(session.expiresAt)}`;
+  return `${theme.success("present")}${formatExpiresAt(session.expiresAt)}${formatRenewsUntil(session)}`;
+}
+
+/** The lease's end, when it lies past the end already shown. */
+function formatRenewsUntil(session: StatusSession): string {
+  return session.renewsUntil !== null && session.renewsUntil !== session.expiresAt ? `, renews until ${session.renewsUntil}` : "";
 }
 
 function formatDelegation(delegation: StatusDelegation): string {

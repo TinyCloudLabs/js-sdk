@@ -153,7 +153,10 @@ export {
   ResourceNotRoutedError,
   PartialNodeWriteError,
   routingFailure,
+  failureRetiresNodeIdentity,
 } from "./resourceRouting";
+export { createNodeIdentityCache, NODE_IDENTITY_CACHE_TTL_MS } from "./nodeIdentityCache";
+export type { NodeIdentityCache } from "./nodeIdentityCache";
 export type { ResourceAccess, ResourceDestination, ResourceNodeInfo, ResourceRoutingConfig, ResourceTransport, ResourceTransportTarget, ResourceTransportOptions } from "./resourceRouting";
 
 // Developer request log
@@ -425,11 +428,18 @@ export type {
   VaultGrantOptions,
   VaultEntry,
   VaultNetworkReadResult,
+  VaultResealResult,
   VaultError,
 } from "./vault";
 
 export {
   SecretsService,
+  NAMED_KEYS_UNSUPPORTED,
+  NAMED_KEYS_UNSUPPORTED_MESSAGE,
+  NAMED_KEYS_CHECK_FAILED,
+  NAMED_KEYS_CHECK_FAILED_MESSAGE,
+  namedKeysPutRefusal,
+  namedKeysUnsupportedResult,
   DEFAULT_SECRET_TYPE,
   SECRET_TYPES,
   isSecretType,
@@ -439,10 +449,19 @@ export {
   appSecretScope,
   SECRET_SCOPE_RE,
   MAX_SECRET_SCOPE_LENGTH,
+  MAX_SECRET_NAME_LENGTH,
   TC832_RESERVED_SCOPES,
+  BOT_HISTORY_KEY_PATH,
+  isReservedSecretSpaceKeyPath,
   parseSecretCatalogKey,
+  parseStoredSecretCatalogKey,
+  secretNameTooLongMessage,
+  secretNameTooLongRefusal,
   resolveSecretListPrefix,
   resolveSecretPath,
+  parseSecretKeyPath,
+  secretKeyPath,
+  secretReadPermissions,
 } from "./secrets";
 export type {
   ISecretsService,
@@ -455,6 +474,7 @@ export type {
   ResolvedSecretPath,
   SecretScopeOptions,
   SecretPutOptions,
+  SecretGetOptions,
 } from "./secrets";
 
 // Encryption service (network-scoped one-of-one decrypt)

@@ -68,7 +68,7 @@ async function browserExternalBuiltins(entry: string): Promise<{ externals: stri
 }
 
 test("the browser-target graph of ./credentials leaves only web-sdk-polyfilled builtins external", async () => {
-  expect(webSdkPolyfilledBuiltins()).toEqual(expect.arrayContaining(["buffer", "crypto", "vm"]));
+  expect(webSdkPolyfilledBuiltins()).toEqual(expect.arrayContaining(["buffer", "crypto"]));
   expect(webSdkPolyfilledBuiltins()).not.toContain("fs");
   for (const entry of [join(NODE_SDK, "dist/credentials.js"), join(NODE_SDK, "dist/credentials.cjs")]) {
     expect(existsSync(entry)).toBe(true);

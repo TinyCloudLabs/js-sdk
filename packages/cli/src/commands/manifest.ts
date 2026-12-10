@@ -1,9 +1,7 @@
-import { resolveManifestKnowledgeRoot } from "@tinycloud/sdk-core";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import { Command } from "commander";
 import { readFile } from "node:fs/promises";
 import { ProfileManager } from "../config/profiles.js";
-import { ensureAuthenticated } from "../lib/sdk.js";
 import { resolveSpaceUri } from "../lib/space.js";
 import { outputJson, shouldOutputJson, formatTable } from "../output/formatter.js";
 import { handleError, CLIError } from "../output/errors.js";
@@ -42,7 +40,7 @@ export function registerManifestCommand(program: Command): void {
 
   manifest
     .command("resolve <source>")
-    .description("Resolve a manifest file or URL to its effective space, paths, and DB basenames")
+    .description("Resolve a manifest file or URL to its effective space, paths, and SQL databases")
     .addHelpText("after", `
 
 Examples:
@@ -53,7 +51,7 @@ What it shows:
   - app_id, name, manifest_version
   - effective space name (default: "applications") and full space URI for the active profile
   - per-permission: service, fully-qualified path, actions
-  - inferred SQL database basenames for sql/<db>/... paths
+  - SQL database names: each tinycloud.sql path that names one database (a trailing slash names a namespace)
 
 This command is read-only and does NOT contact the node — it just resolves
 the manifest against the active profile's address/chain so you know which
@@ -77,6 +75,11 @@ the manifest against the active profile's address/chain so you know which
 
         // Make sure we have an authenticated profile so we can resolve
         // the user's space URI. We don't use the node — just the profile.
+        const [{ ensureAuthenticated }, { resolveManifestKnowledgeRoot }, { appManifestPath }] = await Promise.all([
+          import("../lib/sdk.js"),
+          import("@tinycloud/sdk-core"),
+          import("../lib/permissions.js"),
+        ]);
         await ensureAuthenticated(ctx);
 
         const spaceName = parsed.space ?? DEFAULT_APP_SPACE;
@@ -84,12 +87,12 @@ the manifest against the active profile's address/chain so you know which
         const knowledgeRoot = resolveManifestKnowledgeRoot(parsed.knowledge);
 
         const permissions = (parsed.permissions ?? []).map((p) => {
-          const resolvedPath = p.skipPrefix ? p.path : prefixWithAppId(p.path, parsed.app_id!);
+          const resolvedPath = appManifestPath(p, parsed.app_id!);
           return {
             service: p.service,
             path: resolvedPath,
             actions: p.actions,
-            sqlDb: extractSqlDbName(resolvedPath),
+            sqlDb: sqlDatabaseName(p.service, resolvedPath),
           };
         });
 
@@ -164,30 +167,10 @@ async function loadManifestSource(source: string): Promise<string> {
   return readFile(source, "utf8");
 }
 
-function prefixWithAppId(path: string, appId: string): string {
-  // Manifest paths are usually `<service-prefix>/<resource>`, e.g. `sql/foo/bar`.
-  // When skipPrefix is false the app_id is inserted between the service prefix
-  // and the resource, matching how resolveAppPath() lays out keys at runtime.
-  const slash = path.indexOf("/");
-  if (slash === -1) return `${appId}/${path}`;
-  const head = path.slice(0, slash);
-  const tail = path.slice(slash + 1);
-  return `${head}/${appId}/${tail}`;
-}
-
-/**
- * For a path like `sql/<db-name>/<table>/...`, return `<db-name>`.
- * `<db-name>` itself may contain slashes when the app namespaces it
- * (e.g. `sql/xyz.tinycloud.listen/conversations/conversation`), so we drop
- * the trailing table segment(s) and reassemble.
- */
-function extractSqlDbName(path: string): string | undefined {
-  if (!path.startsWith("sql/")) return undefined;
-  const rest = path.slice(4);
-  const segments = rest.split("/");
-  if (segments.length < 2) return rest;
-  // Drop the last segment (table name); the rest is the db name.
-  return segments.slice(0, -1).join("/");
+/** The database a `tinycloud.sql` path names, for `--db`. A trailing slash is a namespace of databases, not one. */
+function sqlDatabaseName(service: string, path: string): string | undefined {
+  if (service !== "tinycloud.sql" && service !== "sql") return undefined;
+  return path === "" || path.endsWith("/") ? undefined : path;
 }
 
 function unique<T>(arr: T[]): T[] {

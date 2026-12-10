@@ -708,7 +708,7 @@ describe("SQLService permissions", () => {
       }, invokeCalls),
     );
 
-    const result = await service.exportDb("default");
+    const result = await service.exportDb("default", { redactErrors: true, maxRows: 10, maxBytes: 1024 });
 
     expect(result.ok).toBe(true);
     expect(invokeCalls).toEqual([

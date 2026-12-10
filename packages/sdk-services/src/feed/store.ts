@@ -5,7 +5,7 @@ import type {
   FeedApi, FeedCard, FeedCardIdentity, FeedDatabase, FeedHandling, FeedReadDatabase, FeedResponse,
   FeedResponseHandling, FeedResponseIdentity, FeedResponsePayload, NewFeedMessage, NewFeedResponse,
 } from "./types";
-import { feedResponseHeaderSchema, feedResponsePayloadSchema, newFeedMessageSchema, newFeedResponseSchema } from "./schemas";
+import { feedChoiceEdit, feedChoiceEditSchema, feedEditTextLimit, feedPayloadEditSchema, feedResponseHeaderSchema, feedResponsePayloadSchema, newFeedMessageSchema, newFeedResponseSchema } from "./schemas";
 import { projectFeedResponseNotification } from "./notification";
 
 const PRIVATE_RESPONSE_OPTIONS: QueryOptions & { redactErrors: true } = { redactErrors: true };
@@ -137,6 +137,15 @@ export const publishFeedCard: FeedApi["publishFeedCard"] = (output, card) => sto
 
 export async function storeFeedCard(output: FeedDatabase, card: FeedCard, options?: QueryOptions): Promise<Result<FeedCard>> {
   if (!validIdentity(card)) return feedError("INVALID_INPUT", "A card requires its full ID, positive revision and issuance ID");
+  if (card.choices?.some((choice) => choice?.edit !== undefined && !feedChoiceEditSchema.safeParse(choice.edit).success)) {
+    return feedError("INVALID_INPUT", "An editable choice needs a valid prefill, maxLength and placeholder");
+  }
+  if (card.payload?.edit !== undefined) {
+    const edit = feedPayloadEditSchema.safeParse(card.payload.edit);
+    if (!edit.success || !card.choices?.some((choice) => choice?.id === edit.data.choiceId)) {
+      return feedError("INVALID_INPUT", "payload.edit must name one of the card's choices and carry a valid prefill, maxLength and placeholder");
+    }
+  }
   const encoded = feedJson(card);
   const inserted = await output.execute(
     `INSERT INTO feed_cards (card_id, revision, issuance_id, card_json) VALUES (?, ?, ?, ?)
@@ -208,8 +217,14 @@ async function appendResponse(
       if (!card.needsResponse) {
         return feedError("INVALID_INPUT", "The response does not identify a published actionable card issuance");
       }
-      if (response.choiceId !== undefined && !card.choices?.some((choice) => choice.id === response.choiceId)) {
+      const choice = response.choiceId === undefined ? undefined : card.choices?.find((candidate) => candidate.id === response.choiceId);
+      if (response.choiceId !== undefined && !choice) {
         return feedError("INVALID_INPUT", "The response choice is not part of this card issuance");
+      }
+      // Edited text on an editable choice is held to that choice's limit; other answers keep their behavior.
+      const edit = response.choiceId === undefined ? undefined : feedChoiceEdit(card, response.choiceId);
+      if (edit !== undefined && response.text !== undefined && (edit === null || response.text.length > feedEditTextLimit(edit))) {
+        return feedError("INVALID_INPUT", "The edited text is longer than this choice allows");
       }
       if (response.supersedesResponseId) {
         const previous = await jsonRows<FeedResponse>(responses,

@@ -60,22 +60,22 @@ const resolveConfig = {
   // Enable browser field support
   mainFields: ["browser", "module", "main"],
   fallback: {
-    // Existing polyfills
-    util: require.resolve("util/"),
-    path: require.resolve("path-browserify"),
+    // Unused / Node-only fallbacks stay disabled to keep the browser bundle minimal.
+    // crypto-browserify (+ stream/events) stays enabled for the ./credentials browser-target contract (`siwe` -> `brorand`/`@stablelib/random`).
+    util: false,
+    path: false,
     buffer: require.resolve("buffer/"),
-    os: require.resolve("os-browserify/browser"),
-    url: require.resolve("url/"),
+    os: false,
+    url: false,
     stream: require.resolve("stream-browserify"),
-    https: require.resolve("https-browserify"),
-    assert: require.resolve("assert/"),
-    http: require.resolve("stream-http"),
+    https: false,
+    assert: false,
+    http: false,
     events: require.resolve("events/"),
     process: require.resolve("process/browser"),
 
-    // Additional polyfills for missing modules
     crypto: require.resolve("crypto-browserify"),
-    zlib: require.resolve("browserify-zlib"),
+    zlib: false,
     vm: require.resolve("vm-browserify"),
 
     // These modules don't work in browsers, so we disable them
@@ -87,16 +87,16 @@ const resolveConfig = {
     // Handle node: scheme imports
     "node:crypto": false,  // Disable node:crypto entirely for browser
     "node:buffer": require.resolve("buffer/"),
-    "node:util": require.resolve("util/"),
+    "node:util": false,
     "node:stream": require.resolve("stream-browserify"),
-    "node:path": require.resolve("path-browserify"),
+    "node:path": false,
     "node:events": require.resolve("events/"),
-    "node:url": require.resolve("url/"),
+    "node:url": false,
     "node:vm": require.resolve("vm-browserify"),
     "node:fs": false,
     "node:net": false,
     "node:tls": false,
-    "node:os": require.resolve("os-browserify/browser"),
+    "node:os": false,
   },
 };
 
@@ -284,6 +284,11 @@ const lazyLoaderExternals = (type, ext) => ({ context, request }, callback) => {
     callback(null, `${type} ./secret-read.${ext}`);
     return;
   }
+  // Sign-out's node calls (TC-3443): their own file, loaded when a session starts.
+  if (request === "./session-retire.js" && context === path.resolve(__dirname, "../node-sdk/dist")) {
+    callback(null, `${type} ./session-retire.${ext}`);
+    return;
+  }
   if (isIssuedDelegationsRequest({ context, request })) {
     callback(null, `${type} ./delegations-issued.${ext}`);
     return;
@@ -302,7 +307,8 @@ const lazyLoaderExternals = (type, ext) => ({ context, request }, callback) => {
 
 // The panel code keeps @tinycloud/* external, like the replica entries. The dialogs do not: they import runtime
 // constants from @tinycloud/sdk-core, and a bare import in a chunk loaded at the first prompt would not resolve for a
-// page that loads the SDK without a bundler. So only imports made from src/ui are external.
+// page that loads the SDK without a bundler. So only imports made from src/ui are external. Those constants are
+// @tinycloud/bootstrap's, re-exported; a value sdk-core's root defines itself would bring all of that root along.
 const lazyExternals = (moduleType, ext) => ({ context, request }, callback) => {
   const uiDir = path.resolve(__dirname, "src/ui");
   if (request && /^@tinycloud\//.test(request) && context && context.startsWith(uiDir)) {
@@ -312,6 +318,11 @@ const lazyExternals = (moduleType, ext) => ({ context, request }, callback) => {
   // The panel shares the eager root's panel-data singleton, so both loaders see one live source.
   if (request === "./panel-data-entry" && context === uiDir) {
     callback(null, `${moduleType} ./panel-data.${ext}`);
+    return;
+  }
+  // The prompt's permission expansion is the root bundle's (TC-4294), loaded by relative sibling path.
+  if (request === "../index" && context === path.resolve(__dirname, "src/notifications")) {
+    callback(null, `${moduleType} ./index.${ext}`);
     return;
   }
   callback();
@@ -334,11 +345,16 @@ const lazyEntries = {
   "space-hosting": "./src/space-hosting-entry.ts",
   "runtime-grants": "./src/runtime-grants-entry.ts",
   "secret-read": "./src/secret-read-entry.ts",
+  "session-retire": "./src/session-retire-entry.ts",
   "registry-verdict-cache": "./src/registry-verdict-cache-entry.ts",
   "delegations-issued": "./src/delegations-issued-entry.ts",
   "delegations-renewal": "./src/delegations-renewal-entry.ts",
 };
 const notChunkLimit = (plugin) => !(plugin instanceof webpack.optimize.LimitChunkCountPlugin);
+const promptExpansionBridge = new webpack.NormalModuleReplacementPlugin(
+  /^\.\/permissionExpansion$/,
+  path.resolve(__dirname, "src/notifications/permissionExpansionBridge.ts")
+);
 
 // CACAO verification uses viem's deferred secp256k1 import. Keep that primitive
 // inside the already-lazy entry: a second webpack chunk creates a computed import
@@ -356,7 +372,7 @@ const lazyEsmConfig = {
   module: lazyModule,
   entry: lazyEntries,
   externals: lazyExternals("module", "mjs"),
-  plugins: esmConfig.plugins.filter(notChunkLimit),
+  plugins: [...esmConfig.plugins.filter(notChunkLimit), promptExpansionBridge],
   output: { ...esmConfig.output, filename: "[name].mjs" },
 };
 
@@ -365,7 +381,7 @@ const lazyCjsConfig = {
   module: lazyModule,
   entry: lazyEntries,
   externals: lazyExternals("commonjs", "cjs"),
-  plugins: cjsConfig.plugins.filter(notChunkLimit),
+  plugins: [...cjsConfig.plugins.filter(notChunkLimit), promptExpansionBridge],
   output: { ...cjsConfig.output, filename: "[name].cjs" },
 };
 

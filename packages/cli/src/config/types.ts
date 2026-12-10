@@ -1,6 +1,8 @@
 export interface GlobalConfig {
   defaultProfile: string;
   version: number;
+  /** `false` turns off automatic updates; the update notice and `tc upgrade` still work (TC-4276). */
+  autoUpdate?: boolean;
 }
 
 export type AuthMethod = "openkey" | "local";
@@ -72,6 +74,11 @@ export interface ProfileConfig {
   privateKey?: string;
   /** Explicit logout fences profile-key auto-login until a verified explicit login commits. */
   authSignedOut?: boolean;
+  /**
+   * Set with `authSignedOut` by a logout that keeps the profile key (TC-3434); crash recovery keeps `key.json` only
+   * when this is set, so an interrupted logout that meant to delete the key still deletes it.
+   */
+  authKeyRetained?: boolean;
   /**
    * Another account's logout removed both credentials but not yet the profile's legacy
    * `replicas/` mirror; startup (or the next logout) finishes that erase.

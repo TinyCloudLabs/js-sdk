@@ -105,3 +105,24 @@ test('without the local cache (lost or unreadable) a run just asks again: nothin
   assert.equal(counts['marker get'], 1, 'the renewal marker is read again');
   assert.ok(counts['self get'] >= 2, 'receipts are read again');
 });
+
+test('TC-4538: the watcher finishes pending invitations before its first poll, a new peer is read in the same run, and a failure is only logged', async () => {
+  const w = world();
+  const calls = [];
+  const logs = [];
+  const peers = [];
+  const peer = { handle: 'carol', ownerDid: 'did:pkh:eip155:1:0x03', courierDid: 'did:key:zCarol', spaceId: 'space-carol', theirHandleForMe: 'alice',
+    inbound: { delegation: 'wire', cid: 'cid-carol', expiresAt: new Date(Date.now() + 86_400_000).toISOString() }, outbound: [], status: 'paired' };
+  const run = async (syncInvitations) => {
+    const watcher = new Watcher({
+      selfKv: w.selfKv, agent: AGENT, spaceId: 'space-alice', selfHooks: {}, peerHooks: async () => ({}),
+      loadPeers: () => peers, kvFor: async (p) => { calls.push(`read ${p.handle}`); return w.peerKv; },
+      wake: async () => {}, log: (event, fields) => logs.push({ event, ...fields }), syncInvitations,
+    }, { debounceMs: 0, pollMs: 60_000, ticketSeconds: 25, wakeBudget: 12 });
+    await watcher.run(new AbortController().signal, { once: true });
+  };
+  await run(async () => { calls.push('sync'); peers.push(peer); return true; });
+  assert.deepEqual(calls.slice(0, 2), ['sync', 'read carol'], 'the invitation is finished first, then its peer is read');
+  await run(async () => { throw Object.assign(new Error('relay down'), { code: 'relay-down' }); });
+  assert.ok(logs.some((entry) => entry.event === 'sync-error' && entry.source === 'invitations' && entry.code === 'relay-down'));
+});

@@ -105,7 +105,7 @@ test('a changed installed owner CID closes the old episode instead of reusing it
   assert.equal(loadOwnerEpisode().requestId, 'old-request');
 });
 
-test('structured owner 401/403 stops issuance and makes subsequent runtime startup local-only', async () => {
+test('structured owner 401/403 the node confirms as revoked stops issuance and makes subsequent runtime startup local-only', async () => {
   const { maintainPeerSet, createRuntimeNode } = await import('../dist/interim-runtime.js');
   for (const status of [401, 403]) {
     const f = await fixture(20);
@@ -116,6 +116,8 @@ test('structured owner 401/403 stops issuance and makes subsequent runtime start
     writeSecure(path.join(f.home, 'profile.json'), profile);
     let queries = 0;
     const node = { credentialHolderDid: profile.courierDid, restorableSession: { delegationCid: f.grant.delegationCid, siwe: f.grant.siwe },
+      get sessionEnd() { return new Date(/Expiration Time: (.+)/.exec(this.restorableSession.siwe)[1]); },
+      getDelegationStatus: async cid => ({ ok: true, data: { cid, status: cid === f.grant.delegationCid ? 'revoked' : 'active' } }),
       delegationManager: { queryAllIssued: async () => { queries++; return { ok: false, error: { meta: { status } } }; } } };
     await assert.rejects(maintainPeerSet(node), { code: 'owner-authority-refused' });
     assert.equal(queries, 1);
@@ -123,6 +125,23 @@ test('structured owner 401/403 stops issuance and makes subsequent runtime start
       for (let i = 0; i < 2; i++) await assert.rejects(createRuntimeNode(), { code: 'owner-revoked' });
       assert.equal(calls(), 0);
     });
+  }
+});
+
+test('a single owner 401/403 the node does not confirm as revoked latches nothing; an expired grant needs approval, not revocation', async () => {
+  const { maintainPeerSet } = await import('../dist/interim-runtime.js');
+  for (const [answer, code] of [[{ ok: true, data: { status: 'active' } }, 'owner-authority-unconfirmed'], [{ ok: false, error: { code: 'NETWORK_ERROR' } }, 'owner-authority-unconfirmed'],
+    [{ ok: true, data: { status: 'not_found' } }, 'owner-authority-unconfirmed'], [{ ok: true, data: { status: 'expired' } }, 'approval-required']]) {
+    await fixture(7); let reads = 0, checks = 0;
+    const node = { kv: { get: async () => { reads++; return { ok: false, error: { meta: { status: 401 } } }; } },
+      getDelegationStatus: async () => { checks++; return answer; } };
+    await withoutNetwork(async calls => {
+      await assert.rejects(maintainPeerSet(node), { code });
+      assert.equal(calls(), 0);
+    });
+    assert.equal(reads, 1);
+    assert.equal(checks, 1);
+    assert.notEqual(loadOwnerEpisode()?.phase, 'refused', 'a transient refusal is never a terminal latch');
   }
 });
 
@@ -134,6 +153,7 @@ test('an unavailable issued listing cannot cause an automatic owner approval bef
     outbound: [{ cid: 'prior', expiresAt: f.grant.expiresAt, issuedAt: new Date().toISOString() }] };
   writeSecure(path.join(f.home, 'profile.json'), profile);
   const node = { credentialHolderDid: profile.courierDid, restorableSession: { delegationCid: f.grant.delegationCid, siwe: f.grant.siwe },
+    get sessionEnd() { return new Date(/Expiration Time: (.+)/.exec(this.restorableSession.siwe)[1]); },
     delegationManager: { queryAllIssued: async () => ({ ok: false, error: { meta: { status: 503 } } }) } };
   await withoutNetwork(async calls => { await maintainPeerSet(node); assert.equal(calls(), 0); });
   assert.equal(loadOwnerEpisode(), undefined);
@@ -143,8 +163,9 @@ test('an unavailable issued listing cannot cause an automatic owner approval bef
 test('zero eligible peers require authenticated own-space read; refused or unknown read never asks', async () => {
   const { maintainPeerSet } = await import('../dist/interim-runtime.js');
   for (const status of [401, 403, 503]) {
-    await fixture(7); let reads = 0;
-    const node = { kv: { get: async () => { reads++; return { ok: false, error: { meta: { status } } }; } } };
+    const f = await fixture(7); let reads = 0;
+    const node = { kv: { get: async () => { reads++; return { ok: false, error: { meta: { status } } }; } },
+      getDelegationStatus: async cid => ({ ok: true, data: { cid, status: cid === f.grant.delegationCid ? 'revoked' : 'active' } }) };
     await withoutNetwork(async calls => {
       if (status === 503) {
         await maintainPeerSet(node);
@@ -179,4 +200,53 @@ test('owner preflight defaults to local-only even when an owner request is due',
   await fixture(7);
   await withoutNetwork(async calls => { assert.equal((await preflightOwner()).state, 'live'); assert.equal(calls(), 0); });
   assert.equal(loadOwnerEpisode(), undefined);
+});
+
+/** A leased grant (its first signed end `days` out) whose renewal lease ends `leaseDays` out. The receipt is not node-signed. */
+async function leasedFixture(days, leaseDays) {
+  const f = await fixture(days);
+  const leaseExpiresAt = new Date(Date.now() + leaseDays * DAY).toISOString();
+  const grant = { ...f.grant, renewal: { version: 1, approvedLeaseLifetimeSeconds: 180 * 86_400, approvedAt: new Date().toISOString(),
+    receipt: { originalCid: f.grant.delegationCid, leaseCid: 'lease', leaseAuthorization: 'not-a-lease', leaseExpiresAt, leaseGeneration: 1,
+      nodeIdentity: { nodeDid: 'did:key:z6Mknode', renewerDid: 'did:key:z6Mkrenewer', renewerPublicKey: 'x', renewerEpoch: 0 } } } };
+  fs.writeFileSync(path.join(f.home, 'grant.json'), JSON.stringify(grant), { mode: 0o600 });
+  return { ...f, grant };
+}
+
+test('a leased grant asks the owner OWNER_ASK_AHEAD_MS before its lease ends, not only once it has passed (TC-4597)', async () => {
+  // Lease ends in 5 days (inside the ask-ahead window), though the grant's first signed end is already near.
+  const near = await leasedFixture(2, 5);
+  await withoutNetwork(async calls => {
+    const result = await preflightOwner({ request: true });
+    assert.ok(calls() >= 1, 'the approval request was attempted');
+    assert.equal(result.state, 'approval-unavailable');
+    assert.equal(loadOwnerEpisode()?.ownerGrantCid, near.grant.delegationCid, 'an ask-ahead episode was started for the leased grant');
+  });
+  // Lease ends in 30 days: nothing is asked yet.
+  await leasedFixture(2, 30);
+  await withoutNetwork(async () => {
+    await preflightOwner({ request: true });
+    assert.equal(loadOwnerEpisode(), undefined);
+  });
+  // Lease over: approval is required, with no network request.
+  await leasedFixture(2, -1);
+  await withoutNetwork(async calls => {
+    assert.equal((await preflightOwner({ request: true })).state, 'approval-required');
+    assert.equal(calls(), 0);
+  });
+});
+
+test('the 3-day stderr warning covers a lease about to end', async () => {
+  await leasedFixture(1, 2);
+  const { courierNode } = await import('../dist/node.js');
+  const errors = [];
+  const original = console.error;
+  console.error = (...args) => errors.push(args.join(' '));
+  try { await withoutNetwork(async () => { await courierNode(loadProfile()).catch(() => undefined); }); } finally { console.error = original; }
+  assert.match(errors.join('\n'), /automatic renewal ends/);
+  errors.length = 0;
+  await leasedFixture(1, 30);
+  console.error = (...args) => errors.push(args.join(' '));
+  try { await withoutNetwork(async () => { await courierNode(loadProfile()).catch(() => undefined); }); } finally { console.error = original; }
+  assert.doesNotMatch(errors.join('\n'), /automatic renewal ends|grant expires/);
 });

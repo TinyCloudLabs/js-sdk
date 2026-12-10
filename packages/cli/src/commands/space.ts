@@ -1,6 +1,5 @@
 import { Command } from "commander";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
-import { ACCOUNT_REGISTRY_SPACE } from "@tinycloud/node-sdk";
 import { randomBytes } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -9,9 +8,12 @@ import { resolveProfilePosture } from "../config/types.js";
 import { outputJson, shouldOutputJson, formatTable } from "../output/formatter.js";
 import { handleError, CLIError, cliErrorFromService } from "../output/errors.js";
 import { ExitCode } from "../config/constants.js";
-import { ensureAuthenticated } from "../lib/sdk.js";
 import { isRootAuthority, ownerDidFromSpaceUri, resolveHostSpace, spaceNameFromUri, type HostRequestArtifact } from "../lib/host.js";
 import { theme } from "../output/theme.js";
+
+const ACCOUNT_REGISTRY_SPACE = "account";
+const ensureAuthenticated: typeof import("../lib/sdk.js").ensureAuthenticated = async (...args) =>
+  (await import("../lib/sdk.js")).ensureAuthenticated(...args);
 
 function didWithoutFragment(did: string): string {
   const fragment = did.indexOf("#");

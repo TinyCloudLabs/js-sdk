@@ -1,0 +1,544 @@
+tests:
+  - name: gelf envelope for tinycloud-mcp yields the bare message
+    inputs:
+      - insert_at: envelope
+        type: log
+        log_fields:
+          message: '{"version":"1.1","host":"sentinel-host","short_message":"[tinycloud-mcp-http] MCP request failed","_tc.logship":"tinycloud-mcp","_image_name":"sentinel-image","_container_id":"sentinel-container"}'
+    outputs:
+      - extract_from: envelope
+        conditions:
+          - type: vrl
+            source: |
+              .message == "[tinycloud-mcp-http] MCP request failed" && length(keys(.)) == 1
+
+  - name: gelf envelope rejects other labels, partial and malformed packets
+    inputs:
+      - insert_at: envelope
+        type: log
+        log_fields:
+          message: '{"version":"1.1","short_message":"x","_tc.logship":"tinycloud-ingress"}'
+      - insert_at: envelope
+        type: log
+        log_fields:
+          message: 'sentinel not json'
+      - insert_at: envelope
+        type: log
+        log_fields:
+          message: '{"version":"1.1","short_message":"x","_tc.logship":"tinycloud-mcp","_partial_message":true}'
+    outputs:
+      - extract_from: envelope
+        conditions:
+          - type: vrl
+            source: |
+              includes(["unexpected_label", "malformed_envelope", "partial"], .reason) && length(keys(.)) == 1
+
+  - name: tool call keeps only typed fields
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: '{"tool":"tinycloud_kv_get","code":"ok","durationMs":42,"replayedGrants":0,"extra":"sentinel-extra"}'
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .event == "mcp_tool_call" && .svc == "mcp" && .level == "info" && .tool == "tinycloud_kv_get" && .code == "ok" && .duration_ms == 42 && .replayed_grants == 0 && !contains(encode_json(.), "sentinel")
+
+  - name: tool call with a stable error code and the connect tool
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: '{"tool":"tinycloud_connect","code":"authority_required","durationMs":3,"replayedGrants":0}'
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: '{"tool":"tinycloud_kv_get","code":"KV_NOT_FOUND","durationMs":3,"replayedGrants":2}'
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: '{"tool":"tinycloud_connect","code":"approval_finishing","durationMs":3,"replayedGrants":0}'
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .event == "mcp_tool_call" && includes(["tinycloud_connect", "tinycloud_kv_get"], .tool) && includes(["authority_required", "approval_finishing", "KV_NOT_FOUND"], .code)
+
+  - name: tool call with an invalid number is counted, never forwarded
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: '{"tool":"tinycloud_kv_get","code":"ok","durationMs":-5,"replayedGrants":0}'
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: '{"tool":"tinycloud_kv_get","code":"ok","durationMs":"sentinel","replayedGrants":0}'
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: '{"tool":"tinycloud_kv_get","code":"ok","durationMs":1}'
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .reason == "unclassified" && length(keys(.)) == 1
+
+  - name: unexpected values - key-like tool and 64-hex code become other
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: '{"tool":"sk_live_fixture","code":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","durationMs":1,"replayedGrants":0}'
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .event == "mcp_tool_call" && .tool == "other" && .code == "other" && !contains(encode_json(.), "sk_live") && !contains(encode_json(.), "0123456789abcdef")
+
+  - name: unexpected values - 48-hex tool and a newline in the code become other
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: '{"tool":"0123456789abcdef0123456789abcdef0123456789abcdef","code":"INTERNAL_ERROR\nsentinel","durationMs":1,"replayedGrants":0}'
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .event == "mcp_tool_call" && .tool == "other" && .code == "other" && !contains(encode_json(.), "sentinel") && !contains(encode_json(.), "0123456789abcdef")
+
+  - name: unexpected values - a newline in the tool becomes other
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: '{"tool":"tinycloud_kv_get\nsentinel","code":"ok","durationMs":1,"replayedGrants":0}'
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .event == "mcp_tool_call" && .tool == "other" && .code == "ok" && !contains(encode_json(.), "sentinel")
+
+  - name: lifecycle and failure lines map to fixed events without text
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] listening on 0.0.0.0:3000"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] MCP request failed"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] Startup failed."
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] OpenKey token introspection refused the MCP client credentials (401); token checks fail closed until it accepts them."
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              includes(["mcp_listening", "mcp_request_failed", "mcp_startup_failed", "mcp_introspection_refused"], .event) && .svc == "mcp" && !contains(encode_json(.), "0.0.0.0") && !contains(encode_json(.), "token")
+
+  - name: approval renewal, origin and collection lines with known values
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] approval dropped: reason=openkey_origin_changed"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] approval renewal admission deferred: code=NODE_UNAVAILABLE"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] approval collection failed: code=REQUEST_EXPIRED"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] approval acknowledgement failed: code=UNKNOWN"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] approval result rejected: stage=collect code=NOT_FOUND"
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              includes(["mcp_approval_dropped", "mcp_approval_renewal_deferred", "mcp_approval_collection_failed", "mcp_approval_ack_failed", "mcp_approval_result_rejected"], .event) && .level == "warn" && (!exists(.code) || .code != "other")
+
+  - name: approval drop and hold reasons from the grant ceiling map to fixed events
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] approval dropped: reason=grant_lifetime_over_ceiling"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] approval dropped: reason=request_ask_changed"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] approval held: reason=grant_lifetime_over_ceiling"
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              ((.event == "mcp_approval_dropped" && includes(["grant_lifetime_over_ceiling", "request_ask_changed"], .reason)) || (.event == "mcp_approval_held" && .reason == "grant_lifetime_over_ceiling")) && .level == "warn" && .svc == "mcp" && length(keys(.)) == 5
+
+  - name: idle sweep lines map to fixed events without text
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] idle tenant removed"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] idle tenant removed nothing live"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] idle tenant retirement not confirmed: reason=rate_limited"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] idle tenant activity unavailable"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] idle sweep failed"
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              includes(["mcp_idle_tenant_removed", "mcp_idle_tenant_removed_nothing_live", "mcp_idle_retirement_unconfirmed", "mcp_idle_activity_unavailable", "mcp_idle_sweep_failed"], .event) && .svc == "mcp" && (length(keys(.)) == 4 || (.event == "mcp_idle_retirement_unconfirmed" && length(keys(.)) == 5))
+
+  - name: an unconfirmed retirement keeps its reason when it is a known one, and says other for any other
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] idle tenant retirement not confirmed: reason=unavailable"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] idle tenant retirement not confirmed: reason=sentinel_tenant"
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .event == "mcp_idle_retirement_unconfirmed" && .level == "warn" && .svc == "mcp" && includes(["unavailable", "other"], .reason) && length(keys(.)) == 5
+
+  - name: an unconfirmed retirement line with extra text or another shape is an unclassified drop
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] idle tenant retirement not confirmed: reason=rate_limited tenant=sentinel"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] idle tenant retirement not confirmed: reason=Rate-Limited"
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .reason == "unclassified" && length(keys(.)) == 1
+
+  - name: an idle sweep line with extra text is an unclassified drop
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] idle tenant removed sentinel-tenant"
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .reason == "unclassified" && length(keys(.)) == 1
+
+  - name: an approval stored line keeps only its duration
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] approval stored: duration_ms=3120"
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .event == "mcp_approval_stored" && .level == "info" && .svc == "mcp" && .duration_ms == 3120 && length(keys(.)) == 5
+
+  - name: an approval stored line with extra text or an out-of-range duration is an unclassified drop
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] approval stored: duration_ms=12 sentinel-tenant"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] approval stored: duration_ms=99999999"
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .reason == "unclassified" && length(keys(.)) == 1
+
+  - name: a session probe line keeps only its outcome and duration
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] session probe not confirmed: outcome=timeout duration_ms=10000"
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .event == "mcp_session_probe_unconfirmed" && .level == "warn" && .svc == "mcp" && .outcome == "timeout" && .duration_ms == 10000 && length(keys(.)) == 6
+
+  - name: a session probe line with another outcome, extra text or an out-of-range duration is an unclassified drop
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] session probe not confirmed: outcome=sentinel-tenant duration_ms=12"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] session probe not confirmed: outcome=error duration_ms=12 sentinel-tenant"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] session probe not confirmed: outcome=error duration_ms=99999999"
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .reason == "unclassified" && length(keys(.)) == 1
+
+  - name: approval result rejected keeps known stage, code, reason and detail
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] approval result rejected: stage=siwe_runtime_delegation code=DELEGATION_REJECTED reason=host_mismatch detail=none"
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .event == "mcp_approval_result_rejected" && .stage == "siwe_runtime_delegation" && .code == "DELEGATION_REJECTED" && .reason == "host_mismatch" && .detail == "none"
+
+  - name: approval result rejected owner mismatch and request-state detail
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] approval result rejected: stage=owner code=APPROVAL_OWNER_MISMATCH detail=none"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] approval result rejected: stage=unknown code=UNKNOWN detail=state_expired"
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .event == "mcp_approval_result_rejected" && includes(["owner", "unknown"], .stage) && includes(["APPROVAL_OWNER_MISMATCH", "UNKNOWN"], .code) && includes(["none", "state_expired"], .detail)
+
+  - name: unexpected values - key-like and hex values in a result rejection become other
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] approval result rejected: stage=sk_live_fixture code=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef reason=0123456789abcdef0123456789abcdef0123456789abcdef detail=sk_live_fixture2"
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .event == "mcp_approval_result_rejected" && .stage == "other" && .code == "other" && .reason == "other" && .detail == "other" && !contains(encode_json(.), "sk_live") && !contains(encode_json(.), "0123456789abcdef")
+
+  - name: unexpected values - key-like and hex codes in collection and acknowledgement failures become other
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] approval collection failed: code=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] approval acknowledgement failed: code=sk_live_fixture"
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              includes(["mcp_approval_collection_failed", "mcp_approval_ack_failed"], .event) && .code == "other" && !contains(encode_json(.), "sk_live") && !contains(encode_json(.), "0123456789abcdef")
+
+  - name: connect rejected keeps a known reason and drops the path
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] connect rejected: reason=openkey_unavailable path=/connect/sentinel-path"
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .event == "mcp_connect_rejected" && .reason == "openkey_unavailable" && !contains(encode_json(.), "sentinel")
+
+  - name: unexpected values - 48-hex and key-like connect rejection reasons become other
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] connect rejected: reason=0123456789abcdef0123456789abcdef0123456789abcdef path=/connect/sentinel-path"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] connect rejected: reason=sk_live_fixture path=/connect/sentinel-path"
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .event == "mcp_connect_rejected" && .reason == "other" && !contains(encode_json(.), "sentinel") && !contains(encode_json(.), "sk_live") && !contains(encode_json(.), "0123456789abcdef")
+
+  - name: node host migration reports only the production hosts
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] tenant node host migrated: from=https://tee.node.tinycloud.xyz to=https://node.tinycloud.xyz"
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .event == "mcp_node_host_migrated" && .from_host == "tee_node" && .to_host == "node"
+
+  - name: node host migration from an unknown host is other
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] tenant node host migrated: from=https://sentinel.example.com to=https://node.tinycloud.xyz"
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .event == "mcp_node_host_migrated" && .from_host == "other" && .to_host == "node" && !contains(encode_json(.), "sentinel")
+
+  - name: unexpected values - whitespace or a newline inside a value is counted without text
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "sentinel free text with a secret"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] approval collection failed: code=REQUEST_EXPIRED\nsentinel"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] approval collection failed: code=BAD CODE sentinel"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] connect rejected: reason=x path=/a b sentinel"
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] tenant node host migrated: from=a sentinel to=b"
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .reason == "unclassified" && length(keys(.)) == 1
+
+  - name: an accepted event with a reason field is counted once, as an event
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] connect rejected: reason=openkey_unavailable path=/connect/sentinel-path"
+    outputs:
+      - extract_from: event_count
+        conditions:
+          - type: vrl
+            source: |
+              .event_name == "mcp_connect_rejected" && .count == 1
+    no_outputs_from: [drop_count]
+
+  - name: an approval rejection with a reason field is counted once, as an event
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: "[tinycloud-mcp-http] approval result rejected: stage=activation code=DELEGATION_REJECTED reason=host_mismatch detail=none"
+    outputs:
+      - extract_from: event_count
+        conditions:
+          - type: vrl
+            source: |
+              .event_name == "mcp_approval_result_rejected" && .count == 1
+    no_outputs_from: [drop_count]
+
+  - name: a dropped record is counted once, as a drop
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          reason: partial
+    outputs:
+      - extract_from: drop_count
+        conditions:
+          - type: vrl
+            source: |
+              .reason == "partial" && .count == 1
+    no_outputs_from: [event_count]
+
+  - name: a record that is neither an event nor a drop is counted as unclassified
+    inputs:
+      - insert_at: route
+        type: log
+        log_fields:
+          unrelated: value
+    outputs:
+      - extract_from: drop_count
+        conditions:
+          - type: vrl
+            source: |
+              .reason == "unclassified" && .count == 1
+    no_outputs_from: [event_count]

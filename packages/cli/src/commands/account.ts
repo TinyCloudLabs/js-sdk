@@ -4,9 +4,14 @@ import { readFile } from "node:fs/promises";
 import type { AccountDelegation, AccountSpace, Manifest, SqlValue } from "@tinycloud/node-sdk";
 import { ProfileManager } from "../config/profiles.js";
 import { ExitCode } from "../config/constants.js";
-import { assertAccountAccess, type AccountNeed } from "../lib/account-access.js";
-import { ensureAuthenticated } from "../lib/sdk.js";
+import type { AccountNeed } from "../lib/account-access.js";
 import { CLIError, handleError, cliErrorFromService } from "../output/errors.js";
+
+const assertAccountAccess: typeof import("../lib/account-access.js").assertAccountAccess = async (...args) =>
+  (await import("../lib/account-access.js")).assertAccountAccess(...args);
+
+const ensureAuthenticated: typeof import("../lib/sdk.js").ensureAuthenticated = async (...args) =>
+  (await import("../lib/sdk.js")).ensureAuthenticated(...args);
 import { formatTable, outputJson, shouldOutputJson } from "../output/formatter.js";
 import { theme } from "../output/theme.js";
 
@@ -38,7 +43,7 @@ export function registerAccountCommand(program: Command): void {
     .action(async (_options, cmd) => {
       try {
         const options = _options as { live?: boolean };
-        const node = await authenticatedNode(cmd);
+        const node = await authenticatedNode(cmd, options.live ? "liveApplications" : "registry");
         const result = options.live
           ? await node.account.applications.list()
           : await node.account.applications.list({ preferIndex: true });
@@ -76,7 +81,7 @@ export function registerAccountCommand(program: Command): void {
     .option("--live", "Read canonical account KV records instead of the SQLite index")
     .action(async (options, cmd) => {
       try {
-        const node = await authenticatedNode(cmd, "spaces");
+        const node = await authenticatedNode(cmd, options.live ? "liveSpaces" : "spaces");
         const result = options.live
           ? await node.account.spaces.list()
           : await node.account.spaces.list({ preferIndex: true });

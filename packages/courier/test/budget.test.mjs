@@ -12,7 +12,7 @@ import { createNotifier, noticeText, appendNotice, MAX_NOTICE_LOG_BYTES } from '
 import { k, PREFIX, stateKeys } from '../dist/keys.js';
 import { notifyConfig } from '../dist/watch-cmd.js';
 import { parseArgs } from '../dist/args.js';
-import { getJson, putCreate, putMatch } from '../dist/store.js';
+import { getJson, listAll, putCreate, putMatch, writeRetry } from '../dist/store.js';
 import { memoryKv } from './memory-kv.mjs';
 
 const DAY = 24 * 3600 * 1000;
@@ -366,12 +366,14 @@ test('human pause checks thread existence; failed inform retries idempotently wi
   await assert.rejects(cmdPause(args, deps), { code: 'not-found' });
   assert.equal(kv.rows.has(stateKeys(profile.courierDid).paused('bob', thread)), false);
   kv.rows.set(k.threadMeta('bob', thread), { value: { subject: 'test' }, etag: 'meta' });
-  const put = kv.put.bind(kv); let fail = true;
+  // The store retries a transient write a bounded number of times (TC-4598); an outage longer than that still fails.
+  const saved = { ...writeRetry }; Object.assign(writeRetry, { baseMs: 1, jitterMs: 0 });
+  const put = kv.put.bind(kv); let fail = writeRetry.attempts;
   kv.put = async (key, value, options) => {
-    if (key.includes('/msg/') && fail) { fail = false; return { ok: false, error: { status: 503, message: 'down' } }; }
+    if (key.includes('/msg/') && fail > 0) { fail--; return { ok: false, error: { status: 503, message: 'down' } }; }
     return put(key, value, options);
   };
-  await assert.rejects(cmdPause(args, deps));
+  try { await assert.rejects(cmdPause(args, deps)); } finally { Object.assign(writeRetry, saved); }
   const id = kv.rows.get(stateKeys(profile.courierDid).paused('bob', thread)).value.informId;
   await cmdPause(args, deps); await cmdPause(args, deps);
   assert.equal(kv.rows.get(stateKeys(profile.courierDid).paused('bob', thread)).value.informId, id);
@@ -442,6 +444,21 @@ test('getJson retries a thrown fetch failure and a transient 5xx read, then succ
   assert.equal(calls, 3);
 });
 
+
+test('KV reads retry NODE_NOT_RESPONDING without an HTTP status', async () => {
+  const kv = memoryKv();
+  const error = { ok: false, error: { code: 'NODE_NOT_RESPONDING', message: "The place your data is stored isn't responding right now." } };
+  let gets = 0;
+  let lists = 0;
+  kv.get = async () => ++gets === 1 ? error : { ok: true, data: { data: '{"recovered":true}' } };
+  kv.list = async () => ++lists === 1 ? error : { ok: true, data: { keys: ['x'] } };
+
+  const [record, keys] = await Promise.all([getJson(kv, 'x'), listAll(kv, 'x')]);
+  assert.deepEqual(record, { value: { recovered: true }, etag: null });
+  assert.deepEqual(keys, ['x']);
+  assert.equal(gets, 2);
+  assert.equal(lists, 2);
+});
 
 test('notification log is private, fixed-text, append-only between bounded rotations; model adapters refuse', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'courier-notices-'));

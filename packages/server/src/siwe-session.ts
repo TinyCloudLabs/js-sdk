@@ -48,11 +48,113 @@ export class NonceStore {
   }
 }
 
+export type SiweRejection =
+  | "siwe_domain"
+  | "siwe_uri"
+  | "siwe_expired"
+  | "siwe_not_yet_valid"
+  | "siwe_malformed";
+
+/** A SIWE message that is not addressed to this server, or is outside its validity window. Same codes as billing. */
+export class SiwePolicyError extends ServerAuthError {
+  constructor(
+    readonly code: SiweRejection,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export interface SiwePolicy {
+  /** Canonical origins, as returned by {@link resolveAllowedOrigins}. */
+  allowedOrigins: readonly string[];
+}
+
+/** Not Before is allowed this much clock skew between the signer's device and this server. */
+const NOT_BEFORE_SKEW_MS = 60_000;
+
+/**
+ * Validate a caller-configured origin allowlist and return it. Throws on an empty list or on any entry that is not a
+ * canonical http(s) origin, so a typo can never widen or silently narrow what is accepted.
+ */
+export function resolveAllowedOrigins(origins: readonly string[] | undefined): string[] {
+  if (!Array.isArray(origins) || origins.length === 0) {
+    throw new TypeError("allowedOrigins is required: list the origins this server signs people in for");
+  }
+  return origins.map((origin) => {
+    let url: URL;
+    try {
+      url = new URL(origin);
+    } catch {
+      throw new TypeError(`allowedOrigins entry is not a URL: ${JSON.stringify(origin)}`);
+    }
+    if ((url.protocol !== "https:" && url.protocol !== "http:") || url.origin !== origin || url.host.includes("*")) {
+      throw new TypeError(
+        `allowedOrigins entry must be a bare http(s) origin like "https://host[:port]": ${JSON.stringify(origin)}`,
+      );
+    }
+    return origin;
+  });
+}
+
+function singleField(lines: string[], name: string): string | undefined {
+  const found = lines.filter((line) => line.startsWith(`${name}: `));
+  if (found.length > 1) throw new SiwePolicyError("siwe_malformed", `SIWE message has more than one ${name}`);
+  return found[0]?.slice(name.length + 2);
+}
+
+/**
+ * Refuse a SIWE message that is not meant for this server. Fail-closed:
+ * - line 1's domain must be the host of an allowed origin;
+ * - the single `URI:` line must be that origin;
+ * - `Expiration Time` must be present, a date, and still in the future;
+ * - `Not Before`, when present, must be a date and no more than 60 s ahead.
+ * A repeated `URI`, `Expiration Time` or `Not Before` line is refused. Mirrors billing's checkSiwePolicy (TC-4470),
+ * except that billing tolerates a missing Expiration Time and this does not. Neither caps the validity window.
+ */
+export function checkSiwePolicy(message: string, policy: SiwePolicy, now: number = Date.now()): void {
+  const allowedOrigins = resolveAllowedOrigins(policy.allowedOrigins);
+  const lines = message.split("\n");
+  const domain = /^(\S+) wants you to sign in with your Ethereum account:$/.exec(lines[0] ?? "")?.[1]?.toLowerCase();
+  const origin = domain === undefined ? undefined : allowedOrigins.find((candidate) => new URL(candidate).host === domain);
+  if (origin === undefined) throw new SiwePolicyError("siwe_domain", "SIWE message is not for this service");
+
+  const uri = singleField(lines, "URI");
+  let uriOk = false;
+  if (uri !== undefined) {
+    try {
+      uriOk = new URL(uri).origin === origin;
+    } catch {
+      uriOk = false;
+    }
+  }
+  if (!uriOk) throw new SiwePolicyError("siwe_uri", "SIWE message is not for this service");
+
+  const expiration = singleField(lines, "Expiration Time");
+  if (expiration === undefined) throw new SiwePolicyError("siwe_expired", "SIWE message has no Expiration Time");
+  const expiresAt = Date.parse(expiration);
+  if (!Number.isFinite(expiresAt)) throw new SiwePolicyError("siwe_malformed", "SIWE Expiration Time is not a date");
+  if (now >= expiresAt) throw new SiwePolicyError("siwe_expired", "SIWE message has expired");
+
+  const notBefore = singleField(lines, "Not Before");
+  if (notBefore !== undefined) {
+    const notBeforeAt = Date.parse(notBefore);
+    if (!Number.isFinite(notBeforeAt)) throw new SiwePolicyError("siwe_malformed", "SIWE Not Before is not a date");
+    if (now + NOT_BEFORE_SKEW_MS < notBeforeAt) {
+      throw new SiwePolicyError("siwe_not_yet_valid", "SIWE message is not valid yet");
+    }
+  }
+}
+
 export interface VerifiedSiwe {
   address: string;
   nonce: string;
 }
 
+/**
+ * Signature and nonce extraction only. Not a login check: use createSiweSession, or call checkSiwePolicy first.
+ * The nonce is the message's own `Nonce: ` line of a `\n` split; a repeated one is malformed.
+ */
 export async function verifySiweMessage(
   message: string,
   signature: string,
@@ -65,11 +167,10 @@ export async function verifySiweMessage(
     throw new ServerAuthError("SIWE message is missing a valid address on line 2");
   }
 
-  const nonceMatch = message.match(/^Nonce: (.+)$/m);
-  if (!nonceMatch || nonceMatch[1] === undefined) {
+  const nonce = singleField(lines, "Nonce")?.trim();
+  if (!nonce) {
     throw new ServerAuthError("SIWE message is missing a Nonce line");
   }
-  const nonce = nonceMatch[1].trim();
 
   let recovered: string;
   try {
@@ -129,6 +230,13 @@ export function verifySessionToken(token: string, secret: string): { address: st
 
 export interface CreateSiweSessionOptions {
   jwtSecret: string;
+  /**
+   * Origins this server signs people in for, e.g. `["https://app.example.com"]`. Required and non-empty: there is no
+   * default that accepts anything. Each entry is a bare origin in canonical form (`https://host[:port]`, no path,
+   * no trailing slash). A SIWE message is accepted only when its domain is the host of one of these origins and its
+   * `URI:` line is that same origin. See {@link checkSiwePolicy}.
+   */
+  allowedOrigins: readonly string[];
   nonceStore?: NonceStore;
   sessionTtlSeconds?: number;
 }
@@ -136,12 +244,16 @@ export interface CreateSiweSessionOptions {
 export function createSiweSession(options: CreateSiweSessionOptions) {
   const nonceStore = options.nonceStore ?? new NonceStore();
   const sessionTtlSeconds = options.sessionTtlSeconds ?? DEFAULT_SESSION_TTL_SECONDS;
+  // Resolved once, so a bad allowlist fails at construction, never at the first sign-in.
+  const policy: SiwePolicy = { allowedOrigins: resolveAllowedOrigins(options.allowedOrigins) };
 
   return {
     issueNonce(address: string): string {
       return nonceStore.issue(address);
     },
     async verify(message: string, signature: string): Promise<SessionToken> {
+      // Policy first: a message for another site or outside its validity window never spends a nonce.
+      checkSiwePolicy(message, policy);
       const verified = await verifySiweMessage(message, signature);
       if (!nonceStore.validate(verified.address, verified.nonce)) {
         throw new ServerAuthError("nonce is invalid, expired, or already used");

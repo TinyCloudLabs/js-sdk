@@ -1,6 +1,6 @@
 {
   "name": "@tinycloud/sdk-core",
-  "version": "3.13.0-beta.9",
+  "version": "3.23.0",
   "description": "Core TinyCloud SDK - shared interfaces and TinyCloud class",
   "author": "TinyCloud, Inc.",
   "license": "EGPL",
@@ -93,14 +93,13 @@
     "@multiformats/multiaddr-to-uri": "^12.0.0",
     "@multiformats/uri-to-multiaddr": "^10.0.0",
     "@noble/curves": "^1.9.7",
-    "@tinycloud/share-envelope": "1.6.0",
-    "@tinycloud/share-sdk": "1.6.0-beta.1",
-    "@tinycloud/bootstrap": "2.9.0",
-    "@tinycloud/sdk-services": "3.13.0-beta.8",
+    "@tinycloud/share-envelope": "1.7.0",
+    "@tinycloud/share-sdk": "1.8.0",
+    "@tinycloud/bootstrap": "2.11.0",
+    "@tinycloud/sdk-services": "3.23.0",
     "multiformats": "^13.4.1",
     "ms": "^2.1.3",
     "siwe": "^3.0.0",
-    "viem": "^2.21.53",
     "zod": "^3.22.0",
     "zod-to-json-schema": "^3.25.2"
   },
@@ -108,10 +107,16 @@
     "@types/ms": "^0.7.34",
     "@types/node": "^20",
     "tsup": "^8.0.0",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "viem": "^2.21.53"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/tinycloudlabs/web-sdk"
+    "url": "https://github.com/TinyCloudLabs/js-sdk.git",
+    "directory": "packages/sdk-core"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   }
 }

@@ -4,6 +4,7 @@ import type {
   TinyCloudNode,
 } from "@tinycloud/node-sdk";
 import type { RegistryFallbackReason } from "@tinycloud/sdk-core";
+import type { RegistryVerdictCache } from "@tinycloud/sdk-core/registry-verdict-cache";
 import { CLI_NAME } from "./cli-name.js";
 import * as nodeSdk from "@tinycloud/node-sdk";
 
@@ -20,6 +21,7 @@ import { activationRoutingOperationError, operationError, type OperationError } 
 import { isLocalOwnerProfile, ownerSessionLacksProof, resolveInvocationProfile, resolvePosture, restoreStoredSession, type InvocationProfileResolution } from "./profile.js";
 import { migrationRecovery, signInRecovery } from "./recovery.js";
 import { operationSpaceResolver } from "./secrets.js";
+import { OWNER_SESSION_EXPIRY_MS } from "./session-lifetime.js";
 import {
   createProfileRegistryCacheStore,
   createProfileRegistrySequenceStore,
@@ -77,26 +79,35 @@ function registryUrlForProfile(
 
 export function createInvocationRuntime(
   target: InvocationTarget,
+  requirement?: "authenticated",
+  registryVerdictCache?: RegistryVerdictCache,
 ): Promise<AuthenticatedRuntimeResolution>;
 export function createInvocationRuntime(
   target: InvocationTarget,
   requirement: "authenticated",
+  registryVerdictCache?: RegistryVerdictCache,
 ): Promise<AuthenticatedRuntimeResolution>;
 export function createInvocationRuntime(
   target: InvocationTarget,
   requirement: "restored",
+  registryVerdictCache?: RegistryVerdictCache,
 ): Promise<AuthenticatedRuntimeResolution>;
 export function createInvocationRuntime(
   target: InvocationTarget,
   requirement: "inspection",
+  registryVerdictCache?: RegistryVerdictCache,
 ): Promise<InvocationRuntimeResolution>;
 export function createInvocationRuntime(
   target: InvocationTarget,
   requirement: OperationRuntimeRequirement,
+  registryVerdictCache?: RegistryVerdictCache,
+  onAcceptedInvocation?: () => void,
 ): Promise<InvocationRuntimeResolution>;
 export async function createInvocationRuntime(
   target: InvocationTarget,
   requirement: OperationRuntimeRequirement = "authenticated",
+  registryVerdictCache?: RegistryVerdictCache,
+  onAcceptedInvocation?: () => void,
 ): Promise<InvocationRuntimeResolution> {
   const resolved = await resolveInvocationProfile(target);
   if (!resolved.ok) {
@@ -112,7 +123,7 @@ export async function createInvocationRuntime(
     return { ok: true, context: { summary } };
   }
   if (requirement === "restored") {
-    return createRestoredRuntime(target, resolved);
+    return createRestoredRuntime(target, resolved, registryVerdictCache);
   }
 
   const profileName = summary.profile;
@@ -169,9 +180,12 @@ export async function createInvocationRuntime(
       host: summary.host,
       registryCacheStore: createProfileRegistryCacheStore(profileName),
       registrySequenceStore: createProfileRegistrySequenceStore(profileName),
+      registryVerdictCache,
       onRegistryFallback: (_message, reason) => collectRegistryFallbackWarning(warnings, reason),
+      onAcceptedInvocation,
       ...(tinycloudRegistryUrl === undefined ? {} : { tinycloudRegistryUrl }),
-      ...(privateKey === undefined ? {} : { privateKey }),
+      ...(privateKey === undefined ? {} : { privateKey, ...nodeSdk.ownerFullAccess() }),
+      sessionExpirationMs: OWNER_SESSION_EXPIRY_MS,
     });
 
     const activeSession = session === null ? undefined : normalizeSession(session, key);
@@ -284,6 +298,7 @@ export async function createInvocationRuntime(
 async function createRestoredRuntime(
   target: InvocationTarget,
   resolved: Extract<InvocationProfileResolution, { ok: true }>,
+  registryVerdictCache?: RegistryVerdictCache,
 ): Promise<InvocationRuntimeResolution> {
   const summary = resolved.context;
   const profileName = summary.profile;
@@ -356,9 +371,11 @@ async function createRestoredRuntime(
       host: summary.host,
       registryCacheStore: createProfileRegistryCacheStore(profileName),
       registrySequenceStore: createProfileRegistrySequenceStore(profileName),
+      registryVerdictCache,
       onRegistryFallback: (_message, reason) => collectRegistryFallbackWarning(warnings, reason),
       ...(tinycloudRegistryUrl === undefined ? {} : { tinycloudRegistryUrl }),
       ...(typeof profile.privateKey === "string" ? { privateKey: profile.privateKey } : {}),
+      sessionExpirationMs: OWNER_SESSION_EXPIRY_MS,
     });
     try {
       await restoreStoredSession(node, activeSession, session ?? {});

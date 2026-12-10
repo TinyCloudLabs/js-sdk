@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { FeedCard, FeedHandling, FeedResponsePayload, JSONValue, NewFeedMessage, NewFeedResponse } from "./types";
+import type { FeedCard, FeedChoiceEdit, FeedHandling, FeedResponsePayload, JSONValue, NewFeedMessage, NewFeedResponse } from "./types";
 
 function isJSONValue(value: unknown, active = new Set<object>()): value is JSONValue {
   if (value === null || typeof value === "boolean" || typeof value === "string") return true;
@@ -22,14 +22,71 @@ export const feedResponsePayloadSchema: z.ZodType<FeedResponsePayload> = z.objec
   type: z.string().min(1), version: z.number().int().positive(), data: jsonValueSchema,
 }).strict();
 
+/** The most characters an edited answer (`text` on an editable choice) may carry. */
+export const FEED_EDIT_TEXT_MAX = 10_000;
+const FEED_EDIT_PLACEHOLDER_MAX = 200;
+
+export const feedChoiceEditSchema = z.object({
+  prefill: z.string().max(FEED_EDIT_TEXT_MAX).optional(),
+  maxLength: z.number().int().min(1).max(FEED_EDIT_TEXT_MAX).optional(),
+  placeholder: z.string().max(FEED_EDIT_PLACEHOLDER_MAX).optional(),
+}).refine((edit) => edit.prefill === undefined || edit.maxLength === undefined || edit.prefill.length <= edit.maxLength, {
+  message: "prefill must fit within maxLength",
+});
+
+export const feedPayloadEditSchema = z.object({
+  choiceId: z.string().min(1),
+  prefill: z.string().max(FEED_EDIT_TEXT_MAX).optional(),
+  maxLength: z.number().int().min(1).max(FEED_EDIT_TEXT_MAX).optional(),
+  placeholder: z.string().max(FEED_EDIT_PLACEHOLDER_MAX).optional(),
+}).refine((edit) => edit.prefill === undefined || edit.maxLength === undefined || edit.prefill.length <= edit.maxLength, {
+  message: "prefill must fit within maxLength",
+});
+
+/**
+ * The edit settings for one choice: `choices[].edit`, else a `payload.edit` naming that choice.
+ * `undefined` when the choice is not editable; `null` when its edit settings are malformed.
+ */
+export function feedChoiceEdit(card: Pick<FeedCard, "choices" | "payload">, choiceId: string): FeedChoiceEdit | null | undefined {
+  const choice = card.choices?.find((candidate) => candidate?.id === choiceId);
+  if (!choice) return undefined;
+  if (choice.edit !== undefined) {
+    const parsed = feedChoiceEditSchema.safeParse(choice.edit);
+    return parsed.success ? parsed.data : null;
+  }
+  const raw = card.payload?.edit;
+  if (raw === undefined || raw === null || typeof raw !== "object" || (raw as { choiceId?: unknown }).choiceId !== choiceId) return undefined;
+  const parsed = feedPayloadEditSchema.safeParse(raw);
+  if (!parsed.success) return null;
+  const { choiceId: _choiceId, ...edit } = parsed.data;
+  return edit;
+}
+
+/** The edited text limit for one editable choice. */
+export function feedEditTextLimit(edit: { maxLength?: number }): number {
+  return Math.min(edit.maxLength ?? FEED_EDIT_TEXT_MAX, FEED_EDIT_TEXT_MAX);
+}
+
+const feedChoiceSchema = z.object({ id: z.string().min(1), label: z.string(), edit: feedChoiceEditSchema.optional() });
+
 const identity = {
   cardId: z.string().min(1), revision: z.number().int().positive(), issuanceId: z.string().min(1),
 };
 export const feedCardSchema: z.ZodType<FeedCard> = z.object({
   ...identity, kind: z.string().min(1), needsResponse: z.boolean(), title: z.string(), body: z.string(),
-  choices: z.array(z.object({ id: z.string().min(1), label: z.string() })).optional(),
+  choices: z.array(feedChoiceSchema).optional(),
   urgency: z.number().finite(), createdAt: z.string().min(1), payload: z.record(z.unknown()).optional(),
 });
+/**
+ * A card as read back from storage. Writes refuse malformed edit settings (storeFeedCard), but a row written by an
+ * older SDK or a raw write may still carry one: reading it must not fail the whole page. The edit is kept as stored and
+ * `feedChoiceEdit` reports it as malformed (null), so no reader treats that choice as editable.
+ */
+export const feedStoredCardSchema: z.ZodType<FeedCard> = z.object({
+  ...identity, kind: z.string().min(1), needsResponse: z.boolean(), title: z.string(), body: z.string(),
+  choices: z.array(z.object({ id: z.string().min(1), label: z.string(), edit: z.unknown().optional() })).optional(),
+  urgency: z.number().finite(), createdAt: z.string().min(1), payload: z.record(z.unknown()).optional(),
+}) as z.ZodType<FeedCard>;
 export const newFeedResponseSchema: z.ZodType<NewFeedResponse> = z.object({
   ...identity, responseId: z.string().min(1), kind: z.enum(["answer", "followup"]),
   choiceId: z.string().min(1).optional(), text: z.string().optional(),

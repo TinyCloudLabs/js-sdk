@@ -1,5 +1,114 @@
 # @tinycloud/replica
 
+## 0.4.14
+
+### Patch Changes
+
+- @tinycloud/sdk-services@3.23.0
+
+## 0.4.13
+
+### Patch Changes
+
+- Updated dependencies [4ec4a43]
+  - @tinycloud/sdk-services@3.22.0
+
+## 0.4.12
+
+### Patch Changes
+
+- Updated dependencies [8ff062f]
+  - @tinycloud/sdk-services@3.21.1
+
+## 0.4.11
+
+### Patch Changes
+
+- Updated dependencies [3f4ef10]
+  - @tinycloud/sdk-services@3.21.0
+
+## 0.4.10
+
+### Patch Changes
+
+- Updated dependencies [fc157ea]
+- Updated dependencies [c518f6d]
+  - @tinycloud/sdk-services@3.20.0
+
+## 0.4.9
+
+### Patch Changes
+
+- Updated dependencies [77c3305]
+  - @tinycloud/sdk-services@3.19.2
+
+## 0.4.8
+
+### Patch Changes
+
+- Updated dependencies [a3ec199]
+  - @tinycloud/sdk-services@3.15.0
+
+## 0.4.7-beta.6
+
+### Patch Changes
+
+- Updated dependencies [f2ce056]
+  - @tinycloud/sdk-services@3.14.0-beta.20
+
+## 0.4.7-beta.5
+
+### Patch Changes
+
+- @tinycloud/sdk-services@3.14.0-beta.19
+
+## 0.4.7-beta.4
+
+### Patch Changes
+
+- Updated dependencies [532d5eb]
+  - @tinycloud/sdk-services@3.14.0-beta.18
+
+## 0.4.7-beta.3
+
+### Patch Changes
+
+- Updated dependencies [52f7d4c]
+  - @tinycloud/sdk-services@3.14.0-beta.17
+
+## 0.4.7-beta.2
+
+### Patch Changes
+
+- Updated dependencies [171a7b3]
+  - @tinycloud/sdk-services@3.14.0-beta.15
+
+## 0.4.7-beta.1
+
+### Patch Changes
+
+- 979145a: A replica reads a revoked grant from the node's JSON refusal (`{"code": "delegation_revoked", "error": "delegation-revoked: <cid>"}`, sent by nodes 1.25.17 and later) as well as from the plain-text refusal of earlier nodes. A sync or a read under a revoked grant raises `GRANT_REVOKED`, and the replica clears its local copy. `KVService.changes` reports the JSON refusal as `AUTH_DELEGATION_REVOKED` or `AUTH_DELEGATION_ANCESTOR_REVOKED`. Only the whole envelope is opened: a body whose code is not a revocation code, or whose `error` is not exactly the node's revocation text, is `GRANT_UNAUTHORIZED` (replica) or `AUTH_UNAUTHORIZED` (`KVService`).
+
+  Details: TC-3947
+
+- Updated dependencies [979145a]
+  - @tinycloud/sdk-services@3.14.0-beta.14
+
+## 0.4.7-beta.0
+
+### Patch Changes
+
+- @tinycloud/sdk-services@3.14.0-beta.5
+
+## 0.4.6
+
+### Patch Changes
+
+- Updated dependencies [0490f71]
+- Updated dependencies [400cf7f]
+- Updated dependencies [7399b14]
+  - @tinycloud/sdk-services@3.13.0
+
 ## 0.4.6-beta.2
 
 ### Patch Changes
