@@ -149,4 +149,110 @@ describe("node-tray", () => {
       }),
     ).toThrow(CLIError);
   });
+
+  test("collectTraySnapshot surfaces tinycloud-link LAN and remote URLs without leaking secrets", async () => {
+    const home = makeTempHome();
+    const paths = resolveLocalNodePaths({ homeDir: home });
+    ensureLocalNodeDirs(paths);
+    const secret = "0x4444444444444444444444444444444444444444444444444444444444444444";
+    writeFileSync(paths.configFile, "");
+    writeFileSync(
+      paths.envFile,
+      `TINYCLOUD_KEYS__TYPE=Static\nTINYCLOUD_KEYS__SECRET=${secret}\n`,
+      { mode: 0o600 },
+    );
+    writeLocalNodeState(paths.stateFile, {
+      version: 1,
+      binaryPath: "/usr/local/bin/tinycloud-node",
+      host: "127.0.0.1",
+      port: 8081,
+      url: "http://127.0.0.1:8081",
+      dataDir: paths.dataDir,
+      configFile: paths.configFile,
+      envFile: paths.envFile,
+      serviceManager: "detached-pid",
+      link: {
+        enabled: true,
+        linkName: "tray-node",
+        localUrl: "https://tray-node.local.tinycloud.link:8443",
+        serviceUrl: "https://api.tinycloud.link",
+        bind: "0.0.0.0:8443",
+        updatedAt: new Date().toISOString(),
+      },
+      remote: {
+        provider: "tinycloud-link",
+        mode: "tinycloud-link",
+        url: "https://tray-node.tinycloud.link",
+        target: "http://127.0.0.1:8081",
+        linkName: "tray-node",
+        lanUrl: "https://tray-node.local.tinycloud.link:8443",
+        serviceUrl: "https://api.tinycloud.link",
+        bind: "0.0.0.0:8443",
+        enabledAt: new Date().toISOString(),
+      },
+      updatedAt: new Date().toISOString(),
+    });
+
+    const snapshot = await collectTraySnapshot({
+      paths,
+      serviceDeps: {
+        platform: "linux",
+        run: () => ({ status: 0, stdout: "", stderr: "" }),
+        isPidAlive: () => false,
+        readPidCmdline: () => "",
+      },
+      fetchImpl: (async (input: string | URL) => {
+        const urlStr = String(input);
+        if (urlStr.endsWith("/info")) {
+          return new Response(
+            JSON.stringify({ node_id: "did:key:z6MkTrayMock", version: "1.26.32" }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }) as typeof fetch,
+      remoteDeps: {
+        runWithEnv: (argv) => {
+          const sub = argv.slice(1, 4).join(" ");
+          if (sub === "node link status") {
+            return {
+              status: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                enabled: true,
+                linkName: "tray-node",
+                localUrl: "https://tray-node.local.tinycloud.link:8443",
+                serviceUrl: "https://api.tinycloud.link",
+                bind: "0.0.0.0:8443",
+                linkListener: "running",
+              }),
+            };
+          }
+          if (sub === "node tunnel status") {
+            return {
+              status: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                tunnelEnabled: true,
+                connected: true,
+                remoteUrl: "https://tray-node.tinycloud.link",
+              }),
+            };
+          }
+          throw new Error(`Unexpected argv: ${argv.join(" ")}`);
+        },
+      },
+    });
+
+    expect(snapshot.link?.enabled).toBe(true);
+    expect(snapshot.link?.localUrl).toBe("https://tray-node.local.tinycloud.link:8443");
+    expect(snapshot.remote.provider).toBe("tinycloud-link");
+    expect(snapshot.remote.url).toBe("https://tray-node.tinycloud.link");
+    expect(snapshot.remote.lanUrl).toBe("https://tray-node.local.tinycloud.link:8443");
+    expect(snapshot.remote.connected).toBe(true);
+    expect(JSON.stringify(snapshot)).not.toContain(secret);
+  });
 });

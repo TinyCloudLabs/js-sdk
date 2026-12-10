@@ -16,10 +16,14 @@ import {
 } from "../lib/local-node.js";
 import { NODE_SERVICE_DEFAULT_PORT } from "../lib/node-release.js";
 import {
+  disableLinkLanHttps,
   disableRemoteAccess,
+  enableLinkLanHttps,
   enableRemoteAccess,
+  getLinkLanStatus,
   getRemoteAccessStatus,
-  type RemoteProvider,
+  normalizeRemoteProvider,
+  renewLinkLanCert,
 } from "../lib/node-remote.js";
 import {
   getLocalNodeServiceStatus,
@@ -130,7 +134,10 @@ export function registerNodeCommand(program: Command): void {
         if (localState) {
           const svc = getLocalNodeServiceStatus({ paths });
           const storage = measureNodeStorage(localState.dataDir);
-          const remote = await getRemoteAccessStatus({ paths });
+          const [link, remote] = await Promise.all([
+            getLinkLanStatus({ paths }),
+            getRemoteAccessStatus({ paths }),
+          ]);
           localNode = {
             installed: svc.installed,
             state: svc.running ? "running" : "stopped",
@@ -139,6 +146,7 @@ export function registerNodeCommand(program: Command): void {
             url: localState.url,
             nodeDid: (typeof versionData.nodeId === "string" ? versionData.nodeId : localState.nodeDid) ?? null,
             storage,
+            link,
             remote,
           };
         }
@@ -422,24 +430,40 @@ export function registerNodeCommand(program: Command): void {
   const remote = node
     .command("remote")
     .alias("expose")
-    .description("Manage optional private remote reachability (Tailscale Serve or Cloudflare Tunnel) while keeping the node on 127.0.0.1");
+    .description("Manage optional private remote reachability (Tailscale Serve, Cloudflare Tunnel, or tinycloud.link) while keeping the node on 127.0.0.1");
 
   remote
     .command("enable <provider>")
-    .description("Expose the local loopback node remotely over Tailscale Serve or Cloudflare Tunnel")
+    .description("Expose the local loopback node remotely over Tailscale Serve, Cloudflare Tunnel, or tinycloud.link")
     .option("--tunnel-name <name>", "Named Cloudflare tunnel name (with cloudflare provider)")
     .option("--hostname <host>", "Hostname mapped inside a named Cloudflare tunnel")
+    .option("--link-name <name>", "Custom label under tinycloud.link (defaults to generated tc-<12 base32> label)")
+    .option("--link-service-url <url>", "Override tinycloud.link control service URL (default: https://api.tinycloud.link)")
+    .option("--link-bind <addr>", "LAN TLS listener bind address for tinycloud-link (default: 0.0.0.0:8443)")
+    .option("--node-bin <path>", "Path to tinycloud-node binary (with tinycloud-link provider)")
     .option("--port <port>", "Local loopback port override")
-    .action(async (provider: string, options: { tunnelName?: string; hostname?: string; port?: string }) => {
+    .action(async (provider: string, options: {
+      tunnelName?: string;
+      hostname?: string;
+      linkName?: string;
+      linkServiceUrl?: string;
+      linkBind?: string;
+      nodeBin?: string;
+      port?: string;
+    }) => {
       try {
         const port = options.port !== undefined
           ? validateLocalPort(Number.parseInt(options.port, 10))
           : undefined;
         const result = await enableRemoteAccess({
-          provider: provider.toLowerCase() as RemoteProvider,
+          provider: normalizeRemoteProvider(provider),
           port,
           tunnelName: options.tunnelName,
           hostname: options.hostname,
+          linkName: options.linkName,
+          serviceUrl: options.linkServiceUrl,
+          bind: options.linkBind,
+          nodeBin: options.nodeBin,
         });
         outputJson(result);
       } catch (error) {
@@ -464,6 +488,74 @@ export function registerNodeCommand(program: Command): void {
     .action(async () => {
       try {
         outputJson(await getRemoteAccessStatus());
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  const link = node
+    .command("link")
+    .description("Manage LAN HTTPS (*.local.tinycloud.link) certificates and listener for the local node");
+
+  link
+    .command("enable [name]")
+    .description("Claim a *.local.tinycloud.link name (auto-generated when omitted) and provision a real TLS cert")
+    .option("--service-url <url>", "Override tinycloud.link service URL (default: https://api.tinycloud.link)")
+    .option("--bind <addr>", "LAN TLS listener bind address (default: 0.0.0.0:8443)")
+    .option("--node-bin <path>", "Path to tinycloud-node binary")
+    .option("--no-restart", "Do not restart a running local node after enabling link")
+    .action(async (name: string | undefined, options: {
+      serviceUrl?: string;
+      bind?: string;
+      nodeBin?: string;
+      restart?: boolean;
+    }) => {
+      try {
+        outputJson(await enableLinkLanHttps({
+          name,
+          serviceUrl: options.serviceUrl,
+          bind: options.bind,
+          nodeBin: options.nodeBin,
+          restart: options.restart,
+        }));
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  link
+    .command("disable")
+    .description("Delete the *.local.tinycloud.link claim and remove local link TLS state")
+    .option("--node-bin <path>", "Path to tinycloud-node binary")
+    .option("--no-restart", "Do not restart a running local node after disabling link")
+    .action(async (options: { nodeBin?: string; restart?: boolean }) => {
+      try {
+        outputJson(await disableLinkLanHttps({ nodeBin: options.nodeBin, restart: options.restart }));
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  link
+    .command("status")
+    .description("Show current *.local.tinycloud.link LAN HTTPS status")
+    .option("--node-bin <path>", "Path to tinycloud-node binary")
+    .action(async (options: { nodeBin?: string }) => {
+      try {
+        outputJson(await getLinkLanStatus({ nodeBin: options.nodeBin }));
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  link
+    .command("renew")
+    .description("Renew the *.local.tinycloud.link certificate and update LAN IPs")
+    .option("--node-bin <path>", "Path to tinycloud-node binary")
+    .option("--no-restart", "Do not restart a running local node after renewing the cert")
+    .action(async (options: { nodeBin?: string; restart?: boolean }) => {
+      try {
+        outputJson(await renewLinkLanCert({ nodeBin: options.nodeBin, restart: options.restart }));
       } catch (error) {
         return handleError(error);
       }
