@@ -348,8 +348,8 @@ function redactDiagnosticText(input) {
   replace(/\b(?!(?:127\.|0\.0\.0\.0))(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g, "[REDACTED_ADDRESS]");
   replace(/(?:\/home\/|\/Users\/|[A-Za-z]:\\Users\\)[^/\\\s"'`]+(?:[/\\][^\\\s"'`,}\]]+)*/g, "[REDACTED_PATH]");
   replace(/(--(?:profile|space|user|owner|account|key|name)(?:=|\s+))(?!(?:["'`])?\[REDACTED(?:_[A-Z]+)?\](?:["'`])?)(?:"[^"]*"|'[^']*'|`[^`]*`|[^\s,;]+)/gi, (_match, prefix) => `${prefix}"[REDACTED_NAME]"`);
-  replace(/\b(profile|space|user|owner|account|key|name)\s*(?:name)?\s*([:=]\s*)(?!(?:["'`])?\[REDACTED(?:_[A-Z]+)?\](?:["'`]?))[^\s,"'`}]+["'`]?/gi, (_match, label, separator) => `${label}${separator}"[REDACTED_NAME]"`);
-  replace(/\b(profile|space|user|owner|account|key)(?:\s+name)?\s+(?:is\s+)?(?!["'`]\[REDACTED(?:_[A-Z]+)?\]["'`])["'`]([^"'`]+)["'`]/gi, (_match, label) => `${label} "[REDACTED_NAME]"`);
+  replace(/\b(profile|space|user|owner|account|key|name)\s*(?:name)?\s*([:=]\s*)(?!(?:["'`])?\[REDACTED(?:_[A-Z]+)?\](?:["'`]?))[^\s,"'`}]+["'`]?/gi, (_match, label2, separator) => `${label2}${separator}"[REDACTED_NAME]"`);
+  replace(/\b(profile|space|user|owner|account|key)(?:\s+name)?\s+(?:is\s+)?(?!["'`]\[REDACTED(?:_[A-Z]+)?\]["'`])["'`]([^"'`]+)["'`]/gi, (_match, label2) => `${label2} "[REDACTED_NAME]"`);
   replace(/\b(?:eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|z[1-9A-HJ-NP-Za-km-z]{30,}|[A-Za-z0-9_-]{32,})\b/g, "[REDACTED_OPAQUE]");
   replace(/("(?:name|fullName|user|owner)"\s*:\s*)(?!\[REDACTED(?:_[A-Z]+)?\])"[^"]*"/gi, (_match, prefix) => `${prefix}"[REDACTED_NAME]"`);
   return { text: text2, count };
@@ -693,42 +693,42 @@ function operationWarnings(value4) {
 function isInteractive() {
   return Boolean(process.stdout.isTTY);
 }
-async function withSpinner(label, fn) {
+async function withSpinner(label2, fn) {
   if (shouldOutputJson()) {
     return fn();
   }
   if (process.stdout.columns === 0 || process.stderr.columns === 0) {
     try {
       const result = await fn();
-      process.stderr.write(`${label}
+      process.stderr.write(`${label2}
 `);
       return result;
     } catch (error) {
-      process.stderr.write(`${label} failed
+      process.stderr.write(`${label2} failed
 `);
       throw error;
     }
   }
   const { default: ora } = await import("ora");
-  const spinner = ora(label).start();
+  const spinner = ora(label2).start();
   try {
     const result = await fn();
-    spinner.succeed(label);
+    spinner.succeed(label2);
     return result;
   } catch (error) {
-    spinner.fail(label);
+    spinner.fail(label2);
     throw error;
   }
 }
 function shouldOutputJson() {
   return !isInteractive() || (globalThis[JSON_REQUESTED] ?? process.argv.includes("--json"));
 }
-function formatField(label, value4) {
-  if (value4 === null || value4 === void 0) return `  ${theme.label(label + ":")} ${theme.muted("\u2014")}`;
+function formatField(label2, value4) {
+  if (value4 === null || value4 === void 0) return `  ${theme.label(label2 + ":")} ${theme.muted("\u2014")}`;
   if (typeof value4 === "boolean") {
-    return `  ${theme.label(label + ":")} ${value4 ? theme.success("yes") : theme.muted("no")}`;
+    return `  ${theme.label(label2 + ":")} ${value4 ? theme.success("yes") : theme.muted("no")}`;
   }
-  return `  ${theme.label(label + ":")} ${theme.value(String(value4))}`;
+  return `  ${theme.label(label2 + ":")} ${theme.value(String(value4))}`;
 }
 function formatTable(headers, rows) {
   const widths = headers.map(
@@ -748,10 +748,10 @@ function output(data, humanFormatter) {
     process.stdout.write(humanFormatter() + "\n");
   }
 }
-function formatCheck(ok, label, detail) {
+function formatCheck(ok, label2, detail) {
   const icon = ok === "warn" ? theme.warn("\u26A0") : ok ? theme.success("\u2713") : theme.error("\u2717");
   const detailStr = detail ? ` ${theme.muted(`(${detail})`)}` : "";
-  return `${icon} ${label}${detailStr}`;
+  return `${icon} ${label2}${detailStr}`;
 }
 function formatSection(title) {
   return `
@@ -2025,6 +2025,1269 @@ var init_sha3 = __esm({
   }
 });
 
+// ../bootstrap/dist/index.js
+function actionKey(action) {
+  if (action === "*") return "ALL";
+  return action.toUpperCase().replace(/[^A-Z0-9]/g, "_");
+}
+function serviceOf(urn) {
+  return urn.slice("tinycloud.".length, urn.indexOf("/"));
+}
+function actionOf(urn) {
+  return urn.slice(urn.indexOf("/") + 1);
+}
+function deriveServiceConstants(service) {
+  const out = {};
+  for (const entry of CAPABILITIES) {
+    if (serviceOf(entry.urn) !== service) continue;
+    out[actionKey(actionOf(entry.urn))] = entry.urn;
+  }
+  return out;
+}
+function cloneManifest(manifest) {
+  return {
+    ...manifest,
+    permissions: manifest.permissions?.map((permission2) => ({
+      ...permission2,
+      actions: [...permission2.actions]
+    }))
+  };
+}
+function actionUrn(service, action) {
+  return action.includes("/") ? action : `${service}/${action}`;
+}
+function applyPrefix(prefix, path, skipPrefix) {
+  if (skipPrefix === true || prefix === "" || path === "") {
+    return path;
+  }
+  if (path === "/") {
+    return `${prefix}/`;
+  }
+  const trimmedPrefix = prefix.endsWith("/") ? prefix.slice(0, -1) : prefix;
+  const trimmedPath = path.startsWith("/") ? path.slice(1) : path;
+  return `${trimmedPrefix}/${trimmedPath}`;
+}
+function expandVaultPermission(entry) {
+  return entry.actions.map((action) => {
+    const normalized = action.startsWith("tinycloud.vault/") ? action.slice("tinycloud.vault/".length) : action.startsWith("tinycloud.kv/") ? action.slice("tinycloud.kv/".length) : action;
+    const mapped = normalized === "read" || normalized === "get" ? KV.GET : normalized === "write" || normalized === "put" ? KV.PUT : normalized === "delete" || normalized === "del" ? KV.DEL : normalized === "list" ? KV.LIST : normalized === "metadata" ? KV.METADATA : void 0;
+    if (mapped === void 0) {
+      throw new Error(`unknown vault action ${JSON.stringify(action)}`);
+    }
+    const normalizedPath = entry.path.startsWith("/") ? entry.path.slice(1) : entry.path;
+    return {
+      ...entry,
+      service: "tinycloud.kv",
+      path: `vault/${normalizedPath}`,
+      actions: [mapped],
+      skipPrefix: true
+    };
+  });
+}
+function expandPermissionEntry(entry, prefix, inheritedSpace) {
+  if (entry.service === VAULT_PERMISSION_SERVICE) {
+    return expandVaultPermission(entry).flatMap(
+      (expanded) => expandPermissionEntry(expanded, prefix, inheritedSpace)
+    );
+  }
+  const skipPrefix = entry.skipPrefix === true || entry.service === ENCRYPTION_PERMISSION_SERVICE;
+  return [
+    {
+      service: entry.service,
+      space: entry.service === ENCRYPTION_PERMISSION_SERVICE ? ENCRYPTION_MANIFEST_SPACE : entry.space ?? inheritedSpace,
+      path: applyPrefix(prefix, entry.path, skipPrefix),
+      actions: entry.actions.map((action) => actionUrn(entry.service, action)),
+      ...entry.description !== void 0 ? { description: entry.description } : {}
+    }
+  ];
+}
+function dedupeResources(resources) {
+  const byKey = /* @__PURE__ */ new Map();
+  for (const resource of resources) {
+    const key = `${resource.service}\0${resource.space}\0${resource.path}`;
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, { ...resource, actions: [...resource.actions] });
+      continue;
+    }
+    for (const action of resource.actions) {
+      if (!existing.actions.includes(action)) {
+        existing.actions.push(action);
+      }
+    }
+  }
+  return [...byKey.values()];
+}
+function withCapabilitiesReadForSpaces(resources) {
+  const spaces = new Set(
+    resources.filter((resource) => resource.service !== ENCRYPTION_PERMISSION_SERVICE).map((resource) => resource.space)
+  );
+  return dedupeResources([
+    ...resources,
+    ...[...spaces].map((space) => ({
+      service: "tinycloud.capabilities",
+      space,
+      path: "",
+      actions: [CAPABILITIES2.READ]
+    }))
+  ]);
+}
+function composeManifestRequest(inputs, options = {}) {
+  if (!Array.isArray(inputs) || inputs.length === 0) {
+    throw new Error("composeManifestRequest requires at least one manifest");
+  }
+  const includeAccountRegistryPermissions = options.includeAccountRegistryPermissions ?? true;
+  const manifests = inputs.map(cloneManifest);
+  const resources = manifests.flatMap((manifest) => {
+    const prefix = manifest.prefix ?? manifest.app_id;
+    const space = manifest.space ?? DEFAULT_MANIFEST_SPACE;
+    const explicit = manifest.permissions ?? [];
+    return explicit.flatMap((entry) => expandPermissionEntry(entry, prefix, space));
+  });
+  if (includeAccountRegistryPermissions) {
+    resources.push(
+      ...ACCOUNT_MANIFEST_PERMISSIONS.map((resource) => ({
+        ...resource,
+        actions: [...resource.actions]
+      }))
+    );
+  }
+  const manifestsByAppId = /* @__PURE__ */ new Map();
+  for (const manifest of manifests) {
+    const current2 = manifestsByAppId.get(manifest.app_id) ?? [];
+    current2.push(cloneManifest(manifest));
+    manifestsByAppId.set(manifest.app_id, current2);
+  }
+  return {
+    manifests,
+    resources: withCapabilitiesReadForSpaces(resources),
+    delegationTargets: [],
+    registryRecords: includeAccountRegistryPermissions ? [...manifestsByAppId.entries()].map(([app_id, appManifests]) => ({
+      key: `${ACCOUNT_REGISTRY_PATH}${app_id}`,
+      app_id,
+      manifests: appManifests
+    })) : [],
+    expiryMs: DEFAULT_EXPIRY_MS,
+    includePublicSpace: manifests.some(
+      (manifest) => manifest.includePublicSpace ?? true
+    )
+  };
+}
+function composeBootstrapSpaceManifest(space) {
+  return composeManifestRequest([BOOTSTRAP_SPACE_MANIFESTS[space]], {
+    includeAccountRegistryPermissions: false
+  });
+}
+var CAPABILITIES, KV, SQL, DUCKDB, CAPABILITIES2, HOOKS, ENCRYPTION, SPACE, BIOMETRICS_SPACE, VOICEPRINT_MATCH, VOICEPRINT_EXTRACT, VOICEPRINT_ENROLL, BIOMETRICS, FIRST_PARTY_PAGES_SUBDOMAINS, label, pages, DEFAULT_MANIFEST_SPACE, ACCOUNT_REGISTRY_SPACE, ACCOUNT_REGISTRY_PATH, SECRETS_SPACE, BOOTSTRAP_DEFAULT_SPACE, BOOTSTRAP_PUBLIC_SPACE, AGENTS_SPACE, BOOTSTRAP_ENCRYPTION_NETWORK_NAME, BOOTSTRAP_ENCRYPTION_NETWORK_RESOURCE_TEMPLATE, DEFAULT_EXPIRY_MS, VAULT_PERMISSION_SERVICE, ENCRYPTION_PERMISSION_SERVICE, ENCRYPTION_MANIFEST_SPACE, NETWORK_CREATE_ACTION, BOOTSTRAP_SPACE_NAMES, TINYCLOUD_DEFAULT_SPACE_MANIFEST, TINYCLOUD_APPLICATIONS_SPACE_MANIFEST, TINYCLOUD_ACCOUNT_SPACE_MANIFEST, TINYCLOUD_SECRETS_BOOTSTRAP_MANIFEST, TINYCLOUD_PUBLIC_SPACE_MANIFEST, TINYCLOUD_AGENTS_SPACE_MANIFEST, BOOTSTRAP_SPACE_MANIFESTS, BOOTSTRAP_PERSISTED_APPLICATION_MANIFESTS, ACCOUNT_INDEX_SCHEMA, SECRET_RECORDS_SCHEMA, BOOTSTRAP_MANIFEST, ACCOUNT_MANIFEST_PERMISSIONS, BOOTSTRAP_DEFAULT_ONLY_SESSION_REQUEST, BOOTSTRAP_WIDENED_DEFAULT_SESSION_REQUEST, BOOTSTRAP_SESSION_REQUESTS, ACCOUNT_SESSION_RAW_ALLOWLIST, BOOTSTRAP_ALLOWLIST;
+var init_dist = __esm({
+  "../bootstrap/dist/index.js"() {
+    "use strict";
+    CAPABILITIES = [
+      { urn: "tinycloud.kv/get", service: "tinycloud.kv", status: "active" },
+      { urn: "tinycloud.kv/list", service: "tinycloud.kv", status: "active" },
+      { urn: "tinycloud.kv/metadata", service: "tinycloud.kv", status: "active" },
+      { urn: "tinycloud.kv/put", service: "tinycloud.kv", status: "active" },
+      { urn: "tinycloud.kv/del", service: "tinycloud.kv", status: "active" },
+      { urn: "tinycloud.kv/delete", service: "tinycloud.kv", status: "deprecated-alias", aliasOf: "tinycloud.kv/del" },
+      { urn: "tinycloud.kv/sync", service: "tinycloud.kv", status: "active" },
+      { urn: "tinycloud.kv/retain", service: "tinycloud.kv", status: "active" },
+      { urn: "tinycloud.sql/read", service: "tinycloud.sql", status: "active" },
+      { urn: "tinycloud.sql/select", service: "tinycloud.sql", status: "deprecated-alias", aliasOf: "tinycloud.sql/read" },
+      { urn: "tinycloud.sql/write", service: "tinycloud.sql", status: "active" },
+      { urn: "tinycloud.sql/schema", service: "tinycloud.sql", status: "active" },
+      { urn: "tinycloud.sql/admin", service: "tinycloud.sql", status: "active", implies: ["tinycloud.sql/schema"] },
+      { urn: "tinycloud.sql/*", service: "tinycloud.sql", status: "active", implies: ["tinycloud.sql/read", "tinycloud.sql/write", "tinycloud.sql/schema", "tinycloud.sql/admin"] },
+      { urn: "tinycloud.duckdb/read", service: "tinycloud.duckdb", status: "active" },
+      { urn: "tinycloud.duckdb/write", service: "tinycloud.duckdb", status: "active" },
+      { urn: "tinycloud.duckdb/admin", service: "tinycloud.duckdb", status: "active" },
+      { urn: "tinycloud.duckdb/import", service: "tinycloud.duckdb", status: "active" },
+      { urn: "tinycloud.duckdb/export", service: "tinycloud.duckdb", status: "active" },
+      { urn: "tinycloud.duckdb/select", service: "tinycloud.duckdb", status: "deprecated-alias", aliasOf: "tinycloud.duckdb/read" },
+      { urn: "tinycloud.duckdb/*", service: "tinycloud.duckdb", status: "active", implies: ["tinycloud.duckdb/read", "tinycloud.duckdb/write", "tinycloud.duckdb/admin", "tinycloud.duckdb/import", "tinycloud.duckdb/export"] },
+      { urn: "tinycloud.capabilities/read", service: "tinycloud.capabilities", status: "active" },
+      { urn: "tinycloud.delegation/status", service: "tinycloud.delegation", status: "active" },
+      { urn: "tinycloud.delegation/list", service: "tinycloud.delegation", status: "active" },
+      { urn: "tinycloud.hooks/subscribe", service: "tinycloud.hooks", status: "active" },
+      { urn: "tinycloud.hooks/register", service: "tinycloud.hooks", status: "active" },
+      { urn: "tinycloud.hooks/list", service: "tinycloud.hooks", status: "active" },
+      { urn: "tinycloud.hooks/unregister", service: "tinycloud.hooks", status: "active" },
+      { urn: "tinycloud.encryption/decrypt", service: "tinycloud.encryption", status: "active" },
+      { urn: "tinycloud.encryption/network.create", service: "tinycloud.encryption", status: "active" },
+      { urn: "tinycloud.encryption/network.revoke", service: "tinycloud.encryption", status: "active" },
+      { urn: "tinycloud.space/host", service: "tinycloud.space", status: "active" },
+      { urn: "tinycloud.space/create", service: "tinycloud.space", status: "active" },
+      { urn: "tinycloud.space/list", service: "tinycloud.space", status: "active" },
+      { urn: "tinycloud.space/info", service: "tinycloud.space", status: "active" },
+      { urn: "tinycloud.vfs/get", service: "tinycloud.vfs", status: "reserved" },
+      { urn: "tinycloud.vfs/list", service: "tinycloud.vfs", status: "reserved" },
+      { urn: "tinycloud.vfs/metadata", service: "tinycloud.vfs", status: "reserved" },
+      { urn: "tinycloud.vfs/put", service: "tinycloud.vfs", status: "reserved" },
+      { urn: "tinycloud.vfs/delete", service: "tinycloud.vfs", status: "reserved" }
+    ];
+    KV = deriveServiceConstants("kv");
+    SQL = {
+      ...deriveServiceConstants("sql"),
+      EXECUTE: "tinycloud.sql/execute",
+      EXPORT: "tinycloud.sql/export"
+    };
+    DUCKDB = {
+      ...deriveServiceConstants("duckdb"),
+      DESCRIBE: "tinycloud.duckdb/describe",
+      EXECUTE: "tinycloud.duckdb/execute"
+    };
+    CAPABILITIES2 = deriveServiceConstants("capabilities");
+    HOOKS = deriveServiceConstants("hooks");
+    ENCRYPTION = deriveServiceConstants("encryption");
+    SPACE = deriveServiceConstants("space");
+    BIOMETRICS_SPACE = "biometrics";
+    VOICEPRINT_MATCH = "tinycloud.biometrics.voiceprint/match";
+    VOICEPRINT_EXTRACT = "tinycloud.biometrics.voiceprint/extract";
+    VOICEPRINT_ENROLL = "tinycloud.biometrics.voiceprint/enroll";
+    BIOMETRICS = { VOICEPRINT_MATCH, VOICEPRINT_EXTRACT, VOICEPRINT_ENROLL };
+    FIRST_PARTY_PAGES_SUBDOMAINS = [
+      "tinychat-4jq",
+      "share-2fz",
+      "tinycloud-secrets",
+      "openkey-tinycloud-demo"
+    ];
+    label = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
+    pages = FIRST_PARTY_PAGES_SUBDOMAINS.map(
+      (name) => new RegExp(`^https://(?:${label}\\.)?${name}\\.pages\\.dev$`)
+    );
+    DEFAULT_MANIFEST_SPACE = "applications";
+    ACCOUNT_REGISTRY_SPACE = "account";
+    ACCOUNT_REGISTRY_PATH = "applications/";
+    SECRETS_SPACE = "secrets";
+    BOOTSTRAP_DEFAULT_SPACE = "default";
+    BOOTSTRAP_PUBLIC_SPACE = "public";
+    AGENTS_SPACE = "agents";
+    BOOTSTRAP_ENCRYPTION_NETWORK_NAME = "default";
+    BOOTSTRAP_ENCRYPTION_NETWORK_RESOURCE_TEMPLATE = `urn:tinycloud:encryption:{ownerDid}:${BOOTSTRAP_ENCRYPTION_NETWORK_NAME}`;
+    DEFAULT_EXPIRY_MS = 7 * 24 * 60 * 60 * 1e3;
+    VAULT_PERMISSION_SERVICE = "tinycloud.vault";
+    ENCRYPTION_PERMISSION_SERVICE = "tinycloud.encryption";
+    ENCRYPTION_MANIFEST_SPACE = "encryption";
+    NETWORK_CREATE_ACTION = ENCRYPTION.NETWORK_CREATE;
+    BOOTSTRAP_SPACE_NAMES = [
+      BOOTSTRAP_DEFAULT_SPACE,
+      DEFAULT_MANIFEST_SPACE,
+      ACCOUNT_REGISTRY_SPACE,
+      SECRETS_SPACE,
+      BOOTSTRAP_PUBLIC_SPACE,
+      AGENTS_SPACE
+      // BIOMETRICS_SPACE is intentionally excluded: it is provisioned only on
+      // explicit enrollment, never by ordinary sign-in. Details: TC-4603
+    ];
+    TINYCLOUD_DEFAULT_SPACE_MANIFEST = {
+      app_id: "xyz.tinycloud.default",
+      name: "TinyCloud Default Space",
+      space: BOOTSTRAP_DEFAULT_SPACE,
+      prefix: "",
+      defaults: false,
+      includePublicSpace: false,
+      permissions: [
+        {
+          service: "tinycloud.kv",
+          space: BOOTSTRAP_DEFAULT_SPACE,
+          // Empty path = whole service on this space. Do NOT use "/": the recap
+          // encoder joins it as `<space>/<service>//`, which the node's byte-prefix
+          // resource matching can never extend (real paths start `<service>/x…`).
+          path: "",
+          actions: ["get", "put", "del", "list", "metadata"]
+        },
+        {
+          service: "tinycloud.sql",
+          space: BOOTSTRAP_DEFAULT_SPACE,
+          path: "",
+          actions: ["read", "write"]
+        }
+      ]
+    };
+    TINYCLOUD_APPLICATIONS_SPACE_MANIFEST = {
+      app_id: "xyz.tinycloud.applications",
+      name: "TinyCloud Applications Space",
+      space: DEFAULT_MANIFEST_SPACE,
+      prefix: "",
+      defaults: false,
+      includePublicSpace: false,
+      permissions: [
+        {
+          service: "tinycloud.kv",
+          space: DEFAULT_MANIFEST_SPACE,
+          // Empty path = whole service on this space. Do NOT use "/": the recap
+          // encoder joins it as `<space>/<service>//`, which the node's byte-prefix
+          // resource matching can never extend (real paths start `<service>/x…`).
+          path: "",
+          actions: ["get", "put", "del", "list", "metadata"]
+        },
+        {
+          service: "tinycloud.sql",
+          space: DEFAULT_MANIFEST_SPACE,
+          path: "",
+          actions: ["read", "write"]
+        }
+      ]
+    };
+    TINYCLOUD_ACCOUNT_SPACE_MANIFEST = {
+      app_id: "xyz.tinycloud.account",
+      name: "TinyCloud Account Registry",
+      space: ACCOUNT_REGISTRY_SPACE,
+      prefix: "",
+      defaults: false,
+      includePublicSpace: false,
+      permissions: [
+        {
+          service: "tinycloud.kv",
+          space: ACCOUNT_REGISTRY_SPACE,
+          path: "applications/",
+          actions: ["get", "put", "list"]
+        },
+        {
+          service: "tinycloud.kv",
+          space: ACCOUNT_REGISTRY_SPACE,
+          path: "spaces/",
+          actions: ["get", "put", "list"]
+        },
+        {
+          service: "tinycloud.sql",
+          space: ACCOUNT_REGISTRY_SPACE,
+          path: "account",
+          actions: ["read", "write", "schema"]
+        }
+      ]
+    };
+    TINYCLOUD_SECRETS_BOOTSTRAP_MANIFEST = {
+      app_id: "xyz.tinycloud.secrets",
+      name: "TinyCloud Secrets",
+      space: SECRETS_SPACE,
+      prefix: "",
+      defaults: false,
+      includePublicSpace: false,
+      permissions: [
+        {
+          service: "tinycloud.vault",
+          space: SECRETS_SPACE,
+          path: "secrets/",
+          actions: ["read"],
+          skipPrefix: true
+        },
+        {
+          service: "tinycloud.kv",
+          space: SECRETS_SPACE,
+          path: "variables",
+          actions: ["list", "metadata"],
+          skipPrefix: true
+        },
+        {
+          service: "tinycloud.kv",
+          space: SECRETS_SPACE,
+          path: "variables/",
+          actions: ["get", "put", "del", "list", "metadata"],
+          skipPrefix: true
+        },
+        {
+          service: "tinycloud.sql",
+          space: SECRETS_SPACE,
+          path: "default",
+          actions: ["read", "write", "schema"],
+          skipPrefix: true
+        },
+        {
+          service: "tinycloud.capabilities",
+          space: SECRETS_SPACE,
+          path: "",
+          actions: ["read"],
+          skipPrefix: true
+        }
+      ]
+    };
+    TINYCLOUD_PUBLIC_SPACE_MANIFEST = {
+      app_id: "xyz.tinycloud.public",
+      name: "TinyCloud Public Space",
+      space: BOOTSTRAP_PUBLIC_SPACE,
+      prefix: "",
+      defaults: false,
+      includePublicSpace: false,
+      permissions: [
+        {
+          service: "tinycloud.kv",
+          space: BOOTSTRAP_PUBLIC_SPACE,
+          path: "",
+          actions: ["get", "list", "metadata"]
+        }
+      ]
+    };
+    TINYCLOUD_AGENTS_SPACE_MANIFEST = {
+      app_id: "xyz.tinycloud.agents",
+      name: "TinyCloud Agents Space",
+      space: AGENTS_SPACE,
+      prefix: "",
+      defaults: false,
+      includePublicSpace: false,
+      permissions: [
+        {
+          service: "tinycloud.kv",
+          space: AGENTS_SPACE,
+          path: "",
+          actions: ["get", "put", "del", "list", "metadata"]
+        }
+      ]
+    };
+    BOOTSTRAP_SPACE_MANIFESTS = {
+      [BOOTSTRAP_DEFAULT_SPACE]: TINYCLOUD_DEFAULT_SPACE_MANIFEST,
+      [DEFAULT_MANIFEST_SPACE]: TINYCLOUD_APPLICATIONS_SPACE_MANIFEST,
+      [ACCOUNT_REGISTRY_SPACE]: TINYCLOUD_ACCOUNT_SPACE_MANIFEST,
+      [SECRETS_SPACE]: TINYCLOUD_SECRETS_BOOTSTRAP_MANIFEST,
+      [BOOTSTRAP_PUBLIC_SPACE]: TINYCLOUD_PUBLIC_SPACE_MANIFEST,
+      [AGENTS_SPACE]: TINYCLOUD_AGENTS_SPACE_MANIFEST
+    };
+    BOOTSTRAP_PERSISTED_APPLICATION_MANIFESTS = [
+      TINYCLOUD_SECRETS_BOOTSTRAP_MANIFEST
+    ];
+    ACCOUNT_INDEX_SCHEMA = [
+      `CREATE TABLE IF NOT EXISTS applications (
+    app_id TEXT PRIMARY KEY,
+    name TEXT,
+    description TEXT,
+    updated_at TEXT,
+    manifest_json TEXT NOT NULL
+  )`,
+      `CREATE TABLE IF NOT EXISTS application_state (
+    app_id TEXT PRIMARY KEY,
+    manifest_hash TEXT NOT NULL,
+    indexed_at TEXT NOT NULL
+  )`,
+      `CREATE TABLE IF NOT EXISTS spaces (
+    space_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    owner_did TEXT NOT NULL,
+    type TEXT NOT NULL,
+    permissions_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    registered_at TEXT,
+    updated_at TEXT NOT NULL,
+    expires_at TEXT
+  )`,
+      `CREATE TABLE IF NOT EXISTS delegations (
+    cid TEXT PRIMARY KEY,
+    direction TEXT NOT NULL,
+    space_id TEXT NOT NULL,
+    space_name TEXT,
+    counterparty_did TEXT NOT NULL,
+    delegate_did TEXT NOT NULL,
+    delegator_did TEXT,
+    path TEXT NOT NULL,
+    actions_json TEXT NOT NULL,
+    expiry TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at TEXT,
+    updated_at TEXT NOT NULL
+  )`,
+      `CREATE TABLE IF NOT EXISTS sync_state (
+    source TEXT PRIMARY KEY,
+    synced_at TEXT NOT NULL,
+    count INTEGER NOT NULL
+  )`,
+      "CREATE INDEX IF NOT EXISTS idx_delegations_direction ON delegations(direction)",
+      "CREATE INDEX IF NOT EXISTS idx_delegations_space ON delegations(space_id)",
+      "CREATE INDEX IF NOT EXISTS idx_delegations_counterparty ON delegations(counterparty_did)",
+      "CREATE INDEX IF NOT EXISTS idx_spaces_owner ON spaces(owner_did)",
+      "CREATE INDEX IF NOT EXISTS idx_spaces_type ON spaces(type)"
+    ];
+    SECRET_RECORDS_SCHEMA = [
+      `CREATE TABLE IF NOT EXISTS secret_records (
+    scope TEXT NOT NULL,
+    name TEXT NOT NULL,
+    provider_id TEXT,
+    custom_note TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_tested TEXT,
+    test_status TEXT,
+    test_message TEXT,
+    PRIMARY KEY(scope, name)
+  )`
+    ];
+    BOOTSTRAP_MANIFEST = {
+      spaces: BOOTSTRAP_SPACE_NAMES.map((name) => ({
+        name,
+        manifest: BOOTSTRAP_SPACE_MANIFESTS[name],
+        persistedAsApplication: name === SECRETS_SPACE
+      })),
+      applications: BOOTSTRAP_PERSISTED_APPLICATION_MANIFESTS,
+      accountIndexSchema: ACCOUNT_INDEX_SCHEMA,
+      secretRecordsSchema: SECRET_RECORDS_SCHEMA,
+      encryptionNetwork: {
+        name: BOOTSTRAP_ENCRYPTION_NETWORK_NAME
+      }
+    };
+    ACCOUNT_MANIFEST_PERMISSIONS = Object.freeze([
+      {
+        service: "tinycloud.kv",
+        space: ACCOUNT_REGISTRY_SPACE,
+        path: ACCOUNT_REGISTRY_PATH,
+        actions: [KV.GET, KV.PUT, KV.LIST]
+      },
+      {
+        service: "tinycloud.kv",
+        space: ACCOUNT_REGISTRY_SPACE,
+        path: "spaces/",
+        actions: [KV.GET, KV.PUT, KV.LIST]
+      },
+      {
+        service: "tinycloud.kv",
+        space: ACCOUNT_REGISTRY_SPACE,
+        path: "system/bootstrap/complete",
+        actions: [KV.GET, KV.PUT]
+      },
+      {
+        service: "tinycloud.delegation",
+        space: ACCOUNT_REGISTRY_SPACE,
+        path: "",
+        actions: ["tinycloud.delegation/list"]
+      },
+      {
+        service: "tinycloud.sql",
+        space: ACCOUNT_REGISTRY_SPACE,
+        path: "account",
+        actions: [SQL.READ, SQL.WRITE, SQL.SCHEMA]
+      },
+      {
+        service: "tinycloud.capabilities",
+        space: ACCOUNT_REGISTRY_SPACE,
+        path: "",
+        actions: [CAPABILITIES2.READ]
+      }
+    ]);
+    BOOTSTRAP_DEFAULT_ONLY_SESSION_REQUEST = composeBootstrapSpaceManifest(BOOTSTRAP_DEFAULT_SPACE);
+    BOOTSTRAP_WIDENED_DEFAULT_SESSION_REQUEST = {
+      ...BOOTSTRAP_DEFAULT_ONLY_SESSION_REQUEST,
+      resources: [
+        ...BOOTSTRAP_DEFAULT_ONLY_SESSION_REQUEST.resources,
+        ...ACCOUNT_MANIFEST_PERMISSIONS.map((resource) => ({
+          ...resource,
+          actions: [...resource.actions]
+        }))
+      ]
+    };
+    BOOTSTRAP_SESSION_REQUESTS = Object.freeze(
+      Object.fromEntries(
+        BOOTSTRAP_SPACE_NAMES.map((space) => [
+          space,
+          space === BOOTSTRAP_DEFAULT_SPACE ? BOOTSTRAP_WIDENED_DEFAULT_SESSION_REQUEST : composeBootstrapSpaceManifest(space)
+        ])
+      )
+    );
+    ACCOUNT_SESSION_RAW_ALLOWLIST = Object.freeze([
+      {
+        service: "tinycloud.encryption",
+        resource: BOOTSTRAP_ENCRYPTION_NETWORK_RESOURCE_TEMPLATE,
+        actions: [NETWORK_CREATE_ACTION]
+      }
+    ]);
+    BOOTSTRAP_ALLOWLIST = Object.freeze(
+      BOOTSTRAP_SPACE_NAMES.flatMap((space) => [
+        {
+          kind: "session",
+          service: "tinycloud.session",
+          space,
+          actions: ["siwe"],
+          resources: BOOTSTRAP_SESSION_REQUESTS[space].resources,
+          ...space === ACCOUNT_REGISTRY_SPACE ? { rawAbilities: ACCOUNT_SESSION_RAW_ALLOWLIST } : {}
+        },
+        {
+          kind: "space/host",
+          service: "tinycloud.space",
+          space,
+          actions: [SPACE.HOST]
+        }
+      ])
+    );
+  }
+});
+
+// ../../node_modules/@noble/hashes/esm/_md.js
+function setBigUint64(view, byteOffset, value4, isLE2) {
+  if (typeof view.setBigUint64 === "function")
+    return view.setBigUint64(byteOffset, value4, isLE2);
+  const _32n2 = BigInt(32);
+  const _u32_max = BigInt(4294967295);
+  const wh = Number(value4 >> _32n2 & _u32_max);
+  const wl = Number(value4 & _u32_max);
+  const h = isLE2 ? 4 : 0;
+  const l = isLE2 ? 0 : 4;
+  view.setUint32(byteOffset + h, wh, isLE2);
+  view.setUint32(byteOffset + l, wl, isLE2);
+}
+function Chi(a, b, c) {
+  return a & b ^ ~a & c;
+}
+function Maj(a, b, c) {
+  return a & b ^ a & c ^ b & c;
+}
+var HashMD, SHA256_IV, SHA384_IV, SHA512_IV;
+var init_md = __esm({
+  "../../node_modules/@noble/hashes/esm/_md.js"() {
+    "use strict";
+    init_utils();
+    HashMD = class extends Hash {
+      constructor(blockLen, outputLen, padOffset, isLE2) {
+        super();
+        this.finished = false;
+        this.length = 0;
+        this.pos = 0;
+        this.destroyed = false;
+        this.blockLen = blockLen;
+        this.outputLen = outputLen;
+        this.padOffset = padOffset;
+        this.isLE = isLE2;
+        this.buffer = new Uint8Array(blockLen);
+        this.view = createView(this.buffer);
+      }
+      update(data) {
+        aexists(this);
+        data = toBytes(data);
+        abytes(data);
+        const { view, buffer, blockLen } = this;
+        const len = data.length;
+        for (let pos = 0; pos < len; ) {
+          const take = Math.min(blockLen - this.pos, len - pos);
+          if (take === blockLen) {
+            const dataView = createView(data);
+            for (; blockLen <= len - pos; pos += blockLen)
+              this.process(dataView, pos);
+            continue;
+          }
+          buffer.set(data.subarray(pos, pos + take), this.pos);
+          this.pos += take;
+          pos += take;
+          if (this.pos === blockLen) {
+            this.process(view, 0);
+            this.pos = 0;
+          }
+        }
+        this.length += data.length;
+        this.roundClean();
+        return this;
+      }
+      digestInto(out) {
+        aexists(this);
+        aoutput(out, this);
+        this.finished = true;
+        const { buffer, view, blockLen, isLE: isLE2 } = this;
+        let { pos } = this;
+        buffer[pos++] = 128;
+        clean(this.buffer.subarray(pos));
+        if (this.padOffset > blockLen - pos) {
+          this.process(view, 0);
+          pos = 0;
+        }
+        for (let i = pos; i < blockLen; i++)
+          buffer[i] = 0;
+        setBigUint64(view, blockLen - 8, BigInt(this.length * 8), isLE2);
+        this.process(view, 0);
+        const oview = createView(out);
+        const len = this.outputLen;
+        if (len % 4)
+          throw new Error("_sha2: outputLen should be aligned to 32bit");
+        const outLen = len / 4;
+        const state2 = this.get();
+        if (outLen > state2.length)
+          throw new Error("_sha2: outputLen bigger than state");
+        for (let i = 0; i < outLen; i++)
+          oview.setUint32(4 * i, state2[i], isLE2);
+      }
+      digest() {
+        const { buffer, outputLen } = this;
+        this.digestInto(buffer);
+        const res = buffer.slice(0, outputLen);
+        this.destroy();
+        return res;
+      }
+      _cloneInto(to) {
+        to || (to = new this.constructor());
+        to.set(...this.get());
+        const { blockLen, buffer, length: length6, finished, destroyed, pos } = this;
+        to.destroyed = destroyed;
+        to.finished = finished;
+        to.length = length6;
+        to.pos = pos;
+        if (length6 % blockLen)
+          to.buffer.set(buffer);
+        return to;
+      }
+      clone() {
+        return this._cloneInto();
+      }
+    };
+    SHA256_IV = /* @__PURE__ */ Uint32Array.from([
+      1779033703,
+      3144134277,
+      1013904242,
+      2773480762,
+      1359893119,
+      2600822924,
+      528734635,
+      1541459225
+    ]);
+    SHA384_IV = /* @__PURE__ */ Uint32Array.from([
+      3418070365,
+      3238371032,
+      1654270250,
+      914150663,
+      2438529370,
+      812702999,
+      355462360,
+      4144912697,
+      1731405415,
+      4290775857,
+      2394180231,
+      1750603025,
+      3675008525,
+      1694076839,
+      1203062813,
+      3204075428
+    ]);
+    SHA512_IV = /* @__PURE__ */ Uint32Array.from([
+      1779033703,
+      4089235720,
+      3144134277,
+      2227873595,
+      1013904242,
+      4271175723,
+      2773480762,
+      1595750129,
+      1359893119,
+      2917565137,
+      2600822924,
+      725511199,
+      528734635,
+      4215389547,
+      1541459225,
+      327033209
+    ]);
+  }
+});
+
+// ../../node_modules/@noble/hashes/esm/sha2.js
+var SHA256_K, SHA256_W, SHA256, K512, SHA512_Kh, SHA512_Kl, SHA512_W_H, SHA512_W_L, SHA512, SHA384, sha256, sha512, sha384;
+var init_sha2 = __esm({
+  "../../node_modules/@noble/hashes/esm/sha2.js"() {
+    "use strict";
+    init_md();
+    init_u64();
+    init_utils();
+    SHA256_K = /* @__PURE__ */ Uint32Array.from([
+      1116352408,
+      1899447441,
+      3049323471,
+      3921009573,
+      961987163,
+      1508970993,
+      2453635748,
+      2870763221,
+      3624381080,
+      310598401,
+      607225278,
+      1426881987,
+      1925078388,
+      2162078206,
+      2614888103,
+      3248222580,
+      3835390401,
+      4022224774,
+      264347078,
+      604807628,
+      770255983,
+      1249150122,
+      1555081692,
+      1996064986,
+      2554220882,
+      2821834349,
+      2952996808,
+      3210313671,
+      3336571891,
+      3584528711,
+      113926993,
+      338241895,
+      666307205,
+      773529912,
+      1294757372,
+      1396182291,
+      1695183700,
+      1986661051,
+      2177026350,
+      2456956037,
+      2730485921,
+      2820302411,
+      3259730800,
+      3345764771,
+      3516065817,
+      3600352804,
+      4094571909,
+      275423344,
+      430227734,
+      506948616,
+      659060556,
+      883997877,
+      958139571,
+      1322822218,
+      1537002063,
+      1747873779,
+      1955562222,
+      2024104815,
+      2227730452,
+      2361852424,
+      2428436474,
+      2756734187,
+      3204031479,
+      3329325298
+    ]);
+    SHA256_W = /* @__PURE__ */ new Uint32Array(64);
+    SHA256 = class extends HashMD {
+      constructor(outputLen = 32) {
+        super(64, outputLen, 8, false);
+        this.A = SHA256_IV[0] | 0;
+        this.B = SHA256_IV[1] | 0;
+        this.C = SHA256_IV[2] | 0;
+        this.D = SHA256_IV[3] | 0;
+        this.E = SHA256_IV[4] | 0;
+        this.F = SHA256_IV[5] | 0;
+        this.G = SHA256_IV[6] | 0;
+        this.H = SHA256_IV[7] | 0;
+      }
+      get() {
+        const { A, B, C, D, E, F, G, H } = this;
+        return [A, B, C, D, E, F, G, H];
+      }
+      // prettier-ignore
+      set(A, B, C, D, E, F, G, H) {
+        this.A = A | 0;
+        this.B = B | 0;
+        this.C = C | 0;
+        this.D = D | 0;
+        this.E = E | 0;
+        this.F = F | 0;
+        this.G = G | 0;
+        this.H = H | 0;
+      }
+      process(view, offset) {
+        for (let i = 0; i < 16; i++, offset += 4)
+          SHA256_W[i] = view.getUint32(offset, false);
+        for (let i = 16; i < 64; i++) {
+          const W15 = SHA256_W[i - 15];
+          const W2 = SHA256_W[i - 2];
+          const s0 = rotr(W15, 7) ^ rotr(W15, 18) ^ W15 >>> 3;
+          const s1 = rotr(W2, 17) ^ rotr(W2, 19) ^ W2 >>> 10;
+          SHA256_W[i] = s1 + SHA256_W[i - 7] + s0 + SHA256_W[i - 16] | 0;
+        }
+        let { A, B, C, D, E, F, G, H } = this;
+        for (let i = 0; i < 64; i++) {
+          const sigma1 = rotr(E, 6) ^ rotr(E, 11) ^ rotr(E, 25);
+          const T1 = H + sigma1 + Chi(E, F, G) + SHA256_K[i] + SHA256_W[i] | 0;
+          const sigma0 = rotr(A, 2) ^ rotr(A, 13) ^ rotr(A, 22);
+          const T2 = sigma0 + Maj(A, B, C) | 0;
+          H = G;
+          G = F;
+          F = E;
+          E = D + T1 | 0;
+          D = C;
+          C = B;
+          B = A;
+          A = T1 + T2 | 0;
+        }
+        A = A + this.A | 0;
+        B = B + this.B | 0;
+        C = C + this.C | 0;
+        D = D + this.D | 0;
+        E = E + this.E | 0;
+        F = F + this.F | 0;
+        G = G + this.G | 0;
+        H = H + this.H | 0;
+        this.set(A, B, C, D, E, F, G, H);
+      }
+      roundClean() {
+        clean(SHA256_W);
+      }
+      destroy() {
+        this.set(0, 0, 0, 0, 0, 0, 0, 0);
+        clean(this.buffer);
+      }
+    };
+    K512 = /* @__PURE__ */ (() => split([
+      "0x428a2f98d728ae22",
+      "0x7137449123ef65cd",
+      "0xb5c0fbcfec4d3b2f",
+      "0xe9b5dba58189dbbc",
+      "0x3956c25bf348b538",
+      "0x59f111f1b605d019",
+      "0x923f82a4af194f9b",
+      "0xab1c5ed5da6d8118",
+      "0xd807aa98a3030242",
+      "0x12835b0145706fbe",
+      "0x243185be4ee4b28c",
+      "0x550c7dc3d5ffb4e2",
+      "0x72be5d74f27b896f",
+      "0x80deb1fe3b1696b1",
+      "0x9bdc06a725c71235",
+      "0xc19bf174cf692694",
+      "0xe49b69c19ef14ad2",
+      "0xefbe4786384f25e3",
+      "0x0fc19dc68b8cd5b5",
+      "0x240ca1cc77ac9c65",
+      "0x2de92c6f592b0275",
+      "0x4a7484aa6ea6e483",
+      "0x5cb0a9dcbd41fbd4",
+      "0x76f988da831153b5",
+      "0x983e5152ee66dfab",
+      "0xa831c66d2db43210",
+      "0xb00327c898fb213f",
+      "0xbf597fc7beef0ee4",
+      "0xc6e00bf33da88fc2",
+      "0xd5a79147930aa725",
+      "0x06ca6351e003826f",
+      "0x142929670a0e6e70",
+      "0x27b70a8546d22ffc",
+      "0x2e1b21385c26c926",
+      "0x4d2c6dfc5ac42aed",
+      "0x53380d139d95b3df",
+      "0x650a73548baf63de",
+      "0x766a0abb3c77b2a8",
+      "0x81c2c92e47edaee6",
+      "0x92722c851482353b",
+      "0xa2bfe8a14cf10364",
+      "0xa81a664bbc423001",
+      "0xc24b8b70d0f89791",
+      "0xc76c51a30654be30",
+      "0xd192e819d6ef5218",
+      "0xd69906245565a910",
+      "0xf40e35855771202a",
+      "0x106aa07032bbd1b8",
+      "0x19a4c116b8d2d0c8",
+      "0x1e376c085141ab53",
+      "0x2748774cdf8eeb99",
+      "0x34b0bcb5e19b48a8",
+      "0x391c0cb3c5c95a63",
+      "0x4ed8aa4ae3418acb",
+      "0x5b9cca4f7763e373",
+      "0x682e6ff3d6b2b8a3",
+      "0x748f82ee5defb2fc",
+      "0x78a5636f43172f60",
+      "0x84c87814a1f0ab72",
+      "0x8cc702081a6439ec",
+      "0x90befffa23631e28",
+      "0xa4506cebde82bde9",
+      "0xbef9a3f7b2c67915",
+      "0xc67178f2e372532b",
+      "0xca273eceea26619c",
+      "0xd186b8c721c0c207",
+      "0xeada7dd6cde0eb1e",
+      "0xf57d4f7fee6ed178",
+      "0x06f067aa72176fba",
+      "0x0a637dc5a2c898a6",
+      "0x113f9804bef90dae",
+      "0x1b710b35131c471b",
+      "0x28db77f523047d84",
+      "0x32caab7b40c72493",
+      "0x3c9ebe0a15c9bebc",
+      "0x431d67c49c100d4c",
+      "0x4cc5d4becb3e42b6",
+      "0x597f299cfc657e2a",
+      "0x5fcb6fab3ad6faec",
+      "0x6c44198c4a475817"
+    ].map((n) => BigInt(n))))();
+    SHA512_Kh = /* @__PURE__ */ (() => K512[0])();
+    SHA512_Kl = /* @__PURE__ */ (() => K512[1])();
+    SHA512_W_H = /* @__PURE__ */ new Uint32Array(80);
+    SHA512_W_L = /* @__PURE__ */ new Uint32Array(80);
+    SHA512 = class extends HashMD {
+      constructor(outputLen = 64) {
+        super(128, outputLen, 16, false);
+        this.Ah = SHA512_IV[0] | 0;
+        this.Al = SHA512_IV[1] | 0;
+        this.Bh = SHA512_IV[2] | 0;
+        this.Bl = SHA512_IV[3] | 0;
+        this.Ch = SHA512_IV[4] | 0;
+        this.Cl = SHA512_IV[5] | 0;
+        this.Dh = SHA512_IV[6] | 0;
+        this.Dl = SHA512_IV[7] | 0;
+        this.Eh = SHA512_IV[8] | 0;
+        this.El = SHA512_IV[9] | 0;
+        this.Fh = SHA512_IV[10] | 0;
+        this.Fl = SHA512_IV[11] | 0;
+        this.Gh = SHA512_IV[12] | 0;
+        this.Gl = SHA512_IV[13] | 0;
+        this.Hh = SHA512_IV[14] | 0;
+        this.Hl = SHA512_IV[15] | 0;
+      }
+      // prettier-ignore
+      get() {
+        const { Ah, Al, Bh, Bl, Ch, Cl, Dh, Dl, Eh, El, Fh, Fl, Gh, Gl, Hh, Hl } = this;
+        return [Ah, Al, Bh, Bl, Ch, Cl, Dh, Dl, Eh, El, Fh, Fl, Gh, Gl, Hh, Hl];
+      }
+      // prettier-ignore
+      set(Ah, Al, Bh, Bl, Ch, Cl, Dh, Dl, Eh, El, Fh, Fl, Gh, Gl, Hh, Hl) {
+        this.Ah = Ah | 0;
+        this.Al = Al | 0;
+        this.Bh = Bh | 0;
+        this.Bl = Bl | 0;
+        this.Ch = Ch | 0;
+        this.Cl = Cl | 0;
+        this.Dh = Dh | 0;
+        this.Dl = Dl | 0;
+        this.Eh = Eh | 0;
+        this.El = El | 0;
+        this.Fh = Fh | 0;
+        this.Fl = Fl | 0;
+        this.Gh = Gh | 0;
+        this.Gl = Gl | 0;
+        this.Hh = Hh | 0;
+        this.Hl = Hl | 0;
+      }
+      process(view, offset) {
+        for (let i = 0; i < 16; i++, offset += 4) {
+          SHA512_W_H[i] = view.getUint32(offset);
+          SHA512_W_L[i] = view.getUint32(offset += 4);
+        }
+        for (let i = 16; i < 80; i++) {
+          const W15h = SHA512_W_H[i - 15] | 0;
+          const W15l = SHA512_W_L[i - 15] | 0;
+          const s0h = rotrSH(W15h, W15l, 1) ^ rotrSH(W15h, W15l, 8) ^ shrSH(W15h, W15l, 7);
+          const s0l = rotrSL(W15h, W15l, 1) ^ rotrSL(W15h, W15l, 8) ^ shrSL(W15h, W15l, 7);
+          const W2h = SHA512_W_H[i - 2] | 0;
+          const W2l = SHA512_W_L[i - 2] | 0;
+          const s1h = rotrSH(W2h, W2l, 19) ^ rotrBH(W2h, W2l, 61) ^ shrSH(W2h, W2l, 6);
+          const s1l = rotrSL(W2h, W2l, 19) ^ rotrBL(W2h, W2l, 61) ^ shrSL(W2h, W2l, 6);
+          const SUMl = add4L(s0l, s1l, SHA512_W_L[i - 7], SHA512_W_L[i - 16]);
+          const SUMh = add4H(SUMl, s0h, s1h, SHA512_W_H[i - 7], SHA512_W_H[i - 16]);
+          SHA512_W_H[i] = SUMh | 0;
+          SHA512_W_L[i] = SUMl | 0;
+        }
+        let { Ah, Al, Bh, Bl, Ch, Cl, Dh, Dl, Eh, El, Fh, Fl, Gh, Gl, Hh, Hl } = this;
+        for (let i = 0; i < 80; i++) {
+          const sigma1h = rotrSH(Eh, El, 14) ^ rotrSH(Eh, El, 18) ^ rotrBH(Eh, El, 41);
+          const sigma1l = rotrSL(Eh, El, 14) ^ rotrSL(Eh, El, 18) ^ rotrBL(Eh, El, 41);
+          const CHIh = Eh & Fh ^ ~Eh & Gh;
+          const CHIl = El & Fl ^ ~El & Gl;
+          const T1ll = add5L(Hl, sigma1l, CHIl, SHA512_Kl[i], SHA512_W_L[i]);
+          const T1h = add5H(T1ll, Hh, sigma1h, CHIh, SHA512_Kh[i], SHA512_W_H[i]);
+          const T1l = T1ll | 0;
+          const sigma0h = rotrSH(Ah, Al, 28) ^ rotrBH(Ah, Al, 34) ^ rotrBH(Ah, Al, 39);
+          const sigma0l = rotrSL(Ah, Al, 28) ^ rotrBL(Ah, Al, 34) ^ rotrBL(Ah, Al, 39);
+          const MAJh = Ah & Bh ^ Ah & Ch ^ Bh & Ch;
+          const MAJl = Al & Bl ^ Al & Cl ^ Bl & Cl;
+          Hh = Gh | 0;
+          Hl = Gl | 0;
+          Gh = Fh | 0;
+          Gl = Fl | 0;
+          Fh = Eh | 0;
+          Fl = El | 0;
+          ({ h: Eh, l: El } = add(Dh | 0, Dl | 0, T1h | 0, T1l | 0));
+          Dh = Ch | 0;
+          Dl = Cl | 0;
+          Ch = Bh | 0;
+          Cl = Bl | 0;
+          Bh = Ah | 0;
+          Bl = Al | 0;
+          const All = add3L(T1l, sigma0l, MAJl);
+          Ah = add3H(All, T1h, sigma0h, MAJh);
+          Al = All | 0;
+        }
+        ({ h: Ah, l: Al } = add(this.Ah | 0, this.Al | 0, Ah | 0, Al | 0));
+        ({ h: Bh, l: Bl } = add(this.Bh | 0, this.Bl | 0, Bh | 0, Bl | 0));
+        ({ h: Ch, l: Cl } = add(this.Ch | 0, this.Cl | 0, Ch | 0, Cl | 0));
+        ({ h: Dh, l: Dl } = add(this.Dh | 0, this.Dl | 0, Dh | 0, Dl | 0));
+        ({ h: Eh, l: El } = add(this.Eh | 0, this.El | 0, Eh | 0, El | 0));
+        ({ h: Fh, l: Fl } = add(this.Fh | 0, this.Fl | 0, Fh | 0, Fl | 0));
+        ({ h: Gh, l: Gl } = add(this.Gh | 0, this.Gl | 0, Gh | 0, Gl | 0));
+        ({ h: Hh, l: Hl } = add(this.Hh | 0, this.Hl | 0, Hh | 0, Hl | 0));
+        this.set(Ah, Al, Bh, Bl, Ch, Cl, Dh, Dl, Eh, El, Fh, Fl, Gh, Gl, Hh, Hl);
+      }
+      roundClean() {
+        clean(SHA512_W_H, SHA512_W_L);
+      }
+      destroy() {
+        clean(this.buffer);
+        this.set(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+      }
+    };
+    SHA384 = class extends SHA512 {
+      constructor() {
+        super(48);
+        this.Ah = SHA384_IV[0] | 0;
+        this.Al = SHA384_IV[1] | 0;
+        this.Bh = SHA384_IV[2] | 0;
+        this.Bl = SHA384_IV[3] | 0;
+        this.Ch = SHA384_IV[4] | 0;
+        this.Cl = SHA384_IV[5] | 0;
+        this.Dh = SHA384_IV[6] | 0;
+        this.Dl = SHA384_IV[7] | 0;
+        this.Eh = SHA384_IV[8] | 0;
+        this.El = SHA384_IV[9] | 0;
+        this.Fh = SHA384_IV[10] | 0;
+        this.Fl = SHA384_IV[11] | 0;
+        this.Gh = SHA384_IV[12] | 0;
+        this.Gl = SHA384_IV[13] | 0;
+        this.Hh = SHA384_IV[14] | 0;
+        this.Hl = SHA384_IV[15] | 0;
+      }
+    };
+    sha256 = /* @__PURE__ */ createHasher(() => new SHA256());
+    sha512 = /* @__PURE__ */ createHasher(() => new SHA512());
+    sha384 = /* @__PURE__ */ createHasher(() => new SHA384());
+  }
+});
+
+// ../../node_modules/@noble/hashes/esm/sha256.js
+var sha2562;
+var init_sha256 = __esm({
+  "../../node_modules/@noble/hashes/esm/sha256.js"() {
+    "use strict";
+    init_sha2();
+    sha2562 = sha256;
+  }
+});
+
+// ../sdk-core/src/biometrics-grant.ts
+function isPlainObject(value4) {
+  if (typeof value4 !== "object" || value4 === null || Array.isArray(value4)) return false;
+  const proto = Object.getPrototypeOf(value4);
+  return proto === Object.prototype || proto === null;
+}
+function boundedText(value4, field, max) {
+  if (typeof value4 === "string" && CONTROL_OR_FORMAT_RE.test(value4)) {
+    throw new BiometricsGrantValidationError(`${field} must not contain control or format characters`);
+  }
+  const text2 = typeof value4 === "string" ? value4.trim() : "";
+  if (text2.length < 1 || text2.length > max) {
+    throw new BiometricsGrantValidationError(`${field} must be a string of 1 to ${max} characters after trimming`);
+  }
+  return text2;
+}
+function validateManifestBiometrics(value4) {
+  const field = "manifest.biometrics";
+  if (!isPlainObject(value4)) throw new BiometricsGrantValidationError(`${field} must be an object`);
+  for (const key of Object.keys(value4)) {
+    if (!MANIFEST_BIOMETRICS_KEYS.has(key)) {
+      throw new BiometricsGrantValidationError(`${field} has unknown field "${key}"`);
+    }
+  }
+  if (value4.modality !== "voiceprint") {
+    throw new BiometricsGrantValidationError(`${field}.modality must be "voiceprint"`);
+  }
+  const actions = value4.actions;
+  if (!Array.isArray(actions) || actions.length === 0) {
+    throw new BiometricsGrantValidationError(`${field}.actions must be a non-empty array of "enroll" or "match"`);
+  }
+  for (const action of actions) {
+    if (!BIOMETRICS_GRANT_ACTIONS.includes(action)) {
+      throw new BiometricsGrantValidationError(`${field}.actions has unknown action ${JSON.stringify(action)}; expected "enroll" or "match"`);
+    }
+  }
+  if (new Set(actions).size !== actions.length) {
+    throw new BiometricsGrantValidationError(`${field}.actions must not contain duplicates`);
+  }
+  const purpose = boundedText(value4.purpose, `${field}.purpose`, BIOMETRICS_GRANT_MAX_TEXT_LENGTH);
+  const retention = boundedText(value4.retention, `${field}.retention`, BIOMETRICS_GRANT_MAX_TEXT_LENGTH);
+  if (value4.exported !== false) throw new BiometricsGrantValidationError(`${field}.exported must be false`);
+  if (value4.audioStored !== false) throw new BiometricsGrantValidationError(`${field}.audioStored must be false`);
+  let durationSeconds = BIOMETRICS_GRANT_DEFAULT_DURATION_SECONDS;
+  if (value4.durationSeconds !== void 0) {
+    const d = value4.durationSeconds;
+    if (typeof d !== "number" || !Number.isInteger(d) || d < BIOMETRICS_GRANT_MIN_DURATION_SECONDS || d > BIOMETRICS_GRANT_MAX_DURATION_SECONDS) {
+      throw new BiometricsGrantValidationError(
+        `${field}.durationSeconds must be an integer from ${BIOMETRICS_GRANT_MIN_DURATION_SECONDS} to ${BIOMETRICS_GRANT_MAX_DURATION_SECONDS}`
+      );
+    }
+    durationSeconds = d;
+  }
+  const legalEntity = value4.legalEntity === void 0 ? void 0 : boundedText(value4.legalEntity, `${field}.legalEntity`, BIOMETRICS_GRANT_MAX_LEGAL_ENTITY_LENGTH);
+  return {
+    modality: "voiceprint",
+    actions: [...actions],
+    purpose,
+    retention,
+    exported: false,
+    audioStored: false,
+    durationSeconds,
+    ...legalEntity === void 0 ? {} : { legalEntity }
+  };
+}
+function isBiometricPermissionEntry(entry) {
+  const space = entry.space;
+  if (space !== void 0 && (space === BIOMETRICS_SPACE || space.endsWith(`:${BIOMETRICS_SPACE}`))) return true;
+  if (BIOMETRIC_NAME_RE.test(entry.service)) return true;
+  return entry.actions.some((action) => typeof action === "string" && BIOMETRIC_NAME_RE.test(action));
+}
+function splitManifestBiometrics(manifest) {
+  const base6 = manifest.biometrics === void 0 ? void 0 : validateManifestBiometrics(manifest.biometrics);
+  if (manifest.permissions === void 0) return { permissions: void 0, ...base6 ? { biometrics: base6 } : {} };
+  const kept = [];
+  const extra = [];
+  for (const [index, entry] of manifest.permissions.entries()) {
+    if (!isBiometricPermissionEntry(entry)) {
+      kept.push(entry);
+      continue;
+    }
+    for (const action of entry.actions) {
+      const urn = action.includes("/") ? action : `${entry.service}/${action}`;
+      const mapped = ACTION_BY_URN[urn];
+      if (mapped === void 0) {
+        throw new BiometricsGrantValidationError(
+          `manifest.permissions[${index}] has biometric action ${JSON.stringify(action)}; only ${BIOMETRICS.VOICEPRINT_MATCH} and ${BIOMETRICS.VOICEPRINT_ENROLL} are allowed`
+        );
+      }
+      extra.push(mapped);
+    }
+  }
+  if (kept.length === manifest.permissions.length) {
+    return { permissions: manifest.permissions, ...base6 ? { biometrics: base6 } : {} };
+  }
+  if (base6 === void 0) {
+    throw new BiometricsGrantValidationError(
+      "manifest.permissions asks for biometrics; add a manifest.biometrics block with purpose and retention"
+    );
+  }
+  const actions = [...base6.actions];
+  for (const action of extra) if (!actions.includes(action)) actions.push(action);
+  return { permissions: kept, biometrics: { ...base6, actions } };
+}
+var BIOMETRICS_GRANT_ACTIONS, BIOMETRICS_GRANT_DEFAULT_DURATION_SECONDS, BIOMETRICS_GRANT_MIN_DURATION_SECONDS, BIOMETRICS_GRANT_MAX_DURATION_SECONDS, BIOMETRICS_GRANT_MAX_TEXT_LENGTH, BIOMETRICS_GRANT_MAX_LEGAL_ENTITY_LENGTH, MANIFEST_BIOMETRICS_KEYS, BiometricsGrantValidationError, CONTROL_OR_FORMAT_RE, BIOMETRIC_NAME_RE, ACTION_BY_URN;
+var init_biometrics_grant = __esm({
+  "../sdk-core/src/biometrics-grant.ts"() {
+    "use strict";
+    init_dist();
+    BIOMETRICS_GRANT_ACTIONS = Object.freeze(["enroll", "match"]);
+    BIOMETRICS_GRANT_DEFAULT_DURATION_SECONDS = 2592e3;
+    BIOMETRICS_GRANT_MIN_DURATION_SECONDS = 60;
+    BIOMETRICS_GRANT_MAX_DURATION_SECONDS = 31536e3;
+    BIOMETRICS_GRANT_MAX_TEXT_LENGTH = 280;
+    BIOMETRICS_GRANT_MAX_LEGAL_ENTITY_LENGTH = 200;
+    MANIFEST_BIOMETRICS_KEYS = /* @__PURE__ */ new Set([
+      "modality",
+      "actions",
+      "purpose",
+      "retention",
+      "exported",
+      "audioStored",
+      "durationSeconds",
+      "legalEntity"
+    ]);
+    BiometricsGrantValidationError = class extends Error {
+      constructor(message) {
+        super(message);
+        this.name = "BiometricsGrantValidationError";
+      }
+    };
+    CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
+    BIOMETRIC_NAME_RE = /^(?:tinycloud\.)?biometrics(?:[./]|$)/;
+    ACTION_BY_URN = Object.freeze({
+      [BIOMETRICS.VOICEPRINT_MATCH]: "match",
+      [BIOMETRICS.VOICEPRINT_ENROLL]: "enroll"
+    });
+  }
+});
+
 // ../sdk-core/src/manifest.ts
 import { isReservedSecretSpaceKeyPath, resolveSecretPath, SECRET_NAME_RE as SECRET_NAME_RE2, parseNetworkId, parseSecretCatalogKey } from "@tinycloud/sdk-services";
 import { formatKeyResource, parseEncryptionResource } from "@tinycloud/sdk-services/encryption/resource";
@@ -2050,11 +3313,11 @@ function expandActionShortNames(service, actions) {
     return `${service}/${a}`;
   });
 }
-function expandPermissionEntry(entry) {
-  if (entry.service === ENCRYPTION_PERMISSION_SERVICE) {
+function expandPermissionEntry2(entry) {
+  if (entry.service === ENCRYPTION_PERMISSION_SERVICE2) {
     return expandEncryptionPermissionEntry(entry);
   }
-  if (entry.service !== VAULT_PERMISSION_SERVICE) {
+  if (entry.service !== VAULT_PERMISSION_SERVICE2) {
     return [
       {
         ...entry,
@@ -2117,8 +3380,8 @@ function expandEncryptionPermissionEntry(entry) {
   }
   return [
     {
-      service: ENCRYPTION_PERMISSION_SERVICE,
-      space: ENCRYPTION_MANIFEST_SPACE,
+      service: ENCRYPTION_PERMISSION_SERVICE2,
+      space: ENCRYPTION_MANIFEST_SPACE2,
       path: entry.path,
       actions: dedupedActions,
       skipPrefix: true,
@@ -2165,8 +3428,8 @@ function expandSecretKeyPermissionEntry(entry, networkUrn, keyPath) {
     throw new ManifestValidationError("secret key entries need decrypt or key.create");
   }
   return {
-    service: ENCRYPTION_PERMISSION_SERVICE,
-    space: ENCRYPTION_MANIFEST_SPACE,
+    service: ENCRYPTION_PERMISSION_SERVICE2,
+    space: ENCRYPTION_MANIFEST_SPACE2,
     path: resource,
     actions,
     skipPrefix: true,
@@ -2174,7 +3437,7 @@ function expandSecretKeyPermissionEntry(entry, networkUrn, keyPath) {
     ...entry.description !== void 0 ? { description: entry.description } : {}
   };
 }
-function applyPrefix(prefix, path, skipPrefix) {
+function applyPrefix2(prefix, path, skipPrefix) {
   if (skipPrefix) {
     return path;
   }
@@ -2239,7 +3502,15 @@ function validateManifest(input) {
     throw new ManifestValidationError("manifest.keys_app_id is invalid");
   }
   validateManifestKeys(m.keys_app_id ?? m.app_id, m.keys);
+  manifestBiometricsSplit(m);
   return m;
+}
+function manifestBiometricsSplit(manifest) {
+  try {
+    return splitManifestBiometrics(manifest);
+  } catch (error) {
+    throw new ManifestValidationError(error instanceof Error ? error.message : String(error));
+  }
 }
 function validateManifestKeys(appId, keys) {
   if (keys === void 0) return;
@@ -2253,29 +3524,29 @@ function validateManifestKeys(appId, keys) {
   const paths = /* @__PURE__ */ new Set();
   let prefixSeen = false;
   for (const [index, value4] of keys.entries()) {
-    const label = `manifest.keys[${index}]`;
+    const label2 = `manifest.keys[${index}]`;
     if (value4 === null || typeof value4 !== "object" || Array.isArray(value4)) {
-      throw new ManifestValidationError(`${label} must be an object`);
+      throw new ManifestValidationError(`${label2} must be an object`);
     }
     const entry = value4;
     const fields = Object.keys(entry);
     const hasPath = Object.prototype.hasOwnProperty.call(entry, "path");
     const hasPrefix = Object.prototype.hasOwnProperty.call(entry, "prefix");
     if (hasPath === hasPrefix || fields.some((field) => !["path", "prefix", "abilities"].includes(field))) {
-      throw new ManifestValidationError(`${label} must have one path or prefix and abilities`);
+      throw new ManifestValidationError(`${label2} must have one path or prefix and abilities`);
     }
     if (!Array.isArray(entry.abilities) || entry.abilities.length === 0 || new Set(entry.abilities).size !== entry.abilities.length || entry.abilities.some((ability) => typeof ability !== "string" || !KEY_ABILITIES.includes(ability))) {
-      throw new ManifestValidationError(`${label}.abilities is invalid`);
+      throw new ManifestValidationError(`${label2}.abilities is invalid`);
     }
     if (hasPath) {
       const path = entry.path;
       if (typeof path !== "string" || path.length > 255 || !KEY_PATH.test(path) || !path.startsWith(`apps/${appId}/`) || paths.has(path)) {
-        throw new ManifestValidationError(`${label}.path is invalid`);
+        throw new ManifestValidationError(`${label2}.path is invalid`);
       }
       paths.add(path);
     } else {
       if (entry.prefix !== `apps/${appId}/` || prefixSeen) {
-        throw new ManifestValidationError(`${label}.prefix is invalid`);
+        throw new ManifestValidationError(`${label2}.prefix is invalid`);
       }
       prefixSeen = true;
     }
@@ -2367,7 +3638,7 @@ function validatePermissionEntry(p, path) {
         `${path}.actions must contain non-empty strings`
       );
     }
-    if (entry.service === VAULT_PERMISSION_SERVICE) {
+    if (entry.service === VAULT_PERMISSION_SERVICE2) {
       vaultActionExpansion(action);
     }
   }
@@ -2412,12 +3683,13 @@ function defaultEntriesForTier(tier) {
 function resolveManifest(input, options = {}) {
   const manifest = validateManifest(input);
   const prefix = manifest.prefix !== void 0 ? manifest.prefix : manifest.app_id;
-  const space = manifest.space ?? DEFAULT_MANIFEST_SPACE;
+  const space = manifest.space ?? DEFAULT_MANIFEST_SPACE2;
   const expiryMs = parseExpiry(manifest.expiry ?? DEFAULT_EXPIRY);
   const includePublicSpace = manifest.includePublicSpace ?? true;
   const tier = normalizeDefaults(manifest.defaults);
   const defaultEntries = defaultEntriesForTier(tier);
-  const explicitEntries = manifest.permissions ?? [];
+  const { permissions: recapPermissions, biometrics } = manifestBiometricsSplit(manifest);
+  const explicitEntries = recapPermissions ?? [];
   const secretEntries = secretEntriesForManifest(manifest.secrets);
   const allEntries = [
     ...defaultEntries,
@@ -2425,7 +3697,7 @@ function resolveManifest(input, options = {}) {
     ...secretEntries
   ];
   const entries = allEntries.flatMap((entry) => resolveEntry(entry, prefix, expiryMs, space));
-  const resources = options.includeImplicitCapabilitiesRead === false ? dedupeResources(entries) : withCapabilitiesReadForSpaces(entries);
+  const resources = options.includeImplicitCapabilitiesRead === false ? dedupeResources2(entries) : withCapabilitiesReadForSpaces2(entries);
   const additionalDelegates = manifest.did === void 0 ? [] : [
     {
       did: manifest.did,
@@ -2441,7 +3713,8 @@ function resolveManifest(input, options = {}) {
     resources,
     expiryMs,
     includePublicSpace,
-    additionalDelegates
+    additionalDelegates,
+    ...biometrics === void 0 ? {} : { biometrics }
   };
 }
 function normalizeSecretActions(actions) {
@@ -2533,8 +3806,8 @@ function secretEntriesForManifest(secrets) {
     );
     const extra = spec !== true && typeof spec === "object" && !Array.isArray(spec) ? spec : {};
     entries.push({
-      service: VAULT_PERMISSION_SERVICE,
-      space: SECRETS_SPACE,
+      service: VAULT_PERMISSION_SERVICE2,
+      space: SECRETS_SPACE2,
       path: secretPath.vaultKey,
       actions: normalizeSecretActions(actions),
       skipPrefix: true,
@@ -2545,10 +3818,10 @@ function secretEntriesForManifest(secrets) {
   return entries;
 }
 function resolveEntry(entry, prefix, _inheritedExpiryMs, inheritedSpace) {
-  const skipPrefixForEntry = entry.skipPrefix === true || entry.service === ENCRYPTION_PERMISSION_SERVICE;
-  const resolvedPath = applyPrefix(prefix, entry.path, skipPrefixForEntry);
+  const skipPrefixForEntry = entry.skipPrefix === true || entry.service === ENCRYPTION_PERMISSION_SERVICE2;
+  const resolvedPath = applyPrefix2(prefix, entry.path, skipPrefixForEntry);
   const entryExpiryMs = entry.expiry !== void 0 ? parseExpiry(entry.expiry) : void 0;
-  return expandPermissionEntry({
+  return expandPermissionEntry2({
     ...entry,
     space: entry.space ?? inheritedSpace,
     path: resolvedPath,
@@ -2610,8 +3883,8 @@ function vaultActionExpansion(action) {
   );
 }
 function normalizeVaultAction(action) {
-  if (action.startsWith(`${VAULT_PERMISSION_SERVICE}/`)) {
-    return action.slice(`${VAULT_PERMISSION_SERVICE}/`.length);
+  if (action.startsWith(`${VAULT_PERMISSION_SERVICE2}/`)) {
+    return action.slice(`${VAULT_PERMISSION_SERVICE2}/`.length);
   }
   if (action.startsWith("tinycloud.kv/")) {
     return action.slice("tinycloud.kv/".length);
@@ -2637,7 +3910,7 @@ function cloneResourceCapability(entry) {
     ...entry.description !== void 0 ? { description: entry.description } : {}
   };
 }
-function dedupeResources(resources) {
+function dedupeResources2(resources) {
   const byKey = /* @__PURE__ */ new Map();
   for (const resource of resources) {
     const key = `${resource.service}\0${resource.space}\0${resource.path}\0${resource.expiryMs ?? ""}`;
@@ -2667,23 +3940,24 @@ function capabilitiesReadPermission(space) {
     actions: ["tinycloud.capabilities/read"]
   };
 }
-function withCapabilitiesReadForSpaces(resources) {
+function withCapabilitiesReadForSpaces2(resources) {
   if (resources.length === 0) {
     return [];
   }
   const spaces = new Set(
-    resources.filter((resource) => resource.service !== ENCRYPTION_PERMISSION_SERVICE).map((resource) => resource.space)
+    resources.filter((resource) => resource.service !== ENCRYPTION_PERMISSION_SERVICE2).map((resource) => resource.space)
   );
-  return dedupeResources([
+  return dedupeResources2([
     ...resources,
     ...[...spaces].map(capabilitiesReadPermission)
   ]);
 }
-var import_ms, DEFAULT_KNOWLEDGE_ROOT, ManifestValidationError, DEFAULT_EXPIRY, DEFAULT_DEFAULTS, DEFAULT_MANIFEST_VERSION, DEFAULT_MANIFEST_SPACE, SECRETS_SPACE, VAULT_PERMISSION_SERVICE, SERVICE_SHORT_TO_LONG, ENCRYPTION_PERMISSION_SERVICE, ENCRYPTION_MANIFEST_SPACE, SERVICE_LONG_TO_SHORT2, DEFAULT_STANDARD_ENTRIES, DEFAULT_ADMIN_ENTRIES, DEFAULT_ALL_ENTRIES, SECRET_KEY_NAME_SEGMENT, KEY_SEGMENT, KEY_APP_ID, KEY_PATH, KEY_ABILITIES;
+var import_ms, DEFAULT_KNOWLEDGE_ROOT, ManifestValidationError, DEFAULT_EXPIRY, DEFAULT_DEFAULTS, DEFAULT_MANIFEST_VERSION, DEFAULT_MANIFEST_SPACE2, SECRETS_SPACE2, VAULT_PERMISSION_SERVICE2, SERVICE_SHORT_TO_LONG, ENCRYPTION_PERMISSION_SERVICE2, ENCRYPTION_MANIFEST_SPACE2, SERVICE_LONG_TO_SHORT2, DEFAULT_STANDARD_ENTRIES, DEFAULT_ADMIN_ENTRIES, DEFAULT_ALL_ENTRIES, SECRET_KEY_NAME_SEGMENT, KEY_SEGMENT, KEY_APP_ID, KEY_PATH, KEY_ABILITIES;
 var init_manifest = __esm({
   "../sdk-core/src/manifest.ts"() {
     "use strict";
     import_ms = __toESM(require_ms(), 1);
+    init_biometrics_grant();
     DEFAULT_KNOWLEDGE_ROOT = "knowledge/index.md";
     ManifestValidationError = class extends Error {
       constructor(message) {
@@ -2694,9 +3968,9 @@ var init_manifest = __esm({
     DEFAULT_EXPIRY = "7d";
     DEFAULT_DEFAULTS = true;
     DEFAULT_MANIFEST_VERSION = 1;
-    DEFAULT_MANIFEST_SPACE = "applications";
-    SECRETS_SPACE = "secrets";
-    VAULT_PERMISSION_SERVICE = "tinycloud.vault";
+    DEFAULT_MANIFEST_SPACE2 = "applications";
+    SECRETS_SPACE2 = "secrets";
+    VAULT_PERMISSION_SERVICE2 = "tinycloud.vault";
     SERVICE_SHORT_TO_LONG = Object.freeze({
       kv: "tinycloud.kv",
       space: "tinycloud.space",
@@ -2707,8 +3981,8 @@ var init_manifest = __esm({
       encryption: "tinycloud.encryption",
       delegation: "tinycloud.delegation"
     });
-    ENCRYPTION_PERMISSION_SERVICE = "tinycloud.encryption";
-    ENCRYPTION_MANIFEST_SPACE = "encryption";
+    ENCRYPTION_PERMISSION_SERVICE2 = "tinycloud.encryption";
+    ENCRYPTION_MANIFEST_SPACE2 = "encryption";
     SERVICE_LONG_TO_SHORT2 = Object.freeze(
       Object.fromEntries(
         Object.entries(SERVICE_SHORT_TO_LONG).map(([s, l]) => [l, s])
@@ -2717,13 +3991,13 @@ var init_manifest = __esm({
     DEFAULT_STANDARD_ENTRIES = [
       {
         service: "tinycloud.kv",
-        space: DEFAULT_MANIFEST_SPACE,
+        space: DEFAULT_MANIFEST_SPACE2,
         path: "/",
         actions: ["get", "put", "del", "list", "metadata"]
       },
       {
         service: "tinycloud.sql",
-        space: DEFAULT_MANIFEST_SPACE,
+        space: DEFAULT_MANIFEST_SPACE2,
         path: "/",
         actions: ["read", "write"]
       }
@@ -2731,13 +4005,13 @@ var init_manifest = __esm({
     DEFAULT_ADMIN_ENTRIES = [
       {
         service: "tinycloud.kv",
-        space: DEFAULT_MANIFEST_SPACE,
+        space: DEFAULT_MANIFEST_SPACE2,
         path: "/",
         actions: ["get", "put", "del", "list", "metadata"]
       },
       {
         service: "tinycloud.sql",
-        space: DEFAULT_MANIFEST_SPACE,
+        space: DEFAULT_MANIFEST_SPACE2,
         path: "/",
         actions: ["read", "write", "schema"]
       }
@@ -2745,19 +4019,19 @@ var init_manifest = __esm({
     DEFAULT_ALL_ENTRIES = [
       {
         service: "tinycloud.kv",
-        space: DEFAULT_MANIFEST_SPACE,
+        space: DEFAULT_MANIFEST_SPACE2,
         path: "/",
         actions: ["get", "put", "del", "list", "metadata"]
       },
       {
         service: "tinycloud.sql",
-        space: DEFAULT_MANIFEST_SPACE,
+        space: DEFAULT_MANIFEST_SPACE2,
         path: "/",
         actions: ["read", "write", "schema"]
       },
       {
         service: "tinycloud.duckdb",
-        space: DEFAULT_MANIFEST_SPACE,
+        space: DEFAULT_MANIFEST_SPACE2,
         path: "/",
         actions: ["read", "write"]
       }
@@ -2846,7 +4120,7 @@ function canonicalizeEntryScopeMatches(requested, granted) {
   if (requested.service !== granted.service) {
     return false;
   }
-  if (normalizeSpace(requested.space ?? DEFAULT_MANIFEST_SPACE) !== normalizeSpace(granted.space ?? DEFAULT_MANIFEST_SPACE)) {
+  if (normalizeSpace(requested.space ?? DEFAULT_MANIFEST_SPACE2) !== normalizeSpace(granted.space ?? DEFAULT_MANIFEST_SPACE2)) {
     return false;
   }
   const namedKeyRequest = requested.service === "tinycloud.encryption" && requested.path.startsWith("urn:tinycloud:encryption:") && requested.path.includes("/");
@@ -2936,7 +4210,7 @@ var init_capabilities = __esm({
 // src/lib/raw-encryption.ts
 import { BOT_HISTORY_KEY_PATH as BOT_HISTORY_KEY_PATH2 } from "@tinycloud/sdk-services";
 function isRawEncryptionPermission(permission2) {
-  return (permission2.service === ENCRYPTION_PERMISSION_SERVICE || permission2.service === "encryption") && typeof permission2.path === "string" && permission2.path.startsWith("urn:tinycloud:encryption:");
+  return (permission2.service === ENCRYPTION_PERMISSION_SERVICE2 || permission2.service === "encryption") && typeof permission2.path === "string" && permission2.path.startsWith("urn:tinycloud:encryption:");
 }
 function isVerifiedRawEncryptionPermission(permission2) {
   return isRawEncryptionPermission(permission2) && (permission2.space === void 0 || permission2.space === "encryption");
@@ -2967,10 +4241,10 @@ function isDecryptOnlyExactSecretKey(permission2) {
   return isExactSecretKeyPermission(permission2) && permission2.actions.every((action) => action === "tinycloud.encryption/decrypt");
 }
 function isSharePublishingPrefixDecrypt(permission2) {
-  return permission2.service === ENCRYPTION_PERMISSION_SERVICE && permission2.space === "default" && permission2.path === "share/" && permission2.actions.length === 1 && permission2.actions[0] === "tinycloud.encryption/decrypt" && !permission2.caveats?.length;
+  return permission2.service === ENCRYPTION_PERMISSION_SERVICE2 && permission2.space === "default" && permission2.path === "share/" && permission2.actions.length === 1 && permission2.actions[0] === "tinycloud.encryption/decrypt" && !permission2.caveats?.length;
 }
 function isDeviceDefaultDecrypt(permission2) {
-  return permission2.service === ENCRYPTION_PERMISSION_SERVICE && permission2.space === "default" && permission2.path === "" && permission2.actions.length === 1 && permission2.actions[0] === "tinycloud.encryption/decrypt" && !permission2.caveats?.length;
+  return permission2.service === ENCRYPTION_PERMISSION_SERVICE2 && permission2.space === "default" && permission2.path === "" && permission2.actions.length === 1 && permission2.actions[0] === "tinycloud.encryption/decrypt" && !permission2.caveats?.length;
 }
 function isSecretsSpacePermission(permission2) {
   return permission2.space === "secrets" || permission2.space?.endsWith(":secrets") === true;
@@ -2978,7 +4252,7 @@ function isSecretsSpacePermission(permission2) {
 function deviceRefusal(entries) {
   for (const entry of entries) {
     if (isSecretsSpacePermission(entry)) return "secrets";
-    if (entry.service === ENCRYPTION_PERMISSION_SERVICE && !isDeviceDefaultDecrypt(entry)) return entry;
+    if (entry.service === ENCRYPTION_PERMISSION_SERVICE2 && !isDeviceDefaultDecrypt(entry)) return entry;
   }
   return void 0;
 }
@@ -3028,8 +4302,8 @@ function permissionsFromDelegation(delegation) {
 }
 function compactPermission(permission2) {
   const service = permission2.service;
-  const isRawEncryption = (permission2.service === ENCRYPTION_PERMISSION_SERVICE2 || permission2.service === "encryption") && typeof permission2.path === "string" && permission2.path.startsWith("urn:tinycloud:encryption:");
-  const fullSpace = permission2.space ?? (isRawEncryption ? ENCRYPTION_MANIFEST_SPACE2 : "");
+  const isRawEncryption = (permission2.service === ENCRYPTION_PERMISSION_SERVICE3 || permission2.service === "encryption") && typeof permission2.path === "string" && permission2.path.startsWith("urn:tinycloud:encryption:");
+  const fullSpace = permission2.space ?? (isRawEncryption ? ENCRYPTION_MANIFEST_SPACE3 : "");
   const space = fullSpace.startsWith("tinycloud:") ? fullSpace.slice(fullSpace.lastIndexOf(":") + 1) : fullSpace;
   const actions = permission2.actions.map((action) => action.startsWith(`${service}/`) ? action.slice(service.length + 1) : action).join(",");
   return `${service}:${space}:${permission2.path}:${actions}`;
@@ -3038,21 +4312,21 @@ function serviceFromActions(actions) {
   const first = actions[0] ?? "tinycloud.unknown/read";
   return first.includes("/") ? first.slice(0, first.indexOf("/")) : "tinycloud.unknown";
 }
-var ENCRYPTION_PERMISSION_SERVICE2, ENCRYPTION_MANIFEST_SPACE2;
+var ENCRYPTION_PERMISSION_SERVICE3, ENCRYPTION_MANIFEST_SPACE3;
 var init_permission_format = __esm({
   "src/lib/permission-format.ts"() {
     "use strict";
-    ENCRYPTION_PERMISSION_SERVICE2 = "tinycloud.encryption";
-    ENCRYPTION_MANIFEST_SPACE2 = "encryption";
+    ENCRYPTION_PERMISSION_SERVICE3 = "tinycloud.encryption";
+    ENCRYPTION_MANIFEST_SPACE3 = "encryption";
   }
 });
 
 // src/lib/owner-did.ts
 import { ensureEip55 } from "@tinycloud/node-sdk-wasm";
-function canonicalOwnerDid(did2, label = "--owner") {
+function canonicalOwnerDid(did2, label2 = "--owner") {
   const match = /^did:pkh:eip155:([1-9]\d*):(0x[0-9a-fA-F]{40})$/.exec(did2);
   if (!match) {
-    throw new CLIError("INVALID_ARGUMENT", `${label} "${did2}" is not a did:pkh:eip155:CHAIN:ADDRESS identity.`, ExitCode.USAGE_ERROR);
+    throw new CLIError("INVALID_ARGUMENT", `${label2} "${did2}" is not a did:pkh:eip155:CHAIN:ADDRESS identity.`, ExitCode.USAGE_ERROR);
   }
   return `did:pkh:eip155:${match[1]}:${ensureEip55(match[2])}`;
 }
@@ -3503,20 +4777,20 @@ function appManifestEntries(manifest) {
   return (manifest.permissions ?? []).filter((entry) => entry !== null && typeof entry === "object").map((entry) => appManifestEntry(entry, manifest));
 }
 function appManifestPath(entry, appId) {
-  const skip = entry.skipPrefix === true || normalizeService(entry.service) === ENCRYPTION_PERMISSION_SERVICE;
+  const skip = entry.skipPrefix === true || normalizeService(entry.service) === ENCRYPTION_PERMISSION_SERVICE2;
   if (!skip && appId === "") {
     throw new CLIError("INVALID_MANIFEST", "Manifest app_id must not be empty.", ExitCode.USAGE_ERROR);
   }
-  return applyPrefix(appId, entry.path ?? "", skip);
+  return applyPrefix2(appId, entry.path ?? "", skip);
 }
 function appManifestEntry(entry, manifest) {
   const service = normalizeService(String(entry.service ?? ""));
   const path = String(entry.path ?? "");
   const actions = expandActionShortNames(service, Array.isArray(entry.actions) ? entry.actions.map(String) : []);
   if (isRawEncryptionPermission({ service, path })) {
-    return { service, space: ENCRYPTION_MANIFEST_SPACE, ...rawEncryptionEntry(path, actions) };
+    return { service, space: ENCRYPTION_MANIFEST_SPACE2, ...rawEncryptionEntry(path, actions) };
   }
-  const encryption = service === ENCRYPTION_PERMISSION_SERVICE;
+  const encryption = service === ENCRYPTION_PERMISSION_SERVICE2;
   const ownSpace = encryption && typeof entry.space === "string" ? entry.space : void 0;
   return {
     service,
@@ -3531,7 +4805,7 @@ function rawEncryptionEntry(path, actions) {
   const rest = slash === -1 ? "" : path.slice(slash);
   if (rest === "" || /^\/share\/(?:[0-9a-f]{32})?$/.test(rest)) return { path, actions };
   try {
-    const [entry] = expandPermissionEntry({ service: ENCRYPTION_PERMISSION_SERVICE, path, actions, skipPrefix: true });
+    const [entry] = expandPermissionEntry2({ service: ENCRYPTION_PERMISSION_SERVICE2, path, actions, skipPrefix: true });
     return { path: entry.path, actions: entry.actions };
   } catch (error) {
     if (!(error instanceof ManifestValidationError)) throw error;
@@ -3558,8 +4832,8 @@ async function secretPermissionsFromAppManifest(manifest, profile, requestedOwne
     const keys = reads.flatMap((permission2) => secretKeyResourceForVaultPath(network, permission2.path) ?? []);
     for (const path of [network, ...new Set(keys)]) {
       permissions.push({
-        service: ENCRYPTION_PERMISSION_SERVICE,
-        space: ENCRYPTION_MANIFEST_SPACE,
+        service: ENCRYPTION_PERMISSION_SERVICE2,
+        space: ENCRYPTION_MANIFEST_SPACE2,
         path,
         actions: ["tinycloud.encryption/decrypt"]
       });
@@ -3603,11 +4877,11 @@ async function resolvePermissionSpaces(entries, profile, options = {}) {
     if (isRawEncryptionPermission({ service, path: entry.path })) {
       const { skipPrefix: _skipPrefix, ...raw } = entry;
       const checked = isSecretsKeyResource(entry.path) ? rawEncryptionEntry(entry.path, actions) : { path: entry.path, actions };
-      resolved.push({ ...raw, service, space: ENCRYPTION_MANIFEST_SPACE, ...checked });
+      resolved.push({ ...raw, service, space: ENCRYPTION_MANIFEST_SPACE2, ...checked });
       continue;
     }
     if (isSharePublishingPrefixDecrypt({ ...entry, service, actions })) {
-      resolved.push({ service, space: ENCRYPTION_MANIFEST_SPACE, path: `${await defaultSecretsNetworkId(profile, options.ownerDid)}/share/`, actions });
+      resolved.push({ service, space: ENCRYPTION_MANIFEST_SPACE2, path: `${await defaultSecretsNetworkId(profile, options.ownerDid)}/share/`, actions });
       continue;
     }
     if (isDeviceDefaultDecrypt({ ...entry, service, actions })) {
@@ -3615,7 +4889,7 @@ async function resolvePermissionSpaces(entries, profile, options = {}) {
         resolved.push({ service, space: "default", path: "", actions });
         continue;
       }
-      resolved.push({ service, space: ENCRYPTION_MANIFEST_SPACE, path: await defaultSecretsNetworkId(profile, options.ownerDid), actions });
+      resolved.push({ service, space: ENCRYPTION_MANIFEST_SPACE2, path: await defaultSecretsNetworkId(profile, options.ownerDid), actions });
       continue;
     }
     let space;
@@ -3873,169 +5147,6 @@ var init_replication_log = __esm({
     LOG_FILE = "events.jsonl";
     ROTATED_LOG_FILE = "events.jsonl.1";
     REPLICATION_DIAGNOSTIC_FILES = [LOG_FILE, ROTATED_LOG_FILE];
-  }
-});
-
-// ../../node_modules/@noble/hashes/esm/_md.js
-function setBigUint64(view, byteOffset, value4, isLE2) {
-  if (typeof view.setBigUint64 === "function")
-    return view.setBigUint64(byteOffset, value4, isLE2);
-  const _32n2 = BigInt(32);
-  const _u32_max = BigInt(4294967295);
-  const wh = Number(value4 >> _32n2 & _u32_max);
-  const wl = Number(value4 & _u32_max);
-  const h = isLE2 ? 4 : 0;
-  const l = isLE2 ? 0 : 4;
-  view.setUint32(byteOffset + h, wh, isLE2);
-  view.setUint32(byteOffset + l, wl, isLE2);
-}
-function Chi(a, b, c) {
-  return a & b ^ ~a & c;
-}
-function Maj(a, b, c) {
-  return a & b ^ a & c ^ b & c;
-}
-var HashMD, SHA256_IV, SHA384_IV, SHA512_IV;
-var init_md = __esm({
-  "../../node_modules/@noble/hashes/esm/_md.js"() {
-    "use strict";
-    init_utils();
-    HashMD = class extends Hash {
-      constructor(blockLen, outputLen, padOffset, isLE2) {
-        super();
-        this.finished = false;
-        this.length = 0;
-        this.pos = 0;
-        this.destroyed = false;
-        this.blockLen = blockLen;
-        this.outputLen = outputLen;
-        this.padOffset = padOffset;
-        this.isLE = isLE2;
-        this.buffer = new Uint8Array(blockLen);
-        this.view = createView(this.buffer);
-      }
-      update(data) {
-        aexists(this);
-        data = toBytes(data);
-        abytes(data);
-        const { view, buffer, blockLen } = this;
-        const len = data.length;
-        for (let pos = 0; pos < len; ) {
-          const take = Math.min(blockLen - this.pos, len - pos);
-          if (take === blockLen) {
-            const dataView = createView(data);
-            for (; blockLen <= len - pos; pos += blockLen)
-              this.process(dataView, pos);
-            continue;
-          }
-          buffer.set(data.subarray(pos, pos + take), this.pos);
-          this.pos += take;
-          pos += take;
-          if (this.pos === blockLen) {
-            this.process(view, 0);
-            this.pos = 0;
-          }
-        }
-        this.length += data.length;
-        this.roundClean();
-        return this;
-      }
-      digestInto(out) {
-        aexists(this);
-        aoutput(out, this);
-        this.finished = true;
-        const { buffer, view, blockLen, isLE: isLE2 } = this;
-        let { pos } = this;
-        buffer[pos++] = 128;
-        clean(this.buffer.subarray(pos));
-        if (this.padOffset > blockLen - pos) {
-          this.process(view, 0);
-          pos = 0;
-        }
-        for (let i = pos; i < blockLen; i++)
-          buffer[i] = 0;
-        setBigUint64(view, blockLen - 8, BigInt(this.length * 8), isLE2);
-        this.process(view, 0);
-        const oview = createView(out);
-        const len = this.outputLen;
-        if (len % 4)
-          throw new Error("_sha2: outputLen should be aligned to 32bit");
-        const outLen = len / 4;
-        const state2 = this.get();
-        if (outLen > state2.length)
-          throw new Error("_sha2: outputLen bigger than state");
-        for (let i = 0; i < outLen; i++)
-          oview.setUint32(4 * i, state2[i], isLE2);
-      }
-      digest() {
-        const { buffer, outputLen } = this;
-        this.digestInto(buffer);
-        const res = buffer.slice(0, outputLen);
-        this.destroy();
-        return res;
-      }
-      _cloneInto(to) {
-        to || (to = new this.constructor());
-        to.set(...this.get());
-        const { blockLen, buffer, length: length6, finished, destroyed, pos } = this;
-        to.destroyed = destroyed;
-        to.finished = finished;
-        to.length = length6;
-        to.pos = pos;
-        if (length6 % blockLen)
-          to.buffer.set(buffer);
-        return to;
-      }
-      clone() {
-        return this._cloneInto();
-      }
-    };
-    SHA256_IV = /* @__PURE__ */ Uint32Array.from([
-      1779033703,
-      3144134277,
-      1013904242,
-      2773480762,
-      1359893119,
-      2600822924,
-      528734635,
-      1541459225
-    ]);
-    SHA384_IV = /* @__PURE__ */ Uint32Array.from([
-      3418070365,
-      3238371032,
-      1654270250,
-      914150663,
-      2438529370,
-      812702999,
-      355462360,
-      4144912697,
-      1731405415,
-      4290775857,
-      2394180231,
-      1750603025,
-      3675008525,
-      1694076839,
-      1203062813,
-      3204075428
-    ]);
-    SHA512_IV = /* @__PURE__ */ Uint32Array.from([
-      1779033703,
-      4089235720,
-      3144134277,
-      2227873595,
-      1013904242,
-      4271175723,
-      2773480762,
-      1595750129,
-      1359893119,
-      2917565137,
-      2600822924,
-      725511199,
-      528734635,
-      4215389547,
-      1541459225,
-      327033209
-    ]);
   }
 });
 
@@ -4388,375 +5499,6 @@ var init_blake3 = __esm({
       }
     };
     blake3 = /* @__PURE__ */ createXOFer((opts) => new BLAKE3(opts));
-  }
-});
-
-// ../../node_modules/@noble/hashes/esm/sha2.js
-var SHA256_K, SHA256_W, SHA256, K512, SHA512_Kh, SHA512_Kl, SHA512_W_H, SHA512_W_L, SHA512, SHA384, sha256, sha512, sha384;
-var init_sha2 = __esm({
-  "../../node_modules/@noble/hashes/esm/sha2.js"() {
-    "use strict";
-    init_md();
-    init_u64();
-    init_utils();
-    SHA256_K = /* @__PURE__ */ Uint32Array.from([
-      1116352408,
-      1899447441,
-      3049323471,
-      3921009573,
-      961987163,
-      1508970993,
-      2453635748,
-      2870763221,
-      3624381080,
-      310598401,
-      607225278,
-      1426881987,
-      1925078388,
-      2162078206,
-      2614888103,
-      3248222580,
-      3835390401,
-      4022224774,
-      264347078,
-      604807628,
-      770255983,
-      1249150122,
-      1555081692,
-      1996064986,
-      2554220882,
-      2821834349,
-      2952996808,
-      3210313671,
-      3336571891,
-      3584528711,
-      113926993,
-      338241895,
-      666307205,
-      773529912,
-      1294757372,
-      1396182291,
-      1695183700,
-      1986661051,
-      2177026350,
-      2456956037,
-      2730485921,
-      2820302411,
-      3259730800,
-      3345764771,
-      3516065817,
-      3600352804,
-      4094571909,
-      275423344,
-      430227734,
-      506948616,
-      659060556,
-      883997877,
-      958139571,
-      1322822218,
-      1537002063,
-      1747873779,
-      1955562222,
-      2024104815,
-      2227730452,
-      2361852424,
-      2428436474,
-      2756734187,
-      3204031479,
-      3329325298
-    ]);
-    SHA256_W = /* @__PURE__ */ new Uint32Array(64);
-    SHA256 = class extends HashMD {
-      constructor(outputLen = 32) {
-        super(64, outputLen, 8, false);
-        this.A = SHA256_IV[0] | 0;
-        this.B = SHA256_IV[1] | 0;
-        this.C = SHA256_IV[2] | 0;
-        this.D = SHA256_IV[3] | 0;
-        this.E = SHA256_IV[4] | 0;
-        this.F = SHA256_IV[5] | 0;
-        this.G = SHA256_IV[6] | 0;
-        this.H = SHA256_IV[7] | 0;
-      }
-      get() {
-        const { A, B, C, D, E, F, G, H } = this;
-        return [A, B, C, D, E, F, G, H];
-      }
-      // prettier-ignore
-      set(A, B, C, D, E, F, G, H) {
-        this.A = A | 0;
-        this.B = B | 0;
-        this.C = C | 0;
-        this.D = D | 0;
-        this.E = E | 0;
-        this.F = F | 0;
-        this.G = G | 0;
-        this.H = H | 0;
-      }
-      process(view, offset) {
-        for (let i = 0; i < 16; i++, offset += 4)
-          SHA256_W[i] = view.getUint32(offset, false);
-        for (let i = 16; i < 64; i++) {
-          const W15 = SHA256_W[i - 15];
-          const W2 = SHA256_W[i - 2];
-          const s0 = rotr(W15, 7) ^ rotr(W15, 18) ^ W15 >>> 3;
-          const s1 = rotr(W2, 17) ^ rotr(W2, 19) ^ W2 >>> 10;
-          SHA256_W[i] = s1 + SHA256_W[i - 7] + s0 + SHA256_W[i - 16] | 0;
-        }
-        let { A, B, C, D, E, F, G, H } = this;
-        for (let i = 0; i < 64; i++) {
-          const sigma1 = rotr(E, 6) ^ rotr(E, 11) ^ rotr(E, 25);
-          const T1 = H + sigma1 + Chi(E, F, G) + SHA256_K[i] + SHA256_W[i] | 0;
-          const sigma0 = rotr(A, 2) ^ rotr(A, 13) ^ rotr(A, 22);
-          const T2 = sigma0 + Maj(A, B, C) | 0;
-          H = G;
-          G = F;
-          F = E;
-          E = D + T1 | 0;
-          D = C;
-          C = B;
-          B = A;
-          A = T1 + T2 | 0;
-        }
-        A = A + this.A | 0;
-        B = B + this.B | 0;
-        C = C + this.C | 0;
-        D = D + this.D | 0;
-        E = E + this.E | 0;
-        F = F + this.F | 0;
-        G = G + this.G | 0;
-        H = H + this.H | 0;
-        this.set(A, B, C, D, E, F, G, H);
-      }
-      roundClean() {
-        clean(SHA256_W);
-      }
-      destroy() {
-        this.set(0, 0, 0, 0, 0, 0, 0, 0);
-        clean(this.buffer);
-      }
-    };
-    K512 = /* @__PURE__ */ (() => split([
-      "0x428a2f98d728ae22",
-      "0x7137449123ef65cd",
-      "0xb5c0fbcfec4d3b2f",
-      "0xe9b5dba58189dbbc",
-      "0x3956c25bf348b538",
-      "0x59f111f1b605d019",
-      "0x923f82a4af194f9b",
-      "0xab1c5ed5da6d8118",
-      "0xd807aa98a3030242",
-      "0x12835b0145706fbe",
-      "0x243185be4ee4b28c",
-      "0x550c7dc3d5ffb4e2",
-      "0x72be5d74f27b896f",
-      "0x80deb1fe3b1696b1",
-      "0x9bdc06a725c71235",
-      "0xc19bf174cf692694",
-      "0xe49b69c19ef14ad2",
-      "0xefbe4786384f25e3",
-      "0x0fc19dc68b8cd5b5",
-      "0x240ca1cc77ac9c65",
-      "0x2de92c6f592b0275",
-      "0x4a7484aa6ea6e483",
-      "0x5cb0a9dcbd41fbd4",
-      "0x76f988da831153b5",
-      "0x983e5152ee66dfab",
-      "0xa831c66d2db43210",
-      "0xb00327c898fb213f",
-      "0xbf597fc7beef0ee4",
-      "0xc6e00bf33da88fc2",
-      "0xd5a79147930aa725",
-      "0x06ca6351e003826f",
-      "0x142929670a0e6e70",
-      "0x27b70a8546d22ffc",
-      "0x2e1b21385c26c926",
-      "0x4d2c6dfc5ac42aed",
-      "0x53380d139d95b3df",
-      "0x650a73548baf63de",
-      "0x766a0abb3c77b2a8",
-      "0x81c2c92e47edaee6",
-      "0x92722c851482353b",
-      "0xa2bfe8a14cf10364",
-      "0xa81a664bbc423001",
-      "0xc24b8b70d0f89791",
-      "0xc76c51a30654be30",
-      "0xd192e819d6ef5218",
-      "0xd69906245565a910",
-      "0xf40e35855771202a",
-      "0x106aa07032bbd1b8",
-      "0x19a4c116b8d2d0c8",
-      "0x1e376c085141ab53",
-      "0x2748774cdf8eeb99",
-      "0x34b0bcb5e19b48a8",
-      "0x391c0cb3c5c95a63",
-      "0x4ed8aa4ae3418acb",
-      "0x5b9cca4f7763e373",
-      "0x682e6ff3d6b2b8a3",
-      "0x748f82ee5defb2fc",
-      "0x78a5636f43172f60",
-      "0x84c87814a1f0ab72",
-      "0x8cc702081a6439ec",
-      "0x90befffa23631e28",
-      "0xa4506cebde82bde9",
-      "0xbef9a3f7b2c67915",
-      "0xc67178f2e372532b",
-      "0xca273eceea26619c",
-      "0xd186b8c721c0c207",
-      "0xeada7dd6cde0eb1e",
-      "0xf57d4f7fee6ed178",
-      "0x06f067aa72176fba",
-      "0x0a637dc5a2c898a6",
-      "0x113f9804bef90dae",
-      "0x1b710b35131c471b",
-      "0x28db77f523047d84",
-      "0x32caab7b40c72493",
-      "0x3c9ebe0a15c9bebc",
-      "0x431d67c49c100d4c",
-      "0x4cc5d4becb3e42b6",
-      "0x597f299cfc657e2a",
-      "0x5fcb6fab3ad6faec",
-      "0x6c44198c4a475817"
-    ].map((n) => BigInt(n))))();
-    SHA512_Kh = /* @__PURE__ */ (() => K512[0])();
-    SHA512_Kl = /* @__PURE__ */ (() => K512[1])();
-    SHA512_W_H = /* @__PURE__ */ new Uint32Array(80);
-    SHA512_W_L = /* @__PURE__ */ new Uint32Array(80);
-    SHA512 = class extends HashMD {
-      constructor(outputLen = 64) {
-        super(128, outputLen, 16, false);
-        this.Ah = SHA512_IV[0] | 0;
-        this.Al = SHA512_IV[1] | 0;
-        this.Bh = SHA512_IV[2] | 0;
-        this.Bl = SHA512_IV[3] | 0;
-        this.Ch = SHA512_IV[4] | 0;
-        this.Cl = SHA512_IV[5] | 0;
-        this.Dh = SHA512_IV[6] | 0;
-        this.Dl = SHA512_IV[7] | 0;
-        this.Eh = SHA512_IV[8] | 0;
-        this.El = SHA512_IV[9] | 0;
-        this.Fh = SHA512_IV[10] | 0;
-        this.Fl = SHA512_IV[11] | 0;
-        this.Gh = SHA512_IV[12] | 0;
-        this.Gl = SHA512_IV[13] | 0;
-        this.Hh = SHA512_IV[14] | 0;
-        this.Hl = SHA512_IV[15] | 0;
-      }
-      // prettier-ignore
-      get() {
-        const { Ah, Al, Bh, Bl, Ch, Cl, Dh, Dl, Eh, El, Fh, Fl, Gh, Gl, Hh, Hl } = this;
-        return [Ah, Al, Bh, Bl, Ch, Cl, Dh, Dl, Eh, El, Fh, Fl, Gh, Gl, Hh, Hl];
-      }
-      // prettier-ignore
-      set(Ah, Al, Bh, Bl, Ch, Cl, Dh, Dl, Eh, El, Fh, Fl, Gh, Gl, Hh, Hl) {
-        this.Ah = Ah | 0;
-        this.Al = Al | 0;
-        this.Bh = Bh | 0;
-        this.Bl = Bl | 0;
-        this.Ch = Ch | 0;
-        this.Cl = Cl | 0;
-        this.Dh = Dh | 0;
-        this.Dl = Dl | 0;
-        this.Eh = Eh | 0;
-        this.El = El | 0;
-        this.Fh = Fh | 0;
-        this.Fl = Fl | 0;
-        this.Gh = Gh | 0;
-        this.Gl = Gl | 0;
-        this.Hh = Hh | 0;
-        this.Hl = Hl | 0;
-      }
-      process(view, offset) {
-        for (let i = 0; i < 16; i++, offset += 4) {
-          SHA512_W_H[i] = view.getUint32(offset);
-          SHA512_W_L[i] = view.getUint32(offset += 4);
-        }
-        for (let i = 16; i < 80; i++) {
-          const W15h = SHA512_W_H[i - 15] | 0;
-          const W15l = SHA512_W_L[i - 15] | 0;
-          const s0h = rotrSH(W15h, W15l, 1) ^ rotrSH(W15h, W15l, 8) ^ shrSH(W15h, W15l, 7);
-          const s0l = rotrSL(W15h, W15l, 1) ^ rotrSL(W15h, W15l, 8) ^ shrSL(W15h, W15l, 7);
-          const W2h = SHA512_W_H[i - 2] | 0;
-          const W2l = SHA512_W_L[i - 2] | 0;
-          const s1h = rotrSH(W2h, W2l, 19) ^ rotrBH(W2h, W2l, 61) ^ shrSH(W2h, W2l, 6);
-          const s1l = rotrSL(W2h, W2l, 19) ^ rotrBL(W2h, W2l, 61) ^ shrSL(W2h, W2l, 6);
-          const SUMl = add4L(s0l, s1l, SHA512_W_L[i - 7], SHA512_W_L[i - 16]);
-          const SUMh = add4H(SUMl, s0h, s1h, SHA512_W_H[i - 7], SHA512_W_H[i - 16]);
-          SHA512_W_H[i] = SUMh | 0;
-          SHA512_W_L[i] = SUMl | 0;
-        }
-        let { Ah, Al, Bh, Bl, Ch, Cl, Dh, Dl, Eh, El, Fh, Fl, Gh, Gl, Hh, Hl } = this;
-        for (let i = 0; i < 80; i++) {
-          const sigma1h = rotrSH(Eh, El, 14) ^ rotrSH(Eh, El, 18) ^ rotrBH(Eh, El, 41);
-          const sigma1l = rotrSL(Eh, El, 14) ^ rotrSL(Eh, El, 18) ^ rotrBL(Eh, El, 41);
-          const CHIh = Eh & Fh ^ ~Eh & Gh;
-          const CHIl = El & Fl ^ ~El & Gl;
-          const T1ll = add5L(Hl, sigma1l, CHIl, SHA512_Kl[i], SHA512_W_L[i]);
-          const T1h = add5H(T1ll, Hh, sigma1h, CHIh, SHA512_Kh[i], SHA512_W_H[i]);
-          const T1l = T1ll | 0;
-          const sigma0h = rotrSH(Ah, Al, 28) ^ rotrBH(Ah, Al, 34) ^ rotrBH(Ah, Al, 39);
-          const sigma0l = rotrSL(Ah, Al, 28) ^ rotrBL(Ah, Al, 34) ^ rotrBL(Ah, Al, 39);
-          const MAJh = Ah & Bh ^ Ah & Ch ^ Bh & Ch;
-          const MAJl = Al & Bl ^ Al & Cl ^ Bl & Cl;
-          Hh = Gh | 0;
-          Hl = Gl | 0;
-          Gh = Fh | 0;
-          Gl = Fl | 0;
-          Fh = Eh | 0;
-          Fl = El | 0;
-          ({ h: Eh, l: El } = add(Dh | 0, Dl | 0, T1h | 0, T1l | 0));
-          Dh = Ch | 0;
-          Dl = Cl | 0;
-          Ch = Bh | 0;
-          Cl = Bl | 0;
-          Bh = Ah | 0;
-          Bl = Al | 0;
-          const All = add3L(T1l, sigma0l, MAJl);
-          Ah = add3H(All, T1h, sigma0h, MAJh);
-          Al = All | 0;
-        }
-        ({ h: Ah, l: Al } = add(this.Ah | 0, this.Al | 0, Ah | 0, Al | 0));
-        ({ h: Bh, l: Bl } = add(this.Bh | 0, this.Bl | 0, Bh | 0, Bl | 0));
-        ({ h: Ch, l: Cl } = add(this.Ch | 0, this.Cl | 0, Ch | 0, Cl | 0));
-        ({ h: Dh, l: Dl } = add(this.Dh | 0, this.Dl | 0, Dh | 0, Dl | 0));
-        ({ h: Eh, l: El } = add(this.Eh | 0, this.El | 0, Eh | 0, El | 0));
-        ({ h: Fh, l: Fl } = add(this.Fh | 0, this.Fl | 0, Fh | 0, Fl | 0));
-        ({ h: Gh, l: Gl } = add(this.Gh | 0, this.Gl | 0, Gh | 0, Gl | 0));
-        ({ h: Hh, l: Hl } = add(this.Hh | 0, this.Hl | 0, Hh | 0, Hl | 0));
-        this.set(Ah, Al, Bh, Bl, Ch, Cl, Dh, Dl, Eh, El, Fh, Fl, Gh, Gl, Hh, Hl);
-      }
-      roundClean() {
-        clean(SHA512_W_H, SHA512_W_L);
-      }
-      destroy() {
-        clean(this.buffer);
-        this.set(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-      }
-    };
-    SHA384 = class extends SHA512 {
-      constructor() {
-        super(48);
-        this.Ah = SHA384_IV[0] | 0;
-        this.Al = SHA384_IV[1] | 0;
-        this.Bh = SHA384_IV[2] | 0;
-        this.Bl = SHA384_IV[3] | 0;
-        this.Ch = SHA384_IV[4] | 0;
-        this.Cl = SHA384_IV[5] | 0;
-        this.Dh = SHA384_IV[6] | 0;
-        this.Dl = SHA384_IV[7] | 0;
-        this.Eh = SHA384_IV[8] | 0;
-        this.El = SHA384_IV[9] | 0;
-        this.Fh = SHA384_IV[10] | 0;
-        this.Fl = SHA384_IV[11] | 0;
-        this.Gh = SHA384_IV[12] | 0;
-        this.Gl = SHA384_IV[13] | 0;
-        this.Hh = SHA384_IV[14] | 0;
-        this.Hl = SHA384_IV[15] | 0;
-      }
-    };
-    sha256 = /* @__PURE__ */ createHasher(() => new SHA256());
-    sha512 = /* @__PURE__ */ createHasher(() => new SHA512());
-    sha384 = /* @__PURE__ */ createHasher(() => new SHA384());
   }
 });
 
@@ -6848,7 +7590,7 @@ function kvSyncTransport(kv2, options = {}) {
   };
 }
 var ReplicaErrorCode, REPLICA_ERROR, ReplicaError, RFC3339, DEFAULT_PAGE_LIMIT, DEFAULT_LEASE_TTL_MS, FETCH_CHUNK, REPAIR_BATCH, REPAIR_MAX_TRIES, REPAIR_BACKOFF_BASE_MS, RETENTION_REVOKED, PENDING_REFUSALS, Replica, BASE58, BASE32, featureCache, REVOKED_CODES, REVOKED_BODY, NODE_REVOCATION_CODES2, encoder;
-var init_dist = __esm({
+var init_dist2 = __esm({
   "../replica/dist/index.js"() {
     "use strict";
     init_blake3();
@@ -7431,7 +8173,7 @@ var init_replication_config = __esm({
   "src/lib/replication-config.ts"() {
     "use strict";
     init_replication_log();
-    init_dist();
+    init_dist2();
     init_errors();
     init_constants();
   }
@@ -10249,7 +10991,7 @@ var SYNC_LEASE_MS;
 var init_profile_replicas = __esm({
   "src/lib/profile-replicas.ts"() {
     "use strict";
-    init_dist();
+    init_dist2();
     init_sqlite();
     init_errors();
     init_constants();
@@ -11535,7 +12277,7 @@ __export(account_access_exports, {
   assertAccountAccess: () => assertAccountAccess,
   capSpecs: () => capSpecs
 });
-import { ACCOUNT_MANIFEST_PERMISSIONS } from "@tinycloud/sdk-core";
+import { ACCOUNT_MANIFEST_PERMISSIONS as ACCOUNT_MANIFEST_PERMISSIONS2 } from "@tinycloud/sdk-core";
 import { CLI_NAME as CLI_NAME10 } from "@tinycloud/operations/cli-name";
 function accountPermissionEntries(need = "registry") {
   if (need === "liveApplications" || need === "liveSpaces") {
@@ -11546,7 +12288,7 @@ function accountPermissionEntries(need = "registry") {
       actions: ["tinycloud.kv/get", "tinycloud.kv/list"]
     }];
   }
-  const entries = ACCOUNT_MANIFEST_PERMISSIONS.map((resource) => ({
+  const entries = ACCOUNT_MANIFEST_PERMISSIONS2.map((resource) => ({
     service: resource.service,
     space: resource.space,
     path: resource.path,
@@ -12310,7 +13052,7 @@ function normalizeDid(input) {
   return (fragment < 0 ? input : input.slice(0, fragment)).trim().toLowerCase();
 }
 function ownerOfSpace(space) {
-  const match = SPACE.exec(space);
+  const match = SPACE2.exec(space);
   return match === null ? void 0 : `did:pkh:eip155:${match[1]}:${match[2].toLowerCase()}`;
 }
 function ownerSpaceFromNodeRecords(records, cid, ownerDid, sessionDid) {
@@ -12364,7 +13106,7 @@ async function lookupOwnerSpaceOnNode(node, cid, ownerDid) {
   }
   return void 0;
 }
-var PAGE_LIMIT, MAX_PAGES, MAX_RECORDS, MAX_CHAIN_DEPTH, SPACE;
+var PAGE_LIMIT, MAX_PAGES, MAX_RECORDS, MAX_CHAIN_DEPTH, SPACE2;
 var init_revoke_node_record = __esm({
   "src/lib/revoke-node-record.ts"() {
     "use strict";
@@ -12372,7 +13114,7 @@ var init_revoke_node_record = __esm({
     MAX_PAGES = 50;
     MAX_RECORDS = PAGE_LIMIT * MAX_PAGES;
     MAX_CHAIN_DEPTH = 8;
-    SPACE = /^tinycloud:pkh:eip155:([1-9]\d{0,17}):(0x[0-9a-fA-F]{40}):[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+    SPACE2 = /^tinycloud:pkh:eip155:([1-9]\d{0,17}):(0x[0-9a-fA-F]{40}):[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
   }
 });
 
@@ -13388,16 +14130,6 @@ var init_logout_revocation = __esm({
     init_constants();
     init_errors();
     init_permissions();
-  }
-});
-
-// ../../node_modules/@noble/hashes/esm/sha256.js
-var sha2562;
-var init_sha256 = __esm({
-  "../../node_modules/@noble/hashes/esm/sha256.js"() {
-    "use strict";
-    init_sha2();
-    sha2562 = sha256;
   }
 });
 
@@ -25677,7 +26409,7 @@ function linkIssuerPublicKey(did2) {
     return null;
   }
 }
-function isPlainObject(value4) {
+function isPlainObject2(value4) {
   return typeof value4 === "object" && value4 !== null && !Array.isArray(value4);
 }
 function hasExactKeys(value4, keys) {
@@ -25700,7 +26432,7 @@ function checkIssuer(issuer, mode) {
   if (problem === "weak") throw new LinkError("issuer_weak_key");
 }
 function validateLinkHeader(value4, options) {
-  if (!isPlainObject(value4)) throw new LinkError("header_shape");
+  if (!isPlainObject2(value4)) throw new LinkError("header_shape");
   if (!hasExactKeys(value4, HEADER_KEYS)) throw new LinkError("header_fields");
   if (value4.version !== 1) throw new LinkError("header_version");
   if (typeof value4.type !== "string" || !LINK_TYPES.includes(value4.type)) throw new LinkError("unknown_type");
@@ -25757,7 +26489,7 @@ async function signDigest(signer, domain, object4, issuer) {
   return signature;
 }
 function verifySignature(issuer, domain, object4, signature) {
-  if (!isPlainObject(signature) || !hasExactKeys(signature, ["algorithm", "value"]) || signature.algorithm !== "Ed25519") return false;
+  if (!isPlainObject2(signature) || !hasExactKeys(signature, ["algorithm", "value"]) || signature.algorithm !== "Ed25519") return false;
   const sig = strictBytes(signature.value, 64);
   const key = linkIssuerPublicKey(issuer);
   if (sig === null || key === null) return false;
@@ -25771,7 +26503,7 @@ function verifyHeader(header, signature) {
   return verifySignature(header.issuer, LINK_HEADER_DOMAIN, header, signature);
 }
 function validateLinkDeleteRequest(value4, options = {}) {
-  if (!isPlainObject(value4)) throw new LinkError("request_shape");
+  if (!isPlainObject2(value4)) throw new LinkError("request_shape");
   if (!hasExactKeys(value4, DELETE_KEYS)) throw new LinkError("request_fields");
   if (value4.version !== 1 || value4.op !== "delete") throw new LinkError("request_version");
   if (typeof value4.id !== "string" || !LINK_ID_PATTERN.test(value4.id)) throw new LinkError("id_grammar");
@@ -25889,7 +26621,7 @@ function toEpochMs(now) {
   return ms2;
 }
 async function checkLinkRecord(record5, nowMs) {
-  if (!isPlainObject(record5)) throw new LinkError("record_shape");
+  if (!isPlainObject2(record5)) throw new LinkError("record_shape");
   const fields = record5;
   const names = Object.keys(fields).sort().join(",");
   if (names !== "body,header,signature" && names !== "body,header") throw new LinkError("record_fields");
@@ -26160,8 +26892,8 @@ function parseRecordHeader(text2) {
   } catch {
     throw new LinkError("invalid_response");
   }
-  if (!isPlainObject(value4) || Object.keys(value4).some((name) => name !== "header" && name !== "signature")) throw new LinkError("invalid_response");
-  if (!isPlainObject(value4.header) || "signature" in value4 && !isPlainObject(value4.signature)) throw new LinkError("invalid_response");
+  if (!isPlainObject2(value4) || Object.keys(value4).some((name) => name !== "header" && name !== "signature")) throw new LinkError("invalid_response");
+  if (!isPlainObject2(value4.header) || "signature" in value4 && !isPlainObject2(value4.signature)) throw new LinkError("invalid_response");
   let canonical;
   try {
     canonical = canonicalize2(value4);
@@ -26382,12 +27114,12 @@ function generateRelayKey() {
 function invalidResult(message) {
   return new ApprovalClientError("result_invalid", message);
 }
-function strictBytes2(value4, label) {
-  if (typeof value4 !== "string" || !/^[A-Za-z0-9_-]+$/.test(value4)) throw invalidResult(`OpenKey returned an invalid ${label}.`);
+function strictBytes2(value4, label2) {
+  if (typeof value4 !== "string" || !/^[A-Za-z0-9_-]+$/.test(value4)) throw invalidResult(`OpenKey returned an invalid ${label2}.`);
   try {
     return fromBase64Url2(value4);
   } catch {
-    throw invalidResult(`OpenKey returned an invalid ${label}.`);
+    throw invalidResult(`OpenKey returned an invalid ${label2}.`);
   }
 }
 async function openRelayResult(envelope, requestId, relayPrivateKey) {
@@ -27196,7 +27928,7 @@ function validateV3Invariants2(value4, ctx) {
 function isCanonicalEmailDomain(value4) {
   if (value4.length === 0 || value4.length > 253) return false;
   const labels = value4.split(".");
-  return labels.length >= 2 && labels.every((label) => LABEL.test(label)) && !/^[0-9]+$/.test(labels.at(-1));
+  return labels.length >= 2 && labels.every((label2) => LABEL.test(label2)) && !/^[0-9]+$/.test(labels.at(-1));
 }
 function canonicalMailbox(value4) {
   const email = value4.trim().toLowerCase();
@@ -27208,7 +27940,7 @@ function canonicalMailbox(value4) {
   return Object.freeze({ email, domain });
 }
 var empty3, src3, _brrp__multiformats_scope_baseX3, base_x_default3, Encoder3, Decoder3, ComposedDecoder3, Codec3, base323, base32upper3, base32pad3, base32padupper3, base32hex3, base32hexupper3, base32hexpad3, base32hexpadupper3, base32z3, base363, base36upper3, base58btc3, base58flickr3, encode_13, MSB3, REST3, MSBALL3, INT3, decode22, MSB$13, REST$13, N13, N23, N33, N43, N53, N63, N73, N83, N93, length3, varint3, _brrp_varint3, varint_default3, Digest3, cache3, CID4, DAG_PB_CODE3, SHA_256_CODE3, cidSymbol3, code3, SHA256_CODE3, base643, base64pad3, base64url3, base64urlpad3, ED25519_MULTICODEC_PREFIX3, base64UrlString2, sessionJwkCommonFields2, okpPrivateJwkSchema2, ecPrivateJwkSchema2, sessionJwkSchema2, policyTargetSchema2, bearerKeyTargetSchema2, recipientDidTargetSchema2, authorizationTargetSchema2, resourceSelectorSchema2, targetSchema2, displaySchema2, contentPointerSchema2, signatureSchema2, unsignedShareEnvelopeSchema2, shareEnvelopeSchema2, recipientMatcherSchema2, shareActionSchema2, kvContentSourceSchema2, sqlContentSourceSchema2, contentSourceSchema2, v2TargetSchema2, shareDecryptionSchema2, ownerAuthoritySchema2, contentMetadataSchema2, deliveryEmailSchema2, unsignedShareEnvelopeV2BaseSchema2, unsignedShareEnvelopeV2Schema2, shareEnvelopeV2Schema2, unifiedResourceSchema2, unifiedEncryptionNetworkSchema2, unifiedEncryptionResourceSchema2, unifiedEncryptionKeyPathSchema2, unifiedKvCapabilitySchema2, unifiedEncryptionCapabilitySchema2, unifiedCapabilitySchema2, unifiedContentSourceSchema2, unifiedPolicyV1Schema2, policyCredentialRequirementV1Schema2, unifiedPolicyV2Schema2, unifiedPolicySchema2, unifiedRootSchema2, attestedEnforcerBindingV2Schema2, v3TargetSchema2, ARTIFACT_ID_PATTERN2, artifactPinSchema2, unsignedShareEnvelopeV3BaseSchema2, unsignedShareEnvelopeV3Schema2, shareEnvelopeV3Schema2, ENVELOPE_AAD_LABEL3, AAD3, LABEL, POLICY_ROOT_MAX_LIFETIME_SECONDS2;
-var init_dist2 = __esm({
+var init_dist3 = __esm({
   "../share-envelope/dist/index.js"() {
     "use strict";
     init_zod();
@@ -28138,7 +28870,7 @@ var init_short_links = __esm({
   "src/share/short-links.ts"() {
     "use strict";
     init_links();
-    init_dist2();
+    init_dist3();
     SHORT_LINK_MAX_LIFE_SECONDS = LINK_TYPE_SPECS.share.maxLifeSeconds;
     LINK_EXPIRY_WARNING_URL = "https://tinycloud.xyz/delegations?from=link-expiry";
     LINK_EXPIRY_WARNING = `This share lasts longer than 30 days, so it is sent as a full link instead of a short one. The full link is long. Learn how permissions work: ${LINK_EXPIRY_WARNING_URL}`;
@@ -29081,7 +29813,7 @@ function canonicalize3(value4) {
 function isCanonicalEmailDomain2(value4) {
   if (value4.length === 0 || value4.length > 253) return false;
   const labels = value4.split(".");
-  return labels.length >= 2 && labels.every((label) => LABEL2.test(label)) && !/^[0-9]+$/.test(labels.at(-1));
+  return labels.length >= 2 && labels.every((label2) => LABEL2.test(label2)) && !/^[0-9]+$/.test(labels.at(-1));
 }
 function canonicalMailbox2(value4) {
   const email = value4.trim().toLowerCase();
@@ -29118,12 +29850,12 @@ function verifyCompactUcanAuthorization(authorization, expectedCid) {
   if (expectedCid !== void 0 && cid2 !== expectedCid) throw new TypeError("compact Authorization CID mismatch");
   return { authorization, cid: cid2, header, payload };
 }
-function object(value4, label) {
-  if (value4 === null || typeof value4 !== "object" || Array.isArray(value4)) throw new TypeError(`${label} must be an object`);
+function object(value4, label2) {
+  if (value4 === null || typeof value4 !== "object" || Array.isArray(value4)) throw new TypeError(`${label2} must be an object`);
   return value4;
 }
-function assertExactKeys(value4, keys, label) {
-  if (Object.keys(value4).length !== keys.length || Object.keys(value4).some((key) => !keys.includes(key))) throw new TypeError(`${label} has unknown or missing fields`);
+function assertExactKeys(value4, keys, label2) {
+  if (Object.keys(value4).length !== keys.length || Object.keys(value4).some((key) => !keys.includes(key))) throw new TypeError(`${label2} has unknown or missing fields`);
 }
 function equal(left, right) {
   return left.length === right.length && left.every((byte, index) => byte === right[index]);
@@ -30144,7 +30876,7 @@ function validRecipientDid(value4) {
   if (identifier.some((part) => part.length === 0)) return false;
   if (parts[1] === "web") {
     const host = identifier[0] ?? "";
-    if (host.length > 253 || host.split(".").some((label) => !label || label.length > 63 || !/^[A-Za-z0-9-]+$/.test(label) || label.startsWith("-") || label.endsWith("-"))) return false;
+    if (host.length > 253 || host.split(".").some((label2) => !label2 || label2.length > 63 || !/^[A-Za-z0-9-]+$/.test(label2) || label2.startsWith("-") || label2.endsWith("-"))) return false;
     return identifier.slice(1).every((part) => /^[A-Za-z0-9._%-]+$/.test(part));
   }
   if (parts[1] === "pkh") return identifier.length >= 3 && identifier.every((part) => /^[A-Za-z0-9._%-]+$/.test(part));
@@ -30450,10 +31182,10 @@ function prepareAddressedShare(request) {
   return { target, credentialRequirement: mailboxCredentialCommitment(target) };
 }
 function assertMailboxCommitment(commitment, target) {
-  const label = target.kind === "email" ? "email" : "email-domain";
-  if (commitment === void 0) throw new TypeError(`${label} shares require a credential requirement`);
+  const label2 = target.kind === "email" ? "email" : "email-domain";
+  if (commitment === void 0) throw new TypeError(`${label2} shares require a credential requirement`);
   const expected = mailboxCredentialCommitment(target);
-  if (canonicalize3(commitment.profile) !== canonicalize3(expected.profile) || canonicalize3(commitment.credentialType) !== canonicalize3(expected.credentialType) || commitment.descriptorDigest !== expected.descriptorDigest || commitment.issuerDid !== expected.issuerDid || commitment.issuerKid !== expected.issuerKid) throw new TypeError(`${label} shares require the ${label} credential profile`);
+  if (canonicalize3(commitment.profile) !== canonicalize3(expected.profile) || canonicalize3(commitment.credentialType) !== canonicalize3(expected.credentialType) || commitment.descriptorDigest !== expected.descriptorDigest || commitment.issuerDid !== expected.issuerDid || commitment.issuerKid !== expected.issuerKid) throw new TypeError(`${label2} shares require the ${label2} credential profile`);
   if (commitment.requirementDigest !== expected.requirementDigest) throw new TypeError(`credential requirement is not bound to the email ${target.kind === "email" ? "address" : "domain"}`);
 }
 async function publishAddressedShare(input) {
@@ -31150,7 +31882,7 @@ async function showShare(input) {
   return redactRecord(record5, input.revealLink === true, input.link);
 }
 var __defProp3, __export3, UNSAFE_FILENAME_CODE_POINT2, external_exports3, util3, objectUtil3, ZodParsedType3, getParsedType3, ZodIssueCode3, quotelessJson3, ZodError3, errorMap3, en_default3, overrideErrorMap3, makeIssue3, EMPTY_PATH3, ParseStatus3, INVALID3, DIRTY3, OK3, isAborted3, isDirty3, isValid3, isAsync3, errorUtil3, ParseInputLazyPath3, handleResult3, ZodType3, cuidRegex3, cuid2Regex3, ulidRegex3, uuidRegex3, nanoidRegex3, jwtRegex3, durationRegex3, emailRegex3, _emojiRegex3, emojiRegex3, ipv4Regex3, ipv4CidrRegex3, ipv6Regex3, ipv6CidrRegex3, base64Regex3, base64urlRegex3, dateRegexSource3, dateRegex3, ZodString3, ZodNumber3, ZodBigInt3, ZodBoolean3, ZodDate3, ZodSymbol3, ZodUndefined3, ZodNull3, ZodAny3, ZodUnknown3, ZodNever3, ZodVoid3, ZodArray3, ZodObject3, ZodUnion3, getDiscriminator3, ZodDiscriminatedUnion3, ZodIntersection3, ZodTuple3, ZodRecord3, ZodMap3, ZodSet3, ZodFunction3, ZodLazy3, ZodLiteral3, ZodEnum3, ZodNativeEnum3, ZodPromise3, ZodEffects3, ZodOptional3, ZodNullable3, ZodDefault3, ZodCatch3, ZodNaN3, BRAND3, ZodBranded3, ZodPipeline3, ZodReadonly3, late3, ZodFirstPartyTypeKind3, instanceOfType3, stringType3, numberType3, nanType3, bigIntType3, booleanType3, dateType3, symbolType3, undefinedType3, nullType3, anyType3, unknownType3, neverType3, voidType3, arrayType3, objectType3, strictObjectType3, unionType3, discriminatedUnionType3, intersectionType3, tupleType3, recordType3, mapType3, setType3, functionType3, lazyType3, literalType3, enumType3, nativeEnumType3, promiseType3, effectsType3, optionalType3, nullableType3, preprocessType3, pipelineType3, ostring3, onumber3, oboolean3, coerce6, NEVER3, empty4, src4, _brrp__multiformats_scope_baseX4, base_x_default4, Encoder4, Decoder4, ComposedDecoder4, Codec4, base324, base32upper4, base32pad4, base32padupper4, base32hex4, base32hexupper4, base32hexpad4, base32hexpadupper4, base32z4, base364, base36upper4, base58btc4, base58flickr4, encode_14, MSB4, REST4, MSBALL4, INT4, decode23, MSB$14, REST$14, N14, N24, N34, N44, N54, N64, N74, N84, N94, length4, varint4, _brrp_varint4, varint_default4, Digest4, cache4, CID5, DAG_PB_CODE4, SHA_256_CODE4, cidSymbol4, code4, SHA256_CODE4, base644, base64pad4, base64url4, base64urlpad4, ED25519_MULTICODEC_PREFIX4, PUBLIC_KEY_LENGTH2, base64UrlString3, sessionJwkCommonFields3, okpPrivateJwkSchema3, ecPrivateJwkSchema3, sessionJwkSchema3, policyTargetSchema3, bearerKeyTargetSchema3, recipientDidTargetSchema3, authorizationTargetSchema3, resourceSelectorSchema3, targetSchema3, displaySchema3, contentPointerSchema3, signatureSchema3, unsignedShareEnvelopeSchema3, shareEnvelopeSchema3, recipientMatcherSchema3, shareActionSchema3, kvContentSourceSchema3, sqlContentSourceSchema3, contentSourceSchema3, v2TargetSchema3, shareDecryptionSchema3, ownerAuthoritySchema3, contentMetadataSchema3, deliveryEmailSchema3, unsignedShareEnvelopeV2BaseSchema3, unsignedShareEnvelopeV2Schema3, shareEnvelopeV2Schema3, unifiedResourceSchema3, unifiedEncryptionNetworkSchema3, unifiedEncryptionResourceSchema3, unifiedEncryptionKeyPathSchema3, unifiedKvCapabilitySchema3, unifiedEncryptionCapabilitySchema3, unifiedCapabilitySchema3, unifiedContentSourceSchema3, unifiedPolicyV1Schema3, policyCredentialRequirementV1Schema3, unifiedPolicyV2Schema3, unifiedPolicySchema3, unifiedRootSchema3, attestedEnforcerBindingV2Schema3, v3TargetSchema3, ARTIFACT_ID_PATTERN3, artifactPinSchema3, unsignedShareEnvelopeV3BaseSchema3, unsignedShareEnvelopeV3Schema3, shareEnvelopeV3Schema3, ENVELOPE_AAD_LABEL4, SEALED_BLOB_VERSION2, AAD4, KEY_LENGTH2, NONCE_LENGTH2, TAG_LENGTH2, HEADER_LENGTH2, LABEL2, POLICY_ROOT_MAX_LIFETIME_SECONDS3, ED25519_VERIFY_OPTS2, ENVELOPE_V2_SIGNATURE_DOMAIN, ENVELOPE_V3_SIGNATURE_DOMAIN, POLICY_V1_SIGNATURE_DOMAIN, POLICY_V2_SIGNATURE_DOMAIN, CONTENT_SOURCE_V1_DOMAIN, POLICY_CAPABILITY_V1_DOMAIN, NATIVE_PROJECTION_V1_DOMAIN, ATTESTED_ENFORCER_V2_DOMAIN, KEY_LENGTH22, ARTIFACT_ROOT2, ArtifactPinError, SHARE_RESULT_VERSION, DEFAULT_MAX_SEALED_BLOB_BYTES, DEFAULT_MAX_CONTENT_BLOB_BYTES, ShareReceiveError, SHARE_CONTENT_LIMIT, SHARE_PUBLISH_RESULT_VERSION, DEFAULT_SHARE_LIFETIME_MS, SharePublishError, AddressedContentSourceError, SHARE_ID, NETWORK, OWNER_PKH, OWNER_KEY, ENVELOPE_FIELDS, ENVELOPE_ALG, HEX_DIGEST, BASE64, textEncoder, assertNetwork, empty22, src22, _brrp__multiformats_scope_baseX22, base_x_default22, Encoder22, Decoder22, ComposedDecoder22, Codec22, base58btc22, base58flickr22, TERMINAL_DELEGATION_FACT, NATIVE_SHARE_FRAGMENT_PARAMETER, SHARE_RENEWAL_MAX_MS, ShareRenewalError, POLICY_V1_DOMAIN, POLICY_V2_DOMAIN, POLICY_CAPABILITY_V1_DOMAIN2, CONTENT_SOURCE_V1_DOMAIN2, NATIVE_PROJECTION_V1_DOMAIN2, ENVELOPE_V3_DOMAIN, textEncoder2, OWNER_SHARE_ACTIONS, EMAIL_PROFILE, EMAIL_DOMAIN_PROFILE, EMAIL_CREDENTIAL_TYPE, EMAIL_DESCRIPTOR_DIGEST, EMAIL_DOMAIN_DESCRIPTOR_DIGEST, EMAIL_CREDENTIAL_ISSUER_DID, EMAIL_CREDENTIAL_ISSUER_KID, ADDRESSED_SHARE_TOO_LARGE_MESSAGE, AddressedShareOverLimitError, ROOT_CID_BOUND_CHARS, NODE_TIMESTAMP_BOUND, ED25519_DID_KEY_CHARS, base3222, base32upper22, base32pad22, base32padupper22, base32hex22, base32hexupper22, base32hexpad22, base32hexpadupper22, base32z22, base3622, base36upper22, encode_122, MSB22, REST22, MSBALL22, INT22, decode62, MSB$122, REST$122, N122, N222, N322, N422, N522, N622, N722, N822, N922, length22, varint22, _brrp_varint22, varint_default22, Digest22, cache22, CID22, DAG_PB_CODE22, SHA_256_CODE22, cidSymbol22, MAX_CONTENT_BYTES2, ShareNotifyError, CredentialInvitationError, MAX_INVITATION_LINK_BYTES, ShareRevocationIncompleteError, SHARE_V2_PROTOCOL, DOMAIN, PRESENTATION_DOMAIN, SESSION_DOMAIN, INVOCATION_DOMAIN;
-var init_dist3 = __esm({
+var init_dist4 = __esm({
   "../share-sdk/dist/index.js"() {
     "use strict";
     init_sha2();
@@ -36854,11 +37586,11 @@ function createShareAuthorityAdapters(input = {}) {
   const fetchFn = input.fetchFn ?? globalThis.fetch;
   let selectedProfile;
   const profileName2 = () => selectedProfile ??= input.profileName?.() ?? selectedProfileName();
-  const canonicalOrigin3 = (value4, label) => {
-    if (typeof value4 !== "string") throw new Error(`share ${label} is unavailable`);
+  const canonicalOrigin3 = (value4, label2) => {
+    if (typeof value4 !== "string") throw new Error(`share ${label2} is unavailable`);
     const parsed = new URL(value4);
     const loopback = parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost";
-    if (parsed.protocol !== "https:" && !(loopback && parsed.protocol === "http:") || parsed.origin !== value4) throw new Error(`share ${label} is invalid`);
+    if (parsed.protocol !== "https:" && !(loopback && parsed.protocol === "http:") || parsed.origin !== value4) throw new Error(`share ${label2} is invalid`);
     return value4;
   };
   let configPromise;
@@ -37524,7 +38256,7 @@ var init_adapters = __esm({
     init_artifact_store();
     init_short_links();
     init_space_not_ready();
-    init_dist2();
+    init_dist3();
     init_errors3();
     init_storage2();
     init_profiles();
@@ -37533,9 +38265,9 @@ var init_adapters = __esm({
     init_session_expired();
     init_warnings();
     init_artifact();
+    init_dist4();
     init_dist3();
-    init_dist2();
-    init_dist3();
+    init_dist4();
     NAMED_KEY_PATH_MESSAGE = "Manifest validation failed: named keys go in manifest.keys";
     DEFAULT_SHARE_ORIGIN2 = "https://share.tinycloud.xyz";
     MIN_DOMAIN_DELIVERY_VERSION = "1.17.3";
@@ -37641,7 +38373,7 @@ var init_browser = __esm({
 });
 
 // src/lib/apps-agent-preset.ts
-import { parseExpiry as parseExpiry3, SERVICE_LONG_TO_SHORT as SERVICE_LONG_TO_SHORT3, VAULT_PERMISSION_SERVICE as VAULT_PERMISSION_SERVICE2 } from "@tinycloud/sdk-core";
+import { parseExpiry as parseExpiry3, SERVICE_LONG_TO_SHORT as SERVICE_LONG_TO_SHORT3, VAULT_PERMISSION_SERVICE as VAULT_PERMISSION_SERVICE3 } from "@tinycloud/sdk-core";
 import { CLI_NAME as CLI_NAME17 } from "@tinycloud/operations/cli-name";
 function isAppId(value4) {
   return value4.length <= 200 && APP_ID.test(value4);
@@ -37776,15 +38508,15 @@ function assertRequestFields(request) {
 }
 function entriesForSigning(requested) {
   return requested.map((entry, index) => {
-    const label = `Entry ${index + 1} of the request`;
+    const label2 = `Entry ${index + 1} of the request`;
     if (typeof entry !== "object" || entry === null || typeof entry.service !== "string" || entry.service === "" || typeof entry.path !== "string" || !Array.isArray(entry.actions) || entry.actions.length === 0 || entry.actions.some((action) => typeof action !== "string" || action === "")) {
-      throw badRequest(`${label} is malformed: it needs a service, a path and at least one action.`);
+      throw badRequest(`${label2} is malformed: it needs a service, a path and at least one action.`);
     }
-    if (entry.service === VAULT_PERMISSION_SERVICE2 || entry.service === "vault") {
-      throw badRequest(`${label} asks for the vault (\`tinycloud.vault\`). This command does not sign vault access from a request file: the signer turns it into KV access on \`vault/\` for the vault actions you listed, so the printed list would not show what is signed.`);
+    if (entry.service === VAULT_PERMISSION_SERVICE3 || entry.service === "vault") {
+      throw badRequest(`${label2} asks for the vault (\`tinycloud.vault\`). This command does not sign vault access from a request file: the signer turns it into KV access on \`vault/\` for the vault actions you listed, so the printed list would not show what is signed.`);
     }
     if (entry.space !== void 0 && (typeof entry.space !== "string" || entry.space === "")) {
-      throw badRequest(`${label} has an empty space: name the space, or leave it out to mean your \`${APPS_AGENT_SPACE}\` space.`);
+      throw badRequest(`${label2} has an empty space: name the space, or leave it out to mean your \`${APPS_AGENT_SPACE}\` space.`);
     }
     return entry.space === void 0 && !isRawEncryptionPermission(entry) ? { ...entry, space: APPS_AGENT_SPACE } : entry;
   });
@@ -37794,15 +38526,15 @@ function finalizeSigningEntries(resolved) {
   const spaces = /* @__PURE__ */ new Set();
   const spellings = /* @__PURE__ */ new Map();
   resolved.forEach((entry, index) => {
-    const label = `Entry ${index + 1} of the request`;
+    const label2 = `Entry ${index + 1} of the request`;
     if (SERVICE_LONG_TO_SHORT3[entry.service] === void 0) {
-      throw badRequest(`${label} names the service "${safeClipped(entry.service)}", which the signer cannot sign.`);
+      throw badRequest(`${label2} names the service "${safeClipped(entry.service)}", which the signer cannot sign.`);
     }
     const space = entry.space;
     const raw = isRawEncryptionPermission(entry);
     const concrete = typeof space === "string" && (space.startsWith("tinycloud:") || space === RAW_ENCRYPTION_SPACE && raw);
     if (!concrete) {
-      throw badRequest(`${label} does not resolve to a concrete space (got "${safeClipped(String(space))}").`);
+      throw badRequest(`${label2} does not resolve to a concrete space (got "${safeClipped(String(space))}").`);
     }
     const normalized = normalizePkhIdentifier(space);
     if (!raw) spaces.add(normalized);
@@ -38265,12 +38997,12 @@ function isRawCidRevocationPermission(permission2) {
 }
 function actionTuples(permission2, ownerDid) {
   if (isDeviceDefaultDecrypt({ ...permission2, space: permission2.space ?? "" })) {
-    return [JSON.stringify([permission2.service, ENCRYPTION_MANIFEST_SPACE, normalizePkhIdentifier(`urn:tinycloud:encryption:${ownerDid}:default`), permission2.actions[0]])];
+    return [JSON.stringify([permission2.service, ENCRYPTION_MANIFEST_SPACE2, normalizePkhIdentifier(`urn:tinycloud:encryption:${ownerDid}:default`), permission2.actions[0]])];
   }
   const service = permission2.service.startsWith("tinycloud.") ? permission2.service : `tinycloud.${permission2.service}`;
   const rawEncryption = isVerifiedRawEncryptionPermission(permission2);
   const rawCidRevocation = isRawCidRevocationPermission(permission2);
-  const space = rawEncryption ? ENCRYPTION_MANIFEST_SPACE : rawCidRevocation ? permission2.space : normalizePkhIdentifier(ownerSpaceId(permission2.space ?? "", ownerDid));
+  const space = rawEncryption ? ENCRYPTION_MANIFEST_SPACE2 : rawCidRevocation ? permission2.space : normalizePkhIdentifier(ownerSpaceId(permission2.space ?? "", ownerDid));
   const path = rawEncryption ? normalizePkhIdentifier(permission2.path) : permission2.path;
   return permission2.actions.map((action) => JSON.stringify([service, space, path, action.includes("/") ? action : `${service}/${action}`]));
 }
@@ -38342,7 +39074,7 @@ function declinedPermissions(requested, signed, ownerDid) {
   const missing = [...permissionTuples(requested, ownerDid)].filter((tuple) => !granted.has(tuple));
   const requestedScopes = /* @__PURE__ */ new Map();
   for (const entry of requested) {
-    const space = isVerifiedRawEncryptionPermission(entry) ? entry.space ?? ENCRYPTION_MANIFEST_SPACE : isRawCidRevocationPermission(entry) ? entry.space : ownerSpaceId(entry.space ?? "", ownerDid);
+    const space = isVerifiedRawEncryptionPermission(entry) ? entry.space ?? ENCRYPTION_MANIFEST_SPACE2 : isRawCidRevocationPermission(entry) ? entry.space : ownerSpaceId(entry.space ?? "", ownerDid);
     for (const tuple of actionTuples(entry, ownerDid)) {
       requestedScopes.set(tuple, { space, path: entry.path });
     }
@@ -38355,7 +39087,7 @@ function declinedPermissions(requested, signed, ownerDid) {
 function validateLoginPermissions(permissions) {
   const spaced = permissions.filter((p) => !isRawEncryptionPermission(p));
   if (!spaced.length || permissions.some(
-    (p) => !p.service?.startsWith("tinycloud.") || !p.space || (isRawEncryptionPermission(p) ? p.space !== ENCRYPTION_MANIFEST_SPACE : !p.space.startsWith("tinycloud:") && !/^[A-Za-z0-9_-]+$/.test(p.space)) || typeof p.path !== "string" || !p.actions?.length || p.actions.some((action) => !action.startsWith(`${p.service}/`))
+    (p) => !p.service?.startsWith("tinycloud.") || !p.space || (isRawEncryptionPermission(p) ? p.space !== ENCRYPTION_MANIFEST_SPACE2 : !p.space.startsWith("tinycloud:") && !/^[A-Za-z0-9_-]+$/.test(p.space)) || typeof p.path !== "string" || !p.actions?.length || p.actions.some((action) => !action.startsWith(`${p.service}/`))
   )) {
     throw new CLIError("INVALID_LOGIN_SCOPE", "Sign-in needs permissions in at least one named TinyCloud space (encryption network entries can be included too).", ExitCode.USAGE_ERROR);
   }
@@ -38367,7 +39099,7 @@ function scopedLoginPermissions(permissions) {
 }
 function grantRequestPermissions(group, anchorSpace) {
   assertNoCaveatLimits(group);
-  const request = group.map((p) => isRawEncryptionPermission(p) ? { ...p, space: ENCRYPTION_MANIFEST_SPACE, path: canonicalNetworkUrn(p.path) } : p);
+  const request = group.map((p) => isRawEncryptionPermission(p) ? { ...p, space: ENCRYPTION_MANIFEST_SPACE2, path: canonicalNetworkUrn(p.path) } : p);
   const capabilitySpace = request.find(
     (permission2) => !isRawEncryptionPermission(permission2) && !isRawCidRevocationPermission(permission2)
   )?.space ?? anchorSpace;
@@ -39051,11 +39783,11 @@ function resolveDeviceApiHost(profile) {
 function digest(value4) {
   return createHash3("sha256").update(value4).digest("base64url");
 }
-function canonicalOrigin2(value4, label) {
+function canonicalOrigin2(value4, label2) {
   const url = new URL(value4);
   const loopback = url.hostname === "127.0.0.1" || url.hostname === "localhost";
   if (url.origin !== value4 || url.protocol !== "https:" && !(loopback && url.protocol === "http:")) {
-    throw new Error(`${label} must be a canonical HTTPS origin`);
+    throw new Error(`${label2} must be a canonical HTTPS origin`);
   }
   return value4;
 }
@@ -39145,10 +39877,10 @@ function publicRelayJwk(value4) {
   if (jwk.kty !== "EC" || jwk.crv !== "P-256" || typeof jwk.x !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(jwk.x) || typeof jwk.y !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(jwk.y) || "d" in jwk) throw invalidResponse("OpenKey returned an invalid relay key");
   return { kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y };
 }
-function decodeCanonicalBase64Url2(value4, label) {
-  if (typeof value4 !== "string" || !/^[A-Za-z0-9_-]+$/.test(value4)) throw invalidResponse(`OpenKey returned an invalid ${label}`);
+function decodeCanonicalBase64Url2(value4, label2) {
+  if (typeof value4 !== "string" || !/^[A-Za-z0-9_-]+$/.test(value4)) throw invalidResponse(`OpenKey returned an invalid ${label2}`);
   const decoded = Buffer.from(value4, "base64url");
-  if (decoded.toString("base64url") !== value4) throw invalidResponse(`OpenKey returned an invalid ${label}`);
+  if (decoded.toString("base64url") !== value4) throw invalidResponse(`OpenKey returned an invalid ${label2}`);
   return decoded;
 }
 function deriveRelayKey(sharedSecret, transactionId) {
@@ -39196,10 +39928,10 @@ function decryptRelayResult(envelope, transactionId, relayKey) {
   if (!value4 || typeof value4 !== "object" || Array.isArray(value4)) throw invalidResponse("OpenKey returned an invalid encrypted relay result");
   return value4;
 }
-function permissionList(value4, label) {
+function permissionList(value4, label2) {
   const valid = Array.isArray(value4) && value4.length > 0 && value4.every((entry) => entry !== null && typeof entry === "object" && typeof entry.service === "string" && typeof entry.space === "string" && typeof entry.path === "string" && Array.isArray(entry.actions) && entry.actions.length > 0 && entry.actions.every((action) => typeof action === "string" && action.length > 0));
   if (!valid) {
-    throw new CLIError("DEVICE_AUTH_BINDING_MISMATCH", `OpenKey returned no valid ${label} permissions. No session was saved.`, ExitCode.PERMISSION_DENIED);
+    throw new CLIError("DEVICE_AUTH_BINDING_MISMATCH", `OpenKey returned no valid ${label2} permissions. No session was saved.`, ExitCode.PERMISSION_DENIED);
   }
   return value4;
 }
@@ -39740,16 +40472,16 @@ async function commitApprovalCommand(profile, approval, request, result) {
 function invalid2(message) {
   return new CLIError("APPROVAL_RESULT_INVALID", message, ExitCode.PERMISSION_DENIED);
 }
-function configuredOrigin(value4, label) {
+function configuredOrigin(value4, label2) {
   let url;
   try {
     url = new URL(value4);
   } catch {
-    throw invalid2(`${label} must be an origin.`);
+    throw invalid2(`${label2} must be an origin.`);
   }
   const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
   if (url.pathname !== "/" || url.search || url.hash || url.username || url.password || url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
-    throw invalid2(`${label} must be an HTTPS origin or a loopback HTTP origin.`);
+    throw invalid2(`${label2} must be an HTTPS origin or a loopback HTTP origin.`);
   }
   return url.origin;
 }
@@ -40733,7 +41465,7 @@ function renewalNeedsSensitiveConfirm(permissions, ownerDid) {
   for (const permission2 of permissions) {
     let expanded;
     try {
-      expanded = expandPermissionEntry(permission2);
+      expanded = expandPermissionEntry2(permission2);
     } catch {
       return true;
     }
@@ -40779,16 +41511,16 @@ var init_sensitive_renewal = __esm({
 
 // src/auth/renewal-lease.ts
 function isShareDecryptOnly(entry) {
-  if (entry.service !== ENCRYPTION_PERMISSION_SERVICE && entry.service !== "encryption") return false;
+  if (entry.service !== ENCRYPTION_PERMISSION_SERVICE2 && entry.service !== "encryption") return false;
   if (entry.actions.length !== 1 || entry.actions[0] !== "tinycloud.encryption/decrypt" || entry.caveats?.length) return false;
   const path = entry.path ?? "";
   return (entry.space === void 0 || entry.space === "default") && /^share\/(?:[0-9a-f]{32})?$/.test(path) || (entry.space === void 0 || entry.space === "encryption") && /^urn:tinycloud:encryption:did:[^/]+:default\/share\/(?:[0-9a-f]{32})?$/.test(path);
 }
 function reachesSecrets(permissions) {
-  return permissions.some((entry) => isSecretsSpacePermission(entry) || (entry.service === ENCRYPTION_PERMISSION_SERVICE || entry.service === "encryption") && !isShareDecryptOnly(entry));
+  return permissions.some((entry) => isSecretsSpacePermission(entry) || (entry.service === ENCRYPTION_PERMISSION_SERVICE2 || entry.service === "encryption") && !isShareDecryptOnly(entry));
 }
 function withoutDefaultRenewal(permissions) {
-  return permissions.some((entry) => entry.service === ENCRYPTION_PERMISSION_SERVICE || entry.service === "encryption" || isSecretsSpacePermission(entry));
+  return permissions.some((entry) => entry.service === ENCRYPTION_PERMISSION_SERVICE2 || entry.service === "encryption" || isSecretsSpacePermission(entry));
 }
 function parseRenewOption(value4) {
   let durationMs;
@@ -41569,7 +42301,7 @@ function buildReplicationLoginRequest(request, options) {
 var init_replication_login = __esm({
   "src/auth/replication-login.ts"() {
     "use strict";
-    init_dist();
+    init_dist2();
     init_errors();
     init_constants();
     init_owner_key();
@@ -41610,7 +42342,7 @@ import { lstat as lstat8, mkdir as mkdir5, readFile as readFile10, writeFile as 
 import { dirname as dirname6, join as join17 } from "path";
 import { createInterface as createInterface5 } from "readline";
 import { TinyCloudNode as TinyCloudNode2, grantAuthRequest, principalDidEquals as principalDidEquals3, REPLICA_LOGOUT_PENDING_FILE as REPLICA_LOGOUT_PENDING_FILE4, SECRET_KEY_GRANT_MAX_MS, signedCompactUcanExpiry as signedCompactUcanExpiry3 } from "@tinycloud/node-sdk";
-import { composeManifestRequest, ownerFullAccess as ownerFullAccess4 } from "@tinycloud/sdk-core";
+import { composeManifestRequest as composeManifestRequest2, ownerFullAccess as ownerFullAccess4 } from "@tinycloud/sdk-core";
 import { createProfileRegistryCacheStore as createProfileRegistryCacheStore5, createProfileRegistrySequenceStore as createProfileRegistrySequenceStore5, namedProfilePath as namedProfilePath3, profilePath as profilePath12 } from "@tinycloud/operations/state";
 import { REPLICA_GATE_FILE as REPLICA_GATE_FILE3 } from "@tinycloud/sdk-services/kv/replication/contractConstants";
 function resolveOpenKeyHost(profile) {
@@ -43744,7 +44476,7 @@ async function refreshPreparedOpenKeySession(params) {
   const replicationConfig = createCliReplicationConfig(profileName2, replication, { debug: false, quiet: true }, true);
   if (!replicationConfig) throw new CLIError("V2_REQUIRED", "Replica configuration is unavailable; no approval was started.", ExitCode.AUTH_REQUIRED);
   const space = permissions.find((permission2) => permission2.service === "tinycloud.kv")?.space ?? ownerSpaceId("default", owner);
-  const capabilityRequest = composeManifestRequest([{
+  const capabilityRequest = composeManifestRequest2([{
     app_id: "tc-cli",
     name: "TinyCloud CLI",
     space,
@@ -44122,7 +44854,7 @@ var init_auth = __esm({
     init_auth_command();
     init_operations();
     init_profile_gate();
-    init_dist();
+    init_dist2();
     init_profiles();
     init_logout_revocation();
     init_history_guard();
@@ -51206,11 +51938,11 @@ var init_enable = __esm({
 import { randomUUID as randomUUID3 } from "crypto";
 import { lstat as lstat9, open as open16, rename as rename3, rm as rm8 } from "fs/promises";
 import { basename as basename2, dirname as dirname7, join as join18 } from "path";
-async function validatePrivateOutput(path, label = "output") {
+async function validatePrivateOutput(path, label2 = "output") {
   try {
     const destination = await lstat9(path);
     if (!destination.isFile()) {
-      throw new CLIError("INVALID_ARGUMENT", `${label} "${path}" must be a regular file, not a symlink, directory, or device.`, ExitCode.USAGE_ERROR);
+      throw new CLIError("INVALID_ARGUMENT", `${label2} "${path}" must be a regular file, not a symlink, directory, or device.`, ExitCode.USAGE_ERROR);
     }
   } catch (error) {
     if (error?.code !== "ENOENT") throw error;
@@ -51218,15 +51950,15 @@ async function validatePrivateOutput(path, label = "output") {
   try {
     const parent = await lstat9(dirname7(path));
     if (!parent.isDirectory()) {
-      throw new CLIError("INVALID_ARGUMENT", `${label} "${path}" requires an existing directory parent.`, ExitCode.USAGE_ERROR);
+      throw new CLIError("INVALID_ARGUMENT", `${label2} "${path}" requires an existing directory parent.`, ExitCode.USAGE_ERROR);
     }
   } catch (error) {
     if (error?.code !== "ENOENT") throw error;
-    throw new CLIError("INVALID_ARGUMENT", `${label} "${path}" requires an existing directory parent.`, ExitCode.USAGE_ERROR);
+    throw new CLIError("INVALID_ARGUMENT", `${label2} "${path}" requires an existing directory parent.`, ExitCode.USAGE_ERROR);
   }
 }
-async function writePrivateOutput(path, value4, label = "output") {
-  await validatePrivateOutput(path, label);
+async function writePrivateOutput(path, value4, label2 = "output") {
+  await validatePrivateOutput(path, label2);
   const parentPath = dirname7(path);
   const temp = join18(parentPath, `.${basename2(path)}.${randomUUID3()}.tmp`);
   let created = false;
@@ -51243,7 +51975,7 @@ async function writePrivateOutput(path, value4, label = "output") {
   } catch (error) {
     if (created) await rm8(temp, { force: true }).catch(() => void 0);
     const code6 = error instanceof Error && "code" in error && typeof error.code === "string" ? ` (${error.code})` : "";
-    throw new CLIError("ERROR", `Could not write ${label.toLowerCase()} "${path}"${code6}.`, ExitCode.ERROR);
+    throw new CLIError("ERROR", `Could not write ${label2.toLowerCase()} "${path}"${code6}.`, ExitCode.ERROR);
   }
   try {
     const parent = await open16(parentPath, "r");
@@ -52570,7 +53302,7 @@ var init_replica = __esm({
     init_replication_report();
     init_duration();
     init_profile_gate();
-    init_dist();
+    init_dist2();
     init_sqlite();
     init_profiles();
     init_constants();
@@ -52713,7 +53445,7 @@ function registerSpaceCommand(program) {
         const hint = resolveProfilePosture(profile) === "delegate-session" ? `Ask the space owner to grant it. Create the request with: ${CLI_NAME30} --profile ${ctx.profile} auth request --cap ${cap} --emit` : `Grant it to this session with: ${CLI_NAME30} --profile ${ctx.profile} auth request --grant --cap ${cap}. The default OpenKey owner sign-in covers only the default space, so it includes neither.`;
         throw new CLIError(
           "PERMISSION_DENIED",
-          `Listing spaces needs tinycloud.kv/get and tinycloud.kv/list on the account space's spaces/ registry (${accountSpaceId ?? ACCOUNT_REGISTRY_SPACE}), or tinycloud.space/list. This session holds neither.`,
+          `Listing spaces needs tinycloud.kv/get and tinycloud.kv/list on the account space's spaces/ registry (${accountSpaceId ?? ACCOUNT_REGISTRY_SPACE2}), or tinycloud.space/list. This session holds neither.`,
           ExitCode.PERMISSION_DENIED,
           { hint }
         );
@@ -52837,7 +53569,7 @@ async function emitHostRequestArtifact(artifact, emitOption) {
   }
   outputJson(artifact);
 }
-var ACCOUNT_REGISTRY_SPACE, ensureAuthenticated5;
+var ACCOUNT_REGISTRY_SPACE2, ensureAuthenticated5;
 var init_space2 = __esm({
   "src/commands/space.ts"() {
     "use strict";
@@ -52848,7 +53580,7 @@ var init_space2 = __esm({
     init_constants();
     init_host();
     init_theme();
-    ACCOUNT_REGISTRY_SPACE = "account";
+    ACCOUNT_REGISTRY_SPACE2 = "account";
     ensureAuthenticated5 = async (...args) => (await Promise.resolve().then(() => (init_sdk(), sdk_exports))).ensureAuthenticated(...args);
   }
 });
@@ -53083,7 +53815,7 @@ var MAX_SHARE_STDIN_BYTES, MAX_ADDRESSED_SHARE_BYTES, MAX_SHARE_URL_BYTES;
 var init_io = __esm({
   "src/share/io.ts"() {
     "use strict";
-    init_dist3();
+    init_dist4();
     init_errors();
     MAX_SHARE_STDIN_BYTES = 95 * 1024 * 1024;
     MAX_ADDRESSED_SHARE_BYTES = 71 * 1024 * 1024;
@@ -53364,11 +54096,11 @@ function scanMarkup(html, options) {
       ATTRIBUTE_NAME.lastIndex = index;
       const rawName = ATTRIBUTE_NAME.exec(html)[0];
       index = ATTRIBUTE_NAME.lastIndex;
-      while (index < length6 && SPACE2.test(html[index])) index += 1;
+      while (index < length6 && SPACE3.test(html[index])) index += 1;
       let rawValue = "";
       if (html[index] === "=") {
         index += 1;
-        while (index < length6 && SPACE2.test(html[index])) index += 1;
+        while (index < length6 && SPACE3.test(html[index])) index += 1;
         const quote = html[index];
         if (quote === '"' || quote === "'") {
           const close = html.indexOf(quote, index + 1);
@@ -53767,7 +54499,7 @@ async function prepareHtmlArtifact(input, options = {}) {
     parseHtml: options.parseHtml ?? defaultParseHtml,
     singlePage: options.singlePage === true
   };
-  const pages = {};
+  const pages2 = {};
   let renderedBytes = 0;
   for (const [path, file] of files) {
     if (!/\.html?$/i.test(path)) continue;
@@ -53783,9 +54515,9 @@ async function prepareHtmlArtifact(input, options = {}) {
     if (!Number.isSafeInteger(renderedBytes) || renderedBytes > MAX_ARTIFACT_RENDER_BYTES) {
       fail("limit", "artifact rendered output exceeds limit");
     }
-    pages[path] = page;
+    pages2[path] = page;
   }
-  return { entry: ARTIFACT_ENTRY, pages: Object.freeze(pages), fileCount: files.size, sourceBytes };
+  return { entry: ARTIFACT_ENTRY, pages: Object.freeze(pages2), fileCount: files.size, sourceBytes };
 }
 function isPassiveArtifactPath(canonicalPath) {
   const lower = canonicalPath.toLowerCase();
@@ -53830,7 +54562,7 @@ async function inlineHtmlFolder(files, options = {}) {
     sourceBytes
   };
 }
-var UNSAFE_FILENAME_CODE_POINT3, ARTIFACT_ENTRY, MAX_ARTIFACT_FILES, MAX_ARTIFACT_SOURCE_BYTES, MAX_ARTIFACT_RENDER_BYTES, MAX_ARTIFACT_TEXT_BYTES, MAX_ARTIFACT_REFERENCES, MAX_ARTIFACT_CSS_IMPORT_DEPTH, MAX_ARTIFACT_COMMENTS, MAX_ARTIFACT_ATTRIBUTES_PER_ELEMENT, ArtifactBundleError, MIME_BY_EXTENSION, SCHEME, ENCODED_PATH_ALIAS, SAFE_MEDIA_QUERY, UNSAFE_CLASSIC_SCRIPT, SVG_NAMESPACE, URL_ATTRIBUTES, INLINE_DATA_URL, JAVASCRIPT_TYPES, BLOCKED_ELEMENTS, DATA_URI, TEXT_ATTRIBUTES, NAMED_CHARACTERS, MARKUP_BLOCKED_NAMES, HTML_SPACE, TAG_NAME, ATTRIBUTE_NAME, UNQUOTED_VALUE, SKIPPED, SPACE2, ODD_TAG_NAME, COMMENT_END, SCRIPT_END, STYLE_END, CSS_REFERENCE_NAMES, CHILD_BOOTSTRAP, INNER_CSP;
+var UNSAFE_FILENAME_CODE_POINT3, ARTIFACT_ENTRY, MAX_ARTIFACT_FILES, MAX_ARTIFACT_SOURCE_BYTES, MAX_ARTIFACT_RENDER_BYTES, MAX_ARTIFACT_TEXT_BYTES, MAX_ARTIFACT_REFERENCES, MAX_ARTIFACT_CSS_IMPORT_DEPTH, MAX_ARTIFACT_COMMENTS, MAX_ARTIFACT_ATTRIBUTES_PER_ELEMENT, ArtifactBundleError, MIME_BY_EXTENSION, SCHEME, ENCODED_PATH_ALIAS, SAFE_MEDIA_QUERY, UNSAFE_CLASSIC_SCRIPT, SVG_NAMESPACE, URL_ATTRIBUTES, INLINE_DATA_URL, JAVASCRIPT_TYPES, BLOCKED_ELEMENTS, DATA_URI, TEXT_ATTRIBUTES, NAMED_CHARACTERS, MARKUP_BLOCKED_NAMES, HTML_SPACE, TAG_NAME, ATTRIBUTE_NAME, UNQUOTED_VALUE, SKIPPED, SPACE3, ODD_TAG_NAME, COMMENT_END, SCRIPT_END, STYLE_END, CSS_REFERENCE_NAMES, CHILD_BOOTSTRAP, INNER_CSP;
 var init_html_bundle = __esm({
   "../share-sdk/dist/html-bundle.js"() {
     "use strict";
@@ -53963,7 +54695,7 @@ var init_html_bundle = __esm({
     ATTRIBUTE_NAME = new RegExp(`=?[^${HTML_SPACE}/>=]*`, "y");
     UNQUOTED_VALUE = new RegExp(`[^${HTML_SPACE}>]*`, "y");
     SKIPPED = new RegExp(`[${HTML_SPACE}/]`);
-    SPACE2 = new RegExp(`[${HTML_SPACE}]`);
+    SPACE3 = new RegExp(`[${HTML_SPACE}]`);
     ODD_TAG_NAME = /[\u00a0\u1680\u180e\u2000-\u200f\u2028-\u202f\u205f-\u2064\u3000\ufeff]/;
     COMMENT_END = /--!?>/g;
     SCRIPT_END = /<\/script/gi;
@@ -54945,8 +55677,8 @@ var init_share = __esm({
     "use strict";
     init_share_command();
     init_artifact();
+    init_dist4();
     init_dist3();
-    init_dist2();
     init_duration();
     init_errors();
     init_failure_class();
@@ -55369,16 +56101,16 @@ import { dirname as dirname11, isAbsolute as isAbsolute2, join as join24, resolv
 function invalidInput(message) {
   return new CLIError("INVALID_INPUT", message, ExitCode.USAGE_ERROR);
 }
-function assertCleanValue(value4, label) {
+function assertCleanValue(value4, label2) {
   if (CONTROL_CHAR_PATTERN.test(value4)) {
-    throw invalidInput(`${label} must not contain control or newline characters`);
+    throw invalidInput(`${label2} must not contain control or newline characters`);
   }
   return value4;
 }
-function assertAbsoluteCleanPath(value4, label) {
-  assertCleanValue(value4, label);
+function assertAbsoluteCleanPath(value4, label2) {
+  assertCleanValue(value4, label2);
   if (!isAbsolute2(value4)) {
-    throw invalidInput(`${label} must be an absolute path`);
+    throw invalidInput(`${label2} must be an absolute path`);
   }
   return resolve7(value4);
 }
@@ -55423,12 +56155,12 @@ function escapeXml(value4) {
   assertCleanValue(value4, "plist field");
   return value4.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 }
-function escapeSystemdPercent(value4, label) {
-  assertCleanValue(value4, label);
+function escapeSystemdPercent(value4, label2) {
+  assertCleanValue(value4, label2);
   return value4.replace(/%/g, "%%");
 }
-function escapeSystemdQuoted(value4, label, expandDollar) {
-  assertCleanValue(value4, label);
+function escapeSystemdQuoted(value4, label2, expandDollar) {
+  assertCleanValue(value4, label2);
   const escaped = value4.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%");
   return `"${expandDollar ? escaped.replace(/\$/g, "$$$$") : escaped}"`;
 }
@@ -55663,20 +56395,20 @@ function buildInstallWatchServicePlan(options) {
       ]
     };
   }
-  const label = serviceLaunchdLabel(serviceName, namespace);
+  const label2 = serviceLaunchdLabel(serviceName, namespace);
   const domain = `gui/${uid}`;
   return {
     platform: "darwin",
     action: "install",
     serviceName,
-    unit: label,
-    file: assertContainedTarget(targetDir, `${label}.plist`),
+    unit: label2,
+    file: assertContainedTarget(targetDir, `${label2}.plist`),
     content: renderLaunchdPlist(options.spec, namespace),
     logFile: options.spec.logFile,
     handoffPath: options.handoffPath,
     commands: [
-      { argv: ["launchctl", "bootout", `${domain}/${label}`], ignoreFailure: true },
-      { argv: ["launchctl", "bootstrap", domain, assertContainedTarget(targetDir, `${label}.plist`)] }
+      { argv: ["launchctl", "bootout", `${domain}/${label2}`], ignoreFailure: true },
+      { argv: ["launchctl", "bootstrap", domain, assertContainedTarget(targetDir, `${label2}.plist`)] }
     ]
   };
 }
@@ -55702,16 +56434,16 @@ function buildUninstallWatchServicePlan(options) {
       ]
     };
   }
-  const label = serviceLaunchdLabel(serviceName, namespace);
+  const label2 = serviceLaunchdLabel(serviceName, namespace);
   const domain = `gui/${uid}`;
   return {
     platform: "darwin",
     action: "uninstall",
     serviceName,
-    unit: label,
-    file: assertContainedTarget(targetDir, `${label}.plist`),
+    unit: label2,
+    file: assertContainedTarget(targetDir, `${label2}.plist`),
     handoffPath: options.handoffPath,
-    commands: [{ argv: ["launchctl", "bootout", `${domain}/${label}`], ignoreFailure: true }]
+    commands: [{ argv: ["launchctl", "bootout", `${domain}/${label2}`], ignoreFailure: true }]
   };
 }
 function renderWatchServicePlan(plan) {
@@ -56789,16 +57521,16 @@ function escapeXml2(value4) {
   assertCleanValue(value4, "plist field");
   return value4.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 }
-function escapeSystemdPercent2(value4, label) {
-  assertCleanValue(value4, label);
+function escapeSystemdPercent2(value4, label2) {
+  assertCleanValue(value4, label2);
   return value4.replace(/%/g, "%%");
 }
-function escapeSystemdQuoted2(value4, label) {
-  assertCleanValue(value4, label);
+function escapeSystemdQuoted2(value4, label2) {
+  assertCleanValue(value4, label2);
   return `"${value4.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%")}"`;
 }
-function escapeShellSingleQuote(value4, label) {
-  assertCleanValue(value4, label);
+function escapeShellSingleQuote(value4, label2) {
+  assertCleanValue(value4, label2);
   return `'${value4.replace(/'/g, `'\\''`)}'`;
 }
 function renderLocalNodeSystemdUnit(options) {
@@ -58168,10 +58900,10 @@ var node_exports = {};
 __export(node_exports, {
   registerNodeCommand: () => registerNodeCommand
 });
-function parsePositiveInt(raw, label) {
+function parsePositiveInt(raw, label2) {
   const n = Number.parseInt(raw, 10);
   if (!Number.isInteger(n) || n <= 0) {
-    throw new CLIError("INVALID_INPUT", `${label} must be a positive integer (got ${raw})`, ExitCode.USAGE_ERROR);
+    throw new CLIError("INVALID_INPUT", `${label2} must be a positive integer (got ${raw})`, ExitCode.USAGE_ERROR);
   }
   return n;
 }
@@ -60814,7 +61546,7 @@ async function runSecretOperation(params) {
       expiryOption: void 0,
       reason: secretCommandReason(params.action, params.name),
       force: true,
-      anchorSpace: params.space ?? SECRETS_SPACE2,
+      anchorSpace: params.space ?? SECRETS_SPACE3,
       openKeyAcquisition: params.openKeyAcquisition
     })
   );
@@ -60839,9 +61571,9 @@ function networkGrantNotice(recipientDid, networkName, expiry) {
   const until = expiry instanceof Date && Number.isFinite(expiry.getTime()) ? `until ${expiry.toISOString().slice(0, 16).replace("T", " ")} UTC` : "for as long as this grant lasts";
   return `${safeInline(recipientDid)} can read every secret in the "${safeInline(networkName)}" network, including secrets added later, ${until}.`;
 }
-async function runSecretOperationAttempt(label, operation) {
+async function runSecretOperationAttempt(label2, operation) {
   try {
-    return await withSpinner(label, operation);
+    return await withSpinner(label2, operation);
   } catch (error) {
     const permissionError = thrownPermissionError(error);
     if (permissionError) return permissionError;
@@ -60944,7 +61676,7 @@ async function canonicalSecretGet(params, collect) {
         expiryOption: void 0,
         reason: approval.reason,
         force: true,
-        anchorSpace: params.space ?? SECRETS_SPACE2,
+        anchorSpace: params.space ?? SECRETS_SPACE3,
         openKeyAcquisition: params.openKeyAcquisition
       })
     );
@@ -61061,7 +61793,7 @@ function hasPermissionAction(actions, action) {
     (entry) => entry === action || entry.endsWith(`/${action.split("/").at(-1)}`) || entry === action.split("/").at(-1)
   );
 }
-function delegationCoversPath(permissions, path, space = SECRETS_SPACE2) {
+function delegationCoversPath(permissions, path, space = SECRETS_SPACE3) {
   return permissions.some((permission2) => {
     if (permission2.service !== "tinycloud.kv") return false;
     if (!permissionTargetsSpace(permission2, space)) return false;
@@ -61205,7 +61937,7 @@ async function loadDelegationCandidates(source) {
     );
   }
 }
-function selectDelegationCandidate(candidates, source, secretPath, space = SECRETS_SPACE2) {
+function selectDelegationCandidate(candidates, source, secretPath, space = SECRETS_SPACE3) {
   const liveCandidates = candidates.filter((candidate) => candidate.delegation.expiry.getTime() > Date.now());
   if (liveCandidates.length === 0) {
     throw new CLIError(
@@ -61236,7 +61968,7 @@ function selectDelegationCandidate(candidates, source, secretPath, space = SECRE
     ExitCode.PERMISSION_DENIED
   );
 }
-async function resolveDelegatedSecretSource(source, secretPath, space = SECRETS_SPACE2) {
+async function resolveDelegatedSecretSource(source, secretPath, space = SECRETS_SPACE3) {
   const candidates = await loadDelegationCandidates(source);
   if (candidates.length === 0) {
     throw new CLIError(
@@ -61275,7 +62007,7 @@ function parseDecryptedSecretPayload(data, secretPath) {
   return parsed.value;
 }
 async function readDelegatedSecretValue(params) {
-  if (!delegationCoversPath(params.permissions, params.secretPath, params.space ?? SECRETS_SPACE2)) {
+  if (!delegationCoversPath(params.permissions, params.secretPath, params.space ?? SECRETS_SPACE3)) {
     throw new CLIError(
       "PERMISSION_DENIED",
       `Delegation "${params.delegationCid}" does not cover secret "${params.secretPath}".`,
@@ -61393,13 +62125,13 @@ function secretPermissionEntries(params) {
   const namedKeyPut = params.action === "put" && params.namedKey === true;
   const permissions = [{
     service: "tinycloud.kv",
-    space: params.space ?? SECRETS_SPACE2,
+    space: params.space ?? SECRETS_SPACE3,
     path,
     actions: namedKeyPut ? [secretKvAbility("put"), secretKvAbility("get")] : [secretKvAbility(params.action)],
     skipPrefix: true
   }];
   if (params.action !== "get" && !namedKeyPut) return permissions;
-  const networkId = "getEncryptionNetworkIdForSpace" in params.node && typeof params.node.getEncryptionNetworkIdForSpace === "function" ? params.node.getEncryptionNetworkIdForSpace(params.space ?? SECRETS_SPACE2) : params.node.getDefaultEncryptionNetworkId();
+  const networkId = "getEncryptionNetworkIdForSpace" in params.node && typeof params.node.getEncryptionNetworkIdForSpace === "function" ? params.node.getEncryptionNetworkIdForSpace(params.space ?? SECRETS_SPACE3) : params.node.getDefaultEncryptionNetworkId();
   if (params.action === "get") {
     permissions.push({
       service: "tinycloud.encryption",
@@ -61421,7 +62153,7 @@ function secretPermissionEntries(params) {
   return permissions;
 }
 function secretMigrateNetworkId(node, space) {
-  const networkId = node.getEncryptionNetworkIdForSpace(space ?? SECRETS_SPACE2);
+  const networkId = node.getEncryptionNetworkIdForSpace(space ?? SECRETS_SPACE3);
   if (!networkId.endsWith(":default")) {
     throw new CLIError(
       "USAGE_ERROR",
@@ -61434,7 +62166,7 @@ function secretMigrateNetworkId(node, space) {
 function secretMigratePermissions(space, networkId, dryRun) {
   const kv2 = {
     service: "tinycloud.kv",
-    space: space ?? SECRETS_SPACE2,
+    space: space ?? SECRETS_SPACE3,
     path: resolveSecretListPrefix(),
     actions: [secretKvAbility("list"), secretKvAbility("get"), ...dryRun ? [] : [secretKvAbility("put")]],
     skipPrefix: true
@@ -61524,7 +62256,7 @@ async function readSecret(params) {
     const delegated = await resolveDelegatedSecretSource(
       options.delegation,
       target.secretPath,
-      target.legacySpaceUri ?? SECRETS_SPACE2
+      target.legacySpaceUri ?? SECRETS_SPACE3
     );
     const effectiveHost = params.host ?? delegated.delegation.host ?? ctx.host;
     const delegatedCtx = { ...ctx, host: effectiveHost };
@@ -61538,7 +62270,7 @@ async function readSecret(params) {
         delegationCid: delegated.delegation.cid,
         permissions: delegated.permissions,
         secretPath: target.secretPath,
-        space: target.legacySpaceUri ?? SECRETS_SPACE2,
+        space: target.legacySpaceUri ?? SECRETS_SPACE3,
         name,
         ...target.scope === void 0 ? {} : { scope: target.scope },
         local
@@ -62035,7 +62767,7 @@ async function runSecretsMigrate(names, options, cmd) {
         requested,
         expiryOption,
         reason,
-        anchorSpace: spaceUri ?? SECRETS_SPACE2
+        anchorSpace: spaceUri ?? SECRETS_SPACE3
       }));
       await approve(secretMigratePermissions(spaceUri, networkId, true), secretCommandReason("list"));
       const plan = async (keyPaths) => {
@@ -62208,7 +62940,7 @@ async function runSecretsProbe(names, options, cmd) {
     return handleError(error);
   }
 }
-var SECRETS_SPACE2, SECRET_KV_ABILITIES, NETWORK_GRANT_NEEDS_WALLET_KEY, CONTROL_OR_FORMAT, SECRET_NAME_RE3, RESERVED_SECRET_SCOPES, SECRET_KEY_CREATE_CAPABILITY, SECRET_MIGRATE_APPROVAL_EXPIRY_MS, ENV_VAR_RE, RERAISED_SIGNALS, TC_CREDENTIAL_VARIABLES;
+var SECRETS_SPACE3, SECRET_KV_ABILITIES, NETWORK_GRANT_NEEDS_WALLET_KEY, CONTROL_OR_FORMAT, SECRET_NAME_RE3, RESERVED_SECRET_SCOPES, SECRET_KEY_CREATE_CAPABILITY, SECRET_MIGRATE_APPROVAL_EXPIRY_MS, ENV_VAR_RE, RERAISED_SIGNALS, TC_CREDENTIAL_VARIABLES;
 var init_secrets = __esm({
   "src/commands/secrets.ts"() {
     "use strict";
@@ -62237,7 +62969,7 @@ var init_secrets = __esm({
     init_key_approval_batches();
     init_types();
     init_auth();
-    SECRETS_SPACE2 = "secrets";
+    SECRETS_SPACE3 = "secrets";
     SECRET_KV_ABILITIES = {
       get: secretCapabilityAction("get"),
       put: secretCapabilityAction("put"),
@@ -63832,7 +64564,7 @@ async function exportFeedRawSnapshot(options) {
     await assertUnusedOutput(outFile);
     const rows = [];
     const deletions = [];
-    const pages = [];
+    const pages2 = [];
     const keys = /* @__PURE__ */ new Set();
     const cursors = /* @__PURE__ */ new Set();
     let cursor;
@@ -63845,7 +64577,7 @@ async function exportFeedRawSnapshot(options) {
       const page = result.data;
       validateScope(page, options, nodeDid);
       nodeDid = page.source.nodeDid;
-      pages.push(pageProof(page, cursor));
+      pages2.push(pageProof(page, cursor));
       for (const change of page.changes) {
         checkAbort(options.signal);
         if (!change.key.startsWith(options.prefix)) refuse3("A raw change key falls outside the requested namespace.");
@@ -63892,7 +64624,7 @@ async function exportFeedRawSnapshot(options) {
       frozenAt: (/* @__PURE__ */ new Date()).toISOString(),
       rows,
       deletions,
-      proof: { pages, tail: pageProof(tail, cursor) }
+      proof: { pages: pages2, tail: pageProof(tail, cursor) }
     };
     await publishSnapshot(outFile, snapshot, options.signal);
     return { snapshotId: snapshot.source.snapshotId, outFile, rowCount: rows.length, deletionCount: deletions.length };
@@ -67898,8 +68630,8 @@ function formatDelegation2(delegation) {
 function formatExpiresAt(expiresAt) {
   return expiresAt ? ` until ${expiresAt}` : "";
 }
-function plural(count, label) {
-  return `${count} ${label}${count === 1 ? "" : "s"}`;
+function plural(count, label2) {
+  return `${count} ${label2}${count === 1 ? "" : "s"}`;
 }
 var wasmBindings;
 var init_status = __esm({
