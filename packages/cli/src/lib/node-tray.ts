@@ -18,7 +18,13 @@ import {
   type ServiceManagerKind,
 } from "./local-node.js";
 import { NODE_SERVICE_DEFAULT_PORT } from "./node-release.js";
-import { getRemoteAccessStatus, type RemoteStatusResult } from "./node-remote.js";
+import {
+  getLinkLanStatus,
+  getRemoteAccessStatus,
+  type LinkStatusResult,
+  type RemoteDeps,
+  type RemoteStatusResult,
+} from "./node-remote.js";
 import { getLocalNodeServiceStatus, type NodeServiceDeps } from "./node-service.js";
 import {
   assertAbsoluteCleanPath,
@@ -42,6 +48,7 @@ export interface TraySnapshot {
   readonly pid: number | null;
   readonly storage: NodeStorageBreakdown;
   readonly connected: ConnectedClientsSnapshot;
+  readonly link?: LinkStatusResult;
   readonly remote: RemoteStatusResult;
   readonly checkedAt: string;
 }
@@ -50,6 +57,7 @@ export async function collectTraySnapshot(options: {
   readonly paths?: LocalNodePaths;
   readonly fetchImpl?: typeof fetch;
   readonly serviceDeps?: NodeServiceDeps;
+  readonly remoteDeps?: RemoteDeps;
 } = {}): Promise<TraySnapshot> {
   const paths = options.paths ?? resolveLocalNodePaths({ homeDir: options.serviceDeps?.homeDir });
   const localState = readLocalNodeState(paths.stateFile);
@@ -62,7 +70,10 @@ export async function collectTraySnapshot(options: {
     profilesDir: paths.profilesDir,
     port,
   });
-  const remote = await getRemoteAccessStatus({ paths });
+  const [link, remote] = await Promise.all([
+    getLinkLanStatus({ paths, deps: options.remoteDeps }),
+    getRemoteAccessStatus({ paths, deps: options.remoteDeps }),
+  ]);
 
   const state: TraySnapshot["state"] = probe.healthy
     ? "running"
@@ -80,6 +91,7 @@ export async function collectTraySnapshot(options: {
     pid: serviceStatus.pid,
     storage,
     connected,
+    link,
     remote,
     checkedAt: new Date().toISOString(),
   };

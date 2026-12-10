@@ -20,7 +20,7 @@ import {
 } from "../lib/local-node.js";
 import { fetchNodeBinary } from "../lib/node-fetch.js";
 import { loadNodeRelease, NODE_SERVICE_DEFAULT_HOST, NODE_SERVICE_DEFAULT_PORT, resolveNodeTarget } from "../lib/node-release.js";
-import { enableRemoteAccess, type RemoteProvider, type RemoteStatusResult } from "../lib/node-remote.js";
+import { enableRemoteAccess, normalizeRemoteProvider, type RemoteProvider, type RemoteStatusResult } from "../lib/node-remote.js";
 import { installLocalNodeService, type NodeServiceDeps } from "../lib/node-service.js";
 import { publishSpacesToRegistry } from "./registry-publish.js";
 
@@ -34,6 +34,9 @@ export interface SetupCommandOptions {
   readonly remote?: string;
   readonly tunnelName?: string;
   readonly hostname?: string;
+  readonly linkName?: string;
+  readonly linkServiceUrl?: string;
+  readonly linkBind?: string;
   readonly download?: boolean;
   readonly start?: boolean;
   readonly yes?: boolean;
@@ -84,10 +87,9 @@ export async function runSetupWorkflow(
   const interactive = Boolean(process.stdin.isTTY && process.stderr.isTTY && !shouldOutputJson() && !options.yes);
   const promptYesNo = deps.promptYesNo ?? defaultPromptYesNo;
 
-  const remoteOption = (options.remote ?? "none").trim().toLowerCase();
-  if (remoteOption !== "none" && remoteOption !== "tailscale" && remoteOption !== "cloudflare") {
-    throw new CLIError("INVALID_INPUT", `Invalid --remote value "${remoteOption}". Use none, tailscale, or cloudflare.`, ExitCode.USAGE_ERROR);
-  }
+  const rawRemoteOption = (options.remote ?? "none").trim().toLowerCase();
+  const remoteOption: "none" | RemoteProvider =
+    rawRemoteOption === "none" ? "none" : normalizeRemoteProvider(rawRemoteOption);
 
   const paths = resolveLocalNodePaths({
     homeDir: deps.serviceDeps?.homeDir,
@@ -259,7 +261,44 @@ export async function runSetupWorkflow(
       !existing.authSignedOut;
   }
 
-  // 6. Optional TinyCloud location registry publish
+  // 6. Optional private remote reachability (tailscale serve / cloudflared / tinycloud-link)
+  let remoteResult: RemoteStatusResult | null = null;
+  if (remoteOption !== "none") {
+    const remoteFn = deps.enableRemoteImpl ?? enableRemoteAccess;
+    remoteResult = await remoteFn({
+      provider: remoteOption,
+      port,
+      tunnelName: options.tunnelName,
+      hostname: options.hostname,
+      linkName: options.linkName,
+      serviceUrl: options.linkServiceUrl,
+      bind: options.linkBind,
+      nodeBin: found.path,
+      paths,
+      deps: { nodeBin: found.path, serviceDeps: deps.serviceDeps },
+    });
+  }
+
+  if (makeDefault && remoteResult) {
+    const remotePins: Record<string, string> = {};
+    if (nodeDid && remoteResult.lanUrl) {
+      remotePins[remoteResult.lanUrl] = nodeDid;
+    }
+    if (nodeDid && remoteResult.url && /^https?:\/\//.test(remoteResult.url)) {
+      remotePins[remoteResult.url] = nodeDid;
+    }
+    if (remoteResult.linkName || Object.keys(remotePins).length > 0) {
+      await ProfileManager.updateProfile(profileName, (profile) => ({
+        ...profile,
+        ...(remoteResult?.linkName ? { localLinkName: remoteResult.linkName } : {}),
+        ...(Object.keys(remotePins).length > 0
+          ? { pinnedLocalNodeDids: { ...profile.pinnedLocalNodeDids, ...remotePins } }
+          : {}),
+      }));
+    }
+  }
+
+  // 7. Optional TinyCloud location registry publish (runs after --remote so HTTPS URLs are published when available)
   const spaces = parseSetupSpaces(options.spaces);
   let registryPublished = false;
   let registrySkippedReason: string | undefined;
@@ -279,10 +318,12 @@ export async function runSetupWorkflow(
       );
     }
     const publishFn = deps.publishRegistryImpl ?? publishSpacesToRegistry;
+    const registryServerUrl =
+      remoteResult?.url && /^https?:\/\//.test(remoteResult.url) ? remoteResult.url : url;
     await publishFn({
       globalOpts: { ...globalOpts, profile: profileName },
       spaces,
-      serverUrl: url,
+      serverUrl: registryServerUrl,
       yes: options.yes === true,
     });
     registryPublished = true;
@@ -290,19 +331,6 @@ export async function runSetupWorkflow(
     registrySkippedReason = "disabled-by-flag";
   } else {
     registrySkippedReason = canSignRegistry ? "not-requested" : "no-local-owner-key";
-  }
-
-  // 7. Optional private remote reachability (tailscale serve / cloudflared)
-  let remoteResult: RemoteStatusResult | null = null;
-  if (remoteOption !== "none") {
-    const remoteFn = deps.enableRemoteImpl ?? enableRemoteAccess;
-    remoteResult = await remoteFn({
-      provider: remoteOption as RemoteProvider,
-      port,
-      tunnelName: options.tunnelName,
-      hostname: options.hostname,
-      paths,
-    });
   }
 
   const latestServiceStatus = {
@@ -350,9 +378,12 @@ export function registerSetupCommand(program: Command): void {
     .option("--publish-registry", "Publish this local node to the TinyCloud location registry")
     .option("--no-publish-registry", "Skip location registry publication")
     .option("--spaces <list>", "Comma-separated spaces to publish (default: default,applications)")
-    .option("--remote <provider>", "Configure private remote reachability: none | tailscale | cloudflare", "none")
+    .option("--remote <provider>", "Configure private remote reachability: none | tailscale | cloudflare | tinycloud-link", "none")
     .option("--tunnel-name <name>", "Cloudflare named tunnel (with --remote cloudflare)")
     .option("--hostname <host>", "Hostname for named Cloudflare tunnel")
+    .option("--link-name <name>", "Custom label under tinycloud.link (with --remote tinycloud-link)")
+    .option("--link-service-url <url>", "Override tinycloud.link service URL (with --remote tinycloud-link)")
+    .option("--link-bind <addr>", "LAN TLS listener bind address (with --remote tinycloud-link)")
     .option("--download", "Download the pinned tinycloud-node binary if not already installed")
     .option("--no-start", "Write config and service files without starting the node")
     .option("--yes", "Non-interactive mode: accept default setup choices without prompting")

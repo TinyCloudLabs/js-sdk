@@ -35,6 +35,20 @@ describe("tinycloud node command tree", () => {
     expect(remoteCmd.commands.map((c) => c.name())).toEqual(
       expect.arrayContaining(["enable", "disable", "status"]),
     );
+    const remoteEnableCmd = remoteCmd.commands.find((c) => c.name() === "enable")!;
+    expect(remoteEnableCmd.options.map((o) => o.long)).toEqual(
+      expect.arrayContaining(["--link-name", "--link-service-url", "--link-bind", "--node-bin"]),
+    );
+
+    const linkCmd = nodeCmd!.commands.find((c) => c.name() === "link")!;
+    expect(linkCmd).toBeDefined();
+    expect(linkCmd.commands.map((c) => c.name())).toEqual(
+      expect.arrayContaining(["enable", "disable", "status", "renew"]),
+    );
+    const linkEnableCmd = linkCmd.commands.find((c) => c.name() === "enable")!;
+    expect(linkEnableCmd.options.map((o) => o.long)).toEqual(
+      expect.arrayContaining(["--service-url", "--bind", "--node-bin"]),
+    );
 
     const trayCmd = nodeCmd!.commands.find((c) => c.name() === "tray")!;
     expect(trayCmd.options.map((o) => o.long)).toEqual(
