@@ -78,8 +78,6 @@ function createEncryptionCrypto(onLocalDecrypt: () => boolean): EncryptionCrypto
       if (onLocalDecrypt()) throw new Error("local authenticated decrypt failed");
       return xor(key, ciphertext);
     },
-    sealToNetworkKey: (networkPublicKey, symmetricKey) =>
-      xor(networkPublicKey, symmetricKey),
     openWithReceiverKey: (receiverPrivateKey, wrappedKey) =>
       xor(receiverPrivateKey, wrappedKey),
     verifyNodeSignature: () => true,

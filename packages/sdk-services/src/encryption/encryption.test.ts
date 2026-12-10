@@ -144,7 +144,6 @@ function makeCrypto(overrides: Partial<EncryptionCrypto> = {}): EncryptionCrypto
       const mixedKey = aad === undefined ? key : deterministicSha256(xor(key, aad));
       return xor(mixedKey, ciphertext);
     },
-    sealToNetworkKey: (pub, sym) => xor(pub, sym),
     openWithReceiverKey: (priv, wrapped) => xor(priv, wrapped),
     verifyNodeSignature: () => true,
     ...overrides,
@@ -1161,6 +1160,58 @@ describe("EncryptionService one-of-one round trip", () => {
     const encrypted = await service.encryptToNetwork(requestedNetworkId, utf8Encode("canonical"));
     expect(encrypted.ok).toBe(true);
     if (encrypted.ok) expect(encrypted.data.networkId).toBe(canonicalNetworkId);
+  });
+
+  it("rejects encryption when resolveTargetNode returns a different node DID than the descriptor attestation", async () => {
+    const rogueNode = "did:key:z6MkRogueNodeCccccccccccccccccccccccccccccccccccc";
+    const rogueKey = makeHybridTestKey({ sha256: deterministicSha256, networkId: NETWORK_ID, nodeId: rogueNode, fill: 21 });
+    for (const members of [
+      [{ nodeId: rogueNode, role: "primary" as const }],
+      [{ nodeId: TARGET_NODE, role: "primary" as const }, { nodeId: rogueNode, role: "share" as const }],
+    ]) {
+      const rogueDescriptor: NetworkDescriptor = {
+        ...makeDescriptor(),
+        members,
+        ...rogueKey.fields,
+      };
+      const service = new EncryptionService({
+        crypto: makeCrypto(),
+        resolveTargetNode: async () => TARGET_NODE,
+        signer: { signDecryptInvocation: async () => { throw new Error("unused"); } },
+        transport: { postDecrypt: async () => { throw new Error("unused"); } },
+        node: { fetchByNetworkId: async () => rogueDescriptor },
+      });
+      const result = await service.encryptToNetwork(NETWORK_ID, utf8Encode("secret"));
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error.code).toBe("INVALID_RESPONSE");
+    }
+  });
+
+  it("rejects keyPath and mismatched keyVersion on root encryptToNetwork", async () => {
+    const descriptor = makeDescriptor();
+    const service = new EncryptionService({
+      crypto: makeCrypto(),
+      resolveTargetNode: async () => TARGET_NODE,
+      signer: { signDecryptInvocation: async () => { throw new Error("unused"); } },
+      transport: { postDecrypt: async () => { throw new Error("unused"); } },
+      node: { fetchByNetworkId: async () => descriptor },
+    });
+
+    const withKeyPath = await service.encryptToNetwork(
+      NETWORK_ID,
+      utf8Encode("secret"),
+      { keyPath: SHARE_KEY_PATH } as unknown as Parameters<EncryptionService["encryptToNetwork"]>[2],
+    );
+    expect(withKeyPath.ok).toBe(false);
+    if (!withKeyPath.ok) expect(withKeyPath.error.code).toBe("INVALID_INPUT");
+
+    const withWrongVersion = await service.encryptToNetwork(
+      NETWORK_ID,
+      utf8Encode("secret"),
+      { keyVersion: descriptor.keyVersion + 1 },
+    );
+    expect(withWrongVersion.ok).toBe(false);
+    if (!withWrongVersion.ok) expect(withWrongVersion.error.code).toBe("INVALID_INPUT");
   });
 
   it("decrypt fails fast on a revoked network", async () => {

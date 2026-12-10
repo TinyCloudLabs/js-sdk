@@ -81,7 +81,6 @@ const crypto: EncryptionCrypto = {
   x25519Dh: (privateKey, publicKey) => vault_x25519_dh(privateKey, publicKey),
   authEncrypt: (key, plaintext) => vault_encrypt(key, plaintext),
   authDecrypt: (key, ciphertext) => vault_decrypt(key, ciphertext),
-  sealToNetworkKey: wrapToPublicKey,
   openWithReceiverKey: unwrapWithPrivateKey,
   verifyNodeSignature: () => true,
 };

@@ -19,17 +19,11 @@ import type {
 } from "./types";
 
 export interface EncryptToNetworkOptions {
-  /**
-   * @deprecated Has no effect: envelopes are written only as key wrap v3 (TC-2518).
-   */
-  keyWrapV2?: boolean;
-  /** Exact named-key path to bind into the returned envelope. */
-  keyPath?: string;
   /** Optional associated authenticated data (bytes). */
   aad?: Uint8Array;
   /** Key wrap identifier; when set it must be the v3 identifier, the only one written. */
   alg?: string;
-  /** Key version override. Defaults to the network's current key version. */
+  /** Expected network key version; when supplied, it must match the attested descriptor's version. */
   keyVersion?: number;
   /** Caller-supplied envelope metadata. */
   metadata?: Record<string, string>;

@@ -17,7 +17,7 @@ Migration:
 1. Deploy a tinycloud-node release with TC-2518 first. It publishes the attested ML-KEM half for new networks and named keys (`network_kem_v3`, on by default). For existing networks, turn on `network_kem_backfill` once. Until a network has an attested half, SDK writes to it fail with a clear error, while reads keep working.
 2. If you build envelopes yourself, `encryptToNetwork` now takes `recipient` (the verified X25519 + ML-KEM public key, from `verifyKeyAttestation`) in place of a bare X25519 key.
 3. `sealKeyForRecipient` and `keyWrapRecipientOf` were removed. Use `verifyKeyAttestation` with `sealKeyV3` from `@tinycloud/sdk-services/encryption/key-wrap-v3`.
-4. The `keyWrapV2` option on `TinyCloudNode`, the node-sdk encryption keys and `TinyCloudWeb` no longer changes anything; you can remove it.
+4. The deprecated `keyWrapV2` option on `EncryptionServiceConfig`, `EncryptToNetworkOptions`, `NamedKeyClientConfig`, `KeyEncryptOptions`, `TinyCloudNode`, the node-sdk encryption keys, and `TinyCloudWeb`, along with `EncryptionCrypto.sealToNetworkKey` and the `sealKeyV2` export from `@tinycloud/sdk-services/encryption`, were removed. Remove any remaining `keyWrapV2` flags from your config and encrypt calls.
 5. `@noble/post-quantum` 0.8.0 is ESM-only. CommonJS consumers need Node 20.19 or later, so that `require` can load ES modules.
 
 Details: TC-2518

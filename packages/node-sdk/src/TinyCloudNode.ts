@@ -1,5 +1,5 @@
 import type { SharePlacement, SharePlacementParent } from "@tinycloud/sdk-core/share-placement";
-import { decryptColumn, isKeyWrapV2, isKeyWrapV3, openKeyV2, sealKeyV2, type ColumnFormat } from "@tinycloud/sdk-services/encryption";
+import { decryptColumn, isKeyWrapV2, isKeyWrapV3, openKeyV2, type ColumnFormat } from "@tinycloud/sdk-services/encryption";
 import { createServiceContext } from "./recordingServiceContext";
 import { unrecordedFetchOf } from "./recordingRegistry";
 import { MissingSpacesError, signedCompactUcanExpiry } from "./delegation";
@@ -930,8 +930,6 @@ function ownerPermissionsToAbilities(
  * All fields are optional - TinyCloudNode can work with zero configuration.
  */
 export interface TinyCloudNodeConfig {
-  /** @deprecated Has no effect: network-key wraps are written only as key wrap v3 (TC-2518). */
-  keyWrapV2?: boolean;
   /** Require TCW2 incoming network-key wraps, not signed receiver responses. Disabled by default. */
   requireKeyWrapV2?: boolean;
   /**
@@ -6864,13 +6862,6 @@ export class TinyCloudNode {
 
   private createEncryptionCrypto(): EncryptionCrypto {
     const wasm = this.wasmBindings;
-    const columnEncrypt = (key: Uint8Array, plaintext: Uint8Array): Uint8Array => {
-      const encrypted = wasm.vault_encrypt(key, plaintext);
-      const out = new Uint8Array(1 + encrypted.length);
-      out[0] = 0x01;
-      out.set(encrypted, 1);
-      return out;
-    };
     const columnDecrypt = (key: Uint8Array, blob: Uint8Array, expectedFormat: ColumnFormat): Uint8Array =>
       decryptColumn((k, ciphertext) => wasm.vault_decrypt(k, ciphertext), key, blob, expectedFormat, this.config.strictEncryption ?? false);
     return {
@@ -6883,24 +6874,6 @@ export class TinyCloudNode {
       authDecrypt: (key, ciphertext, aad) => wasm.vault_decrypt(key, ciphertext, aad),
       authEncryptAsync: aeadEncrypt,
       authDecryptAsync: aeadDecrypt,
-      sealToNetworkKey: (networkPublicKey, symmetricKey, options) => {
-        if (options?.keyWrapV2) return sealKeyV2(networkPublicKey, symmetricKey, options.context);
-        let ephemeral;
-        do {
-          ephemeral = wasm.vault_x25519_from_seed(wasm.vault_random_bytes(32));
-          // A v1 wrap starts with its ephemeral key: never one that reads as a TCW2 or TCW3 marker.
-        } while (isKeyWrapV2(ephemeral.publicKey) || isKeyWrapV3(ephemeral.publicKey));
-        const shared = wasm.vault_x25519_dh(
-          ephemeral.privateKey,
-          networkPublicKey,
-        );
-        if (shared.every(byte => byte === 0)) throw new Error("Invalid key agreement");
-        const encrypted = columnEncrypt(shared, symmetricKey);
-        const out = new Uint8Array(ephemeral.publicKey.length + encrypted.length);
-        out.set(ephemeral.publicKey, 0);
-        out.set(encrypted, ephemeral.publicKey.length);
-        return out;
-      },
       openWithReceiverKey: (receiverPrivateKey, wrappedKey, expected) => {
         // v3 (hybrid ML-KEM) wraps are opened only with an ML-KEM key (openKeyV3); a receiver key never guesses.
         if (isKeyWrapV3(wrappedKey)) throw new Error("V3 key wrap requires an ML-KEM key");
@@ -7103,7 +7076,6 @@ export class TinyCloudNode {
       },
     };
     return new EncryptionService({
-      keyWrapV2: this.config.keyWrapV2 ?? false,
       requireKeyWrapV2: this.config.requireKeyWrapV2 ?? false,
       encryptDescriptorCacheTtlMs: this.config.encryptDescriptorCacheTtlMs,
       resolveTargetNode: async (networkId) => (await this.encryptionDestination(networkId)).nodeDid,

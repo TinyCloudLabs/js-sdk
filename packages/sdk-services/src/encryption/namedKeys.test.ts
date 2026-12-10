@@ -73,7 +73,6 @@ const crypto: EncryptionCrypto = {
   x25519Dh: (a, b) => xor(a, b),
   authEncrypt: (key, plaintext) => xor(key, plaintext),
   authDecrypt: (key, ciphertext) => xor(key, ciphertext),
-  sealToNetworkKey: (pub, sym) => xor(pub, sym),
   openWithReceiverKey: (priv, wrapped) => xor(priv, wrapped),
   verifyNodeSignature: () => true,
 };

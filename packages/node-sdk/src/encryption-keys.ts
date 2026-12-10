@@ -34,7 +34,7 @@ export {
 } from "@tinycloud/sdk-services/encryption/named-keys";
 
 interface NodeSigningInternals {
-  readonly config?: { keyWrapV2?: boolean; requireKeyWrapV2?: boolean; encryptDescriptorCacheTtlMs?: number };
+  readonly config?: { requireKeyWrapV2?: boolean; encryptDescriptorCacheTtlMs?: number };
   signRawNetworkAuthorization(input: {
     targetNode: string;
     networkId: string;
@@ -57,8 +57,6 @@ export interface NamedKeySessionBinding {
 }
 
 export interface CreateNamedKeyClientOptions {
-  /** @deprecated Has no effect: named-key wraps are written only as key wrap v3 (TC-2518). */
-  keyWrapV2?: boolean;
   /** Require TCW2 incoming network-key wraps. Disabled by default. */
   requireKeyWrapV2?: boolean;
   /** How long `encrypt` may reuse a key descriptor, at most one minute. Default `0`: read it every time. */
@@ -108,7 +106,6 @@ export function createNamedKeyClient(
     { preconnect: () => {} },
   ) as typeof fetch;
   const config: NamedKeyClientConfig = {
-    keyWrapV2: options.keyWrapV2 ?? signer.config?.keyWrapV2 ?? false,
     requireKeyWrapV2: options.requireKeyWrapV2 ?? signer.config?.requireKeyWrapV2 ?? false,
     encryptDescriptorCacheTtlMs: options.encryptDescriptorCacheTtlMs ?? signer.config?.encryptDescriptorCacheTtlMs,
     // Not used for requests: `resolveNode` supplies every call's origin. Importing the

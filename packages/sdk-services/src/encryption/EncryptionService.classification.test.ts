@@ -91,8 +91,6 @@ function crypto(localDecryptFails = false): EncryptionCrypto {
       if (localDecryptFails) throw new Error("local decrypt canary");
       return xor(key, ciphertext);
     },
-    sealToNetworkKey: (networkPublicKey, symmetricKey) =>
-      xor(networkPublicKey, symmetricKey),
     openWithReceiverKey: (receiverPrivateKey, wrappedKey) =>
       xor(receiverPrivateKey, wrappedKey),
     verifyNodeSignature: () => true,

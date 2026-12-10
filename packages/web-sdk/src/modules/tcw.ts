@@ -249,8 +249,6 @@ function readOpenKeyAuth(client: OpenKeyAuthorizeTinyCloud): OpenKeyKeyLike | un
  * Extends ClientConfig with browser-specific options.
  */
 export interface Config extends ClientConfig {
-  /** @deprecated Has no effect: network-key wraps are written only as key wrap v3 (TC-2518). */
-  keyWrapV2?: boolean;
   /** Require TCW2 incoming network-key wraps, not signed receiver responses. Disabled by default. */
   requireKeyWrapV2?: boolean;
   /**
@@ -729,7 +727,6 @@ export class TinyCloudWeb {
     const loc = typeof window !== 'undefined' ? window.location : undefined;
 
     const nodeConfig: TinyCloudNodeConfig = {
-      keyWrapV2: this.config.keyWrapV2 ?? false,
       requireKeyWrapV2: this.config.requireKeyWrapV2 ?? false,
       encryptDescriptorCacheTtlMs: this.config.encryptDescriptorCacheTtlMs,
       strictEncryption: this.config.strictEncryption ?? false,

@@ -105,7 +105,6 @@ test("packed root and encryption entrypoints preserve unforgeable CJS and ESM er
           x25519Dh: (left, right) => sha256(Uint8Array.from([...left, ...right])),
           authEncrypt: (_key, plaintext) => plaintext,
           authDecrypt: (_key, ciphertext) => ciphertext,
-          sealToNetworkKey: (_key, symmetricKey) => symmetricKey,
           openWithReceiverKey: (_key, wrappedKey) => wrappedKey,
           verifyNodeSignature: () => true,
         };

@@ -37,7 +37,7 @@ function client() {
     calls: () => transportCalls,
     perform: new NamedKeyClient({
       host: "http://127.0.0.1:1", defaultNetworkId: () => networkId,
-      fetch: unexpectedTransport as typeof fetch, signInvocation: unexpectedTransport,
+      fetch: unexpectedTransport as unknown as typeof fetch, signInvocation: unexpectedTransport,
       crypto: {
         randomBytes, sha256,
         x25519FromSeed: unused, x25519Dh: unused, openWithReceiverKey: unused,
@@ -47,21 +47,19 @@ function client() {
           const nonce = randomBytes(nonceBytes);
           return Buffer.concat([nonce, gcm(key, nonce, aad).encrypt(bytes)]);
         },
-        sealToNetworkKey: unused,
       },
     }),
   };
 }
 
-// `keyWrapV2` no longer changes the format: every write is v3.
-test.each([false, true])("a pinned descriptor produces a readable v3 envelope (keyWrapV2=%s) and no node access", async (keyWrapV2) => {
+test("a pinned descriptor produces a readable v3 envelope and no node access", async () => {
   const h = client();
   const plaintext = utf8Encode("bot-history fixture");
   const aad = utf8Encode("history binding");
   const metadata = { contentType: "text/plain" };
 
   const envelope = await h.perform.encrypt(keyPath, plaintext, {
-    descriptor, aad, metadata, keyWrapV2,
+    descriptor, aad, metadata,
   });
   expect(envelope).toMatchObject({ v: 2, networkId, keyPath, keyVersion: 2, aad: base64Encode(aad), metadata,
     alg: KEY_WRAP_V3_ALG });
@@ -70,6 +68,21 @@ test.each([false, true])("a pinned descriptor produces a readable v3 envelope (k
     { purpose: "network-key", networkId, keyPath, keyVersion: 2, metadata });
   const ciphertext = base64Decode(envelope.ciphertext);
   expect(gcm(symmetricKey, ciphertext.subarray(0, nonceBytes), aad).decrypt(ciphertext.subarray(nonceBytes))).toEqual(plaintext);
+  expect(h.calls()).toBe(0);
+});
+
+test("a pinned descriptor rejects an unexpected signer DID when trustedNodeIds is supplied", async () => {
+  const h = client();
+  await expect(h.perform.encrypt(keyPath, utf8Encode("fixture"), {
+    descriptor,
+    trustedNodeIds: ["did:key:z6MkExpectedOtherNode"],
+  })).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+
+  const accepted = await h.perform.encrypt(keyPath, utf8Encode("fixture"), {
+    descriptor,
+    trustedNodeIds: [NODE],
+  });
+  expect(accepted).toMatchObject({ v: 2, networkId, keyPath, alg: KEY_WRAP_V3_ALG });
   expect(h.calls()).toBe(0);
 });
 

@@ -562,26 +562,26 @@ export class ShareRecipientClient {
     const aad = encrypted.aad === undefined ? undefined : fromBase64(encrypted.aad, "v3 encrypted content AAD");
     // A hybrid (X25519 + ML-KEM-768) receiver key: the node answers with a key wrap v3 bound to both halves (TC-2518).
     const receiverKey = generateHybridReceiverKey();
-    const receiverPublicKey = toBase64(receiverKey.x25519PublicKey);
-    const receiverPublicKeyHash = canonicalHashHex(receiverPublicKey);
-    const receiverKemPublicKey = toBase64(receiverKey.kemPublicKey);
-    const body = { type: "tinycloud.encryption.decrypt/v1", targetNode: this.v3NodeAudience, networkId: encrypted.networkId, ...(encrypted.keyPath === undefined ? {} : { keyPath: encrypted.keyPath }), alg: encrypted.alg, keyVersion: encrypted.keyVersion, encryptedSymmetricKey: encrypted.encryptedSymmetricKey, encryptedSymmetricKeyHash: encrypted.encryptedSymmetricKeyHash, receiverPublicKey, receiverPublicKeyHash, receiverKemPublicKey };
-    const bodyHash = hex(sha256(new TextEncoder().encode(canonicalize(body))));
-    const session = verifyCompactUcanAuthorization(this.v3Authorization, this.session.sessionId);
-    const now = Math.floor(Date.now() / 1000);
-    const decryptResource = encrypted.keyPath === undefined ? encrypted.networkId : `${encrypted.networkId}/${encrypted.keyPath}`;
-    const invocation = await signCompactUcanAuthorization({
-      issuerDid: this.options.holderDid,
-      audienceDid: this.v3NodeAudience,
-      attenuation: { [decryptResource]: { "tinycloud.encryption/decrypt": [{}] } },
-      facts: [{ type: body.type, targetNode: body.targetNode, networkId: body.networkId, ...(encrypted.keyPath === undefined ? {} : { keyPath: encrypted.keyPath }), bodyHash, encryptedSymmetricKeyHash: body.encryptedSymmetricKeyHash, receiverPublicKeyHash, alg: body.alg, keyVersion: body.keyVersion }],
-      proofs: [session.cid],
-      notBefore: now,
-      expiresAt: Math.min(now + 60, session.payload.exp),
-      nonce: toBase64Url(crypto.getRandomValues(new Uint8Array(16))),
-      sign: signer,
-    });
     try {
+      const receiverPublicKey = toBase64(receiverKey.x25519PublicKey);
+      const receiverPublicKeyHash = canonicalHashHex(receiverPublicKey);
+      const receiverKemPublicKey = toBase64(receiverKey.kemPublicKey);
+      const body = { type: "tinycloud.encryption.decrypt/v1", targetNode: this.v3NodeAudience, networkId: encrypted.networkId, ...(encrypted.keyPath === undefined ? {} : { keyPath: encrypted.keyPath }), alg: encrypted.alg, keyVersion: encrypted.keyVersion, encryptedSymmetricKey: encrypted.encryptedSymmetricKey, encryptedSymmetricKeyHash: encrypted.encryptedSymmetricKeyHash, receiverPublicKey, receiverPublicKeyHash, receiverKemPublicKey };
+      const bodyHash = hex(sha256(new TextEncoder().encode(canonicalize(body))));
+      const session = verifyCompactUcanAuthorization(this.v3Authorization, this.session.sessionId);
+      const now = Math.floor(Date.now() / 1000);
+      const decryptResource = encrypted.keyPath === undefined ? encrypted.networkId : `${encrypted.networkId}/${encrypted.keyPath}`;
+      const invocation = await signCompactUcanAuthorization({
+        issuerDid: this.options.holderDid,
+        audienceDid: this.v3NodeAudience,
+        attenuation: { [decryptResource]: { "tinycloud.encryption/decrypt": [{}] } },
+        facts: [{ type: body.type, targetNode: body.targetNode, networkId: body.networkId, ...(encrypted.keyPath === undefined ? {} : { keyPath: encrypted.keyPath }), bodyHash, encryptedSymmetricKeyHash: body.encryptedSymmetricKeyHash, receiverPublicKeyHash, alg: body.alg, keyVersion: body.keyVersion }],
+        proofs: [session.cid],
+        notBefore: now,
+        expiresAt: Math.min(now + 60, session.payload.exp),
+        nonce: toBase64Url(crypto.getRandomValues(new Uint8Array(16))),
+        sign: signer,
+      });
       this.options.onStage?.("decryption");
       const response = await this.fetchFn(new URL("/invoke", encryptionNodeOrigin(this.options.nodeOrigin)), { method: "POST", redirect: "error", headers: { accept: "application/json", "content-type": "application/json", Authorization: invocation.authorization }, body: JSON.stringify(body), ...(this.options.signal === undefined ? {} : { signal: this.options.signal }) });
       if (!response.ok) throw await recipientHttpError(response, "v3 decrypt invocation rejected");
@@ -600,8 +600,17 @@ export class ShareRecipientClient {
       if (signature.length !== 64 || !ed25519.verify(signature, new TextEncoder().encode(canonicalize(unsigned)), ed25519PublicKeyFromDidKey(body.targetNode), { zip215: false })) throw new Error("v3 decrypt response signature is invalid");
       const wrapped = fromBase64(value.wrappedKey, "v3 wrapped content key");
       const symmetricKey = await openReceiverWrapV3(receiverKey, wrapped, { networkId: body.networkId, keyPath: encrypted.keyPath ?? "", keyVersion: body.keyVersion });
-      if (symmetricKey.length !== 32) throw new Error("v3 content key is malformed");
-      const plaintext = await aesGcmDecrypt(symmetricKey, ciphertext, aad);
+      if (symmetricKey.length !== 32) {
+        symmetricKey.fill(0);
+        throw new Error("v3 content key is malformed");
+      }
+      let plaintext: Uint8Array;
+      try {
+        plaintext = await aesGcmDecrypt(symmetricKey, ciphertext, aad);
+      } catch (error) {
+        symmetricKey.fill(0);
+        throw error;
+      }
       this.v3ContentKey?.fill(0);
       this.v3ContentKey = symmetricKey;
       this.v3ContentEnvelope = encrypted;
