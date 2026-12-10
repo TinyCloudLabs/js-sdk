@@ -28,9 +28,15 @@ permissions:
   packages: write
 
 env:
-  # Production dstack OS the tinycloud-mcp CVM must run (the Phala KMS only releases app keys to this image).
-  PHALA_OS_IMAGE: dstack-0.5.15
-  PHALA_OS_IMAGE_HASH: 4597735f1a38ad8ec9f781356b88737fc052062deb7c9aaa4be89bf1b35643ca
+  # Production dstack OS the tinycloud-mcp CVM must run. Phala moves a CVM forward only: once on dstack 0.6.x it can't
+  # return to 0.5.x, so never pin an older image here.
+  PHALA_OS_IMAGE: dstack-0.6.6
+  PHALA_OS_IMAGE_HASH: 5aa762ee7cddc62174c13e1081d56f7ab2a9aebc513973a1d63b3775fda250ec
+  # TC-962: the previous production image. A CVM still on exactly this image passes the check before the deploy, and
+  # the deploy moves it to PHALA_OS_IMAGE after installing the new pre-launch script (.github/scripts/phala-os-switch.sh).
+  # Remove both lines once the CVM runs dstack-0.6.6.
+  PHALA_OS_SWITCH_FROM: dstack-0.5.15
+  PHALA_OS_SWITCH_FROM_HASH: 4597735f1a38ad8ec9f781356b88737fc052062deb7c9aaa4be89bf1b35643ca
 
 jobs:
   resolve:
@@ -150,15 +156,17 @@ jobs:
             exit 1
           fi
           echo "Phala: CVM tinycloud-mcp readable; status=$(jq -r '.status // .cvm_status // "unknown"' <<<"$cvm")"
-      # Fail closed before any build or deploy unless the CVM runs the pinned production OS, or the one pinned dev OS
-      # in .github/scripts/phala-dev-os-allowlist.txt after a fresh integrity check (.github/scripts/phala-os-guard.sh).
-      # If it fails, do not change the OS from here or by hand to match the pin: find out why the CVM moved, and if the
-      # move was intended, update PHALA_OS_IMAGE / PHALA_OS_IMAGE_HASH from a read-back of the CVM in a reviewed PR.
+      # Fail closed before any build or deploy unless the CVM runs the pinned production OS, the previous production
+      # OS that this deploy moves it from (PHALA_OS_SWITCH_FROM), or the one pinned dev OS in
+      # .github/scripts/phala-dev-os-allowlist.txt after a fresh integrity check (.github/scripts/phala-os-guard.sh).
+      # If it fails, do not change the OS by hand to match the pin: find out why the CVM moved, and if the move was
+      # intended, update PHALA_OS_IMAGE / PHALA_OS_IMAGE_HASH from a read-back of the CVM in a reviewed PR.
       - name: Test the OS guard and complete Phala deploy environment
         env:
           PHALA_BIN: ${{ runner.temp }}/mcp-deploy-tools/node_modules/.bin/phala
         run: |
           bash .github/scripts/test-phala-os-guard.sh
+          bash .github/scripts/test-phala-os-switch.sh
           node .github/scripts/test-mcp-deploy-env.mjs
           node .github/scripts/test-mcp-erase-key-env.mjs
       # Log shipping is optional: a missing token never blocks a deploy or a rollback, but the logging stage needs it.
@@ -190,7 +198,7 @@ jobs:
             echo "::error::Phala could not read the OS image of CVM tinycloud-mcp"
             exit 1
           fi
-          bash .github/scripts/phala-os-guard.sh <<<"$cvm"
+          bash .github/scripts/phala-os-switch.sh preflight <<<"$cvm"
       # Names only, before any build or deploy (the deploy job repeats it directly before the environment sync). Stop if
       # the CVM allowlist holds a name this deploy does not feed. Prints "extras: none" or the extra names; never a
       # value, the compose file or a manifest. Read-only: it changes nothing, so a preflight_only run can report it.
@@ -335,9 +343,12 @@ jobs:
           unset TINYCLOUD_MCP_IMAGE TC_MCP_NATIVE_SERVICE_CREDENTIAL BETTERSTACK_SOURCE_TOKEN TC_MCP_ERASE_OPERATOR_KEY CERTBOT_EMAIL
           node "$MCP_DEPLOY_TOOLS/mcp-sync-allowed-envs.mjs"
           # The exact encrypted environment file used for allowlist sync is also used for deploy.
+          # The pre-launch script is Phala's official one, vendored byte for byte (its sha256 is checked by
+          # .github/scripts/test-phala-os-switch.sh); it keeps the registry login under /tmp, which dstack 0.6 needs.
           phala deploy \
             --cvm-id tinycloud-mcp \
             --compose packages/mcp/docker-compose.phala.yml \
+            --pre-launch-script .github/scripts/phala-prelaunch.sh \
             --env "$MCP_DEPLOY_ENV_FILE" \
             --no-public-logs \
             --no-public-sysinfo \
@@ -345,7 +356,15 @@ jobs:
             --image "$PHALA_OS_IMAGE" \
             --wait
           unset PHALA_CLOUD_API_KEY
-      # Fail closed if the deploy left the CVM on a different OS image (same rule as the check before the deploy).
+      # `phala deploy --image` does not change the OS of an existing CVM. A CVM still on PHALA_OS_SWITCH_FROM moves to
+      # PHALA_OS_IMAGE here, after the deploy above gave it the new pre-launch script; Phala restarts it on the new image
+      # (up to 20 minutes). Any other CVM is left as is for the check below.
+      - name: Move the CVM to the pinned OS image
+        env:
+          PHALA_CLOUD_API_KEY: ${{ secrets.PHALA_CLOUD_API_KEY }}
+        shell: bash
+        run: bash .github/scripts/phala-os-switch.sh switch tinycloud-mcp
+      # Fail closed if the CVM is not on the pinned OS image after deploy (the previous image is no longer accepted).
       - name: Verify the OS image after deploy
         env:
           PHALA_CLOUD_API_KEY: ${{ secrets.PHALA_CLOUD_API_KEY }}

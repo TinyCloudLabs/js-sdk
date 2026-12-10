@@ -9,8 +9,8 @@ root="$(mktemp -d -p "${TMPDIR:-/var/tmp}")"
 trap 'rm -rf "${root}"' EXIT
 mkdir "${root}/bin" "${root}/tmp" "${root}/fixtures"
 
-PROD_NAME=dstack-0.5.15
-PROD_HASH=4597735f1a38ad8ec9f781356b88737fc052062deb7c9aaa4be89bf1b35643ca
+PROD_NAME=dstack-0.6.6
+PROD_HASH=5aa762ee7cddc62174c13e1081d56f7ab2a9aebc513973a1d63b3775fda250ec
 REAL_DEV_HASH=e866e987221db357129ebc3f066b6706ef955889ea95e5510acbdf3d3055186b
 
 # The stubs print what the real tools would, driven by STUB_* variables.

@@ -39,6 +39,10 @@ jobs:
           PHALA_BIN="$GITHUB_WORKSPACE/.github/deploy-tools/node_modules/.bin/phala" \
             node .github/scripts/test-mcp-deploy-env.mjs
           node .github/scripts/test-mcp-erase-key-env.mjs
+      - name: Run MCP Phala OS guard, OS move and pre-launch script checks
+        run: |
+          bash .github/scripts/test-phala-os-guard.sh
+          bash .github/scripts/test-phala-os-switch.sh
       - name: Run MCP image :latest tag regression
         run: node .github/scripts/test-mcp-image-latest.mjs
       - name: Run approval-link log redaction regression
