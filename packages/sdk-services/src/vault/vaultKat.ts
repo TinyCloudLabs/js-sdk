@@ -156,6 +156,36 @@ export function runVaultKats(v: VaultKatVectors): VaultKatReport {
     check(`lengthErrors.${t.name}`, result, t.result);
   });
 
+  // Byte arguments must be Uint8Arrays; a plain number array throws instead of being used.
+  const arr32 = Array.from(k32);
+  const plain = arr32 as unknown as Uint8Array;
+  const plainCases: Array<[string, () => unknown, string]> = [
+    ["sha256", () => vaultSha256(plain), "data"],
+    ["deriveKey_salt", () => vaultDeriveKey(plain, k32, k32), "salt"],
+    ["deriveKey_signature", () => vaultDeriveKey(k32, plain, k32), "signature"],
+    ["deriveKey_info", () => vaultDeriveKey(k32, k32, plain), "info"],
+    ["encrypt_key", () => vaultEncrypt(plain, k32), "key"],
+    ["encrypt_plaintext", () => vaultEncrypt(k32, plain), "plaintext"],
+    ["encryptWithNonce_nonce", () => vaultEncryptWithNonce(k32, arr32.slice(0, 12) as unknown as Uint8Array, k32), "nonce"],
+    ["decrypt_key", () => vaultDecrypt(plain, new Uint8Array(40)), "key"],
+    ["decrypt_blob", () => vaultDecrypt(k32, Array(40).fill(0) as unknown as Uint8Array), "blob"],
+    ["fromSeed", () => vaultX25519FromSeed(plain), "seed"],
+    ["dh_priv", () => vaultX25519Dh(plain, hexToBytes(v.x25519Dh[0].publicKey)), "private_key"],
+    ["dh_pub", () => vaultX25519Dh(k32, plain), "public_key"],
+    ["edSeed", () => vaultEd25519SeedToX25519(plain), "ed25519_seed"],
+    ["edPub", () => vaultEd25519PubToX25519(plain), "ed25519_pub"],
+  ];
+  for (const [name, run, arg] of plainCases) {
+    let result: Outcome;
+    try {
+      run();
+      result = { ok: "no error" };
+    } catch (e) {
+      result = { error: e instanceof Error ? e.message : String(e) };
+    }
+    check(`plainArray.${name}`, result, { error: `${arg} must be a Uint8Array` });
+  }
+
   for (const length of [0, 1, 12, 32, 65536, 65537, 200000]) {
     const bytes = vaultRandomBytes(length);
     check(`randomBytes(${length}).length`, bytes.length, length);
@@ -231,7 +261,7 @@ export async function runWebCryptoKats(subtle: SubtleCrypto, v: VaultKatVectors)
     });
   }
 
-  // X25519: the honest pairs (WebCrypto rejects an all-zero shared secret by spec).
+  // X25519: pairs with a non-zero shared secret; WebCrypto returns an error for an all-zero one.
   const PKCS8_X25519 = "302e020100300506032b656e04220420";
   for (const [i, t] of v.x25519Dh.entries()) {
     if (/^0+$/.test(t.shared)) continue;
