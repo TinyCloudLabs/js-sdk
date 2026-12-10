@@ -374,7 +374,7 @@ export class DataVaultService extends BaseService implements IDataVaultService {
    */
   constructor(config: DataVaultServiceConfig) {
     super();
-    if (config.encryption === undefined) {
+    if (config.encryption == null) {
       throw new TypeError("DataVaultService requires config.encryption: the encryption network its entries are sealed to");
     }
     this.vaultConfig = config;

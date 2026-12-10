@@ -60,7 +60,7 @@ export function ShareModal({ tcw, documentKey, document, tinyCloudHost, open, on
       if (isEncrypted && document) {
         const vaultKey = documentKey.slice(6); // strip "vault:" prefix
 
-        // First generate the share link to get the session key DID that will receive the grant
+        // Generate the KV share link; the entry remains sealed to the owner's encryption network.
         const result = await tcw.sharing.generate({
           path: vaultKey,
           actions: selectedActions,
@@ -121,7 +121,7 @@ export function ShareModal({ tcw, documentKey, document, tinyCloudHost, open, on
           <div className="flex items-start gap-2 p-3 rounded-base border border-yellow-300/50 bg-yellow-50/50">
             <Lock className="h-4 w-4 text-yellow-600 mt-0.5 flex-shrink-0" />
             <p className="text-xs text-yellow-700">
-              This is an encrypted document. A vault grant will be created for the share link's session key, allowing the recipient to decrypt without a wallet.
+              This is an encrypted document. The entry stays sealed to your encryption network; reading it requires decrypt access on that network alongside KV access.
             </p>
           </div>
         )}

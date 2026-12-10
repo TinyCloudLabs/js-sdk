@@ -8754,7 +8754,7 @@ export class TinyCloudNode {
    * Ensure the user's public space exists and is accessible.
    * Creates the space and activates a session delegation for it.
    * This is the trigger for lazy public space creation — call it
-   * before writing to spaces.get('public').kv. The vault calls it on unlock.
+   * before writing to spaces.get('public').kv.
    * Under `registryPolicy: "fail-closed"` creation goes through the
    * space-creation guard.
    */

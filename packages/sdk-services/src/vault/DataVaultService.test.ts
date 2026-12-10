@@ -23,7 +23,10 @@ function base64Decode(value: string): Uint8Array {
 
 const networkId = "urn:tinycloud:encryption:did:key:z6MkPrincipal:default";
 
-function createNetworkVault() {
+function createNetworkVault(options?: {
+  decryptCapabilityProof?: { proofs: string[] };
+  namedKeys?: () => Promise<{ encrypt: any; decrypt: any }>;
+}) {
   const store = new Map<string, string>();
   const kv = {
     put: mock(async (key: string, value: string) => {
@@ -49,14 +52,25 @@ function createNetworkVault() {
             error: { code: "NOT_FOUND", service: "kv", message: "missing" },
           };
     }),
-    list: mock(async (options?: { prefix?: string; removePrefix?: boolean }) => {
-      const prefix = options?.prefix ?? "";
-      const keys = [...store.keys()]
+    list: mock(async (listOptions?: { prefix?: string; removePrefix?: boolean; limit?: number; cursor?: string }) => {
+      const prefix = listOptions?.prefix ?? "";
+      const allKeys = [...store.keys()]
         .filter((key) => key.startsWith(prefix))
         .map((key) =>
-          options?.removePrefix ? key.slice(prefix.length) : key,
+          listOptions?.removePrefix ? key.slice(prefix.length) : key,
         );
-      return { ok: true as const, data: { keys } };
+      const start = listOptions?.cursor ? Number(listOptions.cursor) : 0;
+      const end = listOptions?.limit !== undefined ? start + listOptions.limit : allKeys.length;
+      const keys = allKeys.slice(start, end);
+      const truncated = end < allKeys.length;
+      return {
+        ok: true as const,
+        data: {
+          keys,
+          truncated,
+          ...(truncated ? { nextCursor: String(end) } : {}),
+        },
+      };
     }),
   };
   const encryption = {
@@ -83,7 +97,7 @@ function createNetworkVault() {
     encryptToNetwork: mock(async (
       targetNetworkId: string,
       plaintext: Uint8Array,
-      options?: { metadata?: Record<string, string>; aad?: Uint8Array },
+      encOptions?: { metadata?: Record<string, string>; aad?: Uint8Array },
     ) => ({
       ok: true as const,
       data: {
@@ -94,14 +108,29 @@ function createNetworkVault() {
         encryptedSymmetricKey: "AQID",
         encryptedSymmetricKeyHash: "a".repeat(64),
         ciphertext: base64Encode(plaintext),
-        ...(options?.aad ? { aad: base64Encode(options.aad) } : {}),
-        ...(options?.metadata ? { metadata: options.metadata } : {}),
+        ...(encOptions?.aad ? { aad: base64Encode(encOptions.aad) } : {}),
+        ...(encOptions?.metadata ? { metadata: encOptions.metadata } : {}),
       },
     })),
-    decryptEnvelope: mock(async (envelope: { ciphertext: string }) => ({
-      ok: true as const,
-      data: base64Decode(envelope.ciphertext),
-    })),
+    decryptEnvelope: mock(async (envelope: Partial<{ v: number; networkId: string; ciphertext: string }> | null) => {
+      if (
+        !envelope ||
+        typeof envelope !== "object" ||
+        Array.isArray(envelope) ||
+        envelope.v !== 1 ||
+        typeof envelope.networkId !== "string" ||
+        typeof envelope.ciphertext !== "string"
+      ) {
+        return {
+          ok: false as const,
+          error: { code: "INVALID_ENVELOPE", message: "Envelope must be a valid v1 envelope" },
+        };
+      }
+      return {
+        ok: true as const,
+        data: base64Decode(envelope.ciphertext),
+      };
+    }),
   };
 
   const vault = new DataVaultService({
@@ -109,6 +138,12 @@ function createNetworkVault() {
     encryption: {
       networkId,
       service: encryption as any,
+      ...(options?.decryptCapabilityProof !== undefined
+        ? { decryptCapabilityProof: options.decryptCapabilityProof }
+        : {}),
+      ...(options?.namedKeys !== undefined
+        ? { namedKeys: options.namedKeys }
+        : {}),
     },
     tc: { kv },
   } as any);
@@ -133,6 +168,9 @@ describe("DataVaultService configuration", () => {
   test("requires an encryption network", () => {
     expect(
       () => new DataVaultService({ spaceId, tc: { kv: {} } } as any),
+    ).toThrow(TypeError);
+    expect(
+      () => new DataVaultService({ spaceId, encryption: null, tc: { kv: {} } } as any),
     ).toThrow(TypeError);
   });
 });
@@ -228,6 +266,227 @@ describe("DataVaultService network envelopes", () => {
     expect(shared.ok).toBe(false);
     if (shared.ok) return;
     expect(shared.error.code).toBe("UNSUPPORTED_FORMAT");
+  });
+
+  test("decrypts a shared network envelope via getShared", async () => {
+    const owner = createNetworkVault();
+    const proof = { proofs: ["bafy-shared-grant"] };
+    const recipient = createNetworkVault({ decryptCapabilityProof: proof });
+
+    const put = await owner.vault.put(
+      "shared/note",
+      { title: "hello", count: 2 },
+      { metadata: { label: "note" } },
+    );
+    expect(put.ok).toBe(true);
+
+    const grantorKV = {
+      get: mock(async (key: string, _options?: { raw?: boolean; source?: "network" }) =>
+        owner.kv.get(key),
+      ),
+    };
+
+    const shared = await recipient.vault.getShared<{ title: string; count: number }>(
+      "did:key:z6MkAlice",
+      "shared/note",
+      { kv: grantorKV as any },
+    );
+
+    expect(shared.ok).toBe(true);
+    if (!shared.ok) return;
+    expect(shared.data).toEqual({
+      value: { title: "hello", count: 2 },
+      metadata: {
+        "x-vault-version": "2",
+        "x-vault-cipher": "tinycloud-network-envelope",
+        "x-vault-content-type": "application/json",
+        label: "note",
+      },
+      keyId: "a".repeat(16),
+    });
+    expect(grantorKV.get).toHaveBeenCalledWith("vault/shared/note", { raw: true });
+    expect(recipient.encryption.decryptEnvelope).toHaveBeenCalledWith(
+      JSON.parse(owner.store.get("vault/shared/note")!),
+      proof,
+    );
+  });
+
+  test("get with expectAad and keyPath on a { data, metadata } entry returns UNSUPPORTED_FORMAT before AAD or decrypt", async () => {
+    const namedDecrypt = mock(async () => {
+      throw new Error("named key decrypt must not run");
+    });
+    const { vault, store, encryption } = createNetworkVault({
+      namedKeys: async () => ({
+        encrypt: mock(async () => {
+          throw new Error("unused");
+        }),
+        decrypt: namedDecrypt,
+      }),
+    });
+    store.set(
+      "vault/secrets/LEGACY",
+      JSON.stringify({ data: "AQID", metadata: { "x-vault-cipher": "aes-256-gcm" } }),
+    );
+
+    const get = await vault.get("secrets/LEGACY", {
+      expectAad: true,
+      keyPath: "secrets/LEGACY",
+    });
+
+    expect(get.ok).toBe(false);
+    if (get.ok) return;
+    expect(get.error.code).toBe("UNSUPPORTED_FORMAT");
+    expect(get.error.message).toContain('"secrets/LEGACY"');
+    expect(encryption.decryptEnvelope).not.toHaveBeenCalled();
+    expect(namedDecrypt).not.toHaveBeenCalled();
+  });
+
+  test("head reads envelope metadata in network mode without decrypting", async () => {
+    const { vault, encryption } = createNetworkVault();
+    expect((await vault.put("profile/prefs", { theme: "dark" }, { metadata: { tag: "ui" } })).ok).toBe(true);
+
+    const head = await vault.head("profile/prefs");
+    expect(head).toEqual({
+      ok: true,
+      data: {
+        "x-vault-version": "2",
+        "x-vault-cipher": "tinycloud-network-envelope",
+        "x-vault-content-type": "application/json",
+        tag: "ui",
+      },
+    });
+    expect(encryption.decryptEnvelope).not.toHaveBeenCalled();
+
+    const missing = await vault.head("profile/missing");
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) {
+      expect(missing.error.code).toBe("KEY_NOT_FOUND");
+    }
+  });
+
+  test("list and listPage return keys without vault/ prefix and support pagination", async () => {
+    const { vault, kv } = createNetworkVault();
+    await vault.put("notes/a", { v: 1 });
+    await vault.put("notes/b", { v: 2 });
+    await vault.put("notes/c", { v: 3 });
+    await vault.put("other/x", { v: 4 });
+
+    const all = await vault.list();
+    expect(all).toEqual({
+      ok: true,
+      data: ["notes/a", "notes/b", "notes/c", "other/x"],
+    });
+
+    const stripped = await vault.list({ prefix: "notes/", removePrefix: true });
+    expect(stripped).toEqual({
+      ok: true,
+      data: ["a", "b", "c"],
+    });
+
+    const page1 = await vault.listPage({ prefix: "notes/", limit: 2, source: "network" });
+    expect(page1).toEqual({
+      ok: true,
+      data: {
+        keys: ["a", "b"],
+        truncated: true,
+        nextCursor: "2",
+      },
+    });
+    expect(kv.list).toHaveBeenLastCalledWith({
+      prefix: "vault/notes/",
+      removePrefix: true,
+      limit: 2,
+      source: "network",
+    });
+
+    if (!page1.ok) return;
+    const page2 = await vault.listPage({
+      prefix: "notes/",
+      limit: 2,
+      cursor: page1.data.nextCursor,
+    });
+    expect(page2).toEqual({
+      ok: true,
+      data: {
+        keys: ["c"],
+        truncated: false,
+      },
+    });
+
+    const rootPage1 = await vault.listPage({ limit: 2, source: "network" });
+    expect(rootPage1).toEqual({
+      ok: true,
+      data: {
+        keys: ["notes/a", "notes/b"],
+        truncated: true,
+        nextCursor: "2",
+      },
+    });
+  });
+
+  test("delete removes stored entries and reports KEY_NOT_FOUND when missing", async () => {
+    const { vault, store } = createNetworkVault();
+    await vault.put("temp/key", { ok: true });
+    expect(store.has("vault/temp/key")).toBe(true);
+
+    const del = await vault.delete("temp/key");
+    expect(del.ok).toBe(true);
+    expect(store.has("vault/temp/key")).toBe(false);
+
+    const missing = await vault.delete("temp/key");
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) {
+      expect(missing.error.code).toBe("KEY_NOT_FOUND");
+    }
+  });
+
+  test("putMany and getMany store and decrypt batches", async () => {
+    const { vault } = createNetworkVault();
+
+    const putResults = await vault.putMany([
+      { key: "batch/1", value: { n: 1 } },
+      { key: "batch/2", value: { n: 2 } },
+    ]);
+    expect(putResults).toEqual([
+      { ok: true, data: undefined },
+      { ok: true, data: undefined },
+    ]);
+
+    const getResults = await vault.getMany<{ n: number }>([
+      "batch/1",
+      "batch/missing",
+      "batch/2",
+    ]);
+    expect(getResults[0].ok && getResults[0].data.value).toEqual({ n: 1 });
+    expect(!getResults[1].ok && getResults[1].error.code).toBe("KEY_NOT_FOUND");
+    expect(getResults[2].ok && getResults[2].data.value).toEqual({ n: 2 });
+  });
+
+  test.each([
+    ["JSON null", "null", "DECRYPTION_FAILED"],
+    ["invalid JSON", "not-json", "STORAGE_ERROR"],
+    ["JSON array", "[]", "DECRYPTION_FAILED"],
+    [
+      "malformed object with ciphertext field",
+      JSON.stringify({ ciphertext: "CIPHERTEXT_CANARY_SECRET" }),
+      "DECRYPTION_FAILED",
+    ],
+  ] as const)("handles malformed non-legacy stored value (%s) without crashing or leaking ciphertext", async (_label, stored, expectedGetCode) => {
+    const { vault, store } = createNetworkVault();
+    store.set("vault/bad/entry", stored);
+
+    const get = await vault.get("bad/entry");
+    expect(get.ok).toBe(false);
+    if (!get.ok) {
+      expect(get.error.code).toBe(expectedGetCode);
+      expect(JSON.stringify(get)).not.toContain("CIPHERTEXT_CANARY_SECRET");
+    }
+
+    const head = await vault.head("bad/entry");
+    expect(JSON.stringify(head)).not.toContain("CIPHERTEXT_CANARY_SECRET");
+
+    const read = await vault.readNetworkEncrypted("bad/entry");
+    expect(read).toEqual({ status: "corrupt_envelope" });
   });
 
 });
