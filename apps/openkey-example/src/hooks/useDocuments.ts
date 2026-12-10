@@ -62,34 +62,32 @@ export function useDocuments(tcw: TinyCloudWeb | null): UseDocumentsReturn {
       }
 
       // Load vault (encrypted) documents
-      {
-        try {
-          const vaultList = await tcw.vault.list();
-          if (vaultList.ok) {
-            for (const key of vaultList.data) {
-              try {
-                const vaultGet = await tcw.vault.get(key);
-                if (vaultGet.ok) {
-                  const raw = vaultGet.data.value;
-                  const str = typeof raw === 'string' ? raw : JSON.stringify(raw);
-                  try {
-                    const doc = JSON.parse(str) as DocumentEnvelope;
-                    if (doc.title && doc.createdAt) {
-                      doc.encrypted = true;
-                      entries.push({ key: `vault:${key}`, doc });
-                    }
-                  } catch {
-                    // Not a document envelope, skip
+      try {
+        const vaultList = await tcw.vault.list();
+        if (vaultList.ok) {
+          for (const key of vaultList.data) {
+            try {
+              const vaultGet = await tcw.vault.get(key);
+              if (vaultGet.ok) {
+                const raw = vaultGet.data.value;
+                const str = typeof raw === 'string' ? raw : JSON.stringify(raw);
+                try {
+                  const doc = JSON.parse(str) as DocumentEnvelope;
+                  if (doc.title && doc.createdAt) {
+                    doc.encrypted = true;
+                    entries.push({ key: `vault:${key}`, doc });
                   }
+                } catch {
+                  // Not a document envelope, skip
                 }
-              } catch {
-                // Skip failed vault gets
               }
+            } catch {
+              // Skip failed vault gets
             }
           }
-        } catch {
-          // Vault list failed, skip
         }
+      } catch {
+        // Vault list failed, skip
       }
 
       // Sort by updatedAt descending
