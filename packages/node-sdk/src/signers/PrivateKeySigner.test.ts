@@ -20,11 +20,17 @@ describe("PrivateKeySigner.getAddress", () => {
     expect(await signer.getAddress()).toBe(await signer.getAddress());
   });
 
-  test("address is derived from the public key, not taken from the key bytes", async () => {
-    for (const key of [HARDHAT_KEY, "11".repeat(32), "4f3edf983ac636a65a842ce7c78d9aa706d3b113bce036f4d9c5c1b5605dce6f"]) {
-      const address = await new PrivateKeySigner(key).getAddress();
-      expect(address).toMatch(/^0x[0-9a-fA-F]{40}$/);
-      expect(address.toLowerCase()).not.toBe(`0x${key.slice(0, 40)}`.toLowerCase());
+  test("derives the expected checksummed address for multiple test vectors", async () => {
+    const vectors: Array<[string, string]> = [
+      [HARDHAT_KEY, HARDHAT_ADDRESS],
+      ["11".repeat(32), "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"],
+      [
+        "4f3edf983ac636a65a842ce7c78d9aa706d3b113bce036f4d9c5c1b5605dce6f",
+        "0xe8c2ab8468210C4b507C0563A10da60990eaa792",
+      ],
+    ];
+    for (const [key, expected] of vectors) {
+      expect(await new PrivateKeySigner(key).getAddress()).toBe(expected);
     }
   });
 
