@@ -5,7 +5,7 @@ import { responseDataFailure } from "./store";
 import type { FeedDirectMessage, FeedListenerOptions, FeedResponse } from "./types";
 
 export function createFeedInbox(
-  { responses, handoff, recipient, signal }: FeedListenerOptions,
+  { responses, handoff, recipient, signal }: Pick<FeedListenerOptions, "responses" | "handoff" | "recipient" | "signal">,
   { sender, deliver }: NonNullable<FeedListenerOptions["directMessages"]>,
   onAttempt: () => void,
 ) {

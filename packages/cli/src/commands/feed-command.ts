@@ -8,6 +8,10 @@ function agentOptions(command: Command): Command {
     .option("--space <name|uri>", "Owner space containing the feed resources", "applications");
 }
 
+function collectOption(next: string, previous: string[]): string[] {
+  return [...previous, next];
+}
+
 export function registerFeedCommand(program: Command): void {
   const feed = program.command("feed").description("SQLite agent cards, owner responses and durable runtime handoff")
     .addHelpText("after", `
@@ -74,6 +78,11 @@ slash prefix and output are explicit; source get/sync grants are separate from f
     .requiredOption("--to <did>", "Authenticated agent DID receiving the grant")
     .requiredOption("--label <label>", "Owner registry display label")
     .option("--expiry <duration>", "Delegation expiry duration", "24h")
+    .option("--notify-url <url>", "https URL to call when the owner saves an answer or message, so a short-lived agent wakes at once")
+    .option("--notify-header <name:value>", "Header to send with each notification, repeatable (e.g. 'Authorization: Bearer KEY'). Stored encrypted, never shown again; prefer --notify-header-env, --notify-header-file or --notify-header-stdin, since command lines are visible", collectOption, [])
+    .option("--notify-header-env <name=ENV_VAR>", "Header whose value is read from an environment variable, repeatable", collectOption, [])
+    .option("--notify-header-file <name=path>", "Header whose value is read from a file, repeatable; the value is never shown", collectOption, [])
+    .option("--notify-header-stdin <name>", "Header whose value is read from stdin (one header only)", collectOption, [])
     .action(async (options, command) => (await import("./feed.js")).runFeedConnect(options, command));
 
   agentOptions(feed.command("disconnect").description("Owner: revoke an agent's feed grant and remove it from the registry"))
@@ -151,6 +160,7 @@ corrected one under a new ID, use feed publish --supersedes <cardId>.
     .option("--webhook-format <format>", "Webhook signing header format: standard or openbot (default: standard; requires --webhook)")
     .option("--auto-ack", "Record an idempotent acknowledged handling receipt after each response is durably delivered")
     .option("--once", "Exit after the first batch of new responses is handed off")
+    .option("--drain", "Hand off pending owner responses and direct messages once and exit, without waiting for new ones; for a process a webhook wakes")
     .option("--handoff <path>", "Durable local SQLite watch ledger path (default: profile feed ledger)")
     .option("--install-service", "Install and start a background systemd user or launchd service (requires --runner or --webhook)")
     .option("--uninstall-service", "Stop and remove the background service unit/plist without deleting local state")

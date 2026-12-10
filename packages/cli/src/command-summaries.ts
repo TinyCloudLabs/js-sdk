@@ -105,6 +105,10 @@ const COMMAND_LOADERS: Readonly<Record<string, (program: Command) => Promise<voi
     const { registerFeedCommand } = await import("./commands/feed-command.js");
     registerFeedCommand(program);
   },
+  hooks: async (program) => {
+    const { registerHooksCommand } = await import("./commands/hooks.js");
+    registerHooksCommand(program);
+  },
   duckdb: async (program) => {
     const { registerDuckdbCommand } = await import("./commands/duckdb.js");
     registerDuckdbCommand(program);

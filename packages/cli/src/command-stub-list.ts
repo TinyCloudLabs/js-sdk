@@ -45,6 +45,7 @@ export const COMMAND_STUB_METADATA: readonly CommandStubMetadata[] = [
   { name: "doctor", description: "Run diagnostic checks" },
   { name: "sql", description: "SQLite database operations for your TinyCloud space" },
   { name: "feed", description: "SQLite agent cards, owner responses and durable runtime handoff" },
+  { name: "hooks", description: "Webhooks that call a URL when data in a space changes" },
   { name: "duckdb", description: "DuckDB database operations" },
   { name: "manifest", description: "Inspect TinyCloud app manifests" },
   { name: "knowledge", description: "Read the knowledge bundles of apps installed in a user's TinyCloud" },

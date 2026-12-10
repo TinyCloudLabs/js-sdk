@@ -6,7 +6,7 @@ import { namedProfilePath } from "@tinycloud/operations/state";
 import {
   appendFeedMessage, appendFeedResponse, feedHandlingSchema, feedResourceNames, feedResponsePayloadSchema,
   getFeedCardState, initializeFeedDatabases, listFeedCards, listFeedResponses,
-  listenFeedResponses, newFeedMessageSchema, newFeedResponseSchema, publishFeedCard, readFeedCardMd, readFeedResponsePayload, recordFeedHandling, resolveFeedCard,
+  drainFeedResponses, listenFeedResponses, newFeedMessageSchema, newFeedResponseSchema, publishFeedCard, readFeedCardMd, readFeedResponsePayload, recordFeedHandling, resolveFeedCard,
 } from "@tinycloud/sdk-services/feed";
 import type { Result } from "@tinycloud/sdk-services";
 import type { FeedResponsePayload, FeedSource, FeedWatchEvent, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
@@ -38,6 +38,7 @@ import { disconnectFeedAgent } from "../feed/disconnect.js";
 import { revokeIssuedDelegation } from "./delegation.js";
 import { exportFeedRawSnapshot } from "../feed/export.js";
 import { importFeedPreparedBundle } from "../feed/import.js";
+import { registerFeedNotify, resolveFeedNotify, type FeedNotifyOptions } from "../feed/notify.js";
 import { prepareFeedCard } from "../feed/card-check.js";
 import { withdrawFeedCard } from "../feed/withdraw.js";
 import type { WithdrawnFeedCard } from "../feed/withdraw.js";
@@ -107,8 +108,10 @@ export async function runFeedImport(options: { space: string; file: string }, co
       } catch (error) { return handleError(error); }
 }
 
-export async function runFeedConnect(options: { agent: string; to: string; label: string; expiry: string }, command: Command): Promise<void> {
+export async function runFeedConnect(options: { agent: string; to: string; label: string; expiry: string } & FeedNotifyOptions, command: Command): Promise<void> {
       try {
+        // Validate before anything is provisioned; header values never appear in an error.
+        const notify = await resolveFeedNotify(options);
         const { node, space, sql, resources, output, responses } = await context(command);
         const did = options.to.split("#")[0];
         const source: FeedSource = {
@@ -124,7 +127,15 @@ export async function runFeedConnect(options: { agent: string; to: string; label
           const { delegation } = await node.delegateTo(did, feedAgentPermissions(space, resources), { expiry, requireActivation: true });
           return delegation;
         });
-        outputJson({ source, delegation });
+        if (notify === undefined) return outputJson({ source, delegation });
+        let receipt;
+        try {
+          receipt = await registerFeedNotify(node.hooks, space, resources.responseResource, notify);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : "unknown error";
+          throw new Error(`The feed is connected, but the notify webhook was not registered: ${reason}. Run the same command again to retry.`);
+        }
+        outputJson({ source, delegation, notify: receipt });
       } catch (error) { return handleError(error); }
 }
 
@@ -261,6 +272,7 @@ export async function runFeedPayload(options: { response: string; card: string; 
 }
 
 export async function runFeedWatch(options: Record<string, any>, command: Command): Promise<void> {
+      if (options.drain === true && options.once === true) return handleError(new Error("--drain and --once cannot be combined: --drain never waits"));
       let local: LocalFeedHandoff | undefined;
       const abort = new AbortController();
       const stop = () => abort.abort();
@@ -278,6 +290,9 @@ export async function runFeedWatch(options: Record<string, any>, command: Comman
           runner: options.runner,
           webhook: options.webhook,
         });
+        if (options.drain === true && serviceAction !== undefined) {
+          throw new CLIError("INVALID_INPUT", "--drain cannot be combined with service management", ExitCode.USAGE_ERROR);
+        }
         if ((serviceAction === undefined || serviceAction === "install") && (!options.recipient || !String(options.recipient).trim())) {
           throw new CLIError("INVALID_INPUT", "--recipient <id> is required", ExitCode.USAGE_ERROR);
         }
@@ -405,11 +420,17 @@ export async function runFeedWatch(options: Record<string, any>, command: Comman
         const deliver = options.autoAck === true
           ? wrapDeliverWithAutoAck({ output: feedOutput, recipient: options.recipient, deliver: baseDeliver })
           : baseDeliver;
-        await listenFeedResponses({
-          responses, handoff: local.handle, recipient: options.recipient, hooks: node.hooks, once: options.once === true,
-          subscription: { space, service: "sql", pathPrefix: resources.responseResource },
-          signal: abort.signal, deliver,
+        const delivery = {
+          responses, handoff: local.handle, recipient: options.recipient, signal: abort.signal, deliver,
           ...(sender ? { directMessages: { sender, deliver: baseDeliver } } : {}),
+        };
+        if (options.drain === true) {
+          await drainFeedResponses(delivery);
+          return;
+        }
+        await listenFeedResponses({
+          ...delivery, hooks: node.hooks, once: options.once === true,
+          subscription: { space, service: "sql", pathPrefix: resources.responseResource },
           onWarning: (line) => process.stderr.write(`${line}\n`),
           // The owner's card.md write wakes the watch with no response; show it once per version, on stderr.
           onWake: async () => {

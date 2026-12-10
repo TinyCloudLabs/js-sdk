@@ -3,7 +3,47 @@ import { initializeFeedHandoff, deliverFeedResponse } from "./handoff";
 import { listFeedResponseDeliveries } from "./delivery-policy";
 import { isDispatchDeadlineFailure } from "./dispatch";
 import { createFeedInbox } from "./direct-message";
-import type { FeedApi } from "./types";
+import type { FeedApi, FeedListenerOptions } from "./types";
+
+export type FeedDrainOptions = Pick<FeedListenerOptions, "responses" | "handoff" | "recipient" | "deliver" | "directMessages" | "signal">;
+
+/** One pass over every response this recipient has not yet handed off, in order. */
+async function deliverPendingFeedResponses(
+  options: FeedDrainOptions,
+  deliver: FeedListenerOptions["deliver"],
+  inbox?: ReturnType<typeof createFeedInbox>,
+): Promise<void> {
+  const { signal } = options;
+  await inbox?.drain();
+  let afterSequence = 0;
+  while (!signal.aborted) {
+    const page = await listFeedResponseDeliveries(options.responses, { recipient: options.recipient, afterSequence, limit: 100, signal });
+    if (!page.ok) {
+      if (signal.aborted && page.error.code === ErrorCodes.ABORTED) return;
+      throw page.error;
+    }
+    const responses = inbox ? await inbox.withoutEchoes(page.data.responses) : page.data.responses;
+    for (const response of responses) {
+      if (signal.aborted) return;
+      const handoff = await deliverFeedResponse({
+        handoff: options.handoff, recipient: options.recipient, response, deliver,
+      });
+      if (!handoff.ok && !isDispatchDeadlineFailure(handoff.error)) throw handoff.error;
+    }
+    if (page.data.hasMore && page.data.nextSequence <= afterSequence) throw new Error("Delivery page did not advance a verified cursor");
+    afterSequence = page.data.nextSequence;
+    if (!page.data.hasMore) break;
+  }
+}
+
+/** Hand off pending responses without opening a hook stream or resending an unconfirmed delivery. */
+export async function drainFeedResponses(options: FeedDrainOptions): Promise<void> {
+  if (options.signal.aborted) return;
+  const initialized = await initializeFeedHandoff(options.handoff);
+  if (!initialized.ok) throw initialized.error;
+  const inbox = options.directMessages && createFeedInbox(options, options.directMessages, () => {});
+  await deliverPendingFeedResponses(options, options.deliver, inbox);
+}
 
 const DEFAULT_RETRY_BASE_MS = 1_000;
 const DEFAULT_RETRY_MAX_MS = 60_000;
@@ -124,26 +164,7 @@ export const listenFeedResponses: FeedApi["listenFeedResponses"] = async (option
     try { await options.onWake?.(); } catch { /* advisory only */ }
     do {
       dirty = false;
-      await inbox?.drain();
-      let afterSequence = 0;
-      while (!signal.aborted) {
-        const page = await listFeedResponseDeliveries(options.responses, { recipient: options.recipient, afterSequence, limit: 100, signal });
-        if (!page.ok) {
-          if (signal.aborted && page.error.code === ErrorCodes.ABORTED) return;
-          throw page.error;
-        }
-        const responses = inbox ? await inbox.withoutEchoes(page.data.responses) : page.data.responses;
-        for (const response of responses) {
-          if (signal.aborted) return;
-          const handoff = await deliverFeedResponse({
-            handoff: options.handoff, recipient: options.recipient, response, deliver,
-          });
-          if (!handoff.ok && !isDispatchDeadlineFailure(handoff.error)) throw handoff.error;
-        }
-        if (page.data.hasMore && page.data.nextSequence <= afterSequence) throw new Error("Delivery page did not advance a verified cursor");
-        afterSequence = page.data.nextSequence;
-        if (!page.data.hasMore) break;
-      }
+      await deliverPendingFeedResponses(options, deliver, inbox);
     } while (dirty && !signal.aborted && !attempted);
     drainAttempt = 0;
   };
