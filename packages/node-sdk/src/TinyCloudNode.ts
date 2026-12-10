@@ -246,6 +246,7 @@ import {
   endToEndNodeHost,
   sessionTouchesVault,
   createBiometricsClient,
+  openKeyBiometricsInvokeOrigin,
   type BiometricsClient,
   type BiometricsGrant,
 } from "@tinycloud/sdk-core";
@@ -944,6 +945,11 @@ export interface TinyCloudNodeConfig {
   tinycloudRegistryUrl?: string | null;
   /** Host hints for genuine no-entry onboarding. Never used for registered or unavailable owners. */
   tinycloudFallbackHosts?: string[] | null;
+  /**
+   * The OpenKey host the sign-in uses (default `https://openkey.so`). A biometrics grant is accepted, and the
+   * biometrics client calls its `invokeUrl`, only on this host's API origin (`https://api.openkey.so` by default).
+   */
+  openKeyHost?: string;
   /** Registry routing is always v2-first and fail-closed. */
   registryPolicy?: RegistryPolicy;
   /** `fail-closed` only: host for owners with no registry record. Default https://node.tinycloud.xyz; `null` refuses them with `NodeNotFoundError`. */
@@ -2441,6 +2447,7 @@ export class TinyCloudNode {
       tinycloudHosts: this.explicitHost ? [this.explicitHost] : undefined,
       tinycloudRegistryUrl: config.tinycloudRegistryUrl,
       tinycloudFallbackHosts: config.tinycloudFallbackHosts,
+      ...(config.openKeyHost === undefined ? {} : { openKeyHost: config.openKeyHost }),
       ...this.registryPolicyConfig(),
       autoDiscoverLocalNode: config.autoDiscoverLocalNode,
       localNodeUrl: config.localNodeUrl,
@@ -3316,7 +3323,12 @@ export class TinyCloudNode {
     if (held === undefined || held.status !== "granted") {
       throw new Error("No biometrics grant. Ask for `biometrics` in the manifest and sign in with OpenKey.");
     }
-    return createBiometricsClient({ grant: held, session, invoke: this.wasmBindings.invoke });
+    return createBiometricsClient({
+      grant: held,
+      session,
+      invoke: this.wasmBindings.invoke,
+      invokeOrigin: openKeyBiometricsInvokeOrigin(this.config.openKeyHost),
+    });
   }
 
   /**

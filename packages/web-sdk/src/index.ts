@@ -525,6 +525,7 @@ export {
   BiometricsRequestError,
   createBiometricsClient,
   encodeFloat32Base64,
+  openKeyBiometricsInvokeOrigin,
   parseBiometricsGrantResult,
   validateManifestBiometrics,
   type BiometricsClient,

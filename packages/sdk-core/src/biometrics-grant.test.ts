@@ -6,6 +6,7 @@ import {
   BiometricsRequestError,
   createBiometricsClient,
   encodeFloat32Base64,
+  openKeyBiometricsInvokeOrigin,
   parseBiometricsGrantResult,
   parseBiometricsInvokeUrl,
   splitManifestBiometrics,
@@ -67,6 +68,25 @@ describe("validateManifestBiometrics", () => {
       expect(() => validateManifestBiometrics(value)).toThrow(message);
     });
   }
+
+  const controls = ["\u0000", "\u0007", "\u007f", "\u00ad", "\u200b", "\u200e", "\u200f", "\u202a", "\u202e", "\u2066", "\u2069", "\u2028", "\u2029", "\ufeff", "\n", "\t"];
+  for (const field of ["purpose", "retention", "legalEntity"] as const) {
+    test(`refuses control and format characters in ${field}`, () => {
+      for (const char of controls) {
+        const value = { ...GOOD, [field]: `Acme${char}Inc` };
+        expect(() => validateManifestBiometrics(value)).toThrow(`${field} must not contain control or format characters`);
+      }
+      // Leading or trailing ones are refused too, not trimmed away.
+      expect(() => validateManifestBiometrics({ ...GOOD, [field]: "\u202eAcme" })).toThrow("control or format");
+      expect(() => validateManifestBiometrics({ ...GOOD, [field]: "Acme\ufeff" })).toThrow("control or format");
+    });
+  }
+
+  test("ordinary non-ASCII text is accepted", () => {
+    expect(validateManifestBiometrics({ ...GOOD, purpose: "Vérifier votre voix — 確認", legalEntity: "Ünïcode GmbH" }).purpose).toBe(
+      "Vérifier votre voix — 確認",
+    );
+  });
 
   test("text at the limits is accepted", () => {
     expect(validateManifestBiometrics({ ...GOOD, purpose: "x".repeat(280), legalEntity: "y".repeat(200) }).purpose).toHaveLength(280);
@@ -196,6 +216,13 @@ describe("parseBiometricsGrantResult", () => {
     });
   }
 
+  test("with invokeOrigin, refuses a grant whose invokeUrl is on another origin", () => {
+    expect(parseBiometricsGrantResult(GRANT, { invokeOrigin: "https://bio.example" })).toEqual(GRANT);
+    for (const origin of ["https://api.openkey.so", "https://bio.example:8443", "http://bio.example"]) {
+      expect(() => parseBiometricsGrantResult(GRANT, { invokeOrigin: origin })).toThrow("invokeUrl must be on");
+    }
+  });
+
   test("refuses a grant for another address", () => {
     expect(() => parseBiometricsGrantResult(GRANT, { address: "0x0000000000000000000000000000000000000001" })).toThrow();
   });
@@ -213,6 +240,16 @@ describe("parseBiometricsInvokeUrl", () => {
   });
 });
 
+describe("openKeyBiometricsInvokeOrigin", () => {
+  test("is the API origin of the OpenKey host", () => {
+    expect(openKeyBiometricsInvokeOrigin()).toBe("https://api.openkey.so");
+    expect(openKeyBiometricsInvokeOrigin("https://openkey.so/")).toBe("https://api.openkey.so");
+    expect(openKeyBiometricsInvokeOrigin("https://staging.openkey.so")).toBe("https://api.staging.openkey.so");
+    expect(openKeyBiometricsInvokeOrigin("http://localhost:5173")).toBe("http://localhost:5173");
+    expect(() => openKeyBiometricsInvokeOrigin("not a url")).toThrow();
+  });
+});
+
 describe("encodeFloat32Base64", () => {
   test("encodes little-endian float32", () => {
     const values = new Float32Array([1, -2.5, 0.125]);
@@ -223,11 +260,12 @@ describe("encodeFloat32Base64", () => {
 });
 
 describe("createBiometricsClient", () => {
-  function harness(grant: BiometricsGrant, reply: (op: string) => Response) {
+  function harness(grant: BiometricsGrant, reply: (op: string) => Response, invokeOrigin: string | null = new URL(grant.invokeUrl).origin) {
     const invokes: unknown[][] = [];
     const fetches: Array<{ url: string; init: RequestInit }> = [];
     const client = createBiometricsClient({
       grant,
+      ...(invokeOrigin === null ? {} : { invokeOrigin }),
       session: {
         jwk: { kty: "OKP" },
         verificationMethod: "did:key:z6Mk#z6Mk",
@@ -254,12 +292,17 @@ describe("createBiometricsClient", () => {
     const body = JSON.stringify({ embedding_fp32_b64: encodeFloat32Base64(embedding), dim: 2, model_id: "m1" });
     expect(fetches).toEqual([{
       url: "https://bio.example/v1/voiceprint/match",
-      init: { method: "POST", headers: { "Content-Type": "application/json", Authorization: "header.payload.signature" }, body },
+      init: { method: "POST", headers: { "Content-Type": "application/json", Authorization: "header.payload.signature" }, body, redirect: "error" },
     }]);
     const [session, service, path, action, facts] = invokes[0]!;
     expect(session).toMatchObject({ spaceId: GRANT.spaceId, delegationCid: GRANT.delegationCid, delegationHeader: { Authorization: "session" } });
     expect([service, path, action]).toEqual(["biometrics.voiceprint", "biometrics/voiceprint/v1", "tinycloud.biometrics.voiceprint/match"]);
-    expect(facts).toEqual([{ method: "POST", path: "/v1/voiceprint/match", bodySha256: createHash("sha256").update(body).digest("hex") }]);
+    expect(facts).toEqual([{
+      method: "POST",
+      path: "/v1/voiceprint/match",
+      bodySha256: createHash("sha256").update(body).digest("hex"),
+      audience: "https://bio.example",
+    }]);
   });
 
   test("status and revoke post {} under the first granted action; enroll posts {template}", async () => {
@@ -301,6 +344,26 @@ describe("createBiometricsClient", () => {
   test("an unexpected 2xx body is an invalid_response error", async () => {
     const { client } = harness(GRANT, () => Response.json({ match: "yes" }));
     await expect(client.match({ embedding_fp32_b64: "AAAAAA==", dim: 1, model_id: "m" })).rejects.toMatchObject({ code: "invalid_response" });
+  });
+
+  test("every call refuses redirects", async () => {
+    const grant = { ...GRANT, actions: ["enroll", "match"] } as BiometricsGrant;
+    const { client, fetches } = harness(grant, (op) =>
+      Response.json({ status: { enrolled: true, live: true }, revoke: { revoked: true }, enroll: { enrolled: true }, match: { match: true } }[op]),
+    );
+    await client.status();
+    await client.revoke();
+    await client.match({ embedding_fp32_b64: "AAAAAA==", dim: 1, model_id: "m" });
+    await client.enroll({ embedding_fp32_b64: "AAAAAA==", dim: 1, model_id: "m" } as never);
+    expect(fetches.map((f) => f.init.redirect)).toEqual(["error", "error", "error", "error"]);
+  });
+
+  test("the invokeUrl must be on the OpenKey origin", () => {
+    // Default: the default OpenKey host's API origin.
+    expect(() => harness(GRANT, () => Response.json({}), null)).toThrow("invokeUrl must be on https://api.openkey.so");
+    const openKeyGrant = { ...GRANT, invokeUrl: "https://api.openkey.so/api/biometrics/invoke" };
+    expect(() => harness(openKeyGrant, () => Response.json({}), null)).not.toThrow();
+    expect(() => harness(GRANT, () => Response.json({}), "https://other.example")).toThrow("invokeUrl must be on https://other.example");
   });
 
   test("refuses a non-https invokeUrl", () => {

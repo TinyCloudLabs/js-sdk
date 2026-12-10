@@ -78,7 +78,13 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
+/** Control and format characters (bidi overrides and isolates, zero-width, BOM, soft hyphen) and line/paragraph separators. */
+const CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
+
 function boundedText(value: unknown, field: string, max: number): string {
+  if (typeof value === "string" && CONTROL_OR_FORMAT_RE.test(value)) {
+    throw new BiometricsGrantValidationError(`${field} must not contain control or format characters`);
+  }
   const text = typeof value === "string" ? value.trim() : "";
   if (text.length < 1 || text.length > max) {
     throw new BiometricsGrantValidationError(`${field} must be a string of 1 to ${max} characters after trimming`);
@@ -249,8 +255,29 @@ const BIOMETRICS_SPACE_ID_RE = /^tinycloud:pkh:eip155:\d+:(0x[0-9a-fA-F]{40}):bi
 const CID_RE = /^[a-z0-9]+$/i;
 const LOCALHOST_NAMES: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
-/** Parse a biometrics invoke base URL: https, or http on localhost; no credentials, query or fragment. */
-export function parseBiometricsInvokeUrl(value: string): URL {
+/** OpenKey's default host, the one `@openkey/sdk` uses when no `host` is configured. */
+export const BIOMETRICS_DEFAULT_OPENKEY_HOST = "https://openkey.so";
+
+/**
+ * The origin of the OpenKey API that serves the biometrics invoke endpoints, for an OpenKey host.
+ * Mirrors `@openkey/sdk`: `https://openkey.so` gives `https://api.openkey.so`; a localhost host is used as is.
+ */
+export function openKeyBiometricsInvokeOrigin(openKeyHost: string = BIOMETRICS_DEFAULT_OPENKEY_HOST): string {
+  let url: URL;
+  try {
+    url = new URL(openKeyHost);
+  } catch {
+    throw new BiometricsGrantValidationError("OpenKey host is not a valid URL");
+  }
+  if (!LOCALHOST_NAMES.has(url.hostname)) url.hostname = `api.${url.hostname}`;
+  return url.origin;
+}
+
+/**
+ * Parse a biometrics invoke base URL: https, or http on localhost; no credentials, query or fragment.
+ * With `expectedOrigin`, the URL must be on that origin.
+ */
+export function parseBiometricsInvokeUrl(value: string, expectedOrigin?: string): URL {
   let url: URL;
   try {
     url = new URL(value);
@@ -264,6 +291,9 @@ export function parseBiometricsInvokeUrl(value: string): URL {
   if (url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "") {
     throw new BiometricsGrantValidationError("invokeUrl must not contain credentials, a query or a fragment");
   }
+  if (expectedOrigin !== undefined && url.origin !== new URL(expectedOrigin).origin) {
+    throw new BiometricsGrantValidationError(`invokeUrl must be on ${new URL(expectedOrigin).origin}`);
+  }
   return url;
 }
 
@@ -275,7 +305,7 @@ export function parseBiometricsInvokeUrl(value: string): URL {
  */
 export function parseBiometricsGrantResult(
   value: unknown,
-  expected?: { address?: string; actions?: readonly BiometricsGrantAction[] },
+  expected?: { address?: string; actions?: readonly BiometricsGrantAction[]; invokeOrigin?: string },
 ): BiometricsGrantResultV1 {
   if (!isPlainObject(value)) throw new BiometricsGrantValidationError("biometrics result must be an object");
   if (value.status === "declined") return { status: "declined" };
@@ -321,7 +351,7 @@ export function parseBiometricsGrantResult(
     throw new BiometricsGrantValidationError("biometrics result has an action that was not requested");
   }
   const invokeUrl = str("invokeUrl");
-  parseBiometricsInvokeUrl(invokeUrl);
+  parseBiometricsInvokeUrl(invokeUrl, expected?.invokeOrigin);
   const storageHost = value.storageHost ?? null;
   if (storageHost !== null && (typeof storageHost !== "string" || storageHost.length === 0 || storageHost.length > 2048)) {
     throw new BiometricsGrantValidationError("biometrics result storageHost must be a non-empty string or null");
@@ -392,6 +422,11 @@ export interface BiometricsClientOptions {
   session: Pick<ServiceSession, "jwk" | "verificationMethod" | "delegationHeader"> & Partial<ServiceSession>;
   /** The TinyCloud wasm `invoke`. */
   invoke: InvokeFunction;
+  /**
+   * The origin the grant's `invokeUrl` must be on: the OpenKey API the grant came from.
+   * Default {@link openKeyBiometricsInvokeOrigin}() (`https://api.openkey.so`).
+   */
+  invokeOrigin?: string;
   fetch?: typeof fetch;
 }
 
@@ -439,12 +474,12 @@ function authorizationOf(headers: ServiceHeaders): string {
  * Client for OpenKey's biometrics API. Each call POSTs JSON to
  * `${grant.invokeUrl}/<op>` with `Authorization: <UCAN>` from the wasm
  * `invoke`, signed by the session key under the grant's delegation. The
- * invocation's facts carry the method, the request path and the SHA-256 of
- * the exact body bytes.
+ * invocation's facts carry the method, the request path, the SHA-256 of
+ * the exact body bytes and the API origin (`audience`). Redirects are refused.
  */
 export function createBiometricsClient(options: BiometricsClientOptions): BiometricsClient {
   const { grant, invoke } = options;
-  const base = parseBiometricsInvokeUrl(grant.invokeUrl);
+  const base = parseBiometricsInvokeUrl(grant.invokeUrl, options.invokeOrigin ?? openKeyBiometricsInvokeOrigin());
   const basePath = base.pathname.replace(/\/+$/, "");
   const session: ServiceSession = {
     jwk: options.session.jwk,
@@ -465,6 +500,8 @@ export function createBiometricsClient(options: BiometricsClientOptions): Biomet
       method: "POST",
       path: url.pathname,
       bodySha256: bytesToHex(sha256(new TextEncoder().encode(text))),
+      // The API that serves the call; the invocation's own audience is the session key.
+      audience: url.origin,
     }];
     const authorization = authorizationOf(
       invoke(session, BIOMETRICS_INVOKE_SERVICE, BIOMETRICS_INVOKE_PATH, `tinycloud.biometrics.voiceprint/${action}`, facts),
@@ -474,6 +511,7 @@ export function createBiometricsClient(options: BiometricsClientOptions): Biomet
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: authorization },
       body: text,
+      redirect: "error",
     });
     let json: unknown;
     try {

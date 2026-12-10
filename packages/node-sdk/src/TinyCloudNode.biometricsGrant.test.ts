@@ -15,7 +15,7 @@ import { richResultFor } from "./test-support/openkey-result";
 import { unregisteredLocationRegistryResponse } from "./test-support/unregistered-location-registry";
 
 const REGISTRY_ORIGIN = "https://registry.biometrics-grant.test";
-const INVOKE_URL = "https://biometrics.test/v1/voiceprint";
+const INVOKE_URL = "https://api.openkey.so/api/biometrics/invoke";
 const PRIVATE_KEY = "4f3edf983ac636a65a842ce7c78d9aa706d3b113bce036f4d9c5c1b5605dce6f";
 
 interface BioCall { url: string; init: RequestInit }
@@ -69,7 +69,7 @@ function manifest(withBiometrics: boolean): Manifest {
   };
 }
 
-function makeNode(withBiometrics = true) {
+function makeNode(withBiometrics = true, openKeyHost?: string) {
   const signer = new PrivateKeySigner(PRIVATE_KEY);
   const node = new TinyCloudNode({
     tinycloudRegistryUrl: REGISTRY_ORIGIN,
@@ -80,6 +80,7 @@ function makeNode(withBiometrics = true) {
     autoBootstrapAccount: false,
     includeAccountRegistryPermissions: false,
     manifest: manifest(withBiometrics),
+    ...(openKeyHost === undefined ? {} : { openKeyHost }),
   } as ConstructorParameters<typeof TinyCloudNode>[0]);
   return { node, signer };
 }
@@ -205,7 +206,9 @@ describe("the grant", () => {
     expect(JSON.stringify(payload.att)).toContain(`${grant!.spaceId}/biometrics.voiceprint/biometrics/voiceprint/v1`);
     expect(JSON.stringify(payload.att)).toContain("tinycloud.biometrics.voiceprint/match");
     expect(JSON.stringify(payload.fct)).toContain(createHash("sha256").update(body).digest("hex"));
-    expect(JSON.stringify(payload.fct)).toContain('"/v1/voiceprint/match"');
+    expect(JSON.stringify(payload.fct)).toContain('"/api/biometrics/invoke/match"');
+    expect(bioCalls[0]!.init.redirect).toBe("error");
+    expect(JSON.stringify(payload.fct)).toContain('"audience":"https://api.openkey.so"');
   });
 
   test("status and revoke sign with the first granted action; enroll uses enroll", async () => {
@@ -252,6 +255,28 @@ describe("the grant", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  test("a grant on another origin than the OpenKey API is dropped", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { node, signer } = makeNode();
+      await signIn(node, signer, async () => ({ ...(await grantFor(signer, "bafkreiawgyo2atuc7bupibampytyggb6ewzopynbsrgrwxjs7ic4shd7nu")), invokeUrl: "https://elsewhere.test/invoke" }));
+      expect(node.session).toBeDefined();
+      expect(node.biometricsGrant).toBeUndefined();
+      expect(String(warn.mock.calls[0]?.[0])).toContain("invokeUrl must be on https://api.openkey.so");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("openKeyHost moves the accepted origin, for the grant and the client", async () => {
+    const { node, signer } = makeNode(true, "http://localhost:5173");
+    const grant = { ...(await grantFor(signer, "bafkreiawgyo2atuc7bupibampytyggb6ewzopynbsrgrwxjs7ic4shd7nu")), invokeUrl: "http://localhost:5173/api/biometrics/invoke" };
+    await signIn(node, signer, async () => grant);
+    expect(node.biometricsGrant?.invokeUrl).toBe(grant.invokeUrl);
+    // A grant passed in for another origin is refused by the client.
+    expect(() => node.biometrics({ ...grant, invokeUrl: INVOKE_URL } as never)).toThrow("invokeUrl must be on http://localhost:5173");
   });
 
   test("a grant is ignored when the manifest did not ask for biometrics", async () => {

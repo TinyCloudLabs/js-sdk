@@ -81,6 +81,7 @@ import {
   ENCRYPTION,
   publicJwk,
   parseBiometricsGrantResult,
+  openKeyBiometricsInvokeOrigin,
   type BiometricsGrant,
   type CapabilityPresentationEnvelopeV1,
   endToEndNodeHost,
@@ -345,6 +346,11 @@ export interface NodeUserAuthorizationConfig {
   tinycloudRegistryUrl?: string | null;
   /** Host hints for genuine no-entry onboarding. Never used for registered or unavailable owners. */
   tinycloudFallbackHosts?: string[] | null;
+  /**
+   * The OpenKey host the sign-in uses (default `https://openkey.so`). A biometrics grant is accepted, and the
+   * biometrics client calls its `invokeUrl`, only on this host's API origin (`https://api.openkey.so` by default).
+   */
+  openKeyHost?: string;
   /** Registry routing is always v2-first and fail-closed. */
   registryPolicy?: RegistryPolicy;
   /**
@@ -515,6 +521,8 @@ export class NodeUserAuthorization implements IUserAuthorization {
   private registryNoEntryHosts: readonly string[];
   private readonly tinycloudRegistryUrl?: string | null;
   private readonly tinycloudFallbackHosts?: string[] | null;
+  /** The API origin a biometrics grant's `invokeUrl` must be on. */
+  readonly biometricsInvokeOrigin: string;
   private readonly newUserHost?: string | null;
   private readonly registryChainId?: number;
   private readonly registrySequenceStore: RegistrySequenceStore;
@@ -613,6 +621,7 @@ export class NodeUserAuthorization implements IUserAuthorization {
     this.tinycloudHosts = config.tinycloudHosts;
     this.registryNoEntryHosts = config.registryNoEntryHosts ?? config.tinycloudHosts ?? [];
     this.tinycloudRegistryUrl = config.tinycloudRegistryUrl;
+    this.biometricsInvokeOrigin = openKeyBiometricsInvokeOrigin(config.openKeyHost);
     this.sessionHosts = config.sessionHosts ?? new SessionHosts();
     this.sessionHosts.onAdd = () => this.saveSessionHosts();
     this.tinycloudFallbackHosts = config.tinycloudFallbackHosts;
@@ -2912,7 +2921,11 @@ export class NodeUserAuthorization implements IUserAuthorization {
     const session = this._tinyCloudSession;
     if (request.biometrics === undefined || value === undefined || session === undefined) return;
     try {
-      const parsed = parseBiometricsGrantResult(value, { address, actions: request.biometrics.actions });
+      const parsed = parseBiometricsGrantResult(value, {
+        address,
+        actions: request.biometrics.actions,
+        invokeOrigin: this.biometricsInvokeOrigin,
+      });
       if (parsed.status === "granted") this._biometricsGrant = { grant: parsed, session };
     } catch (error) {
       console.warn(
