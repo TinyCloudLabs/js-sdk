@@ -137,8 +137,8 @@ export interface WebhookRegistrar {
 
 /**
  * Register one webhook. A node without header support ignores the field and registers a webhook that would call
- * the receiver unauthenticated, failing silently, so the node must confirm every header name back or the
- * webhook is withdrawn.
+ * the receiver unauthenticated, failing silently. If the node does not confirm every header name,
+ * attempt to withdraw the webhook and report whether removal succeeded.
  */
 export async function registerWebhookChecked(
   hooks: WebhookRegistrar, webhook: HookWebhookRegistration,
@@ -148,10 +148,13 @@ export async function registerWebhookChecked(
   if (!result.ok) throw cliErrorFromService(result.error);
   const stored = (result.data.headerNames ?? []).map((name) => name.toLowerCase());
   if (sent.some((name) => !stored.includes(name.toLowerCase()))) {
-    await hooks.unregister(result.data.id, {
+    const withdrawal = await hooks.unregister(result.data.id, {
       target: { space: webhook.space, service: webhook.service, ...(webhook.pathPrefix === undefined ? {} : { pathPrefix: webhook.pathPrefix }) },
     });
-    throw new Error("The node did not store the webhook headers (it may predate webhook headers); the webhook was removed");
+    const outcome = withdrawal.ok
+      ? "the webhook was removed"
+      : `could not remove webhook ${result.data.id}; it may still be registered`;
+    throw new Error(`The node did not store the webhook headers (it may predate webhook headers); ${outcome}`);
   }
   return result.data;
 }

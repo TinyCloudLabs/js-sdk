@@ -39,8 +39,8 @@ const RESERVED_HEADERS: Readonly<Record<string, true>> = {
 const RESERVED_PREFIXES = ["x-tinycloud-", "x-forwarded-", "proxy-", "sec-"] as const;
 
 const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
-/** Visible ASCII, space and tab: no CR, LF, NUL or other controls, no non-ASCII. */
-const FIELD_VALUE = /^[\t\x20-\x7e]+$/;
+/** Printable ASCII only: space through tilde. */
+const FIELD_VALUE = /^[\x20-\x7e]+$/;
 
 export function isReservedWebhookHeader(name: string): boolean {
   const lower = name.toLowerCase();
