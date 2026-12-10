@@ -595,6 +595,7 @@ export {
   VaultHeaders,
   VaultPublicSpaceKVActions,
   createVaultCrypto,
+  jsVaultFunctions,
   type IDataVaultService,
   type VaultCrypto,
   type WasmVaultFunctions,

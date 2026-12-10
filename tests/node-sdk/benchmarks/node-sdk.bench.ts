@@ -3,15 +3,12 @@ import { execFileSync } from "node:child_process";
 import { cpus, totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { TinyCloudNode, ownerFullAccess } from "@tinycloud/node-sdk";
-import {
-  vault_decrypt,
-  vault_encrypt,
-  vault_random_bytes,
-} from "@tinycloud/node-sdk-wasm";
-import type { TelemetrySpanEvent } from "@tinycloud/sdk-services";
+import { jsVaultFunctions, type TelemetrySpanEvent } from "@tinycloud/sdk-services";
 import { checkServerHealth, SERVER_URL, TEST_KEY } from "../setup";
 import { writeDashboard } from "./dashboard";
 import { createTimedFetch, type HttpTimingSample } from "./request-timing";
+
+const { vault_decrypt, vault_encrypt, vault_random_bytes } = jsVaultFunctions;
 
 type BenchmarkSource = "http" | "manual" | "telemetry";
 

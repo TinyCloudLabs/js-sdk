@@ -413,6 +413,7 @@ export {
   VaultHeaders,
   VaultPublicSpaceKVActions,
   createVaultCrypto,
+  jsVaultFunctions,
 } from "./vault";
 export type {
   IDataVaultService,
