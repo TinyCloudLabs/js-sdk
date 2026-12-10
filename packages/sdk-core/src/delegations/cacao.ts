@@ -1,7 +1,7 @@
 import { blake3 } from "@noble/hashes/blake3";
 import { CID } from "multiformats/cid";
 import { create as createDigest } from "multiformats/hashes/digest";
-import { SiweMessage } from "siwe";
+import { SiweMessage } from "../siwe";
 import { bytesToHex } from "../evm";
 import { decodeBase64Url } from "../credentials/digest";
 import { verifyEip191MessageSignature } from "../identity";

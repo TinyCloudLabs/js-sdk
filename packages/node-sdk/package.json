@@ -139,18 +139,18 @@
     "test:integration": "echo 'Integration tests live in tests/node-sdk workspace'"
   },
   "dependencies": {
+    "@noble/curves": "^1.9.7",
     "@noble/hashes": "1.8.0",
     "@tinycloud/share-sdk": "1.8.0",
     "@tinycloud/share-envelope": "1.7.0",
     "@tinycloud/replica": "0.4.14",
     "@tinycloud/sdk-services": "3.23.0",
     "@tinycloud/sdk-core": "3.23.0",
-    "@tinycloud/node-sdk-wasm": "1.8.0",
-    "siwe": "^3.0.0"
+    "@tinycloud/node-sdk-wasm": "1.8.0"
   },
   "devDependencies": {
-    "@noble/curves": "^1.9.7",
     "@types/node": "^20",
+    "siwe": "^3.0.0",
     "tsup": "^8.0.0",
     "typescript": "^5.9.3"
   },

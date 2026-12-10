@@ -25,6 +25,7 @@ export {
   validateClientSession,
   SiweMessage,
 } from "./client-types";
+export { generateNonce } from "./siwe";
 
 // Notification handler
 export {

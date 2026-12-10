@@ -12,7 +12,7 @@
  * any reuse of an installed grant (the adapter marks every grant's
  * `unconstrained` flag; the controller enforces it on reuse).
  */
-import { SiweMessage } from "siwe";
+import { SiweMessage } from "@tinycloud/sdk-core";
 
 import {
   actionContains,

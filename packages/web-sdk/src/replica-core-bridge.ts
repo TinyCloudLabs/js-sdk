@@ -9,4 +9,5 @@ export {
   __replicaParseSpaceUri as parseSpaceUri,
   __replicaPkhDid as pkhDid,
   __replicaPrincipalDid as principalDid,
+  __replicaSiweMessage as SiweMessage,
 } from "./index";

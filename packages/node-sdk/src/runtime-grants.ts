@@ -24,7 +24,7 @@ import type {
   verifyEip191MessageSignature,
 } from "@tinycloud/sdk-core";
 import type { PartialNodeWriteError, ResourceNotRoutedError } from "@tinycloud/sdk-services";
-import type { SiweMessage } from "siwe";
+import type { SiweMessage } from "@tinycloud/sdk-core";
 import type { isSecretKeyEntry, resolveExpiryMs, secretKeyGrantExpiryMs, wholeSecondExpiry } from "./delegateToHelpers";
 import type { MissingSpacesError, PortableDelegation } from "./delegation";
 import type { RuntimePermissionGrantOptions } from "./TinyCloudNode";
