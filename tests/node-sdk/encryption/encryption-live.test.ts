@@ -11,17 +11,18 @@ import {
   type EncryptionCrypto,
   type NetworkDescriptor,
 } from "@tinycloud/node-sdk";
-import {
-  computeCid,
-  invokeAny,
+import { computeCid, invokeAny } from "@tinycloud/node-sdk-wasm";
+import { jsVaultFunctions } from "@tinycloud/sdk-services";
+import { checkServerHealth, SERVER_URL, TEST_KEY } from "../setup";
+
+const {
   vault_decrypt,
   vault_encrypt,
   vault_random_bytes,
   vault_sha256,
   vault_x25519_dh,
   vault_x25519_from_seed,
-} from "@tinycloud/node-sdk-wasm";
-import { checkServerHealth, SERVER_URL, TEST_KEY } from "../setup";
+} = jsVaultFunctions;
 
 type Canonicalizable = Parameters<typeof canonicalizeEncryptionJson>[0];
 

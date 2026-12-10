@@ -28,18 +28,12 @@ import {
   protocolVersion,
   TCWSessionManager,
   initPanicHook,
-  vault_encrypt,
-  vault_decrypt,
-  vault_derive_key,
-  vault_x25519_from_seed,
-  vault_x25519_dh,
-  vault_random_bytes,
-  vault_sha256,
 } from "@tinycloud/node-sdk-wasm";
-import type {
-  IWasmBindings,
-  ISessionManager,
-  PersistedSessionProof,
+import {
+  jsVaultFunctions,
+  type IWasmBindings,
+  type ISessionManager,
+  type PersistedSessionProof,
 } from "@tinycloud/sdk-core";
 
 /**
@@ -86,14 +80,14 @@ export class NodeWasmBindings implements IWasmBindings {
   siweToDelegationHeaders = siweToDelegationHeaders;
   protocolVersion = protocolVersion;
 
-  // Vault crypto
-  vault_encrypt = vault_encrypt;
-  vault_decrypt = vault_decrypt;
-  vault_derive_key = vault_derive_key;
-  vault_x25519_from_seed = vault_x25519_from_seed;
-  vault_x25519_dh = vault_x25519_dh;
-  vault_random_bytes = vault_random_bytes;
-  vault_sha256 = vault_sha256;
+  // Vault crypto: JS (`@noble/*`), not the WASM `vault_*` exports.
+  vault_encrypt = jsVaultFunctions.vault_encrypt;
+  vault_decrypt = jsVaultFunctions.vault_decrypt;
+  vault_derive_key = jsVaultFunctions.vault_derive_key;
+  vault_x25519_from_seed = jsVaultFunctions.vault_x25519_from_seed;
+  vault_x25519_dh = jsVaultFunctions.vault_x25519_dh;
+  vault_random_bytes = jsVaultFunctions.vault_random_bytes;
+  vault_sha256 = jsVaultFunctions.vault_sha256;
 
   createSessionManager(): ISessionManager {
     return new TCWSessionManager();
