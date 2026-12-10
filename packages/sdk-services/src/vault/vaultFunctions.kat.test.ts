@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { runInNewContext } from "node:vm";
 import vectors from "./vault-kat-vectors.json";
 import { createVaultCrypto } from "./createVaultCrypto";
 import { jsVaultFunctions } from "./vaultFunctions";
@@ -26,5 +27,16 @@ describe("JS vault primitives match the tinycloud-sdk-wasm vault_* outputs", () 
     expect(
       bytesToHex(crypto.deriveKey(hexToBytes(t.signature), hexToBytes(t.salt), hexToBytes(t.info)))
     ).toBe(t.key);
+  });
+});
+
+describe("vault byte inputs", () => {
+  test("a Uint8Array from another JS context is accepted, a plain array is not", () => {
+    const foreign = runInNewContext("new Uint8Array([1, 2, 3])") as Uint8Array;
+    expect(foreign instanceof Uint8Array).toBe(false);
+    expect(bytesToHex(jsVaultFunctions.vault_sha256(foreign))).toBe(
+      bytesToHex(jsVaultFunctions.vault_sha256(new Uint8Array([1, 2, 3]))),
+    );
+    expect(() => jsVaultFunctions.vault_sha256([1, 2, 3] as unknown as Uint8Array)).toThrow("must be a Uint8Array");
   });
 });
