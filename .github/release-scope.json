@@ -10,19 +10,12 @@
     "@tinycloud/web-sdk"
   ],
   "baselines": {
-    "@tinycloud/sdk-services": "3.22.0",
-    "@tinycloud/sdk-core": "3.22.0",
-    "@tinycloud/node-sdk": "3.22.0",
-    "@tinycloud/replica": "0.4.13",
-    "@tinycloud/bootstrap": "2.10.0",
-    "@tinycloud/web-sdk": "3.21.0"
-  },
-  "expect": {
     "@tinycloud/sdk-services": "3.23.0",
     "@tinycloud/sdk-core": "3.23.0",
     "@tinycloud/node-sdk": "3.23.0",
     "@tinycloud/replica": "0.4.14",
     "@tinycloud/bootstrap": "2.11.0",
     "@tinycloud/web-sdk": "3.23.0"
-  }
+  },
+  "expect": {}
 }

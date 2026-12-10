@@ -1,7 +1,0 @@
----
-"@tinycloud/sdk-core": minor
----
-
-Add biometric consent-link helpers. `buildBiometricMatchCapabilities(ownerAddress, chainId, options?)` builds match-only capability requests on `biometricsSpaceId(ownerAddress, chainId)` (default `tinycloud.biometrics.voiceprint/match`). It accepts only `BIOMETRICS_MATCH_ONLY_ACTIONS` and refuses raw KV and decrypt actions (`tinycloud.kv/get`, `list`, `put`, `del`, `tinycloud.encryption/decrypt`). Scope presets `this_meeting` (24h), `recurring_calls` (90d) and `annual_max` (365d) are exported as `BIOMETRIC_CONSENT_SCOPE_PRESETS`. A custom `durationSeconds` must be in `(0, 365 days]`. `createBiometricConsentLinkRequest(options)` builds the hosted OpenKey consent-link payload, and the `/a/<id>` URL when `openKeyBaseUrl` and `linkId` are given. The payload carries the requester DID, name and legal entity, the purpose (`voiceprint_peer_match` | `voiceprint_app_match`), the duration, an optional meeting ID and group name, the processing surface (`attested_tee` | `on_device`), and optional HTTPS callback and webhook URLs; plain HTTP is accepted only for localhost with `allowInsecureLocalhost`. `displayNameOnly`, `noAppInstall` and `biometricOnly` are always `true`. `parseBiometricConsentLinkCallback(input, options?)` validates the returned delegation callback. It refuses unknown fields and any template, embedding or audio field, and checks that `expiresAt` is in the future and within the requested duration.
-
-Details: TC-4610
