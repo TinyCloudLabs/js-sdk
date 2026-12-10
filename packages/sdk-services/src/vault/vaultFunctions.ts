@@ -46,7 +46,11 @@ export interface VaultX25519KeyPair {
 const NOBLE_X25519_ZERO_RESULT = "invalid private or public key received";
 
 function requireBytes(value: unknown, name: string): asserts value is Uint8Array {
-  if (!(value instanceof Uint8Array)) {
+  // Same rule as noble's `abytes`: also accepts a Uint8Array from another JS context.
+  if (
+    !(value instanceof Uint8Array) &&
+    !(ArrayBuffer.isView(value) && value.constructor?.name === "Uint8Array")
+  ) {
     throw new Error(`${name} must be a Uint8Array`);
   }
 }
