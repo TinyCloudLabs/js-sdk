@@ -9,6 +9,7 @@
  */
 import { ParsedMessage, parseIntegerNumber } from "@spruceid/siwe-parser";
 import { keccak_256 } from "@noble/hashes/sha3";
+import { secp256k1 } from "@noble/curves/secp256k1";
 import { bytesToHex, recoverMessageAddress, type Hex } from "./evm";
 
 const NONCE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
@@ -103,6 +104,21 @@ function eip191Hash(message: string): Uint8Array {
   bytes.set(prefix);
   bytes.set(body, prefix.length);
   return keccak_256(bytes);
+}
+
+const HALF_CURVE_ORDER = secp256k1.CURVE.n >> 1n;
+
+/**
+ * True when the signature's s value is above n/2 (non-canonical form). Applies to 65-byte
+ * signatures and to EIP-2098 64-byte signatures (s taken without its yParity bit).
+ */
+function hasHighS(signature: string): boolean {
+  const sig = signature.startsWith("0x") ? signature.slice(2) : signature;
+  if (!/^[0-9a-fA-F]*$/.test(sig)) return false;
+  if (sig.length !== 130 && sig.length !== 128) return false;
+  let s = BigInt(`0x${sig.slice(64, 128)}`);
+  if (sig.length === 128) s &= (1n << 255n) - 1n;
+  return s > HALF_CURVE_ORDER;
 }
 
 /** `isValidSignature(bytes32,bytes)` on the message address, as `siwe` does with an ethers Contract. */
@@ -279,7 +295,11 @@ export class SiweMessage {
         fail({ success: false, data: this, error: e as SiweError });
         return;
       }
-      void recoverMessageAddress({ message, signature: signature as Hex })
+      // Only canonical (low-s) signatures count for the EOA check.
+      const recovered: Promise<Hex | undefined> = hasHighS(signature)
+        ? Promise.resolve(undefined)
+        : recoverMessageAddress({ message, signature: signature as Hex });
+      void recovered
         .catch((e: unknown) => {
           console.error(e);
           return undefined;
