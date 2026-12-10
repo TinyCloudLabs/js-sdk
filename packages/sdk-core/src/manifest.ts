@@ -19,6 +19,11 @@ import ms from "ms";
 import { ACCOUNT_MANIFEST_PERMISSIONS } from "@tinycloud/bootstrap";
 import { isReservedSecretSpaceKeyPath, resolveSecretPath, SECRET_NAME_RE, parseNetworkId, parseSecretCatalogKey } from "@tinycloud/sdk-services";
 import { formatKeyResource, parseEncryptionResource } from "@tinycloud/sdk-services/encryption/resource";
+import {
+  splitManifestBiometrics,
+  type BiometricsGrantRequestV1,
+  type ManifestBiometrics,
+} from "./biometrics-grant";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -157,6 +162,13 @@ export interface Manifest {
   secrets?: Record<string, ManifestSecretActions>;
   /** Named keys on the app's default encryption network. */
   keys?: ManifestKeyDeclaration[];
+  /**
+   * Ask OpenKey for a voiceprint biometrics grant in the sign-in approval.
+   * Never part of the sign-in ReCap: biometric permission entries are pulled
+   * out of `permissions` and merged into `actions` here. See
+   * {@link validateManifestBiometrics}.
+   */
+  biometrics?: ManifestBiometrics;
 }
 
 /**
@@ -212,6 +224,8 @@ export interface ResolvedCapabilities {
   includePublicSpace: boolean;
   /** Delegate targets derived from manifests that declare `did`. */
   additionalDelegates: ResolvedDelegate[];
+  /** The validated biometrics grant request, when the manifest asks for one. Never in `resources`. */
+  biometrics?: BiometricsGrantRequestV1;
 }
 
 export interface ManifestRegistryRecord {
@@ -243,6 +257,8 @@ export interface ComposedManifestRequest {
   expiryMs: number;
   /** Whether to include the public-space companion behavior. */
   includePublicSpace: boolean;
+  /** The biometrics grant request sent to OpenKey beside the SIWE, when a manifest asks for one. */
+  biometrics?: BiometricsGrantRequestV1;
 }
 
 /**
@@ -890,7 +906,17 @@ export function validateManifest(input: unknown): Manifest {
     throw new ManifestValidationError("manifest.keys_app_id is invalid");
   }
   validateManifestKeys(m.keys_app_id ?? m.app_id, m.keys);
+  manifestBiometricsSplit(m);
   return m;
+}
+
+/** {@link splitManifestBiometrics} with its errors as {@link ManifestValidationError}. */
+function manifestBiometricsSplit(manifest: Manifest): ReturnType<typeof splitManifestBiometrics> {
+  try {
+    return splitManifestBiometrics(manifest);
+  } catch (error) {
+    throw new ManifestValidationError(error instanceof Error ? error.message : String(error));
+  }
 }
 
 const KEY_SEGMENT = "[a-z0-9][a-z0-9._-]{0,63}";
@@ -1136,7 +1162,9 @@ export function resolveManifest(input: Manifest, options: Pick<ComposeManifestOp
   const tier = normalizeDefaults(manifest.defaults);
 
   const defaultEntries = defaultEntriesForTier(tier);
-  const explicitEntries = manifest.permissions ?? [];
+  // Biometric entries never go into the recap; they become the grant request.
+  const { permissions: recapPermissions, biometrics } = manifestBiometricsSplit(manifest);
+  const explicitEntries = recapPermissions ?? [];
   const secretEntries = secretEntriesForManifest(manifest.secrets);
 
   // Merge order: defaults first, then explicit entries, so explicit entries
@@ -1171,6 +1199,7 @@ export function resolveManifest(input: Manifest, options: Pick<ComposeManifestOp
     expiryMs,
     includePublicSpace,
     additionalDelegates,
+    ...(biometrics === undefined ? {} : { biometrics }),
   };
 }
 
@@ -1528,6 +1557,10 @@ export function composeManifestRequest(
     options.includeAccountRegistryPermissions ?? true;
   const manifests = inputs.map(validateManifest);
   const resolved = manifests.map((manifest) => resolveManifest(manifest, options));
+  const biometricsRequests = resolved.flatMap((entry) => entry.biometrics === undefined ? [] : [entry.biometrics]);
+  if (biometricsRequests.length > 1) {
+    throw new ManifestValidationError("only one composed manifest may ask for biometrics");
+  }
   const resources = resolved.flatMap((entry) => entry.resources);
   const delegationTargets = resolved.flatMap((entry) =>
     entry.additionalDelegates.map((delegate) => ({
@@ -1576,6 +1609,7 @@ export function composeManifestRequest(
     registryRecords,
     expiryMs: Math.max(...resolved.map((entry) => entry.expiryMs)),
     includePublicSpace: resolved.some((entry) => entry.includePublicSpace),
+    ...(biometricsRequests.length === 1 ? { biometrics: biometricsRequests[0] } : {}),
   };
 }
 

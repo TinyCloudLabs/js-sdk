@@ -48,8 +48,14 @@ export const VOICEPRINT_TEMPLATE_SCHEMA_V1 =
  */
 const VOICEPRINT_MATCH = "tinycloud.biometrics.voiceprint/match" as const;
 const VOICEPRINT_EXTRACT = "tinycloud.biometrics.voiceprint/extract" as const;
+/**
+ * Write-only enrollment: the holder stores a voiceprint template. It never
+ * returns template material, so it is not a match-only action and is not in
+ * {@link BIOMETRICS_MATCH_ONLY_ACTIONS}.
+ */
+const VOICEPRINT_ENROLL = "tinycloud.biometrics.voiceprint/enroll" as const;
 
-export const BIOMETRICS = { VOICEPRINT_MATCH, VOICEPRINT_EXTRACT } as const;
+export const BIOMETRICS = { VOICEPRINT_MATCH, VOICEPRINT_EXTRACT, VOICEPRINT_ENROLL } as const;
 
 // The frozen lists below take plain bindings and literals, never property
 // reads, and are marked pure: bundlers then drop them from consumers that do
@@ -86,7 +92,7 @@ export function isBiometricsRawTemplateAction(action: string): boolean {
 // ---------------------------------------------------------------------------
 
 /** Lower bound on embedding dimension. */
-export const VOICEPRINT_MIN_DIM = 1;
+export const VOICEPRINT_MIN_DIM = 64;
 /** Upper bound on embedding dimension (bounds decode size). */
 export const VOICEPRINT_MAX_DIM = 4096;
 /** Upper bound on free-form string fields. */
