@@ -70,8 +70,13 @@ export function encryptToNetwork(
 ): EncryptToNetworkResult {
   const { alg, keyVersion } = checkEncryptInput(input);
   const symmetricKey = crypto.randomBytes(32);
-  const ciphertext = crypto.authEncrypt(symmetricKey, input.plaintext, input.aad);
-  return wrapEnvelope(crypto, input, alg, keyVersion, symmetricKey, ciphertext);
+  try {
+    const ciphertext = crypto.authEncrypt(symmetricKey, input.plaintext, input.aad);
+    return wrapEnvelope(crypto, input, alg, keyVersion, symmetricKey, ciphertext);
+  } catch (error) {
+    symmetricKey.fill(0);
+    throw error;
+  }
 }
 
 /** {@link encryptToNetwork} with the payload encrypted by `crypto.authEncryptAsync` where the host has it. */
@@ -81,8 +86,13 @@ export async function encryptToNetworkAsync(
 ): Promise<EncryptToNetworkResult> {
   const { alg, keyVersion } = checkEncryptInput(input);
   const symmetricKey = crypto.randomBytes(32);
-  const ciphertext = await sealPayload(crypto, symmetricKey, input.plaintext, input.aad);
-  return wrapEnvelope(crypto, input, alg, keyVersion, symmetricKey, ciphertext);
+  try {
+    const ciphertext = await sealPayload(crypto, symmetricKey, input.plaintext, input.aad);
+    return wrapEnvelope(crypto, input, alg, keyVersion, symmetricKey, ciphertext);
+  } catch (error) {
+    symmetricKey.fill(0);
+    throw error;
+  }
 }
 
 function checkEncryptInput(input: EncryptToNetworkInput): { alg: string; keyVersion: number } {
