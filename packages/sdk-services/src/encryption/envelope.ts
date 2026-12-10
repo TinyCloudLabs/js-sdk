@@ -85,11 +85,18 @@ export function encryptToNetwork(
   const keyVersion = input.keyVersion ?? DEFAULT_KEY_VERSION;
 
   const symmetricKey = crypto.randomBytes(32);
-  const ciphertext = crypto.authEncrypt(symmetricKey, input.plaintext, input.aad);
-  const wrapped = sealKeyV3(input.recipient, symmetricKey, {
-    purpose: "network-key", networkId: input.networkId, keyPath: input.keyPath ?? "",
-    keyVersion, metadata: input.metadata ?? {},
-  });
+  let ciphertext: Uint8Array;
+  let wrapped: Uint8Array;
+  try {
+    ciphertext = crypto.authEncrypt(symmetricKey, input.plaintext, input.aad);
+    wrapped = sealKeyV3(input.recipient, symmetricKey, {
+      purpose: "network-key", networkId: input.networkId, keyPath: input.keyPath ?? "",
+      keyVersion, metadata: input.metadata ?? {},
+    });
+  } catch (error) {
+    symmetricKey.fill(0);
+    throw error;
+  }
   const encryptedSymmetricKey = base64Encode(wrapped);
   const encryptedSymmetricKeyHash = canonicalHashHex(
     crypto.sha256,
