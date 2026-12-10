@@ -192,7 +192,7 @@ function modPow(base: bigint, exponent: bigint): bigint {
 export const jsVaultFunctions: {
   vault_encrypt(key: Uint8Array, plaintext: Uint8Array): Uint8Array;
   vault_decrypt(key: Uint8Array, blob: Uint8Array): Uint8Array;
-  vault_x25519_from_seed(seed: Uint8Array): VaultX25519KeyPair;
+  vault_x25519_from_seed(seed: Uint8Array): { publicKey: Uint8Array; privateKey: Uint8Array };
   vault_x25519_dh(privateKey: Uint8Array, publicKey: Uint8Array): Uint8Array;
   vault_random_bytes(length: number): Uint8Array;
   vault_sha256(data: Uint8Array): Uint8Array;
