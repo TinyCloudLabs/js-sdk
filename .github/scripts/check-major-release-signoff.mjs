@@ -14,8 +14,11 @@
 //                     a major changeset also accepts the sign-off that changeset
 //                     was merged with.
 //   release           Before a push to master versions stable releases (no pre mode): no pending
-//                     changeset may declare `major` unless a commit between the commit that added
-//                     that changeset and HEAD approves the package.
+//                     changeset may declare `major` for a package in .github/release-scope.json
+//                     unless a commit between the commit that added that changeset and HEAD
+//                     approves the package. A held package's major waits, with its changeset,
+//                     until the package joins the scope and is checked then. Without a readable
+//                     package list every package is checked.
 //   beta              Before publishing betas: changesets not yet admitted to
 //                     .changeset/pre.json may not declare `major` unless a
 //                     commit in this pre-release cycle approves the package.
@@ -227,9 +230,16 @@ function betaMajors() {
   return { majors, approved: majors.size ? historySignoffs(cycleRange()) : new Set() };
 }
 
+// The packages a push to master can release, or undefined when the scope file has no readable list.
+function releaseScope() {
+  const packages = parseJson(read(".github/release-scope.json"))?.packages;
+  return Array.isArray(packages) && packages.every((name) => typeof name === "string") ? new Set(packages) : undefined;
+}
+
 function releaseMajors() {
   const majors = new Map();
   const approved = new Set();
+  const scope = releaseScope();
   for (const name of readdirSync(".changeset").sort()) {
     const path = `.changeset/${name}`;
     if (!isChangeset(path)) continue;
@@ -238,6 +248,7 @@ function releaseMajors() {
     const added = addedIn(path);
     const signoffs = added ? historySignoffs(rangeFrom(added)) : new Set();
     for (const pkg of packages) {
+      if (scope && !scope.has(pkg)) continue;
       record(majors, pkg, `major in ${path}`);
       if (signoffs.has(pkg)) approved.add(pkg);
     }
