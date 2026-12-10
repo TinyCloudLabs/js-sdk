@@ -58159,9 +58159,23 @@ var init_node_service = __esm({
 });
 
 // src/lib/node-remote.ts
-import { spawn as spawn3 } from "child_process";
+import { spawn as spawn3, spawnSync as spawnSync4 } from "child_process";
 import { closeSync as closeSync5, constants as fsConstants11, existsSync as existsSync5, lstatSync as lstatSync5, openSync as openSync5, readFileSync as readFileSync4, statSync as statSync4, unlinkSync as unlinkSync4 } from "fs";
 import { join as join27, resolve as resolve10 } from "path";
+function normalizeRemoteProvider(raw) {
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "tailscale" || normalized === "cloudflare" || normalized === "tinycloud-link") {
+    return normalized;
+  }
+  if (normalized === "link") {
+    return "tinycloud-link";
+  }
+  throw new CLIError(
+    "INVALID_INPUT",
+    `Unsupported remote provider "${raw}". Use "tailscale", "cloudflare", or "tinycloud-link".`,
+    ExitCode.USAGE_ERROR
+  );
+}
 function resolveOnPath(name, env, extraCandidates) {
   const dirs = (env.PATH ?? "/usr/local/bin:/usr/bin:/bin").split(":").filter(Boolean);
   for (const dir of dirs) {
@@ -58198,6 +58212,13 @@ function defaultSpawnCloudflared(options) {
   } finally {
     closeSync5(outFd);
   }
+}
+function defaultRunWithEnv(argv, env) {
+  const res = spawnSync4(argv[0], argv.slice(1), { encoding: "utf8", env });
+  if (res.error) {
+    return { status: 127, stdout: res.stdout ?? "", stderr: res.error.message };
+  }
+  return { status: res.status, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
 }
 function readRemotePid(pidFile) {
   try {
@@ -58261,17 +58282,329 @@ function renderCloudflaredConfigYaml(options) {
   lines.push("");
   return lines.join("\n");
 }
-function updateRemoteState(paths, remote) {
+function updateRemoteState(paths, remote, link5) {
   const existing = readLocalNodeState(paths.stateFile);
   if (!existing) return;
   writeLocalNodeState(paths.stateFile, {
     ...existing,
     remote,
+    ...link5 !== void 0 ? { link: link5 } : {},
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  });
+}
+function updateLinkState(paths, link5) {
+  const existing = readLocalNodeState(paths.stateFile);
+  if (!existing) return;
+  writeLocalNodeState(paths.stateFile, {
+    ...existing,
+    link: link5,
     updatedAt: (/* @__PURE__ */ new Date()).toISOString()
   });
 }
 function parseTailscaleServeTargets(stdout) {
   return stdout;
+}
+function resolveNodeControlBinary(paths, deps, explicitNodeBin) {
+  const state2 = readLocalNodeState(paths.stateFile);
+  const candidate = explicitNodeBin ?? deps.nodeBin ?? state2?.binaryPath ?? findNodeBinary({ paths, homeDir: paths.osHome })?.path;
+  if (!candidate) {
+    throw new CLIError(
+      "NODE_BINARY_NOT_FOUND",
+      "Could not locate `tinycloud-node` binary for link/tunnel management.",
+      ExitCode.NOT_FOUND,
+      { hint: "Run `tinycloud setup` first or pass `--node-bin <path>`." }
+    );
+  }
+  return assertAbsoluteCleanPath(candidate, "tinycloud-node binary");
+}
+function buildScrubbedNodeControlEnv(paths, baseEnv) {
+  if (!existsSync5(paths.envFile)) {
+    throw new CLIError(
+      "NODE_ENV_MISSING",
+      `Missing local node secret environment file at ${paths.envFile}.`,
+      ExitCode.NOT_FOUND,
+      { hint: "Run `tinycloud setup` first." }
+    );
+  }
+  const sanitized = {};
+  for (const [key, value4] of Object.entries(baseEnv)) {
+    if (value4 === void 0) continue;
+    if (key.startsWith("TINYCLOUD_") || key.startsWith("ROCKET_")) continue;
+    sanitized[key] = value4;
+  }
+  return {
+    ...sanitized,
+    ...readNodeSecretEnvForSpawn(paths.envFile)
+  };
+}
+function runNodeLinkTunnelCommand(binaryPath, subargs, paths, deps) {
+  if (!existsSync5(paths.configFile)) {
+    throw new CLIError(
+      "NODE_NOT_CONFIGURED",
+      `Local node config not found at ${paths.configFile}.`,
+      ExitCode.NOT_FOUND,
+      { hint: "Run `tinycloud setup` first." }
+    );
+  }
+  const childEnv = buildScrubbedNodeControlEnv(paths, deps.env ?? process.env);
+  const execFn = deps.runWithEnv ?? defaultRunWithEnv;
+  const argv = [binaryPath, ...subargs, "--config", paths.configFile, "--json"];
+  const res = execFn(argv, childEnv);
+  if (res.status !== 0) {
+    const rawDetail = res.stderr.trim() || res.stdout.trim() || `exit ${res.status}`;
+    const detail = redactSecret(rawDetail, paths.envFile);
+    throw new CLIError("NODE_LINK_COMMAND_FAILED", `tinycloud-node ${subargs.slice(0, 2).join(" ")} failed: ${detail}`, ExitCode.NODE_ERROR);
+  }
+  try {
+    return JSON.parse(res.stdout);
+  } catch {
+    throw new CLIError(
+      "NODE_LINK_COMMAND_FAILED",
+      `Unexpected non-JSON output from tinycloud-node ${subargs.slice(0, 2).join(" ")}.`,
+      ExitCode.NODE_ERROR
+    );
+  }
+}
+async function restartRunningNodeIfNeeded(paths, binaryPath, deps) {
+  const state2 = readLocalNodeState(paths.stateFile);
+  const serviceStatus = getLocalNodeServiceStatus({
+    paths,
+    deps: { homeDir: paths.osHome, ...deps.serviceDeps }
+  });
+  if (!serviceStatus.running) {
+    return false;
+  }
+  const port = state2?.port ?? NODE_SERVICE_DEFAULT_PORT;
+  if (deps.restartService) {
+    await deps.restartService({ paths, binaryPath, port });
+    return true;
+  }
+  const restarted = await restartLocalNodeService({
+    paths,
+    binaryPath,
+    port,
+    deps: { homeDir: paths.osHome, ...deps.serviceDeps }
+  });
+  await waitForNodeReady(state2?.url ?? `http://127.0.0.1:${port}`, {
+    timeoutMs: 15e3,
+    ...restarted.serviceManager === "detached-pid" ? { pid: restarted.pid, stderrLog: paths.stderrLog, envFile: paths.envFile } : {}
+  });
+  return true;
+}
+function toLinkStatusResult(raw) {
+  return {
+    enabled: Boolean(raw.enabled),
+    linkName: raw.linkName ?? null,
+    localUrl: raw.localUrl ?? null,
+    certNotAfter: raw.certNotAfter ?? null,
+    serviceUrl: raw.serviceUrl ?? null,
+    bind: raw.bind ?? null,
+    ...raw.sequence !== void 0 ? { sequence: raw.sequence } : {},
+    linkListener: raw.linkListener ?? (raw.enabled ? "stopped" : "disabled")
+  };
+}
+function validateOptionalServiceUrl(raw) {
+  if (raw === void 0) return void 0;
+  const cleaned = assertCleanValue(raw, "--service-url");
+  let parsed;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    throw new CLIError("INVALID_INPUT", `Invalid --service-url: ${cleaned}`, ExitCode.USAGE_ERROR);
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new CLIError("INVALID_INPUT", `--service-url must use https:// or http:// (got ${cleaned})`, ExitCode.USAGE_ERROR);
+  }
+  return cleaned;
+}
+function validateOptionalLinkName(raw) {
+  if (raw === void 0) return void 0;
+  const cleaned = assertCleanValue(raw, "link name").toLowerCase();
+  if (!LINK_NAME_RE.test(cleaned) || cleaned.startsWith("xn--")) {
+    throw new CLIError(
+      "INVALID_INPUT",
+      `Invalid link name "${raw}": must be 3-32 lowercase letters, digits, or interior hyphens.`,
+      ExitCode.USAGE_ERROR
+    );
+  }
+  return cleaned;
+}
+async function enableLinkLanHttps(options = {}) {
+  const deps = options.deps ?? {};
+  const paths = options.paths ?? resolveLocalNodePaths({ homeDir: deps.serviceDeps?.homeDir });
+  const binaryPath = resolveNodeControlBinary(paths, deps, options.nodeBin);
+  const name = validateOptionalLinkName(options.name);
+  const serviceUrl = validateOptionalServiceUrl(options.serviceUrl);
+  const bind = options.bind !== void 0 ? assertCleanValue(options.bind, "--bind") : void 0;
+  const subargs = ["node", "link", "enable"];
+  if (name) subargs.push(name);
+  if (serviceUrl) subargs.push("--service-url", serviceUrl);
+  if (bind) subargs.push("--bind", bind);
+  const raw = runNodeLinkTunnelCommand(binaryPath, subargs, paths, deps);
+  const linkState = {
+    enabled: Boolean(raw.enabled),
+    ...raw.linkName ? { linkName: raw.linkName } : {},
+    ...raw.localUrl ? { localUrl: raw.localUrl } : {},
+    ...raw.certNotAfter ? { certNotAfter: raw.certNotAfter } : {},
+    ...raw.serviceUrl ? { serviceUrl: raw.serviceUrl } : {},
+    ...raw.bind ? { bind: raw.bind } : {},
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  updateLinkState(paths, linkState);
+  if (options.restart !== false) {
+    const restarted = await restartRunningNodeIfNeeded(paths, binaryPath, deps);
+    if (restarted) {
+      const refreshed = runNodeLinkTunnelCommand(binaryPath, ["node", "link", "status"], paths, deps);
+      return toLinkStatusResult(refreshed);
+    }
+  }
+  return toLinkStatusResult(raw);
+}
+async function disableLinkLanHttps(options = {}) {
+  const deps = options.deps ?? {};
+  const paths = options.paths ?? resolveLocalNodePaths({ homeDir: deps.serviceDeps?.homeDir });
+  const binaryPath = resolveNodeControlBinary(paths, deps, options.nodeBin);
+  const raw = runNodeLinkTunnelCommand(binaryPath, ["node", "link", "disable"], paths, deps);
+  const state2 = readLocalNodeState(paths.stateFile);
+  if (state2?.remote?.provider === "tinycloud-link") {
+    updateRemoteState(paths, null, null);
+  } else {
+    updateLinkState(paths, null);
+  }
+  if (options.restart !== false) {
+    await restartRunningNodeIfNeeded(paths, binaryPath, deps);
+  }
+  return toLinkStatusResult(raw);
+}
+async function getLinkLanStatus(options = {}) {
+  const deps = options.deps ?? {};
+  const paths = options.paths ?? resolveLocalNodePaths({ homeDir: deps.serviceDeps?.homeDir });
+  const state2 = readLocalNodeState(paths.stateFile);
+  try {
+    if (!existsSync5(paths.configFile) || !existsSync5(paths.envFile)) {
+      return {
+        enabled: false,
+        linkName: null,
+        localUrl: null,
+        certNotAfter: null,
+        serviceUrl: null,
+        bind: null,
+        linkListener: "disabled"
+      };
+    }
+    const binaryPath = resolveNodeControlBinary(paths, deps, options.nodeBin);
+    const raw = runNodeLinkTunnelCommand(binaryPath, ["node", "link", "status"], paths, deps);
+    return toLinkStatusResult(raw);
+  } catch {
+    const link5 = state2?.link;
+    if (!link5?.enabled) {
+      return {
+        enabled: false,
+        linkName: null,
+        localUrl: null,
+        certNotAfter: null,
+        serviceUrl: null,
+        bind: null,
+        linkListener: "disabled"
+      };
+    }
+    return {
+      enabled: true,
+      linkName: link5.linkName ?? null,
+      localUrl: link5.localUrl ?? null,
+      certNotAfter: link5.certNotAfter ?? null,
+      serviceUrl: link5.serviceUrl ?? null,
+      bind: link5.bind ?? null,
+      linkListener: "stopped"
+    };
+  }
+}
+async function renewLinkLanCert(options = {}) {
+  const deps = options.deps ?? {};
+  const paths = options.paths ?? resolveLocalNodePaths({ homeDir: deps.serviceDeps?.homeDir });
+  const binaryPath = resolveNodeControlBinary(paths, deps, options.nodeBin);
+  const raw = runNodeLinkTunnelCommand(binaryPath, ["node", "link", "renew"], paths, deps);
+  const linkState = {
+    enabled: Boolean(raw.enabled),
+    ...raw.linkName ? { linkName: raw.linkName } : {},
+    ...raw.localUrl ? { localUrl: raw.localUrl } : {},
+    ...raw.certNotAfter ? { certNotAfter: raw.certNotAfter } : {},
+    ...raw.serviceUrl ? { serviceUrl: raw.serviceUrl } : {},
+    ...raw.bind ? { bind: raw.bind } : {},
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  updateLinkState(paths, linkState);
+  if (options.restart !== false) {
+    const restarted = await restartRunningNodeIfNeeded(paths, binaryPath, deps);
+    if (restarted) {
+      const refreshed = runNodeLinkTunnelCommand(binaryPath, ["node", "link", "status"], paths, deps);
+      return toLinkStatusResult(refreshed);
+    }
+  }
+  return toLinkStatusResult(raw);
+}
+async function enableTinyCloudLinkRemote(options = {}) {
+  const deps = options.deps ?? {};
+  const paths = options.paths ?? resolveLocalNodePaths({ homeDir: deps.serviceDeps?.homeDir });
+  const existingState = readLocalNodeState(paths.stateFile);
+  if (existingState?.remote && existingState.remote.provider !== "tinycloud-link") {
+    await disableRemoteAccess({ paths, deps });
+  }
+  const binaryPath = resolveNodeControlBinary(paths, deps, options.nodeBin);
+  const port = validateLocalPort(options.port ?? existingState?.port ?? NODE_SERVICE_DEFAULT_PORT);
+  const target = `http://127.0.0.1:${port}`;
+  const serviceUrl = validateOptionalServiceUrl(options.serviceUrl);
+  const linkResult = await enableLinkLanHttps({
+    name: options.linkName,
+    serviceUrl,
+    bind: options.bind,
+    nodeBin: binaryPath,
+    restart: false,
+    paths,
+    deps
+  });
+  const tunnelArgs = ["node", "tunnel", "enable"];
+  if (serviceUrl) tunnelArgs.push("--service-url", serviceUrl);
+  let tunnelReport = runNodeLinkTunnelCommand(binaryPath, tunnelArgs, paths, deps);
+  const remoteUrl = tunnelReport.remoteUrl ?? (linkResult.linkName ? `https://${linkResult.linkName}.tinycloud.link` : "");
+  const remoteRecord = {
+    provider: "tinycloud-link",
+    mode: "tinycloud-link",
+    url: remoteUrl,
+    target,
+    ...linkResult.linkName ? { linkName: linkResult.linkName } : {},
+    ...linkResult.localUrl ? { lanUrl: linkResult.localUrl } : {},
+    ...linkResult.certNotAfter ? { certNotAfter: linkResult.certNotAfter } : {},
+    ...serviceUrl ?? linkResult.serviceUrl ? { serviceUrl: serviceUrl ?? linkResult.serviceUrl ?? void 0 } : {},
+    ...linkResult.bind ? { bind: linkResult.bind } : {},
+    enabledAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  updateRemoteState(paths, remoteRecord);
+  const restarted = await restartRunningNodeIfNeeded(paths, binaryPath, deps);
+  if (restarted) {
+    const deadline = Date.now() + (deps.waitForTunnelMs ?? 3e3);
+    for (; ; ) {
+      tunnelReport = runNodeLinkTunnelCommand(binaryPath, ["node", "tunnel", "status"], paths, deps);
+      if (tunnelReport.connected || Date.now() >= deadline) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  }
+  return {
+    enabled: true,
+    active: Boolean(tunnelReport.connected),
+    connected: Boolean(tunnelReport.connected),
+    provider: "tinycloud-link",
+    mode: "tinycloud-link",
+    url: tunnelReport.remoteUrl ?? remoteUrl,
+    target,
+    lanUrl: linkResult.localUrl,
+    linkName: linkResult.linkName,
+    certNotAfter: linkResult.certNotAfter,
+    serviceUrl: tunnelReport.serviceUrl ?? serviceUrl ?? linkResult.serviceUrl,
+    lastError: tunnelReport.lastError ?? null
+  };
 }
 async function enableTailscaleRemote(options) {
   const deps = options.deps ?? {};
@@ -58279,6 +58612,9 @@ async function enableTailscaleRemote(options) {
   const platform = deps.platform ?? (process.platform === "darwin" ? "darwin" : "linux");
   const paths = options.paths ?? resolveLocalNodePaths();
   const state2 = readLocalNodeState(paths.stateFile);
+  if (state2?.remote && state2.remote.provider !== "tailscale") {
+    await disableRemoteAccess({ paths, deps });
+  }
   const port = options.port ?? state2?.port ?? NODE_SERVICE_DEFAULT_PORT;
   const target = `http://127.0.0.1:${port}`;
   const run2 = deps.run ?? defaultCommandRunner;
@@ -58376,6 +58712,9 @@ async function enableCloudflareRemote(options) {
   const env = deps.env ?? process.env;
   const paths = options.paths ?? resolveLocalNodePaths();
   const state2 = readLocalNodeState(paths.stateFile);
+  if (state2?.remote && state2.remote.provider !== "cloudflare") {
+    await disableRemoteAccess({ paths, deps });
+  }
   const port = validateLocalPort(options.port ?? state2?.port ?? NODE_SERVICE_DEFAULT_PORT);
   const target = `http://127.0.0.1:${port}`;
   const run2 = deps.run ?? defaultCommandRunner;
@@ -58524,21 +58863,18 @@ async function enableCloudflareRemote(options) {
   };
 }
 async function enableRemoteAccess(options) {
-  if (options.provider === "tailscale") {
+  const provider = normalizeRemoteProvider(options.provider);
+  if (provider === "tailscale") {
     return enableTailscaleRemote(options);
   }
-  if (options.provider === "cloudflare") {
+  if (provider === "cloudflare") {
     return enableCloudflareRemote(options);
   }
-  throw new CLIError(
-    "INVALID_INPUT",
-    `Unsupported remote provider "${String(options.provider)}". Use "tailscale" or "cloudflare".`,
-    ExitCode.USAGE_ERROR
-  );
+  return enableTinyCloudLinkRemote(options);
 }
 async function disableRemoteAccess(options = {}) {
   const deps = options.deps ?? {};
-  const paths = options.paths ?? resolveLocalNodePaths();
+  const paths = options.paths ?? resolveLocalNodePaths({ homeDir: deps.serviceDeps?.homeDir });
   const state2 = readLocalNodeState(paths.stateFile);
   const run2 = deps.run ?? defaultCommandRunner;
   const platform = deps.platform ?? (process.platform === "darwin" ? "darwin" : "linux");
@@ -58548,6 +58884,21 @@ async function disableRemoteAccess(options = {}) {
     const tsBin = findTailscaleBinary(platform, env);
     if (tsBin) {
       run2([tsBin, "serve", "--https=443", "off"]);
+    }
+  } else if (state2?.remote?.provider === "tinycloud-link") {
+    if (existsSync5(paths.configFile) && existsSync5(paths.envFile)) {
+      const binaryPath = resolveNodeControlBinary(paths, deps, options.nodeBin);
+      runNodeLinkTunnelCommand(binaryPath, ["node", "tunnel", "disable"], paths, deps);
+      updateRemoteState(paths, null);
+      await restartRunningNodeIfNeeded(paths, binaryPath, deps);
+      return {
+        enabled: false,
+        active: false,
+        provider: null,
+        mode: null,
+        url: null,
+        target: null
+      };
     }
   }
   updateRemoteState(paths, null);
@@ -58562,7 +58913,7 @@ async function disableRemoteAccess(options = {}) {
 }
 async function getRemoteAccessStatus(options = {}) {
   const deps = options.deps ?? {};
-  const paths = options.paths ?? resolveLocalNodePaths();
+  const paths = options.paths ?? resolveLocalNodePaths({ homeDir: deps.serviceDeps?.homeDir });
   const state2 = readLocalNodeState(paths.stateFile);
   const remote = state2?.remote;
   if (!remote) {
@@ -58578,6 +58929,43 @@ async function getRemoteAccessStatus(options = {}) {
   const run2 = deps.run ?? defaultCommandRunner;
   const platform = deps.platform ?? (process.platform === "darwin" ? "darwin" : "linux");
   const env = deps.env ?? process.env;
+  if (remote.provider === "tinycloud-link") {
+    let connected = false;
+    let remoteUrl = remote.url;
+    let serviceUrl = remote.serviceUrl ?? null;
+    let lastError = null;
+    if (existsSync5(paths.configFile) && existsSync5(paths.envFile)) {
+      try {
+        const binaryPath = resolveNodeControlBinary(paths, deps, options.nodeBin);
+        const tunnelStatus = runNodeLinkTunnelCommand(
+          binaryPath,
+          ["node", "tunnel", "status"],
+          paths,
+          deps
+        );
+        connected = Boolean(tunnelStatus.connected);
+        if (tunnelStatus.remoteUrl) remoteUrl = tunnelStatus.remoteUrl;
+        if (tunnelStatus.serviceUrl) serviceUrl = tunnelStatus.serviceUrl;
+        lastError = tunnelStatus.lastError ?? null;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+      }
+    }
+    return {
+      enabled: true,
+      active: connected,
+      connected,
+      provider: "tinycloud-link",
+      mode: "tinycloud-link",
+      url: remoteUrl,
+      target: remote.target,
+      lanUrl: remote.lanUrl ?? state2?.link?.localUrl ?? null,
+      linkName: remote.linkName ?? state2?.link?.linkName ?? null,
+      certNotAfter: remote.certNotAfter ?? state2?.link?.certNotAfter ?? null,
+      serviceUrl,
+      lastError
+    };
+  }
   if (remote.provider === "tailscale") {
     const tsBin = findTailscaleBinary(platform, env);
     let active2 = false;
@@ -58608,7 +58996,7 @@ async function getRemoteAccessStatus(options = {}) {
     pid: active && pidRecord ? pidRecord.pid : null
   };
 }
-var TUNNEL_NAME_RE, HOSTNAME_RE, TRYCLOUDFLARE_URL_RE;
+var TUNNEL_NAME_RE, HOSTNAME_RE, TRYCLOUDFLARE_URL_RE, LINK_NAME_RE;
 var init_node_remote = __esm({
   "src/lib/node-remote.ts"() {
     "use strict";
@@ -58621,11 +59009,12 @@ var init_node_remote = __esm({
     TUNNEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
     HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
     TRYCLOUDFLARE_URL_RE = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
+    LINK_NAME_RE = /^[a-z0-9]([a-z0-9-]{1,30}[a-z0-9])?$/i;
   }
 });
 
 // src/lib/node-tray.ts
-import { spawn as spawn4, spawnSync as spawnSync4 } from "child_process";
+import { spawn as spawn4, spawnSync as spawnSync5 } from "child_process";
 import { existsSync as existsSync6, mkdirSync as mkdirSync5, statSync as statSync5, unlinkSync as unlinkSync5 } from "fs";
 import { dirname as dirname14, join as join28, resolve as resolve11 } from "path";
 import { fileURLToPath } from "url";
@@ -58641,7 +59030,10 @@ async function collectTraySnapshot(options = {}) {
     profilesDir: paths.profilesDir,
     port
   });
-  const remote = await getRemoteAccessStatus({ paths });
+  const [link5, remote] = await Promise.all([
+    getLinkLanStatus({ paths, deps: options.remoteDeps }),
+    getRemoteAccessStatus({ paths, deps: options.remoteDeps })
+  ]);
   const state2 = probe.healthy ? "running" : serviceStatus.running ? "degraded" : "stopped";
   return {
     state: state2,
@@ -58653,6 +59045,7 @@ async function collectTraySnapshot(options = {}) {
     pid: serviceStatus.pid,
     storage,
     connected,
+    link: link5,
     remote,
     checkedAt: (/* @__PURE__ */ new Date()).toISOString()
   };
@@ -58785,7 +59178,7 @@ function compileMacosMenubarIfNeeded(swiftSource, outputBinary, compileSwift) {
     if (compileSwift) {
       compileSwift(swiftSource, outputBinary);
     } else {
-      const res = spawnSync4("swiftc", ["-O", swiftSource, "-o", outputBinary], { encoding: "utf8" });
+      const res = spawnSync5("swiftc", ["-O", swiftSource, "-o", outputBinary], { encoding: "utf8" });
       if (res.status !== 0) {
         throw new CLIError(
           "TRAY_BUILD_FAILED",
@@ -58972,7 +59365,10 @@ function registerNodeCommand(program) {
       if (localState) {
         const svc = getLocalNodeServiceStatus({ paths });
         const storage = measureNodeStorage(localState.dataDir);
-        const remote2 = await getRemoteAccessStatus({ paths });
+        const [link6, remote2] = await Promise.all([
+          getLinkLanStatus({ paths }),
+          getRemoteAccessStatus({ paths })
+        ]);
         localNode = {
           installed: svc.installed,
           state: svc.running ? "running" : "stopped",
@@ -58981,6 +59377,7 @@ function registerNodeCommand(program) {
           url: localState.url,
           nodeDid: (typeof versionData.nodeId === "string" ? versionData.nodeId : localState.nodeDid) ?? null,
           storage,
+          link: link6,
           remote: remote2
         };
       }
@@ -59194,15 +59591,19 @@ function registerNodeCommand(program) {
       return handleError(error);
     }
   });
-  const remote = node.command("remote").alias("expose").description("Manage optional private remote reachability (Tailscale Serve or Cloudflare Tunnel) while keeping the node on 127.0.0.1");
-  remote.command("enable <provider>").description("Expose the local loopback node remotely over Tailscale Serve or Cloudflare Tunnel").option("--tunnel-name <name>", "Named Cloudflare tunnel name (with cloudflare provider)").option("--hostname <host>", "Hostname mapped inside a named Cloudflare tunnel").option("--port <port>", "Local loopback port override").action(async (provider, options) => {
+  const remote = node.command("remote").alias("expose").description("Manage optional private remote reachability (Tailscale Serve, Cloudflare Tunnel, or tinycloud.link) while keeping the node on 127.0.0.1");
+  remote.command("enable <provider>").description("Expose the local loopback node remotely over Tailscale Serve, Cloudflare Tunnel, or tinycloud.link").option("--tunnel-name <name>", "Named Cloudflare tunnel name (with cloudflare provider)").option("--hostname <host>", "Hostname mapped inside a named Cloudflare tunnel").option("--link-name <name>", "Custom label under tinycloud.link (defaults to generated tc-<12 base32> label)").option("--link-service-url <url>", "Override tinycloud.link control service URL (default: https://api.tinycloud.link)").option("--link-bind <addr>", "LAN TLS listener bind address for tinycloud-link (default: 0.0.0.0:8443)").option("--node-bin <path>", "Path to tinycloud-node binary (with tinycloud-link provider)").option("--port <port>", "Local loopback port override").action(async (provider, options) => {
     try {
       const port = options.port !== void 0 ? validateLocalPort(Number.parseInt(options.port, 10)) : void 0;
       const result = await enableRemoteAccess({
-        provider: provider.toLowerCase(),
+        provider: normalizeRemoteProvider(provider),
         port,
         tunnelName: options.tunnelName,
-        hostname: options.hostname
+        hostname: options.hostname,
+        linkName: options.linkName,
+        serviceUrl: options.linkServiceUrl,
+        bind: options.linkBind,
+        nodeBin: options.nodeBin
       });
       outputJson(result);
     } catch (error) {
@@ -59219,6 +59620,41 @@ function registerNodeCommand(program) {
   remote.command("status").description("Check current private remote reachability status").action(async () => {
     try {
       outputJson(await getRemoteAccessStatus());
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  const link5 = node.command("link").description("Manage LAN HTTPS (*.local.tinycloud.link) certificates and listener for the local node");
+  link5.command("enable [name]").description("Claim a *.local.tinycloud.link name (auto-generated when omitted) and provision a real TLS cert").option("--service-url <url>", "Override tinycloud.link service URL (default: https://api.tinycloud.link)").option("--bind <addr>", "LAN TLS listener bind address (default: 0.0.0.0:8443)").option("--node-bin <path>", "Path to tinycloud-node binary").option("--no-restart", "Do not restart a running local node after enabling link").action(async (name, options) => {
+    try {
+      outputJson(await enableLinkLanHttps({
+        name,
+        serviceUrl: options.serviceUrl,
+        bind: options.bind,
+        nodeBin: options.nodeBin,
+        restart: options.restart
+      }));
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  link5.command("disable").description("Delete the *.local.tinycloud.link claim and remove local link TLS state").option("--node-bin <path>", "Path to tinycloud-node binary").option("--no-restart", "Do not restart a running local node after disabling link").action(async (options) => {
+    try {
+      outputJson(await disableLinkLanHttps({ nodeBin: options.nodeBin, restart: options.restart }));
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  link5.command("status").description("Show current *.local.tinycloud.link LAN HTTPS status").option("--node-bin <path>", "Path to tinycloud-node binary").action(async (options) => {
+    try {
+      outputJson(await getLinkLanStatus({ nodeBin: options.nodeBin }));
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  link5.command("renew").description("Renew the *.local.tinycloud.link certificate and update LAN IPs").option("--node-bin <path>", "Path to tinycloud-node binary").option("--no-restart", "Do not restart a running local node after renewing the cert").action(async (options) => {
+    try {
+      outputJson(await renewLinkLanCert({ nodeBin: options.nodeBin, restart: options.restart }));
     } catch (error) {
       return handleError(error);
     }
@@ -59958,10 +60394,8 @@ async function runSetupWorkflow(options, globalOpts, deps = {}) {
   const startNode = options.start !== false;
   const interactive = Boolean(process.stdin.isTTY && process.stderr.isTTY && !shouldOutputJson() && !options.yes);
   const promptYesNo = deps.promptYesNo ?? defaultPromptYesNo;
-  const remoteOption = (options.remote ?? "none").trim().toLowerCase();
-  if (remoteOption !== "none" && remoteOption !== "tailscale" && remoteOption !== "cloudflare") {
-    throw new CLIError("INVALID_INPUT", `Invalid --remote value "${remoteOption}". Use none, tailscale, or cloudflare.`, ExitCode.USAGE_ERROR);
-  }
+  const rawRemoteOption = (options.remote ?? "none").trim().toLowerCase();
+  const remoteOption = rawRemoteOption === "none" ? "none" : normalizeRemoteProvider(rawRemoteOption);
   const paths = resolveLocalNodePaths({
     homeDir: deps.serviceDeps?.homeDir,
     dataDir: options.dataDir
@@ -60100,6 +60534,38 @@ async function runSetupWorkflow(options, globalOpts, deps = {}) {
     const existing = await ProfileManager.getProfile(profileName2);
     canSignRegistry = resolveProfilePosture(existing) === "local-owner-key" && existing.authMethod === "local" && Boolean(existing.privateKey) && !existing.authSignedOut;
   }
+  let remoteResult = null;
+  if (remoteOption !== "none") {
+    const remoteFn = deps.enableRemoteImpl ?? enableRemoteAccess;
+    remoteResult = await remoteFn({
+      provider: remoteOption,
+      port,
+      tunnelName: options.tunnelName,
+      hostname: options.hostname,
+      linkName: options.linkName,
+      serviceUrl: options.linkServiceUrl,
+      bind: options.linkBind,
+      nodeBin: found.path,
+      paths,
+      deps: { nodeBin: found.path, serviceDeps: deps.serviceDeps }
+    });
+  }
+  if (makeDefault && remoteResult) {
+    const remotePins = {};
+    if (nodeDid && remoteResult.lanUrl) {
+      remotePins[remoteResult.lanUrl] = nodeDid;
+    }
+    if (nodeDid && remoteResult.url && /^https?:\/\//.test(remoteResult.url)) {
+      remotePins[remoteResult.url] = nodeDid;
+    }
+    if (remoteResult.linkName || Object.keys(remotePins).length > 0) {
+      await ProfileManager.updateProfile(profileName2, (profile) => ({
+        ...profile,
+        ...remoteResult?.linkName ? { localLinkName: remoteResult.linkName } : {},
+        ...Object.keys(remotePins).length > 0 ? { pinnedLocalNodeDids: { ...profile.pinnedLocalNodeDids, ...remotePins } } : {}
+      }));
+    }
+  }
   const spaces = parseSetupSpaces(options.spaces);
   let registryPublished = false;
   let registrySkippedReason;
@@ -60119,10 +60585,11 @@ async function runSetupWorkflow(options, globalOpts, deps = {}) {
       );
     }
     const publishFn = deps.publishRegistryImpl ?? publishSpacesToRegistry;
+    const registryServerUrl = remoteResult?.url && /^https?:\/\//.test(remoteResult.url) ? remoteResult.url : url;
     await publishFn({
       globalOpts: { ...globalOpts, profile: profileName2 },
       spaces,
-      serverUrl: url,
+      serverUrl: registryServerUrl,
       yes: options.yes === true
     });
     registryPublished = true;
@@ -60130,17 +60597,6 @@ async function runSetupWorkflow(options, globalOpts, deps = {}) {
     registrySkippedReason = "disabled-by-flag";
   } else {
     registrySkippedReason = canSignRegistry ? "not-requested" : "no-local-owner-key";
-  }
-  let remoteResult = null;
-  if (remoteOption !== "none") {
-    const remoteFn = deps.enableRemoteImpl ?? enableRemoteAccess;
-    remoteResult = await remoteFn({
-      provider: remoteOption,
-      port,
-      tunnelName: options.tunnelName,
-      hostname: options.hostname,
-      paths
-    });
   }
   const latestServiceStatus = {
     serviceManager: serviceResult.serviceManager,
@@ -60174,7 +60630,7 @@ async function runSetupWorkflow(options, globalOpts, deps = {}) {
   };
 }
 function registerSetupCommand(program) {
-  program.command("setup").description("Set up and start a local TinyCloud personal node with zero manual configuration").option("--node-bin <path>", "Path to tinycloud-node binary").option("--port <port>", `Loopback port to bind on 127.0.0.1 (default: ${NODE_SERVICE_DEFAULT_PORT})`).option("--data-dir <path>", "Node data directory (default: ~/.tinycloud/node/data)").option("--default", "Make this local node your default TinyCloud node (writes DID pin)").option("--no-default", "Do not modify your active profile host or default-node settings").option("--publish-registry", "Publish this local node to the TinyCloud location registry").option("--no-publish-registry", "Skip location registry publication").option("--spaces <list>", "Comma-separated spaces to publish (default: default,applications)").option("--remote <provider>", "Configure private remote reachability: none | tailscale | cloudflare", "none").option("--tunnel-name <name>", "Cloudflare named tunnel (with --remote cloudflare)").option("--hostname <host>", "Hostname for named Cloudflare tunnel").option("--download", "Download the pinned tinycloud-node binary if not already installed").option("--no-start", "Write config and service files without starting the node").option("--yes", "Non-interactive mode: accept default setup choices without prompting").action(async (options, cmd) => {
+  program.command("setup").description("Set up and start a local TinyCloud personal node with zero manual configuration").option("--node-bin <path>", "Path to tinycloud-node binary").option("--port <port>", `Loopback port to bind on 127.0.0.1 (default: ${NODE_SERVICE_DEFAULT_PORT})`).option("--data-dir <path>", "Node data directory (default: ~/.tinycloud/node/data)").option("--default", "Make this local node your default TinyCloud node (writes DID pin)").option("--no-default", "Do not modify your active profile host or default-node settings").option("--publish-registry", "Publish this local node to the TinyCloud location registry").option("--no-publish-registry", "Skip location registry publication").option("--spaces <list>", "Comma-separated spaces to publish (default: default,applications)").option("--remote <provider>", "Configure private remote reachability: none | tailscale | cloudflare | tinycloud-link", "none").option("--tunnel-name <name>", "Cloudflare named tunnel (with --remote cloudflare)").option("--hostname <host>", "Hostname for named Cloudflare tunnel").option("--link-name <name>", "Custom label under tinycloud.link (with --remote tinycloud-link)").option("--link-service-url <url>", "Override tinycloud.link service URL (with --remote tinycloud-link)").option("--link-bind <addr>", "LAN TLS listener bind address (with --remote tinycloud-link)").option("--download", "Download the pinned tinycloud-node binary if not already installed").option("--no-start", "Write config and service files without starting the node").option("--yes", "Non-interactive mode: accept default setup choices without prompting").action(async (options, cmd) => {
     try {
       const result = await runSetupWorkflow(options, cmd.optsWithGlobals());
       if (shouldOutputJson()) {
@@ -66984,7 +67440,7 @@ var init_auto_update = __esm({
 });
 
 // src/lib/versions.ts
-import { spawnSync as spawnSync5 } from "child_process";
+import { spawnSync as spawnSync6 } from "child_process";
 import { closeSync as closeSync6, fsyncSync as fsyncSync2, mkdirSync as mkdirSync6, openSync as openSync6, readFileSync as readFileSync7, readdirSync as readdirSync4, realpathSync, renameSync as renameSync3, rmSync, statSync as statSync7, unlinkSync as unlinkSync6, writeSync as writeSync2 } from "fs";
 import { homedir as homedir5 } from "os";
 import { dirname as dirname21, join as join34, resolve as resolve17, sep as sep7 } from "path";
@@ -67120,7 +67576,7 @@ function processStartTime(pid) {
     }
   }
   if (pid === process.pid) return `@${Math.round(performance.timeOrigin)}`;
-  const ps = spawnSync5("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 2e3, env: { ...process.env, LC_ALL: "C", TZ: "UTC" } });
+  const ps = spawnSync6("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 2e3, env: { ...process.env, LC_ALL: "C", TZ: "UTC" } });
   const started = ps.status === 0 ? Date.parse(`${ps.stdout.trim()} UTC`) : Number.NaN;
   return Number.isFinite(started) ? `@${started}` : null;
 }
