@@ -27,6 +27,8 @@ export default defineConfig({
   splitting: false,
   // Externalize workspace packages and node_modules
   external: [
+    '@noble/curves/secp256k1',
+    '@noble/hashes/sha3',
     '@noble/hashes/sha256',
     '@noble/hashes/utils',
     '@tinycloud/sdk-core',
@@ -41,7 +43,6 @@ export default defineConfig({
     '@tinycloud/node-sdk-wasm',
     '@tinycloud/replica',
     '@tinycloud/replica/sqlite',
-    'siwe',
     'events',
     'fs',
     'path',

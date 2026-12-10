@@ -202,10 +202,6 @@ const replicaSharedPlugins = [
     /^@tinycloud\/sdk-services$/,
     path.resolve(__dirname, "src/replica-services-bridge.ts")
   ),
-  new webpack.NormalModuleReplacementPlugin(
-    /^siwe$/,
-    path.resolve(__dirname, "src/replica-siwe-bridge.ts")
-  ),
 ];
 
 const replicaEsmConfig = {
