@@ -9,6 +9,7 @@ import { afterEach, expect, test } from "bun:test";
 import {
   DEFAULT_TINYCLOUD_FALLBACK_HOST,
   NodeNotFoundError,
+  NodeUnreachableError,
   REGISTRY_NOT_FOUND_BODY,
   RegistryUnavailableError,
   pkhDid,
@@ -170,6 +171,7 @@ interface Scenario {
   chainId?: number;
   sessionActivation?: "skipped" | "not-found";
   config?: Partial<NodeUserAuthorizationConfig>;
+  onRequest?: (url: string, init?: RequestInit) => Response | Error | Promise<Response | Error> | undefined;
 }
 
 async function restoredOwner(scenario: Scenario) {
@@ -196,6 +198,11 @@ async function restoredOwner(scenario: Scenario) {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     network.requests.push(url);
+    if (scenario.onRequest) {
+      const override = await scenario.onRequest(url, init);
+      if (override instanceof Error) throw override;
+      if (override instanceof Response) return override;
+    }
     const v2Prefix = `${REGISTRY}/v2/locations/`;
     if (url.startsWith(v2Prefix)) {
       const answer = answers.length > 1 ? answers.shift()! : answers[0] ?? "not-found";
@@ -486,4 +493,122 @@ test("a registered 404 activation does not fall back to host-SIWE approval", asy
 
   expect(owner.network.hostDelegations).toEqual([]);
   expect(owner.signatures).toEqual([]);
+});
+
+test("multi-host sign-in succeeds when at least one registered host is reachable", async () => {
+  const defaultSpace = spaceId(await ownerKey.getAddress(), 1, "default");
+  const owner = await restoredOwner({
+    host: STALE_HOST,
+    persistedHosts: [STALE_HOST],
+    registry: [{
+      nodes: [
+        { did: HOST_NODE_DID, url: HOST },
+        { did: OTHER_NODE_DID, url: OTHER_HOST },
+      ],
+      spaces: [{
+        space: signedSpaceId(defaultSpace),
+        nodes: [
+          { did: HOST_NODE_DID, mode: "read-write" },
+          { did: OTHER_NODE_DID, mode: "read-write" },
+        ],
+      }],
+    }],
+    onRequest: (url) => {
+      if (url.startsWith(HOST)) return new TypeError("host 1 offline");
+      return undefined;
+    },
+  });
+
+  await owner.auth.ensureSpaceExists();
+
+  expect(owner.auth.hosts).toEqual([OTHER_HOST]);
+  expect(owner.auth.activeNodeInfo?.url).toBe(OTHER_HOST);
+  expect(owner.auth.activeNodeInfo?.nodeDid).toBe(OTHER_NODE_DID);
+});
+
+test("registered owner fails closed with NodeUnreachableError when all registered hosts are offline", async () => {
+  const defaultSpace = spaceId(await ownerKey.getAddress(), 1, "default");
+  const owner = await restoredOwner({
+    host: STALE_HOST,
+    persistedHosts: [STALE_HOST],
+    registry: [{
+      nodes: [
+        { did: HOST_NODE_DID, url: HOST },
+        { did: OTHER_NODE_DID, url: OTHER_HOST },
+      ],
+      spaces: [{
+        space: signedSpaceId(defaultSpace),
+        nodes: [
+          { did: HOST_NODE_DID, mode: "read-write" },
+          { did: OTHER_NODE_DID, mode: "read-write" },
+        ],
+      }],
+    }],
+    onRequest: (url) => {
+      if (url.startsWith(HOST) || url.startsWith(OTHER_HOST) || url.startsWith(DEFAULT_TINYCLOUD_FALLBACK_HOST)) {
+        return new TypeError("connection refused");
+      }
+      return undefined;
+    },
+  });
+
+  await expect(owner.auth.ensureSpaceExists()).rejects.toBeInstanceOf(NodeUnreachableError);
+  expect(owner.network.requests.some((url) => url.startsWith(DEFAULT_TINYCLOUD_FALLBACK_HOST))).toBe(false);
+  expect(owner.auth.activeNodeInfo).toBeNull();
+});
+
+test("prefers verified *.local.tinycloud.link LAN HTTPS over remote *.tinycloud.link and evicts on failure", async () => {
+  const remoteLink = "https://tc-abc123456789.tinycloud.link";
+  const lanLink = "https://tc-abc123456789.local.tinycloud.link:8443";
+  const defaultSpace = spaceId(await ownerKey.getAddress(), 1, "default");
+  const owner = await restoredOwner({
+    host: remoteLink,
+    persistedHosts: [remoteLink],
+    config: { autoDiscoverLocalNode: true },
+    registry: [{
+      nodes: [{ did: HOST_NODE_DID, url: remoteLink }],
+      spaces: [{
+        space: signedSpaceId(defaultSpace),
+        nodes: [{ did: HOST_NODE_DID, mode: "read-write" }],
+      }],
+    }],
+    onRequest: (url) => {
+      if (url.startsWith(`${lanLink}/healthz`)) return new Response("ok", { status: 200 });
+      if (url.startsWith(`${remoteLink}/healthz`)) return new Response("ok", { status: 200 });
+      if (url === `${lanLink}/delegate`) {
+        return Response.json({ activated: [defaultSpace], skipped: [] });
+      }
+      return undefined;
+    },
+  });
+
+  await owner.auth.ensureSpaceExists();
+
+  expect(owner.auth.activeNodeInfo?.url).toBe(lanLink);
+  expect(owner.auth.activeNodeInfo?.transport).toBe("lan-https");
+  expect((await owner.auth.resolveResourceDestinations(defaultSpace, "write")).map((d) => d.url)).toEqual([lanLink]);
+
+  owner.auth.evictVerifiedLanShortcut(lanLink);
+  expect((await owner.auth.resolveResourceDestinations(defaultSpace, "write")).map((d) => d.url)).toEqual([remoteLink]);
+  expect(owner.auth.activeNodeInfo?.url).toBe(remoteLink);
+  expect(owner.auth.activeNodeInfo?.transport).toBe("remote-https");
+});
+
+test("unregistered owner with explicit localNodeUrl fails closed instead of falling back to node.tinycloud.xyz", async () => {
+  const owner = await restoredOwner({
+    registry: ["not-found"],
+    config: {
+      localNodeUrl: "http://127.0.0.1:8081",
+      autoDiscoverLocalNode: true,
+    },
+    onRequest: (url) => {
+      if (url.startsWith("http://127.0.0.1:8081")) {
+        return new TypeError("local node stopped");
+      }
+      return undefined;
+    },
+  });
+
+  await expect(owner.auth.ensureSpaceExists()).rejects.toBeInstanceOf(NodeUnreachableError);
+  expect(owner.network.requests.some((url) => url.startsWith(DEFAULT_TINYCLOUD_FALLBACK_HOST))).toBe(false);
 });

@@ -106,7 +106,7 @@ export class PartialNodeWriteError extends Error {
 
 export type RoutingFailureCode =
   | "NODE_NOT_RESPONDING" | "DECRYPTION_DEPENDENCY_UNAVAILABLE" | "PARTIAL_NODE_WRITE" | "NODE_IDENTITY_MISMATCH" | "RESOURCE_NOT_ROUTED"
-  | "registry_unavailable" | "node_not_found" | "node_registry_entry_exists";
+  | "registry_unavailable" | "node_not_found" | "node_registry_entry_exists" | "node_unreachable";
 export interface RoutingFailure {
   code: RoutingFailureCode;
   message: string;
@@ -116,7 +116,7 @@ export interface RoutingFailure {
 const ROUTING_FAILURE_CODES: Record<RoutingFailureCode, true> = {
   NODE_NOT_RESPONDING: true, PARTIAL_NODE_WRITE: true, NODE_IDENTITY_MISMATCH: true, RESOURCE_NOT_ROUTED: true,
   DECRYPTION_DEPENDENCY_UNAVAILABLE: true,
-  registry_unavailable: true, node_not_found: true, node_registry_entry_exists: true,
+  registry_unavailable: true, node_not_found: true, node_registry_entry_exists: true, node_unreachable: true,
 };
 function isRoutingFailureCode(code: string): code is RoutingFailureCode {
   return Object.prototype.hasOwnProperty.call(ROUTING_FAILURE_CODES, code);
@@ -131,7 +131,7 @@ export function routingFailure(error: unknown): RoutingFailure | undefined {
     const candidate = "meta" in error ? error.meta : undefined;
     let meta = typeof candidate === "object" && candidate !== null && !Array.isArray(candidate)
       ? candidate as Record<string, unknown> : undefined;
-    if (error.code === "NODE_NOT_RESPONDING" && "hosts" in error && Array.isArray(error.hosts)) {
+    if ((error.code === "NODE_NOT_RESPONDING" || error.code === "node_unreachable") && "hosts" in error && Array.isArray(error.hosts)) {
       meta = { ...meta, hosts: error.hosts };
     } else if (error.code === "PARTIAL_NODE_WRITE" &&
         "succeeded" in error && Array.isArray(error.succeeded) &&

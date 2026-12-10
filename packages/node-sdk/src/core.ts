@@ -14,7 +14,15 @@
  */
 
 // Re-export core values
-export { TinyCloud } from "@tinycloud/sdk-core";
+export {
+  TinyCloud,
+  NodeUnreachableError,
+  classifyNodeTransport,
+  deriveLocalLinkCandidatesFromRemoteUrl,
+  rankReachableDestinations,
+  type ActiveNodeInfo,
+  type NodeTransportKind,
+} from "@tinycloud/sdk-core";
 export { NodeNotRespondingError, NodeIdentityMismatchError, PartialNodeWriteError } from "@tinycloud/sdk-services";
 
 // Re-export core types
