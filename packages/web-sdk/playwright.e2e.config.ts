@@ -20,5 +20,9 @@ export default defineConfig({
       name: "chromium",
       use: { ...devices["Desktop Chrome"] },
     },
+    // Opt-in (PW_WEBKIT=1, after `playwright install webkit`): engine-independent crypto specs only.
+    ...(process.env.PW_WEBKIT
+      ? [{ name: "webkit", use: { ...devices["Desktop Safari"] }, testMatch: "**/vault-kat.pw.ts" }]
+      : []),
   ],
 });

@@ -29,5 +29,6 @@ export {
 } from "./types";
 
 export { createVaultCrypto, type WasmVaultFunctions } from "./createVaultCrypto";
+export { jsVaultFunctions, type VaultX25519KeyPair } from "./vaultFunctions";
 
 export { clearSignatureCache } from "./SignatureCache";
