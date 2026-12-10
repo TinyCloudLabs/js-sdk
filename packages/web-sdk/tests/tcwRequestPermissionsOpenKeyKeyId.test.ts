@@ -154,7 +154,7 @@ describe("the OpenKey client is already connected: its keyId rides on the sign r
 
     expect(connect).not.toHaveBeenCalled();
     expect(sign).toHaveBeenCalledTimes(1);
-    expect(sign).toHaveBeenCalledWith(expect.objectContaining({ message: SIWE, keyId: "key-1" }), { mode: "popup" });
+    expect(sign).toHaveBeenCalledWith(expect.objectContaining({ message: SIWE, keyId: "key-1" }), { mode: "iframe" });
     expect(stub.signatures).toEqual(["0xreal"]);
   });
 
@@ -186,7 +186,7 @@ describe("popup mode, the OpenKey client is not connected: connect, then OPENKEY
   test("restored page, lastAuth null: the first Allow connects and rejects with OPENKEY_CONNECTED_RETRY, signing nothing; the second signs with the connected keyId", async () => {
     const stub = stubNode();
     const fake = fakeClient({ lastAuth: null });
-    const tcw = restored(stub, { openkey: { client: fake.client } });
+    const tcw = restored(stub, { openkey: { client: fake.client, mode: "popup" } });
 
     await expect(tcw.requestPermissions([ENTRY])).rejects.toMatchObject({ name: "OpenKeySigningKeyError", code: "OPENKEY_CONNECTED_RETRY" });
 
@@ -204,18 +204,16 @@ describe("popup mode, the OpenKey client is not connected: connect, then OPENKEY
     expect(stub.granted).toEqual([[ENTRY]]);
   });
 
-  test("the explicit popup mode and the default mode alike; the error says what happened and what to do", async () => {
-    for (const mode of ["popup", undefined] as const) {
-      const stub = stubNode();
-      const fake = fakeClient({ lastAuth: null });
-      const tcw = restored(stub, { openkey: { client: fake.client, ...(mode ? { mode } : {}) } });
+  test("explicit popup mode asks the user to click again; the error says what happened and what to do", async () => {
+    const stub = stubNode();
+    const fake = fakeClient({ lastAuth: null });
+    const tcw = restored(stub, { openkey: { client: fake.client, mode: "popup" } });
 
-      const error = await tcw.requestPermissions([ENTRY]).then(() => undefined, (e: unknown) => e as Error & { code?: string });
+    const error = await tcw.requestPermissions([ENTRY]).then(() => undefined, (e: unknown) => e as Error & { code?: string });
 
-      expect([mode, error?.name, error?.code]).toEqual([mode, "OpenKeySigningKeyError", "OPENKEY_CONNECTED_RETRY"]);
-      expect(error!.message).toBe("OpenKey is now connected; click Allow again to sign");
-      expect([mode, fake.signMessage.mock.calls.length]).toEqual([mode, 0]);
-    }
+    expect([error?.name, error?.code]).toEqual(["OpenKeySigningKeyError", "OPENKEY_CONNECTED_RETRY"]);
+    expect(error!.message).toBe("OpenKey is now connected; click Allow again to sign");
+    expect(fake.signMessage.mock.calls.length).toBe(0);
   });
 
   test("the REAL OpenKey class, never connected: connect() runs, no sign request; after connect set lastAuth, the next Allow signs with its keyId", async () => {
@@ -227,7 +225,7 @@ describe("popup mode, the OpenKey client is not connected: connect, then OPENKEY
     }) as never);
     const sign = spyOn(client, "signMessage").mockImplementation((async () => ({ signature: "0xreal" })) as never);
     const stub = stubNode();
-    const tcw = restored(stub, { openkey: { client } });
+    const tcw = restored(stub, { openkey: { client, mode: "popup" } });
 
     await expect(tcw.requestPermissions([ENTRY])).rejects.toMatchObject({ code: "OPENKEY_CONNECTED_RETRY" });
     expect(sign).not.toHaveBeenCalled();
@@ -242,7 +240,7 @@ describe("popup mode, the OpenKey client is not connected: connect, then OPENKEY
     const cancelled = { code: "USER_CANCELLED", message: "closed" };
     const stub = stubNode();
     const fake = fakeClient({ lastAuth: null, connect: async () => { throw cancelled; } });
-    const tcw = restored(stub, { openkey: { client: fake.client } });
+    const tcw = restored(stub, { openkey: { client: fake.client, mode: "popup" } });
 
     await expect(tcw.requestPermissions([ENTRY])).rejects.toBe(cancelled);
 
@@ -254,7 +252,7 @@ describe("popup mode, the OpenKey client is not connected: connect, then OPENKEY
     const stub = stubNode();
     const fake = fakeClient({ lastAuth: "absent" });
     Object.defineProperty(fake.client, "lastAuth", { get() { throw new Error("not readable"); }, enumerable: true });
-    const tcw = restored(stub, { openkey: { client: fake.client } });
+    const tcw = restored(stub, { openkey: { client: fake.client, mode: "popup" } });
 
     await expect(tcw.requestPermissions([ENTRY])).rejects.toMatchObject({ code: "OPENKEY_CONNECTED_RETRY" });
 
@@ -263,19 +261,20 @@ describe("popup mode, the OpenKey client is not connected: connect, then OPENKEY
   });
 });
 
-describe("iframe and redirect mode, the OpenKey client is not connected: connect, then sign in one go", () => {
+describe("default (iframe), iframe and redirect mode, the OpenKey client is not connected: connect, then sign in one go", () => {
   test("restored page, lastAuth null: connect() runs before signMessage, in the same mode, and its keyId is the one signed with", async () => {
-    for (const mode of ["iframe", "redirect"] as const) {
+    for (const mode of [undefined, "iframe", "redirect"] as const) {
+      const expectedMode = mode ?? "iframe";
       const stub = stubNode();
       const fake = fakeClient({ lastAuth: null });
-      const tcw = restored(stub, { openkey: { client: fake.client, mode } });
+      const tcw = restored(stub, { openkey: { client: fake.client, ...(mode ? { mode } : {}) } });
 
       const result = await tcw.requestPermissions([ENTRY]);
 
       expect([mode, result.approved]).toEqual([mode, true]);
       expect([mode, fake.calls.map((call) => call.fn)]).toEqual([mode, ["connect", "signMessage"]]);
-      expect(fake.calls[0]!.args).toEqual([{ mode }]);
-      expect(fake.calls[1]!.args).toEqual([{ message: SIWE, keyId: "key-1" }, { mode }]);
+      expect(fake.calls[0]!.args).toEqual([{ mode: expectedMode }]);
+      expect(fake.calls[1]!.args).toEqual([{ message: SIWE, keyId: "key-1" }, { mode: expectedMode }]);
       expect(stub.signatures).toEqual(["0xopenkey"]);
       expect(stub.granted).toEqual([[ENTRY]]);
     }

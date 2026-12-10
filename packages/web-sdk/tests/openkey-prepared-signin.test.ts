@@ -31,7 +31,7 @@ afterEach(() => {
 
 // Use the real TinyCloudWeb, TinyCloudNode, and authorization bridge. Only
 // the wallet transport and OpenKey approval result are controlled by the test.
-function client(approval?: (request: { siwe: string }) => Promise<unknown>) {
+function client(approval?: (request: { siwe: string }) => Promise<unknown>, mode?: "iframe" | "popup" | "redirect") {
   const modes: unknown[] = [];
   const legacyCalls: string[] = [];
   const openkey = {
@@ -59,7 +59,7 @@ function client(approval?: (request: { siwe: string }) => Promise<unknown>) {
     provider,
     create: () => require("../dist/index.cjs").TinyCloudWeb.create({
       provider,
-      openkey: { client: openkey },
+      openkey: { client: openkey, ...(mode ? { mode } : {}) },
       tinycloudHosts: ["https://node.example.test"],
       tinycloudRegistryUrl: registry.url.origin,
       autoDiscoverLocalNode: false,
@@ -122,9 +122,26 @@ async function withNodeFetch<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-test("prepared OpenKey sign-in opens the popup in the click handler", async () => {
+test("prepared OpenKey sign-in starts in iframe mode by default in the click handler", async () => {
   open.mockClear();
   const setup = client();
+  const web = await setup.create();
+  await web.prepareSignIn();
+  let beforeFirstMicrotask = false;
+  const click = () => {
+    const signing = web.signIn();
+    beforeFirstMicrotask = open.mock.calls.length === 1;
+    return signing;
+  };
+  await expect(click()).rejects.toThrow("approval stopped by test");
+  expect(beforeFirstMicrotask).toBe(true);
+  expect(setup.modes).toEqual([{ mode: "iframe" }]);
+  expect(setup.legacyCalls).toEqual([]);
+});
+
+test("prepared OpenKey sign-in in explicit popup mode opens the popup in the click handler", async () => {
+  open.mockClear();
+  const setup = client(undefined, "popup");
   const web = await setup.create();
   await web.prepareSignIn();
   let beforeFirstMicrotask = false;
@@ -147,7 +164,7 @@ test("OpenKey sign-in without preparation opens after the click handler", async 
   expect(open.mock.calls).toHaveLength(0);
   await expect(signing).rejects.toThrow("approval stopped by test");
   expect(open.mock.calls).toHaveLength(1);
-  expect(setup.modes).toEqual([{ mode: "popup" }]);
+  expect(setup.modes).toEqual([{ mode: "iframe" }]);
   expect(setup.legacyCalls).toEqual([]);
 });
 
