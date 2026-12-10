@@ -62,10 +62,20 @@ describe("TinyCloudWeb.requestPermissions signing", () => {
     expect(stub.grantRuntimePermissions.mock.calls[0]?.[1]).toMatchObject({ expiry: 1000 });
   });
 
-  test("the OpenKey client signs in popup mode unless the session was configured otherwise", async () => {
+  test("the OpenKey client signs in iframe mode unless the session was configured otherwise", async () => {
     const stub = node();
     const signMessage = mock(async (_request: { message: string; keyId: string }, _opts?: { mode?: string }) => ({ signature: "0xopenkey" }));
     const tcw = web(stub, { openkey: { client: { authorizeTinyCloud: mock(), signMessage, lastAuth: CONNECTED } } });
+
+    await tcw.requestPermissions([ENTRY]);
+
+    expect(signMessage).toHaveBeenCalledWith({ message: SIWE, keyId: "key-1" }, { mode: "iframe" });
+  });
+
+  test("the OpenKey client respects explicit popup mode", async () => {
+    const stub = node();
+    const signMessage = mock(async (_request: { message: string; keyId: string }, _opts?: { mode?: string }) => ({ signature: "0xopenkey" }));
+    const tcw = web(stub, { openkey: { client: { authorizeTinyCloud: mock(), signMessage, lastAuth: CONNECTED }, mode: "popup" } });
 
     await tcw.requestPermissions([ENTRY]);
 
