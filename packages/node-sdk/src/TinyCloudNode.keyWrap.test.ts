@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { TinyCloudNode } from "./TinyCloudNode";
 import { NodeWasmBindings } from "./NodeWasmBindings";
 import { base64Decode } from "../../sdk-services/src/encryption/canonical";
-import { decryptColumn, isKeyWrapV2, openKeyV2, sealKeyV2, type KeyWrapContext } from "../../sdk-services/src/encryption/keyWrap";
+import { decryptColumn, isKeyWrapV2, isKeyWrapV3, openKeyV2, sealKeyV2, type KeyWrapContext } from "../../sdk-services/src/encryption/keyWrap";
 import type { EncryptionCrypto } from "@tinycloud/sdk-services";
 import fixture from "../../sdk-services/src/encryption/fixtures/key-wrap-v2.json";
 import { generateKeyPairSync, sign } from "node:crypto";
@@ -13,6 +13,10 @@ import { base64Encode, canonicalHashHex, canonicalize, hexEncode, utf8Encode } f
 import { DEFAULT_ENCRYPTION_ALG, DECRYPT_RESULT_TYPE, type DecryptRequestBody, type DecryptResponseBody, type NetworkDescriptor } from "../../sdk-services/src/encryption/types";
 import { KEY_WRAP_V2_ALG, readKeyWrapV2 } from "../../sdk-services/src/encryption/keyWrap";
 import { NamedKeyClient } from "../../sdk-services/src/encryption/namedKeys";
+import { encryptToNetwork as encryptLocally } from "../../sdk-services/src/encryption/envelope";
+import { KEY_WRAP_V3_ALG, keyWrapV3KemPublicKey, openKeyV3, readKeyWrapV3, sealKeyV3 } from "../../sdk-services/src/encryption/keyWrapV3";
+import { NETWORK_KEY_ATTESTATION_TYPE } from "../../sdk-services/src/encryption/keyAttestation";
+import type { InlineEncryptedEnvelope } from "../../sdk-services/src/encryption/types";
 import { createNamedKeyClient } from "./encryption-keys";
 
 function adapter(strictEncryption = false): EncryptionCrypto {
@@ -97,34 +101,60 @@ describe("real node key wrapping", () => {
   });
 });
 
+// Writes are key wrap v3 only (TC-2518): every envelope this suite writes is v3, and the service always asks for a
+// hybrid (v3) response. Envelopes wrapped as v1 or v2 are built by hand to show they still open, under each reader
+// policy.
 describe("service key wrap versions with real crypto", () => {
   const networkId = "urn:tinycloud:encryption:did:key:zTestOwner:default";
   const crypto = adapter();
   const network = crypto.x25519FromSeed(new Uint8Array(32).fill(13));
+  const networkKemSeed = new Uint8Array(64).fill(14);
+  const networkKemPublicKey = keyWrapV3KemPublicKey(networkKemSeed);
   const signer = generateKeyPairSync("ed25519");
   const signingPublic = signer.publicKey.export({ format: "jwk" });
   const nodeId = didKeyFromEd25519PublicKey(new Uint8Array(Buffer.from(signingPublic.x!, "base64url")));
+  const metadata = { mediaType: "text/plain" };
+  const plaintext = utf8Encode("real encryption service round trip");
+
+  function attested(keyPath?: string) {
+    const publicKemKeyHash = hexEncode(crypto.sha256(networkKemPublicKey));
+    const unsigned = {
+      type: NETWORK_KEY_ATTESTATION_TYPE, networkId, ...(keyPath === undefined ? {} : { keyPath }), keyVersion: 1,
+      alg: KEY_WRAP_V3_ALG, publicEncryptionKeyHash: hexEncode(crypto.sha256(network.publicKey)), publicKemKeyHash, nodeId,
+    };
+    const nodeSignature = base64Encode(new Uint8Array(sign(null, Buffer.from(canonicalize(unsigned)), signer.privateKey)));
+    return { publicKemKey: base64Encode(networkKemPublicKey), publicKemKeyHash, keyAttestation: { ...unsigned, nodeSignature } };
+  }
+
   const descriptor: NetworkDescriptor = {
     networkId, ownerDid: "did:key:zTestOwner", name: "default", members: [{ nodeId, role: "primary" }],
     threshold: { n: 1, t: 1 }, state: "active", publicEncryptionKey: base64Encode(network.publicKey),
     alg: DEFAULT_ENCRYPTION_ALG, keyVersion: 1, keyBackend: "local-one-of-one", createdAt: "", updatedAt: "",
+    ...attested(),
   };
-  const metadata = { mediaType: "text/plain" };
-  const plaintext = utf8Encode("real encryption service round trip");
 
-  function responseFor(body: DecryptRequestBody, responseV2: boolean): DecryptResponseBody {
-    const context: KeyWrapContext = { purpose: "network-key", networkId, keyPath: body.keyPath ?? "", keyVersion: 1, metadata };
+  function networkContext(keyPath: string | undefined, contextMetadata: Record<string, string>): KeyWrapContext {
+    return { purpose: "network-key", networkId, keyPath: keyPath ?? "", keyVersion: 1, metadata: contextMetadata };
+  }
+
+  function responseFor(body: DecryptRequestBody): DecryptResponseBody {
     const wrapped = base64Decode(body.encryptedSymmetricKey);
-    const key = body.alg === KEY_WRAP_V2_ALG
-      ? openKeyV2(network.privateKey, wrapped, context)
-      : crypto.openWithReceiverKey(network.privateKey, wrapped);
-    const receiver = base64Decode(body.receiverPublicKey);
-    const receiverContext: KeyWrapContext = { ...context, purpose: "receiver-key", metadata: {} };
+    const key = body.alg === KEY_WRAP_V3_ALG
+      ? openKeyV3({ x25519PrivateKey: network.privateKey, kemSeed: networkKemSeed }, wrapped,
+        networkContext(body.keyPath, readKeyWrapV3(wrapped).header.metadata))
+      : body.alg === KEY_WRAP_V2_ALG
+        ? openKeyV2(network.privateKey, wrapped, networkContext(body.keyPath, metadata))
+        : crypto.openWithReceiverKey(network.privateKey, wrapped);
+    expect(body.receiverKemPublicKey).toBeString();
+    const receiverContext: KeyWrapContext = { purpose: "receiver-key", networkId, keyPath: body.keyPath ?? "", keyVersion: 1, metadata: {} };
+    const wrappedKey = sealKeyV3({
+      x25519PublicKey: base64Decode(body.receiverPublicKey), kemPublicKey: base64Decode(body.receiverKemPublicKey!),
+    }, key, receiverContext);
     const result: DecryptResponseBody = {
       type: DECRYPT_RESULT_TYPE, targetNode: nodeId, networkId, invocationCid: "invocation-test",
       encryptedSymmetricKeyHash: body.encryptedSymmetricKeyHash, receiverPublicKeyHash: body.receiverPublicKeyHash,
-      wrappedKey: base64Encode(responseV2 ? sealKeyV2(receiver, key, receiverContext) : crypto.sealToNetworkKey(receiver, key)),
-      alg: responseV2 ? KEY_WRAP_V2_ALG : DEFAULT_ENCRYPTION_ALG, keyVersion: 1,
+      wrappedKey: base64Encode(wrappedKey), alg: KEY_WRAP_V3_ALG,
+      receiverKemPublicKeyHash: canonicalHashHex(crypto.sha256, body.receiverKemPublicKey!), keyVersion: 1,
       requestHash: hexEncode(crypto.sha256(utf8Encode(`invocation-test${canonicalHashHex(crypto.sha256, { ...body })}`))),
       nodeId, nodeSignature: "",
     };
@@ -132,106 +162,132 @@ describe("service key wrap versions with real crypto", () => {
     return result;
   }
 
-  function service(writerV2 = false, responseV2 = false, requireKeyWrapV2 = false) {
+  function service(requireKeyWrapV2 = false) {
     return new EncryptionService({
-      keyWrapV2: writerV2, requireKeyWrapV2, crypto,
+      requireKeyWrapV2, crypto,
       node: { fetchByNetworkId: async () => descriptor },
       signer: { signDecryptInvocation: async input => ({
         authorization: "test-authorization", invocationCid: "invocation-test", canonicalBody: canonicalize({ ...input.body }),
       }) },
-      transport: { postDecrypt: async ({ canonicalBody }) => responseFor(JSON.parse(canonicalBody), responseV2) },
+      transport: { postDecrypt: async ({ canonicalBody }) => responseFor(JSON.parse(canonicalBody)) },
     });
   }
 
-  for (const requestV2 of [false, true]) for (const responseV2 of [false, true]) for (const keyPath of [undefined, "share/test"]) {
-    test(`round trips request v${requestV2 ? 2 : 1}, response v${responseV2 ? 2 : 1}, ${keyPath ?? "root"}`, async () => {
-      const client = service(requestV2, responseV2);
+  /** An envelope whose key is wrapped as v1 or v2, as earlier writers produced it. */
+  function legacyEnvelope(version: 1 | 2, keyPath?: string): InlineEncryptedEnvelope {
+    const { envelope, symmetricKey } = encryptLocally(crypto, {
+      networkId, keyPath, plaintext, metadata,
+      recipient: { x25519PublicKey: network.publicKey, kemPublicKey: networkKemPublicKey },
+    });
+    const wrapped = version === 2
+      ? sealKeyV2(network.publicKey, symmetricKey, networkContext(keyPath, metadata))
+      : crypto.sealToNetworkKey(network.publicKey, symmetricKey);
+    const encryptedSymmetricKey = base64Encode(wrapped);
+    return {
+      ...envelope, alg: version === 2 ? KEY_WRAP_V2_ALG : DEFAULT_ENCRYPTION_ALG, encryptedSymmetricKey,
+      encryptedSymmetricKeyHash: canonicalHashHex(crypto.sha256, encryptedSymmetricKey),
+    };
+  }
+
+  for (const keyPath of [undefined, "share/test"]) {
+    test(`writes v3 and round trips through a hybrid response, ${keyPath ?? "root"}`, async () => {
+      const client = service();
       const encrypted = await client.encryptToNetwork(networkId, plaintext, { keyPath, metadata });
       expect(encrypted.ok).toBe(true);
       if (!encrypted.ok) throw encrypted.error;
       expect(encrypted.data.v).toBe(1);
-      expect(encrypted.data.alg).toBe(requestV2 ? KEY_WRAP_V2_ALG : DEFAULT_ENCRYPTION_ALG);
-      expect(isKeyWrapV2(base64Decode(encrypted.data.encryptedSymmetricKey))).toBe(requestV2);
+      expect(encrypted.data.alg).toBe(KEY_WRAP_V3_ALG);
+      expect(isKeyWrapV3(base64Decode(encrypted.data.encryptedSymmetricKey))).toBe(true);
       const result = await client.decryptEnvelope(encrypted.data, { proofs: ["test-proof"] });
       expect(result).toEqual({ ok: true, data: plaintext });
     });
   }
 
-  for (const requireV2 of [false, true]) for (const requestV2 of [false, true]) {
-    test(`service reader policy require=${requireV2}, request v${requestV2 ? 2 : 1}, signed v1 response`, async () => {
-      const writer = service(requestV2);
-      const encrypted = await writer.encryptToNetwork(networkId, plaintext, { metadata });
-      if (!encrypted.ok) throw encrypted.error;
-      const reader = service(false, false, requireV2);
-      const result = await reader.decryptEnvelope(encrypted.data, { proofs: ["test-proof"] });
-      if (requireV2 && !requestV2) {
+  for (const requireV2 of [false, true]) for (const version of [1, 2] as const) for (const keyPath of [undefined, "share/test"]) {
+    test(`reader policy require=${requireV2} opens a v${version} envelope, ${keyPath ?? "root"}`, async () => {
+      const reader = service(requireV2);
+      const result = await reader.decryptEnvelope(legacyEnvelope(version, keyPath), { proofs: ["test-proof"] });
+      if (requireV2 && version === 1) {
         expect(result.ok).toBe(false);
         if (!result.ok) expect(result.error.code).toBe("INVALID_ENVELOPE");
       } else expect(result).toEqual({ ok: true, data: plaintext });
-      const defaultWrite = await reader.encryptToNetwork(networkId, plaintext, { metadata });
-      expect(defaultWrite.ok && defaultWrite.data.alg).toBe(DEFAULT_ENCRYPTION_ALG);
     });
   }
 
-  test("defaults to v1 and lets each call opt in or out", async () => {
-    const defaultWriter = service();
-    const defaultResult = await defaultWriter.encryptToNetwork(networkId, plaintext);
-    const optIn = await defaultWriter.encryptToNetwork(networkId, plaintext, { keyWrapV2: true });
-    const optOut = await service(true).encryptToNetwork(networkId, plaintext, { keyWrapV2: false });
-    expect(defaultResult.ok && defaultResult.data.alg).toBe(DEFAULT_ENCRYPTION_ALG);
-    expect(optIn.ok && optIn.data.alg).toBe(KEY_WRAP_V2_ALG);
-    expect(optOut.ok && optOut.data.alg).toBe(DEFAULT_ENCRYPTION_ALG);
+  test("the keyWrapV2 option no longer changes the written format", async () => {
+    const client = service();
+    for (const keyWrapV2 of [undefined, false, true]) {
+      const result = await client.encryptToNetwork(networkId, plaintext, keyWrapV2 === undefined ? {} : { keyWrapV2 });
+      expect(result.ok && result.data.alg).toBe(KEY_WRAP_V3_ALG);
+    }
+  });
+
+  test("refuses a network key without an attested ML-KEM-768 half", async () => {
+    const { publicKemKey: _kem, publicKemKeyHash: _hash, keyAttestation: _attestation, ...classical } = descriptor;
+    const client = new EncryptionService({
+      crypto, node: { fetchByNetworkId: async () => classical as NetworkDescriptor },
+      signer: { signDecryptInvocation: async () => { throw new Error("not reached"); } },
+      transport: { postDecrypt: async () => { throw new Error("not reached"); } },
+    });
+    const result = await client.encryptToNetwork(networkId, plaintext);
+    expect(result.ok).toBe(false);
   });
 
   test("checks inline metadata and capsule algorithm before transport", async () => {
-    const client = service(true);
+    const client = service();
     const result = await client.encryptToNetwork(networkId, plaintext, { metadata });
     if (!result.ok) throw result.error;
     for (const changed of [
-      { metadata: {} }, { keyVersion: 2 }, { keyPath: "share/other" }, { alg: DEFAULT_ENCRYPTION_ALG },
+      { metadata: {} }, { keyVersion: 2 }, { keyPath: "share/other" }, { alg: DEFAULT_ENCRYPTION_ALG }, { alg: KEY_WRAP_V2_ALG },
     ]) {
       const decrypted = await client.decryptEnvelope({ ...result.data, ...changed }, { proofs: ["test-proof"] });
       expect(decrypted.ok).toBe(false);
       if (!decrypted.ok) expect(decrypted.error.code).toBe("INVALID_ENVELOPE");
     }
-    expect(readKeyWrapV2(base64Decode(result.data.encryptedSymmetricKey)).header.metadata).toEqual(metadata);
+    expect(readKeyWrapV3(base64Decode(result.data.encryptedSymmetricKey)).header.metadata).toEqual(metadata);
   });
 
-  test("named key client keeps its payload schema and supports both wrap writers and response versions", async () => {
-    for (const requireV2 of [false, true]) for (const requestV2 of [false, true]) for (const responseV2 of [false, true]) {
+  test("named key client keeps its payload schema, writes v3 to the attested named key and opens v1/v2 envelopes", async () => {
+    for (const requireV2 of [false, true]) {
       const path = "share/test";
       const client = new NamedKeyClient({
-        host: "https://node.test", crypto, keyWrapV2: requestV2, requireKeyWrapV2: requireV2, defaultNetworkId: () => networkId,
+        host: "https://node.test", crypto, requireKeyWrapV2: requireV2, defaultNetworkId: () => networkId,
         signInvocation: async () => ({ authorization: "test", invocationCid: "invocation-test" }),
         fetch: (async (input, init) => {
           if (String(input).endsWith("/info")) return Response.json({ nodeId, features: ["encryption-named-keys-v1"] });
-          if (String(input).endsWith("/invoke")) return Response.json(responseFor(JSON.parse(String(init?.body)), responseV2));
-          return Response.json({ networkId, keyPath: path, alg: DEFAULT_ENCRYPTION_ALG, keyVersion: 1, publicEncryptionKey: base64Encode(network.publicKey) });
+          if (String(input).endsWith("/invoke")) return Response.json(responseFor(JSON.parse(String(init?.body))));
+          return Response.json({
+            networkId, keyPath: path, alg: DEFAULT_ENCRYPTION_ALG, keyVersion: 1,
+            publicEncryptionKey: base64Encode(network.publicKey), ...attested(path),
+          });
         }) as typeof fetch,
       });
       const envelope = await client.encrypt(path, plaintext, { metadata });
       expect(envelope.v).toBe(2);
-      expect(envelope.alg).toBe(requestV2 ? KEY_WRAP_V2_ALG : DEFAULT_ENCRYPTION_ALG);
-      if (requireV2 && !requestV2) await expect(client.decrypt(envelope)).rejects.toMatchObject({ code: "INVALID_ENVELOPE" });
-      else expect(await client.decrypt(envelope)).toEqual(plaintext);
-      if (requestV2) await expect(client.decrypt({ ...envelope, metadata: {} })).rejects.toMatchObject({ code: "INVALID_ENVELOPE" });
+      expect(envelope.alg).toBe(KEY_WRAP_V3_ALG);
+      expect(await client.decrypt(envelope)).toEqual(plaintext);
+      await expect(client.decrypt({ ...envelope, metadata: {} })).rejects.toMatchObject({ code: "INVALID_ENVELOPE" });
     }
   });
 
-  for (const requireV2 of [false, true]) for (const writerV2 of [false, true]) {
-    test(`named root reader policy require=${requireV2}, wrap v${writerV2 ? 2 : 1}`, async () => {
-      const encrypted = await service(writerV2).encryptToNetwork(networkId, plaintext, { metadata });
-      if (!encrypted.ok) throw encrypted.error;
+  for (const requireV2 of [false, true]) for (const version of [1, 2, 3] as const) {
+    test(`named root reader policy require=${requireV2}, wrap v${version}`, async () => {
+      let envelope: InlineEncryptedEnvelope;
+      if (version === 3) {
+        const encrypted = await service().encryptToNetwork(networkId, plaintext, { metadata });
+        if (!encrypted.ok) throw encrypted.error;
+        envelope = encrypted.data;
+      } else envelope = legacyEnvelope(version);
       const client = new NamedKeyClient({
         host: "https://node.test", crypto, requireKeyWrapV2: requireV2,
         defaultNetworkId: () => networkId, fetch: globalThis.fetch,
         signInvocation: async () => { throw new Error("root path must use decryptRoot"); },
-        decryptRoot: envelope => service(false, false).decryptEnvelope(envelope, { proofs: ["test-proof"] }),
+        decryptRoot: root => service().decryptEnvelope(root, { proofs: ["test-proof"] }),
       });
-      if (requireV2 && !writerV2) {
-        await expect(client.decrypt(encrypted.data)).rejects.toMatchObject({ code: "INVALID_ENVELOPE" });
+      if (requireV2 && version === 1) {
+        await expect(client.decrypt(envelope)).rejects.toMatchObject({ code: "INVALID_ENVELOPE" });
       } else {
-        expect(await client.decrypt(encrypted.data)).toEqual(plaintext);
+        expect(await client.decrypt(envelope)).toEqual(plaintext);
       }
     });
   }

@@ -21,10 +21,10 @@ import {
   type InlineEncryptedEnvelope,
   type NetworkDescriptor,
 } from "./types";
+import { makeHybridTestKey, openEnvelopeKeyV3, wrapForHybridReceiver } from "./test-support/hybridKey";
 
 const NETWORK_ID = "urn:tinycloud:encryption:did:key:z6MkPrincipal:default";
 const TARGET_NODE = "did:key:z6MkNode";
-const NETWORK_KEY = new Uint8Array(32).fill(7);
 
 function xor(key: Uint8Array, data: Uint8Array): Uint8Array {
   const output = new Uint8Array(data.length);
@@ -51,6 +51,8 @@ function sha256(data: Uint8Array): Uint8Array {
   return output;
 }
 
+const NETWORK_KEY = makeHybridTestKey({ sha256, networkId: NETWORK_ID, nodeId: TARGET_NODE, fill: 7 });
+
 function descriptor(): NetworkDescriptor {
   return {
     networkId: NETWORK_ID,
@@ -59,7 +61,7 @@ function descriptor(): NetworkDescriptor {
     members: [{ nodeId: TARGET_NODE, role: "primary" }],
     threshold: { n: 1, t: 1 },
     state: "active",
-    publicEncryptionKey: base64Encode(NETWORK_KEY),
+    ...NETWORK_KEY.fields,
     alg: "x25519-aes256gcm/v1",
     keyVersion: 1,
     keyBackend: "local-one-of-one",
@@ -106,11 +108,7 @@ function validResponse(
   canonicalBody: string,
 ): DecryptResponseBody {
   const request = JSON.parse(canonicalBody) as DecryptRequestBody;
-  const symmetricKey = xor(
-    NETWORK_KEY,
-    base64Decode(request.encryptedSymmetricKey),
-  );
-  const wrappedKey = xor(base64Decode(request.receiverPublicKey), symmetricKey);
+  const symmetricKey = openEnvelopeKeyV3(NETWORK_KEY, request.encryptedSymmetricKey);
   const invocationCid = "bafy-encryption-classification";
   const requestBodyHash = canonicalHashHex(crypto.sha256, request as never);
   return {
@@ -120,8 +118,7 @@ function validResponse(
     invocationCid,
     encryptedSymmetricKeyHash: request.encryptedSymmetricKeyHash,
     receiverPublicKeyHash: request.receiverPublicKeyHash,
-    wrappedKey: base64Encode(wrappedKey),
-    alg: request.alg,
+    ...wrapForHybridReceiver(crypto.sha256, request, symmetricKey),
     keyVersion: request.keyVersion,
     requestHash: hexEncode(
       crypto.sha256(utf8Encode(`${invocationCid}${requestBodyHash}`)),

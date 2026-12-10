@@ -61,13 +61,19 @@ function memoryStore(primary: StoredKeyWrap, options: { failAt?: "stage" | "comm
 }
 const opens = (wrap: StoredKeyWrap) => openStoredKeyWrap(owner, wrap, context);
 
-describe("off by default", () => {
-  test("the default is off, and nothing is read or written unless enabled is exactly true", async () => {
-    expect(KEY_WRAP_V3_UPGRADE_DEFAULT_ENABLED).toBe(false);
-    for (const enabled of [undefined, false, "true" as never, 1 as never]) {
+describe("on by default, with a switch", () => {
+  test("the default is on: an upgrade without enabled runs", async () => {
+    expect(KEY_WRAP_V3_UPGRADE_DEFAULT_ENABLED).toBe(true);
+    const { store, state } = memoryStore(v1());
+    expect(await upgradeKeyWrapToV3({ store, context, recipient: owner })).toEqual({ status: "upgraded" });
+    expect(state.primary.alg).toBe(KEY_WRAP_V3_ALG);
+  });
+
+  test("nothing is read or written when enabled is given and not exactly true", async () => {
+    for (const enabled of [false, "true" as never, 1 as never]) {
       const { store, state, calls } = memoryStore(v1());
       const before = state.primary;
-      expect(await upgradeKeyWrapToV3({ store, context, recipient: owner, ...(enabled === undefined ? {} : { enabled }) })).toEqual({ status: "disabled" });
+      expect(await upgradeKeyWrapToV3({ store, context, recipient: owner, enabled })).toEqual({ status: "disabled" });
       expect(calls).toEqual([]);
       expect(state.primary).toBe(before);
     }
@@ -253,7 +259,7 @@ describe("integration: SQLite store", () => {
   test("disabled: the table is not touched", async () => {
     const db = database({ a: v1() });
     const before = await sqliteStore(db, "a").read();
-    expect((await upgradeKeyWrapToV3({ store: sqliteStore(db, "a"), context, recipient: owner })).status).toBe("disabled");
+    expect((await upgradeKeyWrapToV3({ store: sqliteStore(db, "a"), context, recipient: owner, enabled: false })).status).toBe("disabled");
     const after = await sqliteStore(db, "a").read();
     expect(after.primary.alg).toBe(before.primary.alg);
     expect(Buffer.from(after.primary.wrapped).equals(Buffer.from(before.primary.wrapped))).toBe(true);

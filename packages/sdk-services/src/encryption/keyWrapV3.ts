@@ -3,15 +3,15 @@ import { x25519 } from "@noble/curves/ed25519";
 import { hkdf } from "@noble/hashes/hkdf";
 import { sha256 } from "@noble/hashes/sha256";
 import { randomBytes } from "@noble/hashes/utils";
-import { ml_kem768 } from "@noble/post-quantum/ml-kem";
+import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
 import { base64Decode, base64Encode, canonicalize, utf8Encode } from "./canonical";
 import {
-  KEY_WRAP_V2_ALG, MAGIC_V3, MAX_HEADER, assertKeyWrapContext, concat, decode32, equal, isKeyWrapV3, sealKeyV2, validateContext,
+  MAGIC_V3, MAX_HEADER, assertKeyWrapContext, concat, decode32, equal, isKeyWrapV3, validateContext,
   type KeyWrapContext,
 } from "./keyWrap";
 
 // ---------------------------------------------------------------------------------------------------------------
-// v3: hybrid X25519 + ML-KEM-768 (FIPS 203). Additive: v1 and v2 read and write exactly as before.
+// v3: hybrid X25519 + ML-KEM-768 (FIPS 203), the only key wrap written (TC-2518). v1 and v2 still open.
 //
 // Frame:   "TCW3" || u32be(headerLength) || canonical JSON header || nonce (12) || AES-256-GCM ciphertext+tag
 // AAD:     "TCW3" || u32be(headerLength) || canonical JSON header
@@ -61,8 +61,7 @@ export interface KeyWrapV3RecipientPublic {
 
 /**
  * A v3 recipient's secrets. `kemSeed` is a fresh random 64-byte seed stored (sealed) next to the X25519 secret. It is
- * never derived from the X25519 secret or from anything an elliptic-curve break would expose: a quantum attacker who
- * recovers the X25519 scalar from its public key must learn nothing about the ML-KEM key.
+ * never derived from the X25519 secret: the two halves are independent.
  */
 export interface KeyWrapV3RecipientSecret {
   x25519PrivateKey: Uint8Array;
@@ -108,8 +107,8 @@ const ML_KEM_768_T_BYTES = 3 * 384;
 /**
  * FIPS 203 §7.2 encapsulation-key modulus check, done here rather than left to the library: ByteDecode12 of the first
  * 1152 bytes must give coefficients that are all already reduced mod q (each < 3329), i.e. ByteEncode12(ByteDecode12(t̂))
- * equals t̂. @noble/post-quantum 0.4.1's own check does not reject every such key (NIST ACVP encapsulationKeyCheck
- * tcId 136 and 137 pass it), so this check is the one that counts.
+ * equals t̂. It matches the node's check byte for byte and does not depend on the library version; the library's own
+ * check also runs (see assertKeyWrapV3KemPublicKey), and both agree on the NIST ACVP encapsulationKeyCheck vectors.
  */
 export function mlKem768PublicKeyIsReduced(kemPublicKey: Uint8Array): boolean {
   if (kemPublicKey.length !== ML_KEM_768_PUBLIC_KEY_BYTES) return false;
@@ -242,49 +241,4 @@ export function openKeyV3(recipientSecret: KeyWrapV3RecipientSecret, wrapped: Ui
     key = deriveKeyV3(ssM, ssX, decode32(header.salt), v3Info(kemCiphertext, ephemeral, recipient, kemKeyId));
     return gcm(key, nonce, aad).decrypt(ciphertext);
   } finally { kemSecretKey.fill(0); ssM?.fill(0); ssX?.fill(0); key?.fill(0); }
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Sender choice: v3 whenever the recipient has an ML-KEM key. v2 only by an explicit, reported fallback.
-// ---------------------------------------------------------------------------------------------------------------
-
-export type KeyWrapV2Fallback = "forbid" | "allow-when-recipient-has-no-kem-key";
-
-export interface KeyWrapRecipientKeys {
-  x25519PublicKey: Uint8Array;
-  /** The recipient's ML-KEM-768 key, when it has published one. `undefined`/`null`: it has none. */
-  kemPublicKey?: Uint8Array | null;
-}
-
-export interface SealedKey {
-  alg: typeof KEY_WRAP_V2_ALG | typeof KEY_WRAP_V3_ALG;
-  wrapped: Uint8Array;
-  /** True only when v2 was used because the recipient has no ML-KEM key and the caller allowed that. */
-  fallback: boolean;
-}
-
-/**
- * Seals to the strongest format the recipient supports. A known ML-KEM key always means v3: there is no option to
- * force v2 then, and a malformed ML-KEM key throws instead of downgrading. Without one, v2 is used only when the
- * caller passes `v2Fallback: "allow-when-recipient-has-no-kem-key"`, and the result says `fallback: true`.
- */
-export function sealKeyForRecipient(recipient: KeyWrapRecipientKeys, plaintext: Uint8Array, context: KeyWrapContext, options: { v2Fallback: KeyWrapV2Fallback }): SealedKey {
-  if (options?.v2Fallback !== "forbid" && options?.v2Fallback !== "allow-when-recipient-has-no-kem-key") throw new Error("Key wrap fallback policy required");
-  if (recipient.kemPublicKey !== undefined && recipient.kemPublicKey !== null) {
-    return { alg: KEY_WRAP_V3_ALG, wrapped: sealKeyV3({ x25519PublicKey: recipient.x25519PublicKey, kemPublicKey: recipient.kemPublicKey }, plaintext, context), fallback: false };
-  }
-  if (options.v2Fallback !== "allow-when-recipient-has-no-kem-key") throw new Error("Recipient has no ML-KEM key and v2 fallback is forbidden");
-  return { alg: KEY_WRAP_V2_ALG, wrapped: sealKeyV2(recipient.x25519PublicKey, plaintext, context), fallback: true };
-}
-
-/**
- * The key-wrap recipient a network descriptor publishes. `kemPublicKey` is present exactly when the descriptor has a
- * well-formed `publicKemKey`; a malformed one throws, so a bad or truncated key can never cause a silent v2 downgrade.
- */
-export function keyWrapRecipientOf(descriptor: { publicEncryptionKey: string; publicKemKey?: string | null }): KeyWrapRecipientKeys {
-  const x25519PublicKey = decode32(descriptor.publicEncryptionKey);
-  if (descriptor.publicKemKey === undefined || descriptor.publicKemKey === null) return { x25519PublicKey };
-  const kemPublicKey = decodeExact(descriptor.publicKemKey, ML_KEM_768_PUBLIC_KEY_BYTES);
-  assertKeyWrapV3KemPublicKey(kemPublicKey);
-  return { x25519PublicKey, kemPublicKey };
 }

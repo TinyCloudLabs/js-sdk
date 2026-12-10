@@ -5,6 +5,7 @@ import { base64Decode, base64Encode, hexEncode, utf8Encode } from "../encryption
 import { NamedKeyClient } from "../encryption/namedKeys";
 import { DECRYPT_RESULT_TYPE, type EncryptionCrypto } from "../encryption/types";
 import { DataVaultService } from "./DataVaultService";
+import { makeHybridTestKey, openEnvelopeKeyV3, wrapForHybridReceiver } from "../encryption/test-support/hybridKey";
 
 // TC-3801: a v2 secret is sealed to its own key only. One wrap, to the named
 // key's public key; no second wrap to the network root key, which would let a
@@ -16,7 +17,6 @@ const NETWORK_ID = "urn:tinycloud:encryption:did:pkh:eip155:1:0x5aAeb6053F3E94C9
 const HOST = "https://node.test";
 const NODE = "did:key:z6MkNodeUnderTest";
 const KEY_PATH = "secrets/api_key";
-const KEY_PUB = new Uint8Array(32).fill(7);
 const ROOT_PUB = new Uint8Array(32).fill(3);
 const KEYS_URL = `${HOST}/encryption/networks/${NETWORK_ID}/keys`;
 
@@ -43,6 +43,8 @@ const crypto: EncryptionCrypto = {
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
 
+const NAMED_KEY = makeHybridTestKey({ sha256, networkId: NETWORK_ID, keyPath: KEY_PATH, nodeId: NODE, fill: 7 });
+
 function harness() {
   const records = new Map<string, string>();
   const calls = { networkEncrypt: 0, networkDecrypt: 0 };
@@ -53,17 +55,17 @@ function harness() {
     if (url.startsWith(`${KEYS_URL}/`)) {
       return json({
         networkId: NETWORK_ID, keyPath: url.slice(KEYS_URL.length + 1), alg: "x25519-aes256gcm/v1", keyVersion: 1,
-        publicEncryptionKey: base64Encode(KEY_PUB), state: "active", kind: "deletable", createdAt: "t0", updatedAt: "t0",
+        ...NAMED_KEY.fields, state: "active", kind: "deletable", createdAt: "t0", updatedAt: "t0",
       });
     }
     if (url === `${HOST}/invoke`) {
       const body = JSON.parse(String(init!.body)) as Record<string, string>;
-      const sym = xor(KEY_PUB, base64Decode(body.encryptedSymmetricKey!));
+      const sym = openEnvelopeKeyV3(NAMED_KEY, body.encryptedSymmetricKey!);
       const invocationCid = `cid${/Bearer (\d+)/.exec((init!.headers as Record<string, string>).Authorization!)![1]}`;
       return json({
         type: DECRYPT_RESULT_TYPE, targetNode: NODE, networkId: body.networkId, invocationCid,
         encryptedSymmetricKeyHash: body.encryptedSymmetricKeyHash, receiverPublicKeyHash: body.receiverPublicKeyHash,
-        wrappedKey: base64Encode(xor(base64Decode(body.receiverPublicKey!), sym)), alg: body.alg, keyVersion: body.keyVersion,
+        ...wrapForHybridReceiver(sha256, body as never, sym), keyVersion: body.keyVersion,
         requestHash: hexEncode(sha256(utf8Encode(`${invocationCid}${hexEncode(sha256(utf8Encode(String(init!.body))))}`))),
         nodeId: NODE, nodeSignature: "AA==",
       });
@@ -129,11 +131,12 @@ function expectOneWrapToTheNamedKey(envelope: Record<string, unknown>, plaintext
   expect(Object.keys(envelope).sort()).toEqual([
     "aad", "alg", "ciphertext", "encryptedSymmetricKey", "encryptedSymmetricKeyHash", "keyPath", "keyVersion", "metadata", "networkId", "v",
   ]);
-  const wrap = base64Decode(envelope.encryptedSymmetricKey as string);
-  expect(wrap).toHaveLength(32);
+  // One v3 wrap, addressed to the named key: its secret halves open it.
   const ciphertext = base64Decode(envelope.ciphertext as string);
-  expect(new TextDecoder().decode(xor(xor(KEY_PUB, wrap), ciphertext))).toContain(plaintext);
-  expect(new TextDecoder().decode(xor(xor(ROOT_PUB, wrap), ciphertext))).not.toContain(plaintext);
+  const sym = openEnvelopeKeyV3(NAMED_KEY, envelope.encryptedSymmetricKey as string);
+  expect(sym).toHaveLength(32);
+  expect(new TextDecoder().decode(xor(sym, ciphertext))).toContain(plaintext);
+  expect(new TextDecoder().decode(xor(xor(ROOT_PUB, base64Decode(envelope.encryptedSymmetricKey as string)), ciphertext))).not.toContain(plaintext);
 }
 
 describe("a v2 secret carries exactly one wrap, to its own key", () => {

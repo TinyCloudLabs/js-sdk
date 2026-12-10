@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { describe, expect, test, afterAll } from "bun:test";
 import { discoverNetwork } from "./discovery";
 import { encryptionError } from "./types";
+import { makeHybridTestKey } from "./test-support/hybridKey";
 
 
 import { base64Encode, canonicalize, utf8Encode } from "./canonical";
@@ -26,7 +27,6 @@ afterAll(() => rmSync(tc1910Home, { recursive: true, force: true }));
 
 const NETWORK_ID = "urn:tinycloud:encryption:did:key:z6MkPrincipal:default";
 const TARGET_NODE = "did:key:z6MkNode";
-const NETWORK_KEY = new Uint8Array(32).fill(7);
 
 function xor(key: Uint8Array, data: Uint8Array): Uint8Array {
   const output = new Uint8Array(data.length);
@@ -53,6 +53,8 @@ function sha256(data: Uint8Array): Uint8Array {
   return output;
 }
 
+const NETWORK_KEY = makeHybridTestKey({ sha256, networkId: NETWORK_ID, nodeId: TARGET_NODE, fill: 7 });
+
 function descriptor(): NetworkDescriptor {
   return {
     networkId: NETWORK_ID,
@@ -61,7 +63,7 @@ function descriptor(): NetworkDescriptor {
     members: [{ nodeId: TARGET_NODE, role: "primary" }],
     threshold: { n: 1, t: 1 },
     state: "active",
-    publicEncryptionKey: base64Encode(NETWORK_KEY),
+    ...NETWORK_KEY.fields,
     alg: "x25519-aes256gcm/v1",
     keyVersion: 1,
     keyBackend: "local-one-of-one",

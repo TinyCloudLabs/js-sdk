@@ -24,12 +24,12 @@ import {
 import { KVService } from "../kv/KVService";
 import { NodeIdentityMismatchError, NodeNotRespondingError, ResourceNotRoutedError } from "../resourceRouting";
 import { DataVaultService } from "./DataVaultService";
+import { makeHybridTestKey, openEnvelopeKeyV3, wrapForHybridReceiver } from "../encryption/test-support/hybridKey";
 import { SecretsService } from "../secrets/SecretsService";
 
 const SPACE_ID = "tinycloud:pkh:eip155:1:0xabc:secrets";
 const NETWORK_ID = "urn:tinycloud:encryption:did:key:z6MkPrincipal:default";
 const TARGET_NODE = "did:key:z6MkNode";
-const NETWORK_PUBLIC_KEY = new Uint8Array(32).fill(7);
 
 function xor(key: Uint8Array, data: Uint8Array): Uint8Array {
   const output = new Uint8Array(data.length);
@@ -86,6 +86,8 @@ function createEncryptionCrypto(onLocalDecrypt: () => boolean): EncryptionCrypto
   };
 }
 
+const NETWORK_KEY = makeHybridTestKey({ sha256: deterministicSha256, networkId: NETWORK_ID, nodeId: TARGET_NODE, fill: 7 });
+
 function descriptor(): NetworkDescriptor {
   return {
     networkId: NETWORK_ID,
@@ -94,7 +96,7 @@ function descriptor(): NetworkDescriptor {
     members: [{ nodeId: TARGET_NODE, role: "primary" }],
     threshold: { n: 1, t: 1 },
     state: "active",
-    publicEncryptionKey: base64Encode(NETWORK_PUBLIC_KEY),
+    ...NETWORK_KEY.fields,
     alg: "x25519-aes256gcm/v1",
     keyVersion: 1,
     keyBackend: "local-one-of-one",
@@ -108,11 +110,7 @@ function decryptResponse(
   input: { canonicalBody: string },
 ): DecryptResponseBody {
   const request = JSON.parse(input.canonicalBody) as DecryptRequestBody;
-  const symmetricKey = xor(
-    NETWORK_PUBLIC_KEY,
-    base64Decode(request.encryptedSymmetricKey),
-  );
-  const wrappedKey = xor(base64Decode(request.receiverPublicKey), symmetricKey);
+  const symmetricKey = openEnvelopeKeyV3(NETWORK_KEY, request.encryptedSymmetricKey);
   const invocationCid = "bafy-classified-read";
   const requestBodyHash = canonicalHashHex(crypto.sha256, request as any);
   return {
@@ -122,8 +120,7 @@ function decryptResponse(
     invocationCid,
     encryptedSymmetricKeyHash: request.encryptedSymmetricKeyHash,
     receiverPublicKeyHash: request.receiverPublicKeyHash,
-    wrappedKey: base64Encode(wrappedKey),
-    alg: request.alg,
+    ...wrapForHybridReceiver(crypto.sha256, request, symmetricKey),
     keyVersion: request.keyVersion,
     requestHash: hexEncode(
       crypto.sha256(utf8Encode(`${invocationCid}${requestBodyHash}`)),

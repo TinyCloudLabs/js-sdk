@@ -31,6 +31,8 @@ import {
   KEY_UNBLOCK_ABILITY,
 } from "./resource";
 import { DECRYPT_ACTION, DECRYPT_RESULT_TYPE, type EncryptionCrypto, type InlineEncryptedEnvelope } from "./types";
+import { KEY_WRAP_V3_ALG } from "./keyWrapV3";
+import { makeHybridTestKey, openEnvelopeKeyV3, wrapForHybridReceiver, type HybridTestKey } from "./test-support/hybridKey";
 
 const OWNER = "did:pkh:eip155:1:0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
 const NETWORK_ID = `urn:tinycloud:encryption:${OWNER}:default`;
@@ -40,7 +42,6 @@ const PATH = "secrets/software-factory";
 const KEY_URN = formatKeyResource(NETWORK_ID, PATH);
 /** A path outside the seeded first segments (`apps`, `secrets`): a deterministic key. */
 const DETERMINISTIC_PATH = "agents/software-factory";
-const KEY_PUB = new Uint8Array(32).fill(7);
 const ROOT_PUB = new Uint8Array(32).fill(3);
 
 function sha256(bytes: Uint8Array): Uint8Array {
@@ -86,6 +87,20 @@ interface Recorded {
 
 type Handler = (req: Recorded) => Response | undefined;
 
+const namedKeys = new Map<string, HybridTestKey>();
+/** The test key for one network, path and version, attested by NODE. Every one shares the same secret halves. */
+function namedKey(networkId = NETWORK_ID, keyPath = PATH, keyVersion = 1): HybridTestKey {
+  const id = `${networkId} ${keyPath} ${keyVersion}`;
+  let key = namedKeys.get(id);
+  if (key === undefined) {
+    key = makeHybridTestKey({ sha256, networkId, keyPath, keyVersion, nodeId: NODE, fill: 7 });
+    namedKeys.set(id, key);
+  }
+  return key;
+}
+const KEY = namedKey();
+const KEY_PUB = KEY.publicKey;
+
 const text = (body: string, status: number) => new Response(body, { status });
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
@@ -97,7 +112,11 @@ const descriptor = (over: Record<string, unknown> = {}) => ({
   keyPath: PATH,
   alg: "x25519-aes256gcm/v1",
   keyVersion: 1,
-  publicEncryptionKey: base64Encode(KEY_PUB),
+  ...namedKey(
+    typeof over.networkId === "string" ? over.networkId : NETWORK_ID,
+    typeof over.keyPath === "string" ? over.keyPath : PATH,
+    typeof over.keyVersion === "number" ? over.keyVersion : 1,
+  ).fields,
   state: "active",
   kind: "deterministic",
   createdAt: "t0",
@@ -496,15 +515,14 @@ describe("error mapping", () => {
 describe("envelopes", () => {
   /** Stub node for `/invoke`: unwraps with the key secret and rewraps to the receiver key. */
   const invokeNode = (
-    secrets: Record<string, Uint8Array>,
+    secrets: Record<string, HybridTestKey>,
     seen: Recorded[],
     tweak: (response: Record<string, unknown>) => Record<string, unknown> = (r) => r,
   ): Handler => (req) => {
     if (req.url === `${HOST}/invoke`) {
       seen.push(req);
       const body = JSON.parse(req.body!) as Record<string, string>;
-      const sym = xor(secrets[body.keyPath!]!, base64Decode(body.encryptedSymmetricKey!));
-      const receiver = base64Decode(body.receiverPublicKey!);
+      const sym = openEnvelopeKeyV3(secrets[body.keyPath!]!, body.encryptedSymmetricKey!);
       const invocationCid = `cid${/Bearer (\d+)/.exec(req.headers.Authorization!)![1]}`;
       const bodyHash = hexEncode(sha256(utf8Encode(req.body!)));
       return json(tweak({
@@ -514,8 +532,7 @@ describe("envelopes", () => {
         invocationCid,
         encryptedSymmetricKeyHash: body.encryptedSymmetricKeyHash,
         receiverPublicKeyHash: body.receiverPublicKeyHash,
-        wrappedKey: base64Encode(xor(receiver, sym)),
-        alg: body.alg,
+        ...wrapForHybridReceiver(sha256, body as never, sym),
         keyVersion: body.keyVersion,
         requestHash: hexEncode(sha256(utf8Encode(`${invocationCid}${bodyHash}`))),
         nodeId: NODE,
@@ -535,15 +552,16 @@ describe("envelopes", () => {
     expect(env.v).toBe(2);
     expect(env.keyPath).toBe(PATH);
     expect(env.networkId).toBe(NETWORK_ID);
-    // The stub wrap is xor(pub, sym); unwrapping with the KEY public bytes recovers a key that decrypts.
-    const sym = xor(KEY_PUB, base64Decode(env.encryptedSymmetricKey));
+    expect(env.alg).toBe(KEY_WRAP_V3_ALG);
+    // The key's secret halves open the v3 wrap; the recovered key decrypts.
+    const sym = openEnvelopeKeyV3(KEY, env.encryptedSymmetricKey);
     expect(xor(sym, base64Decode(env.ciphertext))).toEqual(utf8Encode("hello"));
     expect(env.encryptedSymmetricKeyHash).toBe(canonicalHashHex(sha256, env.encryptedSymmetricKey));
   });
 
   it("v2 decrypt round-trips through /invoke with exactly one key capability and a matching keyPath", async () => {
     const seen: Recorded[] = [];
-    const h = harness(invokeNode({ [PATH]: KEY_PUB }, seen));
+    const h = harness(invokeNode({ [PATH]: KEY }, seen));
     const env = await h.client.encrypt(PATH, utf8Encode("hello"));
     h.signed.length = 0;
     expect(await h.client.decrypt(env)).toEqual(utf8Encode("hello"));
@@ -584,7 +602,7 @@ describe("envelopes", () => {
   it("mixed batch: v1 goes to the root path, each v2 key gets its own single-capability invocation", async () => {
     const seen: Recorded[] = [];
     const other = "apps/other/key";
-    const h = harness(invokeNode({ [PATH]: KEY_PUB, [other]: KEY_PUB }, seen));
+    const h = harness(invokeNode({ [PATH]: KEY, [other]: KEY }, seen));
     const a = await h.client.encrypt(PATH, utf8Encode("a"));
     const b = await h.client.encrypt(other, utf8Encode("b"));
     const v1: InlineEncryptedEnvelope = {
@@ -673,13 +691,13 @@ describe("envelopes", () => {
   });
 
   it("verifies requestHash against its own invocation CID and body hash", async () => {
-    const h = harness(invokeNode({ [PATH]: KEY_PUB }, [], (r) => ({ ...r, requestHash: "0".repeat(64) })));
+    const h = harness(invokeNode({ [PATH]: KEY }, [], (r) => ({ ...r, requestHash: "0".repeat(64) })));
     const env = await h.client.encrypt(PATH, utf8Encode("x"));
     await expect(h.client.decrypt(env)).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
   });
 
   it("rejects a response bound to a different invocation CID", async () => {
-    const h = harness(invokeNode({ [PATH]: KEY_PUB }, [], (r) => ({ ...r, invocationCid: "cid-other" })));
+    const h = harness(invokeNode({ [PATH]: KEY }, [], (r) => ({ ...r, invocationCid: "cid-other" })));
     const env = await h.client.encrypt(PATH, utf8Encode("x"));
     await expect(h.client.decrypt(env)).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
   });
@@ -696,7 +714,7 @@ describe("envelopes", () => {
     expect(h.requests.map((r) => r.url)).toEqual([`${HOST}/info`, `${KEYS_URL}/${PATH}`]);
 
     const mismatched = harness(
-      invokeNode({ [PATH]: KEY_PUB }, [], (r) => ({ ...r, keyVersion: 1 })),
+      invokeNode({ [PATH]: KEY }, [], (r) => ({ ...r, keyVersion: 1 })),
     );
     await expect(mismatched.client.decrypt(env)).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
   });
@@ -913,7 +931,7 @@ describe("create body `deletable` (node 1.22.0 contract)", () => {
     );
     const env = await h.client.encrypt(APP_PATH, utf8Encode("x"));
     expect(env.keyPath).toBe(APP_PATH);
-    const sym = xor(KEY_PUB, base64Decode(env.encryptedSymmetricKey));
+    const sym = openEnvelopeKeyV3(KEY, env.encryptedSymmetricKey);
     expect(xor(sym, base64Decode(env.ciphertext))).toEqual(utf8Encode("x"));
     expect(keyRequests(h.requests).map((r) => r.method)).toEqual(["GET"]);
     expect(keyRequests(h.requests)[0]!.headers.Authorization).toBeDefined();

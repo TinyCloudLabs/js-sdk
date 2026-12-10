@@ -3,11 +3,11 @@ import { x25519 } from "@noble/curves/ed25519";
 import { gcm } from "@noble/ciphers/aes";
 import { hkdf } from "@noble/hashes/hkdf";
 import { sha256 } from "@noble/hashes/sha256";
-import { ml_kem768 } from "@noble/post-quantum/ml-kem";
+import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
 import { base64Decode, base64Encode, canonicalize, utf8Encode } from "./canonical";
 import { KEY_WRAP_V2_ALG, assertKeyWrapAlgorithm, isKeyWrapV2, isKeyWrapV3, openKeyV1, openKeyV2, readKeyWrapV2, type KeyWrapContext } from "./keyWrap";
 import {
-  KEY_WRAP_V3_ALG, ML_KEM_768_CIPHERTEXT_BYTES, ML_KEM_768_PUBLIC_KEY_BYTES, assertKeyWrapV3KemPublicKey, generateKeyWrapV3KemSeed, mlKem768PublicKeyIsReduced, keyWrapRecipientOf, keyWrapV3KemKeyId, keyWrapV3KemPublicKey, openKeyV3, readKeyWrapV3, sealKeyForRecipient, sealKeyV3, sealKeyV3WithRandomness,
+  KEY_WRAP_V3_ALG, ML_KEM_768_CIPHERTEXT_BYTES, ML_KEM_768_PUBLIC_KEY_BYTES, assertKeyWrapV3KemPublicKey, generateKeyWrapV3KemSeed, mlKem768PublicKeyIsReduced, keyWrapV3KemKeyId, keyWrapV3KemPublicKey, openKeyV3, readKeyWrapV3, sealKeyV3, sealKeyV3WithRandomness,
 } from "./keyWrapV3";
 import v3 from "./fixtures/key-wrap-v3.json";
 import v2 from "./fixtures/key-wrap-v2.json";
@@ -199,7 +199,7 @@ describe("key wrap v3", () => {
     expect(isKeyWrapV2(wrapped)).toBe(false);
     expect(() => readKeyWrapV2(wrapped)).toThrow();
     expect(() => openKeyV2(secret.x25519PrivateKey, wrapped, context)).toThrow();
-    // Envelopes don't carry v3 yet: the envelope algorithm check is unchanged and refuses it.
+    // The v1/v2 algorithm check refuses a v3 frame; envelopes check v3 through readKeyWrapV3 instead.
     expect(() => assertKeyWrapAlgorithm(wrapped, KEY_WRAP_V3_ALG)).toThrow("Unsupported key wrap algorithm");
   });
 
@@ -210,47 +210,6 @@ describe("key wrap v3", () => {
     expect(a).not.toEqual(b);
     assertKeyWrapV3KemPublicKey(keyWrapV3KemPublicKey(a));
     expect(() => keyWrapV3KemPublicKey(new Uint8Array(32))).toThrow("Invalid ML-KEM seed");
-  });
-});
-
-describe("sender choice: v3 when the recipient has an ML-KEM key; v2 only by explicit fallback", () => {
-  test("a known ML-KEM key always means v3, whatever the fallback policy", () => {
-    for (const v2Fallback of ["forbid", "allow-when-recipient-has-no-kem-key"] as const) {
-      const sealed = sealKeyForRecipient(recipient, plaintext, context, { v2Fallback });
-      expect(sealed.alg).toBe(KEY_WRAP_V3_ALG);
-      expect(sealed.fallback).toBe(false);
-      expect(openKeyV3(secret, sealed.wrapped, context)).toEqual(plaintext);
-    }
-  });
-
-  test("a malformed ML-KEM key throws; it never downgrades", () => {
-    for (const kemPublicKey of [new Uint8Array(0), recipient.kemPublicKey.subarray(0, 100), d(acvp.encapsulationKeyCheck.find((v) => !v.testPassed)!.ek)]) {
-      expect(() => sealKeyForRecipient({ ...recipient, kemPublicKey }, plaintext, context, { v2Fallback: "allow-when-recipient-has-no-kem-key" })).toThrow();
-    }
-  });
-
-  test("no ML-KEM key: forbidden by default policy, v2 with fallback: true only when allowed", () => {
-    for (const kemPublicKey of [undefined, null]) {
-      expect(() => sealKeyForRecipient({ x25519PublicKey: recipient.x25519PublicKey, kemPublicKey }, plaintext, context, { v2Fallback: "forbid" })).toThrow("v2 fallback is forbidden");
-      const sealed = sealKeyForRecipient({ x25519PublicKey: recipient.x25519PublicKey, kemPublicKey }, plaintext, context, { v2Fallback: "allow-when-recipient-has-no-kem-key" });
-      expect(sealed).toMatchObject({ alg: KEY_WRAP_V2_ALG, fallback: true });
-      expect(openKeyV2(secret.x25519PrivateKey, sealed.wrapped, context)).toEqual(plaintext);
-    }
-  });
-
-  test("the fallback policy is required, never assumed", () => {
-    expect(() => sealKeyForRecipient(recipient, plaintext, context, {} as never)).toThrow("Key wrap fallback policy required");
-    expect(() => sealKeyForRecipient(recipient, plaintext, context, undefined as never)).toThrow("Key wrap fallback policy required");
-  });
-
-  test("a network descriptor's ML-KEM key is read strictly", () => {
-    const publicEncryptionKey = base64Encode(recipient.x25519PublicKey);
-    expect(keyWrapRecipientOf({ publicEncryptionKey }).kemPublicKey).toBeUndefined();
-    expect(keyWrapRecipientOf({ publicEncryptionKey, publicKemKey: null }).kemPublicKey).toBeUndefined();
-    expect(keyWrapRecipientOf({ publicEncryptionKey, publicKemKey: base64Encode(recipient.kemPublicKey) }).kemPublicKey).toEqual(recipient.kemPublicKey);
-    for (const publicKemKey of ["", "AAAA", base64Encode(recipient.kemPublicKey).replace(/=*$/, ""), base64Encode(recipient.kemPublicKey.subarray(1)), acvp.encapsulationKeyCheck.find((v) => !v.testPassed)!.ek]) {
-      expect(() => keyWrapRecipientOf({ publicEncryptionKey, publicKemKey })).toThrow();
-    }
   });
 });
 

@@ -110,6 +110,20 @@ test("packed root and encryption entrypoints preserve unforgeable CJS and ESM er
           verifyNodeSignature: () => true,
         };
         const networkId = 'urn:tinycloud:encryption:did:key:z6MkPrincipal:default';
+        const keyWrapV3 = require('@tinycloud/sdk-services/encryption/key-wrap-v3');
+        const x25519Key = new Uint8Array(32).fill(7);
+        const kemKey = keyWrapV3.keyWrapV3KemPublicKey(new Uint8Array(64).fill(1));
+        const hex = (bytes) => Buffer.from(sha256(bytes)).toString('hex');
+        const keyFields = {
+          publicEncryptionKey: Buffer.from(x25519Key).toString('base64'),
+          publicKemKey: Buffer.from(kemKey).toString('base64'),
+          publicKemKeyHash: hex(kemKey),
+          keyAttestation: {
+            type: keyWrapV3.NETWORK_KEY_ATTESTATION_TYPE, networkId, keyVersion: 1, alg: keyWrapV3.KEY_WRAP_V3_ALG,
+            publicEncryptionKeyHash: hex(x25519Key), publicKemKeyHash: hex(kemKey),
+            nodeId: 'did:key:z6MkNode', nodeSignature: Buffer.from(new Uint8Array(64)).toString('base64'),
+          },
+        };
         const descriptor = {
           networkId,
           ownerDid: 'did:key:z6MkPrincipal',
@@ -117,7 +131,7 @@ test("packed root and encryption entrypoints preserve unforgeable CJS and ESM er
           members: [{ nodeId: 'did:key:z6MkNode', role: 'primary' }],
           threshold: { n: 1, t: 1 },
           state: 'active',
-          publicEncryptionKey: Buffer.from(new Uint8Array(32).fill(7)).toString('base64'),
+          ...keyFields,
           alg: 'x25519-aes256gcm/v1',
           keyVersion: 1,
           keyBackend: 'local-one-of-one',
