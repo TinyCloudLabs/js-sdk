@@ -19,7 +19,8 @@ import { ErrorCodes, type Result } from "../types";
 import type { IEncryptionService } from "./IEncryptionService";
 import { base64Decode } from "./canonical";
 import { KEY_WRAP_V3_ALG } from "./keyWrapV3";
-import type { DecryptCapabilityProof, EncryptionError, InlineEncryptedEnvelope } from "./types";
+import { NamedKeyError, type NamedKeyClient, type NamedKeyEnvelope } from "./namedKeys";
+import { encryptionError, toError, type DecryptCapabilityProof, type EncryptionError, type InlineEncryptedEnvelope } from "./types";
 
 /** The code default: the re-wrap job runs unless the caller passes `enabled: false`. */
 export const ENVELOPE_REWRAP_DEFAULT_ENABLED = true;
@@ -60,12 +61,12 @@ export interface EnvelopeRewrapReport {
 export interface RewrapEnvelopesInput {
   store: EnvelopeRewrapStore;
   /** Re-encrypts one envelope to v3; usually {@link rewrapEnvelopeToV3} bound to a service and capability proof. */
-  rewrap(envelope: InlineEncryptedEnvelope): Promise<Result<InlineEncryptedEnvelope, EncryptionError>>;
+  rewrap(envelope: InlineEncryptedEnvelope | NamedKeyEnvelope): Promise<Result<InlineEncryptedEnvelope | NamedKeyEnvelope, EncryptionError>>;
   checkpoint?: EnvelopeRewrapCheckpoint;
   /** The envelope inside a stored value. Defaults to the value itself when it has the envelope shape. */
-  envelopeOf?(value: unknown): InlineEncryptedEnvelope | undefined;
+  envelopeOf?(value: unknown): InlineEncryptedEnvelope | NamedKeyEnvelope | undefined;
   /** The stored value with its envelope replaced. Defaults to the new envelope itself. */
-  withEnvelope?(value: unknown, envelope: InlineEncryptedEnvelope): unknown;
+  withEnvelope?(value: unknown, envelope: InlineEncryptedEnvelope | NamedKeyEnvelope): unknown;
   /** Defaults to {@link ENVELOPE_REWRAP_DEFAULT_ENABLED}. */
   enabled?: boolean;
   /** Keys per page. Defaults to 100. */
@@ -76,14 +77,47 @@ export interface RewrapEnvelopesInput {
   onItem?(key: string, status: EnvelopeRewrapItemStatus): void;
 }
 
-function isEnvelope(value: unknown): value is InlineEncryptedEnvelope {
+export function isEnvelope(value: unknown): value is InlineEncryptedEnvelope | NamedKeyEnvelope {
   if (typeof value !== "object" || value === null) return false;
   const v = value as Record<string, unknown>;
-  return typeof v.networkId === "string" && typeof v.alg === "string" && typeof v.encryptedSymmetricKey === "string" &&
-    typeof v.ciphertext === "string" && typeof v.keyVersion === "number";
+  const validVersion =
+    (v.v === 1 && v.keyPath === undefined) ||
+    (v.v === 2 && typeof v.keyPath === "string" && v.keyPath.length > 0);
+  return validVersion && typeof v.networkId === "string" && typeof v.alg === "string" &&
+    typeof v.encryptedSymmetricKey === "string" && typeof v.ciphertext === "string" &&
+    typeof v.keyVersion === "number";
 }
 
 const defaultEnvelopeOf = (value: unknown) => (isEnvelope(value) ? value : undefined);
+
+function namedKeyErrorToEncryptionError(error: unknown): EncryptionError {
+  if (error instanceof NamedKeyError) {
+    switch (error.code) {
+      case "INVALID_ENVELOPE":
+        return encryptionError({ code: "INVALID_ENVELOPE", message: error.message });
+      case "INVALID_KEY_TARGET":
+      case "KEY_PATH_INVALID":
+        return encryptionError({ code: "INVALID_INPUT", message: error.message });
+      case "NETWORK_NOT_FOUND":
+        return encryptionError({ code: "NETWORK_NOT_FOUND", message: error.message });
+      case "NETWORK_NOT_ACTIVE":
+        return encryptionError({ code: "NETWORK_NOT_ACTIVE", state: "unknown", message: error.message });
+      case "INVALID_RESPONSE":
+      case "NODE_IDENTITY_MISMATCH":
+      case "RECEIVER_KEY_INVALID":
+        return encryptionError({ code: "INVALID_RESPONSE", message: error.message });
+      case "DECRYPT_FAILED":
+      case "KEY_BLOCKED":
+      case "KEY_NOT_FOUND":
+      case "KEY_UNAVAILABLE":
+      case "KEY_UNWRAP_FAILED":
+        return encryptionError({ code: "DECRYPT_DENIED", message: error.message });
+      default:
+        return encryptionError({ code: "TRANSPORT_ERROR", cause: toError(error), message: error.message });
+    }
+  }
+  return encryptionError({ code: "TRANSPORT_ERROR", cause: toError(error) });
+}
 
 /**
  * Decrypts `envelope` through the node and encrypts the same plaintext to the network's attested v3 keys, keeping
@@ -91,14 +125,71 @@ const defaultEnvelopeOf = (value: unknown) => (isEnvelope(value) ? value : undef
  */
 export async function rewrapEnvelopeToV3(
   service: Pick<IEncryptionService, "decryptEnvelope" | "encryptToNetwork">,
-  envelope: InlineEncryptedEnvelope,
+  envelope: InlineEncryptedEnvelope | NamedKeyEnvelope,
   capabilityProof: DecryptCapabilityProof,
-): Promise<Result<InlineEncryptedEnvelope, EncryptionError>> {
+  namedKeys?: Pick<NamedKeyClient, "decrypt" | "encrypt">,
+): Promise<Result<InlineEncryptedEnvelope | NamedKeyEnvelope, EncryptionError>> {
+  if (envelope.v === 2 || envelope.keyPath !== undefined) {
+    if (
+      envelope.v !== 2 ||
+      typeof envelope.keyPath !== "string" ||
+      envelope.keyPath.length === 0 ||
+      !isEnvelope(envelope)
+    ) {
+      return {
+        ok: false,
+        error: encryptionError({
+          code: "INVALID_ENVELOPE",
+          message: "Named-key envelope must have v: 2 and a non-empty keyPath",
+        }),
+      };
+    }
+    if (namedKeys === undefined) {
+      return {
+        ok: false,
+        error: encryptionError({
+          code: "INVALID_INPUT",
+          message: "NamedKeyClient is required to re-wrap named-key envelopes",
+        }),
+      };
+    }
+    let aad: Uint8Array | undefined;
+    if (envelope.aad !== undefined) {
+      try {
+        aad = base64Decode(envelope.aad);
+      } catch {
+        return {
+          ok: false,
+          error: encryptionError({
+            code: "INVALID_ENVELOPE",
+            message: "Malformed named-key envelope aad",
+          }),
+        };
+      }
+    }
+    let plaintext: Uint8Array;
+    try {
+      plaintext = await namedKeys.decrypt(envelope);
+    } catch (error) {
+      return { ok: false, error: namedKeyErrorToEncryptionError(error) };
+    }
+    try {
+      const rewrapped = await namedKeys.encrypt(envelope.keyPath, plaintext, {
+        networkId: envelope.networkId,
+        ...(aad !== undefined ? { aad } : {}),
+        ...(envelope.metadata !== undefined ? { metadata: envelope.metadata } : {}),
+      });
+      return { ok: true, data: rewrapped };
+    } catch (error) {
+      return { ok: false, error: namedKeyErrorToEncryptionError(error) };
+    } finally {
+      plaintext.fill(0);
+    }
+  }
   const opened = await service.decryptEnvelope(envelope, capabilityProof);
   if (!opened.ok) return opened;
   try {
     return await service.encryptToNetwork(envelope.networkId, opened.data, {
-      ...(envelope.keyPath !== undefined ? { keyPath: envelope.keyPath } : {}),
       ...(envelope.aad !== undefined ? { aad: base64Decode(envelope.aad) } : {}),
       ...(envelope.metadata !== undefined ? { metadata: envelope.metadata } : {}),
     });
@@ -117,7 +208,7 @@ async function rewrapOne(input: RewrapEnvelopesInput, key: string): Promise<Enve
     const envelope = envelopeOf(stored.value);
     if (!envelope) return "skipped";
     if (envelope.alg === KEY_WRAP_V3_ALG) return "already-v3";
-    let next: Result<InlineEncryptedEnvelope, EncryptionError>;
+    let next: Result<InlineEncryptedEnvelope | NamedKeyEnvelope, EncryptionError>;
     try { next = await input.rewrap(envelope); } catch { return "failed"; }
     if (!next.ok) return "failed";
     const value = input.withEnvelope ? input.withEnvelope(stored.value, next.data) : next.data;
@@ -134,6 +225,7 @@ export async function rewrapEnvelopesToV3(input: RewrapEnvelopesInput): Promise<
   if ((input.enabled ?? ENVELOPE_REWRAP_DEFAULT_ENABLED) !== true) return report;
   const pageSize = input.pageSize ?? 100;
   let cursor = await input.checkpoint?.load();
+  let checkpointBlocked = false;
   for (;;) {
     if (input.signal?.aborted) return { ...report, status: "stopped" };
     const page = await input.store.list(cursor, pageSize);
@@ -145,12 +237,19 @@ export async function rewrapEnvelopesToV3(input: RewrapEnvelopesInput): Promise<
       if (status === "rewrapped") report.rewrapped++;
       else if (status === "already-v3") report.alreadyV3++;
       else if (status === "skipped") report.skipped++;
-      else if (status === "conflict") report.conflicts++;
-      else report.failed++;
+      else if (status === "conflict") {
+        report.conflicts++;
+        checkpointBlocked = true;
+      } else {
+        report.failed++;
+        checkpointBlocked = true;
+      }
       input.onItem?.(key, status);
     }
     cursor = page.nextCursor;
-    await input.checkpoint?.save(cursor);
+    if (!checkpointBlocked) {
+      await input.checkpoint?.save(cursor);
+    }
     if (cursor === undefined) return { ...report, status: "done" };
   }
 }

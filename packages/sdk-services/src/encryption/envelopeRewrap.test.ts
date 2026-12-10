@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { ErrorCodes, type Result } from "../types";
 import {
-  ENVELOPE_REWRAP_DEFAULT_ENABLED, kvEnvelopeRewrapStore, rewrapEnvelopeToV3, rewrapEnvelopesToV3,
+  ENVELOPE_REWRAP_DEFAULT_ENABLED, isEnvelope, kvEnvelopeRewrapStore, rewrapEnvelopeToV3, rewrapEnvelopesToV3,
   type EnvelopeRewrapCheckpoint, type EnvelopeRewrapStore,
 } from "./envelopeRewrap";
 import { KEY_WRAP_V2_ALG } from "./keyWrap";
 import { KEY_WRAP_V3_ALG } from "./keyWrapV3";
+import type { NamedKeyClient, NamedKeyEnvelope } from "./namedKeys";
 import type { EncryptionError, InlineEncryptedEnvelope } from "./types";
 
 const NETWORK = "urn:tinycloud:encryption:did:key:z6Mk:default";
@@ -15,6 +16,13 @@ function envelope(alg: string, id: string): InlineEncryptedEnvelope {
     v: 1, networkId: NETWORK, alg, keyVersion: 1, encryptedSymmetricKey: `wrapped-${id}`, encryptedSymmetricKeyHash: `h-${id}`,
     ciphertext: `ct-${id}`,
   } as InlineEncryptedEnvelope;
+}
+
+function namedEnvelope(alg: string, id: string, keyPath = "apps/notes"): NamedKeyEnvelope {
+  return {
+    v: 2, networkId: NETWORK, keyPath, alg, keyVersion: 1, encryptedSymmetricKey: `wrapped-${id}`, encryptedSymmetricKeyHash: `h-${id}`,
+    ciphertext: `ct-${id}`,
+  };
 }
 
 interface Row { value: unknown; etag: number }
@@ -60,7 +68,7 @@ function memoryCheckpoint(): EnvelopeRewrapCheckpoint & { saved: Array<string | 
 
 function rewrapper() {
   const calls: string[] = [];
-  const rewrap = async (env: InlineEncryptedEnvelope): Promise<Result<InlineEncryptedEnvelope, EncryptionError>> => {
+  const rewrap = async (env: InlineEncryptedEnvelope | NamedKeyEnvelope): Promise<Result<InlineEncryptedEnvelope | NamedKeyEnvelope, EncryptionError>> => {
     calls.push(env.encryptedSymmetricKey);
     return { ok: true, data: { ...env, alg: KEY_WRAP_V3_ALG, encryptedSymmetricKey: `v3-${env.encryptedSymmetricKey}` } };
   };
@@ -160,19 +168,38 @@ describe("envelope re-wrap job", () => {
     expect(algOf(rows, "a")).toBe(KEY_WRAP_V2_ALG);
   });
 
-  test("an envelope that does not re-encrypt is left as it is and the run continues", async () => {
-    const { store, rows } = memoryStore({ a: envelope(KEY_WRAP_V2_ALG, "a"), b: envelope(KEY_WRAP_V2_ALG, "b") });
+  test("an envelope that does not re-encrypt is left as it is, checkpoint does not advance, and the run continues", async () => {
+    const { store, rows } = memoryStore({ a: envelope(KEY_WRAP_V2_ALG, "a"), b: envelope(KEY_WRAP_V2_ALG, "b"), c: envelope(KEY_WRAP_V2_ALG, "c") });
+    const checkpoint = memoryCheckpoint();
     const { rewrap } = rewrapper();
     const report = await rewrapEnvelopesToV3({
       store,
+      checkpoint,
+      pageSize: 2,
       rewrap: async (env) => {
         if (env.encryptedSymmetricKey === "wrapped-a") return { ok: false, error: { code: "NETWORK_NOT_FOUND" } as unknown as EncryptionError };
         return rewrap(env);
       },
     });
-    expect(report).toMatchObject({ rewrapped: 1, failed: 1 });
+    expect(report).toMatchObject({ rewrapped: 2, failed: 1 });
     expect(algOf(rows, "a")).toBe(KEY_WRAP_V2_ALG);
     expect(algOf(rows, "b")).toBe(KEY_WRAP_V3_ALG);
+    expect(algOf(rows, "c")).toBe(KEY_WRAP_V3_ALG);
+    expect(checkpoint.saved).toEqual([]);
+  });
+
+  test("a conflict keeps the checkpoint on or before the conflicted page", async () => {
+    const { store, rows, hooks } = memoryStore({ a: envelope(KEY_WRAP_V2_ALG, "a"), b: envelope(KEY_WRAP_V2_ALG, "b"), c: envelope(KEY_WRAP_V2_ALG, "c") });
+    const checkpoint = memoryCheckpoint();
+    hooks.beforeWrite = (key) => {
+      if (key === "b") {
+        const row = rows.get("b")!;
+        rows.set("b", { value: row.value, etag: row.etag + 1 });
+      }
+    };
+    const report = await rewrapEnvelopesToV3({ store, checkpoint, pageSize: 1, rewrap: rewrapper().rewrap });
+    expect(report).toMatchObject({ status: "done", rewrapped: 2, conflicts: 1 });
+    expect(checkpoint.saved).toEqual(["a"]);
   });
 
   test("an abort stops the run without moving the checkpoint past the page", async () => {
@@ -191,17 +218,24 @@ describe("envelope re-wrap job", () => {
     const { store, rows } = memoryStore({ a: { kind: "entry", envelope: envelope(KEY_WRAP_V2_ALG, "a") } });
     await rewrapEnvelopesToV3({
       store, rewrap: rewrapper().rewrap,
-      envelopeOf: (value) => (value as { envelope: InlineEncryptedEnvelope }).envelope,
+      envelopeOf: (value) => (value as { envelope: InlineEncryptedEnvelope | NamedKeyEnvelope }).envelope,
       withEnvelope: (value, env) => ({ ...(value as object), envelope: env }),
     });
     const value = rows.get("a")!.value as { kind: string; envelope: InlineEncryptedEnvelope };
     expect(value.kind).toBe("entry");
     expect(value.envelope.alg).toBe(KEY_WRAP_V3_ALG);
   });
+
+  test("isEnvelope accepts root v1 without keyPath and v2 with non-empty keyPath, and rejects v1 with keyPath", () => {
+    expect(isEnvelope(envelope(KEY_WRAP_V2_ALG, "root"))).toBe(true);
+    expect(isEnvelope(namedEnvelope(KEY_WRAP_V2_ALG, "named"))).toBe(true);
+    expect(isEnvelope({ ...envelope(KEY_WRAP_V2_ALG, "bad"), keyPath: "apps/notes" })).toBe(false);
+    expect(isEnvelope({ ...namedEnvelope(KEY_WRAP_V2_ALG, "bad"), keyPath: "" })).toBe(false);
+  });
 });
 
 describe("rewrapEnvelopeToV3", () => {
-  test("re-encrypts the plaintext with the envelope's key path, aad and metadata, and wipes it", async () => {
+  test("re-encrypts root v1 plaintext with aad and metadata without keyPath, and wipes it", async () => {
     const plaintext = new Uint8Array([1, 2, 3]);
     const seen: unknown[] = [];
     const service = {
@@ -211,12 +245,69 @@ describe("rewrapEnvelopeToV3", () => {
         return { ok: true as const, data: envelope(KEY_WRAP_V3_ALG, "new") };
       },
     };
-    const source = { ...envelope(KEY_WRAP_V2_ALG, "old"), keyPath: "apps/notes", aad: "BAU=", metadata: { m: "1" } };
+    const source = { ...envelope(KEY_WRAP_V2_ALG, "old"), aad: "BAU=", metadata: { m: "1" } };
     const result = await rewrapEnvelopeToV3(service, source, { delegationCid: "x" } as never);
     expect(result.ok).toBe(true);
     expect(seen[0]).toBe(NETWORK);
     expect(seen[1]).toEqual([1, 2, 3]);
-    expect(seen[2]).toEqual({ keyPath: "apps/notes", aad: new Uint8Array([4, 5]), metadata: { m: "1" } });
+    expect(seen[2]).toEqual({ aad: new Uint8Array([4, 5]), metadata: { m: "1" } });
+    expect([...plaintext]).toEqual([0, 0, 0]);
+  });
+
+  test("rejects v1 envelope with keyPath as INVALID_ENVELOPE", async () => {
+    let called = false;
+    const service = {
+      decryptEnvelope: async () => { called = true; throw new Error("unreachable"); },
+      encryptToNetwork: async () => { called = true; throw new Error("unreachable"); },
+    };
+    const malformed = { ...envelope(KEY_WRAP_V2_ALG, "bad"), keyPath: "apps/notes" };
+    const result = await rewrapEnvelopeToV3(service, malformed, { proofs: [] });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe("INVALID_ENVELOPE");
+    expect(called).toBe(false);
+  });
+
+  test("rejects v2 named-key envelope without namedKeys with INVALID_INPUT", async () => {
+    let called = false;
+    const service = {
+      decryptEnvelope: async () => { called = true; throw new Error("unreachable"); },
+      encryptToNetwork: async () => { called = true; throw new Error("unreachable"); },
+    };
+    const result = await rewrapEnvelopeToV3(service, namedEnvelope(KEY_WRAP_V2_ALG, "k"), { proofs: [] });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe("INVALID_INPUT");
+    expect(called).toBe(false);
+  });
+
+  test("re-wraps v2 named-key envelope through namedKeys as v2 and wipes plaintext", async () => {
+    const plaintext = new Uint8Array([9, 8, 7]);
+    const calls: unknown[] = [];
+    const service = {
+      decryptEnvelope: async () => { throw new Error("root decrypt unreachable"); },
+      encryptToNetwork: async () => { throw new Error("root encrypt unreachable"); },
+    };
+    const namedKeys: Pick<NamedKeyClient, "decrypt" | "encrypt"> = {
+      decrypt: async (env) => {
+        calls.push(["decrypt", env]);
+        return plaintext;
+      },
+      encrypt: async (keyPath, bytes, options) => {
+        calls.push(["encrypt", keyPath, [...bytes], options]);
+        return namedEnvelope(KEY_WRAP_V3_ALG, "new", keyPath);
+      },
+    };
+    const source: NamedKeyEnvelope = { ...namedEnvelope(KEY_WRAP_V2_ALG, "old", "apps/notes"), aad: "BAU=", metadata: { m: "1" } };
+    const result = await rewrapEnvelopeToV3(service, source, { proofs: [] }, namedKeys);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.data.v).toBe(2);
+      expect(result.data.keyPath).toBe("apps/notes");
+      expect(result.data.alg).toBe(KEY_WRAP_V3_ALG);
+    }
+    expect(calls).toEqual([
+      ["decrypt", source],
+      ["encrypt", "apps/notes", [9, 8, 7], { networkId: NETWORK, aad: new Uint8Array([4, 5]), metadata: { m: "1" } }],
+    ]);
     expect([...plaintext]).toEqual([0, 0, 0]);
   });
 

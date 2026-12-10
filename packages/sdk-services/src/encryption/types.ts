@@ -207,16 +207,6 @@ export interface EncryptionCrypto {
     aad?: Uint8Array,
   ): Uint8Array;
   /**
-   * Wrap a symmetric key for the network's public encryption key using
-   * a sealed-box / hpke / x25519+symmetric construction. Implementation
-   * is opaque; only the node can unwrap.
-   */
-  sealToNetworkKey(
-    networkPublicKey: Uint8Array,
-    symmetricKey: Uint8Array,
-    options?: { keyWrapV2: boolean; context: KeyWrapContext },
-  ): Uint8Array;
-  /**
    * Open a wrapped symmetric key that was re-encrypted to the
    * per-request receiver public key. The matching private key must be
    * supplied here; the SDK never sends it to the node.

@@ -124,7 +124,7 @@ export {
 } from "./types";
 
 export {
-  KEY_WRAP_V2_ALG, sealKeyV2, openKeyV2, readKeyWrapV2, isKeyWrapV2,
+  KEY_WRAP_V2_ALG, openKeyV2, readKeyWrapV2, isKeyWrapV2,
   assertKeyWrapAlgorithm, assertKeyWrapContext, decryptColumn,
   type KeyWrapContext, type KeyWrapV2Header, type ColumnFormat,
   // The low-level v3 (hybrid ML-KEM) seal and open functions are in "@tinycloud/sdk-services/encryption/key-wrap-v3".

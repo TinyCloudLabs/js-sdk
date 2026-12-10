@@ -22,6 +22,7 @@ import {
   ServiceContext,
   PermissionNotInManifestError,
 } from "@tinycloud/sdk-core";
+import { encryptToNetwork as encryptLocally } from "@tinycloud/sdk-services/encryption";
 import {
   KEY_WRAP_V3_ALG,
   NETWORK_KEY_ATTESTATION_TYPE,
@@ -184,7 +185,6 @@ function makeEncryptionCrypto(): EncryptionCrypto {
       const mixedKey = aad === undefined ? key : deterministicSha256(xor(key, aad));
       return xor(mixedKey, ciphertext);
     },
-    sealToNetworkKey: (networkPublicKey, symmetricKey) => xor(networkPublicKey, symmetricKey),
     openWithReceiverKey: (receiverPrivateKey, wrappedKey) => xor(receiverPrivateKey, wrappedKey),
     verifyNodeSignature: () => true,
   };
@@ -2522,15 +2522,17 @@ test("a runtime grant on a secret's own key still ends with a shorter session", 
       );
 
       const keyPath = "share/abcdef1234567890";
-      const scopedEncryptResult = await encryption.encryptToNetwork(
+      const scopedEnvelope = encryptLocally(crypto, {
         networkId,
+        keyPath,
+        recipient: {
+          x25519PublicKey: x25519.getPublicKey(NETWORK_X25519_SECRET),
+          kemPublicKey: NETWORK_KEM_PUBLIC_KEY,
+        },
         plaintext,
-        { keyPath },
-      );
-      expect(scopedEncryptResult.ok).toBe(true);
-      if (!scopedEncryptResult.ok) return;
+      }).envelope;
       const scopedDecryptResult = await encryption.decryptEnvelope(
-        scopedEncryptResult.data,
+        scopedEnvelope,
         { proofs: ["bafyDelegationFromPrincipal"] },
       );
       expect(scopedDecryptResult.ok).toBe(true);
@@ -2568,8 +2570,7 @@ test("a runtime grant on a secret's own key still ends with a shorter session", 
       expect(scopedRequest).toMatchObject({
         networkId,
         keyPath,
-        encryptedSymmetricKeyHash:
-          scopedEncryptResult.data.encryptedSymmetricKeyHash,
+        encryptedSymmetricKeyHash: scopedEnvelope.encryptedSymmetricKeyHash,
       });
     } finally {
       globalThis.fetch = originalFetch;

@@ -123,7 +123,7 @@ describe("signed resource routing", () => {
     const kv = new KVService();
     kv.initialize(ctx);
     const encryption = new EncryptionService({
-      crypto: { sha256: unusedCrypto, randomBytes: unusedCrypto, x25519FromSeed: unusedCrypto, x25519Dh: unusedCrypto, authEncrypt: unusedCrypto, authDecrypt: unusedCrypto, sealToNetworkKey: unusedCrypto, openWithReceiverKey: unusedCrypto, verifyNodeSignature: unusedCrypto },
+      crypto: { sha256: unusedCrypto, randomBytes: unusedCrypto, x25519FromSeed: unusedCrypto, x25519Dh: unusedCrypto, authEncrypt: unusedCrypto, authDecrypt: unusedCrypto, openWithReceiverKey: unusedCrypto, verifyNodeSignature: unusedCrypto },
       signer: { signDecryptInvocation: async () => unusedCrypto() },
       transport: { postDecrypt: async () => unusedCrypto() },
     });
@@ -164,7 +164,7 @@ describe("signed resource routing", () => {
       const kv = new KVService();
       kv.initialize(ctx);
       const encryption = new EncryptionService({
-        crypto: { sha256: unusedCrypto, randomBytes: unusedCrypto, x25519FromSeed: unusedCrypto, x25519Dh: unusedCrypto, authEncrypt: unusedCrypto, authDecrypt: unusedCrypto, sealToNetworkKey: unusedCrypto, openWithReceiverKey: unusedCrypto, verifyNodeSignature: unusedCrypto },
+        crypto: { sha256: unusedCrypto, randomBytes: unusedCrypto, x25519FromSeed: unusedCrypto, x25519Dh: unusedCrypto, authEncrypt: unusedCrypto, authDecrypt: unusedCrypto, openWithReceiverKey: unusedCrypto, verifyNodeSignature: unusedCrypto },
         signer: { signDecryptInvocation: async () => unusedCrypto() },
         transport: { postDecrypt: async () => unusedCrypto() },
         node: { fetchByNetworkId: refuseRoute },

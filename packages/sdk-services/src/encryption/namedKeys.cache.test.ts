@@ -77,7 +77,6 @@ function makeCrypto(): EncryptionCrypto & { failSeal: number } {
       return xor(key, plaintext);
     },
     authDecrypt: (key: Uint8Array, ciphertext: Uint8Array) => xor(key, ciphertext),
-    sealToNetworkKey: (pub: Uint8Array, sym: Uint8Array) => xor(pub, sym),
     openWithReceiverKey: (priv: Uint8Array, wrapped: Uint8Array) => xor(priv, wrapped),
     verifyNodeSignature: () => true,
   };

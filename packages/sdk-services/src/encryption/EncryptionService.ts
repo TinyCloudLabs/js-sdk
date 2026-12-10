@@ -111,8 +111,6 @@ export interface DecryptTransport {
 export { DecryptTransportResponseError } from "@tinycloud/sdk-services/internal/decrypt-transport-response-error";
 
 export interface EncryptionServiceConfig {
-  /** @deprecated Has no effect: envelopes are written only as key wrap v3 (TC-2518). */
-  keyWrapV2?: boolean;
   /** Require TCW2 incoming network-key wraps, not signed receiver responses. Disabled by default. */
   requireKeyWrapV2?: boolean;
   crypto: EncryptionCrypto;
@@ -238,6 +236,14 @@ export class EncryptionService
   ): Promise<Result<InlineEncryptedEnvelope, EncryptionError>> {
     try {
       this.assertActive();
+      if ((options as { keyPath?: unknown } | undefined)?.keyPath !== undefined) {
+        return encErr(
+          encryptionError({
+            code: "INVALID_INPUT",
+            message: "encryptToNetwork encrypts only to the network root key; use NamedKeyClient for named keys",
+          }),
+        );
+      }
       const discovered = await this.cachedDiscoverNetwork(networkId, 0, true);
       if (!discovered.ok) return discovered;
       const usable = ensureNetworkUsableForDecrypt(discovered.data);
@@ -246,6 +252,22 @@ export class EncryptionService
       if (!usable.ok) return usable;
 
       const descriptor = usable.data;
+      let trustedNodeIds: string[];
+      if (this._config.resolveTargetNode) {
+        const targetNode = await this._config.resolveTargetNode(descriptor.networkId);
+        this.assertActive();
+        if (!descriptor.members.some((member) => member.nodeId === targetNode)) {
+          return encErr(
+            encryptionError({
+              code: "INVALID_RESPONSE",
+              message: "Encryption destination does not match the registry",
+            }),
+          );
+        }
+        trustedNodeIds = [targetNode];
+      } else {
+        trustedNodeIds = descriptor.members.map((member) => member.nodeId);
+      }
       // Only an attested key is used; there is no classical fallback.
       let recipient;
       try {
@@ -254,26 +276,37 @@ export class EncryptionService
           key: descriptor,
           networkId: descriptor.networkId,
           keyVersion: descriptor.keyVersion,
-          trustedNodeIds: descriptor.members.map((member) => member.nodeId),
+          trustedNodeIds,
         });
       } catch (error) {
         if (!(error instanceof KeyAttestationError)) throw error;
         return encErr(encryptionError({ code: "INVALID_RESPONSE", message: `Network key cannot be used: ${error.message}` }));
+      }
+      if (options?.keyVersion !== undefined && options.keyVersion !== descriptor.keyVersion) {
+        return encErr(
+          encryptionError({
+            code: "INVALID_INPUT",
+            message: "keyVersion does not match the attested network key version",
+          }),
+        );
       }
       const result = encryptToNetworkFn(this.crypto, {
         // Discovery returns the node's canonical network identifier. Persist
         // that spelling in the envelope so a later response can be compared
         // byte-for-byte (notably for checksummed did:pkh principals).
         networkId: descriptor.networkId,
-        ...(options?.keyPath !== undefined ? { keyPath: options.keyPath } : {}),
         recipient,
         plaintext,
         ...(options?.aad !== undefined ? { aad: options.aad } : {}),
         ...(options?.alg !== undefined ? { alg: options.alg } : {}),
-        keyVersion: options?.keyVersion ?? descriptor.keyVersion,
+        keyVersion: descriptor.keyVersion,
         ...(options?.metadata !== undefined ? { metadata: options.metadata } : {}),
       });
-      return encOk(result.envelope);
+      try {
+        return encOk(result.envelope);
+      } finally {
+        result.symmetricKey.fill(0);
+      }
     } catch (error) {
       const routing = routingFailure(error);
       if (routing) return encErr(encryptionError(routing));
@@ -348,124 +381,133 @@ export class EncryptionService
       // A fresh hybrid receiver key per request: the node returns a v3
       // wrap to both halves.
       const receiverKey = generateRandomHybridReceiverKey({ crypto: this.crypto });
-      const receiverPublicKey = base64Encode(receiverKey.publicKey);
-      const receiverPublicKeyHash = canonicalHashHex(
-        this.crypto.sha256,
-        receiverPublicKey,
-      );
-
-      const body: DecryptRequestBody = {
-        type: DECRYPT_FACT_TYPE,
-        targetNode,
-        networkId: envelope.networkId,
-        ...(envelope.keyPath !== undefined
-          ? { keyPath: envelope.keyPath }
-          : {}),
-        alg: envelope.alg,
-        keyVersion: envelope.keyVersion,
-        encryptedSymmetricKey: envelope.encryptedSymmetricKey,
-        encryptedSymmetricKeyHash: envelope.encryptedSymmetricKeyHash,
-        receiverPublicKey,
-        receiverPublicKeyHash,
-        receiverKemPublicKey: base64Encode(receiverKey.kemPublicKey),
-      };
-      const canonicalRequest = buildCanonicalDecryptRequest({
-        crypto: this.crypto,
-        body,
-        receiverPublicKey: receiverKey.publicKey,
-      });
-      const facts = buildDecryptFacts({
-        crypto: this.crypto,
-        body,
-        encryptedSymmetricKeyHash: envelope.encryptedSymmetricKeyHash,
-        receiverPublicKey: receiverKey.publicKey,
-        canonicalBody: canonicalRequest.canonicalBody,
-      });
-
-      const built = await buildDecryptInvocation(this.crypto, this._config.signer, {
-        targetNode,
-        networkId: envelope.networkId,
-        body,
-        facts,
-        proof: capabilityProof,
-      });
-      this.assertActive();
-      if (!built.ok) {
-        if (built.error.code !== "TRANSPORT_ERROR") return built;
-        return encErr(
-          encryptionError({
-            code: "INVALID_INPUT",
-            message: "Unable to build decrypt request",
-          }),
-        );
-      }
-
-      let response: DecryptResponseBody;
       try {
-        response = await this._config.transport.postDecrypt({
+        const receiverPublicKey = base64Encode(receiverKey.publicKey);
+        const receiverPublicKeyHash = canonicalHashHex(
+          this.crypto.sha256,
+          receiverPublicKey,
+        );
+
+        const body: DecryptRequestBody = {
+          type: DECRYPT_FACT_TYPE,
           targetNode,
           networkId: envelope.networkId,
-          authorization: built.data.authorization,
-          canonicalBody: built.data.canonicalBody,
-          signal: this.abortSignal,
+          ...(envelope.keyPath !== undefined
+            ? { keyPath: envelope.keyPath }
+            : {}),
+          alg: envelope.alg,
+          keyVersion: envelope.keyVersion,
+          encryptedSymmetricKey: envelope.encryptedSymmetricKey,
+          encryptedSymmetricKeyHash: envelope.encryptedSymmetricKeyHash,
+          receiverPublicKey,
+          receiverPublicKeyHash,
+          receiverKemPublicKey: base64Encode(receiverKey.kemPublicKey),
+        };
+        const canonicalRequest = buildCanonicalDecryptRequest({
+          crypto: this.crypto,
+          body,
+          receiverPublicKey: receiverKey.publicKey,
+        });
+        const facts = buildDecryptFacts({
+          crypto: this.crypto,
+          body,
+          encryptedSymmetricKeyHash: envelope.encryptedSymmetricKeyHash,
+          receiverPublicKey: receiverKey.publicKey,
+          canonicalBody: canonicalRequest.canonicalBody,
+        });
+
+        const built = await buildDecryptInvocation(this.crypto, this._config.signer, {
+          targetNode,
+          networkId: envelope.networkId,
+          body,
+          facts,
+          proof: capabilityProof,
         });
         this.assertActive();
-      } catch (error) {
-        const routing = routingFailure(error);
-        if (routing) return encErr(decryptionError(routing));
-        if (error instanceof DecryptTransportResponseError) {
+        if (!built.ok) {
+          if (built.error.code !== "TRANSPORT_ERROR") return built;
           return encErr(
-            encryptionError(
-              error.status === 404
-                ? {
-                  code: "NETWORK_NOT_FOUND",
-                  networkId: envelope.networkId,
-                  message: error.notFoundMessage,
-                }
-                : error.status === 401 || error.status === 403
-                ? {
-                  code: "DECRYPT_DENIED",
-                  message: "Node denied decrypt request",
-                  ...(error.permissionHint === undefined
-                    ? {}
-                    : { permissionHint: error.permissionHint }),
-                }
-                : { code: "INVALID_RESPONSE", message: "Node decrypt request failed" },
-            ),
+            encryptionError({
+              code: "INVALID_INPUT",
+              message: "Unable to build decrypt request",
+            }),
           );
         }
-        return encErr(
-          decryptionError({
-            code: "TRANSPORT_ERROR",
-            cause: toError(error),
-          }),
+
+        let response: DecryptResponseBody;
+        try {
+          response = await this._config.transport.postDecrypt({
+            targetNode,
+            networkId: envelope.networkId,
+            authorization: built.data.authorization,
+            canonicalBody: built.data.canonicalBody,
+            signal: this.abortSignal,
+          });
+          this.assertActive();
+        } catch (error) {
+          const routing = routingFailure(error);
+          if (routing) return encErr(decryptionError(routing));
+          if (error instanceof DecryptTransportResponseError) {
+            return encErr(
+              encryptionError(
+                error.status === 404
+                  ? {
+                    code: "NETWORK_NOT_FOUND",
+                    networkId: envelope.networkId,
+                    message: error.notFoundMessage,
+                  }
+                  : error.status === 401 || error.status === 403
+                  ? {
+                    code: "DECRYPT_DENIED",
+                    message: "Node denied decrypt request",
+                    ...(error.permissionHint === undefined
+                      ? {}
+                      : { permissionHint: error.permissionHint }),
+                  }
+                  : { code: "INVALID_RESPONSE", message: "Node decrypt request failed" },
+              ),
+            );
+          }
+          return encErr(
+            decryptionError({
+              code: "TRANSPORT_ERROR",
+              cause: toError(error),
+            }),
+          );
+        }
+
+        const verified = verifyDecryptResponse({
+          crypto: this.crypto,
+          request: body,
+          facts,
+          invocationCid: built.data.invocationCid,
+          requestBodyHash: facts.bodyHash,
+          response,
+        });
+        if (!verified.ok) return verified;
+
+        const symmetricKey = openWrappedKey(
+          this.crypto,
+          receiverKey.privateKey,
+          verified.data,
+          { purpose: "receiver-key", networkId: body.networkId, keyPath: body.keyPath ?? "", keyVersion: body.keyVersion, metadata: {} },
+          receiverKey.kemSeed,
         );
+        let plaintext: Uint8Array;
+        try {
+          plaintext = decryptEnvelopeWithKey(
+            this.crypto,
+            envelope,
+            symmetricKey,
+          );
+        } finally {
+          symmetricKey.fill(0);
+        }
+        return encOk(plaintext);
+      } finally {
+        receiverKey.privateKey.fill(0);
+        receiverKey.kemSeed.fill(0);
       }
-
-      const verified = verifyDecryptResponse({
-        crypto: this.crypto,
-        request: body,
-        facts,
-        invocationCid: built.data.invocationCid,
-        requestBodyHash: facts.bodyHash,
-        response,
-      });
-      if (!verified.ok) return verified;
-
-      const symmetricKey = openWrappedKey(
-        this.crypto,
-        receiverKey.privateKey,
-        verified.data,
-        { purpose: "receiver-key", networkId: body.networkId, keyPath: body.keyPath ?? "", keyVersion: body.keyVersion, metadata: {} },
-        receiverKey.kemSeed,
-      );
-      receiverKey.kemSeed.fill(0);
-      const plaintext = decryptEnvelopeWithKey(
-        this.crypto,
-        envelope,
-        symmetricKey,
-      );
-      return encOk(plaintext);
     } catch (error) {
       const routing = routingFailure(error);
       if (routing) return encErr(decryptionError(routing));

@@ -50,7 +50,6 @@ const crypto: NamedKeyClientConfig["crypto"] = {
   x25519Dh: (a, b) => xor(a, b),
   authEncrypt: (key, plaintext) => Uint8Array.from([...new Uint8Array(28).fill(1), ...xor(key, plaintext)]),
   authDecrypt: (key, ciphertext) => xor(key, ciphertext),
-  sealToNetworkKey: (pub, symmetric) => Uint8Array.from([...xor(pub, symmetric), 1, 2, 3]),
   openWithReceiverKey: (priv, wrapped) => xor(priv, wrapped),
   verifyNodeSignature: () => true,
 };

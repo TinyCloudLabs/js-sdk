@@ -64,7 +64,6 @@ function makeCrypto(): EncryptionCrypto {
     x25519Dh: (a, b) => sha256(xor(a, b)),
     authEncrypt: (key, plaintext) => xor(key, plaintext),
     authDecrypt: (key, ciphertext) => xor(key, ciphertext),
-    sealToNetworkKey: (pub, sym) => xor(pub, sym),
     openWithReceiverKey: (priv, wrapped) => xor(priv, wrapped),
     verifyNodeSignature: () => true,
   };

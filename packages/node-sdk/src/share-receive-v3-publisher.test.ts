@@ -1,8 +1,9 @@
 import { expect, mock, test } from "bun:test";
-import { ed25519, x25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519";
 import { sha256 } from "@noble/hashes/sha256";
 import { base58btc } from "multiformats/bases/base58";
 import { httpUrlToMultiaddr, signLocationRecord, type CredentialFlowDescriptor } from "@tinycloud/sdk-core";
+import { KEY_WRAP_V3_ALG, sealKeyV3 } from "@tinycloud/sdk-services/encryption/key-wrap-v3";
 import { canonicalize, signCompactUcanAuthorization, toBase64Url, verifyCompactUcanAuthorization } from "@tinycloud/share-envelope";
 import { publishEmailShareV3 } from "./share-publish.js";
 import * as emailProof from "./credentials/email-proof.js";
@@ -173,9 +174,20 @@ test("a proved recipient session reads and decrypts the signed share from the V3
       const body = JSON.parse(String(init!.body)) as Record<string, unknown>;
       expect(body.networkId).toBe(networkId);
       expect(body.keyPath).toBe(envelope.contentSource.encryptionKeyPath);
-      const receiverPublic = Uint8Array.from(Buffer.from(String(body.receiverPublicKey), "base64"));
-      const ephemeral = key(42);
-      const wrapped = await aesEncrypt(x25519.getSharedSecret(ephemeral, receiverPublic), symmetricKey);
+      const wrappedKey = sealKeyV3(
+        {
+          x25519PublicKey: Uint8Array.from(Buffer.from(String(body.receiverPublicKey), "base64")),
+          kemPublicKey: Uint8Array.from(Buffer.from(String(body.receiverKemPublicKey), "base64")),
+        },
+        symmetricKey,
+        {
+          purpose: "receiver-key",
+          networkId,
+          keyPath: String(body.keyPath ?? ""),
+          keyVersion: Number(body.keyVersion ?? 1),
+          metadata: {},
+        },
+      );
       const invocation = verifyCompactUcanAuthorization(new Headers(init?.headers).get("Authorization")!);
       expect(invocation.payload.att).toEqual({ [leaf]: { "tinycloud.encryption/decrypt": [{}] } });
       expect(invocation.payload.iss).toBe(`${holder.did}#${holder.did.slice("did:key:".length)}`);
@@ -183,8 +195,9 @@ test("a proved recipient session reads and decrypts the signed share from the V3
       const unsigned = {
         type: "tinycloud.encryption.decrypt-result/v1", targetNode: nodeDid, networkId,
         invocationCid: invocation.cid, encryptedSymmetricKeyHash, receiverPublicKeyHash: body.receiverPublicKeyHash,
-        wrappedKey: Buffer.from(Uint8Array.from([...x25519.getPublicKey(ephemeral), 1, ...wrapped])).toString("base64"),
-        alg: "x25519-aes256gcm/v1", keyVersion: 1,
+        receiverKemPublicKeyHash: hex(sha256(new TextEncoder().encode(canonicalize(String(body.receiverKemPublicKey))))),
+        wrappedKey: Buffer.from(wrappedKey).toString("base64"),
+        alg: KEY_WRAP_V3_ALG, keyVersion: 1,
         requestHash: hex(sha256(new TextEncoder().encode(`${invocation.cid}${bodyHash}`))), nodeId: nodeDid,
       };
       return Response.json({ ...unsigned, nodeSignature: Buffer.from(ed25519.sign(new TextEncoder().encode(canonicalize(unsigned)), nodeKey)).toString("base64") });

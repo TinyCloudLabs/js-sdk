@@ -60,8 +60,8 @@ const NETWORK = /^urn:tinycloud:encryption:(.+):default$/;
 const OWNER_PKH = /^did:pkh:eip155:([1-9][0-9]*):(0x[0-9a-fA-F]{40})$/;
 const OWNER_KEY = /^did:key:[A-Za-z0-9]+$/;
 const ENVELOPE_FIELDS = ["v", "networkId", "keyPath", "alg", "keyVersion", "encryptedSymmetricKey", "encryptedSymmetricKeyHash", "ciphertext", "aad", "metadata"];
-// Named keys are written as key wrap v3 (TC-2518); a v1 envelope written earlier is still accepted, as the recipient accepts it.
-const ENVELOPE_ALGS: readonly string[] = ["x25519-mlkem768-hkdf-aes256gcm/v3", "x25519-aes256gcm/v1"];
+// Named keys are written only as key wrap v3 (TC-2518).
+const ENVELOPE_ALGS: readonly string[] = ["x25519-mlkem768-hkdf-aes256gcm/v3"];
 const HEX_DIGEST = /^[0-9a-f]{64}$/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const textEncoder = new TextEncoder();
