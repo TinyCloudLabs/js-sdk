@@ -71,7 +71,7 @@ describe("an OpenKey client that accepts a presentation", () => {
     expect(showModal).not.toHaveBeenCalled();
     expect(signMessage).toHaveBeenCalledWith(
       { message: SIWE, keyId: "key-1", presentation: { protocolVersion: 1, displayName: "Test App", onBehalfOf: "Account", iconUrl: ICON } },
-      { mode: "iframe" },
+      { mode: "popup" },
     );
   });
 
@@ -103,7 +103,7 @@ describe("an OpenKey client that does not accept a presentation", () => {
     await tcw.requestPermissions([ENTRY]);
 
     expect(showModal).not.toHaveBeenCalled();
-    expect(signMessage).toHaveBeenCalledWith({ message: SIWE, keyId: "key-1" }, { mode: "iframe" });
+    expect(signMessage).toHaveBeenCalledWith({ message: SIWE, keyId: "key-1" }, { mode: "popup" });
   });
 
   test("a caller's allowPromptSuppression: false shows no SDK prompt either", async () => {
@@ -139,7 +139,7 @@ describe("an OpenKey client whose connected key signs in an external wallet or i
     expect(showModal).not.toHaveBeenCalled();
     expect(signMessage).toHaveBeenCalledWith(
       { message: SIWE, keyId: `external:${ALICE}`, presentation: { protocolVersion: 1, displayName: "Test App", onBehalfOf: "Account", iconUrl: ICON } },
-      { mode: "iframe" },
+      { mode: "popup" },
     );
   });
 
