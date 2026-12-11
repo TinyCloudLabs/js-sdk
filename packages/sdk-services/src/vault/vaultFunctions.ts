@@ -78,34 +78,40 @@ export function vaultRandomBytes(length: number): Uint8Array {
 export function vaultEncryptWithNonce(
   key: Uint8Array,
   nonce: Uint8Array,
-  plaintext: Uint8Array
+  plaintext: Uint8Array,
+  aad?: Uint8Array
 ): Uint8Array {
   requireLength(key, 32, "key");
   requireLength(nonce, NONCE_LEN, "nonce");
   requireBytes(plaintext, "plaintext");
-  const sealed = gcm(key, nonce).encrypt(plaintext);
+  if (aad !== undefined) requireBytes(aad, "aad");
+  const sealed = gcm(key, nonce, aad).encrypt(plaintext);
   const out = new Uint8Array(NONCE_LEN + sealed.length);
   out.set(nonce, 0);
   out.set(sealed, NONCE_LEN);
   return out;
 }
 
-/** AES-256-GCM with a random nonce. Output: nonce(12) || ciphertext || tag(16). */
-export function vaultEncrypt(key: Uint8Array, plaintext: Uint8Array): Uint8Array {
+/**
+ * AES-256-GCM with a random nonce. Output: nonce(12) || ciphertext || tag(16).
+ * `aad` is authenticated, not encrypted: decrypting needs the same bytes.
+ */
+export function vaultEncrypt(key: Uint8Array, plaintext: Uint8Array, aad?: Uint8Array): Uint8Array {
   requireLength(key, 32, "key");
   requireBytes(plaintext, "plaintext");
-  return vaultEncryptWithNonce(key, vaultRandomBytes(NONCE_LEN), plaintext);
+  return vaultEncryptWithNonce(key, vaultRandomBytes(NONCE_LEN), plaintext, aad);
 }
 
-/** AES-256-GCM decrypt of nonce(12) || ciphertext || tag(16). */
-export function vaultDecrypt(key: Uint8Array, blob: Uint8Array): Uint8Array {
+/** AES-256-GCM decrypt of nonce(12) || ciphertext || tag(16), with the `aad` it was encrypted with. */
+export function vaultDecrypt(key: Uint8Array, blob: Uint8Array, aad?: Uint8Array): Uint8Array {
   requireLength(key, 32, "key");
   requireBytes(blob, "blob");
+  if (aad !== undefined) requireBytes(aad, "aad");
   if (blob.length < NONCE_LEN + TAG_LEN) {
     throw new Error("blob too short: need at least 28 bytes (12 nonce + 16 tag)");
   }
   try {
-    return gcm(key, blob.subarray(0, NONCE_LEN)).decrypt(blob.subarray(NONCE_LEN));
+    return gcm(key, blob.subarray(0, NONCE_LEN), aad).decrypt(blob.subarray(NONCE_LEN));
   } catch {
     // Same message the `aes-gcm` crate's opaque error rendered as.
     throw new Error("aead::Error");
@@ -190,8 +196,8 @@ function modPow(base: bigint, exponent: bigint): bigint {
  * `IWasmBindings` implementations.
  */
 export const jsVaultFunctions: {
-  vault_encrypt(key: Uint8Array, plaintext: Uint8Array): Uint8Array;
-  vault_decrypt(key: Uint8Array, blob: Uint8Array): Uint8Array;
+  vault_encrypt(key: Uint8Array, plaintext: Uint8Array, aad?: Uint8Array): Uint8Array;
+  vault_decrypt(key: Uint8Array, blob: Uint8Array, aad?: Uint8Array): Uint8Array;
   vault_x25519_from_seed(seed: Uint8Array): { publicKey: Uint8Array; privateKey: Uint8Array };
   vault_x25519_dh(privateKey: Uint8Array, publicKey: Uint8Array): Uint8Array;
   vault_random_bytes(length: number): Uint8Array;
