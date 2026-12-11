@@ -44,7 +44,7 @@ Health Log never asks the owner for an address or timezone: the explicit owner's
 How to run the blocks:
 - Run each block as one shell tool call, exactly as written, after filling in the `'<…>'` values. Keep the single quotes. `<APP>` is the app's name: lowercase `a-z`, `0-9` and `-`, starting with a letter, such as `fitness`.
 - `<TC_BIN>` and `<STATE>` are the first two lines §1 prints, copied exactly. Keep the literal assignments before `umask 077` so clients can approve the actual executable. For generic app operations, copy `<APP_PROFILE>`, `<APP_HOST>` and `<APP_SPACE>` from §3 and use them unchanged for that request.
-- A command takes 4–10 s. A block that runs commands side by side (`xargs -P 8`) takes about as long as one. Wait up to 60 s.
+- A command takes 4–10 s. Prefer querying the SQLite index (§7) or using SDK/MCP batch reads (`tc.kv.batchGet()` / `tinycloud_apps_read`, up to 100 keys) rather than spawning parallel `xargs` loops across individual KV keys. Wait up to 60 s for a command block.
 - Write files only through these blocks, never with a file-editing tool. Don't run `tinycloud` commands that aren't here.
 - Run §1 once per conversation, and §1a and §3 once per app per conversation.
 
@@ -239,31 +239,24 @@ TC_BIN='<TC_BIN>'; umask 077
 
 It prints `{"key": …, "data": <record>, …}`. `NOT_FOUND` → there's no record at that key.
 
-What's in one or more folders, side by side:
+What's in a folder:
 
 ```sh
 TC_BIN='<TC_BIN>'; umask 077
-printf '%s\n' '<prefix>' '<prefix>' | xargs -P 8 -I{} "$TC_BIN" --profile '<APP_PROFILE>' --host '<APP_HOST>' kv list --prefix {} --space '<APP_SPACE>' --all --json
+"$TC_BIN" --profile '<APP_PROFILE>' --host '<APP_HOST>' kv list --prefix '<prefix>' --space '<APP_SPACE>' --all --json
 ```
 
-A prefix ends with `/`: a month folder (`<ID>/lift/2026-10/`), a whole kind (`<ID>/lift/`), or an item state (`<ID>/todo/open/`). Each prints `{"keys": […], "count": …, "prefix": …}`.
+A prefix ends with `/`: a month folder (`<ID>/lift/2026-10/`), a whole kind (`<ID>/lift/`), or an item state (`<ID>/todo/open/`). It prints `{"keys": […], "count": …, "prefix": …}` (`truncated` and `nextCursor` appear when paginated).
 
-Several records, side by side:
-
-```sh
-TC_BIN='<TC_BIN>'; umask 077
-printf '%s\n' '<key>' '<key>' | xargs -P 8 -I{} "$TC_BIN" --profile '<APP_PROFILE>' --host '<APP_HOST>' kv get {} --space '<APP_SPACE>' --json
-```
-
-It prints one JSON object per key, in any order, so match them by `"key"`. A key you asked for that's missing from the output failed, and its error is printed instead:
-- `NOT_FOUND` → the record is gone.
-- anything else → usually a network hiccup: read that key once more.
+For multi-key reads and ongoing sync:
+- **Collections >10–20 records** belong in the SQLite index (§7, `tinycloud sql query`) so filtering and aggregation run in **one** query instead of scanning keys with `kv list` + per-key `kv get` loops (`xargs`).
+- **SDK / MCP workflows**: use `tc.kv.batchGet(keys)` / `tc.kv.batchHead(keys)` (max 100 keys per call) or `tinycloud_apps_read` for bounded initial hydration, `tc.kv.changes()` (`tinycloud.kv/sync`) for incremental deltas, `tc.hooks.subscribe()` (with `onReady` catch-up) or `tinycloud watch` instead of polling loops, and read-through local replicas (`replication: { enabled: true }`) / ETag caching without hot-path `{ source: "network" }`. See https://docs.tinycloud.xyz/guides/data-access-best-practices.
 
 To answer a question:
 - **List only the months the question covers.** Keep the keys whose id falls in the range and, for `per: time` kinds, whose slug matches. Then read only those.
-- **More than about 40 records**, or a question over many months:
-  - If §3 showed the app's index `present`, answer from it (§7).
-  - Otherwise read the records here, in blocks of up to 40 keys, and answer. Then, in the same reply, ask for the fast copy (§7).
+- **More than about 10–20 records** (or a question over many months):
+  - If §3 showed the app's index `present`, answer from it in one query (§7).
+  - Otherwise hydrate up to 100 keys per SDK `batchGet()` / `tinycloud_apps_read` call (or up to 40 targeted CLI `kv get` reads), answer, and in the same reply ask for the fast copy (§7).
 - Say how many records your answer covers.
 
 ## 6. Write
@@ -275,14 +268,14 @@ TC_BIN='<TC_BIN>'; umask 077
 "$TC_BIN" --profile '<APP_PROFILE>' --host '<APP_HOST>' kv put '<key>' --stdin --space '<APP_SPACE>' --if-none-match '*' --json <<'EOF'
 <record>
 EOF
-"$TC_BIN" --profile '<APP_PROFILE>' --host '<APP_HOST>' kv get '<key>' --space '<APP_SPACE>' --json
 ```
 
 - Always write the record through `--stdin` like this. Never pass it as an argument: it would be stored as text and read back as a string.
-- For several records, catalog records included, repeat the `kv put` command with its own `EOF` lines inside the block. Then add one `kv get` line for each key you wrote, after the last `EOF`.
+- `kv put --json` exits 0 only once the write commits on the node (`{"key": ..., "written": true}`). **Skip redundant post-put `kv get` readbacks**: in the SDK, `tc.kv.put()` already returns the committed `headers.etag` in `KVResponse<void>`—keep that ETag directly and use `{ ifMatch }` / `{ ifNoneMatch: '*' }` for conditional updates. Only run a separate `kv get` when resolving `KV_ALREADY_EXISTS` or a concurrent edit.
+- For several records, catalog records included, repeat the `kv put` command with its own `EOF` lines inside the block without adding trailing `kv get` readbacks per key (or use `tc.kv.batchPut()` in the SDK).
 - `KV_ALREADY_EXISTS` → the key is taken. For a `per: time` id, add `-2`, `-3`. For a catalog record, another agent wrote it: read it fresh and extend it (§2 rule 7). For an item, read it before changing anything.
 - A new app's first write also creates its discovery entry, `xyz.tinycloud.tinyapps.catalog/<APP>/entry` (§2), after the app record and the first kind record, with the same `--if-none-match '*'` block.
-- Report the values you read back, not the ones you sent.
+- Report the committed outcome and values you wrote.
 - **A key that already has a record** (§5 listed it): a new value for a `per: day` record is what the owner asked for. Write it without asking and without the flag, and tell them it replaced the earlier record. Change other existing records only when the owner asks.
 
 An item's status changes (a todo is done, a goal is reached): write the record under the new state, with any new fields such as `"done":"2026-10-07"`, then delete the old key.
@@ -292,11 +285,10 @@ TC_BIN='<TC_BIN>'; umask 077
 "$TC_BIN" --profile '<APP_PROFILE>' --host '<APP_HOST>' kv put '<new key>' --stdin --space '<APP_SPACE>' --if-none-match '*' --json <<'EOF' &&
 <record>
 EOF
-"$TC_BIN" --profile '<APP_PROFILE>' --host '<APP_HOST>' kv get '<new key>' --space '<APP_SPACE>' --json &&
 "$TC_BIN" --profile '<APP_PROFILE>' --host '<APP_HOST>' kv delete '<old key>' --space '<APP_SPACE>' --json
 ```
 
-The old key is deleted only after the new record was written and read back. If the block stops before the delete, the old record is still there: report the error and don't delete it some other way. If the new key already exists (`KV_ALREADY_EXISTS`), the item is already in that state: read the new key, and delete the old one only when the new record is the one you meant to write.
+The old key is deleted only after the new `kv put` exits 0. If the block stops before the delete, the old record is still there: report the error and don't delete it some other way. If the new key already exists (`KV_ALREADY_EXISTS`), the item is already in that state: read `<new key>`, and delete the old one only when the new record matches what you meant to write.
 
 If an id shows up under two states, the later state in the kind's `states` wins; delete the other. Delete any other record only when the owner asks, with `kv delete` as above.
 
