@@ -76,7 +76,6 @@ kv.initialize(context);
 const networkId = "urn:tinycloud:encryption:did:key:z6MkPrincipal:default";
 const vault = new DataVaultService({
   spaceId,
-  crypto: {} as never,
   encryption: {
     networkId,
     service: {
@@ -111,14 +110,8 @@ const vault = new DataVaultService({
       },
     }),
   },
-  tc: {
-    kv,
-    did: "did:pkh:eip155:1:0x0000000000000000000000000000000000000abc",
-    address: "0x0000000000000000000000000000000000000abc",
-    chainId: 1,
-    hosts: [host],
-  },
-} as never);
+  tc: { kv },
+});
 vault.initialize(context);
 
 const result = await new SecretsService(vault).put("API_KEY", "secret");

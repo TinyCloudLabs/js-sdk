@@ -12,7 +12,6 @@
  */
 import {
   vaultDecrypt,
-  vaultDeriveKey,
   vaultEd25519PubToX25519,
   vaultEd25519SeedToX25519,
   vaultEncrypt,
@@ -27,7 +26,6 @@ type Outcome = { ok: string } | { error: string };
 
 export interface VaultKatVectors {
   sha256: Array<{ data: string; digest: string }>;
-  deriveKey: Array<{ salt: string; signature: string; info: string; key: string }>;
   encrypt: Array<{ key: string; plaintext: string; blob: string }>;
   decryptErrors: Array<{ name: string; key: string; blob: string; result: Outcome }>;
   x25519FromSeed: Array<{ seed: string; publicKey: string; privateKey: string }>;
@@ -77,14 +75,6 @@ export function runVaultKats(v: VaultKatVectors): VaultKatReport {
   };
 
   v.sha256.forEach((t, i) => check(`sha256[${i}]`, bytesToHex(vaultSha256(hexToBytes(t.data))), t.digest));
-
-  v.deriveKey.forEach((t, i) =>
-    check(
-      `deriveKey[${i}]`,
-      bytesToHex(vaultDeriveKey(hexToBytes(t.salt), hexToBytes(t.signature), hexToBytes(t.info))),
-      t.key
-    )
-  );
 
   v.encrypt.forEach((t, i) => {
     const key = hexToBytes(t.key);
@@ -161,9 +151,6 @@ export function runVaultKats(v: VaultKatVectors): VaultKatReport {
   const plain = arr32 as unknown as Uint8Array;
   const plainCases: Array<[string, () => unknown, string]> = [
     ["sha256", () => vaultSha256(plain), "data"],
-    ["deriveKey_salt", () => vaultDeriveKey(plain, k32, k32), "salt"],
-    ["deriveKey_signature", () => vaultDeriveKey(k32, plain, k32), "signature"],
-    ["deriveKey_info", () => vaultDeriveKey(k32, k32, plain), "info"],
     ["encrypt_key", () => vaultEncrypt(plain, k32), "key"],
     ["encrypt_plaintext", () => vaultEncrypt(k32, plain), "plaintext"],
     ["encryptWithNonce_nonce", () => vaultEncryptWithNonce(k32, arr32.slice(0, 12) as unknown as Uint8Array, k32), "nonce"],
@@ -235,18 +222,6 @@ export async function runWebCryptoKats(subtle: SubtleCrypto, v: VaultKatVectors)
     await attempt(`sha256[${i}]`, async () =>
       check(`sha256[${i}]`, bytesToHex(new Uint8Array(await subtle.digest("SHA-256", buf(t.data)))), t.digest)
     );
-  }
-
-  for (const [i, t] of v.deriveKey.entries()) {
-    await attempt(`hkdf[${i}]`, async () => {
-      const ikm = await subtle.importKey("raw", buf(t.signature), "HKDF", false, ["deriveBits"]);
-      const bits = await subtle.deriveBits(
-        { name: "HKDF", hash: "SHA-256", salt: buf(t.salt), info: buf(t.info) },
-        ikm,
-        256
-      );
-      check(`hkdf[${i}]`, bytesToHex(new Uint8Array(bits)), t.key);
-    });
   }
 
   for (const [i, t] of v.encrypt.entries()) {

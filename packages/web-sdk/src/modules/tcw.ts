@@ -939,7 +939,6 @@ export class TinyCloudWeb {
         getEncryptionNetworkId: () => this.node.getEncryptionNetworkIdForSpace(resolvedSpace),
         namedKeysSupported: () => this.node.namedKeysSupported(),
         resolveSpace: (space) => space.startsWith("tinycloud:") ? space : this.node.spaces.get(space).id,
-        getUnlockSigner: () => this.walletSigner,
       });
       this._secrets.set(resolvedSpace, secrets);
     }

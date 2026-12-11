@@ -1,6 +1,5 @@
 import { ErrorCodes, err, type Result, type ServiceError } from "../types";
 import type { IDataVaultService } from "../vault/IDataVaultService";
-import type { VaultError } from "../vault/types";
 import type {
   ISecretsService,
   SecretCatalogEntry,
@@ -57,18 +56,6 @@ export class SecretsService implements ISecretsService {
 
   get vault(): IDataVaultService {
     return this.getVault();
-  }
-
-  get isUnlocked(): boolean {
-    return this.vault.isUnlocked;
-  }
-
-  unlock(signer?: unknown): Promise<Result<void, VaultError>> {
-    return this.vault.unlock(signer);
-  }
-
-  lock(): void {
-    this.vault.lock();
   }
 
   private async readPayload(

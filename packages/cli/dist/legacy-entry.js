@@ -60572,35 +60572,14 @@ function resolvePrivateKey(options) {
   }
   return key;
 }
-async function unlockVault(node, privateKey) {
-  const { PrivateKeySigner: PrivateKeySigner2 } = await import("@tinycloud/node-sdk");
-  const signer = new PrivateKeySigner2(privateKey);
-  const result = await node.vault.unlock(signer);
-  if (result && !result.ok) {
-    throw cliErrorFromService(result.error);
-  }
-}
 function registerVaultCommand(program) {
   const vault = program.command("vault").description("Encrypted vault operations");
-  vault.command("unlock").description("Verify vault unlock works").option("--private-key <hex>", "Ethereum private key (or set TC_PRIVATE_KEY)").action(async (options, cmd) => {
-    try {
-      const globalOpts = cmd.optsWithGlobals();
-      const ctx = await ProfileManager.resolveContext(globalOpts);
-      const privateKey = resolvePrivateKey(options);
-      const node = await ensureAuthenticated6(ctx, { privateKey });
-      await withSpinner("Unlocking vault...", () => unlockVault(node, privateKey));
-      outputJson({ unlocked: true });
-    } catch (error) {
-      return handleError(error);
-    }
-  });
   vault.command("put <key> [value]").description("Encrypt and store a value").option("--file <path>", "Read value from file").option("--stdin", "Read value from stdin").option("--private-key <hex>", "Ethereum private key (or set TC_PRIVATE_KEY)").action(async (key, value4, options, cmd) => {
     try {
       const globalOpts = cmd.optsWithGlobals();
       const ctx = await ProfileManager.resolveContext(globalOpts);
       const privateKey = resolvePrivateKey(options);
       const node = await ensureAuthenticated6(ctx, { privateKey });
-      await withSpinner("Unlocking vault...", () => unlockVault(node, privateKey));
       let putValue;
       const sources = [value4 !== void 0, !!options.file, !!options.stdin].filter(Boolean);
       if (sources.length === 0) {
@@ -60631,7 +60610,6 @@ function registerVaultCommand(program) {
       const ctx = await ProfileManager.resolveContext(globalOpts);
       const privateKey = resolvePrivateKey(options);
       const node = await ensureAuthenticated6(ctx, { privateKey });
-      await withSpinner("Unlocking vault...", () => unlockVault(node, privateKey));
       const result = await withSpinner(`Getting ${key}...`, () => node.vault.get(key, { source: "network" }));
       if (!result.ok) {
         if (result.error.code === "NOT_FOUND") {
@@ -60665,7 +60643,6 @@ function registerVaultCommand(program) {
       const ctx = await ProfileManager.resolveContext(globalOpts);
       const privateKey = resolvePrivateKey(options);
       const node = await ensureAuthenticated6(ctx, { privateKey });
-      await withSpinner("Unlocking vault...", () => unlockVault(node, privateKey));
       const result = await withSpinner(`Deleting ${key}...`, () => node.vault.delete(key));
       if (!result.ok) {
         throw cliErrorFromService(result.error);
@@ -60681,7 +60658,6 @@ function registerVaultCommand(program) {
       const ctx = await ProfileManager.resolveContext(globalOpts);
       const privateKey = resolvePrivateKey(options);
       const node = await ensureAuthenticated6(ctx, { privateKey });
-      await withSpinner("Unlocking vault...", () => unlockVault(node, privateKey));
       const listOptions = options.prefix ? { prefix: options.prefix, source: "network" } : { source: "network" };
       const result = await withSpinner("Listing vault keys...", () => node.vault.list(listOptions));
       if (!result.ok) {
@@ -60704,7 +60680,6 @@ function registerVaultCommand(program) {
       const ctx = await ProfileManager.resolveContext(globalOpts);
       const privateKey = resolvePrivateKey(options);
       const node = await ensureAuthenticated6(ctx, { privateKey });
-      await withSpinner("Unlocking vault...", () => unlockVault(node, privateKey));
       const result = await withSpinner(`Checking ${key}...`, () => node.vault.head(key));
       if (!result.ok) {
         if (result.error.code === "NOT_FOUND") {

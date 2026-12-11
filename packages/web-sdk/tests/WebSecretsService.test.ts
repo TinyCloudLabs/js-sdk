@@ -11,9 +11,6 @@ import { WebSecretsService } from "../src/modules/WebSecretsService";
 function makeBaseSecrets(): ISecretsService {
   return {
     vault: {} as ISecretsService["vault"],
-    isUnlocked: true,
-    unlock: mock(async () => ({ ok: true, data: undefined })),
-    lock: mock(() => {}),
     get: mock(async () => ({ ok: true, data: "stored" })),
     put: mock(async () => ({ ok: true, data: undefined })),
     delete: mock(async () => ({ ok: true, data: undefined })),
@@ -235,38 +232,20 @@ describe("WebSecretsService", () => {
     });
   });
 
-  it("re-unlocks after approved escalation when already unlocked", async () => {
+  it("retries the write after approved escalation", async () => {
     const base = makeBaseSecrets();
-    const signer = { signMessage: async () => "0xsig" };
+    const requestPermissions = mock(async () => ({ approved: true }));
     const secrets = new WebSecretsService({
       getService: () => base,
       getManifest: readOnlyManifest,
-      requestPermissions: async () => ({ approved: true }),
+      requestPermissions,
     });
 
-    await secrets.unlock(signer);
     const result = await secrets.put("ANTHROPIC_API_KEY", "secret");
 
     expect(result.ok).toBe(true);
-    expect(base.unlock).toHaveBeenCalledTimes(2);
-    expect(base.unlock).toHaveBeenLastCalledWith(signer);
+    expect(requestPermissions).toHaveBeenCalledTimes(1);
     expect(base.put).toHaveBeenCalledWith("ANTHROPIC_API_KEY", "secret");
-  });
-
-  it("uses the configured signer when unlock is called without one", async () => {
-    const base = makeBaseSecrets();
-    const signer = { signMessage: async () => "0xsig" };
-    const secrets = new WebSecretsService({
-      getService: () => base,
-      getManifest: readOnlyManifest,
-      requestPermissions: async () => ({ approved: true }),
-      getUnlockSigner: () => signer,
-    });
-
-    const result = await secrets.unlock();
-
-    expect(result.ok).toBe(true);
-    expect(base.unlock).toHaveBeenCalledWith(signer);
   });
 
   it("returns a permission error when delete escalation is declined", async () => {
