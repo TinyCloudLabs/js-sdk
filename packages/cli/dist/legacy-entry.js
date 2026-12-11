@@ -57350,6 +57350,9 @@ function querySqliteViaCli(dbPath, sql2) {
     return { available: true, rows: null };
   }
 }
+function nodeContentDir(dataDir, platform = process.platform) {
+  return platform === "darwin" ? join25(dataDir, MACOS_NODE_CONTENT_DIR) : dataDir;
+}
 async function inspectConnectedClients(dataDir, options = {}) {
   const port = options.port ?? NODE_SERVICE_DEFAULT_PORT;
   const profilesDir = options.profilesDir ?? resolve8(profilesPath2());
@@ -57357,7 +57360,7 @@ async function inspectConnectedClients(dataDir, options = {}) {
     `http://127.0.0.1:${port}`,
     `http://localhost:${port}`
   ]);
-  const dbPath = join25(dataDir, "caps.db");
+  const dbPath = join25(nodeContentDir(dataDir, options.platform), "caps.db");
   if (!existsSync3(dbPath)) {
     return {
       spacesCount: 0,
@@ -57489,7 +57492,7 @@ async function inspectConnectedClients(dataDir, options = {}) {
     source: sqliteReadOk ? "sqlite+profiles" : "profiles-only"
   };
 }
-var NODE_SECRET_TYPE_LINE, NODE_SECRET_LINE_RE;
+var NODE_SECRET_TYPE_LINE, NODE_SECRET_LINE_RE, MACOS_NODE_CONTENT_DIR;
 var init_local_node = __esm({
   "src/lib/local-node.ts"() {
     "use strict";
@@ -57499,6 +57502,7 @@ var init_local_node = __esm({
     init_watch_service();
     NODE_SECRET_TYPE_LINE = "TINYCLOUD_KEYS__TYPE=Static";
     NODE_SECRET_LINE_RE = /^TINYCLOUD_KEYS__SECRET=([A-Za-z0-9_-]{43,})$/;
+    MACOS_NODE_CONTENT_DIR = "Storage.noindex";
   }
 });
 

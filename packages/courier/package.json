@@ -30,8 +30,8 @@
     "test:live": "tsc -p tsconfig.json && node scripts/happy-path.mjs"
   },
   "dependencies": {
-    "@tinycloud/node-sdk": "3.24.1",
-    "@tinycloud/sdk-core": "3.24.0",
+    "@tinycloud/node-sdk": "3.25.0",
+    "@tinycloud/sdk-core": "3.25.0",
     "@tinycloud/share-envelope": "1.7.0",
     "@tinycloud/share-sdk": "1.8.0",
     "ulid": "^3.0.2"

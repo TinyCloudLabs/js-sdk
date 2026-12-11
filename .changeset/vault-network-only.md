@@ -1,8 +1,4 @@
 ---
-"@tinycloud/sdk-services": minor
-"@tinycloud/sdk-core": minor
-"@tinycloud/node-sdk": minor
-"@tinycloud/web-sdk": minor
 "@tinycloud/cli": minor
 "@tinycloud/node-sdk-wasm": minor
 "@tinycloud/web-sdk-wasm": minor
