@@ -6,7 +6,6 @@ import type {
   VaultEntry,
   VaultError,
   VaultGetOptions,
-  VaultGrantOptions,
   VaultListOptions,
   VaultNetworkReadResult,
   VaultPutOptions,
@@ -60,17 +59,10 @@ const encryptionTransportResponseError: EncryptionDecryptTransportResponseError 
 /** A pre-I3 external vault implementation: no classified-read method. */
 class LegacyVault implements IDataVaultService {
   readonly config = {};
-  readonly isUnlocked = false;
-  readonly publicKey = new Uint8Array();
 
   initialize(_context: IServiceContext): void {}
   onSessionChange(_session: ServiceSession | null): void {}
   onSignOut(): void {}
-  async unlock(_signer?: unknown): Promise<Result<void, VaultError>> {
-    return success(undefined);
-  }
-  async clearCache(_spaceId?: string): Promise<void> {}
-  lock(): void {}
   async put(
     _key: string,
     _value: unknown,
@@ -113,35 +105,12 @@ class LegacyVault implements IDataVaultService {
   ): Promise<Result<VaultEntry<T>, VaultError>[]> {
     return [];
   }
-  async grant(
-    _key: string,
-    _recipientDid: string,
-    _options?: VaultGrantOptions,
-  ): Promise<Result<void, VaultError>> {
-    return success(undefined);
-  }
-  async reencrypt(
-    _key: string,
-    _recipientDid: string,
-    _options?: VaultGrantOptions,
-  ): Promise<Result<void, VaultError>> {
-    return success(undefined);
-  }
-  async revoke(_key: string, _recipientDid: string): Promise<Result<void, VaultError>> {
-    return success(undefined);
-  }
-  async listGrants(_key: string): Promise<Result<string[], VaultError>> {
-    return success([]);
-  }
   async getShared<T = unknown>(
     _grantorDid: string,
     _key: string,
     _options?: VaultGetOptions<T>,
   ): Promise<Result<VaultEntry<T>, VaultError>> {
     return success({ value: undefined as T, metadata: {}, keyId: "legacy" });
-  }
-  async resolvePublicKey(_did: string): Promise<Result<Uint8Array, VaultError>> {
-    return success(new Uint8Array());
   }
 }
 

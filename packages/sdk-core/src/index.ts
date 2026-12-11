@@ -25,6 +25,7 @@ export {
   validateClientSession,
   SiweMessage,
 } from "./client-types";
+export { generateNonce } from "./siwe";
 
 // Notification handler
 export {
@@ -592,16 +593,12 @@ export {
   // Vault Service
   DataVaultService,
   VaultHeaders,
-  VaultPublicSpaceKVActions,
-  createVaultCrypto,
+  jsVaultFunctions,
   type IDataVaultService,
-  type VaultCrypto,
-  type WasmVaultFunctions,
   type DataVaultConfig,
   type VaultPutOptions,
   type VaultGetOptions,
   type VaultListOptions,
-  type VaultGrantOptions,
   type VaultEntry,
   type VaultNetworkReadResult,
   type VaultError,

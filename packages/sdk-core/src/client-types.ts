@@ -5,7 +5,7 @@
  */
 
 import { z } from "zod";
-import { SiweMessage } from "siwe";
+import { SiweMessage } from "./siwe";
 
 export { SiweMessage };
 

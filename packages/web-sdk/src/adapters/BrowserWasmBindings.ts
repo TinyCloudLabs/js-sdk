@@ -1,4 +1,4 @@
-import { IWasmBindings, ISessionManager, type PersistedSessionProof } from "@tinycloud/sdk-core";
+import { IWasmBindings, ISessionManager, jsVaultFunctions, type PersistedSessionProof } from "@tinycloud/sdk-core";
 import { tinycloud, tcwSession, initialized } from "@tinycloud/web-sdk-wasm";
 import { invoke, invokeAny, invokeDelegationStatus, prepareSession, completeSessionSetup } from "../modules/Storage/tinycloud/module";
 
@@ -88,14 +88,13 @@ export class BrowserWasmBindings implements IWasmBindings {
   siweToDelegationHeaders(params: any) { return tinycloud.siweToDelegationHeaders(params); }
   protocolVersion(): number { return tinycloud.protocolVersion(); }
 
-  // Vault crypto
-  vault_encrypt(key: Uint8Array, plaintext: Uint8Array) { return tinycloud.vault_encrypt(key, plaintext); }
-  vault_decrypt(key: Uint8Array, blob: Uint8Array) { return tinycloud.vault_decrypt(key, blob); }
-  vault_derive_key(salt: Uint8Array, signature: Uint8Array, info: Uint8Array) { return tinycloud.vault_derive_key(salt, signature, info); }
-  vault_x25519_from_seed(seed: Uint8Array) { return tinycloud.vault_x25519_from_seed(seed); }
-  vault_x25519_dh(privateKey: Uint8Array, publicKey: Uint8Array) { return tinycloud.vault_x25519_dh(privateKey, publicKey); }
-  vault_random_bytes(length: number) { return tinycloud.vault_random_bytes(length); }
-  vault_sha256(data: Uint8Array) { return tinycloud.vault_sha256(data); }
+  // Vault crypto: JS (`@noble/*`, already bundled for key wrap), not the WASM `vault_*` exports.
+  vault_encrypt = jsVaultFunctions.vault_encrypt;
+  vault_decrypt = jsVaultFunctions.vault_decrypt;
+  vault_x25519_from_seed = jsVaultFunctions.vault_x25519_from_seed;
+  vault_x25519_dh = jsVaultFunctions.vault_x25519_dh;
+  vault_random_bytes = jsVaultFunctions.vault_random_bytes;
+  vault_sha256 = jsVaultFunctions.vault_sha256;
 
   createSessionManager(): ISessionManager {
     return new BrowserSessionManager();

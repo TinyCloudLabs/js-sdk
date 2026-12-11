@@ -22,7 +22,7 @@ import {
   type ResourceTransport,
   type FetchResponse,
 } from "@tinycloud/sdk-services";
-import { generateNonce, SiweMessage } from "siwe";
+import { generateNonce, SiweMessage } from "@tinycloud/sdk-core";
 /**
  * TinyCloudNode - High-level API for Node.js users.
  *
@@ -92,7 +92,6 @@ import {
   ISecretsService,
   IEncryptionService,
   IHooksService,
-  createVaultCrypto,
   ServiceSession,
   ServiceContext,
   type TelemetryConfig,
@@ -6044,10 +6043,7 @@ export class TinyCloudNode {
     encryption.initialize(serviceContext);
     serviceContext.registerService('encryption', encryption);
     const vault = this.createVaultService(input.serviceSession.spaceId, kv, encryption, {
-      host: input.host,
       did: input.nodeDid,
-      address: input.address,
-      chainId: input.chainId,
       serviceGraph: graph,
     });
     vault.initialize(serviceContext);
@@ -6183,10 +6179,7 @@ export class TinyCloudNode {
         scopedKv.initialize(context);
         this.attachReplicationKV(spaceId, scopedKv);
         const scopedVault = this.createVaultService(spaceId, scopedKv, encryption, {
-          host: input.host,
           did: input.nodeDid,
-          address: input.address,
-          chainId: input.chainId,
           serviceGraph: graph,
         });
         scopedVault.initialize(context);
@@ -7088,33 +7081,19 @@ export class TinyCloudNode {
     kv: IKVService,
     encryptionService = this.getEncryptionService(),
     nodeContext?: {
-      host: string;
       did: string;
-      address: string | undefined;
-      chainId: number;
       serviceGraph?: ServiceGraphLifetime;
       /** The session whose delegation proves decrypt authority; defaults to this node's. */
       session?: ServiceSession;
     },
   ): DataVaultService {
-    const wasm = this.wasmBindings;
     const serviceGraph = nodeContext?.serviceGraph ?? this._serviceGraph;
-    const vaultCrypto = createVaultCrypto({
-      vault_encrypt: wasm.vault_encrypt, vault_decrypt: wasm.vault_decrypt, vault_derive_key: wasm.vault_derive_key,
-      vault_x25519_from_seed: wasm.vault_x25519_from_seed, vault_x25519_dh: wasm.vault_x25519_dh,
-      vault_random_bytes: wasm.vault_random_bytes, vault_sha256: wasm.vault_sha256,
-    });
-    const self = this;
     const did = nodeContext?.did ?? this.did;
-    const address = nodeContext?.address ?? this._address;
-    const chainId = nodeContext?.chainId ?? this._chainId;
-    const host = nodeContext?.host ?? this.config.host!;
     const ownerDid = this.ownerDidFromSpaceId(spaceId) ?? did;
     const session = nodeContext?.session;
     let delegatedKeys: Promise<NamedKeyClient> | undefined;
     return new DataVaultService({
       spaceId,
-      crypto: vaultCrypto,
       encryption: {
         networkId: `urn:tinycloud:encryption:${ownerDid}:${DEFAULT_ENCRYPTION_NETWORK_NAME}`,
         service: encryptionService,
@@ -7128,29 +7107,7 @@ export class TinyCloudNode {
           : (delegatedKeys ??= import("./encryption-keys.js").then(({ createNamedKeyClient }) =>
             createNamedKeyClient(this, { binding: { graph: serviceGraph, session, exactSession: true } }))),
       },
-      tc: {
-        kv,
-        ensurePublicSpace: async () => {
-          try {
-            serviceGraph.assertActive();
-            await self.ensurePublicSpace();
-            return { ok: true as const, data: undefined };
-          } catch (error) {
-            return { ok: false as const, error: { code: "STORAGE_ERROR", message: error instanceof Error ? error.message : String(error), service: "vault" } };
-          }
-        },
-        get publicKV() {
-          serviceGraph.assertActive();
-          return self._publicKV ?? self.tc!.publicKV;
-        },
-        readPublicSpace: <T>(host: string, targetSpaceId: string, key: string) =>
-          TinyCloud.readPublicSpace<T>(host, targetSpaceId, key),
-        makePublicSpaceId: TinyCloud.makePublicSpaceId,
-        did,
-        address: address ?? "",
-        chainId,
-        hosts: [host],
-      },
+      tc: { kv },
     });
   }
 
@@ -7869,8 +7826,8 @@ export class TinyCloudNode {
   }
 
   /**
-   * Data Vault operations - client-side encrypted KV storage.
-   * Call `vault.unlock(signer)` after signIn() to derive encryption keys.
+   * Data Vault operations - client-side encrypted KV storage, sealed to the
+   * account's encryption network. Ready to use after signIn().
    */
   get vault(): IDataVaultService {
     if (!this._vault) {
@@ -8087,7 +8044,6 @@ export class TinyCloudNode {
         getEncryptionNetworkId: () => this.getEncryptionNetworkIdForSpace(resolvedSpace),
         namedKeysSupported: () => this.namedKeysSupported(),
         resolveSpace: (space) => space.startsWith("tinycloud:") ? space : this.ownedSpaceId(space),
-        getUnlockSigner: () => this.signer ?? undefined,
       });
       this._secrets.set(resolvedSpace, secrets);
     }
@@ -8798,7 +8754,7 @@ export class TinyCloudNode {
    * Ensure the user's public space exists and is accessible.
    * Creates the space and activates a session delegation for it.
    * This is the trigger for lazy public space creation — call it
-   * before writing to spaces.get('public').kv. The vault calls it on unlock.
+   * before writing to spaces.get('public').kv.
    * Under `registryPolicy: "fail-closed"` creation goes through the
    * space-creation guard.
    */

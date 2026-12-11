@@ -23,11 +23,13 @@ const manifest = { app_id: "xyz.tinycloud.onewindow", name: "One window app", de
 
 type Posted = { type: string; [key: string]: unknown };
 type Popup = { closed: boolean; location: { href: string }; close(): void; postMessage(data: Posted): void; posted: Posted[]; visited: string[] };
+type EmbeddedFrame = { posted: Posted[]; visited: string[] };
 
 let registry: BrowserLocationRegistry;
 let saved: Record<string, unknown>;
 let activeWeb: { signOut(): Promise<void> } | undefined;
 const opened: Popup[] = [];
+const frames: EmbeddedFrame[] = [];
 const listeners = new Set<(event: MessageEvent) => void>();
 
 beforeAll(async () => {
@@ -52,9 +54,50 @@ async function signedResult(siwe: string) {
   return { signature: await owner.signMessage({ message: siwe }), selectedActionKeys, permissions };
 }
 
-/** What the OpenKey page in the window sends to the app. */
-function fromOpenKey(popup: Popup, data: Posted) {
-  for (const fn of [...listeners]) fn({ origin: OPENKEY, source: popup, data } as unknown as MessageEvent);
+/** What the OpenKey page in the window or iframe sends to the app. */
+function fromOpenKey(source: unknown, data: Posted) {
+  for (const fn of [...listeners]) fn({ origin: OPENKEY, source, data } as unknown as MessageEvent);
+}
+
+/** Handle OpenKey auth/sign messages for either a popup window or an embedded iframe contentWindow. */
+function handleOpenKeyPost(source: unknown, posted: Posted[], data: Posted) {
+  posted.push(data);
+  const correlation = data.requestId
+    ? { requestId: data.requestId, protocolVersion: data.protocolVersion ?? 1 }
+    : {};
+  if (data.type === "openkey:auth:request") {
+    setTimeout(() => fromOpenKey(source, {
+      type: "openkey:auth:response", success: true, address: owner.address, keyId: "key-1", keyType: "MANAGED",
+      ...correlation,
+    }), 0);
+  }
+  if (data.type === "openkey:sign:request") {
+    if (data.protocolVersion === 2) {
+      fromOpenKey(source, {
+        type: "openkey:resize", height: 420, requestId: data.requestId, protocolVersion: 2, layoutId: 1,
+      });
+      fromOpenKey(source, {
+        type: "openkey:layout-ready", requestId: data.requestId, protocolVersion: 2, layoutId: 1,
+      });
+      fromOpenKey(source, {
+        type: "openkey:resize", height: 560, requestId: data.requestId, protocolVersion: 2, layoutId: 2, step: "biometrics",
+      });
+    }
+    void signedResult(String(data.message)).then((signed) => fromOpenKey(source, {
+      type: "openkey:sign:response", success: true, requestId: data.requestId,
+      protocolVersion: data.protocolVersion ?? 1, address: owner.address, signedMessage: data.message,
+      ...signed, biometrics: { status: "declined" },
+    }));
+  }
+}
+
+function readyPayloadForUrl(url: string): Posted {
+  const parsed = new URL(url);
+  const requestId = parsed.searchParams.get("requestId");
+  const protocolVersion = Number(parsed.searchParams.get("protocolVersion") ?? "0");
+  return requestId
+    ? { type: "openkey:ready", requestId, ...(protocolVersion ? { protocolVersion } : {}) }
+    : { type: "openkey:ready" };
 }
 
 /** A popup whose OpenKey pages sign in with `owner`, approve the request and decline the voiceprint. */
@@ -64,28 +107,56 @@ function openPopup(): Popup {
     closed: false, posted: [], visited: [],
     location: {
       get href() { return href; },
-      set href(url: string) { href = url; popup.visited.push(url); setTimeout(() => fromOpenKey(popup, { type: "openkey:ready" }), 0); },
+      set href(url: string) {
+        href = url;
+        popup.visited.push(url);
+        setTimeout(() => fromOpenKey(popup, readyPayloadForUrl(url)), 0);
+      },
     },
     close() { this.closed = true; },
-    postMessage(data) {
-      this.posted.push(data);
-      if (data.type === "openkey:auth:request") {
-        setTimeout(() => fromOpenKey(popup, { type: "openkey:auth:response", success: true, address: owner.address, keyId: "key-1", keyType: "MANAGED" }), 0);
-      }
-      if (data.type === "openkey:sign:request") {
-        void signedResult(String(data.message)).then((signed) => fromOpenKey(popup, {
-          type: "openkey:sign:response", success: true, requestId: data.requestId, protocolVersion: 1,
-          address: owner.address, signedMessage: data.message, ...signed, biometrics: { status: "declined" },
-        }));
-      }
-    },
+    postMessage(data) { handleOpenKeyPost(popup, this.posted, data); },
   };
   return popup;
+}
+
+/** Minimal DOM element mock sufficient for `@openkey/sdk`'s `IframeModal`. */
+function mockElement(tagName: string): Record<string, unknown> {
+  const posted: Posted[] = [];
+  const visited: string[] = [];
+  let href = "about:blank";
+  const contentWindow = {
+    postMessage(data: Posted) { handleOpenKeyPost(contentWindow, posted, data); },
+  };
+  const element: Record<string, unknown> = {
+    tagName, style: {}, className: "", textContent: "", innerHTML: "", inert: false,
+    classList: { add: () => {}, remove: () => {} },
+    setAttribute: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    appendChild: (child: unknown) => child,
+    remove: () => {},
+    querySelector: () => mockElement("div"),
+    attachShadow: () => mockElement("shadow"),
+  };
+  if (tagName.toLowerCase() === "iframe") {
+    frames.push({ posted, visited });
+    element.contentWindow = contentWindow;
+    Object.defineProperty(element, "src", {
+      get: () => href,
+      set: (url: string) => {
+        href = url;
+        visited.push(url);
+        setTimeout(() => fromOpenKey(contentWindow, readyPayloadForUrl(url)), 0);
+      },
+    });
+  }
+  return element;
 }
 
 beforeEach(() => {
   saved = { window: globalThis.window, location: globalThis.location, fetch: globalThis.fetch, document: (globalThis as any).document };
   opened.length = 0;
+  frames.length = 0;
   listeners.clear();
   globalThis.window = {
     location: { host: "example.test", hostname: "example.test", origin: APP, href: `${APP}/` },
@@ -98,6 +169,10 @@ beforeEach(() => {
     open: () => { const popup = openPopup(); opened.push(popup); return popup; },
   } as unknown as Window & typeof globalThis;
   globalThis.location = window.location;
+  (globalThis as any).document = {
+    createElement: (tag: string) => mockElement(tag),
+    body: { appendChild: (child: unknown) => child },
+  };
   const realFetch = saved.fetch as typeof fetch;
   globalThis.fetch = async (input, init) => {
     const url = input instanceof Request ? input.url : String(input);
@@ -116,8 +191,8 @@ afterEach(async () => {
   }
 });
 
-const config = (openkey: OpenKey) => ({
-  openkey: { client: openkey }, manifest, tinycloudHosts: ["https://node.example.test"],
+const config = (openkey: OpenKey, mode?: "iframe" | "popup") => ({
+  openkey: { client: openkey, ...(mode ? { mode } : {}) }, manifest, tinycloudHosts: ["https://node.example.test"],
   tinycloudRegistryUrl: registry.url.origin, autoDiscoverLocalNode: false,
   persistSession: false, autoCreateSpace: false, autoBootstrapAccount: false, ui: false,
 });
@@ -125,7 +200,29 @@ const config = (openkey: OpenKey) => ({
 test.each([
   ["new TinyCloudWeb()", (openkey: OpenKey) => new (require("../dist/index.cjs").TinyCloudWeb)(config(openkey))],
   ["TinyCloudWeb.create()", (openkey: OpenKey) => require("../dist/index.cjs").TinyCloudWeb.create(config(openkey))],
-])("%s: signIn() with the real OpenKey client opens exactly one window for the key choice, approval and voiceprint", async (_, make) => {
+])("%s: signIn() with the real OpenKey client defaults to embedded iframe without opening a popup", async (_, make) => {
+  const openkey = new OpenKey({ host: OPENKEY, appName: "Embedded default app" });
+  const web = await make(openkey);
+  activeWeb = web;
+
+  const result = await web.signIn();
+
+  expect(result.address.toLowerCase()).toBe(owner.address.toLowerCase());
+  expect(opened).toHaveLength(0);
+  expect(frames.flatMap((frame) => frame.visited)).toEqual([
+    expect.stringMatching(new RegExp(`^${OPENKEY}/widget/embed/connect\\?`)),
+    expect.stringMatching(new RegExp(`^${OPENKEY}/widget/embed/sign\\?`)),
+  ]);
+  const sign = frames.flatMap((frame) => frame.posted).find((message) => message.type === "openkey:sign:request")!;
+  expect(sign.keyId).toBe("key-1");
+  expect(sign.biometrics).toMatchObject({ modality: "voiceprint", actions: ["enroll", "match"] });
+  expect(web.biometricsGrant).toBeUndefined();
+});
+
+test.each([
+  ["new TinyCloudWeb()", (openkey: OpenKey) => new (require("../dist/index.cjs").TinyCloudWeb)(config(openkey, "popup"))],
+  ["TinyCloudWeb.create()", (openkey: OpenKey) => require("../dist/index.cjs").TinyCloudWeb.create(config(openkey, "popup"))],
+])("%s: explicit mode \"popup\" with the real OpenKey client opens exactly one window for key choice, approval and voiceprint", async (_, make) => {
   const openkey = new OpenKey({ host: OPENKEY, appName: "One window app" });
   const web = await make(openkey);
   activeWeb = web;
@@ -137,6 +234,7 @@ test.each([
 
   expect(result.address.toLowerCase()).toBe(owner.address.toLowerCase());
   expect(opened).toHaveLength(1);
+  expect(frames).toHaveLength(0);
   const [popup] = opened;
   const origin = encodeURIComponent(APP);
   expect(popup!.visited).toEqual([

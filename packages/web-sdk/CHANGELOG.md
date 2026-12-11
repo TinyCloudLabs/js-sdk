@@ -1,5 +1,64 @@
 # @tinycloudlabs/web-sdk
 
+## 3.25.0
+
+### Minor Changes
+
+- 590ca82: BREAKING: DataVault always uses your encryption network; `vault.unlock(signer)` and key grants via `.well-known/vault-pubkey` are removed.
+
+  The vault is ready as soon as you sign in: `put`, `get`, `head`, `list`, `delete` and `getShared` work with no extra step. `DataVaultService` takes `{ spaceId, encryption, tc: { kv } }`, and `encryption` is required.
+
+  Removed from the public API:
+  - `vault.unlock`, `vault.lock`, `vault.clearCache`, `vault.isUnlocked`, `vault.publicKey`, `vault.grant`, `vault.reencrypt`, `vault.revoke`, `vault.listGrants` and `vault.resolvePublicKey`.
+  - `secrets.unlock`, `secrets.lock` and `secrets.isUnlocked`, and the `getUnlockSigner` option of the Node and web secrets services.
+  - `createVaultCrypto`, `VaultCrypto`, `WasmVaultFunctions`, `VaultGrantOptions`, `VaultPublicSpaceKVActions`, `VaultVersionConfig` and `CURRENT_VAULT_VERSION`, and the `keyRotation` option of `DataVaultConfig`.
+  - The `vault_derive_key` WASM binding.
+  - The `tc vault unlock` CLI command; the other `tc vault` commands no longer unlock first.
+
+  Reading a `vault/<key>` entry stored as a `{ data, metadata }` record returns an `UNSUPPORTED_FORMAT` error that names the entry. Delete it and store the value again with `vault.put`.
+
+  Upgrading: remove `vault.unlock(...)` and `secrets.unlock(...)` calls. To share an entry, give the reader a delegation that covers the entry and decrypt on your encryption network; the reader opens it with `vault.getShared`.
+
+  Details: TC-2518
+
+### Patch Changes
+
+- Updated dependencies [590ca82]
+  - @tinycloud/sdk-core@3.25.0
+  - @tinycloud/node-sdk@3.25.0
+  - @tinycloud/replica@0.4.16
+
+## 3.24.1
+
+### Patch Changes
+
+- 98332e0: Default `TinyCloudWeb` OpenKey flows to embedded (`iframe`) mode and forward `mode` through `beginTinyCloudSignIn` and `supportsTinyCloudSignIn`.
+
+  Details: TC-4603, TC-1977
+
+- Updated dependencies [98332e0]
+  - @tinycloud/node-sdk@3.24.1
+
+## 3.24.0
+
+### Patch Changes
+
+- 6ce2532: The SDKs no longer load `siwe` or `ethers`. `SiweMessage` now comes from `@tinycloud/sdk-core`, which builds and parses messages with `@spruceid/siwe-parser` and verifies signatures with the noble code it already ships. Its messages are byte-identical to `siwe` 3.0.0's, and a test compares the two. `verify()` keeps the same options and error types. `sdk-core` also exports `generateNonce`.
+
+  Effect: importing `@tinycloud/sdk-core` or `@tinycloud/node-sdk` no longer pulls in ethers (about 170 ms of module loading in Node), the web-sdk bundle drops its ethers v5 copy (about 357 KB raw, 123 KB gzip), and node-sdk's dist roughly halves. `PrivateKeySigner` derives its address with noble, and an invalid private key now throws.
+
+  Details: TC-4653
+
+- 9d81d31: Vault crypto (AES-256-GCM, HKDF-SHA256, SHA-256, X25519, random bytes) now runs in JavaScript with the `@noble/*` libraries the SDK already ships, instead of the `vault_*` exports of the WASM module. The output bytes are the same; known-answer tests recorded from the WASM check this on Bun, Node, Chromium and WebKit. It also works on plain-http origins, where `crypto.subtle` is missing. Byte arguments must be `Uint8Array`s (a `Buffer` is one); other values throw. New export: `jsVaultFunctions`. This lets the next `tinycloud-sdk-wasm` release drop its vault code.
+
+  Details: TC-4656
+
+- Updated dependencies [6ce2532]
+- Updated dependencies [9d81d31]
+  - @tinycloud/sdk-core@3.24.0
+  - @tinycloud/node-sdk@3.24.0
+  - @tinycloud/replica@0.4.15
+
 ## 3.23.0
 
 ### Minor Changes

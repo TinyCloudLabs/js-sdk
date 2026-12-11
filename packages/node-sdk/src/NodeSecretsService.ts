@@ -132,13 +132,9 @@ export interface NodeSecretsServiceConfig {
   /** Whether the node has named keys. `put` is refused up front when it does not (`false`) and when it cannot be checked (`undefined`). */
   namedKeysSupported?: () => boolean | undefined | Promise<boolean | undefined>;
   resolveSpace?: (space: string) => string;
-  getUnlockSigner?: () => unknown;
 }
 
 export class NodeSecretsService implements ISecretsService {
-  private unlockSigner?: unknown;
-  private shouldRestoreUnlock = false;
-
   constructor(private readonly config: NodeSecretsServiceConfig) {}
 
   private get space(): string {
@@ -147,27 +143,6 @@ export class NodeSecretsService implements ISecretsService {
 
   get vault(): IDataVaultService {
     return this.service.vault;
-  }
-
-  get isUnlocked(): boolean {
-    return this.service.isUnlocked;
-  }
-
-  async unlock(signer?: unknown): Promise<Result<void, VaultError>> {
-    const effectiveSigner = signer ?? this.config.getUnlockSigner?.();
-    if (effectiveSigner !== undefined) {
-      this.unlockSigner = effectiveSigner;
-    }
-    const result = await this.service.unlock(effectiveSigner);
-    if (result.ok) {
-      this.shouldRestoreUnlock = true;
-    }
-    return result;
-  }
-
-  lock(): void {
-    this.shouldRestoreUnlock = false;
-    this.service.lock();
   }
 
   /**
@@ -307,7 +282,7 @@ export class NodeSecretsService implements ISecretsService {
 
     try {
       await this.config.grantPermissions(escalation);
-      return this.restoreUnlockAfterEscalation();
+      return ok();
     } catch (error) {
       return this.escalationError(action, target, error);
     }
@@ -353,15 +328,6 @@ export class NodeSecretsService implements ISecretsService {
         : `Autosign escalation for ${displayActionUrn(action)} on ${target} failed.`,
       error instanceof Error ? error : undefined,
     );
-  }
-
-  private async restoreUnlockAfterEscalation(): Promise<
-    Result<void, ServiceError | VaultError>
-  > {
-    if (!this.shouldRestoreUnlock) {
-      return ok();
-    }
-    return this.service.unlock(this.unlockSigner);
   }
 
   private hasPermission(permissionEntries: PermissionEntry[]): boolean {

@@ -411,13 +411,10 @@ export type { QuotaConfig, QuotaStatus } from "./quota";
 export {
   DataVaultService,
   VaultHeaders,
-  VaultPublicSpaceKVActions,
-  createVaultCrypto,
+  jsVaultFunctions,
 } from "./vault";
 export type {
   IDataVaultService,
-  VaultCrypto,
-  WasmVaultFunctions,
 } from "./vault";
 export type {
   DataVaultConfig,
@@ -425,7 +422,6 @@ export type {
   VaultGetOptions,
   VaultListOptions,
   VaultListPage,
-  VaultGrantOptions,
   VaultEntry,
   VaultNetworkReadResult,
   VaultResealResult,

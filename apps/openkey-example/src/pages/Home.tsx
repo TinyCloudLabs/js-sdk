@@ -41,22 +41,20 @@ function Home() {
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  // Documents (pass web3Provider for vault support)
+  // Documents
   const {
     documents,
     activeDocument,
     loading: docsLoading,
     saving,
     error: docsError,
-    vaultUnlocked,
     loadDocuments,
     openDocument,
     createNewDocument,
     saveDocument,
     deleteDocument,
     updateContent,
-    unlockVault,
-  } = useDocuments(tcw, web3Provider);
+  } = useDocuments(tcw);
 
   // Parse URL parameters on component mount
   useEffect(() => {
@@ -264,8 +262,6 @@ function Home() {
           loading={docsLoading}
           open={sidebarOpen}
           onClose={() => setSidebarOpen(false)}
-          vaultUnlocked={vaultUnlocked}
-          onUnlockVault={unlockVault}
         />
         <div className="flex-1 flex flex-col min-h-0">
           {docsError && (

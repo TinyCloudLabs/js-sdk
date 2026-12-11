@@ -95,7 +95,7 @@ function harness(options: { reopenAs?: Uint8Array } = {}) {
         decrypt: async (e: { ciphertext: string }) => options.reopenAs ?? open(e),
       }),
     },
-    tc: { kv, did: "did:key:z6MkPrincipal", address: "0xabc", chainId: 1, hosts: ["https://tinycloud.test"] },
+    tc: { kv },
   } as never);
   vault.initialize(context);
   const store = (key: string, value: unknown) => write(`vault/${key}`, JSON.stringify(value));

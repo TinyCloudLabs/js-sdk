@@ -14,7 +14,6 @@ mock.module("../lib/sdk.js", () => ({
   ensureAuthenticated: async () => ({
     replication: { status: async () => [{ state: "ready" }] },
     vault: {
-      unlock: async () => ({ ok: true }),
       get: async (_key: string, options: unknown) => {
         vaultGetCalls.push(options);
         return { ok: true, data: { data: "vault-secret" } };
