@@ -252,7 +252,7 @@ describe.skipIf(!NODE_BIN)("tc replica Secrets against a real local SQLite node"
       const value = parseJson<Record<string, unknown>>(bytes.toString(), "replica envelope JSON unreadable");
       const metadata = value.metadata as Record<string, unknown> | undefined;
       return value.v === 2 &&
-        value.alg === "x25519-aes256gcm/v1" &&
+        value.alg === "x25519-mlkem768-hkdf-aes256gcm/v3" &&
         value.keyPath === `secrets/${ownerName.toLowerCase()}` &&
         value.networkId === encryptionNetworkId &&
         typeof value.keyVersion === "number" &&

@@ -21,7 +21,7 @@ const path = `xyz.tinycloud.courier/to/invite-${id}/envelope/${SHARE_ID}.json`;
 function v2Envelope(keyPath) {
   const encryptedSymmetricKey = randomBytes(48).toString('base64');
   return {
-    v: 2, networkId: NETWORK, keyPath, alg: 'x25519-aes256gcm/v1', keyVersion: 1, encryptedSymmetricKey,
+    v: 2, networkId: NETWORK, keyPath, alg: 'x25519-mlkem768-hkdf-aes256gcm/v3', keyVersion: 1, encryptedSymmetricKey,
     encryptedSymmetricKeyHash: createHash('sha256').update(canonicalize(encryptedSymmetricKey)).digest('hex'),
     ciphertext: randomBytes(64).toString('base64'), metadata: { contentType: 'application/json' },
   };
