@@ -183,7 +183,23 @@ const SAFE_ERROR_DETAIL_POLICIES: Readonly<
   STORAGE_QUOTA_EXCEEDED: {
     account: safeStorageAccount,
   },
+  NODE_STORAGE_FULL: {
+    node: safeStorageNode,
+  },
 };
+
+/** Node-wide capacity totals only; a zero budget explains nothing and is dropped. */
+function safeStorageNode(value: unknown): unknown | undefined {
+  if (!isRecord(value)) return undefined;
+  const { usedBytes, limitBytes } = value;
+  if (
+    !Number.isSafeInteger(usedBytes) || (usedBytes as number) < 0 ||
+    !Number.isSafeInteger(limitBytes) || (limitBytes as number) <= 0
+  ) {
+    return undefined;
+  }
+  return { usedBytes, limitBytes };
+}
 
 /** Account-wide totals only; a zero budget explains nothing and is dropped. */
 function safeStorageAccount(value: unknown): unknown | undefined {

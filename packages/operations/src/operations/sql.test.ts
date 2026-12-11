@@ -507,11 +507,13 @@ describe("SQLite DML operation", () => {
     for (const error of [
       { code: "STORAGE_QUOTA_EXCEEDED", meta: { status: 402, usedBytes: 155_744, limitBytes: 0 } },
       { code: "STORAGE_LIMIT_REACHED", meta: { status: 413 } },
+      { code: "NODE_STORAGE_FULL", meta: { status: 507, node: { usedBytes: 500, limitBytes: 500 } } },
     ] as const) {
+      const expectedCode = error.code === "NODE_STORAGE_FULL" ? "NODE_STORAGE_FULL" : "STORAGE_QUOTA_EXCEEDED";
       const result = await operation.execute(context(sqlWriteNode(async () => ({ ok: false, error }))), input);
       expect(result).toMatchObject({
         status: "error",
-        error: { code: "STORAGE_QUOTA_EXCEEDED", retryable: false },
+        error: { code: expectedCode, retryable: false },
       });
       expect(JSON.stringify(result)).not.toContain("outcome is unknown");
       expect(JSON.stringify(result)).not.toContain("155744");

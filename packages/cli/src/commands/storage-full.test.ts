@@ -7,7 +7,7 @@ const fullStorage = {
   ok: false,
   error: {
     code: "STORAGE_QUOTA_EXCEEDED",
-    message: "TinyCloud storage is full, so this change was not saved. Reading still works. Free up space or upgrade your plan to save again.",
+    message: "TinyCloud storage is full, so this change was not saved. Reading still works.",
     service: "kv",
     meta: { status: 402, usedBytes: 155_744, limitBytes: 0, account: { usedBytes: 389_777_359, limitBytes: 104_857_600, plan: "free" } },
   },
@@ -126,7 +126,7 @@ describe("a full TinyCloud account", () => {
         error: {
           code: "STORAGE_QUOTA_EXCEEDED",
           message: "TinyCloud storage is full; nothing was written.",
-          hint: "371.7 MiB used of 100 MiB (free plan). Reading still works.\nFree up space or upgrade: https://account.tinycloud.xyz/storage",
+          hint: "371.7 MiB used of 100 MiB (free plan). Reading still works.",
         },
       });
     }
@@ -142,7 +142,7 @@ describe("a full TinyCloud account", () => {
       error: {
         code: "STORAGE_QUOTA_EXCEEDED",
         message: 'Insert into "notes" failed after 2 row(s): TinyCloud storage is full.',
-        hint: "371.7 MiB used of 100 MiB (free plan). Reading still works.\nFree up space or upgrade: https://account.tinycloud.xyz/storage",
+        hint: "371.7 MiB used of 100 MiB (free plan). Reading still works.",
       },
     });
   });

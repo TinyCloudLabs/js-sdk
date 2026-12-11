@@ -1148,7 +1148,7 @@ describe("KVService.put serialization", () => {
     if (result.ok) return;
     expect(result.error.code).toBe(ErrorCodes.STORAGE_QUOTA_EXCEEDED);
     expect(result.error.message).toBe(
-      "TinyCloud storage is full, so this change was not saved. Reading still works. Free up space or upgrade your plan to save again."
+      "TinyCloud storage is full, so this change was not saved. Reading still works."
     );
     expect(result.error.meta).toMatchObject({
       status: 402,
@@ -1177,7 +1177,7 @@ describe("KVService.put serialization", () => {
     if (result.ok) return;
     expect(result.error.code).toBe(ErrorCodes.STORAGE_LIMIT_REACHED);
     expect(result.error.message).toBe(
-      "This change is larger than the TinyCloud storage you have left, so it was not saved. Reading still works. Free up space or upgrade your plan to save it."
+      "This change is larger than the TinyCloud storage you have left, so it was not saved. Reading still works."
     );
     expect(result.error.meta).toMatchObject({ status: 413, usedBytes: 900, limitBytes: 1000 });
   });

@@ -327,13 +327,20 @@ describe("handleError authorization output", () => {
 });
 
 describe("storage full", () => {
-  const manage = "Free up space or upgrade: https://account.tinycloud.xyz/storage";
+  const manageUrl = "https://account.tinycloud.xyz/storage";
+  const manage = `Manage storage: ${manageUrl}`;
   // Node 402 as the SDK reports it: per-space numbers (limit 0) plus the account's.
   const fullSpace = {
     code: "STORAGE_QUOTA_EXCEEDED",
-    message: "TinyCloud storage is full, so this change was not saved. Reading still works. Free up space or upgrade your plan to save again.",
+    message: "TinyCloud storage is full, so this change was not saved. Reading still works.",
     service: "kv",
-    meta: { status: 402, usedBytes: 155_744, limitBytes: 0, account: { usedBytes: 389_777_359, limitBytes: 104_857_600, plan: "free" } },
+    meta: {
+      status: 402,
+      usedBytes: 155_744,
+      limitBytes: 0,
+      manageUrl,
+      account: { usedBytes: 389_777_359, limitBytes: 104_857_600, plan: "free" },
+    },
   };
 
   function render(error: unknown): { exitCode: number | undefined; output: string } {
@@ -375,13 +382,31 @@ describe("storage full", () => {
   });
 
   test("a write larger than what is left gets its own sentence and the same exit code", () => {
-    const { exitCode, output } = render({ code: "STORAGE_LIMIT_REACHED", message: "raw", meta: { status: 413 } });
+    const { exitCode, output } = render({ code: "STORAGE_LIMIT_REACHED", message: "raw", meta: { status: 413, manageUrl } });
 
     expect(exitCode).toBe(10);
     expect(JSON.parse(output).error).toEqual({
       code: "STORAGE_LIMIT_REACHED",
       message: "This write is larger than the TinyCloud storage you have left; nothing was written.",
       hint: `Reading still works.\n${manage}`,
+    });
+
+    // Without manageUrl, Manage storage link is omitted.
+    const selfHosted = render({ code: "STORAGE_QUOTA_EXCEEDED", message: "raw", meta: { status: 402 } });
+    expect(selfHosted.exitCode).toBe(10);
+    expect(JSON.parse(selfHosted.output).error.hint).toBe("Reading still works.");
+
+    // HTTP 507 / NODE_STORAGE_FULL exits 10 with node totals and no billing link.
+    const nodeFull = render({
+      code: "NODE_STORAGE_FULL",
+      message: "Node full",
+      meta: { status: 507, node: { usedBytes: 1_048_576, limitBytes: 1_048_576 } },
+    });
+    expect(nodeFull.exitCode).toBe(10);
+    expect(JSON.parse(nodeFull.output).error).toEqual({
+      code: "NODE_STORAGE_FULL",
+      message: "This storage node is full; nothing was written.",
+      hint: "1 MiB used of 1 MiB. Reading still works.",
     });
   });
 
@@ -428,9 +453,9 @@ describe("storage full", () => {
 
   test("never prints a zero or malformed account budget", () => {
     for (const account of [{ usedBytes: 155_744, limitBytes: 0 }, { usedBytes: -1, limitBytes: 100 }, { usedBytes: 1, limitBytes: "100 MB" }]) {
-      expect(wrapError({ code: "STORAGE_QUOTA_EXCEEDED", meta: { account } }).metadata?.hint).toBe(`Reading still works.\n${manage}`);
+      expect(wrapError({ code: "STORAGE_QUOTA_EXCEEDED", meta: { account, manageUrl } }).metadata?.hint).toBe(`Reading still works.\n${manage}`);
     }
-    expect(wrapError({ code: "STORAGE_QUOTA_EXCEEDED", meta: { account: { usedBytes: 2_048, limitBytes: 1_073_741_824, plan: "\u001b[31mpaid" } } }).metadata?.hint)
+    expect(wrapError({ code: "STORAGE_QUOTA_EXCEEDED", meta: { account: { usedBytes: 2_048, limitBytes: 1_073_741_824, plan: "\u001b[31mpaid" }, manageUrl } }).metadata?.hint)
       .toBe(`2 KiB used of 1 GiB. Reading still works.\n${manage}`);
   });
 });

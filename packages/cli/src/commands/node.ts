@@ -30,6 +30,8 @@ import {
   stopLocalNodeService,
   uninstallLocalNodeService,
 } from "../lib/node-service.js";
+import { addHostToAccount } from "../lib/add-host.js";
+import { runNodeHostingCli } from "../lib/node-hosting.js";
 import {
   collectTraySnapshot,
   installTrayAutostart,
@@ -525,6 +527,167 @@ export function registerNodeCommand(program: Command): void {
         const cliBin = resolveCliBinaryPath({ argv1: process.argv[1] });
         const launched = launchTrayApp({ cliBin, paths });
         outputJson(launched);
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  node
+    .command("add-host")
+    .description("Add a local or friend storage host to your account location record without removing TinyCloud Hosted")
+    .option("--url <url>", "URL of the storage node to add (defaults to local node URL)")
+    .option("--space <space...>", "Spaces to include (defaults to existing hosted/registered spaces)")
+    .option("--read-only", "Grant read-only placement to the added host")
+    .option("--yes", "Publish updated location record without prompting")
+    .action(async (options: { url?: string; space?: string[]; readOnly?: boolean; yes?: boolean }, cmd: Command) => {
+      try {
+        const result = await addHostToAccount({
+          globalOpts: cmd.optsWithGlobals(),
+          url: options.url,
+          spaces: options.space,
+          readOnly: options.readOnly,
+          yes: options.yes,
+        });
+        if (shouldOutputJson()) {
+          outputJson(result);
+        } else {
+          process.stdout.write(`${result.confirmation}\n`);
+        }
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  const hosting = node
+    .command("hosting")
+    .description("Manage friend hosting allowlists, per-owner/space quotas, eviction, and node storage limits");
+
+  const emitHosting = (data: unknown): void => {
+    if (shouldOutputJson()) {
+      outputJson(data);
+    } else {
+      process.stdout.write(`${JSON.stringify(data, null, 2)}\n`);
+    }
+  };
+
+  hosting
+    .command("allow")
+    .argument("<owner-did>", "Owner DID to allow")
+    .description("Allow an owner DID to host spaces on this node")
+    .option("--label <label>", "Optional label for this owner")
+    .option("--storage <bytes>", "Per-owner storage cap (e.g. 10GiB or bytes)")
+    .option("--spaces <n>", "Maximum number of spaces for this owner")
+    .option("--config <path>", "Path to tinycloud-node config file")
+    .action((ownerDid: string, options: { label?: string; storage?: string; spaces?: string; config?: string }) => {
+      try {
+        const args = ["allow", ownerDid];
+        if (options.label !== undefined) args.push("--label", options.label);
+        if (options.storage !== undefined) args.push("--storage", options.storage);
+        if (options.spaces !== undefined) args.push("--spaces", options.spaces);
+        emitHosting(runNodeHostingCli(args, options.config));
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  hosting
+    .command("deny")
+    .argument("<owner-did>", "Owner DID to deny")
+    .description("Deny an owner DID from hosting new spaces on this node")
+    .option("--config <path>", "Path to tinycloud-node config file")
+    .action((ownerDid: string, options: { config?: string }) => {
+      try {
+        emitHosting(runNodeHostingCli(["deny", ownerDid], options.config));
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  hosting
+    .command("quota")
+    .argument("[owner-did]", "Owner DID to update")
+    .description("Set a storage or space limit for an owner DID or specific space")
+    .option("--space <space-id>", "Space ID for a per-space quota override")
+    .option("--storage <bytes>", "Storage quota (e.g. 5GiB or bytes)")
+    .option("--spaces <n>", "Maximum spaces limit for the owner")
+    .option("--config <path>", "Path to tinycloud-node config file")
+    .action((ownerDid: string | undefined, options: { space?: string; storage?: string; spaces?: string; config?: string }) => {
+      try {
+        const args = ["quota"];
+        if (ownerDid !== undefined) args.push(ownerDid);
+        if (options.space !== undefined) args.push("--space", options.space);
+        if (options.storage !== undefined) args.push("--storage", options.storage);
+        if (options.spaces !== undefined) args.push("--spaces", options.spaces);
+        emitHosting(runNodeHostingCli(args, options.config));
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  hosting
+    .command("list")
+    .description("List hosted owners, quotas, and machine storage usage")
+    .option("--config <path>", "Path to tinycloud-node config file")
+    .action((options: { config?: string }) => {
+      try {
+        emitHosting(runNodeHostingCli(["list"], options.config));
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  hosting
+    .command("evict")
+    .argument("<owner-did>", "Owner DID to place in eviction grace period")
+    .description("Begin an owner's eviction grace period (read-only + KV delete until purged)")
+    .option("--grace-days <days>", "Grace period in days", "7")
+    .option("--grace-seconds <seconds>", "Grace period in seconds (overrides --grace-days)")
+    .option("--reason <text>", "Optional reason included in signed eviction notice")
+    .option("--config <path>", "Path to tinycloud-node config file")
+    .action((ownerDid: string, options: { graceDays?: string; graceSeconds?: string; reason?: string; config?: string }) => {
+      try {
+        const args = ["evict", ownerDid];
+        if (options.graceDays !== undefined) args.push("--grace-days", options.graceDays);
+        if (options.graceSeconds !== undefined) args.push("--grace-seconds", options.graceSeconds);
+        if (options.reason !== undefined) args.push("--reason", options.reason);
+        emitHosting(runNodeHostingCli(args, options.config));
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  hosting
+    .command("purge")
+    .argument("<owner-did>", "Owner DID whose spaces and data should be purged")
+    .description("Purge an evicted owner's spaces, KV blocks, and databases")
+    .option("--yes", "Confirm immediate purge without prompting")
+    .option("--config <path>", "Path to tinycloud-node config file")
+    .action((ownerDid: string, options: { yes?: boolean; config?: string }) => {
+      try {
+        const args = ["purge", ownerDid];
+        if (options.yes) args.push("--yes");
+        emitHosting(runNodeHostingCli(args, options.config));
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  hosting
+    .command("limit")
+    .description("Configure or inspect machine-wide and default owner hosting limits")
+    .option("--mode <mode>", "Hosting mode: open, owner_only, or allowlist")
+    .option("--machine <bytes>", "Machine-wide storage limit (e.g. 500GiB)")
+    .option("--default-owner <bytes>", "Default per-owner storage limit (e.g. 10GiB)")
+    .option("--default-spaces <n>", "Default maximum number of spaces per owner")
+    .option("--config <path>", "Path to tinycloud-node config file")
+    .action((options: { mode?: string; machine?: string; defaultOwner?: string; defaultSpaces?: string; config?: string }) => {
+      try {
+        const args = ["limit"];
+        if (options.mode !== undefined) args.push("--mode", options.mode);
+        if (options.machine !== undefined) args.push("--machine", options.machine);
+        if (options.defaultOwner !== undefined) args.push("--default-owner", options.defaultOwner);
+        if (options.defaultSpaces !== undefined) args.push("--default-spaces", options.defaultSpaces);
+        emitHosting(runNodeHostingCli(args, options.config));
       } catch (error) {
         return handleError(error);
       }

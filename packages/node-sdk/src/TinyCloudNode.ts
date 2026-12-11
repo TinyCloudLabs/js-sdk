@@ -232,6 +232,7 @@ import {
   isStorageFullError,
   STORAGE_FULL_MESSAGE,
   STORAGE_WRITE_TOO_LARGE_MESSAGE,
+  NODE_STORAGE_FULL_MESSAGE,
   StorageFullMonitor,
   type StorageFullEvent,
   type StorageStatus,
@@ -5075,7 +5076,8 @@ export class TinyCloudNode {
           isStorageFullError(error as { code?: string }) ||
           isStorageFullError((error as { cause?: { code?: string } } | null)?.cause) ||
           message.includes(STORAGE_FULL_MESSAGE) ||
-          message.includes(STORAGE_WRITE_TOO_LARGE_MESSAGE)
+          message.includes(STORAGE_WRITE_TOO_LARGE_MESSAGE) ||
+          message.includes(NODE_STORAGE_FULL_MESSAGE)
         ) {
           console.warn(
             "TinyCloud account registry sync stopped: storage is full",

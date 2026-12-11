@@ -10,7 +10,10 @@
 
 export const MANAGE_STORAGE_URL = "https://account.tinycloud.xyz/storage";
 
-export type StorageRejectionCode = "STORAGE_QUOTA_EXCEEDED" | "STORAGE_LIMIT_REACHED";
+export type StorageRejectionCode =
+  | "STORAGE_QUOTA_EXCEEDED"
+  | "STORAGE_LIMIT_REACHED"
+  | "NODE_STORAGE_FULL";
 
 export interface StorageAccountTotals {
   readonly usedBytes: number;
@@ -18,9 +21,16 @@ export interface StorageAccountTotals {
   readonly plan?: string;
 }
 
+export interface StorageNodeTotals {
+  readonly usedBytes: number;
+  readonly limitBytes: number;
+}
+
 export interface StorageRejection {
   readonly code: StorageRejectionCode;
   readonly account?: StorageAccountTotals;
+  readonly node?: StorageNodeTotals;
+  readonly manageUrl?: string;
 }
 
 const MAX_CAUSE_DEPTH = 4;
@@ -30,15 +40,28 @@ const MAX_CAUSE_DEPTH = 4;
  * CLIError (`metadata.account`), a StorageRejection itself, or a wrapper's
  * `cause` chain. The typed code decides. An error with any other code keeps
  * its own mapping. The node's or SDK's storage text counts only for an
- * uncoded error from a TinyCloud request, i.e. one carrying a 402 or 413
- * HTTP status, so a local error that merely mentions the phrase is untouched.
+ * uncoded error from a TinyCloud request, i.e. one carrying a 402, 413, or
+ * 507 HTTP status, so a local error that merely mentions the phrase is untouched.
  */
 export function storageRejection(error: unknown): StorageRejection | undefined {
   let node: unknown = error;
   for (let depth = 0; depth < MAX_CAUSE_DEPTH && typeof node === "object" && node !== null; depth += 1) {
-    const record = node as { code?: unknown; message?: unknown; account?: unknown; meta?: unknown; metadata?: unknown; cause?: unknown };
+    const record = node as {
+      code?: unknown;
+      message?: unknown;
+      account?: unknown;
+      node?: unknown;
+      manageUrl?: unknown;
+      meta?: unknown;
+      metadata?: unknown;
+      cause?: unknown;
+    };
     let code: StorageRejectionCode | undefined;
-    if (record.code === "STORAGE_QUOTA_EXCEEDED" || record.code === "STORAGE_LIMIT_REACHED") {
+    if (
+      record.code === "STORAGE_QUOTA_EXCEEDED" ||
+      record.code === "STORAGE_LIMIT_REACHED" ||
+      record.code === "NODE_STORAGE_FULL"
+    ) {
       code = record.code;
     } else if (record.code !== undefined) {
       return undefined;
@@ -47,7 +70,14 @@ export function storageRejection(error: unknown): StorageRejection | undefined {
     }
     if (code) {
       const account = accountTotals(record) ?? accountTotals(record.meta) ?? accountTotals(record.metadata);
-      return account ? { code, account } : { code };
+      const nodeUsage = nodeTotals(record) ?? nodeTotals(record.meta) ?? nodeTotals(record.metadata);
+      const manageUrl = manageUrlOf(record) ?? manageUrlOf(record.meta) ?? manageUrlOf(record.metadata);
+      return {
+        code,
+        ...(account ? { account } : {}),
+        ...(nodeUsage ? { node: nodeUsage } : {}),
+        ...(manageUrl ? { manageUrl } : {}),
+      };
     }
     node = record.cause;
   }
@@ -60,17 +90,25 @@ export function storageRejection(error: unknown): StorageRejection | undefined {
  * "nothing was written" when the command already wrote part of its work.
  */
 export function describeStorageRejection(rejection: StorageRejection, progress?: string): { message: string; hint: string } {
-  const reason = rejection.code === "STORAGE_LIMIT_REACHED"
-    ? "This write is larger than the TinyCloud storage you have left"
-    : "TinyCloud storage is full";
+  const reason =
+    rejection.code === "NODE_STORAGE_FULL"
+      ? "This storage node is full"
+      : rejection.code === "STORAGE_LIMIT_REACHED"
+        ? "This write is larger than the TinyCloud storage you have left"
+        : "TinyCloud storage is full";
   const message = progress ? `${progress}${reason}.` : `${reason}; nothing was written.`;
-  const { account } = rejection;
-  const totals = account
-    ? `${formatStorageBytes(account.usedBytes)} used of ${formatStorageBytes(account.limitBytes)}${account.plan ? ` (${account.plan} plan)` : ""}. `
+  const totalsSource = rejection.code === "NODE_STORAGE_FULL" ? rejection.node : rejection.account;
+  const planSuffix =
+    rejection.code !== "NODE_STORAGE_FULL" && rejection.account?.plan
+      ? ` (${rejection.account.plan} plan)`
+      : "";
+  const totals = totalsSource
+    ? `${formatStorageBytes(totalsSource.usedBytes)} used of ${formatStorageBytes(totalsSource.limitBytes)}${planSuffix}. `
     : "";
+  const manageLine = rejection.manageUrl ? `\nManage storage: ${rejection.manageUrl}` : "";
   return {
     message,
-    hint: `${totals}Reading still works.\nFree up space or upgrade: ${MANAGE_STORAGE_URL}`,
+    hint: `${totals}Reading still works.${manageLine}`,
   };
 }
 
@@ -89,6 +127,9 @@ export function formatStorageBytes(bytes: number): string {
 
 function storageCodeFromText(message: unknown): StorageRejectionCode | undefined {
   if (typeof message !== "string") return undefined;
+  if (/node_storage_full|sql_database_size_limit|node is full|storage node is full/i.test(message)) {
+    return "NODE_STORAGE_FULL";
+  }
   if (message.includes("larger than the TinyCloud storage you have left")) return "STORAGE_LIMIT_REACHED";
   if (message.includes("TinyCloud storage is full") || /storage quota exceeded/i.test(message)) {
     return "STORAGE_QUOTA_EXCEEDED";
@@ -96,7 +137,7 @@ function storageCodeFromText(message: unknown): StorageRejectionCode | undefined
   return undefined;
 }
 
-/** A 402 or 413 HTTP status on the error itself (`status`, `statusCode` or `meta.status`). */
+/** A 402, 413, or 507 HTTP status on the error itself (`status`, `statusCode` or `meta.status`). */
 function isStorageStatus(record: object): boolean {
   const meta = "meta" in record && typeof record.meta === "object" && record.meta !== null ? record.meta : {};
   const statuses = [
@@ -104,7 +145,7 @@ function isStorageStatus(record: object): boolean {
     "statusCode" in record ? record.statusCode : undefined,
     "status" in meta ? meta.status : undefined,
   ];
-  return statuses.some((value) => value === 402 || value === 413);
+  return statuses.some((value) => value === 402 || value === 413 || value === 507);
 }
 
 function accountTotals(meta: unknown): StorageAccountTotals | undefined {
@@ -117,6 +158,21 @@ function accountTotals(meta: unknown): StorageAccountTotals | undefined {
   return typeof plan === "string" && /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,31}$/.test(plan)
     ? { usedBytes, limitBytes, plan }
     : { usedBytes, limitBytes };
+}
+
+function nodeTotals(meta: unknown): StorageNodeTotals | undefined {
+  if (typeof meta !== "object" || meta === null) return undefined;
+  const nodeUsage = (meta as { node?: unknown }).node;
+  if (typeof nodeUsage !== "object" || nodeUsage === null) return undefined;
+  const { usedBytes, limitBytes } = nodeUsage as { usedBytes?: unknown; limitBytes?: unknown };
+  if (!isByteCount(usedBytes) || !isByteCount(limitBytes) || limitBytes === 0) return undefined;
+  return { usedBytes, limitBytes };
+}
+
+function manageUrlOf(meta: unknown): string | undefined {
+  if (typeof meta !== "object" || meta === null) return undefined;
+  const url = (meta as { manageUrl?: unknown }).manageUrl;
+  return typeof url === "string" && url.startsWith("https://") ? url : undefined;
 }
 
 function isByteCount(value: unknown): value is number {

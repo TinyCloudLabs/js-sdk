@@ -324,6 +324,32 @@ describe("explicit signed-v2 publication", () => {
     expect(writes(f)).toEqual([]);
   });
 
+  test("groups several servers for one selected space and still refuses a repeated server", async () => {
+    const f = fixture();
+    const OTHER_SERVER = "https://other-storage.example.test";
+    const base = f.options.fetch!;
+    const fetchFn: NonNullable<PublishLocationRecordV2Options["fetch"]> = async (input, init) => {
+      const url = String(input);
+      if (url === `${OTHER_SERVER}/info`) return Response.json({ nodeId: OTHER_NODE });
+      if (url === `${OTHER_SERVER}/.well-known/tinycloud/node-keys`) return Response.json({ nodeDid: OTHER_NODE });
+      return base(input, init);
+    };
+    const record = await publishLocationRecordV2({ ...f.options, fetch: fetchFn, memberships: [
+      { space: space("secrets"), node: { did: NODE, url: SERVER }, mode: "read-write" },
+      { space: space("secrets"), node: { did: OTHER_NODE, url: OTHER_SERVER }, mode: "read-only" },
+    ] });
+    expect(record.spaces).toEqual([{ space: space("secrets"), nodes: [
+      { did: NODE, mode: "read-write" },
+      { did: OTHER_NODE, mode: "read-only" },
+    ] }]);
+
+    const g = fixture();
+    const [only] = g.options.memberships;
+    await expect(publishLocationRecordV2({ ...g.options, memberships: [only!, { ...only!, mode: "read-only" }] }))
+      .rejects.toBeInstanceOf(LocationRecordValidationError);
+    expect(writes(g)).toEqual([]);
+  });
+
   test("refuses sequence overflow without publishing a different or wrapped sequence", async () => {
     const before = await existing(Number.MAX_SAFE_INTEGER);
     const f = fixture(before);

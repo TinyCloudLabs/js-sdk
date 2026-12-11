@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test";
 
-import { authorizationVerdictOf, authUnauthorizedError, parseCapabilityResource, validatedCapabilityOf } from "./errors";
+import {
+  authorizationVerdictOf,
+  authUnauthorizedError,
+  isStorageFullError,
+  NODE_STORAGE_FULL_MESSAGE,
+  parseCapabilityResource,
+  parseStorageRejection,
+  storageRejectionError,
+  validatedCapabilityOf,
+} from "./errors";
 import { ErrorCodes, serviceError } from "./types";
 
 /** Nest `inner` under `depth` plain wrapper errors linked by `cause`. */
@@ -237,5 +246,32 @@ describe("validatedCapabilityOf", () => {
   test("outer errors retain authority over a cause carrying capability metadata", () => {
     expect(validatedCapabilityOf({ status: 502, cause: capability })).toBeUndefined();
     expect(validatedCapabilityOf({ status: 403, cause: { ...capability, meta: { ...capability.meta, status: 500 } } })).toBeUndefined();
+  });
+});
+
+describe("storage 507 and node_storage_full", () => {
+  test("maps HTTP 507 node_storage_full and sql_database_size_limit to non-retryable NODE_STORAGE_FULL", () => {
+    const nodeBody = JSON.stringify({
+      error: "node_storage_full",
+      message: "Node storage is full. Used: 500 bytes, Limit: 500 bytes",
+      node: { usedBytes: 500, limitBytes: 500 },
+    });
+    expect(parseStorageRejection(nodeBody)).toEqual({
+      node: { usedBytes: 500, limitBytes: 500 },
+    });
+    const nodeErr = storageRejectionError("kv", 507, { status: 507 }, nodeBody);
+    expect(nodeErr).toMatchObject({
+      code: ErrorCodes.NODE_STORAGE_FULL,
+      message: NODE_STORAGE_FULL_MESSAGE,
+      service: "kv",
+      meta: { status: 507, node: { usedBytes: 500, limitBytes: 500 } },
+    });
+    expect(isStorageFullError(nodeErr)).toBe(true);
+
+    const sqlLimitBody = JSON.stringify({ error: "sql_database_size_limit" });
+    expect(parseStorageRejection(sqlLimitBody)).toEqual({});
+    const sqlErr = storageRejectionError("sql", 507, { status: 507 }, sqlLimitBody);
+    expect(sqlErr.code).toBe(ErrorCodes.NODE_STORAGE_FULL);
+    expect(isStorageFullError(sqlErr)).toBe(true);
   });
 });

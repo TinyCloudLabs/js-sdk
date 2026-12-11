@@ -29,6 +29,7 @@ export const OPERATION_ERROR_CODES = [
   "NODE_REGISTRY_ENTRY_EXISTS",
   "NODE_ERROR",
   "STORAGE_QUOTA_EXCEEDED",
+  "NODE_STORAGE_FULL",
   "KV_NOT_FOUND",
   "KV_PRECONDITION_FAILED",
   "KV_CONFLICT",
@@ -71,25 +72,36 @@ export function operationError(
   };
 }
 
-const MANAGE_STORAGE = "Do not retry: the owner must free up space or upgrade at https://account.tinycloud.xyz/storage.";
-
 /**
  * A write the node refused because the owner's TinyCloud storage is full
- * (SDK `STORAGE_QUOTA_EXCEEDED`, HTTP 402) or too small for this write
- * (`STORAGE_LIMIT_REACHED`, HTTP 413). Nothing was written, so the outcome is
- * known, and it stays refused until the owner acts, so it is never retryable.
- * The SDK's account totals travel as details; per-space numbers never do.
+ * (SDK `STORAGE_QUOTA_EXCEEDED`, HTTP 402), too small for this write
+ * (`STORAGE_LIMIT_REACHED`, HTTP 413), or the host node is full
+ * (`NODE_STORAGE_FULL`, HTTP 507). Nothing was written, so the outcome is
+ * known and never retryable.
  */
 export function storageFullOperationError(error: unknown): OperationError | undefined {
   if (typeof error !== "object" || error === null) return undefined;
   const { code, meta } = error as { code?: unknown; meta?: unknown };
+  if (code === "NODE_STORAGE_FULL") {
+    const nodeUsage = typeof meta === "object" && meta !== null ? (meta as { node?: unknown }).node : undefined;
+    return operationError(
+      "NODE_STORAGE_FULL",
+      "This storage node is full, so nothing was written. Reading still works. Do not retry until capacity is available.",
+      { retryable: false, ...(nodeUsage === undefined ? {} : { details: { node: nodeUsage } }) },
+    );
+  }
   if (code !== "STORAGE_QUOTA_EXCEEDED" && code !== "STORAGE_LIMIT_REACHED") return undefined;
   const account = typeof meta === "object" && meta !== null ? (meta as { account?: unknown }).account : undefined;
+  const manageUrl =
+    typeof meta === "object" && meta !== null && typeof (meta as { manageUrl?: unknown }).manageUrl === "string"
+      ? (meta as { manageUrl: string }).manageUrl
+      : undefined;
+  const manageNote = manageUrl ? ` Manage storage: ${manageUrl}.` : "";
   return operationError(
     "STORAGE_QUOTA_EXCEEDED",
     code === "STORAGE_LIMIT_REACHED"
-      ? `This write is larger than the TinyCloud storage left, so nothing was written. Reading still works. ${MANAGE_STORAGE}`
-      : `TinyCloud storage is full, so nothing was written. Reading still works. ${MANAGE_STORAGE}`,
+      ? `This write is larger than the TinyCloud storage left, so nothing was written. Reading still works.${manageNote}`
+      : `TinyCloud storage is full, so nothing was written. Reading still works.${manageNote}`,
     { retryable: false, ...(account === undefined ? {} : { details: { account } }) },
   );
 }

@@ -782,7 +782,7 @@ function storageRejection(error) {
   for (let depth = 0; depth < MAX_CAUSE_DEPTH && typeof node === "object" && node !== null; depth += 1) {
     const record5 = node;
     let code6;
-    if (record5.code === "STORAGE_QUOTA_EXCEEDED" || record5.code === "STORAGE_LIMIT_REACHED") {
+    if (record5.code === "STORAGE_QUOTA_EXCEEDED" || record5.code === "STORAGE_LIMIT_REACHED" || record5.code === "NODE_STORAGE_FULL") {
       code6 = record5.code;
     } else if (record5.code !== void 0) {
       return void 0;
@@ -791,21 +791,30 @@ function storageRejection(error) {
     }
     if (code6) {
       const account = accountTotals(record5) ?? accountTotals(record5.meta) ?? accountTotals(record5.metadata);
-      return account ? { code: code6, account } : { code: code6 };
+      const nodeUsage = nodeTotals(record5) ?? nodeTotals(record5.meta) ?? nodeTotals(record5.metadata);
+      const manageUrl = manageUrlOf(record5) ?? manageUrlOf(record5.meta) ?? manageUrlOf(record5.metadata);
+      return {
+        code: code6,
+        ...account ? { account } : {},
+        ...nodeUsage ? { node: nodeUsage } : {},
+        ...manageUrl ? { manageUrl } : {}
+      };
     }
     node = record5.cause;
   }
   return void 0;
 }
 function describeStorageRejection(rejection, progress) {
-  const reason = rejection.code === "STORAGE_LIMIT_REACHED" ? "This write is larger than the TinyCloud storage you have left" : "TinyCloud storage is full";
+  const reason = rejection.code === "NODE_STORAGE_FULL" ? "This storage node is full" : rejection.code === "STORAGE_LIMIT_REACHED" ? "This write is larger than the TinyCloud storage you have left" : "TinyCloud storage is full";
   const message = progress ? `${progress}${reason}.` : `${reason}; nothing was written.`;
-  const { account } = rejection;
-  const totals = account ? `${formatStorageBytes(account.usedBytes)} used of ${formatStorageBytes(account.limitBytes)}${account.plan ? ` (${account.plan} plan)` : ""}. ` : "";
+  const totalsSource = rejection.code === "NODE_STORAGE_FULL" ? rejection.node : rejection.account;
+  const planSuffix = rejection.code !== "NODE_STORAGE_FULL" && rejection.account?.plan ? ` (${rejection.account.plan} plan)` : "";
+  const totals = totalsSource ? `${formatStorageBytes(totalsSource.usedBytes)} used of ${formatStorageBytes(totalsSource.limitBytes)}${planSuffix}. ` : "";
+  const manageLine = rejection.manageUrl ? `
+Manage storage: ${rejection.manageUrl}` : "";
   return {
     message,
-    hint: `${totals}Reading still works.
-Free up space or upgrade: ${MANAGE_STORAGE_URL}`
+    hint: `${totals}Reading still works.${manageLine}`
   };
 }
 function formatStorageBytes(bytes) {
@@ -821,6 +830,9 @@ function formatStorageBytes(bytes) {
 }
 function storageCodeFromText(message) {
   if (typeof message !== "string") return void 0;
+  if (/node_storage_full|sql_database_size_limit|node is full|storage node is full/i.test(message)) {
+    return "NODE_STORAGE_FULL";
+  }
   if (message.includes("larger than the TinyCloud storage you have left")) return "STORAGE_LIMIT_REACHED";
   if (message.includes("TinyCloud storage is full") || /storage quota exceeded/i.test(message)) {
     return "STORAGE_QUOTA_EXCEEDED";
@@ -834,7 +846,7 @@ function isStorageStatus(record5) {
     "statusCode" in record5 ? record5.statusCode : void 0,
     "status" in meta ? meta.status : void 0
   ];
-  return statuses.some((value4) => value4 === 402 || value4 === 413);
+  return statuses.some((value4) => value4 === 402 || value4 === 413 || value4 === 507);
 }
 function accountTotals(meta) {
   if (typeof meta !== "object" || meta === null) return void 0;
@@ -844,14 +856,26 @@ function accountTotals(meta) {
   if (!isByteCount(usedBytes) || !isByteCount(limitBytes) || limitBytes === 0) return void 0;
   return typeof plan === "string" && /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,31}$/.test(plan) ? { usedBytes, limitBytes, plan } : { usedBytes, limitBytes };
 }
+function nodeTotals(meta) {
+  if (typeof meta !== "object" || meta === null) return void 0;
+  const nodeUsage = meta.node;
+  if (typeof nodeUsage !== "object" || nodeUsage === null) return void 0;
+  const { usedBytes, limitBytes } = nodeUsage;
+  if (!isByteCount(usedBytes) || !isByteCount(limitBytes) || limitBytes === 0) return void 0;
+  return { usedBytes, limitBytes };
+}
+function manageUrlOf(meta) {
+  if (typeof meta !== "object" || meta === null) return void 0;
+  const url = meta.manageUrl;
+  return typeof url === "string" && url.startsWith("https://") ? url : void 0;
+}
 function isByteCount(value4) {
   return typeof value4 === "number" && Number.isSafeInteger(value4) && value4 >= 0;
 }
-var MANAGE_STORAGE_URL, MAX_CAUSE_DEPTH;
+var MAX_CAUSE_DEPTH;
 var init_storage2 = __esm({
   "src/output/storage.ts"() {
     "use strict";
-    MANAGE_STORAGE_URL = "https://account.tinycloud.xyz/storage";
     MAX_CAUSE_DEPTH = 4;
   }
 });
@@ -58624,9 +58648,400 @@ var init_node_remote = __esm({
   }
 });
 
+// src/lib/add-host.ts
+import { createInterface as createInterface6 } from "readline/promises";
+async function resolveTargetHostUrl(explicitUrl, paths) {
+  const { exactHttpOrigin } = await import("@tinycloud/sdk-core");
+  if (explicitUrl) {
+    return exactHttpOrigin(explicitUrl, "storage server URL");
+  }
+  const state2 = readLocalNodeState(paths.stateFile);
+  if (state2?.remote?.url) {
+    return exactHttpOrigin(state2.remote.url, "storage server URL");
+  }
+  if (state2?.url) {
+    return exactHttpOrigin(state2.url, "storage server URL");
+  }
+  return exactHttpOrigin(NODE_SERVICE_LOCAL_URL, "storage server URL");
+}
+async function fetchHostEndpoint(rawUrl, fetchFn, label2) {
+  const [{ exactHttpOrigin }, { boundedResponseBytes }] = await Promise.all([
+    import("@tinycloud/sdk-core"),
+    import("@tinycloud/sdk-core/registry-publication")
+  ]);
+  const url = exactHttpOrigin(rawUrl, `${label2} URL`);
+  const healthProbe = await probeNodeHealthAndInfo(url, fetchFn);
+  if (!healthProbe.healthy) {
+    throw new CLIError(
+      "SERVER_IDENTITY_UNAVAILABLE",
+      `Couldn't reach ${url}/healthz (${healthProbe.error ?? "unhealthy"}), so nothing was published.`,
+      ExitCode.NODE_ERROR
+    );
+  }
+  if (healthProbe.nodeId) {
+    return { did: healthProbe.nodeId, url };
+  }
+  let response;
+  try {
+    response = await fetchFn(`${url}/info`, { redirect: "error", signal: AbortSignal.timeout(5e3) });
+  } catch {
+    throw new CLIError(
+      "SERVER_IDENTITY_UNAVAILABLE",
+      `Couldn't read ${url}/info, so nothing was published.`,
+      ExitCode.NODE_ERROR
+    );
+  }
+  if (!response.ok || response.redirected) {
+    throw new CLIError(
+      "SERVER_IDENTITY_UNAVAILABLE",
+      `Couldn't read ${url}/info (HTTP ${response.status}), so nothing was published.`,
+      ExitCode.NODE_ERROR
+    );
+  }
+  const bytes = await boundedResponseBytes(response, 64 * 1024);
+  if (bytes === null) {
+    throw new CLIError("SERVER_IDENTITY_INVALID", `${url} returned an oversized /info response.`);
+  }
+  let info;
+  try {
+    info = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    throw new CLIError("SERVER_IDENTITY_INVALID", `${url}/info did not return valid JSON.`);
+  }
+  if (!info || typeof info !== "object" || !("nodeId" in info) || typeof info.nodeId !== "string") {
+    throw new CLIError("SERVER_IDENTITY_INVALID", `${url}/info did not advertise a nodeId.`);
+  }
+  return {
+    did: info.nodeId,
+    url,
+    ..."hostId" in info && typeof info.hostId === "string" ? { hostId: info.hostId } : {}
+  };
+}
+async function fetchCurrentLocationRecord(registryUrl, subject, fetchFn) {
+  const { exactHttpOrigin, registryOwnerKeyV2, validateLocationRecordV2, verifyLocationRecordV2 } = await import("@tinycloud/sdk-core");
+  const { boundedResponseBytes } = await import("@tinycloud/sdk-core/registry-publication");
+  const origin2 = exactHttpOrigin(registryUrl, "registry URL");
+  const key = registryOwnerKeyV2(subject);
+  const response = await fetchFn(`${origin2}/v2/locations/${encodeURIComponent(key)}`, {
+    headers: { accept: "application/json" },
+    redirect: "error",
+    signal: AbortSignal.timeout(5e3)
+  });
+  if (response.status === 404) {
+    return null;
+  }
+  if (!response.ok || response.redirected) {
+    throw new CLIError(
+      "REGISTRY_UNAVAILABLE",
+      `Failed to read current storage settings from registry (HTTP ${response.status}).`,
+      ExitCode.NETWORK_ERROR
+    );
+  }
+  const bytes = await boundedResponseBytes(response, 64 * 1024);
+  if (bytes === null) {
+    throw new CLIError("REGISTRY_UNAVAILABLE", "Registry response exceeds 64 KiB.");
+  }
+  const body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  if (!body || typeof body !== "object" || !body.record) {
+    return null;
+  }
+  const record5 = validateLocationRecordV2(body.record);
+  if (!await verifyLocationRecordV2(record5)) {
+    throw new CLIError("REGISTRY_UNAVAILABLE", "Existing registry record failed verification.");
+  }
+  return record5;
+}
+function previewAddHost(payload, current2, includeDisclosure) {
+  const nodes = new Map(payload.nodes.map((node) => [node.did, node.url]));
+  process.stderr.write(`Account: ${JSON.stringify(payload.subject)}
+Storage servers:
+`);
+  for (const node of payload.nodes) {
+    process.stderr.write(`  ${JSON.stringify(node.url)}, server ID ${JSON.stringify(node.did)}
+`);
+  }
+  process.stderr.write("Spaces:\n");
+  for (const entry of payload.spaces) {
+    const previous = current2?.spaces.find(({ space }) => space === entry.space);
+    const changed = !previous || JSON.stringify([...previous.nodes].sort((a, b) => a.did.localeCompare(b.did))) !== JSON.stringify([...entry.nodes].sort((a, b) => a.did.localeCompare(b.did)));
+    process.stderr.write(`  ${JSON.stringify(entry.space)}${changed ? " *" : ""}
+`);
+    for (const node of entry.nodes) {
+      process.stderr.write(
+        `    ${JSON.stringify(nodes.get(node.did) ?? node.did)} (${node.mode === "read-write" ? "read and write" : "read only"})
+`
+      );
+    }
+  }
+  process.stderr.write(
+    `Decryption service: ${payload.encryptionNode === null ? "none" : JSON.stringify(nodes.get(payload.encryptionNode) ?? payload.encryptionNode)}
+`
+  );
+  if (includeDisclosure) {
+    process.stderr.write(`${DISCLOSURE}
+`);
+  }
+}
+async function addHostToAccount(input, deps = {}) {
+  const fetchFn = deps.fetch ?? globalThis.fetch.bind(globalThis);
+  const paths = deps.paths ?? resolveLocalNodePaths();
+  const isTTY = deps.isTTY ?? (Boolean(process.stdin.isTTY) && Boolean(process.stderr.isTTY));
+  if (!input.yes && (!isTTY || Boolean(input.globalOpts.json))) {
+    throw new CLIError(
+      "CONFIRMATION_REQUIRED",
+      "Adding a host publishes updated storage settings to your public location record. Run this in a terminal to review or pass --yes.",
+      ExitCode.USAGE_ERROR
+    );
+  }
+  const targetUrl = await resolveTargetHostUrl(input.url, paths);
+  const addedNode = await fetchHostEndpoint(targetUrl, fetchFn, "storage server");
+  const context2 = deps.profileOverride ? {
+    profile: deps.profileOverride.profileName,
+    host: addedNode.url,
+    tinycloudRegistryUrl: deps.profileOverride.tinycloudRegistryUrl
+  } : await ProfileManager.resolveContext(
+    { ...input.globalOpts, host: addedNode.url },
+    { storedSession: "unused" }
+  );
+  const runWithProfile = async () => {
+    const profile = deps.profileOverride ? deps.profileOverride.profile : await ProfileManager.getProfile(context2.profile);
+    if (resolveProfilePosture(profile) !== "local-owner-key" || profile.authMethod !== "local" || !profile.privateKey || profile.authSignedOut) {
+      throw new CLIError(
+        "AUTH_REQUIRED",
+        "This profile can't sign storage settings for this account. Use a profile that holds the account's own key (signed in with --method local).",
+        ExitCode.AUTH_REQUIRED
+      );
+    }
+    const [
+      { PrivateKeySigner: PrivateKeySigner2, createPkhSpaceListAuthorizer, listAllHostedSpaces },
+      sdkCore,
+      { publishLocationRecordV2 },
+      state2
+    ] = await Promise.all([
+      import("@tinycloud/node-sdk"),
+      import("@tinycloud/sdk-core"),
+      import("@tinycloud/sdk-core/registry-publication"),
+      import("@tinycloud/operations/state")
+    ]);
+    const {
+      DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL,
+      exactHttpOrigin,
+      principalDidEquals: principalDidEquals4,
+      registryOwnerKeyV2,
+      verifyRegistryCacheEntry
+    } = sdkCore;
+    const { createProfileRegistryCacheStore: createProfileRegistryCacheStore6, createProfileRegistrySequenceStore: createProfileRegistrySequenceStore6 } = state2;
+    const signer = new PrivateKeySigner2(profile.privateKey);
+    const address = await signer.getAddress();
+    const subject = `did:pkh:eip155:${profile.chainId}:${address}`;
+    if (profile.ownerDid && !principalDidEquals4(profile.ownerDid, subject) || profile.address && profile.address.toLowerCase() !== address.toLowerCase()) {
+      throw new CLIError(
+        "AUTH_REQUIRED",
+        "This profile can't sign storage settings for this account. Use a profile that holds the account's own key (signed in with --method local).",
+        ExitCode.AUTH_REQUIRED
+      );
+    }
+    const registryUrl = context2.tinycloudRegistryUrl ?? DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL;
+    const current2 = await fetchCurrentLocationRecord(registryUrl, subject, fetchFn);
+    const normalizeSpace2 = (name) => name.startsWith("tinycloud:") ? name : `tinycloud:pkh:eip155:${profile.chainId}:${address.toLowerCase()}:${name}`;
+    const profileHostOrigin = profile.host && exactHttpOrigin(profile.host, "hosted server URL") !== addedNode.url ? exactHttpOrigin(profile.host, "hosted server URL") : DEFAULT_HOST;
+    const hostedCandidateUrl = exactHttpOrigin(
+      input.hostedUrl ?? profileHostOrigin,
+      "hosted server URL"
+    );
+    let hostedNode;
+    if (current2 === null) {
+      hostedNode = await fetchHostEndpoint(hostedCandidateUrl, fetchFn, "TinyCloud Hosted server");
+    }
+    const discoveredSpaces = /* @__PURE__ */ new Set();
+    if (input.spaces && input.spaces.length > 0) {
+      for (const s of input.spaces) {
+        discoveredSpaces.add(normalizeSpace2(s));
+      }
+    } else {
+      if (current2) {
+        for (const entry of current2.spaces) {
+          discoveredSpaces.add(entry.space);
+        }
+      }
+      const listHosts = /* @__PURE__ */ new Set();
+      if (current2) {
+        for (const node of current2.nodes) {
+          if (node.did !== addedNode.did) listHosts.add(node.url);
+        }
+      } else {
+        listHosts.add(hostedCandidateUrl);
+      }
+      const authorizer = createPkhSpaceListAuthorizer(profile.privateKey);
+      for (const hostUrl of listHosts) {
+        const listed = await listAllHostedSpaces({
+          host: hostUrl,
+          ownerDid: subject,
+          authorize: authorizer,
+          fetch: fetchFn
+        });
+        if (listed.ok) {
+          for (const space of listed.data.spaces) {
+            discoveredSpaces.add(normalizeSpace2(space));
+          }
+        }
+      }
+      if (discoveredSpaces.size === 0) {
+        discoveredSpaces.add(normalizeSpace2("default"));
+      }
+    }
+    const spaces = [...discoveredSpaces];
+    const addedMode = input.readOnly ? "read-only" : "read-write";
+    const memberships = current2 === null && hostedNode ? spaces.flatMap((space) => [
+      { space, node: { did: hostedNode.did, url: hostedNode.url }, mode: "read-write" },
+      { space, node: { did: addedNode.did, url: addedNode.url }, mode: addedMode }
+    ]) : spaces.map((space) => ({
+      space,
+      node: { did: addedNode.did, url: addedNode.url },
+      mode: addedMode
+    }));
+    const cache6 = deps.profileOverride?.cacheStore ?? createProfileRegistryCacheStore6(context2.profile);
+    const sequences = deps.profileOverride?.sequenceStore ?? createProfileRegistrySequenceStore6(context2.profile);
+    let previewShown = false;
+    const record5 = await publishLocationRecordV2({
+      registryUrl,
+      subject,
+      signer: { type: "did:pkh", signMessage: (message) => signer.signMessage(message) },
+      memberships,
+      ...current2 === null && hostedNode ? { encryptionNode: { did: hostedNode.did, url: hostedNode.url } } : {},
+      cacheStore: cache6,
+      sequenceStore: sequences,
+      fetch: fetchFn,
+      onPrepared: async (payload, prev) => {
+        previewAddHost(payload, prev, input.yes === true);
+        previewShown = true;
+        if (input.yes) return true;
+        if (deps.confirmPrompt) {
+          const accepted = await deps.confirmPrompt(
+            `${DISCLOSURE} Publish these storage settings for this account?`
+          );
+          if (!accepted) throw new CLIError("PUBLICATION_CANCELLED", "Nothing was published.");
+          return true;
+        }
+        const terminal = createInterface6({ input: process.stdin, output: process.stderr });
+        try {
+          const answer = await terminal.question(
+            `${DISCLOSURE} Publish these storage settings for this account? [y/N] `
+          );
+          if (answer.trim().toLowerCase() !== "y") {
+            throw new CLIError("PUBLICATION_CANCELLED", "Nothing was published.");
+          }
+          return true;
+        } finally {
+          terminal.close();
+        }
+      }
+    });
+    const ownerKey = registryOwnerKeyV2(subject);
+    try {
+      await cache6.update(ownerKey, async (previous, revision) => {
+        if (previous) {
+          const accepted = await verifyRegistryCacheEntry(subject, ownerKey, previous);
+          if (accepted.sequence > record5.sequence) return previous;
+        }
+        await sequences.set(ownerKey, record5.sequence);
+        return {
+          ownerKey,
+          responseBody: JSON.stringify({ record: record5 }),
+          fetchedAt: Date.now(),
+          sequence: record5.sequence,
+          revision
+        };
+      });
+    } catch {
+      throw new CLIError(
+        "REGISTRY_CACHE_WRITE_FAILED",
+        "Storage settings were published, but this computer couldn't save its copy. Run this command again to save it."
+      );
+    }
+    const confirmation2 = `Added ${addedNode.url} (${addedNode.did}) for ${spaces.length} space(s). Your data will now replicate to this host. ${HOSTED_LEAVE_GUIDANCE}`;
+    return {
+      published: true,
+      changed: previewShown,
+      mode: current2 === null ? "bootstrap-with-hosted" : "merge-existing",
+      addedNode,
+      ...hostedNode ? { hostedNode } : {},
+      spaces,
+      record: record5,
+      confirmation: confirmation2,
+      disclosure: DISCLOSURE
+    };
+  };
+  return deps.profileOverride ? runWithProfile() : ProfileManager.withLock(context2.profile, runWithProfile);
+}
+var DISCLOSURE, HOSTED_LEAVE_GUIDANCE;
+var init_add_host = __esm({
+  "src/lib/add-host.ts"() {
+    "use strict";
+    init_constants();
+    init_profiles();
+    init_types();
+    init_errors();
+    init_local_node();
+    init_node_release2();
+    DISCLOSURE = "Anyone who knows your account ID can look up these server addresses and space names.";
+    HOSTED_LEAVE_GUIDANCE = "Leaving TinyCloud hosting later happens in tinycloud.one under Settings -> Where your data lives.";
+  }
+});
+
+// src/lib/node-hosting.ts
+import { spawnSync as spawnSync4 } from "child_process";
+import { existsSync as existsSync6 } from "fs";
+function runNodeHostingCli(subcommandArgs, configPathOverride, deps = {}) {
+  const paths = deps.paths ?? resolveLocalNodePaths();
+  const exists = deps.exists ?? existsSync6;
+  const binaryPath = deps.binaryPath ?? findNodeBinary({ paths })?.path;
+  if (!binaryPath) {
+    throw new CLIError(
+      "NODE_BINARY_NOT_FOUND",
+      "No tinycloud-node binary found. Install it or run `tinycloud setup --download`.",
+      ExitCode.NOT_FOUND
+    );
+  }
+  const args = ["node", "hosting", ...subcommandArgs];
+  if (configPathOverride) {
+    args.push("--config", configPathOverride);
+  } else if (exists(paths.configFile)) {
+    args.push("--config", paths.configFile);
+  }
+  args.push("--json");
+  const execSync2 = deps.spawn ?? spawnSync4;
+  const result = execSync2(binaryPath, args, {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  if (result.error) {
+    throw new CLIError("NODE_ERROR", result.error.message, ExitCode.NODE_ERROR);
+  }
+  if (result.status !== 0) {
+    const detail = (result.stderr || result.stdout || "").trim() || `exit code ${String(result.status)}`;
+    throw new CLIError("NODE_ERROR", detail, ExitCode.NODE_ERROR);
+  }
+  const raw = (result.stdout || "").trim();
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return { output: raw };
+  }
+}
+var init_node_hosting = __esm({
+  "src/lib/node-hosting.ts"() {
+    "use strict";
+    init_constants();
+    init_errors();
+    init_local_node();
+  }
+});
+
 // src/lib/node-tray.ts
-import { spawn as spawn4, spawnSync as spawnSync4 } from "child_process";
-import { existsSync as existsSync6, mkdirSync as mkdirSync5, statSync as statSync5, unlinkSync as unlinkSync5 } from "fs";
+import { spawn as spawn4, spawnSync as spawnSync5 } from "child_process";
+import { existsSync as existsSync7, mkdirSync as mkdirSync5, statSync as statSync5, unlinkSync as unlinkSync5 } from "fs";
 import { dirname as dirname14, join as join28, resolve as resolve11 } from "path";
 import { fileURLToPath } from "url";
 async function collectTraySnapshot(options = {}) {
@@ -58664,7 +59079,7 @@ function resolveTrayAssetPath(filename) {
     resolve11(here, "../assets/tray", filename)
   ];
   for (const candidate of candidates) {
-    if (existsSync6(candidate)) return candidate;
+    if (existsSync7(candidate)) return candidate;
   }
   throw new CLIError("TRAY_ASSET_MISSING", `Tray asset not found: ${filename}`, ExitCode.NOT_FOUND);
 }
@@ -58777,7 +59192,7 @@ function renderMacosTrayLaunchdPlist(options) {
 }
 function compileMacosMenubarIfNeeded(swiftSource, outputBinary, compileSwift) {
   mkdirSync5(dirname14(outputBinary), { recursive: true, mode: 448 });
-  let needsBuild = !existsSync6(outputBinary);
+  let needsBuild = !existsSync7(outputBinary);
   if (!needsBuild) {
     needsBuild = statSync5(swiftSource).mtimeMs > statSync5(outputBinary).mtimeMs;
   }
@@ -58785,7 +59200,7 @@ function compileMacosMenubarIfNeeded(swiftSource, outputBinary, compileSwift) {
     if (compileSwift) {
       compileSwift(swiftSource, outputBinary);
     } else {
-      const res = spawnSync4("swiftc", ["-O", swiftSource, "-o", outputBinary], { encoding: "utf8" });
+      const res = spawnSync5("swiftc", ["-O", swiftSource, "-o", outputBinary], { encoding: "utf8" });
       if (res.status !== 0) {
         throw new CLIError(
           "TRAY_BUILD_FAILED",
@@ -59274,6 +59689,103 @@ function registerNodeCommand(program) {
       return handleError(error);
     }
   });
+  node.command("add-host").description("Add a local or friend storage host to your account location record without removing TinyCloud Hosted").option("--url <url>", "URL of the storage node to add (defaults to local node URL)").option("--space <space...>", "Spaces to include (defaults to existing hosted/registered spaces)").option("--read-only", "Grant read-only placement to the added host").option("--yes", "Publish updated location record without prompting").action(async (options, cmd) => {
+    try {
+      const result = await addHostToAccount({
+        globalOpts: cmd.optsWithGlobals(),
+        url: options.url,
+        spaces: options.space,
+        readOnly: options.readOnly,
+        yes: options.yes
+      });
+      if (shouldOutputJson()) {
+        outputJson(result);
+      } else {
+        process.stdout.write(`${result.confirmation}
+`);
+      }
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  const hosting = node.command("hosting").description("Manage friend hosting allowlists, per-owner/space quotas, eviction, and node storage limits");
+  const emitHosting = (data) => {
+    if (shouldOutputJson()) {
+      outputJson(data);
+    } else {
+      process.stdout.write(`${JSON.stringify(data, null, 2)}
+`);
+    }
+  };
+  hosting.command("allow").argument("<owner-did>", "Owner DID to allow").description("Allow an owner DID to host spaces on this node").option("--label <label>", "Optional label for this owner").option("--storage <bytes>", "Per-owner storage cap (e.g. 10GiB or bytes)").option("--spaces <n>", "Maximum number of spaces for this owner").option("--config <path>", "Path to tinycloud-node config file").action((ownerDid, options) => {
+    try {
+      const args = ["allow", ownerDid];
+      if (options.label !== void 0) args.push("--label", options.label);
+      if (options.storage !== void 0) args.push("--storage", options.storage);
+      if (options.spaces !== void 0) args.push("--spaces", options.spaces);
+      emitHosting(runNodeHostingCli(args, options.config));
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  hosting.command("deny").argument("<owner-did>", "Owner DID to deny").description("Deny an owner DID from hosting new spaces on this node").option("--config <path>", "Path to tinycloud-node config file").action((ownerDid, options) => {
+    try {
+      emitHosting(runNodeHostingCli(["deny", ownerDid], options.config));
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  hosting.command("quota").argument("[owner-did]", "Owner DID to update").description("Set a storage or space limit for an owner DID or specific space").option("--space <space-id>", "Space ID for a per-space quota override").option("--storage <bytes>", "Storage quota (e.g. 5GiB or bytes)").option("--spaces <n>", "Maximum spaces limit for the owner").option("--config <path>", "Path to tinycloud-node config file").action((ownerDid, options) => {
+    try {
+      const args = ["quota"];
+      if (ownerDid !== void 0) args.push(ownerDid);
+      if (options.space !== void 0) args.push("--space", options.space);
+      if (options.storage !== void 0) args.push("--storage", options.storage);
+      if (options.spaces !== void 0) args.push("--spaces", options.spaces);
+      emitHosting(runNodeHostingCli(args, options.config));
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  hosting.command("list").description("List hosted owners, quotas, and machine storage usage").option("--config <path>", "Path to tinycloud-node config file").action((options) => {
+    try {
+      emitHosting(runNodeHostingCli(["list"], options.config));
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  hosting.command("evict").argument("<owner-did>", "Owner DID to place in eviction grace period").description("Begin an owner's eviction grace period (read-only + KV delete until purged)").option("--grace-days <days>", "Grace period in days", "7").option("--grace-seconds <seconds>", "Grace period in seconds (overrides --grace-days)").option("--reason <text>", "Optional reason included in signed eviction notice").option("--config <path>", "Path to tinycloud-node config file").action((ownerDid, options) => {
+    try {
+      const args = ["evict", ownerDid];
+      if (options.graceDays !== void 0) args.push("--grace-days", options.graceDays);
+      if (options.graceSeconds !== void 0) args.push("--grace-seconds", options.graceSeconds);
+      if (options.reason !== void 0) args.push("--reason", options.reason);
+      emitHosting(runNodeHostingCli(args, options.config));
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  hosting.command("purge").argument("<owner-did>", "Owner DID whose spaces and data should be purged").description("Purge an evicted owner's spaces, KV blocks, and databases").option("--yes", "Confirm immediate purge without prompting").option("--config <path>", "Path to tinycloud-node config file").action((ownerDid, options) => {
+    try {
+      const args = ["purge", ownerDid];
+      if (options.yes) args.push("--yes");
+      emitHosting(runNodeHostingCli(args, options.config));
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  hosting.command("limit").description("Configure or inspect machine-wide and default owner hosting limits").option("--mode <mode>", "Hosting mode: open, owner_only, or allowlist").option("--machine <bytes>", "Machine-wide storage limit (e.g. 500GiB)").option("--default-owner <bytes>", "Default per-owner storage limit (e.g. 10GiB)").option("--default-spaces <n>", "Default maximum number of spaces per owner").option("--config <path>", "Path to tinycloud-node config file").action((options) => {
+    try {
+      const args = ["limit"];
+      if (options.mode !== void 0) args.push("--mode", options.mode);
+      if (options.machine !== void 0) args.push("--machine", options.machine);
+      if (options.defaultOwner !== void 0) args.push("--default-owner", options.defaultOwner);
+      if (options.defaultSpaces !== void 0) args.push("--default-spaces", options.defaultSpaces);
+      emitHosting(runNodeHostingCli(args, options.config));
+    } catch (error) {
+      return handleError(error);
+    }
+  });
 }
 var init_node = __esm({
   "src/commands/node.ts"() {
@@ -59284,6 +59796,8 @@ var init_node = __esm({
     init_node_release2();
     init_node_remote();
     init_node_service();
+    init_add_host();
+    init_node_hosting();
     init_node_tray();
     init_errors();
     init_formatter();
@@ -59762,7 +60276,7 @@ var init_node_fetch = __esm({
 });
 
 // src/commands/registry-publish.ts
-import { createInterface as createInterface6 } from "readline/promises";
+import { createInterface as createInterface7 } from "readline/promises";
 async function nodeAt(value4, option) {
   const [{ exactHttpOrigin }, { boundedResponseBytes }] = await Promise.all([
     import("@tinycloud/sdk-core"),
@@ -59812,7 +60326,7 @@ Storage servers:
   process.stderr.write(`Decryption service: ${payload.encryptionNode === null ? "none" : quote(nodes.get(payload.encryptionNode))}
 ${EFFECT}
 `);
-  if (includeDisclosure) process.stderr.write(`${DISCLOSURE}
+  if (includeDisclosure) process.stderr.write(`${DISCLOSURE2}
 `);
 }
 async function publishSpacesToRegistry(input) {
@@ -59865,9 +60379,9 @@ async function publishSpacesToRegistry(input) {
         preview(payload, current2, input.yes === true);
         previewShown = true;
         if (input.yes) return true;
-        const terminal = createInterface6({ input: process.stdin, output: process.stderr });
+        const terminal = createInterface7({ input: process.stdin, output: process.stderr });
         try {
-          const answer = await terminal.question(`${DISCLOSURE} Publish these storage settings for this account? [y/N] `);
+          const answer = await terminal.question(`${DISCLOSURE2} Publish these storage settings for this account? [y/N] `);
           if (answer.trim().toLowerCase() !== "y") throw new CLIError("PUBLICATION_CANCELLED", "Nothing was published.");
           return true;
         } finally {
@@ -59889,7 +60403,7 @@ async function publishSpacesToRegistry(input) {
     } catch {
       throw new CLIError("REGISTRY_CACHE_WRITE_FAILED", "Storage settings were published, but this computer couldn't save its copy. Run this command again to save it.");
     }
-    return { published: true, changed: previewShown, record: record5, disclosure: DISCLOSURE, effect: EFFECT };
+    return { published: true, changed: previewShown, record: record5, disclosure: DISCLOSURE2, effect: EFFECT };
   });
 }
 function registerRegistryPublishCommand(registry) {
@@ -59911,7 +60425,7 @@ function registerRegistryPublishCommand(registry) {
     }
   });
 }
-var DISCLOSURE, EFFECT, CONFLICT;
+var DISCLOSURE2, EFFECT, CONFLICT;
 var init_registry_publish = __esm({
   "src/commands/registry-publish.ts"() {
     "use strict";
@@ -59920,7 +60434,7 @@ var init_registry_publish = __esm({
     init_types();
     init_errors();
     init_formatter();
-    DISCLOSURE = "Anyone who knows your account ID can look up these server addresses and space names.";
+    DISCLOSURE2 = "Anyone who knows your account ID can look up these server addresses and space names.";
     EFFECT = "After this, a space that isn't in your storage settings stops with an error instead of using another server.";
     CONFLICT = "These storage settings changed before they could be published. Run this command again without --yes to review the latest settings.";
   }
@@ -59933,9 +60447,9 @@ __export(setup_exports, {
   registerSetupCommand: () => registerSetupCommand,
   runSetupWorkflow: () => runSetupWorkflow
 });
-import { createInterface as createInterface7 } from "readline/promises";
+import { createInterface as createInterface8 } from "readline/promises";
 async function defaultPromptYesNo(question, defaultYes) {
-  const rl = createInterface7({ input: process.stdin, output: process.stderr });
+  const rl = createInterface8({ input: process.stdin, output: process.stderr });
   try {
     const answer = (await rl.question(question)).trim().toLowerCase();
     if (answer === "") return defaultYes;
@@ -60448,8 +60962,8 @@ Examples:
   profile.command("delete <name>").description("Delete a profile").action(async (name, _options, cmd) => {
     try {
       if (isInteractive()) {
-        const { createInterface: createInterface9 } = await import("readline");
-        const rl = createInterface9({ input: process.stdin, output: process.stderr });
+        const { createInterface: createInterface10 } = await import("readline");
+        const rl = createInterface10({ input: process.stdin, output: process.stderr });
         const answer = await new Promise((resolve23) => {
           rl.question(`Delete profile "${name}"? This cannot be undone. [y/N] `, resolve23);
         });
@@ -60908,7 +61422,7 @@ var init_probe_child = __esm({
 
 // src/lib/run-command.ts
 import { execFileSync, spawn as spawn6 } from "child_process";
-import { existsSync as existsSync7, readFileSync as readFileSync5 } from "fs";
+import { existsSync as existsSync8, readFileSync as readFileSync5 } from "fs";
 function psGroupArgs(pid) {
   return ["-o", "pgid=", "-o", "tpgid=", "-p", String(pid)];
 }
@@ -60927,7 +61441,7 @@ function processGroups() {
   } catch {
   }
   try {
-    const ps = existsSync7("/bin/ps") ? "/bin/ps" : "/usr/bin/ps";
+    const ps = existsSync8("/bin/ps") ? "/bin/ps" : "/usr/bin/ps";
     return parsePsGroups(execFileSync(ps, psGroupArgs(process.pid), {
       env: {},
       encoding: "utf8",
@@ -66984,7 +67498,7 @@ var init_auto_update = __esm({
 });
 
 // src/lib/versions.ts
-import { spawnSync as spawnSync5 } from "child_process";
+import { spawnSync as spawnSync6 } from "child_process";
 import { closeSync as closeSync6, fsyncSync as fsyncSync2, mkdirSync as mkdirSync6, openSync as openSync6, readFileSync as readFileSync7, readdirSync as readdirSync4, realpathSync, renameSync as renameSync3, rmSync, statSync as statSync7, unlinkSync as unlinkSync6, writeSync as writeSync2 } from "fs";
 import { homedir as homedir5 } from "os";
 import { dirname as dirname21, join as join34, resolve as resolve17, sep as sep7 } from "path";
@@ -67120,7 +67634,7 @@ function processStartTime(pid) {
     }
   }
   if (pid === process.pid) return `@${Math.round(performance.timeOrigin)}`;
-  const ps = spawnSync5("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 2e3, env: { ...process.env, LC_ALL: "C", TZ: "UTC" } });
+  const ps = spawnSync6("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 2e3, env: { ...process.env, LC_ALL: "C", TZ: "UTC" } });
   const started = ps.status === 0 ? Date.parse(`${ps.stdout.trim()} UTC`) : Number.NaN;
   return Number.isFinite(started) ? `@${started}` : null;
 }
@@ -67644,7 +68158,7 @@ var init_provenance = __esm({
 
 // src/lib/self-update.ts
 import { spawn as spawn9 } from "child_process";
-import { appendFileSync as appendFileSync2, existsSync as existsSync8, mkdirSync as mkdirSync8, readdirSync as readdirSync6, readFileSync as readFileSync10, renameSync as renameSync4, rmSync as rmSync3, statSync as statSync10, truncateSync } from "fs";
+import { appendFileSync as appendFileSync2, existsSync as existsSync9, mkdirSync as mkdirSync8, readdirSync as readdirSync6, readFileSync as readFileSync10, renameSync as renameSync4, rmSync as rmSync3, statSync as statSync10, truncateSync } from "fs";
 import { homedir as homedir7 } from "os";
 import { dirname as dirname22, isAbsolute as isAbsolute5, join as join37, relative, resolve as resolve19, sep as sep8 } from "path";
 function readGlobalConfig() {
@@ -67746,7 +68260,7 @@ async function prepareVersion(deps, version, from6) {
     const mismatch = installedTreeMismatch(staging, lockfile);
     if (mismatch) throw failed("INSTALL_FAILED", mismatch);
     const packageDir = join37(staging, "node_modules", "@tinycloud", "cli");
-    if (!existsSync8(join37(packageDir, "dist", "launcher.js"))) throw new UpdateStop({ status: "refused", reason: "TARGET_TOO_OLD", from: from6, to: version });
+    if (!existsSync9(join37(packageDir, "dist", "launcher.js"))) throw new UpdateStop({ status: "refused", reason: "TARGET_TOO_OLD", from: from6, to: version });
     const smoke = await deps.run(join37(packageDir, "bin", "tinycloud"), ["--version"]);
     if (smoke.code !== 0 || smoke.stdout.trim() !== version) throw failed("SMOKE_FAILED", `staged --version printed ${JSON.stringify(smoke.stdout.trim())}`);
     const courier = await deps.run(join37(packageDir, "bin", "tinycloud"), ["courier", "--version"]);
@@ -67754,7 +68268,7 @@ async function prepareVersion(deps, version, from6) {
     markVerified(staging, version, manifest.dist.integrity);
     const final = join37(deps.root, version);
     if (!holdsLock(deps)) throw new UpdateStop({ status: "refused", reason: "LOCKED", from: from6, to: version });
-    if (existsSync8(final)) discard(deps.root, final);
+    if (existsSync9(final)) discard(deps.root, final);
     renameSync4(staging, final);
     return unattested;
   } finally {
@@ -67947,7 +68461,7 @@ function switchedLine(from6, to, down) {
 }
 function takeAutoUpdateNotices(root, running, autoUpdating, configPath = CONFIG_FILE, home = homedir7()) {
   const lines = [];
-  if (autoUpdating && !existsSync8(join37(root, FIRST_RUN_FILE))) {
+  if (autoUpdating && !existsSync9(join37(root, FIRST_RUN_FILE))) {
     writeFileAtomic2(join37(root, FIRST_RUN_FILE), `${JSON.stringify({ shown: running })}
 `);
     lines.push(...firstRunNotice(root, configPath, home));
@@ -67963,7 +68477,7 @@ function appendUpdateLog(root, line, now = /* @__PURE__ */ new Date()) {
   const file = join37(root, "auto-update.log");
   try {
     mkdirSync8(root, { recursive: true, mode: 448 });
-    if (existsSync8(file) && statSync10(file).size > 256 * 1024) truncateSync(file, 0);
+    if (existsSync9(file) && statSync10(file).size > 256 * 1024) truncateSync(file, 0);
     appendFileSync2(file, `${now.toISOString()} ${line}
 `, { mode: 384 });
   } catch {
@@ -68095,7 +68609,7 @@ __export(upgrade_exports, {
 });
 import { homedir as homedir8 } from "os";
 import { join as join38 } from "path";
-import { createInterface as createInterface8 } from "readline/promises";
+import { createInterface as createInterface9 } from "readline/promises";
 import { CLI_NAME as CLI_NAME40 } from "@tinycloud/operations/cli-name";
 function manualCommand(kind, version) {
   const spec = `${CLI_PACKAGE}@${version}`;
@@ -68163,7 +68677,7 @@ function refusalLine(result, manual) {
   }
 }
 async function confirmInTerminal(from6, to) {
-  const prompt = createInterface8({ input: process.stdin, output: process.stderr });
+  const prompt = createInterface9({ input: process.stdin, output: process.stderr });
   try {
     return /^y(es)?$/i.test((await prompt.question(`Update TinyCloud CLI from ${from6} to ${to}? [y/N] `)).trim());
   } finally {
@@ -68906,7 +69420,7 @@ import {
   chmodSync as chmodSync5,
   closeSync as closeSync7,
   constants as fsConstants13,
-  existsSync as existsSync9,
+  existsSync as existsSync10,
   fchmodSync as fchmodSync2,
   fstatSync as fstatSync3,
   lstatSync as lstatSync6,
@@ -69128,7 +69642,7 @@ async function importLegacyFeedLedger(params) {
     return { imported: 0, skipped: true };
   }
   const absLegacy = assertAbsoluteCleanPath(params.legacyPath, "legacy feed ledger path");
-  if (!existsSync9(absLegacy)) {
+  if (!existsSync10(absLegacy)) {
     return { imported: 0, skipped: true };
   }
   assertNoSymlinkPath(absLegacy, params.stopAt ?? dirname23(absLegacy));
@@ -69443,7 +69957,7 @@ __export(courier_exports, {
   createCourierWatchSource: () => createCourierWatchSource,
   resolveCourierHomeDir: () => resolveCourierHomeDir
 });
-import { existsSync as existsSync10, lstatSync as lstatSync7 } from "fs";
+import { existsSync as existsSync11, lstatSync as lstatSync7 } from "fs";
 import { homedir as homedir9 } from "os";
 import { join as join39, resolve as resolve21 } from "path";
 function resolveCourierHomeDir(courierHome, env = process.env) {
@@ -69461,7 +69975,7 @@ function resolveCourierHomeDir(courierHome, env = process.env) {
 function defaultCourierConfigured(courierHome) {
   try {
     const profileFile = join39(courierHome, "profile.json");
-    if (!existsSync10(profileFile)) return false;
+    if (!existsSync11(profileFile)) return false;
     const info = lstatSync7(profileFile);
     return !info.isSymbolicLink() && info.isFile();
   } catch {

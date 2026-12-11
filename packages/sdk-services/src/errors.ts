@@ -482,13 +482,33 @@ export function storageLimitReachedError(
   };
 }
 
+/**
+ * Create a service error when the storage node has reached its machine-wide limit (HTTP 507).
+ */
+export function nodeStorageFullError(
+  service: string,
+  message: string,
+  meta?: Record<string, unknown>
+): ServiceError {
+  return {
+    code: ErrorCodes.NODE_STORAGE_FULL,
+    message,
+    service,
+    meta,
+  };
+}
+
 /** Shown when a write is rejected because the owner's storage is full. */
 export const STORAGE_FULL_MESSAGE =
-  "TinyCloud storage is full, so this change was not saved. Reading still works. Free up space or upgrade your plan to save again.";
+  "TinyCloud storage is full, so this change was not saved. Reading still works.";
 
 /** Shown when a write is larger than the storage the owner has left. */
 export const STORAGE_WRITE_TOO_LARGE_MESSAGE =
-  "This change is larger than the TinyCloud storage you have left, so it was not saved. Reading still works. Free up space or upgrade your plan to save it.";
+  "This change is larger than the TinyCloud storage you have left, so it was not saved. Reading still works.";
+
+/** Shown when a write is rejected because the host node has reached its machine-wide storage limit. */
+export const NODE_STORAGE_FULL_MESSAGE =
+  "This storage node is full, so this change was not saved. Reading still works.";
 
 /**
  * Parse the byte counts from a node storage rejection
@@ -519,16 +539,19 @@ export interface StorageAccountUsage {
   plan?: string;
 }
 
-/** What a node storage rejection says about the space and the account. */
+/** What a node storage rejection says about the space, account, and node. */
 export interface StorageRejectionDetails {
   usedBytes?: number;
   limitBytes?: number;
   account?: StorageAccountUsage;
+  node?: { usedBytes: number; limitBytes: number };
 }
 
 const STORAGE_REJECTION_BODY_ERRORS: Record<string, true> = {
   storage_quota_exceeded: true,
   storage_limit_reached: true,
+  node_storage_full: true,
+  sql_database_size_limit: true,
 };
 
 function isByteCount(value: unknown): value is number {
@@ -557,7 +580,11 @@ export function parseStorageRejection(responseText: string): StorageRejectionDet
   if (typeof body !== "object" || body === null) return undefined;
   const record = body as Record<string, unknown>;
   const message = typeof record.message === "string" ? record.message : "";
-  const space = byteCountsOf(record.space) ?? parseStorageQuotaBytes(message);
+  // A `node_storage_full` message states node-wide totals (also in `node`),
+  // never the space's, so it must not fill the space's `usedBytes`/`limitBytes`.
+  const space =
+    byteCountsOf(record.space) ??
+    (record.error === "node_storage_full" ? undefined : parseStorageQuotaBytes(message));
   const isStorageBody = typeof record.error === "string" && STORAGE_REJECTION_BODY_ERRORS[record.error] === true;
   if (!space && !isStorageBody) {
     return undefined;
@@ -568,24 +595,30 @@ export function parseStorageRejection(responseText: string): StorageRejectionDet
     const plan = (record.account as Record<string, unknown>).plan;
     details.account = typeof plan === "string" && plan !== "" ? { ...account, plan } : account;
   }
+  const node = byteCountsOf(record.node);
+  if (node) {
+    details.node = node;
+  }
   return details;
 }
 
 /**
  * Build the error for a write the node rejected for storage: 402 when storage
- * is already full, 413 when this write is larger than what is left. KV, SQL
- * and DuckDB all report it with the same codes and message so an app can
- * detect "storage full" in one place with {@link isStorageFullError}.
- * `meta.usedBytes`/`meta.limitBytes` describe the space; `meta.account`
- * carries the account totals when the node sent them.
+ * is already full, 413 when this write is larger than what is left, or 507
+ * when the host node's machine-wide storage limit is reached. KV, SQL and
+ * DuckDB all report it with the same codes and message so an app can detect
+ * storage rejection in one place with {@link isStorageFullError}.
  */
 export function storageRejectionError(
   service: string,
-  status: 402 | 413,
+  status: 402 | 413 | 507,
   meta: Record<string, unknown>,
   responseText: string
 ): ServiceError {
   const quotaMeta = { ...meta, ...parseStorageRejection(responseText) };
+  if (status === 507) {
+    return nodeStorageFullError(service, NODE_STORAGE_FULL_MESSAGE, quotaMeta);
+  }
   return status === 402
     ? storageQuotaExceededError(service, STORAGE_FULL_MESSAGE, quotaMeta)
     : storageLimitReachedError(service, STORAGE_WRITE_TOO_LARGE_MESSAGE, quotaMeta);
@@ -593,14 +626,15 @@ export function storageRejectionError(
 
 /**
  * True when a write failed for storage: the owner's TinyCloud storage is full
- * (`STORAGE_QUOTA_EXCEEDED`), or this write is larger than what is left
- * (`STORAGE_LIMIT_REACHED`). Reads keep working in both cases, so apps should
- * stay usable read-only and point the user at freeing up space or upgrading.
+ * (`STORAGE_QUOTA_EXCEEDED`), this write is larger than what is left
+ * (`STORAGE_LIMIT_REACHED`), or the node is full (`NODE_STORAGE_FULL`). Reads
+ * keep working in every case, so apps should stay usable read-only.
  */
 export function isStorageFullError(error: { code?: string } | null | undefined): boolean {
   return (
     error?.code === ErrorCodes.STORAGE_QUOTA_EXCEEDED ||
-    error?.code === ErrorCodes.STORAGE_LIMIT_REACHED
+    error?.code === ErrorCodes.STORAGE_LIMIT_REACHED ||
+    error?.code === ErrorCodes.NODE_STORAGE_FULL
   );
 }
 

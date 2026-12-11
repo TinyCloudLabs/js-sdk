@@ -223,12 +223,12 @@ export class KVService extends BaseService implements IKVService {
     errorText: string,
     key: string
   ): Result<never> | undefined {
-    if (response.status !== 402 && response.status !== 413) {
+    if (response.status !== 402 && response.status !== 413 && response.status !== 507) {
       return undefined;
     }
-    // A 413 is about storage only when the node says so. A proxy's own
+    // A 413/507 is about storage only when the node says so. A proxy's own
     // request-size limit (Cloudflare's HTML 413) is not.
-    if (response.status === 413 && !parseStorageRejection(errorText)) {
+    if ((response.status === 413 || response.status === 507) && !parseStorageRejection(errorText)) {
       return undefined;
     }
     return err(

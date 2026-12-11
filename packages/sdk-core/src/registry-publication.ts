@@ -192,9 +192,17 @@ export async function publishLocationRecordV2(options: PublishLocationRecordV2Op
   };
   for (const { node } of selected) selectNode(node);
   if (encryption) selectNode(encryption);
+  // One space may gain several servers in one publication (hosted + added host);
+  // group by space so the validator still refuses a repeated server per space.
+  const selectedSpaces = new Map<string, { did: string; mode: (typeof selected)[number]["mode"] }[]>();
+  for (const { space, node, mode } of selected) {
+    const memberships = selectedSpaces.get(space) ?? [];
+    memberships.push({ did: node.did, mode });
+    selectedSpaces.set(space, memberships);
+  }
   const intent = validateLocationRecordV2Payload({
     version: 2, subject, nodes: [...selectedNodes.values()],
-    spaces: selected.map(({ space, node, mode }) => ({ space, nodes: [{ did: node.did, mode }] })),
+    spaces: [...selectedSpaces].map(([space, nodes]) => ({ space, nodes })),
     encryptionNode: encryption?.did ?? null, updated_at: now().toISOString(), sequence: 0,
   });
   const { key, endpoint, cache, revision, readRememberedV2Sequence, request, readJson, readCurrent } = await openRegistry({

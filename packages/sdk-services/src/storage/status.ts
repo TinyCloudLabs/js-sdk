@@ -26,8 +26,8 @@ export interface StorageStatus extends StorageUsage {
   plan?: string;
   /** From the account totals when known, else from the space. */
   state: StorageUsageState;
-  /** Where to free up space or upgrade. */
-  manageUrl: string;
+  /** Where to manage storage when the node reports a billing URL. */
+  manageUrl?: string;
 }
 
 export interface StorageStatusOptions {
@@ -72,10 +72,9 @@ export function parseStorageStatus(body: unknown): StorageStatus | undefined {
   const status: StorageStatus = {
     ...space,
     state: storageUsageState(space.usedBytes, space.limitBytes),
-    manageUrl:
-      typeof record.manageUrl === "string" && record.manageUrl.startsWith("https://")
-        ? record.manageUrl
-        : STORAGE_MANAGE_URL,
+    ...(typeof record.manageUrl === "string" && record.manageUrl.startsWith("https://")
+      ? { manageUrl: record.manageUrl }
+      : {}),
   };
   const account = storageUsageOf(record.account);
   if (account) {
