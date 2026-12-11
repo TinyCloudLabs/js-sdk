@@ -94,10 +94,48 @@ describe("migrateSecrets concurrency (TC-4255)", () => {
 
     await expect(migrateSecrets(secrets, { concurrency: 4 })).rejects.toThrow("routing failure");
 
-    // S0..S3 were in flight when S2 threw; the ones started before the throw finished, nothing after them started.
+    // S0..S3 start together; S2 throws; reseals already running finish, and at most a few more start before the throw is seen.
     const moves = started.filter((call) => !call.dryRun).map((call) => call.key);
     expect(moves.length).toBeLessThan(30);
     expect(moves.length).toBeLessThanOrEqual(2 + 4);
     expect(finished.filter((key) => moves.includes(key)).length).toBe(moves.length - 1);
+  });
+
+  test("after a stop, a rerun asks for exactly the keys left and moves only those", async () => {
+    // A vault that remembers what moved; the first run fails once on S9.
+    const moved = new Set<string>();
+    let failOnce = true;
+    const vault = {
+      resealToKey: async (key: string, _keyPath: string, options?: { dryRun?: boolean }): Promise<VaultResealResult> => {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        if (moved.has(key)) return { status: "already" };
+        if (options?.dryRun === true) return { status: "pending" };
+        if (key === "secrets/S9" && failOnce) {
+          failOnce = false;
+          throw new Error("routing failure");
+        }
+        moved.add(key);
+        return { status: "moved" };
+      },
+    };
+    const catalog = names(25);
+    const secrets = { vault, listAll: async () => ({ ok: true, data: catalog }) } as unknown as ISecretsService;
+
+    await expect(migrateSecrets(secrets, { authorizeKeys: async () => {} })).rejects.toThrow("routing failure");
+    const firstRun = moved.size;
+    expect(firstRun).toBeGreaterThan(0);
+    expect(firstRun).toBeLessThan(25);
+
+    const left = catalog.map((entry) => `secrets/${entry.name}`).filter((key) => !moved.has(key));
+    let asked: readonly string[] = [];
+    const rerun = await migrateSecrets(secrets, { authorizeKeys: async (keys) => { asked = keys; } });
+
+    expect(asked).toEqual(left.map((key) => key.toLowerCase()));
+    expect(asked.length).toBe(25 - firstRun);
+    expect(rerun).toEqual({
+      ok: true,
+      data: { dryRun: false, total: 25, moved: 25 - firstRun, already: firstRun, staysOnNetwork: 0, skipped: {} },
+    });
+    expect(moved.size).toBe(25);
   });
 });

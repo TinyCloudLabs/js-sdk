@@ -142,14 +142,15 @@ export async function migrateSecrets(
   }
   // Each reseal is independent (its own record, its own key, its own `ifMatch` write) and reports its outcome instead of
   // throwing, so running several at once gives the same counts as one at a time. A routing failure still throws: no
-  // new reseal starts, the ones in flight finish, and the error is rethrown, so a rerun picks up exactly the rest.
+  // new reseal starts, the ones in flight finish (so a few secrets after the failing one may already have moved, and a
+  // rerun counts them as `already`), then the first error is rethrown. A rerun picks up exactly the rest.
   const results = await mapBounded(toMove, concurrency, ({ vaultKey, keyPath }) => reseal(vaultKey, keyPath, { dryRun: false }));
   for (const result of results) count(result);
   return { ok: true, data: report };
 }
 
 function migrateConcurrency(requested: number | undefined): number {
-  if (requested === undefined || !Number.isFinite(requested)) return DEFAULT_MIGRATE_CONCURRENCY;
+  if (requested === undefined || Number.isNaN(requested)) return DEFAULT_MIGRATE_CONCURRENCY;
   return Math.min(MAX_MIGRATE_CONCURRENCY, Math.max(1, Math.floor(requested)));
 }
 
