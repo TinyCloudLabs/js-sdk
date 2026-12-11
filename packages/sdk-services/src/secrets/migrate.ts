@@ -26,7 +26,17 @@ export interface SecretMigrateOptions {
   authorizeKeys?: (keyPaths: readonly string[]) => Promise<void>;
   /** Called once on a dry run with the key paths `authorizeKeys` would get (never with none), so a caller can plan the approvals. */
   previewKeys?: (keyPaths: readonly string[]) => Promise<void>;
+  /**
+   * How many secrets are read or resealed at the same time (TC-4255). Default {@link DEFAULT_MIGRATE_CONCURRENCY};
+   * clamped to 1..{@link MAX_MIGRATE_CONCURRENCY}. Counts do not depend on it: each secret is still its own reseal.
+   */
+  concurrency?: number;
 }
+
+/** Secrets read or resealed at the same time when `concurrency` is not given. */
+export const DEFAULT_MIGRATE_CONCURRENCY = 6;
+/** Upper bound for `concurrency`, so one move cannot flood the node. */
+export const MAX_MIGRATE_CONCURRENCY = 16;
 
 /** Counts only: a migration report never names a secret or carries a value. */
 export interface SecretMigrateReport {
@@ -108,12 +118,14 @@ export async function migrateSecrets(
       report.moved += 1;
     }
   };
+  const concurrency = migrateConcurrency(options.concurrency);
   let toMove = moves;
   if (dryRun || options.authorizeKeys !== undefined) {
     // Classify with a dry-run reseal; on a real run, `already` and `skipped` are final here and only `pending` moves.
     const pending: typeof moves = [];
-    for (const move of moves) {
-      const result = await reseal(move.vaultKey, move.keyPath, { dryRun: true });
+    const classified = await mapBounded(moves, concurrency, (move) => reseal(move.vaultKey, move.keyPath, { dryRun: true }));
+    for (const [index, move] of moves.entries()) {
+      const result = classified[index]!;
       if (result.status === "pending") {
         pending.push(move);
         if (!dryRun) continue;
@@ -128,10 +140,44 @@ export async function migrateSecrets(
     await options.authorizeKeys!(pending.map((move) => move.keyPath));
     toMove = pending;
   }
-  for (const { vaultKey, keyPath } of toMove) {
-    count(await reseal(vaultKey, keyPath, { dryRun: false }));
-  }
+  // Each reseal is independent (its own record, its own key, its own `ifMatch` write) and reports its outcome instead of
+  // throwing, so running several at once gives the same counts as one at a time. A routing failure still throws: no
+  // new reseal starts, the ones in flight finish, and the error is rethrown, so a rerun picks up exactly the rest.
+  const results = await mapBounded(toMove, concurrency, ({ vaultKey, keyPath }) => reseal(vaultKey, keyPath, { dryRun: false }));
+  for (const result of results) count(result);
   return { ok: true, data: report };
+}
+
+function migrateConcurrency(requested: number | undefined): number {
+  if (requested === undefined || !Number.isFinite(requested)) return DEFAULT_MIGRATE_CONCURRENCY;
+  return Math.min(MAX_MIGRATE_CONCURRENCY, Math.max(1, Math.floor(requested)));
+}
+
+/**
+ * `fn` over `items` with at most `limit` calls in flight, results in item order. Calls start in item order. After the
+ * first throw no new call starts; the calls in flight settle, then that first error is rethrown.
+ */
+async function mapBounded<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  let failed = false;
+  let failure: unknown;
+  const worker = async (): Promise<void> => {
+    while (!failed && next < items.length) {
+      const index = next++;
+      try {
+        results[index] = await fn(items[index]!);
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          failure = error;
+        }
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  if (failed) throw failure;
+  return results;
 }
 
 function invalid(message: string): Result<never, SecretsError> {
