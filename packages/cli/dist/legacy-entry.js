@@ -2178,7 +2178,7 @@ function composeBootstrapSpaceManifest(space) {
     includeAccountRegistryPermissions: false
   });
 }
-var CAPABILITIES, KV, SQL, DUCKDB, CAPABILITIES2, HOOKS, ENCRYPTION, SPACE, BIOMETRICS_SPACE, VOICEPRINT_MATCH, VOICEPRINT_EXTRACT, VOICEPRINT_ENROLL, BIOMETRICS, FIRST_PARTY_PAGES_SUBDOMAINS, label, pages, DEFAULT_MANIFEST_SPACE, ACCOUNT_REGISTRY_SPACE, ACCOUNT_REGISTRY_PATH, SECRETS_SPACE, BOOTSTRAP_DEFAULT_SPACE, BOOTSTRAP_PUBLIC_SPACE, AGENTS_SPACE, BOOTSTRAP_ENCRYPTION_NETWORK_NAME, BOOTSTRAP_ENCRYPTION_NETWORK_RESOURCE_TEMPLATE, DEFAULT_EXPIRY_MS, VAULT_PERMISSION_SERVICE, ENCRYPTION_PERMISSION_SERVICE, ENCRYPTION_MANIFEST_SPACE, NETWORK_CREATE_ACTION, BOOTSTRAP_SPACE_NAMES, TINYCLOUD_DEFAULT_SPACE_MANIFEST, TINYCLOUD_APPLICATIONS_SPACE_MANIFEST, TINYCLOUD_ACCOUNT_SPACE_MANIFEST, TINYCLOUD_SECRETS_BOOTSTRAP_MANIFEST, TINYCLOUD_PUBLIC_SPACE_MANIFEST, TINYCLOUD_AGENTS_SPACE_MANIFEST, BOOTSTRAP_SPACE_MANIFESTS, BOOTSTRAP_PERSISTED_APPLICATION_MANIFESTS, ACCOUNT_INDEX_SCHEMA, SECRET_RECORDS_SCHEMA, BOOTSTRAP_MANIFEST, ACCOUNT_MANIFEST_PERMISSIONS, BOOTSTRAP_DEFAULT_ONLY_SESSION_REQUEST, BOOTSTRAP_WIDENED_DEFAULT_SESSION_REQUEST, BOOTSTRAP_SESSION_REQUESTS, ACCOUNT_SESSION_RAW_ALLOWLIST, BOOTSTRAP_ALLOWLIST;
+var CAPABILITIES, KV, SQL, DUCKDB, CAPABILITIES2, HOOKS, ENCRYPTION, SPACE, BIOMETRICS_SPACE, BIOMETRICS_VOICEPRINT_KEY_PATH, VOICEPRINT_MATCH, VOICEPRINT_EXTRACT, VOICEPRINT_ENROLL, BIOMETRICS, FIRST_PARTY_PAGES_SUBDOMAINS, label, pages, DEFAULT_MANIFEST_SPACE, ACCOUNT_REGISTRY_SPACE, ACCOUNT_REGISTRY_PATH, SECRETS_SPACE, BOOTSTRAP_DEFAULT_SPACE, BOOTSTRAP_PUBLIC_SPACE, AGENTS_SPACE, BOOTSTRAP_ENCRYPTION_NETWORK_NAME, BOOTSTRAP_ENCRYPTION_NETWORK_RESOURCE_TEMPLATE, DEFAULT_EXPIRY_MS, VAULT_PERMISSION_SERVICE, ENCRYPTION_PERMISSION_SERVICE, ENCRYPTION_MANIFEST_SPACE, NETWORK_CREATE_ACTION, BOOTSTRAP_SPACE_NAMES, TINYCLOUD_DEFAULT_SPACE_MANIFEST, TINYCLOUD_APPLICATIONS_SPACE_MANIFEST, TINYCLOUD_ACCOUNT_SPACE_MANIFEST, TINYCLOUD_SECRETS_BOOTSTRAP_MANIFEST, TINYCLOUD_PUBLIC_SPACE_MANIFEST, TINYCLOUD_AGENTS_SPACE_MANIFEST, BOOTSTRAP_SPACE_MANIFESTS, BOOTSTRAP_PERSISTED_APPLICATION_MANIFESTS, ACCOUNT_INDEX_SCHEMA, SECRET_RECORDS_SCHEMA, BOOTSTRAP_MANIFEST, ACCOUNT_MANIFEST_PERMISSIONS, BOOTSTRAP_DEFAULT_ONLY_SESSION_REQUEST, BOOTSTRAP_WIDENED_DEFAULT_SESSION_REQUEST, BOOTSTRAP_SESSION_REQUESTS, ACCOUNT_SESSION_RAW_ALLOWLIST, BOOTSTRAP_ALLOWLIST;
 var init_dist = __esm({
   "../bootstrap/dist/index.js"() {
     "use strict";
@@ -2240,6 +2240,7 @@ var init_dist = __esm({
     ENCRYPTION = deriveServiceConstants("encryption");
     SPACE = deriveServiceConstants("space");
     BIOMETRICS_SPACE = "biometrics";
+    BIOMETRICS_VOICEPRINT_KEY_PATH = "biometrics/voiceprint/v1";
     VOICEPRINT_MATCH = "tinycloud.biometrics.voiceprint/match";
     VOICEPRINT_EXTRACT = "tinycloud.biometrics.voiceprint/extract";
     VOICEPRINT_ENROLL = "tinycloud.biometrics.voiceprint/enroll";
@@ -3398,10 +3399,15 @@ function isSecretKeyPath(keyPath) {
   return parseSecretCatalogKey([...segments.slice(1, -1), name.toUpperCase()].join("/")) !== void 0;
 }
 function expandSecretKeyPermissionEntry(entry, networkUrn, keyPath) {
-  if (!isReservedSecretSpaceKeyPath(keyPath) && !isSecretKeyPath(keyPath)) {
+  if (!isReservedSecretSpaceKeyPath(keyPath) && !isSecretKeyPath(keyPath) && keyPath !== BIOMETRICS_VOICEPRINT_KEY_PATH) {
     if (keyPath === "secrets" || keyPath.startsWith("secrets/")) {
       throw new ManifestValidationError(
         "secret keys must be exact: secrets/<name> or secrets/scoped/<scope>/<name>, with the name in lower case"
+      );
+    }
+    if (keyPath === "biometrics" || keyPath.startsWith("biometrics/")) {
+      throw new ManifestValidationError(
+        `biometrics key must be exact: ${BIOMETRICS_VOICEPRINT_KEY_PATH}`
       );
     }
     throw new ManifestValidationError("named keys go in manifest.keys");
@@ -3957,6 +3963,7 @@ var init_manifest = __esm({
   "../sdk-core/src/manifest.ts"() {
     "use strict";
     import_ms = __toESM(require_ms(), 1);
+    init_dist();
     init_biometrics_grant();
     DEFAULT_KNOWLEDGE_ROOT = "knowledge/index.md";
     ManifestValidationError = class extends Error {
@@ -38841,6 +38848,9 @@ function parseKeysPrefix(input, ownerDid) {
   }
   if (prefix === "secrets" || prefix.startsWith("secrets/")) {
     throw invalid4("folders under `secrets/` belong to TinyCloud Secrets and can't be used with `--keys`.");
+  }
+  if (prefix === "biometrics" || prefix.startsWith("biometrics/")) {
+    throw invalid4("folders under `biometrics/` belong to Biometrics and can't be used with `--keys`.");
   }
   try {
     return { prefix, resource: formatPrefixResource(namedKeysNetworkId(ownerDid), prefix) };

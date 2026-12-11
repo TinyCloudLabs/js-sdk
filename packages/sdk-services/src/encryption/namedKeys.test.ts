@@ -940,6 +940,31 @@ describe("create body `deletable` (node 1.22.0 contract)", () => {
 
     const wrongOther = harness(() => json(descriptor({ keyPath: DETERMINISTIC_PATH, kind: "deletable" })));
     await expect(wrongOther.client.ensureKey(DETERMINISTIC_PATH)).rejects.toMatchObject({ code: "KEY_KIND_MISMATCH", kind: "deletable" });
+
+    const bioPath = "biometrics/voiceprint/v1";
+    const okBio = harness(() => json(descriptor({ keyPath: bioPath, kind: "deletable" })));
+    await expect(okBio.client.ensureKey(bioPath)).resolves.toMatchObject({ kind: "deletable", keyPath: bioPath });
+
+    const wrongBio = harness(() => json(descriptor({ keyPath: bioPath, kind: "deterministic" })));
+    await expect(wrongBio.client.ensureKey(bioPath)).rejects.toMatchObject({ code: "KEY_KIND_MISMATCH", kind: "deterministic" });
+
+    const bioCreateSteps = [() => text("key_not_found: x", 404), () => json(descriptor({ keyPath: bioPath, kind: "deletable" }))];
+    let bioCreateIdx = 0;
+    const bioCreate = harness(() => bioCreateSteps[bioCreateIdx++]!());
+    await expect(bioCreate.client.ensureKey(bioPath)).resolves.toMatchObject({ state: "active", kind: "deletable", keyPath: bioPath });
+    expect(JSON.parse(keyRequests(bioCreate.requests)[1]!.body!)).toEqual({ keyPath: bioPath, deletable: true });
+
+    const bioEncrypt = harness((req) =>
+      req.headers.Authorization === undefined
+        ? text("key_not_found: no key exists at this path", 404)
+        : json(descriptor({ keyPath: bioPath, kind: "deletable" })),
+    );
+    const bioEnv = await bioEncrypt.client.encrypt(bioPath, utf8Encode("vp"));
+    expect(bioEnv.keyPath).toBe(bioPath);
+    expect(keyRequests(bioEncrypt.requests).every((r) => r.headers.Authorization !== undefined)).toBe(true);
+
+    const siblingBio = harness(() => json(descriptor({ keyPath: "biometricsx/v1", kind: "deterministic" })));
+    await expect(siblingBio.client.ensureKey("biometricsx/v1")).resolves.toMatchObject({ kind: "deterministic", keyPath: "biometricsx/v1" });
   });
 });
 

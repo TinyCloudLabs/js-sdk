@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { composeManifestRequest, type Manifest } from "./manifest";
+import { splitManifestBiometrics } from "./biometrics-grant";
 
 const LOWER = "did:pkh:eip155:1:0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed";
 const CANONICAL = "did:pkh:eip155:1:0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
@@ -66,5 +67,48 @@ describe("exact per-secret keys in manifest permissions", () => {
 
   test.each([["network.create"], ["key.block"], ["tinycloud.encryption/key.delete"]])("%s on a secret key is refused", (action) => {
     expect(() => encryptionResources(`urn:tinycloud:encryption:${CANONICAL}:default/secrets/openai_api_key`, [action])).toThrow();
+  });
+});
+
+describe("exact biometrics voiceprint key in manifest permissions", () => {
+  test("decrypt and key.create on biometrics/voiceprint/v1 are emitted for the EIP-55 owner", () => {
+    expect(encryptionResources(`urn:tinycloud:encryption:${LOWER}:default/biometrics/voiceprint/v1`, ["decrypt", "key.create"])).toEqual([{
+      service: "tinycloud.encryption",
+      space: "encryption",
+      path: `urn:tinycloud:encryption:${CANONICAL}:default/biometrics/voiceprint/v1`,
+      actions: ["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"],
+    }]);
+  });
+
+  test("splitManifestBiometrics keeps biometrics encryption key entry intact", () => {
+    const manifest: Manifest = {
+      manifest_version: 1,
+      app_id: "so.openkey.biometrics",
+      name: "OpenKey Biometrics",
+      space: "biometrics",
+      defaults: false,
+      permissions: [{
+        service: "tinycloud.encryption",
+        path: `urn:tinycloud:encryption:${CANONICAL}:default/biometrics/voiceprint/v1`,
+        actions: ["decrypt"],
+      }],
+    } as Manifest;
+    const split = splitManifestBiometrics(manifest);
+    expect(split.biometrics).toBeUndefined();
+    expect(split.permissions).toEqual(manifest.permissions);
+  });
+
+  test.each([
+    ["the biometrics prefix", "default/biometrics/"],
+    ["the bare biometrics path", "default/biometrics"],
+    ["a non-canonical biometrics key", "default/biometrics/voiceprint/v2"],
+    ["another path under biometrics", "default/biometrics/other"],
+    ["another network", "work/biometrics/voiceprint/v1"],
+  ])("%s is refused", (_label, suffix) => {
+    expect(() => encryptionResources(`urn:tinycloud:encryption:${CANONICAL}:${suffix}`, ["decrypt"])).toThrow();
+  });
+
+  test.each([["network.create"], ["key.block"], ["tinycloud.encryption/key.delete"]])("%s on the biometrics key is refused", (action) => {
+    expect(() => encryptionResources(`urn:tinycloud:encryption:${CANONICAL}:default/biometrics/voiceprint/v1`, [action])).toThrow();
   });
 });

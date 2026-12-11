@@ -349,3 +349,34 @@ describe("resealToKey verifies before it writes", () => {
     expect(h.stored(KEY)).toMatchObject({ v: 1 });
   });
 });
+
+describe("biometrics voiceprint named-key vault reads and writes", () => {
+  const BIO_KEY = "biometrics/voiceprint/v1/active.json";
+  const BIO_KEY_PATH = "biometrics/voiceprint/v1";
+
+  test("vault.put with keyPath ensures biometrics key and seals v2 envelope with vault AAD", async () => {
+    const h = harness();
+    const putResult = await h.vault.put(BIO_KEY, { schema: "tinycloud.biometrics.voiceprint/v1", dim: 192 }, { keyPath: BIO_KEY_PATH });
+    expect(putResult.ok).toBe(true);
+    expect(h.stored(BIO_KEY)).toMatchObject({ v: 2, keyPath: BIO_KEY_PATH });
+    expect(h.calls.encrypt[0]).toMatchObject({ keyPath: BIO_KEY_PATH });
+    expect(h.calls.encrypt[0]!.options.ensureKey).toBe(true);
+    expect(new TextDecoder().decode(h.calls.encrypt[0]!.options.aad as Uint8Array)).toBe(`tinycloud.vault:${SPACE_ID}:${BIO_KEY}`);
+
+    const got = await h.vault.get<{ schema: string }>(BIO_KEY, { keyPath: BIO_KEY_PATH, namedKeyOnly: true });
+    expect(got.ok).toBe(true);
+    expect(h.calls).toMatchObject({ networkDecrypt: 0, keyDecrypt: 1 });
+  });
+
+  test("namedKeyOnly refuses a network-sealed voiceprint with LEGACY_ENVELOPE", async () => {
+    const h = harness();
+    const legacy = {
+      ...envelope({ v: 1 }),
+      aad: base64Encode(utf8Encode(`tinycloud.vault:${SPACE_ID}:${BIO_KEY}`)),
+    };
+    h.store(BIO_KEY, legacy);
+    const got = await h.vault.get(BIO_KEY, { keyPath: BIO_KEY_PATH, namedKeyOnly: true });
+    expect(got.ok ? undefined : got.error.code).toBe("LEGACY_ENVELOPE");
+    expect(h.calls).toMatchObject({ networkDecrypt: 0, keyDecrypt: 0 });
+  });
+});
