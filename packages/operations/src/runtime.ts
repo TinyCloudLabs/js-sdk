@@ -501,7 +501,29 @@ function failed(
   error: OperationError,
   warnings: readonly OperationWarning[] = [],
 ): InvocationRuntimeResolution {
-  return { ok: false, context, error, ...(warnings.length === 0 ? {} : { warnings }) };
+  return { ok: false, context: failureSummary(context), error, ...(warnings.length === 0 ? {} : { warnings }) };
+}
+
+/**
+ * A runtime that fails has no live identity, so its summary still carries the
+ * stored profile `did` as `principalDid`. For a delegate session that is the
+ * session key, while the same profile's successful runtimes report the live
+ * principal (the owner): a failure would look like the principal had changed.
+ * A delegate session's stored `did` is reported only when it is the owner.
+ * Inspection summaries (`tinycloud.status`) are unchanged.
+ */
+function failureSummary(summary: RuntimeOperationContext["summary"]): RuntimeOperationContext["summary"] {
+  const { principalDid, ...rest } = summary;
+  if (summary.posture !== "delegate-session" || principalDid === undefined) return summary;
+  return summary.ownerDid !== undefined && sameDid(principalDid, summary.ownerDid) ? summary : rest;
+}
+
+function sameDid(left: string, right: string): boolean {
+  try {
+    return nodeSdk.principalDidEquals(left, right);
+  } catch {
+    return false;
+  }
 }
 
 function unresolvedSummary(target: InvocationTarget): RuntimeOperationContext["summary"] {
