@@ -31,6 +31,10 @@ import {
   uninstallLocalNodeService,
 } from "../lib/node-service.js";
 import {
+  getNodeSyncStatus,
+  triggerNodeSyncNow,
+} from "../lib/node-sync.js";
+import {
   collectTraySnapshot,
   installTrayAutostart,
   launchTrayApp,
@@ -525,6 +529,89 @@ export function registerNodeCommand(program: Command): void {
         const cliBin = resolveCliBinaryPath({ argv1: process.argv[1] });
         const launched = launchTrayApp({ cliBin, paths });
         outputJson(launched);
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  const sync = node
+    .command("sync")
+    .description("Inspect and trigger symmetric multi-host KV replication");
+
+  sync
+    .command("status")
+    .description("Show local host heads and peer replication cursors")
+    .option("--space <space>", "Filter status to a single space ID")
+    .option("--host <url>", "Node URL override")
+    .action(async (options: { space?: string; host?: string }, cmd) => {
+      try {
+        const globalOpts = cmd.optsWithGlobals();
+        const paths = resolveLocalNodePaths();
+        const localState = readLocalNodeState(paths.stateFile);
+        let fallbackHost = options.host ?? (typeof globalOpts.host === "string" ? globalOpts.host : undefined) ?? localState?.url;
+        if (!fallbackHost) {
+          const ctx = await ProfileManager.resolveContext(globalOpts, { storedSession: "unused" });
+          fallbackHost = ctx.host;
+        }
+        const status = await getNodeSyncStatus({
+          host: fallbackHost,
+          space: options.space,
+          paths,
+        });
+        if (shouldOutputJson()) {
+          outputJson(status);
+          return;
+        }
+        process.stdout.write(`${formatField("Node DID", status.nodeDid)}\n`);
+        process.stdout.write(`${formatField("Replication", status.enabled ? "enabled" : "disabled")}\n`);
+        process.stdout.write(`Local Heads (${status.localHeads.length}):\n`);
+        for (const head of status.localHeads) {
+          process.stdout.write(
+            `  ${head.space} seq=${head.hostSeq} l=${head.stamp.l} c=${head.stamp.c} hash=${head.headHash.slice(0, 12)}\n`,
+          );
+        }
+        process.stdout.write(`Peer Cursors (${status.peerCursors.length}):\n`);
+        for (const cursor of status.peerCursors) {
+          process.stdout.write(
+            `  ${cursor.space} peer=${cursor.peerDid} url=${cursor.peerUrl} lastSeq=${cursor.lastHostSeq}\n`,
+          );
+        }
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  sync
+    .command("now")
+    .description("Trigger an immediate replication pull pass for a space")
+    .requiredOption("--space <space>", "Space ID to replicate immediately")
+    .option("--host <url>", "Node URL override")
+    .action(async (options: { space: string; host?: string }, cmd) => {
+      try {
+        const globalOpts = cmd.optsWithGlobals();
+        const paths = resolveLocalNodePaths();
+        const localState = readLocalNodeState(paths.stateFile);
+        let fallbackHost = options.host ?? (typeof globalOpts.host === "string" ? globalOpts.host : undefined) ?? localState?.url;
+        if (!fallbackHost) {
+          const ctx = await ProfileManager.resolveContext(globalOpts, { storedSession: "unused" });
+          fallbackHost = ctx.host;
+        }
+        const report = await triggerNodeSyncNow({
+          host: fallbackHost,
+          space: options.space,
+          paths,
+        });
+        if (shouldOutputJson()) {
+          outputJson(report);
+          return;
+        }
+        process.stdout.write(`${formatField("Space", report.space)}\n`);
+        for (const peer of report.peers) {
+          const errSuffix = peer.error ? ` error=${peer.error}` : "";
+          process.stdout.write(
+            `  ${peer.peerDid} (${peer.peerUrl}): fetched=${peer.fetched} applied=${peer.applied} deferred=${peer.deferred} lastSeq=${peer.lastHostSeq}${errSuffix}\n`,
+          );
+        }
       } catch (error) {
         return handleError(error);
       }

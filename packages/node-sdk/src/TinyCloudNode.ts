@@ -14,10 +14,12 @@ import {
   NodeNotRespondingError,
   NodeIdentityMismatchError,
   PartialNodeWriteError,
+  ReadOnlyResourceHostError,
   ResourceNotRoutedError,
   routingFailure,
   type NodeIdentityCache,
   type ResourceDestination,
+  type ResourceNodeInfo,
   type ResourceAccess,
   type ResourceTransport,
   type FetchResponse,
@@ -2685,6 +2687,10 @@ export class TinyCloudNode {
     const rawFetch = this.fetchForGraph(graph);
     return async (resources, send, options) => {
       graph.assertActive();
+      const verifiedInfo = new Map<ResourceDestination, ResourceNodeInfo>();
+      const isWrite =
+        options?.independentResources === true ||
+        resources.some(({ access }) => access === "write" || access === "host");
       return routeResourceRequest(resources, {
         resolveResource: async (requestedResource, requestedAccess, dataRead, endToEnd) => {
           graph.assertActive();
@@ -2710,6 +2716,10 @@ export class TinyCloudNode {
             ? await graph.nodeIdentities.verify(destination, rawFetch)
             : await verifyResourceDestination(destination, rawFetch);
           if (!nodeInfo) throw new NodeIdentityMismatchError(target.url, nodeDid);
+          verifiedInfo.set(target, nodeInfo);
+          if (isWrite && nodeInfo.mode === "read-only") {
+            throw new ReadOnlyResourceHostError(nodeInfo);
+          }
           graph.assertActive();
           const response = await send({
             url: target.url,
@@ -2742,7 +2752,7 @@ export class TinyCloudNode {
           if (failureRetiresNodeIdentity(error)) graph.nodeIdentities.evict(destination);
           throw error;
         }
-      }, options);
+      }, { ...options, getTargetNodeInfo: (target) => verifiedInfo.get(target) });
     };
   }
 

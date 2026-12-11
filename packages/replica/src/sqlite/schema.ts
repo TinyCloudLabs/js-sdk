@@ -1,5 +1,5 @@
 // Source-created SQLite mirror DDL shared by the store and read-only layout validator.
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS replica (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS replica (
   last_reset TEXT,
   lease_token INTEGER NOT NULL DEFAULT 0,
   lease_holder TEXT,
-  lease_expires_at INTEGER
+  lease_expires_at INTEGER,
+  cursors_by_host TEXT
 ) STRICT;
 CREATE TABLE IF NOT EXISTS entry (
   key TEXT PRIMARY KEY,
@@ -53,6 +54,9 @@ CREATE TABLE IF NOT EXISTS entry (
   metadata TEXT NOT NULL,
   content INTEGER NOT NULL CHECK (content IN (0, 1)),
   size INTEGER,
+  stamp_l INTEGER,
+  stamp_c INTEGER,
+  stamp_h TEXT,
   CHECK (
     (deleted = 1 AND etag IS NULL AND hash IS NULL AND content = 0 AND size IS NULL) OR
     (deleted = 0 AND etag IS NOT NULL AND hash IS NOT NULL)

@@ -11,9 +11,19 @@ import { type GrantPolicyView, DURABILITY } from "../browser/store.js";
 import { ReplicaError, ReplicaErrorCode } from "../errors.js";
 import { parseUcanGrant } from "../grant.js";
 import { assertReadable, effectiveAuthority, isInstant } from "../scope.js";
-import type {
-  GrantRecord, LeaseToken, ListOpts, LocalEntry, ReplicaConfig, ReplicaLastError,
-  ReplicaState, ReplicaStatus, ReplicaStore, VerifiedPage,
+import {
+  shouldApplyStampedChange,
+  type GrantRecord,
+  type LeaseToken,
+  type ListOpts,
+  type LocalEntry,
+  type ReplicaConfig,
+  type ReplicaLastError,
+  type ReplicaState,
+  type ReplicaStatus,
+  type ReplicaStore,
+  type VerifiedChange,
+  type VerifiedPage,
 } from "../types.js";
 import { decodeBlob, decodeJson, encodeBlob, encodeJson } from "./codec.js";
 import type { BrowserReplicaGateTx } from "./gateTx.js";
@@ -327,8 +337,10 @@ export class SealedReplicaStore implements ReplicaStore {
     if ((state.grant !== null || state.pendingGrant !== null) && this.#now() >= view.consentDeadline) {
       throw new ReplicaError(ReplicaErrorCode.CONSENT_EXPIRED, "The replica consent window ended.");
     }
+    const { cursorsByHost, ...rest } = state;
     return {
-      ...state,
+      ...rest,
+      ...(cursorsByHost !== undefined && Object.keys(cursorsByHost).length > 0 ? { cursorsByHost: { ...cursorsByHost } } : {}),
       grant: this.#cappedGrant(state.grant, view),
       pendingGrant: this.#cappedGrant(state.pendingGrant, view),
       grantPolicyView: view,
@@ -529,15 +541,27 @@ export class SealedReplicaStore implements ReplicaStore {
       const servingCid = signedPromotion?.cid ?? state.grant?.cid;
       const grantDeadline = servingCid === undefined ? Number.NEGATIVE_INFINITY :
         view.grants[servingCid]?.effectiveExpiresAt ?? Number.NEGATIVE_INFINITY;
-      const latest = new Map(page.changes.map((change) => [change.key, change]));
-      const prepared = await Promise.all([...latest.values()].map(async (change) => ({
-        change,
-        id: await opaqueId(this.#hmac, "entries", this.#pid, change.key),
-        hashId: change.deleted ? undefined : await opaqueId(this.#hmac, "blobs", this.#pid, change.hash),
+      const changesByKey = new Map<string, VerifiedChange[]>();
+      for (const change of page.changes) {
+        let bucket = changesByKey.get(change.key);
+        if (bucket === undefined) {
+          bucket = [];
+          changesByKey.set(change.key, bucket);
+        }
+        bucket.push(change);
+      }
+      const prepared = await Promise.all([...changesByKey.entries()].map(async ([key, changes]) => ({
+        key,
+        changes,
+        id: await opaqueId(this.#hmac, "entries", this.#pid, key),
       })));
-      const heldIds = [...new Set(prepared.filter(({ change }) =>
-        !change.deleted && change.content && !page.blobs.has(change.hash)).map(({ hashId }) => hashId)
-        .filter((id): id is string => id !== undefined))];
+      const candidateHashes = [...new Set(page.changes.filter((change) =>
+        !change.deleted && change.content && !page.blobs.has(change.hash)).map((change) => change.hash))];
+      const heldPairs = await Promise.all(candidateHashes.map(async (hash) => ({
+        hash,
+        id: await opaqueId(this.#hmac, "blobs", this.#pid, hash),
+      })));
+      const heldIds = heldPairs.map((item) => item.id);
       const [oldEntries, oldBlobs] = await this.#run([KV_STORE.entries, KV_STORE.blobs], "readonly", async (tx) => {
         const entries = tx.objectStore(KV_STORE.entries);
         const blobs = tx.objectStore(KV_STORE.blobs);
@@ -553,6 +577,31 @@ export class SealedReplicaStore implements ReplicaStore {
           entriesById.set(id, await this.#entry([this.#pid, id], row));
         }
       }
+      const winningPrepared: Array<{ id: string; change: VerifiedChange; hashId: string | undefined }> = [];
+      for (const { id, changes } of prepared) {
+        let current: { deleted: boolean; hash?: string; content?: boolean; stamp?: VerifiedChange["stamp"] } | undefined =
+          entriesById.get(id);
+        let winner: VerifiedChange | undefined;
+        for (const change of changes) {
+          if (!shouldApplyStampedChange(current, change)) continue;
+          winner = change;
+          current = change.deleted
+            ? { deleted: true, ...(change.stamp === undefined ? {} : { stamp: change.stamp }) }
+            : {
+                deleted: false,
+                hash: change.hash,
+                content: change.content,
+                ...(change.stamp === undefined ? {} : { stamp: change.stamp }),
+              };
+        }
+        if (winner !== undefined) {
+          winningPrepared.push({
+            id,
+            change: winner,
+            hashId: winner.deleted ? undefined : await opaqueId(this.#hmac, "blobs", this.#pid, winner.hash),
+          });
+        }
+      }
       const blobsById = new Map<string, SealedBlob>();
       for (const [index, row] of oldBlobs.entries()) {
         if (row === undefined) continue;
@@ -561,7 +610,12 @@ export class SealedReplicaStore implements ReplicaStore {
         rowSize([this.#pid, id], row);
         blobsById.set(id, row);
       }
-      const newBlobs = await Promise.all([...page.blobs].map(async ([hash, bytes]) => {
+      const neededBlobHashes = new Set<string>();
+      for (const { change } of winningPrepared) {
+        if (!change.deleted && change.content && page.blobs.has(change.hash)) neededBlobHashes.add(change.hash);
+      }
+      const newBlobs = await Promise.all([...neededBlobHashes].map(async (hash) => {
+        const bytes = page.blobs.get(hash)!;
         const id = await opaqueId(this.#hmac, "blobs", this.#pid, hash);
         const sealed = await seal(this.#aes, encodeBlob(hash, bytes), this.#context("blobs", id));
         const row = { pid: this.#pid, ...sealed };
@@ -573,7 +627,7 @@ export class SealedReplicaStore implements ReplicaStore {
         tombstones: snapshot.row!.tombstones, contentBytes: snapshot.row!.contentBytes,
       };
       const newEntries: Array<{ id: string; row: SealedEntry }> = [];
-      for (const { change, id, hashId: changedHashId } of prepared) {
+      for (const { change, id, hashId: changedHashId } of winningPrepared) {
         const previous = entriesById.get(id);
         if (previous !== undefined) {
           if (previous.deleted) counters.tombstones -= 1;
@@ -586,7 +640,11 @@ export class SealedReplicaStore implements ReplicaStore {
         let entry: Entry;
         let hashId: string | undefined;
         if (change.deleted) {
-          entry = { key: change.key, deleted: true };
+          entry = {
+            key: change.key,
+            deleted: true,
+            ...(change.stamp === undefined ? {} : { stamp: change.stamp }),
+          };
           counters.tombstones += 1;
         } else {
           hashId = changedHashId!;
@@ -601,7 +659,16 @@ export class SealedReplicaStore implements ReplicaStore {
             }
           }
           if (change.content && length === undefined) throw new ReplicaError(ReplicaErrorCode.STORAGE_ERROR, "No committed content backs a feed entry.");
-          entry = { ...change, size: change.content ? length! : null };
+          entry = {
+            key: change.key,
+            deleted: false,
+            etag: change.etag,
+            hash: change.hash,
+            metadata: change.metadata,
+            content: change.content,
+            size: change.content ? length! : null,
+            ...(change.stamp === undefined ? {} : { stamp: change.stamp }),
+          };
           counters.keys += 1;
           if (change.content) counters.contentBytes += length!;
           else counters.contentMissing += 1;
@@ -611,6 +678,10 @@ export class SealedReplicaStore implements ReplicaStore {
         newEntries.push({ id, row: { ...fields, size: measureSealedRow([this.#pid, id], fields) } });
       }
       state.cursor = page.cursor;
+      const nextHostCursors = { ...(state.cursorsByHost ?? {}) };
+      if (page.cursor === null) delete nextHostCursors[page.source.nodeDid];
+      else nextHostCursors[page.source.nodeDid] = page.cursor;
+      state.cursorsByHost = nextHostCursors;
       state.coverage = page.coverage;
       state.serial += 1;
       if (page.authority !== null) {
@@ -725,6 +796,7 @@ export class SealedReplicaStore implements ReplicaStore {
   async reset(token: LeaseToken, reason: string, options?: { keepSource?: boolean }): Promise<void> {
     await this.#eraseRows((state) => {
       state.cursor = null;
+      delete state.cursorsByHost;
       if (options?.keepSource !== true) state.nodeDid = null;
       state.coverage = "empty";
       state.lastSyncAt = null;
@@ -738,6 +810,7 @@ export class SealedReplicaStore implements ReplicaStore {
   async markRevoked(detail: string): Promise<void> {
     await this.#eraseRows((state) => {
       state.cursor = null;
+      delete state.cursorsByHost;
       state.coverage = "empty";
       state.lastSyncAt = null;
       state.lastCompleteAt = null;

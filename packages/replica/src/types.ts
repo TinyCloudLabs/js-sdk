@@ -3,10 +3,51 @@
  * The transport and store interfaces are the frozen TC-18/TC-19 contract.
  */
 
+export type HlcStamp = {
+  l: number;
+  c: number;
+  h: string;
+};
+
+export function compareHlcStamps(a: HlcStamp, b: HlcStamp): number {
+  if (a.l !== b.l) return a.l < b.l ? -1 : 1;
+  if (a.c !== b.c) return a.c < b.c ? -1 : 1;
+  if (a.h === b.h) return 0;
+  return a.h < b.h ? -1 : 1;
+}
+
+export function shouldApplyStampedChange(
+  previous: { deleted: boolean; hash?: string; content?: boolean; stamp?: HlcStamp } | undefined,
+  incoming: { deleted: boolean; hash?: string; content?: boolean; stamp?: HlcStamp },
+): boolean {
+  if (previous === undefined || previous.stamp === undefined) return true;
+  if (incoming.stamp === undefined) return false;
+  const cmp = compareHlcStamps(incoming.stamp, previous.stamp);
+  if (cmp > 0) return true;
+  if (cmp === 0) {
+    return (
+      !incoming.deleted &&
+      !previous.deleted &&
+      incoming.hash !== undefined &&
+      incoming.hash === previous.hash &&
+      incoming.content === true &&
+      previous.content === false
+    );
+  }
+  return false;
+}
+
 /** One row of `tinycloud.kv/sync`: a key's latest state. */
 export type Change =
-  | { key: string; deleted: false; etag: string; metadata: Record<string, string> }
-  | { key: string; deleted: true };
+  | {
+      key: string;
+      deleted: false;
+      etag: string;
+      metadata: Record<string, string>;
+      stamp?: HlcStamp;
+      originHost?: string;
+    }
+  | { key: string; deleted: true; stamp?: HlcStamp; originHost?: string };
 
 /** The node-attested window in which the caller's authority holds (ISO-8601 or null). */
 export type AuthorityWindow = {
@@ -29,6 +70,8 @@ export type SyncPage = {
 export type FetchedContent = { bytes: Uint8Array; etag: string } | { missing: true };
 
 export interface ReplicaTransport {
+  /** Optional node DID hint for multi-host cursor lookup before issuing `syncPage`. */
+  nodeDid?: string | (() => string | null | undefined);
   /** One `tinycloud.kv/sync` page (`KVService.changes`). */
   syncPage(a: {
     prefix: string;
@@ -55,6 +98,8 @@ export type ReplicaConfig = {
   allowSecrets: boolean;
   localReadPolicy: LocalReadPolicy;
   retentionGrantCid: string | null;
+  /** Enable per-host cursor switching & LWW failover across multiple replicated hosts. */
+  multiHostFailover?: boolean;
 };
 
 /** A signed grant as installed in the store. */
@@ -86,6 +131,7 @@ export type ReplicaState = {
   /** Why the node refused the pending grant at its last attempt, if it did. */
   pendingGrantError: ReplicaLastError | null;
   cursor: string | null;
+  cursorsByHost?: Record<string, string>;
   coverage: Coverage;
   generation: number;
   createdAt: string;
@@ -101,8 +147,17 @@ export type LeaseToken = { token: number; holder: string };
 
 /** A verified row ready to commit. `hash` is the 64-hex blake3 of the content. */
 export type VerifiedChange =
-  | { key: string; deleted: false; etag: string; hash: string; metadata: Record<string, string>; content: boolean }
-  | { key: string; deleted: true };
+  | {
+      key: string;
+      deleted: false;
+      etag: string;
+      hash: string;
+      metadata: Record<string, string>;
+      content: boolean;
+      stamp?: HlcStamp;
+      originHost?: string;
+    }
+  | { key: string; deleted: true; stamp?: HlcStamp; originHost?: string };
 
 export type VerifiedPage = {
   changes: VerifiedChange[];
@@ -139,8 +194,16 @@ export type VerifiedPage = {
 };
 
 export type LocalEntry =
-  | { key: string; deleted: false; etag: string; hash: string; metadata: Record<string, string>; content: boolean }
-  | { key: string; deleted: true };
+  | {
+      key: string;
+      deleted: false;
+      etag: string;
+      hash: string;
+      metadata: Record<string, string>;
+      content: boolean;
+      stamp?: HlcStamp;
+    }
+  | { key: string; deleted: true; stamp?: HlcStamp };
 
 export type ListOpts = { prefix?: string; after?: string; limit?: number };
 
