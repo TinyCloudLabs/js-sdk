@@ -5,6 +5,7 @@ import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 
 import { inspectSqliteReplicaLayout, LAYOUT_FAULTS, removeSqliteReplicaLayout } from "./layout.js";
+import { SqliteReplicaStore } from "./store.js";
 
 // The original v1 DDL from the store (37123c30), before either v2 migration.
 const V1_SCHEMA = `
@@ -114,6 +115,15 @@ for (const version of ["v1", "grant-v2", "policy-v2"] as const) {
       expectedKnown: inventory.knownEntries, expectedRoot: inventory.rootIdentity,
     });
     expect(await stat(dir).then(() => "exists", () => "gone")).toBe("gone");
+  });
+
+  test(`recognizes the source-created ${version} schema after upgrading to v3`, async () => {
+    const dir = await historicalMirror(version);
+    const store = await SqliteReplicaStore.open(dir, { create: false });
+    await store.close();
+    const inventory = await inspectSqliteReplicaLayout(dir);
+    expect(inventory.unknownPaths).toEqual([]);
+    expect(inventory.knownEntries.map((entry) => entry.path)).toContain("replica.db");
   });
 }
 

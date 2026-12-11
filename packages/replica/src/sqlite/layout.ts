@@ -40,8 +40,7 @@ const POLICY_SCHEMA = V1_SCHEMA.map((entry) =>
   entry.name === "replica" ? { ...entry, sql: POLICY_REPLICA } : entry);
 const UPGRADED_REPLICA = V2_SCHEMA.find((entry) => entry.name === "replica")!.sql
   .replace(/\) STRICT$/, ", cursors_by_host TEXT) STRICT");
-const UPGRADED_ENTRY = V2_SCHEMA.find((entry) => entry.name === "entry")!.sql
-  .replace(/\) STRICT, WITHOUT ROWID$/, ", stamp_l INTEGER, stamp_c INTEGER, stamp_h TEXT) STRICT, WITHOUT ROWID");
+const UPGRADED_ENTRY = SOURCE_SCHEMA.find((entry) => entry.name === "entry")!.sql;
 const GRANT_INSTALL_SCHEMA = SOURCE_SCHEMA.find((entry) => entry.name === "grant_install")!;
 const UPGRADED_V3_SCHEMA = [
   ...V1_SCHEMA.map((entry) =>
