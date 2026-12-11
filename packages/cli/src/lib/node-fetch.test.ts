@@ -272,7 +272,7 @@ describe("fetchNodeBinary", () => {
     });
 
     test("still honours the path prefix of POSIX ustar headers", async () => {
-      const archive = xz(buildTar([{ name: "tinycloud", prefix: ROOT, data: BINARY }]));
+      const archive = xz(buildTar([{ name: "tinycloud-node", prefix: ROOT, data: BINARY }]));
       const artifact = artifactFor(archive);
       serveRelease(artifact, sendBytes(archive));
 
@@ -584,7 +584,7 @@ describe("fetchNodeBinary", () => {
       ["an absolute path", [...goodEntries(), { name: "/tmp/evil", data: Buffer.from("x") }], "absolute"],
       ["a backslash path", [...goodEntries(), { name: `${ROOT}\\..\\evil`, data: Buffer.from("x") }], "invalid name"],
       ["an entry outside the archive root", [...goodEntries(), { name: "other-root/tinycloud", data: Buffer.from("x") }], "outside"],
-      ["the member twice", [...goodEntries(), { name: MEMBER, data: Buffer.from("second") }], "multiple binary entries"],
+      ["the member twice", [...goodEntries(), { name: MEMBER, data: Buffer.from("second") }], "more than once"],
       ["the member as a directory", [{ name: MEMBER, type: "5" }], "directory"],
       ["an empty member", [{ name: MEMBER }], "size"],
     ];
@@ -594,7 +594,7 @@ describe("fetchNodeBinary", () => {
       });
     }
 
-    test("extracts a legacy tinycloud archive member cleanly", async () => {
+    test("rejects an archive containing only a legacy tinycloud member", async () => {
       const legacyMember = `${ROOT}/tinycloud`;
       const archive = xz(buildTar([
         { name: `${ROOT}/`, type: "5" },
@@ -603,17 +603,7 @@ describe("fetchNodeBinary", () => {
       const artifact = artifactFor(archive);
       serveRelease(artifact, sendBytes(archive));
 
-      const fetched = await install(artifact);
-      expect(fetched.binarySha256).toBe(sha256Of(BINARY));
-      expect(await readFile(destination)).toEqual(BINARY);
-    });
-
-    test("rejects an archive containing both tinycloud-node and legacy tinycloud", async () => {
-      await expectRefused(
-        [...goodEntries(), { name: `${ROOT}/tinycloud`, data: Buffer.from("legacy-dup") }],
-        "NODE_ARCHIVE_UNSAFE",
-        "multiple binary entries",
-      );
+      await expectCode(install(artifact), "NODE_ARCHIVE_INVALID", "does not contain");
     });
 
     test("rejects a GNU long name that escapes the root", async () => {

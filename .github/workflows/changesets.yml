@@ -575,3 +575,78 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_SHA: ${{ needs.release.outputs.release-sha || needs.release-resume.outputs.release-sha }}
+
+  # Updates the Homebrew tap's tinycloud formula when @tinycloud/cli publishes a
+  # stable version.
+  publish-homebrew-formula:
+    name: Homebrew Formula
+    needs: [release, release-resume, github-releases]
+    if: always() && (needs.release.outputs.published == 'true' || needs.release-resume.outputs.published == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.release.outputs.release-sha || needs.release-resume.outputs.release-sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '20'
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-publish-log
+          path: ${{ runner.temp }}/release-publish
+
+      - name: Detect published @tinycloud/cli version
+        id: cli
+        env:
+          HAS_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+        run: |
+          VERSION="$(node .github/scripts/update-homebrew-cli-formula.mjs version "$RUNNER_TEMP/release-publish/changeset-publish.log")"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [ -n "$VERSION" ] && [ "$HAS_TOKEN" != "true" ]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN not set; skipping Homebrew tap update for @tinycloud/cli@$VERSION"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          elif [ -n "$VERSION" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compute verified @tinycloud/cli tarball SHA-256
+        id: sha256
+        if: steps.cli.outputs.ready == 'true'
+        env:
+          CLI_VERSION: ${{ steps.cli.outputs.version }}
+        run: echo "sha256=$(node .github/scripts/update-homebrew-cli-formula.mjs sha256 "$CLI_VERSION")" >> "$GITHUB_OUTPUT"
+
+      - name: Check out TinyCloudLabs/homebrew-tap
+        if: steps.cli.outputs.ready == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: TinyCloudLabs/homebrew-tap
+          ref: main
+          path: homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          persist-credentials: true
+
+      - name: Update Formula/tinycloud.rb and push
+        if: steps.cli.outputs.ready == 'true'
+        env:
+          CLI_VERSION: ${{ steps.cli.outputs.version }}
+          CLI_SHA256: ${{ steps.sha256.outputs.sha256 }}
+        run: |
+          node .github/scripts/update-homebrew-cli-formula.mjs update homebrew-tap/Formula/tinycloud.rb "$CLI_VERSION" "$CLI_SHA256"
+          cd homebrew-tap
+          if git diff --quiet -- Formula/tinycloud.rb; then
+            echo "Formula/tinycloud.rb already at $CLI_VERSION"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/tinycloud.rb
+          git commit -m "chore(homebrew): tinycloud $CLI_VERSION"
+          git push origin main

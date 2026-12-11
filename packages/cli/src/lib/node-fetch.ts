@@ -1,4 +1,4 @@
-// Downloads the pinned `tinycloud` node tarball and places the executable.
+// Downloads the pinned `tinycloud-node` tarball and places the executable.
 //
 // Order of operations, each step failing closed:
 //   1. HTTPS only; redirects only to GitHub's release hosts (NODE_DOWNLOAD_HOSTS).
@@ -7,7 +7,7 @@
 //   3. Compare size and SHA-256 with the pin. Nothing is decompressed before
 //      this passes.
 //   4. Read the archive with our own tar reader and write exactly one member,
-//      `tinycloud-node-<target>/tinycloud`. Any entry that is a link, a device,
+//      `tinycloud-node-<target>/tinycloud-node`. Any entry that is a link, a device,
 //      an absolute or `..` path, or outside the archive root rejects the whole
 //      archive. The system `xz` (found only at fixed absolute paths, never via
 //      PATH) only decompresses; it never writes files.
@@ -29,7 +29,7 @@ import {
   NODE_ARTIFACT_MAX_BYTES,
   NODE_BINARY_MAX_BYTES,
   NODE_BINARY_NAME,
-  nodeArchiveMemberCandidates,
+  nodeArchiveMember,
   nodeArchiveRoot,
   type NodeArchivePin,
   type NodeArtifact,
@@ -121,6 +121,14 @@ async function sha256File(path: string): Promise<{ sha256: string; size: number 
   return { sha256: hash.digest("hex"), size };
 }
 
+/** How to get `xz` (or skip needing it) on this platform. */
+export function xzInstallHint(platform: NodeJS.Platform = process.platform): string {
+  if (platform === "darwin") {
+    return "Install the node with Homebrew instead (`brew install tinycloudlabs/tap/tinycloud`), or install xz (`brew install xz`) and retry.";
+  }
+  return "Install xz (`sudo apt install xz-utils`, `sudo dnf install xz`, or your distribution's xz package) and retry.";
+}
+
 /** Absolute path of a usable `xz`. An explicit path must be absolute; otherwise only the fixed candidates are tried. */
 function resolveXz(explicit: string | undefined, candidates: readonly string[] = XZ_LOCATIONS): string {
   if (explicit !== undefined) {
@@ -143,8 +151,9 @@ function resolveXz(explicit: string | undefined, candidates: readonly string[] =
   }
   throw new CLIError(
     "NODE_UNPACK_TOOL_MISSING",
-    `Unpacking the node archive needs xz at one of ${candidates.join(", ")} (install xz-utils or xz)`,
+    `Unpacking the node archive needs xz at one of ${candidates.join(", ")}`,
     ExitCode.ERROR,
+    { hint: xzInstallHint() },
   );
 }
 
@@ -331,8 +340,9 @@ async function* xzChunks(file: string, xzPath: string): AsyncGenerator<Buffer> {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") {
       throw new CLIError(
         "NODE_UNPACK_TOOL_MISSING",
-        `Unpacking the node archive needs \`${xzPath}\` (install xz-utils or xz)`,
+        `Unpacking the node archive needs \`${xzPath}\``,
         ExitCode.ERROR,
+        { hint: xzInstallHint() },
       );
     }
     throw error;
@@ -472,7 +482,7 @@ function entryPath(name: string, root: string): string {
 async function extractMember(
   source: AsyncIterable<Buffer>,
   root: string,
-  members: readonly string[],
+  member: string,
   outPath: string,
 ): Promise<{ sha256: string; size: number }> {
   const reader = new ByteReader(source);
@@ -530,12 +540,12 @@ async function extractMember(
     const path = entryPath(name, root);
     if (type === "5") {
       if (size !== 0) throw invalidArchive("a directory entry has content");
-      if (members.includes(path)) throw unsafeArchive(`${path} is a directory`);
+      if (path === member) throw unsafeArchive(`${path} is a directory`);
       continue;
     }
 
-    if (members.includes(path)) {
-      if (found) throw unsafeArchive(`archive contains multiple binary entries (${path})`);
+    if (path === member) {
+      if (found) throw unsafeArchive(`archive contains ${path} more than once`);
       if (size < 1 || size > MAX_BINARY_BYTES) throw unsafeArchive(`${path} has an unreasonable size (${size})`);
       const hash = createHash("sha256");
       const out = await open(outPath, "wx", 0o600);
@@ -556,7 +566,7 @@ async function extractMember(
   }
 
   await reader.drain();
-  if (!found) throw invalidArchive(`it does not contain ${members.join(" or ")}`);
+  if (!found) throw invalidArchive(`it does not contain ${member}`);
   return found;
 }
 
@@ -579,7 +589,7 @@ async function downloadAndUnpack(artifact: NodeArchivePin, staging: string, opti
   const chunks = xzPath ? xzChunks(archive, xzPath) : gzipChunks(archive);
   let extracted: { sha256: string; size: number };
   try {
-    extracted = await extractMember(chunks, nodeArchiveRoot(artifact.target), nodeArchiveMemberCandidates(artifact.target), staged);
+    extracted = await extractMember(chunks, nodeArchiveRoot(artifact.target), nodeArchiveMember(artifact.target), staged);
   } finally {
     // Stops the xz child if extraction gave up before reading everything.
     await chunks.return(undefined);

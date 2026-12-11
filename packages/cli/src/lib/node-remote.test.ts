@@ -3,7 +3,8 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLIError } from "../output/errors.js";
-import { ensureLocalNodeDirs, resolveLocalNodePaths, writeLocalNodeState } from "./local-node.js";
+import { ensureLocalNodeDirs, resolveLocalNodePaths } from "./local-node.js";
+import type { NodeExec, NodeServiceStatus } from "./node-control.js";
 import {
   disableLinkLanHttps,
   disableRemoteAccess,
@@ -24,21 +25,30 @@ function makeTempEnv() {
   tempDirs.push(home);
   const paths = resolveLocalNodePaths({ homeDir: home });
   ensureLocalNodeDirs(paths);
-  writeLocalNodeState(paths.stateFile, {
-    version: 1,
-    binaryPath: "/usr/local/bin/tinycloud-node",
-    host: "127.0.0.1",
-    port: 8081,
-    url: "http://127.0.0.1:8081",
-    dataDir: paths.dataDir,
-    configFile: paths.configFile,
-    envFile: paths.envFile,
-    serviceManager: "detached-pid",
-    updatedAt: new Date().toISOString(),
-  });
   const binDir = join(home, "mock-bin");
   mkdirSync(binDir, { recursive: true });
   return { home, paths, binDir };
+}
+
+function makeServiceStatus(overrides: Partial<NodeServiceStatus> = {}): NodeServiceStatus {
+  return {
+    contractVersion: "1",
+    profile: "linux-user",
+    platform: "linux",
+    manager: "systemd-user",
+    state: "running",
+    pid: 55111,
+    enabledAtLogin: true,
+    version: "1.26.41",
+    publicApi: { address: "127.0.0.1", port: 8081 },
+    configPath: "/tmp/tinycloud/tinycloud.toml",
+    dataPath: "/tmp/tinycloud",
+    logMode: "file",
+    keyBackend: "encrypted-file",
+    identityReady: true,
+    nodeDid: "did:key:z6MkMockNode",
+    ...overrides,
+  };
 }
 
 afterEach(() => {
@@ -82,7 +92,7 @@ describe("node-remote", () => {
       },
     };
 
-    const enabled = await enableRemoteAccess({ provider: "tailscale", paths, deps });
+    const enabled = await enableRemoteAccess({ provider: "tailscale", port: 8081, paths, deps });
     expect(enabled).toEqual({
       enabled: true,
       active: true,
@@ -128,16 +138,16 @@ describe("node-remote", () => {
       },
     };
 
-    const err = await enableRemoteAccess({ provider: "tailscale", paths, deps }).catch((e) => e);
+    const err = await enableRemoteAccess({ provider: "tailscale", port: 8081, paths, deps }).catch((e) => e);
     expect(err).toBeInstanceOf(CLIError);
     expect((err as CLIError).code).toBe("TAILSCALE_OPERATOR_REQUIRED");
   });
 
   test("cloudflare quick tunnel parses trycloudflare URL and named tunnel writes validated YAML", async () => {
     const { paths, binDir } = makeTempEnv();
-    // Missing binary fails with CLOUDFLARED_NOT_FOUND
     const missingErr = await enableRemoteAccess({
       provider: "cloudflare",
+      port: 8081,
       paths,
       deps: { env: { PATH: binDir }, quickTunnelTimeoutMs: 500 },
     }).catch((e) => e);
@@ -174,7 +184,7 @@ describe("node-remote", () => {
       quickTunnelTimeoutMs: 1_000,
     };
 
-    const quick = await enableRemoteAccess({ provider: "cloudflare", paths, deps });
+    const quick = await enableRemoteAccess({ provider: "cloudflare", port: 8081, paths, deps });
     expect(quick.url).toBe("https://calm-cloud-demo.trycloudflare.com");
     expect(quick.mode).toBe("cloudflared-quick");
     expect(quick.warning).toContain("ephemeral");
@@ -184,6 +194,7 @@ describe("node-remote", () => {
 
     const named = await enableRemoteAccess({
       provider: "cloudflare",
+      port: 8081,
       tunnelName: "my-local-node",
       hostname: "node.example.com",
       paths,
@@ -197,7 +208,6 @@ describe("node-remote", () => {
     expect(yml).toContain("service: http://127.0.0.1:8081");
     expect(yml).toContain("http_status:404");
 
-    // Without --hostname, omit http_status:404 so there is only one catch-all rule.
     const noHostYaml = renderCloudflaredConfigYaml({ tunnelName: "my-local-node", port: 8081 });
     expect(noHostYaml).toContain("service: http://127.0.0.1:8081");
     expect(noHostYaml).not.toContain("http_status:404");
@@ -213,13 +223,13 @@ describe("node-remote", () => {
     writeFileSync(cfBin, "#!/bin/sh\nexit 0\n");
     chmodSync(cfBin, 0o755);
 
-    // Pre-populate stale URL from an earlier run.
     writeFileSync(paths.remoteLog, "INF |  https://stale-old-tunnel.trycloudflare.com  |\n");
 
     let runCalls = 0;
     let alive = false;
     const injectionErr = await enableRemoteAccess({
       provider: "cloudflare",
+      port: 8081,
       tunnelName: "--origincert=/etc/passwd",
       paths,
       deps: {
@@ -234,9 +244,9 @@ describe("node-remote", () => {
     expect((injectionErr as CLIError).code).toBe("INVALID_INPUT");
     expect(runCalls).toBe(0);
 
-    // Appended new URL wins over stale URL in log.
     const second = await enableRemoteAccess({
       provider: "cloudflare",
+      port: 8081,
       paths,
       deps: {
         env: { PATH: binDir },
@@ -254,9 +264,9 @@ describe("node-remote", () => {
     });
     expect(second.url).toBe("https://fresh-new-tunnel.trycloudflare.com");
 
-    // Early exit without printing a new URL fails fast with CLOUDFLARE_QUICK_TUNNEL_FAILED.
     const crashedErr = await enableRemoteAccess({
       provider: "cloudflare",
+      port: 8081,
       paths,
       deps: {
         env: { PATH: binDir },
@@ -281,120 +291,47 @@ describe("node-remote", () => {
     expect(() => normalizeRemoteProvider("ngrok")).toThrow(CLIError);
   });
 
-  test("link LAN HTTPS lifecycle passes --config and scrubbed env secret, redacts errors, and restarts service", async () => {
-    const { home, paths, binDir } = makeTempEnv();
+  test("link LAN HTTPS lifecycle delegates without --config, scrubs env, redacts errors, and restarts via service", async () => {
+    const { paths, binDir } = makeTempEnv();
     const nodeBin = join(binDir, "tinycloud-node");
     writeFileSync(nodeBin, "#!/bin/sh\nexit 0\n");
     chmodSync(nodeBin, 0o755);
-    writeFileSync(paths.configFile, "");
-    writeFileSync(paths.pidFile, JSON.stringify({ pid: 55111, startedAt: new Date().toISOString() }));
 
-    const secret = "0x2222222222222222222222222222222222222222222222222222222222222222";
-    writeFileSync(
-      paths.envFile,
-      `TINYCLOUD_KEYS__TYPE=Static\nTINYCLOUD_KEYS__SECRET=${secret}\n`,
-      { mode: 0o600 },
-    );
-
-    const invocations: Array<{ argv: string[]; env: Record<string, string | undefined> }> = [];
+    const leakedSecret = "0x2222222222222222222222222222222222222222222222222222222222222222";
+    const invocations: Array<{ args: readonly string[]; env: NodeJS.ProcessEnv }> = [];
     let restartCalls = 0;
+    let failLinkEnable = false;
 
-    const enableRes = await enableLinkLanHttps({
-      name: "home-node",
-      serviceUrl: "https://api.tinycloud.link",
-      bind: "0.0.0.0:8443",
-      nodeBin,
-      restart: true,
-      paths,
-      deps: {
-        env: { PATH: binDir, TINYCLOUD_KEYS__SECRET: "should-not-win" },
-        serviceDeps: {
-          platform: "linux",
-          homeDir: home,
-          run: () => ({ status: 1, stdout: "", stderr: "no dbus" }),
-          isPidAlive: (pid) => pid === 55111,
-          readPidCmdline: () => `${nodeBin} serve --config ${paths.configFile}`,
-        },
-        runWithEnv: (argv, env) => {
-          invocations.push({ argv, env });
-          const sub = argv.slice(1, 4).join(" ");
-          if (sub === "node link enable" || sub === "node link status") {
-            return {
-              status: 0,
-              stderr: "",
-              stdout: JSON.stringify({
-                enabled: true,
-                linkName: "home-node",
-                localUrl: "https://home-node.local.tinycloud.link:8443",
-                certNotAfter: "2027-01-01T00:00:00Z",
-                serviceUrl: "https://api.tinycloud.link",
-                bind: "0.0.0.0:8443",
-                linkListener: "running",
-              }),
-            };
-          }
-          throw new Error(`Unexpected argv: ${argv.join(" ")}`);
-        },
-        restartService: async () => {
-          restartCalls++;
-          return {};
-        },
-      },
-    });
-
-    expect(enableRes.enabled).toBe(true);
-    expect(enableRes.linkName).toBe("home-node");
-    expect(enableRes.localUrl).toBe("https://home-node.local.tinycloud.link:8443");
-    expect(restartCalls).toBe(1);
-    expect(invocations[0]!.argv).toEqual([
-      nodeBin,
-      "node",
-      "link",
-      "enable",
-      "home-node",
-      "--service-url",
-      "https://api.tinycloud.link",
-      "--bind",
-      "0.0.0.0:8443",
-      "--config",
-      paths.configFile,
-      "--json",
-    ]);
-    expect(invocations[0]!.env.TINYCLOUD_KEYS__TYPE).toBe("Static");
-    expect(invocations[0]!.env.TINYCLOUD_KEYS__SECRET).toBe(secret);
-
-    const statusRes = await getLinkLanStatus({
-      nodeBin,
-      paths,
-      deps: {
-        env: { PATH: binDir },
-        runWithEnv: (argv) => {
-          invocations.push({ argv, env: {} });
-          return {
-            status: 0,
-            stderr: "",
-            stdout: JSON.stringify({
-              enabled: true,
-              linkName: "home-node",
-              localUrl: "https://home-node.local.tinycloud.link:8443",
-              serviceUrl: "https://api.tinycloud.link",
-              bind: "0.0.0.0:8443",
-              linkListener: "running",
-            }),
-          };
-        },
-      },
-    });
-    expect(statusRes.enabled).toBe(true);
-    expect(statusRes.localUrl).toBe("https://home-node.local.tinycloud.link:8443");
-
-    const renewRes = await renewLinkLanCert({
-      nodeBin,
-      restart: false,
-      paths,
-      deps: {
-        env: { PATH: binDir },
-        runWithEnv: () => ({
+    const nodeExec: NodeExec = (_binary, args, options) => {
+      invocations.push({ args, env: options.env });
+      const cmd = args.join(" ");
+      if (cmd.startsWith("node service status")) {
+        return { status: 0, stdout: JSON.stringify(makeServiceStatus()), stderr: "" };
+      }
+      if (cmd.startsWith("node service restart")) {
+        restartCalls++;
+        return { status: 0, stdout: "", stderr: "" };
+      }
+      if (cmd.startsWith("node link enable") && failLinkEnable) {
+        return { status: 1, stdout: "", stderr: `boom with TINYCLOUD_KEYS__SECRET=${leakedSecret}` };
+      }
+      if (cmd.startsWith("node link enable") || cmd.startsWith("node link status")) {
+        return {
+          status: 0,
+          stderr: "",
+          stdout: JSON.stringify({
+            enabled: true,
+            linkName: "home-node",
+            localUrl: "https://home-node.local.tinycloud.link:8443",
+            certNotAfter: "2027-01-01T00:00:00Z",
+            serviceUrl: "https://api.tinycloud.link",
+            bind: "0.0.0.0:8443",
+            linkListener: "running",
+          }),
+        };
+      }
+      if (cmd.startsWith("node link renew")) {
+        return {
           status: 0,
           stderr: "",
           stdout: JSON.stringify({
@@ -404,135 +341,157 @@ describe("node-remote", () => {
             certNotAfter: "2027-02-01T00:00:00Z",
             linkListener: "running",
           }),
-        }),
-      },
-    });
-    expect(renewRes.certNotAfter).toBe("2027-02-01T00:00:00Z");
-
-    const disableRes = await disableLinkLanHttps({
-      nodeBin,
-      restart: false,
-      paths,
-      deps: {
-        env: { PATH: binDir },
-        runWithEnv: () => ({
+        };
+      }
+      if (cmd.startsWith("node link disable")) {
+        return {
           status: 0,
           stderr: "",
-          stdout: JSON.stringify({
-            enabled: false,
-            linkListener: "disabled",
-          }),
-        }),
+          stdout: JSON.stringify({ enabled: false, linkListener: "disabled" }),
+        };
+      }
+      throw new Error(`Unexpected args: ${cmd}`);
+    };
+
+    const baseDeps = {
+      env: {
+        PATH: binDir,
+        TINYCLOUD_KEYS__SECRET: leakedSecret,
+        ROCKET_PORT: "9999",
+        TINYCLOUD_NODE_CONFIG_ROOT: "/tmp/custom-node-root",
       },
+      nodeExec,
+      waitReady: async () => ({ healthy: true, latencyMs: 2, nodeId: "did:key:z6MkMockNode" }),
+    };
+
+    const enableRes = await enableLinkLanHttps({
+      name: "home-node",
+      serviceUrl: "https://api.tinycloud.link",
+      bind: "0.0.0.0:8443",
+      nodeBin,
+      restart: true,
+      paths,
+      deps: baseDeps,
     });
+
+    expect(enableRes.enabled).toBe(true);
+    expect(enableRes.linkName).toBe("home-node");
+    expect(enableRes.localUrl).toBe("https://home-node.local.tinycloud.link:8443");
+    expect(restartCalls).toBe(1);
+    expect([...invocations[0]!.args]).toEqual([
+      "node",
+      "link",
+      "enable",
+      "home-node",
+      "--service-url",
+      "https://api.tinycloud.link",
+      "--bind",
+      "0.0.0.0:8443",
+      "--json",
+    ]);
+    expect(invocations[0]!.args).not.toContain("--config");
+    expect(invocations[0]!.env.TINYCLOUD_KEYS__SECRET).toBeUndefined();
+    expect(invocations[0]!.env.ROCKET_PORT).toBeUndefined();
+    expect(invocations[0]!.env.TINYCLOUD_NODE_CONFIG_ROOT).toBe("/tmp/custom-node-root");
+
+    const statusRes = await getLinkLanStatus({ nodeBin, paths, deps: baseDeps });
+    expect(statusRes.enabled).toBe(true);
+    expect(statusRes.localUrl).toBe("https://home-node.local.tinycloud.link:8443");
+
+    const renewRes = await renewLinkLanCert({ nodeBin, restart: false, paths, deps: baseDeps });
+    expect(renewRes.certNotAfter).toBe("2027-02-01T00:00:00Z");
+
+    const disableRes = await disableLinkLanHttps({ nodeBin, restart: false, paths, deps: baseDeps });
     expect(disableRes.enabled).toBe(false);
 
-    // Secrets in node-control stderr must be redacted in thrown errors.
+    failLinkEnable = true;
     const err = await enableLinkLanHttps({
+      name: "home-node",
       nodeBin,
       restart: false,
       paths,
-      deps: {
-        env: { PATH: binDir },
-        runWithEnv: () => ({
-          status: 1,
-          stdout: "",
-          stderr: `boom with secret ${secret}`,
-        }),
-      },
+      deps: baseDeps,
     }).catch((e) => e);
     expect(err).toBeInstanceOf(CLIError);
-    expect((err as Error).message).not.toContain(secret);
+    expect((err as CLIError).code).toBe("NODE_CONTROL_FAILED");
+    expect((err as Error).message).not.toContain(leakedSecret);
     expect((err as Error).message).toContain("[REDACTED]");
   });
 
-  test("enableTinyCloudLinkRemote configures link + tunnel, restarts node, and supports status/disable", async () => {
-    const { home, paths, binDir } = makeTempEnv();
+  test("enableTinyCloudLinkRemote configures link + tunnel, restarts via service, and supports status/disable", async () => {
+    const { paths, binDir } = makeTempEnv();
     const nodeBin = join(binDir, "tinycloud-node");
     writeFileSync(nodeBin, "#!/bin/sh\nexit 0\n");
     chmodSync(nodeBin, 0o755);
-    writeFileSync(paths.configFile, "");
-    writeFileSync(paths.pidFile, JSON.stringify({ pid: 55222, startedAt: new Date().toISOString() }));
-
-    const secret = "0x3333333333333333333333333333333333333333333333333333333333333333";
-    writeFileSync(
-      paths.envFile,
-      `TINYCLOUD_KEYS__TYPE=Static\nTINYCLOUD_KEYS__SECRET=${secret}\n`,
-      { mode: 0o600 },
-    );
 
     let tunnelConnected = false;
     let restartCalls = 0;
     const cmds: string[][] = [];
 
+    const nodeExec: NodeExec = (_binary, args) => {
+      cmds.push([...args]);
+      const cmd = args.join(" ");
+      if (cmd.startsWith("node service status")) {
+        return { status: 0, stdout: JSON.stringify(makeServiceStatus()), stderr: "" };
+      }
+      if (cmd.startsWith("node service restart")) {
+        restartCalls++;
+        tunnelConnected = true;
+        return { status: 0, stdout: "", stderr: "" };
+      }
+      if (cmd.startsWith("node link enable") || cmd.startsWith("node link status")) {
+        return {
+          status: 0,
+          stderr: "",
+          stdout: JSON.stringify({
+            enabled: true,
+            linkName: "tc-abcd23456789",
+            localUrl: "https://tc-abcd23456789.local.tinycloud.link:8443",
+            serviceUrl: "https://api.tinycloud.link",
+            bind: "0.0.0.0:8443",
+            certNotAfter: "2027-01-01T00:00:00Z",
+            linkListener: "running",
+          }),
+        };
+      }
+      if (cmd.startsWith("node tunnel enable")) {
+        return {
+          status: 0,
+          stderr: "",
+          stdout: JSON.stringify({
+            tunnelEnabled: true,
+            connected: false,
+            remoteUrl: "https://tc-abcd23456789.tinycloud.link",
+          }),
+        };
+      }
+      if (cmd.startsWith("node tunnel status")) {
+        return {
+          status: 0,
+          stderr: "",
+          stdout: JSON.stringify({
+            tunnelEnabled: true,
+            connected: tunnelConnected,
+            remoteUrl: "https://tc-abcd23456789.tinycloud.link",
+          }),
+        };
+      }
+      if (cmd.startsWith("node tunnel disable")) {
+        tunnelConnected = false;
+        return {
+          status: 0,
+          stderr: "",
+          stdout: JSON.stringify({ tunnelEnabled: false, connected: false }),
+        };
+      }
+      throw new Error(`Unexpected args: ${cmd}`);
+    };
+
     const remoteDeps = {
       env: { PATH: binDir },
       waitForTunnelMs: 500,
-      serviceDeps: {
-        platform: "linux" as const,
-        homeDir: home,
-        run: () => ({ status: 1, stdout: "", stderr: "no dbus" }),
-        isPidAlive: (pid: number) => pid === 55222,
-        readPidCmdline: () => `${nodeBin} serve --config ${paths.configFile}`,
-      },
-      restartService: async () => {
-        restartCalls++;
-        tunnelConnected = true;
-        return {};
-      },
-      runWithEnv: (argv: string[]) => {
-        cmds.push(argv);
-        const sub = argv.slice(1, 4).join(" ");
-        if (sub === "node link enable" || sub === "node link status") {
-          return {
-            status: 0,
-            stderr: "",
-            stdout: JSON.stringify({
-              enabled: true,
-              linkName: "tc-abcd23456789",
-              localUrl: "https://tc-abcd23456789.local.tinycloud.link:8443",
-              serviceUrl: "https://api.tinycloud.link",
-              bind: "0.0.0.0:8443",
-              certNotAfter: "2027-01-01T00:00:00Z",
-              linkListener: "running",
-            }),
-          };
-        }
-        if (sub === "node tunnel enable") {
-          return {
-            status: 0,
-            stderr: "",
-            stdout: JSON.stringify({
-              tunnelEnabled: true,
-              connected: false,
-              remoteUrl: "https://tc-abcd23456789.tinycloud.link",
-            }),
-          };
-        }
-        if (sub === "node tunnel status") {
-          return {
-            status: 0,
-            stderr: "",
-            stdout: JSON.stringify({
-              tunnelEnabled: true,
-              connected: tunnelConnected,
-              remoteUrl: "https://tc-abcd23456789.tinycloud.link",
-            }),
-          };
-        }
-        if (sub === "node tunnel disable") {
-          tunnelConnected = false;
-          return {
-            status: 0,
-            stderr: "",
-            stdout: JSON.stringify({
-              tunnelEnabled: false,
-              connected: false,
-            }),
-          };
-        }
-        throw new Error(`Unexpected argv: ${argv.join(" ")}`);
-      },
+      nodeExec,
+      waitReady: async () => ({ healthy: true, latencyMs: 2, nodeId: "did:key:z6MkMockNode" }),
     };
 
     const enabled = await enableTinyCloudLinkRemote({
@@ -552,7 +511,7 @@ describe("node-remote", () => {
     expect(enabled.lanUrl).toBe("https://tc-abcd23456789.local.tinycloud.link:8443");
     expect(enabled.connected).toBe(true);
     expect(restartCalls).toBe(1);
-    expect(cmds.some((a) => a.includes("tunnel") && a.includes("enable") && a.includes("--config"))).toBe(true);
+    expect(cmds.some((a) => a.includes("tunnel") && a.includes("enable") && !a.includes("--config"))).toBe(true);
 
     const status = await getRemoteAccessStatus({ nodeBin, paths, deps: remoteDeps });
     expect(status.provider).toBe("tinycloud-link");

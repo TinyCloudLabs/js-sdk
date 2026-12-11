@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import {
   chmodSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -13,18 +15,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLIError } from "../output/errors.js";
 import {
+  MACOS_CONTENT_DIR,
   ensureLocalNodeDirs,
-  ensureNodeSecretEnv,
   findNodeBinary,
   formatStorageBytes,
   inspectConnectedClients,
   measureNodeStorage,
-  readNodeSecretEnvForSpawn,
-  redactSecret,
-  renderNodeConfigToml,
+  probeControlPlane,
+  readLocalNodeRemoteState,
   resolveLocalNodePaths,
+  resolveNodeContentDir,
   waitForNodeReady,
-  writeNodeConfig,
+  writeLocalNodeRemoteState,
 } from "./local-node.js";
 
 const tempDirs: string[] = [];
@@ -42,64 +44,39 @@ afterEach(() => {
 });
 
 describe("local-node core helpers", () => {
-  test("creates node.env atomically as 0600, never returns secret, and reuses existing secret on re-run", () => {
+  test("persists remote.json atomically at 0600, refuses symlinks, and clears on null", () => {
     const home = makeTempHome();
     const paths = resolveLocalNodePaths({ homeDir: home });
     ensureLocalNodeDirs(paths);
 
-    const first = ensureNodeSecretEnv(paths.envFile, { stopAt: paths.root });
-    expect(first.created).toBe(true);
-    expect(first.rotated).toBe(false);
-    expect(JSON.stringify(first)).not.toContain("TINYCLOUD_KEYS__SECRET");
+    writeLocalNodeRemoteState(paths, {
+      provider: "tailscale",
+      mode: "tailscale-serve",
+      url: "https://my-mac.tail123.ts.net",
+      target: "http://127.0.0.1:8081",
+      enabledAt: "2026-12-10T00:00:00Z",
+    });
 
-    const mode = lstatSync(paths.envFile).mode & 0o777;
+    const mode = lstatSync(paths.remoteStateFile).mode & 0o777;
     expect(mode).toBe(0o600);
+    expect(readLocalNodeRemoteState(paths)?.url).toBe("https://my-mac.tail123.ts.net");
 
-    const initialSecret = readNodeSecretEnvForSpawn(paths.envFile).TINYCLOUD_KEYS__SECRET;
-    expect(initialSecret).toMatch(/^[A-Za-z0-9_-]{64}$/);
+    writeLocalNodeRemoteState(paths, null);
+    expect(readLocalNodeRemoteState(paths)).toBeNull();
 
-    const second = ensureNodeSecretEnv(paths.envFile, { stopAt: paths.root });
-    expect(second.created).toBe(false);
-    expect(second.rotated).toBe(false);
-    expect(readNodeSecretEnvForSpawn(paths.envFile).TINYCLOUD_KEYS__SECRET).toBe(initialSecret);
-
-    const redacted = redactSecret(`leaked TINYCLOUD_KEYS__SECRET=${initialSecret} and ${initialSecret}`, paths.envFile);
-    expect(redacted).not.toContain(initialSecret);
-    expect(redacted).toContain("[REDACTED]");
-  });
-
-  test("refuses symlinked node.env", () => {
-    const home = makeTempHome();
-    const paths = resolveLocalNodePaths({ homeDir: home });
-    ensureLocalNodeDirs(paths);
-    const decoy = join(home, "decoy.env");
-    writeFileSync(decoy, "TINYCLOUD_KEYS__TYPE=Static\nTINYCLOUD_KEYS__SECRET=" + "a".repeat(64) + "\n");
-    symlinkSync(decoy, paths.envFile);
-
-    expect(() => ensureNodeSecretEnv(paths.envFile, { stopAt: paths.root })).toThrow(CLIError);
-  });
-
-  test("writes tinycloud.toml bound strictly to 127.0.0.1 with cors=true and zero secrets", () => {
-    const home = makeTempHome();
-    const paths = resolveLocalNodePaths({ homeDir: home });
-    ensureLocalNodeDirs(paths);
-    ensureNodeSecretEnv(paths.envFile, { stopAt: paths.root });
-    const secret = readNodeSecretEnvForSpawn(paths.envFile).TINYCLOUD_KEYS__SECRET;
-
-    writeNodeConfig(paths.configFile, { port: 18081, dataDir: paths.dataDir, stopAt: paths.root });
-    const toml = readFileSync(paths.configFile, "utf8");
-    expect(toml).toContain('address = "127.0.0.1"');
-    expect(toml).toContain("port = 18081");
-    expect(toml).toContain("cors = true");
-    expect(toml).toContain("[global.storage]");
-    expect(toml).toContain(`datadir = "${paths.dataDir}"`);
-    expect(toml).toContain("[global.storage.blocks]");
-    expect(toml).toContain('type = "Local"');
-    expect(toml).toContain('type = "Static"');
-    expect(toml).not.toContain(secret);
-    expect(toml).not.toContain("TINYCLOUD_KEYS__SECRET");
-
-    expect(() => renderNodeConfigToml({ host: "0.0.0.0", port: 8081, dataDir: paths.dataDir })).toThrow(CLIError);
+    const decoy = join(home, "decoy.json");
+    writeFileSync(decoy, "{}");
+    symlinkSync(decoy, paths.remoteStateFile);
+    expect(readLocalNodeRemoteState(paths)).toBeNull();
+    expect(() =>
+      writeLocalNodeRemoteState(paths, {
+        provider: "tailscale",
+        mode: "tailscale-serve",
+        url: "https://x.ts.net",
+        target: "http://127.0.0.1:8081",
+        enabledAt: "2026-12-10T00:00:00Z",
+      }),
+    ).toThrow(CLIError);
   });
 
   test("discovers tinycloud-node cleanly in precedence order without matching @tinycloud/cli", () => {
@@ -109,7 +86,6 @@ describe("local-node core helpers", () => {
 
     const pathDir = join(home, "path-bin");
     mkdirSync(pathDir, { recursive: true });
-    // Put a decoy CLI named `tinycloud` (must NOT be picked!)
     const cliDecoy = join(pathDir, "tinycloud");
     writeFileSync(cliDecoy, "#!/bin/sh\necho cli\n");
     chmodSync(cliDecoy, 0o755);
@@ -124,24 +100,94 @@ describe("local-node core helpers", () => {
       source: "path",
     });
 
-    // Installed binary beats PATH
     writeFileSync(paths.installedBinary, "#!/bin/sh\necho installed\n");
     chmodSync(paths.installedBinary, 0o755);
     expect(findNodeBinary({ paths, homeDir: home, env: { PATH: pathDir }, fixedCandidates: [] })).toEqual({
       path: paths.installedBinary,
       source: "installed",
     });
+
+    const envNode = join(home, "env-node");
+    writeFileSync(envNode, "#!/bin/sh\necho env\n");
+    chmodSync(envNode, 0o755);
+    expect(findNodeBinary({ paths, homeDir: home, env: { PATH: pathDir, TINYCLOUD_NODE_BIN: envNode }, fixedCandidates: [] })).toEqual({
+      path: envNode,
+      source: "env",
+    });
+
+    const explicitNode = join(home, "explicit-node");
+    writeFileSync(explicitNode, "#!/bin/sh\necho explicit\n");
+    chmodSync(explicitNode, 0o755);
+    expect(
+      findNodeBinary({
+        explicitPath: explicitNode,
+        paths,
+        homeDir: home,
+        env: { PATH: pathDir, TINYCLOUD_NODE_BIN: envNode },
+        fixedCandidates: [],
+      }),
+    ).toEqual({
+      path: explicitNode,
+      source: "explicit",
+    });
   });
 
-  test("measures storage and inspects connected profiles/sqlite safely", async () => {
+  test("probeControlPlane queries host, port, and tokenPath from control.json", async () => {
+    const home = makeTempHome();
+    const dataDir = join(home, "node-data");
+    mkdirSync(join(dataDir, "runtime"), { recursive: true });
+    const tokenPath = join(dataDir, "runtime", "control.token");
+    writeFileSync(tokenPath, "secret-control-token\n", { mode: 0o600 });
+
+    let seenAuth: string | undefined;
+    const server = createServer((req, res) => {
+      if (req.url === "/v1/status") {
+        seenAuth = req.headers.authorization;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ state: "running", pid: 4242 }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const port = (server.address() as AddressInfo).port;
+      writeFileSync(
+        join(dataDir, "runtime", "control.json"),
+        JSON.stringify({ host: "127.0.0.1", port, tokenPath }),
+      );
+      const probed = await probeControlPlane(dataDir);
+      expect(probed.available).toBe(true);
+      expect(probed.status).toEqual({ state: "running", pid: 4242 });
+      expect(seenAuth).toBe("Bearer secret-control-token");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  test("measures storage and resolves Storage.noindex on macOS without sweeping config files", async () => {
     const home = makeTempHome();
     const paths = resolveLocalNodePaths({ homeDir: home });
     ensureLocalNodeDirs(paths);
-    mkdirSync(join(paths.dataDir, "blocks"), { recursive: true });
-    mkdirSync(join(paths.dataDir, "sql"), { recursive: true });
-    writeFileSync(join(paths.dataDir, "caps.db"), Buffer.alloc(4096));
-    writeFileSync(join(paths.dataDir, "blocks", "obj1"), Buffer.alloc(2048));
-    writeFileSync(join(paths.dataDir, "sql", "app.sqlite"), Buffer.alloc(1024));
+    const dataDir = join(home, "mac-node");
+    const contentDir = join(dataDir, MACOS_CONTENT_DIR);
+    mkdirSync(join(contentDir, "blocks"), { recursive: true });
+    mkdirSync(join(contentDir, "sql"), { recursive: true });
+    writeFileSync(join(dataDir, "tinycloud.toml"), "# config outside Storage.noindex\n");
+    writeFileSync(join(dataDir, "service.json"), "{}");
+    writeFileSync(join(contentDir, "blocks", "obj1"), Buffer.alloc(2048));
+    writeFileSync(join(contentDir, "sql", "app.sqlite"), Buffer.alloc(1024));
+
+    const capsDbPath = join(contentDir, "caps.db");
+    const mod = await import("bun:sqlite");
+    const db = new mod.Database(capsDbPath, { create: true });
+    try {
+      db.run("CREATE TABLE space (id TEXT PRIMARY KEY);");
+      db.run("INSERT INTO space (id) VALUES ('s-mac');");
+    } finally {
+      db.close();
+    }
+    const dbSize = statSync(capsDbPath).size;
 
     const profDir = join(paths.profilesDir, "local-dev");
     mkdirSync(profDir, { recursive: true });
@@ -150,23 +196,35 @@ describe("local-node core helpers", () => {
       JSON.stringify({ name: "local-dev", host: "http://127.0.0.1:8081" }),
     );
 
-    const storage = measureNodeStorage(paths.dataDir);
-    expect(storage.databaseBytes).toBe(4096);
+    expect(resolveNodeContentDir(dataDir, "darwin")).toBe(contentDir);
+    expect(resolveNodeContentDir(dataDir, "linux")).toBe(dataDir);
+
+    const storage = measureNodeStorage(dataDir, { platform: "darwin" });
+    expect(storage.databaseBytes).toBe(dbSize);
     expect(storage.blocksBytes).toBe(2048);
     expect(storage.sqlBytes).toBe(1024);
-    expect(storage.totalBytes).toBe(7168);
-    expect(formatStorageBytes(storage.totalBytes)).toBe("7.0 KB");
+    expect(storage.otherBytes).toBe(0);
+    expect(storage.totalBytes).toBe(dbSize + 3072);
+    expect(formatStorageBytes(storage.totalBytes)).toContain("KB");
 
-    const connected = await inspectConnectedClients(paths.dataDir, { profilesDir: paths.profilesDir, port: 8081 });
+    const connected = await inspectConnectedClients(dataDir, {
+      profilesDir: paths.profilesDir,
+      port: 8081,
+      platform: "darwin",
+    });
     expect(connected.localProfiles).toEqual(["local-dev"]);
+    expect(connected.spacesCount).toBe(1);
+    expect(connected.source).toBe("sqlite+profiles");
   });
 
   test("inspectConnectedClients queries real SQLite with timezone-safe expiry check", async () => {
     const home = makeTempHome();
     const paths = resolveLocalNodePaths({ homeDir: home });
     ensureLocalNodeDirs(paths);
+    const dataDir = join(home, "node-data");
+    mkdirSync(dataDir, { recursive: true });
 
-    const dbPath = join(paths.dataDir, "caps.db");
+    const dbPath = join(dataDir, "caps.db");
     const mod = await import("bun:sqlite");
     const db = new mod.Database(dbPath, { create: true });
     try {
@@ -175,7 +233,6 @@ describe("local-node core helpers", () => {
       db.run("CREATE TABLE revocation (id TEXT PRIMARY KEY, revoked TEXT NOT NULL);");
       db.run("CREATE TABLE hook_subscription (id TEXT PRIMARY KEY, active INTEGER NOT NULL);");
       db.run("INSERT INTO space (id) VALUES ('s1'), ('s2');");
-      // Active with non-UTC offset (+02:00) in the future, NULL expiry, revoked active, and expired.
       db.run(
         "INSERT INTO delegation (id, delegatee, expiry) VALUES ('d1', 'did:key:zActiveTz', '2099-01-01T00:00:00+02:00'), ('d2', 'did:key:zNoExpiry', NULL), ('d3', 'did:key:zRevoked', '2099-01-01T00:00:00Z'), ('d4', 'did:key:zExpired', '2020-01-01T00:00:00Z');",
       );
@@ -185,7 +242,11 @@ describe("local-node core helpers", () => {
       db.close();
     }
 
-    const connected = await inspectConnectedClients(paths.dataDir, { profilesDir: paths.profilesDir, port: 8081 });
+    const connected = await inspectConnectedClients(dataDir, {
+      profilesDir: paths.profilesDir,
+      port: 8081,
+      platform: "linux",
+    });
     expect(connected.source).toBe("sqlite+profiles");
     expect(connected.spacesCount).toBe(2);
     expect(connected.hooksCount).toBe(1);
@@ -193,28 +254,17 @@ describe("local-node core helpers", () => {
     expect(connected.delegates.sort()).toEqual(["did:key:zActiveTz", "did:key:zNoExpiry"]);
   });
 
-  test("waitForNodeReady fails fast with redacted stderr when detached process exits early", async () => {
-    const home = makeTempHome();
-    const paths = resolveLocalNodePaths({ homeDir: home });
-    ensureLocalNodeDirs(paths);
-    ensureNodeSecretEnv(paths.envFile, { stopAt: paths.root });
-    const secret = readNodeSecretEnvForSpawn(paths.envFile).TINYCLOUD_KEYS__SECRET;
-    writeFileSync(
-      paths.stderrLog,
-      `binding failed: Address already in use (TINYCLOUD_KEYS__SECRET=${secret})\n`,
-    );
-
+  test("waitForNodeReady rejects with NODE_START_TIMEOUT when node never answers", async () => {
     const err = await waitForNodeReady("http://127.0.0.1:65432", {
-      timeoutMs: 5_000,
-      pid: 999_999,
-      isPidAlive: () => false,
-      stderrLog: paths.stderrLog,
-      envFile: paths.envFile,
+      timeoutMs: 60,
+      intervalMs: 15,
+      fetchImpl: (async () => {
+        throw new Error("connection refused");
+      }) as typeof fetch,
     }).catch((e) => e);
 
     expect(err).toBeInstanceOf(CLIError);
-    expect((err as CLIError).code).toBe("NODE_START_FAILED");
-    expect((err as CLIError).message).toContain("Address already in use");
-    expect((err as CLIError).message).not.toContain(secret);
+    expect((err as CLIError).code).toBe("NODE_START_TIMEOUT");
+    expect((err as CLIError).message).toContain("connection refused");
   });
 });
