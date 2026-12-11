@@ -15,7 +15,7 @@ const ledger = structuredClone(rootLedger) as unknown as Ledger;
 const optional = structuredClone(optionalLedger) as OptionalLedger;
 const row = ledger.tc4650BootstrapSpacesKvWorker!;
 const before: Ledger = { ...ledger, tc4650BootstrapSpacesKvWorker: undefined };
-const head = "ee404254994558e036435a1d4dba87b36746ec8c";
+const head = "03d401f02a9707cebc49815e2923299de0c46eb5";
 const jobs = [
   "https://github.com/TinyCloudLabs/js-sdk/actions/runs/48528537683/job/149089577716",
   "https://github.com/TinyCloudLabs/js-sdk/actions/runs/48528537683/job/149089576923",

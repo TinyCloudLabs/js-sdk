@@ -4190,7 +4190,7 @@
     "label": "first-party credentials, files-for-you and messages bootstrap spaces in the kv-storage worker (TC-4650)",
     "ruling": "size-ruling: Sam 12-10 20:35Z: admit only the exact replica.mjs 53424 (+183), replica.cjs 68809 (+159) and kv-storage worker 781386 (+49) gzip bytes reproduced by SQLite and PostgreSQL (run 48528537683, jobs 149089577716 and 149089576923), with zero headroom. Root, activation, gated and replica worker ceilings are unchanged. Details: TC-4650",
     "base": "24352c8f507e383112c34a4c31d11b1ddbd9fbec",
-    "sourceCommits": ["ee404254994558e036435a1d4dba87b36746ec8c"],
+    "sourceCommits": ["03d401f02a9707cebc49815e2923299de0c46eb5"],
     "canonicalCI": {
       "run": "48528537683",
       "jobs": [
