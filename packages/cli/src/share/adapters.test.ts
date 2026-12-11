@@ -199,7 +199,7 @@ const node = {
     encrypt: async (keyPath: string, _bytes: Uint8Array, options: { readonly networkId: string }) => {
       encryptions += 1;
       return {
-        v: 2 as const, networkId: options.networkId, keyPath, alg: "x25519-aes256gcm/v1", keyVersion: 1,
+        v: 2 as const, networkId: options.networkId, keyPath, alg: "x25519-mlkem768-hkdf-aes256gcm/v3", keyVersion: 1,
         // A fresh wrapped key per encryption, so reuse of an earlier ciphertext is observable.
         encryptedSymmetricKey: wrappedKeyFor(encryptions), encryptedSymmetricKeyHash: canonicalKeyHash(encryptions),
         ciphertext: Buffer.from(new Uint8Array(32).fill(1)).toString("base64"), metadata: { contentType: "text/plain" },
