@@ -220,7 +220,7 @@ export interface Config extends ClientConfig {
   /** Refuse explicitly designated legacy plaintext columns. Disabled by default. */
   strictEncryption?: boolean;
   /**
-   * OpenKey authorize-sign client. Requires @openkey/sdk >=0.13.0-beta.9; iframe is the default mode.
+   * OpenKey authorize-sign client. Requires @openkey/sdk >=0.13.0-beta.9; popup is the default mode.
    *
    * `expiryChangeable: true` asks OpenKey to let the user change the session expiry in the approval. The SDK then
    * accepts the changed expiry and builds the session with the SIGNED value. It is a pass-through: `@openkey/sdk`
@@ -1558,7 +1558,7 @@ export class TinyCloudWeb {
    */
   private async signInWithOpenKeyAfterAccountSetup(node: TinyCloudNode): Promise<SignInResult | void> {
     const openkey = this.config.openkey!;
-    const mode = openkey.mode ?? "iframe";
+    const mode = openkey.mode ?? "popup";
     try {
       return await node.signInWithOpenKey(wireOpenKeyAuthorize(openkey.client, { mode }), this.openKeySignInOptions());
     } catch (error) {
@@ -1578,7 +1578,7 @@ export class TinyCloudWeb {
       pending?: PreparedOpenKeyAuthorization;
       node?: TinyCloudNode;
     } = {};
-    const openKeyMode = this.config.openkey.mode ?? "iframe";
+    const openKeyMode = this.config.openkey.mode ?? "popup";
     if (!options && !this.preparedSignIn && openKeyMode !== "redirect" &&
         client.beginTinyCloudSignIn && client.supportsTinyCloudSignIn) {
       refuseCaveated(this._capabilityRequest?.manifests ?? this._manifest);
@@ -1625,7 +1625,7 @@ export class TinyCloudWeb {
     if (this.config.openkey && options) {
       throw new Error("OpenKey sign-in does not accept wallet SIWE overrides");
     }
-    if (continuation?.handle && !await this.config.openkey!.client.supportsTinyCloudSignIn!({ mode: this.config.openkey!.mode ?? "iframe" })) {
+    if (continuation?.handle && !await this.config.openkey!.client.supportsTinyCloudSignIn!({ mode: this.config.openkey!.mode ?? "popup" })) {
       await continuation.handle.cancel();
       continuation.handle = undefined;
     }
@@ -1703,10 +1703,10 @@ export class TinyCloudWeb {
         } else if (pending) {
           result = await node.signInWithPreparedOpenKey(
             pending.request,
-            wireOpenKeyAuthorize(this.config.openkey!.client, { mode: this.config.openkey!.mode ?? "iframe" }),
+            wireOpenKeyAuthorize(this.config.openkey!.client, { mode: this.config.openkey!.mode ?? "popup" }),
           );
         } else if (this.config.openkey) {
-          const authorize = wireOpenKeyAuthorize(this.config.openkey.client, { mode: this.config.openkey.mode ?? "iframe" });
+          const authorize = wireOpenKeyAuthorize(this.config.openkey.client, { mode: this.config.openkey.mode ?? "popup" });
           let approvalAsked = false;
           try {
             result = await node.signInWithOpenKey((request) => {
@@ -1911,7 +1911,7 @@ export class TinyCloudWeb {
           if (openkeyMessageClient && typeof openkeyMessageClient.signMessage === "function") {
             const account = node.address;
             if (!account) return undefined;
-            const mode = openkey?.mode ?? "iframe";
+            const mode = openkey?.mode ?? "popup";
             const keyId = await resolveOpenKeySigningKey(openkeyMessageClient, account, mode, assertCurrent);
             return {
               subject,
@@ -2540,7 +2540,7 @@ export class TinyCloudWeb {
     if (node === undefined || account === undefined) return undefined;
     const session = node.session;
     const signOuts = this.signOutCount;
-    const mode = openkey.mode ?? "iframe";
+    const mode = openkey.mode ?? "popup";
     // The connect and sign dialogs can outlive the session they were opened for: the same node, account and session object.
     const assertCurrent = (): void => {
       if (this.signOutCount !== signOuts || this.signOutInFlight > 0 || this._node !== node || node.address !== account || node.session !== session) {

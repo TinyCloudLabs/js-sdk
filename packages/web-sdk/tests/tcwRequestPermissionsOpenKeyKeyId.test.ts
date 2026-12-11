@@ -154,7 +154,7 @@ describe("the OpenKey client is already connected: its keyId rides on the sign r
 
     expect(connect).not.toHaveBeenCalled();
     expect(sign).toHaveBeenCalledTimes(1);
-    expect(sign).toHaveBeenCalledWith(expect.objectContaining({ message: SIWE, keyId: "key-1" }), { mode: "iframe" });
+    expect(sign).toHaveBeenCalledWith(expect.objectContaining({ message: SIWE, keyId: "key-1" }), { mode: "popup" });
     expect(stub.signatures).toEqual(["0xreal"]);
   });
 
@@ -180,13 +180,13 @@ describe("the OpenKey client is already connected: its keyId rides on the sign r
   });
 });
 
-describe("popup mode, the OpenKey client is not connected: connect, then OPENKEY_CONNECTED_RETRY; the second click signs in one popup", () => {
+describe("default (popup) and popup mode, the OpenKey client is not connected: connect, then OPENKEY_CONNECTED_RETRY; the second click signs in one popup", () => {
   // The user needs longer in the connect popup than the click's user activation lasts, so a sign popup right after it is blocked by the browser.
   // Chromium proof: e2e/openkey-runtime-grant.pw.ts.
   test("restored page, lastAuth null: the first Allow connects and rejects with OPENKEY_CONNECTED_RETRY, signing nothing; the second signs with the connected keyId", async () => {
     const stub = stubNode();
     const fake = fakeClient({ lastAuth: null });
-    const tcw = restored(stub, { openkey: { client: fake.client, mode: "popup" } });
+    const tcw = restored(stub, { openkey: { client: fake.client } });
 
     await expect(tcw.requestPermissions([ENTRY])).rejects.toMatchObject({ name: "OpenKeySigningKeyError", code: "OPENKEY_CONNECTED_RETRY" });
 
@@ -261,20 +261,19 @@ describe("popup mode, the OpenKey client is not connected: connect, then OPENKEY
   });
 });
 
-describe("default (iframe), iframe and redirect mode, the OpenKey client is not connected: connect, then sign in one go", () => {
+describe("iframe and redirect mode, the OpenKey client is not connected: connect, then sign in one go", () => {
   test("restored page, lastAuth null: connect() runs before signMessage, in the same mode, and its keyId is the one signed with", async () => {
-    for (const mode of [undefined, "iframe", "redirect"] as const) {
-      const expectedMode = mode ?? "iframe";
+    for (const mode of ["iframe", "redirect"] as const) {
       const stub = stubNode();
       const fake = fakeClient({ lastAuth: null });
-      const tcw = restored(stub, { openkey: { client: fake.client, ...(mode ? { mode } : {}) } });
+      const tcw = restored(stub, { openkey: { client: fake.client, mode } });
 
       const result = await tcw.requestPermissions([ENTRY]);
 
       expect([mode, result.approved]).toEqual([mode, true]);
       expect([mode, fake.calls.map((call) => call.fn)]).toEqual([mode, ["connect", "signMessage"]]);
-      expect(fake.calls[0]!.args).toEqual([{ mode: expectedMode }]);
-      expect(fake.calls[1]!.args).toEqual([{ message: SIWE, keyId: "key-1" }, { mode: expectedMode }]);
+      expect(fake.calls[0]!.args).toEqual([{ mode }]);
+      expect(fake.calls[1]!.args).toEqual([{ message: SIWE, keyId: "key-1" }, { mode }]);
       expect(stub.signatures).toEqual(["0xopenkey"]);
       expect(stub.granted).toEqual([[ENTRY]]);
     }
