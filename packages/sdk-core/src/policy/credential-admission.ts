@@ -162,10 +162,13 @@ function nonEmpty(value: unknown, label: string): string {
   return value;
 }
 
-/** Loopback hosts a local Node may serve plain HTTP on (the credential never leaves the machine). */
+/** Loopback hosts a local Node may serve plain HTTP on when explicitly opted in. */
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
-function policyNodeOrigin(value: string): string {
+function policyNodeOrigin(
+  value: string,
+  options?: { readonly allowInsecureLocalhost?: boolean },
+): string {
   let url: URL;
   try {
     url = new URL(value);
@@ -174,7 +177,11 @@ function policyNodeOrigin(value: string): string {
   }
   if (
     (url.protocol !== "https:" &&
-      !(url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname))) ||
+      !(
+        options?.allowInsecureLocalhost === true &&
+        url.protocol === "http:" &&
+        LOOPBACK_HOSTS.has(url.hostname)
+      )) ||
     url.username !== "" ||
     url.password !== "" ||
     url.pathname !== "/" ||
@@ -612,8 +619,8 @@ export async function buildPolicyCredentialPresentationV3(
   const holderDid = presentationHolderDid(requirement, input.credential, input.recipientDid);
   if (
     orgFamily &&
-    (!sameAccountPrincipal(input.credential.holderDid, credentialSpaceOwnerDid) ||
-      !sameAccountPrincipal(input.credential.subjectDid, credentialSpaceOwnerDid))
+    (!sameAccountPrincipal(input.credential.holderDid, credentialSpaceOwnerDid, "1") ||
+      !sameAccountPrincipal(input.credential.subjectDid, credentialSpaceOwnerDid, "1"))
   ) {
     throw new Error("org-membership credential does not name the account");
   }
@@ -692,6 +699,8 @@ export interface AdmitPolicyCredentialV3Input
   readonly credentialSpaceId: string;
   /** See {@link AdmitPolicyCredentialV4Input.requestedExpiresAt}. */
   readonly requestedExpiresAt?: string | null;
+  /** Opt in to plain `http:` on loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) for local tests. */
+  readonly allowInsecureLocalhost?: boolean;
   readonly fetch?: typeof fetch;
   readonly signal?: AbortSignal;
 }
@@ -710,7 +719,9 @@ export async function admitPolicyCredentialV3(
   input: AdmitPolicyCredentialV3Input,
 ): Promise<PolicyCredentialAdmissionV3> {
   const policy = validateUnifiedPolicyV2(input.policy, input.policyCid);
-  const nodeOrigin = policyNodeOrigin(input.nodeOrigin);
+  const nodeOrigin = policyNodeOrigin(input.nodeOrigin, {
+    allowInsecureLocalhost: input.allowInsecureLocalhost,
+  });
   const accountAuthorizationCid = nonEmpty(
     input.accountAuthorizationCid,
     "account authorization CID",
@@ -802,6 +813,8 @@ export interface AdmitPolicyCredentialV4Input
    * legacy 60-second session.
    */
   readonly requestedExpiresAt?: string | null;
+  /** Opt in to plain `http:` on loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) for local tests. */
+  readonly allowInsecureLocalhost?: boolean;
   readonly fetch?: typeof fetch;
   readonly signal?: AbortSignal;
 }
@@ -832,7 +845,9 @@ export async function admitPolicyCredentialV4(
   if (isOrgMembershipRequirement(validateCredentialRequirement(input.requirement))) {
     throw new Error("credential-profile-requires-account: org-membership credentials are admitted only with an account (presentation v3)");
   }
-  const nodeOrigin = policyNodeOrigin(input.nodeOrigin);
+  const nodeOrigin = policyNodeOrigin(input.nodeOrigin, {
+    allowInsecureLocalhost: input.allowInsecureLocalhost,
+  });
   const fetchFn = input.fetch ?? globalThis.fetch.bind(globalThis);
   const challenge = await requestPolicyChallengeV3({
     nodeOrigin,

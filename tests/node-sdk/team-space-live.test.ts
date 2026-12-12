@@ -27,6 +27,14 @@ import { checkServerHealth, SERVER_URL } from "./setup";
 setDefaultTimeout(120_000);
 
 const ISSUER_FILE = process.env.TC_TEST_ORG_ISSUER ?? "/tmp/naomi-teamspace-e2e/org-issuer.json";
+const ALLOW_INSECURE_LOCALHOST = (() => {
+  try {
+    const url = new URL(SERVER_URL);
+    return url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  } catch {
+    return false;
+  }
+})();
 const issuerFile = existsSync(ISSUER_FILE) ? (JSON.parse(readFileSync(ISSUER_FILE, "utf8")) as { seed: string; did: string; kid: string }) : undefined;
 const PAID = Buffer.from(sha256(new TextEncoder().encode("team-space-live/paid"))).toString("base64url");
 const FREE = Buffer.from(sha256(new TextEncoder().encode("team-space-live/free"))).toString("base64url");
@@ -190,8 +198,8 @@ describe.skipIf(issuerFile === undefined)("team space (live)", () => {
     const handle = JSON.parse(JSON.stringify(teamSpace)) as TeamSpace;
     alice = await signedIn();
     bob = await signedIn();
-    aliceIn = await alice.joinTeamSpace({ teamSpace: handle, credential: await orgCredential({ seed, issuerDid: issuer.did, kid: issuer.kid, accountDid: alice.did, claims: { role: "member", membershipType: "staff" } }) });
-    bobIn = await bob.joinTeamSpace({ teamSpace: handle, credential: await orgCredential({ seed, issuerDid: issuer.did, kid: issuer.kid, accountDid: bob.did, claims: { role: "admin", membershipType: "staff" } }) });
+    aliceIn = await alice.joinTeamSpace({ teamSpace: handle, allowInsecureLocalhost: ALLOW_INSECURE_LOCALHOST, credential: await orgCredential({ seed, issuerDid: issuer.did, kid: issuer.kid, accountDid: alice.did, claims: { role: "member", membershipType: "staff" } }) });
+    bobIn = await bob.joinTeamSpace({ teamSpace: handle, allowInsecureLocalhost: ALLOW_INSECURE_LOCALHOST, credential: await orgCredential({ seed, issuerDid: issuer.did, kid: issuer.kid, accountDid: bob.did, claims: { role: "admin", membershipType: "staff" } }) });
     expect(aliceIn.writerFolder).toMatch(/^shared\/0x[0-9a-fA-F]{40}$/);
     expect(aliceIn.writerFolder).not.toBe(bobIn.writerFolder);
 
@@ -229,10 +237,10 @@ describe.skipIf(issuerFile === undefined)("team space (live)", () => {
     const carol = await signedIn();
     // Signed by a key the Node does not pin for the org.
     const unpinned = await orgCredential({ seed: ed25519.utils.randomPrivateKey(), issuerDid: issuer.did, kid: issuer.kid, accountDid: carol.did, claims: { role: "member" } });
-    const unpinnedRefusal = await refusal(() => carol.joinTeamSpace({ teamSpace: handle, credential: unpinned }));
+    const unpinnedRefusal = await refusal(() => carol.joinTeamSpace({ teamSpace: handle, allowInsecureLocalhost: ALLOW_INSECURE_LOCALHOST, credential: unpinned }));
     expect(unpinnedRefusal).toContain("credential-signature-invalid");
     // A real member's credential presented by another account.
     const borrowed = await orgCredential({ seed, issuerDid: issuer.did, kid: issuer.kid, accountDid: alice.did, claims: { role: "member" } });
-    expect(await refusal(() => carol.joinTeamSpace({ teamSpace: handle, credential: borrowed }))).not.toBe("admitted");
+    expect(await refusal(() => carol.joinTeamSpace({ teamSpace: handle, allowInsecureLocalhost: ALLOW_INSECURE_LOCALHOST, credential: borrowed }))).not.toBe("admitted");
   });
 });

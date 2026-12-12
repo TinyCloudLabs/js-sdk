@@ -86,7 +86,13 @@ describe("org-membership requirement", () => {
     expect(credentialMatchesRequirement(requirement, { ...candidate, descriptorDigest: FREE }, ACCOUNT, now)).toBe(false);
     expect(credentialMatchesRequirement(requirement, { ...candidate, claims: { role: "admin" } }, ACCOUNT, now)).toBe(false);
     expect(credentialMatchesRequirement(requirement, candidate, "did:pkh:eip155:10:" + ADDRESS, now)).toBe(false);
+    // Org-membership requirements require chain 1 even when both DIDs name another chain.
+    expect(credentialMatchesRequirement(requirement, { ...candidate, holderDid: `did:pkh:eip155:10:${ADDRESS}` }, `did:pkh:eip155:10:${ADDRESS}`, now)).toBe(false);
     expect(sameAccountPrincipal(ACCOUNT, `did:pkh:eip155:1:${ADDRESS}`)).toBe(true);
+    // Mixed-case addresses must carry a valid EIP-55 checksum.
+    const flipped = ADDRESS.slice(0, -1) + (ADDRESS.endsWith("d") ? "D" : "d");
+    expect(sameAccountPrincipal(ACCOUNT, `did:pkh:eip155:1:${flipped}`)).toBe(false);
+    expect(credentialMatchesRequirement(requirement, { ...candidate, holderDid: `did:pkh:eip155:1:${flipped}` }, ACCOUNT, now)).toBe(false);
   });
 });
 
@@ -206,7 +212,7 @@ describe("team space", () => {
       spaceId: SPACE,
       sharedResource: `${SPACE}/kv/shared`,
       encryptionNetwork: NETWORK,
-      keyEnvelopePath: "shared/team-space.key.json",
+      keyEnvelopePath: `shared/${TEAM}/team-space.key.json`,
       policy: signed.policy,
       policyCid: signed.policyCid,
       policyRootCid: "bafyroot",
@@ -219,6 +225,8 @@ describe("team space", () => {
     };
     expect(validateTeamSpace(JSON.parse(JSON.stringify(handle))).policyCid).toBe(signed.policyCid);
     expect(() => validateTeamSpace({ ...handle, teamSpaceId: "11111111-1111-4111-8111-111111111111" })).toThrow("not bound");
+    expect(() => validateTeamSpace({ ...handle, encryptionNetwork: "urn:tinycloud:encryption:did:pkh:eip155:1:0x1111111111111111111111111111111111111111:default" })).toThrow("not bound");
+    expect(() => validateTeamSpace({ ...handle, requirement: createXAccountCredentialRequirement({ xAccountId: "1" }) })).toThrow("org-membership");
 
     // Org-membership credentials are admitted only with an account: presentation v4 is refused.
     const v4 = {

@@ -1,4 +1,5 @@
 import { canonicalDigest } from "./digest";
+import { getAddress } from "../evm";
 import { isCanonicalEmailDomain } from "./email-domain";
 import { CredentialError } from "./errors";
 import type { CredentialFlowDescriptor, CredentialRequirement, CredentialRequirementAdmittedRow, StoredCredentialRecord, VerifiedCredential } from "./types";
@@ -181,18 +182,41 @@ export function descriptorSatisfiesRequirement(descriptor: CredentialFlowDescrip
 
 type MatchCandidate = Pick<StoredCredentialRecord | VerifiedCredential, "profile" | "credentialType" | "claims" | "holderDid" | "expiresAt" | "issuedAt"> & { readonly descriptorDigest?: string };
 
-/** `did:pkh:eip155:<chain>:0x<address>` principals compare by chain and case-insensitive address. */
-export function sameAccountPrincipal(left: string, right: string): boolean {
-  const parse = (did: string) => /^did:pkh:eip155:([1-9][0-9]*):(0x[0-9a-fA-F]{40})$/.exec(did);
-  const a = parse(left);
-  const b = parse(right);
-  return a !== null && b !== null && a[1] === b[1] && a[2]!.toLowerCase() === b[2]!.toLowerCase();
+function parseEip155Principal(did: string): { readonly chain: string; readonly address: string } | undefined {
+  const match = /^did:pkh:eip155:([1-9][0-9]*):(0x[0-9a-fA-F]{40})$/.exec(did);
+  if (match === null) return undefined;
+  const raw = match[2]!;
+  const hex = raw.slice(2);
+  const mixed = /[A-F]/.test(hex) && /[a-f]/.test(hex);
+  const checksummed = getAddress(raw);
+  if (mixed && checksummed !== raw) return undefined;
+  return { chain: match[1]!, address: checksummed };
+}
+
+/**
+ * `did:pkh:eip155:<chain>:0x<address>` principals compare by chain and address;
+ * mixed-case addresses must carry a valid EIP-55 checksum.
+ */
+export function sameAccountPrincipal(left: string, right: string, requiredChain?: string): boolean {
+  const a = parseEip155Principal(left);
+  const b = parseEip155Principal(right);
+  return (
+    a !== undefined &&
+    b !== undefined &&
+    a.chain === b.chain &&
+    (requiredChain === undefined || a.chain === requiredChain) &&
+    a.address === b.address
+  );
 }
 
 function matches(requirement: CredentialRequirement, candidate: MatchCandidate, holderDid: string, now: Date): boolean {
   if (requirement.admittedRows !== undefined) {
     const row = admittedRowForProfile(requirement, candidate.profile);
-    if (row === undefined || candidate.descriptorDigest !== row.descriptorDigest || !sameAccountPrincipal(candidate.holderDid, holderDid)) return false;
+    if (
+      row === undefined ||
+      candidate.descriptorDigest !== row.descriptorDigest ||
+      !sameAccountPrincipal(candidate.holderDid, holderDid, isOrgMembershipRequirement(requirement) ? "1" : undefined)
+    ) return false;
   } else if (candidate.holderDid !== holderDid || candidate.profile.id !== requirement.profile.id || candidate.profile.version !== requirement.profile.version) return false;
   if (candidate.credentialType.id !== requirement.credentialType.id || candidate.credentialType.version !== requirement.credentialType.version) return false;
   if (new Date(candidate.expiresAt).getTime() <= now.getTime()) return false;

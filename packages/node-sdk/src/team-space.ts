@@ -33,7 +33,6 @@ import type { UnifiedOwnerRootInput, UnifiedOwnerRootReceipt } from "./TinyCloud
 
 /** A policy root lasts at most 31 days; grants default to 30. */
 const DEFAULT_GRANT_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
-const TEAM_SPACE_KEY_ENVELOPE = "shared/team-space.key.json";
 
 export interface GrantCredentialAccessInput {
   /** Who is admitted: any credential requirement (e.g. `createOrgMembershipRequirement`). */
@@ -77,6 +76,8 @@ export interface JoinTeamSpaceInput {
   readonly writeKey?: string;
   /** See `admitPolicyCredentialV3`. Default: the policy's expiry. */
   readonly requestedExpiresAt?: string | null;
+  /** Opt in to plain `http:` on loopback hosts for local tests. */
+  readonly allowInsecureLocalhost?: boolean;
   readonly fetch?: typeof fetch;
   readonly signal?: AbortSignal;
 }
@@ -194,9 +195,10 @@ export async function createTeamSpace(host: TeamSpaceHost, input: CreateTeamSpac
   // The team-space key: a named key `share/<teamSpaceId>` on the owner's default network. Its envelope is
   // stored in the space so members open it with the decrypt grant; the policy records its wrapped-key digest.
   const plan = planPathBoundShare({ shareId: teamSpaceId, encryptionNetwork: host.getDefaultEncryptionNetworkId() });
+  const keyEnvelopePath = `shared/${teamSpaceId}/team-space.key.json`;
   const manifest = new TextEncoder().encode(JSON.stringify({ teamSpaceId, spaceId }));
   const encrypted = await encryptAddressedShareContent({ plan, keys: host.keys, plaintext: manifest, metadata: { contentType: "application/json" } });
-  const stored = await host.kvForSpace(spaceId).put(TEAM_SPACE_KEY_ENVELOPE, encrypted.storedBytes, { contentType: "application/vnd.tinycloud.encrypted-envelope+json" });
+  const stored = await host.kvForSpace(spaceId).put(keyEnvelopePath, encrypted.storedBytes, { contentType: "application/vnd.tinycloud.encrypted-envelope+json" });
   if (!stored.ok) throw new Error(`team space key could not be stored: ${String((stored.error as { message?: unknown }).message ?? "unknown error")}`);
   const contentSource: UnifiedContentSource = {
     shareId: teamSpaceId,
@@ -221,7 +223,7 @@ export async function createTeamSpace(host: TeamSpaceHost, input: CreateTeamSpac
     spaceId,
     sharedResource,
     encryptionNetwork: plan.encryptionNetwork,
-    keyEnvelopePath: TEAM_SPACE_KEY_ENVELOPE,
+    keyEnvelopePath,
   });
 }
 
@@ -260,6 +262,7 @@ export async function joinTeamSpace(
     credentialSpaceId,
     requestedCapabilities,
     ...(input.requestedExpiresAt === undefined ? {} : { requestedExpiresAt: input.requestedExpiresAt }),
+    ...(input.allowInsecureLocalhost === true ? { allowInsecureLocalhost: true } : {}),
     sign: (digest) => host.signSessionBytes(digest),
     ...(input.fetch === undefined ? {} : { fetch: input.fetch }),
     ...(input.signal === undefined ? {} : { signal: input.signal }),
@@ -308,7 +311,15 @@ function membershipKv(input: {
   const invoke: InvokeFunction = (_session, service, path, action, facts) => {
     const serviceName = service.replace(/^tinycloud\./, "");
     if (serviceName !== "kv") throw new Error(`team space session does not grant ${service}`);
-    const cleanPath = path.replace(/^\/+/, "").replace(/\/+$/, "");
+    const cleanPath = path.replace(/^\/?/, "").replace(/\/?$/, "");
+    const segments = cleanPath.split("/");
+    if (
+      segments.some((segment) => segment.length === 0 || segment === "." || segment === "..") ||
+      // eslint-disable-next-line no-control-regex
+      /[%\\\u0000-\u001f\u007f-\u009f]/.test(cleanPath)
+    ) {
+      throw new Error(`team space path is invalid: ${cleanPath}`);
+    }
     const authority = Object.entries(session.att).find(([resource, abilities]) => {
       const marker = resource.indexOf("/kv/");
       if (marker < 1 || resource.slice(0, marker) !== input.spaceId || !(action in abilities)) return false;

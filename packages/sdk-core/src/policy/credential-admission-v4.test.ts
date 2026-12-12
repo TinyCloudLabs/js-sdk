@@ -232,26 +232,48 @@ describe("TC-500 policy presentation v4", () => {
         expect(authorizationVerdictOf(error)).toBe(verdict);
       }
     }
-    // A local Node may serve plain HTTP on loopback; any other origin must be HTTPS.
-    for (const [nodeOrigin, reached] of [
-      ["http://127.0.0.1:9000", true],
-      ["http://localhost:8000", true],
-      ["http://node.example", false],
+    // Plain HTTP on loopback requires explicit opt-in (`allowInsecureLocalhost: true`);
+    // any non-loopback HTTP origin is always refused.
+    for (const [nodeOrigin, allowInsecureLocalhost, reached] of [
+      ["http://127.0.0.1:9000", undefined, false],
+      ["http://localhost:8000", undefined, false],
+      ["http://[::1]:8000", undefined, false],
+      ["http://127.0.0.1:9000", true, true],
+      ["http://localhost:8000", true, true],
+      ["http://[::1]:8000", true, true],
+      ["http://node.example", true, false],
     ] as const) {
-      const routes: string[] = [];
-      const fetch = (async (input: string | URL) => {
-        routes.push(String(input));
-        return new Response("Forbidden", { status: 403 });
-      }) as typeof globalThis.fetch;
-      const error: unknown = await admitPolicyCredentialV3({
-        ...base, nodeOrigin, fetch, accountAuthorizationCid: "bafy-account", credentialSpaceId: "credentials",
-        credentialSpaceOwnerDid: holderDid,
-      }).catch((failure: unknown) => failure);
-      expect(error).toBeInstanceOf(Error);
-      if (reached) expect(routes[0]?.startsWith(`${nodeOrigin}/`)).toBe(true);
-      else {
-        expect(routes).toHaveLength(0);
-        expect((error as Error).message).toBe("policy node origin is invalid");
+      for (const version of [3, 4] as const) {
+        const routes: string[] = [];
+        const fetch = (async (input: string | URL) => {
+          routes.push(String(input));
+          return new Response("Forbidden", { status: 403 });
+        }) as typeof globalThis.fetch;
+        const result = version === 3
+          ? admitPolicyCredentialV3({
+            ...base,
+            nodeOrigin,
+            ...(allowInsecureLocalhost === undefined ? {} : { allowInsecureLocalhost }),
+            fetch,
+            accountAuthorizationCid: "bafy-account",
+            credentialSpaceId: "credentials",
+            credentialSpaceOwnerDid: holderDid,
+          })
+          : admitPolicyCredentialV4({
+            ...base,
+            nodeOrigin,
+            ...(allowInsecureLocalhost === undefined ? {} : { allowInsecureLocalhost }),
+            fetch,
+            expectedNodeAudience: "did:key:zNode",
+            expectedEnforcerDid: "did:key:zEnforcer",
+          });
+        const error: unknown = await result.catch((failure: unknown) => failure);
+        expect(error).toBeInstanceOf(Error);
+        if (reached) expect(routes[0]?.startsWith(`${nodeOrigin}/`)).toBe(true);
+        else {
+          expect(routes).toHaveLength(0);
+          expect((error as Error).message).toBe("policy node origin is invalid");
+        }
       }
     }
   });

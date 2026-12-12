@@ -236,8 +236,16 @@ export function validateTeamSpace(value: unknown): TeamSpace {
   const requirement = validateCredentialRequirement(item.requirement);
   const strings = ["teamSpaceId", "spaceId", "sharedResource", "encryptionNetwork", "keyEnvelopePath", "policyCid", "policyRootCid", "enforcementRootCid", "nodeOrigin", "nodeAudience", "enforcerDid", "expiresAt"] as const;
   for (const key of strings) if (typeof item[key] !== "string" || (item[key] as string).length === 0) throw new Error(`team space ${key} is invalid`);
-  if (item.sharedResource !== teamSpaceSharedResource(item.spaceId as string) || policy.contentSource.kvResource !== item.sharedResource || policy.contentSource.shareId !== item.teamSpaceId) {
+  if (
+    item.sharedResource !== teamSpaceSharedResource(item.spaceId as string) ||
+    policy.contentSource.kvResource !== item.sharedResource ||
+    policy.contentSource.shareId !== item.teamSpaceId ||
+    policy.contentSource.encryptionNetwork !== item.encryptionNetwork
+  ) {
     throw new Error("team space is not bound to its policy");
+  }
+  if (!isOrgMembershipRequirement(requirement)) {
+    throw new Error("team space requires an org-membership requirement");
   }
   return Object.freeze({
     ...(Object.fromEntries(strings.map((key) => [key, item[key]])) as Record<(typeof strings)[number], string>),

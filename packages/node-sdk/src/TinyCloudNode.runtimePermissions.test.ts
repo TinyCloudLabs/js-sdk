@@ -1,17 +1,29 @@
 import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { ed25519 } from "@noble/curves/ed25519";
+import { sha256 } from "@noble/hashes/sha256";
 import { base58btc } from "multiformats/bases/base58";
 
 import {
   authorizationVerdictOf,
+  canonicalDigest,
   CaveatedDelegationUnsupportedError,
+  compactAttenuationForPolicyCapabilities,
+  createOrgMembershipRequirement,
+  encodeBase64Url,
   ErrorCodes,
   canonicalHashHex,
   hexEncode,
   encryptionBase64Decode,
   encryptionBase64Encode,
   encryptionUtf8Encode,
+  jcsCanonicalize,
+  POLICY_SESSION_UCAN_V1_PROFILE,
+  policyCredentialCommitment,
+  signCompactUcanAuthorization,
+  signUnifiedPolicyV2,
+  teamSpaceCapabilityCeiling,
+  teamSpaceMemberCapabilities,
   type DecryptRequestBody,
   type DecryptResponseBody,
   type EncryptionCrypto,
@@ -19,11 +31,13 @@ import {
   type IWasmBindings,
   type NetworkDescriptor,
   type PermissionEntry,
+  type VerifiedCredential,
   ServiceContext,
   PermissionNotInManifestError,
 } from "@tinycloud/sdk-core";
 import { NodeWasmBindings } from "./NodeWasmBindings";
 import { PrivateKeySigner } from "./signers/PrivateKeySigner";
+import { createTeamSpace, joinTeamSpace, type TeamSpaceHost } from "./team-space";
 import { TinyCloudNode } from "./TinyCloudNode";
 import { DEFAULT_DELEGATION_EXPIRY_MS } from "./delegateToHelpers";
 import { startUnregisteredLocationRegistry, type UnregisteredLocationRegistry } from "./test-support/unregistered-location-registry";
@@ -3515,5 +3529,299 @@ describe("TinyCloudNode prefix-selector grants", () => {
     // Without the prefix selector the same path is exact.
     const exact = { ...prefix, caveats: [{ ...prefix.caveats[0], kind: "exact" }] };
     expect(covers(exact, request(`${folder}/hello.txt`))).toBe(false);
+  });
+});
+
+describe("team space key envelope namespacing and membershipKv path validation", () => {
+  const OWNER_ADDR = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
+  const OWNER_DID = `did:pkh:eip155:1:${OWNER_ADDR}`;
+  const SPACE_ID = `tinycloud:pkh:eip155:1:${OWNER_ADDR}:team`;
+  const NETWORK_ID = `urn:tinycloud:encryption:${OWNER_DID}:default`;
+  const ISSUER_DID = `did:web:o${"a".repeat(26)}.orgs.credentials.org`;
+  const PAID = "A".repeat(43);
+  const FREE = "B".repeat(43);
+
+  test("createTeamSpace namespaces key envelopes per teamSpaceId without overwriting", async () => {
+    const ownerSeed = new Uint8Array(32).fill(41);
+    const holderDid = `did:key:${base58btc.encode(Uint8Array.from([0xed, 0x01, ...ed25519.getPublicKey(ownerSeed)]))}`;
+    const stored = new Map<string, Uint8Array>();
+    let rootIndex = 0;
+
+    const host: TeamSpaceHost = {
+      did: OWNER_DID,
+      address: OWNER_ADDR,
+      credentialHolderDid: holderDid,
+      restorableSession: { delegationCid: "bafy-account", chainId: 1 },
+      keys: {
+        encrypt: async (path: string, plaintext: Uint8Array, options: { networkId: string }) => {
+          const wrapped = Buffer.from(`wrapped-${path}`).toString("base64");
+          const wrappedHash = Buffer.from(
+            sha256(new TextEncoder().encode(JSON.stringify(wrapped))),
+          ).toString("hex");
+          const bytes = new Uint8Array(Math.max(32, plaintext.byteLength));
+          bytes.set(plaintext.subarray(0, bytes.length));
+          return {
+            v: 2,
+            alg: "x25519-aes256gcm/v1",
+            networkId: options.networkId,
+            keyPath: path,
+            keyVersion: 1,
+            encryptedSymmetricKey: wrapped,
+            encryptedSymmetricKeyHash: wrappedHash,
+            ciphertext: Buffer.from(bytes).toString("base64"),
+          } as never;
+        },
+      } as never,
+      activeNodeIdentity: async () => ({ origin: "https://node.example", nodeDid: "did:key:z6Mknode" }),
+      createUnifiedOwnerRoot: async () => {
+        rootIndex += 1;
+        return {
+          cid: `bafy-root-${rootIndex}`,
+          delegationHeader: { Authorization: `Bearer root-${rootIndex}` },
+        } as never;
+      },
+      registerPolicy: async (params) => ({
+        policyCid: params.policyCid,
+        policyRootCid: params.policyRoot.cid,
+        enforcementRootCid: params.enforcementRoot.cid,
+      }),
+      signSessionBytes: async (digest) => ed25519.sign(digest, ownerSeed),
+      ensureOwnedSpaceHosted: async () => SPACE_ID,
+      credentialSpaceOwnerDid: () => OWNER_DID,
+      getDefaultEncryptionNetworkId: () => NETWORK_ID,
+      kvForSpace: () => ({
+        put: async (key: string, value: Uint8Array) => {
+          stored.set(key, value);
+          return { ok: true, data: {} } as never;
+        },
+      } as never),
+    };
+
+    const ts1 = await createTeamSpace(host, {
+      spaceId: SPACE_ID,
+      teamSpaceId: "team-space-alpha-01",
+      org: { issuerDid: ISSUER_DID, descriptorDigests: { paid: PAID, free: FREE } },
+    });
+    const ts2 = await createTeamSpace(host, {
+      spaceId: SPACE_ID,
+      teamSpaceId: "team-space-beta-002",
+      org: { issuerDid: ISSUER_DID, descriptorDigests: { paid: PAID, free: FREE } },
+    });
+
+    expect(ts1.keyEnvelopePath).toBe("shared/team-space-alpha-01/team-space.key.json");
+    expect(ts2.keyEnvelopePath).toBe("shared/team-space-beta-002/team-space.key.json");
+    expect([...stored.keys()].sort()).toEqual([
+      "shared/team-space-alpha-01/team-space.key.json",
+      "shared/team-space-beta-002/team-space.key.json",
+    ]);
+  });
+
+  test("membershipKv locally rejects unsafe path segments and chars before signing invocations", async () => {
+    const memberSeed = new Uint8Array(32).fill(42);
+    const nodeSeed = new Uint8Array(32).fill(43);
+    const memberDid = `did:key:${base58btc.encode(Uint8Array.from([0xed, 0x01, ...ed25519.getPublicKey(memberSeed)]))}`;
+    const nodeDid = `did:key:${base58btc.encode(Uint8Array.from([0xed, 0x01, ...ed25519.getPublicKey(nodeSeed)]))}`;
+    const ownerSeed = new Uint8Array(32).fill(44);
+    const ownerDid = `did:key:${base58btc.encode(Uint8Array.from([0xed, 0x01, ...ed25519.getPublicKey(ownerSeed)]))}`;
+
+    const requirement = createOrgMembershipRequirement({ descriptorDigests: { paid: PAID, free: FREE } });
+    const commitment = await policyCredentialCommitment({ requirement, issuerDid: ISSUER_DID });
+    const teamSpaceId = "team-space-alpha-01";
+    const sharedResource = `${SPACE_ID}/kv/shared`;
+    const createdAt = new Date(Date.now() - 60_000);
+    const expiresAt = new Date(Date.now() + 3_600_000);
+    const signedPolicy = await signUnifiedPolicyV2({
+      ownerDid,
+      createdAt,
+      expiresAt,
+      contentSource: {
+        shareId: teamSpaceId,
+        kvResource: sharedResource,
+        selector: "prefix",
+        encryptionNetwork: NETWORK_ID,
+        encryptionKeyPath: `share/${teamSpaceId}`,
+        encryptedSymmetricKeyDigestHex: "0".repeat(64),
+        keyVersion: 1,
+        mode: "mutable",
+      },
+      capabilityCeiling: teamSpaceCapabilityCeiling({
+        spaceId: SPACE_ID,
+        encryptionNetwork: NETWORK_ID,
+        teamSpaceId,
+      }),
+      credentialRequirement: commitment,
+      sign: async (digest) => ed25519.sign(digest, ownerSeed),
+    });
+
+    const teamSpace = {
+      teamSpaceId,
+      spaceId: SPACE_ID,
+      sharedResource,
+      encryptionNetwork: NETWORK_ID,
+      keyEnvelopePath: `shared/${teamSpaceId}/team-space.key.json`,
+      policy: signedPolicy.policy,
+      policyCid: signedPolicy.policyCid,
+      policyRootCid: "bafy-policy-root",
+      enforcementRootCid: "bafy-enforcement-root",
+      nodeOrigin: "https://node.example",
+      nodeAudience: nodeDid,
+      enforcerDid: nodeDid,
+      requirement,
+      expiresAt: signedPolicy.policy.expiresAt!,
+    };
+
+    const credJwt = "hdr.pay.sig";
+    const credential: VerifiedCredential = {
+      type: "OpenCredentialsIssuedCredential",
+      version: 1,
+      protocol: "tinycloud.credentials/acquisition/v1",
+      profile: { id: "tinycloud.org-membership/v1", version: 1 },
+      credentialType: { id: "opencredentials.org-membership/v1", version: 1 },
+      schema: "opencredentials.org-membership/v1",
+      format: "vc+sd-jwt",
+      issuerDid: ISSUER_DID,
+      issuerKid: `${ISSUER_DID}#org-1`,
+      subjectDid: OWNER_DID,
+      holderDid: OWNER_DID,
+      claims: {},
+      claimsDigest: await canonicalDigest({}),
+      descriptorDigest: PAID,
+      credentialId: "cred-1",
+      issuedAt: createdAt.toISOString().replace(/\.000Z$/, "Z"),
+      notBefore: createdAt.toISOString().replace(/\.000Z$/, "Z"),
+      expiresAt: expiresAt.toISOString().replace(/\.000Z$/, "Z"),
+      status: { method: "none", freshnessSeconds: 86400 },
+      credential: credJwt,
+      verifiedAt: createdAt.toISOString(),
+      credentialDigest: encodeBase64Url(sha256(new TextEncoder().encode(credJwt))),
+      statusCheckedAt: createdAt.toISOString(),
+    };
+
+    const memberCaps = teamSpaceMemberCapabilities({
+      spaceId: SPACE_ID,
+      accountDid: OWNER_DID,
+      encryptionNetwork: NETWORK_ID,
+      teamSpaceId,
+    });
+    const nowSec = Math.floor(Date.now() / 1000);
+    const sessionUcan = await signCompactUcanAuthorization({
+      issuerDid: nodeDid,
+      audienceDid: memberDid,
+      attenuation: compactAttenuationForPolicyCapabilities(memberCaps),
+      facts: [{
+        profile: POLICY_SESSION_UCAN_V1_PROFILE,
+        ownerDid,
+        policyId: signedPolicy.policy.policyId,
+        policyDigestHex: signedPolicy.policyDigestHex,
+        policyCid: signedPolicy.policyCid,
+        policyDelegationCid: teamSpace.policyRootCid,
+        enforcementDelegationCid: teamSpace.enforcementRootCid,
+        contentSourceDigestHex: signedPolicy.contentSourceDigestHex,
+        capabilityCeilingHashHex: signedPolicy.capabilityCeilingHashHex,
+        nativeProjectionHashHex: signedPolicy.nativeProjectionHashHex,
+        enforcerDid: nodeDid,
+        nodeAudience: nodeDid,
+        recipientDid: memberDid,
+        challengeId: "ch-1",
+        claimDigestHex: "1".repeat(64),
+        claimJti: "presentation:replay-key",
+        vpDigestHex: "2".repeat(64),
+        credentialEvidenceDigestHex: "3".repeat(64),
+        decisionContextDigestHex: "4".repeat(64),
+        issuanceAuditDigestHex: "5".repeat(64),
+        remainingRedelegationDepth: 8,
+      }],
+      proofs: [teamSpace.policyRootCid, teamSpace.enforcementRootCid],
+      notBefore: nowSec - 5,
+      expiresAt: nowSec + 55,
+      nonce: "nonce-1",
+      sign: async (bytes) => ed25519.sign(bytes, nodeSeed),
+    });
+
+    const wasm = new NodeWasmBindings();
+    const kvCalls: string[] = [];
+    const fetchMock = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/policy/v3/challenges")) {
+        return Response.json({
+          challengeId: "ch-1",
+          nonce: "nonce-1",
+          policyCid: signedPolicy.policyCid,
+          recipientDid: memberDid,
+          nodeAudience: nodeDid,
+          expiresAt: expiresAt.toISOString().replace(/\.000Z$/, "Z"),
+        });
+      }
+      if (url.endsWith("/policy/v3/delegations")) {
+        return Response.json({
+          admitted: true,
+          sessionCid: sessionUcan.cid,
+          authorization: sessionUcan.authorization,
+        });
+      }
+      kvCalls.push(url);
+      if (url.includes("/invoke")) {
+        return Response.json({ entries: [], hasMore: false });
+      }
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+
+    const installedDelegations: unknown[] = [];
+    const host = {
+      did: OWNER_DID,
+      address: OWNER_ADDR,
+      credentialHolderDid: memberDid,
+      sessionDid: memberDid,
+      restorableSession: { delegationCid: "bafy-account", chainId: 1 },
+      keys: {} as never,
+      activeNodeIdentity: async () => ({ origin: "https://node.example", nodeDid }),
+      createUnifiedOwnerRoot: async () => { throw new Error("unused"); },
+      registerPolicy: async () => { throw new Error("unused"); },
+      signSessionBytes: async (digest: Uint8Array) => ed25519.sign(digest, memberSeed),
+      ensureOwnedSpaceHosted: async () => `tinycloud:pkh:eip155:1:${OWNER_ADDR}:credentials`,
+      credentialSpaceOwnerDid: () => OWNER_DID,
+      getDefaultEncryptionNetworkId: () => NETWORK_ID,
+      kvForSpace: () => ({}) as never,
+      computeDelegationCid: () => sessionUcan.cid,
+      getRuntimePermissionDelegations: () => installedDelegations,
+      useRuntimeDelegation: async (delegation: unknown) => {
+        installedDelegations.push(delegation);
+      },
+    } as unknown as Parameters<typeof joinTeamSpace>[0];
+
+    const membership = await joinTeamSpace(
+      host,
+      { teamSpace, credential, fetch: fetchMock },
+      { sessionPrivateKey: memberSeed },
+    );
+
+    const beforeInvalid = kvCalls.length;
+    for (const bad of [
+      `${membership.writerFolder}/a//b`,
+      `${membership.writerFolder}//x`,
+      `${membership.writerFolder}/.`,
+      `${membership.writerFolder}/..`,
+      `${membership.writerFolder}/../other/x`,
+      `${membership.writerFolder}/a%2fb`,
+      `${membership.writerFolder}/a\\b`,
+      `${membership.writerFolder}/a\u0007b`,
+      `${membership.writerFolder}/a\nb`,
+      `${membership.writerFolder}/a\u007fb`,
+    ]) {
+      expect((await membership.kv.put(bad, "x")).ok).toBe(false);
+      expect((await membership.kv.get(bad)).ok).toBe(false);
+      expect((await membership.kv.delete(bad)).ok).toBe(false);
+    }
+    expect((await membership.kv.list({ prefix: "shared//nested" })).ok).toBe(false);
+    expect((await membership.kv.list({ prefix: "shared/.." })).ok).toBe(false);
+    expect((await membership.kv.put("", "x")).ok).toBe(false);
+    expect((await membership.kv.put("/", "x")).ok).toBe(false);
+    // None of the rejected paths should invoke fetch / sign a request.
+    expect(kvCalls.length).toBe(beforeInvalid);
+
+    // Valid trailing-slash list prefix and valid write succeed.
+    expect((await membership.kv.list({ prefix: "shared/" })).ok).toBe(true);
+    expect((await membership.kv.put(`${membership.writerFolder}/hello.txt`, "ok")).ok).toBe(true);
+    expect(kvCalls.length).toBe(beforeInvalid + 2);
   });
 });
