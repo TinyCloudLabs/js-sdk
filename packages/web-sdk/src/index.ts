@@ -48,12 +48,18 @@ export type {
   RegisterPolicyV3Input,
   RegisterPolicyV3Receipt,
 } from "@tinycloud/node-sdk/core";
-export type {
-  CreateOwnerDelegationParams,
-  OwnerDelegationPermission,
-  OwnerDelegationReceipt,
-  RegisterOwnerSharePolicyParams,
-  OwnerSharePolicyRegistrationReceipt,
+export {
+  NodeUnreachableError,
+  classifyNodeTransport,
+  deriveLocalLinkCandidatesFromRemoteUrl,
+  rankReachableDestinations,
+  type ActiveNodeInfo,
+  type NodeTransportKind,
+  type CreateOwnerDelegationParams,
+  type OwnerDelegationPermission,
+  type OwnerDelegationReceipt,
+  type RegisterOwnerSharePolicyParams,
+  type OwnerSharePolicyRegistrationReceipt,
 } from "@tinycloud/sdk-core";
 
 // Replica wiring: registration and the shared-core exports the optional replica

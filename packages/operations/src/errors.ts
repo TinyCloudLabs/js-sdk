@@ -121,6 +121,7 @@ const ROUTING_OPERATION_ERRORS: Readonly<Record<NonNullable<ReturnType<typeof ro
   registry_unavailable: { code: "REGISTRY_UNAVAILABLE", message: "Couldn't get your storage settings. Try again in a few minutes.", retryable: true },
   node_not_found: { code: "NODE_NOT_FOUND", message: "No storage server is set for this data.", retryable: false },
   node_registry_entry_exists: { code: "NODE_REGISTRY_ENTRY_EXISTS", message: "That storage server isn't in your storage settings, so it wasn't used.", retryable: false },
+  node_unreachable: { code: "NODE_UNREACHABLE", message: "Your storage server isn't reachable. Check that it's running and try again.", retryable: true },
 };
 
 function partialRoutingDetails(partial: PartialNodeWriteError) {
@@ -153,7 +154,7 @@ export function activationRoutingOperationError(error: unknown): OperationError 
   const details = partialRoutingDetails(error);
   // Retrying the same grant registration is safe: no operation data has been written.
   const unavailable = details.failed.length > 0 &&
-    details.failed.every(({ code }) => code === "NODE_NOT_RESPONDING");
+    details.failed.every(({ code }) => code === "NODE_NOT_RESPONDING" || code === "node_unreachable");
   const projected = ROUTING_OPERATION_ERRORS[unavailable ? "NODE_NOT_RESPONDING" : "PARTIAL_NODE_WRITE"];
   return operationError(projected.code,
     unavailable ? projected.message : "This permission wasn't saved on every server that needs it. Try again.", {

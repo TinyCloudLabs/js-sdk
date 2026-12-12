@@ -197,10 +197,13 @@ import {
   type RegistryVerdictCache,
   type RegistryFallbackReason,
   publishLocationRecord,
+  classifyNodeTransport,
+  type ActiveNodeInfo,
   type LocalNodeIdentityStore,
   type OnNodeNotFound,
   type RegistryPolicy,
   type RegistrySequenceStore,
+  type ResolveOwnerHostsOptions,
   principalDidEquals,
   parseNetworkId,
   resolveSecretPath,
@@ -980,6 +983,8 @@ export interface TinyCloudNodeConfig {
   expectedNodeDid?: string;
   /** Pin store for trust-on-first-use local node identity verification. Defaults to an in-memory store. */
   localNodeIdentityStore?: LocalNodeIdentityStore;
+  /** Optional on-chain location registry resolver (overrides off-chain registry when non-null). */
+  onChainResolver?: ResolveOwnerHostsOptions["onChainResolver"];
   /** Space prefix for this user's space. Optional - only needed for signIn() */
   prefix?: string;
   /** Domain for SIWE messages (default: derived from host) */
@@ -2453,6 +2458,7 @@ export class TinyCloudNode {
       localLinkName: config.localLinkName,
       expectedNodeDid: config.expectedNodeDid,
       localNodeIdentityStore: config.localNodeIdentityStore,
+      onChainResolver: config.onChainResolver,
       autoCreateSpace: config.autoCreateSpace,
       enablePublicSpace: config.enablePublicSpace ?? true,
       spaceCreationHandler: config.spaceCreationHandler,
@@ -2533,8 +2539,16 @@ export class TinyCloudNode {
       {
         resolveResource: (resource, access, dataRead, endToEnd) => this.routingDestinations(resource, access, undefined, dataRead, endToEnd),
         bindAudience: (authorization, nodeDid) => this.bindRoutedAudience(authorization, nodeDid, session, undefined, grants),
-        verifyDestination: (target) => nodeIdentities.verify(target, globalThis.fetch.bind(globalThis)),
-        retireDestination: (target) => nodeIdentities.evict(target),
+        verifyDestination: async (target) => {
+          const started = performance.now();
+          const info = await nodeIdentities.verify(target, globalThis.fetch.bind(globalThis));
+          this.auth?.recordVerifiedDestination?.(target, performance.now() - started);
+          return info;
+        },
+        retireDestination: (target) => {
+          nodeIdentities.evict(target);
+          this.auth?.evictVerifiedLanShortcut?.(target.url);
+        },
       },
     );
   }
@@ -2587,6 +2601,7 @@ export class TinyCloudNode {
       verdictCache: this.config.registryVerdictCache,
       dataRead,
       onRegistryFallback: this.config.onRegistryFallback,
+      onChainResolver: this.config.onChainResolver,
     });
     if (resolved.verdict.status === "unregistered") {
       // Restored config.host is a hint, never authority for a new registration.
@@ -2849,6 +2864,12 @@ export class TinyCloudNode {
   get hosts(): string[] {
     const authHosts = this.auth?.hosts ?? [];
     return authHosts.length > 0 ? authHosts : [this.config.host!];
+  }
+
+  get activeNodeInfo(): ActiveNodeInfo | null {
+    if (this.auth?.activeNodeInfo) return this.auth.activeNodeInfo;
+    const primary = this.hosts[0];
+    return primary ? { url: primary, transport: classifyNodeTransport(primary) } : null;
   }
 
   /** The registry-resolved Node endpoint and the identity returned by that exact Node. */

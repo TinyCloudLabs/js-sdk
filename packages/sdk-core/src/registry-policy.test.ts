@@ -15,6 +15,7 @@ import {
   DEFAULT_NEW_USER_HOST,
   NodeNotFoundError,
   NodeRegistryEntryExistsError,
+  NodeUnreachableError,
   RegistryUnavailableError,
   assertSpaceCreationAllowed,
   createInMemoryRegistrySequenceStore,
@@ -512,6 +513,134 @@ describe("assertSpaceCreationAllowed", () => {
         DEFAULT_TINYCLOUD_FALLBACK_HOST,
       ),
     ).toThrow(RegistryUnavailableError);
+  });
+});
+
+describe("onChainResolver and NodeUnreachableError", () => {
+  it("constructs NodeUnreachableError with plain copy, attemptedUrls, and hosts", () => {
+    const verdict: RegistryVerdict = {
+      status: "registered",
+      subject: SUBJECT,
+      source: "offchain",
+      sequence: 1,
+      hosts: [{ nodeDid: NODE_DIDS[0], urls: ["https://my.node.example"], source: "offchain" }],
+    };
+    const error = new NodeUnreachableError(
+      SUBJECT,
+      ["https://my.local.tinycloud.link:8443", "https://my.node.example"],
+      verdict,
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).toBe("NodeUnreachableError");
+    expect(error.code).toBe("node_unreachable");
+    expect(error.attemptedUrls).toEqual([
+      "https://my.local.tinycloud.link:8443",
+      "https://my.node.example",
+    ]);
+    expect(error.hosts).toEqual([
+      "https://my.local.tinycloud.link:8443",
+      "https://my.node.example",
+    ]);
+  });
+
+  it("prefers a valid signed record from onChainResolver over off-chain registry", async () => {
+    const chainPayload: LocationRecordV2Payload = {
+      version: 2,
+      subject: SUBJECT,
+      nodes: [{ did: NODE_DIDS[0]!, url: "https://chain.node.example" }],
+      spaces: [],
+      encryptionNode: NODE_DIDS[0]!,
+      updated_at: "2026-10-18T00:00:00.000Z",
+      sequence: 3,
+    };
+    const chainRecord = await signLocationRecordV2(chainPayload, {
+      type: "did:pkh",
+      signMessage: (message) => owner.signMessage({ message }),
+    });
+    const requests: string[] = [];
+    const verdict = await resolveOwnerHosts(SUBJECT, {
+      registryUrl: REGISTRY,
+      fetch: registry([], requests),
+      onChainResolver: async () => chainRecord,
+    });
+
+    expect(requests).toEqual([]);
+    expect(verdict.status).toBe("registered");
+    expect(verdict.source).toBe("chain");
+    expect(verdict.hosts).toEqual([
+      { nodeDid: NODE_DIDS[0]!, urls: ["https://chain.node.example"], source: "chain" },
+    ]);
+  });
+
+  it("falls back to the off-chain registry only when onChainResolver returns null", async () => {
+    const offchainBody = await recordBody(["/dns4/offchain.example/tcp/443/https"], 2);
+    const verdict = await resolveOwnerHosts(SUBJECT, {
+      registryUrl: REGISTRY,
+      fetch: registry([() => new Response(offchainBody)]),
+      onChainResolver: async () => null,
+    });
+
+    expect(verdict.status).toBe("registered");
+    expect(verdict.source).toBe("offchain");
+    expect(verdict.hosts).toEqual([
+      { nodeDid: NODE_DIDS[0]!, urls: ["https://offchain.example"], source: "offchain" },
+    ]);
+  });
+
+  it("fails closed when onChainResolver returns an invalid signature", async () => {
+    const payload: LocationRecordV2Payload = {
+      version: 2,
+      subject: SUBJECT,
+      nodes: [{ did: NODE_DIDS[0]!, url: "https://authentic.example" }],
+      spaces: [],
+      encryptionNode: NODE_DIDS[0]!,
+      updated_at: "2026-10-18T00:00:00.000Z",
+      sequence: 1,
+    };
+    const signed = await signLocationRecordV2(payload, {
+      type: "did:pkh",
+      signMessage: (message) => owner.signMessage({ message }),
+    });
+    const tampered = {
+      ...signed,
+      nodes: [{ did: NODE_DIDS[0]!, url: "https://tampered.example" }],
+    };
+    const offchainBody = await recordBody(["/dns4/offchain.example/tcp/443/https"], 2);
+    const verdict = await resolveOwnerHosts(SUBJECT, {
+      registryUrl: REGISTRY,
+      fetch: registry([() => new Response(offchainBody)]),
+      onChainResolver: async () => tampered,
+    });
+
+    expect(verdict.status).toBe("unavailable");
+    if (verdict.status === "unavailable") {
+      expect(verdict.reason).toBe("invalid-signature");
+    }
+  });
+
+  it("resolves via lookupOwnerRegistryVerdict when registryUrl is null and onChainResolver returns a record", async () => {
+    const chainPayload: LocationRecordV2Payload = {
+      version: 2,
+      subject: SUBJECT,
+      nodes: [{ did: NODE_DIDS[0]!, url: "https://chain-only.example" }],
+      spaces: [],
+      encryptionNode: NODE_DIDS[0]!,
+      updated_at: "2026-10-18T00:00:00.000Z",
+      sequence: 1,
+    };
+    const chainRecord = await signLocationRecordV2(chainPayload, {
+      type: "did:pkh",
+      signMessage: (message) => owner.signMessage({ message }),
+    });
+
+    const verdict = await lookupOwnerRegistryVerdict(SUBJECT, {
+      registryUrl: null,
+      onChainResolver: async () => chainRecord,
+    });
+
+    expect(verdict.status).toBe("registered");
+    expect(verdict.source).toBe("chain");
+    expect(verdict.hosts.flatMap((h) => h.urls)).toEqual(["https://chain-only.example"]);
   });
 });
 

@@ -4,15 +4,19 @@ import { ed25519 } from "@noble/curves/ed25519";
 import { bases } from "multiformats/basics";
 import { privateKeyToAccount } from "viem/accounts";
 import {
+  DEFAULT_LOCAL_LINK_PORT,
   DEFAULT_LOCAL_NODE_PIN_STORAGE_KEY,
   CloudLocationResolutionError,
   DEFAULT_LOCAL_NODE_URL,
   DEFAULT_TINYCLOUD_FALLBACK_HOST,
   DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL,
   canonicalLocationPayload,
+  classifyNodeTransport,
   createInMemoryLocalNodeIdentityStore,
   createLocalStorageLocalNodeIdentityStore,
+  deriveLocalLinkCandidatesFromRemoteUrl,
   discoverLocalTinyCloudNode,
+  extractLocalLinkCandidatesFromRecordV2,
   fetchLocationRecord,
   httpUrlToMultiaddr,
   LocationRecordValidationError,
@@ -20,13 +24,16 @@ import {
   locationPayloadForRecord,
   multiaddrToHttpUrl,
   publishLocationRecord,
+  rankReachableDestinations,
   resolveCloudLocation,
   resolveTinyCloudHosts,
   signLocationRecord,
+  signLocationRecordV2,
   validateLocationRecord,
   verifyLocationRecord,
   verifyOwnerNodeBinding,
   type LocationRecordPayload,
+  type LocationRecordV2Payload,
   type WebStorageLike,
 } from "./location";
 
@@ -1055,5 +1062,155 @@ describe("createLocalStorageLocalNodeIdentityStore", () => {
     const store = createLocalStorageLocalNodeIdentityStore(undefined);
     await store.set(DEFAULT_LOCAL_NODE_URL, NODE_DID);
     expect(await store.get(DEFAULT_LOCAL_NODE_URL)).toBe(NODE_DID);
+  });
+});
+
+describe("tinycloud-link LAN discovery and destination ranking", () => {
+  it("uses port 8081 as the default local loopback node port and 8443 for local HTTPS", () => {
+    expect(DEFAULT_LOCAL_NODE_URL).toBe("http://127.0.0.1:8081");
+    expect(DEFAULT_LOCAL_LINK_PORT).toBe(8443);
+  });
+
+  it("classifies node transports into loopback, lan-https, remote-https, and hosted", () => {
+    expect(classifyNodeTransport("http://127.0.0.1:8081")).toBe("loopback");
+    expect(classifyNodeTransport("http://localhost:8081")).toBe("loopback");
+    expect(classifyNodeTransport("https://tc-abc123456789.local.tinycloud.link:8443")).toBe("lan-https");
+    expect(classifyNodeTransport("https://tc-abc123456789.local.tinycloud.link")).toBe("lan-https");
+    expect(classifyNodeTransport("https://tc-abc123456789.tinycloud.link")).toBe("remote-https");
+    expect(classifyNodeTransport("https://node.tinycloud.xyz")).toBe("hosted");
+  });
+
+  it("derives *.local.tinycloud.link:8443 and :443 candidates from remote *.tinycloud.link URLs", () => {
+    expect(deriveLocalLinkCandidatesFromRemoteUrl("https://tc-abc123456789.tinycloud.link")).toEqual([
+      "https://tc-abc123456789.local.tinycloud.link:8443",
+      "https://tc-abc123456789.local.tinycloud.link",
+    ]);
+    expect(deriveLocalLinkCandidatesFromRemoteUrl("http://tc-abc123456789.tinycloud.link")).toEqual([]);
+    expect(deriveLocalLinkCandidatesFromRemoteUrl("https://tc-abc123456789.local.tinycloud.link:8443")).toEqual([]);
+    expect(deriveLocalLinkCandidatesFromRemoteUrl("https://node.tinycloud.xyz")).toEqual([]);
+  });
+
+  it("extracts LAN HTTPS candidates from a v2 location record", async () => {
+    const account = privateKeyToAccount(
+      "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    );
+    const payload: LocationRecordV2Payload = {
+      version: 2,
+      subject: `did:pkh:eip155:1:${account.address}`,
+      nodes: [{ did: NODE_DID, url: "https://tc-abc123456789.tinycloud.link" }],
+      spaces: [],
+      encryptionNode: NODE_DID,
+      updated_at: "2026-10-18T00:00:00.000Z",
+      sequence: 1,
+    };
+    const record = await signLocationRecordV2(payload, {
+      type: "did:pkh",
+      signMessage: (message) => account.signMessage({ message }),
+    });
+
+    expect(extractLocalLinkCandidatesFromRecordV2(record)).toEqual([
+      { url: "https://tc-abc123456789.local.tinycloud.link:8443", nodeDid: NODE_DID },
+      { url: "https://tc-abc123456789.local.tinycloud.link", nodeDid: NODE_DID },
+    ]);
+  });
+
+  it("discovers a local node on *.local.tinycloud.link:8443 without hitting loopback unless opted in", async () => {
+    const requests: string[] = [];
+    const fetchFn = fakeFetch(
+      {
+        "https://tc-abc123456789.local.tinycloud.link:8443": { nodeDid: NODE_DID },
+      },
+      requests,
+    );
+
+    const discovered = await discoverLocalTinyCloudNode({
+      localLinkName: "tc-abc123456789",
+      fetch: fetchFn,
+      identityStore: createInMemoryLocalNodeIdentityStore(),
+    });
+
+    expect(discovered?.url).toBe("https://tc-abc123456789.local.tinycloud.link:8443");
+    expect(discovered?.nodeDid).toBe(NODE_DID);
+    expect(requests.some((url) => url.startsWith("http://127.0.0.1:"))).toBe(false);
+  });
+
+  it("deduplicates same-DID destinations in favor of verified LAN HTTPS over remote and loopback", async () => {
+    const fetchFn = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.startsWith("https://slow.tinycloud.link")) {
+        if (url.endsWith("/healthz")) return new Response("ok", { status: 200 });
+        return Response.json({ nodeId: NODE_DID });
+      }
+      if (url.startsWith("https://slow.local.tinycloud.link:8443")) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        if (url.endsWith("/healthz")) return new Response("ok", { status: 200 });
+        return Response.json({ nodeId: NODE_DID });
+      }
+      if (url.startsWith("http://127.0.0.1:8081")) {
+        if (url.endsWith("/healthz")) return new Response("ok", { status: 200 });
+        return Response.json({ nodeId: NODE_DID });
+      }
+      throw new TypeError("connection refused");
+    }) as typeof fetch;
+
+    const ranked = await rankReachableDestinations(
+      [
+        { url: "https://slow.tinycloud.link", nodeDid: NODE_DID },
+        { url: "https://slow.local.tinycloud.link:8443", nodeDid: NODE_DID, remoteUrl: "https://slow.tinycloud.link" },
+        { url: "http://127.0.0.1:8081", nodeDid: NODE_DID },
+      ],
+      { fetch: fetchFn, secureOrigin: true },
+    );
+
+    expect(ranked.map((entry) => entry.url)).toEqual(["https://slow.local.tinycloud.link:8443"]);
+    expect(ranked[0]?.transport).toBe("lan-https");
+  });
+
+  it("ranks distinct destinations by DID verification, secure-origin policy, and latency", async () => {
+    const thirdNodeDid = "did:key:z6MkpThirdNode1111111111111111111111111111111111";
+    const fetchedUrls: string[] = [];
+    const fetchFn = (async (input: string | URL | Request) => {
+      const url = String(input);
+      fetchedUrls.push(url);
+      if (url.startsWith("https://wrongdid.example")) {
+        if (url.endsWith("/healthz")) return new Response("ok", { status: 200 });
+        return Response.json({ nodeId: OTHER_NODE_DID });
+      }
+      if (url.startsWith("https://slow.tinycloud.link")) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        if (url.endsWith("/healthz")) return new Response("ok", { status: 200 });
+        return Response.json({ nodeId: NODE_DID });
+      }
+      if (url.startsWith("https://fast.remote.example")) {
+        if (url.endsWith("/healthz")) return new Response("ok", { status: 200 });
+        return Response.json({ nodeId: OTHER_NODE_DID });
+      }
+      if (url.startsWith("http://127.0.0.1:8081")) {
+        if (url.endsWith("/healthz")) return new Response("ok", { status: 200 });
+        return Response.json({ nodeId: thirdNodeDid });
+      }
+      throw new TypeError("connection refused");
+    }) as typeof fetch;
+
+    const ranked = await rankReachableDestinations(
+      [
+        { url: "https://wrongdid.example", nodeDid: NODE_DID },
+        { url: "http://insecure.example", nodeDid: NODE_DID },
+        { url: "https://slow.tinycloud.link", nodeDid: NODE_DID },
+        { url: "https://fast.remote.example", nodeDid: OTHER_NODE_DID },
+        { url: "http://127.0.0.1:8081", nodeDid: thirdNodeDid },
+      ],
+      { fetch: fetchFn, secureOrigin: true },
+    );
+
+    const urls = ranked.map((entry) => entry.url);
+    expect(fetchedUrls.some((url) => url.startsWith("http://insecure.example"))).toBe(false);
+    expect(urls).not.toContain("https://wrongdid.example");
+    expect(urls).not.toContain("http://insecure.example");
+    expect(urls).toEqual([
+      "https://fast.remote.example",
+      "https://slow.tinycloud.link",
+      "http://127.0.0.1:8081",
+    ]);
   });
 });
