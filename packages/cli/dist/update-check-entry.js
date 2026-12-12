@@ -236,7 +236,7 @@ var init_constants = __esm({
 import { spawnSync } from "child_process";
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync as readFileSync2, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeSync } from "fs";
 import { homedir } from "os";
-import { dirname as dirname2, join, resolve, sep } from "path";
+import { basename, dirname as dirname2, join, resolve, sep } from "path";
 import { fileURLToPath } from "url";
 function isVersion(value) {
   return typeof value === "string" && VERSION.test(value);
@@ -387,9 +387,18 @@ function installedVersions(root) {
     return [];
   }
 }
+function packageDirForModuleUrl(moduleUrl) {
+  const dir = dirname2(fileURLToPath(moduleUrl));
+  const parent = basename(dir);
+  const twoLevelsUp = parent === "chunks" || parent === "lib" && basename(dirname2(dir)) === "src";
+  return fileURLToPath(new URL(twoLevelsUp ? "../../" : "../", moduleUrl));
+}
+function ownPackageDir() {
+  return packageDirForModuleUrl(import.meta.url);
+}
 function baseInstall() {
   const context = launchContext();
-  const packageDir = context?.basePackageDir ?? fileURLToPath(new URL("../", import.meta.url));
+  const packageDir = context?.basePackageDir ?? ownPackageDir();
   const version = context?.baseVersion ?? readPackageVersion(packageDir) ?? "0.0.0";
   return { version, packageDir, bin: join(packageDir, "bin", "tinycloud"), root: context?.root ?? versionsRoot() };
 }
@@ -1035,6 +1044,8 @@ async function prepareVersion(deps, version, from) {
     if (smoke.code !== 0 || smoke.stdout.trim() !== version) throw failed("SMOKE_FAILED", `staged --version printed ${JSON.stringify(smoke.stdout.trim())}`);
     const courier = await deps.run(join4(packageDir, "bin", "tinycloud"), ["courier", "--version"]);
     if (courier.code !== 0) throw failed("SMOKE_FAILED", `staged courier --version exited ${courier.code}`);
+    const command = await deps.run(join4(packageDir, "bin", "tinycloud"), ["profile", "--help"]);
+    if (command.code !== 0) throw failed("SMOKE_FAILED", `staged profile --help exited ${command.code}`);
     markVerified(staging, version, manifest.dist.integrity);
     const final = join4(deps.root, version);
     if (!holdsLock(deps)) throw new UpdateStop({ status: "refused", reason: "LOCKED", from, to: version });

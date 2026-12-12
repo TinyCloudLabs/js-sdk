@@ -1,0 +1,54 @@
+import {
+  ProfileManager
+} from "./chunk-VE74FHND.js";
+import {
+  handleError
+} from "./chunk-CGKZ3QXJ.js";
+import {
+  DEFAULT_SHARE_ORIGIN,
+  output
+} from "./chunk-QMWSDNPC.js";
+import "./chunk-W7NC74ZX.js";
+
+// src/commands/enable.ts
+import { CLI_NAME } from "@tinycloud/operations/cli-name";
+function registerEnableCommand(program) {
+  const enable = program.command("enable").description("Enable a narrowly scoped TinyCloud service");
+  enable.command("share").description(`Approve Share publishing scope through OpenKey device authorization (same as \`${CLI_NAME} auth login --device --manifest builtin:share-publishing\`). Use a dedicated profile, e.g. \`${CLI_NAME} init --name publisher --key-only && ${CLI_NAME} --profile publisher enable share\`; keep existing profiles for their apps.`).option("--replace-session", "Replace this profile's live session even though the new scope would narrow, change or shorten it (prefer a new profile)").action(async (options, command) => {
+    try {
+      const globalOptions = command.optsWithGlobals();
+      const context = await ProfileManager.resolveContext(globalOptions, { storedSession: "unused" });
+      const [{ loginWithDeviceAuthorization }, { sharePublishingPermissions }] = await Promise.all([
+        import("./device-auth-3NXZGHJ4.js"),
+        import("./publishing-manifest-MEFJE7GV.js")
+      ]);
+      const { profile, result } = await loginWithDeviceAuthorization({
+        profileName: context.profile,
+        nodeOrigin: context.host,
+        shareOrigin: DEFAULT_SHARE_ORIGIN,
+        permissions: sharePublishingPermissions(),
+        reason: "Let the TinyCloud CLI on this computer publish Share links.",
+        replaceSession: options.replaceSession === true,
+        persistHost: globalOptions.host !== void 0
+      });
+      const value = {
+        enabled: true,
+        service: "share",
+        profile: context.profile,
+        sessionDid: profile.sessionDid ?? profile.did,
+        ownerDid: result.ownerDid,
+        spaceId: result.spaceId,
+        permissions: result.approved,
+        declined: result.declined,
+        expiresAt: result.expiresAt
+      };
+      output(value, () => result.declined.length === 0 ? `Share enabled for profile ${context.profile}.` : `Share enabled for profile ${context.profile} with ${result.declined.length} capability group(s) declined; publishing may fail.`);
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+}
+export {
+  registerEnableCommand
+};
+//# sourceMappingURL=enable-NPWMSIAC.js.map

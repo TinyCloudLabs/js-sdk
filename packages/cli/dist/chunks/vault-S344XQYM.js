@@ -1,0 +1,169 @@
+import {
+  writePrivateOutput
+} from "./chunk-TPDTWOJJ.js";
+import {
+  ProfileManager
+} from "./chunk-VE74FHND.js";
+import {
+  CLIError,
+  cliErrorFromService,
+  handleError
+} from "./chunk-CGKZ3QXJ.js";
+import {
+  ExitCode,
+  outputJson,
+  withSpinner
+} from "./chunk-QMWSDNPC.js";
+import "./chunk-W7NC74ZX.js";
+
+// src/commands/vault.ts
+import { readFile } from "fs/promises";
+async function readStdin() {
+  const chunks = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+  }
+  return Buffer.concat(chunks);
+}
+function resolvePrivateKey(options) {
+  const key = options.privateKey || process.env.TC_PRIVATE_KEY;
+  if (!key) {
+    throw new CLIError(
+      "AUTH_REQUIRED",
+      "Private key required. Use --private-key <hex> or set TC_PRIVATE_KEY env var.",
+      ExitCode.AUTH_REQUIRED
+    );
+  }
+  return key;
+}
+var ensureAuthenticated = async (...args) => (await import("./sdk-32FWLGAH.js")).ensureAuthenticated(...args);
+function registerVaultCommand(program) {
+  const vault = program.command("vault").description("Encrypted vault operations");
+  vault.command("put <key> [value]").description("Encrypt and store a value").option("--file <path>", "Read value from file").option("--stdin", "Read value from stdin").option("--private-key <hex>", "Ethereum private key (or set TC_PRIVATE_KEY)").action(async (key, value, options, cmd) => {
+    try {
+      const globalOpts = cmd.optsWithGlobals();
+      const ctx = await ProfileManager.resolveContext(globalOpts);
+      const privateKey = resolvePrivateKey(options);
+      const node = await ensureAuthenticated(ctx, { privateKey });
+      let putValue;
+      const sources = [value !== void 0, !!options.file, !!options.stdin].filter(Boolean);
+      if (sources.length === 0) {
+        throw new CLIError("USAGE_ERROR", "Must provide a value, --file, or --stdin", ExitCode.USAGE_ERROR);
+      }
+      if (sources.length > 1) {
+        throw new CLIError("USAGE_ERROR", "Provide only one of: value argument, --file, or --stdin", ExitCode.USAGE_ERROR);
+      }
+      if (options.file) {
+        putValue = new Uint8Array(await readFile(options.file));
+      } else if (options.stdin) {
+        putValue = new Uint8Array(await readStdin());
+      } else {
+        putValue = value;
+      }
+      const result = await withSpinner(`Writing ${key}...`, () => node.vault.put(key, putValue));
+      if (!result.ok) {
+        throw cliErrorFromService(result.error);
+      }
+      outputJson({ key, written: true });
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  vault.command("get <key>").description("Decrypt and retrieve a value").option("--raw", "Output raw value (no JSON wrapping)").option("-o, --output <file>", "Write value to file").option("--private-key <hex>", "Ethereum private key (or set TC_PRIVATE_KEY)").action(async (key, options, cmd) => {
+    try {
+      const globalOpts = cmd.optsWithGlobals();
+      const ctx = await ProfileManager.resolveContext(globalOpts);
+      const privateKey = resolvePrivateKey(options);
+      const node = await ensureAuthenticated(ctx, { privateKey });
+      const result = await withSpinner(`Getting ${key}...`, () => node.vault.get(key, { source: "network" }));
+      if (!result.ok) {
+        if (result.error.code === "NOT_FOUND") {
+          throw new CLIError("NOT_FOUND", `Key "${key}" not found`, ExitCode.NOT_FOUND);
+        }
+        throw cliErrorFromService(result.error);
+      }
+      const data = result.data.data ?? result.data;
+      if (options.output) {
+        const content = data instanceof Uint8Array ? Buffer.from(data) : typeof data === "string" ? data : JSON.stringify(data);
+        await writePrivateOutput(options.output, content);
+        outputJson({ key, written: options.output });
+        return;
+      }
+      if (options.raw) {
+        const content = data instanceof Uint8Array ? Buffer.from(data) : typeof data === "string" ? data : JSON.stringify(data);
+        process.stdout.write(content);
+        return;
+      }
+      outputJson({
+        key,
+        data: data instanceof Uint8Array ? Buffer.from(data).toString("base64") : data
+      });
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  vault.command("delete <key>").description("Delete an encrypted key").option("--private-key <hex>", "Ethereum private key (or set TC_PRIVATE_KEY)").action(async (key, options, cmd) => {
+    try {
+      const globalOpts = cmd.optsWithGlobals();
+      const ctx = await ProfileManager.resolveContext(globalOpts);
+      const privateKey = resolvePrivateKey(options);
+      const node = await ensureAuthenticated(ctx, { privateKey });
+      const result = await withSpinner(`Deleting ${key}...`, () => node.vault.delete(key));
+      if (!result.ok) {
+        throw cliErrorFromService(result.error);
+      }
+      outputJson({ key, deleted: true });
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  vault.command("list").description("List vault keys").option("--prefix <prefix>", "Filter by key prefix").option("--private-key <hex>", "Ethereum private key (or set TC_PRIVATE_KEY)").action(async (options, cmd) => {
+    try {
+      const globalOpts = cmd.optsWithGlobals();
+      const ctx = await ProfileManager.resolveContext(globalOpts);
+      const privateKey = resolvePrivateKey(options);
+      const node = await ensureAuthenticated(ctx, { privateKey });
+      const listOptions = options.prefix ? { prefix: options.prefix, source: "network" } : { source: "network" };
+      const result = await withSpinner("Listing vault keys...", () => node.vault.list(listOptions));
+      if (!result.ok) {
+        throw cliErrorFromService(result.error);
+      }
+      const keys = result.data.data ?? result.data;
+      const keyList = Array.isArray(keys) ? keys : [];
+      outputJson({
+        keys: keyList,
+        count: keyList.length,
+        prefix: options.prefix ?? null
+      });
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  vault.command("head <key>").description("Get metadata for a vault key").option("--private-key <hex>", "Ethereum private key (or set TC_PRIVATE_KEY)").action(async (key, options, cmd) => {
+    try {
+      const globalOpts = cmd.optsWithGlobals();
+      const ctx = await ProfileManager.resolveContext(globalOpts);
+      const privateKey = resolvePrivateKey(options);
+      const node = await ensureAuthenticated(ctx, { privateKey });
+      const result = await withSpinner(`Checking ${key}...`, () => node.vault.head(key));
+      if (!result.ok) {
+        if (result.error.code === "NOT_FOUND") {
+          outputJson({ key, exists: false, metadata: {} });
+          return;
+        }
+        throw cliErrorFromService(result.error);
+      }
+      outputJson({
+        key,
+        exists: true,
+        metadata: result.data.headers ?? result.data
+      });
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+}
+export {
+  registerVaultCommand
+};
+//# sourceMappingURL=vault-S344XQYM.js.map
