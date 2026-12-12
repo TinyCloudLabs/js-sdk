@@ -5,7 +5,7 @@ This release has **Commander coverage tracked, not complete parity**:
 
 - 5 migrated registration(s).
 - 1 partially migrated registration(s).
-- 173 legacy registration(s) remain Commander-owned.
+- 180 legacy registration(s) remain Commander-owned.
 
 - `auth import [source]` → `tinycloud.auth.import@1` (partial; legacy inputs: v1 delegation artifact, v1 permission artifact without command, bare portable delegation, stored delegation wrapper, cross-user delegation persisted with activated=false).
 - `registry show [account-id]` → `tinycloud.registry.show@1` (migrated).
@@ -385,6 +385,9 @@ replayed and the covered read is served locally. If explicit `kv/get` plus
 tinycloud node health                  # Ping + latency
 tinycloud node version                 # Server version
 tinycloud node status                  # Combined
+tinycloud node link auth [--days 90] [--renew] [--no-open]   # OpenKey approval for tinycloud.link (1-365 days)
+tinycloud node link enable [name] [--link-days 90] [--no-open] # Claim *.local.tinycloud.link LAN HTTPS
+tinycloud node link revoke                                     # Revoke tinycloud.link OpenKey approval
 ```
 
 ## Shell Completions

@@ -6,7 +6,7 @@ import { Command } from "commander";
 import { CONFIG_DIR } from "../config/constants.js";
 import { ProfileManager } from "../config/profiles.js";
 import { readNodeSecretEnvForSpawn, resolveLocalNodePaths } from "../lib/local-node.js";
-import { registerSetupCommand, runSetupWorkflow } from "./setup.js";
+import { formatSetupHumanOutput, registerSetupCommand, runSetupWorkflow } from "./setup.js";
 
 const tempDirs: string[] = [];
 
@@ -40,6 +40,11 @@ describe("tinycloud setup command", () => {
         "--no-publish-registry",
         "--spaces",
         "--remote",
+        "--link-name",
+        "--link-service-url",
+        "--link-bind",
+        "--link-days",
+        "--no-open",
         "--download",
         "--no-start",
         "--yes",
@@ -147,5 +152,187 @@ describe("tinycloud setup command", () => {
     // Secret must be reused on second run!
     expect(res2.secretCreated).toBe(false);
     expect(readNodeSecretEnvForSpawn(paths.envFile).TINYCLOUD_KEYS__SECRET).toBe(secret);
+  });
+
+  test("enables tinycloud-link before publishing registry and persists LAN/remote DID pins", async () => {
+    const binDir = makeTempBinDir();
+    const testHome = dirname(CONFIG_DIR);
+    const fakeNodeBin = join(binDir, "tinycloud-node");
+    const fakeDataDir = join(binDir, "node-data");
+    writeFileSync(fakeNodeBin, "#!/bin/sh\nexit 0\n");
+    chmodSync(fakeNodeBin, 0o755);
+
+    const paths = resolveLocalNodePaths({ homeDir: testHome });
+    const profileName = `setup-link-test-${Date.now()}`;
+    const callOrder: string[] = [];
+    let publishedServerUrl: string | undefined;
+
+    const mockServiceDeps = {
+      platform: "linux" as const,
+      homeDir: testHome,
+      run: () => ({ status: 1, stdout: "", stderr: "no dbus" }),
+      spawnDetached: () => ({ pid: 43210 }),
+      isPidAlive: () => true,
+      readPidCmdline: () => `${fakeNodeBin} serve --config ${paths.configFile}`,
+    };
+
+    const res = await runSetupWorkflow(
+      {
+        nodeBin: fakeNodeBin,
+        port: "19091",
+        dataDir: fakeDataDir,
+        default: true,
+        publishRegistry: true,
+        remote: "link",
+        linkName: "my-home-node",
+        linkServiceUrl: "https://api.tinycloud.link",
+        linkBind: "127.0.0.1:18443",
+        yes: true,
+      },
+      { profile: profileName },
+      {
+        serviceDeps: mockServiceDeps,
+        waitReadyImpl: async () => ({
+          healthy: true,
+          latencyMs: 4,
+          nodeId: "did:key:z6MkSetupLinkDid",
+        }),
+        enableRemoteImpl: async (opts) => {
+          callOrder.push(`remote:${opts.provider}:${opts.linkName}:${opts.serviceUrl}:${opts.bind}`);
+          return {
+            enabled: true,
+            active: true,
+            provider: "tinycloud-link",
+            mode: "tinycloud-link",
+            url: "https://my-home-node.tinycloud.link",
+            target: `http://127.0.0.1:${opts.port ?? 19091}`,
+            lanUrl: "https://my-home-node.local.tinycloud.link:18443",
+            linkName: "my-home-node",
+            serviceUrl: "https://api.tinycloud.link",
+            connected: true,
+          };
+        },
+        publishRegistryImpl: async (opts) => {
+          callOrder.push("publish");
+          publishedServerUrl = opts.serverUrl;
+          return {
+            published: true,
+            changed: true,
+            record: {} as never,
+            disclosure: "",
+            effect: "",
+          };
+        },
+      },
+    );
+
+    expect(callOrder).toEqual([
+      "remote:tinycloud-link:my-home-node:https://api.tinycloud.link:127.0.0.1:18443",
+      "publish",
+    ]);
+    expect(publishedServerUrl).toBe("https://my-home-node.tinycloud.link");
+    expect((res.remote as { url?: string })?.url).toBe("https://my-home-node.tinycloud.link");
+
+    const savedProfile = await ProfileManager.getProfile(profileName);
+    expect(savedProfile.localLinkName).toBe("my-home-node");
+    expect(savedProfile.pinnedLocalNodeDids?.["https://my-home-node.tinycloud.link"]).toBe("did:key:z6MkSetupLinkDid");
+    expect(savedProfile.pinnedLocalNodeDids?.["https://my-home-node.local.tinycloud.link:18443"]).toBe("did:key:z6MkSetupLinkDid");
+  });
+
+  test("threads --link-days and --no-open into remote setup and validates link days upfront", async () => {
+    const binDir = makeTempBinDir();
+    const testHome = dirname(CONFIG_DIR);
+    const fakeNodeBin = join(binDir, "tinycloud-node");
+    const fakeDataDir = join(binDir, "node-data-link-days");
+    writeFileSync(fakeNodeBin, "#!/bin/sh\nexit 0\n");
+    chmodSync(fakeNodeBin, 0o755);
+
+    const paths = resolveLocalNodePaths({ homeDir: testHome });
+    const profileName = `setup-link-days-${Date.now()}`;
+
+    await expect(
+      runSetupWorkflow(
+        {
+          nodeBin: fakeNodeBin,
+          remote: "link",
+          linkDays: "400",
+          yes: true,
+        },
+        { profile: profileName },
+      ),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+
+    let capturedLinkDays: string | number | undefined;
+    let capturedNoOpen: boolean | undefined;
+    let capturedDepsNoOpen: boolean | undefined;
+
+    await runSetupWorkflow(
+      {
+        nodeBin: fakeNodeBin,
+        port: "19092",
+        dataDir: fakeDataDir,
+        default: false,
+        publishRegistry: false,
+        remote: "tinycloud-link",
+        linkName: "days-node",
+        linkDays: "180",
+        open: false,
+        yes: true,
+      },
+      { profile: profileName },
+      {
+        serviceDeps: {
+          platform: "linux",
+          homeDir: testHome,
+          run: () => ({ status: 1, stdout: "", stderr: "no dbus" }),
+          spawnDetached: () => ({ pid: 43211 }),
+          isPidAlive: () => true,
+          readPidCmdline: () => `${fakeNodeBin} serve --config ${paths.configFile}`,
+        },
+        waitReadyImpl: async () => ({
+          healthy: true,
+          latencyMs: 3,
+          nodeId: "did:key:z6MkSetupDaysDid",
+        }),
+        enableRemoteImpl: async (opts) => {
+          capturedLinkDays = opts.linkDays;
+          capturedNoOpen = opts.noOpen;
+          capturedDepsNoOpen = opts.deps?.noOpen;
+          return {
+            enabled: true,
+            active: true,
+            provider: "tinycloud-link",
+            mode: "tinycloud-link",
+            url: "https://days-node.tinycloud.link",
+            target: "http://127.0.0.1:19092",
+            linkName: "days-node",
+            delegationExpiresAt: "2027-06-09T00:00:00Z",
+            delegationDaysRemaining: 180,
+          };
+        },
+      },
+    );
+
+    expect(capturedLinkDays).toBe(180);
+    expect(capturedNoOpen).toBe(true);
+    expect(capturedDepsNoOpen).toBe(true);
+
+    const formatted = formatSetupHumanOutput({
+      url: "http://127.0.0.1:19092",
+      binaryPath: fakeNodeBin,
+      serviceManager: "detached-pid",
+      nodeDid: "did:key:z6MkSetupDaysDid",
+      profile: profileName,
+      madeDefault: false,
+      remote: {
+        provider: "tinycloud-link",
+        url: "https://days-node.tinycloud.link",
+        delegationExpiresAt: "2027-06-09T00:00:00Z",
+        delegationDaysRemaining: 180,
+      },
+    });
+    expect(formatted).toContain("Link Approval");
+    expect(formatted).toContain("2027-06-09T00:00:00Z");
+    expect(formatted).toContain("180d remaining");
   });
 });

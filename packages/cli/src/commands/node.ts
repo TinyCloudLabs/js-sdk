@@ -16,10 +16,21 @@ import {
 } from "../lib/local-node.js";
 import { NODE_SERVICE_DEFAULT_PORT } from "../lib/node-release.js";
 import {
+  authLinkAccess,
+  disableLinkLanHttps,
   disableRemoteAccess,
+  enableLinkLanHttps,
   enableRemoteAccess,
+  getLinkLanStatus,
   getRemoteAccessStatus,
-  type RemoteProvider,
+  normalizeRemoteProvider,
+  renewLinkLanCert,
+  revokeLinkAccess,
+  validateLinkDays,
+  type LinkAuthResult,
+  type LinkRevokeResult,
+  type LinkStatusResult,
+  type RemoteStatusResult,
 } from "../lib/node-remote.js";
 import {
   getLocalNodeServiceStatus,
@@ -47,6 +58,63 @@ function parsePositiveInt(raw: string, label: string): number {
     throw new CLIError("INVALID_INPUT", `${label} must be a positive integer (got ${raw})`, ExitCode.USAGE_ERROR);
   }
   return n;
+}
+
+function writeApprovalSummaryFields(info: {
+  readonly delegationStatus?: string | null;
+  readonly delegationExpiresAt?: string | null;
+  readonly delegationDaysRemaining?: number | null;
+}): void {
+  if (info.delegationStatus) {
+    process.stdout.write(formatField("Approval Status", info.delegationStatus) + "\n");
+  }
+  if (info.delegationExpiresAt) {
+    const daysSuffix =
+      typeof info.delegationDaysRemaining === "number"
+        ? ` (${info.delegationDaysRemaining}d remaining)`
+        : "";
+    process.stdout.write(formatField("Approval Expires", `${info.delegationExpiresAt}${daysSuffix}`) + "\n");
+  }
+  if (info.delegationStatus === "expiring-soon" || info.delegationStatus === "expired") {
+    process.stdout.write(formatField("Renew Command", "tinycloud node link auth --renew") + "\n");
+  }
+}
+
+function printLinkStatus(result: LinkStatusResult, headline: string): void {
+  process.stdout.write(theme.success(headline) + "\n");
+  process.stdout.write(formatField("Enabled", result.enabled) + "\n");
+  if (result.linkName) process.stdout.write(formatField("Link Name", result.linkName) + "\n");
+  if (result.localUrl) process.stdout.write(formatField("LAN URL", result.localUrl) + "\n");
+  if (result.certNotAfter) process.stdout.write(formatField("Cert Expires", result.certNotAfter) + "\n");
+  writeApprovalSummaryFields(result);
+}
+
+function printRemoteStatus(result: RemoteStatusResult, headline: string): void {
+  process.stdout.write(theme.success(headline) + "\n");
+  process.stdout.write(formatField("Enabled", result.enabled) + "\n");
+  if (result.provider) process.stdout.write(formatField("Provider", result.provider) + "\n");
+  if (result.url) process.stdout.write(formatField("Remote URL", result.url) + "\n");
+  if (result.lanUrl) process.stdout.write(formatField("LAN URL", result.lanUrl) + "\n");
+  writeApprovalSummaryFields(result);
+}
+
+function printLinkAuthResult(result: LinkAuthResult): void {
+  process.stdout.write(
+    theme.success(
+      result.alreadyApproved ? "✓ tinycloud.link approval already active" : "✓ tinycloud.link approval confirmed",
+    ) + "\n",
+  );
+  if (result.linkName) process.stdout.write(formatField("Link Name", result.linkName) + "\n");
+  if (result.ownerDid) process.stdout.write(formatField("Owner DID", result.ownerDid) + "\n");
+  writeApprovalSummaryFields(result);
+}
+
+function printLinkRevokeResult(result: LinkRevokeResult): void {
+  process.stdout.write(theme.success("✓ tinycloud.link approval revoked") + "\n");
+  process.stdout.write(formatField("Revoked", result.revoked) + "\n");
+  process.stdout.write(formatField("Enabled", result.enabled) + "\n");
+  if (result.delegationCid) process.stdout.write(formatField("Delegation CID", result.delegationCid) + "\n");
+  writeApprovalSummaryFields(result);
 }
 
 export function registerNodeCommand(program: Command): void {
@@ -130,7 +198,12 @@ export function registerNodeCommand(program: Command): void {
         if (localState) {
           const svc = getLocalNodeServiceStatus({ paths });
           const storage = measureNodeStorage(localState.dataDir);
-          const remote = await getRemoteAccessStatus({ paths });
+          const [link, remote] = await Promise.all([
+            getLinkLanStatus({ paths }),
+            getRemoteAccessStatus({ paths }),
+          ]);
+          const needsLinkRenewal =
+            link.delegationStatus === "expiring-soon" || link.delegationStatus === "expired";
           localNode = {
             installed: svc.installed,
             state: svc.running ? "running" : "stopped",
@@ -139,6 +212,14 @@ export function registerNodeCommand(program: Command): void {
             url: localState.url,
             nodeDid: (typeof versionData.nodeId === "string" ? versionData.nodeId : localState.nodeDid) ?? null,
             storage,
+            link: {
+              ...link,
+              delegationStatus: link.delegationStatus ?? null,
+              delegationExpiresAt: link.delegationExpiresAt ?? null,
+              delegationDaysRemaining: link.delegationDaysRemaining ?? null,
+              nodeCode: link.nodeCode ?? null,
+              ...(needsLinkRenewal ? { renewalCommand: "tinycloud node link auth --renew" } : {}),
+            },
             remote,
           };
         }
@@ -422,26 +503,55 @@ export function registerNodeCommand(program: Command): void {
   const remote = node
     .command("remote")
     .alias("expose")
-    .description("Manage optional private remote reachability (Tailscale Serve or Cloudflare Tunnel) while keeping the node on 127.0.0.1");
+    .description("Manage optional private remote reachability (Tailscale Serve, Cloudflare Tunnel, or tinycloud.link) while keeping the node on 127.0.0.1");
 
   remote
     .command("enable <provider>")
-    .description("Expose the local loopback node remotely over Tailscale Serve or Cloudflare Tunnel")
+    .description("Expose the local loopback node remotely over Tailscale Serve, Cloudflare Tunnel, or tinycloud.link")
     .option("--tunnel-name <name>", "Named Cloudflare tunnel name (with cloudflare provider)")
     .option("--hostname <host>", "Hostname mapped inside a named Cloudflare tunnel")
+    .option("--link-name <name>", "Custom label under tinycloud.link (defaults to generated tc-<12 base32> label)")
+    .option("--link-service-url <url>", "Override tinycloud.link control service URL (default: https://api.tinycloud.link)")
+    .option("--link-bind <addr>", "LAN TLS listener bind address for tinycloud-link (default: 0.0.0.0:8443)")
+    .option("--link-days <days>", "Link approval lifetime in days (1-365, default: 90)")
+    .option("--no-open", "Do not automatically open the OpenKey approval URL in a browser")
+    .option("--node-bin <path>", "Path to tinycloud-node binary (with tinycloud-link provider)")
     .option("--port <port>", "Local loopback port override")
-    .action(async (provider: string, options: { tunnelName?: string; hostname?: string; port?: string }) => {
+    .action(async (provider: string, options: {
+      tunnelName?: string;
+      hostname?: string;
+      linkName?: string;
+      linkServiceUrl?: string;
+      linkBind?: string;
+      linkDays?: string;
+      open?: boolean;
+      nodeBin?: string;
+      port?: string;
+    }) => {
       try {
         const port = options.port !== undefined
           ? validateLocalPort(Number.parseInt(options.port, 10))
           : undefined;
+        const linkDays = options.linkDays !== undefined
+          ? validateLinkDays(options.linkDays)
+          : undefined;
         const result = await enableRemoteAccess({
-          provider: provider.toLowerCase() as RemoteProvider,
+          provider: normalizeRemoteProvider(provider),
           port,
           tunnelName: options.tunnelName,
           hostname: options.hostname,
+          linkName: options.linkName,
+          serviceUrl: options.linkServiceUrl,
+          bind: options.linkBind,
+          linkDays,
+          noOpen: options.open === false,
+          nodeBin: options.nodeBin,
         });
-        outputJson(result);
+        if (shouldOutputJson()) {
+          outputJson(result);
+        } else {
+          printRemoteStatus(result, "✓ Remote access enabled");
+        }
       } catch (error) {
         return handleError(error);
       }
@@ -452,7 +562,12 @@ export function registerNodeCommand(program: Command): void {
     .description("Disable remote reachability for the local node")
     .action(async () => {
       try {
-        outputJson(await disableRemoteAccess());
+        const result = await disableRemoteAccess();
+        if (shouldOutputJson()) {
+          outputJson(result);
+        } else {
+          printRemoteStatus(result, "✓ Remote access disabled");
+        }
       } catch (error) {
         return handleError(error);
       }
@@ -463,7 +578,168 @@ export function registerNodeCommand(program: Command): void {
     .description("Check current private remote reachability status")
     .action(async () => {
       try {
-        outputJson(await getRemoteAccessStatus());
+        const result = await getRemoteAccessStatus();
+        if (shouldOutputJson()) {
+          outputJson(result);
+        } else {
+          printRemoteStatus(result, "Remote access status");
+        }
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  const link = node
+    .command("link")
+    .description("Manage LAN HTTPS (*.local.tinycloud.link) certificates and listener for the local node");
+
+  link
+    .command("auth")
+    .description("Authorize or renew OpenKey approval for tinycloud.link")
+    .option("--name <name>", "Custom label under tinycloud.link (defaults to generated tc-<12 base32> label)")
+    .option("--days <days>", "Link approval lifetime in days (1-365, default: 90)")
+    .option("--renew", "Request a fresh OpenKey approval to renew an existing link authorization")
+    .option("--service-url <url>", "Override tinycloud.link service URL (default: https://api.tinycloud.link)")
+    .option("--open", "Open the OpenKey approval URL in a browser")
+    .option("--no-open", "Do not automatically open the OpenKey approval URL in a browser")
+    .option("--timeout <secs>", "Approval wait timeout in seconds")
+    .option("--node-bin <path>", "Path to tinycloud-node binary")
+    .action(async (options: {
+      name?: string;
+      days?: string;
+      renew?: boolean;
+      serviceUrl?: string;
+      open?: boolean;
+      timeout?: string;
+      nodeBin?: string;
+    }) => {
+      try {
+        const result = await authLinkAccess({
+          linkName: options.name,
+          days: options.days,
+          renew: Boolean(options.renew),
+          serviceUrl: options.serviceUrl,
+          open: options.open === true,
+          noOpen: options.open === false,
+          timeoutSecs: options.timeout,
+          nodeBin: options.nodeBin,
+        });
+        if (shouldOutputJson()) {
+          outputJson(result);
+        } else {
+          printLinkAuthResult(result);
+        }
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  link
+    .command("revoke")
+    .description("Revoke the tinycloud.link OpenKey authorization and remove local link state")
+    .option("--service-url <url>", "Override tinycloud.link service URL (default: https://api.tinycloud.link)")
+    .option("--node-bin <path>", "Path to tinycloud-node binary")
+    .action(async (options: { serviceUrl?: string; nodeBin?: string }) => {
+      try {
+        const result = await revokeLinkAccess({
+          serviceUrl: options.serviceUrl,
+          nodeBin: options.nodeBin,
+        });
+        if (shouldOutputJson()) {
+          outputJson(result);
+        } else {
+          printLinkRevokeResult(result);
+        }
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  link
+    .command("enable [name]")
+    .description("Claim a *.local.tinycloud.link name (auto-generated when omitted) and provision a real TLS cert")
+    .option("--service-url <url>", "Override tinycloud.link service URL (default: https://api.tinycloud.link)")
+    .option("--bind <addr>", "LAN TLS listener bind address (default: 0.0.0.0:8443)")
+    .option("--link-days <days>", "Link approval lifetime in days (1-365, default: 90)")
+    .option("--no-open", "Do not automatically open the OpenKey approval URL in a browser")
+    .option("--node-bin <path>", "Path to tinycloud-node binary")
+    .option("--no-restart", "Do not restart a running local node after enabling link")
+    .action(async (name: string | undefined, options: {
+      serviceUrl?: string;
+      bind?: string;
+      linkDays?: string;
+      open?: boolean;
+      nodeBin?: string;
+      restart?: boolean;
+    }) => {
+      try {
+        const result = await enableLinkLanHttps({
+          name,
+          serviceUrl: options.serviceUrl,
+          bind: options.bind,
+          days: options.linkDays,
+          noOpen: options.open === false,
+          nodeBin: options.nodeBin,
+          restart: options.restart,
+        });
+        if (shouldOutputJson()) {
+          outputJson(result);
+        } else {
+          printLinkStatus(result, "✓ LAN HTTPS link enabled");
+        }
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  link
+    .command("disable")
+    .description("Delete the *.local.tinycloud.link claim and remove local link TLS state")
+    .option("--node-bin <path>", "Path to tinycloud-node binary")
+    .option("--no-restart", "Do not restart a running local node after disabling link")
+    .action(async (options: { nodeBin?: string; restart?: boolean }) => {
+      try {
+        const result = await disableLinkLanHttps({ nodeBin: options.nodeBin, restart: options.restart });
+        if (shouldOutputJson()) {
+          outputJson(result);
+        } else {
+          printLinkStatus(result, "✓ LAN HTTPS link disabled");
+        }
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  link
+    .command("status")
+    .description("Show current *.local.tinycloud.link LAN HTTPS status")
+    .option("--node-bin <path>", "Path to tinycloud-node binary")
+    .action(async (options: { nodeBin?: string }) => {
+      try {
+        const result = await getLinkLanStatus({ nodeBin: options.nodeBin });
+        if (shouldOutputJson()) {
+          outputJson(result);
+        } else {
+          printLinkStatus(result, "LAN HTTPS link status");
+        }
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  link
+    .command("renew")
+    .description("Renew the *.local.tinycloud.link certificate and update LAN IPs")
+    .option("--node-bin <path>", "Path to tinycloud-node binary")
+    .option("--no-restart", "Do not restart a running local node after renewing the cert")
+    .action(async (options: { nodeBin?: string; restart?: boolean }) => {
+      try {
+        const result = await renewLinkLanCert({ nodeBin: options.nodeBin, restart: options.restart });
+        if (shouldOutputJson()) {
+          outputJson(result);
+        } else {
+          printLinkStatus(result, "✓ LAN HTTPS link certificate renewed");
+        }
       } catch (error) {
         return handleError(error);
       }

@@ -8,7 +8,11 @@ final class TinyCloudMenuBarDelegate: NSObject, NSApplicationDelegate {
     private let stateItem = NSMenuItem(title: "TinyCloud Node: Checking...", action: nil, keyEquivalent: "")
     private let storageItem = NSMenuItem(title: "Storage Used: --", action: nil, keyEquivalent: "")
     private let connectedItem = NSMenuItem(title: "Connected: --", action: nil, keyEquivalent: "")
+    private let lanItem = NSMenuItem(title: "LAN HTTPS: Off", action: nil, keyEquivalent: "")
     private let remoteItem = NSMenuItem(title: "Remote: Off", action: nil, keyEquivalent: "")
+    /// Upper bound for the OpenKey renewal wait started from the menu.
+    private let renewLinkTimeoutSeconds: TimeInterval = 960
+    private let renewLinkItem = NSMenuItem(title: "Link Approval Expires Soon — Renew...", action: #selector(renewLinkApproval), keyEquivalent: "")
     private let startItem = NSMenuItem(title: "Start Node", action: #selector(startNode), keyEquivalent: "")
     private let stopItem = NSMenuItem(title: "Stop Node", action: #selector(stopNode), keyEquivalent: "")
     private let restartItem = NSMenuItem(title: "Restart Node", action: #selector(restartNode), keyEquivalent: "")
@@ -27,10 +31,14 @@ final class TinyCloudMenuBarDelegate: NSObject, NSApplicationDelegate {
             button.toolTip = "TinyCloud Local Node"
         }
 
-        [stateItem, storageItem, connectedItem, remoteItem].forEach {
+        [stateItem, storageItem, connectedItem, lanItem, remoteItem].forEach {
             $0.isEnabled = false
             menu.addItem($0)
         }
+        renewLinkItem.target = self
+        renewLinkItem.isEnabled = true
+        renewLinkItem.isHidden = true
+        menu.addItem(renewLinkItem)
         menu.addItem(NSMenuItem.separator())
 
         startItem.target = self
@@ -55,7 +63,8 @@ final class TinyCloudMenuBarDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func runCli(_ args: [String], completion: @escaping (Data?) -> Void) {
+    /// Runs the CLI off the main thread. With `timeoutSeconds`, the process is terminated once the deadline passes.
+    private func runCli(_ args: [String], timeoutSeconds: TimeInterval? = nil, completion: @escaping (Data?) -> Void) {
         DispatchQueue.global(qos: .utility).async { [cliPath] in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: cliPath)
@@ -65,8 +74,18 @@ final class TinyCloudMenuBarDelegate: NSObject, NSApplicationDelegate {
             process.standardError = FileHandle.nullDevice
             do {
                 try process.run()
+                var deadline: DispatchWorkItem?
+                if let timeoutSeconds {
+                    let item = DispatchWorkItem { [weak process] in
+                        guard let process, process.isRunning else { return }
+                        process.terminate()
+                    }
+                    deadline = item
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeoutSeconds, execute: item)
+                }
                 let data = pipe.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
+                deadline?.cancel()
                 completion(process.terminationStatus == 0 ? data : nil)
             } catch {
                 completion(nil)
@@ -106,14 +125,51 @@ final class TinyCloudMenuBarDelegate: NSObject, NSApplicationDelegate {
                     self.connectedItem.title = "Connected: \(spaces) space(s), \(clients) app/agent(s)"
                 }
 
+                let link = json["link"] as? [String: Any]
+                let linkEnabled = (link?["enabled"] as? Bool) ?? false
+                let lanUrl = (link?["localUrl"] as? String) ?? ((json["remote"] as? [String: Any])?["lanUrl"] as? String)
+                if linkEnabled, let lanUrl {
+                    self.lanItem.title = "LAN HTTPS: \(lanUrl)"
+                } else if let lanUrl {
+                    self.lanItem.title = "LAN HTTPS: \(lanUrl)"
+                } else {
+                    self.lanItem.title = "LAN HTTPS: Off"
+                }
+
                 if let remote = json["remote"] as? [String: Any],
                    let enabled = remote["enabled"] as? Bool, enabled,
                    let remoteUrl = remote["url"] as? String {
-                    self.remoteItem.title = "Remote: \(remoteUrl)"
+                    let active = (remote["active"] as? Bool) ?? true
+                    self.remoteItem.title = active ? "Remote: \(remoteUrl)" : "Remote: \(remoteUrl) (connecting)"
                 } else {
                     self.remoteItem.title = "Remote: Off (127.0.0.1 only)"
                 }
+
+                let needsRenewal = (link?["needsRenewal"] as? Bool) ?? false
+                if needsRenewal {
+                    let delegationStatus = link?["delegationStatus"] as? String
+                    let daysRemaining = (link?["delegationDaysRemaining"] as? NSNumber)?.intValue
+                    if delegationStatus == "expired" {
+                        self.renewLinkItem.title = "Link Approval Expired — Renew..."
+                    } else if let daysRemaining {
+                        self.renewLinkItem.title = "Link Approval Expires Soon (\(daysRemaining)d) — Renew..."
+                    } else {
+                        self.renewLinkItem.title = "Link Approval Expires Soon — Renew..."
+                    }
+                    self.renewLinkItem.isEnabled = true
+                    self.renewLinkItem.isHidden = false
+                } else {
+                    self.renewLinkItem.isHidden = true
+                }
             }
+        }
+    }
+
+    @objc private func renewLinkApproval() {
+        renewLinkItem.isEnabled = false
+        renewLinkItem.title = "Waiting for OpenKey approval..."
+        runCli(["node", "link", "auth", "--renew", "--open", "--json"], timeoutSeconds: renewLinkTimeoutSeconds) { [weak self] _ in
+            self?.refreshSnapshot()
         }
     }
 

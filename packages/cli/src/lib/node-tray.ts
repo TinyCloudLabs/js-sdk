@@ -18,7 +18,13 @@ import {
   type ServiceManagerKind,
 } from "./local-node.js";
 import { NODE_SERVICE_DEFAULT_PORT } from "./node-release.js";
-import { getRemoteAccessStatus, type RemoteStatusResult } from "./node-remote.js";
+import {
+  getLinkLanStatus,
+  getRemoteAccessStatus,
+  type LinkStatusResult,
+  type RemoteDeps,
+  type RemoteStatusResult,
+} from "./node-remote.js";
 import { getLocalNodeServiceStatus, type NodeServiceDeps } from "./node-service.js";
 import {
   assertAbsoluteCleanPath,
@@ -32,6 +38,10 @@ import {
 export const TRAY_LAUNCHD_LABEL = "xyz.tinycloud.node.tray";
 export const TRAY_DESKTOP_FILE = "tinycloud-node-tray.desktop";
 
+export interface TrayLinkSnapshot extends LinkStatusResult {
+  readonly needsRenewal: boolean;
+}
+
 export interface TraySnapshot {
   readonly state: "running" | "stopped" | "degraded";
   readonly url: string;
@@ -42,14 +52,28 @@ export interface TraySnapshot {
   readonly pid: number | null;
   readonly storage: NodeStorageBreakdown;
   readonly connected: ConnectedClientsSnapshot;
+  readonly link?: TrayLinkSnapshot;
   readonly remote: RemoteStatusResult;
   readonly checkedAt: string;
+}
+
+export function linkNeedsRenewal(link: LinkStatusResult): boolean {
+  if (!link.enabled) return false;
+  if (link.delegationStatus === "expired" || link.delegationStatus === "expiring-soon") {
+    return true;
+  }
+  return (
+    link.delegationDaysRemaining !== null &&
+    link.delegationDaysRemaining !== undefined &&
+    link.delegationDaysRemaining <= 14
+  );
 }
 
 export async function collectTraySnapshot(options: {
   readonly paths?: LocalNodePaths;
   readonly fetchImpl?: typeof fetch;
   readonly serviceDeps?: NodeServiceDeps;
+  readonly remoteDeps?: RemoteDeps;
 } = {}): Promise<TraySnapshot> {
   const paths = options.paths ?? resolveLocalNodePaths({ homeDir: options.serviceDeps?.homeDir });
   const localState = readLocalNodeState(paths.stateFile);
@@ -62,7 +86,17 @@ export async function collectTraySnapshot(options: {
     profilesDir: paths.profilesDir,
     port,
   });
-  const remote = await getRemoteAccessStatus({ paths });
+  const [link, remote] = await Promise.all([
+    getLinkLanStatus({ paths, deps: options.remoteDeps }),
+    getRemoteAccessStatus({ paths, deps: options.remoteDeps }),
+  ]);
+  const trayLink: TrayLinkSnapshot = {
+    ...link,
+    delegationStatus: link.delegationStatus ?? null,
+    delegationExpiresAt: link.delegationExpiresAt ?? null,
+    delegationDaysRemaining: link.delegationDaysRemaining ?? null,
+    needsRenewal: linkNeedsRenewal(link),
+  };
 
   const state: TraySnapshot["state"] = probe.healthy
     ? "running"
@@ -80,6 +114,7 @@ export async function collectTraySnapshot(options: {
     pid: serviceStatus.pid,
     storage,
     connected,
+    link: trayLink,
     remote,
     checkedAt: new Date().toISOString(),
   };
