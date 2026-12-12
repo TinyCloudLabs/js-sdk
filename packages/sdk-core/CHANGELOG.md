@@ -1,5 +1,13 @@
 # @tinycloudlabs/sdk-core
 
+## 3.25.2
+
+### Patch Changes
+
+- Updated dependencies [776a5fc]
+  - @tinycloud/bootstrap@2.12.0
+  - @tinycloud/sdk-services@3.25.2
+
 ## 3.25.1
 
 ### Patch Changes
