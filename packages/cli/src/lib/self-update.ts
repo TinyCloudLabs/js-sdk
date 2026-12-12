@@ -217,7 +217,7 @@ function livePointer(deps: UpdaterDeps): Pointer | null {
  * 3. a lockfile-only npm resolve in a staging directory, which must equal the shrinkwrap plus the CLI;
  * 4. every locked package's registry signature, and provenance for `@tinycloud/*`;
  * 5. `npm ci --ignore-scripts` of exactly that lockfile, then a check that what was installed is what was locked;
- * 6. a smoke test of the staged copy alone.
+ * 6. a smoke test of the staged copy alone: `--version`, Courier and one command.
  */
 export async function prepareVersion(deps: UpdaterDeps, version: string, from: string): Promise<string[]> {
   if (version === deps.base.version || isVerified(deps.root, version)) return [];
@@ -269,6 +269,9 @@ export async function prepareVersion(deps: UpdaterDeps, version: string, from: s
     // The bundled Courier is a separate lazily loaded entry; it has to load too.
     const courier = await deps.run(join(packageDir, "bin", "tinycloud"), ["courier", "--version"]);
     if (courier.code !== 0) throw failed("SMOKE_FAILED", `staged courier --version exited ${courier.code}`);
+    // Commands load from the lazy command graph (legacy-entry and dist/chunks/); one of them has to load too.
+    const command = await deps.run(join(packageDir, "bin", "tinycloud"), ["profile", "--help"]);
+    if (command.code !== 0) throw failed("SMOKE_FAILED", `staged profile --help exited ${command.code}`);
     markVerified(staging, version, manifest.dist.integrity);
     const final = join(deps.root, version);
     if (!holdsLock(deps)) throw new UpdateStop({ status: "refused", reason: "LOCKED", from, to: version });

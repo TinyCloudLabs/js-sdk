@@ -824,6 +824,8 @@ async function prepareVersion(deps, version, from) {
     if (smoke.code !== 0 || smoke.stdout.trim() !== version) throw failed("SMOKE_FAILED", `staged --version printed ${JSON.stringify(smoke.stdout.trim())}`);
     const courier = await deps.run(join4(packageDir, "bin", "tinycloud"), ["courier", "--version"]);
     if (courier.code !== 0) throw failed("SMOKE_FAILED", `staged courier --version exited ${courier.code}`);
+    const command = await deps.run(join4(packageDir, "bin", "tinycloud"), ["profile", "--help"]);
+    if (command.code !== 0) throw failed("SMOKE_FAILED", `staged profile --help exited ${command.code}`);
     markVerified(staging, version, manifest.dist.integrity);
     const final = join4(deps.root, version);
     if (!holdsLock(deps)) throw new UpdateStop({ status: "refused", reason: "LOCKED", from, to: version });
@@ -1208,4 +1210,4 @@ export {
   registerUpgradeCommand,
   resultLines
 };
-//# sourceMappingURL=upgrade-AUP7SOWB.js.map
+//# sourceMappingURL=upgrade-4KL7TT5N.js.map

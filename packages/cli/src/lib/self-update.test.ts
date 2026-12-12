@@ -153,6 +153,19 @@ describe("failures leave the previous version running", () => {
     expect(fake.active()).toBe("1.9.4");
   });
 
+  test("a staged version whose commands fail to load is never switched to", async () => {
+    const fake = fakeUpdater("1.9.4", registryWith("1.9.5"));
+    const run = fake.deps.run;
+    fake.deps.run = async (bin, args) => (args[0] === "profile" && bin !== fake.deps.base.bin ? { code: 1, stdout: "" } : run(bin, args));
+    expect(await releaseAndSoak(fake, "1.9.5")).toMatchObject({
+      action: "failed",
+      result: { status: "failed-rolled-back", reason: "SMOKE_FAILED", current: "1.9.4", detail: "staged profile --help exited 1" },
+    });
+    expect(readPointer(fake.deps.root)).toBeNull();
+    expect(existsSync(join(fake.deps.root, "1.9.5"))).toBe(false);
+    expect(fake.active()).toBe("1.9.4");
+  });
+
   test("a switch the launcher doesn't confirm is rolled back to the previous pointer", async () => {
     const fake = fakeUpdater("1.9.4", registryWith("1.9.5", "1.9.6"));
     await releaseAndSoak(fake, "1.9.5");
