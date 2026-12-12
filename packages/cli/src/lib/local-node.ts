@@ -50,6 +50,11 @@ export interface LocalNodeRemoteState {
   readonly certNotAfter?: string;
   readonly serviceUrl?: string;
   readonly bind?: string;
+  readonly delegationCid?: string;
+  readonly ownerDid?: string;
+  readonly delegationExpiresAt?: string;
+  readonly delegationStatus?: "active" | "expiring-soon" | "expired" | "missing";
+  readonly nodeCode?: string;
   readonly enabledAt: string;
 }
 
@@ -60,6 +65,11 @@ export interface LocalNodeLinkState {
   readonly certNotAfter?: string;
   readonly serviceUrl?: string;
   readonly bind?: string;
+  readonly delegationCid?: string;
+  readonly ownerDid?: string;
+  readonly delegationExpiresAt?: string;
+  readonly delegationStatus?: "active" | "expiring-soon" | "expired" | "missing";
+  readonly nodeCode?: string;
   readonly updatedAt: string;
 }
 

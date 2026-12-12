@@ -10,6 +10,7 @@ final class TinyCloudMenuBarDelegate: NSObject, NSApplicationDelegate {
     private let connectedItem = NSMenuItem(title: "Connected: --", action: nil, keyEquivalent: "")
     private let lanItem = NSMenuItem(title: "LAN HTTPS: Off", action: nil, keyEquivalent: "")
     private let remoteItem = NSMenuItem(title: "Remote: Off", action: nil, keyEquivalent: "")
+    private let renewLinkItem = NSMenuItem(title: "Link Approval Expires Soon — Renew...", action: #selector(renewLinkApproval), keyEquivalent: "")
     private let startItem = NSMenuItem(title: "Start Node", action: #selector(startNode), keyEquivalent: "")
     private let stopItem = NSMenuItem(title: "Stop Node", action: #selector(stopNode), keyEquivalent: "")
     private let restartItem = NSMenuItem(title: "Restart Node", action: #selector(restartNode), keyEquivalent: "")
@@ -32,6 +33,10 @@ final class TinyCloudMenuBarDelegate: NSObject, NSApplicationDelegate {
             $0.isEnabled = false
             menu.addItem($0)
         }
+        renewLinkItem.target = self
+        renewLinkItem.isEnabled = true
+        renewLinkItem.isHidden = true
+        menu.addItem(renewLinkItem)
         menu.addItem(NSMenuItem.separator())
 
         startItem.target = self
@@ -126,7 +131,32 @@ final class TinyCloudMenuBarDelegate: NSObject, NSApplicationDelegate {
                 } else {
                     self.remoteItem.title = "Remote: Off (127.0.0.1 only)"
                 }
+
+                let needsRenewal = (link?["needsRenewal"] as? Bool) ?? false
+                if needsRenewal {
+                    let delegationStatus = link?["delegationStatus"] as? String
+                    let daysRemaining = (link?["delegationDaysRemaining"] as? NSNumber)?.intValue
+                    if delegationStatus == "expired" {
+                        self.renewLinkItem.title = "Link Approval Expired — Renew..."
+                    } else if let daysRemaining {
+                        self.renewLinkItem.title = "Link Approval Expires Soon (\(daysRemaining)d) — Renew..."
+                    } else {
+                        self.renewLinkItem.title = "Link Approval Expires Soon — Renew..."
+                    }
+                    self.renewLinkItem.isEnabled = true
+                    self.renewLinkItem.isHidden = false
+                } else {
+                    self.renewLinkItem.isHidden = true
+                }
             }
+        }
+    }
+
+    @objc private func renewLinkApproval() {
+        renewLinkItem.isEnabled = false
+        renewLinkItem.title = "Waiting for OpenKey approval..."
+        runCli(["node", "link", "auth", "--renew", "--open", "--json"]) { [weak self] _ in
+            self?.refreshSnapshot()
         }
     }
 

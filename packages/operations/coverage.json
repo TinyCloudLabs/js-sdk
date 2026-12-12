@@ -96,6 +96,8 @@
     { "command": "node remote disable", "status": "legacy" },
     { "command": "node remote status", "status": "legacy" },
     { "command": "node link", "status": "legacy" },
+    { "command": "node link auth", "status": "legacy" },
+    { "command": "node link revoke", "status": "legacy" },
     { "command": "node link enable [name]", "status": "legacy" },
     { "command": "node link disable", "status": "legacy" },
     { "command": "node link status", "status": "legacy" },

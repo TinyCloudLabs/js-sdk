@@ -249,10 +249,104 @@ describe("node-tray", () => {
 
     expect(snapshot.link?.enabled).toBe(true);
     expect(snapshot.link?.localUrl).toBe("https://tray-node.local.tinycloud.link:8443");
+    expect(snapshot.link?.needsRenewal).toBe(false);
     expect(snapshot.remote.provider).toBe("tinycloud-link");
     expect(snapshot.remote.url).toBe("https://tray-node.tinycloud.link");
     expect(snapshot.remote.lanUrl).toBe("https://tray-node.local.tinycloud.link:8443");
     expect(snapshot.remote.connected).toBe(true);
     expect(JSON.stringify(snapshot)).not.toContain(secret);
+  });
+
+  test("collectTraySnapshot computes needsRenewal for active, expiring-soon, and expired link approvals", async () => {
+    const cases: Array<{
+      readonly label: string;
+      readonly enabled: boolean;
+      readonly delegationStatus?: "active" | "expiring-soon" | "expired" | "missing";
+      readonly delegationExpiresAt?: string;
+      readonly expectNeedsRenewal: boolean;
+    }> = [
+      {
+        label: "active far future",
+        enabled: true,
+        delegationStatus: "active",
+        delegationExpiresAt: new Date(Date.now() + 60 * 86_400_000).toISOString(),
+        expectNeedsRenewal: false,
+      },
+      {
+        label: "within 14-day threshold",
+        enabled: true,
+        delegationStatus: "active",
+        delegationExpiresAt: new Date(Date.now() + 10 * 86_400_000).toISOString(),
+        expectNeedsRenewal: true,
+      },
+      {
+        label: "expiring-soon status",
+        enabled: true,
+        delegationStatus: "expiring-soon",
+        delegationExpiresAt: new Date(Date.now() + 5 * 86_400_000).toISOString(),
+        expectNeedsRenewal: true,
+      },
+      {
+        label: "expired status",
+        enabled: true,
+        delegationStatus: "expired",
+        delegationExpiresAt: new Date(Date.now() - 86_400_000).toISOString(),
+        expectNeedsRenewal: true,
+      },
+      {
+        label: "disabled link ignores expiry",
+        enabled: false,
+        delegationStatus: "expired",
+        delegationExpiresAt: new Date(Date.now() - 86_400_000).toISOString(),
+        expectNeedsRenewal: false,
+      },
+    ];
+
+    for (const item of cases) {
+      const home = makeTempHome();
+      const paths = resolveLocalNodePaths({ homeDir: home });
+      ensureLocalNodeDirs(paths);
+      writeFileSync(paths.configFile, "");
+      writeFileSync(
+        paths.envFile,
+        "TINYCLOUD_KEYS__TYPE=Static\nTINYCLOUD_KEYS__SECRET=0x5555555555555555555555555555555555555555555555555555555555555555\n",
+        { mode: 0o600 },
+      );
+
+      const snapshot = await collectTraySnapshot({
+        paths,
+        serviceDeps: {
+          platform: "linux",
+          homeDir: home,
+          run: () => ({ status: 1, stdout: "", stderr: "" }),
+        },
+        fetchImpl: (async () => new Response("down", { status: 503 })) as unknown as typeof fetch,
+        remoteDeps: {
+          nodeBin: "/usr/local/bin/tinycloud-node",
+          runWithEnv: (argv) => {
+            const sub = argv.slice(1, 4).join(" ");
+            if (sub === "node link status") {
+              return {
+                status: 0,
+                stderr: "",
+                stdout: JSON.stringify({
+                  enabled: item.enabled,
+                  linkName: "tray-node",
+                  delegationStatus: item.delegationStatus,
+                  delegationExpiresAt: item.delegationExpiresAt,
+                  linkListener: item.enabled ? "running" : "disabled",
+                }),
+              };
+            }
+            return { status: 0, stderr: "", stdout: JSON.stringify({ tunnelEnabled: false, connected: false }) };
+          },
+        },
+      });
+
+      expect({ label: item.label, needsRenewal: snapshot.link?.needsRenewal }).toEqual({
+        label: item.label,
+        needsRenewal: item.expectNeedsRenewal,
+      });
+    }
   });
 });
