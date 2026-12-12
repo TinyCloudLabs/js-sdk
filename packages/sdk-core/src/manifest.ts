@@ -783,13 +783,17 @@ export function expandDelegationPermissionEntries(
         "secret keys must be exact: secrets/<name> or secrets/scoped/<scope>/<name>, with the name in lower case",
       );
     }
-    if (
-      (resource.path === "biometrics" || resource.path.startsWith("biometrics/")) &&
-      resource.path !== BIOMETRICS_VOICEPRINT_KEY_PATH
-    ) {
-      throw new ManifestValidationError(
-        `biometrics key must be exact: ${BIOMETRICS_VOICEPRINT_KEY_PATH}`,
-      );
+    if (resource.path === "biometrics" || resource.path.startsWith("biometrics/")) {
+      if (resource.network !== "default") {
+        throw new ManifestValidationError(
+          "biometrics key entries require the owner's default network",
+        );
+      }
+      if (resource.path !== BIOMETRICS_VOICEPRINT_KEY_PATH) {
+        throw new ManifestValidationError(
+          `biometrics key must be exact: ${BIOMETRICS_VOICEPRINT_KEY_PATH}`,
+        );
+      }
     }
     return [{
       ...entry,
