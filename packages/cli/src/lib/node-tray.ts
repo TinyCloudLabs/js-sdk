@@ -38,6 +38,10 @@ import {
 export const TRAY_LAUNCHD_LABEL = "xyz.tinycloud.node.tray";
 export const TRAY_DESKTOP_FILE = "tinycloud-node-tray.desktop";
 
+export interface TrayLinkSnapshot extends LinkStatusResult {
+  readonly needsRenewal: boolean;
+}
+
 export interface TraySnapshot {
   readonly state: "running" | "stopped" | "degraded";
   readonly url: string;
@@ -48,9 +52,21 @@ export interface TraySnapshot {
   readonly pid: number | null;
   readonly storage: NodeStorageBreakdown;
   readonly connected: ConnectedClientsSnapshot;
-  readonly link?: LinkStatusResult;
+  readonly link?: TrayLinkSnapshot;
   readonly remote: RemoteStatusResult;
   readonly checkedAt: string;
+}
+
+export function linkNeedsRenewal(link: LinkStatusResult): boolean {
+  if (!link.enabled) return false;
+  if (link.delegationStatus === "expired" || link.delegationStatus === "expiring-soon") {
+    return true;
+  }
+  return (
+    link.delegationDaysRemaining !== null &&
+    link.delegationDaysRemaining !== undefined &&
+    link.delegationDaysRemaining <= 14
+  );
 }
 
 export async function collectTraySnapshot(options: {
@@ -74,6 +90,13 @@ export async function collectTraySnapshot(options: {
     getLinkLanStatus({ paths, deps: options.remoteDeps }),
     getRemoteAccessStatus({ paths, deps: options.remoteDeps }),
   ]);
+  const trayLink: TrayLinkSnapshot = {
+    ...link,
+    delegationStatus: link.delegationStatus ?? null,
+    delegationExpiresAt: link.delegationExpiresAt ?? null,
+    delegationDaysRemaining: link.delegationDaysRemaining ?? null,
+    needsRenewal: linkNeedsRenewal(link),
+  };
 
   const state: TraySnapshot["state"] = probe.healthy
     ? "running"
@@ -91,7 +114,7 @@ export async function collectTraySnapshot(options: {
     pid: serviceStatus.pid,
     storage,
     connected,
-    link,
+    link: trayLink,
     remote,
     checkedAt: new Date().toISOString(),
   };

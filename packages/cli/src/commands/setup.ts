@@ -20,7 +20,7 @@ import {
 } from "../lib/local-node.js";
 import { fetchNodeBinary } from "../lib/node-fetch.js";
 import { loadNodeRelease, NODE_SERVICE_DEFAULT_HOST, NODE_SERVICE_DEFAULT_PORT, resolveNodeTarget } from "../lib/node-release.js";
-import { enableRemoteAccess, normalizeRemoteProvider, type RemoteProvider, type RemoteStatusResult } from "../lib/node-remote.js";
+import { enableRemoteAccess, normalizeRemoteProvider, validateLinkDays, type RemoteProvider, type RemoteStatusResult } from "../lib/node-remote.js";
 import { installLocalNodeService, type NodeServiceDeps } from "../lib/node-service.js";
 import { publishSpacesToRegistry } from "./registry-publish.js";
 
@@ -37,6 +37,9 @@ export interface SetupCommandOptions {
   readonly linkName?: string;
   readonly linkServiceUrl?: string;
   readonly linkBind?: string;
+  readonly linkDays?: string | number;
+  readonly open?: boolean;
+  readonly noOpen?: boolean;
   readonly download?: boolean;
   readonly start?: boolean;
   readonly yes?: boolean;
@@ -90,6 +93,8 @@ export async function runSetupWorkflow(
   const rawRemoteOption = (options.remote ?? "none").trim().toLowerCase();
   const remoteOption: "none" | RemoteProvider =
     rawRemoteOption === "none" ? "none" : normalizeRemoteProvider(rawRemoteOption);
+  const linkDays = options.linkDays !== undefined ? validateLinkDays(options.linkDays) : undefined;
+  const noOpen = options.noOpen === true || options.open === false;
 
   const paths = resolveLocalNodePaths({
     homeDir: deps.serviceDeps?.homeDir,
@@ -273,9 +278,11 @@ export async function runSetupWorkflow(
       linkName: options.linkName,
       serviceUrl: options.linkServiceUrl,
       bind: options.linkBind,
+      ...(linkDays !== undefined ? { linkDays } : {}),
+      ...(noOpen ? { noOpen } : {}),
       nodeBin: found.path,
       paths,
-      deps: { nodeBin: found.path, serviceDeps: deps.serviceDeps },
+      deps: { nodeBin: found.path, serviceDeps: deps.serviceDeps, ...(noOpen ? { noOpen } : {}) },
     });
   }
 
@@ -366,6 +373,41 @@ export async function runSetupWorkflow(
   };
 }
 
+export function formatSetupHumanOutput(result: Record<string, unknown>): string {
+  const lines = [
+    theme.success("✓ Local TinyCloud node configured"),
+    formatField("URL", String(result.url)),
+    formatField("Binary", String(result.binaryPath)),
+    formatField("Service Manager", String(result.serviceManager)),
+    formatField("Node DID", result.nodeDid ? String(result.nodeDid) : "pending start"),
+    formatField(
+      "Default Profile",
+      `${String(result.profile)} (${result.madeDefault ? "updated & DID-pinned" : "unchanged"})`,
+    ),
+  ];
+  if (result.registryPublished) {
+    lines.push(formatField("Location Registry", "published"));
+  }
+  if (result.remote && typeof result.remote === "object") {
+    const remote = result.remote as RemoteStatusResult;
+    lines.push(formatField("Remote Access", `${remote.provider} -> ${remote.url}`));
+    if (remote.provider === "tinycloud-link" && remote.delegationExpiresAt) {
+      const daysSuffix =
+        typeof remote.delegationDaysRemaining === "number"
+          ? ` (${remote.delegationDaysRemaining}d remaining)`
+          : "";
+      lines.push(formatField("Link Approval", `expires ${remote.delegationExpiresAt}${daysSuffix}`));
+    }
+  }
+  if (typeof result.lingerNotice === "string") {
+    lines.push("", theme.warn(result.lingerNotice));
+  }
+  if (typeof result.defaultHint === "string") {
+    lines.push("", theme.muted(result.defaultHint));
+  }
+  return `${lines.join("\n")}\n`;
+}
+
 export function registerSetupCommand(program: Command): void {
   program
     .command("setup")
@@ -384,6 +426,8 @@ export function registerSetupCommand(program: Command): void {
     .option("--link-name <name>", "Custom label under tinycloud.link (with --remote tinycloud-link)")
     .option("--link-service-url <url>", "Override tinycloud.link service URL (with --remote tinycloud-link)")
     .option("--link-bind <addr>", "LAN TLS listener bind address (with --remote tinycloud-link)")
+    .option("--link-days <days>", "Link approval lifetime in days, 1-365, default: 90 (with --remote tinycloud-link)")
+    .option("--no-open", "Do not automatically open the OpenKey approval URL in a browser")
     .option("--download", "Download the pinned tinycloud-node binary if not already installed")
     .option("--no-start", "Write config and service files without starting the node")
     .option("--yes", "Non-interactive mode: accept default setup choices without prompting")
@@ -394,25 +438,7 @@ export function registerSetupCommand(program: Command): void {
           outputJson(result);
           return;
         }
-        process.stdout.write(theme.success("✓ Local TinyCloud node configured") + "\n");
-        process.stdout.write(formatField("URL", String(result.url)) + "\n");
-        process.stdout.write(formatField("Binary", String(result.binaryPath)) + "\n");
-        process.stdout.write(formatField("Service Manager", String(result.serviceManager)) + "\n");
-        process.stdout.write(formatField("Node DID", result.nodeDid ? String(result.nodeDid) : "pending start") + "\n");
-        process.stdout.write(formatField("Default Profile", `${String(result.profile)} (${result.madeDefault ? "updated & DID-pinned" : "unchanged"})`) + "\n");
-        if (result.registryPublished) {
-          process.stdout.write(formatField("Location Registry", "published") + "\n");
-        }
-        if (result.remote && typeof result.remote === "object") {
-          const remote = result.remote as RemoteStatusResult;
-          process.stdout.write(formatField("Remote Access", `${remote.provider} -> ${remote.url}`) + "\n");
-        }
-        if (typeof result.lingerNotice === "string") {
-          process.stdout.write(`\n${theme.warn(result.lingerNotice)}\n`);
-        }
-        if (typeof result.defaultHint === "string") {
-          process.stdout.write(`\n${theme.muted(result.defaultHint)}\n`);
-        }
+        process.stdout.write(formatSetupHumanOutput(result));
       } catch (error) {
         return handleError(error);
       }

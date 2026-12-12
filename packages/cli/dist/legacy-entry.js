@@ -58391,7 +58391,105 @@ async function restartRunningNodeIfNeeded(paths, binaryPath, deps) {
   });
   return true;
 }
+function validateLinkDays(raw = DEFAULT_LINK_DAYS) {
+  let parsed;
+  if (typeof raw === "number") {
+    parsed = raw;
+  } else {
+    const cleaned = assertCleanValue(raw, "link days").trim();
+    if (!/^-?\d+$/.test(cleaned)) {
+      throw new CLIError(
+        "INVALID_INPUT",
+        `Link approval lifetime must be an integer between ${MIN_LINK_DAYS} and ${MAX_LINK_DAYS} days (got ${raw}).`,
+        ExitCode.USAGE_ERROR
+      );
+    }
+    parsed = Number.parseInt(cleaned, 10);
+  }
+  if (!Number.isInteger(parsed) || parsed < MIN_LINK_DAYS || parsed > MAX_LINK_DAYS) {
+    throw new CLIError(
+      "INVALID_INPUT",
+      `Link approval lifetime must be an integer between ${MIN_LINK_DAYS} and ${MAX_LINK_DAYS} days (got ${raw}).`,
+      ExitCode.USAGE_ERROR
+    );
+  }
+  return parsed;
+}
+function validatePositiveTimeoutSecs(raw) {
+  let parsed;
+  if (typeof raw === "number") {
+    parsed = raw;
+  } else {
+    const cleaned = assertCleanValue(raw, "--timeout").trim();
+    if (!/^-?\d+$/.test(cleaned)) {
+      throw new CLIError(
+        "INVALID_INPUT",
+        `--timeout must be a positive integer number of seconds (got ${raw}).`,
+        ExitCode.USAGE_ERROR
+      );
+    }
+    parsed = Number.parseInt(cleaned, 10);
+  }
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new CLIError(
+      "INVALID_INPUT",
+      `--timeout must be a positive integer number of seconds (got ${raw}).`,
+      ExitCode.USAGE_ERROR
+    );
+  }
+  return parsed;
+}
+function computeDelegationDaysRemaining(delegationExpiresAt, rawDaysRemaining, nowMs = Date.now()) {
+  if (typeof delegationExpiresAt === "string" && delegationExpiresAt.trim().length > 0) {
+    const expiresMs = Date.parse(delegationExpiresAt);
+    if (Number.isFinite(expiresMs)) {
+      const diffMs = expiresMs - nowMs;
+      return diffMs <= 0 ? 0 : Math.ceil(diffMs / MS_PER_DAY);
+    }
+  }
+  if (typeof rawDaysRemaining === "number" && Number.isFinite(rawDaysRemaining)) {
+    return Math.max(0, Math.trunc(rawDaysRemaining));
+  }
+  return null;
+}
+function resolveDelegationStatus(params) {
+  if (params.rawStatus === "active" || params.rawStatus === "expiring-soon" || params.rawStatus === "expired" || params.rawStatus === "missing") {
+    return params.rawStatus;
+  }
+  if (typeof params.delegationExpiresAt === "string" && params.delegationExpiresAt.trim().length > 0) {
+    const expiresMs = Date.parse(params.delegationExpiresAt);
+    if (Number.isFinite(expiresMs)) {
+      const nowMs = params.nowMs ?? Date.now();
+      if (expiresMs <= nowMs) return "expired";
+      const days = params.daysRemaining ?? computeDelegationDaysRemaining(params.delegationExpiresAt, null, nowMs);
+      if (days !== null && days <= LINK_EXPIRING_SOON_DAYS) return "expiring-soon";
+      return "active";
+    }
+  }
+  return null;
+}
+function buildDelegationMetadata(input) {
+  const delegationExpiresAt = input.delegationExpiresAt ?? null;
+  const delegationDaysRemaining = computeDelegationDaysRemaining(
+    delegationExpiresAt,
+    input.delegationDaysRemaining
+  );
+  const delegationStatus = resolveDelegationStatus({
+    rawStatus: input.delegationStatus,
+    delegationExpiresAt,
+    daysRemaining: delegationDaysRemaining
+  });
+  return {
+    delegationCid: input.delegationCid ?? null,
+    ownerDid: input.ownerDid ?? null,
+    delegationExpiresAt,
+    delegationStatus,
+    delegationDaysRemaining,
+    nodeCode: input.nodeCode ?? null
+  };
+}
 function toLinkStatusResult(raw) {
+  const delegation = buildDelegationMetadata(raw);
   return {
     enabled: Boolean(raw.enabled),
     linkName: raw.linkName ?? null,
@@ -58399,8 +58497,33 @@ function toLinkStatusResult(raw) {
     certNotAfter: raw.certNotAfter ?? null,
     serviceUrl: raw.serviceUrl ?? null,
     bind: raw.bind ?? null,
-    ...raw.sequence !== void 0 ? { sequence: raw.sequence } : {},
+    ...raw.sequence !== void 0 && raw.sequence !== null ? { sequence: raw.sequence } : {},
+    ...delegation,
     linkListener: raw.linkListener ?? (raw.enabled ? "stopped" : "disabled")
+  };
+}
+function toStoredLinkState(raw, fallback) {
+  const delegationCid = raw.delegationCid ?? fallback?.delegationCid ?? void 0;
+  const ownerDid = raw.ownerDid ?? fallback?.ownerDid ?? void 0;
+  const delegationExpiresAt = raw.delegationExpiresAt ?? fallback?.delegationExpiresAt ?? void 0;
+  const delegationStatus = resolveDelegationStatus({
+    rawStatus: raw.delegationStatus ?? fallback?.delegationStatus,
+    delegationExpiresAt
+  }) ?? void 0;
+  const nodeCode = raw.nodeCode ?? fallback?.nodeCode ?? void 0;
+  return {
+    enabled: Boolean(raw.enabled),
+    ...raw.linkName ? { linkName: raw.linkName } : {},
+    ...raw.localUrl ? { localUrl: raw.localUrl } : {},
+    ...raw.certNotAfter ? { certNotAfter: raw.certNotAfter } : {},
+    ...raw.serviceUrl ? { serviceUrl: raw.serviceUrl } : {},
+    ...raw.bind ? { bind: raw.bind } : {},
+    ...delegationCid ? { delegationCid } : {},
+    ...ownerDid ? { ownerDid } : {},
+    ...delegationExpiresAt ? { delegationExpiresAt } : {},
+    ...delegationStatus ? { delegationStatus } : {},
+    ...nodeCode ? { nodeCode } : {},
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
   };
 }
 function validateOptionalServiceUrl(raw) {
@@ -58429,6 +58552,163 @@ function validateOptionalLinkName(raw) {
   }
   return cleaned;
 }
+async function ensureTinyCloudLinkApproval(options = {}) {
+  const deps = options.deps ?? {};
+  const paths = options.paths ?? resolveLocalNodePaths({ homeDir: deps.serviceDeps?.homeDir });
+  const linkName = validateOptionalLinkName(options.linkName);
+  const serviceUrl = validateOptionalServiceUrl(options.serviceUrl);
+  const days = options.days !== void 0 ? validateLinkDays(options.days) : void 0;
+  const timeoutSecs = options.timeoutSecs !== void 0 ? validatePositiveTimeoutSecs(options.timeoutSecs) : void 0;
+  const binaryPath = resolveNodeControlBinary(paths, deps, options.nodeBin);
+  const startArgs = ["node", "link", "start-url"];
+  if (linkName) startArgs.push("--name", linkName);
+  if (days !== void 0) startArgs.push("--days", String(days));
+  if (options.renew) startArgs.push("--renew");
+  if (serviceUrl) startArgs.push("--service-url", serviceUrl);
+  const start = runNodeLinkTunnelCommand(binaryPath, startArgs, paths, deps);
+  if (start.alreadyApproved && !options.renew) {
+    const delegation2 = buildDelegationMetadata(start);
+    return {
+      approved: true,
+      alreadyApproved: true,
+      linkName: start.linkName ?? linkName ?? null,
+      ...delegation2,
+      serviceUrl: start.serviceUrl ?? serviceUrl ?? null,
+      browserOpened: false
+    };
+  }
+  const startUrl = typeof start.startUrl === "string" ? start.startUrl.trim() : "";
+  if (!startUrl) {
+    throw new CLIError(
+      "NODE_LINK_COMMAND_FAILED",
+      "tinycloud-node node link start-url did not return a startUrl.",
+      ExitCode.NODE_ERROR
+    );
+  }
+  const guidanceLines = [
+    "Open this link to approve your local TinyCloud node with OpenKey:",
+    `  ${startUrl}`
+  ];
+  if (start.nodeCode) {
+    guidanceLines.push(`Verification code: ${start.nodeCode}`);
+  }
+  guidanceLines.push("Confirm the verification code matches what OpenKey displays before approving.");
+  process.stderr.write(`${guidanceLines.join("\n")}
+`);
+  const env = deps.env ?? process.env;
+  const jsonMode = (deps.isOutputJson ?? shouldOutputJson)();
+  const stderrIsTTY = deps.stderrIsTTY ?? Boolean(process.stderr.isTTY);
+  const envNoPopup = env.TC_AUTH_NO_POPUP === "1" || env.TC_AUTH_NO_POPUP === "true" || env.TC_NO_POPUP === "1" || env.TC_NO_POPUP === "true";
+  const skipBrowser = options.noOpen === true || deps.noOpen === true || envNoPopup || jsonMode && !stderrIsTTY && options.open !== true;
+  let browserOpened = false;
+  if (!skipBrowser) {
+    const openBrowser = deps.openBrowser ?? tryOpenBrowser;
+    browserOpened = await openBrowser(startUrl);
+    if (!browserOpened) {
+      (deps.warnBrowserNotOpened ?? warnBrowserNotOpened)();
+    }
+  }
+  const waitArgs = ["node", "link", "wait-auth"];
+  if (serviceUrl) waitArgs.push("--service-url", serviceUrl);
+  if (options.renew && start.delegationCid) waitArgs.push("--previous-cid", start.delegationCid);
+  if (timeoutSecs !== void 0) waitArgs.push("--timeout", String(timeoutSecs));
+  const waitRes = runNodeLinkTunnelCommand(binaryPath, waitArgs, paths, deps);
+  if (waitRes.approved === false) {
+    throw new CLIError(
+      "LINK_APPROVAL_FAILED",
+      "OpenKey approval for tinycloud.link was not completed.",
+      ExitCode.AUTH_REQUIRED
+    );
+  }
+  const delegation = buildDelegationMetadata({
+    delegationCid: waitRes.delegationCid ?? start.delegationCid,
+    ownerDid: waitRes.ownerDid ?? start.ownerDid,
+    delegationExpiresAt: waitRes.delegationExpiresAt ?? start.delegationExpiresAt,
+    delegationStatus: waitRes.delegationStatus ?? start.delegationStatus ?? "active",
+    delegationDaysRemaining: waitRes.delegationDaysRemaining ?? start.delegationDaysRemaining,
+    nodeCode: waitRes.nodeCode ?? start.nodeCode
+  });
+  return {
+    approved: true,
+    alreadyApproved: false,
+    linkName: waitRes.linkName ?? start.linkName ?? linkName ?? null,
+    ...delegation,
+    serviceUrl: waitRes.serviceUrl ?? start.serviceUrl ?? serviceUrl ?? null,
+    browserOpened
+  };
+}
+function persistApprovalMetadataInState(paths, authResult) {
+  const existing = readLocalNodeState(paths.stateFile);
+  if (!existing) return;
+  const hasLink = Boolean(existing.link);
+  const hasTinyCloudRemote = existing.remote?.provider === "tinycloud-link";
+  if (!hasLink && !hasTinyCloudRemote) return;
+  const nextLink = existing.link ? {
+    ...existing.link,
+    ...authResult.linkName ? { linkName: authResult.linkName } : {},
+    ...authResult.serviceUrl ? { serviceUrl: authResult.serviceUrl } : {},
+    ...authResult.delegationCid ? { delegationCid: authResult.delegationCid } : {},
+    ...authResult.ownerDid ? { ownerDid: authResult.ownerDid } : {},
+    ...authResult.delegationExpiresAt ? { delegationExpiresAt: authResult.delegationExpiresAt } : {},
+    ...authResult.delegationStatus ? { delegationStatus: authResult.delegationStatus } : {},
+    ...authResult.nodeCode ? { nodeCode: authResult.nodeCode } : {},
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  } : existing.link;
+  const nextRemote = existing.remote && existing.remote.provider === "tinycloud-link" ? {
+    ...existing.remote,
+    ...authResult.linkName ? { linkName: authResult.linkName } : {},
+    ...authResult.serviceUrl ? { serviceUrl: authResult.serviceUrl } : {},
+    ...authResult.delegationCid ? { delegationCid: authResult.delegationCid } : {},
+    ...authResult.ownerDid ? { ownerDid: authResult.ownerDid } : {},
+    ...authResult.delegationExpiresAt ? { delegationExpiresAt: authResult.delegationExpiresAt } : {},
+    ...authResult.delegationStatus ? { delegationStatus: authResult.delegationStatus } : {},
+    ...authResult.nodeCode ? { nodeCode: authResult.nodeCode } : {}
+  } : existing.remote;
+  writeLocalNodeState(paths.stateFile, {
+    ...existing,
+    ...nextLink !== void 0 ? { link: nextLink } : {},
+    ...nextRemote !== void 0 ? { remote: nextRemote } : {},
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  });
+}
+async function authLinkAccess(options = {}) {
+  const deps = options.deps ?? {};
+  const paths = options.paths ?? resolveLocalNodePaths({ homeDir: deps.serviceDeps?.homeDir });
+  const result = await ensureTinyCloudLinkApproval({ ...options, paths, deps });
+  persistApprovalMetadataInState(paths, result);
+  const state2 = readLocalNodeState(paths.stateFile);
+  if (options.restart !== false && (!result.alreadyApproved || options.renew) && (state2?.link?.enabled || state2?.remote?.provider === "tinycloud-link")) {
+    const binaryPath = resolveNodeControlBinary(paths, deps, options.nodeBin);
+    await restartRunningNodeIfNeeded(paths, binaryPath, deps);
+  }
+  return result;
+}
+async function revokeLinkAccess(options = {}) {
+  const deps = options.deps ?? {};
+  const paths = options.paths ?? resolveLocalNodePaths({ homeDir: deps.serviceDeps?.homeDir });
+  const binaryPath = resolveNodeControlBinary(paths, deps, options.nodeBin);
+  const serviceUrl = validateOptionalServiceUrl(options.serviceUrl);
+  const subargs = ["node", "link", "revoke"];
+  if (serviceUrl) subargs.push("--service-url", serviceUrl);
+  const raw = runNodeLinkTunnelCommand(binaryPath, subargs, paths, deps);
+  const state2 = readLocalNodeState(paths.stateFile);
+  if (state2?.remote?.provider === "tinycloud-link") {
+    updateRemoteState(paths, null, null);
+  } else {
+    updateLinkState(paths, null);
+  }
+  if (options.restart !== false && (state2?.link?.enabled || state2?.remote?.provider === "tinycloud-link")) {
+    await restartRunningNodeIfNeeded(paths, binaryPath, deps);
+  }
+  return {
+    revoked: raw.revoked ?? true,
+    ...toLinkStatusResult({
+      ...raw,
+      enabled: raw.enabled ?? false,
+      delegationStatus: raw.delegationStatus ?? "missing"
+    })
+  };
+}
 async function enableLinkLanHttps(options = {}) {
   const deps = options.deps ?? {};
   const paths = options.paths ?? resolveLocalNodePaths({ homeDir: deps.serviceDeps?.homeDir });
@@ -58436,29 +58716,53 @@ async function enableLinkLanHttps(options = {}) {
   const name = validateOptionalLinkName(options.name);
   const serviceUrl = validateOptionalServiceUrl(options.serviceUrl);
   const bind = options.bind !== void 0 ? assertCleanValue(options.bind, "--bind") : void 0;
+  const days = options.days !== void 0 ? validateLinkDays(options.days) : void 0;
+  let authResult;
+  if (!options.skipAuth) {
+    authResult = await ensureTinyCloudLinkApproval({
+      linkName: name,
+      serviceUrl,
+      days,
+      noOpen: options.noOpen,
+      timeoutSecs: options.timeoutSecs,
+      nodeBin: binaryPath,
+      paths,
+      deps
+    });
+  }
   const subargs = ["node", "link", "enable"];
   if (name) subargs.push(name);
   if (serviceUrl) subargs.push("--service-url", serviceUrl);
   if (bind) subargs.push("--bind", bind);
   const raw = runNodeLinkTunnelCommand(binaryPath, subargs, paths, deps);
-  const linkState = {
-    enabled: Boolean(raw.enabled),
-    ...raw.linkName ? { linkName: raw.linkName } : {},
-    ...raw.localUrl ? { localUrl: raw.localUrl } : {},
-    ...raw.certNotAfter ? { certNotAfter: raw.certNotAfter } : {},
-    ...raw.serviceUrl ? { serviceUrl: raw.serviceUrl } : {},
-    ...raw.bind ? { bind: raw.bind } : {},
-    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-  };
-  updateLinkState(paths, linkState);
+  const mergedRaw = authResult ? {
+    ...raw,
+    delegationCid: raw.delegationCid ?? authResult.delegationCid,
+    ownerDid: raw.ownerDid ?? authResult.ownerDid,
+    delegationExpiresAt: raw.delegationExpiresAt ?? authResult.delegationExpiresAt,
+    delegationStatus: raw.delegationStatus ?? authResult.delegationStatus,
+    delegationDaysRemaining: raw.delegationDaysRemaining ?? authResult.delegationDaysRemaining,
+    nodeCode: raw.nodeCode ?? authResult.nodeCode
+  } : raw;
+  updateLinkState(paths, toStoredLinkState(mergedRaw, authResult));
   if (options.restart !== false) {
     const restarted = await restartRunningNodeIfNeeded(paths, binaryPath, deps);
     if (restarted) {
       const refreshed = runNodeLinkTunnelCommand(binaryPath, ["node", "link", "status"], paths, deps);
-      return toLinkStatusResult(refreshed);
+      return toLinkStatusResult(
+        authResult ? {
+          ...refreshed,
+          delegationCid: refreshed.delegationCid ?? authResult.delegationCid,
+          ownerDid: refreshed.ownerDid ?? authResult.ownerDid,
+          delegationExpiresAt: refreshed.delegationExpiresAt ?? authResult.delegationExpiresAt,
+          delegationStatus: refreshed.delegationStatus ?? authResult.delegationStatus,
+          delegationDaysRemaining: refreshed.delegationDaysRemaining ?? authResult.delegationDaysRemaining,
+          nodeCode: refreshed.nodeCode ?? authResult.nodeCode
+        } : refreshed
+      );
     }
   }
-  return toLinkStatusResult(raw);
+  return toLinkStatusResult(mergedRaw);
 }
 async function disableLinkLanHttps(options = {}) {
   const deps = options.deps ?? {};
@@ -58482,15 +58786,7 @@ async function getLinkLanStatus(options = {}) {
   const state2 = readLocalNodeState(paths.stateFile);
   try {
     if (!existsSync5(paths.configFile) || !existsSync5(paths.envFile)) {
-      return {
-        enabled: false,
-        linkName: null,
-        localUrl: null,
-        certNotAfter: null,
-        serviceUrl: null,
-        bind: null,
-        linkListener: "disabled"
-      };
+      return toLinkStatusResult({ enabled: false, linkListener: "disabled" });
     }
     const binaryPath = resolveNodeControlBinary(paths, deps, options.nodeBin);
     const raw = runNodeLinkTunnelCommand(binaryPath, ["node", "link", "status"], paths, deps);
@@ -58498,25 +58794,22 @@ async function getLinkLanStatus(options = {}) {
   } catch {
     const link5 = state2?.link;
     if (!link5?.enabled) {
-      return {
-        enabled: false,
-        linkName: null,
-        localUrl: null,
-        certNotAfter: null,
-        serviceUrl: null,
-        bind: null,
-        linkListener: "disabled"
-      };
+      return toLinkStatusResult({ enabled: false, linkListener: "disabled" });
     }
-    return {
+    return toLinkStatusResult({
       enabled: true,
       linkName: link5.linkName ?? null,
       localUrl: link5.localUrl ?? null,
       certNotAfter: link5.certNotAfter ?? null,
       serviceUrl: link5.serviceUrl ?? null,
       bind: link5.bind ?? null,
+      delegationCid: link5.delegationCid ?? null,
+      ownerDid: link5.ownerDid ?? null,
+      delegationExpiresAt: link5.delegationExpiresAt ?? null,
+      delegationStatus: link5.delegationExpiresAt ? null : link5.delegationStatus ?? null,
+      nodeCode: link5.nodeCode ?? null,
       linkListener: "stopped"
-    };
+    });
   }
 }
 async function renewLinkLanCert(options = {}) {
@@ -58524,16 +58817,18 @@ async function renewLinkLanCert(options = {}) {
   const paths = options.paths ?? resolveLocalNodePaths({ homeDir: deps.serviceDeps?.homeDir });
   const binaryPath = resolveNodeControlBinary(paths, deps, options.nodeBin);
   const raw = runNodeLinkTunnelCommand(binaryPath, ["node", "link", "renew"], paths, deps);
-  const linkState = {
-    enabled: Boolean(raw.enabled),
-    ...raw.linkName ? { linkName: raw.linkName } : {},
-    ...raw.localUrl ? { localUrl: raw.localUrl } : {},
-    ...raw.certNotAfter ? { certNotAfter: raw.certNotAfter } : {},
-    ...raw.serviceUrl ? { serviceUrl: raw.serviceUrl } : {},
-    ...raw.bind ? { bind: raw.bind } : {},
-    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-  };
-  updateLinkState(paths, linkState);
+  const prevLink = readLocalNodeState(paths.stateFile)?.link;
+  updateLinkState(
+    paths,
+    toStoredLinkState({
+      ...raw,
+      delegationCid: raw.delegationCid ?? prevLink?.delegationCid,
+      ownerDid: raw.ownerDid ?? prevLink?.ownerDid,
+      delegationExpiresAt: raw.delegationExpiresAt ?? prevLink?.delegationExpiresAt,
+      delegationStatus: raw.delegationStatus ?? prevLink?.delegationStatus,
+      nodeCode: raw.nodeCode ?? prevLink?.nodeCode
+    })
+  );
   if (options.restart !== false) {
     const restarted = await restartRunningNodeIfNeeded(paths, binaryPath, deps);
     if (restarted) {
@@ -58553,13 +58848,27 @@ async function enableTinyCloudLinkRemote(options = {}) {
   const binaryPath = resolveNodeControlBinary(paths, deps, options.nodeBin);
   const port = validateLocalPort(options.port ?? existingState?.port ?? NODE_SERVICE_DEFAULT_PORT);
   const target = `http://127.0.0.1:${port}`;
+  const linkName = validateOptionalLinkName(options.linkName);
   const serviceUrl = validateOptionalServiceUrl(options.serviceUrl);
+  const rawDays = options.linkDays ?? options.days;
+  const days = rawDays !== void 0 ? validateLinkDays(rawDays) : void 0;
+  const authResult = await ensureTinyCloudLinkApproval({
+    linkName,
+    serviceUrl,
+    days,
+    noOpen: options.noOpen,
+    timeoutSecs: options.timeoutSecs,
+    nodeBin: binaryPath,
+    paths,
+    deps
+  });
   const linkResult = await enableLinkLanHttps({
-    name: options.linkName,
+    name: linkName,
     serviceUrl,
     bind: options.bind,
     nodeBin: binaryPath,
     restart: false,
+    skipAuth: true,
     paths,
     deps
   });
@@ -58567,6 +58876,14 @@ async function enableTinyCloudLinkRemote(options = {}) {
   if (serviceUrl) tunnelArgs.push("--service-url", serviceUrl);
   let tunnelReport = runNodeLinkTunnelCommand(binaryPath, tunnelArgs, paths, deps);
   const remoteUrl = tunnelReport.remoteUrl ?? (linkResult.linkName ? `https://${linkResult.linkName}.tinycloud.link` : "");
+  const delegation = buildDelegationMetadata({
+    delegationCid: tunnelReport.delegationCid ?? linkResult.delegationCid ?? authResult.delegationCid,
+    ownerDid: tunnelReport.ownerDid ?? linkResult.ownerDid ?? authResult.ownerDid,
+    delegationExpiresAt: tunnelReport.delegationExpiresAt ?? linkResult.delegationExpiresAt ?? authResult.delegationExpiresAt,
+    delegationStatus: tunnelReport.delegationStatus ?? linkResult.delegationStatus ?? authResult.delegationStatus,
+    delegationDaysRemaining: tunnelReport.delegationDaysRemaining ?? linkResult.delegationDaysRemaining ?? authResult.delegationDaysRemaining,
+    nodeCode: tunnelReport.nodeCode ?? linkResult.nodeCode ?? authResult.nodeCode
+  });
   const remoteRecord = {
     provider: "tinycloud-link",
     mode: "tinycloud-link",
@@ -58577,9 +58894,28 @@ async function enableTinyCloudLinkRemote(options = {}) {
     ...linkResult.certNotAfter ? { certNotAfter: linkResult.certNotAfter } : {},
     ...serviceUrl ?? linkResult.serviceUrl ? { serviceUrl: serviceUrl ?? linkResult.serviceUrl ?? void 0 } : {},
     ...linkResult.bind ? { bind: linkResult.bind } : {},
+    ...delegation.delegationCid ? { delegationCid: delegation.delegationCid } : {},
+    ...delegation.ownerDid ? { ownerDid: delegation.ownerDid } : {},
+    ...delegation.delegationExpiresAt ? { delegationExpiresAt: delegation.delegationExpiresAt } : {},
+    ...delegation.delegationStatus ? { delegationStatus: delegation.delegationStatus } : {},
+    ...delegation.nodeCode ? { nodeCode: delegation.nodeCode } : {},
     enabledAt: (/* @__PURE__ */ new Date()).toISOString()
   };
-  updateRemoteState(paths, remoteRecord);
+  const updatedLinkState = {
+    enabled: linkResult.enabled,
+    ...linkResult.linkName ? { linkName: linkResult.linkName } : {},
+    ...linkResult.localUrl ? { localUrl: linkResult.localUrl } : {},
+    ...linkResult.certNotAfter ? { certNotAfter: linkResult.certNotAfter } : {},
+    ...linkResult.serviceUrl ? { serviceUrl: linkResult.serviceUrl } : {},
+    ...linkResult.bind ? { bind: linkResult.bind } : {},
+    ...delegation.delegationCid ? { delegationCid: delegation.delegationCid } : {},
+    ...delegation.ownerDid ? { ownerDid: delegation.ownerDid } : {},
+    ...delegation.delegationExpiresAt ? { delegationExpiresAt: delegation.delegationExpiresAt } : {},
+    ...delegation.delegationStatus ? { delegationStatus: delegation.delegationStatus } : {},
+    ...delegation.nodeCode ? { nodeCode: delegation.nodeCode } : {},
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  updateRemoteState(paths, remoteRecord, updatedLinkState);
   const restarted = await restartRunningNodeIfNeeded(paths, binaryPath, deps);
   if (restarted) {
     const deadline = Date.now() + (deps.waitForTunnelMs ?? 3e3);
@@ -58591,6 +58927,14 @@ async function enableTinyCloudLinkRemote(options = {}) {
       await new Promise((r) => setTimeout(r, 200));
     }
   }
+  const finalDelegation = buildDelegationMetadata({
+    delegationCid: tunnelReport.delegationCid ?? delegation.delegationCid,
+    ownerDid: tunnelReport.ownerDid ?? delegation.ownerDid,
+    delegationExpiresAt: tunnelReport.delegationExpiresAt ?? delegation.delegationExpiresAt,
+    delegationStatus: tunnelReport.delegationStatus ?? delegation.delegationStatus,
+    delegationDaysRemaining: tunnelReport.delegationDaysRemaining ?? delegation.delegationDaysRemaining,
+    nodeCode: tunnelReport.nodeCode ?? delegation.nodeCode
+  });
   return {
     enabled: true,
     active: Boolean(tunnelReport.connected),
@@ -58603,7 +58947,8 @@ async function enableTinyCloudLinkRemote(options = {}) {
     linkName: linkResult.linkName,
     certNotAfter: linkResult.certNotAfter,
     serviceUrl: tunnelReport.serviceUrl ?? serviceUrl ?? linkResult.serviceUrl,
-    lastError: tunnelReport.lastError ?? null
+    lastError: tunnelReport.lastError ?? null,
+    ...finalDelegation
   };
 }
 async function enableTailscaleRemote(options) {
@@ -58934,23 +59279,33 @@ async function getRemoteAccessStatus(options = {}) {
     let remoteUrl = remote.url;
     let serviceUrl = remote.serviceUrl ?? null;
     let lastError = null;
+    let tunnelReport;
     if (existsSync5(paths.configFile) && existsSync5(paths.envFile)) {
       try {
         const binaryPath = resolveNodeControlBinary(paths, deps, options.nodeBin);
-        const tunnelStatus = runNodeLinkTunnelCommand(
+        tunnelReport = runNodeLinkTunnelCommand(
           binaryPath,
           ["node", "tunnel", "status"],
           paths,
           deps
         );
-        connected = Boolean(tunnelStatus.connected);
-        if (tunnelStatus.remoteUrl) remoteUrl = tunnelStatus.remoteUrl;
-        if (tunnelStatus.serviceUrl) serviceUrl = tunnelStatus.serviceUrl;
-        lastError = tunnelStatus.lastError ?? null;
+        connected = Boolean(tunnelReport.connected);
+        if (tunnelReport.remoteUrl) remoteUrl = tunnelReport.remoteUrl;
+        if (tunnelReport.serviceUrl) serviceUrl = tunnelReport.serviceUrl;
+        lastError = tunnelReport.lastError ?? null;
       } catch (err) {
         lastError = err instanceof Error ? err.message : String(err);
       }
     }
+    const storedExpiry = tunnelReport?.delegationExpiresAt ?? remote.delegationExpiresAt ?? state2?.link?.delegationExpiresAt;
+    const delegation = buildDelegationMetadata({
+      delegationCid: tunnelReport?.delegationCid ?? remote.delegationCid ?? state2?.link?.delegationCid,
+      ownerDid: tunnelReport?.ownerDid ?? remote.ownerDid ?? state2?.link?.ownerDid,
+      delegationExpiresAt: storedExpiry,
+      delegationStatus: tunnelReport?.delegationStatus ?? (storedExpiry ? null : remote.delegationStatus ?? state2?.link?.delegationStatus),
+      delegationDaysRemaining: tunnelReport?.delegationDaysRemaining,
+      nodeCode: tunnelReport?.nodeCode ?? remote.nodeCode ?? state2?.link?.nodeCode
+    });
     return {
       enabled: true,
       active: connected,
@@ -58963,7 +59318,8 @@ async function getRemoteAccessStatus(options = {}) {
       linkName: remote.linkName ?? state2?.link?.linkName ?? null,
       certNotAfter: remote.certNotAfter ?? state2?.link?.certNotAfter ?? null,
       serviceUrl,
-      lastError
+      lastError,
+      ...delegation
     };
   }
   if (remote.provider === "tailscale") {
@@ -58996,16 +59352,23 @@ async function getRemoteAccessStatus(options = {}) {
     pid: active && pidRecord ? pidRecord.pid : null
   };
 }
-var TUNNEL_NAME_RE, HOSTNAME_RE, TRYCLOUDFLARE_URL_RE, LINK_NAME_RE;
+var DEFAULT_LINK_DAYS, MIN_LINK_DAYS, MAX_LINK_DAYS, LINK_EXPIRING_SOON_DAYS, MS_PER_DAY, TUNNEL_NAME_RE, HOSTNAME_RE, TRYCLOUDFLARE_URL_RE, LINK_NAME_RE;
 var init_node_remote = __esm({
   "src/lib/node-remote.ts"() {
     "use strict";
     init_constants();
     init_errors();
+    init_formatter();
+    init_browser();
     init_local_node();
     init_node_release2();
     init_node_service();
     init_watch_service();
+    DEFAULT_LINK_DAYS = 90;
+    MIN_LINK_DAYS = 1;
+    MAX_LINK_DAYS = 365;
+    LINK_EXPIRING_SOON_DAYS = 14;
+    MS_PER_DAY = 864e5;
     TUNNEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
     HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
     TRYCLOUDFLARE_URL_RE = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
@@ -59018,6 +59381,13 @@ import { spawn as spawn4, spawnSync as spawnSync5 } from "child_process";
 import { existsSync as existsSync6, mkdirSync as mkdirSync5, statSync as statSync5, unlinkSync as unlinkSync5 } from "fs";
 import { dirname as dirname14, join as join28, resolve as resolve11 } from "path";
 import { fileURLToPath } from "url";
+function linkNeedsRenewal(link5) {
+  if (!link5.enabled) return false;
+  if (link5.delegationStatus === "expired" || link5.delegationStatus === "expiring-soon") {
+    return true;
+  }
+  return link5.delegationDaysRemaining !== null && link5.delegationDaysRemaining !== void 0 && link5.delegationDaysRemaining <= 14;
+}
 async function collectTraySnapshot(options = {}) {
   const paths = options.paths ?? resolveLocalNodePaths({ homeDir: options.serviceDeps?.homeDir });
   const localState = readLocalNodeState(paths.stateFile);
@@ -59034,6 +59404,13 @@ async function collectTraySnapshot(options = {}) {
     getLinkLanStatus({ paths, deps: options.remoteDeps }),
     getRemoteAccessStatus({ paths, deps: options.remoteDeps })
   ]);
+  const trayLink = {
+    ...link5,
+    delegationStatus: link5.delegationStatus ?? null,
+    delegationExpiresAt: link5.delegationExpiresAt ?? null,
+    delegationDaysRemaining: link5.delegationDaysRemaining ?? null,
+    needsRenewal: linkNeedsRenewal(link5)
+  };
   const state2 = probe.healthy ? "running" : serviceStatus.running ? "degraded" : "stopped";
   return {
     state: state2,
@@ -59045,7 +59422,7 @@ async function collectTraySnapshot(options = {}) {
     pid: serviceStatus.pid,
     storage,
     connected,
-    link: link5,
+    link: trayLink,
     remote,
     checkedAt: (/* @__PURE__ */ new Date()).toISOString()
   };
@@ -59304,6 +59681,49 @@ function parsePositiveInt(raw, label2) {
   }
   return n;
 }
+function writeApprovalSummaryFields(info) {
+  if (info.delegationStatus) {
+    process.stdout.write(formatField("Approval Status", info.delegationStatus) + "\n");
+  }
+  if (info.delegationExpiresAt) {
+    const daysSuffix = typeof info.delegationDaysRemaining === "number" ? ` (${info.delegationDaysRemaining}d remaining)` : "";
+    process.stdout.write(formatField("Approval Expires", `${info.delegationExpiresAt}${daysSuffix}`) + "\n");
+  }
+  if (info.delegationStatus === "expiring-soon" || info.delegationStatus === "expired") {
+    process.stdout.write(formatField("Renew Command", "tinycloud node link auth --renew") + "\n");
+  }
+}
+function printLinkStatus(result, headline) {
+  process.stdout.write(theme.success(headline) + "\n");
+  process.stdout.write(formatField("Enabled", result.enabled) + "\n");
+  if (result.linkName) process.stdout.write(formatField("Link Name", result.linkName) + "\n");
+  if (result.localUrl) process.stdout.write(formatField("LAN URL", result.localUrl) + "\n");
+  if (result.certNotAfter) process.stdout.write(formatField("Cert Expires", result.certNotAfter) + "\n");
+  writeApprovalSummaryFields(result);
+}
+function printRemoteStatus(result, headline) {
+  process.stdout.write(theme.success(headline) + "\n");
+  process.stdout.write(formatField("Enabled", result.enabled) + "\n");
+  if (result.provider) process.stdout.write(formatField("Provider", result.provider) + "\n");
+  if (result.url) process.stdout.write(formatField("Remote URL", result.url) + "\n");
+  if (result.lanUrl) process.stdout.write(formatField("LAN URL", result.lanUrl) + "\n");
+  writeApprovalSummaryFields(result);
+}
+function printLinkAuthResult(result) {
+  process.stdout.write(
+    theme.success(
+      result.alreadyApproved ? "\u2713 tinycloud.link approval already active" : "\u2713 tinycloud.link approval confirmed"
+    ) + "\n"
+  );
+  if (result.linkName) process.stdout.write(formatField("Link Name", result.linkName) + "\n");
+  if (result.ownerDid) process.stdout.write(formatField("Owner DID", result.ownerDid) + "\n");
+  writeApprovalSummaryFields(result);
+}
+function printLinkRevokeResult(result) {
+  process.stdout.write(theme.success("\u2713 tinycloud.link approval revoked") + "\n");
+  process.stdout.write(formatField("Revoked", result.revoked) + "\n");
+  if (result.delegationCid) process.stdout.write(formatField("Delegation CID", result.delegationCid) + "\n");
+}
 function registerNodeCommand(program) {
   const node = program.command("node").description("Local node lifecycle, health, remote access, and system tray");
   node.command("health").description("Check node health").action(async (_options, cmd) => {
@@ -59369,6 +59789,7 @@ function registerNodeCommand(program) {
           getLinkLanStatus({ paths }),
           getRemoteAccessStatus({ paths })
         ]);
+        const needsLinkRenewal = link6.delegationStatus === "expiring-soon" || link6.delegationStatus === "expired";
         localNode = {
           installed: svc.installed,
           state: svc.running ? "running" : "stopped",
@@ -59377,7 +59798,14 @@ function registerNodeCommand(program) {
           url: localState.url,
           nodeDid: (typeof versionData.nodeId === "string" ? versionData.nodeId : localState.nodeDid) ?? null,
           storage,
-          link: link6,
+          link: {
+            ...link6,
+            delegationStatus: link6.delegationStatus ?? null,
+            delegationExpiresAt: link6.delegationExpiresAt ?? null,
+            delegationDaysRemaining: link6.delegationDaysRemaining ?? null,
+            nodeCode: link6.nodeCode ?? null,
+            ...needsLinkRenewal ? { renewalCommand: "tinycloud node link auth --renew" } : {}
+          },
           remote: remote2
         };
       }
@@ -59592,9 +60020,10 @@ function registerNodeCommand(program) {
     }
   });
   const remote = node.command("remote").alias("expose").description("Manage optional private remote reachability (Tailscale Serve, Cloudflare Tunnel, or tinycloud.link) while keeping the node on 127.0.0.1");
-  remote.command("enable <provider>").description("Expose the local loopback node remotely over Tailscale Serve, Cloudflare Tunnel, or tinycloud.link").option("--tunnel-name <name>", "Named Cloudflare tunnel name (with cloudflare provider)").option("--hostname <host>", "Hostname mapped inside a named Cloudflare tunnel").option("--link-name <name>", "Custom label under tinycloud.link (defaults to generated tc-<12 base32> label)").option("--link-service-url <url>", "Override tinycloud.link control service URL (default: https://api.tinycloud.link)").option("--link-bind <addr>", "LAN TLS listener bind address for tinycloud-link (default: 0.0.0.0:8443)").option("--node-bin <path>", "Path to tinycloud-node binary (with tinycloud-link provider)").option("--port <port>", "Local loopback port override").action(async (provider, options) => {
+  remote.command("enable <provider>").description("Expose the local loopback node remotely over Tailscale Serve, Cloudflare Tunnel, or tinycloud.link").option("--tunnel-name <name>", "Named Cloudflare tunnel name (with cloudflare provider)").option("--hostname <host>", "Hostname mapped inside a named Cloudflare tunnel").option("--link-name <name>", "Custom label under tinycloud.link (defaults to generated tc-<12 base32> label)").option("--link-service-url <url>", "Override tinycloud.link control service URL (default: https://api.tinycloud.link)").option("--link-bind <addr>", "LAN TLS listener bind address for tinycloud-link (default: 0.0.0.0:8443)").option("--link-days <days>", "Link approval lifetime in days (1-365, default: 90)").option("--no-open", "Do not automatically open the OpenKey approval URL in a browser").option("--node-bin <path>", "Path to tinycloud-node binary (with tinycloud-link provider)").option("--port <port>", "Local loopback port override").action(async (provider, options) => {
     try {
       const port = options.port !== void 0 ? validateLocalPort(Number.parseInt(options.port, 10)) : void 0;
+      const linkDays = options.linkDays !== void 0 ? validateLinkDays(options.linkDays) : void 0;
       const result = await enableRemoteAccess({
         provider: normalizeRemoteProvider(provider),
         port,
@@ -59603,58 +60032,132 @@ function registerNodeCommand(program) {
         linkName: options.linkName,
         serviceUrl: options.linkServiceUrl,
         bind: options.linkBind,
+        linkDays,
+        noOpen: options.open === false,
         nodeBin: options.nodeBin
       });
-      outputJson(result);
+      if (shouldOutputJson()) {
+        outputJson(result);
+      } else {
+        printRemoteStatus(result, "\u2713 Remote access enabled");
+      }
     } catch (error) {
       return handleError(error);
     }
   });
   remote.command("disable").description("Disable remote reachability for the local node").action(async () => {
     try {
-      outputJson(await disableRemoteAccess());
+      const result = await disableRemoteAccess();
+      if (shouldOutputJson()) {
+        outputJson(result);
+      } else {
+        printRemoteStatus(result, "\u2713 Remote access disabled");
+      }
     } catch (error) {
       return handleError(error);
     }
   });
   remote.command("status").description("Check current private remote reachability status").action(async () => {
     try {
-      outputJson(await getRemoteAccessStatus());
+      const result = await getRemoteAccessStatus();
+      if (shouldOutputJson()) {
+        outputJson(result);
+      } else {
+        printRemoteStatus(result, "Remote access status");
+      }
     } catch (error) {
       return handleError(error);
     }
   });
   const link5 = node.command("link").description("Manage LAN HTTPS (*.local.tinycloud.link) certificates and listener for the local node");
-  link5.command("enable [name]").description("Claim a *.local.tinycloud.link name (auto-generated when omitted) and provision a real TLS cert").option("--service-url <url>", "Override tinycloud.link service URL (default: https://api.tinycloud.link)").option("--bind <addr>", "LAN TLS listener bind address (default: 0.0.0.0:8443)").option("--node-bin <path>", "Path to tinycloud-node binary").option("--no-restart", "Do not restart a running local node after enabling link").action(async (name, options) => {
+  link5.command("auth").description("Authorize or renew OpenKey approval for tinycloud.link").option("--name <name>", "Custom label under tinycloud.link (defaults to generated tc-<12 base32> label)").option("--days <days>", "Link approval lifetime in days (1-365, default: 90)").option("--renew", "Request a fresh OpenKey approval to renew an existing link authorization").option("--service-url <url>", "Override tinycloud.link service URL (default: https://api.tinycloud.link)").option("--open", "Open the OpenKey approval URL in a browser").option("--no-open", "Do not automatically open the OpenKey approval URL in a browser").option("--timeout <secs>", "Approval wait timeout in seconds").option("--node-bin <path>", "Path to tinycloud-node binary").action(async (options) => {
     try {
-      outputJson(await enableLinkLanHttps({
+      const result = await authLinkAccess({
+        linkName: options.name,
+        days: options.days,
+        renew: Boolean(options.renew),
+        serviceUrl: options.serviceUrl,
+        open: options.open === true,
+        noOpen: options.open === false,
+        timeoutSecs: options.timeout,
+        nodeBin: options.nodeBin
+      });
+      if (shouldOutputJson()) {
+        outputJson(result);
+      } else {
+        printLinkAuthResult(result);
+      }
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  link5.command("revoke").description("Revoke the tinycloud.link OpenKey authorization and remove local link state").option("--service-url <url>", "Override tinycloud.link service URL (default: https://api.tinycloud.link)").option("--node-bin <path>", "Path to tinycloud-node binary").action(async (options) => {
+    try {
+      const result = await revokeLinkAccess({
+        serviceUrl: options.serviceUrl,
+        nodeBin: options.nodeBin
+      });
+      if (shouldOutputJson()) {
+        outputJson(result);
+      } else {
+        printLinkRevokeResult(result);
+      }
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  link5.command("enable [name]").description("Claim a *.local.tinycloud.link name (auto-generated when omitted) and provision a real TLS cert").option("--service-url <url>", "Override tinycloud.link service URL (default: https://api.tinycloud.link)").option("--bind <addr>", "LAN TLS listener bind address (default: 0.0.0.0:8443)").option("--link-days <days>", "Link approval lifetime in days (1-365, default: 90)").option("--no-open", "Do not automatically open the OpenKey approval URL in a browser").option("--node-bin <path>", "Path to tinycloud-node binary").option("--no-restart", "Do not restart a running local node after enabling link").action(async (name, options) => {
+    try {
+      const result = await enableLinkLanHttps({
         name,
         serviceUrl: options.serviceUrl,
         bind: options.bind,
+        days: options.linkDays,
+        noOpen: options.open === false,
         nodeBin: options.nodeBin,
         restart: options.restart
-      }));
+      });
+      if (shouldOutputJson()) {
+        outputJson(result);
+      } else {
+        printLinkStatus(result, "\u2713 LAN HTTPS link enabled");
+      }
     } catch (error) {
       return handleError(error);
     }
   });
   link5.command("disable").description("Delete the *.local.tinycloud.link claim and remove local link TLS state").option("--node-bin <path>", "Path to tinycloud-node binary").option("--no-restart", "Do not restart a running local node after disabling link").action(async (options) => {
     try {
-      outputJson(await disableLinkLanHttps({ nodeBin: options.nodeBin, restart: options.restart }));
+      const result = await disableLinkLanHttps({ nodeBin: options.nodeBin, restart: options.restart });
+      if (shouldOutputJson()) {
+        outputJson(result);
+      } else {
+        printLinkStatus(result, "\u2713 LAN HTTPS link disabled");
+      }
     } catch (error) {
       return handleError(error);
     }
   });
   link5.command("status").description("Show current *.local.tinycloud.link LAN HTTPS status").option("--node-bin <path>", "Path to tinycloud-node binary").action(async (options) => {
     try {
-      outputJson(await getLinkLanStatus({ nodeBin: options.nodeBin }));
+      const result = await getLinkLanStatus({ nodeBin: options.nodeBin });
+      if (shouldOutputJson()) {
+        outputJson(result);
+      } else {
+        printLinkStatus(result, "LAN HTTPS link status");
+      }
     } catch (error) {
       return handleError(error);
     }
   });
   link5.command("renew").description("Renew the *.local.tinycloud.link certificate and update LAN IPs").option("--node-bin <path>", "Path to tinycloud-node binary").option("--no-restart", "Do not restart a running local node after renewing the cert").action(async (options) => {
     try {
-      outputJson(await renewLinkLanCert({ nodeBin: options.nodeBin, restart: options.restart }));
+      const result = await renewLinkLanCert({ nodeBin: options.nodeBin, restart: options.restart });
+      if (shouldOutputJson()) {
+        outputJson(result);
+      } else {
+        printLinkStatus(result, "\u2713 LAN HTTPS link certificate renewed");
+      }
     } catch (error) {
       return handleError(error);
     }
@@ -60365,6 +60868,7 @@ var init_registry_publish = __esm({
 // src/commands/setup.ts
 var setup_exports = {};
 __export(setup_exports, {
+  formatSetupHumanOutput: () => formatSetupHumanOutput,
   parseSetupSpaces: () => parseSetupSpaces,
   registerSetupCommand: () => registerSetupCommand,
   runSetupWorkflow: () => runSetupWorkflow
@@ -60396,6 +60900,8 @@ async function runSetupWorkflow(options, globalOpts, deps = {}) {
   const promptYesNo = deps.promptYesNo ?? defaultPromptYesNo;
   const rawRemoteOption = (options.remote ?? "none").trim().toLowerCase();
   const remoteOption = rawRemoteOption === "none" ? "none" : normalizeRemoteProvider(rawRemoteOption);
+  const linkDays = options.linkDays !== void 0 ? validateLinkDays(options.linkDays) : void 0;
+  const noOpen = options.noOpen === true || options.open === false;
   const paths = resolveLocalNodePaths({
     homeDir: deps.serviceDeps?.homeDir,
     dataDir: options.dataDir
@@ -60545,9 +61051,11 @@ async function runSetupWorkflow(options, globalOpts, deps = {}) {
       linkName: options.linkName,
       serviceUrl: options.linkServiceUrl,
       bind: options.linkBind,
+      ...linkDays !== void 0 ? { linkDays } : {},
+      ...noOpen ? { noOpen } : {},
       nodeBin: found.path,
       paths,
-      deps: { nodeBin: found.path, serviceDeps: deps.serviceDeps }
+      deps: { nodeBin: found.path, serviceDeps: deps.serviceDeps, ...noOpen ? { noOpen } : {} }
     });
   }
   if (makeDefault && remoteResult) {
@@ -60629,37 +61137,47 @@ async function runSetupWorkflow(options, globalOpts, deps = {}) {
     ...!makeDefault ? { defaultHint: `To make this your default node later, run: tinycloud setup --default --node-bin ${found.path}` } : {}
   };
 }
+function formatSetupHumanOutput(result) {
+  const lines = [
+    theme.success("\u2713 Local TinyCloud node configured"),
+    formatField("URL", String(result.url)),
+    formatField("Binary", String(result.binaryPath)),
+    formatField("Service Manager", String(result.serviceManager)),
+    formatField("Node DID", result.nodeDid ? String(result.nodeDid) : "pending start"),
+    formatField(
+      "Default Profile",
+      `${String(result.profile)} (${result.madeDefault ? "updated & DID-pinned" : "unchanged"})`
+    )
+  ];
+  if (result.registryPublished) {
+    lines.push(formatField("Location Registry", "published"));
+  }
+  if (result.remote && typeof result.remote === "object") {
+    const remote = result.remote;
+    lines.push(formatField("Remote Access", `${remote.provider} -> ${remote.url}`));
+    if (remote.provider === "tinycloud-link" && remote.delegationExpiresAt) {
+      const daysSuffix = typeof remote.delegationDaysRemaining === "number" ? ` (${remote.delegationDaysRemaining}d remaining)` : "";
+      lines.push(formatField("Link Approval", `expires ${remote.delegationExpiresAt}${daysSuffix}`));
+    }
+  }
+  if (typeof result.lingerNotice === "string") {
+    lines.push("", theme.warn(result.lingerNotice));
+  }
+  if (typeof result.defaultHint === "string") {
+    lines.push("", theme.muted(result.defaultHint));
+  }
+  return `${lines.join("\n")}
+`;
+}
 function registerSetupCommand(program) {
-  program.command("setup").description("Set up and start a local TinyCloud personal node with zero manual configuration").option("--node-bin <path>", "Path to tinycloud-node binary").option("--port <port>", `Loopback port to bind on 127.0.0.1 (default: ${NODE_SERVICE_DEFAULT_PORT})`).option("--data-dir <path>", "Node data directory (default: ~/.tinycloud/node/data)").option("--default", "Make this local node your default TinyCloud node (writes DID pin)").option("--no-default", "Do not modify your active profile host or default-node settings").option("--publish-registry", "Publish this local node to the TinyCloud location registry").option("--no-publish-registry", "Skip location registry publication").option("--spaces <list>", "Comma-separated spaces to publish (default: default,applications)").option("--remote <provider>", "Configure private remote reachability: none | tailscale | cloudflare | tinycloud-link", "none").option("--tunnel-name <name>", "Cloudflare named tunnel (with --remote cloudflare)").option("--hostname <host>", "Hostname for named Cloudflare tunnel").option("--link-name <name>", "Custom label under tinycloud.link (with --remote tinycloud-link)").option("--link-service-url <url>", "Override tinycloud.link service URL (with --remote tinycloud-link)").option("--link-bind <addr>", "LAN TLS listener bind address (with --remote tinycloud-link)").option("--download", "Download the pinned tinycloud-node binary if not already installed").option("--no-start", "Write config and service files without starting the node").option("--yes", "Non-interactive mode: accept default setup choices without prompting").action(async (options, cmd) => {
+  program.command("setup").description("Set up and start a local TinyCloud personal node with zero manual configuration").option("--node-bin <path>", "Path to tinycloud-node binary").option("--port <port>", `Loopback port to bind on 127.0.0.1 (default: ${NODE_SERVICE_DEFAULT_PORT})`).option("--data-dir <path>", "Node data directory (default: ~/.tinycloud/node/data)").option("--default", "Make this local node your default TinyCloud node (writes DID pin)").option("--no-default", "Do not modify your active profile host or default-node settings").option("--publish-registry", "Publish this local node to the TinyCloud location registry").option("--no-publish-registry", "Skip location registry publication").option("--spaces <list>", "Comma-separated spaces to publish (default: default,applications)").option("--remote <provider>", "Configure private remote reachability: none | tailscale | cloudflare | tinycloud-link", "none").option("--tunnel-name <name>", "Cloudflare named tunnel (with --remote cloudflare)").option("--hostname <host>", "Hostname for named Cloudflare tunnel").option("--link-name <name>", "Custom label under tinycloud.link (with --remote tinycloud-link)").option("--link-service-url <url>", "Override tinycloud.link service URL (with --remote tinycloud-link)").option("--link-bind <addr>", "LAN TLS listener bind address (with --remote tinycloud-link)").option("--link-days <days>", "Link approval lifetime in days, 1-365, default: 90 (with --remote tinycloud-link)").option("--no-open", "Do not automatically open the OpenKey approval URL in a browser").option("--download", "Download the pinned tinycloud-node binary if not already installed").option("--no-start", "Write config and service files without starting the node").option("--yes", "Non-interactive mode: accept default setup choices without prompting").action(async (options, cmd) => {
     try {
       const result = await runSetupWorkflow(options, cmd.optsWithGlobals());
       if (shouldOutputJson()) {
         outputJson(result);
         return;
       }
-      process.stdout.write(theme.success("\u2713 Local TinyCloud node configured") + "\n");
-      process.stdout.write(formatField("URL", String(result.url)) + "\n");
-      process.stdout.write(formatField("Binary", String(result.binaryPath)) + "\n");
-      process.stdout.write(formatField("Service Manager", String(result.serviceManager)) + "\n");
-      process.stdout.write(formatField("Node DID", result.nodeDid ? String(result.nodeDid) : "pending start") + "\n");
-      process.stdout.write(formatField("Default Profile", `${String(result.profile)} (${result.madeDefault ? "updated & DID-pinned" : "unchanged"})`) + "\n");
-      if (result.registryPublished) {
-        process.stdout.write(formatField("Location Registry", "published") + "\n");
-      }
-      if (result.remote && typeof result.remote === "object") {
-        const remote = result.remote;
-        process.stdout.write(formatField("Remote Access", `${remote.provider} -> ${remote.url}`) + "\n");
-      }
-      if (typeof result.lingerNotice === "string") {
-        process.stdout.write(`
-${theme.warn(result.lingerNotice)}
-`);
-      }
-      if (typeof result.defaultHint === "string") {
-        process.stdout.write(`
-${theme.muted(result.defaultHint)}
-`);
-      }
+      process.stdout.write(formatSetupHumanOutput(result));
     } catch (error) {
       return handleError(error);
     }
