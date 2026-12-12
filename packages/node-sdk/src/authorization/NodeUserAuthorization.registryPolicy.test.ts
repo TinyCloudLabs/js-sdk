@@ -749,6 +749,7 @@ test("a derived LAN probe during session activation is bounded by LOCAL_LINK_PRO
   const remoteLink = "https://tc-slow12345678.tinycloud.link";
   const defaultSpace = spaceId(await ownerKey.getAddress(), 1, "default");
   const abortedProbes: string[] = [];
+  const abortReasons: unknown[] = [];
   const owner = await restoredOwner({
     config: { autoDiscoverLocalNode: true },
     registry: [{
@@ -761,17 +762,24 @@ test("a derived LAN probe during session activation is bounded by LOCAL_LINK_PRO
       return new Promise<Error>((resolve) => {
         init?.signal?.addEventListener("abort", () => {
           abortedProbes.push(url);
+          abortReasons.push(init?.signal?.reason);
           resolve(new DOMException("aborted", "AbortError"));
         }, { once: true });
       });
     },
   });
 
-  const started = performance.now();
+  // A monotonic OS clock, independent of `performance.now` and `setSystemTime` in other test files.
+  const startedNs = process.hrtime.bigint();
   await owner.auth.ensureSpaceExists();
-  const elapsed = performance.now() - started;
+  const elapsed = Number(process.hrtime.bigint() - startedNs) / 1e6;
 
   expect(abortedProbes.length).toBeGreaterThan(0);
+  expect(abortReasons.length).toBeGreaterThan(0);
+  for (const reason of abortReasons) {
+    expect(reason).toBeInstanceOf(DOMException);
+    expect((reason as DOMException).name).toBe("TimeoutError");
+  }
   expect(elapsed).toBeGreaterThanOrEqual(LOCAL_LINK_PROBE_TIMEOUT_MS - 50);
   expect(elapsed).toBeLessThan(LOCAL_LINK_PROBE_TIMEOUT_MS + 2_000);
   expect(owner.auth.activeNodeInfo?.url).toBe(remoteLink);
