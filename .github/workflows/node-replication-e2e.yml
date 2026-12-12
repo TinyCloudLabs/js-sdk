@@ -115,7 +115,7 @@ jobs:
         run: |
           docker pull "$TINYCLOUD_NODE_IMAGE"
           container="$(docker create "$TINYCLOUD_NODE_IMAGE")"
-          docker cp "$container:/tinycloud" "$RUNNER_TEMP/tinycloud"
+          docker cp -L "$container:/tinycloud" "$RUNNER_TEMP/tinycloud"
           docker rm "$container"
           chmod +x "$RUNNER_TEMP/tinycloud"
 
@@ -281,7 +281,7 @@ jobs:
         run: |
           docker pull "$TINYCLOUD_LEGACY_NODE_IMAGE"
           container="$(docker create "$TINYCLOUD_LEGACY_NODE_IMAGE")"
-          docker cp "$container:/tinycloud" "$RUNNER_TEMP/tinycloud-legacy"
+          docker cp -L "$container:/tinycloud" "$RUNNER_TEMP/tinycloud-legacy"
           docker rm "$container"
           chmod +x "$RUNNER_TEMP/tinycloud-legacy"
 
@@ -424,7 +424,7 @@ jobs:
         run: |
           docker pull "$TINYCLOUD_NODE_IMAGE"
           container="$(docker create "$TINYCLOUD_NODE_IMAGE")"
-          docker cp "$container:/tinycloud" "$RUNNER_TEMP/tinycloud-named-keys"
+          docker cp -L "$container:/tinycloud" "$RUNNER_TEMP/tinycloud-named-keys"
           docker rm "$container"
           chmod +x "$RUNNER_TEMP/tinycloud-named-keys"
 
