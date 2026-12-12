@@ -21,11 +21,47 @@ const SOURCE_SCHEMA = SCHEMA.trim().split(";").map((sql) => sql.trim()).filter(B
   if (match === null) throw new Error("Invalid source replica schema.");
   return { type: match[1]!.toLowerCase(), name: match[2]!, sql: normalizeSchema(sql) };
 });
-const V1_SCHEMA = SOURCE_SCHEMA.filter((entry) => entry.name !== "grant_install");
+const V2_SCHEMA = SOURCE_SCHEMA.map((entry) => {
+  if (entry.name === "replica") {
+    return { ...entry, sql: entry.sql.replace(", cursors_by_host TEXT ) STRICT", " ) STRICT") };
+  }
+  if (entry.name === "entry") {
+    return {
+      ...entry,
+      sql: entry.sql.replace(", stamp_l INTEGER, stamp_c INTEGER, stamp_h TEXT, CHECK", ", CHECK"),
+    };
+  }
+  return entry;
+});
+const V1_SCHEMA = V2_SCHEMA.filter((entry) => entry.name !== "grant_install");
 const POLICY_REPLICA = V1_SCHEMA.find((entry) => entry.name === "replica")!.sql
   .replace(/\) STRICT$/, `, ${POLICY_COLUMNS.join(", ")}) STRICT`);
 const POLICY_SCHEMA = V1_SCHEMA.map((entry) =>
   entry.name === "replica" ? { ...entry, sql: POLICY_REPLICA } : entry);
+const UPGRADED_REPLICA = V2_SCHEMA.find((entry) => entry.name === "replica")!.sql
+  .replace(/\) STRICT$/, ", cursors_by_host TEXT) STRICT");
+const UPGRADED_ENTRY = SOURCE_SCHEMA.find((entry) => entry.name === "entry")!.sql;
+const GRANT_INSTALL_SCHEMA = SOURCE_SCHEMA.find((entry) => entry.name === "grant_install")!;
+const UPGRADED_V3_SCHEMA = [
+  ...V1_SCHEMA.map((entry) =>
+    entry.name === "replica"
+      ? { ...entry, sql: UPGRADED_REPLICA }
+      : entry.name === "entry"
+        ? { ...entry, sql: UPGRADED_ENTRY }
+        : entry,
+  ),
+  GRANT_INSTALL_SCHEMA,
+];
+const POLICY_V3_SCHEMA = [
+  ...POLICY_SCHEMA.map((entry) =>
+    entry.name === "replica"
+      ? { ...entry, sql: POLICY_REPLICA.replace(/\) STRICT$/, ", cursors_by_host TEXT) STRICT") }
+      : entry.name === "entry"
+        ? { ...entry, sql: UPGRADED_ENTRY }
+        : entry,
+  ),
+  GRANT_INSTALL_SCHEMA,
+];
 
 /** A pathname alone cannot prove that a database contains no local outbox. */
 async function sourceMirrorSchema(path: string): Promise<boolean> {
@@ -34,21 +70,18 @@ async function sourceMirrorSchema(path: string): Promise<boolean> {
     db = (await loadSqlite())(path, { readonly: true });
     db.exec("BEGIN");
     const version = db.get<{ user_version: number }>("PRAGMA user_version")?.user_version;
-    if (version !== 1 && version !== SCHEMA_VERSION) return false;
+    if (version !== 1 && version !== 2 && version !== SCHEMA_VERSION) return false;
     const rows = db.all<{ type: string; name: string; sql: string | null }>(
       "SELECT type, name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name",
     );
-    const expected = version === 1 ? V1_SCHEMA : SOURCE_SCHEMA;
-    const matches = (schema: typeof expected): boolean =>
+    const matches = (schema: typeof SOURCE_SCHEMA): boolean =>
       rows.length === schema.length && rows.every((row) => {
         const source = schema.find((entry) => entry.name === row.name);
         return source?.type === row.type && source.sql === normalizeSchema(row.sql!);
       });
-    if (matches(expected)) return true;
-    if (version !== 2) return false;
-    // 351dd45b defined a separate v2 migration: ten nullable policy columns,
-    // no grant_install. Accept only that exact source-created shape.
-    return matches(POLICY_SCHEMA);
+    if (version === 1) return matches(V1_SCHEMA);
+    if (version === 2) return matches(V2_SCHEMA) || matches(POLICY_SCHEMA);
+    return matches(SOURCE_SCHEMA) || matches(UPGRADED_V3_SCHEMA) || matches(POLICY_V3_SCHEMA);
   } catch {
     return false;
   } finally {

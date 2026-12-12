@@ -266,7 +266,7 @@ describe("SQLite gated read transaction", () => {
 
 
 
-test("a checked v1 store migrates once to v2 while inspection remains read-only", async () => {
+test("a checked v1 store migrates once to v3 while inspection remains read-only", async () => {
   const dir = await makeV1Store();
   const dbPath = join(dir, "replica.db");
   expect(schemaVersion(dbPath)).toBe(1);
@@ -274,14 +274,14 @@ test("a checked v1 store migrates once to v2 while inspection remains read-only"
   expect(schemaVersion(dbPath)).toBe(1);
   const store = await SqliteReplicaStore.open(dir, { create: false });
   try {
-    expect(schemaVersion(dbPath)).toBe(2);
+    expect(schemaVersion(dbPath)).toBe(3);
     expect((await store.open())?.config.name).toBe(config().name);
     expect((await store.readTransaction(0, async () => {}, async (snapshot) => snapshot.open()))?.generation).toBe(0);
   } finally {
     await store.close();
   }
   const reopened = await SqliteReplicaStore.open(dir, { create: false });
-  try { expect(schemaVersion(dbPath)).toBe(2); }
+  try { expect(schemaVersion(dbPath)).toBe(3); }
   finally { await reopened.close(); }
 });
 

@@ -7203,6 +7203,22 @@ function assertReadable(authority, now) {
       );
   }
 }
+function compareHlcStamps(a, b) {
+  if (a.l !== b.l) return a.l < b.l ? -1 : 1;
+  if (a.c !== b.c) return a.c < b.c ? -1 : 1;
+  if (a.h === b.h) return 0;
+  return a.h < b.h ? -1 : 1;
+}
+function shouldApplyStampedChange(previous, incoming) {
+  if (previous === void 0 || previous.stamp === void 0) return true;
+  if (incoming.stamp === void 0) return false;
+  const cmp = compareHlcStamps(incoming.stamp, previous.stamp);
+  if (cmp > 0) return true;
+  if (cmp === 0) {
+    return !incoming.deleted && !previous.deleted && incoming.hash !== void 0 && incoming.hash === previous.hash && incoming.content === true && previous.content === false;
+  }
+  return false;
+}
 function contentHash(bytes) {
   return bytesToHex(blake3(bytes));
 }
@@ -7506,15 +7522,39 @@ function instant(value4) {
   if (typeof value4 === "string" && isInstant(value4)) return value4;
   throw new ReplicaError(ReplicaErrorCode.PROTOCOL_ERROR, `The kv/sync authority holds a bound that is not a timestamp: ${JSON.stringify(value4)}.`);
 }
+function parseStamp(raw) {
+  if (raw === void 0) return { ok: true, value: void 0 };
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return { ok: false };
+  const candidate = raw;
+  if (typeof candidate.l !== "number" || !Number.isSafeInteger(candidate.l) || typeof candidate.c !== "number" || !Number.isSafeInteger(candidate.c) || candidate.c < 0 || typeof candidate.h !== "string" || !/^[0-9a-f]{64}$/i.test(candidate.h)) {
+    return { ok: false };
+  }
+  return { ok: true, value: { l: candidate.l, c: candidate.c, h: candidate.h.toLowerCase() } };
+}
 function checkPage(data) {
   const ok = data !== null && typeof data === "object" && Array.isArray(data.changes) && typeof data.more === "boolean" && typeof data.cursor === "string" && typeof data.source?.nodeDid === "string" && typeof data.source?.space === "string" && typeof data.source?.prefix === "string" && data.authority !== null && typeof data.authority === "object" && data.changes.every(
-    (change) => typeof change?.key === "string" && (change.deleted === true || change.deleted === false && typeof change.etag === "string" && change.metadata !== null && typeof change.metadata === "object" && Object.values(change.metadata).every((value4) => typeof value4 === "string"))
+    (change) => typeof change?.key === "string" && (change.originHost === void 0 || typeof change.originHost === "string" && change.originHost.length > 0) && parseStamp(change.stamp).ok && (change.deleted === true || change.deleted === false && typeof change.etag === "string" && change.metadata !== null && typeof change.metadata === "object" && Object.values(change.metadata).every((value4) => typeof value4 === "string"))
   );
   if (!ok) throw new ReplicaError(ReplicaErrorCode.PROTOCOL_ERROR, "The kv/sync response does not match the wire contract.");
   return {
-    changes: data.changes.map(
-      (change) => change.deleted ? { key: change.key, deleted: true } : { key: change.key, deleted: false, etag: change.etag, metadata: { ...change.metadata } }
-    ),
+    changes: data.changes.map((change) => {
+      const parsedStamp = parseStamp(change.stamp);
+      const stamp = parsedStamp.ok ? parsedStamp.value : void 0;
+      const originHost = change.originHost;
+      return change.deleted ? {
+        key: change.key,
+        deleted: true,
+        ...stamp === void 0 ? {} : { stamp },
+        ...originHost === void 0 ? {} : { originHost }
+      } : {
+        key: change.key,
+        deleted: false,
+        etag: change.etag,
+        metadata: { ...change.metadata },
+        ...stamp === void 0 ? {} : { stamp },
+        ...originHost === void 0 ? {} : { originHost }
+      };
+    }),
     more: data.more,
     cursor: data.cursor,
     source: { nodeDid: data.source.nodeDid, space: data.source.space, prefix: data.source.prefix },
@@ -7692,6 +7732,7 @@ var init_dist2 = __esm({
       #leaseTtlMs;
       #onCommit;
       #contentFetch;
+      #multiHostFailover;
       /** Failed repair fetches of this session, by key and ETag hash. Never persisted: a new `Replica` retries afresh. */
       #repairTries = /* @__PURE__ */ new Map();
       constructor(options) {
@@ -7702,6 +7743,7 @@ var init_dist2 = __esm({
         this.#leaseTtlMs = options.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS;
         this.#onCommit = options.onCommit;
         this.#contentFetch = options.contentFetch ?? "eager";
+        this.#multiHostFailover = options.multiHostFailover;
       }
       async #state() {
         const state2 = await this.#store.open();
@@ -7903,9 +7945,13 @@ var init_dist2 = __esm({
           promotedGrant: false,
           blobsCollected: 0
         };
-        let cursor = state2.cursor;
+        const multiHost = this.#multiHostFailover ?? config.multiHostFailover ?? false;
+        const cursorsByHost = state2.cursorsByHost ?? {};
+        const hintedHost = typeof attempt.transport.nodeDid === "function" ? attempt.transport.nodeDid() : attempt.transport.nodeDid;
+        let cursor = multiHost ? hintedHost !== void 0 && hintedHost !== null ? cursorsByHost[hintedHost] ?? null : state2.cursor : state2.cursor;
         let pinned = state2.nodeDid;
         let coverage = state2.coverage;
+        let retriedFailoverNullCursor = false;
         const retentionGrantCid = config.retentionGrantCid;
         for (; ; ) {
           let page;
@@ -7919,20 +7965,27 @@ var init_dist2 = __esm({
               ...attempt.signal === void 0 ? {} : { signal: attempt.signal }
             });
           } catch (error) {
-            if (isReplicaError(error, ReplicaErrorCode.RESET_REQUIRED) && report.resets === 0) {
-              const reason = typeof error.detail?.reason === "string" ? error.detail.reason : "reset-required";
-              await this.#store.reset(attempt.lease, `node: ${reason}`, { keepSource: true });
-              report.resets += 1;
-              cursor = null;
-              coverage = "empty";
-              continue;
+            if (isReplicaError(error, ReplicaErrorCode.RESET_REQUIRED)) {
+              if (multiHost && cursor !== null && !retriedFailoverNullCursor) {
+                retriedFailoverNullCursor = true;
+                cursor = null;
+                continue;
+              }
+              if (report.resets === 0) {
+                const reason = typeof error.detail?.reason === "string" ? error.detail.reason : "reset-required";
+                await this.#store.reset(attempt.lease, `node: ${reason}`, { keepSource: true });
+                report.resets += 1;
+                cursor = null;
+                coverage = "empty";
+                continue;
+              }
             }
             if (isReplicaError(error, ReplicaErrorCode.RETENTION_GRANT_REFUSED) && retentionGrant !== null) {
               throw new ReplicaError(error.code, error.message, { ...error.detail, retentionGrantCid: retentionGrant }, { cause: error });
             }
             throw error;
           }
-          this.#checkPage(page, config.space, config.prefix, pinned);
+          this.#checkPage(page, config.space, config.prefix, pinned, multiHost);
           const window = this.#syncWindow(page.authority, attempt.grant);
           const verified = await this.#verify(page, attempt);
           coverage = page.more ? coverage === "complete" ? "complete" : "bootstrapping" : "complete";
@@ -7972,7 +8025,7 @@ var init_dist2 = __esm({
         report.contentMissing = (await this.#store.pendingRepairs(Number.MAX_SAFE_INTEGER)).length;
         return report;
       }
-      #checkPage(page, space, prefix, pinnedNodeDid) {
+      #checkPage(page, space, prefix, pinnedNodeDid, multiHost = false) {
         if (page.source.space !== space || page.source.prefix !== prefix) {
           throw new ReplicaError(
             ReplicaErrorCode.PROTOCOL_ERROR,
@@ -7987,7 +8040,7 @@ var init_dist2 = __esm({
             );
           }
         }
-        if (pinnedNodeDid !== null && page.source.nodeDid !== pinnedNodeDid) {
+        if (!multiHost && pinnedNodeDid !== null && page.source.nodeDid !== pinnedNodeDid) {
           throw new ReplicaError(
             ReplicaErrorCode.SOURCE_CHANGED,
             `The feed now comes from ${page.source.nodeDid}, not the pinned source ${pinnedNodeDid}. Reset the replica to follow a new source.`,
@@ -8009,8 +8062,10 @@ var init_dist2 = __esm({
         const changes = [];
         const candidates = [];
         for (const change of page.changes) {
+          const stampExtra = change.stamp === void 0 ? {} : { stamp: change.stamp };
+          const hostExtra = change.originHost === void 0 ? {} : { originHost: change.originHost };
           if (change.deleted) {
-            changes.push({ key: change.key, deleted: true });
+            changes.push({ key: change.key, deleted: true, ...stampExtra, ...hostExtra });
             continue;
           }
           const hash = hashFromEtag(change.etag);
@@ -8020,8 +8075,30 @@ var init_dist2 = __esm({
             });
           }
           const previous = await this.#store.get(change.key);
+          if (!shouldApplyStampedChange(previous, { deleted: false, hash, content: false, ...stampExtra })) {
+            changes.push({
+              key: change.key,
+              deleted: false,
+              etag: change.etag,
+              hash,
+              metadata: change.metadata,
+              content: false,
+              ...stampExtra,
+              ...hostExtra
+            });
+            continue;
+          }
           const unchanged = previous !== void 0 && !previous.deleted && previous.etag === change.etag && previous.content;
-          changes.push({ key: change.key, deleted: false, etag: change.etag, hash, metadata: change.metadata, content: unchanged });
+          changes.push({
+            key: change.key,
+            deleted: false,
+            etag: change.etag,
+            hash,
+            metadata: change.metadata,
+            content: unchanged,
+            ...stampExtra,
+            ...hostExtra
+          });
           if (!unchanged) candidates.push({ index: changes.length - 1, key: change.key, etag: change.etag, hash });
         }
         const held2 = await this.#store.hasContent([...new Set(candidates.map((candidate) => candidate.hash))]);
@@ -8524,6 +8601,22 @@ function effectiveAuthority2(input) {
   else if (expiresAt !== null && input.now >= Date.parse(expiresAt)) state2 = "expired";
   return { state: state2, notBefore, expiresAt, retainUntil, retentionRevoked: (input.retentionRevoked ?? null) !== null };
 }
+function compareHlcStamps2(a, b) {
+  if (a.l !== b.l) return a.l < b.l ? -1 : 1;
+  if (a.c !== b.c) return a.c < b.c ? -1 : 1;
+  if (a.h === b.h) return 0;
+  return a.h < b.h ? -1 : 1;
+}
+function shouldApplyStampedChange2(previous, incoming) {
+  if (previous === void 0 || previous.stamp === void 0) return true;
+  if (incoming.stamp === void 0) return false;
+  const cmp = compareHlcStamps2(incoming.stamp, previous.stamp);
+  if (cmp > 0) return true;
+  if (cmp === 0) {
+    return !incoming.deleted && !previous.deleted && incoming.hash !== void 0 && incoming.hash === previous.hash && incoming.content === true && previous.content === false;
+  }
+  return false;
+}
 function wrap(native) {
   const statements = /* @__PURE__ */ new Map();
   const prepared = (sql2) => {
@@ -8601,18 +8694,17 @@ async function sourceMirrorSchema(path) {
     db = (await loadSqlite())(path, { readonly: true });
     db.exec("BEGIN");
     const version = db.get("PRAGMA user_version")?.user_version;
-    if (version !== 1 && version !== SCHEMA_VERSION) return false;
+    if (version !== 1 && version !== 2 && version !== SCHEMA_VERSION) return false;
     const rows = db.all(
       "SELECT type, name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name"
     );
-    const expected = version === 1 ? V1_SCHEMA : SOURCE_SCHEMA;
     const matches = (schema) => rows.length === schema.length && rows.every((row) => {
       const source = schema.find((entry) => entry.name === row.name);
       return source?.type === row.type && source.sql === normalizeSchema(row.sql);
     });
-    if (matches(expected)) return true;
-    if (version !== 2) return false;
-    return matches(POLICY_SCHEMA);
+    if (version === 1) return matches(V1_SCHEMA);
+    if (version === 2) return matches(V2_SCHEMA) || matches(POLICY_SCHEMA);
+    return matches(SOURCE_SCHEMA) || matches(UPGRADED_V3_SCHEMA) || matches(POLICY_V3_SCHEMA);
   } catch {
     return false;
   } finally {
@@ -8951,19 +9043,37 @@ async function openVerifiedDatabase(path, opener, options = {}) {
     }
   }
 }
+function parseCursorsByHost(raw) {
+  if (raw === null || raw === void 0) return void 0;
+  const parsed = JSON.parse(raw);
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return void 0;
+  const out = {};
+  for (const [key, value4] of Object.entries(parsed)) {
+    if (typeof value4 === "string") out[key] = value4;
+  }
+  return out;
+}
+function stampOf(row) {
+  if (typeof row.stamp_l === "number" && typeof row.stamp_c === "number" && typeof row.stamp_h === "string") {
+    return { l: row.stamp_l, c: row.stamp_c, h: row.stamp_h };
+  }
+  return void 0;
+}
 function grantOf(cid, bytes, audience, issuer, nbf, exp) {
   if (cid === null || bytes === null || audience === null || issuer === null) return null;
   return { cid, bytes: new Uint8Array(bytes), audience, issuer, notBefore: nbf, expiresAt: exp };
 }
 function entryOf(row) {
-  if (row.deleted === 1) return { key: row.key, deleted: true };
+  const stamp = stampOf(row);
+  if (row.deleted === 1) return { key: row.key, deleted: true, ...stamp === void 0 ? {} : { stamp } };
   return {
     key: row.key,
     deleted: false,
     etag: row.etag,
     hash: row.hash,
     metadata: JSON.parse(row.metadata),
-    content: row.content === 1
+    content: row.content === 1,
+    ...stamp === void 0 ? {} : { stamp }
   };
 }
 function storageError(error, action) {
@@ -9072,7 +9182,7 @@ async function acquireWritableMutation(shared) {
   await previous;
   return release;
 }
-var ReplicaErrorCode3, REPLICA_ERROR3, ReplicaError3, SCHEMA_VERSION, SCHEMA, POLICY_COLUMNS, normalizeSchema, SOURCE_SCHEMA, V1_SCHEMA, POLICY_REPLICA, POLICY_SCHEMA, SQLITE_FILE, SHARD, HASH, TEMP, LAYOUT_FAULTS, sqliteOpenQueue, DURABILITY, isHash, isShard, isTempName, FAULTS, pinnedDirectories, writableStores, sharedStores, activeReadSection, SqliteReplicaStore;
+var ReplicaErrorCode3, REPLICA_ERROR3, ReplicaError3, SCHEMA_VERSION, SCHEMA, POLICY_COLUMNS, normalizeSchema, SOURCE_SCHEMA, V2_SCHEMA, V1_SCHEMA, POLICY_REPLICA, POLICY_SCHEMA, UPGRADED_REPLICA, UPGRADED_ENTRY, GRANT_INSTALL_SCHEMA, UPGRADED_V3_SCHEMA, POLICY_V3_SCHEMA, SQLITE_FILE, SHARD, HASH, TEMP, LAYOUT_FAULTS, sqliteOpenQueue, DURABILITY, isHash, isShard, isTempName, FAULTS, pinnedDirectories, writableStores, sharedStores, activeReadSection, SqliteReplicaStore;
 var init_sqlite = __esm({
   "../replica/dist/sqlite.js"() {
     "use strict";
@@ -9151,7 +9261,7 @@ var init_sqlite = __esm({
         if (detail !== void 0) this.detail = detail;
       }
     };
-    SCHEMA_VERSION = 2;
+    SCHEMA_VERSION = 3;
     SCHEMA = `
 CREATE TABLE IF NOT EXISTS replica (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -9195,7 +9305,8 @@ CREATE TABLE IF NOT EXISTS replica (
   last_reset TEXT,
   lease_token INTEGER NOT NULL DEFAULT 0,
   lease_holder TEXT,
-  lease_expires_at INTEGER
+  lease_expires_at INTEGER,
+  cursors_by_host TEXT
 ) STRICT;
 CREATE TABLE IF NOT EXISTS entry (
   key TEXT PRIMARY KEY,
@@ -9205,6 +9316,9 @@ CREATE TABLE IF NOT EXISTS entry (
   metadata TEXT NOT NULL,
   content INTEGER NOT NULL CHECK (content IN (0, 1)),
   size INTEGER,
+  stamp_l INTEGER,
+  stamp_c INTEGER,
+  stamp_h TEXT,
   CHECK (
     (deleted = 1 AND etag IS NULL AND hash IS NULL AND content = 0 AND size IS NULL) OR
     (deleted = 0 AND etag IS NOT NULL AND hash IS NOT NULL)
@@ -9238,9 +9352,36 @@ CREATE TABLE IF NOT EXISTS grant_install (
       if (match === null) throw new Error("Invalid source replica schema.");
       return { type: match[1].toLowerCase(), name: match[2], sql: normalizeSchema(sql2) };
     });
-    V1_SCHEMA = SOURCE_SCHEMA.filter((entry) => entry.name !== "grant_install");
+    V2_SCHEMA = SOURCE_SCHEMA.map((entry) => {
+      if (entry.name === "replica") {
+        return { ...entry, sql: entry.sql.replace(", cursors_by_host TEXT ) STRICT", " ) STRICT") };
+      }
+      if (entry.name === "entry") {
+        return {
+          ...entry,
+          sql: entry.sql.replace(", stamp_l INTEGER, stamp_c INTEGER, stamp_h TEXT, CHECK", ", CHECK")
+        };
+      }
+      return entry;
+    });
+    V1_SCHEMA = V2_SCHEMA.filter((entry) => entry.name !== "grant_install");
     POLICY_REPLICA = V1_SCHEMA.find((entry) => entry.name === "replica").sql.replace(/\) STRICT$/, `, ${POLICY_COLUMNS.join(", ")}) STRICT`);
     POLICY_SCHEMA = V1_SCHEMA.map((entry) => entry.name === "replica" ? { ...entry, sql: POLICY_REPLICA } : entry);
+    UPGRADED_REPLICA = V2_SCHEMA.find((entry) => entry.name === "replica").sql.replace(/\) STRICT$/, ", cursors_by_host TEXT) STRICT");
+    UPGRADED_ENTRY = SOURCE_SCHEMA.find((entry) => entry.name === "entry").sql;
+    GRANT_INSTALL_SCHEMA = SOURCE_SCHEMA.find((entry) => entry.name === "grant_install");
+    UPGRADED_V3_SCHEMA = [
+      ...V1_SCHEMA.map(
+        (entry) => entry.name === "replica" ? { ...entry, sql: UPGRADED_REPLICA } : entry.name === "entry" ? { ...entry, sql: UPGRADED_ENTRY } : entry
+      ),
+      GRANT_INSTALL_SCHEMA
+    ];
+    POLICY_V3_SCHEMA = [
+      ...POLICY_SCHEMA.map(
+        (entry) => entry.name === "replica" ? { ...entry, sql: POLICY_REPLICA.replace(/\) STRICT$/, ", cursors_by_host TEXT) STRICT") } : entry.name === "entry" ? { ...entry, sql: UPGRADED_ENTRY } : entry
+      ),
+      GRANT_INSTALL_SCHEMA
+    ];
     SQLITE_FILE = /^(?:replica\.db|replica\.db-(?:wal|shm|journal))$/;
     SHARD = /^[0-9a-f]{2}$/;
     HASH = /^[0-9a-f]{64}$/;
@@ -9292,6 +9433,7 @@ CREATE TABLE IF NOT EXISTS grant_install (
       #partitionId;
       #dev;
       #namedAncestors;
+      #hasStampColumns;
       constructor(dir, db, identity2, options, directoryFd, namedAncestors = [], shared, readonlySnapshot = false) {
         this.dir = dir;
         this.#pinnedDir = shared?.pinnedDir ?? (directoryFd !== void 0 && process.platform === "linux" ? `/proc/self/fd/${directoryFd}` : dir);
@@ -9313,6 +9455,10 @@ CREATE TABLE IF NOT EXISTS grant_install (
         this.#partitionId = options.partitionId ?? "";
         this.#guard = options.guard ?? ((section) => section());
         this.#namedAncestors = namedAncestors;
+        this.#hasStampColumns = db.all("PRAGMA table_info(entry)").some((col) => col.name === "stamp_l");
+      }
+      get #entryColumns() {
+        return this.#hasStampColumns ? "key, deleted, etag, hash, metadata, content, stamp_l, stamp_c, stamp_h" : "key, deleted, etag, hash, metadata, content";
       }
       /**
        * Read-only status snapshot; does not create a replica, migrate, recover
@@ -9558,6 +9704,14 @@ CREATE TABLE IF NOT EXISTS grant_install (
               if (version < SCHEMA_VERSION) {
                 db.exec("BEGIN IMMEDIATE");
                 db.exec(SCHEMA);
+                const replicaCols = new Set(db.all("PRAGMA table_info(replica)").map((c) => c.name));
+                if (!replicaCols.has("cursors_by_host")) {
+                  db.exec("ALTER TABLE replica ADD COLUMN cursors_by_host TEXT");
+                }
+                const entryCols = new Set(db.all("PRAGMA table_info(entry)").map((c) => c.name));
+                if (!entryCols.has("stamp_l")) db.exec("ALTER TABLE entry ADD COLUMN stamp_l INTEGER");
+                if (!entryCols.has("stamp_c")) db.exec("ALTER TABLE entry ADD COLUMN stamp_c INTEGER");
+                if (!entryCols.has("stamp_h")) db.exec("ALTER TABLE entry ADD COLUMN stamp_h TEXT");
                 db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
                 db.exec("COMMIT");
               }
@@ -9803,6 +9957,7 @@ CREATE TABLE IF NOT EXISTS grant_install (
         }
         if (row === void 0) return null;
         assertFolderPrefix22(row.prefix);
+        const cursorsByHost = parseCursorsByHost(row.cursors_by_host);
         return {
           config: {
             name: row.name,
@@ -9830,6 +9985,7 @@ CREATE TABLE IF NOT EXISTS grant_install (
           retentionRevoked: row.retention_revoked,
           pendingGrantError: row.pending_grant_error === null ? null : JSON.parse(row.pending_grant_error),
           cursor: row.cursor,
+          ...cursorsByHost === void 0 ? {} : { cursorsByHost },
           coverage: row.coverage,
           generation: row.generation,
           createdAt: row.created_at,
@@ -10126,9 +10282,43 @@ CREATE TABLE IF NOT EXISTS grant_install (
         await this.#mutate(async () => {
           this.#checkLease(t);
           this.#assertInstalledGrantTime();
-          const reused = /* @__PURE__ */ new Map();
+          const entryCols = this.#entryColumns;
+          const previewByKey = /* @__PURE__ */ new Map();
+          const readCurrentEntry = (key) => {
+            if (previewByKey.has(key)) return previewByKey.get(key);
+            const row = this.#db.get(`SELECT ${entryCols} FROM entry WHERE key = ?`, key);
+            const parsed = row === void 0 ? void 0 : entryOf(row);
+            previewByKey.set(key, parsed);
+            return parsed;
+          };
+          const winningByKey = /* @__PURE__ */ new Map();
           for (const change of p.changes) {
-            if (change.deleted || !change.content || p.blobs.has(change.hash) || reused.has(change.hash)) continue;
+            const previous = readCurrentEntry(change.key);
+            if (!shouldApplyStampedChange2(previous, change)) continue;
+            winningByKey.set(change.key, change);
+            previewByKey.set(
+              change.key,
+              change.deleted ? { key: change.key, deleted: true, ...change.stamp === void 0 ? {} : { stamp: change.stamp } } : {
+                key: change.key,
+                deleted: false,
+                etag: change.etag,
+                hash: change.hash,
+                metadata: change.metadata,
+                content: change.content,
+                ...change.stamp === void 0 ? {} : { stamp: change.stamp }
+              }
+            );
+          }
+          const winningChanges = [...winningByKey.values()];
+          const winningBlobs = /* @__PURE__ */ new Map();
+          for (const change of winningChanges) {
+            if (change.deleted || !change.content) continue;
+            const bytes = p.blobs.get(change.hash);
+            if (bytes !== void 0) winningBlobs.set(change.hash, bytes);
+          }
+          const reused = /* @__PURE__ */ new Map();
+          for (const change of winningChanges) {
+            if (change.deleted || !change.content || winningBlobs.has(change.hash) || reused.has(change.hash)) continue;
             const size = this.#db.get(
               "SELECT size FROM entry WHERE hash = ? AND content = 1 AND size IS NOT NULL LIMIT 1",
               change.hash
@@ -10140,11 +10330,11 @@ CREATE TABLE IF NOT EXISTS grant_install (
           }
           if (this.#admit) {
             await this.#collectLocked(t);
-            const changed = new Set(p.changes.map((change) => change.key));
+            const changed = new Set(winningChanges.map((change) => change.key));
             const kept = /* @__PURE__ */ new Set();
-            for (const change of p.changes) if (!change.deleted && change.content) kept.add(change.hash);
+            for (const change of winningChanges) if (!change.deleted && change.content) kept.add(change.hash);
             let blobBytes = 0;
-            for (const [hash, bytes] of p.blobs) {
+            for (const [hash, bytes] of winningBlobs) {
               const stored = this.#db.get(
                 "SELECT 1 AS hit FROM entry WHERE hash = ? AND content = 1 AND deleted = 0 LIMIT 1",
                 hash
@@ -10169,12 +10359,12 @@ CREATE TABLE IF NOT EXISTS grant_install (
             await this.#admit({
               partitionId: this.#partitionId,
               blobBytes: blobBytes - freed,
-              entries: p.changes.length,
+              entries: winningChanges.length,
               freeBytes: null
             });
           }
           try {
-            await this.#writeBlobs(p.blobs);
+            await this.#writeBlobs(winningBlobs);
           } catch (error) {
             throw storageError(error, "Writing replica content");
           }
@@ -10190,30 +10380,45 @@ CREATE TABLE IF NOT EXISTS grant_install (
               if (p.window.expiresAt !== null && now >= Date.parse(p.window.expiresAt)) {
                 throw new ReplicaError3(ReplicaErrorCode3.GRANT_EXPIRED, `The grant expired at ${p.window.expiresAt}; nothing was committed.`);
               }
-              for (const change of p.changes) {
+              for (const change of winningChanges) {
+                const stampL = change.stamp?.l ?? null;
+                const stampC = change.stamp?.c ?? null;
+                const stampH = change.stamp?.h ?? null;
                 if (change.deleted) {
                   this.#db.run(
-                    `INSERT INTO entry (key, deleted, etag, hash, metadata, content, size) VALUES (?, 1, NULL, NULL, '{}', 0, NULL)
-                 ON CONFLICT (key) DO UPDATE SET deleted = 1, etag = NULL, hash = NULL, metadata = '{}', content = 0, size = NULL`,
-                    change.key
+                    `INSERT INTO entry (key, deleted, etag, hash, metadata, content, size, stamp_l, stamp_c, stamp_h) VALUES (?, 1, NULL, NULL, '{}', 0, NULL, ?, ?, ?)
+                 ON CONFLICT (key) DO UPDATE SET deleted = 1, etag = NULL, hash = NULL, metadata = '{}', content = 0, size = NULL,
+                   stamp_l = excluded.stamp_l, stamp_c = excluded.stamp_c, stamp_h = excluded.stamp_h`,
+                    change.key,
+                    stampL,
+                    stampC,
+                    stampH
                   );
                   continue;
                 }
-                const size = change.content ? p.blobs.get(change.hash)?.length ?? reused.get(change.hash) : null;
+                const size = change.content ? winningBlobs.get(change.hash)?.length ?? reused.get(change.hash) : null;
                 this.#db.run(
-                  `INSERT INTO entry (key, deleted, etag, hash, metadata, content, size) VALUES (?, 0, ?, ?, ?, ?, ?)
+                  `INSERT INTO entry (key, deleted, etag, hash, metadata, content, size, stamp_l, stamp_c, stamp_h) VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT (key) DO UPDATE SET deleted = 0, etag = excluded.etag, hash = excluded.hash,
-                 metadata = excluded.metadata, content = excluded.content, size = excluded.size`,
+                 metadata = excluded.metadata, content = excluded.content, size = excluded.size,
+                 stamp_l = excluded.stamp_l, stamp_c = excluded.stamp_c, stamp_h = excluded.stamp_h`,
                   change.key,
                   change.etag,
                   change.hash,
                   JSON.stringify(change.metadata),
                   change.content ? 1 : 0,
-                  size
+                  size,
+                  stampL,
+                  stampC,
+                  stampH
                 );
               }
-              const sets = ["cursor = ?", "coverage = ?"];
-              const params = [p.cursor, p.coverage];
+              const existingRow = this.#row();
+              const hostCursors = parseCursorsByHost(existingRow.cursors_by_host) ?? {};
+              if (p.cursor === null) delete hostCursors[p.source.nodeDid];
+              else hostCursors[p.source.nodeDid] = p.cursor;
+              const sets = ["cursor = ?", "cursors_by_host = ?", "coverage = ?"];
+              const params = [p.cursor, JSON.stringify(hostCursors), p.coverage];
               if (p.authority !== null) {
                 sets.push("node_did = ?", "attested = 1", "not_before = ?", "expires_at = ?", "last_sync_at = ?");
                 params.push(p.source.nodeDid, p.authority.notBefore, p.authority.expiresAt, p.at);
@@ -10304,7 +10509,7 @@ CREATE TABLE IF NOT EXISTS grant_install (
             this.#checkLease(t);
             this.#db.run("DELETE FROM entry");
             this.#db.run(
-              `UPDATE replica SET cursor = NULL, ${options.keepSource ? "" : "node_did = NULL, "}coverage = 'empty', last_sync_at = NULL,
+              `UPDATE replica SET cursor = NULL, cursors_by_host = NULL, ${options.keepSource ? "" : "node_did = NULL, "}coverage = 'empty', last_sync_at = NULL,
              last_complete_at = NULL, last_error = NULL, last_reset = ?, generation = generation + 1 WHERE id = 1`,
               JSON.stringify({ at: new Date(this.#now()).toISOString(), reason })
             );
@@ -10396,7 +10601,7 @@ CREATE TABLE IF NOT EXISTS grant_install (
         await this.#guardedWrite("Recording the revocation", () => {
           this.#db.run("DELETE FROM entry");
           this.#db.run(
-            `UPDATE replica SET revoked_detail = ?, cursor = NULL, coverage = 'empty', purge_pending = 1,
+            `UPDATE replica SET revoked_detail = ?, cursor = NULL, cursors_by_host = NULL, coverage = 'empty', purge_pending = 1,
            lease_token = lease_token + 1, lease_holder = NULL, lease_expires_at = NULL, generation = generation + 1,
            last_error = ? WHERE id = 1`,
             detail,
@@ -10438,7 +10643,7 @@ CREATE TABLE IF NOT EXISTS grant_install (
       async get(key) {
         this.#assertAccepting();
         try {
-          const row = this.#db.get("SELECT key, deleted, etag, hash, metadata, content FROM entry WHERE key = ?", key);
+          const row = this.#db.get(`SELECT ${this.#entryColumns} FROM entry WHERE key = ?`, key);
           return row === void 0 ? void 0 : entryOf(row);
         } catch (error) {
           throw storageError(error, "Reading the replica");
@@ -10459,7 +10664,7 @@ CREATE TABLE IF NOT EXISTS grant_install (
         params.push(o.limit ?? -1);
         try {
           return this.#db.all(
-            `SELECT key, deleted, etag, hash, metadata, content FROM entry WHERE ${where.join(" AND ")} ORDER BY key LIMIT ?`,
+            `SELECT ${this.#entryColumns} FROM entry WHERE ${where.join(" AND ")} ORDER BY key LIMIT ?`,
             ...params
           ).map(entryOf);
         } catch (error) {
@@ -10468,7 +10673,7 @@ CREATE TABLE IF NOT EXISTS grant_install (
       }
       async pendingRepairs(limit) {
         return this.#db.all(
-          "SELECT key, deleted, etag, hash, metadata, content FROM entry WHERE deleted = 0 AND content = 0 ORDER BY key LIMIT ?",
+          `SELECT ${this.#entryColumns} FROM entry WHERE deleted = 0 AND content = 0 ORDER BY key LIMIT ?`,
           limit
         ).map(entryOf);
       }
@@ -58624,9 +58829,113 @@ var init_node_remote = __esm({
   }
 });
 
+// src/lib/node-sync.ts
+import { existsSync as existsSync6, lstatSync as lstatSync6, readFileSync as readFileSync5 } from "fs";
+function unquoteEnvValue(raw) {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') || trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+function readAdminSecretFromEnvFile(envFile) {
+  if (!existsSync6(envFile)) return void 0;
+  const stat9 = lstatSync6(envFile);
+  if (stat9.isSymbolicLink() || !stat9.isFile()) return void 0;
+  const content = readFileSync5(envFile, "utf8");
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq === -1) continue;
+    const key = trimmed.slice(0, eq).trim();
+    if (key === "TINYCLOUD_ADMIN_SECRET") {
+      const val = unquoteEnvValue(trimmed.slice(eq + 1));
+      if (val.length > 0) return val;
+    }
+  }
+  return void 0;
+}
+function resolveNodeSyncTarget(options = {}) {
+  const env = options.env ?? process.env;
+  const paths = options.paths ?? resolveLocalNodePaths({ env });
+  const localState = readLocalNodeState(paths.stateFile);
+  const rawHost = options.host ?? localState?.url ?? env.TINYCLOUD_HOST;
+  if (!rawHost || rawHost.trim().length === 0) {
+    throw new CLIError(
+      "MISSING_CONFIG",
+      "Could not determine node URL. Pass --host <url> or configure a profile/local node.",
+      ExitCode.USAGE_ERROR
+    );
+  }
+  const baseUrl = rawHost.trim().replace(/\/+$/, "");
+  const envFile = localState?.envFile ?? paths.envFile;
+  const secret = options.adminSecret?.trim() || env.TINYCLOUD_ADMIN_SECRET?.trim() || readAdminSecretFromEnvFile(envFile);
+  if (!secret) {
+    throw new CLIError(
+      "MISSING_CONFIG",
+      "TINYCLOUD_ADMIN_SECRET is required for node replication admin endpoints. Set TINYCLOUD_ADMIN_SECRET or add it to your node env file.",
+      ExitCode.USAGE_ERROR
+    );
+  }
+  return { baseUrl, adminSecret: secret };
+}
+async function fetchAdminJson(url, method, adminSecret, fetchImpl) {
+  const response = await fetchImpl(url, {
+    method,
+    headers: {
+      Authorization: `Bearer ${adminSecret}`,
+      Accept: "application/json"
+    }
+  });
+  if (!response.ok) {
+    const body = (await response.text().catch(() => "")).trim();
+    const detail = body.length > 0 ? `: ${body}` : "";
+    throw new CLIError(
+      "NODE_ERROR",
+      `Node admin replication endpoint returned HTTP ${response.status}${detail}`,
+      ExitCode.NODE_ERROR
+    );
+  }
+  return await response.json();
+}
+async function getNodeSyncStatus(options = {}) {
+  const { baseUrl, adminSecret } = resolveNodeSyncTarget(options);
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const query = options.space ? `?space=${encodeURIComponent(options.space)}` : "";
+  return fetchAdminJson(
+    `${baseUrl}/admin/replication/status${query}`,
+    "GET",
+    adminSecret,
+    fetchImpl
+  );
+}
+async function triggerNodeSyncNow(options) {
+  const space = options.space.trim();
+  if (!space) {
+    throw new CLIError("INVALID_INPUT", "--space must not be empty", ExitCode.USAGE_ERROR);
+  }
+  const { baseUrl, adminSecret } = resolveNodeSyncTarget(options);
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  return fetchAdminJson(
+    `${baseUrl}/admin/replication/sync/${encodeURIComponent(space)}`,
+    "POST",
+    adminSecret,
+    fetchImpl
+  );
+}
+var init_node_sync = __esm({
+  "src/lib/node-sync.ts"() {
+    "use strict";
+    init_constants();
+    init_errors();
+    init_local_node();
+  }
+});
+
 // src/lib/node-tray.ts
 import { spawn as spawn4, spawnSync as spawnSync4 } from "child_process";
-import { existsSync as existsSync6, mkdirSync as mkdirSync5, statSync as statSync5, unlinkSync as unlinkSync5 } from "fs";
+import { existsSync as existsSync7, mkdirSync as mkdirSync5, statSync as statSync5, unlinkSync as unlinkSync5 } from "fs";
 import { dirname as dirname14, join as join28, resolve as resolve11 } from "path";
 import { fileURLToPath } from "url";
 async function collectTraySnapshot(options = {}) {
@@ -58664,7 +58973,7 @@ function resolveTrayAssetPath(filename) {
     resolve11(here, "../assets/tray", filename)
   ];
   for (const candidate of candidates) {
-    if (existsSync6(candidate)) return candidate;
+    if (existsSync7(candidate)) return candidate;
   }
   throw new CLIError("TRAY_ASSET_MISSING", `Tray asset not found: ${filename}`, ExitCode.NOT_FOUND);
 }
@@ -58777,7 +59086,7 @@ function renderMacosTrayLaunchdPlist(options) {
 }
 function compileMacosMenubarIfNeeded(swiftSource, outputBinary, compileSwift) {
   mkdirSync5(dirname14(outputBinary), { recursive: true, mode: 448 });
-  let needsBuild = !existsSync6(outputBinary);
+  let needsBuild = !existsSync7(outputBinary);
   if (!needsBuild) {
     needsBuild = statSync5(swiftSource).mtimeMs > statSync5(outputBinary).mtimeMs;
   }
@@ -59274,6 +59583,82 @@ function registerNodeCommand(program) {
       return handleError(error);
     }
   });
+  const sync = node.command("sync").description("Inspect and trigger symmetric multi-host KV replication");
+  sync.command("status").description("Show local host heads and peer replication cursors").option("--space <space>", "Filter status to a single space ID").option("--host <url>", "Node URL override").action(async (options, cmd) => {
+    try {
+      const globalOpts = cmd.optsWithGlobals();
+      const paths = resolveLocalNodePaths();
+      const localState = readLocalNodeState(paths.stateFile);
+      let fallbackHost = options.host ?? (typeof globalOpts.host === "string" ? globalOpts.host : void 0) ?? localState?.url;
+      if (!fallbackHost) {
+        const ctx = await ProfileManager.resolveContext(globalOpts, { storedSession: "unused" });
+        fallbackHost = ctx.host;
+      }
+      const status = await getNodeSyncStatus({
+        host: fallbackHost,
+        space: options.space,
+        paths
+      });
+      if (shouldOutputJson()) {
+        outputJson(status);
+        return;
+      }
+      process.stdout.write(`${formatField("Node DID", status.nodeDid)}
+`);
+      process.stdout.write(`${formatField("Replication", status.enabled ? "enabled" : "disabled")}
+`);
+      process.stdout.write(`Local Heads (${status.localHeads.length}):
+`);
+      for (const head of status.localHeads) {
+        process.stdout.write(
+          `  ${head.space} seq=${head.hostSeq} l=${head.stamp.l} c=${head.stamp.c} hash=${head.headHash.slice(0, 12)}
+`
+        );
+      }
+      process.stdout.write(`Peer Cursors (${status.peerCursors.length}):
+`);
+      for (const cursor of status.peerCursors) {
+        process.stdout.write(
+          `  ${cursor.space} peer=${cursor.peerDid} url=${cursor.peerUrl} lastSeq=${cursor.lastHostSeq}
+`
+        );
+      }
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  sync.command("now").description("Trigger an immediate replication pull pass for a space").requiredOption("--space <space>", "Space ID to replicate immediately").option("--host <url>", "Node URL override").action(async (options, cmd) => {
+    try {
+      const globalOpts = cmd.optsWithGlobals();
+      const paths = resolveLocalNodePaths();
+      const localState = readLocalNodeState(paths.stateFile);
+      let fallbackHost = options.host ?? (typeof globalOpts.host === "string" ? globalOpts.host : void 0) ?? localState?.url;
+      if (!fallbackHost) {
+        const ctx = await ProfileManager.resolveContext(globalOpts, { storedSession: "unused" });
+        fallbackHost = ctx.host;
+      }
+      const report = await triggerNodeSyncNow({
+        host: fallbackHost,
+        space: options.space,
+        paths
+      });
+      if (shouldOutputJson()) {
+        outputJson(report);
+        return;
+      }
+      process.stdout.write(`${formatField("Space", report.space)}
+`);
+      for (const peer of report.peers) {
+        const errSuffix = peer.error ? ` error=${peer.error}` : "";
+        process.stdout.write(
+          `  ${peer.peerDid} (${peer.peerUrl}): fetched=${peer.fetched} applied=${peer.applied} deferred=${peer.deferred} lastSeq=${peer.lastHostSeq}${errSuffix}
+`
+        );
+      }
+    } catch (error) {
+      return handleError(error);
+    }
+  });
 }
 var init_node = __esm({
   "src/commands/node.ts"() {
@@ -59284,6 +59669,7 @@ var init_node = __esm({
     init_node_release2();
     init_node_remote();
     init_node_service();
+    init_node_sync();
     init_node_tray();
     init_errors();
     init_formatter();
@@ -60908,7 +61294,7 @@ var init_probe_child = __esm({
 
 // src/lib/run-command.ts
 import { execFileSync, spawn as spawn6 } from "child_process";
-import { existsSync as existsSync7, readFileSync as readFileSync5 } from "fs";
+import { existsSync as existsSync8, readFileSync as readFileSync6 } from "fs";
 function psGroupArgs(pid) {
   return ["-o", "pgid=", "-o", "tpgid=", "-p", String(pid)];
 }
@@ -60921,13 +61307,13 @@ function parsePsGroups(output2) {
 }
 function processGroups() {
   try {
-    const stat9 = readFileSync5("/proc/self/stat", "utf8");
+    const stat9 = readFileSync6("/proc/self/stat", "utf8");
     const fields = stat9.slice(stat9.lastIndexOf(")") + 2).split(" ");
     return { group: Number(fields[2]), foreground: Number(fields[5]) };
   } catch {
   }
   try {
-    const ps = existsSync7("/bin/ps") ? "/bin/ps" : "/usr/bin/ps";
+    const ps = existsSync8("/bin/ps") ? "/bin/ps" : "/usr/bin/ps";
     return parsePsGroups(execFileSync(ps, psGroupArgs(process.pid), {
       env: {},
       encoding: "utf8",
@@ -66902,7 +67288,7 @@ var init_apps = __esm({
 
 // src/lib/auto-update.ts
 import { spawn as spawn8 } from "child_process";
-import { readFileSync as readFileSync6 } from "fs";
+import { readFileSync as readFileSync7 } from "fs";
 import { mkdir as mkdir11, open as open24, readFile as readFile22, rename as rename8, rm as rm12, stat as stat8 } from "fs/promises";
 import { dirname as dirname20 } from "path";
 function selectUpdateVersion(currentVersion, distTags) {
@@ -66985,7 +67371,7 @@ var init_auto_update = __esm({
 
 // src/lib/versions.ts
 import { spawnSync as spawnSync5 } from "child_process";
-import { closeSync as closeSync6, fsyncSync as fsyncSync2, mkdirSync as mkdirSync6, openSync as openSync6, readFileSync as readFileSync7, readdirSync as readdirSync4, realpathSync, renameSync as renameSync3, rmSync, statSync as statSync7, unlinkSync as unlinkSync6, writeSync as writeSync2 } from "fs";
+import { closeSync as closeSync6, fsyncSync as fsyncSync2, mkdirSync as mkdirSync6, openSync as openSync6, readFileSync as readFileSync8, readdirSync as readdirSync4, realpathSync, renameSync as renameSync3, rmSync, statSync as statSync7, unlinkSync as unlinkSync6, writeSync as writeSync2 } from "fs";
 import { homedir as homedir5 } from "os";
 import { dirname as dirname21, join as join34, resolve as resolve17, sep as sep7 } from "path";
 import { fileURLToPath as fileURLToPath2 } from "url";
@@ -67000,7 +67386,7 @@ function versionPackageDir(root, version) {
 }
 function readPackageVersion(packageDir) {
   try {
-    const { name, version } = JSON.parse(readFileSync7(join34(packageDir, "package.json"), "utf8"));
+    const { name, version } = JSON.parse(readFileSync8(join34(packageDir, "package.json"), "utf8"));
     return name === CLI_PACKAGE && isVersion(version) ? version : null;
   } catch {
     return null;
@@ -67008,7 +67394,7 @@ function readPackageVersion(packageDir) {
 }
 function readPointer(root) {
   try {
-    const value4 = JSON.parse(readFileSync7(join34(root, "current.json"), "utf8"));
+    const value4 = JSON.parse(readFileSync8(join34(root, "current.json"), "utf8"));
     if (!isVersion(value4.version) || !isVersion(value4.base) || typeof value4.auto !== "boolean" || typeof value4.pinned !== "boolean") return null;
     if (value4.previous !== void 0 && !isVersion(value4.previous)) return null;
     if (value4.floor !== void 0 && !isVersion(value4.floor)) return null;
@@ -67044,7 +67430,7 @@ function removePointer(root) {
 function isVerified(root, version) {
   if (!isVersion(version) || readPackageVersion(versionPackageDir(root, version)) !== version) return false;
   try {
-    return JSON.parse(readFileSync7(join34(root, version, ".verified"), "utf8")).version === version;
+    return JSON.parse(readFileSync8(join34(root, version, ".verified"), "utf8")).version === version;
   } catch {
     return false;
   }
@@ -67088,7 +67474,7 @@ function liveLeases(root, alive = processAlive) {
     if (!/^\d+\.json$/.test(name)) continue;
     const file = join34(directory, name);
     try {
-      const value4 = JSON.parse(readFileSync7(file, "utf8"));
+      const value4 = JSON.parse(readFileSync8(file, "utf8"));
       if (typeof value4.pid !== "number" || !Number.isSafeInteger(value4.pid) || !isVersion(value4.version)) continue;
       if (!alive(value4.pid) || Date.now() - statSync7(file).mtimeMs > LEASE_MAX_AGE_MS || startChanged(value4.start, value4.pid)) {
         rmSync(file, { force: true });
@@ -67112,9 +67498,9 @@ function processStartTime(pid) {
   if (process.platform === "win32") return null;
   if (process.platform === "linux") {
     try {
-      const stat9 = readFileSync7(`/proc/${pid}/stat`, "utf8");
+      const stat9 = readFileSync8(`/proc/${pid}/stat`, "utf8");
       const ticks = stat9.slice(stat9.lastIndexOf(")") + 2).split(" ")[19] ?? "";
-      return /^\d+$/.test(ticks) ? `${readFileSync7("/proc/sys/kernel/random/boot_id", "utf8").trim()}:${ticks}` : null;
+      return /^\d+$/.test(ticks) ? `${readFileSync8("/proc/sys/kernel/random/boot_id", "utf8").trim()}:${ticks}` : null;
     } catch {
       return null;
     }
@@ -67159,7 +67545,7 @@ var init_versions = __esm({
 
 // src/lib/install-lock.ts
 import { randomUUID as randomUUID6 } from "crypto";
-import { mkdirSync as mkdirSync7, readdirSync as readdirSync5, readFileSync as readFileSync8, rmSync as rmSync2, statSync as statSync8, writeFileSync as writeFileSync3 } from "fs";
+import { mkdirSync as mkdirSync7, readdirSync as readdirSync5, readFileSync as readFileSync9, rmSync as rmSync2, statSync as statSync8, writeFileSync as writeFileSync3 } from "fs";
 import { hostname as hostname2 } from "os";
 import { join as join35 } from "path";
 function acquireInstallLock(root, options = {}) {
@@ -67208,7 +67594,7 @@ function latestGeneration(directory) {
 }
 function readOwner(directory, generation) {
   try {
-    const value4 = JSON.parse(readFileSync8(join35(directory, `${generation}.json`), "utf8"));
+    const value4 = JSON.parse(readFileSync9(join35(directory, `${generation}.json`), "utf8"));
     if (typeof value4.pid !== "number" || typeof value4.host !== "string" || typeof value4.startedAt !== "number" || typeof value4.token !== "string") return null;
     return value4;
   } catch {
@@ -67247,7 +67633,7 @@ var init_install_lock = __esm({
 });
 
 // src/lib/install-kind.ts
-import { readFileSync as readFileSync9, realpathSync as realpathSync2 } from "fs";
+import { readFileSync as readFileSync10, realpathSync as realpathSync2 } from "fs";
 import { homedir as homedir6 } from "os";
 import { join as join36, resolve as resolve18 } from "path";
 function bunGlobalModules(env = process.env, home = homedir6()) {
@@ -67644,12 +68030,12 @@ var init_provenance = __esm({
 
 // src/lib/self-update.ts
 import { spawn as spawn9 } from "child_process";
-import { appendFileSync as appendFileSync2, existsSync as existsSync8, mkdirSync as mkdirSync8, readdirSync as readdirSync6, readFileSync as readFileSync10, renameSync as renameSync4, rmSync as rmSync3, statSync as statSync10, truncateSync } from "fs";
+import { appendFileSync as appendFileSync2, existsSync as existsSync9, mkdirSync as mkdirSync8, readdirSync as readdirSync6, readFileSync as readFileSync11, renameSync as renameSync4, rmSync as rmSync3, statSync as statSync10, truncateSync } from "fs";
 import { homedir as homedir7 } from "os";
 import { dirname as dirname22, isAbsolute as isAbsolute5, join as join37, relative, resolve as resolve19, sep as sep8 } from "path";
 function readGlobalConfig() {
   try {
-    return JSON.parse(readFileSync10(CONFIG_FILE, "utf8"));
+    return JSON.parse(readFileSync11(CONFIG_FILE, "utf8"));
   } catch {
     return void 0;
   }
@@ -67666,7 +68052,7 @@ function majorOf(version) {
 }
 function readJson3(file) {
   try {
-    return JSON.parse(readFileSync10(file, "utf8"));
+    return JSON.parse(readFileSync11(file, "utf8"));
   } catch {
     return void 0;
   }
@@ -67746,7 +68132,7 @@ async function prepareVersion(deps, version, from6) {
     const mismatch = installedTreeMismatch(staging, lockfile);
     if (mismatch) throw failed("INSTALL_FAILED", mismatch);
     const packageDir = join37(staging, "node_modules", "@tinycloud", "cli");
-    if (!existsSync8(join37(packageDir, "dist", "launcher.js"))) throw new UpdateStop({ status: "refused", reason: "TARGET_TOO_OLD", from: from6, to: version });
+    if (!existsSync9(join37(packageDir, "dist", "launcher.js"))) throw new UpdateStop({ status: "refused", reason: "TARGET_TOO_OLD", from: from6, to: version });
     const smoke = await deps.run(join37(packageDir, "bin", "tinycloud"), ["--version"]);
     if (smoke.code !== 0 || smoke.stdout.trim() !== version) throw failed("SMOKE_FAILED", `staged --version printed ${JSON.stringify(smoke.stdout.trim())}`);
     const courier = await deps.run(join37(packageDir, "bin", "tinycloud"), ["courier", "--version"]);
@@ -67754,7 +68140,7 @@ async function prepareVersion(deps, version, from6) {
     markVerified(staging, version, manifest.dist.integrity);
     const final = join37(deps.root, version);
     if (!holdsLock(deps)) throw new UpdateStop({ status: "refused", reason: "LOCKED", from: from6, to: version });
-    if (existsSync8(final)) discard(deps.root, final);
+    if (existsSync9(final)) discard(deps.root, final);
     renameSync4(staging, final);
     return unattested;
   } finally {
@@ -67947,7 +68333,7 @@ function switchedLine(from6, to, down) {
 }
 function takeAutoUpdateNotices(root, running, autoUpdating, configPath = CONFIG_FILE, home = homedir7()) {
   const lines = [];
-  if (autoUpdating && !existsSync8(join37(root, FIRST_RUN_FILE))) {
+  if (autoUpdating && !existsSync9(join37(root, FIRST_RUN_FILE))) {
     writeFileAtomic2(join37(root, FIRST_RUN_FILE), `${JSON.stringify({ shown: running })}
 `);
     lines.push(...firstRunNotice(root, configPath, home));
@@ -67963,7 +68349,7 @@ function appendUpdateLog(root, line, now = /* @__PURE__ */ new Date()) {
   const file = join37(root, "auto-update.log");
   try {
     mkdirSync8(root, { recursive: true, mode: 448 });
-    if (existsSync8(file) && statSync10(file).size > 256 * 1024) truncateSync(file, 0);
+    if (existsSync9(file) && statSync10(file).size > 256 * 1024) truncateSync(file, 0);
     appendFileSync2(file, `${now.toISOString()} ${line}
 `, { mode: 384 });
   } catch {
@@ -68906,10 +69292,10 @@ import {
   chmodSync as chmodSync5,
   closeSync as closeSync7,
   constants as fsConstants13,
-  existsSync as existsSync9,
+  existsSync as existsSync10,
   fchmodSync as fchmodSync2,
   fstatSync as fstatSync3,
-  lstatSync as lstatSync6,
+  lstatSync as lstatSync7,
   mkdirSync as mkdirSync9,
   openSync as openSync7
 } from "fs";
@@ -68939,7 +69325,7 @@ function ensurePrivateLedgerFile(filePath, stopAt) {
   const resolvedStop = stopAt !== void 0 ? resolve20(stopAt) : absDir === resolvedConfigDir || absDir.startsWith(`${resolvedConfigDir}${sep9}`) ? resolvedConfigDir : dirname23(absDir);
   assertNoSymlinkPath(absDir, resolvedStop);
   mkdirSync9(absDir, { recursive: true, mode: 448 });
-  const dirInfo = lstatSync6(absDir);
+  const dirInfo = lstatSync7(absDir);
   if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) {
     throw invalidInput3(`Watch ledger directory is invalid: ${absDir}`);
   }
@@ -69128,11 +69514,11 @@ async function importLegacyFeedLedger(params) {
     return { imported: 0, skipped: true };
   }
   const absLegacy = assertAbsoluteCleanPath(params.legacyPath, "legacy feed ledger path");
-  if (!existsSync9(absLegacy)) {
+  if (!existsSync10(absLegacy)) {
     return { imported: 0, skipped: true };
   }
   assertNoSymlinkPath(absLegacy, params.stopAt ?? dirname23(absLegacy));
-  const info = lstatSync6(absLegacy);
+  const info = lstatSync7(absLegacy);
   if (info.isSymbolicLink() || !info.isFile()) {
     throw invalidInput3(`Legacy feed ledger must be a regular file: ${absLegacy}`);
   }
@@ -69443,7 +69829,7 @@ __export(courier_exports, {
   createCourierWatchSource: () => createCourierWatchSource,
   resolveCourierHomeDir: () => resolveCourierHomeDir
 });
-import { existsSync as existsSync10, lstatSync as lstatSync7 } from "fs";
+import { existsSync as existsSync11, lstatSync as lstatSync8 } from "fs";
 import { homedir as homedir9 } from "os";
 import { join as join39, resolve as resolve21 } from "path";
 function resolveCourierHomeDir(courierHome, env = process.env) {
@@ -69461,8 +69847,8 @@ function resolveCourierHomeDir(courierHome, env = process.env) {
 function defaultCourierConfigured(courierHome) {
   try {
     const profileFile = join39(courierHome, "profile.json");
-    if (!existsSync10(profileFile)) return false;
-    const info = lstatSync7(profileFile);
+    if (!existsSync11(profileFile)) return false;
+    const info = lstatSync8(profileFile);
     return !info.isSymbolicLink() && info.isFile();
   } catch {
     return false;

@@ -1,9 +1,34 @@
 import type { FetchFunction, FetchResponse, ServiceHeaders, ServiceSession } from "./types";
 import { classifyInvocationRefusal, refusedInvocations } from "./invocationRefusal";
 
+export const KV_HOST_REPLICATION_FEATURE = "kv-host-replication-v1";
+
 export type ResourceAccess = "read" | "write" | "host" | "encryption";
-export interface ResourceDestination { readonly url: string; readonly nodeDid?: string }
-export interface ResourceNodeInfo { readonly nodeId: string; readonly features?: unknown }
+export type ResourceServiceKind = "kv" | "sql" | "other";
+export interface ResourceNodeInfo { readonly nodeId: string; readonly features?: unknown; readonly mode?: string }
+export interface ResourceDestination {
+  readonly url: string;
+  readonly nodeDid?: string;
+  readonly features?: unknown;
+  readonly mode?: string;
+  readonly nodeInfo?: ResourceNodeInfo;
+}
+
+export function hasKvHostReplicationFeature(info: { readonly features?: unknown } | null | undefined): boolean {
+  const features = info?.features;
+  return Array.isArray(features) && features.includes(KV_HOST_REPLICATION_FEATURE);
+}
+
+function isReadOnlyHost(info: { readonly mode?: string } | null | undefined): boolean {
+  return info?.mode === "read-only";
+}
+
+export class ReadOnlyResourceHostError extends Error {
+  constructor(readonly nodeInfo?: ResourceNodeInfo) {
+    super("Target host is read-only.");
+    this.name = "ReadOnlyResourceHostError";
+  }
+}
 export interface ResourceRoutingConfig {
   /** `endToEnd`: the request carries vault data or names and may only use an end-to-end origin. */
   resolveResource(resource: string, access: ResourceAccess, dataRead?: boolean, endToEnd?: boolean): Promise<readonly ResourceDestination[]>;
@@ -38,9 +63,13 @@ export interface ResourceTransportOptions {
   readonly dataRead?: boolean;
   /** The invocation touches vault data or names; destinations must be end-to-end origins. */
   readonly endToEnd?: boolean;
+  /** Categorizes writes (`"kv"`, `"sql"`, `"other"`) for replication-aware routing. */
+  readonly writeKind?: ResourceServiceKind;
+  /** Optional lookup for per-target node info discovered during destination verification. */
+  readonly getTargetNodeInfo?: (target: ResourceDestination) => ResourceNodeInfo | undefined;
 }
 export type ResourceTransport = (
-  resources: readonly { resource: string; access: ResourceAccess }[],
+  resources: readonly { resource: string; access: ResourceAccess; service?: ResourceServiceKind }[],
   send: (target: ResourceTransportTarget) => Promise<FetchResponse>,
   options?: ResourceTransportOptions,
 ) => Promise<FetchResponse>;
@@ -240,15 +269,22 @@ export function namesVaultResourceUri(uri: string): boolean {
   return vaultReach(uri, undefined) === "names";
 }
 
-function invocationResources(authorization: string): { resources: Array<{ resource: string; access: ResourceAccess }>; endToEnd: boolean } {
+function invocationResources(authorization: string): {
+  resources: Array<{ resource: string; access: ResourceAccess; service: ResourceServiceKind }>;
+  endToEnd: boolean;
+  writeKind: ResourceServiceKind;
+} {
   const encoded = authorization.split(".")[1];
   if (!encoded) throw new ResourceNotRoutedError("invalid invocation");
   const payload: unknown = JSON.parse(atob(encoded.replace(/-/g, "+").replace(/_/g, "/")));
   if (typeof payload !== "object" || payload === null || !("att" in payload) || typeof payload.att !== "object" || payload.att === null || Array.isArray(payload.att)) {
     throw new ResourceNotRoutedError("invalid invocation attenuation");
   }
-  const resources: Array<{ resource: string; access: ResourceAccess }> = [];
+  const resources: Array<{ resource: string; access: ResourceAccess; service: ResourceServiceKind }> = [];
   let endToEnd = false;
+  let hasSqlWrite = false;
+  let hasKvWrite = false;
+  let hasOtherWrite = false;
   for (const [uri, abilities] of Object.entries(payload.att)) {
     if (typeof abilities !== "object" || abilities === null || Array.isArray(abilities)) throw new ResourceNotRoutedError(uri);
     for (const action of Object.keys(abilities)) {
@@ -256,17 +292,30 @@ function invocationResources(authorization: string): { resources: Array<{ resour
       endToEnd ||= isVaultResourceUri(uri, abilities);
       // Only named, known read abilities are reads. Unknown abilities must not broaden a read-only membership.
       const read = /^(tinycloud\.(kv\/(get|list|metadata|head|sync)|sql\/(read|export)|duckdb\/(read|describe|export)|capabilities\/read|space\/(list|info)|hooks\/list))$/.test(action);
+      const service: ResourceServiceKind = action.startsWith("tinycloud.sql/")
+        ? "sql"
+        : action.startsWith("tinycloud.kv/")
+          ? "kv"
+          : "other";
       const access: ResourceAccess = resource.startsWith("urn:tinycloud:encryption:") ? "encryption" : action === "tinycloud.space/host" ? "host" : read ? "read" : "write";
-      if (!resources.some((entry) => entry.resource === resource && entry.access === access)) resources.push({ resource, access });
+      if (access === "write" || access === "host") {
+        if (service === "sql") hasSqlWrite = true;
+        else if (service === "kv" && access === "write") hasKvWrite = true;
+        else hasOtherWrite = true;
+      }
+      if (!resources.some((entry) => entry.resource === resource && entry.access === access && entry.service === service)) {
+        resources.push({ resource, access, service });
+      }
     }
   }
   if (resources.length === 0) throw new ResourceNotRoutedError("empty invocation");
-  return { resources, endToEnd };
+  const writeKind: ResourceServiceKind = hasSqlWrite ? "sql" : hasKvWrite && !hasOtherWrite ? "kv" : "other";
+  return { resources, endToEnd, writeKind };
 }
 
 /** Share target selection and read/write outcomes with resource-specific adapters. */
 export async function routeResourceRequest(
-  resources: readonly { resource: string; access: ResourceAccess }[],
+  resources: readonly { resource: string; access: ResourceAccess; service?: ResourceServiceKind }[],
   routing: Pick<ResourceRoutingConfig, "resolveResource">,
   send: (target: ResourceDestination) => Promise<FetchResponse>,
   options?: ResourceTransportOptions,
@@ -275,6 +324,14 @@ export async function routeResourceRequest(
   const routes = await Promise.all(resources.map(({ resource, access }) => routing.resolveResource(resource, access, options?.dataRead, options?.endToEnd)));
   if (routes.some((route) => route.length === 0)) throw new ResourceNotRoutedError(resources[routes.findIndex((route) => route.length === 0)].resource);
   const write = options?.independentResources === true || resources.some(({ access }) => access === "write" || access === "host");
+  const writeKind: ResourceServiceKind =
+    options?.writeKind ??
+    (resources.some((entry) => entry.service === "sql" && (entry.access === "write" || entry.access === "host"))
+      ? "sql"
+      : resources.some((entry) => entry.service === "kv" && entry.access === "write") &&
+          resources.every((entry) => entry.access === "read" || entry.service === "kv")
+        ? "kv"
+        : "other");
   let targets: readonly ResourceDestination[];
   if (options?.independentResources) {
     targets = routes.flat();
@@ -307,21 +364,76 @@ export async function routeResourceRequest(
     if (response) return response;
     throw new NodeNotRespondingError(targets.map(({ url }) => url), failure);
   }
+  const resolveTargetInfo = (target: ResourceDestination): { readonly features?: unknown; readonly mode?: string } | undefined =>
+    options?.getTargetNodeInfo?.(target) ??
+    target.nodeInfo ??
+    (target.features !== undefined || target.mode !== undefined ? target : undefined);
   const succeeded: string[] = [];
   const failed: Array<{ url: string; status?: number; cause?: unknown }> = [];
   let response: FetchResponse | undefined;
   let failureResponse: FetchResponse | undefined;
+  let replicationActive = targets.some((target) => hasKvHostReplicationFeature(resolveTargetInfo(target)));
+  let skippedReadOnly = 0;
   for (const target of targets) {
+    const preInfo = resolveTargetInfo(target);
+    if (preInfo && isReadOnlyHost(preInfo)) {
+      if (hasKvHostReplicationFeature(preInfo)) replicationActive = true;
+      skippedReadOnly += 1;
+      continue;
+    }
     try {
       const result = await send(target);
-      if (result.ok) { succeeded.push(target.url); response ??= result; }
-      else { failed.push({ url: target.url, status: result.status }); failureResponse ??= result; }
+      const postInfo = resolveTargetInfo(target) ?? preInfo;
+      if (postInfo && hasKvHostReplicationFeature(postInfo)) replicationActive = true;
+      if (result.ok) {
+        succeeded.push(target.url);
+        response ??= result;
+        if ((writeKind === "kv" && replicationActive) || writeKind === "sql") {
+          return result;
+        }
+      } else {
+        failed.push({ url: target.url, status: result.status });
+        failureResponse ??= result;
+        if (writeKind === "sql") {
+          return result;
+        }
+        if (writeKind === "kv" && replicationActive && result.status < 500) {
+          return result;
+        }
+      }
     } catch (error) {
+      if (error instanceof ReadOnlyResourceHostError) {
+        if (hasKvHostReplicationFeature(error.nodeInfo)) replicationActive = true;
+        skippedReadOnly += 1;
+        continue;
+      }
       if (!routingFailure(error) && succeeded.length === 0) throw error;
       failed.push({ url: target.url, cause: error });
     }
   }
+  if (skippedReadOnly > 0 && succeeded.length === 0 && failed.length === 0) {
+    throw new ResourceNotRoutedError(resources.map(({ resource }) => resource).join(", "));
+  }
   if (failed.length > 0) {
+    if (
+      succeeded.length > 0 &&
+      writeKind === "kv" &&
+      replicationActive &&
+      failed.every((entry) => entry.cause instanceof NodeNotRespondingError || (entry.status !== undefined && entry.status >= 500))
+    ) {
+      return response!;
+    }
+    if (writeKind === "sql") {
+      if (failureResponse) return failureResponse;
+      if (failed[0]?.cause && !(failed[0].cause instanceof NodeNotRespondingError)) throw failed[0].cause;
+      throw new NodeNotRespondingError(targets.map(({ url }) => url), failed[0]?.cause);
+    }
+    if (writeKind === "kv" && replicationActive && succeeded.length === 0) {
+      if (failureResponse) return failureResponse;
+      if (failed.every((entry) => entry.cause instanceof NodeNotRespondingError)) {
+        throw new NodeNotRespondingError(targets.map(({ url }) => url), failed[0]?.cause);
+      }
+    }
     if (succeeded.length > 0 || targets.length > 1) throw new PartialNodeWriteError(succeeded, failed);
     if (failureResponse) return failureResponse;
     if (failed[0]?.cause && !(failed[0].cause instanceof NodeNotRespondingError)) throw failed[0].cause;
@@ -337,14 +449,14 @@ export function createResourceTransportInvocationFetch(transport: ResourceTransp
     if (parsed.pathname !== "/invoke") throw new ResourceNotRoutedError(parsed.pathname);
     const authorization = authorizationOf(init?.headers);
     if (!authorization) throw new ResourceNotRoutedError("unsigned invocation");
-    const { resources, endToEnd } = invocationResources(authorization);
+    const { resources, endToEnd, writeKind } = invocationResources(authorization);
     return transport(resources, async (target) => {
       const signed = await target.bindAudience(authorization);
       const headers = (Array.isArray(init?.headers) ? init.headers : Object.entries(init?.headers ?? {}))
         .filter(([name]) => name.toLowerCase() !== "authorization");
       headers.push(["Authorization", signed]);
       return target.fetch(`${target.url}${parsed.pathname}${parsed.search}`, { ...init, headers });
-    }, { invocationSession: session, dataRead: true, endToEnd });
+    }, { invocationSession: session, dataRead: true, endToEnd, writeKind });
   };
 }
 
@@ -355,12 +467,19 @@ export function createResourceRoutingFetch(fetchFn: FetchFunction, routing: Reso
     if (parsed.pathname !== "/invoke") return fetchFn(url, init);
     const authorization = authorizationOf(init?.headers);
     if (!authorization) throw new ResourceNotRoutedError("unsigned invocation");
-    const { resources, endToEnd } = invocationResources(authorization);
+    const { resources, endToEnd, writeKind } = invocationResources(authorization);
+    const isWrite = resources.some(({ access }) => access === "write" || access === "host");
+    const verifiedInfo = new Map<ResourceDestination, ResourceNodeInfo>();
     const send = async (target: ResourceDestination): Promise<FetchResponse> => {
       init?.signal?.throwIfAborted();
       try {
-        if (routing.verifyDestination) await routing.verifyDestination(target);
-        else await verifyResourceDestination(target, fetchFn);
+        const verified = routing.verifyDestination
+          ? await routing.verifyDestination(target)
+          : await verifyResourceDestination(target, fetchFn);
+        if (verified) verifiedInfo.set(target, verified);
+        if (isWrite && (verified?.mode === "read-only" || target.mode === "read-only")) {
+          throw new ReadOnlyResourceHostError(verified ?? target.nodeInfo);
+        }
         const signed = target.nodeDid ? await routing.bindAudience(authorization, target.nodeDid) : authorization;
         const headers = (Array.isArray(init?.headers) ? init.headers : Object.entries(init?.headers ?? {})).filter(([name]) => name.toLowerCase() !== "authorization");
         headers.push(["Authorization", signed]);
@@ -391,6 +510,11 @@ export function createResourceRoutingFetch(fetchFn: FetchFunction, routing: Reso
         throw error;
       }
     };
-    return routeResourceRequest(resources, routing, send, { dataRead: true, endToEnd });
+    return routeResourceRequest(resources, routing, send, {
+      dataRead: true,
+      endToEnd,
+      writeKind,
+      getTargetNodeInfo: (target) => verifiedInfo.get(target),
+    });
   };
 }

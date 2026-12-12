@@ -141,8 +141,10 @@ export type {
 export { ServiceContext } from "./context";
 export type { ServiceContextConfig } from "./context";
 export {
+  KV_HOST_REPLICATION_FEATURE,
   createResourceRoutingFetch,
   createResourceTransportInvocationFetch,
+  hasKvHostReplicationFeature,
   routeResourceRequest,
   routingResourceOf,
   isVaultResourceUri,
@@ -152,12 +154,22 @@ export {
   NodeIdentityMismatchError,
   ResourceNotRoutedError,
   PartialNodeWriteError,
+  ReadOnlyResourceHostError,
   routingFailure,
   failureRetiresNodeIdentity,
 } from "./resourceRouting";
 export { createNodeIdentityCache, NODE_IDENTITY_CACHE_TTL_MS } from "./nodeIdentityCache";
 export type { NodeIdentityCache } from "./nodeIdentityCache";
-export type { ResourceAccess, ResourceDestination, ResourceNodeInfo, ResourceRoutingConfig, ResourceTransport, ResourceTransportTarget, ResourceTransportOptions } from "./resourceRouting";
+export type {
+  ResourceAccess,
+  ResourceDestination,
+  ResourceNodeInfo,
+  ResourceRoutingConfig,
+  ResourceServiceKind,
+  ResourceTransport,
+  ResourceTransportTarget,
+  ResourceTransportOptions,
+} from "./resourceRouting";
 
 // Developer request log
 export type { RequestEvent, RequestLog, RequestLogReader, RequestSink, RequestService } from "./telemetry/requestLog";
