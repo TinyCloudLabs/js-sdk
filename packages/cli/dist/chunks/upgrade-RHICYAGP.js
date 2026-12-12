@@ -262,9 +262,14 @@ function installedVersions(root) {
     return [];
   }
 }
+function packageDirForModuleUrl(moduleUrl) {
+  const dir = dirname2(fileURLToPath(moduleUrl));
+  const parent = basename(dir);
+  const twoLevelsUp = parent === "chunks" || parent === "lib" && basename(dirname2(dir)) === "src";
+  return fileURLToPath(new URL(twoLevelsUp ? "../../" : "../", moduleUrl));
+}
 function ownPackageDir() {
-  const inChunks = basename(dirname2(fileURLToPath(import.meta.url))) === "chunks";
-  return fileURLToPath(new URL(inChunks ? "../../" : "../", import.meta.url));
+  return packageDirForModuleUrl(import.meta.url);
 }
 function baseInstall() {
   const context = launchContext();
@@ -1210,4 +1215,4 @@ export {
   registerUpgradeCommand,
   resultLines
 };
-//# sourceMappingURL=upgrade-4KL7TT5N.js.map
+//# sourceMappingURL=upgrade-RHICYAGP.js.map

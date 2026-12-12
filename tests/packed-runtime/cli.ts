@@ -21,8 +21,8 @@ function relativeImportCandidates(
 }
 
 /**
- * Walks every relative import reachable from `entry` (static and dynamic), resolving each against its importer, and
- * fails on any the packed CLI does not ship. Returns the source of every file reached.
+ * Walks every relative import reachable from `entry` (static, side-effect, and dynamic), resolving each against its
+ * importer, and fails on any the packed CLI does not ship. Returns the source of every file reached.
  */
 async function assertNoDanglingRelativeImports(entry: string): Promise<string> {
   const seen = new Set<string>();
@@ -35,7 +35,7 @@ async function assertNoDanglingRelativeImports(entry: string): Promise<string> {
     const built = await readFile(file, "utf8");
     sources.push(built);
     for (const match of built.matchAll(
-      /(?:from|import\s*\()\s*["'](\.[^"']+)["']/g,
+      /(?:from|import\s*\(?)\s*["'](\.[^"']+)["']/g,
     )) {
       const specifier = match[1]!;
       let found: string | undefined;
@@ -213,7 +213,7 @@ export async function verifyMissingTrackedCliArtifactCannotBeMasked(): Promise<v
     }
     const entrypoint = join(packageDirectory, "dist/index.js");
 
-    // Leave the normal ignored worktree build in place before testing the
+    // Leave the normal worktree build in place before testing the
     // isolated tracked snapshot. The snapshot must not observe that output.
     await run(
       process.execPath,

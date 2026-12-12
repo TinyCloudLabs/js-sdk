@@ -274,12 +274,20 @@ export interface BaseInstall {
 }
 
 /**
- * The package directory of the running build. Entries sit in dist/ and shared command chunks in dist/chunks/
- * (tsup.config.ts), so the parent of dist/ is the package directory either way.
+ * Resolve the package directory for a built or source module URL.
+ * Entries sit in dist/, shared command chunks in dist/chunks/ (tsup.config.ts), and source helpers in src/lib/,
+ * so each maps back to the package root.
  */
+export function packageDirForModuleUrl(moduleUrl: string): string {
+  const dir = dirname(fileURLToPath(moduleUrl));
+  const parent = basename(dir);
+  const twoLevelsUp =
+    parent === "chunks" || (parent === "lib" && basename(dirname(dir)) === "src");
+  return fileURLToPath(new URL(twoLevelsUp ? "../../" : "../", moduleUrl));
+}
+
 function ownPackageDir(): string {
-  const inChunks = basename(dirname(fileURLToPath(import.meta.url))) === "chunks";
-  return fileURLToPath(new URL(inChunks ? "../../" : "../", import.meta.url));
+  return packageDirForModuleUrl(import.meta.url);
 }
 
 /** The global install this process belongs to: the launcher's, when the launcher started a newer version. */

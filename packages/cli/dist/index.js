@@ -457,9 +457,14 @@ function installedVersions(root) {
     return [];
   }
 }
+function packageDirForModuleUrl(moduleUrl) {
+  const dir = dirname2(fileURLToPath(moduleUrl));
+  const parent = basename(dir);
+  const twoLevelsUp = parent === "chunks" || parent === "lib" && basename(dirname2(dir)) === "src";
+  return fileURLToPath(new URL(twoLevelsUp ? "../../" : "../", moduleUrl));
+}
 function ownPackageDir() {
-  const inChunks = basename(dirname2(fileURLToPath(import.meta.url))) === "chunks";
-  return fileURLToPath(new URL(inChunks ? "../../" : "../", import.meta.url));
+  return packageDirForModuleUrl(import.meta.url);
 }
 function baseInstall() {
   const context = launchContext();
@@ -1650,11 +1655,12 @@ init_constants();
 init_auto_update();
 
 // src/lib/courier-loader.ts
+function courierEntrySpecifier(here = import.meta.url) {
+  return here.endsWith(".ts") ? new URL("../courier-entry.ts", here).href : new URL(/\/chunks\/[^/]+$/.test(here) ? "../courier-entry.js" : "./courier-entry.js", here).href;
+}
 async function loadCourierEntry() {
   const load = new Function("specifier", "return import(specifier)");
-  const here = import.meta.url;
-  const specifier = here.endsWith(".ts") ? new URL("../courier-entry.ts", here).href : new URL(/\/chunks\/[^/]+$/.test(here) ? "../courier-entry.js" : "./courier-entry.js", here).href;
-  return load(specifier);
+  return load(courierEntrySpecifier(import.meta.url));
 }
 
 // src/lib/diagnostic-logs.ts

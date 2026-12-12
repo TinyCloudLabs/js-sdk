@@ -79,7 +79,7 @@ var COMMAND_LOADERS = {
     registerReplicaCommand(program);
   },
   courier: async (program) => {
-    const { registerCourierCommand } = await import("./courier-HIKUO64Z.js");
+    const { registerCourierCommand } = await import("./courier-BAKN2ZXA.js");
     registerCourierCommand(program);
   },
   space: async (program) => {
@@ -155,7 +155,7 @@ var COMMAND_LOADERS = {
     registerAppsCommand(program);
   },
   upgrade: async (program) => {
-    const { registerUpgradeCommand } = await import("./upgrade-4KL7TT5N.js");
+    const { registerUpgradeCommand } = await import("./upgrade-RHICYAGP.js");
     registerUpgradeCommand(program);
   },
   status: async (program) => {
@@ -171,7 +171,7 @@ var COMMAND_LOADERS = {
     registerBugReportCommand(program);
   },
   watch: async (program) => {
-    const { registerWatchCommand } = await import("./watch-VEWRXGE2.js");
+    const { registerWatchCommand } = await import("./watch-LLV7GZG7.js");
     registerWatchCommand(program);
   }
 };
@@ -211,4 +211,4 @@ export {
   TC_OPTIONS_BEFORE_COURIER,
   loadCommand
 };
-//# sourceMappingURL=chunk-7GTNR36A.js.map
+//# sourceMappingURL=chunk-7YQOYO2T.js.map

@@ -13,11 +13,12 @@ import { homedir } from "os";
 import { join, resolve } from "path";
 
 // src/lib/courier-loader.ts
+function courierEntrySpecifier(here = import.meta.url) {
+  return here.endsWith(".ts") ? new URL("../courier-entry.ts", here).href : new URL(/\/chunks\/[^/]+$/.test(here) ? "../courier-entry.js" : "./courier-entry.js", here).href;
+}
 async function loadCourierEntry() {
   const load = new Function("specifier", "return import(specifier)");
-  const here = import.meta.url;
-  const specifier = here.endsWith(".ts") ? new URL("../courier-entry.ts", here).href : new URL(/\/chunks\/[^/]+$/.test(here) ? "../courier-entry.js" : "./courier-entry.js", here).href;
-  return load(specifier);
+  return load(courierEntrySpecifier(import.meta.url));
 }
 
 // src/watch/sources/courier.ts
@@ -91,4 +92,4 @@ export {
   createCourierWatchSource,
   resolveCourierHomeDir
 };
-//# sourceMappingURL=courier-WIQ6KDIJ.js.map
+//# sourceMappingURL=courier-XLYUSPVA.js.map

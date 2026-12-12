@@ -221,7 +221,7 @@ async function showUpdateNotice(): Promise<void> {
     process.stderr.isTTY === true;
   if (!selfUpdating && !shouldRenderNotice) return;
 
-  // Self-update needs only Node built-ins, so the policy check never loads the command graph.
+  // Self-update avoids the command graph (Node built-ins + @tinycloud/operations/state; sigstore loaded lazily only during verification).
   const {
     autoUpdateCovers,
     autoUpdateOffReason,
