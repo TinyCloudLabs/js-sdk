@@ -517,6 +517,14 @@ export {
   ENCRYPTION_SERVICE,
   ENCRYPTION_SERVICE_SHORT,
   encryptionError,
+  KEY_WRAP_V3_ALG,
+  NETWORK_KEY_ATTESTATION_TYPE,
+  KeyAttestationError,
+  verifyKeyAttestation,
+  ENVELOPE_REWRAP_DEFAULT_ENABLED,
+  rewrapEnvelopeToV3,
+  rewrapEnvelopesToV3,
+  kvEnvelopeRewrapStore,
 } from "./encryption";
 export type {
   IEncryptionService,
@@ -555,4 +563,13 @@ export type {
   NodeDescriptorFetcher,
   WellKnownDescriptorFetcher,
   Json,
+  NetworkKeyAttestation,
+  AttestedKeyFields,
+  VerifyKeyAttestationInput,
+  EnvelopeRewrapStore,
+  EnvelopeRewrapCheckpoint,
+  EnvelopeRewrapItemStatus,
+  EnvelopeRewrapReport,
+  RewrapEnvelopesInput,
+  EnvelopeRewrapKV,
 } from "./encryption";

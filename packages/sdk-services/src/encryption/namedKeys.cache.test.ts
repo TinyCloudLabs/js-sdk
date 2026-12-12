@@ -20,6 +20,7 @@ import {
   type NamedKeyEnvelope,
 } from "./namedKeys";
 import { DECRYPT_RESULT_TYPE, type EncryptionCrypto, type InlineEncryptedEnvelope } from "./types";
+import { makeHybridTestKey, openEnvelopeKeyV3, wrapForHybridReceiver, type HybridTestKey } from "./test-support/hybridKey";
 
 const OWNER = "did:pkh:eip155:1:0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
 const NETWORK_ID = `urn:tinycloud:encryption:${OWNER}:default`;
@@ -28,7 +29,6 @@ const HOST = "https://node.test";
 const NODE = "did:key:z6MkNodeUnderTest";
 const SEEDED = "secrets/software-factory";
 const DETERMINISTIC = "agents/software-factory";
-const KEY_PUB = new Uint8Array(32).fill(7);
 
 function sha256(bytes: Uint8Array): Uint8Array {
   const out = new Uint8Array(32);
@@ -41,6 +41,18 @@ function sha256(bytes: Uint8Array): Uint8Array {
   return out;
 }
 const xor = (key: Uint8Array, data: Uint8Array) => data.map((b, i) => b ^ key[i % key.length]!);
+
+const testKeys = new Map<string, HybridTestKey>();
+/** The attested test key for one network, path and version; all share the same secret halves. */
+function testKey(networkId: string, keyPath: string, keyVersion: number): HybridTestKey {
+  const id = `${networkId} ${keyPath} ${keyVersion}`;
+  let key = testKeys.get(id);
+  if (key === undefined) {
+    key = makeHybridTestKey({ sha256, networkId, keyPath, keyVersion, nodeId: NODE, fill: 7 });
+    testKeys.set(id, key);
+  }
+  return key;
+}
 
 function makeCrypto(): EncryptionCrypto & { failSeal: number } {
   let rng = 1;
@@ -57,15 +69,14 @@ function makeCrypto(): EncryptionCrypto & { failSeal: number } {
     },
     x25519FromSeed: (seed: Uint8Array) => ({ publicKey: seed, privateKey: seed }),
     x25519Dh: (a: Uint8Array, b: Uint8Array) => xor(a, b),
-    authEncrypt: (key: Uint8Array, plaintext: Uint8Array) => xor(key, plaintext),
-    authDecrypt: (key: Uint8Array, ciphertext: Uint8Array) => xor(key, ciphertext),
-    sealToNetworkKey: (pub: Uint8Array, sym: Uint8Array) => {
+    authEncrypt: (key: Uint8Array, plaintext: Uint8Array) => {
       if (c.failSeal > 0) {
         c.failSeal--;
         throw new Error("seal failed");
       }
-      return xor(pub, sym);
+      return xor(key, plaintext);
     },
+    authDecrypt: (key: Uint8Array, ciphertext: Uint8Array) => xor(key, ciphertext),
     openWithReceiverKey: (priv: Uint8Array, wrapped: Uint8Array) => xor(priv, wrapped),
     verifyNodeSignature: () => true,
   };
@@ -87,7 +98,11 @@ const descriptor = (over: Record<string, unknown> = {}) => ({
   keyPath: DETERMINISTIC,
   alg: "x25519-aes256gcm/v1",
   keyVersion: 1,
-  publicEncryptionKey: base64Encode(KEY_PUB),
+  ...testKey(
+    typeof over.networkId === "string" ? over.networkId : NETWORK_ID,
+    typeof over.keyPath === "string" ? over.keyPath : DETERMINISTIC,
+    typeof over.keyVersion === "number" ? over.keyVersion : 1,
+  ).fields,
   state: "active",
   kind: "deterministic",
   ...over,
@@ -146,8 +161,7 @@ function harness(over: Partial<NamedKeyClientConfig> = {}, state: Partial<NodeSt
           node.invokeError = undefined;
           return error();
         }
-        const sym = xor(KEY_PUB, base64Decode(body.encryptedSymmetricKey!));
-        const receiver = base64Decode(body.receiverPublicKey!);
+        const sym = openEnvelopeKeyV3(testKey(NETWORK_ID, DETERMINISTIC, 1), body.encryptedSymmetricKey!);
         const invocationCid = `cid${/Bearer (\d+)/.exec(req.headers.Authorization!)![1]}`;
         const bodyHash = hexEncode(sha256(utf8Encode(req.body!)));
         return json({
@@ -157,8 +171,7 @@ function harness(over: Partial<NamedKeyClientConfig> = {}, state: Partial<NodeSt
           invocationCid,
           encryptedSymmetricKeyHash: body.encryptedSymmetricKeyHash,
           receiverPublicKeyHash: body.receiverPublicKeyHash,
-          wrappedKey: base64Encode(xor(receiver, sym)),
-          alg: body.alg,
+          ...wrapForHybridReceiver(sha256, body as never, sym),
           keyVersion: body.keyVersion,
           requestHash: hexEncode(sha256(utf8Encode(`${invocationCid}${bodyHash}`))),
           nodeId: NODE,

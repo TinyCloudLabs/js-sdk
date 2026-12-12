@@ -29,10 +29,15 @@ import {
   type Json,
 } from "./canonical";
 import { parseNetworkId } from "./networkId";
-import { generateRandomReceiverKey } from "./receiverKey";
+import { generateRandomHybridReceiverKey } from "./receiverKey";
 import { openWrappedKey, verifyDecryptResponse } from "./response";
 import { validateEnvelopeKeyWrap } from "./envelope";
-import { KEY_WRAP_V2_ALG, sealKeyV2 } from "./keyWrap";
+import { KEY_WRAP_V3_ALG, sealKeyV3 } from "./keyWrapV3";
+import {
+  KeyAttestationError,
+  verifyKeyAttestation,
+  type NetworkKeyAttestation,
+} from "./keyAttestation";
 import {
   formatKeyResource,
   KEY_BLOCK_ABILITY,
@@ -45,7 +50,6 @@ import {
 import {
   DECRYPT_ACTION,
   DECRYPT_FACT_TYPE,
-  DEFAULT_ENCRYPTION_ALG,
   type DecryptInvocationFact,
   type DecryptRequestBody,
   type DecryptResponseBody,
@@ -222,6 +226,12 @@ export interface PublicKeyDescriptor {
   alg: string;
   keyVersion: number;
   publicEncryptionKey: string;
+  /** Base64 ML-KEM-768 encapsulation key of the key's v3 half. */
+  publicKemKey?: string;
+  /** Hex SHA-256 of the raw ML-KEM-768 encapsulation key. */
+  publicKemKeyHash?: string;
+  /** The node's signed statement binding both public keys; checked before every v3 seal. */
+  keyAttestation?: NetworkKeyAttestation;
 }
 
 export interface KeyDescriptor extends PublicKeyDescriptor {
@@ -258,8 +268,6 @@ export interface NamedKeyClientConfig {
    */
   resolveNode?: (networkId: string) => Promise<{ url: string; nodeDid: string }>;
   crypto: EncryptionCrypto;
-  /** Write TCW2 wraps; disabled by default. */
-  keyWrapV2?: boolean;
   /** Require TCW2 incoming network-key wraps, not signed receiver responses. Disabled by default. */
   requireKeyWrapV2?: boolean;
   fetch: typeof fetch;
@@ -287,7 +295,6 @@ export interface KeyCallOptions {
 }
 
 export interface KeyEncryptOptions extends KeyCallOptions {
-  keyWrapV2?: boolean;
   aad?: Uint8Array;
   metadata?: Record<string, string>;
   /**
@@ -297,12 +304,19 @@ export interface KeyEncryptOptions extends KeyCallOptions {
   ensureKey?: boolean;
   /**
    * Seal locally to a caller-verified descriptor for the exact network and key.
-   * The caller verifies provenance and freshness; no node state is fetched.
+   * The caller verifies provenance and freshness, including the node that
+   * signed its `keyAttestation`; no node state is fetched. The attestation must
+   * still match both public keys and carry that node's valid signature.
    * Seeded keys require an active descriptor of kind `deletable`. For other
    * keys, if supplied, state and kind must be `active` and `deterministic`.
    * Cannot be combined with `ensureKey: true`.
    */
   descriptor?: PublicKeyDescriptor | KeyDescriptor;
+  /**
+   * Optional trusted node DIDs for verifying a pinned `descriptor`'s
+   * `keyAttestation`. Defaults to the descriptor attestation's own `nodeId`.
+   */
+  trustedNodeIds?: ReadonlyArray<string>;
 }
 
 export interface DecryptManyOptions {
@@ -413,6 +427,11 @@ function parsePublicDescriptor(
     alg: value.alg,
     keyVersion: value.keyVersion,
     publicEncryptionKey: value.publicEncryptionKey,
+    ...(typeof value.publicKemKey === "string" ? { publicKemKey: value.publicKemKey } : {}),
+    ...(typeof value.publicKemKeyHash === "string" ? { publicKemKeyHash: value.publicKemKeyHash } : {}),
+    ...(typeof value.keyAttestation === "object" && value.keyAttestation !== null
+      ? { keyAttestation: value.keyAttestation as NetworkKeyAttestation }
+      : {}),
   };
 }
 
@@ -790,7 +809,11 @@ export class NamedKeyClient {
     return assertEnsuredDescriptor(descriptor, isSeededKeyPath(path) ? "deletable" : "deterministic");
   }
 
-  /** Encrypt to a named key: envelope v2, symmetric key wrapped to the key's public key. */
+  /**
+   * Encrypt to a named key: envelope v2, symmetric key wrapped (key wrap v3) to
+   * the key's X25519 and ML-KEM-768 public keys. The key's `keyAttestation`
+   * must be signed by the identity-checked node for the network.
+   */
   async encrypt(
     path: string,
     plaintext: Uint8Array,
@@ -819,22 +842,45 @@ export class NamedKeyClient {
       descriptor = await this.encryptDescriptor(path, options);
     }
     const { crypto } = this.config;
-    const keyWrapV2 = options?.keyWrapV2 ?? this.config.keyWrapV2 ?? false;
+    // A pinned descriptor's provenance, including the node that attested it, is
+    // the caller's to verify, so its attestation is checked against its own
+    // signer without contacting a node. Otherwise the identity-checked node for
+    // the network must be the signer.
+    const trustedNodeIds = pinned !== undefined
+      ? (options?.trustedNodeIds ?? (typeof descriptor.keyAttestation?.nodeId === "string" ? [descriptor.keyAttestation.nodeId] : []))
+      : [(await this.requireNode(descriptor.networkId)).nodeDid];
+    let recipient;
+    try {
+      recipient = verifyKeyAttestation({
+        crypto,
+        key: descriptor,
+        networkId: descriptor.networkId,
+        keyPath: descriptor.keyPath,
+        keyVersion: descriptor.keyVersion,
+        trustedNodeIds,
+      });
+    } catch (error) {
+      if (!(error instanceof KeyAttestationError)) throw error;
+      throw new NamedKeyError("INVALID_RESPONSE", `key ${safeEcho(path)} cannot be used: ${error.message}`, { cause: error });
+    }
     const symmetricKey = crypto.randomBytes(32);
-    const ciphertext = crypto.authEncrypt(symmetricKey, plaintext, options?.aad);
-    const publicKey = base64Decode(descriptor.publicEncryptionKey);
-    const wrapped = keyWrapV2
-      ? sealKeyV2(publicKey, symmetricKey, {
+    let ciphertext: Uint8Array;
+    let wrapped: Uint8Array;
+    try {
+      ciphertext = crypto.authEncrypt(symmetricKey, plaintext, options?.aad);
+      wrapped = sealKeyV3(recipient, symmetricKey, {
         purpose: "network-key", networkId: descriptor.networkId, keyPath: descriptor.keyPath,
         keyVersion: descriptor.keyVersion, metadata: options?.metadata ?? {},
-      })
-      : crypto.sealToNetworkKey(publicKey, symmetricKey);
+      });
+    } finally {
+      symmetricKey.fill(0);
+    }
     const encryptedSymmetricKey = base64Encode(wrapped);
     return {
       v: NAMED_KEY_ENVELOPE_VERSION,
       networkId: descriptor.networkId,
       keyPath: descriptor.keyPath,
-      alg: keyWrapV2 ? KEY_WRAP_V2_ALG : DEFAULT_ENCRYPTION_ALG,
+      alg: KEY_WRAP_V3_ALG,
       keyVersion: descriptor.keyVersion,
       encryptedSymmetricKey,
       encryptedSymmetricKeyHash: canonicalHashHex(crypto.sha256, encryptedSymmetricKey),
@@ -965,73 +1011,81 @@ export class NamedKeyClient {
     const keyResource = this.keyUrn(envelope.networkId, envelope.keyPath);
     const { url, nodeDid: targetNode } = await this.requireNode(envelope.networkId);
 
-    const receiverKey = generateRandomReceiverKey({ crypto });
-    const receiverPublicKey = base64Encode(receiverKey.publicKey);
-    const receiverPublicKeyHash = canonicalHashHex(crypto.sha256, receiverPublicKey);
-    const body: DecryptRequestBody & { keyPath: string } = {
-      type: DECRYPT_FACT_TYPE,
-      targetNode,
-      networkId: envelope.networkId,
-      keyPath: envelope.keyPath,
-      alg: envelope.alg,
-      keyVersion: envelope.keyVersion,
-      encryptedSymmetricKey: envelope.encryptedSymmetricKey,
-      encryptedSymmetricKeyHash: envelope.encryptedSymmetricKeyHash,
-      receiverPublicKey,
-      receiverPublicKeyHash,
-    };
-    const canonicalBody = canonicalize(body as unknown as Json);
-    const facts: DecryptInvocationFact & { keyPath: string } = {
-      type: DECRYPT_FACT_TYPE,
-      targetNode,
-      networkId: envelope.networkId,
-      keyPath: envelope.keyPath,
-      bodyHash: canonicalHashHex(crypto.sha256, body as unknown as Json),
-      encryptedSymmetricKeyHash: envelope.encryptedSymmetricKeyHash,
-      receiverPublicKeyHash,
-      alg: envelope.alg,
-      keyVersion: envelope.keyVersion,
-    };
-    const signed = await this.config.signInvocation({
-      targetNode,
-      resource: keyResource,
-      action: DECRYPT_ACTION,
-      facts: facts as unknown as Record<string, unknown>,
-    });
-    const response = await this.config.fetch(`${url}/invoke`, {
-      method: "POST",
-      headers: {
-        Authorization: signed.authorization,
-        "Content-Type": "application/json",
-      },
-      body: canonicalBody,
-    });
-    if (!response.ok) {
-      throw mapNodeKeyError(response.status, await safeText(response), "failed to decrypt");
-    }
-    const verified = verifyDecryptResponse({
-      crypto,
-      request: body,
-      facts,
-      invocationCid: signed.invocationCid,
-      requestBodyHash: facts.bodyHash,
-      response: (await response.json()) as DecryptResponseBody,
-    });
-    if (!verified.ok) {
-      throw new NamedKeyError("INVALID_RESPONSE", safeEcho(verified.error.message), { cause: verified.error });
-    }
-    const symmetricKey = openWrappedKey(crypto, receiverKey.privateKey, verified.data, {
-      purpose: "receiver-key", networkId: body.networkId, keyPath: body.keyPath,
-      keyVersion: body.keyVersion, metadata: {},
-    });
+    const receiverKey = generateRandomHybridReceiverKey({ crypto });
     try {
-      return crypto.authDecrypt(
-        symmetricKey,
-        base64Decode(envelope.ciphertext),
-        envelope.aad !== undefined ? base64Decode(envelope.aad) : undefined,
-      );
-    } catch (error) {
-      throw new NamedKeyError("DECRYPT_FAILED", "local decryption failed", { cause: error });
+      const receiverPublicKey = base64Encode(receiverKey.publicKey);
+      const receiverPublicKeyHash = canonicalHashHex(crypto.sha256, receiverPublicKey);
+      const body: DecryptRequestBody & { keyPath: string } = {
+        type: DECRYPT_FACT_TYPE,
+        targetNode,
+        networkId: envelope.networkId,
+        keyPath: envelope.keyPath,
+        alg: envelope.alg,
+        keyVersion: envelope.keyVersion,
+        encryptedSymmetricKey: envelope.encryptedSymmetricKey,
+        encryptedSymmetricKeyHash: envelope.encryptedSymmetricKeyHash,
+        receiverPublicKey,
+        receiverPublicKeyHash,
+        receiverKemPublicKey: base64Encode(receiverKey.kemPublicKey),
+      };
+      const canonicalBody = canonicalize(body as unknown as Json);
+      const facts: DecryptInvocationFact & { keyPath: string } = {
+        type: DECRYPT_FACT_TYPE,
+        targetNode,
+        networkId: envelope.networkId,
+        keyPath: envelope.keyPath,
+        bodyHash: canonicalHashHex(crypto.sha256, body as unknown as Json),
+        encryptedSymmetricKeyHash: envelope.encryptedSymmetricKeyHash,
+        receiverPublicKeyHash,
+        alg: envelope.alg,
+        keyVersion: envelope.keyVersion,
+      };
+      const signed = await this.config.signInvocation({
+        targetNode,
+        resource: keyResource,
+        action: DECRYPT_ACTION,
+        facts: facts as unknown as Record<string, unknown>,
+      });
+      const response = await this.config.fetch(`${url}/invoke`, {
+        method: "POST",
+        headers: {
+          Authorization: signed.authorization,
+          "Content-Type": "application/json",
+        },
+        body: canonicalBody,
+      });
+      if (!response.ok) {
+        throw mapNodeKeyError(response.status, await safeText(response), "failed to decrypt");
+      }
+      const verified = verifyDecryptResponse({
+        crypto,
+        request: body,
+        facts,
+        invocationCid: signed.invocationCid,
+        requestBodyHash: facts.bodyHash,
+        response: (await response.json()) as DecryptResponseBody,
+      });
+      if (!verified.ok) {
+        throw new NamedKeyError("INVALID_RESPONSE", safeEcho(verified.error.message), { cause: verified.error });
+      }
+      const symmetricKey = openWrappedKey(crypto, receiverKey.privateKey, verified.data, {
+        purpose: "receiver-key", networkId: body.networkId, keyPath: body.keyPath,
+        keyVersion: body.keyVersion, metadata: {},
+      }, receiverKey.kemSeed);
+      try {
+        return crypto.authDecrypt(
+          symmetricKey,
+          base64Decode(envelope.ciphertext),
+          envelope.aad !== undefined ? base64Decode(envelope.aad) : undefined,
+        );
+      } catch (error) {
+        throw new NamedKeyError("DECRYPT_FAILED", "local decryption failed", { cause: error });
+      } finally {
+        symmetricKey.fill(0);
+      }
+    } finally {
+      receiverKey.privateKey.fill(0);
+      receiverKey.kemSeed.fill(0);
     }
   }
 }

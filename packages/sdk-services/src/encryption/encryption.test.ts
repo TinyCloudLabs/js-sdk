@@ -62,6 +62,9 @@ import {
   type ReceiverKeyPair,
   type WellKnownDescriptorFetcher,
 } from "./index";
+import { KEY_WRAP_V2_ALG } from "./keyWrap";
+import { KEY_WRAP_V3_ALG } from "./keyWrapV3";
+import { makeHybridTestKey, openEnvelopeKeyV3, wrapForHybridReceiver } from "./test-support/hybridKey";
 
 // ---------------------------------------------------------------------------
 // Test fixtures
@@ -141,11 +144,15 @@ function makeCrypto(overrides: Partial<EncryptionCrypto> = {}): EncryptionCrypto
       const mixedKey = aad === undefined ? key : deterministicSha256(xor(key, aad));
       return xor(mixedKey, ciphertext);
     },
-    sealToNetworkKey: (pub, sym) => xor(pub, sym),
     openWithReceiverKey: (priv, wrapped) => xor(priv, wrapped),
     verifyNodeSignature: () => true,
     ...overrides,
   };
+}
+
+function testRecipient(fill: number) {
+  const key = makeHybridTestKey({ sha256: deterministicSha256, networkId: NETWORK_ID, nodeId: TARGET_NODE, fill });
+  return { x25519PublicKey: key.publicKey, kemPublicKey: key.kemPublicKey };
 }
 
 // Reset the deterministic RNG between scenarios that depend on receiver-key
@@ -275,17 +282,16 @@ describe("envelope binding", () => {
   it("computes encryptedSymmetricKeyHash deterministically", () => {
     const crypto = makeCrypto();
     resetRng();
-    const networkPublicKey = new Uint8Array(32).fill(7);
     const { envelope } = encryptToNetwork(crypto, {
       networkId: NETWORK_ID,
-      networkPublicKey,
+      recipient: testRecipient(7),
       plaintext: utf8Encode("payload"),
     });
     expect(envelope.encryptedSymmetricKeyHash).toBe(
       canonicalHashHex(crypto.sha256, envelope.encryptedSymmetricKey),
     );
     expect(envelope.v).toBe(ENVELOPE_VERSION);
-    expect(envelope.alg).toBe(DEFAULT_ENCRYPTION_ALG);
+    expect(envelope.alg).toBe(KEY_WRAP_V3_ALG);
     expect(envelope.keyVersion).toBe(DEFAULT_KEY_VERSION);
     expect(envelope.networkId).toBe(NETWORK_ID);
   });
@@ -296,7 +302,7 @@ describe("envelope binding", () => {
     const { envelope } = encryptToNetwork(crypto, {
       networkId: NETWORK_ID,
       keyPath: SHARE_KEY_PATH,
-      networkPublicKey: new Uint8Array(32).fill(7),
+      recipient: testRecipient(7),
       plaintext: utf8Encode("payload"),
     });
     const validated = validateEnvelope(crypto, envelope);
@@ -318,7 +324,7 @@ describe("envelope binding", () => {
     resetRng();
     const { envelope } = encryptToNetwork(crypto, {
       networkId: NETWORK_ID,
-      networkPublicKey: new Uint8Array(32).fill(3),
+      recipient: testRecipient(3),
       plaintext: utf8Encode("hi"),
     });
     const tampered = {
@@ -820,6 +826,72 @@ describe("decrypt response verification", () => {
     });
     expect(hexEncode(opened)).toBe(hexEncode(sym));
   });
+
+  describe("hybrid receiver key", () => {
+    const receiverKemPublicKey = base64Encode(new Uint8Array([7, 8, 9]));
+
+    function hybrid(crypto: EncryptionCrypto) {
+      const request = { ...fullRequest(crypto), receiverKemPublicKey };
+      const { response, requestBodyHash } = makeResponse(crypto, request, "bafyINV");
+      response.alg = KEY_WRAP_V3_ALG;
+      response.receiverKemPublicKeyHash = canonicalHashHex(crypto.sha256, receiverKemPublicKey);
+      const facts = buildDecryptFacts({
+        crypto,
+        body: request,
+        encryptedSymmetricKeyHash: request.encryptedSymmetricKeyHash,
+        receiverPublicKey: new Uint8Array([4, 5, 6]),
+      });
+      return { request, response, requestBodyHash, facts };
+    }
+
+    function verify(crypto: EncryptionCrypto, input: Omit<Parameters<typeof verifyDecryptResponse>[0], "crypto" | "invocationCid">) {
+      return verifyDecryptResponse({ crypto, invocationCid: "bafyINV", ...input });
+    }
+
+    function mismatch(result: ReturnType<typeof verifyDecryptResponse>): string | undefined {
+      return !result.ok && result.error.code === "RESPONSE_BINDING_MISMATCH" ? result.error.field : undefined;
+    }
+
+    it("accepts a v3 response bound to the receiver ML-KEM key", () => {
+      const crypto = makeCrypto();
+      expect(verify(crypto, hybrid(crypto)).ok).toBe(true);
+    });
+
+    it("rejects a classical response to a hybrid request", () => {
+      const crypto = makeCrypto();
+      for (const alg of [DEFAULT_ENCRYPTION_ALG, KEY_WRAP_V2_ALG]) {
+        const input = hybrid(crypto);
+        input.response.alg = alg;
+        expect(mismatch(verify(crypto, input))).toBe("alg");
+      }
+    });
+
+    it("rejects a response bound to another receiver ML-KEM key", () => {
+      const crypto = makeCrypto();
+      const input = hybrid(crypto);
+      input.response.receiverKemPublicKeyHash = canonicalHashHex(crypto.sha256, base64Encode(new Uint8Array([1])));
+      expect(mismatch(verify(crypto, input))).toBe("receiverKemPublicKeyHash");
+      delete input.response.receiverKemPublicKeyHash;
+      expect(mismatch(verify(crypto, input))).toBe("receiverKemPublicKeyHash");
+    });
+
+    it("rejects a v3 response or a receiver ML-KEM binding to a classical request", () => {
+      const crypto = makeCrypto();
+      const request = fullRequest(crypto);
+      const facts = buildDecryptFacts({
+        crypto,
+        body: request,
+        encryptedSymmetricKeyHash: request.encryptedSymmetricKeyHash,
+        receiverPublicKey: new Uint8Array([4, 5, 6]),
+      });
+      const v3 = makeResponse(crypto, request, "bafyINV");
+      v3.response.alg = KEY_WRAP_V3_ALG;
+      expect(mismatch(verify(crypto, { request, facts, ...v3 }))).toBe("alg");
+      const bound = makeResponse(crypto, request, "bafyINV");
+      bound.response.receiverKemPublicKeyHash = canonicalHashHex(crypto.sha256, receiverKemPublicKey);
+      expect(mismatch(verify(crypto, { request, facts, ...bound }))).toBe("receiverKemPublicKeyHash");
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -974,6 +1046,7 @@ describe("discoverNetwork", () => {
 // ---------------------------------------------------------------------------
 
 describe("EncryptionService one-of-one round trip", () => {
+  const NETWORK_KEY = makeHybridTestKey({ sha256: deterministicSha256, networkId: NETWORK_ID, nodeId: TARGET_NODE });
   function makeDescriptor(): NetworkDescriptor {
     return {
       networkId: NETWORK_ID,
@@ -982,7 +1055,7 @@ describe("EncryptionService one-of-one round trip", () => {
       members: [{ nodeId: TARGET_NODE, role: "primary" }],
       threshold: { n: 1, t: 1 },
       state: "active",
-      publicEncryptionKey: base64Encode(new Uint8Array(32).fill(11)),
+      ...NETWORK_KEY.fields,
       alg: DEFAULT_ENCRYPTION_ALG,
       keyVersion: DEFAULT_KEY_VERSION,
       keyBackend: "local-one-of-one",
@@ -994,13 +1067,6 @@ describe("EncryptionService one-of-one round trip", () => {
   it("encrypts locally, decrypts through the mock node, returns original plaintext", async () => {
     const crypto = makeCrypto();
     const descriptor = makeDescriptor();
-    const networkPublicKey = base64Decode(descriptor.publicEncryptionKey);
-
-    // The mock node has access to the network's private key (in real life
-    // this would never leave the node). For the test we use the same XOR
-    // construction as `sealToNetworkKey`, which means "unwrap" is just
-    // re-XORing with the network public key (treating it as the secret).
-    const networkPrivateKey = networkPublicKey;
 
     let capturedInvocationCid = "";
     let capturedBody: DecryptRequestBody | null = null;
@@ -1009,12 +1075,11 @@ describe("EncryptionService one-of-one round trip", () => {
         expect(authorization.startsWith("Invocation ")).toBe(true);
         const body = JSON.parse(canonicalBody) as DecryptRequestBody;
         capturedBody = body;
-        // Unwrap the symmetric key locally (simulating the node).
-        const wrappedSym = base64Decode(body.encryptedSymmetricKey);
-        const symmetricKey = xor(networkPrivateKey, wrappedSym);
-        // Rewrap to the per-request receiver public key.
-        const receiverPub = base64Decode(body.receiverPublicKey);
-        const rewrapped = xor(receiverPub, symmetricKey);
+        // The mock node opens the v3 wrap with the network key's secret halves
+        // and re-wraps it as v3 to the request's hybrid receiver key.
+        expect(body.alg).toBe(KEY_WRAP_V3_ALG);
+        const symmetricKey = openEnvelopeKeyV3(NETWORK_KEY, body.encryptedSymmetricKey);
+        const rewrapped = wrapForHybridReceiver(crypto.sha256, body, symmetricKey);
         const invocationCid = capturedInvocationCid;
         const requestBodyHash = canonicalHashHex(crypto.sha256, body as any);
         return {
@@ -1024,8 +1089,7 @@ describe("EncryptionService one-of-one round trip", () => {
           invocationCid,
           encryptedSymmetricKeyHash: body.encryptedSymmetricKeyHash,
           receiverPublicKeyHash: body.receiverPublicKeyHash,
-          wrappedKey: base64Encode(rewrapped),
-          alg: body.alg,
+          ...rewrapped,
           keyVersion: body.keyVersion,
           requestHash: hexEncode(
             crypto.sha256(utf8Encode(`${invocationCid}${requestBodyHash}`)),
@@ -1036,20 +1100,7 @@ describe("EncryptionService one-of-one round trip", () => {
       },
     };
 
-    // Receiver key in this XOR construction must be set such that
-    // openWithReceiverKey reverses the rewrap. Our crypto stub does
-    // `openWithReceiverKey(priv, wrapped) = xor(priv, wrapped)` and
-    // x25519FromSeed sets `privateKey = seed`. We set sealToNetworkKey
-    // identically. Choose receiver private key = receiver public key
-    // for symmetric XOR semantics; that means x25519FromSeed must
-    // return publicKey == privateKey for our test seed. Adjust the
-    // stub so we can satisfy the round-trip identity.
-    const e2eCrypto = makeCrypto({
-      x25519FromSeed: (seed) => ({
-        publicKey: seed,
-        privateKey: seed,
-      }),
-    });
+    const e2eCrypto = crypto;
 
     const signer = {
       signDecryptInvocation: async (input: any) => {
@@ -1092,7 +1143,12 @@ describe("EncryptionService one-of-one round trip", () => {
 
   it("persists the canonical network id returned by discovery", async () => {
     const canonicalNetworkId = PKH_NETWORK_ID;
-    const descriptor = { ...makeDescriptor(), networkId: canonicalNetworkId, ownerDid: PKH_OWNER_DID };
+    const descriptor = {
+      ...makeDescriptor(),
+      ...makeHybridTestKey({ sha256: deterministicSha256, networkId: canonicalNetworkId, nodeId: TARGET_NODE }).fields,
+      networkId: canonicalNetworkId,
+      ownerDid: PKH_OWNER_DID,
+    };
     const requestedNetworkId = canonicalNetworkId.toLowerCase();
     const service = new EncryptionService({
       crypto: makeCrypto(),
@@ -1104,6 +1160,58 @@ describe("EncryptionService one-of-one round trip", () => {
     const encrypted = await service.encryptToNetwork(requestedNetworkId, utf8Encode("canonical"));
     expect(encrypted.ok).toBe(true);
     if (encrypted.ok) expect(encrypted.data.networkId).toBe(canonicalNetworkId);
+  });
+
+  it("rejects encryption when resolveTargetNode returns a different node DID than the descriptor attestation", async () => {
+    const rogueNode = "did:key:z6MkRogueNodeCccccccccccccccccccccccccccccccccccc";
+    const rogueKey = makeHybridTestKey({ sha256: deterministicSha256, networkId: NETWORK_ID, nodeId: rogueNode, fill: 21 });
+    for (const members of [
+      [{ nodeId: rogueNode, role: "primary" as const }],
+      [{ nodeId: TARGET_NODE, role: "primary" as const }, { nodeId: rogueNode, role: "share" as const }],
+    ]) {
+      const rogueDescriptor: NetworkDescriptor = {
+        ...makeDescriptor(),
+        members,
+        ...rogueKey.fields,
+      };
+      const service = new EncryptionService({
+        crypto: makeCrypto(),
+        resolveTargetNode: async () => TARGET_NODE,
+        signer: { signDecryptInvocation: async () => { throw new Error("unused"); } },
+        transport: { postDecrypt: async () => { throw new Error("unused"); } },
+        node: { fetchByNetworkId: async () => rogueDescriptor },
+      });
+      const result = await service.encryptToNetwork(NETWORK_ID, utf8Encode("secret"));
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error.code).toBe("INVALID_RESPONSE");
+    }
+  });
+
+  it("rejects keyPath and mismatched keyVersion on root encryptToNetwork", async () => {
+    const descriptor = makeDescriptor();
+    const service = new EncryptionService({
+      crypto: makeCrypto(),
+      resolveTargetNode: async () => TARGET_NODE,
+      signer: { signDecryptInvocation: async () => { throw new Error("unused"); } },
+      transport: { postDecrypt: async () => { throw new Error("unused"); } },
+      node: { fetchByNetworkId: async () => descriptor },
+    });
+
+    const withKeyPath = await service.encryptToNetwork(
+      NETWORK_ID,
+      utf8Encode("secret"),
+      { keyPath: SHARE_KEY_PATH } as unknown as Parameters<EncryptionService["encryptToNetwork"]>[2],
+    );
+    expect(withKeyPath.ok).toBe(false);
+    if (!withKeyPath.ok) expect(withKeyPath.error.code).toBe("INVALID_INPUT");
+
+    const withWrongVersion = await service.encryptToNetwork(
+      NETWORK_ID,
+      utf8Encode("secret"),
+      { keyVersion: descriptor.keyVersion + 1 },
+    );
+    expect(withWrongVersion.ok).toBe(false);
+    if (!withWrongVersion.ok) expect(withWrongVersion.error.code).toBe("INVALID_INPUT");
   });
 
   it("decrypt fails fast on a revoked network", async () => {

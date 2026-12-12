@@ -16,7 +16,7 @@
  * decrypt the inline envelope payload.
  */
 
-import { base64Decode, canonicalize, hexEncode, utf8Encode } from "./canonical";
+import { base64Decode, canonicalHashHex, canonicalize, hexEncode, utf8Encode } from "./canonical";
 import {
   DECRYPT_RESULT_TYPE,
   encryptionError,
@@ -27,7 +27,8 @@ import {
   type EncryptionCrypto,
   type EncryptionError,
 } from "./types";
-import { assertKeyWrapAlgorithm, KEY_WRAP_V2_ALG, openKeyV2, type KeyWrapContext } from "./keyWrap";
+import { assertKeyWrapAlgorithm, isKeyWrapV3, KEY_WRAP_V2_ALG, openKeyV2, type KeyWrapContext } from "./keyWrap";
+import { KEY_WRAP_V3_ALG, openKeyV3 } from "./keyWrapV3";
 
 /**
  * Construct the canonical bytes that the node signed.
@@ -103,12 +104,30 @@ export function verifyDecryptResponse(
       }),
     };
   }
-  if (response.alg !== "x25519-aes256gcm/v1" && response.alg !== KEY_WRAP_V2_ALG) {
+  // A request with a receiver ML-KEM key gets a v3 response bound to that key; one without never gets v3.
+  const hybrid = request.receiverKemPublicKey !== undefined;
+  if (
+    hybrid
+      ? response.alg !== KEY_WRAP_V3_ALG
+      : response.alg !== "x25519-aes256gcm/v1" && response.alg !== KEY_WRAP_V2_ALG
+  ) {
     return {
       ok: false,
       error: encryptionError({
         code: "RESPONSE_BINDING_MISMATCH",
         field: "alg",
+      }),
+    };
+  }
+  if (
+    response.receiverKemPublicKeyHash !==
+    (hybrid ? canonicalHashHex(crypto.sha256, request.receiverKemPublicKey!) : undefined)
+  ) {
+    return {
+      ok: false,
+      error: encryptionError({
+        code: "RESPONSE_BINDING_MISMATCH",
+        field: "receiverKemPublicKeyHash",
       }),
     };
   }
@@ -203,15 +222,22 @@ export function verifyDecryptResponse(
 
 /**
  * After verification, open the response's `wrappedKey` with the
- * per-request receiver private key and return the symmetric key.
+ * per-request receiver private key (and, for a v3 response, the
+ * per-request receiver ML-KEM-768 seed) and return the symmetric key.
  */
 export function openWrappedKey(
   crypto: EncryptionCrypto,
   receiverPrivateKey: Uint8Array,
   response: DecryptResponseBody,
   expected?: KeyWrapContext,
+  receiverKemSeed?: Uint8Array,
 ): Uint8Array {
   const wrapped = base64Decode(response.wrappedKey);
+  if (response.alg === KEY_WRAP_V3_ALG) {
+    if (!expected || !receiverKemSeed) throw new Error("V3 response requires expected key context and an ML-KEM key");
+    if (!isKeyWrapV3(wrapped)) throw new Error("Key wrap algorithm mismatch");
+    return openKeyV3({ x25519PrivateKey: receiverPrivateKey, kemSeed: receiverKemSeed }, wrapped, expected);
+  }
   assertKeyWrapAlgorithm(wrapped, response.alg);
   if (response.alg === KEY_WRAP_V2_ALG) {
     if (!expected) throw new Error("V2 response requires expected key context");

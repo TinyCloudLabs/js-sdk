@@ -26464,7 +26464,7 @@ var NETWORK = /^urn:tinycloud:encryption:(.+):default$/;
 var OWNER_PKH = /^did:pkh:eip155:([1-9][0-9]*):(0x[0-9a-fA-F]{40})$/;
 var OWNER_KEY = /^did:key:[A-Za-z0-9]+$/;
 var ENVELOPE_FIELDS = ["v", "networkId", "keyPath", "alg", "keyVersion", "encryptedSymmetricKey", "encryptedSymmetricKeyHash", "ciphertext", "aad", "metadata"];
-var ENVELOPE_ALG = "x25519-aes256gcm/v1";
+var ENVELOPE_ALGS = ["x25519-mlkem768-hkdf-aes256gcm/v3"];
 var BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 var textEncoder = new TextEncoder();
 function hex2(bytes3) {
@@ -26561,7 +26561,7 @@ function assertEnvelope(plan, envelope) {
     throw new AddressedContentSourceError("envelope-invalid", "envelope key hash does not match its wrapped key");
   }
   const record = envelope;
-  if (Object.keys(record).some((key) => !ENVELOPE_FIELDS.includes(key)) || record.alg !== ENVELOPE_ALG) {
+  if (Object.keys(record).some((key) => !ENVELOPE_FIELDS.includes(key)) || !ENVELOPE_ALGS.includes(record.alg)) {
     throw new AddressedContentSourceError("envelope-invalid", "envelope has a field or algorithm the recipient does not accept");
   }
   if (typeof record.ciphertext !== "string" || !BASE64.test(record.ciphertext) || decodeBase64(record.ciphertext).length < 28) {
@@ -27649,6 +27649,25 @@ var SHARE_V2_PROTOCOL = Object.freeze({
   holderBindingType: "TinyCloudEmailClaimHolderBinding",
   holderBindingVersion: 1
 });
+var MAGIC_V3 = new TextEncoder().encode("TCW3");
+var INFO_V3 = new TextEncoder().encode("tinycloud.encryption.key-wrap/v3");
+var HEADER_FIELDS = [
+  "aead",
+  "alg",
+  "ephemeralPublicKey",
+  "kdf",
+  "kem",
+  "kemCiphertext",
+  "keyPath",
+  "keyVersion",
+  "metadata",
+  "networkId",
+  "purpose",
+  "recipientKemKeyId",
+  "recipientPublicKey",
+  "salt",
+  "v"
+].join(",");
 var DOMAIN = SHARE_V2_PROTOCOL.challengeDomain;
 var PRESENTATION_DOMAIN = SHARE_V2_PROTOCOL.sessionDomain;
 var SESSION_DOMAIN = SHARE_V2_PROTOCOL.sessionDomain;

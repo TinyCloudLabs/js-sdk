@@ -26,11 +26,12 @@ import {
   type InlineEncryptedEnvelope,
   type NetworkDescriptor,
 } from "./types";
+import { encryptToNetwork } from "./envelope";
+import { makeHybridTestKey, openEnvelopeKeyV3, wrapForHybridReceiver } from "./test-support/hybridKey";
 
 const NETWORK_ID = "urn:tinycloud:encryption:did:key:z6MkPrincipal:default";
 const OTHER_NETWORK_ID = "urn:tinycloud:encryption:did:key:z6MkPrincipal:other";
 const TARGET_NODE = "did:key:z6MkNode";
-const NETWORK_KEY = new Uint8Array(32).fill(7);
 
 function xor(key: Uint8Array, data: Uint8Array): Uint8Array {
   return data.map((byte, index) => byte ^ key[index % key.length]!);
@@ -63,13 +64,17 @@ function makeCrypto(): EncryptionCrypto {
     x25519Dh: (a, b) => sha256(xor(a, b)),
     authEncrypt: (key, plaintext) => xor(key, plaintext),
     authDecrypt: (key, ciphertext) => xor(key, ciphertext),
-    sealToNetworkKey: (pub, sym) => xor(pub, sym),
     openWithReceiverKey: (priv, wrapped) => xor(priv, wrapped),
     verifyNodeSignature: () => true,
   };
 }
 
+const NETWORK_KEY = makeHybridTestKey({ sha256, networkId: NETWORK_ID, nodeId: TARGET_NODE, fill: 7 });
+
 function descriptor(over: Partial<NetworkDescriptor> = {}): NetworkDescriptor {
+  const networkId = over.networkId ?? NETWORK_ID;
+  const keyVersion = over.keyVersion ?? 1;
+  const key = makeHybridTestKey({ sha256, networkId, keyVersion, nodeId: TARGET_NODE, fill: 7 });
   return {
     networkId: NETWORK_ID,
     ownerDid: "did:key:z6MkPrincipal",
@@ -77,7 +82,7 @@ function descriptor(over: Partial<NetworkDescriptor> = {}): NetworkDescriptor {
     members: [{ nodeId: TARGET_NODE, role: "primary" }],
     threshold: { n: 1, t: 1 },
     state: "active",
-    publicEncryptionKey: base64Encode(NETWORK_KEY),
+    ...key.fields,
     alg: "x25519-aes256gcm/v1",
     keyVersion: 1,
     keyBackend: "local-one-of-one",
@@ -89,7 +94,7 @@ function descriptor(over: Partial<NetworkDescriptor> = {}): NetworkDescriptor {
 
 function validResponse(crypto: EncryptionCrypto, canonicalBody: string): DecryptResponseBody {
   const request = JSON.parse(canonicalBody) as DecryptRequestBody;
-  const symmetricKey = xor(NETWORK_KEY, base64Decode(request.encryptedSymmetricKey));
+  const symmetricKey = openEnvelopeKeyV3(NETWORK_KEY, request.encryptedSymmetricKey);
   const invocationCid = "bafy-descriptor-cache";
   const requestBodyHash = canonicalHashHex(crypto.sha256, request as never);
   return {
@@ -99,8 +104,7 @@ function validResponse(crypto: EncryptionCrypto, canonicalBody: string): Decrypt
     invocationCid,
     encryptedSymmetricKeyHash: request.encryptedSymmetricKeyHash,
     receiverPublicKeyHash: request.receiverPublicKeyHash,
-    wrappedKey: base64Encode(xor(base64Decode(request.receiverPublicKey), symmetricKey)),
-    alg: request.alg,
+    ...wrapForHybridReceiver(crypto.sha256, request, symmetricKey),
     keyVersion: request.keyVersion,
     requestHash: hexEncode(crypto.sha256(utf8Encode(`${invocationCid}${requestBodyHash}`))),
     nodeId: TARGET_NODE,
@@ -292,7 +296,13 @@ describe("EncryptionService descriptor cache", () => {
     const h = harness();
     const envelope = await encrypt(h.service);
     h.state.next = async (networkId) => descriptor({ networkId, keyVersion: 2 });
-    const rotated = { ...envelope, keyVersion: 2 };
+    // The wrap binds its key version, so the newer envelope is sealed under version 2.
+    const rotated = encryptToNetwork(makeCrypto(), {
+      networkId: envelope.networkId,
+      recipient: { x25519PublicKey: NETWORK_KEY.publicKey, kemPublicKey: NETWORK_KEY.kemPublicKey },
+      keyVersion: 2,
+      plaintext: utf8Encode("rotated"),
+    }).envelope;
     expect((await h.service.decryptEnvelope(rotated, { proofs: [] })).ok).toBe(true);
     expect(h.state.discoveries).toHaveLength(2);
     // Decrypt can reuse the new descriptor; no settled read is reusable for encrypt.

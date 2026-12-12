@@ -34,7 +34,7 @@ export {
 } from "@tinycloud/sdk-services/encryption/named-keys";
 
 interface NodeSigningInternals {
-  readonly config?: { keyWrapV2?: boolean; requireKeyWrapV2?: boolean };
+  readonly config?: { requireKeyWrapV2?: boolean };
   signRawNetworkAuthorization(input: {
     targetNode: string;
     networkId: string;
@@ -57,8 +57,6 @@ export interface NamedKeySessionBinding {
 }
 
 export interface CreateNamedKeyClientOptions {
-  /** Write TCW2 named-key wraps. Disabled by default. */
-  keyWrapV2?: boolean;
   /** Require TCW2 incoming network-key wraps. Disabled by default. */
   requireKeyWrapV2?: boolean;
   /** Network used when a call does not name one. Defaults to the node's default network. */
@@ -106,7 +104,6 @@ export function createNamedKeyClient(
     { preconnect: () => {} },
   ) as typeof fetch;
   const config: NamedKeyClientConfig = {
-    keyWrapV2: options.keyWrapV2 ?? signer.config?.keyWrapV2 ?? false,
     requireKeyWrapV2: options.requireKeyWrapV2 ?? signer.config?.requireKeyWrapV2 ?? false,
     // Not used for requests: `resolveNode` supplies every call's origin. Importing the
     // sdk-core root for a mapping here would pull it into the lazy encryption-keys chunk.
