@@ -7,6 +7,8 @@
 
 BREAKING: Key wrap v3 (hybrid X25519 + ML-KEM-768, `TCW3`) is now the only format the SDK writes, for the network root key and for named keys. v1 and v2 wraps and envelopes still open.
 
+SDK secrets now need a node with per-secret keys (v1.26.42+); older nodes are not supported.
+
 - Writes need an attested ML-KEM-768 half. A network descriptor, or a named-key descriptor, must carry `publicKemKey`, `publicKemKeyHash` and a node-signed `keyAttestation` (`tinycloud.encryption.network-key-attestation/v1`). The SDK checks the attestation and the key hash before it wraps, and refuses to write when they are missing or do not match. It does not fall back to v1 or v2.
 - Decrypt requests send a hybrid receiver key (`receiverKemPublicKey`). The response is a v3 wrap with `receiverKemPublicKeyHash`, and the SDK accepts only that. The share recipient (`@tinycloud/share-sdk`) does the same and opens v3-wrapped shared content.
 - Re-wrap helpers are on by default. `upgradeKeyWrapToV3` (one stored key wrap, atomic compare-and-swap) and `rewrapEnvelopesToV3` (a resumable, checkpointed batch over KV envelopes, with `kvEnvelopeRewrapStore`) move v1 and v2 data to v3. Both are idempotent and safe to restart. Pass `enabled: false` to switch them off.
