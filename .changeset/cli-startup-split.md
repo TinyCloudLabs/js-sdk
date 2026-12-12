@@ -2,4 +2,6 @@
 "@tinycloud/cli": patch
 ---
 
-The CLI now starts in about a tenth of the time. `tinycloud --version`, `--help` and command help print in under 100 ms instead of about a second, and every command loads only its own code. Background updates also check that a new version's commands load before switching to it.
+The CLI starts about ten times faster. From an npm global install, `tinycloud --version`, `--help`, `profile list` and command help finish in 80 to 120 ms instead of about 950 ms, in a terminal and with piped output. Each command now loads only its own code. Before switching to a new version, background updates also check that its commands load.
+
+Details: TC-4680
