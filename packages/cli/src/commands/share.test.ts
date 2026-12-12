@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { MemorySenderShareRecordStorage, revokeShare, ShareNotifyError, ShareReceiveError, ShareRevocationIncompleteError, type PublishedShare, type SenderShareRecord, type ShareTarget } from "@tinycloud/share-sdk";
 import { ProfileLockTimeoutError } from "@tinycloud/operations/state";
 import { buildShortLink } from "@tinycloud/share-envelope/links";
-import { configureShareCommandServices as configureServices, inspectShareInputOnce, registerShareCommand, parseShareTarget, shareCliError, shareHistoryRecoverError, type ShareCommandServices } from "./share.js";
+import { configureShareCommandServices as configureServices, inspectShareInputOnce, registerShareCommand, parseShareTarget, resolveShareTarget, shareCliError, shareHistoryRecoverError, type ShareCommandServices } from "./share.js";
 import { ShareHistoryReadError, ShareHistoryRetryError, ShareHistoryUnreadableError, SharePublishAuthorityError } from "../share/errors.js";
 import { safeFilename, writeShareOutput } from "../share/io.js";
 import { runShareCaptured } from "./share.integration-harness.js";
@@ -61,6 +61,21 @@ describe("tc share command contract", () => {
     expect(() => parseShareTarget("email:a%b@example.com")).toThrow("recipient email is invalid");
     expect(() => parseShareTarget("domain:example.123")).toThrow("recipient email domain is invalid");
     expect(() => parseShareTarget("unknown-target")).toThrow();
+  });
+  test("x: targets use a numeric account id directly and resolve an @handle once", async () => {
+    expect(parseShareTarget("x:1234567890")).toEqual({ kind: "xAccount", xAccountId: "1234567890" });
+    expect(await resolveShareTarget("x:1234567890")).toEqual({ kind: "xAccount", xAccountId: "1234567890" });
+    const calls: string[] = [];
+    const resolved = await resolveShareTarget("x:@Some_Name", async (handle) => { calls.push(handle); return "42"; });
+    expect(resolved).toEqual({ kind: "xAccount", xAccountId: "42" });
+    expect(calls).toEqual(["Some_Name"]);
+    expect(JSON.stringify(resolved)).not.toContain("Some_Name");
+    await expect(resolveShareTarget("x:@someone")).rejects.toThrow("no X handle resolver is configured");
+    await expect(resolveShareTarget("x:@someone", async () => { throw new Error("down"); })).rejects.toThrow("could not resolve X handle @someone");
+    await expect(resolveShareTarget("x:@someone", async () => "not-a-number")).rejects.toThrow("did not resolve to a numeric account id");
+    expect(() => parseShareTarget("x:@bad-handle!")).toThrow("--to x:");
+    expect(() => parseShareTarget("x:")).toThrow("--to x:");
+    expect(await resolveShareTarget("anyone")).toEqual({ kind: "bearer" });
   });
   test("an untrusted-origin inline link exits 5 ORIGIN_MISMATCH and a malformed link exits 2 INVALID_LINK (TC-1737)", () => {
     const mismatch = shareCliError(new ShareReceiveError("origin-mismatch", "share link origin does not match the trusted viewer origin"));

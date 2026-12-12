@@ -8,7 +8,7 @@ export function registerShareCommand(program: Command): void {
   share.command("publish <files...>")
     .description("Publish one or more bounded files as a Share, or a folder with an index.html as one self-contained page (anyone links only)")
     .option("--name <filename>", "Filename for stdin input, or the published .html name of a folder")
-    .option("--to <target>", "Share target", "anyone")
+    .option("--to <target>", "Share target: anyone, a did:, an email, domain:<name>, or x:<account id|@handle>", "anyone")
     .option("--credential-descriptor <path>", "Email credential flow descriptor JSON")
     .option("--issuer-did <did>", "Trusted email credential issuer DID")
     .option("--issuer-kid <kid>", "Trusted email credential issuer key ID")

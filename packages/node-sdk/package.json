@@ -49,6 +49,16 @@
         "default": "./dist/runtime-grants.cjs"
       }
     },
+    "./team-space": {
+      "import": {
+        "types": "./dist/team-space.d.ts",
+        "default": "./dist/team-space.js"
+      },
+      "require": {
+        "types": "./dist/team-space.d.cts",
+        "default": "./dist/team-space.cjs"
+      }
+    },
     "./secret-read": {
       "import": {
         "types": "./dist/secret-read.d.ts",

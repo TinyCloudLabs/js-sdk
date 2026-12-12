@@ -237,6 +237,21 @@ export {
   BOOTSTRAP_COMPLETION_MARKER_VERSION,
   ACCEPTED_MARKER_VERSIONS,
 } from "./TinyCloudNode";
+export type {
+  CreateTeamSpaceInput,
+  GrantCredentialAccessInput,
+  JoinTeamSpaceInput,
+  TeamSpaceMembership,
+} from "./team-space";
+export {
+  createOrgMembershipRequirement,
+  createXAccountCredentialRequirement,
+  teamSpaceCapabilityCeiling,
+  teamSpaceMemberCapabilities,
+  validateTeamSpace,
+  type CredentialAccessGrant,
+  type TeamSpace,
+} from "@tinycloud/sdk-core";
 export {
   extractSiweExpiration,
   SECRET_KEY_GRANT_DEFAULT_MS,

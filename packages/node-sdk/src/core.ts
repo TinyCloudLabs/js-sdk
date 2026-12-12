@@ -173,6 +173,12 @@ export {
   type UnifiedOwnerRootReceipt,
   type BootstrapWarning,
 } from "./TinyCloudNode";
+export type {
+  CreateTeamSpaceInput,
+  GrantCredentialAccessInput,
+  JoinTeamSpaceInput,
+  TeamSpaceMembership,
+} from "./team-space";
 
 export { AccountService } from "./account/AccountService";
 export type {
