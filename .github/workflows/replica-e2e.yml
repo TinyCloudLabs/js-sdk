@@ -221,7 +221,7 @@ jobs:
         run: |
           docker pull "$TINYCLOUD_NODE_IMAGE"
           container="$(docker create "$TINYCLOUD_NODE_IMAGE")"
-          docker cp "$container:/tinycloud" "$RUNNER_TEMP/tinycloud"
+          docker cp -L "$container:/tinycloud" "$RUNNER_TEMP/tinycloud"
           docker rm "$container"
           chmod +x "$RUNNER_TEMP/tinycloud"
       - name: Extract the earlier node binary
@@ -229,7 +229,7 @@ jobs:
         run: |
           docker pull "$TINYCLOUD_EARLIER_NODE_IMAGE"
           container="$(docker create "$TINYCLOUD_EARLIER_NODE_IMAGE")"
-          docker cp "$container:/tinycloud" "$RUNNER_TEMP/tinycloud-earlier"
+          docker cp -L "$container:/tinycloud" "$RUNNER_TEMP/tinycloud-earlier"
           docker rm "$container"
           chmod +x "$RUNNER_TEMP/tinycloud-earlier"
       - name: Prepare JUnit reports
@@ -519,7 +519,7 @@ jobs:
         run: |
           docker pull "$TINYCLOUD_NODE_IMAGE"
           container="$(docker create "$TINYCLOUD_NODE_IMAGE")"
-          docker cp "$container:/tinycloud" "$RUNNER_TEMP/tinycloud"
+          docker cp -L "$container:/tinycloud" "$RUNNER_TEMP/tinycloud"
           docker rm "$container"
           chmod +x "$RUNNER_TEMP/tinycloud"
 
