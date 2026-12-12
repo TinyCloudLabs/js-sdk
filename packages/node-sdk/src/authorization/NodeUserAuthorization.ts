@@ -107,6 +107,7 @@ import {
   isVaultResourceUri,
   isReservedSecretSpaceKeyPath,
   parseSecretKeyPath,
+  type FetchFunction,
   type ResourceAccess,
   type ResourceDestination,
 } from "@tinycloud/sdk-services";
@@ -551,7 +552,7 @@ export class NodeUserAuthorization implements IUserAuthorization {
   private readonly localNodeIdentityStore?: LocalNodeIdentityStore;
   private readonly onChainResolver?: ResolveOwnerHostsOptions["onChainResolver"];
   private _activeNodeInfo: ActiveNodeInfo | null = null;
-  private readonly verifiedLanByNodeDid = new Map<string, { url: string; remoteUrl: string; latencyMs: number }>();
+  private _verifiedLanByNodeDid?: Map<string, { url: string; remoteUrl: string; latencyMs: number }>;
   private _lastLocalDiscovery?: { url: string; nodeDid: string; transport: NodeTransportKind };
   private readonly enablePublicSpace: boolean;
   private readonly replication?: Pick<ReplicationOptions, "enabled" | "prefixes" | "allowSecrets" | "syncScope">;
@@ -710,7 +711,11 @@ export class NodeUserAuthorization implements IUserAuthorization {
   }
 
   get activeNodeInfo(): ActiveNodeInfo | null {
-    return this._activeNodeInfo;
+    return this._activeNodeInfo ?? null;
+  }
+
+  private get verifiedLanByNodeDid(): Map<string, { url: string; remoteUrl: string; latencyMs: number }> {
+    return (this._verifiedLanByNodeDid ??= new Map());
   }
 
   /** Drop a verified LAN HTTPS shortcut if a mid-session request fails against it. */
@@ -814,7 +819,7 @@ export class NodeUserAuthorization implements IUserAuthorization {
     ) {
       this.tinycloudHosts = [...hosts];
     }
-    if (this._activeNodeInfo === null && this.tinycloudHosts && this.tinycloudHosts.length > 0) {
+    if (!this._activeNodeInfo && this.tinycloudHosts && this.tinycloudHosts.length > 0) {
       this._activeNodeInfo = {
         url: this.tinycloudHosts[0]!,
         transport: classifyNodeTransport(this.tinycloudHosts[0]!),
@@ -1181,7 +1186,7 @@ export class NodeUserAuthorization implements IUserAuthorization {
     const results = await Promise.all(
       candidates.map(async (candidate) => {
         const started = performance.now();
-        const probeFetch: typeof fetch = candidate.isDerivedLan
+        const probeFetch: FetchFunction = candidate.isDerivedLan
           ? async (input, init) => {
               const controller = new AbortController();
               const onParentAbort = () => controller.abort(init?.signal?.reason);
@@ -1189,7 +1194,8 @@ export class NodeUserAuthorization implements IUserAuthorization {
               else init?.signal?.addEventListener("abort", onParentAbort, { once: true });
               const timer = setTimeout(() => controller.abort(new DOMException("LAN probe timed out", "TimeoutError")), LOCAL_LINK_PROBE_TIMEOUT_MS);
               try {
-                return await baseFetch(input, { ...init, signal: controller.signal });
+                const { headersTimeoutMs: _headersTimeoutMs, ...requestInit } = init ?? {};
+                return await baseFetch(input, { ...requestInit, signal: controller.signal });
               } finally {
                 clearTimeout(timer);
                 init?.signal?.removeEventListener("abort", onParentAbort);

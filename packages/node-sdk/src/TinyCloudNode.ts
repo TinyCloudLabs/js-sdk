@@ -2543,12 +2543,12 @@ export class TinyCloudNode {
         verifyDestination: async (target) => {
           const started = performance.now();
           const info = await nodeIdentities.verify(target, globalThis.fetch.bind(globalThis));
-          this.auth?.recordVerifiedDestination(target, performance.now() - started);
+          this.auth?.recordVerifiedDestination?.(target, performance.now() - started);
           return info;
         },
         retireDestination: (target) => {
           nodeIdentities.evict(target);
-          this.auth?.evictVerifiedLanShortcut(target.url);
+          this.auth?.evictVerifiedLanShortcut?.(target.url);
         },
       },
     );
