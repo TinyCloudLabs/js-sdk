@@ -221,6 +221,7 @@ async function showUpdateNotice(): Promise<void> {
     process.stderr.isTTY === true;
   if (!selfUpdating && !shouldRenderNotice) return;
 
+  // Self-update needs only Node built-ins, so the policy check never loads the command graph.
   const {
     autoUpdateCovers,
     autoUpdateOffReason,
@@ -229,7 +230,7 @@ async function showUpdateNotice(): Promise<void> {
     startAutoUpdateIfDue,
     startBackgroundUpdate,
     takeAutoUpdateNotices,
-  } = await loadLegacyEntry();
+  } = await import("./lib/self-update.js");
 
   const cachePath = join(CONFIG_DIR, "update-check.json");
   let backgroundStarted = false;

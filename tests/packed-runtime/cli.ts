@@ -1,5 +1,5 @@
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { expect } from "bun:test";
 
@@ -13,33 +13,46 @@ import {
 const cliNodeBinary = process.env.CLI_NODE_BINARY ?? "node";
 
 function relativeImportCandidates(
-  cliDirectory: string,
+  importerDirectory: string,
   specifier: string,
 ): string[] {
-  const base = join(cliDirectory, "dist", specifier);
+  const base = join(importerDirectory, specifier);
   return [base, `${base}.js`, `${base}.cjs`, join(base, "index.js")];
 }
 
-async function assertNoDanglingRelativeImports(
-  cliDirectory: string,
-  built: string,
-): Promise<void> {
-  for (const match of built.matchAll(
-    /(?:from|import\s*\()["'](\.[^"']+)["']/g,
-  )) {
-    const specifier = match[1]!;
-    let exists = false;
-    for (const candidate of relativeImportCandidates(cliDirectory, specifier)) {
-      try {
-        await readFile(candidate);
-        exists = true;
-        break;
-      } catch {
-        // Check the next published relative candidate.
+/**
+ * Walks every relative import reachable from `entry` (static and dynamic), resolving each against its importer, and
+ * fails on any the packed CLI does not ship. Returns the source of every file reached.
+ */
+async function assertNoDanglingRelativeImports(entry: string): Promise<string> {
+  const seen = new Set<string>();
+  const pending = [entry];
+  const sources: string[] = [];
+  while (pending.length > 0) {
+    const file = pending.pop()!;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    const built = await readFile(file, "utf8");
+    sources.push(built);
+    for (const match of built.matchAll(
+      /(?:from|import\s*\()\s*["'](\.[^"']+)["']/g,
+    )) {
+      const specifier = match[1]!;
+      let found: string | undefined;
+      for (const candidate of relativeImportCandidates(dirname(file), specifier)) {
+        try {
+          await readFile(candidate);
+          found = candidate;
+          break;
+        } catch {
+          // Check the next published relative candidate.
+        }
       }
+      expect(found, `missing relative CLI import ${specifier} from ${file}`).toBeDefined();
+      if (found?.endsWith(".js")) pending.push(found);
     }
-    expect(exists, `missing relative CLI import ${specifier}`).toBe(true);
   }
+  return sources.join("\n");
 }
 
 export async function verifyPackedCliRuntime(): Promise<void> {
@@ -57,10 +70,10 @@ export async function verifyPackedCliRuntime(): Promise<void> {
       expect(selectedNodeMajor).toBe(process.env.EXPECTED_NODE_MAJOR ?? "20");
       const entrypoint = join(cliDirectory, "dist/index.js");
       const built = await readFile(entrypoint, "utf8");
-      const legacyBuilt = await readFile(join(cliDirectory, "dist/legacy-entry.js"), "utf8");
 
-      await assertNoDanglingRelativeImports(cliDirectory, built);
-      await assertNoDanglingRelativeImports(cliDirectory, legacyBuilt);
+      await assertNoDanglingRelativeImports(entrypoint);
+      // The command graph: legacy-entry and the per-command chunks it loads on demand from dist/chunks/.
+      const legacyBuilt = await assertNoDanglingRelativeImports(join(cliDirectory, "dist/legacy-entry.js"));
       expect(built).not.toContain("Dynamic require");
       expect(built).not.toContain("__require2");
       expect(legacyBuilt).toContain("tinycloud.secrets.get");

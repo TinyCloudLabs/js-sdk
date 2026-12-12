@@ -236,7 +236,7 @@ var init_constants = __esm({
 import { spawnSync } from "child_process";
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync as readFileSync2, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeSync } from "fs";
 import { homedir } from "os";
-import { dirname as dirname2, join, resolve, sep } from "path";
+import { basename, dirname as dirname2, join, resolve, sep } from "path";
 import { fileURLToPath } from "url";
 function isVersion(value) {
   return typeof value === "string" && VERSION.test(value);
@@ -387,9 +387,13 @@ function installedVersions(root) {
     return [];
   }
 }
+function ownPackageDir() {
+  const inChunks = basename(dirname2(fileURLToPath(import.meta.url))) === "chunks";
+  return fileURLToPath(new URL(inChunks ? "../../" : "../", import.meta.url));
+}
 function baseInstall() {
   const context = launchContext();
-  const packageDir = context?.basePackageDir ?? fileURLToPath(new URL("../", import.meta.url));
+  const packageDir = context?.basePackageDir ?? ownPackageDir();
   const version = context?.baseVersion ?? readPackageVersion(packageDir) ?? "0.0.0";
   return { version, packageDir, bin: join(packageDir, "bin", "tinycloud"), root: context?.root ?? versionsRoot() };
 }
