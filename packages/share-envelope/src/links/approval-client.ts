@@ -423,3 +423,49 @@ export function checkApprovalResultBinding(opened: Record<string, unknown>, expe
   if (Date.parse(delegationExpiresAt as string) <= (expected.now ?? Date.now()) && !(expected.allowExpiredRenewal && renewal)) throw invalidResult("The approved delegation has already expired.");
   return { ownerDid: ownerDid as string, delegationExpiresAt: delegationExpiresAt as string, delegation: delegation as Record<string, unknown>, ...(expected.request.renewal ? { renewalChoice: opened.renewalChoice as "finite" | "leased", ...(renewal ? { renewal } : {}) } : {}) };
 }
+
+export interface RegistryPublishResultExpectation {
+  readonly requestId: string;
+  readonly bodyCid: string;
+  readonly request: { readonly issuer: string; readonly targetDid: string };
+  /** Expected owner DID (`did:pkh:eip155:<chainId>:<address>`). Compared case-insensitively on the address. */
+  readonly subject: string;
+}
+
+export interface CheckedRegistryPublishResult {
+  readonly ownerDid: string;
+  readonly signature: string;
+}
+
+const EVM_SIGNATURE_PATTERN = /^0x[0-9a-fA-F]{130}$/;
+
+/**
+ * Check that a decrypted registry-publish approval result answers exactly this request
+ * and carries a well-formed owner signature for the requested subject (TC-4651).
+ */
+export function checkRegistryPublishResultBinding(
+  opened: Record<string, unknown>,
+  expected: RegistryPublishResultExpectation,
+): CheckedRegistryPublishResult {
+  const allowed = new Set(["resultVersion", "kind", "requestId", "requestDigest", "requesterDid", "targetDid", "ownerDid", "signature"]);
+  if (Object.keys(opened).some((key) => !allowed.has(key))) {
+    throw invalidResult("The encrypted result contains unknown fields.");
+  }
+  const { ownerDid, signature } = opened;
+  const ownerMatches = typeof ownerDid === "string" && ownerDid.toLowerCase() === expected.subject.toLowerCase();
+  const signatureValid = typeof signature === "string" && EVM_SIGNATURE_PATTERN.test(signature);
+  const differing = [
+    ["resultVersion", opened.resultVersion === 1],
+    ["kind", opened.kind === "registry-publish"],
+    ["requestId", opened.requestId === expected.requestId],
+    ["requestDigest", opened.requestDigest === expected.bodyCid],
+    ["requesterDid", opened.requesterDid === expected.request.issuer],
+    ["targetDid", opened.targetDid === expected.request.targetDid],
+    ["ownerDid", ownerMatches],
+    ["signature", signatureValid],
+  ].filter(([, matches]) => !matches).map(([field]) => field);
+  if (differing.length > 0) {
+    throw invalidResult(`The encrypted result does not match this request (${differing.join(", ")}).`);
+  }
+  return { ownerDid: ownerDid as string, signature: signature as string };
+}

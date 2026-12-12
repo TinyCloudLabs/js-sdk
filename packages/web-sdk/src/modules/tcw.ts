@@ -1802,7 +1802,7 @@ export class TinyCloudWeb {
    * Read the owner's verified registry record and say whether it routes every account space.
    * Read-only: never signs or writes.
    *
-   * Returns `"complete"` (all six account spaces listed and an encryption node named),
+   * Returns `"complete"` (every account space listed and an encryption node named),
    * `"incomplete"` (an account space is missing or the encryption node is null; offer
    * {@link TinyCloudWeb.repairOwnerRegistryRecord}), `"absent"` (no record; see
    * {@link TinyCloudWeb.ensureOwnerRegistryRecord}) or `"unavailable"` (registry unreachable,

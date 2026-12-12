@@ -47,6 +47,10 @@ describe.skipIf(!nodeBinary)("sign-out retires the session key on a real node", 
         ROCKET_ADDRESS: "127.0.0.1",
         TINYCLOUD_KEYS__TYPE: "Static",
         TINYCLOUD_KEYS__SECRET: randomBytes(48).toString("base64url"),
+        // Sign-out sends one retire per key: the owner's session plus one per
+        // bootstrap space (nine), which alone is the node's default per-IP
+        // budget of 10 a minute. Both tests share this node and client IP.
+        TINYCLOUD_SESSION_RETIRE__RATE_LIMIT_PER_MINUTE: "60",
       },
       stdio: ["ignore", "pipe", "pipe"],
     });

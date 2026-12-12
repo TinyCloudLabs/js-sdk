@@ -522,6 +522,7 @@ export type Ledger = {
   tc3628ClearOwnerRegistryRecordRoot?: LogoutRatchet;
   tc3522InvocationRefusalKvWorker?: WorkerRatchet;
   tc3522InvocationRefusalReplicaWorker?: Omit<WorkerRatchet, "worker"> & { replicaWorker: { delta: number; ceiling: number } };
+  tc4650BootstrapSpacesKvWorker?: WorkerRatchet;
   tc2773LazyRestoreReplicaWorker?: Omit<WorkerRatchet, "worker"> & { replicaWorker: { delta: number; ceiling: number } };
 };
 
@@ -1198,6 +1199,7 @@ export function ancestryPins(root: Ledger, hasGatedOnly: boolean): Array<{ row: 
   if (root.tc3628ClearOwnerRegistryRecordRoot !== undefined) pins.push({ row: "tc3628ClearOwnerRegistryRecordRoot", pin: root.tc3628ClearOwnerRegistryRecordRoot.sourceCommits.at(-1)! });
   if (root.tc3522InvocationRefusalKvWorker !== undefined) pins.push({ row: "tc3522InvocationRefusalKvWorker", pin: root.tc3522InvocationRefusalKvWorker.sourceCommits.at(-1)! });
   if (root.tc3522InvocationRefusalReplicaWorker !== undefined) pins.push({ row: "tc3522InvocationRefusalReplicaWorker", pin: root.tc3522InvocationRefusalReplicaWorker.sourceCommits.at(-1)! });
+  if (root.tc4650BootstrapSpacesKvWorker !== undefined) pins.push({ row: "tc4650BootstrapSpacesKvWorker", pin: root.tc4650BootstrapSpacesKvWorker.sourceCommits.at(-1)! });
   if (hasGatedOnly) pins.push({ row: "gatedOnlyRatchet", pin: approvedGatedOnlyRatchet.sourceCommit });
   return pins;
 }
@@ -4203,6 +4205,23 @@ export const approvedTc3522InvocationRefusalReplicaWorker: NonNullable<Ledger["t
   "reason": "The SDK Services KV refusal path ships in replica.worker.js. Both canonical jobs measured 775076 gzip -9 bytes, 156 above the TC-3947 ceiling of 774920."
 };
 
+/** The exact TC-4650 kv-storage worker admission for the three added first-party bootstrap spaces. */
+export const approvedTc4650BootstrapSpacesKvWorker: WorkerRatchet = {
+  "label": "first-party credentials, files-for-you and messages bootstrap spaces in the kv-storage worker (TC-4650)",
+  "ruling": "size-ruling: Sam 12-10 20:35Z: admit only the exact replica.mjs 53424 (+183), replica.cjs 68809 (+159) and kv-storage worker 781386 (+49) gzip bytes reproduced by SQLite and PostgreSQL (run 48528537683, jobs 149089577716 and 149089576923), with zero headroom. Root, activation, gated and replica worker ceilings are unchanged. Details: TC-4650",
+  "base": "24352c8f507e383112c34a4c31d11b1ddbd9fbec",
+  "sourceCommits": ["03d401f02a9707cebc49815e2923299de0c46eb5"],
+  "canonicalCI": {
+    "run": "48528537683",
+    "jobs": [
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/48528537683/job/149089577716",
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/48528537683/job/149089576923"
+    ]
+  },
+  "worker": { "delta": 49, "ceiling": 781386 },
+  "reason": "@tinycloud/bootstrap's BOOTSTRAP_SPACE_NAMES, re-exported by sdk-core, adds the credentials, files-for-you and messages first-party spaces with their space manifests, and that list ships in the hashed kv-storage worker. Both canonical jobs measured 781386 gzip -9 bytes, 49 above the TC-3522 ceiling of 781337 (master 24352c8f measured 781170 in run 48496117592). replica.worker.js measured 774970, under its 775076 ceiling, and keeps it. The paired optional ledger record tc4650 carries the first-import bytes. Details: TC-4650"
+};
+
 export const approvedTc3810ReaderRoot: LogoutRatchet = {
   "label": "read wallet-signed ReCap delegation modes (TC-3810 A1)",
   "ruling": "Naomi 15:40:24Z approved the exact combined canonical CI measurement up to +181 B ESM and +107 B CJS over #1148's measured bytes. Naomi 17:23Z: ceilings set to the canonical measurement from Replica run 45220085215 (+179/+110 over #1148); the CJS +3 B over the earlier allowance is accepted as minifier variance of the ruled reader change.",
@@ -4716,6 +4735,7 @@ export const approvedLedgerRows: Record<string, unknown> = {
   tc3628ClearOwnerRegistryRecordRoot: approvedTc3628ClearOwnerRegistryRecordRoot,
   tc3522InvocationRefusalKvWorker: approvedTc3522InvocationRefusalKvWorker,
   tc3522InvocationRefusalReplicaWorker: approvedTc3522InvocationRefusalReplicaWorker,
+  tc4650BootstrapSpacesKvWorker: approvedTc4650BootstrapSpacesKvWorker,
 };
 
 /** Only a git merge-base ledger may retain the pre-correction toolchain. */
@@ -5386,6 +5406,11 @@ export function validateLedger(value: Ledger, historicalBase = false): void {
         JSON.stringify(value.tc3522InvocationRefusalReplicaWorker) !== JSON.stringify(approvedTc3522InvocationRefusalReplicaWorker)) {
       throw new Error("Only the exact paired TC-3522 worker admissions are approved.");
     }
+  }
+  if (value.tc4650BootstrapSpacesKvWorker !== undefined &&
+      (!value.tc3522InvocationRefusalKvWorker ||
+        JSON.stringify(value.tc4650BootstrapSpacesKvWorker) !== JSON.stringify(approvedTc4650BootstrapSpacesKvWorker))) {
+    throw new Error("Only the exact TC-4650 kv-storage worker admission is approved.");
   }
 }
 
@@ -6496,5 +6521,13 @@ export function validateTc3522InvocationRefusalWorkerTransition(base: Ledger, cu
         base[row] !== undefined && JSON.stringify(current[row]) !== JSON.stringify(base[row])) {
       throw new Error("The TC-3522 worker admissions may be introduced once and cannot change later.");
     }
+  }
+}
+
+/** The exact TC-4650 kv-storage worker admission is introduced once and immutable. */
+export function validateTc4650BootstrapSpacesKvWorkerTransition(base?: WorkerRatchet, current?: WorkerRatchet): void {
+  if (current !== undefined && JSON.stringify(current) !== JSON.stringify(approvedTc4650BootstrapSpacesKvWorker) ||
+      base !== undefined && JSON.stringify(current) !== JSON.stringify(base)) {
+    throw new Error("The TC-4650 kv-storage worker admission may be introduced once and cannot change later.");
   }
 }

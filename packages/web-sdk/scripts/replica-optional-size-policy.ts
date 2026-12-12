@@ -40,6 +40,7 @@ export type OptionalLedger = {
   tc2481WebRouting?: OptionalWebRoutingRatchet;
   tc2931?: OptionalTc2931Ratchet;
   tc3947?: OptionalTc2931Ratchet;
+  tc4650?: OptionalTc2931Ratchet;
 };
 export type OptionalTc2931Ratchet = Pick<OptionalWebRoutingRatchet, "label" | "ruling" | "base" | "sourceCommits" | "canonicalCI" | "firstImport" | "reason"> & {
   activation: { delta: Pick<LoadedSizes, "activation.mjs" | "activation.cjs">; ceiling: Pick<LoadedSizes, "activation.mjs" | "activation.cjs"> };
@@ -293,13 +294,70 @@ export const approvedTc3947Optional: OptionalTc2931Ratchet = {
 };
 export const tc3947OptionalAllowance: LoadedSizes = { ...approvedTc3947Optional.firstImport.ceiling, ...approvedTc3947Optional.activation.ceiling };
 
+/** The exact TC-4650 first-import admission, paired with the root ledger's tc4650BootstrapSpacesKvWorker row. */
+export const approvedTc4650Optional: OptionalTc2931Ratchet = {
+  "label": "first-party credentials, files-for-you and messages bootstrap spaces, optional admission (TC-4650)",
+  "ruling": "size-ruling: Sam 12-10 20:35Z: admit only the exact replica.mjs 53424 (+183), replica.cjs 68809 (+159) and kv-storage worker 781386 (+49) gzip bytes reproduced by SQLite and PostgreSQL (run 48528537683, jobs 149089577716 and 149089576923), with zero headroom. Root, activation, gated and replica worker ceilings are unchanged. Details: TC-4650",
+  "base": "24352c8f507e383112c34a4c31d11b1ddbd9fbec",
+  "sourceCommits": [
+    "03d401f02a9707cebc49815e2923299de0c46eb5"
+  ],
+  "canonicalCI": {
+    "run": "https://github.com/TinyCloudLabs/js-sdk/actions/runs/48528537683",
+    "jobs": [
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/48528537683/job/149089577716",
+      "https://github.com/TinyCloudLabs/js-sdk/actions/runs/48528537683/job/149089576923"
+    ],
+    "before": {
+      "replica.mjs": 53236,
+      "replica.cjs": 68650,
+      "activation.mjs": 19142,
+      "activation.cjs": 20113
+    },
+    "after": {
+      "replica.mjs": 53424,
+      "replica.cjs": 68809,
+      "activation.mjs": 19145,
+      "activation.cjs": 20117
+    },
+    "delta": {
+      "replica.mjs": 188,
+      "replica.cjs": 159,
+      "activation.mjs": 3,
+      "activation.cjs": 4
+    }
+  },
+  "firstImport": {
+    "delta": {
+      "replica.mjs": 188,
+      "replica.cjs": 159
+    },
+    "ceiling": {
+      "replica.mjs": 53424,
+      "replica.cjs": 68809
+    }
+  },
+  "activation": {
+    "delta": {
+      "activation.mjs": 3,
+      "activation.cjs": 4
+    },
+    "ceiling": {
+      "activation.mjs": 23412,
+      "activation.cjs": 24981
+    }
+  },
+  "reason": "@tinycloud/bootstrap's BOOTSTRAP_SPACE_NAMES adds the credentials, files-for-you and messages first-party spaces with their space manifests, and the replica first import carries that list. The before values are master 24352c8f in run 48496117592 (jobs 148978725862 and 148978726102); the after values are both canonical jobs of the cited run. The first-import ceilings become the measured bytes, 183 and 159 above the TC-3947 ceilings of 53241 and 68650; the activation chunks stay under their 23412 and 24981 ceilings and keep them. This is a non-replica PR, so entries[] is unchanged. Details: TC-4650"
+};
+export const tc4650OptionalAllowance: LoadedSizes = { ...approvedTc4650Optional.firstImport.ceiling, ...approvedTc4650Optional.activation.ceiling };
+
 /** Validate the actual ledger before comparing its immutable prefix or built artifacts. */
 export function validateOptionalLedger(
-  value: OptionalLedger, fixRequired = false, ciToolchainCorrection = false, hardening = false, tc1413 = false, tc1432 = false, tc1475 = false, masterDrift = false, tc1789 = false, tc2043 = false, tc1888 = false, tc2096 = false, tc2096Lazy = false, tc2481Web = false, tc2481OfflineReplicaTransport?: Ledger["tc2481OfflineReplicaTransport"], tc2931BootstrapScope?: Ledger["tc2931BootstrapScope"], tc3947ReplicaRevokeRoot?: Ledger["tc3947ReplicaRevokeRoot"],
+  value: OptionalLedger, fixRequired = false, ciToolchainCorrection = false, hardening = false, tc1413 = false, tc1432 = false, tc1475 = false, masterDrift = false, tc1789 = false, tc2043 = false, tc1888 = false, tc2096 = false, tc2096Lazy = false, tc2481Web = false, tc2481OfflineReplicaTransport?: Ledger["tc2481OfflineReplicaTransport"], tc2931BootstrapScope?: Ledger["tc2931BootstrapScope"], tc3947ReplicaRevokeRoot?: Ledger["tc3947ReplicaRevokeRoot"], tc4650BootstrapSpacesKvWorker?: Ledger["tc4650BootstrapSpacesKvWorker"],
 ): void {
   const path = "packages/web-sdk/scripts/replica-optional-size-ledger.json";
   if (!value || !value.allowance || !Array.isArray(value.entries) ||
-      Object.keys(value).some((key) => key !== "allowance" && key !== "entries" && key !== "relocations" && key !== "measurementCorrection" && key !== "gatedOnlyRatchet" && key !== "fixRequired" && key !== "tc2481WebRouting" && key !== "tc2931" && key !== "tc3947") ||
+      Object.keys(value).some((key) => key !== "allowance" && key !== "entries" && key !== "relocations" && key !== "measurementCorrection" && key !== "gatedOnlyRatchet" && key !== "fixRequired" && key !== "tc2481WebRouting" && key !== "tc2931" && key !== "tc3947" && key !== "tc4650") ||
       Object.keys(value.allowance).some((key) => !optionalFormats.includes(key as typeof optionalFormats[number])) ||
       optionalFormats.some((format) => !Number.isSafeInteger(value.allowance[format]) || value.allowance[format] < 0)) {
     throw new Error(`Invalid ${path} shape or allowance`);
@@ -319,13 +377,16 @@ export function validateOptionalLedger(
   const finalTransport = tc2481OfflineReplicaTransport !== undefined;
   const hasTc2931 = value.tc2931 !== undefined;
   const hasTc3947 = value.tc3947 !== undefined;
-  const ceiling = hasTc3947 ? tc3947OptionalAllowance : hasTc2931 ? tc2931OptionalAllowance : finalTransport ? tc2481OfflineOptionalAllowance : tc2481Web ? tc2481WebOptionalAllowance : tc2096Lazy ? tc2096LazyOptionalAllowance : tc2096 ? tc2096OptionalAllowance : tc1888 ? tc1888OptionalAllowance : tc2043 ? tc2043OptionalAllowance : tc1789 ? tc1789OptionalAllowance : masterDrift ? masterDriftOptionalAllowance : tc1475 ? tc1475OptionalAllowance : tc1432 ? tc1432OptionalAllowance : tc1413 ? tc1413OptionalAllowance : hardening ? hardeningOptionalAllowance : hasCompactFix ? compactFixOptionalAllowance
+  const hasTc4650 = value.tc4650 !== undefined;
+  const ceiling = hasTc4650 ? tc4650OptionalAllowance : hasTc3947 ? tc3947OptionalAllowance : hasTc2931 ? tc2931OptionalAllowance : finalTransport ? tc2481OfflineOptionalAllowance : tc2481Web ? tc2481WebOptionalAllowance : tc2096Lazy ? tc2096LazyOptionalAllowance : tc2096 ? tc2096OptionalAllowance : tc1888 ? tc1888OptionalAllowance : tc2043 ? tc2043OptionalAllowance : tc1789 ? tc1789OptionalAllowance : masterDrift ? masterDriftOptionalAllowance : tc1475 ? tc1475OptionalAllowance : tc1432 ? tc1432OptionalAllowance : tc1413 ? tc1413OptionalAllowance : hardening ? hardeningOptionalAllowance : hasCompactFix ? compactFixOptionalAllowance
     : ciToolchainCorrection ? ciOptionalAllowance : fixRequired ? fixRequiredOptionalAllowance
       : corrected ? correctedOptionalAllowance : relocated ? relocatedOptionalAllowance : priorOptionalAllowance;
   if (hasTc2931 !== (tc2931BootstrapScope !== undefined) ||
       (hasTc2931 && (!finalTransport || !tc2931BootstrapScope || JSON.stringify(value.tc2931) !== JSON.stringify(approvedTc2931Optional) || !hasTc2931OptionalEntry(value))) ||
       hasTc3947 !== (tc3947ReplicaRevokeRoot !== undefined) ||
       (hasTc3947 && (!hasTc2931 || JSON.stringify(value.tc3947) !== JSON.stringify(approvedTc3947Optional) || !hasTc3947OptionalEntry(value))) ||
+      hasTc4650 !== (tc4650BootstrapSpacesKvWorker !== undefined) ||
+      (hasTc4650 && (!hasTc3947 || JSON.stringify(value.tc4650) !== JSON.stringify(approvedTc4650Optional))) ||
       optionalFormats.some((format) => value.allowance[format] !== ceiling[format]) ||
       (relocated && JSON.stringify(value.relocations) !== JSON.stringify(approvedRelocations)) ||
       (corrected && (!relocated || JSON.stringify(value.measurementCorrection) !== JSON.stringify(approvedMeasurementCorrection))) ||
@@ -360,6 +421,9 @@ export function evaluateOptionalBudget(value: OptionalLedger, root: Ledger, dire
       (JSON.stringify(value.tc3947) !== JSON.stringify(approvedTc3947Optional) || !hasTc3947OptionalEntry(value))) {
     throw new Error("TC-3947 optional accounting requires its exact named record and measured entry.");
   }
+  if (root.tc4650BootstrapSpacesKvWorker !== undefined && JSON.stringify(value.tc4650) !== JSON.stringify(approvedTc4650Optional)) {
+    throw new Error("TC-4650 optional accounting requires its exact named record.");
+  }
   const raw: LoadedSizes = { "replica.mjs": 0, "replica.cjs": 0, "activation.mjs": 0, "activation.cjs": 0 };
   for (const entry of value.entries) {
     for (const format of optionalFormats) raw[format] += entry[format];
@@ -369,10 +433,10 @@ export function evaluateOptionalBudget(value: OptionalLedger, root: Ledger, dire
   if (root.tc2481OfflineReplicaTransport !== undefined) {
     validateLedger(root);
     if (!hasTc2481OfflineOptionalEntry(value) ||
-        optionalFormats.some((format) => value.allowance[format] !== (root.tc3947ReplicaRevokeRoot ? tc3947OptionalAllowance : root.tc2931BootstrapScope ? tc2931OptionalAllowance : tc2481OfflineOptionalAllowance)[format])) {
+        optionalFormats.some((format) => value.allowance[format] !== (root.tc4650BootstrapSpacesKvWorker ? tc4650OptionalAllowance : root.tc3947ReplicaRevokeRoot ? tc3947OptionalAllowance : root.tc2931BootstrapScope ? tc2931OptionalAllowance : tc2481OfflineOptionalAllowance)[format])) {
       throw new Error("The final TC-2481 optional cap requires its matching true accounting and exact root admission.");
     }
-    allowance = root.tc3947ReplicaRevokeRoot ? tc3947OptionalAllowance : root.tc2931BootstrapScope ? tc2931OptionalAllowance : tc2481OfflineOptionalAllowance;
+    allowance = root.tc4650BootstrapSpacesKvWorker ? tc4650OptionalAllowance : root.tc3947ReplicaRevokeRoot ? tc3947OptionalAllowance : root.tc2931BootstrapScope ? tc2931OptionalAllowance : tc2481OfflineOptionalAllowance;
   }
   if (value.tc2481WebRouting !== undefined || root.tc2481WebRouting !== undefined) {
     const entries = value.entries.filter((entry) => entry.pr === "#872");
@@ -411,14 +475,15 @@ export function validateTc2481WebOptionalTransition(base?: OptionalWebRoutingRat
  * PR that introduces the row must contain the literal commit; once merged, the row resolves through
  * its squash commit instead (see landingCommit in replica-size-policy.ts).
  */
-export function optionalSourcePins(ledger: OptionalLedger): Array<{ row: "relocations" | "measurementCorrection" | "fixRequired" | "tc2481WebRouting" | "tc2931" | "tc3947"; pin: string }> {
-  const pins: Array<{ row: "relocations" | "measurementCorrection" | "fixRequired" | "tc2481WebRouting" | "tc2931" | "tc3947"; pin: string }> = [];
+export function optionalSourcePins(ledger: OptionalLedger): Array<{ row: "relocations" | "measurementCorrection" | "fixRequired" | "tc2481WebRouting" | "tc2931" | "tc3947" | "tc4650"; pin: string }> {
+  const pins: Array<{ row: "relocations" | "measurementCorrection" | "fixRequired" | "tc2481WebRouting" | "tc2931" | "tc3947" | "tc4650"; pin: string }> = [];
   if (ledger.relocations !== undefined) pins.push({ row: "relocations", pin: relocationCommit });
   if (ledger.measurementCorrection !== undefined) pins.push({ row: "measurementCorrection", pin: approvedMeasurementCorrection.commit });
   if (ledger.fixRequired !== undefined) pins.push({ row: "fixRequired", pin: approvedCompactFixRequired.integratedCommit });
   if (ledger.tc2481WebRouting !== undefined) pins.push({ row: "tc2481WebRouting", pin: ledger.tc2481WebRouting.sourceCommits.at(-1)! });
   if (ledger.tc2931 !== undefined) pins.push({ row: "tc2931", pin: ledger.tc2931.sourceCommits.at(-1)! });
   if (ledger.tc3947 !== undefined) pins.push({ row: "tc3947", pin: ledger.tc3947.sourceCommits.at(-1)! });
+  if (ledger.tc4650 !== undefined) pins.push({ row: "tc4650", pin: ledger.tc4650.sourceCommits.at(-1)! });
   return pins;
 }
 
@@ -447,6 +512,7 @@ export function validateIntroducedOptionalSources(base: OptionalLedger, current:
     tc2481WebRouting: "TC-2481 Web routing requires its final measured source commit",
     tc2931: "TC-2931 optional admission requires its measured source commit",
     tc3947: "TC-3947 optional admission requires its measured source commit",
+    tc4650: "TC-4650 optional admission requires its measured source commit",
   };
   const merged = new Set(optionalSourcePins(base).map(({ row }) => row));
   for (const { row, pin } of optionalSourcePins(current)) {
@@ -502,6 +568,13 @@ export function validateTc3947OptionalTransition(base?: OptionalTc2931Ratchet, c
   if (current !== undefined && JSON.stringify(current) !== JSON.stringify(approvedTc3947Optional) ||
       base !== undefined && JSON.stringify(current) !== JSON.stringify(base)) {
     throw new Error("The exact TC-3947 optional admission may be introduced once and cannot change later.");
+  }
+}
+
+export function validateTc4650OptionalTransition(base?: OptionalTc2931Ratchet, current?: OptionalTc2931Ratchet): void {
+  if (current !== undefined && JSON.stringify(current) !== JSON.stringify(approvedTc4650Optional) ||
+      base !== undefined && JSON.stringify(current) !== JSON.stringify(base)) {
+    throw new Error("The exact TC-4650 optional admission may be introduced once and cannot change later.");
   }
 }
 

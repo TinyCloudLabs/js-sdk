@@ -2178,7 +2178,7 @@ function composeBootstrapSpaceManifest(space) {
     includeAccountRegistryPermissions: false
   });
 }
-var CAPABILITIES, KV, SQL, DUCKDB, CAPABILITIES2, HOOKS, ENCRYPTION, SPACE, BIOMETRICS_SPACE, VOICEPRINT_MATCH, VOICEPRINT_EXTRACT, VOICEPRINT_ENROLL, BIOMETRICS, FIRST_PARTY_PAGES_SUBDOMAINS, label, pages, DEFAULT_MANIFEST_SPACE, ACCOUNT_REGISTRY_SPACE, ACCOUNT_REGISTRY_PATH, SECRETS_SPACE, BOOTSTRAP_DEFAULT_SPACE, BOOTSTRAP_PUBLIC_SPACE, AGENTS_SPACE, BOOTSTRAP_ENCRYPTION_NETWORK_NAME, BOOTSTRAP_ENCRYPTION_NETWORK_RESOURCE_TEMPLATE, DEFAULT_EXPIRY_MS, VAULT_PERMISSION_SERVICE, ENCRYPTION_PERMISSION_SERVICE, ENCRYPTION_MANIFEST_SPACE, NETWORK_CREATE_ACTION, BOOTSTRAP_SPACE_NAMES, TINYCLOUD_DEFAULT_SPACE_MANIFEST, TINYCLOUD_APPLICATIONS_SPACE_MANIFEST, TINYCLOUD_ACCOUNT_SPACE_MANIFEST, TINYCLOUD_SECRETS_BOOTSTRAP_MANIFEST, TINYCLOUD_PUBLIC_SPACE_MANIFEST, TINYCLOUD_AGENTS_SPACE_MANIFEST, BOOTSTRAP_SPACE_MANIFESTS, BOOTSTRAP_PERSISTED_APPLICATION_MANIFESTS, ACCOUNT_INDEX_SCHEMA, SECRET_RECORDS_SCHEMA, BOOTSTRAP_MANIFEST, ACCOUNT_MANIFEST_PERMISSIONS, BOOTSTRAP_DEFAULT_ONLY_SESSION_REQUEST, BOOTSTRAP_WIDENED_DEFAULT_SESSION_REQUEST, BOOTSTRAP_SESSION_REQUESTS, ACCOUNT_SESSION_RAW_ALLOWLIST, BOOTSTRAP_ALLOWLIST;
+var CAPABILITIES, KV, SQL, DUCKDB, CAPABILITIES2, HOOKS, ENCRYPTION, SPACE, BIOMETRICS_SPACE, VOICEPRINT_MATCH, VOICEPRINT_EXTRACT, VOICEPRINT_ENROLL, BIOMETRICS, FIRST_PARTY_PAGES_SUBDOMAINS, label, pages, DEFAULT_MANIFEST_SPACE, ACCOUNT_REGISTRY_SPACE, ACCOUNT_REGISTRY_PATH, SECRETS_SPACE, BOOTSTRAP_DEFAULT_SPACE, BOOTSTRAP_PUBLIC_SPACE, AGENTS_SPACE, CREDENTIALS_SPACE, FILES_FOR_YOU_SPACE, MESSAGES_SPACE, BOOTSTRAP_ENCRYPTION_NETWORK_NAME, BOOTSTRAP_ENCRYPTION_NETWORK_RESOURCE_TEMPLATE, DEFAULT_EXPIRY_MS, VAULT_PERMISSION_SERVICE, ENCRYPTION_PERMISSION_SERVICE, ENCRYPTION_MANIFEST_SPACE, NETWORK_CREATE_ACTION, BOOTSTRAP_SPACE_NAMES, TINYCLOUD_DEFAULT_SPACE_MANIFEST, TINYCLOUD_APPLICATIONS_SPACE_MANIFEST, TINYCLOUD_ACCOUNT_SPACE_MANIFEST, TINYCLOUD_SECRETS_BOOTSTRAP_MANIFEST, TINYCLOUD_PUBLIC_SPACE_MANIFEST, TINYCLOUD_AGENTS_SPACE_MANIFEST, TINYCLOUD_CREDENTIALS_SPACE_MANIFEST, TINYCLOUD_FILES_FOR_YOU_SPACE_MANIFEST, TINYCLOUD_MESSAGES_SPACE_MANIFEST, BOOTSTRAP_SPACE_MANIFESTS, BOOTSTRAP_PERSISTED_APPLICATION_MANIFESTS, ACCOUNT_INDEX_SCHEMA, SECRET_RECORDS_SCHEMA, BOOTSTRAP_MANIFEST, ACCOUNT_MANIFEST_PERMISSIONS, BOOTSTRAP_DEFAULT_ONLY_SESSION_REQUEST, BOOTSTRAP_WIDENED_DEFAULT_SESSION_REQUEST, BOOTSTRAP_SESSION_REQUESTS, ACCOUNT_SESSION_RAW_ALLOWLIST, BOOTSTRAP_ALLOWLIST;
 var init_dist = __esm({
   "../bootstrap/dist/index.js"() {
     "use strict";
@@ -2261,6 +2261,9 @@ var init_dist = __esm({
     BOOTSTRAP_DEFAULT_SPACE = "default";
     BOOTSTRAP_PUBLIC_SPACE = "public";
     AGENTS_SPACE = "agents";
+    CREDENTIALS_SPACE = "credentials";
+    FILES_FOR_YOU_SPACE = "files-for-you";
+    MESSAGES_SPACE = "messages";
     BOOTSTRAP_ENCRYPTION_NETWORK_NAME = "default";
     BOOTSTRAP_ENCRYPTION_NETWORK_RESOURCE_TEMPLATE = `urn:tinycloud:encryption:{ownerDid}:${BOOTSTRAP_ENCRYPTION_NETWORK_NAME}`;
     DEFAULT_EXPIRY_MS = 7 * 24 * 60 * 60 * 1e3;
@@ -2274,7 +2277,10 @@ var init_dist = __esm({
       ACCOUNT_REGISTRY_SPACE,
       SECRETS_SPACE,
       BOOTSTRAP_PUBLIC_SPACE,
-      AGENTS_SPACE
+      AGENTS_SPACE,
+      CREDENTIALS_SPACE,
+      FILES_FOR_YOU_SPACE,
+      MESSAGES_SPACE
       // BIOMETRICS_SPACE is intentionally excluded: it is provisioned only on
       // explicit enrollment, never by ordinary sign-in. Details: TC-4603
     ];
@@ -2433,13 +2439,76 @@ var init_dist = __esm({
         }
       ]
     };
+    TINYCLOUD_CREDENTIALS_SPACE_MANIFEST = {
+      app_id: "xyz.tinycloud.credentials",
+      name: "TinyCloud Credentials Space",
+      space: CREDENTIALS_SPACE,
+      prefix: "",
+      defaults: false,
+      includePublicSpace: false,
+      permissions: [
+        {
+          service: "tinycloud.kv",
+          space: CREDENTIALS_SPACE,
+          path: "",
+          actions: ["get", "put", "del", "list", "metadata"]
+        },
+        {
+          service: "tinycloud.sql",
+          space: CREDENTIALS_SPACE,
+          path: "",
+          actions: ["read", "write"]
+        }
+      ]
+    };
+    TINYCLOUD_FILES_FOR_YOU_SPACE_MANIFEST = {
+      app_id: "xyz.tinycloud.files-for-you",
+      name: "TinyCloud Files For You Space",
+      space: FILES_FOR_YOU_SPACE,
+      prefix: "",
+      defaults: false,
+      includePublicSpace: false,
+      permissions: [
+        {
+          service: "tinycloud.kv",
+          space: FILES_FOR_YOU_SPACE,
+          path: "",
+          actions: ["get", "put", "del", "list", "metadata"]
+        }
+      ]
+    };
+    TINYCLOUD_MESSAGES_SPACE_MANIFEST = {
+      app_id: "xyz.tinycloud.messages",
+      name: "TinyCloud Messages Space",
+      space: MESSAGES_SPACE,
+      prefix: "",
+      defaults: false,
+      includePublicSpace: false,
+      permissions: [
+        {
+          service: "tinycloud.kv",
+          space: MESSAGES_SPACE,
+          path: "",
+          actions: ["get", "put", "del", "list", "metadata"]
+        },
+        {
+          service: "tinycloud.sql",
+          space: MESSAGES_SPACE,
+          path: "",
+          actions: ["read", "write"]
+        }
+      ]
+    };
     BOOTSTRAP_SPACE_MANIFESTS = {
       [BOOTSTRAP_DEFAULT_SPACE]: TINYCLOUD_DEFAULT_SPACE_MANIFEST,
       [DEFAULT_MANIFEST_SPACE]: TINYCLOUD_APPLICATIONS_SPACE_MANIFEST,
       [ACCOUNT_REGISTRY_SPACE]: TINYCLOUD_ACCOUNT_SPACE_MANIFEST,
       [SECRETS_SPACE]: TINYCLOUD_SECRETS_BOOTSTRAP_MANIFEST,
       [BOOTSTRAP_PUBLIC_SPACE]: TINYCLOUD_PUBLIC_SPACE_MANIFEST,
-      [AGENTS_SPACE]: TINYCLOUD_AGENTS_SPACE_MANIFEST
+      [AGENTS_SPACE]: TINYCLOUD_AGENTS_SPACE_MANIFEST,
+      [CREDENTIALS_SPACE]: TINYCLOUD_CREDENTIALS_SPACE_MANIFEST,
+      [FILES_FOR_YOU_SPACE]: TINYCLOUD_FILES_FOR_YOU_SPACE_MANIFEST,
+      [MESSAGES_SPACE]: TINYCLOUD_MESSAGES_SPACE_MANIFEST
     };
     BOOTSTRAP_PERSISTED_APPLICATION_MANIFESTS = [
       TINYCLOUD_SECRETS_BOOTSTRAP_MANIFEST
@@ -26125,12 +26194,14 @@ __export(links_exports, {
   approvalSessionProof: () => approvalSessionProof,
   assertDidKeySignature: () => assertDidKeySignature,
   buildFullLink: () => buildFullLink,
+  buildRegistryPublishApprovalSpec: () => buildRegistryPublishApprovalSpec,
   buildShareInvitationApprovalSpec: () => buildShareInvitationApprovalSpec,
   buildShortLink: () => buildShortLink,
   checkApprovalResultBinding: () => checkApprovalResultBinding,
   checkLinkBody: () => checkLinkBody,
   checkLinkHeaderLife: () => checkLinkHeaderLife,
   checkLinkRecord: () => checkLinkRecord,
+  checkRegistryPublishResultBinding: () => checkRegistryPublishResultBinding,
   collectApprovalResult: () => collectApprovalResult,
   createApprovalRequest: () => createApprovalRequest,
   createLink: () => createLink,
@@ -26678,6 +26749,33 @@ function parseApprovalRenewal(value4) {
   if (!parsed.success) throw new LinkError("body_validation_failed", "invalid approval renewal");
   return parsed.data;
 }
+function buildRegistryPublishApprovalSpec(input) {
+  const lifetime = input.grantLifetimeSeconds ?? DEFAULT_REGISTRY_PUBLISH_LIFETIME_SECONDS;
+  if (!Number.isSafeInteger(lifetime) || lifetime <= 0 || lifetime > DAY_SECONDS) {
+    throw new LinkError("body_validation_failed", "approval must expire within 24 hours");
+  }
+  const parsedPayload = registryPublishPayload.safeParse(input.payload);
+  if (!parsedPayload.success) {
+    throw new LinkError("body_validation_failed", "invalid registry publish payload");
+  }
+  return {
+    issuer: input.requesterDid ?? input.targetDid,
+    ...input.requesterDid === void 0 ? null : { requesterDid: input.requesterDid },
+    requestVersion: 1,
+    targetDid: input.targetDid,
+    targetPublicJwk: input.targetPublicJwk,
+    nodeOrigin: input.nodeOrigin,
+    permissions: [],
+    ...input.reason === void 0 ? null : { reason: input.reason },
+    grantLifetimeSeconds: lifetime,
+    suggestedLifetimeSeconds: lifetime,
+    context: {
+      kind: "registry-publish",
+      version: 1,
+      payload: parsedPayload.data
+    }
+  };
+}
 function buildShareInvitationApprovalSpec(input) {
   const { context: context2 } = input;
   const lifetime = Math.floor((Date.parse(context2.acceptanceExpiresAt) - input.now) / 1e3);
@@ -27195,7 +27293,30 @@ function checkApprovalResultBinding(opened, expected) {
   if (Date.parse(delegationExpiresAt) <= (expected.now ?? Date.now()) && !(expected.allowExpiredRenewal && renewal)) throw invalidResult("The approved delegation has already expired.");
   return { ownerDid, delegationExpiresAt, delegation, ...expected.request.renewal ? { renewalChoice: opened.renewalChoice, ...renewal ? { renewal } : {} } : {} };
 }
-var SHA256_CODE2, ENVELOPE_AAD_LABEL2, SEALED_BLOB_VERSION, AAD2, KEY_LENGTH, NONCE_LENGTH, TAG_LENGTH, HEADER_LENGTH, LINK_TYPES, MAX_LINK_BODY_BYTES, MAX_LINK_REQUEST_BYTES, LINK_TYPE_SPECS, LINK_HEADER_DOMAIN, LINK_DELETE_DOMAIN, LINK_WINDOW_SECONDS, LINK_MIN_LIFE_SECONDS, LINK_MIN_BODY_BYTES, LINK_SEAL_OVERHEAD_BYTES, LINK_MAX_RECORD_HEADER_BYTES, DEFAULT_LINKS_API_ORIGIN, FULL_LINK_PATH, LINK_ID_PATTERN, LinkError, ED25519_MULTICODEC_PREFIX2, PUBLIC_KEY_LENGTH, ExtendedPoint, GROUP_ORDER, FIELD_PRIME, DID_KEY_PATTERN, SERVICE_ISSUER_PATTERN, AUDIENCE_PATTERN, TIMESTAMP_PATTERN, NONCE_PATTERN, CID_PATTERN, HEADER_KEYS, DELETE_KEYS, ed25519DidKey, linkTypeSchema, linkHeaderV1Schema, linkSignatureV1Schema, linkDeleteRequestV1Schema, LINK_FRAGMENT_VERSION, SHORT_PATH, SHORT_FRAGMENT, FULL_FRAGMENT, REMOVED_FRAGMENT, MAX_FULL_RECORD_JSON_BYTES, jsonObject, MAX_APPROVAL_LEASE_SECONDS, positiveSeconds, timestamp, did, approvalRenewalRequestSchema, approvalRenewalSchema, bytes32, ed25519Jwk, p256Jwk, origin, permission, isoUtc, invitationContext, requestSchema, DAY_SECONDS, DEFAULT_TIMEOUT_MS, MAX_JSON_RESPONSE_BYTES, AUDIENCE_ORIGIN, createdSchema, errorBodySchema, KEY_PARAMETER, DEFAULT_SHARE_ORIGINS, APPROVAL_RESULT_CLIENT_ID, APPROVAL_POLL_INTERVAL_MS2, REQUEST_TIMEOUT_MS2, MIN_REQUEST_TIMEOUT_MS2, RESULT_REF_PATTERN, RELAY_INFO, ApprovalClientError, defaultSleep;
+function checkRegistryPublishResultBinding(opened, expected) {
+  const allowed = /* @__PURE__ */ new Set(["resultVersion", "kind", "requestId", "requestDigest", "requesterDid", "targetDid", "ownerDid", "signature"]);
+  if (Object.keys(opened).some((key) => !allowed.has(key))) {
+    throw invalidResult("The encrypted result contains unknown fields.");
+  }
+  const { ownerDid, signature } = opened;
+  const ownerMatches = typeof ownerDid === "string" && ownerDid.toLowerCase() === expected.subject.toLowerCase();
+  const signatureValid = typeof signature === "string" && EVM_SIGNATURE_PATTERN.test(signature);
+  const differing = [
+    ["resultVersion", opened.resultVersion === 1],
+    ["kind", opened.kind === "registry-publish"],
+    ["requestId", opened.requestId === expected.requestId],
+    ["requestDigest", opened.requestDigest === expected.bodyCid],
+    ["requesterDid", opened.requesterDid === expected.request.issuer],
+    ["targetDid", opened.targetDid === expected.request.targetDid],
+    ["ownerDid", ownerMatches],
+    ["signature", signatureValid]
+  ].filter(([, matches]) => !matches).map(([field]) => field);
+  if (differing.length > 0) {
+    throw invalidResult(`The encrypted result does not match this request (${differing.join(", ")}).`);
+  }
+  return { ownerDid, signature };
+}
+var SHA256_CODE2, ENVELOPE_AAD_LABEL2, SEALED_BLOB_VERSION, AAD2, KEY_LENGTH, NONCE_LENGTH, TAG_LENGTH, HEADER_LENGTH, LINK_TYPES, MAX_LINK_BODY_BYTES, MAX_LINK_REQUEST_BYTES, LINK_TYPE_SPECS, LINK_HEADER_DOMAIN, LINK_DELETE_DOMAIN, LINK_WINDOW_SECONDS, LINK_MIN_LIFE_SECONDS, LINK_MIN_BODY_BYTES, LINK_SEAL_OVERHEAD_BYTES, LINK_MAX_RECORD_HEADER_BYTES, DEFAULT_LINKS_API_ORIGIN, FULL_LINK_PATH, LINK_ID_PATTERN, LinkError, ED25519_MULTICODEC_PREFIX2, PUBLIC_KEY_LENGTH, ExtendedPoint, GROUP_ORDER, FIELD_PRIME, DID_KEY_PATTERN, SERVICE_ISSUER_PATTERN, AUDIENCE_PATTERN, TIMESTAMP_PATTERN, NONCE_PATTERN, CID_PATTERN, HEADER_KEYS, DELETE_KEYS, ed25519DidKey, linkTypeSchema, linkHeaderV1Schema, linkSignatureV1Schema, linkDeleteRequestV1Schema, LINK_FRAGMENT_VERSION, SHORT_PATH, SHORT_FRAGMENT, FULL_FRAGMENT, REMOVED_FRAGMENT, MAX_FULL_RECORD_JSON_BYTES, jsonObject, MAX_APPROVAL_LEASE_SECONDS, positiveSeconds, timestamp, did, approvalRenewalRequestSchema, approvalRenewalSchema, bytes32, ed25519Jwk, p256Jwk, origin, permission, isoUtc, invitationContext, registryPublishNode, registryPublishSpaceNode, registryPublishSpace, registryPublishPayload, registryPublishContext, approvalContext, requestSchema, DAY_SECONDS, DEFAULT_REGISTRY_PUBLISH_LIFETIME_SECONDS, DEFAULT_TIMEOUT_MS, MAX_JSON_RESPONSE_BYTES, AUDIENCE_ORIGIN, createdSchema, errorBodySchema, KEY_PARAMETER, DEFAULT_SHARE_ORIGINS, APPROVAL_RESULT_CLIENT_ID, APPROVAL_POLL_INTERVAL_MS2, REQUEST_TIMEOUT_MS2, MIN_REQUEST_TIMEOUT_MS2, RESULT_REF_PATTERN, RELAY_INFO, ApprovalClientError, defaultSleep, EVM_SIGNATURE_PATTERN;
 var init_links = __esm({
   "../share-envelope/dist/links.js"() {
     "use strict";
@@ -27378,6 +27499,33 @@ var init_links = __esm({
       acceptanceExpiresAt: isoUtc,
       accessExpiresAt: isoUtc
     }).strict();
+    registryPublishNode = external_exports2.object({
+      did: external_exports2.string().min(1).max(256),
+      url: origin
+    }).strict();
+    registryPublishSpaceNode = external_exports2.object({
+      did: external_exports2.string().min(1).max(256),
+      mode: external_exports2.enum(["read-write", "read-only"])
+    }).strict();
+    registryPublishSpace = external_exports2.object({
+      space: external_exports2.string().min(1).max(256),
+      nodes: external_exports2.array(registryPublishSpaceNode).min(1).max(16)
+    }).strict();
+    registryPublishPayload = external_exports2.object({
+      version: external_exports2.literal(2),
+      subject: external_exports2.string().regex(/^did:pkh:eip155:[1-9]\d*:0x[0-9a-fA-F]{40}$/),
+      nodes: external_exports2.array(registryPublishNode).max(32),
+      spaces: external_exports2.array(registryPublishSpace).max(64),
+      encryptionNode: external_exports2.string().min(1).max(256).nullable(),
+      updated_at: external_exports2.string().min(1).max(64),
+      sequence: external_exports2.number().int().nonnegative()
+    }).strict();
+    registryPublishContext = external_exports2.object({
+      kind: external_exports2.literal("registry-publish"),
+      version: external_exports2.literal(1),
+      payload: registryPublishPayload
+    }).strict();
+    approvalContext = external_exports2.discriminatedUnion("kind", [invitationContext, registryPublishContext]);
     requestSchema = external_exports2.object({
       issuer: external_exports2.string(),
       requestVersion: external_exports2.literal(1),
@@ -27389,7 +27537,7 @@ var init_links = __esm({
       reason: external_exports2.string().optional(),
       grantLifetimeSeconds: external_exports2.number().int().positive(),
       resultEncryptionPublicJwk: p256Jwk,
-      context: invitationContext.optional(),
+      context: approvalContext.optional(),
       /** D11: absence means task; keep absent bytes unchanged for signed request compatibility. */
       purpose: external_exports2.enum(["task", "standing"]).optional(),
       renewal: approvalRenewalRequestSchema.optional(),
@@ -27400,6 +27548,7 @@ var init_links = __esm({
       suggestedLifetimeSeconds: external_exports2.number().int().positive().optional()
     }).strict().refine((request) => request.suggestedLifetimeSeconds === void 0 || request.suggestedLifetimeSeconds <= request.grantLifetimeSeconds).refine((request) => request.context === void 0 ? request.permissions.length > 0 : request.permissions.length === 0);
     DAY_SECONDS = 86400;
+    DEFAULT_REGISTRY_PUBLISH_LIFETIME_SECONDS = 600;
     DEFAULT_TIMEOUT_MS = 1e4;
     MAX_JSON_RESPONSE_BYTES = 4096;
     AUDIENCE_ORIGIN = /^https:\/\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$/;
@@ -27425,6 +27574,7 @@ var init_links = __esm({
       }
     };
     defaultSleep = (ms2) => new Promise((resolve23) => setTimeout(resolve23, ms2));
+    EVM_SIGNATURE_PATTERN = /^0x[0-9a-fA-F]{130}$/;
   }
 });
 
@@ -51423,7 +51573,7 @@ __export(onboarding_handoff_exports, {
 });
 import { createHash as createHash5 } from "crypto";
 import { extractSiweExpiration as extractSiweExpiration2 } from "@tinycloud/node-sdk";
-import { makePkhSpaceId as makePkhSpaceId2, pkhDid, principalDid, TERMINAL_DELEGATION_FACT as TERMINAL_DELEGATION_FACT2 } from "@tinycloud/sdk-core";
+import { BOOTSTRAP_SPACE_NAMES as BOOTSTRAP_SPACE_NAMES2, makePkhSpaceId as makePkhSpaceId2, pkhDid, principalDid, TERMINAL_DELEGATION_FACT as TERMINAL_DELEGATION_FACT2 } from "@tinycloud/sdk-core";
 function sha256Hex2(text2) {
   return createHash5("sha256").update(text2).digest("hex");
 }
@@ -51553,7 +51703,7 @@ var init_onboarding_handoff = __esm({
     init_scoped_login();
     RECORD_PREFIX = "xyz.tinycloud.one/handoff/v1/";
     APPS_PREFIX = "applications/";
-    BUILTIN_APPS = new Set(["default", "applications", "account", "secrets", "public", "agents"].map((name) => `xyz.tinycloud.${name}`));
+    BUILTIN_APPS = new Set(BOOTSTRAP_SPACE_NAMES2.map((name) => `xyz.tinycloud.${name}`));
     IDENTITY_LABELS = { agent: "TinyCloud agent", machinePrefix: "Computer " };
     HANDOFF_URL_PREFIX = "https://tinycloud.one/handoff#tch1";
     LINK_MAX_LENGTH = 1800;
@@ -59761,9 +59911,257 @@ var init_node_fetch = __esm({
   }
 });
 
+// src/auth/registry-publish-approval.ts
+import { generateKeyPairSync, randomUUID as randomUUID5 } from "crypto";
+import { rm as rm11 } from "fs/promises";
+import { join as join30 } from "path";
+import { profilePath as profilePath14 } from "@tinycloud/operations/state";
+function configuredOrigin2(value4, label2) {
+  let url;
+  try {
+    url = new URL(value4);
+  } catch {
+    throw new CLIError("INVALID_INPUT", `${label2} must be a valid URL.`, ExitCode.USAGE_ERROR);
+  }
+  const isLoopback = url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+  if (url.origin !== value4.replace(/\/+$/, "") || url.protocol !== "https:" && !isLoopback) {
+    throw new CLIError("INVALID_INPUT", `${label2} must be an HTTPS origin (or loopback HTTP for local testing).`, ExitCode.USAGE_ERROR);
+  }
+  return url.origin;
+}
+function pendingFilePath(profileName2) {
+  return join30(profilePath14(profileName2), PENDING_FILE);
+}
+function generateEphemeralEd25519Jwk() {
+  const { privateKey } = generateKeyPairSync("ed25519");
+  const jwk = privateKey.export({ format: "jwk" });
+  if (jwk.kty !== "OKP" || jwk.crv !== "Ed25519" || typeof jwk.x !== "string" || typeof jwk.d !== "string") {
+    throw new CLIError("INTERNAL_ERROR", "Failed to generate an approval requester key.");
+  }
+  return { kty: "OKP", crv: "Ed25519", x: jwk.x, d: jwk.d };
+}
+async function readPendingRegistryPublish(profileName2) {
+  const raw = await readJson(pendingFilePath(profileName2));
+  if (!raw || typeof raw !== "object" || raw.version !== 1 || typeof raw.requestId !== "string" || typeof raw.bodyCid !== "string") {
+    return null;
+  }
+  return raw;
+}
+async function clearPendingRegistryPublish(profileName2) {
+  await rm11(pendingFilePath(profileName2), { force: true }).catch(() => {
+  });
+}
+async function savePendingRegistryPublish(profileName2, entry) {
+  await writeJsonDurable(pendingFilePath(profileName2), entry, 384);
+}
+async function pendingRegistryPublishTimestamp(profileName2, requestInputKey, now = Date.now) {
+  const pending = await readPendingRegistryPublish(profileName2);
+  if (!pending || pending.requestInputKey !== requestInputKey) return void 0;
+  const expiresAtMs = Date.parse(pending.requestExpiresAt);
+  const updatedAtMs = Date.parse(pending.payload.updated_at);
+  if (!Number.isFinite(expiresAtMs) || !Number.isFinite(updatedAtMs) || expiresAtMs <= now()) {
+    return void 0;
+  }
+  return new Date(updatedAtMs);
+}
+function resolveOpenKeyRegistryEndpoints(options) {
+  const openkeyOrigin = configuredOrigin2(options.openkeyHost ?? process.env.TC_OPENKEY_HOST ?? DEFAULT_OPENKEY_HOST, "OpenKey");
+  const apiOrigin2 = configuredOrigin2(
+    options.openkeyApiHost ?? process.env.TC_OPENKEY_API_HOST ?? (openkeyOrigin === DEFAULT_OPENKEY_HOST ? DEFAULT_OPENKEY_DEVICE_API_HOST : openkeyOrigin),
+    "OpenKey API"
+  );
+  const linkApiOrigin = configuredOrigin2(
+    options.linkApiOrigin ?? process.env.TC_LINKS_API_ORIGIN ?? DEFAULT_LINKS_API_ORIGIN,
+    "Links API"
+  );
+  return { openkeyOrigin, apiOrigin: apiOrigin2, linkApiOrigin };
+}
+function showApprovalLink2(options, entry, isNew) {
+  options.onApprovalLink?.({
+    approvalUrl: entry.approvalUrl,
+    requestId: entry.requestId,
+    expiresAt: entry.requestExpiresAt
+  });
+  if (options.onApprovalLink) return;
+  if (!shouldOutputJson()) {
+    process.stderr.write(
+      isNew ? `
+Sign these storage settings in OpenKey:
+  ${entry.approvalUrl}
+Waiting for your approval...
+` : `
+Waiting for your OpenKey approval:
+  ${entry.approvalUrl}
+`
+    );
+    if (isNew && !options.noBrowser && process.stdin.isTTY && process.stderr.isTTY) {
+      void tryOpenBrowser(entry.approvalUrl);
+    }
+  }
+}
+async function signRegistryPublishWithOpenKey(payload, canonicalPayload, options) {
+  const now = options.now ?? Date.now;
+  const { openkeyOrigin, apiOrigin: apiOrigin2, linkApiOrigin } = resolveOpenKeyRegistryEndpoints(options);
+  const { canonicalLocationPayloadV2 } = await import("@tinycloud/sdk-core");
+  const existing = await readPendingRegistryPublish(options.profileName);
+  const existingMatches = existing !== null && existing.requestInputKey === options.requestInputKey && existing.openkeyOrigin === openkeyOrigin && existing.apiOrigin === apiOrigin2 && existing.linkApiOrigin === linkApiOrigin && Date.parse(existing.requestExpiresAt) + CLOCK_SKEW_GRACE_MS > now() && canonicalLocationPayloadV2(existing.payload) === canonicalPayload;
+  let entry;
+  let isNew = false;
+  if (existingMatches && existing) {
+    entry = existing;
+  } else {
+    isNew = true;
+    const signingKey = generateEphemeralEd25519Jwk();
+    const signer = signerFromJwk(signingKey);
+    const relay = generateRelayKey();
+    const spec = buildRegistryPublishApprovalSpec({
+      targetDid: signer.did,
+      targetPublicJwk: { kty: signingKey.kty, crv: signingKey.crv, x: signingKey.x },
+      nodeOrigin: options.nodeOrigin,
+      payload,
+      grantLifetimeSeconds: DEFAULT_REGISTRY_APPROVAL_TTL_SECONDS
+    });
+    const request = {
+      ...spec,
+      resultEncryptionPublicJwk: relay.publicJwk
+    };
+    const created = await createApprovalRequest({
+      request,
+      issuerKey: signer,
+      apiOrigin: linkApiOrigin,
+      openkeyOrigin,
+      ttlSeconds: DEFAULT_REGISTRY_APPROVAL_TTL_SECONDS,
+      ...options.fetch ? { fetch: options.fetch } : {}
+    });
+    entry = {
+      version: 1,
+      requestInputKey: options.requestInputKey,
+      payload,
+      request,
+      requestId: created.id,
+      bodyCid: created.bodyCid,
+      approvalUrl: created.link,
+      requestExpiresAt: created.expiresAt,
+      record: created.record,
+      apiOrigin: apiOrigin2,
+      linkApiOrigin,
+      openkeyOrigin,
+      signingKey,
+      relayPrivateKey: relay.privateKey,
+      ackId: randomUUID5()
+    };
+    await savePendingRegistryPublish(options.profileName, entry);
+  }
+  showApprovalLink2(options, entry, isNew);
+  if (isNew && options.approvalWait) {
+    throw approvalPendingError(
+      {
+        step: options.approvalWait.step,
+        of: options.approvalWait.of,
+        approvalUrl: entry.approvalUrl,
+        expiresAt: entry.requestExpiresAt
+      },
+      true
+    );
+  }
+  const requesterState = {
+    requestId: entry.requestId,
+    bodyCid: entry.bodyCid,
+    record: entry.record,
+    apiOrigin: entry.apiOrigin,
+    signingKey: entry.signingKey
+  };
+  let collected;
+  try {
+    collected = await collectApprovalResult(requesterState, {
+      ...options.fetch ? { fetch: options.fetch } : {},
+      ...options.approvalWait ? { deadline: options.approvalWait.deadlineMs } : {},
+      now,
+      ...options.sleep ? { sleep: options.sleep } : {},
+      intervalMs: options.pollIntervalMs ?? APPROVAL_POLL_INTERVAL_MS,
+      ...entry.resultRef && entry.resultExpiresAt ? { known: { resultRef: entry.resultRef, expiresAt: entry.resultExpiresAt } } : {},
+      onDiscovered: async (found) => {
+        entry = { ...entry, resultRef: found.resultRef, resultExpiresAt: found.expiresAt };
+        await savePendingRegistryPublish(options.profileName, entry);
+      }
+    });
+  } catch (error) {
+    if (isApprovalClientError(error)) {
+      if (error.code === "request_expired" || error.code === "result_expired" || error.code === "acknowledged" || error.code === "not_found") {
+        await clearPendingRegistryPublish(options.profileName);
+        throw new CLIError(
+          "APPROVAL_EXPIRED",
+          "This OpenKey signing request expired or was declined. Run the command again to create a new link.",
+          ExitCode.AUTH_REQUIRED
+        );
+      }
+      if (error.code === "network" || error.code === "unavailable") {
+        throw new CLIError("NETWORK_ERROR", error.message, ExitCode.NETWORK_ERROR);
+      }
+      throw new CLIError("APPROVAL_INVALID", error.message, ExitCode.AUTH_REQUIRED);
+    }
+    throw error;
+  }
+  if (collected.status === "deadline") {
+    throw approvalPendingError(
+      {
+        step: options.approvalWait?.step ?? 1,
+        of: options.approvalWait?.of ?? 1,
+        approvalUrl: entry.approvalUrl,
+        expiresAt: entry.requestExpiresAt
+      },
+      false
+    );
+  }
+  let checked;
+  try {
+    const opened = await openRelayResult(collected.relay, entry.requestId, entry.relayPrivateKey);
+    checked = checkRegistryPublishResultBinding(opened, {
+      requestId: entry.requestId,
+      bodyCid: entry.bodyCid,
+      request: entry.request,
+      subject: payload.subject
+    });
+  } catch (error) {
+    throw new CLIError(
+      "APPROVAL_INVALID",
+      error instanceof Error ? error.message : "OpenKey returned an invalid registry signature.",
+      ExitCode.AUTH_REQUIRED
+    );
+  }
+  const resultRef = collected.resultRef;
+  return {
+    signature: checked.signature,
+    clearPending: () => clearPendingRegistryPublish(options.profileName),
+    acknowledge: async () => {
+      await ackApprovalResult(requesterState, resultRef, entry.ackId, {
+        ...options.fetch ? { fetch: options.fetch } : {}
+      }).catch(() => {
+      });
+    }
+  };
+}
+var PENDING_FILE, DEFAULT_REGISTRY_APPROVAL_TTL_SECONDS, CLOCK_SKEW_GRACE_MS;
+var init_registry_publish_approval = __esm({
+  "src/auth/registry-publish-approval.ts"() {
+    "use strict";
+    init_links();
+    init_constants();
+    init_storage();
+    init_browser();
+    init_errors();
+    init_formatter();
+    init_approval_wait();
+    PENDING_FILE = "registry-publish-pending.json";
+    DEFAULT_REGISTRY_APPROVAL_TTL_SECONDS = 600;
+    CLOCK_SKEW_GRACE_MS = 6e4;
+  }
+});
+
 // src/commands/registry-publish.ts
+import { createHash as createHash7 } from "crypto";
 import { createInterface as createInterface6 } from "readline/promises";
-async function nodeAt(value4, option) {
+async function nodeAt(value4, option, fetchFn = globalThis.fetch) {
   const [{ exactHttpOrigin }, { boundedResponseBytes }] = await Promise.all([
     import("@tinycloud/sdk-core"),
     import("@tinycloud/sdk-core/registry-publication")
@@ -59773,7 +60171,7 @@ async function nodeAt(value4, option) {
   const invalid4 = () => new CLIError("SERVER_IDENTITY_INVALID", `This doesn't look like a TinyCloud storage server, so nothing was published. Check the ${option} address.`);
   let response;
   try {
-    response = await fetch(`${url}/info`, { redirect: "error", signal: AbortSignal.timeout(5e3) });
+    response = await fetchFn(`${url}/info`, { redirect: "error", signal: AbortSignal.timeout(5e3) });
   } catch {
     throw unavailable();
   }
@@ -59815,46 +60213,125 @@ ${EFFECT}
   if (includeDisclosure) process.stderr.write(`${DISCLOSURE}
 `);
 }
+function registryRequestInputKey(input) {
+  return createHash7("sha256").update(JSON.stringify({
+    subject: input.subject.toLowerCase(),
+    spaces: [...input.spaces].sort(),
+    serverUrl: input.serverUrl,
+    readOnly: input.readOnly,
+    decryptionServerUrl: input.decryptionServerUrl ?? null
+  })).digest("hex");
+}
 async function publishSpacesToRegistry(input) {
-  if (!input.yes && (!process.stdin.isTTY || !process.stderr.isTTY || Boolean(input.globalOpts.json))) {
-    throw new CLIError("CONFIRMATION_REQUIRED", "Publishing lets anyone who knows your account ID look up these server addresses and space names. Run this in a terminal to review them, or add --yes to publish without asking.");
-  }
+  const timeoutMs = input.timeout === void 0 ? void 0 : parseApprovalTimeout(input.timeout);
+  const fetchFn = input.fetch ?? globalThis.fetch;
   const context2 = await ProfileManager.resolveContext({ ...input.globalOpts, host: input.serverUrl }, { storedSession: "unused" });
   return ProfileManager.withLock(context2.profile, async () => {
     const profile = await ProfileManager.getProfile(context2.profile);
-    if (resolveProfilePosture(profile) !== "local-owner-key" || profile.authMethod !== "local" || !profile.privateKey || profile.authSignedOut) {
-      throw new CLIError("AUTH_REQUIRED", "This profile can't sign storage settings for this account. Use a profile that holds the account's own key (signed in with --method local).", ExitCode.AUTH_REQUIRED);
+    const posture = resolveProfilePosture(profile);
+    const isLocalOwner = posture === "local-owner-key" && profile.authMethod === "local" && Boolean(profile.privateKey) && !profile.authSignedOut;
+    const isOpenKey = profile.authMethod === "openkey" && !profile.authSignedOut;
+    if (!isLocalOwner && !isOpenKey) {
+      throw new CLIError("AUTH_REQUIRED", "This profile can't sign storage settings for this account. Sign in with OpenKey (`tinycloud auth login`) or use a local owner-key profile.", ExitCode.AUTH_REQUIRED);
     }
-    const [{ PrivateKeySigner: PrivateKeySigner2 }, sdkCore, { publishLocationRecordV2 }, state2] = await Promise.all([
-      import("@tinycloud/node-sdk"),
+    if (isLocalOwner && !input.yes && (!process.stdin.isTTY || !process.stderr.isTTY || Boolean(input.globalOpts.json))) {
+      throw new CLIError("CONFIRMATION_REQUIRED", "Publishing lets anyone who knows your account ID look up these server addresses and space names. Run this in a terminal to review them, or add --yes to publish without asking.");
+    }
+    const [sdkCore, { publishLocationRecordV2 }, state2] = await Promise.all([
       import("@tinycloud/sdk-core"),
       import("@tinycloud/sdk-core/registry-publication"),
       import("@tinycloud/operations/state")
     ]);
     const {
       DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL,
+      canonicalLocationPayloadV2,
+      parsePkhDid: parsePkhDid2,
+      pkhDid: pkhDid2,
       principalDidEquals: principalDidEquals4,
       registryOwnerKeyV2,
       verifyRegistryCacheEntry
     } = sdkCore;
     const { createProfileRegistryCacheStore: createProfileRegistryCacheStore6, createProfileRegistrySequenceStore: createProfileRegistrySequenceStore6 } = state2;
-    const signer = new PrivateKeySigner2(profile.privateKey);
-    const address = await signer.getAddress();
-    const subject = `did:pkh:eip155:${profile.chainId}:${address}`;
-    if (profile.ownerDid && !principalDidEquals4(profile.ownerDid, subject) || profile.address && profile.address.toLowerCase() !== address.toLowerCase()) {
-      throw new CLIError("AUTH_REQUIRED", "This profile can't sign storage settings for this account. Use a profile that holds the account's own key (signed in with --method local).", ExitCode.AUTH_REQUIRED);
+    let address;
+    let chainId = profile.chainId;
+    let subject;
+    let localSigner;
+    if (isLocalOwner) {
+      const { PrivateKeySigner: PrivateKeySigner2 } = await import("@tinycloud/node-sdk");
+      const signer = new PrivateKeySigner2(profile.privateKey);
+      address = await signer.getAddress();
+      subject = pkhDid2(address, chainId);
+      if (profile.ownerDid && !principalDidEquals4(profile.ownerDid, subject) || profile.address && profile.address.toLowerCase() !== address.toLowerCase()) {
+        throw new CLIError("AUTH_REQUIRED", "This profile can't sign storage settings for this account. Use a profile that holds the account's own key (signed in with --method local).", ExitCode.AUTH_REQUIRED);
+      }
+      localSigner = signer;
+    } else {
+      const parsedOwner = profile.ownerDid ? parsePkhDid2(profile.ownerDid) : null;
+      if (parsedOwner) {
+        address = parsedOwner.address;
+        chainId = parsedOwner.chainId;
+        subject = pkhDid2(address, chainId);
+      } else if (profile.address) {
+        subject = pkhDid2(profile.address, chainId);
+        address = parsePkhDid2(subject).address;
+      } else {
+        throw new CLIError("AUTH_REQUIRED", "This OpenKey profile has no account address yet. Run `tinycloud auth login` first.", ExitCode.AUTH_REQUIRED);
+      }
     }
-    const storage = await nodeAt(input.serverUrl, "--server");
-    const encryptionNode = input.decryptionServerUrl === void 0 ? void 0 : await nodeAt(input.decryptionServerUrl, "--decryption-server");
+    const storage = await nodeAt(input.serverUrl, "--server", fetchFn);
+    const encryptionNode = input.decryptionServerUrl === void 0 ? void 0 : await nodeAt(input.decryptionServerUrl, "--decryption-server", fetchFn);
     const cache6 = createProfileRegistryCacheStore6(context2.profile);
     const sequences = createProfileRegistrySequenceStore6(context2.profile);
+    const nowClock = input.now ?? Date.now;
+    const requestInputKey = registryRequestInputKey({
+      subject,
+      spaces: input.spaces,
+      serverUrl: storage.url,
+      readOnly: input.readOnly === true,
+      decryptionServerUrl: encryptionNode?.url
+    });
+    const resumedTimestamp = isOpenKey ? await pendingRegistryPublishTimestamp(context2.profile, requestInputKey, nowClock) : void 0;
     let previewShown = false;
+    let preparedPayload = null;
+    const openKeyOutcome = { current: null };
+    const approvalWait = timeoutMs === void 0 ? void 0 : {
+      deadlineMs: nowClock() + timeoutMs,
+      step: 1,
+      of: 1,
+      now: nowClock,
+      ...input.sleep ? { sleep: input.sleep } : {}
+    };
     const record5 = await publishLocationRecordV2({
       registryUrl: context2.tinycloudRegistryUrl ?? DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL,
       subject,
-      signer: { type: "did:pkh", signMessage: (message) => signer.signMessage(message) },
+      fetch: fetchFn,
+      now: () => resumedTimestamp ?? new Date(nowClock()),
+      signer: localSigner ? { type: "did:pkh", signMessage: (message) => localSigner.signMessage(message) } : {
+        type: "did:pkh",
+        signMessage: async (canonicalMessage) => {
+          if (!preparedPayload || canonicalLocationPayloadV2(preparedPayload) !== canonicalMessage) {
+            throw new CLIError("INTERNAL_ERROR", "Prepared registry payload did not match canonical signing payload.");
+          }
+          openKeyOutcome.current = await signRegistryPublishWithOpenKey(preparedPayload, canonicalMessage, {
+            profileName: context2.profile,
+            requestInputKey,
+            nodeOrigin: storage.url,
+            openkeyHost: input.openkeyHost ?? profile.openkeyHost,
+            openkeyApiHost: input.openkeyApiHost,
+            linkApiOrigin: input.linkApiOrigin,
+            approvalWait,
+            fetch: fetchFn,
+            now: nowClock,
+            sleep: input.sleep,
+            pollIntervalMs: input.pollIntervalMs,
+            noBrowser: input.noBrowser,
+            onApprovalLink: input.onApprovalLink
+          });
+          return openKeyOutcome.current.signature;
+        }
+      },
       memberships: input.spaces.map((name) => ({
-        space: name.startsWith("tinycloud:") ? name : `tinycloud:pkh:eip155:${profile.chainId}:${address.toLowerCase()}:${name}`,
+        space: name.startsWith("tinycloud:") ? name : `tinycloud:pkh:eip155:${chainId}:${address.toLowerCase()}:${name}`,
         node: storage,
         mode: input.readOnly ? "read-only" : "read-write"
       })),
@@ -59862,9 +60339,10 @@ async function publishSpacesToRegistry(input) {
       cacheStore: cache6,
       sequenceStore: sequences,
       onPrepared: async (payload, current2) => {
-        preview(payload, current2, input.yes === true);
+        preparedPayload = payload;
+        preview(payload, current2, input.yes === true || isOpenKey);
         previewShown = true;
-        if (input.yes) return true;
+        if (isOpenKey || input.yes) return true;
         const terminal = createInterface6({ input: process.stdin, output: process.stderr });
         try {
           const answer = await terminal.question(`${DISCLOSURE} Publish these storage settings for this account? [y/N] `);
@@ -59876,6 +60354,10 @@ async function publishSpacesToRegistry(input) {
       }
     });
     if (!previewShown) preview(record5, record5, true);
+    if (openKeyOutcome.current) {
+      await openKeyOutcome.current.clearPending();
+      await openKeyOutcome.current.acknowledge();
+    }
     const ownerKey = registryOwnerKeyV2(subject);
     try {
       await cache6.update(ownerKey, async (previous, revision) => {
@@ -59893,7 +60375,7 @@ async function publishSpacesToRegistry(input) {
   });
 }
 function registerRegistryPublishCommand(registry) {
-  registry.command("publish").description("Sign and publish this account's storage settings, so TinyCloud knows which servers to use for your data.").argument("<space...>", "Spaces to include in these storage settings.").requiredOption("--server <url>", "Storage server to use for these spaces.").option("--read-only", "Use this server only for reading these spaces.").option("--decryption-server <url>", "Decryption service to use with these storage settings.").option("--yes", "Publish without asking. Anyone who knows your account ID can look up the server addresses and space names you list.").action(async (names, options, command) => {
+  registry.command("publish").description("Sign and publish this account's storage settings, so TinyCloud knows which servers to use for your data.").argument("<space...>", "Spaces to include in these storage settings.").requiredOption("--server <url>", "Storage server to use for these spaces.").option("--read-only", "Use this server only for reading these spaces.").option("--decryption-server <url>", "Decryption service to use with these storage settings.").option("--yes", "Publish without asking. Anyone who knows your account ID can look up the server addresses and space names you list.").option("--timeout <duration>", APPROVAL_TIMEOUT_OPTION_DESCRIPTION).action(async (names, options, command) => {
     try {
       const result = await publishSpacesToRegistry({
         globalOpts: command.optsWithGlobals(),
@@ -59901,7 +60383,8 @@ function registerRegistryPublishCommand(registry) {
         serverUrl: options.server,
         readOnly: options.readOnly,
         decryptionServerUrl: options.decryptionServer,
-        yes: options.yes
+        yes: options.yes,
+        timeout: options.timeout
       });
       if (shouldOutputJson()) outputJson(result);
       else process.stdout.write(result.changed ? "Published this account's storage settings.\n" : "These storage settings are already published. Nothing changed.\n");
@@ -59915,6 +60398,8 @@ var DISCLOSURE, EFFECT, CONFLICT;
 var init_registry_publish = __esm({
   "src/commands/registry-publish.ts"() {
     "use strict";
+    init_approval_wait();
+    init_registry_publish_approval();
     init_profiles();
     init_constants();
     init_types();
@@ -61334,7 +61819,7 @@ __export(secrets_exports, {
 });
 import { CLI_NAME as CLI_NAME34 } from "@tinycloud/operations/cli-name";
 import { readFile as readFile15 } from "fs/promises";
-import { join as join30 } from "path";
+import { join as join31 } from "path";
 import { constants as osConstants, homedir as homedir4, hostname, userInfo as userInfo2 } from "os";
 import * as nodeSdk from "@tinycloud/node-sdk";
 import { appSecretScope, MAX_SECRET_NAME_LENGTH, secretNameTooLongRefusal } from "@tinycloud/sdk-core";
@@ -61456,7 +61941,7 @@ function resolveSecretListPrefix(options = {}) {
 }
 function resolveProfilesDir() {
   const home = process.env.TC_HOME ?? process.env.HOME ?? process.env.USERPROFILE ?? homedir4();
-  return join30(home, ".tinycloud", "profiles");
+  return join31(home, ".tinycloud", "profiles");
 }
 async function ensureSecretsNode(ctx, options, openKeyAcquisition, selectedProfile) {
   const auth = authOptions(options);
@@ -61895,7 +62380,7 @@ async function loadDelegationCandidates(source) {
     }
   }
   try {
-    const importedPath = join30(resolveProfilesDir(), source, "additional-delegations.json");
+    const importedPath = join31(resolveProfilesDir(), source, "additional-delegations.json");
     const raw = JSON.parse(await readFile15(importedPath, "utf8"));
     return normalizeDelegationCandidates(raw, source);
   } catch (error) {
@@ -64385,11 +64870,11 @@ var init_disconnect = __esm({
 });
 
 // src/feed/export.ts
-import { createHash as createHash7, randomUUID as randomUUID5 } from "crypto";
+import { createHash as createHash8, randomUUID as randomUUID6 } from "crypto";
 import { isUtf8 } from "buffer";
 import { constants as constants4 } from "fs";
-import { link as link4, lstat as lstat13, open as open23, readFile as readFile17, readlink, realpath as realpath4, rm as rm11, unlink as unlink7 } from "fs/promises";
-import { basename as basename8, dirname as dirname18, join as join31, resolve as resolve14 } from "path";
+import { link as link4, lstat as lstat13, open as open23, readFile as readFile17, readlink, realpath as realpath4, rm as rm12, unlink as unlink7 } from "fs/promises";
+import { basename as basename8, dirname as dirname18, join as join32, resolve as resolve14 } from "path";
 function refuse3(message) {
   throw new RawExportRefusal(message);
 }
@@ -64405,7 +64890,7 @@ function rawRow(sourceKey, sourceArea, value4) {
     sourceArea,
     encoding: "base64",
     rawBase64: Buffer.from(value4.buffer, value4.byteOffset, value4.byteLength).toString("base64"),
-    sha256: createHash7("sha256").update(value4).digest("hex")
+    sha256: createHash8("sha256").update(value4).digest("hex")
   };
 }
 function pageProof(page, inputCursor) {
@@ -64500,7 +64985,7 @@ async function publishSnapshot(outFile, snapshot, signal) {
   const parentPath = dirname18(outFile);
   await assertTrustedOutputDirectory(parentPath);
   const parent = await open23(parentPath, constants4.O_RDONLY | (constants4.O_DIRECTORY ?? 0) | (constants4.O_NOFOLLOW ?? 0));
-  const temporary = join31(parentPath, `.${basename8(outFile)}.${randomUUID5()}.tmp`);
+  const temporary = join32(parentPath, `.${basename8(outFile)}.${randomUUID6()}.tmp`);
   let created = false;
   try {
     const identity2 = await parent.stat();
@@ -64528,7 +65013,7 @@ async function publishSnapshot(outFile, snapshot, signal) {
     await assertStableParent();
     await parent.sync();
   } finally {
-    if (created) await rm11(temporary, { force: true }).catch(() => void 0);
+    if (created) await rm12(temporary, { force: true }).catch(() => void 0);
     await parent.close();
   }
 }
@@ -64599,7 +65084,7 @@ async function exportFeedRawSnapshot(options) {
     const snapshot = {
       format: "tinycloud.feed.raw-snapshot",
       formatVersion: 1,
-      source: { spaceId: options.sourceSpace, namespace: options.prefix, snapshotId: randomUUID5(), completePrefixSnapshot: true, cursor },
+      source: { spaceId: options.sourceSpace, namespace: options.prefix, snapshotId: randomUUID6(), completePrefixSnapshot: true, cursor },
       frozenAt: (/* @__PURE__ */ new Date()).toISOString(),
       rows,
       deletions,
@@ -64624,7 +65109,7 @@ var init_export = __esm({
 });
 
 // src/feed/import.ts
-import { createHash as createHash8 } from "crypto";
+import { createHash as createHash9 } from "crypto";
 import { isDeepStrictEqual } from "util";
 import { parseSpaceUri as parseSpaceUri2 } from "@tinycloud/sdk-core";
 import { ErrorCodes } from "@tinycloud/sdk-services";
@@ -64689,7 +65174,7 @@ function validateBundle(input) {
     for (const row of rows.values()) {
       if (row.sourceArea === "kv" && !row.sourceKey.startsWith(bundle.source.namespace)) refuse4();
       const bytes = Buffer.from(row.rawBase64, "base64");
-      if (bytes.toString("base64") !== row.rawBase64 || createHash8("sha256").update(bytes).digest("hex") !== row.sha256) refuse4();
+      if (bytes.toString("base64") !== row.rawBase64 || createHash9("sha256").update(bytes).digest("hex") !== row.sha256) refuse4();
       if (row.classification !== "quarantine") {
         const value4 = JSON.parse(decoder.decode(bytes));
         if (!jsonValue2(value4)) refuse4();
@@ -65356,7 +65841,7 @@ None. The owner can add their own rules here.
 
 // src/feed/card-md.ts
 import { chmod as chmod7, readFile as readFile18, rename as rename7, writeFile as writeFile6 } from "fs/promises";
-import { join as join32 } from "path";
+import { join as join33 } from "path";
 import { readFeedCardMd } from "@tinycloud/sdk-services/feed";
 async function seenCardMdVersion(directory, agent) {
   try {
@@ -65420,7 +65905,7 @@ var init_card_md = __esm({
     init_safe_text();
     CARD_MD_RESOURCE = "xyz.tinycloud.tinychat/feed/card_md";
     DEFAULT_CARD_MD = { text: CARD_MD_DEFAULT, version: CARD_MD_DEFAULT_VERSION, default: true };
-    seenPath = (directory, agent) => join32(directory, `feed-card-md-${encodeURIComponent(agent)}.json`);
+    seenPath = (directory, agent) => join33(directory, `feed-card-md-${encodeURIComponent(agent)}.json`);
     CARD_MD_SCHEMA = `CREATE TABLE IF NOT EXISTS card_md (
   id INTEGER PRIMARY KEY, text TEXT NOT NULL, version TEXT NOT NULL, updated_at TEXT NOT NULL
 )`;
@@ -65452,7 +65937,7 @@ __export(feed_exports, {
   runFeedWithdraw: () => runFeedWithdraw
 });
 import { readFile as readFile19 } from "fs/promises";
-import { dirname as dirname19, join as join33, resolve as resolve15 } from "path";
+import { dirname as dirname19, join as join34, resolve as resolve15 } from "path";
 import { parseSpaceUri as parseSpaceUri3 } from "@tinycloud/sdk-core";
 import { namedProfilePath as namedProfilePath4 } from "@tinycloud/operations/state";
 import {
@@ -65742,8 +66227,8 @@ async function runFeedWatch(options, command) {
       const resolvedProfile = await ProfileManager.resolveContext(globals, { storedSession: "unused" });
       const profileDir = namedProfilePath4(resolvedProfile.profile);
       const serviceName = options.serviceName !== void 0 ? validateServiceName(String(options.serviceName)) : defaultFeedServiceName(resolvedProfile.profile, options.agent);
-      const handoffPath = resolve15(options.handoff ?? join33(profileDir, `feed-${options.agent}.sqlite`));
-      const logFile = join33(profileDir, `feed-watch-${serviceName}.log`);
+      const handoffPath = resolve15(options.handoff ?? join34(profileDir, `feed-${options.agent}.sqlite`));
+      const logFile = join34(profileDir, `feed-watch-${serviceName}.log`);
       const deliveryMode = webhook !== void 0 ? "webhook" : runner !== void 0 ? "runner" : void 0;
       if (serviceAction === "install") {
         if (!await ProfileManager.profileExists(resolvedProfile.profile)) {
@@ -65832,7 +66317,7 @@ async function runFeedWatch(options, command) {
     const { profile, node, space, output: feedOutput, responses, resources } = await context(command);
     const sender = parseSpaceUri3(space)?.owner;
     const directory = await ProfileManager.ensureProfileDir(profile.profile);
-    local = await openFeedHandoff(options.handoff ?? join33(directory, `feed-${options.agent}.sqlite`));
+    local = await openFeedHandoff(options.handoff ?? join34(directory, `feed-${options.agent}.sqlite`));
     process.on("SIGINT", stop);
     process.on("SIGTERM", stop);
     const baseDeliver = webhook !== void 0 ? (response) => deliverFeedWebhook(webhook, response, { signal: abort.signal }) : runner !== void 0 ? (response) => runFeedRunner(runner, response, abort.signal) : printFeedResponse;
@@ -66568,12 +67053,12 @@ __export(apps_install_exports, {
   sha256Hex: () => sha256Hex3,
   splitStatements: () => splitStatements
 });
-import { createHash as createHash9 } from "crypto";
+import { createHash as createHash10 } from "crypto";
 function errorMessage2(error) {
   return error instanceof Error ? error.message : String(error);
 }
 function sha256Hex3(bytes) {
-  return createHash9("sha256").update(bytes).digest("hex");
+  return createHash10("sha256").update(bytes).digest("hex");
 }
 function bytesEqual(a, b) {
   return a.length === b.length && Buffer.from(a).equals(Buffer.from(b));
@@ -66903,7 +67388,7 @@ var init_apps = __esm({
 // src/lib/auto-update.ts
 import { spawn as spawn8 } from "child_process";
 import { readFileSync as readFileSync6 } from "fs";
-import { mkdir as mkdir11, open as open24, readFile as readFile22, rename as rename8, rm as rm12, stat as stat8 } from "fs/promises";
+import { mkdir as mkdir11, open as open24, readFile as readFile22, rename as rename8, rm as rm13, stat as stat8 } from "fs/promises";
 import { dirname as dirname20 } from "path";
 function selectUpdateVersion(currentVersion, distTags) {
   const current2 = parseVersion(currentVersion);
@@ -66987,20 +67472,20 @@ var init_auto_update = __esm({
 import { spawnSync as spawnSync5 } from "child_process";
 import { closeSync as closeSync6, fsyncSync as fsyncSync2, mkdirSync as mkdirSync6, openSync as openSync6, readFileSync as readFileSync7, readdirSync as readdirSync4, realpathSync, renameSync as renameSync3, rmSync, statSync as statSync7, unlinkSync as unlinkSync6, writeSync as writeSync2 } from "fs";
 import { homedir as homedir5 } from "os";
-import { dirname as dirname21, join as join34, resolve as resolve17, sep as sep7 } from "path";
+import { dirname as dirname21, join as join35, resolve as resolve17, sep as sep7 } from "path";
 import { fileURLToPath as fileURLToPath2 } from "url";
 function isVersion(value4) {
   return typeof value4 === "string" && VERSION.test(value4);
 }
 function versionsRoot(env = process.env, home = homedir5()) {
-  return env.TC_VERSIONS_DIR ? resolve17(env.TC_VERSIONS_DIR) : join34(home, ".tinycloud", "versions");
+  return env.TC_VERSIONS_DIR ? resolve17(env.TC_VERSIONS_DIR) : join35(home, ".tinycloud", "versions");
 }
 function versionPackageDir(root, version) {
-  return join34(root, version, "node_modules", "@tinycloud", "cli");
+  return join35(root, version, "node_modules", "@tinycloud", "cli");
 }
 function readPackageVersion(packageDir) {
   try {
-    const { name, version } = JSON.parse(readFileSync7(join34(packageDir, "package.json"), "utf8"));
+    const { name, version } = JSON.parse(readFileSync7(join35(packageDir, "package.json"), "utf8"));
     return name === CLI_PACKAGE && isVersion(version) ? version : null;
   } catch {
     return null;
@@ -67008,7 +67493,7 @@ function readPackageVersion(packageDir) {
 }
 function readPointer(root) {
   try {
-    const value4 = JSON.parse(readFileSync7(join34(root, "current.json"), "utf8"));
+    const value4 = JSON.parse(readFileSync7(join35(root, "current.json"), "utf8"));
     if (!isVersion(value4.version) || !isVersion(value4.base) || typeof value4.auto !== "boolean" || typeof value4.pinned !== "boolean") return null;
     if (value4.previous !== void 0 && !isVersion(value4.previous)) return null;
     if (value4.floor !== void 0 && !isVersion(value4.floor)) return null;
@@ -67035,22 +67520,22 @@ function writeFileAtomic2(file, content) {
   }
 }
 function writePointer(root, pointer) {
-  writeFileAtomic2(join34(root, "current.json"), `${JSON.stringify(pointer)}
+  writeFileAtomic2(join35(root, "current.json"), `${JSON.stringify(pointer)}
 `);
 }
 function removePointer(root) {
-  rmSync(join34(root, "current.json"), { force: true });
+  rmSync(join35(root, "current.json"), { force: true });
 }
 function isVerified(root, version) {
   if (!isVersion(version) || readPackageVersion(versionPackageDir(root, version)) !== version) return false;
   try {
-    return JSON.parse(readFileSync7(join34(root, version, ".verified"), "utf8")).version === version;
+    return JSON.parse(readFileSync7(join35(root, version, ".verified"), "utf8")).version === version;
   } catch {
     return false;
   }
 }
 function markVerified(directory, version, integrity) {
-  writeFileAtomic2(join34(directory, ".verified"), `${JSON.stringify({ version, integrity })}
+  writeFileAtomic2(join35(directory, ".verified"), `${JSON.stringify({ version, integrity })}
 `);
 }
 function isWithin2(parent, child) {
@@ -67076,7 +67561,7 @@ function launchContext() {
   return globalThis[LAUNCH_CONTEXT];
 }
 function liveLeases(root, alive = processAlive) {
-  const directory = join34(root, ".leases");
+  const directory = join35(root, ".leases");
   let names;
   try {
     names = readdirSync4(directory);
@@ -67086,7 +67571,7 @@ function liveLeases(root, alive = processAlive) {
   const leases = [];
   for (const name of names) {
     if (!/^\d+\.json$/.test(name)) continue;
-    const file = join34(directory, name);
+    const file = join35(directory, name);
     try {
       const value4 = JSON.parse(readFileSync7(file, "utf8"));
       if (typeof value4.pid !== "number" || !Number.isSafeInteger(value4.pid) || !isVersion(value4.version)) continue;
@@ -67142,7 +67627,7 @@ function baseInstall() {
   const context2 = launchContext();
   const packageDir = context2?.basePackageDir ?? fileURLToPath2(new URL("../", import.meta.url));
   const version = context2?.baseVersion ?? readPackageVersion(packageDir) ?? "0.0.0";
-  return { version, packageDir, bin: join34(packageDir, "bin", "tinycloud"), root: context2?.root ?? versionsRoot() };
+  return { version, packageDir, bin: join35(packageDir, "bin", "tinycloud"), root: context2?.root ?? versionsRoot() };
 }
 var CLI_PACKAGE, VERSION, LAUNCH_CONTEXT, LEASE_MAX_AGE_MS, LEASE_RENEW_MS, START_SLACK_MS;
 var init_versions = __esm({
@@ -67158,33 +67643,33 @@ var init_versions = __esm({
 });
 
 // src/lib/install-lock.ts
-import { randomUUID as randomUUID6 } from "crypto";
+import { randomUUID as randomUUID7 } from "crypto";
 import { mkdirSync as mkdirSync7, readdirSync as readdirSync5, readFileSync as readFileSync8, rmSync as rmSync2, statSync as statSync8, writeFileSync as writeFileSync3 } from "fs";
 import { hostname as hostname2 } from "os";
-import { join as join35 } from "path";
+import { join as join36 } from "path";
 function acquireInstallLock(root, options = {}) {
   const now = options.now ?? Date.now;
   const alive = options.alive ?? processAlive;
-  const directory = join35(root, ".install-lock");
+  const directory = join36(root, ".install-lock");
   mkdirSync7(directory, { recursive: true, mode: 448 });
   const latest = latestGeneration(directory);
   if (latest > 0 && held(directory, latest, now(), alive)) return null;
   const generation = latest + 1;
-  const owner = { pid: process.pid, host: hostname2(), startedAt: now(), token: randomUUID6() };
+  const owner = { pid: process.pid, host: hostname2(), startedAt: now(), token: randomUUID7() };
   try {
-    writeFileSync3(join35(directory, `${generation}.json`), JSON.stringify(owner), { flag: "wx", mode: 384 });
+    writeFileSync3(join36(directory, `${generation}.json`), JSON.stringify(owner), { flag: "wx", mode: 384 });
   } catch (error) {
     if (error.code === "EEXIST") return null;
     throw error;
   }
   if (latestGeneration(directory) !== generation) {
-    rmSync2(join35(directory, `${generation}.json`), { force: true });
+    rmSync2(join36(directory, `${generation}.json`), { force: true });
     return null;
   }
   heldTokens.add(owner.token);
   for (const name of readdirSync5(directory)) {
     const number = Number.parseInt(name, 10);
-    if (Number.isSafeInteger(number) && number < generation - 1) rmSync2(join35(directory, name), { force: true });
+    if (Number.isSafeInteger(number) && number < generation - 1) rmSync2(join36(directory, name), { force: true });
   }
   return {
     generation,
@@ -67192,7 +67677,7 @@ function acquireInstallLock(root, options = {}) {
     release: () => {
       if (!heldTokens.delete(owner.token)) return;
       try {
-        writeFileSync3(join35(directory, `${generation}.released`), "", { flag: "wx", mode: 384 });
+        writeFileSync3(join36(directory, `${generation}.released`), "", { flag: "wx", mode: 384 });
       } catch {
       }
     }
@@ -67208,7 +67693,7 @@ function latestGeneration(directory) {
 }
 function readOwner(directory, generation) {
   try {
-    const value4 = JSON.parse(readFileSync8(join35(directory, `${generation}.json`), "utf8"));
+    const value4 = JSON.parse(readFileSync8(join36(directory, `${generation}.json`), "utf8"));
     if (typeof value4.pid !== "number" || typeof value4.host !== "string" || typeof value4.startedAt !== "number" || typeof value4.token !== "string") return null;
     return value4;
   } catch {
@@ -67217,14 +67702,14 @@ function readOwner(directory, generation) {
 }
 function held(directory, generation, now, alive) {
   try {
-    statSync8(join35(directory, `${generation}.released`));
+    statSync8(join36(directory, `${generation}.released`));
     return false;
   } catch {
   }
   const owner = readOwner(directory, generation);
   if (!owner) {
     try {
-      return now - statSync8(join35(directory, `${generation}.json`)).mtimeMs < UNWRITTEN_GRACE_MS;
+      return now - statSync8(join36(directory, `${generation}.json`)).mtimeMs < UNWRITTEN_GRACE_MS;
     } catch {
       return false;
     }
@@ -67249,24 +67734,24 @@ var init_install_lock = __esm({
 // src/lib/install-kind.ts
 import { readFileSync as readFileSync9, realpathSync as realpathSync2 } from "fs";
 import { homedir as homedir6 } from "os";
-import { join as join36, resolve as resolve18 } from "path";
+import { join as join37, resolve as resolve18 } from "path";
 function bunGlobalModules(env = process.env, home = homedir6()) {
-  const globalDir = env.BUN_INSTALL_GLOBAL_DIR || join36(env.BUN_INSTALL || join36(home, ".bun"), "install", "global");
-  return join36(globalDir, "node_modules");
+  const globalDir = env.BUN_INSTALL_GLOBAL_DIR || join37(env.BUN_INSTALL || join37(home, ".bun"), "install", "global");
+  return join37(globalDir, "node_modules");
 }
 async function verifyInstallKind(packageDir, roots) {
   const actual = realpathOrNull(packageDir);
   if (!actual) return null;
-  if (realpathOrNull(join36(roots.bun(), CLI_PACKAGE)) === actual) return "bun-global";
+  if (realpathOrNull(join37(roots.bun(), CLI_PACKAGE)) === actual) return "bun-global";
   const npmRoot = await roots.npm();
-  if (npmRoot && realpathOrNull(join36(npmRoot, CLI_PACKAGE)) === actual) return "npm-global";
+  if (npmRoot && realpathOrNull(join37(npmRoot, CLI_PACKAGE)) === actual) return "npm-global";
   return null;
 }
 function recordInstallKind(root, packageDir, version, kind) {
   const actual = realpathOrNull(packageDir);
   if (!actual) return;
   try {
-    writeFileAtomic2(join36(root, "install.json"), `${JSON.stringify({ packageDir: actual, version, kind })}
+    writeFileAtomic2(join37(root, "install.json"), `${JSON.stringify({ packageDir: actual, version, kind })}
 `);
   } catch {
   }
@@ -67356,7 +67841,7 @@ var init_tarball = __esm({
 });
 
 // src/lib/provenance.ts
-import { createHash as createHash10, createPublicKey, verify as verifySignature2 } from "crypto";
+import { createHash as createHash11, createPublicKey, verify as verifySignature2 } from "crypto";
 function derUtf8(value4) {
   const bytes = Buffer.from(value4);
   if (bytes[0] !== 12 || bytes.length < 2) return null;
@@ -67486,7 +67971,7 @@ function isRegistryTarball(resolved, name) {
   return url.origin === REGISTRY && url.search === "" && url.hash === "" && url.pathname.startsWith(`/${name}/-/`) && url.pathname.endsWith(".tgz") && !url.pathname.slice(name.length + 4).includes("/");
 }
 function sha512Base64(data) {
-  return createHash10("sha512").update(data).digest("base64");
+  return createHash11("sha512").update(data).digest("base64");
 }
 async function releaseShrinkwrap(registry, cli) {
   const id = `${cli.name}@${cli.version}`;
@@ -67646,7 +68131,7 @@ var init_provenance = __esm({
 import { spawn as spawn9 } from "child_process";
 import { appendFileSync as appendFileSync2, existsSync as existsSync8, mkdirSync as mkdirSync8, readdirSync as readdirSync6, readFileSync as readFileSync10, renameSync as renameSync4, rmSync as rmSync3, statSync as statSync10, truncateSync } from "fs";
 import { homedir as homedir7 } from "os";
-import { dirname as dirname22, isAbsolute as isAbsolute5, join as join37, relative, resolve as resolve19, sep as sep8 } from "path";
+import { dirname as dirname22, isAbsolute as isAbsolute5, join as join38, relative, resolve as resolve19, sep as sep8 } from "path";
 function readGlobalConfig() {
   try {
     return JSON.parse(readFileSync10(CONFIG_FILE, "utf8"));
@@ -67672,7 +68157,7 @@ function readJson3(file) {
   }
 }
 function readState2(root) {
-  const value4 = readJson3(join37(root, "auto-update.json"));
+  const value4 = readJson3(join38(root, "auto-update.json"));
   if (!value4 || typeof value4 !== "object") return {};
   const state2 = {};
   if ("pending" in value4 && isVersion(value4.pending)) state2.pending = value4.pending;
@@ -67685,15 +68170,15 @@ function readState2(root) {
   return state2;
 }
 function writeState(root, state2) {
-  writeFileAtomic2(join37(root, "auto-update.json"), `${JSON.stringify(state2)}
+  writeFileAtomic2(join38(root, "auto-update.json"), `${JSON.stringify(state2)}
 `);
 }
 function readNextCheck(root) {
-  const value4 = readJson3(join37(root, "next-check.json"));
+  const value4 = readJson3(join38(root, "next-check.json"));
   return value4 && typeof value4 === "object" && "at" in value4 && typeof value4.at === "number" ? value4.at : 0;
 }
 function writeNextCheck(root, at) {
-  writeFileAtomic2(join37(root, "next-check.json"), `${JSON.stringify({ at })}
+  writeFileAtomic2(join38(root, "next-check.json"), `${JSON.stringify({ at })}
 `);
 }
 function courierRunning(deps, version) {
@@ -67719,7 +68204,7 @@ async function prepareVersion(deps, version, from6) {
   }
   if (!shrinkwrap) throw new UpdateStop({ status: "refused", reason: "TARGET_TOO_OLD", from: from6, to: version, detail: "the release has no npm-shrinkwrap.json" });
   mkdirSync8(deps.root, { recursive: true, mode: 448 });
-  const staging = join37(deps.root, `.staging-${version}-${process.pid}-${Math.random().toString(36).slice(2)}`);
+  const staging = join38(deps.root, `.staging-${version}-${process.pid}-${Math.random().toString(36).slice(2)}`);
   const failed = (reason, detail) => new UpdateStop({ status: "failed-rolled-back", reason, from: from6, to: version, current: from6, ...detail ? { detail } : {} });
   const npmStep = async (step) => {
     try {
@@ -67732,7 +68217,7 @@ async function prepareVersion(deps, version, from6) {
   try {
     mkdirSync8(staging, { mode: 448 });
     await npmStep(() => deps.resolve(staging, version));
-    const lockfile = readJson3(join37(staging, "package-lock.json"));
+    const lockfile = readJson3(join38(staging, "package-lock.json"));
     let unattested;
     try {
       const locked = lockedPackages(lockfile);
@@ -67745,14 +68230,14 @@ async function prepareVersion(deps, version, from6) {
     await npmStep(() => deps.install(staging));
     const mismatch = installedTreeMismatch(staging, lockfile);
     if (mismatch) throw failed("INSTALL_FAILED", mismatch);
-    const packageDir = join37(staging, "node_modules", "@tinycloud", "cli");
-    if (!existsSync8(join37(packageDir, "dist", "launcher.js"))) throw new UpdateStop({ status: "refused", reason: "TARGET_TOO_OLD", from: from6, to: version });
-    const smoke = await deps.run(join37(packageDir, "bin", "tinycloud"), ["--version"]);
+    const packageDir = join38(staging, "node_modules", "@tinycloud", "cli");
+    if (!existsSync8(join38(packageDir, "dist", "launcher.js"))) throw new UpdateStop({ status: "refused", reason: "TARGET_TOO_OLD", from: from6, to: version });
+    const smoke = await deps.run(join38(packageDir, "bin", "tinycloud"), ["--version"]);
     if (smoke.code !== 0 || smoke.stdout.trim() !== version) throw failed("SMOKE_FAILED", `staged --version printed ${JSON.stringify(smoke.stdout.trim())}`);
-    const courier = await deps.run(join37(packageDir, "bin", "tinycloud"), ["courier", "--version"]);
+    const courier = await deps.run(join38(packageDir, "bin", "tinycloud"), ["courier", "--version"]);
     if (courier.code !== 0) throw failed("SMOKE_FAILED", `staged courier --version exited ${courier.code}`);
     markVerified(staging, version, manifest.dist.integrity);
-    const final = join37(deps.root, version);
+    const final = join38(deps.root, version);
     if (!holdsLock(deps)) throw new UpdateStop({ status: "refused", reason: "LOCKED", from: from6, to: version });
     if (existsSync8(final)) discard(deps.root, final);
     renameSync4(staging, final);
@@ -67763,7 +68248,7 @@ async function prepareVersion(deps, version, from6) {
 }
 function installedTreeMismatch(directory, lockfile) {
   const locked = lockfile?.packages ?? {};
-  const hidden = readJson3(join37(directory, "node_modules", ".package-lock.json"));
+  const hidden = readJson3(join38(directory, "node_modules", ".package-lock.json"));
   const installed = hidden && typeof hidden === "object" && "packages" in hidden && hidden.packages && typeof hidden.packages === "object" ? Object.keys(hidden.packages) : null;
   if (!installed) return "npm left no record of the install";
   const extra = installed.filter((path) => !(path in locked) || locked[path]?.dev === true);
@@ -67771,7 +68256,7 @@ function installedTreeMismatch(directory, lockfile) {
   for (const [path, entry] of Object.entries(locked)) {
     if (path === "" || entry.dev === true || entry.inBundle === true) continue;
     const name = typeof entry.name === "string" ? entry.name : path.slice(path.lastIndexOf("node_modules/") + "node_modules/".length);
-    const manifest = readJson3(join37(directory, path, "package.json"));
+    const manifest = readJson3(join38(directory, path, "package.json"));
     if (manifest === void 0 && entry.optional === true && !installed.includes(path)) continue;
     const got = manifest && typeof manifest === "object" && "name" in manifest && "version" in manifest ? `${String(manifest.name)}@${String(manifest.version)}` : "nothing";
     if (got !== `${name}@${String(entry.version)}`) return `${path} holds ${got}, not the verified ${name}@${String(entry.version)}`;
@@ -67779,7 +68264,7 @@ function installedTreeMismatch(directory, lockfile) {
   return null;
 }
 function discard(root, directory) {
-  const trash = join37(root, `.trash-${process.pid}-${Math.random().toString(36).slice(2)}`);
+  const trash = join38(root, `.trash-${process.pid}-${Math.random().toString(36).slice(2)}`);
   renameSync4(directory, trash);
   rmSync3(trash, { recursive: true, force: true });
 }
@@ -67815,7 +68300,7 @@ function prune(deps) {
   const keep = /* @__PURE__ */ new Set([deps.base.version, current(deps), pointer?.version, pointer?.previous, readState2(deps.root).pending]);
   for (const lease of liveLeases(deps.root, deps.alive ?? processAlive)) keep.add(lease.version);
   for (const version of installedVersions(deps.root)) {
-    if (!keep.has(version)) discard(deps.root, join37(deps.root, version));
+    if (!keep.has(version)) discard(deps.root, join38(deps.root, version));
   }
   let entries = [];
   try {
@@ -67823,7 +68308,7 @@ function prune(deps) {
   } catch {
   }
   for (const leftover of entries) {
-    if (leftover.startsWith(".staging-") || leftover.startsWith(".trash-")) rmSync3(join37(deps.root, leftover), { recursive: true, force: true });
+    if (leftover.startsWith(".staging-") || leftover.startsWith(".trash-")) rmSync3(join38(deps.root, leftover), { recursive: true, force: true });
   }
 }
 async function withLock(deps, locked, busy) {
@@ -67892,7 +68377,7 @@ async function manualLocked(deps, options, from6, attempt) {
   const result = await switchTo(deps, target, { auto: false, pinned: options.to !== void 0 });
   if (result.status === "ok") {
     writeState(deps.root, {});
-    rmSync3(join37(deps.root, LAST_SWITCH_FILE), { force: true });
+    rmSync3(join38(deps.root, LAST_SWITCH_FILE), { force: true });
     prune(deps);
     return unattested.length > 0 ? { ...result, unattested } : result;
   }
@@ -67947,20 +68432,20 @@ function switchedLine(from6, to, down) {
 }
 function takeAutoUpdateNotices(root, running, autoUpdating, configPath = CONFIG_FILE, home = homedir7()) {
   const lines = [];
-  if (autoUpdating && !existsSync8(join37(root, FIRST_RUN_FILE))) {
-    writeFileAtomic2(join37(root, FIRST_RUN_FILE), `${JSON.stringify({ shown: running })}
+  if (autoUpdating && !existsSync8(join38(root, FIRST_RUN_FILE))) {
+    writeFileAtomic2(join38(root, FIRST_RUN_FILE), `${JSON.stringify({ shown: running })}
 `);
     lines.push(...firstRunNotice(root, configPath, home));
   }
-  const last = readJson3(join37(root, LAST_SWITCH_FILE));
+  const last = readJson3(join38(root, LAST_SWITCH_FILE));
   if (last && typeof last === "object" && "to" in last && last.to === running && "from" in last && isVersion(last.from)) {
-    rmSync3(join37(root, LAST_SWITCH_FILE), { force: true });
+    rmSync3(join38(root, LAST_SWITCH_FILE), { force: true });
     lines.push(switchedLine(last.from, running, "down" in last && last.down === true));
   }
   return lines;
 }
 function appendUpdateLog(root, line, now = /* @__PURE__ */ new Date()) {
-  const file = join37(root, "auto-update.log");
+  const file = join38(root, "auto-update.log");
   try {
     mkdirSync8(root, { recursive: true, mode: 448 });
     if (existsSync8(file) && statSync10(file).size > 256 * 1024) truncateSync(file, 0);
@@ -68004,7 +68489,7 @@ function systemGlobalRoots(env = process.env) {
 }
 function defaultUpdater(install, log, fetchedTags) {
   const { root, ...base6 } = install;
-  const deps = productionDeps(root, base6, npmRegistry(), sigstoreVerifier(join37(root, ".tuf")), log, fetchedTags);
+  const deps = productionDeps(root, base6, npmRegistry(), sigstoreVerifier(join38(root, ".tuf")), log, fetchedTags);
   return process.versions.bun !== void 0 ? { ...deps, bunVersion: process.versions.bun } : deps;
 }
 function stringEntries(value4) {
@@ -68033,7 +68518,7 @@ function productionDeps(root, base6, registry, verifyBundle, log, fetchedTags) {
     },
     verifyBundle,
     async resolve(directory, version) {
-      writeFileAtomic2(join37(directory, "package.json"), `${JSON.stringify({ private: true, dependencies: { [CLI_PACKAGE]: version } })}
+      writeFileAtomic2(join38(directory, "package.json"), `${JSON.stringify({ private: true, dependencies: { [CLI_PACKAGE]: version } })}
 `);
       const result = await runNpm([
         "install",
@@ -68094,7 +68579,7 @@ __export(upgrade_exports, {
   resultLines: () => resultLines
 });
 import { homedir as homedir8 } from "os";
-import { join as join38 } from "path";
+import { join as join39 } from "path";
 import { createInterface as createInterface8 } from "readline/promises";
 import { CLI_NAME as CLI_NAME40 } from "@tinycloud/operations/cli-name";
 function manualCommand(kind, version) {
@@ -68203,7 +68688,7 @@ function registerUpgradeCommand(program) {
       const target = options.to ?? (await deps.registry.distTags().catch(() => ({})))[channel] ?? channel;
       extra.manualCommand = manualCommand(guessedKind, target);
     }
-    if (result.status === "failed-not-rolled-back") extra.recoveryCommand = `rm "${join38(base6.root, "current.json")}"`;
+    if (result.status === "failed-not-rolled-back") extra.recoveryCommand = `rm "${join39(base6.root, "current.json")}"`;
     if (json) {
       outputJson({ ...result, ...extra });
     } else {
@@ -69445,7 +69930,7 @@ __export(courier_exports, {
 });
 import { existsSync as existsSync10, lstatSync as lstatSync7 } from "fs";
 import { homedir as homedir9 } from "os";
-import { join as join39, resolve as resolve21 } from "path";
+import { join as join40, resolve as resolve21 } from "path";
 function resolveCourierHomeDir(courierHome, env = process.env) {
   if (courierHome !== void 0) {
     const trimmed = assertCleanValue(courierHome, "--courier-home").trim();
@@ -69456,11 +69941,11 @@ function resolveCourierHomeDir(courierHome, env = process.env) {
     return resolve21(assertCleanValue(fromEnv, "COURIER_HOME"));
   }
   const home = env.HOME?.trim() || homedir9();
-  return home ? resolve21(join39(home, ".courier")) : null;
+  return home ? resolve21(join40(home, ".courier")) : null;
 }
 function defaultCourierConfigured(courierHome) {
   try {
-    const profileFile = join39(courierHome, "profile.json");
+    const profileFile = join40(courierHome, "profile.json");
     if (!existsSync10(profileFile)) return false;
     const info = lstatSync7(profileFile);
     return !info.isSymbolicLink() && info.isFile();
@@ -69528,7 +70013,7 @@ __export(feed_exports2, {
   createEphemeralFeedHandoffDb: () => createEphemeralFeedHandoffDb,
   createFeedWatchSource: () => createFeedWatchSource
 });
-import { join as join40 } from "path";
+import { join as join41 } from "path";
 import {
   feedResourceNames as feedResourceNames3,
   listenFeedResponses as listenFeedResponses2,
@@ -69613,7 +70098,7 @@ function createFeedWatchSource(options) {
     },
     async start(ctx) {
       const agent = options.agent.trim();
-      const legacyPath = options.legacyLedgerPath ?? join40(options.profileDir, `feed-${agent}.sqlite`);
+      const legacyPath = options.legacyLedgerPath ?? join41(options.profileDir, `feed-${agent}.sqlite`);
       const importOutcome = await importLegacyFeedLedger({
         ledger: options.ledger,
         legacyPath,
@@ -69701,7 +70186,7 @@ var watch_exports = {};
 __export(watch_exports, {
   registerWatchCommand: () => registerWatchCommand
 });
-import { dirname as dirname24, join as join41, resolve as resolve22 } from "path";
+import { dirname as dirname24, join as join42, resolve as resolve22 } from "path";
 import { CLI_NAME as CLI_NAME43 } from "@tinycloud/operations/cli-name";
 function registerWatchCommand(program) {
   program.command("watch").description("Watch feed responses, Courier metadata events, and credential expiry on a unified stream").addHelpText("after", `
@@ -69809,13 +70294,13 @@ an installed feed watch service for the same agent should be uninstalled to avoi
         "--recipient"
       );
       const handoffPath = resolve22(
-        options.handoff ?? join41(profileDir, `watch-${sanitizeWatchFilenameToken2(recipient)}.sqlite`)
+        options.handoff ?? join42(profileDir, `watch-${sanitizeWatchFilenameToken2(recipient)}.sqlite`)
       );
       const resolvedCourierHome = options.courierHome !== void 0 ? resolveCourierHomeDir2(String(options.courierHome)) : void 0;
       if (serviceAction !== void 0) {
         clearInterval(alive);
         const serviceName = options.serviceName !== void 0 ? validateServiceName2(String(options.serviceName)) : defaultWatchServiceName2(resolvedProfile.profile, options.recipient ? recipient : void 0);
-        const logFile = join41(profileDir, `watch-${serviceName}.log`);
+        const logFile = join42(profileDir, `watch-${serviceName}.log`);
         const deliveryMode = webhook !== void 0 ? "webhook" : runner !== void 0 ? "runner" : void 0;
         if (serviceAction === "install") {
           if (!await ProfileManager.profileExists(resolvedProfile.profile)) {

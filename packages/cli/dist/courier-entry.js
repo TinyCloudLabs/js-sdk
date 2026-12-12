@@ -8680,12 +8680,14 @@ __export(links_exports, {
   approvalSessionProof: () => approvalSessionProof,
   assertDidKeySignature: () => assertDidKeySignature,
   buildFullLink: () => buildFullLink,
+  buildRegistryPublishApprovalSpec: () => buildRegistryPublishApprovalSpec,
   buildShareInvitationApprovalSpec: () => buildShareInvitationApprovalSpec,
   buildShortLink: () => buildShortLink,
   checkApprovalResultBinding: () => checkApprovalResultBinding,
   checkLinkBody: () => checkLinkBody,
   checkLinkHeaderLife: () => checkLinkHeaderLife,
   checkLinkRecord: () => checkLinkRecord,
+  checkRegistryPublishResultBinding: () => checkRegistryPublishResultBinding,
   collectApprovalResult: () => collectApprovalResult,
   createApprovalRequest: () => createApprovalRequest,
   createLink: () => createLink,
@@ -9233,6 +9235,33 @@ function parseApprovalRenewal(value2) {
   if (!parsed.success) throw new LinkError("body_validation_failed", "invalid approval renewal");
   return parsed.data;
 }
+function buildRegistryPublishApprovalSpec(input) {
+  const lifetime = input.grantLifetimeSeconds ?? DEFAULT_REGISTRY_PUBLISH_LIFETIME_SECONDS;
+  if (!Number.isSafeInteger(lifetime) || lifetime <= 0 || lifetime > DAY_SECONDS) {
+    throw new LinkError("body_validation_failed", "approval must expire within 24 hours");
+  }
+  const parsedPayload = registryPublishPayload.safeParse(input.payload);
+  if (!parsedPayload.success) {
+    throw new LinkError("body_validation_failed", "invalid registry publish payload");
+  }
+  return {
+    issuer: input.requesterDid ?? input.targetDid,
+    ...input.requesterDid === void 0 ? null : { requesterDid: input.requesterDid },
+    requestVersion: 1,
+    targetDid: input.targetDid,
+    targetPublicJwk: input.targetPublicJwk,
+    nodeOrigin: input.nodeOrigin,
+    permissions: [],
+    ...input.reason === void 0 ? null : { reason: input.reason },
+    grantLifetimeSeconds: lifetime,
+    suggestedLifetimeSeconds: lifetime,
+    context: {
+      kind: "registry-publish",
+      version: 1,
+      payload: parsedPayload.data
+    }
+  };
+}
 function buildShareInvitationApprovalSpec(input) {
   const { context } = input;
   const lifetime = Math.floor((Date.parse(context.acceptanceExpiresAt) - input.now) / 1e3);
@@ -9750,7 +9779,30 @@ function checkApprovalResultBinding(opened, expected) {
   if (Date.parse(delegationExpiresAt) <= (expected.now ?? Date.now()) && !(expected.allowExpiredRenewal && renewal)) throw invalidResult("The approved delegation has already expired.");
   return { ownerDid, delegationExpiresAt, delegation, ...expected.request.renewal ? { renewalChoice: opened.renewalChoice, ...renewal ? { renewal } : {} } : {} };
 }
-var SHA256_CODE, ENVELOPE_AAD_LABEL, SEALED_BLOB_VERSION, AAD, KEY_LENGTH, NONCE_LENGTH, TAG_LENGTH, HEADER_LENGTH, LINK_TYPES, MAX_LINK_BODY_BYTES, MAX_LINK_REQUEST_BYTES, LINK_TYPE_SPECS, LINK_HEADER_DOMAIN, LINK_DELETE_DOMAIN, LINK_WINDOW_SECONDS, LINK_MIN_LIFE_SECONDS, LINK_MIN_BODY_BYTES, LINK_SEAL_OVERHEAD_BYTES, LINK_MAX_RECORD_HEADER_BYTES, DEFAULT_LINKS_API_ORIGIN, FULL_LINK_PATH, LINK_ID_PATTERN, LinkError, ED25519_MULTICODEC_PREFIX, PUBLIC_KEY_LENGTH, ExtendedPoint, GROUP_ORDER, FIELD_PRIME, DID_KEY_PATTERN, SERVICE_ISSUER_PATTERN, AUDIENCE_PATTERN, TIMESTAMP_PATTERN, NONCE_PATTERN, CID_PATTERN, HEADER_KEYS, DELETE_KEYS, ed25519DidKey, linkTypeSchema, linkHeaderV1Schema, linkSignatureV1Schema, linkDeleteRequestV1Schema, LINK_FRAGMENT_VERSION, SHORT_PATH, SHORT_FRAGMENT, FULL_FRAGMENT, REMOVED_FRAGMENT, MAX_FULL_RECORD_JSON_BYTES, jsonObject, MAX_APPROVAL_LEASE_SECONDS, positiveSeconds, timestamp, did, approvalRenewalRequestSchema, approvalRenewalSchema, bytes32, ed25519Jwk, p256Jwk, origin, permission, isoUtc, invitationContext, requestSchema, DAY_SECONDS, DEFAULT_TIMEOUT_MS, MAX_JSON_RESPONSE_BYTES, AUDIENCE_ORIGIN, createdSchema, errorBodySchema, KEY_PARAMETER, DEFAULT_SHARE_ORIGINS, APPROVAL_RESULT_CLIENT_ID, APPROVAL_POLL_INTERVAL_MS, REQUEST_TIMEOUT_MS, MIN_REQUEST_TIMEOUT_MS, RESULT_REF_PATTERN, RELAY_INFO, ApprovalClientError, defaultSleep;
+function checkRegistryPublishResultBinding(opened, expected) {
+  const allowed2 = /* @__PURE__ */ new Set(["resultVersion", "kind", "requestId", "requestDigest", "requesterDid", "targetDid", "ownerDid", "signature"]);
+  if (Object.keys(opened).some((key) => !allowed2.has(key))) {
+    throw invalidResult("The encrypted result contains unknown fields.");
+  }
+  const { ownerDid, signature } = opened;
+  const ownerMatches = typeof ownerDid === "string" && ownerDid.toLowerCase() === expected.subject.toLowerCase();
+  const signatureValid = typeof signature === "string" && EVM_SIGNATURE_PATTERN.test(signature);
+  const differing = [
+    ["resultVersion", opened.resultVersion === 1],
+    ["kind", opened.kind === "registry-publish"],
+    ["requestId", opened.requestId === expected.requestId],
+    ["requestDigest", opened.requestDigest === expected.bodyCid],
+    ["requesterDid", opened.requesterDid === expected.request.issuer],
+    ["targetDid", opened.targetDid === expected.request.targetDid],
+    ["ownerDid", ownerMatches],
+    ["signature", signatureValid]
+  ].filter(([, matches2]) => !matches2).map(([field]) => field);
+  if (differing.length > 0) {
+    throw invalidResult(`The encrypted result does not match this request (${differing.join(", ")}).`);
+  }
+  return { ownerDid, signature };
+}
+var SHA256_CODE, ENVELOPE_AAD_LABEL, SEALED_BLOB_VERSION, AAD, KEY_LENGTH, NONCE_LENGTH, TAG_LENGTH, HEADER_LENGTH, LINK_TYPES, MAX_LINK_BODY_BYTES, MAX_LINK_REQUEST_BYTES, LINK_TYPE_SPECS, LINK_HEADER_DOMAIN, LINK_DELETE_DOMAIN, LINK_WINDOW_SECONDS, LINK_MIN_LIFE_SECONDS, LINK_MIN_BODY_BYTES, LINK_SEAL_OVERHEAD_BYTES, LINK_MAX_RECORD_HEADER_BYTES, DEFAULT_LINKS_API_ORIGIN, FULL_LINK_PATH, LINK_ID_PATTERN, LinkError, ED25519_MULTICODEC_PREFIX, PUBLIC_KEY_LENGTH, ExtendedPoint, GROUP_ORDER, FIELD_PRIME, DID_KEY_PATTERN, SERVICE_ISSUER_PATTERN, AUDIENCE_PATTERN, TIMESTAMP_PATTERN, NONCE_PATTERN, CID_PATTERN, HEADER_KEYS, DELETE_KEYS, ed25519DidKey, linkTypeSchema, linkHeaderV1Schema, linkSignatureV1Schema, linkDeleteRequestV1Schema, LINK_FRAGMENT_VERSION, SHORT_PATH, SHORT_FRAGMENT, FULL_FRAGMENT, REMOVED_FRAGMENT, MAX_FULL_RECORD_JSON_BYTES, jsonObject, MAX_APPROVAL_LEASE_SECONDS, positiveSeconds, timestamp, did, approvalRenewalRequestSchema, approvalRenewalSchema, bytes32, ed25519Jwk, p256Jwk, origin, permission, isoUtc, invitationContext, registryPublishNode, registryPublishSpaceNode, registryPublishSpace, registryPublishPayload, registryPublishContext, approvalContext, requestSchema, DAY_SECONDS, DEFAULT_REGISTRY_PUBLISH_LIFETIME_SECONDS, DEFAULT_TIMEOUT_MS, MAX_JSON_RESPONSE_BYTES, AUDIENCE_ORIGIN, createdSchema, errorBodySchema, KEY_PARAMETER, DEFAULT_SHARE_ORIGINS, APPROVAL_RESULT_CLIENT_ID, APPROVAL_POLL_INTERVAL_MS, REQUEST_TIMEOUT_MS, MIN_REQUEST_TIMEOUT_MS, RESULT_REF_PATTERN, RELAY_INFO, ApprovalClientError, defaultSleep, EVM_SIGNATURE_PATTERN;
 var init_links = __esm({
   "../share-envelope/dist/links.js"() {
     "use strict";
@@ -9933,6 +9985,33 @@ var init_links = __esm({
       acceptanceExpiresAt: isoUtc,
       accessExpiresAt: isoUtc
     }).strict();
+    registryPublishNode = external_exports.object({
+      did: external_exports.string().min(1).max(256),
+      url: origin
+    }).strict();
+    registryPublishSpaceNode = external_exports.object({
+      did: external_exports.string().min(1).max(256),
+      mode: external_exports.enum(["read-write", "read-only"])
+    }).strict();
+    registryPublishSpace = external_exports.object({
+      space: external_exports.string().min(1).max(256),
+      nodes: external_exports.array(registryPublishSpaceNode).min(1).max(16)
+    }).strict();
+    registryPublishPayload = external_exports.object({
+      version: external_exports.literal(2),
+      subject: external_exports.string().regex(/^did:pkh:eip155:[1-9]\d*:0x[0-9a-fA-F]{40}$/),
+      nodes: external_exports.array(registryPublishNode).max(32),
+      spaces: external_exports.array(registryPublishSpace).max(64),
+      encryptionNode: external_exports.string().min(1).max(256).nullable(),
+      updated_at: external_exports.string().min(1).max(64),
+      sequence: external_exports.number().int().nonnegative()
+    }).strict();
+    registryPublishContext = external_exports.object({
+      kind: external_exports.literal("registry-publish"),
+      version: external_exports.literal(1),
+      payload: registryPublishPayload
+    }).strict();
+    approvalContext = external_exports.discriminatedUnion("kind", [invitationContext, registryPublishContext]);
     requestSchema = external_exports.object({
       issuer: external_exports.string(),
       requestVersion: external_exports.literal(1),
@@ -9944,7 +10023,7 @@ var init_links = __esm({
       reason: external_exports.string().optional(),
       grantLifetimeSeconds: external_exports.number().int().positive(),
       resultEncryptionPublicJwk: p256Jwk,
-      context: invitationContext.optional(),
+      context: approvalContext.optional(),
       /** D11: absence means task; keep absent bytes unchanged for signed request compatibility. */
       purpose: external_exports.enum(["task", "standing"]).optional(),
       renewal: approvalRenewalRequestSchema.optional(),
@@ -9955,6 +10034,7 @@ var init_links = __esm({
       suggestedLifetimeSeconds: external_exports.number().int().positive().optional()
     }).strict().refine((request) => request.suggestedLifetimeSeconds === void 0 || request.suggestedLifetimeSeconds <= request.grantLifetimeSeconds).refine((request) => request.context === void 0 ? request.permissions.length > 0 : request.permissions.length === 0);
     DAY_SECONDS = 86400;
+    DEFAULT_REGISTRY_PUBLISH_LIFETIME_SECONDS = 600;
     DEFAULT_TIMEOUT_MS = 1e4;
     MAX_JSON_RESPONSE_BYTES = 4096;
     AUDIENCE_ORIGIN = /^https:\/\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$/;
@@ -9980,6 +10060,7 @@ var init_links = __esm({
       }
     };
     defaultSleep = (ms2) => new Promise((resolve) => setTimeout(resolve, ms2));
+    EVM_SIGNATURE_PATTERN = /^0x[0-9a-fA-F]{130}$/;
   }
 });
 

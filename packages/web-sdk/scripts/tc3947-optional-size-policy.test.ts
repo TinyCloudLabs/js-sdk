@@ -8,6 +8,10 @@ const optional = structuredClone(optionalLedger) as OptionalLedger;
 optional.entries = optional.entries.filter((entry) => entry.pr !== "#1161" && entry.pr !== "#1180" && entry.pr !== "#1190" && entry.pr !== "#1319");
 
 const validate = (value: OptionalLedger) => validateOptionalLedger(value, true, true, true, true, true, true, true, true, true, true, true, true, true, root.tc2481OfflineReplicaTransport, root.tc2931BootstrapScope, root.tc3947ReplicaRevokeRoot);
+// The later TC-4650 admission is removed too: its paired root row and optional record restore the TC-3947 caps.
+const tc3947Root = { ...root, tc4650BootstrapSpacesKvWorker: undefined };
+delete optional.tc4650;
+optional.allowance = { ...approvedTc3947Optional.firstImport.ceiling, ...approvedTc3947Optional.activation.ceiling };
 
 test("TC-3947 optional admission keeps exact accounting and the mandatory direct gate", () => {
   validate(optional);
@@ -22,13 +26,13 @@ test("TC-3947 optional admission keeps exact accounting and the mandatory direct
     expect(row.firstImport.ceiling[format]).toBeGreaterThanOrEqual(row.canonicalCI.after[format]);
   }
   expect(row.firstImport.ceiling["replica.cjs"]).toBe(row.canonicalCI.after["replica.cjs"]);
-  const readings = evaluateOptionalBudget(optional, root, row.canonicalCI.after);
+  const readings = evaluateOptionalBudget(optional, tc3947Root, row.canonicalCI.after);
   expect(readings.every((reading) => !reading.exceeded)).toBe(true);
   const cjs = readings.find((reading) => reading.format === "replica.cjs")!;
   expect(cjs.raw - cjs.effective).toBe(4);
   for (const format of ["replica.mjs", "replica.cjs"] as const) {
     const extraByte = { ...row.canonicalCI.after, [format]: optional.allowance[format] + 1 };
-    expect(evaluateOptionalBudget(optional, root, extraByte).find((reading) => reading.format === format)?.exceeded).toBe(true);
+    expect(evaluateOptionalBudget(optional, tc3947Root, extraByte).find((reading) => reading.format === format)?.exceeded).toBe(true);
   }
   validateOptionalEntryTransition(optional.entries.slice(0, -1), optional.entries, row.canonicalCI.delta, "#1138");
   expect(optionalSourcePins(optional)).toContainEqual({ row: "tc3947", pin: row.sourceCommits[0] });

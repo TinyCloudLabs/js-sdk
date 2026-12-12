@@ -40,7 +40,8 @@ import { join, resolve } from "node:path";
 // TC-3443: canonical run 45067208416 measures 780,957 B (+54); the ledger's tc3443SessionRetireRoot row records it as worker; no headroom. Details: TC-3443
 // TC-3947: canonical run 45102787771 measures 781,191 B (+234); the ledger's tc3947ReplicaRevokeRoot row records it as worker; no headroom. Details: TC-3947
 // TC-3522: canonical SQLite/Postgres run 45209040504 measures 781,337 B (+146); no headroom.
-export const MAX_WORKER_GZIP_BYTES = 781_337;
+// TC-4650: canonical SQLite/Postgres run 48528537683 measures 781,386 B (+49); no headroom.
+export const MAX_WORKER_GZIP_BYTES = 781_386;
 // TC-1827 follow-up: `replica.worker.js` (the @tinycloud/replica/browser worker) is unhashed and had no ceiling. It
 // measured 770,093 in GitHub run 39949887460 (head f2e2f9fc, merge base dc615834); requested by Naomi, 2026-10-23; the
 // ledger's tc1827ReplicaWorkerRatchet row records it. Zero additional headroom.

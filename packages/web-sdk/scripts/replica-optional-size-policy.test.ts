@@ -11,6 +11,7 @@ import { evaluateOptionalBudget, validateTc2481WebOptionalTransition } from "./r
 import type { Ledger } from "./replica-size-policy";
 
 const finalShipped = JSON.parse(readFileSync(resolve(import.meta.dir, "replica-optional-size-ledger.json"), "utf8")) as OptionalLedger;
+delete finalShipped.tc4650;
 delete finalShipped.tc3947;
 delete finalShipped.tc2931;
 finalShipped.entries = finalShipped.entries.filter((entry) => entry.pr !== "#945" && entry.pr !== "#1138");
@@ -530,6 +531,7 @@ describe("TC-2481 Web routing exact optional admission", () => {
     delete root.tc3947ReplicaRevokeRoot;
     delete root.tc3522InvocationRefusalKvWorker;
     delete root.tc3522InvocationRefusalReplicaWorker;
+    delete root.tc4650BootstrapSpacesKvWorker;
     delete root.tc2923EncryptionTeeOriginRoot;
     delete root.tc2949PanelChunkRecoveryRoot;
     delete root.tc2970RegistryVerdictCacheRoot;
@@ -749,6 +751,7 @@ describe("TC-2481 final3e0 optional accounting admission", () => {
     delete root.tc3947ReplicaRevokeRoot;
     delete root.tc3522InvocationRefusalKvWorker;
     delete root.tc3522InvocationRefusalReplicaWorker;
+    delete root.tc4650BootstrapSpacesKvWorker;
     delete root.tc2923EncryptionTeeOriginRoot;
     delete root.tc2949PanelChunkRecoveryRoot;
     delete root.tc2970RegistryVerdictCacheRoot;

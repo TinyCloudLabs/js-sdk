@@ -70,6 +70,9 @@ export const SECRETS_SPACE = "secrets";
 export const BOOTSTRAP_DEFAULT_SPACE = "default";
 export const BOOTSTRAP_PUBLIC_SPACE = "public";
 export const AGENTS_SPACE = "agents";
+export const CREDENTIALS_SPACE = "credentials";
+export const FILES_FOR_YOU_SPACE = "files-for-you";
+export const MESSAGES_SPACE = "messages";
 export const BOOTSTRAP_ENCRYPTION_NETWORK_NAME = "default";
 export const BOOTSTRAP_ENCRYPTION_NETWORK_RESOURCE_TEMPLATE =
   `urn:tinycloud:encryption:{ownerDid}:${BOOTSTRAP_ENCRYPTION_NETWORK_NAME}` as const;
@@ -87,6 +90,9 @@ export const BOOTSTRAP_SPACE_NAMES = [
   SECRETS_SPACE,
   BOOTSTRAP_PUBLIC_SPACE,
   AGENTS_SPACE,
+  CREDENTIALS_SPACE,
+  FILES_FOR_YOU_SPACE,
+  MESSAGES_SPACE,
   // BIOMETRICS_SPACE is intentionally excluded: it is provisioned only on
   // explicit enrollment, never by ordinary sign-in. Details: TC-4603
 ] as const;
@@ -254,6 +260,69 @@ export const TINYCLOUD_AGENTS_SPACE_MANIFEST: Manifest = {
   ],
 };
 
+export const TINYCLOUD_CREDENTIALS_SPACE_MANIFEST: Manifest = {
+  app_id: "xyz.tinycloud.credentials",
+  name: "TinyCloud Credentials Space",
+  space: CREDENTIALS_SPACE,
+  prefix: "",
+  defaults: false,
+  includePublicSpace: false,
+  permissions: [
+    {
+      service: "tinycloud.kv",
+      space: CREDENTIALS_SPACE,
+      path: "",
+      actions: ["get", "put", "del", "list", "metadata"],
+    },
+    {
+      service: "tinycloud.sql",
+      space: CREDENTIALS_SPACE,
+      path: "",
+      actions: ["read", "write"],
+    },
+  ],
+};
+
+export const TINYCLOUD_FILES_FOR_YOU_SPACE_MANIFEST: Manifest = {
+  app_id: "xyz.tinycloud.files-for-you",
+  name: "TinyCloud Files For You Space",
+  space: FILES_FOR_YOU_SPACE,
+  prefix: "",
+  defaults: false,
+  includePublicSpace: false,
+  permissions: [
+    {
+      service: "tinycloud.kv",
+      space: FILES_FOR_YOU_SPACE,
+      path: "",
+      actions: ["get", "put", "del", "list", "metadata"],
+    },
+  ],
+};
+
+export const TINYCLOUD_MESSAGES_SPACE_MANIFEST: Manifest = {
+  app_id: "xyz.tinycloud.messages",
+  name: "TinyCloud Messages Space",
+  space: MESSAGES_SPACE,
+  prefix: "",
+  defaults: false,
+  includePublicSpace: false,
+  permissions: [
+    {
+      service: "tinycloud.kv",
+      space: MESSAGES_SPACE,
+      path: "",
+      actions: ["get", "put", "del", "list", "metadata"],
+    },
+    {
+      service: "tinycloud.sql",
+      space: MESSAGES_SPACE,
+      path: "",
+      actions: ["read", "write"],
+    },
+  ],
+};
+
 export const BOOTSTRAP_SPACE_MANIFESTS: Readonly<Record<BootstrapSpaceName, Manifest>> = {
   [BOOTSTRAP_DEFAULT_SPACE]: TINYCLOUD_DEFAULT_SPACE_MANIFEST,
   [DEFAULT_MANIFEST_SPACE]: TINYCLOUD_APPLICATIONS_SPACE_MANIFEST,
@@ -261,6 +330,9 @@ export const BOOTSTRAP_SPACE_MANIFESTS: Readonly<Record<BootstrapSpaceName, Mani
   [SECRETS_SPACE]: TINYCLOUD_SECRETS_BOOTSTRAP_MANIFEST,
   [BOOTSTRAP_PUBLIC_SPACE]: TINYCLOUD_PUBLIC_SPACE_MANIFEST,
   [AGENTS_SPACE]: TINYCLOUD_AGENTS_SPACE_MANIFEST,
+  [CREDENTIALS_SPACE]: TINYCLOUD_CREDENTIALS_SPACE_MANIFEST,
+  [FILES_FOR_YOU_SPACE]: TINYCLOUD_FILES_FOR_YOU_SPACE_MANIFEST,
+  [MESSAGES_SPACE]: TINYCLOUD_MESSAGES_SPACE_MANIFEST,
 };
 
 export const BOOTSTRAP_PERSISTED_APPLICATION_MANIFESTS = [
