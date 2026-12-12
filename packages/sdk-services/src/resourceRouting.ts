@@ -113,34 +113,24 @@ export interface RoutingFailure {
   cause?: Error;
   meta?: Record<string, unknown>;
 }
-const ROUTING_FAILURE_CODES: Record<RoutingFailureCode, true> = {
-  NODE_NOT_RESPONDING: true, PARTIAL_NODE_WRITE: true, NODE_IDENTITY_MISMATCH: true, RESOURCE_NOT_ROUTED: true,
-  DECRYPTION_DEPENDENCY_UNAVAILABLE: true,
-  registry_unavailable: true, node_not_found: true, node_registry_entry_exists: true, node_unreachable: true,
+const ROUTING_FAILURE_CODES: Record<RoutingFailureCode, 1> = {
+  NODE_NOT_RESPONDING: 1, PARTIAL_NODE_WRITE: 1, NODE_IDENTITY_MISMATCH: 1, RESOURCE_NOT_ROUTED: 1,
+  DECRYPTION_DEPENDENCY_UNAVAILABLE: 1,
+  registry_unavailable: 1, node_not_found: 1, node_registry_entry_exists: 1, node_unreachable: 1,
 };
-function isRoutingFailureCode(code: string): code is RoutingFailureCode {
-  return Object.prototype.hasOwnProperty.call(ROUTING_FAILURE_CODES, code);
-}
 /** Preserve routing failures through service-specific Result/error adapters. */
 export function routingFailure(error: unknown): RoutingFailure | undefined {
   // Normalize the public error shape without retaining transport constructors
   // in single-host consumers that only import generic service error handling.
-  if (typeof error === "object" && error !== null && "code" in error && "message" in error &&
-    typeof error.code === "string" && typeof error.message === "string" &&
-    isRoutingFailureCode(error.code)) {
-    const candidate = "meta" in error ? error.meta : undefined;
-    let meta = typeof candidate === "object" && candidate !== null && !Array.isArray(candidate)
-      ? candidate as Record<string, unknown> : undefined;
-    if ((error.code === "NODE_NOT_RESPONDING" || error.code === "node_unreachable") && "hosts" in error && Array.isArray(error.hosts)) {
-      meta = { ...meta, hosts: error.hosts };
-    } else if (error.code === "PARTIAL_NODE_WRITE" &&
-        "succeeded" in error && Array.isArray(error.succeeded) &&
-        "failed" in error && Array.isArray(error.failed)) {
-      meta = { ...meta, succeeded: error.succeeded, failed: error.failed };
-    }
-    return { code: error.code, message: error.message, ...(error instanceof Error ? { cause: error } : {}), ...(meta ? { meta } : {}) };
-  }
-  return undefined;
+  const e = error as { code?: unknown; message?: unknown; meta?: unknown; hosts?: unknown; succeeded?: unknown; failed?: unknown } | null;
+  if (typeof e != "object" || !e || typeof e.code != "string" || typeof e.message != "string" ||
+    !Object.prototype.hasOwnProperty.call(ROUTING_FAILURE_CODES, e.code)) return;
+  const code = e.code as RoutingFailureCode;
+  const candidate = e.meta;
+  let meta = typeof candidate == "object" && candidate && !Array.isArray(candidate) ? candidate as Record<string, unknown> : undefined;
+  if ((code == "NODE_NOT_RESPONDING" || code == "node_unreachable") && Array.isArray(e.hosts)) meta = { ...meta, hosts: e.hosts };
+  else if (code == "PARTIAL_NODE_WRITE" && Array.isArray(e.succeeded) && Array.isArray(e.failed)) meta = { ...meta, succeeded: e.succeeded, failed: e.failed };
+  return { code, message: e.message, ...(error instanceof Error ? { cause: error } : {}), ...(meta ? { meta } : {}) };
 }
 
 /**
