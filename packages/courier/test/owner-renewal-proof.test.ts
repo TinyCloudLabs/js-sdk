@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { afterAll, beforeAll, expect, setSystemTime, test } from 'bun:test';
 import { SiweMessage } from 'siwe';
 import { privateKeyToAccount } from 'viem/accounts';
 import { encodeDagCbor } from '../../sdk-core/src/delegations/cacao';
@@ -7,6 +7,10 @@ import fixture from '../../sdk-core/test-fixtures/siwe-cacao/owner-share.json';
 import { verifyOwnerRenewal } from '../src/owner-renewal';
 import type { GrantPayload } from '../src/grant';
 import type { ApprovalRenewal } from '@tinycloud/share-envelope/links';
+
+// The fixture owner grant is signed for 2026-10-13 to 2026-12-12; a lease is only valid inside it, so the clock stays there.
+beforeAll(() => { setSystemTime(new Date('2026-11-01T00:00:00.000Z')); });
+afterAll(() => { setSystemTime(); });
 
 const owner = privateKeyToAccount(`0x${fixture.ownerPrivateKey}`);
 const payload = { delegationHeader: { Authorization: fixture.delegation.authorization }, delegationCid: fixture.delegation.cid,
