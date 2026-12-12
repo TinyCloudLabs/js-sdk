@@ -22,7 +22,19 @@ describe("tinycloud node command tree", () => {
         "service",
         "remote",
         "tray",
+        "add-host",
+        "hosting",
       ]),
+    );
+
+    const addHostCmd = nodeCmd!.commands.find((c) => c.name() === "add-host")!;
+    expect(addHostCmd.options.map((o) => o.long)).toEqual(
+      expect.arrayContaining(["--url", "--space", "--read-only", "--yes"]),
+    );
+
+    const hostingCmd = nodeCmd!.commands.find((c) => c.name() === "hosting")!;
+    expect(hostingCmd.commands.map((c) => c.name())).toEqual(
+      expect.arrayContaining(["allow", "deny", "quota", "list", "evict", "purge", "limit"]),
     );
 
     const serviceCmd = nodeCmd!.commands.find((c) => c.name() === "service")!;
@@ -40,5 +52,13 @@ describe("tinycloud node command tree", () => {
     expect(trayCmd.options.map((o) => o.long)).toEqual(
       expect.arrayContaining(["--once", "--watch", "--interval", "--install-autostart", "--uninstall-autostart"]),
     );
+
+    const topNames = program.commands.map((c) => c.name());
+    expect(topNames).not.toContain("hosted-exit");
+    expect(topNames).not.toContain("migrate");
+    expect(topNames).not.toContain("remove-server");
+    expect(subNames).not.toContain("hosted-exit");
+    expect(subNames).not.toContain("migrate");
+    expect(subNames).not.toContain("remove-server");
   });
 });

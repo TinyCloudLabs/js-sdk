@@ -459,8 +459,8 @@ export class DuckDbService extends BaseService implements IDuckDbService {
     if (response.status === 402) {
       return err(storageRejectionError("duckdb", 402, meta, errorText));
     }
-    if (response.status === 413 && parseStorageRejection(errorText)) {
-      return err(storageRejectionError("duckdb", 413, meta, errorText));
+    if ((response.status === 413 || response.status === 507) && parseStorageRejection(errorText)) {
+      return err(storageRejectionError("duckdb", response.status, meta, errorText));
     }
     const retryError = nodeRetryError("duckdb", `DuckDB ${operation} failed: ${response.status} - ${errorText}`, response, errorText);
     if (retryError) return err(retryError);

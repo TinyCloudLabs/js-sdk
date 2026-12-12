@@ -608,8 +608,8 @@ export class SQLService extends BaseService implements ISQLService {
     if (response.status === 402) {
       return err(storageRejectionError("sql", 402, meta, errorText));
     }
-    if (response.status === 413 && parseStorageRejection(errorText)) {
-      return err(storageRejectionError("sql", 413, meta, errorText));
+    if ((response.status === 413 || response.status === 507) && parseStorageRejection(errorText)) {
+      return err(storageRejectionError("sql", response.status, meta, errorText));
     }
     const retryError = nodeRetryError("sql", `SQL ${operation} failed: ${response.status} - ${errorText}`, response, errorText);
     if (retryError) return err(retryError);

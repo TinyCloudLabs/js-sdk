@@ -125,6 +125,7 @@ export const ErrorCodes = {
   // Storage quota errors
   STORAGE_QUOTA_EXCEEDED: "STORAGE_QUOTA_EXCEEDED",
   STORAGE_LIMIT_REACHED: "STORAGE_LIMIT_REACHED",
+  NODE_STORAGE_FULL: "NODE_STORAGE_FULL",
   /** The node answered the usage read without usage numbers (it predates the read). */
   STORAGE_STATUS_UNAVAILABLE: "STORAGE_STATUS_UNAVAILABLE",
 

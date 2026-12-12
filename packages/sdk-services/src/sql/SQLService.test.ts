@@ -682,7 +682,7 @@ describe("SQLService permissions", () => {
       expect(result.error.code).toBe(ErrorCodes.STORAGE_QUOTA_EXCEEDED);
       expect(result.error.service).toBe("sql");
       expect(result.error.message).toBe(
-        "TinyCloud storage is full, so this change was not saved. Reading still works. Free up space or upgrade your plan to save again.",
+        "TinyCloud storage is full, so this change was not saved. Reading still works.",
       );
       expect(result.error.meta).toMatchObject({
         status: 402,

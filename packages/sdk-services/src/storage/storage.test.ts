@@ -437,11 +437,11 @@ describe("storage status", () => {
     });
   });
 
-  test("without account totals the space decides; a null limit is unlimited", () => {
-    expect(parseStorageStatus({ space: { usedBytes: 10, limitBytes: 10 } })).toMatchObject({
-      state: "full",
-      manageUrl: STORAGE_MANAGE_URL,
-    });
+  test("without account totals the space decides; a null limit is unlimited; manageUrl is omitted when absent", () => {
+    const full = parseStorageStatus({ space: { usedBytes: 10, limitBytes: 10 } });
+    expect(full).toMatchObject({ state: "full" });
+    expect(full?.manageUrl).toBeUndefined();
+
     expect(parseStorageStatus({ space: { usedBytes: 10, limitBytes: null } })).toMatchObject({
       limitBytes: null,
       state: "ok",
@@ -460,7 +460,7 @@ describe("storage status", () => {
     expect(parseStorageStatus({ space: { usedBytes: -1, limitBytes: 1 } })).toBeUndefined();
     expect(
       parseStorageStatus({ space: { usedBytes: 1, limitBytes: 2 }, manageUrl: "javascript:alert(1)" })?.manageUrl,
-    ).toBe(STORAGE_MANAGE_URL);
+    ).toBeUndefined();
   });
 });
 
@@ -516,6 +516,36 @@ describe("SQL and DuckDB storage 413", () => {
     });
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ service: name, spaceId: "tinycloud:pkh:eip155:1:0xabc:default" });
+  });
+
+  test.each(services)("$name: HTTP 507 with node_storage_full returns NODE_STORAGE_FULL and fires storage.full", async ({ name, make }) => {
+    const context = contextAnswering(
+      507,
+      JSON.stringify({
+        error: "node_storage_full",
+        message: "Node storage is full. Used: 500 bytes, Limit: 500 bytes",
+        node: { usedBytes: 500, limitBytes: 500 },
+      }),
+    );
+    const monitor = new StorageFullMonitor();
+    monitor.observe(context);
+    const events: StorageFullEvent[] = [];
+    monitor.on((event) => events.push(event));
+    const service = make();
+    service.initialize(context);
+
+    const result = await service.execute("INSERT INTO notes (body) VALUES (?)", ["x"]);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.code).toBe(ErrorCodes.NODE_STORAGE_FULL);
+    expect(result.error.service).toBe(name);
+    expect(result.error.meta).toMatchObject({
+      status: 507,
+      node: { usedBytes: 500, limitBytes: 500 },
+    });
+    expect(events).toHaveLength(1);
+    expect(monitor.isFull).toBe(true);
   });
 
   test.each(services)("$name: a 413 without the node's storage body stays a response-size error", async ({ code, make }) => {

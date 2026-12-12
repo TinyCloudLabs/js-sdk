@@ -153,9 +153,16 @@ export {
   isStorageFullError,
   STORAGE_FULL_MESSAGE,
   STORAGE_WRITE_TOO_LARGE_MESSAGE,
+  NODE_STORAGE_FULL_MESSAGE,
   STORAGE_MANAGE_URL,
   storageUsageState,
+  listHostedSpacesPage,
+  listAllHostedSpaces,
+  type HostedSpaceListPage,
+  type HostedSpaceListOptions,
 } from "@tinycloud/sdk-core";
+
+export { createPkhSpaceListAuthorizer } from "./spaces/hostedSpaceList";
 
 // Signers
 export { PrivateKeySigner } from "./signers/PrivateKeySigner";

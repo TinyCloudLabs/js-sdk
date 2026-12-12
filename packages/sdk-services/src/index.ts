@@ -175,15 +175,17 @@ export {
   errorResult,
   storageQuotaExceededError,
   storageLimitReachedError,
+  nodeStorageFullError,
   storageRejectionError,
+  STORAGE_FULL_MESSAGE,
+  STORAGE_WRITE_TOO_LARGE_MESSAGE,
+  NODE_STORAGE_FULL_MESSAGE,
   nodeRetryError,
   parseStorageQuotaBytes,
   parseStorageRejection,
   type StorageAccountUsage,
   type StorageRejectionDetails,
   isStorageFullError,
-  STORAGE_FULL_MESSAGE,
-  STORAGE_WRITE_TOO_LARGE_MESSAGE,
   parseAuthError,
   authUnauthorizedError,
   authorizationVerdictOf,
@@ -556,3 +558,12 @@ export type {
   WellKnownDescriptorFetcher,
   Json,
 } from "./encryption";
+
+export {
+  listHostedSpacesPage,
+  listAllHostedSpaces,
+} from "./spaces/hostedSpaceList";
+export type {
+  HostedSpaceListPage,
+  HostedSpaceListOptions,
+} from "./spaces/hostedSpaceList";

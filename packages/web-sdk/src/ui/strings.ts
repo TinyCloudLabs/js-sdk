@@ -39,7 +39,7 @@ export const STRINGS = {
   "storage.try_again": "Try again",
   "storage.unavailable": "Storage usage isn't available here.",
   "storage.manage": "Manage storage",
-  "storage.full": "Storage is full. Free up space or upgrade to keep saving.",
+  "storage.full": "Storage is full. Reading still works.",
 
   "sync.wipe.note":
     "Erases TinyCloud's copy on this device. Your data stays on your TinyCloud; the app's own files are not touched.",
