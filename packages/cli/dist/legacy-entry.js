@@ -3214,8 +3214,8 @@ function validateManifestBiometrics(value4) {
     ...legalEntity === void 0 ? {} : { legalEntity }
   };
 }
-function isBiometricPermissionEntry(entry) {
-  const space = entry.space;
+function isBiometricPermissionEntry(entry, defaultSpace) {
+  const space = entry.space ?? (entry.service === "tinycloud.encryption" ? void 0 : defaultSpace);
   if (space !== void 0 && (space === BIOMETRICS_SPACE || space.endsWith(`:${BIOMETRICS_SPACE}`))) return true;
   if (BIOMETRIC_NAME_RE.test(entry.service)) return true;
   return entry.actions.some((action) => typeof action === "string" && BIOMETRIC_NAME_RE.test(action));
@@ -3223,10 +3223,11 @@ function isBiometricPermissionEntry(entry) {
 function splitManifestBiometrics(manifest) {
   const base6 = manifest.biometrics === void 0 ? void 0 : validateManifestBiometrics(manifest.biometrics);
   if (manifest.permissions === void 0) return { permissions: void 0, ...base6 ? { biometrics: base6 } : {} };
+  const inheritedSpace = base6 !== void 0 ? manifest.space : void 0;
   const kept = [];
   const extra = [];
   for (const [index, entry] of manifest.permissions.entries()) {
-    if (!isBiometricPermissionEntry(entry)) {
+    if (!isBiometricPermissionEntry(entry, inheritedSpace)) {
       kept.push(entry);
       continue;
     }
@@ -4225,6 +4226,9 @@ function isVerifiedRawEncryptionPermission(permission2) {
 function isSecretsKeyResource(path) {
   return /^urn:tinycloud:encryption:did:[^/]+\/secrets(?:\/|$)/.test(path);
 }
+function isBiometricsKeyResource(path) {
+  return /^urn:tinycloud:encryption:did:[^/]+\/biometrics(?:\/|$)/.test(path);
+}
 function isBotHistoryKeyResource(path) {
   const slash = path.indexOf("/");
   if (slash === -1) return false;
@@ -4883,7 +4887,7 @@ async function resolvePermissionSpaces(entries, profile, options = {}) {
     const actions = expandActionShortNames(service, entry.actions);
     if (isRawEncryptionPermission({ service, path: entry.path })) {
       const { skipPrefix: _skipPrefix, ...raw } = entry;
-      const checked = isSecretsKeyResource(entry.path) ? rawEncryptionEntry(entry.path, actions) : { path: entry.path, actions };
+      const checked = isSecretsKeyResource(entry.path) || isBiometricsKeyResource(entry.path) ? rawEncryptionEntry(entry.path, actions) : { path: entry.path, actions };
       resolved.push({ ...raw, service, space: ENCRYPTION_MANIFEST_SPACE2, ...checked });
       continue;
     }

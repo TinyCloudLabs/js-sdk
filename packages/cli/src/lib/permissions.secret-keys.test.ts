@@ -14,7 +14,7 @@ mock.module("../config/profiles.js", () => ({
 }));
 
 // Imported after mock.module so permissions.ts sees the mocked ProfileManager.
-const { loadManifestPermissions } = await import("./permissions.js");
+const { loadManifestPermissions, resolvePermissionSpaces } = await import("./permissions.js");
 
 function manifestSource(manifest: Record<string, unknown>): string {
   return `base64:${Buffer.from(JSON.stringify(manifest)).toString("base64")}`;
@@ -94,11 +94,72 @@ describe("per-secret keys in CLI manifests", () => {
     ["the secrets prefix", `urn:tinycloud:encryption:${OWNER_DID}:default/secrets/`],
     ["an app key", `urn:tinycloud:encryption:${OWNER_DID}:default/apps/xyz.tinycloud.agent/k`],
     ["another network's secret key", `urn:tinycloud:encryption:${OWNER_DID}:work/secrets/openai_api_key`],
+    ["the biometrics prefix", `urn:tinycloud:encryption:${OWNER_DID}:default/biometrics/`],
+    ["the bare biometrics path", `urn:tinycloud:encryption:${OWNER_DID}:default/biometrics`],
+    ["a non-canonical biometrics key", `urn:tinycloud:encryption:${OWNER_DID}:default/biometrics/other`],
   ])("%s is refused before sign-in", async (_label, path) => {
     await expect(loadManifestPermissions(manifestSource({
       app_id: "xyz.tinycloud.agent",
       permissions: [{ service: "tinycloud.encryption", path, actions: ["decrypt"] }],
     }), "agent", { allowLogicalSpaces: true })).rejects.toMatchObject({ code: "INVALID_MANIFEST" });
+  });
+
+  test("an explicit exact biometrics/voiceprint/v1 entry is requested in EIP-55 form, and key.delete is refused", async () => {
+    const permissions = await loadManifestPermissions(manifestSource({
+      app_id: "so.openkey.biometrics",
+      space: "biometrics",
+      permissions: [
+        { service: "tinycloud.kv", path: "vault/biometrics/voiceprint/v1/active.json", skipPrefix: true, actions: ["put"] },
+        { service: "tinycloud.encryption", path: `urn:tinycloud:encryption:${OWNER_LOWER}:default/biometrics/voiceprint/v1`, actions: ["decrypt", "key.create"] },
+      ],
+    }), "agent", { allowLogicalSpaces: true });
+    expect(encryption(permissions)).toEqual([{
+      service: "tinycloud.encryption",
+      space: "encryption",
+      path: `urn:tinycloud:encryption:${OWNER_DID}:default/biometrics/voiceprint/v1`,
+      actions: ["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"],
+    }]);
+
+    await expect(loadManifestPermissions(manifestSource({
+      app_id: "so.openkey.biometrics",
+      permissions: [{
+        service: "tinycloud.encryption",
+        path: `urn:tinycloud:encryption:${OWNER_DID}:default/biometrics/voiceprint/v1`,
+        actions: ["key.delete"],
+      }],
+    }), "agent", { allowLogicalSpaces: true })).rejects.toMatchObject({ code: "INVALID_MANIFEST" });
+  });
+
+  test("resolvePermissionSpaces allows exact biometrics/voiceprint/v1 and refuses prefixes or non-canonical keys", async () => {
+    const resolved = await resolvePermissionSpaces([
+      {
+        service: "tinycloud.encryption",
+        space: "encryption",
+        path: `urn:tinycloud:encryption:${OWNER_LOWER}:default/biometrics/voiceprint/v1`,
+        actions: ["decrypt"],
+      },
+    ], "agent", { allowLogicalSpaces: true });
+    expect(resolved).toEqual([{
+      service: "tinycloud.encryption",
+      space: "encryption",
+      path: `urn:tinycloud:encryption:${OWNER_DID}:default/biometrics/voiceprint/v1`,
+      actions: ["tinycloud.encryption/decrypt"],
+    }]);
+
+    for (const badPath of [
+      `urn:tinycloud:encryption:${OWNER_DID}:default/biometrics/`,
+      `urn:tinycloud:encryption:${OWNER_DID}:default/biometrics`,
+      `urn:tinycloud:encryption:${OWNER_DID}:default/biometrics/other`,
+    ]) {
+      await expect(resolvePermissionSpaces([
+        {
+          service: "tinycloud.encryption",
+          space: "encryption",
+          path: badPath,
+          actions: ["decrypt"],
+        },
+      ], "agent", { allowLogicalSpaces: true })).rejects.toMatchObject({ code: "INVALID_MANIFEST" });
+    }
   });
 });
 

@@ -314,6 +314,62 @@ test("manifest sign-in without keys keeps full capabilities identical across fea
   expect(captures[0]).toEqual(captures[1]);
 });
 
+test("explicit default/biometrics/voiceprint/v1 manifest permission refreshes /info, signs in when named keys are supported, and drops cleanly otherwise", async () => {
+  const owner = pkhDid("0x1234567890abcdef1234567890abcdef12345678", 1);
+  const exactResource = `urn:tinycloud:encryption:${owner}:default/biometrics/voiceprint/v1`;
+  const manifest: Manifest = {
+    app_id: "so.openkey.biometrics",
+    name: "OpenKey Biometrics",
+    space: "biometrics",
+    defaults: false,
+    includePublicSpace: false,
+    permissions: [
+      { service: "tinycloud.kv", path: "vault/biometrics/voiceprint/v1/active.json", skipPrefix: true, actions: ["put"] },
+      { service: "tinycloud.encryption", path: exactResource, actions: ["decrypt", "key.create"] },
+    ],
+  };
+
+  for (const [features, expectGranted] of [[["encryption-named-keys-v1"], true], [[], false]] as const) {
+    const captured: Array<Record<string, unknown>> = [];
+    const auth = new NodeUserAuthorization({
+      tinycloudRegistryUrl: locationRegistry.url.origin,
+      signer: createSigner([]), wasmBindings: createWasmBindings(captured),
+      signStrategy: { type: "auto-sign" }, domain: "openkey.so",
+      tinycloudHosts: ["https://tinycloud.test"], sessionStorage: new MemorySessionStorage(),
+      manifest, includeAccountRegistryPermissions: false,
+    });
+    const session = await withSignInHost(() => auth.signIn(), [...features]);
+    const raw = (captured[0]?.rawAbilities ?? {}) as Record<string, string[]>;
+    if (expectGranted) {
+      expect(raw[exactResource]).toEqual(["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"]);
+      expect(session.warnings).toBeUndefined();
+    } else {
+      expect(raw[exactResource]).toBeUndefined();
+      expect(session.warnings).toEqual([
+        { code: "NODE_FEATURE_UNAVAILABLE", feature: "encryption-named-keys-v1", resources: [exactResource] },
+      ]);
+    }
+  }
+
+  for (const badPath of [
+    `urn:tinycloud:encryption:${owner}:default/biometrics/other`,
+    `urn:tinycloud:encryption:${owner}:default/biometrics/`,
+  ]) {
+    const badAuth = new NodeUserAuthorization({
+      tinycloudRegistryUrl: locationRegistry.url.origin,
+      signer: createSigner([]), wasmBindings: createWasmBindings([]),
+      signStrategy: { type: "auto-sign" }, domain: "openkey.so",
+      tinycloudHosts: ["https://tinycloud.test"], sessionStorage: new MemorySessionStorage(),
+      manifest: {
+        ...manifest,
+        permissions: [{ service: "tinycloud.encryption", path: badPath, actions: ["decrypt"] }],
+      },
+      includeAccountRegistryPermissions: false,
+    });
+    await expect(withSignInHost(() => badAuth.signIn(), ["encryption-named-keys-v1"])).rejects.toThrow();
+  }
+});
+
 test("regular network sign-in does not invent replica issuance when signed SIWE omits Issued At", async () => {
   const wasm = createWasmBindings([]);
   wasm.prepareSession = (params: Record<string, unknown>) => ({

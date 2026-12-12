@@ -82,6 +82,7 @@ import {
   publicJwk,
   parseBiometricsGrantResult,
   openKeyBiometricsInvokeOrigin,
+  BIOMETRICS_VOICEPRINT_KEY_PATH,
   type BiometricsGrant,
   type CapabilityPresentationEnvelopeV1,
   endToEndNodeHost,
@@ -1352,7 +1353,8 @@ export class NodeUserAuthorization implements IUserAuthorization {
     const hasNamedKeys = request?.manifests.some((manifest) =>
       manifest.keys?.length && appKeyHostBinding(siweDomain, manifest.keys_app_id ?? manifest.app_id))
       || request?.resources.some((entry) =>
-        entry.service === ENCRYPTION_PERMISSION_SERVICE && entry.path.includes("/secrets/"));
+        entry.service === ENCRYPTION_PERMISSION_SERVICE &&
+        (entry.path.includes("/secrets/") || entry.path.endsWith(`/${BIOMETRICS_VOICEPRINT_KEY_PATH}`)));
     if (hasNamedKeys) {
       await this.resolveTinyCloudHostsForSignIn(address, chainId);
       await this.refreshNodeInfo();
@@ -1667,13 +1669,17 @@ export class NodeUserAuthorization implements IUserAuthorization {
         (parsed.kind === "key"
           ? parseSecretKeyPath(parsed.path) !== undefined || isReservedSecretSpaceKeyPath(parsed.path)
           : parsed.prefix === "secrets" && !MANIFEST_COMPOSED.has(request));
-      if (parsed.kind !== "network" && !sharePrefix && !ownSecrets) {
+      const ownBiometrics = ownDefault && entry.space === "encryption" &&
+        entry.actions.every((action) => action === DECRYPT_ACTION || action === KEY_CREATE_ACTION) &&
+        parsed.kind === "key" && parsed.path === BIOMETRICS_VOICEPRINT_KEY_PATH;
+      if (parsed.kind !== "network" && !sharePrefix && !ownSecrets && !ownBiometrics) {
         throw new ManifestValidationError("named keys go in manifest.keys");
       }
       // A node that does not list named keys cannot parent a grant on a secret's
-      // own key: the whole sign-in would be refused. Drop only those entries; the
-      // rest of the request, the network decrypt included, is signed as asked.
-      if (ownSecrets && this._nodeFeaturesKnown && !this._nodeFeatures.includes("encryption-named-keys-v1")) {
+      // or biometrics' own key: the whole sign-in would be refused. Drop only
+      // those entries; the rest of the request, the network decrypt included, is
+      // signed as asked.
+      if ((ownSecrets || ownBiometrics) && this._nodeFeaturesKnown && !this._nodeFeatures.includes("encryption-named-keys-v1")) {
         (omittedResources ??= new Set()).add(entry.path);
         return false;
       }

@@ -783,6 +783,14 @@ export function expandDelegationPermissionEntries(
         "secret keys must be exact: secrets/<name> or secrets/scoped/<scope>/<name>, with the name in lower case",
       );
     }
+    if (
+      (resource.path === "biometrics" || resource.path.startsWith("biometrics/")) &&
+      resource.path !== BIOMETRICS_VOICEPRINT_KEY_PATH
+    ) {
+      throw new ManifestValidationError(
+        `biometrics key must be exact: ${BIOMETRICS_VOICEPRINT_KEY_PATH}`,
+      );
+    }
     return [{
       ...entry,
       space: ENCRYPTION_MANIFEST_SPACE,

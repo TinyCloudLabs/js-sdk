@@ -29,7 +29,7 @@ function envelope(fields: { v: 1 | 2; keyPath?: string; aadKey?: string; network
   };
 }
 
-function harness(options: { keyDecryptStatus?: number; reopenAs?: Uint8Array } = {}) {
+function harness(options: { keyDecryptStatus?: number; keyDecryptCode?: "NODE_ERROR" | "KEY_UNAVAILABLE" | "KEY_BLOCKED" | "KEY_UNWRAP_FAILED"; reopenAs?: Uint8Array } = {}) {
   const records = new Map<string, string>();
   const versions = new Map<string, number>();
   const calls = { networkDecrypt: 0, keyDecrypt: 0, encrypt: [] as { keyPath: string; options: Record<string, unknown> }[], puts: 0 };
@@ -83,7 +83,7 @@ function harness(options: { keyDecryptStatus?: number; reopenAs?: Uint8Array } =
         decrypt: async (e: { ciphertext: string }) => {
           calls.keyDecrypt++;
           if (options.keyDecryptStatus !== undefined) {
-            throw new NamedKeyError("NODE_ERROR", "refused", { status: options.keyDecryptStatus });
+            throw new NamedKeyError(options.keyDecryptCode ?? "NODE_ERROR", "refused", { status: options.keyDecryptStatus });
           }
           return options.reopenAs ?? open(e);
         },
@@ -378,5 +378,37 @@ describe("biometrics voiceprint named-key vault reads and writes", () => {
     const got = await h.vault.get(BIO_KEY, { keyPath: BIO_KEY_PATH, namedKeyOnly: true });
     expect(got.ok ? undefined : got.error.code).toBe("LEGACY_ENVELOPE");
     expect(h.calls).toMatchObject({ networkDecrypt: 0, keyDecrypt: 0 });
+  });
+
+  test("a 403 KEY_UNAVAILABLE error maps to DECRYPT_FAILED without permissionHint, while permission 403 keeps DECRYPT_DENIED", async () => {
+    const deletedKey = harness({ keyDecryptStatus: 403, keyDecryptCode: "KEY_UNAVAILABLE" });
+    deletedKey.store(BIO_KEY, {
+      ...envelope({ v: 2, keyPath: BIO_KEY_PATH }),
+      aad: base64Encode(utf8Encode(`tinycloud.vault:${SPACE_ID}:${BIO_KEY}`)),
+    });
+    const deletedResult = await deletedKey.vault.get(BIO_KEY, { keyPath: BIO_KEY_PATH, namedKeyOnly: true });
+    expect(deletedResult.ok).toBe(false);
+    if (!deletedResult.ok) {
+      expect(deletedResult.error.code).toBe("DECRYPTION_FAILED");
+      expect("permissionHint" in deletedResult.error).toBe(false);
+    }
+
+    const denied = harness({ keyDecryptStatus: 403, keyDecryptCode: "NODE_ERROR" });
+    denied.store(BIO_KEY, {
+      ...envelope({ v: 2, keyPath: BIO_KEY_PATH }),
+      aad: base64Encode(utf8Encode(`tinycloud.vault:${SPACE_ID}:${BIO_KEY}`)),
+    });
+    const deniedResult = await denied.vault.get(BIO_KEY, { keyPath: BIO_KEY_PATH, namedKeyOnly: true });
+    expect(deniedResult.ok).toBe(false);
+    if (!deniedResult.ok) {
+      expect(deniedResult.error).toMatchObject({
+        code: "DECRYPT_DENIED",
+        permissionHint: {
+          service: "tinycloud.encryption",
+          path: `${NETWORK_ID}/${BIO_KEY_PATH}`,
+          actions: ["tinycloud.encryption/decrypt"],
+        },
+      });
+    }
   });
 });

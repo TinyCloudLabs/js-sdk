@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { composeManifestRequest, type Manifest } from "./manifest";
+import { composeManifestRequest, expandDelegationPermissionEntries, type Manifest } from "./manifest";
 import { splitManifestBiometrics } from "./biometrics-grant";
 
 const LOWER = "did:pkh:eip155:1:0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed";
@@ -110,5 +110,66 @@ describe("exact biometrics voiceprint key in manifest permissions", () => {
 
   test.each([["network.create"], ["key.block"], ["tinycloud.encryption/key.delete"]])("%s on the biometrics key is refused", (action) => {
     expect(() => encryptionResources(`urn:tinycloud:encryption:${CANONICAL}:default/biometrics/voiceprint/v1`, [action])).toThrow();
+  });
+
+  test("expandDelegationPermissionEntries allows exact biometrics/voiceprint/v1 decrypt and refuses prefixes, non-canonical owners, or key.create", () => {
+    const exact = `urn:tinycloud:encryption:${CANONICAL}:default/biometrics/voiceprint/v1`;
+    expect(expandDelegationPermissionEntries([
+      { service: "tinycloud.encryption", path: exact, actions: ["decrypt"] },
+    ])).toEqual([
+      expect.objectContaining({
+        service: "tinycloud.encryption",
+        space: "encryption",
+        path: exact,
+        actions: ["tinycloud.encryption/decrypt"],
+        skipPrefix: true,
+      }),
+    ]);
+    expect(() =>
+      expandDelegationPermissionEntries([
+        { service: "tinycloud.encryption", path: `urn:tinycloud:encryption:${LOWER}:default/biometrics/voiceprint/v1`, actions: ["decrypt"] },
+      ]),
+    ).toThrow();
+    for (const [suffix, actions] of [
+      ["default/biometrics", ["decrypt"]],
+      ["default/biometrics/", ["decrypt"]],
+      ["default/biometrics/other", ["decrypt"]],
+      ["default/biometrics/voiceprint/v2", ["decrypt"]],
+      ["default/biometrics/voiceprint/v1", ["key.create"]],
+    ] as const) {
+      expect(() =>
+        expandDelegationPermissionEntries([
+          { service: "tinycloud.encryption", path: `urn:tinycloud:encryption:${CANONICAL}:${suffix}`, actions: [...actions] },
+        ]),
+      ).toThrow();
+    }
+  });
+
+  test("splitManifestBiometrics catches space-inherited non-encryption entries when biometrics block is present", () => {
+    const manifestWithBlock: Manifest = {
+      manifest_version: 1,
+      app_id: "xyz.tinycloud.example",
+      name: "Example",
+      space: "biometrics",
+      defaults: false,
+      permissions: [{ service: "tinycloud.kv", path: "vault/biometrics/voiceprint/v1/active.json", actions: ["get"] }],
+      biometrics: { purpose: "verify voice", retention: "until_withdrawn", actions: ["match"] },
+    } as Manifest;
+    expect(() => splitManifestBiometrics(manifestWithBlock)).toThrow();
+
+    const ownerManifest: Manifest = {
+      manifest_version: 1,
+      app_id: "so.openkey.biometrics",
+      name: "OpenKey Biometrics",
+      space: "biometrics",
+      defaults: false,
+      permissions: [
+        { service: "tinycloud.kv", path: "vault/biometrics/voiceprint/v1/active.json", actions: ["put"] },
+        { service: "tinycloud.encryption", path: `urn:tinycloud:encryption:${CANONICAL}:default/biometrics/voiceprint/v1`, actions: ["decrypt", "key.create"] },
+      ],
+    } as Manifest;
+    const split = splitManifestBiometrics(ownerManifest);
+    expect(split.biometrics).toBeUndefined();
+    expect(split.permissions).toEqual(ownerManifest.permissions);
   });
 });
