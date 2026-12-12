@@ -38,8 +38,8 @@ permissions:
   packages: read
 
 env:
-  # tinycloud-node 1.26.21, the first release with per-secret keys (encryption-named-keys-v1), pinned by digest (TC-3801).
-  TINYCLOUD_NODE_IMAGE: ghcr.io/tinycloudlabs/tinycloud-node:1.26.21@sha256:fc9fd4efa884be75d05fe61dd55ffa6559a48df824647ce8c10739c7553afc26
+  # tinycloud-node 1.26.42, with per-secret keys (encryption-named-keys-v1) and attested ML-KEM-768 network keys (key wrap v3), pinned by digest (TC-3801, TC-2518).
+  TINYCLOUD_NODE_IMAGE: ghcr.io/tinycloudlabs/tinycloud-node:1.26.42@sha256:aecc105bee4ba1feffae1aea69af81966f3c4d8a547a46fb20d71e2bd2d340c5
   # tinycloud-node v1.20.6, the last release without per-secret keys (encryption-named-keys-v1), pinned by digest.
   # Only the legacy-node-e2e job runs it: secrets against a node that cannot parent a grant on a secret's own key (TC-3801).
   TINYCLOUD_LEGACY_NODE_IMAGE: ghcr.io/tinycloudlabs/tinycloud-node:1.20.6@sha256:41667d3d133aaa12290a2f3a744afacd838988327552d159c60f04466e66f86f
@@ -430,8 +430,8 @@ jobs:
 
       # A wrong or missing binary fails here instead of passing the suites below by accident. The feature list alone does
       # not prove exact-key key.create (1.26.20 lists the feature and rejects the key path); the suites below do.
-      - name: Check the node is 1.26.21 and lists named keys
-        run: bash .github/scripts/check-node-features.sh "$RUNNER_TEMP/tinycloud-named-keys" 1.26.21 encryption-named-keys-v1 present
+      - name: Check the node is 1.26.42 and lists named keys
+        run: bash .github/scripts/check-node-features.sh "$RUNNER_TEMP/tinycloud-named-keys" 1.26.42 encryption-named-keys-v1 present
 
       # Each suite skips itself when TC_NAMED_KEYS_E2E_NODE_BIN is unset, so a step fails on any skip or when nothing passed.
       - name: Run the CLI per-secret keys e2e (put, get, grants, tc auth grant, secrets network grant)
