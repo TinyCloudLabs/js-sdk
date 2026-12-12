@@ -28,6 +28,13 @@ import {
   canonicalize,
   type Json,
 } from "./canonical";
+import { openPayload, sealPayload } from "./aead";
+import {
+  MAX_ENCRYPT_DESCRIPTOR_CACHE_TTL_MS,
+  cachedRead,
+  encryptDescriptorCacheTtl,
+  type DescriptorCacheEntry,
+} from "./descriptorCache";
 import { parseNetworkId } from "./networkId";
 import { generateRandomReceiverKey } from "./receiverKey";
 import { openWrappedKey, verifyDecryptResponse } from "./response";
@@ -279,6 +286,17 @@ export interface NamedKeyClientConfig {
     | { ok: true; data: Uint8Array }
     | { ok: false; error: { message: string } }
   >;
+  /**
+   * How long `encrypt` may reuse a key descriptor it has read, in
+   * milliseconds, at most {@link MAX_ENCRYPT_DESCRIPTOR_CACHE_TTL_MS}.
+   * Default `0`: every encrypt reads the key's current descriptor. A higher
+   * value saves that read for a run of writes to the same key; a change made
+   * elsewhere, such as a block or a rotation, is seen once the entry expires.
+   * Memory only.
+   */
+  encryptDescriptorCacheTtlMs?: number;
+  /** Clock for the descriptor cache; defaults to `Date.now`. */
+  now?: () => number;
 }
 
 export interface KeyCallOptions {
@@ -312,6 +330,10 @@ export interface DecryptManyOptions {
    */
   concurrency?: number;
 }
+
+export { MAX_ENCRYPT_DESCRIPTOR_CACHE_TTL_MS };
+/** Most key descriptors one client keeps. */
+export const MAX_CACHED_KEY_DESCRIPTORS = 256;
 
 /** Default {@link DecryptManyOptions.concurrency}. */
 export const DEFAULT_DECRYPT_MANY_CONCURRENCY = 8;
@@ -474,20 +496,21 @@ const REQUIRED_ENVELOPE_STRINGS = [
   "ciphertext",
 ] as const;
 
-interface PendingKeyDescriptor {
+interface KeyDescriptorRead extends DescriptorCacheEntry<PublicKeyDescriptor> {
   networkId: string;
   keyPath: string;
-  promise: Promise<PublicKeyDescriptor>;
 }
 
 export class NamedKeyClient {
   /** One `/info` read per destination (origin and expected DID): the node DID once the feature is confirmed. */
   private readonly nodeInfo = new Map<string, Promise<string>>();
   /**
-   * Share only in-flight descriptor reads for the same node, network, key
-   * and ensure mode. A later encrypt must observe remote key changes.
+   * Descriptor reads for the same node, network, key and ensure mode. In-flight
+   * reads are shared; a settled one is reused only within
+   * `encryptDescriptorCacheTtlMs`, so by default a later encrypt observes
+   * remote key changes.
    */
-  private readonly pendingDescriptors = new Map<string, PendingKeyDescriptor>();
+  private readonly descriptorReads = new Map<string, KeyDescriptorRead>();
 
   constructor(private readonly config: NamedKeyClientConfig) {}
 
@@ -532,24 +555,34 @@ export class NamedKeyClient {
     return { url, nodeDid: await pending };
   }
 
-  /** Clear `/info` and detach pending descriptor reads, so later calls read again. */
+  /** Clear `/info` and forget descriptor reads, so later calls read again. */
   refreshNodeInfo(): void {
     this.nodeInfo.clear();
     this.clearDescriptorCache();
   }
 
   /**
-   * Detach pending descriptor reads. A later `encrypt` starts its own read.
+   * Forget descriptor reads (for example on sign-out). A later `encrypt` starts its own read.
    */
   clearDescriptorCache(): void {
-    this.pendingDescriptors.clear();
+    this.descriptorReads.clear();
   }
 
-  /** Detach pending reads for a key or, without a path, for its entire network. */
+  /** Forget reads for a key or, without a path, for its entire network. */
   private invalidateDescriptors(networkId: string, keyPath?: string): void {
-    for (const [cacheKey, entry] of this.pendingDescriptors) {
+    for (const [cacheKey, entry] of this.descriptorReads) {
       if (entry.networkId === networkId && (keyPath === undefined || entry.keyPath === keyPath)) {
-        this.pendingDescriptors.delete(cacheKey);
+        this.descriptorReads.delete(cacheKey);
+      }
+    }
+  }
+
+  /** An envelope sealed under a newer key version than a kept descriptor means the key rotated. */
+  private forgetOlderVersions(envelope: NamedKeyEnvelope): void {
+    for (const [cacheKey, { networkId, keyPath, value }] of this.descriptorReads) {
+      if (networkId === envelope.networkId && keyPath === envelope.keyPath &&
+          value !== undefined && value.keyVersion < envelope.keyVersion) {
+        this.descriptorReads.delete(cacheKey);
       }
     }
   }
@@ -562,8 +595,9 @@ export class NamedKeyClient {
   }
 
   /**
-   * Read the descriptor for this encrypt from the node. Never share a
-   * public read with `ensureKey`, which performs stricter checks.
+   * The descriptor for this encrypt: read from the node, or reused within
+   * `encryptDescriptorCacheTtlMs`. A public read is never shared with
+   * `ensureKey`, which performs stricter checks.
    */
   private async encryptDescriptor(
     path: string,
@@ -581,17 +615,21 @@ export class NamedKeyClient {
     this.keyUrn(networkId, path);
     const node = await this.requireNode(networkId);
     const key = `${node.url} ${node.nodeDid} ${networkId} ${path} ${ensure ? "ensured" : "public"}`;
-    let pending = this.pendingDescriptors.get(key);
-    if (pending === undefined) {
-      const read = { networkId, keyPath: path, promise: load() };
-      this.pendingDescriptors.set(key, read);
-      const drop = () => {
-        if (this.pendingDescriptors.get(key) === read) this.pendingDescriptors.delete(key);
-      };
-      void read.promise.then(drop, drop);
-      pending = read;
-    }
-    return pending.promise;
+    const ttl = encryptDescriptorCacheTtl(this.config.encryptDescriptorCacheTtlMs);
+    return cachedRead<PublicKeyDescriptor, KeyDescriptorRead>(
+      this.descriptorReads,
+      key,
+      ttl,
+      this.config.now ?? Date.now,
+      () => {
+        // A Map iterates in insertion order, so the first entry is the oldest.
+        if (this.descriptorReads.size >= MAX_CACHED_KEY_DESCRIPTORS) {
+          this.descriptorReads.delete(this.descriptorReads.keys().next().value!);
+        }
+        return { networkId, keyPath: path, promise: load() };
+      },
+      () => ttl > 0,
+    );
   }
 
   private async readNodeInfo(url: string, expectedDid: string | undefined): Promise<string> {
@@ -821,7 +859,7 @@ export class NamedKeyClient {
     const { crypto } = this.config;
     const keyWrapV2 = options?.keyWrapV2 ?? this.config.keyWrapV2 ?? false;
     const symmetricKey = crypto.randomBytes(32);
-    const ciphertext = crypto.authEncrypt(symmetricKey, plaintext, options?.aad);
+    const ciphertext = await sealPayload(crypto, symmetricKey, plaintext, options?.aad);
     const publicKey = base64Decode(descriptor.publicEncryptionKey);
     const wrapped = keyWrapV2
       ? sealKeyV2(publicKey, symmetricKey, {
@@ -860,6 +898,7 @@ export class NamedKeyClient {
     }
     if (candidate.v === NAMED_KEY_ENVELOPE_VERSION && typeof candidate.keyPath === "string") {
       const validated = this.validateKeyEnvelope(candidate);
+      this.forgetOlderVersions(validated);
       try {
         return await this.decryptKey(validated);
       } catch (error) {
@@ -1025,7 +1064,8 @@ export class NamedKeyClient {
       keyVersion: body.keyVersion, metadata: {},
     });
     try {
-      return crypto.authDecrypt(
+      return await openPayload(
+        crypto,
         symmetricKey,
         base64Decode(envelope.ciphertext),
         envelope.aad !== undefined ? base64Decode(envelope.aad) : undefined,

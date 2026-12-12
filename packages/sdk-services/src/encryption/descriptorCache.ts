@@ -1,7 +1,7 @@
 /**
- * Memory-only, TTL-bounded cache of network descriptors for decryption.
- * Concurrent callers can share a pending read; the reuse predicate
- * decides whether a caller can use a settled value.
+ * Memory-only, TTL-bounded cache of network and key descriptors.
+ * Concurrent callers can share a pending read; the reuse predicate decides
+ * whether a caller can use a settled value.
  *
  * @packageDocumentation
  */
@@ -20,6 +20,13 @@ export interface DescriptorCacheEntry<T> {
 /** A configured TTL in milliseconds; anything not finite and positive disables the cache (`0`). */
 export const descriptorCacheTtl = (ttl = DEFAULT_DESCRIPTOR_CACHE_TTL_MS): number =>
   ttl > 0 && ttl < Infinity ? ttl : 0;
+
+/** Longest an encrypt may reuse a settled descriptor: one minute. */
+export const MAX_ENCRYPT_DESCRIPTOR_CACHE_TTL_MS = 60 * 1000;
+
+/** The configured encrypt reuse window, at most one minute; `0` (the default) reads a descriptor for every encrypt. */
+export const encryptDescriptorCacheTtl = (ttl = 0): number =>
+  ttl > 0 ? Math.min(ttl, MAX_ENCRYPT_DESCRIPTOR_CACHE_TTL_MS) : 0;
 
 /** The entry under `key` while it is in flight or unexpired; an expired entry is evicted. */
 export function freshEntry<E extends DescriptorCacheEntry<unknown>>(

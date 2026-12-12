@@ -4,6 +4,8 @@
  */
 import { describe, expect, test } from "bun:test";
 
+import { vaultDecrypt, vaultEncrypt } from "../vault/vaultFunctions";
+import { aeadDecrypt, aeadEncrypt } from "./aead";
 import {
   base64Decode,
   base64Encode,
@@ -317,4 +319,50 @@ describe("EncryptionService descriptor cache", () => {
     expect(result.ok).toBe(false);
     expect(h.state.discoveries).toHaveLength(1);
   });
+});
+
+describe("encryptDescriptorCacheTtlMs: reusing a network descriptor", () => {
+  test("a run of encrypts discovers the network once, until the time is up", async () => {
+    const h = harness({ encryptDescriptorCacheTtlMs: 10_000 });
+    for (let i = 0; i < 20; i++) await encrypt(h.service);
+    h.advance(9_999);
+    await encrypt(h.service);
+    expect(h.state.discoveries).toHaveLength(1);
+    h.advance(1);
+    await encrypt(h.service);
+    expect(h.state.discoveries).toHaveLength(2);
+  });
+
+  test("lasts at most one minute", async () => {
+    const h = harness({ encryptDescriptorCacheTtlMs: Infinity });
+    await encrypt(h.service);
+    h.advance(60_000);
+    await encrypt(h.service);
+    expect(h.state.discoveries).toHaveLength(2);
+  });
+
+  test("a failed call or clearDescriptorCache discovers it again", async () => {
+    const h = harness({ encryptDescriptorCacheTtlMs: 10_000 });
+    const envelope = await encrypt(h.service);
+    const normalPost = h.state.post;
+    h.state.post = () => Promise.reject(new DecryptTransportResponseError(403));
+    expect((await h.service.decryptEnvelope(envelope, { proofs: [] })).ok).toBe(false);
+    h.state.post = normalPost;
+    await encrypt(h.service);
+    expect(h.state.discoveries).toHaveLength(2);
+    h.service.clearDescriptorCache();
+    await encrypt(h.service);
+    expect(h.state.discoveries).toHaveLength(3);
+  });
+});
+
+test("an envelope's aad is authenticated", async () => {
+  const h = harness({
+    crypto: { ...makeCrypto(), authEncrypt: vaultEncrypt, authDecrypt: vaultDecrypt, authEncryptAsync: aeadEncrypt, authDecryptAsync: aeadDecrypt },
+  });
+  const sealed = await h.service.encryptToNetwork(NETWORK_ID, plaintext, { aad: utf8Encode("space:key") });
+  if (!sealed.ok) throw new Error(sealed.error.code);
+  expect(await h.service.decryptEnvelope(sealed.data, { proofs: [] })).toEqual({ ok: true, data: plaintext });
+  const changed = { ...sealed.data, aad: base64Encode(utf8Encode("space:other")) };
+  expect(await h.service.decryptEnvelope(changed, { proofs: [] })).toMatchObject({ ok: false, error: { code: "INVALID_RESPONSE" } });
 });

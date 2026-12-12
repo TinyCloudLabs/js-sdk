@@ -92,6 +92,8 @@ import {
   ISecretsService,
   IEncryptionService,
   IHooksService,
+  aeadDecrypt,
+  aeadEncrypt,
   ServiceSession,
   ServiceContext,
   type TelemetryConfig,
@@ -926,6 +928,11 @@ export interface TinyCloudNodeConfig {
   keyWrapV2?: boolean;
   /** Require TCW2 incoming network-key wraps, not signed receiver responses. Disabled by default. */
   requireKeyWrapV2?: boolean;
+  /**
+   * How long an encrypt may reuse the key or network descriptor it last read, in
+   * milliseconds, at most one minute. Default `0`: each encrypt reads the current one.
+   */
+  encryptDescriptorCacheTtlMs?: number;
   /** Refuse explicitly designated legacy plaintext columns. Disabled by default. */
   strictEncryption?: boolean;
   /** Hex-encoded private key (with or without 0x prefix). Optional - only needed for wallet mode and signIn() */
@@ -6773,8 +6780,10 @@ export class TinyCloudNode {
       x25519FromSeed: (seed) => wasm.vault_x25519_from_seed(seed),
       x25519Dh: (privateKey, publicKey) =>
         wasm.vault_x25519_dh(privateKey, publicKey),
-      authEncrypt: (key, plaintext) => wasm.vault_encrypt(key, plaintext),
-      authDecrypt: (key, ciphertext) => wasm.vault_decrypt(key, ciphertext),
+      authEncrypt: (key, plaintext, aad) => wasm.vault_encrypt(key, plaintext, aad),
+      authDecrypt: (key, ciphertext, aad) => wasm.vault_decrypt(key, ciphertext, aad),
+      authEncryptAsync: aeadEncrypt,
+      authDecryptAsync: aeadDecrypt,
       sealToNetworkKey: (networkPublicKey, symmetricKey, options) => {
         if (options?.keyWrapV2) return sealKeyV2(networkPublicKey, symmetricKey, options.context);
         let ephemeral;
@@ -6994,6 +7003,7 @@ export class TinyCloudNode {
     return new EncryptionService({
       keyWrapV2: this.config.keyWrapV2 ?? false,
       requireKeyWrapV2: this.config.requireKeyWrapV2 ?? false,
+      encryptDescriptorCacheTtlMs: this.config.encryptDescriptorCacheTtlMs,
       resolveTargetNode: async (networkId) => (await this.encryptionDestination(networkId)).nodeDid,
       crypto,
       signer: {

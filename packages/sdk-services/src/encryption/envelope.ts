@@ -18,6 +18,7 @@ import {
   base64Encode,
   canonicalHashHex,
 } from "./canonical";
+import { openPayload, openPayloadSync, sealPayload } from "./aead";
 import {
   DEFAULT_ENCRYPTION_ALG,
   DEFAULT_KEY_VERSION,
@@ -66,6 +67,24 @@ export function encryptToNetwork(
   crypto: EncryptionCrypto,
   input: EncryptToNetworkInput,
 ): EncryptToNetworkResult {
+  const { alg, keyVersion } = checkEncryptInput(input);
+  const symmetricKey = crypto.randomBytes(32);
+  const ciphertext = crypto.authEncrypt(symmetricKey, input.plaintext, input.aad);
+  return wrapEnvelope(crypto, input, alg, keyVersion, symmetricKey, ciphertext);
+}
+
+/** {@link encryptToNetwork} with the payload encrypted by `crypto.authEncryptAsync` where the host has it. */
+export async function encryptToNetworkAsync(
+  crypto: EncryptionCrypto,
+  input: EncryptToNetworkInput,
+): Promise<EncryptToNetworkResult> {
+  const { alg, keyVersion } = checkEncryptInput(input);
+  const symmetricKey = crypto.randomBytes(32);
+  const ciphertext = await sealPayload(crypto, symmetricKey, input.plaintext, input.aad);
+  return wrapEnvelope(crypto, input, alg, keyVersion, symmetricKey, ciphertext);
+}
+
+function checkEncryptInput(input: EncryptToNetworkInput): { alg: string; keyVersion: number } {
   const parsedResource = parseEncryptionResource(
     input.keyPath === undefined
       ? input.networkId
@@ -81,10 +100,17 @@ export function encryptToNetwork(
   if (input.alg !== undefined && input.alg !== alg) {
     throw new Error("Algorithm does not match keyWrapV2");
   }
-  const keyVersion = input.keyVersion ?? DEFAULT_KEY_VERSION;
+  return { alg, keyVersion: input.keyVersion ?? DEFAULT_KEY_VERSION };
+}
 
-  const symmetricKey = crypto.randomBytes(32);
-  const ciphertext = crypto.authEncrypt(symmetricKey, input.plaintext, input.aad);
+function wrapEnvelope(
+  crypto: EncryptionCrypto,
+  input: EncryptToNetworkInput,
+  alg: string,
+  keyVersion: number,
+  symmetricKey: Uint8Array,
+  ciphertext: Uint8Array,
+): EncryptToNetworkResult {
   const wrapped = input.keyWrapV2
     ? sealKeyV2(input.networkPublicKey, symmetricKey, {
       purpose: "network-key", networkId: input.networkId, keyPath: input.keyPath ?? "",
@@ -234,7 +260,18 @@ export function decryptEnvelopeWithKey(
   symmetricKey: Uint8Array,
 ): Uint8Array {
   validateEnvelopeKeyWrap(envelope);
-  const ciphertext = base64Decode(envelope.ciphertext);
-  const aad = envelope.aad !== undefined ? base64Decode(envelope.aad) : undefined;
-  return crypto.authDecrypt(symmetricKey, ciphertext, aad);
+  return openPayloadSync(crypto, symmetricKey, base64Decode(envelope.ciphertext), envelopeAad(envelope));
 }
+
+/** {@link decryptEnvelopeWithKey} with the payload decrypted by `crypto.authDecryptAsync` where the host has it. */
+export async function decryptEnvelopeWithKeyAsync(
+  crypto: EncryptionCrypto,
+  envelope: InlineEncryptedEnvelope,
+  symmetricKey: Uint8Array,
+): Promise<Uint8Array> {
+  validateEnvelopeKeyWrap(envelope);
+  return openPayload(crypto, symmetricKey, base64Decode(envelope.ciphertext), envelopeAad(envelope));
+}
+
+const envelopeAad = (envelope: InlineEncryptedEnvelope): Uint8Array | undefined =>
+  envelope.aad === undefined ? undefined : base64Decode(envelope.aad);
