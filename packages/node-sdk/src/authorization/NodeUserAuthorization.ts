@@ -82,6 +82,7 @@ import {
   publicJwk,
   parseBiometricsGrantResult,
   openKeyBiometricsInvokeOrigin,
+  BIOMETRICS_VOICEPRINT_KEY_PATH,
   type BiometricsGrant,
   type CapabilityPresentationEnvelopeV1,
   endToEndNodeHost,
@@ -287,6 +288,70 @@ function addRawAbility(
   if (!actions.includes(action)) {
     actions.push(action);
   }
+}
+
+/**
+ * Validate a raw encryption ability entry when it targets `biometrics/`:
+ * returns `true` when it is an allowed exact `default/biometrics/voiceprint/v1`
+ * owner grant (`decrypt` / `key.create` only), `false` for non-biometrics
+ * resources, and throws {@link ManifestValidationError} for wider biometrics
+ * resources or disallowed actions.
+ */
+function validateBiometricsRawAbility(
+  resource: string,
+  actions: readonly string[],
+  currentDid: string,
+): boolean {
+  if (!resource.toLowerCase().startsWith("urn:tinycloud:encryption:")) {
+    return false;
+  }
+  let parsed;
+  try {
+    parsed = parseEncryptionResource(resource);
+  } catch {
+    const slash = resource.indexOf("/");
+    if (slash !== -1) {
+      const rawPath = resource.slice(slash + 1).replace(/^\/+/, "");
+      const firstSegment = rawPath.split("/", 1)[0]?.toLowerCase();
+      if (firstSegment === "biometrics") {
+        throw new ManifestValidationError(
+          `biometrics key must be exact: ${BIOMETRICS_VOICEPRINT_KEY_PATH}`,
+        );
+      }
+    }
+    return false;
+  }
+  if (parsed.kind === "network") {
+    return false;
+  }
+  const keyPath = parsed.kind === "key" ? parsed.path : parsed.prefix;
+  if (keyPath !== "biometrics" && !keyPath.startsWith("biometrics/")) {
+    return false;
+  }
+  if (parsed.kind !== "key" || parsed.path !== BIOMETRICS_VOICEPRINT_KEY_PATH) {
+    throw new ManifestValidationError(
+      `biometrics key must be exact: ${BIOMETRICS_VOICEPRINT_KEY_PATH}`,
+    );
+  }
+  if (parsed.network !== "default") {
+    throw new ManifestValidationError(
+      "biometrics key entries require the owner's default network",
+    );
+  }
+  if (!didPrincipalMatches(parsed.ownerDid, currentDid)) {
+    throw new ManifestValidationError(
+      "biometrics key entries must target the signed-in owner",
+    );
+  }
+  if (
+    actions.length === 0 ||
+    actions.some((action) => action !== DECRYPT_ACTION && action !== KEY_CREATE_ACTION)
+  ) {
+    throw new ManifestValidationError(
+      `biometrics key entries only allow ${DECRYPT_ACTION} or ${KEY_CREATE_ACTION}`,
+    );
+  }
+  return true;
 }
 
 /** Primary route only: applications when requested, otherwise the first canonical requested space. */
@@ -1352,7 +1417,11 @@ export class NodeUserAuthorization implements IUserAuthorization {
     const hasNamedKeys = request?.manifests.some((manifest) =>
       manifest.keys?.length && appKeyHostBinding(siweDomain, manifest.keys_app_id ?? manifest.app_id))
       || request?.resources.some((entry) =>
-        entry.service === ENCRYPTION_PERMISSION_SERVICE && entry.path.includes("/secrets/"));
+        entry.service === ENCRYPTION_PERMISSION_SERVICE &&
+        (entry.path.includes("/secrets/") || entry.path.endsWith(`/${BIOMETRICS_VOICEPRINT_KEY_PATH}`)))
+      || Object.keys(this.additionalRawAbilities ?? {}).some((resource) =>
+        resource.toLowerCase().startsWith("urn:tinycloud:encryption:") &&
+        resource.endsWith(`/${BIOMETRICS_VOICEPRINT_KEY_PATH}`));
     if (hasNamedKeys) {
       await this.resolveTinyCloudHostsForSignIn(address, chainId);
       await this.refreshNodeInfo();
@@ -1567,14 +1636,59 @@ export class NodeUserAuthorization implements IUserAuthorization {
     spaceAbilities?: Record<string, AbilitiesMap>;
     rawAbilities?: Record<string, string[]>;
   } {
+    const currentDid = pkhDid(address, chainId);
     const base = this.resolveBaseSignInCapabilities(address, chainId);
-    const extra = this.additionalRawAbilities;
-    if (extra === undefined || Object.keys(extra).length === 0) return base;
-    const rawAbilities: Record<string, string[]> = { ...(base.rawAbilities ?? {}) };
-    for (const [resource, actions] of Object.entries(extra)) {
-      for (const action of actions) addRawAbility(rawAbilities, resource, action);
+    const rawAbilities: Record<string, string[]> = {};
+    for (const [resource, actions] of Object.entries(base.rawAbilities ?? {})) {
+      rawAbilities[resource] = [...actions];
     }
-    return { ...base, rawAbilities };
+    const extra = this.additionalRawAbilities;
+    if (extra !== undefined) {
+      for (const [resource, actions] of Object.entries(extra)) {
+        validateBiometricsRawAbility(resource, actions, currentDid);
+        for (const action of actions) addRawAbility(rawAbilities, resource, action);
+      }
+    }
+    const omittedBiometrics: string[] = [];
+    for (const [resource, actions] of Object.entries(rawAbilities)) {
+      const isValidBiometrics = validateBiometricsRawAbility(resource, actions, currentDid);
+      if (
+        isValidBiometrics &&
+        this._nodeFeaturesKnown &&
+        !this._nodeFeatures.includes("encryption-named-keys-v1")
+      ) {
+        delete rawAbilities[resource];
+        omittedBiometrics.push(resource);
+      }
+    }
+    let warnings = base.warnings;
+    if (omittedBiometrics.length > 0) {
+      const existing = warnings?.find(
+        (warning) =>
+          warning.code === "NODE_FEATURE_UNAVAILABLE" &&
+          warning.feature === "encryption-named-keys-v1",
+      );
+      if (existing !== undefined) {
+        const mergedResources = [...new Set([...existing.resources, ...omittedBiometrics])];
+        warnings = warnings!.map((warning) =>
+          warning === existing ? { ...warning, resources: mergedResources } : warning,
+        );
+      } else {
+        warnings = [
+          ...(warnings ?? []),
+          {
+            code: "NODE_FEATURE_UNAVAILABLE",
+            feature: "encryption-named-keys-v1",
+            resources: omittedBiometrics,
+          },
+        ];
+      }
+    }
+    return {
+      ...base,
+      rawAbilities: Object.keys(rawAbilities).length > 0 ? rawAbilities : undefined,
+      ...(warnings === undefined ? {} : { warnings }),
+    };
   }
 
   private resolveBaseSignInCapabilities(
@@ -1667,13 +1781,17 @@ export class NodeUserAuthorization implements IUserAuthorization {
         (parsed.kind === "key"
           ? parseSecretKeyPath(parsed.path) !== undefined || isReservedSecretSpaceKeyPath(parsed.path)
           : parsed.prefix === "secrets" && !MANIFEST_COMPOSED.has(request));
-      if (parsed.kind !== "network" && !sharePrefix && !ownSecrets) {
+      const ownBiometrics = ownDefault && entry.space === "encryption" &&
+        entry.actions.every((action) => action === DECRYPT_ACTION || action === KEY_CREATE_ACTION) &&
+        parsed.kind === "key" && parsed.path === BIOMETRICS_VOICEPRINT_KEY_PATH;
+      if (parsed.kind !== "network" && !sharePrefix && !ownSecrets && !ownBiometrics) {
         throw new ManifestValidationError("named keys go in manifest.keys");
       }
       // A node that does not list named keys cannot parent a grant on a secret's
-      // own key: the whole sign-in would be refused. Drop only those entries; the
-      // rest of the request, the network decrypt included, is signed as asked.
-      if (ownSecrets && this._nodeFeaturesKnown && !this._nodeFeatures.includes("encryption-named-keys-v1")) {
+      // or biometrics' own key: the whole sign-in would be refused. Drop only
+      // those entries; the rest of the request, the network decrypt included, is
+      // signed as asked.
+      if ((ownSecrets || ownBiometrics) && this._nodeFeaturesKnown && !this._nodeFeatures.includes("encryption-named-keys-v1")) {
         (omittedResources ??= new Set()).add(entry.path);
         return false;
       }

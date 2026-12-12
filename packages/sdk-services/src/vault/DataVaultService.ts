@@ -441,9 +441,11 @@ export class DataVaultService extends BaseService implements IDataVaultService {
     } catch (error) {
       if (routingFailure(error)) throw error;
       const { code, status, message } = error as { code?: unknown; status?: unknown; message?: unknown };
+      const keyStateUnavailable =
+        code === "KEY_UNAVAILABLE" || code === "KEY_BLOCKED" || code === "KEY_DELETED" || code === "KEY_UNWRAP_FAILED";
       return {
         ok: false,
-        error: status === 401 || status === 403
+        error: !keyStateUnavailable && (status === 401 || status === 403)
           ? {
             code: "DECRYPT_DENIED",
             message: String(message),

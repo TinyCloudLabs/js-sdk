@@ -314,6 +314,184 @@ test("manifest sign-in without keys keeps full capabilities identical across fea
   expect(captures[0]).toEqual(captures[1]);
 });
 
+test("explicit default/biometrics/voiceprint/v1 manifest permission refreshes /info, signs in when named keys are supported, and drops cleanly otherwise", async () => {
+  const owner = pkhDid("0x1234567890abcdef1234567890abcdef12345678", 1);
+  const exactResource = `urn:tinycloud:encryption:${owner}:default/biometrics/voiceprint/v1`;
+  const manifest: Manifest = {
+    app_id: "so.openkey.biometrics",
+    name: "OpenKey Biometrics",
+    space: "biometrics",
+    defaults: false,
+    includePublicSpace: false,
+    permissions: [
+      { service: "tinycloud.kv", path: "vault/biometrics/voiceprint/v1/active.json", skipPrefix: true, actions: ["put"] },
+      { service: "tinycloud.encryption", path: exactResource, actions: ["decrypt", "key.create"] },
+    ],
+  };
+
+  for (const [features, expectGranted] of [[["encryption-named-keys-v1"], true], [[], false]] as const) {
+    const captured: Array<Record<string, unknown>> = [];
+    const auth = new NodeUserAuthorization({
+      tinycloudRegistryUrl: locationRegistry.url.origin,
+      signer: createSigner([]), wasmBindings: createWasmBindings(captured),
+      signStrategy: { type: "auto-sign" }, domain: "openkey.so",
+      tinycloudHosts: ["https://tinycloud.test"], sessionStorage: new MemorySessionStorage(),
+      manifest, includeAccountRegistryPermissions: false,
+    });
+    const session = await withSignInHost(() => auth.signIn(), [...features]);
+    const raw = (captured[0]?.rawAbilities ?? {}) as Record<string, string[]>;
+    if (expectGranted) {
+      expect(raw[exactResource]).toEqual(["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"]);
+      expect(session.warnings).toBeUndefined();
+    } else {
+      expect(raw[exactResource]).toBeUndefined();
+      expect(session.warnings).toEqual([
+        { code: "NODE_FEATURE_UNAVAILABLE", feature: "encryption-named-keys-v1", resources: [exactResource] },
+      ]);
+    }
+  }
+
+  for (const badPath of [
+    `urn:tinycloud:encryption:${owner}:default/biometrics/other`,
+    `urn:tinycloud:encryption:${owner}:default/biometrics/`,
+  ]) {
+    const badAuth = new NodeUserAuthorization({
+      tinycloudRegistryUrl: locationRegistry.url.origin,
+      signer: createSigner([]), wasmBindings: createWasmBindings([]),
+      signStrategy: { type: "auto-sign" }, domain: "openkey.so",
+      tinycloudHosts: ["https://tinycloud.test"], sessionStorage: new MemorySessionStorage(),
+      manifest: {
+        ...manifest,
+        permissions: [{ service: "tinycloud.encryption", path: badPath, actions: ["decrypt"] }],
+      },
+      includeAccountRegistryPermissions: false,
+    });
+    await expect(withSignInHost(() => badAuth.signIn(), ["encryption-named-keys-v1"])).rejects.toThrow();
+  }
+});
+
+test("additionalRawAbilities validates merged biometrics resources and actions before signing", async () => {
+  const owner = pkhDid("0x1234567890abcdef1234567890abcdef12345678", 1);
+  const ownerLower = owner.toLowerCase();
+  const foreignOwner = pkhDid("0x000000000000000000000000000000000000dead", 1);
+  const exactResource = `urn:tinycloud:encryption:${owner}:default/biometrics/voiceprint/v1`;
+  const validManifest: Manifest = {
+    app_id: "so.openkey.biometrics",
+    name: "OpenKey Biometrics",
+    space: "biometrics",
+    defaults: false,
+    includePublicSpace: false,
+    permissions: [
+      { service: "tinycloud.kv", path: "vault/biometrics/voiceprint/v1/active.json", skipPrefix: true, actions: ["put"] },
+    ],
+  };
+
+  // Valid exact biometrics key passed via additionalRawAbilities works with supported nodes and omits cleanly otherwise.
+  for (const [features, expectGranted] of [[["encryption-named-keys-v1"], true], [[], false]] as const) {
+    const captured: Array<Record<string, unknown>> = [];
+    const auth = new NodeUserAuthorization({
+      tinycloudRegistryUrl: locationRegistry.url.origin,
+      signer: createSigner([]), wasmBindings: createWasmBindings(captured),
+      signStrategy: { type: "auto-sign" }, domain: "openkey.so",
+      tinycloudHosts: ["https://tinycloud.test"], sessionStorage: new MemorySessionStorage(),
+      manifest: validManifest, includeAccountRegistryPermissions: false,
+      additionalRawAbilities: {
+        [exactResource]: ["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"],
+      },
+    });
+    const session = await withSignInHost(() => auth.signIn(), [...features]);
+    const raw = (captured[0]?.rawAbilities ?? {}) as Record<string, string[]>;
+    if (expectGranted) {
+      expect(raw[exactResource]).toEqual(["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"]);
+      expect(session.warnings).toBeUndefined();
+    } else {
+      expect(raw[exactResource]).toBeUndefined();
+      expect(session.warnings).toEqual([
+        { code: "NODE_FEATURE_UNAVAILABLE", feature: "encryption-named-keys-v1", resources: [exactResource] },
+      ]);
+    }
+  }
+
+  // Non-biometrics prefixes remain permitted through additionalRawAbilities.
+  for (const sibling of [
+    `urn:tinycloud:encryption:${owner}:default/docs/`,
+    `urn:tinycloud:encryption:${owner}:default/biometricsx/`,
+  ]) {
+    const captured: Array<Record<string, unknown>> = [];
+    const auth = new NodeUserAuthorization({
+      tinycloudRegistryUrl: locationRegistry.url.origin,
+      signer: createSigner([]), wasmBindings: createWasmBindings(captured),
+      signStrategy: { type: "auto-sign" }, domain: "openkey.so",
+      tinycloudHosts: ["https://tinycloud.test"], sessionStorage: new MemorySessionStorage(),
+      manifest: validManifest, includeAccountRegistryPermissions: false,
+      additionalRawAbilities: { [sibling]: ["tinycloud.encryption/decrypt"] },
+    });
+    await withSignInHost(() => auth.signIn(), ["encryption-named-keys-v1"]);
+    expect(((captured[0]?.rawAbilities ?? {}) as Record<string, string[]>)[sibling]).toEqual(["tinycloud.encryption/decrypt"]);
+  }
+
+  // Wider paths, wrong network, foreign owner, malformed URNs, and disallowed actions fail before signing.
+  for (const [resource, actions] of [
+    [`urn:tinycloud:encryption:${owner}:default/biometrics/`, ["tinycloud.encryption/decrypt"]],
+    [`urn:tinycloud:encryption:${owner}:default/biometrics/voiceprint/`, ["tinycloud.encryption/decrypt"]],
+    [`urn:tinycloud:encryption:${owner}:default/biometrics`, ["tinycloud.encryption/decrypt"]],
+    [`urn:tinycloud:encryption:${owner}:default/biometrics/other`, ["tinycloud.encryption/decrypt"]],
+    [`urn:tinycloud:encryption:${owner}:default/biometrics/voiceprint/v2`, ["tinycloud.encryption/decrypt"]],
+    [`urn:tinycloud:encryption:${owner}:work/biometrics/voiceprint/v1`, ["tinycloud.encryption/decrypt"]],
+    [`urn:tinycloud:encryption:${foreignOwner}:default/biometrics/voiceprint/v1`, ["tinycloud.encryption/decrypt"]],
+    [exactResource, ["tinycloud.encryption/key.delete"]],
+    [exactResource, ["tinycloud.encryption/key.block"]],
+    [exactResource, ["tinycloud.encryption/key.unblock"]],
+    [exactResource, ["tinycloud.encryption/network.create"]],
+    [exactResource, ["decrypt"]],
+    [exactResource, []],
+    [`urn:tinycloud:encryption:${owner}:default/biometrics/`, []],
+    [`urn:tinycloud:encryption:${ownerLower}:default/biometrics/voiceprint/v1`, ["tinycloud.encryption/decrypt"]],
+    [`URN:TINYCLOUD:ENCRYPTION:${owner}:default/biometrics/voiceprint/v1`, ["tinycloud.encryption/decrypt"]],
+    [`urn:tinycloud:encryption:${owner}:default//biometrics/voiceprint/v1`, ["tinycloud.encryption/decrypt"]],
+  ] as const) {
+    const signCalls: string[] = [];
+    const captured: Array<Record<string, unknown>> = [];
+    const auth = new NodeUserAuthorization({
+      tinycloudRegistryUrl: locationRegistry.url.origin,
+      signer: createSigner(signCalls), wasmBindings: createWasmBindings(captured),
+      signStrategy: { type: "auto-sign" }, domain: "openkey.so",
+      tinycloudHosts: ["https://tinycloud.test"], sessionStorage: new MemorySessionStorage(),
+      manifest: validManifest, includeAccountRegistryPermissions: false,
+      additionalRawAbilities: { [resource]: [...actions] },
+    });
+    await expect(withSignInHost(() => auth.signIn(), ["encryption-named-keys-v1"])).rejects.toThrow();
+    expect(signCalls).toEqual([]);
+    expect(captured).toEqual([]);
+  }
+
+  // Merged manifest + additionalRawAbilities rejects disallowed action merged onto the exact biometrics key.
+  {
+    const signCalls: string[] = [];
+    const captured: Array<Record<string, unknown>> = [];
+    const auth = new NodeUserAuthorization({
+      tinycloudRegistryUrl: locationRegistry.url.origin,
+      signer: createSigner(signCalls), wasmBindings: createWasmBindings(captured),
+      signStrategy: { type: "auto-sign" }, domain: "openkey.so",
+      tinycloudHosts: ["https://tinycloud.test"], sessionStorage: new MemorySessionStorage(),
+      manifest: {
+        ...validManifest,
+        permissions: [
+          ...(validManifest.permissions ?? []),
+          { service: "tinycloud.encryption", path: exactResource, actions: ["decrypt"] },
+        ],
+      },
+      includeAccountRegistryPermissions: false,
+      additionalRawAbilities: {
+        [exactResource]: ["tinycloud.encryption/key.block"],
+      },
+    });
+    await expect(withSignInHost(() => auth.signIn(), ["encryption-named-keys-v1"])).rejects.toThrow();
+    expect(signCalls).toEqual([]);
+    expect(captured).toEqual([]);
+  }
+});
+
 test("regular network sign-in does not invent replica issuance when signed SIWE omits Issued At", async () => {
   const wasm = createWasmBindings([]);
   wasm.prepareSession = (params: Record<string, unknown>) => ({

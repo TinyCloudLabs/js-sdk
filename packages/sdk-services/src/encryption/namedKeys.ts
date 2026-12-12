@@ -460,11 +460,11 @@ function assertEnsuredDescriptor(descriptor: KeyDescriptor, expectedKind: string
 }
 
 /**
- * Seeded (deletable) keys: first segment `apps` or `secrets`, as the node's
- * `KeyKind::for_path`. Everything else is deterministic.
+ * Seeded (deletable) keys: first segment `apps`, `secrets`, or `biometrics`, as
+ * the node's `KeyKind::for_path`. Everything else is deterministic.
  */
 function isSeededKeyPath(path: string): boolean {
-  return /^(?:apps|secrets)(?:\/|$)/.test(path);
+  return /^(?:apps|secrets|biometrics)(?:\/|$)/.test(path);
 }
 
 const REQUIRED_ENVELOPE_STRINGS = [
@@ -766,7 +766,7 @@ export class NamedKeyClient {
    * Make sure a key exists and is usable: authenticated GET; on
    * `key_not_found` create it; on 409 `key_exists` read it again. Succeeds only
    * for `state: "active"` and the kind the path implies: `deletable` under
-   * a seeded path (`apps/`, `secrets/`), `deterministic` elsewhere.
+   * a seeded path (`apps/`, `secrets/`, `biometrics/`), `deterministic` elsewhere.
    */
   async ensureKey(path: string, options?: KeyCallOptions): Promise<KeyDescriptor> {
     const describe = () =>

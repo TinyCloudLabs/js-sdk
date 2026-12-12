@@ -16,7 +16,7 @@
  */
 
 import ms from "ms";
-import { ACCOUNT_MANIFEST_PERMISSIONS } from "@tinycloud/bootstrap";
+import { ACCOUNT_MANIFEST_PERMISSIONS, BIOMETRICS_VOICEPRINT_KEY_PATH } from "@tinycloud/bootstrap";
 import { isReservedSecretSpaceKeyPath, resolveSecretPath, SECRET_NAME_RE, parseNetworkId, parseSecretCatalogKey } from "@tinycloud/sdk-services";
 import { formatKeyResource, parseEncryptionResource } from "@tinycloud/sdk-services/encryption/resource";
 import {
@@ -689,20 +689,29 @@ export function isSecretKeyPath(keyPath: string): boolean {
 }
 
 /**
- * Expand decrypt and/or key.create on exactly one secret's key or the reserved
- * bot-history key on the owner's `default` network. Every other named key or
- * prefix is refused. The resource uses the owner's EIP-55 spelling required
- * for a key ID.
+ * Expand decrypt and/or key.create on exactly one secret's key, the reserved
+ * bot-history key, or the reserved biometrics voiceprint key on the owner's
+ * `default` network. Every other named key or prefix is refused. The resource
+ * uses the owner's EIP-55 spelling required for a key ID.
  */
 function expandSecretKeyPermissionEntry(
   entry: PermissionEntry,
   networkUrn: string,
   keyPath: string,
 ): PermissionEntry {
-  if (!isReservedSecretSpaceKeyPath(keyPath) && !isSecretKeyPath(keyPath)) {
+  if (
+    !isReservedSecretSpaceKeyPath(keyPath) &&
+    !isSecretKeyPath(keyPath) &&
+    keyPath !== BIOMETRICS_VOICEPRINT_KEY_PATH
+  ) {
     if (keyPath === "secrets" || keyPath.startsWith("secrets/")) {
       throw new ManifestValidationError(
         "secret keys must be exact: secrets/<name> or secrets/scoped/<scope>/<name>, with the name in lower case",
+      );
+    }
+    if (keyPath === "biometrics" || keyPath.startsWith("biometrics/")) {
+      throw new ManifestValidationError(
+        `biometrics key must be exact: ${BIOMETRICS_VOICEPRINT_KEY_PATH}`,
       );
     }
     throw new ManifestValidationError("named keys go in manifest.keys");
@@ -773,6 +782,18 @@ export function expandDelegationPermissionEntries(
       throw new ManifestValidationError(
         "secret keys must be exact: secrets/<name> or secrets/scoped/<scope>/<name>, with the name in lower case",
       );
+    }
+    if (resource.path === "biometrics" || resource.path.startsWith("biometrics/")) {
+      if (resource.network !== "default") {
+        throw new ManifestValidationError(
+          "biometrics key entries require the owner's default network",
+        );
+      }
+      if (resource.path !== BIOMETRICS_VOICEPRINT_KEY_PATH) {
+        throw new ManifestValidationError(
+          `biometrics key must be exact: ${BIOMETRICS_VOICEPRINT_KEY_PATH}`,
+        );
+      }
     }
     return [{
       ...entry,

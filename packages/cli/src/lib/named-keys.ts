@@ -42,6 +42,9 @@ export function parseKeysPrefix(input: string, ownerDid: string): ProfileNamedKe
   if (prefix === "secrets" || prefix.startsWith("secrets/")) {
     throw invalid("folders under `secrets/` belong to TinyCloud Secrets and can't be used with `--keys`.");
   }
+  if (prefix === "biometrics" || prefix.startsWith("biometrics/")) {
+    throw invalid("folders under `biometrics/` belong to Biometrics and can't be used with `--keys`.");
+  }
   try {
     return { prefix, resource: formatPrefixResource(namedKeysNetworkId(ownerDid), prefix) };
   } catch (error) {
