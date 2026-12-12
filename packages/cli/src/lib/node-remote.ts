@@ -121,7 +121,7 @@ export interface LinkStatusResult {
 }
 
 export interface LinkAuthResult {
-  readonly approved: boolean;
+  readonly authorized: boolean;
   readonly alreadyApproved: boolean;
   readonly linkName: string | null;
   readonly delegationCid: string | null;
@@ -135,7 +135,10 @@ export interface LinkAuthResult {
 }
 
 export interface LinkRevokeResult extends LinkStatusResult {
-  readonly revoked: boolean;
+  readonly revoked: true;
+  readonly enabled: false;
+  readonly delegationStatus: "missing";
+  readonly nodeDid: string | null;
 }
 
 interface RemotePidRecord {
@@ -463,33 +466,51 @@ interface RawNodeTunnelReport {
   readonly nodeCode?: string | null;
 }
 
+/** `tinycloud-node node link start-url --json`. Optional fields are omitted when absent. */
 interface RawNodeLinkStartUrlReport {
-  readonly alreadyApproved?: boolean;
-  readonly startUrl?: string | null;
-  readonly nodeCode?: string | null;
-  readonly linkName?: string | null;
-  readonly delegationCid?: string | null;
-  readonly ownerDid?: string | null;
-  readonly delegationExpiresAt?: string | null;
-  readonly delegationStatus?: LinkDelegationStatus | null;
-  readonly delegationDaysRemaining?: number | null;
-  readonly serviceUrl?: string | null;
+  readonly startUrl: string;
+  readonly nodeDid: string;
+  readonly nodeCode: string;
+  readonly serviceUrl: string;
+  readonly name?: string;
+  readonly days?: number;
+  readonly renew: boolean;
+  readonly expiresInSecs: number;
+  /** True when `--renew` was not passed and a matching usable local delegation exists. */
+  readonly alreadyApproved: boolean;
+  readonly linkName?: string;
+  readonly delegationCid?: string;
+  readonly ownerDid?: string;
+  readonly delegationExpiresAt?: string;
+  readonly delegationStatus: LinkDelegationStatus;
 }
 
+/** `tinycloud-node node link wait-auth --json` and `node link auth --json`. */
 interface RawNodeLinkWaitAuthReport {
-  readonly approved?: boolean;
-  readonly linkName?: string | null;
-  readonly delegationCid?: string | null;
-  readonly ownerDid?: string | null;
-  readonly delegationExpiresAt?: string | null;
-  readonly delegationStatus?: LinkDelegationStatus | null;
-  readonly delegationDaysRemaining?: number | null;
-  readonly nodeCode?: string | null;
-  readonly serviceUrl?: string | null;
+  readonly authorized: boolean;
+  readonly serviceUrl: string;
+  readonly nodeDid: string;
+  readonly nodeCode: string;
+  readonly delegationCid: string;
+  readonly ownerDid: string;
+  readonly issuedAt: string;
+  readonly delegationExpiresAt: string;
+  readonly tosVersion: string;
+  readonly delegationStatus: LinkDelegationStatus;
 }
 
-interface RawNodeLinkRevokeReport extends RawNodeLinkReport {
-  readonly revoked?: boolean;
+/**
+ * `tinycloud-node node link revoke --json`. The node also removes its local link/tunnel state and auth.json,
+ * and releases the claimed name.
+ */
+interface RawNodeLinkRevokeReport {
+  readonly revoked: true;
+  readonly enabled: false;
+  readonly serviceUrl: string;
+  readonly nodeDid: string;
+  readonly nodeCode: string;
+  readonly delegationCid?: string;
+  readonly delegationStatus: "missing";
 }
 
 export function validateLinkDays(raw: number | string = DEFAULT_LINK_DAYS): number {
@@ -722,12 +743,13 @@ export async function ensureTinyCloudLinkApproval(options: {
   if (serviceUrl) startArgs.push("--service-url", serviceUrl);
 
   const start = runNodeLinkTunnelCommand<RawNodeLinkStartUrlReport>(binaryPath, startArgs, paths, deps);
+  const resolvedLinkName = start.linkName ?? start.name ?? linkName ?? null;
   if (start.alreadyApproved && !options.renew) {
     const delegation = buildDelegationMetadata(start);
     return {
-      approved: true,
+      authorized: true,
       alreadyApproved: true,
-      linkName: start.linkName ?? linkName ?? null,
+      linkName: resolvedLinkName,
       ...delegation,
       serviceUrl: start.serviceUrl ?? serviceUrl ?? null,
       browserOpened: false,
@@ -778,11 +800,15 @@ export async function ensureTinyCloudLinkApproval(options: {
 
   const waitArgs = ["node", "link", "wait-auth"];
   if (serviceUrl) waitArgs.push("--service-url", serviceUrl);
-  if (options.renew && start.delegationCid) waitArgs.push("--previous-cid", start.delegationCid);
+  if (options.renew) {
+    // A renewal waits for a delegation other than the current one.
+    const previousCid = start.delegationCid ?? readCurrentLinkDelegationCid(binaryPath, paths, deps);
+    if (previousCid) waitArgs.push("--previous-cid", previousCid);
+  }
   if (timeoutSecs !== undefined) waitArgs.push("--timeout", String(timeoutSecs));
 
   const waitRes = runNodeLinkTunnelCommand<RawNodeLinkWaitAuthReport>(binaryPath, waitArgs, paths, deps);
-  if (waitRes.approved === false) {
+  if (waitRes.authorized !== true) {
     throw new CLIError(
       "LINK_APPROVAL_FAILED",
       "OpenKey approval for tinycloud.link was not completed.",
@@ -791,22 +817,27 @@ export async function ensureTinyCloudLinkApproval(options: {
   }
 
   const delegation = buildDelegationMetadata({
-    delegationCid: waitRes.delegationCid ?? start.delegationCid,
-    ownerDid: waitRes.ownerDid ?? start.ownerDid,
-    delegationExpiresAt: waitRes.delegationExpiresAt ?? start.delegationExpiresAt,
-    delegationStatus: waitRes.delegationStatus ?? start.delegationStatus ?? "active",
-    delegationDaysRemaining: waitRes.delegationDaysRemaining ?? start.delegationDaysRemaining,
+    delegationCid: waitRes.delegationCid,
+    ownerDid: waitRes.ownerDid,
+    delegationExpiresAt: waitRes.delegationExpiresAt,
+    delegationStatus: waitRes.delegationStatus,
     nodeCode: waitRes.nodeCode ?? start.nodeCode,
   });
 
   return {
-    approved: true,
+    authorized: true,
     alreadyApproved: false,
-    linkName: waitRes.linkName ?? start.linkName ?? linkName ?? null,
+    linkName: resolvedLinkName,
     ...delegation,
     serviceUrl: waitRes.serviceUrl ?? start.serviceUrl ?? serviceUrl ?? null,
     browserOpened,
   };
+}
+
+/** The delegation CID `node link status` reports for the current link approval, if any. */
+function readCurrentLinkDelegationCid(binaryPath: string, paths: LocalNodePaths, deps: RemoteDeps): string | undefined {
+  const status = runNodeLinkTunnelCommand<RawNodeLinkReport>(binaryPath, ["node", "link", "status"], paths, deps);
+  return typeof status.delegationCid === "string" && status.delegationCid.length > 0 ? status.delegationCid : undefined;
 }
 
 function persistApprovalMetadataInState(paths: LocalNodePaths, authResult: LinkAuthResult): void {
@@ -908,12 +939,21 @@ export async function revokeLinkAccess(options: {
     await restartRunningNodeIfNeeded(paths, binaryPath, deps);
   }
   return {
-    revoked: raw.revoked ?? true,
-    ...toLinkStatusResult({
-      ...raw,
-      enabled: raw.enabled ?? false,
-      delegationStatus: raw.delegationStatus ?? "missing",
-    }),
+    revoked: true,
+    enabled: false,
+    linkName: null,
+    localUrl: null,
+    certNotAfter: null,
+    serviceUrl: raw.serviceUrl ?? serviceUrl ?? null,
+    bind: null,
+    delegationCid: raw.delegationCid ?? null,
+    ownerDid: null,
+    delegationExpiresAt: null,
+    delegationStatus: "missing",
+    delegationDaysRemaining: null,
+    nodeCode: raw.nodeCode ?? null,
+    nodeDid: raw.nodeDid ?? null,
+    linkListener: "disabled",
   };
 }
 

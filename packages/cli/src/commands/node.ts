@@ -112,7 +112,9 @@ function printLinkAuthResult(result: LinkAuthResult): void {
 function printLinkRevokeResult(result: LinkRevokeResult): void {
   process.stdout.write(theme.success("✓ tinycloud.link approval revoked") + "\n");
   process.stdout.write(formatField("Revoked", result.revoked) + "\n");
+  process.stdout.write(formatField("Enabled", result.enabled) + "\n");
   if (result.delegationCid) process.stdout.write(formatField("Delegation CID", result.delegationCid) + "\n");
+  writeApprovalSummaryFields(result);
 }
 
 export function registerNodeCommand(program: Command): void {

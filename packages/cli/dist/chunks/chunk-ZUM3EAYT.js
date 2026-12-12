@@ -1877,12 +1877,13 @@ async function ensureTinyCloudLinkApproval(options = {}) {
   if (options.renew) startArgs.push("--renew");
   if (serviceUrl) startArgs.push("--service-url", serviceUrl);
   const start = runNodeLinkTunnelCommand(binaryPath, startArgs, paths, deps);
+  const resolvedLinkName = start.linkName ?? start.name ?? linkName ?? null;
   if (start.alreadyApproved && !options.renew) {
     const delegation2 = buildDelegationMetadata(start);
     return {
-      approved: true,
+      authorized: true,
       alreadyApproved: true,
-      linkName: start.linkName ?? linkName ?? null,
+      linkName: resolvedLinkName,
       ...delegation2,
       serviceUrl: start.serviceUrl ?? serviceUrl ?? null,
       browserOpened: false
@@ -1921,10 +1922,13 @@ async function ensureTinyCloudLinkApproval(options = {}) {
   }
   const waitArgs = ["node", "link", "wait-auth"];
   if (serviceUrl) waitArgs.push("--service-url", serviceUrl);
-  if (options.renew && start.delegationCid) waitArgs.push("--previous-cid", start.delegationCid);
+  if (options.renew) {
+    const previousCid = start.delegationCid ?? readCurrentLinkDelegationCid(binaryPath, paths, deps);
+    if (previousCid) waitArgs.push("--previous-cid", previousCid);
+  }
   if (timeoutSecs !== void 0) waitArgs.push("--timeout", String(timeoutSecs));
   const waitRes = runNodeLinkTunnelCommand(binaryPath, waitArgs, paths, deps);
-  if (waitRes.approved === false) {
+  if (waitRes.authorized !== true) {
     throw new CLIError(
       "LINK_APPROVAL_FAILED",
       "OpenKey approval for tinycloud.link was not completed.",
@@ -1932,21 +1936,24 @@ async function ensureTinyCloudLinkApproval(options = {}) {
     );
   }
   const delegation = buildDelegationMetadata({
-    delegationCid: waitRes.delegationCid ?? start.delegationCid,
-    ownerDid: waitRes.ownerDid ?? start.ownerDid,
-    delegationExpiresAt: waitRes.delegationExpiresAt ?? start.delegationExpiresAt,
-    delegationStatus: waitRes.delegationStatus ?? start.delegationStatus ?? "active",
-    delegationDaysRemaining: waitRes.delegationDaysRemaining ?? start.delegationDaysRemaining,
+    delegationCid: waitRes.delegationCid,
+    ownerDid: waitRes.ownerDid,
+    delegationExpiresAt: waitRes.delegationExpiresAt,
+    delegationStatus: waitRes.delegationStatus,
     nodeCode: waitRes.nodeCode ?? start.nodeCode
   });
   return {
-    approved: true,
+    authorized: true,
     alreadyApproved: false,
-    linkName: waitRes.linkName ?? start.linkName ?? linkName ?? null,
+    linkName: resolvedLinkName,
     ...delegation,
     serviceUrl: waitRes.serviceUrl ?? start.serviceUrl ?? serviceUrl ?? null,
     browserOpened
   };
+}
+function readCurrentLinkDelegationCid(binaryPath, paths, deps) {
+  const status = runNodeLinkTunnelCommand(binaryPath, ["node", "link", "status"], paths, deps);
+  return typeof status.delegationCid === "string" && status.delegationCid.length > 0 ? status.delegationCid : void 0;
 }
 function persistApprovalMetadataInState(paths, authResult) {
   const existing = readLocalNodeState(paths.stateFile);
@@ -2012,12 +2019,21 @@ async function revokeLinkAccess(options = {}) {
     await restartRunningNodeIfNeeded(paths, binaryPath, deps);
   }
   return {
-    revoked: raw.revoked ?? true,
-    ...toLinkStatusResult({
-      ...raw,
-      enabled: raw.enabled ?? false,
-      delegationStatus: raw.delegationStatus ?? "missing"
-    })
+    revoked: true,
+    enabled: false,
+    linkName: null,
+    localUrl: null,
+    certNotAfter: null,
+    serviceUrl: raw.serviceUrl ?? serviceUrl ?? null,
+    bind: null,
+    delegationCid: raw.delegationCid ?? null,
+    ownerDid: null,
+    delegationExpiresAt: null,
+    delegationStatus: "missing",
+    delegationDaysRemaining: null,
+    nodeCode: raw.nodeCode ?? null,
+    nodeDid: raw.nodeDid ?? null,
+    linkListener: "disabled"
   };
 }
 async function enableLinkLanHttps(options = {}) {
@@ -2707,4 +2723,4 @@ export {
   disableRemoteAccess,
   getRemoteAccessStatus
 };
-//# sourceMappingURL=chunk-P6HUBJKI.js.map
+//# sourceMappingURL=chunk-ZUM3EAYT.js.map

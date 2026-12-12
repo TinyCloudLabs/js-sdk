@@ -103,7 +103,7 @@ class TinyCloudTray:
     def _renew_link_approval(self) -> None:
         self.renew_link_item.set_sensitive(False)
         self.renew_link_item.set_label("Waiting for OpenKey approval...")
-        self._run_action(["node", "link", "auth", "--renew", "--open"], timeout=300)
+        self._run_action(["node", "link", "auth", "--renew", "--open"], timeout=960)
 
     def _run_action(self, subargs: list[str], timeout: int = 20) -> None:
         def worker() -> None:

@@ -25,6 +25,96 @@ import {
 
 const tempDirs: string[] = [];
 
+const TEST_NODE_DID = "did:key:z6MkfTestNodeLinkContract";
+const TEST_SERVICE_URL = "https://api.tinycloud.link";
+
+type LinkDelegationStatusValue = "active" | "expiring-soon" | "expired" | "missing";
+
+/** `tinycloud-node node link start-url --json` (StartUrlReport). */
+interface StartUrlReportFixture {
+  readonly startUrl: string;
+  readonly nodeDid: string;
+  readonly nodeCode: string;
+  readonly serviceUrl: string;
+  readonly name?: string;
+  readonly days?: number;
+  readonly renew: boolean;
+  readonly expiresInSecs: number;
+  readonly alreadyApproved: boolean;
+  readonly linkName?: string;
+  readonly delegationCid?: string;
+  readonly ownerDid?: string;
+  readonly delegationExpiresAt?: string;
+  readonly delegationStatus: LinkDelegationStatusValue;
+}
+
+/** `tinycloud-node node link wait-auth --json` / `node link auth --json` (LinkAuthReport). */
+interface LinkAuthReportFixture {
+  readonly authorized: boolean;
+  readonly serviceUrl: string;
+  readonly nodeDid: string;
+  readonly nodeCode: string;
+  readonly delegationCid: string;
+  readonly ownerDid: string;
+  readonly issuedAt: string;
+  readonly delegationExpiresAt: string;
+  readonly tosVersion: string;
+  readonly delegationStatus: LinkDelegationStatusValue;
+}
+
+/** `tinycloud-node node link revoke --json` (RevokeReport). */
+interface RevokeReportFixture {
+  readonly revoked: true;
+  readonly enabled: false;
+  readonly serviceUrl: string;
+  readonly nodeDid: string;
+  readonly nodeCode: string;
+  readonly delegationCid?: string;
+  readonly delegationStatus: "missing";
+}
+
+function startUrlReport(fields: Partial<StartUrlReportFixture> & Pick<StartUrlReportFixture, "nodeCode">): string {
+  const report: StartUrlReportFixture = {
+    startUrl: "https://openkey.so/link/approve?session=default",
+    nodeDid: TEST_NODE_DID,
+    serviceUrl: TEST_SERVICE_URL,
+    renew: false,
+    expiresInSecs: 900,
+    alreadyApproved: false,
+    delegationStatus: "missing",
+    ...fields,
+  };
+  return JSON.stringify(report);
+}
+
+function linkAuthReport(
+  fields: Partial<LinkAuthReportFixture> &
+    Pick<LinkAuthReportFixture, "delegationCid" | "ownerDid" | "delegationExpiresAt" | "nodeCode">,
+): string {
+  const report: LinkAuthReportFixture = {
+    authorized: true,
+    serviceUrl: TEST_SERVICE_URL,
+    nodeDid: TEST_NODE_DID,
+    issuedAt: new Date().toISOString(),
+    tosVersion: "2026-01-01",
+    delegationStatus: "active",
+    ...fields,
+  };
+  return JSON.stringify(report);
+}
+
+function revokeReport(fields: Partial<RevokeReportFixture> & Pick<RevokeReportFixture, "nodeCode">): string {
+  const report: RevokeReportFixture = {
+    revoked: true,
+    enabled: false,
+    serviceUrl: TEST_SERVICE_URL,
+    nodeDid: TEST_NODE_DID,
+    delegationStatus: "missing",
+    ...fields,
+  };
+  return JSON.stringify(report);
+}
+
 function makeTempEnv() {
   const home = mkdtempSync(join(tmpdir(), "tc-node-remote-test-"));
   tempDirs.push(home);
@@ -329,7 +419,9 @@ describe("node-remote", () => {
             return {
               status: 0,
               stderr: "",
-              stdout: JSON.stringify({
+              stdout: startUrlReport({
+                startUrl: "https://openkey.so/link/approve?session=home",
+                name: "home-node",
                 alreadyApproved: true,
                 linkName: "home-node",
                 delegationCid: "bafyLinkDelegation1",
@@ -531,7 +623,8 @@ describe("node-remote", () => {
           return {
             status: 0,
             stderr: "",
-            stdout: JSON.stringify({
+            stdout: startUrlReport({
+              startUrl: "https://openkey.so/link/approve?session=remote",
               alreadyApproved: true,
               linkName: "tc-abcd23456789",
               delegationCid: "bafyRemoteDelegation1",
@@ -705,11 +798,12 @@ describe("node-remote", () => {
               return {
                 status: 0,
                 stderr: "",
-                stdout: JSON.stringify({
+                stdout: startUrlReport({
                   alreadyApproved: false,
                   startUrl: "https://openkey.so/link/approve?session=abc123",
                   nodeCode: "ABCD-EFGH-JKLM",
-                  linkName: "studio-node",
+                  name: "studio-node",
+                  days: 90,
                 }),
               };
             }
@@ -717,9 +811,7 @@ describe("node-remote", () => {
               return {
                 status: 0,
                 stderr: "",
-                stdout: JSON.stringify({
-                  approved: true,
-                  linkName: "studio-node",
+                stdout: linkAuthReport({
                   delegationCid: "bafyApprovedCid1",
                   ownerDid: "did:pkh:eip155:1:0x3333333333333333333333333333333333333333",
                   delegationExpiresAt: expiresAt,
@@ -733,8 +825,9 @@ describe("node-remote", () => {
         },
       });
 
-      expect(approval.approved).toBe(true);
+      expect(approval.authorized).toBe(true);
       expect(approval.alreadyApproved).toBe(false);
+      expect(approval.linkName).toBe("studio-node");
       expect(approval.browserOpened).toBe(true);
       expect(approval.delegationCid).toBe("bafyApprovedCid1");
       expect(approval.delegationDaysRemaining).toBe(90);
@@ -793,7 +886,7 @@ describe("node-remote", () => {
               return {
                 status: 0,
                 stderr: "",
-                stdout: JSON.stringify({
+                stdout: startUrlReport({
                   alreadyApproved: false,
                   startUrl: "https://openkey.so/link/approve?session=fail1",
                   nodeCode: "1111-2222-3333",
@@ -803,7 +896,12 @@ describe("node-remote", () => {
             return {
               status: 0,
               stderr: "",
-              stdout: JSON.stringify({ approved: true }),
+              stdout: linkAuthReport({
+                delegationCid: "bafyFailOpenCid",
+                ownerDid: "did:pkh:eip155:1:0x3333333333333333333333333333333333333333",
+                delegationExpiresAt: expiresAt,
+                nodeCode: "1111-2222-3333",
+              }),
             };
           },
         },
@@ -852,14 +950,23 @@ describe("node-remote", () => {
                 return {
                   status: 0,
                   stderr: "",
-                  stdout: JSON.stringify({
+                  stdout: startUrlReport({
                     alreadyApproved: false,
                     startUrl: "https://openkey.so/link/approve?session=sup",
                     nodeCode: "9999-8888-7777",
                   }),
                 };
               }
-              return { status: 0, stderr: "", stdout: JSON.stringify({ approved: true }) };
+              return {
+                status: 0,
+                stderr: "",
+                stdout: linkAuthReport({
+                  delegationCid: "bafySuppressionCid",
+                  ownerDid: "did:pkh:eip155:1:0x3333333333333333333333333333333333333333",
+                  delegationExpiresAt: expiresAt,
+                  nodeCode: "9999-8888-7777",
+                }),
+              };
             },
           },
         });
@@ -867,48 +974,6 @@ describe("node-remote", () => {
         expect(res.browserOpened).toBe(item.expectOpen);
       }
 
-      // Renew passes --renew to start-url and --previous-cid to wait-auth even if alreadyApproved was true.
-      const renewCalls: Array<readonly string[]> = [];
-      const renewed = await ensureTinyCloudLinkApproval({
-        renew: true,
-        noOpen: true,
-        nodeBin,
-        paths,
-        deps: {
-          env: { PATH: binDir },
-          runWithEnv: (argv) => {
-            renewCalls.push(argv);
-            const sub = argv.slice(1, 4).join(" ");
-            if (sub === "node link start-url") {
-              return {
-                status: 0,
-                stderr: "",
-                stdout: JSON.stringify({
-                  alreadyApproved: true,
-                  startUrl: "https://openkey.so/link/approve?session=renew1",
-                  nodeCode: "RENE-W123-4567",
-                  delegationCid: "bafyPrevCid99",
-                }),
-              };
-            }
-            return {
-              status: 0,
-              stderr: "",
-              stdout: JSON.stringify({
-                approved: true,
-                delegationCid: "bafyNewCid100",
-                delegationExpiresAt: expiresAt,
-                delegationStatus: "active",
-              }),
-            };
-          },
-        },
-      });
-      expect(renewed.alreadyApproved).toBe(false);
-      expect(renewed.delegationCid).toBe("bafyNewCid100");
-      expect(renewCalls[0]).toContain("--renew");
-      expect(renewCalls[1]).toContain("--previous-cid");
-      expect(renewCalls[1]).toContain("bafyPrevCid99");
     } finally {
       stderrSpy.mockRestore();
     }
@@ -959,10 +1024,12 @@ describe("node-remote", () => {
               return {
                 status: 0,
                 stderr: "",
-                stdout: JSON.stringify({
+                stdout: startUrlReport({
                   alreadyApproved: false,
                   startUrl: "https://openkey.so/link/approve?session=once",
                   nodeCode: "ONCE-1111-2222",
+                  name: "once-node",
+                  days: 120,
                 }),
               };
             }
@@ -970,8 +1037,7 @@ describe("node-remote", () => {
               return {
                 status: 0,
                 stderr: "",
-                stdout: JSON.stringify({
-                  approved: true,
+                stdout: linkAuthReport({
                   delegationCid: "bafyOnceCid",
                   ownerDid: "did:pkh:eip155:1:0x4444444444444444444444444444444444444444",
                   delegationExpiresAt: expiresAt,
@@ -1078,11 +1144,13 @@ describe("node-remote", () => {
               return {
                 status: 0,
                 stderr: "",
-                stdout: JSON.stringify({
-                  alreadyApproved: true,
+                stdout: startUrlReport({
+                  alreadyApproved: false,
+                  renew: true,
                   startUrl: "https://openkey.so/link/approve?session=auth1",
                   nodeCode: "AUTH-0001-0002",
                   delegationCid: "bafyOldAuthCid",
+                  delegationStatus: "active",
                 }),
               };
             }
@@ -1090,8 +1158,7 @@ describe("node-remote", () => {
               return {
                 status: 0,
                 stderr: "",
-                stdout: JSON.stringify({
-                  approved: true,
+                stdout: linkAuthReport({
                   delegationCid: "bafyRenewedAuthCid",
                   ownerDid: "did:pkh:eip155:1:0x5555555555555555555555555555555555555555",
                   delegationExpiresAt: newExpiry,
@@ -1104,7 +1171,7 @@ describe("node-remote", () => {
           },
         },
       });
-      expect(authRes.approved).toBe(true);
+      expect(authRes.authorized).toBe(true);
       expect(authRes.delegationCid).toBe("bafyRenewedAuthCid");
       const afterAuth = readLocalNodeState(paths.stateFile);
       expect(afterAuth?.link?.delegationCid).toBe("bafyRenewedAuthCid");
@@ -1128,12 +1195,7 @@ describe("node-remote", () => {
             return {
               status: 0,
               stderr: "",
-              stdout: JSON.stringify({
-                revoked: true,
-                enabled: false,
-                delegationStatus: "missing",
-                linkListener: "disabled",
-              }),
+              stdout: revokeReport({ nodeCode: "AUTH-0001-0002", delegationCid: "bafyRenewedAuthCid" }),
             };
           },
         },
@@ -1221,5 +1283,434 @@ describe("node-remote", () => {
     });
     expect(expiredStatus.delegationDaysRemaining).toBe(0);
     expect(expiredStatus.delegationStatus).toBe("expired");
+  });
+});
+
+describe("tinycloud-node link report contract", () => {
+  function setupLinkEnv() {
+    const env = makeTempEnv();
+    const nodeBin = join(env.binDir, "tinycloud-node");
+    writeFileSync(nodeBin, "#!/bin/sh\nexit 0\n");
+    chmodSync(nodeBin, 0o755);
+    writeFileSync(env.paths.configFile, "");
+    writeFileSync(
+      env.paths.envFile,
+      "TINYCLOUD_KEYS__TYPE=Static\nTINYCLOUD_KEYS__SECRET=0x8888888888888888888888888888888888888888888888888888888888888888\n",
+      { mode: 0o600 },
+    );
+    return { ...env, nodeBin };
+  }
+
+  function silenceStderr() {
+    return spyOn(process.stderr, "write").mockImplementation((() => true) as typeof process.stderr.write);
+  }
+
+  const OWNER_DID = "did:pkh:eip155:1:0x9999999999999999999999999999999999999999";
+
+  test("start-url alreadyApproved returns the existing delegation without opening a browser or running wait-auth", async () => {
+    const { paths, binDir, nodeBin } = setupLinkEnv();
+    const expiresAt = new Date(Date.now() + 45 * 86_400_000).toISOString();
+    const subcommands: string[] = [];
+    let browserOpens = 0;
+    const stderrSpy = silenceStderr();
+    try {
+      const result = await ensureTinyCloudLinkApproval({
+        linkName: "ready-node",
+        nodeBin,
+        paths,
+        deps: {
+          env: { PATH: binDir },
+          isOutputJson: () => false,
+          stderrIsTTY: true,
+          openBrowser: async () => {
+            browserOpens++;
+            return true;
+          },
+          runWithEnv: (argv) => {
+            const sub = argv.slice(1, 4).join(" ");
+            subcommands.push(sub);
+            if (sub === "node link start-url") {
+              return {
+                status: 0,
+                stderr: "",
+                stdout: startUrlReport({
+                  startUrl: "https://openkey.so/link/approve?session=ready",
+                  name: "ready-node",
+                  alreadyApproved: true,
+                  linkName: "ready-node",
+                  delegationCid: "bafyReadyCid",
+                  ownerDid: OWNER_DID,
+                  delegationExpiresAt: expiresAt,
+                  delegationStatus: "active",
+                  nodeCode: "REDY-0001-0002",
+                }),
+              };
+            }
+            throw new Error(`Unexpected argv: ${argv.join(" ")}`);
+          },
+        },
+      });
+
+      expect(subcommands).toEqual(["node link start-url"]);
+      expect(browserOpens).toBe(0);
+      expect(result).toEqual({
+        authorized: true,
+        alreadyApproved: true,
+        linkName: "ready-node",
+        delegationCid: "bafyReadyCid",
+        ownerDid: OWNER_DID,
+        delegationExpiresAt: expiresAt,
+        delegationStatus: "active",
+        delegationDaysRemaining: 45,
+        nodeCode: "REDY-0001-0002",
+        serviceUrl: TEST_SERVICE_URL,
+        browserOpened: false,
+      });
+    } finally {
+      stderrSpy.mockRestore();
+    }
+  });
+
+  test("renew passes start-url delegationCid to wait-auth as --previous-cid", async () => {
+    const { paths, binDir, nodeBin } = setupLinkEnv();
+    const expiresAt = new Date(Date.now() + 90 * 86_400_000).toISOString();
+    const calls: Array<readonly string[]> = [];
+    const stderrSpy = silenceStderr();
+    try {
+      const renewed = await ensureTinyCloudLinkApproval({
+        renew: true,
+        noOpen: true,
+        nodeBin,
+        paths,
+        deps: {
+          env: { PATH: binDir },
+          runWithEnv: (argv) => {
+            calls.push(argv);
+            const sub = argv.slice(1, 4).join(" ");
+            if (sub === "node link start-url") {
+              return {
+                status: 0,
+                stderr: "",
+                stdout: startUrlReport({
+                  startUrl: "https://openkey.so/link/approve?session=renew1",
+                  renew: true,
+                  alreadyApproved: false,
+                  delegationCid: "bafyPrevCid99",
+                  ownerDid: OWNER_DID,
+                  delegationStatus: "expiring-soon",
+                  nodeCode: "RENE-W123-4567",
+                }),
+              };
+            }
+            if (sub === "node link wait-auth") {
+              return {
+                status: 0,
+                stderr: "",
+                stdout: linkAuthReport({
+                  delegationCid: "bafyNewCid100",
+                  ownerDid: OWNER_DID,
+                  delegationExpiresAt: expiresAt,
+                  nodeCode: "RENE-W123-4567",
+                }),
+              };
+            }
+            throw new Error(`Unexpected argv: ${argv.join(" ")}`);
+          },
+        },
+      });
+
+      expect(calls.map((argv) => argv.slice(1, 4).join(" "))).toEqual(["node link start-url", "node link wait-auth"]);
+      expect(calls[0]).toContain("--renew");
+      expect(calls[1]).toEqual([
+        nodeBin,
+        "node",
+        "link",
+        "wait-auth",
+        "--previous-cid",
+        "bafyPrevCid99",
+        "--config",
+        paths.configFile,
+        "--json",
+      ]);
+      expect(renewed.alreadyApproved).toBe(false);
+      expect(renewed.delegationCid).toBe("bafyNewCid100");
+    } finally {
+      stderrSpy.mockRestore();
+    }
+  });
+
+  test("renew reads --previous-cid from node link status when start-url omits delegationCid", async () => {
+    const { paths, binDir, nodeBin } = setupLinkEnv();
+    const expiresAt = new Date(Date.now() + 90 * 86_400_000).toISOString();
+    const calls: Array<readonly string[]> = [];
+    const stderrSpy = silenceStderr();
+    try {
+      const renewed = await ensureTinyCloudLinkApproval({
+        renew: true,
+        noOpen: true,
+        nodeBin,
+        paths,
+        deps: {
+          env: { PATH: binDir },
+          runWithEnv: (argv) => {
+            calls.push(argv);
+            const sub = argv.slice(1, 4).join(" ");
+            if (sub === "node link start-url") {
+              return {
+                status: 0,
+                stderr: "",
+                stdout: startUrlReport({
+                  startUrl: "https://openkey.so/link/approve?session=renew2",
+                  renew: true,
+                  alreadyApproved: false,
+                  delegationStatus: "missing",
+                  nodeCode: "RENE-W999-0000",
+                }),
+              };
+            }
+            if (sub === "node link status") {
+              return {
+                status: 0,
+                stderr: "",
+                stdout: JSON.stringify({
+                  enabled: true,
+                  linkName: "status-node",
+                  localUrl: "https://status-node.local.tinycloud.link:8443",
+                  certNotAfter: "2027-01-01T00:00:00Z",
+                  serviceUrl: TEST_SERVICE_URL,
+                  bind: "0.0.0.0:8443",
+                  linkListener: "running",
+                  delegationCid: "bafyStatusCid7",
+                  ownerDid: OWNER_DID,
+                  delegationExpiresAt: new Date(Date.now() + 3 * 86_400_000).toISOString(),
+                  delegationStatus: "expiring-soon",
+                  nodeCode: "RENE-W999-0000",
+                }),
+              };
+            }
+            if (sub === "node link wait-auth") {
+              return {
+                status: 0,
+                stderr: "",
+                stdout: linkAuthReport({
+                  delegationCid: "bafyStatusRenewedCid",
+                  ownerDid: OWNER_DID,
+                  delegationExpiresAt: expiresAt,
+                  nodeCode: "RENE-W999-0000",
+                }),
+              };
+            }
+            throw new Error(`Unexpected argv: ${argv.join(" ")}`);
+          },
+        },
+      });
+
+      expect(calls.map((argv) => argv.slice(1, 4).join(" "))).toEqual([
+        "node link start-url",
+        "node link status",
+        "node link wait-auth",
+      ]);
+      const waitArgv = calls[2]!;
+      expect(waitArgv[waitArgv.indexOf("--previous-cid") + 1]).toBe("bafyStatusCid7");
+      expect(renewed.delegationCid).toBe("bafyStatusRenewedCid");
+    } finally {
+      stderrSpy.mockRestore();
+    }
+  });
+
+  test("wait-auth authorized with delegationExpiresAt populates delegationDaysRemaining and persists expiry to local-node-state.json", async () => {
+    const { home, paths, binDir, nodeBin } = setupLinkEnv();
+    writeLocalNodeState(paths.stateFile, {
+      ...readLocalNodeState(paths.stateFile)!,
+      link: {
+        enabled: true,
+        linkName: "expiry-node",
+        localUrl: "https://expiry-node.local.tinycloud.link:8443",
+        delegationCid: "bafyExpiryOldCid",
+        delegationExpiresAt: new Date(Date.now() + 2 * 86_400_000).toISOString(),
+        delegationStatus: "expiring-soon",
+        updatedAt: new Date().toISOString(),
+      },
+    });
+    const expiresAt = new Date(Date.now() + 60 * 86_400_000).toISOString();
+    const stderrSpy = silenceStderr();
+    try {
+      const result = await authLinkAccess({
+        renew: true,
+        noOpen: true,
+        restart: false,
+        nodeBin,
+        paths,
+        deps: {
+          env: { PATH: binDir },
+          serviceDeps: {
+            platform: "linux",
+            homeDir: home,
+            run: () => ({ status: 1, stdout: "", stderr: "no dbus" }),
+            isPidAlive: () => false,
+          },
+          runWithEnv: (argv) => {
+            const sub = argv.slice(1, 4).join(" ");
+            if (sub === "node link start-url") {
+              return {
+                status: 0,
+                stderr: "",
+                stdout: startUrlReport({
+                  startUrl: "https://openkey.so/link/approve?session=expiry",
+                  renew: true,
+                  alreadyApproved: false,
+                  linkName: "expiry-node",
+                  delegationCid: "bafyExpiryOldCid",
+                  ownerDid: OWNER_DID,
+                  delegationStatus: "expiring-soon",
+                  nodeCode: "EXPY-0001-0002",
+                }),
+              };
+            }
+            if (sub === "node link wait-auth") {
+              return {
+                status: 0,
+                stderr: "",
+                stdout: linkAuthReport({
+                  authorized: true,
+                  delegationCid: "bafyExpiryNewCid",
+                  ownerDid: OWNER_DID,
+                  delegationExpiresAt: expiresAt,
+                  delegationStatus: "active",
+                  nodeCode: "EXPY-0001-0002",
+                }),
+              };
+            }
+            throw new Error(`Unexpected argv: ${argv.join(" ")}`);
+          },
+        },
+      });
+
+      expect(result.authorized).toBe(true);
+      expect(result.delegationCid).toBe("bafyExpiryNewCid");
+      expect(result.delegationExpiresAt).toBe(expiresAt);
+      expect(result.delegationDaysRemaining).toBe(60);
+      expect(result.delegationStatus).toBe("active");
+
+      const persisted = readLocalNodeState(paths.stateFile);
+      expect(persisted?.link?.delegationCid).toBe("bafyExpiryNewCid");
+      expect(persisted?.link?.delegationExpiresAt).toBe(expiresAt);
+      expect(persisted?.link?.delegationStatus).toBe("active");
+      expect(persisted?.link?.ownerDid).toBe(OWNER_DID);
+    } finally {
+      stderrSpy.mockRestore();
+    }
+  });
+
+  test("wait-auth authorized false fails with LINK_APPROVAL_FAILED", async () => {
+    const { paths, binDir, nodeBin } = setupLinkEnv();
+    const stderrSpy = silenceStderr();
+    try {
+      const caught = await ensureTinyCloudLinkApproval({
+        noOpen: true,
+        nodeBin,
+        paths,
+        deps: {
+          env: { PATH: binDir },
+          runWithEnv: (argv) => {
+            const sub = argv.slice(1, 4).join(" ");
+            if (sub === "node link start-url") {
+              return { status: 0, stderr: "", stdout: startUrlReport({ nodeCode: "DENY-0001-0002" }) };
+            }
+            return {
+              status: 0,
+              stderr: "",
+              stdout: linkAuthReport({
+                authorized: false,
+                delegationCid: "",
+                ownerDid: "",
+                delegationExpiresAt: "",
+                delegationStatus: "missing",
+                nodeCode: "DENY-0001-0002",
+              }),
+            };
+          },
+        },
+      }).catch((error: unknown) => error);
+      expect(caught).toBeInstanceOf(CLIError);
+      expect((caught as CLIError).code).toBe("LINK_APPROVAL_FAILED");
+    } finally {
+      stderrSpy.mockRestore();
+    }
+  });
+
+  test("revoke reporting enabled false and delegationStatus missing clears local link and remote state and restarts the node", async () => {
+    const { home, paths, binDir, nodeBin } = setupLinkEnv();
+    writeFileSync(paths.pidFile, JSON.stringify({ pid: 55333, startedAt: new Date().toISOString() }));
+    writeLocalNodeState(paths.stateFile, {
+      ...readLocalNodeState(paths.stateFile)!,
+      link: {
+        enabled: true,
+        linkName: "gone-node",
+        localUrl: "https://gone-node.local.tinycloud.link:8443",
+        delegationCid: "bafyGoneCid",
+        delegationStatus: "active",
+        updatedAt: new Date().toISOString(),
+      },
+      remote: {
+        provider: "tinycloud-link",
+        mode: "tinycloud-link",
+        url: "https://gone-node.tinycloud.link",
+        target: "http://127.0.0.1:8081",
+        linkName: "gone-node",
+        enabledAt: new Date().toISOString(),
+      },
+    });
+
+    let restartCalls = 0;
+    const calls: Array<readonly string[]> = [];
+    const result = await revokeLinkAccess({
+      nodeBin,
+      paths,
+      deps: {
+        env: { PATH: binDir },
+        serviceDeps: {
+          platform: "linux",
+          homeDir: home,
+          run: () => ({ status: 1, stdout: "", stderr: "no dbus" }),
+          isPidAlive: (pid) => pid === 55333,
+          readPidCmdline: () => `${nodeBin} serve --config ${paths.configFile}`,
+        },
+        restartService: async () => {
+          restartCalls++;
+          return {};
+        },
+        runWithEnv: (argv) => {
+          calls.push(argv);
+          if (argv.slice(1, 4).join(" ") === "node link revoke") {
+            return { status: 0, stderr: "", stdout: revokeReport({ nodeCode: "GONE-0001-0002", delegationCid: "bafyGoneCid" }) };
+          }
+          throw new Error(`Unexpected argv: ${argv.join(" ")}`);
+        },
+      },
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(result).toEqual({
+      revoked: true,
+      enabled: false,
+      linkName: null,
+      localUrl: null,
+      certNotAfter: null,
+      serviceUrl: TEST_SERVICE_URL,
+      bind: null,
+      delegationCid: "bafyGoneCid",
+      ownerDid: null,
+      delegationExpiresAt: null,
+      delegationStatus: "missing",
+      delegationDaysRemaining: null,
+      nodeCode: "GONE-0001-0002",
+      nodeDid: TEST_NODE_DID,
+      linkListener: "disabled",
+    });
+    const persisted = readLocalNodeState(paths.stateFile);
+    expect(persisted?.link).toBeNull();
+    expect(persisted?.remote).toBeNull();
+    expect(restartCalls).toBe(1);
   });
 });

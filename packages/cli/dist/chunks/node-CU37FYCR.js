@@ -32,7 +32,7 @@ import {
   writeLocalNodeState,
   writeNodeConfig,
   writePrivateFileAtomic
-} from "./chunk-P6HUBJKI.js";
+} from "./chunk-ZUM3EAYT.js";
 import {
   assertAbsoluteCleanPath,
   assertCleanValue,
@@ -385,7 +385,9 @@ function printLinkAuthResult(result) {
 function printLinkRevokeResult(result) {
   process.stdout.write(theme.success("\u2713 tinycloud.link approval revoked") + "\n");
   process.stdout.write(formatField("Revoked", result.revoked) + "\n");
+  process.stdout.write(formatField("Enabled", result.enabled) + "\n");
   if (result.delegationCid) process.stdout.write(formatField("Delegation CID", result.delegationCid) + "\n");
+  writeApprovalSummaryFields(result);
 }
 function registerNodeCommand(program) {
   const node = program.command("node").description("Local node lifecycle, health, remote access, and system tray");
@@ -880,4 +882,4 @@ function registerNodeCommand(program) {
 export {
   registerNodeCommand
 };
-//# sourceMappingURL=node-LO7JM2B2.js.map
+//# sourceMappingURL=node-CU37FYCR.js.map
