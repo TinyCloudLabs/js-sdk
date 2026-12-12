@@ -134,8 +134,8 @@ test("every constant-group key is present and resolves to a URN", () => {
     DUCKDB: [DUCKDB, ["READ", "WRITE", "ADMIN", "IMPORT", "EXPORT", "SELECT", "ALL", "DESCRIBE", "EXECUTE"]],
     CAPABILITIES: [CAPABILITIES, ["READ"]],
     HOOKS: [HOOKS, ["SUBSCRIBE", "REGISTER", "LIST", "UNREGISTER"]],
-    ENCRYPTION: [ENCRYPTION, ["DECRYPT", "NETWORK_CREATE", "NETWORK_REVOKE"]],
-    SPACE: [SPACE, ["HOST", "CREATE", "LIST", "INFO"]],
+    ENCRYPTION: [ENCRYPTION, ["DECRYPT", "NETWORK_CREATE", "NETWORK_REVOKE", "MEMBER_ADMIT", "KEY_CREATE", "KEY_BLOCK", "KEY_UNBLOCK", "KEY_DELETE"]],
+    SPACE: [SPACE, ["HOST", "CREATE", "LIST", "INFO", "RETIRE_OWNER", "DELETE"]],
   };
   for (const [name, [group, expectedKeys]] of Object.entries(groups)) {
     expect(Object.keys(group).sort()).toEqual([...expectedKeys].sort());
