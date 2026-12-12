@@ -349,4 +349,17 @@ describe("node-tray", () => {
       });
     }
   });
+
+  test("tray link renewal actions wait up to 960 seconds", () => {
+    const trayAssets = join(import.meta.dir, "../../assets/tray");
+    const linuxTray = readFileSync(join(trayAssets, "linux-tray.py"), "utf8");
+    expect(linuxTray).toContain('self._run_action(["node", "link", "auth", "--renew", "--open"], timeout=960)');
+
+    const macosTray = readFileSync(join(trayAssets, "macos-menubar.swift"), "utf8");
+    expect(macosTray).toContain("private let renewLinkTimeoutSeconds: TimeInterval = 960");
+    expect(macosTray).toContain(
+      'runCli(["node", "link", "auth", "--renew", "--open", "--json"], timeoutSeconds: renewLinkTimeoutSeconds)',
+    );
+    expect(macosTray).toContain("process.terminate()");
+  });
 });

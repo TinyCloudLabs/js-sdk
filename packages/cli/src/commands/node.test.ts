@@ -212,20 +212,21 @@ exit 1
     cleanupDirs.push(binDir);
     const mockNodeBin = join(binDir, "tinycloud-node");
     const expiryIso = new Date(Date.now() + 90 * 86_400_000).toISOString();
+    const issuedIso = new Date().toISOString();
 
     writeFileSync(
       mockNodeBin,
       `#!/bin/sh
 if [ "$1" = "node" ] && [ "$2" = "link" ] && [ "$3" = "start-url" ]; then
-  echo '{"alreadyApproved":false,"startUrl":"https://openkey.so/link/approve?s=cli1","nodeCode":"CLI1-2222-3333","linkName":"cli-node"}'
+  echo '{"startUrl":"https://openkey.so/link/approve?s=cli1","nodeDid":"did:key:z6MkfCliNode","nodeCode":"CLI1-2222-3333","serviceUrl":"https://api.tinycloud.link","name":"cli-node","days":90,"renew":false,"expiresInSecs":900,"alreadyApproved":false,"delegationStatus":"missing"}'
   exit 0
 fi
 if [ "$1" = "node" ] && [ "$2" = "link" ] && [ "$3" = "wait-auth" ]; then
-  echo '{"approved":true,"linkName":"cli-node","delegationCid":"bafyCliAuthCid","ownerDid":"did:pkh:eip155:1:0xdef","delegationExpiresAt":"${expiryIso}","delegationStatus":"active","nodeCode":"CLI1-2222-3333"}'
+  echo '{"authorized":true,"serviceUrl":"https://api.tinycloud.link","nodeDid":"did:key:z6MkfCliNode","nodeCode":"CLI1-2222-3333","delegationCid":"bafyCliAuthCid","ownerDid":"did:pkh:eip155:1:0xdef","issuedAt":"${issuedIso}","delegationExpiresAt":"${expiryIso}","tosVersion":"2026-01-01","delegationStatus":"active"}'
   exit 0
 fi
 if [ "$1" = "node" ] && [ "$2" = "link" ] && [ "$3" = "revoke" ]; then
-  echo '{"revoked":true,"enabled":false,"delegationStatus":"missing","linkListener":"disabled"}'
+  echo '{"revoked":true,"enabled":false,"serviceUrl":"https://api.tinycloud.link","nodeDid":"did:key:z6MkfCliNode","nodeCode":"CLI1-2222-3333","delegationCid":"bafyCliAuthCid","delegationStatus":"missing"}'
   exit 0
 fi
 echo "unexpected args: $@" >&2
@@ -271,11 +272,13 @@ exit 1
         mockNodeBin,
       ]);
       const authPayload = JSON.parse(stdoutChunks.join("")) as {
-        approved: boolean;
+        authorized: boolean;
+        linkName: string | null;
         delegationCid: string;
         delegationDaysRemaining: number;
       };
-      expect(authPayload.approved).toBe(true);
+      expect(authPayload.authorized).toBe(true);
+      expect(authPayload.linkName).toBe("cli-node");
       expect(authPayload.delegationCid).toBe("bafyCliAuthCid");
       expect(authPayload.delegationDaysRemaining).toBe(90);
 
@@ -294,7 +297,11 @@ exit 1
         revoked: boolean;
         enabled: boolean;
         delegationStatus: string;
+        delegationCid: string | null;
+        nodeDid: string | null;
       };
+      expect(revokePayload.delegationCid).toBe("bafyCliAuthCid");
+      expect(revokePayload.nodeDid).toBe("did:key:z6MkfCliNode");
       expect(revokePayload.revoked).toBe(true);
       expect(revokePayload.enabled).toBe(false);
       expect(revokePayload.delegationStatus).toBe("missing");
