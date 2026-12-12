@@ -193,6 +193,38 @@ function describeHostFailure(result: SpaceHostResult): string {
   return text ? `${result.status} - ${text}` : `${result.status}`;
 }
 
+/** A registry node a session activates on; `lanUrl`/`remoteUrl` are set when `url` is a verified LAN shortcut. */
+type RegisteredSessionTarget = { url: string; nodeDid: string; lanUrl?: string; remoteUrl?: string };
+
+/** Whether two space ids name the same space, comparing pkh owners canonically. */
+function sameSpace(a: string, b: string): boolean {
+  if (a === b) return true;
+  const left = parseSpaceUri(a);
+  const right = parseSpaceUri(b);
+  return left !== null && right !== null && left.owner === right.owner && left.name === right.name;
+}
+
+/**
+ * `baseFetch` bounded by {@link LOCAL_LINK_PROBE_TIMEOUT_MS} for derived `*.local.tinycloud.link` probes, so an
+ * off-LAN client moves on to the remote origin promptly. A caller signal still aborts the request.
+ */
+function localLinkProbeFetch(baseFetch: typeof fetch): FetchFunction {
+  return async (input, init) => {
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort(init?.signal?.reason);
+    if (init?.signal?.aborted) onParentAbort();
+    else init?.signal?.addEventListener("abort", onParentAbort, { once: true });
+    const timer = setTimeout(() => controller.abort(new DOMException("LAN probe timed out", "TimeoutError")), LOCAL_LINK_PROBE_TIMEOUT_MS);
+    try {
+      const { headersTimeoutMs: _headersTimeoutMs, ...requestInit } = init ?? {};
+      return await baseFetch(input, { ...requestInit, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+      init?.signal?.removeEventListener("abort", onParentAbort);
+    }
+  };
+}
+
 /**
  * What the TinyCloud node says about whether a space is hosted. `unknown` means
  * no authorized read has answered yet (or the last one could not), never "hosted".
@@ -899,39 +931,47 @@ export class NodeUserAuthorization implements IUserAuthorization {
    * is not registered or the record was not resolved.
    */
   registeredSessionHosts(): { url: string; nodeDid: string }[] {
-    return this._tinyCloudSession ? [...this.registeredSessionTargets(this._tinyCloudSession).values()] : [];
+    if (!this._tinyCloudSession) return [];
+    const { spaces, encryption } = this.registeredSessionTargetGroups(this._tinyCloudSession);
+    const targets = new Map<string, { url: string; nodeDid: string }>();
+    for (const { url, nodeDid } of [...spaces.flatMap(({ hosts }) => hosts), ...(encryption ? [encryption] : [])]) {
+      targets.set(url, { url, nodeDid });
+    }
+    return [...targets.values()];
   }
 
-  /** The registry nodes {@link ensureSpaceExists} activates `session` on beyond its primary space's hosts. */
-  private registeredSessionTargets(session: TinyCloudSession): Map<string, { url: string; nodeDid: string }> {
-    const targets = new Map<string, { url: string; nodeDid: string }>();
-    if (this.registryVerdict?.status !== "registered" || !this.registryVerdict.record) return targets;
+  /**
+   * The registry nodes {@link ensureSpaceExists} activates `session` on, grouped by what each group must cover: one
+   * group per space the session's ReCap names (its hosts are redundant for that space), and the encryption node when
+   * the ReCap names an encryption network. A target on a verified LAN shortcut carries its `lanUrl` and `remoteUrl`.
+   */
+  private registeredSessionTargetGroups(session: TinyCloudSession): {
+    spaces: Array<{ space: string; hosts: RegisteredSessionTarget[] }>;
+    encryption?: RegisteredSessionTarget;
+  } {
+    const spaces: Array<{ space: string; hosts: RegisteredSessionTarget[] }> = [];
+    if (this.registryVerdict?.status !== "registered" || !this.registryVerdict.record) return { spaces };
     const record = this.registryVerdict.record;
     const resources = Object.keys(extractRecapAttenuations(session.siwe ?? ""));
+    const target = (node: { did: string; url: string }, origin: (url: string) => string = (url) => url): RegisteredSessionTarget => {
+      const lanShortcut = this.verifiedLanByNodeDid.get(node.did);
+      return lanShortcut?.remoteUrl === node.url
+        ? { url: origin(lanShortcut.url), nodeDid: node.did, lanUrl: lanShortcut.url, remoteUrl: origin(node.url) }
+        : { url: origin(node.url), nodeDid: node.did };
+    };
     for (const space of record.spaces) {
-      const registeredSpace = parseSpaceUri(space.space);
-      if (!resources.some((resource) => {
-        const fullSpace = resource.split("/")[0];
-        const requestedSpace = parseSpaceUri(fullSpace);
-        return fullSpace === space.space || (registeredSpace !== null && requestedSpace !== null &&
-          registeredSpace.owner === requestedSpace.owner && registeredSpace.name === requestedSpace.name);
-      })) continue;
-      for (const membership of space.nodes) {
-        const node = record.nodes.find((candidate) => candidate.did === membership.did)!;
-        const lanShortcut = this.verifiedLanByNodeDid.get(node.did);
-        const url = lanShortcut?.remoteUrl === node.url ? lanShortcut.url : node.url;
-        targets.set(url, { url, nodeDid: node.did });
-      }
+      if (!resources.some((resource) => sameSpace(resource.split("/")[0], space.space))) continue;
+      spaces.push({
+        space: space.space,
+        hosts: space.nodes.map((membership) => target(record.nodes.find((candidate) => candidate.did === membership.did)!)),
+      });
     }
     if (record.encryptionNode && resources.some((resource) => resource.startsWith("urn:tinycloud:encryption:"))) {
       const node = record.nodes.find((candidate) => candidate.did === record.encryptionNode)!;
       // Encryption traffic uses the node's TEE-terminated origin (TC-2923), like TinyCloudNode routing.
-      const lanShortcut = this.verifiedLanByNodeDid.get(node.did);
-      const baseUrl = lanShortcut?.remoteUrl === node.url ? lanShortcut.url : node.url;
-      const url = endToEndNodeHost(baseUrl);
-      targets.set(url, { url, nodeDid: node.did });
+      return { spaces, encryption: target(node, endToEndNodeHost) };
     }
-    return targets;
+    return { spaces };
   }
 
   /** @internal Atomically adopt the state staged by TinyCloudNode.restoreSession. */
@@ -1183,25 +1223,11 @@ export class NodeUserAuthorization implements IUserAuthorization {
     }
 
     const baseFetch = globalThis.fetch.bind(globalThis);
+    const lanProbeFetch = localLinkProbeFetch(baseFetch);
     const results = await Promise.all(
       candidates.map(async (candidate) => {
         const started = performance.now();
-        const probeFetch: FetchFunction = candidate.isDerivedLan
-          ? async (input, init) => {
-              const controller = new AbortController();
-              const onParentAbort = () => controller.abort(init?.signal?.reason);
-              if (init?.signal?.aborted) onParentAbort();
-              else init?.signal?.addEventListener("abort", onParentAbort, { once: true });
-              const timer = setTimeout(() => controller.abort(new DOMException("LAN probe timed out", "TimeoutError")), LOCAL_LINK_PROBE_TIMEOUT_MS);
-              try {
-                const { headersTimeoutMs: _headersTimeoutMs, ...requestInit } = init ?? {};
-                return await baseFetch(input, { ...requestInit, signal: controller.signal });
-              } finally {
-                clearTimeout(timer);
-                init?.signal?.removeEventListener("abort", onParentAbort);
-              }
-            }
-          : baseFetch;
+        const probeFetch: FetchFunction = candidate.isDerivedLan ? lanProbeFetch : baseFetch;
         try {
           await verifyResourceDestination(
             { url: candidate.url, ...(candidate.nodeDid ? { nodeDid: candidate.nodeDid } : {}) },
@@ -2229,7 +2255,7 @@ export class NodeUserAuthorization implements IUserAuthorization {
     const lanFallbackByLanUrl = new Map<string, ResourceDestination>();
 
     if (this.registryVerdict?.status === "registered" && (this.autoDiscoverLocalNode ?? true)) {
-      const fetchFn = globalThis.fetch.bind(globalThis);
+      const fetchFn = localLinkProbeFetch(globalThis.fetch.bind(globalThis));
       await Promise.all(
         primary.map(async (destination, index) => {
           if (!destination.nodeDid) return;
@@ -2270,103 +2296,120 @@ export class NodeUserAuthorization implements IUserAuthorization {
     }
 
     this.tinycloudHosts = primary.map(({ url }) => url);
-    const targets = new Map(primary.map((destination) => [destination.url, destination]));
-    for (const [url, destination] of this.registeredSessionTargets(this._tinyCloudSession)) targets.set(url, destination);
-    let result: SpaceHostResult | undefined;
     // A session that names vault data activates only on end-to-end origins.
     const endToEnd = await sessionTouchesVault(this._tinyCloudSession);
     const activationUrl = (url: string) => endToEnd ? endToEndNodeHost(url) : url;
-    const activationTargets = new Map([...targets.values()].map((destination) => {
-      const url = activationUrl(destination.url);
-      return [url, { ...destination, url }] as const;
-    }));
-    const lanFallbackByActivationUrl = new Map<string, { lanUrl: string; fallback: ResourceDestination }>();
-    for (const [lanUrl, fallback] of lanFallbackByLanUrl.entries()) {
-      lanFallbackByActivationUrl.set(activationUrl(lanUrl), {
-        lanUrl,
-        fallback: { ...fallback, url: activationUrl(fallback.url) },
-      });
-    }
-    const primaryUrls = new Set(primary.map(({ url }) => activationUrl(url)));
-    const targetList = [...activationTargets.values()];
-    const attemptedUrls = targetList.map(({ url }) => url);
-    let firstFailure: unknown;
+    const session = this._tinyCloudSession;
     const activatedHosts: string[] = [];
-    let winningPrimary: { destination: ResourceDestination; latencyMs: number } | undefined;
+    type Activation = { activated: SpaceHostResult; latencyMs: number };
+    type ActivationCandidate = { destination: ResourceDestination; lanUrl?: string; fallback?: ResourceDestination; onFallback?: () => void };
+    const candidate = (destination: ResourceDestination, lanUrl?: string, remoteUrl?: string): ActivationCandidate => ({
+      destination: { ...destination, url: activationUrl(destination.url) },
+      ...(lanUrl !== undefined && remoteUrl !== undefined
+        ? { lanUrl, fallback: { ...destination, url: activationUrl(remoteUrl) } }
+        : {}),
+    });
 
-    const tryActivateTarget = async (destination: ResourceDestination): Promise<void> => {
+    const tryActivateTarget = async (destination: ResourceDestination): Promise<Activation> => {
       const probeStart = performance.now();
       await verifyResourceDestination(destination, globalThis.fetch.bind(globalThis));
       let activated: SpaceHostResult;
       try {
         this.sessionHosts.add(destination.url);
-        activated = await activateSessionWithHost(destination.url, this._tinyCloudSession!.delegationHeader);
+        activated = await activateSessionWithHost(destination.url, session.delegationHeader);
       } catch (error) {
         throw new NodeNotRespondingError([destination.url], error);
       }
       if (!activated.success && activated.status !== 404) {
         throw Object.assign(new Error(`Failed to activate session: ${describeHostFailure(activated)}`), { cause: activated });
       }
-      const latencyMs = Math.max(0, performance.now() - probeStart);
       activatedHosts.push(destination.url);
-      if (primaryUrls.has(destination.url) && (!result || destination.url === activationUrl(primary[0].url))) {
-        result = activated;
-        winningPrimary = { destination, latencyMs };
+      return { activated, latencyMs: Math.max(0, performance.now() - probeStart) };
+    };
+    // One activation per origin, however many spaces it serves.
+    const activations = new Map<string, Promise<Activation>>();
+    const activateOnce = (destination: ResourceDestination): Promise<Activation> => {
+      let activation = activations.get(destination.url);
+      if (!activation) {
+        activation = tryActivateTarget(destination);
+        activations.set(destination.url, activation);
       }
+      return activation;
+    };
+    // Activates every host of one required group. Its hosts are redundant for that group, so it is met when any
+    // host (or that host's remote origin behind a LAN shortcut) activates. Any answer other than an unresponsive
+    // node ends sign-in.
+    const activateGroup = async (group: readonly ActivationCandidate[]) => {
+      const succeeded: Array<{ destination: ResourceDestination } & Activation> = [];
+      const failed: Array<{ url: string; cause: unknown }> = [];
+      const attempt = async (destination: ResourceDestination): Promise<boolean> => {
+        try {
+          succeeded.push({ destination, ...(await activateOnce(destination)) });
+          return true;
+        } catch (error) {
+          if (error instanceof NodeIdentityMismatchError || !(error instanceof NodeNotRespondingError)) throw error;
+          failed.push({ url: destination.url, cause: error });
+          return false;
+        }
+      };
+      for (const entry of group) {
+        if (await attempt(entry.destination) || !entry.fallback) continue;
+        this.evictVerifiedLanShortcut(entry.lanUrl!);
+        entry.onFallback?.();
+        await attempt(entry.fallback);
+      }
+      return { succeeded, failed };
     };
 
-    for (const destination of targetList) {
-      try {
-        await tryActivateTarget(destination);
-      } catch (error) {
-        if (error instanceof NodeIdentityMismatchError || !(error instanceof NodeNotRespondingError)) {
-          throw error;
-        }
-        const lanFallback = lanFallbackByActivationUrl.get(destination.url);
-        if (lanFallback) {
-          this.evictVerifiedLanShortcut(lanFallback.lanUrl);
-          for (let i = 0; i < primary.length; i++) {
-            if (primary[i]!.url === lanFallback.lanUrl) {
-              primary[i] = { ...lanFallback.fallback, url: lanFallback.fallback.url };
-            }
-          }
-          primaryUrls.add(lanFallback.fallback.url);
-          attemptedUrls.push(lanFallback.fallback.url);
-          try {
-            await tryActivateTarget(lanFallback.fallback);
-            continue;
-          } catch (fallbackError) {
-            if (fallbackError instanceof NodeIdentityMismatchError || !(fallbackError instanceof NodeNotRespondingError)) {
-              throw fallbackError;
-            }
-            firstFailure ??= fallbackError;
-            continue;
-          }
-        }
-        firstFailure ??= error;
-      }
-    }
-    if (!result) {
+    const primaryOutcome = await activateGroup(primary.map((destination, index) => {
+      const fallback = lanFallbackByLanUrl.get(destination.url);
+      return {
+        ...candidate(destination, fallback && destination.url, fallback?.url),
+        ...(fallback ? { onFallback: () => { primary[index] = fallback; } } : {}),
+      };
+    }));
+    // Hosts are tried in registry order, so the first success is the earliest reachable primary host.
+    const winningPrimary = primaryOutcome.succeeded[0];
+    if (!winningPrimary) {
+      const firstFailure = primaryOutcome.failed[0]?.cause;
       if (firstFailure instanceof NodeNotRespondingError && this.registryVerdict?.status === "registered") {
         this._activeNodeInfo = null;
-        throw new NodeUnreachableError(this.registryVerdict.subject, attemptedUrls, this.registryVerdict, firstFailure);
+        throw new NodeUnreachableError(
+          this.registryVerdict.subject,
+          primaryOutcome.failed.map(({ url }) => url),
+          this.registryVerdict,
+          firstFailure,
+        );
       }
       if (firstFailure) throw firstFailure;
       throw new Error("Primary space activation did not return a result");
     }
-    if (activatedHosts.length > 0) {
-      this.tinycloudHosts = primary
-        .map(({ url }) => url)
-        .filter((url) => activatedHosts.includes(activationUrl(url)));
+    const result = winningPrimary.activated;
+
+    // Every other requested space, and the encryption node, must activate too.
+    const groups = this.registeredSessionTargetGroups(session);
+    const required = [
+      ...groups.spaces.filter(({ space }) => !sameSpace(space, primarySpaceId)).map(({ hosts }) => hosts),
+      ...(groups.encryption ? [[groups.encryption]] : []),
+    ];
+    const failedTargets = new Map<string, { url: string; cause: unknown }>();
+    for (const hosts of required) {
+      const outcome = await activateGroup(hosts.map(({ lanUrl, remoteUrl, ...destination }) => candidate(destination, lanUrl, remoteUrl)));
+      if (outcome.succeeded.length === 0) {
+        for (const failure of outcome.failed) failedTargets.set(failure.url, failure);
+      }
     }
-    if (winningPrimary) {
-      this._activeNodeInfo = {
-        url: winningPrimary.destination.url,
-        ...(winningPrimary.destination.nodeDid ? { nodeDid: winningPrimary.destination.nodeDid } : {}),
-        transport: classifyNodeTransport(winningPrimary.destination.url),
-        latencyMs: Math.round(winningPrimary.latencyMs),
-      };
-    }
+
+    this.tinycloudHosts = primary
+      .map(({ url }) => url)
+      .filter((url) => activatedHosts.includes(activationUrl(url)));
+    this._activeNodeInfo = {
+      url: winningPrimary.destination.url,
+      ...(winningPrimary.destination.nodeDid ? { nodeDid: winningPrimary.destination.nodeDid } : {}),
+      transport: classifyNodeTransport(winningPrimary.destination.url),
+      latencyMs: Math.round(winningPrimary.latencyMs),
+    };
+    if (failedTargets.size > 0) throw new PartialNodeWriteError([...activatedHosts], [...failedTargets.values()]);
     this.recordActivationSkippedSpaces(result, primarySpaceId);
 
     // A 404 is the backwards-compatible "not hosted" of older servers; any other

@@ -9,6 +9,7 @@ import { afterEach, expect, test } from "bun:test";
 import {
   DEFAULT_TINYCLOUD_FALLBACK_HOST,
   NodeNotFoundError,
+  LOCAL_LINK_PROBE_TIMEOUT_MS,
   NodeUnreachableError,
   REGISTRY_NOT_FOUND_BODY,
   RegistryUnavailableError,
@@ -23,6 +24,7 @@ import {
   type TinyCloudSession,
 } from "@tinycloud/sdk-core";
 
+import { PartialNodeWriteError } from "@tinycloud/sdk-services";
 import { MemorySessionStorage } from "../storage/MemorySessionStorage";
 import { PrivateKeySigner } from "../signers/PrivateKeySigner";
 import { NodeUserAuthorization, type NodeUserAuthorizationConfig } from "./NodeUserAuthorization";
@@ -36,6 +38,8 @@ const OTHER_HOST = "https://elsewhere.example";
 const STALE_HOST = "https://stale.example";
 const HOST_NODE_DID = "did:key:z6MkixsGj3MVGKMug2VMC2JbtzX3UjaAcfRs7G1RjbSnZJaH";
 const OTHER_NODE_DID = "did:key:z6MkjkxcrsuBXGxVYAZFC1hPUViiRXLC5Kup4G9aBkFoPimV";
+const THIRD_HOST = "https://third.example";
+const THIRD_NODE_DID = "did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z";
 
 type RegistryNode = { did: string; url: string };
 type RegistrySpace = {
@@ -171,6 +175,9 @@ interface Scenario {
   chainId?: number;
   sessionActivation?: "skipped" | "not-found";
   config?: Partial<NodeUserAuthorizationConfig>;
+  /** ReCap resources the restored session names; the default names none. */
+  recapResources?: (spaceId: (name: string) => string, address: string) => string[];
+  identities?: Record<string, string>;
   onRequest?: (url: string, init?: RequestInit) => Response | Error | Promise<Response | Error> | undefined;
 }
 
@@ -178,6 +185,11 @@ async function restoredOwner(scenario: Scenario) {
   const address = await ownerKey.getAddress();
   const chainId = scenario.chainId ?? 1;
   const session = restoredSession(address, chainId);
+  if (scenario.recapResources) {
+    const att = Object.fromEntries(scenario.recapResources((name) => spaceId(address, chainId, name), address)
+      .map((resource) => [resource, { "tinycloud.kv/get": [{}] }]));
+    session.siwe = `Resources:\n- urn:recap:${Buffer.from(JSON.stringify({ att })).toString("base64url")}`;
+  }
   const primarySpaceId = session.spaceId;
   const answers = [...scenario.registry];
   const network: FakeNetwork = {
@@ -190,6 +202,8 @@ async function restoredOwner(scenario: Scenario) {
   const identityByOrigin: Record<string, string> = {
     [HOST]: HOST_NODE_DID,
     [OTHER_HOST]: OTHER_NODE_DID,
+    [THIRD_HOST]: THIRD_NODE_DID,
+    ...scenario.identities,
   };
   const original = globalThis.fetch;
   restoreFetch = () => {
@@ -611,4 +625,155 @@ test("unregistered owner with explicit localNodeUrl fails closed instead of fall
 
   await expect(owner.auth.ensureSpaceExists()).rejects.toBeInstanceOf(NodeUnreachableError);
   expect(owner.network.requests.some((url) => url.startsWith(DEFAULT_TINYCLOUD_FALLBACK_HOST))).toBe(false);
+});
+
+const ENCRYPTION_NETWORK = (address: string) => `urn:tinycloud:encryption:did:pkh:eip155:1:${address}:default`;
+
+async function multiSpaceRecord(answer: {
+  primary: string[];
+  photos: string[];
+  encryptionNode?: string | null;
+  nodes?: RegistryNode[];
+}): Promise<V2Answer> {
+  const address = await ownerKey.getAddress();
+  return {
+    nodes: answer.nodes ?? [
+      { did: HOST_NODE_DID, url: HOST },
+      { did: OTHER_NODE_DID, url: OTHER_HOST },
+      { did: THIRD_NODE_DID, url: THIRD_HOST },
+    ],
+    spaces: [
+      { space: signedSpaceId(spaceId(address, 1, "default")), nodes: answer.primary.map((did) => ({ did, mode: "read-write" as const })) },
+      { space: signedSpaceId(spaceId(address, 1, "photos")), nodes: answer.photos.map((did) => ({ did, mode: "read-write" as const })) },
+    ],
+    encryptionNode: answer.encryptionNode ?? null,
+  };
+}
+
+const delegations = (requests: string[]) => requests.filter((url) => url.endsWith("/delegate"));
+
+test("redundant hosts of the primary and of another requested space fail over to each other", async () => {
+  const owner = await restoredOwner({
+    registry: [await multiSpaceRecord({
+      primary: [HOST_NODE_DID, OTHER_NODE_DID],
+      photos: [OTHER_NODE_DID, THIRD_NODE_DID],
+    })],
+    recapResources: (space) => [`${space("default")}/kv/`, `${space("photos")}/kv/`],
+    onRequest: (url) => url.startsWith(HOST) ? new TypeError("host 1 offline") : undefined,
+  });
+
+  await owner.auth.ensureSpaceExists();
+
+  expect(owner.auth.hosts).toEqual([OTHER_HOST]);
+  expect(owner.auth.activeNodeInfo?.url).toBe(OTHER_HOST);
+  // OTHER_HOST serves both spaces and is activated once.
+  expect(delegations(owner.network.requests)).toEqual([`${OTHER_HOST}/delegate`, `${THIRD_HOST}/delegate`]);
+});
+
+test("another requested space whose sole host is offline surfaces PartialNodeWriteError", async () => {
+  const owner = await restoredOwner({
+    registry: [await multiSpaceRecord({ primary: [HOST_NODE_DID], photos: [OTHER_NODE_DID] })],
+    recapResources: (space) => [`${space("default")}/kv/`, `${space("photos")}/kv/`],
+    onRequest: (url) => url.startsWith(OTHER_HOST) ? new TypeError("connection refused") : undefined,
+  });
+
+  const error = await owner.auth.ensureSpaceExists().then(() => undefined, (caught: unknown) => caught);
+
+  expect(error).toBeInstanceOf(PartialNodeWriteError);
+  expect((error as PartialNodeWriteError).succeeded).toEqual([HOST]);
+  expect((error as PartialNodeWriteError).failed.map(({ url }) => url)).toEqual([OTHER_HOST]);
+  expect(owner.auth.hosts).toEqual([HOST]);
+  expect(owner.auth.activeNodeInfo?.url).toBe(HOST);
+});
+
+test("an offline encryption node surfaces PartialNodeWriteError", async () => {
+  const owner = await restoredOwner({
+    registry: [await multiSpaceRecord({ primary: [HOST_NODE_DID], photos: [HOST_NODE_DID], encryptionNode: THIRD_NODE_DID })],
+    recapResources: (space, address) => [`${space("default")}/kv/`, ENCRYPTION_NETWORK(address)],
+    onRequest: (url) => url.startsWith(THIRD_HOST) ? new TypeError("connection refused") : undefined,
+  });
+
+  const error = await owner.auth.ensureSpaceExists().then(() => undefined, (caught: unknown) => caught);
+
+  expect(error).toBeInstanceOf(PartialNodeWriteError);
+  expect((error as PartialNodeWriteError).succeeded).toEqual([HOST]);
+  expect((error as PartialNodeWriteError).failed.map(({ url }) => url)).toEqual([THIRD_HOST]);
+  expect(owner.auth.hosts).toEqual([HOST]);
+});
+
+test("a failed LAN shortcut on another space's host or the encryption node falls back to its remote origin", async () => {
+  const photosRemote = "https://tc-photos12345.tinycloud.link";
+  const photosLan = "https://tc-photos12345.local.tinycloud.link:8443";
+  const encryptionRemote = "https://tc-crypto12345.tinycloud.link";
+  const encryptionLan = "https://tc-crypto12345.local.tinycloud.link:8443";
+  const owner = await restoredOwner({
+    registry: [await multiSpaceRecord({
+      nodes: [
+        { did: HOST_NODE_DID, url: HOST },
+        { did: OTHER_NODE_DID, url: photosRemote },
+        { did: THIRD_NODE_DID, url: encryptionRemote },
+      ],
+      primary: [HOST_NODE_DID],
+      photos: [OTHER_NODE_DID],
+      encryptionNode: THIRD_NODE_DID,
+    })],
+    identities: {
+      [photosRemote]: OTHER_NODE_DID,
+      [photosLan]: OTHER_NODE_DID,
+      [encryptionRemote]: THIRD_NODE_DID,
+      [encryptionLan]: THIRD_NODE_DID,
+    },
+    recapResources: (space, address) => [`${space("default")}/kv/`, `${space("photos")}/kv/`, ENCRYPTION_NETWORK(address)],
+    onRequest: (url) => url.includes(".local.tinycloud.link") ? new TypeError("off the LAN") : undefined,
+  });
+  const shortcuts = (owner.auth as unknown as {
+    verifiedLanByNodeDid: Map<string, { url: string; remoteUrl: string; latencyMs: number }>;
+  }).verifiedLanByNodeDid;
+  shortcuts.set(OTHER_NODE_DID, { url: photosLan, remoteUrl: photosRemote, latencyMs: 1 });
+  shortcuts.set(THIRD_NODE_DID, { url: encryptionLan, remoteUrl: encryptionRemote, latencyMs: 1 });
+
+  await owner.auth.ensureSpaceExists();
+
+  expect(delegations(owner.network.requests)).toEqual([
+    `${HOST}/delegate`,
+    `${photosRemote}/delegate`,
+    `${encryptionRemote}/delegate`,
+  ]);
+  expect(owner.network.requests.some((url) => url.startsWith(`${photosLan}/`))).toBe(true);
+  expect(owner.network.requests.some((url) => url.startsWith(`${encryptionLan}/`))).toBe(true);
+  expect(shortcuts.size).toBe(0);
+  expect(owner.auth.hosts).toEqual([HOST]);
+});
+
+test("a derived LAN probe during session activation is bounded by LOCAL_LINK_PROBE_TIMEOUT_MS", async () => {
+  const remoteLink = "https://tc-slow12345678.tinycloud.link";
+  const defaultSpace = spaceId(await ownerKey.getAddress(), 1, "default");
+  const abortedProbes: string[] = [];
+  const owner = await restoredOwner({
+    config: { autoDiscoverLocalNode: true },
+    registry: [{
+      nodes: [{ did: HOST_NODE_DID, url: remoteLink }],
+      spaces: [{ space: signedSpaceId(defaultSpace), nodes: [{ did: HOST_NODE_DID, mode: "read-write" }] }],
+    }],
+    onRequest: (url, init) => {
+      if (!url.includes(".local.tinycloud.link")) return undefined;
+      // An off-LAN address that never answers: only an abort ends the request.
+      return new Promise<Error>((resolve) => {
+        init?.signal?.addEventListener("abort", () => {
+          abortedProbes.push(url);
+          resolve(new DOMException("aborted", "AbortError"));
+        }, { once: true });
+      });
+    },
+  });
+
+  const started = performance.now();
+  await owner.auth.ensureSpaceExists();
+  const elapsed = performance.now() - started;
+
+  expect(abortedProbes.length).toBeGreaterThan(0);
+  expect(elapsed).toBeGreaterThanOrEqual(LOCAL_LINK_PROBE_TIMEOUT_MS - 50);
+  expect(elapsed).toBeLessThan(LOCAL_LINK_PROBE_TIMEOUT_MS + 2_000);
+  expect(owner.auth.activeNodeInfo?.url).toBe(remoteLink);
+  expect(delegations(owner.network.requests)).toEqual([`${remoteLink}/delegate`]);
 });
