@@ -411,10 +411,18 @@ export const resolveFeedCard: FeedApi["resolveFeedCard"] = async (output, refere
   if (!rows.ok) return rows;
   let row = rows.data.rows[0];
   if (!row) {
+    // The unique index starts with card_id (SQLite BINARY). For simple IDs
+    // the next ASCII character gives an exclusive upper bound on the prefix.
+    // Group only matching IDs, stopping as soon as the alias is ambiguous.
+    const indexed = /^[A-Za-z0-9_-]+$/.test(reference);
+    const filter = indexed ? "card_id >= ? AND card_id < ?" : "substr(card_id, 1, length(?)) = ?";
+    const upper = indexed
+      ? reference.slice(0, -1) + String.fromCharCode(reference.charCodeAt(reference.length - 1) + 1)
+      : reference;
     const matches = await output.query<unknown>(
       `SELECT card_id, revision, issuance_id FROM feed_cards
-       WHERE substr(card_id, 1, length(?)) = ? AND sequence IN
-       (SELECT MAX(sequence) FROM feed_cards GROUP BY card_id) LIMIT 2`, [reference, reference]);
+       WHERE sequence IN (SELECT MAX(sequence) FROM feed_cards
+                          WHERE ${filter} GROUP BY card_id LIMIT 2)`, [reference, upper]);
     if (!matches.ok) return matches;
     if (matches.data.rows.length !== 1) return feedError("NOT_FOUND", "Card reference is absent or ambiguous; use its full ID");
     row = matches.data.rows[0];
