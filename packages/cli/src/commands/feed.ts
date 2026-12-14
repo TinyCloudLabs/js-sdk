@@ -39,7 +39,7 @@ import { revokeIssuedDelegation } from "./delegation.js";
 import { exportFeedRawSnapshot } from "../feed/export.js";
 import { importFeedPreparedBundle } from "../feed/import.js";
 import { prepareFeedCard } from "../feed/card-check.js";
-import { withdrawFeedCard } from "../feed/withdraw.js";
+import { latestPublishedCard, withdrawFeedCard } from "../feed/withdraw.js";
 import type { WithdrawnFeedCard } from "../feed/withdraw.js";
 import { CARD_MD_RESOURCE, DEFAULT_CARD_MD, cardMdChangedText, cardMdOrDefaultForPublish, copyCardMdToAgent, markDefault, rememberCardMdVersion } from "../feed/card-md.js";
 
@@ -145,7 +145,7 @@ export async function runFeedPublish(options: { agent: string; space?: string; f
         }
         const { output, responses, profile } = await context(command);
         // Refuse before publishing, so a wrong ID never leaves the new card published beside the old one.
-        if (options.supersedes !== undefined && !value(await listFeedCards(output)).some((current) => current.cardId === options.supersedes)) {
+        if (options.supersedes !== undefined && !(await latestPublishedCard(output, options.supersedes))) {
           throw new CLIError("NOT_FOUND", `--supersedes: no published card has the ID ${JSON.stringify(options.supersedes)}. Nothing was published.`, ExitCode.NOT_FOUND);
         }
         const published = value(await publishFeedCard(output, card));
