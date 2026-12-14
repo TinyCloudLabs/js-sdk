@@ -63,6 +63,10 @@ describe("tinycloud node command tree", () => {
       ]),
     );
 
+    const remoteLinkDaysOpt = remoteEnableCmd.options.find((o) => o.long === "--link-days");
+    expect(remoteLinkDaysOpt?.description).toContain("1-3650");
+    expect(remoteLinkDaysOpt?.description).toContain("default: 365");
+
     const linkCmd = nodeCmd!.commands.find((c) => c.name() === "link")!;
     expect(linkCmd).toBeDefined();
     expect(linkCmd.commands.map((c) => c.name())).toEqual(
@@ -81,6 +85,9 @@ describe("tinycloud node command tree", () => {
         "--node-bin",
       ]),
     );
+    const linkAuthDaysOpt = linkAuthCmd.options.find((o) => o.long === "--days");
+    expect(linkAuthDaysOpt?.description).toContain("1-3650");
+    expect(linkAuthDaysOpt?.description).toContain("default: 365");
     const linkRevokeCmd = linkCmd.commands.find((c) => c.name() === "revoke")!;
     expect(linkRevokeCmd.options.map((o) => o.long)).toEqual(
       expect.arrayContaining(["--service-url", "--node-bin"]),
@@ -89,6 +96,9 @@ describe("tinycloud node command tree", () => {
     expect(linkEnableCmd.options.map((o) => o.long)).toEqual(
       expect.arrayContaining(["--service-url", "--bind", "--link-days", "--no-open", "--node-bin"]),
     );
+    const linkEnableDaysOpt = linkEnableCmd.options.find((o) => o.long === "--link-days");
+    expect(linkEnableDaysOpt?.description).toContain("1-3650");
+    expect(linkEnableDaysOpt?.description).toContain("default: 365");
 
     const trayCmd = nodeCmd!.commands.find((c) => c.name() === "tray")!;
     expect(trayCmd.options.map((o) => o.long)).toEqual(
@@ -211,14 +221,14 @@ exit 1
     const binDir = mkdtempSync(join(tmpdir(), "tc-link-cmd-bin-"));
     cleanupDirs.push(binDir);
     const mockNodeBin = join(binDir, "tinycloud-node");
-    const expiryIso = new Date(Date.now() + 90 * 86_400_000).toISOString();
+    const expiryIso = new Date(Date.now() + 365 * 86_400_000).toISOString();
     const issuedIso = new Date().toISOString();
 
     writeFileSync(
       mockNodeBin,
       `#!/bin/sh
 if [ "$1" = "node" ] && [ "$2" = "link" ] && [ "$3" = "start-url" ]; then
-  echo '{"startUrl":"https://openkey.so/link/approve?s=cli1","nodeDid":"did:key:z6MkfCliNode","nodeCode":"CLI1-2222-3333","serviceUrl":"https://api.tinycloud.link","name":"cli-node","days":90,"renew":false,"expiresInSecs":900,"alreadyApproved":false,"delegationStatus":"missing"}'
+  echo '{"startUrl":"https://openkey.so/link/approve?s=cli1","nodeDid":"did:key:z6MkfCliNode","nodeCode":"CLI1-2222-3333","serviceUrl":"https://api.tinycloud.link","name":"cli-node","days":365,"renew":false,"expiresInSecs":900,"alreadyApproved":false,"delegationStatus":"missing"}'
   exit 0
 fi
 if [ "$1" = "node" ] && [ "$2" = "link" ] && [ "$3" = "wait-auth" ]; then
@@ -266,7 +276,7 @@ exit 1
         "--name",
         "cli-node",
         "--days",
-        "90",
+        "365",
         "--no-open",
         "--node-bin",
         mockNodeBin,
@@ -280,7 +290,7 @@ exit 1
       expect(authPayload.authorized).toBe(true);
       expect(authPayload.linkName).toBe("cli-node");
       expect(authPayload.delegationCid).toBe("bafyCliAuthCid");
-      expect(authPayload.delegationDaysRemaining).toBe(90);
+      expect(authPayload.delegationDaysRemaining).toBe(365);
 
       stdoutChunks.length = 0;
       await program.parseAsync([

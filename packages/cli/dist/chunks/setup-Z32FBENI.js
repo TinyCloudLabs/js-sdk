@@ -2,6 +2,9 @@ import {
   publishSpacesToRegistry
 } from "./chunk-BTGBVHJF.js";
 import {
+  DEFAULT_LINK_DAYS,
+  MAX_LINK_DAYS,
+  MIN_LINK_DAYS,
   NODE_ARTIFACT_MAX_BYTES,
   NODE_BINARY_MAX_BYTES,
   NODE_BINARY_NAME,
@@ -24,7 +27,7 @@ import {
   waitForNodeReady,
   writeLocalNodeState,
   writeNodeConfig
-} from "./chunk-ZUM3EAYT.js";
+} from "./chunk-S3KZJMH6.js";
 import "./chunk-LUWLI6RU.js";
 import "./chunk-HZQOPFYJ.js";
 import "./chunk-QM6N4F2M.js";
@@ -813,7 +816,10 @@ function formatSetupHumanOutput(result) {
 `;
 }
 function registerSetupCommand(program) {
-  program.command("setup").description("Set up and start a local TinyCloud personal node with zero manual configuration").option("--node-bin <path>", "Path to tinycloud-node binary").option("--port <port>", `Loopback port to bind on 127.0.0.1 (default: ${NODE_SERVICE_DEFAULT_PORT})`).option("--data-dir <path>", "Node data directory (default: ~/.tinycloud/node/data)").option("--default", "Make this local node your default TinyCloud node (writes DID pin)").option("--no-default", "Do not modify your active profile host or default-node settings").option("--publish-registry", "Publish this local node to the TinyCloud location registry").option("--no-publish-registry", "Skip location registry publication").option("--spaces <list>", "Comma-separated spaces to publish (default: default,applications)").option("--remote <provider>", "Configure private remote reachability: none | tailscale | cloudflare | tinycloud-link", "none").option("--tunnel-name <name>", "Cloudflare named tunnel (with --remote cloudflare)").option("--hostname <host>", "Hostname for named Cloudflare tunnel").option("--link-name <name>", "Custom label under tinycloud.link (with --remote tinycloud-link)").option("--link-service-url <url>", "Override tinycloud.link service URL (with --remote tinycloud-link)").option("--link-bind <addr>", "LAN TLS listener bind address (with --remote tinycloud-link)").option("--link-days <days>", "Link approval lifetime in days, 1-365, default: 90 (with --remote tinycloud-link)").option("--no-open", "Do not automatically open the OpenKey approval URL in a browser").option("--download", "Download the pinned tinycloud-node binary if not already installed").option("--no-start", "Write config and service files without starting the node").option("--yes", "Non-interactive mode: accept default setup choices without prompting").action(async (options, cmd) => {
+  program.command("setup").description("Set up and start a local TinyCloud personal node with zero manual configuration").option("--node-bin <path>", "Path to tinycloud-node binary").option("--port <port>", `Loopback port to bind on 127.0.0.1 (default: ${NODE_SERVICE_DEFAULT_PORT})`).option("--data-dir <path>", "Node data directory (default: ~/.tinycloud/node/data)").option("--default", "Make this local node your default TinyCloud node (writes DID pin)").option("--no-default", "Do not modify your active profile host or default-node settings").option("--publish-registry", "Publish this local node to the TinyCloud location registry").option("--no-publish-registry", "Skip location registry publication").option("--spaces <list>", "Comma-separated spaces to publish (default: default,applications)").option("--remote <provider>", "Configure private remote reachability: none | tailscale | cloudflare | tinycloud-link", "none").option("--tunnel-name <name>", "Cloudflare named tunnel (with --remote cloudflare)").option("--hostname <host>", "Hostname for named Cloudflare tunnel").option("--link-name <name>", "Custom label under tinycloud.link (with --remote tinycloud-link)").option("--link-service-url <url>", "Override tinycloud.link service URL (with --remote tinycloud-link)").option("--link-bind <addr>", "LAN TLS listener bind address (with --remote tinycloud-link)").option(
+    "--link-days <days>",
+    `Link approval lifetime in days, ${MIN_LINK_DAYS}-${MAX_LINK_DAYS}, default: ${DEFAULT_LINK_DAYS} (with --remote tinycloud-link)`
+  ).option("--no-open", "Do not automatically open the OpenKey approval URL in a browser").option("--download", "Download the pinned tinycloud-node binary if not already installed").option("--no-start", "Write config and service files without starting the node").option("--yes", "Non-interactive mode: accept default setup choices without prompting").action(async (options, cmd) => {
     try {
       const result = await runSetupWorkflow(options, cmd.optsWithGlobals());
       if (shouldOutputJson()) {
@@ -832,4 +838,4 @@ export {
   registerSetupCommand,
   runSetupWorkflow
 };
-//# sourceMappingURL=setup-6T5ZAWC3.js.map
+//# sourceMappingURL=setup-Z32FBENI.js.map

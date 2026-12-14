@@ -1464,9 +1464,9 @@ function readLocalNodeLogs(paths, lines = 50) {
 import { spawn as spawn2, spawnSync as spawnSync3 } from "child_process";
 import { closeSync as closeSync3, constants as fsConstants3, existsSync as existsSync3, lstatSync as lstatSync3, openSync as openSync3, readFileSync as readFileSync3, statSync as statSync2, unlinkSync as unlinkSync3 } from "fs";
 import { join as join4, resolve as resolve3 } from "path";
-var DEFAULT_LINK_DAYS = 90;
+var DEFAULT_LINK_DAYS = 365;
 var MIN_LINK_DAYS = 1;
-var MAX_LINK_DAYS = 365;
+var MAX_LINK_DAYS = 3650;
 var LINK_EXPIRING_SOON_DAYS = 14;
 var MS_PER_DAY = 864e5;
 var TUNNEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
@@ -2711,6 +2711,9 @@ export {
   restartLocalNodeService,
   uninstallLocalNodeService,
   readLocalNodeLogs,
+  DEFAULT_LINK_DAYS,
+  MIN_LINK_DAYS,
+  MAX_LINK_DAYS,
   normalizeRemoteProvider,
   validateLinkDays,
   authLinkAccess,
@@ -2723,4 +2726,4 @@ export {
   disableRemoteAccess,
   getRemoteAccessStatus
 };
-//# sourceMappingURL=chunk-ZUM3EAYT.js.map
+//# sourceMappingURL=chunk-S3KZJMH6.js.map

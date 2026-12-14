@@ -20,7 +20,16 @@ import {
 } from "../lib/local-node.js";
 import { fetchNodeBinary } from "../lib/node-fetch.js";
 import { loadNodeRelease, NODE_SERVICE_DEFAULT_HOST, NODE_SERVICE_DEFAULT_PORT, resolveNodeTarget } from "../lib/node-release.js";
-import { enableRemoteAccess, normalizeRemoteProvider, validateLinkDays, type RemoteProvider, type RemoteStatusResult } from "../lib/node-remote.js";
+import {
+  DEFAULT_LINK_DAYS,
+  enableRemoteAccess,
+  MAX_LINK_DAYS,
+  MIN_LINK_DAYS,
+  normalizeRemoteProvider,
+  validateLinkDays,
+  type RemoteProvider,
+  type RemoteStatusResult,
+} from "../lib/node-remote.js";
 import { installLocalNodeService, type NodeServiceDeps } from "../lib/node-service.js";
 import { publishSpacesToRegistry } from "./registry-publish.js";
 
@@ -426,7 +435,10 @@ export function registerSetupCommand(program: Command): void {
     .option("--link-name <name>", "Custom label under tinycloud.link (with --remote tinycloud-link)")
     .option("--link-service-url <url>", "Override tinycloud.link service URL (with --remote tinycloud-link)")
     .option("--link-bind <addr>", "LAN TLS listener bind address (with --remote tinycloud-link)")
-    .option("--link-days <days>", "Link approval lifetime in days, 1-365, default: 90 (with --remote tinycloud-link)")
+    .option(
+      "--link-days <days>",
+      `Link approval lifetime in days, ${MIN_LINK_DAYS}-${MAX_LINK_DAYS}, default: ${DEFAULT_LINK_DAYS} (with --remote tinycloud-link)`,
+    )
     .option("--no-open", "Do not automatically open the OpenKey approval URL in a browser")
     .option("--download", "Download the pinned tinycloud-node binary if not already installed")
     .option("--no-start", "Write config and service files without starting the node")

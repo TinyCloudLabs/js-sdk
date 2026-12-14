@@ -385,8 +385,8 @@ replayed and the covered read is served locally. If explicit `kv/get` plus
 tinycloud node health                  # Ping + latency
 tinycloud node version                 # Server version
 tinycloud node status                  # Combined
-tinycloud node link auth [--days 90] [--renew] [--no-open]   # OpenKey approval for tinycloud.link (1-365 days)
-tinycloud node link enable [name] [--link-days 90] [--no-open] # Claim *.local.tinycloud.link LAN HTTPS
+tinycloud node link auth [--days 365] [--renew] [--no-open]   # OpenKey approval for tinycloud.link (1-3650 days)
+tinycloud node link enable [name] [--link-days 365] [--no-open] # Claim *.local.tinycloud.link LAN HTTPS
 tinycloud node link revoke                                     # Revoke tinycloud.link OpenKey approval
 ```
 

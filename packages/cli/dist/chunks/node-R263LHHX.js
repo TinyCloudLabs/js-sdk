@@ -1,4 +1,7 @@
 import {
+  DEFAULT_LINK_DAYS,
+  MAX_LINK_DAYS,
+  MIN_LINK_DAYS,
   NODE_SERVICE_DEFAULT_PORT,
   authLinkAccess,
   disableLinkLanHttps,
@@ -32,7 +35,7 @@ import {
   writeLocalNodeState,
   writeNodeConfig,
   writePrivateFileAtomic
-} from "./chunk-ZUM3EAYT.js";
+} from "./chunk-S3KZJMH6.js";
 import {
   assertAbsoluteCleanPath,
   assertCleanValue,
@@ -685,7 +688,7 @@ function registerNodeCommand(program) {
     }
   });
   const remote = node.command("remote").alias("expose").description("Manage optional private remote reachability (Tailscale Serve, Cloudflare Tunnel, or tinycloud.link) while keeping the node on 127.0.0.1");
-  remote.command("enable <provider>").description("Expose the local loopback node remotely over Tailscale Serve, Cloudflare Tunnel, or tinycloud.link").option("--tunnel-name <name>", "Named Cloudflare tunnel name (with cloudflare provider)").option("--hostname <host>", "Hostname mapped inside a named Cloudflare tunnel").option("--link-name <name>", "Custom label under tinycloud.link (defaults to generated tc-<12 base32> label)").option("--link-service-url <url>", "Override tinycloud.link control service URL (default: https://api.tinycloud.link)").option("--link-bind <addr>", "LAN TLS listener bind address for tinycloud-link (default: 0.0.0.0:8443)").option("--link-days <days>", "Link approval lifetime in days (1-365, default: 90)").option("--no-open", "Do not automatically open the OpenKey approval URL in a browser").option("--node-bin <path>", "Path to tinycloud-node binary (with tinycloud-link provider)").option("--port <port>", "Local loopback port override").action(async (provider, options) => {
+  remote.command("enable <provider>").description("Expose the local loopback node remotely over Tailscale Serve, Cloudflare Tunnel, or tinycloud.link").option("--tunnel-name <name>", "Named Cloudflare tunnel name (with cloudflare provider)").option("--hostname <host>", "Hostname mapped inside a named Cloudflare tunnel").option("--link-name <name>", "Custom label under tinycloud.link (defaults to generated tc-<12 base32> label)").option("--link-service-url <url>", "Override tinycloud.link control service URL (default: https://api.tinycloud.link)").option("--link-bind <addr>", "LAN TLS listener bind address for tinycloud-link (default: 0.0.0.0:8443)").option("--link-days <days>", `Link approval lifetime in days (${MIN_LINK_DAYS}-${MAX_LINK_DAYS}, default: ${DEFAULT_LINK_DAYS})`).option("--no-open", "Do not automatically open the OpenKey approval URL in a browser").option("--node-bin <path>", "Path to tinycloud-node binary (with tinycloud-link provider)").option("--port <port>", "Local loopback port override").action(async (provider, options) => {
     try {
       const port = options.port !== void 0 ? validateLocalPort(Number.parseInt(options.port, 10)) : void 0;
       const linkDays = options.linkDays !== void 0 ? validateLinkDays(options.linkDays) : void 0;
@@ -735,7 +738,7 @@ function registerNodeCommand(program) {
     }
   });
   const link = node.command("link").description("Manage LAN HTTPS (*.local.tinycloud.link) certificates and listener for the local node");
-  link.command("auth").description("Authorize or renew OpenKey approval for tinycloud.link").option("--name <name>", "Custom label under tinycloud.link (defaults to generated tc-<12 base32> label)").option("--days <days>", "Link approval lifetime in days (1-365, default: 90)").option("--renew", "Request a fresh OpenKey approval to renew an existing link authorization").option("--service-url <url>", "Override tinycloud.link service URL (default: https://api.tinycloud.link)").option("--open", "Open the OpenKey approval URL in a browser").option("--no-open", "Do not automatically open the OpenKey approval URL in a browser").option("--timeout <secs>", "Approval wait timeout in seconds").option("--node-bin <path>", "Path to tinycloud-node binary").action(async (options) => {
+  link.command("auth").description("Authorize or renew OpenKey approval for tinycloud.link").option("--name <name>", "Custom label under tinycloud.link (defaults to generated tc-<12 base32> label)").option("--days <days>", `Link approval lifetime in days (${MIN_LINK_DAYS}-${MAX_LINK_DAYS}, default: ${DEFAULT_LINK_DAYS})`).option("--renew", "Request a fresh OpenKey approval to renew an existing link authorization").option("--service-url <url>", "Override tinycloud.link service URL (default: https://api.tinycloud.link)").option("--open", "Open the OpenKey approval URL in a browser").option("--no-open", "Do not automatically open the OpenKey approval URL in a browser").option("--timeout <secs>", "Approval wait timeout in seconds").option("--node-bin <path>", "Path to tinycloud-node binary").action(async (options) => {
     try {
       const result = await authLinkAccess({
         linkName: options.name,
@@ -771,7 +774,7 @@ function registerNodeCommand(program) {
       return handleError(error);
     }
   });
-  link.command("enable [name]").description("Claim a *.local.tinycloud.link name (auto-generated when omitted) and provision a real TLS cert").option("--service-url <url>", "Override tinycloud.link service URL (default: https://api.tinycloud.link)").option("--bind <addr>", "LAN TLS listener bind address (default: 0.0.0.0:8443)").option("--link-days <days>", "Link approval lifetime in days (1-365, default: 90)").option("--no-open", "Do not automatically open the OpenKey approval URL in a browser").option("--node-bin <path>", "Path to tinycloud-node binary").option("--no-restart", "Do not restart a running local node after enabling link").action(async (name, options) => {
+  link.command("enable [name]").description("Claim a *.local.tinycloud.link name (auto-generated when omitted) and provision a real TLS cert").option("--service-url <url>", "Override tinycloud.link service URL (default: https://api.tinycloud.link)").option("--bind <addr>", "LAN TLS listener bind address (default: 0.0.0.0:8443)").option("--link-days <days>", `Link approval lifetime in days (${MIN_LINK_DAYS}-${MAX_LINK_DAYS}, default: ${DEFAULT_LINK_DAYS})`).option("--no-open", "Do not automatically open the OpenKey approval URL in a browser").option("--node-bin <path>", "Path to tinycloud-node binary").option("--no-restart", "Do not restart a running local node after enabling link").action(async (name, options) => {
     try {
       const result = await enableLinkLanHttps({
         name,
@@ -882,4 +885,4 @@ function registerNodeCommand(program) {
 export {
   registerNodeCommand
 };
-//# sourceMappingURL=node-CU37FYCR.js.map
+//# sourceMappingURL=node-R263LHHX.js.map

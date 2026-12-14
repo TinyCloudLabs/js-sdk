@@ -41,9 +41,9 @@ import {
 export type RemoteProvider = "tailscale" | "cloudflare" | "tinycloud-link";
 export type LinkDelegationStatus = "active" | "expiring-soon" | "expired" | "missing";
 
-export const DEFAULT_LINK_DAYS = 90;
+export const DEFAULT_LINK_DAYS = 365;
 export const MIN_LINK_DAYS = 1;
-export const MAX_LINK_DAYS = 365;
+export const MAX_LINK_DAYS = 3650;
 const LINK_EXPIRING_SOON_DAYS = 14;
 const MS_PER_DAY = 86_400_000;
 

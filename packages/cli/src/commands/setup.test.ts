@@ -50,6 +50,9 @@ describe("tinycloud setup command", () => {
         "--yes",
       ]),
     );
+    const linkDaysOpt = setupCmd!.options.find((o) => o.long === "--link-days");
+    expect(linkDaysOpt?.description).toContain("1-3650");
+    expect(linkDaysOpt?.description).toContain("default: 365");
   });
 
   test("provisions config, 0600 secret, systemd unit, DID-pinned profile with zero secret leaks", async () => {
@@ -255,7 +258,7 @@ describe("tinycloud setup command", () => {
         {
           nodeBin: fakeNodeBin,
           remote: "link",
-          linkDays: "400",
+          linkDays: "3651",
           yes: true,
         },
         { profile: profileName },

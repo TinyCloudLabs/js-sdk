@@ -728,13 +728,14 @@ describe("node-remote", () => {
     expect(disabled.active).toBe(false);
   });
 
-  test("validateLinkDays enforces 1..365 integers with default 90", () => {
-    expect(validateLinkDays()).toBe(90);
+  test("validateLinkDays enforces 1..3650 integers with default 365", () => {
+    expect(validateLinkDays()).toBe(365);
     expect(validateLinkDays(1)).toBe(1);
-    expect(validateLinkDays("90")).toBe(90);
-    expect(validateLinkDays(" 365 ")).toBe(365);
+    expect(validateLinkDays("365")).toBe(365);
+    expect(validateLinkDays(400)).toBe(400);
+    expect(validateLinkDays(" 3650 ")).toBe(3650);
 
-    for (const invalid of [0, -1, 366, 1.5, Number.NaN, "", "0", "366", "30d", "12.5", "abc"]) {
+    for (const invalid of [0, -1, 3651, 1.5, Number.NaN, "", "0", "3651", "30d", "12.5", "abc"]) {
       const caught = (() => {
         try {
           validateLinkDays(invalid);
@@ -746,6 +747,7 @@ describe("node-remote", () => {
       expect(caught).toBeInstanceOf(CLIError);
       expect((caught as CLIError).code).toBe("INVALID_INPUT");
       expect((caught as CLIError).exitCode).toBe(ExitCode.USAGE_ERROR);
+      expect((caught as CLIError).message).toContain("1 and 3650");
     }
   });
 
@@ -761,7 +763,7 @@ describe("node-remote", () => {
       { mode: 0o600 },
     );
 
-    const expiresAt = new Date(Date.now() + 90 * 86_400_000).toISOString();
+    const expiresAt = new Date(Date.now() + 365 * 86_400_000).toISOString();
     const stderrChunks: string[] = [];
     const stderrSpy = spyOn(process.stderr, "write").mockImplementation(((chunk: string | Uint8Array) => {
       stderrChunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
@@ -776,7 +778,7 @@ describe("node-remote", () => {
       const approval = await ensureTinyCloudLinkApproval({
         linkName: "studio-node",
         serviceUrl: "https://api.tinycloud.link",
-        days: 90,
+        days: 365,
         timeoutSecs: 180,
         nodeBin,
         paths,
@@ -803,7 +805,7 @@ describe("node-remote", () => {
                   startUrl: "https://openkey.so/link/approve?session=abc123",
                   nodeCode: "ABCD-EFGH-JKLM",
                   name: "studio-node",
-                  days: 90,
+                  days: 365,
                 }),
               };
             }
@@ -830,7 +832,7 @@ describe("node-remote", () => {
       expect(approval.linkName).toBe("studio-node");
       expect(approval.browserOpened).toBe(true);
       expect(approval.delegationCid).toBe("bafyApprovedCid1");
-      expect(approval.delegationDaysRemaining).toBe(90);
+      expect(approval.delegationDaysRemaining).toBe(365);
       expect(openedUrls).toEqual(["https://openkey.so/link/approve?session=abc123"]);
       expect(warnCount).toBe(0);
       expect(calls[0]).toEqual([
@@ -841,7 +843,7 @@ describe("node-remote", () => {
         "--name",
         "studio-node",
         "--days",
-        "90",
+        "365",
         "--service-url",
         "https://api.tinycloud.link",
         "--config",
@@ -866,6 +868,48 @@ describe("node-remote", () => {
       expect(guidance).toContain("https://openkey.so/link/approve?session=abc123");
       expect(guidance).toContain("ABCD-EFGH-JKLM");
       expect(guidance).not.toContain("{");
+
+      // Verify 10-year max (3650 days) flows through without clamping errors.
+      const maxExpiry = new Date(Date.now() + 3650 * 86_400_000).toISOString();
+      const maxCalls: Array<readonly string[]> = [];
+      const maxApproval = await ensureTinyCloudLinkApproval({
+        linkName: "ten-year-node",
+        days: 3650,
+        noOpen: true,
+        nodeBin,
+        paths,
+        deps: {
+          env: { PATH: binDir },
+          runWithEnv: (argv) => {
+            maxCalls.push(argv);
+            const sub = argv.slice(1, 4).join(" ");
+            if (sub === "node link start-url") {
+              return {
+                status: 0,
+                stderr: "",
+                stdout: startUrlReport({
+                  alreadyApproved: false,
+                  startUrl: "https://openkey.so/link/approve?session=tenyr",
+                  nodeCode: "TENY-0000-3650",
+                  days: 3650,
+                }),
+              };
+            }
+            return {
+              status: 0,
+              stderr: "",
+              stdout: linkAuthReport({
+                delegationCid: "bafyTenYearCid",
+                ownerDid: "did:pkh:eip155:1:0x3333333333333333333333333333333333333333",
+                delegationExpiresAt: maxExpiry,
+                nodeCode: "TENY-0000-3650",
+              }),
+            };
+          },
+        },
+      });
+      expect(maxCalls[0]).toContain("3650");
+      expect(maxApproval.delegationDaysRemaining).toBe(3650);
 
       // Warn when browser open fails.
       stderrChunks.length = 0;
