@@ -109,15 +109,18 @@ describe("unhostedSpaceError", () => {
     const primary = `tinycloud:pkh:eip155:1:${SELF_ADDR}:default`;
     const unhosted = err("kv list failed: 404 - Space not found", 404);
 
-    test("an OpenKey owner's unhosted primary space gets the OpenKey setup hint, not `tc space host`", async () => {
+    test("an OpenKey owner's unhosted primary space gets the OpenKey setup note and the OpenKey `tc space host` route", async () => {
       profile = { ...profile, authMethod: "openkey", posture: "owner-openkey" };
       session = { spaceId: primary };
       const out = await unhostedSpaceError(unhosted, undefined, "cli-test");
       expect(out).toMatchObject({ code: "SPACE_NOT_HOSTED" });
       expect(out!.message).toContain("'default'");
-      expect(out!.metadata?.hint).toBe(
-        "OpenKey is still setting up your space. Wait a minute and retry; approving again in OpenKey re-runs the setup.",
-      );
+      expect(out!.metadata?.hint).toBe([
+        "OpenKey may still be setting up your space. Wait a minute and retry; approving again in OpenKey re-runs the setup.",
+        "Or host it yourself and approve it in OpenKey:",
+        "  tc space host default",
+        "Add --server <url> to host it on a different storage server.",
+      ].join("\n"));
     });
 
     test("a local-key owner's unhosted primary space is still told to host it", async () => {
@@ -186,7 +189,7 @@ describe("unhostedSpaceError", () => {
     { posture: "owner-openkey" },
     // No recorded posture on an OpenKey login resolves to owner-openkey.
     { authMethod: "openkey" },
-  ])("an OpenKey owner (%j) is not sent to `tc space host`, which cannot work for it (TC-1608)", async (fields) => {
+  ])("an OpenKey owner (%j) is told OpenKey may still be setting up, then pointed at `tc space host` with OpenKey approval", async (fields) => {
     profile = { ...profile, ...fields };
     const out = await unhostedSpaceError(
       err("SQL execute failed: 404 - Space not found", 404),
@@ -195,9 +198,12 @@ describe("unhostedSpaceError", () => {
     );
     expect(out).not.toBeNull();
     expect(out!.code).toBe("SPACE_NOT_HOSTED");
-    expect(out!.metadata?.hint).toBe(
-      "OpenKey is still setting up your space. Wait a minute and retry; approving again in OpenKey re-runs the setup.",
-    );
+    const hint = out!.metadata?.hint as string;
+    expect(hint).toStartWith("OpenKey may still be setting up your space. Wait a minute and retry");
+    expect(hint).toContain("approve it in OpenKey");
+    expect(hint).toContain("  tc space host applications\n");
+    expect(hint).toContain("--server <url>");
+    expect(hint).not.toContain("host-request");
   });
 
   test("delegate hint tells them they cannot host and to emit a host-request", async () => {

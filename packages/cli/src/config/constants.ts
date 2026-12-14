@@ -63,9 +63,9 @@ export const ExitCode = {
 export type ExitCode = (typeof ExitCode)[keyof typeof ExitCode];
 
 /**
- * The advice for an OpenKey profile whose space is not hosted yet. `tc space
- * host` cannot help it: that command needs a signer, and an OpenKey session
- * has none. OpenKey hosts the space itself, in the background after approval.
+ * The advice for an OpenKey profile whose space is not hosted yet. OpenKey
+ * hosts the space itself, in the background after approval; the owner can also
+ * host it with `tc space host`, approving the link in OpenKey.
  */
 export const OPENKEY_SPACE_SETUP_RETRY_HINT =
   "Wait a minute and retry; approving again in OpenKey re-runs the setup.";

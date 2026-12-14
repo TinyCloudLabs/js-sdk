@@ -226,11 +226,17 @@ export async function unhostedSpaceError(
 
   const spaceName = spaceNameFromUri(spaceUri);
   const owner = await isRootAuthority(spaceUri, profileName);
-  // `tc space host` signs a host delegation, which an OpenKey session cannot
-  // (TinyCloudNode.hostOwnedSpace needs a signer). OpenKey hosts the space itself.
+  // OpenKey hosts an owner's spaces itself after approval, so the space may just
+  // not be ready yet. `tc space host` also works for an OpenKey owner: the owner
+  // approves the host delegation through an OpenKey approval link.
   const openKeyOwner = owner && resolveProfilePosture(await ProfileManager.getProfile(profileName)) === "owner-openkey";
   const hint = openKeyOwner
-    ? `OpenKey is still setting up your space. ${OPENKEY_SPACE_SETUP_RETRY_HINT}`
+    ? [
+        `OpenKey may still be setting up your space. ${OPENKEY_SPACE_SETUP_RETRY_HINT}`,
+        "Or host it yourself and approve it in OpenKey:",
+        `  ${CLI_NAME} space host ${spaceName}`,
+        "Add --server <url> to host it on a different storage server.",
+      ].join("\n")
     : owner
     ? [
         "You are the owner. Host it once:",

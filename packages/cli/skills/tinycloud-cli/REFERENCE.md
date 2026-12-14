@@ -148,12 +148,22 @@ A concurrent local removal after revocation reports `removed: 0` as success. Oth
 ```bash
 tinycloud space list
 tinycloud space create myspace
+tinycloud space host myspace --server https://node.example.com --timeout 60s
 tinycloud space info                   # Current space
 tinycloud space info <space-id>        # Specific space
 tinycloud space switch myspace
 ```
 
 `space list` reads the owner's account registry (`account/spaces/`) when the session holds `tinycloud.kv/get` and `tinycloud.kv/list` on the account space's `spaces/` prefix, and falls back to `tinycloud.space/list` only when the session holds that. A session with neither (including the default OpenKey owner sign-in, which covers only the `default` space) fails with `PERMISSION_DENIED` (exit 5) naming both; an owner grants the registry read with `tinycloud auth request --grant --cap tinycloud.kv:account:spaces/:get,list`.
+
+`space host <name>` (the same command as `space create`) asks a storage server to keep one of your own spaces, so it can hold data. `--server <url>` picks the server; without it the profile's server is used. Only the space's owner can host it; a delegate uses `space host-request`.
+
+- A local-key profile signs the host delegation itself, as before.
+- An OpenKey owner profile gets an OpenKey approval link instead. The CLI asks the server for its key for this space, then the owner opens the link, checks the space and the server, and approves. The CLI checks that the signed delegation is exactly "host this space" for this account and this server, hands it to the server, and prints `{"spaceId","name","hosted":true,"server","newlyHosted"}`. `newlyHosted` is `false` when the server already had the delegation (OpenKey also hands it to the server, and a re-run is harmless).
+- With `--timeout`, a new link exits 8 at once with `{"pending":{"step","of","approvalUrl","expiresAt"}}`; send the owner the link and run the same command again to collect the approval. A re-run waits up to `--timeout` and exits 8 again while the owner has not answered. The link lasts one hour. A declined request exits 5 (`APPROVAL_REQUEST_DECLINED`); an expired link exits 3 (`APPROVAL_EXPIRED`) and the next run makes a new link.
+- OpenKey decides whether it signs. For example, it does not sign host delegations for an account whose OpenKey account setup chose the owner's own node.
+
+After hosting a space on a new server, publish the storage settings so TinyCloud uses that server for it: `tinycloud registry publish <space...> --server <url>`.
 
 ## Profiles
 
