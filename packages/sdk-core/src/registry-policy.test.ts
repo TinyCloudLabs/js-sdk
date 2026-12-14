@@ -24,6 +24,8 @@ import {
   registryOwnerSubjectV1,
   resolveFailClosedTinyCloudHosts,
   resolveOwnerHosts,
+  resolveRegistryResource,
+  unregisteredSpaceNameFromError,
   type NodeNotFoundContext,
 } from "./registry-policy";
 import {
@@ -641,6 +643,261 @@ describe("onChainResolver and NodeUnreachableError", () => {
     expect(verdict.status).toBe("registered");
     expect(verdict.source).toBe("chain");
     expect(verdict.hosts.flatMap((h) => h.urls)).toEqual(["https://chain-only.example"]);
+  });
+});
+
+describe("NodeNotFoundError metadata and unregisteredSpaceNameFromError", () => {
+  async function v2Verdict(options: {
+    nodes: Array<{ did: string; url: string }>;
+    spaces?: Array<{ space: string; nodes: Array<{ did: string; mode: "read-write" | "read-only" }> }>;
+    encryptionNode?: string | null;
+    sequence?: number;
+  }) {
+    const payload: LocationRecordV2Payload = {
+      version: 2,
+      subject: SUBJECT,
+      nodes: options.nodes,
+      spaces: options.spaces ?? [],
+      encryptionNode: options.encryptionNode ?? null,
+      updated_at: "2026-10-18T00:00:00.000Z",
+      sequence: options.sequence ?? 1,
+    };
+    const record = await signLocationRecordV2(payload, {
+      type: "did:pkh",
+      signMessage: (message) => owner.signMessage({ message }),
+    });
+    return {
+      status: "registered" as const,
+      subject: SUBJECT,
+      source: "offchain" as const,
+      sequence: record.sequence,
+      record,
+      hosts: record.nodes.map(({ did, url }) => ({ nodeDid: did, urls: [url], source: "offchain" as const })),
+    };
+  }
+
+  it("supports backwards-compatible 2-arg and 3-arg NodeNotFoundError construction", async () => {
+    const verdict = await v2Verdict({ nodes: [{ did: NODE_DIDS[0]!, url: DEFAULT_TINYCLOUD_FALLBACK_HOST }] });
+    const legacy = new NodeNotFoundError(SUBJECT, verdict);
+    expect(legacy.resource).toBeUndefined();
+    expect(legacy.access).toBeUndefined();
+
+    const credentialsSpace = `tinycloud:pkh:eip155:1:${owner.address}:credentials`;
+    const detailed = new NodeNotFoundError(SUBJECT, verdict, { resource: credentialsSpace, access: "host" });
+    expect(detailed.resource).toBe(credentialsSpace);
+    expect(detailed.access).toBe("host");
+  });
+
+  it("populates resource and access when resolveRegistryResource denies routing", async () => {
+    const credentialsSpace = `tinycloud:pkh:eip155:1:${owner.address}:credentials`;
+    const defaultSpace = `tinycloud:pkh:eip155:1:${owner.address}:default`;
+    const payload: LocationRecordV2Payload = {
+      version: 2,
+      subject: SUBJECT,
+      nodes: [{ did: NODE_DIDS[0]!, url: DEFAULT_TINYCLOUD_FALLBACK_HOST }],
+      spaces: [{ space: defaultSpace, nodes: [{ did: NODE_DIDS[0]!, mode: "read-write" }] }],
+      encryptionNode: null,
+      updated_at: "2026-10-18T00:00:00.000Z",
+      sequence: 1,
+    };
+    const record = await signLocationRecordV2(payload, {
+      type: "did:pkh",
+      signMessage: (message) => owner.signMessage({ message }),
+    });
+    const body = JSON.stringify({ record });
+
+    const missingSpaceErr = await resolveRegistryResource(SUBJECT, credentialsSpace, "read", {
+      registryUrl: REGISTRY,
+      fetch: registry([() => new Response(body)]),
+    }).catch((caught: unknown) => caught);
+
+    expect(missingSpaceErr).toBeInstanceOf(NodeNotFoundError);
+    expect(missingSpaceErr).toMatchObject({
+      code: "node_not_found",
+      subject: SUBJECT,
+      resource: credentialsSpace,
+      access: "read",
+    });
+    expect(unregisteredSpaceNameFromError(missingSpaceErr)).toEqual({
+      subject: SUBJECT,
+      spaceId: credentialsSpace,
+      spaceName: "credentials",
+      isDefaultHostOnly: true,
+    });
+
+    const encryptionUrn = `urn:tinycloud:encryption:${SUBJECT}:default`;
+    const missingEncryptionErr = await resolveRegistryResource(SUBJECT, encryptionUrn, "encryption", {
+      registryUrl: REGISTRY,
+      fetch: registry([() => new Response(body)]),
+    }).catch((caught: unknown) => caught);
+
+    expect(missingEncryptionErr).toBeInstanceOf(NodeNotFoundError);
+    expect(missingEncryptionErr).toMatchObject({
+      resource: encryptionUrn,
+      access: "encryption",
+    });
+    expect(unregisteredSpaceNameFromError(missingEncryptionErr)).toBeNull();
+  });
+
+  it("extracts unregistered owner-scoped space name and detects default-only vs multi-host", async () => {
+    const customHost = "https://my.node.example";
+    const defaultOnlyVerdict = await v2Verdict({
+      nodes: [{ did: NODE_DIDS[0]!, url: DEFAULT_TINYCLOUD_FALLBACK_HOST }],
+    });
+    const teeOnlyVerdict = await v2Verdict({
+      nodes: [{ did: NODE_DIDS[0]!, url: "https://tee.node.tinycloud.xyz" }],
+    });
+    const customHostVerdict = await v2Verdict({
+      nodes: [{ did: NODE_DIDS[0]!, url: customHost }],
+    });
+    const multiHostVerdict = await v2Verdict({
+      nodes: [
+        { did: NODE_DIDS[0]!, url: DEFAULT_TINYCLOUD_FALLBACK_HOST },
+        { did: NODE_DIDS[1]!, url: customHost },
+      ],
+    });
+    const emptyNodesVerdict = await v2Verdict({ nodes: [] });
+
+    const spaceMixedCaseOwner = `tinycloud:pkh:eip155:8453:${owner.address.toLowerCase()}:files-for-you`;
+    expect(
+      unregisteredSpaceNameFromError(
+        new NodeNotFoundError(SUBJECT, defaultOnlyVerdict, { resource: spaceMixedCaseOwner, access: "host" }),
+      ),
+    ).toEqual({
+      subject: SUBJECT,
+      spaceId: spaceMixedCaseOwner,
+      spaceName: "files-for-you",
+      isDefaultHostOnly: true,
+    });
+
+    expect(
+      unregisteredSpaceNameFromError(
+        new NodeNotFoundError(SUBJECT, teeOnlyVerdict, { resource: spaceMixedCaseOwner, access: "read" }),
+      ),
+    ).toMatchObject({ spaceName: "files-for-you", isDefaultHostOnly: true });
+
+    expect(
+      unregisteredSpaceNameFromError(
+        new NodeNotFoundError(SUBJECT, customHostVerdict, { resource: spaceMixedCaseOwner, access: "read" }),
+      ),
+    ).toMatchObject({ spaceName: "files-for-you", isDefaultHostOnly: false });
+
+    expect(
+      unregisteredSpaceNameFromError(
+        new NodeNotFoundError(SUBJECT, multiHostVerdict, { resource: spaceMixedCaseOwner, access: "read" }),
+      ),
+    ).toMatchObject({ spaceName: "files-for-you", isDefaultHostOnly: false });
+
+    expect(
+      unregisteredSpaceNameFromError(
+        new NodeNotFoundError(SUBJECT, emptyNodesVerdict, { resource: spaceMixedCaseOwner, access: "read" }),
+      ),
+    ).toMatchObject({ spaceName: "files-for-you", isDefaultHostOnly: false });
+
+    // Supports duck-typed errors from separate bundle copies.
+    expect(
+      unregisteredSpaceNameFromError({
+        code: "node_not_found",
+        subject: SUBJECT,
+        verdict: defaultOnlyVerdict,
+        resource: `tinycloud:pkh:eip155:1:${owner.address}:credentials`,
+        access: "read",
+      }),
+    ).toEqual({
+      subject: SUBJECT,
+      spaceId: `tinycloud:pkh:eip155:1:${owner.address}:credentials`,
+      spaceName: "credentials",
+      isDefaultHostOnly: true,
+    });
+  });
+
+  it("returns null for encryption access, unregistered owners, foreign spaces, invalid slugs, and hosted spaces", async () => {
+    const credentialsSpace = `tinycloud:pkh:eip155:1:${owner.address}:credentials`;
+    const hostedVerdict = await v2Verdict({
+      nodes: [{ did: NODE_DIDS[0]!, url: DEFAULT_TINYCLOUD_FALLBACK_HOST }],
+      spaces: [{ space: credentialsSpace, nodes: [{ did: NODE_DIDS[0]!, mode: "read-only" }] }],
+    });
+
+    // Encryption access ignored even if resource looks like a space.
+    expect(
+      unregisteredSpaceNameFromError(
+        new NodeNotFoundError(SUBJECT, hostedVerdict, { resource: credentialsSpace, access: "encryption" }),
+      ),
+    ).toBeNull();
+
+    // Unregistered owner ignored.
+    expect(
+      unregisteredSpaceNameFromError(
+        new NodeNotFoundError(
+          SUBJECT,
+          { status: "unregistered", subject: SUBJECT, source: "offchain", hosts: [] },
+          { resource: credentialsSpace, access: "read" },
+        ),
+      ),
+    ).toBeNull();
+
+    // Legacy v1-only registered verdict without v2 record ignored.
+    expect(
+      unregisteredSpaceNameFromError(
+        new NodeNotFoundError(
+          SUBJECT,
+          {
+            status: "registered",
+            subject: SUBJECT,
+            source: "offchain",
+            sequence: 0,
+            hosts: [{ urls: [DEFAULT_TINYCLOUD_FALLBACK_HOST], source: "offchain" }],
+            legacy: "v1-default-node",
+          },
+          { resource: credentialsSpace, access: "read" },
+        ),
+      ),
+    ).toBeNull();
+
+    // Foreign owner space ignored.
+    const foreign = "0x000000000000000000000000000000000000dEaD";
+    expect(
+      unregisteredSpaceNameFromError(
+        new NodeNotFoundError(SUBJECT, hostedVerdict, {
+          resource: `tinycloud:pkh:eip155:1:${foreign}:credentials`,
+          access: "read",
+        }),
+      ),
+    ).toBeNull();
+
+    // Invalid slugs ignored.
+    for (const badSlug of ["BadCase", "-leading", "_leading", "a".repeat(64)]) {
+      expect(
+        unregisteredSpaceNameFromError(
+          new NodeNotFoundError(SUBJECT, hostedVerdict, {
+            resource: `tinycloud:pkh:eip155:1:${owner.address}:${badSlug}`,
+            access: "read",
+          }),
+        ),
+      ).toBeNull();
+    }
+
+    // Hosted space with usable host for read returns null; read-only for write has no usable write host.
+    expect(
+      unregisteredSpaceNameFromError(
+        new NodeNotFoundError(SUBJECT, hostedVerdict, { resource: credentialsSpace, access: "read" }),
+      ),
+    ).toBeNull();
+    expect(
+      unregisteredSpaceNameFromError(
+        new NodeNotFoundError(SUBJECT, hostedVerdict, { resource: credentialsSpace, access: "write" }),
+      ),
+    ).toEqual({
+      subject: SUBJECT,
+      spaceId: credentialsSpace,
+      spaceName: "credentials",
+      isDefaultHostOnly: true,
+    });
+
+    // Non-matching inputs return null.
+    expect(unregisteredSpaceNameFromError(null)).toBeNull();
+    expect(unregisteredSpaceNameFromError(new Error("boom"))).toBeNull();
+    expect(unregisteredSpaceNameFromError({ code: "other" })).toBeNull();
   });
 });
 
