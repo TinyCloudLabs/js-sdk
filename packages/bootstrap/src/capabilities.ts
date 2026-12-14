@@ -136,6 +136,11 @@ export const ENCRYPTION = deriveServiceConstants("encryption") as {
   DECRYPT: "tinycloud.encryption/decrypt";
   NETWORK_CREATE: "tinycloud.encryption/network.create";
   NETWORK_REVOKE: "tinycloud.encryption/network.revoke";
+  MEMBER_ADMIT: "tinycloud.encryption/member.admit";
+  KEY_CREATE: "tinycloud.encryption/key.create";
+  KEY_BLOCK: "tinycloud.encryption/key.block";
+  KEY_UNBLOCK: "tinycloud.encryption/key.unblock";
+  KEY_DELETE: "tinycloud.encryption/key.delete";
 };
 
 export const SPACE = deriveServiceConstants("space") as {
@@ -143,6 +148,8 @@ export const SPACE = deriveServiceConstants("space") as {
   CREATE: "tinycloud.space/create";
   LIST: "tinycloud.space/list";
   INFO: "tinycloud.space/info";
+  RETIRE_OWNER: "tinycloud.space/retire-owner";
+  DELETE: "tinycloud.space/delete";
 };
 
 /**

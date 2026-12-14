@@ -8,7 +8,7 @@ import { gunzipSync } from "zlib";
 import { spawnSync } from "child_process";
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeSync } from "fs";
 import { homedir } from "os";
-import { dirname, join, resolve, sep } from "path";
+import { basename, dirname, join, resolve, sep } from "path";
 import { fileURLToPath } from "url";
 var LEASE_MAX_AGE_MS = 24 * 60 * 60 * 1e3;
 var LEASE_RENEW_MS = 60 * 60 * 1e3;
