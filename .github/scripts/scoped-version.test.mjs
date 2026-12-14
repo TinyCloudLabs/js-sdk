@@ -89,6 +89,9 @@ test("refuses a major bump, a prerelease and a result that differs from the lock
   assert.match(verifyInventory({ inventory: [{ name: "a", from: "2.0.0", to: "2.0.1" }], expect: { a: "2.1.0" }, outOfScopeChanges: [] })[0], /expects a@2\.1\.0, this release gives 2\.0\.1/);
   assert.match(verifyInventory({ inventory: [{ name: "a", from: "2.0.0", to: "2.0.1" }], expect: { z: "1.0.0" }, outOfScopeChanges: [] }).join("\n"), /does not list a@2\.0\.1/);
   assert.deepEqual(verifyInventory({ inventory: [{ name: "a", from: "2.0.0", to: "2.0.1" }], expect: { a: "2.0.1" }, outOfScopeChanges: [] }), []);
+  assert.deepEqual(verifyInventory({ inventory, expect: { a: "3.0.0" }, outOfScopeChanges: [] }), []);
+  assert.match(verifyInventory({ inventory: [{ name: "a", from: "2.0.0", to: "4.0.0" }], expect: { a: "4.0.0" }, outOfScopeChanges: [] })[0], /changes the major version/);
+  assert.match(verifyInventory({ inventory: [{ name: "a", from: "2.0.0", to: "3.1.0" }], expect: { a: "3.1.0" }, outOfScopeChanges: [] })[0], /changes the major version/);
 });
 
 test("refuses a stable package that requires a prerelease outside the scope", (t) => {
