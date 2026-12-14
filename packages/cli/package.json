@@ -53,6 +53,7 @@
   },
   "devDependencies": {
     "@tinycloud/courier": "0.11.0",
+    "@tinycloud/courier-channels": "workspace:*",
     "@tinycloud/replica": "0.4.22",
     "@types/node": "^20",
     "siwe": "^3.0.0",

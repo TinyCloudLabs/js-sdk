@@ -106,6 +106,7 @@ jobs:
       - name: Build the packed CLI artifact
         run: |
           bun run --cwd packages/courier build
+          bun run --cwd packages/courier-channels build
           bun run --cwd packages/cli build
 
       - name: Archive shared build outputs

@@ -70,5 +70,6 @@ runs:
       shell: bash
       run: |
         bun run --cwd packages/courier build
+        bun run --cwd packages/courier-channels build
         bun run --cwd packages/cli build
         bun run --cwd packages/mcp build
