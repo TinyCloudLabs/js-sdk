@@ -1,5 +1,25 @@
 # @tinycloudlabs/web-sdk
 
+## 3.28.1
+
+### Patch Changes
+
+- 49130af: Support the reserved `biometrics/voiceprint/v1` deletable named key across `@tinycloud/sdk-services`, `@tinycloud/sdk-core`, `@tinycloud/node-sdk`, `@tinycloud/web-sdk`, and `@tinycloud/cli`.
+  - `NamedKeyClient` treats `biometrics/...` paths as seeded (`deletable`) keys and fetches descriptors through authenticated key-describe calls rather than unauthenticated public gets.
+  - Manifest expansion permits `tinycloud.encryption/decrypt` and `tinycloud.encryption/key.create` on exact `urn:tinycloud:encryption:<owner>:default/biometrics/voiceprint/v1` entries while refusing broader `biometrics/` prefixes or paths.
+  - `tc --keys` refuses `biometrics` prefixes so CLI named-key grants cannot target the biometrics namespace.
+
+  Details: TC-4655
+
+- a77ec2b: Default `TinyCloudWeb` OpenKey flows to `popup` mode so authenticated users share their first-party OpenKey session across tabs and apps, while continuing to support explicit `mode: "iframe"` and `mode: "redirect"`.
+
+  Details: TC-4603
+
+- Updated dependencies [49130af]
+  - @tinycloud/sdk-core@3.28.1
+  - @tinycloud/node-sdk@3.28.1
+  - @tinycloud/replica@0.4.23
+
 ## 3.28.0
 
 ### Minor Changes

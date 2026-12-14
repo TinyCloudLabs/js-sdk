@@ -1,8 +1,4 @@
 ---
-"@tinycloud/sdk-services": patch
-"@tinycloud/sdk-core": patch
-"@tinycloud/node-sdk": patch
-"@tinycloud/web-sdk": patch
 "@tinycloud/cli": patch
 ---
 
