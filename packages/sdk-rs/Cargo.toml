@@ -26,24 +26,24 @@ iri-string = "0.7.12"
 js-sys = "0.3.59"
 # WASM-build pin. Tracks tinycloud-node RELEASE TAGS (never unreleased revs).
 #
-# v1.4.10 contains the TC-178 account delegation history registry additions and
-# remains compatible with the TC-112 capability registry integration introduced
-# in v1.4.5. That earlier release was the first tag that both contained the
-# registry and wired it into the live /invoke//delegate chain-containment paths
-# (TC-119: alias/implication-aware models/delegation.rs + models/invocation.rs).
-# So unlike the v1.4.2 pin — where the registry was decoupled and the compiled
-# WASM was unaffected — bumping to v1.4.5 can genuinely change the compiled WASM,
-# and that is intended. tinycloud-node#98 (the registry) is merged and released.
+# v1.26.41 carries the capability registry (TC-112) wired into the live
+# /invoke and /delegate chain-containment paths (TC-119) and the TC-178 account
+# delegation history additions, like the earlier v1.4.x pins. It also drops the
+# Rust vault module from tinycloud-sdk-wasm (vault crypto runs in JavaScript via
+# sdk-core's jsVaultFunctions), removes the chrono/aes-gcm/hkdf/x25519 crates
+# from the WASM graph, and hashes delegation CIDs with blake3 directly. Bumping
+# this pin changes the compiled WASM; that is intended.
 #
 # The capability registry sync stays anchored to the vendored
 # packages/bootstrap/src/generated/capabilities.ts + the capabilities-sync CI
 # fetch-and-diff (anchored to the release-tag rev) + the identity test. The pin
-# and that anchor now point at the SAME release, but the anchor — not this pin —
+# and that anchor point at the SAME release commit (v1.26.41 =
+# f8463322e5420d9bdb653ffdf124a2ce69db6a4c), but the anchor — not this pin —
 # remains the authoritative registry source. Bump this pin only to newer node
 # release tags, in lockstep with the re-vendor + anchor update (TC-121 covers the
 # codegen source-sha headers those steps rely on).
-tinycloud-sdk-rs = { git = "https://github.com/tinycloudlabs/tinycloud-node.git", tag = "v1.4.10" }
-tinycloud-sdk-wasm = { git = "https://github.com/tinycloudlabs/tinycloud-node.git", tag = "v1.4.10" }
+tinycloud-sdk-rs = { git = "https://github.com/tinycloudlabs/tinycloud-node.git", tag = "v1.26.41" }
+tinycloud-sdk-wasm = { git = "https://github.com/tinycloudlabs/tinycloud-node.git", tag = "v1.26.41" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.150"
 sha2 = "0.10"

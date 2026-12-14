@@ -1,13 +1,19 @@
 type CourierEntry = typeof import("../courier-entry.js");
 
 /**
- * Load the bundled Courier entry. `index.js` and `legacy-entry.js` both live in
- * `dist/`, so the sibling URL resolves the same from either.
+ * Resolve the Courier entry specifier for a module URL. `index.js` sits in `dist/` and shared command chunks in
+ * `dist/chunks/` (tsup.config.ts), so compiled paths target `dist/courier-entry.js` from either.
+ */
+export function courierEntrySpecifier(here: string = import.meta.url): string {
+  return here.endsWith(".ts")
+    ? new URL("../courier-entry.ts", here).href
+    : new URL(/\/chunks\/[^/]+$/.test(here) ? "../courier-entry.js" : "./courier-entry.js", here).href;
+}
+
+/**
+ * Load the bundled Courier entry from either `dist/` or `dist/chunks/` (or source in tests).
  */
 export async function loadCourierEntry(): Promise<CourierEntry> {
   const load = new Function("specifier", "return import(specifier)") as (specifier: string) => Promise<CourierEntry>;
-  const specifier = import.meta.url.endsWith(".ts")
-    ? new URL("../courier-entry.ts", import.meta.url).href
-    : new URL("./courier-entry.js", import.meta.url).href;
-  return load(specifier);
+  return load(courierEntrySpecifier(import.meta.url));
 }

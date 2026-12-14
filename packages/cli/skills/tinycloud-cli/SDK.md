@@ -12,9 +12,12 @@ await tc.signIn();
 ## Key-Value
 
 ```typescript
-await tc.kv.put("key", "value");
-const entry = await tc.kv.get("key");     // { key, data, metadata }
-const keys = await tc.kv.list();           // string[]
+// put() already returns the committed headers.etag — skip redundant post-put get()
+const written = await tc.kv.put("key", "value");
+const etag = written.ok ? written.data.headers.etag : undefined;
+
+const entry = await tc.kv.get("key");     // { data, headers: { etag, ... } }
+const keys = await tc.kv.list();          // { keys, truncated?, nextCursor? }
 // Names starting with a partial segment: list() only matches whole segments
 // (node >= 1.19.0), so this standalone helper lists the folder and filters
 // client-side. Reads the whole folder: use for type-ahead over small folders.
@@ -24,7 +27,78 @@ const keys = await tc.kv.list();           // string[]
 const starting = await listMatching(tc.kv, "qa/b");  // Result: keys qa/b00, qa/b01, ...
 const meta = await tc.kv.head("key");      // metadata only
 await tc.kv.delete("key");
+
+// Bounded batch hydration / metadata checks (max 100 keys/call; never in polling loops)
+const batch = await tc.kv.batchGet(["key1", "key2"]);
+const heads = await tc.kv.batchHead(["key1", "key2"]);
+await tc.kv.batchPut([{ key: "key1", value: { ok: true } }, { key: "key2", value: "v2" }]);
+
+// Incremental delta sync (requires explicit tinycloud.kv/sync; "*" never implies it)
+let cursor: string | undefined;
+let more = true;
+while (more) {
+  const page = await tc.kv.changes({ prefix: "notes/", cursor, limit: 100 });
+  if (!page.ok) {
+    if (page.error.code === "KV_SYNC_RESET_REQUIRED") {
+      cursor = undefined;
+      continue;
+    }
+    break;
+  }
+  cursor = page.data.cursor;
+  more = page.data.more;
+}
 ```
+
+### Read-Through Replicas and ETag Caching
+
+Enable SDK read-through caching so repeated `kv.get()` and `kv.list()` calls stay local. Reserve `{ source: "network" }` strictly for existence checks or conflict resolution, never hot paths:
+
+```typescript
+import { TinyCloudNode, sqliteReplicaStorage } from "@tinycloud/node-sdk";
+
+const replicated = new TinyCloudNode({
+  host: "https://node.tinycloud.xyz",
+  privateKey,
+  manifest: {
+    app_id: "com.example.notes",
+    name: "Notes",
+    space: "notes",
+    prefix: "",
+    defaults: false,
+    permissions: [{ service: "tinycloud.kv", path: "notes/", actions: ["get", "put"] }],
+  },
+  replication: {
+    enabled: true,
+    prefixes: ["notes/"],
+    storage: sqliteReplicaStorage({ dir: "./.tinycloud-replicas" }),
+  },
+});
+```
+
+For browser apps, call `registerBrowserReplica(browserReplicaPlugin)` from `@tinycloud/web-sdk/replica` before constructing `TinyCloudWeb` with `replication: { enabled: true, prefixes: ["notes/"] }`.
+
+## Write Hooks (Push over Polling)
+
+Use `tc.hooks.subscribe()` (with `onReady` calling `tc.kv.changes()` initially and on reconnect) or `tc.hooks.register()` webhooks on backends instead of polling timers. Requires explicit `tinycloud.hooks` (`subscribe` / `register`) and `tinycloud.kv` (`sync`) permissions:
+
+```typescript
+const stream = tc.hooks.subscribe(
+  [{ space: tc.spaceId!, service: "kv", pathPrefix: "notes", abilities: ["tinycloud.kv/put", "tinycloud.kv/del"] }],
+  { onReady: () => { void syncDelta(); } },
+);
+for await (const event of stream) {
+  await syncDelta();
+}
+```
+
+When push is unavailable and fallback polling is required, keep intervals `>= 5` minutes, pause when hidden (`document.visibilityState`), and apply exponential backoff on errors or empty diffs.
+
+## SQLite vs. KV & Session Reuse
+
+- Put structured or queryable collections (>10–20 items) in SQLite (`tc.sql.db("main")`) so filters and sorts run in one query instead of `kv.list()` + *N* `kv.get()` calls; reserve KV for blobs, documents, and checkpoints.
+- Reuse `tc.restorableSession` + `tc.restoreSession(...)` (Node) / `persistSession: true` (web) and reuse `tc.useDelegation(...)` handles across requests instead of calling `signIn()` or minting throwaway keys per request.
+- Guide: https://docs.tinycloud.xyz/guides/data-access-best-practices
 
 ## Sharing
 

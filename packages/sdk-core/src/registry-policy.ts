@@ -25,7 +25,10 @@ import {
   defaultWebStorage,
   discoverLocalTinyCloudNode,
   exactHttpOrigin,
+  validateLocationRecordV2,
+  verifyLocationRecordV2,
   type LocalNodeIdentityStore,
+  type LocationRecordV2,
   type WebStorageLike,
 } from "./location";
 import {
@@ -237,6 +240,8 @@ export interface ResolveOwnerHostsOptions {
   timeoutMs?: number;
   /** V1 format-probe chain for EOA owners. V2 lookup is chain-independent. */
   registryChainId?: number;
+  /** Optional on-chain registry resolver (takes precedence over off-chain registry when non-null). */
+  onChainResolver?: (ownerAddress: string) => Promise<LocationRecordV2 | null | undefined>;
 }
 
 function assertRegistrySubject(subject: string): void {
@@ -265,6 +270,26 @@ export async function resolveOwnerHosts(
   const cache = options.cacheStore;
   const authority = cache ? cacheAuthority(cache, ownerKey) : undefined;
   const highWater = Math.max(remembered ?? -1, authority?.sequence ?? -1);
+  if (options.onChainResolver) {
+    const chainVerdict = await resolveOnChainOwnerRegistry(
+      subject,
+      ownerKey,
+      options.onChainResolver,
+      store,
+      remembered,
+      highWater,
+    );
+    if (chainVerdict !== null) {
+      if (chainVerdict.status === "registered" && authority) {
+        authority.sequence = Math.max(highWater, chainVerdict.sequence);
+      }
+      if (cache) {
+        const revision = await cache.getRevision(ownerKey);
+        if (isSequence(revision)) verdictRevisions.set(chainVerdict, revision);
+      }
+      return chainVerdict;
+    }
+  }
   if (cache) {
     const cached = await cache.get(ownerKey);
     if (cached !== undefined) {
@@ -276,6 +301,94 @@ export async function resolveOwnerHosts(
       ? undefined : Math.max(highWater, authority!.sequence));
   }
   return (await fetchOwnerRegistry(subject, options, remembered)).verdict;
+}
+
+async function resolveOnChainOwnerRegistry(
+  subject: string,
+  ownerKey: string,
+  onChainResolver: NonNullable<ResolveOwnerHostsOptions["onChainResolver"]>,
+  store: RegistrySequenceStore | undefined,
+  remembered: number | undefined,
+  highWater: number,
+): Promise<RegistryVerdict | null> {
+  let raw: LocationRecordV2 | null | undefined;
+  try {
+    raw = await onChainResolver(ownerKey);
+  } catch (error) {
+    return {
+      status: "unavailable",
+      subject,
+      source: "chain",
+      reason: "network-error",
+      message: error instanceof Error ? error.message : "on-chain registry lookup failed",
+      hosts: [],
+    };
+  }
+  if (raw === null || raw === undefined) return null;
+
+  let record: LocationRecordV2;
+  try {
+    record = validateLocationRecordV2(raw);
+  } catch (error) {
+    return {
+      status: "unavailable",
+      subject,
+      source: "chain",
+      reason: "malformed-response",
+      message: error instanceof Error ? error.message : "on-chain location record is invalid",
+      hosts: [],
+    };
+  }
+  if (registryOwnerKeyV2(record.subject) !== ownerKey) {
+    return {
+      status: "unavailable",
+      subject,
+      source: "chain",
+      reason: "subject-mismatch",
+      message: "on-chain location record owner does not match requested owner key",
+      hosts: [],
+    };
+  }
+  let signatureValid = false;
+  try {
+    signatureValid = await verifyLocationRecordV2(record);
+  } catch {
+    signatureValid = false;
+  }
+  if (!signatureValid) {
+    return {
+      status: "unavailable",
+      subject,
+      source: "chain",
+      reason: "invalid-signature",
+      message: "on-chain location record signature is invalid",
+      hosts: [],
+    };
+  }
+  if (highWater >= 0 && record.sequence < highWater) {
+    return {
+      status: "unavailable",
+      subject,
+      source: "chain",
+      reason: "rollback",
+      message: `on-chain location record sequence ${record.sequence} is below remembered sequence ${highWater}`,
+      hosts: [],
+    };
+  }
+  const verdict: RegisteredRegistryVerdict = {
+    status: "registered",
+    subject,
+    source: "chain",
+    sequence: record.sequence,
+    record,
+    hosts: record.nodes.map(({ did, url }) => ({
+      nodeDid: did,
+      urls: [url],
+      source: "chain",
+    })),
+  };
+  await rememberAcceptedSequence(store, ownerKey, remembered, verdict);
+  return verdict;
 }
 
 interface OwnerRegistryResult {
@@ -723,6 +836,29 @@ async function readRegistry(
   }
 }
 
+/** Sign-in found a registered or configured personal node, but every destination failed to answer. */
+export class NodeUnreachableError extends Error {
+  readonly code = "node_unreachable" as const;
+  readonly attemptedUrls: readonly string[];
+  readonly hosts: readonly string[];
+  readonly verdict?: RegistryVerdict;
+  readonly cause?: unknown;
+
+  constructor(
+    readonly subject: string,
+    attemptedUrls: readonly string[],
+    verdict?: RegistryVerdict,
+    cause?: unknown,
+  ) {
+    super("Your TinyCloud node isn't reachable right now. Make sure it's running on your computer, then try again.");
+    this.name = "NodeUnreachableError";
+    this.attemptedUrls = [...attemptedUrls];
+    this.hosts = this.attemptedUrls;
+    if (verdict !== undefined) this.verdict = verdict;
+    if (cause !== undefined) this.cause = cause;
+  }
+}
+
 /** Sign-in found no usable host for a registered owner, or none for an unregistered owner when `newUserHost` is null. */
 export class NodeNotFoundError extends Error {
   readonly code = "node_not_found" as const;
@@ -792,6 +928,8 @@ export interface LookupOwnerRegistryVerdictOptions {
   verdictCache?: RegistryVerdictCache;
   /** A signed data read whose result answers only that read: the absent-reads cache serves nothing else. */
   dataRead?: boolean;
+  /** Optional on-chain registry resolver (takes precedence over off-chain registry when non-null). */
+  onChainResolver?: ResolveOwnerHostsOptions["onChainResolver"];
 }
 
 /** The owner a cached verdict is for, and the reading client's own fail-closed stores. */
@@ -824,7 +962,7 @@ export async function lookupOwnerRegistryVerdict(
   subject: string,
   options: LookupOwnerRegistryVerdictOptions = {},
 ): Promise<RegistryVerdict> {
-  if (options.registryUrl === null) {
+  if (options.registryUrl === null && !options.onChainResolver) {
     throw new RegistryUnavailableError(subject, undefined, {
       message: "no location registry is configured",
     });
@@ -837,15 +975,37 @@ export async function lookupOwnerRegistryVerdict(
 async function lookupOwnerRegistry(subject: string, options: LookupOwnerRegistryVerdictOptions): Promise<RegistryVerdict> {
   let verdict: RegistryVerdict;
   try {
-    verdict = await resolveOwnerHosts(subject, {
-      registryUrl: options.registryUrl ?? undefined,
-      sequenceStore: options.sequenceStore,
-      cacheStore: options.cacheStore,
-      fetch: options.fetch,
-      timeoutMs: options.timeoutMs,
-      registryChainId: options.registryChainId,
-    });
+    if (options.registryUrl === null && options.onChainResolver) {
+      assertRegistrySubject(subject);
+      const ownerKey = registryOwnerKeyV2(subject);
+      const remembered = v2SequenceBound(await readRegistryRegistration(options.sequenceStore, ownerKey));
+      const chainVerdict = await resolveOnChainOwnerRegistry(
+        subject,
+        ownerKey,
+        options.onChainResolver,
+        options.sequenceStore,
+        remembered,
+        remembered ?? -1,
+      );
+      if (chainVerdict === null) {
+        throw new RegistryUnavailableError(subject, undefined, {
+          message: "no location registry is configured",
+        });
+      }
+      verdict = chainVerdict;
+    } else {
+      verdict = await resolveOwnerHosts(subject, {
+        registryUrl: options.registryUrl ?? undefined,
+        sequenceStore: options.sequenceStore,
+        cacheStore: options.cacheStore,
+        fetch: options.fetch,
+        timeoutMs: options.timeoutMs,
+        registryChainId: options.registryChainId,
+        onChainResolver: options.onChainResolver,
+      });
+    }
   } catch (error) {
+    if (error instanceof RegistryUnavailableError) throw error;
     throw new RegistryUnavailableError(subject, undefined, {
       message: error instanceof Error ? error.message : String(error),
       cause: error,
