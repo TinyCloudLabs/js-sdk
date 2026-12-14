@@ -28,8 +28,8 @@ import {
   type WellKnownDescriptorFetcher,
 } from "./discovery";
 import {
-  decryptEnvelopeWithKey,
-  encryptToNetwork as encryptToNetworkFn,
+  decryptEnvelopeWithKeyAsync,
+  encryptToNetworkAsync,
   validateEnvelope,
 } from "./envelope";
 import {
@@ -41,6 +41,7 @@ import {
   DEFAULT_DESCRIPTOR_CACHE_TTL_MS,
   cachedRead,
   descriptorCacheTtl,
+  encryptDescriptorCacheTtl,
   type DescriptorCacheEntry,
 } from "./descriptorCache";
 import { generateRandomReceiverKey } from "./receiverKey";
@@ -125,11 +126,19 @@ export interface EncryptionServiceConfig {
   assertActive?: () => void;
   /**
    * How long decrypt can reuse an `active` network descriptor, in milliseconds.
-   * Encrypt can share a pending read but cannot reuse a settled descriptor.
+   * Encrypt shares a pending read; `encryptDescriptorCacheTtlMs` sets whether
+   * it may reuse a settled descriptor.
    * Default {@link DEFAULT_NETWORK_DESCRIPTOR_CACHE_TTL_MS}; `0` disables it.
    * The cache is never persisted.
    */
   descriptorCacheTtlMs?: number;
+  /**
+   * How long encrypt can reuse an `active` network descriptor, in
+   * milliseconds, at most one minute and never longer than
+   * `descriptorCacheTtlMs`. Default `0`: every encrypt reads the network's
+   * current descriptor.
+   */
+  encryptDescriptorCacheTtlMs?: number;
   /** Clock for the descriptor cache; defaults to `Date.now`. */
   now?: () => number;
   [key: string]: unknown;
@@ -198,17 +207,21 @@ export class EncryptionService
 
   /**
    * Decrypt can reuse an `active` descriptor until it expires or its key
-   * version is too old. Encrypt can join a pending read, but must never
-   * reuse a completed read after the network may have changed.
+   * version is too old. Encrypt (`fresh`) can join a pending read; it reuses a
+   * completed one only within `encryptDescriptorCacheTtlMs`.
    */
   private async cachedDiscoverNetwork(networkId: string, minKeyVersion = 0, fresh = false): Promise<DiscoverResult> {
     const ttl = descriptorCacheTtl(this._config.descriptorCacheTtlMs);
     if (!ttl) return this.discoverNetwork(networkId);
+    const now = this._config.now ?? Date.now;
+    const encryptTtl = encryptDescriptorCacheTtl(this._config.encryptDescriptorCacheTtlMs);
     const result = await cachedRead<DiscoverResult, DescriptorCacheEntry<DiscoverResult>>(
-      this.descriptors, networkId, ttl, this._config.now ?? Date.now,
+      this.descriptors, networkId, ttl, now,
       () => ({ promise: this.discoverNetwork(networkId) }),
       (read) => read.ok && read.data.state === "active",
-      (entry) => entry.value === undefined || (!fresh && (!entry.value.ok || entry.value.data.keyVersion >= minKeyVersion)),
+      (entry) => entry.value === undefined || (fresh
+        ? now() < entry.expiresAt! - ttl + encryptTtl
+        : !entry.value.ok || entry.value.data.keyVersion >= minKeyVersion),
     );
     // A shared read may have started before the owning graph was retired.
     this.assertActive();
@@ -246,7 +259,7 @@ export class EncryptionService
 
       const descriptor = usable.data;
       const networkPublicKey = base64Decode(descriptor.publicEncryptionKey);
-      const result = encryptToNetworkFn(this.crypto, {
+      const result = await encryptToNetworkAsync(this.crypto, {
         // Discovery returns the node's canonical network identifier. Persist
         // that spelling in the envelope so a later response can be compared
         // byte-for-byte (notably for checksummed did:pkh principals).
@@ -445,11 +458,12 @@ export class EncryptionService
         verified.data,
         { purpose: "receiver-key", networkId: body.networkId, keyPath: body.keyPath ?? "", keyVersion: body.keyVersion, metadata: {} },
       );
-      const plaintext = decryptEnvelopeWithKey(
+      const plaintext = await decryptEnvelopeWithKeyAsync(
         this.crypto,
         envelope,
         symmetricKey,
       );
+      this.assertActive();
       return encOk(plaintext);
     } catch (error) {
       const routing = routingFailure(error);

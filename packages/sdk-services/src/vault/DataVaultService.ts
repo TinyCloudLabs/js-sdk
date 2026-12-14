@@ -21,7 +21,7 @@ import type {
   DecryptCapabilityProof,
   InlineEncryptedEnvelope,
 } from "../encryption";
-import type { NamedKeyClient, NamedKeyEnvelope } from "../encryption/namedKeys";
+import type { NamedKeyEnvelope } from "../encryption/namedKeys";
 import type { PermissionHint } from "../types";
 import { base64Decode as envelopeBase64Decode } from "../encryption/canonical";
 import { parseSecretCatalogKey, secretKeyPath } from "../secrets/paths";
@@ -38,6 +38,7 @@ import {
   VaultErrorInput,
   VaultHeaders,
   VaultListPage,
+  type VaultNamedKeys,
 } from "./types";
 
 // =============================================================================
@@ -407,7 +408,7 @@ export class DataVaultService extends BaseService implements IDataVaultService {
     return proof ?? { proofs: [] };
   }
 
-  private async namedKeys(): Promise<Pick<NamedKeyClient, "encrypt" | "decrypt">> {
+  private async namedKeys(): Promise<VaultNamedKeys> {
     const load = this.networkEncryption.namedKeys;
     if (load === undefined) throw new Error("Named-key encryption is not configured");
     return load();
@@ -560,6 +561,9 @@ export class DataVaultService extends BaseService implements IDataVaultService {
         ? await this.tc.kv.put(valuePath, valueBody, putOptions)
         : await this.tc.kv.put(valuePath, valueBody);
       if (!valuePutResult.ok) {
+        // The next write reads the key or network again.
+        const sealer = options?.keyPath === undefined ? config.service : await this.namedKeys();
+        sealer.clearDescriptorCache?.();
         if (
           options?.ifNoneMatch !== undefined &&
           valuePutResult.error.code === ErrorCodes.KV_PRECONDITION_FAILED
@@ -751,7 +755,7 @@ export class DataVaultService extends BaseService implements IDataVaultService {
       const opened = await this.openStored(envelope, { keyPath });
       if (opened.status !== "opened") return { status: "skipped", reason: resealReadReason(opened.status) };
 
-      let keys: Pick<NamedKeyClient, "encrypt" | "decrypt">;
+      let keys: VaultNamedKeys;
       let resealed: NamedKeyEnvelope;
       try {
         keys = await this.namedKeys();

@@ -32,7 +32,7 @@ function envelope(fields: { v: 1 | 2; keyPath?: string; aadKey?: string; network
 function harness(options: { keyDecryptStatus?: number; reopenAs?: Uint8Array } = {}) {
   const records = new Map<string, string>();
   const versions = new Map<string, number>();
-  const calls = { networkDecrypt: 0, keyDecrypt: 0, encrypt: [] as { keyPath: string; options: Record<string, unknown> }[], puts: 0 };
+  const calls = { networkDecrypt: 0, keyDecrypt: 0, forget: 0, encrypt: [] as { keyPath: string; options: Record<string, unknown> }[], puts: 0 };
   /** Runs before each conditional write is checked, as a concurrent writer would. */
   const race = { beforeWrite: undefined as (() => void) | undefined };
   const open = (e: { ciphertext: string }) => base64Decode(e.ciphertext);
@@ -68,6 +68,7 @@ function harness(options: { keyDecryptStatus?: number; reopenAs?: Uint8Array } =
     encryption: {
       networkId: NETWORK_ID,
       service: {
+        clearDescriptorCache: () => { calls.forget += 100; },
         encryptToNetwork: async (_networkId: string, plaintext: Uint8Array) =>
           ({ ok: true, data: { ...envelope({ v: 1 }), ciphertext: base64Encode(plaintext) } }),
         decryptEnvelope: async (e: { ciphertext: string }) => {
@@ -76,6 +77,7 @@ function harness(options: { keyDecryptStatus?: number; reopenAs?: Uint8Array } =
         },
       },
       namedKeys: async () => ({
+        clearDescriptorCache: () => { calls.forget++; },
         encrypt: async (keyPath: string, plaintext: Uint8Array, encryptOptions: Record<string, unknown>) => {
           calls.encrypt.push({ keyPath, options: encryptOptions });
           return { ...envelope({ v: 2, keyPath }), ciphertext: base64Encode(plaintext), aad: base64Encode(encryptOptions.aad as Uint8Array) };
@@ -348,4 +350,17 @@ describe("resealToKey verifies before it writes", () => {
     expect(h.calls).toMatchObject({ networkDecrypt: 0, keyDecrypt: 0, puts: 0, encrypt: [] });
     expect(h.stored(KEY)).toMatchObject({ v: 1 });
   });
+});
+
+test("a refused write forgets the descriptor it was sealed with; a stored one keeps it", async () => {
+  for (const [keyPath, count] of [["secrets/api_key", 1], [undefined, 100]] as const) {
+    const h = harness();
+    const write = (ifMatch?: string) => h.vault.put("secrets/API_KEY", "v", {
+      ...(keyPath === undefined ? {} : { keyPath }), ...(ifMatch === undefined ? {} : { ifMatch }),
+    });
+    expect((await write()).ok).toBe(true);
+    expect(h.calls.forget).toBe(0);
+    expect((await write('"v99"')).ok).toBe(false);
+    expect(h.calls.forget).toBe(count);
+  }
 });
