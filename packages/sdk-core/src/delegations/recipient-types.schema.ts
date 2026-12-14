@@ -4,6 +4,7 @@ export const ShareRecipientTargetSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("exactEmail"), value: z.string().min(1) }).strict(),
   z.object({ kind: z.literal("emailDomain"), value: z.string().min(1) }).strict(),
   z.object({ kind: z.literal("recipientDid"), value: z.string().regex(/^did:[a-z0-9]+:.+$/) }).strict(),
+  z.object({ kind: z.literal("xAccount"), xAccountId: z.string().regex(/^[0-9]{1,20}$/) }).strict(),
   z.object({ kind: z.literal("bearer") }).strict(),
 ]);
 
@@ -54,6 +55,7 @@ const ShareAddressedRecipientSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("exactEmail"), value: z.string().min(1) }).strict(),
   z.object({ kind: z.literal("emailDomain"), value: z.string().min(1) }).strict(),
   z.object({ kind: z.literal("recipientDid"), value: z.string().regex(/^did:[a-z0-9]+:.+$/) }).strict(),
+  z.object({ kind: z.literal("xAccount"), xAccountId: z.string().regex(/^[0-9]{1,20}$/) }).strict(),
 ]);
 
 export const ShareAddressedDelegationRequestV2Schema = z.object({

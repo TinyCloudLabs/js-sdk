@@ -158,6 +158,13 @@ export {
   type UnifiedPolicyCapability,
   type UnifiedPolicyV1,
   type UnifiedResourceSelector,
+  type UnifiedCapabilitySelector,
+  type UnifiedKvAction,
+  compactAttenuationForPolicyCapabilities,
+  isChecksummedEvmAddress,
+  writerPrefixContains,
+  WRITER_PREFIX_SELECTOR,
+  WRITER_PREFIX_CAVEAT_TYPE,
 } from "./unified";
 export {
   POLICY_CREDENTIAL_REQUIREMENT_V1_TYPE,
@@ -189,3 +196,20 @@ export {
   type UnsignedUnifiedPolicyV2,
   type UnifiedPolicyV2,
 } from "./credential-admission";
+export {
+  TEAM_SPACE_SHARED_PATH,
+  TEAM_SPACE_READ_ACTIONS,
+  TEAM_SPACE_WRITE_ACTIONS,
+  policyCapabilityCeilingHashHex,
+  policyCredentialCommitment,
+  signUnifiedPolicyV2,
+  teamSpaceCapabilityCeiling,
+  teamSpaceKeyResource,
+  teamSpaceMemberCapabilities,
+  teamSpaceSharedResource,
+  teamSpaceWriterAddress,
+  validateTeamSpace,
+  type CredentialAccessGrant,
+  type SignedUnifiedPolicyV2,
+  type TeamSpace,
+} from "./team-space";

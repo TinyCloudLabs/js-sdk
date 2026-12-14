@@ -77,6 +77,8 @@ export interface ShareCommandServices {
    * Until they do, `share notify` and `share publish --notify` refuse before sending or publishing anything.
    */
   readonly shortLinkInvitations?: boolean;
+  /** Resolves `--to x:@handle` to the numeric X account id, once per command. */
+  readonly resolveXHandle?: XHandleResolver;
   /** The authenticated owner's artifact storage, for `tc share versions`. */
   readonly artifactStore?: () => Promise<ArtifactStore>;
   /**
@@ -117,13 +119,53 @@ export function configureShareCommandServices(services: ShareCommandServices): v
   shareServices = services;
 }
 
-export function parseShareTarget(value: string): ShareTarget {
+/** An X account named on the command line: by numeric id, or by `@handle` before it is resolved. */
+export type XAccountShareTarget = { readonly kind: "xAccount"; readonly xAccountId: string };
+export type XHandleShareTarget = { readonly kind: "xHandle"; readonly handle: string };
+export type ParsedShareTarget = ShareTarget | XAccountShareTarget | XHandleShareTarget;
+
+/** Resolves an X handle (without `@`) to its numeric account id. */
+export type XHandleResolver = (handle: string) => Promise<string>;
+
+const X_ACCOUNT_ID = /^[0-9]{1,20}$/;
+const X_HANDLE = /^[A-Za-z0-9_]{1,15}$/;
+
+function parseXTarget(value: string): XAccountShareTarget | XHandleShareTarget {
+  if (X_ACCOUNT_ID.test(value)) return { kind: "xAccount", xAccountId: value };
+  if (value.startsWith("@") && X_HANDLE.test(value.slice(1))) return { kind: "xHandle", handle: value.slice(1) };
+  throw new CLIError("INVALID_ARGUMENT", "--to x: takes a numeric X account id (x:123) or a handle (x:@name)", 2);
+}
+
+/**
+ * The target `--to` names. An `x:@handle` is resolved once, through `resolveXHandle`, to the numeric account id;
+ * only the id is kept, never the handle.
+ */
+export async function resolveShareTarget(value: string, resolveXHandle?: XHandleResolver): Promise<ShareTarget | XAccountShareTarget> {
+  const parsed = parseShareTarget(value);
+  if (parsed.kind !== "xHandle") return parsed;
+  if (resolveXHandle === undefined) {
+    throw new CLIError("INVALID_ARGUMENT", `cannot resolve @${parsed.handle}: no X handle resolver is configured; pass the numeric account id as x:<id>`, 2);
+  }
+  let resolved: string;
+  try {
+    resolved = await resolveXHandle(parsed.handle);
+  } catch {
+    throw new CLIError("X_HANDLE_UNRESOLVED", `could not resolve X handle @${parsed.handle} to an account id; pass the numeric account id as x:<id>`, 1);
+  }
+  if (typeof resolved !== "string" || !X_ACCOUNT_ID.test(resolved)) {
+    throw new CLIError("X_HANDLE_UNRESOLVED", `X handle @${parsed.handle} did not resolve to a numeric account id`, 1);
+  }
+  return { kind: "xAccount", xAccountId: resolved };
+}
+
+export function parseShareTarget(value: string): ParsedShareTarget {
+  if (value.startsWith("x:")) return parseXTarget(value.slice("x:".length));
   if (value === "anyone" || value === "bearer") return { kind: "bearer" };
   if (value.startsWith("did:")) return { kind: "recipientDid", did: value };
   if (value.startsWith("domain:")) return canonicalMailboxTarget({ kind: "emailDomain", domain: value.slice("domain:".length) });
   if (value.startsWith("email:")) return canonicalMailboxTarget({ kind: "email", address: value.slice("email:".length) });
   if (value.includes("@")) return canonicalMailboxTarget({ kind: "email", address: value });
-  throw new CLIError("INVALID_ARGUMENT", "--to must be anyone, a did:, an email address, or domain:example.com", 2);
+  throw new CLIError("INVALID_ARGUMENT", "--to must be anyone, a did:, an email address, domain:example.com, or x:<account id|@handle>", 2);
 }
 
 /** The issuer-canonical recipient, refused up front with the SDK's specific reason. */
@@ -487,7 +529,11 @@ export async function runSharePublish(files: string[], options: Record<string, a
         // differs from the one signed into the share, so it would break on the first update. Ongoing shares come
         // with link-as-delegation (TC-1428 ruling).
         if (options.ongoing === true) throw new CLIError("UNSUPPORTED_TARGET", ONGOING_UNAVAILABLE, 2);
-        const target = parseShareTarget(options.to);
+        const resolvedTarget = await resolveShareTarget(options.to, shareServices.resolveXHandle);
+        if (resolvedTarget.kind === "xAccount") {
+          throw new CLIError("UNSUPPORTED_TARGET", `share publish does not address X accounts (x:${resolvedTarget.xAccountId}); nothing was shared`, 2);
+        }
+        const target = resolvedTarget;
         if (target.kind === "email") throw new CLIError("UNAVAILABLE", "email-addressed shares are not available in this release; nothing was shared", 4);
         const renewMs = options.renew === undefined ? undefined : renewDuration(options.renew);
         if (renewMs !== undefined && target.kind !== "bearer") throw new CLIError("INVALID_RENEW", "--renew is available only with --to anyone: an addressed share signs its expiry into its policy; nothing was shared", 2);

@@ -20,6 +20,7 @@ function built(file: string): string {
 const chunks = [
   { file: "runtime-grants", names: ["issueRuntimeGrants"] },
   { file: "secret-read", names: ["delegatedSecrets", "secretReadResult"] },
+  { file: "team-space", names: ["createTeamSpace", "grantCredentialAccess", "joinTeamSpace"] },
 ] as const;
 
 describe.each(chunks)("the built $file chunk", ({ file, names }) => {
