@@ -1,6 +1,5 @@
 ---
 "@tinycloud/share-envelope": minor
-"@tinycloud/cli": minor
 ---
 
 Include `credentials`, `files-for-you`, and `messages` in `BOOTSTRAP_SPACE_NAMES` with canonical space manifests so v2 location records and TinyCloud One repair include all first-party spaces (`biometrics` remains excluded until explicit enrollment).

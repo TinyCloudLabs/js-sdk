@@ -1,5 +1,13 @@
 # @tinycloudlabs/node-sdk
 
+## 3.28.2
+
+### Patch Changes
+
+- Updated dependencies [590ca82]
+- Updated dependencies [776a5fc]
+  - @tinycloud/node-sdk-wasm@2.0.0
+
 ## 3.28.1
 
 ### Patch Changes
