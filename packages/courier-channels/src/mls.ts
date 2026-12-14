@@ -9,13 +9,10 @@
 // - Key packages are single use: join() removes the consumed package from the passed Device in place.
 // - replenish() appends fresh packages (same Ed25519 key) to the Device in place and prunes expired ones;
 //   callers must persist the mutated Device BEFORE publishing the returned public packages.
-// - Rollback discipline (coordinate with engine): failed inbound processing never changes or spends state,
-//   so a corrupt packet cannot poison a group. successful transitions spend their inputs. Before publication the engine may
-//   restore the last persisted Group after a failed vault save. seal stays safe on a restored state because
-//   an in-process send high-water ratchets past every generation already used (no AES-GCM key/nonce reuse).
-//   Commits (add/remove) spend their input and mark the epoch committed: re-committing from any older
-//   state of that epoch would fork it. Gap: also in-process only (engine must persist commit before publish).
-//   Gap: high-water is in-process only; engine must persist the sealed state before publishing the packet.
+// - Failed inbound processing leaves the group unchanged. Successful transitions consume their inputs.
+// - Within a process, the send high-water advances past consumed generations when restoring a saved group.
+//   Each membership commit marks its input epoch spent. The engine persists the sealed group and its
+//   outgoing commit or application packet together before publishing to the transport.
 import {ed25519} from '@noble/curves/ed25519.js'
 import {base58, base64urlnopad} from '@scure/base'
 import {
