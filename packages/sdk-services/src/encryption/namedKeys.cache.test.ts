@@ -634,7 +634,8 @@ describe("encryptDescriptorCacheTtlMs: reusing a key descriptor", () => {
     await h.client.decrypt(envelope);
     expect((await h.client.encrypt(DETERMINISTIC, plaintext)).keyVersion).toBe(1);
     h.node.keyVersion = 2;
-    await h.client.decrypt({ ...envelope, keyVersion: 2 });
+    const rotated = await cached(0, { keyVersion: 2 }).client.encrypt(DETERMINISTIC, plaintext);
+    await h.client.decrypt(rotated);
     expect((await h.client.encrypt(DETERMINISTIC, plaintext)).keyVersion).toBe(2);
   });
 

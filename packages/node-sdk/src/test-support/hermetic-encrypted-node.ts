@@ -115,9 +115,10 @@ function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-/** The attested ML-KEM-768 half a v3 network key publishes (TC-2518), signed by the node's Ed25519 key. */
+/** The attested ML-KEM-768 half a v3 network or named key publishes (TC-2518), signed by the node's Ed25519 key. */
 function attestedNetworkKeyFields(input: {
   networkId: string;
+  keyPath?: string;
   keyVersion: number;
   x25519PublicKey: Uint8Array;
   kemPublicKey: Uint8Array;
@@ -128,6 +129,7 @@ function attestedNetworkKeyFields(input: {
   const unsigned = {
     type: NETWORK_KEY_ATTESTATION_TYPE,
     networkId: input.networkId,
+    ...(input.keyPath !== undefined ? { keyPath: input.keyPath } : {}),
     keyVersion: input.keyVersion,
     alg: KEY_WRAP_V3_ALG,
     publicEncryptionKeyHash: sha256Hex(input.x25519PublicKey),
@@ -589,11 +591,12 @@ class LoopbackEncryptedNode {
     };
   }
 
-  /** The descriptor's attested ML-KEM-768 half for this loopback node's network key. */
-  attestedKeyFields(): Pick<NetworkDescriptor, "publicKemKey" | "publicKemKeyHash" | "keyAttestation"> {
+  /** The descriptor's attested ML-KEM-768 half for this loopback node's network or named key. */
+  attestedKeyFields(keyPath?: string): Pick<NetworkDescriptor, "publicKemKey" | "publicKemKeyHash" | "keyAttestation"> {
     if (!this.networkId) throw new Error("loopback network is not configured");
     return attestedNetworkKeyFields({
       networkId: this.networkId,
+      ...(keyPath !== undefined ? { keyPath } : {}),
       keyVersion: 1,
       x25519PublicKey: this.networkKeyPair.publicKey,
       kemPublicKey: this.networkKemPublicKey,
@@ -1409,31 +1412,50 @@ export async function createHermeticEncryptedNode(
     createdAt: "2026-07-14T00:00:00.000Z",
     updatedAt: "2026-07-14T00:00:00.000Z",
   };
-  const sealed = await delegateRuntime.node.encryption.encryptToNetwork(
-    networkId,
-    new TextEncoder().encode(options.secretPayloadValue === undefined
-      ? PLAINTEXT
-      : JSON.stringify({
-        value: options.secretPayloadValue,
-        createdAt: "2026-07-16T00:00:00.000Z",
-        updatedAt: "2026-07-16T00:00:00.000Z",
-      })),
-    sealedToKey
-      ? {
-        descriptor,
-        keyPath: SECRET_KEY_PATH,
-        aad: new TextEncoder().encode(`tinycloud.vault:${spaceId}:${SECRET_PATH.slice("vault/".length)}`),
-      }
-      : { descriptor },
-  );
-  if (!sealed.ok) {
-    transport.stop();
-    throw new Error(`failed to prepare encrypted fixture: ${sealed.error.message}`);
+  const plaintextBytes = new TextEncoder().encode(options.secretPayloadValue === undefined
+    ? PLAINTEXT
+    : JSON.stringify({
+      value: options.secretPayloadValue,
+      createdAt: "2026-07-16T00:00:00.000Z",
+      updatedAt: "2026-07-16T00:00:00.000Z",
+    }));
+  let envelope: InlineEncryptedEnvelope;
+  if (sealedToKey) {
+    try {
+      envelope = await delegateRuntime.node.keys.encrypt(
+        SECRET_KEY_PATH,
+        plaintextBytes,
+        {
+          networkId,
+          aad: new TextEncoder().encode(`tinycloud.vault:${spaceId}:${SECRET_PATH.slice("vault/".length)}`),
+          descriptor: {
+            networkId,
+            keyPath: SECRET_KEY_PATH,
+            publicEncryptionKey: base64(transport.networkKeyPair.publicKey),
+            alg: KEY_WRAP_V3_ALG,
+            keyVersion: 1,
+            state: "active",
+            kind: "deletable",
+            ...transport.attestedKeyFields(SECRET_KEY_PATH),
+          },
+        },
+      );
+    } catch (error) {
+      transport.stop();
+      throw new Error(`failed to prepare encrypted fixture: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  } else {
+    const sealed = await delegateRuntime.node.encryption.encryptToNetwork(
+      networkId,
+      plaintextBytes,
+      { descriptor },
+    );
+    if (!sealed.ok) {
+      transport.stop();
+      throw new Error(`failed to prepare encrypted fixture: ${sealed.error.message}`);
+    }
+    envelope = sealed.data;
   }
-  // A key-sealed record is a v2 envelope naming its key.
-  const encrypted = sealedToKey
-    ? { ...sealed, data: { ...sealed.data, v: 2 } as unknown as InlineEncryptedEnvelope }
-    : sealed;
 
   const mint = async (audience: string) => {
     const minted = await ownerRuntime.node.delegateTo(audience, permissions);
@@ -1441,7 +1463,7 @@ export async function createHermeticEncryptedNode(
       spaceId,
       networkId,
       delegationCid: minted.delegation.cid,
-      envelope: encrypted.data,
+      envelope,
     });
     return minted.delegation;
   };
@@ -1509,7 +1531,7 @@ export async function createHermeticEncryptedNode(
       spaceId,
       networkId,
       delegationCid: delegateSession.delegationCid,
-      envelope: encrypted.data,
+      envelope,
     }),
     createRestoredDelegate: () =>
       new TinyCloudNode({ host: transport.host, tinycloudRegistryUrl: transport.host, wasmBindings: transport.wasm }),
@@ -1545,7 +1567,7 @@ export async function createHermeticEncryptedNode(
           spaceId,
           networkId,
           delegationCid: delegation.cid,
-          envelope: encrypted.data,
+          envelope,
         });
         return delegation;
       }),
@@ -1556,7 +1578,7 @@ export async function createHermeticEncryptedNode(
           spaceId,
           networkId,
           delegationCid: delegation.cid,
-          envelope: encrypted.data,
+          envelope,
         });
         return delegation;
       }),
