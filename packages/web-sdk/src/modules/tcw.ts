@@ -92,7 +92,11 @@ import {
   createLocalStorageLocalNodeIdentityStore,
   createLocalStorageRegistrySequenceStore,
   createLocalStorageRegistryCacheStore,
+  DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL,
+  registryOwnerKeyV2,
+  unregisteredSpaceNameFromError,
   type RegistryCacheStore,
+  type RegistryVerdictCache,
   type ResolveOwnerHostsOptions,
   type StorageFullEvent,
   type IStorageService,
@@ -196,8 +200,33 @@ interface OpenKeyAccountSetup {
   setupAccount?: (opts: { keyId: string }) => Promise<{ outcome: "published" | "present" | "skipped" }>;
 }
 
+export type SpaceRegistrationOutcome = "published" | "present" | "skipped";
+
+export interface SpaceRegistrationRequestOptions {
+  spaceName: string;
+  keyId?: string;
+}
+
+export interface SpaceRegistrationResult {
+  outcome: SpaceRegistrationOutcome;
+}
+
+interface OpenKeySpaceRegistrar {
+  registerSpace(opts: SpaceRegistrationRequestOptions): Promise<SpaceRegistrationResult>;
+}
+
 /** An OpenKey key as `connect()` (`lastAuth`) or the sign-in continuation's identity names it. */
 type OpenKeyKeyLike = { readonly keyId?: unknown; readonly keyType?: unknown; readonly address?: unknown };
+
+interface OpenKeyProviderLike {
+  readonly isOpenKey?: unknown;
+  readonly isOpenKeyProvider?: unknown;
+  getOpenKeyClient?: () => (OpenKeyAuthorizeTinyCloud & Partial<OpenKeySpaceRegistrar> & {
+    readonly lastAuth?: OpenKeyKeyLike | null;
+  }) | undefined;
+  getAuth?: () => OpenKeyKeyLike | null | undefined;
+  registerSpace?: (opts: { spaceName: string }) => Promise<SpaceRegistrationResult>;
+}
 
 /** The client's connected key; a `lastAuth` getter that throws reads as not connected. */
 function readOpenKeyAuth(client: OpenKeyAuthorizeTinyCloud): OpenKeyKeyLike | undefined {
@@ -550,6 +579,10 @@ export class TinyCloudWeb {
   private readonly accountSetupHandlers = new Set<(event: AccountSetupPendingEvent) => void>();
   /** The setup the account-setup toast's button runs: the latest sign-in's offer, which refuses once that session ends. */
   private latestAccountSetupOffer?: () => Promise<boolean>;
+  private registryVerdictCache?: RegistryVerdictCache;
+  private registryCacheStore?: RegistryCacheStore;
+  private readonly spaceRegistrationInFlight = new Map<string, Promise<boolean>>();
+  private readonly ensureOwnedSpaceHostedInFlight = new Map<string, Promise<string>>();
 
   /** Promise that resolves when WASM + node are ready */
   private _initPromise: Promise<void>;
@@ -685,6 +718,9 @@ export class TinyCloudWeb {
     } catch {
       console.warn("Registry cache unavailable; using uncached routing.");
     }
+    const registryCacheStore = this.config.registryCacheStore ?? createLocalStorageRegistryCacheStore();
+    this.registryVerdictCache = registryVerdictCache;
+    this.registryCacheStore = registryCacheStore;
     const loc = typeof window !== 'undefined' ? window.location : undefined;
 
     const nodeConfig: TinyCloudNodeConfig = {
@@ -701,7 +737,7 @@ export class TinyCloudWeb {
       registrySequenceStore:
         this.config.registrySequenceStore ??
         createLocalStorageRegistrySequenceStore(),
-      registryCacheStore: this.config.registryCacheStore ?? createLocalStorageRegistryCacheStore(),
+      registryCacheStore,
       registryVerdictCache,
       onNodeNotFound: this.config.onNodeNotFound,
       onRegistryFallback: this.config.onRegistryFallback,
@@ -823,7 +859,16 @@ export class TinyCloudWeb {
     };
     assertCurrent();
     // Dispatch synchronously after the check so the Node captures this same graph.
-    return dispatch(node, assertCurrent);
+    return this.withOpenKeySpaceRegistration(
+      () => dispatch(node, assertCurrent),
+      {
+        signOuts,
+        retryOperation: () => {
+          assertCurrent();
+          return dispatch(node, assertCurrent);
+        },
+      },
+    );
   }
 
   /**
@@ -1046,7 +1091,20 @@ export class TinyCloudWeb {
    * @returns The hosted owned-space URI.
    */
   async ensureOwnedSpaceHosted(name: string): Promise<string> {
-    return this.dispatchCurrentNode((node) => node.ensureOwnedSpaceHosted(name));
+    const signOuts = this.signOutCount;
+    const key = `${signOuts}:${name}`;
+    const existing = this.ensureOwnedSpaceHostedInFlight.get(key);
+    if (existing) return existing;
+
+    const flight = this.dispatchCurrentNode((node) => node.ensureOwnedSpaceHosted(name));
+    this.ensureOwnedSpaceHostedInFlight.set(key, flight);
+    try {
+      return await flight;
+    } finally {
+      if (this.ensureOwnedSpaceHostedInFlight.get(key) === flight) {
+        this.ensureOwnedSpaceHostedInFlight.delete(key);
+      }
+    }
   }
 
   // ===========================================================================
@@ -1564,20 +1622,163 @@ export class TinyCloudWeb {
     }
   }
 
+  private resolveOpenKeySpaceRegistrar(explicitKey?: OpenKeyKeyLike | null): {
+    readonly key: OpenKeyKeyLike | undefined;
+    readonly registerSpace: (spaceName: string, keyId?: string) => Promise<SpaceRegistrationResult>;
+  } | undefined {
+    const provider = this.config.provider ?? this.config.providers?.web3?.driver ?? this.provider;
+    const providerLike = provider !== null && typeof provider === "object"
+      ? provider as OpenKeyProviderLike
+      : undefined;
+    const providerAuth = typeof providerLike?.getAuth === "function"
+      ? (() => { try { return providerLike.getAuth!() ?? undefined; } catch { return undefined; } })()
+      : undefined;
+
+    const openkeyClient = this.config.openkey?.client as (OpenKeyAuthorizeTinyCloud & Partial<OpenKeySpaceRegistrar>) | undefined;
+    if (openkeyClient && typeof openkeyClient.registerSpace === "function") {
+      return {
+        key: explicitKey ?? readOpenKeyAuth(openkeyClient) ?? providerAuth,
+        registerSpace: (spaceName, keyId) =>
+          openkeyClient.registerSpace!({ spaceName, ...(keyId ? { keyId } : {}) }),
+      };
+    }
+
+    if (providerLike) {
+      const providerClient = typeof providerLike.getOpenKeyClient === "function"
+        ? (() => { try { return providerLike.getOpenKeyClient!(); } catch { return undefined; } })()
+        : undefined;
+      const key = explicitKey ?? providerAuth ?? (providerClient ? readOpenKeyAuth(providerClient) : undefined);
+      if (typeof providerLike.registerSpace === "function") {
+        return {
+          key,
+          registerSpace: (spaceName) => providerLike.registerSpace!({ spaceName }),
+        };
+      }
+      if (providerClient && typeof providerClient.registerSpace === "function") {
+        return {
+          key,
+          registerSpace: (spaceName, keyId) =>
+            providerClient.registerSpace!({ spaceName, ...(keyId ? { keyId } : {}) }),
+        };
+      }
+    }
+    return undefined;
+  }
+
+  private async invalidateRegistryCaches(subject: string): Promise<void> {
+    if (this.config.tinycloudRegistryUrl !== null) {
+      const registryUrl = this.config.tinycloudRegistryUrl ?? DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL;
+      this.registryVerdictCache?.invalidate(registryUrl, subject);
+    }
+    const cacheStore = this.registryCacheStore ?? this.config.registryCacheStore;
+    if (cacheStore) {
+      await cacheStore.delete(registryOwnerKeyV2(subject)).catch(() => undefined);
+    }
+  }
+
+  private async tryOpenKeySpaceRegistration(
+    error: unknown,
+    options: {
+      readonly explicitKey?: OpenKeyKeyLike | null;
+      readonly beforePrompt?: () => Promise<void>;
+      readonly signOuts?: number;
+    } = {},
+  ): Promise<boolean> {
+    const missing = unregisteredSpaceNameFromError(error);
+    if (missing === null) return false;
+
+    const signOuts = options.signOuts ?? this.signOutCount;
+    if (this.signOutCount !== signOuts || this.signOutInFlight > 0) return false;
+
+    const resolved = this.resolveOpenKeySpaceRegistrar(options.explicitKey);
+    if (!resolved) return false;
+
+    const subjectOwner = missing.subject.slice(missing.subject.lastIndexOf(":") + 1);
+    const key = resolved.key;
+    if (key?.keyType !== "MANAGED") return false;
+    if (typeof key.address !== "string" || key.address.toLowerCase() !== subjectOwner.toLowerCase()) {
+      return false;
+    }
+    const keyId = typeof key.keyId === "string" && key.keyId !== "" ? key.keyId : undefined;
+
+    await options.beforePrompt?.();
+    if (this.signOutCount !== signOuts || this.signOutInFlight > 0) return false;
+
+    const flightKey = `${signOuts}:${missing.subject.toLowerCase()}:${missing.spaceName}`;
+    const existing = this.spaceRegistrationInFlight.get(flightKey);
+    if (existing) return existing;
+
+    const flight = (async () => {
+      let outcome: SpaceRegistrationOutcome | undefined;
+      try {
+        const result = await resolved.registerSpace(missing.spaceName, keyId);
+        outcome = result !== null && typeof result === "object" ? result.outcome : undefined;
+      } catch {
+        return false;
+      }
+      if (outcome !== "published" && outcome !== "present") return false;
+      if (this.signOutCount !== signOuts || this.signOutInFlight > 0) return false;
+      await this.invalidateRegistryCaches(missing.subject);
+      return true;
+    })();
+    this.spaceRegistrationInFlight.set(flightKey, flight);
+    try {
+      return await flight;
+    } finally {
+      if (this.spaceRegistrationInFlight.get(flightKey) === flight) {
+        this.spaceRegistrationInFlight.delete(flightKey);
+      }
+    }
+  }
+
+  private async withOpenKeySpaceRegistration<T>(
+    operation: () => T | Promise<T>,
+    options: {
+      readonly explicitKey?: OpenKeyKeyLike | null;
+      readonly beforePrompt?: () => Promise<void>;
+      readonly retryOperation?: () => T | Promise<T>;
+      readonly signOuts?: number;
+    } = {},
+  ): Promise<T> {
+    const signOuts = options.signOuts ?? this.signOutCount;
+    const assertActive = (): void => {
+      if (this.signOutCount !== signOuts || this.signOutInFlight > 0) {
+        throw new Error("Operation cancelled by sign-out.");
+      }
+    };
+    try {
+      return await operation();
+    } catch (error) {
+      assertActive();
+      const registered = await this.tryOpenKeySpaceRegistration(error, {
+        explicitKey: options.explicitKey,
+        beforePrompt: options.beforePrompt,
+        signOuts,
+      });
+      if (!registered) throw error;
+      assertActive();
+      return await (options.retryOperation ?? operation)();
+    }
+  }
+
   /**
    * The sign-in again once OpenKey set the account up; its preparation reads the registry afresh. The owner's clicks
    * went to OpenKey's window, so this one may no longer open a popup: a blocked popup asks in OpenKey's frame instead.
    */
-  private async signInWithOpenKeyAfterAccountSetup(node: TinyCloudNode): Promise<SignInResult | void> {
+  private async signInWithOpenKeyAfterAccountSetup(node: TinyCloudNode, openkeyKeyId?: string): Promise<SignInResult | void> {
     const openkey = this.config.openkey!;
     const mode = openkey.mode ?? "popup";
+    const baseOpts = this.openKeySignInOptions();
+    const opts = openkeyKeyId
+      ? { ...baseOpts, openkeyKeyId }
+      : baseOpts;
     try {
-      return await node.signInWithOpenKey(wireOpenKeyAuthorize(openkey.client, { mode }), this.openKeySignInOptions());
+      return await node.signInWithOpenKey(wireOpenKeyAuthorize(openkey.client, { mode }), opts);
     } catch (error) {
       const blocked = error !== null && typeof error === "object" && "code" in error && error.code === "POPUP_BLOCKED" &&
         !("reason" in error && error.reason === "embedded-webview");
       if (mode !== "popup" || !blocked) throw error;
-      return node.signInWithOpenKey(wireOpenKeyAuthorize(openkey.client, { mode: "iframe" }), this.openKeySignInOptions());
+      return node.signInWithOpenKey(wireOpenKeyAuthorize(openkey.client, { mode: "iframe" }), opts);
     }
   }
 
@@ -1684,6 +1885,7 @@ export class TinyCloudWeb {
     // proof's refusal (TC-4082: the default node does not host the owner's own space). Any other error, including any
     // other AccountSetupRequiredError after the approval, is the sign-in's error.
     let setupOffer: { error: unknown; key: OpenKeyKeyLike | null | undefined; address: string | undefined } | undefined;
+    let spaceRegOffer: { error: unknown; key: OpenKeyKeyLike | null | undefined } | undefined;
     try {
       try {
         if (continuation?.handle) {
@@ -1692,11 +1894,13 @@ export class TinyCloudWeb {
             assertNotSignedOut();
             // Each prepare starts afresh: an earlier prepare's refusal says nothing about this one.
             setupOffer = undefined;
+            spaceRegOffer = undefined;
             let prepared: PreparedOpenKeyAuthorization;
             try {
               prepared = await node.prepareOpenKeySignIn(this.openKeySignInOptions(), identity);
             } catch (error) {
               if (error instanceof AccountSetupRequiredError) setupOffer = { error, key: identity, address: identity.address };
+              else if (unregisteredSpaceNameFromError(error) !== null) spaceRegOffer = { error, key: identity };
               throw error;
             }
             assertNotSignedOut();
@@ -1710,13 +1914,21 @@ export class TinyCloudWeb {
             result = await node.signInWithPreparedOpenKey(approved, async () => signed);
           } catch (error) {
             if (isHostedOwnerProofRefusal(error)) setupOffer = { error, key: approved.identity, address: approved.identity?.address };
+            else if (unregisteredSpaceNameFromError(error) !== null) spaceRegOffer = { error, key: approved.identity };
             throw error;
           }
         } else if (pending) {
-          result = await node.signInWithPreparedOpenKey(
-            pending.request,
-            wireOpenKeyAuthorize(this.config.openkey!.client, { mode: this.config.openkey!.mode ?? "popup" }),
-          );
+          try {
+            result = await node.signInWithPreparedOpenKey(
+              pending.request,
+              wireOpenKeyAuthorize(this.config.openkey!.client, { mode: this.config.openkey!.mode ?? "popup" }),
+            );
+          } catch (error) {
+            if (unregisteredSpaceNameFromError(error) !== null) {
+              spaceRegOffer = { error, key: pending.request.identity ?? readOpenKeyAuth(this.config.openkey!.client) };
+            }
+            throw error;
+          }
         } else if (this.config.openkey) {
           const authorize = wireOpenKeyAuthorize(this.config.openkey.client, { mode: this.config.openkey.mode ?? "popup" });
           let approvalAsked = false;
@@ -1732,6 +1944,8 @@ export class TinyCloudWeb {
                 key: readOpenKeyAuth(this.config.openkey.client),
                 address: await this.walletSigner?.getConnectedAddress().catch(() => undefined),
               };
+            } else if (unregisteredSpaceNameFromError(error) !== null) {
+              spaceRegOffer = { error, key: readOpenKeyAuth(this.config.openkey.client) };
             }
             throw error;
           }
@@ -1741,18 +1955,40 @@ export class TinyCloudWeb {
       } catch (error) {
         const offer = setupOffer?.error === error ? setupOffer : undefined;
         const keyId = offer && this.openKeyAccountSetupKey(offer.key, offer.address);
-        if (keyId === undefined) throw error;
-        // The continuation's window waits on an approval that will not come; close it before OpenKey's setup opens.
-        if (continuation?.handle) {
-          const handle = continuation.handle;
-          continuation.handle = undefined;
-          await handle.cancel();
+        if (keyId !== undefined) {
+          // The continuation's window waits on an approval that will not come; close it before OpenKey's setup opens.
+          if (continuation?.handle) {
+            const handle = continuation.handle;
+            continuation.handle = undefined;
+            await handle.cancel();
+          }
+          assertNotSignedOut();
+          if (!(await this.setUpOpenKeyAccount(keyId))) throw error;
+          assertNotSignedOut();
+          // One more sign-in, which OpenKey asks the owner to approve (again, after a hosted-owner proof's refusal).
+          result = await this.signInWithOpenKeyAfterAccountSetup(node);
+        } else {
+          const explicitKey = spaceRegOffer?.error === error ? spaceRegOffer.key : undefined;
+          const registered = await this.tryOpenKeySpaceRegistration(error, {
+            explicitKey,
+            signOuts,
+            beforePrompt: async () => {
+              if (continuation?.handle) {
+                const handle = continuation.handle;
+                continuation.handle = undefined;
+                await handle.cancel();
+              }
+            },
+          });
+          if (!registered) throw error;
+          assertNotSignedOut();
+          const retryKeyId = typeof explicitKey?.keyId === "string" && explicitKey.keyId !== ""
+            ? explicitKey.keyId
+            : undefined;
+          result = this.config.openkey
+            ? await this.signInWithOpenKeyAfterAccountSetup(node, retryKeyId)
+            : await node.signIn(options);
         }
-        assertNotSignedOut();
-        if (!(await this.setUpOpenKeyAccount(keyId))) throw error;
-        assertNotSignedOut();
-        // One more sign-in, which OpenKey asks the owner to approve (again, after a hosted-owner proof's refusal).
-        result = await this.signInWithOpenKeyAfterAccountSetup(node);
       }
     } finally {
       if (was && was !== node.spaceId && this.signOutCount === signOuts && !this.signOutInFlight) this.uiClient.reset();
@@ -1968,6 +2204,8 @@ export class TinyCloudWeb {
       this.runtimeSigner = undefined;
       this.openKeySession = undefined;
       this.spaceHostingInFlight = undefined;
+      this.spaceRegistrationInFlight.clear();
+      this.ensureOwnedSpaceHostedInFlight.clear();
       this.restoredNetworkWork = undefined;
       this.invalidatePreparedSignIn();
       this.signOutInFlight++;
@@ -2143,11 +2381,13 @@ export class TinyCloudWeb {
   }): Promise<ValidatedRuntimeDelegation> {
     const session = this.session();
     if (session === undefined) throw new Error("Not signed in. Call signIn() first.");
-    return activateCompactRuntimeDelegationOnNode(this.node, {
-      ...input,
-      ownerAddress: session.address,
-      chainId: session.chainId,
-    });
+    return this.withOpenKeySpaceRegistration(() =>
+      activateCompactRuntimeDelegationOnNode(this.node, {
+        ...input,
+        ownerAddress: session.address,
+        chainId: session.chainId,
+      }),
+    );
   }
 
   credentialSpaceOwnerDid(spaceId: string): string {

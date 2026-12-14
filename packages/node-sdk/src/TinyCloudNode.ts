@@ -2615,7 +2615,7 @@ export class TinyCloudNode {
       const hint = candidates[0];
       const host = hint ?? this.config.newUserHost ??
         (this.config.tinycloudFallbackHosts === undefined ? DEFAULT_HOST : this.config.tinycloudFallbackHosts?.[0]);
-      if (!host || (!hint && this.config.newUserHost === null)) throw new NodeNotFoundError(subject, resolved.verdict);
+      if (!host || (!hint && this.config.newUserHost === null)) throw new NodeNotFoundError(subject, resolved.verdict, { resource, access });
       const url = exactHttpOrigin(host, "new-user host");
       warnRegistryDefaultNode(resolved.verdict, this.config.registryCacheStore, this.config.onRegistryFallback);
       return [{ url }];

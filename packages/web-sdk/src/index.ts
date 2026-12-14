@@ -9,6 +9,9 @@ export {
   type ShareReceiveResult,
   type SessionRestoreResult,
   type SessionRestoreStatus,
+  type SpaceRegistrationOutcome,
+  type SpaceRegistrationRequestOptions,
+  type SpaceRegistrationResult,
 } from "./modules/tcw";
 export type { TinyCloudUI, UiConfig, UiPosition } from "./ui";
 export type {

@@ -1232,6 +1232,7 @@ export {
   registryOwnerSubjectV1,
   resolveFailClosedTinyCloudHosts,
   resolveOwnerHosts,
+  unregisteredSpaceNameFromError,
   warnRegistryDefaultNode,
   type FailClosedHostOptions,
   type FailClosedHosts,
@@ -1240,12 +1241,15 @@ export {
   REGISTRY_CACHE_MAX_AGE_MS,
   type NodeNotFoundContext,
   type NodeNotFoundDecision,
+  type NodeNotFoundDetail,
   type OnNodeNotFound,
   type RegistryPolicy,
   type RegistryRegistrationEvidence,
   type RegistryRegistrationKind,
+  type RegistryResourceAccess,
   type RegistrySequenceStore,
   type ResolveOwnerHostsOptions,
+  type UnregisteredSpaceFromError,
 } from "./registry-policy";
 export {
   canonicalLocationPayloadV2,

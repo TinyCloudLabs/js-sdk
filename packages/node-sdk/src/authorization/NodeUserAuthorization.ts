@@ -1447,7 +1447,7 @@ export class NodeUserAuthorization implements IUserAuthorization {
           }
           const host = noEntryHosts[0] ?? this.newUserHost ??
             (this.tinycloudFallbackHosts === undefined ? "https://node.tinycloud.xyz" : this.tinycloudFallbackHosts?.[0]);
-          if (!host || (this.newUserHost === null && noEntryHosts.length === 0)) throw new NodeNotFoundError(subject, resolved.verdict);
+          if (!host || (this.newUserHost === null && noEntryHosts.length === 0)) throw new NodeNotFoundError(subject, resolved.verdict, { resource, access });
           const url = exactHttpOrigin(host, "new-user host");
           warnRegistryDefaultNode(resolved.verdict, this.registryCacheStore, this.onRegistryFallback);
           return [{ url }];
