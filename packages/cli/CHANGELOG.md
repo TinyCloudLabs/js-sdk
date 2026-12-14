@@ -1,5 +1,20 @@
 # @tinycloud/cli
 
+## 1.18.0
+
+### Minor Changes
+
+- 505d377: `tc share --to x:<account id>` and `--to x:@handle` name an X account. A numeric id is used as given; a handle is resolved once to its numeric id and is not stored. `tc share` refuses X account targets with `UNSUPPORTED_TARGET`, and nothing is shared.
+
+  Details: TC-1553
+
+### Patch Changes
+
+- Updated dependencies [505d377]
+  - @tinycloud/sdk-core@3.30.0
+  - @tinycloud/node-sdk@3.30.0
+  - @tinycloud/operations@0.12.2
+
 ## 1.17.1
 
 ### Patch Changes
