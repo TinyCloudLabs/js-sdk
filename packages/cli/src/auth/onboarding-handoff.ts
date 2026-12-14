@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { extractSiweExpiration, type PermissionEntry, type TinyCloudNode } from "@tinycloud/node-sdk";
-import { makePkhSpaceId, pkhDid, principalDid, TERMINAL_DELEGATION_FACT } from "@tinycloud/sdk-core";
+import { BOOTSTRAP_SPACE_NAMES, makePkhSpaceId, pkhDid, principalDid, TERMINAL_DELEGATION_FACT } from "@tinycloud/sdk-core";
 import { parseSignedUcan } from "@tinycloud/share-sdk/share-index";
 import { permissionsFromDelegation } from "../lib/permissions.js";
 import { normalizePkhIdentifier } from "../lib/space.js";
@@ -9,7 +9,7 @@ import { scopeCovers } from "./scoped-login.js";
 
 const RECORD_PREFIX = "xyz.tinycloud.one/handoff/v1/";
 const APPS_PREFIX = "applications/";
-const BUILTIN_APPS = new Set(["default", "applications", "account", "secrets", "public", "agents"].map(name => `xyz.tinycloud.${name}`));
+const BUILTIN_APPS = new Set<string>(BOOTSTRAP_SPACE_NAMES.map(name => `xyz.tinycloud.${name}`));
 const IDENTITY_LABELS = { agent: "TinyCloud agent", machinePrefix: "Computer " };
 const HANDOFF_URL_PREFIX = "https://tinycloud.one/handoff#tch1";
 const LINK_MAX_LENGTH = 1_800;

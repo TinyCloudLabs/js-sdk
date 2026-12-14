@@ -514,7 +514,14 @@ export async function loadManifestPermissions(
   }
 
   if (typeof manifest.id === "string") {
-    const resolved = resolveManifest(manifest as Parameters<typeof resolveManifest>[0]);
+    // A secrets block that reads a secret also asks decrypt on that secret's own key, so the owner approves once.
+    const ownerDid = secrets !== "exclude" && manifestReadsSecrets(manifest)
+      ? await defaultSecretsOwner(profile, options.ownerDid)
+      : undefined;
+    const resolved = resolveManifest(
+      manifest as Parameters<typeof resolveManifest>[0],
+      ownerDid === undefined ? {} : { ownerDid },
+    );
     let resources = resolved.resources;
     if (secrets !== "include" && manifest.secrets !== undefined) {
       const { secrets: _secrets, ...rest } = manifest;
@@ -656,6 +663,11 @@ async function secretPermissionsFromAppManifest(
  * its session did:key, which owns no secrets network.
  */
 async function defaultSecretsNetworkId(profileName: string, requestedOwner: string | undefined): Promise<string> {
+  return `urn:tinycloud:encryption:${await defaultSecretsOwner(profileName, requestedOwner)}:default`;
+}
+
+/** The secrets owner {@link defaultSecretsNetworkId} names the network of. */
+async function defaultSecretsOwner(profileName: string, requestedOwner: string | undefined): Promise<string> {
   const profile = await ProfileManager.getProfile(profileName);
   const requested = requestedOwner === undefined ? undefined : canonicalOwnerDid(requestedOwner.split("#")[0]!);
   const resolution = resolveSecretsOwner({
@@ -678,7 +690,23 @@ async function defaultSecretsNetworkId(profileName: string, requestedOwner: stri
         ExitCode.AUTH_REQUIRED,
       );
   }
-  return `urn:tinycloud:encryption:${resolution.owner}:default`;
+  return resolution.owner;
+}
+
+/** Whether a manifest `secrets` block reads at least one secret, by the SDK's own resolution of the block. */
+function manifestReadsSecrets(manifest: Record<string, unknown>): boolean {
+  if (manifest.secrets === undefined) return false;
+  const id = String(manifest.id ?? manifest.app_id);
+  return resolveManifest({
+    app_id: id,
+    name: typeof manifest.name === "string" ? manifest.name : id,
+    defaults: false,
+    prefix: "",
+    secrets: manifest.secrets as Parameters<typeof resolveManifest>[0]["secrets"],
+  }).resources.some((resource) =>
+    resource.service === "tinycloud.kv" &&
+    resource.path.startsWith("vault/secrets/") &&
+    resource.actions.includes("tinycloud.kv/get"));
 }
 
 export function diffPermissions(

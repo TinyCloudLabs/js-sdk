@@ -1,5 +1,20 @@
 # @tinycloudlabs/sdk-services
 
+## 3.27.1
+
+### Patch Changes
+
+- deeb2cb: Look up short feed card IDs using the existing index. Exact IDs still take priority, and ambiguous references still require the full ID.
+
+  Details: TC-4695
+
+## 3.27.0
+
+### Patch Changes
+
+- Updated dependencies [be88189]
+  - @tinycloud/bootstrap@2.13.0
+
 ## 3.26.0
 
 ### Minor Changes

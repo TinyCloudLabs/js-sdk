@@ -91,7 +91,7 @@ bun changeset add
 
 Changesets describe compatibility: for stable packages, use `major` for incompatible public API changes with migration notes, `minor` for compatible features and `patch` for compatible fixes. Preparing a major changeset is permitted before release approval. Never label a breaking stable API change as minor to pass CI.
 
-The PR guard's `prepare-pr` mode allows major changesets while requiring the existing sign-off for actual major version bumps. Release, beta and stable modes still require maintainer sign-off before versioning or publishing. Agents do not write approval markers. The current legacy sign-off is a maintainer's empty `approve-major-release: <package>` commit; it is not cryptographic proof of authorship.
+The PR guard's `prepare-pr` mode allows major changesets while requiring the existing sign-off for actual major version bumps. Release, beta and stable modes still require maintainer sign-off before versioning or publishing. The sign-off is an empty `approve-major-release: <package>` commit. A maintainer writes it, or an agent writes it for a major that Sam approved on a TinyCloud One Feed card; the agent's commit carries `Feed-Card: <card id>` and `Feed-Response: <response id>` trailers naming that approval, and a commit with a `Feed-Card:` trailer but no well-formed `Feed-Response:` approves nothing. Agents write no other approval markers. The sign-off is not cryptographic proof of authorship; reviewers check the recorded card.
 
 Every changeset a PR adds or modifies needs a line that starts `Details: TC-<number>` (several
 tickets: `Details: TC-1, TC-2`); the `Changeset details` check fails the PR otherwise. It becomes

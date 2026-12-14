@@ -34,7 +34,6 @@ const registry = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
   return new Response(REGISTRY_NOT_FOUND_BODY, { status: 404 });
 } });
 process.env.TC_REGISTRY_URL = registry.url.origin;
-process.env.TC_SECRETS_NAMED_KEY_WRITES = "0";
 const guard = join(root, "loopback-only.mjs");
 await writeFile(guard, `const raw=globalThis.fetch;const allowed=new Set(${JSON.stringify([host, registry.url.origin])});globalThis.fetch=Object.assign((input,init)=>{const u=new URL(input instanceof Request?input.url:String(input));if(!allowed.has(u.origin))throw Error("Non-fixture origin refused: "+u.origin);return raw(input,init)},{preconnect:raw.preconnect});`);
 const rawFetch = globalThis.fetch;

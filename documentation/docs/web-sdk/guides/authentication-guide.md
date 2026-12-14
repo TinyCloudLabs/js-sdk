@@ -101,7 +101,7 @@ Add a `biometrics` block to the manifest. OpenKey then shows a voiceprint screen
 const tc = new TinyCloudWeb({
   openkey: { client: openkey },
   manifest: {
-    app_id: 'xyz.tinycloud.vp',
+    app_id: 'xyz.tinycloud.voiceprints',
     name: 'TinyCloud Voiceprints',
     biometrics: {
       modality: 'voiceprint',

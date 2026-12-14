@@ -4,9 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TinyCloudNode } from "@tinycloud/node-sdk";
 
-// `tc secrets put` with TC_SECRETS_NAMED_KEY_WRITES=1 asks the owner for exactly: put and get on that one secret, and
-// key.create plus decrypt on that one secret's own key on the default network. Never the network, a `secrets/` prefix
-// or a scope folder. Without the opt-in a put asks for no encryption authority at all.
+// `tc secrets put` asks the owner for exactly: put and get on that one secret, and key.create plus decrypt on that one
+// secret's own key on the default network. Never the network, a `secrets/` prefix or a scope folder.
 const originalTcHome = process.env.TC_HOME;
 const home = await mkdtemp(join(tmpdir(), "tc-put-request-"));
 process.env.TC_HOME = home;
@@ -19,13 +18,13 @@ const nodeOn = (networkId: string) => ({
   getDefaultEncryptionNetworkId: () => networkId,
 }) as unknown as TinyCloudNode;
 
-const put = (name: string, scope: string | undefined, namedKey: boolean, networkId = NETWORK) =>
-  secretPermissionEntries({ action: "put", name, options: scope === undefined ? {} : { scope }, node: nodeOn(networkId), namedKey });
+const put = (name: string, scope: string | undefined, networkId = NETWORK) =>
+  secretPermissionEntries({ action: "put", name, options: scope === undefined ? {} : { scope }, node: nodeOn(networkId) });
 const kv = (entries: ReturnType<typeof put>) => entries.filter((entry) => entry.service === "tinycloud.kv");
 const encryption = (entries: ReturnType<typeof put>) => entries.filter((entry) => entry.service === "tinycloud.encryption");
 
-test("the opt-in put asks put+get on the one secret and key.create+decrypt on its exact key only", () => {
-  const entries = put("RESEND_API_KEY", undefined, true);
+test("a put asks put+get on the one secret and key.create+decrypt on its exact key only", () => {
+  const entries = put("RESEND_API_KEY", undefined);
   expect(kv(entries)).toEqual([expect.objectContaining({ path: "vault/secrets/RESEND_API_KEY", actions: ["tinycloud.kv/put", "tinycloud.kv/get"] })]);
   expect(encryption(entries)).toEqual([
     expect.objectContaining({ path: `${NETWORK}/secrets/resend_api_key`, actions: ["tinycloud.encryption/key.create", "tinycloud.encryption/decrypt"] }),
@@ -33,7 +32,7 @@ test("the opt-in put asks put+get on the one secret and key.create+decrypt on it
 });
 
 test("a scoped secret's request names its own scoped key, never the scope folder or the network", () => {
-  const encryptionEntries = encryption(put("TOKEN", "my-app", true));
+  const encryptionEntries = encryption(put("TOKEN", "my-app"));
   expect(encryptionEntries.map((entry) => entry.path)).toEqual([`${NETWORK}/secrets/scoped/my-app/token`]);
   for (const entry of encryptionEntries) {
     expect(entry.path).not.toBe(NETWORK);
@@ -43,14 +42,14 @@ test("a scoped secret's request names its own scoped key, never the scope folder
   }
 });
 
-test("without the opt-in a put asks for no encryption authority, and a non-default network gets no key", () => {
-  expect(encryption(put("RESEND_API_KEY", undefined, false))).toEqual([]);
-  expect(encryption(put("RESEND_API_KEY", undefined, true, `urn:tinycloud:encryption:${OWNER}:work`))).toEqual([]);
+test("a put never asks for the network's decrypt, and a non-default network gets no key", () => {
+  expect(encryption(put("RESEND_API_KEY", undefined)).map((entry) => entry.path)).not.toContain(NETWORK);
+  expect(encryption(put("RESEND_API_KEY", undefined, `urn:tinycloud:encryption:${OWNER}:work`))).toEqual([]);
 });
 
-test("the opt-in request is the same for every secret: one key.create+decrypt entry, nothing wider", () => {
+test("the request is the same for every secret: one key.create+decrypt entry, nothing wider", () => {
   for (const [name, scope] of [["A", undefined], ["MY_SECRET", "prod"], ["X1", "a-b-c"]] as const) {
-    const entries = encryption(put(name, scope, true));
+    const entries = encryption(put(name, scope));
     expect(entries).toHaveLength(1);
     expect(entries[0]!.path).toMatch(/^urn:tinycloud:encryption:did:pkh:eip155:1:0x[0-9a-fA-F]{40}:default\/secrets\/(?:scoped\/[a-z0-9-]+\/)?[a-z0-9_]+$/);
     expect(entries[0]!.actions).toEqual(["tinycloud.encryption/key.create", "tinycloud.encryption/decrypt"]);

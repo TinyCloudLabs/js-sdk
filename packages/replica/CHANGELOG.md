@@ -1,5 +1,18 @@
 # @tinycloud/replica
 
+## 0.4.21
+
+### Patch Changes
+
+- Updated dependencies [deeb2cb]
+  - @tinycloud/sdk-services@3.27.1
+
+## 0.4.20
+
+### Patch Changes
+
+- @tinycloud/sdk-services@3.27.0
+
 ## 0.4.19
 
 ### Patch Changes

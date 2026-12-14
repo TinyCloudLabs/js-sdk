@@ -11,7 +11,9 @@ import { openKeyDelegate } from "../test-support/openkey-delegate.js";
 // `auth request --grant` and a secret read's escalation on a local-key owner
 // (a raw-only CACAO), and an OpenKey escalation (anchored in the secrets
 // space). Each profile's session already reads the secret's KV entry, so the
-// grant is the only source of decrypt. Real profile files, the real CLI under
+// grant is the only source of decrypt. A read asks for the secret's own key
+// first; this fixture's secret is in the older format, sealed to the whole
+// network, so the read then asks for the network as well. Real profile files, the real CLI under
 // Bun and Node, and a loopback node that activates grants and serves the secret.
 
 const SECRET = "HERMETIC_DELEGATION_CANARY";
@@ -132,17 +134,18 @@ async function runCli(command: string[], args: string[]): Promise<{ exitCode: nu
   return { exitCode, stdout, stderr };
 }
 
-/** The one stored grant, with its proof and its `cli-grant` binding. */
-async function storedGrant(profile: string): Promise<string> {
+/** The stored grants (`count` of them), each with its proof and its `cli-grant` binding, by CID. */
+async function storedGrant(profile: string, count = 1): Promise<string> {
   const stored = await readAdditionalDelegations<{
     delegation: { cid: string; siweProof?: unknown };
     authorityRequest?: { requestId?: unknown; requested?: Array<{ service: string; space?: string }> };
   }>(profile);
-  expect(stored).toHaveLength(1);
-  const [record] = stored;
-  expect(record!.delegation.siweProof).toEqual({ siwe: expect.any(String), signature: expect.any(String) });
-  expect(record!.authorityRequest?.requestId).toBe(`cli-grant:${record!.delegation.cid}`);
-  return record!.delegation.cid;
+  expect(stored).toHaveLength(count);
+  for (const record of stored) {
+    expect(record.delegation.siweProof).toEqual({ siwe: expect.any(String), signature: expect.any(String) });
+    expect(record.authorityRequest?.requestId).toBe(`cli-grant:${record.delegation.cid}`);
+  }
+  return stored.map((record) => record.delegation.cid).join(",");
 }
 
 /**
@@ -150,11 +153,11 @@ async function storedGrant(profile: string): Promise<string> {
  * it, the read would fail or (on a local owner, which escalates without a
  * prompt) store a second grant.
  */
-async function expectFreshReadUsesStoredGrant(command: string[], profile: string, cid: string): Promise<void> {
+async function expectFreshReadUsesStoredGrant(command: string[], profile: string, cid: string, count = 1): Promise<void> {
   const read = await runCli(command, ["--json", "--profile", profile, "secrets", "get", SECRET]);
   expect({ exitCode: read.exitCode, stderr: read.stderr }).toEqual({ exitCode: 0, stderr: "" });
   expect(JSON.parse(read.stdout)).toEqual({ name: SECRET, value: CANARY });
-  expect(await storedGrant(profile)).toBe(cid);
+  expect(await storedGrant(profile, count)).toBe(cid);
 }
 
 test.each(cliRuntimes)("under %s, auth request --grant stores a local raw-decrypt-only grant a fresh process installs", async (runtime, command) => {
@@ -180,7 +183,8 @@ test.each(cliRuntimes)("under %s, a local owner's secret read escalates to a sto
 
   expect({ exitCode: first.exitCode, stderr: first.stderr }).toEqual({ exitCode: 0, stderr: "" });
   expect(JSON.parse(first.stdout)).toEqual({ name: SECRET, value: CANARY });
-  await expectFreshReadUsesStoredGrant(command, profile, await storedGrant(profile));
+  // The key, then the network for this older-format secret.
+  await expectFreshReadUsesStoredGrant(command, profile, await storedGrant(profile, 2), 2);
 }, CLI_TIMEOUT_MS);
 
 test("an OpenKey owner's decrypt-only escalation is stored and installed in a fresh process", async () => {
@@ -213,7 +217,8 @@ test("an OpenKey owner's decrypt-only escalation is stored and installed in a fr
   }
 
   expect(JSON.parse(stdout)).toEqual({ name: SECRET, value: CANARY });
-  // The request was decrypt only, so OpenKey signed it anchored in the secrets space.
-  expect(openKey.requests).toHaveLength(1);
-  await expectFreshReadUsesStoredGrant(cliRuntimes[0]![1], profile, await storedGrant(profile));
+  // Each request was decrypt only (the key, then the network for this older-format secret), so OpenKey signed each
+  // anchored in the secrets space.
+  expect(openKey.requests).toHaveLength(2);
+  await expectFreshReadUsesStoredGrant(cliRuntimes[0]![1], profile, await storedGrant(profile, 2), 2);
 }, CLI_TIMEOUT_MS);
