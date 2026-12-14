@@ -5,8 +5,8 @@ import type { RuntimeOperationContext } from "./contract.js";
 import { secretsGetOperationDefinition } from "./operations/secrets-get.js";
 
 // A signed session reports a grant with no limits as `caveats: []` (the verified ReCap path) or `[{}]`, not as no
-// `caveats` at all. A scoped login's exact-key decrypt must still stand in for the network decrypt in that shape
-// (TC-3802): it was refused, so `secrets get` on such a session asked for decrypt on the whole network.
+// `caveats` at all. A scoped login's exact-key decrypt must still cover the read in that shape (TC-3802). The read
+// plans the secret's own key, so a grant that does not cover it leaves that key missing.
 const OWNER = "did:pkh:eip155:1:0xd559CCd9EB87c530A9a349262669386dE93cf412";
 const NETWORK = `urn:tinycloud:encryption:${OWNER}:default`;
 const KEY = `${NETWORK}/secrets/api_key`;
@@ -29,7 +29,7 @@ async function missingFor(granted: Array<Record<string, unknown>>): Promise<Read
 
 const keyGrant = (extra: Record<string, unknown>) => ({ service: "tinycloud.encryption", space: "encryption", path: KEY, actions: [DECRYPT], ...extra });
 
-describe("the secret's exact key stands in for the network decrypt", () => {
+describe("the secret's exact key covers the read", () => {
   for (const [shape, extra] of [
     ["no caveats field", {}],
     ["an empty caveat list", { caveats: [] }],
@@ -42,7 +42,7 @@ describe("the secret's exact key stands in for the network decrypt", () => {
 
   test("a grant with a real caveat does not", async () => {
     const missing = await missingFor([keyGrant({ caveats: [{ tenant: "other" }] })]);
-    expect(missing.map(({ path, actions }) => ({ path: path.toLowerCase(), actions }))).toEqual([{ path: NETWORK.toLowerCase(), actions: [DECRYPT] }]);
+    expect(missing.map(({ path, actions }) => ({ path: path.toLowerCase(), actions }))).toEqual([{ path: KEY.toLowerCase(), actions: [DECRYPT] }]);
   });
 
   test("a real caveat beside an empty one does not", async () => {

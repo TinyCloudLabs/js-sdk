@@ -35,6 +35,8 @@ const ROTATED_DELEGATE_PRIVATE_KEY = "3".padStart(64, "0");
 const OWNER_CHAIN_ID = 1;
 const SECRET_PATH = "vault/secrets/HERMETIC_DELEGATION_CANARY";
 const PLAINTEXT = "hermetic encrypted delegation proof";
+/** The canary secret's own key, as `resolveSecretPath` derives it. */
+const SECRET_KEY_PATH = "secrets/hermetic_delegation_canary";
 
 type CompactPayload = {
   iss?: string;
@@ -173,6 +175,8 @@ class LoopbackEncryptedNode {
   private readonly spaceListProofCids = new Set<string>();
   private ownedSpaces: { id: string; name: string; owner: string }[] = [];
   private secretPresent = true;
+  /** The key path this node serves `decrypt` for over `/invoke`, when the secret is sealed to its own key. */
+  private namedKeyPath?: string;
   private refuseRootRawCidAuthority = false;
   private browserCredentialBoundary?: {
     ownerDid: string;
@@ -266,6 +270,11 @@ class LoopbackEncryptedNode {
     this.networkId = input.networkId;
     this.delegationCids.add(input.delegationCid);
     this.envelope = input.envelope;
+  }
+
+  /** Serve named-key `decrypt` for this key path and list the named-keys feature on `/info`. */
+  serveNamedKey(keyPath: string): void {
+    this.namedKeyPath = keyPath;
   }
 
   configureNetwork(spaceId: string, networkId: string): void {
@@ -569,6 +578,85 @@ class LoopbackEncryptedNode {
     return concat(ephemeral.publicKey, Uint8Array.of(0x01), ciphertext);
   }
 
+  /**
+   * Named-key `decrypt` over `/invoke`: the invocation must carry decrypt on
+   * exactly the secret's key. The fixture's key shares the network key pair.
+   */
+  private async decryptWithNamedKey(
+    request: Request,
+    authorization: string,
+    payload: CompactPayload,
+  ): Promise<Response> {
+    this.assertConfigured();
+    if (payload.iss) this.observed.signingIssuers.push(payload.iss);
+    const bodyText = await request.text();
+    const body = JSON.parse(bodyText) as DecryptRequestBody & { keyPath?: string };
+    if (canonicalizeEncryptionJson(body) !== bodyText) {
+      return new Response("non-canonical decrypt body", { status: 400 });
+    }
+    if (payload.prf?.some((cid) => this.revokedDelegationCids.has(cid))) {
+      this.observed.revokedInvocations += 1;
+      return new Response("delegation has been revoked", { status: 403 });
+    }
+    const keyResource = `${this.networkId}/${this.namedKeyPath}`;
+    if (
+      body.networkId !== this.networkId ||
+      body.keyPath !== this.namedKeyPath ||
+      !hasExactCapability(payload, keyResource, "tinycloud.encryption/decrypt", this.delegationCids)
+    ) {
+      return new Response("delegated decrypt proof required", { status: 403 });
+    }
+    return this.decryptResponse(authorization, body);
+  }
+
+  /** Unwrap the envelope key, rewrap it to the receiver, and sign the bound result. */
+  private decryptResponse(authorization: string, body: DecryptRequestBody): Response {
+    const expectedWrappedKeyHash = canonicalHashHex(
+      (bytes) => this.wasm.vault_sha256(bytes),
+      body.encryptedSymmetricKey,
+    );
+    if (body.encryptedSymmetricKeyHash !== expectedWrappedKeyHash) {
+      return new Response("encrypted key hash mismatch", { status: 400 });
+    }
+
+    const symmetricKey = this.unwrapForNetwork(body.encryptedSymmetricKey);
+    const wrappedKey = this.wrapForReceiver(
+      fromBase64(body.receiverPublicKey),
+      symmetricKey,
+    );
+    const invocationCid = this.cidForAuthorization(authorization);
+    const requestHash = Buffer.from(
+      this.wasm.vault_sha256(
+        new TextEncoder().encode(`${invocationCid}${canonicalHashHex(
+          (bytes) => this.wasm.vault_sha256(bytes),
+          body,
+        )}`),
+      ),
+    ).toString("hex");
+    const response: DecryptResponseBody = {
+      type: "tinycloud.encryption.decrypt-result/v1",
+      targetNode: this.nodeId,
+      networkId: body.networkId,
+      invocationCid,
+      encryptedSymmetricKeyHash: body.encryptedSymmetricKeyHash,
+      receiverPublicKeyHash: body.receiverPublicKeyHash,
+      wrappedKey: base64(wrappedKey),
+      alg: body.alg,
+      keyVersion: body.keyVersion,
+      requestHash,
+      nodeId: this.nodeId,
+      nodeSignature: "",
+    };
+    response.nodeSignature = base64(
+      ed25519.sign(
+        new TextEncoder().encode(canonicalSignedResponse(response)),
+        this.nodePrivateKey,
+      ),
+    );
+    this.observed.delegatedDecrypt = true;
+    return this.json(response);
+  }
+
   private async handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === "OPTIONS") return new Response(null, { status: 204 });
@@ -580,7 +668,7 @@ class LoopbackEncryptedNode {
       return this.json({
         protocol: this.wasm.protocolVersion(),
         version: "hermetic-browser-fixture",
-        features: [],
+        features: this.namedKeyPath === undefined ? [] : ["encryption-named-keys-v1"],
         nodeId: this.nodeId,
       });
     }
@@ -660,6 +748,11 @@ class LoopbackEncryptedNode {
       const authorization = request.headers.get("authorization");
       if (!authorization) return new Response("missing authorization", { status: 401 });
       const payload = verifiedCompactPayload(authorization);
+      if (this.namedKeyPath !== undefined && Object.values(payload.att ?? {}).some((actions) =>
+        Object.hasOwn(actions, "tinycloud.encryption/decrypt")
+      )) {
+        return this.decryptWithNamedKey(request, authorization, payload);
+      }
       const invoked: HermeticInvocationRecord[] = [];
       for (const [resource, actions] of Object.entries(payload.att ?? {})) {
         const [space = "", service = "", ...path] = resource.split("/");
@@ -861,50 +954,7 @@ class LoopbackEncryptedNode {
       ) {
         return new Response("delegated decrypt proof required", { status: 403 });
       }
-      const expectedWrappedKeyHash = canonicalHashHex(
-        (bytes) => this.wasm.vault_sha256(bytes),
-        body.encryptedSymmetricKey,
-      );
-      if (body.encryptedSymmetricKeyHash !== expectedWrappedKeyHash) {
-        return new Response("encrypted key hash mismatch", { status: 400 });
-      }
-
-      const symmetricKey = this.unwrapForNetwork(body.encryptedSymmetricKey);
-      const wrappedKey = this.wrapForReceiver(
-        fromBase64(body.receiverPublicKey),
-        symmetricKey,
-      );
-      const invocationCid = this.cidForAuthorization(authorization);
-      const requestHash = Buffer.from(
-        this.wasm.vault_sha256(
-          new TextEncoder().encode(`${invocationCid}${canonicalHashHex(
-            (bytes) => this.wasm.vault_sha256(bytes),
-            body,
-          )}`),
-        ),
-      ).toString("hex");
-      const response: DecryptResponseBody = {
-        type: "tinycloud.encryption.decrypt-result/v1",
-        targetNode: this.nodeId,
-        networkId: body.networkId,
-        invocationCid,
-        encryptedSymmetricKeyHash: body.encryptedSymmetricKeyHash,
-        receiverPublicKeyHash: body.receiverPublicKeyHash,
-        wrappedKey: base64(wrappedKey),
-        alg: body.alg,
-        keyVersion: body.keyVersion,
-        requestHash,
-        nodeId: this.nodeId,
-        nodeSignature: "",
-      };
-      response.nodeSignature = base64(
-        ed25519.sign(
-          new TextEncoder().encode(canonicalSignedResponse(response)),
-          this.nodePrivateKey,
-        ),
-      );
-      this.observed.delegatedDecrypt = true;
-      return this.json(response);
+      return this.decryptResponse(authorization, body);
     }
 
     return new Response("not found", { status: 404 });
@@ -1130,6 +1180,12 @@ export async function createHermeticEncryptedNode(
     delegateSignStrategy?: SignStrategy;
     secretPayloadValue?: string;
     secretPresent?: boolean;
+    /**
+     * Seal the canary secret to its own key (`secrets/<name>`) instead of the
+     * network key. Then `permissions` names `decrypt` on that key, and the node
+     * serves named-key decrypt for it.
+     */
+    secretSealedToKey?: boolean;
     ownerConnectorCapabilities?: boolean;
     ownerPrivateKey?: string;
     delegatePrivateKey?: string;
@@ -1160,10 +1216,11 @@ export async function createHermeticEncryptedNode(
   const networkId = `urn:tinycloud:encryption:${ownerDid}:default`;
   const accountSpaceId = transport.wasm.makeSpaceId(ownerAddress, OWNER_CHAIN_ID, "account").toLowerCase();
   const applicationsSpaceId = transport.wasm.makeSpaceId(ownerAddress, OWNER_CHAIN_ID, "applications").toLowerCase();
+  const sealedToKey = options.secretSealedToKey === true;
   const permissions: PermissionEntry[] = [
     {
       service: "tinycloud.encryption",
-      path: networkId,
+      path: sealedToKey ? `${networkId}/${SECRET_KEY_PATH}` : networkId,
       actions: ["tinycloud.encryption/decrypt"],
     },
     {
@@ -1174,6 +1231,7 @@ export async function createHermeticEncryptedNode(
     },
   ];
   transport.configureNetwork(spaceId, networkId);
+  if (sealedToKey) transport.serveNamedKey(SECRET_KEY_PATH);
   transport.configureOwnedSpaces([
     { id: spaceId, name: "secrets", owner: ownerDid },
     { id: transport.wasm.makeSpaceId(ownerAddress, OWNER_CHAIN_ID, "applications"), name: "applications", owner: ownerDid },
@@ -1210,6 +1268,7 @@ export async function createHermeticEncryptedNode(
     abilities: ownerSessionAbilities,
     rawAbilities: {
       [networkId]: ["tinycloud.encryption/decrypt"],
+      ...(sealedToKey ? { [`${networkId}/${SECRET_KEY_PATH}`]: ["tinycloud.encryption/decrypt"] } : {}),
       [`${accountSpaceId}/kv/spaces/`]: ["tinycloud.kv/get", "tinycloud.kv/list"],
       [`${applicationsSpaceId}/kv/agents/demo/profile`]: ["tinycloud.kv/get"],
       ...(options.ownerConnectorCapabilities
@@ -1254,7 +1313,7 @@ export async function createHermeticEncryptedNode(
     createdAt: "2026-07-14T00:00:00.000Z",
     updatedAt: "2026-07-14T00:00:00.000Z",
   };
-  const encrypted = await delegateRuntime.node.encryption.encryptToNetwork(
+  const sealed = await delegateRuntime.node.encryption.encryptToNetwork(
     networkId,
     new TextEncoder().encode(options.secretPayloadValue === undefined
       ? PLAINTEXT
@@ -1263,12 +1322,22 @@ export async function createHermeticEncryptedNode(
         createdAt: "2026-07-16T00:00:00.000Z",
         updatedAt: "2026-07-16T00:00:00.000Z",
       })),
-    { descriptor },
+    sealedToKey
+      ? {
+        descriptor,
+        keyPath: SECRET_KEY_PATH,
+        aad: new TextEncoder().encode(`tinycloud.vault:${spaceId}:${SECRET_PATH.slice("vault/".length)}`),
+      }
+      : { descriptor },
   );
-  if (!encrypted.ok) {
+  if (!sealed.ok) {
     transport.stop();
-    throw new Error(`failed to prepare encrypted fixture: ${encrypted.error.message}`);
+    throw new Error(`failed to prepare encrypted fixture: ${sealed.error.message}`);
   }
+  // A key-sealed record is a v2 envelope naming its key.
+  const encrypted = sealedToKey
+    ? { ...sealed, data: { ...sealed.data, v: 2 } as unknown as InlineEncryptedEnvelope }
+    : sealed;
 
   const mint = async (audience: string) => {
     const minted = await ownerRuntime.node.delegateTo(audience, permissions);

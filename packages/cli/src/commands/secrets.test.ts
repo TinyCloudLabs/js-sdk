@@ -788,7 +788,7 @@ describe("CLI secrets commands", () => {
       {
         name: "ANTHROPIC_API_KEY",
         value: "super-secret",
-        options: undefined,
+        options: { namedKey: true },
       },
     ]);
     expect(recorded.deleteCalls).toEqual([
@@ -1983,7 +1983,13 @@ describe("CLI secrets commands", () => {
             service: "tinycloud.kv",
             space: "secrets",
             path: "vault/secrets/scoped/food-tracker/ANTHROPIC_API_KEY",
-            actions: ["tinycloud.kv/put"],
+            actions: ["tinycloud.kv/put", "tinycloud.kv/get"],
+            skipPrefix: true,
+          },
+          {
+            service: "tinycloud.encryption",
+            path: "urn:tinycloud:encryption:did:key:z6MkPrincipal:default/secrets/scoped/food-tracker/anthropic_api_key",
+            actions: ["tinycloud.encryption/key.create", "tinycloud.encryption/decrypt"],
             skipPrefix: true,
           },
         ],
