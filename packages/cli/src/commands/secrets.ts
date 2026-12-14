@@ -1180,7 +1180,8 @@ function secretKvAbility(action: SecretAction): SecretKvAbility {
 }
 
 /**
- * What an owner approves for one secret command. A read decrypts with the network. A write that opts in to a key of the
+ * What an owner approves for one secret command. A read decrypts with the secret's own key on the default network, and
+ * with the network root on any other network. A write that opts in to a key of the
  * secret's own (`namedKey`, TC-3801) asks to create it (the key's descriptor carries the public key the value is sealed
  * to) and, so the owner's put→get round trip needs one approval, to read that same secret and decrypt that same key.
  * `resolveSecretPath` refuses a name or scope over 64 characters, so no key is built for one. Never a `secrets/` prefix.
@@ -1210,16 +1211,16 @@ export function secretPermissionEntries(params: {
     typeof params.node.getEncryptionNetworkIdForSpace === "function"
     ? params.node.getEncryptionNetworkIdForSpace(params.space ?? SECRETS_SPACE)
     : params.node.getDefaultEncryptionNetworkId();
+  const key = networkId.endsWith(":default") ? secretKeyResourceForVaultPath(networkId, path) : undefined;
   if (params.action === "get") {
     permissions.push({
       service: "tinycloud.encryption",
-      path: networkId,
+      path: key ?? networkId,
       actions: [SECRET_DECRYPT_CAPABILITY],
       skipPrefix: true,
     });
     return permissions;
   }
-  const key = networkId.endsWith(":default") ? secretKeyResourceForVaultPath(networkId, path) : undefined;
   if (key !== undefined) {
     permissions.push({
       service: "tinycloud.encryption",

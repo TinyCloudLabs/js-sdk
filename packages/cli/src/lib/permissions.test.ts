@@ -68,6 +68,7 @@ mock.module("@tinycloud/sdk-services", () => {
         name,
         ...(scope ? { scope } : {}),
         vaultKey,
+        keyPath: scope ? `secrets/scoped/${scope}/${name.toLowerCase()}` : `secrets/${name.toLowerCase()}`,
         permissionPaths: {
           vault: `vault/${vaultKey}`,
         },
@@ -662,6 +663,45 @@ describe("loadManifestPermissions", () => {
       path: `urn:tinycloud:encryption:${OWNER_DID}:default`,
       actions: ["tinycloud.encryption/decrypt"],
     });
+  });
+});
+
+// A manifest with a string `id` resolves through sdk-core: each secret it reads also asks decrypt on that secret's own
+// key, so the owner approves the read once and the read asks nothing more.
+describe("an id manifest that reads secrets asks decrypt on each secret's own key", () => {
+  const idManifest = (secrets: Record<string, unknown>) =>
+    manifestSource({ id: "xyz.tinycloud.reader", app_id: "xyz.tinycloud.reader", name: "Reader", space: "default", secrets });
+  const encryption = (permissions: Awaited<ReturnType<typeof loadManifestPermissions>>) =>
+    permissions.filter((permission) => permission.service === "tinycloud.encryption");
+
+  test("one exact key per read secret, global and scoped, never the network or a prefix", async () => {
+    const permissions = await loadManifestPermissions(
+      idManifest({ OPENAI_API_KEY: true, ASSEMBLYAI_API_KEY: { scope: "listen" } }),
+      "default",
+      { allowLogicalSpaces: true },
+    );
+    expect(encryption(permissions).map((permission) => [permission.path, permission.actions])).toEqual([
+      [`urn:tinycloud:encryption:${OWNER_DID}:default/secrets/openai_api_key`, ["tinycloud.encryption/decrypt"]],
+      [`urn:tinycloud:encryption:${OWNER_DID}:default/secrets/scoped/listen/assemblyai_api_key`, ["tinycloud.encryption/decrypt"]],
+    ]);
+  });
+
+  test("a write-only secret asks no decrypt", async () => {
+    const permissions = await loadManifestPermissions(idManifest({ OPENAI_API_KEY: ["write"] }), "default", { allowLogicalSpaces: true });
+    expect(encryption(permissions)).toEqual([]);
+  });
+
+  test("on a key-only profile the key is the --owner's, never the session did:key", async () => {
+    activeProfile = {
+      name: "agent", host: "https://node.tinycloud.test", chainId: 1,
+      spaceName: "default", did: "did:key:z6MkSession", createdAt: "2026-06-01T00:00:00.000Z",
+    };
+    const source = idManifest({ OPENAI_API_KEY: true });
+    await expect(loadManifestPermissions(source, "agent", { allowLogicalSpaces: true }))
+      .rejects.toMatchObject({ code: "OWNER_DID_UNKNOWN" });
+    const permissions = await loadManifestPermissions(source, "agent", { allowLogicalSpaces: true, ownerDid: OWNER_DID });
+    expect(encryption(permissions).map((permission) => permission.path))
+      .toEqual([`urn:tinycloud:encryption:${OWNER_DID}:default/secrets/openai_api_key`]);
   });
 });
 

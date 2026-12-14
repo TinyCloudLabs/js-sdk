@@ -68,3 +68,47 @@ describe("exact per-secret keys in manifest permissions", () => {
     expect(() => encryptionResources(`urn:tinycloud:encryption:${CANONICAL}:default/secrets/openai_api_key`, [action])).toThrow();
   });
 });
+
+// With the signed-in owner known, a manifest's `secrets` block asks decrypt on the own key of each secret it reads, so
+// the owner approves the read in one request and the read asks nothing more.
+describe("a secrets block with the owner asks decrypt on each read secret's own key", () => {
+  function secretsManifest(secrets: Manifest["secrets"]): Manifest {
+    return { manifest_version: 1, app_id: "xyz.tinycloud.reader", name: "Reader", defaults: false, secrets } as Manifest;
+  }
+  const encryption = (secrets: Manifest["secrets"], ownerDid?: string) =>
+    composeManifestRequest([secretsManifest(secrets)], {
+      includeAccountRegistryPermissions: false,
+      ...(ownerDid === undefined ? {} : { ownerDid }),
+    }).resources.filter((resource) => resource.service === "tinycloud.encryption");
+
+  test("one exact key per read secret, global and scoped, on the EIP-55 owner's default network", () => {
+    expect(encryption({ OPENAI_API_KEY: true, SLACK_TOKEN: { scope: "xyz-tinycloud-feed" } }, LOWER)).toEqual([
+      {
+        service: "tinycloud.encryption",
+        space: "encryption",
+        path: `urn:tinycloud:encryption:${CANONICAL}:default/secrets/openai_api_key`,
+        actions: ["tinycloud.encryption/decrypt"],
+      },
+      {
+        service: "tinycloud.encryption",
+        space: "encryption",
+        path: `urn:tinycloud:encryption:${CANONICAL}:default/secrets/scoped/xyz-tinycloud-feed/slack_token`,
+        actions: ["tinycloud.encryption/decrypt"],
+      },
+    ]);
+  });
+
+  test("never the network root or a secrets/ prefix", () => {
+    for (const resource of encryption({ OPENAI_API_KEY: true, SLACK_TOKEN: { scope: "feed" } }, CANONICAL)) {
+      expect(resource.path).toMatch(/:default\/secrets\/(?:scoped\/[a-z0-9-]+\/)?[a-z0-9_]+$/);
+    }
+  });
+
+  test("a write-only secret asks no decrypt", () => {
+    expect(encryption({ OPENAI_API_KEY: ["write"] }, CANONICAL)).toEqual([]);
+  });
+
+  test("without the owner the block asks the vault entries only", () => {
+    expect(encryption({ OPENAI_API_KEY: true })).toEqual([]);
+  });
+});
