@@ -271,15 +271,14 @@ describe.skipIf(!NODE_BIN)("per-secret keys against a real node", () => {
     await Bun.write(join(root, "agent-kv-grant.json"), kvGrant.stdout);
     await ok(["--profile", "agent", "auth", "import", join(root, "agent-kv-grant.json")]);
 
-    // The agent asks for the secret: the CLI stores the request it needs approved. It asks for the network's decrypt;
-    // the secret's own key is the narrower grant that also answers it.
+    // The agent asks for the secret: the CLI stores the request it needs approved, naming the secret's own key.
     const asked = await tc(["--profile", "agent", "secrets", "get", "AGENT_V2"]);
     expect(asked.exitCode).not.toBe(0);
     const { readProfileStore } = await import("@tinycloud/operations/state");
     const stored = (await readProfileStore<{ requested: Array<{ service: string; path: string }> }>("agent", "auth-requests")).records;
     expect(stored.at(-1)!.requested.map(({ service, path }) => ({ service, path: path.toLowerCase() }))).toEqual([{
       service: "tinycloud.encryption",
-      path: `urn:tinycloud:encryption:${ownerDid}:default`.toLowerCase(),
+      path: `urn:tinycloud:encryption:${ownerDid}:default/secrets/agent_v2`.toLowerCase(),
     }]);
 
     // The owner approves the secret's own key with `tc auth grant`: the owner's wallet key signs a one-use session
@@ -361,14 +360,13 @@ describe.skipIf(!NODE_BIN)("per-secret keys against a real node", () => {
     expect(await encryptionPaths("openkey-writer")).toEqual([[`urn:tinycloud:encryption:${ownerDid}:default/secrets/openkey_roundtrip`]]);
   });
 
-  test("a secret on its own key, read on the owner path, takes the network's decrypt, then the exact key, and never a prefix", async () => {
+  test("a secret on its own key, read on the owner path, takes one approval on the exact key and never a prefix", async () => {
     const keys = await openKeyOwner("openkey-reader");
     const read = await asOpenKeyOwner("openkey-reader", keys, ["get", "OPENKEY_ROUNDTRIP"]);
     expect(read.refusals).toEqual([]);
-    expect(read.requests).toHaveLength(2);
+    expect(read.requests).toHaveLength(1);
     expect(JSON.parse(read.stdout).name).toBe("OPENKEY_ROUNDTRIP");
     expect(await encryptionPaths("openkey-reader")).toEqual([
-      [`urn:tinycloud:encryption:${ownerDid}:default`],
       [`urn:tinycloud:encryption:${ownerDid}:default/secrets/openkey_roundtrip`],
     ]);
   });
