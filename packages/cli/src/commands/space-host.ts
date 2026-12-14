@@ -101,7 +101,7 @@ export async function hostSpaceCommand(input: HostSpaceCommandInput): Promise<Ho
   if (profile.authSignedOut) {
     throw new CLIError(
       "AUTH_REQUIRED",
-      `This profile is signed out. Sign in with OpenKey first: ${CLI_NAME} auth login`,
+      `This profile is signed out. Sign in with OpenKey first: ${CLI_NAME} --profile ${profileName} auth login`,
       ExitCode.AUTH_REQUIRED,
     );
   }
@@ -114,7 +114,7 @@ export async function hostSpaceCommand(input: HostSpaceCommandInput): Promise<Ho
     if (!owner) {
       throw new CLIError(
         "AUTH_REQUIRED",
-        `This OpenKey profile has no account address yet. Sign in first: ${CLI_NAME} auth login`,
+        `This OpenKey profile has no account address yet. Sign in first: ${CLI_NAME} --profile ${profileName} auth login`,
         ExitCode.AUTH_REQUIRED,
       );
     }
@@ -125,7 +125,7 @@ export async function hostSpaceCommand(input: HostSpaceCommandInput): Promise<Ho
       throw new CLIError(
         "NOT_SPACE_OWNER",
         `Only the owner of ${requestedSpace} can host it, and this profile signs in as ${ownerDid}. ` +
-          `To ask the owner, run: ${CLI_NAME} space host-request ${spaceNameFromUri(requestedSpace)} --emit ./host-request.json`,
+          `To ask the owner, run: ${CLI_NAME} --profile ${profileName} space host-request ${spaceNameFromUri(requestedSpace)} --emit ./host-request.json`,
         ExitCode.PERMISSION_DENIED,
       );
     }

@@ -1,6 +1,5 @@
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import { profilePath } from "@tinycloud/operations/state";
 import {
   ackApprovalResult,
@@ -65,7 +64,7 @@ export interface PendingSpaceHostRequest {
   readonly ackId: string;
   resultRef?: string;
   resultExpiresAt?: string;
-  /** Saved before the approval is first sent to the server: its reply may never arrive. */
+  /** Saved before the approval is first sent to the server, whose reply may be lost. */
   submittedAt?: string;
 }
 
@@ -292,20 +291,17 @@ async function checkHostDelegation(
 }
 
 /**
- * The server already had this approval from an earlier run, whose reply never arrived, or OpenKey no longer keeps it.
- * A signed read could ask the server, but the SDK sends reads where the account's storage settings point, which need
- * not be this server, and the profile's session rarely covers the space. So nothing here claims the space is hosted.
+ * The approval was sent in an earlier run that got no clear answer, and sending it again cannot give one: the server
+ * answers a delegation it already holds with empty lists, or OpenKey no longer keeps the approval. A new approval is a
+ * new delegation, which the server answers by naming the space as hosted or left out.
  */
-function unconfirmedError(nodeOrigin: string, spaceId: string, message: string, next = ""): CLIError {
-  const name = spaceId.slice(spaceId.lastIndexOf(":") + 1);
-  return new CLIError("SPACE_HOST_UNCONFIRMED", message, ExitCode.ERROR, {
-    hint: [
-      "To check, point the space's storage settings at that server and read from the space:",
-      `  ${CLI_NAME} registry publish ${name} --server ${nodeOrigin}`,
-      `  ${CLI_NAME} kv list --space ${name}`,
-      `Your sign-in must cover the space. If the read says the space is not hosted, the server does not host it.${next}`,
-    ].join("\n"),
-  });
+function unconfirmedError(nodeOrigin: string): CLIError {
+  return new CLIError(
+    "SPACE_HOST_UNCONFIRMED",
+    `Could not confirm whether the storage server at ${nodeOrigin} hosts the space. ` +
+      "Run the same command again: it makes a new approval link, and once the owner approves it, the server gives a definite answer.",
+    ExitCode.ERROR,
+  );
 }
 
 /** The server's answer to the delegation: the spaces it now hosts, and the ones it left out. */
@@ -318,7 +314,7 @@ async function submitToServer(
 ): Promise<{ activated: string[]; skipped: string[]; /** Both lists are there and empty. */ empty: boolean }> {
   const noAnswer = () => serverError(
     "SERVER_UNAVAILABLE",
-    `The owner approved, but the storage server at ${nodeOrigin} did not answer. Run the same command again to retry; no new approval is needed while the approval is still valid.`,
+    `The owner approved, but the storage server at ${nodeOrigin} did not answer. Run the same command again to retry.`,
     ExitCode.NETWORK_ERROR,
   );
   let response: Response;
@@ -341,7 +337,7 @@ async function submitToServer(
       `The storage server at ${nodeOrigin} did not accept the host delegation (HTTP ${response.status}${detail ? `: ${detail}` : ""}). ` +
         (refused
           ? "Run the same command again to ask for a new approval."
-          : "Run the same command again to retry; no new approval is needed while the approval is still valid."),
+          : "Run the same command again to retry."),
     );
   }
   // A reply that breaks off is a lost reply: the server may have taken the delegation.
@@ -390,7 +386,7 @@ export async function hostSpaceWithOpenKey(input: HostSpaceWithOpenKeyInput): Pr
   const live = reusable !== null &&
     (Date.parse(reusable.requestExpiresAt) + CLOCK_SKEW_GRACE_MS > now() ||
       (reusable.resultExpiresAt !== undefined && Date.parse(reusable.resultExpiresAt) > now()) ||
-      // While its saved copy is kept, an approval already sent to the server is not replaced by a new request.
+      // An approval already sent to the server may have been taken, so the run says so before a new request is made.
       reusable.submittedAt !== undefined);
 
   const clearPending = () => updatePending(input.profileName, now(), (entries) => { delete entries[requestInputKey]; });
@@ -517,27 +513,19 @@ export async function hostSpaceWithOpenKey(input: HostSpaceWithOpenKeyInput): Pr
   } catch (error) {
     if (declined) throw await declinedError();
     if (isApprovalClientError(error)) {
+      if (error.code === "network" || error.code === "unavailable") {
+        throw new CLIError("NETWORK_ERROR", error.message, ExitCode.NETWORK_ERROR);
+      }
+      // OpenKey will not give this answer to this request, so keeping it would only repeat the same error.
+      await clearPending();
+      if (entry.submittedAt !== undefined) throw unconfirmedError(input.nodeOrigin);
       if (error.code === "request_expired" || error.code === "result_expired" || error.code === "acknowledged" || error.code === "not_found") {
-        await clearPending();
-        if (entry.submittedAt !== undefined) {
-          throw unconfirmedError(
-            input.nodeOrigin,
-            input.spaceId,
-            `This approval was already sent to the storage server at ${input.nodeOrigin}, but its reply never arrived, and OpenKey no longer keeps the approval to send it again. The server may already host the space.`,
-            " In that case, run the same command again to ask for a new approval.",
-          );
-        }
         throw new CLIError(
           "APPROVAL_EXPIRED",
           "This OpenKey approval link expired before it was used. Run the same command again to create a new link.",
           ExitCode.AUTH_REQUIRED,
         );
       }
-      if (error.code === "network" || error.code === "unavailable") {
-        throw new CLIError("NETWORK_ERROR", error.message, ExitCode.NETWORK_ERROR);
-      }
-      // OpenKey will not give this answer to this request, so keeping it would only repeat the same error.
-      await clearPending();
       throw new CLIError(
         "APPROVAL_INVALID",
         `${error.message} Nothing was sent to the storage server. Run the same command again to create a new approval link.`,
@@ -596,13 +584,9 @@ export async function hostSpaceWithOpenKey(input: HostSpaceWithOpenKeyInput): Pr
   const submitted = await submitToServer(destination, headers, baseFetch, clearPending);
   const names = (spaces: readonly string[]) => spaces.some((space) => normalizeSpaceId(space) === normalizeSpaceId(input.spaceId));
   if (sentBefore && submitted.empty) {
-    // What a server answers for a delegation it already holds. It says nothing about hosting. The saved approval stays,
-    // so a re-run asks the server again and not the owner.
-    throw unconfirmedError(
-      input.nodeOrigin,
-      input.spaceId,
-      `The storage server at ${destination} already had this approval from an earlier run, so no new approval is needed. It most likely hosts the space, but its reply does not say so.`,
-    );
+    // What a server answers for a delegation it already holds. It says nothing about hosting.
+    await clearPending();
+    throw unconfirmedError(destination);
   }
   if (!names(submitted.activated)) {
     // The server has answered, so the same approval would get the same answer: a re-run asks for a new one.

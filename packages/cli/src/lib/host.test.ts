@@ -118,7 +118,7 @@ describe("unhostedSpaceError", () => {
       expect(out!.metadata?.hint).toBe([
         "OpenKey may still be setting up your space. Wait a minute and retry; approving again in OpenKey re-runs the setup.",
         "Or host it yourself and approve it in OpenKey:",
-        "  tc space host default",
+        "  tc --profile cli-test space host default",
         "Add --server <url> to host it on a different storage server.",
       ].join("\n"));
     });
@@ -201,7 +201,7 @@ describe("unhostedSpaceError", () => {
     const hint = out!.metadata?.hint as string;
     expect(hint).toStartWith("OpenKey may still be setting up your space. Wait a minute and retry");
     expect(hint).toContain("approve it in OpenKey");
-    expect(hint).toContain("  tc space host applications\n");
+    expect(hint).toContain("  tc --profile cli-test space host applications\n");
     expect(hint).toContain("--server <url>");
     expect(hint).not.toContain("host-request");
   });

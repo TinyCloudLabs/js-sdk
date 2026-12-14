@@ -489,7 +489,7 @@ describe("tinycloud space host on an OpenKey owner profile", () => {
     const { harness, answered, run } = await owner("ok-server");
     harness.server.down = true;
     const down = await expectCliError(answered(), "SERVER_UNAVAILABLE", ExitCode.NETWORK_ERROR);
-    expect(down.message).toContain("no new approval is needed");
+    expect(down.message).toEndWith("did not answer. Run the same command again to retry.");
     harness.server.down = false;
     harness.server.status = 503;
     await expectCliError(run(), "SPACE_HOST_FAILED", ExitCode.ERROR);
@@ -501,38 +501,45 @@ describe("tinycloud space host on an OpenKey owner profile", () => {
   });
 
   const MINUTE = 60_000;
+  const UNCONFIRMED = `Could not confirm whether the storage server at ${NODE_ORIGIN} hosts the space. ` +
+    "Run the same command again: it makes a new approval link, and once the owner approves it, the server gives a definite answer.";
 
   test.each<["connection" | "reply" | number]>([["connection"], ["reply"], [502]])(
-    "a server that took the delegation but whose answer was lost (%s): the retry says so, and neither claims hosted nor asks the owner again",
+    "a server that took the delegation but whose answer was lost (%s): the retry says it could not confirm, and a new approval gets a definite answer",
     async (lose) => {
       const { harness, answered, run, spaceId } = await owner("ok-lost");
       harness.server.lose = lose;
-      const lost = await expectCliError(
+      await expectCliError(
         answered(), lose === 502 ? "SPACE_HOST_FAILED" : "SERVER_UNAVAILABLE", lose === 502 ? ExitCode.ERROR : ExitCode.NETWORK_ERROR,
       );
-      expect(lost.message).toContain("no new approval is needed");
+      expect(Object.keys(savedEntries("ok-lost"))).toHaveLength(1);
 
       harness.server.lose = undefined;
-      for (let retry = 0; retry < 2; retry++) {
-        const unconfirmed = await expectCliError(run(), "SPACE_HOST_UNCONFIRMED", ExitCode.ERROR);
-        expect(unconfirmed.message).toContain("already had this approval");
-        expect((unconfirmed.metadata as { hint: string }).hint).toContain(`registry publish photos --server ${NODE_ORIGIN}`);
-        expect(Object.keys(savedEntries("ok-lost"))).toHaveLength(1);
-      }
-      expect(harness.delegations).toHaveLength(3);
+      const unconfirmed = await expectCliError(run(), "SPACE_HOST_UNCONFIRMED", ExitCode.ERROR);
+      expect(unconfirmed.message).toBe(UNCONFIRMED);
+      expect(unconfirmed.metadata).toBeUndefined();
       expect(new Set(harness.delegations.map(({ headers }) => headers.Authorization)).size).toBe(1);
+      expect(harness.delegations).toHaveLength(2);
       expect(harness.linkCount()).toBe(1);
-      expect(harness.ackCount()).toBe(0);
+      expect(savedEntries("ok-lost")).toEqual({});
 
-      // Once OpenKey no longer keeps the approval, the run still says what is known; only the one after it asks again.
-      harness.dropResults();
-      const gone = await expectCliError(run(), "SPACE_HOST_UNCONFIRMED", ExitCode.ERROR);
-      expect(gone.message).toContain("may already host the space");
-      expect(harness.linkCount()).toBe(1);
       expect(await answered()).toEqual({ spaceId, name: "photos", hosted: true, server: NODE_ORIGIN });
       expect(harness.linkCount()).toBe(2);
+      expect(savedEntries("ok-lost")).toEqual({});
     },
   );
+
+  test("an approval that was sent without a clear answer and that OpenKey no longer keeps is also not confirmed", async () => {
+    const { harness, answered, run } = await owner("ok-gone");
+    harness.server.status = 503;
+    await expectCliError(answered(), "SPACE_HOST_FAILED", ExitCode.ERROR);
+    harness.server.status = 200;
+    harness.dropResults();
+    expect((await expectCliError(run(), "SPACE_HOST_UNCONFIRMED", ExitCode.ERROR)).message).toBe(UNCONFIRMED);
+    expect(savedEntries("ok-gone")).toEqual({});
+    expect((await answered()).hosted).toBe(true);
+    expect(harness.linkCount()).toBe(2);
+  });
 
   test("the saved request says it was sent before the server gets it, and a server that never got it still hosts on the retry", async () => {
     const { harness, answered, run } = await owner("ok-submitted");
@@ -646,7 +653,7 @@ describe("tinycloud space host on an OpenKey owner profile", () => {
       ...baseInput("ok-not-owner", harness),
       name: `tinycloud:pkh:eip155:1:${stranger.address.toLowerCase()}:photos`,
     }), "NOT_SPACE_OWNER", ExitCode.PERMISSION_DENIED);
-    expect(error.message).toContain("space host-request photos");
+    expect(error.message).toContain("--profile ok-not-owner space host-request photos");
     expect(harness.linkCount()).toBe(0);
   });
 });

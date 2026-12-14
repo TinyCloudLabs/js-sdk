@@ -234,7 +234,7 @@ export async function unhostedSpaceError(
     ? [
         `OpenKey may still be setting up your space. ${OPENKEY_SPACE_SETUP_RETRY_HINT}`,
         "Or host it yourself and approve it in OpenKey:",
-        `  ${CLI_NAME} space host ${spaceName}`,
+        `  ${CLI_NAME} --profile ${profileName} space host ${spaceName}`,
         "Add --server <url> to host it on a different storage server.",
       ].join("\n")
     : owner
