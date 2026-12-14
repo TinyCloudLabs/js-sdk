@@ -59,6 +59,27 @@ export {
   type EncryptToNetworkResult,
 } from "./envelope";
 
+export { aeadEncrypt, aeadDecrypt } from "./aead";
+export {
+  sealBinaryEnvelope,
+  openBinaryEnvelope,
+  readBinaryEnvelope,
+  isBinaryEnvelope,
+  BINARY_ENVELOPE_OVERHEAD,
+  type BinaryCiphertextEnvelope,
+  type BinaryRecordContext,
+  type ScopeKey,
+} from "./binaryEnvelope";
+export {
+  ScopeKeyCache,
+  ScopeKeyError,
+  generateScopeKey,
+  type EncryptionScope,
+  type ScopeKeyCacheConfig,
+  type ScopeKeyErrorCode,
+  type ScopeRecordOptions,
+} from "./scopeKeys";
+
 export {
   generateRandomReceiverKey,
   deriveSignedReceiverKey,

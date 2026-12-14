@@ -658,6 +658,8 @@ export {
   utf8Decode as encryptionUtf8Decode,
   encryptToNetwork,
   decryptEnvelopeWithKey,
+  aeadEncrypt,
+  aeadDecrypt,
   validateEnvelope,
   generateRandomReceiverKey,
   deriveSignedReceiverKey,

@@ -495,6 +495,8 @@ export {
   utf8Decode,
   encryptToNetwork,
   decryptEnvelopeWithKey,
+  aeadEncrypt,
+  aeadDecrypt,
   validateEnvelope,
   generateRandomReceiverKey,
   deriveSignedReceiverKey,
