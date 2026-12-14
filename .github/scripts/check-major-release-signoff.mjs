@@ -26,8 +26,18 @@
 //                     a higher major than it entered unless a commit in this
 //                     pre-release cycle approves it.
 //
-// This is a soft check. It catches the mistake; it cannot tell who wrote the
-// sign-off, so agents must never write one.
+// A maintainer writes the sign-off. An agent may write it only for a major the
+// owner approved on a TinyCloud One Feed card, and then records that approval
+// in the same commit message:
+//
+//   approve-major-release: @scope/pkg [@scope/other]
+//
+//   Feed-Card: <card id>
+//   Feed-Response: <response id, a UUID>
+//
+// A message with a `Feed-Card:` trailer and no well-formed `Feed-Response:`
+// approves nothing. This is a soft check: it cannot tell who wrote a
+// sign-off or confirm the Feed response; reviewers check the recorded card.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
@@ -103,8 +113,13 @@ function parseVersion(version) {
   };
 }
 
-function signoffsIn(message) {
+const FEED_CARD = /^[ \t]*Feed-Card:[ \t]*\S+[ \t]*$/im;
+const FEED_RESPONSE = /^[ \t]*Feed-Response:[ \t]*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[ \t]*$/im;
+
+// A sign-off that names a Feed card must carry the Feed response that approved it.
+export function signoffsIn(message) {
   const names = new Set();
+  if (/^[ \t]*Feed-Card:/im.test(message) && !(FEED_CARD.test(message) && FEED_RESPONSE.test(message))) return names;
   for (const match of message.matchAll(SIGNOFF)) {
     for (const name of match[1].split(/[\s,]+/)) if (name) names.add(name);
   }
