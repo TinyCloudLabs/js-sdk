@@ -693,9 +693,10 @@ test("a refused approval names its stage and code without echoing the approval",
     : "";
   expect(authorization).not.toBe("");
   const signature = String(signed.signature);
+  // Tamper the first byte of r (not the trailing recovery byte v, where 0x1b and 0x00 both decode to recovery id 0).
   const tampered = {
     ...signed,
-    signature: `${signature.slice(0, -2)}${signature.endsWith("00") ? "11" : "00"}`,
+    signature: `0x${signature.slice(2, 4) === "00" ? "11" : "00"}${signature.slice(4)}`,
     token: `eyJ.${CANARY}.jwt`,
     note: CANARY,
   };
