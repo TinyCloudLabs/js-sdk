@@ -20227,16 +20227,16 @@ async function openSession(grant, key, agentId, host, factory, now) {
   if (actual === void 0 || expected2 === void 0 || actual !== expected2)
     throw scopeError();
   const getRawSpaces = node.getVerifiedSessionSpaces ?? rawRecapSpaces.get(node);
-  if (getRawSpaces) {
-    let spaces;
-    try {
-      spaces = getRawSpaces.call(node, grant.siwe);
-    } catch {
-      throw scopeError();
-    }
-    if (!Array.isArray(spaces) || !spaces.length || !spaces.every((s) => sameSpace(s, grant.spaceId)))
-      throw scopeError();
+  if (!getRawSpaces)
+    throw scopeError();
+  let spaces;
+  try {
+    spaces = getRawSpaces.call(node, grant.siwe);
+  } catch {
+    throw scopeError();
   }
+  if (!Array.isArray(spaces) || !spaces.length || !spaces.every((s) => sameSpace(s, grant.spaceId)))
+    throw scopeError();
   const ownerDid = `did:pkh:eip155:${grant.chainId}:${grant.address}`;
   return { node, installed: { ...grant, expiresAt: expiresAt.toISOString(), ownerDid, agentId, sessionDid: key.did } };
 }

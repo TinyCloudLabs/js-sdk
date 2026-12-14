@@ -47,6 +47,7 @@ function harness(overrides = {}) {
       host,
       credentialHolderDid: '',
       async restoreSession(s) { state.restored.push(s); this.credentialHolderDid = state.holder ?? s.verificationMethod.split('#')[0]; },
+      getVerifiedSessionSpaces: () => state.spaces ?? [SPACE],
       getVerifiedSessionCapabilities: () => state.caps ?? grantLib.agentPermissions(agentId).map((p) => ({ ...p, space: SPACE })),
       kvForSpace: (space) => ({ space, get: async () => ({ok:false,error:{code:"KV_NOT_FOUND"}}) }),
     }),
@@ -82,6 +83,16 @@ for (const variant of ['checksum', 'lower', 'extra', 'split', 'constrained']) {
     await checkEnrollment(grantLib, variant);
   });
 }
+
+test('an injected session must supply its verified spaces alongside its permissions', async () => {
+  const agentId = randomDid(), key = grantLib.newSessionKey();
+  const grant = { spaceId: SPACE, address: OWNER, chainId: 1, siwe: `Expiration Time: ${new Date(T0 + DAY).toISOString()}` };
+  const factory = async () => ({
+    async restoreSession() {}, credentialHolderDid: key.did,
+    getVerifiedSessionCapabilities: () => grantLib.agentPermissions(agentId).map(p => ({ ...p, space: SPACE })),
+  });
+  await assert.rejects(grantLib.openSession(grant, key, agentId, 'https://courier.test', factory, T0), { code: 'grant-scope' });
+});
 
 test('permission comparison accepts grouped or split actions and refuses malformed scope', async () => {
   const agentId = randomDid(), key = grantLib.newSessionKey();
@@ -329,6 +340,7 @@ test('watch stops with a typed event when the grant runs out', async (t) => {
     now: () => orig + ticks * DAY, sleep: async () => { ticks++; },
     kvTransport: () => ({ read: async () => undefined, list: async () => [], create: async () => {} }),
     nodeFactory: async () => ({ credentialHolderDid: '', async restoreSession(s) { this.credentialHolderDid = s.verificationMethod.split('#')[0]; },
+      getVerifiedSessionSpaces: () => [SPACE],
       getVerifiedSessionCapabilities: () => grantLib.agentPermissions(h.agentId).map((p) => ({ ...p, space: SPACE })), kvForSpace: () => ({}) }),
     agentWorkspace: async () => ({ id: h.agentId, invitation: () => '', snapshot: () => ({ me: h.agentId, members: [], channels: [], messages: [], connected: true, pending: 0 }),
       refresh: async () => {}, send: async () => {}, takeWakes: async () => [], close: () => {} }),
@@ -463,6 +475,7 @@ test('N4: EIP-55 checksum vs lowercase space ids are the same owner through enro
     const key = h.keyOf();
     // The node reports verified capabilities with yet another spelling of the same address.
     h.state.caps = grantLib.agentPermissions(h.agentId).map((p) => ({ ...p, space: space(capAddr) }));
+    h.state.spaces = [space(capAddr)];
     h.state.stdin = JSON.stringify({ ...h.grantFor(key), address, spaceId: space(spaceAddr) });
     const enrolled = await h.run('connect', '--grant', '-');
     assert.equal(enrolled.code, 0, enrolled.err.join());
@@ -552,6 +565,7 @@ test('connect publishes the exact invitation for Courier discovery, idempotently
     kvTransport: transportLib.kvTransport,
     nodeFactory: async () => ({
       credentialHolderDid: '', async restoreSession(s) { this.credentialHolderDid = s.verificationMethod.split('#')[0]; },
+      getVerifiedSessionSpaces: () => [SPACE],
       getVerifiedSessionCapabilities: () => grantLib.agentPermissions(agentId).map((p) => ({ ...p, space: SPACE })),
       kvForSpace: (space) => { assert.equal(space, SPACE); return kv; },
     }),

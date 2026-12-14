@@ -277,15 +277,14 @@ export async function openSession(grant: GrantPayload, key: SessionKey, agentId:
 
   // Projected permissions describe actions. The signed full space IDs bind every action to this account.
   const getRawSpaces = node.getVerifiedSessionSpaces ?? rawRecapSpaces.get(node);
-  if (getRawSpaces) {
-    let spaces: string[];
-    try {
-      spaces = getRawSpaces.call(node, grant.siwe);
-    } catch {
-      throw scopeError();
-    }
-    if (!Array.isArray(spaces) || !spaces.length || !spaces.every((s) => sameSpace(s, grant.spaceId))) throw scopeError();
+  if (!getRawSpaces) throw scopeError();
+  let spaces: string[];
+  try {
+    spaces = getRawSpaces.call(node, grant.siwe);
+  } catch {
+    throw scopeError();
   }
+  if (!Array.isArray(spaces) || !spaces.length || !spaces.every((s) => sameSpace(s, grant.spaceId))) throw scopeError();
   const ownerDid = `did:pkh:eip155:${grant.chainId}:${grant.address}`;
   return { node, installed: { ...grant, expiresAt: expiresAt.toISOString(), ownerDid, agentId, sessionDid: key.did } };
 }
