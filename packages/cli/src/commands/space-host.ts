@@ -28,6 +28,9 @@ Examples:
   ${CLI_NAME} space host photos --server https://node.example.com --timeout 60s
 `;
 
+/** The space names an OpenKey approval request can carry. */
+const OPENKEY_SPACE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
 export interface HostSpaceCommandInput {
   readonly globalOpts: Record<string, unknown>;
   readonly name: string;
@@ -51,7 +54,6 @@ export interface HostSpaceCommandResult {
   readonly name: string;
   readonly hosted: true;
   readonly server?: string;
-  readonly newlyHosted?: boolean;
 }
 
 async function hostWithLocalKey(context: CLIContext, name: string): Promise<string> {
@@ -107,7 +109,7 @@ export async function hostSpaceCommand(input: HostSpaceCommandInput): Promise<Ho
   // No session is needed: the owner signs in OpenKey, and only the profile's account address is read here.
   const peek = await ProfileManager.resolveContext(globalOpts, { storedSession: "unused" });
   return ProfileManager.withLock(peek.profile, async () => {
-    const { parsePkhDid, pkhDid } = await import("@tinycloud/sdk-core");
+    const { makePkhSpaceId, parsePkhDid, pkhDid } = await import("@tinycloud/sdk-core");
     const owner = profile.ownerDid ? parsePkhDid(profile.ownerDid) : profile.address ? parsePkhDid(pkhDid(profile.address, profile.chainId)) : null;
     if (!owner) {
       throw new CLIError(
@@ -117,16 +119,26 @@ export async function hostSpaceCommand(input: HostSpaceCommandInput): Promise<Ho
       );
     }
     const ownerDid = pkhDid(owner.address, owner.chainId);
-    const spaceId = await resolveHostSpace(input.name, peek.profile);
-    const spaceOwner = ownerDidFromSpaceUri(spaceId);
+    const requestedSpace = await resolveHostSpace(input.name, peek.profile);
+    const spaceOwner = ownerDidFromSpaceUri(requestedSpace);
     if (!spaceOwner || spaceOwner.toLowerCase() !== ownerDid.toLowerCase()) {
       throw new CLIError(
         "NOT_SPACE_OWNER",
-        `Only the owner of ${spaceId} can host it, and this profile signs in as ${ownerDid}. ` +
-          `To ask the owner, run: ${CLI_NAME} space host-request ${spaceNameFromUri(spaceId)} --emit ./host-request.json`,
+        `Only the owner of ${requestedSpace} can host it, and this profile signs in as ${ownerDid}. ` +
+          `To ask the owner, run: ${CLI_NAME} space host-request ${spaceNameFromUri(requestedSpace)} --emit ./host-request.json`,
         ExitCode.PERMISSION_DENIED,
       );
     }
+    const name = spaceNameFromUri(requestedSpace);
+    if (!OPENKEY_SPACE_NAME.test(name)) {
+      throw new CLIError(
+        "INVALID_SPACE",
+        "OpenKey can host spaces whose name starts with a letter or a digit and has at most 64 letters, digits, \".\", \"_\" or \"-\".",
+        ExitCode.USAGE_ERROR,
+      );
+    }
+    // The spelling the SDK signs with a local key (EIP-55 address), so the server key and the message name the same space.
+    const spaceId = makePkhSpaceId(owner.address, owner.chainId, name);
     const nodeOrigin = explicitServer ?? await serverOrigin(peek.host);
     const nowClock = input.now ?? Date.now;
     const approvalWait: ApprovalWait | undefined = timeoutMs === undefined
@@ -154,10 +166,9 @@ export async function hostSpaceCommand(input: HostSpaceCommandInput): Promise<Ho
     });
     return {
       spaceId: result.spaceId,
-      name: spaceNameFromUri(result.spaceId),
+      name,
       hosted: true,
       server: result.server,
-      newlyHosted: result.newlyHosted,
     };
   });
 }

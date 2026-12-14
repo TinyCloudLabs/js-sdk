@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { profilePath } from "@tinycloud/operations/state";
 import {
   ackApprovalResult,
-  checkApprovalResultBinding,
+  buildSpaceHostApprovalSpec,
+  checkSpaceHostResultBinding,
   collectApprovalResult,
   createApprovalRequest,
   generateRelayKey,
@@ -30,13 +31,13 @@ import { resolveOpenKeyRegistryEndpoints } from "./registry-publish-approval.js"
  * The CLI asks the storage server for the key it uses for this space, then asks the owner, through an
  * OpenKey approval link, to sign the same host delegation `TinyCloudNode.hostOwnedSpace` signs with a
  * local key: one `tinycloud.space/host` permission on `<space>/space`, addressed to that server key.
- * The signed delegation comes back encrypted to this computer, which hands it to the server.
+ * The link carries a typed `space-host` request (the space, the server address, the server key) and OpenKey
+ * writes the message itself. One temporary key makes the request and collects the answer. The signed
+ * delegation comes back encrypted to this computer, which hands it to the server.
  */
 
 const PENDING_FILE = "space-host-pending.json";
 const SPACE_HOST_ABILITY = "tinycloud.space/host";
-/** How long the approved host delegation stays usable for handing to the server. */
-const HOST_GRANT_LIFETIME_SECONDS = 86_400;
 const CLOCK_SKEW_GRACE_MS = 60_000;
 const NODE_REQUEST_TIMEOUT_MS = 15_000;
 
@@ -93,8 +94,6 @@ export interface HostSpaceWithOpenKeyResult {
   readonly spaceId: string;
   readonly server: string;
   readonly hosted: true;
-  /** False when the server already had this delegation (an earlier run or OpenKey handed it over). */
-  readonly newlyHosted: boolean;
 }
 
 function pendingFilePath(profileName: string): string {
@@ -122,6 +121,8 @@ async function readPendingFile(profileName: string, now: number): Promise<Record
   const entries: Record<string, PendingSpaceHostRequest> = {};
   for (const [key, entry] of Object.entries(raw.entries)) {
     if (!entry || entry.version !== 1 || typeof entry.requestId !== "string" || typeof entry.bodyCid !== "string") continue;
+    // Only typed space-host requests can be resumed; any other saved request cannot be collected.
+    if (entry.request?.context?.kind !== "space-host") continue;
     // Requests that ended a while ago are dropped the next time the file is read.
     if (entryLiveUntil(entry) + CLOCK_SKEW_GRACE_MS * 11 <= now) continue;
     entries[key] = entry;
@@ -180,7 +181,7 @@ export async function fetchServerSpaceKey(
   nodeOrigin: string,
   spaceId: string,
   fetchFn: typeof globalThis.fetch,
-): Promise<{ readonly did: string; readonly publicJwk: OpenKeyApprovalRequestV1["targetPublicJwk"] }> {
+): Promise<string> {
   let response: Response;
   try {
     response = await fetchFn(`${nodeOrigin}/peer/generate/${encodeURIComponent(spaceId)}`, {
@@ -202,14 +203,13 @@ export async function fetchServerSpaceKey(
     );
   }
   const did = (await response.text().catch(() => "")).trim();
-  const publicKey = linkIssuerPublicKey(did);
-  if (!publicKey) {
+  if (!linkIssuerPublicKey(did)) {
     throw serverError(
       "SERVER_IDENTITY_INVALID",
       `This doesn't look like a TinyCloud storage server: ${nodeOrigin} answered with an unexpected key. Check the --server address.`,
     );
   }
-  return { did, publicJwk: { kty: "OKP", crv: "Ed25519", x: Buffer.from(publicKey).toString("base64url") } };
+  return did;
 }
 
 function showApprovalLink(input: HostSpaceWithOpenKeyInput, entry: PendingSpaceHostRequest, isNew: boolean): void {
@@ -227,7 +227,11 @@ function showApprovalLink(input: HostSpaceWithOpenKeyInput, entry: PendingSpaceH
 }
 
 function invalidResult(message: string): CLIError {
-  return new CLIError("APPROVAL_INVALID", `${message} Nothing was sent to the storage server.`, ExitCode.AUTH_REQUIRED);
+  return new CLIError(
+    "APPROVAL_INVALID",
+    `${message} Nothing was sent to the storage server. Run the same command again to create a new approval link.`,
+    ExitCode.AUTH_REQUIRED,
+  );
 }
 
 /**
@@ -235,13 +239,10 @@ function invalidResult(message: string): CLIError {
  * addressed to this server's key for this space, and granting nothing but hosting this one space.
  */
 async function checkHostDelegation(
-  delegation: Record<string, unknown>,
-  expected: { spaceId: string; ownerAddress: string; chainId: number; nodeDid: string },
-): Promise<{ siwe: string; signature: string }> {
+  delegation: { readonly siwe: string; readonly signature: string },
+  expected: { spaceId: string; ownerAddress: string; chainId: number; nodeDid: string; now: number },
+): Promise<void> {
   const { siwe, signature } = delegation;
-  if (typeof siwe !== "string" || siwe.length === 0 || typeof signature !== "string" || signature.length === 0) {
-    throw invalidResult("OpenKey's answer did not include a signed host delegation.");
-  }
   const [{ SiweMessage, verifyEip191MessageSignature }, { NodeWasmBindings }] = await Promise.all([
     import("@tinycloud/sdk-core"),
     import("@tinycloud/node-sdk"),
@@ -255,9 +256,11 @@ async function checkHostDelegation(
   if (message.address.toLowerCase() !== expected.ownerAddress.toLowerCase() || Number(message.chainId) !== expected.chainId) {
     throw invalidResult("OpenKey returned a host delegation signed for a different account.");
   }
-  const audience = message.uri.split("#")[0];
-  if (audience !== expected.nodeDid) {
+  if (message.uri !== expected.nodeDid) {
     throw invalidResult("OpenKey returned a host delegation for a different storage server.");
+  }
+  if (!message.expirationTime || !(Date.parse(message.expirationTime) > expected.now)) {
+    throw invalidResult("OpenKey returned a host delegation that has no end date or has already ended.");
   }
   let entries: unknown;
   try {
@@ -280,14 +283,16 @@ async function checkHostDelegation(
   if (!(await verifyEip191MessageSignature(siwe, signature, expected.ownerAddress))) {
     throw invalidResult("OpenKey returned a host delegation whose signature does not match the account.");
   }
-  return { siwe, signature };
 }
 
+/** The server's answer to the delegation: the spaces it now hosts, and the ones it left out. */
 async function submitToServer(
   nodeOrigin: string,
   headers: Record<string, string>,
   fetchFn: typeof globalThis.fetch,
-): Promise<{ status: number; activated: string[]; skipped: string[] }> {
+  /** Called before the error when the server refused this delegation, so sending it again would not help. */
+  onRefused: () => Promise<void>,
+): Promise<{ activated: string[]; skipped: string[] }> {
   let response: Response;
   try {
     response = await fetchFn(`${nodeOrigin}/delegate`, {
@@ -305,14 +310,19 @@ async function submitToServer(
   }
   if (!response.ok) {
     const detail = (await response.text().catch(() => "")).slice(0, 300).trim();
+    const refused = response.status < 500 && response.status !== 408 && response.status !== 429;
+    if (refused) await onRefused();
     throw serverError(
       "SPACE_HOST_FAILED",
-      `The storage server at ${nodeOrigin} did not accept the host delegation (HTTP ${response.status}${detail ? `: ${detail}` : ""}).`,
+      `The storage server at ${nodeOrigin} did not accept the host delegation (HTTP ${response.status}${detail ? `: ${detail}` : ""}). ` +
+        (refused
+          ? "Run the same command again to ask for a new approval."
+          : "Run the same command again to retry; no new approval is needed while the approval is still valid."),
     );
   }
   const body = await response.json().catch(() => ({})) as { activated?: unknown; skipped?: unknown };
   const list = (value: unknown) => Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
-  return { status: response.status, activated: list(body.activated), skipped: list(body.skipped) };
+  return { activated: list(body.activated), skipped: list(body.skipped) };
 }
 
 /**
@@ -325,12 +335,12 @@ export async function hostSpaceWithOpenKey(input: HostSpaceWithOpenKeyInput): Pr
   const baseFetch = input.fetch ?? globalThis.fetch;
   const { openkeyOrigin, apiOrigin, linkApiOrigin } = resolveOpenKeyRegistryEndpoints(input);
 
-  const server = await fetchServerSpaceKey(input.nodeOrigin, input.spaceId, baseFetch);
+  const nodeDid = await fetchServerSpaceKey(input.nodeOrigin, input.spaceId, baseFetch);
   const requestInputKey = spaceHostRequestInputKey({
     ownerDid: input.ownerDid,
     spaceId: input.spaceId,
     nodeOrigin: input.nodeOrigin,
-    nodeDid: server.did,
+    nodeDid,
   });
 
   const existing = await readPendingSpaceHost(input.profileName, requestInputKey, now());
@@ -351,18 +361,12 @@ export async function hostSpaceWithOpenKey(input: HostSpaceWithOpenKeyInput): Pr
     const signingKey = generateEphemeralEd25519Jwk();
     const signer = signerFromJwk(signingKey);
     const relay = generateRelayKey();
-    const spaceName = input.spaceId.slice(input.spaceId.lastIndexOf(":") + 1);
     const request: OpenKeyApprovalRequestV1 = {
-      issuer: signer.did,
-      requesterDid: signer.did,
-      requestVersion: 1,
-      targetDid: server.did,
-      targetPublicJwk: server.publicJwk,
-      nodeOrigin: input.nodeOrigin,
-      permissions: [{ service: "tinycloud.space", space: input.spaceId, path: "", actions: [SPACE_HOST_ABILITY] }],
-      reason: `Host your space "${spaceName}" on the storage server ${input.nodeOrigin}.`,
-      grantLifetimeSeconds: HOST_GRANT_LIFETIME_SECONDS,
-      suggestedLifetimeSeconds: HOST_GRANT_LIFETIME_SECONDS,
+      ...buildSpaceHostApprovalSpec({
+        requesterDid: signer.did,
+        requesterPublicJwk: { kty: signingKey.kty, crv: signingKey.crv, x: signingKey.x },
+        payload: { spaceId: input.spaceId, nodeOrigin: input.nodeOrigin, nodeDid },
+      }),
       resultEncryptionPublicJwk: relay.publicJwk,
     };
     const created = await createApprovalRequest({
@@ -384,7 +388,7 @@ export async function hostSpaceWithOpenKey(input: HostSpaceWithOpenKeyInput): Pr
       requestInputKey,
       spaceId: input.spaceId,
       nodeOrigin: input.nodeOrigin,
-      nodeDid: server.did,
+      nodeDid,
       request,
       requestId: created.id,
       bodyCid: created.bodyCid,
@@ -468,7 +472,13 @@ export async function hostSpaceWithOpenKey(input: HostSpaceWithOpenKeyInput): Pr
       if (error.code === "network" || error.code === "unavailable") {
         throw new CLIError("NETWORK_ERROR", error.message, ExitCode.NETWORK_ERROR);
       }
-      throw new CLIError("APPROVAL_INVALID", error.message, ExitCode.AUTH_REQUIRED);
+      // OpenKey will not give this answer to this request, so keeping it would only repeat the same error.
+      await clearPending();
+      throw new CLIError(
+        "APPROVAL_INVALID",
+        `${error.message} Nothing was sent to the storage server. Run the same command again to create a new approval link.`,
+        ExitCode.AUTH_REQUIRED,
+      );
     }
     throw error;
   }
@@ -480,42 +490,54 @@ export async function hostSpaceWithOpenKey(input: HostSpaceWithOpenKeyInput): Pr
     );
   }
 
-  let delegation: Record<string, unknown>;
+  let delegation: { readonly siwe: string; readonly signature: string };
   try {
     const opened = await openRelayResult(collected.relay, entry.requestId, entry.relayPrivateKey);
-    const checked = checkApprovalResultBinding(opened, {
+    const { siwe, signature } = checkSpaceHostResultBinding(opened, {
       requestId: entry.requestId,
       bodyCid: entry.bodyCid,
       request: entry.request,
+      ownerDid: input.ownerDid,
+    });
+    delegation = { siwe, signature };
+    await checkHostDelegation(delegation, {
+      spaceId: input.spaceId,
+      ownerAddress: input.ownerAddress,
+      chainId: input.chainId,
+      nodeDid,
       now: now(),
     });
-    if (checked.ownerDid.toLowerCase() !== input.ownerDid.toLowerCase()) {
-      throw new Error("OpenKey answered for a different account.");
-    }
-    delegation = checked.delegation;
   } catch (error) {
+    // The saved answer never changes, so a re-run needs a new link.
+    await clearPending();
     if (error instanceof CLIError) throw error;
     throw invalidResult(error instanceof Error ? error.message : "OpenKey returned an invalid answer.");
   }
 
-  const signed = await checkHostDelegation(delegation, {
-    spaceId: input.spaceId,
-    ownerAddress: input.ownerAddress,
-    chainId: input.chainId,
-    nodeDid: server.did,
-  });
-  const { NodeWasmBindings } = await import("@tinycloud/node-sdk");
-  const headers = new NodeWasmBindings().siweToDelegationHeaders(signed) as Record<string, string>;
-  const submitted = await submitToServer(input.nodeOrigin, headers, baseFetch);
-  const hostedNow = submitted.activated.some((space) => normalizeSpaceId(space) === normalizeSpaceId(input.spaceId));
-  if (submitted.skipped.some((space) => normalizeSpaceId(space) === normalizeSpaceId(input.spaceId))) {
+  const [{ NodeWasmBindings }, { endToEndNodeHost }, { isVaultResourceUri }] = await Promise.all([
+    import("@tinycloud/node-sdk"),
+    import("@tinycloud/sdk-core"),
+    import("@tinycloud/sdk-services"),
+  ]);
+  const headers = new NodeWasmBindings().siweToDelegationHeaders(delegation) as Record<string, string>;
+  // The same destination as hosting with a local key (`NodeUserAuthorization.hostSpace`): the secrets space goes only
+  // to the end-to-end origin, with no fallback. A server that is not a TinyCloud production node has one origin.
+  const destination = isVaultResourceUri(input.spaceId) ? endToEndNodeHost(input.nodeOrigin) : input.nodeOrigin;
+  const submitted = await submitToServer(destination, headers, baseFetch, clearPending);
+  const names = (spaces: readonly string[]) => spaces.some((space) => normalizeSpaceId(space) === normalizeSpaceId(input.spaceId));
+  if (!names(submitted.activated)) {
+    // The server has answered, so the same approval would get the same answer: a re-run asks for a new one.
+    await clearPending();
     throw serverError(
       "SPACE_HOST_FAILED",
-      `The storage server at ${input.nodeOrigin} accepted the delegation but did not host the space.`,
+      names(submitted.skipped)
+        ? `The storage server at ${destination} accepted the delegation but did not host the space.`
+        : `The storage server at ${destination} accepted the delegation but did not confirm that it hosts the space. ` +
+          "Run the same command again to ask for a new approval and a clear answer.",
     );
   }
 
   await clearPending();
   await ackApprovalResult(requesterState, collected.resultRef, entry.ackId, { fetch: baseFetch }).catch(() => {});
-  return { spaceId: input.spaceId, server: input.nodeOrigin, hosted: true, newlyHosted: hostedNow };
+  return { spaceId: input.spaceId, server: input.nodeOrigin, hosted: true };
 }

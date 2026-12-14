@@ -74,7 +74,26 @@ const registryPublishContext = z.object({
   version: z.literal(1),
   payload: registryPublishPayload,
 }).strict();
-const approvalContext = z.discriminatedUnion("kind", [invitationContext, registryPublishContext]);
+const spaceHostPayload = z.object({
+  /** The space to host, `tinycloud:pkh:eip155:<chainId>:<address>:<name>`, the address in EIP-55 form. */
+  spaceId: z.string().regex(/^tinycloud:pkh:eip155:[1-9]\d{0,15}:0x[0-9a-fA-F]{40}:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/),
+  /** The storage server's origin; always the request's `nodeOrigin`. */
+  nodeOrigin: origin,
+  /** The storage server's key for this space (`GET /peer/generate/<space>`). */
+  nodeDid: z.string().refine((value) => {
+    const key = linkIssuerPublicKey(value);
+    return key !== null && ed25519KeyProblem(key) === null;
+  }),
+}).strict();
+/**
+ * A request to host ONE of the owner's spaces on ONE storage server (TC-4651). It carries no delegated permissions:
+ * OpenKey builds the host message from these three values, the owner reviews that message, and the result is the
+ * owner's signature over it.
+ */
+const spaceHostContext = z.object({
+  kind: z.literal("space-host"), version: z.literal(1), payload: spaceHostPayload,
+}).strict();
+const approvalContext = z.discriminatedUnion("kind", [invitationContext, registryPublishContext, spaceHostContext]);
 const requestSchema = z.object({
   issuer: z.string(), requestVersion: z.literal(1), targetDid: z.string(),
   requesterDid: z.string().optional(),
@@ -91,15 +110,21 @@ const requestSchema = z.object({
    */
   suggestedLifetimeSeconds: z.number().int().positive().optional(),
 }).strict().refine((request) => request.suggestedLifetimeSeconds === undefined || request.suggestedLifetimeSeconds <= request.grantLifetimeSeconds)
-  .refine((request) => request.context === undefined ? request.permissions.length > 0 : request.permissions.length === 0);
+  .refine((request) => request.context === undefined ? request.permissions.length > 0 : request.permissions.length === 0)
+  // One temporary key makes a space-host request and collects its answer, and the request has no words of its own.
+  .refine((request) => request.context?.kind !== "space-host" || (request.context.payload.nodeOrigin === request.nodeOrigin &&
+    request.requesterDid === undefined && request.reason === undefined && request.suggestedLifetimeSeconds === undefined));
 
 export type OpenKeyApprovalRequestV1 = z.infer<typeof requestSchema>;
 export type ShareInvitationApprovalContext = z.infer<typeof invitationContext>;
 export type RegistryPublishApprovalPayload = z.infer<typeof registryPublishPayload>;
 export type RegistryPublishApprovalContext = z.infer<typeof registryPublishContext>;
+export type SpaceHostApprovalPayload = z.infer<typeof spaceHostPayload>;
+export type SpaceHostApprovalContext = z.infer<typeof spaceHostContext>;
 
 const DAY_SECONDS = 86_400;
 const DEFAULT_REGISTRY_PUBLISH_LIFETIME_SECONDS = 600;
+const SPACE_HOST_REQUEST_LIFETIME_SECONDS = 600;
 
 /**
  * The intent request for ONE v2 location-registry publication: no delegated permissions.
@@ -139,6 +164,29 @@ export function buildRegistryPublishApprovalSpec(input: {
       version: 1,
       payload: parsedPayload.data,
     },
+  };
+}
+
+/**
+ * The intent request for hosting ONE space on ONE storage server: no delegated permissions. The requester's own
+ * temporary key is both the issuer and the target, so the same key asks for the approval and collects the answer.
+ */
+export function buildSpaceHostApprovalSpec(input: {
+  readonly requesterDid: string;
+  readonly requesterPublicJwk: OpenKeyApprovalRequestV1["targetPublicJwk"];
+  readonly payload: SpaceHostApprovalPayload;
+}): Omit<OpenKeyApprovalRequestV1, "resultEncryptionPublicJwk"> {
+  const payload = spaceHostPayload.safeParse(input.payload);
+  if (!payload.success) throw new LinkError("body_validation_failed", "invalid space host payload");
+  return {
+    issuer: input.requesterDid,
+    requestVersion: 1,
+    targetDid: input.requesterDid,
+    targetPublicJwk: input.requesterPublicJwk,
+    nodeOrigin: payload.data.nodeOrigin,
+    permissions: [],
+    grantLifetimeSeconds: SPACE_HOST_REQUEST_LIFETIME_SECONDS,
+    context: { kind: "space-host", version: 1, payload: payload.data },
   };
 }
 
