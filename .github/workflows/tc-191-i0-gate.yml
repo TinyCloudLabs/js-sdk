@@ -106,12 +106,13 @@ jobs:
       - name: Build the packed CLI artifact
         run: |
           bun run --cwd packages/courier build
+          bun run --cwd packages/courier-channels build
           bun run --cwd packages/cli build
 
       - name: Archive shared build outputs
         run: |
           tar -czf "$RUNNER_TEMP/i0-build.tar.gz" \
-            packages/{bootstrap,sdk-services,share-envelope,share-sdk,sdk-core,node-sdk,replica,web-sdk,operations,courier,cli}/dist \
+            packages/{bootstrap,sdk-services,share-envelope,share-sdk,sdk-core,node-sdk,replica,web-sdk,operations,courier,courier-channels,cli}/dist \
             packages/sdk-rs/{node-sdk-wasm,web-sdk-wasm,packages/node/dist,packages/node/src/wasm,packages/web/dist}
 
       - uses: actions/upload-artifact@v4

@@ -217,6 +217,15 @@ async function prepareIsolatedBuildTree(
   const sourceNodeModules = join(sourceDirectory, "node_modules");
   if (sourceDirectory !== repositoryDirectory) {
     await linkThirdPartyDependencies(sourceNodeModules);
+    // Channels uses newer versions than the hoisted CLI dependencies. Keep
+    // its locked third-party packages local to the archived Channels build.
+    const channelsModules = "packages/courier-channels/node_modules";
+    for (const [scope, name] of [["@noble", "curves"], ["@scure", "base"]] as const) {
+      const installed = join(repositoryDirectory, channelsModules, scope, name);
+      const target = join(sourceDirectory, channelsModules, scope);
+      await mkdir(target, { recursive: true });
+      await symlink(installed, join(target, name), "dir");
+    }
     const tinycloudNodeModules = join(sourceNodeModules, "@tinycloud");
     await mkdir(tinycloudNodeModules, { recursive: true });
     const packageLinks = [
@@ -231,6 +240,7 @@ async function prepareIsolatedBuildTree(
       ["operations", join(sourceDirectory, "packages/operations")],
       ["replica", join(sourceDirectory, "packages/replica")],
       ["courier", join(sourceDirectory, "packages/courier")],
+      ["courier-channels", join(sourceDirectory, "packages/courier-channels")],
       ["cli", join(sourceDirectory, "packages/cli")],
     ] as const;
     for (const [name, packageDirectory] of packageLinks) {
@@ -276,6 +286,7 @@ async function buildPackedGraph(sourceDirectory: string): Promise<void> {
     ],
     ["replica", ["dist/index.js"]],
     ["courier", ["dist/index.js"]],
+    ["courier-channels", ["dist/agent.js", "dist/agent.d.ts"]],
     ["cli", ["dist/index.js", "dist/index.d.ts"]],
   ] as const;
   for (const [name, files] of requiredOutputs) {

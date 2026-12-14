@@ -1,0 +1,34 @@
+{
+  "dependencies": {
+    "@noble/curves": "2.4.0",
+    "@scure/base": "2.0.0",
+    "ts-mls": "2.0.0"
+  },
+  "name": "@tinycloud/courier-channels",
+  "version": "0.1.0-beta.0",
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js",
+    "./agent": "./dist/agent.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "@types/node": "22.20.8",
+    "fake-indexeddb": "6.2.9"
+  },
+  "peerDependencies": {
+    "@tinycloud/node-sdk": "3.14.0-beta.13 || ^3.26.0"
+  },
+  "peerDependenciesMeta": {
+    "@tinycloud/node-sdk": {
+      "optional": true
+    }
+  }
+}
