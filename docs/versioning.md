@@ -66,7 +66,7 @@ The `Release` job:
 
 Guards:
 
-- A pending `major` changeset releases only after an `approve-major-release:` line naming the package appears in a commit message between the commit that added the changeset and `master`'s HEAD.
+- A pending `major` changeset releases only after an `approve-major-release:` line naming the package appears in a commit message between the commit that added the changeset and `master`'s HEAD. An agent writes that line only for a major approved on a TinyCloud One Feed card, with `Feed-Card:` and `Feed-Response:` trailers in the same message (see `agent.dev.md`).
 - If the push fails, nothing is published; the run for the newer commit releases the changesets.
 - If a run pushed but did not finish publishing, dispatch the workflow with `resume: release`: it publishes exactly the missing versions from their release commit and versions nothing. Pushes refuse to run until then. A resume publishes to `latest` on a dispatch, so it checks the commit instead of trusting its subject: author and committer must be `github-actions[bot]`; the versions must be in that commit's release scope; the previous version must still be the newest stable on npm; each missing version must be strictly above npm's newest stable (`latest` never moves down); and a major bump needs the same sign-off as a normal release. Otherwise it refuses and a maintainer publishes by hand.
 - A version staged or published earlier from another commit (the Courier 0.8.0 set, 0.8.1) is a baseline: provenance and publishing look only at packages the release commit versioned, and a missing baseline stops the run instead of being published from master's source.

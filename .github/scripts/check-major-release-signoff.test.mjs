@@ -77,6 +77,28 @@ test("pr: an empty sign-off commit approves the major", (t) => {
   assert.match(result.stdout, /approved by sign-off: @x\/a/);
 });
 
+test("pr: an agent sign-off with the Feed card and response approves the major", (t) => {
+  const repo = prRepository(t);
+  repo.commit("feat", { ".changeset/big.md": changeset({ "@x/a": "major" }) });
+  const head = repo.commit(
+    "approve-major-release: @x/a\n\nFeed-Card: release-a-2026-12-14\nFeed-Response: 97fbe47d-f1c4-463e-b274-bf41a5dd7689",
+  );
+  const result = repo.check("pr", repo.base, head);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /approved by sign-off: @x\/a/);
+});
+
+test("pr: a sign-off naming a Feed card without a valid Feed response does not count", (t) => {
+  for (const trailer of ["", "\nFeed-Response: yes", "\nFeed-Response:"]) {
+    const repo = prRepository(t);
+    repo.commit("feat", { ".changeset/big.md": changeset({ "@x/a": "major" }) });
+    const head = repo.commit(`approve-major-release: @x/a\n\nFeed-Card: release-a-2026-12-14${trailer}`);
+    const result = repo.check("pr", repo.base, head);
+    assert.equal(result.status, 1, trailer);
+    assert.match(result.stderr, /No sign-off for a major release: @x\/a/);
+  }
+});
+
 test("pr: a sign-off in a commit that changes files does not count", (t) => {
   const repo = prRepository(t);
   const head = repo.commit("feat\n\napprove-major-release: @x/a", {
