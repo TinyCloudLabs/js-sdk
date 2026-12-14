@@ -23,7 +23,7 @@ import {
 } from "../debug";
 import { KVService } from "../kv/KVService";
 import { NodeIdentityMismatchError, NodeNotRespondingError, ResourceNotRoutedError } from "../resourceRouting";
-import { DataVaultService, type VaultCrypto } from "./DataVaultService";
+import { DataVaultService } from "./DataVaultService";
 import { SecretsService } from "../secrets/SecretsService";
 
 const SPACE_ID = "tinycloud:pkh:eip155:1:0xabc:secrets";
@@ -86,18 +86,6 @@ function createEncryptionCrypto(onLocalDecrypt: () => boolean): EncryptionCrypto
   };
 }
 
-function createVaultCrypto(): VaultCrypto {
-  return {
-    encrypt: (_key, plaintext) => plaintext,
-    decrypt: (_key, ciphertext) => ciphertext,
-    deriveKey: () => new Uint8Array(32),
-    x25519FromSeed: (seed) => ({ publicKey: seed, privateKey: seed }),
-    x25519Dh: (privateKey, publicKey) => xor(privateKey, publicKey),
-    randomBytes: (length) => new Uint8Array(length),
-    sha256: deterministicSha256,
-  };
-}
-
 function descriptor(): NetworkDescriptor {
   return {
     networkId: NETWORK_ID,
@@ -156,8 +144,6 @@ function createClassifiedVault(options?: {
   telemetry?: (event: string, data: unknown) => void;
   authorization?: string;
   spaceId?: string;
-  /** A master-key vault: no network encryption configured. */
-  masterKey?: boolean;
 }) {
   const spaceId = options?.spaceId ?? SPACE_ID;
   let localDecryptFails = false;
@@ -205,27 +191,12 @@ function createClassifiedVault(options?: {
   kv.initialize(context);
   const vault = new DataVaultService({
     spaceId,
-    crypto: createVaultCrypto(),
-    ...(options?.masterKey
-      ? {}
-      : {
-          encryption: {
-            networkId: NETWORK_ID,
-            service: encryption,
-            decryptCapabilityProof: { proofs: ["bafy-delegation"] },
-          },
-        }),
-    tc: {
-      kv,
-      ensurePublicSpace: async () => ({ ok: true as const, data: undefined }),
-      publicKV: kv,
-      readPublicSpace: async () => ({ ok: true as const, data: undefined }),
-      makePublicSpaceId: () => spaceId,
-      did: "did:key:z6MkPrincipal",
-      address: "0xabc",
-      chainId: 1,
-      hosts: ["https://tinycloud.test"],
+    encryption: {
+      networkId: NETWORK_ID,
+      service: encryption,
+      decryptCapabilityProof: { proofs: ["bafy-delegation"] },
     },
+    tc: { kv },
   } as any);
   vault.initialize(context);
 
@@ -682,21 +653,14 @@ describe("DataVaultService expectAad (opt-in)", () => {
     });
   });
 
-  test("a master-key vault and getShared refuse expectAad instead of skipping it", async () => {
-    const masterKey = createClassifiedVault({ masterKey: true });
-    const refused = await masterKey.vault.get(CAS_KEY, { expectAad: true });
-    expect(!refused.ok && refused.error.code).toBe("STORAGE_ERROR");
-    expect(!refused.ok && refused.error.message).toContain("expectAad is only supported by network-encrypted vaults");
-    expect(masterKey.getNetworkCalls()).toBe(0);
-
-    for (const fixture of [masterKey, createClassifiedVault()]) {
-      const shared = await fixture.vault.getShared("did:key:z6MkGrantor", CAS_KEY, {
-        expectAad: true,
-        kv: fixture.kv,
-      });
-      expect(!shared.ok && shared.error.code).toBe("STORAGE_ERROR");
-      expect(!shared.ok && shared.error.message).toContain("not supported by getShared");
-      expect(fixture.getNetworkCalls()).toBe(0);
-    }
+  test("getShared refuses expectAad instead of skipping it", async () => {
+    const fixture = createClassifiedVault();
+    const shared = await fixture.vault.getShared("did:key:z6MkGrantor", CAS_KEY, {
+      expectAad: true,
+      kv: fixture.kv,
+    });
+    expect(!shared.ok && shared.error.code).toBe("STORAGE_ERROR");
+    expect(!shared.ok && shared.error.message).toContain("not supported by getShared");
+    expect(fixture.getNetworkCalls()).toBe(0);
   });
 });

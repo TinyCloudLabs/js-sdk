@@ -1,8 +1,8 @@
 /**
  * IDataVaultService - Interface for the Data Vault (encrypted KV) service.
  *
- * Platform-agnostic interface for encrypted key-value storage with
- * client-side encryption, key management, and sharing via grants.
+ * Platform-agnostic interface for encrypted key-value storage sealed to the
+ * account's encryption network.
  */
 
 import type { IService, Result } from "../types";
@@ -12,7 +12,6 @@ import type {
   VaultPutOptions,
   VaultGetOptions,
   VaultListOptions,
-  VaultGrantOptions,
   VaultListPage,
   VaultNetworkReadResult,
   VaultResealResult,
@@ -23,15 +22,13 @@ import type {
  *
  * Provides encrypted key-value storage with:
  * - Client-side encryption (data is encrypted before leaving the device)
+ * - Envelopes sealed to the encryption network, opened by the node with the
+ *   session's delegation proof (no wallet signature or unlock step)
  * - Result type pattern (no throwing)
- * - Key management and rotation
- * - Sharing via grants (re-encrypt to recipient's public key)
+ * - Sharing through KV and `tinycloud.encryption/decrypt` delegations
  *
  * @example
  * ```typescript
- * // Unlock the vault (derives encryption keys)
- * await vault.unlock(signer);
- *
  * // Store encrypted data
  * const result = await vault.put('medical/records', { bloodType: 'O+' });
  *
@@ -40,30 +37,9 @@ import type {
  * if (entry.ok) {
  *   console.log(entry.data.value.bloodType); // 'O+'
  * }
- *
- * // Share with another user
- * await vault.grant('medical/records', recipientDID);
  * ```
  */
 export interface IDataVaultService extends IService {
-  /**
-   * Unlock the vault. Derives keys from wallet signatures.
-   * Signer is optional when cached signatures exist (browser only).
-   */
-  unlock(signer?: unknown): Promise<Result<void, VaultError>>;
-
-  /**
-   * Clear the cached vault signature.
-   * @param spaceId - Clear only this space's cache. If omitted, clears all.
-   */
-  clearCache(spaceId?: string): Promise<void>;
-
-  /** Lock the vault, clearing all key material from memory. */
-  lock(): void;
-
-  /** Whether the vault is currently unlocked. */
-  readonly isUnlocked: boolean;
-
   // =========================================================================
   // Core Operations
   // =========================================================================
@@ -166,54 +142,6 @@ export interface IDataVaultService extends IService {
   // =========================================================================
 
   /**
-   * Grant access to a vault key for another user.
-   * Re-encrypts the data key to the recipient's public key.
-   *
-   * @deprecated Use reencrypt() instead.
-   * @param key - The key to share
-   * @param recipientDID - The recipient's primary DID (did:pkh:...)
-   * @param options - Optional grant configuration
-   */
-  grant(
-    key: string,
-    recipientDID: string,
-    options?: VaultGrantOptions
-  ): Promise<Result<void, VaultError>>;
-
-  /**
-   * Re-encrypt a vault key for another user (renamed from grant).
-   * Re-encrypts the data key to the recipient's public key.
-   *
-   * @param key - The key to share
-   * @param recipientDID - The recipient's primary DID (did:pkh:...)
-   * @param options - Optional grant configuration
-   */
-  reencrypt(
-    key: string,
-    recipientDID: string,
-    options?: VaultGrantOptions
-  ): Promise<Result<void, VaultError>>;
-
-  /**
-   * Revoke a previously issued grant.
-   *
-   * @param key - The key to revoke access to
-   * @param recipientDID - The recipient whose access to revoke
-   */
-  revoke(
-    key: string,
-    recipientDID: string
-  ): Promise<Result<void, VaultError>>;
-
-  /**
-   * List DIDs that have been granted access to a key.
-   *
-   * @param key - The key to list grants for
-   * @returns Result with array of recipient DIDs
-   */
-  listGrants(key: string): Promise<Result<string[], VaultError>>;
-
-  /**
    * Retrieve and decrypt a value shared by another user.
    *
    * @param grantorDID - The DID of the user who shared the data
@@ -226,19 +154,4 @@ export interface IDataVaultService extends IService {
     key: string,
     options?: VaultGetOptions<T>
   ): Promise<Result<VaultEntry<T>, VaultError>>;
-
-  // =========================================================================
-  // Key Management
-  // =========================================================================
-
-  /** The vault's public encryption key (X25519). */
-  readonly publicKey: Uint8Array;
-
-  /**
-   * Resolve another user's public encryption key from their DID.
-   *
-   * @param did - The DID to resolve
-   * @returns Result with the public key bytes
-   */
-  resolvePublicKey(did: string): Promise<Result<Uint8Array, VaultError>>;
 }

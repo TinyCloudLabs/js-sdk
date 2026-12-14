@@ -32,46 +32,11 @@ function resolvePrivateKey(options: { privateKey?: string }): string {
   return key;
 }
 
-/**
- * Unlock the vault on a TinyCloudNode instance.
- */
-async function unlockVault(
-  node: { vault: { unlock(signer: { signMessage(message: string): Promise<string> }): Promise<any> } },
-  privateKey: string,
-): Promise<void> {
-  const { PrivateKeySigner } = await import("@tinycloud/node-sdk");
-  const signer = new PrivateKeySigner(privateKey);
-  const result = await node.vault.unlock(signer);
-  if (result && !result.ok) {
-    throw cliErrorFromService(result.error);
-  }
-}
-
 const ensureAuthenticated: typeof import("../lib/sdk.js").ensureAuthenticated = async (...args) =>
   (await import("../lib/sdk.js")).ensureAuthenticated(...args);
 
 export function registerVaultCommand(program: Command): void {
   const vault = program.command("vault").description("Encrypted vault operations");
-
-  // tc vault unlock
-  vault
-    .command("unlock")
-    .description("Verify vault unlock works")
-    .option("--private-key <hex>", "Ethereum private key (or set TC_PRIVATE_KEY)")
-    .action(async (options, cmd) => {
-      try {
-        const globalOpts = cmd.optsWithGlobals();
-        const ctx = await ProfileManager.resolveContext(globalOpts);
-        const privateKey = resolvePrivateKey(options);
-        const node = await ensureAuthenticated(ctx, { privateKey });
-
-        await withSpinner("Unlocking vault...", () => unlockVault(node, privateKey));
-
-        outputJson({ unlocked: true });
-      } catch (error) {
-        return handleError(error);
-      }
-    });
 
   // tc vault put <key> [value]
   vault
@@ -86,8 +51,6 @@ export function registerVaultCommand(program: Command): void {
         const ctx = await ProfileManager.resolveContext(globalOpts);
         const privateKey = resolvePrivateKey(options);
         const node = await ensureAuthenticated(ctx, { privateKey });
-
-        await withSpinner("Unlocking vault...", () => unlockVault(node, privateKey));
 
         // Determine value source
         let putValue: string | Uint8Array;
@@ -134,8 +97,6 @@ export function registerVaultCommand(program: Command): void {
         const privateKey = resolvePrivateKey(options);
         const node = await ensureAuthenticated(ctx, { privateKey });
 
-        await withSpinner("Unlocking vault...", () => unlockVault(node, privateKey));
-
         const result = await withSpinner(`Getting ${key}...`, () => node.vault.get(key, { source: "network" })) as any;
 
         if (!result.ok) {
@@ -181,8 +142,6 @@ export function registerVaultCommand(program: Command): void {
         const privateKey = resolvePrivateKey(options);
         const node = await ensureAuthenticated(ctx, { privateKey });
 
-        await withSpinner("Unlocking vault...", () => unlockVault(node, privateKey));
-
         const result = await withSpinner(`Deleting ${key}...`, () => node.vault.delete(key)) as any;
 
         if (!result.ok) {
@@ -207,8 +166,6 @@ export function registerVaultCommand(program: Command): void {
         const ctx = await ProfileManager.resolveContext(globalOpts);
         const privateKey = resolvePrivateKey(options);
         const node = await ensureAuthenticated(ctx, { privateKey });
-
-        await withSpinner("Unlocking vault...", () => unlockVault(node, privateKey));
 
         const listOptions = options.prefix ? { prefix: options.prefix, source: "network" as const } : { source: "network" as const };
         const result = await withSpinner("Listing vault keys...", () => node.vault.list(listOptions)) as any;
@@ -241,8 +198,6 @@ export function registerVaultCommand(program: Command): void {
         const ctx = await ProfileManager.resolveContext(globalOpts);
         const privateKey = resolvePrivateKey(options);
         const node = await ensureAuthenticated(ctx, { privateKey });
-
-        await withSpinner("Unlocking vault...", () => unlockVault(node, privateKey));
 
         const result = await withSpinner(`Checking ${key}...`, () => node.vault.head(key)) as any;
 

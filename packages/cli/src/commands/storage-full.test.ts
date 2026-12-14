@@ -51,7 +51,7 @@ const fullNode = {
       },
   },
   duckdb: { db: () => ({ execute: refuse("duckdb.execute") }) },
-  vault: { unlock: async () => ({ ok: true }), put: refuse("vault.put") },
+  vault: { put: refuse("vault.put") },
   account: { spaces: { syncAccessible: refuse("account.spaces.sync") } },
   // The account is fully granted; only its storage is full.
   hasRuntimePermissions: () => true,

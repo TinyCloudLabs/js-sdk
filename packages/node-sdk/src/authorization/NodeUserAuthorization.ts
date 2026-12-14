@@ -45,14 +45,22 @@ import {
   warnRegistryDefaultNode,
   parseSpaceUri,
   NodeNotFoundError,
+  NodeUnreachableError,
   RegistryUnavailableError,
   DEFAULT_TINYCLOUD_FALLBACK_HOST,
+  DEFAULT_LOCAL_LINK_PORT,
+  LOCAL_LINK_HOST_SUFFIX,
+  LOCAL_LINK_PROBE_TIMEOUT_MS,
   AccountSetupRequiredError,
+  classifyNodeTransport,
+  deriveLocalLinkCandidatesFromRemoteUrl,
   discoverLocalTinyCloudNode,
   exactHttpOrigin,
   assertSpaceCreationAllowed,
   createInMemoryRegistrySequenceStore,
   createInMemoryRegistryCacheStore,
+  type ActiveNodeInfo,
+  type NodeTransportKind,
   type RegistryCacheStore,
   type RegistryVerdictCache,
   type RegistryFallbackReason,
@@ -62,6 +70,7 @@ import {
   type RegistryPolicy,
   type RegistrySequenceStore,
   type RegistryVerdict,
+  type ResolveOwnerHostsOptions,
   type SpaceCreationContext,
   EXPIRY,
   assertExpiryWithinTechnicalLimit,
@@ -91,12 +100,14 @@ import { parseEncryptionResource } from "@tinycloud/sdk-services/encryption/reso
 import {
   parseNetworkId,
   verifyResourceDestination,
+  NodeIdentityMismatchError,
   NodeNotRespondingError,
   PartialNodeWriteError,
   routingFailure,
   isVaultResourceUri,
   isReservedSecretSpaceKeyPath,
   parseSecretKeyPath,
+  type FetchFunction,
   type ResourceAccess,
   type ResourceDestination,
 } from "@tinycloud/sdk-services";
@@ -180,6 +191,38 @@ const KEY_CREATE_ACTION = "tinycloud.encryption/key.create";
 function describeHostFailure(result: SpaceHostResult): string {
   const text = result.error?.trim();
   return text ? `${result.status} - ${text}` : `${result.status}`;
+}
+
+/** A registry node a session activates on; `lanUrl`/`remoteUrl` are set when `url` is a verified LAN shortcut. */
+type RegisteredSessionTarget = { url: string; nodeDid: string; lanUrl?: string; remoteUrl?: string };
+
+/** Whether two space ids name the same space, comparing pkh owners canonically. */
+function sameSpace(a: string, b: string): boolean {
+  if (a === b) return true;
+  const left = parseSpaceUri(a);
+  const right = parseSpaceUri(b);
+  return left !== null && right !== null && left.owner === right.owner && left.name === right.name;
+}
+
+/**
+ * `baseFetch` bounded by {@link LOCAL_LINK_PROBE_TIMEOUT_MS} for derived `*.local.tinycloud.link` probes, so an
+ * off-LAN client moves on to the remote origin promptly. A caller signal still aborts the request.
+ */
+function localLinkProbeFetch(baseFetch: typeof fetch): FetchFunction {
+  return async (input, init) => {
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort(init?.signal?.reason);
+    if (init?.signal?.aborted) onParentAbort();
+    else init?.signal?.addEventListener("abort", onParentAbort, { once: true });
+    const timer = setTimeout(() => controller.abort(new DOMException("LAN probe timed out", "TimeoutError")), LOCAL_LINK_PROBE_TIMEOUT_MS);
+    try {
+      const { headersTimeoutMs: _headersTimeoutMs, ...requestInit } = init ?? {};
+      return await baseFetch(input, { ...requestInit, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+      init?.signal?.removeEventListener("abort", onParentAbort);
+    }
+  };
 }
 
 /**
@@ -388,6 +431,8 @@ export interface NodeUserAuthorizationConfig {
   expectedNodeDid?: string;
   /** Pin store for trust-on-first-use local node identity verification. Defaults to an in-memory store. */
   localNodeIdentityStore?: LocalNodeIdentityStore;
+  /** Optional on-chain location registry resolver (overrides off-chain registry when non-null). */
+  onChainResolver?: ResolveOwnerHostsOptions["onChainResolver"];
   /** Whether to include public space capabilities in the session (default: true) */
   enablePublicSpace?: boolean;
   /** WASM bindings for cryptographic operations. Required. */
@@ -537,6 +582,10 @@ export class NodeUserAuthorization implements IUserAuthorization {
   private readonly localLinkName?: string;
   private readonly expectedNodeDid?: string;
   private readonly localNodeIdentityStore?: LocalNodeIdentityStore;
+  private readonly onChainResolver?: ResolveOwnerHostsOptions["onChainResolver"];
+  private _activeNodeInfo: ActiveNodeInfo | null = null;
+  private _verifiedLanByNodeDid?: Map<string, { url: string; remoteUrl: string; latencyMs: number }>;
+  private _lastLocalDiscovery?: { url: string; nodeDid: string; transport: NodeTransportKind };
   private readonly enablePublicSpace: boolean;
   private readonly replication?: Pick<ReplicationOptions, "enabled" | "prefixes" | "allowSecrets" | "syncScope">;
   private readonly additionalRawAbilities?: Record<string, string[]>;
@@ -638,6 +687,7 @@ export class NodeUserAuthorization implements IUserAuthorization {
     this.localLinkName = config.localLinkName;
     this.expectedNodeDid = config.expectedNodeDid;
     this.localNodeIdentityStore = config.localNodeIdentityStore;
+    this.onChainResolver = config.onChainResolver;
     this.enablePublicSpace = config.enablePublicSpace ?? true;
     this.nonce = config.nonce;
     this.siweConfig = config.siweConfig;
@@ -690,6 +740,42 @@ export class NodeUserAuthorization implements IUserAuthorization {
 
   get hosts(): string[] {
     return this.tinycloudHosts ? [...this.tinycloudHosts] : [];
+  }
+
+  get activeNodeInfo(): ActiveNodeInfo | null {
+    return this._activeNodeInfo ?? null;
+  }
+
+  private get verifiedLanByNodeDid(): Map<string, { url: string; remoteUrl: string; latencyMs: number }> {
+    return (this._verifiedLanByNodeDid ??= new Map());
+  }
+
+  /** Drop a verified LAN HTTPS shortcut if a mid-session request fails against it. */
+  evictVerifiedLanShortcut(url: string): void {
+    for (const [nodeDid, entry] of this.verifiedLanByNodeDid.entries()) {
+      if (entry.url === url) {
+        this.verifiedLanByNodeDid.delete(nodeDid);
+        if (this._activeNodeInfo?.url === url) {
+          this._activeNodeInfo = {
+            url: entry.remoteUrl,
+            nodeDid,
+            transport: classifyNodeTransport(entry.remoteUrl),
+          };
+        }
+      }
+    }
+  }
+
+  /** Record a live verified destination observed by resource routing. */
+  recordVerifiedDestination(target: ResourceDestination, latencyMs?: number): void {
+    if (!this._activeNodeInfo || this._activeNodeInfo.url === target.url || this._activeNodeInfo.latencyMs === undefined) {
+      this._activeNodeInfo = {
+        url: target.url,
+        ...(target.nodeDid ? { nodeDid: target.nodeDid } : {}),
+        transport: classifyNodeTransport(target.url),
+        ...(latencyMs !== undefined ? { latencyMs: Math.round(latencyMs) } : {}),
+      };
+    }
   }
 
   /**
@@ -765,6 +851,12 @@ export class NodeUserAuthorization implements IUserAuthorization {
     ) {
       this.tinycloudHosts = [...hosts];
     }
+    if (!this._activeNodeInfo && this.tinycloudHosts && this.tinycloudHosts.length > 0) {
+      this._activeNodeInfo = {
+        url: this.tinycloudHosts[0]!,
+        transport: classifyNodeTransport(this.tinycloudHosts[0]!),
+      };
+    }
   }
 
   /**
@@ -839,35 +931,47 @@ export class NodeUserAuthorization implements IUserAuthorization {
    * is not registered or the record was not resolved.
    */
   registeredSessionHosts(): { url: string; nodeDid: string }[] {
-    return this._tinyCloudSession ? [...this.registeredSessionTargets(this._tinyCloudSession).values()] : [];
+    if (!this._tinyCloudSession) return [];
+    const { spaces, encryption } = this.registeredSessionTargetGroups(this._tinyCloudSession);
+    const targets = new Map<string, { url: string; nodeDid: string }>();
+    for (const { url, nodeDid } of [...spaces.flatMap(({ hosts }) => hosts), ...(encryption ? [encryption] : [])]) {
+      targets.set(url, { url, nodeDid });
+    }
+    return [...targets.values()];
   }
 
-  /** The registry nodes {@link ensureSpaceExists} activates `session` on beyond its primary space's hosts. */
-  private registeredSessionTargets(session: TinyCloudSession): Map<string, { url: string; nodeDid: string }> {
-    const targets = new Map<string, { url: string; nodeDid: string }>();
-    if (this.registryVerdict?.status !== "registered" || !this.registryVerdict.record) return targets;
+  /**
+   * The registry nodes {@link ensureSpaceExists} activates `session` on, grouped by what each group must cover: one
+   * group per space the session's ReCap names (its hosts are redundant for that space), and the encryption node when
+   * the ReCap names an encryption network. A target on a verified LAN shortcut carries its `lanUrl` and `remoteUrl`.
+   */
+  private registeredSessionTargetGroups(session: TinyCloudSession): {
+    spaces: Array<{ space: string; hosts: RegisteredSessionTarget[] }>;
+    encryption?: RegisteredSessionTarget;
+  } {
+    const spaces: Array<{ space: string; hosts: RegisteredSessionTarget[] }> = [];
+    if (this.registryVerdict?.status !== "registered" || !this.registryVerdict.record) return { spaces };
     const record = this.registryVerdict.record;
     const resources = Object.keys(extractRecapAttenuations(session.siwe ?? ""));
+    const target = (node: { did: string; url: string }, origin: (url: string) => string = (url) => url): RegisteredSessionTarget => {
+      const lanShortcut = this.verifiedLanByNodeDid.get(node.did);
+      return lanShortcut?.remoteUrl === node.url
+        ? { url: origin(lanShortcut.url), nodeDid: node.did, lanUrl: lanShortcut.url, remoteUrl: origin(node.url) }
+        : { url: origin(node.url), nodeDid: node.did };
+    };
     for (const space of record.spaces) {
-      const registeredSpace = parseSpaceUri(space.space);
-      if (!resources.some((resource) => {
-        const fullSpace = resource.split("/")[0];
-        const requestedSpace = parseSpaceUri(fullSpace);
-        return fullSpace === space.space || (registeredSpace !== null && requestedSpace !== null &&
-          registeredSpace.owner === requestedSpace.owner && registeredSpace.name === requestedSpace.name);
-      })) continue;
-      for (const membership of space.nodes) {
-        const node = record.nodes.find((candidate) => candidate.did === membership.did)!;
-        targets.set(node.url, { url: node.url, nodeDid: node.did });
-      }
+      if (!resources.some((resource) => sameSpace(resource.split("/")[0], space.space))) continue;
+      spaces.push({
+        space: space.space,
+        hosts: space.nodes.map((membership) => target(record.nodes.find((candidate) => candidate.did === membership.did)!)),
+      });
     }
     if (record.encryptionNode && resources.some((resource) => resource.startsWith("urn:tinycloud:encryption:"))) {
       const node = record.nodes.find((candidate) => candidate.did === record.encryptionNode)!;
       // Encryption traffic uses the node's TEE-terminated origin (TC-2923), like TinyCloudNode routing.
-      const url = endToEndNodeHost(node.url);
-      targets.set(url, { url, nodeDid: node.did });
+      return { spaces, encryption: target(node, endToEndNodeHost) };
     }
-    return targets;
+    return { spaces };
   }
 
   /** @internal Atomically adopt the state staged by TinyCloudNode.restoreSession. */
@@ -885,6 +989,11 @@ export class NodeUserAuthorization implements IUserAuthorization {
     // particular, a second restore may target a different host and must not
     // retain skip decisions from the previous activation.
     this.tinycloudHosts = hosts && hosts.length > 0 ? [...hosts] : undefined;
+    this.verifiedLanByNodeDid.clear();
+    this._lastLocalDiscovery = undefined;
+    this._activeNodeInfo = hosts && hosts.length > 0
+      ? { url: hosts[0]!, transport: classifyNodeTransport(hosts[0]!) }
+      : null;
     this.registryVerdict = undefined;
     this._lastActivationSkippedSpaceIds = [];
     this._lastActivationActivatedSpaceIds = [];
@@ -1066,12 +1175,152 @@ export class NodeUserAuthorization implements IUserAuthorization {
       !(this.activeHostedOwnerProof() && !mayProveHostedOwner)) {
       throw new AccountSetupRequiredError();
     }
-    for (const destination of destinations) {
+    const hasNodeDid = destinations.some((destination) => Boolean(destination.nodeDid));
+    if (!hasNodeDid) {
       assertCurrent?.();
-      await verifyResourceDestination(destination, globalThis.fetch.bind(globalThis));
+      this.tinycloudHosts = destinations.map(({ url }) => url);
+      const primaryUrl = this.tinycloudHosts[0];
+      if (primaryUrl) {
+        const matchedLocal = this._lastLocalDiscovery?.url === primaryUrl ? this._lastLocalDiscovery : undefined;
+        this._activeNodeInfo = {
+          url: primaryUrl,
+          ...(matchedLocal ? { nodeDid: matchedLocal.nodeDid } : {}),
+          transport: matchedLocal?.transport ?? classifyNodeTransport(primaryUrl),
+        };
+      } else {
+        this._activeNodeInfo = null;
+      }
+      return;
     }
+
+    type ProbedCandidate = {
+      url: string;
+      nodeDid?: string;
+      remoteUrl?: string;
+      isDerivedLan: boolean;
+      index: number;
+    };
+    const candidates: ProbedCandidate[] = [];
+    for (let index = 0; index < destinations.length; index++) {
+      const dest = destinations[index]!;
+      if (dest.nodeDid) {
+        for (const lanUrl of deriveLocalLinkCandidatesFromRemoteUrl(dest.url)) {
+          candidates.push({
+            url: lanUrl,
+            nodeDid: dest.nodeDid,
+            remoteUrl: dest.url,
+            isDerivedLan: true,
+            index,
+          });
+        }
+      }
+      candidates.push({
+        url: dest.url,
+        ...(dest.nodeDid ? { nodeDid: dest.nodeDid } : {}),
+        isDerivedLan: false,
+        index,
+      });
+    }
+
+    const baseFetch = globalThis.fetch.bind(globalThis);
+    const lanProbeFetch = localLinkProbeFetch(baseFetch);
+    const results = await Promise.all(
+      candidates.map(async (candidate) => {
+        const started = performance.now();
+        const probeFetch: FetchFunction = candidate.isDerivedLan ? lanProbeFetch : baseFetch;
+        try {
+          await verifyResourceDestination(
+            { url: candidate.url, ...(candidate.nodeDid ? { nodeDid: candidate.nodeDid } : {}) },
+            probeFetch,
+          );
+          return {
+            ok: true as const,
+            candidate,
+            transport: classifyNodeTransport(candidate.url),
+            latencyMs: Math.max(0, performance.now() - started),
+          };
+        } catch (error) {
+          return {
+            ok: false as const,
+            candidate,
+            error,
+          };
+        }
+      }),
+    );
+
     assertCurrent?.();
-    this.tinycloudHosts = destinations.map(({ url }) => url);
+
+    const succeeded = results.filter((entry): entry is Extract<(typeof results)[number], { ok: true }> => entry.ok);
+    if (succeeded.length === 0) {
+      const registeredMismatch = results.find(
+        (entry): entry is Extract<(typeof results)[number], { ok: false }> =>
+          !entry.ok && !entry.candidate.isDerivedLan && entry.error instanceof NodeIdentityMismatchError,
+      );
+      if (registeredMismatch) {
+        throw registeredMismatch.error;
+      }
+      const subject = registryOwnerSubjectV1(address, this.registryChainId ?? chainId);
+      const firstFailure = results.find(
+        (entry): entry is Extract<(typeof results)[number], { ok: false }> => !entry.ok && !entry.candidate.isDerivedLan,
+      )?.error;
+      throw new NodeUnreachableError(
+        subject,
+        destinations.map((d) => d.url),
+        this.registryVerdict,
+        firstFailure,
+      );
+    }
+
+    const secureOrigin = (globalThis as { location?: { protocol?: string } }).location?.protocol === "https:";
+    const byIdentity = new Map<string, (typeof succeeded)[number]>();
+    for (const entry of succeeded) {
+      const key = entry.candidate.nodeDid ? `did:${entry.candidate.nodeDid}` : `url:${entry.candidate.url}`;
+      const existing = byIdentity.get(key);
+      if (!existing) {
+        byIdentity.set(key, entry);
+        continue;
+      }
+      const entryScore = entry.transport === "lan-https" ? 4 : entry.transport === "loopback" ? (secureOrigin ? 0 : 3) : entry.transport === "remote-https" ? 2 : 1;
+      const existingScore = existing.transport === "lan-https" ? 4 : existing.transport === "loopback" ? (secureOrigin ? 0 : 3) : existing.transport === "remote-https" ? 2 : 1;
+      if (entryScore > existingScore || (entryScore === existingScore && entry.latencyMs + 5 < existing.latencyMs)) {
+        byIdentity.set(key, entry);
+      }
+    }
+
+    this.verifiedLanByNodeDid.clear();
+    for (const entry of byIdentity.values()) {
+      if (entry.candidate.isDerivedLan && entry.candidate.nodeDid && entry.candidate.remoteUrl) {
+        this.verifiedLanByNodeDid.set(entry.candidate.nodeDid, {
+          url: entry.candidate.url,
+          remoteUrl: entry.candidate.remoteUrl,
+          latencyMs: entry.latencyMs,
+        });
+      }
+    }
+
+    const ranked = Array.from(byIdentity.values()).sort((a, b) => {
+      if (secureOrigin) {
+        const aSecure = a.transport !== "loopback" ? 0 : 1;
+        const bSecure = b.transport !== "loopback" ? 0 : 1;
+        if (aSecure !== bSecure) return aSecure - bSecure;
+      }
+      if (a.transport === "lan-https" && b.transport === "remote-https") return -1;
+      if (a.transport === "remote-https" && b.transport === "lan-https") return 1;
+      if (Math.abs(a.latencyMs - b.latencyMs) >= 5) {
+        return a.latencyMs - b.latencyMs;
+      }
+      return a.candidate.index - b.candidate.index;
+    });
+
+    this.tinycloudHosts = ranked.map((entry) => entry.candidate.url);
+    const primaryRanked = ranked[0]!;
+    this._activeNodeInfo = {
+      url: primaryRanked.candidate.url,
+      ...(primaryRanked.candidate.nodeDid ? { nodeDid: primaryRanked.candidate.nodeDid } : {}),
+      transport: primaryRanked.transport,
+      latencyMs: Math.round(primaryRanked.latencyMs),
+    };
   }
 
   /** Current registry routing; mutable restored hosts never supply no-entry authority. */
@@ -1094,6 +1343,7 @@ export class NodeUserAuthorization implements IUserAuthorization {
           verdictCache: this.registryVerdictCache,
           dataRead,
           onRegistryFallback: this.onRegistryFallback,
+          onChainResolver: this.onChainResolver,
         });
         this.registryVerdict = resolved.verdict;
         if (resolved.verdict.status === "unregistered") {
@@ -1103,6 +1353,7 @@ export class NodeUserAuthorization implements IUserAuthorization {
             if (proven) return proven;
             throw new AccountSetupRequiredError();
           }
+          const explicitLocalConfigured = Boolean(this.localNodeUrl || this.localLinkName || this.expectedNodeDid);
           if (noEntryHosts.length === 0 && (this.autoDiscoverLocalNode ?? true)) {
             const local = await discoverLocalTinyCloudNode({
               localNodeUrl: this.localNodeUrl,
@@ -1111,8 +1362,22 @@ export class NodeUserAuthorization implements IUserAuthorization {
               identityStore: this.localNodeIdentityStore,
             });
             if (local) {
+              this._lastLocalDiscovery = {
+                url: local.url,
+                nodeDid: local.nodeDid,
+                transport: classifyNodeTransport(local.url),
+              };
               warnRegistryDefaultNode(resolved.verdict, this.registryCacheStore, this.onRegistryFallback);
               return [{ url: local.url }];
+            }
+            if (explicitLocalConfigured) {
+              const attempted: string[] = [];
+              if (this.localNodeUrl) attempted.push(this.localNodeUrl);
+              if (this.localLinkName) {
+                attempted.push(`https://${this.localLinkName}${LOCAL_LINK_HOST_SUFFIX}`);
+                attempted.push(`https://${this.localLinkName}${LOCAL_LINK_HOST_SUFFIX}:${DEFAULT_LOCAL_LINK_PORT}`);
+              }
+              throw new NodeUnreachableError(subject, attempted, resolved.verdict);
             }
           }
           const host = noEntryHosts[0] ?? this.newUserHost ??
@@ -1122,7 +1387,11 @@ export class NodeUserAuthorization implements IUserAuthorization {
           warnRegistryDefaultNode(resolved.verdict, this.registryCacheStore, this.onRegistryFallback);
           return [{ url }];
         }
-        const destinations = resolved.hosts.flatMap((host) => host.urls.map((url) => ({ url, nodeDid: host.nodeDid })));
+        const destinations = resolved.hosts.flatMap((host) => host.urls.map((url) => {
+          const lanShortcut = host.nodeDid ? this.verifiedLanByNodeDid.get(host.nodeDid) : undefined;
+          const preferredUrl = lanShortcut?.remoteUrl === url ? lanShortcut.url : url;
+          return { url: preferredUrl, nodeDid: host.nodeDid };
+        }));
         return destinations;
       } catch (error) {
         if (!(error instanceof NodeNotFoundError) && !(error instanceof RegistryUnavailableError)) throw error;
@@ -1982,33 +2251,165 @@ export class NodeUserAuthorization implements IUserAuthorization {
     if (this._pendingHostedOwnerProof) return this.activateForHostedOwnerProof(this._pendingHostedOwnerProof, this._tinyCloudSession);
 
     const primarySpaceId = this._tinyCloudSession.spaceId;
-    const primary = await this.resolveResourceDestinations(primarySpaceId, "read");
+    const primary = [...(await this.resolveResourceDestinations(primarySpaceId, "read"))];
+    const lanFallbackByLanUrl = new Map<string, ResourceDestination>();
+
+    if (this.registryVerdict?.status === "registered" && (this.autoDiscoverLocalNode ?? true)) {
+      const fetchFn = localLinkProbeFetch(globalThis.fetch.bind(globalThis));
+      await Promise.all(
+        primary.map(async (destination, index) => {
+          if (!destination.nodeDid) return;
+          const existingShortcut = this.verifiedLanByNodeDid.get(destination.nodeDid);
+          if (existingShortcut) {
+            if (existingShortcut.url === destination.url) {
+              lanFallbackByLanUrl.set(existingShortcut.url, {
+                ...destination,
+                url: existingShortcut.remoteUrl,
+              });
+            }
+            return;
+          }
+          const lanCandidates = deriveLocalLinkCandidatesFromRemoteUrl(destination.url);
+          if (lanCandidates.length === 0) return;
+          const probes = await Promise.all(
+            lanCandidates.map(async (lanUrl) => {
+              const probeStart = performance.now();
+              try {
+                await verifyResourceDestination({ url: lanUrl, nodeDid: destination.nodeDid }, fetchFn);
+                return { lanUrl, latencyMs: Math.max(0, performance.now() - probeStart) };
+              } catch {
+                return null;
+              }
+            }),
+          );
+          const verifiedLan = probes.find((entry): entry is { lanUrl: string; latencyMs: number } => entry !== null);
+          if (!verifiedLan) return;
+          this.verifiedLanByNodeDid.set(destination.nodeDid, {
+            url: verifiedLan.lanUrl,
+            remoteUrl: destination.url,
+            latencyMs: verifiedLan.latencyMs,
+          });
+          lanFallbackByLanUrl.set(verifiedLan.lanUrl, destination);
+          primary[index] = { ...destination, url: verifiedLan.lanUrl };
+        }),
+      );
+    }
+
     this.tinycloudHosts = primary.map(({ url }) => url);
-    const targets = new Map(primary.map((destination) => [destination.url, destination]));
-    for (const [url, destination] of this.registeredSessionTargets(this._tinyCloudSession)) targets.set(url, destination);
-    let result: SpaceHostResult | undefined;
     // A session that names vault data activates only on end-to-end origins.
     const endToEnd = await sessionTouchesVault(this._tinyCloudSession);
     const activationUrl = (url: string) => endToEnd ? endToEndNodeHost(url) : url;
-    const activationTargets = new Map([...targets.values()].map((destination) => {
-      const url = activationUrl(destination.url);
-      return [url, { ...destination, url }] as const;
-    }));
-    for (const destination of activationTargets.values()) {
+    const session = this._tinyCloudSession;
+    const activatedHosts: string[] = [];
+    type Activation = { activated: SpaceHostResult; latencyMs: number };
+    type ActivationCandidate = { destination: ResourceDestination; lanUrl?: string; fallback?: ResourceDestination; onFallback?: () => void };
+    const candidate = (destination: ResourceDestination, lanUrl?: string, remoteUrl?: string): ActivationCandidate => ({
+      destination: { ...destination, url: activationUrl(destination.url) },
+      ...(lanUrl !== undefined && remoteUrl !== undefined
+        ? { lanUrl, fallback: { ...destination, url: activationUrl(remoteUrl) } }
+        : {}),
+    });
+
+    const tryActivateTarget = async (destination: ResourceDestination): Promise<Activation> => {
+      const probeStart = performance.now();
       await verifyResourceDestination(destination, globalThis.fetch.bind(globalThis));
       let activated: SpaceHostResult;
       try {
         this.sessionHosts.add(destination.url);
-        activated = await activateSessionWithHost(destination.url, this._tinyCloudSession.delegationHeader);
+        activated = await activateSessionWithHost(destination.url, session.delegationHeader);
       } catch (error) {
         throw new NodeNotRespondingError([destination.url], error);
       }
       if (!activated.success && activated.status !== 404) {
         throw Object.assign(new Error(`Failed to activate session: ${describeHostFailure(activated)}`), { cause: activated });
       }
-      if (destination.url === activationUrl(primary[0].url)) result = activated;
+      activatedHosts.push(destination.url);
+      return { activated, latencyMs: Math.max(0, performance.now() - probeStart) };
+    };
+    // One activation per origin, however many spaces it serves.
+    const activations = new Map<string, Promise<Activation>>();
+    const activateOnce = (destination: ResourceDestination): Promise<Activation> => {
+      let activation = activations.get(destination.url);
+      if (!activation) {
+        activation = tryActivateTarget(destination);
+        activations.set(destination.url, activation);
+      }
+      return activation;
+    };
+    // Activates every host of one required group. Its hosts are redundant for that group, so it is met when any
+    // host (or that host's remote origin behind a LAN shortcut) activates. Any answer other than an unresponsive
+    // node ends sign-in.
+    const activateGroup = async (group: readonly ActivationCandidate[]) => {
+      const succeeded: Array<{ destination: ResourceDestination } & Activation> = [];
+      const failed: Array<{ url: string; cause: unknown }> = [];
+      const attempt = async (destination: ResourceDestination): Promise<boolean> => {
+        try {
+          succeeded.push({ destination, ...(await activateOnce(destination)) });
+          return true;
+        } catch (error) {
+          if (error instanceof NodeIdentityMismatchError || !(error instanceof NodeNotRespondingError)) throw error;
+          failed.push({ url: destination.url, cause: error });
+          return false;
+        }
+      };
+      for (const entry of group) {
+        if (await attempt(entry.destination) || !entry.fallback) continue;
+        this.evictVerifiedLanShortcut(entry.lanUrl!);
+        entry.onFallback?.();
+        await attempt(entry.fallback);
+      }
+      return { succeeded, failed };
+    };
+
+    const primaryOutcome = await activateGroup(primary.map((destination, index) => {
+      const fallback = lanFallbackByLanUrl.get(destination.url);
+      return {
+        ...candidate(destination, fallback && destination.url, fallback?.url),
+        ...(fallback ? { onFallback: () => { primary[index] = fallback; } } : {}),
+      };
+    }));
+    // Hosts are tried in registry order, so the first success is the earliest reachable primary host.
+    const winningPrimary = primaryOutcome.succeeded[0];
+    if (!winningPrimary) {
+      const firstFailure = primaryOutcome.failed[0]?.cause;
+      if (firstFailure instanceof NodeNotRespondingError && this.registryVerdict?.status === "registered") {
+        this._activeNodeInfo = null;
+        throw new NodeUnreachableError(
+          this.registryVerdict.subject,
+          primaryOutcome.failed.map(({ url }) => url),
+          this.registryVerdict,
+          firstFailure,
+        );
+      }
+      if (firstFailure) throw firstFailure;
+      throw new Error("Primary space activation did not return a result");
     }
-    if (!result) throw new Error("Primary space activation did not return a result");
+    const result = winningPrimary.activated;
+
+    // Every other requested space, and the encryption node, must activate too.
+    const groups = this.registeredSessionTargetGroups(session);
+    const required = [
+      ...groups.spaces.filter(({ space }) => !sameSpace(space, primarySpaceId)).map(({ hosts }) => hosts),
+      ...(groups.encryption ? [[groups.encryption]] : []),
+    ];
+    const failedTargets = new Map<string, { url: string; cause: unknown }>();
+    for (const hosts of required) {
+      const outcome = await activateGroup(hosts.map(({ lanUrl, remoteUrl, ...destination }) => candidate(destination, lanUrl, remoteUrl)));
+      if (outcome.succeeded.length === 0) {
+        for (const failure of outcome.failed) failedTargets.set(failure.url, failure);
+      }
+    }
+
+    this.tinycloudHosts = primary
+      .map(({ url }) => url)
+      .filter((url) => activatedHosts.includes(activationUrl(url)));
+    this._activeNodeInfo = {
+      url: winningPrimary.destination.url,
+      ...(winningPrimary.destination.nodeDid ? { nodeDid: winningPrimary.destination.nodeDid } : {}),
+      transport: classifyNodeTransport(winningPrimary.destination.url),
+      latencyMs: Math.round(winningPrimary.latencyMs),
+    };
+    if (failedTargets.size > 0) throw new PartialNodeWriteError([...activatedHosts], [...failedTargets.values()]);
     this.recordActivationSkippedSpaces(result, primarySpaceId);
 
     // A 404 is the backwards-compatible "not hosted" of older servers; any other

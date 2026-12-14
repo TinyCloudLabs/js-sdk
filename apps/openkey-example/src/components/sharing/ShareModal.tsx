@@ -55,14 +55,12 @@ export function ShareModal({ tcw, documentKey, document, tinyCloudHost, open, on
     const expiryDate = new Date(Date.now() + expiryMs);
 
     try {
-      // For encrypted (vault) documents, generate a KV share link first,
-      // then create a vault grant for the share link's session key DID.
-      // The recipient's session key (embedded in the token) can derive
-      // X25519 keys directly — no wallet signature needed.
+      // For encrypted (vault) documents, share the vault entry path. The
+      // entry stays sealed to the owner's encryption network.
       if (isEncrypted && document) {
         const vaultKey = documentKey.slice(6); // strip "vault:" prefix
 
-        // First generate the share link to get the session key DID that will receive the grant
+        // Generate the KV share link; the entry remains sealed to the owner's encryption network.
         const result = await tcw.sharing.generate({
           path: vaultKey,
           actions: selectedActions,
@@ -77,20 +75,6 @@ export function ShareModal({ tcw, documentKey, document, tinyCloudHost, open, on
           }
           setGenerating(false);
           return;
-        }
-
-        // Create vault grant for the share link's embedded session key
-        // The token embeds a JWK with a did:key DID — grant vault access to that DID
-        try {
-          const tokenData = parseShareToken(result.data.token);
-          if (tokenData?.keyDid) {
-            const grantResult = await tcw.vault.grant(vaultKey, tokenData.keyDid);
-            if (!grantResult.ok) {
-              console.warn('Vault grant failed, recipient may not be able to decrypt:', grantResult.error);
-            }
-          }
-        } catch (grantErr) {
-          console.warn('Failed to create vault grant:', grantErr);
         }
 
         const url = `${window.location.origin}/share?share=${encodeURIComponent(result.data.token)}`;
@@ -137,7 +121,7 @@ export function ShareModal({ tcw, documentKey, document, tinyCloudHost, open, on
           <div className="flex items-start gap-2 p-3 rounded-base border border-yellow-300/50 bg-yellow-50/50">
             <Lock className="h-4 w-4 text-yellow-600 mt-0.5 flex-shrink-0" />
             <p className="text-xs text-yellow-700">
-              This is an encrypted document. A vault grant will be created for the share link's session key, allowing the recipient to decrypt without a wallet.
+              This is an encrypted document. The entry stays sealed to your encryption network; reading it requires decrypt access on that network alongside KV access.
             </p>
           </div>
         )}
@@ -233,20 +217,4 @@ export function ShareModal({ tcw, documentKey, document, tinyCloudHost, open, on
       </div>
     </Modal>
   );
-}
-
-/**
- * Parse a share token to extract the embedded session key DID.
- */
-function parseShareToken(token: string): { keyDid?: string } | null {
-  try {
-    let encoded = token;
-    if (encoded.startsWith('tc1:')) encoded = encoded.slice(4);
-    encoded = decodeURIComponent(encoded);
-    const decoded = atob(encoded);
-    const parsed = JSON.parse(decoded);
-    return { keyDid: parsed.keyDid };
-  } catch {
-    return null;
-  }
 }

@@ -776,9 +776,20 @@ function querySqliteViaCli(
   }
 }
 
+/**
+ * On macOS the node keeps space content (metadata database, blocks, SQL) in
+ * `<dataDir>/Storage.noindex`, a folder Spotlight skips (TC-1445).
+ */
+export const MACOS_NODE_CONTENT_DIR = "Storage.noindex";
+
+/** The folder under `dataDir` that holds the node's space content. */
+export function nodeContentDir(dataDir: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === "darwin" ? join(dataDir, MACOS_NODE_CONTENT_DIR) : dataDir;
+}
+
 export async function inspectConnectedClients(
   dataDir: string,
-  options: { readonly profilesDir?: string; readonly port?: number } = {},
+  options: { readonly profilesDir?: string; readonly port?: number; readonly platform?: NodeJS.Platform } = {},
 ): Promise<ConnectedClientsSnapshot> {
   const port = options.port ?? NODE_SERVICE_DEFAULT_PORT;
   const profilesDir = options.profilesDir ?? resolve(profilesPath());
@@ -787,7 +798,7 @@ export async function inspectConnectedClients(
     `http://localhost:${port}`,
   ]);
 
-  const dbPath = join(dataDir, "caps.db");
+  const dbPath = join(nodeContentDir(dataDir, options.platform), "caps.db");
   if (!existsSync(dbPath)) {
     return {
       spacesCount: 0,

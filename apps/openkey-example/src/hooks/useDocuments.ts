@@ -1,7 +1,6 @@
 // @ts-nocheck
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { TinyCloudWeb } from '@tinycloud/web-sdk';
-import { providers } from 'ethers';
 import { DocumentEnvelope, createDocument, updateDocument, titleToKey } from '../types/document';
 
 export interface DocumentEntry {
@@ -15,7 +14,6 @@ interface UseDocumentsReturn {
   loading: boolean;
   saving: boolean;
   error: string | null;
-  vaultUnlocked: boolean;
   loadDocuments: () => Promise<void>;
   openDocument: (key: string) => Promise<void>;
   createNewDocument: (title?: string, encrypted?: boolean) => Promise<DocumentEntry | null>;
@@ -23,35 +21,15 @@ interface UseDocumentsReturn {
   deleteDocument: (key: string) => Promise<void>;
   setActiveDocument: (entry: DocumentEntry | null) => void;
   updateContent: (content: string) => void;
-  unlockVault: () => Promise<boolean>;
 }
 
-export function useDocuments(tcw: TinyCloudWeb | null, web3Provider?: providers.Web3Provider | null): UseDocumentsReturn {
+export function useDocuments(tcw: TinyCloudWeb | null): UseDocumentsReturn {
   const [documents, setDocuments] = useState<DocumentEntry[]>([]);
   const [activeDocument, setActiveDocument] = useState<DocumentEntry | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [vaultUnlocked, setVaultUnlocked] = useState(false);
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const unlockVault = useCallback(async (): Promise<boolean> => {
-    if (!tcw || !web3Provider) return false;
-    try {
-      const signer = web3Provider.getSigner();
-      const result = await tcw.vault.unlock(signer);
-      if (result.ok) {
-        setVaultUnlocked(true);
-        return true;
-      } else {
-        setError(`Vault unlock failed: ${result.error?.message || 'Unknown error'}`);
-        return false;
-      }
-    } catch (err) {
-      setError(`Vault unlock error: ${err instanceof Error ? err.message : String(err)}`);
-      return false;
-    }
-  }, [tcw, web3Provider]);
 
   const loadDocuments = useCallback(async () => {
     if (!tcw) return;
@@ -83,35 +61,33 @@ export function useDocuments(tcw: TinyCloudWeb | null, web3Provider?: providers.
         }
       }
 
-      // Load vault (encrypted) documents if vault is unlocked
-      if (vaultUnlocked) {
-        try {
-          const vaultList = await tcw.vault.list();
-          if (vaultList.ok) {
-            for (const key of vaultList.data) {
-              try {
-                const vaultGet = await tcw.vault.get(key);
-                if (vaultGet.ok) {
-                  const raw = vaultGet.data.value;
-                  const str = typeof raw === 'string' ? raw : JSON.stringify(raw);
-                  try {
-                    const doc = JSON.parse(str) as DocumentEnvelope;
-                    if (doc.title && doc.createdAt) {
-                      doc.encrypted = true;
-                      entries.push({ key: `vault:${key}`, doc });
-                    }
-                  } catch {
-                    // Not a document envelope, skip
+      // Load vault (encrypted) documents
+      try {
+        const vaultList = await tcw.vault.list();
+        if (vaultList.ok) {
+          for (const key of vaultList.data) {
+            try {
+              const vaultGet = await tcw.vault.get(key);
+              if (vaultGet.ok) {
+                const raw = vaultGet.data.value;
+                const str = typeof raw === 'string' ? raw : JSON.stringify(raw);
+                try {
+                  const doc = JSON.parse(str) as DocumentEnvelope;
+                  if (doc.title && doc.createdAt) {
+                    doc.encrypted = true;
+                    entries.push({ key: `vault:${key}`, doc });
                   }
+                } catch {
+                  // Not a document envelope, skip
                 }
-              } catch {
-                // Skip failed vault gets
               }
+            } catch {
+              // Skip failed vault gets
             }
           }
-        } catch {
-          // Vault list failed, skip
         }
+      } catch {
+        // Vault list failed, skip
       }
 
       // Sort by updatedAt descending
@@ -122,7 +98,7 @@ export function useDocuments(tcw: TinyCloudWeb | null, web3Provider?: providers.
     }
 
     setLoading(false);
-  }, [tcw, vaultUnlocked]);
+  }, [tcw]);
 
   const openDocument = useCallback(async (key: string) => {
     if (!tcw) return;
@@ -169,10 +145,6 @@ export function useDocuments(tcw: TinyCloudWeb | null, web3Provider?: providers.
     const baseKey = titleToKey(docTitle) + '-' + Date.now().toString(36);
 
     if (encrypted) {
-      if (!vaultUnlocked) {
-        setError('Vault must be unlocked to create encrypted documents');
-        return null;
-      }
       const result = await tcw.vault.put(baseKey, JSON.stringify(doc));
       if (result.ok) {
         const entry = { key: `vault:${baseKey}`, doc };
@@ -195,7 +167,7 @@ export function useDocuments(tcw: TinyCloudWeb | null, web3Provider?: providers.
         return null;
       }
     }
-  }, [tcw, vaultUnlocked]);
+  }, [tcw]);
 
   const saveDocument = useCallback(async (key: string, doc: DocumentEnvelope): Promise<boolean> => {
     if (!tcw) return false;
@@ -275,7 +247,6 @@ export function useDocuments(tcw: TinyCloudWeb | null, web3Provider?: providers.
     loading,
     saving,
     error,
-    vaultUnlocked,
     loadDocuments,
     openDocument,
     createNewDocument,
@@ -283,6 +254,5 @@ export function useDocuments(tcw: TinyCloudWeb | null, web3Provider?: providers.
     deleteDocument,
     setActiveDocument,
     updateContent,
-    unlockVault,
   };
 }

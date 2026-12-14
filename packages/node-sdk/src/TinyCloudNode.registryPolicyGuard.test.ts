@@ -92,7 +92,6 @@ function wasmBindings(): IWasmBindings {
     parseRecapFromSiwe: () => [],
     vault_encrypt: () => new Uint8Array(),
     vault_decrypt: () => new Uint8Array(),
-    vault_derive_key: () => new Uint8Array(),
     vault_x25519_from_seed: () => ({ publicKey: new Uint8Array(), privateKey: new Uint8Array() }),
     vault_x25519_dh: () => new Uint8Array(),
     vault_random_bytes: () => new Uint8Array(),

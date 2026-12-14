@@ -20,9 +20,9 @@ import {
 // parent rather than the commit the file lives at (see the workflow comments).
 const EXPECTED_VERSION = 1;
 const EXPECTED_SOURCE_SHA256 =
-  "78866ee7b73c964a9698e71d1411f049d1655d5c832fb168191ef63943efe26a";
-// tinycloud-node `main` merge commit of PR #247 (TC-732: kv/sync, kv/retain).
-const EXPECTED_NODE_REV = "d7f511f52256a076999ab22e0ad9fdcb69699326";
+  "6571be19d0f727a7074f8d1a0f7c59151b506fbd843ff005678be16b37b526da";
+// tinycloud-node release tag v1.26.41 commit (same rev as the sdk-rs Cargo pin).
+const EXPECTED_NODE_REV = "f8463322e5420d9bdb653ffdf124a2ce69db6a4c";
 
 const WORKFLOW = join(
   import.meta.dir,

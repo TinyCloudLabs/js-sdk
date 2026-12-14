@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { runInNewContext } from "node:vm";
 import vectors from "./vault-kat-vectors.json";
-import { createVaultCrypto } from "./createVaultCrypto";
 import { jsVaultFunctions } from "./vaultFunctions";
 import { hexToBytes, bytesToHex, runVaultKats, runWebCryptoKats, type VaultKatVectors } from "./vaultKat";
 
@@ -19,14 +18,6 @@ describe("JS vault primitives match the tinycloud-sdk-wasm vault_* outputs", () 
     expect(report.failures).toEqual([]);
     expect(report.unsupported).toEqual([]);
     expect(report.passed).toBeGreaterThan(40);
-  });
-
-  test("createVaultCrypto keeps the WASM argument order", () => {
-    const crypto = createVaultCrypto(jsVaultFunctions);
-    const t = v.deriveKey[1];
-    expect(
-      bytesToHex(crypto.deriveKey(hexToBytes(t.signature), hexToBytes(t.salt), hexToBytes(t.info)))
-    ).toBe(t.key);
   });
 });
 

@@ -1,19 +1,17 @@
 import { useState, useCallback } from 'react';
 import { TinyCloudWeb } from '@tinycloud/web-sdk';
-import { providers } from 'ethers';
 import Input from '../components/Input';
 import Button from '../components/Button';
 
 interface IVaultModule {
   tcw: TinyCloudWeb;
-  web3Provider: providers.Web3Provider;
 }
 
 /**
  * VaultModule demonstrates the Data Vault (encrypted KV) API.
  *
  * Features:
- * - Unlock vault (derives encryption keys from wallet signature)
+ * - Entries are sealed to the account's encryption network after sign-in
  * - Put: encrypt and store data
  * - Get: retrieve and decrypt data
  * - List: list vault keys
@@ -30,9 +28,7 @@ function formatError(err: unknown): string {
   return JSON.stringify(err);
 }
 
-function VaultModule({ tcw, web3Provider }: IVaultModule) {
-  const [isUnlocked, setIsUnlocked] = useState(false);
-  const [unlocking, setUnlocking] = useState(false);
+function VaultModule({ tcw }: IVaultModule) {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -56,29 +52,6 @@ function VaultModule({ tcw, web3Provider }: IVaultModule) {
     setError(null);
     setSuccess(null);
   };
-
-  // === Unlock ===
-  const handleUnlock = useCallback(async () => {
-    setUnlocking(true);
-    clearMessages();
-
-    try {
-      const signer = web3Provider.getSigner();
-      const result = await tcw.vault.unlock(signer);
-      if (result.ok) {
-        setIsUnlocked(true);
-        setSuccess('Vault unlocked. Encryption keys derived from wallet signature.');
-      } else {
-        console.error('[Vault] Unlock failed:', result.error);
-        setError(`Unlock failed: ${formatError(result.error)}`);
-      }
-    } catch (err) {
-      console.error('[Vault] Unlock error:', err);
-      setError(`Unlock error: ${formatError(err)}`);
-    }
-
-    setUnlocking(false);
-  }, [tcw, web3Provider]);
 
   // === List ===
   const handleList = useCallback(async () => {
@@ -187,7 +160,7 @@ function VaultModule({ tcw, web3Provider }: IVaultModule) {
           <h3 className="text-xl font-heading text-text">Data Vault (Encrypted KV)</h3>
           <p className="text-sm text-text/70">
             Client-side encrypted storage. Data is encrypted before leaving your device
-            using AES-256-GCM with keys derived from your wallet signature.
+            using AES-256-GCM, with each entry key sealed to your encryption network.
           </p>
         </div>
 
@@ -203,30 +176,7 @@ function VaultModule({ tcw, web3Provider }: IVaultModule) {
           </div>
         )}
 
-        {/* Unlock Section */}
-        {!isUnlocked ? (
-          <div className="space-y-4">
-            <div className="rounded-base border-2 border-dashed border-border/50 bg-bw/50 p-6 text-center">
-              <p className="text-text/70 mb-4">
-                Vault is locked. Unlock to derive encryption keys from your wallet.
-              </p>
-              <Button
-                variant="default"
-                onClick={handleUnlock}
-                loading={unlocking}
-              >
-                Unlock Vault
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <>
-            <div className="flex items-center gap-2 text-sm text-green-700 bg-green-50 p-2 rounded-base border border-green-200">
-              <span>Vault is unlocked</span>
-            </div>
-
-            <div className="h-px w-full bg-border/20" />
-
+        <>
             {/* Put Section */}
             <div className="space-y-4">
               <h4 className="text-lg font-heading text-text">Store Encrypted Data</h4>
@@ -318,7 +268,6 @@ function VaultModule({ tcw, web3Provider }: IVaultModule) {
               </div>
             )}
           </>
-        )}
       </div>
     </div>
   );

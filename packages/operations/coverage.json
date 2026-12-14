@@ -111,7 +111,6 @@
     { "command": "completion zsh", "status": "legacy" },
     { "command": "completion fish", "status": "legacy" },
     { "command": "vault", "status": "legacy" },
-    { "command": "vault unlock", "status": "legacy" },
     { "command": "vault put <key> [value]", "status": "legacy" },
     { "command": "vault get <key>", "status": "legacy" },
     { "command": "vault delete <key>", "status": "legacy" },

@@ -83,7 +83,6 @@ export class NodeWasmBindings implements IWasmBindings {
   // Vault crypto: JS (`@noble/*`), not the WASM `vault_*` exports.
   vault_encrypt = jsVaultFunctions.vault_encrypt;
   vault_decrypt = jsVaultFunctions.vault_decrypt;
-  vault_derive_key = jsVaultFunctions.vault_derive_key;
   vault_x25519_from_seed = jsVaultFunctions.vault_x25519_from_seed;
   vault_x25519_dh = jsVaultFunctions.vault_x25519_dh;
   vault_random_bytes = jsVaultFunctions.vault_random_bytes;

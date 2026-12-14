@@ -13,7 +13,7 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const CLI_PACKAGE = "@tinycloud/cli";
@@ -273,11 +273,27 @@ export interface BaseInstall {
   bin: string;
 }
 
+/**
+ * Resolve the package directory for a built or source module URL.
+ * Entries sit in dist/, shared command chunks in dist/chunks/ (tsup.config.ts), and source helpers in src/lib/,
+ * so each maps back to the package root.
+ */
+export function packageDirForModuleUrl(moduleUrl: string): string {
+  const dir = dirname(fileURLToPath(moduleUrl));
+  const parent = basename(dir);
+  const twoLevelsUp =
+    parent === "chunks" || (parent === "lib" && basename(dirname(dir)) === "src");
+  return fileURLToPath(new URL(twoLevelsUp ? "../../" : "../", moduleUrl));
+}
+
+function ownPackageDir(): string {
+  return packageDirForModuleUrl(import.meta.url);
+}
+
 /** The global install this process belongs to: the launcher's, when the launcher started a newer version. */
 export function baseInstall(): BaseInstall & { root: string } {
   const context = launchContext();
-  // Every bundle that includes this module sits in the package's dist/, so "../" is the package directory.
-  const packageDir = context?.basePackageDir ?? fileURLToPath(new URL("../", import.meta.url));
+  const packageDir = context?.basePackageDir ?? ownPackageDir();
   const version = context?.baseVersion ?? readPackageVersion(packageDir) ?? "0.0.0";
   return { version, packageDir, bin: join(packageDir, "bin", "tinycloud"), root: context?.root ?? versionsRoot() };
 }

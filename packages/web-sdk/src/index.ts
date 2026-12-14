@@ -48,12 +48,18 @@ export type {
   RegisterPolicyV3Input,
   RegisterPolicyV3Receipt,
 } from "@tinycloud/node-sdk/core";
-export type {
-  CreateOwnerDelegationParams,
-  OwnerDelegationPermission,
-  OwnerDelegationReceipt,
-  RegisterOwnerSharePolicyParams,
-  OwnerSharePolicyRegistrationReceipt,
+export {
+  NodeUnreachableError,
+  classifyNodeTransport,
+  deriveLocalLinkCandidatesFromRemoteUrl,
+  rankReachableDestinations,
+  type ActiveNodeInfo,
+  type NodeTransportKind,
+  type CreateOwnerDelegationParams,
+  type OwnerDelegationPermission,
+  type OwnerDelegationReceipt,
+  type RegisterOwnerSharePolicyParams,
+  type OwnerSharePolicyRegistrationReceipt,
 } from "@tinycloud/sdk-core";
 
 // Replica wiring: registration and the shared-core exports the optional replica
@@ -339,8 +345,6 @@ export {
 // Re-export Vault service types from sdk-core
 export {
   DataVaultService,
-  VaultPublicSpaceKVActions,
-  createVaultCrypto,
   SecretsService,
   SECRET_NAME_RE,
   canonicalizeSecretScope,
@@ -351,15 +355,12 @@ export {
   parseSecretCatalogKey,
   resolveSecretListPrefix,
   resolveSecretPath,
-  type WasmVaultFunctions,
   type VaultHeaders,
   type IDataVaultService,
-  type VaultCrypto,
   type DataVaultConfig,
   type VaultPutOptions,
   type VaultGetOptions,
   type VaultListOptions,
-  type VaultGrantOptions,
   type VaultEntry,
   type VaultNetworkReadResult,
   type VaultError,

@@ -3,6 +3,9 @@ import type { SecretReadResult } from "@tinycloud/node-sdk";
 import { secretKeyPath } from "@tinycloud/sdk-services";
 import { formatKeyResource, parseEncryptionResource } from "@tinycloud/sdk-services/encryption/resource";
 
+import type { PermissionEntry } from "@tinycloud/sdk-core";
+
+import { evaluateOperationAuthority } from "../authority.js";
 import { CLI_NAME } from "../cli-name.js";
 import {
   type CapabilityAlternative,
@@ -127,12 +130,49 @@ async function planSecretGet(
       path: reference.permissionPath,
       actions: ["tinycloud.kv/get"],
     },
-    {
-      service: "tinycloud.encryption",
-      path: networkId,
-      actions: ["tinycloud.encryption/decrypt"],
-    },
+    planSecretDecrypt(context, reference, networkId),
   ];
+}
+
+/**
+ * The decrypt a read plans: the secret's own key, so the first approval already names it. The network root only on a
+ * non-default network or for a name with no key, or when the session already holds the network and not the key, so a
+ * session that reads with the network keeps reading without a new approval.
+ */
+function planSecretDecrypt(
+  context: RuntimeOperationContext,
+  reference: SecretReference,
+  networkId: string,
+): CapabilityRequirement {
+  const network: CapabilityRequirement = {
+    service: "tinycloud.encryption",
+    path: networkId,
+    actions: ["tinycloud.encryption/decrypt"],
+  };
+  const exactKey = exactSecretKeyDecryptCapability(reference, networkId);
+  if (exactKey === undefined) return network;
+  if (sessionHolds(context, network) && !sessionHolds(context, exactKey)) return network;
+  return exactKey;
+}
+
+function sessionHolds(context: RuntimeOperationContext, requirement: CapabilityRequirement): boolean {
+  const granted = context.runtime?.granted;
+  if (!Array.isArray(granted) || granted.length === 0) return false;
+  let resolveSpace: ((space: string) => string) | undefined;
+  try {
+    resolveSpace = operationSpaceResolver(context.runtime.node, context.summary.space);
+  } catch {
+    // Definition-focused callers may omit authenticated identity metadata.
+  }
+  try {
+    return evaluateOperationAuthority(
+      granted as unknown as PermissionEntry[],
+      [requirement as unknown as PermissionEntry],
+      resolveSpace,
+    ).satisfied;
+  } catch {
+    return false;
+  }
 }
 
 function exactSecretKeyDecryptCapability(
@@ -142,14 +182,15 @@ function exactSecretKeyDecryptCapability(
   try {
     const keyPath = secretKeyPath(reference.name, reference.scope);
     const parsed = parseEncryptionResource(networkId);
-    if (parsed.kind !== "network") return undefined;
+    // Only the default network gives a secret a key of its own.
+    if (parsed.kind !== "network" || parsed.network !== "default") return undefined;
     return {
       service: "tinycloud.encryption",
       path: formatKeyResource(parsed.networkId, keyPath),
       actions: ["tinycloud.encryption/decrypt"],
     };
   } catch {
-    // Names or scopes past the key-path limit, reserved names, or non-network ids have no named key.
+    // Names or scopes past the key-path limit, reserved names, or ids that are not a network have no named key.
     return undefined;
   }
 }

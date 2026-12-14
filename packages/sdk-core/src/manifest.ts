@@ -242,6 +242,11 @@ export interface ComposeManifestOptions {
   includeImplicitCapabilitiesRead?: boolean;
   /** Include implicit account-space registry permissions. Default true. */
   includeAccountRegistryPermissions?: boolean;
+  /**
+   * The signed-in owner (`did:pkh:eip155:<chain>:<address>`). When set, each `secrets` entry that reads its secret
+   * also asks decrypt on that secret's own key on the owner's `default` network, so one approval covers the read.
+   */
+  ownerDid?: string;
 }
 
 export interface ComposedManifestRequest {
@@ -1151,7 +1156,10 @@ function defaultEntriesForTier(tier: ManifestDefaults): PermissionEntry[] {
  * - Per-entry expiry overrides per-delegation overrides manifest > `DEFAULT_EXPIRY`.
  * - Default entries use `skipPrefix: false` so they inherit the manifest prefix.
  */
-export function resolveManifest(input: Manifest, options: Pick<ComposeManifestOptions, "includeImplicitCapabilitiesRead"> = {}): ResolvedCapabilities {
+export function resolveManifest(
+  input: Manifest,
+  options: Pick<ComposeManifestOptions, "includeImplicitCapabilitiesRead" | "ownerDid"> = {},
+): ResolvedCapabilities {
   const manifest = validateManifest(input);
 
   const prefix =
@@ -1165,7 +1173,7 @@ export function resolveManifest(input: Manifest, options: Pick<ComposeManifestOp
   // Biometric entries never go into the recap; they become the grant request.
   const { permissions: recapPermissions, biometrics } = manifestBiometricsSplit(manifest);
   const explicitEntries = recapPermissions ?? [];
-  const secretEntries = secretEntriesForManifest(manifest.secrets);
+  const secretEntries = secretEntriesForManifest(manifest.secrets, options.ownerDid);
 
   // Merge order: defaults first, then explicit entries, so explicit entries
   // for the same (service, space, path) tuple override defaults.
@@ -1305,8 +1313,13 @@ function secretActionsFromSpec(
   );
 }
 
+/**
+ * The vault entry of each manifest secret and, when the owner is known, decrypt on the own key of each secret it reads
+ * (`urn:tinycloud:encryption:<owner>:default/secrets/<name>`). Only the named secrets, never the network or a prefix.
+ */
 function secretEntriesForManifest(
   secrets: Manifest["secrets"] | undefined,
+  ownerDid?: string,
 ): PermissionEntry[] {
   if (secrets === undefined) {
     return [];
@@ -1323,17 +1336,28 @@ function secretEntriesForManifest(
       spec !== true && typeof spec === "object" && !Array.isArray(spec)
         ? spec
         : {};
+    const vaultActions = normalizeSecretActions(actions);
     entries.push({
       service: VAULT_PERMISSION_SERVICE,
       space: SECRETS_SPACE,
       path: secretPath.vaultKey,
-      actions: normalizeSecretActions(actions),
+      actions: vaultActions,
       skipPrefix: true,
       ...(extra.expiry !== undefined ? { expiry: extra.expiry } : {}),
       ...(extra.description !== undefined
         ? { description: extra.description }
         : {}),
     });
+    if (ownerDid !== undefined && vaultActions.some((action) => action === "get" || action === "tinycloud.kv/get")) {
+      entries.push({
+        service: ENCRYPTION_PERMISSION_SERVICE,
+        space: ENCRYPTION_MANIFEST_SPACE,
+        path: `urn:tinycloud:encryption:${ownerDid}:default/${secretPath.keyPath}`,
+        actions: ["decrypt"],
+        skipPrefix: true,
+        ...(extra.expiry !== undefined ? { expiry: extra.expiry } : {}),
+      });
+    }
   }
   return entries;
 }

@@ -2,11 +2,13 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   activeVersion,
   LEASE_MAX_AGE_MS,
   liveLeases,
   markVerified,
+  packageDirForModuleUrl,
   processStartTime,
   versionPackageDir,
   versionsRoot,
@@ -101,5 +103,20 @@ describe("leases", () => {
     utimesSync(file, old, old);
     expect(liveLeases(root)).toEqual([]);
     expect(existsSync(file)).toBe(false);
+  });
+});
+
+describe("packageDirForModuleUrl", () => {
+  test("resolves package root from source helpers, dist entries, dist chunks, Windows URLs, and ancestor chunks dirs", () => {
+    const repoPkg = fileURLToPath("file:///repo/packages/cli/");
+    expect(packageDirForModuleUrl("file:///repo/packages/cli/src/lib/versions.ts")).toBe(repoPkg);
+    expect(packageDirForModuleUrl("file:///repo/packages/cli/dist/index.js")).toBe(repoPkg);
+    expect(packageDirForModuleUrl("file:///repo/packages/cli/dist/chunks/chunk-ABC123.js")).toBe(repoPkg);
+    expect(
+      packageDirForModuleUrl("file:///C:/Users/sam/node_modules/@tinycloud/cli/dist/chunks/chunk-ABC123.js"),
+    ).toBe(fileURLToPath("file:///C:/Users/sam/node_modules/@tinycloud/cli/"));
+    expect(packageDirForModuleUrl("file:///tmp/chunks/node_modules/@tinycloud/cli/dist/index.js")).toBe(
+      fileURLToPath("file:///tmp/chunks/node_modules/@tinycloud/cli/"),
+    );
   });
 });

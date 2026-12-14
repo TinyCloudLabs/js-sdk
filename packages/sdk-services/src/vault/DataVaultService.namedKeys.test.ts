@@ -89,7 +89,7 @@ function harness(options: { keyDecryptStatus?: number; reopenAs?: Uint8Array } =
         },
       }),
     },
-    tc: { kv, did: "did:key:z6MkPrincipal", address: "0xabc", chainId: 1, hosts: ["https://tinycloud.test"] },
+    tc: { kv },
   } as never);
   vault.initialize(context);
   const store = (key: string, value: unknown) => write(`vault/${key}`, JSON.stringify(value));

@@ -116,7 +116,7 @@ function lapsingVault(keys: string[], lapseAt: "encrypt" | "decrypt") {
         },
       }),
     },
-    tc: { kv, did: "did:key:z6MkPrincipal", address: "0xabc", chainId: 1, hosts: ["https://tinycloud.test"] },
+    tc: { kv },
   } as never);
   service.initialize(context);
   for (const key of keys) write(`vault/${key}`, JSON.stringify(envelope(key)));

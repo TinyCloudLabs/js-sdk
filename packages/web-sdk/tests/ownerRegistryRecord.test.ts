@@ -98,7 +98,7 @@ test("sign-in on One creates the owner's record when none exists, signed once th
   expect(record.subject).toBe(subject);
   expect(record.nodes).toEqual([NODE]);
   // Every account space, not just the session's, so the router can still reach the others.
-  expect(record.spaces).toEqual(["default", "applications", "account", "secrets", "public", "agents"].map((name) => ({
+  expect(record.spaces).toEqual(["default", "applications", "account", "secrets", "public", "agents", "credentials", "files-for-you", "messages"].map((name) => ({
     space: `tinycloud:pkh:eip155:1:${account.address}:${name}`,
     nodes: [{ did: NODE.did, mode: "read-write" }],
   })));
@@ -157,7 +157,7 @@ test("an incomplete record is reported, then repaired on One with one OpenKey si
   expect(puts).toHaveLength(1);
   const record = puts[0]!;
   expect(record.sequence).toBe(1);
-  expect(record.spaces.map(({ space }) => space.split(":").pop())).toEqual(["applications", "default", "account", "secrets", "public", "agents"]);
+  expect(record.spaces.map(({ space }) => space.split(":").pop())).toEqual(["applications", "default", "account", "secrets", "public", "agents", "credentials", "files-for-you", "messages"]);
   expect(record.encryptionNode).toBe(NODE.did);
   expect(await verifyLocationRecordV2(record)).toBe(true);
 

@@ -61,7 +61,6 @@ function bindings(manager: ISessionManager): IWasmBindings {
     protocolVersion: unsupported,
     vault_encrypt: unsupported,
     vault_decrypt: unsupported,
-    vault_derive_key: unsupported,
     vault_x25519_from_seed: unsupported,
     vault_x25519_dh: unsupported,
     vault_random_bytes: unsupported,

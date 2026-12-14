@@ -87,7 +87,7 @@ class FakeCloud {
       if (step.kind === "host") expect(this.hostedSpaces.has(step.spaceId)).toBe(true);
       if (step.kind === "activate") expect(this.activatedSpaces.has(step.spaceId)).toBe(true);
     }
-    expect(this.registry.size).toBe(6);
+    expect(this.registry.size).toBe(ACCOUNT_SPACE_NAMES.length);
     expect(this.appRecords.size).toBeGreaterThan(0);
     expect(this.schemasApplied.size).toBe(2);
     expect(this.networkCreated).toBe(true);
@@ -452,7 +452,20 @@ function canonicalStepIds(): string[] {
   return bootstrapSteps(ADDRESS, 1).map((step) => step.id);
 }
 
-function bootstrapSpaceId(name: "default" | "applications" | "account" | "secrets" | "public" | "agents"): string {
+// Every first-party space the ceremony creates, in BOOTSTRAP_SPACE_NAMES order.
+const ACCOUNT_SPACE_NAMES = [
+  "default",
+  "applications",
+  "account",
+  "secrets",
+  "public",
+  "agents",
+  "credentials",
+  "files-for-you",
+  "messages",
+] as const;
+
+function bootstrapSpaceId(name: (typeof ACCOUNT_SPACE_NAMES)[number]): string {
   const step = bootstrapSteps(ADDRESS, 1).find(
     (candidate) => candidate.kind === "host" && candidate.space === name,
   );
@@ -461,9 +474,9 @@ function bootstrapSpaceId(name: "default" | "applications" | "account" | "secret
 }
 
 const ceremonyFaultPoints = [
-  ...["default", "applications", "account", "secrets", "public", "agents"].map((space) => `session:${space}`),
-  ...["default", "applications", "account", "secrets", "public", "agents"].map((space) => `host:${space}`),
-  ...["default", "applications", "account", "secrets", "public", "agents"].map((space) => `activate:${space}`),
+  ...ACCOUNT_SPACE_NAMES.map((space) => `session:${space}`),
+  ...ACCOUNT_SPACE_NAMES.map((space) => `host:${space}`),
+  ...ACCOUNT_SPACE_NAMES.map((space) => `activate:${space}`),
   "account:index-schema",
   "account:seed-spaces",
   "account:seed-applications",
@@ -618,7 +631,7 @@ describe("TC-393 bootstrap recovery matrix", () => {
 });
 
 describe("TC-393 recovery decisions and convergence", () => {
-  test("pre-seed wedge is repaired even when all six spaces are already hosted", async () => {
+  test("pre-seed wedge is repaired even when all nine spaces are already hosted", async () => {
     const fake = new FakeCloud();
     const node = makeRecoveryHarness(fake);
     for (const step of bootstrapSteps(ADDRESS, 1)) {
@@ -700,7 +713,7 @@ describe("TC-393 recovery decisions and convergence", () => {
     expect([...fake.registry.entries()]).toEqual(first.registry);
     expect([...fake.appRecords.entries()]).toEqual(first.applications);
     expect([...fake.schemasApplied].sort()).toEqual(first.schemas);
-    expect(fake.registry.size).toBe(6);
+    expect(fake.registry.size).toBe(ACCOUNT_SPACE_NAMES.length);
     expect(fake.appRecords.size).toBe(first.applications.length);
     expect(fake.encryptionAssumeMissing).toEqual([true, false]);
   });

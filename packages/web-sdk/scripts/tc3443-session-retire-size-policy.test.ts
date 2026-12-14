@@ -37,7 +37,7 @@ test("TC-3443 records the exact canonical CI root and worker bytes of #1118 with
   expect(row.replicaWorker.ceiling - ledger.tc2931BootstrapScope.replicaWorker.ceiling).toBe(row.replicaWorker.delta);
   expect(row.worker.delta).toBeLessThanOrEqual(250);
   expect(row.replicaWorker.delta).toBeLessThanOrEqual(250);
-  expect(MAX_WORKER_GZIP_BYTES).toBe(ledger.tc3522InvocationRefusalKvWorker.worker.ceiling);
+  expect(MAX_WORKER_GZIP_BYTES).toBe(ledger.tc4650BootstrapSpacesKvWorker.worker.ceiling);
   expect(MAX_REPLICA_WORKER_GZIP_BYTES).toBe(ledger.tc3522InvocationRefusalReplicaWorker.replicaWorker.ceiling);
 
   expect(ancestryPins(ledger, false)).toContainEqual({

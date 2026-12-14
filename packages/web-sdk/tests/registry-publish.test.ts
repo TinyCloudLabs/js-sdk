@@ -27,7 +27,7 @@ function makeWalletOwner(spaceName = "default") {
 
 // Every account space OpenKey's account setup puts in the record, in BOOTSTRAP_SPACE_NAMES order.
 function accountSpaces(address: string): string[] {
-  return ["default", "applications", "account", "secrets", "public", "agents"]
+  return ["default", "applications", "account", "secrets", "public", "agents", "credentials", "files-for-you", "messages"]
     .map((name) => `tinycloud:pkh:eip155:1:${address}:${name}`);
 }
 
@@ -77,8 +77,8 @@ function makeSigner(subject: string, account: PrivateKeyAccount) {
   return { subject, signMessage: (message: string) => account.signMessage({ message }) };
 }
 
-test("the account space list is the six bootstrap spaces", () => {
-  expect([...BOOTSTRAP_SPACE_NAMES]).toEqual(["default", "applications", "account", "secrets", "public", "agents"]);
+test("the account space list is the nine bootstrap spaces", () => {
+  expect([...BOOTSTRAP_SPACE_NAMES]).toEqual(["default", "applications", "account", "secrets", "public", "agents", "credentials", "files-for-you", "messages"]);
 });
 
 test("TinyCloud One and Home: unregistered owner is published with every account space and the encryption node on the SDK's active node", async () => {

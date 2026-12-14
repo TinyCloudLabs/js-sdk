@@ -35,10 +35,8 @@ export interface VaultNetworkEncryptionConfig {
 export interface DataVaultConfig {
   /** Space ID for encrypted data storage */
   spaceId: string;
-  /** Key rotation policy */
-  keyRotation?: "per-write" | "per-key"; // default: "per-write"
-  /** Network-envelope encryption mode. When set, vault.unlock/key grants are not used. */
-  encryption?: VaultNetworkEncryptionConfig;
+  /** The encryption network every vault entry is sealed to. */
+  encryption: VaultNetworkEncryptionConfig;
 }
 
 /**
@@ -59,7 +57,7 @@ export interface VaultPutOptions {
   /**
    * Compare-and-swap: write only when the stored envelope still has this
    * strong ETag, passed exactly as {@link VaultEntry.etag} returned it
-   * (including the quotes). Network-encrypted vaults only; cannot be combined
+   * (including the quotes). Cannot be combined
    * with `ifNoneMatch`.
    *
    * Failures are distinct codes: `ETAG_MISMATCH` (the value changed or was
@@ -72,8 +70,8 @@ export interface VaultPutOptions {
   /**
    * Seal to this named key (envelope v2, TC-3284) instead of the network root
    * key: the key is ensured first (`key.create`), and the envelope is wrapped
-   * to the public key of its authenticated, active descriptor. Network-encrypted
-   * vaults with `encryption.namedKeys` only.
+   * to the public key of its authenticated, active descriptor. Requires
+   * `encryption.namedKeys`.
    */
   keyPath?: string;
 }
@@ -101,8 +99,7 @@ export interface VaultGetOptions<T = unknown> {
    * `readNetworkEncrypted`) instead of decrypting. This stops a ciphertext
    * copied to another key from being accepted; it does not stop a freshly
    * encrypted forgery. A malformed stored value is a corrupt envelope, as without this
-   * option. Network-encrypted vaults only: a master-key vault and `getShared` refuse it with
-   * `STORAGE_ERROR` rather than skip the check.
+   * option. `getShared` refuses it with `STORAGE_ERROR` rather than skip the check.
    */
   expectAad?: boolean;
   /**
@@ -143,14 +140,6 @@ export interface VaultListPage {
   keys: string[];
   truncated: boolean;
   nextCursor?: string;
-}
-
-/**
- * Options for vault grant (sharing) operations.
- */
-export interface VaultGrantOptions {
-  /** Additional metadata on the grant */
-  metadata?: Record<string, string>;
 }
 
 /**
@@ -228,9 +217,13 @@ export type VaultErrorInput =
   | { code: "DECRYPTION_FAILED"; message?: string; cause?: Error }
   | { code: "KEY_NOT_FOUND"; key: string; message?: string }
   | { code: "INTEGRITY_ERROR"; message?: string; cause?: Error }
-  | { code: "GRANT_NOT_FOUND"; grantor: string; key: string; message?: string }
   | { code: "VAULT_LOCKED"; message?: string }
-  | { code: "PUBLIC_KEY_NOT_FOUND"; did: string; message?: string }
+  | {
+      /** The stored entry is not an encryption network envelope (for example a `{ data, metadata }` entry). Delete it and store the value again. */
+      code: "UNSUPPORTED_FORMAT";
+      key: string;
+      message: string;
+    }
   | { code: "STORAGE_ERROR"; cause: Error; message?: string; meta?: Record<string, unknown> }
   | {
       code: "ALREADY_EXISTS";
@@ -323,31 +316,10 @@ export type VaultErrorInput =
 export type VaultError = VaultErrorInput & { service: "vault"; message: string };
 
 
-/** KV actions the vault needs on the public space for key publishing. */
-export const VaultPublicSpaceKVActions = [
-  "tinycloud.kv/get",
-  "tinycloud.kv/put",
-  "tinycloud.kv/metadata",
-] as const;
-
-/** Version-keyed signing message configuration for vault key derivation. */
-export const VaultVersionConfig = {
-  "1": {
-    masterMessage: (spaceId: string) => `tinycloud-vault-master-v1:${spaceId}`,
-    identityMessage: "tinycloud-encryption-identity-v1",
-  },
-} as const;
-
-export const CURRENT_VAULT_VERSION = "1" as const;
-
 /** Metadata header keys used in vault envelopes */
 export const VaultHeaders = {
   VERSION: "x-vault-version",
   CIPHER: "x-vault-cipher",
   KEY_ID: "x-vault-key-id",
   CONTENT_TYPE: "x-vault-content-type",
-  KDF: "x-vault-kdf",
-  KEY_ROTATION: "x-vault-key-rotation",
-  GRANT_VERSION: "x-vault-grant-version",
-  GRANTOR: "x-vault-grantor",
 } as const;

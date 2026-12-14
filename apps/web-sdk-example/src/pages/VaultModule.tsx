@@ -2,8 +2,6 @@ import { useState, useCallback } from 'react';
 import { TinyCloudWeb } from '@tinycloud/web-sdk';
 import Input from '../components/Input';
 import Button from '../components/Button';
-import { useWalletClient } from 'wagmi';
-import { walletClientToEthers5Signer } from '../utils/web3modalV2Settings';
 
 interface IVaultModule {
   tcw: TinyCloudWeb;
@@ -13,7 +11,7 @@ interface IVaultModule {
  * VaultModule demonstrates the Data Vault (encrypted KV) API.
  *
  * Features:
- * - Unlock vault (derives encryption keys from wallet signature)
+ * - Entries are sealed to the account's encryption network after sign-in
  * - Put: encrypt and store data
  * - Get: retrieve and decrypt data
  * - List: list vault keys
@@ -31,10 +29,6 @@ function formatError(err: unknown): string {
 }
 
 function VaultModule({ tcw }: IVaultModule) {
-  const { data: walletClient } = useWalletClient();
-
-  const [isUnlocked, setIsUnlocked] = useState(false);
-  const [unlocking, setUnlocking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -58,34 +52,6 @@ function VaultModule({ tcw }: IVaultModule) {
     setError(null);
     setSuccess(null);
   };
-
-  // === Unlock ===
-  const handleUnlock = useCallback(async () => {
-    if (!walletClient) {
-      setError('No wallet client available. Connect a wallet first.');
-      return;
-    }
-
-    setUnlocking(true);
-    clearMessages();
-
-    try {
-      const signer = walletClientToEthers5Signer(walletClient as any);
-      const result = await tcw.vault.unlock(signer);
-      if (result.ok) {
-        setIsUnlocked(true);
-        setSuccess('Vault unlocked. Encryption keys derived from wallet signature.');
-      } else {
-        console.error('[Vault] Unlock failed:', result.error);
-        setError(`Unlock failed: ${formatError(result.error)}`);
-      }
-    } catch (err) {
-      console.error('[Vault] Unlock error:', err);
-      setError(`Unlock error: ${formatError(err)}`);
-    }
-
-    setUnlocking(false);
-  }, [tcw, walletClient]);
 
   // === List ===
   const handleList = useCallback(async () => {
@@ -194,7 +160,7 @@ function VaultModule({ tcw }: IVaultModule) {
           <h3 className="text-xl font-heading text-text">Data Vault (Encrypted KV)</h3>
           <p className="text-sm text-text/70">
             Client-side encrypted storage. Data is encrypted before leaving your device
-            using AES-256-GCM with keys derived from your wallet signature.
+            using AES-256-GCM, with each entry key sealed to your encryption network.
           </p>
         </div>
 
@@ -210,30 +176,7 @@ function VaultModule({ tcw }: IVaultModule) {
           </div>
         )}
 
-        {/* Unlock Section */}
-        {!isUnlocked ? (
-          <div className="space-y-4">
-            <div className="rounded-base border-2 border-dashed border-border/50 bg-bw/50 p-6 text-center">
-              <p className="text-text/70 mb-4">
-                Vault is locked. Unlock to derive encryption keys from your wallet.
-              </p>
-              <Button
-                variant="default"
-                onClick={handleUnlock}
-                loading={unlocking}
-              >
-                Unlock Vault
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <>
-            <div className="flex items-center gap-2 text-sm text-green-700 bg-green-50 p-2 rounded-base border border-green-200">
-              <span>Vault is unlocked</span>
-            </div>
-
-            <div className="h-px w-full bg-border/20" />
-
+        <>
             {/* Put Section */}
             <div className="space-y-4">
               <h4 className="text-lg font-heading text-text">Store Encrypted Data</h4>
@@ -325,7 +268,6 @@ function VaultModule({ tcw }: IVaultModule) {
               </div>
             )}
           </>
-        )}
       </div>
     </div>
   );

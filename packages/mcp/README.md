@@ -405,7 +405,7 @@ state secret is reused unchanged.
 
 The workflow fails, before building or deploying, unless the `tinycloud-mcp` CVM
 runs the production OS image pinned in `PHALA_OS_IMAGE` / `PHALA_OS_IMAGE_HASH`
-(`dstack-0.5.15`), or a dev image whose hash is listed in
+(`dstack-0.6.6`), or a dev image whose hash is listed in
 `.github/scripts/phala-dev-os-allowlist.txt` (today only `dstack-dev-0.5.12`) and
 that passes a fresh check in the same job: `download.dstack.org` serves
 `mr_<hash>.tar.gz`, and `sha256sum sha256sum.txt` of the extracted archive equals
@@ -414,9 +414,25 @@ a missing field, a failed fetch or a hash mismatch
 fails closed. The allowlist is changed only by a reviewed PR. The logic is
 `.github/scripts/phala-os-guard.sh`, tested by
 `.github/scripts/test-phala-os-guard.sh` (the preflight job runs it first). The
-workflow checks again after the deploy. It never changes the OS. If the check
-fails, do not change the OS to match the pin: find out why the CVM moved, and if
-the move was intended, update the pin from a read-back of the CVM in a reviewed PR.
+workflow checks again after the deploy. If the check fails, do not change the OS
+to match the pin: find out why the CVM moved, and if the move was intended,
+update the pin from a read-back of the CVM in a reviewed PR.
+
+The one OS change the workflow makes is the move named in `PHALA_OS_SWITCH_FROM` /
+`PHALA_OS_SWITCH_FROM_HASH` (today `dstack-0.5.15` to `dstack-0.6.6`). A CVM on
+exactly that previous image passes the check before the deploy. The deploy then
+installs the new pre-launch script first and, only after that, asks Phala to
+move the CVM to the pinned image and waits until it runs it
+(`.github/scripts/phala-os-switch.sh`, tested by
+`.github/scripts/test-phala-os-switch.sh`). Phala moves a CVM forward only: once
+on dstack 0.6.x it cannot go back to 0.5.x. The `mcp-state` volume carries over.
+
+Every deploy sends `.github/scripts/phala-prelaunch.sh` as the CVM's pre-launch
+script. It is Phala's official script v0.0.22 from
+`Dstack-TEE/dstack-examples` (`phala-cloud-prelaunch-script/prelaunch.sh`), kept
+byte for byte; the test checks its sha256
+(`c452d7122315255914858880fa3d7931f965f57d04631ead4b7164736bcd0765`). Update it
+only by copying a newer official release and its hash in a reviewed PR.
 
 The compose file also runs a Vector sidecar that sends the container's stderr to
 the private `tinycloud_mcp` Better Stack source as a small fixed set of events.

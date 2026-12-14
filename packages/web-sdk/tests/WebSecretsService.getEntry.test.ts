@@ -15,9 +15,6 @@ describe("WebSecretsService.getEntry", () => {
     const getEntry = mock(async () => ({ ok: true as const, data: ENTRY }));
     const base = {
       vault: {},
-      isUnlocked: true,
-      unlock: mock(async () => ({ ok: true, data: undefined })),
-      lock: mock(() => {}),
       getEntry,
     } as unknown as ISecretsService;
     const secrets = new WebSecretsService({

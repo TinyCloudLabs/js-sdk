@@ -36,9 +36,6 @@ export type SecretsError = VaultError | ServiceError;
 
 export interface ISecretsService {
   readonly vault: IDataVaultService;
-  unlock(signer?: unknown): Promise<Result<void, VaultError>>;
-  lock(): void;
-  readonly isUnlocked: boolean;
   get(
     name: string,
     options?: SecretGetOptions,

@@ -23,12 +23,8 @@ describe.skipIf(!hasWasmVault)("JS vault primitives vs WASM vault_* (random inpu
     }
   });
 
-  test("HKDF-SHA256 and SHA-256", () => {
+  test("SHA-256", () => {
     for (let i = 0; i < ROUNDS; i++) {
-      const salt = rand(i % 70);
-      const signature = rand(65);
-      const info = rand(i % 40);
-      expect(hex(js.vault_derive_key(salt, signature, info))).toBe(hex(w.vault_derive_key!(salt, signature, info)));
       const data = rand(i * 3);
       expect(hex(js.vault_sha256(data))).toBe(hex(w.vault_sha256!(data)));
     }

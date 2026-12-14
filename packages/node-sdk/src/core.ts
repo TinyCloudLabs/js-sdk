@@ -14,7 +14,15 @@
  */
 
 // Re-export core values
-export { TinyCloud } from "@tinycloud/sdk-core";
+export {
+  TinyCloud,
+  NodeUnreachableError,
+  classifyNodeTransport,
+  deriveLocalLinkCandidatesFromRemoteUrl,
+  rankReachableDestinations,
+  type ActiveNodeInfo,
+  type NodeTransportKind,
+} from "@tinycloud/sdk-core";
 export { NodeNotRespondingError, NodeIdentityMismatchError, PartialNodeWriteError } from "@tinycloud/sdk-services";
 
 // Re-export core types
@@ -318,8 +326,6 @@ export type {
 export {
   DataVaultService,
   VaultHeaders,
-  VaultPublicSpaceKVActions,
-  createVaultCrypto,
   SecretsService,
   SECRET_NAME_RE,
   canonicalizeSecretScope,
@@ -331,13 +337,10 @@ export {
 // Re-export Vault and Secrets service types
 export type {
   IDataVaultService,
-  VaultCrypto,
-  WasmVaultFunctions,
   DataVaultConfig,
   VaultPutOptions,
   VaultGetOptions,
   VaultListOptions,
-  VaultGrantOptions,
   VaultEntry,
   VaultNetworkReadResult,
   VaultError,

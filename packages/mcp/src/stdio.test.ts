@@ -223,7 +223,7 @@ test("three real MCP processes request, import, restart, and retry the original 
     readAdditionalDelegations: (profile: string) => Promise<unknown[]>;
   };
   const canary = "hermetic encrypted delegation proof";
-  const fixture = await authSupport.createAuthRuntimeFixture({ secretPayloadValue: canary });
+  const fixture = await authSupport.createAuthRuntimeFixture({ secretPayloadValue: canary, secretSealedToKey: true });
   let client: ConnectedClient | undefined;
   let importedClient: ConnectedClient | undefined;
   let retryClient: ConnectedClient | undefined;
@@ -496,7 +496,7 @@ test("an authorized missing secret returns only the value-free setup action", as
   ).href) as {
     createAuthRuntimeFixture: (options?: Record<string, unknown>) => Promise<any>;
   };
-  const fixture = await authSupport.createAuthRuntimeFixture({ secretPresent: false });
+  const fixture = await authSupport.createAuthRuntimeFixture({ secretPresent: false, secretSealedToKey: true });
   let requestClient: ConnectedClient | undefined;
   let importClient: ConnectedClient | undefined;
   try {

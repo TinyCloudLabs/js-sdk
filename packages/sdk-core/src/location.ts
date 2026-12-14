@@ -104,15 +104,53 @@ export const DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL =
 export const DEFAULT_TINYCLOUD_FALLBACK_HOST = "https://node.tinycloud.xyz";
 
 /** Conventional local loopback node URL. Probed only when explicitly configured. */
-export const DEFAULT_LOCAL_NODE_URL = "http://127.0.0.1:8000";
+export const DEFAULT_LOCAL_NODE_URL = "http://127.0.0.1:8081";
+/** Default TLS port for local-link (`*.local.tinycloud.link`) LAN HTTPS listeners. */
+export const DEFAULT_LOCAL_LINK_PORT = 8443;
 /** Probe timeout for the local loopback candidate. No retries. */
 export const LOCAL_LOOPBACK_PROBE_TIMEOUT_MS = 250;
 /** Probe timeout for local.tinycloud.link candidates. No retries. */
 export const LOCAL_LINK_PROBE_TIMEOUT_MS = 750;
 /** Hostname suffix identifying a local-link tunnel candidate. */
 export const LOCAL_LINK_HOST_SUFFIX = ".local.tinycloud.link";
+/** Hostname suffix identifying a remote tinycloud.link relay candidate. */
+export const REMOTE_LINK_HOST_SUFFIX = ".tinycloud.link";
 /** Total network budget for an owner registry record plus live Node identity. */
 export const OWNER_NODE_BINDING_TIMEOUT_MS = 5_000;
+
+export type NodeTransportKind = "loopback" | "lan-https" | "remote-https" | "hosted";
+
+export interface ActiveNodeInfo {
+  readonly url: string;
+  readonly nodeDid?: string;
+  readonly transport: NodeTransportKind;
+  readonly latencyMs?: number;
+}
+
+export interface DestinationCandidate {
+  readonly url: string;
+  readonly nodeDid?: string;
+  readonly remoteUrl?: string;
+}
+
+export interface RankedDestination {
+  readonly url: string;
+  readonly nodeDid?: string;
+  readonly remoteUrl?: string;
+  readonly transport: NodeTransportKind;
+  readonly latencyMs: number;
+}
+
+export interface RankReachableDestinationsOptions {
+  /** Custom fetch implementation. Defaults to globalThis.fetch. */
+  fetch?: typeof fetch;
+  /** Per-destination probe timeout in milliseconds. Default 2500. */
+  timeoutMs?: number;
+  /** Whether the caller runs in a secure `https:` browser origin. */
+  secureOrigin?: boolean;
+  /** Probe strategy: `/healthz` + `/info` (default) or `/info` + `/.well-known/tinycloud/node-keys`. */
+  probeMode?: "healthz-info" | "node-identity";
+}
 
 export interface LocationCandidate {
   source: LocationSource;
@@ -270,6 +308,10 @@ export interface DiscoverLocalTinyCloudNodeOptions {
   verifyRecords?: boolean;
   /** Custom fetch implementation. Defaults to globalThis.fetch. */
   fetch?: typeof fetch;
+  /** Optional signed v2 location record to extract local-link candidates from directly. */
+  locationRecordV2?: LocationRecordV2;
+  /** Registry API version to query when looking up local-link candidates (default: 1). */
+  registryVersion?: 1 | 2;
 }
 
 export interface DiscoveredLocalTinyCloudNode {
@@ -1104,11 +1146,18 @@ export async function discoverLocalTinyCloudNode(
   }
   if (options.localLinkName) {
     if (isValidDnsLabel(options.localLinkName)) {
-      staticCandidates.push({
-        source: "local-link",
-        url: `https://${options.localLinkName}${LOCAL_LINK_HOST_SUFFIX}`,
-        timeoutMs: LOCAL_LINK_PROBE_TIMEOUT_MS,
-      });
+      staticCandidates.push(
+        {
+          source: "local-link",
+          url: `https://${options.localLinkName}${LOCAL_LINK_HOST_SUFFIX}`,
+          timeoutMs: LOCAL_LINK_PROBE_TIMEOUT_MS,
+        },
+        {
+          source: "local-link",
+          url: `https://${options.localLinkName}${LOCAL_LINK_HOST_SUFFIX}:${DEFAULT_LOCAL_LINK_PORT}`,
+          timeoutMs: LOCAL_LINK_PROBE_TIMEOUT_MS,
+        },
+      );
     } else {
       debugLog(
         `localLinkName "${options.localLinkName}" is not a valid DNS label; skipping`,
@@ -1121,10 +1170,32 @@ export async function discoverLocalTinyCloudNode(
       candidate,
       fetchFn,
       identityStore,
-      options.expectedNodeDid,
+      options.expectedNodeDid ?? candidate.expectedNodeDid,
     );
     if (adopted) {
       return adopted;
+    }
+  }
+
+  if (options.locationRecordV2) {
+    const recordCandidates = extractLocalLinkCandidatesFromRecordV2(options.locationRecordV2)
+      .filter((entry) => !staticCandidates.some((c) => c.url === entry.url))
+      .map((entry) => ({
+        source: "local-link" as const,
+        url: entry.url,
+        timeoutMs: LOCAL_LINK_PROBE_TIMEOUT_MS,
+        expectedNodeDid: entry.nodeDid,
+      }));
+    for (const candidate of recordCandidates) {
+      const adopted = await probeAndVerifyLocalCandidate(
+        candidate,
+        fetchFn,
+        identityStore,
+        options.expectedNodeDid ?? candidate.expectedNodeDid,
+      );
+      if (adopted) {
+        return adopted;
+      }
     }
   }
 
@@ -1138,7 +1209,7 @@ export async function discoverLocalTinyCloudNode(
       candidate,
       fetchFn,
       identityStore,
-      options.expectedNodeDid,
+      options.expectedNodeDid ?? candidate.expectedNodeDid,
     );
     if (adopted) {
       return adopted;
@@ -1158,6 +1229,7 @@ interface LocalNodeCandidate {
   source: Extract<LocationSource, "local-loopback" | "local-link">;
   url: string;
   timeoutMs: number;
+  expectedNodeDid?: string;
 }
 
 async function probeAndVerifyLocalCandidate(
@@ -1212,13 +1284,34 @@ async function fetchRegistryLocalLinkCandidates(
   }
 
   const registryUrl = options.registryUrl ?? DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL;
+  const shouldVerify = options.verifyRecords ?? true;
   try {
+    if (options.registryVersion === 2) {
+      const record = await fetchLocationRecordV2(registryUrl, options.subject, fetchFn);
+      if (!record) {
+        return [];
+      }
+      if (shouldVerify && !(await verifyLocationRecordV2(record))) {
+        debugLog(
+          `v2 registry record signature invalid for ${options.subject}; skipping local-link lookup`,
+        );
+        return [];
+      }
+      return extractLocalLinkCandidatesFromRecordV2(record)
+        .filter((entry) => !existingCandidates.some((c) => c.url === entry.url))
+        .map((entry) => ({
+          source: "local-link" as const,
+          url: entry.url,
+          timeoutMs: LOCAL_LINK_PROBE_TIMEOUT_MS,
+          expectedNodeDid: entry.nodeDid,
+        }));
+    }
+
     const record = await fetchLocationRecord(registryUrl, options.subject, fetchFn);
     if (!record) {
       return [];
     }
 
-    const shouldVerify = options.verifyRecords ?? true;
     if (shouldVerify && !(await verifyLocationRecord(record))) {
       debugLog(
         `registry record signature invalid for ${options.subject}; skipping local-link lookup`,
@@ -1235,6 +1328,231 @@ async function fetchRegistryLocalLinkCandidates(
       }));
   } catch {
     return [];
+  }
+}
+
+async function fetchLocationRecordV2(
+  registryUrl: string,
+  subject: string,
+  fetchFn: LocationFetch = globalThis.fetch,
+  signal?: AbortSignal,
+): Promise<LocationRecordV2 | null> {
+  const ownerKey = subject.startsWith("did:pkh:")
+    ? subject.slice(subject.lastIndexOf(":") + 1)
+    : subject;
+  const url = `${registryUrl.replace(/\/$/, "")}/v2/locations/${encodeURIComponent(ownerKey)}`;
+  const response = await fetchFn(url, {
+    redirect: "error",
+    headers: { accept: "application/json" },
+    ...(signal === undefined ? {} : { signal }),
+  });
+  if (response.status === 404) {
+    return null;
+  }
+  if (!response.ok) {
+    throw new LocationRegistryHttpError(`location registry returned HTTP ${response.status}`, response.status);
+  }
+  const text = await boundedResponseText(response, "location registry", 64 * 1024);
+  let body: { record?: unknown };
+  try {
+    body = JSON.parse(text) as { record?: unknown };
+  } catch {
+    throw new LocationRecordValidationError("registry response is not JSON");
+  }
+  if (body.record === undefined) {
+    throw new LocationRecordValidationError("registry response missing record");
+  }
+  return validateLocationRecordV2(body.record);
+}
+
+/** Classify a node origin by transport mechanism for status display and routing priority. */
+export function classifyNodeTransport(url: string): NodeTransportKind {
+  try {
+    const parsed = new URL(url);
+    if (
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "[::1]"
+    ) {
+      return "loopback";
+    }
+    if (parsed.protocol === "https:" && parsed.hostname.endsWith(LOCAL_LINK_HOST_SUFFIX)) {
+      return "lan-https";
+    }
+    if (isKnownTinyCloudNode(parsed.origin)) {
+      return "hosted";
+    }
+  } catch {
+    // Fall through to remote-https for canonical origins handled elsewhere.
+  }
+  return "remote-https";
+}
+
+/**
+ * Derive LAN HTTPS sibling URLs (`https://<label>.local.tinycloud.link:8443` and `:443`)
+ * when given a remote `https://<label>.tinycloud.link` URL.
+ */
+export function deriveLocalLinkCandidatesFromRemoteUrl(remoteUrl: string): string[] {
+  try {
+    const parsed = new URL(remoteUrl);
+    if (parsed.protocol !== "https:") return [];
+    const host = parsed.hostname.toLowerCase();
+    if (host.endsWith(LOCAL_LINK_HOST_SUFFIX) || !host.endsWith(REMOTE_LINK_HOST_SUFFIX)) {
+      return [];
+    }
+    const label = host.slice(0, host.length - REMOTE_LINK_HOST_SUFFIX.length);
+    if (!isValidDnsLabel(label)) return [];
+    return [
+      `https://${label}${LOCAL_LINK_HOST_SUFFIX}:${DEFAULT_LOCAL_LINK_PORT}`,
+      `https://${label}${LOCAL_LINK_HOST_SUFFIX}`,
+    ];
+  } catch {
+    return [];
+  }
+}
+
+/** Extract direct and remote-derived `*.local.tinycloud.link` LAN HTTPS candidates from a v2 record. */
+export function extractLocalLinkCandidatesFromRecordV2(
+  record: LocationRecordV2 | null,
+): Array<{ url: string; nodeDid: string }> {
+  if (!record) return [];
+  const seen = new Set<string>();
+  const candidates: Array<{ url: string; nodeDid: string }> = [];
+  for (const node of record.nodes) {
+    const urls = isLocalLinkUrl(node.url)
+      ? [node.url]
+      : deriveLocalLinkCandidatesFromRemoteUrl(node.url);
+    for (const url of urls) {
+      if (seen.has(url)) continue;
+      seen.add(url);
+      candidates.push({ url, nodeDid: node.did });
+    }
+  }
+  return candidates;
+}
+
+/**
+ * Probe candidate node endpoints in parallel, verify node identity when `nodeDid` is known,
+ * prefer LAN HTTPS over remote HTTPS for the same node, avoid mixed-content loopback under
+ * secure HTTPS origins when HTTPS routes are available, and order by lowest RTT.
+ */
+export async function rankReachableDestinations(
+  destinations: readonly DestinationCandidate[],
+  options: RankReachableDestinationsOptions = {},
+): Promise<RankedDestination[]> {
+  if (destinations.length === 0) return [];
+  const fetchFn = options.fetch ?? globalThis.fetch;
+  const timeoutMs = options.timeoutMs ?? 2_500;
+  const probeMode = options.probeMode ?? "healthz-info";
+  const locProtocol = (globalThis as { location?: { protocol?: string } }).location?.protocol;
+  const secureOrigin = options.secureOrigin ?? locProtocol === "https:";
+
+  const probed = await Promise.all(
+    destinations.map(async (candidate, index) => {
+      const origin = candidate.url.replace(/\/$/, "");
+      const transport = classifyNodeTransport(origin);
+      if (secureOrigin && origin.startsWith("http://") && transport !== "loopback") {
+        return null;
+      }
+      const start = performance.now();
+      try {
+        if (probeMode === "node-identity") {
+          const signal = AbortSignal.timeout(timeoutMs);
+          const [infoRes, keysRes] = await Promise.all([
+            fetchFn(`${origin}/info`, { signal, redirect: "error" }),
+            fetchFn(`${origin}/.well-known/tinycloud/node-keys`, { signal, redirect: "error" }),
+          ]);
+          if (!infoRes.ok || !keysRes.ok) return null;
+          const [infoBody, keysBody] = await Promise.all([
+            infoRes.json() as Promise<{ nodeId?: unknown }>,
+            keysRes.json() as Promise<{ nodeDid?: unknown }>,
+          ]);
+          const nodeId = typeof infoBody?.nodeId === "string" ? infoBody.nodeId : undefined;
+          const nodeDid = typeof keysBody?.nodeDid === "string" ? keysBody.nodeDid : undefined;
+          if (candidate.nodeDid && (nodeId !== candidate.nodeDid || nodeDid !== candidate.nodeDid)) {
+            return null;
+          }
+          const latencyMs = Math.max(0, performance.now() - start);
+          return {
+            candidate,
+            index,
+            nodeDid: candidate.nodeDid ?? nodeId ?? nodeDid,
+            transport: classifyNodeTransport(origin),
+            latencyMs,
+          };
+        }
+
+        const healthy = await probeHealthz(origin, timeoutMs, fetchFn);
+        if (!healthy) return null;
+        const info = await fetchLocalNodeInfo(origin, timeoutMs, fetchFn);
+        if (!info?.nodeDid) return null;
+        if (candidate.nodeDid && info.nodeDid !== candidate.nodeDid) return null;
+        const latencyMs = Math.max(0, performance.now() - start);
+        return {
+          candidate,
+          index,
+          nodeDid: candidate.nodeDid ?? info.nodeDid,
+          transport: classifyNodeTransport(origin),
+          latencyMs,
+        };
+      } catch {
+        return null;
+      }
+    }),
+  );
+
+  const reachable = probed.filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+  const byIdentity = new Map<string, (typeof reachable)[number]>();
+  for (const entry of reachable) {
+    const key = entry.nodeDid ? `did:${entry.nodeDid}` : `url:${entry.candidate.url}`;
+    const existing = byIdentity.get(key);
+    if (!existing) {
+      byIdentity.set(key, entry);
+      continue;
+    }
+    const entryPriority = transportPreference(entry.transport, secureOrigin);
+    const existingPriority = transportPreference(existing.transport, secureOrigin);
+    if (
+      entryPriority > existingPriority ||
+      (entryPriority === existingPriority && entry.latencyMs + 5 < existing.latencyMs)
+    ) {
+      byIdentity.set(key, entry);
+    }
+  }
+
+  return Array.from(byIdentity.values())
+    .sort((a, b) => {
+      if (secureOrigin) {
+        const aSecure = a.transport !== "loopback" ? 0 : 1;
+        const bSecure = b.transport !== "loopback" ? 0 : 1;
+        if (aSecure !== bSecure) return aSecure - bSecure;
+      }
+      if (a.transport === "lan-https" && b.transport === "remote-https") return -1;
+      if (a.transport === "remote-https" && b.transport === "lan-https") return 1;
+      if (Math.abs(a.latencyMs - b.latencyMs) >= 5) {
+        return a.latencyMs - b.latencyMs;
+      }
+      return a.index - b.index;
+    })
+    .map((entry) => ({
+      url: entry.candidate.url,
+      ...(entry.nodeDid ? { nodeDid: entry.nodeDid } : {}),
+      ...(entry.candidate.remoteUrl ? { remoteUrl: entry.candidate.remoteUrl } : {}),
+      transport: entry.transport,
+      latencyMs: entry.latencyMs,
+    }));
+}
+
+function transportPreference(transport: NodeTransportKind, secureOrigin: boolean): number {
+  switch (transport) {
+    case "lan-https":
+      return 4;
+    case "loopback":
+      return secureOrigin ? 0 : 3;
+    case "remote-https":
+      return 2;
+    case "hosted":
+      return 1;
   }
 }
 

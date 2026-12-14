@@ -18,7 +18,7 @@ interface SettingsPanelProps {
   address: string | null;
   session: Record<string, any> | undefined;
   tcw: TinyCloudWeb | null;
-  web3Provider: providers.Web3Provider | null;
+  web3Provider?: providers.Web3Provider | null;
   openKeyHost: string;
   onOpenKeyHostChange: (v: string) => void;
   tinyCloudHost: string;
@@ -44,7 +44,6 @@ export function SettingsPanel({
   address,
   session,
   tcw,
-  web3Provider,
   openKeyHost,
   onOpenKeyHostChange,
   tinyCloudHost,
@@ -224,17 +223,17 @@ export function SettingsPanel({
                   </div>
                 </div>
               )}
-              {vaultEnabled === "On" && web3Provider && (
+              {vaultEnabled === "On" && (
                 <div className="space-y-2">
                   <h3 className="text-sm font-heading text-text/70 uppercase tracking-wider">Data Vault</h3>
                   <div className="rounded-base border border-border p-3">
                     <Suspense fallback={<div className="p-2 text-sm text-text/50">Loading...</div>}>
-                      <VaultModule tcw={tcw} web3Provider={web3Provider} />
+                      <VaultModule tcw={tcw} />
                     </Suspense>
                   </div>
                 </div>
               )}
-              {spaceManagementEnabled !== "On" && delegationEnabled !== "On" && !(vaultEnabled === "On" && web3Provider) && (
+              {spaceManagementEnabled !== "On" && delegationEnabled !== "On" && vaultEnabled !== "On" && (
                 <div className="text-center py-8 text-sm text-text/40">
                   Enable modules in the Configuration tab to see them here.
                 </div>

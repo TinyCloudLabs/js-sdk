@@ -1,5 +1,5 @@
 import { BOT_HISTORY_KEY_PATH, MAX_SECRET_SCOPE_LENGTH, parseSecretCatalogKey, SECRET_SCOPE_RE, secretKeyPath } from "@tinycloud/sdk-services";
-import { formatKeyResource } from "@tinycloud/sdk-services/encryption/resource";
+import { formatKeyResource, parseEncryptionResource } from "@tinycloud/sdk-services/encryption/resource";
 
 /**
  * Whether `scope` (canonical) is TinyChat's bot-history scope: its key and its data are reserved and no secrets
@@ -12,13 +12,22 @@ export function isBotHistoryScope(scope: string): boolean {
 const VAULT_PREFIX = "vault/secrets/";
 
 /**
- * The exact key resource of the secret at a vault path (`vault/secrets/…`) on `networkId`. Undefined for a path
- * that is not one secret; `parseSecretCatalogKey` already refuses a name or scope over 64 characters.
+ * The exact key resource of the secret at a vault path (`vault/secrets/…`) on `networkId`, with the owner in its
+ * canonical form. Undefined for a path that is not one secret, and for a name with no key of its own (the reserved
+ * `SCOPED`); `parseSecretCatalogKey` already refuses a name or scope over 64 characters.
  */
 export function secretKeyResourceForVaultPath(networkId: string, vaultPath: string): string | undefined {
   if (!vaultPath.startsWith(VAULT_PREFIX)) return undefined;
   const parsed = parseSecretCatalogKey(vaultPath.slice(VAULT_PREFIX.length));
-  return parsed === undefined ? undefined : formatKeyResource(networkId, secretKeyPath(parsed.name, parsed.scope));
+  if (parsed === undefined) return undefined;
+  try {
+    const network = parseEncryptionResource(networkId);
+    if (network.kind !== "network") return undefined;
+    return formatKeyResource(network.networkId, secretKeyPath(parsed.name, parsed.scope));
+  } catch {
+    // A reserved name, or an id that is not a network, has no key of its own.
+    return undefined;
+  }
 }
 
 /** The exact key resource of one secret key path (`secrets/…`) on `networkId`. */

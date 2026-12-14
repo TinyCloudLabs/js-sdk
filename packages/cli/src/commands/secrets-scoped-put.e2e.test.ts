@@ -182,7 +182,7 @@ describe.skipIf(!NODE_BIN)("a create-only scoped OpenKey session saves a secret 
 
       for (const phase of ["create", "overwrite"]) {
         const value = `${phase}-${randomBytes(12).toString("hex")}`;
-        const put = await tc(["--profile", profile, "secrets", "put", ...args, "--stdin"], value, { TC_SECRETS_NAMED_KEY_WRITES: "1" });
+        const put = await tc(["--profile", profile, "secrets", "put", ...args, "--stdin"], value);
         expect({ phase, exitCode: put.exitCode, stderr: put.stderr }).toEqual({ phase, exitCode: 0, stderr: "" });
         expect(put.stdout).not.toContain(value);
         const { data } = JSON.parse(await ok(["--profile", "owner", "kv", "get", `vault/secrets/${vault}`, "--space", "secrets"]));

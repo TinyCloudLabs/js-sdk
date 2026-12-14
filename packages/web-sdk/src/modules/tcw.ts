@@ -93,8 +93,10 @@ import {
   createLocalStorageRegistrySequenceStore,
   createLocalStorageRegistryCacheStore,
   type RegistryCacheStore,
+  type ResolveOwnerHostsOptions,
   type StorageFullEvent,
   type IStorageService,
+  type ActiveNodeInfo,
 } from "@tinycloud/sdk-core";
 import type { BiometricsClient, BiometricsGrant } from "@tinycloud/sdk-core";
 import { routingFailure } from "@tinycloud/sdk-services";
@@ -295,6 +297,8 @@ export interface Config extends ClientConfig {
    * in-memory when `localStorage` is unavailable).
    */
   localNodeIdentityStore?: LocalNodeIdentityStore;
+  /** Optional on-chain location registry resolver (overrides off-chain registry when non-null). */
+  onChainResolver?: ResolveOwnerHostsOptions["onChainResolver"];
 
   /**
    * How the user's space is created on sign-in when it does not exist yet.
@@ -702,6 +706,7 @@ export class TinyCloudWeb {
       localNodeIdentityStore:
         this.config.localNodeIdentityStore ??
         createLocalStorageLocalNodeIdentityStore(),
+      onChainResolver: this.config.onChainResolver,
       domain: this.config.domain ?? loc?.host ?? DOMAIN_WITHOUT_HOST,
       uri: this.config.domain === undefined ? loc?.origin : undefined,
       prefix: this.config.spacePrefix,
@@ -939,7 +944,6 @@ export class TinyCloudWeb {
         getEncryptionNetworkId: () => this.node.getEncryptionNetworkIdForSpace(resolvedSpace),
         namedKeysSupported: () => this.node.namedKeysSupported(),
         resolveSpace: (space) => space.startsWith("tinycloud:") ? space : this.node.spaces.get(space).id,
-        getUnlockSigner: () => this.walletSigner,
       });
       this._secrets.set(resolvedSpace, secrets);
     }
@@ -967,6 +971,7 @@ export class TinyCloudWeb {
   biometrics(grant?: BiometricsGrant): BiometricsClient { return this.node.biometrics(grant); }
   get account(): AccountService { return this.node.account; }
   get hosts(): string[] { return this.node.hosts; }
+  get activeNodeInfo(): ActiveNodeInfo | null { return this.node.activeNodeInfo; }
   /** Replication control for the local KV mirror; undefined unless `replication` is configured. */
   get replication(): TinyCloudNode["replication"] { return this.node.replication; }
   /** Registry-resolved owner Node identity used to bind native share targets. */
@@ -1803,7 +1808,7 @@ export class TinyCloudWeb {
    * Read the owner's verified registry record and say whether it routes every account space.
    * Read-only: never signs or writes.
    *
-   * Returns `"complete"` (all six account spaces listed and an encryption node named),
+   * Returns `"complete"` (every account space listed and an encryption node named),
    * `"incomplete"` (an account space is missing or the encryption node is null; offer
    * {@link TinyCloudWeb.repairOwnerRegistryRecord}), `"absent"` (no record; see
    * {@link TinyCloudWeb.ensureOwnerRegistryRecord}) or `"unavailable"` (registry unreachable,

@@ -18,6 +18,7 @@ import {
   findNodeBinary,
   formatStorageBytes,
   inspectConnectedClients,
+  nodeContentDir,
   measureNodeStorage,
   readNodeSecretEnvForSpawn,
   redactSecret,
@@ -161,37 +162,48 @@ describe("local-node core helpers", () => {
     expect(connected.localProfiles).toEqual(["local-dev"]);
   });
 
-  test("inspectConnectedClients queries real SQLite with timezone-safe expiry check", async () => {
-    const home = makeTempHome();
-    const paths = resolveLocalNodePaths({ homeDir: home });
-    ensureLocalNodeDirs(paths);
+  test.each(["linux", "darwin"] as const)(
+    "inspectConnectedClients queries real SQLite with timezone-safe expiry check (%s)",
+    async (platform) => {
+      const home = makeTempHome();
+      const paths = resolveLocalNodePaths({ homeDir: home });
+      ensureLocalNodeDirs(paths);
 
-    const dbPath = join(paths.dataDir, "caps.db");
-    const mod = await import("bun:sqlite");
-    const db = new mod.Database(dbPath, { create: true });
-    try {
-      db.run("CREATE TABLE space (id TEXT PRIMARY KEY);");
-      db.run("CREATE TABLE delegation (id TEXT PRIMARY KEY, delegatee TEXT NOT NULL, expiry TEXT);");
-      db.run("CREATE TABLE revocation (id TEXT PRIMARY KEY, revoked TEXT NOT NULL);");
-      db.run("CREATE TABLE hook_subscription (id TEXT PRIMARY KEY, active INTEGER NOT NULL);");
-      db.run("INSERT INTO space (id) VALUES ('s1'), ('s2');");
-      // Active with non-UTC offset (+02:00) in the future, NULL expiry, revoked active, and expired.
-      db.run(
-        "INSERT INTO delegation (id, delegatee, expiry) VALUES ('d1', 'did:key:zActiveTz', '2099-01-01T00:00:00+02:00'), ('d2', 'did:key:zNoExpiry', NULL), ('d3', 'did:key:zRevoked', '2099-01-01T00:00:00Z'), ('d4', 'did:key:zExpired', '2020-01-01T00:00:00Z');",
-      );
-      db.run("INSERT INTO revocation (id, revoked) VALUES ('r1', 'd3');");
-      db.run("INSERT INTO hook_subscription (id, active) VALUES ('h1', 1), ('h2', 0);");
-    } finally {
-      db.close();
-    }
+      // On macOS the node keeps its content in Storage.noindex (TC-1445).
+      const contentDir = nodeContentDir(paths.dataDir, platform);
+      expect(contentDir).toBe(platform === "darwin" ? join(paths.dataDir, "Storage.noindex") : paths.dataDir);
+      mkdirSync(contentDir, { recursive: true });
+      const dbPath = join(contentDir, "caps.db");
+      const mod = await import("bun:sqlite");
+      const db = new mod.Database(dbPath, { create: true });
+      try {
+        db.run("CREATE TABLE space (id TEXT PRIMARY KEY);");
+        db.run("CREATE TABLE delegation (id TEXT PRIMARY KEY, delegatee TEXT NOT NULL, expiry TEXT);");
+        db.run("CREATE TABLE revocation (id TEXT PRIMARY KEY, revoked TEXT NOT NULL);");
+        db.run("CREATE TABLE hook_subscription (id TEXT PRIMARY KEY, active INTEGER NOT NULL);");
+        db.run("INSERT INTO space (id) VALUES ('s1'), ('s2');");
+        // Active with non-UTC offset (+02:00) in the future, NULL expiry, revoked active, and expired.
+        db.run(
+          "INSERT INTO delegation (id, delegatee, expiry) VALUES ('d1', 'did:key:zActiveTz', '2099-01-01T00:00:00+02:00'), ('d2', 'did:key:zNoExpiry', NULL), ('d3', 'did:key:zRevoked', '2099-01-01T00:00:00Z'), ('d4', 'did:key:zExpired', '2020-01-01T00:00:00Z');",
+        );
+        db.run("INSERT INTO revocation (id, revoked) VALUES ('r1', 'd3');");
+        db.run("INSERT INTO hook_subscription (id, active) VALUES ('h1', 1), ('h2', 0);");
+      } finally {
+        db.close();
+      }
 
-    const connected = await inspectConnectedClients(paths.dataDir, { profilesDir: paths.profilesDir, port: 8081 });
-    expect(connected.source).toBe("sqlite+profiles");
-    expect(connected.spacesCount).toBe(2);
-    expect(connected.hooksCount).toBe(1);
-    expect(connected.activeDelegatesCount).toBe(2);
-    expect(connected.delegates.sort()).toEqual(["did:key:zActiveTz", "did:key:zNoExpiry"]);
-  });
+      const connected = await inspectConnectedClients(paths.dataDir, {
+        profilesDir: paths.profilesDir,
+        port: 8081,
+        platform,
+      });
+      expect(connected.source).toBe("sqlite+profiles");
+      expect(connected.spacesCount).toBe(2);
+      expect(connected.hooksCount).toBe(1);
+      expect(connected.activeDelegatesCount).toBe(2);
+      expect(connected.delegates.sort()).toEqual(["did:key:zActiveTz", "did:key:zNoExpiry"]);
+    },
+  );
 
   test("waitForNodeReady fails fast with redacted stderr when detached process exits early", async () => {
     const home = makeTempHome();

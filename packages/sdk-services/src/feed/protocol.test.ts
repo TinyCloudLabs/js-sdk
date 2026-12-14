@@ -148,6 +148,32 @@ describe("feed response identity", () => {
       cardId: card.cardId, revision: card.revision, issuanceId: card.issuanceId,
     });
   });
+
+  test("short references use the most recent issuance, and an exact ID wins over its extensions", async () => {
+    const { output } = await feed();
+    const latest = { ...card, issuanceId: "reissued" };
+    value(await publishFeedCard(output, { ...card, revision: 3, issuanceId: "older" }));
+    value(await publishFeedCard(output, latest));
+    const prefix = "card-0123456789";
+    expect(value(await resolveFeedCard(output, prefix))).toEqual({
+      cardId: card.cardId, revision: 1, issuanceId: latest.issuanceId,
+    });
+    value(await publishFeedCard(output, { ...card, cardId: prefix }));
+    expect(value(await resolveFeedCard(output, prefix)).cardId).toBe(prefix);
+    expect((await resolveFeedCard(output, "card-012345678")).ok).toBe(false);
+  });
+
+  test("prefix bounds are case-sensitive and treat punctuation and Unicode literally", async () => {
+    const { output } = await feed();
+    for (const cardId of ["a_9z-tail", "a_9{", "aX9z-tail", "A_9z-tail", "é%*[]-tail", "éOther"]) {
+      value(await publishFeedCard(output, { ...card, cardId }));
+    }
+    expect(value(await resolveFeedCard(output, "a_9z")).cardId).toBe("a_9z-tail");
+    expect(value(await resolveFeedCard(output, "é%*[]")).cardId).toBe("é%*[]-tail");
+    expect((await resolveFeedCard(output, "é")).ok).toBe(false);
+    expect((await resolveFeedCard(output, "a_9z0")).ok).toBe(false);
+    expect((await resolveFeedCard(output, "")).ok).toBe(false);
+  });
 });
 
 describe("saved response versus agent handling", () => {

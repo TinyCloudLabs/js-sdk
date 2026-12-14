@@ -552,8 +552,8 @@ function Home() {
                 </h4>
                 <p className="text-sm text-text/70">
                   Enable the Data Vault demo for client-side encrypted KV storage.
-                  Data is encrypted before leaving the device using keys derived
-                  from wallet signatures.
+                  Data is encrypted before leaving the device and sealed to your
+                  encryption network.
                 </p>
                 <RadioGroup
                   name="vaultEnabled"

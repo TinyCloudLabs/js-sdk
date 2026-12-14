@@ -83,3 +83,28 @@ test("projects decryption transport failure separately from the unchanged data-n
   expect(JSON.stringify(projected)).not.toContain("PRIVATE_");
   expect(routingOperationError(new NodeNotRespondingError([]))).toMatchObject({ code: "NODE_NOT_RESPONDING", retryable: true });
 });
+
+test("projects node_unreachable as retryable NODE_UNREACHABLE and treats partial activation unavailability cleanly", () => {
+  const projected = routingOperationError({
+    code: "node_unreachable",
+    message: "PRIVATE_HOST_DETAIL",
+    hosts: ["https://private.fixture.invalid"],
+    cause: new Error("PRIVATE_CAUSE"),
+  });
+  expect(projected).toMatchObject({ code: "NODE_UNREACHABLE", retryable: true });
+  expect(JSON.stringify(projected)).not.toContain("PRIVATE_");
+
+  const accepted = "https://accepted.fixture.invalid";
+  const offline = "https://offline.fixture.invalid";
+  const partialUnreachable = new PartialNodeWriteError([accepted], [{
+    url: offline,
+    cause: { code: "node_unreachable", message: "PRIVATE_ACTIVATION_UNREACHABLE" },
+  }]);
+  const activation = activationRoutingOperationError(partialUnreachable);
+  expect(activation).toMatchObject({
+    code: "NODE_NOT_RESPONDING",
+    retryable: true,
+    details: { succeeded: [accepted], failed: [{ url: offline, code: "node_unreachable" }] },
+  });
+  expect(JSON.stringify(activation)).not.toContain("PRIVATE_");
+});

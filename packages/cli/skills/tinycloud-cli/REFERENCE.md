@@ -5,7 +5,7 @@ This release has **Commander coverage tracked, not complete parity**:
 
 - 5 migrated registration(s).
 - 1 partially migrated registration(s).
-- 174 legacy registration(s) remain Commander-owned.
+- 173 legacy registration(s) remain Commander-owned.
 
 - `auth import [source]` → `tinycloud.auth.import@1` (partial; legacy inputs: v1 delegation artifact, v1 permission artifact without command, bare portable delegation, stored delegation wrapper, cross-user delegation persisted with activated=false).
 - `registry show [account-id]` → `tinycloud.registry.show@1` (migrated).
@@ -584,7 +584,7 @@ General storage/auth exit codes: 0 success, 1 operation error (including `PROFIL
 
 `tinycloud upgrade` uses its own: 0 success; 1: `tinycloud upgrade` hit an unexpected error before changing anything; the current version runs. 12: `tinycloud upgrade` refused; nothing changed (`reason` in the JSON). 13: the update failed; the previous version runs. 14: the update failed and the previous version couldn't be restored; the output names the recovery command.
 
-`tinycloud secrets put` seals to the network key by default. Set `TC_SECRETS_NAMED_KEY_WRITES=1` to seal to the secret's own key. With opt-in, a node without `encryption-named-keys-v1` returns `NAMED_KEYS_UNSUPPORTED` (exit 11) before any secret permission request or write. A failed feature check returns `NAMED_KEYS_CHECK_FAILED` (exit 6). Adopt readers for both formats before enabling per-secret keys for writes.
+`tinycloud secrets put` seals each secret to its own key on the default network. Its one approval covers put and get on that secret's record and `key.create` and `decrypt` on that secret's key. A node without `encryption-named-keys-v1` returns `NAMED_KEYS_UNSUPPORTED` (exit 11) before any secret permission request or write. A failed feature check returns `NAMED_KEYS_CHECK_FAILED` (exit 6).
 
 `tinycloud secrets run` exits with its command's status once the command has started. Before that it uses the codes above, plus 126 (the command cannot be executed or started) and 127 (the command does not exist).
 

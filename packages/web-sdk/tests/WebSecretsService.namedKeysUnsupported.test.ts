@@ -14,9 +14,6 @@ const MONICA_TEXT =
 function harness(namedKeysSupported: boolean | undefined) {
   const base = {
     vault: {},
-    isUnlocked: true,
-    unlock: mock(async () => ({ ok: true, data: undefined })),
-    lock: mock(() => {}),
     get: mock(async () => ({ ok: true as const, data: "stored" })),
     list: mock(async () => ({ ok: true as const, data: ["API_KEY"] })),
     put: mock(async () => ({ ok: true as const, data: undefined })),
