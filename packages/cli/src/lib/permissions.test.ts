@@ -703,6 +703,37 @@ describe("an id manifest that reads secrets asks decrypt on each secret's own ke
     expect(encryption(permissions).map((permission) => permission.path))
       .toEqual([`urn:tinycloud:encryption:${OWNER_DID}:default/secrets/openai_api_key`]);
   });
+
+  test("leaving the secrets block out needs no owner, even on a key-only profile", async () => {
+    activeProfile = {
+      name: "agent", host: "https://node.tinycloud.test", chainId: 1,
+      spaceName: "default", did: "did:key:z6MkSession", createdAt: "2026-06-01T00:00:00.000Z",
+    };
+    const permissions = await loadManifestPermissions(idManifest({ OPENAI_API_KEY: true }), "agent", {
+      allowLogicalSpaces: true,
+      secrets: "exclude",
+    });
+    expect(encryption(permissions)).toEqual([]);
+    expect(permissions.some((permission) => permission.path.includes("openai_api_key"))).toBe(false);
+  });
+
+  test("the secrets block alone keeps each secret's record and its own key together", async () => {
+    const permissions = await loadManifestPermissions(idManifest({ OPENAI_API_KEY: true }), "default", {
+      allowLogicalSpaces: true,
+      secrets: "only",
+    });
+    expect(permissions).toContainEqual(expect.objectContaining({
+      service: "tinycloud.kv",
+      path: "vault/secrets/OPENAI_API_KEY",
+      actions: ["tinycloud.kv/get"],
+    }));
+    expect(encryption(permissions)).toEqual([{
+      service: "tinycloud.encryption",
+      space: "encryption",
+      path: `urn:tinycloud:encryption:${OWNER_DID}:default/secrets/openai_api_key`,
+      actions: ["tinycloud.encryption/decrypt"],
+    }]);
+  });
 });
 
 // `feed connect` writes under FEED_PREFIX and FEED_REGISTRY and delegates feedAgentPermissions. The owner's sign-in

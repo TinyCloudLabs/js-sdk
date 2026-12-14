@@ -85,8 +85,7 @@ describe.skipIf(!NODE_BIN)("MCP reads a secret on its own key against a real nod
 
   async function tc(args: string[], stdin?: unknown): Promise<{ exitCode: number; stdout: string; stderr: string }> {
     const child = Bun.spawn([nodeBinary, tinycloudCliPath, "--json", "--quiet", ...args], {
-      // Writers default to the older format (TC-3801); the fixture opts in to a key of the secret's own.
-      env: { ...privateEnvironment(home), TC_SECRETS_NAMED_KEY_WRITES: "1" },
+      env: privateEnvironment(home),
       stdin: stdin === undefined ? "ignore" : "pipe",
       stdout: "pipe",
       stderr: "pipe",

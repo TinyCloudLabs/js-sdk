@@ -149,7 +149,6 @@ function planSecretDecrypt(
     path: networkId,
     actions: ["tinycloud.encryption/decrypt"],
   };
-  if (!networkId.endsWith(":default")) return network;
   const exactKey = exactSecretKeyDecryptCapability(reference, networkId);
   if (exactKey === undefined) return network;
   if (sessionHolds(context, network) && !sessionHolds(context, exactKey)) return network;
@@ -183,14 +182,15 @@ function exactSecretKeyDecryptCapability(
   try {
     const keyPath = secretKeyPath(reference.name, reference.scope);
     const parsed = parseEncryptionResource(networkId);
-    if (parsed.kind !== "network") return undefined;
+    // Only the default network gives a secret a key of its own.
+    if (parsed.kind !== "network" || parsed.network !== "default") return undefined;
     return {
       service: "tinycloud.encryption",
       path: formatKeyResource(parsed.networkId, keyPath),
       actions: ["tinycloud.encryption/decrypt"],
     };
   } catch {
-    // Names or scopes past the key-path limit, reserved names, or non-network ids have no named key.
+    // Names or scopes past the key-path limit, reserved names, or ids that are not a network have no named key.
     return undefined;
   }
 }

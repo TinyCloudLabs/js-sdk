@@ -75,13 +75,24 @@ describe("tinycloud.secrets.get per-secret keys", () => {
     expect(encryptionMissing([decrypt(KEY)])).toEqual([]);
   });
 
-  test("a non-default network has no per-secret keys, so the plan is that network", async () => {
+  test("a non-default network has no per-secret keys, so the plan is that network and nothing names a key on it", async () => {
     const work = `urn:tinycloud:encryption:${OWNER}:work`;
-    const ctx = {
-      ...context([]),
-      runtime: { node: { getEncryptionNetworkIdForSpace: () => work }, granted: [] },
-    } as unknown as RuntimeOperationContext;
-    expect((await secretsGetOperationDefinition.authority(ctx, parse({ name: "API_KEY" })))[1]).toEqual(decrypt(work));
+    for (const input of [{ name: "API_KEY" }, { name: "API_KEY", scope: "my-app" }]) {
+      const ctx = {
+        ...context([]),
+        runtime: { node: { getEncryptionNetworkIdForSpace: () => work }, granted: [] },
+      } as unknown as RuntimeOperationContext;
+      expect((await secretsGetOperationDefinition.authority(ctx, parse(input)))[1]).toEqual(decrypt(work));
+      expect(await secretsGetOperationDefinition.runtimeHints!(ctx, parse(input))).toEqual([]);
+      expect(await secretsGetOperationDefinition.authorityAlternatives!(ctx, parse(input))).toEqual([]);
+    }
+  });
+
+  test("on the default network the alternative to the network decrypt is the secret's own key", async () => {
+    const ctx = context([]) as RuntimeOperationContext;
+    expect(await secretsGetOperationDefinition.authorityAlternatives!(ctx, parse({ name: "API_KEY" }))).toEqual([
+      { replaces: decrypt(NETWORK), satisfiedBy: decrypt(KEY) },
+    ]);
   });
 
   test("a name or scope of 64 characters has a key", async () => {

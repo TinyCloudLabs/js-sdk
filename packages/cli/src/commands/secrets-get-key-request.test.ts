@@ -46,3 +46,15 @@ test("a read on another network decrypts with that network", () => {
   const work = `urn:tinycloud:encryption:${OWNER}:work`;
   expect(encryption(get("RESEND_API_KEY", undefined, work)).map((entry) => entry.path)).toEqual([work]);
 });
+
+test("a network named with a lowercase owner still yields the canonical key", () => {
+  expect(encryption(get("RESEND_API_KEY", undefined, NETWORK.toLowerCase())).map((entry) => entry.path))
+    .toEqual([`${NETWORK}/secrets/resend_api_key`]);
+});
+
+test("the reserved name SCOPED and an id that is not a network have no key of their own", async () => {
+  const { secretKeyResourceForVaultPath } = await import("../lib/secret-keys.js");
+  expect(secretKeyResourceForVaultPath(NETWORK, "vault/secrets/SCOPED")).toBeUndefined();
+  expect(secretKeyResourceForVaultPath(`${NETWORK}/secrets/other`, "vault/secrets/RESEND_API_KEY")).toBeUndefined();
+  expect(secretKeyResourceForVaultPath(NETWORK, "vault/secrets/scoped/my-app/TOKEN")).toBe(`${NETWORK}/secrets/scoped/my-app/token`);
+});

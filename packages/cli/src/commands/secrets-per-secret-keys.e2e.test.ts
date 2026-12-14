@@ -97,8 +97,7 @@ describe.skipIf(!NODE_BIN)("per-secret keys against a real node", () => {
   let spaceId: string;
 
   async function tc(args: string[], stdin = ""): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-    // Writers default to the older format (TC-3801); these fixtures opt in to a key of the secret's own.
-    const env: Record<string, string | undefined> = { ...process.env, HOME: home, TC_HOME: home, TC_SECRETS_NAMED_KEY_WRITES: "1" };
+    const env: Record<string, string | undefined> = { ...process.env, HOME: home, TC_HOME: home };
     delete env.TC_HOST;
     delete env.TC_PRIVATE_KEY;
     // A pipe written and closed, as the MCP e2e does: with a Blob stdin the CI Bun (1.3.14) stored an empty value.
@@ -159,8 +158,6 @@ describe.skipIf(!NODE_BIN)("per-secret keys against a real node", () => {
     }) as typeof process.exit);
     Object.defineProperty(process.stderr, "isTTY", { configurable: true, value: true });
     output.write = (chunk: unknown) => { stdout += String(chunk); return true; };
-    const namedKeyWrites = process.env.TC_SECRETS_NAMED_KEY_WRITES;
-    process.env.TC_SECRETS_NAMED_KEY_WRITES = "1";
     try {
       const program = new Command();
       program.option("-p, --profile <name>").option("--json");
@@ -170,8 +167,6 @@ describe.skipIf(!NODE_BIN)("per-secret keys against a real node", () => {
       // Name what the stand-in refused, if anything; the CLI reports only "invalid approval request".
       throw new Error(`${(error as Error).message}; refused: ${JSON.stringify(openKey.refusals.map((refusal) => refusal.message))}`);
     } finally {
-      if (namedKeyWrites === undefined) delete process.env.TC_SECRETS_NAMED_KEY_WRITES;
-      else process.env.TC_SECRETS_NAMED_KEY_WRITES = namedKeyWrites;
       output.write = originalWrite;
       exit.mockRestore();
       if (stderrTTY) Object.defineProperty(process.stderr, "isTTY", stderrTTY);
@@ -317,34 +312,47 @@ describe.skipIf(!NODE_BIN)("per-secret keys against a real node", () => {
     expect(JSON.parse(read.stdout).value).toBe(value);
   });
 
-  test("one `tc auth grant` of a request holding the record read and the secret's key covers both", async () => {
+  test("a fresh agent with no secret grants reads a secret `tc secrets put` wrote after one approval of the request it made", async () => {
     const value = `agent-${randomBytes(12).toString("hex")}`;
     await ok(["--profile", "owner", "secrets", "put", "AGENT_V2_ONCE", "--stdin"], value);
     await ok(["profile", "create", "agent-once", "--posture", "delegate-session", "--host", host, "--registry-url", registry.url.origin]);
+    // The agent is signed in with a grant for something else, so it holds nothing for this secret.
+    const bootRequest = join(root, "agent-once-boot-request.json");
+    await ok(["--profile", "agent-once", "auth", "request", "--cap", `tinycloud.kv:${spaceId}:notes/agent-once:get`, "--emit", bootRequest]);
+    const boot = await tc(["--profile", "owner", "auth", "grant", bootRequest]);
+    expect(boot.exitCode).toBe(0);
+    await Bun.write(join(root, "agent-once-boot-grant.json"), boot.stdout);
+    await ok(["--profile", "agent-once", "auth", "import", join(root, "agent-once-boot-grant.json")]);
+    const { readProfileStore } = await import("@tinycloud/operations/state");
+    type StoredRequest = { requested: Array<{ service: string; path: string; actions: string[] }> };
+    const requests = async () => (await readProfileStore<StoredRequest>("agent-once", "auth-requests")).records;
 
-    // The agent asks for the record read and the secret's own key in one request.
-    const permissionFile = join(root, "agent-once-permissions.json");
-    await Bun.write(permissionFile, JSON.stringify({
-      permissions: [
-        { service: "tinycloud.kv", space: spaceId, path: "vault/secrets/AGENT_V2_ONCE", skipPrefix: true, actions: ["tinycloud.kv/get"] },
-        {
-          service: "tinycloud.encryption",
-          path: `urn:tinycloud:encryption:${ownerDid}:default/secrets/agent_v2_once`,
-          actions: ["tinycloud.encryption/decrypt"],
-        },
-      ],
-    }));
-    const kvRequest = join(root, "agent-once-request.json");
-    await ok(["--profile", "agent-once", "auth", "request", "--permission", permissionFile, "--emit", kvRequest]);
+    // The agent asks for the secret: the one request it stores names the record read and the secret's own key, never
+    // the whole network.
+    const asked = await tc(["--profile", "agent-once", "secrets", "get", "AGENT_V2_ONCE"]);
+    expect(asked.exitCode).not.toBe(0);
+    expect(asked.stderr).not.toContain("SECRET_LEGACY_ENVELOPE");
+    const stored = await requests();
+    const pending = stored.at(-1)!;
+    const keyPath = `urn:tinycloud:encryption:${ownerDid}:default/secrets/agent_v2_once`;
+    expect(pending.requested.map(({ service, path, actions }) => ({ service, path, actions }))).toEqual([
+      { service: "tinycloud.encryption", path: keyPath, actions: ["tinycloud.encryption/decrypt"] },
+      { service: "tinycloud.kv", path: "vault/secrets/AGENT_V2_ONCE", actions: ["tinycloud.kv/get"] },
+    ]);
 
-    const granted = await tc(["--profile", "owner", "auth", "grant", kvRequest]);
+    // The owner approves that request once.
+    const requestFile = join(root, "agent-once-request.json");
+    await Bun.write(requestFile, JSON.stringify(pending));
+    const granted = await tc(["--profile", "owner", "auth", "grant", requestFile]);
     expect({ exitCode: granted.exitCode, stderr: granted.stderr.slice(-300) }).toMatchObject({ exitCode: 0 });
     await Bun.write(join(root, "agent-once-grant.json"), granted.stdout);
     await ok(["--profile", "agent-once", "auth", "import", join(root, "agent-once-grant.json")]);
 
+    // The read succeeds on that one approval and asks for nothing more.
     const read = await tc(["--profile", "agent-once", "secrets", "get", "AGENT_V2_ONCE"]);
     expect({ exitCode: read.exitCode, stderr: read.stderr }).toEqual({ exitCode: 0, stderr: "" });
     expect(JSON.parse(read.stdout).value).toBe(value);
+    expect(await requests()).toEqual(stored);
   });
 
   test("an OpenKey owner's put then get takes one approval, on the secret's exact key", async () => {

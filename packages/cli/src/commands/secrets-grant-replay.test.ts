@@ -33,7 +33,9 @@ interface HermeticNode {
 // loaded by URL, as the operations fixtures do.
 const hermeticModule = await import(
   new URL("../../../node-sdk/src/test-support/hermetic-encrypted-node.ts", import.meta.url).href
-) as { createHermeticEncryptedNode(options: { secretPayloadValue: string }): Promise<HermeticNode> };
+) as {
+  createHermeticEncryptedNode(options: { secretPayloadValue: string; secretSealedToKey: boolean }): Promise<HermeticNode>;
+};
 // Profile state paths resolve at module load, after TC_HOME points at the test home.
 const {
   additionalDelegationsPath,
@@ -53,7 +55,8 @@ const sessionKey = JSON.parse(manager.jwk("default")!);
 const sessionDid = manager.getDID("default");
 
 beforeAll(async () => {
-  hermetic = await hermeticModule.createHermeticEncryptedNode({ secretPayloadValue: CANARY });
+  // Sealed to the secret's own key, as `tc secrets put` writes it.
+  hermetic = await hermeticModule.createHermeticEncryptedNode({ secretPayloadValue: CANARY, secretSealedToKey: true });
   hermetic.provisionSecret();
   const owner = new PrivateKeySigner(hermetic.ownerPrivateKey);
   const address = await owner.getAddress();
@@ -127,23 +130,24 @@ test("an approved escalation authorizes secrets get in the same process and in a
     else Reflect.deleteProperty(process.stderr, "isTTY");
   }
 
-  // The read asks for the secret's own key first. This fixture's secret is in the older format, sealed to the whole
-  // network, so one more approval for the network follows, then the immediate canonical retry reads the value.
-  expect(acquisitions).toBe(2);
+  // One approval for the secret's own key, then the immediate canonical retry reads the value.
+  expect(acquisitions).toBe(1);
+  const decrypts = openKey.requests.flat().filter((entry) => entry.service === "tinycloud.encryption");
+  expect(decrypts.map((entry) => entry.path)).toEqual([`urn:tinycloud:encryption:${hermetic.ownerDid}:default/secrets/${SECRET.toLowerCase()}`]);
   expect(JSON.parse(stdout)).toEqual({ name: SECRET, value: CANARY });
   const stored = await readAdditionalDelegations<{
     delegation: { cid: string; siweProof?: unknown };
     authorityRequest?: { requestId?: unknown };
     authorityRequestAudit?: unknown;
   }>("owner");
-  expect(stored).toHaveLength(2);
+  expect(stored).toHaveLength(1);
   // The signed proof replay verifies each grant from, and the request binding
   // replay holds a signed-login record to.
   for (const record of stored) {
     expect(record.delegation.siweProof).toEqual({ siwe: expect.any(String), signature: expect.any(String) });
     expect(record.authorityRequest?.requestId).toBe(`cli-grant:${record.delegation.cid}`);
   }
-  const networkGrant = stored[1]!;
+  const keyGrant = stored[0]!;
 
   // A new process has only the stored grant; it must replay it, not ask again.
   const freshRead = async () => {
@@ -194,19 +198,19 @@ test("an approved escalation authorizes secrets get in the same process and in a
   listGrant = listRecord;
   // A copy left by an earlier release, with neither its proof nor a binding,
   // is skipped; the read still succeeds and stderr stays machine-readable.
-  const { siweProof: _proof, ...proofless } = networkGrant.delegation;
-  const { authorityRequest: _binding, authorityRequestAudit: _audit, ...unbound } = networkGrant;
+  const { siweProof: _proof, ...proofless } = keyGrant.delegation;
+  const { authorityRequest: _binding, authorityRequestAudit: _audit, ...unbound } = keyGrant;
   activeGrants = stored;
-  activeGrant = networkGrant;
+  activeGrant = keyGrant;
   staleGrant = { ...unbound, delegation: proofless };
   await writeJsonAtomic(additionalDelegationsPath("owner"), [...activeGrants, listGrant, staleGrant]);
   const upgraded = await freshRead();
   expect(upgraded.exitCode).toBe(0);
   expect(JSON.parse(upgraded.stdout)).toEqual({ name: SECRET, value: CANARY });
   expect(JSON.parse(upgraded.stderr)).toEqual({
-    warnings: [{ code: "STORED_GRANT_SKIPPED", reason: "proof_missing", grantCid: networkGrant.delegation.cid }],
+    warnings: [{ code: "STORED_GRANT_SKIPPED", reason: "proof_missing", grantCid: keyGrant.delegation.cid }],
   });
-  staleGrantCid = networkGrant.delegation.cid;
+  staleGrantCid = keyGrant.delegation.cid;
 });
 
 // Set by the test above, which leaves a stale copy of the grant beside the real one.
@@ -368,8 +372,8 @@ test("an approval after a refused replay merges canonical and CLI warnings at ma
     else Reflect.deleteProperty(process.stderr, "isTTY");
     await writeJsonAtomic(additionalDelegationsPath("owner"), [...activeGrants, listGrant, staleGrant]);
   }
-  // The key, then the network for this older-format secret.
-  expect(acquisitions).toBe(2);
+  // One approval for the secret's own key.
+  expect(acquisitions).toBe(1);
   expect(JSON.parse(stdout)).toEqual({ name: SECRET, value: CANARY });
   expect(JSON.parse(stderr)).toEqual({ warnings: [
     staleWarning(),
