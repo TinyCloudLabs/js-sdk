@@ -1,6 +1,6 @@
 {
   "allowance": {
-    "replica.mjs": 53424,
+    "replica.mjs": 53425,
     "replica.cjs": 68809,
     "activation.mjs": 23412,
     "activation.cjs": 24981
@@ -501,7 +501,7 @@
   },
   "tc4650": {
     "label": "first-party credentials, files-for-you and messages bootstrap spaces, optional admission (TC-4650)",
-    "ruling": "size-ruling: Sam 12-10 20:35Z: admit only the exact replica.mjs 53424 (+183), replica.cjs 68809 (+159) and kv-storage worker 781386 (+49) gzip bytes reproduced by SQLite and PostgreSQL (run 48528537683, jobs 149089577716 and 149089576923), with zero headroom. Root, activation, gated and replica worker ceilings are unchanged. Details: TC-4650",
+    "ruling": "size-ruling: Sam 12-10 20:35Z: admit only the exact replica.mjs 53424 (+183), replica.cjs 68809 (+159) and kv-storage worker 781386 (+49) gzip bytes reproduced by SQLite and PostgreSQL (run 48528537683, jobs 149089577716 and 149089576923), with zero headroom; Sam 12-14 17:06Z raised replica.mjs ceiling by +1 B to 53425 (+184, reproduced in run 48849080495). Root, activation, gated and replica worker ceilings are unchanged. Details: TC-4650",
     "base": "24352c8f507e383112c34a4c31d11b1ddbd9fbec",
     "sourceCommits": [
       "03d401f02a9707cebc49815e2923299de0c46eb5"
@@ -519,13 +519,13 @@
         "activation.cjs": 20113
       },
       "after": {
-        "replica.mjs": 53424,
+        "replica.mjs": 53425,
         "replica.cjs": 68809,
         "activation.mjs": 19145,
         "activation.cjs": 20117
       },
       "delta": {
-        "replica.mjs": 188,
+        "replica.mjs": 189,
         "replica.cjs": 159,
         "activation.mjs": 3,
         "activation.cjs": 4
@@ -533,11 +533,11 @@
     },
     "firstImport": {
       "delta": {
-        "replica.mjs": 188,
+        "replica.mjs": 189,
         "replica.cjs": 159
       },
       "ceiling": {
-        "replica.mjs": 53424,
+        "replica.mjs": 53425,
         "replica.cjs": 68809
       }
     },
@@ -551,6 +551,6 @@
         "activation.cjs": 24981
       }
     },
-    "reason": "@tinycloud/bootstrap's BOOTSTRAP_SPACE_NAMES adds the credentials, files-for-you and messages first-party spaces with their space manifests, and the replica first import carries that list. The before values are master 24352c8f in run 48496117592 (jobs 148978725862 and 148978726102); the after values are both canonical jobs of the cited run. The first-import ceilings become the measured bytes, 183 and 159 above the TC-3947 ceilings of 53241 and 68650; the activation chunks stay under their 23412 and 24981 ceilings and keep them. This is a non-replica PR, so entries[] is unchanged. Details: TC-4650"
+    "reason": "@tinycloud/bootstrap's BOOTSTRAP_SPACE_NAMES adds the credentials, files-for-you and messages first-party spaces with their space manifests, and the replica first import carries that list. The before values are master 24352c8f in run 48496117592 (jobs 148978725862 and 148978726102); the after values reflect the cited run and Sam's 12-14 +1 B replica.mjs approval (run 48849080495). The first-import ceilings become the measured bytes, 184 and 159 above the TC-3947 ceilings of 53241 and 68650; the activation chunks stay under their 23412 and 24981 ceilings and keep them. This is a non-replica PR, so entries[] is unchanged. Details: TC-4650"
   }
 }

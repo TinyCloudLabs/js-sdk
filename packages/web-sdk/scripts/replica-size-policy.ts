@@ -4208,7 +4208,7 @@ export const approvedTc3522InvocationRefusalReplicaWorker: NonNullable<Ledger["t
 /** The exact TC-4650 kv-storage worker admission for the three added first-party bootstrap spaces. */
 export const approvedTc4650BootstrapSpacesKvWorker: WorkerRatchet = {
   "label": "first-party credentials, files-for-you and messages bootstrap spaces in the kv-storage worker (TC-4650)",
-  "ruling": "size-ruling: Sam 12-10 20:35Z: admit only the exact replica.mjs 53424 (+183), replica.cjs 68809 (+159) and kv-storage worker 781386 (+49) gzip bytes reproduced by SQLite and PostgreSQL (run 48528537683, jobs 149089577716 and 149089576923), with zero headroom. Root, activation, gated and replica worker ceilings are unchanged. Details: TC-4650",
+  "ruling": "size-ruling: Sam 12-10 20:35Z: admit only the exact replica.mjs 53424 (+183), replica.cjs 68809 (+159) and kv-storage worker 781386 (+49) gzip bytes reproduced by SQLite and PostgreSQL (run 48528537683, jobs 149089577716 and 149089576923), with zero headroom; Sam 12-14 17:06Z raised replica.mjs ceiling by +1 B to 53425 (+184, reproduced in run 48849080495). Root, activation, gated and replica worker ceilings are unchanged. Details: TC-4650",
   "base": "24352c8f507e383112c34a4c31d11b1ddbd9fbec",
   "sourceCommits": ["03d401f02a9707cebc49815e2923299de0c46eb5"],
   "canonicalCI": {

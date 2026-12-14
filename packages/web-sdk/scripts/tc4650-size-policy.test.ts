@@ -62,7 +62,7 @@ test("TC-4650 optional admission raises only the first-import ceilings to the ca
   expect(record.canonicalCI.jobs).toEqual(jobs);
   expect(record.reason).toEndWith("Details: TC-4650");
   expect(optional.allowance).toEqual(tc4650OptionalAllowance);
-  expect(optional.allowance).toEqual({ "replica.mjs": 53424, "replica.cjs": 68809, "activation.mjs": 23412, "activation.cjs": 24981 });
+  expect(optional.allowance).toEqual({ "replica.mjs": 53425, "replica.cjs": 68809, "activation.mjs": 23412, "activation.cjs": 24981 });
   for (const format of optionalFormats) {
     expect(record.canonicalCI.delta[format]).toBe(record.canonicalCI.after[format] - record.canonicalCI.before[format]);
   }
