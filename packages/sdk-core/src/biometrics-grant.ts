@@ -157,8 +157,8 @@ export function validateManifestBiometrics(value: unknown): BiometricsGrantReque
 const BIOMETRIC_NAME_RE = /^(?:tinycloud\.)?biometrics(?:[./]|$)/;
 
 /** True when a manifest permission entry names the biometrics space, or a biometrics service or action. */
-export function isBiometricPermissionEntry(entry: PermissionEntry): boolean {
-  const space = entry.space;
+export function isBiometricPermissionEntry(entry: PermissionEntry, defaultSpace?: string): boolean {
+  const space = entry.space ?? (entry.service === "tinycloud.encryption" ? undefined : defaultSpace);
   if (space !== undefined && (space === BIOMETRICS_SPACE || space.endsWith(`:${BIOMETRICS_SPACE}`))) return true;
   if (BIOMETRIC_NAME_RE.test(entry.service)) return true;
   return entry.actions.some((action) => typeof action === "string" && BIOMETRIC_NAME_RE.test(action));
@@ -186,13 +186,16 @@ export interface ManifestBiometricsSplit {
  * without a `biometrics` block, throws {@link BiometricsGrantValidationError}.
  * Pure: the manifest is not changed.
  */
-export function splitManifestBiometrics(manifest: Pick<Manifest, "permissions" | "biometrics">): ManifestBiometricsSplit {
+export function splitManifestBiometrics(
+  manifest: Pick<Manifest, "permissions" | "biometrics" | "space">,
+): ManifestBiometricsSplit {
   const base = manifest.biometrics === undefined ? undefined : validateManifestBiometrics(manifest.biometrics);
   if (manifest.permissions === undefined) return { permissions: undefined, ...(base ? { biometrics: base } : {}) };
+  const inheritedSpace = base !== undefined ? manifest.space : undefined;
   const kept: PermissionEntry[] = [];
   const extra: BiometricsGrantAction[] = [];
   for (const [index, entry] of manifest.permissions.entries()) {
-    if (!isBiometricPermissionEntry(entry)) {
+    if (!isBiometricPermissionEntry(entry, inheritedSpace)) {
       kept.push(entry);
       continue;
     }

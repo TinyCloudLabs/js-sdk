@@ -39,10 +39,10 @@
   "dependencies": {
     "@tinycloud/share-sdk": "1.8.0",
     "@tinycloud/share-envelope": "1.7.0",
-    "@tinycloud/node-sdk": "3.28.0",
+    "@tinycloud/node-sdk": "3.28.1",
     "@tinycloud/node-sdk-wasm": "1.8.0",
-    "@tinycloud/sdk-core": "3.28.0",
-    "@tinycloud/sdk-services": "3.28.0",
+    "@tinycloud/sdk-core": "3.28.1",
+    "@tinycloud/sdk-services": "3.28.1",
     "@tinycloud/operations": "0.11.1",
     "chalk": "^5.3.0",
     "commander": "^14.0.0",
@@ -54,7 +54,7 @@
   "devDependencies": {
     "@tinycloud/courier": "0.11.0",
     "@tinycloud/courier-channels": "workspace:*",
-    "@tinycloud/replica": "0.4.22",
+    "@tinycloud/replica": "0.4.23",
     "@types/node": "^20",
     "siwe": "^3.0.0",
     "tsup": "^8.0.0",

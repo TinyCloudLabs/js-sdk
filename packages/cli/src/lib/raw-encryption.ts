@@ -26,6 +26,11 @@ export function isSecretsKeyResource(path: string): boolean {
   return /^urn:tinycloud:encryption:did:[^/]+\/secrets(?:\/|$)/.test(path);
 }
 
+/** A raw encryption resource under a network's `biometrics/` keys: checked by manifest validation, never a prefix. */
+export function isBiometricsKeyResource(path: string): boolean {
+  return /^urn:tinycloud:encryption:did:[^/]+\/biometrics(?:\/|$)/.test(path);
+}
+
 const EXACT_SECRET_KEY_RESOURCE =
   /^urn:tinycloud:encryption:did:[^/]+:default\/secrets\/[a-z0-9][a-z0-9._-]{0,63}(?:\/[a-z0-9][a-z0-9._-]{0,63}){0,6}$/;
 
