@@ -1,8 +1,5 @@
 ---
-"@tinycloud/bootstrap": minor
-"@tinycloud/sdk-core": minor
 "@tinycloud/share-envelope": minor
-"@tinycloud/web-sdk": patch
 "@tinycloud/cli": minor
 ---
 

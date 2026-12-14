@@ -1,5 +1,12 @@
 # @tinycloudlabs/sdk-services
 
+## 3.27.0
+
+### Patch Changes
+
+- Updated dependencies [be88189]
+  - @tinycloud/bootstrap@2.13.0
+
 ## 3.26.0
 
 ### Minor Changes
