@@ -1,5 +1,6 @@
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import { profilePath } from "@tinycloud/operations/state";
 import {
   ackApprovalResult,
@@ -7,6 +8,7 @@ import {
   checkSpaceHostResultBinding,
   collectApprovalResult,
   createApprovalRequest,
+  discoverApprovalResult,
   generateRelayKey,
   isApprovalClientError,
   linkIssuerPublicKey,
@@ -39,6 +41,8 @@ import { resolveOpenKeyRegistryEndpoints } from "./registry-publish-approval.js"
 const PENDING_FILE = "space-host-pending.json";
 const SPACE_HOST_ABILITY = "tinycloud.space/host";
 const CLOCK_SKEW_GRACE_MS = 60_000;
+/** A request that ended is kept this long: OpenKey holds an answer given just before the end for 10 more minutes. */
+const ENDED_REQUEST_KEPT_MS = CLOCK_SKEW_GRACE_MS * 11;
 const NODE_REQUEST_TIMEOUT_MS = 15_000;
 
 export interface PendingSpaceHostRequest {
@@ -61,6 +65,8 @@ export interface PendingSpaceHostRequest {
   readonly ackId: string;
   resultRef?: string;
   resultExpiresAt?: string;
+  /** Saved before the approval is first sent to the server: its reply may never arrive. */
+  submittedAt?: string;
 }
 
 interface PendingSpaceHostFile {
@@ -124,7 +130,7 @@ async function readPendingFile(profileName: string, now: number): Promise<Record
     // Only typed space-host requests can be resumed; any other saved request cannot be collected.
     if (entry.request?.context?.kind !== "space-host") continue;
     // Requests that ended a while ago are dropped the next time the file is read.
-    if (entryLiveUntil(entry) + CLOCK_SKEW_GRACE_MS * 11 <= now) continue;
+    if (entryLiveUntil(entry) + ENDED_REQUEST_KEPT_MS <= now) continue;
     entries[key] = entry;
   }
   return entries;
@@ -285,6 +291,23 @@ async function checkHostDelegation(
   }
 }
 
+/**
+ * The server already had this approval from an earlier run, whose reply never arrived, or OpenKey no longer keeps it.
+ * A signed read could ask the server, but the SDK sends reads where the account's storage settings point, which need
+ * not be this server, and the profile's session rarely covers the space. So nothing here claims the space is hosted.
+ */
+function unconfirmedError(nodeOrigin: string, spaceId: string, message: string, next = ""): CLIError {
+  const name = spaceId.slice(spaceId.lastIndexOf(":") + 1);
+  return new CLIError("SPACE_HOST_UNCONFIRMED", message, ExitCode.ERROR, {
+    hint: [
+      "To check, point the space's storage settings at that server and read from the space:",
+      `  ${CLI_NAME} registry publish ${name} --server ${nodeOrigin}`,
+      `  ${CLI_NAME} kv list --space ${name}`,
+      `Your sign-in must cover the space. If the read says the space is not hosted, the server does not host it.${next}`,
+    ].join("\n"),
+  });
+}
+
 /** The server's answer to the delegation: the spaces it now hosts, and the ones it left out. */
 async function submitToServer(
   nodeOrigin: string,
@@ -292,7 +315,12 @@ async function submitToServer(
   fetchFn: typeof globalThis.fetch,
   /** Called before the error when the server refused this delegation, so sending it again would not help. */
   onRefused: () => Promise<void>,
-): Promise<{ activated: string[]; skipped: string[] }> {
+): Promise<{ activated: string[]; skipped: string[]; /** Both lists are there and empty. */ empty: boolean }> {
+  const noAnswer = () => serverError(
+    "SERVER_UNAVAILABLE",
+    `The owner approved, but the storage server at ${nodeOrigin} did not answer. Run the same command again to retry; no new approval is needed while the approval is still valid.`,
+    ExitCode.NETWORK_ERROR,
+  );
   let response: Response;
   try {
     response = await fetchFn(`${nodeOrigin}/delegate`, {
@@ -302,11 +330,7 @@ async function submitToServer(
       signal: AbortSignal.timeout(NODE_REQUEST_TIMEOUT_MS),
     });
   } catch {
-    throw serverError(
-      "SERVER_UNAVAILABLE",
-      `The owner approved, but the storage server at ${nodeOrigin} could not be reached. Run the same command again to retry; no new approval is needed while the approval is still valid.`,
-      ExitCode.NETWORK_ERROR,
-    );
+    throw noAnswer();
   }
   if (!response.ok) {
     const detail = (await response.text().catch(() => "")).slice(0, 300).trim();
@@ -320,9 +344,21 @@ async function submitToServer(
           : "Run the same command again to retry; no new approval is needed while the approval is still valid."),
     );
   }
-  const body = await response.json().catch(() => ({})) as { activated?: unknown; skipped?: unknown };
+  // A reply that breaks off is a lost reply: the server may have taken the delegation.
+  const body = await response.json().catch(() => { throw noAnswer(); }) as { activated?: unknown; skipped?: unknown } | null;
   const list = (value: unknown) => Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
-  return { activated: list(body.activated), skipped: list(body.skipped) };
+  const isEmpty = (value: unknown) => Array.isArray(value) && value.length === 0;
+  return { activated: list(body?.activated), skipped: list(body?.skipped), empty: isEmpty(body?.activated) && isEmpty(body?.skipped) };
+}
+
+function requesterStateOf(entry: PendingSpaceHostRequest): ApprovalRequesterState {
+  return {
+    requestId: entry.requestId,
+    bodyCid: entry.bodyCid,
+    record: entry.record,
+    apiOrigin: entry.apiOrigin,
+    signingKey: entry.signingKey,
+  };
 }
 
 /**
@@ -344,18 +380,66 @@ export async function hostSpaceWithOpenKey(input: HostSpaceWithOpenKeyInput): Pr
   });
 
   const existing = await readPendingSpaceHost(input.profileName, requestInputKey, now());
-  const existingMatches =
+  const reusable =
     existing !== null &&
     existing.openkeyOrigin === openkeyOrigin &&
     existing.apiOrigin === apiOrigin &&
-    existing.linkApiOrigin === linkApiOrigin &&
-    (Date.parse(existing.requestExpiresAt) + CLOCK_SKEW_GRACE_MS > now() ||
-      (existing.resultExpiresAt !== undefined && Date.parse(existing.resultExpiresAt) > now()));
+    existing.linkApiOrigin === linkApiOrigin
+      ? existing
+      : null;
+  const live = reusable !== null &&
+    (Date.parse(reusable.requestExpiresAt) + CLOCK_SKEW_GRACE_MS > now() ||
+      (reusable.resultExpiresAt !== undefined && Date.parse(reusable.resultExpiresAt) > now()) ||
+      // While its saved copy is kept, an approval already sent to the server is not replaced by a new request.
+      reusable.submittedAt !== undefined);
+
+  const clearPending = () => updatePending(input.profileName, now(), (entries) => { delete entries[requestInputKey]; });
+  const savePending = (saved: PendingSpaceHostRequest) =>
+    updatePending(input.profileName, now(), (entries) => { entries[requestInputKey] = saved; });
+
+  // OpenKey answers a declined request like an expired one (HTTP 410 `expired_request`) and adds `status: "denied"`.
+  let declined = false;
+  const observingFetch = (async (resource: Parameters<typeof globalThis.fetch>[0], init?: Parameters<typeof globalThis.fetch>[1]) => {
+    const response = await baseFetch(resource, init);
+    if (response.status === 410) {
+      const body = await response.clone().json().catch(() => null) as { code?: unknown; status?: unknown } | null;
+      if (body?.code === "expired_request" && body.status === "denied") declined = true;
+    }
+    return response;
+  }) as typeof globalThis.fetch;
+  const declinedError = async () => {
+    await clearPending();
+    return new CLIError(
+      "APPROVAL_REQUEST_DECLINED",
+      "The owner declined hosting this space in OpenKey. Nothing was sent to the storage server.",
+      ExitCode.PERMISSION_DENIED,
+      { hint: "If the owner changes their mind, run the same command again to create a new approval link." },
+    );
+  };
+
+  let resumed = live ? reusable : null;
+  if (reusable && !live && reusable.resultRef === undefined) {
+    // The request ended, but the owner may have answered just before that: ask OpenKey once before making a new one.
+    try {
+      const found = await discoverApprovalResult(requesterStateOf(reusable), { fetch: observingFetch });
+      if (found.status === "ready") {
+        resumed = { ...reusable, resultRef: found.resultRef, resultExpiresAt: found.expiresAt };
+        await savePending(resumed);
+      }
+    } catch (error) {
+      if (declined) throw await declinedError();
+      if (!isApprovalClientError(error)) throw error;
+      // No answer from OpenKey says nothing about the request, so it is kept for the next run.
+      if (error.code === "network" || error.code === "unavailable") {
+        throw new CLIError("NETWORK_ERROR", error.message, ExitCode.NETWORK_ERROR);
+      }
+    }
+  }
 
   let entry: PendingSpaceHostRequest;
   let isNew = false;
-  if (existingMatches && existing) {
-    entry = existing;
+  if (resumed) {
+    entry = resumed;
   } else {
     isNew = true;
     const signingKey = generateEphemeralEd25519Jwk();
@@ -402,8 +486,7 @@ export async function hostSpaceWithOpenKey(input: HostSpaceWithOpenKeyInput): Pr
       relayPrivateKey: relay.privateKey,
       ackId: randomUUID(),
     };
-    const saved = entry;
-    await updatePending(input.profileName, now(), (entries) => { entries[requestInputKey] = saved; });
+    await savePending(entry);
   }
 
   showApprovalLink(input, entry, isNew);
@@ -415,25 +498,7 @@ export async function hostSpaceWithOpenKey(input: HostSpaceWithOpenKeyInput): Pr
     );
   }
 
-  const requesterState: ApprovalRequesterState = {
-    requestId: entry.requestId,
-    bodyCid: entry.bodyCid,
-    record: entry.record,
-    apiOrigin: entry.apiOrigin,
-    signingKey: entry.signingKey,
-  };
-  const clearPending = () => updatePending(input.profileName, now(), (entries) => { delete entries[requestInputKey]; });
-
-  // OpenKey answers a declined request like an expired one (HTTP 410 `expired_request`) and adds `status: "denied"`.
-  let declined = false;
-  const observingFetch = (async (resource: Parameters<typeof globalThis.fetch>[0], init?: Parameters<typeof globalThis.fetch>[1]) => {
-    const response = await baseFetch(resource, init);
-    if (response.status === 410) {
-      const body = await response.clone().json().catch(() => null) as { code?: unknown; status?: unknown } | null;
-      if (body?.code === "expired_request" && body.status === "denied") declined = true;
-    }
-    return response;
-  }) as typeof globalThis.fetch;
+  const requesterState = requesterStateOf(entry);
 
   let collected: Awaited<ReturnType<typeof collectApprovalResult>>;
   try {
@@ -446,23 +511,22 @@ export async function hostSpaceWithOpenKey(input: HostSpaceWithOpenKeyInput): Pr
       ...(entry.resultRef && entry.resultExpiresAt ? { known: { resultRef: entry.resultRef, expiresAt: entry.resultExpiresAt } } : {}),
       onDiscovered: async (found) => {
         entry = { ...entry, resultRef: found.resultRef, resultExpiresAt: found.expiresAt };
-        const saved = entry;
-        await updatePending(input.profileName, now(), (entries) => { entries[requestInputKey] = saved; });
+        await savePending(entry);
       },
     });
   } catch (error) {
-    if (declined) {
-      await clearPending();
-      throw new CLIError(
-        "APPROVAL_REQUEST_DECLINED",
-        "The owner declined hosting this space in OpenKey. Nothing was sent to the storage server.",
-        ExitCode.PERMISSION_DENIED,
-        { hint: "If the owner changes their mind, run the same command again to create a new approval link." },
-      );
-    }
+    if (declined) throw await declinedError();
     if (isApprovalClientError(error)) {
       if (error.code === "request_expired" || error.code === "result_expired" || error.code === "acknowledged" || error.code === "not_found") {
         await clearPending();
+        if (entry.submittedAt !== undefined) {
+          throw unconfirmedError(
+            input.nodeOrigin,
+            input.spaceId,
+            `This approval was already sent to the storage server at ${input.nodeOrigin}, but its reply never arrived, and OpenKey no longer keeps the approval to send it again. The server may already host the space.`,
+            " In that case, run the same command again to ask for a new approval.",
+          );
+        }
         throw new CLIError(
           "APPROVAL_EXPIRED",
           "This OpenKey approval link expired before it was used. Run the same command again to create a new link.",
@@ -523,8 +587,23 @@ export async function hostSpaceWithOpenKey(input: HostSpaceWithOpenKeyInput): Pr
   // The same destination as hosting with a local key (`NodeUserAuthorization.hostSpace`): the secrets space goes only
   // to the end-to-end origin, with no fallback. A server that is not a TinyCloud production node has one origin.
   const destination = isVaultResourceUri(input.spaceId) ? endToEndNodeHost(input.nodeOrigin) : input.nodeOrigin;
+  // Saved before sending: if the reply is lost, the next run must know that the server may already have the approval.
+  const sentBefore = entry.submittedAt !== undefined;
+  if (!sentBefore) {
+    entry = { ...entry, submittedAt: new Date(now()).toISOString() };
+    await savePending(entry);
+  }
   const submitted = await submitToServer(destination, headers, baseFetch, clearPending);
   const names = (spaces: readonly string[]) => spaces.some((space) => normalizeSpaceId(space) === normalizeSpaceId(input.spaceId));
+  if (sentBefore && submitted.empty) {
+    // What a server answers for a delegation it already holds. It says nothing about hosting. The saved approval stays,
+    // so a re-run asks the server again and not the owner.
+    throw unconfirmedError(
+      input.nodeOrigin,
+      input.spaceId,
+      `The storage server at ${destination} already had this approval from an earlier run, so no new approval is needed. It most likely hosts the space, but its reply does not say so.`,
+    );
+  }
   if (!names(submitted.activated)) {
     // The server has answered, so the same approval would get the same answer: a re-run asks for a new one.
     await clearPending();

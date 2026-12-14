@@ -112,7 +112,10 @@ function makeHarness(account: Account, options: {
   const delegations: Array<{ url: string; headers: Record<string, string> }> = [];
   const refusedProofs: string[] = [];
   const nodeOrigin = options.nodeOrigin ?? NODE_ORIGIN;
-  const server = { status: options.delegateStatus ?? 200, down: false };
+  // `lose` breaks the connection, answers 502, or breaks off the reply AFTER the server has taken the delegation.
+  const server: { status: number; down: boolean; lose?: "connection" | "reply" | number } = { status: options.delegateStatus ?? 200, down: false };
+  const held = new Set<string>();
+  const openkey = { down: false };
   let nextLinkSeq = 0;
   let peerSpace = "";
 
@@ -182,7 +185,15 @@ function makeHarness(account: Account, options: {
       if (server.down) throw new TypeError("connection refused");
       delegations.push({ url, headers: init!.headers as Record<string, string> });
       if (server.status !== 200) return new Response("not allowed", { status: server.status });
-      return Response.json(options.receipt?.(peerSpace) ?? { cid: "bafytest", activated: [peerSpace], skipped: [] });
+      if (options.receipt) return Response.json(options.receipt(peerSpace));
+      // Like a real node: a delegation it already holds is answered with empty lists.
+      const { Authorization } = init!.headers as Record<string, string>;
+      const known = held.has(Authorization!);
+      held.add(Authorization!);
+      if (server.lose === "connection") throw new TypeError("connection reset");
+      if (server.lose === "reply") return new Response('{"cid":"bafyte');
+      if (server.lose !== undefined) return new Response("bad gateway", { status: server.lose });
+      return Response.json({ cid: "bafytest", activated: known ? [] : [peerSpace], skipped: [] });
     }
 
     if (url === `${LINKS_ORIGIN}/v1/links` && method === "POST") {
@@ -194,6 +205,7 @@ function makeHarness(account: Account, options: {
 
     const discover = new RegExp(`^${OPENKEY_API_ORIGIN}/api/approval-requests/([a-z2-7]{26})/result$`).exec(url);
     if (discover && method === "POST") {
+      if (openkey.down) throw new TypeError("connection refused");
       const id = discover[1]!;
       const { bodyCid } = JSON.parse(String(init!.body)) as { bodyCid: string };
       const refusal = proofRefusal(id, url, init!, ["discover", id, bodyCid, "", ""]);
@@ -225,6 +237,9 @@ function makeHarness(account: Account, options: {
     approveLink,
     declineLink,
     expireAll: () => { for (const id of links.keys()) expired.add(id); },
+    /** OpenKey stops keeping the approved results. */
+    dropResults: () => approved.clear(),
+    openkey,
     delegations,
     refusedProofs,
     server,
@@ -483,6 +498,109 @@ describe("tinycloud space host on an OpenKey owner profile", () => {
     await expectCliError(run(), "SPACE_HOST_FAILED", ExitCode.ERROR);
     expect(savedEntries("ok-server")).toEqual({});
     expect(harness.linkCount()).toBe(1);
+  });
+
+  const MINUTE = 60_000;
+
+  test.each<["connection" | "reply" | number]>([["connection"], ["reply"], [502]])(
+    "a server that took the delegation but whose answer was lost (%s): the retry says so, and neither claims hosted nor asks the owner again",
+    async (lose) => {
+      const { harness, answered, run, spaceId } = await owner("ok-lost");
+      harness.server.lose = lose;
+      const lost = await expectCliError(
+        answered(), lose === 502 ? "SPACE_HOST_FAILED" : "SERVER_UNAVAILABLE", lose === 502 ? ExitCode.ERROR : ExitCode.NETWORK_ERROR,
+      );
+      expect(lost.message).toContain("no new approval is needed");
+
+      harness.server.lose = undefined;
+      for (let retry = 0; retry < 2; retry++) {
+        const unconfirmed = await expectCliError(run(), "SPACE_HOST_UNCONFIRMED", ExitCode.ERROR);
+        expect(unconfirmed.message).toContain("already had this approval");
+        expect((unconfirmed.metadata as { hint: string }).hint).toContain(`registry publish photos --server ${NODE_ORIGIN}`);
+        expect(Object.keys(savedEntries("ok-lost"))).toHaveLength(1);
+      }
+      expect(harness.delegations).toHaveLength(3);
+      expect(new Set(harness.delegations.map(({ headers }) => headers.Authorization)).size).toBe(1);
+      expect(harness.linkCount()).toBe(1);
+      expect(harness.ackCount()).toBe(0);
+
+      // Once OpenKey no longer keeps the approval, the run still says what is known; only the one after it asks again.
+      harness.dropResults();
+      const gone = await expectCliError(run(), "SPACE_HOST_UNCONFIRMED", ExitCode.ERROR);
+      expect(gone.message).toContain("may already host the space");
+      expect(harness.linkCount()).toBe(1);
+      expect(await answered()).toEqual({ spaceId, name: "photos", hosted: true, server: NODE_ORIGIN });
+      expect(harness.linkCount()).toBe(2);
+    },
+  );
+
+  test("the saved request says it was sent before the server gets it, and a server that never got it still hosts on the retry", async () => {
+    const { harness, answered, run } = await owner("ok-submitted");
+    const atSend: unknown[] = [];
+    harness.server.down = true;
+    const watching = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (String(input).endsWith("/delegate")) atSend.push(...Object.values(savedEntries("ok-submitted")));
+      return harness.fetch(input, init);
+    }) as typeof fetch;
+    await expectCliError(answered({}, { fetch: watching }), "SERVER_UNAVAILABLE", ExitCode.NETWORK_ERROR);
+    expect(atSend).toHaveLength(1);
+    expect((atSend[0] as { submittedAt?: string }).submittedAt).toBeString();
+
+    harness.server.down = false;
+    expect((await run()).hosted).toBe(true);
+    expect(harness.linkCount()).toBe(1);
+    expect(savedEntries("ok-submitted")).toEqual({});
+  });
+
+  test("a retry that the server answers by leaving the space out is still an error, and the saved link is dropped", async () => {
+    const { harness, answered, run } = await owner("ok-left-out", { receipt: (spaceId) => ({ activated: [], skipped: [spaceId] }) });
+    harness.server.down = true;
+    await expectCliError(answered(), "SERVER_UNAVAILABLE", ExitCode.NETWORK_ERROR);
+    harness.server.down = false;
+    const error = await expectCliError(run(), "SPACE_HOST_FAILED", ExitCode.ERROR);
+    expect(error.message).toContain("did not host the space");
+    expect(savedEntries("ok-left-out")).toEqual({});
+  });
+
+  /** The clock, five minutes after the saved link ended. */
+  const afterEnd = (profile: string) => {
+    const [entry] = Object.values(savedEntries(profile)) as Array<{ requestExpiresAt: string }>;
+    const at = Date.parse(entry!.requestExpiresAt) + 5 * MINUTE;
+    return { now: () => at };
+  };
+
+  test("an approval given just before the link ended is still collected by a run minutes later", async () => {
+    const { harness, seen, run } = await owner("ok-late");
+    await expectCliError(run(), "APPROVAL_PENDING", ExitCode.PENDING);
+    await harness.approveLink(seen.link);
+    const late = afterEnd("ok-late");
+
+    // OpenKey does not answer: the request is kept, and no new link is made.
+    harness.openkey.down = true;
+    await expectCliError(run(late), "NETWORK_ERROR", ExitCode.NETWORK_ERROR);
+    expect(harness.linkCount()).toBe(1);
+    expect(Object.keys(savedEntries("ok-late"))).toHaveLength(1);
+
+    harness.openkey.down = false;
+    expect((await run(late)).hosted).toBe(true);
+    expect(harness.linkCount()).toBe(1);
+    expect(harness.delegations).toHaveLength(1);
+    expect(savedEntries("ok-late")).toEqual({});
+  });
+
+  test("a link that ended without an answer is replaced in the same run; one the owner declined says so", async () => {
+    const unanswered = await owner("ok-late-none");
+    await expectCliError(unanswered.run(), "APPROVAL_PENDING", ExitCode.PENDING);
+    unanswered.harness.expireAll();
+    await expectCliError(unanswered.run(afterEnd("ok-late-none")), "APPROVAL_PENDING", ExitCode.PENDING);
+    expect(unanswered.harness.linkCount()).toBe(2);
+
+    const refused = await owner("ok-late-declined");
+    await expectCliError(refused.run(), "APPROVAL_PENDING", ExitCode.PENDING);
+    await refused.harness.declineLink(refused.seen.link);
+    await expectCliError(refused.run(afterEnd("ok-late-declined")), "APPROVAL_REQUEST_DECLINED", ExitCode.PERMISSION_DENIED);
+    expect(refused.harness.linkCount()).toBe(1);
+    expect(savedEntries("ok-late-declined")).toEqual({});
   });
 
   test("the secrets space on the TinyCloud node is handed only to the end-to-end origin", async () => {
