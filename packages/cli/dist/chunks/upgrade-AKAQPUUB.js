@@ -1,4 +1,20 @@
 import {
+  CLI_PACKAGE,
+  acquireInstallLock,
+  activeVersion,
+  baseInstall,
+  installedVersions,
+  isVerified,
+  isVersion,
+  liveLeases,
+  markVerified,
+  processAlive,
+  readPointer,
+  removePointer,
+  writeFileAtomic,
+  writePointer
+} from "./chunk-YIYWZUIU.js";
+import {
   ExitCode,
   outputJson,
   shouldOutputJson,
@@ -7,8 +23,8 @@ import {
 import "./chunk-W7NC74ZX.js";
 
 // src/commands/upgrade.ts
-import { homedir as homedir4 } from "os";
-import { join as join5 } from "path";
+import { homedir as homedir3 } from "os";
+import { join as join3 } from "path";
 import { createInterface } from "readline/promises";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
 
@@ -91,311 +107,50 @@ function isWithin(parent, child) {
 
 // src/lib/self-update.ts
 import { spawn as spawn2 } from "child_process";
-import { appendFileSync, existsSync, mkdirSync as mkdirSync3, readdirSync as readdirSync3, readFileSync as readFileSync5, renameSync as renameSync2, rmSync as rmSync3, statSync as statSync4, truncateSync } from "fs";
-import { homedir as homedir3 } from "os";
-import { dirname as dirname3, isAbsolute, join as join4, relative, resolve as resolve3, sep as sep2 } from "path";
-
-// src/lib/install-lock.ts
-import { randomUUID } from "crypto";
-import { mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync3, rmSync as rmSync2, statSync as statSync2, writeFileSync } from "fs";
-import { hostname } from "os";
-import { join as join2 } from "path";
-
-// src/lib/versions.ts
-import { spawnSync } from "child_process";
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync as readFileSync2, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeSync } from "fs";
-import { homedir } from "os";
-import { basename, dirname as dirname2, join, resolve, sep } from "path";
-import { fileURLToPath } from "url";
-var CLI_PACKAGE = "@tinycloud/cli";
-var VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/;
-var LAUNCH_CONTEXT = /* @__PURE__ */ Symbol.for("tinycloud.cli.launchContext");
-function isVersion(value) {
-  return typeof value === "string" && VERSION.test(value);
-}
-function versionsRoot(env = process.env, home = homedir()) {
-  return env.TC_VERSIONS_DIR ? resolve(env.TC_VERSIONS_DIR) : join(home, ".tinycloud", "versions");
-}
-function versionPackageDir(root, version) {
-  return join(root, version, "node_modules", "@tinycloud", "cli");
-}
-function readPackageVersion(packageDir) {
-  try {
-    const { name, version } = JSON.parse(readFileSync2(join(packageDir, "package.json"), "utf8"));
-    return name === CLI_PACKAGE && isVersion(version) ? version : null;
-  } catch {
-    return null;
-  }
-}
-function readPointer(root) {
-  try {
-    const value = JSON.parse(readFileSync2(join(root, "current.json"), "utf8"));
-    if (!isVersion(value.version) || !isVersion(value.base) || typeof value.auto !== "boolean" || typeof value.pinned !== "boolean") return null;
-    if (value.previous !== void 0 && !isVersion(value.previous)) return null;
-    if (value.floor !== void 0 && !isVersion(value.floor)) return null;
-    return { version: value.version, base: value.base, auto: value.auto, pinned: value.pinned, ...value.previous ? { previous: value.previous } : {}, ...value.floor ? { floor: value.floor } : {} };
-  } catch {
-    return null;
-  }
-}
-function writeFileAtomic(file, content) {
-  mkdirSync(dirname2(file), { recursive: true, mode: 448 });
-  const temporary = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-  try {
-    const fd = openSync(temporary, "wx", 384);
-    try {
-      writeSync(fd, content);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(temporary, file);
-  } catch (error) {
-    rmSync(temporary, { force: true });
-    throw error;
-  }
-}
-function writePointer(root, pointer) {
-  writeFileAtomic(join(root, "current.json"), `${JSON.stringify(pointer)}
-`);
-}
-function removePointer(root) {
-  rmSync(join(root, "current.json"), { force: true });
-}
-function isVerified(root, version) {
-  if (!isVersion(version) || readPackageVersion(versionPackageDir(root, version)) !== version) return false;
-  try {
-    return JSON.parse(readFileSync2(join(root, version, ".verified"), "utf8")).version === version;
-  } catch {
-    return false;
-  }
-}
-function markVerified(directory, version, integrity) {
-  writeFileAtomic(join(directory, ".verified"), `${JSON.stringify({ version, integrity })}
-`);
-}
-function isWithin2(parent, child) {
-  const realParent = realpathOr(parent);
-  const realChild = realpathOr(child);
-  return realChild.startsWith(realParent.endsWith(sep) ? realParent : `${realParent}${sep}`);
-}
-function realpathOr(path) {
-  try {
-    return realpathSync(path);
-  } catch {
-    return resolve(path);
-  }
-}
-function activeVersion(root, basePackageDir, baseVersion) {
-  const own = { version: baseVersion, packageDir: basePackageDir };
-  if (isWithin2(root, basePackageDir)) return own;
-  const pointer = readPointer(root);
-  if (!pointer || pointer.base !== baseVersion || pointer.version === baseVersion || !isVerified(root, pointer.version)) return own;
-  return { version: pointer.version, packageDir: versionPackageDir(root, pointer.version) };
-}
-function launchContext() {
-  return globalThis[LAUNCH_CONTEXT];
-}
-var LEASE_MAX_AGE_MS = 24 * 60 * 60 * 1e3;
-var LEASE_RENEW_MS = 60 * 60 * 1e3;
-var START_SLACK_MS = 5e3;
-function liveLeases(root, alive = processAlive) {
-  const directory = join(root, ".leases");
-  let names;
-  try {
-    names = readdirSync(directory);
-  } catch {
-    return [];
-  }
-  const leases = [];
-  for (const name of names) {
-    if (!/^\d+\.json$/.test(name)) continue;
-    const file = join(directory, name);
-    try {
-      const value = JSON.parse(readFileSync2(file, "utf8"));
-      if (typeof value.pid !== "number" || !Number.isSafeInteger(value.pid) || !isVersion(value.version)) continue;
-      if (!alive(value.pid) || Date.now() - statSync(file).mtimeMs > LEASE_MAX_AGE_MS || startChanged(value.start, value.pid)) {
-        rmSync(file, { force: true });
-        continue;
-      }
-      leases.push({ pid: value.pid, version: value.version, courier: value.courier === true });
-    } catch {
-    }
-  }
-  return leases;
-}
-function processAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === "EPERM";
-  }
-}
-function processStartTime(pid) {
-  if (process.platform === "win32") return null;
-  if (process.platform === "linux") {
-    try {
-      const stat2 = readFileSync2(`/proc/${pid}/stat`, "utf8");
-      const ticks = stat2.slice(stat2.lastIndexOf(")") + 2).split(" ")[19] ?? "";
-      return /^\d+$/.test(ticks) ? `${readFileSync2("/proc/sys/kernel/random/boot_id", "utf8").trim()}:${ticks}` : null;
-    } catch {
-      return null;
-    }
-  }
-  if (pid === process.pid) return `@${Math.round(performance.timeOrigin)}`;
-  const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 2e3, env: { ...process.env, LC_ALL: "C", TZ: "UTC" } });
-  const started = ps.status === 0 ? Date.parse(`${ps.stdout.trim()} UTC`) : Number.NaN;
-  return Number.isFinite(started) ? `@${started}` : null;
-}
-function startChanged(recorded, pid) {
-  if (typeof recorded !== "string") return false;
-  const current2 = processStartTime(pid);
-  if (current2 === null) return false;
-  if (recorded.startsWith("@") && current2.startsWith("@")) return Math.abs(Number(recorded.slice(1)) - Number(current2.slice(1))) > START_SLACK_MS;
-  return recorded !== current2;
-}
-function installedVersions(root) {
-  try {
-    return readdirSync(root).filter(isVersion);
-  } catch {
-    return [];
-  }
-}
-function packageDirForModuleUrl(moduleUrl) {
-  const dir = dirname2(fileURLToPath(moduleUrl));
-  const parent = basename(dir);
-  const twoLevelsUp = parent === "chunks" || parent === "lib" && basename(dirname2(dir)) === "src";
-  return fileURLToPath(new URL(twoLevelsUp ? "../../" : "../", moduleUrl));
-}
-function ownPackageDir() {
-  return packageDirForModuleUrl(import.meta.url);
-}
-function baseInstall() {
-  const context = launchContext();
-  const packageDir = context?.basePackageDir ?? ownPackageDir();
-  const version = context?.baseVersion ?? readPackageVersion(packageDir) ?? "0.0.0";
-  return { version, packageDir, bin: join(packageDir, "bin", "tinycloud"), root: context?.root ?? versionsRoot() };
-}
-
-// src/lib/install-lock.ts
-var LOCK_MAX_AGE_MS = 45 * 60 * 1e3;
-var HOLDER_MARGIN_MS = 5 * 60 * 1e3;
-var UNWRITTEN_GRACE_MS = 1e4;
-var heldTokens = /* @__PURE__ */ new Set();
-function acquireInstallLock(root, options = {}) {
-  const now = options.now ?? Date.now;
-  const alive = options.alive ?? processAlive;
-  const directory = join2(root, ".install-lock");
-  mkdirSync2(directory, { recursive: true, mode: 448 });
-  const latest = latestGeneration(directory);
-  if (latest > 0 && held(directory, latest, now(), alive)) return null;
-  const generation = latest + 1;
-  const owner = { pid: process.pid, host: hostname(), startedAt: now(), token: randomUUID() };
-  try {
-    writeFileSync(join2(directory, `${generation}.json`), JSON.stringify(owner), { flag: "wx", mode: 384 });
-  } catch (error) {
-    if (error.code === "EEXIST") return null;
-    throw error;
-  }
-  if (latestGeneration(directory) !== generation) {
-    rmSync2(join2(directory, `${generation}.json`), { force: true });
-    return null;
-  }
-  heldTokens.add(owner.token);
-  for (const name of readdirSync2(directory)) {
-    const number = Number.parseInt(name, 10);
-    if (Number.isSafeInteger(number) && number < generation - 1) rmSync2(join2(directory, name), { force: true });
-  }
-  return {
-    generation,
-    valid: () => heldTokens.has(owner.token) && now() - owner.startedAt < LOCK_MAX_AGE_MS - HOLDER_MARGIN_MS && latestGeneration(directory) === generation && readOwner(directory, generation)?.token === owner.token,
-    release: () => {
-      if (!heldTokens.delete(owner.token)) return;
-      try {
-        writeFileSync(join2(directory, `${generation}.released`), "", { flag: "wx", mode: 384 });
-      } catch {
-      }
-    }
-  };
-}
-function latestGeneration(directory) {
-  let latest = 0;
-  for (const name of readdirSync2(directory)) {
-    const match = /^(\d+)\.json$/.exec(name);
-    if (match) latest = Math.max(latest, Number(match[1]));
-  }
-  return latest;
-}
-function readOwner(directory, generation) {
-  try {
-    const value = JSON.parse(readFileSync3(join2(directory, `${generation}.json`), "utf8"));
-    if (typeof value.pid !== "number" || typeof value.host !== "string" || typeof value.startedAt !== "number" || typeof value.token !== "string") return null;
-    return value;
-  } catch {
-    return null;
-  }
-}
-function held(directory, generation, now, alive) {
-  try {
-    statSync2(join2(directory, `${generation}.released`));
-    return false;
-  } catch {
-  }
-  const owner = readOwner(directory, generation);
-  if (!owner) {
-    try {
-      return now - statSync2(join2(directory, `${generation}.json`)).mtimeMs < UNWRITTEN_GRACE_MS;
-    } catch {
-      return false;
-    }
-  }
-  if (now - owner.startedAt >= LOCK_MAX_AGE_MS) return false;
-  if (owner.host !== hostname()) return true;
-  if (owner.pid === process.pid) return heldTokens.has(owner.token);
-  return alive(owner.pid);
-}
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync as readFileSync3, renameSync, rmSync, statSync as statSync2, truncateSync } from "fs";
+import { homedir as homedir2 } from "os";
+import { dirname as dirname2, isAbsolute, join as join2, relative, resolve as resolve2, sep } from "path";
 
 // src/lib/install-kind.ts
-import { readFileSync as readFileSync4, realpathSync as realpathSync2 } from "fs";
-import { homedir as homedir2 } from "os";
-import { join as join3, resolve as resolve2 } from "path";
-function bunGlobalModules(env = process.env, home = homedir2()) {
-  const globalDir = env.BUN_INSTALL_GLOBAL_DIR || join3(env.BUN_INSTALL || join3(home, ".bun"), "install", "global");
-  return join3(globalDir, "node_modules");
+import { readFileSync as readFileSync2, realpathSync } from "fs";
+import { homedir } from "os";
+import { join, resolve } from "path";
+function bunGlobalModules(env = process.env, home = homedir()) {
+  const globalDir = env.BUN_INSTALL_GLOBAL_DIR || join(env.BUN_INSTALL || join(home, ".bun"), "install", "global");
+  return join(globalDir, "node_modules");
 }
 async function verifyInstallKind(packageDir, roots) {
   const actual = realpathOrNull(packageDir);
   if (!actual) return null;
-  if (realpathOrNull(join3(roots.bun(), CLI_PACKAGE)) === actual) return "bun-global";
+  if (realpathOrNull(join(roots.bun(), CLI_PACKAGE)) === actual) return "bun-global";
   const npmRoot = await roots.npm();
-  if (npmRoot && realpathOrNull(join3(npmRoot, CLI_PACKAGE)) === actual) return "npm-global";
+  if (npmRoot && realpathOrNull(join(npmRoot, CLI_PACKAGE)) === actual) return "npm-global";
   return null;
 }
 function recordInstallKind(root, packageDir, version, kind) {
   const actual = realpathOrNull(packageDir);
   if (!actual) return;
   try {
-    writeFileAtomic(join3(root, "install.json"), `${JSON.stringify({ packageDir: actual, version, kind })}
+    writeFileAtomic(join(root, "install.json"), `${JSON.stringify({ packageDir: actual, version, kind })}
 `);
   } catch {
   }
 }
 function realpathOrNull(path) {
   try {
-    return realpathSync2(resolve2(path));
+    return realpathSync(resolve(path));
   } catch {
     return null;
   }
 }
 
 // src/lib/npm-command.ts
-import { accessSync, constants, statSync as statSync3 } from "fs";
+import { accessSync, constants, statSync } from "fs";
 import { posix, win32 } from "path";
 function isExecutableFile(file) {
   try {
     accessSync(file, constants.X_OK);
-    return statSync3(file).isFile();
+    return statSync(file).isFile();
   } catch {
     return false;
   }
@@ -752,13 +507,13 @@ function channelOf(version) {
 }
 function readJson(file) {
   try {
-    return JSON.parse(readFileSync5(file, "utf8"));
+    return JSON.parse(readFileSync3(file, "utf8"));
   } catch {
     return void 0;
   }
 }
 function readState(root) {
-  const value = readJson(join4(root, "auto-update.json"));
+  const value = readJson(join2(root, "auto-update.json"));
   if (!value || typeof value !== "object") return {};
   const state = {};
   if ("pending" in value && isVersion(value.pending)) state.pending = value.pending;
@@ -771,7 +526,7 @@ function readState(root) {
   return state;
 }
 function writeState(root, state) {
-  writeFileAtomic(join4(root, "auto-update.json"), `${JSON.stringify(state)}
+  writeFileAtomic(join2(root, "auto-update.json"), `${JSON.stringify(state)}
 `);
 }
 function courierRunning(deps, version) {
@@ -796,8 +551,8 @@ async function prepareVersion(deps, version, from) {
     throw refused(error);
   }
   if (!shrinkwrap) throw new UpdateStop({ status: "refused", reason: "TARGET_TOO_OLD", from, to: version, detail: "the release has no npm-shrinkwrap.json" });
-  mkdirSync3(deps.root, { recursive: true, mode: 448 });
-  const staging = join4(deps.root, `.staging-${version}-${process.pid}-${Math.random().toString(36).slice(2)}`);
+  mkdirSync(deps.root, { recursive: true, mode: 448 });
+  const staging = join2(deps.root, `.staging-${version}-${process.pid}-${Math.random().toString(36).slice(2)}`);
   const failed = (reason, detail) => new UpdateStop({ status: "failed-rolled-back", reason, from, to: version, current: from, ...detail ? { detail } : {} });
   const npmStep = async (step) => {
     try {
@@ -808,9 +563,9 @@ async function prepareVersion(deps, version, from) {
     }
   };
   try {
-    mkdirSync3(staging, { mode: 448 });
+    mkdirSync(staging, { mode: 448 });
     await npmStep(() => deps.resolve(staging, version));
-    const lockfile = readJson(join4(staging, "package-lock.json"));
+    const lockfile = readJson(join2(staging, "package-lock.json"));
     let unattested;
     try {
       const locked = lockedPackages(lockfile);
@@ -823,27 +578,27 @@ async function prepareVersion(deps, version, from) {
     await npmStep(() => deps.install(staging));
     const mismatch = installedTreeMismatch(staging, lockfile);
     if (mismatch) throw failed("INSTALL_FAILED", mismatch);
-    const packageDir = join4(staging, "node_modules", "@tinycloud", "cli");
-    if (!existsSync(join4(packageDir, "dist", "launcher.js"))) throw new UpdateStop({ status: "refused", reason: "TARGET_TOO_OLD", from, to: version });
-    const smoke = await deps.run(join4(packageDir, "bin", "tinycloud"), ["--version"]);
+    const packageDir = join2(staging, "node_modules", "@tinycloud", "cli");
+    if (!existsSync(join2(packageDir, "dist", "launcher.js"))) throw new UpdateStop({ status: "refused", reason: "TARGET_TOO_OLD", from, to: version });
+    const smoke = await deps.run(join2(packageDir, "bin", "tinycloud"), ["--version"]);
     if (smoke.code !== 0 || smoke.stdout.trim() !== version) throw failed("SMOKE_FAILED", `staged --version printed ${JSON.stringify(smoke.stdout.trim())}`);
-    const courier = await deps.run(join4(packageDir, "bin", "tinycloud"), ["courier", "--version"]);
+    const courier = await deps.run(join2(packageDir, "bin", "tinycloud"), ["courier", "--version"]);
     if (courier.code !== 0) throw failed("SMOKE_FAILED", `staged courier --version exited ${courier.code}`);
-    const command = await deps.run(join4(packageDir, "bin", "tinycloud"), ["profile", "--help"]);
+    const command = await deps.run(join2(packageDir, "bin", "tinycloud"), ["profile", "--help"]);
     if (command.code !== 0) throw failed("SMOKE_FAILED", `staged profile --help exited ${command.code}`);
     markVerified(staging, version, manifest.dist.integrity);
-    const final = join4(deps.root, version);
+    const final = join2(deps.root, version);
     if (!holdsLock(deps)) throw new UpdateStop({ status: "refused", reason: "LOCKED", from, to: version });
     if (existsSync(final)) discard(deps.root, final);
-    renameSync2(staging, final);
+    renameSync(staging, final);
     return unattested;
   } finally {
-    rmSync3(staging, { recursive: true, force: true });
+    rmSync(staging, { recursive: true, force: true });
   }
 }
 function installedTreeMismatch(directory, lockfile) {
   const locked = lockfile?.packages ?? {};
-  const hidden = readJson(join4(directory, "node_modules", ".package-lock.json"));
+  const hidden = readJson(join2(directory, "node_modules", ".package-lock.json"));
   const installed = hidden && typeof hidden === "object" && "packages" in hidden && hidden.packages && typeof hidden.packages === "object" ? Object.keys(hidden.packages) : null;
   if (!installed) return "npm left no record of the install";
   const extra = installed.filter((path) => !(path in locked) || locked[path]?.dev === true);
@@ -851,7 +606,7 @@ function installedTreeMismatch(directory, lockfile) {
   for (const [path, entry] of Object.entries(locked)) {
     if (path === "" || entry.dev === true || entry.inBundle === true) continue;
     const name = typeof entry.name === "string" ? entry.name : path.slice(path.lastIndexOf("node_modules/") + "node_modules/".length);
-    const manifest = readJson(join4(directory, path, "package.json"));
+    const manifest = readJson(join2(directory, path, "package.json"));
     if (manifest === void 0 && entry.optional === true && !installed.includes(path)) continue;
     const got = manifest && typeof manifest === "object" && "name" in manifest && "version" in manifest ? `${String(manifest.name)}@${String(manifest.version)}` : "nothing";
     if (got !== `${name}@${String(entry.version)}`) return `${path} holds ${got}, not the verified ${name}@${String(entry.version)}`;
@@ -859,9 +614,9 @@ function installedTreeMismatch(directory, lockfile) {
   return null;
 }
 function discard(root, directory) {
-  const trash = join4(root, `.trash-${process.pid}-${Math.random().toString(36).slice(2)}`);
-  renameSync2(directory, trash);
-  rmSync3(trash, { recursive: true, force: true });
+  const trash = join2(root, `.trash-${process.pid}-${Math.random().toString(36).slice(2)}`);
+  renameSync(directory, trash);
+  rmSync(trash, { recursive: true, force: true });
 }
 async function switchTo(deps, version, flags) {
   const from = current(deps);
@@ -895,19 +650,19 @@ function prune(deps) {
   const keep = /* @__PURE__ */ new Set([deps.base.version, current(deps), pointer?.version, pointer?.previous, readState(deps.root).pending]);
   for (const lease of liveLeases(deps.root, deps.alive ?? processAlive)) keep.add(lease.version);
   for (const version of installedVersions(deps.root)) {
-    if (!keep.has(version)) discard(deps.root, join4(deps.root, version));
+    if (!keep.has(version)) discard(deps.root, join2(deps.root, version));
   }
   let entries = [];
   try {
-    entries = readdirSync3(deps.root);
+    entries = readdirSync(deps.root);
   } catch {
   }
   for (const leftover of entries) {
-    if (leftover.startsWith(".staging-") || leftover.startsWith(".trash-")) rmSync3(join4(deps.root, leftover), { recursive: true, force: true });
+    if (leftover.startsWith(".staging-") || leftover.startsWith(".trash-")) rmSync(join2(deps.root, leftover), { recursive: true, force: true });
   }
 }
 async function withLock(deps, locked, busy) {
-  mkdirSync3(deps.root, { recursive: true, mode: 448 });
+  mkdirSync(deps.root, { recursive: true, mode: 448 });
   const lock = acquireInstallLock(deps.root, deps.alive ? { alive: deps.alive } : {});
   if (!lock) return busy();
   try {
@@ -972,7 +727,7 @@ async function manualLocked(deps, options, from, attempt) {
   const result = await switchTo(deps, target, { auto: false, pinned: options.to !== void 0 });
   if (result.status === "ok") {
     writeState(deps.root, {});
-    rmSync3(join4(deps.root, LAST_SWITCH_FILE), { force: true });
+    rmSync(join2(deps.root, LAST_SWITCH_FILE), { force: true });
     prune(deps);
     return unattested.length > 0 ? { ...result, unattested } : result;
   }
@@ -980,10 +735,10 @@ async function manualLocked(deps, options, from, attempt) {
 }
 var LAST_SWITCH_FILE = "last-switch.json";
 function appendUpdateLog(root, line, now = /* @__PURE__ */ new Date()) {
-  const file = join4(root, "auto-update.log");
+  const file = join2(root, "auto-update.log");
   try {
-    mkdirSync3(root, { recursive: true, mode: 448 });
-    if (existsSync(file) && statSync4(file).size > 256 * 1024) truncateSync(file, 0);
+    mkdirSync(root, { recursive: true, mode: 448 });
+    if (existsSync(file) && statSync2(file).size > 256 * 1024) truncateSync(file, 0);
     appendFileSync(file, `${now.toISOString()} ${line}
 `, { mode: 384 });
   } catch {
@@ -1013,7 +768,7 @@ function systemGlobalRoots(env = process.env) {
   return {
     async npm() {
       try {
-        const result = await runNpm(["root", "-g"], homedir3(), 3e4, env);
+        const result = await runNpm(["root", "-g"], homedir2(), 3e4, env);
         return result.code === 0 && result.stdout.trim() ? result.stdout.trim() : null;
       } catch {
         return null;
@@ -1024,7 +779,7 @@ function systemGlobalRoots(env = process.env) {
 }
 function defaultUpdater(install, log, fetchedTags) {
   const { root, ...base } = install;
-  const deps = productionDeps(root, base, npmRegistry(), sigstoreVerifier(join4(root, ".tuf")), log, fetchedTags);
+  const deps = productionDeps(root, base, npmRegistry(), sigstoreVerifier(join2(root, ".tuf")), log, fetchedTags);
   return process.versions.bun !== void 0 ? { ...deps, bunVersion: process.versions.bun } : deps;
 }
 function stringEntries(value) {
@@ -1053,7 +808,7 @@ function productionDeps(root, base, registry, verifyBundle, log, fetchedTags) {
     },
     verifyBundle,
     async resolve(directory, version) {
-      writeFileAtomic(join4(directory, "package.json"), `${JSON.stringify({ private: true, dependencies: { [CLI_PACKAGE]: version } })}
+      writeFileAtomic(join2(directory, "package.json"), `${JSON.stringify({ private: true, dependencies: { [CLI_PACKAGE]: version } })}
 `);
       const result = await runNpm([
         "install",
@@ -1071,7 +826,7 @@ function productionDeps(root, base, registry, verifyBundle, log, fetchedTags) {
       if (result.code !== 0) throw new Error(`npm ci exited ${result.code}: ${result.stderr.trim().split("\n").slice(-3).join(" ")}`);
     },
     async run(bin, args) {
-      const { code, stdout } = await runProcess(process.execPath, [bin, ...args], { env: { ...process.env, TC_NO_AUTO_UPDATE: "1" }, cwd: dirname3(bin), timeoutMs: 12e4 });
+      const { code, stdout } = await runProcess(process.execPath, [bin, ...args], { env: { ...process.env, TC_NO_AUTO_UPDATE: "1" }, cwd: dirname2(bin), timeoutMs: 12e4 });
       return { code, stdout };
     },
     log
@@ -1171,7 +926,7 @@ function registerUpgradeCommand(program) {
   program.command("upgrade").description("Update the TinyCloud CLI to a newer verified version").option("--to <version>", "Switch to this exact version; automatic updates pause until a plain upgrade").option("-y, --yes", "Don't ask before switching (needed outside a terminal)").action(async (options) => {
     const json = shouldOutputJson();
     const base = baseInstall();
-    const guessedKind = detectInstallKind(base.packageDir, process.cwd(), homedir4());
+    const guessedKind = detectInstallKind(base.packageDir, process.cwd(), homedir3());
     const verifiedKind = await verifyInstallKind(base.packageDir, systemGlobalRoots());
     if (verifiedKind) recordInstallKind(base.root, base.packageDir, base.version, verifiedKind);
     const deps = defaultUpdater(base, (line) => appendUpdateLog(base.root, line));
@@ -1196,7 +951,7 @@ function registerUpgradeCommand(program) {
       const target = options.to ?? (await deps.registry.distTags().catch(() => ({})))[channel] ?? channel;
       extra.manualCommand = manualCommand(guessedKind, target);
     }
-    if (result.status === "failed-not-rolled-back") extra.recoveryCommand = `rm "${join5(base.root, "current.json")}"`;
+    if (result.status === "failed-not-rolled-back") extra.recoveryCommand = `rm "${join3(base.root, "current.json")}"`;
     if (json) {
       outputJson({ ...result, ...extra });
     } else {
@@ -1215,4 +970,4 @@ export {
   registerUpgradeCommand,
   resultLines
 };
-//# sourceMappingURL=upgrade-RHICYAGP.js.map
+//# sourceMappingURL=upgrade-AKAQPUUB.js.map

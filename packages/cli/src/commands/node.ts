@@ -42,9 +42,10 @@ import { CLIError, handleError } from "../output/errors.js";
 import { formatField, outputJson, shouldOutputJson } from "../output/formatter.js";
 import { theme } from "../output/theme.js";
 
-function parsePositiveInt(raw: string, label: string): number {
-  const n = Number.parseInt(raw, 10);
-  if (!Number.isInteger(n) || n <= 0) {
+/** A whole number above zero, digits only: `30s` or `1e3` is refused rather than read as `30` or `1`. */
+export function parsePositiveInt(raw: string, label: string): number {
+  const n = /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : Number.NaN;
+  if (!Number.isSafeInteger(n) || n <= 0) {
     throw new CLIError("INVALID_INPUT", `${label} must be a positive integer (got ${raw})`, ExitCode.USAGE_ERROR);
   }
   return n;
@@ -304,12 +305,17 @@ export function registerNodeCommand(program: Command): void {
         const result = await runNodeUpdate({ readyTimeoutMs });
         if (shouldOutputJson()) {
           outputJson(result);
-        } else if (!result.updated) {
+        } else if (result.action === "up-to-date") {
           process.stdout.write(theme.success(`✓ The local node already runs tinycloud-node ${result.version}`) + "\n");
         } else {
-          process.stdout.write(theme.success(`✓ Local TinyCloud node updated to ${result.version}`) + "\n");
+          const done = {
+            started: `✓ Local TinyCloud node started on tinycloud-node ${result.version}`,
+            restarted: `✓ Local TinyCloud node restarted on tinycloud-node ${result.version}`,
+            updated: `✓ Local TinyCloud node updated to ${result.version}`,
+          }[result.action];
+          process.stdout.write(theme.success(done) + "\n");
           process.stdout.write(formatField("URL", result.url) + "\n");
-          if (result.nodeDid) process.stdout.write(formatField("Node DID", result.nodeDid) + "\n");
+          process.stdout.write(formatField("Node DID", result.nodeDid) + "\n");
           if (result.previousBinaryPath) process.stdout.write(formatField("Previous release", result.previousBinaryPath) + "\n");
         }
       } catch (error) {

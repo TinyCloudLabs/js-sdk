@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Command } from "commander";
-import { registerNodeCommand } from "../commands/node.js";
+import { parsePositiveInt, registerNodeCommand } from "../commands/node.js";
+import { acquireInstallLock } from "./install-lock.js";
 import {
   ensureLocalNodeDirs,
   ensureNodeSecretEnv,
@@ -15,9 +16,10 @@ import {
   type LocalNodePaths,
 } from "./local-node.js";
 import { LOCAL_NODE_SYSTEMD_UNIT, type NodeServiceDeps } from "./node-service.js";
+import type { LocalNodeRemoteState, LocalNodeState } from "./local-node.js";
 import type { NodeRelease } from "./node-release.js";
 import type { CLIError } from "../output/errors.js";
-import { NODE_PREVIOUS_BINARY_NAME, releaseVersionOf, runNodeUpdate, type NodeUpdateDeps } from "./node-update.js";
+import { NODE_PREVIOUS_BINARY_NAME, NODE_STAGED_BINARY_PREFIX, releaseVersionOf, runNodeUpdate, type NodeUpdateDeps } from "./node-update.js";
 
 const OLD_BINARY = "#!/bin/sh\necho tinycloud-node 1.26.41\n";
 const NEW_BINARY = "#!/bin/sh\necho tinycloud-node 1.26.42\n";
@@ -67,6 +69,9 @@ function setup(options: {
   readonly binaryPath?: (paths: LocalNodePaths, home: string) => string;
   readonly ready?: Array<{ nodeId: string; version?: string } | Error>;
   readonly fetchContent?: string | Error;
+  readonly before?: { healthy: boolean; nodeId?: string; version?: string };
+  readonly state?: Partial<LocalNodeState>;
+  readonly run?: NodeServiceDeps["run"];
 } = {}): Fixture {
   const home = mkdtempSync(join(tmpdir(), "tc-node-update-test-"));
   tempDirs.push(home);
@@ -98,13 +103,16 @@ function setup(options: {
     serviceUnit: LOCAL_NODE_SYSTEMD_UNIT,
     serviceFile: unitFile,
     updatedAt: "2026-12-01T00:00:00.000Z",
-  });
+    ...options.state,
+  } as LocalNodeState);
 
   const systemctl: string[] = [];
   const serviceDeps: NodeServiceDeps = {
     platform: "linux",
     homeDir: home,
     run: (argv) => {
+      const own = options.run?.(argv);
+      if (own) return own;
       if (argv[0] === "systemctl" && argv[2] !== "show" && argv[2] !== "show-environment") {
         systemctl.push(argv.slice(1).join(" "));
       }
@@ -115,6 +123,10 @@ function setup(options: {
     isPidAlive: () => false,
     readPidCmdline: () => null,
     sendSignal: () => {},
+    spawnDetached: (command) => {
+      systemctl.push(`spawn ${command}`);
+      return { pid: 5151 };
+    },
   };
   const fetched: string[] = [];
   const waits: number[] = [];
@@ -123,7 +135,7 @@ function setup(options: {
     serviceDeps,
     target: TARGET,
     release: release(),
-    probeImpl: async () => ({ healthy: true, latencyMs: 1, nodeId: NODE_DID, version: "1.26.41" }),
+    probeImpl: async () => ({ latencyMs: 1, ...(options.before ?? { healthy: true, nodeId: NODE_DID, version: "1.26.41" }) }),
     fetchNodeImpl: (async ({ destination }: { destination: string }) => {
       fetched.push(destination);
       if (options.fetchContent instanceof Error) throw options.fetchContent;
@@ -147,7 +159,7 @@ function expectKeyAndDataKept(f: Fixture): void {
 }
 
 function leftovers(f: Fixture): string[] {
-  return ["." + "tinycloud-node.update"].filter((name) => existsSync(join(f.paths.binDir, name)));
+  return readdirSync(f.paths.binDir).filter((name) => name.startsWith(".tinycloud-node.update"));
 }
 
 describe("tinycloud node update", () => {
@@ -157,6 +169,13 @@ describe("tinycloud node update", () => {
     const update = program.commands.find((c) => c.name() === "node")?.commands.find((c) => c.name() === "update");
     expect(update).toBeDefined();
     expect(update!.options.map((o) => o.long)).toEqual(["--timeout"]);
+  });
+
+  test("--timeout takes whole milliseconds only", () => {
+    expect(parsePositiveInt("30000", "--timeout")).toBe(30000);
+    for (const raw of ["30s", "1e3", "1.5", "-5", "0", ""]) {
+      expect(() => parsePositiveInt(raw, "--timeout")).toThrow("--timeout must be a positive integer");
+    }
   });
 
   test("swaps in the pinned release, keeps the previous one, and keeps the node key and data", async () => {
@@ -172,7 +191,8 @@ describe("tinycloud node update", () => {
       previousBinaryPath: join(f.paths.binDir, NODE_PREVIOUS_BINARY_NAME),
       nodeDid: NODE_DID,
     });
-    expect(f.fetched).toEqual([join(f.paths.binDir, ".tinycloud-node.update")]);
+    expect(f.fetched).toHaveLength(1);
+    expect(f.fetched[0]!.startsWith(join(f.paths.binDir, NODE_STAGED_BINARY_PREFIX))).toBe(true);
     expect(readFileSync(f.paths.installedBinary, "utf8")).toBe(NEW_BINARY);
     expect(statSync(f.paths.installedBinary).mode & 0o777).toBe(0o755);
     expect(readFileSync(join(f.paths.binDir, NODE_PREVIOUS_BINARY_NAME), "utf8")).toBe(OLD_BINARY);
@@ -183,11 +203,11 @@ describe("tinycloud node update", () => {
   });
 
   test("does nothing when the node already runs the pinned release", async () => {
-    const f = setup();
+    const f = setup({ before: { healthy: true, nodeId: NODE_DID, version: "1.26.42" } });
     writeExecutable(f.paths.installedBinary, NEW_BINARY);
     const result = await runNodeUpdate({}, f.deps);
 
-    expect(result).toMatchObject({ updated: false, upToDate: true, version: "1.26.42", binaryPath: f.paths.installedBinary });
+    expect(result).toMatchObject({ action: "up-to-date", updated: false, upToDate: true, version: "1.26.42", binaryPath: f.paths.installedBinary });
     expect(f.fetched).toEqual([]);
     expect(f.systemctl).toEqual([]);
     expect(existsSync(join(f.paths.binDir, NODE_PREVIOUS_BINARY_NAME))).toBe(false);
@@ -248,6 +268,8 @@ describe("tinycloud node update", () => {
     const ok = setup({ binaryPath: elsewhere });
     const result = await runNodeUpdate({}, ok.deps);
     expect(result).toMatchObject({ updated: true, binaryPath: ok.paths.installedBinary, previousBinaryPath: join(ok.home, "opt", "bin", "tinycloud-node") });
+    // The node ran the other executable: the managed copy it replaced is not kept as a release to go back to.
+    expect(existsSync(join(ok.paths.binDir, NODE_PREVIOUS_BINARY_NAME))).toBe(false);
     expect(readFileSync(join(ok.home, "opt", "bin", "tinycloud-node"), "utf8")).toBe(OLD_BINARY);
     const unit = readFileSync(join(ok.home, ".config", "systemd", "user", LOCAL_NODE_SYSTEMD_UNIT), "utf8");
     expect(unit).toContain(`ExecStart="${ok.paths.installedBinary}" serve`);
@@ -269,6 +291,156 @@ describe("tinycloud node update", () => {
     expect(failure.metadata?.hint).toContain(f.paths.installedBinary);
     expect(readFileSync(f.paths.installedBinary, "utf8")).toBe(OLD_BINARY);
     expectKeyAndDataKept(f);
+  });
+
+  test("refuses to move a node onto an older release than the one it runs or has on record", async () => {
+    for (const newer of [
+      { before: { healthy: true, nodeId: NODE_DID, version: "1.26.43" } },
+      { before: { healthy: false }, state: { nodeVersion: "tinycloud-node 1.27.0" } },
+    ]) {
+      const f = setup(newer);
+      const failure = (await runNodeUpdate({}, f.deps).catch((error: CLIError) => error)) as CLIError;
+      expect(failure).toMatchObject({ code: "NODE_NEWER_THAN_PIN" });
+      expect(failure.message).toContain("newer than 1.26.42");
+      expect(failure.metadata?.hint).toContain("tinycloud upgrade");
+      expect(f.fetched).toEqual([]);
+      expect(f.systemctl).toEqual([]);
+      expect(readFileSync(f.paths.installedBinary, "utf8")).toBe(OLD_BINARY);
+    }
+  });
+
+  test("starts a stopped node that has the pinned release installed, and checks it comes up on it", async () => {
+    const f = setup({ before: { healthy: false } });
+    writeExecutable(f.paths.installedBinary, NEW_BINARY);
+    const result = await runNodeUpdate({}, f.deps);
+
+    expect(result).toMatchObject({ action: "started", updated: false, upToDate: true, version: "1.26.42", nodeDid: NODE_DID });
+    expect(f.fetched).toEqual([]);
+    expect(f.systemctl).toEqual([`--user start ${LOCAL_NODE_SYSTEMD_UNIT}`]);
+    expect(readLocalNodeState(f.paths.stateFile)).toMatchObject({ nodeVersion: "1.26.42" });
+  });
+
+  test("restarts a node still running an older release when the pinned one is already installed", async () => {
+    for (const version of ["1.26.41", undefined]) {
+      const f = setup({ before: { healthy: true, nodeId: NODE_DID, ...(version ? { version } : {}) } });
+      writeExecutable(f.paths.installedBinary, NEW_BINARY);
+      const result = await runNodeUpdate({}, f.deps);
+
+      expect(result).toMatchObject({ action: "restarted", updated: true, version: "1.26.42" });
+      expect(f.fetched).toEqual([]);
+      expect(f.systemctl).toEqual([`--user stop ${LOCAL_NODE_SYSTEMD_UNIT}`, `--user start ${LOCAL_NODE_SYSTEMD_UNIT}`]);
+    }
+  });
+
+  test("reports a pinned release that is installed but does not come up on it", async () => {
+    const f = setup({ before: { healthy: false }, ready: [{ nodeId: NODE_DID, version: "1.26.41" }] });
+    writeExecutable(f.paths.installedBinary, NEW_BINARY);
+    const failure = (await runNodeUpdate({}, f.deps).catch((error: CLIError) => error)) as CLIError;
+    expect(failure).toMatchObject({ code: "NODE_UPDATE_START_FAILED" });
+    expect(failure.message).toContain("reports version 1.26.41");
+  });
+
+  test("keeps a background-process node a background process, and keeps what changed meanwhile on rollback", async () => {
+    const elsewhere = (_paths: LocalNodePaths, home: string) => join(home, "opt", "bin", "tinycloud-node");
+    const detached = { serviceManager: "detached-pid" as const };
+    const ok = setup({ binaryPath: elsewhere, state: detached });
+    const unitFile = join(ok.home, ".config", "systemd", "user", LOCAL_NODE_SYSTEMD_UNIT);
+    const unitBefore = readFileSync(unitFile, "utf8");
+    await expect(runNodeUpdate({}, ok.deps)).resolves.toMatchObject({ updated: true, serviceManager: "detached-pid" });
+    expect(ok.systemctl).toEqual([`spawn ${ok.paths.installedBinary}`]);
+    expect(readFileSync(unitFile, "utf8")).toBe(unitBefore);
+    expect(readLocalNodeState(ok.paths.stateFile)).toMatchObject({ serviceManager: "detached-pid", binaryPath: ok.paths.installedBinary });
+
+    const bad = setup({ binaryPath: elsewhere, state: detached, ready: [new Error("exited before becoming ready"), { nodeId: NODE_DID, version: "1.26.41" }] });
+    const remote: LocalNodeRemoteState = {
+      provider: "tailscale", mode: "tailscale-serve", url: "https://node.example.test", target: "http://127.0.0.1:8081", enabledAt: "2026-12-15T00:00:00.000Z",
+    };
+    const waitReady = bad.deps.waitReadyImpl!;
+    const deps: NodeUpdateDeps = {
+      ...bad.deps,
+      // Another command records remote access while the new release is starting.
+      waitReadyImpl: (async (url: string, options: { timeoutMs: number }) => {
+        const current = readLocalNodeState(bad.paths.stateFile)!;
+        writeLocalNodeState(bad.paths.stateFile, { ...current, remote });
+        return waitReady(url, options as never);
+      }) as never,
+    };
+    await expect(runNodeUpdate({}, deps)).rejects.toMatchObject({ code: "NODE_UPDATE_ROLLED_BACK" });
+    expect(bad.systemctl).toEqual([`spawn ${bad.paths.installedBinary}`, `spawn ${join(bad.home, "opt", "bin", "tinycloud-node")}`]);
+    expect(readLocalNodeState(bad.paths.stateFile)).toMatchObject({
+      serviceManager: "detached-pid",
+      binaryPath: join(bad.home, "opt", "bin", "tinycloud-node"),
+      nodeVersion: "1.26.41",
+      remote,
+    });
+    expect(readFileSync(bad.paths.installedBinary, "utf8")).toBe(OLD_BINARY);
+  });
+
+  test("reports a failure to stop the node as it is, before anything is swapped", async () => {
+    const f = setup({
+      run: (argv) => {
+        if (argv[0] === "systemctl" && argv[2] === "stop") throw new Error("systemd is not reachable");
+        return undefined as never;
+      },
+    });
+    const failure = (await runNodeUpdate({}, f.deps).catch((error: Error) => error)) as Error;
+    expect(failure.message).toBe("systemd is not reachable");
+    expect(readFileSync(f.paths.installedBinary, "utf8")).toBe(OLD_BINARY);
+    expect(existsSync(join(f.paths.binDir, NODE_PREVIOUS_BINARY_NAME))).toBe(false);
+    expect(leftovers(f)).toEqual([]);
+  });
+
+  test("runs one update at a time", async () => {
+    const f = setup();
+    const held = acquireInstallLock(f.paths.binDir)!;
+    try {
+      await expect(runNodeUpdate({}, f.deps)).rejects.toMatchObject({ code: "NODE_UPDATE_IN_PROGRESS" });
+      expect(f.fetched).toEqual([]);
+    } finally {
+      held.release();
+    }
+    await expect(runNodeUpdate({}, f.deps)).resolves.toMatchObject({ updated: true });
+  });
+
+  test("treats a recorded path that resolves to the managed executable as the managed executable", async () => {
+    for (const recorded of [
+      (paths: LocalNodePaths) => `${paths.binDir}/./${"tinycloud-node"}`,
+      (paths: LocalNodePaths, home: string) => {
+        const link = join(home, "link-to-node");
+        symlinkSync(paths.installedBinary, link);
+        return link;
+      },
+    ]) {
+      const f = setup({ binaryPath: recorded });
+      const result = await runNodeUpdate({}, f.deps);
+      expect(result).toMatchObject({ updated: true, previousBinaryPath: join(f.paths.binDir, NODE_PREVIOUS_BINARY_NAME) });
+      // The same executable: the service starts again as it is, not rewritten for another path.
+      expect(f.systemctl).toEqual([`--user stop ${LOCAL_NODE_SYSTEMD_UNIT}`, `--user start ${LOCAL_NODE_SYSTEMD_UNIT}`]);
+    }
+  });
+
+  test("checks the node ID on record before changing anything", async () => {
+    const cases: Array<{ options: Parameters<typeof setup>[0]; code: string }> = [
+      { options: { state: { nodeDid: undefined } }, code: "NODE_UPDATE_IDENTITY_UNKNOWN" },
+      { options: { before: { healthy: true, nodeId: "did:key:z6MkSomeOtherNode", version: "1.26.41" } }, code: "NODE_UPDATE_IDENTITY_CHANGED" },
+      { options: { before: { healthy: true, version: "1.26.41" } }, code: "NODE_UPDATE_IDENTITY_CHANGED" },
+    ];
+    for (const { options, code } of cases) {
+      const f = setup(options);
+      await expect(runNodeUpdate({}, f.deps)).rejects.toMatchObject({ code });
+      expect(f.fetched).toEqual([]);
+      expect(f.systemctl).toEqual([]);
+    }
+  });
+
+  test("puts the previous release back when the new one reports no release version", async () => {
+    for (const version of [undefined, "dev"]) {
+      const f = setup({ ready: [{ nodeId: NODE_DID, ...(version ? { version } : {}) }, { nodeId: NODE_DID, version: "1.26.41" }] });
+      const failure = (await runNodeUpdate({}, f.deps).catch((error: Error) => error)) as Error;
+      expect(failure).toMatchObject({ code: "NODE_UPDATE_ROLLED_BACK" });
+      expect(failure.message).toContain(version ? "reports version dev instead of 1.26.42" : "reports no release version instead of 1.26.42");
+      expect(readFileSync(f.paths.installedBinary, "utf8")).toBe(OLD_BINARY);
+    }
   });
 
   test("asks for setup when there is no local node", async () => {
