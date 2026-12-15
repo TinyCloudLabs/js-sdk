@@ -180,7 +180,8 @@ export async function runSetupWorkflow(
     configFile: paths.configFile,
     envFile: paths.envFile,
     ...(nodeDid ? { nodeDid } : prevState?.nodeDid ? { nodeDid: prevState.nodeDid } : {}),
-    ...(nodeVersion ? { nodeVersion } : prevState?.nodeVersion ? { nodeVersion: prevState.nodeVersion } : {}),
+    // The release is recorded only as the node started here reports it; `--no-start` records none.
+    ...(nodeVersion ? { nodeVersion } : {}),
     serviceManager: serviceResult.serviceManager,
     serviceUnit: serviceResult.serviceUnit,
     serviceFile: serviceResult.serviceFile,

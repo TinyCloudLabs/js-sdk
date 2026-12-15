@@ -5,7 +5,7 @@ This release has **Commander coverage tracked, not complete parity**:
 
 - 5 migrated registration(s).
 - 1 partially migrated registration(s).
-- 173 legacy registration(s) remain Commander-owned.
+- 174 legacy registration(s) remain Commander-owned.
 
 - `auth import [source]` → `tinycloud.auth.import@1` (partial; legacy inputs: v1 delegation artifact, v1 permission artifact without command, bare portable delegation, stored delegation wrapper, cross-user delegation persisted with activated=false).
 - `registry show [account-id]` → `tinycloud.registry.show@1` (migrated).
@@ -386,6 +386,21 @@ tinycloud node health                  # Ping + latency
 tinycloud node version                 # Server version
 tinycloud node status                  # Combined
 ```
+
+## Node Update
+
+```bash
+tinycloud node update                  # Move the local node to the release this CLI pins
+tinycloud node update --timeout 60000  # Wait up to 60 s (whole milliseconds) for the new release
+```
+
+The download is checked against the SHA-256 values pinned in the CLI before the node is touched. The node is stopped, the release it ran is kept as `tinycloud-node.previous` next to the managed executable, and the new release starts under the same service manager (systemd, launchd or background process). It must come back with the same node ID and the pinned version; otherwise the previous release is put back and started (`NODE_UPDATE_ROLLED_BACK`). `node.env`, `tinycloud.toml` and node data are left as they are.
+
+- The pinned release already installed: the node is started if it was stopped, or restarted if it still ran an older release; JSON `action` is `up-to-date`, `started`, `restarted` or `updated`.
+- A node on a newer release than the pin is left as it is (`NODE_NEWER_THAN_PIN`); `tinycloud upgrade` gets a CLI that pins it.
+- The node ID recorded at setup is the one checked (`NODE_UPDATE_IDENTITY_UNKNOWN` asks for `tinycloud node start` to record it).
+- The release the node runs is the one checked: a running node's reported version, or for a stopped node the release recorded when it last ran. `tinycloud setup`, `node service install` and `node start --node-bin` record a release only from the running node (`NODE_UPDATE_VERSION_UNKNOWN` asks for `tinycloud node start` to record it).
+- One update runs at a time per node (`NODE_UPDATE_IN_PROGRESS`); an update that runs past its turn stops before changing the node (`NODE_UPDATE_LOCK_EXPIRED`).
 
 ## Shell Completions
 

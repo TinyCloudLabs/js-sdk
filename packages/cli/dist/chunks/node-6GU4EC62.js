@@ -1,20 +1,29 @@
 import {
+  HOLDER_MARGIN_MS,
+  LOCK_MAX_AGE_MS,
+  acquireInstallLock
+} from "./chunk-EO4XBN2Y.js";
+import {
+  NODE_BINARY_NAME,
   NODE_SERVICE_DEFAULT_PORT,
   disableRemoteAccess,
   enableRemoteAccess,
   ensureLocalNodeDirs,
   ensureNodeSecretEnv,
+  fetchNodeBinary,
   findNodeBinary,
   getLocalNodeServiceStatus,
   getRemoteAccessStatus,
   inspectConnectedClients,
   installLocalNodeService,
   isExecutableFile,
+  loadNodeRelease,
   measureNodeStorage,
   probeNodeHealthAndInfo,
   readLocalNodeLogs,
   readLocalNodeState,
   resolveLocalNodePaths,
+  resolveNodeTarget,
   restartLocalNodeService,
   startLocalNodeService,
   stopLocalNodeService,
@@ -24,7 +33,7 @@ import {
   writeLocalNodeState,
   writeNodeConfig,
   writePrivateFileAtomic
-} from "./chunk-E7WFLYF7.js";
+} from "./chunk-I4WBR73U.js";
 import {
   assertAbsoluteCleanPath,
   assertCleanValue,
@@ -309,10 +318,320 @@ function uninstallTrayAutostart(options = {}) {
   return { removed, platform, file };
 }
 
+// src/lib/node-update.ts
+import { createHash, randomUUID } from "crypto";
+import { createReadStream, existsSync as existsSync2, realpathSync } from "fs";
+import { rename, rm } from "fs/promises";
+import { join as join2, resolve as resolve2 } from "path";
+
+// src/lib/node-release-pin.ts
+function compareNodeVersions(a, b) {
+  const pa = a.split(".").map(Number);
+  const pb = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
+}
+
+// src/lib/node-update.ts
+var NODE_PREVIOUS_BINARY_NAME = `${NODE_BINARY_NAME}.previous`;
+var NODE_STAGED_BINARY_PREFIX = `.${NODE_BINARY_NAME}.update-`;
+var DEFAULT_READY_TIMEOUT_MS = 3e4;
+async function sha256File(path) {
+  if (!existsSync2(path)) return null;
+  const hash = createHash("sha256");
+  let size = 0;
+  try {
+    for await (const chunk of createReadStream(path)) {
+      hash.update(chunk);
+      size += chunk.length;
+    }
+  } catch {
+    return null;
+  }
+  return { sha256: hash.digest("hex"), size };
+}
+function matchesPin(file, artifact) {
+  return file !== null && file.sha256 === artifact.binary.sha256 && file.size === artifact.binary.size;
+}
+function releaseVersionOf(reported) {
+  const match = reported ? /(\d+\.\d+\.\d+)/.exec(reported) : null;
+  return match ? match[1] : null;
+}
+function canonicalPath(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve2(path);
+  }
+}
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+function notChanged(code, message, hint) {
+  return new CLIError(code, message, ExitCode.NODE_ERROR, hint ? { hint } : void 0);
+}
+async function runNodeUpdate(options = {}, deps = {}) {
+  const serviceDeps = deps.serviceDeps ?? {};
+  const paths = options.paths ?? resolveLocalNodePaths({ homeDir: serviceDeps.homeDir });
+  if (!readLocalNodeState(paths.stateFile)) {
+    throw new CLIError(
+      "LOCAL_NODE_NOT_CONFIGURED",
+      "There is no local node to update on this machine. Run `tinycloud setup` to install one.",
+      ExitCode.NOT_FOUND
+    );
+  }
+  const target = deps.target !== void 0 ? deps.target : resolveNodeTarget();
+  if (!target) {
+    throw new CLIError(
+      "UNSUPPORTED_PLATFORM",
+      `No prebuilt tinycloud-node release exists for ${process.platform}/${process.arch}. Build it from source and run \`tinycloud node start --node-bin <path>\`.`,
+      ExitCode.ERROR
+    );
+  }
+  const lockRequestedAt = Date.now();
+  const lock = (deps.acquireLockImpl ?? acquireInstallLock)(paths.binDir);
+  if (!lock) {
+    throw new CLIError(
+      "NODE_UPDATE_IN_PROGRESS",
+      "Another `tinycloud node update` is updating this node. Run it again once that one has finished.",
+      ExitCode.ERROR
+    );
+  }
+  try {
+    const state = readLocalNodeState(paths.stateFile);
+    if (!state) {
+      throw new CLIError(
+        "LOCAL_NODE_NOT_CONFIGURED",
+        "There is no local node to update on this machine. Run `tinycloud setup` to install one.",
+        ExitCode.NOT_FOUND
+      );
+    }
+    const held = { lock, lockedUntil: lockRequestedAt + LOCK_MAX_AGE_MS - HOLDER_MARGIN_MS };
+    return await updateNode(state, paths, target, options, deps, held);
+  } finally {
+    lock.release();
+  }
+}
+async function updateNode(state, paths, target, options, deps, held) {
+  const serviceDeps = deps.serviceDeps ?? {};
+  const release = deps.release ?? loadNodeRelease();
+  const pinned = release.recommended;
+  const artifact = release.targets[target];
+  const installed = paths.installedBinary;
+  const previous = join2(paths.binDir, NODE_PREVIOUS_BINARY_NAME);
+  const probe = deps.probeImpl ?? ((url) => probeNodeHealthAndInfo(url));
+  const waitReady = deps.waitReadyImpl ?? waitForNodeReady;
+  const readyTimeoutMs = options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
+  const runsInstalled = canonicalPath(state.binaryPath) === canonicalPath(installed);
+  const runsPinned = matchesPin(await sha256File(state.binaryPath), artifact);
+  const expectedDid = state.nodeDid;
+  if (!expectedDid) {
+    throw notChanged(
+      "NODE_UPDATE_IDENTITY_UNKNOWN",
+      "This machine has no node ID on record for the local node, so the update cannot check that the same node comes back. The node was not changed.",
+      "Run `tinycloud node start` to record it, then `tinycloud node update` again."
+    );
+  }
+  const before = await probe(state.url);
+  if (before.healthy && before.nodeId !== expectedDid) {
+    throw notChanged(
+      "NODE_UPDATE_IDENTITY_CHANGED",
+      before.nodeId ? `The node at ${state.url} reports node ID ${before.nodeId}, not this machine's node ${expectedDid}. The node was not changed.` : `The node at ${state.url} reports no node ID, so it cannot be checked against this machine's node ${expectedDid}. The node was not changed.`,
+      "Run `tinycloud node status` to see which node answers there."
+    );
+  }
+  const liveVersion = before.healthy ? releaseVersionOf(before.version) : null;
+  if (before.healthy && !liveVersion) {
+    throw notChanged(
+      "NODE_UPDATE_VERSION_UNKNOWN",
+      `The node at ${state.url} reports ${before.version ? `version "${before.version}", which names no release` : "no release version"}, so the update cannot check which release it runs. The node was not changed.`,
+      "Run `tinycloud node status` to see which node answers there."
+    );
+  }
+  const previousVersion = liveVersion ?? releaseVersionOf(state.nodeVersion);
+  if (!previousVersion && !runsPinned) {
+    throw notChanged(
+      "NODE_UPDATE_VERSION_UNKNOWN",
+      "This machine has no release on record for the local node, so the update cannot check which release it runs. The node was not changed.",
+      "Run `tinycloud node start` to record it, then `tinycloud node update` again."
+    );
+  }
+  if (previousVersion && compareNodeVersions(previousVersion, pinned) > 0) {
+    throw new CLIError(
+      "NODE_NEWER_THAN_PIN",
+      `The local node runs tinycloud-node ${previousVersion}, newer than ${pinned}, the release this CLI installs. The node was not changed.`,
+      ExitCode.USAGE_ERROR,
+      { hint: "Run `tinycloud upgrade` for a CLI that installs this release or a newer one." }
+    );
+  }
+  const waitHealthy = async (started, wantVersion, timeoutMs) => {
+    const ready = await waitReady(state.url, {
+      timeoutMs,
+      ...started.serviceManager === "detached-pid" ? { pid: started.pid, isPidAlive: serviceDeps.isPidAlive, stderrLog: paths.stderrLog, envFile: paths.envFile } : {}
+    });
+    if (ready.nodeId !== expectedDid) {
+      throw new CLIError(
+        "NODE_UPDATE_IDENTITY_CHANGED",
+        `The node came back with node ID ${ready.nodeId} instead of ${expectedDid}.`,
+        ExitCode.NODE_ERROR
+      );
+    }
+    if (wantVersion && releaseVersionOf(ready.version) !== wantVersion) {
+      throw new CLIError(
+        "NODE_UPDATE_VERSION_MISMATCH",
+        `The node reports ${ready.version ? `version ${ready.version}` : "no release version"} instead of ${wantVersion}.`,
+        ExitCode.NODE_ERROR
+      );
+    }
+    return ready;
+  };
+  const recordRunning = (binaryPath, ready) => {
+    const latest = readLocalNodeState(paths.stateFile) ?? state;
+    writeLocalNodeState(paths.stateFile, {
+      ...latest,
+      binaryPath,
+      nodeDid: ready.nodeId,
+      ...ready.version ? { nodeVersion: ready.version } : {},
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    });
+  };
+  if (runsPinned) {
+    if (before.healthy && liveVersion === pinned) {
+      return {
+        action: "up-to-date",
+        updated: false,
+        upToDate: true,
+        version: pinned,
+        previousVersion,
+        binaryPath: state.binaryPath,
+        previousBinaryPath: null,
+        url: state.url,
+        nodeDid: expectedDid,
+        serviceManager: getLocalNodeServiceStatus({ paths, deps: serviceDeps }).serviceManager
+      };
+    }
+    const restart = before.healthy;
+    try {
+      if (restart) await stopLocalNodeService({ paths, deps: serviceDeps });
+      const started = await startLocalNodeService({ paths, binaryPath: state.binaryPath, port: state.port, deps: serviceDeps });
+      const ready = await waitHealthy(started, pinned, readyTimeoutMs);
+      recordRunning(state.binaryPath, ready);
+      return {
+        action: restart ? "restarted" : "started",
+        updated: restart,
+        upToDate: true,
+        version: pinned,
+        previousVersion,
+        binaryPath: state.binaryPath,
+        previousBinaryPath: null,
+        url: state.url,
+        nodeDid: ready.nodeId,
+        serviceManager: started.serviceManager
+      };
+    } catch (failure) {
+      throw new CLIError(
+        "NODE_UPDATE_START_FAILED",
+        `tinycloud-node ${pinned} is installed, but ${restart ? "restarting" : "starting"} the node on it failed (${errorMessage(failure)}).`,
+        ExitCode.NODE_ERROR,
+        { hint: "Run `tinycloud node logs` to see why the node did not start." }
+      );
+    }
+  }
+  const staged = join2(paths.binDir, `${NODE_STAGED_BINARY_PREFIX}${randomUUID()}`);
+  const fetchImpl = deps.fetchNodeImpl ?? fetchNodeBinary;
+  try {
+    await fetchImpl({ artifact, destination: staged });
+    if (!matchesPin(await sha256File(staged), artifact)) {
+      throw new CLIError(
+        "NODE_ARTIFACT_INTEGRITY",
+        `The downloaded node executable does not match the pin for tinycloud-node ${pinned}; the node was not changed.`,
+        ExitCode.ERROR
+      );
+    }
+    if (!held.lock.valid()) {
+      throw notChanged(
+        "NODE_UPDATE_LOCK_EXPIRED",
+        "This update ran longer than one update may hold this node, so it stopped before changing anything. The node was not changed.",
+        "Run `tinycloud node update` again."
+      );
+    }
+    await stopLocalNodeService({ paths, deps: serviceDeps });
+    const lockLeftMs = () => held.lockedUntil - Date.now();
+    const hadInstalled = existsSync2(installed);
+    let backedUp = false;
+    let swapped = false;
+    const keepsService = (onInstalled) => onInstalled || state.serviceManager === "detached-pid";
+    const bringUp = async (binaryPath, onInstalled) => keepsService(onInstalled) ? startLocalNodeService({ paths, binaryPath, port: state.port, deps: serviceDeps }) : installLocalNodeService({ paths, binaryPath, port: state.port, start: true, deps: serviceDeps });
+    try {
+      if (hadInstalled) {
+        await rename(installed, previous);
+        backedUp = true;
+      }
+      await rename(staged, installed);
+      swapped = true;
+      const started = await bringUp(installed, runsInstalled);
+      const ready = await waitHealthy(started, pinned, Math.max(0, Math.min(readyTimeoutMs, lockLeftMs())));
+      recordRunning(installed, ready);
+      if (!runsInstalled && backedUp) await rm(previous, { force: true }).catch(() => void 0);
+      return {
+        action: "updated",
+        updated: true,
+        upToDate: true,
+        version: pinned,
+        previousVersion,
+        binaryPath: installed,
+        previousBinaryPath: runsInstalled ? backedUp ? previous : null : state.binaryPath,
+        url: state.url,
+        nodeDid: ready.nodeId,
+        serviceManager: started.serviceManager
+      };
+    } catch (failure) {
+      const reason = errorMessage(failure);
+      try {
+        await stopLocalNodeService({ paths, deps: serviceDeps });
+        if (backedUp) {
+          await rename(previous, installed);
+        } else if (swapped) {
+          await rm(installed, { force: true });
+        }
+        const restarted = await bringUp(state.binaryPath, runsInstalled);
+        const back = await waitHealthy(restarted, null, Math.max(Math.min(readyTimeoutMs, lockLeftMs()), DEFAULT_READY_TIMEOUT_MS));
+        const { nodeVersion: _swappedVersion, ...latest } = readLocalNodeState(paths.stateFile) ?? state;
+        writeLocalNodeState(paths.stateFile, {
+          ...latest,
+          binaryPath: state.binaryPath,
+          nodeDid: expectedDid,
+          ...back.version ? { nodeVersion: back.version } : {},
+          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        });
+      } catch (rollbackFailure) {
+        throw new CLIError(
+          "NODE_UPDATE_ROLLBACK_FAILED",
+          `Updating the node to ${pinned} failed (${reason}), and starting the previous release again also failed (${errorMessage(rollbackFailure)}).`,
+          ExitCode.NODE_ERROR,
+          {
+            hint: `The previous executable is ${runsInstalled && backedUp && existsSync2(previous) ? previous : state.binaryPath}. Run \`tinycloud node start --node-bin <that path>\`, then \`tinycloud node logs\` to see why the node stopped.`
+          }
+        );
+      }
+      throw new CLIError(
+        "NODE_UPDATE_ROLLED_BACK",
+        `Updating the node to ${pinned} failed (${reason}). The node is running its previous release again.`,
+        ExitCode.NODE_ERROR,
+        { hint: "Run `tinycloud node logs` to see why the new release did not start." }
+      );
+    }
+  } finally {
+    await rm(staged, { force: true });
+  }
+}
+
 // src/commands/node.ts
 function parsePositiveInt(raw, label) {
-  const n = Number.parseInt(raw, 10);
-  if (!Number.isInteger(n) || n <= 0) {
+  const n = /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : Number.NaN;
+  if (!Number.isSafeInteger(n) || n <= 0) {
     throw new CLIError("INVALID_INPUT", `${label} must be a positive integer (got ${raw})`, ExitCode.USAGE_ERROR);
   }
   return n;
@@ -415,8 +734,9 @@ function registerNodeCommand(program) {
       }
       const url = `http://127.0.0.1:${port}`;
       if (prevState && (portChanged || binChanged)) {
+        const { nodeVersion: _previousRelease, ...kept } = prevState;
         writeLocalNodeState(paths.stateFile, {
-          ...prevState,
+          ...binChanged ? kept : prevState,
           port,
           url,
           ...binaryPath ? { binaryPath } : {},
@@ -430,8 +750,9 @@ function registerNodeCommand(program) {
       });
       const latest = readLocalNodeState(paths.stateFile);
       if (latest) {
+        const { nodeVersion: _recordedRelease, ...kept } = latest;
         writeLocalNodeState(paths.stateFile, {
-          ...latest,
+          ...kept,
           port,
           url,
           ...binaryPath ? { binaryPath } : {},
@@ -503,6 +824,29 @@ function registerNodeCommand(program) {
         process.stdout.write(theme.success("\u2713 Local TinyCloud node restarted") + "\n");
         process.stdout.write(formatField("URL", url) + "\n");
         process.stdout.write(formatField("Node DID", ready.nodeId) + "\n");
+      }
+    } catch (error) {
+      return handleError(error);
+    }
+  });
+  node.command("update").description("Update the local node to the release this CLI pins; puts the previous release back if the new one does not come up healthy").option("--timeout <ms>", "Readiness timeout for the updated node in milliseconds", "30000").action(async (options) => {
+    try {
+      const readyTimeoutMs = parsePositiveInt(options.timeout ?? "30000", "--timeout");
+      const result = await runNodeUpdate({ readyTimeoutMs });
+      if (shouldOutputJson()) {
+        outputJson(result);
+      } else if (result.action === "up-to-date") {
+        process.stdout.write(theme.success(`\u2713 The local node already runs tinycloud-node ${result.version}`) + "\n");
+      } else {
+        const done = {
+          started: `\u2713 Local TinyCloud node started on tinycloud-node ${result.version}`,
+          restarted: `\u2713 Local TinyCloud node restarted on tinycloud-node ${result.version}`,
+          updated: `\u2713 Local TinyCloud node updated to ${result.version}`
+        }[result.action];
+        process.stdout.write(theme.success(done) + "\n");
+        process.stdout.write(formatField("URL", result.url) + "\n");
+        process.stdout.write(formatField("Node DID", result.nodeDid) + "\n");
+        if (result.previousBinaryPath) process.stdout.write(formatField("Previous release", result.previousBinaryPath) + "\n");
       }
     } catch (error) {
       return handleError(error);
@@ -684,6 +1028,7 @@ function registerNodeCommand(program) {
   });
 }
 export {
+  parsePositiveInt,
   registerNodeCommand
 };
-//# sourceMappingURL=node-CT2AVBTK.js.map
+//# sourceMappingURL=node-6GU4EC62.js.map

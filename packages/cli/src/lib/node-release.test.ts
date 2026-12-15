@@ -11,7 +11,14 @@ import {
   parseNodeRelease,
   resolveNodeTarget,
 } from "./node-release.js";
-import { buildNodeRelease, parseSha256Sum, serializeNodeRelease, type UpstreamRelease } from "./node-release-pin.js";
+import {
+  buildNodeRelease,
+  compareNodeVersions,
+  parseSha256Sum,
+  serializeNodeRelease,
+  versionFromReleaseTag,
+  type UpstreamRelease,
+} from "./node-release-pin.js";
 import type { NodeArchivePin } from "./node-release.js";
 
 const hash = (char: string) => char.repeat(64);
@@ -194,5 +201,22 @@ describe("pin generation", () => {
   test("parseSha256Sum rejects garbage and duplicates", () => {
     expect(() => parseSha256Sum("not a checksum line")).toThrow("unparseable");
     expect(() => parseSha256Sum(`${hash("a")} *x\n${hash("b")} *x\n`)).toThrow("twice");
+  });
+});
+
+describe("pin freshness", () => {
+  test("reads the version from a vX.Y.Z release tag and refuses anything else", () => {
+    expect(versionFromReleaseTag("v1.26.42")).toBe("1.26.42");
+    for (const bad of ["1.26.42", "v1.26", "v1.26.42-rc.1", "v1.26.42 ", "", null, 42]) {
+      expect(() => versionFromReleaseTag(bad)).toThrow("is not vX.Y.Z");
+    }
+  });
+
+  test("orders versions numerically, not as text", () => {
+    expect(compareNodeVersions("1.26.32", "1.26.42")).toBeLessThan(0);
+    expect(compareNodeVersions("1.26.9", "1.26.10")).toBeLessThan(0);
+    expect(compareNodeVersions("1.27.0", "1.26.42")).toBeGreaterThan(0);
+    expect(compareNodeVersions("2.0.0", "1.99.99")).toBeGreaterThan(0);
+    expect(compareNodeVersions("1.26.42", "1.26.42")).toBe(0);
   });
 });

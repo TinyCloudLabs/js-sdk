@@ -79,7 +79,7 @@ var COMMAND_LOADERS = {
     registerReplicaCommand(program);
   },
   courier: async (program) => {
-    const { registerCourierCommand } = await import("./courier-IEVZW66R.js");
+    const { registerCourierCommand } = await import("./courier-7X3GMUWY.js");
     registerCourierCommand(program);
   },
   space: async (program) => {
@@ -95,11 +95,11 @@ var COMMAND_LOADERS = {
     await registerConfiguredShareCommand(program);
   },
   node: async (program) => {
-    const { registerNodeCommand } = await import("./node-CT2AVBTK.js");
+    const { registerNodeCommand } = await import("./node-6GU4EC62.js");
     registerNodeCommand(program);
   },
   setup: async (program) => {
-    const { registerSetupCommand } = await import("./setup-IGO2QYJ5.js");
+    const { registerSetupCommand } = await import("./setup-XA22QVTT.js");
     registerSetupCommand(program);
   },
   profile: async (program) => {
@@ -155,7 +155,7 @@ var COMMAND_LOADERS = {
     registerAppsCommand(program);
   },
   upgrade: async (program) => {
-    const { registerUpgradeCommand } = await import("./upgrade-RHICYAGP.js");
+    const { registerUpgradeCommand } = await import("./upgrade-ULUQDHZX.js");
     registerUpgradeCommand(program);
   },
   status: async (program) => {
@@ -211,4 +211,4 @@ export {
   TC_OPTIONS_BEFORE_COURIER,
   loadCommand
 };
-//# sourceMappingURL=chunk-HOHRSIP2.js.map
+//# sourceMappingURL=chunk-LNBIB2UB.js.map

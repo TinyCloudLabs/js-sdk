@@ -164,10 +164,20 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=6144
 
       # The pins embedded in the CLI must still match the upstream node release
-      # before this version is committed and published.
+      # before this version is committed and published. A release that versions
+      # @tinycloud/cli must also pin the latest node release; when a newer one
+      # exists, the step says the one command that moves the pin. A release of
+      # other packages only checks the pin as it is.
       - name: Verify node release pin
         if: steps.check.outputs.pending != '0'
-        run: bun run --cwd packages/cli check:node-release
+        run: |
+          before=$(git show HEAD:packages/cli/package.json | node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0, "utf8")).version)')
+          after=$(node -p 'require("./packages/cli/package.json").version')
+          if [ "$before" != "$after" ]; then
+            bun run --cwd packages/cli check:node-release:latest
+          else
+            bun run --cwd packages/cli check:node-release
+          fi
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
@@ -437,6 +447,8 @@ jobs:
         if: steps.unfinished.outputs.sha != ''
         run: git ls-files -m -z -- ':(glob)**/dist/**' | xargs -0 -r git checkout --
 
+      # The version commit is already pushed: check its pin against its own
+      # node release only, so a newer node release cannot stop it partway.
       - name: Verify node release pin
         if: steps.unfinished.outputs.sha != ''
         run: bun run --cwd packages/cli check:node-release

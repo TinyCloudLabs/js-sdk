@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { Command } from "commander";
 import { CONFIG_DIR } from "../config/constants.js";
 import { ProfileManager } from "../config/profiles.js";
-import { readNodeSecretEnvForSpawn, resolveLocalNodePaths } from "../lib/local-node.js";
+import { readLocalNodeState, readNodeSecretEnvForSpawn, resolveLocalNodePaths, writeLocalNodeState } from "../lib/local-node.js";
 import { registerSetupCommand, runSetupWorkflow } from "./setup.js";
 
 const tempDirs: string[] = [];
@@ -199,4 +199,33 @@ describe("tinycloud setup command", () => {
       else process.env.TINYCLOUD_NODE_BIN = savedNodeBin;
     }
   });
+
+  // TC-4709: `tinycloud setup --no-start` points the node at an executable without asking the node which release it
+  // is, so the release on record is dropped; the node ID is kept.
+  test("--no-start drops the release on record, with or without --node-bin", async () => {
+    const testHome = makeTempDir();
+    const paths = resolveLocalNodePaths({ homeDir: testHome });
+    const nodeBin = join(makeTempDir(), "tinycloud-node");
+    writeFileSync(nodeBin, "#!/bin/sh\nexit 0\n");
+    chmodSync(nodeBin, 0o755);
+    const serviceDeps = {
+      platform: "linux" as const,
+      homeDir: testHome,
+      run: () => ({ status: 1, stdout: "", stderr: "no dbus" }),
+      spawnDetached: () => ({ pid: 525252 }),
+      isPidAlive: () => false,
+      readPidCmdline: () => null,
+      sendSignal: () => {},
+    };
+    const options = { yes: true, start: false, default: false, publishRegistry: false, remote: "none" } as const;
+    await runSetupWorkflow({ ...options, nodeBin }, {}, { serviceDeps });
+    for (const run of [{ ...options, nodeBin }, options]) {
+      writeLocalNodeState(paths.stateFile, { ...readLocalNodeState(paths.stateFile)!, nodeDid: "did:key:z6MkNodeKeyStaysTheSame", nodeVersion: "1.26.43" });
+      await runSetupWorkflow(run, {}, { serviceDeps });
+      const state = readLocalNodeState(paths.stateFile);
+      if ("nodeBin" in run) expect(state?.binaryPath).toBe(nodeBin);
+      expect(state?.nodeDid).toBe("did:key:z6MkNodeKeyStaysTheSame");
+      expect(state).not.toHaveProperty("nodeVersion");
+    }
+  }, 30_000);
 });

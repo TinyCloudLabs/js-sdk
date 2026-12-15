@@ -26,6 +26,23 @@ export interface UpstreamRelease {
   assets: Array<{ name: string; size: number; digest?: string | null }>;
 }
 
+/** `1.26.42` from a release tag `v1.26.42`. Throws on anything else. */
+export function versionFromReleaseTag(tag: unknown): string {
+  const match = typeof tag === "string" ? /^v(\d+\.\d+\.\d+)$/.exec(tag) : null;
+  if (!match) throw new Error(`release tag ${JSON.stringify(tag)} is not vX.Y.Z`);
+  return match[1];
+}
+
+/** Negative when `a` is older than `b`, zero when equal, positive when newer. */
+export function compareNodeVersions(a: string, b: string): number {
+  const pa = a.split(".").map(Number);
+  const pb = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
+}
+
 /** Hash and size of an extracted executable. */
 export interface BinaryPin {
   sha256: string;

@@ -83,6 +83,7 @@
     { "command": "node start", "status": "legacy" },
     { "command": "node stop", "status": "legacy" },
     { "command": "node restart", "status": "legacy" },
+    { "command": "node update", "status": "legacy" },
     { "command": "node logs", "status": "legacy" },
     { "command": "node service", "status": "legacy" },
     { "command": "node service install", "status": "legacy" },
