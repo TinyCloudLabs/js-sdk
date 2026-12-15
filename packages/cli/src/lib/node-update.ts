@@ -12,7 +12,7 @@ import { rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { ExitCode } from "../config/constants.js";
 import { CLIError } from "../output/errors.js";
-import { acquireInstallLock, type InstallLock } from "./install-lock.js";
+import { acquireInstallLock, HOLDER_MARGIN_MS, LOCK_MAX_AGE_MS, type InstallLock } from "./install-lock.js";
 import {
   probeNodeHealthAndInfo,
   readLocalNodeState,
@@ -144,7 +144,9 @@ export async function runNodeUpdate(options: NodeUpdateOptions = {}, deps: NodeU
     );
   }
 
-  // One update at a time: two runs would share the backup and the service.
+  // One update at a time: two runs would share the backup and the service. The lock is ours until `lock.valid()` turns
+  // false; taken after `lockRequestedAt`, so it stays valid at least until `lockedUntil`.
+  const lockRequestedAt = Date.now();
   const lock = (deps.acquireLockImpl ?? acquireInstallLock)(paths.binDir);
   if (!lock) {
     throw new CLIError(
@@ -155,7 +157,16 @@ export async function runNodeUpdate(options: NodeUpdateOptions = {}, deps: NodeU
   }
   try {
     // The state is read under the lock, so it is what the previous update left.
-    return await updateNode(readLocalNodeState(paths.stateFile)!, paths, target, options, deps);
+    const state = readLocalNodeState(paths.stateFile);
+    if (!state) {
+      throw new CLIError(
+        "LOCAL_NODE_NOT_CONFIGURED",
+        "There is no local node to update on this machine. Run `tinycloud setup` to install one.",
+        ExitCode.NOT_FOUND,
+      );
+    }
+    const held = { lock, lockedUntil: lockRequestedAt + LOCK_MAX_AGE_MS - HOLDER_MARGIN_MS };
+    return await updateNode(state, paths, target, options, deps, held);
   } finally {
     lock.release();
   }
@@ -167,6 +178,7 @@ async function updateNode(
   target: NodeTarget,
   options: NodeUpdateOptions,
   deps: NodeUpdateDeps,
+  held: { readonly lock: InstallLock; readonly lockedUntil: number },
 ): Promise<NodeUpdateResult> {
   const serviceDeps = deps.serviceDeps ?? {};
   const release = deps.release ?? loadNodeRelease();
@@ -178,6 +190,7 @@ async function updateNode(
   const waitReady = deps.waitReadyImpl ?? waitForNodeReady;
   const readyTimeoutMs = options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
   const runsInstalled = canonicalPath(state.binaryPath) === canonicalPath(installed);
+  const runsPinned = matchesPin(await sha256File(state.binaryPath), artifact);
 
   // 1. Which node this is. The node ID recorded at setup is the one the node must come back with.
   const expectedDid = state.nodeDid;
@@ -199,9 +212,24 @@ async function updateNode(
     );
   }
 
-  // 2. Never move a node back to an older release than the one it runs.
+  // 2. Never move a node back to an older release than the one it runs. A running node is asked; a stopped one is
+  // checked against the release recorded when it last ran. Without either, only the pinned executable goes ahead.
   const liveVersion = before.healthy ? releaseVersionOf(before.version) : null;
+  if (before.healthy && !liveVersion) {
+    throw notChanged(
+      "NODE_UPDATE_VERSION_UNKNOWN",
+      `The node at ${state.url} reports ${before.version ? `version "${before.version}", which names no release` : "no release version"}, so the update cannot check which release it runs. The node was not changed.`,
+      "Run `tinycloud node status` to see which node answers there.",
+    );
+  }
   const previousVersion = liveVersion ?? releaseVersionOf(state.nodeVersion);
+  if (!previousVersion && !runsPinned) {
+    throw notChanged(
+      "NODE_UPDATE_VERSION_UNKNOWN",
+      "This machine has no release on record for the local node, so the update cannot check which release it runs. The node was not changed.",
+      "Run `tinycloud node start` to record it, then `tinycloud node update` again.",
+    );
+  }
   if (previousVersion && compareNodeVersions(previousVersion, pinned) > 0) {
     throw new CLIError(
       "NODE_NEWER_THAN_PIN",
@@ -250,7 +278,7 @@ async function updateNode(
   };
 
   // 3. The pinned executable is already in place: make sure it is the one running.
-  if (matchesPin(await sha256File(state.binaryPath), artifact)) {
+  if (runsPinned) {
     if (before.healthy && liveVersion === pinned) {
       return {
         action: "up-to-date",
@@ -306,8 +334,17 @@ async function updateNode(
       );
     }
 
-    // 5. Stop the node. Nothing has been swapped yet, so a failure here is reported as it is.
+    // 5. Stop the node. Nothing has been swapped yet, so a failure here is reported as it is. The swap starts only while
+    // this run still holds the lock, and every wait after it ends before the lock can pass to another run.
+    if (!held.lock.valid()) {
+      throw notChanged(
+        "NODE_UPDATE_LOCK_EXPIRED",
+        "This update ran longer than one update may hold this node, so it stopped before changing anything. The node was not changed.",
+        "Run `tinycloud node update` again.",
+      );
+    }
     await stopLocalNodeService({ paths, deps: serviceDeps });
+    const lockLeftMs = (): number => held.lockedUntil - Date.now();
 
     // 6. Keep the current executable as the backup, move the new one into place, and start it.
     const hadInstalled = existsSync(installed);
@@ -328,10 +365,11 @@ async function updateNode(
       await rename(staged, installed);
       swapped = true;
       const started = await bringUp(installed, runsInstalled);
-      const ready = await waitHealthy(started, pinned, readyTimeoutMs);
+      const ready = await waitHealthy(started, pinned, Math.max(0, Math.min(readyTimeoutMs, lockLeftMs())));
       recordRunning(installed, ready);
       // A node that ran another executable keeps that one; the managed copy it replaced is not a release to go back to.
-      if (!runsInstalled && backedUp) await rm(previous, { force: true });
+      // The update has succeeded by now, so a copy that cannot be removed is left in place.
+      if (!runsInstalled && backedUp) await rm(previous, { force: true }).catch(() => undefined);
       return {
         action: "updated",
         updated: true,
@@ -354,15 +392,17 @@ async function updateNode(
           await rm(installed, { force: true });
         }
         const restarted = await bringUp(state.binaryPath, runsInstalled);
-        // The previous release started before, so give it the full default time even after a short --timeout.
-        await waitHealthy(restarted, null, Math.max(readyTimeoutMs, DEFAULT_READY_TIMEOUT_MS));
-        // Keep what the service manager and other commands wrote meanwhile; only the executable and release go back.
-        const latest = readLocalNodeState(paths.stateFile) ?? state;
+        // The previous release started before, so give it the full default time even after a short --timeout; a longer
+        // --timeout is kept only while the lock is still ours.
+        const back = await waitHealthy(restarted, null, Math.max(Math.min(readyTimeoutMs, lockLeftMs()), DEFAULT_READY_TIMEOUT_MS));
+        // Keep what the service manager and other commands wrote meanwhile; only the executable and release go back,
+        // the release as the restarted node reports it.
+        const { nodeVersion: _swappedVersion, ...latest } = readLocalNodeState(paths.stateFile) ?? state;
         writeLocalNodeState(paths.stateFile, {
           ...latest,
           binaryPath: state.binaryPath,
           nodeDid: expectedDid,
-          ...(state.nodeVersion ? { nodeVersion: state.nodeVersion } : {}),
+          ...(back.version ? { nodeVersion: back.version } : {}),
           updatedAt: new Date().toISOString(),
         });
       } catch (rollbackFailure) {

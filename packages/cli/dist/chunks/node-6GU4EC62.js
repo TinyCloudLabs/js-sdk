@@ -1,6 +1,8 @@
 import {
+  HOLDER_MARGIN_MS,
+  LOCK_MAX_AGE_MS,
   acquireInstallLock
-} from "./chunk-YIYWZUIU.js";
+} from "./chunk-EO4XBN2Y.js";
 import {
   NODE_BINARY_NAME,
   NODE_SERVICE_DEFAULT_PORT,
@@ -31,7 +33,7 @@ import {
   writeLocalNodeState,
   writeNodeConfig,
   writePrivateFileAtomic
-} from "./chunk-CIO2UUMW.js";
+} from "./chunk-I4WBR73U.js";
 import {
   assertAbsoluteCleanPath,
   assertCleanValue,
@@ -388,6 +390,7 @@ async function runNodeUpdate(options = {}, deps = {}) {
       ExitCode.ERROR
     );
   }
+  const lockRequestedAt = Date.now();
   const lock = (deps.acquireLockImpl ?? acquireInstallLock)(paths.binDir);
   if (!lock) {
     throw new CLIError(
@@ -397,12 +400,21 @@ async function runNodeUpdate(options = {}, deps = {}) {
     );
   }
   try {
-    return await updateNode(readLocalNodeState(paths.stateFile), paths, target, options, deps);
+    const state = readLocalNodeState(paths.stateFile);
+    if (!state) {
+      throw new CLIError(
+        "LOCAL_NODE_NOT_CONFIGURED",
+        "There is no local node to update on this machine. Run `tinycloud setup` to install one.",
+        ExitCode.NOT_FOUND
+      );
+    }
+    const held = { lock, lockedUntil: lockRequestedAt + LOCK_MAX_AGE_MS - HOLDER_MARGIN_MS };
+    return await updateNode(state, paths, target, options, deps, held);
   } finally {
     lock.release();
   }
 }
-async function updateNode(state, paths, target, options, deps) {
+async function updateNode(state, paths, target, options, deps, held) {
   const serviceDeps = deps.serviceDeps ?? {};
   const release = deps.release ?? loadNodeRelease();
   const pinned = release.recommended;
@@ -413,6 +425,7 @@ async function updateNode(state, paths, target, options, deps) {
   const waitReady = deps.waitReadyImpl ?? waitForNodeReady;
   const readyTimeoutMs = options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
   const runsInstalled = canonicalPath(state.binaryPath) === canonicalPath(installed);
+  const runsPinned = matchesPin(await sha256File(state.binaryPath), artifact);
   const expectedDid = state.nodeDid;
   if (!expectedDid) {
     throw notChanged(
@@ -430,7 +443,21 @@ async function updateNode(state, paths, target, options, deps) {
     );
   }
   const liveVersion = before.healthy ? releaseVersionOf(before.version) : null;
+  if (before.healthy && !liveVersion) {
+    throw notChanged(
+      "NODE_UPDATE_VERSION_UNKNOWN",
+      `The node at ${state.url} reports ${before.version ? `version "${before.version}", which names no release` : "no release version"}, so the update cannot check which release it runs. The node was not changed.`,
+      "Run `tinycloud node status` to see which node answers there."
+    );
+  }
   const previousVersion = liveVersion ?? releaseVersionOf(state.nodeVersion);
+  if (!previousVersion && !runsPinned) {
+    throw notChanged(
+      "NODE_UPDATE_VERSION_UNKNOWN",
+      "This machine has no release on record for the local node, so the update cannot check which release it runs. The node was not changed.",
+      "Run `tinycloud node start` to record it, then `tinycloud node update` again."
+    );
+  }
   if (previousVersion && compareNodeVersions(previousVersion, pinned) > 0) {
     throw new CLIError(
       "NODE_NEWER_THAN_PIN",
@@ -470,7 +497,7 @@ async function updateNode(state, paths, target, options, deps) {
       updatedAt: (/* @__PURE__ */ new Date()).toISOString()
     });
   };
-  if (matchesPin(await sha256File(state.binaryPath), artifact)) {
+  if (runsPinned) {
     if (before.healthy && liveVersion === pinned) {
       return {
         action: "up-to-date",
@@ -523,7 +550,15 @@ async function updateNode(state, paths, target, options, deps) {
         ExitCode.ERROR
       );
     }
+    if (!held.lock.valid()) {
+      throw notChanged(
+        "NODE_UPDATE_LOCK_EXPIRED",
+        "This update ran longer than one update may hold this node, so it stopped before changing anything. The node was not changed.",
+        "Run `tinycloud node update` again."
+      );
+    }
     await stopLocalNodeService({ paths, deps: serviceDeps });
+    const lockLeftMs = () => held.lockedUntil - Date.now();
     const hadInstalled = existsSync2(installed);
     let backedUp = false;
     let swapped = false;
@@ -537,9 +572,9 @@ async function updateNode(state, paths, target, options, deps) {
       await rename(staged, installed);
       swapped = true;
       const started = await bringUp(installed, runsInstalled);
-      const ready = await waitHealthy(started, pinned, readyTimeoutMs);
+      const ready = await waitHealthy(started, pinned, Math.max(0, Math.min(readyTimeoutMs, lockLeftMs())));
       recordRunning(installed, ready);
-      if (!runsInstalled && backedUp) await rm(previous, { force: true });
+      if (!runsInstalled && backedUp) await rm(previous, { force: true }).catch(() => void 0);
       return {
         action: "updated",
         updated: true,
@@ -562,13 +597,13 @@ async function updateNode(state, paths, target, options, deps) {
           await rm(installed, { force: true });
         }
         const restarted = await bringUp(state.binaryPath, runsInstalled);
-        await waitHealthy(restarted, null, Math.max(readyTimeoutMs, DEFAULT_READY_TIMEOUT_MS));
-        const latest = readLocalNodeState(paths.stateFile) ?? state;
+        const back = await waitHealthy(restarted, null, Math.max(Math.min(readyTimeoutMs, lockLeftMs()), DEFAULT_READY_TIMEOUT_MS));
+        const { nodeVersion: _swappedVersion, ...latest } = readLocalNodeState(paths.stateFile) ?? state;
         writeLocalNodeState(paths.stateFile, {
           ...latest,
           binaryPath: state.binaryPath,
           nodeDid: expectedDid,
-          ...state.nodeVersion ? { nodeVersion: state.nodeVersion } : {},
+          ...back.version ? { nodeVersion: back.version } : {},
           updatedAt: (/* @__PURE__ */ new Date()).toISOString()
         });
       } catch (rollbackFailure) {
@@ -699,8 +734,9 @@ function registerNodeCommand(program) {
       }
       const url = `http://127.0.0.1:${port}`;
       if (prevState && (portChanged || binChanged)) {
+        const { nodeVersion: _previousRelease, ...kept } = prevState;
         writeLocalNodeState(paths.stateFile, {
-          ...prevState,
+          ...binChanged ? kept : prevState,
           port,
           url,
           ...binaryPath ? { binaryPath } : {},
@@ -714,8 +750,9 @@ function registerNodeCommand(program) {
       });
       const latest = readLocalNodeState(paths.stateFile);
       if (latest) {
+        const { nodeVersion: _recordedRelease, ...kept } = latest;
         writeLocalNodeState(paths.stateFile, {
-          ...latest,
+          ...kept,
           port,
           url,
           ...binaryPath ? { binaryPath } : {},
@@ -994,4 +1031,4 @@ export {
   parsePositiveInt,
   registerNodeCommand
 };
-//# sourceMappingURL=node-HEBFYLXT.js.map
+//# sourceMappingURL=node-6GU4EC62.js.map

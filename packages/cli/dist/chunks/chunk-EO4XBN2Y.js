@@ -271,6 +271,8 @@ export {
   processAlive,
   installedVersions,
   baseInstall,
+  LOCK_MAX_AGE_MS,
+  HOLDER_MARGIN_MS,
   acquireInstallLock
 };
-//# sourceMappingURL=chunk-YIYWZUIU.js.map
+//# sourceMappingURL=chunk-EO4XBN2Y.js.map

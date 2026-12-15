@@ -399,7 +399,8 @@ The download is checked against the SHA-256 values pinned in the CLI before the 
 - The pinned release already installed: the node is started if it was stopped, or restarted if it still ran an older release; JSON `action` is `up-to-date`, `started`, `restarted` or `updated`.
 - A node on a newer release than the pin is left as it is (`NODE_NEWER_THAN_PIN`); `tinycloud upgrade` gets a CLI that pins it.
 - The node ID recorded at setup is the one checked (`NODE_UPDATE_IDENTITY_UNKNOWN` asks for `tinycloud node start` to record it).
-- One update runs at a time per node (`NODE_UPDATE_IN_PROGRESS`).
+- The release the node runs is the one checked: a running node's reported version, or for a stopped node the release recorded when it last ran. `tinycloud setup`, `node service install` and `node start --node-bin` record a release only from the running node (`NODE_UPDATE_VERSION_UNKNOWN` asks for `tinycloud node start` to record it).
+- One update runs at a time per node (`NODE_UPDATE_IN_PROGRESS`); an update that runs past its turn stops before changing the node (`NODE_UPDATE_LOCK_EXPIRED`).
 
 ## Shell Completions
 

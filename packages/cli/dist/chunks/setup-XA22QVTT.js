@@ -18,7 +18,7 @@ import {
   waitForNodeReady,
   writeLocalNodeState,
   writeNodeConfig
-} from "./chunk-CIO2UUMW.js";
+} from "./chunk-I4WBR73U.js";
 import "./chunk-LUWLI6RU.js";
 import "./chunk-HZQOPFYJ.js";
 import "./chunk-QM6N4F2M.js";
@@ -155,7 +155,8 @@ async function runSetupWorkflow(options, globalOpts, deps = {}) {
     configFile: paths.configFile,
     envFile: paths.envFile,
     ...nodeDid ? { nodeDid } : prevState?.nodeDid ? { nodeDid: prevState.nodeDid } : {},
-    ...nodeVersion ? { nodeVersion } : prevState?.nodeVersion ? { nodeVersion: prevState.nodeVersion } : {},
+    // The release is recorded only as the node started here reports it; `--no-start` records none.
+    ...nodeVersion ? { nodeVersion } : {},
     serviceManager: serviceResult.serviceManager,
     serviceUnit: serviceResult.serviceUnit,
     serviceFile: serviceResult.serviceFile,
@@ -334,4 +335,4 @@ export {
   registerSetupCommand,
   runSetupWorkflow
 };
-//# sourceMappingURL=setup-KJ2W5VXD.js.map
+//# sourceMappingURL=setup-XA22QVTT.js.map

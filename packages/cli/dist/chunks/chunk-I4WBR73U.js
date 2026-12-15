@@ -1236,7 +1236,8 @@ async function installLocalNodeService(options) {
     configFile: paths.configFile,
     envFile: paths.envFile,
     ...prevState?.nodeDid ? { nodeDid: prevState.nodeDid } : {},
-    ...prevState?.nodeVersion ? { nodeVersion: prevState.nodeVersion } : {},
+    // No `nodeVersion`: the service may now run another executable. The release is recorded again from the node's
+    // own report once it runs (`tinycloud node start`, `tinycloud setup`, `tinycloud node update`).
     serviceManager: detected.manager,
     serviceUnit,
     serviceFile,
@@ -2596,4 +2597,4 @@ export {
   getRemoteAccessStatus,
   fetchNodeBinary
 };
-//# sourceMappingURL=chunk-CIO2UUMW.js.map
+//# sourceMappingURL=chunk-I4WBR73U.js.map

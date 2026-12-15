@@ -182,8 +182,10 @@ export function registerNodeCommand(program: Command): void {
         }
         const url = `http://127.0.0.1:${port}`;
         if (prevState && (portChanged || binChanged)) {
+          // Another executable runs no release on record until the node reports one below.
+          const { nodeVersion: _previousRelease, ...kept } = prevState;
           writeLocalNodeState(paths.stateFile, {
-            ...prevState,
+            ...(binChanged ? kept : prevState),
             port,
             url,
             ...(binaryPath ? { binaryPath } : {}),
@@ -203,8 +205,10 @@ export function registerNodeCommand(program: Command): void {
 
         const latest = readLocalNodeState(paths.stateFile);
         if (latest) {
+          // The release on record is the one the running node reports, or none.
+          const { nodeVersion: _recordedRelease, ...kept } = latest;
           writeLocalNodeState(paths.stateFile, {
-            ...latest,
+            ...kept,
             port,
             url,
             ...(binaryPath ? { binaryPath } : {}),

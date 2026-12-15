@@ -8,6 +8,7 @@ import {
   readLocalNodeState,
   readNodeSecretEnvForSpawn,
   resolveLocalNodePaths,
+  writeLocalNodeState,
   writeNodeConfig,
 } from "./local-node.js";
 import {
@@ -384,5 +385,29 @@ describe("node-service supervisor", () => {
     });
     expect(status.serviceNotice).toContain("sudo loginctl enable-linger $USER");
     expect(status.serviceNotice).not.toContain("rm -rf");
+  });
+
+  // TC-4709: `tinycloud node service install` (with or without --node-bin) may point the service at another
+  // executable without asking the node, so the release on record is dropped until the node reports one again.
+  test("installing the service drops the release on record and keeps the node ID", async () => {
+    const home = makeTempHome();
+    const paths = resolveLocalNodePaths({ homeDir: home });
+    ensureLocalNodeDirs(paths);
+    ensureNodeSecretEnv(paths.envFile, { stopAt: paths.root });
+    writeNodeConfig(paths.configFile, { port: 8081, dataDir: paths.dataDir, stopAt: paths.root });
+    const recorded = {
+      version: 1 as const, host: "127.0.0.1", port: 8081, url: "http://127.0.0.1:8081", dataDir: paths.dataDir,
+      configFile: paths.configFile, envFile: paths.envFile, nodeDid: "did:key:z6MkNodeKeyStaysTheSame", nodeVersion: "1.26.43",
+      serviceManager: "launchd-user" as const, updatedAt: "2026-12-01T00:00:00.000Z",
+    };
+    const deps = { platform: "darwin" as const, homeDir: home, uid: 501, run: () => ({ status: 0, stdout: "", stderr: "" }) };
+    for (const binaryPath of [join(home, "custom", "tinycloud-node"), "/usr/local/bin/tinycloud-node"]) {
+      writeLocalNodeState(paths.stateFile, { ...recorded, binaryPath: "/usr/local/bin/tinycloud-node" });
+      await installLocalNodeService({ paths, binaryPath, port: 8081, start: false, deps });
+      const state = readLocalNodeState(paths.stateFile);
+      expect(state?.binaryPath).toBe(binaryPath);
+      expect(state?.nodeDid).toBe("did:key:z6MkNodeKeyStaysTheSame");
+      expect(state).not.toHaveProperty("nodeVersion");
+    }
   });
 });

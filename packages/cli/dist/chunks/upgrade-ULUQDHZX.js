@@ -13,7 +13,7 @@ import {
   removePointer,
   writeFileAtomic,
   writePointer
-} from "./chunk-YIYWZUIU.js";
+} from "./chunk-EO4XBN2Y.js";
 import {
   ExitCode,
   outputJson,
@@ -970,4 +970,4 @@ export {
   registerUpgradeCommand,
   resultLines
 };
-//# sourceMappingURL=upgrade-AKAQPUUB.js.map
+//# sourceMappingURL=upgrade-ULUQDHZX.js.map
