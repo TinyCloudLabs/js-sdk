@@ -5,7 +5,8 @@ import { createInterface } from "node:readline";
 import { DEFAULT_OPENKEY_HOST, DEFAULT_OPENKEY_DEVICE_API_HOST, ExitCode } from "../config/constants.js";
 import { CLIError } from "../output/errors.js";
 import { assertNoCaveatLimits } from "../lib/caveat-refusal.js";
-import { acquireApprovalRequest } from "./approval-request.js";
+import { acquireApprovalRequest, grantLifetimeSeconds } from "./approval-request.js";
+import { approvalRequestPermission, hasEntryLifetime } from "./scoped-login.js";
 import type { ApprovalWait } from "./approval-wait.js";
 import { ProfileManager } from "../config/profiles.js";
 import { dropPendingDelegationFor, pendingDelegationFor, savePendingDelegation } from "./pending-code.js";
@@ -125,7 +126,8 @@ export function buildAuthUrl(did: string, options: AuthFlowOptions & { callback?
     params.set(
       "permissions",
       Buffer.from(JSON.stringify({
-        permissions: options.permissions,
+        // As the signed approval request sends them: a manifest entry's `description` and own `expiry` stay out.
+        permissions: options.permissions.map(approvalRequestPermission),
         ...(reason ? { reason } : {}),
       })).toString("base64url"),
     );
@@ -133,13 +135,18 @@ export function buildAuthUrl(did: string, options: AuthFlowOptions & { callback?
   if (reason) {
     params.set("reason", reason);
   }
-  if (options.expiry !== undefined) {
-    params.set("expiry", String(options.expiry));
+  // A manifest entry's own `expiry` shortens the link's one lifetime, as it does the signed request's
+  // (`grantLifetimeSeconds`, which refuses an entry under 1 minute before any link exists).
+  const entryBound = hasEntryLifetime(options.permissions ?? []);
+  const expiry = entryBound ? `${grantLifetimeSeconds(options.expiry, options.permissions!)}s` : options.expiry;
+  if (expiry !== undefined) {
+    params.set("expiry", String(expiry));
   }
   // OpenKey reads exactly the string "true". Without it the plain link is shorter-only: the user can pick no longer
   // than the `expiry` above (or the 7-day default when there is none). With it the picker is uncapped, and the CLI
-  // holds the signed result to its own bound (see `expiryChangeable` in SignedSessionExpectations).
-  if (options.expiryChangeable === true) {
+  // holds the signed result to its own bound (see `expiryChangeable` in SignedSessionExpectations). A link whose
+  // lifetime a manifest entry bounds never opts in.
+  if (options.expiryChangeable === true && !entryBound) {
     params.set("expiryChangeable", "true");
   }
   // Announce the negotiated authorization protocol so OpenKey can pick the

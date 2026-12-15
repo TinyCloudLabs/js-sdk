@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { profilePath, withTinyCloudStateRoot } from "@tinycloud/operations/state";
-import { DEFAULT_HOST } from "../config/constants.js";
+import { CLI_DEFAULT_SESSION_EXPIRY_MS, DEFAULT_HOST } from "../config/constants.js";
 
 const testHome = await mkdtemp(join(tmpdir(), "tc858-auth-mocks-"));
 afterAll(async () => { await rm(testHome, { recursive: true, force: true }); });
@@ -395,9 +395,13 @@ let ensureAuthenticatedError: Error | null = null;
 let storedImportRequest: Record<string, unknown> | null = null;
 let bootstrapDelegatedSessionError: Error | null = null;
 
+/** Every local-key `grantRuntimePermissions` call: what it asked for and the lifetime it passed. */
+const runtimeGrants: Array<{ permissions: unknown[]; expiry: unknown }> = [];
+
 const importedNode = {
   hasRuntimePermissions: () => authNodeHasRuntimePermissions,
-  grantRuntimePermissions: async () => {
+  grantRuntimePermissions: async (permissions: unknown[], options?: { expiry?: unknown }) => {
+    runtimeGrants.push({ permissions, expiry: options?.expiry });
     await onGrantRuntimePermissions?.();
     return authNodeGrantDelegations;
   },
@@ -2023,6 +2027,38 @@ describe("CLI auth request command", () => {
         expiry: "2099-01-01T00:00:00.000Z",
       }),
     ]);
+  });
+  // TC-4664: a local key signs a manifest grant itself; an entry's own expiry shortens it as it does an OpenKey approval.
+  test("a local-key request --grant --manifest signs no longer than its shortest entry expiry", async () => {
+    const localGrant = async (entryExpiryMs: number | undefined, ...args: string[]) => {
+      resetState();
+      runtimeGrants.length = 0;
+      profiles.set("default", makeProfile({
+        did: "did:pkh:eip155:1:0xLocalOwner", sessionDid: "did:key:old-local-session", authMethod: "local",
+        posture: "local-owner-key", privateKey: "0xowner-private", address: "0xLocalOwner", spaceId: "space-local-old",
+      }));
+      sessions.set("default", { authMethod: "local", address: "0xLocalOwner", chainId: 1, spaceId: "space-local-old" });
+      authNodeHasRuntimePermissions = false;
+      authNodeGrantDelegations = [{ cid: "bafy-runtime-grant", expiry: new Date("2099-01-01T00:00:00.000Z") }];
+      authNodeRestorableSession = undefined;
+      manifestPermissions = [{
+        service: "tinycloud.kv", space: "default", path: "xyz.example.notes/notes/", actions: ["tinycloud.kv/get"],
+        ...(entryExpiryMs === undefined ? {} : { expiryMs: entryExpiryMs }),
+      }];
+      await runAuthCommand(["auth", "request", "--grant", "--manifest", "./manifest.json", ...args]);
+      expect(recorded.errors).toEqual([]);
+      expect(runtimeGrants).toHaveLength(1);
+      return runtimeGrants[0]!.expiry;
+    };
+    expect(await localGrant(3_600_000)).toBe(3_600_000);
+    expect(await localGrant(86_400_000, "--expiry", "100d")).toBe(86_400_000);
+    expect(await localGrant(30 * 86_400_000, "--expiry", "2h")).toBe(2 * 3_600_000);
+    // Without an entry expiry the lifetime is passed on as before.
+    expect(await localGrant(undefined)).toBe(CLI_DEFAULT_SESSION_EXPIRY_MS);
+    expect(await localGrant(undefined, "--expiry", "2h")).toBe("2h");
+    // A local-key grant reads --expiry as the SDK does: seconds stay accepted, with or without an entry expiry.
+    expect(await localGrant(undefined, "--expiry", "75s")).toBe("75s");
+    expect(await localGrant(3_600_000, "--expiry", "75s")).toBe(75_000);
   });
   test("key-only auth request grants through an owner OpenKey approval link", async () => {
     const key = { kty: "OKP", crv: "Ed25519", x: "fresh-key", d: "private-key" };

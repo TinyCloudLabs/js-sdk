@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeEach, expect, spyOn, test, type Mock } from "bun:test";
 import { chmodSync, mkdtempSync } from "node:fs";
 import { rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
 import { NodeWasmBindings, PrivateKeySigner } from "@tinycloud/node-sdk";
@@ -13,7 +14,7 @@ import { openLinkRecord, parseApprovalRequest, parseLink, signerFromJwk, type Ed
 // `--timeout` makes the command stop with APPROVAL_PENDING as soon as the request exists, so nobody has to approve anything.
 const environmentKeys = ["HOME", "TC_HOME", "COURIER_HOME", "TC_LINKS_API_ORIGIN", "TC_OPENKEY_HOST", "TC_OPENKEY_API_HOST"] as const;
 const original = Object.fromEntries(environmentKeys.map((name) => [name, process.env[name]]));
-const home = mkdtempSync("/var/tmp/TC4664-manifest-fields-test-");
+const home = mkdtempSync(join(tmpdir(), "TC4664-manifest-fields-test-"));
 chmodSync(home, 0o700);
 const LINKS_API = "https://links.example.test";
 const OPENKEY = "https://openkey.example.test";
@@ -77,13 +78,18 @@ async function ownerProfile(): Promise<string> {
 
 /** Run `tc --profile <profile> auth request --grant --manifest <manifest> <args> --no-popup --timeout 5m`; it ends pending. */
 async function requestGrant(profile: string, manifest: Record<string, unknown>, ...args: string[]): Promise<void> {
+  expect(await requestGrantExit(profile, manifest, ...args), stderr).toBe(8);
+}
+
+/** Run the same command and return the code it ends with. */
+async function requestGrantExit(profile: string, manifest: Record<string, unknown>, ...args: string[]): Promise<number | undefined> {
   const program = new Command().option("-p, --profile <name>").option("--host <url>");
   registerAuthCommand(program);
   const failure = await program.parseAsync(["node", "tc", "--profile", profile, "--host", NODE, "auth", "request", "--grant",
     "--manifest", manifestSource(manifest), ...args, "--no-popup", "--timeout", "5m"], { from: "node" })
     .then(() => undefined, (error: unknown) => error);
   expect(failure, stderr).toBeInstanceOf(Exited);
-  expect((failure as Exited).code, stderr).toBe(8);
+  return (failure as Exited).code;
 }
 
 /**
@@ -180,6 +186,26 @@ for (const kind of ["app_id", "id"] as const) {
     await requestGrant(longPermission, { ...identity, space: "default",
       permissions: [{ service: "tinycloud.kv", path: "notes/", actions: ["get"], expiry: "30d" }] }, "--expiry", "1d");
     expect((await signedRequest(longPermission)).grantLifetimeSeconds).toBe(86_400);
+  });
+
+  test(`${kind} manifest: --renew is measured against the lifetime an entry's expiry sets`, async () => {
+    const profile = await ownerProfile();
+    await requestGrant(profile, { ...identity, space: "default",
+      permissions: [{ service: "tinycloud.kv", path: "notes/", actions: ["get"], expiry: "1h" }] }, "--renew", "2d");
+    const request = await signedRequest(profile);
+    expect(request.grantLifetimeSeconds).toBe(3600);
+    expect(request.renewal).toEqual({ version: 1, leaseLifetimeSeconds: 2 * 86_400 });
+  });
+
+  test(`${kind} manifest: an entry under 1 minute is refused before any approval link exists`, async () => {
+    const profile = await ownerProfile();
+    const code = await requestGrantExit(profile, { ...identity, space: "default",
+      permissions: [{ service: "tinycloud.kv", path: "notes/", actions: ["get"] }],
+      secrets: { ...secrets, OPENAI_API_KEY: { ...secrets.OPENAI_API_KEY, expiry: "30s" } } });
+    expect(code, stderr).toBe(2);
+    expect(stderr).toContain("at least 1 minute");
+    expect(posted).toHaveLength(0);
+    expect(await readJson(join(profilePath(profile), "approval-pending.json"))).toBeNull();
   });
 }
 

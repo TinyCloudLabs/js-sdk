@@ -21,7 +21,7 @@ import type { AuthFlowOptions, DelegationData } from "./browser-auth.js";
 import { dropCommittedDelegation } from "./pending-code.js";
 import { carryRefusedDelegation, isPermanentRefusal, markMaybeGranted } from "./refusal.js";
 import { decryptRelayResult, relayPublicJwkOf } from "./device-auth.js";
-import { canonicalJson, parseRequestedExpiry, requestLifetimeMs, sameLoginSpace, verifyScopedLogin } from "./scoped-login.js";
+import { approvalRequestPermission, canonicalJson, parseRequestedExpiry, requestLifetimeMs, sameLoginSpace, verifyScopedLogin } from "./scoped-login.js";
 import { APPROVAL_POLL_INTERVAL_MS, approvalLimitMs, approvalPendingError, approvalRequestTimeoutMs, firstCheckTimeoutMs, type ApprovalWait } from "./approval-wait.js";
 import { verifyInvitationGrant, type VerifiedInvitationGrant } from "./invitation-key-grant.js";
 import { safeRerunPhrase } from "./next-line.js";
@@ -212,11 +212,6 @@ function configuredOrigin(value: string, label: string): string {
   }
   return url.origin;
 }
-/** One requested permission in the shape the signed approval request carries. */
-function approvalRequestPermission({ service, space, path, actions, caveats }: PermissionEntry) {
-  return { service, space, path, actions, ...(caveats === undefined ? {} : { caveats }) };
-}
-
 /** The signed request's lifetime: `expiry` (7 days when omitted), shortened by any entry's own expiry (`requestLifetimeMs`). */
 export function grantLifetimeSeconds(expiry: AuthFlowOptions["expiry"], permissions: readonly PermissionEntry[] = []): number {
   const durationMs = typeof expiry === "string" && /^\d+s$/.test(expiry)

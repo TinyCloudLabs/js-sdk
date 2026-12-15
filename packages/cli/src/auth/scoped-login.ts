@@ -64,16 +64,51 @@ export function parseRequestedExpiry(value: string | number): RequestedExpiry {
  * asks for with its own `expiry`. One approval signs one lifetime for all its entries, so the shortest one sets it.
  */
 export function requestLifetimeMs(askedMs: number, permissions: readonly PermissionEntry[]): number {
-  const entryLimits = permissions.flatMap((permission) => {
-    const expiryMs = (permission as { expiryMs?: unknown }).expiryMs;
-    return typeof expiryMs === "number" && Number.isFinite(expiryMs) ? [expiryMs] : [];
-  });
-  if (entryLimits.length === 0) return askedMs;
+  const shortest = assertEntryLifetimes(permissions);
+  return shortest === undefined ? askedMs : Math.min(askedMs, shortest);
+}
+
+/** The shortest lifetime OpenKey signs, and so the shortest a manifest entry's own `expiry` may ask for. */
+export const MIN_ENTRY_LIFETIME_MS = 60_000;
+
+/** A manifest entry's own lifetime (`expiryMs`, set from its `expiry`), when it names one. */
+export function entryLifetimeMs(permission: PermissionEntry): number | undefined {
+  const expiryMs = (permission as { expiryMs?: unknown }).expiryMs;
+  return typeof expiryMs === "number" && Number.isFinite(expiryMs) ? expiryMs : undefined;
+}
+
+/** Whether any entry names its own lifetime: then the approval is no longer than that, and gets no default renewal. */
+export function hasEntryLifetime(permissions: readonly PermissionEntry[]): boolean {
+  return permissions.some((permission) => entryLifetimeMs(permission) !== undefined);
+}
+
+/**
+ * The shortest lifetime any entry names (undefined when none does). Refuses an entry under 1 minute, so a manifest is
+ * checked whole before any approval link exists.
+ */
+export function assertEntryLifetimes(permissions: readonly PermissionEntry[]): number | undefined {
+  const entryLimits = permissions.flatMap((permission) => entryLifetimeMs(permission) ?? []);
+  if (entryLimits.length === 0) return undefined;
   const shortest = Math.min(...entryLimits);
-  if (shortest < 60_000) {
+  if (shortest < MIN_ENTRY_LIFETIME_MS) {
     throw new CLIError("INVALID_EXPIRY", "A manifest entry's expiry must be at least 1 minute.", ExitCode.USAGE_ERROR);
   }
-  return Math.min(askedMs, shortest);
+  return shortest;
+}
+
+/** An entry's own lifetime, carried onto an entry rebuilt from it (`{}` when it names none). */
+export function entryLifetimeOf(permission: PermissionEntry): { expiryMs?: number } {
+  const expiryMs = entryLifetimeMs(permission);
+  return expiryMs === undefined ? {} : { expiryMs };
+}
+
+/**
+ * One requested permission in the shape OpenKey is sent (the signed approval request and the paste link): what the owner
+ * approves and nothing more. Local hints stay out (`skipPrefix`; its paths are final), and so do a manifest entry's
+ * `description` and own `expiry` (`expiryMs`), which shortens the request's one lifetime instead (`requestLifetimeMs`).
+ */
+export function approvalRequestPermission({ service, space, path, actions, caveats }: PermissionEntry) {
+  return { service, space, path, actions, ...(caveats === undefined ? {} : { caveats }) };
 }
 
 /**

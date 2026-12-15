@@ -146,6 +146,24 @@ test("a key-only auth request can retain a named space for an OpenKey grant", as
   });
 });
 
+// TC-4664: the default-network decrypt entries are rebuilt for OpenKey; the entry's own expiry stays on them, so it
+// still bounds the one approval lifetime.
+test("a default decrypt entry keeps its own expiry when it is rebuilt", async () => {
+  const decrypt = (path: string) => ({
+    service: "tinycloud.encryption", space: "default", path, actions: ["tinycloud.encryption/decrypt"], expiryMs: 3_600_000,
+  });
+  for (const device of [false, true]) {
+    const [shareDecrypt, defaultDecrypt] = await resolvePermissionSpaces([decrypt("share/"), decrypt("")], "default",
+      { ownerDid: OWNER_DID, device });
+    expect(shareDecrypt).toMatchObject({ space: "encryption", expiryMs: 3_600_000 });
+    expect(shareDecrypt!.path).toEndWith("/share/");
+    expect(defaultDecrypt).toMatchObject({ expiryMs: 3_600_000 });
+  }
+  const { expiryMs: _entryExpiry, ...withoutExpiry } = decrypt("");
+  const [unbounded] = await resolvePermissionSpaces([withoutExpiry], "default", { ownerDid: OWNER_DID });
+  expect(unbounded).not.toHaveProperty("expiryMs");
+});
+
 test("uses the public SDK capability-subset semantics for exact missing permissions", () => {
   const missing = diffPermissions(
     [{ service: "tinycloud.kv", space: "secrets", path: "vault/secrets/KEY", actions: ["tinycloud.kv/get"] }],

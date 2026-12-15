@@ -11,7 +11,7 @@ import { createInterface } from "node:readline";
 import type { IncomingMessage } from "node:http";
 import { TinyCloudNode, grantAuthRequest, principalDidEquals, REPLICA_LOGOUT_PENDING_FILE, SECRET_KEY_GRANT_MAX_MS, signedCompactUcanExpiry, type AuthDelegationArtifact, type PermissionEntry, type PortableDelegation, type RuntimeDelegationActivator, type TinyCloudSession } from "@tinycloud/node-sdk";
 import type { ProfileReplicaApprovalEntry, ProfileReplicaDeferredToken, ProfileReplicaLogoutPending, ProfileReplicaPreflight, ProfileReplicaPurge } from "@tinycloud/sdk-services/kv/replication";
-import { composeManifestRequest, ownerFullAccess, type SignInResult } from "@tinycloud/sdk-core";
+import { composeManifestRequest, ownerFullAccess, parseExpiry, type SignInResult } from "@tinycloud/sdk-core";
 import { invokeOperation } from "../lib/operations.js";
 import { createProfileRegistryCacheStore, createProfileRegistrySequenceStore, namedProfilePath, profilePath } from "@tinycloud/operations/state";
 import { principalHashOf, readGateSnapshot, REPLICA_DENY_FLOOR_FILE } from "@tinycloud/replica/profile-gate";
@@ -92,6 +92,8 @@ import {
   storedSessionState,
   type StoredSessionState,
   defaultManifestLoginExpiry,
+  hasEntryLifetime,
+  requestLifetimeMs,
 } from "../auth/scoped-login.js";
 import { assertNoCaveatLimits } from "../lib/caveat-refusal.js";
 import { assertNoBotHistoryKey, isDecryptOnlyExactSecretKey, isExactSecretKeyPermission, isRawEncryptionPermission, isVerifiedRawEncryptionPermission } from "../lib/raw-encryption.js";
@@ -984,10 +986,17 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command)
         if (secrets && expiryOption !== undefined && parseRequestedExpiry(expiryOption).durationMs > SECRET_KEY_GRANT_MAX_MS) {
           throw new CLIError("INVALID_EXPIRY", `A grant of encryption or secrets permissions lasts at most ${SECRET_KEY_GRANT_MAX_MS / 86_400_000} days (7d); renew it with --renew instead.`, ExitCode.USAGE_ERROR);
         }
-        // Off unless named; a lease beside encryption or secrets is at most 30 days.
-        const renewalLeaseSeconds = renew === undefined
+        // Off unless named; a lease beside encryption or secrets is at most 30 days. Checked against each approval's
+        // own lifetime (`--expiry`, shortened by any entry's own expiry) for every space group, before any link exists.
+        const renewalChoice = renew === undefined ? undefined : renewalChoiceFor(renew, requested);
+        // Read as OpenKey reads it only where an OpenKey approval is sized: a local-key grant takes any --expiry it accepts.
+        const openKeyExpiryOption = () => expiryOption === undefined ? undefined : openKeyExpiryParam(parseRequestedExpiry(expiryOption));
+        const leaseFor = (permissions: PermissionEntry[]) => renewalChoice === undefined
           ? undefined
-          : renewalLeaseFor(renewalChoiceFor(renew, requested), grantLifetimeSeconds(expiryOption === undefined ? undefined : openKeyExpiryParam(parseRequestedExpiry(expiryOption))));
+          : renewalLeaseFor(renewalChoice, grantLifetimeSeconds(openKeyExpiryOption(), permissions));
+        if (renewalChoice !== undefined) {
+          for (const group of groupPermissionsBySpace(requested)) leaseFor(grantRequestPermissions(group, profile.spaceId ?? profile.spaceName));
+        }
         // Before any approval link is printed: the plain-words scope of the grant.
         if (preset !== undefined) process.stderr.write(`\n${appsAgentScopeNotice(preset.mode, preset.appIds)}\n\n`);
 
@@ -1042,26 +1051,35 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command)
           const grants: StagedOpenKeyGrant[] = [];
           const expiryCap = expiryOption === undefined ? undefined : parseRequestedExpiry(expiryOption);
           // An agent preset keeps the 7-day agent policy (a product ruling): its link does not opt in, so the user can
-          // shorten the proposed lifetime but not extend it. Custom --cap/--permission/--manifest grants opt in.
-          const grantLinkOptsIn = options.paste === true && preset === undefined;
-          const proof: PortableGrantProof = {
-            key,
-            sessionDid: profile.sessionDid ?? profile.did,
-            expectedOwner: pinnedOwner(profile),
-            expiry: expiryCap,
-            // Only a plain paste link for a custom grant opts in; the device and approval-request paths, and the agent
-            // preset, keep the --expiry ceiling.
-            ...(grantLinkOptsIn ? { expiryChangeable: true } : {}),
-          };
+          // shorten the proposed lifetime but not extend it. Custom --cap/--permission/--manifest grants opt in, unless
+          // a manifest entry's own expiry bounds the lifetime.
+          const grantLinkOptsIn = options.paste === true && preset === undefined && !hasEntryLifetime(requested);
           const declined: PermissionEntry[] = [];
           const grantRenewals = new Map<PortableDelegation, ReturnType<typeof approvalRenewalOf>>();
           const groups = groupPermissionsBySpace(requested);
+          // Every approval's request, lifetime and lease, settled before the first link is created: a refusal in a later
+          // group must not leave an earlier approval behind.
+          const approvals = groups.map((group) => {
+            const request = grantRequestPermissions(group, profile.spaceId ?? profile.spaceName);
+            const lifetime = hasEntryLifetime(request)
+              ? { durationMs: grantLifetimeSeconds(openKeyExpiryOption(), request) * 1000 }
+              : expiryCap;
+            const proof: PortableGrantProof = {
+              key,
+              sessionDid: profile.sessionDid ?? profile.did,
+              expectedOwner: pinnedOwner(profile),
+              expiry: lifetime,
+              // Only a plain paste link for a custom grant opts in; the device and approval-request paths, and the agent
+              // preset, keep the --expiry ceiling.
+              ...(grantLinkOptsIn ? { expiryChangeable: true } : {}),
+            };
+            return { request, lifetime, proof, renewalLeaseSeconds: leaseFor(request) };
+          });
           // OpenKey signs one space per approval; say so before the prompts stall a user at the second.
           const notices = approvalNotices(groups);
           if (notices) process.stderr.write(`${notices.intro}\n`);
-          for (const [index, group] of groups.entries()) {
+          for (const [index, { request, lifetime, proof, renewalLeaseSeconds }] of approvals.entries()) {
             if (notices) process.stderr.write(`${notices.prompts[index]}\n`);
-            const request = grantRequestPermissions(group, profile.spaceId ?? profile.spaceName);
             let bootstrapSessionData: Record<string, unknown> | undefined;
             const delegation = await refusing({ profileName: ctx.profile, key, storedKey: key }, async (seen) => {
               let delegationData: Record<string, unknown>;
@@ -1072,7 +1090,7 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command)
                   nodeOrigin: ctx.host,
                   shareOrigin: DEFAULT_SHARE_ORIGIN,
                   permissions: request,
-                  expiry: parseRequestedExpiry(expiryOption ?? "7d"),
+                  expiry: lifetime ?? parseRequestedExpiry("7d"),
                   expectedOwner: pinnedOwner(profile),
                   openkeyHost: resolveDeviceApiHost(profile),
                 });
@@ -1086,7 +1104,7 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command)
                   host: ctx.host,
                   permissions: request,
                   openkeyHost,
-                  expiry: expiryCap === undefined ? undefined : openKeyExpiryParam(expiryCap),
+                  expiry: lifetime === undefined ? undefined : openKeyExpiryParam(lifetime),
                   noPopup: options.popup === false,
                   paste: options.paste,
                   ...(deadlineMs === undefined ? {} : { approvalWait: { deadlineMs, step: index + 1, of: groups.length } }),
@@ -1152,7 +1170,7 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command)
         // anything already covered by the session or an existing grant.
         const delegations = await node.grantRuntimePermissions(
           requested,
-          { expiry: expiryOption ?? CLI_DEFAULT_SESSION_EXPIRY_MS },
+          { expiry: localGrantExpiry(expiryOption, requested) },
         );
         await persistCurrentLocalSession(ctx.profile, profile, node.restorableSession, node.replicaStamp);
         const delegationCids: string[] = [];
@@ -2091,6 +2109,17 @@ async function nodeFromOpenKeyApproval(ctx: CLIContext, session: VerifiedScopedS
   return node;
 }
 
+/**
+ * The lifetime a local-key grant asks the SDK for: `--expiry`, else the CLI session default, shortened by any manifest
+ * entry's own expiry as an OpenKey approval is (`requestLifetimeMs`).
+ */
+function localGrantExpiry(expiryOption: string | number | undefined, requested: readonly PermissionEntry[]): string | number {
+  const asked = expiryOption ?? CLI_DEFAULT_SESSION_EXPIRY_MS;
+  if (!hasEntryLifetime(requested)) return asked;
+  // Read as the grant itself reads it, so a local-key `--expiry` (`75s`) means the same with or without a manifest.
+  return requestLifetimeMs(typeof asked === "number" ? asked : parseExpiry(asked), requested);
+}
+
 export async function ensureDelegationAuthority(params: {
   ctx: { profile: string; host: string };
   profile: ProfileConfig;
@@ -2190,7 +2219,7 @@ export async function ensureDelegationAuthority(params: {
 
   const delegations = await params.node.grantRuntimePermissions(
     params.requested,
-    { expiry: params.expiryOption ?? CLI_DEFAULT_SESSION_EXPIRY_MS },
+    { expiry: localGrantExpiry(params.expiryOption, params.requested) },
   );
   if (params.persist === false) return delegations[0];
   for (const delegation of delegations) {
@@ -3127,7 +3156,9 @@ export async function refreshOpenKeySession(
   }
   // Only the plain paste link below carries the expiryChangeable opt-in. The prepared logins (replica, --keys) use a
   // prepared handoff and the non-paste login uses a signed approval request; both keep the --expiry ceiling.
-  const plainPasteLink = options.paste === true && replication.prefixes.length === 0 && options.keys === undefined;
+  // A manifest entry's own expiry bounds the sign-in's lifetime, so its paste link never lets the user pick a longer one.
+  const entryBound = permissions !== undefined && hasEntryLifetime(permissions);
+  const plainPasteLink = options.paste === true && replication.prefixes.length === 0 && options.keys === undefined && !entryBound;
   // A renewal lease is asked for only in the signed approval request: a paste link and the prepared hand-offs (--keys,
   // replication) cannot carry the owner's lease, so they ask for none, and a named --renew there is refused.
   const approvalRequestPath = options.paste !== true && replication.prefixes.length === 0 && options.keys === undefined;
@@ -3136,8 +3167,12 @@ export async function refreshOpenKeySession(
   }
   // Sign-ins OpenKey treats as sensitive (secrets, decrypt, ...) are never renewed by default; a named --renew beside them asks for its length, at most 30 days
   // (see `renewalChoiceFor`). Refused here, before OpenKey is asked.
+  // The lease is checked against the lifetime the request asks for: --expiry, shortened by any manifest entry's own
+  // expiry. An entry's own expiry is the longest that entry may last, so it gets no default lease; a named --renew
+  // still asks for one.
+  const loginRequest = permissions ?? ownerLoginPermissions(expectedOwner);
   const renewalLeaseSeconds = approvalRequestPath
-    ? renewalLeaseFor(renewalChoiceFor(options.renew, permissions ?? ownerLoginPermissions(expectedOwner), expectedOwner), grantLifetimeSeconds(openKeyExpiry))
+    ? renewalLeaseFor(renewalChoiceFor(options.renew ?? (entryBound ? false : undefined), loginRequest, expectedOwner), grantLifetimeSeconds(openKeyExpiry, loginRequest))
     : undefined;
   // A leased sign-in without encryption or secrets is standing access, so OpenKey starts its renewal box ticked
   // (TC-4600); beside them it stays a task, unticked, behind OpenKey's sensitive confirm.
@@ -3147,7 +3182,8 @@ export async function refreshOpenKeySession(
   if (permissions !== undefined && options.replaceSession !== true) {
     // An opted-in link lets the user pick the lifetime, so `--expiry` is not a lifetime this login will have. Do not
     // refuse before consent for "shortening" a live session on that guess: the commit re-checks with the signed expiry.
-    const estimatedExpiry = expiry === undefined || plainPasteLink ? undefined : new Date(Date.now() + expiry.durationMs).toISOString();
+    const estimatedExpiry = expiry === undefined || plainPasteLink ? undefined
+      : new Date(Date.now() + requestLifetimeMs(expiry.durationMs, permissions)).toISOString();
     assertSessionReplaceable(profileName, snapshot, expectedOwner, permissions, estimatedExpiry);
   }
   if (options.keys !== undefined && replication.prefixes.length === 0) {
@@ -3210,7 +3246,9 @@ export async function refreshOpenKeySession(
   let declined: PermissionEntry[] = [];
   let legacyNested: PermissionEntry[] = [];
   if (permissions) {
-    const verified = verifyScopedLogin(delegationData, key, sessionDid, permissions, { expectedOwner, expiry, ...(plainPasteLink ? { expiryChangeable: true } : {}) });
+    // Held to the lifetime asked for: --expiry, shortened by any manifest entry's own expiry.
+    const signedLifetime = entryBound ? { durationMs: grantLifetimeSeconds(openKeyExpiry, permissions) * 1000 } : expiry;
+    const verified = verifyScopedLogin(delegationData, key, sessionDid, permissions, { expectedOwner, expiry: signedLifetime, ...(plainPasteLink ? { expiryChangeable: true } : {}) });
     sanitizedSession = verified.session;
     legacyNested = verified.legacyNested;
     verifiedOwner = sanitizedSession.ownerDid as string;

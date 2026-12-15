@@ -609,7 +609,9 @@ export async function loginWithDeviceAuthorization(input: Omit<DeviceAuthorizati
   const permissions = scopedLoginPermissions(input.permissions);
   // Early refusal on the request; the commit re-checks the approved scope.
   if (input.replaceSession !== true) {
-    const estimatedExpiry = new Date(Date.now() + (input.expiry?.durationMs ?? DEVICE_DELEGATION_MAX_SECONDS * 1000)).toISOString();
+    // The lifetime the device request will ask for: a manifest entry's own expiry shortens it.
+    const estimatedExpiry = new Date(Date.now()
+      + requestLifetimeMs(input.expiry?.durationMs ?? DEVICE_DELEGATION_MAX_SECONDS * 1000, permissions)).toISOString();
     assertSessionReplaceable(input.profileName, snapshot, expectedOwner, permissions, estimatedExpiry);
   }
   const key = snapshot.key ?? generateKey().jwk;
