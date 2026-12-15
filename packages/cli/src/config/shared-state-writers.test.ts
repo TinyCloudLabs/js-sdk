@@ -67,6 +67,8 @@ async function sourceFiles(directory: string, prefix = ""): Promise<Array<{
     const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
     const path = `${directory}/${entry.name}`;
     if (entry.isDirectory()) {
+      // Test fixtures seed state inside a throwaway home; they are not CLI writers.
+      if (relative === "test-support") continue;
       files.push(...await sourceFiles(path, relative));
     } else if (entry.isFile() && entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts")) {
       files.push({ path, relative });
