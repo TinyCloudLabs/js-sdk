@@ -10,7 +10,7 @@ import { registerSetupCommand, runSetupWorkflow } from "./setup.js";
 
 const tempDirs: string[] = [];
 
-function makeTempBinDir(): string {
+function makeTempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "tc-setup-cmd-test-"));
   tempDirs.push(dir);
   return dir;
@@ -49,7 +49,7 @@ describe("tinycloud setup command", () => {
   });
 
   test("provisions config, 0600 secret, systemd unit, DID-pinned profile with zero secret leaks", async () => {
-    const binDir = makeTempBinDir();
+    const binDir = makeTempDir();
     const fakeBin = join(binDir, "tinycloud-node");
     writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n");
     chmodSync(fakeBin, 0o755);
@@ -151,8 +151,8 @@ describe("tinycloud setup command", () => {
   });
 
   test("--yes downloads the pinned node when none is installed, unless --no-download is given", async () => {
-    const testHome = makeTempBinDir();
-    const emptyBinDir = makeTempBinDir();
+    const testHome = makeTempDir();
+    const emptyBinDir = makeTempDir();
     const savedPath = process.env.PATH;
     const savedNodeBin = process.env.TINYCLOUD_NODE_BIN;
     process.env.PATH = emptyBinDir;
@@ -171,7 +171,7 @@ describe("tinycloud setup command", () => {
       const fetched: string[] = [];
       const fetchNodeImpl = (async ({ destination }: { destination: string }) => {
         fetched.push(destination);
-        mkdirSync(dirname(destination), { recursive: true });
+        mkdirSync(join(destination, ".."), { recursive: true });
         writeFileSync(destination, "#!/bin/sh\nexit 0\n");
         chmodSync(destination, 0o755);
         return destination;
