@@ -80,7 +80,29 @@ interface ApproveOptions {
   spaceId?: string;
   nodeDid?: string;
   expirationTime?: string | null;
+  domain?: string;
+  /** How long before now OpenKey made the request (it signs with the request's creation time). */
+  issuedAgoMs?: number;
+  notBefore?: string;
+  /** Caveats OpenKey adds to the host permission. */
+  caveats?: Record<string, unknown>[];
+  /** Change the signed text after it is written (and before it is signed). */
+  rewrite?: (siwe: string) => string;
   result?: Record<string, unknown>;
+}
+
+/** Add caveats to every ability in the message's ReCap resource. */
+function withCaveats(message: InstanceType<typeof SiweMessage>, caveats: Record<string, unknown>[]): void {
+  message.resources = (message.resources ?? []).map((resource) => {
+    if (!resource.startsWith("urn:recap:")) return resource;
+    const recap = JSON.parse(Buffer.from(resource.slice("urn:recap:".length), "base64url").toString()) as {
+      att: Record<string, Record<string, unknown[]>>;
+    };
+    for (const abilities of Object.values(recap.att)) {
+      for (const ability of Object.keys(abilities)) abilities[ability] = caveats;
+    }
+    return `urn:recap:${Buffer.from(JSON.stringify(recap)).toString("base64url")}`;
+  });
 }
 
 /** The JWS OpenKey checks on every result call: signed by `publicKey`, for this URL and exactly this action. */
@@ -101,6 +123,8 @@ function makeHarness(account: Account, options: {
   receipt?: (spaceId: string) => unknown;
   delegateStatus?: number;
   nodeOrigin?: string;
+  /** The key the storage server gives for the space. */
+  nodeKey?: string;
 } = {}) {
   const links = new Map<string, LinkRecord>();
   // Requests the owner has opened. OpenKey then knows the sealed request, and only its target key can collect the answer.
@@ -135,15 +159,17 @@ function makeHarness(account: Account, options: {
     const { id, bodyCid, request } = await openLink(approvalUrl);
     if (request.context?.kind !== "space-host") throw new Error("expected a space-host request");
     const { spaceId, nodeDid } = request.context.payload;
-    const issuedAt = new Date();
+    const issuedAt = new Date(Date.now() - (changes.issuedAgoMs ?? 0));
     const message = new SiweMessage(wasm.generateHostSIWEMessage({
-      address: signer.address, chainId: 1, domain: "openkey.test.local", issuedAt: issuedAt.toISOString(),
+      address: signer.address, chainId: 1, domain: changes.domain ?? "cli.tinycloud.xyz", issuedAt: issuedAt.toISOString(),
       spaceId: changes.spaceId ?? spaceId, peerId: changes.nodeDid ?? nodeDid,
     }));
     if (changes.expirationTime !== null) {
       message.expirationTime = changes.expirationTime ?? new Date(issuedAt.getTime() + 365 * 86_400_000).toISOString();
     }
-    const siwe = message.prepareMessage();
+    if (changes.notBefore) message.notBefore = changes.notBefore;
+    if (changes.caveats) withCaveats(message, changes.caveats);
+    const siwe = (changes.rewrite ?? ((text: string) => text))(message.prepareMessage());
     const relay = await encryptRelayResult(request.resultEncryptionPublicJwk, id, {
       resultVersion: 1,
       kind: "space-host",
@@ -179,7 +205,7 @@ function makeHarness(account: Account, options: {
 
     if (url.startsWith(`${nodeOrigin}/peer/generate/`) && method === "GET") {
       peerSpace = decodeURIComponent(url.slice(`${nodeOrigin}/peer/generate/`.length));
-      return new Response(NODE_DID);
+      return new Response(options.nodeKey ?? NODE_DID);
     }
     if (url.endsWith("/delegate") && method === "POST") {
       if (server.down) throw new TypeError("connection refused");
@@ -418,6 +444,7 @@ describe("tinycloud space host on an OpenKey owner profile", () => {
   });
 
   const stranger = privateKeyToAccount(generatePrivateKey());
+  const DAY = 86_400_000;
   test.each<[string, (spaceId: string) => ApproveOptions, string]>([
     ["for another space", (spaceId) => ({ spaceId: spaceId.replace(":photos", ":other") }), "not exactly the requested host permission"],
     ["for another server key", () => ({ nodeDid: OTHER_NODE_DID }), "different storage server"],
@@ -428,6 +455,12 @@ describe("tinycloud space host on an OpenKey owner profile", () => {
     ["of another kind", () => ({ result: { kind: "registry-publish" } }), "kind"],
     ["without an end date", () => ({ expirationTime: null }), "no end date"],
     ["that has ended", () => ({ expirationTime: new Date(Date.now() - 1000).toISOString() }), "already ended"],
+    ["that lasts longer than one year", () => ({ expirationTime: new Date(Date.now() + 367 * DAY).toISOString() }), "longer than one year"],
+    ["that starts later", () => ({ notBefore: new Date(Date.now() + DAY).toISOString() }), "does not start now"],
+    ["issued in the future", () => ({ issuedAgoMs: -DAY }), "does not start now"],
+    ["written for another site", () => ({ domain: "example.com" }), "different site"],
+    ["with conditions on the host permission", () => ({ caveats: [{ path: "photos/" }] }), "not exactly the requested host permission"],
+    ["whose signed text is not the message it reads as", () => ({ rewrite: (siwe: string) => siwe.replace("\nChain ID: 1\n", "\nChain ID: 01\n") }), "could not be read"],
   ])("an answer %s is refused before anything reaches the server, and the saved link is dropped", async (_label, changes, reason) => {
     const { harness, answered, run, spaceId } = await owner("ok-wrong");
     const error = await expectCliError(answered(changes(spaceId)), "APPROVAL_INVALID", ExitCode.AUTH_REQUIRED);
@@ -436,6 +469,51 @@ describe("tinycloud space host on an OpenKey owner profile", () => {
     expect(savedEntries("ok-wrong")).toEqual({});
     await expectCliError(run(), "APPROVAL_PENDING", ExitCode.PENDING);
     expect(harness.linkCount()).toBe(2);
+  });
+
+  test("an answer made when the request was created a day ago, and one with empty conditions, are accepted", async () => {
+    const cases: Array<[string, ApproveOptions]> = [["ok-day-old", { issuedAgoMs: DAY }], ["ok-empty-caveats", { caveats: [{}] }]];
+    for (const [profile, changes] of cases) {
+      const { answered } = await owner(profile);
+      expect((await answered(changes)).hosted).toBe(true);
+    }
+  });
+
+  test("a storage server that gives a key no one can sign with is refused before OpenKey is asked", async () => {
+    // A valid did:key encoding of a small-order Ed25519 point.
+    const weak = `did:key:${base58btc.encode(Uint8Array.of(0xed, 0x01, 1, ...new Uint8Array(31)))}`;
+    const { harness, run } = await owner("ok-weak-key", { nodeKey: weak });
+    await expectCliError(run(), "SERVER_IDENTITY_INVALID", ExitCode.ERROR);
+    expect(harness.linkCount()).toBe(0);
+  });
+
+  test("with --json and no --timeout the link still goes to stderr, once; a run that already has the answer does not wait", async () => {
+    const { harness, run } = await owner("ok-piped");
+    const written: string[] = [];
+    const write = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: string | Uint8Array) => { written.push(String(chunk)); return true; }) as typeof process.stderr.write;
+    try {
+      harness.server.down = true;
+      let link = "";
+      await expectCliError(run({
+        timeout: undefined,
+        onApprovalLink: undefined,
+        sleep: async () => {
+          link ||= /OpenKey:\n  (\S+)/.exec(written.join(""))![1]!;
+          await harness.approveLink(link);
+        },
+      }), "SERVER_UNAVAILABLE", ExitCode.NETWORK_ERROR);
+      expect(written.join("")).toContain(`Approve hosting space "photos" on ${NODE_ORIGIN} in OpenKey:\n  ${link}\n`);
+
+      // The saved request already has OpenKey's answer: the retry hands it over without printing a link.
+      written.length = 0;
+      harness.server.down = false;
+      expect((await run({ timeout: undefined, onApprovalLink: undefined })).hosted).toBe(true);
+      expect(written.join("")).not.toContain("Waiting for your OpenKey approval");
+      expect(harness.linkCount()).toBe(1);
+    } finally {
+      process.stderr.write = write;
+    }
   });
 
   test("a saved link OpenKey no longer answers for this key is dropped, and the next run makes a new one", async () => {
@@ -615,6 +693,17 @@ describe("tinycloud space host on an OpenKey owner profile", () => {
     const result = await answered({}, { name: "secrets", server: PRODUCTION_NODE_ORIGIN });
     expect(result).toMatchObject({ name: "secrets", hosted: true, server: PRODUCTION_NODE_ORIGIN });
     expect(harness.delegations.map(({ url }) => url)).toEqual([`${END_TO_END_NODE_ORIGIN}/delegate`]);
+  });
+
+  test("a secrets-space approval that OpenKey no longer keeps names the end-to-end origin as unconfirmed", async () => {
+    const { harness, answered, run } = await owner("ok-secrets-gone", { nodeOrigin: PRODUCTION_NODE_ORIGIN });
+    const command = { name: "secrets", server: PRODUCTION_NODE_ORIGIN };
+    harness.server.status = 503;
+    await expectCliError(answered({}, command), "SPACE_HOST_FAILED", ExitCode.ERROR);
+    harness.server.status = 200;
+    harness.dropResults();
+    const error = await expectCliError(run(command), "SPACE_HOST_UNCONFIRMED", ExitCode.ERROR);
+    expect(error.message).toStartWith(`Could not confirm whether the storage server at ${END_TO_END_NODE_ORIGIN} hosts the space.`);
   });
 
   test("the secrets space is not handed to another origin when the end-to-end origin refuses or is down", async () => {

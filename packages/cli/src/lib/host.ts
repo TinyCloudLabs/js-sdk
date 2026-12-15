@@ -1,7 +1,7 @@
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import type { LocalNodeIdentityStore } from "@tinycloud/sdk-core";
 import { ProfileManager } from "../config/profiles.js";
-import { ExitCode, OPENKEY_SPACE_SETUP_RETRY_HINT } from "../config/constants.js";
+import { ExitCode } from "../config/constants.js";
 import { resolveProfilePosture, type CLIContext, type ProfileConfig } from "../config/types.js";
 import { CLIError } from "../output/errors.js";
 import { resolveSpaceUri } from "./space.js";
@@ -226,16 +226,14 @@ export async function unhostedSpaceError(
 
   const spaceName = spaceNameFromUri(spaceUri);
   const owner = await isRootAuthority(spaceUri, profileName);
-  // OpenKey hosts an owner's spaces itself after approval, so the space may just
-  // not be ready yet. `tc space host` also works for an OpenKey owner: the owner
-  // approves the host delegation through an OpenKey approval link.
+  // An OpenKey owner hosts the space with `tc space host`, approving the host
+  // delegation through an OpenKey approval link.
   const openKeyOwner = owner && resolveProfilePosture(await ProfileManager.getProfile(profileName)) === "owner-openkey";
   const hint = openKeyOwner
     ? [
-        `OpenKey may still be setting up your space. ${OPENKEY_SPACE_SETUP_RETRY_HINT}`,
-        "Or host it yourself and approve it in OpenKey:",
+        "Host it and approve the request in OpenKey:",
         `  ${CLI_NAME} --profile ${profileName} space host ${spaceName}`,
-        "Add --server <url> to host it on a different storage server.",
+        "Add --server <url> to host it on a different storage server. Then retry.",
       ].join("\n")
     : owner
     ? [

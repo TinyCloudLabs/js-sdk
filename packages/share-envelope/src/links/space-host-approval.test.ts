@@ -9,7 +9,7 @@ import {
   type SpaceHostApprovalPayload,
 } from "./index.js";
 
-const ADDRESS = "0xd559CcD9eB87C530A9A349262669386dE93cF412";
+const ADDRESS = "0x00000000000000000000000000000000C0FFEE01";
 const OWNER_DID = `did:pkh:eip155:1:${ADDRESS}`;
 const PAYLOAD: SpaceHostApprovalPayload = {
   spaceId: `tinycloud:pkh:eip155:1:${ADDRESS}:photos`,

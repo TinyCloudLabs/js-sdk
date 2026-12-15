@@ -8,6 +8,7 @@ import {
   collectApprovalResult,
   createApprovalRequest,
   discoverApprovalResult,
+  ed25519KeyProblem,
   generateRelayKey,
   isApprovalClientError,
   linkIssuerPublicKey,
@@ -43,6 +44,10 @@ const CLOCK_SKEW_GRACE_MS = 60_000;
 /** A request that ended is kept this long: OpenKey holds an answer given just before the end for 10 more minutes. */
 const ENDED_REQUEST_KEPT_MS = CLOCK_SKEW_GRACE_MS * 11;
 const NODE_REQUEST_TIMEOUT_MS = 15_000;
+/** The SIWE domain OpenKey writes into every message it signs for the CLI. */
+const OPENKEY_SIWE_DOMAIN = "cli.tinycloud.xyz";
+/** A host delegation lasts one calendar year, which is at most 366 days. */
+const MAX_HOST_DELEGATION_MS = 366 * 24 * 60 * 60 * 1000;
 
 export interface PendingSpaceHostRequest {
   readonly version: 1;
@@ -208,7 +213,8 @@ export async function fetchServerSpaceKey(
     );
   }
   const did = (await response.text().catch(() => "")).trim();
-  if (!linkIssuerPublicKey(did)) {
+  const key = linkIssuerPublicKey(did);
+  if (!key || ed25519KeyProblem(key) !== null) {
     throw serverError(
       "SERVER_IDENTITY_INVALID",
       `This doesn't look like a TinyCloud storage server: ${nodeOrigin} answered with an unexpected key. Check the --server address.`,
@@ -219,14 +225,21 @@ export async function fetchServerSpaceKey(
 
 function showApprovalLink(input: HostSpaceWithOpenKeyInput, entry: PendingSpaceHostRequest, isNew: boolean): void {
   input.onApprovalLink?.({ approvalUrl: entry.approvalUrl, requestId: entry.requestId, expiresAt: entry.requestExpiresAt });
-  if (input.onApprovalLink || shouldOutputJson()) return;
+  if (input.onApprovalLink) return;
+  // The owner has already answered: the run goes on to collect it, so there is nothing to wait for.
+  if (entry.resultRef !== undefined) return;
+  // With --json and --timeout, the pending result carries the link; any other run prints it here.
+  if (shouldOutputJson() && input.approvalWait) return;
   const name = entry.spaceId.slice(entry.spaceId.lastIndexOf(":") + 1);
   process.stderr.write(
     isNew
       ? `\nApprove hosting space "${name}" on ${entry.nodeOrigin} in OpenKey:\n  ${entry.approvalUrl}\nWaiting for your approval...\n`
       : `\nWaiting for your OpenKey approval:\n  ${entry.approvalUrl}\n`,
   );
-  if (isNew && !input.noBrowser && process.stdin.isTTY && process.stderr.isTTY) {
+  if (
+    isNew && !input.noBrowser && !shouldOutputJson() && process.stdin.isTTY && process.stderr.isTTY &&
+    process.env.TC_AUTH_NO_POPUP !== "1" && process.env.TC_NO_POPUP !== "1"
+  ) {
     void tryOpenBrowser(entry.approvalUrl);
   }
 }
@@ -248,7 +261,7 @@ async function checkHostDelegation(
   expected: { spaceId: string; ownerAddress: string; chainId: number; nodeDid: string; now: number },
 ): Promise<void> {
   const { siwe, signature } = delegation;
-  const [{ SiweMessage, verifyEip191MessageSignature }, { NodeWasmBindings }] = await Promise.all([
+  const [{ SiweMessage, extractRecapAttenuations, recapCaveatsEqual, verifyEip191MessageSignature }, { NodeWasmBindings }] = await Promise.all([
     import("@tinycloud/sdk-core"),
     import("@tinycloud/node-sdk"),
   ]);
@@ -258,14 +271,33 @@ async function checkHostDelegation(
   } catch {
     throw invalidResult("OpenKey returned a host delegation that could not be read.");
   }
+  // The signature covers `siwe`, so every field checked below must be read from exactly those bytes.
+  if (message.prepareMessage() !== siwe) {
+    throw invalidResult("OpenKey returned a host delegation that could not be read.");
+  }
+  if (message.domain !== OPENKEY_SIWE_DOMAIN) {
+    throw invalidResult("OpenKey returned a host delegation written for a different site.");
+  }
   if (message.address.toLowerCase() !== expected.ownerAddress.toLowerCase() || Number(message.chainId) !== expected.chainId) {
     throw invalidResult("OpenKey returned a host delegation signed for a different account.");
   }
   if (message.uri !== expected.nodeDid) {
     throw invalidResult("OpenKey returned a host delegation for a different storage server.");
   }
-  if (!message.expirationTime || !(Date.parse(message.expirationTime) > expected.now)) {
+  const issuedAt = Date.parse(message.issuedAt ?? "");
+  const notBefore = message.notBefore === undefined ? undefined : Date.parse(message.notBefore);
+  const expiresAt = Date.parse(message.expirationTime ?? "");
+  if (!Number.isFinite(expiresAt) || !(expiresAt > expected.now)) {
     throw invalidResult("OpenKey returned a host delegation that has no end date or has already ended.");
+  }
+  if (
+    !Number.isFinite(issuedAt) || issuedAt > expected.now + CLOCK_SKEW_GRACE_MS ||
+    (notBefore !== undefined && !(Number.isFinite(notBefore) && notBefore <= expected.now + CLOCK_SKEW_GRACE_MS))
+  ) {
+    throw invalidResult("OpenKey returned a host delegation that does not start now.");
+  }
+  if (expiresAt > issuedAt + MAX_HOST_DELEGATION_MS || expiresAt > expected.now + MAX_HOST_DELEGATION_MS) {
+    throw invalidResult("OpenKey returned a host delegation that lasts longer than one year.");
   }
   let entries: unknown;
   try {
@@ -274,10 +306,18 @@ async function checkHostDelegation(
     throw invalidResult("OpenKey returned a host delegation whose permissions could not be read.");
   }
   const expectedSpace = normalizeSpaceId(expected.spaceId);
+  // A host delegation carries no conditions: the server hosts the whole space or nothing.
+  let unconstrained = false;
+  try {
+    unconstrained = Object.values(extractRecapAttenuations(siwe)).every((abilities) =>
+      Object.values(abilities).every((caveats) => recapCaveatsEqual(caveats as Record<string, unknown>[], undefined)));
+  } catch {
+    unconstrained = false;
+  }
   const onlyHost = Array.isArray(entries) && entries.length === 1 && entries.every((entry: unknown) => {
     if (!entry || typeof entry !== "object") return false;
     const { service, space, path, actions } = entry as Record<string, unknown>;
-    return (service === "space" || service === "tinycloud.space") &&
+    return unconstrained && (service === "space" || service === "tinycloud.space") &&
       typeof space === "string" && normalizeSpaceId(space) === expectedSpace &&
       (path === "" || path === undefined || path === null) &&
       Array.isArray(actions) && actions.length === 1 && actions[0] === SPACE_HOST_ABILITY;
@@ -495,6 +535,14 @@ export async function hostSpaceWithOpenKey(input: HostSpaceWithOpenKeyInput): Pr
   }
 
   const requesterState = requesterStateOf(entry);
+  const [{ NodeWasmBindings }, { endToEndNodeHost }, { isVaultResourceUri }] = await Promise.all([
+    import("@tinycloud/node-sdk"),
+    import("@tinycloud/sdk-core"),
+    import("@tinycloud/sdk-services"),
+  ]);
+  // The same destination as hosting with a local key (`NodeUserAuthorization.hostSpace`): the secrets space goes only
+  // to the end-to-end origin, with no fallback. A server that is not a TinyCloud production node has one origin.
+  const destination = isVaultResourceUri(input.spaceId) ? endToEndNodeHost(input.nodeOrigin) : input.nodeOrigin;
 
   let collected: Awaited<ReturnType<typeof collectApprovalResult>>;
   try {
@@ -518,7 +566,7 @@ export async function hostSpaceWithOpenKey(input: HostSpaceWithOpenKeyInput): Pr
       }
       // OpenKey will not give this answer to this request, so keeping it would only repeat the same error.
       await clearPending();
-      if (entry.submittedAt !== undefined) throw unconfirmedError(input.nodeOrigin);
+      if (entry.submittedAt !== undefined) throw unconfirmedError(destination);
       if (error.code === "request_expired" || error.code === "result_expired" || error.code === "acknowledged" || error.code === "not_found") {
         throw new CLIError(
           "APPROVAL_EXPIRED",
@@ -566,15 +614,7 @@ export async function hostSpaceWithOpenKey(input: HostSpaceWithOpenKeyInput): Pr
     throw invalidResult(error instanceof Error ? error.message : "OpenKey returned an invalid answer.");
   }
 
-  const [{ NodeWasmBindings }, { endToEndNodeHost }, { isVaultResourceUri }] = await Promise.all([
-    import("@tinycloud/node-sdk"),
-    import("@tinycloud/sdk-core"),
-    import("@tinycloud/sdk-services"),
-  ]);
   const headers = new NodeWasmBindings().siweToDelegationHeaders(delegation) as Record<string, string>;
-  // The same destination as hosting with a local key (`NodeUserAuthorization.hostSpace`): the secrets space goes only
-  // to the end-to-end origin, with no fallback. A server that is not a TinyCloud production node has one origin.
-  const destination = isVaultResourceUri(input.spaceId) ? endToEndNodeHost(input.nodeOrigin) : input.nodeOrigin;
   // Saved before sending: if the reply is lost, the next run must know that the server may already have the approval.
   const sentBefore = entry.submittedAt !== undefined;
   if (!sentBefore) {

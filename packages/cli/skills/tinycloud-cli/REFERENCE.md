@@ -163,7 +163,7 @@ tinycloud space switch myspace
 - The `secrets` space on TinyCloud's own hosting is handed only to the end-to-end address `https://tee.node.tinycloud.xyz`, as with a local key. A self-hosted server has one address and gets it there.
 - With `--timeout`, a new link exits 8 at once with `{"pending":{"step","of","approvalUrl","expiresAt"}}`; send the owner the link and run the same command again to collect the approval. A re-run waits up to `--timeout` and exits 8 again while the owner has not answered. The link lasts one hour. A declined request exits 5 (`APPROVAL_REQUEST_DECLINED`); an expired link exits 3 (`APPROVAL_EXPIRED`) and the next run makes a new link.
 - If the server does not answer after the owner approved, run the same command again: it sends the same approval while OpenKey keeps it (10 minutes). If that still does not show whether the server hosts the space, the command exits 1 with `SPACE_HOST_UNCONFIRMED`. Run the same command once more: it makes a new approval link, and once the owner approves it, the server gives a definite answer.
-- OpenKey decides whether it signs. For example, it does not sign host delegations for an account whose OpenKey account setup chose the owner's own node.
+- The CLI prints the approval link on stderr whenever it waits for the owner, including with `--json`. With `--json --timeout`, the link is in the exit-8 result instead.
 
 After hosting a space on a new server, publish the storage settings so TinyCloud uses that server for it: `tinycloud registry publish <space...> --server <url>`.
 

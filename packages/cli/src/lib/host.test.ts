@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, mock, test } from "bun:test";
 // against this; a full URI naming a DIFFERENT owner address makes the active
 // profile a delegate.
 const SELF_ADDR = "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266";
-const OTHER_ADDR = "0xd559ccd9eb87c530a9a349262669386de93cf412";
+const OTHER_ADDR = "0x00000000000000000000000000000000c0ffee02";
 
 let profile: Record<string, unknown> = {};
 let session: Record<string, unknown> | null = null;
@@ -109,17 +109,16 @@ describe("unhostedSpaceError", () => {
     const primary = `tinycloud:pkh:eip155:1:${SELF_ADDR}:default`;
     const unhosted = err("kv list failed: 404 - Space not found", 404);
 
-    test("an OpenKey owner's unhosted primary space gets the OpenKey setup note and the OpenKey `tc space host` route", async () => {
+    test("an OpenKey owner's unhosted primary space is pointed at `tc space host` with OpenKey approval", async () => {
       profile = { ...profile, authMethod: "openkey", posture: "owner-openkey" };
       session = { spaceId: primary };
       const out = await unhostedSpaceError(unhosted, undefined, "cli-test");
       expect(out).toMatchObject({ code: "SPACE_NOT_HOSTED" });
       expect(out!.message).toContain("'default'");
       expect(out!.metadata?.hint).toBe([
-        "OpenKey may still be setting up your space. Wait a minute and retry; approving again in OpenKey re-runs the setup.",
-        "Or host it yourself and approve it in OpenKey:",
+        "Host it and approve the request in OpenKey:",
         "  tc --profile cli-test space host default",
-        "Add --server <url> to host it on a different storage server.",
+        "Add --server <url> to host it on a different storage server. Then retry.",
       ].join("\n"));
     });
 
@@ -189,7 +188,7 @@ describe("unhostedSpaceError", () => {
     { posture: "owner-openkey" },
     // No recorded posture on an OpenKey login resolves to owner-openkey.
     { authMethod: "openkey" },
-  ])("an OpenKey owner (%j) is told OpenKey may still be setting up, then pointed at `tc space host` with OpenKey approval", async (fields) => {
+  ])("an OpenKey owner (%j) is pointed at `tc space host` with OpenKey approval", async (fields) => {
     profile = { ...profile, ...fields };
     const out = await unhostedSpaceError(
       err("SQL execute failed: 404 - Space not found", 404),
@@ -199,8 +198,7 @@ describe("unhostedSpaceError", () => {
     expect(out).not.toBeNull();
     expect(out!.code).toBe("SPACE_NOT_HOSTED");
     const hint = out!.metadata?.hint as string;
-    expect(hint).toStartWith("OpenKey may still be setting up your space. Wait a minute and retry");
-    expect(hint).toContain("approve it in OpenKey");
+    expect(hint).toStartWith("Host it and approve the request in OpenKey:\n");
     expect(hint).toContain("  tc --profile cli-test space host applications\n");
     expect(hint).toContain("--server <url>");
     expect(hint).not.toContain("host-request");
