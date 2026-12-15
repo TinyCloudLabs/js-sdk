@@ -10,6 +10,12 @@ import { BOT_HISTORY_KEY_PATH, canonicalizeSecretScope, resolveSecretPath, SECRE
 
 export type SecretMigrateSkipReason = Extract<VaultResealResult, { status: "skipped" }>["reason"];
 
+/** A secret left unchanged during migration: name and optional scope only, never a value. */
+export interface SecretMigrateSkippedKey {
+  name: string;
+  scope?: string;
+}
+
 export interface SecretMigrateOptions {
   /** Only these names (in every scope, or in `scope` when given). Omitted: every secret. */
   names?: readonly string[];
@@ -31,6 +37,11 @@ export interface SecretMigrateOptions {
    * clamped to 1..{@link MAX_MIGRATE_CONCURRENCY}. Counts do not depend on it: each secret is still its own reseal.
    */
   concurrency?: number;
+  /**
+   * Include `skippedKeys` (name and optional scope grouped by skip reason; never values) in the returned report.
+   * Omitted or `false` keeps the report counts-only.
+   */
+  includeSkippedKeys?: boolean;
 }
 
 /** Secrets read or resealed at the same time when `concurrency` is not given. */
@@ -38,7 +49,7 @@ export const DEFAULT_MIGRATE_CONCURRENCY = 6;
 /** Upper bound for `concurrency`, so one move cannot flood the node. */
 export const MAX_MIGRATE_CONCURRENCY = 16;
 
-/** Counts only: a migration report never names a secret or carries a value. */
+/** Migration report: counts by outcome and, when requested, skipped key names (never secret values). */
 export interface SecretMigrateReport {
   dryRun: boolean;
   /** Secrets examined. */
@@ -51,6 +62,8 @@ export interface SecretMigrateReport {
   staysOnNetwork: number;
   /** Left as they were, by reason; the old copy is kept. */
   skipped: Partial<Record<SecretMigrateSkipReason, number>>;
+  /** Present when `includeSkippedKeys` is `true`: skipped secrets (name and optional scope, never values) by reason. */
+  skippedKeys?: Partial<Record<SecretMigrateSkipReason, SecretMigrateSkippedKey[]>>;
 }
 
 /**
@@ -86,14 +99,32 @@ export async function migrateSecrets(
     !isBotHistoryEntry(entry) && (names === undefined || names.has(entry.name)) && (scope === undefined || entry.scope === scope));
 
   const dryRun = options.dryRun === true;
-  const report: SecretMigrateReport = { dryRun, total: selected.length, moved: 0, already: 0, staysOnNetwork: 0, skipped: {} };
+  const includeSkippedKeys = options.includeSkippedKeys === true;
+  const report: SecretMigrateReport = {
+    dryRun,
+    total: selected.length,
+    moved: 0,
+    already: 0,
+    staysOnNetwork: 0,
+    skipped: {},
+    ...(includeSkippedKeys ? { skippedKeys: {} } : {}),
+  };
+  const recordSkipped = (reason: SecretMigrateSkipReason, key: SecretMigrateSkippedKey): void => {
+    report.skipped[reason] = (report.skipped[reason] ?? 0) + 1;
+    if (report.skippedKeys !== undefined) {
+      const entries = report.skippedKeys[reason] ?? (report.skippedKeys[reason] = []);
+      entries.push(key.scope === undefined ? { name: key.name } : { name: key.name, scope: key.scope });
+    }
+  };
   // A named secret that is not stored anywhere selected counts as not found.
-  const unmatched = [...names ?? []].filter((name) => !selected.some((entry) => entry.name === name)).length;
-  if (unmatched > 0) {
-    report.total += unmatched;
-    report.skipped.not_found = unmatched;
+  const unmatched = [...names ?? []].filter((name) => !selected.some((entry) => entry.name === name));
+  if (unmatched.length > 0) {
+    report.total += unmatched.length;
+    for (const name of unmatched) {
+      recordSkipped("not_found", scope === undefined ? { name } : { name, scope });
+    }
   }
-  const moves: { vaultKey: string; keyPath: string }[] = [];
+  const moves: { name: string; scope?: string; vaultKey: string; keyPath: string }[] = [];
   for (const entry of selected) {
     // A name or scope over 64 bytes has no key of its own, and one such secret must not stop the others moving.
     let resolved: ResolvedSecretPath | undefined;
@@ -105,13 +136,18 @@ export async function migrateSecrets(
     if (resolved === undefined || resolved.keyPath === undefined) {
       report.staysOnNetwork += 1;
     } else {
-      moves.push({ vaultKey: resolved.vaultKey, keyPath: resolved.keyPath });
+      moves.push({
+        name: entry.name,
+        ...(entry.scope === undefined ? {} : { scope: entry.scope }),
+        vaultKey: resolved.vaultKey,
+        keyPath: resolved.keyPath,
+      });
     }
   }
   if (moves.length === 0) return { ok: true, data: report };
-  const count = (result: VaultResealResult): void => {
+  const count = (result: VaultResealResult, move: SecretMigrateSkippedKey): void => {
     if (result.status === "skipped") {
-      report.skipped[result.reason] = (report.skipped[result.reason] ?? 0) + 1;
+      recordSkipped(result.reason, move);
     } else if (result.status === "already") {
       report.already += 1;
     } else {
@@ -130,7 +166,7 @@ export async function migrateSecrets(
         pending.push(move);
         if (!dryRun) continue;
       }
-      count(result);
+      count(result, move);
     }
     if (dryRun) {
       if (pending.length > 0) await options.previewKeys?.(pending.map((move) => move.keyPath));
@@ -145,7 +181,7 @@ export async function migrateSecrets(
   // new reseal starts, the ones in flight finish (so a few secrets after the failing one may already have moved, and a
   // rerun counts them as `already`), then the first error is rethrown. A rerun picks up exactly the rest.
   const results = await mapBounded(toMove, concurrency, ({ vaultKey, keyPath }) => reseal(vaultKey, keyPath, { dryRun: false }));
-  for (const result of results) count(result);
+  for (const [index, result] of results.entries()) count(result, toMove[index]!);
   return { ok: true, data: report };
 }
 

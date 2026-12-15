@@ -59,7 +59,8 @@ import { safeInline } from "../output/safe-text.js";
 import { abortableSleep, DEFAULT_WAIT_TIMEOUT, parseWaitTimeout, runSecretsWait } from "../lib/secrets-wait.js";
 import { isBotHistoryScope, secretKeyResource, secretKeyResourceForVaultPath, isOverlongStoredScope, unreadableSecretNote } from "../lib/secret-keys.js";
 import { canonicalNetworkUrn } from "../lib/owner-did.js";
-import { migrateSecrets } from "@tinycloud/sdk-services/secrets/migrate";
+import { SAFE_PROFILE_TOKEN } from "@tinycloud/operations/recovery";
+import { migrateSecrets, type SecretMigrateSkippedKey } from "@tinycloud/sdk-services/secrets/migrate";
 import { keyApprovalsLine, MOVE_APPROVAL_LEAD_BYTES, planKeyApprovals, type KeyApprovalPlan } from "../lib/key-approval-batches.js";
 import { resolveProfilePosture, type CLIContext, type ProfileConfig } from "../config/types.js";
 import {
@@ -2057,6 +2058,48 @@ export async function runSecretsNetworkGrant(
       }
 }
 
+const SAFE_MIGRATE_SPACE_TOKEN = /^[A-Za-z0-9:._-]{1,200}$/;
+
+export interface SecretMigrateCleanup {
+  grantCommand: string;
+  deleteCommands: string[];
+}
+
+/**
+ * Ready-to-run scoped delete grant and delete commands for `read_failed` entries left unchanged by `secrets migrate`.
+ * Omitted when no `read_failed` entries exist or when profile/space tokens are not shell-safe; never includes values.
+ */
+export function secretMigrateCleanup(params: {
+  profileName: string;
+  space?: string;
+  readFailed?: readonly SecretMigrateSkippedKey[];
+}): SecretMigrateCleanup | undefined {
+  if (!params.readFailed || params.readFailed.length === 0) return undefined;
+  if (!SAFE_PROFILE_TOKEN.test(params.profileName)) return undefined;
+  const space = params.space ?? SECRETS_SPACE;
+  if (!SAFE_MIGRATE_SPACE_TOKEN.test(space)) return undefined;
+
+  const caps: string[] = [];
+  const deleteCommands: string[] = [];
+  for (const entry of params.readFailed) {
+    let resolved: ReturnType<typeof resolveSecretPath>;
+    try {
+      resolved = resolveSecretPath(entry.name, entry.scope === undefined ? {} : { scope: entry.scope });
+    } catch {
+      continue;
+    }
+    caps.push(`--cap tinycloud.kv:${space}:${resolved.permissionPaths.vault}:del`);
+    const scopeFlag = resolved.scope === undefined ? "" : ` --scope ${resolved.scope}`;
+    const spaceFlag = params.space === undefined ? "" : ` --space ${params.space}`;
+    deleteCommands.push(`${CLI_NAME} --profile ${params.profileName} secrets delete ${resolved.name}${scopeFlag}${spaceFlag}`);
+  }
+  if (caps.length === 0) return undefined;
+  return {
+    grantCommand: `${CLI_NAME} --profile ${params.profileName} auth request --grant ${caps.join(" ")}`,
+    deleteCommands,
+  };
+}
+
 export async function runSecretsMigrate(
   names: string[],
   options: Record<string, any>,
@@ -2124,13 +2167,24 @@ export async function runSecretsMigrate(
           ...(names.length > 0 ? { names } : {}),
           ...(options.scope ? { scope: options.scope } : {}),
           dryRun,
+          includeSkippedKeys: true,
           ...(authorizeKeys === undefined ? {} : { authorizeKeys }),
           ...(previewKeys === undefined ? {} : { previewKeys }),
         });
         if (!result.ok) {
           throw cliErrorFromService(result.error);
         }
-        outputJson({ ...result.data, ...(spaceUri ? { space: spaceUri } : {}), ...(keyApprovals ? { keyApprovals } : {}) });
+        const cleanup = secretMigrateCleanup({
+          profileName: ctx.profile,
+          ...(spaceUri === undefined ? {} : { space: spaceUri }),
+          readFailed: result.data.skippedKeys?.read_failed,
+        });
+        outputJson({
+          ...result.data,
+          ...(spaceUri ? { space: spaceUri } : {}),
+          ...(keyApprovals ? { keyApprovals } : {}),
+          ...(cleanup ? { cleanup } : {}),
+        });
       } catch (error) {
         return handleError(error);
       }

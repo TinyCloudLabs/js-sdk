@@ -116,7 +116,7 @@ export function registerSecretsCommand(
   // tc secrets migrate [names...]
   secrets
     .command("migrate [names...]")
-    .description("Move secrets in the older format onto each secret's own key (counts only, never values)")
+    .description("Move secrets in the older format onto each secret's own key (counts and skipped key names, never values)")
     .option("--scope <scope>", "Only secrets in this logical scope")
     .option("--space <name|uri>", "Target a non-default secrets space (short name or full URI)")
     .option("--dry-run", "Count what would move without changing anything")

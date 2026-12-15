@@ -1,6 +1,6 @@
 import {
   registerSecretsCommand
-} from "./chunk-RYMGZGZA.js";
+} from "./chunk-JUESMIZO.js";
 import {
   validatePrivateOutput,
   writePrivateOutput
@@ -572,6 +572,7 @@ function statusError(error, profile, warnings) {
 }
 
 // src/commands/secrets.ts
+import { SAFE_PROFILE_TOKEN } from "@tinycloud/operations/recovery";
 import { migrateSecrets } from "@tinycloud/sdk-services/secrets/migrate";
 
 // src/lib/key-approval-batches.ts
@@ -2059,6 +2060,32 @@ async function runSecretsNetworkGrant(recipientDid, name, options, cmd) {
     return handleError(error);
   }
 }
+var SAFE_MIGRATE_SPACE_TOKEN = /^[A-Za-z0-9:._-]{1,200}$/;
+function secretMigrateCleanup(params) {
+  if (!params.readFailed || params.readFailed.length === 0) return void 0;
+  if (!SAFE_PROFILE_TOKEN.test(params.profileName)) return void 0;
+  const space = params.space ?? SECRETS_SPACE;
+  if (!SAFE_MIGRATE_SPACE_TOKEN.test(space)) return void 0;
+  const caps = [];
+  const deleteCommands = [];
+  for (const entry of params.readFailed) {
+    let resolved;
+    try {
+      resolved = resolveSecretPath(entry.name, entry.scope === void 0 ? {} : { scope: entry.scope });
+    } catch {
+      continue;
+    }
+    caps.push(`--cap tinycloud.kv:${space}:${resolved.permissionPaths.vault}:del`);
+    const scopeFlag = resolved.scope === void 0 ? "" : ` --scope ${resolved.scope}`;
+    const spaceFlag = params.space === void 0 ? "" : ` --space ${params.space}`;
+    deleteCommands.push(`${CLI_NAME2} --profile ${params.profileName} secrets delete ${resolved.name}${scopeFlag}${spaceFlag}`);
+  }
+  if (caps.length === 0) return void 0;
+  return {
+    grantCommand: `${CLI_NAME2} --profile ${params.profileName} auth request --grant ${caps.join(" ")}`,
+    deleteCommands
+  };
+}
 async function runSecretsMigrate(names, options, cmd) {
   try {
     refuseReservedSecretScope(options);
@@ -2121,13 +2148,24 @@ async function runSecretsMigrate(names, options, cmd) {
       ...names.length > 0 ? { names } : {},
       ...options.scope ? { scope: options.scope } : {},
       dryRun,
+      includeSkippedKeys: true,
       ...authorizeKeys === void 0 ? {} : { authorizeKeys },
       ...previewKeys === void 0 ? {} : { previewKeys }
     });
     if (!result.ok) {
       throw cliErrorFromService(result.error);
     }
-    outputJson({ ...result.data, ...spaceUri ? { space: spaceUri } : {}, ...keyApprovals ? { keyApprovals } : {} });
+    const cleanup = secretMigrateCleanup({
+      profileName: ctx.profile,
+      ...spaceUri === void 0 ? {} : { space: spaceUri },
+      readFailed: result.data.skippedKeys?.read_failed
+    });
+    outputJson({
+      ...result.data,
+      ...spaceUri ? { space: spaceUri } : {},
+      ...keyApprovals ? { keyApprovals } : {},
+      ...cleanup ? { cleanup } : {}
+    });
   } catch (error) {
     return handleError(error);
   }
@@ -2282,8 +2320,9 @@ export {
   secretMigrateApprovalDeclined,
   secretMigrateApprovalPermissions,
   secretMigrateApprovalReason,
+  secretMigrateCleanup,
   secretMigrateKeyPermissions,
   secretMigratePermissions,
   secretPermissionEntries
 };
-//# sourceMappingURL=secrets-DF2BBFZT.js.map
+//# sourceMappingURL=secrets-TF7PE2LT.js.map

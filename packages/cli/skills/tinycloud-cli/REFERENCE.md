@@ -197,6 +197,20 @@ tinycloud secrets delete ANTHROPIC_API_KEY
 
 A missing secret makes `tinycloud secrets get` exit 4 (`NOT_FOUND`). For an identity that is not local, `error.setup` carries the owner's request link; a local identity (or a name/scope no link can express) gets only a hint naming `tinycloud secrets put NAME --stdin`. `tinycloud secrets doctor NAME` hints `tinycloud secrets request NAME` for a missing secret, or `tinycloud secrets put NAME --stdin` for a local identity. `tinycloud secrets get --delegation` follows the same rule, and a delegated read the node refuses (403, a capability 401, `AUTH_UNAUTHORIZED`) exits 5.
 
+### Migrating secrets to their own keys: `migrate`
+
+```bash
+tinycloud secrets migrate [NAME...] [--scope S] [--space S] [--dry-run] [--private-key HEX]
+tinycloud secrets migrate --dry-run --json
+tinycloud secrets migrate --json
+```
+
+`tinycloud secrets migrate` reseals network-encrypted secrets onto each secret's own key without printing or logging any secret value. Pass `--dry-run` to classify and preview the move without encrypting or writing anything.
+
+- Records stored in the old DataVault `{data, metadata}` shape are not moved: they are counted under `skipped.read_failed`, listed under `skippedKeys.read_failed`, and left unchanged; they stay readable only by the old DataVault reader.
+- The JSON output reports `dryRun`, `total`, `moved`, `already`, `staysOnNetwork`, `skipped` (counts by reason), and `skippedKeys` (each skipped secret's `{ name, scope? }` grouped by skip reason, never values) in both `--dry-run` and real runs.
+- When `skippedKeys.read_failed` is non-empty and the profile and space names are shell-safe, the JSON output also includes `cleanup` with a ready-to-run `grantCommand` (`auth request --grant --cap ...`) and `deleteCommands` (`secrets delete ...`) for those `read_failed` entries.
+
 ### Running a command with secrets: `run`
 
 ```bash
