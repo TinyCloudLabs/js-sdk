@@ -27,6 +27,7 @@ import {
   expandActionShortNames,
   expandPermissionEntry,
   ManifestValidationError,
+  parseExpiry,
   resolveManifest,
 } from "../../../sdk-core/src/manifest.js";
 import { secretKeyResourceForVaultPath } from "./secret-keys.js";
@@ -583,8 +584,10 @@ function appManifestEntry(entry: Record<string, unknown>, manifest: Record<strin
   const actions = expandActionShortNames(service, Array.isArray(entry.actions) ? entry.actions.map(String) : []);
   // A raw encryption network URN is owner-scoped, not a path in the
   // manifest's space (sdk-core resolveManifest keeps it the same way).
+  // An entry's own expiry bounds the approval's lifetime (`requestLifetimeMs`), as sdk-core resolveManifest carries it.
+  const lifetime = entry.expiry === undefined ? {} : { expiryMs: manifestEntryExpiryMs(entry.expiry) };
   if (isRawEncryptionPermission({ service, path })) {
-    return { service, space: ENCRYPTION_MANIFEST_SPACE, ...rawEncryptionEntry(path, actions) };
+    return { service, space: ENCRYPTION_MANIFEST_SPACE, ...rawEncryptionEntry(path, actions), ...lifetime };
   }
   const encryption = service === ENCRYPTION_PERMISSION_SERVICE;
   const ownSpace = encryption && typeof entry.space === "string" ? entry.space : undefined;
@@ -594,7 +597,17 @@ function appManifestEntry(entry: Record<string, unknown>, manifest: Record<strin
     path: appManifestPath({ service, path, skipPrefix: entry.skipPrefix === true }, manifest.app_id as string),
     actions,
     ...(Array.isArray(entry.caveats) ? { caveats: entry.caveats as PermissionEntry["caveats"] } : {}),
+    ...lifetime,
   };
+}
+
+function manifestEntryExpiryMs(expiry: unknown): number {
+  try {
+    return parseExpiry(expiry as string);
+  } catch (error) {
+    if (!(error instanceof ManifestValidationError)) throw error;
+    throw new CLIError("INVALID_MANIFEST", `Manifest permission ${error.message}.`, ExitCode.USAGE_ERROR);
+  }
 }
 
 /**

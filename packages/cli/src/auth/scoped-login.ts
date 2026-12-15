@@ -60,6 +60,23 @@ export function parseRequestedExpiry(value: string | number): RequestedExpiry {
 }
 
 /**
+ * The lifetime one approval asks for: `askedMs`, but never longer than any manifest entry (a permission or a secret)
+ * asks for with its own `expiry`. One approval signs one lifetime for all its entries, so the shortest one sets it.
+ */
+export function requestLifetimeMs(askedMs: number, permissions: readonly PermissionEntry[]): number {
+  const entryLimits = permissions.flatMap((permission) => {
+    const expiryMs = (permission as { expiryMs?: unknown }).expiryMs;
+    return typeof expiryMs === "number" && Number.isFinite(expiryMs) ? [expiryMs] : [];
+  });
+  if (entryLimits.length === 0) return askedMs;
+  const shortest = Math.min(...entryLimits);
+  if (shortest < 60_000) {
+    throw new CLIError("INVALID_EXPIRY", "A manifest entry's expiry must be at least 1 minute.", ExitCode.USAGE_ERROR);
+  }
+  return Math.min(askedMs, shortest);
+}
+
+/**
  * Latest signed expiry the request allows, evaluated when the approval arrives: the request's maximum lifetime
  * (`grantLifetimeSeconds`) from now, plus the clock-skew allowance. The signed value is compared, not the value the
  * request proposed, so a lifetime the user changed in the approval is held to the same ceiling.

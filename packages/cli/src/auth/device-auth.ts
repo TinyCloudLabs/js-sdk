@@ -22,6 +22,7 @@ import {
   permissionTuples,
   permissionsFromTuples,
   expectedOwnerFor,
+  requestLifetimeMs,
   scopedLoginPermissions,
   validateLoginPermissions,
   verifyScopedLogin,
@@ -452,7 +453,7 @@ export async function acquireDeviceDelegation(input: DeviceAuthorizationInput): 
       ExitCode.USAGE_ERROR,
     );
   }
-  const expiry = input.expiry ?? { durationMs: DEVICE_DELEGATION_MAX_SECONDS * 1000 };
+  const expiry = { durationMs: requestLifetimeMs(input.expiry?.durationMs ?? DEVICE_DELEGATION_MAX_SECONDS * 1000, input.permissions) };
   const ttlSeconds = Math.floor(expiry.durationMs / 1000);
   if (!Number.isSafeInteger(ttlSeconds) || ttlSeconds < 60 || ttlSeconds > DEVICE_DELEGATION_MAX_SECONDS) {
     throw new CLIError("INVALID_EXPIRY", "Device authorization --expiry must be between 1 minute and 30 days.", ExitCode.USAGE_ERROR);

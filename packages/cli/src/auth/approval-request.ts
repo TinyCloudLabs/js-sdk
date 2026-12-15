@@ -21,7 +21,7 @@ import type { AuthFlowOptions, DelegationData } from "./browser-auth.js";
 import { dropCommittedDelegation } from "./pending-code.js";
 import { carryRefusedDelegation, isPermanentRefusal, markMaybeGranted } from "./refusal.js";
 import { decryptRelayResult, relayPublicJwkOf } from "./device-auth.js";
-import { canonicalJson, parseRequestedExpiry, sameLoginSpace, verifyScopedLogin } from "./scoped-login.js";
+import { canonicalJson, parseRequestedExpiry, requestLifetimeMs, sameLoginSpace, verifyScopedLogin } from "./scoped-login.js";
 import { APPROVAL_POLL_INTERVAL_MS, approvalLimitMs, approvalPendingError, approvalRequestTimeoutMs, firstCheckTimeoutMs, type ApprovalWait } from "./approval-wait.js";
 import { verifyInvitationGrant, type VerifiedInvitationGrant } from "./invitation-key-grant.js";
 import { safeRerunPhrase } from "./next-line.js";
@@ -212,11 +212,17 @@ function configuredOrigin(value: string, label: string): string {
   }
   return url.origin;
 }
-export function grantLifetimeSeconds(expiry: AuthFlowOptions["expiry"]): number {
+/** One requested permission in the shape the signed approval request carries. */
+function approvalRequestPermission({ service, space, path, actions, caveats }: PermissionEntry) {
+  return { service, space, path, actions, ...(caveats === undefined ? {} : { caveats }) };
+}
+
+/** The signed request's lifetime: `expiry` (7 days when omitted), shortened by any entry's own expiry (`requestLifetimeMs`). */
+export function grantLifetimeSeconds(expiry: AuthFlowOptions["expiry"], permissions: readonly PermissionEntry[] = []): number {
   const durationMs = typeof expiry === "string" && /^\d+s$/.test(expiry)
     ? Number(expiry.slice(0, -1)) * 1000
     : parseRequestedExpiry(expiry ?? "7d").durationMs;
-  const seconds = Math.floor(durationMs / 1000);
+  const seconds = Math.floor(requestLifetimeMs(durationMs, permissions) / 1000);
   if (!Number.isSafeInteger(seconds) || seconds < 60) throw invalid("Invalid requested grant lifetime.");
   return seconds;
 }
@@ -596,9 +602,11 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
     ? buildShareInvitationApprovalSpec({ targetDid: signer.did, targetPublicJwk, nodeOrigin: options.host, context, now: Date.now() })
     : { issuer: signer.did, requestVersion: 1 as const, targetDid: signer.did,
       targetPublicJwk, nodeOrigin: options.host,
-      // `skipPrefix` tells the local SDK not to prefix a path; the signed request is strict and its paths are final.
-      permissions: options.permissions!.map(({ skipPrefix: _skipPrefix, ...entry }) => entry) as OpenKeyApprovalRequestV1["permissions"],
-      ...(options.reason ? { reason: options.reason } : {}), grantLifetimeSeconds: grantLifetimeSeconds(options.expiry),
+      // The signed request is strict: each entry is what the owner approves and nothing more. Local hints stay out
+      // (`skipPrefix`; its paths are final), and so does a manifest entry's `description`. An entry's own `expiry`
+      // shortens the request's one lifetime instead.
+      permissions: options.permissions!.map(approvalRequestPermission) as OpenKeyApprovalRequestV1["permissions"],
+      ...(options.reason ? { reason: options.reason } : {}), grantLifetimeSeconds: grantLifetimeSeconds(options.expiry, options.permissions!),
       ...(options.renewalLeaseSeconds === undefined ? {} : {
         renewal: { version: 1 as const, leaseLifetimeSeconds: options.renewalLeaseSeconds },
         ...(options.renewalPurpose === undefined ? {} : { purpose: options.renewalPurpose }),
