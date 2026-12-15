@@ -81,12 +81,15 @@ export { signerFromJwk, signerFromSeed, type Ed25519PrivateJwk, type LinkSigner 
 export {
   buildRegistryPublishApprovalSpec,
   buildShareInvitationApprovalSpec,
+  buildSpaceHostApprovalSpec,
   parseApprovalRequest,
   approvalRequestPurpose,
   type OpenKeyApprovalRequestV1,
   type RegistryPublishApprovalContext,
   type RegistryPublishApprovalPayload,
   type ShareInvitationApprovalContext,
+  type SpaceHostApprovalContext,
+  type SpaceHostApprovalPayload,
 } from "./approval-request.js";
 export {
   APPROVAL_POLL_INTERVAL_MS,
@@ -96,6 +99,7 @@ export {
   approvalSessionProof,
   checkApprovalResultBinding,
   checkRegistryPublishResultBinding,
+  checkSpaceHostResultBinding,
   collectApprovalResult,
   discoverApprovalResult,
   fetchApprovalResult,
@@ -109,11 +113,13 @@ export {
   type ApprovalTransportOptions,
   type CheckedApprovalResult,
   type CheckedRegistryPublishResult,
+  type CheckedSpaceHostResult,
   type RegistryPublishResultExpectation,
   type CollectApprovalOptions,
   type CollectedApprovalResult,
   type DiscoverResult,
   type RelayKeyPair,
+  type SpaceHostResultExpectation,
 } from "./approval-client.js";
 
 export { MAX_APPROVAL_LEASE_SECONDS, parseApprovalRenewal, type ApprovalRenewal } from "./approval-renewal.js";

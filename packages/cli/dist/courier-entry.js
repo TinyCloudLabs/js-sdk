@@ -8683,11 +8683,13 @@ __export(links_exports, {
   buildRegistryPublishApprovalSpec: () => buildRegistryPublishApprovalSpec,
   buildShareInvitationApprovalSpec: () => buildShareInvitationApprovalSpec,
   buildShortLink: () => buildShortLink,
+  buildSpaceHostApprovalSpec: () => buildSpaceHostApprovalSpec,
   checkApprovalResultBinding: () => checkApprovalResultBinding,
   checkLinkBody: () => checkLinkBody,
   checkLinkHeaderLife: () => checkLinkHeaderLife,
   checkLinkRecord: () => checkLinkRecord,
   checkRegistryPublishResultBinding: () => checkRegistryPublishResultBinding,
+  checkSpaceHostResultBinding: () => checkSpaceHostResultBinding,
   collectApprovalResult: () => collectApprovalResult,
   createApprovalRequest: () => createApprovalRequest,
   createLink: () => createLink,
@@ -9262,6 +9264,20 @@ function buildRegistryPublishApprovalSpec(input) {
     }
   };
 }
+function buildSpaceHostApprovalSpec(input) {
+  const payload = spaceHostPayload.safeParse(input.payload);
+  if (!payload.success) throw new LinkError("body_validation_failed", "invalid space host payload");
+  return {
+    issuer: input.requesterDid,
+    requestVersion: 1,
+    targetDid: input.requesterDid,
+    targetPublicJwk: input.requesterPublicJwk,
+    nodeOrigin: payload.data.nodeOrigin,
+    permissions: [],
+    grantLifetimeSeconds: SPACE_HOST_REQUEST_LIFETIME_SECONDS,
+    context: { kind: "space-host", version: 1, payload: payload.data }
+  };
+}
 function buildShareInvitationApprovalSpec(input) {
   const { context } = input;
   const lifetime = Math.floor((Date.parse(context.acceptanceExpiresAt) - input.now) / 1e3);
@@ -9802,7 +9818,29 @@ function checkRegistryPublishResultBinding(opened, expected) {
   }
   return { ownerDid, signature };
 }
-var SHA256_CODE, ENVELOPE_AAD_LABEL, SEALED_BLOB_VERSION, AAD, KEY_LENGTH, NONCE_LENGTH, TAG_LENGTH, HEADER_LENGTH, LINK_TYPES, MAX_LINK_BODY_BYTES, MAX_LINK_REQUEST_BYTES, LINK_TYPE_SPECS, LINK_HEADER_DOMAIN, LINK_DELETE_DOMAIN, LINK_WINDOW_SECONDS, LINK_MIN_LIFE_SECONDS, LINK_MIN_BODY_BYTES, LINK_SEAL_OVERHEAD_BYTES, LINK_MAX_RECORD_HEADER_BYTES, DEFAULT_LINKS_API_ORIGIN, FULL_LINK_PATH, LINK_ID_PATTERN, LinkError, ED25519_MULTICODEC_PREFIX, PUBLIC_KEY_LENGTH, ExtendedPoint, GROUP_ORDER, FIELD_PRIME, DID_KEY_PATTERN, SERVICE_ISSUER_PATTERN, AUDIENCE_PATTERN, TIMESTAMP_PATTERN, NONCE_PATTERN, CID_PATTERN, HEADER_KEYS, DELETE_KEYS, ed25519DidKey, linkTypeSchema, linkHeaderV1Schema, linkSignatureV1Schema, linkDeleteRequestV1Schema, LINK_FRAGMENT_VERSION, SHORT_PATH, SHORT_FRAGMENT, FULL_FRAGMENT, REMOVED_FRAGMENT, MAX_FULL_RECORD_JSON_BYTES, jsonObject, MAX_APPROVAL_LEASE_SECONDS, positiveSeconds, timestamp, did, approvalRenewalRequestSchema, approvalRenewalSchema, bytes32, ed25519Jwk, p256Jwk, origin, permission, isoUtc, invitationContext, registryPublishNode, registryPublishSpaceNode, registryPublishSpace, registryPublishPayload, registryPublishContext, approvalContext, requestSchema, DAY_SECONDS, DEFAULT_REGISTRY_PUBLISH_LIFETIME_SECONDS, DEFAULT_TIMEOUT_MS, MAX_JSON_RESPONSE_BYTES, AUDIENCE_ORIGIN, createdSchema, errorBodySchema, KEY_PARAMETER, DEFAULT_SHARE_ORIGINS, APPROVAL_RESULT_CLIENT_ID, APPROVAL_POLL_INTERVAL_MS, REQUEST_TIMEOUT_MS, MIN_REQUEST_TIMEOUT_MS, RESULT_REF_PATTERN, RELAY_INFO, ApprovalClientError, defaultSleep, EVM_SIGNATURE_PATTERN;
+function checkSpaceHostResultBinding(opened, expected) {
+  const allowed2 = /* @__PURE__ */ new Set(["resultVersion", "kind", "requestId", "requestDigest", "requesterDid", "targetDid", "ownerDid", "siwe", "signature"]);
+  if (Object.keys(opened).some((key) => !allowed2.has(key))) {
+    throw invalidResult("The encrypted result contains unknown fields.");
+  }
+  const { ownerDid, siwe, signature } = opened;
+  const differing = [
+    ["resultVersion", opened.resultVersion === 1],
+    ["kind", opened.kind === "space-host"],
+    ["requestId", opened.requestId === expected.requestId],
+    ["requestDigest", opened.requestDigest === expected.bodyCid],
+    ["requesterDid", opened.requesterDid === expected.request.issuer],
+    ["targetDid", opened.targetDid === expected.request.targetDid],
+    ["ownerDid", typeof ownerDid === "string" && ownerDid.toLowerCase() === expected.ownerDid.toLowerCase()],
+    ["siwe", typeof siwe === "string" && siwe.length > 0],
+    ["signature", typeof signature === "string" && EVM_SIGNATURE_PATTERN.test(signature)]
+  ].filter(([, matches2]) => !matches2).map(([field]) => field);
+  if (differing.length > 0) {
+    throw invalidResult(`The encrypted result does not match this request (${differing.join(", ")}).`);
+  }
+  return { ownerDid, siwe, signature };
+}
+var SHA256_CODE, ENVELOPE_AAD_LABEL, SEALED_BLOB_VERSION, AAD, KEY_LENGTH, NONCE_LENGTH, TAG_LENGTH, HEADER_LENGTH, LINK_TYPES, MAX_LINK_BODY_BYTES, MAX_LINK_REQUEST_BYTES, LINK_TYPE_SPECS, LINK_HEADER_DOMAIN, LINK_DELETE_DOMAIN, LINK_WINDOW_SECONDS, LINK_MIN_LIFE_SECONDS, LINK_MIN_BODY_BYTES, LINK_SEAL_OVERHEAD_BYTES, LINK_MAX_RECORD_HEADER_BYTES, DEFAULT_LINKS_API_ORIGIN, FULL_LINK_PATH, LINK_ID_PATTERN, LinkError, ED25519_MULTICODEC_PREFIX, PUBLIC_KEY_LENGTH, ExtendedPoint, GROUP_ORDER, FIELD_PRIME, DID_KEY_PATTERN, SERVICE_ISSUER_PATTERN, AUDIENCE_PATTERN, TIMESTAMP_PATTERN, NONCE_PATTERN, CID_PATTERN, HEADER_KEYS, DELETE_KEYS, ed25519DidKey, linkTypeSchema, linkHeaderV1Schema, linkSignatureV1Schema, linkDeleteRequestV1Schema, LINK_FRAGMENT_VERSION, SHORT_PATH, SHORT_FRAGMENT, FULL_FRAGMENT, REMOVED_FRAGMENT, MAX_FULL_RECORD_JSON_BYTES, jsonObject, MAX_APPROVAL_LEASE_SECONDS, positiveSeconds, timestamp, did, approvalRenewalRequestSchema, approvalRenewalSchema, bytes32, ed25519Jwk, p256Jwk, origin, permission, isoUtc, invitationContext, registryPublishNode, registryPublishSpaceNode, registryPublishSpace, registryPublishPayload, registryPublishContext, spaceHostPayload, spaceHostContext, approvalContext, requestSchema, DAY_SECONDS, DEFAULT_REGISTRY_PUBLISH_LIFETIME_SECONDS, SPACE_HOST_REQUEST_LIFETIME_SECONDS, DEFAULT_TIMEOUT_MS, MAX_JSON_RESPONSE_BYTES, AUDIENCE_ORIGIN, createdSchema, errorBodySchema, KEY_PARAMETER, DEFAULT_SHARE_ORIGINS, APPROVAL_RESULT_CLIENT_ID, APPROVAL_POLL_INTERVAL_MS, REQUEST_TIMEOUT_MS, MIN_REQUEST_TIMEOUT_MS, RESULT_REF_PATTERN, RELAY_INFO, ApprovalClientError, defaultSleep, EVM_SIGNATURE_PATTERN;
 var init_links = __esm({
   "../share-envelope/dist/links.js"() {
     "use strict";
@@ -10011,7 +10049,23 @@ var init_links = __esm({
       version: external_exports.literal(1),
       payload: registryPublishPayload
     }).strict();
-    approvalContext = external_exports.discriminatedUnion("kind", [invitationContext, registryPublishContext]);
+    spaceHostPayload = external_exports.object({
+      /** The space to host, `tinycloud:pkh:eip155:<chainId>:<address>:<name>`, the address in EIP-55 form. */
+      spaceId: external_exports.string().regex(/^tinycloud:pkh:eip155:[1-9]\d{0,15}:0x[0-9a-fA-F]{40}:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/),
+      /** The storage server's origin; always the request's `nodeOrigin`. */
+      nodeOrigin: origin,
+      /** The storage server's key for this space (`GET /peer/generate/<space>`). */
+      nodeDid: external_exports.string().refine((value2) => {
+        const key = linkIssuerPublicKey(value2);
+        return key !== null && ed25519KeyProblem(key) === null;
+      })
+    }).strict();
+    spaceHostContext = external_exports.object({
+      kind: external_exports.literal("space-host"),
+      version: external_exports.literal(1),
+      payload: spaceHostPayload
+    }).strict();
+    approvalContext = external_exports.discriminatedUnion("kind", [invitationContext, registryPublishContext, spaceHostContext]);
     requestSchema = external_exports.object({
       issuer: external_exports.string(),
       requestVersion: external_exports.literal(1),
@@ -10032,9 +10086,10 @@ var init_links = __esm({
        * maximum; it has no upper bound of its own, and the approver may still choose less.
        */
       suggestedLifetimeSeconds: external_exports.number().int().positive().optional()
-    }).strict().refine((request) => request.suggestedLifetimeSeconds === void 0 || request.suggestedLifetimeSeconds <= request.grantLifetimeSeconds).refine((request) => request.context === void 0 ? request.permissions.length > 0 : request.permissions.length === 0);
+    }).strict().refine((request) => request.suggestedLifetimeSeconds === void 0 || request.suggestedLifetimeSeconds <= request.grantLifetimeSeconds).refine((request) => request.context === void 0 ? request.permissions.length > 0 : request.permissions.length === 0).refine((request) => request.context?.kind !== "space-host" || request.context.payload.nodeOrigin === request.nodeOrigin && request.requesterDid === void 0 && request.reason === void 0 && request.suggestedLifetimeSeconds === void 0);
     DAY_SECONDS = 86400;
     DEFAULT_REGISTRY_PUBLISH_LIFETIME_SECONDS = 600;
+    SPACE_HOST_REQUEST_LIFETIME_SECONDS = 600;
     DEFAULT_TIMEOUT_MS = 1e4;
     MAX_JSON_RESPONSE_BYTES = 4096;
     AUDIENCE_ORIGIN = /^https:\/\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$/;
