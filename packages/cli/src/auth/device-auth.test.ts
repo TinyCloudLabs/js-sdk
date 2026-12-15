@@ -287,6 +287,16 @@ describe("OpenKey device authorization", () => {
     expect(result.approved).toContainEqual({ ...permissions[1], space: spaceId.toLowerCase() });
   });
 
+  // TC-4664: a manifest entry's description and its own expiry are not part of the request; the expiry bounds its lifetime.
+  test("asks the shortest lifetime a manifest entry names, and sends each entry without its manifest fields", async () => {
+    const described = requested.map((permission, index) => ({ ...permission, description: "Why this is asked",
+      ...(index === 0 ? { expiryMs: 3_600_000 } : {}) })) as PermissionEntry[];
+    const openkey = openKeyRelayStub((start, id) => approved(start, id, { signed: requested, lifetimeMs: 3_600_000 }));
+    await acquire(openkey, { permissions: described, expiry: { durationMs: 7_200_000 } });
+    expect(openkey.startBodies[0]?.permissions).toEqual(requested);
+    expect(openkey.startBodies[0]?.delegationTtlSeconds).toBe(3600);
+  });
+
   test("reports capabilities the owner unchecked and keeps only the signed subset, including the required capability read", async () => {
     const openkey = openKeyRelayStub((start, id) => approved(start, id, { signed: bearerOnly }));
     const result = await acquire(openkey);

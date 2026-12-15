@@ -27,6 +27,7 @@ import {
   expandActionShortNames,
   expandPermissionEntry,
   ManifestValidationError,
+  parseExpiry,
   resolveManifest,
 } from "../../../sdk-core/src/manifest.js";
 import { secretKeyResourceForVaultPath } from "./secret-keys.js";
@@ -52,6 +53,7 @@ import {
 } from "./permission-format.js";
 import { canonicalOwnerDid } from "./owner-did.js";
 import { assertNoCaveatLimits } from "./caveat-refusal.js";
+import { assertEntryLifetimes, entryLifetimeOf } from "../auth/scoped-login.js";
 import { SHARE_PUBLISHING_MANIFEST, SHARE_PUBLISHING_MANIFEST_REF } from "../share/publishing-manifest.js";
 import {
   resolveProfileOperatorType,
@@ -533,12 +535,15 @@ export async function loadManifestPermissions(
     if (refused !== undefined) {
       throw new CLIError("DEVICE_AUTH_UNSUPPORTED_SCOPE", deviceRefusalMessage(refused, DEVICE_MANIFEST_NEXT), ExitCode.USAGE_ERROR);
     }
+    // Every entry's own expiry is checked before any approval link exists, whichever approval it lands in.
+    assertEntryLifetimes(resources);
     return resolvePermissionSpaces(resources, profile, options);
   }
 
   if (typeof manifest.app_id === "string") {
     const permissions = secrets === "only" ? [] : appManifestEntries(manifest);
     if (secrets !== "exclude") permissions.push(...await secretPermissionsFromAppManifest(manifest, profile, options.ownerDid));
+    assertEntryLifetimes(permissions);
     return resolvePermissionSpaces(permissions, profile, options);
   }
 
@@ -583,8 +588,10 @@ function appManifestEntry(entry: Record<string, unknown>, manifest: Record<strin
   const actions = expandActionShortNames(service, Array.isArray(entry.actions) ? entry.actions.map(String) : []);
   // A raw encryption network URN is owner-scoped, not a path in the
   // manifest's space (sdk-core resolveManifest keeps it the same way).
+  // An entry's own expiry bounds the approval's lifetime (`requestLifetimeMs`), as sdk-core resolveManifest carries it.
+  const lifetime = entry.expiry === undefined ? {} : { expiryMs: manifestEntryExpiryMs(entry.expiry) };
   if (isRawEncryptionPermission({ service, path })) {
-    return { service, space: ENCRYPTION_MANIFEST_SPACE, ...rawEncryptionEntry(path, actions) };
+    return { service, space: ENCRYPTION_MANIFEST_SPACE, ...rawEncryptionEntry(path, actions), ...lifetime };
   }
   const encryption = service === ENCRYPTION_PERMISSION_SERVICE;
   const ownSpace = encryption && typeof entry.space === "string" ? entry.space : undefined;
@@ -594,7 +601,17 @@ function appManifestEntry(entry: Record<string, unknown>, manifest: Record<strin
     path: appManifestPath({ service, path, skipPrefix: entry.skipPrefix === true }, manifest.app_id as string),
     actions,
     ...(Array.isArray(entry.caveats) ? { caveats: entry.caveats as PermissionEntry["caveats"] } : {}),
+    ...lifetime,
   };
+}
+
+function manifestEntryExpiryMs(expiry: unknown): number {
+  try {
+    return parseExpiry(expiry as string);
+  } catch (error) {
+    if (!(error instanceof ManifestValidationError)) throw error;
+    throw new CLIError("INVALID_MANIFEST", `Manifest permission ${error.message}.`, ExitCode.USAGE_ERROR);
+  }
 }
 
 /**
@@ -745,17 +762,18 @@ export async function resolvePermissionSpaces(
     // The built-in Share manifest's default/share/ decrypt is a raw encryption prefix,
     // the shape every raw encryption entry has. Without a known owner the login is refused: a profile without
     // this entry cannot publish email shares.
+    // Rebuilt entries keep the entry's own expiry, which bounds the approval's lifetime (`requestLifetimeMs`).
     if (isSharePublishingPrefixDecrypt({ ...entry, service, actions })) {
-      resolved.push({ service, space: ENCRYPTION_MANIFEST_SPACE, path: `${await defaultSecretsNetworkId(profile, options.ownerDid)}/share/`, actions });
+      resolved.push({ service, space: ENCRYPTION_MANIFEST_SPACE, path: `${await defaultSecretsNetworkId(profile, options.ownerDid)}/share/`, actions, ...entryLifetimeOf(entry) });
       continue;
     }
     if (isDeviceDefaultDecrypt({ ...entry, service, actions })) {
       // OpenKey's device flow takes this entry as written and signs the approving owner's own network.
       if (options.device) {
-        resolved.push({ service, space: "default", path: "", actions });
+        resolved.push({ service, space: "default", path: "", actions, ...entryLifetimeOf(entry) });
         continue;
       }
-      resolved.push({ service, space: ENCRYPTION_MANIFEST_SPACE, path: await defaultSecretsNetworkId(profile, options.ownerDid), actions });
+      resolved.push({ service, space: ENCRYPTION_MANIFEST_SPACE, path: await defaultSecretsNetworkId(profile, options.ownerDid), actions, ...entryLifetimeOf(entry) });
       continue;
     }
     let space: string;
