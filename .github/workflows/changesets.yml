@@ -163,11 +163,13 @@ jobs:
           BUILD_SETUP_ENABLED: true
           NODE_OPTIONS: --max-old-space-size=6144
 
-      # The pins embedded in the CLI must still match the upstream node release
-      # before this version is committed and published.
+      # The pins embedded in the CLI must still match the upstream node release,
+      # and that release must be the latest one, before this version is committed
+      # and published. When a newer node release exists, the step says the one
+      # command that moves the pin.
       - name: Verify node release pin
         if: steps.check.outputs.pending != '0'
-        run: bun run --cwd packages/cli check:node-release
+        run: bun run --cwd packages/cli check:node-release:latest
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
@@ -437,6 +439,8 @@ jobs:
         if: steps.unfinished.outputs.sha != ''
         run: git ls-files -m -z -- ':(glob)**/dist/**' | xargs -0 -r git checkout --
 
+      # The version commit is already pushed: check its pin against its own
+      # node release only, so a newer node release cannot stop it partway.
       - name: Verify node release pin
         if: steps.unfinished.outputs.sha != ''
         run: bun run --cwd packages/cli check:node-release

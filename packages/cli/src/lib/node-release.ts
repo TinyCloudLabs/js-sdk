@@ -4,8 +4,10 @@
 // CLI, so the npm package is what vouches for a node binary. Downloads are
 // checked against these pins, never against a `.sha256` file fetched from the
 // same release as the archive. `scripts/generate-node-release.ts` regenerates
-// the file from the upstream release; `check:node-release` fails when the two
-// disagree.
+// the file from the latest upstream release; `check:node-release` fails when the
+// two disagree, and `check:node-release:latest` (run before each CLI release)
+// also fails when a newer node release exists. `tinycloud setup` installs this
+// release and `tinycloud node update` moves an installed node to it.
 //
 // The pinned release is v1.26.42 (supports `serve --config` and packages the
 // archive member `tinycloud-node`; `nodeArchiveMemberCandidates` still accepts

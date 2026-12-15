@@ -37,6 +37,7 @@ import {
   resolveCliBinaryPath,
   uninstallTrayAutostart,
 } from "../lib/node-tray.js";
+import { runNodeUpdate } from "../lib/node-update.js";
 import { CLIError, handleError } from "../output/errors.js";
 import { formatField, outputJson, shouldOutputJson } from "../output/formatter.js";
 import { theme } from "../output/theme.js";
@@ -287,6 +288,29 @@ export function registerNodeCommand(program: Command): void {
           process.stdout.write(theme.success("✓ Local TinyCloud node restarted") + "\n");
           process.stdout.write(formatField("URL", url) + "\n");
           process.stdout.write(formatField("Node DID", ready.nodeId) + "\n");
+        }
+      } catch (error) {
+        return handleError(error);
+      }
+    });
+
+  node
+    .command("update")
+    .description("Update the local node to the release this CLI pins; puts the previous release back if the new one does not come up healthy")
+    .option("--timeout <ms>", "Readiness timeout for the updated node in milliseconds", "30000")
+    .action(async (options: { timeout?: string }) => {
+      try {
+        const readyTimeoutMs = parsePositiveInt(options.timeout ?? "30000", "--timeout");
+        const result = await runNodeUpdate({ readyTimeoutMs });
+        if (shouldOutputJson()) {
+          outputJson(result);
+        } else if (!result.updated) {
+          process.stdout.write(theme.success(`✓ The local node already runs tinycloud-node ${result.version}`) + "\n");
+        } else {
+          process.stdout.write(theme.success(`✓ Local TinyCloud node updated to ${result.version}`) + "\n");
+          process.stdout.write(formatField("URL", result.url) + "\n");
+          if (result.nodeDid) process.stdout.write(formatField("Node DID", result.nodeDid) + "\n");
+          if (result.previousBinaryPath) process.stdout.write(formatField("Previous release", result.previousBinaryPath) + "\n");
         }
       } catch (error) {
         return handleError(error);
