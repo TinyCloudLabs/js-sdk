@@ -16,6 +16,10 @@
       "dependsOn": ["^build"],
       "outputs": ["dist/**", "build/**", "web-sdk-wasm/**"]
     },
+    "@tinycloud/courier-channels#build": {
+      "dependsOn": ["^build", "@tinycloud/node-sdk#build"],
+      "outputs": ["dist/**"]
+    },
     "build:wasm": {
       "dependsOn": ["setup"],
       "outputs": ["web-sdk-wasm/**", "node-sdk-wasm/**"]

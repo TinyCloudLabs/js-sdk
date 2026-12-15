@@ -33,7 +33,7 @@ function provingScenario(name: string, body: (fixture: AuthRuntimeFixture) => Pr
     await predecessor;
     const home = await mkdtemp(`${tmpdir()}/tinycloud-i5-conformance-`);
     process.env.TC_HOME = home;
-    const fixture = await createAuthRuntimeFixture({ secretPayloadValue: "i5-secret-canary" });
+    const fixture = await createAuthRuntimeFixture({ secretPayloadValue: "i5-secret-canary", secretSealedToKey: true });
     try {
       await body(fixture);
     } finally {
@@ -100,7 +100,11 @@ provingScenario("3. a missing decrypt grant can be imported and used by a fresh 
   expect(authority).toMatchObject({ status: "authority_required" });
   if (authority.status !== "authority_required") throw new Error("expected authority_required");
   expect(authority.missing).toEqual([
-    expect.objectContaining({ service: "tinycloud.encryption", actions: ["tinycloud.encryption/decrypt"] }),
+    expect.objectContaining({
+      service: "tinycloud.encryption",
+      path: expect.stringMatching(/:default\/secrets\/hermetic_delegation_canary$/),
+      actions: ["tinycloud.encryption/decrypt"],
+    }),
   ]);
   const decryptOnly = fixture.hermetic.permissions.filter((permission) =>
     permission.service === "tinycloud.encryption"
@@ -113,7 +117,9 @@ provingScenario("3. a missing decrypt grant can be imported and used by a fresh 
     delegation,
   });
   expect(imported).toMatchObject({ status: "ok", output: { cid: delegation.cid, activated: true } });
-  expect(await secret(fixture)).toMatchObject({ status: "ok" });
+  expect(await secret(fixture)).toMatchObject({ status: "ok", output: { value: "i5-secret-canary" } });
+  // The secret's own key opened it: no network decrypt was asked.
+  expect(fixture.hermetic.decryptRequests()).toBe(0);
 });
 
 provingScenario("4. no grant requests the exact KV/decrypt union once", async (fixture) => {
@@ -125,6 +131,10 @@ provingScenario("4. no grant requests the exact KV/decrypt union once", async (f
   if (result.status === "authority_required") {
     expect(result.missing).toHaveLength(2);
     expect(result.request.requested).toEqual(result.missing);
+    expect(result.missing).toContainEqual(expect.objectContaining({
+      service: "tinycloud.encryption",
+      path: expect.stringMatching(/:default\/secrets\/hermetic_delegation_canary$/),
+    }));
   }
 });
 

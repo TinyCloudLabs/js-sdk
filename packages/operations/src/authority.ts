@@ -3,6 +3,7 @@ import {
   isCapabilitySubset,
   type PermissionEntry,
 } from "@tinycloud/sdk-core";
+import { parseEncryptionResource } from "@tinycloud/sdk-services/encryption/resource";
 
 /**
  * A capability in the canonical form persisted in a v1 request artifact.
@@ -86,6 +87,17 @@ export interface OperationAuthorityAlternative {
   readonly satisfiedBy: PermissionEntry;
 }
 
+/** A decrypt on one secret's own key: only a grant on that exact key covers it, never a `secrets/` prefix. */
+function isSecretKeyRequirement(requested: PermissionEntry): boolean {
+  if (requested.service !== "tinycloud.encryption" || typeof requested.path !== "string") return false;
+  try {
+    const resource = parseEncryptionResource(requested.path);
+    return resource.kind === "key" && resource.path.startsWith("secrets/");
+  } catch {
+    return false;
+  }
+}
+
 export function evaluateOperationAuthority(
   granted: readonly PermissionEntry[],
   required: readonly PermissionEntry[],
@@ -97,9 +109,11 @@ export function evaluateOperationAuthority(
   const missing: CanonicalPermissionEntry[] = [];
 
   for (const requested of canonicalRequired) {
+    const exactKeyOnly = isSecretKeyRequirement(requested);
     const sameScope = canonicalGranted.filter((candidate) =>
       candidate.service === requested.service &&
-      operationSpacesEqual(candidate.space, requested.space)
+      operationSpacesEqual(candidate.space, requested.space) &&
+      (!exactKeyOnly || candidate.path === requested.path)
     );
     if (isCapabilitySubset([requested], sameScope).subset) continue;
     const requestedId = JSON.stringify(requested);

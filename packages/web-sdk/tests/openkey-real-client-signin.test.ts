@@ -200,29 +200,7 @@ const config = (openkey: OpenKey, mode?: "iframe" | "popup") => ({
 test.each([
   ["new TinyCloudWeb()", (openkey: OpenKey) => new (require("../dist/index.cjs").TinyCloudWeb)(config(openkey))],
   ["TinyCloudWeb.create()", (openkey: OpenKey) => require("../dist/index.cjs").TinyCloudWeb.create(config(openkey))],
-])("%s: signIn() with the real OpenKey client defaults to embedded iframe without opening a popup", async (_, make) => {
-  const openkey = new OpenKey({ host: OPENKEY, appName: "Embedded default app" });
-  const web = await make(openkey);
-  activeWeb = web;
-
-  const result = await web.signIn();
-
-  expect(result.address.toLowerCase()).toBe(owner.address.toLowerCase());
-  expect(opened).toHaveLength(0);
-  expect(frames.flatMap((frame) => frame.visited)).toEqual([
-    expect.stringMatching(new RegExp(`^${OPENKEY}/widget/embed/connect\\?`)),
-    expect.stringMatching(new RegExp(`^${OPENKEY}/widget/embed/sign\\?`)),
-  ]);
-  const sign = frames.flatMap((frame) => frame.posted).find((message) => message.type === "openkey:sign:request")!;
-  expect(sign.keyId).toBe("key-1");
-  expect(sign.biometrics).toMatchObject({ modality: "voiceprint", actions: ["enroll", "match"] });
-  expect(web.biometricsGrant).toBeUndefined();
-});
-
-test.each([
-  ["new TinyCloudWeb()", (openkey: OpenKey) => new (require("../dist/index.cjs").TinyCloudWeb)(config(openkey, "popup"))],
-  ["TinyCloudWeb.create()", (openkey: OpenKey) => require("../dist/index.cjs").TinyCloudWeb.create(config(openkey, "popup"))],
-])("%s: explicit mode \"popup\" with the real OpenKey client opens exactly one window for key choice, approval and voiceprint", async (_, make) => {
+])("%s: signIn() with the real OpenKey client defaults to popup and opens exactly one window for key choice, approval and voiceprint", async (_, make) => {
   const openkey = new OpenKey({ host: OPENKEY, appName: "One window app" });
   const web = await make(openkey);
   activeWeb = web;
@@ -246,5 +224,27 @@ test.each([
   // The voiceprint screen is asked for in the same approval.
   expect(sign.biometrics).toMatchObject({ modality: "voiceprint", actions: ["enroll", "match"] });
   expect(popup!.closed).toBe(true);
+  expect(web.biometricsGrant).toBeUndefined();
+});
+
+test.each([
+  ["new TinyCloudWeb()", (openkey: OpenKey) => new (require("../dist/index.cjs").TinyCloudWeb)(config(openkey, "iframe"))],
+  ["TinyCloudWeb.create()", (openkey: OpenKey) => require("../dist/index.cjs").TinyCloudWeb.create(config(openkey, "iframe"))],
+])("%s: explicit mode \"iframe\" with the real OpenKey client runs embedded without opening a popup", async (_, make) => {
+  const openkey = new OpenKey({ host: OPENKEY, appName: "Embedded app" });
+  const web = await make(openkey);
+  activeWeb = web;
+
+  const result = await web.signIn();
+
+  expect(result.address.toLowerCase()).toBe(owner.address.toLowerCase());
+  expect(opened).toHaveLength(0);
+  expect(frames.flatMap((frame) => frame.visited)).toEqual([
+    expect.stringMatching(new RegExp(`^${OPENKEY}/widget/embed/connect\\?`)),
+    expect.stringMatching(new RegExp(`^${OPENKEY}/widget/embed/sign\\?`)),
+  ]);
+  const sign = frames.flatMap((frame) => frame.posted).find((message) => message.type === "openkey:sign:request")!;
+  expect(sign.keyId).toBe("key-1");
+  expect(sign.biometrics).toMatchObject({ modality: "voiceprint", actions: ["enroll", "match"] });
   expect(web.biometricsGrant).toBeUndefined();
 });

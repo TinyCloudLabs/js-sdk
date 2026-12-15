@@ -7,15 +7,23 @@
     "@tinycloud/node-sdk",
     "@tinycloud/replica",
     "@tinycloud/bootstrap",
-    "@tinycloud/web-sdk"
+    "@tinycloud/web-sdk",
+    "@tinycloud/cli",
+    "@tinycloud/operations",
+    "@tinycloud/web-sdk-wasm",
+    "@tinycloud/node-sdk-wasm"
   ],
   "baselines": {
-    "@tinycloud/sdk-services": "3.26.0",
-    "@tinycloud/sdk-core": "3.26.0",
-    "@tinycloud/node-sdk": "3.26.0",
-    "@tinycloud/replica": "0.4.19",
-    "@tinycloud/bootstrap": "2.12.0",
-    "@tinycloud/web-sdk": "3.26.0"
+    "@tinycloud/sdk-services": "3.28.1",
+    "@tinycloud/sdk-core": "3.30.0",
+    "@tinycloud/node-sdk": "3.30.0",
+    "@tinycloud/replica": "0.4.23",
+    "@tinycloud/bootstrap": "2.13.0",
+    "@tinycloud/web-sdk": "3.30.0",
+    "@tinycloud/cli": "1.18.0",
+    "@tinycloud/operations": "0.12.2",
+    "@tinycloud/web-sdk-wasm": "2.0.0",
+    "@tinycloud/node-sdk-wasm": "2.0.0"
   },
   "expect": {}
 }

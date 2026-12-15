@@ -17,6 +17,7 @@ import {
   type RegistryCacheStore,
 } from "./registry-cache";
 import { pkhDid } from "./identity";
+import { sameTinyCloudNode } from "./tinycloud-node";
 import {
   DEFAULT_TINYCLOUD_FALLBACK_HOST,
   DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL,
@@ -859,13 +860,34 @@ export class NodeUnreachableError extends Error {
   }
 }
 
+export type RegistryResourceAccess = "read" | "write" | "host" | "encryption";
+
+export interface NodeNotFoundDetail {
+  readonly resource?: string;
+  readonly access?: RegistryResourceAccess;
+}
+
+export interface UnregisteredSpaceFromError {
+  readonly subject: string;
+  readonly spaceId: string;
+  readonly spaceName: string;
+  readonly isDefaultHostOnly: boolean;
+}
+
+const SPACE_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,62}$/;
+const OWNER_SPACE_URI_RE = /^tinycloud:pkh:eip155:([1-9][0-9]*):(0x[a-fA-F0-9]{40}):([^/?#\s]+)$/;
+const OWNER_SUBJECT_PKH_RE = /^did:pkh:eip155:([1-9][0-9]*):(0x[a-fA-F0-9]{40})$/;
+
 /** Sign-in found no usable host for a registered owner, or none for an unregistered owner when `newUserHost` is null. */
 export class NodeNotFoundError extends Error {
   readonly code = "node_not_found" as const;
+  readonly resource?: string;
+  readonly access?: RegistryResourceAccess;
 
   constructor(
     readonly subject: string,
     readonly verdict: RegisteredRegistryVerdict | UnregisteredRegistryVerdict,
+    detail?: NodeNotFoundDetail,
   ) {
     super(
       verdict.status === "registered"
@@ -873,7 +895,100 @@ export class NodeNotFoundError extends Error {
         : `${subject} is not registered and newUserHost is null`,
     );
     this.name = "NodeNotFoundError";
+    if (detail?.resource !== undefined) this.resource = detail.resource;
+    if (detail?.access !== undefined) this.access = detail.access;
   }
+}
+
+/**
+ * Inspect a `NodeNotFoundError` (instanceof or duck-typed `code === "node_not_found"`)
+ * and extract the unregistered owner-scoped space name when a registered owner's
+ * requested space has no usable host in `verdict.record.spaces`.
+ */
+export function unregisteredSpaceNameFromError(
+  error: unknown,
+): UnregisteredSpaceFromError | null {
+  if (error === null || typeof error !== "object") return null;
+  const candidate = error as {
+    readonly code?: unknown;
+    readonly subject?: unknown;
+    readonly verdict?: unknown;
+    readonly resource?: unknown;
+    readonly access?: unknown;
+  };
+  if (!(error instanceof NodeNotFoundError) && candidate.code !== "node_not_found") {
+    return null;
+  }
+
+  const { subject, verdict, resource, access } = candidate;
+  if (access === "encryption") return null;
+  if (access !== undefined && access !== "read" && access !== "write" && access !== "host") {
+    return null;
+  }
+  if (typeof subject !== "string" || typeof resource !== "string") return null;
+
+  const subjectMatch = OWNER_SUBJECT_PKH_RE.exec(subject);
+  const spaceMatch = OWNER_SPACE_URI_RE.exec(resource);
+  if (subjectMatch === null || spaceMatch === null) return null;
+  if (spaceMatch[2]!.toLowerCase() !== subjectMatch[2]!.toLowerCase()) return null;
+
+  const spaceName = spaceMatch[3]!;
+  if (!SPACE_SLUG_RE.test(spaceName)) return null;
+
+  if (verdict === null || typeof verdict !== "object") return null;
+  const v = verdict as Partial<RegisteredRegistryVerdict | UnregisteredRegistryVerdict>;
+  if (v.status !== "registered") return null;
+  const record = (v as RegisteredRegistryVerdict).record;
+  if (
+    record === null ||
+    typeof record !== "object" ||
+    !Array.isArray(record.nodes) ||
+    !Array.isArray(record.spaces)
+  ) {
+    return null;
+  }
+
+  const nodeUrls = new Map<string, string>();
+  for (const node of record.nodes) {
+    if (node && typeof node === "object" && typeof node.did === "string" && typeof node.url === "string") {
+      nodeUrls.set(node.did, node.url);
+    }
+  }
+
+  const matchingSpace = record.spaces.find(
+    (entry) =>
+      entry !== null &&
+      typeof entry === "object" &&
+      typeof entry.space === "string" &&
+      sameSpaceIdentifier(entry.space, resource),
+  );
+  if (matchingSpace && Array.isArray(matchingSpace.nodes)) {
+    const hasUsableHost = matchingSpace.nodes.some((entry) => {
+      if (entry === null || typeof entry !== "object" || typeof entry.did !== "string") return false;
+      if (access === "write" && entry.mode !== "read-write") return false;
+      const url = nodeUrls.get(entry.did);
+      if (url === undefined) return false;
+      try {
+        exactHttpOrigin(url, "registry host");
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    if (hasUsableHost) return null;
+  }
+
+  const singleNode = record.nodes.length === 1 ? record.nodes[0] : undefined;
+  const singleOrigin = singleNode && typeof singleNode.url === "string" ? httpOrigin(singleNode.url) : undefined;
+  const isDefaultHostOnly =
+    singleOrigin !== undefined && sameTinyCloudNode(singleOrigin, DEFAULT_TINYCLOUD_FALLBACK_HOST);
+
+  return {
+    subject,
+    spaceId: resource,
+    spaceName,
+    isDefaultHostOnly,
+  };
 }
 
 /**
@@ -1049,7 +1164,7 @@ export async function resolveRegistryResource(
     if (options.cacheStore) {
       await dropOwnerRegistryCache(subject, options.cacheStore, options.sequenceStore, registryOwnerKeyV2(subject), verdict.sequence, verdictRevisions.get(verdict)!);
     }
-    throw new NodeNotFoundError(subject, verdict);
+    throw new NodeNotFoundError(subject, verdict, { resource, access });
   };
 
   let targetDids: string[];

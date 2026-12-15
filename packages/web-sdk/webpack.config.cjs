@@ -276,6 +276,11 @@ const lazyLoaderExternals = (type, ext) => ({ context, request }, callback) => {
     callback(null, `${type} ./runtime-grants.${ext}`);
     return;
   }
+  // Team spaces (create, grant, join): their own file, loaded on first use.
+  if (request === "./team-space.js" && context === path.resolve(__dirname, "../node-sdk/dist")) {
+    callback(null, `${type} ./team-space.${ext}`);
+    return;
+  }
   if (request === "./secret-read.js" && context === path.resolve(__dirname, "../node-sdk/dist")) {
     callback(null, `${type} ./secret-read.${ext}`);
     return;
@@ -316,6 +321,21 @@ const lazyExternals = (moduleType, ext) => ({ context, request }, callback) => {
     callback(null, `${moduleType} ./panel-data.${ext}`);
     return;
   }
+  // The team-space chunk carries node-sdk's delegation code: its issued and renewal loads go to the sibling
+  // files the root loads them from, not to a split chunk the CommonJS build cannot locate. Its links import stays a
+  // package import, as in the root.
+  if (request === LINKS_REQUEST) {
+    callback(null, `import ${request}`);
+    return;
+  }
+  if (isIssuedDelegationsRequest({ context, request })) {
+    callback(null, `${moduleType} ./delegations-issued.${ext}`);
+    return;
+  }
+  if (request === "@tinycloud/sdk-core/delegations/renewal" && context === path.resolve(__dirname, "../node-sdk/dist")) {
+    callback(null, `${moduleType} ./delegations-renewal.${ext}`);
+    return;
+  }
   // The prompt's permission expansion is the root bundle's (TC-4294), loaded by relative sibling path.
   if (request === "../index" && context === path.resolve(__dirname, "src/notifications")) {
     callback(null, `${moduleType} ./index.${ext}`);
@@ -340,6 +360,7 @@ const lazyEntries = {
   "encryption-keys": "./src/encryption-keys-entry.ts",
   "space-hosting": "./src/space-hosting-entry.ts",
   "runtime-grants": "./src/runtime-grants-entry.ts",
+  "team-space": "./src/team-space-entry.ts",
   "secret-read": "./src/secret-read-entry.ts",
   "session-retire": "./src/session-retire-entry.ts",
   "registry-verdict-cache": "./src/registry-verdict-cache-entry.ts",
@@ -378,7 +399,7 @@ const lazyCjsConfig = {
   entry: lazyEntries,
   externals: lazyExternals("commonjs", "cjs"),
   plugins: [...cjsConfig.plugins.filter(notChunkLimit), promptExpansionBridge],
-  output: { ...cjsConfig.output, filename: "[name].cjs" },
+  output: { ...cjsConfig.output, filename: "[name].cjs", environment: { ...cjsConfig.output.environment, dynamicImport: true } },
 };
 
 const sharePlacementConfig = (config, type, ext) => ({

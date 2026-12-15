@@ -8,8 +8,9 @@ const shared = {
   clean: false,
   // The replica engine and store ship inside the CLI; SQLite itself is the
   // runtime's built-in module, loaded on demand by `tc replica`.
-  // Courier ships inside the CLI as `tc courier`, in its own lazy entry.
-  noExternal: ["@tinycloud/share-sdk", "@tinycloud/share-envelope", "@tinycloud/replica", "@tinycloud/courier"],
+  // Courier ships inside the CLI as `tc courier`, in its own lazy entry; `tc courier channels` (the channels agent
+  // and its MLS stack) in another, so neither is a runtime dependency of the published CLI.
+  noExternal: ["@tinycloud/share-sdk", "@tinycloud/share-envelope", "@tinycloud/replica", "@tinycloud/courier", "@tinycloud/courier-channels", "ts-mls", "@hpke/core", "@noble/curves", "@noble/hashes", "@scure/base"],
 } satisfies Options;
 
 // tsup runs array configs concurrently via Promise.all, so clean dist once upfront before building.
@@ -23,7 +24,7 @@ export default defineConfig((cliOptions) => {
       // Self-contained entries: no chunk imports.
       // The launcher entry chooses which installed version `bin/tinycloud` runs; it imports only Node built-ins.
       // release-attestation is the CLI's prepack check of same-run @tinycloud provenance (scripts/release-shrinkwrap.mjs).
-      entry: ["src/index.ts", "src/courier-entry.ts", "src/update-check-entry.ts", "src/launcher.ts", "src/release-attestation.ts"],
+      entry: ["src/index.ts", "src/courier-entry.ts", "src/courier-channels-entry.ts", "src/update-check-entry.ts", "src/launcher.ts", "src/release-attestation.ts"],
       dts: true,
       splitting: false,
     },

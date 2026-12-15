@@ -176,7 +176,7 @@ describe.skipIf(!NODE_BIN)("tc replica Secrets against a real local SQLite node"
     if (child) await stopChild(child);
   }
 
-  async function tc(args: string[], profile: string, offline = false, stdin?: string, namedKeyWrites = false): Promise<Run> {
+  async function tc(args: string[], profile: string, offline = false, stdin?: string): Promise<Run> {
     let child: ChildProcess;
     try {
       child = trackChild(spawn("node", [
@@ -186,7 +186,6 @@ describe.skipIf(!NODE_BIN)("tc replica Secrets against a real local SQLite node"
         cwd: home,
         env: {
           ...cliEnvBase,
-          ...(namedKeyWrites ? { TC_SECRETS_NAMED_KEY_WRITES: "1" } : {}),
           TMPDIR: temp, TC_HOME: home, HOME: home, TC_NO_NETWORK_LOG: join(home, "network.log"),
         },
         stdio: ["pipe", "pipe", "pipe"],
@@ -231,8 +230,8 @@ describe.skipIf(!NODE_BIN)("tc replica Secrets against a real local SQLite node"
     return result;
   }
 
-  async function ok<T = unknown>(args: string[], profile: string, stdin?: string, namedKeyWrites = false): Promise<T> {
-    const result = await tc(args, profile, false, stdin, namedKeyWrites);
+  async function ok<T = unknown>(args: string[], profile: string, stdin?: string): Promise<T> {
+    const result = await tc(args, profile, false, stdin);
     if (result.code !== 0) throw new Error(`local tc command failed with exit ${result.code}`);
     return parseJson<T>(result.stdout.toString(), "local tc output unreadable");
   }
@@ -355,11 +354,20 @@ describe.skipIf(!NODE_BIN)("tc replica Secrets against a real local SQLite node"
     await ok(["--host", host, "auth", "login", "--method", "local"], "owner");
     const network = await ok<{ networkId: string }>(["--host", host, "secrets", "network", "init"], "owner");
     encryptionNetworkId = network.networkId;
-    await ok(["--host", host, "secrets", "put", legacyName, "--stdin"], "owner", secretMarker);
-    await ok(["--host", host, "secrets", "put", ownerName, "--stdin"], "owner", secretMarker, true);
+    // An older-format record, sealed to the network, as writers stored secrets before each had its own key.
+    const { createSDKInstance } = await import("../src/lib/sdk.js");
+    await withTinyCloudStateRoot(home, async () => {
+      const writer = await createSDKInstance({
+        profile: "owner", host, tinycloudRegistryUrl: registry.url.origin,
+        verbose: false, noCache: false, quiet: true, replication: false, replicationDebug: false,
+      });
+      const stored = await writer.secrets.put(legacyName, secretMarker, { namedKey: false });
+      expect(stored.ok).toBe(true);
+    });
+    await ok(["--host", host, "secrets", "put", ownerName, "--stdin"], "owner", secretMarker);
     outOfScope = `vault/private/${ownerName}`;
     // A random secret name and random bytes are test fixtures only.
-    await ok(["--host", host, "secrets", "put", ownerName, "--scope", "TC733", "--stdin"], "owner", scopedMarker, true);
+    await ok(["--host", host, "secrets", "put", ownerName, "--scope", "TC733", "--stdin"], "owner", scopedMarker);
     const ownerProfile = await readProfile("owner");
     const ownerSigner = new PrivateKeySigner(ownerProfile.privateKey);
     const wasm = new NodeWasmBindings();

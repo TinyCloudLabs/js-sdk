@@ -1,5 +1,44 @@
 # @tinycloud/operations
 
+## 0.12.2
+
+### Patch Changes
+
+- Updated dependencies [505d377]
+  - @tinycloud/sdk-core@3.30.0
+  - @tinycloud/node-sdk@3.30.0
+
+## 0.12.1
+
+### Patch Changes
+
+- Updated dependencies [9886237]
+  - @tinycloud/sdk-core@3.29.0
+  - @tinycloud/node-sdk@3.29.0
+
+## 0.12.0
+
+### Minor Changes
+
+- 6154b4b: Each secret has its own key, and reading one takes one approval. `tc secrets put` seals every secret to its own key on the default network (`urn:tinycloud:encryption:<owner>:default/secrets/<name>`), and its one approval covers the record and `key.create` and `decrypt` on that key. A node without per-secret keys returns `NAMED_KEYS_UNSUPPORTED`. `tinycloud.secrets.get`, `tc secrets get` and a manifest `secrets` block ask for decrypt on each named secret's own key together with the read, so the owner approves once and the read goes straight through. `composeManifestRequest` and `resolveManifest` take an `ownerDid` option for this. A session that already reads with the network decrypt keeps it.
+
+  Details: TC-4685
+
+### Patch Changes
+
+- ee11fa0: Align local-node defaults and fail-closed personal-node routing for web and desktop apps:
+  - Change `DEFAULT_LOCAL_NODE_URL` to `http://127.0.0.1:8081` and add LAN HTTPS derivation and ranking helpers (`deriveLocalLinkCandidatesFromRemoteUrl`, `extractLocalLinkCandidatesFromRecordV2`, `rankReachableDestinations`, `classifyNodeTransport`, `DEFAULT_LOCAL_LINK_PORT`) for `*.tinycloud.link` and `*.local.tinycloud.link` nodes, plus v2 registry record discovery in `discoverLocalTinyCloudNode`.
+  - Add `NodeUnreachableError` (`code: "node_unreachable"`) and `onChainResolver` support on registry lookup policy so registered owners and explicit local-node configurations fail closed when reachable hosts are offline instead of falling back to `node.tinycloud.xyz`.
+  - Prefer verified `*.local.tinycloud.link` LAN HTTPS over remote `*.tinycloud.link` at sign-in and resource routing, allow multi-host sign-in when at least one verified host responds, evict stale LAN shortcuts on failure, and expose `activeNodeInfo` across `NodeUserAuthorization`, `TinyCloudNode`, and `TinyCloudWeb`.
+  - Activate a session on every node it needs: redundant hosts of the same space fail over to each other (and a LAN shortcut falls back to its remote origin), each requested space and the encryption node must activate, a node serving several spaces is activated once, and a required space or encryption node that cannot be reached surfaces `PartialNodeWriteError`. Derived `*.local.tinycloud.link` probes are bounded by `LOCAL_LINK_PROBE_TIMEOUT_MS` at both sign-in and session activation.
+
+  Details: TC-1443, TC-1444
+
+- e6f818c: The tc-apps skill shows the faster ways to read and write app data: a SQLite index for collections, `batchGet()` (`tinycloud_apps_read`), the ETag a `put()` returns in place of a read-back, `tc.kv.changes()` for deltas, and `hooks` or `watch` in place of polling loops.
+
+  Details: TC-4678
+  - @tinycloud/node-sdk@3.28.2
+
 ## 0.11.1
 
 ### Patch Changes

@@ -1,5 +1,45 @@
 # @tinycloudlabs/sdk-services
 
+## 3.28.1
+
+### Patch Changes
+
+- 49130af: Support the reserved `biometrics/voiceprint/v1` deletable named key across `@tinycloud/sdk-services`, `@tinycloud/sdk-core`, `@tinycloud/node-sdk`, `@tinycloud/web-sdk`, and `@tinycloud/cli`.
+  - `NamedKeyClient` treats `biometrics/...` paths as seeded (`deletable`) keys and fetches descriptors through authenticated key-describe calls rather than unauthenticated public gets.
+  - Manifest expansion permits `tinycloud.encryption/decrypt` and `tinycloud.encryption/key.create` on exact `urn:tinycloud:encryption:<owner>:default/biometrics/voiceprint/v1` entries while refusing broader `biometrics/` prefixes or paths.
+  - `tc --keys` refuses `biometrics` prefixes so CLI named-key grants cannot target the biometrics namespace.
+
+  Details: TC-4655
+
+## 3.28.0
+
+### Minor Changes
+
+- 3fa46e3: Envelope payloads are encrypted with WebCrypto AES-256-GCM and bind the envelope's `aad`: decrypting needs the same `aad`. Where `crypto.subtle` is missing, such as a plain-http origin, `@noble/ciphers` produces the same bytes. `EncryptionCrypto` gains optional `authEncryptAsync` and `authDecryptAsync`, and `aeadEncrypt` / `aeadDecrypt` are exported.
+
+  Upgrading: envelopes already stored still open. An envelope written with `aad` by this version opens with this version or later, so upgrade everything that reads it.
+
+  `encryptDescriptorCacheTtlMs` (new, on `TinyCloudNode`, `TinyCloudWeb`, `createNamedKeyClient` and `EncryptionService`) lets a run of encrypts reuse the key or network descriptor they last read, for up to one minute. The default, `0`, reads it for every encrypt.
+
+  `@tinycloud/sdk-services/encryption` adds scope keys, opt-in: `ScopeKeyCache` unwraps one key for all the records under a path prefix and keeps it in memory for at most an hour, and `sealBinaryEnvelope` / `openBinaryEnvelope` store each record as raw bytes with a fixed 74-byte overhead. A scope key belongs to one delegation, space and prefix and carries an epoch for rotation. Secrets keep their own keys.
+
+  Details: TC-1441
+
+## 3.27.1
+
+### Patch Changes
+
+- deeb2cb: Look up short feed card IDs using the existing index. Exact IDs still take priority, and ambiguous references still require the full ID.
+
+  Details: TC-4695
+
+## 3.27.0
+
+### Patch Changes
+
+- Updated dependencies [be88189]
+  - @tinycloud/bootstrap@2.13.0
+
 ## 3.26.0
 
 ### Minor Changes

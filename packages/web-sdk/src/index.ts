@@ -9,6 +9,9 @@ export {
   type ShareReceiveResult,
   type SessionRestoreResult,
   type SessionRestoreStatus,
+  type SpaceRegistrationOutcome,
+  type SpaceRegistrationRequestOptions,
+  type SpaceRegistrationResult,
 } from "./modules/tcw";
 export type { TinyCloudUI, UiConfig, UiPosition } from "./ui";
 export type {
@@ -47,8 +50,19 @@ export type {
   UnifiedOwnerRootReceipt,
   RegisterPolicyV3Input,
   RegisterPolicyV3Receipt,
+  CreateTeamSpaceInput,
+  GrantCredentialAccessInput,
+  JoinTeamSpaceInput,
+  TeamSpaceMembership,
 } from "@tinycloud/node-sdk/core";
 export {
+  createOrgMembershipRequirement,
+  createXAccountCredentialRequirement,
+  teamSpaceCapabilityCeiling,
+  teamSpaceMemberCapabilities,
+  validateTeamSpace,
+  type CredentialAccessGrant,
+  type TeamSpace,
   NodeUnreachableError,
   classifyNodeTransport,
   deriveLocalLinkCandidatesFromRemoteUrl,

@@ -37895,7 +37895,21 @@ var PENDING_MS = 15 * 6e4;
 
 // src/courier-entry.ts
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
-function runCourier(argv) {
+
+// src/lib/courier-channels-loader.ts
+function courierChannelsEntrySpecifier(here) {
+  return new URL(here.endsWith(".ts") ? "./courier-channels-entry.ts" : "./courier-channels-entry.js", here).href;
+}
+async function loadCourierChannelsEntry(here) {
+  const load = new Function("specifier", "return import(specifier)");
+  return load(courierChannelsEntrySpecifier(here));
+}
+
+// src/courier-entry.ts
+async function runCourier(argv) {
+  if (argv[0] === "channels") {
+    return (await loadCourierChannelsEntry(import.meta.url)).runCourierChannels(argv.slice(1));
+  }
   return main(argv, { prog: `${CLI_NAME} courier` });
 }
 export {

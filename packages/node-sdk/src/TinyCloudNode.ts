@@ -92,6 +92,8 @@ import {
   ISecretsService,
   IEncryptionService,
   IHooksService,
+  aeadDecrypt,
+  aeadEncrypt,
   ServiceSession,
   ServiceContext,
   type TelemetryConfig,
@@ -228,6 +230,7 @@ import {
   withoutShareLink,
   verifyEip191MessageSignature,
   signCompactUcanRootAuthorization,
+  compactAttenuationForPolicyCapabilities,
   signCompactUcanAuthorization,
   type SessionInvocationSigner,
   markDelegationTerminal,
@@ -286,6 +289,13 @@ import {
   wholeSecondExpiry,
 } from "./delegateToHelpers";
 import { NodeSecretsService } from "./NodeSecretsService";
+import type {
+  CreateTeamSpaceInput,
+  GrantCredentialAccessInput,
+  JoinTeamSpaceInput,
+  TeamSpaceMembership,
+} from "./team-space";
+import type { CredentialAccessGrant, TeamSpace } from "@tinycloud/sdk-core";
 
 export type {
   RegisterPolicyV3Input,
@@ -416,18 +426,8 @@ export interface UnifiedOwnerRootReceipt {
 function unifiedRootAttenuation(
   capabilities: readonly UnifiedPolicyCapability[],
 ): Record<string, Record<string, readonly Record<string, unknown>[]>> {
-  const attenuation: Record<string, Record<string, readonly Record<string, unknown>[]>> = {};
-  for (const capability of capabilities) {
-    if (attenuation[capability.resource] !== undefined) throw new Error("unified owner root contains a duplicate resource");
-    attenuation[capability.resource] = capability.kind === "encryption"
-      ? { [capability.action]: [{}] }
-      : Object.fromEntries(capability.actions.map((action) => [action, [{
-          type: "xyz.tinycloud.resource/selector",
-          kind: capability.selector,
-          value: capability.resource,
-        }]]));
-  }
-  return attenuation;
+  // Same-resource entries merge (prefix + writer-prefix on one folder); see sdk-core.
+  return compactAttenuationForPolicyCapabilities(capabilities) as Record<string, Record<string, readonly Record<string, unknown>[]>>;
 }
 
 export function decodeAuthorizationBytes(authorization: string): Uint8Array {
@@ -929,6 +929,11 @@ export interface TinyCloudNodeConfig {
   keyWrapV2?: boolean;
   /** Require TCW2 incoming network-key wraps, not signed receiver responses. Disabled by default. */
   requireKeyWrapV2?: boolean;
+  /**
+   * How long an encrypt may reuse the key or network descriptor it last read, in
+   * milliseconds, at most one minute. Default `0`: each encrypt reads the current one.
+   */
+  encryptDescriptorCacheTtlMs?: number;
   /** Refuse explicitly designated legacy plaintext columns. Disabled by default. */
   strictEncryption?: boolean;
   /** Hex-encoded private key (with or without 0x prefix). Optional - only needed for wallet mode and signIn() */
@@ -1231,6 +1236,22 @@ interface RuntimePermissionOperation {
   action: string;
   /** Exact signed ReCap attenuation for this action, if any. */
   caveats?: Record<string, unknown>[];
+}
+
+/**
+ * A grant signed with one prefix selector (`xyz.tinycloud.resource/selector`,
+ * kind `prefix`, as a Policy/v3 writer-prefix or prefix capability carries)
+ * covers its path and everything below it, though the path has no trailing `/`.
+ */
+function grantedPrefixSelector(granted: RuntimePermissionOperation): boolean {
+  const caveat = granted.caveats?.length === 1 ? granted.caveats[0] : undefined;
+  return caveat?.type === "xyz.tinycloud.resource/selector" && caveat.kind === "prefix";
+}
+
+/** `path` itself or a path below it, on a segment boundary. */
+function pathSegmentContains(path: string, requested: string): boolean {
+  const base = path.replace(/\/+$/, "");
+  return base !== "" && (requested === base || requested.startsWith(`${base}/`));
 }
 
 
@@ -2608,7 +2629,7 @@ export class TinyCloudNode {
       const hint = candidates[0];
       const host = hint ?? this.config.newUserHost ??
         (this.config.tinycloudFallbackHosts === undefined ? DEFAULT_HOST : this.config.tinycloudFallbackHosts?.[0]);
-      if (!host || (!hint && this.config.newUserHost === null)) throw new NodeNotFoundError(subject, resolved.verdict);
+      if (!host || (!hint && this.config.newUserHost === null)) throw new NodeNotFoundError(subject, resolved.verdict, { resource, access });
       const url = exactHttpOrigin(host, "new-user host");
       warnRegistryDefaultNode(resolved.verdict, this.config.registryCacheStore, this.config.onRegistryFallback);
       return [{ url }];
@@ -6330,6 +6351,40 @@ export class TinyCloudNode {
     };
   }
 
+  /**
+   * Admit every holder of a credential that meets `requirement`, from the pinned issuer, to
+   * `capabilities`. Signs one Policy/v2 and its two owner roots and registers them with this
+   * account's node. Holders join with the returned grant; nothing is sent to them.
+   */
+  async grantCredentialAccess(input: GrantCredentialAccessInput): Promise<CredentialAccessGrant> {
+    const { grantCredentialAccess } = await import("./team-space.js");
+    return grantCredentialAccess(this, input);
+  }
+
+  /**
+   * Open `shared/` of an owned space to the members of an org: every member reads all of
+   * `shared/` and writes only `shared/<their 0x address>/`. The owner keeps full access
+   * through ownership. Hand the returned handle to members; they call `joinTeamSpace`.
+   */
+  async createTeamSpace(input: CreateTeamSpaceInput): Promise<TeamSpace> {
+    const { createTeamSpace } = await import("./team-space.js");
+    return createTeamSpace(this, input);
+  }
+
+  /**
+   * Join a team space with this account's org-membership credential. One admission grants
+   * read on `shared/`, write on `shared/<this account's address>/` and the team-space key.
+   * The membership's `kv` signs with that session. The sign-in must cover this account's
+   * `credentials` space (kv on `v1/`, or hosting it): the Node admits a credential only for
+   * the account whose root authorization controls the space it is kept in.
+   */
+  async joinTeamSpace(input: JoinTeamSpaceInput): Promise<TeamSpaceMembership> {
+    const jwk = (this.currentTinyCloudSession() ?? this._activeServiceSession)?.jwk as { d?: unknown } | undefined;
+    if (typeof jwk?.d !== "string") throw new Error("Not signed in. Call signIn() first.");
+    const { joinTeamSpace } = await import("./team-space.js");
+    return joinTeamSpace(this, input, { sessionPrivateKey: base64UrlDecode(jwk.d) });
+  }
+
   /** Author a proofless Policy/v3 owner root with the authenticated holder key. */
   async createUnifiedOwnerRoot(input: UnifiedOwnerRootInput): Promise<UnifiedOwnerRootReceipt> {
     const ownerDid = this.credentialHolderDid;
@@ -6794,8 +6849,10 @@ export class TinyCloudNode {
       x25519FromSeed: (seed) => wasm.vault_x25519_from_seed(seed),
       x25519Dh: (privateKey, publicKey) =>
         wasm.vault_x25519_dh(privateKey, publicKey),
-      authEncrypt: (key, plaintext) => wasm.vault_encrypt(key, plaintext),
-      authDecrypt: (key, ciphertext) => wasm.vault_decrypt(key, ciphertext),
+      authEncrypt: (key, plaintext, aad) => wasm.vault_encrypt(key, plaintext, aad),
+      authDecrypt: (key, ciphertext, aad) => wasm.vault_decrypt(key, ciphertext, aad),
+      authEncryptAsync: aeadEncrypt,
+      authDecryptAsync: aeadDecrypt,
       sealToNetworkKey: (networkPublicKey, symmetricKey, options) => {
         if (options?.keyWrapV2) return sealKeyV2(networkPublicKey, symmetricKey, options.context);
         let ephemeral;
@@ -7015,6 +7072,7 @@ export class TinyCloudNode {
     return new EncryptionService({
       keyWrapV2: this.config.keyWrapV2 ?? false,
       requireKeyWrapV2: this.config.requireKeyWrapV2 ?? false,
+      encryptDescriptorCacheTtlMs: this.config.encryptDescriptorCacheTtlMs,
       resolveTargetNode: async (networkId) => (await this.encryptionDestination(networkId)).nodeDid,
       crypto,
       signer: {
@@ -10250,7 +10308,8 @@ export class TinyCloudNode {
     return granted.spaceId !== undefined &&
       requested.spaceId !== undefined &&
       this.spaceIdsEqual(granted.spaceId, requested.spaceId) &&
-      this.pathContains(granted.path, requested.path);
+      (this.pathContains(granted.path, requested.path) ||
+        (grantedPrefixSelector(granted) && pathSegmentContains(granted.path, requested.path)));
   }
 
   // Space IDs are `tinycloud:pkh:eip155:<chain>:<0xADDR>:<name>`. Compare

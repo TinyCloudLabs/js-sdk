@@ -107,6 +107,8 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test packages/mcp/src/cli.test.ts
       - name: Run packed MCP CLI regression in isolation
         run: bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test packages/mcp/src/packed-cli.test.ts
+      - name: Test Courier Channels
+        run: node --test packages/courier-channels/test/*.test.mjs
       - name: Verify generated files and coverage ledger
         run: |
           bun run check:operations-mcp

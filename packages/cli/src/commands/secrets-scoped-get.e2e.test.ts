@@ -172,8 +172,8 @@ describe.skipIf(!NODE_BIN)("a scoped OpenKey session reads a secret on its own k
     expect(env().TC_HOST).toBeUndefined();
     const value = `scoped-${randomBytes(12).toString("hex")}`;
     // The owner writes both secrets on their own keys (writers default to the older format, so opt in).
-    await ok(["--profile", "owner", "secrets", "put", "SCOPED_GET_ONE", "--stdin"], value, { TC_SECRETS_NAMED_KEY_WRITES: "1" });
-    await ok(["--profile", "owner", "secrets", "put", "SCOPED_GET_TWO", "--stdin"], "other-value", { TC_SECRETS_NAMED_KEY_WRITES: "1" });
+    await ok(["--profile", "owner", "secrets", "put", "SCOPED_GET_ONE", "--stdin"], value);
+    await ok(["--profile", "owner", "secrets", "put", "SCOPED_GET_TWO", "--stdin"], "other-value");
     const { data } = JSON.parse(await ok(["--profile", "owner", "kv", "get", "vault/secrets/SCOPED_GET_ONE", "--space", "secrets"]));
     const envelope = typeof data === "string" ? JSON.parse(data) : data;
     expect({ v: envelope.v, keyPath: envelope.keyPath }).toEqual({ v: 2, keyPath: "secrets/scoped_get_one" });

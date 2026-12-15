@@ -1,5 +1,111 @@
 # @tinycloudlabs/web-sdk
 
+## 3.30.0
+
+### Minor Changes
+
+- 505d377: Team spaces: a space folder shared with every member of an org. `createTeamSpace({ org: { issuerDid, descriptorDigests: { paid, free } }, claims? })` on `TinyCloudNode` and the web SDK registers a credential policy over `shared/` of an owned space and returns a `TeamSpace` handle. A member calls `joinTeamSpace({ teamSpace, credential })` with their org-membership credential and then reads all of `shared/` and writes under `shared/<their EIP-55 address>/`. The admin keeps access through space ownership; claims such as `role` only narrow who is admitted.
+
+  `grantCredentialAccess({ requirement, issuerDid, contentSource, capabilities })` is the general form: it signs a Policy/v2 for any credential requirement, publishes its two owner roots and registers it. Grants default to 30 days.
+
+  `@tinycloud/sdk-core` adds `createOrgMembershipRequirement` (profile `tinycloud.org-membership/v1`, credential type `opencredentials.org-membership/v1`, 365-day freshness, paid and free admitted rows), `createXAccountCredentialRequirement` (`tinycloud.x-verification/v2`), the `writer-prefix` capability selector, `teamSpaceCapabilityCeiling`, `teamSpaceMemberCapabilities`, `signUnifiedPolicyV2` and `validateTeamSpace`. A policy's `issuerKid` is optional: without it any key of the issuer the node trusts is accepted. Org-membership credentials are admitted with an account (presentation v3); presentation v4 refuses them with `credential-profile-requires-account`. Capabilities naming one resource merge into one attenuation entry when their caveats match; overlapping actions are refused with `capability-duplicate`. Share recipients include `{ kind: "xAccount", xAccountId }`.
+
+  Details: TC-1553
+
+### Patch Changes
+
+- Updated dependencies [505d377]
+  - @tinycloud/sdk-core@3.30.0
+  - @tinycloud/node-sdk@3.30.0
+
+## 3.29.0
+
+### Minor Changes
+
+- 9886237: Add optional `resource` and `access` details to `NodeNotFoundError` and export `unregisteredSpaceNameFromError` in `@tinycloud/sdk-core` (and propagate route context from `@tinycloud/node-sdk`) so callers can identify owner-scoped spaces missing from a registered owner's v2 location record. In `@tinycloud/web-sdk`, `TinyCloudWeb` now recovers automatically on managed OpenKey sign-in and owned-space operations (`config.openkey.client` and `OpenKeyProvider`-compatible `config.provider`) by invoking `registerSpace`, invalidating cached registry verdicts/records, and retrying once.
+
+  Details: TC-4650
+
+### Patch Changes
+
+- Updated dependencies [9886237]
+  - @tinycloud/sdk-core@3.29.0
+  - @tinycloud/node-sdk@3.29.0
+
+## 3.28.2
+
+### Patch Changes
+
+- Updated dependencies [590ca82]
+- Updated dependencies [776a5fc]
+  - @tinycloud/web-sdk-wasm@2.0.0
+  - @tinycloud/node-sdk@3.28.2
+
+## 3.28.1
+
+### Patch Changes
+
+- 49130af: Support the reserved `biometrics/voiceprint/v1` deletable named key across `@tinycloud/sdk-services`, `@tinycloud/sdk-core`, `@tinycloud/node-sdk`, `@tinycloud/web-sdk`, and `@tinycloud/cli`.
+  - `NamedKeyClient` treats `biometrics/...` paths as seeded (`deletable`) keys and fetches descriptors through authenticated key-describe calls rather than unauthenticated public gets.
+  - Manifest expansion permits `tinycloud.encryption/decrypt` and `tinycloud.encryption/key.create` on exact `urn:tinycloud:encryption:<owner>:default/biometrics/voiceprint/v1` entries while refusing broader `biometrics/` prefixes or paths.
+  - `tc --keys` refuses `biometrics` prefixes so CLI named-key grants cannot target the biometrics namespace.
+
+  Details: TC-4655
+
+- a77ec2b: Default `TinyCloudWeb` OpenKey flows to `popup` mode so authenticated users share their first-party OpenKey session across tabs and apps, while continuing to support explicit `mode: "iframe"` and `mode: "redirect"`.
+
+  Details: TC-4603
+
+- Updated dependencies [49130af]
+  - @tinycloud/sdk-core@3.28.1
+  - @tinycloud/node-sdk@3.28.1
+  - @tinycloud/replica@0.4.23
+
+## 3.28.0
+
+### Minor Changes
+
+- 3fa46e3: Envelope payloads are encrypted with WebCrypto AES-256-GCM and bind the envelope's `aad`: decrypting needs the same `aad`. Where `crypto.subtle` is missing, such as a plain-http origin, `@noble/ciphers` produces the same bytes. `EncryptionCrypto` gains optional `authEncryptAsync` and `authDecryptAsync`, and `aeadEncrypt` / `aeadDecrypt` are exported.
+
+  Upgrading: envelopes already stored still open. An envelope written with `aad` by this version opens with this version or later, so upgrade everything that reads it.
+
+  `encryptDescriptorCacheTtlMs` (new, on `TinyCloudNode`, `TinyCloudWeb`, `createNamedKeyClient` and `EncryptionService`) lets a run of encrypts reuse the key or network descriptor they last read, for up to one minute. The default, `0`, reads it for every encrypt.
+
+  `@tinycloud/sdk-services/encryption` adds scope keys, opt-in: `ScopeKeyCache` unwraps one key for all the records under a path prefix and keeps it in memory for at most an hour, and `sealBinaryEnvelope` / `openBinaryEnvelope` store each record as raw bytes with a fixed 74-byte overhead. A scope key belongs to one delegation, space and prefix and carries an epoch for rotation. Secrets keep their own keys.
+
+  Details: TC-1441
+
+### Patch Changes
+
+- Updated dependencies [3fa46e3]
+- Updated dependencies [6154b4b]
+  - @tinycloud/sdk-core@3.28.0
+  - @tinycloud/node-sdk@3.28.0
+  - @tinycloud/replica@0.4.22
+
+## 3.27.1
+
+### Patch Changes
+
+- @tinycloud/node-sdk@3.27.1
+- @tinycloud/replica@0.4.21
+- @tinycloud/sdk-core@3.27.1
+
+## 3.27.0
+
+### Patch Changes
+
+- be88189: Include `credentials`, `files-for-you`, and `messages` in `BOOTSTRAP_SPACE_NAMES` with canonical space manifests so v2 location records and TinyCloud One repair include all first-party spaces (`biometrics` remains excluded until explicit enrollment).
+
+  Add `registry-publish` approval request support (`buildRegistryPublishApprovalSpec`, `checkRegistryPublishResultBinding`) to `@tinycloud/share-envelope/links` and wire OpenKey approval-link signing (including `--timeout` and pending-request resumption) into `tinycloud registry publish` so OpenKey profiles can sign and publish v2 location records from the CLI without raw private keys.
+
+  Details: TC-4650, TC-4651
+
+- Updated dependencies [be88189]
+  - @tinycloud/sdk-core@3.27.0
+  - @tinycloud/node-sdk@3.27.0
+  - @tinycloud/replica@0.4.20
+
 ## 3.26.0
 
 ### Minor Changes
