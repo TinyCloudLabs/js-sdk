@@ -2,7 +2,7 @@
 "@tinycloud/cli": minor
 ---
 
-`tinycloud setup --download` installs tinycloud-node v1.26.42, pinned with its checksums.
+`tinycloud setup --download` installs tinycloud-node v1.26.42, pinned with its checksums. With `--yes`, `tinycloud setup` downloads it when no tinycloud-node is installed, as the interactive prompt does by default; `--no-download` uses only a binary already installed or `--node-bin`.
 
 `tinycloud node service status` reads `ActiveState` and `MainPID` from `systemctl` by name, so an active service reports `running: true` with its pid whatever order `systemctl` prints them in.
 

@@ -102,8 +102,9 @@ export async function runSetupWorkflow(
   });
   let downloadedBinary = false;
   if (!found) {
-    let shouldDownload = options.download === true;
-    if (!shouldDownload && interactive) {
+    // Same default as the prompt: --yes downloads unless --no-download says otherwise.
+    let shouldDownload = options.download === true || (options.download !== false && options.yes === true);
+    if (!shouldDownload && options.download !== false && interactive) {
       shouldDownload = await promptYesNo(
         `tinycloud-node binary was not found locally. Download verified release into ${paths.installedBinary}? [Y/n] `,
         true,
@@ -354,7 +355,8 @@ export function registerSetupCommand(program: Command): void {
     .option("--remote <provider>", "Configure private remote reachability: none | tailscale | cloudflare", "none")
     .option("--tunnel-name <name>", "Cloudflare named tunnel (with --remote cloudflare)")
     .option("--hostname <host>", "Hostname for named Cloudflare tunnel")
-    .option("--download", "Download the pinned tinycloud-node binary if not already installed")
+    .option("--download", "Download the pinned tinycloud-node binary if not already installed (the default with --yes)")
+    .option("--no-download", "Never download tinycloud-node; use a binary already installed or --node-bin")
     .option("--no-start", "Write config and service files without starting the node")
     .option("--yes", "Non-interactive mode: accept default setup choices without prompting")
     .action(async (options: SetupCommandOptions, cmd: Command) => {
