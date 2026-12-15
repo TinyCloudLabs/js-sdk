@@ -3,7 +3,7 @@ import { initializeFeedDatabases, listFeedCards, publishFeedCard, appendFeedResp
 import type { FeedCard, FeedDatabase } from "../../../sdk-services/src/feed";
 import { sqliteHandle, unwrap } from "../../../sdk-services/src/feed/sqlite.test-helper";
 import { CLIError } from "../output/errors.js";
-import { withdrawFeedCard } from "./withdraw.js";
+import { latestPublishedCard, withdrawFeedCard } from "./withdraw.js";
 
 const closers: Array<() => void> = [];
 afterEach(() => { for (const close of closers.splice(0)) close(); });
@@ -89,4 +89,39 @@ test("withdraw keeps a card whose editable choice settings live in payload.edit"
   unwrap(await publishFeedCard(output, { ...decision, payload: { edit: { choiceId: "a", prefill: "draft" } } }));
   await withdrawFeedCard(output, "old", { now });
   expect((await current(output, "old")).payload?.edit).toEqual({ choiceId: "a", prefill: "draft" });
+});
+
+test("the replacement check and withdrawal read one exact card, with the last publication winning", async () => {
+  const { output } = await feed();
+  const id = "One_%'🌱";
+  const last = { ...decision, cardId: id, issuanceId: "last" };
+  for (const card of [decision, { ...last, revision: 9, issuanceId: "higher" }, last, { ...last, cardId: id + "-suffix" }]) {
+    unwrap(await publishFeedCard(output, card));
+  }
+  const counts: number[] = [];
+  const tracked: FeedDatabase = {
+    ...output,
+    async query<T>(...args: Parameters<FeedDatabase["query"]>) {
+      const result = await output.query<T>(...args);
+      counts.push(unwrap(result).rows.length);
+      return result;
+    },
+  };
+  expect(await latestPublishedCard(tracked, "ol")).toBeUndefined();
+  expect(await latestPublishedCard(tracked, id.toLowerCase())).toBeUndefined();
+  expect(await latestPublishedCard(tracked, id)).toEqual(last);
+  const withdrawn = await withdrawFeedCard(tracked, id, { now, supersededBy: "new" });
+  expect(withdrawn).toMatchObject({ revision: 2, issuanceId: "last-withdrawn" });
+  // Missing IDs, preflight, fresh read before withdrawal, publication readback.
+  expect(counts).toEqual([0, 0, 1, 1, 1]);
+});
+
+test("withdraw refuses malformed or mismatched stored cards without writing", async () => {
+  const { output } = await feed();
+  unwrap(await publishFeedCard(output, decision));
+  for (const json of ["{", JSON.stringify({ ...decision, cardId: "other" }), JSON.stringify({ ...decision, revision: 9 })]) {
+    unwrap(await output.execute("UPDATE feed_cards SET card_json = ?", [json]));
+    await expect(withdrawFeedCard(output, "old", { now })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    expect(unwrap(await output.query("SELECT 1 FROM feed_cards")).rows).toHaveLength(1);
+  }
 });

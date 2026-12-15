@@ -1,5 +1,13 @@
 # @tinycloud/cli
 
+## 1.18.1
+
+### Patch Changes
+
+- 9b9f710: Speed up `feed withdraw` and `feed publish --supersedes` on large Feeds by reading only the named card at each check.
+
+  Details: TC-4107
+
 ## 1.18.0
 
 ### Minor Changes

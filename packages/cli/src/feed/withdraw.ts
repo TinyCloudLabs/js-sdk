@@ -1,5 +1,5 @@
-import { listFeedCards, publishFeedCard } from "@tinycloud/sdk-services/feed";
-import type { FeedCard, FeedDatabase } from "@tinycloud/sdk-services/feed";
+import { publishFeedCard } from "@tinycloud/sdk-services/feed";
+import type { FeedCard, FeedDatabase, FeedReadDatabase } from "@tinycloud/sdk-services/feed";
 import { ExitCode } from "../config/constants.js";
 import { CLIError, cliErrorFromService } from "../output/errors.js";
 
@@ -11,6 +11,28 @@ export interface WithdrawnFeedCard {
   withdrawnAt: string;
   /** True when the card was already withdrawn: nothing was written. */
   alreadyWithdrawn: boolean;
+}
+
+/** Like listFeedCards, the last publication wins even when revision numbers arrive out of order.
+ * Both withdraw and --supersedes require an exact ID, never a short reference. */
+export async function latestPublishedCard(output: FeedReadDatabase, cardId: string): Promise<FeedCard | undefined> {
+  const result = await output.query<unknown>(
+    "SELECT revision, issuance_id, card_json FROM feed_cards WHERE card_id = ? ORDER BY sequence DESC LIMIT 1",
+    [cardId],
+  );
+  if (!result.ok) throw cliErrorFromService(result.error);
+  const row = result.data.rows[0];
+  if (!row) return undefined;
+  let card: FeedCard;
+  try {
+    card = JSON.parse(String(row[2]));
+  } catch {
+    throw new CLIError("INVALID_INPUT", "Feed record contains invalid JSON");
+  }
+  if (card?.cardId !== cardId || card.revision !== row[0] || card.issuanceId !== row[1]) {
+    throw new CLIError("INVALID_INPUT", "Stored card identity does not match its key");
+  }
+  return card;
 }
 
 function withdrawal(card: FeedCard): { at: string } | undefined {
@@ -35,9 +57,7 @@ export async function withdrawFeedCard(
   cardId: string,
   options: { now?: Date; supersededBy?: string } = {},
 ): Promise<WithdrawnFeedCard> {
-  const listed = await listFeedCards(output);
-  if (!listed.ok) throw cliErrorFromService(listed.error);
-  const latest = listed.data.find((card) => card.cardId === cardId);
+  const latest = await latestPublishedCard(output, cardId);
   if (!latest) throw new CLIError("NOT_FOUND", `No published card has the ID ${JSON.stringify(cardId)}`, ExitCode.NOT_FOUND);
   const earlier = withdrawal(latest);
   if (earlier) {

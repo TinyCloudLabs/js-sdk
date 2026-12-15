@@ -22,7 +22,7 @@ import {
 } from "./chunk-XGEK6ZJT.js";
 import {
   registerFeedCommand
-} from "./chunk-AMIZH6ZS.js";
+} from "./chunk-2S2KB277.js";
 import {
   FEED_WATCH_SERVICE_NAMESPACE,
   assertAbsoluteCleanPath,
@@ -96,7 +96,7 @@ import {
   feedResponsePayloadSchema as feedResponsePayloadSchema2,
   getFeedCardState,
   initializeFeedDatabases as initializeFeedDatabases2,
-  listFeedCards as listFeedCards2,
+  listFeedCards,
   listFeedResponses,
   listenFeedResponses,
   newFeedMessageSchema as newFeedMessageSchema2,
@@ -1028,7 +1028,26 @@ function prepareFeedCard(text2) {
 }
 
 // src/feed/withdraw.ts
-import { listFeedCards, publishFeedCard } from "@tinycloud/sdk-services/feed";
+import { publishFeedCard } from "@tinycloud/sdk-services/feed";
+async function latestPublishedCard(output2, cardId) {
+  const result = await output2.query(
+    "SELECT revision, issuance_id, card_json FROM feed_cards WHERE card_id = ? ORDER BY sequence DESC LIMIT 1",
+    [cardId]
+  );
+  if (!result.ok) throw cliErrorFromService(result.error);
+  const row = result.data.rows[0];
+  if (!row) return void 0;
+  let card;
+  try {
+    card = JSON.parse(String(row[2]));
+  } catch {
+    throw new CLIError("INVALID_INPUT", "Feed record contains invalid JSON");
+  }
+  if (card?.cardId !== cardId || card.revision !== row[0] || card.issuanceId !== row[1]) {
+    throw new CLIError("INVALID_INPUT", "Stored card identity does not match its key");
+  }
+  return card;
+}
 function withdrawal(card) {
   const withdrawn = card.payload?.withdrawn;
   if (withdrawn === null || typeof withdrawn !== "object") return void 0;
@@ -1037,9 +1056,7 @@ function withdrawal(card) {
 }
 var EXPIRY_SKEW_MS = 5 * 6e4;
 async function withdrawFeedCard(output2, cardId, options = {}) {
-  const listed = await listFeedCards(output2);
-  if (!listed.ok) throw cliErrorFromService(listed.error);
-  const latest = listed.data.find((card) => card.cardId === cardId);
+  const latest = await latestPublishedCard(output2, cardId);
   if (!latest) throw new CLIError("NOT_FOUND", `No published card has the ID ${JSON.stringify(cardId)}`, ExitCode.NOT_FOUND);
   const earlier = withdrawal(latest);
   if (earlier) {
@@ -1171,7 +1188,7 @@ async function runFeedPublish(options, command) {
       throw new CLIError("INVALID_INPUT", "--supersedes names this card's own ID: publish a higher revision of it instead.", ExitCode.USAGE_ERROR);
     }
     const { output: output2, responses, profile } = await context(command);
-    if (options.supersedes !== void 0 && !value3(await listFeedCards2(output2)).some((current) => current.cardId === options.supersedes)) {
+    if (options.supersedes !== void 0 && !await latestPublishedCard(output2, options.supersedes)) {
       throw new CLIError("NOT_FOUND", `--supersedes: no published card has the ID ${JSON.stringify(options.supersedes)}. Nothing was published.`, ExitCode.NOT_FOUND);
     }
     const published = value3(await publishFeedCard2(output2, card));
@@ -1264,7 +1281,7 @@ async function runFeedHandling(options, command) {
 }
 async function runFeedList(command) {
   try {
-    outputJson(value3(await listFeedCards2((await context(command)).output)));
+    outputJson(value3(await listFeedCards((await context(command)).output)));
   } catch (error) {
     return handleError(error);
   }
@@ -1474,4 +1491,4 @@ export {
   runFeedWatch,
   runFeedWithdraw
 };
-//# sourceMappingURL=feed-AIHMXOJS.js.map
+//# sourceMappingURL=feed-XU5X2LO2.js.map
