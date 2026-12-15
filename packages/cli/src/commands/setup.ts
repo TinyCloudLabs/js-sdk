@@ -313,6 +313,7 @@ export async function runSetupWorkflow(
     launchdPlistWritten: serviceResult.launchdPlistWritten,
     running: startNode,
     ...(serviceResult.lingerNotice ? { lingerNotice: serviceResult.lingerNotice } : {}),
+    ...(serviceResult.serviceNotice ? { serviceNotice: serviceResult.serviceNotice } : {}),
   };
 
   return {
@@ -378,6 +379,9 @@ export function registerSetupCommand(program: Command): void {
         }
         if (typeof result.lingerNotice === "string") {
           process.stdout.write(`\n${theme.warn(result.lingerNotice)}\n`);
+        }
+        if (typeof result.serviceNotice === "string") {
+          process.stdout.write(`\n${theme.warn(result.serviceNotice)}\n`);
         }
         if (typeof result.defaultHint === "string") {
           process.stdout.write(`\n${theme.muted(result.defaultHint)}\n`);

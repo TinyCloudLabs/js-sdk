@@ -22,7 +22,7 @@ import {
   waitForNodeReady,
   writeLocalNodeState,
   writeNodeConfig
-} from "./chunk-EPBRJNQA.js";
+} from "./chunk-E7WFLYF7.js";
 import "./chunk-LUWLI6RU.js";
 import "./chunk-HZQOPFYJ.js";
 import "./chunk-QM6N4F2M.js";
@@ -730,7 +730,8 @@ async function runSetupWorkflow(options, globalOpts, deps = {}) {
     systemdUnitWritten: serviceResult.systemdUnitWritten,
     launchdPlistWritten: serviceResult.launchdPlistWritten,
     running: startNode,
-    ...serviceResult.lingerNotice ? { lingerNotice: serviceResult.lingerNotice } : {}
+    ...serviceResult.lingerNotice ? { lingerNotice: serviceResult.lingerNotice } : {},
+    ...serviceResult.serviceNotice ? { serviceNotice: serviceResult.serviceNotice } : {}
   };
   return {
     configured: true,
@@ -780,6 +781,11 @@ function registerSetupCommand(program) {
 ${theme.warn(result.lingerNotice)}
 `);
       }
+      if (typeof result.serviceNotice === "string") {
+        process.stdout.write(`
+${theme.warn(result.serviceNotice)}
+`);
+      }
       if (typeof result.defaultHint === "string") {
         process.stdout.write(`
 ${theme.muted(result.defaultHint)}
@@ -795,4 +801,4 @@ export {
   registerSetupCommand,
   runSetupWorkflow
 };
-//# sourceMappingURL=setup-YOMNJTWY.js.map
+//# sourceMappingURL=setup-3ZQON6LD.js.map

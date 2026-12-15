@@ -22,42 +22,42 @@ import { tinycloudHomePath } from "@tinycloud/operations/state";
 // src/lib/node-release.json
 var node_release_default = {
   schemaVersion: 1,
-  recommended: "1.26.32",
+  recommended: "1.26.42",
   targets: {
     "aarch64-apple-darwin": {
-      url: "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.32/tinycloud-node-aarch64-apple-darwin.tar.xz",
-      sha256: "4b35b4acedd0e0b230901116d8441234f0988ec536af4f5a084235a1067dc095",
-      size: 12722532,
+      url: "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.42/tinycloud-node-aarch64-apple-darwin.tar.xz",
+      sha256: "01431928ac48fffed52e05d41685ce0614c41bd0393588afeb8cf72c62325145",
+      size: 13410176,
       binary: {
-        sha256: "0d0705a470f5e6500975e781d6bea0e357d54de5fb21734a283c20850f1c4b0e",
-        size: 4583e4
+        sha256: "e92e88127841713770847f28021a57657109b6de93e09550c5c8b1a59515b51f",
+        size: 48715216
       }
     },
     "x86_64-apple-darwin": {
-      url: "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.32/tinycloud-node-x86_64-apple-darwin.tar.xz",
-      sha256: "2d6605b868e5b6200fbec9045b42d122ed2cb92a70ec445010bd97a0c77353bb",
-      size: 14894736,
+      url: "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.42/tinycloud-node-x86_64-apple-darwin.tar.xz",
+      sha256: "ac0bee856987b980b3730f1f4d8cd707cde7b8936845bf7dab97ffda72f38392",
+      size: 15680692,
       binary: {
-        sha256: "f5f009290598764903531ed2e40a5fb74f382b6ca95536d43a4526912f17d74a",
-        size: 50736708
+        sha256: "b93adc399f9fc4b5fca52154dc7e6cf2aeca9c3f8dfedbaaa45cadf0a37de9e1",
+        size: 54572952
       }
     },
     "aarch64-unknown-linux-gnu": {
-      url: "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.32/tinycloud-node-aarch64-unknown-linux-gnu.tar.xz",
-      sha256: "9ae4d3349c4bfa80b7fc3e6c1e21abed31eaee26e974771f9b13adb8d121a9ec",
-      size: 15355480,
+      url: "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.42/tinycloud-node-aarch64-unknown-linux-gnu.tar.xz",
+      sha256: "d0525979090e96cebc03562a46b1b24eb616a66a33fe3a4d9e99b7af784486e4",
+      size: 16099824,
       binary: {
-        sha256: "20ca3f486bcf6f350b5f18f422d3ff0ad6f52731e8b5e55e96679569f7a32b39",
-        size: 52872464
+        sha256: "fb29ea52936071f471f8afa2400f66bb4fa1c646caa18d05dd13a5712cc75d11",
+        size: 55612920
       }
     },
     "x86_64-unknown-linux-gnu": {
-      url: "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.32/tinycloud-node-x86_64-unknown-linux-gnu.tar.xz",
-      sha256: "f148c4b34e2d884d2145ca00d0a6bb128b71ecd04a020db5a0f03b708d6fa44b",
-      size: 15159916,
+      url: "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.42/tinycloud-node-x86_64-unknown-linux-gnu.tar.xz",
+      sha256: "c1fbfd67a9ce1fc6c2b865d6bea7195f6911deb912d71ad7e08c317a953ff9ff",
+      size: 15923492,
       binary: {
-        sha256: "7886373b44156ead29054b0628bcf5f1eb1497263adc4930289bec3941d3cdac",
-        size: 54220312
+        sha256: "2a4da609248d3bba773aa5045f9be82621a611fd15954f1af5156453a1207495",
+        size: 58139416
       }
     }
   }
@@ -831,6 +831,29 @@ import { homedir as homedir2 } from "os";
 import { dirname as dirname2, join as join3, resolve as resolve2 } from "path";
 var LOCAL_NODE_SYSTEMD_UNIT = "xyz.tinycloud.node.service";
 var LOCAL_NODE_LAUNCHD_LABEL = "xyz.tinycloud.node";
+function parseSystemdProperties(stdout) {
+  const properties = /* @__PURE__ */ new Map();
+  for (const line of stdout.split(/\r?\n/)) {
+    const eq = line.indexOf("=");
+    if (eq > 0) properties.set(line.slice(0, eq).trim(), line.slice(eq + 1).trim());
+  }
+  return properties;
+}
+function backgroundProcessNotice(installCommand = "tinycloud node service install", user = process.env.USER) {
+  const account = user !== void 0 && /^[a-zA-Z0-9._-]+$/.test(user) ? user : "$USER";
+  return `Note: this machine has no user service manager, so tinycloud-node runs as a background process. It stops when the machine restarts and is not restarted if it exits. To run it as a service, run: sudo loginctl enable-linger ${account}, then, in a new login session: ${installCommand}`;
+}
+function userServicesAvailableNotice(installCommand = "tinycloud node service install") {
+  return `Note: tinycloud-node runs as a background process, and user services are available now. To run it as a service that starts with the machine, run: ${installCommand}`;
+}
+function serviceInstallCommand(paths, state) {
+  const dataDir = state?.dataDir;
+  if (dataDir === void 0 || resolve2(dataDir) === join3(paths.root, "data")) {
+    return "tinycloud node service install";
+  }
+  const quoted = /^[A-Za-z0-9_./-]+$/.test(dataDir) ? dataDir : `'${dataDir.replace(/'/g, "'\\''")}'`;
+  return `tinycloud node service install --data-dir ${quoted}`;
+}
 function escapeXml(value) {
   assertCleanValue(value, "plist field");
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
@@ -1153,6 +1176,12 @@ async function installLocalNodeService(options) {
     writePrivateFileAtomic(serviceFile, unitContent, 384);
     systemdUnitWritten = true;
     if (detected.manager === "systemd-user") {
+      await stopPidSafely(
+        paths.pidFile,
+        [NODE_BINARY_NAME, prevState?.binaryPath ?? "", binaryPath],
+        deps,
+        paths.configFile
+      );
       runChecked(run, ["systemctl", "--user", "daemon-reload"], paths.envFile);
       runChecked(
         run,
@@ -1239,12 +1268,13 @@ function getLocalNodeServiceStatus(options = {}) {
   let activeState = installed ? "inactive" : "not-installed";
   let lingerEnabled = null;
   let lingerNotice;
+  let serviceNotice;
   if (manager === "systemd-user") {
-    const res = run(["systemctl", "--user", "show", LOCAL_NODE_SYSTEMD_UNIT, "--property=ActiveState,MainPID", "--value"]);
-    const lines = (res.stdout ?? "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-    if (res.status === 0 && lines.length > 0) {
-      activeState = lines[0] || activeState;
-      const parsedPid = Number(lines[1]);
+    const res = run(["systemctl", "--user", "show", LOCAL_NODE_SYSTEMD_UNIT, "--property=ActiveState,MainPID"]);
+    if (res.status === 0) {
+      const properties = parseSystemdProperties(res.stdout ?? "");
+      activeState = properties.get("ActiveState") || activeState;
+      const parsedPid = Number(properties.get("MainPID") ?? "");
       pid = Number.isInteger(parsedPid) && parsedPid > 0 ? parsedPid : null;
       running = activeState === "active";
     }
@@ -1271,6 +1301,10 @@ function getLocalNodeServiceStatus(options = {}) {
     } else if (existsSync2(paths.configFile) && existsSync2(paths.envFile)) {
       activeState = "stopped";
     }
+    if (detected.platform === "linux" && (existsSync2(paths.configFile) || record)) {
+      const installCommand = serviceInstallCommand(paths, state);
+      serviceNotice = detected.manager === "systemd-user" ? userServicesAvailableNotice(installCommand) : backgroundProcessNotice(installCommand, deps.user);
+    }
   }
   return {
     installed,
@@ -1282,6 +1316,7 @@ function getLocalNodeServiceStatus(options = {}) {
     activeState,
     lingerEnabled,
     ...lingerNotice ? { lingerNotice } : {},
+    ...serviceNotice ? { serviceNotice } : {},
     ...state?.binaryPath ? { binaryPath: state.binaryPath } : {},
     ...state?.url ? { url: state.url } : {},
     ...state?.nodeDid ? { nodeDid: state.nodeDid } : {}
@@ -1459,6 +1494,7 @@ function readLocalNodeLogs(paths, lines = 50) {
 import { spawn as spawn2 } from "child_process";
 import { closeSync as closeSync3, constants as fsConstants3, existsSync as existsSync3, lstatSync as lstatSync3, openSync as openSync3, readFileSync as readFileSync3, statSync as statSync2, unlinkSync as unlinkSync3 } from "fs";
 import { join as join4, resolve as resolve3 } from "path";
+var TAILSCALE_DEFAULT_HTTPS_PORT = 443;
 var TUNNEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 var HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 var TRYCLOUDFLARE_URL_RE = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
@@ -1570,8 +1606,100 @@ function updateRemoteState(paths, remote) {
     updatedAt: (/* @__PURE__ */ new Date()).toISOString()
   });
 }
-function parseTailscaleServeTargets(stdout) {
-  return stdout;
+function asRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value : void 0;
+}
+function parseTailscaleServeStatus(stdout) {
+  const trimmed = stdout.trim();
+  const ports = /* @__PURE__ */ new Map();
+  if (!trimmed) return /* @__PURE__ */ new Map();
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    throw new CLIError("TAILSCALE_SERVE_STATUS_UNREADABLE", "Unable to parse `tailscale serve status --json` output.", ExitCode.ERROR);
+  }
+  const handlersOf = (port) => {
+    let handlers = ports.get(port);
+    if (!handlers) {
+      handlers = /* @__PURE__ */ new Map();
+      ports.set(port, handlers);
+    }
+    return handlers;
+  };
+  const visit = (value) => {
+    const config = asRecord(value);
+    if (!config) return;
+    for (const [key, entry] of Object.entries(asRecord(config.TCP) ?? {})) {
+      const port = Number(key);
+      if (!Number.isInteger(port)) continue;
+      const handlers = handlersOf(port);
+      const forward = asRecord(entry)?.TCPForward;
+      if (typeof forward === "string") handlers.set("*", `TCP forward to ${forward}`);
+    }
+    for (const [hostPort, site] of Object.entries(asRecord(config.Web) ?? {})) {
+      const port = Number(hostPort.slice(hostPort.lastIndexOf(":") + 1));
+      if (!Number.isInteger(port)) continue;
+      const handlers = handlersOf(port);
+      for (const [path, handler] of Object.entries(asRecord(asRecord(site)?.Handlers) ?? {})) {
+        const proxy = asRecord(handler)?.Proxy;
+        handlers.set(path, typeof proxy === "string" ? proxy : "another handler");
+      }
+    }
+    for (const foreground of Object.values(asRecord(config.Foreground) ?? {})) visit(foreground);
+  };
+  visit(parsed);
+  return new Map([...ports].map(([port, handlers]) => [port, { port, handlers }]));
+}
+function sameTarget(a, b) {
+  return a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
+}
+function servesOnlyTarget(use, target) {
+  if (!use || use.handlers.size !== 1) return false;
+  const root = use.handlers.get("/");
+  return root !== void 0 && sameTarget(root, target);
+}
+function recordedHttpsPort(url) {
+  try {
+    const port = Number(new URL(url).port);
+    return Number.isInteger(port) && port > 0 ? port : TAILSCALE_DEFAULT_HTTPS_PORT;
+  } catch {
+    return TAILSCALE_DEFAULT_HTTPS_PORT;
+  }
+}
+function tailscaleUrl(dnsName, httpsPort) {
+  return httpsPort === TAILSCALE_DEFAULT_HTTPS_PORT ? `https://${dnsName}` : `https://${dnsName}:${httpsPort}`;
+}
+function describeUse(use) {
+  const served = [...new Set(use.handlers.values())];
+  return served.length > 0 ? served.join(", ") : "another service";
+}
+function suggestFreeHttpsPort(inUse) {
+  for (const candidate2 of [8443, 1e4, 4443, 9443]) {
+    if (!inUse.has(candidate2)) return candidate2;
+  }
+  let candidate = 8444;
+  while (inUse.has(candidate)) candidate += 1;
+  return candidate;
+}
+function shellWord(value) {
+  return /^[A-Za-z0-9_./:=@%+-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
+}
+function readServeStatus(run, tsBin, env) {
+  const res = run([tsBin, "serve", "status", "--json"]);
+  if (res.status !== 0) {
+    const msg = (res.stderr || res.stdout || `exit ${res.status}`).trim();
+    if (/operator|permission|access denied/i.test(msg)) {
+      throw new CLIError(
+        "TAILSCALE_OPERATOR_REQUIRED",
+        `Tailscale denied permission to read its serve settings: ${msg}`,
+        ExitCode.PERMISSION_DENIED,
+        { hint: `Run once: sudo tailscale set --operator=${env.USER || "$USER"}` }
+      );
+    }
+    throw new CLIError("TAILSCALE_SERVE_STATUS_FAILED", `tailscale serve status failed: ${msg}`, ExitCode.ERROR);
+  }
+  return parseTailscaleServeStatus(res.stdout ?? "");
 }
 async function enableTailscaleRemote(options) {
   const deps = options.deps ?? {};
@@ -1581,6 +1709,7 @@ async function enableTailscaleRemote(options) {
   const state = readLocalNodeState(paths.stateFile);
   const port = options.port ?? state?.port ?? NODE_SERVICE_DEFAULT_PORT;
   const target = `http://127.0.0.1:${port}`;
+  const httpsPort = validateLocalPort(options.httpsPort ?? TAILSCALE_DEFAULT_HTTPS_PORT);
   const run = deps.run ?? defaultCommandRunner;
   const tsBin = findTailscaleBinary(platform, env);
   if (!tsBin) {
@@ -1633,28 +1762,51 @@ async function enableTailscaleRemote(options) {
       { hint: "Enable MagicDNS and HTTPS Certificates in Tailscale Admin -> DNS settings." }
     );
   }
-  const serveRes = run([tsBin, "serve", "--bg", target]);
-  if (serveRes.status !== 0) {
-    const msg = (serveRes.stderr || serveRes.stdout || `exit ${serveRes.status}`).trim();
-    if (/operator|permission|access denied/i.test(msg)) {
-      throw new CLIError(
-        "TAILSCALE_OPERATOR_REQUIRED",
-        `Tailscale denied permission to configure serve: ${msg}`,
-        ExitCode.PERMISSION_DENIED,
-        { hint: `Run: sudo tailscale set --operator=${env.USER || "$USER"}` }
-      );
-    }
-    throw new CLIError("TAILSCALE_SERVE_FAILED", `tailscale serve failed: ${msg}`, ExitCode.ERROR);
-  }
-  const serveStatusRes = run([tsBin, "serve", "status", "--json"]);
-  if (serveStatusRes.status !== 0 || !parseTailscaleServeTargets(serveStatusRes.stdout ?? "").includes(`127.0.0.1:${port}`)) {
+  const inUse = readServeStatus(run, tsBin, env);
+  const existing = inUse.get(httpsPort);
+  const alreadyServed = servesOnlyTarget(existing, target);
+  if (existing && !alreadyServed) {
+    const free = suggestFreeHttpsPort(inUse);
     throw new CLIError(
-      "TAILSCALE_SERVE_FAILED",
-      `tailscale serve status did not confirm proxy to ${target}.`,
-      ExitCode.ERROR
+      "TAILSCALE_HTTPS_PORT_IN_USE",
+      `Tailscale Serve already uses HTTPS port ${httpsPort} on this machine (for ${describeUse(existing)}).`,
+      ExitCode.ERROR,
+      { hint: `Choose a free port, for example: tinycloud node remote enable tailscale --https-port ${free}` }
     );
   }
-  const url = `https://${dnsName}`;
+  const serveArgs = ["serve", "--bg", `--https=${httpsPort}`, target];
+  if (!alreadyServed) {
+    const serveRes = run([tsBin, ...serveArgs]);
+    if (serveRes.status !== 0) {
+      const msg = (serveRes.stderr || serveRes.stdout || `exit ${serveRes.status}`).trim();
+      if (/operator|permission|access denied/i.test(msg)) {
+        throw new CLIError(
+          "TAILSCALE_OPERATOR_REQUIRED",
+          `Tailscale denied permission to configure serve: ${msg}`,
+          ExitCode.PERMISSION_DENIED,
+          {
+            hint: `Run once: sudo tailscale set --operator=${env.USER || "$USER"}, then run this command again. Or run: sudo ${["tailscale", ...serveArgs].map(shellWord).join(" ")}, then run this command again to record it.`
+          }
+        );
+      }
+      throw new CLIError("TAILSCALE_SERVE_FAILED", `tailscale serve failed: ${msg}`, ExitCode.ERROR);
+    }
+    if (!servesOnlyTarget(readServeStatus(run, tsBin, env).get(httpsPort), target)) {
+      throw new CLIError(
+        "TAILSCALE_SERVE_FAILED",
+        `tailscale serve status did not confirm HTTPS port ${httpsPort} proxies to ${target}.`,
+        ExitCode.ERROR
+      );
+    }
+  }
+  const previous = state?.remote?.provider === "tailscale" ? state.remote : void 0;
+  if (previous) {
+    const previousPort = recordedHttpsPort(previous.url);
+    if (previousPort !== httpsPort && servesOnlyTarget(inUse.get(previousPort), previous.target)) {
+      run([tsBin, "serve", `--https=${previousPort}`, "off"]);
+    }
+  }
+  const url = tailscaleUrl(dnsName, httpsPort);
   updateRemoteState(paths, {
     provider: "tailscale",
     mode: "tailscale-serve",
@@ -1668,7 +1820,8 @@ async function enableTailscaleRemote(options) {
     provider: "tailscale",
     mode: "tailscale-serve",
     url,
-    target
+    target,
+    httpsPort
   };
 }
 async function enableCloudflareRemote(options) {
@@ -1828,6 +1981,9 @@ async function enableRemoteAccess(options) {
     return enableTailscaleRemote(options);
   }
   if (options.provider === "cloudflare") {
+    if (options.httpsPort !== void 0) {
+      throw new CLIError("INVALID_INPUT", "--https-port applies to tailscale only.", ExitCode.USAGE_ERROR);
+    }
     return enableCloudflareRemote(options);
   }
   throw new CLIError(
@@ -1840,14 +1996,45 @@ async function disableRemoteAccess(options = {}) {
   const deps = options.deps ?? {};
   const paths = options.paths ?? resolveLocalNodePaths();
   const state = readLocalNodeState(paths.stateFile);
+  if (options.provider !== void 0) {
+    const provider = options.provider.toLowerCase();
+    if (provider !== "tailscale" && provider !== "cloudflare") {
+      throw new CLIError(
+        "INVALID_INPUT",
+        `Unsupported remote provider "${options.provider}". Use "tailscale" or "cloudflare".`,
+        ExitCode.USAGE_ERROR
+      );
+    }
+    if (state?.remote?.provider !== provider) return getRemoteAccessStatus({ paths, deps });
+  }
   const run = deps.run ?? defaultCommandRunner;
   const platform = deps.platform ?? (process.platform === "darwin" ? "darwin" : "linux");
   const env = deps.env ?? process.env;
   stopRemotePid(paths.remotePidFile, deps);
+  let warning;
   if (state?.remote?.provider === "tailscale") {
     const tsBin = findTailscaleBinary(platform, env);
     if (tsBin) {
-      run([tsBin, "serve", "--https=443", "off"]);
+      const httpsPort = recordedHttpsPort(state.remote.url);
+      const use = readServeStatus(run, tsBin, env).get(httpsPort);
+      if (servesOnlyTarget(use, state.remote.target)) {
+        const offArgs = ["serve", `--https=${httpsPort}`, "off"];
+        const res = run([tsBin, ...offArgs]);
+        if (res.status !== 0) {
+          const msg = (res.stderr || res.stdout || `exit ${res.status}`).trim();
+          if (/operator|permission|access denied/i.test(msg)) {
+            throw new CLIError(
+              "TAILSCALE_OPERATOR_REQUIRED",
+              `Tailscale denied permission to turn off serve on HTTPS port ${httpsPort}: ${msg}`,
+              ExitCode.PERMISSION_DENIED,
+              { hint: `Run: sudo ${["tailscale", ...offArgs].join(" ")}, then run this command again.` }
+            );
+          }
+          throw new CLIError("TAILSCALE_SERVE_FAILED", `tailscale serve off failed: ${msg}`, ExitCode.ERROR);
+        }
+      } else if (use) {
+        warning = `Tailscale Serve HTTPS port ${httpsPort} now serves ${describeUse(use)}, so it was left on.`;
+      }
     }
   }
   updateRemoteState(paths, null);
@@ -1857,7 +2044,8 @@ async function disableRemoteAccess(options = {}) {
     provider: null,
     mode: null,
     url: null,
-    target: null
+    target: null,
+    ...warning ? { warning } : {}
   };
 }
 async function getRemoteAccessStatus(options = {}) {
@@ -1880,10 +2068,15 @@ async function getRemoteAccessStatus(options = {}) {
   const env = deps.env ?? process.env;
   if (remote.provider === "tailscale") {
     const tsBin = findTailscaleBinary(platform, env);
+    const httpsPort = recordedHttpsPort(remote.url);
     let active2 = false;
     if (tsBin) {
       const res = run([tsBin, "serve", "status", "--json"]);
-      active2 = res.status === 0 && (res.stdout ?? "").includes(remote.target.replace(/^https?:\/\//, ""));
+      try {
+        active2 = res.status === 0 && servesOnlyTarget(parseTailscaleServeStatus(res.stdout ?? "").get(httpsPort), remote.target);
+      } catch {
+        active2 = false;
+      }
     }
     return {
       enabled: true,
@@ -1891,7 +2084,8 @@ async function getRemoteAccessStatus(options = {}) {
       provider: "tailscale",
       mode: remote.mode,
       url: remote.url,
-      target: remote.target
+      target: remote.target,
+      httpsPort
     };
   }
   const pidRecord = readRemotePid(paths.remotePidFile);
@@ -1944,4 +2138,4 @@ export {
   disableRemoteAccess,
   getRemoteAccessStatus
 };
-//# sourceMappingURL=chunk-EPBRJNQA.js.map
+//# sourceMappingURL=chunk-E7WFLYF7.js.map
