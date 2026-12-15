@@ -1,5 +1,4 @@
 ---
-"@tinycloud/cli": minor
 "@tinycloud/share-envelope": minor
 ---
 
