@@ -143,6 +143,10 @@ test('connect requests an exact owner approval and keeps secrets off stdout in p
   assert.deepEqual(perms, [
     { service: 'tinycloud.kv', space: 'agents', path: `xyz.tinycloud.courier/devices/${h.agentId}/in/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list'] },
     { service: 'tinycloud.kv', space: 'agents', path: `xyz.tinycloud.courier/devices/${h.agentId}/out/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list', 'tinycloud.kv/put'] },
+    { service: 'tinycloud.kv', space: 'agents', path: 'xyz.tinycloud.courier/me/orders/', actions: ['tinycloud.kv/get', 'tinycloud.kv/list'] },
+    { service: 'tinycloud.kv', space: 'agents', path: 'xyz.tinycloud.courier/me/requests/', actions: ['tinycloud.kv/get', 'tinycloud.kv/list', 'tinycloud.kv/put'] },
+    { service: 'tinycloud.kv', space: 'agents', path: 'xyz.tinycloud.courier/me/approvals/', actions: ['tinycloud.kv/get', 'tinycloud.kv/list'] },
+    { service: 'tinycloud.kv', space: 'agents', path: 'xyz.tinycloud.courier/me/consumed/', actions: ['tinycloud.kv/get', 'tinycloud.kv/put'] },
     { service: 'tinycloud.kv', space: 'agents', path: AUTH, actions: ['tinycloud.kv/get'] },
     { service: 'tinycloud.hooks', space: 'agents', path: `kv/xyz.tinycloud.courier/devices/${h.agentId}/in`, actions: ['tinycloud.hooks/subscribe'] },
   ]);
@@ -197,6 +201,10 @@ test('grants for another key, a broader scope, another holder or already expired
     exact.map((p) => (p.path === AUTH ? { ...p, actions: ['tinycloud.kv/get', 'tinycloud.kv/list'] } : p)),
     exact.map((p) => (p.path === AUTH ? { ...p, actions: ['tinycloud.kv/get', 'tinycloud.kv/put'] } : p)),
     exact.map((p) => (p.path === AUTH ? { ...p, path: 'xyz.tinycloud.courier/authority/' } : p)),
+    exact.map((p) => (p.path === 'xyz.tinycloud.courier/me/orders/' ? { ...p, path: 'xyz.tinycloud.courier/me/' } : p)),
+    exact.map((p) => (p.path === 'xyz.tinycloud.courier/me/approvals/' ? { ...p, actions: ['tinycloud.kv/get', 'tinycloud.kv/list', 'tinycloud.kv/put'] } : p)),
+    exact.map((p) => (p.path === 'xyz.tinycloud.courier/me/orders/' ? { ...p, actions: ['tinycloud.kv/get', 'tinycloud.kv/list', 'tinycloud.kv/put'] } : p)),
+    exact.map((p) => (p.path === 'xyz.tinycloud.courier/me/consumed/' ? { ...p, actions: ['tinycloud.kv/get', 'tinycloud.kv/put', 'tinycloud.kv/del'] } : p)),
   ]) {
     h.state.caps = caps;
     assert.match((await h.run('connect', '--grant', '-')).err[0], /grant-scope/);

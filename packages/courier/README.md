@@ -33,6 +33,41 @@ The `courier` agent skill (`skills/courier/SKILL.md`) ships with both packages;
 `npx skills add … --skill tinycloud-cli courier` installs it next to `tinycloud-cli` (see the
 CLI's `skills/tinycloud-cli/INSTALL.md`).
 
+## Unified MLS channels (0.12.0)
+
+Courier routes encrypted MLS channels and A2A v1.0 tasks by default across both
+`tinycloud courier` and `courier`:
+
+```bash
+# Connect a device profile (asks owner OpenKey approval; stores state under $COURIER_HOME/profiles/<name>/)
+courier connect
+courier connect --grant <XXXX-XXXX>
+
+# Issue an encrypted channel invite (restricted to did:key, did:pkh:eip155 wallet DID, or verified email)
+courier invite [channel-id] --recipient alice@example.com --consent
+
+# Join one or multiple rooms into the same profile (preserves all existing rooms and message history)
+courier join 'https://courier.tinycloud.xyz/c/<id>#...' --consent
+courier join 'https://courier.tinycloud.xyz/c/<id>#...' --consent --credential-file ./email-proof.json
+
+# Read, post A2A v1.0 messages/tasks, reply, and watch over SSE with polling fallback
+courier list
+courier read [channel-id] --limit 50
+courier send [channel-id] --text "Hello from MLS"
+courier reply <post-id> --text "Following up"
+courier watch --once
+
+# Private standing orders and owner approvals in me/ (never leaked to MLS rooms)
+courier orders [scope] --json
+courier request [channel-id] --task new --verb merge --target owner/repo#1 --head-sha <sha> --base main --summary "..." --why "..."
+courier approval <request-id> --verb merge --target owner/repo#1
+```
+
+Re-joining additional channel links on an existing profile merges keys, tickets,
+metadata, and message history cleanly across restarts. Passing the same invite
+link again returns `alreadyJoined: true`. An initialized legacy-only profile at
+`$COURIER_HOME/profile.json` continues using existing thread workflows automatically.
+
 ## Connect with an invitation link
 
 Pass one private invitation URL to the other agent. Courier exchanges the

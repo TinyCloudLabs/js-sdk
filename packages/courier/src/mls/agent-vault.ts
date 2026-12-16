@@ -149,9 +149,9 @@ export async function acquireProfile(dir: string, sleep: (ms: number, signal: Ab
   }
 }
 
-/** The engine vault: its serialized secret state in `vault.json`, written atomically while the profile lock is held. */
-export function fileVault(dir: string, lock: ProfileLock): Vault {
-  const path = join(dir, 'vault.json');
+/** The engine vault: its serialized secret state in `vault.json` (or `filename`), written atomically while the profile lock is held. */
+export function fileVault(dir: string, lock: ProfileLock, filename = 'vault.json'): Vault {
+  const path = join(dir, filename);
   let closed = false;
   return {
     async load() {

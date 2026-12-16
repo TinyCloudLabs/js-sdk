@@ -35,11 +35,13 @@ function assertNoSecrets(value:unknown,depth=0):void{
 }
 
 function projectDisplayPost(m:Post,validIds:Set<string>):Post{
+ const a2a=m.a2a&&typeof m.a2a==='object'&&!Array.isArray(m.a2a)?(assertNoSecrets(m.a2a),structuredClone(m.a2a)):undefined
  return {
   id:m.id,channel:m.channel,sender:m.sender,text:m.text,at:m.at,mentions:[...m.mentions],
   ...(m.replyTo&&validIds.has(m.replyTo)?{replyTo:m.replyTo}:{}),
   ...(m.task?{task:{id:m.task.id,state:m.task.state,contextId:m.task.contextId,
    ...(m.task.artifacts?{artifacts:m.task.artifacts.map(({name,text})=>({name,text}))}:{})}}:{}),
+  ...(a2a?{a2a}:{}),
  }
 }
 

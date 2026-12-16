@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { parseArgs, type ParsedArgs } from './args.js';
 import { assertKnownFlags } from './flags.js';
 import { pendingNextLine } from './next-line.js';
@@ -87,12 +90,19 @@ Usage: ${name} <command> [args]
 
 MLS channels & invitations (default 0.12.0):
   connect [--profile <name>] [--grant <code>|-]  Connect an agent device to Courier
+  invite [channel-id] [--recipient <id>] [--consent]
+                                                   Create an encrypted channel invitation link
   join https://courier.tinycloud.xyz/c/<id>#...    Join a channel via private invitation link
+  status [--profile <name>]                        Show profile connection & grant state
   list [--profile <name>]                          List accessible channels and members
-  read --channel <id> [--limit n]                  Read encrypted channel messages as JSON lines
-  send --channel <id> --text <text|-> [--mention m] Post an encrypted message or A2A task update
+  read [channel-id] [--channel <id>] [--limit n]   Read encrypted channel messages as JSON lines
+  send [channel-id] --text <text|-> [--mention m]  Post an encrypted message or A2A task update
   reply <post-id> --text <text|->                  Reply to a post in its channel
-  watch --profile <name> [--interval 5] [--once]   Listen via SSE (with polling fallback)
+  watch [--profile <name>] [--interval 5] [--once] Listen via SSE (with polling fallback)
+  orders [scope] [--json]                          Read private standing orders (me/orders/)
+  request [channel-id] --task <id> --verb <v> --target <t> --summary "…" --why "…"
+                                                   File a private approval request (me/requests/)
+  approval <id> --verb <v> --target <t> [--peek]   Verify and consume an owner decision (me/approvals/)
 
 Threads, approvals, and guards:
   ${startUsage}
@@ -238,6 +248,47 @@ api.openkey.so for openkey.so, otherwise the OpenKey host).
 `;
 }
 
+const LEGACY_ONLY_FLAGS = new Set([
+  'mode', 'session', 'as', 'peer', 'new', 'thread', 'file', 'intent', 'ask', 'constraint',
+  'reply-to', 'task-ref', 'message', 'full', 'since', 'raw', 'live', 'offline', 'timeout',
+  'label', 'handle', 'ack', 'wake', 'wake-cmd', 'wake-args', 'wake-timeout', 'quiet', 'peers',
+  'no-sse', 'state-file', 'code-stdin', 'link',
+]);
+
+function hasMlsProfileDir(mlsHome: string, profileName = 'default'): boolean {
+  const dir = join(mlsHome, 'profiles', profileName);
+  return existsSync(join(dir, 'profile.json')) || existsSync(join(dir, 'owner-session.json'));
+}
+
+function hasLegacyOnlyProfile(env: Record<string, string | undefined>, hasProfileFlag: boolean): boolean {
+  if (hasProfileFlag) return false;
+  const legacyHome = env.COURIER_HOME || join(homedir(), '.courier');
+  const mlsHome = env.COURIER_MLS_HOME || env.COURIER_HOME || join(homedir(), '.courier');
+  return existsSync(join(legacyHome, 'profile.json')) && !hasMlsProfileDir(mlsHome, 'default');
+}
+
+function isMlsInviteUrl(raw: string | undefined): boolean {
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw);
+    const frag = parsed.hash.startsWith('#') ? parsed.hash.slice(1) : '';
+    if (/^\/c\/[A-Za-z0-9_-]{8,128}$/.test(parsed.pathname) && frag) {
+      const f = JSON.parse(Buffer.from(frag, 'base64url').toString('utf8')) as unknown;
+      return Boolean(f && typeof f === 'object' && 'v' in f && f.v === 1 && 'claimKey' in f && 'claimTicket' in f && 'channel' in f);
+    }
+  } catch { /* not an MLS /c/ invite URL */ }
+  return false;
+}
+
+function isShareInviteUrl(raw: string | undefined): boolean {
+  if (!raw) return false;
+  try {
+    return new URL(raw).pathname.startsWith('/s/');
+  } catch {
+    return false;
+  }
+}
+
 export async function run(argv: string[]): Promise<void> {
   const args = parseArgs(argv);
   const command = args.positional[0];
@@ -249,46 +300,48 @@ export async function run(argv: string[]): Promise<void> {
     process.stdout.write(requestHelp());
     return;
   }
-  // Route unified MLS subcommands first (including `--help` on MLS subcommands).
+  if (args.has('help')) {
+    const help = pairingHelp(command, args.positional[1]);
+    if (help !== undefined) {
+      process.stdout.write(help);
+      return;
+    }
+  }
+  // Route unified MLS subcommands by default, keeping explicit legacy commands & initialized legacy-only profiles working.
   const sub: ParsedArgs = { ...args, positional: args.positional.slice(1) };
+  const hasProfileFlag = args.has('profile');
+  const legacyOnly = hasLegacyOnlyProfile(process.env, hasProfileFlag);
+  const hasLegacyFlag = [...args.flags.keys()].some((k) => LEGACY_ONLY_FLAGS.has(k));
+  const mlsHome = process.env.COURIER_MLS_HOME || process.env.COURIER_HOME || join(homedir(), '.courier');
+
   if (command === 'connect' || command === 'list' || command === 'reply') {
     const code = await runMlsAgent(argv, { prog: programName() });
     if (code !== 0) process.exitCode = code;
     return;
   }
-  if ((command === 'send' || command === 'read') && args.has('channel')) {
-    const code = await runMlsAgent(argv, { prog: programName() });
-    if (code !== 0) process.exitCode = code;
-    return;
+  if (command === 'invite') {
+    const isLegacyInviteAction = sub.positional[0] === 'serve' || sub.positional[0] === 'complete';
+    if (!isLegacyInviteAction && !hasLegacyFlag && !legacyOnly) {
+      const code = await runMlsAgent(argv, { prog: programName() });
+      if (code !== 0) process.exitCode = code;
+      return;
+    }
   }
-  if (command === 'watch' && (args.has('profile') || args.has('interval') || args.has('channel'))) {
-    const code = await runMlsAgent(argv, { prog: programName() });
-    if (code !== 0) process.exitCode = code;
-    return;
+  if (command === 'join') {
+    const targetUrl = sub.positional[0];
+    const mlsJoinFlag = hasProfileFlag || args.has('channel') || args.has('credential-file') || args.has('wallet-proof-file') || args.has('name');
+    const mlsShare = isShareInviteUrl(targetUrl) && !hasLegacyFlag && !legacyOnly && hasMlsProfileDir(mlsHome, args.get('profile') ?? 'default');
+    if (isMlsInviteUrl(targetUrl) || mlsJoinFlag || mlsShare) {
+      const code = await runMlsAgent(argv, { prog: programName() });
+      if (code !== 0) process.exitCode = code;
+      return;
+    }
   }
-  if (command === 'status' && args.has('profile')) {
-    const code = await runMlsAgent(argv, { prog: programName() });
-    if (code !== 0) process.exitCode = code;
-    return;
-  }
-  if (command === 'join' && sub.positional[0]) {
-    try {
-      const parsed = new URL(sub.positional[0]);
-      const frag = parsed.hash.startsWith('#') ? parsed.hash.slice(1) : '';
-      if (/^\/c\/[A-Za-z0-9_-]{8,128}$/.test(parsed.pathname) && frag) {
-        const f = JSON.parse(Buffer.from(frag, 'base64url').toString('utf8')) as unknown;
-        if (f && typeof f === 'object' && 'v' in f && f.v === 1 && 'claimKey' in f && 'claimTicket' in f && 'channel' in f) {
-          const code = await runMlsAgent(argv, { prog: programName() });
-          if (code !== 0) process.exitCode = code;
-          return;
-        }
-      }
-    } catch { /* fall through to standard join handling */ }
-  }
-  if (args.has('help')) {
-    const help = pairingHelp(command, args.positional[1]);
-    if (help !== undefined) {
-      process.stdout.write(help);
+  if (command === 'watch' || command === 'status' || command === 'read' || command === 'send' || command === 'orders' || command === 'request' || command === 'approval') {
+    const forcedMls = hasProfileFlag || args.has('channel') || (command === 'watch' && args.has('interval'));
+    if (forcedMls || (!hasLegacyFlag && !legacyOnly)) {
+      const code = await runMlsAgent(argv, { prog: programName() });
+      if (code !== 0) process.exitCode = code;
       return;
     }
   }

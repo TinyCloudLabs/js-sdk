@@ -1,3 +1,7 @@
+import { setDefaultEmailVerifier } from './invites.js'
+import { defaultEmailProofVerifier } from './private-me.js'
+setDefaultEmailVerifier(defaultEmailProofVerifier)
+
 export * from './contract.js'
 export { ownerWorkspace, rebindOwnerWorkspace, agentWorkspace, agentWorkspaceFromInvite, parseInvitation, TASK_STATES as ENGINE_TASK_STATES, type Agent, type OwnerWorkspace } from './engine.js'
 export { kvTransport } from './transport.js'
@@ -5,6 +9,7 @@ export { browserVault } from './browser-vault.js'
 export { pendingInvitations, type Candidate } from './discovery.js'
 export * from './ports.js'
 export * from './invites.js'
+export * from './private-me.js'
 export {
   ownerAccess, agentAccessWith, openClaimAccessWith,
   channelPermissions, inviteClaimPermissions, inviteAdmitterPermissions,

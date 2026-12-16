@@ -37,6 +37,7 @@ export type { CourierSession, InvitationMode } from './guided.js';
 export { cmdInvite, cmdJoin, parseInvitation } from './invitation.js';
 export type { CourierInvitation } from './invitation.js';
 export * from './a2a-binding.js';
+export * from './a2a-http.js';
 export * from './mls/index.js';
 export {
   acceptPairing, finalizePairing, listInbound, acknowledgeInbound, sendMessage, unpair, peerReference,

@@ -1,8 +1,10 @@
 import {ed25519} from '@noble/curves/ed25519.js'
+import {secp256k1} from '@noble/curves/secp256k1.js'
+import {keccak_256} from '@noble/hashes/sha3.js'
 import {base58, base64urlnopad} from '@scure/base'
 import {encode} from 'ts-mls'
 import * as mls from './mls.js'
-import type {DelegatedAdmitAuth, Device, Group, InvitePolicy} from './mls.js'
+import type {DelegatedAdmitAuth, Device, Group, InvitePolicy, VerifiedRecipient} from './mls.js'
 import type {HooksLike, Ticket} from './ports.js'
 import {INVITES} from './ports.js'
 import {commitKey} from './delivery.js'
@@ -35,6 +37,80 @@ export interface InviteLinkPayload{
   claimKey:ClaimKeyPair
   claimTicket:Ticket
 }
+export interface JoinVerifiedProof{
+  kind:'email'|'wallet'
+  identifier:string
+  credential?:unknown
+  message?:string
+  sig?:string
+}
+export type EmailProofVerifier=(input:{
+  record:unknown
+  email:string
+  holderDid:string
+  sessionDid:string
+  now:number
+})=>Promise<boolean>
+let registeredEmailVerifier:EmailProofVerifier|undefined
+export function setDefaultEmailVerifier(fn:EmailProofVerifier|undefined){registeredEmailVerifier=fn}
+export function getDefaultEmailVerifier():EmailProofVerifier|undefined{return registeredEmailVerifier}
+
+export function parseVerifiedRecipient(raw:string):VerifiedRecipient{
+  const trimmed=raw.trim()
+  if(DEVICE.test(trimmed))return {kind:'did',value:trimmed}
+  const wm=/^did:pkh:eip155:(\d{1,12}):(0x[0-9a-fA-F]{40})$/.exec(trimmed)
+  if(wm)return {kind:'wallet',value:`did:pkh:eip155:${wm[1]}:${wm[2].toLowerCase()}`}
+  if(trimmed.length<=254&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed))return {kind:'email',value:trimmed.toLowerCase()}
+  throw Error('Invalid recipient identifier (expected did:key, did:pkh:eip155 wallet DID, or email address)')
+}
+
+export function walletProofMessage(args:{
+  inviteId:string
+  channel:string
+  guest:string
+  session:string
+  wallet:string
+}):string{
+  return [
+    'TinyCloud Courier Invite Wallet Proof v1',
+    `inviteId:${args.inviteId}`,
+    `channel:${args.channel}`,
+    `guest:${args.guest}`,
+    `session:${args.session}`,
+    `wallet:${args.wallet.toLowerCase()}`,
+  ].join('\n')
+}
+
+function normalizeRecoveryBit(v:number):0|1|undefined{
+  if(v===0||v===1)return v
+  if(v===27)return 0
+  if(v===28)return 1
+  if(v>=35)return ((v-35)%2) as 0|1
+  return undefined
+}
+
+function verifyEip191Signature(expectedAddress:string,message:string,sigHex:string):boolean{
+  if(!/^0x[0-9a-fA-F]{40}$/.test(expectedAddress)||!/^0x[0-9a-fA-F]{130}$/.test(sigHex))return false
+  try{
+    const sigBytes=new Uint8Array(65)
+    for(let i=0;i<65;i++)sigBytes[i]=Number.parseInt(sigHex.slice(2+i*2,4+i*2),16)
+    const recovery=normalizeRecoveryBit(sigBytes[64]!)
+    if(recovery===undefined)return false
+    const recoveredSig=Uint8Array.from([recovery,...sigBytes.subarray(0,64)])
+    const raw=enc.encode(message)
+    const prefix=enc.encode(`\x19Ethereum Signed Message:\n${raw.length}`)
+    const prefixed=new Uint8Array(prefix.length+raw.length)
+    prefixed.set(prefix,0)
+    prefixed.set(raw,prefix.length)
+    const digest=keccak_256(prefixed)
+    const rec=secp256k1.recoverPublicKey(recoveredSig,digest,{prehash:false})
+    const uncomp=secp256k1.Point.fromBytes(rec).toBytes(false)
+    const addrBytes=keccak_256(uncomp.subarray(1)).subarray(12)
+    const recoveredAddr='0x'+Array.from(addrBytes,(b)=>b.toString(16).padStart(2,'0')).join('')
+    return recoveredAddr===expectedAddress.toLowerCase()
+  }catch{return false}
+}
+
 export interface JoinClaim{
   v:1
   inviteId:string
@@ -45,6 +121,7 @@ export interface JoinClaim{
   role:'human'|'agent'
   keyPackage:string
   claimedAt:number
+  verifiedProof?:JoinVerifiedProof
   sig:string
 }
 export interface InviteWelcomeRecord{
@@ -187,10 +264,25 @@ export function parseInviteUrl(rawUrl:string):InviteLinkPayload{
   return {v:1,inviteId,channel,owner,account,spaceId,host,claimKey,claimTicket}
 }
 
-const claimBody=(c:Omit<JoinClaim,'sig'>)=>JSON.stringify(['xyz.tinycloud.courier/mls/v1/claim',c.v,c.inviteId,c.channel,c.guest,c.session,c.name,c.role,c.keyPackage,c.claimedAt])
+const claimBody=(c:Omit<JoinClaim,'sig'>)=>JSON.stringify(['xyz.tinycloud.courier/mls/v1/claim',c.v,c.inviteId,c.channel,c.guest,c.session,c.name,c.role,c.keyPackage,c.claimedAt,c.verifiedProof??null])
 export async function signJoinClaim(guest:Device,fields:Omit<JoinClaim,'v'|'guest'|'sig'>):Promise<JoinClaim>{
   const body:Omit<JoinClaim,'sig'>={v:1,guest:guest.id,...fields}
   return {...body,sig:await mls.sign(guest,claimBody(body))}
+}
+function parseVerifiedProof(raw:unknown):JoinVerifiedProof|undefined|false{
+  if(raw===undefined)return undefined
+  if(!isObj(raw))return false
+  if(raw.kind!=='email'&&raw.kind!=='wallet')return false
+  if(!isStr(raw.identifier)||!raw.identifier||raw.identifier.length>256)return false
+  if(raw.sig!==undefined&&!isStr(raw.sig))return false
+  if(raw.message!==undefined&&!isStr(raw.message))return false
+  return {
+    kind:raw.kind,
+    identifier:raw.identifier,
+    ...(raw.credential!==undefined?{credential:raw.credential}:{}),
+    ...(isStr(raw.message)?{message:raw.message}:{}),
+    ...(isStr(raw.sig)?{sig:raw.sig}:{}),
+  }
 }
 export async function verifyJoinClaim(raw:unknown,expectedInviteId?:string,expectedChannel?:string):Promise<JoinClaim|undefined>{
   if(!isObj(raw)||raw.v!==1)return undefined
@@ -201,10 +293,48 @@ export async function verifyJoinClaim(raw:unknown,expectedInviteId?:string,expec
   if(role!=='human'&&role!=='agent')return undefined
   if(!isStr(name)||!name.trim()||name.length>80||/[\u0000-\u001f\u007f]/.test(name))return undefined
   if(!isStr(keyPackage)||!Number.isSafeInteger(claimedAt)||!isStr(sig))return undefined
+  const verifiedProof=parseVerifiedProof(raw.verifiedProof)
+  if(verifiedProof===false)return undefined
   if(!(await mls.usablePackage(guest,keyPackage)))return undefined
-  const body:Omit<JoinClaim,'sig'>={v:1,inviteId,channel,guest,session,name,role,keyPackage,claimedAt:claimedAt as number}
+  const body:Omit<JoinClaim,'sig'>={v:1,inviteId,channel,guest,session,name,role,keyPackage,claimedAt:claimedAt as number,...(verifiedProof?{verifiedProof}:{}) }
   if(!(await mls.verify(guest,claimBody(body),sig)))return undefined
   return {...body,sig}
+}
+export async function verifyRecipientBinding(
+  policy:InvitePolicy,
+  claim:JoinClaim,
+  opts:{verifyEmail?:EmailProofVerifier;now?:number}={},
+):Promise<boolean>{
+  if(policy.recipient&&policy.recipient!==claim.guest)return false
+  const id=policy.recipientIdentifier
+  if(!id)return true
+  if(id.kind==='did')return claim.guest===id.value
+  if(id.kind==='wallet'){
+    if(claim.verifiedProof?.kind!=='wallet'||claim.verifiedProof.identifier.toLowerCase()!==id.value.toLowerCase())return false
+    const expectedMessage=walletProofMessage({
+      inviteId:claim.inviteId,
+      channel:claim.channel,
+      guest:claim.guest,
+      session:claim.session,
+      wallet:id.value,
+    })
+    if(claim.verifiedProof.message!==expectedMessage||typeof claim.verifiedProof.sig!=='string')return false
+    const addr=id.value.slice(id.value.lastIndexOf(':')+1)
+    return verifyEip191Signature(addr,expectedMessage,claim.verifiedProof.sig)
+  }
+  if(id.kind==='email'){
+    if(claim.verifiedProof?.kind!=='email'||claim.verifiedProof.identifier.trim().toLowerCase()!==id.value.toLowerCase())return false
+    const verifier=opts.verifyEmail??registeredEmailVerifier
+    if(!verifier)return false
+    return verifier({
+      record:claim.verifiedProof.credential,
+      email:id.value,
+      holderDid:claim.guest,
+      sessionDid:claim.session,
+      now:opts.now??Date.now(),
+    }).catch(()=>false)
+  }
+  return false
 }
 
 const welcomeBody=(w:Omit<InviteWelcomeRecord,'sig'>)=>JSON.stringify(['xyz.tinycloud.courier/mls/v1/invite-welcome',w.v,w.inviteId,w.channel,w.guest,w.commitEpoch,w.welcome,w.ticket,w.admitter,w.metaEpoch??null,w.metaPacket??null])
@@ -292,6 +422,7 @@ export async function claimInvite(args:{
   role?:'human'|'agent'
   claimAccess:ClaimAccessHandle
   existingGroup?:Group
+  verifiedProof?:JoinVerifiedProof
   waitMs?:number
   signal?:AbortSignal
 }):Promise<ClaimInviteResult>{
@@ -307,6 +438,13 @@ export async function claimInvite(args:{
     throw Error('Invite policy does not match link')
   }
   if(policy.recipient&&policy.recipient!==args.guestDevice.id)throw Error('Invite is restricted to a different recipient')
+  if(policy.recipientIdentifier?.kind==='did'&&policy.recipientIdentifier.value!==args.guestDevice.id)throw Error('Invite is restricted to a different recipient')
+  if(policy.recipientIdentifier?.kind==='email'&&(!args.verifiedProof||args.verifiedProof.kind!=='email'||args.verifiedProof.identifier.toLowerCase()!==policy.recipientIdentifier.value.toLowerCase())){
+    throw Error(`Invite requires a verified email credential for ${policy.recipientIdentifier.value}`)
+  }
+  if(policy.recipientIdentifier?.kind==='wallet'&&(!args.verifiedProof||args.verifiedProof.kind!=='wallet'||args.verifiedProof.identifier.toLowerCase()!==policy.recipientIdentifier.value.toLowerCase()||!args.verifiedProof.sig)){
+    throw Error(`Invite requires wallet proof for ${policy.recipientIdentifier.value}`)
+  }
   if(Date.now()>Date.parse(policy.expiresAt))throw Error('Invite expired')
 
   const existingWelcomeRaw=await readInviteJson(args.claimAccess.kv,inviteWelcomeKey(link.inviteId))
@@ -321,10 +459,11 @@ export async function claimInvite(args:{
     return {status:'admitted',inviteId:link.inviteId,channel:link.channel,owner:link.owner,policy,group,ticket:w.ticket,admitter:w.admitter,...(w.metaEpoch!==undefined?{metaEpoch:w.metaEpoch}:{}),...(w.metaPacket?{metaPacket:w.metaPacket}:{})}
   }
 
-  const kp=args.guestDevice.packages[0]
+  const kp=args.guestDevice.packages.at(-1)
   if(!kp||!(await mls.usablePackage(args.guestDevice.id,kp)))throw Error('Guest device has no usable key packages')
   const claim=await signJoinClaim(args.guestDevice,{
     inviteId:link.inviteId,channel:link.channel,session:args.guestSession,name:clean,role,keyPackage:kp,claimedAt:Date.now(),
+    ...(args.verifiedProof?{verifiedProof:args.verifiedProof}:{}),
   })
   await createInviteJson(
     args.claimAccess.kv,

@@ -1,7 +1,7 @@
 import { ulid } from 'ulid';
 import {
-  buildMessage, buildTask, firstText, isRecord, parseTaskState, TASK_STATES,
-  type CourierMessage, type CourierTask, type MessagePart, type TaskState,
+  buildMessage, buildTask, isRecord, parseTaskState, TASK_STATES,
+  type CourierMessage, type CourierStatusMessage, type CourierTask, type MessagePart, type TaskState,
 } from './a2a.js';
 import type { Post, Snapshot } from './mls/contract.js';
 
@@ -9,10 +9,18 @@ export const A2A_PROTOCOL_VERSION = '1.0' as const;
 export const A2A_ERROR_CODES = {
   TASK_NOT_FOUND: -32001,
   TASK_NOT_CANCELABLE: -32002,
+  PUSH_NOTIFICATION_NOT_SUPPORTED: -32003,
   UNSUPPORTED_OPERATION: -32004,
   CONTENT_TYPE_NOT_SUPPORTED: -32005,
+  INVALID_AGENT_RESPONSE: -32006,
+  EXTENDED_AGENT_CARD_NOT_CONFIGURED: -32007,
+  EXTENSION_SUPPORT_REQUIRED: -32008,
+  VERSION_NOT_SUPPORTED: -32009,
+  PARSE_ERROR: -32700,
+  INVALID_REQUEST: -32600,
   METHOD_NOT_FOUND: -32601,
   INVALID_PARAMS: -32602,
+  INTERNAL_ERROR: -32603,
 } as const;
 
 export const TERMINAL_TASK_STATES = new Set<TaskState>([
@@ -34,53 +42,120 @@ export class A2AError extends Error {
   }
 }
 
+export function rpcErrorReason(code: number): string {
+  for (const [k, v] of Object.entries(A2A_ERROR_CODES)) {
+    if (v === code) return k;
+  }
+  return 'INTERNAL_ERROR';
+}
+
+export function toJsonRpcError(err: unknown): { code: number; message: string; data: unknown[] } {
+  if (err instanceof A2AError) {
+    const data = Array.isArray(err.data)
+      ? err.data
+      : [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: rpcErrorReason(err.code), domain: 'a2a-protocol.org' }];
+    return { code: err.code, message: err.message, data };
+  }
+  const msg = err instanceof Error ? err.message : 'Internal error';
+  const code = (err as { code?: unknown })?.code;
+  if (code === 'not-found') {
+    return { code: A2A_ERROR_CODES.TASK_NOT_FOUND, message: msg, data: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'TASK_NOT_FOUND', domain: 'a2a-protocol.org' }] };
+  }
+  if (code === 'invalid-input') {
+    return { code: A2A_ERROR_CODES.INVALID_PARAMS, message: msg, data: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'INVALID_PARAMS', domain: 'a2a-protocol.org' }] };
+  }
+  return {
+    code: A2A_ERROR_CODES.INTERNAL_ERROR,
+    message: msg,
+    data: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'INTERNAL_ERROR', domain: 'a2a-protocol.org' }],
+  };
+}
+
+export interface AgentInterface {
+  url: string;
+  protocolBinding: string;
+  protocolVersion: string;
+  tenant?: string;
+}
+
 export interface AgentSkill {
   id: string;
   name: string;
   description: string;
-  tags?: string[];
+  tags: string[];
   examples?: string[];
   inputModes?: string[];
   outputModes?: string[];
 }
 
 export interface AgentCard {
-  protocolVersion: '1.0';
   name: string;
   description: string;
-  url: string;
+  supportedInterfaces: AgentInterface[];
   version: string;
   capabilities: {
     streaming: boolean;
     pushNotifications: boolean;
-    stateTransitionHistory: boolean;
+    extendedAgentCard: boolean;
+    extensions?: Array<{ uri: string; description?: string; required?: boolean; params?: Record<string, unknown> }>;
   };
   defaultInputModes: string[];
   defaultOutputModes: string[];
   skills: AgentSkill[];
   provider?: { organization: string; url?: string };
+  documentationUrl?: string;
   securitySchemes?: Record<string, unknown>;
-  security?: Array<Record<string, string[]>>;
+  securityRequirements?: Array<Record<string, string[]>>;
+}
+
+export interface StreamResponse {
+  task?: CourierTask;
+  message?: CourierMessage;
+  statusUpdate?: {
+    taskId: string;
+    contextId: string;
+    status: CourierTask['status'];
+    metadata?: Record<string, unknown>;
+  };
+  artifactUpdate?: {
+    taskId: string;
+    contextId: string;
+    artifact: NonNullable<CourierTask['artifacts']>[number];
+    append?: boolean;
+    lastChunk?: boolean;
+    metadata?: Record<string, unknown>;
+  };
 }
 
 export function buildAgentCard(opts: {
   name: string;
   description?: string;
   url: string;
+  protocolBinding?: string;
+  tenant?: string;
+  extraInterfaces?: AgentInterface[];
   version?: string;
   skills?: AgentSkill[];
   provider?: { organization: string; url?: string };
+  documentationUrl?: string;
 }): AgentCard {
   return {
-    protocolVersion: '1.0',
     name: opts.name,
-    description: opts.description ?? 'Encrypted end-to-end A2A agent channel powered by TinyCloud Courier',
-    url: opts.url,
+    description: opts.description ?? 'Encrypted end-to-end A2A v1.0 agent channel powered by TinyCloud Courier',
+    supportedInterfaces: [
+      {
+        url: opts.url,
+        protocolBinding: opts.protocolBinding ?? 'JSONRPC',
+        protocolVersion: '1.0',
+        ...(opts.tenant ? { tenant: opts.tenant } : {}),
+      },
+      ...(opts.extraInterfaces ?? []),
+    ],
     version: opts.version ?? '0.12.0',
     capabilities: {
       streaming: true,
       pushNotifications: false,
-      stateTransitionHistory: true,
+      extendedAgentCard: true,
     },
     defaultInputModes: ['text/plain', 'text/markdown', 'application/json'],
     defaultOutputModes: ['text/plain', 'text/markdown', 'application/json'],
@@ -97,34 +172,55 @@ export function buildAgentCard(opts: {
           },
         ],
     ...(opts.provider ? { provider: opts.provider } : {}),
+    ...(opts.documentationUrl ? { documentationUrl: opts.documentationUrl } : {}),
     securitySchemes: {
-      tinycloudUcan: { type: 'http', scheme: 'bearer', bearerFormat: 'UCAN' },
+      tinycloudUcan: {
+        httpAuthSecurityScheme: { scheme: 'Bearer', bearerFormat: 'UCAN' },
+      },
     },
-    security: [{ tinycloudUcan: [] }],
+    securityRequirements: [{ tinycloudUcan: [] }],
   };
+}
+
+function validEndpointUrl(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false;
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:' || (u.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname));
+  } catch {
+    return false;
+  }
 }
 
 export function validateAgentCard(card: unknown): { valid: true } | { valid: false; errors: string[] } {
   const errors: string[] = [];
   if (!isRecord(card)) return { valid: false, errors: ['AgentCard must be an object'] };
-  if (card.protocolVersion !== '1.0') errors.push('protocolVersion must be "1.0"');
   if (typeof card.name !== 'string' || !card.name.trim()) errors.push('name must be a non-empty string');
   if (typeof card.description !== 'string' || !card.description.trim()) errors.push('description must be a non-empty string');
-  if (typeof card.url !== 'string') errors.push('url must be a string');
-  else {
-    try {
-      const u = new URL(card.url);
-      if (u.protocol !== 'https:' && !(u.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(u.hostname))) {
-        errors.push('url must use https or loopback http');
+  if (!Array.isArray(card.supportedInterfaces) || !card.supportedInterfaces.length) {
+    errors.push('supportedInterfaces must be a non-empty array');
+  } else {
+    for (const iface of card.supportedInterfaces) {
+      if (!isRecord(iface) || !validEndpointUrl(iface.url)) {
+        errors.push('each supportedInterface must declare a valid https or loopback http url');
+        break;
       }
-    } catch {
-      errors.push('url must be a valid URL');
+      if (typeof iface.protocolBinding !== 'string' || !iface.protocolBinding.trim()) {
+        errors.push('each supportedInterface must declare a non-empty protocolBinding');
+        break;
+      }
+      if (typeof iface.protocolVersion !== 'string' || iface.protocolVersion !== '1.0') {
+        errors.push('each supportedInterface must declare protocolVersion "1.0"');
+        break;
+      }
     }
   }
   if (typeof card.version !== 'string' || !card.version.trim()) errors.push('version must be a non-empty string');
-  if (!isRecord(card.capabilities) || typeof card.capabilities.streaming !== 'boolean' ||
-      typeof card.capabilities.pushNotifications !== 'boolean' || typeof card.capabilities.stateTransitionHistory !== 'boolean') {
-    errors.push('capabilities must contain boolean streaming, pushNotifications, and stateTransitionHistory');
+  if (!isRecord(card.capabilities) ||
+      (card.capabilities.streaming !== undefined && typeof card.capabilities.streaming !== 'boolean') ||
+      (card.capabilities.pushNotifications !== undefined && typeof card.capabilities.pushNotifications !== 'boolean') ||
+      (card.capabilities.extendedAgentCard !== undefined && typeof card.capabilities.extendedAgentCard !== 'boolean')) {
+    errors.push('capabilities must contain boolean fields');
   }
   if (!Array.isArray(card.defaultInputModes) || !card.defaultInputModes.length) errors.push('defaultInputModes must be non-empty');
   if (!Array.isArray(card.defaultOutputModes) || !card.defaultOutputModes.length) errors.push('defaultOutputModes must be non-empty');
@@ -132,8 +228,9 @@ export function validateAgentCard(card: unknown): { valid: true } | { valid: fal
     errors.push('skills must be a non-empty array');
   } else {
     for (const s of card.skills) {
-      if (!isRecord(s) || typeof s.id !== 'string' || !s.id || typeof s.name !== 'string' || !s.name || typeof s.description !== 'string') {
-        errors.push('each skill must have id, name, and description');
+      if (!isRecord(s) || typeof s.id !== 'string' || !s.id || typeof s.name !== 'string' || !s.name ||
+          typeof s.description !== 'string' || !Array.isArray(s.tags) || !s.tags.length || !s.tags.every((t) => typeof t === 'string' && !!t)) {
+        errors.push('each skill must have id, name, description, and non-empty string tags');
         break;
       }
     }
@@ -155,7 +252,7 @@ export interface A2AWorkspacePort {
   refresh?(): Promise<void>;
 }
 
-const SUPPORTED_MEDIA = new Set(['text/plain', 'text/markdown', 'application/json']);
+const SUPPORTED_MEDIA = new Set(['text/plain', 'text/markdown', 'application/json', 'application/octet-stream']);
 
 function toA2ATaskState(state: string): TaskState {
   if ((TASK_STATES as readonly string[]).includes(state)) return state as TaskState;
@@ -166,8 +263,17 @@ function toA2ATaskState(state: string): TaskState {
 }
 
 function toEngineTaskState(state: TaskState): NonNullable<Post['task']>['state'] {
-  const short = state.replace(/^TASK_STATE_/, '').toLowerCase().replace(/_/g, '-');
-  return short;
+  return state.replace(/^TASK_STATE_/, '').toLowerCase().replace(/_/g, '-');
+}
+
+function summaryTextFromParts(parts: readonly MessagePart[]): string {
+  const texts = parts.filter((p) => typeof p.text === 'string' && p.text.length > 0).map((p) => p.text!);
+  if (texts.length) return texts.join('\n');
+  const first = parts[0];
+  if (first?.url) return first.name ?? first.filename ?? first.url;
+  if (first?.raw) return first.filename ?? '[binary attachment]';
+  if (first && Object.hasOwn(first, 'data')) return JSON.stringify(first.data);
+  return 'Message';
 }
 
 function normalizeMessageParams(params: unknown, defaultContextId: string): { message: CourierMessage; taskId?: string; mentions: string[] } {
@@ -188,14 +294,22 @@ function normalizeMessageParams(params: unknown, defaultContextId: string): { me
     if (part.mediaType !== undefined && !SUPPORTED_MEDIA.has(mediaType)) {
       throw new A2AError(A2A_ERROR_CODES.CONTENT_TYPE_NOT_SUPPORTED, `Unsupported mediaType: ${mediaType}`);
     }
-    if (typeof part.text !== 'string' && typeof part.url !== 'string') {
-      throw new A2AError(A2A_ERROR_CODES.INVALID_PARAMS, 'Message part must contain text or url');
+    const contentKeys = ['text', 'raw', 'url', 'data'].filter((k) => part[k] !== undefined);
+    if (contentKeys.length !== 1) {
+      throw new A2AError(A2A_ERROR_CODES.INVALID_PARAMS, 'Each Part must set exactly one of text, raw, url, or data');
     }
+    if (part.text !== undefined && typeof part.text !== 'string') throw new A2AError(A2A_ERROR_CODES.INVALID_PARAMS, 'Part.text must be a string');
+    if (part.raw !== undefined && typeof part.raw !== 'string') throw new A2AError(A2A_ERROR_CODES.INVALID_PARAMS, 'Part.raw must be a base64 string');
+    if (part.url !== undefined && typeof part.url !== 'string') throw new A2AError(A2A_ERROR_CODES.INVALID_PARAMS, 'Part.url must be a string');
     parts.push({
       ...(typeof part.text === 'string' ? { text: part.text } : {}),
-      ...(typeof part.mediaType === 'string' ? { mediaType: part.mediaType } : {}),
+      ...(typeof part.raw === 'string' ? { raw: part.raw } : {}),
       ...(typeof part.url === 'string' ? { url: part.url } : {}),
+      ...(part.data !== undefined ? { data: structuredClone(part.data) } : {}),
+      ...(typeof part.mediaType === 'string' ? { mediaType: part.mediaType } : {}),
+      ...(typeof part.filename === 'string' ? { filename: part.filename } : {}),
       ...(typeof part.name === 'string' ? { name: part.name } : {}),
+      ...(isRecord(part.metadata) ? { metadata: structuredClone(part.metadata) } : {}),
     });
   }
   const contextId = typeof raw.contextId === 'string' && raw.contextId ? raw.contextId : defaultContextId;
@@ -205,21 +319,30 @@ function normalizeMessageParams(params: unknown, defaultContextId: string): { me
   const referenceTaskIds = Array.isArray(raw.referenceTaskIds)
     ? raw.referenceTaskIds.filter((x): x is string => typeof x === 'string')
     : taskId ? [taskId] : [];
+  const extensions = Array.isArray(raw.extensions)
+    ? raw.extensions.filter((x): x is string => typeof x === 'string')
+    : undefined;
   const mentions = Array.isArray(params.mentions)
     ? params.mentions.filter((x): x is string => typeof x === 'string')
     : [];
   const built = buildMessage({
     messageId,
     threadId: contextId,
-    text: firstText(parts) || ' ',
+    text: summaryTextFromParts(parts),
     mediaType: parts[0]?.mediaType,
     role: raw.role,
     from: { owner: 'courier', agent: 'courier' },
     intent: 'request',
     referenceTaskIds,
-    fileParts: parts.length > 1 ? parts.slice(1) : undefined,
   });
-  return { message: { ...built, parts }, taskId, mentions };
+  const message: CourierMessage = {
+    ...built,
+    ...(taskId ? { taskId } : {}),
+    ...(extensions?.length ? { extensions } : {}),
+    metadata: { ...built.metadata, ...(isRecord(raw.metadata) ? structuredClone(raw.metadata) : {}) },
+    parts,
+  };
+  return { message, taskId, mentions };
 }
 
 function collectTasksFromPosts(posts: readonly Post[]): Map<string, CourierTask> {
@@ -228,55 +351,72 @@ function collectTasksFromPosts(posts: readonly Post[]): Map<string, CourierTask>
     const a2a = isRecord(post.a2a) ? post.a2a : undefined;
     if (a2a && typeof a2a.id === 'string' && isRecord(a2a.status) && typeof a2a.status.state === 'string') {
       const task = a2a as unknown as CourierTask;
-      const existing = tasks.get(task.id) as (CourierTask & { history?: CourierMessage[] }) | undefined;
+      const existing = tasks.get(task.id);
       if (existing && TERMINAL_TASK_STATES.has(existing.status.state)) continue;
       const state = toA2ATaskState(task.status.state);
-      const history: CourierMessage[] = [...(existing?.history ?? [])];
       const ctxId = task.contextId || post.channel;
       const rawStatusMsg = isRecord(task.status.message) ? task.status.message : undefined;
-      const normalizedStatusMsg = {
+      const statusParts = Array.isArray(rawStatusMsg?.parts) && rawStatusMsg.parts.length
+        ? structuredClone(rawStatusMsg.parts) as MessagePart[]
+        : [{ text: post.text || state, mediaType: 'text/plain' }];
+      const normalizedStatusMsg: CourierStatusMessage = {
         messageId: typeof rawStatusMsg?.messageId === 'string' && rawStatusMsg.messageId ? rawStatusMsg.messageId : post.id,
         contextId: typeof rawStatusMsg?.contextId === 'string' && rawStatusMsg.contextId ? rawStatusMsg.contextId : ctxId,
         taskId: typeof rawStatusMsg?.taskId === 'string' && rawStatusMsg.taskId ? rawStatusMsg.taskId : task.id,
-        role: (rawStatusMsg?.role === 'ROLE_USER' || rawStatusMsg?.role === 'ROLE_AGENT' ? rawStatusMsg.role : 'ROLE_AGENT') as 'ROLE_USER' | 'ROLE_AGENT',
-        parts: Array.isArray(rawStatusMsg?.parts) && rawStatusMsg.parts.length
-          ? rawStatusMsg.parts as MessagePart[]
-          : [{ text: post.text || state, mediaType: 'text/plain' }],
+        role: rawStatusMsg?.role === 'ROLE_USER' || rawStatusMsg?.role === 'ROLE_AGENT' ? rawStatusMsg.role : 'ROLE_AGENT',
+        parts: statusParts,
+        ...(Array.isArray(rawStatusMsg?.extensions) ? { extensions: [...rawStatusMsg.extensions as string[]] } : {}),
+        ...(isRecord(rawStatusMsg?.metadata) ? { metadata: structuredClone(rawStatusMsg.metadata) } : {}),
       };
-      history.push({
-        messageId: normalizedStatusMsg.messageId,
-        contextId: normalizedStatusMsg.contextId,
-        role: normalizedStatusMsg.role,
-        parts: normalizedStatusMsg.parts,
-        referenceTaskIds: [task.id],
-        metadata: (existing?.metadata ?? task.metadata ?? {}) as unknown as CourierMessage['metadata'],
-      });
+      const history: CourierMessage[] = [...(existing?.history ?? [])];
+      const incomingHistory = Array.isArray(task.history) && task.history.length
+        ? task.history
+        : [{
+            messageId: normalizedStatusMsg.messageId,
+            contextId: normalizedStatusMsg.contextId,
+            taskId: normalizedStatusMsg.taskId,
+            role: normalizedStatusMsg.role,
+            parts: normalizedStatusMsg.parts,
+            referenceTaskIds: [task.id],
+            ...(normalizedStatusMsg.extensions ? { extensions: normalizedStatusMsg.extensions } : {}),
+            metadata: (normalizedStatusMsg.metadata ?? existing?.metadata ?? task.metadata ?? {}) as CourierMessage['metadata'],
+          }];
+      for (const h of incomingHistory) {
+        if (!history.some((x) => x.messageId === h.messageId)) history.push(structuredClone(h));
+      }
+      const artifacts = Array.isArray(task.artifacts) && task.artifacts.length
+        ? structuredClone(task.artifacts)
+        : existing?.artifacts;
       tasks.set(task.id, {
-        ...task,
+        ...structuredClone(task),
         contextId: ctxId,
         status: {
-          ...task.status,
+          ...structuredClone(task.status),
           state,
           message: normalizedStatusMsg,
         },
+        ...(artifacts?.length ? { artifacts } : {}),
         ...(history.length ? { history } : {}),
-      } as CourierTask & { history?: CourierMessage[] });
+      });
       continue;
     }
     if (post.task) {
       const t = post.task;
-      const existing = tasks.get(t.id) as (CourierTask & { history?: CourierMessage[] }) | undefined;
+      const existing = tasks.get(t.id);
       if (existing && TERMINAL_TASK_STATES.has(existing.status.state)) continue;
       const state = toA2ATaskState(t.state);
+      const ctxId = t.contextId || post.channel;
       const msg: CourierMessage = {
         messageId: post.id,
-        contextId: post.channel,
+        contextId: ctxId,
+        taskId: t.id,
         role: 'ROLE_AGENT',
         parts: [{ text: post.text || state, mediaType: 'text/plain' }],
         referenceTaskIds: [t.id],
-        metadata: {} as CourierMessage['metadata'],
+        metadata: {},
       };
-      const history = [...(existing?.history ?? []), msg];
+      const history = [...(existing?.history ?? [])];
+      if (!history.some((x) => x.messageId === msg.messageId)) history.push(msg);
       const artifacts = t.artifacts?.map((a, idx) => ({
         artifactId: `${t.id}-art-${idx}`,
         name: a.name,
@@ -284,22 +424,22 @@ function collectTasksFromPosts(posts: readonly Post[]): Map<string, CourierTask>
       }));
       tasks.set(t.id, {
         id: t.id,
-        contextId: t.contextId || post.channel,
+        contextId: ctxId,
         status: {
           state,
           timestamp: new Date(post.at).toISOString(),
           message: {
             messageId: post.id,
-            contextId: post.channel,
+            contextId: ctxId,
             taskId: t.id,
             role: 'ROLE_AGENT',
             parts: [{ text: post.text || state, mediaType: 'text/plain' }],
           },
         },
         ...(artifacts?.length ? { artifacts } : existing?.artifacts ? { artifacts: existing.artifacts } : {}),
-        metadata: existing?.metadata ?? ({} as CourierTask['metadata']),
+        metadata: existing?.metadata ?? { 'https://tinycloud.xyz/ext/courier/v0': {} },
         history,
-      } as CourierTask & { history?: CourierMessage[] });
+      });
     }
   }
   return tasks;
@@ -309,7 +449,15 @@ function collectTasksFromPosts(posts: readonly Post[]): Map<string, CourierTask>
 export class A2ACourierBinding {
   constructor(
     private readonly ws: A2AWorkspacePort,
-    private readonly cardOpts: { name: string; description?: string; url: string; version?: string },
+    private readonly cardOpts: {
+      name: string;
+      description?: string;
+      url: string;
+      protocolBinding?: string;
+      tenant?: string;
+      extraInterfaces?: AgentInterface[];
+      version?: string;
+    },
   ) {}
 
   getAgentCard(): AgentCard {
@@ -318,12 +466,12 @@ export class A2ACourierBinding {
 
   async rpc(method: string, params: unknown = {}): Promise<unknown> {
     switch (method) {
-      case 'message/send': return this.sendMessage(params);
-      case 'tasks/get': return this.getTask(params);
-      case 'tasks/list': return this.listTasks(params);
-      case 'tasks/cancel': return this.cancelTask(params);
-      case 'agent/getAuthenticatedExtendedCard': return this.getAgentCard();
-      default: throw new A2AError(A2A_ERROR_CODES.METHOD_NOT_FOUND, `Unknown A2A method: ${method}`);
+      case 'SendMessage': return { task: await this.sendMessage(params) };
+      case 'GetTask': return this.getTask(params);
+      case 'ListTasks': return this.listTasks(params);
+      case 'CancelTask': return this.cancelTask(params);
+      case 'GetExtendedAgentCard': return this.getAgentCard();
+      default: throw new A2AError(A2A_ERROR_CODES.METHOD_NOT_FOUND, `Method not found: ${method}`);
     }
   }
 
@@ -339,7 +487,7 @@ export class A2ACourierBinding {
     const id = suppliedTaskId ?? ulid();
     const existing = existingTasks.get(id);
     if (existing && TERMINAL_TASK_STATES.has(existing.status.state)) {
-      throw new A2AError(A2A_ERROR_CODES.TASK_NOT_CANCELABLE, `Task ${id} is already in terminal state ${existing.status.state}`);
+      throw new A2AError(A2A_ERROR_CODES.UNSUPPORTED_OPERATION, `Task ${id} is already in terminal state ${existing.status.state}`);
     }
     let nextState: TaskState;
     if (isRecord(params) && typeof params.state === 'string') {
@@ -348,13 +496,26 @@ export class A2ACourierBinding {
     } else {
       nextState = existing ? 'TASK_STATE_WORKING' : 'TASK_STATE_SUBMITTED';
     }
-    const text = firstText(message.parts) || 'Message';
+    const text = summaryTextFromParts(message.parts);
+    const fullMessage: CourierMessage = { ...message, taskId: id, referenceTaskIds: message.referenceTaskIds ?? [id] };
+    const statusMsg: CourierStatusMessage = {
+      messageId: fullMessage.messageId,
+      contextId: channel.id,
+      taskId: id,
+      role: fullMessage.role,
+      parts: structuredClone(fullMessage.parts),
+      ...(fullMessage.extensions ? { extensions: [...fullMessage.extensions] } : {}),
+      metadata: structuredClone(fullMessage.metadata),
+    };
+    const history: CourierMessage[] = [...(existing?.history ?? []), fullMessage];
     const task = buildTask({
       taskId: id,
       threadId: channel.id,
       state: nextState,
-      note: text,
-      role: message.role,
+      statusMessage: statusMsg,
+      history,
+      role: fullMessage.role,
+      ...(isRecord(params) && isRecord(params.metadata) ? { metadata: structuredClone(params.metadata) } : {}),
     });
     const engineTask: NonNullable<Post['task']> = {
       id,
@@ -367,17 +528,21 @@ export class A2ACourierBinding {
 
   async getTask(params: unknown): Promise<CourierTask> {
     if (!isRecord(params) || typeof params.id !== 'string' || !params.id) {
-      throw new A2AError(A2A_ERROR_CODES.INVALID_PARAMS, 'tasks/get requires params.id');
+      throw new A2AError(A2A_ERROR_CODES.INVALID_PARAMS, 'GetTask requires params.id');
     }
     if (this.ws.refresh) await this.ws.refresh().catch(() => undefined);
     const tasks = collectTasksFromPosts(this.ws.snapshot().messages);
-    const task = tasks.get(params.id) as (CourierTask & { history?: CourierMessage[] }) | undefined;
+    const task = tasks.get(params.id);
     if (!task) throw new A2AError(A2A_ERROR_CODES.TASK_NOT_FOUND, `Task not found: ${params.id}`);
     const historyLength = typeof params.historyLength === 'number' && Number.isInteger(params.historyLength) && params.historyLength >= 0
       ? params.historyLength
       : undefined;
+    if (historyLength === 0) {
+      const { history: _drop, ...rest } = task;
+      return rest;
+    }
     if (historyLength !== undefined && task.history) {
-      return { ...task, history: historyLength === 0 ? [] : task.history.slice(-historyLength) } as CourierTask;
+      return { ...task, history: task.history.slice(-historyLength) };
     }
     return task;
   }
@@ -399,7 +564,19 @@ export class A2ACourierBinding {
       catch { throw new A2AError(A2A_ERROR_CODES.INVALID_PARAMS, `Invalid A2A task status: ${p.status}`); }
       all = all.filter((t) => t.status.state === want);
     }
-    const slice = all.slice(offset, offset + pageSize);
+    const historyLength = typeof p.historyLength === 'number' && Number.isInteger(p.historyLength) && p.historyLength >= 0
+      ? p.historyLength
+      : undefined;
+    const slice = all.slice(offset, offset + pageSize).map((t) => {
+      if (historyLength === 0) {
+        const { history: _drop, ...rest } = t;
+        return rest;
+      }
+      if (historyLength !== undefined && t.history) {
+        return { ...t, history: t.history.slice(-historyLength) };
+      }
+      return t;
+    });
     const nextOffset = offset + slice.length;
     return {
       tasks: slice,
@@ -411,7 +588,7 @@ export class A2ACourierBinding {
 
   async cancelTask(params: unknown): Promise<CourierTask> {
     if (!isRecord(params) || typeof params.id !== 'string' || !params.id) {
-      throw new A2AError(A2A_ERROR_CODES.INVALID_PARAMS, 'tasks/cancel requires params.id');
+      throw new A2AError(A2A_ERROR_CODES.INVALID_PARAMS, 'CancelTask requires params.id');
     }
     if (this.ws.refresh) await this.ws.refresh().catch(() => undefined);
     const tasks = collectTasksFromPosts(this.ws.snapshot().messages);
@@ -426,6 +603,8 @@ export class A2ACourierBinding {
       state: 'TASK_STATE_CANCELED',
       note: 'Canceled by caller.',
       role: 'ROLE_USER',
+      ...(task.artifacts?.length ? { artifacts: structuredClone(task.artifacts) } : {}),
+      ...(task.history?.length ? { history: structuredClone(task.history) } : {}),
     });
     await this.ws.send(task.contextId, 'Canceled by caller.', [], undefined, {
       id: task.id,
@@ -435,7 +614,10 @@ export class A2ACourierBinding {
     return canceled;
   }
 
-  async *messageStream(params: unknown, signal?: AbortSignal): AsyncIterable<{ kind: 'task' | 'status-update'; taskId: string; contextId: string; status: CourierTask['status']; final: boolean }> {
+  private async *streamTaskLifecycle(
+    start: () => Promise<CourierTask>,
+    signal?: AbortSignal,
+  ): AsyncIterable<StreamResponse> {
     let targetId: string | undefined;
     let lastKey = '';
     const queue: CourierTask[] = [];
@@ -459,18 +641,25 @@ export class A2ACourierBinding {
       wake?.();
     };
     signal?.addEventListener('abort', abortWake, { once: true });
+    let pollTimer: ReturnType<typeof setInterval> | undefined;
+    let unlisten: (() => void) | undefined;
+    if (this.ws.refresh) {
+      try {
+        unlisten = (this.ws as { listen?: (h: () => void) => () => void }).listen?.(() => {
+          void this.ws.refresh?.().catch(() => undefined);
+        });
+      } catch { /* optional */ }
+      pollTimer = setInterval(() => {
+        if (!signal?.aborted) void this.ws.refresh?.().catch(() => undefined);
+      }, 500);
+      (pollTimer as unknown as { unref?: () => void }).unref?.();
+    }
     try {
-      const initial = await this.sendMessage(params);
+      const initial = await start();
       targetId = initial.id;
       lastKey = keyOf(initial);
       queue.length = 0;
-      yield {
-        kind: 'task',
-        taskId: initial.id,
-        contextId: initial.contextId,
-        status: initial.status,
-        final: TERMINAL_TASK_STATES.has(initial.status.state),
-      };
+      yield { task: initial };
       if (TERMINAL_TASK_STATES.has(initial.status.state) || signal?.aborted) return;
       const latest = collectTasksFromPosts(this.ws.snapshot().messages).get(initial.id);
       if (latest && keyOf(latest) !== lastKey) {
@@ -486,18 +675,43 @@ export class A2ACourierBinding {
           const t = queue.shift()!;
           const isFinal = TERMINAL_TASK_STATES.has(t.status.state);
           yield {
-            kind: 'status-update',
-            taskId: t.id,
-            contextId: t.contextId,
-            status: t.status,
-            final: isFinal,
+            statusUpdate: {
+              taskId: t.id,
+              contextId: t.contextId,
+              status: t.status,
+            },
           };
           if (isFinal) return;
         }
       }
     } finally {
+      if (pollTimer) clearInterval(pollTimer);
+      try { unlisten?.(); } catch { /* ignore */ }
       signal?.removeEventListener('abort', abortWake);
       unsub();
     }
+  }
+
+  async *sendStreamingMessage(params: unknown, signal?: AbortSignal): AsyncIterable<StreamResponse> {
+    for await (const ev of this.streamTaskLifecycle(() => this.sendMessage(params), signal)) {
+      yield ev;
+    }
+  }
+
+  async *subscribeToTask(params: unknown, signal?: AbortSignal): AsyncIterable<StreamResponse> {
+    if (!isRecord(params) || typeof params.id !== 'string' || !params.id) {
+      throw new A2AError(A2A_ERROR_CODES.INVALID_PARAMS, 'SubscribeToTask requires params.id');
+    }
+    const existing = await this.getTask({ id: params.id });
+    if (TERMINAL_TASK_STATES.has(existing.status.state)) {
+      throw new A2AError(A2A_ERROR_CODES.UNSUPPORTED_OPERATION, `Task ${params.id} is already in terminal state ${existing.status.state}`);
+    }
+    for await (const ev of this.streamTaskLifecycle(async () => existing, signal)) {
+      yield ev;
+    }
+  }
+
+  messageStream(params: unknown, signal?: AbortSignal): AsyncIterable<StreamResponse> {
+    return this.sendStreamingMessage(params, signal);
   }
 }

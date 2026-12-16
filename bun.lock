@@ -236,6 +236,7 @@
       },
       "dependencies": {
         "@noble/curves": "2.4.0",
+        "@noble/hashes": "1.8.0",
         "@scure/base": "2.0.0",
         "@tinycloud/node-sdk": "3.30.0",
         "@tinycloud/sdk-core": "3.30.0",

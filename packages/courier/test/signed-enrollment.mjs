@@ -16,8 +16,9 @@ async function signedEnrollment(lib, variant) {
   const agentId = lib.newSessionKey().did;
   const spaceId = lib.ownerSpaceId(1, variant === 'lower' ? address.toLowerCase() : address);
   const permissions = lib.agentPermissions(agentId);
-  const kv = Object.fromEntries(permissions.filter(p => p.service === 'tinycloud.kv').map(({ path, actions }) => [path, actions]));
-  const hooks = Object.fromEntries(permissions.filter(p => p.service === 'tinycloud.hooks').map(({ path, actions }) => [path, actions]));
+  const expectedCount = permissions.reduce((n, p) => n + p.actions.length, 0);
+  const kv = Object.fromEntries(permissions.filter(p => p.service === 'tinycloud.kv').map(({ path, actions }) => [path, [...actions]]));
+  const hooks = Object.fromEntries(permissions.filter(p => p.service === 'tinycloud.hooks').map(({ path, actions }) => [path, [...actions]]));
   const spaceAbilities = { [spaceId]: { kv, hooks } };
   if (variant === 'extra') kv[permissions[0].path].push('tinycloud.kv/put');
   if (variant === 'split') {
@@ -43,7 +44,7 @@ async function signedEnrollment(lib, variant) {
   const grant = { delegationHeader, delegationCid, address, chainId: 1, spaceId,
     signature, siwe: prepared.siwe, verificationMethod: key.did + '#' + key.did.slice(8) };
   const spaces = wasm.parseVerifiedRecapFromSiwe(grant.siwe).map(entry => entry.space);
-  assert.equal(spaces.length, variant === 'extra' ? 8 : 7);
+  assert.equal(spaces.length, variant === 'extra' ? expectedCount + 1 : expectedCount);
   assert.equal(new Set(spaces).size, variant === 'split' ? 2 : 1);
   return { grant, key, agentId, host };
 }
@@ -70,7 +71,8 @@ export async function checkEnrollment(lib, variant) {
       assert.equal(installed.sessionDid, key.did);
       assert.equal(installed.spaceId, grant.spaceId);
       const caps = node.getVerifiedSessionCapabilities();
-      assert.equal(caps.length, 7);
+      const expectedCaps = lib.agentPermissions(agentId).reduce((n, p) => n + p.actions.length, 0);
+      assert.equal(caps.length, expectedCaps);
       assert(caps.every(c => c.space === 'agents' && c.actions.length === 1));
     }
   } finally {

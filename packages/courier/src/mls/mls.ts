@@ -49,6 +49,10 @@ type StoredPackage={ref:string;pub:string;priv:string}
 type DeviceSecret={v:1;kind:'device';id:string;seed:string;packages:StoredPackage[]}
 type GroupSecret={v:1;kind:'group';owner:string;me:string;channel:string;client:string;used:string[];usedInvites?:string[]}
 
+export interface VerifiedRecipient{
+  kind:'email'|'did'|'wallet'
+  value:string
+}
 export interface InvitePolicy{
   v:1
   inviteId:string
@@ -61,6 +65,7 @@ export interface InvitePolicy{
   maxUses:1
   expiresAt:string
   recipient?:string
+  recipientIdentifier?:VerifiedRecipient
   sig:string
 }
 export interface DelegatedAdmitAuth{
@@ -365,8 +370,19 @@ function attestation(groupId:Uint8Array,epoch:bigint,ref:Uint8Array){
 function delegatedAdmitAttestation(groupId:Uint8Array,epoch:bigint,ref:Uint8Array,inviteId:string,guest:string){
   return concat(enc.encode('xyz.tinycloud.courier/mls/v1/delegated-admit'),lp(groupId),u64(epoch),lp(ref),lp(enc.encode(inviteId)),lp(enc.encode(guest)))
 }
+const WALLET_DID=/^did:pkh:eip155:(\d{1,12}):(0x[0-9a-f]{40})$/
+const EMAIL_CANON=/^[^\s@]+@[^\s@]+\.[^\s@]+$/
+function validVerifiedRecipient(r:unknown):r is VerifiedRecipient{
+  if(!r||typeof r!=='object'||Array.isArray(r))return false
+  const rec=r as Partial<VerifiedRecipient>
+  if(typeof rec.value!=='string'||!rec.value||rec.value.length>256)return false
+  if(rec.kind==='did')return !!publicKeyFromDid(rec.value)
+  if(rec.kind==='wallet')return WALLET_DID.test(rec.value)
+  if(rec.kind==='email')return rec.value===rec.value.trim().toLowerCase()&&EMAIL_CANON.test(rec.value)
+  return false
+}
 function invitePolicyBytes(p:Omit<InvitePolicy,'sig'>){
-  return enc.encode(JSON.stringify(['xyz.tinycloud.courier/mls/v1/invite-policy',p.v,p.inviteId,p.channel,p.owner,p.account,p.spaceId,p.admitter??null,p.admitterSession??null,p.maxUses,p.expiresAt,p.recipient??null]))
+  return enc.encode(JSON.stringify(['xyz.tinycloud.courier/mls/v1/invite-policy',p.v,p.inviteId,p.channel,p.owner,p.account,p.spaceId,p.admitter??null,p.admitterSession??null,p.maxUses,p.expiresAt,p.recipient??null,p.recipientIdentifier??null]))
 }
 export function signInvitePolicy(ownerDevice:Device,fields:Omit<InvitePolicy,'v'|'maxUses'|'sig'>):InvitePolicy{
   const {s,seed}=deviceSecret(ownerDevice)
@@ -377,6 +393,7 @@ export function signInvitePolicy(ownerDevice:Device,fields:Omit<InvitePolicy,'v'
   if(!Number.isFinite(expMs))fail('invalid invite expiry')
   if(fields.admitter!==undefined&&!publicKeyFromDid(fields.admitter))fail('invalid admitter id')
   if(fields.recipient!==undefined&&!publicKeyFromDid(fields.recipient))fail('invalid recipient id')
+  if(fields.recipientIdentifier!==undefined&&!validVerifiedRecipient(fields.recipientIdentifier))fail('invalid recipient identifier')
   const body:Omit<InvitePolicy,'sig'>={v:1,maxUses:1,...fields}
   return {...body,sig:wire('signature',ed25519.sign(invitePolicyBytes(body),seed))}
 }
@@ -391,6 +408,7 @@ export function verifyInvitePolicy(ownerDid:string,raw:unknown):raw is InvitePol
   if(p.admitter!==undefined&&!publicKeyFromDid(p.admitter))return false
   if(p.admitterSession!==undefined&&(typeof p.admitterSession!=='string'||!p.admitterSession))return false
   if(p.recipient!==undefined&&!publicKeyFromDid(p.recipient))return false
+  if(p.recipientIdentifier!==undefined&&!validVerifiedRecipient(p.recipientIdentifier))return false
   if(typeof p.sig!=='string')return false
   try{
     const sig=unwire('signature',p.sig)

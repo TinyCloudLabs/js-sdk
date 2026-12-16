@@ -13,13 +13,16 @@ import type {DelegatedAdmitAuth, InvitePolicy} from './mls.js'
 import {ROOT, type CreatedInvite} from './contract.js'
 import type {Transport,Vault,Workspace,Snapshot,Post,Member,Channel} from './contract.js'
 import {AUTH, INVITES, STREAM, type AdmitterHandle, type Connected, type Ticket, type Cursor, type LogItem, type HooksLike} from './ports.js'
+import {EXT} from '../keys.js'
 import {commitKey} from './delivery.js'
 import {importHistoryArchive} from './history.js'
 import {
   buildInviteUrl, createInviteJson, INVITE_DEFAULT_TTL_MS, INVITE_MAX_TTL_MS,
   inviteAdmittedKey, inviteClaimKey, invitePolicyKey, inviteWelcomeKey, newClaimKeyPair,
-  readInviteJson, signInviteAdmitted, signInviteWelcome, verifyInviteAdmitted, verifyJoinClaim,
-  type ClaimInviteResult, type DelegatedCommitRecord, type InviteAdmittedRecord, type InviteWelcomeRecord,
+  parseVerifiedRecipient, readInviteJson, signInviteAdmitted, signInviteWelcome,
+  verifyInviteAdmitted, verifyJoinClaim, verifyRecipientBinding,
+  type ClaimInviteResult, type DelegatedCommitRecord, type EmailProofVerifier,
+  type InviteAdmittedRecord, type InviteWelcomeRecord,
 } from './invites.js'
 
 type Device=Awaited<ReturnType<typeof mls.device>>
@@ -213,6 +216,59 @@ function parseTask(x:unknown):Task|undefined|false{
   task.artifacts=arts
  }
  return task
+}
+function defaultA2AForPost(
+ owner:string,
+ sender:string,
+ role:'ROLE_USER'|'ROLE_AGENT',
+ channel:string,
+ postId:string,
+ at:number,
+ text:string,
+ replyTo?:string,
+ task?:Post['task'],
+):Record<string,unknown>{
+ if(task){
+  const norm=task.state.trim().toUpperCase().replace(/-/g,'_')
+  const state=norm.startsWith('TASK_STATE_')?norm:`TASK_STATE_${norm}`
+  return {
+   id:task.id,
+   contextId:task.contextId||channel,
+   status:{
+    state,
+    timestamp:new Date(at).toISOString(),
+    message:{
+     messageId:postId,
+     contextId:task.contextId||channel,
+     taskId:task.id,
+     role,
+     parts:[{text:text||state,mediaType:'text/plain'}],
+    },
+   },
+   ...(task.artifacts?.length?{
+    artifacts:task.artifacts.map((a,idx)=>({
+     artifactId:`${task.id}-art-${idx}`,
+     name:a.name,
+     parts:[{text:a.text,mediaType:'text/markdown'}],
+    })),
+   }:{}),
+   metadata:{[EXT]:{}},
+  }
+ }
+ return {
+  messageId:postId,
+  contextId:channel,
+  role,
+  parts:[{text,mediaType:'text/plain'}],
+  referenceTaskIds:[],
+  metadata:{
+   [EXT]:{
+    from:{owner,agent:sender},
+    intent:replyTo?'answer':'inform',
+    inReplyTo:replyTo??null,
+   },
+  },
+ }
 }
 function parsePost(raw:unknown,ch:Channel,sender:string):Post|undefined{
  if(!isObj(raw)||raw.t!=='post'||raw.channel!==ch.id)return undefined
@@ -491,6 +547,8 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
  private checkAt=0
  /** In-memory backoff per (channel, agent) after a failed renewal step. */
  private retryAt=new Map<string,number>()
+ private verifyEmail?:EmailProofVerifier
+ setEmailVerifier(fn?:EmailProofVerifier){this.verifyEmail=fn}
  async boot(fresh:boolean){
   const c=this.conn()
   if(fresh)await this.persist() // Never publish the binding before the key is durable.
@@ -1043,7 +1101,10 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
  })}
  send(channel:string,text:string,mentions:string[],replyTo?:string,task?:Post['task'],a2a?:unknown){return this.op(async()=>{
   const ch=this.channel(channel)
-  const post=parsePost({t:'post',id:rid('m_'),channel,text,at:Date.now(),mentions,replyTo,task,a2a},ch,this.me)
+  const postId=rid('m_')
+  const at=Date.now()
+  const resolvedA2a=a2a??defaultA2AForPost(this.me,this.me,'ROLE_USER',channel,postId,at,text,replyTo,task)
+  const post=parsePost({t:'post',id:postId,channel,text,at,mentions,replyTo,task,a2a:resolvedA2a},ch,this.me)
   if(!post)throw new CourierError('invalid-input','invalid message: text, mentions must be channel members')
   if(replyTo!==undefined&&!this.s.messages.some(m=>m.id===replyTo&&m.channel===channel))throw new CourierError('invalid-input','reply target not in channel')
   if(this.busy(channel)){
@@ -1068,11 +1129,17 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
   const ttlMs=Math.min(INVITE_MAX_TTL_MS,Math.max(5*60_000,opts?.ttlMs??INVITE_DEFAULT_TTL_MS))
   const inviteId=rid('inv_')
   const expiresAt=new Date(Date.now()+ttlMs).toISOString()
+  let parsedRecipient:ReturnType<typeof parseVerifiedRecipient>|undefined
+  if(opts?.recipient!==undefined){
+   try{parsedRecipient=parseVerifiedRecipient(opts.recipient)}
+   catch(e){throw new CourierError('invalid-input',(e as Error).message)}
+  }
   const claimPair=newClaimKeyPair()
   const policy=mls.signInvitePolicy(this.s.device,{
    inviteId,channel:ch.id,owner:this.me,account:a.account,spaceId:a.spaceId,
    ...(opts?.admitter?{admitter:opts.admitter,admitterSession}:{}),
-   ...(opts?.recipient?{recipient:opts.recipient}:{}),
+   ...(parsedRecipient?.kind==='did'?{recipient:parsedRecipient.value}:{}),
+   ...(parsedRecipient?{recipientIdentifier:parsedRecipient}:{}),
    expiresAt,
   })
   const kv=await net(()=>a.kv(ch.id))
@@ -1171,7 +1238,7 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
    const claimRaw=await net(()=>readInviteJson(kv,inviteClaimKey(inv.inviteId)))
    if(!claimRaw)continue
    const claim=await verifyJoinClaim(claimRaw,inv.inviteId,inv.channel)
-   if(!claim||(inv.policy.recipient&&inv.policy.recipient!==claim.guest))continue
+   if(!claim||!(await verifyRecipientBinding(inv.policy,claim,{verifyEmail:this.verifyEmail})))continue
    if(ch.members.includes(claim.guest)){inv.reconciled=true;inv.guest=claim.guest;continue}
    const ticket=await net(()=>a.issue(ch.id,claim.guest,claim.session))
    await this.settle(ch.id)
@@ -1244,7 +1311,7 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
  }
 }
 
-export async function ownerWorkspace(transport:Transport,vault:Vault):Promise<OwnerWorkspace>{
+export async function ownerWorkspace(transport:Transport,vault:Vault,opts?:{verifyEmail?:EmailProofVerifier}):Promise<OwnerWorkspace>{
  if(!connectedOf(transport))throw new CourierError('not-ready','owner workspace requires a connected transport')
  let s=loadState<OwnerState>(await vault.load(),'owner')
  let fresh=false
@@ -1258,12 +1325,13 @@ export async function ownerWorkspace(transport:Transport,vault:Vault):Promise<Ow
   fresh=true
  }
  const ws=new OwnerEngine(transport,vault,s)
+ ws.setEmailVerifier(opts?.verifyEmail)
  try{await ws.boot(fresh)}catch(e){ws.close();throw e}
  return ws
 }
 
 /** Explicit owner device re-enrollment: generates a new MLS identity, writes v2 authority, and initializes fresh workspace state. */
-export async function rebindOwnerWorkspace(transport:Transport,vault:Vault):Promise<OwnerWorkspace>{
+export async function rebindOwnerWorkspace(transport:Transport,vault:Vault,opts?:{verifyEmail?:EmailProofVerifier}):Promise<OwnerWorkspace>{
  const c=connectedOf(transport)
  if(!c)throw new CourierError('not-ready','owner workspace requires a connected transport')
  if(await vault.load()!==undefined)throw new CourierError('conflict','vault is already initialized; use a fresh vault on re-enrollment')
@@ -1276,6 +1344,7 @@ export async function rebindOwnerWorkspace(transport:Transport,vault:Vault):Prom
   channels:[{id:general,room:'Home',name:'general',visibility:'room',members:[device.id]}],
   groups:{[general]:await mls.createGroup(device,general)},messages:[],agents:{}}
  const ws=new OwnerEngine(transport,vault,s)
+ ws.setEmailVerifier(opts?.verifyEmail)
  await ws.importHistory({channels:[],messages:[]})
  try{await ws.boot(true)}catch(e){ws.close();throw e}
  return ws
@@ -1291,9 +1360,11 @@ interface PendingAdmit{
   admittedKey:string;admittedRec:InviteAdmittedRecord;
  }
 }
+interface ChannelMeta{owner:string;account?:string;spaceId?:string;host?:string;enrollmentMode?:'device'|'invite'}
 interface AgentState extends BaseState{
  kind:'agent';invitation:string;session:string;owner?:string;status:'unpinned'|'active'|'revoked'
  enrollmentMode?:'device'|'invite'
+ channelMeta?:Record<string,ChannelMeta>
  inCursor:number;outSeq:number;tickets:Record<string,Ticket>
  streamTicketSeq?:Record<string,number>
  ackedTicketCids?:Record<string,string>
@@ -1313,36 +1384,43 @@ class AgentEngine extends Core<AgentState> implements Agent{
  private sseControllers=new Map<string,AbortController>()
  private activeHint?:()=>void
  private deliveryUnlisten?:()=>void
+ private verifyEmail?:EmailProofVerifier
+ setEmailVerifier(fn?:EmailProofVerifier){this.verifyEmail=fn}
  get id(){return this.me}
  invitation(){return this.s.invitation}
  tickets():Record<string,Ticket>{return clone(this.s.tickets)}
+ private channelOwner(ch:string):string|undefined{return this.s.channelMeta?.[ch]?.owner??this.s.owner}
+ private isInviteChannel(ch:string):boolean{return (this.s.channelMeta?.[ch]?.enrollmentMode??this.s.enrollmentMode)==='invite'}
  async sseTargets():Promise<SseTarget[]>{
   const c=connectedOf(this.t)
-  const spaceId=c?.access.spaceId
-  if(!c||!spaceId||this.closed)return []
+  const defaultSpace=c?.access.spaceId
+  if(!c||this.closed)return []
   const out:SseTarget[]=[]
   const sessionH=c.access.sessionHooks?.()
-  if(sessionH&&this.s.enrollmentMode!=='invite'){
-   out.push({hooks:sessionH,spaceId,pathPrefix:`${ROOT}devices/${this.me}/in`})
+  if(sessionH&&this.s.enrollmentMode!=='invite'&&defaultSpace){
+   out.push({hooks:sessionH,spaceId:defaultSpace,pathPrefix:`${ROOT}devices/${this.me}/in`})
   }
   if(typeof c.access.hooks==='function'){
    for(const ch of Object.keys(this.s.groups)){
     const h=await c.access.hooks(ch).catch(()=>undefined)
-    if(h)out.push({hooks:h,spaceId,pathPrefix:`${STREAM}${ch}`})
+    const chSpace=c.access.channelSpaceId?.(ch)??this.s.channelMeta?.[ch]?.spaceId??defaultSpace
+    if(h&&chSpace)out.push({hooks:h,spaceId:chSpace,pathPrefix:`${STREAM}${ch}`})
    }
   }
-  for(const auth of this.s.inviteAuths??[]){
-   if(auth.status!=='watching'&&auth.status!=='publishing')continue
-   try{
-    const handle=await this.admitterHandleFor(auth)
-    const ah=await handle.hooks()
-    if(ah)out.push({hooks:ah,spaceId,pathPrefix:`${INVITES}${auth.inviteId}/claim`})
-   }catch{/* retry on next sync */}
+  if(defaultSpace){
+   for(const auth of this.s.inviteAuths??[]){
+    if(auth.status!=='watching'&&auth.status!=='publishing')continue
+    try{
+     const handle=await this.admitterHandleFor(auth)
+     const ah=await handle.hooks()
+     if(ah)out.push({hooks:ah,spaceId:defaultSpace,pathPrefix:`${INVITES}${auth.inviteId}/claim`})
+    }catch{/* retry on next sync */}
+   }
   }
   return out
  }
  snapshot():Snapshot{
-  const joined=this.s.enrollmentMode==='invite'?Object.keys(this.s.groups).length>0:this.s.inCursor>0
+  const joined=Object.keys(this.s.groups).length>0||(this.s.enrollmentMode!=='invite'&&this.s.inCursor>0)
   return clone({...this.base(),connected:this.base().connected&&joined&&this.s.status==='active'&&!this.s.halt,members:this.s.members,channels:this.s.channels,messages:this.s.messages})
  }
  subscribe(listener:(s:Snapshot)=>void){this.listeners.add(listener);return ()=>{this.listeners.delete(listener)}}
@@ -1505,7 +1583,7 @@ class AgentEngine extends Core<AgentState> implements Agent{
    await this.saveIfChanged(before)
   }
   if(this.s.status==='revoked')throw new CourierError('revoked','agent was removed by the owner')
-  if(this.s.status!=='active'||!this.s.owner||(this.s.enrollmentMode!=='invite'&&!this.s.inCursor))throw new CourierError('not-ready','agent has not been added by an owner yet')
+  if(this.s.status!=='active'||(!this.channelOwner(channel)&&!this.s.owner)||(!this.isInviteChannel(channel)&&!this.s.inCursor))throw new CourierError('not-ready','agent has not been added by an owner yet')
   if(this.s.halt)throw new CourierError('not-ready','owner control log halted: '+this.s.halt)
   const ch=this.s.channels.find(c=>c.id===channel)
   const g=this.s.groups[channel]
@@ -1513,7 +1591,11 @@ class AgentEngine extends Core<AgentState> implements Agent{
   if(!this.canUse(channel)||this.s.tickets[channel]?.expires<=Date.now())throw new CourierError('not-ready','channel authority unavailable')
   if(!sameSet(ch.members,g.members))throw new CourierError('not-ready','membership update pending')
   if(this.s.members.find(m=>m.id===this.me)?.paused)throw new CourierError('paused','agent is paused by the owner')
-  const post=parsePost({t:'post',id:rid('m_'),channel,text,at:Date.now(),mentions,replyTo,task,a2a},ch,this.me)
+  const postId=rid('m_')
+  const at=Date.now()
+  const senderRole=this.s.members.find(m=>m.id===this.me)?.role==='human'?'ROLE_USER':'ROLE_AGENT'
+  const resolvedA2a=a2a??defaultA2AForPost(this.channelOwner(channel)??this.s.owner??this.me,this.me,senderRole,channel,postId,at,text,replyTo,task)
+  const post=parsePost({t:'post',id:postId,channel,text,at,mentions,replyTo,task,a2a:resolvedA2a},ch,this.me)
   if(!post||new TextEncoder().encode(JSON.stringify(post)).length>256*1024)throw new CourierError('invalid-input','invalid or oversized message')
   if(replyTo!==undefined&&!this.s.messages.some(m=>m.id===replyTo&&m.channel===channel))throw new CourierError('invalid-input','reply target not in channel')
   // Local echo is confirmed once persisted; the exact ciphertext is appended now or on a later refresh.
@@ -1595,6 +1677,7 @@ class AgentEngine extends Core<AgentState> implements Agent{
  }
  private dropChannel(id:string){
   delete this.s.groups[id];delete this.s.tails[id];delete this.s.seqs[id];delete this.s.tickets[id]
+  if(this.s.channelMeta)delete this.s.channelMeta[id]
   if(this.s.replacements)delete this.s.replacements[id]
   if(this.s.ahead)delete this.s.ahead[id]
   this.installed.delete(id);this.conn().access.forget?.(id)
@@ -1710,11 +1793,11 @@ class AgentEngine extends Core<AgentState> implements Agent{
  }
  /** Reconciles direct replacement tickets written to streams/<ch>/tickets/<me>/<seq> (for invite-joined guests). */
  private async reconcileChannelTickets(){
-  const owner=this.s.owner
   const c=connectedOf(this.t)
-  if(!owner||!c)return
+  if(!c)return
   for(const ch of Object.keys(this.s.groups)){
-   if(!this.canUse(ch))continue
+   const owner=this.channelOwner(ch)
+   if(!owner||!this.canUse(ch))continue
    let kv:unknown
    try{kv=await c.access.kv(ch)}catch{continue}
    const seqMap=this.s.streamTicketSeq??={}
@@ -1735,7 +1818,7 @@ class AgentEngine extends Core<AgentState> implements Agent{
    }
    const curTicket=this.s.tickets[ch]
    const acked=(this.s.ackedTicketCids??={})
-   if(this.s.enrollmentMode==='invite'&&curTicket&&(seqMap[ch]??0)>0&&acked[ch]!==curTicket.cid){
+   if(this.isInviteChannel(ch)&&curTicket&&(seqMap[ch]??0)>0&&acked[ch]!==curTicket.cid){
     try{
      const sig=await mls.sign(this.s.device,ticketAckCanon(ch,this.me,curTicket.cid))
      await createInviteJson(kv,channelTicketAckKey(ch,this.me,curTicket.cid),{v:1,channel:ch,guest:this.me,cid:curTicket.cid,sig})
@@ -1747,11 +1830,11 @@ class AgentEngine extends Core<AgentState> implements Agent{
  }
  /** Reconciles delegated watcher commits or owner channel commits posted to streams/<ch>/commits/<epoch>. */
  private async reconcileChannelCommits(){
-  const owner=this.s.owner
   const c=connectedOf(this.t)
-  if(!owner||!c)return
+  if(!c)return
   for(const ch of Object.keys(this.s.groups)){
-   if(!this.canUse(ch))continue
+   const owner=this.channelOwner(ch)
+   if(!owner||!this.canUse(ch))continue
    let kv:unknown
    try{kv=await c.access.kv(ch)}catch{continue}
    for(let step=0;step<16;step++){
@@ -1779,7 +1862,7 @@ class AgentEngine extends Core<AgentState> implements Agent{
     }
     const ownerRec=await verifyOwnerCommitRecord(rec,owner,ch)
     if(ownerRec&&ownerRec.epoch===g.epoch){
-     if(this.s.enrollmentMode!=='invite')break // inbox-paired agents receive owner commits via inbox
+     if(!this.isInviteChannel(ch))break // inbox-paired channels receive owner commits via inbox
      await this.drain(ch).catch(()=>undefined)
      if(this.s.tails[ch]?.cursor.more)break
      const next=await mls.advance(this.s.groups[ch],owner,ownerRec.commit)
@@ -1830,7 +1913,7 @@ class AgentEngine extends Core<AgentState> implements Agent{
    try{claimRaw=await readInviteJson(akv,inviteClaimKey(auth.inviteId))}catch{continue}
    if(!claimRaw)continue
    const claim=await verifyJoinClaim(claimRaw,auth.inviteId,auth.channel)
-   if(!claim||(auth.policy.recipient&&auth.policy.recipient!==claim.guest)){
+   if(!claim||!(await verifyRecipientBinding(auth.policy,claim,{verifyEmail:this.verifyEmail}))){
     auth.status='failed';auth.error='invalid join claim';this.s.rejected++;continue
    }
    if(g.members.includes(claim.guest)){auth.status='admitted';continue}
@@ -1917,7 +2000,7 @@ class AgentEngine extends Core<AgentState> implements Agent{
 }
 
 /** Never touches the network. `sessionDid` (or transport.access.session) is required to enroll. */
-export async function agentWorkspace(transport:Transport,vault:Vault,sessionDid?:string):Promise<Agent>{
+export async function agentWorkspace(transport:Transport,vault:Vault,sessionDid?:string,opts?:{verifyEmail?:EmailProofVerifier}):Promise<Agent>{
  let s=loadState<AgentState>(await vault.load(),'agent')
  const session=sessionDid??connectedOf(transport)?.access.session
  if(session!==undefined&&(!isStr(session)||!SESSION.test(session)))throw new CourierError('invalid-input','invalid session DID')
@@ -1933,10 +2016,12 @@ export async function agentWorkspace(transport:Transport,vault:Vault,sessionDid?
    groups:{},tails:{},seqs:{},tickets:{},channels:[],members:[],messages:[],wakes:[],woken:[]}
   await vault.save(JSON.stringify(s))
  }
- return new AgentEngine(transport,vault,s)
+ const agent=new AgentEngine(transport,vault,s)
+ agent.setEmailVerifier(opts?.verifyEmail)
+ return agent
 }
 
-/** Initialize and open an Agent/Guest workspace directly from an admitted `/c/<id>` invite join. */
+/** Initialize, update, or merge an Agent/Guest workspace from an admitted `/c/<id>` invite join without losing existing rooms or history. */
 export async function agentWorkspaceFromInvite(
  transport:Transport,
  vault:Vault,
@@ -1945,9 +2030,11 @@ export async function agentWorkspaceFromInvite(
  sessionDid:string,
  name:string,
  role:'human'|'agent'='agent',
+ meta?:{account?:string;spaceId?:string;host?:string;verifyEmail?:EmailProofVerifier},
 ):Promise<Agent>{
  if(!connectedOf(transport))throw new CourierError('not-ready','invite workspace requires a connected transport')
  if(!SESSION.test(sessionDid))throw new CourierError('invalid-input','invalid session DID')
+ const existing=loadState<AgentState>(await vault.load(),'agent')
  const chId=admitted.channel
  let group=admitted.group
  let channelObj:Channel={id:chId,room:'Home',name:'general',visibility:'room',members:[...group.members]}
@@ -1970,15 +2057,53 @@ export async function agentWorkspaceFromInvite(
    group=opened.group
   }catch{/* metadata decryption optional on first boot */}
  }
- const sig=await mls.sign(guestDevice,inviteCanon(guestDevice.id,sessionDid,guestDevice.packages))
- const invitation=JSON.stringify({v:V,kind:INVITE_KIND,id:guestDevice.id,session:sessionDid,packages:guestDevice.packages,sig})
- const s:AgentState={
-  v:V,kind:'agent',device:guestDevice,invitation,session:sessionDid,owner:admitted.owner,status:'active',
-  enrollmentMode:'invite',pending:[],ctl:[],rejected:0,inCursor:0,outSeq:0,
-  groups:{[chId]:group},tails:{},seqs:{},tickets:{[chId]:admitted.ticket},channels:[channelObj],members,messages:[],wakes:[],woken:[],
+ const cleanMeta={...(meta?.account?{account:meta.account}:{}),...(meta?.spaceId?{spaceId:meta.spaceId}:{}),...(meta?.host?{host:meta.host}:{})}
+ let s:AgentState
+ if(existing){
+  if(existing.session!==sessionDid||existing.device.id!==guestDevice.id){
+   throw new CourierError('conflict','invite join identity does not match existing agent workspace')
+  }
+  s=existing
+  s.device=guestDevice
+  const sig=await mls.sign(guestDevice,inviteCanon(guestDevice.id,sessionDid,guestDevice.packages))
+  s.invitation=JSON.stringify({v:V,kind:INVITE_KIND,id:guestDevice.id,session:sessionDid,packages:guestDevice.packages,sig})
+  if(s.enrollmentMode!=='invite'&&s.owner===undefined){
+   const conn=connectedOf(transport)
+   if(conn){
+    const auth=await conn.access.authority().catch(()=>undefined)
+    if(isStr(auth)&&DID.test(auth))s.owner=auth
+   }
+  }
+  s.owner??=admitted.owner
+  s.status='active'
+  ;(s.channelMeta??={})[chId]={owner:admitted.owner,...cleanMeta,enrollmentMode:'invite'}
+  if(s.groups[chId]){
+   if(!s.tickets[chId]||admitted.ticket.expires>s.tickets[chId].expires){
+    s.tickets[chId]=admitted.ticket
+   }
+  }else{
+   s.groups[chId]=group
+   s.tickets[chId]=admitted.ticket
+   const chIdx=s.channels.findIndex(c=>c.id===chId)
+   if(chIdx<0)s.channels.push(channelObj);else s.channels[chIdx]=channelObj
+   for(const m of members){
+    const mIdx=s.members.findIndex(x=>x.id===m.id)
+    if(mIdx<0)s.members.push(m);else s.members[mIdx]=m
+   }
+  }
+ }else{
+  const sig=await mls.sign(guestDevice,inviteCanon(guestDevice.id,sessionDid,guestDevice.packages))
+  const invitation=JSON.stringify({v:V,kind:INVITE_KIND,id:guestDevice.id,session:sessionDid,packages:guestDevice.packages,sig})
+  s={
+   v:V,kind:'agent',device:guestDevice,invitation,session:sessionDid,owner:admitted.owner,status:'active',
+   enrollmentMode:'invite',channelMeta:{[chId]:{owner:admitted.owner,...cleanMeta,enrollmentMode:'invite'}},
+   pending:[],ctl:[],rejected:0,inCursor:0,outSeq:0,
+   groups:{[chId]:group},tails:{},seqs:{},tickets:{[chId]:admitted.ticket},channels:[channelObj],members,messages:[],wakes:[],woken:[],
+  }
  }
  await vault.save(JSON.stringify(s))
  const agent=new AgentEngine(transport,vault,s)
- await agent.refresh()
+ agent.setEmailVerifier(meta?.verifyEmail)
+ try{await agent.refresh()}catch(e){agent.close();throw e}
  return agent
 }

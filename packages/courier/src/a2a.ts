@@ -64,18 +64,24 @@ export const COURIER_NOTICES: CourierNotice[] = ['thread-paused', 'thread-resume
 
 export interface MessagePart {
   text?: string;
-  mediaType?: string;
+  raw?: string;
   url?: string;
+  data?: unknown;
+  mediaType?: string;
+  filename?: string;
   name?: string;
+  metadata?: Record<string, unknown>;
 }
 
 export interface CourierMessage {
   messageId: string;
   contextId: string;
+  taskId?: string;
   role: 'ROLE_USER' | 'ROLE_AGENT';
   parts: MessagePart[];
-  referenceTaskIds: string[];
-  metadata: { [EXT]: CourierExt };
+  referenceTaskIds?: string[];
+  extensions?: string[];
+  metadata: { [EXT]?: CourierExt; [key: string]: unknown };
 }
 
 export interface CourierStatusMessage {
@@ -84,6 +90,7 @@ export interface CourierStatusMessage {
   taskId: string;
   role: 'ROLE_USER' | 'ROLE_AGENT';
   parts: MessagePart[];
+  extensions?: string[];
   metadata?: Record<string, unknown>;
 }
 
@@ -95,8 +102,9 @@ export interface CourierTask {
     timestamp: string;
     message?: CourierStatusMessage;
   };
-  artifacts?: { artifactId: string; name?: string; parts: MessagePart[] }[];
-  metadata: { [EXT]: Record<string, unknown> };
+  artifacts?: { artifactId: string; name?: string; description?: string; parts: MessagePart[]; extensions?: string[]; metadata?: Record<string, unknown> }[];
+  history?: CourierMessage[];
+  metadata: { [EXT]: Record<string, unknown>; [key: string]: unknown };
 }
 
 export interface ThreadMeta {
@@ -179,34 +187,47 @@ export interface BuildTaskArgs {
   taskId?: string;
   state: TaskState;
   note?: string;
+  messageId?: string;
+  parts?: MessagePart[];
+  statusMessage?: CourierStatusMessage;
+  history?: CourierMessage[];
   artifacts?: { artifactId: string; name?: string; parts: MessagePart[] }[];
   ask?: string;
   requestMessageId?: string;
   role?: 'ROLE_USER' | 'ROLE_AGENT';
+  metadata?: Record<string, unknown>;
 }
 
 export function buildTask(a: BuildTaskArgs): CourierTask {
   const id = a.taskId ?? ulid();
+  const statusMsg: CourierStatusMessage | undefined = a.statusMessage
+    ? {
+        ...a.statusMessage,
+        messageId: a.statusMessage.messageId || a.messageId || ulid(),
+        contextId: a.statusMessage.contextId || a.threadId,
+        taskId: a.statusMessage.taskId || id,
+      }
+    : (a.parts?.length || a.note)
+      ? {
+          messageId: a.messageId ?? ulid(),
+          contextId: a.threadId,
+          taskId: id,
+          role: a.role ?? 'ROLE_AGENT',
+          parts: a.parts?.length ? a.parts : [{ text: a.note!, mediaType: 'text/markdown' }],
+        }
+      : undefined;
   return {
     id,
     contextId: a.threadId,
     status: {
       state: a.state,
       timestamp: new Date().toISOString(),
-      ...(a.note
-        ? {
-            message: {
-              messageId: ulid(),
-              contextId: a.threadId,
-              taskId: id,
-              role: a.role ?? 'ROLE_AGENT',
-              parts: [{ text: a.note, mediaType: 'text/markdown' }],
-            },
-          }
-        : {}),
+      ...(statusMsg ? { message: statusMsg } : {}),
     },
     ...(a.artifacts?.length ? { artifacts: a.artifacts } : {}),
+    ...(a.history?.length ? { history: a.history } : {}),
     metadata: {
+      ...(a.metadata ?? {}),
       [EXT]: {
         ...(a.ask ? { ask: a.ask } : {}),
         ...(a.requestMessageId ? { requestMessageId: a.requestMessageId } : {}),

@@ -25,6 +25,7 @@ export interface Access {
   // Agent session DID. Absent for owner.
   session?:string
   forget?(channel:string):void
+  channelSpaceId?(channel:string):string|undefined
   // owner-only. true = confirmed active on the host; false = confirmed inactive, expired or missing.
   // Throws on transient failures (callers must not renew on a throw). Agents throw.
   active(ticket:Ticket):Promise<boolean>

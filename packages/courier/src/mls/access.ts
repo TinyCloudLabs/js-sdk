@@ -564,6 +564,7 @@ export function agentAccessWith(
   return {
     account,spaceId,session,
     forget(channel){channels.delete(channel)},
+    channelSpaceId(){return spaceId},
     async active(){return fail('forbidden','agents cannot query grant status')},
     async issue(){return fail('forbidden','agents cannot issue grants')},
     async revoke(){fail('forbidden','agents cannot revoke grants')},

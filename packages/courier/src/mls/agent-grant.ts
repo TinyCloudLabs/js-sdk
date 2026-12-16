@@ -89,8 +89,9 @@ export function parseSessionKey(raw: string): SessionKey {
 }
 
 /**
- * The exact grant the agent asks for: its own device mailbox, plus get-only on the owner's node-authenticated
- * authority record (one exact key, no list or put), and nothing else.
+ * The exact grant the agent asks for: its own device mailbox, least-privilege private `me/` scopes
+ * (orders get/list, requests get/list/put, approvals get/list, consumed get/put without del), plus get-only on
+ * the owner's node-authenticated authority record (one exact key), and nothing else.
  */
 export function agentPermissions(agentId: string): Permission[] {
   if (!DEVICE.test(agentId)) throw new AgentError('bad-identity', 'The agent device identity is not an Ed25519 did:key.');
@@ -98,6 +99,10 @@ export function agentPermissions(agentId: string): Permission[] {
   return [
     { service: 'tinycloud.kv', space: AGENTS_SPACE, path: `${base}/in/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list'] },
     { service: 'tinycloud.kv', space: AGENTS_SPACE, path: `${base}/out/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list', 'tinycloud.kv/put'] },
+    { service: 'tinycloud.kv', space: AGENTS_SPACE, path: `${ROOT}me/orders/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list'] },
+    { service: 'tinycloud.kv', space: AGENTS_SPACE, path: `${ROOT}me/requests/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list', 'tinycloud.kv/put'] },
+    { service: 'tinycloud.kv', space: AGENTS_SPACE, path: `${ROOT}me/approvals/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list'] },
+    { service: 'tinycloud.kv', space: AGENTS_SPACE, path: `${ROOT}me/consumed/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/put'] },
     { service: 'tinycloud.kv', space: AGENTS_SPACE, path: AUTH, actions: ['tinycloud.kv/get'] },
     { service: 'tinycloud.hooks', space: AGENTS_SPACE, path: `kv/${base}/in`, actions: ['tinycloud.hooks/subscribe'] },
   ];
@@ -121,7 +126,7 @@ export function checkOrigin(value: string, label: string): string {
   return url.origin;
 }
 
-export const GRANT_REASON = 'Let this Courier channels agent read its own encrypted inbox, post to its own outbox and read your channels owner record in your agents space. It cannot read other devices, approve members or change channels.';
+export const GRANT_REASON = 'Let this Courier agent read its inbox, post to its outbox, read your private orders and approvals, file approval requests, and read your owner record in your agents space.';
 
 /** The OpenKey delegate URL the owner opens to approve this exact request. Contains only public values. */
 export function approvalUrl(options: { openkeyHost: string; host: string; key: SessionKey; agentId: string; expiry: string }): string {
@@ -267,7 +272,7 @@ export async function openSession(grant: GrantPayload, key: SessionKey, agentId:
   if (!isOwnerSpace(grant.spaceId, grant.chainId, grant.address)) throw new AgentError('bad-grant', `The grant is not for the owner's own ${AGENTS_SPACE} space.`);
   const wanted = agentPermissions(agentId).map((p) => ({ ...p, space: grant.spaceId }));
   const expected = normalized(wanted, grant.spaceId);
-  const scopeError = () => new AgentError('grant-scope', 'Approve exactly this agent’s inbox, outbox and owner authority in your agents space.');
+  const scopeError = () => new AgentError('grant-scope', 'Approve exactly this agent’s mailbox, private orders/requests/approvals/consumed paths, and owner authority in your agents space.');
   let actual: string | undefined;
   try {
     actual = normalized(node.getVerifiedSessionCapabilities(), grant.spaceId);
