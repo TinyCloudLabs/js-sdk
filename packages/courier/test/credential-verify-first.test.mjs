@@ -4,7 +4,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, linkSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StoredCredentialSource } from '../dist/credential-source.js';
@@ -52,10 +52,12 @@ for (const tamper of lifecycleTampers) {
 
   test(`courier credential show refuses a stored record whose ${tamper.name}: non-zero exit, empty stdout, file byte-identical`, async () => {
     const home = freshHome();
+    const profDir = join(home, 'profiles', 'default');
+    mkdirSync(profDir, { recursive: true, mode: 0o700 });
     const holder = generateHolderKey();
     const nowMs = Date.now();
-    const { file, original } = await storedRecord(home, holder, nowMs);
-    writeFileSync(join(home, 'key.json'), JSON.stringify(agentKey(holder, nowMs)), { mode: 0o600 });
+    const { file, original } = await storedRecord(profDir, holder, nowMs);
+    writeFileSync(join(profDir, 'session-key.json'), JSON.stringify({ v: 1, did: holder.bare, jwk: holder.jwk }), { mode: 0o600 });
     writeFileSync(file, JSON.stringify(tamper.mutate(original), null, 2) + '\n');
     const before = readFileSync(file);
     const run = spawnSync(process.execPath, [CLI, 'credential', 'show', '--email', ADDRESS], { env: { PATH: process.env.PATH, HOME: home, COURIER_HOME: home }, encoding: 'utf8' });

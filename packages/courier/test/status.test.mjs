@@ -82,9 +82,9 @@ test('CLI status works offline after expiry, excludes authority material and lea
     const file = path.join(home, 'profile.json');
     fs.writeFileSync(file, JSON.stringify(profile), { mode: 0o600 });
     const snapshot = fs.readFileSync(file, 'utf8');
-    const entry = new URL('../dist/main.js', import.meta.url).href;
+    const entry = new URL('./support/legacy-cli.mjs', import.meta.url).href;
     const script = `globalThis.fetch = () => { throw new Error('NETWORK_FORBIDDEN'); };
-      const { main } = await import(${JSON.stringify(entry)});
+      const { legacyMain: main } = await import(${JSON.stringify(entry)});
       process.exitCode = await main(JSON.parse(process.argv[1]));`;
     const run = argv => spawnSync(process.execPath, ['--input-type=module', '-e', script, JSON.stringify(argv)], {
       env: { ...process.env, COURIER_HOME: home }, encoding: 'utf8', timeout: 20000,
@@ -130,9 +130,9 @@ test('CLI status shows the owner grant end and its renewal lease offline, never 
         receipt: { originalCid: 'PRIVATE_CID', leaseCid: 'PRIVATE_LEASE_CID', leaseAuthorization: 'PRIVATE_LEASE', leaseExpiresAt: leaseEnd } } }), { mode: 0o600 });
     const before = fs.readdirSync(home).sort();
     const grantBytes = fs.readFileSync(path.join(home, 'grant.json'), 'utf8');
-    const entry = new URL('../dist/main.js', import.meta.url).href;
+    const entry = new URL('./support/legacy-cli.mjs', import.meta.url).href;
     const script = `globalThis.fetch = () => { throw new Error('NETWORK_FORBIDDEN'); };
-      const { main } = await import(${JSON.stringify(entry)});
+      const { legacyMain: main } = await import(${JSON.stringify(entry)});
       process.exitCode = await main(JSON.parse(process.argv[1]));`;
     const run = argv => spawnSync(process.execPath, ['--input-type=module', '-e', script, JSON.stringify(argv)], {
       env: { ...process.env, COURIER_HOME: home }, encoding: 'utf8', timeout: 20000,
@@ -152,5 +152,40 @@ test('CLI status shows the owner grant end and its renewal lease offline, never 
     assert.doesNotMatch(text.stdout, /PRIVATE_/);
     assert.deepEqual(fs.readdirSync(home).sort(), before);
     assert.equal(fs.readFileSync(path.join(home, 'grant.json'), 'utf8'), grantBytes);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('unified MLS status works offline through main() without touching network', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'courier-mls-status-'));
+  try {
+    const profDir = path.join(home, 'profiles', 'default');
+    fs.mkdirSync(profDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(profDir, 'profile.json'), JSON.stringify({
+      v: 1, name: 'default', host: 'https://must-not-contact.invalid', openkeyHost: 'https://must-not-contact.invalid',
+      agentId: 'did:key:z6MkmSyntheticDevice', sessionDid: 'did:key:z6MkmSyntheticSession', enrollmentMode: 'owner',
+      ownerDid: 'did:pkh:eip155:1:0x1111111111111111111111111111111111111111',
+      spaceId: 'tinycloud:pkh:eip155:1:0x1111111111111111111111111111111111111111:agents',
+    }), { mode: 0o600 });
+    fs.writeFileSync(path.join(profDir, 'grant.json'), JSON.stringify({
+      delegationHeader: { Authorization: 'Bearer PRIVATE_GRANT' }, delegationCid: 'PRIVATE_CID',
+      spaceId: 'tinycloud:pkh:eip155:1:0x1111111111111111111111111111111111111111:agents',
+      address: '0x1111111111111111111111111111111111111111', chainId: 1, siwe: 'x', signature: '0xsig',
+      verificationMethod: 'did:key:z6MkmSyntheticSession#z6MkmSyntheticSession',
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      ownerDid: 'did:pkh:eip155:1:0x1111111111111111111111111111111111111111',
+      agentId: 'did:key:z6MkmSyntheticDevice', sessionDid: 'did:key:z6MkmSyntheticSession',
+    }), { mode: 0o600 });
+    const entry = new URL('../dist/main.js', import.meta.url).href;
+    const script = `globalThis.fetch = () => { throw new Error('NETWORK_FORBIDDEN'); };
+      const { main } = await import(${JSON.stringify(entry)});
+      process.exitCode = await main(['status']);`;
+    const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      env: { ...process.env, COURIER_HOME: home }, encoding: 'utf8', timeout: 20000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const out = JSON.parse(res.stdout);
+    assert.equal(out.state, 'active');
+    assert.equal(out.role, 'owner');
+    assert.doesNotMatch(res.stdout, /PRIVATE_GRANT/);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });

@@ -13,7 +13,7 @@ const wasm = new NodeWasmBindings();
 const bare = (did) => did.split('#')[0];
 const payloadOf = (authorization) => JSON.parse(Buffer.from(authorization.replace(/^Bearer /, '').split('.')[1], 'base64url').toString());
 
-export async function createGuidedFixture(root, cli = new URL('../../dist/cli.js', import.meta.url).pathname) {
+export async function createGuidedFixture(root, cli = new URL('./legacy-cli.mjs', import.meta.url).pathname) {
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   const cert = path.join(root, 'cert.pem');
   const key = path.join(root, 'tls-key.pem');

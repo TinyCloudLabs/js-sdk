@@ -3,7 +3,11 @@
 // kid, and issues an SD-JWT signed by a per-stub issuer key. node:crypto only.
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto';
 import fs from 'node:fs';
-import { canonicalDigest, holderBindingCanonicalBytes, holderBindingSigningBytes } from '@tinycloud/sdk-core';
+import {
+  canonicalDigest, CredentialError, credentialRequirementDigest, encodeBase64Url,
+  holderBindingCanonicalBytes, holderBindingSigningBytes, verifyIssuedCredential,
+} from '@tinycloud/sdk-core';
+import { EMAIL_PROOF_PINS, EmailProofError, emailProofRequirement } from '@tinycloud/node-sdk/credentials';
 
 const fixture = JSON.parse(
   fs.readFileSync(new URL('../../../sdk-core/test-fixtures/opencredentials-v1/golden-descriptor-digests.json', import.meta.url), 'utf8'),
@@ -46,6 +50,8 @@ export function generateHolderKey() {
 
 export function makeWitness(opts = {}) {
   const issuer = generateKeyPairSync('ed25519');
+  const issuerX = issuer.publicKey.export({ format: 'jwk' }).x;
+  const issuerKeys = [{ kid: DESCRIPTOR.issuer.kid, alg: 'EdDSA', jwk: { kty: 'OKP', crv: 'Ed25519', x: issuerX }, validFrom: '2020-01-01T00:00:00Z', validUntil: '2100-01-01T00:00:00Z' }];
   const code = opts.code ?? '12345678';
   const maxAttempts = opts.maxAttempts ?? 5;
   const reqs = new Map();
@@ -205,5 +211,142 @@ export function makeWitness(opts = {}) {
     return new Response('not found', { status: 404 });
   }
 
-  return { fetch: fetchStub, reqs, code };
+  return { fetch: fetchStub, reqs, code, issuerKeys, descriptor: DESCRIPTOR, descriptorDigest: DESCRIPTOR_DIGEST };
+}
+
+/** Offline verifier identical to `verifyStoredEmailProof` except accepting caller-supplied witness issuer keys. */
+export function makeWitnessStoredVerifier(issuerKeys) {
+  return async ({ record, requirement, holderDid, now }) => {
+    const descriptor = record.descriptor;
+    if (record.descriptorDigest !== EMAIL_PROOF_PINS.descriptorDigest || (await canonicalDigest(descriptor)) !== EMAIL_PROOF_PINS.descriptorDigest) {
+      throw new CredentialError('VERIFICATION_FAILED', 'stored descriptor does not match the pinned descriptor digest');
+    }
+    const envelope = {
+      type: 'OpenCredentialsIssuedCredential',
+      version: 1,
+      protocol: descriptor.protocol,
+      profile: record.profile,
+      credentialType: record.credentialType,
+      schema: record.schema,
+      format: 'vc+sd-jwt',
+      issuerDid: record.issuerDid,
+      issuerKid: record.issuerKid,
+      subjectDid: record.subjectDid,
+      holderDid: record.holderDid,
+      claims: record.claims,
+      claimsDigest: record.claimsDigest,
+      descriptorDigest: record.descriptorDigest,
+      credentialId: record.credentialId,
+      issuedAt: record.issuedAt,
+      notBefore: record.notBefore,
+      expiresAt: record.expiresAt,
+      status: record.status,
+      credential: record.credential,
+    };
+    const verified = await verifyIssuedCredential({
+      envelope,
+      descriptor,
+      descriptorDigest: EMAIL_PROOF_PINS.descriptorDigest,
+      requirement,
+      holderDid,
+      issuerMetadata: {
+        type: 'OpenCredentialsIssuerMetadata',
+        version: 1,
+        origin: descriptor.issuer.origin,
+        issuerDid: descriptor.issuer.did,
+        keys: issuerKeys,
+        cache: { maxAgeSeconds: 3600, etag: 'pinned' },
+      },
+      now,
+      checkStatus: async (status) => status.method === 'none' && status.freshnessSeconds === descriptor.status.freshnessSeconds,
+    });
+    if (record.holderDid !== holderDid || record.ownerDid !== holderDid) throw new CredentialError('HOLDER_MISMATCH', 'holder mismatch');
+    if (record.credentialDigest !== verified.credentialDigest) throw new CredentialError('VERIFICATION_FAILED', 'credential digest mismatch');
+    if (record.requirementDigest !== (await credentialRequirementDigest(requirement))) throw new CredentialError('VERIFICATION_FAILED', 'requirement digest mismatch');
+    if (record.recordId !== (await canonicalDigest({ credentialDigest: verified.credentialDigest, holderDid: record.ownerDid }))) {
+      throw new CredentialError('VERIFICATION_FAILED', 'record id mismatch');
+    }
+    return verified;
+  };
+}
+
+/** Drives step-2 witness HTTP acquisition and verifies the issued SD-JWT with `@tinycloud/sdk-core` `verifyIssuedCredential`. */
+export function makeWitnessCompleteProof(witness) {
+  return async ({ pending, code, holder, fetch: fetchFn, now }) => {
+    const f = fetchFn ?? witness.fetch;
+    const base = DESCRIPTOR.issuer.origin;
+    const auth = { authorization: `Bearer ${pending.verifier}` };
+    const reqJson = async (url, init = {}) => {
+      const res = await f(url, init);
+      if (!res.ok) {
+        let body;
+        try { body = await res.json(); } catch { body = {}; }
+        throw new EmailProofError('code', body?.code === 'PROOF_REJECTED' ? 'CODE_REJECTED' : 'FAILED', undefined, Boolean(body?.recoverable));
+      }
+      return res.status === 204 ? undefined : res.json();
+    };
+    const state = await reqJson(`${base}/v1/acquisitions/${encodeURIComponent(pending.requestId)}/state`, { headers: auth });
+    if (state.challengeNonce === undefined && state.state === 'challenge_required') {
+      await reqJson(`${base}/v1/acquisitions/${encodeURIComponent(pending.requestId)}/challenge`, {
+        method: 'POST', headers: { ...auth, 'content-type': 'application/json' },
+        body: JSON.stringify({ step: 'mailbox_otp', stepVersion: 1 }),
+      });
+    }
+    const afterChallenge = await reqJson(`${base}/v1/acquisitions/${encodeURIComponent(pending.requestId)}/state`, { headers: auth });
+    await reqJson(`${base}/v1/acquisitions/${encodeURIComponent(pending.requestId)}/proof`, {
+      method: 'POST', headers: { ...auth, 'content-type': 'application/json' },
+      body: JSON.stringify({ step: 'mailbox_otp', stepVersion: 1, challengeNonce: afterChallenge.challengeNonce, proof: { otp: code } }),
+    });
+    const hb = await reqJson(`${base}/v1/acquisitions/${encodeURIComponent(pending.requestId)}/holder-binding`, { headers: auth });
+    const sig = await holder.sign(holderBindingSigningBytes(hb.binding));
+    await reqJson(`${base}/v1/acquisitions/${encodeURIComponent(pending.requestId)}/holder-signature`, {
+      method: 'POST', headers: { ...auth, 'content-type': 'application/json' },
+      body: JSON.stringify({ alg: holder.alg, kid: holder.kid, signature: encodeBase64Url(sig) }),
+    });
+    await reqJson(`${base}/v1/acquisitions/${encodeURIComponent(pending.requestId)}/issue`, { method: 'POST', headers: auth });
+    const raw = await reqJson(`${base}/v1/acquisitions/${encodeURIComponent(pending.requestId)}/result`, { headers: auth });
+    const payloadPart = raw.credential.split('~', 1)[0].split('.')[1];
+    const payload = JSON.parse(Buffer.from(payloadPart, 'base64url').toString('utf8'));
+    const envelope = {
+      type: 'OpenCredentialsIssuedCredential',
+      version: 1,
+      protocol: DESCRIPTOR.protocol,
+      profile: { id: DESCRIPTOR.profile, version: 1 },
+      credentialType: { id: DESCRIPTOR.format.vct, version: 1 },
+      schema: DESCRIPTOR.format.vct,
+      format: 'vc+sd-jwt',
+      issuerDid: raw.issuer,
+      issuerKid: raw.issuerKid,
+      subjectDid: raw.subject,
+      holderDid: raw.subject,
+      claims: raw.claims,
+      claimsDigest: await canonicalDigest(raw.claims),
+      descriptorDigest: raw.descriptorDigest,
+      credentialId: payload.jti,
+      issuedAt: raw.validity.issuedAt,
+      notBefore: raw.validity.issuedAt,
+      expiresAt: raw.validity.expiresAt,
+      status: { method: 'none', freshnessSeconds: DESCRIPTOR.status.freshnessSeconds },
+      credential: raw.credential,
+    };
+    const requirement = emailProofRequirement(pending.address);
+    const verified = await verifyIssuedCredential({
+      envelope,
+      descriptor: DESCRIPTOR,
+      descriptorDigest: DESCRIPTOR_DIGEST,
+      requirement,
+      holderDid: holder.did,
+      issuerMetadata: {
+        type: 'OpenCredentialsIssuerMetadata',
+        version: 1,
+        origin: DESCRIPTOR.issuer.origin,
+        issuerDid: DESCRIPTOR.issuer.did,
+        keys: witness.issuerKeys,
+        cache: { maxAgeSeconds: 3600, etag: 'pinned' },
+      },
+      now: now(),
+      checkStatus: async (s) => s.method === 'none' && s.freshnessSeconds === DESCRIPTOR.status.freshnessSeconds,
+    });
+    return { envelope, verified, credentialId: verified.credentialId, issuedAt: verified.issuedAt, expiresAt: verified.expiresAt, descriptor: DESCRIPTOR };
+  };
 }

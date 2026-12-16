@@ -36,7 +36,7 @@ for (const argv of [
   ['init', '--rotate-key', '--bogus=1'],
   ['init', '--grant-file', '-', '--bogus'],
   ['inbox', '--bogus'],
-  ['send', 'bob', '--new', 's', '--text', 't', '--bogus', 'x'],
+  ['send', 'ch1', '--text', 't', '--bogus', 'x'],
   ['pair', 'renew', 'bob', '--renew-artefact'],
   ['watch', '--onc'],
   ['approval', 'abc', '--peeek'],
@@ -49,7 +49,7 @@ for (const argv of [
     const stray = path.join(home, 'profile.json.tmp-999999');
     const r = run(home, argv, 'not a grant');
     assert.equal(r.status, 2, `${made.stderr}\n${r.stderr}`);
-    assert.match(r.stderr, /Unknown flag --[a-z-]+/);
+    assert.match(r.stderr, /Unknown (?:flag|option) '?--[a-z-]+'?/);
     assert.equal(fs.existsSync(stray), false);
     assert.deepEqual(snapshot(home), before);
   });

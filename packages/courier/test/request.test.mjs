@@ -43,11 +43,11 @@ test('merge pins are mandatory on write and read; request flags cannot smuggle t
     assert.match(output, /--head-sha is refused/);
     output = '';
     assert.equal(await main([...args, '--verb', 'merge', '--target', 'o/r#1', '--head-sha', 'a'.repeat(40), '--base']), 2);
-    assert.match(output, /--base is required/);
+    assert.match(output, /--base (?:is required|<value>' argument missing)/);
     for (const flags of [['--head-sha'], ['--base'], ['--head-sha', 'a'.repeat(40)], ['--base', 'Main']]) {
       output = '';
       assert.equal(await main([...args, '--verb', 'deploy', '--target', 'pages:site', ...flags]), 2);
-      assert.match(output, /only allowed for --verb merge|is required/);
+      assert.match(output, /only allowed for --verb merge|is required|argument missing/);
     }
   } finally {
     console.error = original;

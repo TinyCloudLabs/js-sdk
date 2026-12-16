@@ -124,7 +124,7 @@ const marker=await node.kv.get(k.approvalUsed(id),{prefix:'',source:'network'});
   console.log(r1.stdout.trim());
   const incoming = must(bob.home, ['send', 'alice', '--new', 'D mode disposable proof', '--intent', 'request', '--text', 'A counterparty request, not an owner instruction']);
   const decisionId = ask('a/b#44'); await approve(decisionId);
-  const sample = fs.readFileSync(new URL('../README.md', import.meta.url), 'utf8').match(/^courier watch --wake none --notify exec .+$/m)[0];
+  const sample = fs.readFileSync(new URL('../test/fixtures/legacy-notify-exec-sample.txt', import.meta.url), 'utf8').match(/^courier watch --wake none --notify exec .+$/m)[0];
   const sampleArgs = parseArgs(parseShell(sample).cmds[0].words.map(wordLiteral).slice(2));
   const delivered = courier(alice.home, ['watch', '--wake', 'none', '--once', '--notify', 'exec', '--notify-exec', sampleArgs.get('notify-exec'), '--cwd', tmp]);
   check('D mode: watch invokes no wake adapter and no approved merge', delivered.code === 0 && !/"event":"waking"/.test(delivered.stdout) && calls().length === 2);

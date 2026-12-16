@@ -14,11 +14,13 @@ import {
   acceptPairing, acknowledgeInbound, finalizePairing, listInbound, peerReference, sendMessage, unpair,
   AGENT_GRANT, buildMessage, EXT, k, nodeOpts, peerReadPermissions,
 } from '@tinycloud/courier';
+import { agentPermissions, ownerPermissions, newSessionKey } from '../dist/mls/agent-grant.js';
 import { courierRegistryFixtureEnv, installCourierRegistryFixture } from './support/registry-fixture.mjs';
 
 const exec = promisify(execFile);
 const bin = process.env.TC_COURIER_HEADLESS_NODE_BIN;
-const cli = new URL('../dist/cli.js', import.meta.url).pathname;
+const cli = new URL('./support/legacy-cli.mjs', import.meta.url).pathname;
+const bundledCli = new URL('../../cli/dist/index.js', import.meta.url).pathname;
 const full = { prefix: '' };
 
 /** Fresh reads and durable checkpoints, including after a rejected operation. */
@@ -272,4 +274,176 @@ test('public Courier API: Bun/Node loopback pairs, replies once and isolates two
   assert.equal(stillLive.ok && stillLive.data.find(grant => grant.cid === leftover.cid)?.status, 'active');
   assert.ok((await manager.revokeIssued(leftover.cid)).ok);
   await unpair(one, await acceptPairing(one, JSON.stringify(A)));
+});
+
+test('bundled CLI unified MLS guide workflow on loopback tinycloud-node: owner, agent, guest profiles and owner watch replay', { skip: !bin, timeout: 120000 }, async (t) => {
+  const root = fs.mkdtempSync(path.join(process.env.COURIER_TEST_HOME, 'bundled-guide-'));
+  const socket = createServer();
+  await new Promise(resolve => socket.listen(0, '127.0.0.1', resolve));
+  const port = socket.address().port;
+  await new Promise(resolve => socket.close(resolve));
+  const host = `http://127.0.0.1:${port}`;
+  const log = fs.openSync(path.join(root, 'node.log'), 'w', 0o600);
+  const node = spawn(bin, ['serve'], { cwd: root, env: {
+    ...process.env, HOME: root, TC_HOME: root, COURIER_HOME: root,
+    TINYCLOUD_STORAGE__DATADIR: path.join(root, 'db'), TINYCLOUD_PORT: String(port), TINYCLOUD_ADDRESS: '127.0.0.1',
+    ROCKET_PORT: String(port), ROCKET_ADDRESS: '127.0.0.1', TINYCLOUD_KEYS__TYPE: 'Static', TINYCLOUD_KEYS__SECRET: randomBytes(48).toString('base64url'),
+  }, stdio: ['ignore', log, log] });
+  t.after(async () => {
+    if (node.exitCode === null && node.signalCode === null) {
+      const exited = new Promise(resolve => node.once('exit', resolve));
+      node.kill('SIGTERM');
+      await exited;
+    }
+    fs.closeSync(log);
+  });
+  let healthy = false;
+  for (let i = 0; i < 200; i++) {
+    try { healthy = (await fetch(`${host}/healthz`)).ok; } catch { /* node starting */ }
+    if (healthy || node.exitCode !== null) break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.ok(healthy, 'fixture Node did not become healthy');
+  const previousFetch = globalThis.fetch;
+  installCourierRegistryFixture(host);
+  t.after(() => { globalThis.fetch = previousFetch; });
+
+  const cliHome = path.join(root, 'cli-home');
+  fs.mkdirSync(cliHome, { mode: 0o700 });
+  const runBundled = (args, stdinStr) => new Promise((resolve, reject) => {
+    const baseEnv = courierRegistryFixtureEnv(cliHome, host);
+    const child = spawn(process.execPath, [bundledCli, 'courier', ...args], {
+      cwd: root,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...baseEnv, CI: '1', TC_NO_AUTO_UPDATE: '1', NO_COLOR: '1' },
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (c) => { stdout += c; });
+    child.stderr.on('data', (c) => { stderr += c; });
+    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} reject(new Error(`Timeout: ${args.join(' ')}\n${stderr}`)); }, 30_000);
+    child.on('error', (err) => { clearTimeout(timer); reject(err); });
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code: code ?? 1, stdout, stderr }); });
+    if (stdinStr !== undefined) child.stdin.write(stdinStr);
+    child.stdin.end();
+  });
+
+  // Bootstrap owner TinyCloud account on loopback node
+  const ownerPriv = randomBytes(32).toString('hex');
+  const ownerNode = new TinyCloudNode({ ...nodeOpts(host), privateKey: ownerPriv, autoCreateSpace: true, manifest: {
+    app_id: 'xyz.tinycloud.courier', name: 'Bundled Guide Proof', space: 'agents', prefix: 'xyz.tinycloud.courier', defaults: false, includePublicSpace: false, expiry: '2h',
+    permissions: [{ service: 'tinycloud.kv', path: '/', actions: ['get', 'put', 'list', 'sync', 'del', 'metadata'] }, { service: 'tinycloud.hooks', path: 'kv/xyz.tinycloud.courier/', actions: ['subscribe'], skipPrefix: true }],
+  } });
+  await ownerNode.signIn();
+  const spaceId = ownerNode.spaceId;
+  const wasm = new NodeWasmBindings();
+  const signer = new PrivateKeySigner(ownerPriv);
+
+  async function mintOpenKeyGrantForKey(key, perms) {
+    const mapped = perms.map((p) => ({ ...p, space: spaceId }));
+    const abilities = {};
+    for (const p of mapped) (abilities[p.service.replace('tinycloud.', '')] ??= {})[p.path] = p.actions;
+    const expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
+    const prepared = wasm.prepareSession({
+      abilities, address: ownerNode.address, chainId: 1, domain: 'courier.tinycloud.xyz',
+      issuedAt: new Date().toISOString(), expirationTime: expiresAt, spaceId, jwk: key.jwk,
+    });
+    const signature = await signer.signMessage(prepared.siwe);
+    const session = wasm.completeSessionSetup({ ...prepared, signature });
+    assert.equal((await activateSessionWithHost(host, session.delegationHeader)).success, true);
+    return {
+      delegationHeader: session.delegationHeader, delegationCid: session.delegationCid,
+      spaceId, address: ownerNode.address, chainId: 1, siwe: prepared.siwe, signature,
+      verificationMethod: key.did, jwk: { kty: key.jwk.kty, crv: key.jwk.crv, x: key.jwk.x }, host,
+    };
+  }
+
+  // 1. connect --owner --profile owner + channel create
+  const oc1 = await runBundled(['connect', '--owner', '--profile', 'owner', '--host', host]);
+  assert.equal(oc1.code, 0, oc1.stderr);
+  const ownerKey = JSON.parse(fs.readFileSync(path.join(cliHome, 'profiles', 'owner', 'session-key.json'), 'utf8'));
+  const ownerGrant = await mintOpenKeyGrantForKey(ownerKey, ownerPermissions());
+  const oc2 = await runBundled(['connect', '--owner', '--profile', 'owner', '--host', host, '--grant', '-'], JSON.stringify(ownerGrant));
+  assert.equal(oc2.code, 0, oc2.stderr);
+  assert.equal(JSON.parse(oc2.stdout.trim()).state, 'active');
+
+  const chCreate = await runBundled(['channel', 'create', 'ops', '--room', 'Ops', '--profile', 'owner']);
+  assert.equal(chCreate.code, 0, chCreate.stderr);
+  const chId = JSON.parse(chCreate.stdout.trim()).id;
+
+  // 2. connect --profile bot + agent add --profile owner
+  const bc1 = await runBundled(['connect', '--profile', 'bot', '--host', host]);
+  assert.equal(bc1.code, 0, bc1.stderr);
+  const botId = JSON.parse(bc1.stdout.trim()).agentId;
+  const botKey = JSON.parse(fs.readFileSync(path.join(cliHome, 'profiles', 'bot', 'session-key.json'), 'utf8'));
+  const botGrant = await mintOpenKeyGrantForKey(botKey, agentPermissions(botId));
+  const bc2 = await runBundled(['connect', '--profile', 'bot', '--host', host, '--grant', '-'], JSON.stringify(botGrant));
+  assert.equal(bc2.code, 0, bc2.stderr);
+  const botInv = JSON.parse(bc2.stdout.trim()).invitation;
+
+  const addBot = await runBundled(['agent', 'add', 'Bot', '--invitation', '-', '--profile', 'owner'], botInv);
+  assert.equal(addBot.code, 0, addBot.stderr);
+
+  // 3. invite --profile owner + join --profile guest + owner list admits + guest join completes
+  const invRes = await runBundled(['invite', chId, '--consent', '--profile', 'owner']);
+  assert.equal(invRes.code, 0, invRes.stderr);
+  const invUrl = JSON.parse(invRes.stdout.trim()).url;
+
+  const gj1 = await runBundled(['join', invUrl, '--consent', '--wait', '1', '--profile', 'guest', '--name', 'Guest']);
+  assert.equal(gj1.code, 0, gj1.stderr);
+  assert.equal(JSON.parse(gj1.stdout.trim()).status, 'pending-owner');
+
+  const ownList = await runBundled(['list', '--profile', 'owner']);
+  assert.equal(ownList.code, 0, ownList.stderr);
+
+  const gj2 = await runBundled(['join', invUrl, '--consent', '--profile', 'guest', '--name', 'Guest']);
+  assert.equal(gj2.code, 0, gj2.stderr);
+  assert.equal(JSON.parse(gj2.stdout.trim()).status, 'admitted');
+
+  // 4. status, list, send, reply, send --task-id, read across distinct profiles
+  assert.equal((await runBundled(['status', '--profile', 'guest'])).code, 0);
+  const gList = await runBundled(['list', '--profile', 'guest']);
+  assert.equal(gList.code, 0, gList.stderr);
+  assert.ok(JSON.parse(gList.stdout.trim()).channels.some((c) => c.id === chId));
+
+  const gSend = await runBundled(['send', chId, '--text', 'Hello from guest guide', '--profile', 'guest']);
+  assert.equal(gSend.code, 0, gSend.stderr);
+
+  const oRead1 = await runBundled(['read', chId, '--limit', '10', '--profile', 'owner']);
+  assert.equal(oRead1.code, 0, oRead1.stderr);
+  const firstPost = oRead1.stdout.trim().split('\n').map((l) => JSON.parse(l)).find((p) => p.text === 'Hello from guest guide');
+  assert.ok(firstPost);
+
+  const oReply = await runBundled(['reply', firstPost.id, '--text', 'Owner reply', '--profile', 'owner']);
+  assert.equal(oReply.code, 0, oReply.stderr);
+
+  const taskId = ulid();
+  const gTask = await runBundled(['send', chId, '--task-id', taskId, '--task-state', 'completed', '--context-id', chId, '--text', 'Task done', '--profile', 'guest']);
+  assert.equal(gTask.code, 0, gTask.stderr);
+
+  const oRead2 = await runBundled(['read', chId, '--limit', '10', '--profile', 'owner']);
+  assert.equal(oRead2.code, 0, oRead2.stderr);
+  assert.match(oRead2.stdout, /Task done/);
+
+  // 5. Owner watch --once offline persistence: ready -> 2 guest mentions -> 2 wakes -> 0 duplicate wakes
+  const w1 = await runBundled(['watch', '--once', '--profile', 'owner']);
+  assert.equal(w1.code, 0, w1.stderr);
+  assert.deepEqual(w1.stdout.trim().split('\n').map((l) => JSON.parse(l).type), ['ready']);
+
+  assert.equal((await runBundled(['send', chId, '--mention', 'Owner', '--text', 'Headless owner wake 1', '--profile', 'guest'])).code, 0);
+  assert.equal((await runBundled(['send', chId, '--mention', 'Owner', '--text', 'Headless owner wake 2', '--profile', 'guest'])).code, 0);
+
+  const w2 = await runBundled(['watch', '--once', '--profile', 'owner']);
+  assert.equal(w2.code, 0, w2.stderr);
+  const w2Lines = w2.stdout.trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(w2Lines[0].type, 'ready');
+  assert.deepEqual(w2Lines.filter((e) => e.type === 'wake').map((e) => e.post.text), ['Headless owner wake 1', 'Headless owner wake 2']);
+
+  const w3 = await runBundled(['watch', '--once', '--profile', 'owner']);
+  assert.equal(w3.code, 0, w3.stderr);
+  assert.deepEqual(w3.stdout.trim().split('\n').map((l) => JSON.parse(l).type), ['ready']);
+
+  await ownerNode.signOut().catch(() => {});
 });

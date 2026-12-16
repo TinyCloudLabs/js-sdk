@@ -160,7 +160,6 @@ jobs:
           bun run --cwd packages/courier build
           bun run --cwd packages/sdk-services typecheck:contract
           bun run --cwd packages/node-sdk typecheck:replica-contract
-          bun run --cwd packages/courier-channels build
           bun run --cwd packages/cli build
 
       - name: Check every replica exports target is packed (TC-858)
@@ -240,7 +239,18 @@ jobs:
       - name: Start Postgres 16
         if: ${{ !cancelled() && steps.relevance.outputs.relevant == 'true' && matrix.database == 'postgres' }}
         run: |
-          docker run -d --name replica-e2e-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=replica_e2e -p 127.0.0.1:5432:5432 postgres:16
+          PG_IMAGE=""
+          for candidate in mirror.gcr.io/library/postgres:16 public.ecr.aws/docker/library/postgres:16 postgres:16; do
+            if docker pull "$candidate"; then
+              PG_IMAGE="$candidate"
+              break
+            fi
+          done
+          if [ -z "$PG_IMAGE" ]; then
+            echo "Failed to pull Postgres 16 from any registry" >&2
+            exit 1
+          fi
+          docker run -d --name replica-e2e-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=replica_e2e -p 127.0.0.1:5432:5432 "$PG_IMAGE"
           for attempt in $(seq 1 30); do
             if docker exec replica-e2e-pg pg_isready -U postgres -d replica_e2e; then
               # One database per suite: a node of a newer release decrypts the rows it finds at start, so a suite

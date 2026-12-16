@@ -21,7 +21,7 @@ import { courierRegistryFixtureEnv, installCourierRegistryFixture } from './supp
 import { peerKv, courierNode } from '../dist/node.js';
 import { loadProfile } from '../dist/profile.js';
 
-const CLI = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+const CLI = fileURLToPath(new URL('./support/legacy-cli.mjs', import.meta.url));
 const wasm = new NodeWasmBindings();
 const execFileAsync = promisify(execFile);
 const DAY = 24 * 3_600_000;

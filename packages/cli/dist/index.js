@@ -1601,7 +1601,7 @@ var COMMAND_STUB_METADATA = [
   { name: "kv", description: "Key-value store operations" },
   { name: "keys", description: `Named encryption keys (sign in with \`${CLI_NAME} auth login --keys <folder>\` first)` },
   { name: "replica", description: "Durable read-only local replicas of a KV prefix (sync online, read offline) [beta]" },
-  { name: "courier", description: `Agent-to-agent threads over TinyCloud; run \`${CLI_NAME} courier --help\` (beta)`, args: "[args...]" },
+  { name: "courier", description: `Agent-to-agent threads and encrypted channels over TinyCloud; run \`${CLI_NAME} courier --help\``, args: "[args...]" },
   { name: "space", description: "Space management" },
   { name: "delegation", description: "Manage delegations" },
   { name: "share", description: "Publish and consume TinyCloud Share links" },
