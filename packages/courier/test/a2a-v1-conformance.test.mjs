@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import {
   authRequiredTask, buildMessage, buildTask, taskView,
   buildAgentCard, validateAgentCard, A2AError, A2A_ERROR_CODES, A2ACourierBinding,
@@ -509,4 +509,142 @@ test('Blocking SendMessage stays waiting through WORKING and rejects with timeou
     () => abortedPromise,
     (e) => e instanceof A2AError && e.code === A2A_ERROR_CODES.INTERNAL_ERROR && /aborted/i.test(e.message),
   );
+});
+
+test('Blocking SendMessage handles slow ws.send() under timeout and client disconnect without crashing HTTP server', async (t) => {
+  const { owner, general, cleanup } = await setup(1);
+  t.after(cleanup);
+
+  const unhandled = [];
+  const onUnhandled = (reason) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+
+  let delayMs = 0;
+  let shouldRejectWrite = false;
+  const wrappedWs = {
+    snapshot: () => owner.snapshot(),
+    subscribe: (fn) => owner.subscribe(fn),
+    refresh: () => owner.refresh(),
+    listen: (fn) => owner.listen(fn),
+    send: async (...args) => {
+      if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+      if (shouldRejectWrite) throw new Error('Simulated slow write failure');
+      return owner.send(...args);
+    },
+  };
+
+  // Case A & B: explicit blockingTimeoutMs (250ms / 150ms) while ws.send() takes 400ms (resolving or rejecting)
+  let timedUrl = '';
+  const timedBinding = new A2ACourierBinding(wrappedWs, {
+    name: 'Slow Write Timed Endpoint',
+    get url() { return timedUrl; },
+    blockingTimeoutMs: 250,
+  });
+  const timedSrv = createServer();
+  await new Promise((resolve) => timedSrv.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => timedSrv.close(resolve)));
+  timedUrl = `http://127.0.0.1:${timedSrv.address().port}/a2a`;
+  const timedHandler = createA2AHttpHandler(timedBinding, { rpcPath: '/a2a' });
+  timedSrv.on('request', (req, res) => { void timedHandler(req, res); });
+
+  const postTo = async (url, method, params, signal) => {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'A2A-Version': '1.0' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      ...(signal ? { signal } : {}),
+    });
+    return r.json();
+  };
+
+  delayMs = 400;
+  shouldRejectWrite = false;
+  const timedOutRes = await postTo(timedUrl, 'SendMessage', {
+    message: { messageId: 'slow-send-resolve', role: 'ROLE_USER', contextId: general, parts: [{ text: 'Slow write resolve' }] },
+  });
+  assert.equal(timedOutRes.result, undefined);
+  assert.equal(timedOutRes.error.code, A2A_ERROR_CODES.INTERNAL_ERROR);
+  assert.match(timedOutRes.error.message, /Timed out/);
+
+  // Wait past the 400ms delayed write completion, then verify the same server answers a second request
+  await new Promise((r) => setTimeout(r, 250));
+  delayMs = 0;
+  const afterTimeoutCard = await postTo(timedUrl, 'GetExtendedAgentCard', {});
+  assert.equal(afterTimeoutCard.result.name, 'Slow Write Timed Endpoint');
+  const afterTimeoutList = await postTo(timedUrl, 'ListTasks', { contextId: general });
+  assert.equal(Array.isArray(afterTimeoutList.result.tasks), true);
+
+  // Case B: delayed write rejects at 400ms after the 250ms timeout already returned
+  delayMs = 400;
+  shouldRejectWrite = true;
+  const timedOutRejectRes = await postTo(timedUrl, 'SendMessage', {
+    message: { messageId: 'slow-send-reject', role: 'ROLE_USER', contextId: general, parts: [{ text: 'Slow write reject' }] },
+  });
+  assert.equal(timedOutRejectRes.error.code, A2A_ERROR_CODES.INTERNAL_ERROR);
+  assert.match(timedOutRejectRes.error.message, /Timed out/);
+  await new Promise((r) => setTimeout(r, 250));
+  delayMs = 0;
+  shouldRejectWrite = false;
+  const afterRejectCard = await postTo(timedUrl, 'GetExtendedAgentCard', {});
+  assert.equal(afterRejectCard.result.name, 'Slow Write Timed Endpoint');
+
+  // Case C: default settings (no blockingTimeoutMs) — client disconnects during 400ms write (both resolving and rejecting)
+  let defaultUrl = '';
+  const defaultBinding = new A2ACourierBinding(wrappedWs, {
+    name: 'Slow Write Default Endpoint',
+    get url() { return defaultUrl; },
+  });
+  const defaultSrv = createServer();
+  await new Promise((resolve) => defaultSrv.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => defaultSrv.close(resolve)));
+  defaultUrl = `http://127.0.0.1:${defaultSrv.address().port}/a2a`;
+  const defaultHandler = createA2AHttpHandler(defaultBinding, { rpcPath: '/a2a' });
+  defaultSrv.on('request', (req, res) => { void defaultHandler(req, res); });
+
+  for (const rejectWrite of [false, true]) {
+    delayMs = 400;
+    shouldRejectWrite = rejectWrite;
+    const clientAc = new AbortController();
+    setTimeout(() => clientAc.abort(), 50);
+    await assert.rejects(
+      () => postTo(defaultUrl, 'SendMessage', {
+        message: { messageId: `disconnect-${rejectWrite}`, role: 'ROLE_USER', contextId: general, parts: [{ text: 'Disconnect mid-write' }] },
+      }, clientAc.signal),
+      (err) => err?.name === 'AbortError' || /abort/i.test(String(err)),
+    );
+    await new Promise((r) => setTimeout(r, 450));
+    delayMs = 0;
+    shouldRejectWrite = false;
+    const followUp = await postTo(defaultUrl, 'SendMessage', {
+      configuration: { returnImmediately: true },
+      message: { messageId: `after-disconnect-${rejectWrite}`, role: 'ROLE_USER', contextId: general, parts: [{ text: 'Server still healthy' }] },
+    });
+    assert.equal(followUp.result.task.status.state, 'TASK_STATE_SUBMITTED');
+  }
+
+  // Also test raw TCP socket destroy via node:http.request during 400ms write
+  delayMs = 400;
+  shouldRejectWrite = false;
+  await new Promise((resolve) => {
+    const req = httpRequest(defaultUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'A2A-Version': '1.0' },
+    });
+    req.on('error', () => resolve());
+    req.on('close', () => resolve());
+    req.end(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 99,
+      method: 'SendMessage',
+      params: { message: { messageId: 'raw-destroy-mid-write', role: 'ROLE_USER', contextId: general, parts: [{ text: 'Raw socket drop' }] } },
+    }));
+    setTimeout(() => req.destroy(), 50);
+  });
+  await new Promise((r) => setTimeout(r, 450));
+  delayMs = 0;
+  const afterRawDrop = await postTo(defaultUrl, 'GetExtendedAgentCard', {});
+  assert.equal(afterRawDrop.result.name, 'Slow Write Default Endpoint');
+
+  assert.equal(unhandled.length, 0, `Unexpected unhandled rejections: ${unhandled.map(String).join('; ')}`);
 });

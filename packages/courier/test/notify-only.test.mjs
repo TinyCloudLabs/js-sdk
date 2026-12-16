@@ -71,11 +71,9 @@ test('D mode retains notification caps and does not duplicate peer-paused notice
   assert.deepEqual(f.watcher.snapshot().wakes, {});
 });
 
-test('README/skill sample line configures the real exec notifier verbatim, under private COURIER_HOME', async () => {
-  const readme = fs.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
-  const sample = readme.match(/^courier watch --wake none --notify exec .+$/m)?.[0];
+test('legacy exec notifier fixture configures the real exec notifier verbatim, under private COURIER_HOME', async () => {
+  const sample = fs.readFileSync(new URL('./fixtures/legacy-notify-exec-sample.txt', import.meta.url), 'utf8').match(/^courier watch --wake none --notify exec .+$/m)?.[0];
   assert.ok(sample);
-  assert.ok(fs.readFileSync(new URL('../skills/courier/SKILL.md', import.meta.url), 'utf8').includes(sample));
   const words = parseShell(sample).cmds[0].words.map(wordLiteral);
   assert.ok(words.every(word => word !== undefined));
   const args = parseArgs(words.slice(2));

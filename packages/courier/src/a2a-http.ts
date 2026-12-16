@@ -11,21 +11,34 @@ function readJsonBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
+    let done = false;
+    const finish = (fn: () => void) => {
+      if (done) return;
+      done = true;
+      fn();
+    };
     req.on('data', (chunk: Buffer) => {
+      if (done) return;
       total += chunk.length;
       if (total > 1024 * 1024) {
-        reject(new A2AError(A2A_ERROR_CODES.INVALID_REQUEST, 'Request payload too large'));
+        finish(() => reject(new A2AError(A2A_ERROR_CODES.INVALID_REQUEST, 'Request payload too large')));
         req.destroy();
         return;
       }
       chunks.push(chunk);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    req.on('error', reject);
+    req.on('end', () => finish(() => resolve(Buffer.concat(chunks).toString('utf8'))));
+    req.on('error', (err) => finish(() => reject(err)));
+    req.on('close', () => {
+      if (!req.complete) {
+        finish(() => reject(new A2AError(A2A_ERROR_CODES.INTERNAL_ERROR, 'Request aborted')));
+      }
+    });
   });
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  if (res.destroyed || res.writableEnded || res.socket?.destroyed) return;
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(body));
 }
@@ -84,26 +97,35 @@ export function createA2AHttpHandler(
       const { method, params } = reqObj as { method: string; params?: unknown };
       if (method === 'SendStreamingMessage' || method === 'SubscribeToTask') {
         const ac = new AbortController();
-        res.on('close', () => ac.abort());
+        const onStreamClose = () => ac.abort();
+        res.on('close', onStreamClose);
         const iter = method === 'SendStreamingMessage'
           ? binding.sendStreamingMessage(params, ac.signal)[Symbol.asyncIterator]()
           : binding.subscribeToTask(params, ac.signal)[Symbol.asyncIterator]();
-        const first: IteratorResult<StreamResponse> = await iter.next();
-        res.writeHead(200, {
-          'content-type': 'text/event-stream; charset=utf-8',
-          'cache-control': 'no-cache',
-          connection: 'keep-alive',
-        });
-        if (!first.done) {
-          res.write(`data: ${JSON.stringify({ jsonrpc: '2.0', id: rpcId, result: first.value })}\n\n`);
-          while (!ac.signal.aborted) {
-            const nxt = await iter.next();
-            if (nxt.done) break;
-            res.write(`data: ${JSON.stringify({ jsonrpc: '2.0', id: rpcId, result: nxt.value })}\n\n`);
+        try {
+          const first: IteratorResult<StreamResponse> = await iter.next();
+          if (res.destroyed || res.writableEnded || res.socket?.destroyed) {
+            await iter.return?.();
+            return;
           }
+          res.writeHead(200, {
+            'content-type': 'text/event-stream; charset=utf-8',
+            'cache-control': 'no-cache',
+            connection: 'keep-alive',
+          });
+          if (!first.done && !res.destroyed && !res.writableEnded) {
+            res.write(`data: ${JSON.stringify({ jsonrpc: '2.0', id: rpcId, result: first.value })}\n\n`);
+            while (!ac.signal.aborted && !res.destroyed && !res.writableEnded) {
+              const nxt = await iter.next();
+              if (nxt.done || res.destroyed || res.writableEnded) break;
+              res.write(`data: ${JSON.stringify({ jsonrpc: '2.0', id: rpcId, result: nxt.value })}\n\n`);
+            }
+          }
+          await iter.return?.();
+          if (!res.destroyed && !res.writableEnded) res.end();
+        } finally {
+          res.off('close', onStreamClose);
         }
-        await iter.return?.();
-        res.end();
         return;
       }
       const ac = new AbortController();
@@ -118,6 +140,7 @@ export function createA2AHttpHandler(
         res.off('close', onClose);
       }
     } catch (err) {
+      if (res.destroyed || res.writableEnded || res.socket?.destroyed) return;
       if (res.headersSent) {
         res.end();
         return;

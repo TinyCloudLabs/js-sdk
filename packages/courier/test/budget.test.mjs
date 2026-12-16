@@ -637,11 +637,11 @@ test('pause/resume notice ids remain strictly monotone across CLI processes and 
   }
 });
 
-test('README exec sample runs verbatim in a private home without a model',async()=>{
+test('legacy exec notifier fixture runs verbatim in a private home without a model',async()=>{
   const home=fs.mkdtempSync(path.join(os.tmpdir(),'courier-sample-'));
   try{
-    const readme=fs.readFileSync(new URL('../README.md',import.meta.url),'utf8');
-    const line=readme.split('\n').find(line=>line.startsWith('courier watch --wake none --notify exec --notify-exec '));assert.ok(line);
+    const sample=fs.readFileSync(new URL('./fixtures/legacy-notify-exec-sample.txt',import.meta.url),'utf8').trim();
+    const line=sample.split('\n').find(line=>line.startsWith('courier watch --wake none --notify exec --notify-exec '));assert.ok(line);
     // Execute the entire pasted line, including shell quoting. The local CLI stub invokes the real notifier.
     const bin=path.join(home,'bin');fs.mkdirSync(bin);
     fs.writeFileSync(path.join(home,'package.json'),'{"type":"module"}');

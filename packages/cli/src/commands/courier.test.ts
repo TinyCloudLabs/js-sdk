@@ -144,6 +144,27 @@ describe("tc courier", () => {
       const bad = tc(removed);
       expect(bad.code).toBe(2);
     }
-  });
+  }, 15_000);
+
+  test("watch --help succeeds and removed watcher flags exit 2", () => {
+    const h = tc(["courier", "watch", "--help"]);
+    expect(h.code).toBe(0);
+    expect(h.stdout).toContain("--profile");
+    expect(h.stdout).toContain("--interval");
+    expect(h.stdout).toContain("--once");
+    expect(h.stdout).toContain("ready");
+    expect(h.stdout).toContain("wake");
+    expect(h.stdout).toContain("grant-expired");
+
+    for (const removed of [
+      ["courier", "watch", "--wake", "none"],
+      ["courier", "watch", "--notify", "none"],
+      ["courier", "watch", "--install-systemd"],
+      ["courier", "watch", "--install-launchd"],
+    ]) {
+      const bad = tc(removed);
+      expect(bad.code).toBe(2);
+    }
+  }, 15_000);
 });
 

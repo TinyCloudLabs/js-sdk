@@ -579,6 +579,9 @@ export class A2ACourierBinding {
     }
     const norm = normalizeMessageParams(params);
     if (this.ws.refresh) await this.ws.refresh().catch(() => undefined);
+    if (opts.signal?.aborted) {
+      throw new A2AError(A2A_ERROR_CODES.INTERNAL_ERROR, 'Request aborted');
+    }
     const snap = this.ws.snapshot();
     const existingTasks = collectTasksFromPosts(snap.messages);
 
@@ -713,6 +716,7 @@ export class A2ACourierBinding {
       resolveWait = resolve;
       rejectWait = reject;
     });
+    waitPromise.catch(() => undefined);
 
     unsub = this.ws.subscribe((nextSnap) => {
       checkSnap(nextSnap);
@@ -746,25 +750,38 @@ export class A2ACourierBinding {
       }, this.blockingTimeoutMs);
     }
 
+    if (opts.signal?.aborted) {
+      onAbort();
+      await waitPromise;
+    }
+
+    const SEND_DONE: unique symbol = Symbol('send-done');
+    const sendPromise = Promise.resolve().then(() =>
+      this.ws.send(channel.id, text, norm.mentions, undefined, engineTask, task),
+    );
+    sendPromise.catch(() => undefined);
+    const sendDone: Promise<typeof SEND_DONE> = sendPromise.then(() => SEND_DONE);
+    sendDone.catch(() => undefined);
+
     try {
-      await this.ws.send(channel.id, text, norm.mentions, undefined, engineTask, task);
+      const raced = await Promise.race([sendDone, waitPromise]);
+      if (raced !== SEND_DONE) {
+        return applyHistoryLength(raced, norm.config.historyLength);
+      }
+      if (opts.signal?.aborted && !settled) {
+        onAbort();
+      } else {
+        checkSnap(this.ws.snapshot());
+      }
+      const finalTask = await waitPromise;
+      return applyHistoryLength(finalTask, norm.config.historyLength);
     } catch (err) {
       if (!settled) {
         settled = true;
         cleanup();
       }
-      void waitPromise.catch(() => undefined);
       throw err;
     }
-
-    if (opts.signal?.aborted && !settled) {
-      onAbort();
-    } else {
-      checkSnap(this.ws.snapshot());
-    }
-
-    const finalTask = await waitPromise;
-    return applyHistoryLength(finalTask, norm.config.historyLength);
   }
 
   async getTask(params: unknown): Promise<CourierTask> {

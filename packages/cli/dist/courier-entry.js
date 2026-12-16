@@ -55323,6 +55323,16 @@ Joins an encrypted MLS channel from an invitation link. Stored email credentials
        ${prog} agent pause <id> [--profile <name>]
        ${prog} agent resume <id> [--profile <name>]
 `;
+    case "watch":
+      return `Usage: ${prog} watch [--profile <name>] [--interval <seconds>] [--once]
+
+Listens via SSE (tinycloud.hooks/subscribe) with --interval polling fallback (1-3600s, default 5s) and emits JSON lines to stdout:
+  {"type":"ready","agentId":"<did:key>","expiresAt":"<ISO>"}
+  {"type":"wake","content":"untrusted","post":{...}}
+  {"type":"busy"}
+  {"type":"unavailable"}
+  {"type":"grant-expired","next":"connect --profile <name>"}
+`;
     case "request":
       return requestHelp();
     default:

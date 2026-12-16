@@ -1,0 +1,1 @@
+courier watch --wake none --notify exec --notify-exec 'printf "%s %s %s\n" "$COURIER_NOTICE" "$COURIER_PEER" "$COURIER_THREAD" >> "$COURIER_HOME/operator-notices.log"'

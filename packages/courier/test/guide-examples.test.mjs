@@ -25,6 +25,16 @@ const FORBIDDEN_REMOVED_COMMANDS = [
   /\bsend <peer> --new\b/,
   /\bstart --link\b/,
   /create-and-serve/,
+  /--wake\b/,
+  /--notify\b/,
+  /--notify-exec\b/,
+  /--install-systemd\b/,
+  /--install-launchd\b/,
+  /--unguarded\b/,
+  /--agent-cli\b/,
+  /--paseo-provider\b/,
+  /--wake-timeout\b/,
+  /--wake-budget\b/,
 ];
 
 function runBin(binPath, args, home) {
@@ -71,6 +81,15 @@ test('shipped README, CLI README, and skill guides contain zero removed commands
     assert.match(text, /connect --owner --profile owner/, `${rel} must show distinct owner profile connect`);
     assert.match(text, /join .*--profile guest/, `${rel} must show distinct guest profile join`);
   }
+
+  for (const rel of ['../README.md', '../skills/courier/SKILL.md']) {
+    const text = readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
+    assert.match(text, /watch --once --profile owner/, `${rel} must show watch --once --profile owner`);
+    assert.match(text, /--interval/, `${rel} must document watch --interval`);
+    assert.match(text, /\bready\b/, `${rel} must document watch ready event`);
+    assert.match(text, /\bwake\b/, `${rel} must document watch wake event`);
+    assert.match(text, /\bgrant-expired\b/, `${rel} must document watch grant-expired event`);
+  }
 });
 
 test('documented unified MLS CLI guide examples work on both standalone courier and bundled tinycloud courier', (t) => {
@@ -101,6 +120,14 @@ test('documented unified MLS CLI guide examples work on both standalone courier 
     ]) {
       const r = runBin(binPath, [...prefix, ...helpArgs], home);
       assert.equal(r.code, 0, `${label} ${helpArgs.join(' ')} failed: ${r.stderr}`);
+      if (helpArgs[0] === 'watch') {
+        assert.match(r.stdout, /--profile/);
+        assert.match(r.stdout, /--interval/);
+        assert.match(r.stdout, /--once/);
+        assert.match(r.stdout, /ready/);
+        assert.match(r.stdout, /wake/);
+        assert.match(r.stdout, /grant-expired/);
+      }
     }
 
     // Distinct owner profile setup + offline status
@@ -136,11 +163,24 @@ test('documented unified MLS CLI guide examples work on both standalone courier 
     assert.match(credShow.stderr, /credential\.show\.NOT_FOUND/);
     assert.match(credShow.stderr, /credential acquire/);
 
+    // Supported profile-based watch commands parse cleanly (exit 3 awaiting-grant on unconnected profiles, not exit 2 usage)
+    for (const watchArgs of [
+      ['watch', '--once', '--profile', 'owner'],
+      ['watch', '--once', '--interval', '5', '--profile', 'bot'],
+    ]) {
+      const w = runBin(binPath, [...prefix, ...watchArgs], home);
+      assert.equal(w.code, 3, `${label} ${watchArgs.join(' ')} must exit 3 awaiting-grant, got ${w.code}: ${w.stderr}`);
+    }
+
     // Removed legacy flags/subcommands exit 2 cleanly instead of misleading users
     for (const removed of [
       ['invite', '--session', 's1'],
       ['invite', 'serve', 'inv_1'],
       ['send', '--thread', 't1', '--text', 'hi'],
+      ['watch', '--wake', 'none'],
+      ['watch', '--notify', 'exec'],
+      ['watch', '--install-systemd'],
+      ['watch', '--install-launchd'],
     ]) {
       const bad = runBin(binPath, [...prefix, ...removed], home);
       assert.equal(bad.code, 2, `${label} ${removed.join(' ')} must exit 2, got ${bad.code}: ${bad.stderr}`);

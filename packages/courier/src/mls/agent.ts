@@ -156,6 +156,8 @@ function commandHelp(command: string, prog: string): string | undefined {
       return `Usage: ${prog} channel create <name> [--room <name>] [--visibility room|private] [--member <did:key>]... [--profile <name>]\n`;
     case 'agent':
       return `Usage: ${prog} agent add <name> --invitation <json|-> [--profile <name>]\n       ${prog} agent remove <id> [--profile <name>]\n       ${prog} agent pause <id> [--profile <name>]\n       ${prog} agent resume <id> [--profile <name>]\n`;
+    case 'watch':
+      return `Usage: ${prog} watch [--profile <name>] [--interval <seconds>] [--once]\n\nListens via SSE (tinycloud.hooks/subscribe) with --interval polling fallback (1-3600s, default 5s) and emits JSON lines to stdout:\n  {"type":"ready","agentId":"<did:key>","expiresAt":"<ISO>"}\n  {"type":"wake","content":"untrusted","post":{...}}\n  {"type":"busy"}\n  {"type":"unavailable"}\n  {"type":"grant-expired","next":"connect --profile <name>"}\n`;
     case 'request':
       return requestHelp();
     default:
