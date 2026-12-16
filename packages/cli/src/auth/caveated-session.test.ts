@@ -211,7 +211,8 @@ describe("auth request --grant --device", () => {
     const outputs: string[] = [];
     const stdout = spyOn(process.stdout, "write").mockImplementation((chunk: string | Uint8Array) => { outputs.push(String(chunk)); return true; });
     const exit = spyOn(process, "exit").mockImplementation((code?: number) => { throw new Error(`exit ${code}`); });
-    const stderr = spyOn(process.stderr, "write").mockImplementation(() => true);
+    const errors: string[] = [];
+    const stderr = spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => { errors.push(String(chunk)); return true; });
     process.env.TC_PROFILE = "publisher";
     try {
       const program = new Command();
@@ -226,6 +227,10 @@ describe("auth request --grant --device", () => {
 
     const result = JSON.parse(outputs.join("")) as { added: PermissionEntry[] };
     expect(result.added).toEqual([expect.objectContaining({ path: "notes/", actions: ["tinycloud.kv/get"], caveats: [caveat] })]);
+    // TC-3328: the device prompt names the wallet this profile belongs to, once.
+    const prompt = errors.join("");
+    expect(prompt.split(`  This link is for the OpenKey account that holds wallet ${address} (profile "publisher").`).length).toBe(2);
+    expect(prompt).toContain("init --name <new-profile> --key-only");
     const stored = await readAdditionalDelegations<{ delegation: { resources: { path: string; caveats?: unknown }[] } }>("publisher");
     expect(stored.at(-1)!.delegation.resources).toEqual([expect.objectContaining({ path: "notes/", caveats: [caveat] })]);
     // A later command replays the stored grant: still restricted to the tenant.

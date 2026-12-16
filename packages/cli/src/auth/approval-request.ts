@@ -25,6 +25,7 @@ import { canonicalJson, parseRequestedExpiry, sameLoginSpace, verifyScopedLogin 
 import { APPROVAL_POLL_INTERVAL_MS, approvalLimitMs, approvalPendingError, approvalRequestTimeoutMs, firstCheckTimeoutMs, type ApprovalWait } from "./approval-wait.js";
 import { verifyInvitationGrant, type VerifiedInvitationGrant } from "./invitation-key-grant.js";
 import { safeRerunPhrase } from "./next-line.js";
+import { ownerLinkNotice } from "./owner-notice.js";
 
 interface PendingApproval {
   version: 1;
@@ -462,8 +463,18 @@ async function admitApprovedRenewal(host: string, entry: PendingApproval, verifi
 }
 
 /** The wait ended with the owner's approval still outstanding: nothing is lost, the same link stays pending. */
-function pendingApproval(entry: PendingApproval, approvalWait: ApprovalWait, created = false): CLIError {
-  return approvalPendingError({ step: approvalWait.step, of: approvalWait.of, approvalUrl: entry.approvalUrl, expiresAt: entry.requestExpiresAt }, created);
+function pendingApproval(entry: PendingApproval, approvalWait: ApprovalWait, created = false, profileName?: string): CLIError {
+  const owner = linkOwner(entry);
+  return approvalPendingError({ step: approvalWait.step, of: approvalWait.of, approvalUrl: entry.approvalUrl, expiresAt: entry.requestExpiresAt }, created,
+    owner === undefined ? undefined : ownerLinkNotice(profileName, owner));
+}
+
+/**
+ * The wallet a request's link can be approved from: the owner it names. An invitation names none (the approver chooses
+ * the key), so it has none here even though its result is checked against the profile's account.
+ */
+function linkOwner(entry: PendingApproval): string | undefined {
+  return entry.request.context === undefined ? entry.expectedOwner : undefined;
 }
 
 /**
@@ -492,8 +503,13 @@ function lapsedPastRetention(entry: PendingApproval, now: number): boolean {
 
 /** Tell the owner where to approve: the caller's own hook, or the link on stderr, and the browser unless a popup is off. */
 async function showApprovalLink(options: AuthFlowOptions, entry: PendingApproval): Promise<void> {
-  options.onApprovalRequest?.({ approvalUrl: entry.approvalUrl, requestId: entry.requestId, expiresAt: entry.requestExpiresAt });
-  if (!options.onApprovalRequest) console.error(`Approve this request in OpenKey (open the complete link):\n${entry.approvalUrl}\nThe link is valid until ${entry.requestExpiresAt}.\n`);
+  const owner = linkOwner(entry);
+  // With a deadline the pending exit (8) that follows carries the notice, before its Next line.
+  const ownerNotice = owner === undefined || options.approvalWait !== undefined ? undefined : ownerLinkNotice(options.profileName, owner);
+  options.onApprovalRequest?.({ approvalUrl: entry.approvalUrl, requestId: entry.requestId, expiresAt: entry.requestExpiresAt, ...(ownerNotice === undefined ? {} : { ownerNotice }) });
+  if (!options.onApprovalRequest) {
+    console.error(`Approve this request in OpenKey (open the complete link):\n${entry.approvalUrl}\nThe link is valid until ${entry.requestExpiresAt}.\n${ownerNotice === undefined ? "" : `${ownerNotice}\n`}`);
+  }
   if (!options.noPopup && !options.onApprovalRequest && process.env.TC_AUTH_NO_POPUP !== "1" && process.env.TC_NO_POPUP !== "1") {
     await tryOpenBrowser(entry.approvalUrl);
   }
@@ -568,7 +584,7 @@ async function pauseBetweenAttempts(profile: string, entry: PendingApproval, app
     // OpenKey could not be asked (a network failure) and the link has run out: never hand out a dead link as pending.
     // The entry stays until no result can be served for it any more, since one approved just before the expiry may be.
     if (!reached && now() >= Date.parse(entry.requestExpiresAt)) throw await expiredRequest(profile, entry, lapsedPastRetention(entry, now()));
-    throw pendingApproval(entry, approvalWait);
+    throw pendingApproval(entry, approvalWait, false, profile);
   }
   await (approvalWait.sleep ?? ((ms: number) => wait(ms)))(Math.min(APPROVAL_POLL_INTERVAL_MS, remaining));
 }
@@ -682,7 +698,7 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
       if (locallyExpired && !options.onApprovalRequest) console.error("Checking the saved request with OpenKey...");
     }
     // A new link cannot be approved yet. With a deadline, hand it to the caller at once so it can be sent.
-    if (isNewRequest && approvalWait) throw pendingApproval(entry, approvalWait, true);
+    if (isNewRequest && approvalWait) throw pendingApproval(entry, approvalWait, true, profile);
   }
   if (!entry.resultEnvelope) {
     // An approval not yet discovered gets its first check with the full request limit whatever the deadline (see firstCheckTimeoutMs):

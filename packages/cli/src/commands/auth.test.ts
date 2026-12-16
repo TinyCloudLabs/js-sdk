@@ -2364,6 +2364,41 @@ describe("OpenKey primary key (TC-705)", () => {
 
     expect(recorded.outputs).toEqual([expect.objectContaining({ ownerKeyPrimary: null })]);
   });
+
+  describe("a stored session for the same wallet on another chain names both full identifiers (TC-3328)", () => {
+    const pinnedOnBase = primaryOwner.replace("eip155:1:", "eip155:8453:");
+
+    beforeEach(() => {
+      // A stored session that records no owner of its own: its signed proof names the wallet on chain 1.
+      const { ownerDid: _ownerDid, ...stored } = signedBy(primaryOwner);
+      sessions.set("default", stored);
+      keys.set("default", { ...key, did: sessionDid });
+      openKeyDelegation = signedBy(primaryOwner);
+    });
+
+    test("a replica-enabled sign-in", async () => {
+      profiles.set("default", makeProfile({ did: sessionDid, sessionDid, authMethod: "openkey", posture: "owner-openkey", ownerDid: pinnedOnBase, replication: { prefixes: ["applications/apps/"] } }));
+
+      await runAuthCommand(["auth", "login", "--method", "openkey", "--no-popup", "--replace-session"]);
+
+      expect(recorded.errors).toEqual([expect.objectContaining({ code: "OPENKEY_OWNER_MISMATCH", exitCode: 5 })]);
+      const message = (recorded.errors[0] as Error).message;
+      expect(message).toStartWith(`Profile "default" belongs to ${pinnedOnBase}, and this sign-in is for ${primaryOwner}. No approval was started. `);
+      expect(recorded.startAuthFlows).toEqual([]);
+    });
+
+    test("a --keys sign-in", async () => {
+      profiles.set("default", makeProfile({ did: sessionDid, sessionDid, authMethod: "openkey", posture: "owner-openkey", ownerDid: pinnedOnBase }));
+
+      const folder = "applications/keys/";
+      await runAuthCommand(["auth", "login", "--method", "openkey", "--no-popup", "--keys", folder]);
+
+      expect(recorded.errors).toEqual([expect.objectContaining({ code: "OPENKEY_OWNER_MISMATCH", exitCode: 5 })]);
+      const message = (recorded.errors[0] as Error).message;
+      expect(message).toStartWith(`Profile "default" belongs to ${pinnedOnBase}, and this sign-in is for ${primaryOwner}. No approval was started. `);
+      expect(recorded.startAuthFlows).toEqual([]);
+    });
+  });
 });
 
 function setTTY(stream: NodeJS.ReadStream | NodeJS.WriteStream, isTTY: boolean): () => void {

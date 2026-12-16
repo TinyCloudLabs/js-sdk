@@ -29,6 +29,7 @@ const { profilePath } = await import("@tinycloud/operations/state");
 const { acquireApprovalRequest } = await import("./approval-request.js");
 const { approvalPendingError } = await import("./approval-wait.js");
 const { safeRerunPhrase } = await import("./next-line.js");
+const { ownerLinkNotice } = await import("./owner-notice.js");
 const { CLIError, handleError } = await import("../output/errors.js");
 restoreEnvironment(original);
 let caseEnvironment = original;
@@ -176,6 +177,67 @@ describe("a resumed request that the deadline cut off (exit 8 after waiting)", (
     expect(lines.indexOf(pending.approvalUrl)).toBeGreaterThanOrEqual(0);
     expect(lines.indexOf(next[0]!)).toBeGreaterThan(stillWaiting(lines));
     expect(lastLine(run.stderr)).toBe(next[0]);
+  });
+});
+
+describe("a link that names its owner (TC-3328)", () => {
+  test("the pending exit names the wallet and profile once, before the Next line, which stays last", async () => {
+    const run = await endedWith(() => acquireApprovalRequest(did, withDeadline(60_000)));
+    expect(run.code).toBe(8);
+    const notice = ownerLinkNotice("approval", ownerDid);
+    expect(notice).toContain("0x1111111111111111111111111111111111111111");
+    expect(run.stderr.split(notice).length).toBe(2);
+    const lines = linesOf(run.stderr);
+    const next = nextLines(run.stderr);
+    expect(next).toHaveLength(1);
+    expect(lines.indexOf(notice.split("\n")[0]!)).toBeGreaterThan(stillWaiting(lines));
+    expect(lines.indexOf(notice.split("\n")[0]!)).toBeLessThan(lines.indexOf(next[0]!));
+    expect(lastLine(run.stderr)).toBe(next[0]);
+    expect(run.stdout).not.toContain("0x1111");
+  });
+});
+
+describe("a link that names its owner, without a deadline (TC-3328)", () => {
+  /** Stops a run at the link: without a deadline it would wait for an approval. */
+  class LinkShown extends Error {}
+  const withoutDeadline = () => { const { approvalWait: _, ...rest } = withDeadline(60_000); return rest; };
+
+  test("the default output prints the wallet, profile and next steps right after the link", async () => {
+    spies[0]!.mockImplementation(((...args: unknown[]) => {
+      const text = args.join(" ");
+      stderr.push(`${text}\n`);
+      if (text.startsWith("Approve this request in OpenKey")) throw new LinkShown();
+    }) as never);
+    await expect(acquireApprovalRequest(did, withoutDeadline())).rejects.toBeInstanceOf(LinkShown);
+    const shown = stderr.find((chunk) => chunk.startsWith("Approve this request in OpenKey"))!;
+    const notice = ownerLinkNotice("approval", ownerDid);
+    const lines = shown.split("\n");
+    expect(lines[1]).toMatch(/^https:\/\/openkey\.example\//);
+    expect(lines[2]).toMatch(/^The link is valid until /);
+    expect(lines.slice(3, 5).join("\n")).toBe(notice);
+    expect(stderr.join("").split(notice).length).toBe(2);
+  });
+  test("a caller's own link hook gets the notice without a deadline, and none with one", async () => {
+    const asked: Array<{ ownerNotice?: string }> = [];
+    const hook = (request: { ownerNotice?: string }) => { asked.push(request); throw new LinkShown(); };
+    await expect(acquireApprovalRequest(did, { ...withoutDeadline(), onApprovalRequest: hook })).rejects.toBeInstanceOf(LinkShown);
+    expect(asked[0]!.ownerNotice).toBe(ownerLinkNotice("approval", ownerDid));
+    await rm(join(profilePath("approval"), "approval-pending.json"), { force: true });
+    const run = await endedWith(() => acquireApprovalRequest(did, { ...withDeadline(60_000), onApprovalRequest: (request) => { asked.push(request); } }));
+    expect(run.code).toBe(8);
+    expect(asked[1]).not.toHaveProperty("ownerNotice");
+    expect(run.stderr.split(ownerLinkNotice("approval", ownerDid)).length).toBe(2);
+    expect(lastLine(run.stderr)).toBe(nextLines(run.stderr)[0]);
+  });
+  test("a resumed request cut off by its deadline carries the notice once, before the resumed Next line", async () => {
+    await endedWith(() => acquireApprovalRequest(did, withDeadline(60_000)));
+    stderr = []; stdout = []; clock = START;
+    const run = await endedWith(() => acquireApprovalRequest(did, withDeadline(6_000)));
+    expect(run.code).toBe(8);
+    const notice = ownerLinkNotice("approval", ownerDid);
+    expect(run.stderr.split(notice).length).toBe(2);
+    expect(lastLine(run.stderr)).toBe(RESUMED(`\`${ARGV_COMMAND}\``));
+    expect(run.stderr.indexOf(notice)).toBeLessThan(run.stderr.lastIndexOf("Next: "));
   });
 });
 

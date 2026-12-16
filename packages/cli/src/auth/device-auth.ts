@@ -22,12 +22,14 @@ import {
   permissionTuples,
   permissionsFromTuples,
   expectedOwnerFor,
+  ownerProfileFor,
   scopedLoginPermissions,
   validateLoginPermissions,
   verifyScopedLogin,
   type RequestedExpiry,
   type SignedSession,
 } from "./scoped-login.js";
+import { ownerLinkNotice } from "./owner-notice.js";
 import { assertNotLocalOwner, assertSessionReplaceable, commitLogin, readProfileSnapshot } from "./login-commit.js";
 import { announceFirstOwner, openKeyPrimaryFlag, warnIfNotPrimaryKey, withOwnerKeyPrimary } from "./owner-key.js";
 import { carryRefusedDelegation, isPermanentRefusal } from "./refusal.js";
@@ -99,6 +101,10 @@ export interface DeviceAuthorizationInput {
   reason?: string;
   /** Primary DID the approving identity must match, when known. */
   expectedOwner?: string;
+  /** The profile signing in; the default prompt names it with `expectedOwner` (`ownerLinkNotice`). */
+  profileName?: string;
+  /** The profile whose recorded owner `expectedOwner` is; a mismatch names it. */
+  ownerProfile?: string;
   openkeyHost?: string;
   fetchFn?: typeof globalThis.fetch;
   emitInstructions?: (prompt: DeviceApprovalPrompt) => void;
@@ -361,6 +367,7 @@ async function verifyApproval(input: {
   requested: PermissionEntry[];
   expiry: RequestedExpiry;
   expectedOwner?: string;
+  ownerProfile?: string;
 }): Promise<DeviceAuthorizationResult> {
   const { binding, delegation } = input;
   if (
@@ -389,6 +396,7 @@ async function verifyApproval(input: {
   // stays inside the request.
   const { session } = verifyScopedLogin(delegation, input.key, input.sessionDid, input.requested, {
     expectedOwner: input.expectedOwner,
+    ...(input.ownerProfile === undefined ? {} : { ownerProfile: input.ownerProfile }),
     expiry: input.expiry,
   });
   const { ownerDid } = session;
@@ -521,6 +529,9 @@ export async function acquireDeviceDelegation(input: DeviceAuthorizationInput): 
     userCode: started.userCode,
     expiresAt: new Date(deadline).toISOString().replace(/\.\d{3}Z$/, "Z"),
   });
+  if (input.emitInstructions === undefined && input.expectedOwner !== undefined) {
+    process.stderr.write(`  ${ownerLinkNotice(input.profileName, input.expectedOwner).replace(/\n/g, "\n  ")}\n`);
+  }
 
   let interval = started.interval;
   const wait = input.wait ?? ((milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds)));
@@ -577,6 +588,7 @@ export async function acquireDeviceDelegation(input: DeviceAuthorizationInput): 
         requested: input.permissions,
         expiry,
         expectedOwner: input.expectedOwner,
+        ...(input.ownerProfile === undefined ? {} : { ownerProfile: input.ownerProfile }),
       });
     } catch (error) {
       // The owner approved: the refused result is named in the notice the caller prints.
@@ -622,6 +634,7 @@ export async function loginWithDeviceAuthorization(input: Omit<DeviceAuthorizati
     jwk: key,
     openkeyHost: input.openkeyHost ?? resolveDeviceApiHost(existing),
     expectedOwner,
+    ownerProfile: ownerProfileFor(input.profileName, existing),
   }));
   const profile: ProfileConfig = withOwnerKeyPrimary({
     ...existing,
