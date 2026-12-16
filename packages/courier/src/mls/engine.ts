@@ -57,6 +57,7 @@ export interface OwnerWorkspace extends Workspace{
  setRoomMembers(room:string,members:string[]):Promise<void>;
  createInvite(channel:string,opts?:{admitter?:string;recipient?:string;ttlMs?:number;baseUrl?:string}):Promise<CreatedInvite>;
  importHistory(archive:{channels:Channel[];messages:Post[]}):Promise<void>;
+ takeWakes():Promise<Post[]>;
 }
 
 // ---- limits and validation -------------------------------------------------
@@ -532,6 +533,7 @@ interface OwnerState extends BaseState{
  invites?:OwnerInvite[]
  importedChannels?:Channel[]
  importedMessages?:Post[]
+ wakes?:Post[];woken?:string[]
  removals:Removal[]   // durable removal intents: revoke on the node, then commit
  additions?:Addition[] // durable addition intents: issue (receipt persisted), then commit + welcome
  renewals?:Renewal[]   // durable ticket replacement intents
@@ -1309,6 +1311,23 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
    delete link.stalled;link.outCursor++
   }
  }
+ protected onPost(post:Post){
+  if(post.sender===this.me||!post.mentions.includes(this.me))return
+  const woken=(this.s.woken??=[])
+  if(woken.includes(post.id))return
+  const wakes=(this.s.wakes??=[])
+  wakes.push(post)
+  if(wakes.length>MAX_WAKES)wakes.splice(0,wakes.length-MAX_WAKES)
+  woken.push(post.id)
+  if(woken.length>MAX_WOKEN)woken.splice(0,woken.length-MAX_WOKEN)
+ }
+ takeWakes(){return this.op(async()=>{
+  const w=this.s.wakes??[]
+  if(!w.length)return []
+  this.s.wakes=[]
+  await this.persist()
+  return w
+ },false)}
 }
 
 export async function ownerWorkspace(transport:Transport,vault:Vault,opts?:{verifyEmail?:EmailProofVerifier}):Promise<OwnerWorkspace>{
@@ -1321,7 +1340,7 @@ export async function ownerWorkspace(transport:Transport,vault:Vault,opts?:{veri
   s={v:V,kind:'owner',device,pending:[],ctl:[],rejected:0,tails:{},seqs:{},tickets:{},removals:[],
    members:[{id:device.id,name:'Owner',role:'human',paused:false}],
    channels:[{id:general,room:'Home',name:'general',visibility:'room',members:[device.id]}],
-   groups:{[general]:await mls.createGroup(device,general)},messages:[],agents:{}}
+   groups:{[general]:await mls.createGroup(device,general)},messages:[],agents:{},wakes:[],woken:[]}
   fresh=true
  }
  const ws=new OwnerEngine(transport,vault,s)
@@ -1342,7 +1361,7 @@ export async function rebindOwnerWorkspace(transport:Transport,vault:Vault,opts?
  const s:OwnerState={v:V,kind:'owner',device,pending:[],ctl:[],rejected:0,tails:{},seqs:{},tickets:{},removals:[],
   members:[{id:device.id,name:'Owner',role:'human',paused:false}],
   channels:[{id:general,room:'Home',name:'general',visibility:'room',members:[device.id]}],
-  groups:{[general]:await mls.createGroup(device,general)},messages:[],agents:{}}
+  groups:{[general]:await mls.createGroup(device,general)},messages:[],agents:{},wakes:[],woken:[]}
  const ws=new OwnerEngine(transport,vault,s)
  ws.setEmailVerifier(opts?.verifyEmail)
  await ws.importHistory({channels:[],messages:[]})

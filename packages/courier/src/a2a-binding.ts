@@ -535,7 +535,7 @@ function collectTasksFromPosts(posts: readonly Post[]): Map<string, CourierTask>
 
 /** A2A v1.0 protocol binding backed directly by an encrypted TinyCloud Courier workspace. */
 export class A2ACourierBinding {
-  private readonly blockingTimeoutMs: number;
+  private readonly blockingTimeoutMs?: number;
 
   constructor(
     private readonly ws: A2AWorkspacePort,
@@ -550,7 +550,12 @@ export class A2ACourierBinding {
       blockingTimeoutMs?: number;
     },
   ) {
-    this.blockingTimeoutMs = cardOpts.blockingTimeoutMs ?? 30_000;
+    if (cardOpts.blockingTimeoutMs !== undefined) {
+      if (!Number.isFinite(cardOpts.blockingTimeoutMs) || cardOpts.blockingTimeoutMs <= 0) {
+        throw new A2AError(A2A_ERROR_CODES.INVALID_PARAMS, 'blockingTimeoutMs must be a positive finite number');
+      }
+      this.blockingTimeoutMs = cardOpts.blockingTimeoutMs;
+    }
   }
 
   getAgentCard(): AgentCard {
@@ -726,13 +731,20 @@ export class A2ACourierBinding {
       }, 250);
       (pollTimer as unknown as { unref?: () => void }).unref?.();
     }
-    timeoutTimer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolveWait(collectTasksFromPosts(this.ws.snapshot().messages).get(id) ?? latestTask);
-    }, this.blockingTimeoutMs);
-    (timeoutTimer as unknown as { unref?: () => void }).unref?.();
+    if (this.blockingTimeoutMs !== undefined) {
+      timeoutTimer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        const cur = collectTasksFromPosts(this.ws.snapshot().messages).get(id) ?? latestTask;
+        rejectWait(
+          new A2AError(
+            A2A_ERROR_CODES.INTERNAL_ERROR,
+            `Timed out after ${this.blockingTimeoutMs}ms waiting for task ${id} to reach a terminal or interrupted state (last state: ${cur.status.state})`,
+          ),
+        );
+      }, this.blockingTimeoutMs);
+    }
 
     try {
       await this.ws.send(channel.id, text, norm.mentions, undefined, engineTask, task);

@@ -768,7 +768,6 @@ async function withAgent<T>(name: string, deps: AgentDeps, run: (session: Sessio
   const preDir = profileDir(homeOf(deps), name, false);
   const preProfile = loadProfile(preDir, name);
   if (preProfile.enrollmentMode === 'owner') {
-    const seen = new Set<string>();
     return withOwner(name, deps, prog, async (ownerSession) => {
       const me = ownerSession.snapshot().me;
       const adapted: Agent = {
@@ -778,17 +777,7 @@ async function withAgent<T>(name: string, deps: AgentDeps, run: (session: Sessio
         subscribe: (listener) => ownerSession.ws.subscribe(listener),
         refresh: () => ownerSession.ws.refresh(),
         send: (channel, text, mentions, replyTo, task, a2a) => ownerSession.ws.send(channel, text, mentions, replyTo, task, a2a),
-        takeWakes: async () => {
-          const all = ownerSession.snapshot().messages;
-          const out: Post[] = [];
-          for (const m of all) {
-            if (!seen.has(m.id)) {
-              seen.add(m.id);
-              out.push(m);
-            }
-          }
-          return out;
-        },
+        takeWakes: () => ownerSession.ws.takeWakes(),
         close: () => {},
       };
       return run({
@@ -1272,8 +1261,6 @@ async function watch(name: string, flags: Flags, deps: AgentDeps, prog: string):
   const signal = signalOf(deps);
   let ready = false;
   let sseTargets: SseTarget[] = [];
-  const ownerSeen = new Set<string>();
-  let ownerSeeded = false;
   for (;;) {
     let expired = false;
     try {
@@ -1282,20 +1269,6 @@ async function watch(name: string, flags: Flags, deps: AgentDeps, prog: string):
         sseTargets = session.sseTargets;
         const snap = session.snapshot();
         const me = snap.me;
-        if (session.profile.enrollmentMode === 'owner') {
-          if (!ownerSeeded) {
-            ownerSeeded = true;
-            for (const m of snap.messages) ownerSeen.add(m.id);
-          } else {
-            for (const m of snap.messages) {
-              if (!ownerSeen.has(m.id)) {
-                ownerSeen.add(m.id);
-                if (mentioned(m, me)) emit(deps, { type: 'wake', content: 'untrusted', post: safePost(m) });
-              }
-            }
-          }
-          return;
-        }
         for (const wake of await session.agent.takeWakes()) if (mentioned(wake, me)) emit(deps, { type: 'wake', content: 'untrusted', post: safePost(wake) });
       }, prog);
     } catch (error) {

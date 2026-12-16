@@ -36884,7 +36884,9 @@ async function ownerWorkspace(transport, vault, opts) {
       channels: [{ id: general, room: "Home", name: "general", visibility: "room", members: [device3.id] }],
       groups: { [general]: await createGroup2(device3, general) },
       messages: [],
-      agents: {}
+      agents: {},
+      wakes: [],
+      woken: []
     };
     fresh = true;
   }
@@ -36924,7 +36926,9 @@ async function rebindOwnerWorkspace(transport, vault, opts) {
     channels: [{ id: general, room: "Home", name: "general", visibility: "room", members: [device3.id] }],
     groups: { [general]: await createGroup2(device3, general) },
     messages: [],
-    agents: {}
+    agents: {},
+    wakes: [],
+    woken: []
   };
   const ws = new OwnerEngine(transport, vault, s);
   ws.setEmailVerifier(opts?.verifyEmail);
@@ -38466,6 +38470,30 @@ var init_engine = __esm({
           delete link.stalled;
           link.outCursor++;
         }
+      }
+      onPost(post3) {
+        if (post3.sender === this.me || !post3.mentions.includes(this.me))
+          return;
+        const woken = this.s.woken ??= [];
+        if (woken.includes(post3.id))
+          return;
+        const wakes = this.s.wakes ??= [];
+        wakes.push(post3);
+        if (wakes.length > MAX_WAKES)
+          wakes.splice(0, wakes.length - MAX_WAKES);
+        woken.push(post3.id);
+        if (woken.length > MAX_WOKEN)
+          woken.splice(0, woken.length - MAX_WOKEN);
+      }
+      takeWakes() {
+        return this.op(async () => {
+          const w = this.s.wakes ?? [];
+          if (!w.length)
+            return [];
+          this.s.wakes = [];
+          await this.persist();
+          return w;
+        }, false);
       }
     };
     AgentEngine = class extends Core {
@@ -55929,7 +55957,6 @@ async function withAgent(name2, deps, run3, prog = "courier") {
   const preDir = profileDir2(homeOf(deps), name2, false);
   const preProfile = loadProfile2(preDir, name2);
   if (preProfile.enrollmentMode === "owner") {
-    const seen = /* @__PURE__ */ new Set();
     return withOwner(name2, deps, prog, async (ownerSession) => {
       const me2 = ownerSession.snapshot().me;
       const adapted = {
@@ -55939,17 +55966,7 @@ async function withAgent(name2, deps, run3, prog = "courier") {
         subscribe: (listener) => ownerSession.ws.subscribe(listener),
         refresh: () => ownerSession.ws.refresh(),
         send: (channel, text, mentions, replyTo, task, a2a) => ownerSession.ws.send(channel, text, mentions, replyTo, task, a2a),
-        takeWakes: async () => {
-          const all = ownerSession.snapshot().messages;
-          const out = [];
-          for (const m of all) {
-            if (!seen.has(m.id)) {
-              seen.add(m.id);
-              out.push(m);
-            }
-          }
-          return out;
-        },
+        takeWakes: () => ownerSession.ws.takeWakes(),
         close: () => {
         }
       };
@@ -56447,8 +56464,6 @@ async function watch(name2, flags, deps, prog) {
   const signal = signalOf(deps);
   let ready = false;
   let sseTargets = [];
-  const ownerSeen = /* @__PURE__ */ new Set();
-  let ownerSeeded = false;
   for (; ; ) {
     let expired = false;
     try {
@@ -56460,22 +56475,6 @@ async function watch(name2, flags, deps, prog) {
         sseTargets = session.sseTargets;
         const snap = session.snapshot();
         const me2 = snap.me;
-        if (session.profile.enrollmentMode === "owner") {
-          if (!ownerSeeded) {
-            ownerSeeded = true;
-            for (const m of snap.messages)
-              ownerSeen.add(m.id);
-          } else {
-            for (const m of snap.messages) {
-              if (!ownerSeen.has(m.id)) {
-                ownerSeen.add(m.id);
-                if (mentioned(m, me2))
-                  emit2(deps, { type: "wake", content: "untrusted", post: safePost(m) });
-              }
-            }
-          }
-          return;
-        }
         for (const wake of await session.agent.takeWakes())
           if (mentioned(wake, me2))
             emit2(deps, { type: "wake", content: "untrusted", post: safePost(wake) });

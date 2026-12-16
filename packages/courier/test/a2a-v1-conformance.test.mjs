@@ -230,7 +230,6 @@ test('Independent zero-Courier HTTP client interoperates over createA2AHttpHandl
   const ownerBinding = new A2ACourierBinding(owner, {
     name: 'Courier HTTP Endpoint',
     get url() { return rpcUrl; },
-    blockingTimeoutMs: 5_000,
   });
   const srv = createServer((req, res) => { void handler(req, res); });
   const handler = createA2AHttpHandler(ownerBinding, { rpcPath: '/a2a' });
@@ -319,6 +318,12 @@ test('Independent zero-Courier HTTP client interoperates over createA2AHttpHandl
   assert.equal(agentDecryptedFollowup.channel, room2, 'taskId-only follow-up must route to room 2, not room 1');
 
   await agentBinding.rpc('SendMessage', {
+    state: 'TASK_STATE_WORKING',
+    configuration: { returnImmediately: true },
+    message: { messageId: 'worker-working-42', role: 'ROLE_AGENT', contextId: room2, taskId: room2TaskId, parts: [{ text: 'Scanning room 2 logs' }] },
+  });
+  await new Promise((r) => setTimeout(r, 80));
+  await agentBinding.rpc('SendMessage', {
     state: 'TASK_STATE_INPUT_REQUIRED',
     message: { messageId: 'worker-ask-42', role: 'ROLE_AGENT', contextId: room2, taskId: room2TaskId, parts: [{ text: 'Need region filter' }] },
   });
@@ -392,4 +397,116 @@ test('Independent zero-Courier HTTP client interoperates over createA2AHttpHandl
   sseEvents.push(await nextSse());
   assert.equal(sseEvents[1].result.statusUpdate.status.state, 'TASK_STATE_COMPLETED');
   await reader.cancel().catch(() => undefined);
+});
+
+test('Blocking SendMessage stays waiting through WORKING and rejects with timeout error when work outlasts blockingTimeoutMs', async (t) => {
+  const { owner, agents: [{ a }], general, cleanup } = await setup(1);
+  t.after(cleanup);
+  await owner.addAgent('Worker', a.invitation());
+  await a.refresh();
+  await owner.refresh();
+
+  // Case A: explicit blockingTimeoutMs (150ms) where worker outlasts the timer (WORKING @40ms, COMPLETED @350ms)
+  let rpcUrl = '';
+  const timedBinding = new A2ACourierBinding(owner, {
+    name: 'Timed A2A Endpoint',
+    get url() { return rpcUrl; },
+    blockingTimeoutMs: 150,
+  });
+  const srv = createServer();
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => srv.close(resolve)));
+  rpcUrl = `http://127.0.0.1:${srv.address().port}/a2a`;
+  const handler = createA2AHttpHandler(timedBinding, { rpcPath: '/a2a' });
+  srv.on('request', (req, res) => { void handler(req, res); });
+
+  const workerBinding = new A2ACourierBinding(a, { name: 'Worker', url: rpcUrl });
+
+  const rpcPost = async (method, params) => {
+    const r = await fetch(rpcUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'A2A-Version': '1.0' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    });
+    return r.json();
+  };
+
+  let createdTaskId;
+  const workerBg = (async () => {
+    for (let i = 0; i < 60; i++) {
+      await a.refresh();
+      const post = a.snapshot().messages.find((m) => m.text === 'Slow blocking job' && m.task?.id);
+      if (post) {
+        createdTaskId = post.task.id;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.ok(createdTaskId);
+    await new Promise((r) => setTimeout(r, 40));
+    await workerBinding.rpc('SendMessage', {
+      state: 'TASK_STATE_WORKING',
+      configuration: { returnImmediately: true },
+      message: { messageId: 'slow-working-msg', role: 'ROLE_AGENT', contextId: general, taskId: createdTaskId, parts: [{ text: 'Still running' }] },
+    });
+    await new Promise((r) => setTimeout(r, 310));
+    await workerBinding.rpc('SendMessage', {
+      state: 'TASK_STATE_COMPLETED',
+      message: { messageId: 'slow-done-msg', role: 'ROLE_AGENT', contextId: general, taskId: createdTaskId, parts: [{ text: 'Slow job finished' }] },
+    });
+  })();
+
+  const timedResp = await rpcPost('SendMessage', {
+    message: { messageId: 'slow-job-init', role: 'ROLE_USER', contextId: general, parts: [{ text: 'Slow blocking job' }] },
+  });
+  assert.equal(timedResp.result, undefined, 'Timed out blocking SendMessage must not succeed with SUBMITTED/WORKING');
+  assert.equal(timedResp.error.code, A2A_ERROR_CODES.INTERNAL_ERROR);
+  assert.match(timedResp.error.message, /Timed out/);
+
+  await workerBg;
+  const finalGet = await rpcPost('GetTask', { id: createdTaskId });
+  assert.equal(finalGet.result.status.state, 'TASK_STATE_COMPLETED');
+
+  // Case B: default A2ACourierBinding (no blockingTimeoutMs) waits indefinitely through WORKING until COMPLETED, and honors AbortSignal
+  const defaultBinding = new A2ACourierBinding(owner, { name: 'Default Wait Endpoint', url: rpcUrl });
+  const defaultWaitPromise = defaultBinding.rpc('SendMessage', {
+    message: { messageId: 'default-wait-init', role: 'ROLE_USER', contextId: general, parts: [{ text: 'Wait until completed' }] },
+  });
+
+  let defaultTaskId;
+  for (let i = 0; i < 60; i++) {
+    await a.refresh();
+    const post = a.snapshot().messages.find((m) => m.text === 'Wait until completed' && m.task?.id);
+    if (post) {
+      defaultTaskId = post.task.id;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.ok(defaultTaskId);
+  await workerBinding.rpc('SendMessage', {
+    state: 'TASK_STATE_WORKING',
+    configuration: { returnImmediately: true },
+    message: { messageId: 'default-working', role: 'ROLE_AGENT', contextId: general, taskId: defaultTaskId, parts: [{ text: 'Processing' }] },
+  });
+  await new Promise((r) => setTimeout(r, 250));
+  await workerBinding.rpc('SendMessage', {
+    state: 'TASK_STATE_COMPLETED',
+    message: { messageId: 'default-done', role: 'ROLE_AGENT', contextId: general, taskId: defaultTaskId, parts: [{ text: 'Done after WORKING' }] },
+  });
+  const defaultRes = await defaultWaitPromise;
+  assert.equal(defaultRes.task.id, defaultTaskId);
+  assert.equal(defaultRes.task.status.state, 'TASK_STATE_COMPLETED');
+
+  const abortCtrl = new AbortController();
+  const abortedPromise = defaultBinding.rpc(
+    'SendMessage',
+    { message: { role: 'ROLE_USER', contextId: general, parts: [{ text: 'Abortable task' }] } },
+    abortCtrl.signal,
+  );
+  setTimeout(() => abortCtrl.abort(), 50);
+  await assert.rejects(
+    () => abortedPromise,
+    (e) => e instanceof A2AError && e.code === A2A_ERROR_CODES.INTERNAL_ERROR && /aborted/i.test(e.message),
+  );
 });

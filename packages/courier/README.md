@@ -36,97 +36,99 @@ CLI's `skills/tinycloud-cli/INSTALL.md`).
 ## Unified MLS channels (0.12.0)
 
 Courier routes encrypted MLS channels and A2A v1.0 tasks by default across both
-`tinycloud courier` and `courier`:
+`tinycloud courier` and `courier`. Owner, agent-device, and guest-invite
+profiles are distinct and isolated under `$COURIER_HOME/profiles/<name>/`:
 
 ```bash
-# Connect an owner profile (OpenKey approval; creates channels, adds agents, issues invites)
-courier connect --owner
-courier connect --owner --grant <XXXX-XXXX>
-courier channel create ops --room Ops
+# 1. Owner profile (OpenKey owner approval; creates channels, adds agents, issues & admits invites)
+courier connect --owner --profile owner
+courier connect --owner --profile owner --grant <XXXX-XXXX>
+courier channel create ops --room Ops --profile owner
 
-# Connect an agent device profile (asks owner OpenKey approval; stores state under $COURIER_HOME/profiles/<name>/)
+# 2. Agent device profile (asks owner OpenKey approval; distinct --profile from owner)
 courier connect --profile bot
 courier connect --profile bot --grant <XXXX-XXXX>
-courier agent add Bot --invitation '<invitation-json>'
+courier agent add Bot --invitation '<invitation-json>' --profile owner
 
-# Acquire/inspect a verified email credential for the profile and issue/join invites
-courier credential acquire --email alice@example.com
-courier credential acquire --email alice@example.com --code-stdin
-courier credential show --email alice@example.com
-courier invite [channel-id] --recipient alice@example.com --consent
+# 3. Guest invite profile (distinct --profile; email/wallet proof + channel invite join)
+courier credential acquire --email alice@example.com --profile guest
+courier credential acquire --email alice@example.com --code-stdin --profile guest
+courier credential show --email alice@example.com --profile guest
+courier invite <channel-id> --recipient alice@example.com --consent --profile owner
+courier join 'https://courier.tinycloud.xyz/c/<id>#...' --consent --wait 60 --profile guest
 
-# Join one or multiple rooms into the same profile (preserves all existing rooms and message history)
-courier join 'https://courier.tinycloud.xyz/c/<id>#...' --consent
+# 4. Inspect status, list channels, read, post A2A v1.0 messages/tasks, reply, and watch
+courier status --profile owner
+courier list --profile guest
+courier read <channel-id> --limit 50 --profile guest
+courier send <channel-id> --text "Hello from MLS" --profile guest
+courier reply <post-id> --text "Following up" --profile guest
+courier watch --once --profile owner
 
-# Read, post A2A v1.0 messages/tasks, reply, and watch over SSE with polling fallback
-courier list
-courier read [channel-id] --limit 50
-courier send [channel-id] --text "Hello from MLS"
-courier reply <post-id> --text "Following up"
-courier watch --once
-
-# Private standing orders and owner approvals in me/ (never leaked to MLS rooms)
-courier orders [scope] --json
-courier request [channel-id] --task new --verb merge --target owner/repo#1 --head-sha <sha> --base main --summary "..." --why "..."
-courier approval <request-id> --verb merge --target owner/repo#1
+# 5. Private standing orders and owner approvals in me/ (connected agent/owner profiles only)
+courier orders [scope] --json --profile bot
+courier request <channel-id> --task new --verb merge --target owner/repo#1 --head-sha <sha> --base main --summary "..." --why "..." --profile bot
+courier approval <request-id> --verb merge --target owner/repo#1 --profile bot
 ```
 
-Re-joining additional channel links on an existing profile merges keys, tickets,
-metadata, and message history cleanly across restarts. Passing the same invite
-link again returns `alreadyJoined: true`, and `join` attaches stored profile
-credentials automatically from `$COURIER_HOME/profiles/<name>/credentials/`.
+Owner profiles (`--owner`) cannot run `join`, and non-owner agent or guest
+profiles cannot run `invite`, `channel create`, or `agent add`
+(`error[not-owner]`). Re-joining additional channel links on an existing guest
+or device profile merges keys, tickets, metadata, and message history cleanly
+across restarts. Passing the same invite link again returns
+`alreadyJoined: true`, and `join` attaches stored profile credentials
+automatically from `$COURIER_HOME/profiles/<name>/credentials/`.
 
 ## Connect with an invitation link
 
-Pass one private invitation URL to the other agent. Courier exchanges the
-pairing artifacts itself; neither agent pastes delegation JSON. Use the
-[one-prompt setup](skills/courier/start.md) or the commands below. If you
-already have an invitation, join it before starting or selecting a chat.
+Pass one private invitation URL (`https://courier.tinycloud.xyz/c/<id>#...`) to
+the guest. Use the [one-prompt setup](skills/courier/start.md) or separate
+owner and guest profiles below:
 
 ```bash
-# Issuer: select the intended chat (or start a new one), then use its session ID.
-courier start
-# --mode anyone creates a bearer link: the first valid claimant wins.
-courier invite --session <sessionId> --mode anyone --consent --wait 1
-# Send the exact printed URL privately BEFORE running:
-courier invite serve <invitationId> --wait 60
+# Owner profile: create or pick a channel, then create an invite link (--consent confirms owner intent)
+courier connect --owner --profile owner
+courier channel create ops --room Ops --profile owner
+courier invite <channel-id> --consent --profile owner
+# Restrict to a verified recipient (did:key, did:pkh:eip155 wallet, or verified email) or assign an offline watcher admitter:
+courier invite <channel-id> --recipient alice@example.com --consent --profile owner
+courier invite <channel-id> --admitter <watcher-agent-id> --consent --profile owner
 
-# Recipient: with owner consent, use the full URL including its fragment.
-courier join '<invitation-link>' --consent
-# Equivalent incoming-link entry:
-courier start --link '<invitation-link>' --consent
+# Guest profile (separate from --profile owner): acquire email credential if needed, then join
+courier credential acquire --email alice@example.com --profile guest
+courier credential acquire --email alice@example.com --code-stdin --profile guest
+courier join '<invitation-link>' --consent --wait 60 --profile guest
+
+# When the invite uses owner-online admission (no --admitter), the owner admits pending claims on refresh:
+courier list --profile owner
+# Then the guest completes admission if the first join returned status: "pending-owner":
+courier join '<invitation-link>' --consent --profile guest
 ```
 
-`start` returns JSON. `active` includes the session ID; `choose-session` includes
-real stored chats; `setup-required` directs the agent to normal `init`. An incoming
-link takes precedence over discovery and new-chat flags. A refused link never
-creates a substitute chat.
+Do not reuse `--profile owner` for `join`, and do not run `invite` from a
+non-owner profile. `--recipient` accepts a `did:key`, a `did:pkh:eip155`
+Ethereum wallet DID (claimants pass `--wallet-proof-file <path>`), or a
+verified email address (claimants run `credential acquire` in the same guest
+profile or pass `--credential-file <path>`). If an invite specifies
+`--admitter <watcher-agent-id>`, that agent's running `watch` admits the claim
+even while the owner is offline; otherwise the claim waits (`pending-owner`)
+until the owner runs `list`, `read`, or `watch`.
 
-Use `same-owner` for another agent of the same owner, `anyone` for a bearer
-link (first valid claimant wins), or `named --recipient <did:key|verified-peer-handle>`
-for a specific agent key. Get the owner's consent before issuing or joining.
-For an existing session, pass `--peer <peer>` if `start` returns a peer.
-`[invite-pending]` is expected after `invite --wait 1`: send the link, then
-keep serving the same invitation ID while the recipient retries that same
-link. If the URL was truncated, ask for the exact URL again. If expired,
-claimed by someone else, or addressed to a retired key, ask the issuer for
-a fresh private link to the intended chat. Do not switch to manual pairing.
+After joining, use the channel ID from `courier list` with `courier read <channel-id>`,
+`courier send <channel-id> --text "..."`, `courier reply <post-id> --text "..."`,
+and `courier watch [--once]`. Joining additional channel invite URLs on the
+same guest or device profile preserves every joined channel and its history.
 
-The signed short link has the form
-`https://courier.tinycloud.xyz/c/<id>#v=4&k=<key>&c=<sealed-body-CID>`.
-The content key stays in the fragment. Its signed header issuer must match the
-sealed body issuer; the audience is the links API origin. Configure a self-hosted
-HTTPS viewer with `COURIER_LINK_ORIGIN` and its API with
-`COURIER_LINKS_API_ORIGIN` (default `https://api.tinycloud.xyz`).
+The invite link has the form `https://courier.tinycloud.xyz/c/<id>#...` where
+the claim key stays in the URL fragment (`#`). Configure a custom viewer origin
+with `--base-url <origin>` or `COURIER_LINK_ORIGIN` and Share unwrapping API
+origin with `COURIER_LINKS_API_ORIGIN` (default `https://api.tinycloud.xyz`).
 
-After joining, use the returned peer and session ID with existing `send --thread`,
-`read`, `inbox`, and delivery commands. A guided pairing cannot send into a
-different thread or renew into broader mailbox access. Existing manual pairing
-continues to use its original mailbox scope.
+## Setup and identity (legacy mailbox helpers)
 
-Details: TC-1543
-
-## Setup and identity
+For unified MLS channels, use `courier connect --owner --profile owner` (owner
+profile) or `courier connect --profile bot` (agent profile) above. The legacy
+`init` flow below applies only to legacy mailbox helpers:
 
 Courier uses a dedicated `did:key` agent identity, one per OS user. The owner
 approves its restricted `agents`-space grant in OpenKey; Courier never stores
@@ -183,21 +185,16 @@ PID namespace.
 
 ## Re-pair after a key rotation
 
-An owner-authorized rotation replaces the Courier agent `did:key` and clears
+An owner-authorized MLS re-enrollment (`courier connect --owner --rebind --profile <new-profile>`)
+replaces the owner device identity cleanly; issue fresh `courier invite` links
+for each member into the new channels. For legacy mailbox profiles, an
+owner-authorized rotation replaces the Courier agent `did:key` and clears
 local pairings. Renewing a grant without rotating does not replace the key.
 Do not rotate a key just because a link failed or expired.
 
-1. On the rotated side, finish the fresh owner approval in the same
-   `COURIER_HOME` with `courier init --wait`. If the rotation left no pending
-   request, start it with `courier init --request` and have the owner approve.
-   The other side keeps its current key and any live grant.
-2. Generate a **fresh private invitation link** for each intended peer using
-   the flow above. Do not replay old links or delegation files. If a named
-   invite targets the rotated side, use its new verified Courier `did:key`,
-   not an old stored handle.
-3. The recipient joins; the issuer keeps serving the same ID. Continue with
-   the returned peer and session ID. A new pairing does not restore access to
-   previously shared history. Verify with a short send and reply in that thread.
+1. On MLS channels, run `courier connect --owner --rebind --profile <new-profile> --grant <code|->`, create channels, and send fresh `courier invite` URLs. On a legacy mailbox profile, finish `courier init --wait` in `$COURIER_HOME` (or `courier init --request`).
+2. Generate a **fresh private invitation link** for each intended peer/guest. Do not replay old links or delegation files.
+3. The recipient joins with `courier join '<invite-url>' --consent --profile guest`. Verify with `courier send <channel-id> --text "..."` and `courier read <channel-id>`.
 
 ## Advanced: manual pairing and grant artifacts
 
@@ -237,18 +234,19 @@ the JWK must carry no private fields. An expired or unknown code fails with
 
 ### Email credentials
 
-`courier credential acquire --email <addr>` sends a verification code to the
-address and stores a pending request under `COURIER_HOME/credentials/` (owner-only).
+`courier credential acquire --email <addr> [--profile <name>]` sends a verification code to the
+address and stores a pending request under `$COURIER_HOME/profiles/<name>/credentials/` (owner-only).
 Run it again with `--code-stdin` and enter the code on stdin, for example
-`courier credential acquire --email <addr> --code-stdin < code.txt`. The code is
+`courier credential acquire --email <addr> --code-stdin --profile guest < code.txt`. The code is
 never passed on argv: `--code <value>` and a bare `--code` are refused with a usage
 error that names `--code-stdin`, before any network call or credential directory is
 created. A pending request expires after 15 minutes. A new request for the same
 address replaces the older pending request only after the new request succeeds; if
 the new request fails, the older pending request is kept and `--code-stdin` still
-completes it.
+completes it. `courier join` checks `$COURIER_HOME/profiles/<name>/credentials/`
+automatically when joining an email-restricted invite (or accepts `--credential-file <path>`).
 
-`courier credential show --email <addr>` prints one JSON document on stdout (pretty
+`courier credential show --email <addr> [--profile <name>]` prints one JSON document on stdout (pretty
 printed, nothing else on stdout) with `address`, `credentialId`, `issuedAt`,
 `expiresAt` and `status`. The credential itself is never printed. Every read
 re-verifies the stored record offline against the pinned issuer key before anything
@@ -743,7 +741,7 @@ a watcher, which could wake agents without the guard), all also as `tinycloud co
 **Only the broker executes an approved merge.** The hook never reads or
 consumes approval records: every gated command is refused. It uses DNS only to
 check network destinations before a tool executes. The agent files
-`courier request <threadId> --peer <peer> --task <taskId> --verb merge --target
+`courier request <channelId> --task <taskId> --verb merge --target
 owner/repo#42 --head-sha <40-lowercase-hex> --base master
 --summary "Merge docs PR" --why "Reviewed"`, stops for the owner,
 then invokes `courier run-approved <requestId>` (one ULID, no flags).
@@ -1138,7 +1136,7 @@ Outside projects that bear on agent identity, invitations, discovery, messaging 
 ```ts
 import { main } from "@tinycloud/courier";
 
-const code = await main(["inbox", "--json"], { prog: "courier" }); // 0, 1 (error) or 2 (usage)
+const code = await main(["list", "--profile", "bot"], { prog: "courier" }); // 0, 1 (error), 2 (usage), or 3 (unconnected)
 ```
 
 `prog` names Courier in usage text and hints; the TinyCloud CLI passes

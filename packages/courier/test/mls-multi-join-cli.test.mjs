@@ -772,3 +772,87 @@ test('Blocker 2 (private me/): orders -> request -> owner approval -> peek & con
   assert.ok(doneMsg);
   assert.equal(doneMsg.a2a.status.state, 'TASK_STATE_COMPLETED');
 });
+
+test('Owner watch --once persists delivery position across offline restarts without missing or duplicating mentions', async (t) => {
+  const sim = multiHostSim();
+  const ownerCtx = sim.createOwner(makeEthWallet());
+  const home = mkdtempSync(join(tmpdir(), 'mls-owner-watch-persist-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+
+  let stdin = '';
+  const out = [];
+  const err = [];
+  const deps = {
+    env: { COURIER_MLS_HOME: home },
+    stdout: (l) => out.push(l),
+    stderr: (l) => err.push(l),
+    readStdin: async () => stdin,
+    nodeFactory: async () => sim.createNode(),
+  };
+  const run = async (...argv) => {
+    out.length = 0; err.length = 0;
+    const code = await runAgentCli(argv, { prog: 'tc courier', deps });
+    return { code, out: [...out], err: [...err] };
+  };
+
+  // Connect owner profile
+  const c1 = await run('connect', '--owner', '--profile', 'owner', '--host', HOST);
+  assert.equal(c1.code, 0, c1.err.join('\n'));
+  const ownerKey = JSON.parse(readFileSync(join(home, 'profiles', 'owner', 'session-key.json'), 'utf8'));
+  stdin = JSON.stringify(sim.registerOwnerGrant(ownerKey, ownerCtx));
+  const c2 = await run('connect', '--owner', '--profile', 'owner', '--host', HOST, '--grant', '-');
+  assert.equal(c2.code, 0, c2.err.join('\n'));
+
+  const chRes = await run('channel', 'create', 'ops', '--room', 'Ops', '--profile', 'owner');
+  assert.equal(chRes.code, 0, chRes.err.join('\n'));
+  const chId = JSON.parse(chRes.out[0]).id;
+
+  const invRes = await run('invite', chId, '--consent', '--profile', 'owner');
+  assert.equal(invRes.code, 0, invRes.err.join('\n'));
+  const invUrl = JSON.parse(invRes.out[0]).url;
+
+  // Admitted guest in separate profile
+  assert.equal((await run('join', invUrl, '--consent', '--wait', '0', '--profile', 'guest', '--name', 'Guest')).code, 0);
+  assert.equal((await run('list', '--profile', 'owner')).code, 0);
+  const gJoin = await run('join', invUrl, '--consent', '--profile', 'guest', '--name', 'Guest');
+  assert.equal(gJoin.code, 0, gJoin.err.join('\n'));
+  assert.equal(JSON.parse(gJoin.out[0]).status, 'admitted');
+
+  // 1. First owner watch --once -> ready only (0 wakes)
+  const w1 = await run('watch', '--once', '--profile', 'owner');
+  assert.equal(w1.code, 0, w1.err.join('\n'));
+  const w1Events = w1.out.map((l) => JSON.parse(l));
+  assert.deepEqual(w1Events.map((e) => e.type), ['ready']);
+
+  // 2. While owner watcher is stopped, guest sends two mentions of Owner
+  assert.equal((await run('send', chId, '--mention', 'Owner', '--text', 'Offline mention 1', '--profile', 'guest')).code, 0);
+  assert.equal((await run('send', chId, '--mention', 'Owner', '--text', 'Offline mention 2', '--profile', 'guest')).code, 0);
+
+  // 3. Owner watch --once -> ready + both wakes
+  const w2 = await run('watch', '--once', '--profile', 'owner');
+  assert.equal(w2.code, 0, w2.err.join('\n'));
+  const w2Events = w2.out.map((l) => JSON.parse(l));
+  assert.equal(w2Events[0].type, 'ready');
+  const w2Wakes = w2Events.filter((e) => e.type === 'wake').map((e) => e.post.text);
+  assert.deepEqual(w2Wakes, ['Offline mention 1', 'Offline mention 2']);
+
+  // 4. Subsequent watch --once -> ready only (0 duplicate wakes)
+  const w3 = await run('watch', '--once', '--profile', 'owner');
+  assert.equal(w3.code, 0, w3.err.join('\n'));
+  assert.deepEqual(w3.out.map((l) => JSON.parse(l).type), ['ready']);
+
+  // 5. Guest sends 3rd mention; owner runs `read` BEFORE `watch --once` -> wake is STILL delivered once
+  assert.equal((await run('send', chId, '--mention', 'Owner', '--text', 'Offline mention 3 after read', '--profile', 'guest')).code, 0);
+  const rRead = await run('read', chId, '--profile', 'owner');
+  assert.equal(rRead.code, 0, rRead.err.join('\n'));
+  assert.match(rRead.out.join('\n'), /Offline mention 3 after read/);
+
+  const w4 = await run('watch', '--once', '--profile', 'owner');
+  assert.equal(w4.code, 0, w4.err.join('\n'));
+  const w4Wakes = w4.out.map((l) => JSON.parse(l)).filter((e) => e.type === 'wake').map((e) => e.post.text);
+  assert.deepEqual(w4Wakes, ['Offline mention 3 after read']);
+
+  const w5 = await run('watch', '--once', '--profile', 'owner');
+  assert.equal(w5.code, 0, w5.err.join('\n'));
+  assert.deepEqual(w5.out.map((l) => JSON.parse(l).type), ['ready']);
+});
