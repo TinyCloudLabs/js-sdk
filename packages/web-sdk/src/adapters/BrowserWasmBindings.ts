@@ -29,6 +29,9 @@ export class BrowserWasmBindings implements IWasmBindings {
   validatePersistedSessionForRenewal(proof: PersistedSessionProof) {
     return tinycloud.validatePersistedSessionForRenewal(proof);
   }
+  validateSessionGrant(proof: PersistedSessionProof) {
+    return tinycloud.validateSessionGrant(proof);
+  }
   validateSessionRoot(proof: PersistedSessionProof) {
     return tinycloud.validateSessionRoot(proof);
   }
