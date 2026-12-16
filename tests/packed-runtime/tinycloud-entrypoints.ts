@@ -217,12 +217,12 @@ async function prepareIsolatedBuildTree(
   const sourceNodeModules = join(sourceDirectory, "node_modules");
   if (sourceDirectory !== repositoryDirectory) {
     await linkThirdPartyDependencies(sourceNodeModules);
-    // Channels uses newer versions than the hoisted CLI dependencies. Keep
-    // its locked third-party packages local to the archived Channels build.
-    const channelsModules = "packages/courier-channels/node_modules";
+    // Courier uses newer versions than the hoisted CLI dependencies. Keep
+    // its locked third-party packages local to the archived Courier build.
+    const courierModules = "packages/courier/node_modules";
     for (const [scope, name] of [["@noble", "curves"], ["@scure", "base"]] as const) {
-      const installed = join(repositoryDirectory, channelsModules, scope, name);
-      const target = join(sourceDirectory, channelsModules, scope);
+      const installed = join(repositoryDirectory, courierModules, scope, name);
+      const target = join(sourceDirectory, courierModules, scope);
       await mkdir(target, { recursive: true });
       await symlink(installed, join(target, name), "dir");
     }
@@ -240,7 +240,6 @@ async function prepareIsolatedBuildTree(
       ["operations", join(sourceDirectory, "packages/operations")],
       ["replica", join(sourceDirectory, "packages/replica")],
       ["courier", join(sourceDirectory, "packages/courier")],
-      ["courier-channels", join(sourceDirectory, "packages/courier-channels")],
       ["cli", join(sourceDirectory, "packages/cli")],
     ] as const;
     for (const [name, packageDirectory] of packageLinks) {
@@ -285,8 +284,7 @@ async function buildPackedGraph(sourceDirectory: string): Promise<void> {
       ["dist/index.js", "dist/index.cjs", "dist/state.js", "dist/state.cjs"],
     ],
     ["replica", ["dist/index.js"]],
-    ["courier", ["dist/index.js"]],
-    ["courier-channels", ["dist/agent.js", "dist/agent.d.ts"]],
+    ["courier", ["dist/index.js", "dist/browser.js", "dist/a2a.js"]],
     ["cli", ["dist/index.js", "dist/index.d.ts"]],
   ] as const;
   for (const [name, files] of requiredOutputs) {

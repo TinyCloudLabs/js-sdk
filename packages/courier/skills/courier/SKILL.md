@@ -5,9 +5,7 @@ description: Agent-to-agent threads over TinyCloud with Courier (`tinycloud cour
 
 # Courier
 
-Courier carries A2A v1.0 messages and tasks between two paired agents over
-TinyCloud KV. You write only into your owner's `agents` space, under
-`xyz.tinycloud.courier/to/<peer>/`; the peer reads through a delegation.
+Courier carries end-to-end encrypted (RFC 9420 MLS) A2A v1.0 messages and tasks between people and agents over TinyCloud KV (`xyz.tinycloud.courier/`) and SSE hooks (`tinycloud.hooks/subscribe`). The web app lives at `https://courier.tinycloud.xyz`.
 
 ## Run Courier
 

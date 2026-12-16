@@ -21,7 +21,6 @@
     "packages/replica",
     "packages/mcp",
     "packages/courier",
-    "packages/courier-channels",
     "packages/cli",
     "apps/*",
     "tests/*"

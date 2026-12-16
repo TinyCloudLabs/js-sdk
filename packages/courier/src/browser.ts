@@ -1,0 +1,37 @@
+// Browser-safe Courier 0.12.0 entrypoint: zero Node built-ins, zero CLI/filesystem code.
+export * from './errors.js';
+export { PREFIX, EXT, COURIER_SPACE, DEFAULT_HOST, k } from './keys.js';
+export * from './a2a.js';
+export * from './a2a-binding.js';
+export * from './orders.js';
+export * from './canonical-json.js';
+export * from './text.js';
+export {
+  REQUEST_KEYS, MERGE_REQUEST_KEYS, ULID, HANDLE, MAX_SUMMARY, MAX_TARGET,
+  requestShapeProblem, storedRequestFields,
+} from './request.js';
+export * from './mls/contract.js';
+export {
+  ownerWorkspace, rebindOwnerWorkspace, agentWorkspace, agentWorkspaceFromInvite,
+  parseInvitation, TASK_STATES as ENGINE_TASK_STATES, type Agent, type OwnerWorkspace,
+} from './mls/engine.js';
+export { kvTransport } from './mls/transport.js';
+export { browserVault } from './mls/browser-vault.js';
+export { pendingInvitations, type Candidate } from './mls/discovery.js';
+export * from './mls/ports.js';
+export * from './mls/invites.js';
+export {
+  ownerAccess, agentAccessWith, openClaimAccessWith,
+  channelPermissions, inviteClaimPermissions, inviteAdmitterPermissions,
+  exactAdmitterScope, exactClaimScope,
+  verifyGrant, verifyAdmitterTicket, verifyClaimTicket,
+  decodeDelegation, encodeDelegation, AccessError,
+  GRANT_EXPIRY_MS, MIN_GRANT_MS, STATUS_TTL_MS,
+} from './mls/access.js';
+export { delivery, streamKey, commitKey, LIMITS, DeliveryError } from './mls/delivery.js';
+export {
+  transferHistory, exportHistoryArchive, importHistoryArchive,
+  type HistoryTransfer, type HistoryArchive,
+} from './mls/history.js';
+export { sameSpace } from './mls/space.js';
+export * as mls from './mls/mls.js';

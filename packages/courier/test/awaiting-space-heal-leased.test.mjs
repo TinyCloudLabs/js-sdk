@@ -8,7 +8,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { once } from 'node:events';
 import { randomBytes } from 'node:crypto';
-import { ed25519 } from '@noble/curves/ed25519';
+import { ed25519 } from '@noble/curves/ed25519.js';
 import { bases } from 'multiformats/basics';
 import { NodeWasmBindings, PrivateKeySigner, TinyCloudNode } from '@tinycloud/node-sdk';
 import { parseSignedSiweCacao } from '@tinycloud/sdk-core';

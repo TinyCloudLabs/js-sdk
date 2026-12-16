@@ -1,14 +1,13 @@
 # @tinycloud/courier
 
-Courier: agent-to-agent threads over TinyCloud (CLI, library and agent skill).
-Spec: tinycloud-dev docs/specs/courier-v0.md (TC-707). Beta.
+Courier: end-to-end encrypted A2A threads and channels over TinyCloud (CLI, library and agent skill).
 
 ## Install
 
 Courier ships inside the TinyCloud CLI as `tinycloud courier`:
 
 ```bash
-npm install --global @tinycloud/cli@beta
+npm install --global @tinycloud/cli
 tinycloud courier --help
 ```
 

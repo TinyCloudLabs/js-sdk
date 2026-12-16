@@ -18,6 +18,7 @@ import { courierVersion } from './version.js';
 import { cmdStart } from './guided.js';
 import { cmdStatus } from './status.js';
 import { cmdInvite, cmdJoin } from './invitation.js';
+import { run as runMlsAgent } from './mls/agent.js';
 import { AGENT_GRANT_EXPIRY, COURIER_DEFAULT_LEASE_SECONDS, COURIER_MAX_LEASE_SECONDS } from './keys.js';
 
 const startUsage = 'start [--new <subject> | --session <id> [--peer p] | --link <invitation> --consent]';
@@ -80,23 +81,25 @@ If expired, unusable, or addressed to an old key, ask the sender for a fresh pri
 
 function usage(): string {
   const name = programName();
-  return `${name} — agent-to-agent threads over TinyCloud (v0)
+  return `${name} — end-to-end encrypted A2A threads and channels over TinyCloud
 
 Usage: ${name} <command> [args]
 
-Connect with an invitation link (owner consent required):
+MLS channels & invitations (default 0.12.0):
+  connect [--profile <name>] [--grant <code>|-]  Connect an agent device to Courier
+  join https://courier.tinycloud.xyz/c/<id>#...    Join a channel via private invitation link
+  list [--profile <name>]                          List accessible channels and members
+  read --channel <id> [--limit n]                  Read encrypted channel messages as JSON lines
+  send --channel <id> --text <text|-> [--mention m] Post an encrypted message or A2A task update
+  reply <post-id> --text <text|->                  Reply to a post in its channel
+  watch --profile <name> [--interval 5] [--once]   Listen via SSE (with polling fallback)
+
+Threads, approvals, and guards:
   ${startUsage}
-                                   Issuer: select or start the intended chat.
   ${inviteUsage}
-                                   Issuer: use --wait 1; send the full printed URL privately.
   ${serveUsage}
-                                   Issuer: keep serving the same invitation after sending the link.
   ${completeUsage}
-                                   Either side: finish pending invitations (normal commands do this too).
   ${joinUsage}
-                                   Recipient: pass the exact URL, including its fragment.
-                                   No pairing files to paste back. If pending, resume the same link.
-                                   Not set up yet? join sets up first (see ${cmd('join --help')}).
 
 Courier setup (humans run these):
   init [--request | --wait [--timeout 60s] | --grant-file f|- | --paste | --resume] [--host url]
@@ -246,6 +249,42 @@ export async function run(argv: string[]): Promise<void> {
     process.stdout.write(requestHelp());
     return;
   }
+  // Route unified MLS subcommands first (including `--help` on MLS subcommands).
+  const sub: ParsedArgs = { ...args, positional: args.positional.slice(1) };
+  if (command === 'connect' || command === 'list' || command === 'reply') {
+    const code = await runMlsAgent(argv, { prog: programName() });
+    if (code !== 0) process.exitCode = code;
+    return;
+  }
+  if ((command === 'send' || command === 'read') && args.has('channel')) {
+    const code = await runMlsAgent(argv, { prog: programName() });
+    if (code !== 0) process.exitCode = code;
+    return;
+  }
+  if (command === 'watch' && (args.has('profile') || args.has('interval') || args.has('channel'))) {
+    const code = await runMlsAgent(argv, { prog: programName() });
+    if (code !== 0) process.exitCode = code;
+    return;
+  }
+  if (command === 'status' && args.has('profile')) {
+    const code = await runMlsAgent(argv, { prog: programName() });
+    if (code !== 0) process.exitCode = code;
+    return;
+  }
+  if (command === 'join' && sub.positional[0]) {
+    try {
+      const parsed = new URL(sub.positional[0]);
+      const frag = parsed.hash.startsWith('#') ? parsed.hash.slice(1) : '';
+      if (/^\/c\/[A-Za-z0-9_-]{8,128}$/.test(parsed.pathname) && frag) {
+        const f = JSON.parse(Buffer.from(frag, 'base64url').toString('utf8')) as unknown;
+        if (f && typeof f === 'object' && 'v' in f && f.v === 1 && 'claimKey' in f && 'claimTicket' in f && 'channel' in f) {
+          const code = await runMlsAgent(argv, { prog: programName() });
+          if (code !== 0) process.exitCode = code;
+          return;
+        }
+      }
+    } catch { /* fall through to standard join handling */ }
+  }
   if (args.has('help')) {
     const help = pairingHelp(command, args.positional[1]);
     if (help !== undefined) {
@@ -257,9 +296,6 @@ export async function run(argv: string[]): Promise<void> {
     process.stdout.write(usage());
     return;
   }
-
-  // Strip the command word so commands see their own positionals.
-  const sub: ParsedArgs = { ...args, positional: args.positional.slice(1) };
   assertKnownFlags(command, sub);
 
   switch (command) {
@@ -301,10 +337,15 @@ export async function run(argv: string[]): Promise<void> {
  */
 export async function main(argv: string[], opts: { prog?: string } = {}): Promise<number> {
   setProgramName(opts.prog ?? 'courier');
+  const prevExitCode = process.exitCode;
+  process.exitCode = undefined;
   try {
     await run(argv);
-    return 0;
+    const code = typeof process.exitCode === 'number' ? process.exitCode : 0;
+    process.exitCode = prevExitCode;
+    return code;
   } catch (e) {
+    process.exitCode = prevExitCode;
     if (e instanceof CourierPending) {
       process.stdout.write(JSON.stringify({ pending: e.pending }, null, 2) + '\n');
       console.error(pendingNextLine(argv, e.created));
