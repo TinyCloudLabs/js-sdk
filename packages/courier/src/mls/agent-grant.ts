@@ -108,6 +108,14 @@ export function agentPermissions(agentId: string): Permission[] {
   ];
 }
 
+/** Owner session grant permissions: full Courier namespace under `agents` space for managing channels, invites, and private `me/` state. */
+export function ownerPermissions(): Permission[] {
+  return [
+    { service: 'tinycloud.kv', space: AGENTS_SPACE, path: ROOT, actions: ['tinycloud.kv/get', 'tinycloud.kv/put', 'tinycloud.kv/list', 'tinycloud.kv/sync', 'tinycloud.kv/del', 'tinycloud.kv/metadata'] },
+    { service: 'tinycloud.hooks', space: AGENTS_SPACE, path: `kv/${ROOT}`, actions: ['tinycloud.hooks/subscribe'] },
+  ];
+}
+
 export function durationMs(value: string): number {
   const match = /^(\d{1,4})(m|h|d)$/.exec(value);
   if (!match) throw new AgentError('usage', `Invalid --expiry ${value}; use a duration such as 12h or 30d.`);
@@ -127,14 +135,45 @@ export function checkOrigin(value: string, label: string): string {
 }
 
 export const GRANT_REASON = 'Let this Courier agent read its inbox, post to its outbox, read your private orders and approvals, file approval requests, and read your owner record in your agents space.';
+export const OWNER_GRANT_REASON = 'Let this Courier owner CLI manage your encrypted channels, approve agents, issue channel invitations, and read your private orders and approvals in your agents space.';
 
-/** The OpenKey delegate URL the owner opens to approve this exact request. Contains only public values. */
-export function approvalUrl(options: { openkeyHost: string; host: string; key: SessionKey; agentId: string; expiry: string }): string {
+function buildApprovalUrl(options: {
+  openkeyHost: string;
+  host: string;
+  key: SessionKey;
+  expiry: string;
+  reason: string;
+  permissions: Permission[];
+}): string {
   durationMs(options.expiry);
-  const params = new URLSearchParams({ did: options.key.did, host: options.host, reason: GRANT_REASON, expiry: options.expiry, protocolVersion: '1' });
+  const params = new URLSearchParams({ did: options.key.did, host: options.host, reason: options.reason, expiry: options.expiry, protocolVersion: '1' });
   params.set('jwk', Buffer.from(JSON.stringify({ kty: 'OKP', crv: 'Ed25519', x: options.key.jwk.x })).toString('base64url'));
-  params.set('permissions', Buffer.from(JSON.stringify({ permissions: agentPermissions(options.agentId), reason: GRANT_REASON })).toString('base64url'));
+  params.set('permissions', Buffer.from(JSON.stringify({ permissions: options.permissions, reason: options.reason })).toString('base64url'));
   return `${options.openkeyHost}/delegate?${params}`;
+}
+
+/** The OpenKey delegate URL the owner opens to approve this exact agent request. Contains only public values. */
+export function approvalUrl(options: { openkeyHost: string; host: string; key: SessionKey; agentId: string; expiry: string }): string {
+  return buildApprovalUrl({
+    openkeyHost: options.openkeyHost,
+    host: options.host,
+    key: options.key,
+    expiry: options.expiry,
+    reason: GRANT_REASON,
+    permissions: agentPermissions(options.agentId),
+  });
+}
+
+/** The OpenKey delegate URL for connecting an owner CLI profile capable of creating channels and issuing invites. */
+export function ownerApprovalUrl(options: { openkeyHost: string; host: string; key: SessionKey; expiry: string }): string {
+  return buildApprovalUrl({
+    openkeyHost: options.openkeyHost,
+    host: options.host,
+    key: options.key,
+    expiry: options.expiry,
+    reason: OWNER_GRANT_REASON,
+    permissions: ownerPermissions(),
+  });
 }
 
 export function isShortCode(input: string): boolean {
@@ -257,22 +296,28 @@ export function grantState(grant: InstalledGrant | undefined, hasRequest: boolea
   return Date.parse(grant.expiresAt) - EXPIRY_MARGIN_MS > now ? 'active' : 'expired';
 }
 
-/**
- * Restore the granted session on a node and verify, against the SDK's verified capabilities, that its holder is this
- * session key and its authority is exactly this agent's mailbox. Returns the node and the agents-space id.
- */
-export async function openSession(grant: GrantPayload, key: SessionKey, agentId: string, host: string, factory: NodeFactory, now: number): Promise<{ node: NodeLike; installed: InstalledGrant }> {
+async function verifyAndOpenSession(
+  grant: GrantPayload,
+  key: SessionKey,
+  agentId: string,
+  host: string,
+  factory: NodeFactory,
+  now: number,
+  expectedPermissions: Permission[],
+  scopeMessage: string,
+  connectHint: string,
+): Promise<{ node: NodeLike; installed: InstalledGrant }> {
   const expiresAt = siweExpiry(grant.siwe);
   if (!expiresAt) throw new AgentError('bad-grant', 'The grant has no signed expiry.');
-  if (expiresAt.getTime() - EXPIRY_MARGIN_MS <= now) throw new AgentError('grant-expired', 'The channels grant has expired; run `connect` to request a new owner approval.');
+  if (expiresAt.getTime() - EXPIRY_MARGIN_MS <= now) throw new AgentError('grant-expired', `The channels grant has expired; ${connectHint}`);
   if (expiresAt.getTime() - now > MAX_GRANT_MS + EXPIRY_MARGIN_MS) throw new AgentError('bad-grant', 'The grant lasts longer than 90 days.');
   const node = await factory(host);
   await node.restoreSession({ ...grant, jwk: key.jwk, expiresAt: expiresAt.toISOString(), tinycloudHosts: [host] });
   if (node.credentialHolderDid.split('#')[0] !== key.did) throw new AgentError('bad-grant', 'The granted session is held by a different key.');
   if (!isOwnerSpace(grant.spaceId, grant.chainId, grant.address)) throw new AgentError('bad-grant', `The grant is not for the owner's own ${AGENTS_SPACE} space.`);
-  const wanted = agentPermissions(agentId).map((p) => ({ ...p, space: grant.spaceId }));
+  const wanted = expectedPermissions.map((p) => ({ ...p, space: grant.spaceId }));
   const expected = normalized(wanted, grant.spaceId);
-  const scopeError = () => new AgentError('grant-scope', 'Approve exactly this agent’s mailbox, private orders/requests/approvals/consumed paths, and owner authority in your agents space.');
+  const scopeError = () => new AgentError('grant-scope', scopeMessage);
   let actual: string | undefined;
   try {
     actual = normalized(node.getVerifiedSessionCapabilities(), grant.spaceId);
@@ -293,4 +338,37 @@ export async function openSession(grant: GrantPayload, key: SessionKey, agentId:
   if (!Array.isArray(spaces) || !spaces.length || !spaces.every((s) => sameSpace(s, grant.spaceId))) throw scopeError();
   const ownerDid = `did:pkh:eip155:${grant.chainId}:${grant.address}`;
   return { node, installed: { ...grant, expiresAt: expiresAt.toISOString(), ownerDid, agentId, sessionDid: key.did } };
+}
+
+/**
+ * Restore the granted session on a node and verify, against the SDK's verified capabilities, that its holder is this
+ * session key and its authority is exactly this agent's mailbox. Returns the node and installed grant.
+ */
+export async function openSession(grant: GrantPayload, key: SessionKey, agentId: string, host: string, factory: NodeFactory, now: number): Promise<{ node: NodeLike; installed: InstalledGrant }> {
+  return verifyAndOpenSession(
+    grant,
+    key,
+    agentId,
+    host,
+    factory,
+    now,
+    agentPermissions(agentId),
+    'Approve exactly this agent’s mailbox, private orders/requests/approvals/consumed paths, and owner authority in your agents space.',
+    'run `connect` to request a new owner approval.',
+  );
+}
+
+/** Restore and verify an OpenKey-approved Courier owner session grant. */
+export async function openOwnerSession(grant: GrantPayload, key: SessionKey, host: string, factory: NodeFactory, now: number): Promise<{ node: NodeLike; installed: InstalledGrant }> {
+  return verifyAndOpenSession(
+    grant,
+    key,
+    '',
+    host,
+    factory,
+    now,
+    ownerPermissions(),
+    'Approve the Courier owner capabilities in your agents space.',
+    'run `connect --owner` to request a new owner approval.',
+  );
 }

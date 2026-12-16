@@ -9,7 +9,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { base58, base64urlnopad } from '@scure/base';
 import {
-  agentPermissions, newSessionKey,
+  agentPermissions, newSessionKey, ownerPermissions,
 } from '../dist/mls/agent-grant.js';
 import { main as runAgentCli } from '../dist/mls/agent.js';
 import { main as unifiedMain } from '../dist/main.js';
@@ -22,10 +22,18 @@ import {
   claimInvite,
   parseInviteUrl,
   verifyRecipientBinding,
+  verifyJoinClaim,
   walletProofMessage,
+  createEmailProofVerifier,
+  defaultEmailProofVerifier,
   k,
 } from '../dist/index.js';
 import { setProgramName } from '../dist/program.js';
+import {
+  makeWitness,
+  makeWitnessCompleteProof,
+  makeWitnessStoredVerifier,
+} from './support/witness-stub.mjs';
 
 const HOST = 'https://node.courier.test';
 const b64u = (v) => Buffer.from(typeof v === 'string' ? v : JSON.stringify(v)).toString('base64url');
@@ -263,11 +271,11 @@ function multiHostSim() {
     return { wallet, kv, client, access, transport, ownerSession, sessionRecord, verifyEmail };
   }
 
-  function registerAgentGrant(agentId, key, ownerCtx) {
-    const cid = 'grant-' + agentId.slice(-8) + '-' + Math.random().toString(36).slice(2, 6);
-    const caps = agentPermissions(agentId).map((p) => ({ ...p, space: ownerCtx.wallet.spaceId }));
+  function registerGrant(prefix, perms, key, ownerCtx) {
+    const cid = `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
+    const caps = perms.map((p) => ({ ...p, space: ownerCtx.wallet.spaceId }));
     const rec = {
-      delegationHeader: { Authorization: 'Bearer agent-grant' },
+      delegationHeader: { Authorization: `Bearer ${prefix}-grant` },
       delegationCid: cid,
       spaceId: ownerCtx.wallet.spaceId,
       address: ownerCtx.wallet.address,
@@ -282,7 +290,15 @@ function multiHostSim() {
     return rec;
   }
 
-  return { createNode, createOwner, registerAgentGrant, getSpace, kvFor };
+  function registerAgentGrant(agentId, key, ownerCtx) {
+    return registerGrant(`grant-${agentId.slice(-8)}`, agentPermissions(agentId), key, ownerCtx);
+  }
+
+  function registerOwnerGrant(key, ownerCtx) {
+    return registerGrant('owner-grant', ownerPermissions(), key, ownerCtx);
+  }
+
+  return { createNode, createOwner, registerAgentGrant, registerOwnerGrant, getSpace, kvFor };
 }
 
 test('Blocker 1: joining 2 rooms from owner1 and a 3rd room from owner2 on default profile preserves all channels across restarts', async (t) => {
@@ -424,61 +440,67 @@ test('Blocker 1: joining 2 rooms from owner1 and a 3rd room from owner2 on defau
   assert.equal(JSON.parse(watchRes.out[0]).type, 'ready');
 });
 
-test('Blocker 2 (routing): unified main() routes unqualified watch/status/read/send/orders/request/approval to MLS while keeping legacy-only homes compatible', async (t) => {
+test('Blocker 2 (routing): unified main() routes all documented commands unconditionally to MLS even when legacy profile.json exists', async (t) => {
   const prevHome = process.env.COURIER_HOME;
   const prevMlsHome = process.env.COURIER_MLS_HOME;
   const origErr = console.error;
+  const origOut = process.stdout.write.bind(process.stdout);
   const errs = [];
+  const outs = [];
   console.error = (...a) => errs.push(a.join(' '));
+  process.stdout.write = (chunk) => { outs.push(String(chunk)); return true; };
   t.after(() => {
     console.error = origErr;
+    process.stdout.write = origOut;
     setProgramName('courier');
     if (prevHome === undefined) delete process.env.COURIER_HOME; else process.env.COURIER_HOME = prevHome;
     if (prevMlsHome === undefined) delete process.env.COURIER_MLS_HOME; else process.env.COURIER_MLS_HOME = prevMlsHome;
   });
 
-  // Fresh home -> MLS default
-  const fresh = mkdtempSync(join(tmpdir(), 'mls-route-fresh-'));
-  t.after(() => rmSync(fresh, { recursive: true, force: true }));
-  process.env.COURIER_HOME = fresh;
+  // Legacy profile.json present at COURIER_HOME -> unified main() MUST still route unconditionally to MLS (no legacy fallback!)
+  const legacy = mkdtempSync(join(tmpdir(), 'mls-route-unconditional-'));
+  t.after(() => rmSync(legacy, { recursive: true, force: true }));
+  writeFileSync(join(legacy, 'profile.json'), JSON.stringify({ version: 3, status: 'ready', host: HOST }), { mode: 0o600 });
+  process.env.COURIER_HOME = legacy;
   delete process.env.COURIER_MLS_HOME;
 
-  for (const args of [['watch', '--once'], ['status'], ['orders'], ['read'], ['send', '--text', 'hi']]) {
-    errs.length = 0;
+  for (const args of [['watch', '--once'], ['status'], ['orders'], ['read'], ['send', '--text', 'hi'], ['invite']]) {
+    errs.length = 0; outs.length = 0;
     const code = await unifiedMain(args, { prog: 'tc courier' });
     assert.equal(code, 1, `expected exit 1 (MLS no-profile) for ${args.join(' ')}, got ${code}: ${errs.join(' | ')}`);
     assert.match(errs.join('\n'), /error\[no-profile\]/);
   }
-  errs.length = 0;
-  assert.equal(await unifiedMain(['invite'], { prog: 'tc courier' }), 1);
-  assert.match(errs.join('\n'), /error\[(?:not-owner|no-profile)\]/);
+  errs.length = 0; outs.length = 0;
+  assert.equal(await unifiedMain(['watch', '--onc'], { prog: 'tc courier' }), 2);
+  assert.match(errs.join('\n'), /Unknown option '--onc'/);
 
-  // Legacy-only home (`profile.json` exists, no `profiles/default/`) -> routes to legacy
-  const legacy = mkdtempSync(join(tmpdir(), 'mls-route-legacy-'));
-  t.after(() => rmSync(legacy, { recursive: true, force: true }));
-  writeFileSync(join(legacy, 'profile.json'), JSON.stringify({ version: 3, status: 'awaiting-grant', host: HOST }), { mode: 0o600 });
-  process.env.COURIER_HOME = legacy;
+  // credential show on a fresh MLS home points to credential acquire (never legacy init)
+  errs.length = 0; outs.length = 0;
+  assert.equal(await unifiedMain(['credential', 'show', '--email', 'bob@example.com'], { prog: 'tc courier' }), 1);
+  assert.match(errs.join('\n'), /credential\.show\.NOT_FOUND/);
+  assert.match(errs.join('\n'), /tc courier credential acquire/);
+  assert.doesNotMatch(errs.join('\n'), /\binit\b/);
 
-  errs.length = 0;
-  const legacyWatch = await unifiedMain(['watch', '--onc'], { prog: 'tc courier' });
-  assert.equal(legacyWatch, 2);
-  assert.match(errs.join('\n'), /Unknown flag --onc/);
+  // invite --help describes unified MLS channel invitations and connect --owner (no invite serve or --session)
+  errs.length = 0; outs.length = 0;
+  assert.equal(await unifiedMain(['invite', '--help'], { prog: 'tc courier' }), 0);
+  assert.match(outs.join(''), /connect --owner/);
+  assert.doesNotMatch(outs.join(''), /invite serve|--session/);
 });
 
-test('Blocker 2 (verified-identifier invites): did:key, real EIP-191 wallet proof, and verified email credentials enforce fail-closed binding', async (t) => {
+test('Blocker 2 (verified-identifier invites): clean connect --owner, credential acquire/show, JoinClaim.sessionSig, and real verifyIssuedCredential admission', async (t) => {
   const sim = multiHostSim();
   const aliceEmail = 'alice.verified@example.com';
-  const validCredDigest = 'verified-sdjwt-001';
-  const verifyEmail = async ({ record, email, holderDid, now }) => {
-    if (!record || typeof record !== 'object') return false;
-    return record.digest === validCredDigest && record.email === email && record.holderDid === holderDid && record.expiresAt > now;
-  };
-  const ownerCtx = sim.createOwner(makeEthWallet(), verifyEmail);
-  const ws = await ownerWorkspace(ownerCtx.transport, memoryVault(), { verifyEmail });
+  const witness = makeWitness({ code: '12345678' });
+  const verifyStored = makeWitnessStoredVerifier(witness.issuerKeys);
+  const verifyEmail = createEmailProofVerifier(verifyStored);
+
+  // 1. Wallet-restricted invite (did:pkh:eip155)
+  const owner1Ctx = sim.createOwner(makeEthWallet(), verifyEmail);
+  const ws = await ownerWorkspace(owner1Ctx.transport, memoryVault(), { verifyEmail });
   t.after(() => ws.close());
   const ch = await ws.createChannel('Private', 'verified', 'room', [ws.snapshot().me]);
 
-  // 1. Wallet-restricted invite (did:pkh:eip155)
   const bobWallet = makeEthWallet();
   const otherWallet = makeEthWallet();
   const invWallet = await ws.createInvite(ch, { recipient: bobWallet.did });
@@ -486,7 +508,6 @@ test('Blocker 2 (verified-identifier invites): did:key, real EIP-191 wallet proo
   const bobDev = await mls.device(4);
   const bobKey = newSessionKey();
 
-  // Security critical checks: claim.session matching wallet WITHOUT valid EIP-191 sig is REJECTED!
   const fakeMsg = walletProofMessage({ inviteId: linkW.inviteId, channel: ch, guest: bobDev.id, session: bobWallet.did, wallet: bobWallet.did });
   const badSigClaim = await (await import('../dist/mls/invites.js')).signJoinClaim(bobDev, {
     inviteId: linkW.inviteId,
@@ -497,103 +518,147 @@ test('Blocker 2 (verified-identifier invites): did:key, real EIP-191 wallet proo
     keyPackage: bobDev.packages[0],
     claimedAt: Date.now(),
     verifiedProof: { kind: 'wallet', identifier: bobWallet.did, message: fakeMsg, sig: '0x' + '11'.repeat(64) + '1b' },
-  });
-  // Use policy written to KV
-  const storedWPolicy = (await ownerCtx.kv.get(`xyz.tinycloud.courier/invites/${linkW.inviteId}/policy.json`)).data.data;
+  }, bobKey.jwk);
+  const storedWPolicy = (await owner1Ctx.kv.get(`xyz.tinycloud.courier/invites/${linkW.inviteId}/policy.json`)).data.data;
   assert.equal(await verifyRecipientBinding(storedWPolicy, badSigClaim), false, 'forged EIP-191 sig must fail');
 
   const wrongWalletSig = await otherWallet.signPersonalMessage(fakeMsg);
   const wrongSignerClaim = await (await import('../dist/mls/invites.js')).signJoinClaim(bobDev, {
     inviteId: linkW.inviteId, channel: ch, session: bobWallet.did, name: 'Wrong', role: 'agent', keyPackage: bobDev.packages[0], claimedAt: Date.now(),
     verifiedProof: { kind: 'wallet', identifier: bobWallet.did, message: fakeMsg, sig: wrongWalletSig },
-  });
+  }, bobKey.jwk);
   assert.equal(await verifyRecipientBinding(storedWPolicy, wrongSignerClaim), false, 'wrong wallet signer must fail');
 
-  // Valid EIP-191 signature from bobWallet succeeds!
   const goodMsg = walletProofMessage({ inviteId: linkW.inviteId, channel: ch, guest: bobDev.id, session: bobKey.did, wallet: bobWallet.did });
   const goodSig = await bobWallet.signPersonalMessage(goodMsg);
   const goodClaim = await (await import('../dist/mls/invites.js')).signJoinClaim(bobDev, {
     inviteId: linkW.inviteId, channel: ch, session: bobKey.did, name: 'Bob', role: 'agent', keyPackage: bobDev.packages[0], claimedAt: Date.now(),
     verifiedProof: { kind: 'wallet', identifier: bobWallet.did, message: goodMsg, sig: goodSig },
-  });
+  }, bobKey.jwk);
   assert.equal(await verifyRecipientBinding(storedWPolicy, goodClaim), true, 'valid EIP-191 proof must pass');
 
-  // 2. CLI `invite` + CLI `join --credential-file` email-restricted invite
+  // 2. Clean CLI `connect --owner` (NO manual owner-session.json!) + `channel create` + `invite` + `credential acquire/show` + `join`
   const cliHome = mkdtempSync(join(tmpdir(), 'mls-verified-email-cli-'));
   t.after(() => rmSync(cliHome, { recursive: true, force: true }));
-  const ownerProfileDir = join(cliHome, 'profiles', 'default');
-  mkdirSync(ownerProfileDir, { recursive: true, mode: 0o700 });
   const owner2Ctx = sim.createOwner(makeEthWallet(), verifyEmail);
-  writeFileSync(join(ownerProfileDir, 'owner-session.json'), JSON.stringify({ ...owner2Ctx.sessionRecord, host: HOST }), { mode: 0o600 });
 
+  let ownerStdin = '';
   const out = [];
   const err = [];
-  const deps = {
+  const baseDeps = {
     env: { COURIER_MLS_HOME: cliHome },
     stdout: (l) => out.push(l),
     stderr: (l) => err.push(l),
+    readStdin: async () => ownerStdin,
     nodeFactory: async () => sim.createNode(),
+    fetch: witness.fetch,
+    credentialDeps: { verifyStored },
     verifyEmail,
   };
-  const invCmd = await runAgentCli(['invite', '--recipient', aliceEmail, '--consent', '--host', HOST], { prog: 'tc courier', deps });
-  assert.equal(invCmd, 0, err.join('\n'));
-  const emittedInv = JSON.parse(out[0]);
+  const runOwner = async (...argv) => {
+    out.length = 0; err.length = 0;
+    const code = await runAgentCli(argv, { prog: 'tc courier', deps: baseDeps });
+    return { code, out: [...out], err: [...err] };
+  };
+
+  // Owner step 1: request approval URL
+  const c1 = await runOwner('connect', '--owner', '--host', HOST);
+  assert.equal(c1.code, 0, c1.err.join('\n'));
+  const c1Json = JSON.parse(c1.out[0]);
+  assert.equal(c1Json.state, 'awaiting-grant');
+  assert.equal(c1Json.role, 'owner');
+  const ownerKey = JSON.parse(readFileSync(join(cliHome, 'profiles', 'default', 'session-key.json'), 'utf8'));
+
+  // Owner step 2: install grant -> owner vault & Home/general initialized
+  ownerStdin = JSON.stringify(sim.registerOwnerGrant(ownerKey, owner2Ctx));
+  const c2 = await runOwner('connect', '--owner', '--host', HOST, '--grant', '-');
+  assert.equal(c2.code, 0, c2.err.join('\n'));
+  assert.equal(JSON.parse(c2.out[0]).state, 'active');
+
+  const chCreate = await runOwner('channel', 'create', 'ops-room', '--room', 'Ops');
+  assert.equal(chCreate.code, 0, chCreate.err.join('\n'));
+  const opsCh = JSON.parse(chCreate.out[0]).id;
+
+  const invCmd = await runOwner('invite', opsCh, '--recipient', aliceEmail, '--consent');
+  assert.equal(invCmd.code, 0, invCmd.err.join('\n'));
+  const emittedInv = JSON.parse(invCmd.out[0]);
   assert.equal(emittedInv.recipient, aliceEmail);
 
-  // Joining without credential file is refused cleanly
-  out.length = 0; err.length = 0;
-  const aliceHome = mkdtempSync(join(tmpdir(), 'mls-alice-join-'));
-  t.after(() => rmSync(aliceHome, { recursive: true, force: true }));
-  const aliceDeps = { ...deps, env: { COURIER_MLS_HOME: aliceHome } };
-  assert.equal(await runAgentCli(['join', emittedInv.url, '--consent'], { prog: 'tc courier', deps: aliceDeps }), 1);
-  assert.match(err.join('\n'), /verified email credential/i);
+  // Guest clean home: acquire & show email credential, then join WITHOUT --credential-file
+  const guestHome = mkdtempSync(join(tmpdir(), 'mls-guest-email-'));
+  t.after(() => rmSync(guestHome, { recursive: true, force: true }));
+  let guestStdin = '';
+  const guestDeps = {
+    env: { COURIER_MLS_HOME: guestHome },
+    stdout: (l) => out.push(l),
+    stderr: (l) => err.push(l),
+    readStdin: async () => guestStdin,
+    nodeFactory: async () => sim.createNode(),
+    fetch: witness.fetch,
+    credentialDeps: {
+      verifyStored,
+      completeProof: makeWitnessCompleteProof(witness),
+    },
+  };
+  const runGuest = async (...argv) => {
+    out.length = 0; err.length = 0;
+    const code = await runAgentCli(argv, { prog: 'tc courier', deps: guestDeps });
+    return { code, out: [...out], err: [...err] };
+  };
 
-  // Joining with wrong email credential fails closed on owner admission
-  out.length = 0; err.length = 0;
-  assert.equal(await runAgentCli(['join', emittedInv.url, '--consent', '--wait', '0'], { prog: 'tc courier', deps: aliceDeps }), 1);
-  const aliceDir = join(aliceHome, 'profiles', 'default');
-  const pendingDev = JSON.parse(readFileSync(join(aliceDir, 'pending-join-device.json'), 'utf8')).device;
-  const badCredFile = join(aliceHome, 'bad-cred.json');
-  writeFileSync(badCredFile, JSON.stringify({ identifier: aliceEmail, credential: { digest: 'wrong-digest', email: aliceEmail, holderDid: pendingDev.id, expiresAt: Date.now() + 60_000 } }), { mode: 0o600 });
-  out.length = 0; err.length = 0;
-  const badSubmit = await runAgentCli(['join', emittedInv.url, '--consent', '--wait', '0', '--credential-file', badCredFile], { prog: 'tc courier', deps: aliceDeps });
-  assert.equal(badSubmit, 0, err.join('\n'));
+  // Before credential acquire, join fails closed
+  const noCredJoin = await runGuest('join', emittedInv.url, '--consent', '--wait', '0');
+  assert.equal(noCredJoin.code, 1);
+  assert.match(noCredJoin.err.join('\n'), /verified email credential/i);
 
-  // Reopen owner-vault.json -> invalid email credential claim is ignored (not admitted)
-  const { fileVault, lockProfile } = await import('../dist/mls/agent-vault.js');
-  const lockBad = lockProfile(ownerProfileDir);
-  const ownerWsBad = await ownerWorkspace(owner2Ctx.transport, fileVault(ownerProfileDir, lockBad, 'owner-vault.json'), { verifyEmail });
-  await ownerWsBad.refresh();
-  assert.equal(ownerWsBad.snapshot().members.some((m) => m.id === pendingDev.id), false, 'wrong email cred must never be admitted');
-  ownerWsBad.close();
+  // Two-step credential acquire + show in guest profile
+  const acq1 = await runGuest('credential', 'acquire', '--email', aliceEmail);
+  assert.equal(acq1.code, 0, acq1.err.join('\n'));
+  assert.equal(JSON.parse(acq1.out[0]).status, 'code-sent');
+  guestStdin = '12345678\n';
+  const acq2 = await runGuest('credential', 'acquire', '--email', aliceEmail, '--code-stdin');
+  assert.equal(acq2.code, 0, acq2.err.join('\n'));
+  assert.equal(JSON.parse(acq2.out[0]).status, 'acquired');
 
-  // Valid credential file submitted on fresh channel invite -> admitted cleanly!
-  out.length = 0; err.length = 0;
-  const invCmd2 = await runAgentCli(['invite', emittedInv.channel, '--recipient', aliceEmail, '--consent', '--host', HOST], { prog: 'tc courier', deps });
-  assert.equal(invCmd2, 0, err.join('\n'));
-  const inv2 = JSON.parse(out[0]);
+  const showRes = await runGuest('credential', 'show', '--email', aliceEmail);
+  assert.equal(showRes.code, 0, showRes.err.join('\n'));
+  assert.equal(JSON.parse(showRes.out[0]).address, aliceEmail);
 
-  const goodHome = mkdtempSync(join(tmpdir(), 'mls-good-email-'));
-  t.after(() => rmSync(goodHome, { recursive: true, force: true }));
-  const goodDeps = { ...deps, env: { COURIER_MLS_HOME: goodHome } };
-  out.length = 0; err.length = 0;
-  assert.equal(await runAgentCli(['join', inv2.url, '--consent', '--wait', '0'], { prog: 'tc courier', deps: goodDeps }), 1);
-  const goodDev = JSON.parse(readFileSync(join(goodHome, 'profiles', 'default', 'pending-join-device.json'), 'utf8')).device;
-  const goodCredFile = join(goodHome, 'good-cred.json');
-  writeFileSync(goodCredFile, JSON.stringify({ identifier: aliceEmail, credential: { digest: validCredDigest, email: aliceEmail, holderDid: goodDev.id, expiresAt: Date.now() + 600_000 } }), { mode: 0o600 });
-  out.length = 0; err.length = 0;
-  assert.equal(await runAgentCli(['join', inv2.url, '--consent', '--wait', '0', '--credential-file', goodCredFile], { prog: 'tc courier', deps: goodDeps }), 0, err.join('\n'));
-  assert.equal(JSON.parse(out[0]).status, 'pending-owner');
+  // Guest joins with automatic MLS profile credential lookup -> claim uploaded with sessionSig
+  const joinPending = await runGuest('join', emittedInv.url, '--consent', '--wait', '0');
+  assert.equal(joinPending.code, 0, joinPending.err.join('\n'));
+  assert.equal(JSON.parse(joinPending.out[0]).status, 'pending-owner');
 
-  const lockGood = lockProfile(ownerProfileDir);
-  const ownerWs = await ownerWorkspace(owner2Ctx.transport, fileVault(ownerProfileDir, lockGood, 'owner-vault.json'), { verifyEmail });
-  await ownerWs.refresh();
-  assert.equal(ownerWs.snapshot().members.some((m) => m.id === goodDev.id), true, 'valid email cred must be admitted');
-  ownerWs.close();
+  // Negative checks on the claim before admission:
+  const linkE = parseInviteUrl(emittedInv.url);
+  const storedPolicy = (await owner2Ctx.kv.get(`xyz.tinycloud.courier/invites/${linkE.inviteId}/policy.json`)).data.data;
+  const storedClaim = (await owner2Ctx.kv.get(`xyz.tinycloud.courier/invites/${linkE.inviteId}/claim`)).data.data;
+  const parsedClaim = await verifyJoinClaim(storedClaim, linkE.inviteId, linkE.channel);
+  assert.ok(parsedClaim?.sessionSig, 'CLI join must attach sessionSig proving key.did holder');
+  // Production pinned defaultEmailProofVerifier rejects stub-signed SD-JWT
+  assert.equal(await verifyRecipientBinding(storedPolicy, parsedClaim, { verifyEmail: defaultEmailProofVerifier }), false, 'pinned verifier must reject unpinned stub key');
+  // Stripping sessionSig prevents binding sessionDid credential to unauthenticated claim.session
+  const noSessSigClaim = { ...parsedClaim };
+  delete noSessSigClaim.sessionSig;
+  assert.equal(await verifyRecipientBinding(storedPolicy, noSessSigClaim, { verifyEmail }), false, 'missing sessionSig must reject session credential');
+  // Forged sessionSig fails verifyJoinClaim
+  assert.equal(await verifyJoinClaim({ ...storedClaim, sessionSig: 'csg1.' + 'A'.repeat(86) }, linkE.inviteId, linkE.channel), undefined, 'forged sessionSig must fail');
 
-  out.length = 0; err.length = 0;
-  assert.equal(await runAgentCli(['join', inv2.url, '--consent', '--credential-file', goodCredFile], { prog: 'tc courier', deps: goodDeps }), 0, err.join('\n'));
-  assert.equal(JSON.parse(out[0]).status, 'admitted');
+  // Owner CLI `list` automatically reconciles and admits Alice through real verifyIssuedCredential!
+  const ownerList = await runOwner('list');
+  assert.equal(ownerList.code, 0, ownerList.err.join('\n'));
+
+  // Guest re-runs `join` -> admitted -> sends E2EE message -> owner reads it!
+  const joinAdmitted = await runGuest('join', emittedInv.url, '--consent');
+  assert.equal(joinAdmitted.code, 0, joinAdmitted.err.join('\n'));
+  assert.equal(JSON.parse(joinAdmitted.out[0]).status, 'admitted');
+
+  const gSend = await runGuest('send', opsCh, '--text', 'Clean profile email join succeeded');
+  assert.equal(gSend.code, 0, gSend.err.join('\n'));
+
+  const oRead = await runOwner('read', opsCh);
+  assert.equal(oRead.code, 0, oRead.err.join('\n'));
+  assert.match(oRead.out.join('\n'), /Clean profile email join succeeded/);
 });
 
 test('Blocker 2 (private me/): orders -> request -> owner approval -> peek & consume -> room TASK_STATE_COMPLETED with zero me/ leakage', async (t) => {

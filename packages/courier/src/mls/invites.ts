@@ -123,6 +123,7 @@ export interface JoinClaim{
   claimedAt:number
   verifiedProof?:JoinVerifiedProof
   sig:string
+  sessionSig?:string
 }
 export interface InviteWelcomeRecord{
   v:1
@@ -264,10 +265,25 @@ export function parseInviteUrl(rawUrl:string):InviteLinkPayload{
   return {v:1,inviteId,channel,owner,account,spaceId,host,claimKey,claimTicket}
 }
 
-const claimBody=(c:Omit<JoinClaim,'sig'>)=>JSON.stringify(['xyz.tinycloud.courier/mls/v1/claim',c.v,c.inviteId,c.channel,c.guest,c.session,c.name,c.role,c.keyPackage,c.claimedAt,c.verifiedProof??null])
-export async function signJoinClaim(guest:Device,fields:Omit<JoinClaim,'v'|'guest'|'sig'>):Promise<JoinClaim>{
-  const body:Omit<JoinClaim,'sig'>={v:1,guest:guest.id,...fields}
-  return {...body,sig:await mls.sign(guest,claimBody(body))}
+const CLAIM_SIGN_LABEL=enc.encode('xyz.tinycloud.courier/sign/v1\n')
+const claimBody=(c:Omit<JoinClaim,'sig'|'sessionSig'>)=>JSON.stringify(['xyz.tinycloud.courier/mls/v1/claim',c.v,c.inviteId,c.channel,c.guest,c.session,c.name,c.role,c.keyPackage,c.claimedAt,c.verifiedProof??null])
+export async function signJoinClaim(
+  guest:Device,
+  fields:Omit<JoinClaim,'v'|'guest'|'sig'|'sessionSig'>,
+  sessionJwk?:{kty:'OKP';crv:'Ed25519';x:string;d:string},
+):Promise<JoinClaim>{
+  const body:Omit<JoinClaim,'sig'|'sessionSig'>={v:1,guest:guest.id,...fields}
+  const canonical=claimBody(body)
+  const sig=await mls.sign(guest,canonical)
+  let sessionSig:string|undefined
+  if(sessionJwk){
+    const bodyBytes=enc.encode(canonical)
+    const msg=new Uint8Array(CLAIM_SIGN_LABEL.length+bodyBytes.length)
+    msg.set(CLAIM_SIGN_LABEL,0)
+    msg.set(bodyBytes,CLAIM_SIGN_LABEL.length)
+    sessionSig=`csg1.${base64urlnopad.encode(ed25519.sign(msg,base64urlnopad.decode(sessionJwk.d)))}`
+  }
+  return {...body,sig,...(sessionSig?{sessionSig}:{}) }
 }
 function parseVerifiedProof(raw:unknown):JoinVerifiedProof|undefined|false{
   if(raw===undefined)return undefined
@@ -286,19 +302,22 @@ function parseVerifiedProof(raw:unknown):JoinVerifiedProof|undefined|false{
 }
 export async function verifyJoinClaim(raw:unknown,expectedInviteId?:string,expectedChannel?:string):Promise<JoinClaim|undefined>{
   if(!isObj(raw)||raw.v!==1)return undefined
-  const {inviteId,channel,guest,session,name,role,keyPackage,claimedAt,sig}=raw
+  const {inviteId,channel,guest,session,name,role,keyPackage,claimedAt,sig,sessionSig}=raw
   if(!isStr(inviteId)||!INVITE_ID.test(inviteId)||(expectedInviteId&&inviteId!==expectedInviteId))return undefined
   if(!isStr(channel)||!CHANNEL.test(channel)||(expectedChannel&&channel!==expectedChannel))return undefined
   if(!isStr(guest)||!DEVICE.test(guest)||!isStr(session)||!SESSION.test(session))return undefined
   if(role!=='human'&&role!=='agent')return undefined
   if(!isStr(name)||!name.trim()||name.length>80||/[\u0000-\u001f\u007f]/.test(name))return undefined
   if(!isStr(keyPackage)||!Number.isSafeInteger(claimedAt)||!isStr(sig))return undefined
+  if(sessionSig!==undefined&&!isStr(sessionSig))return undefined
   const verifiedProof=parseVerifiedProof(raw.verifiedProof)
   if(verifiedProof===false)return undefined
   if(!(await mls.usablePackage(guest,keyPackage)))return undefined
-  const body:Omit<JoinClaim,'sig'>={v:1,inviteId,channel,guest,session,name,role,keyPackage,claimedAt:claimedAt as number,...(verifiedProof?{verifiedProof}:{}) }
-  if(!(await mls.verify(guest,claimBody(body),sig)))return undefined
-  return {...body,sig}
+  const body:Omit<JoinClaim,'sig'|'sessionSig'>={v:1,inviteId,channel,guest,session,name,role,keyPackage,claimedAt:claimedAt as number,...(verifiedProof?{verifiedProof}:{}) }
+  const canonical=claimBody(body)
+  if(!(await mls.verify(guest,canonical,sig)))return undefined
+  if(sessionSig!==undefined&&!(await mls.verify(session,canonical,sessionSig)))return undefined
+  return {...body,sig,...(sessionSig!==undefined?{sessionSig}:{}) }
 }
 export async function verifyRecipientBinding(
   policy:InvitePolicy,
@@ -330,7 +349,7 @@ export async function verifyRecipientBinding(
       record:claim.verifiedProof.credential,
       email:id.value,
       holderDid:claim.guest,
-      sessionDid:claim.session,
+      sessionDid:claim.sessionSig?claim.session:'',
       now:opts.now??Date.now(),
     }).catch(()=>false)
   }
@@ -418,6 +437,7 @@ export async function claimInvite(args:{
   url:string
   guestDevice:Device
   guestSession:string
+  guestSessionJwk?:{kty:'OKP';crv:'Ed25519';x:string;d:string}
   name:string
   role?:'human'|'agent'
   claimAccess:ClaimAccessHandle
@@ -464,7 +484,7 @@ export async function claimInvite(args:{
   const claim=await signJoinClaim(args.guestDevice,{
     inviteId:link.inviteId,channel:link.channel,session:args.guestSession,name:clean,role,keyPackage:kp,claimedAt:Date.now(),
     ...(args.verifiedProof?{verifiedProof:args.verifiedProof}:{}),
-  })
+  },args.guestSessionJwk)
   await createInviteJson(
     args.claimAccess.kv,
     inviteClaimKey(link.inviteId),

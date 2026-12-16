@@ -109,14 +109,13 @@ test('A2A v1.0.0 PascalCase RPC + StreamResponse + multi-part preservation over 
     (e) => e instanceof A2AError && e.code === A2A_ERROR_CODES.CONTENT_TYPE_NOT_SUPPORTED,
   );
 
-  // 2. SendStreamingMessage + multi-part + original messageId preservation across MLS
+  // 2. SendStreamingMessage (no client-invented taskId) + multi-part + original messageId preservation across MLS
   const ac = new AbortController();
   const stream = ownerBinding.sendStreamingMessage({
     message: {
       messageId: 'orig-msg-001',
       role: 'ROLE_USER',
       contextId: general,
-      taskId: 'a2a_task_01',
       parts: [
         { text: 'Inspect PR status', mediaType: 'text/plain' },
         { data: { pr: 1364, repo: 'TinyCloudLabs/js-sdk' }, mediaType: 'application/json' },
@@ -128,31 +127,33 @@ test('A2A v1.0.0 PascalCase RPC + StreamResponse + multi-part preservation over 
   const first = await iter.next();
   assert.equal(first.done, false);
   assert.ok(first.value.task);
-  assert.equal(first.value.task.id, 'a2a_task_01');
+  const taskId1 = first.value.task.id;
+  assert.ok(taskId1);
   assert.equal(first.value.task.status.state, 'TASK_STATE_SUBMITTED');
   assert.equal(first.value.task.status.message.messageId, 'orig-msg-001');
   assert.equal(first.value.task.status.message.parts.length, 3);
 
   await a.refresh();
-  const gotByAgent = await agentBinding.rpc('GetTask', { id: 'a2a_task_01' });
+  const gotByAgent = await agentBinding.rpc('GetTask', { id: taskId1 });
   assert.equal(gotByAgent.status.state, 'TASK_STATE_SUBMITTED');
   assert.equal(gotByAgent.status.message.messageId, 'orig-msg-001');
   assert.equal(gotByAgent.status.message.parts[1].data.pr, 1364);
   assert.equal(gotByAgent.status.message.parts[2].url, 'https://github.com/TinyCloudLabs/js-sdk/pull/1364');
   assert.equal(gotByAgent.history.length, 1);
 
-  const compactTask = await agentBinding.rpc('GetTask', { id: 'a2a_task_01', historyLength: 0 });
+  const compactTask = await agentBinding.rpc('GetTask', { id: taskId1, historyLength: 0 });
   assert.equal(compactTask.history, undefined);
 
-  // SubscribeToTask concurrently from agent while working -> completed
-  const subStream = agentBinding.subscribeToTask({ id: 'a2a_task_01' }, ac.signal);
+  // SubscribeToTask concurrently from agent while working (returnImmediately: true) -> completed
+  const subStream = agentBinding.subscribeToTask({ id: taskId1 }, ac.signal);
   const subIter = subStream[Symbol.asyncIterator]();
   const subInit = await subIter.next();
-  assert.equal(subInit.value.task.id, 'a2a_task_01');
+  assert.equal(subInit.value.task.id, taskId1);
 
   const workingRes = await agentBinding.rpc('SendMessage', {
     state: 'TASK_STATE_WORKING',
-    message: { messageId: 'agent-msg-002', role: 'ROLE_AGENT', contextId: general, taskId: 'a2a_task_01', parts: [{ text: 'Checking tests', mediaType: 'text/markdown' }] },
+    configuration: { returnImmediately: true },
+    message: { messageId: 'agent-msg-002', role: 'ROLE_AGENT', contextId: general, taskId: taskId1, parts: [{ text: 'Checking tests', mediaType: 'text/markdown' }] },
   });
   assert.equal(workingRes.task.status.state, 'TASK_STATE_WORKING');
   await owner.refresh();
@@ -162,7 +163,7 @@ test('A2A v1.0.0 PascalCase RPC + StreamResponse + multi-part preservation over 
 
   await agentBinding.rpc('SendMessage', {
     state: 'TASK_STATE_COMPLETED',
-    message: { messageId: 'agent-msg-003', role: 'ROLE_AGENT', contextId: general, taskId: 'a2a_task_01', parts: [{ text: 'All checks passed', mediaType: 'text/markdown' }] },
+    message: { messageId: 'agent-msg-003', role: 'ROLE_AGENT', contextId: general, taskId: taskId1, parts: [{ text: 'All checks passed', mediaType: 'text/markdown' }] },
   });
   await owner.refresh();
   const completedEv = await iter.next();
@@ -170,25 +171,35 @@ test('A2A v1.0.0 PascalCase RPC + StreamResponse + multi-part preservation over 
   assert.equal((await iter.next()).done, true);
   await subIter.return?.();
 
-  // 3. Cannot cancel, subscribe to, or send to a terminal task
+  // 3. Cannot cancel, subscribe to, or send to a terminal task; unknown taskId fails with TASK_NOT_FOUND
   await assert.rejects(
-    () => ownerBinding.rpc('CancelTask', { id: 'a2a_task_01' }),
+    () => ownerBinding.rpc('SendMessage', { message: { role: 'ROLE_USER', contextId: general, taskId: 'unknown-task-id', parts: [{ text: 'x' }] } }),
+    (e) => e instanceof A2AError && e.code === A2A_ERROR_CODES.TASK_NOT_FOUND,
+  );
+  await assert.rejects(
+    () => ownerBinding.rpc('SendMessage', { configuration: { taskPushNotificationConfig: {} }, message: { role: 'ROLE_USER', contextId: general, parts: [{ text: 'x' }] } }),
+    (e) => e instanceof A2AError && e.code === A2A_ERROR_CODES.PUSH_NOTIFICATION_NOT_SUPPORTED,
+  );
+  await assert.rejects(
+    () => ownerBinding.rpc('CancelTask', { id: taskId1 }),
     (e) => e instanceof A2AError && e.code === A2A_ERROR_CODES.TASK_NOT_CANCELABLE,
   );
   await assert.rejects(
-    () => ownerBinding.rpc('SendMessage', { message: { role: 'ROLE_USER', contextId: general, taskId: 'a2a_task_01', parts: [{ text: 'retry' }] } }),
+    () => ownerBinding.rpc('SendMessage', { message: { role: 'ROLE_USER', contextId: general, taskId: taskId1, parts: [{ text: 'retry' }] } }),
     (e) => e instanceof A2AError && e.code === A2A_ERROR_CODES.UNSUPPORTED_OPERATION,
   );
   await assert.rejects(
-    async () => { for await (const _e of ownerBinding.subscribeToTask({ id: 'a2a_task_01' })) {} },
+    async () => { for await (const _e of ownerBinding.subscribeToTask({ id: taskId1 })) {} },
     (e) => e instanceof A2AError && e.code === A2A_ERROR_CODES.UNSUPPORTED_OPERATION,
   );
 
   // 4. CancelTask preserves prior history; ListTasks paginates; plain MLS send() always attaches A2A
-  await ownerBinding.rpc('SendMessage', {
-    message: { messageId: 'cancel-seed-msg', role: 'ROLE_USER', contextId: general, taskId: 'a2a_task_02', parts: [{ text: 'Run build' }] },
+  const forCancel = await ownerBinding.rpc('SendMessage', {
+    configuration: { returnImmediately: true },
+    message: { messageId: 'cancel-seed-msg', role: 'ROLE_USER', contextId: general, parts: [{ text: 'Run build' }] },
   });
-  const canceled = await ownerBinding.rpc('CancelTask', { id: 'a2a_task_02' });
+  const cancelTaskId = forCancel.task.id;
+  const canceled = await ownerBinding.rpc('CancelTask', { id: cancelTaskId });
   assert.equal(canceled.status.state, 'TASK_STATE_CANCELED');
   assert.equal(canceled.history.some((m) => m.messageId === 'cancel-seed-msg'), true);
 
@@ -206,17 +217,20 @@ test('A2A v1.0.0 PascalCase RPC + StreamResponse + multi-part preservation over 
   assert.equal(plainPost.a2a.parts[0].text, 'Plain CLI text carries A2A automatically');
 });
 
-test('Independent zero-Courier HTTP client interoperates over createA2AHttpHandler (card, JSON-RPC 2.0, SSE)', async (t) => {
+test('Independent zero-Courier HTTP client interoperates over createA2AHttpHandler (two-room taskId routing, blocking SendMessage, SSE)', async (t) => {
   const { owner, agents: [{ a }], general, cleanup } = await setup(1);
   t.after(cleanup);
   await owner.addAgent('Worker', a.invitation());
   await a.refresh();
   await owner.refresh();
+  const room2 = await owner.createChannel('Room2', 'ops', 'room', [owner.snapshot().me, a.id]);
+  await a.refresh();
 
   let rpcUrl = '';
   const ownerBinding = new A2ACourierBinding(owner, {
     name: 'Courier HTTP Endpoint',
     get url() { return rpcUrl; },
+    blockingTimeoutMs: 5_000,
   });
   const srv = createServer((req, res) => { void handler(req, res); });
   const handler = createA2AHttpHandler(ownerBinding, { rpcPath: '/a2a' });
@@ -248,34 +262,90 @@ test('Independent zero-Courier HTTP client interoperates over createA2AHttpHandl
     return r.json();
   }
 
-  // 2. Unsupported A2A-Version returns -32009
+  // 2. Unsupported A2A-Version & unknown taskId errors
   const badVer = await rpcPost('ListTasks', {}, '2.0');
   assert.equal(badVer.error.code, -32009);
+  const missingTaskErr = await rpcPost('SendMessage', {
+    message: { role: 'ROLE_USER', taskId: 'missing-client-task', parts: [{ text: 'hello' }] },
+  });
+  assert.equal(missingTaskErr.error.code, -32001);
 
-  // 3. SendMessage via pure JSON-RPC -> decrypted by MLS agent
+  // 3. SendMessage with returnImmediately: true in room 2 (server generates taskId) -> decrypted by MLS agent
   const sent = await rpcPost('SendMessage', {
+    configuration: { returnImmediately: true },
     message: {
       messageId: 'http-msg-42',
       role: 'ROLE_USER',
-      contextId: general,
-      taskId: 'http-task-42',
+      contextId: room2,
       parts: [
-        { text: 'Analyze logs', mediaType: 'text/plain' },
+        { text: 'Analyze room 2 logs', mediaType: 'text/plain' },
         { data: { count: 3 }, mediaType: 'application/json' },
       ],
     },
   });
-  assert.equal(sent.result.task.id, 'http-task-42');
+  const room2TaskId = sent.result.task.id;
+  assert.ok(room2TaskId);
+  assert.equal(sent.result.task.contextId, room2);
+  assert.equal(sent.result.task.status.state, 'TASK_STATE_SUBMITTED');
   assert.equal(sent.result.task.status.message.messageId, 'http-msg-42');
   assert.equal(sent.result.task.status.message.parts[1].data.count, 3);
 
-  await a.refresh();
-  const decrypted = a.snapshot().messages.find((m) => m.task?.id === 'http-task-42');
-  assert.ok(decrypted);
-  assert.equal(decrypted.a2a.status.message.messageId, 'http-msg-42');
-  assert.equal(decrypted.a2a.status.message.parts[1].data.count, 3);
+  // Conflicting contextId for an existing task in room 2 is rejected (-32602)
+  const conflictRes = await rpcPost('SendMessage', {
+    configuration: { returnImmediately: true },
+    message: { role: 'ROLE_USER', contextId: general, taskId: room2TaskId, parts: [{ text: 'wrong room' }] },
+  });
+  assert.equal(conflictRes.error.code, -32602);
 
-  // 4. SendStreamingMessage over HTTP text/event-stream receives live agent COMPLETED transition
+  // 4. Default blocking SendMessage (no configuration) with ONLY taskId routes to room 2 and waits for INPUT_REQUIRED,
+  //    then follow-up with ONLY taskId waits for COMPLETED!
+  const agentBinding = new A2ACourierBinding(a, { name: 'Worker', url: rpcUrl });
+  const blockingFollowup = rpcPost('SendMessage', {
+    message: {
+      messageId: 'http-followup-msg',
+      role: 'ROLE_USER',
+      taskId: room2TaskId,
+      parts: [{ text: 'Follow up with taskId only' }],
+    },
+  });
+  // Wait for Worker to decrypt follow-up in room 2
+  for (let i = 0; i < 40; i++) {
+    await a.refresh();
+    if (a.snapshot().messages.some((m) => m.channel === room2 && m.text === 'Follow up with taskId only')) break;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  const agentDecryptedFollowup = a.snapshot().messages.find((m) => m.task?.id === room2TaskId && m.text === 'Follow up with taskId only');
+  assert.ok(agentDecryptedFollowup);
+  assert.equal(agentDecryptedFollowup.channel, room2, 'taskId-only follow-up must route to room 2, not room 1');
+
+  await agentBinding.rpc('SendMessage', {
+    state: 'TASK_STATE_INPUT_REQUIRED',
+    message: { messageId: 'worker-ask-42', role: 'ROLE_AGENT', contextId: room2, taskId: room2TaskId, parts: [{ text: 'Need region filter' }] },
+  });
+  const blockingRes1 = await blockingFollowup;
+  assert.equal(blockingRes1.result.task.id, room2TaskId);
+  assert.equal(blockingRes1.result.task.contextId, room2);
+  assert.equal(blockingRes1.result.task.status.state, 'TASK_STATE_INPUT_REQUIRED');
+
+  const blockingComplete = rpcPost('SendMessage', {
+    configuration: { historyLength: 2 },
+    message: { messageId: 'http-answer-msg', role: 'ROLE_USER', taskId: room2TaskId, parts: [{ text: 'us-east-1' }] },
+  });
+  for (let i = 0; i < 40; i++) {
+    await a.refresh();
+    if (a.snapshot().messages.some((m) => m.channel === room2 && m.text === 'us-east-1')) break;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  await agentBinding.rpc('SendMessage', {
+    state: 'TASK_STATE_COMPLETED',
+    message: { messageId: 'worker-done-42', role: 'ROLE_AGENT', taskId: room2TaskId, parts: [{ text: 'Analysis done for room 2' }] },
+  });
+  const blockingRes2 = await blockingComplete;
+  assert.equal(blockingRes2.result.task.contextId, room2);
+  assert.equal(blockingRes2.result.task.status.state, 'TASK_STATE_COMPLETED');
+  assert.equal(blockingRes2.result.task.history.length, 2);
+
+  // 5. SendStreamingMessage (without client-invented taskId) over HTTP text/event-stream receives live agent COMPLETED transition
   const streamRes = await fetch(card.supportedInterfaces[0].url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'A2A-Version': '1.0' },
@@ -284,7 +354,7 @@ test('Independent zero-Courier HTTP client interoperates over createA2AHttpHandl
       id: 9,
       method: 'SendStreamingMessage',
       params: {
-        message: { messageId: 'http-stream-1', role: 'ROLE_USER', contextId: general, taskId: 'http-stream-task', parts: [{ text: 'Stream me' }] },
+        message: { messageId: 'http-stream-1', role: 'ROLE_USER', contextId: room2, parts: [{ text: 'Stream me' }] },
       },
     }),
   });
@@ -309,13 +379,14 @@ test('Independent zero-Courier HTTP client interoperates over createA2AHttpHandl
     }
   };
   sseEvents.push(await nextSse());
-  assert.equal(sseEvents[0].result.task.id, 'http-stream-task');
+  const streamTaskId = sseEvents[0].result.task.id;
+  assert.ok(streamTaskId);
+  assert.equal(sseEvents[0].result.task.contextId, room2);
 
   await a.refresh();
-  const agentBinding = new A2ACourierBinding(a, { name: 'Worker', url: rpcUrl });
   await agentBinding.rpc('SendMessage', {
     state: 'TASK_STATE_COMPLETED',
-    message: { messageId: 'http-stream-done', role: 'ROLE_AGENT', contextId: general, taskId: 'http-stream-task', parts: [{ text: 'Done via MLS' }] },
+    message: { messageId: 'http-stream-done', role: 'ROLE_AGENT', taskId: streamTaskId, parts: [{ text: 'Done via MLS' }] },
   });
   await owner.refresh();
   sseEvents.push(await nextSse());

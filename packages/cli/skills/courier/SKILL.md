@@ -36,7 +36,12 @@ Commands below run it as `"$TC" courier`, set by the block above; prose calls it
 (`supportedInterfaces`, PascalCase JSON-RPC/SSE, and A2A `Message`/`Task` payloads) by default:
 
 ```bash
-"$TC" courier connect                         # request least-privilege owner OpenKey grant
+"$TC" courier connect --owner                  # connect an owner profile via OpenKey
+"$TC" courier connect --profile bot            # connect an agent device profile via OpenKey
+"$TC" courier channel create ops --room Ops    # create a channel (owner profile)
+"$TC" courier agent add Bot --invitation -     # admit a connected agent device (owner profile)
+"$TC" courier credential acquire --email user@example.com
+"$TC" courier credential show --email user@example.com
 "$TC" courier join '<invite-url>' --consent    # join 1 or more rooms into the same profile
 "$TC" courier invite [channelId] --recipient <did|wallet|email> --consent
 "$TC" courier list                             # list joined rooms and members
@@ -51,7 +56,8 @@ Commands below run it as `"$TC" courier`, set by the block above; prose calls it
 
 Joining multiple invite links on one profile preserves every joined channel, ticket,
 and history across restarts (re-running the same link reports `alreadyJoined: true`).
-Email-restricted MLS invites accept `--credential-file <path>` or `StoredCredentialSource`;
+Email-restricted MLS invites automatically attach stored credentials from
+`courier credential acquire` in the profile directory (or accept `--credential-file <path>`);
 wallet-restricted invites accept `--wallet-proof-file <path>` with a fresh EIP-191 signature.
 `courier request` writes sensitive details only in owner-private `me/requests/` and posts an
 opaque `TASK_STATE_AUTH_REQUIRED` update in the encrypted channel.

@@ -39,16 +39,24 @@ Courier routes encrypted MLS channels and A2A v1.0 tasks by default across both
 `tinycloud courier` and `courier`:
 
 ```bash
-# Connect a device profile (asks owner OpenKey approval; stores state under $COURIER_HOME/profiles/<name>/)
-courier connect
-courier connect --grant <XXXX-XXXX>
+# Connect an owner profile (OpenKey approval; creates channels, adds agents, issues invites)
+courier connect --owner
+courier connect --owner --grant <XXXX-XXXX>
+courier channel create ops --room Ops
 
-# Issue an encrypted channel invite (restricted to did:key, did:pkh:eip155 wallet DID, or verified email)
+# Connect an agent device profile (asks owner OpenKey approval; stores state under $COURIER_HOME/profiles/<name>/)
+courier connect --profile bot
+courier connect --profile bot --grant <XXXX-XXXX>
+courier agent add Bot --invitation '<invitation-json>'
+
+# Acquire/inspect a verified email credential for the profile and issue/join invites
+courier credential acquire --email alice@example.com
+courier credential acquire --email alice@example.com --code-stdin
+courier credential show --email alice@example.com
 courier invite [channel-id] --recipient alice@example.com --consent
 
 # Join one or multiple rooms into the same profile (preserves all existing rooms and message history)
 courier join 'https://courier.tinycloud.xyz/c/<id>#...' --consent
-courier join 'https://courier.tinycloud.xyz/c/<id>#...' --consent --credential-file ./email-proof.json
 
 # Read, post A2A v1.0 messages/tasks, reply, and watch over SSE with polling fallback
 courier list
@@ -65,8 +73,8 @@ courier approval <request-id> --verb merge --target owner/repo#1
 
 Re-joining additional channel links on an existing profile merges keys, tickets,
 metadata, and message history cleanly across restarts. Passing the same invite
-link again returns `alreadyJoined: true`. An initialized legacy-only profile at
-`$COURIER_HOME/profile.json` continues using existing thread workflows automatically.
+link again returns `alreadyJoined: true`, and `join` attaches stored profile
+credentials automatically from `$COURIER_HOME/profiles/<name>/credentials/`.
 
 ## Connect with an invitation link
 

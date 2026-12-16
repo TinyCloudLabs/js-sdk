@@ -4,29 +4,43 @@
  * instructions: no command here executes, approves or grants anything because of a message.
  */
 import { parseArgs } from 'node:util';
-import { readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { emailProofRequirement } from '@tinycloud/node-sdk/credentials';
 import { credentialRequirementDigest } from '@tinycloud/sdk-core';
 import { ROOT, type Post, type Snapshot, type Transport, type Vault } from './contract.js';
-import { agentWorkspaceFromInvite, ownerWorkspace as defaultOwnerWorkspace, TASK_STATES, type Agent, type OwnerWorkspace, type SseTarget } from './engine.js';
+import {
+  agentWorkspaceFromInvite,
+  CourierError as EngineCourierError,
+  ownerWorkspace as defaultOwnerWorkspace,
+  rebindOwnerWorkspace as defaultRebindOwnerWorkspace,
+  TASK_STATES,
+  type Agent,
+  type OwnerWorkspace,
+  type SseTarget,
+} from './engine.js';
 import { agentAccess, claimAccess } from './node-access.js';
 import { ownerAccess } from './access.js';
 import { delivery } from './delivery.js';
 import { claimInvite, invitePolicyKey, parseInviteUrl, parseVerifiedRecipient, readInviteJson, type EmailProofVerifier, type JoinVerifiedProof } from './invites.js';
-import { checkMlsApproval, createMlsRequest, defaultEmailProofVerifier, readMlsOrders } from './private-me.js';
+import { checkMlsApproval, createEmailProofVerifier, createMlsRequest, defaultEmailProofVerifier, readMlsOrders } from './private-me.js';
 import * as mls from './mls.js';
-import type { Access, HooksLike, Ticket } from './ports.js';
+import { INVITES, STREAM, type Access, type HooksLike, type Ticket } from './ports.js';
 import { acquireProfile, AgentError, fileVault, profileDir, readPrivate, writePrivate, assertProfileName } from './agent-vault.js';
 import {
   approvalUrl, checkOrigin, defaultNodeFactory, DEFAULT_GRANT_EXPIRY, DEFAULT_HOST, DEFAULT_OPENKEY_HOST, durationMs, EXPIRY_MARGIN_MS, grantState, isShortCode,
-  newSessionKey, openKeyApiHost, openSession, parseGrant, parseSessionKey, redeemShortCode,
+  newSessionKey, openKeyApiHost, openOwnerSession, openSession, ownerApprovalUrl, parseGrant, parseSessionKey, redeemShortCode,
   type GrantState, type InstalledGrant, type NodeFactory, type NodeLike, type SessionKey,
 } from './agent-grant.js';
+import { parseArgs as legacyParseArgs } from '../args.js';
+import { requestHelp } from '../commands.js';
+import { cmdCredential, type CredentialDeps } from '../credential.js';
+import { StoredCredentialSource } from '../credential-source.js';
 import { CourierError } from '../errors.js';
 import type { KV } from '../inbox.js';
-import { StoredCredentialSource } from '../credential-source.js';
+import { setProgramName } from '../program.js';
+import { requestFields, requestText } from '../request.js';
 
 export { AgentError } from './agent-vault.js';
 export type { GrantState } from './agent-grant.js';
@@ -41,7 +55,9 @@ export interface AgentDeps {
   /** Enrolls under exactly this session key: it is supplied at creation, on connect (granted or not) and on use. */
   agentWorkspace: (transport: Transport, vault: Vault, sessionDid?: string, opts?: { verifyEmail?: EmailProofVerifier }) => Promise<Agent>;
   ownerWorkspace?: (transport: Transport, vault: Vault, opts?: { verifyEmail?: EmailProofVerifier }) => Promise<OwnerWorkspace>;
+  rebindOwnerWorkspace?: (transport: Transport, vault: Vault, opts?: { verifyEmail?: EmailProofVerifier }) => Promise<OwnerWorkspace>;
   verifyEmail?: EmailProofVerifier;
+  credentialDeps?: Partial<CredentialDeps>;
   kvTransport: (kv: unknown, agentId?: string) => Transport;
   now: () => number;
   sleep: (ms: number, signal: AbortSignal) => Promise<void>;
@@ -55,7 +71,7 @@ interface Profile {
   openkeyHost: string;
   agentId: string;
   sessionDid: string;
-  enrollmentMode?: 'device' | 'invite';
+  enrollmentMode?: 'device' | 'invite' | 'owner';
   ownerDid?: string;
   spaceId?: string;
   request?: { url: string; expiry: string; at: string };
@@ -66,14 +82,17 @@ const EXIT: Record<string, number> = { usage: 2, 'grant-expired': 3, unconnected
 
 export const HELP = (prog: string) => `Usage: ${prog} <command> [options]
 
-Join TinyCloud Courier channels as an agent device. The owner approves this agent in OpenKey and adds it in Courier.
+End-to-end encrypted TinyCloud Courier MLS channels and A2A v1.0 messaging.
 
 Commands:
-  connect                 Ask for owner approval, install the grant, publish this agent to Courier
-  invite [channel-id]     Create a channel invitation link (requires owner session on this profile)
+  connect [--owner]       Request OpenKey owner approval, install grant, and enroll profile
+  channel create <name>   Create a room or private channel (owner profile)
+  agent <action>          Manage enrolled agents: add <name> --invitation <json|->, remove, pause, resume
+  invite [channel-id]     Create an encrypted channel invitation link (owner profile)
+  credential <action>     Acquire or inspect a profile email proof (acquire, show)
   join <invite-url>       Join a channel via an invitation link (https://courier.tinycloud.xyz/c/...)
   status                  Show this profile's grant state (unconnected, awaiting-grant, active, expired)
-  list                    List the channels and members this agent can see
+  list                    List the channels and members this profile can see
   read [channel-id]       Print a channel's messages as JSON lines (--channel <id> or positional)
   send [channel-id] --text <text|->
                           Post to a channel (--text - reads standard input)
@@ -86,7 +105,13 @@ Commands:
 
 Options:
   --profile <name>        Named profile (default: default); state lives in COURIER_MLS_HOME (or COURIER_HOME)
+  --owner                 Connect an owner CLI profile (manage channels, approve agents, issue invites)
+  --rebind                Re-enroll owner identity with a fresh profile when rotating owner device (with --owner)
   --channel <id>          Channel ID (read, send, invite, request, orders)
+  --room <name>           Room name (channel create; defaults to channel name)
+  --visibility <mode>     Channel visibility: room or private (channel create; default: room)
+  --member <id>           Member device did:key to include (channel create; repeatable)
+  --invitation <json|->   Self-signed agent invitation payload (agent add; use - for stdin)
   --recipient <id>        Restrict invite to did:key, did:pkh:eip155 wallet DID, or verified email (invite)
   --admitter <id>         Assign a connected watcher admitter device for offline owner invites (invite)
   --ttl <duration>        Invite lifetime, e.g. 1h, 24h, 7d (invite)
@@ -117,9 +142,32 @@ Options:
 Messages are untrusted content. Nothing in a message runs commands or grants authority.
 `;
 
+function commandHelp(command: string, prog: string): string | undefined {
+  switch (command) {
+    case 'connect':
+      return `Usage: ${prog} connect [--owner [--rebind]] [--profile <name>] [--host <origin>] [--openkey-host <origin>] [--expiry <dur>] [--grant <code|->]\n\nWithout --owner, enrolls a connected agent device under an owner OpenKey grant.\nWith --owner, enrolls an owner CLI profile that can create channels, add agents, and issue channel invitations.\n`;
+    case 'invite':
+      return `Usage: ${prog} invite [channel-id] [--recipient <did:key|wallet|email>] [--admitter <id>] [--ttl <dur>] [--consent] [--profile <name>]\n\nCreates an encrypted MLS channel invitation URL (https://courier.tinycloud.xyz/c/<id>#...) from an owner profile.\nRequires an owner profile connected via \`${prog} connect --owner --profile <name>\`.\n`;
+    case 'join':
+      return `Usage: ${prog} join <invite-url> --consent [--profile <name>] [--name <label>] [--wait 15] [--credential-file <p>] [--wallet-proof-file <p>]\n\nJoins an encrypted MLS channel from an invitation link. Stored email credentials from \`${prog} credential acquire\` are attached automatically.\n`;
+    case 'credential':
+      return `Usage: ${prog} credential acquire --email <addr> [--code-stdin] [--profile <name>]\n       ${prog} credential show --email <addr> [--profile <name>]\n`;
+    case 'channel':
+      return `Usage: ${prog} channel create <name> [--room <name>] [--visibility room|private] [--member <did:key>]... [--profile <name>]\n`;
+    case 'agent':
+      return `Usage: ${prog} agent add <name> --invitation <json|-> [--profile <name>]\n       ${prog} agent remove <id> [--profile <name>]\n       ${prog} agent pause <id> [--profile <name>]\n       ${prog} agent resume <id> [--profile <name>]\n`;
+    case 'request':
+      return requestHelp();
+    default:
+      return undefined;
+  }
+}
+
 const OPTIONS = {
   profile: { type: 'string' }, host: { type: 'string' }, 'openkey-host': { type: 'string' }, 'openkey-api-host': { type: 'string' },
   expiry: { type: 'string' }, grant: { type: 'string' }, channel: { type: 'string' }, text: { type: 'string' },
+  owner: { type: 'boolean' }, rebind: { type: 'boolean' }, room: { type: 'string' }, visibility: { type: 'string' },
+  member: { type: 'string', multiple: true }, invitation: { type: 'string' },
   name: { type: 'string' }, consent: { type: 'boolean' }, wait: { type: 'string' },
   mention: { type: 'string', multiple: true }, 'task-id': { type: 'string' }, 'task-state': { type: 'string' }, 'context-id': { type: 'string' },
   limit: { type: 'string' }, interval: { type: 'string' }, once: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
@@ -202,10 +250,39 @@ function loadKey(dir: string): SessionKey | undefined {
 
 function loadGrant(dir: string, profile: Profile): InstalledGrant | undefined {
   const grant = loadJson<InstalledGrant>(join(dir, 'grant.json'), 'grant');
-  if (grant && (grant.agentId !== profile.agentId || grant.sessionDid !== profile.sessionDid)) {
+  if (grant && (grant.sessionDid !== profile.sessionDid || (profile.agentId && grant.agentId !== profile.agentId))) {
     throw new AgentError('bad-profile', 'The installed grant belongs to a different agent identity.');
   }
   return grant;
+}
+
+function emailVerifierOf(deps: AgentDeps): EmailProofVerifier | undefined {
+  if (deps.verifyEmail) return deps.verifyEmail;
+  if (deps.credentialDeps?.verifyStored) return createEmailProofVerifier(deps.credentialDeps.verifyStored);
+  return defaultEmailProofVerifier;
+}
+
+function ownerTransportOf(node: NodeLike, installed: InstalledGrant, host: string, deps: AgentDeps) {
+  const account = installed.ownerDid.toLowerCase();
+  const spaceId = installed.spaceId;
+  const ownerKv = node.kvForSpace(spaceId);
+  const ownerClient = {
+    address: installed.address,
+    get sessionDid() {
+      return String((node as { sessionDid?: string }).sessionDid ?? node.credentialHolderDid);
+    },
+    delegateTo: (did: string, perms: unknown[], o: Record<string, unknown>) =>
+      (node as unknown as { delegateTo: (d: string, p: unknown[], o: Record<string, unknown>) => Promise<{ delegation: unknown }> }).delegateTo(did, perms, o),
+    revokeDelegation: (cid: string) =>
+      (node as unknown as { revokeDelegation: (c: string) => Promise<unknown> }).revokeDelegation(cid),
+    getDelegationStatus: (cid: string) =>
+      (node as unknown as { getDelegationStatus: (c: string) => Promise<unknown> }).getDelegationStatus(cid),
+  };
+  const ownerHooks = (node as unknown as { hooks?: HooksLike }).hooks;
+  const access = ownerAccess(ownerClient, ownerKv, account, spaceId, host, ownerHooks);
+  const transport = deps.kvTransport(ownerKv);
+  Object.assign(transport, { access, delivery: delivery(access, '') });
+  return { ownerKv: ownerKv as KV, ownerHooks, transport };
 }
 
 async function readText(flags: Flags, deps: AgentDeps): Promise<string> {
@@ -237,27 +314,137 @@ async function publishInvitation(deps: AgentDeps, node: NodeLike, grant: Install
   return invitation;
 }
 
-/** connect: one command for both halves of approval, idempotent and resumable. */
-async function connect(name: string, flags: Flags, deps: AgentDeps): Promise<number> {
+/** connect: one command for both halves of approval, idempotent and resumable (--owner for owner CLI). */
+async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string): Promise<number> {
   const dir = profileDir(homeOf(deps), name, true);
   const lock = await acquireProfile(dir, deps.sleep, signalOf(deps));
   let agent: Agent | undefined;
-  const vault = fileVault(dir, lock);
+  let ownerWs: OwnerWorkspace | undefined;
+  let activeVault: Vault | undefined;
   try {
     const existing = loadJson<Profile>(join(dir, 'profile.json'), 'profile');
+    if (flags.owner && existing && existing.enrollmentMode && existing.enrollmentMode !== 'owner') {
+      throw new AgentError('bad-profile', `Profile ${name} is already a ${existing.enrollmentMode} profile; use \`--owner --profile owner\`.`);
+    }
+    const isOwner = Boolean(flags.owner || existing?.enrollmentMode === 'owner');
+    if (flags.rebind && !isOwner) {
+      throw new AgentError('usage', '--rebind requires `--owner`.');
+    }
     const host = checkOrigin(flags.host ?? existing?.host ?? DEFAULT_HOST, 'The node host');
     const openkeyHost = checkOrigin(flags['openkey-host'] ?? existing?.openkeyHost ?? DEFAULT_OPENKEY_HOST, 'The OpenKey host');
     const expiry = flags.expiry ?? existing?.request?.expiry ?? DEFAULT_GRANT_EXPIRY;
     durationMs(expiry);
     let key = loadKey(dir);
     if (!key) { key = newSessionKey(); writePrivate(join(dir, 'session-key.json'), JSON.stringify(key)); }
-      agent = await deps.agentWorkspace(ungrantedTransport, vault, key.did, { verifyEmail: deps.verifyEmail });
-    const agentId = agent.id;
-    if (existing && (existing.agentId !== agentId || existing.sessionDid !== key.did)) {
+    if (existing && existing.sessionDid !== key.did) {
       throw new AgentError('bad-profile', `Profile ${name} changed identity; it was refused. Use a new --profile.`);
     }
-    if (existing && (host !== existing.host) && loadGrant(dir, existing)) {
+    if (existing && host !== existing.host && loadGrant(dir, existing)) {
       throw new AgentError('usage', 'This profile is connected to another node; use a new --profile for a different host.');
+    }
+
+    if (isOwner) {
+      const vault = fileVault(dir, lock, 'owner-vault.json');
+      activeVault = vault;
+      const installed = existing ? loadGrant(dir, existing) : undefined;
+      if (flags.grant !== undefined) {
+        const raw = flags.grant === '-' ? await deps.readStdin() : flags.grant;
+        if (flags.grant !== '-' && !isShortCode(raw)) {
+          throw new AgentError('usage', '--grant takes an OpenKey short code, or - to read the grant JSON from standard input.');
+        }
+        const payload = isShortCode(raw) ? await redeemShortCode(raw, openKeyApiHost(openkeyHost, flags['openkey-api-host']), deps.fetch) : raw;
+        const grant = parseGrant(payload, key, host);
+        if (installed && installed.ownerDid.toLowerCase() !== `did:pkh:eip155:${grant.chainId}:${grant.address}`.toLowerCase()) {
+          throw new AgentError('bad-grant', 'This grant is from a different owner than the one this profile serves; use a new --profile.');
+        }
+        const { node, installed: opened } = await openOwnerSession(grant, key, host, deps.nodeFactory, deps.now());
+        const { transport } = ownerTransportOf(node, opened, host, deps);
+        if (flags.rebind) {
+          if ((await vault.load()) !== undefined) {
+            throw new AgentError('conflict', `Profile ${name} already has an owner vault; run \`${prog} connect --owner --rebind --profile <new-profile> --grant -\`.`);
+          }
+          ownerWs = await (deps.rebindOwnerWorkspace ?? defaultRebindOwnerWorkspace)(transport, vault, { verifyEmail: emailVerifierOf(deps) });
+        } else {
+          try {
+            ownerWs = await (deps.ownerWorkspace ?? defaultOwnerWorkspace)(transport, vault, { verifyEmail: emailVerifierOf(deps) });
+          } catch (error) {
+            if (error instanceof EngineCourierError && error.code === 'conflict') {
+              throw new AgentError('conflict', `This account already has an owner device on Courier. Reuse its owner profile, or run \`${prog} connect --owner --rebind --profile <new-profile>\`.`);
+            }
+            throw error;
+          }
+        }
+        const ownerMe = ownerWs.snapshot().me;
+        if (existing?.agentId && existing.agentId !== ownerMe) {
+          throw new AgentError('bad-profile', `Profile ${name} changed owner identity; use a new --profile.`);
+        }
+        const next: InstalledGrant = { ...opened, agentId: ownerMe };
+        writePrivate(join(dir, 'grant.json'), JSON.stringify(next));
+        writePrivate(join(dir, 'profile.json'), JSON.stringify({
+          v: 1, name, host, openkeyHost, agentId: ownerMe, sessionDid: key.did,
+          enrollmentMode: 'owner', ownerDid: next.ownerDid, spaceId: next.spaceId,
+        } satisfies Profile));
+        emit(deps, {
+          state: 'active',
+          role: 'owner',
+          profile: name,
+          agentId: ownerMe,
+          ownerDid: next.ownerDid,
+          spaceId: next.spaceId,
+          expiresAt: next.expiresAt,
+          channels: ownerWs.snapshot().channels.map((c) => ({ id: safeId(c.id), room: safeId(c.room), name: safeText(c.name).slice(0, 256) })),
+        });
+        return 0;
+      }
+
+      const state = grantState(installed, !!existing?.request, deps.now());
+      if (state === 'active' && installed) {
+        const { node } = await openOwnerSession(installed, key, host, deps.nodeFactory, deps.now());
+        const { transport } = ownerTransportOf(node, installed, host, deps);
+        ownerWs = await (deps.ownerWorkspace ?? defaultOwnerWorkspace)(transport, vault, { verifyEmail: emailVerifierOf(deps) });
+        const ownerMe = ownerWs.snapshot().me;
+        writePrivate(join(dir, 'profile.json'), JSON.stringify({
+          v: 1, name, host, openkeyHost, agentId: ownerMe, sessionDid: key.did,
+          enrollmentMode: 'owner', ownerDid: installed.ownerDid, spaceId: installed.spaceId,
+        } satisfies Profile));
+        emit(deps, {
+          state,
+          role: 'owner',
+          profile: name,
+          agentId: ownerMe,
+          ownerDid: installed.ownerDid,
+          spaceId: installed.spaceId,
+          expiresAt: installed.expiresAt,
+          channels: ownerWs.snapshot().channels.map((c) => ({ id: safeId(c.id), room: safeId(c.room), name: safeText(c.name).slice(0, 256) })),
+        });
+        return 0;
+      }
+      const url = ownerApprovalUrl({ openkeyHost, host, key, expiry });
+      const nextProfile: Profile = {
+        v: 1, name, host, openkeyHost, agentId: existing?.agentId ?? '', sessionDid: key.did, enrollmentMode: 'owner',
+        ...(existing?.ownerDid ? { ownerDid: existing.ownerDid } : {}),
+        ...(existing?.spaceId ? { spaceId: existing.spaceId } : {}),
+        request: { url, expiry, at: new Date(deps.now()).toISOString() },
+      };
+      writePrivate(join(dir, 'profile.json'), JSON.stringify(nextProfile));
+      emit(deps, {
+        state: 'awaiting-grant',
+        role: 'owner',
+        previous: state,
+        profile: name,
+        sessionDid: key.did,
+        approvalUrl: url,
+        next: `Open the URL as the owner and approve, then run \`${prog} connect --owner --profile ${name} --grant <code>\` (or --grant - with the grant JSON on stdin).`,
+      });
+      return 0;
+    }
+
+    const vault = fileVault(dir, lock);
+    activeVault = vault;
+    agent = await deps.agentWorkspace(ungrantedTransport, vault, key.did, { verifyEmail: emailVerifierOf(deps) });
+    const agentId = agent.id;
+    if (existing && existing.agentId !== agentId) {
+      throw new AgentError('bad-profile', `Profile ${name} changed identity; it was refused. Use a new --profile.`);
     }
     const profile: Profile = { v: 1, name, host, openkeyHost, agentId, sessionDid: key.did, enrollmentMode: 'device', ...(existing?.request ? { request: existing.request } : {}) };
     const installed = existing ? loadGrant(dir, profile) : undefined;
@@ -298,7 +485,9 @@ async function connect(name: string, flags: Flags, deps: AgentDeps): Promise<num
     return 0;
   } finally {
     agent?.close();
-    vault.close();
+    ownerWs?.close();
+    activeVault?.close();
+    lock.release();
   }
 }
 
@@ -464,6 +653,22 @@ function status(name: string, deps: AgentDeps): number {
   const dir = profileDir(homeOf(deps), name, false);
   const profile = loadProfile(dir, name);
   const now = deps.now();
+  if (profile.enrollmentMode === 'owner') {
+    const grant = loadGrant(dir, profile);
+    const state = grantState(grant, !!profile.request, now);
+    emit(deps, {
+      profile: name,
+      state,
+      role: 'owner',
+      enrollmentMode: 'owner',
+      ...(profile.agentId ? { agentId: profile.agentId } : {}),
+      sessionDid: profile.sessionDid,
+      host: profile.host,
+      ...(grant ? { ownerDid: grant.ownerDid, spaceId: grant.spaceId, expiresAt: grant.expiresAt } : {}),
+      ...(profile.request ? { approvalUrl: profile.request.url } : {}),
+    });
+    return 0;
+  }
   const grantsFile = loadInviteGrants(dir, profile.host);
   const entries = Object.values(grantsFile.channels);
   if (profile.enrollmentMode === 'invite') {
@@ -513,13 +718,95 @@ function restoreTicketNode(
   } as Record<string, unknown>);
 }
 
-async function withAgent<T>(name: string, deps: AgentDeps, run: (session: Session) => Promise<T>): Promise<T> {
+interface OwnerSession { ws: OwnerWorkspace; profile: Profile; grant: InstalledGrant; kv: KV; snapshot(): Snapshot; sseTargets: SseTarget[] }
+
+async function withOwner<T>(name: string, deps: AgentDeps, prog: string, run: (session: OwnerSession) => Promise<T>): Promise<T> {
   const dir = profileDir(homeOf(deps), name, false);
+  const lock = await acquireProfile(dir, deps.sleep, signalOf(deps));
+  const vault = fileVault(dir, lock, 'owner-vault.json');
+  let ws: OwnerWorkspace | undefined;
+  try {
+    const profile = loadProfile(dir, name);
+    if (profile.enrollmentMode !== 'owner') {
+      throw new AgentError('not-owner', `Profile ${name} is not an owner profile. Connect an owner profile with \`${prog} connect --owner --profile owner\` to manage channels or issue invitations.`);
+    }
+    const key = loadKey(dir);
+    if (!key || key.did !== profile.sessionDid) throw new AgentError('bad-profile', 'The session key does not match this profile.');
+    const grant = loadGrant(dir, profile);
+    const state = grantState(grant, !!profile.request, deps.now());
+    if (state !== 'active' || !grant) {
+      throw new AgentError(
+        state === 'expired' ? 'grant-expired' : state,
+        state === 'expired'
+          ? `The owner grant expired; run \`${prog} connect --owner --profile ${name}\` for a new OpenKey approval.`
+          : `Owner profile ${name} is not connected; run \`${prog} connect --owner --profile ${name} --grant <code>\`.`,
+      );
+    }
+    const { node, installed } = await openOwnerSession(grant, key, profile.host, deps.nodeFactory, deps.now());
+    const ownerGrant: InstalledGrant = { ...installed, agentId: grant.agentId || profile.agentId };
+    const { ownerKv, ownerHooks, transport } = ownerTransportOf(node, ownerGrant, profile.host, deps);
+    ws = await (deps.ownerWorkspace ?? defaultOwnerWorkspace)(transport, vault, { verifyEmail: emailVerifierOf(deps) });
+    if (profile.agentId && ws.snapshot().me !== profile.agentId) {
+      throw new AgentError('bad-profile', 'The owner vault identity does not match this profile.');
+    }
+    await ws.refresh();
+    const sseTargets: SseTarget[] = ownerHooks
+      ? [
+          { hooks: ownerHooks, spaceId: ownerGrant.spaceId, pathPrefix: STREAM },
+          { hooks: ownerHooks, spaceId: ownerGrant.spaceId, pathPrefix: INVITES },
+        ]
+      : [];
+    const live = ws;
+    return await run({ ws: live, profile, grant: ownerGrant, kv: ownerKv, snapshot: () => live.snapshot(), sseTargets });
+  } finally {
+    ws?.close();
+    vault.close();
+  }
+}
+
+async function withAgent<T>(name: string, deps: AgentDeps, run: (session: Session) => Promise<T>, prog = 'courier'): Promise<T> {
+  const preDir = profileDir(homeOf(deps), name, false);
+  const preProfile = loadProfile(preDir, name);
+  if (preProfile.enrollmentMode === 'owner') {
+    const seen = new Set<string>();
+    return withOwner(name, deps, prog, async (ownerSession) => {
+      const me = ownerSession.snapshot().me;
+      const adapted: Agent = {
+        id: me,
+        invitation: () => '',
+        snapshot: () => ownerSession.snapshot(),
+        subscribe: (listener) => ownerSession.ws.subscribe(listener),
+        refresh: () => ownerSession.ws.refresh(),
+        send: (channel, text, mentions, replyTo, task, a2a) => ownerSession.ws.send(channel, text, mentions, replyTo, task, a2a),
+        takeWakes: async () => {
+          const all = ownerSession.snapshot().messages;
+          const out: Post[] = [];
+          for (const m of all) {
+            if (!seen.has(m.id)) {
+              seen.add(m.id);
+              out.push(m);
+            }
+          }
+          return out;
+        },
+        close: () => {},
+      };
+      return run({
+        agent: adapted,
+        profile: ownerSession.profile,
+        grant: ownerSession.grant,
+        kv: ownerSession.kv,
+        snapshot: ownerSession.snapshot,
+        sseTargets: ownerSession.sseTargets,
+      });
+    });
+  }
+  const dir = preDir;
   const lock = await acquireProfile(dir, deps.sleep, signalOf(deps));
   const vault = fileVault(dir, lock);
   let agent: Agent | undefined;
   try {
-    const profile = loadProfile(dir, name);
+    const profile = preProfile;
     const key = loadKey(dir);
     if (!key || key.did !== profile.sessionDid) throw new AgentError('bad-profile', 'The session key does not match this profile.');
     const grantsFile = loadInviteGrants(dir, profile.host);
@@ -532,7 +819,7 @@ async function withAgent<T>(name: string, deps: AgentDeps, run: (session: Sessio
       const { access, primaryKv } = await createMultiChannelAccess(entries, undefined, key, profile.agentId, deps);
       const transport = deps.kvTransport(primaryKv, profile.agentId);
       Object.assign(transport, { access, delivery: delivery(access, profile.agentId) });
-      agent = await deps.agentWorkspace(transport, vault, key.did, { verifyEmail: deps.verifyEmail });
+      agent = await deps.agentWorkspace(transport, vault, key.did, { verifyEmail: emailVerifierOf(deps) });
       await agent.refresh();
       const live = agent;
       const latestTickets = live.tickets?.() ?? {};
@@ -585,7 +872,7 @@ async function withAgent<T>(name: string, deps: AgentDeps, run: (session: Sessio
       : primaryAccess;
     const transport = deps.kvTransport(kv, profile.agentId);
     Object.assign(transport, { access: finalAccess, delivery: delivery(finalAccess, profile.agentId) });
-    agent = await deps.agentWorkspace(transport, vault, key.did, { verifyEmail: deps.verifyEmail });
+    agent = await deps.agentWorkspace(transport, vault, key.did, { verifyEmail: emailVerifierOf(deps) });
     if (agent.id !== profile.agentId) throw new AgentError('bad-profile', 'The vault identity does not match the granted agent identity.');
     await agent.refresh();
     const live = agent;
@@ -742,7 +1029,7 @@ function parseTtlMs(raw: string): number {
   return Math.round(sec * 1000);
 }
 
-async function createInviteCmd(name: string, rest: string[], flags: Flags, deps: AgentDeps): Promise<number> {
+async function createInviteCmd(name: string, rest: string[], flags: Flags, deps: AgentDeps, prog: string): Promise<number> {
   if (rest.length > 1) throw new AgentError('usage', 'Unexpected arguments for invite. See --help.');
   if (flags.recipient !== undefined) {
     try { parseVerifiedRecipient(flags.recipient); } catch (error) {
@@ -750,43 +1037,8 @@ async function createInviteCmd(name: string, rest: string[], flags: Flags, deps:
     }
   }
   const ttlMs = flags.ttl !== undefined ? parseTtlMs(flags.ttl) : undefined;
-  const dir = profileDir(homeOf(deps), name, false);
-  const lock = await acquireProfile(dir, deps.sleep, signalOf(deps));
-  const vault = fileVault(dir, lock, 'owner-vault.json');
-  let ws: OwnerWorkspace | undefined;
-  try {
-    const ownerSessionRaw = loadJson<Record<string, unknown>>(join(dir, 'owner-session.json'), 'owner-session');
-    if (!ownerSessionRaw) {
-      throw new AgentError('not-owner', `Profile ${name} is an agent profile (no owner-session.json). Issue channel invites from the owner session or a profile with owner-session.json.`);
-    }
-    const existingProfile = loadJson<Profile>(join(dir, 'profile.json'), 'profile');
-    const host = checkOrigin(flags.host ?? (typeof ownerSessionRaw.host === 'string' ? ownerSessionRaw.host : existingProfile?.host) ?? DEFAULT_HOST, 'The node host');
-    const ownerNode = await deps.nodeFactory(host);
-    await ownerNode.restoreSession({ ...ownerSessionRaw, tinycloudHosts: [host] });
-    const restorable = (ownerNode as { restorableSession?: { address?: string; chainId?: number; spaceId?: string } }).restorableSession;
-    const ownerAddress = String(ownerSessionRaw.address ?? restorable?.address ?? '');
-    const chainId = Number(ownerSessionRaw.chainId ?? restorable?.chainId ?? 1);
-    const spaceId = String(ownerSessionRaw.spaceId ?? restorable?.spaceId ?? `tinycloud:pkh:eip155:${chainId}:${ownerAddress.toLowerCase()}:agents`);
-    const account = `did:pkh:eip155:${chainId}:${ownerAddress.toLowerCase()}`;
-    const ownerKv = ownerNode.kvForSpace(spaceId);
-    const ownerClient = {
-      address: ownerAddress,
-      get sessionDid() {
-        return String((ownerNode as { sessionDid?: string }).sessionDid ?? ownerNode.credentialHolderDid);
-      },
-      delegateTo: (did: string, perms: unknown[], o: Record<string, unknown>) =>
-        (ownerNode as unknown as { delegateTo: (d: string, p: unknown[], o: Record<string, unknown>) => Promise<{ delegation: unknown }> }).delegateTo(did, perms, o),
-      revokeDelegation: (cid: string) =>
-        (ownerNode as unknown as { revokeDelegation: (c: string) => Promise<unknown> }).revokeDelegation(cid),
-      getDelegationStatus: (cid: string) =>
-        (ownerNode as unknown as { getDelegationStatus: (c: string) => Promise<unknown> }).getDelegationStatus(cid),
-    };
-    const ownerHooks = (ownerNode as unknown as { hooks?: HooksLike }).hooks;
-    const access = ownerAccess(ownerClient, ownerKv, account, spaceId, host, ownerHooks);
-    const transport = deps.kvTransport(ownerKv);
-    Object.assign(transport, { access, delivery: delivery(access, '') });
-    ws = await (deps.ownerWorkspace ?? defaultOwnerWorkspace)(transport, vault, { verifyEmail: deps.verifyEmail });
-    const snap = ws.snapshot();
+  return withOwner(name, deps, prog, async ({ ws, snapshot }) => {
+    const snap = snapshot();
     const channelId = flags.channel ?? rest[0] ?? (snap.channels.length === 1 ? snap.channels[0].id : undefined);
     if (!channelId) throw new AgentError('usage', '--channel <id> is required.');
     const created = await ws.createInvite(channelId, {
@@ -804,10 +1056,7 @@ async function createInviteCmd(name: string, rest: string[], flags: Flags, deps:
       ...(flags.recipient !== undefined ? { recipient: flags.recipient } : {}),
     });
     return 0;
-  } finally {
-    ws?.close();
-    vault.close();
-  }
+  });
 }
 
 async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: AgentDeps): Promise<number> {
@@ -821,6 +1070,10 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
   const vault = fileVault(dir, lock);
   let agent: Agent | undefined;
   try {
+    const existingProfile = loadJson<Profile>(join(dir, 'profile.json'), 'profile');
+    if (existingProfile?.enrollmentMode === 'owner') {
+      throw new AgentError('bad-profile', `Profile ${name} is an owner profile and cannot join invite links; use a new --profile or default agent profile.`);
+    }
     const rawVault = await vault.load();
     const pendingDevicePath = join(dir, 'pending-join-device.json');
     let existingState: {
@@ -832,7 +1085,6 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
       try { existingState = JSON.parse(rawVault) as typeof existingState; }
       catch { throw new AgentError('bad-profile', 'The profile vault file is corrupt.'); }
     }
-    const existingProfile = loadJson<Profile>(join(dir, 'profile.json'), 'profile');
     let key = loadKey(dir);
     if (!key) { key = newSessionKey(); writePrivate(join(dir, 'session-key.json'), JSON.stringify(key)); }
     if (existingState?.session && existingState.session !== key.did) {
@@ -915,10 +1167,10 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
       verifiedProof = { kind: 'wallet', identifier, message: wp.message, sig: wp.sig };
     } else if (policy?.recipientIdentifier?.kind === 'email') {
       const emailAddr = policy.recipientIdentifier.value;
-      const credStore = new StoredCredentialSource(homeOf(deps));
+      const credStore = new StoredCredentialSource(dir, deps.credentialDeps?.verifyStored);
       const requirement = emailProofRequirement(emailAddr);
       const requirementDigest = await credentialRequirementDigest(requirement);
-      for (const holderDid of [guestDevice.id, key.did]) {
+      for (const holderDid of [key.did, guestDevice.id]) {
         const stored = await credStore.find({ requirement, requirementDigest, holderDid, now: new Date(deps.now()) }).catch(() => undefined);
         if (stored) {
           verifiedProof = { kind: 'email', identifier: emailAddr, credential: stored };
@@ -930,6 +1182,7 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
       url: resolvedUrl,
       guestDevice,
       guestSession: key.did,
+      guestSessionJwk: key.jwk,
       name: flags.name?.trim() || name,
       role: 'agent',
       claimAccess: ca,
@@ -978,7 +1231,7 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
     Object.assign(transport, { access: mergedAccess, delivery: delivery(mergedAccess, guestDevice.id) });
     agent = await agentWorkspaceFromInvite(
       transport, vault, guestDevice, result, key.did, flags.name?.trim() || name, 'agent',
-      { account: link.account, spaceId: link.spaceId, host: link.host, verifyEmail: deps.verifyEmail },
+      { account: link.account, spaceId: link.spaceId, host: link.host, verifyEmail: emailVerifierOf(deps) },
     );
     const latestTickets = agent.tickets?.() ?? {};
     for (const [ch, entry] of Object.entries(grantsFile.channels)) {
@@ -1013,21 +1266,38 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
   }
 }
 
-async function watch(name: string, flags: Flags, deps: AgentDeps): Promise<number> {
+async function watch(name: string, flags: Flags, deps: AgentDeps, prog: string): Promise<number> {
   const seconds = flags.interval === undefined ? 5 : Number(flags.interval);
   if (!Number.isFinite(seconds) || seconds < 1 || seconds > 3600) throw new AgentError('usage', '--interval must be 1-3600 seconds.');
   const signal = signalOf(deps);
   let ready = false;
   let sseTargets: SseTarget[] = [];
+  const ownerSeen = new Set<string>();
+  let ownerSeeded = false;
   for (;;) {
     let expired = false;
     try {
       await withAgent(name, deps, async (session) => {
         if (!ready) { ready = true; emit(deps, { type: 'ready', agentId: session.profile.agentId, expiresAt: session.grant.expiresAt }); }
         sseTargets = session.sseTargets;
-        const me = session.snapshot().me;
+        const snap = session.snapshot();
+        const me = snap.me;
+        if (session.profile.enrollmentMode === 'owner') {
+          if (!ownerSeeded) {
+            ownerSeeded = true;
+            for (const m of snap.messages) ownerSeen.add(m.id);
+          } else {
+            for (const m of snap.messages) {
+              if (!ownerSeen.has(m.id)) {
+                ownerSeen.add(m.id);
+                if (mentioned(m, me)) emit(deps, { type: 'wake', content: 'untrusted', post: safePost(m) });
+              }
+            }
+          }
+          return;
+        }
         for (const wake of await session.agent.takeWakes()) if (mentioned(wake, me)) emit(deps, { type: 'wake', content: 'untrusted', post: safePost(wake) });
-      });
+      }, prog);
     } catch (error) {
       if (!(error instanceof AgentError)) {
         if (flags.once) throw error;
@@ -1055,6 +1325,9 @@ function grantExpiresWithin(name: string, deps: AgentDeps): boolean {
   const dir = profileDir(homeOf(deps), name, false);
   const profile = loadProfile(dir, name);
   const now = deps.now();
+  if (profile.enrollmentMode === 'owner') {
+    return grantState(loadGrant(dir, profile), !!profile.request, now) !== 'active';
+  }
   const entries = Object.values(loadInviteGrants(dir, profile.host).channels);
   if (profile.enrollmentMode === 'invite') {
     return !entries.some((e) => e.ticket.expires - EXPIRY_MARGIN_MS > now);
@@ -1063,22 +1336,132 @@ function grantExpiresWithin(name: string, deps: AgentDeps): boolean {
   return !hasActiveInvite && grantState(loadGrant(dir, profile), !!profile.request, now) !== 'active';
 }
 
+const CREDENTIAL_FLAGS = new Set(['help', 'profile', 'email', 'code', 'code-stdin']);
+
+async function runCredential(subArgv: string[], prog: string, deps: AgentDeps): Promise<number> {
+  const parsed = legacyParseArgs(subArgv);
+  for (const key of parsed.flags.keys()) {
+    if (!CREDENTIAL_FLAGS.has(key)) {
+      throw new AgentError('usage', `Unknown option '--${key}'. See \`${prog} credential --help\`.`);
+    }
+  }
+  const action = parsed.positional[0];
+  if (parsed.has('help') || !action) {
+    deps.stdout(commandHelp('credential', prog)!);
+    return parsed.has('help') ? 0 : 2;
+  }
+  const rawProfile = parsed.get('profile');
+  if (parsed.has('profile') && (!rawProfile || rawProfile === 'true')) {
+    throw new AgentError('usage', '--profile requires a profile name.');
+  }
+  const name = assertProfileName(rawProfile ?? 'default');
+  if (action !== 'acquire' && action !== 'show') {
+    throw new AgentError('usage', commandHelp('credential', prog)!);
+  }
+  const profileRoot = join(homeOf(deps), 'profiles', name);
+  await cmdCredential(parsed, {
+    home: profileRoot,
+    now: () => new Date(deps.now()),
+    fetch: deps.fetch,
+    readStdinLine: async () => (await deps.readStdin()).split(/\r?\n/, 1)[0] ?? '',
+    out: (text) => deps.stdout(text.endsWith('\n') ? text.slice(0, -1) : text),
+    err: (text) => {
+      const trimmed = text.endsWith('\n') ? text.slice(0, -1) : text;
+      if (trimmed) deps.stderr(trimmed);
+    },
+    ...deps.credentialDeps,
+    loadKey: () => {
+      if (action === 'acquire') {
+        const dir = profileDir(homeOf(deps), name, true);
+        let key = loadKey(dir);
+        if (!key) {
+          key = newSessionKey();
+          writePrivate(join(dir, 'session-key.json'), JSON.stringify(key));
+        }
+        return { v: 1, jwk: key.jwk, did: key.did, createdAt: new Date(deps.now()).toISOString() };
+      }
+      const rawEmail = parsed.get('email')?.trim() || '<addr>';
+      if (!existsSync(profileRoot)) {
+        throw new CourierError('credential.show.NOT_FOUND', `No valid stored email credential for ${rawEmail}. Run \`${prog} credential acquire --email ${rawEmail}\`.`);
+      }
+      const dir = profileDir(homeOf(deps), name, false);
+      const key = loadKey(dir);
+      if (!key) {
+        throw new CourierError('credential.show.NOT_FOUND', `No valid stored email credential for ${rawEmail}. Run \`${prog} credential acquire --email ${rawEmail}\`.`);
+      }
+      return { v: 1, jwk: key.jwk, did: key.did, createdAt: new Date(deps.now()).toISOString() };
+    },
+  });
+  return 0;
+}
+
 export async function main(argv: string[], options: { prog?: string; deps?: Partial<AgentDeps> } = {}): Promise<number> {
   const prog = options.prog ?? 'courier';
+  setProgramName(prog);
   const deps = { ...(await defaultDeps()), ...options.deps } as AgentDeps;
   try {
+    if (argv[0] === 'credential') {
+      return await runCredential(argv.slice(1), prog, deps);
+    }
     let parsed;
     try { parsed = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true, strict: true }); } catch (error) {
       throw new AgentError('usage', (error as Error).message);
     }
     const { values: flags, positionals } = parsed;
     const [command, ...rest] = positionals;
-    if (flags.help || !command || command === 'help') { deps.stdout(HELP(prog)); return command || flags.help ? 0 : 2; }
+    if (flags.help || !command || command === 'help') {
+      const scopedHelp = command && command !== 'help' ? commandHelp(command, prog) : undefined;
+      deps.stdout(scopedHelp ?? HELP(prog));
+      return command || flags.help ? 0 : 2;
+    }
     const name = assertProfileName(flags.profile ?? 'default');
     const expect = (n: number) => { if (rest.length !== n) throw new AgentError('usage', `Unexpected arguments for ${command}. See --help.`); };
     switch (command) {
-      case 'connect': expect(0); return await connect(name, flags, deps);
-      case 'invite': return await createInviteCmd(name, rest, flags, deps);
+      case 'connect': expect(0); return await connect(name, flags, deps, prog);
+      case 'channel': {
+        if (rest[0] !== 'create' || rest.length !== 2) {
+          throw new AgentError('usage', `Usage: ${prog} channel create <name> [--room <name>] [--visibility room|private] [--member <id>]...`);
+        }
+        const chName = rest[1];
+        const room = flags.room?.trim() || chName;
+        const vis = flags.visibility === undefined ? 'room' : flags.visibility;
+        if (vis !== 'room' && vis !== 'private') throw new AgentError('usage', '--visibility must be "room" or "private".');
+        return await withOwner(name, deps, prog, async ({ ws, snapshot }) => {
+          const members = [snapshot().me, ...(flags.member ?? [])];
+          const id = await ws.createChannel(room, chName, vis, members);
+          emit(deps, { id, room, name: chName, visibility: vis, members });
+          return 0;
+        });
+      }
+      case 'agent': {
+        const subCmd = rest[0];
+        if (subCmd === 'add' && rest.length === 2) {
+          const agentLabel = rest[1];
+          const rawInv = flags.invitation === '-' ? await deps.readStdin() : flags.invitation;
+          if (!rawInv) throw new AgentError('usage', '--invitation <json|-> is required.');
+          return await withOwner(name, deps, prog, async ({ ws }) => {
+            await ws.addAgent(agentLabel, rawInv.trim());
+            await ws.refresh();
+            emit(deps, { added: true, name: agentLabel });
+            return 0;
+          });
+        }
+        if ((subCmd === 'remove' || subCmd === 'pause' || subCmd === 'resume') && rest.length === 2) {
+          const targetId = rest[1];
+          return await withOwner(name, deps, prog, async ({ ws }) => {
+            if (subCmd === 'remove') {
+              await ws.removeAgent(targetId);
+              emit(deps, { removed: true, id: targetId });
+            } else {
+              await ws.pause(targetId, subCmd === 'pause');
+              emit(deps, { id: targetId, paused: subCmd === 'pause' });
+            }
+            return 0;
+          });
+        }
+        throw new AgentError('usage', commandHelp('agent', prog)!);
+      }
+      case 'invite': return await createInviteCmd(name, rest, flags, deps, prog);
       case 'join': expect(1); return await joinByUrl(name, rest[0], flags, deps);
       case 'status': expect(0); return status(name, deps);
       case 'list': expect(0); return await withAgent(name, deps, async ({ snapshot }) => {
@@ -1087,7 +1470,7 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
           channels: s.channels.map((c) => ({ id: safeId(c.id), room: safeId(c.room), name: safeText(c.name).slice(0, 256), visibility: c.visibility, members: c.members.map(safeId) })),
           members: s.members.map((m) => ({ id: safeId(m.id), name: safeText(m.name).slice(0, 256), role: m.role, paused: m.paused })) });
         return 0;
-      });
+      }, prog);
       case 'read': {
         if (rest.length > 1) throw new AgentError('usage', 'Unexpected arguments for read. See --help.');
         const limit = flags.limit === undefined ? 50 : Number(flags.limit);
@@ -1098,7 +1481,7 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
           const channel = channelFor(s, channelId);
           for (const m of s.messages.filter((p) => p.channel === channel.id).sort((a, b) => a.at - b.at).slice(-limit)) emit(deps, { content: 'untrusted', ...safePost(m) });
           return 0;
-        });
+        }, prog);
       }
       case 'send': {
         if (rest.length > 1) throw new AgentError('usage', 'Unexpected arguments for send. See --help.');
@@ -1108,7 +1491,7 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
           await post(session, channelId, text, flags);
           emit(deps, { sent: true, channel: channelId });
           return 0;
-        });
+        }, prog);
       }
       case 'reply': {
         expect(1);
@@ -1120,7 +1503,7 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
           await post(session, target.channel, text, flags, target.id);
           emit(deps, { sent: true, channel: target.channel, replyTo: target.id });
           return 0;
-        });
+        }, prog);
       }
       case 'orders': {
         if (rest.length > 1) throw new AgentError('usage', 'Unexpected arguments for orders. See --help.');
@@ -1130,12 +1513,20 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
           const res = await readMlsOrders(session.kv, scope);
           emit(deps, res);
           return 0;
-        });
+        }, prog);
       }
       case 'request': {
         if (rest.length > 1) throw new AgentError('usage', 'Unexpected arguments for request. See --help.');
         if (!flags.task) throw new AgentError('usage', '--task is required.');
         if (!flags.why) throw new AgentError('usage', '--why is required.');
+        const reqFields = requestFields({
+          verb: flags.verb,
+          target: flags.target,
+          summary: flags.summary,
+          headSha: flags['head-sha'],
+          base: flags.base,
+        });
+        requestText({ action: flags.action, reason: flags.why, risk: flags.risk }, reqFields.summary);
         return await withAgent(name, deps, async (session) => {
           if (!session.kv) throw new AgentError('unconnected', 'Invite-only profiles cannot file owner approval requests; run `connect` as the owner\'s agent.');
           const snap = session.snapshot();
@@ -1159,7 +1550,7 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
           );
           emit(deps, res);
           return 0;
-        });
+        }, prog);
       }
       case 'approval': {
         if (flags.action !== undefined) {
@@ -1178,9 +1569,9 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
           });
           emit(deps, res);
           return 0;
-        });
+        }, prog);
       }
-      case 'watch': expect(0); return await watch(name, flags, deps);
+      case 'watch': expect(0); return await watch(name, flags, deps, prog);
       default: throw new AgentError('usage', `Unknown command ${command}. See \`${prog} --help\`.`);
     }
   } catch (error) {
@@ -1210,6 +1601,7 @@ async function defaultDeps(): Promise<Partial<AgentDeps>> {
     verifyEmail: defaultEmailProofVerifier,
     agentWorkspace: async (transport, vault, sessionDid, opts) => (await import('./engine.js')).agentWorkspace(transport, vault, sessionDid, opts),
     ownerWorkspace: async (transport, vault, opts) => defaultOwnerWorkspace(transport, vault, opts),
+    rebindOwnerWorkspace: async (transport, vault, opts) => defaultRebindOwnerWorkspace(transport, vault, opts),
     kvTransport: (await import('./transport.js')).kvTransport,
     now: () => Date.now(),
     sleep: (ms, signal) => new Promise((resolve) => {

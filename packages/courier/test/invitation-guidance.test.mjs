@@ -6,28 +6,31 @@ import { fileURLToPath } from 'node:url';
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const run = (...args) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
 
-test('invite and join help explain their part of the private link handoff', () => {
-  for (const [args, instruction] of [
-    [['invite'], /invite serve <invitationId>/],
-    [['invite', 'serve'], /same invitation/],
-    [['join'], /full URL, including its fragment/],
-    [['pair'], /Advanced.*manual pairing/i],
+test('invite and join help explain the unified MLS channel invitation handoff', () => {
+  for (const [args, instruction, forbidden] of [
+    [['invite'], /connect --owner/, /invite serve|--session|--mode\b/],
+    [['join'], /credential acquire/, /invite complete|--timeout 60s/],
+    [['credential'], /credential acquire --email/, /init\b/],
   ]) {
     const { status, stdout, stderr } = run(...args, '--help');
     assert.equal(status, 0, stderr);
     assert.match(stdout, instruction);
-    assert.doesNotMatch(stdout, /\bwatch\b|--mode[^\n]*\bemail\b/);
+    assert.doesNotMatch(stdout, forbidden);
   }
 });
 
-test('a broken private link keeps its error code and asks for the full URL, never manual pairing', () => {
-  const broken = 'https://courier.tinycloud.xyz/join#not-an-invite';
-  for (const args of [['join', broken], ['start', '--link', broken]]) {
-    const { status, stdout, stderr } = run(...args, '--consent');
-    assert.equal(status, 1, stderr);
-    assert.equal(stdout, '');
-    assert.match(stderr, /\[path_grammar\]/);
-    assert.match(stderr, /ask the sender for the exact full invitation URL/i);
-    assert.doesNotMatch(stderr, /not-an-invite|pair start|pair accept/);
-  }
+test('a broken private link fails closed cleanly and never emits secrets or manual pairing hints', () => {
+  const broken = 'https://courier.tinycloud.xyz/c/invalid#not-an-invite';
+  const rJoin = run('join', broken, '--consent');
+  assert.equal(rJoin.status, 1, rJoin.stderr);
+  assert.equal(rJoin.stdout, '');
+  assert.match(rJoin.stderr, /error\[failed\]|Malformed|Invalid invite/);
+  assert.doesNotMatch(rJoin.stderr, /not-an-invite|pair start|pair accept/);
+
+  const brokenLegacyStart = 'https://courier.tinycloud.xyz/join#not-an-invite';
+  const rStart = run('start', '--link', brokenLegacyStart, '--consent');
+  assert.equal(rStart.status, 1, rStart.stderr);
+  assert.equal(rStart.stdout, '');
+  assert.match(rStart.stderr, /\[path_grammar\]/);
+  assert.doesNotMatch(rStart.stderr, /not-an-invite|pair start|pair accept/);
 });

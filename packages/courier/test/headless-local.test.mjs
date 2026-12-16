@@ -18,7 +18,7 @@ import { courierRegistryFixtureEnv, installCourierRegistryFixture } from './supp
 
 const exec = promisify(execFile);
 const bin = process.env.TC_COURIER_HEADLESS_NODE_BIN;
-const cli = new URL('../dist/cli.js', import.meta.url).pathname;
+const cli = new URL('./support/legacy-cli.mjs', import.meta.url).pathname;
 const full = { prefix: '' };
 
 /** Fresh reads and durable checkpoints, including after a rejected operation. */

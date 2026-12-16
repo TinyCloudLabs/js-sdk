@@ -106,8 +106,17 @@ export function createA2AHttpHandler(
         res.end();
         return;
       }
-      const result = await binding.rpc(method, params);
-      sendJson(res, 200, { jsonrpc: '2.0', id: rpcId, result });
+      const ac = new AbortController();
+      const onClose = () => {
+        if (!res.writableEnded) ac.abort();
+      };
+      res.on('close', onClose);
+      try {
+        const result = await binding.rpc(method, params, ac.signal);
+        sendJson(res, 200, { jsonrpc: '2.0', id: rpcId, result });
+      } finally {
+        res.off('close', onClose);
+      }
     } catch (err) {
       if (res.headersSent) {
         res.end();
