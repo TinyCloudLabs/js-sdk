@@ -79,6 +79,8 @@ export interface OperationRuntime {
  * carry exception text, node responses, URLs or other stored transport data.
  * `unbound`: the record has no valid request binding where one is required;
  * `outside_request`: its signed authority exceeds its binding;
+ * `unrouted`: the owner's verified storage settings (registry record) name no
+ * storage server for what it covers;
  * `activation_unavailable`: the node could not be reached, timed out, was
  * rate limited or failed (transport, 408, 429, 5xx) while activating it;
  * `activation_unauthenticated`: the node answered 401 while activating it.
@@ -87,6 +89,7 @@ export const STORED_GRANT_SKIP_REASONS = [
   "malformed",
   "unbound",
   "outside_request",
+  "unrouted",
   "host_mismatch",
   "expired",
   "cid_mismatch",
