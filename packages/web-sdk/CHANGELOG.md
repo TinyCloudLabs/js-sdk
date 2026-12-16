@@ -1,5 +1,16 @@
 # @tinycloudlabs/web-sdk
 
+## 3.30.1
+
+### Patch Changes
+
+- b4dbe07: Restore signed permissions for individual encryption keys after a page reload. The browser now verifies these grants with the same grant verifier as the Node SDK. Sign-in still requires a valid session for the requested space.
+
+  Details: TC-3823
+
+- Updated dependencies [b4dbe07]
+  - @tinycloud/web-sdk-wasm@2.0.1
+
 ## 3.30.0
 
 ### Minor Changes

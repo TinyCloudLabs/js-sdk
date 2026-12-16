@@ -320,7 +320,7 @@
         "@tinycloud/sdk-services": "3.28.1",
       },
       "devDependencies": {
-        "@tinycloud/web-sdk-wasm": "2.0.0",
+        "@tinycloud/web-sdk-wasm": "2.0.1",
         "@types/node": "^20",
         "fake-indexeddb": "^6.2.5",
         "tsup": "^8.0.0",
@@ -375,7 +375,7 @@
     },
     "packages/sdk-rs/packages/web": {
       "name": "@tinycloud/web-sdk-wasm",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "devDependencies": {
         "@rollup/plugin-wasm": "^6.2.2",
         "@tinycloud/sdk-rs": "1.0.0",
@@ -464,7 +464,7 @@
     },
     "packages/web-sdk": {
       "name": "@tinycloud/web-sdk",
-      "version": "3.30.0",
+      "version": "3.30.1",
       "dependencies": {
         "@multiformats/multiaddr": "^13.0.1",
         "@multiformats/multiaddr-to-uri": "^12.0.0",
@@ -474,7 +474,7 @@
         "@tinycloud/sdk-core": "3.30.0",
         "@tinycloud/share-envelope": "1.7.0",
         "@tinycloud/share-sdk": "1.8.0",
-        "@tinycloud/web-sdk-wasm": "2.0.0",
+        "@tinycloud/web-sdk-wasm": "2.0.1",
         "axios": "^1.7.9",
         "viem": "^2.45.0",
         "zod": "^3.22.0",
