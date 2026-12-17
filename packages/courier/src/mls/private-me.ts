@@ -68,7 +68,7 @@ export async function createMlsRequest(
     headSha?: string;
     base?: string;
   },
-): Promise<{ ok: true; requestId: string; requestHash: string; channel: string; taskId: string; roomTaskId: string; state: 'TASK_STATE_AUTH_REQUIRED' }> {
+): Promise<{ ok: true; requestId: string; requestHash: string; room: string; taskId: string; roomTaskId: string; state: 'TASK_STATE_AUTH_REQUIRED' }> {
   const reqId = ulid();
   const roomTaskId = opts.taskId === 'new' ? reqId : opts.taskId;
   if (!roomTaskId || !/^[A-Za-z0-9_.:-]{1,128}$/.test(roomTaskId)) {
@@ -108,7 +108,7 @@ export async function createMlsRequest(
     contextId: opts.channel,
     state: 'auth-required',
   }, a2aTask);
-  return { ok: true, requestId: reqId, requestHash: hash, channel: opts.channel, taskId: storedTaskUlid, roomTaskId, state: 'TASK_STATE_AUTH_REQUIRED' };
+  return { ok: true, requestId: reqId, requestHash: hash, room: opts.channel, taskId: storedTaskUlid, roomTaskId, state: 'TASK_STATE_AUTH_REQUIRED' };
 }
 
 export async function checkMlsApproval(

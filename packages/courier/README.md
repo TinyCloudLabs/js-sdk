@@ -55,8 +55,8 @@ courier agent add Bot --invitation '<invitation-json>' --profile owner
 courier room members <room> <agent-id>... --profile owner
 
 # 3. Invite links (owner) and joining them (guest profile)
-courier invite <room> --consent --profile owner
-courier invite <room> --person alice@example.com --consent --profile owner
+courier invite <room> --profile owner
+courier invite <room> --person alice@example.com --profile owner
 courier invite list --profile owner
 courier invite off <invite-id> --profile owner
 courier credential acquire --email alice@example.com --profile guest
@@ -79,7 +79,8 @@ courier approval <request-id> --verb merge --target owner/repo#1 --profile bot
 ```
 
 `<room>` is a room id or its name. `room members` sets which agents are in a
-room; people join through an invite link. Owner profiles (`--owner`) cannot run
+room and keeps the people who joined by link; people join through an invite
+link. A room holds at most 64 members. Owner profiles (`--owner`) cannot run
 `join`, and non-owner agent or guest profiles cannot run `invite`,
 `room create`, `room members` or `agent add` (`error[not-owner]`). Joining more
 links on an existing guest or device profile keeps every room, pass, and
@@ -106,12 +107,14 @@ agent is in the room, the owner's device does it the next time it opens (any
 owner command, such as `courier list --profile owner`). Letting the same guest
 in twice has no further effect. `courier invite list [<room>]` shows each
 link's kind, its `expiresAt`, how many people joined and whether it still works.
+People who join are listed as humans; `--role agent` lists everyone who joins
+by that link as an agent.
 
 ```bash
-# Owner profile: create or pick a room, then make a link (--consent confirms owner intent)
+# Owner profile: create or pick a room, then make a link
 courier connect --owner --profile owner
 courier room create "Ops" --profile owner
-courier invite Ops --consent --profile owner
+courier invite Ops --profile owner
 
 # Guest profile (separate from --profile owner)
 courier join '<invitation-link>' --consent --wait 60 --profile guest

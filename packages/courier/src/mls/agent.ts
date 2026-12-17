@@ -125,6 +125,7 @@ Options:
   --room <room>           Room ID or name (read, send, reply, request, orders)
   --invitation <json|->   Self-signed agent invitation payload (agent add; use - for stdin)
   --person <id>           Make a single-use link for one verified email or did:pkh:eip155 wallet (invite)
+  --role <human|agent>    How people who join by the link are listed (invite; default human)
   --base-url <origin>     Override invite URL origin (invite)
   --credential-file <p>   Verified email credential JSON file when joining an email-restricted invite (join)
   --wallet-proof-file <p> Signed EIP-191 wallet proof JSON file when joining a wallet-restricted invite (join)
@@ -160,13 +161,13 @@ function commandHelp(command: string, prog: string): string | undefined {
     case 'connect':
       return `Usage: ${prog} connect [--owner [--rebind]] [--profile <name>] [--host <origin>] [--openkey-host <origin>] [--expiry <dur>] [--grant <code|->]\n\nWithout --owner, enrolls a connected agent device under an owner OpenKey grant.\nWith --owner, enrolls an owner CLI profile that can create rooms, add agents, and issue invite links.\n`;
     case 'invite':
-      return `Usage: ${prog} invite <room> [--person <email|did:pkh:eip155:...>] [--base-url <origin>] [--profile <name>]\n       ${prog} invite list [<room>] [--profile <name>]\n       ${prog} invite off <invite-id> [--profile <name>]\n\nCreates an invite link (https://courier.tinycloud.xyz/c/<id>#...) to a room from an owner profile.\nWithout --person, anyone with the link can join until you turn it off; each person who joins gets their own pass.\nWith --person, the link works once, for the named email address or wallet only.\nEvery link stops working at the expiresAt date it prints. A room agent lets guests in automatically; otherwise your device does when it next opens.\nRequires an owner profile connected via \`${prog} connect --owner --profile <name>\`.\n`;
+      return `Usage: ${prog} invite <room> [--person <email|did:pkh:eip155:...>] [--role <human|agent>] [--base-url <origin>] [--profile <name>]\n       ${prog} invite list [<room>] [--profile <name>]\n       ${prog} invite off <invite-id> [--profile <name>]\n\nCreates an invite link (https://courier.tinycloud.xyz/c/<id>#...) to a room from an owner profile.\nWithout --person, anyone with the link can join until you turn it off; each person who joins gets their own pass.\nWith --person, the link works once, for the named email address or wallet only.\nWith --role agent, everyone who joins by the link is listed as an agent; the default is human.\nEvery link stops working at the expiresAt date it prints. A room agent lets guests in automatically; otherwise your device does when it next opens.\nRequires an owner profile connected via \`${prog} connect --owner --profile <name>\`.\n`;
     case 'join':
       return `Usage: ${prog} join <invite-url> --consent [--profile <name>] [--name <label>] [--wait 15] [--credential-file <p>] [--wallet-proof-file <p>]\n\nJoins an end-to-end encrypted room from an invite link. Stored email credentials from \`${prog} credential acquire\` are attached automatically.\n`;
     case 'credential':
       return `Usage: ${prog} credential acquire --email <addr> [--code-stdin] [--profile <name>]\n       ${prog} credential show --email <addr> [--profile <name>]\n`;
     case 'room':
-      return `Usage: ${prog} room create <name> [--profile <name>]\n       ${prog} room list [--profile <name>]\n       ${prog} room members <room> [<agent-id>...] [--profile <name>]\n\nA new room holds you and your active agents. \`room members\` sets the room's agents; people join with \`${prog} invite <room>\`.\n`;
+      return `Usage: ${prog} room create <name> [--profile <name>]\n       ${prog} room list [--profile <name>]\n       ${prog} room members <room> [<agent-id>...] [--profile <name>]\n\nA new room holds you and your active agents. \`room members\` sets the room's agents and keeps the people who joined by link; people join with \`${prog} invite <room>\`. A room holds at most 64 members.\n`;
     case 'agent':
       return `Usage: ${prog} agent add <name> --invitation <json|-> [--profile <name>]\n       ${prog} agent remove <id> [--profile <name>]\n       ${prog} agent pause <id> [--profile <name>]\n       ${prog} agent resume <id> [--profile <name>]\n`;
     case 'watch':
@@ -196,7 +197,7 @@ const OPTIONS = {
   mention: { type: 'string', multiple: true }, 'task-id': { type: 'string' }, 'task-state': { type: 'string' }, 'context-id': { type: 'string' },
   limit: { type: 'string' }, interval: { type: 'string' }, once: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   json: { type: 'boolean' }, 'credential-file': { type: 'string' }, 'wallet-proof-file': { type: 'string' },
-  person: { type: 'string' }, 'base-url': { type: 'string' },
+  person: { type: 'string' }, 'base-url': { type: 'string' }, role: { type: 'string' },
   task: { type: 'string' }, why: { type: 'string' }, verb: { type: 'string' }, target: { type: 'string' },
   summary: { type: 'string' }, risk: { type: 'string' }, action: { type: 'string' },
   'head-sha': { type: 'string' }, base: { type: 'string' }, peek: { type: 'boolean' }, peer: { type: 'string' },
@@ -1131,7 +1132,7 @@ function readJsonInputFile(path: string, code: string, label: string): Record<st
 async function inviteCmd(name: string, rest: string[], flags: Flags, deps: AgentDeps, prog: string): Promise<number> {
   const usage = () => new AgentError('usage', commandHelp('invite', prog)!);
   if (rest[0] === 'list') {
-    if (rest.length > 2 || flags.person !== undefined) throw usage();
+    if (rest.length > 2 || flags.person !== undefined || flags.role !== undefined) throw usage();
     return withOwner(name, deps, prog, async ({ ws, snapshot }) => {
       const room = rest[1] === undefined ? undefined : roomId(snapshot(), rest[1]);
       for (const inv of ws.listInvites(room)) emit(deps, { ...inv, room: safeId(inv.room) });
@@ -1139,7 +1140,7 @@ async function inviteCmd(name: string, rest: string[], flags: Flags, deps: Agent
     });
   }
   if (rest[0] === 'off') {
-    if (rest.length !== 2 || flags.person !== undefined) throw usage();
+    if (rest.length !== 2 || flags.person !== undefined || flags.role !== undefined) throw usage();
     return withOwner(name, deps, prog, async ({ ws }) => {
       await ws.revokeInvite(rest[1]);
       emit(deps, { inviteId: rest[1], active: false });
@@ -1147,6 +1148,7 @@ async function inviteCmd(name: string, rest: string[], flags: Flags, deps: Agent
     });
   }
   if (rest.length > 1) throw usage();
+  if (flags.role !== undefined && flags.role !== 'human' && flags.role !== 'agent') throw new AgentError('usage', '--role must be human or agent.');
   if (flags.person !== undefined) {
     try { parseVerifiedRecipient(flags.person); } catch (error) {
       throw new AgentError('usage', (error as Error).message);
@@ -1159,6 +1161,7 @@ async function inviteCmd(name: string, rest: string[], flags: Flags, deps: Agent
     const created = await ws.createInvite(room, {
       ...(flags.person !== undefined ? { mode: 'person' as const, recipient: flags.person } : { mode: 'anyone' as const }),
       ...(flags['base-url'] !== undefined ? { baseUrl: flags['base-url'] } : {}),
+      ...(flags.role !== undefined ? { role: flags.role as 'human' | 'agent' } : {}),
     });
     emit(deps, {
       inviteId: created.inviteId,
@@ -1663,7 +1666,7 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
         if (sub === 'members' && rest.length >= 2) {
           return await withOwner(name, deps, prog, async ({ ws, snapshot }) => {
             const id = roomId(snapshot(), rest[1]);
-            await ws.setMembers(id, rest.slice(2));
+            await ws.setAgents(id, rest.slice(2));
             const room = snapshot().rooms.find((c) => c.id === id)!;
             emit(deps, roomView(room));
             return 0;

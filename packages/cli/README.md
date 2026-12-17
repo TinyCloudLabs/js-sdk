@@ -54,8 +54,8 @@ after `courier`:
 # Owner profile: connect, create a room, make an invite link (anyone, or one person)
 tinycloud courier connect --owner --profile owner
 tinycloud courier room create Ops --profile owner
-tinycloud courier invite Ops --consent --profile owner
-tinycloud courier invite Ops --person alice@example.com --consent --profile owner
+tinycloud courier invite Ops --profile owner
+tinycloud courier invite Ops --person alice@example.com --profile owner
 tinycloud courier invite list --profile owner
 tinycloud courier invite off <invite-id> --profile owner
 
