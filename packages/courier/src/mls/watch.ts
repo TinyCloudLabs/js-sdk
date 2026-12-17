@@ -9,7 +9,7 @@
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import type { Post, Snapshot } from './contract.js';
 import type { AgentDeps } from './agent.js';
 import { AgentError, lockProfile, profileDir, readPrivate, writePrivate } from './agent-vault.js';
@@ -150,7 +150,8 @@ Reacting:
 Webhook:
   --webhook <url>         POST every event as JSON (HTTPS; http only for localhost). Retried with backoff.
   --webhook-secret-file <path>
-                          Shared secret for the HMAC signature (or COURIER_WEBHOOK_SECRET; "whsec_<base64>" or text, 16+ bytes)
+                          Shared secret for the HMAC signature (or COURIER_WEBHOOK_SECRET; "whsec_<base64>" or text, 16+ bytes).
+                          The file must be private to you (chmod 600); otherwise watch refuses it.
   Headers (Standard Webhooks):
     webhook-id            Unique per event; the same on every retry of that event
     webhook-timestamp     Unix seconds of this attempt
@@ -408,6 +409,21 @@ function fileSessions(dir: string): SessionStore {
 
 // ---------- webhook target ----------
 
+/**
+ * The --webhook-secret-file contents. Like the profile's own private files, it must be a regular file only its owner
+ * can read or write (mode 600 or stricter); anything else is refused before the secret is used.
+ */
+export function readSecretFile(file: string, platform: string = process.platform): string {
+  let stat;
+  try { stat = statSync(file); } catch { throw new AgentError('usage', `--webhook-secret-file ${file} could not be read.`); }
+  if (!stat.isFile()) throw new AgentError('usage', `--webhook-secret-file ${file} is not a regular file.`);
+  if (platform !== 'win32' && (stat.mode & 0o077) !== 0) {
+    throw new AgentError('usage', `--webhook-secret-file ${file} can be read or changed by other users (mode ${(stat.mode & 0o777).toString(8)}). ` +
+      `Make it private to you with \`chmod 600 ${file}\`, then run this again.`);
+  }
+  try { return readFileSync(file, 'utf8').trim(); } catch { throw new AgentError('usage', `--webhook-secret-file ${file} could not be read.`); }
+}
+
 function webhookTarget(args: ParsedArgs, deps: AgentDeps, dir: string, profile: WatchProfile): WebhookTarget | undefined {
   const raw = args.get('webhook');
   if (raw === undefined) {
@@ -418,7 +434,7 @@ function webhookTarget(args: ParsedArgs, deps: AgentDeps, dir: string, profile: 
   let secretText: string | undefined;
   const file = args.get('webhook-secret-file');
   if (file !== undefined) {
-    try { secretText = readFileSync(file, 'utf8').trim(); } catch { throw new AgentError('usage', `--webhook-secret-file ${file} could not be read.`); }
+    secretText = readSecretFile(file);
   } else if (deps.env.COURIER_WEBHOOK_SECRET) {
     secretText = deps.env.COURIER_WEBHOOK_SECRET.trim();
   }
@@ -443,6 +459,8 @@ async function installService(args: ParsedArgs, config: WakeConfig, ctx: {
   if (args.has('webhook') && !args.has('webhook-secret-file') && deps.env.COURIER_WEBHOOK_SECRET) {
     throw new AgentError('usage', 'A service does not see COURIER_WEBHOOK_SECRET from this shell; pass --webhook-secret-file <path> instead.');
   }
+  const secretFile = args.get('webhook-secret-file');
+  if (secretFile !== undefined) parseWebhookSecret(readSecretFile(secretFile)); // the service reads it at every start
   const service = usageOnly(() => serviceName(args.get('name')));
   const env: Record<string, string> = { COURIER_MLS_HOME: ctx.mlsHome, PATH: deps.env.PATH ?? '/usr/bin:/bin' };
   const spec: ServiceSpec = {

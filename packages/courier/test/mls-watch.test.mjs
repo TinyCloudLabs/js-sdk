@@ -2,7 +2,7 @@
 // Runs against the compiled package in dist (npm run build).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -204,6 +204,29 @@ test('watch --webhook refuses a plain-http remote receiver and a profile without
   assert.equal(r.code, 2); assert.match(r.err[0], /connected profile/);
   r = await h.run(['watch', '--once', '--bogus']);
   assert.equal(r.code, 2); assert.match(r.err[0], /Unknown option '--bogus'/);
+});
+
+test('watch --webhook-secret-file must be private to its owner', async (t) => {
+  const h = harness(); t.after(h.cleanup);
+  await h.connected();
+  h.useDeviceVault();
+  const secretFile = join(h.home, 'hook-secret');
+  writeFileSync(secretFile, `${SECRET}\n`, { mode: 0o600 });
+  chmodSync(secretFile, 0o640);
+  const fetch = async () => new Response(null, { status: 200 });
+  for (const argv of [
+    ['watch', '--once', '--webhook', 'https://hooks.test/c', '--webhook-secret-file', secretFile],
+    ['watch', '--install-systemd', '--dry-run', '--webhook', 'https://hooks.test/c', '--webhook-secret-file', secretFile],
+  ]) {
+    const r = await h.run(argv, { fetch, watch: { homedir: '/home/u', invocation: [process.execPath, '/opt/courier/cli.js', 'watch'] } });
+    assert.equal(r.code, 2, argv.join(' '));
+    assert.match(r.err[0], /can be read or changed by other users \(mode 640\)/);
+    assert.match(r.err[0], /chmod 600/);
+    assert.ok(r.err.every((l) => !l.includes('whsec_')));
+  }
+  chmodSync(secretFile, 0o600);
+  const r = await h.run(['watch', '--once', '--webhook', 'https://hooks.test/c', '--webhook-secret-file', secretFile], { fetch, now: () => Date.now() });
+  assert.equal(r.code, 0, r.err.join('\n'));
 });
 
 // ---------- --all vs mentions ----------
