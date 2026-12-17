@@ -1,5 +1,13 @@
 # @tinycloud/replica
 
+## 0.5.0
+
+### Minor Changes
+
+- 6a531d0: Add the `@tinycloud/replica/kv-storage/native` storage-backend seam and `nativeReplicaStorage()` adapter implementing `ReplicaGatedStorage` over native platform storage backends.
+
+  Details: TC-2861, TC-2862
+
 ## 0.4.23
 
 ### Patch Changes
