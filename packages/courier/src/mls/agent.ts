@@ -949,7 +949,7 @@ async function withAgent<T>(name: string, deps: AgentDeps, run: (session: Sessio
     const state = grantState(grant, !!profile.request, deps.now());
     if (state !== 'active' || !grant) {
       throw new AgentError(state === 'expired' ? 'grant-expired' : state,
-        state === 'expired' ? `The channels grant expired; run \`connect --profile ${name}\` for a new owner approval.` : `Profile ${name} has no owner grant; run \`connect --profile ${name}\`.`);
+        state === 'expired' ? `The Courier grant expired; run \`connect --profile ${name}\` for a new owner approval.` : `Profile ${name} has no owner grant; run \`connect --profile ${name}\`.`);
     }
     const { node, installed } = await openSession(grant, key, profile.agentId, profile.host, deps.nodeFactory, deps.now());
     // The account is the node-verified owner and the session is this profile's key; neither may be swapped.

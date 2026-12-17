@@ -337,7 +337,7 @@ async function verifyAndOpenSession(
 ): Promise<{ node: NodeLike; installed: InstalledGrant }> {
   const expiresAt = siweExpiry(grant.siwe);
   if (!expiresAt) throw new AgentError('bad-grant', 'The grant has no signed expiry.');
-  if (expiresAt.getTime() - EXPIRY_MARGIN_MS <= now) throw new AgentError('grant-expired', `The channels grant has expired; ${connectHint}`);
+  if (expiresAt.getTime() - EXPIRY_MARGIN_MS <= now) throw new AgentError('grant-expired', `The Courier grant has expired; ${connectHint}`);
   if (expiresAt.getTime() - now > MAX_GRANT_MS + EXPIRY_MARGIN_MS) throw new AgentError('bad-grant', 'The grant lasts longer than 90 days.');
   const node = await factory(host);
   await node.restoreSession({ ...grant, jwk: key.jwk, expiresAt: expiresAt.toISOString(), tinycloudHosts: [host] });
