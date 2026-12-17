@@ -16,7 +16,7 @@ import {AUTH, INVITES, STREAM, type AdmitterHandle, type Connected, type Ticket,
 import {EXT} from '../keys.js'
 import {commitKey} from './delivery.js'
 import {importHistoryArchive} from './history.js'
-import {backedUpVault, syncedVault, type BackupSyncOptions} from './backup.js'
+import {backedUpVault, freshBackedUpVault, SUPERSEDED_MESSAGE, type BackupSyncOptions} from './backup.js'
 import {
   buildInviteUrl, claimGuests, createInviteJson, INVITE_LIFETIME_MS,
   inviteAdmittedKey, inviteClaimKey, inviteClaimsPrefix, invitePolicyKey, inviteStatusKey, inviteWelcomeKey, listInviteKeys, newClaimKeyPair,
@@ -30,7 +30,7 @@ type Device=Awaited<ReturnType<typeof mls.device>>
 type Group=Awaited<ReturnType<typeof mls.createGroup>>
 type Write={key:string;value:string}
 type Task=NonNullable<Post['task']>
-export type ErrorCode='invalid-input'|'not-found'|'forbidden'|'exhausted'|'revoked'|'paused'|'closed'|'not-ready'|'conflict'|'corrupt-vault'
+export type ErrorCode='invalid-input'|'not-found'|'forbidden'|'exhausted'|'revoked'|'paused'|'closed'|'not-ready'|'conflict'|'corrupt-vault'|'superseded'
 export class CourierError extends Error{
  constructor(readonly code:ErrorCode,message:string){super(message);this.name='CourierError'}
 }
@@ -52,7 +52,8 @@ export interface Agent{
  listen?(hint:()=>void):()=>void;
  tickets?():Record<string,Ticket>;
  sseTargets?():Promise<SseTarget[]>;
- close():void;
+ /** Stops the agent. Resolves once its vault is closed (and, with backups, the last change is backed up). */
+ close():Promise<void>;
 }
 export interface OwnerWorkspace extends Workspace{
  renameRoom(room:string,name:string):Promise<void>;
@@ -349,7 +350,29 @@ abstract class Core<S extends BaseState>{
  protected closed=false
  protected committed=false
  private saved?:string
+ private closing?:Promise<void>
  constructor(protected t:Transport,protected vault:Vault,protected s:S){}
+ /** Another device took over this workspace (backups keep one active copy): it stops sending. */
+ protected superseded(){return this.vault.superseded?.()===true}
+ /**
+  * Confirms, before anything reaches the network, that this copy may still send. `unsaved`: the state is sent from
+  * before it is saved, so it is backed up as it is now. False: keep it queued for now.
+  */
+ protected async publishable(unsaved=false):Promise<boolean>{
+  if(this.superseded())throw new CourierError('superseded',SUPERSEDED_MESSAGE)
+  if(!this.vault.beforePublish)return true
+  try{await this.vault.beforePublish(unsaved?JSON.stringify(this.s):undefined);return true}
+  catch(e){
+   this.online=false
+   if((e as {code?:unknown})?.code==='superseded')throw new CourierError('superseded',SUPERSEDED_MESSAGE)
+   return false
+  }
+ }
+ /** Closes the vault once; resolves when it is closed. */
+ protected closeVault():Promise<void>{
+  this.closing??=Promise.resolve().then(()=>this.vault.close()).catch(()=>undefined)
+  return this.closing
+ }
  get me(){return this.s.device.id}
  abstract snapshot():Snapshot
  protected onPost(_p:Post){}
@@ -364,6 +387,7 @@ abstract class Core<S extends BaseState>{
  protected op<T>(fn:()=>Promise<T>,mutating=true):Promise<T>{
   return this.serial.run(async()=>{
    if(this.closed)throw new CourierError('closed','workspace closed')
+   if(mutating&&this.superseded())throw new CourierError('superseded',SUPERSEDED_MESSAGE)
    if(mutating&&this.s.fault)throw new CourierError('conflict','workspace halted (fail closed): '+this.s.fault)
    const backup=clone(this.s)
    this.committed=false
@@ -398,6 +422,7 @@ abstract class Core<S extends BaseState>{
  /** Publishes persisted control frames in order. Conflicting existing frames halt the workspace. */
  protected async flushCtl(){
   if(!connectedOf(this.t))return
+  if(this.s.ctl.length&&!this.s.fault&&!await this.publishable())return
   while(this.s.ctl.length&&!this.s.fault){
    const w=this.s.ctl[0]
    try{await this.t.create(w.key,w.value)}
@@ -424,6 +449,7 @@ abstract class Core<S extends BaseState>{
   this.dropStale()
   const c=connectedOf(this.t)
   if(!c||this.s.fault)return
+  if(this.s.pending.length&&!await this.publishable())return
   for(let i=0;i<this.s.pending.length;){
    const p=this.s.pending[i]
    // Order matters only within (channel, epoch, sender); skip inactive channels.
@@ -499,7 +525,8 @@ abstract class Core<S extends BaseState>{
   return seqSet(prefix,keys)
  }
  protected base(){
-  return {me:this.me,connected:this.online&&!this.s.fault&&!this.closed,pending:this.s.pending.length+this.s.ctl.length}
+  const superseded=this.superseded()
+  return {me:this.me,connected:this.online&&!this.s.fault&&!this.closed&&!superseded,pending:this.s.pending.length+this.s.ctl.length,...(superseded?{superseded}:{})}
  }
  protected trimMessages(list:Post[]){if(list.length>MAX_MESSAGES)list.splice(0,list.length-MAX_MESSAGES)}
  protected async saveIfChanged(before:string){if(JSON.stringify(this.s)!==before)await this.persist()}
@@ -608,13 +635,13 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
   return clone({...this.base(),members:this.s.members,rooms,messages})
  }
  subscribe(listener:(s:Snapshot)=>void){this.listeners.add(listener);return ()=>{this.listeners.delete(listener)}}
- close(){
-  if(this.closed)return
+ close():Promise<void>{
+  if(this.closed)return this.closeVault()
   this.closed=true
   if(this.timer)clearTimeout(this.timer)
   try{this.unlisten?.()}catch{/* ignore */}
   this.listeners.clear()
-  this.vault.close()
+  return this.closeVault()
  }
 
  private get invites():OwnerInvite[]{return this.s.invites??=[]}
@@ -943,6 +970,7 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
   const ch=this.s.rooms.find(c=>c.id===f.channel)
   if(!ch||this.s.groups[f.channel]?.epoch!==f.epoch||!f.key||!f.rec){delete this.s.fence;await this.persist();return false}
   const kv=await net(()=>this.conn().access.kv(ch.id))
+  if(!await this.publishable())throw new Retry('backup not confirmed')
   const won=await net(async()=>{
    try{await createInviteJson(kv,f.key!,f.rec);return true}
    catch(e){if((e as Error)?.message==='Invite record conflict')return false;throw e}
@@ -1455,6 +1483,7 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
  private async flushOwnerInvitePub(kv:unknown,inv:OwnerInvite,ch:Room){
   const p=inv.pendingPub
   if(!p)return
+  if(!await this.publishable())throw new Retry('backup not confirmed')
   await net(()=>createInviteJson(kv,p.commitKey,p.commitRec))
   await net(()=>createInviteJson(kv,p.welcomeKey,p.welcomeRec))
   await net(()=>createInviteJson(kv,p.admittedKey,p.admittedRec))
@@ -1585,12 +1614,20 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
  },false)}
 }
 
-/** Workspace options. `backup` keeps the member's own encrypted backup in sync and restores it into an empty vault. */
+/**
+ * Workspace options. `backup` keeps the member's own encrypted backup in sync and restores it into an empty vault.
+ * One device holds the active copy: once another device restores, this one stops sending (code `superseded`).
+ */
 export interface WorkspaceOptions{verifyEmail?:EmailProofVerifier;backup?:BackupSyncOptions}
+/** Opens the vault with backups; a copy another device has taken over is refused with code `superseded`. */
+async function withBackup(vault:Vault,backup:BackupSyncOptions,fresh=false):Promise<Vault>{
+ try{return fresh?await freshBackedUpVault(vault,backup):await backedUpVault(vault,backup)}
+ catch(e){if((e as {code?:unknown})?.code==='superseded')throw new CourierError('superseded',SUPERSEDED_MESSAGE);throw e}
+}
 
 export async function ownerWorkspace(transport:Transport,vault:Vault,opts?:WorkspaceOptions):Promise<OwnerWorkspace>{
  if(!connectedOf(transport))throw new CourierError('not-ready','owner workspace requires a connected transport')
- if(opts?.backup)vault=await backedUpVault(vault,opts.backup)
+ if(opts?.backup)vault=await withBackup(vault,opts.backup)
  let s=loadState<OwnerState>(await vault.load(),'owner')
  let fresh=false
  if(!s){
@@ -1613,7 +1650,7 @@ export async function rebindOwnerWorkspace(transport:Transport,vault:Vault,opts?
  const c=connectedOf(transport)
  if(!c)throw new CourierError('not-ready','owner workspace requires a connected transport')
  if(await vault.load()!==undefined)throw new CourierError('conflict','vault is already initialized; use a fresh vault on re-enrollment')
- if(opts?.backup)vault=syncedVault(vault,opts.backup)
+ if(opts?.backup)vault=await withBackup(vault,opts.backup,true)
  if(typeof c.access.rebind!=='function')throw new CourierError('not-ready','access adapter does not support explicit rebind')
  const device=await mls.device(1)
  await c.access.rebind(device.id)
@@ -1765,15 +1802,15 @@ class AgentEngine extends Core<AgentState> implements Agent{
    }catch{/* will retry on next sync */}
   }
  }
- close(){
-  if(this.closed)return
+ close():Promise<void>{
+  if(this.closed)return this.closeVault()
   this.closed=true
   this.activeHint=undefined
   try{this.deliveryUnlisten?.()}catch{/* ignore */}
   this.deliveryUnlisten=undefined
   for(const ac of this.sseControllers.values())ac.abort()
   this.sseControllers.clear()
-  this.vault.close()
+  return this.closeVault()
  }
  protected canUse(c:string){return this.installed.has(c)}
  /** Installs `ticket`, atomically replacing whatever this process holds for the channel. */
@@ -2227,6 +2264,7 @@ class AgentEngine extends Core<AgentState> implements Agent{
  private async flushPendingInvitePub(akv:unknown,auth:PendingAdmit){
   const p=auth.pendingPub
   if(!p)return
+  if(!await this.publishable())throw new Retry('backup not confirmed')
   const finish=()=>{
    delete auth.pendingPub
    if(auth.offPending){auth.status='revoked';delete auth.offPending}
@@ -2396,7 +2434,7 @@ class AgentEngine extends Core<AgentState> implements Agent{
 
 /** Never touches the network. `sessionDid` (or transport.access.session) is required to enroll. */
 export async function agentWorkspace(transport:Transport,vault:Vault,sessionDid?:string,opts?:WorkspaceOptions):Promise<Agent>{
- if(opts?.backup)vault=await backedUpVault(vault,opts.backup)
+ if(opts?.backup)vault=await withBackup(vault,opts.backup)
  let s=loadState<AgentState>(await vault.load(),'agent')
  const session=sessionDid??connectedOf(transport)?.access.session
  if(session!==undefined&&(!isStr(session)||!SESSION.test(session)))throw new CourierError('invalid-input','invalid session DID')
@@ -2429,7 +2467,7 @@ export async function agentWorkspaceFromInvite(
  meta?:{account?:string;spaceId?:string;host?:string;verifyEmail?:EmailProofVerifier;backup?:BackupSyncOptions},
 ):Promise<Agent>{
  if(!connectedOf(transport))throw new CourierError('not-ready','invite workspace requires a connected transport')
- if(meta?.backup)vault=await backedUpVault(vault,meta.backup)
+ if(meta?.backup)vault=await withBackup(vault,meta.backup)
  if(!SESSION.test(sessionDid))throw new CourierError('invalid-input','invalid session DID')
  const existing=loadState<AgentState>(await vault.load(),'agent')
  const chId=admitted.room
