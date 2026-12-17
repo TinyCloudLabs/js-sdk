@@ -255,7 +255,7 @@ export function compileMacosMenubarIfNeeded(
     if (compileSwift) {
       compileSwift(swiftSource, outputBinary);
     } else {
-      const res = spawnSync("swiftc", ["-O", swiftSource, "-o", outputBinary], { encoding: "utf8" });
+      const res = spawnSync("swiftc", ["-O", swiftSource, "-o", outputBinary], { encoding: "utf8", env: process.env });
       if (res.status !== 0) {
         throw new CLIError(
           "TRAY_BUILD_FAILED",

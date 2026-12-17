@@ -72,13 +72,13 @@ an installed feed watch service for the same agent should be uninstalled to avoi
         import("./space-LAAU2G7Y.js"),
         import("./webhook-DBJ27NMZ.js"),
         import("./sdk-DZZIOKVC.js"),
-        import("./watch-service-VFVSBPFS.js"),
+        import("./watch-service-QVITQ2QM.js"),
         import("./coordinator-UJ6USZJM.js"),
         import("./delivery-3SZ4QOL7.js"),
-        import("./ledger-XDOEHHAK.js"),
+        import("./ledger-YOJAAM2G.js"),
         import("./auth-5FORCXKD.js"),
-        import("./courier-VY4OIT3D.js"),
-        import("./feed-MB7J4YEM.js"),
+        import("./courier-TI2XXCI6.js"),
+        import("./feed-3K7LEDOE.js"),
         import("./types-XOLMSVFD.js")
       ]);
       const {
@@ -342,4 +342,4 @@ an installed feed watch service for the same agent should be uninstalled to avoi
 export {
   registerWatchCommand
 };
-//# sourceMappingURL=watch-GQWLFV6P.js.map
+//# sourceMappingURL=watch-HWNRPANK.js.map

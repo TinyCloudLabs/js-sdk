@@ -7,7 +7,7 @@ import {
   ensurePrivateLogFile,
   linuxLingerNotice,
   resolveServicePlatform
-} from "./chunk-4OVJ3Y4E.js";
+} from "./chunk-RLIA2PNE.js";
 import {
   CLIError
 } from "./chunk-TI2LCSFB.js";
@@ -656,6 +656,7 @@ function querySqliteViaCli(dbPath, sql) {
   try {
     const res = spawnSync("sqlite3", ["-readonly", "-json", "-cmd", ".timeout 1000", dbPath, sql], {
       encoding: "utf8",
+      env: process.env,
       timeout: 2e3
     });
     if (res.error?.code === "ENOENT") {
@@ -1002,7 +1003,7 @@ function defaultReadPidCmdline(pid) {
       return null;
     }
   }
-  const res = spawnSync2("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8" });
+  const res = spawnSync2("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8", env: process.env });
   return res.status === 0 ? (res.stdout ?? "").trim() : null;
 }
 function readPidRecord(pidFile) {
@@ -1944,4 +1945,4 @@ export {
   disableRemoteAccess,
   getRemoteAccessStatus
 };
-//# sourceMappingURL=chunk-BPHE7B5I.js.map
+//# sourceMappingURL=chunk-AKI2YFWF.js.map

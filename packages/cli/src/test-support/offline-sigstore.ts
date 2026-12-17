@@ -27,7 +27,7 @@ export const BUNDLES = new Map<string, unknown>([
 /** sigstore's verifier (the modules the pinned `sigstore` uses), with no identity policy and an offline trust root. */
 export const offlineVerifier: BundleVerifier = async (bundle) => {
   const helper = fileURLToPath(new URL("./sigstore-verify.cjs", import.meta.url));
-  const child = spawnSync(process.env.NODE_BINARY ?? "node", [helper], { input: JSON.stringify(bundle), encoding: "utf8", timeout: 60_000 });
+  const child = spawnSync(process.env.NODE_BINARY ?? "node", [helper], { input: JSON.stringify(bundle), encoding: "utf8", env: process.env, timeout: 60_000 });
   if (child.status !== 0) throw new Error(`sigstore-verify.cjs exited ${child.status}: ${child.stderr}`);
   const result = JSON.parse(child.stdout) as {
     runtime: string;

@@ -629,7 +629,7 @@ export function defaultCommandRunner(argv: readonly string[]): {
   readonly stdout: string;
   readonly stderr: string;
 } {
-  const result = spawnSync(argv[0]!, argv.slice(1), { encoding: "utf8" });
+  const result = spawnSync(argv[0]!, argv.slice(1), { encoding: "utf8", env: process.env });
   return {
     status: result.status,
     stdout: result.stdout ?? "",
