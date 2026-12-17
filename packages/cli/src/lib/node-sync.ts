@@ -55,7 +55,11 @@ export interface NodeSyncOptions {
   readonly paths?: LocalNodePaths;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly fetchImpl?: typeof fetch;
+  /** Per-request limit for the admin endpoints; defaults to {@link NODE_SYNC_TIMEOUT_MS}. */
+  readonly timeoutMs?: number;
 }
+
+export const NODE_SYNC_TIMEOUT_MS = 10_000;
 
 function unquoteEnvValue(raw: string): string {
   const trimmed = raw.trim();
@@ -99,11 +103,20 @@ export function resolveNodeSyncTarget(options: NodeSyncOptions = {}): {
   if (!rawHost || rawHost.trim().length === 0) {
     throw new CLIError(
       "MISSING_CONFIG",
-      "Could not determine node URL. Pass --host <url> or configure a profile/local node.",
+      "No node to ask. Pass --host <url> for the node to inspect, or run this on the computer with your local node.",
       ExitCode.USAGE_ERROR,
     );
   }
   const baseUrl = rawHost.trim().replace(/\/+$/, "");
+  let parsed: URL | undefined;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    parsed = undefined;
+  }
+  if (parsed === undefined || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
+    throw new CLIError("INVALID_INPUT", "--host must be an http(s) URL.", ExitCode.USAGE_ERROR);
+  }
 
   const envFile = localState?.envFile ?? paths.envFile;
   const secret =
@@ -114,7 +127,7 @@ export function resolveNodeSyncTarget(options: NodeSyncOptions = {}): {
   if (!secret) {
     throw new CLIError(
       "MISSING_CONFIG",
-      "TINYCLOUD_ADMIN_SECRET is required for node replication admin endpoints. Set TINYCLOUD_ADMIN_SECRET or add it to your node env file.",
+      `TINYCLOUD_ADMIN_SECRET is required for node replication admin endpoints. Set TINYCLOUD_ADMIN_SECRET, or add a line TINYCLOUD_ADMIN_SECRET=<value> (letters, digits and ._~+/=- only) to ${envFile}.`,
       ExitCode.USAGE_ERROR,
     );
   }
@@ -127,24 +140,44 @@ async function fetchAdminJson<T>(
   method: "GET" | "POST",
   adminSecret: string,
   fetchImpl: typeof fetch,
+  timeoutMs: number = NODE_SYNC_TIMEOUT_MS,
 ): Promise<T> {
-  const response = await fetchImpl(url, {
-    method,
-    headers: {
-      Authorization: `Bearer ${adminSecret}`,
-      Accept: "application/json",
-    },
-  });
-  if (!response.ok) {
-    const body = (await response.text().catch(() => "")).trim();
-    const detail = body.length > 0 ? `: ${body}` : "";
-    throw new CLIError(
-      "NODE_ERROR",
-      `Node admin replication endpoint returned HTTP ${response.status}${detail}`,
-      ExitCode.NODE_ERROR,
-    );
+  const signal = AbortSignal.timeout(timeoutMs);
+  const origin = new URL(url).origin;
+  try {
+    const response = await fetchImpl(url, {
+      method,
+      headers: {
+        Authorization: `Bearer ${adminSecret}`,
+        Accept: "application/json",
+      },
+      redirect: "error",
+      signal,
+    });
+    if (!response.ok) {
+      const body = (await response.text().catch(() => "")).trim();
+      const detail = body.length > 0 ? `: ${body}` : "";
+      throw new CLIError(
+        "NODE_ERROR",
+        `Node admin replication endpoint returned HTTP ${response.status}${detail}`,
+        ExitCode.NODE_ERROR,
+      );
+    }
+    return (await response.json()) as T;
+  } catch (error) {
+    if (error instanceof CLIError) throw error;
+    if (signal.aborted) {
+      throw new CLIError(
+        "NETWORK_ERROR",
+        `${origin} did not answer within ${Math.round(timeoutMs / 1000)}s.`,
+        ExitCode.NETWORK_ERROR,
+      );
+    }
+    if (error instanceof SyntaxError) {
+      throw new CLIError("NODE_ERROR", `${origin} returned a response that is not JSON.`, ExitCode.NODE_ERROR);
+    }
+    throw new CLIError("NETWORK_ERROR", `Could not reach ${origin}.`, ExitCode.NETWORK_ERROR);
   }
-  return (await response.json()) as T;
 }
 
 export async function getNodeSyncStatus(
@@ -158,6 +191,7 @@ export async function getNodeSyncStatus(
     "GET",
     adminSecret,
     fetchImpl,
+    options.timeoutMs,
   );
 }
 
@@ -175,5 +209,6 @@ export async function triggerNodeSyncNow(
     "POST",
     adminSecret,
     fetchImpl,
+    options.timeoutMs,
   );
 }
