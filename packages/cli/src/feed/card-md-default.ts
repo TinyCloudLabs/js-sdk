@@ -2,7 +2,7 @@
  * The card.md the Feed gives every agent until its owner changes it. The text is byte for byte the Feed's own default,
  * and card-md-default.test.ts pins its version, which the Feed pins too: change both together.
  */
-export const CARD_MD_DEFAULT_VERSION = "ce089aab8391";
+export const CARD_MD_DEFAULT_VERSION = "565dc1ecc9ef";
 
 export const CARD_MD_DEFAULT = `# card.md
 
@@ -22,6 +22,16 @@ How cards are made for this Feed. Every agent that posts here reads this before 
 - **Decision**: the owner picks one of two to four. The options go in \`choices\`, as \`{"id", "label"}\` (not \`options\`). Add \`payload.brief\` with the sections Background, Why now, If you don't answer, The options and Recommendation.
 - **Update**: news that needs no answer. \`needsResponse\` is \`false\` and there are no \`choices\`. To point at a web page, set \`payload.render\` to \`link\` and add \`payload.url\`.
 - **Page**: several questions at once, with something to look at. It needs both \`payload.page.image\` (a public \`https://\` image) and \`payload.page.questions\`. Without both, the Feed shows a plain card and none of your questions.
+
+## Replying to comments
+
+The owner can comment on any card. Answer in the card's own chat with \`payload.replies\`, a list of \`{"text", "at", "replyTo"}\`:
+
+- \`text\`: your reply in plain words. Links work, as \`[label](https://…)\` or a bare \`https://\` link. Bold, headings and other Markdown show as typed.
+- \`replyTo\`: the comment's \`responseId\`, exactly as \`feed responses\` or \`feed watch\` gives it. The Feed quotes that comment above your reply and marks it Replied.
+- \`at\`: when you replied. Without it, the reply takes the \`createdAt\` of the first revision that carries it.
+
+To reply, publish the same card again with \`revision\` one higher and a new \`issuanceId\`. Keep every earlier reply in the list, in order, and add the new one at the end: the Feed reads replies by position, so a list that leaves one out hides your new reply.
 
 ## What publishing checks
 
