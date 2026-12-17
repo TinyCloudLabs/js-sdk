@@ -217,7 +217,7 @@ export interface BackupSyncOptions{
  onError?(error:unknown):void
 }
 export interface SyncedVault extends Vault{
- /** Write any change not yet backed up now. Resolves with the backup written, or undefined when already current. */
+ /** Back up any pending change now. Resolves with the backup written, or undefined when already current. */
  flush():Promise<BackupInfo|undefined>
  /** The last backup written by this vault. */
  lastSynced():BackupInfo|undefined
