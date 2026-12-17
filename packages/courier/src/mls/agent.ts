@@ -1522,7 +1522,7 @@ async function installedBackup(dir: string, key: SessionKey, flags: Flags, deps:
   const p = name === 'default' ? '' : ` --profile ${name}`;
   if (grant.sessionDid !== key.did) throw new AgentError('bad-profile', 'The grant.json in this profile belongs to a different session key.');
   if (grantState(grant, false, deps.now()) !== 'active') {
-    throw new AgentError('grant-expired', `The grant copied into this profile has ended. Run \`${prog} ${command}${p}\` on the device that still holds the profile's rooms, or connect this agent again with \`${prog} connect${p}\`.`);
+    throw new AgentError('grant-expired', `The grant copied into this profile has ended. Run \`${prog} ${command}${p}\` on the device that still holds the profile's rooms. To start over on this device, connect an agent with \`${prog} connect${p}\`, or set up a new owner profile with \`${prog} connect --owner --rebind --profile <new-profile>\`.`);
   }
   const host = flags.host !== undefined ? checkOrigin(flags.host, 'The node host') : await grantNode(grant, DEFAULT_HOST, deps);
   try {
@@ -1582,7 +1582,7 @@ async function restoreCmd(name: string, flags: Flags, deps: AgentDeps, prog: str
   try {
     const key = loadKey(dir);
     if (!key) {
-      throw new AgentError('unconnected', `Profile ${name} has no keys on this device. A backup opens only with the session key of the profile that made it; put that profile's session-key.json in ${dir} (for a connected agent, its grant.json too), then run \`${prog} restore${p}\`.`);
+      throw new AgentError('unconnected', `Profile ${name} has no keys on this device. A backup opens only with the session key of the profile that made it; put that profile's session-key.json in ${dir} (for an owner or a connected agent, its grant.json too), then run \`${prog} restore${p}\`.`);
     }
     const profile = loadJson<Profile>(join(dir, 'profile.json'), 'profile');
     if (profile && profile.sessionDid !== key.did) throw new AgentError('bad-profile', 'The session key does not match this profile.');
@@ -1611,7 +1611,7 @@ async function restoreCmd(name: string, flags: Flags, deps: AgentDeps, prog: str
       return 0;
     }
     if (!got) {
-      const agentHint = profile ? '' : ' A connected agent restores through its own grant: put its grant.json beside the session key and run restore again.';
+      const agentHint = profile ? '' : ' An owner or a connected agent restores through its grant: put its grant.json beside the session key and run restore again.';
       throw new AgentError('no-backup', `No backup was found for this profile. Run \`${prog} backup${p}\` on the device that holds its rooms, then restore again.${agentHint}`);
     }
     emit(deps, { restored: true, at: got.at, rooms: got.rooms });

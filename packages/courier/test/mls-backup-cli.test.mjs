@@ -9,8 +9,9 @@ import { REGISTRY_NOT_FOUND_BODY, registryOwnerSubjectV1, signLocationRecordV2 }
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { main as runAgentCli } from '../dist/mls/agent.js';
 import { ed25519DidKey } from '../dist/mls/agent-grant.js';
-import { backupFailure, profileBackupKey } from '../dist/mls/agent-backup.js';
-import { ownerWorkspace, BackupError } from '../dist/index.js';
+import { backupFailure, profileBackupKey, readRecord, restoreProfile } from '../dist/mls/agent-backup.js';
+import { writePrivate } from '../dist/mls/agent-vault.js';
+import { ownerWorkspace, BackupError, claimLatest, deriveBackupKey, latestCopy, memoryBackupStore, readBackup } from '../dist/index.js';
 import { HOST, makeEthWallet, memoryVault, multiHostSim } from './support/multi-host-sim.mjs';
 
 const ROOT = 'xyz.tinycloud.courier/';
@@ -187,6 +188,58 @@ test('a profile that cannot check its backup does not start over', async (t) => 
   assert.ok(texts(up).includes('kept in the backup'));
 });
 
+test('a restore that finds no backup leaves the profile on its first device active', async (t) => {
+  const sim = multiHostSim();
+  const { a, general, ws, ctx } = await connectedAgent(t, sim);
+  // The first device holds its copy but has no backup in the space yet.
+  const space = sim.getSpace(ctx.wallet.spaceId).map;
+  const heads = [...space.keys()].filter((k) => k.includes('/backup/') && k.endsWith('/head'));
+  assert.ok(heads.length > 0);
+  for (const k of heads) space.delete(k);
+  const b = cli(t, sim);
+  carry(a, b, ['session-key.json', 'grant.json']);
+  const none = await b.run('restore');
+  assert.notEqual(none.code, 0);
+  assert.match(none.err.join('\n'), /^error\[no-backup\]: No backup was found for this profile\./m);
+  assert.ok(!existsSync(join(b.dir, 'backup.json')), 'nothing was recorded on the second device');
+  assert.ok(!existsSync(join(b.dir, 'vault.json')));
+
+  // The first device carries on and backs up as the only copy.
+  await ws.send(general, 'still here', []);
+  const read = await a.run('read', general);
+  assert.equal(read.code, 0, read.err.join('\n'));
+  assert.ok(texts(read).includes('still here'));
+  assert.equal(json(await a.run('backup')).backedUp, true);
+  a.setStdin('the first device keeps sending');
+  json(await a.run('send', general, '--text', '-'));
+  await ws.refresh();
+  assert.ok(ws.snapshot().messages.some((m) => m.text === 'the first device keeps sending'));
+});
+
+test('a profile taken over before any backup was written continues here and backs up its rooms', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mls-backup-cli-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = memoryBackupStore();
+  const key = await deriveBackupKey(new Uint8Array(32).fill(31));
+  const vault = JSON.stringify({ v: 4, kind: 'agent', rooms: [{ id: 'r0' }], messages: [{ text: 'kept here' }] });
+  writePrivate(join(dir, 'vault.json'), vault);
+  // This device holds copy 1 without a backup sequence; a second copy was claimed since, and neither wrote a backup.
+  writePrivate(join(dir, 'backup.json'), JSON.stringify({ v: 1, copy: 1 }));
+  await claimLatest(store, key);
+  await claimLatest(store, key);
+  assert.equal(await latestCopy(store), 2);
+
+  const got = await restoreProfile({ dir, vaultFile: 'vault.json', store, key }, (_file, raw) => raw, { replace: true, now: Date.UTC(2026, 11, 1) });
+  assert.equal(got, undefined, 'there was no backup to take');
+  const record = readRecord(dir);
+  assert.equal(record.copy, 3);
+  assert.equal(record.seq, 1);
+  assert.equal(await latestCopy(store), 3);
+  const backup = await readBackup(store, key);
+  assert.equal(backup.copy, 3);
+  assert.equal(backup.vault, vault, 'the rooms here are the backup now');
+});
+
 test('a member who joined by invite link backs up to their own space and restores on another device', async (t) => {
   const sim = multiHostSim();
   const ctx = sim.createOwner(makeEthWallet());
@@ -252,7 +305,7 @@ test('a member who joined by invite link backs up to their own space and restore
 
 test('backup errors name the next step for each kind of profile', () => {
   const wrong = new BackupError('wrong-key', 'x');
-  assert.match(backupFailure(wrong, 'tc courier', 'default', 'owner').message, /`tc courier connect --owner`/);
+  assert.match(backupFailure(wrong, 'tc courier', 'default', 'owner').message, /`tc courier connect --owner --rebind --profile <new-profile>`/);
   assert.match(backupFailure(wrong, 'tc courier', 'work', 'invite').message, /`tc courier join <invite-url> --consent --profile work`/);
   assert.match(backupFailure(wrong, 'tc courier', 'bot', 'device').message, /`tc courier connect --profile bot`/);
   for (const kind of ['owner', 'invite', 'device', undefined]) assert.equal(backupFailure(wrong, 'tc courier', 'default', kind).code, 'wrong-key');

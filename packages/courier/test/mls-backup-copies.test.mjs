@@ -12,6 +12,7 @@ import {
   readBackup,
   writeBackup,
   restoreWorkspace,
+  backupWorkspace,
   backedUpVault,
   claimLatest,
   latestCopy,
@@ -217,4 +218,56 @@ test('backups written before copies existed are still restored', async () => {
   await opened.close();
   assert.equal((await readBackup(store, key)).copy, 1);
   assert.equal(store.rows.get('a0'), sealed);
+});
+
+test('restoring when the space holds no backup yet leaves the active copy as it is', async (t) => {
+  const key = await deriveBackupKey(material(23));
+  const store = memoryBackupStore();
+  const live = await backedUpVault(memoryVault(), { store, key, debounceMs: 60_000 });
+  t.after(() => live.close());
+  assert.equal(live.copy(), 1);
+  const empty = memoryVault();
+  assert.equal(await restoreWorkspace({ vault: empty, store, key }), undefined);
+  assert.equal(await latestCopy(store), 1, 'no new copy was claimed');
+  assert.equal(empty.data, undefined, 'the vault stays empty');
+  assert.equal([...store.rows.keys()].some((k) => k.endsWith('/head')), false, 'nothing was written');
+  await live.save(JSON.stringify({ v: 4, kind: 'owner', rooms: [], messages: [{ text: 'live' }] }));
+  const info = await live.flush();
+  assert.equal(info.copy, 1);
+  assert.equal(live.superseded(), false);
+  assert.equal(JSON.parse((await readBackup(store, key)).vault).messages[0].text, 'live');
+});
+
+test('a copy taken over before either copy wrote a backup continues here and backs up its own state', async (t) => {
+  const key = await deriveBackupKey(material(24));
+  const store = memoryBackupStore();
+  const laptop = memoryVault();
+  const first = await backedUpVault(laptop, { store, key, debounceMs: 60_000 });
+  assert.equal(first.copy(), 1);
+  await laptop.save(JSON.stringify({ courierBackupCopy: 1, v: 4, kind: 'owner', rooms: [], messages: [{ text: 'on the laptop' }] }));
+  const phone = await backedUpVault(memoryVault(), { store, key, debounceMs: 60_000 });
+  t.after(() => phone.close());
+  assert.equal(phone.copy(), 2);
+  await assert.rejects(backedUpVault(laptop, { store, key }), backupCode('superseded'));
+  const again = await backedUpVault(laptop, { store, key, restoreHere: true, debounceMs: 60_000 });
+  t.after(() => again.close());
+  assert.equal(again.copy(), 3);
+  const got = await readBackup(store, key);
+  assert.equal(got.copy, 3);
+  assert.equal(JSON.parse(got.vault).messages[0].text, 'on the laptop');
+  assert.equal(JSON.parse(await laptop.load()).messages[0].text, 'on the laptop');
+});
+
+test('backing up a vault twice continues as the copy the first backup claimed', async () => {
+  const key = await deriveBackupKey(material(25));
+  const store = memoryBackupStore();
+  const vault = memoryVault();
+  await vault.save(JSON.stringify({ v: 4, kind: 'owner', rooms: [], messages: [{ text: 'one' }] }));
+  const first = await backupWorkspace({ vault, store, key });
+  assert.equal(first.copy, 1);
+  assert.equal(JSON.parse(await vault.load()).courierBackupCopy, 1, 'the vault records its copy');
+  const second = await backupWorkspace({ vault, store, key });
+  assert.equal(second.copy, 1);
+  assert.ok(second.seq > first.seq);
+  assert.equal(await latestCopy(store), 1);
 });

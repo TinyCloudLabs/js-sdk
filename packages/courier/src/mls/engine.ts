@@ -86,6 +86,7 @@ const EXPIRED_MS=5*60_000         // a ticket this close to expiry is treated as
 const CHECK_MS=15*60_000          // host status sweep of held tickets (forced on boot)
 const CHECK_RETRY_MS=60_000       // after a transient failure
 const OWNER_ADMIT_GRACE_MS=5*60_000   // the owner admits a claim itself once a live admitter agent has left it this long
+const ADMIT_CLOCK_MS=5*60_000         // clock difference allowed between an admitter and the link's start and end
 const MAX_ROOM_MEMBERS=64          // members per room, the owner included; joins wait while a room is full
 const LOOKAHEAD=64                // control frames scanned for a replacement ticket
 export const TASK_STATES=['submitted','working','input-required','completed','canceled','failed','rejected','auth-required','unknown'] as const
@@ -111,6 +112,19 @@ function cleanLabel(x:unknown,what:string):string{
  return v
 }
 function parseJson(s:string):unknown{try{return JSON.parse(s)}catch{return undefined}}
+/**
+ * The time an admitter recorded for an admission, checked against the link's lifetime (`createdAt` when known, and
+ * `expiresAt`), with ADMIT_CLOCK_MS either side. `missing`: none recorded; `outside`: a time the link did not cover.
+ */
+function admissionTime(raw:unknown,expiresAt:unknown,createdAt?:number):number|'missing'|'outside'{
+ if(raw===undefined)return 'missing'
+ if(!Number.isSafeInteger(raw)||(raw as number)<=0)return 'outside'
+ const at=raw as number
+ const end=isStr(expiresAt)?Date.parse(expiresAt):NaN
+ if(!Number.isFinite(end)||at>end+ADMIT_CLOCK_MS)return 'outside'
+ if(createdAt!==undefined&&Number.isFinite(createdAt)&&at<createdAt-ADMIT_CLOCK_MS)return 'outside'
+ return at
+}
 function connectedOf(t:Transport):Connected|undefined{
  const c=t as Partial<Connected>
  return isObj(c.access)&&isObj(c.delivery)?t as Connected:undefined
@@ -1075,14 +1089,16 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
   const invId=isObj(auth.policy)?auth.policy.inviteId:undefined
   const guest=auth.guest
   const inv=this.invites.find(x=>x.inviteId===invId&&x.channel===ch.id)
-  const at=Number.isSafeInteger(rec.admittedAt)?rec.admittedAt as number:undefined
+  const when=admissionTime(rec.admittedAt,inv?.expiresAt??auth.policy?.expiresAt,inv?.createdAt)
+  const at=typeof when==='number'?when:undefined
   // Expiry is judged when the admitter let the guest in, not when this device reads the record.
   const expires=Date.parse(auth.policy?.expiresAt)
   const now=Math.min(Date.now(),Number.isFinite(expires)?expires:Date.now(),at??Infinity)
   const nextGroup=await mls.advance(this.s.groups[ch.id],this.me,rec.commit,auth as unknown as DelegatedAdmitAuth,{now})
   this.s.groups[ch.id]=nextGroup
   if(!ch.members.includes(guest))ch.members.push(guest)
-  let ok=!!inv&&inv.admitter===auth.admitter
+  // An admission is accepted only at a time inside the link's lifetime.
+  let ok=!!inv&&inv.admitter===auth.admitter&&when!=='outside'
   let session:string|undefined,name='Member',role:'human'|'agent'='agent',ticket:Ticket|undefined,waiting=false
   if(ok&&inv){
    const admittedRaw=await net(()=>readInviteJson(kv,inviteAdmittedKey(inv.inviteId,guest)))
@@ -2210,7 +2226,8 @@ class AgentEngine extends Core<AgentState> implements Agent{
     }
     await this.drain(ch).catch(()=>undefined)
     if(this.s.tails[ch]?.cursor.more)throw new Retry('replaying previous epoch')
-    const at=Number.isSafeInteger(rec.admittedAt)?rec.admittedAt as number:Infinity
+    const when=admissionTime(rec.admittedAt,auth.policy?.expiresAt)
+    const at=typeof when==='number'?when:Infinity
     const expires=Date.parse(auth.policy?.expiresAt)
     // Expiry is judged when the admitter let the guest in, not when this device reads the record.
     const next=await mls.advance(this.s.groups[ch],owner,rec.commit,auth,{now:Math.min(Date.now(),Number.isFinite(expires)?expires:Date.now(),at)})

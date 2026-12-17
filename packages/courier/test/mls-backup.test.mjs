@@ -151,7 +151,8 @@ test('a backup written by a newer copy wins, and a backup older than one already
   await assert.rejects(readBackup(store, key, { atLeast: { copy: 3 } }), code('older-backup'));
   await assert.rejects(readBackup(store, key, { atLeast: { copy: 2, seq: 2 } }), code('older-backup'));
   assert.equal((await readBackup(store, key, { atLeast: { copy: 2, seq: 1 } })).messages, 5);
-  await assert.rejects(readBackup(memoryBackupStore(), key, { atLeast: { copy: 1 } }), code('older-backup'));
+  await assert.rejects(readBackup(memoryBackupStore(), key, { atLeast: { copy: 1, seq: 1 } }), code('older-backup'));
+  assert.equal(await readBackup(memoryBackupStore(), key, { atLeast: { copy: 1 } }), undefined, 'a copy that wrote nothing yet expects no backup');
 
   // Many claims are found quickly and in order.
   for (let i = 3; i <= 40; i++) assert.equal(await claimCopy(store, i - 1), i);

@@ -346,7 +346,10 @@ async function openHead(store:BackupStore,key:BackupKey,head:Head):Promise<Resto
 export interface ReadBackupOptions{
  /** Read only copies older than this one (a device that just claimed it reads what came before). */
  below?:number
- /** The newest backup this device has already seen. An older one is refused with `older-backup`. */
+ /**
+  * The newest backup this device has already written or restored. An older one is refused with `older-backup`.
+  * A space with no backup is refused only when `seq` is known (1 or more).
+  */
  atLeast?:{copy:number;seq?:number}
 }
 
@@ -365,7 +368,10 @@ async function newestHead(store:BackupStore,key:BackupKey,below?:number):Promise
 }
 function notOlder(head:Head|undefined,seen:ReadBackupOptions['atLeast']):void{
  if(!seen||!isCopy(seen.copy))return
- if(!head||head.copy<seen.copy||(head.copy===seen.copy&&head.seq<(seen.seq??0)))throw new BackupError('older-backup',OLDER)
+ // A sequence of 1 or more means a backup was written or restored at that copy.
+ const seq=typeof seen.seq==='number'&&Number.isSafeInteger(seen.seq)&&seen.seq>=1?seen.seq:undefined
+ if(!head){if(seq!==undefined)throw new BackupError('older-backup',OLDER);return}
+ if(head.copy<seen.copy||(head.copy===seen.copy&&seq!==undefined&&head.seq<seq))throw new BackupError('older-backup',OLDER)
 }
 
 /** Read and open the member's latest backup; undefined when there is none. A backup sealed for other keys is refused. */
@@ -534,15 +540,24 @@ export async function freshBackedUpVault(vault:Vault,opts:BackupSyncOptions):Pro
  return makeSynced(vault,opts,{copy:await claimCopy(opts.store)})
 }
 
+export interface ClaimLatestOptions{
+ /** Claim a copy when the space holds no backup yet (default true). False: return undefined and claim nothing. */
+ claimWhenEmpty?:boolean
+}
+
 /**
  * Make this device the active copy: open the latest backup, claim the next copy, and return the backup the copies
  * before it left (undefined when there is none). The latest backup is opened before claiming, so a backup that
- * cannot be used, or one older than `seen` (the newest this device already has), leaves the active copy as it is.
+ * cannot be used, or one older than `seen` (the newest this device wrote or restored), leaves the active copy as it
+ * is. With `claimWhenEmpty: false`, a space with no backup returns undefined and nothing is claimed.
  */
-export async function claimLatest(store:BackupStore,key:BackupKey,seen?:{copy:number;seq?:number}):Promise<{copy:number;got?:RestoredBackup}>{
+export async function claimLatest(store:BackupStore,key:BackupKey,seen?:{copy:number;seq?:number},opts?:{claimWhenEmpty?:true}):Promise<{copy:number;got?:RestoredBackup}>
+export async function claimLatest(store:BackupStore,key:BackupKey,seen:{copy:number;seq?:number}|undefined,opts:ClaimLatestOptions):Promise<{copy:number;got?:RestoredBackup}|undefined>
+export async function claimLatest(store:BackupStore,key:BackupKey,seen?:{copy:number;seq?:number},opts:ClaimLatestOptions={}):Promise<{copy:number;got?:RestoredBackup}|undefined>{
  const atLeast=seen&&isCopy(seen.copy)?seen:undefined
  const firstHead=await newestHead(store,key)
  notOlder(firstHead,atLeast)
+ if(!firstHead&&opts.claimWhenEmpty===false)return undefined
  const first=firstHead?await openHead(store,key,firstHead):undefined
  const copy=await claimCopy(store,atLeast?.copy??0)
  // Another device may have written in between: take what the copies right before this one left.
@@ -552,13 +567,18 @@ export async function claimLatest(store:BackupStore,key:BackupKey,seen?:{copy:nu
  return got?{copy,got}:{copy}
 }
 
-/** Claim the next copy, read the backup the copies before it left, and put it into `vault`. */
+/**
+ * Claim the next copy, read the backup the copies before it left, and put it into `vault`. With no backup to take,
+ * the state already here continues as the new copy and is backed up straight away.
+ */
 async function takeOver(vault:Vault,store:BackupStore,key:BackupKey,local:string|undefined):Promise<{copy:number;got?:RestoredBackup;written?:string}>{
- const seen=vaultCopy(local)
- const {copy,got}=await claimLatest(store,key,seen!==undefined?{copy:seen}:undefined)
+ const {copy,got}=await claimLatest(store,key)
  if(!got){
-  if(local!==undefined)await vault.save(mark(local,copy))
-  return {copy}
+  if(local===undefined)return {copy}
+  const state=unmark(local)
+  await vault.save(mark(state,copy))
+  try{await writeBackup(store,key,{vault:state},{copy});return {copy,written:state}}
+  catch{return {copy}}
  }
  await vault.save(mark(got.vault,copy))
  // This copy's own backup is written straight away, so the next device restores from here.
@@ -566,10 +586,19 @@ async function takeOver(vault:Vault,store:BackupStore,key:BackupKey,local:string
  catch{return {copy,got}}
 }
 
-/** Put the member's backup into an empty vault and make this device the active copy. Undefined when there is no backup. */
+/**
+ * Put the member's backup into an empty vault and make this device the active copy. Undefined when there is no
+ * backup: then nothing is claimed and the vault stays empty.
+ */
 export async function restoreVault(vault:Vault,store:BackupStore,key:BackupKey):Promise<RestoredBackup|undefined>{
  if(await vault.load()!==undefined)throw new BackupError('conflict','This device already holds Courier state; restore into an empty device')
- return (await takeOver(vault,store,key,undefined)).got
+ const r=await claimLatest(store,key,undefined,{claimWhenEmpty:false})
+ if(!r?.got)return undefined
+ const {copy,got}=r
+ await vault.save(mark(got.vault,copy))
+ // This copy's own backup is written straight away, so the next device restores from here.
+ try{await writeBackup(store,key,{vault:got.vault,files:got.files},{copy})}catch{/* the backup it came from stays the latest */}
+ return got
 }
 
 /** Back up a workspace's vault now (the vault the workspace was opened with). */
@@ -579,7 +608,10 @@ export async function backupWorkspace(opts:{vault:Vault;store:BackupStore;key:Ba
  const copy=vaultCopy(state)
  if(copy!==undefined)await checkCopy(opts.store,copy)
  else if(await latestCopy(opts.store)>0)throw superseded()
- return writeBackup(opts.store,opts.key,{vault:state},copy!==undefined?{copy}:{})
+ const info=await writeBackup(opts.store,opts.key,{vault:state},copy!==undefined?{copy}:{})
+ // The first backup claims this vault's copy; the vault records it so later backups continue as the same copy.
+ if(copy===undefined)await opts.vault.save(mark(state,info.copy))
+ return info
 }
 
 /** Restore the member's backup into an empty vault before opening a workspace with it. */

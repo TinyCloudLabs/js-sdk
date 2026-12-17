@@ -200,8 +200,9 @@ const CONFLICT = 'This profile already holds Courier state on this device, so no
 /**
  * Restore the backup into a profile and make this device the active copy. Without `replace` the profile must have no
  * vault, and carried files are written only where the profile has none. With `replace` (a profile another device
- * took over) the vault and invite credentials are replaced by the backup's. A backup older than the one this
- * profile last made or restored is refused.
+ * took over) the vault and invite credentials are replaced by the backup's; with no backup to take, the rooms here
+ * continue as the new copy and are backed up straight away. Without `replace` and with no backup in the space,
+ * nothing is claimed or written. A backup older than the one this profile last wrote or restored is refused.
  */
 export async function restoreProfile(
   pb: ProfileBackup,
@@ -211,9 +212,20 @@ export async function restoreProfile(
   const replace = opts.replace === true;
   if (!replace && existsSync(join(pb.dir, pb.vaultFile))) throw new AgentError('conflict', CONFLICT);
   const record = readRecord(pb.dir);
-  const { copy, got } = await claimLatest(pb.store, pb.key, record?.copy ? { copy: record.copy, seq: record.seq ?? 0 } : undefined);
+  // Only a backup this profile wrote or restored (a copy and a sequence) sets how old a backup may be.
+  const seen = record?.copy && record.seq ? { copy: record.copy, seq: record.seq } : undefined;
+  const claimed = await claimLatest(pb.store, pb.key, seen, { claimWhenEmpty: replace });
+  if (!claimed) return undefined;
+  const { copy, got } = claimed;
   if (!got) {
     writeRecord(pb.dir, { v: 1, copy });
+    const local = profileState(pb.dir, pb.vaultFile);
+    if (local) {
+      try {
+        const info = await writeBackup(pb.store, pb.key, { vault: local.vault, files: local.files }, { copy, ...(opts.now !== undefined ? { now: opts.now } : {}) });
+        writeRecord(pb.dir, { v: 1, at: info.at, rooms: info.rooms, messages: info.messages, digest: local.digest, copy, seq: info.seq });
+      } catch { /* written on the next change */ }
+    }
     return undefined;
   }
   // A profile restored from nothing but its key takes its kind (owner or not) from the restored profile.
@@ -263,7 +275,7 @@ export function backupFailure(error: unknown, prog: string, name: string, kind?:
     case 'wrong-key': {
       const lead = 'The backup found for this profile was made with other keys, so it cannot be opened with this profile\'s keys.';
       const next = kind === 'owner'
-        ? `Restore with the session key of the owner profile that made it, or set up this owner device again with \`${prog} connect --owner${p}\`.`
+        ? `Restore with the session key of the owner profile that made it, or set up a new owner profile with \`${prog} connect --owner --rebind --profile <new-profile>\`.`
         : kind === 'invite'
           ? `Restore with the session key of the profile that joined, or join the room again with \`${prog} join <invite-url> --consent${p}\`.`
           : kind === 'device'

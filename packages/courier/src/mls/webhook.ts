@@ -162,11 +162,10 @@ export class WebhookIdStore implements WebhookIdSet {
     return this;
   }
 
-  /** Forgets ids whose window has passed, oldest first, stopping at the first one still in its window. */
+  /** Forgets every id whose window has passed. Windows need not end in the order ids were added. */
   prune(now: number = nowSeconds()): void {
     for (const [id, keepUntil] of this.ids) {
-      if (keepUntil >= now) break;
-      this.ids.delete(id);
+      if (keepUntil < now) this.ids.delete(id);
     }
   }
 }

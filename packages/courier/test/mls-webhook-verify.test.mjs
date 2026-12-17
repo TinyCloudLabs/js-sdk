@@ -64,6 +64,18 @@ test('verifyWebhook refuses a second identical delivery by default', async () =>
   assert.ok(courier.verifyWebhook(other.headers, other.body, { secret: SECRET }));
 });
 
+test('WebhookIdStore forgets an ended id that comes after one with a later window', () => {
+  const store = new courier.WebhookIdStore();
+  store.add('ahead', 5_000);
+  store.add('ended', 1_000);
+  store.add('current', 2_000);
+  store.prune(1_500);
+  assert.equal(store.size, 2);
+  assert.equal(store.has('ended', 1_500), false);
+  assert.equal(store.has('ahead', 1_500), true);
+  assert.equal(store.has('current', 1_500), true);
+});
+
 test('WebhookIdStore forgets ids after their window and keeps at most maxEntries', () => {
   const store = new courier.WebhookIdStore(3);
   for (const id of ['a', 'b', 'c', 'd', 'e']) store.add(id, 1_000);

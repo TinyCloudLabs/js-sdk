@@ -140,6 +140,57 @@ test('the owner and the room agent stay in step when the owner commits while the
   assert.ok(texts(ws, room).includes('from the agent'));
 });
 
+for (const [label, recorded] of [
+  ['a time of zero', () => 0],
+  ['a time after the link ended', (expiresAt) => Date.parse(expiresAt) + 10 * 60_000],
+]) {
+  test(`the owner admits only at a time inside the link's lifetime (${label})`, async (t) => {
+    const { sim, ws, bots: [bot], room, inv } = await roomWithLink(t);
+    const [{ expiresAt }] = ws.listInvites(room);
+    // The agent's commit record carries the recorded time.
+    const createNode = sim.createNode;
+    let changed = false;
+    sim.createNode = () => {
+      const n = createNode();
+      const kvFor = n.kvForSpace.bind(n);
+      n.kvForSpace = (s) => {
+        const kv = kvFor(s);
+        const put = kv.put.bind(kv);
+        kv.put = async (k, v, o) => {
+          if (!changed && /\/commits\//.test(k)) {
+            const rec = typeof v === 'string' ? JSON.parse(v) : { ...v };
+            if (rec.admittedAt !== undefined) {
+              changed = true;
+              rec.admittedAt = recorded(expiresAt);
+              v = typeof v === 'string' ? JSON.stringify(rec) : rec;
+            }
+          }
+          return put(k, v, o);
+        };
+        return kv;
+      };
+      return n;
+    };
+    const g = await claim(sim, inv.url, { name: 'Gail' });
+    for (let i = 0; i < 3; i++) {
+      assert.equal((await bot.run('list')).code, 0);
+      await ws.refresh();
+    }
+    assert.equal(changed, true);
+    assert.ok(!ws.listInvites(room).some((i) => i.joined > 0), 'the link records no one joining');
+    for (let i = 0; i < 2; i++) {
+      await ws.refresh();
+      assert.equal((await bot.run('list')).code, 0);
+    }
+    assert.ok(!members(ws, room).includes(g.dev.id), 'the guest is not a member');
+    assert.equal(ws.snapshot().connected, true);
+    await ws.send(room, 'the room carries on', []);
+    const r = await bot.run('read', room);
+    assert.equal(r.code, 0, r.err.join('\n'));
+    assert.match(r.out.join('\n'), /the room carries on/);
+  });
+}
+
 test('the owner waits for the room agent from when it first sees a claim', async (t) => {
   const { sim, ctx, ws, bots: [bot], room, inv, link } = await roomWithLink(t);
   const dev = await mls.device(2);

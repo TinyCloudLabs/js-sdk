@@ -21,7 +21,7 @@ export {
   latestCopy, claimCopy, claimLatest, checkCopy, vaultCopy,
   BackupError, BACKUP_VERSION, BACKUP_DEBOUNCE_MS, BACKUP_MAX_WAIT_MS, COURIER_BACKUP_ORIGIN, SUPERSEDED_MESSAGE,
   type BackupKey, type BackupStore, type BackupInfo, type BackupContents, type RestoredBackup,
-  type BackupSyncOptions, type SyncedVault, type BackupErrorCode, type ReadBackupOptions, type WriteBackupOptions,
+  type BackupSyncOptions, type SyncedVault, type BackupErrorCode, type ReadBackupOptions, type WriteBackupOptions, type ClaimLatestOptions,
 } from './mls/backup.js';
 export { kvTransport } from './mls/transport.js';
 export { browserVault } from './mls/browser-vault.js';
