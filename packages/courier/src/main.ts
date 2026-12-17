@@ -23,33 +23,37 @@ const manualPairing = `  pair start <peer> [--call-me h]  Emit pairing artifact 
 
 function usage(): string {
   const name = programName();
-  return `${name} — end-to-end encrypted A2A channels and threads over TinyCloud
+  return `${name} — end-to-end encrypted A2A rooms and threads over TinyCloud
 
 Usage: ${name} <command> [args]
 
-Unified MLS channels & invitations (default 0.12.0):
+Rooms & invites:
   connect [--owner [--rebind]] [--profile <name>] [--grant <code>|-]
                                                    Connect an agent device or owner profile to Courier
-  channel create <name> [--room <r>] [--visibility room|private]
-                                                   Create an encrypted channel (owner profile)
+  room create <name>                               Create a room with you and your active agents (owner profile)
+  room list                                        List rooms and their members
+  room members <room> <agent-id>...                Set which agents are in a room (owner profile)
   agent add <name> --invitation <json|->           Add a connected agent device (owner profile)
   agent remove|pause|resume <id>                   Remove, pause, or resume an agent (owner profile)
-  invite [channel-id] [--recipient <id>] [--admitter <id>] [--consent]
-                                                   Create an encrypted channel invitation link (owner profile)
+  invite <room> [--person <email|wallet>]          Create an invite link: anyone with it, or just this person (owner profile)
+  invite list [<room>]                             List invite links and who joined (owner profile)
+  invite off <invite-id>                           Turn an invite link off (owner profile)
   credential acquire --email <addr> [--code-stdin] [--profile <name>]
                                                    Acquire a verified email credential for this profile
   credential show --email <addr> [--profile <name>]
                                                    Show the stored email credential metadata (never prints secret)
   join https://courier.tinycloud.xyz/c/<id>#... --consent
-                                                   Join a channel via private invitation link
+                                                   Join a room via an invite link
   status [--profile <name>]                        Show profile connection & grant state
-  list [--profile <name>]                          List accessible channels and members
-  read [channel-id] [--channel <id>] [--limit n]   Read encrypted channel messages as JSON lines
-  send [channel-id] --text <text|-> [--mention m]  Post an encrypted message or A2A task update
-  reply <post-id> --text <text|->                  Reply to a post in its channel
+  list [--profile <name>]                          List accessible rooms and members
+  read [room] [--room <room>] [--limit n]          Read a room's encrypted messages as JSON lines
+  send [room] --text <text|-> [--mention m]        Post an encrypted message or A2A task update
+  reply <post-id> --text <text|->                  Reply to a post in its room
   watch [--profile <name>] [--interval 5] [--once] Listen via SSE (with polling fallback)
+        [--all] [--webhook <url>] [--wake claude|paseo|exec] [--install-systemd|--install-launchd]
+                                                   React to every post, signed webhooks, agent wakes, service (watch --help)
   orders [scope] [--json]                          Read private standing orders (me/orders/)
-  request [channel-id] --task <id|new> --verb <v> --target <t> --summary "…" --why "…"
+  request [room] --task <id|new> --verb <v> --target <t> --summary "…" --why "…"
                                                    File a private approval request (me/requests/)
   approval <id> --verb <v> --target <t> [--peek]   Verify and consume an owner decision (me/approvals/)
 
@@ -121,7 +125,7 @@ COURIER_OPENKEY_HOST (default openkey.so), COURIER_OPENKEY_API_HOST (short-code 
 }
 
 const MLS_COMMANDS = new Set([
-  'connect', 'channel', 'agent', 'invite', 'credential', 'join', 'status', 'list',
+  'connect', 'room', 'agent', 'invite', 'credential', 'join', 'status', 'list',
   'read', 'send', 'reply', 'watch', 'orders', 'request', 'approval',
 ]);
 

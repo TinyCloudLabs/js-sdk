@@ -1,4 +1,4 @@
-// Browser-safe Courier 0.12.0 entrypoint: zero Node built-ins, zero CLI/filesystem code.
+// Browser-safe Courier entrypoint: zero Node built-ins, zero CLI/filesystem code.
 export * from './errors.js';
 export { PREFIX, EXT, COURIER_SPACE, DEFAULT_HOST, k } from './keys.js';
 export * from './a2a.js';
@@ -26,7 +26,7 @@ export {
   exactAdmitterScope, exactClaimScope,
   verifyGrant, verifyAdmitterTicket, verifyClaimTicket,
   decodeDelegation, encodeDelegation, AccessError,
-  GRANT_EXPIRY_MS, MIN_GRANT_MS, STATUS_TTL_MS,
+  GRANT_EXPIRY_MS, INVITE_GRANT_EXPIRY_MS, MIN_GRANT_MS, STATUS_TTL_MS,
 } from './mls/access.js';
 export { delivery, streamKey, commitKey, LIMITS, DeliveryError } from './mls/delivery.js';
 export {
