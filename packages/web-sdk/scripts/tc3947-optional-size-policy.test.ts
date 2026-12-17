@@ -3,14 +3,15 @@ import root from "./replica-size-ledger.json";
 import optionalLedger from "./replica-optional-size-ledger.json";
 import { approvedTc3947Optional, evaluateOptionalBudget, optionalFormats, optionalSourcePins, validateOptionalEntryTransition, validateOptionalLedger, validateTc3947OptionalTransition, type OptionalLedger } from "./replica-optional-size-policy";
 
-// This admission is tested in its own context: the later #1161, #1180, #1190, #1319 and #1367 rows are removed.
+// This admission is tested in its own context: the later #1161, #1180, #1190, #1319, #1367 and #1332 rows are removed.
 const optional = structuredClone(optionalLedger) as OptionalLedger;
-optional.entries = optional.entries.filter((entry) => entry.pr !== "#1161" && entry.pr !== "#1180" && entry.pr !== "#1190" && entry.pr !== "#1319" && entry.pr !== "#1367");
+optional.entries = optional.entries.filter((entry) => entry.pr !== "#1161" && entry.pr !== "#1180" && entry.pr !== "#1190" && entry.pr !== "#1319" && entry.pr !== "#1367" && entry.pr !== "#1332");
 
 const validate = (value: OptionalLedger) => validateOptionalLedger(value, true, true, true, true, true, true, true, true, true, true, true, true, true, root.tc2481OfflineReplicaTransport, root.tc2931BootstrapScope, root.tc3947ReplicaRevokeRoot);
 // The later TC-4650 admission is removed too: its paired root row and optional record restore the TC-3947 caps.
 const tc3947Root = { ...root, tc4650BootstrapSpacesKvWorker: undefined };
 delete optional.tc4650;
+delete optional.tc503;
 optional.allowance = { ...approvedTc3947Optional.firstImport.ceiling, ...approvedTc3947Optional.activation.ceiling };
 
 test("TC-3947 optional admission keeps exact accounting and the mandatory direct gate", () => {

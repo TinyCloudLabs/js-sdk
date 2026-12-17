@@ -31,11 +31,12 @@ delete root.tc3522InvocationRefusalReplicaWorker;
 delete root.tc4650BootstrapSpacesKvWorker;
 const optional = structuredClone(optionalLedger) as OptionalLedger;
 delete optional.tc3947;
-optional.entries = optional.entries.filter((entry) => entry.pr !== "#1138" && entry.pr !== "#1161" && entry.pr !== "#1180" && entry.pr !== "#1190" && entry.pr !== "#1319" && entry.pr !== "#1367");
+optional.entries = optional.entries.filter((entry) => entry.pr !== "#1138" && entry.pr !== "#1161" && entry.pr !== "#1180" && entry.pr !== "#1190" && entry.pr !== "#1319" && entry.pr !== "#1367" && entry.pr !== "#1332");
 optional.allowance = { ...tc2931OptionalAllowance };
 
 const validate = (value: OptionalLedger) => validateOptionalLedger(value, true, true, true, true, true, true, true, true, true, true, true, true, true, root.tc2481OfflineReplicaTransport, root.tc2931BootstrapScope);
 delete optional.tc4650;
+delete optional.tc503;
 
 test("TC-2931 optional admission keeps exact accounting and the mandatory direct gate", () => {
   validate(optional);

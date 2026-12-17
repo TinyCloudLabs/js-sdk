@@ -13,6 +13,10 @@ import { MAX_REPLICA_WORKER_GZIP_BYTES, MAX_WORKER_GZIP_BYTES } from "../../repl
 
 const ledger = structuredClone(rootLedger) as unknown as Ledger;
 const optional = structuredClone(optionalLedger) as OptionalLedger;
+// This admission is tested in its own context: the later TC-503 record and its #1332 row are removed, restoring the TC-4650 caps.
+delete optional.tc503;
+optional.entries = optional.entries.filter((entry) => entry.pr !== "#1332");
+optional.allowance = { ...tc4650OptionalAllowance };
 const row = ledger.tc4650BootstrapSpacesKvWorker!;
 const before: Ledger = { ...ledger, tc4650BootstrapSpacesKvWorker: undefined };
 const head = "03d401f02a9707cebc49815e2923299de0c46eb5";

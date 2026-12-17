@@ -11,6 +11,7 @@ import { evaluateOptionalBudget, validateTc2481WebOptionalTransition } from "./r
 import type { Ledger } from "./replica-size-policy";
 
 const finalShipped = JSON.parse(readFileSync(resolve(import.meta.dir, "replica-optional-size-ledger.json"), "utf8")) as OptionalLedger;
+delete finalShipped.tc503;
 delete finalShipped.tc4650;
 delete finalShipped.tc3947;
 delete finalShipped.tc2931;
