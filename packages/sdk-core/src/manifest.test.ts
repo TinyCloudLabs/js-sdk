@@ -11,6 +11,9 @@ import { authorizationVerdictOf } from "@tinycloud/sdk-services";
 import {
   DEFAULT_EXPIRY,
   DEFAULT_KNOWLEDGE_ROOT,
+  MAX_MANIFEST_DOCS,
+  MAX_MANIFEST_DOC_TEXT_LENGTH,
+  MAX_MANIFEST_DOC_URL_LENGTH,
   ManifestValidationError,
   applyPrefix,
   composeManifestRequest,
@@ -20,7 +23,9 @@ import {
   normalizeDefaults,
   parseExpiry,
   resolveManifest,
+  resolveManifestDocs,
   resolveManifestKnowledgeRoot,
+  resolveManifestOwner,
   resourceCapabilitiesToSpaceAbilitiesMap,
   validateManifest,
   type Manifest,
@@ -356,6 +361,235 @@ describe("resolveManifestKnowledgeRoot", () => {
 
   it("returns undefined when omitted", () => {
     expect(resolveManifestKnowledgeRoot(undefined)).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// resolveManifestDocs
+// ---------------------------------------------------------------------------
+
+describe("resolveManifestDocs", () => {
+  it("accepts public HTTPS doc URL strings and structured entries alongside knowledge", () => {
+    const manifest: Manifest = {
+      app_id: "xyz.tinycloud.tinychat",
+      name: "TinyCloud One",
+      knowledge: "knowledge/app.md",
+      docs: [
+        "https://agents.tinycloud.xyz/skills/chat.md",
+        {
+          url: "https://agents.tinycloud.xyz/skills/feed.md",
+          title: "TinyCloud One Feed skill",
+          description: "Read before posting cards or reading responses.",
+        },
+      ],
+    };
+
+    expect(() => validateManifest(manifest)).not.toThrow();
+    expect(resolveManifestKnowledgeRoot(manifest.knowledge)).toBe("knowledge/app.md");
+    expect(resolveManifestDocs(manifest.docs)).toEqual([
+      { url: "https://agents.tinycloud.xyz/skills/chat.md" },
+      {
+        url: "https://agents.tinycloud.xyz/skills/feed.md",
+        title: "TinyCloud One Feed skill",
+        description: "Read before posting cards or reading responses.",
+      },
+    ]);
+  });
+
+  it("creates zero capabilities when resolving a manifest with docs", () => {
+    const resolved = resolveManifest({
+      app_id: "com.example.docs",
+      name: "Docs App",
+      defaults: false,
+      docs: ["https://agents.tinycloud.xyz/skills/feed.md"],
+      permissions: [],
+    });
+
+    expect(resolved.resources).toEqual([]);
+    expect(resolved.additionalDelegates).toEqual([]);
+  });
+
+  it("deduplicates repeated URLs while preserving first-seen order", () => {
+    expect(
+      resolveManifestDocs([
+        { url: "https://agents.tinycloud.xyz/skills/feed.md", title: "First" },
+        "https://agents.tinycloud.xyz/skills/feed.md",
+        "https://agents.tinycloud.xyz/skills/chat.md",
+      ]),
+    ).toEqual([
+      { url: "https://agents.tinycloud.xyz/skills/feed.md", title: "First" },
+      { url: "https://agents.tinycloud.xyz/skills/chat.md" },
+    ]);
+  });
+
+  it("returns empty array when omitted", () => {
+    expect(resolveManifestDocs(undefined)).toEqual([]);
+  });
+
+  it("keeps in-space knowledge validation restricted to knowledge/*.md", () => {
+    expect(() =>
+      validateManifest({
+        app_id: "com.listen.app",
+        name: "Listen",
+        knowledge: "https://agents.tinycloud.xyz/skills/feed.md",
+      }),
+    ).toThrow(ManifestValidationError);
+  });
+
+  it("rejects non-array docs, too many entries, and invalid entry shapes", () => {
+    expect(() => resolveManifestDocs("https://agents.tinycloud.xyz/skills/feed.md" as unknown as Manifest["docs"])).toThrow(
+      ManifestValidationError,
+    );
+    expect(() => resolveManifestDocs([null] as unknown as Manifest["docs"])).toThrow(ManifestValidationError);
+    expect(() =>
+      resolveManifestDocs(
+        Array.from({ length: MAX_MANIFEST_DOCS + 1 }, (_, i) => `https://example.com/doc-${i}.md`),
+      ),
+    ).toThrow(ManifestValidationError);
+  });
+
+  it("rejects unsafe schemes, embedded credentials, non-public hosts, and control characters", () => {
+    const badUrls = [
+      "",
+      "   https://agents.tinycloud.xyz/skills/feed.md",
+      "https://agents.tinycloud.xyz/skills/feed.md\n",
+      "http://agents.tinycloud.xyz/skills/feed.md",
+      "javascript:alert(1)",
+      "file:///etc/passwd",
+      "data:text/markdown,hello",
+      "https://user:pass@agents.tinycloud.xyz/skills/feed.md",
+      "https://user@agents.tinycloud.xyz/skills/feed.md",
+      "https://@agents.tinycloud.xyz/skills/feed.md",
+      "https://localhost/skills/feed.md",
+      "https://sub.localhost/skills/feed.md",
+      "https://service.local/skills/feed.md",
+      "https://service.internal/skills/feed.md",
+      "https://intranet/skills/feed.md",
+      "https://127.0.0.1/skills/feed.md",
+      "https://169.254.169.254/latest/meta-data",
+      "https://2130706433/skills/feed.md",
+      "https://0x7f.1/skills/feed.md",
+      "https://[::1]/skills/feed.md",
+      `https://agents.tinycloud.xyz/${"a".repeat(MAX_MANIFEST_DOC_URL_LENGTH)}`,
+    ];
+    for (const url of badUrls) {
+      expect(() => validateManifest({ app_id: "a.b.c", name: "x", docs: [url] })).toThrow(ManifestValidationError);
+      expect(() => validateManifest({ app_id: "a.b.c", name: "x", docs: [{ url }] })).toThrow(ManifestValidationError);
+    }
+
+    expect(() =>
+      validateManifest({
+        app_id: "a.b.c",
+        name: "x",
+        docs: [{ url: "https://agents.tinycloud.xyz/skills/feed.md", title: "   " }],
+      }),
+    ).toThrow(ManifestValidationError);
+    expect(() =>
+      validateManifest({
+        app_id: "a.b.c",
+        name: "x",
+        docs: [{ url: "https://agents.tinycloud.xyz/skills/feed.md", description: "line1\nline2" }],
+      }),
+    ).toThrow(ManifestValidationError);
+    expect(() =>
+      validateManifest({
+        app_id: "a.b.c",
+        name: "x",
+        docs: [{ url: "https://agents.tinycloud.xyz/skills/feed.md", description: "a".repeat(MAX_MANIFEST_DOC_TEXT_LENGTH + 1) }],
+      }),
+    ).toThrow(ManifestValidationError);
+  });
+
+  it("rejects {owner} placeholders, braces, and percent-encoded braces in standalone resolveManifestDocs()", () => {
+    const badBraceUrls = [
+      "https://agents.tinycloud.xyz/{owner}/feed.md",
+      "https://agents.tinycloud.xyz/%7Bowner%7D/feed.md",
+      "https://agents.tinycloud.xyz/%7bowner%7d/feed.md",
+      "https://agents.tinycloud.xyz/skills/{id}.md",
+    ];
+    for (const url of badBraceUrls) {
+      expect(() => resolveManifestDocs([url])).toThrow(ManifestValidationError);
+      expect(() => resolveManifestDocs([{ url }])).toThrow(ManifestValidationError);
+    }
+
+    const badTexts = ["Docs for {owner}", "Docs %7bowner%7d", "Title } extra", "For %7Bowner%7D", "Note {x}"];
+    for (const badText of badTexts) {
+      expect(() =>
+        resolveManifestDocs([{ url: "https://agents.tinycloud.xyz/skills/feed.md", title: badText }]),
+      ).toThrow(ManifestValidationError);
+      expect(() =>
+        resolveManifestDocs([{ url: "https://agents.tinycloud.xyz/skills/feed.md", description: badText }]),
+      ).toThrow(ManifestValidationError);
+    }
+
+    expect(() =>
+      resolveManifestOwner(
+        {
+          app_id: "a.b.c",
+          name: "x",
+          docs: ["https://agents.tinycloud.xyz/{owner}/feed.md"],
+        },
+        "did:pkh:eip155:1:0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
+      ),
+    ).toThrow(ManifestValidationError);
+    expect(() =>
+      resolveManifestOwner(
+        {
+          app_id: "a.b.c",
+          name: "x",
+          docs: [{ url: "https://agents.tinycloud.xyz/skills/feed.md", description: "For {owner}" }],
+        },
+        "did:pkh:eip155:1:0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
+      ),
+    ).toThrow(ManifestValidationError);
+  });
+
+  it("rejects bidi, zero-width, line/paragraph separator, and C1 control characters across url, title, and description", () => {
+    const invisibleChars = [
+      "\u202E", // RLO
+      "\u2066", // LRI
+      "\u200D", // ZWJ
+      "\u200B", // ZWSP
+      "\u2028", // line separator
+      "\u2029", // paragraph separator
+      "\u009B", // C1 CSI
+    ];
+    for (const ch of invisibleChars) {
+      expect(() => resolveManifestDocs([`https://agents.tinycloud.xyz/skills/feed${ch}.md`])).toThrow(
+        ManifestValidationError,
+      );
+      expect(() => resolveManifestDocs([`https://agents.${ch}tinycloud.xyz/skills/feed.md`])).toThrow(
+        ManifestValidationError,
+      );
+      expect(() =>
+        resolveManifestDocs([{ url: "https://agents.tinycloud.xyz/skills/feed.md", title: `Feed${ch}Skill` }]),
+      ).toThrow(ManifestValidationError);
+      expect(() =>
+        resolveManifestDocs([
+          { url: "https://agents.tinycloud.xyz/skills/feed.md", description: `Read${ch}first` },
+        ]),
+      ).toThrow(ManifestValidationError);
+    }
+  });
+
+  it("rejects URLs exceeding the max length after percent-encoding and malformed slash or empty-authority forms", () => {
+    const encodedTooLong = `https://agents.tinycloud.xyz/${"é".repeat(400)}`;
+    expect(encodedTooLong.length).toBeLessThanOrEqual(MAX_MANIFEST_DOC_URL_LENGTH);
+    expect(new URL(encodedTooLong).href.length).toBeGreaterThan(MAX_MANIFEST_DOC_URL_LENGTH);
+    expect(() => resolveManifestDocs([encodedTooLong])).toThrow(ManifestValidationError);
+
+    const malformedAuthorities = [
+      "https:///agents.tinycloud.xyz/skills/feed.md",
+      "https:///@agents.tinycloud.xyz/skills/feed.md",
+      "https://////agents.tinycloud.xyz/skills/feed.md",
+      "https://\\@agents.tinycloud.xyz/skills/feed.md",
+      "https://\\agents.tinycloud.xyz/skills/feed.md",
+      "https://:@agents.tinycloud.xyz/skills/feed.md",
+    ];
+    for (const url of malformedAuthorities) {
+      expect(() => resolveManifestDocs([url])).toThrow(ManifestValidationError);
+      expect(() => resolveManifestDocs([{ url }])).toThrow(ManifestValidationError);
+    }
   });
 });
 

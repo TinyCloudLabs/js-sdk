@@ -33,7 +33,7 @@ import {
   validateServiceName,
 } from "../feed/service.js";
 import { deliverFeedWebhook, resolveFeedWebhookConfig } from "../feed/webhook.js";
-import { connectFeedAgent, feedAgentPermissions, FEED_PREFIX, FEED_REGISTRY } from "../feed/connection.js";
+import { connectFeedAgent, FEED_PREFIX, FEED_REGISTRY, FEED_SKILL_DOC, feedAgentPermissions } from "../feed/connection.js";
 import { disconnectFeedAgent } from "../feed/disconnect.js";
 import { revokeIssuedDelegation } from "./delegation.js";
 import { exportFeedRawSnapshot } from "../feed/export.js";
@@ -124,7 +124,7 @@ export async function runFeedConnect(options: { agent: string; to: string; label
           const { delegation } = await node.delegateTo(did, feedAgentPermissions(space, resources), { expiry, requireActivation: true });
           return delegation;
         });
-        outputJson({ source, delegation });
+        outputJson({ source, delegation, docs: [FEED_SKILL_DOC] });
       } catch (error) { return handleError(error); }
 }
 
@@ -185,7 +185,7 @@ export async function runFeedCardMd(options: { agent: string }, command: Command
         const stored = value(await readFeedCardMd(responses));
         const cardMd = stored === null ? DEFAULT_CARD_MD : markDefault(stored);
         await rememberCardMdVersion(await ProfileManager.ensureProfileDir(profile.profile), options.agent, cardMd.version);
-        outputJson(cardMd);
+        outputJson({ ...cardMd, docs: [FEED_SKILL_DOC] });
       } catch (error) { return handleError(error); }
 }
 

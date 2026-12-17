@@ -112,6 +112,33 @@ export type ManifestKnowledge = true | string;
 export const DEFAULT_KNOWLEDGE_ROOT = "knowledge/index.md";
 
 /**
+ * A recommended public HTTPS doc or agent skill pointer declared in a manifest.
+ * Metadata only; never creates capabilities.
+ */
+export interface ManifestDoc {
+  /** Public HTTPS URL to a markdown doc or agent skill. */
+  url: string;
+  /** Optional short title describing the doc or skill. */
+  title?: string;
+  /** Optional plain-English note on when an agent should read this doc. */
+  description?: string;
+}
+
+/** Shorthand URL string or structured entry in `manifest.docs`. */
+export type ManifestDocPointer = string | ManifestDoc;
+
+/** Normalized public HTTPS doc or skill pointer returned by {@link resolveManifestDocs}. */
+export interface ResolvedManifestDoc {
+  url: string;
+  title?: string;
+  description?: string;
+}
+
+export const MAX_MANIFEST_DOCS = 16;
+export const MAX_MANIFEST_DOC_URL_LENGTH = 2048;
+export const MAX_MANIFEST_DOC_TEXT_LENGTH = 280;
+
+/**
  * The raw manifest shape an app declares. See `.claude/specs/manifest.md`.
  */
 export interface Manifest {
@@ -150,6 +177,8 @@ export interface Manifest {
   includePublicSpace?: boolean;
   /** Agent-readable knowledge bundle root. `true` means `knowledge/index.md`. */
   knowledge?: ManifestKnowledge;
+  /** Public HTTPS agent documentation or skill pointers. Metadata only; never creates capabilities. */
+  docs?: ManifestDocPointer[];
   /**
    * Additional permissions beyond the defaults. Use for cross-space access,
    * DuckDB (opt-in), or `skipPrefix: true` entries.
@@ -914,6 +943,9 @@ export function validateManifest(input: unknown): Manifest {
   if (m.knowledge !== undefined) {
     resolveManifestKnowledgeRoot(m.knowledge);
   }
+  if (m.docs !== undefined) {
+    resolveManifestDocs(m.docs);
+  }
   if (m.permissions !== undefined) {
     if (!Array.isArray(m.permissions)) {
       throw new ManifestValidationError(
@@ -1020,6 +1052,154 @@ export function resolveManifestKnowledgeRoot(
     );
   }
   return knowledge;
+}
+
+const MANIFEST_DOC_FORBIDDEN_CHARS_RE =
+  /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2028\u2029\u2060-\u2069\uFEFF]/;
+const MANIFEST_DOC_FORBIDDEN_TEMPLATE_RE = /[{}]|%7[bd]/i;
+
+function validateManifestDocUrl(raw: unknown, label: string): string {
+  if (typeof raw !== "string" || raw.length === 0) {
+    throw new ManifestValidationError(`${label} must be a non-empty https:// URL`);
+  }
+  if (raw.length > MAX_MANIFEST_DOC_URL_LENGTH) {
+    throw new ManifestValidationError(
+      `${label} must be at most ${MAX_MANIFEST_DOC_URL_LENGTH} characters`,
+    );
+  }
+  if (MANIFEST_DOC_FORBIDDEN_CHARS_RE.test(raw)) {
+    throw new ManifestValidationError(
+      `${label} must not contain control or invisible formatting characters`,
+    );
+  }
+  if (MANIFEST_DOC_FORBIDDEN_TEMPLATE_RE.test(raw)) {
+    throw new ManifestValidationError(
+      `${label} must not contain template placeholders or braces`,
+    );
+  }
+  if (raw !== raw.trim() || /\s/.test(raw) || !/^https:\/\//i.test(raw)) {
+    throw new ManifestValidationError(`${label} must be a valid https:// URL without whitespace`);
+  }
+  const afterScheme = raw.slice("https://".length);
+  const authority = afterScheme.split(/[/?#\\]/, 1)[0] ?? "";
+  if (afterScheme.startsWith("/") || afterScheme.startsWith("\\") || authority.length === 0) {
+    throw new ManifestValidationError(`${label} must have a valid https:// host`);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new ManifestValidationError(`${label} must be a valid https:// URL`);
+  }
+  if (parsed.protocol !== "https:") {
+    throw new ManifestValidationError(`${label} must use https://`);
+  }
+  if (parsed.href.length > MAX_MANIFEST_DOC_URL_LENGTH) {
+    throw new ManifestValidationError(
+      `${label} must be at most ${MAX_MANIFEST_DOC_URL_LENGTH} characters`,
+    );
+  }
+  if (MANIFEST_DOC_FORBIDDEN_TEMPLATE_RE.test(parsed.href)) {
+    throw new ManifestValidationError(
+      `${label} must not contain template placeholders or braces`,
+    );
+  }
+  if (parsed.username !== "" || parsed.password !== "" || authority.includes("@")) {
+    throw new ManifestValidationError(`${label} must not contain embedded credentials`);
+  }
+  const rawHostname = parsed.hostname.toLowerCase();
+  const hostname = rawHostname.endsWith(".") ? rawHostname.slice(0, -1) : rawHostname;
+  const labels = hostname.split(".");
+  const lastLabel = labels[labels.length - 1] ?? "";
+  if (
+    hostname.length === 0 ||
+    !hostname.includes(".") ||
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname.endsWith(".local") ||
+    hostname.endsWith(".internal") ||
+    hostname.startsWith("[") ||
+    hostname.includes(":") ||
+    labels.some((part) => part.length === 0) ||
+    /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname) ||
+    /^\d+$/.test(lastLabel)
+  ) {
+    throw new ManifestValidationError(`${label} must target a public HTTPS host`);
+  }
+  return parsed.href;
+}
+
+function validateManifestDocText(value: unknown, label: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") {
+    throw new ManifestValidationError(`${label} must be a non-empty string`);
+  }
+  if (MANIFEST_DOC_FORBIDDEN_CHARS_RE.test(value)) {
+    throw new ManifestValidationError(
+      `${label} must not contain control or invisible formatting characters`,
+    );
+  }
+  if (MANIFEST_DOC_FORBIDDEN_TEMPLATE_RE.test(value)) {
+    throw new ManifestValidationError(
+      `${label} must not contain template placeholders or braces`,
+    );
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || value.length > MAX_MANIFEST_DOC_TEXT_LENGTH) {
+    throw new ManifestValidationError(
+      `${label} must be between 1 and ${MAX_MANIFEST_DOC_TEXT_LENGTH} characters`,
+    );
+  }
+  return trimmed;
+}
+
+/**
+ * Resolve a manifest's public HTTPS agent documentation or skill pointers.
+ *
+ * This is metadata only; manifest docs never create capabilities.
+ */
+export function resolveManifestDocs(
+  docs: Manifest["docs"] | undefined,
+): ResolvedManifestDoc[] {
+  if (docs === undefined) {
+    return [];
+  }
+  if (!Array.isArray(docs)) {
+    throw new ManifestValidationError("manifest.docs must be an array");
+  }
+  if (docs.length > MAX_MANIFEST_DOCS) {
+    throw new ManifestValidationError(
+      `manifest.docs must contain at most ${MAX_MANIFEST_DOCS} entries`,
+    );
+  }
+  const resolved: ResolvedManifestDoc[] = [];
+  const seen = new Set<string>();
+  for (const [index, entry] of docs.entries()) {
+    const label = `manifest.docs[${index}]`;
+    let url: string;
+    let title: string | undefined;
+    let description: string | undefined;
+    if (typeof entry === "string") {
+      url = validateManifestDocUrl(entry, label);
+    } else if (entry !== null && typeof entry === "object" && !Array.isArray(entry)) {
+      const candidate = entry as { url?: unknown; title?: unknown; description?: unknown };
+      url = validateManifestDocUrl(candidate.url, `${label}.url`);
+      title = validateManifestDocText(candidate.title, `${label}.title`);
+      description = validateManifestDocText(candidate.description, `${label}.description`);
+    } else {
+      throw new ManifestValidationError(
+        `${label} must be an https:// URL string or { url, title?, description? }`,
+      );
+    }
+    if (seen.has(url)) continue;
+    seen.add(url);
+    resolved.push({
+      url,
+      ...(title !== undefined ? { title } : {}),
+      ...(description !== undefined ? { description } : {}),
+    });
+  }
+  return resolved;
 }
 
 function validateManifestSecrets(secrets: unknown): void {
@@ -1642,6 +1822,9 @@ export function composeManifestRequest(
           app_id,
           manifests: appManifests.map((manifest) => ({
             ...manifest,
+            ...(manifest.docs !== undefined
+              ? { docs: manifest.docs.map((entry) => (typeof entry === "string" ? entry : { ...entry })) }
+              : {}),
             permissions: manifest.permissions?.map(clonePermissionEntry),
           })),
         }))
