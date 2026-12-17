@@ -146,6 +146,7 @@ import {
   type PermissionRequestArtifact,
 } from "../lib/permissions.js";
 import { approvalNotices } from "../lib/approval-notices.js";
+import { manifestBroadSecretDecryptNotice } from "../lib/manifest-secret-hints.js";
 import {
   APPS_AGENT_EXPIRY,
   APPS_AGENT_EXPIRY_DAYS,
@@ -687,6 +688,10 @@ export async function runAuthLogin(options: Record<string, any>, cmd: Command): 
         if (options.manifest && await manifestDeclaresSecrets(options.manifest)) {
           process.stderr.write(`This manifest's secrets are not part of the sign-in. Request them separately (1h by default, --renew up to 30d): ${CLI_NAME} auth request --grant --manifest ${options.manifest} --secrets-only\n`);
         }
+        if (options.manifest) {
+          const broadDecryptNotice = await manifestBroadSecretDecryptNotice(options.manifest);
+          if (broadDecryptNotice !== undefined) process.stderr.write(`${broadDecryptNotice}\n`);
+        }
         const profileConfig = await ProfileManager.getProfile(ctx.profile).catch((error: unknown) => {
           if (error instanceof CLIError && error.code === "PROFILE_NOT_FOUND") return undefined;
           throw error;
@@ -976,6 +981,10 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command)
         const requested = preset === undefined
           ? await collectRequestedPermissions(options, ctx.profile, resolutionOptions)
           : await resolvePermissionSpaces(appsAgentPermissions(preset.mode, preset.appIds), ctx.profile, resolutionOptions);
+        if (preset === undefined && options.manifest && !options.secretsOnly) {
+          const broadDecryptNotice = await manifestBroadSecretDecryptNotice(options.manifest);
+          if (broadDecryptNotice !== undefined) process.stderr.write(`${broadDecryptNotice}\n`);
+        }
         // Secrets (TC-4600): 1h unless --expiry names longer, at most the 7-day secret grant cap. Any encryption entry
         // (`sensitive`) keeps renewal off by default and short, and is never standing access.
         const sensitive = renewalIsSensitive(requested);
