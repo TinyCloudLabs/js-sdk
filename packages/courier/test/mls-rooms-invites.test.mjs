@@ -248,6 +248,9 @@ test('admission is idempotent across repeated claims, the agent and the owner', 
   assert.equal((await keys(ctx, `${INVITES}${inv.inviteId}/claims/`)).length, 1);
 
   // The owner admits first (as if the agent were slow), then the agent looks at the same claim.
+  // The waiting time counts from when the owner first sees the claim.
+  await ws.refresh();
+  assert.ok(!members(ws, room).includes(g.dev.id), 'the room agent gets the first chance');
   const now = Date.now;
   Date.now = () => now() + 6 * 60_000;
   try { await ws.refresh(); } finally { Date.now = now; }

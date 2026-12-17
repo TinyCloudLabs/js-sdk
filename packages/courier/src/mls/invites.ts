@@ -17,7 +17,8 @@ const INVITE_ID=/^[A-Za-z0-9_-]{8,128}$/
 const DEVICE=/^did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{44}$/
 const ROOM=/^[A-Za-z0-9_-]{1,128}$/
 const ACCOUNT=/^did:pkh:eip155:(\d{1,12}):(0x[0-9a-f]{40})$/
-const SESSION=/^did:[a-z0-9]{1,16}:[A-Za-z0-9._:%-]{1,256}$/
+// Session keys are Ed25519 did:key, the only kind the node issues grants to.
+const SESSION=DEVICE
 const MAX_KV_BYTES=512*1024
 const enc=new TextEncoder()
 const dec=new TextDecoder('utf-8',{fatal:true})
@@ -160,6 +161,8 @@ export interface DelegatedCommitRecord{
   inviteId:string
   commit:string
   auth:DelegatedAdmitAuth
+  /** When the admitter let the guest in (ms). */
+  admittedAt?:number
 }
 export interface ClaimAccessHandle{
   kv:unknown
@@ -441,6 +444,30 @@ export async function createInviteJson(kvObj:unknown,key:string,value:unknown,sa
   throw Error(`Invite write failed (${code??status})`)
 }
 
+/** Role for a guest let in with `policy`: the link decides, and a guest that joins as an agent stays an agent. */
+export function guestRole(policy:InvitePolicy,claimed:'human'|'agent'):'human'|'agent'{
+  return claimed==='agent'||policy.role==='agent'?'agent':'human'
+}
+/** A guest's display name, marked when it matches "Owner" or the name of someone already in the room. */
+export function guestName(name:string,taken:string[]):string{
+  const n=name.trim()
+  const key=n.toLowerCase()
+  if(key==='owner'||taken.some(t=>t.trim().toLowerCase()===key))return `${n.slice(0,72)} (guest)`
+  return n
+}
+
+/** Leaves this device's claim. The key is this device's own, so a claim already there is its earlier one. */
+async function putClaim(kvObj:unknown,key:string,claim:JoinClaim):Promise<void>{
+  const serialized=JSON.stringify(claim)
+  if(enc.encode(serialized).length>MAX_KV_BYTES)throw Error('Invite record too large')
+  const r=await asKv(kvObj).put(key,serialized,{prefix:'',ifNoneMatch:'*',contentType:'application/json',timeout:8000})
+  if(r.ok)return
+  const code=r.error?.code
+  const status=Number(r.error?.meta?.status)
+  if(code==='KV_PRECONDITION_FAILED'||status===412)return
+  throw Error(`Invite write failed (${code??status})`)
+}
+
 /** Lists keys under `prefix` (paged). Returns full keys. */
 export async function listInviteKeys(kvObj:unknown,prefix:string):Promise<string[]>{
   const kv=kvObj as {list?(o:Record<string,unknown>):Promise<KvRes<{keys:string[];truncated?:boolean;nextCursor?:string}>>}|null
@@ -534,14 +561,7 @@ export async function claimInvite(args:{
     inviteId:link.inviteId,room:link.room,session:args.guestSession,name:clean,role,keyPackage:kp,claimedAt:Date.now(),
     ...(args.verifiedProof?{verifiedProof:args.verifiedProof}:{}),
   },args.guestSessionJwk)
-  try{
-    await createInviteJson(
-      args.claimAccess.kv,
-      inviteClaimKey(link.inviteId,me),
-      claim,
-      (existing)=>isObj(existing)&&existing.v===2&&existing.inviteId===link.inviteId&&existing.room===link.room&&existing.guest===me&&existing.session===args.guestSession,
-    )
-  }catch(e){throw inactive(e)}
+  try{await putClaim(args.claimAccess.kv,inviteClaimKey(link.inviteId,me),claim)}catch(e){throw inactive(e)}
 
   const deadline=Date.now()+(args.waitMs??15_000)
   let wakeResolve:(()=>void)|undefined

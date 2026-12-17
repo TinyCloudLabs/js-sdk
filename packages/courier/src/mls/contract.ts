@@ -19,8 +19,10 @@ export interface Workspace {
  createRoom(name:string):Promise<string>;
  renameRoom?(room:string,name:string):Promise<void>;
  setMembers(room:string,members:string[]):Promise<void>;
+ /** Sets which agents are in a room. People who joined through an invite link stay in. */
+ setAgents?(room:string,agents:string[]):Promise<void>;
  send(room:string,text:string,mentions:string[],replyTo?:string,task?:Post['task'],a2a?:unknown):Promise<void>;
- createInvite?(room:string,opts?:{mode?:InviteMode;recipient?:string;baseUrl?:string}):Promise<CreatedInvite>;
+ createInvite?(room:string,opts?:{mode?:InviteMode;recipient?:string;role?:'human'|'agent';baseUrl?:string}):Promise<CreatedInvite>;
  listInvites?(room?:string):InviteInfo[];
  revokeInvite?(inviteId:string):Promise<void>;
  importHistory?(archive:{rooms:Room[];messages:Post[]}):Promise<void>;

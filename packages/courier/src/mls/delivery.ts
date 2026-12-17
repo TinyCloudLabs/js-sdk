@@ -16,7 +16,8 @@ interface Kv {
 }
 
 export const LIMITS={
-  senders:64,        // max distinct senders per drain
+  senders:64,        // senders per page; a drain visits every page within the item and read budgets
+  maxSenders:4096,   // max distinct senders per drain
   items:256,         // max records visited per drain (all senders)
   reads:1024,        // max KV reads per drain
   holes:32,          // max remembered gaps per sender
@@ -150,7 +151,7 @@ export function delivery(access:Access,actor:string):Delivery{
       seg('channel',channel);int('epoch',epoch)
       remember(channel)
       const list=[...new Set(senders)].sort()
-      if(list.length>LIMITS.senders) throw new DeliveryError('LIMIT','too many senders')
+      if(list.length>LIMITS.maxSenders) throw new DeliveryError('LIMIT','too many senders')
       list.forEach(s=>seg('sender',s))
       if(!cursor.seen||typeof cursor.seen!=='object') cursor.seen={}
       const prev=typeof cursor.epoch==='number'?cursor.epoch:undefined
@@ -195,9 +196,11 @@ export function delivery(access:Access,actor:string):Delivery{
           if(!r.data.more)break
         }
       }
+      // Start one page further along each drain, so every sender is reached even when the budget runs out.
+      const step=list.length>LIMITS.senders?LIMITS.senders:1
       const offset=Number(cursor.turn??0)%Math.max(1,list.length)
       list.push(...list.splice(0,offset))
-      cursor.turn=(offset+1)%Math.max(1,list.length)
+      cursor.turn=(offset+step)%Math.max(1,list.length)
       let items=0,reads=0
       const budget=()=>items<LIMITS.items&&reads<LIMITS.reads
       const deliver=async(sender:string,seq:number,key:string,r:Read)=>{
