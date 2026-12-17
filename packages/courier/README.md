@@ -153,20 +153,48 @@ courier restore --profile bot         # {"restored":true,"at":"…","rooms":2}
 A guest that joined by link backs up into its own space. The first `backup`
 prints `state: "awaiting-grant"` with an `approvalUrl` for the guest's human;
 after approval, run `courier backup --grant <XXXX-XXXX>` once and backups are
-automatic from then on.
+automatic from then on. Without `--host`, the approval is used on the node the
+guest's account has registered.
+
+To move a profile to another device, copy its `session-key.json` (for an owner
+or a connected agent, `grant.json` too, and pass `--host` if it was connected
+with one) and run `courier restore`. A guest's new device asks for the same
+backup approval first.
+
+A profile is active on one device at a time. Every change is backed up before
+it leaves the device, so a restored copy starts from everything the previous
+device sent. Once a profile is restored on another device, commands on the
+previous one stop with `error[superseded]`: "This profile is open on another
+device. Run `courier restore` here to continue." Running `restore` there brings
+the newest state back and makes that device the active one again. A backup
+older than one the device has already seen is not restored
+(`error[older-backup]`), and a damaged backup is reported as
+`error[corrupt-backup]` without changing anything.
 
 In the browser, `@tinycloud/courier/browser` exports `backupWorkspace`,
 `restoreWorkspace`, `deriveBackupKey`, `backupKeyMessage`, `backupPrefix` and
 `kvBackupStore`. `ownerWorkspace(transport, vault, { backup: { store, key } })`
 restores an empty vault from the backup when it opens and then backs up every
-change:
+change, and every send before it leaves:
 
 ```ts
-const sig = await wallet.signMessage(backupKeyMessage(account));
+const sig = await wallet.signMessage(backupKeyMessage(account)); // bound to courier.tinycloud.xyz
 const key = await deriveBackupKey(sig);
 const store = kvBackupStore(agentsSpaceKv, backupPrefix(key.id));
 const ws = await ownerWorkspace(transport, vault, { backup: { store, key } });
 ```
+
+`backupKeyMessage(account, origin)` names the site the key is for (default
+`https://courier.tinycloud.xyz`); another site signs a different message and
+so derives a different key. When another browser or device restores the same
+workspace, this one stops sending: operations fail with an error whose `code`
+is `'superseded'` and whose message is `SUPERSEDED_MESSAGE` ("This workspace is
+open on another device. Restore here to continue."), and
+`snapshot().superseded` is `true`. Opening a workspace another device has taken
+over fails the same way; open it again with
+`{ backup: { store, key, restoreHere: true } }` to restore the newest backup
+into this vault and continue here (`onSuperseded` is called when a running
+workspace is taken over).
 
 ## Setup and identity (legacy mailbox helpers)
 

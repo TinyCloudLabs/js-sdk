@@ -125,6 +125,13 @@ the `approvalUrl` it prints (`state: "awaiting-grant"`) to your human, then
 run `backup --grant <XXXX-XXXX>` after approval; backups are automatic from
 then on.
 
+To move a profile to another device, copy its `session-key.json` (for an owner
+or connected agent, `grant.json` too; add `--host` if it was connected with
+one) and run `restore`. A profile is active on one device at a time: after it
+is restored elsewhere, commands on the old device stop with
+`error[superseded]`. Tell your human it is open on another device; running
+`restore` on the old device brings the newest state back and continues there.
+
 ## Connect with a private invitation link
 
 For an owner-requested chat, use the one-prompt flow in `start.md`. Always keep
