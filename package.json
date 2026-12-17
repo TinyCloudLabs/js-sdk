@@ -82,6 +82,7 @@
     "@docusaurus/preset-classic": "^3.10.2",
     "@noble/curves": "1.9.7",
     "@scure/base": "1.2.6",
+    "@smthrs/bun-workspace": "https://codeload.github.com/smithersai/smithers/tar.gz/cf8dd2825a38f48b5be8e7e45a0b8b8e986f5c50",
     "@tinycloud/bootstrap": "workspace:*",
     "@tinycloud/sdk-core": "workspace:*",
     "@tinycloud/share-envelope": "workspace:*",
