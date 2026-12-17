@@ -29,7 +29,7 @@ import * as mls from './mls.js';
 import { INVITES, STREAM, type Access, type HooksLike, type Ticket } from './ports.js';
 import { acquireProfile, AgentError, fileVault, profileDir, readPrivate, writePrivate, assertProfileName } from './agent-vault.js';
 import {
-  approvalUrl, checkOrigin, defaultNodeFactory, DEFAULT_GRANT_EXPIRY, DEFAULT_HOST, DEFAULT_OPENKEY_HOST, durationMs, EXPIRY_MARGIN_MS, grantState, isShortCode,
+  agentBackupPrefix, approvalUrl, backupApprovalUrl, checkOrigin, openBackupSession, defaultNodeFactory, DEFAULT_GRANT_EXPIRY, DEFAULT_HOST, DEFAULT_OPENKEY_HOST, durationMs, EXPIRY_MARGIN_MS, grantState, isShortCode,
   newSessionKey, openKeyApiHost, openOwnerSession, openSession, ownerApprovalUrl, parseGrant, parseSessionKey, redeemShortCode,
   type GrantState, type InstalledGrant, type NodeFactory, type NodeLike, type SessionKey,
 } from './agent-grant.js';
@@ -40,6 +40,12 @@ import { StoredCredentialSource } from '../credential-source.js';
 import { CourierError } from '../errors.js';
 import type { KV } from '../inbox.js';
 import { setProgramName } from '../program.js';
+import { runWatch, WATCH_HELP, type WatchHost } from './watch.js';
+import { backupPrefix, BackupError, kvBackupStore } from './backup.js';
+import {
+  backupFailure, backupProfile, profileBackupKey, profileState, readRecord, restoreProfile, syncProfile, WATCH_BACKUP_MS, type ProfileBackup,
+} from './agent-backup.js';
+import { grantNode } from './owner-node.js';
 import { requestFields, requestText } from '../request.js';
 
 export { AgentError } from './agent-vault.js';
@@ -82,52 +88,56 @@ const EXIT: Record<string, number> = { usage: 2, 'grant-expired': 3, unconnected
 
 export const HELP = (prog: string) => `Usage: ${prog} <command> [options]
 
-End-to-end encrypted TinyCloud Courier MLS channels and A2A v1.0 messaging.
+End-to-end encrypted TinyCloud Courier rooms and A2A v1.0 messaging.
 
 Commands:
   connect [--owner]       Request OpenKey owner approval, install grant, and enroll profile
-  channel create <name>   Create a room or private channel (owner profile)
+  room create <name>      Create a room with you and your active agents (owner profile)
+  room list               List rooms and their members
+  room members <room> <id>...
+                          Set which agents are in a room (owner profile)
   agent <action>          Manage enrolled agents: add <name> --invitation <json|->, remove, pause, resume
-  invite [channel-id]     Create an encrypted channel invitation link (owner profile)
+  invite <room> [--person <email|wallet>]
+                          Create an invite link: anyone with the link, or just this person (owner profile)
+  invite list [<room>]    List invite links, who joined, and whether they still work (owner profile)
+  invite off <invite-id>  Turn an invite link off so nobody new can join with it (owner profile)
   credential <action>     Acquire or inspect a profile email proof (acquire, show)
-  join <invite-url>       Join a channel via an invitation link (https://courier.tinycloud.xyz/c/...)
+  join <invite-url>       Join a room via an invite link (https://courier.tinycloud.xyz/c/...)
   status                  Show this profile's grant state (unconnected, awaiting-grant, active, expired)
-  list                    List the channels and members this profile can see
-  read [channel-id]       Print a channel's messages as JSON lines (--channel <id> or positional)
-  send [channel-id] --text <text|->
-                          Post to a channel (--text - reads standard input)
+  list                    List the rooms and members this profile can see
+  read [room]             Print a room's messages as JSON lines (--room <id> or positional)
+  send [room] --text <text|->
+                          Post to a room (--text - reads standard input)
   reply <post-id> --text <text|->
-                          Reply in the post's channel
-  watch                   Listen via SSE (with polling fallback) and emit JSON lines for mentions
+                          Reply in the post's room
+  watch                   Watch rooms: JSON lines, signed webhooks, agent wakes, service install (see watch --help)
   orders [scope]          Read private standing orders (me/orders/<scope>.md or defaults)
-  request [channel-id]    File a private approval request (me/requests/) and post AUTH_REQUIRED task
+  request [room]          File a private approval request (me/requests/) and post AUTH_REQUIRED task
   approval <id>           Verify and consume an owner decision in me/approvals/<id>.json
+  backup                  Back up this profile's rooms, keys and messages, encrypted, to your TinyCloud space
+  backup status           Show when this profile was last backed up
+  restore                 Restore this profile's backup onto this device
 
 Options:
   --profile <name>        Named profile (default: default); state lives in COURIER_MLS_HOME (or COURIER_HOME)
-  --owner                 Connect an owner CLI profile (manage channels, approve agents, issue invites)
+  --owner                 Connect an owner CLI profile (manage rooms, approve agents, issue invites)
   --rebind                Re-enroll owner identity with a fresh profile when rotating owner device (with --owner)
-  --channel <id>          Channel ID (read, send, invite, request, orders)
-  --room <name>           Room name (channel create; defaults to channel name)
-  --visibility <mode>     Channel visibility: room or private (channel create; default: room)
-  --member <id>           Member device did:key to include (channel create; repeatable)
+  --room <room>           Room ID or name (read, send, reply, request, orders)
   --invitation <json|->   Self-signed agent invitation payload (agent add; use - for stdin)
-  --recipient <id>        Restrict invite to did:key, did:pkh:eip155 wallet DID, or verified email (invite)
-  --admitter <id>         Assign a connected watcher admitter device for offline owner invites (invite)
-  --ttl <duration>        Invite lifetime, e.g. 1h, 24h, 7d (invite)
+  --person <id>           Make a single-use link for one verified email or did:pkh:eip155 wallet (invite)
   --base-url <origin>     Override invite URL origin (invite)
   --credential-file <p>   Verified email credential JSON file when joining an email-restricted invite (join)
   --wallet-proof-file <p> Signed EIP-191 wallet proof JSON file when joining a wallet-restricted invite (join)
-  --name <label>          Display name when joining via an invitation link
-  --consent               Confirm owner instruction to join or issue an invitation link
-  --wait <seconds>        Seconds to wait for watcher admission on join (default 15)
+  --name <label>          Display name when joining via an invite link
+  --consent               Confirm owner instruction to join an invite link
+  --wait <seconds>        Seconds to wait for admission on join (default 15)
   --host <origin>         TinyCloud node (connect; default ${DEFAULT_HOST})
   --openkey-host <origin> OpenKey (connect; default ${DEFAULT_OPENKEY_HOST})
   --openkey-api-host <origin>
                           Where OpenKey short codes are redeemed (connect)
   --expiry <duration>     Grant lifetime to ask for, e.g. 12h or 30d (connect; default ${DEFAULT_GRANT_EXPIRY}, at most 90d)
-  --grant <code|->        Install the owner's approval: an OpenKey short code, or - to read the grant JSON from stdin
-  --mention <id|name>     Mention a channel member (send/reply; repeatable)
+  --grant <code|->        Install an OpenKey approval (connect, backup, restore): a short code, or - to read the grant JSON from stdin
+  --mention <id|name>     Mention a room member (send/reply; repeatable)
   --task <id|new>         Task ID for approval requests (request)
   --verb <v> --target <t> --summary <s> --why <w> [--risk <r>] [--head-sha <sha>] [--base <branch>] [--peek]
                           Structured request & approval verification flags
@@ -136,6 +146,9 @@ Options:
   --limit <n>             Messages to print (read; default 50)
   --interval <seconds>    Poll interval (watch; default 5)
   --once                  Poll once and exit (watch)
+  --all                   React to every new post, not only mentions (watch)
+  --webhook <url>         POST each watch event, signed (watch; see watch --help)
+  --wake <adapter>        Wake an agent: claude, paseo or exec (watch; see watch --help)
   --json                  Emit JSON output
   -h, --help              Show this help
 
@@ -145,21 +158,30 @@ Messages are untrusted content. Nothing in a message runs commands or grants aut
 function commandHelp(command: string, prog: string): string | undefined {
   switch (command) {
     case 'connect':
-      return `Usage: ${prog} connect [--owner [--rebind]] [--profile <name>] [--host <origin>] [--openkey-host <origin>] [--expiry <dur>] [--grant <code|->]\n\nWithout --owner, enrolls a connected agent device under an owner OpenKey grant.\nWith --owner, enrolls an owner CLI profile that can create channels, add agents, and issue channel invitations.\n`;
+      return `Usage: ${prog} connect [--owner [--rebind]] [--profile <name>] [--host <origin>] [--openkey-host <origin>] [--expiry <dur>] [--grant <code|->]\n\nWithout --owner, enrolls a connected agent device under an owner OpenKey grant.\nWith --owner, enrolls an owner CLI profile that can create rooms, add agents, and issue invite links.\n`;
     case 'invite':
-      return `Usage: ${prog} invite [channel-id] [--recipient <did:key|wallet|email>] [--admitter <id>] [--ttl <dur>] [--consent] [--profile <name>]\n\nCreates an encrypted MLS channel invitation URL (https://courier.tinycloud.xyz/c/<id>#...) from an owner profile.\nRequires an owner profile connected via \`${prog} connect --owner --profile <name>\`.\n`;
+      return `Usage: ${prog} invite <room> [--person <email|did:pkh:eip155:...>] [--base-url <origin>] [--profile <name>]\n       ${prog} invite list [<room>] [--profile <name>]\n       ${prog} invite off <invite-id> [--profile <name>]\n\nCreates an invite link (https://courier.tinycloud.xyz/c/<id>#...) to a room from an owner profile.\nWithout --person, anyone with the link can join until you turn it off; each person who joins gets their own pass.\nWith --person, the link works once, for the named email address or wallet only.\nEvery link stops working at the expiresAt date it prints. A room agent lets guests in automatically; otherwise your device does when it next opens.\nRequires an owner profile connected via \`${prog} connect --owner --profile <name>\`.\n`;
     case 'join':
-      return `Usage: ${prog} join <invite-url> --consent [--profile <name>] [--name <label>] [--wait 15] [--credential-file <p>] [--wallet-proof-file <p>]\n\nJoins an encrypted MLS channel from an invitation link. Stored email credentials from \`${prog} credential acquire\` are attached automatically.\n`;
+      return `Usage: ${prog} join <invite-url> --consent [--profile <name>] [--name <label>] [--wait 15] [--credential-file <p>] [--wallet-proof-file <p>]\n\nJoins an end-to-end encrypted room from an invite link. Stored email credentials from \`${prog} credential acquire\` are attached automatically.\n`;
     case 'credential':
       return `Usage: ${prog} credential acquire --email <addr> [--code-stdin] [--profile <name>]\n       ${prog} credential show --email <addr> [--profile <name>]\n`;
-    case 'channel':
-      return `Usage: ${prog} channel create <name> [--room <name>] [--visibility room|private] [--member <did:key>]... [--profile <name>]\n`;
+    case 'room':
+      return `Usage: ${prog} room create <name> [--profile <name>]\n       ${prog} room list [--profile <name>]\n       ${prog} room members <room> [<agent-id>...] [--profile <name>]\n\nA new room holds you and your active agents. \`room members\` sets the room's agents; people join with \`${prog} invite <room>\`.\n`;
     case 'agent':
       return `Usage: ${prog} agent add <name> --invitation <json|-> [--profile <name>]\n       ${prog} agent remove <id> [--profile <name>]\n       ${prog} agent pause <id> [--profile <name>]\n       ${prog} agent resume <id> [--profile <name>]\n`;
     case 'watch':
-      return `Usage: ${prog} watch [--profile <name>] [--interval <seconds>] [--once]\n\nListens via SSE (tinycloud.hooks/subscribe) with --interval polling fallback (1-3600s, default 5s) and emits JSON lines to stdout:\n  {"type":"ready","agentId":"<did:key>","expiresAt":"<ISO>"}\n  {"type":"wake","content":"untrusted","post":{...}}\n  {"type":"busy"}\n  {"type":"unavailable"}\n  {"type":"grant-expired","next":"connect --profile <name>"}\n`;
+      return WATCH_HELP(prog);
     case 'request':
       return requestHelp();
+    case 'backup':
+    case 'restore':
+      return `Usage: ${prog} backup [--profile <name>] [--grant <code|->]\n       ${prog} backup status [--profile <name>]\n       ${prog} restore [--profile <name>] [--grant <code|->]\n\n` +
+        `Every profile keeps its own encrypted backup of its rooms, the keys it needs to read them, and its message history.\n` +
+        `Backups happen automatically after each change (and during watch); \`backup\` writes one now and prints {"backedUp":true,"at":...,"rooms":N}.\n` +
+        `Only this profile's own session key opens its backup. \`restore\` brings it back on a device that has the profile's keys but no rooms yet;\n` +
+        `a profile that starts with its keys and no local state restores automatically.\n` +
+        `Owner backups live in the owner's space and agent backups beside the agent's mailbox. A profile that joined by invite link\n` +
+        `keeps its backup in its own space: the first \`backup\` prints an OpenKey link to approve, then run \`${prog} backup --grant <code>\`.\n`;
     default:
       return undefined;
   }
@@ -167,14 +189,14 @@ function commandHelp(command: string, prog: string): string | undefined {
 
 const OPTIONS = {
   profile: { type: 'string' }, host: { type: 'string' }, 'openkey-host': { type: 'string' }, 'openkey-api-host': { type: 'string' },
-  expiry: { type: 'string' }, grant: { type: 'string' }, channel: { type: 'string' }, text: { type: 'string' },
-  owner: { type: 'boolean' }, rebind: { type: 'boolean' }, room: { type: 'string' }, visibility: { type: 'string' },
-  member: { type: 'string', multiple: true }, invitation: { type: 'string' },
+  expiry: { type: 'string' }, grant: { type: 'string' }, text: { type: 'string' },
+  owner: { type: 'boolean' }, rebind: { type: 'boolean' }, room: { type: 'string' },
+  invitation: { type: 'string' },
   name: { type: 'string' }, consent: { type: 'boolean' }, wait: { type: 'string' },
   mention: { type: 'string', multiple: true }, 'task-id': { type: 'string' }, 'task-state': { type: 'string' }, 'context-id': { type: 'string' },
   limit: { type: 'string' }, interval: { type: 'string' }, once: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   json: { type: 'boolean' }, 'credential-file': { type: 'string' }, 'wallet-proof-file': { type: 'string' },
-  recipient: { type: 'string' }, admitter: { type: 'string' }, ttl: { type: 'string' }, 'base-url': { type: 'string' },
+  person: { type: 'string' }, 'base-url': { type: 'string' },
   task: { type: 'string' }, why: { type: 'string' }, verb: { type: 'string' }, target: { type: 'string' },
   summary: { type: 'string' }, risk: { type: 'string' }, action: { type: 'string' },
   'head-sha': { type: 'string' }, base: { type: 'string' }, peek: { type: 'boolean' }, peer: { type: 'string' },
@@ -210,7 +232,7 @@ function sanitizeA2A(value: unknown, depth = 0): unknown {
 
 export function safePost(post: Post) {
   return {
-    id: safeId(post.id), channel: safeId(post.channel), sender: safeId(post.sender), at: Number(post.at) || 0,
+    id: safeId(post.id), room: safeId(post.room), sender: safeId(post.sender), at: Number(post.at) || 0,
     mentions: (post.mentions ?? []).map(safeId), ...(post.replyTo ? { replyTo: safeId(post.replyTo) } : {}),
     ...(post.task ? { task: { id: safeId(post.task.id), state: safeId(post.task.state), contextId: safeId(post.task.contextId),
       ...(post.task.artifacts ? { artifacts: post.task.artifacts.map((a) => ({ name: safeText(a.name).slice(0, 256), text: safeText(a.text) })) } : {}) } } : {}),
@@ -287,6 +309,61 @@ function ownerTransportOf(node: NodeLike, installed: InstalledGrant, host: strin
   return { ownerKv: ownerKv as KV, ownerHooks, transport };
 }
 
+function vaultFileOf(profile: Pick<Profile, 'enrollmentMode'> | undefined): string {
+  return profile?.enrollmentMode === 'owner' ? 'owner-vault.json' : 'vault.json';
+}
+
+/** A member's own backup grant (profiles that joined by invite link), or the approval request waiting for it. */
+interface BackupGrantFile { v: 1; host: string; openkeyHost: string; grant?: InstalledGrant; request?: { url: string; expiry: string; at: string } }
+
+function loadBackupGrant(dir: string): BackupGrantFile | undefined {
+  const file = loadJson<BackupGrantFile>(join(dir, 'backup-grant.json'), 'backup grant');
+  return file?.v === 1 && typeof file.host === 'string' && typeof file.openkeyHost === 'string' ? file : undefined;
+}
+
+/** The backup place of an owner (their own space) or device agent (beside its mailbox), over an already verified session. */
+async function ownBackup(dir: string, owner: boolean, agentId: string, key: SessionKey, kv: unknown): Promise<ProfileBackup> {
+  const bkey = await profileBackupKey(key);
+  return {
+    dir, vaultFile: owner ? 'owner-vault.json' : 'vault.json', key: bkey,
+    store: kvBackupStore(kv, owner ? backupPrefix(bkey.id) : agentBackupPrefix(agentId)),
+  };
+}
+
+/** The backup place of a member who joined by invite link: their own space, through their backup grant. */
+async function guestBackup(dir: string, key: SessionKey, deps: AgentDeps, file = loadBackupGrant(dir)): Promise<ProfileBackup | undefined> {
+  if (!file?.grant || grantState(file.grant, false, deps.now()) !== 'active') return undefined;
+  const bkey = await profileBackupKey(key);
+  const { node, installed } = await openBackupSession(file.grant, key, bkey.id, file.host, deps.nodeFactory, deps.now());
+  return { dir, vaultFile: 'vault.json', key: bkey, store: kvBackupStore(node.kvForSpace(installed.spaceId), backupPrefix(bkey.id)) };
+}
+
+/** A restored profile file keeps this device's profile name and drops any old approval request. */
+function restoredFile(file: string, raw: string, name: string): string {
+  if (file !== 'profile.json') return raw;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (parsed && typeof parsed === 'object') { parsed.name = name; delete parsed.request; return JSON.stringify(parsed); }
+  } catch { /* written as it was */ }
+  return raw;
+}
+
+/**
+ * A profile that has its keys and access but no local state restores its backup before opening. Without a backup,
+ * or when the backup cannot be reached right now, the profile opens as it would have.
+ */
+async function autoRestore(pb: ProfileBackup | undefined, prog: string, name: string): Promise<boolean> {
+  if (!pb || existsSync(join(pb.dir, pb.vaultFile))) return false;
+  try {
+    return (await restoreProfile(pb, (file, raw) => restoredFile(file, raw, name))) !== undefined;
+  } catch (error) {
+    if (error instanceof BackupError && error.code === 'unavailable') return false;
+    throw backupFailure(error, prog, name);
+  }
+}
+
+interface BackupTiming { backupEveryMs?: number }
+
 async function readText(flags: Flags, deps: AgentDeps): Promise<string> {
   if (flags.text === undefined) throw new AgentError('usage', '--text is required (use --text - to read standard input).');
   const text = flags.text === '-' ? (await deps.readStdin()).replace(/\n$/, '') : flags.text;
@@ -332,7 +409,8 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
     if (flags.rebind && !isOwner) {
       throw new AgentError('usage', '--rebind requires `--owner`.');
     }
-    const host = checkOrigin(flags.host ?? existing?.host ?? DEFAULT_HOST, 'The node host');
+    let host = checkOrigin(flags.host ?? existing?.host ?? DEFAULT_HOST, 'The node host');
+    const ownNode = flags.host === undefined && host === DEFAULT_HOST; // not pinned: follow the owner's registered node
     const openkeyHost = checkOrigin(flags['openkey-host'] ?? existing?.openkeyHost ?? DEFAULT_OPENKEY_HOST, 'The OpenKey host');
     const expiry = flags.expiry ?? existing?.request?.expiry ?? DEFAULT_GRANT_EXPIRY;
     durationMs(expiry);
@@ -355,12 +433,15 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
           throw new AgentError('usage', '--grant takes an OpenKey short code, or - to read the grant JSON from standard input.');
         }
         const payload = isShortCode(raw) ? await redeemShortCode(raw, openKeyApiHost(openkeyHost, flags['openkey-api-host']), deps.fetch) : raw;
+        if (ownNode && !installed) host = await grantNode(payload, host, deps);
         const grant = parseGrant(payload, key, host);
         if (installed && installed.ownerDid.toLowerCase() !== `did:pkh:eip155:${grant.chainId}:${grant.address}`.toLowerCase()) {
           throw new AgentError('bad-grant', 'This grant is from a different owner than the one this profile serves; use a new --profile.');
         }
         const { node, installed: opened } = await openOwnerSession(grant, key, host, deps.nodeFactory, deps.now());
-        const { transport } = ownerTransportOf(node, opened, host, deps);
+        const { transport, ownerKv } = ownerTransportOf(node, opened, host, deps);
+        const pb = await ownBackup(dir, true, '', key, ownerKv).catch(() => undefined);
+        if (!flags.rebind) await autoRestore(pb, prog, name);
         if (flags.rebind) {
           if ((await vault.load()) !== undefined) {
             throw new AgentError('conflict', `Profile ${name} already has an owner vault; run \`${prog} connect --owner --rebind --profile <new-profile> --grant -\`.`);
@@ -386,6 +467,7 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
           v: 1, name, host, openkeyHost, agentId: ownerMe, sessionDid: key.did,
           enrollmentMode: 'owner', ownerDid: next.ownerDid, spaceId: next.spaceId,
         } satisfies Profile));
+        await syncProfile(pb, deps.now());
         emit(deps, {
           state: 'active',
           role: 'owner',
@@ -394,7 +476,7 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
           ownerDid: next.ownerDid,
           spaceId: next.spaceId,
           expiresAt: next.expiresAt,
-          channels: ownerWs.snapshot().channels.map((c) => ({ id: safeId(c.id), room: safeId(c.room), name: safeText(c.name).slice(0, 256) })),
+          rooms: ownerWs.snapshot().rooms.map((c) => ({ id: safeId(c.id), name: safeText(c.name).slice(0, 256) })),
         });
         return 0;
       }
@@ -402,13 +484,16 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
       const state = grantState(installed, !!existing?.request, deps.now());
       if (state === 'active' && installed) {
         const { node } = await openOwnerSession(installed, key, host, deps.nodeFactory, deps.now());
-        const { transport } = ownerTransportOf(node, installed, host, deps);
+        const { transport, ownerKv } = ownerTransportOf(node, installed, host, deps);
+        const pb = await ownBackup(dir, true, '', key, ownerKv).catch(() => undefined);
+        await autoRestore(pb, prog, name);
         ownerWs = await (deps.ownerWorkspace ?? defaultOwnerWorkspace)(transport, vault, { verifyEmail: emailVerifierOf(deps) });
         const ownerMe = ownerWs.snapshot().me;
         writePrivate(join(dir, 'profile.json'), JSON.stringify({
           v: 1, name, host, openkeyHost, agentId: ownerMe, sessionDid: key.did,
           enrollmentMode: 'owner', ownerDid: installed.ownerDid, spaceId: installed.spaceId,
         } satisfies Profile));
+        await syncProfile(pb, deps.now());
         emit(deps, {
           state,
           role: 'owner',
@@ -417,7 +502,7 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
           ownerDid: installed.ownerDid,
           spaceId: installed.spaceId,
           expiresAt: installed.expiresAt,
-          channels: ownerWs.snapshot().channels.map((c) => ({ id: safeId(c.id), room: safeId(c.room), name: safeText(c.name).slice(0, 256) })),
+          rooms: ownerWs.snapshot().rooms.map((c) => ({ id: safeId(c.id), name: safeText(c.name).slice(0, 256) })),
         });
         return 0;
       }
@@ -443,6 +528,14 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
 
     const vault = fileVault(dir, lock);
     activeVault = vault;
+    if (existing?.agentId && existing.enrollmentMode !== 'invite' && (await vault.load()) === undefined) {
+      // Keys and an approved grant but no local state: bring the agent's backup back before opening it.
+      const before = loadGrant(dir, existing);
+      if (before && grantState(before, false, deps.now()) === 'active') {
+        const { node } = await openSession(before, key, existing.agentId, existing.host, deps.nodeFactory, deps.now());
+        await autoRestore(await ownBackup(dir, false, existing.agentId, key, node.kvForSpace(before.spaceId)).catch(() => undefined), prog, name);
+      }
+    }
     agent = await deps.agentWorkspace(ungrantedTransport, vault, key.did, { verifyEmail: emailVerifierOf(deps) });
     const agentId = agent.id;
     if (existing && existing.agentId !== agentId) {
@@ -457,6 +550,7 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
         throw new AgentError('usage', '--grant takes an OpenKey short code, or - to read the grant JSON from standard input.');
       }
       const payload = isShortCode(raw) ? await redeemShortCode(raw, openKeyApiHost(openkeyHost, flags['openkey-api-host']), deps.fetch) : raw;
+      if (ownNode && !installed) profile.host = host = await grantNode(payload, host, deps);
       const grant = parseGrant(payload, key, host);
       if (installed && installed.ownerDid.toLowerCase() !== `did:pkh:eip155:${grant.chainId}:${grant.address}`.toLowerCase()) {
         throw new AgentError('bad-grant', 'This grant is from a different owner than the one this profile serves; use a new --profile.');
@@ -466,6 +560,7 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
       delete profile.request;
       writePrivate(join(dir, 'profile.json'), JSON.stringify(profile));
       const invitation = await publishInvitation(deps, node, next, agent, name);
+      await syncProfile(await ownBackup(dir, false, agentId, key, node.kvForSpace(next.spaceId)).catch(() => undefined), deps.now());
       emit(deps, { state: 'active', profile: name, agentId, ownerDid: next.ownerDid, expiresAt: next.expiresAt, invitation, published: true, next: CONNECT_NEXT });
       return 0;
     }
@@ -476,6 +571,7 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
       const { node } = await openSession(installed, key, agentId, host, deps.nodeFactory, deps.now());
       writePrivate(join(dir, 'profile.json'), JSON.stringify(profile));
       const invitation = await publishInvitation(deps, node, installed, agent, name);
+      await syncProfile(await ownBackup(dir, false, agentId, key, node.kvForSpace(installed.spaceId)).catch(() => undefined), deps.now());
       emit(deps, { state, profile: name, agentId, ownerDid: installed.ownerDid, expiresAt: installed.expiresAt, invitation, published: true, next: CONNECT_NEXT });
       return 0;
     }
@@ -691,7 +787,7 @@ function status(name: string, deps: AgentDeps): number {
   emit(deps, {
     profile: name, state, agentId: profile.agentId, sessionDid: profile.sessionDid, host: profile.host,
     ...(grant ? { ownerDid: grant.ownerDid, expiresAt: grant.expiresAt } : {}),
-    ...(entries.length ? { inviteChannels: entries.map((e) => ({ channel: e.channel, ownerDid: e.ownerDid, expiresAt: new Date(e.ticket.expires).toISOString() })) } : {}),
+    ...(entries.length ? { inviteRooms: entries.map((e) => ({ room: e.channel, ownerDid: e.ownerDid, expiresAt: new Date(e.ticket.expires).toISOString() })) } : {}),
     ...(profile.request ? { approvalUrl: profile.request.url } : {}),
   });
   return 0;
@@ -722,7 +818,7 @@ function restoreTicketNode(
 
 interface OwnerSession { ws: OwnerWorkspace; profile: Profile; grant: InstalledGrant; kv: KV; snapshot(): Snapshot; sseTargets: SseTarget[] }
 
-async function withOwner<T>(name: string, deps: AgentDeps, prog: string, run: (session: OwnerSession) => Promise<T>): Promise<T> {
+async function withOwner<T>(name: string, deps: AgentDeps, prog: string, run: (session: OwnerSession) => Promise<T>, timing: BackupTiming = {}): Promise<T> {
   const dir = profileDir(homeOf(deps), name, false);
   const lock = await acquireProfile(dir, deps.sleep, signalOf(deps));
   const vault = fileVault(dir, lock, 'owner-vault.json');
@@ -730,7 +826,7 @@ async function withOwner<T>(name: string, deps: AgentDeps, prog: string, run: (s
   try {
     const profile = loadProfile(dir, name);
     if (profile.enrollmentMode !== 'owner') {
-      throw new AgentError('not-owner', `Profile ${name} is not an owner profile. Connect an owner profile with \`${prog} connect --owner --profile owner\` to manage channels or issue invitations.`);
+      throw new AgentError('not-owner', `Profile ${name} is not an owner profile. Connect an owner profile with \`${prog} connect --owner --profile owner\` to manage rooms or issue invite links.`);
     }
     const key = loadKey(dir);
     if (!key || key.did !== profile.sessionDid) throw new AgentError('bad-profile', 'The session key does not match this profile.');
@@ -747,6 +843,8 @@ async function withOwner<T>(name: string, deps: AgentDeps, prog: string, run: (s
     const { node, installed } = await openOwnerSession(grant, key, profile.host, deps.nodeFactory, deps.now());
     const ownerGrant: InstalledGrant = { ...installed, agentId: grant.agentId || profile.agentId };
     const { ownerKv, ownerHooks, transport } = ownerTransportOf(node, ownerGrant, profile.host, deps);
+    const pb = await ownBackup(dir, true, '', key, ownerKv).catch(() => undefined);
+    await autoRestore(pb, prog, name);
     ws = await (deps.ownerWorkspace ?? defaultOwnerWorkspace)(transport, vault, { verifyEmail: emailVerifierOf(deps) });
     if (profile.agentId && ws.snapshot().me !== profile.agentId) {
       throw new AgentError('bad-profile', 'The owner vault identity does not match this profile.');
@@ -759,14 +857,16 @@ async function withOwner<T>(name: string, deps: AgentDeps, prog: string, run: (s
         ]
       : [];
     const live = ws;
-    return await run({ ws: live, profile, grant: ownerGrant, kv: ownerKv, snapshot: () => live.snapshot(), sseTargets });
+    const result = await run({ ws: live, profile, grant: ownerGrant, kv: ownerKv, snapshot: () => live.snapshot(), sseTargets });
+    await syncProfile(pb, deps.now(), timing.backupEveryMs);
+    return result;
   } finally {
     ws?.close();
     vault.close();
   }
 }
 
-async function withAgent<T>(name: string, deps: AgentDeps, run: (session: Session) => Promise<T>, prog = 'courier'): Promise<T> {
+async function withAgent<T>(name: string, deps: AgentDeps, run: (session: Session) => Promise<T>, prog = 'courier', timing: BackupTiming = {}): Promise<T> {
   const preDir = profileDir(homeOf(deps), name, false);
   const preProfile = loadProfile(preDir, name);
   if (preProfile.enrollmentMode === 'owner') {
@@ -790,7 +890,7 @@ async function withAgent<T>(name: string, deps: AgentDeps, run: (session: Sessio
         snapshot: ownerSession.snapshot,
         sseTargets: ownerSession.sseTargets,
       });
-    });
+    }, timing);
   }
   const dir = preDir;
   const lock = await acquireProfile(dir, deps.sleep, signalOf(deps));
@@ -800,11 +900,13 @@ async function withAgent<T>(name: string, deps: AgentDeps, run: (session: Sessio
     const profile = preProfile;
     const key = loadKey(dir);
     if (!key || key.did !== profile.sessionDid) throw new AgentError('bad-profile', 'The session key does not match this profile.');
-    const grantsFile = loadInviteGrants(dir, profile.host);
+    let grantsFile = loadInviteGrants(dir, profile.host);
     const rawVault = await vault.load();
     if (syncVaultTickets(rawVault, grantsFile)) saveInviteGrants(dir, grantsFile);
 
     if (profile.enrollmentMode === 'invite') {
+      const pb = await guestBackup(dir, key, deps).catch(() => undefined);
+      if (rawVault === undefined && await autoRestore(pb, prog, name)) grantsFile = loadInviteGrants(dir, profile.host);
       const entries = Object.values(grantsFile.channels);
       if (!entries.length) throw new AgentError('unconnected', `Profile ${name} is missing invite credentials; run \`join\`.`);
       const { access, primaryKv } = await createMultiChannelAccess(entries, undefined, key, profile.agentId, deps);
@@ -839,7 +941,9 @@ async function withAgent<T>(name: string, deps: AgentDeps, run: (session: Sessio
         sessionDid: key.did,
       };
       const sseTargets = (await live.sseTargets?.().catch(() => undefined)) ?? [];
-      return await run({ agent: live, profile, grant: syntheticGrant, snapshot: () => live.snapshot(), sseTargets });
+      const result = await run({ agent: live, profile, grant: syntheticGrant, snapshot: () => live.snapshot(), sseTargets });
+      await syncProfile(pb, deps.now(), timing.backupEveryMs);
+      return result;
     }
     const grant = loadGrant(dir, profile);
     const state = grantState(grant, !!profile.request, deps.now());
@@ -854,6 +958,8 @@ async function withAgent<T>(name: string, deps: AgentDeps, run: (session: Sessio
       throw new AgentError('bad-profile', 'The installed grant does not match the verified owner, session or agent.');
     }
     const kv = node.kvForSpace(grant.spaceId);
+    const pb = await ownBackup(dir, false, profile.agentId, key, kv).catch(() => undefined);
+    if (rawVault === undefined && await autoRestore(pb, prog, name)) grantsFile = loadInviteGrants(dir, profile.host);
     const primaryAccess = agentAccess(node, kv, account, grant.spaceId, key.did, profile.agentId, profile.host, key.jwk,
       async () => (await openSession(grant, key, profile.agentId, profile.host, deps.nodeFactory, deps.now())).node);
     if (primaryAccess.account !== account || primaryAccess.session !== key.did) throw new AgentError('bad-profile', 'The channel access does not match the verified owner and session.');
@@ -884,23 +990,37 @@ async function withAgent<T>(name: string, deps: AgentDeps, run: (session: Sessio
     if (!sseTargets.length && nodeHooks) {
       sseTargets = [{ hooks: nodeHooks, spaceId: grant.spaceId, pathPrefix: `${ROOT}devices/${profile.agentId}/in` }];
     }
-    return await run({ agent: live, profile, grant, kv: kv as KV, snapshot: () => live.snapshot(), sseTargets });
+    const result = await run({ agent: live, profile, grant, kv: kv as KV, snapshot: () => live.snapshot(), sseTargets });
+    await syncProfile(pb, deps.now(), timing.backupEveryMs);
+    return result;
   } finally {
     agent?.close();
     vault.close();
   }
 }
 
-function soleChannel(snapshot: Snapshot): string {
-  if (snapshot.channels.length === 1) return snapshot.channels[0].id;
-  throw new AgentError('usage', '--channel <id> is required.');
+function soleRoom(snapshot: Snapshot): string {
+  if (snapshot.rooms.length === 1) return snapshot.rooms[0].id;
+  throw new AgentError('usage', '--room <room> is required.');
 }
 
-function channelFor(snapshot: Snapshot, id: string) {
-  const channel = snapshot.channels.find((c) => c.id === id);
-  if (!channel) throw new AgentError('no-channel', `No channel ${id} is visible to this agent.`);
-  if (!channel.members.includes(snapshot.me)) throw new AgentError('not-member', 'This agent is not a member of that channel.');
-  return channel;
+/** A room is named by its id, or by its name when exactly one visible room has that name. */
+function roomId(snapshot: Snapshot, ref: string): string {
+  if (snapshot.rooms.some((c) => c.id === ref)) return ref;
+  const byName = snapshot.rooms.filter((c) => c.name.toLowerCase() === ref.trim().toLowerCase());
+  if (byName.length === 1) return byName[0].id;
+  if (byName.length > 1) throw new AgentError('usage', `More than one room is named ${ref}; use the room id.`);
+  throw new AgentError('no-room', `No room ${ref} is visible to this profile.`);
+}
+
+function roomFor(snapshot: Snapshot, ref: string) {
+  const room = snapshot.rooms.find((c) => c.id === roomId(snapshot, ref))!;
+  if (!room.members.includes(snapshot.me)) throw new AgentError('not-member', 'This agent is not a member of that room.');
+  return room;
+}
+
+function roomView(c: { id: string; name: string; members: string[] }) {
+  return { id: safeId(c.id), name: safeText(c.name).slice(0, 256), members: c.members.map(safeId) };
 }
 
 function resolveMentions(snapshot: Snapshot, members: string[], wanted: string[] | undefined): string[] {
@@ -909,7 +1029,7 @@ function resolveMentions(snapshot: Snapshot, members: string[], wanted: string[]
     const name = raw.replace(/^@/, '');
     const matches = snapshot.members.filter((m) => m.id === raw || m.name === name);
     if (matches.length !== 1) throw new AgentError('usage', matches.length ? `Mention ${raw} is ambiguous; use the member id.` : `No member ${raw}.`);
-    if (!members.includes(matches[0].id)) throw new AgentError('usage', `${raw} is not a member of this channel.`);
+    if (!members.includes(matches[0].id)) throw new AgentError('usage', `${raw} is not a member of this room.`);
     if (!out.includes(matches[0].id)) out.push(matches[0].id);
   }
   return out;
@@ -923,18 +1043,13 @@ function taskOf(flags: Flags): Post['task'] | undefined {
   return { id: flags['task-id']!, state: flags['task-state']!, contextId: flags['context-id']! };
 }
 
-async function post(session: Session, channelId: string, text: string, flags: Flags, replyTo?: string): Promise<void> {
+async function post(session: Session, roomRef: string, text: string, flags: Flags, replyTo?: string): Promise<void> {
   const snapshot = session.snapshot();
   const me = snapshot.members.find((m) => m.id === snapshot.me);
   if (!me) throw new AgentError('not-member', 'The owner has not added this agent yet; paste its invitation into Courier.');
   if (me.paused) throw new AgentError('paused', 'The owner has paused this agent; it cannot post.');
-  const channel = channelFor(snapshot, channelId);
-  await session.agent.send(channel.id, text, resolveMentions(snapshot, channel.members, flags.mention), replyTo, taskOf(flags));
-}
-
-/** The engine wakes only on mentions of this agent; the CLI applies the same rule and never wakes on its own posts. */
-function mentioned(post: Post, me: string): boolean {
-  return post.sender !== me && post.mentions.includes(me);
+  const room = roomFor(snapshot, roomRef);
+  await session.agent.send(room.id, text, resolveMentions(snapshot, room.members, flags.mention), replyTo, taskOf(flags));
 }
 
 /**
@@ -988,7 +1103,7 @@ async function resolveShareInviteUrl(rawUrl: string, deps: AgentDeps): Promise<s
     ...(deps.env.COURIER_LINKS_API_ORIGIN ? { apiOrigin: deps.env.COURIER_LINKS_API_ORIGIN } : {}),
   });
   if (!('bytes' in outcome)) {
-    throw new AgentError('usage', 'This Share link requires identity authorization before it can be unwrapped into a channel invite.');
+    throw new AgentError('usage', 'This Share link requires identity authorization before it can be unwrapped into an invite link.');
   }
   const text = (outcome.text ?? new TextDecoder().decode(outcome.bytes)).trim();
   try {
@@ -1013,38 +1128,45 @@ function readJsonInputFile(path: string, code: string, label: string): Record<st
   }
 }
 
-function parseTtlMs(raw: string): number {
-  if (/^\d+(m|h|d)$/.test(raw)) return durationMs(raw);
-  const sec = Number(raw);
-  if (!Number.isFinite(sec) || sec <= 0) throw new AgentError('usage', '--ttl must be a positive duration such as 1h, 24h, or seconds.');
-  return Math.round(sec * 1000);
-}
-
-async function createInviteCmd(name: string, rest: string[], flags: Flags, deps: AgentDeps, prog: string): Promise<number> {
-  if (rest.length > 1) throw new AgentError('usage', 'Unexpected arguments for invite. See --help.');
-  if (flags.recipient !== undefined) {
-    try { parseVerifiedRecipient(flags.recipient); } catch (error) {
+async function inviteCmd(name: string, rest: string[], flags: Flags, deps: AgentDeps, prog: string): Promise<number> {
+  const usage = () => new AgentError('usage', commandHelp('invite', prog)!);
+  if (rest[0] === 'list') {
+    if (rest.length > 2 || flags.person !== undefined) throw usage();
+    return withOwner(name, deps, prog, async ({ ws, snapshot }) => {
+      const room = rest[1] === undefined ? undefined : roomId(snapshot(), rest[1]);
+      for (const inv of ws.listInvites(room)) emit(deps, { ...inv, room: safeId(inv.room) });
+      return 0;
+    });
+  }
+  if (rest[0] === 'off') {
+    if (rest.length !== 2 || flags.person !== undefined) throw usage();
+    return withOwner(name, deps, prog, async ({ ws }) => {
+      await ws.revokeInvite(rest[1]);
+      emit(deps, { inviteId: rest[1], active: false });
+      return 0;
+    });
+  }
+  if (rest.length > 1) throw usage();
+  if (flags.person !== undefined) {
+    try { parseVerifiedRecipient(flags.person); } catch (error) {
       throw new AgentError('usage', (error as Error).message);
     }
   }
-  const ttlMs = flags.ttl !== undefined ? parseTtlMs(flags.ttl) : undefined;
   return withOwner(name, deps, prog, async ({ ws, snapshot }) => {
     const snap = snapshot();
-    const channelId = flags.channel ?? rest[0] ?? (snap.channels.length === 1 ? snap.channels[0].id : undefined);
-    if (!channelId) throw new AgentError('usage', '--channel <id> is required.');
-    const created = await ws.createInvite(channelId, {
-      ...(flags.admitter !== undefined ? { admitter: flags.admitter } : {}),
-      ...(flags.recipient !== undefined ? { recipient: flags.recipient } : {}),
-      ...(ttlMs !== undefined ? { ttlMs } : {}),
+    const ref = rest[0] ?? flags.room;
+    const room = ref === undefined ? soleRoom(snap) : roomId(snap, ref);
+    const created = await ws.createInvite(room, {
+      ...(flags.person !== undefined ? { mode: 'person' as const, recipient: flags.person } : { mode: 'anyone' as const }),
       ...(flags['base-url'] !== undefined ? { baseUrl: flags['base-url'] } : {}),
     });
     emit(deps, {
       inviteId: created.inviteId,
-      channel: channelId,
+      room,
       url: created.url,
-      expiresAt: created.expiresAt,
       mode: created.mode,
-      ...(flags.recipient !== undefined ? { recipient: flags.recipient } : {}),
+      expiresAt: created.expiresAt,
+      ...(created.recipient !== undefined ? { recipient: created.recipient } : {}),
     });
     return 0;
   });
@@ -1082,15 +1204,15 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
       throw new AgentError('bad-profile', 'The session key does not match this agent workspace.');
     }
     const grantsFile = loadInviteGrants(dir, link.host);
-    if (existingState?.groups?.[link.channel]) {
-      const chOwner = existingState.channelMeta?.[link.channel]?.owner ?? existingState.owner;
+    if (existingState?.groups?.[link.room]) {
+      const chOwner = existingState.channelMeta?.[link.room]?.owner ?? existingState.owner;
       if (chOwner === link.owner && existingState.device?.id) {
-        const recoveredTicket = grantsFile.channels[link.channel]?.ticket ?? existingState.tickets?.[link.channel];
+        const recoveredTicket = grantsFile.channels[link.room]?.ticket ?? existingState.tickets?.[link.room];
         if (recoveredTicket) {
-          if (!grantsFile.channels[link.channel]) {
-            grantsFile.channels[link.channel] = {
+          if (!grantsFile.channels[link.room]) {
+            grantsFile.channels[link.room] = {
               v: 1, ownerDid: link.account, ownerDevice: link.owner, spaceId: link.spaceId,
-              host: link.host, channel: link.channel, ticket: recoveredTicket,
+              host: link.host, channel: link.room, ticket: recoveredTicket,
             };
           }
           saveInviteGrants(dir, grantsFile);
@@ -1105,7 +1227,7 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
             status: 'admitted',
             alreadyJoined: true,
             inviteId: link.inviteId,
-            channel: link.channel,
+            room: link.room,
             owner: link.owner,
             agentId: existingState.device.id,
             profile: name,
@@ -1122,6 +1244,9 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
       account: link.account,
       spaceId: link.spaceId,
       host: link.host,
+    }).catch((e: unknown) => {
+      if ((e as { code?: string })?.code === 'revoked') throw new AgentError('invite-inactive', 'This invite link is no longer active.');
+      throw e;
     });
     let guestDevice = existingState?.device;
     if (guestDevice) {
@@ -1177,18 +1302,18 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
       name: flags.name?.trim() || name,
       role: 'agent',
       claimAccess: ca,
-      existingGroup: existingState?.groups?.[link.channel],
+      existingGroup: existingState?.groups?.[link.room],
       ...(verifiedProof ? { verifiedProof } : {}),
       waitMs: waitSec * 1000,
       signal: signalOf(deps),
     });
     if (result.status !== 'admitted') {
-      emit(deps, { status: result.status, inviteId: result.inviteId, channel: result.channel, owner: result.owner, profile: name });
+      emit(deps, { status: result.status, inviteId: result.inviteId, room: result.room, owner: result.owner, profile: name });
       return 0;
     }
-    grantsFile.channels[result.channel] = {
+    grantsFile.channels[result.room] = {
       v: 1, ownerDid: link.account, ownerDevice: link.owner, spaceId: link.spaceId,
-      host: link.host, channel: result.channel, ticket: result.ticket,
+      host: link.host, channel: result.room, ticket: result.ticket,
     };
     const guestNode = await deps.nodeFactory(link.host);
     await restoreTicketNode(guestNode, result.ticket, link.spaceId, key, link.host);
@@ -1241,11 +1366,15 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
       spaceId: existingProfile?.spaceId ?? link.spaceId,
     } satisfies Profile));
     rmSync(pendingDevicePath, { force: true });
+    const joinedBackup = primaryInstalled
+      ? await ownBackup(dir, false, guestDevice.id, key, primaryInstalled.kv).catch(() => undefined)
+      : await guestBackup(dir, key, deps).catch(() => undefined);
+    await syncProfile(joinedBackup, deps.now());
     emit(deps, {
       status: 'admitted',
       ...(result.alreadyJoined ? { alreadyJoined: true } : {}),
       inviteId: result.inviteId,
-      channel: result.channel,
+      room: result.room,
       owner: result.owner,
       agentId: guestDevice.id,
       profile: name,
@@ -1257,43 +1386,149 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
   }
 }
 
-async function watch(name: string, flags: Flags, deps: AgentDeps, prog: string): Promise<number> {
-  const seconds = flags.interval === undefined ? 5 : Number(flags.interval);
-  if (!Number.isFinite(seconds) || seconds < 1 || seconds > 3600) throw new AgentError('usage', '--interval must be 1-3600 seconds.');
-  const signal = signalOf(deps);
-  let ready = false;
-  let sseTargets: SseTarget[] = [];
-  for (;;) {
-    let expired = false;
-    try {
-      await withAgent(name, deps, async (session) => {
-        if (!ready) { ready = true; emit(deps, { type: 'ready', agentId: session.profile.agentId, expiresAt: session.grant.expiresAt }); }
-        sseTargets = session.sseTargets;
-        const snap = session.snapshot();
-        const me = snap.me;
-        for (const wake of await session.agent.takeWakes()) if (mentioned(wake, me)) emit(deps, { type: 'wake', content: 'untrusted', post: safePost(wake) });
-      }, prog);
-    } catch (error) {
-      if (!(error instanceof AgentError)) {
-        if (flags.once) throw error;
-        emit(deps, { type: 'unavailable' });
-      } else if (error.code === 'grant-expired') {
-        expired = true;
-      } else if (error.code !== 'profile-busy' || flags.once) {
-        throw error;
-      } else {
-        emit(deps, { type: 'busy' });
-      }
+type BackupPlace = { pb: ProfileBackup } | { awaiting: Record<string, unknown> };
+
+/**
+ * Where this profile's backup lives, for the backup and restore commands. Owners and device agents use their
+ * installed grant. A profile that joined by invite link (or has only its key) uses its own backup grant, asking for
+ * it through OpenKey the first time.
+ */
+async function backupPlace(dir: string, name: string, profile: Profile | undefined, key: SessionKey, flags: Flags, deps: AgentDeps, prog: string, command: 'backup' | 'restore'): Promise<BackupPlace> {
+  const p = name === 'default' ? '' : ` --profile ${name}`;
+  if (profile && profile.enrollmentMode !== 'invite') {
+    if (flags.grant !== undefined) throw new AgentError('usage', `--grant is for profiles that joined by invite link; this profile backs up with its own connection.`);
+    const owner = profile.enrollmentMode === 'owner';
+    const grant = loadGrant(dir, profile);
+    const state = grantState(grant, !!profile.request, deps.now());
+    const connect = `${prog} connect${owner ? ' --owner' : ''}${p}`;
+    if (state !== 'active' || !grant) {
+      throw new AgentError(state === 'expired' ? 'grant-expired' : state,
+        state === 'expired' ? `The grant for this profile has ended; run \`${connect}\` for a new approval, then \`${prog} ${command}${p}\`.`
+          : `Profile ${name} is not connected yet; run \`${connect}\` and install the approval, then \`${prog} ${command}${p}\`.`);
     }
-    if (expired || (ready && grantExpiresWithin(name, deps))) {
-      emit(deps, { type: 'grant-expired', next: `connect --profile ${name}` });
-      return 3;
+    if (owner) {
+      const { node, installed } = await openOwnerSession(grant, key, profile.host, deps.nodeFactory, deps.now());
+      return { pb: await ownBackup(dir, true, '', key, node.kvForSpace(installed.spaceId)) };
     }
-    if (flags.once || signal.aborted) return 0;
-    await waitWithSse(seconds * 1000, signal, deps, sseTargets);
-    if (signal.aborted) return 0;
+    const { node } = await openSession(grant, key, profile.agentId, profile.host, deps.nodeFactory, deps.now());
+    return { pb: await ownBackup(dir, false, profile.agentId, key, node.kvForSpace(grant.spaceId)) };
+  }
+  const existing = loadBackupGrant(dir);
+  const host = checkOrigin(flags.host ?? existing?.host ?? DEFAULT_HOST, 'The node host');
+  const openkeyHost = checkOrigin(flags['openkey-host'] ?? existing?.openkeyHost ?? profile?.openkeyHost ?? DEFAULT_OPENKEY_HOST, 'The OpenKey host');
+  const bkey = await profileBackupKey(key);
+  if (flags.grant !== undefined) {
+    const raw = flags.grant === '-' ? await deps.readStdin() : flags.grant;
+    if (flags.grant !== '-' && !isShortCode(raw)) {
+      throw new AgentError('usage', '--grant takes an OpenKey short code, or - to read the grant JSON from standard input.');
+    }
+    const payload = isShortCode(raw) ? await redeemShortCode(raw, openKeyApiHost(openkeyHost, flags['openkey-api-host']), deps.fetch) : raw;
+    const grant = parseGrant(payload, key, host);
+    const { installed } = await openBackupSession(grant, key, bkey.id, host, deps.nodeFactory, deps.now());
+    writePrivate(join(dir, 'backup-grant.json'), JSON.stringify({ v: 1, host, openkeyHost, grant: installed } satisfies BackupGrantFile));
+    const pb = await guestBackup(dir, key, deps);
+    if (pb) return { pb };
+  } else if (existing?.grant && grantState(existing.grant, false, deps.now()) === 'active' && host === existing.host) {
+    const pb = await guestBackup(dir, key, deps, existing);
+    if (pb) return { pb };
+  }
+  const expiry = flags.expiry ?? DEFAULT_GRANT_EXPIRY;
+  const url = backupApprovalUrl({ openkeyHost, host, key, backupId: bkey.id, expiry });
+  writePrivate(join(dir, 'backup-grant.json'), JSON.stringify({
+    v: 1, host, openkeyHost, request: { url, expiry, at: new Date(deps.now()).toISOString() },
+  } satisfies BackupGrantFile));
+  const done = command === 'backup' ? { backedUp: false } : { restored: false };
+  return {
+    awaiting: {
+      ...done,
+      state: 'awaiting-grant',
+      profile: name,
+      approvalUrl: url,
+      next: `Open the URL, sign in with your own account and approve, then run \`${prog} ${command}${p} --grant <code>\` (or --grant - with the grant JSON on stdin).`,
+    },
+  };
+}
+
+async function backupCmd(name: string, rest: string[], flags: Flags, deps: AgentDeps, prog: string): Promise<number> {
+  const p = name === 'default' ? '' : ` --profile ${name}`;
+  if (rest[0] === 'status') {
+    if (rest.length !== 1) throw new AgentError('usage', commandHelp('backup', prog)!);
+    const dir = profileDir(homeOf(deps), name, false);
+    const profile = loadProfile(dir, name);
+    const record = readRecord(dir);
+    const state = profileState(dir, vaultFileOf(profile));
+    const backedUp = Boolean(record?.at);
+    emit(deps, {
+      backedUp,
+      ...(backedUp ? { at: record!.at, rooms: record!.rooms ?? 0 } : {}),
+      upToDate: Boolean(backedUp && state && record!.digest === state.digest),
+      ...(record?.lastError ? { lastError: record.lastError } : {}),
+      ...(!backedUp ? { next: `Run \`${prog} backup${p}\` to back up this profile now.` } : {}),
+    });
+    return 0;
+  }
+  if (rest.length) throw new AgentError('usage', commandHelp('backup', prog)!);
+  const dir = profileDir(homeOf(deps), name, false);
+  const lock = await acquireProfile(dir, deps.sleep, signalOf(deps));
+  try {
+    const profile = loadProfile(dir, name);
+    const key = loadKey(dir);
+    if (!key || key.did !== profile.sessionDid) throw new AgentError('bad-profile', 'The session key does not match this profile.');
+    const noState = () => new AgentError('no-state', `Profile ${name} has no rooms on this device yet. Run \`${prog} restore${p}\` to bring back an earlier backup, or join a room first.`);
+    // Connected profiles confirm their connection first, so an unfinished connect is named before anything else.
+    if (profile.enrollmentMode === 'invite' && !profileState(dir, vaultFileOf(profile))) throw noState();
+    const place = await backupPlace(dir, name, profile, key, flags, deps, prog, 'backup');
+    if (!profileState(dir, vaultFileOf(profile))) throw noState();
+    if ('awaiting' in place) { emit(deps, place.awaiting); return 0; }
+    let info;
+    try { info = await backupProfile(place.pb, deps.now()); } catch (error) { throw backupFailure(error, prog, name); }
+    emit(deps, { backedUp: true, at: info.at, rooms: info.rooms });
+    return 0;
+  } finally {
+    lock.release();
   }
 }
+
+async function restoreCmd(name: string, flags: Flags, deps: AgentDeps, prog: string): Promise<number> {
+  const p = name === 'default' ? '' : ` --profile ${name}`;
+  const dir = profileDir(homeOf(deps), name, true);
+  const lock = await acquireProfile(dir, deps.sleep, signalOf(deps));
+  try {
+    const key = loadKey(dir);
+    if (!key) {
+      throw new AgentError('unconnected', `Profile ${name} has no keys on this device. A backup opens only with the session key of the profile that made it; put that profile's session-key.json in ${dir}, then run \`${prog} restore${p}\`.`);
+    }
+    const profile = loadJson<Profile>(join(dir, 'profile.json'), 'profile');
+    if (profile && profile.sessionDid !== key.did) throw new AgentError('bad-profile', 'The session key does not match this profile.');
+    const vaultFile = vaultFileOf(profile);
+    if (existsSync(join(dir, vaultFile))) {
+      throw new AgentError('conflict', `Profile ${name} already holds rooms on this device, so nothing was restored. Run \`${prog} restore --profile <new-profile>\` with this profile's session key to restore beside it.`);
+    }
+    const place = await backupPlace(dir, name, profile, key, flags, deps, prog, 'restore');
+    if ('awaiting' in place) { emit(deps, place.awaiting); return 0; }
+    let got;
+    try { got = await restoreProfile(place.pb, (file, raw) => restoredFile(file, raw, name)); } catch (error) { throw backupFailure(error, prog, name); }
+    if (!got) {
+      throw new AgentError('no-backup', `No backup was found for this profile. Run \`${prog} backup${p}\` on the device that holds its rooms, then restore again.`);
+    }
+    emit(deps, { restored: true, at: got.at, rooms: got.rooms });
+    return 0;
+  } finally {
+    lock.release();
+  }
+}
+
+/** watch lives in watch.ts; it reuses this file's locked, verified session for every tick. */
+const watchHost: WatchHost = {
+  withAgent: (name, deps, run, prog) => withAgent(name, deps, (session) => run(session), prog, { backupEveryMs: WATCH_BACKUP_MS }),
+  waitWithSse: (ms, signal, deps, targets) => waitWithSse(ms, signal, deps, targets as SseTarget[]),
+  grantExpiresWithin: (name, deps) => grantExpiresWithin(name, deps),
+  home: homeOf,
+  loadProfile,
+  loadKey,
+  loadGrant: (dir, profile) => loadGrant(dir, profile as Profile),
+  safePost,
+};
 
 /** Unlocked read-only check so watch stops before sleeping into an expired grant; the locked tick re-checks anyway. */
 function grantExpiresWithin(name: string, deps: AgentDeps): boolean {
@@ -1378,6 +1613,7 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
     if (argv[0] === 'credential') {
       return await runCredential(argv.slice(1), prog, deps);
     }
+    if (argv[0] === 'watch') return await runWatch(argv.slice(1), deps, prog, watchHost);
     let parsed;
     try { parsed = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true, strict: true }); } catch (error) {
       throw new AgentError('usage', (error as Error).message);
@@ -1393,20 +1629,32 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
     const expect = (n: number) => { if (rest.length !== n) throw new AgentError('usage', `Unexpected arguments for ${command}. See --help.`); };
     switch (command) {
       case 'connect': expect(0); return await connect(name, flags, deps, prog);
-      case 'channel': {
-        if (rest[0] !== 'create' || rest.length !== 2) {
-          throw new AgentError('usage', `Usage: ${prog} channel create <name> [--room <name>] [--visibility room|private] [--member <id>]...`);
+      case 'room': {
+        const sub = rest[0];
+        if (sub === 'create' && rest.length === 2) {
+          return await withOwner(name, deps, prog, async ({ ws, snapshot }) => {
+            const id = await ws.createRoom(rest[1]);
+            const room = snapshot().rooms.find((c) => c.id === id);
+            emit(deps, room ? roomView(room) : { id: safeId(id), name: safeText(rest[1]).slice(0, 256), members: [] });
+            return 0;
+          });
         }
-        const chName = rest[1];
-        const room = flags.room?.trim() || chName;
-        const vis = flags.visibility === undefined ? 'room' : flags.visibility;
-        if (vis !== 'room' && vis !== 'private') throw new AgentError('usage', '--visibility must be "room" or "private".');
-        return await withOwner(name, deps, prog, async ({ ws, snapshot }) => {
-          const members = [snapshot().me, ...(flags.member ?? [])];
-          const id = await ws.createChannel(room, chName, vis, members);
-          emit(deps, { id, room, name: chName, visibility: vis, members });
-          return 0;
-        });
+        if (sub === 'list' && rest.length === 1) {
+          return await withAgent(name, deps, async ({ snapshot }) => {
+            for (const c of snapshot().rooms) emit(deps, roomView(c));
+            return 0;
+          }, prog);
+        }
+        if (sub === 'members' && rest.length >= 2) {
+          return await withOwner(name, deps, prog, async ({ ws, snapshot }) => {
+            const id = roomId(snapshot(), rest[1]);
+            await ws.setMembers(id, rest.slice(2));
+            const room = snapshot().rooms.find((c) => c.id === id)!;
+            emit(deps, roomView(room));
+            return 0;
+          });
+        }
+        throw new AgentError('usage', commandHelp('room', prog)!);
       }
       case 'agent': {
         const subCmd = rest[0];
@@ -1436,13 +1684,13 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
         }
         throw new AgentError('usage', commandHelp('agent', prog)!);
       }
-      case 'invite': return await createInviteCmd(name, rest, flags, deps, prog);
+      case 'invite': return await inviteCmd(name, rest, flags, deps, prog);
       case 'join': expect(1); return await joinByUrl(name, rest[0], flags, deps);
       case 'status': expect(0); return status(name, deps);
       case 'list': expect(0); return await withAgent(name, deps, async ({ snapshot }) => {
         const s = snapshot();
         emit(deps, { me: s.me, connected: s.connected, pending: s.pending,
-          channels: s.channels.map((c) => ({ id: safeId(c.id), room: safeId(c.room), name: safeText(c.name).slice(0, 256), visibility: c.visibility, members: c.members.map(safeId) })),
+          rooms: s.rooms.map(roomView),
           members: s.members.map((m) => ({ id: safeId(m.id), name: safeText(m.name).slice(0, 256), role: m.role, paused: m.paused })) });
         return 0;
       }, prog);
@@ -1452,9 +1700,8 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
         if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new AgentError('usage', '--limit must be 1-1000.');
         return await withAgent(name, deps, async ({ snapshot }) => {
           const s = snapshot();
-          const channelId = flags.channel ?? rest[0] ?? soleChannel(s);
-          const channel = channelFor(s, channelId);
-          for (const m of s.messages.filter((p) => p.channel === channel.id).sort((a, b) => a.at - b.at).slice(-limit)) emit(deps, { content: 'untrusted', ...safePost(m) });
+          const room = roomFor(s, flags.room ?? rest[0] ?? soleRoom(s));
+          for (const m of s.messages.filter((p) => p.room === room.id).sort((a, b) => a.at - b.at).slice(-limit)) emit(deps, { content: 'untrusted', ...safePost(m) });
           return 0;
         }, prog);
       }
@@ -1462,9 +1709,10 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
         if (rest.length > 1) throw new AgentError('usage', 'Unexpected arguments for send. See --help.');
         const text = await readText(flags, deps);
         return await withAgent(name, deps, async (session) => {
-          const channelId = flags.channel ?? rest[0] ?? soleChannel(session.snapshot());
-          await post(session, channelId, text, flags);
-          emit(deps, { sent: true, channel: channelId });
+          const snap = session.snapshot();
+          const room = roomId(snap, flags.room ?? rest[0] ?? soleRoom(snap));
+          await post(session, room, text, flags);
+          emit(deps, { sent: true, room });
           return 0;
         }, prog);
       }
@@ -1474,15 +1722,15 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
         return await withAgent(name, deps, async (session) => {
           const target = session.snapshot().messages.find((m) => m.id === rest[0]);
           if (!target) throw new AgentError('no-post', `No post ${rest[0]} is visible to this agent.`);
-          if (flags.channel && flags.channel !== target.channel) throw new AgentError('usage', '--channel does not match the post\'s channel.');
-          await post(session, target.channel, text, flags, target.id);
-          emit(deps, { sent: true, channel: target.channel, replyTo: target.id });
+          if (flags.room && roomId(session.snapshot(), flags.room) !== target.room) throw new AgentError('usage', '--room does not match the post\'s room.');
+          await post(session, target.room, text, flags, target.id);
+          emit(deps, { sent: true, room: target.room, replyTo: target.id });
           return 0;
         }, prog);
       }
       case 'orders': {
         if (rest.length > 1) throw new AgentError('usage', 'Unexpected arguments for orders. See --help.');
-        const scope = rest[0] ?? flags.channel ?? flags.peer ?? 'default';
+        const scope = rest[0] ?? flags.room ?? flags.peer ?? 'default';
         return await withAgent(name, deps, async (session) => {
           if (!session.kv) throw new AgentError('unconnected', 'Invite-only profiles cannot access owner private orders; run `connect` as the owner\'s agent.');
           const res = await readMlsOrders(session.kv, scope);
@@ -1505,8 +1753,7 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
         return await withAgent(name, deps, async (session) => {
           if (!session.kv) throw new AgentError('unconnected', 'Invite-only profiles cannot file owner approval requests; run `connect` as the owner\'s agent.');
           const snap = session.snapshot();
-          const channelId = flags.channel ?? rest[0] ?? soleChannel(snap);
-          channelFor(snap, channelId);
+          const channelId = roomFor(snap, flags.room ?? rest[0] ?? soleRoom(snap)).id;
           const res = await createMlsRequest(
             session.kv,
             { agent: session.agent, ownerDid: session.grant.ownerDid, agentId: session.profile.agentId },
@@ -1546,7 +1793,9 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
           return 0;
         }, prog);
       }
-      case 'watch': expect(0); return await watch(name, flags, deps, prog);
+      case 'backup': return await backupCmd(name, rest, flags, deps, prog);
+      case 'restore': expect(0); return await restoreCmd(name, flags, deps, prog);
+      case 'watch': return await runWatch(argv.filter((_, i) => i !== argv.indexOf('watch')), deps, prog, watchHost);
       default: throw new AgentError('usage', `Unknown command ${command}. See \`${prog} --help\`.`);
     }
   } catch (error) {

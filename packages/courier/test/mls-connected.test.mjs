@@ -48,41 +48,41 @@ test('owner closed: two peers, a lost write response, cold restarts, one wake an
 })
 test('room rosters are independent, revocation invalidates existing handles after interrupted removal',async t=>{
  const {mem,owner,ov,agents:[{a,view},{a:b}],general}=await paired(t)
- const r=await owner.createChannel('Lab','general','room',[a.id])
- const topic=await owner.createChannel('Lab','design','room',[])
- const p=await owner.createChannel('Lab','internal','private',[a.id])
- await assert.rejects(owner.setMembers(p,[b.id]),{code:'forbidden'})
+ const r=await owner.createRoom('lab'),topic=await owner.createRoom('design'),p=await owner.createRoom('internal')
+ await owner.setMembers(r,[a.id]);await owner.setMembers(topic,[]);await owner.setMembers(p,[a.id])
+ await assert.rejects(owner.setMembers(p,[a.id,'did:key:zUnknown']),{code:'not-found'})
  await a.refresh();await b.refresh()
- assert.deepEqual(b.snapshot().channels.map(c=>c.id),[general])
+ assert.deepEqual(b.snapshot().rooms.map(c=>c.id),[general])
  const cached=await view.access.kv(p)
  assert((await cached.list({prefix:STREAM+p+'/'})).ok)
  assert(!(await cached.list({prefix:STREAM+r+'/'})).ok)
  mem.failRevoke=1
- await assert.rejects(owner.setRoomMembers('Lab',[]))
+ await assert.rejects(owner.setMembers(r,[]))
  owner.close()
  const restored=await ownerWorkspace(mem.owner,ov)
  t.after(()=>restored.close())
  await restored.refresh()
+ await restored.setMembers(p,[])
  for(const c of [r,topic,p]){
-  assert(!restored.snapshot().channels.find(x=>x.id===c).members.includes(a.id))
+  assert(!restored.snapshot().rooms.find(x=>x.id===c).members.includes(a.id))
   await assert.rejects(view.access.kv(c))
  }
  assert(!(await cached.list({prefix:STREAM+p+'/'})).ok)
  assert(!(await cached.put(STREAM+p+'/'+a.id+'/1/000000000000','{}',{ifNoneMatch:'*'})).ok)
  await restored.send(p,'Owner only',[])
  await a.refresh()
- assert.deepEqual(a.snapshot().channels.map(c=>c.id),[general])
- await restored.setRoomMembers('Lab',[b.id])
+ assert.deepEqual(a.snapshot().rooms.map(c=>c.id),[general])
+ await restored.setMembers(r,[b.id]);await restored.setMembers(topic,[b.id])
  await b.refresh()
- assert.deepEqual(new Set(b.snapshot().channels.map(c=>c.id)),new Set([general,r,topic]))
+ assert.deepEqual(new Set(b.snapshot().rooms.map(c=>c.id)),new Set([general,r,topic]))
  assert(!JSON.stringify(b.snapshot()).includes('Owner only'))
 })
 test('control path delivery survives interrupted write, missing sequence and repaired record',async t=>{
  const {owner,ov,mem,agents:[{a}]}=await paired(t,1)
  mem.block=k=>k.includes('/in/')
- const p=await owner.createChannel('Home','private-work','private',[a.id])
+ const p=await owner.createRoom('private-work')
  await a.refresh()
- assert(!a.snapshot().channels.some(c=>c.id===p))
+ assert(!a.snapshot().rooms.some(c=>c.id===p))
  owner.close()
  const start=mem.log.length
  mem.block=undefined
@@ -94,31 +94,31 @@ test('control path delivery survives interrupted write, missing sequence and rep
  const good=mem.map.get(first)
  mem.map.delete(first)
  await a.refresh()
- assert(!a.snapshot().channels.some(c=>c.id===p))
+ assert(!a.snapshot().rooms.some(c=>c.id===p))
  mem.map.set(first,JSON.stringify({frame:'damaged'}))
  await a.refresh()
- assert(!a.snapshot().channels.some(c=>c.id===p))
+ assert(!a.snapshot().rooms.some(c=>c.id===p))
  mem.map.set(first,good)
  await a.refresh()
- assert(a.snapshot().channels.some(c=>c.id===p))
+ assert(a.snapshot().rooms.some(c=>c.id===p))
 })
 test('competing owner device is refused and package replenishment allows more than 12 joins',async t=>{
  const {owner,mem,agents:[{a}]}=await paired(t,1)
  await assert.rejects(ownerWorkspace(mem.owner,memoryVault()))
  for(let i=0;i<13;i++){
-  await owner.createChannel('Home','work'+i,'private',[a.id])
+  await owner.createRoom('work'+i)
   await a.refresh();await owner.refresh()
  }
- assert.equal(a.snapshot().channels.length,14)
+ assert.equal(a.snapshot().rooms.length,14)
  assert(mem.log.some(k=>k.includes('/out/')))
 })
-test('device transfer hook is explicit, bounded and channel specific, with no live state or implicit archive',async t=>{
+test('device transfer hook is explicit, bounded and room specific, with no live state or implicit archive',async t=>{
  const {owner,mem,general}=await paired(t,0)
  const {device}=await import('../dist/mls/mls.js')
  const {transferHistory}=await import('../dist/mls/history.js')
  const pages=[]
  const dest={kind:'device-transfer',recipient:(await device(0)).id,account:mem.access.account,sendEncrypted:async p=>pages.push(p)}
- const other=await owner.createChannel('Home','other','private',[])
+ const other=await owner.createRoom('other')
  await owner.send(general,'selected',[])
  const m=last(owner)
  await owner.send(other,'unselected',[])
@@ -126,7 +126,7 @@ test('device transfer hook is explicit, bounded and channel specific, with no li
  await assert.rejects(transferHistory(owner,mem.access,general,[m.id],{...dest,account:'other'}))
  assert.equal(pages.length,0)
  await transferHistory(owner,mem.access,general,[m.id],dest)
- assert.deepEqual(pages,[{channel:general,posts:[m]}])
+ assert.deepEqual(pages,[{room:general,posts:[m]}])
 })
 test('queued offline reply cannot jump across a new audience',async t=>{
  const {owner,mem,general,agents:[{a}]}=await paired(t,1)
@@ -155,20 +155,21 @@ test('failed local save cannot publish a post or wedge the next send',async t=>{
  await a.refresh()
  assert.deepEqual(a.snapshot().messages.map(m=>m.text),['recovered'])
 })
-test('an interrupted multi-channel addition completes from the durable intent on restart',async t=>{
+test('an interrupted room addition completes from the durable intent on restart',async t=>{
  const {owner,ov,mem,agents:[{a}]}=await paired(t,1)
- await owner.createChannel('Lab','general','room',[])
- await owner.createChannel('Lab','notes','room',[])
  let calls=0
  const issue=mem.access.issue
- mem.access.issue=async(...args)=>{if(++calls===2)throw Error('interrupted');return issue(...args)}
- await assert.rejects(owner.setRoomMembers('Lab',[a.id]))
+ mem.access.issue=async(...args)=>{if(++calls===1)throw Error('interrupted');return issue(...args)}
+ await assert.rejects(owner.createRoom('notes'))
+ const notes=owner.snapshot().rooms.find(c=>c.name==='notes')
+ assert(notes&&!notes.members.includes(a.id))
  owner.close()
  const resumed=await ownerWorkspace(mem.owner,ov)
  t.after(()=>resumed.close())
  await resumed.refresh();await a.refresh()
- assert.equal(a.snapshot().channels.filter(c=>c.room==='Lab').length,2)
- assert.equal(mem.grants.size,3)
+ assert(resumed.snapshot().rooms.find(c=>c.id===notes.id).members.includes(a.id))
+ assert(a.snapshot().rooms.some(c=>c.id===notes.id))
+ assert.equal(mem.grants.size,2)
 })
 test('a failed first owner save never binds a key that has been lost',async t=>{
  const {nodeFixture}=await import('./node-fixture.mjs')

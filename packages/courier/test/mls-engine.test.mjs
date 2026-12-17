@@ -8,17 +8,18 @@ import {setup} from './node-fixture.mjs'
 const code=(c)=>(e)=>e instanceof CourierError&&e.code===c
 
 // ---- tests ---------------------------------------------------------------------
-test('new owner has Home room with #general and notifies observers', async()=>{
+test('new owner has a General room and notifies observers', async()=>{
  const {owner,cleanup}=await setup(0)
  try{
   const s=owner.snapshot()
-  assert.equal(s.channels.length,1)
-  assert.deepEqual({room:s.channels[0].room,name:s.channels[0].name,visibility:s.channels[0].visibility},{room:'Home',name:'general',visibility:'room'})
+  assert.equal(s.rooms.length,1)
+  assert.deepEqual({name:s.rooms[0].name,members:s.rooms[0].members},{name:'General',members:[s.me]})
+  assert.deepEqual(Object.keys(s.rooms[0]).sort(),['id','members','name'])
   assert.deepEqual(s.members,[{id:s.me,name:'Owner',role:'human',paused:false}])
   assert.equal(s.pending,0);assert.equal(s.connected,true)
   let seen=0
   const off=owner.subscribe(()=>seen++)
-  await owner.send(s.channels[0].id,'hello self',[])
+  await owner.send(s.rooms[0].id,'hello self',[])
   assert.ok(seen>0)
   off()
   assert.equal(owner.snapshot().messages[0].text,'hello self')
@@ -33,8 +34,8 @@ test('invite, pin, encrypted delivery, mentions wake once, agent replies with ta
   await A.a.refresh();await B.a.refresh()
   const as=A.a.snapshot()
   assert.equal(as.connected,true)
-  assert.equal(as.channels.find(c=>c.id===general).name,'general')
-  assert.deepEqual(new Set(as.channels[0].members),new Set([owner.snapshot().me,A.a.id,B.a.id]))
+  assert.equal(as.rooms.find(c=>c.id===general).name,'General')
+  assert.deepEqual(new Set(as.rooms[0].members),new Set([owner.snapshot().me,A.a.id,B.a.id]))
   assert.equal(as.members.find(m=>m.id===A.a.id).name,'Alpha')
 
   await owner.send(general,'secret plan alpha',[A.a.id])
@@ -58,23 +59,24 @@ test('invite, pin, encrypted delivery, mentions wake once, agent replies with ta
   await assert.rejects(A.a.send(general,'x',[],undefined,{id:'t',state:'bogus',contextId:'c'}),code('invalid-input'))
   // nothing readable on the wire
   const wire=[...mem.map.entries()].map(([k,v])=>k+v).join('\n')
-  for(const s of ['secret plan alpha','done bravo check','artifact body zeta','general','Alpha','Bravo','Home'])assert.ok(!wire.includes(s),'cleartext leaked: '+s)
+  for(const s of ['secret plan alpha','done bravo check','artifact body zeta','General','Alpha','Bravo'])assert.ok(!wire.includes(s),'cleartext leaked: '+s)
   // ordered zero-padded seqs
   assert.ok([...mem.map.keys()].every(k=>/\/(in|out|[0-9]+)\/\d{12}$/.test(k)||k.startsWith(ROOT+"streams/"+general+"/"+owner.snapshot().me+"/")&&/\/\d+\/closed$/.test(k)))
  }finally{cleanup()}
 })
 
-test('private channel never reaches non-members; removal rekeys and drops access', async()=>{
+test('a room never reaches non-members; removal rekeys and drops access', async()=>{
  const {mem,owner,agents:[A,B],general,cleanup}=await setup(2)
  try{
   await owner.addAgent('Alpha',A.a.invitation());await owner.addAgent('Bravo',B.a.invitation())
-  const priv=await owner.createChannel('Home','ops','private',[A.a.id])
+  const priv=await owner.createRoom('draft')
+  assert.deepEqual(new Set(owner.snapshot().rooms.find(c=>c.id===priv).members),new Set([owner.snapshot().me,A.a.id,B.a.id]),'a new room holds the owner and the active agents')
+  await owner.setMembers(priv,[A.a.id])
+  await owner.renameRoom(priv,'ops')
   await owner.send(priv,'private words',[A.a.id])
   await A.a.refresh();await B.a.refresh()
-  assert.ok(A.a.snapshot().channels.some(c=>c.id===priv&&c.name==='ops'&&c.visibility==='private'))
-  assert.ok(!B.a.snapshot().channels.some(c=>c.id===priv))
-  const bIn=[...mem.map.entries()].filter(([k])=>k.startsWith(ROOT+'devices/'+B.a.id+'/'))
-  assert.ok(bIn.every(([,v])=>!v.includes(priv)),'no frame about private channel in B inbox')
+  assert.ok(A.a.snapshot().rooms.some(c=>c.id===priv&&c.name==='ops'))
+  assert.ok(!B.a.snapshot().rooms.some(c=>c.id===priv))
   await assert.rejects(owner.send(priv,'hi',[B.a.id]),code('invalid-input'),'mention restricted to members')
   await assert.rejects(A.a.send(priv,'hi',[B.a.id]),code('invalid-input'))
   await assert.rejects(B.a.send(priv,'hi',[]),code('not-found'))
@@ -85,10 +87,10 @@ test('private channel never reaches non-members; removal rekeys and drops access
   const after=mem.log.filter(k=>k.startsWith(ROOT+'devices/'+A.a.id+'/in/')).length
   assert.equal(after,before,'removed member receives nothing further')
   await A.a.refresh()
-  assert.ok(!A.a.snapshot().channels.some(c=>c.id===priv))
-  assert.ok(!A.a.snapshot().messages.some(m=>m.channel===priv))
+  assert.ok(!A.a.snapshot().rooms.some(c=>c.id===priv))
+  assert.ok(!A.a.snapshot().messages.some(m=>m.room===priv))
   await assert.rejects(A.a.send(priv,'still here?',[]),code('not-found'))
-  assert.deepEqual(owner.snapshot().channels.find(c=>c.id===priv).members,[owner.snapshot().me])
+  assert.deepEqual(owner.snapshot().rooms.find(c=>c.id===priv).members,[owner.snapshot().me])
   // general still works for both
   await A.a.send(general,'general ok',[]);await owner.refresh();await B.a.refresh()
   assert.equal(B.a.snapshot().messages.at(-1).text,'general ok')
@@ -206,7 +208,7 @@ test('forged inbox frames are rejected and a seq conflict halts the owner (fail 
   await mem.create(inP+String(next).padStart(12,'0'),JSON.stringify({frame:JSON.stringify({p,s:await mls.sign(evil,p)})}))
   await A.a.refresh()
   assert.equal(A.a.snapshot().connected,false,'invalid signature halts the log without applying the forged revocation')
-  assert.equal(A.a.snapshot().channels.length,1)
+  assert.equal(A.a.snapshot().rooms.length,1)
   await owner.pause(A.a.id,true).catch(()=>{})
   assert.equal(owner.snapshot().connected,false)
   await assert.rejects(owner.send(general,'more',[]),code('conflict'))
@@ -225,13 +227,13 @@ test('owner rejects tampered invitations and agent role/meta claims', async()=>{
   await A.a.refresh();await B.a.refresh()
   // A crafts an MLS-sealed meta claiming B is human, signed correctly by A
   const st=JSON.parse(A.av.data)
-  const meta=JSON.stringify({t:'meta',channel:{id:general,room:'Home',name:'owned',visibility:'room',members:[A.a.id,B.a.id]},members:[{id:B.a.id,name:'pwn',role:'human',paused:false}]})
+  const meta=JSON.stringify({t:'meta',room:{id:general,name:'owned',members:[A.a.id,B.a.id]},members:[{id:B.a.id,name:'pwn',role:'human',paused:false}]})
   const {packet}=await mls.seal(st.groups[general],meta)
   const seq=0
   await A.view.delivery.append(general,st.groups[general].epoch,A.a.id,seq,packet)
   await owner.refresh();await B.a.refresh()
   assert.equal(owner.snapshot().members.find(m=>m.id===B.a.id).role,'agent')
-  assert.equal(B.a.snapshot().channels.find(c=>c.id===general).name,'general')
+  assert.equal(B.a.snapshot().rooms.find(c=>c.id===general).name,'General')
   assert.equal(B.a.snapshot().members.find(m=>m.id===B.a.id).role,'agent')
  }finally{cleanup()}
 })
@@ -244,7 +246,7 @@ test('removeAgent revokes, rekeys channels and stops relaying', async()=>{
   await A.a.send(general,'late from A',[]) // queued before revocation
   await owner.removeAgent(A.a.id)
   assert.ok(!owner.snapshot().members.some(m=>m.id===A.a.id))
-  assert.ok(!owner.snapshot().channels.find(c=>c.id===general).members.includes(A.a.id))
+  assert.ok(!owner.snapshot().rooms.find(c=>c.id===general).members.includes(A.a.id))
   await owner.refresh()
   await assert.rejects(A.view.access.kv(general),'the node refuses future reads even before the device sees the removal')
   const before=mem.log.filter(k=>k.includes(A.a.id+'/in/')).length
@@ -252,11 +254,11 @@ test('removeAgent revokes, rekeys channels and stops relaying', async()=>{
   assert.equal(mem.log.filter(k=>k.includes(A.a.id+'/in/')).length,before)
   await A.a.refresh()
   assert.equal(A.a.snapshot().connected,false)
-  assert.equal(A.a.snapshot().channels.length,0)
+  assert.equal(A.a.snapshot().rooms.length,0)
   await assert.rejects(A.a.send(general,'x',[]),code('revoked'))
   await B.a.refresh()
   assert.equal(B.a.snapshot().messages.at(-1).text,'after revoke')
-  assert.ok(!B.a.snapshot().channels[0].members.includes(A.a.id))
+  assert.ok(!B.a.snapshot().rooms[0].members.includes(A.a.id))
   await assert.rejects(owner.removeAgent(A.a.id),code('not-found'))
   await assert.rejects(owner.addAgent('Alpha',A.a.invitation()),code('conflict'))
  }finally{cleanup()}

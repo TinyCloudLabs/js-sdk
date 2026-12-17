@@ -3,7 +3,8 @@ import { defaultEmailProofVerifier } from './private-me.js'
 setDefaultEmailVerifier(defaultEmailProofVerifier)
 
 export * from './contract.js'
-export { ownerWorkspace, rebindOwnerWorkspace, agentWorkspace, agentWorkspaceFromInvite, parseInvitation, TASK_STATES as ENGINE_TASK_STATES, type Agent, type OwnerWorkspace } from './engine.js'
+export { ownerWorkspace, rebindOwnerWorkspace, agentWorkspace, agentWorkspaceFromInvite, parseInvitation, TASK_STATES as ENGINE_TASK_STATES, type Agent, type OwnerWorkspace, type WorkspaceOptions } from './engine.js'
+export * from './backup.js'
 export { kvTransport } from './transport.js'
 export { browserVault } from './browser-vault.js'
 export { pendingInvitations, type Candidate } from './discovery.js'
@@ -15,7 +16,7 @@ export {
   channelPermissions, inviteClaimPermissions, inviteAdmitterPermissions,
   verifyGrant, verifyAdmitterTicket, verifyClaimTicket,
   decodeDelegation, encodeDelegation, AccessError,
-  GRANT_EXPIRY_MS, MIN_GRANT_MS, STATUS_TTL_MS,
+  GRANT_EXPIRY_MS, INVITE_GRANT_EXPIRY_MS, MIN_GRANT_MS, STATUS_TTL_MS,
 } from './access.js'
 export { agentAccess, claimAccess, nodeDelegatedHooksFactory } from './node-access.js'
 export { delivery, streamKey, commitKey } from './delivery.js'

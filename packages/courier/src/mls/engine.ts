@@ -10,16 +10,17 @@
 // No network access happens before the transport is Connected (has access + delivery).
 import * as mls from './mls.js'
 import type {DelegatedAdmitAuth, InvitePolicy} from './mls.js'
-import {ROOT, type CreatedInvite} from './contract.js'
-import type {Transport,Vault,Workspace,Snapshot,Post,Member,Channel} from './contract.js'
+import {ROOT, type CreatedInvite, type InviteInfo, type InviteMode} from './contract.js'
+import type {Transport,Vault,Workspace,Snapshot,Post,Member,Room} from './contract.js'
 import {AUTH, INVITES, STREAM, type AdmitterHandle, type Connected, type Ticket, type Cursor, type LogItem, type HooksLike} from './ports.js'
 import {EXT} from '../keys.js'
 import {commitKey} from './delivery.js'
 import {importHistoryArchive} from './history.js'
+import {backedUpVault, syncedVault, type BackupSyncOptions} from './backup.js'
 import {
-  buildInviteUrl, createInviteJson, INVITE_DEFAULT_TTL_MS, INVITE_MAX_TTL_MS,
-  inviteAdmittedKey, inviteClaimKey, invitePolicyKey, inviteWelcomeKey, newClaimKeyPair,
-  parseVerifiedRecipient, readInviteJson, signInviteAdmitted, signInviteWelcome,
+  buildInviteUrl, claimGuests, createInviteJson, INVITE_LIFETIME_MS,
+  inviteAdmittedKey, inviteClaimKey, inviteClaimsPrefix, invitePolicyKey, inviteStatusKey, inviteWelcomeKey, listInviteKeys, newClaimKeyPair,
+  parseVerifiedRecipient, readInviteJson, signInviteAdmitted, signInviteStatus, signInviteWelcome,
   verifyInviteAdmitted, verifyJoinClaim, verifyRecipientBinding,
   type ClaimInviteResult, type DelegatedCommitRecord, type EmailProofVerifier,
   type InviteAdmittedRecord, type InviteWelcomeRecord,
@@ -54,14 +55,16 @@ export interface Agent{
  close():void;
 }
 export interface OwnerWorkspace extends Workspace{
- setRoomMembers(room:string,members:string[]):Promise<void>;
- createInvite(channel:string,opts?:{admitter?:string;recipient?:string;ttlMs?:number;baseUrl?:string}):Promise<CreatedInvite>;
- importHistory(archive:{channels:Channel[];messages:Post[]}):Promise<void>;
+ renameRoom(room:string,name:string):Promise<void>;
+ createInvite(room:string,opts?:{mode?:InviteMode;recipient?:string;baseUrl?:string}):Promise<CreatedInvite>;
+ listInvites(room?:string):InviteInfo[];
+ revokeInvite(inviteId:string):Promise<void>;
+ importHistory(archive:{rooms:Room[];messages:Post[]}):Promise<void>;
  takeWakes():Promise<Post[]>;
 }
 
 // ---- limits and validation -------------------------------------------------
-const V=3
+const V=4
 const AGENT_PACKAGES=12
 const LOW_PACKAGES=6
 const MAX_HELD_PACKAGES=64
@@ -80,6 +83,7 @@ const RENEW_GAP_MS=3600_000       // never renew the same (channel, agent) for e
 const EXPIRED_MS=5*60_000         // a ticket this close to expiry is treated as already lapsed
 const CHECK_MS=15*60_000          // host status sweep of held tickets (forced on boot)
 const CHECK_RETRY_MS=60_000       // after a transient failure
+const OWNER_ADMIT_GRACE_MS=5*60_000   // the owner admits a claim itself once a live admitter agent has left it this long
 const LOOKAHEAD=64                // control frames scanned for a replacement ticket
 export const TASK_STATES=['submitted','working','input-required','completed','canceled','failed','rejected','auth-required','unknown'] as const
 const DID=/^did:key:z[1-9A-HJ-NP-Za-km-z]{16,128}$/
@@ -130,6 +134,7 @@ type OwnerBody=
  |{kind:'commit';channel:string;epoch:number;commit:string}
  |{kind:'meta';channel:string;epoch:number;packet:string}
  |{kind:'invite-auth';inviteId:string;channel:string;policy:InvitePolicy;admitterTicket:Ticket}
+ |{kind:'invite-off';inviteId:string}
  |{kind:'removed';channel:string}
  |{kind:'revoked'}
 type AgentBody={kind:'packages';packages:string[]}
@@ -179,6 +184,7 @@ function checkOwnerBody(b:Record<string,unknown>):OwnerBody|undefined{
  const ch=b.channel
  switch(b.kind){
   case 'revoked':return {kind:'revoked'}
+  case 'invite-off':return isStr(b.inviteId)?{kind:'invite-off',inviteId:b.inviteId}:undefined
   case 'removed':return isStr(ch)?{kind:'removed',channel:ch}:undefined
   case 'commit':return isStr(ch)&&isStr(b.commit)&&Number.isSafeInteger(b.epoch)?{kind:'commit',channel:ch,epoch:b.epoch as number,commit:b.commit}:undefined
   case 'welcome':{
@@ -271,8 +277,8 @@ function defaultA2AForPost(
   },
  }
 }
-function parsePost(raw:unknown,ch:Channel,sender:string):Post|undefined{
- if(!isObj(raw)||raw.t!=='post'||raw.channel!==ch.id)return undefined
+function parsePost(raw:unknown,ch:Room,sender:string):Post|undefined{
+ if(!isObj(raw)||raw.t!=='post'||raw.room!==ch.id)return undefined
  const {id,text,at,mentions,replyTo}=raw
  if(!isStr(id)||!ID.test(id)||!isStr(text)||text.length>MAX_TEXT)return undefined
  if(typeof at!=='number'||!Number.isSafeInteger(at)||!Number.isFinite(new Date(at).getTime()))return undefined
@@ -283,7 +289,7 @@ function parsePost(raw:unknown,ch:Channel,sender:string):Post|undefined{
  if(task===false)return undefined
  if(!text&&!task)return undefined
  if(raw.a2a!==undefined&&(!isObj(raw.a2a)||new TextEncoder().encode(JSON.stringify(raw.a2a)).length>MAX_A2A_BYTES))return undefined
- const post:Post={id,channel:ch.id,sender,text,at,mentions:[...mentions as string[]]}
+ const post:Post={id,room:ch.id,sender,text,at,mentions:[...mentions as string[]]}
  if(replyTo!==undefined)post.replyTo=replyTo
  if(task)post.task=task
  if(raw.a2a!==undefined)post.a2a=clone(raw.a2a)
@@ -294,11 +300,10 @@ function parseMember(x:unknown):Member|undefined{
  if(x.role!=='human'&&x.role!=='agent'||typeof x.paused!=='boolean')return undefined
  return {id:x.id,name:x.name,role:x.role,paused:x.paused}
 }
-function parseChannel(x:unknown,id:string):Channel|undefined{
- if(!isObj(x)||x.id!==id||!isStr(x.room)||!isStr(x.name)||x.room.length>80||x.name.length>80)return undefined
- if(x.visibility!=='room'&&x.visibility!=='private')return undefined
+function parseRoom(x:unknown,id:string):Room|undefined{
+ if(!isObj(x)||x.id!==id||!isStr(x.name)||x.name.length>80)return undefined
  if(!Array.isArray(x.members)||!x.members.every(m=>isStr(m)&&DID.test(m)))return undefined
- return {id,room:x.room,name:x.name,visibility:x.visibility,members:unique(x.members as string[])}
+ return {id,name:x.name,members:unique(x.members as string[])}
 }
 
 // ---- invitation --------------------------------------------------------------
@@ -321,11 +326,11 @@ export async function parseInvitation(text:string):Promise<Invitation>{
 interface Pend{channel:string;epoch:number;seq:number;value:string;post:string}
 interface Tail{epoch:number;cursor:Cursor}
 interface BaseState{
- v:3;device:Device;fault?:string;rejected:number
+ v:4;device:Device;fault?:string;rejected:number
  pending:Pend[]            // exact sealed application ciphertexts awaiting confirmation from Delivery
  ctl:Write[]               // exact signed control frames awaiting confirmation from the transport
  groups:Record<string,Group>;tails:Record<string,Tail>;seqs:Record<string,{epoch:number;next:number}>
- members:Member[];channels:Channel[];messages:Post[]
+ members:Member[];rooms:Room[];messages:Post[]
 }
 class Serial{
  private tail:Promise<unknown>=Promise.resolve()
@@ -410,7 +415,7 @@ abstract class Core<S extends BaseState>{
   if(!stale.length)return
   const ids=new Set(stale.map(p=>p.channel+'\n'+p.post))
   this.s.pending=this.s.pending.filter(p=>!stale.includes(p))
-  this.s.messages=this.s.messages.filter(m=>!(m.sender===this.me&&ids.has(m.channel+'\n'+m.id)))
+  this.s.messages=this.s.messages.filter(m=>!(m.sender===this.me&&ids.has(m.room+'\n'+m.id)))
   this.s.rejected+=stale.length
  }
  protected async flushPosts(){
@@ -432,12 +437,12 @@ abstract class Core<S extends BaseState>{
    this.online=true
   }
  }
- protected view(c:string,members:string[]):Channel{
-  const ch=this.s.channels.find(x=>x.id===c)
-  return ch?{...ch,members:[...members]}:{id:c,room:'',name:'',visibility:'private',members:[...members]}
+ protected view(c:string,members:string[]):Room{
+  const ch=this.s.rooms.find(x=>x.id===c)
+  return ch?{...ch,members:[...members]}:{id:c,name:'',members:[...members]}
  }
  /** Seal locally; the exact ciphertext is persisted before any append is attempted. */
- protected async sealPost(ch:Channel,post:Post){
+ protected async sealPost(ch:Room,post:Post){
   if(this.s.pending.length>=MAX_PENDING)throw new CourierError('exhausted','too many unsent messages; reconnect first')
   const g=this.s.groups[ch.id]
   const E=g.epoch
@@ -478,10 +483,10 @@ abstract class Core<S extends BaseState>{
   if(r.sender!==item.sender){await mls.restoreUnpublished(g);this.s.rejected++;return false}
   this.s.groups[c]=r.group
   const raw=parseJson(r.body)
-  if(!isObj(raw)||raw.v!==V||raw.e!==E||raw.sender!==item.sender||raw.channel!==c){this.s.rejected++;return false}
+  if(!isObj(raw)||raw.v!==V||raw.e!==E||raw.sender!==item.sender||raw.room!==c){this.s.rejected++;return false}
   const post=parsePost(raw,this.view(c,r.group.members),item.sender)
   if(!post){this.s.rejected++;return false}
-  if(this.s.messages.some(m=>m.id===post.id&&m.channel===c))return true
+  if(this.s.messages.some(m=>m.id===post.id&&m.room===c))return true
   this.s.messages.push(post);this.trimMessages(this.s.messages)
   this.onPost(post)
   return true
@@ -500,8 +505,9 @@ abstract class Core<S extends BaseState>{
 function loadState<S>(raw:string|undefined,kind:'owner'|'agent'):S|undefined{
  if(raw===undefined)return undefined
  const o=parseJson(raw)
- // Clean break: only v3 vaults. Older relay-era vaults are refused, never migrated.
- if(!isObj(o)||o.v!==V||o.kind!==kind||!isObj(o.device)||!Array.isArray(o.pending)||!Array.isArray(o.ctl))throw new CourierError('corrupt-vault','vault does not hold a v3 '+kind+' workspace')
+ // Clean break: only v4 (rooms) vaults. Older vaults are refused, never migrated.
+ if(isObj(o)&&Number.isSafeInteger(o.v)&&(o.v as number)<V)throw new CourierError('corrupt-vault','this Courier workspace was created by an older version (0.12 or earlier) and cannot be opened; start a new workspace')
+ if(!isObj(o)||o.v!==V||o.kind!==kind||!isObj(o.device)||!Array.isArray(o.pending)||!Array.isArray(o.ctl))throw new CourierError('corrupt-vault','vault does not hold a v4 '+kind+' workspace')
  return o as S
 }
 
@@ -509,11 +515,16 @@ function loadState<S>(raw:string|undefined,kind:'owner'|'agent'):S|undefined{
 interface AgentLink{session:string;packages:string[];inSeq:number;outCursor:number;status:'active'|'revoking'|'revoked';stalled?:boolean}
 interface InvitedMember{session:string;name:string;role:'human'|'agent';ticketSeq:Record<string,number>}
 interface OwnerInvite{
-  inviteId:string;channel:string;createdAt:number;expiresAt:string;
+  inviteId:string;channel:string;mode:InviteMode;recipient?:string;createdAt:number;expiresAt:string;
   admitter?:string;admitterSession?:string;claimDid:string;policy:InvitePolicy;
-  claimTicket:Ticket;admitterTicket?:Ticket;reconciled?:boolean;guest?:string;
-  claimRetired?:boolean;admitterRetired?:boolean;upgraded?:boolean;
+  claimTicket:Ticket;admitterTicket?:Ticket;
+  off?:boolean               // turned off by the owner
+  joined?:string[]           // guests admitted through this link
+  delegated?:string[]        // agent-admitted guests whose ticket still derives from the admitter grant
+  statusSent?:boolean        // signed `used`/`off` status written for the link
+  claimRetired?:boolean;admitterRetired?:boolean;
   pendingPub?:{
+    guest:string;
     commitKey:string;commitRec:OwnerChannelCommitRecord;
     welcomeKey:string;welcomeRec:InviteWelcomeRecord;
     admittedKey:string;admittedRec:InviteAdmittedRecord;
@@ -531,7 +542,7 @@ interface OwnerState extends BaseState{
  kind:'owner';agents:Record<string,AgentLink>;tickets:Record<string,Record<string,Ticket>>
  invited?:Record<string,InvitedMember>
  invites?:OwnerInvite[]
- importedChannels?:Channel[]
+ importedRooms?:Room[]
  importedMessages?:Post[]
  wakes?:Post[];woken?:string[]
  removals:Removal[]   // durable removal intents: revoke on the node, then commit
@@ -557,7 +568,7 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
   await c.access.bind(this.me)
   this.online=true
   await this.refresh().catch(()=>undefined)
-  try{this.unlisten=c.delivery.listen?.(()=>this.schedule(50),()=>this.s.channels.map(ch=>ch.id))}catch{/* hints are optional */}
+  try{this.unlisten=c.delivery.listen?.(()=>this.schedule(50),()=>this.s.rooms.map(ch=>ch.id))}catch{/* hints are optional */}
   this.schedule(this.delay)
  }
  private schedule(ms:number){
@@ -573,11 +584,11 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
   ;(this.timer as unknown as {unref?:()=>void}).unref?.()
  }
  snapshot():Snapshot{
-  const liveChIds=new Set(this.s.channels.map(c=>c.id))
-  const channels=[...this.s.channels,...(this.s.importedChannels??[]).filter(c=>!liveChIds.has(c.id))]
-  const liveMsgKeys=new Set(this.s.messages.map(m=>`${m.channel}\0${m.id}`))
-  const messages=[...this.s.messages,...(this.s.importedMessages??[]).filter(m=>!liveMsgKeys.has(`${m.channel}\0${m.id}`))]
-  return clone({...this.base(),members:this.s.members,channels,messages})
+  const liveChIds=new Set(this.s.rooms.map(c=>c.id))
+  const rooms=[...this.s.rooms,...(this.s.importedRooms??[]).filter(c=>!liveChIds.has(c.id))]
+  const liveMsgKeys=new Set(this.s.messages.map(m=>`${m.room}\0${m.id}`))
+  const messages=[...this.s.messages,...(this.s.importedMessages??[]).filter(m=>!liveMsgKeys.has(`${m.room}\0${m.id}`))]
+  return clone({...this.base(),members:this.s.members,rooms,messages})
  }
  subscribe(listener:(s:Snapshot)=>void){this.listeners.add(listener);return ()=>{this.listeners.delete(listener)}}
  close(){
@@ -592,7 +603,7 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
  private get invites():OwnerInvite[]{return this.s.invites??=[]}
  private get invited():Record<string,InvitedMember>{return this.s.invited??={}}
  private hasInviteMembers(channelId:string){
-  const ch=this.s.channels.find(c=>c.id===channelId)
+  const ch=this.s.rooms.find(c=>c.id===channelId)
   return !!ch&&ch.members.some(m=>m!==this.me&&!!this.invited[m])
  }
  private memberSession(id:string):string|undefined{
@@ -605,15 +616,15 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
   inv.ticketSeq[channel]=n+1
   return n
  }
- private async writeChannelCommit(ch:Channel,fromEpoch:number,commit:string,metaEpoch?:number,metaPacket?:string){
+ private async writeChannelCommit(ch:Room,fromEpoch:number,commit:string,metaEpoch?:number,metaPacket?:string){
   const kv=await this.conn().access.kv(ch.id)
   const rec=await signOwnerCommitRecord(this.s.device,{channel:ch.id,epoch:fromEpoch,commit,...(metaEpoch!==undefined?{metaEpoch}:{}),...(metaPacket!==undefined?{metaPacket}:{})})
   await net(()=>createInviteJson(kv,commitKey(ch.id,fromEpoch),rec))
  }
 
- private channel(id:string):Channel{
-  const ch=this.s.channels.find(c=>c.id===id)
-  if(!ch)throw new CourierError('not-found','unknown channel')
+ private room(id:string):Room{
+  const ch=this.s.rooms.find(c=>c.id===id)
+  if(!ch)throw new CourierError('not-found','unknown room')
   return ch
  }
  private activeAgent(id:string):AgentLink{
@@ -621,12 +632,7 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
   if(!a||a.status!=='active')throw new CourierError('not-found','unknown agent')
   return a
  }
- private agentMembers(ch:Channel){return ch.members.filter(m=>m!==this.me&&this.s.agents[m]?.status==='active')}
- private roster(room:string):string[]|undefined{
-  const home=room==='Home'?this.s.channels.find(c=>c.room==='Home'&&c.name==='general'&&c.visibility==='room'):undefined
-  const anchor=home??this.s.channels.find(c=>c.room===room&&c.visibility==='room')
-  return anchor&&[...anchor.members]
- }
+ private agentMembers(ch:Room){return ch.members.filter(m=>m!==this.me&&this.s.agents[m]?.status==='active')}
  private activeMemberSession(id:string):string|undefined{
   return this.s.agents[id]?.status==='active'?this.s.agents[id].session:this.invited[id]?.session
  }
@@ -647,12 +653,12 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
   if(this.s.ctl.length+n>MAX_CTL)throw new CourierError('exhausted','control queue full; reconnect to drain it')
  }
  /** Metadata is MLS-sealed once in the current epoch; every agent member gets the identical ciphertext. */
- private async sendMeta(ch:Channel){
+ private async sendMeta(ch:Room){
   const to=this.agentMembers(ch)
   if(!to.length)return
   const members=ch.members.map(id=>this.s.members.find(m=>m.id===id)).filter((m):m is Member=>!!m)
   const g=this.s.groups[ch.id],E=g.epoch
-  const r=await mls.seal(g,JSON.stringify({t:'meta',v:V,e:E,channel:ch,members}))
+  const r=await mls.seal(g,JSON.stringify({t:'meta',v:V,e:E,room:ch,members}))
   this.s.groups[ch.id]=r.group
   for(const a of to)await this.toAgent(a,{kind:'meta',channel:ch.id,epoch:E,packet:r.packet})
  }
@@ -669,12 +675,12 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
   const now=Date.now(),a=this.conn().access
   const host=now>=this.checkAt&&typeof a.active==='function'
   let failed=false,planned=false
-  for(const ch of this.s.channels){
+  for(const ch of this.s.rooms){
    for(const [agent,t] of Object.entries(this.s.tickets[ch.id]??{})){
     const hasLink=this.s.agents[agent]?.status==='active'||!!this.invited[agent]
     if(!ch.members.includes(agent)||!hasLink)continue
     if(this.removing(ch.id,agent)||this.renews.some(r=>r.channel===ch.id&&r.agent===agent))continue
-    const pendingInvite=this.invites.find(inv=>inv.reconciled&&inv.guest===agent&&inv.channel===ch.id&&inv.admitter&&(!inv.admitterRetired||!inv.claimRetired))
+    const pendingInvite=this.invites.find(inv=>inv.channel===ch.id&&inv.delegated?.includes(agent))
     const lapsed=t.expires<=now+EXPIRED_MS
     let stale=t.expires<=now
     let need=!!pendingInvite||lapsed||(t.expires-now<RENEW_BEFORE_MS&&now-(this.s.renewedAt?.[pairKey(ch.id,agent)]??0)>=RENEW_GAP_MS)
@@ -684,7 +690,9 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
     }
     if(!need)continue
     const retireInvites:RetireInviteGrant[]=[]
-    if(pendingInvite){
+    // A used person link retires its grants once the guest holds an owner-issued ticket. Reusable
+    // links keep their grants until turned off or expired (retireSpentInvites).
+    if(pendingInvite?.mode==='person'){
      if(!pendingInvite.admitterRetired&&pendingInvite.admitterTicket)retireInvites.push({inviteId:pendingInvite.inviteId,kind:'admitter',ticket:pendingInvite.admitterTicket})
      if(!pendingInvite.claimRetired)retireInvites.push({inviteId:pendingInvite.inviteId,kind:'claim',ticket:pendingInvite.claimTicket})
     }
@@ -718,7 +726,7 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
  /** One renewal step sequence. Returns true when the intent is finished. */
  private async renewOne(r:Renewal):Promise<boolean>{
   const k=pairKey(r.channel,r.agent)
-  const ch=this.s.channels.find(c=>c.id===r.channel),sess=this.memberSession(r.agent)
+  const ch=this.s.rooms.find(c=>c.id===r.channel),sess=this.memberSession(r.agent)
   if(!ch||!sess||!ch.members.includes(r.agent)||this.removing(r.channel,r.agent)){
    // The member is leaving or left: never deliver; every grant minted for it is revoked.
    const minted=[r.ticket,r.prepared,r.stale?undefined:r.old].filter((t):t is Ticket=>!!t)
@@ -796,11 +804,11 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
    if(rec){
     if(inv.kind==='admitter')rec.admitterRetired=true
     else rec.claimRetired=true
-    rec.upgraded=true
    }
   }
   r.retireInvites=[]
   if(!r.stale&&r.old.cid!==nextTicket.cid)await this.retire(r.old)
+  for(const inv of this.invites)if(inv.channel===r.channel&&inv.delegated?.includes(r.agent))inv.delegated=inv.delegated.filter(g=>g!==r.agent)
   return true
  }
  private busy(c:string){return this.s.removals.some(r=>r.channel===c)||this.adds.some(a=>a.channel===c)}
@@ -821,7 +829,7 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
   }
   throw new CourierError('exhausted','agent has no usable key packages; let it refresh to replenish')
  }
- private async intendAddition(ch:Channel,id:string){
+ private async intendAddition(ch:Room,id:string){
   this.activeAgent(id)
   if(ch.members.includes(id)||this.adds.some(a=>a.channel===ch.id&&a.agent===id))return
   this.adds.push({channel:ch.id,agent:id})
@@ -830,7 +838,7 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
  private async completeAdditions(){
   while(this.adds.length){
    const a=this.adds[0]
-   const ch=this.s.channels.find(c=>c.id===a.channel)
+   const ch=this.s.rooms.find(c=>c.id===a.channel)
    const link=this.s.agents[a.agent]
    if(!ch||!link||link.status!=='active'||ch.members.includes(a.agent)){
     if(a.ticket&&!ch?.members.includes(a.agent))this.s.removals.push({channel:a.channel,agent:a.agent,ticket:a.ticket})
@@ -843,7 +851,7 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
   }
  }
  /** Adds one agent: node grant first, then the (state-spending) commit, persisted immediately. */
- private async addMember(ch:Channel,a:Addition){
+ private async addMember(ch:Room,a:Addition){
   const id=a.agent,link=this.activeAgent(id)
   await this.usablePackage(id,link)
   this.ctlRoom(2*ch.members.length+3)
@@ -871,14 +879,14 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
   await this.toAgent(id,{kind:'welcome',channel:ch.id,welcome:r.welcome,ticket})
   if(notifyInviteGuests){
    const members=ch.members.map(mid=>this.s.members.find(m=>m.id===mid)).filter((m):m is Member=>!!m)
-   const sealedMeta=await mls.seal(this.s.groups[ch.id],JSON.stringify({t:'meta',v:V,e:this.s.groups[ch.id].epoch,channel:ch,members}))
+   const sealedMeta=await mls.seal(this.s.groups[ch.id],JSON.stringify({t:'meta',v:V,e:this.s.groups[ch.id].epoch,room:ch,members}))
    this.s.groups[ch.id]=sealedMeta.group
    await this.writeChannelCommit(ch,from,r.commit,this.s.groups[ch.id].epoch,sealedMeta.packet)
   }
  }
  /** Records durable removal intents; completeRemovals performs them. An in-flight renewal is
   *  absorbed: every grant minted for the member (old, journaled, issued) is revoked, never delivered. */
- private async intendRemoval(ch:Channel,id:string){
+ private async intendRemoval(ch:Room,id:string){
   let ticket:Ticket|undefined=this.s.tickets[ch.id]?.[id]
   const ai=this.adds.findIndex(a=>a.channel===ch.id&&a.agent===id)
   if(ai>=0){ticket??=this.adds[ai].ticket??this.adds[ai].prepared;this.adds.splice(ai,1)}
@@ -893,7 +901,9 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
   }
   for(const inv of this.invites){
    if(inv.channel!==ch.id)continue
-   if(inv.guest===id||inv.admitter===id||inv.policy.recipient===id){
+   // A departing admitter loses its grant (the owner keeps admitting); a departing person-link guest spends the link.
+   if(inv.admitter===id&&!inv.admitterRetired&&inv.admitterTicket)extraInvites.push({inviteId:inv.inviteId,kind:'admitter',ticket:inv.admitterTicket})
+   if(inv.mode==='person'&&(inv.joined?.includes(id)||inv.policy.recipient===id)){
     if(!inv.admitterRetired&&inv.admitterTicket)extraInvites.push({inviteId:inv.inviteId,kind:'admitter',ticket:inv.admitterTicket})
     if(!inv.claimRetired)extraInvites.push({inviteId:inv.inviteId,kind:'claim',ticket:inv.claimTicket})
    }
@@ -949,7 +959,7 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
    // Resolve the previous ticket before removing the member from the MLS group.
    if(r.ticket)await this.retire(r.ticket)
    for(const t of r.extra??[])await this.retire(t)
-   const ch=this.s.channels.find(c=>c.id===r.channel)
+   const ch=this.s.rooms.find(c=>c.id===r.channel)
    if(ch&&ch.members.includes(r.agent)){
     this.ctlRoom(2*ch.members.length+2)
     await this.settle(ch.id)
@@ -963,7 +973,7 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
     await this.sendMeta(ch)
     if(notifyInviteGuests){
      const members=ch.members.map(id=>this.s.members.find(m=>m.id===id)).filter((m):m is Member=>!!m)
-     const sealedMeta=await mls.seal(this.s.groups[ch.id],JSON.stringify({t:'meta',v:V,e:this.s.groups[ch.id].epoch,channel:ch,members}))
+     const sealedMeta=await mls.seal(this.s.groups[ch.id],JSON.stringify({t:'meta',v:V,e:this.s.groups[ch.id].epoch,room:ch,members}))
      this.s.groups[ch.id]=sealedMeta.group
      await this.writeChannelCommit(ch,from,x.commit,this.s.groups[ch.id].epoch,sealedMeta.packet)
     }
@@ -981,7 +991,7 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
    await this.persist()
   }
   for(const id of Object.keys(this.invited)){
-   const stillIn=this.s.channels.some(c=>c.members.includes(id))
+   const stillIn=this.s.rooms.some(c=>c.members.includes(id))
    if(!stillIn){
     delete this.invited[id]
     this.s.members=this.s.members.filter(m=>m.id!==id)
@@ -1009,7 +1019,8 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
   const inv=await parseInvitation(invitation)
   if(inv.id===this.me)throw new CourierError('forbidden','owner cannot be added as agent')
   if(this.s.agents[inv.id]||this.s.members.some(m=>m.id===inv.id))throw new CourierError('conflict','agent already added or revoked; create a fresh agent identity')
-  const home=this.s.channels.filter(c=>c.room==='Home'&&c.visibility==='room')
+  // A new agent joins the workspace's first room; add it to other rooms with setMembers.
+  const home=this.s.rooms.slice(0,1)
   const usable:string[]=[]
   for(const p of inv.packages)if(await mls.usablePackage(inv.id,p))usable.push(p)
   if(home.length>usable.length)throw new CourierError('exhausted','not enough usable agent key packages')
@@ -1025,7 +1036,7 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
   this.conn()
   const link=this.s.agents[id],inv=this.invited[id]
   if((!link||link.status==='revoked')&&!inv)throw new CourierError('not-found','unknown agent')
-  for(const ch of this.s.channels)await this.intendRemoval(ch,id)
+  for(const ch of this.s.rooms)await this.intendRemoval(ch,id)
   if(link)link.status='revoking'
   await this.persist()
   await this.completeRemovals()
@@ -1038,43 +1049,40 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
   const m=this.s.members.find(x=>x.id===id) as Member
   if(m.paused===paused)return
   m.paused=paused
-  for(const ch of this.s.channels)if(ch.members.includes(id))await this.sendMeta(ch)
+  for(const ch of this.s.rooms)if(ch.members.includes(id))await this.sendMeta(ch)
   await this.publish(false)
  })}
- createChannel(room:string,name:string,visibility:'room'|'private',members:string[]){return this.op(async()=>{
+ createRoom(name:string){return this.op(async()=>{
   await this.begin()
-  const r=cleanLabel(room,'room'),n=cleanLabel(name,'channel name')
-  if(visibility!=='room'&&visibility!=='private')throw new CourierError('invalid-input','visibility must be room or private')
-  const supplied=this.wanted(members)
-  if(this.s.channels.some(c=>c.room===r&&c.name===n))throw new CourierError('conflict','channel already exists in room')
-  const roster=this.roster(r)
-  let want:string[]
-  if(visibility==='room')want=roster??supplied
-  else{
-   const allowed=roster??[this.me]
-   if(!supplied.every(m=>allowed.includes(m)))throw new CourierError('forbidden','private channel members must belong to the room')
-   want=supplied
-  }
-  for(const id of want)if(id!==this.me&&!this.s.agents[id].packages.length)throw new CourierError('exhausted','agent has no unused key packages')
+  const n=cleanLabel(name,'room name')
+  // A new room starts with the owner and every active, unpaused agent.
+  const want=Object.entries(this.s.agents).filter(([id,l])=>l.status==='active'&&!this.s.members.find(m=>m.id===id)?.paused).map(([id])=>id)
   const id=rid('ch_')
   this.s.groups[id]=await mls.createGroup(this.s.device,id)
-  const ch:Channel={id,room:r,name:n,visibility,members:[this.me]}
-  this.s.channels.push(ch)
-  for(const m of want)if(m!==this.me)await this.intendAddition(ch,m)
+  const ch:Room={id,name:n,members:[this.me]}
+  this.s.rooms.push(ch)
+  for(const m of want)await this.intendAddition(ch,m)
   await this.persist()
-  await this.completeAdditions()
+  // An agent without a fresh key package joins on a later refresh, once it has published one.
+  try{await this.completeAdditions()}catch(e){if(!(e instanceof CourierError&&e.code==='exhausted'))throw e}
   await this.publish(false)
   return id
  })}
- setMembers(channel:string,members:string[]){return this.op(async()=>{
+ renameRoom(room:string,name:string){return this.op(async()=>{
   await this.begin()
-  const ch=this.channel(channel)
-  if(ch.visibility!=='private')throw new CourierError('forbidden','room-wide membership follows the room; use setRoomMembers')
+  const ch=this.room(room),n=cleanLabel(name,'room name')
+  if(ch.name===n)return
+  ch.name=n
+  await this.sendMeta(ch)
+  await this.publish(false)
+ })}
+ setMembers(room:string,members:string[]){return this.op(async()=>{
+  await this.begin()
+  const ch=this.room(room)
   const want=this.wanted(members)
-  const allowed=this.roster(ch.room)??[this.me]
-  if(!want.every(m=>allowed.includes(m)))throw new CourierError('forbidden','private channel members must belong to the room')
   const removed=unique([...ch.members,...this.adds.filter(a=>a.channel===ch.id).map(a=>a.agent)]).filter(m=>!want.includes(m)),added=want.filter(m=>!ch.members.includes(m))
   if(!removed.length&&!added.length)return
+  for(const id of added)if(!this.s.agents[id])throw new CourierError('forbidden','people join a room through an invite link')
   for(const id of removed)await this.intendRemoval(ch,id)
   for(const id of added)await this.intendAddition(ch,id)
   await this.persist()
@@ -1082,33 +1090,14 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
   await this.completeAdditions()
   await this.publish(removed.length>0)
  })}
- setRoomMembers(room:string,members:string[]){return this.op(async()=>{
-  await this.begin()
-  const r=cleanLabel(room,'room')
-  const rooms=this.s.channels.filter(c=>c.room===r&&c.visibility==='room')
-  if(!rooms.length)throw new CourierError('not-found','unknown room')
-  const want=this.wanted(members)
-  const inRoom=this.s.channels.filter(c=>c.room===r)
-  let removing=false
-  // Cascade: leaving the room removes the member from its private channels too.
-  for(const ch of inRoom){
-   const ids=unique([...ch.members,...this.adds.filter(a=>a.channel===ch.id).map(a=>a.agent)])
-   for(const id of ids)if(!want.includes(id)){await this.intendRemoval(ch,id);removing=true}
-  }
-  for(const ch of rooms)for(const id of want)if(!ch.members.includes(id))await this.intendAddition(ch,id)
-  await this.persist()
-  await this.completeRemovals()
-  await this.completeAdditions()
-  await this.publish(removing)
- })}
  send(channel:string,text:string,mentions:string[],replyTo?:string,task?:Post['task'],a2a?:unknown){return this.op(async()=>{
-  const ch=this.channel(channel)
+  const ch=this.room(channel)
   const postId=rid('m_')
   const at=Date.now()
   const resolvedA2a=a2a??defaultA2AForPost(this.me,this.me,'ROLE_USER',channel,postId,at,text,replyTo,task)
-  const post=parsePost({t:'post',id:postId,channel,text,at,mentions,replyTo,task,a2a:resolvedA2a},ch,this.me)
-  if(!post)throw new CourierError('invalid-input','invalid message: text, mentions must be channel members')
-  if(replyTo!==undefined&&!this.s.messages.some(m=>m.id===replyTo&&m.channel===channel))throw new CourierError('invalid-input','reply target not in channel')
+  const post=parsePost({t:'post',id:postId,room:channel,text,at,mentions,replyTo,task,a2a:resolvedA2a},ch,this.me)
+  if(!post)throw new CourierError('invalid-input','invalid message: text, mentions must be room members')
+  if(replyTo!==undefined&&!this.s.messages.some(m=>m.id===replyTo&&m.room===channel))throw new CourierError('invalid-input','reply target not in room')
   if(this.busy(channel)){
    try{await this.begin()}catch(e){if(!(e instanceof Retry))throw e;this.online=false}
    if(this.busy(channel))throw new CourierError('not-ready','membership change pending; retry later')
@@ -1116,88 +1105,134 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
   await this.sealPost(ch,post)
   await this.publish(false)
  })}
- createInvite(channel:string,opts?:{admitter?:string;recipient?:string;ttlMs?:number;baseUrl?:string}):Promise<CreatedInvite>{return this.op(async()=>{
+ /** The room's first active, unpaused agent admits claims automatically; the owner admits on open as well. */
+ private admitterFor(ch:Room):string|undefined{
+  return ch.members.find(id=>id!==this.me&&this.s.agents[id]?.status==='active'&&!this.s.members.find(m=>m.id===id)?.paused&&!this.removing(ch.id,id))
+ }
+ createInvite(room:string,opts?:{mode?:InviteMode;recipient?:string;baseUrl?:string}):Promise<CreatedInvite>{return this.op(async()=>{
   await this.begin()
-  const ch=this.channel(channel)
+  const ch=this.room(room)
   const a=this.conn().access
-  if(typeof a.issueInviteGrants!=='function'||!a.spaceId)throw new CourierError('not-ready','invite grants unavailable on this access adapter')
-  let admitterSession:string|undefined
-  if(opts?.admitter!==undefined){
-   const link=this.activeAgent(opts.admitter)
-   if(!ch.members.includes(opts.admitter))throw new CourierError('not-found','admitter agent is not a member of this channel')
-   admitterSession=link.session
-   this.ctlRoom(1)
-  }
-  const ttlMs=Math.min(INVITE_MAX_TTL_MS,Math.max(5*60_000,opts?.ttlMs??INVITE_DEFAULT_TTL_MS))
-  const inviteId=rid('inv_')
-  const expiresAt=new Date(Date.now()+ttlMs).toISOString()
+  if(typeof a.issueInviteGrants!=='function'||!a.spaceId)throw new CourierError('not-ready','invite links are unavailable on this connection')
+  const mode:InviteMode=opts?.mode??(opts?.recipient!==undefined?'person':'anyone')
+  if(mode!=='anyone'&&mode!=='person')throw new CourierError('invalid-input','invite mode must be anyone or person')
   let parsedRecipient:ReturnType<typeof parseVerifiedRecipient>|undefined
-  if(opts?.recipient!==undefined){
+  if(mode==='person'){
+   if(!isStr(opts?.recipient))throw new CourierError('invalid-input','a person invite needs an email address or wallet')
    try{parsedRecipient=parseVerifiedRecipient(opts.recipient)}
    catch(e){throw new CourierError('invalid-input',(e as Error).message)}
-  }
+  }else if(opts?.recipient!==undefined)throw new CourierError('invalid-input','an anyone invite has no recipient')
+  const admitter=this.admitterFor(ch)
+  const admitterSession=admitter?this.s.agents[admitter].session:undefined
+  if(admitter)this.ctlRoom(1)
+  const inviteId=rid('inv_')
   const claimPair=newClaimKeyPair()
-  const policy=mls.signInvitePolicy(this.s.device,{
-   inviteId,channel:ch.id,owner:this.me,account:a.account,spaceId:a.spaceId,
-   ...(opts?.admitter?{admitter:opts.admitter,admitterSession}:{}),
-   ...(parsedRecipient?.kind==='did'?{recipient:parsedRecipient.value}:{}),
-   ...(parsedRecipient?{recipientIdentifier:parsedRecipient}:{}),
-   expiresAt,
-  })
-  const kv=await net(()=>a.kv(ch.id))
-  await net(()=>createInviteJson(kv,invitePolicyKey(inviteId),policy))
-  const grants=await net(()=>a.issueInviteGrants!({inviteId,channel:ch.id,expiresAt,claimDid:claimPair.did,...(admitterSession?{admitterSession}:{})}))
+  // Grants first: the link stops working when its claim grant ends (one fixed lifetime, clamped by the node).
+  const grants=await net(()=>a.issueInviteGrants!({inviteId,channel:ch.id,expiresAt:new Date(Date.now()+INVITE_LIFETIME_MS).toISOString(),claimDid:claimPair.did,...(admitterSession?{admitterSession}:{})}))
+  const revokeGrants=async()=>{
+   if(typeof a.revokeInviteGrant!=='function')return
+   if(grants.admitterTicket)await a.revokeInviteGrant(grants.admitterTicket,'admitter',inviteId).catch(()=>undefined)
+   await a.revokeInviteGrant(grants.claimTicket,'claim',inviteId).catch(()=>undefined)
+  }
+  const expiresAt=new Date(Math.min(grants.claimTicket.expires,grants.admitterTicket?.expires??Infinity)).toISOString()
   let host:string
   try{host=String((JSON.parse(grants.claimTicket.wire) as {host?:string}).host)}catch{host='https://node.tinycloud.xyz'}
+  let policy:InvitePolicy
+  try{
+   policy=mls.signInvitePolicy(this.s.device,{
+    inviteId,room:ch.id,mode,owner:this.me,account:a.account,spaceId:a.spaceId,
+    ...(admitter?{admitter,admitterSession}:{}),
+    ...(parsedRecipient?.kind==='did'?{recipient:parsedRecipient.value}:{}),
+    ...(parsedRecipient?{recipientIdentifier:parsedRecipient}:{}),
+    expiresAt,
+   })
+   const kv=await net(()=>a.kv(ch.id))
+   await net(()=>createInviteJson(kv,invitePolicyKey(inviteId),policy))
+  }catch(e){await revokeGrants();throw e}
   try{
    this.invites.push({
-    inviteId,channel:ch.id,createdAt:Date.now(),expiresAt,claimDid:claimPair.did,policy,claimTicket:grants.claimTicket,
-    ...(opts?.admitter?{admitter:opts.admitter,admitterSession}:{}),
+    inviteId,channel:ch.id,mode,...(parsedRecipient?{recipient:parsedRecipient.value}:{}),createdAt:Date.now(),expiresAt,claimDid:claimPair.did,policy,claimTicket:grants.claimTicket,
+    ...(admitter?{admitter,admitterSession}:{}),
     ...(grants.admitterTicket?{admitterTicket:grants.admitterTicket}:{}),
+    joined:[],delegated:[],
    })
-   if(opts?.admitter&&grants.admitterTicket){
-    this.ctlRoom(1)
-    await this.toAgent(opts.admitter,{kind:'invite-auth',inviteId,channel:ch.id,policy,admitterTicket:grants.admitterTicket})
-   }
+   if(admitter&&grants.admitterTicket)await this.toAgent(admitter,{kind:'invite-auth',inviteId,channel:ch.id,policy,admitterTicket:grants.admitterTicket})
    await this.publish(false)
   }catch(e){
-   if(!this.committed&&typeof a.revokeInviteGrant==='function'){
-    if(grants.admitterTicket)await a.revokeInviteGrant(grants.admitterTicket,'admitter',inviteId).catch(()=>undefined)
-    await a.revokeInviteGrant(grants.claimTicket,'claim',inviteId).catch(()=>undefined)
-   }
+   if(!this.committed)await revokeGrants()
    throw e
   }
-  const url=buildInviteUrl({v:1,inviteId,channel:ch.id,owner:this.me,account:a.account,spaceId:a.spaceId,host,claimKey:claimPair,claimTicket:grants.claimTicket},opts?.baseUrl)
-  return {inviteId,url,expiresAt,mode:opts?.admitter?'watcher':'owner-online'}
+  const url=buildInviteUrl({v:2,inviteId,room:ch.id,owner:this.me,account:a.account,spaceId:a.spaceId,host,claimKey:claimPair,claimTicket:grants.claimTicket},opts?.baseUrl)
+  return {inviteId,url,mode,...(parsedRecipient?{recipient:parsedRecipient.value}:{}),expiresAt}
  })}
- importHistory(archive:{channels:Channel[];messages:Post[]}){return this.op(async()=>{
-  if(!isObj(archive)||!Array.isArray(archive.channels)||!Array.isArray(archive.messages))throw new CourierError('invalid-input','invalid history archive')
+ private inviteActive(inv:OwnerInvite){
+  return !inv.off&&!inv.claimRetired&&Date.parse(inv.expiresAt)>Date.now()&&!(inv.mode==='person'&&(inv.joined?.length??0)>0)
+ }
+ listInvites(room?:string):InviteInfo[]{
+  return this.invites.filter(inv=>room===undefined||inv.channel===room).map(inv=>({
+   inviteId:inv.inviteId,room:inv.channel,mode:inv.mode,...(inv.recipient?{recipient:inv.recipient}:{}),
+   createdAt:new Date(inv.createdAt).toISOString(),expiresAt:inv.expiresAt,joined:inv.joined?.length??0,active:this.inviteActive(inv),
+  }))
+ }
+ revokeInvite(inviteId:string){return this.op(async()=>{
+  const inv=this.invites.find(x=>x.inviteId===inviteId)
+  if(!inv)throw new CourierError('not-found','unknown invite')
+  if(inv.off)return
+  inv.off=true
+  if(inv.admitter&&this.s.agents[inv.admitter]?.status==='active'){this.ctlRoom(1);await this.toAgent(inv.admitter,{kind:'invite-off',inviteId})}
+  await this.persist()
+  try{await this.retireSpentInvites()}catch(e){if(!(e instanceof Retry))throw e;this.online=false}
+  await this.publish(false)
+ })}
+ /** Links that are off, expired or used stop accepting claims; their grants are retired once no admitted guest still depends on them. */
+ private async retireSpentInvites(){
+  const a=this.conn().access
+  for(const inv of this.invites){
+   if(this.inviteActive(inv))continue
+   const kv=await net(()=>a.kv(inv.channel))
+   if(!inv.statusSent&&Date.parse(inv.expiresAt)>Date.now()){
+    const state=inv.off?'off':'used'
+    await net(async()=>createInviteJson(kv,inviteStatusKey(inv.inviteId),await signInviteStatus(this.s.device,inv.inviteId,state),()=>true))
+    inv.statusSent=true;await this.persist()
+   }
+   // Turned-off links lose their claim grant at once; a used person link keeps it until its guest holds an owner-issued ticket.
+   if(inv.off&&!inv.claimRetired){
+    if(typeof a.revokeInviteGrant==='function'&&Date.parse(inv.expiresAt)>Date.now())await net(()=>a.revokeInviteGrant!(inv.claimTicket,'claim',inv.inviteId))
+    inv.claimRetired=true;await this.persist()
+   }
+   if(!inv.admitterRetired&&inv.admitterTicket&&!(inv.delegated?.length)&&(inv.off||Date.parse(inv.expiresAt)<=Date.now())){
+    if(typeof a.revokeInviteGrant==='function'&&Date.parse(inv.expiresAt)>Date.now())await net(()=>a.revokeInviteGrant!(inv.admitterTicket!,'admitter',inv.inviteId))
+    inv.admitterRetired=true;await this.persist()
+   }
+  }
+ }
+ importHistory(archive:{rooms:Room[];messages:Post[]}){return this.op(async()=>{
+  if(!isObj(archive)||!Array.isArray(archive.rooms)||!Array.isArray(archive.messages))throw new CourierError('invalid-input','invalid history archive')
   const account=this.conn().access.account
-  let sanitized:{channels:Channel[];messages:Post[]}
+  let sanitized:{rooms:Room[];messages:Post[]}
   try{
-   sanitized=importHistoryArchive({v:1,kind:'courier-history-archive',account,exportedAt:new Date(0).toISOString(),channels:archive.channels,messages:archive.messages},account)
+   sanitized=importHistoryArchive({v:2,kind:'courier-history-archive',account,exportedAt:new Date(0).toISOString(),rooms:archive.rooms,messages:archive.messages},account)
   }catch(e){
    throw new CourierError('invalid-input',(e as Error)?.message??'invalid history archive')
   }
-  this.s.importedChannels=clone(sanitized.channels)
+  this.s.importedRooms=clone(sanitized.rooms)
   this.s.importedMessages=clone(sanitized.messages)
   await this.persist()
  })}
- private async flushOwnerInvitePub(kv:unknown,inv:OwnerInvite,ch:Channel){
+ private async flushOwnerInvitePub(kv:unknown,inv:OwnerInvite,ch:Room){
   const p=inv.pendingPub
   if(!p)return
   await net(()=>createInviteJson(kv,p.commitKey,p.commitRec))
   await net(()=>createInviteJson(kv,p.welcomeKey,p.welcomeRec))
   await net(()=>createInviteJson(kv,p.admittedKey,p.admittedRec))
   delete inv.pendingPub
-  inv.reconciled=true
   await this.sendMeta(ch)
   await this.persist()
  }
  private async reconcileInvites(){
   const a=this.conn().access
   // 1. Reconcile delegated watcher commits written while owner was offline.
-  for(const ch of this.s.channels){
+  for(const ch of this.s.rooms){
    const kv=await a.kv(ch.id)
    for(let step=0;step<32;step++){
     const g=this.s.groups[ch.id]
@@ -1209,7 +1244,7 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
     }
     const invId=raw.auth.policy.inviteId
     const guest=raw.auth.guest
-    const admittedRaw=await net(()=>readInviteJson(kv,inviteAdmittedKey(invId)))
+    const admittedRaw=await net(()=>readInviteJson(kv,inviteAdmittedKey(invId,guest)))
     if(!admittedRaw)break
     const admitted=await verifyInviteAdmitted(admittedRaw,raw.auth.admitter,invId,ch.id)
     if(!admitted||admitted.guest!==guest||admitted.admitter!==raw.auth.admitter)break
@@ -1222,55 +1257,60 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
     else{existingMember.name=admitted.name;existingMember.role=admitted.role}
     this.invited[guest]={session:admitted.session,name:admitted.name,role:admitted.role,ticketSeq:this.invited[guest]?.ticketSeq??{}}
     ;(this.s.tickets[ch.id]??={})[guest]=admitted.ticket
-    if(inv){inv.reconciled=true;inv.guest=guest}
+    if(inv){inv.joined=unique([...(inv.joined??[]),guest]);inv.delegated=unique([...(inv.delegated??[]),guest])}
     await this.sendMeta(ch)
    }
   }
-  // 2. Admit browser-only pending invites (created without a watcher) when owner is back online.
+  // 2. The owner admits claims itself when the link has no working admitter agent, or a claim has waited past the grace period.
   for(const inv of this.invites){
-   if(inv.admitter||inv.reconciled)continue
-   const ch=this.s.channels.find(c=>c.id===inv.channel)
+   const ch=this.s.rooms.find(c=>c.id===inv.channel)
    if(!ch)continue
    const kv=await net(()=>a.kv(ch.id))
-   if(inv.pendingPub){
+   if(inv.pendingPub){await this.flushOwnerInvitePub(kv,inv,ch);continue}
+   if(!this.inviteActive(inv))continue
+   const admitterLive=!!inv.admitter&&!inv.admitterRetired&&ch.members.includes(inv.admitter)&&this.admitterFor(ch)!==undefined&&this.s.agents[inv.admitter]?.status==='active'&&!this.s.members.find(m=>m.id===inv.admitter)?.paused
+   const guests=claimGuests(inv.inviteId,await net(()=>listInviteKeys(kv,inviteClaimsPrefix(inv.inviteId))))
+   for(const g of guests){
+    if(!this.inviteActive(inv))break
+    if(ch.members.includes(g)||inv.joined?.includes(g)){inv.joined=unique([...(inv.joined??[]),g]);continue}
+    if(await net(()=>readInviteJson(kv,inviteWelcomeKey(inv.inviteId,g))))continue
+    const claimRaw=await net(()=>readInviteJson(kv,inviteClaimKey(inv.inviteId,g)))
+    const claim=claimRaw?await verifyJoinClaim(claimRaw,inv.inviteId,inv.channel):undefined
+    if(!claim||claim.guest!==g||!(await verifyRecipientBinding(inv.policy,claim,{verifyEmail:this.verifyEmail})))continue
+    if(admitterLive&&Date.now()-claim.claimedAt<OWNER_ADMIT_GRACE_MS)continue
+    await this.settle(ch.id)
+    if(await net(()=>readInviteJson(kv,commitKey(ch.id,this.s.groups[ch.id].epoch))))break
+    const ticket=await net(()=>a.issue(ch.id,claim.guest,claim.session))
+    const from=this.s.groups[ch.id].epoch
+    const r=await mls.add(this.s.groups[ch.id],claim.guest,claim.keyPackage)
+    const nextMembers=unique([...ch.members,claim.guest])
+    const updatedCh:Room={...ch,members:nextMembers}
+    const nextMemberRows=[...this.s.members]
+    if(!nextMemberRows.some(m=>m.id===claim.guest))nextMemberRows.push({id:claim.guest,name:claim.name,role:claim.role,paused:false})
+    const metaMembers=nextMembers.map(mid=>nextMemberRows.find(m=>m.id===mid)).filter((m):m is Member=>!!m)
+    const sealedMeta=await mls.seal(r.group,JSON.stringify({t:'meta',v:V,e:r.group.epoch,room:updatedCh,members:metaMembers}))
+    const commitRec=await signOwnerCommitRecord(this.s.device,{channel:ch.id,epoch:from,commit:r.commit,metaEpoch:sealedMeta.group.epoch,metaPacket:sealedMeta.packet})
+    const welcomeRec=await signInviteWelcome(this.s.device,{inviteId:inv.inviteId,room:ch.id,guest:claim.guest,commitEpoch:sealedMeta.group.epoch,welcome:r.welcome,ticket,metaEpoch:sealedMeta.group.epoch,metaPacket:sealedMeta.packet})
+    const admittedRec=await signInviteAdmitted(this.s.device,{inviteId:inv.inviteId,room:ch.id,epoch:sealedMeta.group.epoch,guest:claim.guest,session:claim.session,name:claim.name,role:claim.role,ticket,commit:r.commit})
+    this.s.groups[ch.id]=sealedMeta.group
+    for(const ag of this.agentMembers(ch))await this.toAgent(ag,{kind:'commit',channel:ch.id,epoch:from,commit:r.commit})
+    ch.members.push(claim.guest)
+    if(!this.s.members.some(m=>m.id===claim.guest))this.s.members.push({id:claim.guest,name:claim.name,role:claim.role,paused:false})
+    this.invited[claim.guest]={session:claim.session,name:claim.name,role:claim.role,ticketSeq:{}}
+    ;(this.s.tickets[ch.id]??={})[claim.guest]=ticket
+    ;(this.s.renewedAt??={})[pairKey(ch.id,claim.guest)]=Date.now()
+    inv.joined=unique([...(inv.joined??[]),claim.guest])
+    inv.pendingPub={
+     guest:claim.guest,
+     commitKey:commitKey(ch.id,from),commitRec,
+     welcomeKey:inviteWelcomeKey(inv.inviteId,claim.guest),welcomeRec,
+     admittedKey:inviteAdmittedKey(inv.inviteId,claim.guest),admittedRec,
+    }
+    await this.persist()
     await this.flushOwnerInvitePub(kv,inv,ch)
-    continue
    }
-   if(Date.parse(inv.expiresAt)<=Date.now())continue
-   const claimRaw=await net(()=>readInviteJson(kv,inviteClaimKey(inv.inviteId)))
-   if(!claimRaw)continue
-   const claim=await verifyJoinClaim(claimRaw,inv.inviteId,inv.channel)
-   if(!claim||!(await verifyRecipientBinding(inv.policy,claim,{verifyEmail:this.verifyEmail})))continue
-   if(ch.members.includes(claim.guest)){inv.reconciled=true;inv.guest=claim.guest;continue}
-   const ticket=await net(()=>a.issue(ch.id,claim.guest,claim.session))
-   await this.settle(ch.id)
-   const from=this.s.groups[ch.id].epoch
-   const r=await mls.add(this.s.groups[ch.id],claim.guest,claim.keyPackage)
-   const nextMembers=unique([...ch.members,claim.guest])
-   const updatedCh:Channel={...ch,members:nextMembers}
-   const nextMemberRows=[...this.s.members]
-   if(!nextMemberRows.some(m=>m.id===claim.guest))nextMemberRows.push({id:claim.guest,name:claim.name,role:claim.role,paused:false})
-   const metaMembers=nextMembers.map(mid=>nextMemberRows.find(m=>m.id===mid)).filter((m):m is Member=>!!m)
-   const sealedMeta=await mls.seal(r.group,JSON.stringify({t:'meta',v:V,e:r.group.epoch,channel:updatedCh,members:metaMembers}))
-   const commitRec=await signOwnerCommitRecord(this.s.device,{channel:ch.id,epoch:from,commit:r.commit,metaEpoch:sealedMeta.group.epoch,metaPacket:sealedMeta.packet})
-   const welcomeRec=await signInviteWelcome(this.s.device,{inviteId:inv.inviteId,channel:ch.id,guest:claim.guest,commitEpoch:sealedMeta.group.epoch,welcome:r.welcome,ticket,metaEpoch:sealedMeta.group.epoch,metaPacket:sealedMeta.packet})
-   const admittedRec=await signInviteAdmitted(this.s.device,{inviteId:inv.inviteId,channel:ch.id,epoch:sealedMeta.group.epoch,guest:claim.guest,session:claim.session,name:claim.name,role:claim.role,ticket,commit:r.commit})
-   this.s.groups[ch.id]=sealedMeta.group
-   for(const ag of this.agentMembers(ch))await this.toAgent(ag,{kind:'commit',channel:ch.id,epoch:from,commit:r.commit})
-   ch.members.push(claim.guest)
-   if(!this.s.members.some(m=>m.id===claim.guest))this.s.members.push({id:claim.guest,name:claim.name,role:claim.role,paused:false})
-   this.invited[claim.guest]={session:claim.session,name:claim.name,role:claim.role,ticketSeq:{}}
-   ;(this.s.tickets[ch.id]??={})[claim.guest]=ticket
-   ;(this.s.renewedAt??={})[pairKey(ch.id,claim.guest)]=Date.now()
-   inv.guest=claim.guest
-   inv.pendingPub={
-    commitKey:commitKey(ch.id,from),commitRec,
-    welcomeKey:inviteWelcomeKey(inv.inviteId),welcomeRec,
-    admittedKey:inviteAdmittedKey(inv.inviteId),admittedRec,
-   }
-   await this.persist()
-   await this.flushOwnerInvitePub(kv,inv,ch)
   }
+  await this.retireSpentInvites()
  }
  refresh(){return this.op(async()=>{
   if(this.s.fault||!connectedOf(this.t))return
@@ -1285,7 +1325,7 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
   }
   if(!this.s.removals.length)try{await this.completeAdditions();await this.flushCtl()}catch(e){if(!(e instanceof Retry)&&!(e instanceof CourierError&&e.code==='exhausted'))throw e;this.online=false}
   try{await this.planRenewals();await this.completeRenewals()}catch(e){if(!(e instanceof Retry))throw e;this.online=false}
-  for(const ch of this.s.channels){
+  for(const ch of this.s.rooms){
    try{await this.drain(ch.id)}catch(e){if(!(e instanceof Retry))throw e;this.online=false}
   }
   await this.saveIfChanged(before)
@@ -1330,8 +1370,12 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
  },false)}
 }
 
-export async function ownerWorkspace(transport:Transport,vault:Vault,opts?:{verifyEmail?:EmailProofVerifier}):Promise<OwnerWorkspace>{
+/** Workspace options. `backup` keeps the member's own encrypted backup in sync and restores it into an empty vault. */
+export interface WorkspaceOptions{verifyEmail?:EmailProofVerifier;backup?:BackupSyncOptions}
+
+export async function ownerWorkspace(transport:Transport,vault:Vault,opts?:WorkspaceOptions):Promise<OwnerWorkspace>{
  if(!connectedOf(transport))throw new CourierError('not-ready','owner workspace requires a connected transport')
+ if(opts?.backup)vault=await backedUpVault(vault,opts.backup)
  let s=loadState<OwnerState>(await vault.load(),'owner')
  let fresh=false
  if(!s){
@@ -1339,7 +1383,7 @@ export async function ownerWorkspace(transport:Transport,vault:Vault,opts?:{veri
   const general=rid('ch_')
   s={v:V,kind:'owner',device,pending:[],ctl:[],rejected:0,tails:{},seqs:{},tickets:{},removals:[],
    members:[{id:device.id,name:'Owner',role:'human',paused:false}],
-   channels:[{id:general,room:'Home',name:'general',visibility:'room',members:[device.id]}],
+   rooms:[{id:general,name:'General',members:[device.id]}],
    groups:{[general]:await mls.createGroup(device,general)},messages:[],agents:{},wakes:[],woken:[]}
   fresh=true
  }
@@ -1350,21 +1394,22 @@ export async function ownerWorkspace(transport:Transport,vault:Vault,opts?:{veri
 }
 
 /** Explicit owner device re-enrollment: generates a new MLS identity, writes v2 authority, and initializes fresh workspace state. */
-export async function rebindOwnerWorkspace(transport:Transport,vault:Vault,opts?:{verifyEmail?:EmailProofVerifier}):Promise<OwnerWorkspace>{
+export async function rebindOwnerWorkspace(transport:Transport,vault:Vault,opts?:WorkspaceOptions):Promise<OwnerWorkspace>{
  const c=connectedOf(transport)
  if(!c)throw new CourierError('not-ready','owner workspace requires a connected transport')
  if(await vault.load()!==undefined)throw new CourierError('conflict','vault is already initialized; use a fresh vault on re-enrollment')
+ if(opts?.backup)vault=syncedVault(vault,opts.backup)
  if(typeof c.access.rebind!=='function')throw new CourierError('not-ready','access adapter does not support explicit rebind')
  const device=await mls.device(1)
  await c.access.rebind(device.id)
  const general=rid('ch_')
  const s:OwnerState={v:V,kind:'owner',device,pending:[],ctl:[],rejected:0,tails:{},seqs:{},tickets:{},removals:[],
   members:[{id:device.id,name:'Owner',role:'human',paused:false}],
-  channels:[{id:general,room:'Home',name:'general',visibility:'room',members:[device.id]}],
+  rooms:[{id:general,name:'General',members:[device.id]}],
   groups:{[general]:await mls.createGroup(device,general)},messages:[],agents:{},wakes:[],woken:[]}
  const ws=new OwnerEngine(transport,vault,s)
  ws.setEmailVerifier(opts?.verifyEmail)
- await ws.importHistory({channels:[],messages:[]})
+ await ws.importHistory({rooms:[],messages:[]})
  try{await ws.boot(true)}catch(e){ws.close();throw e}
  return ws
 }
@@ -1372,9 +1417,10 @@ export async function rebindOwnerWorkspace(transport:Transport,vault:Vault,opts?
 // ---- agent ---------------------------------------------------------------------
 interface PendingAdmit{
  inviteId:string;channel:string;policy:InvitePolicy;admitterTicket:Ticket;
- status:'watching'|'publishing'|'admitted'|'failed';error?:string;
+ status:'watching'|'publishing'|'admitted'|'failed'|'revoked';error?:string;
+ done?:string[];
  pendingPub?:{
-  commitKey:string;commitRec:DelegatedCommitRecord;
+  guest:string;commitKey:string;commitRec:DelegatedCommitRecord;
   welcomeKey:string;welcomeRec:InviteWelcomeRecord;
   admittedKey:string;admittedRec:InviteAdmittedRecord;
  }
@@ -1432,7 +1478,7 @@ class AgentEngine extends Core<AgentState> implements Agent{
     try{
      const handle=await this.admitterHandleFor(auth)
      const ah=await handle.hooks()
-     if(ah)out.push({hooks:ah,spaceId:defaultSpace,pathPrefix:`${INVITES}${auth.inviteId}/claim`})
+     if(ah)out.push({hooks:ah,spaceId:defaultSpace,pathPrefix:`${INVITES}${auth.inviteId}/claims`})
     }catch{/* retry on next sync */}
    }
   }
@@ -1440,7 +1486,7 @@ class AgentEngine extends Core<AgentState> implements Agent{
  }
  snapshot():Snapshot{
   const joined=Object.keys(this.s.groups).length>0||(this.s.enrollmentMode!=='invite'&&this.s.inCursor>0)
-  return clone({...this.base(),connected:this.base().connected&&joined&&this.s.status==='active'&&!this.s.halt,members:this.s.members,channels:this.s.channels,messages:this.s.messages})
+  return clone({...this.base(),connected:this.base().connected&&joined&&this.s.status==='active'&&!this.s.halt,members:this.s.members,rooms:this.s.rooms,messages:this.s.messages})
  }
  subscribe(listener:(s:Snapshot)=>void){this.listeners.add(listener);return ()=>{this.listeners.delete(listener)}}
  listen(hint:()=>void):()=>void{
@@ -1492,7 +1538,7 @@ class AgentEngine extends Core<AgentState> implements Agent{
     const spaceId=c.access.spaceId
     void (async()=>{
      try{
-      for await (const _ev of hooks.subscribe([{space:spaceId,service:'kv',pathPrefix:`${INVITES}${auth.inviteId}/claim`}],{signal:ac.signal,onReady:hint})){
+      for await (const _ev of hooks.subscribe([{space:spaceId,service:'kv',pathPrefix:`${INVITES}${auth.inviteId}/claims`}],{signal:ac.signal,onReady:hint})){
        if(ac.signal.aborted||this.closed)break
        hint()
       }
@@ -1604,19 +1650,19 @@ class AgentEngine extends Core<AgentState> implements Agent{
   if(this.s.status==='revoked')throw new CourierError('revoked','agent was removed by the owner')
   if(this.s.status!=='active'||(!this.channelOwner(channel)&&!this.s.owner)||(!this.isInviteChannel(channel)&&!this.s.inCursor))throw new CourierError('not-ready','agent has not been added by an owner yet')
   if(this.s.halt)throw new CourierError('not-ready','owner control log halted: '+this.s.halt)
-  const ch=this.s.channels.find(c=>c.id===channel)
+  const ch=this.s.rooms.find(c=>c.id===channel)
   const g=this.s.groups[channel]
-  if(!ch||!g)throw new CourierError('not-found','unknown channel')
-  if(!this.canUse(channel)||this.s.tickets[channel]?.expires<=Date.now())throw new CourierError('not-ready','channel authority unavailable')
+  if(!ch||!g)throw new CourierError('not-found','unknown room')
+  if(!this.canUse(channel)||this.s.tickets[channel]?.expires<=Date.now())throw new CourierError('not-ready','room access unavailable')
   if(!sameSet(ch.members,g.members))throw new CourierError('not-ready','membership update pending')
   if(this.s.members.find(m=>m.id===this.me)?.paused)throw new CourierError('paused','agent is paused by the owner')
   const postId=rid('m_')
   const at=Date.now()
   const senderRole=this.s.members.find(m=>m.id===this.me)?.role==='human'?'ROLE_USER':'ROLE_AGENT'
   const resolvedA2a=a2a??defaultA2AForPost(this.channelOwner(channel)??this.s.owner??this.me,this.me,senderRole,channel,postId,at,text,replyTo,task)
-  const post=parsePost({t:'post',id:postId,channel,text,at,mentions,replyTo,task,a2a:resolvedA2a},ch,this.me)
+  const post=parsePost({t:'post',id:postId,room:channel,text,at,mentions,replyTo,task,a2a:resolvedA2a},ch,this.me)
   if(!post||new TextEncoder().encode(JSON.stringify(post)).length>256*1024)throw new CourierError('invalid-input','invalid or oversized message')
-  if(replyTo!==undefined&&!this.s.messages.some(m=>m.id===replyTo&&m.channel===channel))throw new CourierError('invalid-input','reply target not in channel')
+  if(replyTo!==undefined&&!this.s.messages.some(m=>m.id===replyTo&&m.room===channel))throw new CourierError('invalid-input','reply target not in room')
   // Local echo is confirmed once persisted; the exact ciphertext is appended now or on a later refresh.
   await this.sealPost(ch,post)
   await this.persist()
@@ -1701,15 +1747,15 @@ class AgentEngine extends Core<AgentState> implements Agent{
   if(this.s.ahead)delete this.s.ahead[id]
   this.installed.delete(id);this.conn().access.forget?.(id)
   this.s.pending=this.s.pending.filter(p=>p.channel!==id)
-  this.s.channels=this.s.channels.filter(c=>c.id!==id)
-  this.s.messages=this.s.messages.filter(m=>m.channel!==id)
-  this.s.wakes=this.s.wakes.filter(m=>m.channel!==id)
+  this.s.rooms=this.s.rooms.filter(c=>c.id!==id)
+  this.s.messages=this.s.messages.filter(m=>m.room!==id)
+  this.s.wakes=this.s.wakes.filter(m=>m.room!==id)
  }
  private async apply(b:OwnerBody,owner:string,seq:number){
   switch(b.kind){
    case 'revoked':
     for(const id of this.installed.keys())this.conn().access.forget?.(id)
-    this.s.status='revoked';this.s.groups={};this.s.channels=[];this.s.wakes=[];this.s.messages=[]
+    this.s.status='revoked';this.s.groups={};this.s.rooms=[];this.s.wakes=[];this.s.messages=[]
     this.s.pending=[];this.s.tickets={};this.s.tails={};this.s.seqs={};this.installed.clear();delete this.s.ahead;delete this.s.replacements;delete this.s.lookup
     return
    case 'removed':return this.dropChannel(b.channel)
@@ -1777,6 +1823,12 @@ class AgentEngine extends Core<AgentState> implements Agent{
     void this.syncInviteListeners()
     return
    }
+   case 'invite-off':{
+    const auth=this.s.inviteAuths?.find(x=>x.inviteId===b.inviteId)
+    if(auth&&auth.status!=='publishing'){auth.status='revoked';delete auth.error}
+    void this.syncInviteListeners()
+    return
+   }
   }
  }
  private async applySealedMeta(channel:string,owner:string,epoch:number,packet:string){
@@ -1786,19 +1838,19 @@ class AgentEngine extends Core<AgentState> implements Agent{
   const inner=parseJson(r.body)
   if(r.sender!==owner&&r.sender!==this.me&&!g.members.includes(r.sender))throw new Error('bad meta sender')
   if(!isObj(inner)||inner.t!=='meta'||inner.v!==V||inner.e!==epoch||!Array.isArray(inner.members))throw new Error('bad metadata')
-  const ch=parseChannel(inner.channel,channel)
+  const ch=parseRoom(inner.room,channel)
   const ms=inner.members.map(parseMember)
   if(!ch||ms.some(m=>!m||!ch.members.includes(m.id)))throw new Error('bad metadata')
   if(!ch.members.includes(this.me)||!ch.members.includes(owner)||!sameSet(ch.members,r.group.members))throw new Error('bad meta membership')
   this.s.groups[channel]=r.group
   const members=ms as Member[]
-  const idx=this.s.channels.findIndex(c=>c.id===ch.id)
-  if(idx<0)this.s.channels.push(ch);else this.s.channels[idx]=ch
+  const idx=this.s.rooms.findIndex(c=>c.id===ch.id)
+  if(idx<0)this.s.rooms.push(ch);else this.s.rooms[idx]=ch
   for(const row of members){
    const i=this.s.members.findIndex(m=>m.id===row.id)
    if(i<0)this.s.members.push(row);else this.s.members[i]=row
   }
-  const known=new Set(this.s.channels.flatMap(c=>c.members))
+  const known=new Set(this.s.rooms.flatMap(c=>c.members))
   this.s.members=this.s.members.filter(m=>known.has(m.id))
  }
  private async admitterHandleFor(auth:PendingAdmit):Promise<AdmitterHandle>{
@@ -1868,10 +1920,10 @@ class AgentEngine extends Core<AgentState> implements Agent{
      if(this.s.tails[ch]?.cursor.more)break
      const next=await mls.advance(this.s.groups[ch],owner,rec.commit,auth,{now:Date.now()})
      this.s.groups[ch]=next
-     const existingCh=this.s.channels.find(x=>x.id===ch)
+     const existingCh=this.s.rooms.find(x=>x.id===ch)
      if(existingCh&&!existingCh.members.includes(auth.guest))existingCh.members.push(auth.guest)
      if(!this.s.members.some(m=>m.id===auth.guest)){
-      const admRaw=await readInviteJson(kv,inviteAdmittedKey(auth.policy.inviteId)).catch(()=>undefined)
+      const admRaw=await readInviteJson(kv,inviteAdmittedKey(auth.policy.inviteId,auth.guest)).catch(()=>undefined)
       const adm=admRaw?await verifyInviteAdmitted(admRaw,auth.admitter,auth.policy.inviteId,ch):undefined
       this.s.members.push({id:auth.guest,name:adm?.name??'Member',role:adm?.role??'agent',paused:false})
      }
@@ -1904,8 +1956,10 @@ class AgentEngine extends Core<AgentState> implements Agent{
   await createInviteJson(akv,p.commitKey,p.commitRec)
   await createInviteJson(akv,p.welcomeKey,p.welcomeRec)
   await createInviteJson(akv,p.admittedKey,p.admittedRec)
+  auth.done=unique([...(auth.done??[]),p.guest])
   delete auth.pendingPub
-  auth.status='admitted'
+  // A person link admits one guest; an anyone link keeps admitting until it is turned off or expires.
+  auth.status=auth.policy.mode==='person'?'admitted':'watching'
   await this.persist()
  }
  /** Watcher duty: verify guest JoinClaims on authorized invites and admit via 2-permission UCAN + DELEGATED_ADMIT_EXT. */
@@ -1923,52 +1977,64 @@ class AgentEngine extends Core<AgentState> implements Agent{
    }
    if(auth.status!=='watching')continue
    if(Date.parse(auth.policy.expiresAt)<=Date.now()){auth.status='failed';auth.error='invite expired';continue}
-   const g=this.s.groups[auth.channel]
-   if(!g)continue
+   if(!this.s.groups[auth.channel])continue
    let handle:AdmitterHandle
    try{handle=await this.admitterHandleFor(auth)}catch{continue}
    const akv=await handle.kv()
-   let claimRaw:unknown
-   try{claimRaw=await readInviteJson(akv,inviteClaimKey(auth.inviteId))}catch{continue}
-   if(!claimRaw)continue
-   const claim=await verifyJoinClaim(claimRaw,auth.inviteId,auth.channel)
-   if(!claim||!(await verifyRecipientBinding(auth.policy,claim,{verifyEmail:this.verifyEmail}))){
-    auth.status='failed';auth.error='invalid join claim';this.s.rejected++;continue
-   }
-   if(g.members.includes(claim.guest)){auth.status='admitted';continue}
-   try{
-    const targetMs=Math.min(Date.parse(auth.policy.expiresAt),Date.now()+INVITE_MAX_TTL_MS)
-    const guestTicket=await handle.issueGuestTicket(auth.channel,claim.guest,claim.session,targetMs)
-    const fromEpoch=g.epoch
-    const res=await mls.addByInvite(g,claim.guest,claim.keyPackage,auth.policy)
-    const curCh=this.s.channels.find(c=>c.id===auth.channel)??{id:auth.channel,room:'Home',name:'general',visibility:'room' as const,members:[...g.members]}
-    const nextMembers=unique([...curCh.members,claim.guest])
-    const updatedCh:Channel={...curCh,members:nextMembers}
-    const nextMemberRows=[...this.s.members]
-    if(!nextMemberRows.some(m=>m.id===claim.guest))nextMemberRows.push({id:claim.guest,name:claim.name,role:claim.role,paused:false})
-    const metaMembers=nextMembers.map(id=>nextMemberRows.find(m=>m.id===id)??{id,name:id===claim.guest?claim.name:'Member',role:'human' as const,paused:false})
-    const sealedMeta=await mls.seal(res.group,JSON.stringify({t:'meta',v:V,e:res.group.epoch,channel:updatedCh,members:metaMembers}))
-    const commitRec:DelegatedCommitRecord={v:1,channel:auth.channel,epoch:fromEpoch,inviteId:auth.inviteId,commit:res.commit,auth:res.auth}
-    const welcomeRec=await signInviteWelcome(this.s.device,{inviteId:auth.inviteId,channel:auth.channel,guest:claim.guest,commitEpoch:sealedMeta.group.epoch,welcome:res.welcome,ticket:guestTicket,metaEpoch:sealedMeta.group.epoch,metaPacket:sealedMeta.packet})
-    const admittedRec=await signInviteAdmitted(this.s.device,{inviteId:auth.inviteId,channel:auth.channel,epoch:sealedMeta.group.epoch,guest:claim.guest,session:claim.session,name:claim.name,role:claim.role,ticket:guestTicket,commit:res.commit,auth:res.auth})
-    this.s.groups[auth.channel]=sealedMeta.group
-    if(!this.s.members.some(m=>m.id===claim.guest))this.s.members.push({id:claim.guest,name:claim.name,role:claim.role,paused:false})
-    const chIdx=this.s.channels.findIndex(c=>c.id===auth.channel)
-    if(chIdx<0)this.s.channels.push(updatedCh);else this.s.channels[chIdx]=updatedCh
-    auth.status='publishing'
-    auth.pendingPub={
-     commitKey:commitKey(auth.channel,fromEpoch),commitRec,
-     welcomeKey:inviteWelcomeKey(auth.inviteId),welcomeRec,
-     admittedKey:inviteAdmittedKey(auth.inviteId),admittedRec,
+   let guests:string[]
+   try{guests=claimGuests(auth.inviteId,await listInviteKeys(akv,inviteClaimsPrefix(auth.inviteId)))}catch{continue}
+   for(const guest of guests){
+    if(auth.status!=='watching')break
+    const g=this.s.groups[auth.channel]
+    if(!g)break
+    if(auth.done?.includes(guest))continue
+    const seen=()=>{auth.done=unique([...(auth.done??[]),guest]);if(auth.policy.mode==='person')auth.status='admitted'}
+    if(g.members.includes(guest)){seen();continue}
+    try{if(await readInviteJson(akv,inviteWelcomeKey(auth.inviteId,guest))){seen();continue}}catch{continue}
+    // Someone else (the owner) already committed this epoch: catch up first and retry on the next sync.
+    try{if(await readInviteJson(akv,commitKey(auth.channel,g.epoch)))break}catch{break}
+    let claimRaw:unknown
+    try{claimRaw=await readInviteJson(akv,inviteClaimKey(auth.inviteId,guest))}catch{continue}
+    if(!claimRaw)continue
+    const claim=await verifyJoinClaim(claimRaw,auth.inviteId,auth.channel)
+    if(!claim||claim.guest!==guest||!(await verifyRecipientBinding(auth.policy,claim,{verifyEmail:this.verifyEmail}))){
+     auth.done=unique([...(auth.done??[]),guest]);this.s.rejected++
+     continue
     }
-    await this.persist()
-    await this.flushPendingInvitePub(akv,auth)
-   }catch(e){
-    if(auth.status!=='publishing'){
-     await mls.restoreUnpublished(g).catch(()=>undefined)
-     if(e instanceof mls.MlsFailure || (e instanceof Error && /mls:/.test(e.message))){
-      auth.status='failed';auth.error=e.message;this.s.rejected++
+    try{
+     const targetMs=Math.min(Date.parse(auth.policy.expiresAt),Date.now()+INVITE_LIFETIME_MS)
+     const guestTicket=await handle.issueGuestTicket(auth.channel,claim.guest,claim.session,targetMs)
+     const fromEpoch=g.epoch
+     const res=await mls.addByInvite(g,claim.guest,claim.keyPackage,auth.policy)
+     const curCh=this.s.rooms.find(c=>c.id===auth.channel)??{id:auth.channel,name:'',members:[...g.members]}
+     const nextMembers=unique([...curCh.members,claim.guest])
+     const updatedCh:Room={...curCh,members:nextMembers}
+     const nextMemberRows=[...this.s.members]
+     if(!nextMemberRows.some(m=>m.id===claim.guest))nextMemberRows.push({id:claim.guest,name:claim.name,role:claim.role,paused:false})
+     const metaMembers=nextMembers.map(id=>nextMemberRows.find(m=>m.id===id)??{id,name:id===claim.guest?claim.name:'Member',role:'human' as const,paused:false})
+     const sealedMeta=await mls.seal(res.group,JSON.stringify({t:'meta',v:V,e:res.group.epoch,room:updatedCh,members:metaMembers}))
+     const commitRec:DelegatedCommitRecord={v:1,channel:auth.channel,epoch:fromEpoch,inviteId:auth.inviteId,commit:res.commit,auth:res.auth}
+     const welcomeRec=await signInviteWelcome(this.s.device,{inviteId:auth.inviteId,room:auth.channel,guest:claim.guest,commitEpoch:sealedMeta.group.epoch,welcome:res.welcome,ticket:guestTicket,metaEpoch:sealedMeta.group.epoch,metaPacket:sealedMeta.packet})
+     const admittedRec=await signInviteAdmitted(this.s.device,{inviteId:auth.inviteId,room:auth.channel,epoch:sealedMeta.group.epoch,guest:claim.guest,session:claim.session,name:claim.name,role:claim.role,ticket:guestTicket,commit:res.commit,auth:res.auth})
+     this.s.groups[auth.channel]=sealedMeta.group
+     if(!this.s.members.some(m=>m.id===claim.guest))this.s.members.push({id:claim.guest,name:claim.name,role:claim.role,paused:false})
+     const chIdx=this.s.rooms.findIndex(c=>c.id===auth.channel)
+     if(chIdx<0)this.s.rooms.push(updatedCh);else this.s.rooms[chIdx]=updatedCh
+     auth.status='publishing'
+     auth.pendingPub={
+      guest:claim.guest,
+      commitKey:commitKey(auth.channel,fromEpoch),commitRec,
+      welcomeKey:inviteWelcomeKey(auth.inviteId,claim.guest),welcomeRec,
+      admittedKey:inviteAdmittedKey(auth.inviteId,claim.guest),admittedRec,
      }
+     await this.persist()
+     await this.flushPendingInvitePub(akv,auth)
+    }catch(e){
+     if(auth.status!=='publishing'){
+      await mls.restoreUnpublished(g).catch(()=>undefined)
+      if(e instanceof mls.MlsFailure || (e instanceof Error && /mls:/.test(e.message))){auth.done=unique([...(auth.done??[]),guest]);this.s.rejected++}
+     }
+     break
     }
    }
   }
@@ -2012,14 +2078,15 @@ class AgentEngine extends Core<AgentState> implements Agent{
    p=parent?this.s.messages.find(m=>m.id===parent):undefined
   }
   let tail=0
-  const list=this.s.messages.filter(m=>m.channel===post.channel)
+  const list=this.s.messages.filter(m=>m.room===post.room)
   for(let i=list.length-1;i>=0&&this.role(list[i].sender)==='agent';i--)tail++
   return Math.max(chain,tail)
  }
 }
 
 /** Never touches the network. `sessionDid` (or transport.access.session) is required to enroll. */
-export async function agentWorkspace(transport:Transport,vault:Vault,sessionDid?:string,opts?:{verifyEmail?:EmailProofVerifier}):Promise<Agent>{
+export async function agentWorkspace(transport:Transport,vault:Vault,sessionDid?:string,opts?:WorkspaceOptions):Promise<Agent>{
+ if(opts?.backup)vault=await backedUpVault(vault,opts.backup)
  let s=loadState<AgentState>(await vault.load(),'agent')
  const session=sessionDid??connectedOf(transport)?.access.session
  if(session!==undefined&&(!isStr(session)||!SESSION.test(session)))throw new CourierError('invalid-input','invalid session DID')
@@ -2032,7 +2099,7 @@ export async function agentWorkspace(transport:Transport,vault:Vault,sessionDid?
   const sig=await mls.sign(device,inviteCanon(device.id,session,device.packages))
   const invitation=JSON.stringify({v:V,kind:INVITE_KIND,id:device.id,session,packages:device.packages,sig})
   s={v:V,kind:'agent',device,invitation,session,status:'unpinned',enrollmentMode:'device',pending:[],ctl:[],rejected:0,inCursor:0,outSeq:0,
-   groups:{},tails:{},seqs:{},tickets:{},channels:[],members:[],messages:[],wakes:[],woken:[]}
+   groups:{},tails:{},seqs:{},tickets:{},rooms:[],members:[],messages:[],wakes:[],woken:[]}
   await vault.save(JSON.stringify(s))
  }
  const agent=new AgentEngine(transport,vault,s)
@@ -2049,14 +2116,15 @@ export async function agentWorkspaceFromInvite(
  sessionDid:string,
  name:string,
  role:'human'|'agent'='agent',
- meta?:{account?:string;spaceId?:string;host?:string;verifyEmail?:EmailProofVerifier},
+ meta?:{account?:string;spaceId?:string;host?:string;verifyEmail?:EmailProofVerifier;backup?:BackupSyncOptions},
 ):Promise<Agent>{
  if(!connectedOf(transport))throw new CourierError('not-ready','invite workspace requires a connected transport')
+ if(meta?.backup)vault=await backedUpVault(vault,meta.backup)
  if(!SESSION.test(sessionDid))throw new CourierError('invalid-input','invalid session DID')
  const existing=loadState<AgentState>(await vault.load(),'agent')
- const chId=admitted.channel
+ const chId=admitted.room
  let group=admitted.group
- let channelObj:Channel={id:chId,room:'Home',name:'general',visibility:'room',members:[...group.members]}
+ let channelObj:Room={id:chId,name:'',members:[...group.members]}
  let members:Member[]=group.members.map(id=>({
   id,
   name:id===admitted.owner?'Owner':id===guestDevice.id?name:'Member',
@@ -2068,7 +2136,7 @@ export async function agentWorkspaceFromInvite(
    const opened=await mls.open(group,admitted.metaPacket)
    const inner=parseJson(opened.body)
    if(isObj(inner)&&inner.t==='meta'&&inner.v===V&&Array.isArray(inner.members)){
-    const parsedCh=parseChannel(inner.channel,chId)
+    const parsedCh=parseRoom(inner.room,chId)
     const parsedMembers=inner.members.map(parseMember).filter((m):m is Member=>!!m)
     if(parsedCh&&parsedMembers.length)channelObj=parsedCh
     if(parsedMembers.length)members=parsedMembers
@@ -2103,8 +2171,8 @@ export async function agentWorkspaceFromInvite(
   }else{
    s.groups[chId]=group
    s.tickets[chId]=admitted.ticket
-   const chIdx=s.channels.findIndex(c=>c.id===chId)
-   if(chIdx<0)s.channels.push(channelObj);else s.channels[chIdx]=channelObj
+   const chIdx=s.rooms.findIndex(c=>c.id===chId)
+   if(chIdx<0)s.rooms.push(channelObj);else s.rooms[chIdx]=channelObj
    for(const m of members){
     const mIdx=s.members.findIndex(x=>x.id===m.id)
     if(mIdx<0)s.members.push(m);else s.members[mIdx]=m
@@ -2117,7 +2185,7 @@ export async function agentWorkspaceFromInvite(
    v:V,kind:'agent',device:guestDevice,invitation,session:sessionDid,owner:admitted.owner,status:'active',
    enrollmentMode:'invite',channelMeta:{[chId]:{owner:admitted.owner,...cleanMeta,enrollmentMode:'invite'}},
    pending:[],ctl:[],rejected:0,inCursor:0,outSeq:0,
-   groups:{[chId]:group},tails:{},seqs:{},tickets:{[chId]:admitted.ticket},channels:[channelObj],members,messages:[],wakes:[],woken:[],
+   groups:{[chId]:group},tails:{},seqs:{},tickets:{[chId]:admitted.ticket},rooms:[channelObj],members,messages:[],wakes:[],woken:[],
   }
  }
  await vault.save(JSON.stringify(s))
