@@ -174,6 +174,7 @@ import { basename, dirname, join as join2, resolve, sep } from "path";
 import { profilesPath, tinycloudHomePath as tinycloudHomePath2 } from "@tinycloud/operations/state";
 var NODE_SECRET_TYPE_LINE = "TINYCLOUD_KEYS__TYPE=Static";
 var NODE_SECRET_LINE_RE = /^TINYCLOUD_KEYS__SECRET=([A-Za-z0-9_-]{43,})$/;
+var NODE_ADMIN_SECRET_LINE_RE = /^TINYCLOUD_ADMIN_SECRET=(?:"([A-Za-z0-9._~+/=-]+)"|'([A-Za-z0-9._~+/=-]+)'|([A-Za-z0-9._~+/=-]+))$/;
 function resolveLocalNodePaths(options = {}) {
   const defaultTinycloudDir = resolve(tinycloudHomePath2());
   const tinycloudDir = options.tinycloudDir ? resolve(options.tinycloudDir) : options.homeDir ? join2(resolve(options.homeDir), ".tinycloud") : defaultTinycloudDir;
@@ -327,6 +328,7 @@ function parseValidatedNodeEnv(envPath) {
   const raw = readFileSync(abs, "utf8");
   let sawType = false;
   let secret;
+  let adminSecret;
   for (const rawLine of raw.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith("#")) continue;
@@ -339,12 +341,24 @@ function parseValidatedNodeEnv(envPath) {
       secret = match[1];
       continue;
     }
+    const admin = NODE_ADMIN_SECRET_LINE_RE.exec(line);
+    if (admin) {
+      adminSecret = admin[1] ?? admin[2] ?? admin[3];
+      continue;
+    }
     throw new CLIError("NODE_ENV_INVALID", `Unexpected directive in ${abs}`, ExitCode.ERROR);
   }
   if (!sawType || !secret) {
     throw new CLIError("NODE_ENV_INVALID", `Missing static key secret in ${abs}`, ExitCode.ERROR);
   }
-  return { type: "Static", secret };
+  return adminSecret === void 0 ? { type: "Static", secret } : { type: "Static", secret, adminSecret };
+}
+function existingAdminSecret(envPath) {
+  try {
+    return parseValidatedNodeEnv(envPath).adminSecret;
+  } catch {
+    return void 0;
+  }
 }
 function ensureNodeSecretEnv(envPath, options = {}) {
   const abs = assertAbsoluteCleanPath(envPath, "node.env");
@@ -362,9 +376,11 @@ function ensureNodeSecretEnv(envPath, options = {}) {
     return { created: false, rotated: false, envPath: abs };
   }
   const secret = randomBytes(48).toString("base64url");
+  const adminSecret = alreadyExists ? existingAdminSecret(abs) : void 0;
   const body = `${NODE_SECRET_TYPE_LINE}
 TINYCLOUD_KEYS__SECRET=${secret}
-`;
+` + (adminSecret === void 0 ? "" : `TINYCLOUD_ADMIN_SECRET=${adminSecret}
+`);
   if (!alreadyExists) {
     const flags = fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW ?? 0);
     const fd = openSync(abs, flags, 384);
@@ -384,22 +400,26 @@ function readNodeSecretEnvForSpawn(envPath) {
   const parsed = parseValidatedNodeEnv(envPath);
   return {
     TINYCLOUD_KEYS__TYPE: parsed.type,
-    TINYCLOUD_KEYS__SECRET: parsed.secret
+    TINYCLOUD_KEYS__SECRET: parsed.secret,
+    ...parsed.adminSecret === void 0 ? {} : { TINYCLOUD_ADMIN_SECRET: parsed.adminSecret }
   };
 }
 function redactSecret(text, envFileOrSecret) {
-  let out = text.replace(/(TINYCLOUD_KEYS__SECRET\s*=\s*)([^\s'"]+)/g, "$1[REDACTED]");
+  let out = text.replace(/(TINYCLOUD_(?:KEYS__|ADMIN_)SECRET\s*=\s*)([^\s'"]+)/g, "$1[REDACTED]");
   if (!envFileOrSecret) return out;
-  let secret = envFileOrSecret;
+  let secrets = [envFileOrSecret];
   if (envFileOrSecret.includes("/") || envFileOrSecret.includes("\\")) {
     try {
-      secret = parseValidatedNodeEnv(envFileOrSecret).secret;
+      const parsed = parseValidatedNodeEnv(envFileOrSecret);
+      secrets = parsed.adminSecret === void 0 ? [parsed.secret] : [parsed.secret, parsed.adminSecret];
     } catch {
       return out;
     }
   }
-  if (secret && secret.length >= 16) {
-    out = out.split(secret).join("[REDACTED]");
+  for (const secret of secrets) {
+    if (secret && secret.length >= 16) {
+      out = out.split(secret).join("[REDACTED]");
+    }
   }
   return out;
 }
@@ -2139,4 +2159,4 @@ export {
   disableRemoteAccess,
   getRemoteAccessStatus
 };
-//# sourceMappingURL=chunk-5LASE6N3.js.map
+//# sourceMappingURL=chunk-YJTL6O73.js.map

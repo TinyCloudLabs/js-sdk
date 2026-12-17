@@ -88,7 +88,7 @@ import {
 } from "./chunk-5MHKUYD4.js";
 import {
   createKeyOnlyProfile
-} from "./chunk-SMRUG2U2.js";
+} from "./chunk-2RB7G5GL.js";
 import {
   addressToDID,
   deriveAddress,
@@ -99,7 +99,7 @@ import {
 } from "./chunk-G747I5ZB.js";
 import {
   noteUnneededYes
-} from "./chunk-4OPC5JCW.js";
+} from "./chunk-IMER45VL.js";
 import {
   parseApprovalTimeout
 } from "./chunk-VO2SELXF.js";
@@ -473,6 +473,70 @@ function storedGrantsCovering(stored, requested, ownerDid, now = Date.now()) {
     if (!found.some((item) => item.cid === cid)) found.push({ cid, expiry: expiresAt.toISOString() });
   }
   return found;
+}
+
+// src/auth/device-node.ts
+import { NodeNotFoundError, pkhDid, RegistryUnavailableError, resolveRegistryResource } from "@tinycloud/sdk-core";
+import { firstVerifiedDestination, NodeIdentityMismatchError, NodeNotRespondingError, orderResourceDestinations } from "@tinycloud/sdk-services";
+var PKH_SPACE = /^tinycloud:pkh:eip155:([1-9][0-9]*):(0x[0-9a-fA-F]{40}):([^/?#\s:]+)$/;
+var PKH_DID = /^did:pkh:eip155:([1-9][0-9]*):(0x[0-9a-fA-F]{40})$/;
+function deviceLoginSpace(permissions, ownerDid) {
+  const spaces = new Set(permissions.filter((permission) => !isRawEncryptionPermission(permission) && typeof permission.space === "string").map((permission) => permission.space));
+  if (spaces.size !== 1) return void 0;
+  const [requested] = spaces;
+  const full = PKH_SPACE.exec(requested);
+  if (full) {
+    return { subject: pkhDid(full[2], Number(full[1])), space: requested };
+  }
+  const owner = ownerDid === void 0 ? null : PKH_DID.exec(ownerDid);
+  if (!owner || !/^[A-Za-z0-9_-]+$/.test(requested)) return void 0;
+  const subject = pkhDid(owner[2], Number(owner[1]));
+  return { subject, space: `tinycloud:pkh:eip155:${owner[1]}:${owner[2].toLowerCase()}:${requested}` };
+}
+function sameOrigin(left, right) {
+  try {
+    return new URL(left).origin === new URL(right).origin;
+  } catch {
+    return false;
+  }
+}
+async function resolveDeviceNodeOrigin(input) {
+  if (input.explicitHost) return input.host;
+  const target = deviceLoginSpace(input.permissions, input.ownerDid);
+  if (target === void 0) return input.host;
+  let hosts;
+  try {
+    ({ hosts } = await resolveRegistryResource(target.subject, target.space, "write", input.registry));
+  } catch (error) {
+    if (error instanceof NodeNotFoundError || error instanceof RegistryUnavailableError) return input.host;
+    throw error;
+  }
+  const destinations = hosts.flatMap(({ nodeDid, urls }) => nodeDid === void 0 ? [] : urls.map((url) => ({ url: new URL(url).origin, nodeDid })));
+  if (destinations.length === 0) return input.host;
+  const preferred = destinations.filter(({ url }) => sameOrigin(url, input.host)).map(({ url }) => url);
+  try {
+    const { target: chosen } = await firstVerifiedDestination(
+      orderResourceDestinations(destinations, preferred),
+      input.verify
+    );
+    return chosen.url;
+  } catch (error) {
+    if (error instanceof NodeNotRespondingError) {
+      throw new CLIError(
+        "NETWORK_ERROR",
+        "None of the nodes listed for this space responded. Check your connection, or pass --host to choose a node.",
+        ExitCode.NETWORK_ERROR
+      );
+    }
+    if (error instanceof NodeIdentityMismatchError) {
+      throw new CLIError(
+        "NODE_IDENTITY_MISMATCH",
+        "The nodes listed for this space did not answer with their registered identity. Pass --host to choose a node.",
+        ExitCode.NODE_ERROR
+      );
+    }
+    throw error;
+  }
 }
 
 // src/lib/exact-key-grant.ts
@@ -1376,9 +1440,22 @@ async function runAuthLogin(options, cmd) {
     });
     const persistHost = globalOpts.host !== void 0;
     if (options.device) {
+      const nodeOrigin = await resolveDeviceNodeOrigin({
+        host: ctx.host,
+        explicitHost: persistHost,
+        permissions: loginPermissions,
+        ownerDid: owner ?? profileConfig?.ownerDid,
+        registry: {
+          registryUrl: ctx.tinycloudRegistryUrl,
+          cacheStore: createProfileRegistryCacheStore2(ctx.profile),
+          sequenceStore: createProfileRegistrySequenceStore2(ctx.profile),
+          verdictCache: cliRegistryVerdictCache,
+          onRegistryFallback: recordRegistryFallbackWarning
+        }
+      });
       const { profile, result } = await loginWithDeviceAuthorization({
         profileName: ctx.profile,
-        nodeOrigin: ctx.host,
+        nodeOrigin,
         shareOrigin: DEFAULT_SHARE_ORIGIN,
         permissions: loginPermissions,
         ...options.expiry === void 0 ? {} : { expiry: parseRequestedExpiry(parseExpiryOption(options.expiry)) },
@@ -1389,14 +1466,14 @@ async function runAuthLogin(options, cmd) {
       await persistReplicationLogin(ctx.profile, replicationOptions);
       if (replicationOptions.allowSecrets) writeReplicationSecretsWarning();
       reportDeclined(result.declined);
-      await ensureSpaceSetup({ profile: ctx.profile, host: ctx.host }, result.session, result.session.permissions);
+      await ensureSpaceSetup({ profile: ctx.profile, host: nodeOrigin }, result.session, result.session.permissions);
       outputJson({
         authenticated: true,
         profile: ctx.profile,
         did: profile.did,
         ownerDid: result.ownerDid,
         spaceId: result.spaceId,
-        host: ctx.host,
+        host: nodeOrigin,
         authMethod: "openkey",
         mode: "device",
         scoped: true,
@@ -3433,4 +3510,4 @@ export {
   verifyOpenKeyApproval,
   refreshOpenKeySession
 };
-//# sourceMappingURL=chunk-GBYRCTAZ.js.map
+//# sourceMappingURL=chunk-DWKWZHT4.js.map
