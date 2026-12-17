@@ -50,6 +50,21 @@ export interface FeedPayloadEdit extends FeedChoiceEdit {
   choiceId: string;
 }
 
+export interface FeedCardReply {
+  /** Optional stable reply id for retry idempotency. */
+  id?: string;
+  /** Plain-text agent reply, trimmed, 1..FEED_REPLY_TEXT_MAX chars. Links are allowed. */
+  text: string;
+  /** UTC ISO-8601 timestamp when the reply was written. */
+  at: string;
+  /** Owner comment's `responseId` in `feed_responses_<TOKEN>` that this reply answers. */
+  replyTo?: string;
+  /** True when this revision also modified the card to address `replyTo`. */
+  revisedCard?: boolean;
+  /** Card revision number where this reply was introduced. */
+  revision?: number;
+}
+
 export interface FeedCard extends FeedCardIdentity {
   kind: string;
   needsResponse: boolean;
@@ -117,6 +132,20 @@ export interface FeedResponseHandling {
 export interface FeedCardState extends FeedResponseHandling {
   card: FeedCard;
   response: FeedResponse | null;
+  /**
+   * Set only when `response` (and its handling) belongs to an earlier revision of this card that the card's revisions
+   * since then only added replies to (`carryReplyOnlyAnswer`): the revision the owner actually answered.
+   */
+  answeredAtRevision?: number;
+}
+
+export interface FeedCardStateOptions {
+  /**
+   * When this revision has no response of its own, return the answer, acknowledgement and outcome of the nearest earlier
+   * revision that every revision since only changed by appending replies (Home's reply-only rule). Default false: the
+   * state of exactly this revision.
+   */
+  carryReplyOnlyAnswer?: boolean;
 }
 
 export interface FeedDatabases {
@@ -238,6 +267,7 @@ export interface FeedApi {
     output: FeedReadDatabase,
     responses: FeedReadDatabase,
     identity: FeedCardIdentity,
+    options?: FeedCardStateOptions,
   ): Promise<Result<FeedCardState>>;
   resolveFeedCard(output: FeedReadDatabase, reference: string): Promise<Result<FeedCardIdentity>>;
   initializeFeedHandoff(handoff: FeedDatabase): Promise<Result<void>>;

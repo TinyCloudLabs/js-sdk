@@ -41,6 +41,12 @@ import { importFeedPreparedBundle } from "../feed/import.js";
 import { prepareFeedCard } from "../feed/card-check.js";
 import { latestPublishedCard, withdrawFeedCard } from "../feed/withdraw.js";
 import type { WithdrawnFeedCard } from "../feed/withdraw.js";
+import {
+  acknowledgeFeedResponse,
+  findUnrepliedCommentHint,
+  prepareRevisionInReplyTo,
+  replyToFeedComment,
+} from "../feed/reply.js";
 import { CARD_MD_RESOURCE, DEFAULT_CARD_MD, cardMdChangedText, cardMdOrDefaultForPublish, copyCardMdToAgent, markDefault, rememberCardMdVersion } from "../feed/card-md.js";
 
 function value<T>(result: Result<T>): T {
@@ -137,19 +143,75 @@ export async function runFeedDisconnect(options: { agent: string }, command: Com
       } catch (error) { return handleError(error); }
 }
 
-export async function runFeedPublish(options: { agent: string; space?: string; file: string; supersedes?: string }, command: Command): Promise<void> {
+async function readOptionalReplyText(
+  inlineText: string | undefined,
+  filePath: string | undefined,
+  names: { inline: string; file: string; required: boolean },
+): Promise<string | undefined> {
+  if (inlineText !== undefined && filePath !== undefined) {
+    throw new CLIError("INVALID_INPUT", `Pass either ${names.inline} or ${names.file}, not both.`, ExitCode.USAGE_ERROR);
+  }
+  if (inlineText !== undefined) return inlineText;
+  if (filePath !== undefined) return readFile(filePath, "utf8");
+  if (names.required) {
+    throw new CLIError("INVALID_INPUT", `Pass ${names.inline} <text> or ${names.file} <path>.`, ExitCode.USAGE_ERROR);
+  }
+  return undefined;
+}
+
+export async function runFeedPublish(
+  options: {
+    agent: string;
+    space?: string;
+    file: string;
+    supersedes?: string;
+    inReplyTo?: string;
+    reply?: string;
+    replyFile?: string;
+  },
+  command: Command,
+): Promise<void> {
       try {
-        const { card, warnings } = prepareFeedCard(await readFile(options.file, "utf8"));
+        const replyText = await readOptionalReplyText(options.reply, options.replyFile, {
+          inline: "--reply",
+          file: "--reply-file",
+          required: false,
+        });
+        if (replyText !== undefined && options.inReplyTo === undefined) {
+          throw new CLIError("INVALID_INPUT", "--reply and --reply-file require --in-reply-to <responseId>.", ExitCode.USAGE_ERROR);
+        }
+        const preparedInput = prepareFeedCard(await readFile(options.file, "utf8"));
+        let card = preparedInput.card;
+        const warnings = preparedInput.warnings;
         if (options.supersedes === card.cardId) {
           throw new CLIError("INVALID_INPUT", "--supersedes names this card's own ID: publish a higher revision of it instead.", ExitCode.USAGE_ERROR);
         }
         const { output, responses, profile } = await context(command);
+        let inReplyToResponse: Awaited<ReturnType<typeof prepareRevisionInReplyTo>>["response"] | undefined;
+        if (options.inReplyTo !== undefined) {
+          const preparedRevision = await prepareRevisionInReplyTo({
+            output,
+            responses,
+            card,
+            inReplyTo: options.inReplyTo,
+            ...(replyText === undefined ? {} : { replyText }),
+          });
+          card = preparedRevision.card;
+          inReplyToResponse = preparedRevision.response;
+        }
         // Refuse before publishing, so a wrong ID never leaves the new card published beside the old one.
         if (options.supersedes !== undefined && !(await latestPublishedCard(output, options.supersedes))) {
           throw new CLIError("NOT_FOUND", `--supersedes: no published card has the ID ${JSON.stringify(options.supersedes)}. Nothing was published.`, ExitCode.NOT_FOUND);
         }
         const published = value(await publishFeedCard(output, card));
         for (const { message } of warnings) process.stderr.write(`${message}\n`);
+        let acknowledged: boolean | undefined;
+        if (inReplyToResponse !== undefined) {
+          acknowledged = await acknowledgeFeedResponse(output, inReplyToResponse);
+        } else {
+          const hint = await findUnrepliedCommentHint(responses, published);
+          if (hint) process.stderr.write(`${hint}\n`);
+        }
         let superseded: WithdrawnFeedCard | undefined;
         if (options.supersedes !== undefined) {
           try {
@@ -165,10 +227,43 @@ export async function runFeedPublish(options: { agent: string; space?: string; f
         if (changed) process.stderr.write(`${cardMdChangedText(changed)}\n`);
         outputJson({
           ...published,
+          ...(inReplyToResponse === undefined ? {} : { replyTo: inReplyToResponse.responseId, acknowledged }),
           ...(cardMd === undefined ? {} : { cardMd }),
           ...(warnings.length === 0 ? {} : { warnings }),
           ...(superseded === undefined ? {} : { superseded }),
         });
+      } catch (error) { return handleError(error); }
+}
+
+export async function runFeedReply(
+  options: {
+    agent: string;
+    card: string;
+    to: string;
+    text?: string;
+    textFile?: string;
+    from?: string;
+    ack?: boolean;
+  },
+  command: Command,
+): Promise<void> {
+      try {
+        const text = (await readOptionalReplyText(options.text, options.textFile, {
+          inline: "--text",
+          file: "--text-file",
+          required: true,
+        }))!;
+        const { output, responses } = await context(command);
+        outputJson(await replyToFeedComment({
+          output,
+          responses,
+          agent: options.agent,
+          cardId: options.card,
+          responseId: options.to,
+          text,
+          ...(options.from === undefined ? {} : { from: options.from }),
+          noAck: options.ack === false,
+        }));
       } catch (error) { return handleError(error); }
 }
 
@@ -238,7 +333,7 @@ export async function runFeedShow(reference: string, command: Command): Promise<
       try {
         const { output, responses } = await context(command);
         const identity = value(await resolveFeedCard(output, reference));
-        outputJson(value(await getFeedCardState(output, responses, identity)));
+        outputJson(value(await getFeedCardState(output, responses, identity, { carryReplyOnlyAnswer: true })));
       } catch (error) { return handleError(error); }
 }
 

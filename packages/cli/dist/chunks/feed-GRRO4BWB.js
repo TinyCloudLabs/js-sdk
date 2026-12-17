@@ -7,7 +7,7 @@ import {
   markDefault,
   rememberCardMdVersion,
   wrapDeliverWithAutoAck
-} from "./chunk-QXEYS3ZT.js";
+} from "./chunk-2TUFY7KO.js";
 import {
   resolveFeedSpace
 } from "./chunk-RI3W7MFY.js";
@@ -22,7 +22,7 @@ import {
 } from "./chunk-XGEK6ZJT.js";
 import {
   registerFeedCommand
-} from "./chunk-SRQ6DW54.js";
+} from "./chunk-BVIWYPC2.js";
 import {
   FEED_WATCH_SERVICE_NAMESPACE,
   assertAbsoluteCleanPath,
@@ -79,7 +79,8 @@ import {
   CONFIG_DIR,
   ExitCode,
   output,
-  outputJson
+  outputJson,
+  safeInline
 } from "./chunk-3RSXBCGK.js";
 import "./chunk-W7NC74ZX.js";
 
@@ -97,14 +98,14 @@ import {
   getFeedCardState,
   initializeFeedDatabases as initializeFeedDatabases2,
   listFeedCards,
-  listFeedResponses,
+  listFeedResponses as listFeedResponses2,
   listenFeedResponses,
   newFeedMessageSchema as newFeedMessageSchema2,
   newFeedResponseSchema as newFeedResponseSchema2,
-  publishFeedCard as publishFeedCard2,
+  publishFeedCard as publishFeedCard3,
   readFeedCardMd,
   readFeedResponsePayload,
-  recordFeedHandling,
+  recordFeedHandling as recordFeedHandling2,
   resolveFeedCard
 } from "@tinycloud/sdk-services/feed";
 
@@ -893,7 +894,7 @@ async function importFeedPreparedBundle(options) {
 }
 
 // src/feed/card-check.ts
-import { feedCardSchema as feedCardSchema2 } from "@tinycloud/sdk-services/feed";
+import { FEED_REPLY_TEXT_MAX, feedCardSchema as feedCardSchema2 } from "@tinycloud/sdk-services/feed";
 var CARD_FIELDS = {
   cardId: true,
   revision: true,
@@ -928,7 +929,16 @@ var PAYLOAD_FIELDS = {
   body: true,
   source: true,
   report: true,
-  project: true
+  project: true,
+  replies: true
+};
+var REPLY_FIELDS = {
+  id: true,
+  text: true,
+  at: true,
+  replyTo: true,
+  revisedCard: true,
+  revision: true
 };
 function record(value4) {
   return value4 !== null && typeof value4 === "object" && !Array.isArray(value4) ? value4 : void 0;
@@ -976,6 +986,21 @@ function checkFeedCard(raw) {
   }
   if (payload.render !== void 0 && !FEED_RENDERS.includes(payload.render)) {
     warn("payload.render", `payload.render ${show(payload.render)} is not a known render (${FEED_RENDERS.join(", ")}); Home shows it as a post`);
+  } else if (payload.render === "link" && card.kind !== "update") {
+    warn("payload.render", 'payload.render "link" is only for update cards; Home shows it as a post on other kinds');
+  }
+  if (payload.url !== void 0) {
+    let httpsOk = false;
+    if (typeof payload.url === "string" && payload.url.trim() !== "") {
+      try {
+        httpsOk = new URL(payload.url).protocol === "https:";
+      } catch {
+        httpsOk = false;
+      }
+    }
+    if (!httpsOk) {
+      warn("payload.url", "payload.url must be an https:// URL; Home will not open any other");
+    }
   }
   if (card.kind === "page" || payload.page !== void 0) {
     const plain = "Home will show this as a plain card:";
@@ -1006,6 +1031,46 @@ function checkFeedCard(raw) {
       warn("payload.brief", "this decision has no brief: payload.brief is missing");
     } else if (!brief || !filled(brief.title) || brief.title.length > BRIEF_TITLE_MAX || !(shownMarkdown(brief.markdown) || shownBriefPage(brief.url))) {
       warn("payload.brief", `Home will not show this decision's brief: payload.brief needs a title (at most ${BRIEF_TITLE_MAX} characters) and either markdown (at most ${BRIEF_MARKDOWN_MAX} characters) or a url that is a path on the Feed's own origin ending .md or .html, such as /briefs/x.md`);
+    }
+  }
+  if (payload.replies !== void 0) {
+    if (!Array.isArray(payload.replies)) {
+      warn("payload.replies", "Home will ignore replies: payload.replies is not a list");
+    } else {
+      payload.replies.forEach((item, index) => {
+        const entry = record(item);
+        const prefix = `payload.replies[${index}]`;
+        if (!entry) {
+          warn(prefix, `Home will skip ${prefix}: each reply must be an object with text`);
+          return;
+        }
+        for (const key of Object.keys(entry)) {
+          if (!Object.hasOwn(REPLY_FIELDS, key)) {
+            warn(`${prefix}.${key}`, `${prefix}.${key} is ignored by Home (allowed fields: id, text, at, replyTo, revisedCard, revision)`);
+          }
+        }
+        if (typeof entry.text !== "string" || entry.text.trim() === "") {
+          warn(`${prefix}.text`, `Home will skip ${prefix}: text must be a non-empty string`);
+        } else if (entry.text.trim().length > FEED_REPLY_TEXT_MAX) {
+          warn(`${prefix}.text`, `${prefix}.text exceeds ${FEED_REPLY_TEXT_MAX} characters`);
+        }
+        if (entry.at !== void 0 && (typeof entry.at !== "string" || !Number.isFinite(Date.parse(entry.at)))) {
+          warn(`${prefix}.at`, `${prefix}.at is not a valid ISO-8601 timestamp`);
+        }
+        if (entry.replyTo !== void 0) {
+          if (typeof entry.replyTo !== "string" || entry.replyTo.trim() === "") {
+            warn(`${prefix}.replyTo`, `${prefix}.replyTo must be a non-empty responseId`);
+          } else if (entry.replyTo.startsWith("me:")) {
+            warn(`${prefix}.replyTo`, `${prefix}.replyTo must be the raw responseId without the 'me:' prefix`);
+          }
+        }
+        if (entry.revisedCard !== void 0 && typeof entry.revisedCard !== "boolean") {
+          warn(`${prefix}.revisedCard`, `${prefix}.revisedCard must be a boolean`);
+        }
+        if (entry.revision !== void 0 && (typeof entry.revision !== "number" || !Number.isInteger(entry.revision) || entry.revision <= 0)) {
+          warn(`${prefix}.revision`, `${prefix}.revision must be a positive whole number`);
+        }
+      });
     }
   }
   return warnings;
@@ -1079,6 +1144,562 @@ async function withdrawFeedCard(output2, cardId, options = {}) {
   const published = await publishFeedCard(output2, withdrawn);
   if (!published.ok) throw cliErrorFromService(published.error);
   return { cardId, revision: withdrawn.revision, issuanceId: withdrawn.issuanceId, withdrawnAt: at, alreadyWithdrawn: false };
+}
+
+// src/feed/reply.ts
+import { createHash as createHash3 } from "crypto";
+import {
+  FEED_REPLY_TEXT_MAX as FEED_REPLY_TEXT_MAX2,
+  feedCardReplySchema,
+  listFeedResponses,
+  publishFeedCard as publishFeedCard2,
+  readFeedResponse,
+  readFeedResponseHandling,
+  recordFeedHandling
+} from "@tinycloud/sdk-services/feed";
+
+// src/feed/secret-guard.ts
+var SECRET_PATTERNS = [
+  ["a JWT", /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}/],
+  ["a private key block", /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
+  ["an API key (sk-\u2026)", /\bsk-(?:ant-|proj-|live-)?[A-Za-z0-9_-]{16,}/],
+  ["a Stripe key", /\b[rsp]k_(?:live|test)_[A-Za-z0-9]{16,}/],
+  ["a GitHub token", /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/],
+  ["a Slack token", /\bxox[abprs]-[A-Za-z0-9-]{10,}/],
+  ["an AWS access key", /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/],
+  ["a Google API key", /\bAIza[0-9A-Za-z_-]{35}/],
+  ["a Linear API key", /\blin_(?:api|oauth)_[A-Za-z0-9]{20,}/],
+  ["a GitLab token", /\bglpat-[A-Za-z0-9_-]{20,}/],
+  ["an npm token", /\bnpm_[A-Za-z0-9]{30,}/],
+  ["a Tailscale key", /\btskey-[A-Za-z0-9-]{10,}/],
+  ["a hex private key", /\b0x[0-9a-fA-F]{64}\b/],
+  ["a bearer token", /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/i],
+  ["a credential assignment", /(?:\b|_)(?:api[_-]?key|secret|passw(?:or)?d|token|client[_-]?secret)\s*[:=]\s*["']?[^\s"']{8,}/i],
+  ["a URL with an embedded password", /:\/\/[^/\s:@]+:[^/\s@]+@/],
+  ["a Slack webhook URL", /\bhooks\.slack\.com\/(?:services|workflows|triggers)\/[A-Za-z0-9_/-]{8,}/i],
+  ["a Discord webhook URL", /\b(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/\d+\/[A-Za-z0-9_-]{8,}/i],
+  ["a Telegram bot token URL", /\bapi\.telegram\.org\/(?:file\/)?bot\d+:[A-Za-z0-9_-]{20,}/i],
+  ["a signed storage URL", /[?&#]x-goog-signature=/i],
+  ["a URL carrying a code or token", /[?&#](?:code|token|access_token|id_token|refresh_token|client_secret|api_key|apikey|key|password|user_code|sig|signature|x-amz-signature)=/i],
+  ["an OpenKey one-tap approval link", /\bopenkey\.so\/a\/[A-Za-z0-9]/i],
+  ["a Share link carrying a bearer fragment", /#(?:tc1=|v=\d+&p=|v=\d+&(?:[^#\s&]+&)*k=|k=[^#\s&]+&(?:[^#\s&]+&)*v=\d+)/]
+];
+var LINK_IN_TEXT = /\bhttps?:[\\/]{2}[^\s<>"'`]+/gi;
+function parsedLinks(text2) {
+  const out = [];
+  const add = (candidate) => {
+    try {
+      out.push(new URL(candidate).href);
+    } catch {
+    }
+  };
+  add(text2);
+  for (const match of text2.matchAll(LINK_IN_TEXT)) {
+    add(match[0].replace(/[.,;:!?)\]}]+$/, ""));
+  }
+  return out;
+}
+function isOneTapLink(href) {
+  let url;
+  try {
+    url = new URL(href);
+  } catch {
+    return false;
+  }
+  const host = url.hostname.replace(/\.+$/, "");
+  if (host !== "openkey.so" && !host.endsWith(".openkey.so")) return false;
+  let path;
+  try {
+    path = decodeURIComponent(url.pathname);
+  } catch {
+    return true;
+  }
+  return path.split("/").find((segment) => segment !== "")?.toLowerCase() === "a";
+}
+function patternReason(text2) {
+  for (const [reason, pattern] of SECRET_PATTERNS) {
+    if (pattern.test(text2)) return reason;
+  }
+  return void 0;
+}
+var HTML_NAMED_ENTITIES = {
+  amp: "&",
+  sol: "/",
+  colon: ":",
+  period: ".",
+  num: "#",
+  quest: "?",
+  equals: "=",
+  percnt: "%",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'"
+};
+var DECODE_ROUNDS_MAX = 4;
+function decodeOnce(text2) {
+  const unentitied = text2.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z]{2,8}));?/gi, (whole, hex, dec, name) => {
+    if (hex || dec) {
+      const code = hex ? Number.parseInt(hex, 16) : Number.parseInt(dec, 10);
+      return code > 0 && code <= 1114111 ? String.fromCodePoint(code) : whole;
+    }
+    return name ? HTML_NAMED_ENTITIES[name.toLowerCase()] ?? whole : whole;
+  });
+  return unentitied.replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run.replace(/%([0-9a-f]{2})/gi, (_m, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
+    }
+  });
+}
+function decodedLayers(text2) {
+  const layers = [text2];
+  let current = text2;
+  for (let round = 0; round < DECODE_ROUNDS_MAX; round++) {
+    const next = decodeOnce(current);
+    if (next === current) break;
+    layers.push(next);
+    current = next;
+  }
+  return layers;
+}
+function findFeedReplySecret(text2) {
+  for (const layer of decodedLayers(text2)) {
+    const direct = patternReason(layer);
+    if (direct) return direct;
+    for (const href of parsedLinks(layer)) {
+      const nested = patternReason(href);
+      if (nested) return nested;
+      if (isOneTapLink(href)) return "an OpenKey one-tap approval link";
+    }
+  }
+  return void 0;
+}
+
+// src/feed/reply.ts
+var OWNER_ACTION_TYPES = /* @__PURE__ */ new Set(["feed.drop", "feed.acknowledge", "feed.snooze"]);
+var SITREP_KINDS = /* @__PURE__ */ new Set(["ask", "task", "approval", "incident", "work", "ship", "order", "claim", "hold", "progress"]);
+var SITREP_THREAD_ID_RE = /^(\d{8}T\d{9}Z)-([0-9a-f]{32})$/;
+function isReservedOwnerAction(response) {
+  return response.kind === "message" && response.payloadVersion === 1 && OWNER_ACTION_TYPES.has(response.payloadType ?? "");
+}
+function canonicalJson(value4) {
+  return JSON.stringify(value4, (_key, item) => {
+    if (item && typeof item === "object" && !Array.isArray(item)) {
+      const sorted = /* @__PURE__ */ Object.create(null);
+      for (const key of Object.keys(item).sort()) sorted[key] = item[key];
+      return sorted;
+    }
+    return item;
+  });
+}
+function validateReplyText(rawText) {
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    throw new CLIError("INVALID_INPUT", "Reply text must not be empty.", ExitCode.USAGE_ERROR);
+  }
+  if (trimmed.length > FEED_REPLY_TEXT_MAX2) {
+    throw new CLIError(
+      "INVALID_INPUT",
+      `Reply text is ${trimmed.length} characters; the maximum is ${FEED_REPLY_TEXT_MAX2}.`,
+      ExitCode.USAGE_ERROR
+    );
+  }
+  const secretReason = findFeedReplySecret(trimmed);
+  if (secretReason) {
+    throw new CLIError(
+      "INVALID_INPUT",
+      `Reply text appears to contain ${secretReason}; remove it and try again.`,
+      ExitCode.USAGE_ERROR
+    );
+  }
+  return trimmed;
+}
+async function resolveCommentTarget(responses, cardId, responseId) {
+  if (!responseId || !responseId.trim()) {
+    throw new CLIError("INVALID_INPUT", "A response ID is required.", ExitCode.USAGE_ERROR);
+  }
+  if (responseId.startsWith("me:")) {
+    throw new CLIError("INVALID_INPUT", "Pass the raw responseId without the 'me:' prefix.", ExitCode.USAGE_ERROR);
+  }
+  const found = await readFeedResponse(responses, responseId);
+  if (!found.ok) throw cliErrorFromService(found.error);
+  if (!found.data) {
+    throw new CLIError("NOT_FOUND", `No feed response has the ID ${JSON.stringify(responseId)}.`, ExitCode.NOT_FOUND);
+  }
+  const { response, payload } = found.data;
+  if (response.cardId !== cardId) {
+    throw new CLIError("INVALID_INPUT", `Response ${JSON.stringify(responseId)} belongs to a different card (${JSON.stringify(response.cardId)}).`, ExitCode.USAGE_ERROR);
+  }
+  if (isReservedOwnerAction(response)) {
+    throw new CLIError("INVALID_INPUT", "Owner card actions (Drop, Acknowledge, Ask me later) do not take replies.", ExitCode.USAGE_ERROR);
+  }
+  let sitrepMessageId;
+  if (payload?.type === "sitrep.thread" && payload.data && typeof payload.data === "object" && !Array.isArray(payload.data)) {
+    const candidate = payload.data.messageId;
+    if (typeof candidate === "string" && SITREP_THREAD_ID_RE.test(candidate)) {
+      sitrepMessageId = candidate;
+    }
+  } else if (SITREP_THREAD_ID_RE.test(responseId)) {
+    sitrepMessageId = responseId;
+  }
+  return { response, ...sitrepMessageId ? { sitrepMessageId } : {} };
+}
+async function acknowledgeFeedResponse(output2, response, options = {}) {
+  const identity2 = {
+    responseId: response.responseId,
+    cardId: response.cardId,
+    revision: response.revision,
+    issuanceId: response.issuanceId
+  };
+  const existing = await readFeedResponseHandling(output2, identity2);
+  if (existing.ok) {
+    if (existing.data.acknowledgement !== null || existing.data.outcome !== null) return true;
+  } else if (existing.error.code !== "NOT_FOUND") {
+    throw cliErrorFromService(existing.error);
+  }
+  const createdAt = (options.now ?? (() => /* @__PURE__ */ new Date()))().toISOString();
+  const recorded = await recordFeedHandling(output2, {
+    ...identity2,
+    handlingId: `ack-${response.responseId}`,
+    phase: "acknowledged",
+    createdAt
+  });
+  if (recorded.ok) return true;
+  if (recorded.error.code === "INVALID_INPUT") {
+    const recheck = await readFeedResponseHandling(output2, identity2);
+    if (recheck.ok && (recheck.data.acknowledgement !== null || recheck.data.outcome !== null)) return true;
+  }
+  throw cliErrorFromService(recorded.error);
+}
+function existingReplies(card) {
+  return Array.isArray(card.payload?.replies) ? [...card.payload.replies] : [];
+}
+function matchExistingReply(replies, responseId, text2) {
+  for (const item of replies) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const record2 = item;
+    if (record2.replyTo === responseId && record2.text === text2) {
+      return typeof record2.id === "string" ? { id: record2.id } : {};
+    }
+  }
+  return void 0;
+}
+async function replyToFeedComment(input) {
+  const { output: output2, responses, agent, cardId, responseId, from, noAck, now } = input;
+  const latest = await latestPublishedCard(output2, cardId);
+  if (!latest) {
+    throw new CLIError("NOT_FOUND", `No published card has the ID ${JSON.stringify(cardId)}.`, ExitCode.NOT_FOUND);
+  }
+  const { response, sitrepMessageId } = await resolveCommentTarget(responses, cardId, responseId);
+  const trimmed = validateReplyText(input.text);
+  const stamp = () => (now ?? (() => /* @__PURE__ */ new Date()))().toISOString();
+  const sitrep = latest.payload?.sitrep;
+  if (sitrep && typeof sitrep === "object" && !Array.isArray(sitrep)) {
+    const rawRecord = sitrep.record;
+    if (!rawRecord || typeof rawRecord !== "object" || Array.isArray(rawRecord)) {
+      throw new CLIError("INVALID_CARD", "Typed card is missing sitrep.record.", ExitCode.USAGE_ERROR);
+    }
+    const record2 = rawRecord;
+    const recordKind = typeof record2.kind === "string" && SITREP_KINDS.has(record2.kind) ? record2.kind : void 0;
+    const recordId = typeof record2.id === "string" && record2.id.trim() ? record2.id : void 0;
+    if (!recordKind || !recordId) {
+      throw new CLIError("INVALID_CARD", "Typed card sitrep.record is missing a valid kind or id.", ExitCode.USAGE_ERROR);
+    }
+    const nonce = createHash3("sha256").update(JSON.stringify([latest.cardId, latest.revision, latest.issuanceId, responseId, trimmed])).digest("hex").slice(0, 32);
+    const wrapperCardId = `${latest.cardId}-reply-${nonce.slice(0, 12)}`;
+    const existingWrapper = await latestPublishedCard(output2, wrapperCardId);
+    if (existingWrapper) {
+      const existingThread = existingWrapper.payload?.sitrepThread;
+      const existingMsg = existingThread && typeof existingThread === "object" && !Array.isArray(existingThread) ? existingThread.message : void 0;
+      const existingReplyId = existingMsg && typeof existingMsg === "object" && !Array.isArray(existingMsg) && typeof existingMsg.messageId === "string" ? existingMsg.messageId : existingWrapper.issuanceId;
+      const acknowledged3 = noAck ? false : await acknowledgeFeedResponse(output2, response, { now });
+      return {
+        cardId: existingWrapper.cardId,
+        revision: existingWrapper.revision,
+        issuanceId: existingWrapper.issuanceId,
+        replyTo: responseId,
+        replyId: existingReplyId,
+        acknowledged: acknowledged3,
+        mode: "sitrep",
+        alreadyReplied: true
+      };
+    }
+    const at2 = stamp();
+    const compactStamp = at2.replace(/[-:.]/g, "");
+    const messageId = `${compactStamp}-${nonce}`;
+    const sender = (from?.trim() || typeof record2.from === "string" && record2.from.trim() || agent).slice(0, 40);
+    const wrapper = {
+      cardId: wrapperCardId,
+      revision: 1,
+      issuanceId: `${wrapperCardId}-r1`,
+      kind: "update",
+      needsResponse: false,
+      title: `Reply on ${latest.title}`,
+      body: trimmed,
+      urgency: 0,
+      createdAt: at2,
+      payload: {
+        sitrepThread: {
+          version: 1,
+          parent: {
+            cardId: latest.cardId,
+            revision: latest.revision,
+            issuanceId: latest.issuanceId
+          },
+          message: {
+            side: "officer",
+            messageId,
+            kind: recordKind,
+            id: recordId,
+            at: at2,
+            from: sender,
+            text: trimmed,
+            ...sitrepMessageId ? { replyTo: sitrepMessageId } : {}
+          }
+        }
+      }
+    };
+    const published2 = await publishFeedCard2(output2, wrapper);
+    if (!published2.ok) throw cliErrorFromService(published2.error);
+    const acknowledged2 = noAck ? false : await acknowledgeFeedResponse(output2, response, { now });
+    return {
+      cardId: published2.data.cardId,
+      revision: published2.data.revision,
+      issuanceId: published2.data.issuanceId,
+      replyTo: responseId,
+      replyId: messageId,
+      acknowledged: acknowledged2,
+      mode: "sitrep"
+    };
+  }
+  const prior = existingReplies(latest);
+  const existing = matchExistingReply(prior, responseId, trimmed);
+  if (existing) {
+    const acknowledged2 = noAck ? false : await acknowledgeFeedResponse(output2, response, { now });
+    return {
+      cardId: latest.cardId,
+      revision: latest.revision,
+      issuanceId: latest.issuanceId,
+      replyTo: responseId,
+      replyId: existing.id ?? `reply-${responseId}-r${latest.revision}`,
+      acknowledged: acknowledged2,
+      mode: "plain",
+      alreadyReplied: true
+    };
+  }
+  const nextRevision = latest.revision + 1;
+  const replyId = `reply-${responseId}-r${nextRevision}`;
+  const hash = createHash3("sha256").update(JSON.stringify([responseId, trimmed])).digest("hex").slice(0, 12);
+  const at = stamp();
+  const entry = feedCardReplySchema.parse({
+    id: replyId,
+    text: trimmed,
+    at,
+    replyTo: responseId
+  });
+  const nextCard = {
+    ...latest,
+    revision: nextRevision,
+    issuanceId: `${latest.issuanceId}-reply-${hash}`,
+    createdAt: at,
+    payload: {
+      ...latest.payload ?? {},
+      replies: [...prior, entry]
+    }
+  };
+  const published = await publishFeedCard2(output2, nextCard);
+  if (!published.ok) throw cliErrorFromService(published.error);
+  const acknowledged = noAck ? false : await acknowledgeFeedResponse(output2, response, { now });
+  return {
+    cardId: published.data.cardId,
+    revision: published.data.revision,
+    issuanceId: published.data.issuanceId,
+    replyTo: responseId,
+    replyId,
+    acknowledged,
+    mode: "plain"
+  };
+}
+function replyIdentityKey(reply) {
+  if (reply && typeof reply === "object" && !Array.isArray(reply)) {
+    const id = reply.id;
+    if (typeof id === "string" && id.trim()) return `id:${id.trim()}`;
+  }
+  return `json:${canonicalJson(reply)}`;
+}
+function mergePriorReplies(prior, current) {
+  const merged = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const item of [...prior, ...current]) {
+    const key = replyIdentityKey(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(item);
+  }
+  return merged;
+}
+function isSitrepCard(card) {
+  return card.payload?.sitrep !== void 0 || card.payload?.sitrepThread !== void 0;
+}
+async function prepareRevisionInReplyTo(input) {
+  const { output: output2, responses, card, inReplyTo, replyText, now } = input;
+  if (card.revision <= 1) {
+    throw new CLIError("INVALID_INPUT", "--in-reply-to requires a revised card (revision > 1).", ExitCode.USAGE_ERROR);
+  }
+  if (isSitrepCard(card)) {
+    throw new CLIError(
+      "INVALID_INPUT",
+      `Typed sitrep cards use sitrep thread replies instead of payload.replies. Publish the card without --in-reply-to, then run \`tinycloud feed reply --agent <token> --card ${safeInline(card.cardId)} --to ${safeInline(inReplyTo)} --text "<what changed>"\`.`,
+      ExitCode.USAGE_ERROR
+    );
+  }
+  const { response } = await resolveCommentTarget(responses, card.cardId, inReplyTo);
+  const latest = await latestPublishedCard(output2, card.cardId);
+  if (latest && isSitrepCard(latest)) {
+    throw new CLIError(
+      "INVALID_INPUT",
+      `Typed sitrep cards use sitrep thread replies instead of payload.replies. Publish the card without --in-reply-to, then run \`tinycloud feed reply --agent <token> --card ${safeInline(card.cardId)} --to ${safeInline(inReplyTo)} --text "<what changed>"\`.`,
+      ExitCode.USAGE_ERROR
+    );
+  }
+  const prior = latest ? existingReplies(latest) : [];
+  const priorKeys = new Set(prior.map(replyIdentityKey));
+  const current = existingReplies(card);
+  const merged = mergePriorReplies(prior, current);
+  if (replyText !== void 0) {
+    const trimmed = validateReplyText(replyText);
+    const at = Number.isFinite(Date.parse(card.createdAt)) ? card.createdAt : (now ?? (() => /* @__PURE__ */ new Date()))().toISOString();
+    const replyEntry = feedCardReplySchema.parse({
+      id: `reply-${inReplyTo}-r${card.revision}`,
+      text: trimmed,
+      at,
+      replyTo: inReplyTo,
+      revisedCard: true,
+      revision: card.revision
+    });
+    const key = replyIdentityKey(replyEntry);
+    const nextReplies = merged.some((item) => replyIdentityKey(item) === key) ? merged : [...merged, replyEntry];
+    return {
+      card: { ...card, payload: { ...card.payload ?? {}, replies: nextReplies } },
+      response
+    };
+  }
+  const isSameIssuance = latest !== void 0 && latest.revision === card.revision && latest.issuanceId === card.issuanceId;
+  if (isSameIssuance) {
+    let currentMatchIndex = -1;
+    for (let i = 0; i < current.length; i += 1) {
+      const item = current[i];
+      if (item && typeof item === "object" && !Array.isArray(item) && item.replyTo === inReplyTo) {
+        currentMatchIndex = i;
+      }
+    }
+    if (currentMatchIndex !== -1) {
+      const rawEntry2 = current[currentMatchIndex];
+      const parsed2 = feedCardReplySchema.safeParse(rawEntry2);
+      if (!parsed2.success) {
+        throw new CLIError("INVALID_CARD", `The reply in payload.replies is invalid: ${parsed2.error.issues[0]?.message ?? "invalid reply"}`, ExitCode.USAGE_ERROR);
+      }
+      validateReplyText(parsed2.data.text);
+      const normalized = feedCardReplySchema.parse({
+        ...parsed2.data,
+        id: parsed2.data.id ?? `reply-${inReplyTo}-r${card.revision}`,
+        revisedCard: true,
+        revision: parsed2.data.revision ?? card.revision
+      });
+      const currentCopy2 = [...current];
+      currentCopy2[currentMatchIndex] = normalized;
+      const priorCopy = [...prior];
+      const normalizedKey = replyIdentityKey(normalized);
+      const priorMatchIndex = priorCopy.findIndex((item) => replyIdentityKey(item) === normalizedKey);
+      if (priorMatchIndex !== -1 && canonicalJson(priorCopy[priorMatchIndex]) !== canonicalJson(normalized)) {
+        priorCopy[priorMatchIndex] = normalized;
+      }
+      return {
+        card: { ...card, payload: { ...card.payload ?? {}, replies: mergePriorReplies(priorCopy, currentCopy2) } },
+        response
+      };
+    }
+    const alreadyRecordedInPrior = prior.some((item) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+      const rec = item;
+      return rec.replyTo === inReplyTo && rec.revisedCard === true && (rec.revision === void 0 || rec.revision === card.revision);
+    });
+    if (alreadyRecordedInPrior) {
+      return {
+        card: { ...card, payload: { ...card.payload ?? {}, replies: merged } },
+        response
+      };
+    }
+    throw new CLIError(
+      "INVALID_INPUT",
+      "--in-reply-to requires --reply <text>, --reply-file <path>, or a new payload.replies entry referencing that responseId.",
+      ExitCode.USAGE_ERROR
+    );
+  }
+  let matchedNewIndex = -1;
+  for (let i = 0; i < current.length; i += 1) {
+    const item = current[i];
+    if (priorKeys.has(replyIdentityKey(item))) continue;
+    if (item && typeof item === "object" && !Array.isArray(item) && item.replyTo === inReplyTo) {
+      matchedNewIndex = i;
+    }
+  }
+  if (matchedNewIndex === -1) {
+    throw new CLIError(
+      "INVALID_INPUT",
+      "--in-reply-to requires --reply <text>, --reply-file <path>, or a new payload.replies entry referencing that responseId.",
+      ExitCode.USAGE_ERROR
+    );
+  }
+  const rawEntry = current[matchedNewIndex];
+  const parsed = feedCardReplySchema.safeParse(rawEntry);
+  if (!parsed.success) {
+    throw new CLIError("INVALID_CARD", `The reply in payload.replies is invalid: ${parsed.error.issues[0]?.message ?? "invalid reply"}`, ExitCode.USAGE_ERROR);
+  }
+  validateReplyText(parsed.data.text);
+  const currentCopy = [...current];
+  currentCopy[matchedNewIndex] = feedCardReplySchema.parse({
+    ...parsed.data,
+    id: parsed.data.id ?? `reply-${inReplyTo}-r${card.revision}`,
+    revisedCard: true,
+    revision: parsed.data.revision ?? card.revision
+  });
+  return {
+    card: { ...card, payload: { ...card.payload ?? {}, replies: mergePriorReplies(prior, currentCopy) } },
+    response
+  };
+}
+async function findUnrepliedCommentHint(responses, card) {
+  if (card.revision <= 1) return void 0;
+  if (card.payload?.sitrep !== void 0 || card.payload?.sitrepThread !== void 0) return void 0;
+  try {
+    const repliedIds = /* @__PURE__ */ new Set();
+    for (const item of existingReplies(card)) {
+      if (item && typeof item === "object" && !Array.isArray(item)) {
+        const replyTo = item.replyTo;
+        if (typeof replyTo === "string" && replyTo.trim()) repliedIds.add(replyTo.trim());
+      }
+    }
+    let afterSequence = 0;
+    let latestUnreplied;
+    for (; ; ) {
+      const page = await listFeedResponses(responses, { afterSequence, limit: 1e3 });
+      if (!page.ok) return void 0;
+      for (const item of page.data) {
+        if (item.cardId === card.cardId && item.kind === "message" && item.revision < card.revision && !isReservedOwnerAction(item) && !repliedIds.has(item.responseId)) {
+          latestUnreplied = item;
+        }
+      }
+      if (page.data.length < 1e3) break;
+      afterSequence = page.data[page.data.length - 1].sequence;
+    }
+    if (!latestUnreplied) return void 0;
+    return `Note: card ${safeInline(card.cardId)} has an unreplied owner comment (${safeInline(latestUnreplied.responseId)}). Pass --in-reply-to ${safeInline(latestUnreplied.responseId)} --reply "<what changed>" (or use payload.replies with replyTo and revisedCard: true) so the owner sees what you updated.`;
+  } catch {
+    return void 0;
+  }
 }
 
 // src/commands/feed.ts
@@ -1181,19 +1802,60 @@ async function runFeedDisconnect(options, command) {
     return handleError(error);
   }
 }
+async function readOptionalReplyText(inlineText, filePath, names) {
+  if (inlineText !== void 0 && filePath !== void 0) {
+    throw new CLIError("INVALID_INPUT", `Pass either ${names.inline} or ${names.file}, not both.`, ExitCode.USAGE_ERROR);
+  }
+  if (inlineText !== void 0) return inlineText;
+  if (filePath !== void 0) return readFile2(filePath, "utf8");
+  if (names.required) {
+    throw new CLIError("INVALID_INPUT", `Pass ${names.inline} <text> or ${names.file} <path>.`, ExitCode.USAGE_ERROR);
+  }
+  return void 0;
+}
 async function runFeedPublish(options, command) {
   try {
-    const { card, warnings } = prepareFeedCard(await readFile2(options.file, "utf8"));
+    const replyText = await readOptionalReplyText(options.reply, options.replyFile, {
+      inline: "--reply",
+      file: "--reply-file",
+      required: false
+    });
+    if (replyText !== void 0 && options.inReplyTo === void 0) {
+      throw new CLIError("INVALID_INPUT", "--reply and --reply-file require --in-reply-to <responseId>.", ExitCode.USAGE_ERROR);
+    }
+    const preparedInput = prepareFeedCard(await readFile2(options.file, "utf8"));
+    let card = preparedInput.card;
+    const warnings = preparedInput.warnings;
     if (options.supersedes === card.cardId) {
       throw new CLIError("INVALID_INPUT", "--supersedes names this card's own ID: publish a higher revision of it instead.", ExitCode.USAGE_ERROR);
     }
     const { output: output2, responses, profile } = await context(command);
+    let inReplyToResponse;
+    if (options.inReplyTo !== void 0) {
+      const preparedRevision = await prepareRevisionInReplyTo({
+        output: output2,
+        responses,
+        card,
+        inReplyTo: options.inReplyTo,
+        ...replyText === void 0 ? {} : { replyText }
+      });
+      card = preparedRevision.card;
+      inReplyToResponse = preparedRevision.response;
+    }
     if (options.supersedes !== void 0 && !await latestPublishedCard(output2, options.supersedes)) {
       throw new CLIError("NOT_FOUND", `--supersedes: no published card has the ID ${JSON.stringify(options.supersedes)}. Nothing was published.`, ExitCode.NOT_FOUND);
     }
-    const published = value3(await publishFeedCard2(output2, card));
+    const published = value3(await publishFeedCard3(output2, card));
     for (const { message } of warnings) process.stderr.write(`${message}
 `);
+    let acknowledged;
+    if (inReplyToResponse !== void 0) {
+      acknowledged = await acknowledgeFeedResponse(output2, inReplyToResponse);
+    } else {
+      const hint = await findUnrepliedCommentHint(responses, published);
+      if (hint) process.stderr.write(`${hint}
+`);
+    }
     let superseded;
     if (options.supersedes !== void 0) {
       try {
@@ -1209,10 +1871,33 @@ async function runFeedPublish(options, command) {
 `);
     outputJson({
       ...published,
+      ...inReplyToResponse === void 0 ? {} : { replyTo: inReplyToResponse.responseId, acknowledged },
       ...cardMd === void 0 ? {} : { cardMd },
       ...warnings.length === 0 ? {} : { warnings },
       ...superseded === void 0 ? {} : { superseded }
     });
+  } catch (error) {
+    return handleError(error);
+  }
+}
+async function runFeedReply(options, command) {
+  try {
+    const text2 = await readOptionalReplyText(options.text, options.textFile, {
+      inline: "--text",
+      file: "--text-file",
+      required: true
+    });
+    const { output: output2, responses } = await context(command);
+    outputJson(await replyToFeedComment({
+      output: output2,
+      responses,
+      agent: options.agent,
+      cardId: options.card,
+      responseId: options.to,
+      text: text2,
+      ...options.from === void 0 ? {} : { from: options.from },
+      noAck: options.ack === false
+    }));
   } catch (error) {
     return handleError(error);
   }
@@ -1274,7 +1959,7 @@ async function runFeedHandling(options, command) {
   try {
     const { output: output2 } = await context(command);
     const handling = feedHandlingSchema.parse(JSON.parse(await readFile2(options.file, "utf8")));
-    outputJson(value3(await recordFeedHandling(output2, handling)));
+    outputJson(value3(await recordFeedHandling2(output2, handling)));
   } catch (error) {
     return handleError(error);
   }
@@ -1290,7 +1975,7 @@ async function runFeedShow(reference, command) {
   try {
     const { output: output2, responses } = await context(command);
     const identity2 = value3(await resolveFeedCard(output2, reference));
-    outputJson(value3(await getFeedCardState(output2, responses, identity2)));
+    outputJson(value3(await getFeedCardState(output2, responses, identity2, { carryReplyOnlyAnswer: true })));
   } catch (error) {
     return handleError(error);
   }
@@ -1298,7 +1983,7 @@ async function runFeedShow(reference, command) {
 async function runFeedResponses(options, command) {
   try {
     const { responses } = await context(command);
-    outputJson(value3(await listFeedResponses(responses, { afterSequence: Number(options.after), limit: Number(options.limit) })));
+    outputJson(value3(await listFeedResponses2(responses, { afterSequence: Number(options.after), limit: Number(options.limit) })));
   } catch (error) {
     return handleError(error);
   }
@@ -1485,10 +2170,11 @@ export {
   runFeedMessage,
   runFeedPayload,
   runFeedPublish,
+  runFeedReply,
   runFeedRespond,
   runFeedResponses,
   runFeedShow,
   runFeedWatch,
   runFeedWithdraw
 };
-//# sourceMappingURL=feed-N6NJHH23.js.map
+//# sourceMappingURL=feed-GRRO4BWB.js.map
