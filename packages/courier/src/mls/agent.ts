@@ -40,7 +40,7 @@ import { StoredCredentialSource } from '../credential-source.js';
 import { CourierError } from '../errors.js';
 import type { KV } from '../inbox.js';
 import { setProgramName } from '../program.js';
-import { runWatch, WATCH_HELP, type WatchHost } from './watch.js';
+import { runWatch, watchFlagTakesValue, WATCH_HELP, type WatchHost } from './watch.js';
 import { backupPrefix, BackupError, kvBackupStore } from './backup.js';
 import {
   backupFailure, backupProfile, profileBackupKey, profileState, readRecord, restoreProfile, syncProfile, WATCH_BACKUP_MS, type ProfileBackup,
@@ -1605,6 +1605,19 @@ async function runCredential(subArgv: string[], prog: string, deps: AgentDeps): 
   return 0;
 }
 
+/** Index of the command word: the first argument that is neither a flag nor the value of one (argv.length if none). */
+function commandIndex(argv: string[]): number {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--') return i + 1;
+    if (!arg.startsWith('-')) return i;
+    if (!arg.startsWith('--') || arg.includes('=')) continue;
+    const name = arg.slice(2);
+    if ((OPTIONS as Record<string, { type: string }>)[name]?.type === 'string' || watchFlagTakesValue(name)) i++;
+  }
+  return argv.length;
+}
+
 export async function main(argv: string[], options: { prog?: string; deps?: Partial<AgentDeps> } = {}): Promise<number> {
   const prog = options.prog ?? 'courier';
   setProgramName(prog);
@@ -1613,7 +1626,9 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
     if (argv[0] === 'credential') {
       return await runCredential(argv.slice(1), prog, deps);
     }
-    if (argv[0] === 'watch') return await runWatch(argv.slice(1), deps, prog, watchHost);
+    // watch has its own strict parser, so its flags work before and after the word `watch`.
+    const at = commandIndex(argv);
+    if (argv[at] === 'watch') return await runWatch([...argv.slice(0, at), ...argv.slice(at + 1)], deps, prog, watchHost);
     let parsed;
     try { parsed = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true, strict: true }); } catch (error) {
       throw new AgentError('usage', (error as Error).message);
@@ -1795,7 +1810,6 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
       }
       case 'backup': return await backupCmd(name, rest, flags, deps, prog);
       case 'restore': expect(0); return await restoreCmd(name, flags, deps, prog);
-      case 'watch': return await runWatch(argv.filter((_, i) => i !== argv.indexOf('watch')), deps, prog, watchHost);
       default: throw new AgentError('usage', `Unknown command ${command}. See \`${prog} --help\`.`);
     }
   } catch (error) {

@@ -229,6 +229,29 @@ test('watch --webhook-secret-file must be private to its owner', async (t) => {
   assert.equal(r.code, 0, r.err.join('\n'));
 });
 
+test('watch flags work before the word watch too', async (t) => {
+  const h = harness(); t.after(h.cleanup);
+  await h.connected();
+  let r = await h.run(['--all', 'watch', '--once']);
+  assert.equal(r.code, 0, r.err.join('\n'));
+  assert.equal(r.events[0].react, 'all');
+  r = await h.run(['--profile', 'default', '--interval', '7', '--all', '--once', 'watch']);
+  assert.equal(r.code, 0, r.err.join('\n'));
+  assert.equal(r.events[0].react, 'all');
+  r = await h.run(['--webhook', 'http://hooks.test/x', 'watch', '--once']);
+  assert.equal(r.code, 2); assert.match(r.err[0], /must use https:\/\//);
+  r = await h.run(['--bogus', 'watch']);
+  assert.equal(r.code, 2); assert.match(r.err[0], /Unknown option '--bogus'/);
+  r = await h.run(['--help', 'watch']);
+  assert.equal(r.code, 0); assert.match(r.out.join('\n'), /Flags may come\s+before or after the word watch/);
+
+  // The top-level `courier` / `tc courier` parser (and the guard, which uses it) finds the same command word.
+  const { parseArgs } = await import(join(here, '..', 'dist', 'args.js'));
+  for (const argv of [['--all', 'watch'], ['--once', '--all', 'watch'], ['--webhook', 'https://hooks.test/c', '--all', 'watch']]) {
+    assert.equal(parseArgs(argv).positional[0], 'watch', argv.join(' '));
+  }
+});
+
 // ---------- --all vs mentions ----------
 
 test('watch wakes on mentions by default and on every new post with --all', async (t) => {

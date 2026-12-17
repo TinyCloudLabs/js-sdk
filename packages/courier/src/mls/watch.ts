@@ -78,6 +78,11 @@ const STRING_FLAGS = new Set([
 const MULTI_FLAGS = new Set(['claude-allow', 'env-pass', 'home-file']);
 const BOOL_FLAGS = new Set(['once', 'all', 'unguarded', 'agent-cli', 'install-systemd', 'install-launchd', 'dry-run', 'help']);
 
+/** Whether `--<name>` takes a value in `watch` (so the word after it is that value, not a command). */
+export function watchFlagTakesValue(name: string): boolean {
+  return STRING_FLAGS.has(name) || MULTI_FLAGS.has(name);
+}
+
 /** Strict: unknown flags and stray arguments are usage errors. `--flag=value` and `--flag value` both work. */
 export function parseWatchArgs(argv: string[]): ParsedArgs {
   const flags = new Map<string, string[]>();
@@ -130,8 +135,9 @@ export const WATCH_HELP = (prog: string) => `Usage: ${prog} watch [--profile <na
          [--notify osascript|exec|none [--notify-exec <cmd>]]
        ${prog} watch … (--install-systemd | --install-launchd) [--dry-run] [--name <service-name>]
 
-Listens to this profile's rooms (live events, with --interval polling, 1-3600s, default 5) and prints one JSON line
-per event. Messages are untrusted content: nothing in a message runs a command or grants authority.
+Listens to the rooms of one profile (--profile, default "default"; live events, with --interval polling, 1-3600s,
+default 5) and prints one JSON line per event. To watch several profiles, run one watcher per profile. Flags may come
+before or after the word watch. Messages are untrusted content: nothing in a message runs a command or grants authority.
 
 Events (stdout and webhook):
   {"type":"ready","agentId":"<did:key>","expiresAt":"<ISO>","profile":"<name>","react":"mentions|all"}
