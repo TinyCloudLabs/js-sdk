@@ -99,12 +99,27 @@ export function agentPermissions(agentId: string): Permission[] {
   return [
     { service: 'tinycloud.kv', space: AGENTS_SPACE, path: `${base}/in/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list'] },
     { service: 'tinycloud.kv', space: AGENTS_SPACE, path: `${base}/out/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list', 'tinycloud.kv/put'] },
+    { service: 'tinycloud.kv', space: AGENTS_SPACE, path: `${base}/backup/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list', 'tinycloud.kv/put'] },
     { service: 'tinycloud.kv', space: AGENTS_SPACE, path: `${ROOT}me/orders/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list'] },
     { service: 'tinycloud.kv', space: AGENTS_SPACE, path: `${ROOT}me/requests/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list', 'tinycloud.kv/put'] },
     { service: 'tinycloud.kv', space: AGENTS_SPACE, path: `${ROOT}me/approvals/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list'] },
     { service: 'tinycloud.kv', space: AGENTS_SPACE, path: `${ROOT}me/consumed/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/put'] },
     { service: 'tinycloud.kv', space: AGENTS_SPACE, path: AUTH, actions: ['tinycloud.kv/get'] },
     { service: 'tinycloud.hooks', space: AGENTS_SPACE, path: `kv/${base}/in`, actions: ['tinycloud.hooks/subscribe'] },
+  ];
+}
+
+/** Where a device agent keeps its own encrypted backup: beside its mailbox, under its granted device path. */
+export function agentBackupPrefix(agentId: string): string {
+  if (!DEVICE.test(agentId)) throw new AgentError('bad-identity', 'The agent device identity is not an Ed25519 did:key.');
+  return `${ROOT}devices/${agentId}/backup/`;
+}
+
+/** A member's backup grant: read and write only their own backup prefix (named by their backup id) in their own agents space. */
+export function backupPermissions(backupId: string): Permission[] {
+  if (!/^[0-9a-f]{32}$/.test(backupId)) throw new AgentError('bad-identity', 'The backup id is invalid.');
+  return [
+    { service: 'tinycloud.kv', space: AGENTS_SPACE, path: `${ROOT}backups/${backupId}/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list', 'tinycloud.kv/put'] },
   ];
 }
 
@@ -134,7 +149,8 @@ export function checkOrigin(value: string, label: string): string {
   return url.origin;
 }
 
-export const GRANT_REASON = 'Let this Courier agent read its inbox, post to its outbox, read your private orders and approvals, file approval requests, and read your owner record in your agents space.';
+export const GRANT_REASON = 'Let this Courier agent read its inbox, post to its outbox, keep its encrypted backup, read your private orders and approvals, file approval requests, and read your owner record in your agents space.';
+export const BACKUP_GRANT_REASON = 'Let Courier keep an encrypted backup of your rooms and messages in your agents space, so you can restore them on another device.';
 export const OWNER_GRANT_REASON = 'Let this Courier owner CLI manage your encrypted channels, approve agents, issue channel invitations, and read your private orders and approvals in your agents space.';
 
 function buildApprovalUrl(options: {
@@ -173,6 +189,18 @@ export function ownerApprovalUrl(options: { openkeyHost: string; host: string; k
     expiry: options.expiry,
     reason: OWNER_GRANT_REASON,
     permissions: ownerPermissions(),
+  });
+}
+
+/** The OpenKey delegate URL a member opens to let Courier keep their encrypted backup in their own agents space. */
+export function backupApprovalUrl(options: { openkeyHost: string; host: string; key: SessionKey; backupId: string; expiry: string }): string {
+  return buildApprovalUrl({
+    openkeyHost: options.openkeyHost,
+    host: options.host,
+    key: options.key,
+    expiry: options.expiry,
+    reason: BACKUP_GRANT_REASON,
+    permissions: backupPermissions(options.backupId),
   });
 }
 
@@ -370,5 +398,20 @@ export async function openOwnerSession(grant: GrantPayload, key: SessionKey, hos
     ownerPermissions(),
     'Approve the Courier owner capabilities in your agents space.',
     'run `connect --owner` to request a new owner approval.',
+  );
+}
+
+/** Restore and verify a member's backup grant: exactly their own backup prefix in their own agents space. */
+export async function openBackupSession(grant: GrantPayload, key: SessionKey, backupId: string, host: string, factory: NodeFactory, now: number): Promise<{ node: NodeLike; installed: InstalledGrant }> {
+  return verifyAndOpenSession(
+    grant,
+    key,
+    '',
+    host,
+    factory,
+    now,
+    backupPermissions(backupId),
+    'Approve exactly the Courier backup path in your agents space.',
+    'run `backup` to request a new approval.',
   );
 }
