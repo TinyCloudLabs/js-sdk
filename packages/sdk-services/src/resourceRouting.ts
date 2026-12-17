@@ -40,6 +40,13 @@ export interface ResourceRoutingConfig {
    * verification cache must drop it so the next use verifies again. Never called for caller cancellation.
    */
   retireDestination?(target: ResourceDestination): void;
+  /**
+   * Preferred trying order for the registered destinations of a non-SQL request. The result may only reorder:
+   * destinations it adds are ignored and destinations it omits are tried last.
+   */
+  orderDestinations?(targets: readonly ResourceDestination[]): readonly ResourceDestination[];
+  /** Observes whether a tried destination responded (`false`: it did not respond). */
+  observeDestination?(target: ResourceDestination, responded: boolean): void;
 }
 
 /** An identity-checked destination bound to one live resource-routing decision. */
@@ -306,10 +313,23 @@ function invocationResources(authorization: string): {
 /** Share target selection and read/write outcomes with resource-specific adapters. */
 export async function routeResourceRequest(
   resources: readonly { resource: string; access: ResourceAccess; service?: ResourceServiceKind }[],
-  routing: Pick<ResourceRoutingConfig, "resolveResource">,
+  routing: Pick<ResourceRoutingConfig, "resolveResource" | "orderDestinations" | "observeDestination">,
   send: (target: ResourceDestination) => Promise<FetchResponse>,
   options?: ResourceTransportOptions,
 ): Promise<FetchResponse> {
+  const observe = routing.observeDestination;
+  const trySend = observe
+    ? async (target: ResourceDestination) => {
+      try {
+        const response = await send(target);
+        observe(target, true);
+        return response;
+      } catch (error) {
+        if (error instanceof NodeNotRespondingError) observe(target, false);
+        throw error;
+      }
+    }
+    : send;
   if (resources.length === 0) throw new ResourceNotRoutedError("empty request");
   const routes = await Promise.all(resources.map(({ resource, access }) => routing.resolveResource(resource, access, options?.dataRead, options?.endToEnd)));
   if (routes.some((route) => route.length === 0)) throw new ResourceNotRoutedError(resources[routes.findIndex((route) => route.length === 0)].resource);
@@ -338,12 +358,18 @@ export async function routeResourceRequest(
   targets = targets.filter((target, index) => targets.findIndex((other) => other.url === target.url) === index);
   if (options?.nodeDid) targets = targets.filter((target) => target.nodeDid === options.nodeDid || target.nodeDid === undefined);
   if (targets.length === 0 || (options?.nodeLocal && targets.length !== 1)) throw new ResourceNotRoutedError(resources.map(({ resource }) => resource).join(", "));
+  // SQL keeps the record order: its first listed host is the one database.
+  if (routing.orderDestinations && writeKind !== "sql" && !resources.some(({ service }) => service === "sql")) {
+    const listed = targets;
+    const ordered = [...new Set(routing.orderDestinations(listed))].filter((target) => listed.includes(target));
+    targets = [...ordered, ...listed.filter((target) => !ordered.includes(target))];
+  }
   if (!write) {
     let response: FetchResponse | undefined;
     let failure: unknown;
     for (const target of targets) {
       try {
-        response = await send(target);
+        response = await trySend(target);
         if (response.ok || response.status !== 404) return response;
       } catch (error) {
         if (!(error instanceof NodeNotRespondingError)) throw error;
@@ -372,7 +398,7 @@ export async function routeResourceRequest(
       continue;
     }
     try {
-      const result = await send(target);
+      const result = await trySend(target);
       const postInfo = resolveTargetInfo(target) ?? preInfo;
       if (postInfo && hasKvHostReplicationFeature(postInfo)) replicationActive = true;
       if (result.ok) {
@@ -423,6 +449,10 @@ export async function routeResourceRequest(
       if (failed.every((entry) => entry.cause instanceof NodeNotRespondingError)) {
         throw new NodeNotRespondingError(targets.map(({ url }) => url), failed[0]?.cause);
       }
+    }
+    // Nothing was written anywhere because no host responded: that is not a partial write.
+    if (succeeded.length === 0 && failed.every((entry) => entry.cause instanceof NodeNotRespondingError)) {
+      throw new NodeNotRespondingError(targets.map(({ url }) => url), failed[0]?.cause);
     }
     if (succeeded.length > 0 || targets.length > 1) throw new PartialNodeWriteError(succeeded, failed);
     if (failureResponse) return failureResponse;

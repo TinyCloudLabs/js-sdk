@@ -10,6 +10,9 @@ import {
   isVaultResourceUri,
   verifyResourceDestination,
   createNodeIdentityCache,
+  createHostHealthMemory,
+  firstVerifiedDestination,
+  orderResourceDestinations,
   failureRetiresNodeIdentity,
   NodeNotRespondingError,
   NodeIdentityMismatchError,
@@ -1542,6 +1545,15 @@ export class TinyCloudNode {
   private readonly registryRefreshOwners = new Set<string>();
   private signer: ISigner | null = null;
   private auth: NodeUserAuthorization | null = null;
+  /** Hosts that recently did not respond; they are tried after the others for a short while. */
+  private readonly hostHealth = createHostHealthMemory();
+  /** Try hosts in the order sign-in measured (fastest verified first), recently unresponsive hosts last. */
+  private readonly orderDestinations = (targets: readonly ResourceDestination[]): ResourceDestination[] =>
+    orderResourceDestinations(targets, this.auth?.hosts ?? [], this.hostHealth);
+  private readonly observeDestination = (target: ResourceDestination, responded: boolean): void => {
+    if (responded) this.hostHealth.markReachable(target.url);
+    else this.hostHealth.markUnreachable(target.url);
+  };
   private readonly consumedOpenKeyPendings = new WeakSet<PreparedOpenKeyAuthorization>();
   private tc: TinyCloud | null = null;
   private _address?: string;
@@ -2572,6 +2584,8 @@ export class TinyCloudNode {
           nodeIdentities.evict(target);
           this.auth?.evictVerifiedLanShortcut?.(target.url);
         },
+        orderDestinations: this.orderDestinations,
+        observeDestination: this.observeDestination,
       },
     );
   }
@@ -2645,10 +2659,14 @@ export class TinyCloudNode {
   ): Promise<ResourceDestination> {
     const graph = this._serviceGraph;
     graph.assertActive();
-    const target = (await this.routingDestinations(resource, access))[0];
+    const targets = await this.routingDestinations(resource, access);
     graph.assertActive();
-    if (!target) throw new ResourceNotRoutedError(resource);
-    await verifyResourceDestination(target, this.fetchForGraph(graph));
+    if (targets.length === 0) throw new ResourceNotRoutedError(resource);
+    const graphFetch = this.fetchForGraph(graph);
+    const { target } = await firstVerifiedDestination(this.orderDestinations(targets), (candidate) => {
+      graph.assertActive();
+      return verifyResourceDestination(candidate, graphFetch);
+    }, this.hostHealth);
     graph.assertActive();
     return target;
   }
@@ -2740,6 +2758,8 @@ export class TinyCloudNode {
           graph.assertActive();
           return targets;
         },
+        orderDestinations: this.orderDestinations,
+        observeDestination: this.observeDestination,
       }, async (target) => {
         graph.assertActive();
         // An expected DID from routing or from an existing node-bound authority is reusable; one read from the host
@@ -6980,9 +7000,9 @@ export class TinyCloudNode {
   }
 
   private async encryptionDestination(networkId: string): Promise<ResourceDestination & { nodeDid: string }> {
-    const destination = (await this.routingDestinations(networkId, "encryption"))[0];
-    if (!destination) throw new Error("No encryption destination is registered");
-    await verifyResourceDestination(destination, globalThis.fetch.bind(globalThis));
+    const destinations = await this.routingDestinations(networkId, "encryption");
+    if (destinations.length === 0) throw new Error("No encryption destination is registered");
+    const { target: destination } = await firstVerifiedDestination(this.orderDestinations(destinations), undefined, this.hostHealth);
     return { ...destination, nodeDid: destination.nodeDid ?? await this.fetchNodeId(destination.url) };
   }
 
