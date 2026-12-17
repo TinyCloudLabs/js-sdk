@@ -26,8 +26,10 @@ export interface ReplicaBackendEntry {
 }
 
 /**
- * Bound handle to one opened account database. Native bridges implement batched
- * `getMany`, prefix `list`, and single-transaction atomic `write(ops)`.
+ * Bound handle to one opened, encrypted-at-rest account database. Native bridges
+ * implement batched `getMany`, byte-exact UTF-8 prefix `list` with embedded NUL
+ * support, and single-transaction atomic `write(ops)` with `PRAGMA secure_delete = ON`
+ * (or the platform equivalent).
  */
 export interface ReplicaStorageBackendHandle {
   readonly account: string;
@@ -35,18 +37,40 @@ export interface ReplicaStorageBackendHandle {
   readonly created: boolean;
   get(store: string, key: string): Promise<Uint8Array | null>;
   getMany(store: string, keys: string[]): Promise<(Uint8Array | null)[]>;
+  /**
+   * List entries in `store` sorted in canonical UTF-8 byte order.
+   *
+   * Keys and `options.prefix` support arbitrary UTF-8 strings including embedded NUL
+   * (`\u0000`) characters. Prefix matching is byte-exact over UTF-8 encoded key bytes
+   * (never SQL `LIKE` wildcard matching or C-string NUL truncation), and `options.limit`
+   * applies after UTF-8 byte ordering.
+   */
   list(store: string, options?: { prefix?: string; limit?: number }): Promise<ReplicaBackendEntry[]>;
+  /**
+   * Apply `ops` in one atomic transaction. Deletions and store clears execute with
+   * `PRAGMA secure_delete = ON` (or the platform equivalent) so freed pages are
+   * overwritten immediately on commit.
+   */
   write(ops: ReplicaBackendWriteOp[]): Promise<void>;
   estimate(): Promise<ReplicaBackendEstimate>;
   close(): Promise<void>;
 }
 
 /**
- * Platform backend seam matching the Capacitor iOS/Android SQLCipher plugin and
- * desktop Tauri SQLCipher commands.
+ * Encrypted-at-rest platform backend seam matching the Capacitor iOS/Android
+ * SQLCipher plugin and desktop Tauri SQLCipher commands.
+ *
+ * Implementations enforce:
+ * - Per-account full-database encryption at rest with a hardware-backed 256-bit key
+ *   (such as SQLCipher backed by Keychain/Keystore), authenticated page/row
+ *   integrity, backup exclusion, and `PRAGMA secure_delete = ON` (or the platform
+ *   equivalent) so row deletions overwrite freed pages immediately on commit.
+ * - One opened account at a time; opening a new account closes any prior handle.
+ * - `wipe(account)` and `wipeAll()` permanently remove account database files
+ *   together with their per-account encryption keys.
  */
 export interface ReplicaStorageBackend {
-  readonly kind: string;
+  readonly kind: "native-sqlite";
   open(binding: { account: string; maxBytes?: number }): Promise<ReplicaStorageBackendHandle>;
   wipe(account: string): Promise<void>;
   wipeAll(): Promise<void>;
@@ -84,34 +108,65 @@ export function mapBackendError(error: unknown, action: string): Error {
     return error as unknown as Error;
   }
   const code = backendErrorCodeOf(error);
-  const message = error instanceof Error ? error.message : String(error);
   switch (code) {
     case "STORAGE_BUDGET":
-      return new ReplicaError(ReplicaErrorCode.STORAGE_BUDGET, `${action}: ${message}`, { backendCode: code }, { cause: error });
+      return new ReplicaError(
+        ReplicaErrorCode.STORAGE_BUDGET,
+        `${action}: native replica storage budget exceeded.`,
+        { backendCode: code },
+        { cause: error },
+      );
     case "STORAGE_FULL":
-      return new ReplicaError(ReplicaErrorCode.STORAGE_FULL, `${action}: ${message}`, { backendCode: code }, { cause: error });
+      return new ReplicaError(
+        ReplicaErrorCode.STORAGE_FULL,
+        `${action}: native replica storage is full.`,
+        { backendCode: code },
+        { cause: error },
+      );
     case "INVALID_ARGUMENT":
-      return new ReplicaError(ReplicaErrorCode.INVALID_ARGUMENT, `${action}: ${message}`, { backendCode: code }, { cause: error });
+      return new ReplicaError(
+        ReplicaErrorCode.INVALID_ARGUMENT,
+        `${action}: invalid native replica storage argument.`,
+        { backendCode: code },
+        { cause: error },
+      );
     case "ACCOUNT_MISMATCH":
-      return gatedError("principal_mismatch", `${action}: ${message}`);
+      return gatedError("principal_mismatch", `${action}: native replica storage account mismatch.`);
     case "CORRUPT":
       return new ReplicaError(
         ReplicaErrorCode.STORAGE_ERROR,
-        `${action}: native replica storage is corrupt (${message}).`,
+        `${action}: native replica storage is corrupt.`,
         { backendCode: code, corrupt: true },
         { cause: error },
       );
     case "NOT_OPEN":
+      return new ReplicaError(
+        ReplicaErrorCode.STORAGE_ERROR,
+        `${action}: native replica storage handle is not open.`,
+        { backendCode: code, transient: true },
+        { cause: error },
+      );
     case "IO":
       return new ReplicaError(
         ReplicaErrorCode.STORAGE_ERROR,
-        `${action}: native replica storage is temporarily unavailable (${message}).`,
+        `${action}: native replica storage is temporarily unavailable.`,
         { backendCode: code, transient: true },
         { cause: error },
       );
     default:
-      return new ReplicaError(ReplicaErrorCode.STORAGE_ERROR, `${action}: ${message}`, undefined, { cause: error });
+      return new ReplicaError(
+        ReplicaErrorCode.STORAGE_ERROR,
+        `${action}: native replica storage failed.`,
+        undefined,
+        { cause: error },
+      );
   }
+}
+
+function lockAbortError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error
+    ? signal.reason
+    : gatedError("gate_unavailable", "Operation aborted before lock acquisition.");
 }
 
 /** FIFO asynchronous mutex without ES2024 `Promise.withResolvers` or DOM locks. */
@@ -120,11 +175,7 @@ export class AsyncMutex {
 
   run<T>(fn: () => Promise<T> | T, signal?: AbortSignal): Promise<T> {
     if (signal?.aborted) {
-      return Promise.reject(
-        signal.reason instanceof Error
-          ? signal.reason
-          : new ReplicaError(ReplicaErrorCode.GATED, "Operation aborted before lock acquisition.", { gate: "gate_unavailable" }),
-      );
+      return Promise.reject(lockAbortError(signal));
     }
     const previous = this.#tail;
     let release!: () => void;
@@ -137,7 +188,7 @@ export class AsyncMutex {
     );
     return previous
       .then(() => {
-        signal?.throwIfAborted();
+        if (signal?.aborted) throw lockAbortError(signal);
         return fn();
       })
       .finally(release);
@@ -151,14 +202,20 @@ export class AsyncMutex {
  * wipes close prior handles cleanly.
  */
 export class NativeBackendSession {
-  readonly #backend: ReplicaStorageBackend;
+  readonly backend: ReplicaStorageBackend;
   readonly #mutex = new AsyncMutex();
   readonly #defaultMaxBytes: number | undefined;
   #handle: ReplicaStorageBackendHandle | null = null;
   #account: string | null = null;
 
   constructor(backend: ReplicaStorageBackend, options: { defaultMaxBytes?: number } = {}) {
-    this.#backend = backend;
+    if (backend.kind !== "native-sqlite") {
+      throw new ReplicaError(
+        ReplicaErrorCode.INVALID_ARGUMENT,
+        'Native replica storage requires an encrypted "native-sqlite" backend.',
+      );
+    }
+    this.backend = backend;
     this.#defaultMaxBytes = options.defaultMaxBytes;
   }
 
@@ -190,7 +247,7 @@ export class NativeBackendSession {
         const maxBytes = options.maxBytes ?? this.#defaultMaxBytes;
         let opened: ReplicaStorageBackendHandle;
         try {
-          opened = await this.#backend.open({
+          opened = await this.backend.open({
             account: normalized,
             ...(maxBytes === undefined ? {} : { maxBytes }),
           });
@@ -199,7 +256,7 @@ export class NativeBackendSession {
         }
         if (opened.account.toLowerCase() !== normalized) {
           await opened.close().catch(() => undefined);
-          throw gatedError("principal_mismatch", `${action}: opened account does not match ${normalized}.`);
+          throw gatedError("principal_mismatch", `${action}: opened account does not match the requested principal.`);
         }
         this.#handle = opened;
         this.#account = normalized;
@@ -223,7 +280,7 @@ export class NativeBackendSession {
         await this.#closeLocked();
       }
       try {
-        await this.#backend.wipe(normalized);
+        await this.backend.wipe(normalized);
       } catch (error) {
         throw mapBackendError(error, "Wiping account replica database");
       }
@@ -234,7 +291,7 @@ export class NativeBackendSession {
     return this.#mutex.run(async () => {
       await this.#closeLocked();
       try {
-        await this.#backend.wipeAll();
+        await this.backend.wipeAll();
       } catch (error) {
         throw mapBackendError(error, "Wiping all replica databases");
       }

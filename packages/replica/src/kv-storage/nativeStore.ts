@@ -43,6 +43,7 @@ import {
   checkedQuotaDelta,
   compareKeyBytes,
   emptyPendingWriteState,
+  hasUtf8Prefix,
   nativeGateHash,
   parsePendingWriteState,
 } from "./shared.js";
@@ -269,7 +270,7 @@ export class NativePendingWriteStore implements PendingWriteStore {
     if (guard === undefined) throw gatedError("gate_unavailable", "No lifecycle gate is wired into the pending-write store.");
     const stamp = this.#stamp;
     if (stamp === undefined) throw gatedError("not_established", "The pending-write store has no session stamp.");
-    const snapshot = await guard.snapshot(this.#account);
+    const snapshot = await guard.snapshot(this.#account, { stamp });
     if (snapshot === null) throw gatedError("not_established", "No replica gate exists on this origin yet.");
     const id = nativeGateHash(snapshot.hmacSecret, "identity", this.#identityKey);
     const principalHash = nativeGateHash(snapshot.hmacSecret, "principal", this.#account);
@@ -581,6 +582,7 @@ export class NativeReplicaStore implements ReplicaStore {
     change: (state: LiveState | undefined, snap: Snap, context: NativeGateContext) => T | Promise<T>,
     options: {
       initial?: boolean;
+      admitPositive?: boolean;
       apply?: (state: LiveState | undefined, result: T, snap: Snap) => LiveState | null | undefined;
       check?: (state: LiveState, result: T) => void;
       extraOps?: (
@@ -604,7 +606,7 @@ export class NativeReplicaStore implements ReplicaStore {
         partitionId: this.#pid,
         partitionDeltaBytes,
         deviceDeltaBytes,
-        admitPositive: true,
+        admitPositive: options.admitPositive ?? true,
       });
       await context.handle.write([
         { op: "put", store: KV_STORES.meta, key: this.#pid, value: encoded },
@@ -806,7 +808,7 @@ export class NativeReplicaStore implements ReplicaStore {
         current.leaseExpiresAt = null;
         return true;
       },
-      { apply: (state, released) => (released ? state : null) },
+      { apply: (state, released) => (released ? state : null), admitPositive: false },
     );
   }
 
@@ -846,9 +848,12 @@ export class NativeReplicaStore implements ReplicaStore {
   }
 
   async recordError(error: ReplicaLastError): Promise<void> {
-    await this.#commitMeta((state) => {
-      state!.lastError = error;
-    });
+    await this.#commitMeta(
+      (state) => {
+        state!.lastError = error;
+      },
+      { admitPositive: false },
+    );
   }
 
   async recordPendingGrantError(cid: string, error: ReplicaLastError): Promise<void> {
@@ -858,7 +863,7 @@ export class NativeReplicaStore implements ReplicaStore {
         state!.pendingGrantError = error;
         return true;
       },
-      { apply: (state, changed) => (changed ? state : null) },
+      { apply: (state, changed) => (changed ? state : null), admitPositive: false },
     );
   }
 
@@ -871,20 +876,23 @@ export class NativeReplicaStore implements ReplicaStore {
         state!.lastError = { at: new Date(this.#now()).toISOString(), code: ReplicaErrorCode.GRANT_REVOKED, message: detail };
         return true;
       },
-      { apply: (state, changed) => (changed ? state : null) },
+      { apply: (state, changed) => (changed ? state : null), admitPositive: false },
     );
   }
 
   async markRetentionRevoked(cid: string, detail: string): Promise<void> {
-    await this.#commitMeta((state) => {
-      const current = state!;
-      if (current.config.retentionGrantCid === cid) {
-        current.config = { ...current.config, retentionGrantCid: null, localReadPolicy: "whileGrantValid" };
-        if (current.authority !== null) current.authority = { ...current.authority, retainUntil: null };
-        current.retentionRevoked = detail;
-      }
-      current.lastError = { at: new Date(this.#now()).toISOString(), code: ReplicaErrorCode.RETENTION_GRANT_REFUSED, message: detail };
-    });
+    await this.#commitMeta(
+      (state) => {
+        const current = state!;
+        if (current.config.retentionGrantCid === cid) {
+          current.config = { ...current.config, retentionGrantCid: null, localReadPolicy: "whileGrantValid" };
+          if (current.authority !== null) current.authority = { ...current.authority, retainUntil: null };
+          current.retentionRevoked = detail;
+        }
+        current.lastError = { at: new Date(this.#now()).toISOString(), code: ReplicaErrorCode.RETENTION_GRANT_REFUSED, message: detail };
+      },
+      { admitPositive: false },
+    );
   }
 
   async hasContent(hashes: string[]): Promise<Set<string>> {
@@ -1101,7 +1109,7 @@ export class NativeReplicaStore implements ReplicaStore {
         partitionId: this.#pid,
         partitionDeltaBytes: deltaBytes,
         deviceDeltaBytes: 0,
-        admitPositive: true,
+        admitPositive: false,
       });
       ops.push({ op: "put", store: KV_STORES.meta, key: this.#pid, value: meta.encoded });
       await handle.write([...ops, ...quotaOps]);
@@ -1199,7 +1207,7 @@ export class NativeReplicaStore implements ReplicaStore {
         const entry = this.#decodeEntry(row.key, row.value);
         if (
           !entry.deleted &&
-          (options.prefix === undefined || entry.key.startsWith(options.prefix)) &&
+          (options.prefix === undefined || hasUtf8Prefix(entry.key, options.prefix)) &&
           (options.after === undefined || compareKeyBytes(entry.key, options.after) > 0)
         ) {
           entries.push(entry);

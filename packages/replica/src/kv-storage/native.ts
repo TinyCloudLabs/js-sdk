@@ -1,9 +1,10 @@
 /**
  * `@tinycloud/replica/kv-storage/native`: main-thread `ReplicaGatedStorage` over
- * a platform `ReplicaStorageBackend` (SQLCipher plugin on iOS/Android/macOS, or a
- * caller-supplied storage backend). Implements the full Phase 2 lifecycle gate,
- * batched `getMany`, prefix `list`, single-atomic `write(ops)` commits, durable
- * `pendingWrites`, quota ledger accounting, and redacted `inspectStatus`.
+ * an encrypted-at-rest platform `ReplicaStorageBackend` (SQLCipher plugin on
+ * iOS/Android/macOS). Implements the full Phase 2 lifecycle gate, batched
+ * `getMany`, byte-exact UTF-8 prefix `list`, single-atomic `write(ops)` commits
+ * with `secure_delete`, durable `pendingWrites`, quota ledger accounting, and
+ * redacted `inspectStatus`.
  */
 import type { InvokeAnyFunction, InvokeFunction } from "@tinycloud/sdk-services";
 import { ServiceContext } from "@tinycloud/sdk-services/context";
@@ -54,6 +55,7 @@ import {
 import { decodeJson } from "./codec.js";
 import { grantInfoOf } from "./grantInfo.js";
 import {
+  NATIVE_LIFECYCLE_BRAND,
   createNativeReplicaLifecycle,
   buildErasePartitionOps,
   readGatePointer,
@@ -80,11 +82,16 @@ import {
   browserMarkerStore,
   createEd25519ReplicaDevice,
   createMemoryMarkerStore,
+  denyFloor,
+  errorCodeOf,
   logoutMarkerSet,
   nativeGateHash,
   nativePrincipalDigest,
   purgePendingFor,
+  randomHex,
+  readTombstone,
   recoverLifecycleWithTimeout,
+  type DenyTombstone,
   type NativeLifecycleMarkerStore,
 } from "./shared.js";
 
@@ -134,7 +141,7 @@ export interface NativeReplicaWasmBindings {
 }
 
 export interface NativeReplicaStorageOptions {
-  /** Native persistence backend (`kind: "native-sqlite"` on Capacitor/Tauri shells). */
+  /** Encrypted-at-rest native persistence backend (`kind: "native-sqlite"`, with `secure_delete`). */
   backend: ReplicaStorageBackend;
   /** Optional shared session serializer; created from `backend` when omitted. */
   session?: NativeBackendSession;
@@ -150,7 +157,7 @@ export interface NativeReplicaStorageOptions {
   wasm?: NativeReplicaWasmBindings;
   /** Async loader for signing bindings, invoked lazily on first `sync()`. */
   loadWasm?: () => Promise<NativeReplicaWasmBindings>;
-  /** Optional callback invoked after committed consent expiry shreds gate keys. */
+  /** Optional callback invoked after committed consent expiry deletes gate key rows or wipes the account store. */
   onConsentExpired?: (stamp: ReplicaSessionStamp) => void;
   /** Millisecond clock shared with lifecycle and store; defaults to `Date.now`. */
   now?: () => number;
@@ -160,7 +167,7 @@ export interface NativeReplicaStorageOptions {
 
 export interface NativeReplicaStorage extends ReplicaGatedStorage {
   readonly kind: "indexeddb";
-  readonly backendKind: string;
+  readonly backendKind: ReplicaStorageBackend["kind"];
   readonly lifecycle: NativeReplicaLifecycle;
   close(): Promise<void>;
 }
@@ -171,6 +178,8 @@ function isNativeLifecycle(value: unknown): value is NativeReplicaLifecycle {
   return (
     value !== null &&
     typeof value === "object" &&
+    NATIVE_LIFECYCLE_BRAND in value &&
+    (value as Record<PropertyKey, unknown>)[NATIVE_LIFECYCLE_BRAND] === true &&
     "guard" in value &&
     "session" in value &&
     "markers" in value &&
@@ -240,6 +249,7 @@ class NativeReplicaHandle implements ReplicaGatedHandle {
     const result = await new Replica({ store: this.#store, now: this.#storage.now }).get(key);
     this.#assertLive();
     const meta = await this.#readMeta(result.meta);
+    this.#assertLive();
     switch (result.status) {
       case "present":
         return {
@@ -265,7 +275,9 @@ class NativeReplicaHandle implements ReplicaGatedHandle {
       ...(options.limit === undefined ? {} : { limit: options.limit }),
     });
     this.#assertLive();
-    return { keys: result.entries.map((entry) => entry.key), meta: await this.#readMeta(result.meta) };
+    const meta = await this.#readMeta(result.meta);
+    this.#assertLive();
+    return { keys: result.entries.map((entry) => entry.key), meta };
   }
 
   async grant(): Promise<ReplicaGrantInfo | null> {
@@ -414,7 +426,7 @@ class NativeReplicaHandle implements ReplicaGatedHandle {
 
 class NativeReplicaStorageImpl implements NativeReplicaStorage {
   readonly kind = "indexeddb" as const;
-  readonly backendKind: string;
+  readonly backendKind: ReplicaStorageBackend["kind"];
   readonly lifecycle: NativeReplicaLifecycle;
   readonly now: () => number;
   readonly #options: NativeReplicaStorageOptions;
@@ -433,7 +445,7 @@ class NativeReplicaStorageImpl implements NativeReplicaStorage {
     this.lifecycle = lifecycle;
     this.now = options.now ?? Date.now;
     this.#createDevice = options.createDevice ?? createEd25519ReplicaDevice;
-    this.#holder = `n${Math.random().toString(36).slice(2, 10)}`;
+    this.#holder = `n${randomHex(4)}`;
     this.#cachedWasm = options.wasm;
   }
 
@@ -476,10 +488,20 @@ class NativeReplicaStorageImpl implements NativeReplicaStorage {
           "nativeReplicaStorage requires either transportFor or wasm/loadWasm to sync.",
         );
       }
-      this.#loadingWasm ??= this.#options.loadWasm().then((loaded) => {
-        this.#cachedWasm = loaded;
-        return loaded;
-      });
+      const loadWasm = this.#options.loadWasm;
+      this.#loadingWasm ??= Promise.resolve()
+        .then(() => loadWasm())
+        .then(
+          (loaded) => {
+            this.#cachedWasm = loaded;
+            this.#loadingWasm = undefined;
+            return loaded;
+          },
+          (error: unknown) => {
+            this.#loadingWasm = undefined;
+            throw error;
+          },
+        );
       wasm = await this.#loadingWasm;
     }
     const bindings = wasm;
@@ -527,7 +549,7 @@ class NativeReplicaStorageImpl implements NativeReplicaStorage {
     }
 
     const account = identity.principal.toLowerCase();
-    const snapshot = await this.lifecycle.guard.snapshot(account);
+    const snapshot = await this.lifecycle.guard.snapshot(account, { stamp });
     if (snapshot === null) {
       throw gatedError("not_established", "No replica gate exists on this origin yet.");
     }
@@ -667,7 +689,13 @@ class NativeReplicaStorageImpl implements NativeReplicaStorage {
     if (pointer === null || pointer.principalDigest === null) return undefined;
     if (nativePrincipalDigest(pointer.incarnation, account) !== pointer.principalDigest) return undefined;
 
-    const snapshot = await this.lifecycle.guard.snapshot(account);
+    let snapshot: NativeGateSnapshot | null;
+    try {
+      snapshot = await this.lifecycle.guard.snapshot(account);
+    } catch (error) {
+      if (errorCodeOf(error) === "principal_mismatch") return undefined;
+      throw error;
+    }
     if (snapshot === null) return undefined;
     const identityKey = replicationIdentityKey(identity);
     const principalHash = nativeGateHash(snapshot.hmacSecret, "principal", account);
@@ -701,10 +729,7 @@ class NativeReplicaStorageImpl implements NativeReplicaStorage {
 
         let partitionId = injectedId;
         if (partitionId === undefined) {
-          const rows = await handle.list(KV_STORES.partitions, { limit: 64 });
-          if (rows.length === 64) {
-            throw new ReplicaError(ReplicaErrorCode.STORAGE_ERROR, "The bounded replica owner lookup is inconclusive.");
-          }
+          const rows = await handle.list(KV_STORES.partitions);
           const owners = rows
             .map((row) => decodeJson<ReplicaPartitionIndexEntry>(row.value))
             .filter((entry) => entry.ownerDevice === true && entry.lookupId === lookupId);
@@ -741,6 +766,7 @@ class NativeReplicaStorageImpl implements NativeReplicaStorage {
     hmacRaw: Uint8Array | null,
     snapshot: NativeGateSnapshot,
     principalHash: string,
+    tombstone: DenyTombstone | null,
   ): void {
     if (
       gate === undefined ||
@@ -752,18 +778,24 @@ class NativeReplicaStorageImpl implements NativeReplicaStorage {
     ) {
       throw gatedError("stamp_stale", "The replica gate moved before purge.");
     }
+    denyFloor(gate, tombstone);
     if (gate.principalHash !== principalHash) {
       throw gatedError("principal_mismatch", "Purge belongs to another account.");
     }
   }
 
   async purge(target: PurgeTarget): Promise<void> {
+    if (logoutMarkerSet(this.lifecycle.markers)) {
+      throw gatedError("logout_pending", "A logout is still pending on this origin.");
+    }
     const identity = canonicalReplicationIdentity(target.identity);
     const account = identity.principal.toLowerCase();
+    const tombstone = readTombstone(this.lifecycle.markers);
     const pointer = readGatePointer(this.lifecycle.markers);
     if (pointer === null) {
       throw gatedError("not_established", "No replica gate exists on this origin; there is nothing purge can address.");
     }
+    denyFloor(pointer, tombstone);
     if (pointer.principalDigest === null) {
       throw gatedError("stamp_stale", "The replica gate moved before purge.");
     }
@@ -790,12 +822,16 @@ class NativeReplicaStorageImpl implements NativeReplicaStorage {
     await this.lifecycle.session.withHandle(
       account,
       async (handle) => {
+        if (logoutMarkerSet(this.lifecycle.markers)) {
+          throw gatedError("logout_pending", "A logout is still pending on this origin.");
+        }
+        const initialTombstone = readTombstone(this.lifecycle.markers);
         const [gateRaw, hmacRaw, partitionRows] = await Promise.all([
           handle.get(KV_STORES.gate, "account"),
           handle.get(KV_STORES.device, "gateHmac"),
           handle.list(KV_STORES.partitions),
         ]);
-        this.#assertPurgeGate(readNativeGateRecord(gateRaw), hmacRaw, snapshot, principalHash);
+        this.#assertPurgeGate(readNativeGateRecord(gateRaw), hmacRaw, snapshot, principalHash, initialTombstone);
 
         const owners = partitionRows
           .map((row) => decodeJson<ReplicaPartitionIndexEntry>(row.value))
@@ -810,11 +846,15 @@ class NativeReplicaStorageImpl implements NativeReplicaStorage {
         let firstError: unknown;
         for (const partitionId of partitions) {
           try {
+            if (logoutMarkerSet(this.lifecycle.markers)) {
+              throw gatedError("logout_pending", "A logout is still pending on this origin.");
+            }
+            const activeTombstone = readTombstone(this.lifecycle.markers);
             const [recheckGateRaw, recheckHmacRaw] = await Promise.all([
               handle.get(KV_STORES.gate, "account"),
               handle.get(KV_STORES.device, "gateHmac"),
             ]);
-            this.#assertPurgeGate(readNativeGateRecord(recheckGateRaw), recheckHmacRaw, snapshot, principalHash);
+            this.#assertPurgeGate(readNativeGateRecord(recheckGateRaw), recheckHmacRaw, snapshot, principalHash, activeTombstone);
             const { ops } = await buildErasePartitionOps(handle, partitionId);
             await handle.write(ops);
           } catch (error) {
@@ -848,14 +888,38 @@ class NativeReplicaStorageImpl implements NativeReplicaStorage {
  * `ReplicaStorageBackend` (SQLCipher plugin on iOS/Android/macOS).
  */
 export function nativeReplicaStorage(options: NativeReplicaStorageOptions): NativeReplicaStorage {
+  if (options.backend.kind !== "native-sqlite") {
+    throw new ReplicaError(
+      ReplicaErrorCode.INVALID_ARGUMENT,
+      'nativeReplicaStorage requires an encrypted "native-sqlite" backend.',
+    );
+  }
   let lifecycle: NativeReplicaLifecycle;
   if (options.lifecycle !== undefined) {
     if (!isNativeLifecycle(options.lifecycle)) {
       throw gatedError("gate_unavailable", "nativeReplicaStorage requires a native lifecycle gate.");
     }
+    if (options.lifecycle.session.backend !== options.backend) {
+      throw new ReplicaError(
+        ReplicaErrorCode.INVALID_ARGUMENT,
+        "nativeReplicaStorage requires options.lifecycle to share options.backend.",
+      );
+    }
+    if (options.session !== undefined && options.lifecycle.session !== options.session) {
+      throw new ReplicaError(
+        ReplicaErrorCode.INVALID_ARGUMENT,
+        "nativeReplicaStorage requires options.lifecycle to share options.session.",
+      );
+    }
+    if (options.markers !== undefined && options.lifecycle.markers !== options.markers) {
+      throw new ReplicaError(
+        ReplicaErrorCode.INVALID_ARGUMENT,
+        "nativeReplicaStorage requires options.lifecycle to share options.markers.",
+      );
+    }
     lifecycle = options.lifecycle;
   } else {
-      lifecycle = createNativeReplicaLifecycle({
+    lifecycle = createNativeReplicaLifecycle({
       backend: options.backend,
       ...(options.session === undefined ? {} : { session: options.session }),
       ...(options.markers === undefined ? {} : { markers: options.markers }),

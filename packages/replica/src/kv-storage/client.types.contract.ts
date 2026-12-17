@@ -50,10 +50,18 @@ interface TinychatNativeReplicaStorage {
   wipeAll(): Promise<void>;
 }
 
+interface UnencryptedStorageStub extends Omit<TinychatNativeReplicaStorage, "kind"> {
+  readonly kind: "plain-sqlite";
+}
+
 declare const tinychatHandle: TinychatNativeReplicaHandle;
 declare const tinychatBackend: TinychatNativeReplicaStorage;
+declare const unencryptedStub: UnencryptedStorageStub;
 const backendHandleContract: ReplicaStorageBackendHandle = tinychatHandle;
 const backendContract: ReplicaStorageBackend = tinychatBackend;
+// @ts-expect-error Only encrypted-at-rest "native-sqlite" backends satisfy ReplicaStorageBackend.
+const rejectedBackendContract: ReplicaStorageBackend = unencryptedStub;
+void rejectedBackendContract;
 
 void gatedStorage;
 void opened;

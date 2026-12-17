@@ -386,6 +386,18 @@ export function compareKeyBytes(a: string, b: string): number {
   return x.length - y.length;
 }
 
+/** Byte-exact UTF-8 prefix match supporting embedded NUL bytes. */
+export function hasUtf8Prefix(value: string, prefix: string): boolean {
+  if (prefix.length === 0) return true;
+  const valueBytes = encoder.encode(value);
+  const prefixBytes = encoder.encode(prefix);
+  if (valueBytes.length < prefixBytes.length) return false;
+  for (let index = 0; index < prefixBytes.length; index += 1) {
+    if (valueBytes[index] !== prefixBytes[index]) return false;
+  }
+  return true;
+}
+
 /** Count canonical UTF-8 byte length without allocating an encoded copy. */
 export function utf8ByteLength(value: string): number {
   let bytes = 0;

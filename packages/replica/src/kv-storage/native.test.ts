@@ -18,7 +18,9 @@ import {
 import { FakeNode, SPACE, keyPair, owner, signUcan } from "../../test/fixtures.js";
 import { ReplicaErrorCode, isReplicaError } from "../errors.js";
 import { Replica } from "../engine.js";
+import { encodeJson } from "./codec.js";
 import {
+  AsyncMutex,
   NativeBackendSession,
   NativeReplicaStore,
   createEd25519ReplicaDevice,
@@ -26,12 +28,13 @@ import {
   createNativeReplicaLifecycle,
   mapBackendError,
   nativeReplicaStorage,
+  type NativeReplicaLifecycle,
   type ReplicaBackendErrorCode,
   type ReplicaBackendWriteOp,
   type ReplicaStorageBackend,
   type ReplicaStorageBackendHandle,
 } from "./native.js";
-import { compareKeyBytes } from "./shared.js";
+import { compareKeyBytes, hasUtf8Prefix } from "./shared.js";
 
 class BackendFault extends Error {
   readonly code: ReplicaBackendErrorCode;
@@ -184,7 +187,7 @@ function createMemoryReplicaBackend(options: {
           if (map === undefined) return [];
           const out: Array<{ key: string; value: Uint8Array }> = [];
           for (const [key, value] of map.entries()) {
-            if (opts.prefix !== undefined && !key.startsWith(opts.prefix)) continue;
+            if (opts.prefix !== undefined && !hasUtf8Prefix(key, opts.prefix)) continue;
             out.push({ key, value: cloneBytes(value) });
           }
           out.sort((a, b) => compareKeyBytes(a.key, b.key));
@@ -1335,5 +1338,486 @@ describe("@tinycloud/replica/kv-storage/native", () => {
     await expect(wasmHandle.sync({ signal: new AbortController().signal, syncStartEpoch: 1 })).rejects.toThrow();
     expect(loadWasmCalls).toBe(1);
     expect(invokeCalls).toBeGreaterThanOrEqual(1);
+  });
+
+  test("clears #loadingWasm on rejection so subsequent sync() retries and caches on success", async () => {
+    const clock = 75_000_000;
+    const node = new FakeNode("notes/");
+    node.put("notes/retry-item", "ok");
+    const backend = createMemoryReplicaBackend();
+    const markers = createMemoryMarkerStore();
+
+    let loadWasmCalls = 0;
+    let invokeCalls = 0;
+    const storage = nativeReplicaStorage({
+      backend,
+      markers,
+      now: () => clock,
+      loadWasm: async () => {
+        loadWasmCalls += 1;
+        if (loadWasmCalls === 1) {
+          throw new Error("transient wasm load failure");
+        }
+        return {
+          invoke: () => {
+            invokeCalls += 1;
+            return { Authorization: "Bearer retried" };
+          },
+        };
+      },
+    });
+    cleanups.push(() => storage.close());
+
+    const stamp = await storage.lifecycle.establishSessionStamp(PRINCIPAL_A, {
+      consentAnchor: { source: "siwe", at: clock },
+    });
+    const handle = await storage.open({
+      ...gatedSpecFor({ stamp, nowMs: clock, prefix: "notes/" }),
+      fetch: async () => ({
+        ok: false,
+        status: 503,
+        statusText: "Service Unavailable",
+        headers: { get: () => null },
+        json: async () => ({}),
+        text: async () => "unavailable",
+        arrayBuffer: async () => new ArrayBuffer(0),
+        blob: async () => new Blob([]),
+      }),
+    });
+    await handle.installGrant(issueGrant({ audienceDid: handle.deviceDid, prefix: "notes/", nowMs: clock }));
+
+    await expect(
+      handle.sync({ signal: new AbortController().signal, syncStartEpoch: 1 }),
+    ).rejects.toThrow("transient wasm load failure");
+    expect(loadWasmCalls).toBe(1);
+
+    await expect(handle.sync({ signal: new AbortController().signal, syncStartEpoch: 1 })).rejects.toThrow();
+    expect(loadWasmCalls).toBe(2);
+    expect(invokeCalls).toBeGreaterThanOrEqual(1);
+
+    const invokesBeforeThird = invokeCalls;
+    await expect(handle.sync({ signal: new AbortController().signal, syncStartEpoch: 1 })).rejects.toThrow();
+    expect(loadWasmCalls).toBe(2);
+    expect(invokeCalls).toBeGreaterThan(invokesBeforeThird);
+  });
+
+  test("inspectStatus looks up owner partitions beyond 64 entries without truncation", async () => {
+    const clock = 80_000_000;
+    const node = new FakeNode("notes/");
+    node.put("notes/item", "value");
+    const backend = createMemoryReplicaBackend();
+    const markers = createMemoryMarkerStore();
+    const storage = nativeReplicaStorage({
+      backend,
+      markers,
+      now: () => clock,
+      transportFor: () => node,
+    });
+    cleanups.push(() => storage.close());
+
+    const stamp = await storage.lifecycle.establishSessionStamp(PRINCIPAL_A, {
+      consentAnchor: { source: "siwe", at: clock },
+    });
+    const handle = await storage.open(gatedSpecFor({ stamp, nowMs: clock }));
+    await handle.installGrant(issueGrant({ audienceDid: handle.deviceDid, nowMs: clock }));
+    await handle.sync({ signal: new AbortController().signal, syncStartEpoch: 1 });
+
+    // Seed 70 earlier-sorting partitions so the real partition sits past index 64.
+    const partitionsMap = backend.accounts.get(PRINCIPAL_A.toLowerCase())!.get(REPLICA_KV_STORES.partitions)!;
+    for (let i = 0; i < 70; i += 1) {
+      const dummyId = `0000${String(i).padStart(4, "0")}`;
+      partitionsMap.set(
+        dummyId,
+        encodeJson({
+          partitionId: dummyId,
+          principalHash: "other-principal",
+          identityKeyHash: "other-identity",
+          lookupId: "other-lookup",
+          ownerDevice: true,
+          createdAt: clock,
+        }),
+      );
+    }
+    expect(partitionsMap.size).toBe(71);
+
+    const inspected = await storage.inspectStatus!(
+      { identity: identityFor(PRINCIPAL_A), space: SPACE, prefix: "notes/", allowSecrets: false },
+      { signal: new AbortController().signal },
+    );
+    expect(inspected).toMatchObject({
+      redacted: true,
+      coverage: "complete",
+      syncedThroughEpoch: 1,
+      counts: { keys: 1, contentMissing: 0, tombstones: 0 },
+      purgePending: false,
+    });
+  });
+
+  test("open() and PendingWriteStore distinguish principal_mismatch from not_established and stamp_stale", async () => {
+    let clock = 85_000_000;
+    const backend = createMemoryReplicaBackend();
+    const markers = createMemoryMarkerStore();
+    const storage = nativeReplicaStorage({
+      backend,
+      markers,
+      now: () => clock,
+    });
+    cleanups.push(() => storage.close());
+
+    // Without an established gate, open() and pendingWrites reject with not_established.
+    const fakeStamp = { incarnation: "missing", lifecycleEpoch: 0 };
+    await expect(
+      storage.open(gatedSpecFor({ principal: PRINCIPAL_B, stamp: fakeStamp, nowMs: clock })),
+    ).rejects.toMatchObject({ code: ReplicaErrorCode.GATED, gate: "stamp_stale" });
+    await expect(
+      storage.pendingWrites!(identityFor(PRINCIPAL_B), { stamp: fakeStamp }).read(),
+    ).rejects.toMatchObject({ code: ReplicaErrorCode.GATED, gate: "not_established" });
+
+    // Establish gate for PRINCIPAL_A; wrong-principal open() and pendingWrites reject with principal_mismatch.
+    const stampA = await storage.lifecycle.establishSessionStamp(PRINCIPAL_A, {
+      consentAnchor: { source: "siwe", at: clock },
+    });
+    const opensBeforeMismatch = backend.stats.openCalls;
+    await expect(
+      storage.open(gatedSpecFor({ principal: PRINCIPAL_B, stamp: stampA, nowMs: clock })),
+    ).rejects.toMatchObject({ code: ReplicaErrorCode.GATED, gate: "principal_mismatch" });
+    await expect(
+      storage.pendingWrites!(identityFor(PRINCIPAL_B), { stamp: stampA }).read(),
+    ).rejects.toMatchObject({ code: ReplicaErrorCode.GATED, gate: "principal_mismatch" });
+    await expect(
+      storage.pendingWrites!(identityFor(PRINCIPAL_B), { stamp: stampA }).update((s) => {
+        s.seq += 1;
+      }),
+    ).rejects.toMatchObject({ code: ReplicaErrorCode.GATED, gate: "principal_mismatch" });
+    expect(backend.stats.openCalls).toBe(opensBeforeMismatch);
+    expect(backend.accounts.has(PRINCIPAL_B.toLowerCase())).toBe(false);
+
+    // After switching accounts, the old principal's stamp rejects with stamp_stale on pendingWrites.
+    clock += 1_000;
+    await storage.lifecycle.deny({ reason: "account_switch", principal: PRINCIPAL_A, next: PRINCIPAL_B });
+    clock += 1_000;
+    await storage.lifecycle.establishSessionStamp(PRINCIPAL_B, {
+      consentAnchor: { source: "siwe", at: clock },
+    });
+    await expect(
+      storage.pendingWrites!(identityFor(PRINCIPAL_A), { stamp: stampA }).read(),
+    ).rejects.toMatchObject({ code: ReplicaErrorCode.GATED, gate: "stamp_stale" });
+  });
+
+  test("enforces byte-exact UTF-8 prefix matching with embedded NUL keys and sanitized errors", async () => {
+    const backend = createMemoryReplicaBackend();
+    const rawHandle = await backend.open({ account: PRINCIPAL_A });
+    cleanups.push(() => rawHandle.close());
+
+    await rawHandle.write([
+      { op: "put", store: "entries", key: "partA\0notes/a\0sub", value: new Uint8Array([1]) },
+      { op: "put", store: "entries", key: "partA\0notes/%_wild", value: new Uint8Array([2]) },
+      { op: "put", store: "entries", key: "partA\0notes/\u00e9", value: new Uint8Array([3]) },
+      { op: "put", store: "entries", key: "partA\0notes/\u{1f600}", value: new Uint8Array([4]) },
+      { op: "put", store: "entries", key: "partA\0other", value: new Uint8Array([5]) },
+      { op: "put", store: "entries", key: "partA2\0notes/a", value: new Uint8Array([6]) },
+    ]);
+
+    const partA = await rawHandle.list("entries", { prefix: "partA\0notes/" });
+    expect(partA.map((e) => e.key)).toEqual([
+      "partA\0notes/%_wild",
+      "partA\0notes/a\0sub",
+      "partA\0notes/\u00e9",
+      "partA\0notes/\u{1f600}",
+    ]);
+    const limited = await rawHandle.list("entries", { prefix: "partA\0notes/", limit: 2 });
+    expect(limited.map((e) => e.key)).toEqual(["partA\0notes/%_wild", "partA\0notes/a\0sub"]);
+
+    // Verify sanitized ReplicaError messages never echo raw paths, account IDs, or native details.
+    const sensitiveNativeText = `SQLite failure at /private/var/mobile/${PRINCIPAL_A}/replica.db: bad page`;
+    const codes: Array<ReplicaBackendErrorCode | undefined> = [
+      "STORAGE_BUDGET",
+      "STORAGE_FULL",
+      "INVALID_ARGUMENT",
+      "ACCOUNT_MISMATCH",
+      "CORRUPT",
+      "NOT_OPEN",
+      "IO",
+      undefined,
+    ];
+    for (const code of codes) {
+      const rawError = code === undefined ? new Error(sensitiveNativeText) : new BackendFault(code, sensitiveNativeText);
+      const mapped = mapBackendError(rawError, "Testing backend");
+      expect(mapped.message).not.toContain(PRINCIPAL_A);
+      expect(mapped.message).not.toContain("/private/var/mobile");
+      expect(mapped.message).not.toContain("bad page");
+      if (code !== "ACCOUNT_MISMATCH") {
+        expect((mapped as Error & { cause?: unknown }).cause).toBe(rawError);
+      }
+    }
+
+    // Mismatched opened handle account never leaks either account identifier.
+    const wrongAccountBackend: ReplicaStorageBackend = {
+      kind: "native-sqlite",
+      async open() {
+        return {
+          account: PRINCIPAL_B,
+          schemaVersion: 2,
+          created: true,
+          async get() { return null; },
+          async getMany(_s, keys) { return keys.map(() => null); },
+          async list() { return []; },
+          async write() {},
+          async estimate() { return { usedBytes: 0, freeBytes: null }; },
+          async close() {},
+        };
+      },
+      async wipe() {},
+      async wipeAll() {},
+    };
+    const mismatchSession = new NativeBackendSession(wrongAccountBackend);
+    try {
+      await mismatchSession.withHandle(PRINCIPAL_A, async () => undefined, { action: "Opening handle" });
+      throw new Error("Expected principal_mismatch");
+    } catch (error) {
+      expect(error).toMatchObject({ code: ReplicaErrorCode.GATED, gate: "principal_mismatch" });
+      expect((error as Error).message).not.toContain(PRINCIPAL_A.toLowerCase());
+      expect((error as Error).message).not.toContain(PRINCIPAL_B.toLowerCase());
+    }
+  });
+
+  test("covers AsyncMutex non-Error abort gate, purge floors, handle close races, expiry fallbacks, and zero-entry quota", async () => {
+    let clock = 90_000_000;
+    const node = new FakeNode("notes/");
+    node.put("notes/k1", "v1");
+
+    // AsyncMutex preserves top-level .gate on pre-aborted and queued non-Error signal.reason.
+    const mutex = new AsyncMutex();
+    const preAborted = new AbortController();
+    preAborted.abort("string-abort-reason");
+    await expect(mutex.run(() => "never", preAborted.signal)).rejects.toMatchObject({
+      code: ReplicaErrorCode.GATED,
+      gate: "gate_unavailable",
+    });
+
+    const queuedAbort = new AbortController();
+    let releaseLock!: () => void;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const blocker = mutex.run(() => new Promise<void>((resolve) => {
+      releaseLock = resolve;
+      markStarted();
+    }));
+    const queued = mutex.run(() => "never", queuedAbort.signal);
+    await started;
+    queuedAbort.abort(42);
+    releaseLock();
+    await blocker;
+    await expect(queued).rejects.toMatchObject({
+      code: ReplicaErrorCode.GATED,
+      gate: "gate_unavailable",
+    });
+
+    // Reject non-native-sqlite backend and mismatched lifecycle/session/markers.
+    const badBackend = { ...createMemoryReplicaBackend(), kind: "plain-sqlite" } as unknown as ReplicaStorageBackend;
+    expect(() => nativeReplicaStorage({ backend: badBackend })).toThrow();
+    expect(() => createNativeReplicaLifecycle({ backend: badBackend })).toThrow();
+
+    const backendA = createMemoryReplicaBackend();
+    const backendB = createMemoryReplicaBackend();
+    const markersA = createMemoryMarkerStore();
+    const markersB = createMemoryMarkerStore();
+    const sessionA = new NativeBackendSession(backendA);
+    const sessionB = new NativeBackendSession(backendA);
+    const lifecycleA = createNativeReplicaLifecycle({ backend: backendA, session: sessionA, markers: markersA, now: () => clock });
+    cleanups.push(() => lifecycleA.dispose());
+
+    expect(() => createNativeReplicaLifecycle({ backend: backendB, session: sessionA })).toThrow();
+    expect(() => nativeReplicaStorage({ backend: backendB, lifecycle: lifecycleA })).toThrow();
+    expect(() => nativeReplicaStorage({ backend: backendA, session: sessionB, lifecycle: lifecycleA })).toThrow();
+    expect(() => nativeReplicaStorage({ backend: backendA, markers: markersB, lifecycle: lifecycleA })).toThrow();
+    const spoofedLifecycle = {
+      kind: "indexeddb" as const,
+      guard: lifecycleA.guard,
+      session: lifecycleA.session,
+      markers: lifecycleA.markers,
+    } as unknown as NativeReplicaLifecycle;
+    expect(() => nativeReplicaStorage({ backend: backendA, lifecycle: spoofedLifecycle })).toThrow();
+
+    // purge() refuses on logout marker and tombstone floor.
+    const storage = nativeReplicaStorage({
+      backend: backendA,
+      markers: markersA,
+      now: () => clock,
+      transportFor: () => node,
+    });
+    cleanups.push(() => storage.close());
+    const stamp = await storage.lifecycle.establishSessionStamp(PRINCIPAL_A, {
+      consentAnchor: { source: "siwe", at: clock },
+    });
+    const handle = await storage.open(gatedSpecFor({ stamp, nowMs: clock }));
+    await handle.installGrant(issueGrant({ audienceDid: handle.deviceDid, nowMs: clock }));
+    await handle.sync({ signal: new AbortController().signal, syncStartEpoch: 1 });
+
+    markersA.setItem(REPLICA_LOGOUT_MARKER, String(clock));
+    await expect(
+      storage.purge({ identity: identityFor(PRINCIPAL_A), space: SPACE, prefix: "notes/" }),
+    ).rejects.toMatchObject({ code: ReplicaErrorCode.GATED, gate: "logout_pending" });
+    markersA.removeItem(REPLICA_LOGOUT_MARKER);
+
+    markersA.setItem(REPLICA_DENY_TOMBSTONE, JSON.stringify({ epoch: 5, deniedAt: clock }));
+    await expect(
+      storage.purge({ identity: identityFor(PRINCIPAL_A), space: SPACE, prefix: "notes/" }),
+    ).rejects.toMatchObject({ code: ReplicaErrorCode.GATED, gate: "gate_unavailable" });
+    markersA.removeItem(REPLICA_DENY_TOMBSTONE);
+
+    // Closing handle while #readMeta() awaits syncFence() rejects with CLOSED.
+    const baseOpen = backendA.open.bind(backendA);
+    let metaReads = 0;
+    let closeAtMetaReadCount: { count: number; close: () => void } | undefined;
+    const raceBackend: ReplicaStorageBackend = {
+      kind: "native-sqlite",
+      async open(binding) {
+        const inner = await baseOpen(binding);
+        return {
+          account: inner.account,
+          schemaVersion: inner.schemaVersion,
+          created: inner.created,
+          async get(store, key) {
+            if (store === REPLICA_KV_STORES.meta) {
+              metaReads += 1;
+              if (closeAtMetaReadCount !== undefined && metaReads === closeAtMetaReadCount.count) {
+                const trigger = closeAtMetaReadCount.close;
+                closeAtMetaReadCount = undefined;
+                trigger();
+              }
+            }
+            return inner.get(store, key);
+          },
+          getMany: inner.getMany.bind(inner),
+          list: inner.list.bind(inner),
+          write: inner.write.bind(inner),
+          estimate: inner.estimate.bind(inner),
+          close: inner.close.bind(inner),
+        };
+      },
+      wipe: backendA.wipe.bind(backendA),
+      wipeAll: backendA.wipeAll.bind(backendA),
+    };
+    const raceStorage = nativeReplicaStorage({
+      backend: raceBackend,
+      markers: markersA,
+      now: () => clock,
+      transportFor: () => node,
+    });
+    cleanups.push(() => raceStorage.close());
+    const raceStamp = await raceStorage.lifecycle.restoreSessionStamp(PRINCIPAL_A, stamp);
+    const raceHandle1 = await raceStorage.open(gatedSpecFor({ stamp: raceStamp, nowMs: clock }));
+    // Engine.get() reads meta 4 times (open, get, readContent, confirmedMeta); #readMeta() is #5.
+    metaReads = 0;
+    closeAtMetaReadCount = { count: 5, close: () => { void raceHandle1.close(); } };
+    await expect(raceHandle1.get("notes/k1")).rejects.toMatchObject({ code: ReplicaErrorCode.CLOSED });
+
+    const raceHandle2 = await raceStorage.open(gatedSpecFor({ stamp: raceStamp, nowMs: clock }));
+    // Engine.list() reads meta 3 times (open, list, confirmedMeta); #readMeta() is #4.
+    metaReads = 0;
+    closeAtMetaReadCount = { count: 4, close: () => { void raceHandle2.close(); } };
+    await expect(raceHandle2.list({ prefix: "notes/" })).rejects.toMatchObject({ code: ReplicaErrorCode.CLOSED });
+
+    // recordError() and markRevoked() succeed on a 0-entry partition under tight quota.
+    const tightBackend = createMemoryReplicaBackend({ initialFreeBytes: 10_000 });
+    const tightMarkers = createMemoryMarkerStore();
+    const tightStorage = nativeReplicaStorage({
+      backend: tightBackend,
+      markers: tightMarkers,
+      now: () => clock,
+    });
+    cleanups.push(() => tightStorage.close());
+    const tightStamp = await tightStorage.lifecycle.establishSessionStamp(PRINCIPAL_A, {
+      consentAnchor: { source: "siwe", at: clock },
+    });
+    const tightSnapshot = await tightStorage.lifecycle.guard.snapshot(PRINCIPAL_A);
+    const { nativeGateHash } = await import("./shared.js");
+    const openTightStore = (quota: { maxBytes?: number; minFreeBytes?: number }) =>
+      NativeReplicaStore.openIn({
+        partitionId: "p-tight",
+        account: PRINCIPAL_A,
+        holder: "h-tight",
+        now: () => clock,
+        guard: tightStorage.lifecycle.guard,
+        access: {
+          stamp: tightStamp,
+          incarnation: tightSnapshot!.incarnation,
+          keyId: tightSnapshot!.keyId,
+          principalHash: nativeGateHash(tightSnapshot!.hmacSecret, "principal", PRINCIPAL_A.toLowerCase()),
+          partitionId: "p-tight",
+          identityKeyHash: "id-tight",
+        },
+        identityKeyHash: "id-tight",
+        policy: { grantTtlMs: DEFAULT_GRANT_TTL_MS, consentAnchor: { source: "siwe", at: clock } },
+        quota,
+        index: {
+          partitionId: "p-tight",
+          principalHash: nativeGateHash(tightSnapshot!.hmacSecret, "principal", PRINCIPAL_A.toLowerCase()),
+          identityKeyHash: "id-tight",
+          lookupId: "lookup-tight",
+          ownerDevice: true,
+          createdAt: clock,
+        },
+      });
+    const initialTightStore = await openTightStore({ minFreeBytes: 1_000 });
+    await initialTightStore.init({
+      name: "tight",
+      replicaId: "p-tight",
+      host: "https://node.native.test",
+      space: SPACE,
+      prefix: "notes/",
+      deviceDid: PRINCIPAL_A,
+      allowSecrets: false,
+      localReadPolicy: "whileGrantValid",
+      retentionGrantCid: null,
+    });
+    await initialTightStore.close();
+
+    // Now re-open the 0-entry partition with a zero-headroom quota cap and depleted free space.
+    tightBackend.setFreeBytes(100);
+    const zeroHeadroomStore = await openTightStore({ maxBytes: 1, minFreeBytes: 1_000_000 });
+    await zeroHeadroomStore.recordError({
+      at: new Date(clock).toISOString(),
+      code: ReplicaErrorCode.NETWORK_ERROR,
+      message: "offline",
+    });
+    await zeroHeadroomStore.markRevoked("revoked-under-tight-quota");
+    expect((await zeroHeadroomStore.open())?.revoked).toBe("revoked-under-tight-quota");
+    expect((await zeroHeadroomStore.status()).authority.revokedDetail).toBe("revoked-under-tight-quota");
+    await zeroHeadroomStore.close();
+
+    // guard.run surfaces gate_unavailable when expireConsent() returns unguarded or marker.
+    clock += CONSENT_WINDOW_MS + 1_000;
+    tightMarkers.setReadOnly(true);
+    await expect(
+      tightStorage.lifecycle.guard.run(
+        PRINCIPAL_A,
+        {
+          stamp: tightStamp,
+          incarnation: tightSnapshot!.incarnation,
+          keyId: tightSnapshot!.keyId,
+          principalHash: nativeGateHash(tightSnapshot!.hmacSecret, "principal", PRINCIPAL_A.toLowerCase()),
+        },
+        async () => "unreachable",
+      ),
+    ).rejects.toMatchObject({ code: ReplicaErrorCode.GATED, gate: "gate_unavailable" });
+    tightMarkers.setReadOnly(false);
+
+    tightBackend.failNext("write", "IO", "deny tx down");
+    tightBackend.failNext("wipe", "IO", "wipe down");
+    await expect(
+      tightStorage.lifecycle.guard.run(
+        PRINCIPAL_A,
+        {
+          stamp: tightStamp,
+          incarnation: tightSnapshot!.incarnation,
+          keyId: tightSnapshot!.keyId,
+          principalHash: nativeGateHash(tightSnapshot!.hmacSecret, "principal", PRINCIPAL_A.toLowerCase()),
+        },
+        async () => "unreachable",
+      ),
+    ).rejects.toMatchObject({ code: ReplicaErrorCode.GATED, gate: "gate_unavailable" });
+    expect(tightMarkers.getItem(REPLICA_LOGOUT_MARKER)).not.toBeNull();
   });
 });

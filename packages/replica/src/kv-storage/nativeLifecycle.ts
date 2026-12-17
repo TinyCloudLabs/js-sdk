@@ -54,6 +54,7 @@ const DEVICE_KEY = "device";
 const GATE_HMAC_KEY = "gateHmac";
 const POINTER_HEX_64 = /^[0-9a-f]{64}$/;
 const HEX_32 = /^[0-9a-f]{32}$/;
+export const NATIVE_LIFECYCLE_BRAND = Symbol.for("tinycloud.replica.nativeLifecycle");
 
 /** Stored inside the backend `gate` store under `"account"`. */
 export interface NativeGateRecord {
@@ -77,8 +78,9 @@ export interface NativeGateHmacRecord {
 /**
  * Non-secret out-of-DB gate pointer kept in `markers`. Allows unauthenticated
  * preflight checks (`activationAllowed`, `restoreSessionStamp`, `inspectStatus`,
- * cold `recover`, `eraseLocalCopy`) to inspect gate existence and principal
- * binding without exposing raw principals or creating SQLite databases eagerly.
+ * cold `recover`, `eraseLocalCopy`) to inspect gate existence and incarnation-scoped
+ * principal binding via `principalDigest` without storing plaintext principal
+ * strings or creating SQLite databases eagerly.
  */
 export interface NativeGatePointer {
   v: 1;
@@ -106,7 +108,7 @@ export interface NativeGateContext {
 }
 
 export interface NativeGateGuard {
-  snapshot(account: string): Promise<NativeGateSnapshot | null>;
+  snapshot(account: string, options?: { stamp?: ReplicaSessionStamp }): Promise<NativeGateSnapshot | null>;
   run<T>(
     account: string,
     access: ReplicaGateAccess & { keyId: string },
@@ -285,16 +287,18 @@ function quotaUsageOf(raw: Uint8Array | null): number {
 
 /**
  * Shared atomic partition erase operation builder used by both `purge()` and
- * lifecycle `erasePending()`. Erases all entries and blobs matching `${partitionId}\0`,
- * replaces live metadata with a `purged: true` tombstone, removes the partition index
- * entry, updates quota accounting, and optionally removes a purge intent in ONE
- * backend `write(ops)` transaction.
+ * lifecycle `erasePending()`. Erases all entries and blobs matching `${partitionId}\0`
+ * (requiring `ReplicaStorageBackendHandle.list()` byte-exact UTF-8 prefix matching with
+ * embedded NUL support), replaces live metadata with a `purged: true` tombstone,
+ * removes the partition index entry, updates quota accounting, and optionally removes
+ * a purge intent in ONE backend `write(ops)` transaction.
  */
 export async function buildErasePartitionOps(
   handle: ReplicaStorageBackendHandle,
   partitionId: string,
   options: { intentId?: string } = {},
 ): Promise<{ ops: ReplicaBackendWriteOp[]; removedBytes: number }> {
+  // Relies on the ReplicaStorageBackendHandle.list() byte-exact UTF-8 prefix contract for embedded NUL keys.
   const [metaRaw, partitionEntries, partitionBlobs, totalQuotaRaw, partitionQuotaRaw] = await Promise.all([
     handle.get(KV_STORES.meta, partitionId),
     handle.list(KV_STORES.entries, { prefix: `${partitionId}\0` }),
@@ -402,6 +406,18 @@ export async function buildErasePartitionOps(
  * `ReplicaStorageBackend` and an out-of-DB `NativeLifecycleMarkerStore`.
  */
 export function createNativeReplicaLifecycle(options: NativeReplicaLifecycleOptions): NativeReplicaLifecycle {
+  if (options.backend.kind !== "native-sqlite") {
+    throw new ReplicaError(
+      ReplicaErrorCode.INVALID_ARGUMENT,
+      'createNativeReplicaLifecycle requires an encrypted "native-sqlite" backend.',
+    );
+  }
+  if (options.session !== undefined && options.session.backend !== options.backend) {
+    throw new ReplicaError(
+      ReplicaErrorCode.INVALID_ARGUMENT,
+      "createNativeReplicaLifecycle requires options.session to share options.backend.",
+    );
+  }
   const markers = options.markers ?? browserMarkerStore();
   const now = options.now ?? Date.now;
   const session =
@@ -702,16 +718,20 @@ export function createNativeReplicaLifecycle(options: NativeReplicaLifecycleOpti
     return outcome;
   }
 
-  async function expireConsent(): Promise<ReplicaDenyOutcome> {
+  async function runExpireConsent(accountHint?: string): Promise<ReplicaDenyOutcome> {
     if (expiryFlight !== undefined) return expiryFlight;
     const flight = gateMutex
-      .run(() => expireConsentLocked())
+      .run(() => expireConsentLocked(accountHint))
       .catch((error: unknown): ReplicaDenyOutcome => ({ status: "unguarded", code: errorCodeOf(error) }))
       .finally(() => {
         if (expiryFlight === flight) expiryFlight = undefined;
       });
     expiryFlight = flight;
     return flight;
+  }
+
+  function expireConsent(): Promise<ReplicaDenyOutcome> {
+    return runExpireConsent();
   }
 
   async function erasePendingLocked(signal: AbortSignal): Promise<ReplicaEraseReport> {
@@ -1189,19 +1209,47 @@ export function createNativeReplicaLifecycle(options: NativeReplicaLifecycleOpti
   }
 
   const guard: NativeGateGuard = {
-    async snapshot(account) {
+    async snapshot(account, snapshotOptions) {
       const normalized = account.toLowerCase();
       const pointer = readGatePointer(markers);
-      if (pointer === null || pointer.principalDigest === null) return null;
-      if (nativePrincipalDigest(pointer.incarnation, normalized) !== pointer.principalDigest) return null;
+      if (pointer === null) return null;
+      const expectedStamp = snapshotOptions?.stamp;
+      if (expectedStamp !== undefined) {
+        if (
+          pointer.incarnation !== expectedStamp.incarnation ||
+          pointer.lifecycleEpoch !== expectedStamp.lifecycleEpoch ||
+          pointer.principalDigest === null
+        ) {
+          throw refusal("stamp_stale");
+        }
+      } else if (pointer.principalDigest === null) {
+        return null;
+      }
+      if (nativePrincipalDigest(pointer.incarnation, normalized) !== pointer.principalDigest) {
+        throw refusal("principal_mismatch");
+      }
       return session.withHandle(
         normalized,
         async (handle) => {
           const gate = readNativeGateRecord(await handle.get(KV_STORES.gate, GATE_KEY));
-          if (gate === undefined || gate.principalHash === null) return null;
+          if (gate === undefined) return null;
+          if (expectedStamp !== undefined) {
+            if (
+              gate.incarnation !== expectedStamp.incarnation ||
+              gate.lifecycleEpoch !== expectedStamp.lifecycleEpoch ||
+              gate.principalHash === null
+            ) {
+              throw refusal("stamp_stale");
+            }
+          } else if (gate.principalHash === null) {
+            return null;
+          }
           const deadline = deadlineOf(gate);
           const hmac = validNativeGateHmac(await handle.get(KV_STORES.device, GATE_HMAC_KEY), gate);
           if (hmac === undefined) throw refusal("gate_unavailable");
+          if (nativeGateHash(hmac.secret, "principal", normalized) !== gate.principalHash) {
+            throw refusal("principal_mismatch");
+          }
           return {
             incarnation: gate.incarnation,
             salt: gate.salt,
@@ -1268,7 +1316,20 @@ export function createNativeReplicaLifecycle(options: NativeReplicaLifecycleOpti
         );
       } catch (error) {
         if (error !== null && typeof error === "object" && "code" in error && error.code === ReplicaErrorCode.CONSENT_EXPIRED) {
-          await expireConsent();
+          const outcome = await runExpireConsent(normalized);
+          if (outcome.status === "marker" || outcome.status === "unguarded") {
+            throw refusal("gate_unavailable");
+          }
+          if (outcome.status === "stale") {
+            const pointer = readGatePointer(markers);
+            if (
+              pointer !== null &&
+              pointer.incarnation === access.incarnation &&
+              (pointer.lifecycleEpoch <= access.stamp.lifecycleEpoch || pointer.principalDigest !== null)
+            ) {
+              throw refusal("gate_unavailable");
+            }
+          }
         }
         throw error;
       }
@@ -1282,7 +1343,7 @@ export function createNativeReplicaLifecycle(options: NativeReplicaLifecycleOpti
     },
   };
 
-  return {
+  const lifecycle: NativeReplicaLifecycle = {
     kind: "indexeddb",
     session,
     guard,
@@ -1307,4 +1368,6 @@ export function createNativeReplicaLifecycle(options: NativeReplicaLifecycleOpti
     pendingPurge,
     dispose: clearExpiryTimer,
   };
+  Object.defineProperty(lifecycle, NATIVE_LIFECYCLE_BRAND, { value: true });
+  return lifecycle;
 }
