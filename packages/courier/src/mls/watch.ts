@@ -392,7 +392,9 @@ function mlsRunner(base: Runner, extra: Record<string, string>): Runner {
       const prompt = args.at(-1)!;
       argv = [...args.slice(0, -1), ...Object.entries(extra).flatMap(([k, v]) => ['--env', `${k}=${v}`]), prompt];
     }
-    return base(bin, argv, options.env ? { ...options, env: { ...options.env, ...extra } } : options);
+    // The 0.11 exec env names the room COURIER_THREAD; rooms also get COURIER_ROOM.
+    const room = options.env?.COURIER_THREAD;
+    return base(bin, argv, options.env ? { ...options, env: { ...options.env, ...extra, ...(room ? { COURIER_ROOM: room } : {}) } } : options);
   };
 }
 
@@ -490,18 +492,23 @@ export async function runWatch(argv: string[], deps: AgentDeps, prog: string, ho
   const once = args.has('once');
   const all = args.has('all');
   const mlsHome = host.home(deps);
-  const dir = profileDir(mlsHome, name, false);
   const installing = args.has('install-systemd') || args.has('install-launchd');
   if (!installing && (args.has('dry-run') || args.has('name'))) throw new AgentError('usage', '--dry-run and --name only apply with --install-systemd or --install-launchd.');
+  if (args.has('install-systemd') && args.has('install-launchd')) throw new AgentError('usage', 'Pass exactly one of --install-launchd or --install-systemd.');
 
+  // Every flag is checked before the profile is read, so a mistyped flag is a usage error on any machine.
   const options = usageOnly(() => watchOptions(normalized));
   const config = usageOnly(() => wakeConfig(normalized, 'your owner'));
   config.home = mlsHome;
+  const notify = usageOnly(() => notifyConfig(normalized, config, extras.platform ?? process.platform));
+  if (args.has('webhook')) webhookUrl(args.get('webhook')!);
+  else if (args.has('webhook-secret-file')) throw new AgentError('usage', '--webhook-secret-file only applies with --webhook.');
+
+  const dir = profileDir(mlsHome, name, false);
   if (installing) return installService(normalized, config, { deps, extras, host, name, dir, mlsHome });
 
   const profile = host.loadProfile(dir, name);
   const webhook = webhookTarget(normalized, deps, dir, profile);
-  const notify = usageOnly(() => notifyConfig(normalized, config, extras.platform ?? process.platform));
   const wakeEnv = extras.wakeEnv ?? (deps.env as NodeJS.ProcessEnv);
   const baseRun = extras.run ?? spawnRunner;
   if (config.adapter === 'claude' || config.adapter === 'paseo') {

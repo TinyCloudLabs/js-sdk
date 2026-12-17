@@ -146,24 +146,25 @@ describe("tc courier", () => {
     }
   }, 15_000);
 
-  test("watch --help succeeds and removed watcher flags exit 2", () => {
+  test("watch --help documents every watcher flag and malformed watcher flags exit 2", () => {
     const h = tc(["courier", "watch", "--help"]);
     expect(h.code).toBe(0);
-    expect(h.stdout).toContain("--profile");
-    expect(h.stdout).toContain("--interval");
-    expect(h.stdout).toContain("--once");
-    expect(h.stdout).toContain("ready");
-    expect(h.stdout).toContain("wake");
-    expect(h.stdout).toContain("grant-expired");
-
-    for (const removed of [
-      ["courier", "watch", "--wake", "none"],
-      ["courier", "watch", "--notify", "none"],
-      ["courier", "watch", "--install-systemd"],
-      ["courier", "watch", "--install-launchd"],
+    for (const text of [
+      "--profile", "--interval", "--once", "--all", "--webhook", "--webhook-secret-file", "--wake", "--exec",
+      "--notify", "--debounce", "--wake-budget", "--wake-timeout", "--install-systemd", "--install-launchd",
+      "ready", "wake", "grant-renewal", "grant-renewed", "grant-expired", "webhook-signature",
     ]) {
-      const bad = tc(removed);
-      expect(bad.code).toBe(2);
+      expect(h.stdout).toContain(text);
+    }
+
+    for (const bad of [
+      ["courier", "watch", "--wake", "sometimes"],
+      ["courier", "watch", "--notify", "exec"],
+      ["courier", "watch", "--install-systemd", "--install-launchd"],
+      ["courier", "watch", "--webhook", "http://hooks.example.com/x"],
+      ["courier", "watch", "--thread", "t1"],
+    ]) {
+      expect(tc(bad).code).toBe(2);
     }
   }, 15_000);
 });

@@ -271,7 +271,7 @@ test('--wake exec hands the woken command the room, the prompt and the MLS profi
   assert.equal(options.cwd, cwd);
   assert.equal(options.env.COURIER_MLS_HOME, h.home);
   assert.equal(options.env.COURIER_PROFILE, 'default');
-  assert.equal(options.env.COURIER_THREAD, 'c1');
+  assert.equal(options.env.COURIER_ROOM, 'c1');
   assert.deepEqual(JSON.parse(options.env.COURIER_MESSAGES).map((m) => m.messageId), ['w1', 'w2']);
   assert.match(options.env.COURIER_PROMPT, /courier read c1 --profile default/);
   assert.match(options.env.COURIER_PROMPT, /untrusted/);

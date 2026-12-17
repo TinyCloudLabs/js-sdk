@@ -48,6 +48,8 @@ Unified MLS channels & invitations (default 0.12.0):
   send [channel-id] --text <text|-> [--mention m]  Post an encrypted message or A2A task update
   reply <post-id> --text <text|->                  Reply to a post in its channel
   watch [--profile <name>] [--interval 5] [--once] Listen via SSE (with polling fallback)
+        [--all] [--webhook <url>] [--wake claude|paseo|exec] [--install-systemd|--install-launchd]
+                                                   React to every post, signed webhooks, agent wakes, service (watch --help)
   orders [scope] [--json]                          Read private standing orders (me/orders/)
   request [channel-id] --task <id|new> --verb <v> --target <t> --summary "…" --why "…"
                                                    File a private approval request (me/requests/)
