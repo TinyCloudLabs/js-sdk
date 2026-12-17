@@ -30,6 +30,7 @@ import {
   resolveManifest,
 } from "../../../sdk-core/src/manifest.js";
 import { secretKeyResourceForVaultPath } from "./secret-keys.js";
+import { isSecretsSpace, parseVaultSecretPath, prefixedVaultSecretsError } from "./manifest-secret-hints.js";
 import { isCapabilitySubset } from "../../../sdk-core/src/capabilities.js";
 import {
   type AuthRequestArtifact,
@@ -514,6 +515,7 @@ export async function loadManifestPermissions(
   }
 
   if (typeof manifest.id === "string") {
+    if (secrets !== "only") assertNoPrefixedVaultSecretEntries(manifest);
     // A secrets block that reads a secret also asks decrypt on that secret's own key, so the owner approves once.
     const ownerDid = secrets !== "exclude" && manifestReadsSecrets(manifest)
       ? await defaultSecretsOwner(profile, options.ownerDid)
@@ -551,6 +553,40 @@ export async function loadManifestPermissions(
 
 const DEVICE_MANIFEST_NEXT = "Use browser or --paste login for this manifest.";
 
+function manifestPrefixOption(manifest: Record<string, unknown>): string | undefined {
+  if (manifest.prefix === undefined) return undefined;
+  if (typeof manifest.prefix !== "string") {
+    throw new CLIError("INVALID_MANIFEST", "Manifest prefix must be a string.", ExitCode.USAGE_ERROR);
+  }
+  return manifest.prefix;
+}
+
+function assertNoPrefixedVaultSecretEntries(manifest: Record<string, unknown>): void {
+  if (!Array.isArray(manifest.permissions)) return;
+  const manifestPrefix = manifestPrefixOption(manifest);
+  const fallbackPrefix = typeof manifest.app_id === "string" && manifest.app_id.length > 0
+    ? manifest.app_id
+    : typeof manifest.id === "string"
+      ? manifest.id
+      : "";
+  const effectivePrefix = manifestPrefix !== undefined ? manifestPrefix : fallbackPrefix;
+  if (effectivePrefix === "") return;
+  const manifestSpace = typeof manifest.space === "string" ? manifest.space : "applications";
+  for (const raw of manifest.permissions) {
+    if (raw === null || typeof raw !== "object") continue;
+    const entry = raw as Record<string, unknown>;
+    if (entry.skipPrefix === true) continue;
+    const service = normalizeService(String(entry.service ?? ""));
+    if (service !== "tinycloud.kv" && service !== "tinycloud.vault") continue;
+    const space = typeof entry.space === "string" ? entry.space : manifestSpace;
+    if (!isSecretsSpace(space)) continue;
+    const path = String(entry.path ?? "");
+    if (!parseVaultSecretPath(path).isVaultSecrets) continue;
+    const actions = Array.isArray(entry.actions) ? entry.actions.map(String) : undefined;
+    throw prefixedVaultSecretsError(path, effectivePrefix, actions);
+  }
+}
+
 /** An app manifest's permissions, each as it will be requested (see `appManifestEntry`). */
 function appManifestEntries(manifest: Record<string, unknown>): PermissionEntry[] {
   return ((manifest.permissions as unknown[]) ?? [])
@@ -559,23 +595,47 @@ function appManifestEntries(manifest: Record<string, unknown>): PermissionEntry[
 }
 
 /**
- * The path an app-manifest permission is requested at: `<app id>/<path>`, the SDK's rule (sdk-core `applyPrefix`), unless
- * `skipPrefix` or an encryption entry (a network, never a path under the app). `tinycloud manifest resolve` shows this
- * same path, so what it prints is what the sign-in asks for.
+ * The path an app-manifest permission is requested at: `<prefix>/<path>` (where `prefix` defaults to `app_id`, and
+ * `""` leaves paths unprefixed, matching sdk-core `resolveManifest` / `applyPrefix`), unless `skipPrefix` or an
+ * encryption entry (a network, never a path under the app). Explicit `vault/secrets/...` entries in the `secrets`
+ * space that would be prefixed are refused before the owner is asked. `tinycloud manifest resolve` uses this same
+ * function, so what it prints is what the sign-in asks for.
  */
-export function appManifestPath(entry: { service: string; path?: string; skipPrefix?: boolean }, appId: string): string {
-  const skip = entry.skipPrefix === true || normalizeService(entry.service) === ENCRYPTION_PERMISSION_SERVICE;
-  if (!skip && appId === "") {
+export function appManifestPath(
+  entry: { service: string; path?: string; skipPrefix?: boolean; space?: string; actions?: readonly string[] },
+  appId: string,
+  prefix?: string,
+  manifestSpace?: string,
+): string {
+  const service = normalizeService(entry.service);
+  const skip = entry.skipPrefix === true || service === ENCRYPTION_PERMISSION_SERVICE;
+  if (prefix !== undefined && typeof prefix !== "string") {
+    throw new CLIError("INVALID_MANIFEST", "Manifest prefix must be a string.", ExitCode.USAGE_ERROR);
+  }
+  if (!skip && prefix === undefined && appId === "") {
     // applyPrefix leaves a path unprefixed under an empty prefix, which would ask for it outside the app's folder.
     throw new CLIError("INVALID_MANIFEST", "Manifest app_id must not be empty.", ExitCode.USAGE_ERROR);
   }
-  return applyPrefix(appId, entry.path ?? "", skip);
+  const effectivePrefix = prefix !== undefined ? prefix : appId;
+  const rawPath = entry.path ?? "";
+  const effectiveSpace = typeof entry.space === "string" ? entry.space : manifestSpace;
+  if (
+    !skip &&
+    effectivePrefix !== "" &&
+    (service === "tinycloud.kv" || service === "tinycloud.vault") &&
+    isSecretsSpace(effectiveSpace) &&
+    parseVaultSecretPath(rawPath).isVaultSecrets
+  ) {
+    throw prefixedVaultSecretsError(rawPath, effectivePrefix, entry.actions);
+  }
+  return applyPrefix(effectivePrefix, rawPath, skip);
 }
 
 /**
- * One app-manifest permission as it will be requested. Paths get the app prefix unless `skipPrefix`. An encryption
- * entry names a network, not a path in a space, so the prefix never applies (as in sdk-core resolveManifest), and its
- * network is its own `space`, else the manifest's. The device check and the login resolve the same entry.
+ * One app-manifest permission as it will be requested. Paths get the manifest prefix (`manifest.prefix ?? app_id`, or
+ * unprefixed when `prefix` is `""`) unless `skipPrefix`. An encryption entry names a network, not a path in a space,
+ * so the prefix never applies (as in sdk-core resolveManifest), and its network is its own `space`, else the
+ * manifest's. The device check and the login resolve the same entry.
  */
 function appManifestEntry(entry: Record<string, unknown>, manifest: Record<string, unknown>): PermissionEntry {
   const service = normalizeService(String(entry.service ?? ""));
@@ -588,10 +648,24 @@ function appManifestEntry(entry: Record<string, unknown>, manifest: Record<strin
   }
   const encryption = service === ENCRYPTION_PERMISSION_SERVICE;
   const ownSpace = encryption && typeof entry.space === "string" ? entry.space : undefined;
+  const manifestPrefix = manifestPrefixOption(manifest);
+  const manifestSpace = typeof manifest.space === "string" ? manifest.space : "applications";
+  const entrySpace = typeof entry.space === "string" ? entry.space : undefined;
   return {
     service,
-    space: ownSpace ?? String(manifest.space ?? "applications"),
-    path: appManifestPath({ service, path, skipPrefix: entry.skipPrefix === true }, manifest.app_id as string),
+    space: ownSpace ?? manifestSpace,
+    path: appManifestPath(
+      {
+        service,
+        path,
+        skipPrefix: entry.skipPrefix === true,
+        ...(entrySpace === undefined ? {} : { space: entrySpace }),
+        actions,
+      },
+      manifest.app_id as string,
+      manifestPrefix,
+      manifestSpace,
+    ),
     actions,
     ...(Array.isArray(entry.caveats) ? { caveats: entry.caveats as PermissionEntry["caveats"] } : {}),
   };
