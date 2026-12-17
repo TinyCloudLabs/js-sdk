@@ -57,7 +57,7 @@ import { runProbeChild, type ProbeRequest } from "../lib/probe-child.js";
 import { runCommand, type CommandOutcome } from "../lib/run-command.js";
 import { safeInline } from "../output/safe-text.js";
 import { abortableSleep, DEFAULT_WAIT_TIMEOUT, parseWaitTimeout, runSecretsWait } from "../lib/secrets-wait.js";
-import { isBotHistoryScope, secretKeyResource, secretKeyResourceForVaultPath, isOverlongStoredScope, unreadableSecretNote } from "../lib/secret-keys.js";
+import { isBotHistoryScope, secretKeyPathForVaultPath, secretKeyResource, secretKeyResourceForVaultPath, isOverlongStoredScope, unreadableSecretNote } from "../lib/secret-keys.js";
 import { canonicalNetworkUrn } from "../lib/owner-did.js";
 import { migrateSecrets } from "@tinycloud/sdk-services/secrets/migrate";
 import { keyApprovalsLine, MOVE_APPROVAL_LEAD_BYTES, planKeyApprovals, type KeyApprovalPlan } from "../lib/key-approval-batches.js";
@@ -323,7 +323,7 @@ async function ensureSecretsNode(
           "AUTH_REQUIRED",
           `Profile "${ctx.profile}" has ${session ? "an expired or unverified" : "no"} OpenKey session; headless secret access cannot open a browser login.`,
           ExitCode.AUTH_REQUIRED,
-          { hint: scopedSecretLoginHint(ctx.profile) },
+          { hint: scopedSecretSessionHint(ctx.profile) },
         );
       }
       // The refresh replaces the refused session; it targets the node discovery picks.
@@ -369,7 +369,16 @@ async function runSecretOperation<T>(params: {
   if (!canRequestOwnerPermissions(profile)) {
     return first;
   }
-  assertOwnerApprovalPossible(params.ctx.profile, profile, params.action, params.name);
+  assertOwnerApprovalPossible(
+    params.ctx.profile,
+    profile,
+    params.action,
+    params.name,
+    [],
+    params.scopeOptions?.scope,
+    params.space,
+    secretEncryptionNetworkId(params.node, params.space),
+  );
 
   const requested = secretPermissionEntries({
     action: params.action,
@@ -397,7 +406,16 @@ async function runSecretOperation<T>(params: {
 
 
 /** Browser approval is possible when the person can see stderr or answer on stdin. */
-function assertOwnerApprovalPossible(profileName: string, profile: ProfileConfig, action: SecretAction, name?: string, missing: readonly Readonly<Record<string, unknown>>[] = []): void {
+function assertOwnerApprovalPossible(
+  profileName: string,
+  profile: ProfileConfig,
+  action: SecretAction,
+  name?: string,
+  missing: readonly Readonly<Record<string, unknown>>[] = [],
+  scope?: string,
+  space?: string,
+  networkId?: string,
+): void {
   if (profile.authMethod !== "openkey" || process.stdin.isTTY || process.stderr.isTTY) return;
   const command = `${CLI_NAME} secrets ${action === "del" ? "delete" : action}${name ? ` ${name}` : ""}`;
   throw new CLIError(
@@ -413,13 +431,104 @@ function assertOwnerApprovalPossible(profileName: string, profile: ProfileConfig
       : `Profile "${profileName}" holds no grant for \`${command}\`, and requesting one needs an interactive browser approval.`,
     ExitCode.PERMISSION_DENIED,
     {
-      hint: scopedSecretLoginHint(profileName),
+      hint: scopedSecretGrantHint(profileName, {
+        ...(name === undefined ? {} : { name }),
+        ...(scope === undefined ? {} : { scope }),
+        ...(space === undefined ? {} : { space }),
+        ...(networkId === undefined ? {} : { networkId }),
+        ...(profile.ownerDid === undefined ? {} : { ownerDid: profile.ownerDid }),
+        action,
+      }),
     },
   );
 }
 
-function scopedSecretLoginHint(profileName: string): string {
-  return `Have the owner approve a scoped login whose manifest names the secret: ${CLI_NAME} --profile ${profileName} auth login --method openkey --paste --manifest <manifest.json>. Pass the owner's code on stdin, newline-terminated.`;
+/**
+ * Hint when a profile lacks a secret grant (`PERMISSION_DENIED`). `auth login --manifest` leaves manifest `secrets`
+ * out, so read/delete grants are requested with `auth request --grant --manifest <manifest.json> --secrets-only`,
+ * while `list` (directory prefix) and `put` (`kv/put,get` plus per-secret `key.create,decrypt`) emit exact `--cap`
+ * commands matching `secretPermissionEntries`.
+ */
+export function scopedSecretGrantHint(
+  profileName: string,
+  options: {
+    name?: string;
+    scope?: string;
+    action?: SecretAction;
+    space?: string;
+    ownerDid?: string;
+    networkId?: string;
+  } = {},
+): string {
+  const action = options.action ?? "get";
+  const space = options.space ?? SECRETS_SPACE;
+
+  if (action === "list") {
+    const listPrefix = resolveSecretListPrefix(options.scope ? { scope: options.scope } : {});
+    return `Request a list grant with: ${CLI_NAME} --profile ${profileName} auth request --grant --cap tinycloud.kv:${space}:${listPrefix}:list`;
+  }
+
+  if (action === "put") {
+    const hasName = options.name !== undefined && options.name.length > 0;
+    const resolved = hasName
+      ? resolveSecretPath(options.name!, options.scope ? { scope: options.scope } : {})
+      : undefined;
+    const canonicalScope = resolved !== undefined
+      ? resolved.scope
+      : options.scope
+        ? canonicalizeSecretScope(options.scope)
+        : undefined;
+    const vaultPath = resolved !== undefined
+      ? resolved.permissionPaths.vault
+      : canonicalScope === undefined
+        ? "vault/secrets/<NAME>"
+        : `vault/secrets/scoped/${canonicalScope}/<NAME>`;
+    const networkId = options.networkId ??
+      (options.ownerDid ? `urn:tinycloud:encryption:${options.ownerDid.split("#")[0]}:default` : undefined);
+    let keyResource: string | undefined;
+    if (networkId !== undefined) {
+      if (networkId.endsWith(":default")) {
+        if (resolved !== undefined) {
+          keyResource = secretKeyResourceForVaultPath(networkId, vaultPath);
+        } else {
+          const placeholderKeyPath = canonicalScope === undefined
+            ? "secrets/<name>"
+            : `secrets/scoped/${canonicalScope}/<name>`;
+          keyResource = `${networkId}/${placeholderKeyPath}`;
+        }
+      }
+    } else if (resolved !== undefined) {
+      const keyPath = secretKeyPathForVaultPath(vaultPath);
+      if (keyPath !== undefined) {
+        keyResource = `urn:tinycloud:encryption:<OWNER_DID>:default/${keyPath}`;
+      }
+    } else {
+      const placeholderKeyPath = canonicalScope === undefined
+        ? "secrets/<name>"
+        : `secrets/scoped/${canonicalScope}/<name>`;
+      keyResource = `urn:tinycloud:encryption:<OWNER_DID>:default/${placeholderKeyPath}`;
+    }
+    const caps = [
+      `--cap tinycloud.kv:${space}:${vaultPath}:put,get`,
+      ...(keyResource === undefined
+        ? []
+        : [`--cap tinycloud.encryption:encryption:${keyResource}:key.create,decrypt`]),
+    ];
+    return `Request a write grant with: ${CLI_NAME} --profile ${profileName} auth request --grant ${caps.join(" ")}`;
+  }
+
+  const secretName = options.name && options.name.length > 0 ? options.name : "<NAME>";
+  const spec: Record<string, unknown> = {
+    ...(options.scope ? { scope: options.scope } : {}),
+    actions: [action],
+  };
+  const snippet = JSON.stringify({ app_id: "<your-app-id>", secrets: { [secretName]: spec } });
+  return `Name the secret in a manifest (${snippet}) and request it with: ${CLI_NAME} --profile ${profileName} auth request --grant --manifest <manifest.json> --secrets-only`;
+}
+
+/** Hint when an OpenKey profile has no valid session in headless mode (`AUTH_REQUIRED`). */
+function scopedSecretSessionHint(profileName: string): string {
+  return `Have the owner approve a sign-in (${CLI_NAME} --profile ${profileName} auth login --method openkey --paste --manifest <manifest.json>; pass the code on stdin, newline-terminated), then request secrets with: ${CLI_NAME} --profile ${profileName} auth request --grant --manifest <manifest.json> --secrets-only`;
 }
 
 /** What a network grant lets the recipient do, printed once the grant is made; `expiry` is the signed end, when the node-sdk reports one. */
@@ -563,7 +672,7 @@ async function canonicalSecretGet(
 
     const profile = await ProfileManager.getProfile(params.ctx.profile);
     if (!canRequestOwnerPermissions(profile)) return result;
-    assertOwnerApprovalPossible(params.ctx.profile, profile, "get", params.name, approval.missing);
+    assertOwnerApprovalPossible(params.ctx.profile, profile, "get", params.name, approval.missing, params.scope);
     const node = params.node ?? ownerNode ?? await ensureSecretsNode(
       params.ctx,
       params.options,
@@ -639,6 +748,7 @@ export function invokeCommanderSecretGetAdapter(params: {
 function throwCanonicalSecretGetError(
   result: CanonicalSecretGetResult,
   name: string,
+  scope?: string,
 ): never {
   switch (result.status) {
     case "authority_required":
@@ -646,6 +756,13 @@ function throwCanonicalSecretGetError(
         "PERMISSION_DENIED",
         "Permission denied while reading secret",
         ExitCode.PERMISSION_DENIED,
+        {
+          hint: scopedSecretGrantHint(result.context.profile, {
+            name,
+            ...(scope === undefined ? {} : { scope }),
+            action: "get",
+          }),
+        },
       );
     case "setup_required": {
       // handleError re-validates the projected setup against the builder.
@@ -1176,6 +1293,17 @@ function secretKvAbility(action: SecretAction): SecretKvAbility {
   return SECRET_KV_ABILITIES[action];
 }
 
+function secretEncryptionNetworkId(node: TinyCloudNode | undefined, space: string | undefined): string | undefined {
+  if (!node) return undefined;
+  if ("getEncryptionNetworkIdForSpace" in node && typeof node.getEncryptionNetworkIdForSpace === "function") {
+    return node.getEncryptionNetworkIdForSpace(space ?? SECRETS_SPACE);
+  }
+  if ("getDefaultEncryptionNetworkId" in node && typeof node.getDefaultEncryptionNetworkId === "function") {
+    return node.getDefaultEncryptionNetworkId();
+  }
+  return undefined;
+}
+
 /**
  * What an owner approves for one secret command. A read decrypts with the secret's own key on the default network, and
  * with the network root on any other network. A write seals the value to the secret's own key: it asks to create that
@@ -1203,10 +1331,7 @@ export function secretPermissionEntries(params: {
   }];
   if (params.action !== "get" && !put) return permissions;
 
-  const networkId = "getEncryptionNetworkIdForSpace" in params.node &&
-    typeof params.node.getEncryptionNetworkIdForSpace === "function"
-    ? params.node.getEncryptionNetworkIdForSpace(params.space ?? SECRETS_SPACE)
-    : params.node.getDefaultEncryptionNetworkId();
+  const networkId = secretEncryptionNetworkId(params.node, params.space) ?? params.node.getDefaultEncryptionNetworkId();
   const key = networkId.endsWith(":default") ? secretKeyResourceForVaultPath(networkId, path) : undefined;
   if (params.action === "get") {
     permissions.push({
@@ -1463,7 +1588,7 @@ async function readSecret(params: {
 
   if (result.status !== "ok") {
     try {
-      throwCanonicalSecretGetError(result, name);
+      throwCanonicalSecretGetError(result, name, target.scopeOptions?.scope);
     } catch (error) {
       throw withOperationWarnings(error, result.warnings);
     }
@@ -2239,7 +2364,15 @@ export async function runSecretsWaitCommand(
           ...(owner === undefined ? {} : { owner }),
         };
         const result = await runSecretsWait(
-          { profile: ctx.profile, timeoutMs, consentHint: scopedSecretLoginHint(ctx.profile) },
+          {
+            profile: ctx.profile,
+            timeoutMs,
+            consentHint: scopedSecretGrantHint(ctx.profile, {
+              ...(validNames.length === 1 ? { name: validNames[0] } : {}),
+              ...(scope === undefined ? {} : { scope }),
+              action: "get",
+            }),
+          },
           {
             now: Date.now,
             sleep: abortableSleep,
