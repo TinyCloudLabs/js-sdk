@@ -1,6 +1,7 @@
-// verifyWebhook() for receivers: package exports, processed-id tracking, header letter case.
+// verifyWebhook() for receivers: package exports, processed-id tracking, header letter case, and the retry sleep.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import * as courier from '../dist/index.js';
 import * as webhookLib from '../dist/mls/webhook.js';
@@ -118,4 +119,34 @@ test('verifyWebhook reads header names in any letter case, from plain objects an
     assert.deepEqual(courier.verifyWebhook(headers, signed.body, { secret: SECRET, signerDid: signer.did, seen: false }), { type: 'ready' });
   }
   assert.throws(() => courier.verifyWebhook({ 'Webhook-Id': h['webhook-id'] }, signed.body, { secret: SECRET, seen: false }), /missing webhook headers/);
+});
+
+test('the retry sleep removes its abort listener and returns at once on an aborted signal', async () => {
+  const controller = new AbortController();
+  for (let i = 0; i < 50; i++) await webhookLib.sleepUntilAborted(0, controller.signal);
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+
+  const pending = webhookLib.sleepUntilAborted(60_000, controller.signal);
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 1);
+  controller.abort();
+  await pending;
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+
+  const started = Date.now();
+  await webhookLib.sleepUntilAborted(60_000, controller.signal);
+  assert.ok(Date.now() - started < 1_000);
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+
+  // A queue retrying many times through it leaves no listener behind either.
+  const live = new AbortController();
+  let calls = 0;
+  const queue = new webhookLib.WebhookQueue({ url: 'https://hooks.test/c', signer: deviceSigner() }, {
+    fetch: async () => { calls++; return new Response(null, { status: 503 }); },
+    now: () => Date.now(), log: () => {}, baseDelayMs: 0, maxAttempts: 5,
+    sleep: (ms) => webhookLib.sleepUntilAborted(ms, live.signal),
+  });
+  for (let i = 0; i < 10; i++) queue.push({ type: 'ready' });
+  await queue.drain();
+  assert.equal(calls, 50);
+  assert.equal(getEventListeners(live.signal, 'abort').length, 0);
 });

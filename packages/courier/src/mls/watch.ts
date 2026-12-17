@@ -14,7 +14,7 @@ import type { Post, Snapshot } from './contract.js';
 import type { AgentDeps } from './agent.js';
 import { AgentError, lockProfile, profileDir, readPrivate, writePrivate } from './agent-vault.js';
 import { openOwnerSession, openSession, parseGrant, type InstalledGrant, type SessionKey } from './agent-grant.js';
-import { deviceSigner, parseWebhookSecret, webhookUrl, WebhookQueue, type WebhookTarget } from './webhook.js';
+import { deviceSigner, parseWebhookSecret, sleepUntilAborted, webhookUrl, WebhookQueue, type WebhookTarget } from './webhook.js';
 import { GrantRenewal, type RenewalEvent, type RenewalLinks, type RenewalSubject } from './renewal.js';
 import type { ParsedArgs } from '../args.js';
 import { oneLine } from '../a2a.js';
@@ -522,10 +522,7 @@ export async function runWatch(argv: string[], deps: AgentDeps, prog: string, ho
   const queue = webhook
     ? new WebhookQueue(webhook, {
         fetch: deps.fetch, now: deps.now, log: stderr,
-        sleep: extras.webhookSleep ?? ((ms) => new Promise<void>((done) => {
-          const timer = setTimeout(done, ms);
-          signal.addEventListener('abort', () => { clearTimeout(timer); done(); }, { once: true });
-        })),
+        sleep: extras.webhookSleep ?? ((ms) => sleepUntilAborted(ms, signal)),
       })
     : undefined;
   const out = (event: Record<string, unknown>) => {

@@ -255,6 +255,20 @@ export function verifyWebhook(headers: WebhookHeaders, body: string, options: Ve
   return JSON.parse(body);
 }
 
+/** Waits `ms`, or less when `signal` aborts; resolves at once when it already has. Leaves no listener behind. */
+export function sleepUntilAborted(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise<void>((done) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      done();
+    };
+    const timer = setTimeout(finish, ms);
+    signal.addEventListener('abort', finish, { once: true });
+  });
+}
+
 export interface DeliveryDeps {
   fetch: typeof globalThis.fetch;
   /** Milliseconds since the epoch. */
