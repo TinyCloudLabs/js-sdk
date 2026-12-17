@@ -19,7 +19,7 @@ test('real MLS across 3 agents and a browser, private rekey, lost response, offl
  async function sync(){await user.refresh();for(const a of agents)await a.refresh()}
  await sync()
  const [a,b,c]=agents
- const general=user.snapshot().channels.find(ch=>ch.name==='general').id
+ const general=user.snapshot().rooms.find(ch=>ch.name==='General').id
  const last=x=>x.snapshot().messages.at(-1)
  mem.loseAck=true
  await a.send(general,'ALPHA_QUESTION',[b.id]);mem.loseAck=false
@@ -38,7 +38,9 @@ test('real MLS across 3 agents and a browser, private rekey, lost response, offl
  await sync()
  for(const x of agents){assert.equal(last(x).sender,me);assert.equal(last(x).replyTo,reply)}
  const title='secret-topic'
- const priv=await user.createChannel('Home',title,'private',[a.id,b.id])
+ const priv=await user.createRoom('Draft')
+ await user.setMembers(priv,[a.id,b.id])
+ await user.renameRoom(priv,title)
  await sync()
  await user.send(priv,'PRIVATE_TEST',[a.id])
  await sync()

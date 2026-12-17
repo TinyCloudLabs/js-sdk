@@ -187,20 +187,16 @@ Service:
 
 /** The post as JSON for stdout and webhooks: sanitized, with the room it was posted in as `room`. */
 export function roomPost(host: Pick<WatchHost, 'safePost'>, post: Post): Record<string, unknown> {
-  const { channel, room, ...rest } = host.safePost(post) as Record<string, unknown> & { channel?: unknown; room?: unknown };
-  const { id, ...tail } = rest;
-  return { id, room: room ?? channel, ...tail };
+  const { id, room, ...rest } = host.safePost(post) as Record<string, unknown>;
+  return { id, room, ...rest };
 }
 
 function roomOf(post: Post): string {
-  const value = (post as unknown as { room?: string }).room ?? (post as unknown as { channel?: string }).channel;
-  return oneLine(String(value ?? ''), 256).replace(/\s/g, '');
+  return oneLine(post.room, 256).replace(/\s/g, '');
 }
 
 function roomName(snapshot: Snapshot, id: string): string {
-  const rooms = ((snapshot as unknown as { rooms?: { id: string; name: string }[] }).rooms
-    ?? (snapshot as unknown as { channels?: { id: string; name: string }[] }).channels ?? []);
-  return oneLine(rooms.find((r) => r.id === id)?.name ?? id, 80);
+  return oneLine(snapshot.rooms.find((r) => r.id === id)?.name ?? id, 80);
 }
 
 // ---------- per-profile watch state (seen posts for --all, the daily wake budget) ----------

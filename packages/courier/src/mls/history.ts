@@ -1,4 +1,4 @@
-import type {Channel,Post,Workspace} from './contract.js'
+import type {Room,Post,Workspace} from './contract.js'
 import type {Access} from './ports.js'
 
 /** History is opt-in. The authenticated transport must bind the receiving
@@ -11,14 +11,14 @@ export interface HistoryTransfer {
  readonly kind:'device-transfer'
  readonly account:string
  readonly recipient:string
- sendEncrypted(page:Readonly<{channel:string;posts:readonly Post[]}>):Promise<void>
+ sendEncrypted(page:Readonly<{room:string;posts:readonly Post[]}>):Promise<void>
 }
 export interface HistoryArchive {
- readonly v:1
+ readonly v:2
  readonly kind:'courier-history-archive'
  readonly account:string
  readonly exportedAt:string
- readonly channels:Channel[]
+ readonly rooms:Room[]
  readonly messages:Post[]
 }
 
@@ -37,7 +37,7 @@ function assertNoSecrets(value:unknown,depth=0):void{
 function projectDisplayPost(m:Post,validIds:Set<string>):Post{
  const a2a=m.a2a&&typeof m.a2a==='object'&&!Array.isArray(m.a2a)?(assertNoSecrets(m.a2a),structuredClone(m.a2a)):undefined
  return {
-  id:m.id,channel:m.channel,sender:m.sender,text:m.text,at:m.at,mentions:[...m.mentions],
+  id:m.id,room:m.room,sender:m.sender,text:m.text,at:m.at,mentions:[...m.mentions],
   ...(m.replyTo&&validIds.has(m.replyTo)?{replyTo:m.replyTo}:{}),
   ...(m.task?{task:{id:m.task.id,state:m.task.state,contextId:m.task.contextId,
    ...(m.task.artifacts?{artifacts:m.task.artifacts.map(({name,text})=>({name,text}))}:{})}}:{}),
@@ -46,60 +46,58 @@ function projectDisplayPost(m:Post,validIds:Set<string>):Post{
 }
 
 export async function transferHistory(source:Pick<Workspace,'snapshot'>,access:Pick<Access,'authority'|'account'|'session'>,
-  channel:string,ids:readonly string[],transport:HistoryTransfer):Promise<void>{
+  room:string,ids:readonly string[],transport:HistoryTransfer):Promise<void>{
  if(access.session||transport.kind!=='device-transfer'||transport.account!==access.account||
   !/^did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{44}$/.test(transport.recipient))throw Error('History transfer requires an authorized device')
  if(!ids.length||ids.length>100||new Set(ids).size!==ids.length)throw Error('Invalid history selection')
  const owner=await access.authority(),s=source.snapshot()
- if(owner!==s.me||!s.connected||!s.channels.some(c=>c.id===channel&&c.members.includes(s.me))||
+ if(owner!==s.me||!s.connected||!s.rooms.some(c=>c.id===room&&c.members.includes(s.me))||
    !s.members.some(m=>m.id===owner&&m.role==='human')||owner===transport.recipient)throw Error('Owner device required')
  const chosen=new Set(ids)
- const posts=s.messages.filter(m=>m.channel===channel&&chosen.has(m.id)).map(m=>projectDisplayPost(m,chosen))
+ const posts=s.messages.filter(m=>m.room===room&&chosen.has(m.id)).map(m=>projectDisplayPost(m,chosen))
  if(posts.length!==ids.length)throw Error('History selection unavailable')
- await transport.sendEncrypted({channel,posts:structuredClone(posts)})
+ await transport.sendEncrypted({room,posts:structuredClone(posts)})
 }
 
-/** Exports display-only channel metadata and posts for owner re-enrollment; zero keys, MLS state, tickets, or private me/ records. */
+/** Exports display-only room metadata and posts for owner re-enrollment; zero keys, MLS state, tickets, or private me/ records. */
 export async function exportHistoryArchive(
  source:Pick<Workspace,'snapshot'>,
  access:Pick<Access,'authority'|'account'|'session'>,
- opts:{channels?:readonly string[];limit?:number}={},
+ opts:{rooms?:readonly string[];limit?:number}={},
 ):Promise<HistoryArchive>{
  if(access.session)throw Error('Owner device required for history export')
  const owner=await access.authority(),s=source.snapshot()
  if(!owner||owner!==s.me)throw Error('Owner device required for history export')
  const limit=Math.min(Math.max(1,opts.limit??5000),5000)
- const filter=opts.channels?new Set(opts.channels):undefined
- const channels=s.channels.filter(c=>!filter||filter.has(c.id)).map(c=>({
-  id:c.id,room:c.room,name:c.name,visibility:c.visibility,members:[...c.members],
- }))
- const chanIds=new Set(channels.map(c=>c.id))
- const rawMsgs=s.messages.filter(m=>chanIds.has(m.channel)).slice(-limit)
+ const filter=opts.rooms?new Set(opts.rooms):undefined
+ const rooms=s.rooms.filter(c=>!filter||filter.has(c.id)).map(c=>({id:c.id,name:c.name,members:[...c.members]}))
+ const roomIds=new Set(rooms.map(c=>c.id))
+ const rawMsgs=s.messages.filter(m=>roomIds.has(m.room)).slice(-limit)
  const validIds=new Set(rawMsgs.map(m=>m.id))
  const messages=rawMsgs.map(m=>projectDisplayPost(m,validIds))
- return structuredClone({v:1,kind:'courier-history-archive',account:access.account,exportedAt:new Date().toISOString(),channels,messages})
+ return structuredClone({v:2,kind:'courier-history-archive',account:access.account,exportedAt:new Date().toISOString(),rooms,messages} as HistoryArchive)
 }
 
 /** Validates an imported display-only history archive against expected account, rejecting any secret/key material. */
-export function importHistoryArchive(raw:unknown,expectedAccount:string):{channels:Channel[];messages:Post[]}{
+export function importHistoryArchive(raw:unknown,expectedAccount:string):{rooms:Room[];messages:Post[]}{
  if(!raw||typeof raw!=='object'||Array.isArray(raw))throw Error('Invalid history archive')
  assertNoSecrets(raw)
  const r=raw as Partial<HistoryArchive>
- if(r.v!==1||r.kind!=='courier-history-archive'||typeof r.account!=='string'||r.account.toLowerCase()!==expectedAccount.toLowerCase()){
+ if(r.kind!=='courier-history-archive')throw Error('Invalid history archive')
+ if((r as {v?:unknown}).v===1)throw Error('This history archive was exported by an older Courier version and cannot be imported')
+ if(r.v!==2||r.kind!=='courier-history-archive'||typeof r.account!=='string'||r.account.toLowerCase()!==expectedAccount.toLowerCase()){
   throw Error('History archive account mismatch')
  }
- if(!Array.isArray(r.channels)||!Array.isArray(r.messages))throw Error('Malformed history archive')
- const channels:Channel[]=r.channels.map(c=>{
-  if(!c||typeof c.id!=='string'||typeof c.room!=='string'||typeof c.name!=='string'||(c.visibility!=='room'&&c.visibility!=='private')||!Array.isArray(c.members)){
-   throw Error('Malformed channel in history archive')
-  }
-  return {id:c.id,room:c.room,name:c.name,visibility:c.visibility,members:c.members.filter((m):m is string=>typeof m==='string')}
+ if(!Array.isArray(r.rooms)||!Array.isArray(r.messages))throw Error('Malformed history archive')
+ const rooms:Room[]=r.rooms.map(c=>{
+  if(!c||typeof c.id!=='string'||typeof c.name!=='string'||!Array.isArray(c.members))throw Error('Malformed room in history archive')
+  return {id:c.id,name:c.name,members:c.members.filter((m):m is string=>typeof m==='string')}
  })
  const messages:Post[]=r.messages.map(m=>{
-  if(!m||typeof m.id!=='string'||typeof m.channel!=='string'||typeof m.sender!=='string'||typeof m.text!=='string'||!Number.isSafeInteger(m.at)||!Array.isArray(m.mentions)){
+  if(!m||typeof m.id!=='string'||typeof m.room!=='string'||typeof m.sender!=='string'||typeof m.text!=='string'||!Number.isSafeInteger(m.at)||!Array.isArray(m.mentions)){
    throw Error('Malformed message in history archive')
   }
   return projectDisplayPost(m,new Set(r.messages!.map(x=>x?.id).filter((x):x is string=>typeof x==='string')))
  })
- return {channels,messages}
+ return {rooms,messages}
 }

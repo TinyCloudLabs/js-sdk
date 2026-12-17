@@ -92,7 +92,7 @@ function harness(owner, fetch) {
       await vault.save(JSON.stringify({ secret: 'placeholder' }));
       return {
         id: agentId, invitation: () => `invite:${agentId}`, refresh: async () => {}, send: async () => {}, takeWakes: async () => [], close: () => {},
-        snapshot: () => ({ me: agentId, connected: true, pending: 0, members: [], channels: [], messages: [] }),
+        snapshot: () => ({ me: agentId, connected: true, pending: 0, members: [], rooms: [], messages: [] }),
       };
     },
   };

@@ -145,7 +145,7 @@ async function paired(t,n=1){
  t.after(()=>{for(const o of opened)o.close();for(const x of agents)x.a.close()})
  for(const [i,x] of agents.entries())await owner.addAgent('Agent'+i,x.a.invitation())
  for(const x of agents)await x.a.refresh()
- const general=owner.snapshot().channels[0].id
+ const general=owner.snapshot().rooms[0].id
  return {node,ov,owner,agents,general,reopen}
 }
 const texts=ws=>ws.snapshot().messages.map(m=>m.text)
@@ -210,7 +210,7 @@ test('host status is force-checked on boot, not every refresh; explicitly revoke
  assert.equal(x.a.snapshot().pending,0,'queued post published with the replacement grant')
  await o.refresh()
  assert.deepEqual(texts(o),['queued while paused'])
- assert.deepEqual(o.snapshot().channels[0].members.length,2,'agent was never removed and re-added')
+ assert.deepEqual(o.snapshot().rooms[0].members.length,2,'agent was never removed and re-added')
 })
 
 test('an agent offline across several renewals and an epoch change catches up from the ordered log without loss',async t=>{
@@ -238,7 +238,7 @@ test('an agent offline across several renewals and an epoch change catches up fr
  assert(texts(x.a).includes('old epoch post'),'previous epoch drained with the replacement grant')
  assert(!node.calls.accept.some(c=>c.agent===x.id&&c.cid===r1[0].cid),'stale intermediate ticket never activated')
  assert(node.calls.accept.some(c=>c.agent===x.id&&c.cid===r2[0].cid))
- assert.equal(snap.channels[0].members.length,4)
+ assert.equal(snap.rooms[0].members.length,4)
  await x.a.send(general,'back online',[])
  await o.refresh();await z.a.refresh();await y.a.refresh()
  assert(texts(o).includes('back online'))
@@ -291,9 +291,9 @@ test('transient host failures are retried and the old grant stays usable meanwhi
 
 test('removing a member mid-renewal revokes every grant minted for it and never resurrects the channel',async t=>{
  const {node,owner,agents:[x],general,reopen}=await paired(t)
- const p=await owner.createChannel('Home','side','private',[x.id])
+ const p=await owner.createRoom('side')
  await x.a.refresh()
- assert(x.a.snapshot().channels.some(c=>c.id===p))
+ assert(x.a.snapshot().rooms.some(c=>c.id===p))
  const advance=clock(t)
  advance(6*DAY+12*HOUR)
  node.interruptIssue=2 // both channel renewals are journaled and interrupted
@@ -307,10 +307,10 @@ test('removing a member mid-renewal revokes every grant minted for it and never 
  assert(node.of(x.id,p).every(g=>!g.active))
  assert(node.of(x.id,general).some(g=>g.active&&g.expires-Date.now()>TTL-HOUR),'the other channel still renewed')
  await x.a.refresh()
- assert.deepEqual(x.a.snapshot().channels.map(c=>c.id),[general])
+ assert.deepEqual(x.a.snapshot().rooms.map(c=>c.id),[general])
  assert(x.a.snapshot().connected)
  await o.refresh();await x.a.refresh()
- assert.deepEqual(x.a.snapshot().channels.map(c=>c.id),[general],'channel never resurrected')
+ assert.deepEqual(x.a.snapshot().rooms.map(c=>c.id),[general],'channel never resurrected')
  await x.a.send(general,'general works',[])
  await o.refresh()
  assert(texts(o).includes('general works'))
@@ -318,7 +318,7 @@ test('removing a member mid-renewal revokes every grant minted for it and never 
 
 test('ticket frames already revoked by a later removal are skipped by an offline agent',async t=>{
  const {node,owner,agents:[x],general}=await paired(t)
- const p=await owner.createChannel('Home','side','private',[x.id])
+ const p=await owner.createRoom('side')
  await x.a.refresh()
  const advance=clock(t)
  advance(6*DAY+12*HOUR)
@@ -331,7 +331,7 @@ test('ticket frames already revoked by a later removal are skipped by an offline
  t.after(()=>back.close())
  await back.refresh()
  assert(back.snapshot().connected,'control log not halted by stale frames')
- assert.deepEqual(back.snapshot().channels.map(c=>c.id),[general])
+ assert.deepEqual(back.snapshot().rooms.map(c=>c.id),[general])
  assert(!node.calls.accept.some(c=>c.agent===x.id&&pc.includes(c.cid)&&c.cid!==pc[0]),'revoked replacement never accepted')
  await back.send(general,'only general',[])
  await owner.refresh()
@@ -428,7 +428,7 @@ test('failed activation keeps the confirmed grant and retries the signed candida
 // ---- N3: removals must not wedge on dead tickets, and must still fail closed --------------
 const saved=ov=>JSON.parse(ov.data)
 const epochOf=(ov,c)=>saved(ov).groups[c].epoch
-const membersOf=(ws,c)=>ws.snapshot().channels.find(x=>x.id===c)?.members??[]
+const membersOf=(ws,c)=>ws.snapshot().rooms.find(x=>x.id===c)?.members??[]
 
 test('N3: removing an agent whose addition was journaled but never activated (not_found) completes and unblocks later work',async t=>{
  const {node,ov,owner,agents:[x],general}=await paired(t)
@@ -442,10 +442,10 @@ test('N3: removing an agent whose addition was journaled but never activated (no
   if(prepared)await prepared(p)
   throw Error('crashed after onPrepared')
  }
- await assert.rejects(owner.createChannel('Home','side','private',[x.id]),{code:'not-ready'})
+ await assert.rejects(owner.createRoom('side'),{code:'not-ready'})
  node.access.issue=issue
  assert.equal(calls.length,1)
- const side=owner.snapshot().channels.find(c=>c.name==='side').id
+ const side=owner.snapshot().rooms.find(c=>c.name==='side').id
  assert.equal(saved(ov).additions[0].prepared.cid,'prepared-never-active','addition journaled as prepared only')
  assert(!node.grants.has('prepared-never-active'),'host has no such grant (not_found)')
  const e0=epochOf(ov,general)
@@ -600,7 +600,7 @@ async function scopedNode(t){
  t.after(()=>x.a.close())
  await owner.addAgent('First',x.a.invitation())
  await x.a.refresh()
- const general=owner.snapshot().channels[0].id
+ const general=owner.snapshot().rooms[0].id
  const rotate=async()=>{client.sessionDid=(await device(0)).id;install()}
  const ticket=saved(vault).tickets[general][x.id]
  return {owner,open,node,client,rotate,vault,x,general,ticket}
@@ -637,7 +637,7 @@ test('rotated owner must revoke the still-live child before MLS removal, includi
 test('prior-session preparation without activation is settled via scoped revoke on removal',async t=>{
  const {owner,node,client,rotate,vault,x,ticket}=await scopedNode(t)
  client.interrupt=true
- await assert.rejects(owner.createChannel('Home','side','private',[x.id]),{code:'not-ready'})
+ await assert.rejects(owner.createRoom('side'),{code:'not-ready'})
  const pending=saved(vault).additions[0].prepared
  assert(!node.grants.has(pending.cid))
  await rotate()

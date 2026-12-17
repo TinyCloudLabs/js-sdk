@@ -33,6 +33,8 @@ export class AccessError extends Error {
 const fail=(code:AccessError['code'],m:string):never=>{throw new AccessError(code,m)}
 
 export const GRANT_EXPIRY_MS=7*86_400_000
+/** Invite link grants (claim + admitter) live as long as the link: one fixed lifetime, matching agent grants. */
+export const INVITE_GRANT_EXPIRY_MS=30*86_400_000
 /** Shortest grant the owner will activate. A shorter one means the owner session is about to end (SDK clamp). */
 export const MIN_GRANT_MS=2*86_400_000
 /** How long a confirmed-active status is trusted before the next kv() rechecks it. The host still enforces every request. */
@@ -123,15 +125,16 @@ export function channelPermissions(channel:string,agent:string,spaceId:string):P
     {service:'tinycloud.hooks',space:spaceId,path:`kv/${STREAM}${channel}`,actions:['subscribe']},
   ]
 }
-/** Single-use invite claimer permissions: read policy + authority + welcome, create claim, subscribe to welcome. */
+/** Invite link permissions: read policy + authority + per-guest welcomes, create a per-guest claim, subscribe to welcomes. */
 export function inviteClaimPermissions(inviteId:string,spaceId:string):PermissionEntry[]{
   checkInviteId(inviteId)
   return [
     {service:'tinycloud.kv',space:spaceId,path:`${INVITES}${inviteId}/policy.json`,actions:['get']},
-    {service:'tinycloud.kv',space:spaceId,path:`${INVITES}${inviteId}/welcome`,actions:['get']},
-    {service:'tinycloud.kv',space:spaceId,path:`${INVITES}${inviteId}/claim`,actions:['get','put']},
+    {service:'tinycloud.kv',space:spaceId,path:`${INVITES}${inviteId}/status`,actions:['get']},
+    {service:'tinycloud.kv',space:spaceId,path:`${INVITES}${inviteId}/welcomes/`,actions:['get']},
+    {service:'tinycloud.kv',space:spaceId,path:`${INVITES}${inviteId}/claims/`,actions:['get','put']},
     {service:'tinycloud.kv',space:spaceId,path:AUTH,actions:['get']},
-    {service:'tinycloud.hooks',space:spaceId,path:`kv/${INVITES}${inviteId}/welcome`,actions:['subscribe']},
+    {service:'tinycloud.hooks',space:spaceId,path:`kv/${INVITES}${inviteId}/welcomes`,actions:['subscribe']},
   ]
 }
 /**
@@ -144,9 +147,9 @@ export function inviteAdmitterPermissions(inviteId:string,channel:string,spaceId
     {service:'tinycloud.kv',space:spaceId,path:`${STREAM}${channel}/`,actions:['get','list','sync','put']},
     {service:'tinycloud.hooks',space:spaceId,path:`kv/${STREAM}${channel}`,actions:['subscribe']},
     {service:'tinycloud.kv',space:spaceId,path:`${INVITES}${inviteId}/`,actions:['get','list']},
-    {service:'tinycloud.kv',space:spaceId,path:`${INVITES}${inviteId}/welcome`,actions:['put']},
-    {service:'tinycloud.kv',space:spaceId,path:`${INVITES}${inviteId}/admitted`,actions:['put']},
-    {service:'tinycloud.hooks',space:spaceId,path:`kv/${INVITES}${inviteId}/claim`,actions:['subscribe']},
+    {service:'tinycloud.kv',space:spaceId,path:`${INVITES}${inviteId}/welcomes/`,actions:['put']},
+    {service:'tinycloud.kv',space:spaceId,path:`${INVITES}${inviteId}/admitted/`,actions:['put']},
+    {service:'tinycloud.hooks',space:spaceId,path:`kv/${INVITES}${inviteId}/claims`,actions:['subscribe']},
   ]
 }
 
@@ -194,7 +197,7 @@ export function exactClaimScope(entries:unknown,inviteId:string,spaceId:string){
 
 function verifyCommon(
   d:PortableDelegation,
-  o:{delegate:string;account:string;spaceId:string;host:string;disableSubDelegation:boolean;now?:number},
+  o:{delegate:string;account:string;spaceId:string;host:string;disableSubDelegation:boolean;now?:number;maxMs?:number},
 ){
   const now=o.now??Date.now()
   const {address,chain}=parseAccount(o.account,o.spaceId)
@@ -206,7 +209,7 @@ function verifyCommon(
   if(d.disableSubDelegation!==o.disableSubDelegation)fail('forbidden',o.disableSubDelegation?'grant must be terminal':'grant must permit sub-delegation')
   const exp=d.expiry instanceof Date?d.expiry.getTime():NaN
   if(!Number.isFinite(exp)||exp<=now+MARGIN_MS)fail('forbidden','grant expired')
-  if(exp>now+GRANT_EXPIRY_MS+MARGIN_MS)fail('forbidden','grant expiry too long')
+  if(exp>now+(o.maxMs??GRANT_EXPIRY_MS)+MARGIN_MS)fail('forbidden','grant expiry too long')
   return exp
 }
 
@@ -220,7 +223,7 @@ export function verifyGrant(d:PortableDelegation,o:{channel:string;agent:string;
 export function verifyAdmitterTicket(t:Ticket,o:{inviteId:string;channel:string;session:string;account:string;spaceId:string;host:string;now?:number}){
   if(!t||typeof t!=='object'||t.channel!==o.channel)fail('forbidden','admitter ticket channel mismatch')
   const d=decode(t)
-  const exp=verifyCommon(d,{delegate:o.session,account:o.account,spaceId:o.spaceId,host:o.host,disableSubDelegation:false,now:o.now})
+  const exp=verifyCommon(d,{delegate:o.session,account:o.account,spaceId:o.spaceId,host:o.host,disableSubDelegation:false,now:o.now,maxMs:INVITE_GRANT_EXPIRY_MS})
   exactAdmitterScope(d.resources,o.inviteId,o.channel,o.spaceId)
   return {delegation:d,expires:exp}
 }
@@ -228,7 +231,7 @@ export function verifyAdmitterTicket(t:Ticket,o:{inviteId:string;channel:string;
 export function verifyClaimTicket(t:Ticket,o:{inviteId:string;claimDid:string;account:string;spaceId:string;host:string;now?:number}){
   if(!t||typeof t!=='object'||t.subject!==o.claimDid)fail('forbidden','claim ticket subject mismatch')
   const d=decode(t)
-  const exp=verifyCommon(d,{delegate:o.claimDid,account:o.account,spaceId:o.spaceId,host:o.host,disableSubDelegation:true,now:o.now})
+  const exp=verifyCommon(d,{delegate:o.claimDid,account:o.account,spaceId:o.spaceId,host:o.host,disableSubDelegation:true,now:o.now,maxMs:INVITE_GRANT_EXPIRY_MS})
   exactClaimScope(d.resources,o.inviteId,o.spaceId)
   return {delegation:d,expires:exp}
 }
@@ -437,18 +440,18 @@ export function ownerAccess(client:unknown,kv:unknown,account:string,spaceId:str
       checkInviteId(req.inviteId);checkChannel(req.channel);checkDevice(req.claimDid,'claim key')
       const expiresMs=Date.parse(req.expiresAt)
       const now=Date.now()
-      if(!Number.isFinite(expiresMs)||expiresMs<=now+MARGIN_MS||expiresMs>now+GRANT_EXPIRY_MS+MARGIN_MS){
+      if(!Number.isFinite(expiresMs)||expiresMs<=now+MARGIN_MS||expiresMs>now+INVITE_GRANT_EXPIRY_MS+MARGIN_MS){
         fail('invalid-input','invite expiry out of bounds')
       }
       if(req.admitterSession!==undefined)checkDevice(req.admitterSession,'admitter session')
-      const ttlMs=Math.min(GRANT_EXPIRY_MS,Math.max(MARGIN_MS+1000,expiresMs-now))
+      const ttlMs=Math.min(INVITE_GRANT_EXPIRY_MS,Math.max(MARGIN_MS+1000,expiresMs-now))
       const claimRes=await c.delegateTo(req.claimDid,inviteClaimPermissions(req.inviteId,spaceId),{
         expiry:ttlMs,disableSubDelegation:true,requireActivation:true,
       })
       const cd=claimRes?.delegation??fail('unavailable','delegateTo returned no claim delegation')
       let claimTicket:Ticket
       try{
-        verifyCommon(cd,{delegate:req.claimDid,account,spaceId,host:origin,disableSubDelegation:true})
+        verifyCommon(cd,{delegate:req.claimDid,account,spaceId,host:origin,disableSubDelegation:true,maxMs:INVITE_GRANT_EXPIRY_MS})
         exactClaimScope(cd.resources,req.inviteId,spaceId)
         const s=await retry(()=>status(c,cd.cid))
         if(!isActive(s))fail('not-ready','claim grant was not activated')
@@ -460,7 +463,7 @@ export function ownerAccess(client:unknown,kv:unknown,account:string,spaceId:str
       })
       const ad=admRes?.delegation??fail('unavailable','delegateTo returned no admitter delegation')
       try{
-        verifyCommon(ad,{delegate:req.admitterSession,account,spaceId,host:origin,disableSubDelegation:false})
+        verifyCommon(ad,{delegate:req.admitterSession,account,spaceId,host:origin,disableSubDelegation:false,maxMs:INVITE_GRANT_EXPIRY_MS})
         exactAdmitterScope(ad.resources,req.inviteId,req.channel,spaceId)
         const s=await retry(()=>status(c,ad.cid))
         if(!isActive(s))fail('not-ready','admitter grant was not activated')

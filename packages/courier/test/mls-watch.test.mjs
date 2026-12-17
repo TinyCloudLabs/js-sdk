@@ -42,10 +42,10 @@ function harness() {
   const snapshot = () => ({
     me: agentId, connected: true, pending: 0,
     members: [{ id: agentId, name: 'bot', role: 'agent', paused: false }, { id: peer, name: 'sam', role: 'human', paused: false }],
-    channels: [{ id: 'c1', room: 'r1', name: 'general', visibility: 'room', members: [agentId, peer] }],
+    rooms: [{ id: 'c1', name: 'general', members: [agentId, peer] }],
     messages: [
-      { id: 'm1', channel: 'c1', sender: agentId, text: 'mine', at: 1, mentions: [] },
-      { id: 'm2', channel: 'c1', sender: peer, text: 'hi @bot', at: 2, mentions: [agentId] },
+      { id: 'm1', room: 'c1', sender: agentId, text: 'mine', at: 1, mentions: [] },
+      { id: 'm2', room: 'c1', sender: peer, text: 'hi @bot', at: 2, mentions: [agentId] },
       ...state.extra,
     ],
   });
@@ -178,7 +178,7 @@ test('watch --webhook delivers every event signed, with the room named room', as
   const deviceId = h.useDeviceVault();
   const secretFile = join(h.home, 'hook-secret');
   writeFileSync(secretFile, `${SECRET}\n`, { mode: 0o600 });
-  h.state.wakes.push({ id: 'w1', channel: 'c1', sender: h.peer, text: 'hey @bot', at: 3, mentions: [h.agentId] });
+  h.state.wakes.push({ id: 'w1', room: 'c1', sender: h.peer, text: 'hey @bot', at: 3, mentions: [h.agentId] });
   const posted = [];
   const fetch = async (url, init) => { posted.push({ url, init }); return new Response(null, { status: 200 }); };
   const r = await h.run(['watch', '--once', '--webhook', 'https://hooks.test/courier', '--webhook-secret-file', secretFile], { fetch, now: () => Date.now() });
@@ -192,7 +192,6 @@ test('watch --webhook delivers every event signed, with the room named room', as
   });
   assert.deepEqual(bodies, r.events);
   assert.equal(bodies[1].post.room, 'c1');
-  assert.ok(!('channel' in bodies[1].post));
   assert.ok(r.err.every((l) => !l.includes('whsec_') && !l.includes('0123456789abcdef')));
 });
 
@@ -218,9 +217,9 @@ test('watch wakes on mentions by default and on every new post with --all', asyn
   assert.deepEqual(r.events.filter((e) => e.type === 'wake'), []);
   assert.equal(r.events[0].react, 'all');
 
-  h.state.extra.push({ id: 'm3', channel: 'c1', sender: h.peer, text: 'no mention', at: 3, mentions: [] });
-  h.state.extra.push({ id: 'm4', channel: 'c1', sender: h.agentId, text: 'my own', at: 4, mentions: [] });
-  const mention = { id: 'm5', channel: 'c1', sender: h.peer, text: 'hi @bot', at: 5, mentions: [h.agentId] };
+  h.state.extra.push({ id: 'm3', room: 'c1', sender: h.peer, text: 'no mention', at: 3, mentions: [] });
+  h.state.extra.push({ id: 'm4', room: 'c1', sender: h.agentId, text: 'my own', at: 4, mentions: [] });
+  const mention = { id: 'm5', room: 'c1', sender: h.peer, text: 'hi @bot', at: 5, mentions: [h.agentId] };
   h.state.extra.push(mention);
   h.state.wakes.push(mention);
 
@@ -257,8 +256,8 @@ test('--wake exec hands the woken command the room, the prompt and the MLS profi
   const runs = [];
   const runner = async (bin, args, options) => { runs.push({ bin, args, options }); return { code: 0, stdout: '', stderr: '' }; };
   h.state.wakes.push(
-    { id: 'w1', channel: 'c1', sender: h.peer, text: 'first @bot', at: 3, mentions: [h.agentId] },
-    { id: 'w2', channel: 'c1', sender: h.peer, text: 'second @bot', at: 4, mentions: [h.agentId] },
+    { id: 'w1', room: 'c1', sender: h.peer, text: 'first @bot', at: 3, mentions: [h.agentId] },
+    { id: 'w2', room: 'c1', sender: h.peer, text: 'second @bot', at: 4, mentions: [h.agentId] },
   );
   const r = await h.run(['watch', '--once', '--wake', 'exec', '--exec', 'my-handler', '--unguarded', '--cwd', cwd], {
     env: { COURIER_MLS_HOME: h.home, COURIER_HOME: '/secret/legacy', GH_TOKEN: 'ghp_x', PATH: '/usr/bin:/bin' },
@@ -289,7 +288,7 @@ test('--wake claude runs under the guard settings in a clean HOME', async (t) =>
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const runs = [];
   const runner = async (bin, args, options) => { runs.push({ bin, args, options }); return { code: 0, stdout: '{"session_id":"s1"}', stderr: '' }; };
-  h.state.wakes.push({ id: 'w1', channel: 'c1', sender: h.peer, text: 'hey @bot', at: 3, mentions: [h.agentId] });
+  h.state.wakes.push({ id: 'w1', room: 'c1', sender: h.peer, text: 'hey @bot', at: 3, mentions: [h.agentId] });
   const r = await h.run(['watch', '--once', '--wake', 'claude', '--claude-bin', '/opt/claude', '--cwd', cwd], {
     watch: { run: runner, invocation: [process.execPath, '/opt/courier/cli.js', 'watch'] },
   });
@@ -351,9 +350,9 @@ test('the wake budget holds across watcher restarts', async (t) => {
   let runs = 0;
   const runner = async () => { runs++; return { code: 0, stdout: '', stderr: '' }; };
   const flags = ['watch', '--once', '--wake', 'exec', '--exec', 'x', '--unguarded', '--cwd', cwd, '--wake-budget', '1'];
-  h.state.wakes.push({ id: 'w1', channel: 'c1', sender: h.peer, text: '@bot', at: 3, mentions: [h.agentId] });
+  h.state.wakes.push({ id: 'w1', room: 'c1', sender: h.peer, text: '@bot', at: 3, mentions: [h.agentId] });
   assert.equal((await h.run(flags, { watch: { run: runner } })).code, 0);
-  h.state.wakes.push({ id: 'w2', channel: 'c1', sender: h.peer, text: '@bot', at: 4, mentions: [h.agentId] });
+  h.state.wakes.push({ id: 'w2', room: 'c1', sender: h.peer, text: '@bot', at: 4, mentions: [h.agentId] });
   const r = await h.run(flags, { watch: { run: runner } });
   assert.equal(runs, 1);
   assert.deepEqual(r.events.filter((e) => e.type !== 'ready').map((e) => e.type), ['wake', 'wake-budget']);
@@ -489,7 +488,7 @@ test('when the owner is needed the watcher announces the link once, keeps watchi
   await h.connected(30);
   const { links, calls } = fakeLinks(h, { pending: 4 });
   h.state.now = T0 + 24 * DAY;
-  h.state.wakes.push({ id: 'w1', channel: 'c1', sender: h.peer, text: '@bot', at: 3, mentions: [h.agentId] });
+  h.state.wakes.push({ id: 'w1', room: 'c1', sender: h.peer, text: '@bot', at: 3, mentions: [h.agentId] });
   const r = await watchFor(h, links, { step: 5_000, ticks: 400 });
   assert.equal(r.code, 0, r.err.join('\n'));
   const types = r.events.map((e) => e.type);
