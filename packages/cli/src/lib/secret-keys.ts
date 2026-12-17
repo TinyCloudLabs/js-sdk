@@ -12,18 +12,32 @@ export function isBotHistoryScope(scope: string): boolean {
 const VAULT_PREFIX = "vault/secrets/";
 
 /**
+ * The canonical key path (`secrets/<lower>` or `secrets/scoped/<scope>/<lower>`) for a vault secret path, or
+ * undefined for a path that is not one secret, a reserved name (`SCOPED`), or an overlong name/scope.
+ */
+export function secretKeyPathForVaultPath(vaultPath: string): string | undefined {
+  if (!vaultPath.startsWith(VAULT_PREFIX)) return undefined;
+  const parsed = parseSecretCatalogKey(vaultPath.slice(VAULT_PREFIX.length));
+  if (parsed === undefined) return undefined;
+  try {
+    return secretKeyPath(parsed.name, parsed.scope);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * The exact key resource of the secret at a vault path (`vault/secrets/…`) on `networkId`, with the owner in its
  * canonical form. Undefined for a path that is not one secret, and for a name with no key of its own (the reserved
  * `SCOPED`); `parseSecretCatalogKey` already refuses a name or scope over 64 characters.
  */
 export function secretKeyResourceForVaultPath(networkId: string, vaultPath: string): string | undefined {
-  if (!vaultPath.startsWith(VAULT_PREFIX)) return undefined;
-  const parsed = parseSecretCatalogKey(vaultPath.slice(VAULT_PREFIX.length));
-  if (parsed === undefined) return undefined;
+  const keyPath = secretKeyPathForVaultPath(vaultPath);
+  if (keyPath === undefined) return undefined;
   try {
     const network = parseEncryptionResource(networkId);
     if (network.kind !== "network") return undefined;
-    return formatKeyResource(network.networkId, secretKeyPath(parsed.name, parsed.scope));
+    return formatKeyResource(network.networkId, keyPath);
   } catch {
     // A reserved name, or an id that is not a network, has no key of its own.
     return undefined;
