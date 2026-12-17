@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -222,4 +222,28 @@ test("headless callback expiry exits with a Safari paste retry hint and invalida
     method: "POST", headers: { Origin: "https://openkey.test", "Content-Type": "application/json" },
     body: JSON.stringify({ transportVersion: 2, state: "A".repeat(43), result }),
   })).rejects.toThrow();
+});
+
+test("a handoff for a profile that belongs to one wallet prints its owner notice after the URL (TC-3328)", async () => {
+  const api = Bun.serve({ port: 0, fetch: () => Response.json({ transportVersion: 2, ticket: "A".repeat(43),
+    expiresAt: new Date(Date.now() + 300_000).toISOString() }, { status: 201 }) });
+  servers.push(api);
+  const printed: string[] = [];
+  const error = spyOn(console, "error").mockImplementation(((...args: unknown[]) => { printed.push(args.join(" ")); }) as never);
+  const notice = "This link is for the OpenKey account that holds wallet 0x1111 (profile \"publisher\").";
+  let flow: Awaited<ReturnType<typeof startPreparedOpenKeyHandoff>> | undefined;
+  try {
+    flow = await startPreparedOpenKeyHandoff({
+      prepared: { protocolVersion: 1, siwe: "original SDK SIWE",
+        jwk: { kty: "OKP", crv: "Ed25519", x: "public", d: "private" },
+        host: "https://node.example", verificationMethod: "did:key:z6MkPrepared#z6MkPrepared" },
+      openKeyHost: "https://openkey.so", apiHost: api.url.origin, noPopup: true, ownerNotice: notice,
+    });
+  } finally {
+    error.mockRestore();
+    await flow?.complete(false);
+  }
+  const url = printed.findIndex((line) => line.startsWith("Open this URL in a browser to authenticate: "));
+  expect(url).toBeGreaterThanOrEqual(0);
+  expect(printed.indexOf(notice)).toBeGreaterThan(url);
 });

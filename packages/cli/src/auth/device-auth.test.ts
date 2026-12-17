@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createCipheriv, createHmac, randomBytes } from "node:crypto";
 import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -339,6 +339,34 @@ describe("OpenKey device authorization", () => {
       return response(body);
     });
     await expect(acquire(openkey)).rejects.toMatchObject({ code: "DEVICE_AUTH_INVALID_RESPONSE", message: "OpenKey returned an invalid relay key" });
+  });
+
+  test("the default prompt names the expected owner's wallet and profile; a custom prompt is left as it is (TC-3328)", async () => {
+    const written: string[] = [];
+    const write = spyOn(process.stderr, "write").mockImplementation(((chunk: string | Uint8Array) => { written.push(String(chunk)); return true; }) as never);
+    try {
+      await acquire(openKeyRelayStub((start, id) => approved(start, id, { signed: requested })), { emitInstructions: undefined, expectedOwner: ownerDid, profileName: "publisher" });
+      await acquire(openKeyRelayStub((start, id) => approved(start, id, { signed: requested })), { expectedOwner: ownerDid, profileName: "custom" });
+      await acquire(openKeyRelayStub((start, id) => approved(start, id, { signed: requested })), { emitInstructions: undefined, profileName: "unpinned" });
+    } finally {
+      write.mockRestore();
+    }
+    const text = written.join("");
+    expect(text.split(`  This link is for the OpenKey account that holds wallet ${address} (profile "publisher"). Approve it while signed in to that account.\n  To use another OpenKey account,`).length).toBe(2);
+    expect(text).not.toContain('(profile "custom")');
+    expect(text).not.toContain('(profile "unpinned")');
+  });
+
+  test("a mismatch names the profile's wallet, or both full identifiers when only the chain differs (TC-3328)", async () => {
+    const openkey = () => openKeyRelayStub((start, id) => approved(start, id, { signed: requested }));
+    const other = "did:pkh:eip155:1:0x1111111111111111111111111111111111111111";
+    await expect(acquire(openkey(), { expectedOwner: other, ownerProfile: "publisher" })).rejects.toMatchObject({ code: "OPENKEY_OWNER_MISMATCH",
+      message: expect.stringContaining(`OpenKey approved with wallet ${address}, and profile "publisher" belongs to wallet 0x1111111111111111111111111111111111111111.`) });
+    await expect(acquire(openkey(), { expectedOwner: other })).rejects.toMatchObject({ code: "OPENKEY_OWNER_MISMATCH",
+      message: expect.stringContaining(`OpenKey approved with wallet ${address}, and this sign-in expects wallet 0x1111111111111111111111111111111111111111.`) });
+    const base = `did:pkh:eip155:8453:${address}`;
+    await expect(acquire(openkey(), { expectedOwner: base, ownerProfile: "publisher" })).rejects.toMatchObject({ code: "OPENKEY_OWNER_MISMATCH",
+      message: expect.stringContaining(`OpenKey approved with ${ownerDid}, and profile "publisher" belongs to ${base}.`) });
   });
 
   test("rejects an approval by an identity other than the expected owner", async () => {

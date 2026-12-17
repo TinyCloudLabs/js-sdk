@@ -214,8 +214,33 @@ describe("scoped first login", () => {
     const other = "did:pkh:eip155:1:0x1111111111111111111111111111111111111111";
     await ProfileManager.setProfile("scoped", { name: "scoped", host, did, sessionDid: did, chainId: 1, spaceName: "default", createdAt: new Date().toISOString(), ownerDid: other });
     const valid = await proof();
-    await expect(refreshOpenKeySession("scoped", host, { permissions: requested, openKeyAcquisition: async () => valid })).rejects.toMatchObject({ code: "OPENKEY_OWNER_MISMATCH" });
-    await expect(refreshOpenKeySession("scoped", host, { permissions: requested, expectedOwner: ownerDid, openKeyAcquisition: async () => valid })).rejects.toMatchObject({ code: "OPENKEY_OWNER_MISMATCH" });
+    const steps = expect.stringContaining("init --name <new-profile> --key-only");
+    await expect(refreshOpenKeySession("scoped", host, { permissions: requested, openKeyAcquisition: async () => valid })).rejects.toMatchObject({ code: "OPENKEY_OWNER_MISMATCH",
+      message: expect.stringMatching(new RegExp(`^OpenKey approved with wallet ${address}, and profile "scoped" belongs to wallet 0x1111111111111111111111111111111111111111\\. .*profile list`)) });
+    await expect(refreshOpenKeySession("scoped", host, { permissions: requested, expectedOwner: ownerDid, openKeyAcquisition: async () => valid })).rejects.toMatchObject({ code: "OPENKEY_OWNER_MISMATCH",
+      message: expect.stringMatching(new RegExp(`^Profile "scoped" belongs to wallet 0x1111111111111111111111111111111111111111, not wallet ${address}\\. `)) });
+    await expect(refreshOpenKeySession("scoped", host, { permissions: requested, expectedOwner: ownerDid, openKeyAcquisition: async () => valid })).rejects.toMatchObject({ message: steps });
+    expect(await ProfileManager.getSession("scoped")).toBeNull();
+  });
+
+  test("a profile without an owner says what this sign-in expects, not what the profile belongs to (TC-3328)", async () => {
+    const other = "did:pkh:eip155:1:0x1111111111111111111111111111111111111111";
+    const valid = await proof();
+    const refused = refreshOpenKeySession("scoped", host, { permissions: requested, expectedOwner: other, openKeyAcquisition: async () => valid });
+    await expect(refused).rejects.toMatchObject({ code: "OPENKEY_OWNER_MISMATCH", exitCode: 5,
+      message: expect.stringMatching(new RegExp(`^OpenKey approved with wallet ${address}, and this sign-in expects wallet 0x1111111111111111111111111111111111111111\\. `)) });
+    await expect(refused).rejects.toMatchObject({ message: expect.not.stringContaining("belongs to") });
+    expect(await ProfileManager.getSession("scoped")).toBeNull();
+  });
+
+  test("the same address on another chain is named by its full identifier, never as two equal wallets (TC-3328)", async () => {
+    const base = `did:pkh:eip155:8453:${address.toLowerCase()}`;
+    await ProfileManager.setProfile("scoped", { name: "scoped", host, did, sessionDid: did, chainId: 8453, spaceName: "default", createdAt: new Date().toISOString(), ownerDid: base });
+    const valid = await proof();
+    await expect(refreshOpenKeySession("scoped", host, { permissions: requested, openKeyAcquisition: async () => valid })).rejects.toMatchObject({ code: "OPENKEY_OWNER_MISMATCH", exitCode: 5,
+      message: expect.stringContaining(`OpenKey approved with ${ownerDid}, and profile "scoped" belongs to ${base}. `) });
+    await expect(refreshOpenKeySession("scoped", host, { permissions: requested, expectedOwner: ownerDid, openKeyAcquisition: async () => valid })).rejects.toMatchObject({ code: "OPENKEY_OWNER_MISMATCH", exitCode: 2,
+      message: expect.stringContaining(`Profile "scoped" belongs to ${base}, not ${ownerDid}. `) });
     expect(await ProfileManager.getSession("scoped")).toBeNull();
   });
 

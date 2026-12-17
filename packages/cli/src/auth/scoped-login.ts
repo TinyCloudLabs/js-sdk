@@ -13,6 +13,7 @@ import { isDeviceDefaultDecrypt, isRawEncryptionPermission, isVerifiedRawEncrypt
 import { canonicalNetworkUrn, canonicalOwnerDid, rawEncryptionOwnerMatches } from "../lib/owner-did.js";
 import { assertNoCaveatLimits } from "../lib/caveat-refusal.js";
 import { markClockDependent } from "./refusal.js";
+import { anotherAccountSteps, ownerMismatchNames } from "./owner-notice.js";
 import { keyAbilitiesFor, parseKeysPrefix, partialKeysGrantError, type ProfileNamedKeys } from "../lib/named-keys.js";
 import { SHARE_PUBLISHING_MANIFEST_REF } from "../share/publishing-manifest.js";
 
@@ -158,11 +159,17 @@ export function withVerifiedAuthority(session: Record<string, unknown>, signed: 
   };
 }
 
+/** The profile to name as the owner's in a mismatch: set only when the profile records an owner. */
+export function ownerProfileFor(profileName: string, profile: ProfileConfig | null | undefined): string | undefined {
+  return pinnedOwner(profile) === undefined ? undefined : profileName;
+}
+
 /** The owner a login must match: the profile's pinned owner, or `--owner`. They must agree when both exist. */
 export function expectedOwnerFor(profileName: string, profile: ProfileConfig | null | undefined, requested: string | undefined): string | undefined {
   const pinned = pinnedOwner(profile);
   if (pinned && requested && normalizePkhIdentifier(pinned) !== normalizePkhIdentifier(requested)) {
-    throw new CLIError("OPENKEY_OWNER_MISMATCH", `Profile "${profileName}" belongs to ${pinned}, not ${requested}. Use a new profile for another account.`, ExitCode.USAGE_ERROR);
+    const names = ownerMismatchNames(pinned, requested);
+    throw new CLIError("OPENKEY_OWNER_MISMATCH", `Profile "${profileName}" belongs to ${names.expected}, not ${names.actual}. ${anotherAccountSteps()}`, ExitCode.USAGE_ERROR);
   }
   return pinned ?? requested;
 }
@@ -412,6 +419,8 @@ function withCapabilitiesRead(permissions: PermissionEntry[], space: string): Pe
 export interface SignedSessionExpectations {
   /** Primary DID the approving identity must match, when known. */
   expectedOwner?: string;
+  /** The profile whose recorded owner `expectedOwner` is; a mismatch names it. Unset when the owner came only from `--owner`. */
+  ownerProfile?: string;
   /**
    * The longest lifetime the signed request allows: the request's `grantLifetimeSeconds`, which is the requested
    * `--expiry`. A signed expiry beyond it (+ skew) is refused. The user may sign a SHORTER lifetime (the SDK accepts a
@@ -516,7 +525,9 @@ export function verifySignedSession(
   }
   const ownerDid = `did:pkh:eip155:${data.chainId}:${data.address}`;
   if (expected.expectedOwner && normalizePkhIdentifier(expected.expectedOwner) !== normalizePkhIdentifier(ownerDid)) {
-    throw new CLIError("OPENKEY_OWNER_MISMATCH", `The approved signing identity differs from this profile's owner. ${notStored} Use a new profile for another account.`, ExitCode.PERMISSION_DENIED);
+    const names = ownerMismatchNames(expected.expectedOwner, ownerDid);
+    const wanted = expected.ownerProfile === undefined ? `this sign-in expects ${names.expected}` : `profile "${expected.ownerProfile}" belongs to ${names.expected}`;
+    throw new CLIError("OPENKEY_OWNER_MISMATCH", `OpenKey approved with ${names.actual}, and ${wanted}. ${notStored} ${anotherAccountSteps()}`, ExitCode.PERMISSION_DENIED);
   }
   return { ownerDid, permissions, expiresAt };
 }

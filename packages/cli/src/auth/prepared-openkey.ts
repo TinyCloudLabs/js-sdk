@@ -82,6 +82,8 @@ export async function startPreparedOpenKeyHandoff(options: {
   paste?: boolean;
   /** How long the approval stays open; tests shorten the five-minute default. */
   expiryMs?: number;
+  /** Shown after the URL: which account the sign-in is for and how to use another (`ownerLinkNotice`). */
+  ownerNotice?: string;
 }): Promise<PreparedOpenKeyHandoff> {
   const origin = new URL(options.openKeyHost).origin;
   const state = randomBytes(32);
@@ -229,6 +231,7 @@ export async function startPreparedOpenKeyHandoff(options: {
     process.on("SIGINT", cancelled);
     process.on("SIGTERM", cancelled);
     console.error(`Open this URL in a browser to authenticate: ${url}`);
+    if (options.ownerNotice !== undefined) console.error(options.ownerNotice);
     if (!options.noPopup && !options.paste) {
       try { await open(url); }
       catch { console.error("Could not open browser. Use the printed URL or paste the signed code."); }
