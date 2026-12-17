@@ -33930,14 +33930,20 @@ function validVerifiedRecipient(r) {
   return false;
 }
 function invitePolicyBytes(p) {
-  return enc.encode(JSON.stringify(["xyz.tinycloud.courier/mls/v1/invite-policy", p.v, p.inviteId, p.channel, p.owner, p.account, p.spaceId, p.admitter ?? null, p.admitterSession ?? null, p.maxUses, p.expiresAt, p.recipient ?? null, p.recipientIdentifier ?? null]));
+  return enc.encode(JSON.stringify(["xyz.tinycloud.courier/mls/v1/invite-policy", p.v, p.inviteId, p.room, p.mode, p.owner, p.account, p.spaceId, p.admitter ?? null, p.admitterSession ?? null, p.expiresAt, p.recipient ?? null, p.recipientIdentifier ?? null]));
 }
 function signInvitePolicy(ownerDevice, fields) {
   const { s, seed } = deviceSecret(ownerDevice);
   if (s.id !== fields.owner)
     fail5("invite policy owner does not match device");
-  if (!validChannel(fields.channel))
-    fail5("invalid channel");
+  if (!validChannel(fields.room))
+    fail5("invalid room");
+  if (fields.mode !== "anyone" && fields.mode !== "person")
+    fail5("invalid invite mode");
+  if (fields.mode === "person" && !fields.recipient && !fields.recipientIdentifier)
+    fail5("person invite needs a recipient");
+  if (fields.mode === "anyone" && (fields.recipient || fields.recipientIdentifier))
+    fail5("anyone invite cannot name a recipient");
   if (!fields.inviteId || typeof fields.inviteId !== "string" || fields.inviteId.length > 128)
     fail5("invalid inviteId");
   const expMs = Date.parse(fields.expiresAt);
@@ -33949,7 +33955,7 @@ function signInvitePolicy(ownerDevice, fields) {
     fail5("invalid recipient id");
   if (fields.recipientIdentifier !== void 0 && !validVerifiedRecipient(fields.recipientIdentifier))
     fail5("invalid recipient identifier");
-  const body = { v: 1, maxUses: 1, ...fields };
+  const body = { v: 2, ...fields };
   return { ...body, sig: wire("signature", ed255192.sign(invitePolicyBytes(body), seed)) };
 }
 function verifyInvitePolicy(ownerDid, raw) {
@@ -33957,9 +33963,11 @@ function verifyInvitePolicy(ownerDid, raw) {
     return false;
   const p = raw;
   const pub = publicKeyFromDid(ownerDid);
-  if (!pub || p.v !== 1 || p.maxUses !== 1 || p.owner !== ownerDid)
+  if (!pub || p.v !== 2 || p.owner !== ownerDid)
     return false;
-  if (!validChannel(p.channel) || typeof p.inviteId !== "string" || !p.inviteId || p.inviteId.length > 128)
+  if (p.mode === "person" ? !p.recipient && !p.recipientIdentifier : p.mode !== "anyone" || p.recipient !== void 0 || p.recipientIdentifier !== void 0)
+    return false;
+  if (!validChannel(p.room) || typeof p.inviteId !== "string" || !p.inviteId || p.inviteId.length > 128)
     return false;
   if (typeof p.account !== "string" || !p.account || typeof p.spaceId !== "string" || !p.spaceId)
     return false;
@@ -34041,7 +34049,7 @@ async function addByInvite(group, guestId, keyPackage, policy, now = Date.now())
     fail5("invalid invite policy");
   if (!policy.admitter || w.me !== policy.admitter)
     fail5("device is not the authorized invite admitter");
-  if (policy.channel !== w.channel || policy.maxUses !== 1)
+  if (policy.room !== w.channel)
     fail5("invite policy mismatch");
   if (Date.parse(policy.expiresAt) < now)
     fail5("invite expired");
@@ -34049,7 +34057,7 @@ async function addByInvite(group, guestId, keyPackage, policy, now = Date.now())
     fail5("invalid member id");
   if (policy.recipient && policy.recipient !== guestId)
     fail5("invite is bound to a different recipient");
-  if ((w.usedInvites ?? []).includes(policy.inviteId))
+  if ((w.usedInvites ?? []).includes(inviteUse(policy, guestId)))
     fail5("invite already used");
   if (leafOf(state.ratchetTree, guestId))
     fail5("already a member");
@@ -34089,7 +34097,7 @@ async function addByInvite(group, guestId, keyPackage, policy, now = Date.now())
     fail5("unexpected epoch");
   wipe(r.consumed);
   committedEpochs.add(epochKey(state));
-  const out = await save({ ...w, used: [...w.used, refB64], usedInvites: [...w.usedInvites ?? [], policy.inviteId] }, r.newState, hash);
+  const out = await save({ ...w, used: [...w.used, refB64], usedInvites: [...w.usedInvites ?? [], inviteUse(policy, guestId)] }, r.newState, hash);
   const auth = { policy, admitter: w.me, guest: guestId, keyPackageRef: refB64, admitterSig };
   return { group: out, commit: wire("commit", encode5(mlsMessageEncoder, r.commit)), welcome: wire("welcome", encode5(mlsMessageEncoder, r.welcome)), auth };
 }
@@ -34159,7 +34167,7 @@ async function join2(me2, owner, channel, welcome, opts) {
     if (parsed?.v !== 1 || !verifyInvitePolicy(owner, parsed.policy))
       return fail5("delegated welcome has invalid invite policy");
     const policy = parsed.policy;
-    if (policy.channel !== channel || policy.maxUses !== 1 || parsed.admitter !== policy.admitter)
+    if (policy.room !== channel || parsed.admitter !== policy.admitter)
       return fail5("delegated welcome policy mismatch");
     if (parsed.guest !== s.id || policy.recipient && policy.recipient !== s.id)
       return fail5("delegated welcome guest mismatch");
@@ -34174,7 +34182,7 @@ async function join2(me2, owner, channel, welcome, opts) {
     const sigOk = ed255192.verify(unb64(admitterSigRaw), delegatedAdmitAttestation(state.groupContext.groupId, state.groupContext.epoch, unb64(pkg.ref), policy.inviteId, s.id), admitterLeaf.key);
     if (!sigOk)
       return fail5("delegated welcome signature invalid");
-    usedInvites = [policy.inviteId];
+    usedInvites = [inviteUse(policy, s.id)];
   }
   spentPackages.add(pkg.ref);
   const rest = { ...s, packages: s.packages.filter((p) => p.ref !== pkg.ref) };
@@ -34300,7 +34308,7 @@ async function advance(group, owner, commit, auth, opts) {
   if (!verifyInvitePolicy(w.owner, auth.policy))
     fail5("invalid delegated admit policy");
   const policy = auth.policy;
-  if (policy.channel !== w.channel || policy.maxUses !== 1 || policy.admitter !== auth.admitter)
+  if (policy.room !== w.channel || policy.admitter !== auth.admitter)
     fail5("delegated admit policy mismatch");
   const now = opts?.now ?? Date.now();
   if (Date.parse(policy.expiresAt) + CLOCK_SKEW * 1e3 < now)
@@ -34309,7 +34317,7 @@ async function advance(group, owner, commit, auth, opts) {
     fail5("invalid guest id");
   if (policy.recipient && policy.recipient !== auth.guest)
     fail5("delegated admit recipient mismatch");
-  if ((w.usedInvites ?? []).includes(policy.inviteId))
+  if ((w.usedInvites ?? []).includes(inviteUse(policy, auth.guest)))
     fail5("invite already used");
   if (w.used.includes(auth.keyPackageRef))
     fail5("key package already used");
@@ -34349,7 +34357,7 @@ async function advance(group, owner, commit, auth, opts) {
   wipe(r.consumed);
   if (w.me === w.owner)
     committedEpochs.add(epochKey(state));
-  return save({ ...w, used: [...w.used, auth.keyPackageRef], usedInvites: [...w.usedInvites ?? [], policy.inviteId] }, r.newState, hash);
+  return save({ ...w, used: [...w.used, auth.keyPackageRef], usedInvites: [...w.usedInvites ?? [], inviteUse(policy, auth.guest)] }, r.newState, hash);
 }
 async function sign3(me2, body) {
   if (typeof body !== "string")
@@ -34391,7 +34399,7 @@ function restoreUnpublishedDevice(before, after) {
     if (!keep.has(p.ref))
       spentPackages.delete(p.ref);
 }
-var SUITE, ATTEST_EXT, DELEGATED_ADMIT_EXT, MAX_PACKAGES, MIN_REMAINING, MAX_LIFETIME, CLOCK_SKEW, MAX_SEND_SKIP, enc, dec, WIRE, MlsFailure, fail5, b642, unb64, ED_PREFIX, authService, suite, MAX_SPENT_STATES, MAX_TRACKED_GROUPS, spentStates, spentPackages, epochFloor, sendHigh, committedEpochs, nowSec, wipe, WALLET_DID, EMAIL_CANON, rejectAllHandshakes, SIGN_LABEL;
+var SUITE, ATTEST_EXT, DELEGATED_ADMIT_EXT, MAX_PACKAGES, MIN_REMAINING, MAX_LIFETIME, CLOCK_SKEW, MAX_SEND_SKIP, enc, dec, WIRE, MlsFailure, fail5, b642, unb64, ED_PREFIX, authService, suite, MAX_SPENT_STATES, MAX_TRACKED_GROUPS, spentStates, spentPackages, epochFloor, sendHigh, committedEpochs, nowSec, wipe, WALLET_DID, EMAIL_CANON, inviteUse, rejectAllHandshakes, SIGN_LABEL;
 var init_mls = __esm({
   "../courier/dist/mls/mls.js"() {
     "use strict";
@@ -34453,6 +34461,7 @@ var init_mls = __esm({
     wipe = (xs) => xs.forEach(zeroOutUint8Array);
     WALLET_DID = /^did:pkh:eip155:(\d{1,12}):(0x[0-9a-f]{40})$/;
     EMAIL_CANON = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    inviteUse = (p, guest) => p.mode === "person" ? p.inviteId : p.inviteId + "\n" + guest;
     rejectAllHandshakes = () => "reject";
     SIGN_LABEL = enc.encode("xyz.tinycloud.courier/sign/v1\n");
   }
@@ -34919,7 +34928,7 @@ function projectDisplayPost(m, validIds) {
   const a2a = m.a2a && typeof m.a2a === "object" && !Array.isArray(m.a2a) ? (assertNoSecrets(m.a2a), structuredClone(m.a2a)) : void 0;
   return {
     id: m.id,
-    channel: m.channel,
+    room: m.room,
     sender: m.sender,
     text: m.text,
     at: m.at,
@@ -34939,24 +34948,27 @@ function importHistoryArchive(raw, expectedAccount) {
     throw Error("Invalid history archive");
   assertNoSecrets(raw);
   const r = raw;
-  if (r.v !== 1 || r.kind !== "courier-history-archive" || typeof r.account !== "string" || r.account.toLowerCase() !== expectedAccount.toLowerCase()) {
+  if (r.kind !== "courier-history-archive")
+    throw Error("Invalid history archive");
+  if (r.v === 1)
+    throw Error("This history archive was exported by an older Courier version and cannot be imported");
+  if (r.v !== 2 || r.kind !== "courier-history-archive" || typeof r.account !== "string" || r.account.toLowerCase() !== expectedAccount.toLowerCase()) {
     throw Error("History archive account mismatch");
   }
-  if (!Array.isArray(r.channels) || !Array.isArray(r.messages))
+  if (!Array.isArray(r.rooms) || !Array.isArray(r.messages))
     throw Error("Malformed history archive");
-  const channels = r.channels.map((c) => {
-    if (!c || typeof c.id !== "string" || typeof c.room !== "string" || typeof c.name !== "string" || c.visibility !== "room" && c.visibility !== "private" || !Array.isArray(c.members)) {
-      throw Error("Malformed channel in history archive");
-    }
-    return { id: c.id, room: c.room, name: c.name, visibility: c.visibility, members: c.members.filter((m) => typeof m === "string") };
+  const rooms = r.rooms.map((c) => {
+    if (!c || typeof c.id !== "string" || typeof c.name !== "string" || !Array.isArray(c.members))
+      throw Error("Malformed room in history archive");
+    return { id: c.id, name: c.name, members: c.members.filter((m) => typeof m === "string") };
   });
   const messages = r.messages.map((m) => {
-    if (!m || typeof m.id !== "string" || typeof m.channel !== "string" || typeof m.sender !== "string" || typeof m.text !== "string" || !Number.isSafeInteger(m.at) || !Array.isArray(m.mentions)) {
+    if (!m || typeof m.id !== "string" || typeof m.room !== "string" || typeof m.sender !== "string" || typeof m.text !== "string" || !Number.isSafeInteger(m.at) || !Array.isArray(m.mentions)) {
       throw Error("Malformed message in history archive");
     }
     return projectDisplayPost(m, new Set(r.messages.map((x) => x?.id).filter((x) => typeof x === "string")));
   });
-  return { channels, messages };
+  return { rooms, messages };
 }
 var SECRET_KEYS;
 var init_history = __esm({
@@ -36101,9 +36113,9 @@ function parseVerifiedRecipient(raw) {
 }
 function walletProofMessage(args) {
   return [
-    "TinyCloud Courier Invite Wallet Proof v1",
+    "TinyCloud Courier Invite Wallet Proof v2",
     `inviteId:${args.inviteId}`,
-    `channel:${args.channel}`,
+    `room:${args.room}`,
     `guest:${args.guest}`,
     `session:${args.session}`,
     `wallet:${args.wallet.toLowerCase()}`
@@ -36177,14 +36189,32 @@ function asKv2(x) {
 function invitePolicyKey(inviteId) {
   return `${INVITES}${checkId(inviteId, INVITE_ID, "inviteId")}/policy.json`;
 }
-function inviteClaimKey(inviteId) {
-  return `${INVITES}${checkId(inviteId, INVITE_ID, "inviteId")}/claim`;
+function inviteClaimsPrefix(inviteId) {
+  return `${INVITES}${checkId(inviteId, INVITE_ID, "inviteId")}/claims/`;
 }
-function inviteWelcomeKey(inviteId) {
-  return `${INVITES}${checkId(inviteId, INVITE_ID, "inviteId")}/welcome`;
+function inviteClaimKey(inviteId, guest) {
+  return inviteClaimsPrefix(inviteId) + checkId(guest, DEVICE, "guest");
 }
-function inviteAdmittedKey(inviteId) {
-  return `${INVITES}${checkId(inviteId, INVITE_ID, "inviteId")}/admitted`;
+function inviteWelcomeKey(inviteId, guest) {
+  return `${INVITES}${checkId(inviteId, INVITE_ID, "inviteId")}/welcomes/${checkId(guest, DEVICE, "guest")}`;
+}
+function inviteAdmittedKey(inviteId, guest) {
+  return `${INVITES}${checkId(inviteId, INVITE_ID, "inviteId")}/admitted/${checkId(guest, DEVICE, "guest")}`;
+}
+function claimGuests(inviteId, keys2) {
+  const prefix = inviteClaimsPrefix(inviteId);
+  return [...new Set(keys2.map((k2) => k2.startsWith(prefix) ? k2.slice(prefix.length) : "").filter((g) => DEVICE.test(g)))];
+}
+function inviteStatusKey(inviteId) {
+  return `${INVITES}${checkId(inviteId, INVITE_ID, "inviteId")}/status`;
+}
+async function signInviteStatus(owner, inviteId, state) {
+  return { v: 2, inviteId, state, sig: await sign3(owner, statusBody(inviteId, state)) };
+}
+async function verifyInviteStatus(raw, owner, inviteId) {
+  if (!isObj(raw) || raw.v !== 2 || raw.inviteId !== inviteId || raw.state !== "used" && raw.state !== "off" || !isStr(raw.sig))
+    return void 0;
+  return await verify3(owner, statusBody(inviteId, raw.state), raw.sig) ? raw.state : void 0;
 }
 function newClaimKeyPair() {
   const secret = ed255192.utils.randomSecretKey();
@@ -36207,15 +36237,15 @@ function verifyClaimKeyPair(raw) {
     throw Error("Claim DID mismatch");
   return { did: did2, jwk: { kty: "OKP", crv: "Ed25519", x, d } };
 }
-function parseTicketObj(x, channel, subject) {
-  if (!isObj(x) || !isStr(x.cid) || !isStr(x.subject) || !isStr(x.wire) || x.channel !== channel || !Number.isSafeInteger(x.expires)) {
+function parseTicketObj(x, room, subject) {
+  if (!isObj(x) || !isStr(x.cid) || !isStr(x.subject) || !isStr(x.wire) || x.channel !== room || !Number.isSafeInteger(x.expires)) {
     throw Error("Invalid invite ticket");
   }
   if (subject !== void 0 && x.subject !== subject)
     throw Error("Ticket subject mismatch");
   if (x.cid.length > 512 || x.subject.length > 512 || x.wire.length > 65536)
     throw Error("Oversized invite ticket");
-  return { cid: x.cid, channel, subject: x.subject, expires: x.expires, wire: x.wire };
+  return { cid: x.cid, channel: room, subject: x.subject, expires: x.expires, wire: x.wire };
 }
 function buildInviteUrl(payload, baseUrl = DEFAULT_INVITE_BASE_URL) {
   checkOrigin(baseUrl);
@@ -36246,9 +36276,11 @@ function parseInviteUrl(rawUrl) {
   } catch {
     throw Error("Malformed invite fragment");
   }
-  if (!isObj(parsed) || parsed.v !== 1 || parsed.inviteId !== inviteId)
+  if (isObj(parsed) && parsed.v === 1)
+    throw Error("This invite link was made by an older Courier version; ask for a new link");
+  if (!isObj(parsed) || parsed.v !== 2 || parsed.inviteId !== inviteId)
     throw Error("Invite URL payload mismatch");
-  const channel = checkId(parsed.channel, CHANNEL, "channel");
+  const room = checkId(parsed.room, ROOM, "room");
   const owner = checkId(parsed.owner, DEVICE, "owner");
   const account = checkId(parsed.account, ACCOUNT, "account");
   const spaceId = isStr(parsed.spaceId) && parsed.spaceId ? parsed.spaceId : (() => {
@@ -36256,11 +36288,11 @@ function parseInviteUrl(rawUrl) {
   })();
   const host = checkOrigin(parsed.host);
   const claimKey = verifyClaimKeyPair(parsed.claimKey);
-  const claimTicket = parseTicketObj(parsed.claimTicket, channel, claimKey.did);
-  return { v: 1, inviteId, channel, owner, account, spaceId, host, claimKey, claimTicket };
+  const claimTicket = parseTicketObj(parsed.claimTicket, room, claimKey.did);
+  return { v: 2, inviteId, room, owner, account, spaceId, host, claimKey, claimTicket };
 }
 async function signJoinClaim(guest, fields, sessionJwk) {
-  const body = { v: 1, guest: guest.id, ...fields };
+  const body = { v: 2, guest: guest.id, ...fields };
   const canonical = claimBody(body);
   const sig = await sign3(guest, canonical);
   let sessionSig;
@@ -36294,13 +36326,13 @@ function parseVerifiedProof(raw) {
     ...isStr(raw.sig) ? { sig: raw.sig } : {}
   };
 }
-async function verifyJoinClaim(raw, expectedInviteId, expectedChannel) {
-  if (!isObj(raw) || raw.v !== 1)
+async function verifyJoinClaim(raw, expectedInviteId, expectedRoom) {
+  if (!isObj(raw) || raw.v !== 2)
     return void 0;
-  const { inviteId, channel, guest, session, name: name2, role, keyPackage, claimedAt, sig, sessionSig } = raw;
+  const { inviteId, room, guest, session, name: name2, role, keyPackage, claimedAt, sig, sessionSig } = raw;
   if (!isStr(inviteId) || !INVITE_ID.test(inviteId) || expectedInviteId && inviteId !== expectedInviteId)
     return void 0;
-  if (!isStr(channel) || !CHANNEL.test(channel) || expectedChannel && channel !== expectedChannel)
+  if (!isStr(room) || !ROOM.test(room) || expectedRoom && room !== expectedRoom)
     return void 0;
   if (!isStr(guest) || !DEVICE.test(guest) || !isStr(session) || !SESSION.test(session))
     return void 0;
@@ -36317,7 +36349,7 @@ async function verifyJoinClaim(raw, expectedInviteId, expectedChannel) {
     return void 0;
   if (!await usablePackage(guest, keyPackage))
     return void 0;
-  const body = { v: 1, inviteId, channel, guest, session, name: name2, role, keyPackage, claimedAt, ...verifiedProof ? { verifiedProof } : {} };
+  const body = { v: 2, inviteId, room, guest, session, name: name2, role, keyPackage, claimedAt, ...verifiedProof ? { verifiedProof } : {} };
   const canonical = claimBody(body);
   if (!await verify3(guest, canonical, sig))
     return void 0;
@@ -36338,7 +36370,7 @@ async function verifyRecipientBinding(policy, claim, opts = {}) {
       return false;
     const expectedMessage = walletProofMessage({
       inviteId: claim.inviteId,
-      channel: claim.channel,
+      room: claim.room,
       guest: claim.guest,
       session: claim.session,
       wallet: id.value
@@ -36365,17 +36397,17 @@ async function verifyRecipientBinding(policy, claim, opts = {}) {
   return false;
 }
 async function signInviteWelcome(signer, fields) {
-  const body = { v: 1, admitter: signer.id, ...fields };
+  const body = { v: 2, admitter: signer.id, ...fields };
   return { ...body, sig: await sign3(signer, welcomeBody(body)) };
 }
-async function verifyInviteWelcome(raw, expectedSigner, inviteId, channel, guest) {
-  if (!isObj(raw) || raw.v !== 1 || raw.inviteId !== inviteId || raw.channel !== channel || raw.guest !== guest || raw.admitter !== expectedSigner)
+async function verifyInviteWelcome(raw, expectedSigner, inviteId, room, guest) {
+  if (!isObj(raw) || raw.v !== 2 || raw.inviteId !== inviteId || raw.room !== room || raw.guest !== guest || raw.admitter !== expectedSigner)
     return void 0;
   if (!Number.isSafeInteger(raw.commitEpoch) || !isStr(raw.welcome) || !isStr(raw.sig))
     return void 0;
   let ticket;
   try {
-    ticket = parseTicketObj(raw.ticket, channel, guest);
+    ticket = parseTicketObj(raw.ticket, room, guest);
   } catch {
     return void 0;
   }
@@ -36383,17 +36415,17 @@ async function verifyInviteWelcome(raw, expectedSigner, inviteId, channel, guest
   const metaPacket = raw.metaPacket === void 0 ? void 0 : isStr(raw.metaPacket) ? raw.metaPacket : null;
   if (metaEpoch === null || metaPacket === null)
     return void 0;
-  const body = { v: 1, inviteId, channel, guest, commitEpoch: raw.commitEpoch, welcome: raw.welcome, ticket, admitter: expectedSigner, ...metaEpoch !== void 0 ? { metaEpoch } : {}, ...metaPacket !== void 0 ? { metaPacket } : {} };
+  const body = { v: 2, inviteId, room, guest, commitEpoch: raw.commitEpoch, welcome: raw.welcome, ticket, admitter: expectedSigner, ...metaEpoch !== void 0 ? { metaEpoch } : {}, ...metaPacket !== void 0 ? { metaPacket } : {} };
   if (!await verify3(expectedSigner, welcomeBody(body), raw.sig))
     return void 0;
   return { ...body, sig: raw.sig };
 }
 async function signInviteAdmitted(signer, fields) {
-  const body = { v: 1, admitter: signer.id, ...fields };
+  const body = { v: 2, admitter: signer.id, ...fields };
   return { ...body, sig: await sign3(signer, admittedBody(body)) };
 }
-async function verifyInviteAdmitted(raw, expectedSigner, inviteId, channel) {
-  if (!isObj(raw) || raw.v !== 1 || raw.inviteId !== inviteId || raw.channel !== channel || raw.admitter !== expectedSigner)
+async function verifyInviteAdmitted(raw, expectedSigner, inviteId, room) {
+  if (!isObj(raw) || raw.v !== 2 || raw.inviteId !== inviteId || raw.room !== room || raw.admitter !== expectedSigner)
     return void 0;
   if (!Number.isSafeInteger(raw.epoch) || !isStr(raw.guest) || !DEVICE.test(raw.guest) || !isStr(raw.session) || !SESSION.test(raw.session))
     return void 0;
@@ -36401,11 +36433,11 @@ async function verifyInviteAdmitted(raw, expectedSigner, inviteId, channel) {
     return void 0;
   let ticket;
   try {
-    ticket = parseTicketObj(raw.ticket, channel, raw.guest);
+    ticket = parseTicketObj(raw.ticket, room, raw.guest);
   } catch {
     return void 0;
   }
-  const body = { v: 1, inviteId, channel, epoch: raw.epoch, guest: raw.guest, session: raw.session, name: raw.name, role: raw.role, admitter: expectedSigner, ticket, commit: raw.commit, ...raw.auth ? { auth: raw.auth } : {} };
+  const body = { v: 2, inviteId, room, epoch: raw.epoch, guest: raw.guest, session: raw.session, name: raw.name, role: raw.role, admitter: expectedSigner, ticket, commit: raw.commit, ...raw.auth ? { auth: raw.auth } : {} };
   if (!await verify3(expectedSigner, admittedBody(body), raw.sig))
     return void 0;
   return { ...body, sig: raw.sig };
@@ -36450,25 +36482,71 @@ async function createInviteJson(kvObj, key, value, sameMatch) {
   }
   throw Error(`Invite write failed (${code3 ?? status3})`);
 }
+async function listInviteKeys(kvObj, prefix) {
+  const kv2 = kvObj;
+  if (!kv2 || typeof kv2.list !== "function")
+    throw Error("Invite KV listing unavailable");
+  const out = /* @__PURE__ */ new Set(), cursors = /* @__PURE__ */ new Set();
+  let cursor;
+  for (let page = 0; page < 100; page++) {
+    const r = await kv2.list({ prefix, limit: 1e3, timeout: 8e3, ...cursor ? { cursor } : {} });
+    if (!r.ok) {
+      if (r.error?.code === "KV_NOT_FOUND" || Number(r.error?.meta?.status) === 404)
+        return [];
+      throw Error(`Invite listing failed (${r.error?.code ?? r.error?.meta?.status})`);
+    }
+    for (const k2 of r.data.keys)
+      if (isStr(k2))
+        out.add(k2.startsWith(prefix) ? k2 : prefix + k2);
+    if (!r.data.truncated)
+      return [...out].sort();
+    cursor = r.data.nextCursor;
+    if (!cursor || cursors.has(cursor))
+      break;
+    cursors.add(cursor);
+  }
+  throw Error("Incomplete invite listing");
+}
 async function claimInvite(args) {
   const link = parseInviteUrl(args.url);
   const role = args.role ?? "agent";
   const clean4 = cleanName(args.name);
-  if (!DEVICE.test(args.guestDevice.id) || !SESSION.test(args.guestSession))
+  const me2 = args.guestDevice.id;
+  if (!DEVICE.test(me2) || !SESSION.test(args.guestSession))
     throw Error("Invalid guest identity");
   const authority = await args.claimAccess.authority();
   if (!authority || authority !== link.owner)
     throw Error("Owner authority mismatch");
-  const policy = await readInviteJson(args.claimAccess.kv, invitePolicyKey(link.inviteId));
+  const inactive = (e) => /\b(401|403)\b|unauthori[sz]ed|forbidden|revoked/i.test(String(e?.message ?? e)) ? Error("This invite link is no longer active") : e;
+  const policy = await readInviteJson(args.claimAccess.kv, invitePolicyKey(link.inviteId)).catch((e) => {
+    throw inactive(e);
+  });
   if (!verifyInvitePolicy(link.owner, policy))
     throw Error("Invite policy missing or invalid signature");
-  if (policy.inviteId !== link.inviteId || policy.channel !== link.channel || policy.account !== link.account || policy.spaceId !== link.spaceId) {
+  if (policy.inviteId !== link.inviteId || policy.room !== link.room || policy.account !== link.account || policy.spaceId !== link.spaceId) {
     throw Error("Invite policy does not match link");
   }
-  if (policy.recipient && policy.recipient !== args.guestDevice.id)
-    throw Error("Invite is restricted to a different recipient");
-  if (policy.recipientIdentifier?.kind === "did" && policy.recipientIdentifier.value !== args.guestDevice.id)
-    throw Error("Invite is restricted to a different recipient");
+  const base3 = { inviteId: link.inviteId, room: link.room, owner: link.owner, policy };
+  const welcomeKey2 = inviteWelcomeKey(link.inviteId, me2);
+  const admitted = async (raw) => {
+    const w = (policy.admitter ? await verifyInviteWelcome(raw, policy.admitter, link.inviteId, link.room, me2) : void 0) ?? await verifyInviteWelcome(raw, link.owner, link.inviteId, link.room, me2);
+    if (!w)
+      throw Error("Invalid invite welcome record");
+    const extra = { ticket: w.ticket, admitter: w.admitter, ...w.metaEpoch !== void 0 ? { metaEpoch: w.metaEpoch } : {}, ...w.metaPacket ? { metaPacket: w.metaPacket } : {} };
+    if (args.existingGroup && args.existingGroup.channel === link.room && args.existingGroup.members.includes(me2)) {
+      return { status: "admitted", alreadyJoined: true, ...base3, group: args.existingGroup, ...extra };
+    }
+    return { status: "admitted", ...base3, group: await join2(args.guestDevice, link.owner, link.room, w.welcome), ...extra };
+  };
+  const existingWelcome = await readInviteJson(args.claimAccess.kv, welcomeKey2).catch((e) => {
+    throw inactive(e);
+  });
+  if (existingWelcome)
+    return admitted(existingWelcome);
+  if (policy.recipient && policy.recipient !== me2)
+    throw Error("Invite is for someone else");
+  if (policy.recipientIdentifier?.kind === "did" && policy.recipientIdentifier.value !== me2)
+    throw Error("Invite is for someone else");
   if (policy.recipientIdentifier?.kind === "email" && (!args.verifiedProof || args.verifiedProof.kind !== "email" || args.verifiedProof.identifier.toLowerCase() !== policy.recipientIdentifier.value.toLowerCase())) {
     throw Error(`Invite requires a verified email credential for ${policy.recipientIdentifier.value}`);
   }
@@ -36476,24 +36554,20 @@ async function claimInvite(args) {
     throw Error(`Invite requires wallet proof for ${policy.recipientIdentifier.value}`);
   }
   if (Date.now() > Date.parse(policy.expiresAt))
-    throw Error("Invite expired");
-  const existingWelcomeRaw = await readInviteJson(args.claimAccess.kv, inviteWelcomeKey(link.inviteId));
-  if (existingWelcomeRaw) {
-    const w = (policy.admitter ? await verifyInviteWelcome(existingWelcomeRaw, policy.admitter, link.inviteId, link.channel, args.guestDevice.id) : void 0) ?? await verifyInviteWelcome(existingWelcomeRaw, link.owner, link.inviteId, link.channel, args.guestDevice.id);
-    if (!w)
-      throw Error("Invite already claimed by another device");
-    if (args.existingGroup && args.existingGroup.channel === link.channel && args.existingGroup.members.includes(args.guestDevice.id)) {
-      return { status: "admitted", alreadyJoined: true, inviteId: link.inviteId, channel: link.channel, owner: link.owner, policy, group: args.existingGroup, ticket: w.ticket, admitter: w.admitter, ...w.metaEpoch !== void 0 ? { metaEpoch: w.metaEpoch } : {}, ...w.metaPacket ? { metaPacket: w.metaPacket } : {} };
-    }
-    const group = await join2(args.guestDevice, link.owner, link.channel, w.welcome);
-    return { status: "admitted", inviteId: link.inviteId, channel: link.channel, owner: link.owner, policy, group, ticket: w.ticket, admitter: w.admitter, ...w.metaEpoch !== void 0 ? { metaEpoch: w.metaEpoch } : {}, ...w.metaPacket ? { metaPacket: w.metaPacket } : {} };
-  }
+    throw Error("This invite link has expired");
+  const state = await verifyInviteStatus(await readInviteJson(args.claimAccess.kv, inviteStatusKey(link.inviteId)).catch((e) => {
+    throw inactive(e);
+  }), link.owner, link.inviteId);
+  if (state === "used")
+    throw Error("This invite link has already been used");
+  if (state === "off")
+    throw Error("This invite link is no longer active");
   const kp = args.guestDevice.packages.at(-1);
-  if (!kp || !await usablePackage(args.guestDevice.id, kp))
+  if (!kp || !await usablePackage(me2, kp))
     throw Error("Guest device has no usable key packages");
   const claim = await signJoinClaim(args.guestDevice, {
     inviteId: link.inviteId,
-    channel: link.channel,
+    room: link.room,
     session: args.guestSession,
     name: clean4,
     role,
@@ -36501,9 +36575,10 @@ async function claimInvite(args) {
     claimedAt: Date.now(),
     ...args.verifiedProof ? { verifiedProof: args.verifiedProof } : {}
   }, args.guestSessionJwk);
-  await createInviteJson(args.claimAccess.kv, inviteClaimKey(link.inviteId), claim, (existing) => isObj(existing) && existing.v === 1 && existing.inviteId === link.inviteId && existing.channel === link.channel && existing.guest === args.guestDevice.id && existing.session === args.guestSession);
-  if (!policy.admitter) {
-    return { status: "pending-owner", inviteId: link.inviteId, channel: link.channel, owner: link.owner, policy };
+  try {
+    await createInviteJson(args.claimAccess.kv, inviteClaimKey(link.inviteId, me2), claim, (existing) => isObj(existing) && existing.v === 2 && existing.inviteId === link.inviteId && existing.room === link.room && existing.guest === me2 && existing.session === args.guestSession);
+  } catch (e) {
+    throw inactive(e);
   }
   const deadline = Date.now() + (args.waitMs ?? 15e3);
   let wakeResolve;
@@ -36515,8 +36590,8 @@ async function claimInvite(args) {
   const ac = new AbortController();
   const onAbort = () => ac.abort();
   args.signal?.addEventListener("abort", onAbort, { once: true });
-  if (args.claimAccess.hooks) {
-    const sub2 = args.claimAccess.hooks.subscribe([{ space: link.spaceId, service: "kv", pathPrefix: `${INVITES}${link.inviteId}/welcome` }], { signal: ac.signal, onReady: wake });
+  if (args.claimAccess.hooks && deadline > Date.now()) {
+    const sub2 = args.claimAccess.hooks.subscribe([{ space: link.spaceId, service: "kv", pathPrefix: `${INVITES}${link.inviteId}/welcomes` }], { signal: ac.signal, onReady: wake });
     void (async () => {
       try {
         for await (const _ev of sub2)
@@ -36527,17 +36602,12 @@ async function claimInvite(args) {
   }
   try {
     while (true) {
-      const raw = await readInviteJson(args.claimAccess.kv, inviteWelcomeKey(link.inviteId));
-      if (raw) {
-        const w = await verifyInviteWelcome(raw, policy.admitter, link.inviteId, link.channel, args.guestDevice.id) ?? await verifyInviteWelcome(raw, link.owner, link.inviteId, link.channel, args.guestDevice.id);
-        if (!w)
-          throw Error("Invalid invite welcome record");
-        const group = await join2(args.guestDevice, link.owner, link.channel, w.welcome);
-        return { status: "admitted", inviteId: link.inviteId, channel: link.channel, owner: link.owner, policy, group, ticket: w.ticket, admitter: w.admitter, ...w.metaEpoch !== void 0 ? { metaEpoch: w.metaEpoch } : {}, ...w.metaPacket ? { metaPacket: w.metaPacket } : {} };
-      }
+      const raw = await readInviteJson(args.claimAccess.kv, welcomeKey2);
+      if (raw)
+        return admitted(raw);
       const left2 = deadline - Date.now();
       if (left2 <= 0 || args.signal?.aborted)
-        return { status: "pending-watcher", inviteId: link.inviteId, channel: link.channel, owner: link.owner, policy };
+        return { status: "pending", ...base3 };
       await Promise.race([
         new Promise((r) => {
           wakeResolve = r;
@@ -36550,7 +36620,7 @@ async function claimInvite(args) {
     args.signal?.removeEventListener("abort", onAbort);
   }
 }
-var DEFAULT_INVITE_BASE_URL, INVITE_DEFAULT_TTL_MS, INVITE_MAX_TTL_MS, INVITE_ID, DEVICE, CHANNEL, ACCOUNT, SESSION, MAX_KV_BYTES, enc2, dec2, registeredEmailVerifier, isObj, isStr, CLAIM_SIGN_LABEL, claimBody, welcomeBody, admittedBody, sleep3;
+var DEFAULT_INVITE_BASE_URL, INVITE_LIFETIME_MS, INVITE_ID, DEVICE, ROOM, ACCOUNT, SESSION, MAX_KV_BYTES, enc2, dec2, registeredEmailVerifier, isObj, isStr, statusBody, CLAIM_SIGN_LABEL, claimBody, welcomeBody, admittedBody, sleep3;
 var init_invites = __esm({
   "../courier/dist/mls/invites.js"() {
     "use strict";
@@ -36562,11 +36632,10 @@ var init_invites = __esm({
     init_ports();
     init_delivery();
     DEFAULT_INVITE_BASE_URL = "https://courier.tinycloud.xyz";
-    INVITE_DEFAULT_TTL_MS = 24 * 36e5;
-    INVITE_MAX_TTL_MS = 7 * 864e5;
+    INVITE_LIFETIME_MS = 30 * 864e5;
     INVITE_ID = /^[A-Za-z0-9_-]{8,128}$/;
     DEVICE = /^did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{44}$/;
-    CHANNEL = /^[A-Za-z0-9_-]{1,128}$/;
+    ROOM = /^[A-Za-z0-9_-]{1,128}$/;
     ACCOUNT = /^did:pkh:eip155:(\d{1,12}):(0x[0-9a-f]{40})$/;
     SESSION = /^did:[a-z0-9]{1,16}:[A-Za-z0-9._:%-]{1,256}$/;
     MAX_KV_BYTES = 512 * 1024;
@@ -36574,10 +36643,11 @@ var init_invites = __esm({
     dec2 = new TextDecoder("utf-8", { fatal: true });
     isObj = (x) => typeof x === "object" && x !== null && !Array.isArray(x);
     isStr = (x) => typeof x === "string";
+    statusBody = (inviteId, state) => JSON.stringify(["xyz.tinycloud.courier/mls/v1/invite-status", 2, inviteId, state]);
     CLAIM_SIGN_LABEL = enc2.encode("xyz.tinycloud.courier/sign/v1\n");
-    claimBody = (c) => JSON.stringify(["xyz.tinycloud.courier/mls/v1/claim", c.v, c.inviteId, c.channel, c.guest, c.session, c.name, c.role, c.keyPackage, c.claimedAt, c.verifiedProof ?? null]);
-    welcomeBody = (w) => JSON.stringify(["xyz.tinycloud.courier/mls/v1/invite-welcome", w.v, w.inviteId, w.channel, w.guest, w.commitEpoch, w.welcome, w.ticket, w.admitter, w.metaEpoch ?? null, w.metaPacket ?? null]);
-    admittedBody = (a) => JSON.stringify(["xyz.tinycloud.courier/mls/v1/invite-admitted", a.v, a.inviteId, a.channel, a.epoch, a.guest, a.session, a.name, a.role, a.admitter, a.ticket, a.commit, a.auth ?? null]);
+    claimBody = (c) => JSON.stringify(["xyz.tinycloud.courier/mls/v1/claim", c.v, c.inviteId, c.room, c.guest, c.session, c.name, c.role, c.keyPackage, c.claimedAt, c.verifiedProof ?? null]);
+    welcomeBody = (w) => JSON.stringify(["xyz.tinycloud.courier/mls/v1/invite-welcome", w.v, w.inviteId, w.room, w.guest, w.commitEpoch, w.welcome, w.ticket, w.admitter, w.metaEpoch ?? null, w.metaPacket ?? null]);
+    admittedBody = (a) => JSON.stringify(["xyz.tinycloud.courier/mls/v1/invite-admitted", a.v, a.inviteId, a.room, a.epoch, a.guest, a.session, a.name, a.role, a.admitter, a.ticket, a.commit, a.auth ?? null]);
     sleep3 = (ms2, signal) => new Promise((resolve) => {
       if (signal?.aborted) {
         resolve();
@@ -36698,6 +36768,8 @@ function checkOwnerBody(b) {
   switch (b.kind) {
     case "revoked":
       return { kind: "revoked" };
+    case "invite-off":
+      return isStr2(b.inviteId) ? { kind: "invite-off", inviteId: b.inviteId } : void 0;
     case "removed":
       return isStr2(ch) ? { kind: "removed", channel: ch } : void 0;
     case "commit":
@@ -36791,7 +36863,7 @@ function defaultA2AForPost(owner, sender, role, channel, postId, at, text, reply
   };
 }
 function parsePost(raw, ch, sender) {
-  if (!isObj2(raw) || raw.t !== "post" || raw.channel !== ch.id)
+  if (!isObj2(raw) || raw.t !== "post" || raw.room !== ch.id)
     return void 0;
   const { id, text, at, mentions, replyTo } = raw;
   if (!isStr2(id) || !ID2.test(id) || !isStr2(text) || text.length > MAX_TEXT)
@@ -36811,7 +36883,7 @@ function parsePost(raw, ch, sender) {
     return void 0;
   if (raw.a2a !== void 0 && (!isObj2(raw.a2a) || new TextEncoder().encode(JSON.stringify(raw.a2a)).length > MAX_A2A_BYTES))
     return void 0;
-  const post3 = { id, channel: ch.id, sender, text, at, mentions: [...mentions] };
+  const post3 = { id, room: ch.id, sender, text, at, mentions: [...mentions] };
   if (replyTo !== void 0)
     post3.replyTo = replyTo;
   if (task)
@@ -36827,14 +36899,12 @@ function parseMember(x) {
     return void 0;
   return { id: x.id, name: x.name, role: x.role, paused: x.paused };
 }
-function parseChannel(x, id) {
-  if (!isObj2(x) || x.id !== id || !isStr2(x.room) || !isStr2(x.name) || x.room.length > 80 || x.name.length > 80)
-    return void 0;
-  if (x.visibility !== "room" && x.visibility !== "private")
+function parseRoom(x, id) {
+  if (!isObj2(x) || x.id !== id || !isStr2(x.name) || x.name.length > 80)
     return void 0;
   if (!Array.isArray(x.members) || !x.members.every((m) => isStr2(m) && DID.test(m)))
     return void 0;
-  return { id, room: x.room, name: x.name, visibility: x.visibility, members: unique(x.members) };
+  return { id, name: x.name, members: unique(x.members) };
 }
 async function parseInvitation2(text) {
   const o = isStr2(text) ? parseJson2(text.trim()) : void 0;
@@ -36857,8 +36927,10 @@ function loadState(raw, kind) {
   if (raw === void 0)
     return void 0;
   const o = parseJson2(raw);
+  if (isObj2(o) && Number.isSafeInteger(o.v) && o.v < V)
+    throw new CourierError2("corrupt-vault", "this Courier workspace was created by an older version (0.12 or earlier) and cannot be opened; start a new workspace");
   if (!isObj2(o) || o.v !== V || o.kind !== kind || !isObj2(o.device) || !Array.isArray(o.pending) || !Array.isArray(o.ctl))
-    throw new CourierError2("corrupt-vault", "vault does not hold a v3 " + kind + " workspace");
+    throw new CourierError2("corrupt-vault", "vault does not hold a v4 " + kind + " workspace");
   return o;
 }
 async function ownerWorkspace(transport, vault, opts) {
@@ -36881,7 +36953,7 @@ async function ownerWorkspace(transport, vault, opts) {
       tickets: {},
       removals: [],
       members: [{ id: device3.id, name: "Owner", role: "human", paused: false }],
-      channels: [{ id: general, room: "Home", name: "general", visibility: "room", members: [device3.id] }],
+      rooms: [{ id: general, name: "General", members: [device3.id] }],
       groups: { [general]: await createGroup2(device3, general) },
       messages: [],
       agents: {},
@@ -36923,7 +36995,7 @@ async function rebindOwnerWorkspace(transport, vault, opts) {
     tickets: {},
     removals: [],
     members: [{ id: device3.id, name: "Owner", role: "human", paused: false }],
-    channels: [{ id: general, room: "Home", name: "general", visibility: "room", members: [device3.id] }],
+    rooms: [{ id: general, name: "General", members: [device3.id] }],
     groups: { [general]: await createGroup2(device3, general) },
     messages: [],
     agents: {},
@@ -36932,7 +37004,7 @@ async function rebindOwnerWorkspace(transport, vault, opts) {
   };
   const ws = new OwnerEngine(transport, vault, s);
   ws.setEmailVerifier(opts?.verifyEmail);
-  await ws.importHistory({ channels: [], messages: [] });
+  await ws.importHistory({ rooms: [], messages: [] });
   try {
     await ws.boot(true);
   } catch (e) {
@@ -36974,7 +37046,7 @@ async function agentWorkspace(transport, vault, sessionDid, opts) {
       tails: {},
       seqs: {},
       tickets: {},
-      channels: [],
+      rooms: [],
       members: [],
       messages: [],
       wakes: [],
@@ -36992,9 +37064,9 @@ async function agentWorkspaceFromInvite(transport, vault, guestDevice, admitted,
   if (!SESSION2.test(sessionDid))
     throw new CourierError2("invalid-input", "invalid session DID");
   const existing = loadState(await vault.load(), "agent");
-  const chId = admitted.channel;
+  const chId = admitted.room;
   let group = admitted.group;
-  let channelObj = { id: chId, room: "Home", name: "general", visibility: "room", members: [...group.members] };
+  let channelObj = { id: chId, name: "", members: [...group.members] };
   let members = group.members.map((id) => ({
     id,
     name: id === admitted.owner ? "Owner" : id === guestDevice.id ? name2 : "Member",
@@ -37006,7 +37078,7 @@ async function agentWorkspaceFromInvite(transport, vault, guestDevice, admitted,
       const opened = await open3(group, admitted.metaPacket);
       const inner = parseJson2(opened.body);
       if (isObj2(inner) && inner.t === "meta" && inner.v === V && Array.isArray(inner.members)) {
-        const parsedCh = parseChannel(inner.channel, chId);
+        const parsedCh = parseRoom(inner.room, chId);
         const parsedMembers = inner.members.map(parseMember).filter((m) => !!m);
         if (parsedCh && parsedMembers.length)
           channelObj = parsedCh;
@@ -37045,11 +37117,11 @@ async function agentWorkspaceFromInvite(transport, vault, guestDevice, admitted,
     } else {
       s.groups[chId] = group;
       s.tickets[chId] = admitted.ticket;
-      const chIdx = s.channels.findIndex((c) => c.id === chId);
+      const chIdx = s.rooms.findIndex((c) => c.id === chId);
       if (chIdx < 0)
-        s.channels.push(channelObj);
+        s.rooms.push(channelObj);
       else
-        s.channels[chIdx] = channelObj;
+        s.rooms[chIdx] = channelObj;
       for (const m of members) {
         const mIdx = s.members.findIndex((x) => x.id === m.id);
         if (mIdx < 0)
@@ -37080,7 +37152,7 @@ async function agentWorkspaceFromInvite(transport, vault, guestDevice, admitted,
       tails: {},
       seqs: {},
       tickets: { [chId]: admitted.ticket },
-      channels: [channelObj],
+      rooms: [channelObj],
       members,
       messages: [],
       wakes: [],
@@ -37098,7 +37170,7 @@ async function agentWorkspaceFromInvite(transport, vault, guestDevice, admitted,
   }
   return agent;
 }
-var CourierError2, Retry, V, AGENT_PACKAGES, LOW_PACKAGES, MAX_HELD_PACKAGES, BASE_MS, MAX_BACKOFF_MS, MAX_TEXT, MAX_MENTIONS, MAX_MESSAGES, MAX_WOKEN, MAX_WAKES, MAX_PENDING2, MAX_CTL, LOOP_CAP, RENEW_BEFORE_MS, RENEW_GAP_MS, EXPIRED_MS, CHECK_MS, CHECK_RETRY_MS, LOOKAHEAD, TASK_STATES2, DID, SESSION2, ID2, TASK_ID, INVITE_KIND, isStr2, isObj2, clone, unique, sameSet, inbox, outbox, seqKey, channelTicketKey, channelTicketAckKey, ticketAckCanon, ownerCommitCanon, MAX_A2A_BYTES, inviteCanon, Serial, Core, pairKey, OwnerEngine, AgentEngine;
+var CourierError2, Retry, V, AGENT_PACKAGES, LOW_PACKAGES, MAX_HELD_PACKAGES, BASE_MS, MAX_BACKOFF_MS, MAX_TEXT, MAX_MENTIONS, MAX_MESSAGES, MAX_WOKEN, MAX_WAKES, MAX_PENDING2, MAX_CTL, LOOP_CAP, RENEW_BEFORE_MS, RENEW_GAP_MS, EXPIRED_MS, CHECK_MS, CHECK_RETRY_MS, OWNER_ADMIT_GRACE_MS, LOOKAHEAD, TASK_STATES2, DID, SESSION2, ID2, TASK_ID, INVITE_KIND, isStr2, isObj2, clone, unique, sameSet, inbox, outbox, seqKey, channelTicketKey, channelTicketAckKey, ticketAckCanon, ownerCommitCanon, MAX_A2A_BYTES, inviteCanon, Serial, Core, pairKey, OwnerEngine, AgentEngine;
 var init_engine = __esm({
   "../courier/dist/mls/engine.js"() {
     "use strict";
@@ -37119,7 +37191,7 @@ var init_engine = __esm({
     };
     Retry = class extends Error {
     };
-    V = 3;
+    V = 4;
     AGENT_PACKAGES = 12;
     LOW_PACKAGES = 6;
     MAX_HELD_PACKAGES = 64;
@@ -37138,6 +37210,7 @@ var init_engine = __esm({
     EXPIRED_MS = 5 * 6e4;
     CHECK_MS = 15 * 6e4;
     CHECK_RETRY_MS = 6e4;
+    OWNER_ADMIT_GRACE_MS = 5 * 6e4;
     LOOKAHEAD = 64;
     TASK_STATES2 = ["submitted", "working", "input-required", "completed", "canceled", "failed", "rejected", "auth-required", "unknown"];
     DID = /^did:key:z[1-9A-HJ-NP-Za-km-z]{16,128}$/;
@@ -37289,7 +37362,7 @@ var init_engine = __esm({
           return;
         const ids = new Set(stale.map((p) => p.channel + "\n" + p.post));
         this.s.pending = this.s.pending.filter((p) => !stale.includes(p));
-        this.s.messages = this.s.messages.filter((m) => !(m.sender === this.me && ids.has(m.channel + "\n" + m.id)));
+        this.s.messages = this.s.messages.filter((m) => !(m.sender === this.me && ids.has(m.room + "\n" + m.id)));
         this.s.rejected += stale.length;
       }
       async flushPosts() {
@@ -37325,8 +37398,8 @@ var init_engine = __esm({
         }
       }
       view(c, members) {
-        const ch = this.s.channels.find((x) => x.id === c);
-        return ch ? { ...ch, members: [...members] } : { id: c, room: "", name: "", visibility: "private", members: [...members] };
+        const ch = this.s.rooms.find((x) => x.id === c);
+        return ch ? { ...ch, members: [...members] } : { id: c, name: "", members: [...members] };
       }
       /** Seal locally; the exact ciphertext is persisted before any append is attempted. */
       async sealPost(ch, post3) {
@@ -37385,7 +37458,7 @@ var init_engine = __esm({
         }
         this.s.groups[c] = r.group;
         const raw = parseJson2(r.body);
-        if (!isObj2(raw) || raw.v !== V || raw.e !== E || raw.sender !== item.sender || raw.channel !== c) {
+        if (!isObj2(raw) || raw.v !== V || raw.e !== E || raw.sender !== item.sender || raw.room !== c) {
           this.s.rejected++;
           return false;
         }
@@ -37394,7 +37467,7 @@ var init_engine = __esm({
           this.s.rejected++;
           return false;
         }
-        if (this.s.messages.some((m) => m.id === post3.id && m.channel === c))
+        if (this.s.messages.some((m) => m.id === post3.id && m.room === c))
           return true;
         this.s.messages.push(post3);
         this.trimMessages(this.s.messages);
@@ -37439,7 +37512,7 @@ var init_engine = __esm({
         this.online = true;
         await this.refresh().catch(() => void 0);
         try {
-          this.unlisten = c.delivery.listen?.(() => this.schedule(50), () => this.s.channels.map((ch) => ch.id));
+          this.unlisten = c.delivery.listen?.(() => this.schedule(50), () => this.s.rooms.map((ch) => ch.id));
         } catch {
         }
         this.schedule(this.delay);
@@ -37460,11 +37533,11 @@ var init_engine = __esm({
         this.timer.unref?.();
       }
       snapshot() {
-        const liveChIds = new Set(this.s.channels.map((c) => c.id));
-        const channels = [...this.s.channels, ...(this.s.importedChannels ?? []).filter((c) => !liveChIds.has(c.id))];
-        const liveMsgKeys = new Set(this.s.messages.map((m) => `${m.channel}\0${m.id}`));
-        const messages = [...this.s.messages, ...(this.s.importedMessages ?? []).filter((m) => !liveMsgKeys.has(`${m.channel}\0${m.id}`))];
-        return clone({ ...this.base(), members: this.s.members, channels, messages });
+        const liveChIds = new Set(this.s.rooms.map((c) => c.id));
+        const rooms = [...this.s.rooms, ...(this.s.importedRooms ?? []).filter((c) => !liveChIds.has(c.id))];
+        const liveMsgKeys = new Set(this.s.messages.map((m) => `${m.room}\0${m.id}`));
+        const messages = [...this.s.messages, ...(this.s.importedMessages ?? []).filter((m) => !liveMsgKeys.has(`${m.room}\0${m.id}`))];
+        return clone({ ...this.base(), members: this.s.members, rooms, messages });
       }
       subscribe(listener) {
         this.listeners.add(listener);
@@ -37492,7 +37565,7 @@ var init_engine = __esm({
         return this.s.invited ??= {};
       }
       hasInviteMembers(channelId) {
-        const ch = this.s.channels.find((c) => c.id === channelId);
+        const ch = this.s.rooms.find((c) => c.id === channelId);
         return !!ch && ch.members.some((m) => m !== this.me && !!this.invited[m]);
       }
       memberSession(id) {
@@ -37511,10 +37584,10 @@ var init_engine = __esm({
         const rec = await signOwnerCommitRecord(this.s.device, { channel: ch.id, epoch: fromEpoch, commit, ...metaEpoch !== void 0 ? { metaEpoch } : {}, ...metaPacket !== void 0 ? { metaPacket } : {} });
         await net2(() => createInviteJson(kv2, commitKey(ch.id, fromEpoch), rec));
       }
-      channel(id) {
-        const ch = this.s.channels.find((c) => c.id === id);
+      room(id) {
+        const ch = this.s.rooms.find((c) => c.id === id);
         if (!ch)
-          throw new CourierError2("not-found", "unknown channel");
+          throw new CourierError2("not-found", "unknown room");
         return ch;
       }
       activeAgent(id) {
@@ -37525,11 +37598,6 @@ var init_engine = __esm({
       }
       agentMembers(ch) {
         return ch.members.filter((m) => m !== this.me && this.s.agents[m]?.status === "active");
-      }
-      roster(room) {
-        const home2 = room === "Home" ? this.s.channels.find((c) => c.room === "Home" && c.name === "general" && c.visibility === "room") : void 0;
-        const anchor = home2 ?? this.s.channels.find((c) => c.room === room && c.visibility === "room");
-        return anchor && [...anchor.members];
       }
       activeMemberSession(id) {
         return this.s.agents[id]?.status === "active" ? this.s.agents[id].session : this.invited[id]?.session;
@@ -37562,7 +37630,7 @@ var init_engine = __esm({
           return;
         const members = ch.members.map((id) => this.s.members.find((m) => m.id === id)).filter((m) => !!m);
         const g = this.s.groups[ch.id], E = g.epoch;
-        const r = await seal3(g, JSON.stringify({ t: "meta", v: V, e: E, channel: ch, members }));
+        const r = await seal3(g, JSON.stringify({ t: "meta", v: V, e: E, room: ch, members }));
         this.s.groups[ch.id] = r.group;
         for (const a of to)
           await this.toAgent(a, { kind: "meta", channel: ch.id, epoch: E, packet: r.packet });
@@ -37585,14 +37653,14 @@ var init_engine = __esm({
         const now = Date.now(), a = this.conn().access;
         const host = now >= this.checkAt && typeof a.active === "function";
         let failed = false, planned = false;
-        for (const ch of this.s.channels) {
+        for (const ch of this.s.rooms) {
           for (const [agent, t] of Object.entries(this.s.tickets[ch.id] ?? {})) {
             const hasLink = this.s.agents[agent]?.status === "active" || !!this.invited[agent];
             if (!ch.members.includes(agent) || !hasLink)
               continue;
             if (this.removing(ch.id, agent) || this.renews.some((r) => r.channel === ch.id && r.agent === agent))
               continue;
-            const pendingInvite = this.invites.find((inv) => inv.reconciled && inv.guest === agent && inv.channel === ch.id && inv.admitter && (!inv.admitterRetired || !inv.claimRetired));
+            const pendingInvite = this.invites.find((inv) => inv.channel === ch.id && inv.delegated?.includes(agent));
             const lapsed = t.expires <= now + EXPIRED_MS;
             let stale = t.expires <= now;
             let need = !!pendingInvite || lapsed || t.expires - now < RENEW_BEFORE_MS && now - (this.s.renewedAt?.[pairKey(ch.id, agent)] ?? 0) >= RENEW_GAP_MS;
@@ -37609,7 +37677,7 @@ var init_engine = __esm({
             if (!need)
               continue;
             const retireInvites = [];
-            if (pendingInvite) {
+            if (pendingInvite?.mode === "person") {
               if (!pendingInvite.admitterRetired && pendingInvite.admitterTicket)
                 retireInvites.push({ inviteId: pendingInvite.inviteId, kind: "admitter", ticket: pendingInvite.admitterTicket });
               if (!pendingInvite.claimRetired)
@@ -37658,7 +37726,7 @@ var init_engine = __esm({
       /** One renewal step sequence. Returns true when the intent is finished. */
       async renewOne(r) {
         const k2 = pairKey(r.channel, r.agent);
-        const ch = this.s.channels.find((c) => c.id === r.channel), sess = this.memberSession(r.agent);
+        const ch = this.s.rooms.find((c) => c.id === r.channel), sess = this.memberSession(r.agent);
         if (!ch || !sess || !ch.members.includes(r.agent) || this.removing(r.channel, r.agent)) {
           const minted = [r.ticket, r.prepared, r.stale ? void 0 : r.old].filter((t) => !!t);
           if (minted.length || r.retireInvites?.length) {
@@ -37754,12 +37822,14 @@ var init_engine = __esm({
               rec.admitterRetired = true;
             else
               rec.claimRetired = true;
-            rec.upgraded = true;
           }
         }
         r.retireInvites = [];
         if (!r.stale && r.old.cid !== nextTicket.cid)
           await this.retire(r.old);
+        for (const inv of this.invites)
+          if (inv.channel === r.channel && inv.delegated?.includes(r.agent))
+            inv.delegated = inv.delegated.filter((g) => g !== r.agent);
         return true;
       }
       busy(c) {
@@ -37798,7 +37868,7 @@ var init_engine = __esm({
       async completeAdditions() {
         while (this.adds.length) {
           const a = this.adds[0];
-          const ch = this.s.channels.find((c) => c.id === a.channel);
+          const ch = this.s.rooms.find((c) => c.id === a.channel);
           const link = this.s.agents[a.agent];
           if (!ch || !link || link.status !== "active" || ch.members.includes(a.agent)) {
             if (a.ticket && !ch?.members.includes(a.agent))
@@ -37845,7 +37915,7 @@ var init_engine = __esm({
         await this.toAgent(id, { kind: "welcome", channel: ch.id, welcome: r.welcome, ticket });
         if (notifyInviteGuests) {
           const members = ch.members.map((mid) => this.s.members.find((m) => m.id === mid)).filter((m) => !!m);
-          const sealedMeta = await seal3(this.s.groups[ch.id], JSON.stringify({ t: "meta", v: V, e: this.s.groups[ch.id].epoch, channel: ch, members }));
+          const sealedMeta = await seal3(this.s.groups[ch.id], JSON.stringify({ t: "meta", v: V, e: this.s.groups[ch.id].epoch, room: ch, members }));
           this.s.groups[ch.id] = sealedMeta.group;
           await this.writeChannelCommit(ch, from3, r.commit, this.s.groups[ch.id].epoch, sealedMeta.packet);
         }
@@ -37874,7 +37944,9 @@ var init_engine = __esm({
         for (const inv of this.invites) {
           if (inv.channel !== ch.id)
             continue;
-          if (inv.guest === id || inv.admitter === id || inv.policy.recipient === id) {
+          if (inv.admitter === id && !inv.admitterRetired && inv.admitterTicket)
+            extraInvites.push({ inviteId: inv.inviteId, kind: "admitter", ticket: inv.admitterTicket });
+          if (inv.mode === "person" && (inv.joined?.includes(id) || inv.policy.recipient === id)) {
             if (!inv.admitterRetired && inv.admitterTicket)
               extraInvites.push({ inviteId: inv.inviteId, kind: "admitter", ticket: inv.admitterTicket });
             if (!inv.claimRetired)
@@ -37942,7 +38014,7 @@ var init_engine = __esm({
             await this.retire(r.ticket);
           for (const t of r.extra ?? [])
             await this.retire(t);
-          const ch = this.s.channels.find((c) => c.id === r.channel);
+          const ch = this.s.rooms.find((c) => c.id === r.channel);
           if (ch && ch.members.includes(r.agent)) {
             this.ctlRoom(2 * ch.members.length + 2);
             await this.settle(ch.id);
@@ -37958,7 +38030,7 @@ var init_engine = __esm({
             await this.sendMeta(ch);
             if (notifyInviteGuests) {
               const members = ch.members.map((id) => this.s.members.find((m) => m.id === id)).filter((m) => !!m);
-              const sealedMeta = await seal3(this.s.groups[ch.id], JSON.stringify({ t: "meta", v: V, e: this.s.groups[ch.id].epoch, channel: ch, members }));
+              const sealedMeta = await seal3(this.s.groups[ch.id], JSON.stringify({ t: "meta", v: V, e: this.s.groups[ch.id].epoch, room: ch, members }));
               this.s.groups[ch.id] = sealedMeta.group;
               await this.writeChannelCommit(ch, from3, x.commit, this.s.groups[ch.id].epoch, sealedMeta.packet);
             }
@@ -37979,7 +38051,7 @@ var init_engine = __esm({
           await this.persist();
         }
         for (const id of Object.keys(this.invited)) {
-          const stillIn = this.s.channels.some((c) => c.members.includes(id));
+          const stillIn = this.s.rooms.some((c) => c.members.includes(id));
           if (!stillIn) {
             delete this.invited[id];
             this.s.members = this.s.members.filter((m) => m.id !== id);
@@ -38010,7 +38082,7 @@ var init_engine = __esm({
             throw new CourierError2("forbidden", "owner cannot be added as agent");
           if (this.s.agents[inv.id] || this.s.members.some((m) => m.id === inv.id))
             throw new CourierError2("conflict", "agent already added or revoked; create a fresh agent identity");
-          const home2 = this.s.channels.filter((c) => c.room === "Home" && c.visibility === "room");
+          const home2 = this.s.rooms.slice(0, 1);
           const usable = [];
           for (const p of inv.packages)
             if (await usablePackage(inv.id, p))
@@ -38034,7 +38106,7 @@ var init_engine = __esm({
           const link = this.s.agents[id], inv = this.invited[id];
           if ((!link || link.status === "revoked") && !inv)
             throw new CourierError2("not-found", "unknown agent");
-          for (const ch of this.s.channels)
+          for (const ch of this.s.rooms)
             await this.intendRemoval(ch, id);
           if (link)
             link.status = "revoking";
@@ -38053,60 +38125,56 @@ var init_engine = __esm({
           if (m.paused === paused)
             return;
           m.paused = paused;
-          for (const ch of this.s.channels)
+          for (const ch of this.s.rooms)
             if (ch.members.includes(id))
               await this.sendMeta(ch);
           await this.publish(false);
         });
       }
-      createChannel(room, name2, visibility, members) {
+      createRoom(name2) {
         return this.op(async () => {
           await this.begin();
-          const r = cleanLabel(room, "room"), n = cleanLabel(name2, "channel name");
-          if (visibility !== "room" && visibility !== "private")
-            throw new CourierError2("invalid-input", "visibility must be room or private");
-          const supplied = this.wanted(members);
-          if (this.s.channels.some((c) => c.room === r && c.name === n))
-            throw new CourierError2("conflict", "channel already exists in room");
-          const roster = this.roster(r);
-          let want;
-          if (visibility === "room")
-            want = roster ?? supplied;
-          else {
-            const allowed = roster ?? [this.me];
-            if (!supplied.every((m) => allowed.includes(m)))
-              throw new CourierError2("forbidden", "private channel members must belong to the room");
-            want = supplied;
-          }
-          for (const id2 of want)
-            if (id2 !== this.me && !this.s.agents[id2].packages.length)
-              throw new CourierError2("exhausted", "agent has no unused key packages");
+          const n = cleanLabel(name2, "room name");
+          const want = Object.entries(this.s.agents).filter(([id2, l]) => l.status === "active" && !this.s.members.find((m) => m.id === id2)?.paused).map(([id2]) => id2);
           const id = rid("ch_");
           this.s.groups[id] = await createGroup2(this.s.device, id);
-          const ch = { id, room: r, name: n, visibility, members: [this.me] };
-          this.s.channels.push(ch);
+          const ch = { id, name: n, members: [this.me] };
+          this.s.rooms.push(ch);
           for (const m of want)
-            if (m !== this.me)
-              await this.intendAddition(ch, m);
+            await this.intendAddition(ch, m);
           await this.persist();
-          await this.completeAdditions();
+          try {
+            await this.completeAdditions();
+          } catch (e) {
+            if (!(e instanceof CourierError2 && e.code === "exhausted"))
+              throw e;
+          }
           await this.publish(false);
           return id;
         });
       }
-      setMembers(channel, members) {
+      renameRoom(room, name2) {
         return this.op(async () => {
           await this.begin();
-          const ch = this.channel(channel);
-          if (ch.visibility !== "private")
-            throw new CourierError2("forbidden", "room-wide membership follows the room; use setRoomMembers");
+          const ch = this.room(room), n = cleanLabel(name2, "room name");
+          if (ch.name === n)
+            return;
+          ch.name = n;
+          await this.sendMeta(ch);
+          await this.publish(false);
+        });
+      }
+      setMembers(room, members) {
+        return this.op(async () => {
+          await this.begin();
+          const ch = this.room(room);
           const want = this.wanted(members);
-          const allowed = this.roster(ch.room) ?? [this.me];
-          if (!want.every((m) => allowed.includes(m)))
-            throw new CourierError2("forbidden", "private channel members must belong to the room");
           const removed = unique([...ch.members, ...this.adds.filter((a) => a.channel === ch.id).map((a) => a.agent)]).filter((m) => !want.includes(m)), added = want.filter((m) => !ch.members.includes(m));
           if (!removed.length && !added.length)
             return;
+          for (const id of added)
+            if (!this.s.agents[id])
+              throw new CourierError2("forbidden", "people join a room through an invite link");
           for (const id of removed)
             await this.intendRemoval(ch, id);
           for (const id of added)
@@ -38117,45 +38185,17 @@ var init_engine = __esm({
           await this.publish(removed.length > 0);
         });
       }
-      setRoomMembers(room, members) {
-        return this.op(async () => {
-          await this.begin();
-          const r = cleanLabel(room, "room");
-          const rooms = this.s.channels.filter((c) => c.room === r && c.visibility === "room");
-          if (!rooms.length)
-            throw new CourierError2("not-found", "unknown room");
-          const want = this.wanted(members);
-          const inRoom = this.s.channels.filter((c) => c.room === r);
-          let removing = false;
-          for (const ch of inRoom) {
-            const ids = unique([...ch.members, ...this.adds.filter((a) => a.channel === ch.id).map((a) => a.agent)]);
-            for (const id of ids)
-              if (!want.includes(id)) {
-                await this.intendRemoval(ch, id);
-                removing = true;
-              }
-          }
-          for (const ch of rooms)
-            for (const id of want)
-              if (!ch.members.includes(id))
-                await this.intendAddition(ch, id);
-          await this.persist();
-          await this.completeRemovals();
-          await this.completeAdditions();
-          await this.publish(removing);
-        });
-      }
       send(channel, text, mentions, replyTo, task, a2a) {
         return this.op(async () => {
-          const ch = this.channel(channel);
+          const ch = this.room(channel);
           const postId = rid("m_");
           const at = Date.now();
           const resolvedA2a = a2a ?? defaultA2AForPost(this.me, this.me, "ROLE_USER", channel, postId, at, text, replyTo, task);
-          const post3 = parsePost({ t: "post", id: postId, channel, text, at, mentions, replyTo, task, a2a: resolvedA2a }, ch, this.me);
+          const post3 = parsePost({ t: "post", id: postId, room: channel, text, at, mentions, replyTo, task, a2a: resolvedA2a }, ch, this.me);
           if (!post3)
-            throw new CourierError2("invalid-input", "invalid message: text, mentions must be channel members");
-          if (replyTo !== void 0 && !this.s.messages.some((m) => m.id === replyTo && m.channel === channel))
-            throw new CourierError2("invalid-input", "reply target not in channel");
+            throw new CourierError2("invalid-input", "invalid message: text, mentions must be room members");
+          if (replyTo !== void 0 && !this.s.messages.some((m) => m.id === replyTo && m.room === channel))
+            throw new CourierError2("invalid-input", "reply target not in room");
           if (this.busy(channel)) {
             try {
               await this.begin();
@@ -38171,94 +38211,177 @@ var init_engine = __esm({
           await this.publish(false);
         });
       }
-      createInvite(channel, opts) {
+      /** The room's first active, unpaused agent admits claims automatically; the owner admits on open as well. */
+      admitterFor(ch) {
+        return ch.members.find((id) => id !== this.me && this.s.agents[id]?.status === "active" && !this.s.members.find((m) => m.id === id)?.paused && !this.removing(ch.id, id));
+      }
+      createInvite(room, opts) {
         return this.op(async () => {
           await this.begin();
-          const ch = this.channel(channel);
+          const ch = this.room(room);
           const a = this.conn().access;
           if (typeof a.issueInviteGrants !== "function" || !a.spaceId)
-            throw new CourierError2("not-ready", "invite grants unavailable on this access adapter");
-          let admitterSession;
-          if (opts?.admitter !== void 0) {
-            const link = this.activeAgent(opts.admitter);
-            if (!ch.members.includes(opts.admitter))
-              throw new CourierError2("not-found", "admitter agent is not a member of this channel");
-            admitterSession = link.session;
-            this.ctlRoom(1);
-          }
-          const ttlMs = Math.min(INVITE_MAX_TTL_MS, Math.max(5 * 6e4, opts?.ttlMs ?? INVITE_DEFAULT_TTL_MS));
-          const inviteId = rid("inv_");
-          const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+            throw new CourierError2("not-ready", "invite links are unavailable on this connection");
+          const mode = opts?.mode ?? (opts?.recipient !== void 0 ? "person" : "anyone");
+          if (mode !== "anyone" && mode !== "person")
+            throw new CourierError2("invalid-input", "invite mode must be anyone or person");
           let parsedRecipient;
-          if (opts?.recipient !== void 0) {
+          if (mode === "person") {
+            if (!isStr2(opts?.recipient))
+              throw new CourierError2("invalid-input", "a person invite needs an email address or wallet");
             try {
               parsedRecipient = parseVerifiedRecipient(opts.recipient);
             } catch (e) {
               throw new CourierError2("invalid-input", e.message);
             }
-          }
+          } else if (opts?.recipient !== void 0)
+            throw new CourierError2("invalid-input", "an anyone invite has no recipient");
+          const admitter = this.admitterFor(ch);
+          const admitterSession = admitter ? this.s.agents[admitter].session : void 0;
+          if (admitter)
+            this.ctlRoom(1);
+          const inviteId = rid("inv_");
           const claimPair = newClaimKeyPair();
-          const policy = signInvitePolicy(this.s.device, {
-            inviteId,
-            channel: ch.id,
-            owner: this.me,
-            account: a.account,
-            spaceId: a.spaceId,
-            ...opts?.admitter ? { admitter: opts.admitter, admitterSession } : {},
-            ...parsedRecipient?.kind === "did" ? { recipient: parsedRecipient.value } : {},
-            ...parsedRecipient ? { recipientIdentifier: parsedRecipient } : {},
-            expiresAt
-          });
-          const kv2 = await net2(() => a.kv(ch.id));
-          await net2(() => createInviteJson(kv2, invitePolicyKey(inviteId), policy));
-          const grants = await net2(() => a.issueInviteGrants({ inviteId, channel: ch.id, expiresAt, claimDid: claimPair.did, ...admitterSession ? { admitterSession } : {} }));
+          const grants = await net2(() => a.issueInviteGrants({ inviteId, channel: ch.id, expiresAt: new Date(Date.now() + INVITE_LIFETIME_MS).toISOString(), claimDid: claimPair.did, ...admitterSession ? { admitterSession } : {} }));
+          const revokeGrants = async () => {
+            if (typeof a.revokeInviteGrant !== "function")
+              return;
+            if (grants.admitterTicket)
+              await a.revokeInviteGrant(grants.admitterTicket, "admitter", inviteId).catch(() => void 0);
+            await a.revokeInviteGrant(grants.claimTicket, "claim", inviteId).catch(() => void 0);
+          };
+          const expiresAt = new Date(Math.min(grants.claimTicket.expires, grants.admitterTicket?.expires ?? Infinity)).toISOString();
           let host;
           try {
             host = String(JSON.parse(grants.claimTicket.wire).host);
           } catch {
             host = "https://node.tinycloud.xyz";
           }
+          let policy;
+          try {
+            policy = signInvitePolicy(this.s.device, {
+              inviteId,
+              room: ch.id,
+              mode,
+              owner: this.me,
+              account: a.account,
+              spaceId: a.spaceId,
+              ...admitter ? { admitter, admitterSession } : {},
+              ...parsedRecipient?.kind === "did" ? { recipient: parsedRecipient.value } : {},
+              ...parsedRecipient ? { recipientIdentifier: parsedRecipient } : {},
+              expiresAt
+            });
+            const kv2 = await net2(() => a.kv(ch.id));
+            await net2(() => createInviteJson(kv2, invitePolicyKey(inviteId), policy));
+          } catch (e) {
+            await revokeGrants();
+            throw e;
+          }
           try {
             this.invites.push({
               inviteId,
               channel: ch.id,
+              mode,
+              ...parsedRecipient ? { recipient: parsedRecipient.value } : {},
               createdAt: Date.now(),
               expiresAt,
               claimDid: claimPair.did,
               policy,
               claimTicket: grants.claimTicket,
-              ...opts?.admitter ? { admitter: opts.admitter, admitterSession } : {},
-              ...grants.admitterTicket ? { admitterTicket: grants.admitterTicket } : {}
+              ...admitter ? { admitter, admitterSession } : {},
+              ...grants.admitterTicket ? { admitterTicket: grants.admitterTicket } : {},
+              joined: [],
+              delegated: []
             });
-            if (opts?.admitter && grants.admitterTicket) {
-              this.ctlRoom(1);
-              await this.toAgent(opts.admitter, { kind: "invite-auth", inviteId, channel: ch.id, policy, admitterTicket: grants.admitterTicket });
-            }
+            if (admitter && grants.admitterTicket)
+              await this.toAgent(admitter, { kind: "invite-auth", inviteId, channel: ch.id, policy, admitterTicket: grants.admitterTicket });
             await this.publish(false);
           } catch (e) {
-            if (!this.committed && typeof a.revokeInviteGrant === "function") {
-              if (grants.admitterTicket)
-                await a.revokeInviteGrant(grants.admitterTicket, "admitter", inviteId).catch(() => void 0);
-              await a.revokeInviteGrant(grants.claimTicket, "claim", inviteId).catch(() => void 0);
-            }
+            if (!this.committed)
+              await revokeGrants();
             throw e;
           }
-          const url = buildInviteUrl({ v: 1, inviteId, channel: ch.id, owner: this.me, account: a.account, spaceId: a.spaceId, host, claimKey: claimPair, claimTicket: grants.claimTicket }, opts?.baseUrl);
-          return { inviteId, url, expiresAt, mode: opts?.admitter ? "watcher" : "owner-online" };
+          const url = buildInviteUrl({ v: 2, inviteId, room: ch.id, owner: this.me, account: a.account, spaceId: a.spaceId, host, claimKey: claimPair, claimTicket: grants.claimTicket }, opts?.baseUrl);
+          return { inviteId, url, mode, ...parsedRecipient ? { recipient: parsedRecipient.value } : {}, expiresAt };
         });
+      }
+      inviteActive(inv) {
+        return !inv.off && !inv.claimRetired && Date.parse(inv.expiresAt) > Date.now() && !(inv.mode === "person" && (inv.joined?.length ?? 0) > 0);
+      }
+      listInvites(room) {
+        return this.invites.filter((inv) => room === void 0 || inv.channel === room).map((inv) => ({
+          inviteId: inv.inviteId,
+          room: inv.channel,
+          mode: inv.mode,
+          ...inv.recipient ? { recipient: inv.recipient } : {},
+          createdAt: new Date(inv.createdAt).toISOString(),
+          expiresAt: inv.expiresAt,
+          joined: inv.joined?.length ?? 0,
+          active: this.inviteActive(inv)
+        }));
+      }
+      revokeInvite(inviteId) {
+        return this.op(async () => {
+          const inv = this.invites.find((x) => x.inviteId === inviteId);
+          if (!inv)
+            throw new CourierError2("not-found", "unknown invite");
+          if (inv.off)
+            return;
+          inv.off = true;
+          if (inv.admitter && this.s.agents[inv.admitter]?.status === "active") {
+            this.ctlRoom(1);
+            await this.toAgent(inv.admitter, { kind: "invite-off", inviteId });
+          }
+          await this.persist();
+          try {
+            await this.retireSpentInvites();
+          } catch (e) {
+            if (!(e instanceof Retry))
+              throw e;
+            this.online = false;
+          }
+          await this.publish(false);
+        });
+      }
+      /** Links that are off, expired or used stop accepting claims; their grants are retired once no admitted guest still depends on them. */
+      async retireSpentInvites() {
+        const a = this.conn().access;
+        for (const inv of this.invites) {
+          if (this.inviteActive(inv))
+            continue;
+          const kv2 = await net2(() => a.kv(inv.channel));
+          if (!inv.statusSent && Date.parse(inv.expiresAt) > Date.now()) {
+            const state = inv.off ? "off" : "used";
+            await net2(async () => createInviteJson(kv2, inviteStatusKey(inv.inviteId), await signInviteStatus(this.s.device, inv.inviteId, state), () => true));
+            inv.statusSent = true;
+            await this.persist();
+          }
+          if (inv.off && !inv.claimRetired) {
+            if (typeof a.revokeInviteGrant === "function" && Date.parse(inv.expiresAt) > Date.now())
+              await net2(() => a.revokeInviteGrant(inv.claimTicket, "claim", inv.inviteId));
+            inv.claimRetired = true;
+            await this.persist();
+          }
+          if (!inv.admitterRetired && inv.admitterTicket && !inv.delegated?.length && (inv.off || Date.parse(inv.expiresAt) <= Date.now())) {
+            if (typeof a.revokeInviteGrant === "function" && Date.parse(inv.expiresAt) > Date.now())
+              await net2(() => a.revokeInviteGrant(inv.admitterTicket, "admitter", inv.inviteId));
+            inv.admitterRetired = true;
+            await this.persist();
+          }
+        }
       }
       importHistory(archive) {
         return this.op(async () => {
-          if (!isObj2(archive) || !Array.isArray(archive.channels) || !Array.isArray(archive.messages))
+          if (!isObj2(archive) || !Array.isArray(archive.rooms) || !Array.isArray(archive.messages))
             throw new CourierError2("invalid-input", "invalid history archive");
           const account = this.conn().access.account;
           let sanitized;
           try {
-            sanitized = importHistoryArchive({ v: 1, kind: "courier-history-archive", account, exportedAt: (/* @__PURE__ */ new Date(0)).toISOString(), channels: archive.channels, messages: archive.messages }, account);
+            sanitized = importHistoryArchive({ v: 2, kind: "courier-history-archive", account, exportedAt: (/* @__PURE__ */ new Date(0)).toISOString(), rooms: archive.rooms, messages: archive.messages }, account);
           } catch (e) {
             throw new CourierError2("invalid-input", e?.message ?? "invalid history archive");
           }
-          this.s.importedChannels = clone(sanitized.channels);
+          this.s.importedRooms = clone(sanitized.rooms);
           this.s.importedMessages = clone(sanitized.messages);
           await this.persist();
         });
@@ -38271,13 +38394,12 @@ var init_engine = __esm({
         await net2(() => createInviteJson(kv2, p.welcomeKey, p.welcomeRec));
         await net2(() => createInviteJson(kv2, p.admittedKey, p.admittedRec));
         delete inv.pendingPub;
-        inv.reconciled = true;
         await this.sendMeta(ch);
         await this.persist();
       }
       async reconcileInvites() {
         const a = this.conn().access;
-        for (const ch of this.s.channels) {
+        for (const ch of this.s.rooms) {
           const kv2 = await a.kv(ch.id);
           for (let step = 0; step < 32; step++) {
             const g = this.s.groups[ch.id];
@@ -38295,7 +38417,7 @@ var init_engine = __esm({
             }
             const invId = raw.auth.policy.inviteId;
             const guest = raw.auth.guest;
-            const admittedRaw = await net2(() => readInviteJson(kv2, inviteAdmittedKey(invId)));
+            const admittedRaw = await net2(() => readInviteJson(kv2, inviteAdmittedKey(invId, guest)));
             if (!admittedRaw)
               break;
             const admitted = await verifyInviteAdmitted(admittedRaw, raw.auth.admitter, invId, ch.id);
@@ -38316,16 +38438,14 @@ var init_engine = __esm({
             this.invited[guest] = { session: admitted.session, name: admitted.name, role: admitted.role, ticketSeq: this.invited[guest]?.ticketSeq ?? {} };
             (this.s.tickets[ch.id] ??= {})[guest] = admitted.ticket;
             if (inv) {
-              inv.reconciled = true;
-              inv.guest = guest;
+              inv.joined = unique([...inv.joined ?? [], guest]);
+              inv.delegated = unique([...inv.delegated ?? [], guest]);
             }
             await this.sendMeta(ch);
           }
         }
         for (const inv of this.invites) {
-          if (inv.admitter || inv.reconciled)
-            continue;
-          const ch = this.s.channels.find((c) => c.id === inv.channel);
+          const ch = this.s.rooms.find((c) => c.id === inv.channel);
           if (!ch)
             continue;
           const kv2 = await net2(() => a.kv(ch.id));
@@ -38333,54 +38453,65 @@ var init_engine = __esm({
             await this.flushOwnerInvitePub(kv2, inv, ch);
             continue;
           }
-          if (Date.parse(inv.expiresAt) <= Date.now())
+          if (!this.inviteActive(inv))
             continue;
-          const claimRaw = await net2(() => readInviteJson(kv2, inviteClaimKey(inv.inviteId)));
-          if (!claimRaw)
-            continue;
-          const claim = await verifyJoinClaim(claimRaw, inv.inviteId, inv.channel);
-          if (!claim || !await verifyRecipientBinding(inv.policy, claim, { verifyEmail: this.verifyEmail }))
-            continue;
-          if (ch.members.includes(claim.guest)) {
-            inv.reconciled = true;
-            inv.guest = claim.guest;
-            continue;
+          const admitterLive = !!inv.admitter && !inv.admitterRetired && ch.members.includes(inv.admitter) && this.admitterFor(ch) !== void 0 && this.s.agents[inv.admitter]?.status === "active" && !this.s.members.find((m) => m.id === inv.admitter)?.paused;
+          const guests = claimGuests(inv.inviteId, await net2(() => listInviteKeys(kv2, inviteClaimsPrefix(inv.inviteId))));
+          for (const g of guests) {
+            if (!this.inviteActive(inv))
+              break;
+            if (ch.members.includes(g) || inv.joined?.includes(g)) {
+              inv.joined = unique([...inv.joined ?? [], g]);
+              continue;
+            }
+            if (await net2(() => readInviteJson(kv2, inviteWelcomeKey(inv.inviteId, g))))
+              continue;
+            const claimRaw = await net2(() => readInviteJson(kv2, inviteClaimKey(inv.inviteId, g)));
+            const claim = claimRaw ? await verifyJoinClaim(claimRaw, inv.inviteId, inv.channel) : void 0;
+            if (!claim || claim.guest !== g || !await verifyRecipientBinding(inv.policy, claim, { verifyEmail: this.verifyEmail }))
+              continue;
+            if (admitterLive && Date.now() - claim.claimedAt < OWNER_ADMIT_GRACE_MS)
+              continue;
+            await this.settle(ch.id);
+            if (await net2(() => readInviteJson(kv2, commitKey(ch.id, this.s.groups[ch.id].epoch))))
+              break;
+            const ticket = await net2(() => a.issue(ch.id, claim.guest, claim.session));
+            const from3 = this.s.groups[ch.id].epoch;
+            const r = await add3(this.s.groups[ch.id], claim.guest, claim.keyPackage);
+            const nextMembers = unique([...ch.members, claim.guest]);
+            const updatedCh = { ...ch, members: nextMembers };
+            const nextMemberRows = [...this.s.members];
+            if (!nextMemberRows.some((m) => m.id === claim.guest))
+              nextMemberRows.push({ id: claim.guest, name: claim.name, role: claim.role, paused: false });
+            const metaMembers = nextMembers.map((mid) => nextMemberRows.find((m) => m.id === mid)).filter((m) => !!m);
+            const sealedMeta = await seal3(r.group, JSON.stringify({ t: "meta", v: V, e: r.group.epoch, room: updatedCh, members: metaMembers }));
+            const commitRec = await signOwnerCommitRecord(this.s.device, { channel: ch.id, epoch: from3, commit: r.commit, metaEpoch: sealedMeta.group.epoch, metaPacket: sealedMeta.packet });
+            const welcomeRec = await signInviteWelcome(this.s.device, { inviteId: inv.inviteId, room: ch.id, guest: claim.guest, commitEpoch: sealedMeta.group.epoch, welcome: r.welcome, ticket, metaEpoch: sealedMeta.group.epoch, metaPacket: sealedMeta.packet });
+            const admittedRec = await signInviteAdmitted(this.s.device, { inviteId: inv.inviteId, room: ch.id, epoch: sealedMeta.group.epoch, guest: claim.guest, session: claim.session, name: claim.name, role: claim.role, ticket, commit: r.commit });
+            this.s.groups[ch.id] = sealedMeta.group;
+            for (const ag of this.agentMembers(ch))
+              await this.toAgent(ag, { kind: "commit", channel: ch.id, epoch: from3, commit: r.commit });
+            ch.members.push(claim.guest);
+            if (!this.s.members.some((m) => m.id === claim.guest))
+              this.s.members.push({ id: claim.guest, name: claim.name, role: claim.role, paused: false });
+            this.invited[claim.guest] = { session: claim.session, name: claim.name, role: claim.role, ticketSeq: {} };
+            (this.s.tickets[ch.id] ??= {})[claim.guest] = ticket;
+            (this.s.renewedAt ??= {})[pairKey(ch.id, claim.guest)] = Date.now();
+            inv.joined = unique([...inv.joined ?? [], claim.guest]);
+            inv.pendingPub = {
+              guest: claim.guest,
+              commitKey: commitKey(ch.id, from3),
+              commitRec,
+              welcomeKey: inviteWelcomeKey(inv.inviteId, claim.guest),
+              welcomeRec,
+              admittedKey: inviteAdmittedKey(inv.inviteId, claim.guest),
+              admittedRec
+            };
+            await this.persist();
+            await this.flushOwnerInvitePub(kv2, inv, ch);
           }
-          const ticket = await net2(() => a.issue(ch.id, claim.guest, claim.session));
-          await this.settle(ch.id);
-          const from3 = this.s.groups[ch.id].epoch;
-          const r = await add3(this.s.groups[ch.id], claim.guest, claim.keyPackage);
-          const nextMembers = unique([...ch.members, claim.guest]);
-          const updatedCh = { ...ch, members: nextMembers };
-          const nextMemberRows = [...this.s.members];
-          if (!nextMemberRows.some((m) => m.id === claim.guest))
-            nextMemberRows.push({ id: claim.guest, name: claim.name, role: claim.role, paused: false });
-          const metaMembers = nextMembers.map((mid) => nextMemberRows.find((m) => m.id === mid)).filter((m) => !!m);
-          const sealedMeta = await seal3(r.group, JSON.stringify({ t: "meta", v: V, e: r.group.epoch, channel: updatedCh, members: metaMembers }));
-          const commitRec = await signOwnerCommitRecord(this.s.device, { channel: ch.id, epoch: from3, commit: r.commit, metaEpoch: sealedMeta.group.epoch, metaPacket: sealedMeta.packet });
-          const welcomeRec = await signInviteWelcome(this.s.device, { inviteId: inv.inviteId, channel: ch.id, guest: claim.guest, commitEpoch: sealedMeta.group.epoch, welcome: r.welcome, ticket, metaEpoch: sealedMeta.group.epoch, metaPacket: sealedMeta.packet });
-          const admittedRec = await signInviteAdmitted(this.s.device, { inviteId: inv.inviteId, channel: ch.id, epoch: sealedMeta.group.epoch, guest: claim.guest, session: claim.session, name: claim.name, role: claim.role, ticket, commit: r.commit });
-          this.s.groups[ch.id] = sealedMeta.group;
-          for (const ag of this.agentMembers(ch))
-            await this.toAgent(ag, { kind: "commit", channel: ch.id, epoch: from3, commit: r.commit });
-          ch.members.push(claim.guest);
-          if (!this.s.members.some((m) => m.id === claim.guest))
-            this.s.members.push({ id: claim.guest, name: claim.name, role: claim.role, paused: false });
-          this.invited[claim.guest] = { session: claim.session, name: claim.name, role: claim.role, ticketSeq: {} };
-          (this.s.tickets[ch.id] ??= {})[claim.guest] = ticket;
-          (this.s.renewedAt ??= {})[pairKey(ch.id, claim.guest)] = Date.now();
-          inv.guest = claim.guest;
-          inv.pendingPub = {
-            commitKey: commitKey(ch.id, from3),
-            commitRec,
-            welcomeKey: inviteWelcomeKey(inv.inviteId),
-            welcomeRec,
-            admittedKey: inviteAdmittedKey(inv.inviteId),
-            admittedRec
-          };
-          await this.persist();
-          await this.flushOwnerInvitePub(kv2, inv, ch);
         }
+        await this.retireSpentInvites();
       }
       refresh() {
         return this.op(async () => {
@@ -38431,7 +38562,7 @@ var init_engine = __esm({
               throw e;
             this.online = false;
           }
-          for (const ch of this.s.channels) {
+          for (const ch of this.s.rooms) {
             try {
               await this.drain(ch.id);
             } catch (e) {
@@ -38549,7 +38680,7 @@ var init_engine = __esm({
               const handle = await this.admitterHandleFor(auth);
               const ah = await handle.hooks();
               if (ah)
-                out.push({ hooks: ah, spaceId: defaultSpace, pathPrefix: `${INVITES}${auth.inviteId}/claim` });
+                out.push({ hooks: ah, spaceId: defaultSpace, pathPrefix: `${INVITES}${auth.inviteId}/claims` });
             } catch {
             }
           }
@@ -38558,7 +38689,7 @@ var init_engine = __esm({
       }
       snapshot() {
         const joined = Object.keys(this.s.groups).length > 0 || this.s.enrollmentMode !== "invite" && this.s.inCursor > 0;
-        return clone({ ...this.base(), connected: this.base().connected && joined && this.s.status === "active" && !this.s.halt, members: this.s.members, channels: this.s.channels, messages: this.s.messages });
+        return clone({ ...this.base(), connected: this.base().connected && joined && this.s.status === "active" && !this.s.halt, members: this.s.members, rooms: this.s.rooms, messages: this.s.messages });
       }
       subscribe(listener) {
         this.listeners.add(listener);
@@ -38630,7 +38761,7 @@ var init_engine = __esm({
             const spaceId = c.access.spaceId;
             void (async () => {
               try {
-                for await (const _ev of hooks.subscribe([{ space: spaceId, service: "kv", pathPrefix: `${INVITES}${auth.inviteId}/claim` }], { signal: ac.signal, onReady: hint })) {
+                for await (const _ev of hooks.subscribe([{ space: spaceId, service: "kv", pathPrefix: `${INVITES}${auth.inviteId}/claims` }], { signal: ac.signal, onReady: hint })) {
                   if (ac.signal.aborted || this.closed)
                     break;
                   hint();
@@ -38802,12 +38933,12 @@ var init_engine = __esm({
             throw new CourierError2("not-ready", "agent has not been added by an owner yet");
           if (this.s.halt)
             throw new CourierError2("not-ready", "owner control log halted: " + this.s.halt);
-          const ch = this.s.channels.find((c) => c.id === channel);
+          const ch = this.s.rooms.find((c) => c.id === channel);
           const g = this.s.groups[channel];
           if (!ch || !g)
-            throw new CourierError2("not-found", "unknown channel");
+            throw new CourierError2("not-found", "unknown room");
           if (!this.canUse(channel) || this.s.tickets[channel]?.expires <= Date.now())
-            throw new CourierError2("not-ready", "channel authority unavailable");
+            throw new CourierError2("not-ready", "room access unavailable");
           if (!sameSet(ch.members, g.members))
             throw new CourierError2("not-ready", "membership update pending");
           if (this.s.members.find((m) => m.id === this.me)?.paused)
@@ -38816,11 +38947,11 @@ var init_engine = __esm({
           const at = Date.now();
           const senderRole = this.s.members.find((m) => m.id === this.me)?.role === "human" ? "ROLE_USER" : "ROLE_AGENT";
           const resolvedA2a = a2a ?? defaultA2AForPost(this.channelOwner(channel) ?? this.s.owner ?? this.me, this.me, senderRole, channel, postId, at, text, replyTo, task);
-          const post3 = parsePost({ t: "post", id: postId, channel, text, at, mentions, replyTo, task, a2a: resolvedA2a }, ch, this.me);
+          const post3 = parsePost({ t: "post", id: postId, room: channel, text, at, mentions, replyTo, task, a2a: resolvedA2a }, ch, this.me);
           if (!post3 || new TextEncoder().encode(JSON.stringify(post3)).length > 256 * 1024)
             throw new CourierError2("invalid-input", "invalid or oversized message");
-          if (replyTo !== void 0 && !this.s.messages.some((m) => m.id === replyTo && m.channel === channel))
-            throw new CourierError2("invalid-input", "reply target not in channel");
+          if (replyTo !== void 0 && !this.s.messages.some((m) => m.id === replyTo && m.room === channel))
+            throw new CourierError2("invalid-input", "reply target not in room");
           await this.sealPost(ch, post3);
           await this.persist();
           this.emit();
@@ -38943,9 +39074,9 @@ var init_engine = __esm({
         this.installed.delete(id);
         this.conn().access.forget?.(id);
         this.s.pending = this.s.pending.filter((p) => p.channel !== id);
-        this.s.channels = this.s.channels.filter((c) => c.id !== id);
-        this.s.messages = this.s.messages.filter((m) => m.channel !== id);
-        this.s.wakes = this.s.wakes.filter((m) => m.channel !== id);
+        this.s.rooms = this.s.rooms.filter((c) => c.id !== id);
+        this.s.messages = this.s.messages.filter((m) => m.room !== id);
+        this.s.wakes = this.s.wakes.filter((m) => m.room !== id);
       }
       async apply(b, owner, seq) {
         switch (b.kind) {
@@ -38954,7 +39085,7 @@ var init_engine = __esm({
               this.conn().access.forget?.(id);
             this.s.status = "revoked";
             this.s.groups = {};
-            this.s.channels = [];
+            this.s.rooms = [];
             this.s.wakes = [];
             this.s.messages = [];
             this.s.pending = [];
@@ -39040,6 +39171,15 @@ var init_engine = __esm({
             void this.syncInviteListeners();
             return;
           }
+          case "invite-off": {
+            const auth = this.s.inviteAuths?.find((x) => x.inviteId === b.inviteId);
+            if (auth && auth.status !== "publishing") {
+              auth.status = "revoked";
+              delete auth.error;
+            }
+            void this.syncInviteListeners();
+            return;
+          }
         }
       }
       async applySealedMeta(channel, owner, epoch, packet) {
@@ -39052,7 +39192,7 @@ var init_engine = __esm({
           throw new Error("bad meta sender");
         if (!isObj2(inner) || inner.t !== "meta" || inner.v !== V || inner.e !== epoch || !Array.isArray(inner.members))
           throw new Error("bad metadata");
-        const ch = parseChannel(inner.channel, channel);
+        const ch = parseRoom(inner.room, channel);
         const ms2 = inner.members.map(parseMember);
         if (!ch || ms2.some((m) => !m || !ch.members.includes(m.id)))
           throw new Error("bad metadata");
@@ -39060,11 +39200,11 @@ var init_engine = __esm({
           throw new Error("bad meta membership");
         this.s.groups[channel] = r.group;
         const members = ms2;
-        const idx = this.s.channels.findIndex((c) => c.id === ch.id);
+        const idx = this.s.rooms.findIndex((c) => c.id === ch.id);
         if (idx < 0)
-          this.s.channels.push(ch);
+          this.s.rooms.push(ch);
         else
-          this.s.channels[idx] = ch;
+          this.s.rooms[idx] = ch;
         for (const row of members) {
           const i = this.s.members.findIndex((m) => m.id === row.id);
           if (i < 0)
@@ -39072,7 +39212,7 @@ var init_engine = __esm({
           else
             this.s.members[i] = row;
         }
-        const known = new Set(this.s.channels.flatMap((c) => c.members));
+        const known = new Set(this.s.rooms.flatMap((c) => c.members));
         this.s.members = this.s.members.filter((m) => known.has(m.id));
       }
       async admitterHandleFor(auth) {
@@ -39175,11 +39315,11 @@ var init_engine = __esm({
                 break;
               const next = await advance(this.s.groups[ch], owner, rec.commit, auth, { now: Date.now() });
               this.s.groups[ch] = next;
-              const existingCh = this.s.channels.find((x) => x.id === ch);
+              const existingCh = this.s.rooms.find((x) => x.id === ch);
               if (existingCh && !existingCh.members.includes(auth.guest))
                 existingCh.members.push(auth.guest);
               if (!this.s.members.some((m) => m.id === auth.guest)) {
-                const admRaw = await readInviteJson(kv2, inviteAdmittedKey(auth.policy.inviteId)).catch(() => void 0);
+                const admRaw = await readInviteJson(kv2, inviteAdmittedKey(auth.policy.inviteId, auth.guest)).catch(() => void 0);
                 const adm = admRaw ? await verifyInviteAdmitted(admRaw, auth.admitter, auth.policy.inviteId, ch) : void 0;
                 this.s.members.push({ id: auth.guest, name: adm?.name ?? "Member", role: adm?.role ?? "agent", paused: false });
               }
@@ -39219,8 +39359,9 @@ var init_engine = __esm({
         await createInviteJson(akv, p.commitKey, p.commitRec);
         await createInviteJson(akv, p.welcomeKey, p.welcomeRec);
         await createInviteJson(akv, p.admittedKey, p.admittedRec);
+        auth.done = unique([...auth.done ?? [], p.guest]);
         delete auth.pendingPub;
-        auth.status = "admitted";
+        auth.status = auth.policy.mode === "person" ? "admitted" : "watching";
         await this.persist();
       }
       /** Watcher duty: verify guest JoinClaims on authorized invites and admit via 2-permission UCAN + DELEGATED_ADMIT_EXT. */
@@ -39246,8 +39387,7 @@ var init_engine = __esm({
             auth.error = "invite expired";
             continue;
           }
-          const g = this.s.groups[auth.channel];
-          if (!g)
+          if (!this.s.groups[auth.channel])
             continue;
           let handle;
           try {
@@ -39256,68 +39396,102 @@ var init_engine = __esm({
             continue;
           }
           const akv = await handle.kv();
-          let claimRaw;
+          let guests;
           try {
-            claimRaw = await readInviteJson(akv, inviteClaimKey(auth.inviteId));
+            guests = claimGuests(auth.inviteId, await listInviteKeys(akv, inviteClaimsPrefix(auth.inviteId)));
           } catch {
             continue;
           }
-          if (!claimRaw)
-            continue;
-          const claim = await verifyJoinClaim(claimRaw, auth.inviteId, auth.channel);
-          if (!claim || !await verifyRecipientBinding(auth.policy, claim, { verifyEmail: this.verifyEmail })) {
-            auth.status = "failed";
-            auth.error = "invalid join claim";
-            this.s.rejected++;
-            continue;
-          }
-          if (g.members.includes(claim.guest)) {
-            auth.status = "admitted";
-            continue;
-          }
-          try {
-            const targetMs = Math.min(Date.parse(auth.policy.expiresAt), Date.now() + INVITE_MAX_TTL_MS);
-            const guestTicket = await handle.issueGuestTicket(auth.channel, claim.guest, claim.session, targetMs);
-            const fromEpoch = g.epoch;
-            const res = await addByInvite(g, claim.guest, claim.keyPackage, auth.policy);
-            const curCh = this.s.channels.find((c) => c.id === auth.channel) ?? { id: auth.channel, room: "Home", name: "general", visibility: "room", members: [...g.members] };
-            const nextMembers = unique([...curCh.members, claim.guest]);
-            const updatedCh = { ...curCh, members: nextMembers };
-            const nextMemberRows = [...this.s.members];
-            if (!nextMemberRows.some((m) => m.id === claim.guest))
-              nextMemberRows.push({ id: claim.guest, name: claim.name, role: claim.role, paused: false });
-            const metaMembers = nextMembers.map((id) => nextMemberRows.find((m) => m.id === id) ?? { id, name: id === claim.guest ? claim.name : "Member", role: "human", paused: false });
-            const sealedMeta = await seal3(res.group, JSON.stringify({ t: "meta", v: V, e: res.group.epoch, channel: updatedCh, members: metaMembers }));
-            const commitRec = { v: 1, channel: auth.channel, epoch: fromEpoch, inviteId: auth.inviteId, commit: res.commit, auth: res.auth };
-            const welcomeRec = await signInviteWelcome(this.s.device, { inviteId: auth.inviteId, channel: auth.channel, guest: claim.guest, commitEpoch: sealedMeta.group.epoch, welcome: res.welcome, ticket: guestTicket, metaEpoch: sealedMeta.group.epoch, metaPacket: sealedMeta.packet });
-            const admittedRec = await signInviteAdmitted(this.s.device, { inviteId: auth.inviteId, channel: auth.channel, epoch: sealedMeta.group.epoch, guest: claim.guest, session: claim.session, name: claim.name, role: claim.role, ticket: guestTicket, commit: res.commit, auth: res.auth });
-            this.s.groups[auth.channel] = sealedMeta.group;
-            if (!this.s.members.some((m) => m.id === claim.guest))
-              this.s.members.push({ id: claim.guest, name: claim.name, role: claim.role, paused: false });
-            const chIdx = this.s.channels.findIndex((c) => c.id === auth.channel);
-            if (chIdx < 0)
-              this.s.channels.push(updatedCh);
-            else
-              this.s.channels[chIdx] = updatedCh;
-            auth.status = "publishing";
-            auth.pendingPub = {
-              commitKey: commitKey(auth.channel, fromEpoch),
-              commitRec,
-              welcomeKey: inviteWelcomeKey(auth.inviteId),
-              welcomeRec,
-              admittedKey: inviteAdmittedKey(auth.inviteId),
-              admittedRec
+          for (const guest of guests) {
+            if (auth.status !== "watching")
+              break;
+            const g = this.s.groups[auth.channel];
+            if (!g)
+              break;
+            if (auth.done?.includes(guest))
+              continue;
+            const seen = () => {
+              auth.done = unique([...auth.done ?? [], guest]);
+              if (auth.policy.mode === "person")
+                auth.status = "admitted";
             };
-            await this.persist();
-            await this.flushPendingInvitePub(akv, auth);
-          } catch (e) {
-            if (auth.status !== "publishing") {
-              await restoreUnpublished(g).catch(() => void 0);
-              if (e instanceof MlsFailure || e instanceof Error && /mls:/.test(e.message)) {
-                auth.status = "failed";
-                auth.error = e.message;
-                this.s.rejected++;
+            if (g.members.includes(guest)) {
+              seen();
+              continue;
+            }
+            try {
+              if (await readInviteJson(akv, inviteWelcomeKey(auth.inviteId, guest))) {
+                seen();
+                continue;
               }
+            } catch {
+              continue;
+            }
+            try {
+              if (await readInviteJson(akv, commitKey(auth.channel, g.epoch)))
+                break;
+            } catch {
+              break;
+            }
+            let claimRaw;
+            try {
+              claimRaw = await readInviteJson(akv, inviteClaimKey(auth.inviteId, guest));
+            } catch {
+              continue;
+            }
+            if (!claimRaw)
+              continue;
+            const claim = await verifyJoinClaim(claimRaw, auth.inviteId, auth.channel);
+            if (!claim || claim.guest !== guest || !await verifyRecipientBinding(auth.policy, claim, { verifyEmail: this.verifyEmail })) {
+              auth.done = unique([...auth.done ?? [], guest]);
+              this.s.rejected++;
+              continue;
+            }
+            try {
+              const targetMs = Math.min(Date.parse(auth.policy.expiresAt), Date.now() + INVITE_LIFETIME_MS);
+              const guestTicket = await handle.issueGuestTicket(auth.channel, claim.guest, claim.session, targetMs);
+              const fromEpoch = g.epoch;
+              const res = await addByInvite(g, claim.guest, claim.keyPackage, auth.policy);
+              const curCh = this.s.rooms.find((c) => c.id === auth.channel) ?? { id: auth.channel, name: "", members: [...g.members] };
+              const nextMembers = unique([...curCh.members, claim.guest]);
+              const updatedCh = { ...curCh, members: nextMembers };
+              const nextMemberRows = [...this.s.members];
+              if (!nextMemberRows.some((m) => m.id === claim.guest))
+                nextMemberRows.push({ id: claim.guest, name: claim.name, role: claim.role, paused: false });
+              const metaMembers = nextMembers.map((id) => nextMemberRows.find((m) => m.id === id) ?? { id, name: id === claim.guest ? claim.name : "Member", role: "human", paused: false });
+              const sealedMeta = await seal3(res.group, JSON.stringify({ t: "meta", v: V, e: res.group.epoch, room: updatedCh, members: metaMembers }));
+              const commitRec = { v: 1, channel: auth.channel, epoch: fromEpoch, inviteId: auth.inviteId, commit: res.commit, auth: res.auth };
+              const welcomeRec = await signInviteWelcome(this.s.device, { inviteId: auth.inviteId, room: auth.channel, guest: claim.guest, commitEpoch: sealedMeta.group.epoch, welcome: res.welcome, ticket: guestTicket, metaEpoch: sealedMeta.group.epoch, metaPacket: sealedMeta.packet });
+              const admittedRec = await signInviteAdmitted(this.s.device, { inviteId: auth.inviteId, room: auth.channel, epoch: sealedMeta.group.epoch, guest: claim.guest, session: claim.session, name: claim.name, role: claim.role, ticket: guestTicket, commit: res.commit, auth: res.auth });
+              this.s.groups[auth.channel] = sealedMeta.group;
+              if (!this.s.members.some((m) => m.id === claim.guest))
+                this.s.members.push({ id: claim.guest, name: claim.name, role: claim.role, paused: false });
+              const chIdx = this.s.rooms.findIndex((c) => c.id === auth.channel);
+              if (chIdx < 0)
+                this.s.rooms.push(updatedCh);
+              else
+                this.s.rooms[chIdx] = updatedCh;
+              auth.status = "publishing";
+              auth.pendingPub = {
+                guest: claim.guest,
+                commitKey: commitKey(auth.channel, fromEpoch),
+                commitRec,
+                welcomeKey: inviteWelcomeKey(auth.inviteId, claim.guest),
+                welcomeRec,
+                admittedKey: inviteAdmittedKey(auth.inviteId, claim.guest),
+                admittedRec
+              };
+              await this.persist();
+              await this.flushPendingInvitePub(akv, auth);
+            } catch (e) {
+              if (auth.status !== "publishing") {
+                await restoreUnpublished(g).catch(() => void 0);
+                if (e instanceof MlsFailure || e instanceof Error && /mls:/.test(e.message)) {
+                  auth.done = unique([...auth.done ?? [], guest]);
+                  this.s.rejected++;
+                }
+              }
+              break;
             }
           }
         }
@@ -39377,7 +39551,7 @@ var init_engine = __esm({
           p = parent2 ? this.s.messages.find((m) => m.id === parent2) : void 0;
         }
         let tail = 0;
-        const list = this.s.messages.filter((m) => m.channel === post3.channel);
+        const list = this.s.messages.filter((m) => m.room === post3.room);
         for (let i = list.length - 1; i >= 0 && this.role(list[i].sender) === "agent"; i--)
           tail++;
         return Math.max(chain2, tail);
@@ -53712,13 +53886,14 @@ var fail7 = (code3, m) => {
   throw new AccessError(code3, m);
 };
 var GRANT_EXPIRY_MS = 7 * 864e5;
+var INVITE_GRANT_EXPIRY_MS = 30 * 864e5;
 var MIN_GRANT_MS = 2 * 864e5;
 var STATUS_TTL_MS = 3e4;
 var MARGIN_MS = 6e4;
 var RETRIES = 4;
 var ACCOUNT2 = /^did:pkh:eip155:(\d{1,12}):(0x[0-9a-f]{40})$/;
 var DEVICE2 = /^did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{44}$/;
-var CHANNEL2 = /^[A-Za-z0-9_-]{1,128}$/;
+var CHANNEL = /^[A-Za-z0-9_-]{1,128}$/;
 var INVITE_ID2 = /^[A-Za-z0-9_-]{8,128}$/;
 var fn = (o, names, what) => {
   if (!o || typeof o !== "object")
@@ -53778,7 +53953,7 @@ function verifyHost(host, expected) {
     fail7("forbidden", "grant is for another host");
 }
 var checkChannel = (c) => {
-  if (typeof c !== "string" || !CHANNEL2.test(c))
+  if (typeof c !== "string" || !CHANNEL.test(c))
     fail7("invalid-input", "invalid channel id");
 };
 var checkInviteId = (id) => {
@@ -53802,10 +53977,11 @@ function inviteClaimPermissions(inviteId, spaceId) {
   checkInviteId(inviteId);
   return [
     { service: "tinycloud.kv", space: spaceId, path: `${INVITES}${inviteId}/policy.json`, actions: ["get"] },
-    { service: "tinycloud.kv", space: spaceId, path: `${INVITES}${inviteId}/welcome`, actions: ["get"] },
-    { service: "tinycloud.kv", space: spaceId, path: `${INVITES}${inviteId}/claim`, actions: ["get", "put"] },
+    { service: "tinycloud.kv", space: spaceId, path: `${INVITES}${inviteId}/status`, actions: ["get"] },
+    { service: "tinycloud.kv", space: spaceId, path: `${INVITES}${inviteId}/welcomes/`, actions: ["get"] },
+    { service: "tinycloud.kv", space: spaceId, path: `${INVITES}${inviteId}/claims/`, actions: ["get", "put"] },
     { service: "tinycloud.kv", space: spaceId, path: AUTH, actions: ["get"] },
-    { service: "tinycloud.hooks", space: spaceId, path: `kv/${INVITES}${inviteId}/welcome`, actions: ["subscribe"] }
+    { service: "tinycloud.hooks", space: spaceId, path: `kv/${INVITES}${inviteId}/welcomes`, actions: ["subscribe"] }
   ];
 }
 function inviteAdmitterPermissions(inviteId, channel, spaceId) {
@@ -53815,9 +53991,9 @@ function inviteAdmitterPermissions(inviteId, channel, spaceId) {
     { service: "tinycloud.kv", space: spaceId, path: `${STREAM}${channel}/`, actions: ["get", "list", "sync", "put"] },
     { service: "tinycloud.hooks", space: spaceId, path: `kv/${STREAM}${channel}`, actions: ["subscribe"] },
     { service: "tinycloud.kv", space: spaceId, path: `${INVITES}${inviteId}/`, actions: ["get", "list"] },
-    { service: "tinycloud.kv", space: spaceId, path: `${INVITES}${inviteId}/welcome`, actions: ["put"] },
-    { service: "tinycloud.kv", space: spaceId, path: `${INVITES}${inviteId}/admitted`, actions: ["put"] },
-    { service: "tinycloud.hooks", space: spaceId, path: `kv/${INVITES}${inviteId}/claim`, actions: ["subscribe"] }
+    { service: "tinycloud.kv", space: spaceId, path: `${INVITES}${inviteId}/welcomes/`, actions: ["put"] },
+    { service: "tinycloud.kv", space: spaceId, path: `${INVITES}${inviteId}/admitted/`, actions: ["put"] },
+    { service: "tinycloud.hooks", space: spaceId, path: `kv/${INVITES}${inviteId}/claims`, actions: ["subscribe"] }
   ];
 }
 var fullService = (s) => s === "kv" || s === "tinycloud.kv" ? "tinycloud.kv" : s === "hooks" || s === "tinycloud.hooks" ? "tinycloud.hooks" : "";
@@ -53882,7 +54058,7 @@ function verifyCommon(d, o) {
   const exp = d.expiry instanceof Date ? d.expiry.getTime() : NaN;
   if (!Number.isFinite(exp) || exp <= now + MARGIN_MS)
     fail7("forbidden", "grant expired");
-  if (exp > now + GRANT_EXPIRY_MS + MARGIN_MS)
+  if (exp > now + (o.maxMs ?? GRANT_EXPIRY_MS) + MARGIN_MS)
     fail7("forbidden", "grant expiry too long");
   return exp;
 }
@@ -53895,7 +54071,7 @@ function verifyAdmitterTicket(t, o) {
   if (!t || typeof t !== "object" || t.channel !== o.channel)
     fail7("forbidden", "admitter ticket channel mismatch");
   const d = decode11(t);
-  const exp = verifyCommon(d, { delegate: o.session, account: o.account, spaceId: o.spaceId, host: o.host, disableSubDelegation: false, now: o.now });
+  const exp = verifyCommon(d, { delegate: o.session, account: o.account, spaceId: o.spaceId, host: o.host, disableSubDelegation: false, now: o.now, maxMs: INVITE_GRANT_EXPIRY_MS });
   exactAdmitterScope(d.resources, o.inviteId, o.channel, o.spaceId);
   return { delegation: d, expires: exp };
 }
@@ -53903,7 +54079,7 @@ function verifyClaimTicket(t, o) {
   if (!t || typeof t !== "object" || t.subject !== o.claimDid)
     fail7("forbidden", "claim ticket subject mismatch");
   const d = decode11(t);
-  const exp = verifyCommon(d, { delegate: o.claimDid, account: o.account, spaceId: o.spaceId, host: o.host, disableSubDelegation: true, now: o.now });
+  const exp = verifyCommon(d, { delegate: o.claimDid, account: o.account, spaceId: o.spaceId, host: o.host, disableSubDelegation: true, now: o.now, maxMs: INVITE_GRANT_EXPIRY_MS });
   exactClaimScope(d.resources, o.inviteId, o.spaceId);
   return { delegation: d, expires: exp };
 }
@@ -54165,12 +54341,12 @@ function ownerAccess(client, kv2, account, spaceId, host, ownerHooks) {
       checkDevice(req.claimDid, "claim key");
       const expiresMs = Date.parse(req.expiresAt);
       const now = Date.now();
-      if (!Number.isFinite(expiresMs) || expiresMs <= now + MARGIN_MS || expiresMs > now + GRANT_EXPIRY_MS + MARGIN_MS) {
+      if (!Number.isFinite(expiresMs) || expiresMs <= now + MARGIN_MS || expiresMs > now + INVITE_GRANT_EXPIRY_MS + MARGIN_MS) {
         fail7("invalid-input", "invite expiry out of bounds");
       }
       if (req.admitterSession !== void 0)
         checkDevice(req.admitterSession, "admitter session");
-      const ttlMs = Math.min(GRANT_EXPIRY_MS, Math.max(MARGIN_MS + 1e3, expiresMs - now));
+      const ttlMs = Math.min(INVITE_GRANT_EXPIRY_MS, Math.max(MARGIN_MS + 1e3, expiresMs - now));
       const claimRes = await c.delegateTo(req.claimDid, inviteClaimPermissions(req.inviteId, spaceId), {
         expiry: ttlMs,
         disableSubDelegation: true,
@@ -54179,7 +54355,7 @@ function ownerAccess(client, kv2, account, spaceId, host, ownerHooks) {
       const cd = claimRes?.delegation ?? fail7("unavailable", "delegateTo returned no claim delegation");
       let claimTicket;
       try {
-        verifyCommon(cd, { delegate: req.claimDid, account, spaceId, host: origin2, disableSubDelegation: true });
+        verifyCommon(cd, { delegate: req.claimDid, account, spaceId, host: origin2, disableSubDelegation: true, maxMs: INVITE_GRANT_EXPIRY_MS });
         exactClaimScope(cd.resources, req.inviteId, spaceId);
         const s = await retry(() => status(c, cd.cid));
         if (!isActive(s))
@@ -54199,7 +54375,7 @@ function ownerAccess(client, kv2, account, spaceId, host, ownerHooks) {
       });
       const ad = admRes?.delegation ?? fail7("unavailable", "delegateTo returned no admitter delegation");
       try {
-        verifyCommon(ad, { delegate: req.admitterSession, account, spaceId, host: origin2, disableSubDelegation: false });
+        verifyCommon(ad, { delegate: req.admitterSession, account, spaceId, host: origin2, disableSubDelegation: false, maxMs: INVITE_GRANT_EXPIRY_MS });
         exactAdmitterScope(ad.resources, req.inviteId, req.channel, spaceId);
         const s = await retry(() => status(c, ad.cid));
         if (!isActive(s))
@@ -55232,52 +55408,53 @@ var MAX_TEXT2 = 16e3;
 var EXIT = { usage: 2, "grant-expired": 3, unconnected: 3, "awaiting-grant": 3 };
 var HELP = (prog) => `Usage: ${prog} <command> [options]
 
-End-to-end encrypted TinyCloud Courier MLS channels and A2A v1.0 messaging.
+End-to-end encrypted TinyCloud Courier rooms and A2A v1.0 messaging.
 
 Commands:
   connect [--owner]       Request OpenKey owner approval, install grant, and enroll profile
-  channel create <name>   Create a room or private channel (owner profile)
+  room create <name>      Create a room with you and your active agents (owner profile)
+  room list               List rooms and their members
+  room members <room> <id>...
+                          Set which agents are in a room (owner profile)
   agent <action>          Manage enrolled agents: add <name> --invitation <json|->, remove, pause, resume
-  invite [channel-id]     Create an encrypted channel invitation link (owner profile)
+  invite <room> [--person <email|wallet>]
+                          Create an invite link: anyone with the link, or just this person (owner profile)
+  invite list [<room>]    List invite links, who joined, and whether they still work (owner profile)
+  invite off <invite-id>  Turn an invite link off so nobody new can join with it (owner profile)
   credential <action>     Acquire or inspect a profile email proof (acquire, show)
-  join <invite-url>       Join a channel via an invitation link (https://courier.tinycloud.xyz/c/...)
+  join <invite-url>       Join a room via an invite link (https://courier.tinycloud.xyz/c/...)
   status                  Show this profile's grant state (unconnected, awaiting-grant, active, expired)
-  list                    List the channels and members this profile can see
-  read [channel-id]       Print a channel's messages as JSON lines (--channel <id> or positional)
-  send [channel-id] --text <text|->
-                          Post to a channel (--text - reads standard input)
+  list                    List the rooms and members this profile can see
+  read [room]             Print a room's messages as JSON lines (--room <id> or positional)
+  send [room] --text <text|->
+                          Post to a room (--text - reads standard input)
   reply <post-id> --text <text|->
-                          Reply in the post's channel
+                          Reply in the post's room
   watch                   Listen via SSE (with polling fallback) and emit JSON lines for mentions
   orders [scope]          Read private standing orders (me/orders/<scope>.md or defaults)
-  request [channel-id]    File a private approval request (me/requests/) and post AUTH_REQUIRED task
+  request [room]          File a private approval request (me/requests/) and post AUTH_REQUIRED task
   approval <id>           Verify and consume an owner decision in me/approvals/<id>.json
 
 Options:
   --profile <name>        Named profile (default: default); state lives in COURIER_MLS_HOME (or COURIER_HOME)
-  --owner                 Connect an owner CLI profile (manage channels, approve agents, issue invites)
+  --owner                 Connect an owner CLI profile (manage rooms, approve agents, issue invites)
   --rebind                Re-enroll owner identity with a fresh profile when rotating owner device (with --owner)
-  --channel <id>          Channel ID (read, send, invite, request, orders)
-  --room <name>           Room name (channel create; defaults to channel name)
-  --visibility <mode>     Channel visibility: room or private (channel create; default: room)
-  --member <id>           Member device did:key to include (channel create; repeatable)
+  --room <room>           Room ID or name (read, send, reply, request, orders)
   --invitation <json|->   Self-signed agent invitation payload (agent add; use - for stdin)
-  --recipient <id>        Restrict invite to did:key, did:pkh:eip155 wallet DID, or verified email (invite)
-  --admitter <id>         Assign a connected watcher admitter device for offline owner invites (invite)
-  --ttl <duration>        Invite lifetime, e.g. 1h, 24h, 7d (invite)
+  --person <id>           Make a single-use link for one verified email or did:pkh:eip155 wallet (invite)
   --base-url <origin>     Override invite URL origin (invite)
   --credential-file <p>   Verified email credential JSON file when joining an email-restricted invite (join)
   --wallet-proof-file <p> Signed EIP-191 wallet proof JSON file when joining a wallet-restricted invite (join)
-  --name <label>          Display name when joining via an invitation link
-  --consent               Confirm owner instruction to join or issue an invitation link
-  --wait <seconds>        Seconds to wait for watcher admission on join (default 15)
+  --name <label>          Display name when joining via an invite link
+  --consent               Confirm owner instruction to join an invite link
+  --wait <seconds>        Seconds to wait for admission on join (default 15)
   --host <origin>         TinyCloud node (connect; default ${DEFAULT_HOST2})
   --openkey-host <origin> OpenKey (connect; default ${DEFAULT_OPENKEY_HOST2})
   --openkey-api-host <origin>
                           Where OpenKey short codes are redeemed (connect)
   --expiry <duration>     Grant lifetime to ask for, e.g. 12h or 30d (connect; default ${DEFAULT_GRANT_EXPIRY}, at most 90d)
   --grant <code|->        Install the owner's approval: an OpenKey short code, or - to read the grant JSON from stdin
-  --mention <id|name>     Mention a channel member (send/reply; repeatable)
+  --mention <id|name>     Mention a room member (send/reply; repeatable)
   --task <id|new>         Task ID for approval requests (request)
   --verb <v> --target <t> --summary <s> --why <w> [--risk <r>] [--head-sha <sha>] [--base <branch>] [--peek]
                           Structured request & approval verification flags
@@ -55297,25 +55474,34 @@ function commandHelp(command, prog) {
       return `Usage: ${prog} connect [--owner [--rebind]] [--profile <name>] [--host <origin>] [--openkey-host <origin>] [--expiry <dur>] [--grant <code|->]
 
 Without --owner, enrolls a connected agent device under an owner OpenKey grant.
-With --owner, enrolls an owner CLI profile that can create channels, add agents, and issue channel invitations.
+With --owner, enrolls an owner CLI profile that can create rooms, add agents, and issue invite links.
 `;
     case "invite":
-      return `Usage: ${prog} invite [channel-id] [--recipient <did:key|wallet|email>] [--admitter <id>] [--ttl <dur>] [--consent] [--profile <name>]
+      return `Usage: ${prog} invite <room> [--person <email|did:pkh:eip155:...>] [--base-url <origin>] [--profile <name>]
+       ${prog} invite list [<room>] [--profile <name>]
+       ${prog} invite off <invite-id> [--profile <name>]
 
-Creates an encrypted MLS channel invitation URL (https://courier.tinycloud.xyz/c/<id>#...) from an owner profile.
+Creates an invite link (https://courier.tinycloud.xyz/c/<id>#...) to a room from an owner profile.
+Without --person, anyone with the link can join until you turn it off; each person who joins gets their own pass.
+With --person, the link works once, for the named email address or wallet only.
+Every link stops working at the expiresAt date it prints. A room agent lets guests in automatically; otherwise your device does when it next opens.
 Requires an owner profile connected via \`${prog} connect --owner --profile <name>\`.
 `;
     case "join":
       return `Usage: ${prog} join <invite-url> --consent [--profile <name>] [--name <label>] [--wait 15] [--credential-file <p>] [--wallet-proof-file <p>]
 
-Joins an encrypted MLS channel from an invitation link. Stored email credentials from \`${prog} credential acquire\` are attached automatically.
+Joins an end-to-end encrypted room from an invite link. Stored email credentials from \`${prog} credential acquire\` are attached automatically.
 `;
     case "credential":
       return `Usage: ${prog} credential acquire --email <addr> [--code-stdin] [--profile <name>]
        ${prog} credential show --email <addr> [--profile <name>]
 `;
-    case "channel":
-      return `Usage: ${prog} channel create <name> [--room <name>] [--visibility room|private] [--member <did:key>]... [--profile <name>]
+    case "room":
+      return `Usage: ${prog} room create <name> [--profile <name>]
+       ${prog} room list [--profile <name>]
+       ${prog} room members <room> [<agent-id>...] [--profile <name>]
+
+A new room holds you and your active agents. \`room members\` sets the room's agents; people join with \`${prog} invite <room>\`.
 `;
     case "agent":
       return `Usage: ${prog} agent add <name> --invitation <json|-> [--profile <name>]
@@ -55346,13 +55532,10 @@ var OPTIONS = {
   "openkey-api-host": { type: "string" },
   expiry: { type: "string" },
   grant: { type: "string" },
-  channel: { type: "string" },
   text: { type: "string" },
   owner: { type: "boolean" },
   rebind: { type: "boolean" },
   room: { type: "string" },
-  visibility: { type: "string" },
-  member: { type: "string", multiple: true },
   invitation: { type: "string" },
   name: { type: "string" },
   consent: { type: "boolean" },
@@ -55368,9 +55551,7 @@ var OPTIONS = {
   json: { type: "boolean" },
   "credential-file": { type: "string" },
   "wallet-proof-file": { type: "string" },
-  recipient: { type: "string" },
-  admitter: { type: "string" },
-  ttl: { type: "string" },
+  person: { type: "string" },
   "base-url": { type: "string" },
   task: { type: "string" },
   why: { type: "string" },
@@ -55415,7 +55596,7 @@ function sanitizeA2A(value, depth = 0) {
 function safePost(post3) {
   return {
     id: safeId(post3.id),
-    channel: safeId(post3.channel),
+    room: safeId(post3.room),
     sender: safeId(post3.sender),
     at: Number(post3.at) || 0,
     mentions: (post3.mentions ?? []).map(safeId),
@@ -55613,7 +55794,7 @@ async function connect(name2, flags, deps, prog) {
           ownerDid: next.ownerDid,
           spaceId: next.spaceId,
           expiresAt: next.expiresAt,
-          channels: ownerWs.snapshot().channels.map((c) => ({ id: safeId(c.id), room: safeId(c.room), name: safeText2(c.name).slice(0, 256) }))
+          rooms: ownerWs.snapshot().rooms.map((c) => ({ id: safeId(c.id), name: safeText2(c.name).slice(0, 256) }))
         });
         return 0;
       }
@@ -55642,7 +55823,7 @@ async function connect(name2, flags, deps, prog) {
           ownerDid: installed2.ownerDid,
           spaceId: installed2.spaceId,
           expiresAt: installed2.expiresAt,
-          channels: ownerWs.snapshot().channels.map((c) => ({ id: safeId(c.id), room: safeId(c.room), name: safeText2(c.name).slice(0, 256) }))
+          rooms: ownerWs.snapshot().rooms.map((c) => ({ id: safeId(c.id), name: safeText2(c.name).slice(0, 256) }))
         });
         return 0;
       }
@@ -55911,7 +56092,7 @@ function status2(name2, deps) {
     sessionDid: profile.sessionDid,
     host: profile.host,
     ...grant ? { ownerDid: grant.ownerDid, expiresAt: grant.expiresAt } : {},
-    ...entries.length ? { inviteChannels: entries.map((e) => ({ channel: e.channel, ownerDid: e.ownerDid, expiresAt: new Date(e.ticket.expires).toISOString() })) } : {},
+    ...entries.length ? { inviteRooms: entries.map((e) => ({ room: e.channel, ownerDid: e.ownerDid, expiresAt: new Date(e.ticket.expires).toISOString() })) } : {},
     ...profile.request ? { approvalUrl: profile.request.url } : {}
   });
   return 0;
@@ -55934,7 +56115,7 @@ async function withOwner(name2, deps, prog, run3) {
   try {
     const profile = loadProfile2(dir, name2);
     if (profile.enrollmentMode !== "owner") {
-      throw new AgentError("not-owner", `Profile ${name2} is not an owner profile. Connect an owner profile with \`${prog} connect --owner --profile owner\` to manage channels or issue invitations.`);
+      throw new AgentError("not-owner", `Profile ${name2} is not an owner profile. Connect an owner profile with \`${prog} connect --owner --profile owner\` to manage rooms or issue invite links.`);
     }
     const key = loadKey2(dir);
     if (!key || key.did !== profile.sessionDid)
@@ -56091,18 +56272,29 @@ async function withAgent(name2, deps, run3, prog = "courier") {
     vault.close();
   }
 }
-function soleChannel(snapshot) {
-  if (snapshot.channels.length === 1)
-    return snapshot.channels[0].id;
-  throw new AgentError("usage", "--channel <id> is required.");
+function soleRoom(snapshot) {
+  if (snapshot.rooms.length === 1)
+    return snapshot.rooms[0].id;
+  throw new AgentError("usage", "--room <room> is required.");
 }
-function channelFor(snapshot, id) {
-  const channel = snapshot.channels.find((c) => c.id === id);
-  if (!channel)
-    throw new AgentError("no-channel", `No channel ${id} is visible to this agent.`);
-  if (!channel.members.includes(snapshot.me))
-    throw new AgentError("not-member", "This agent is not a member of that channel.");
-  return channel;
+function roomId(snapshot, ref) {
+  if (snapshot.rooms.some((c) => c.id === ref))
+    return ref;
+  const byName = snapshot.rooms.filter((c) => c.name.toLowerCase() === ref.trim().toLowerCase());
+  if (byName.length === 1)
+    return byName[0].id;
+  if (byName.length > 1)
+    throw new AgentError("usage", `More than one room is named ${ref}; use the room id.`);
+  throw new AgentError("no-room", `No room ${ref} is visible to this profile.`);
+}
+function roomFor(snapshot, ref) {
+  const room = snapshot.rooms.find((c) => c.id === roomId(snapshot, ref));
+  if (!room.members.includes(snapshot.me))
+    throw new AgentError("not-member", "This agent is not a member of that room.");
+  return room;
+}
+function roomView(c) {
+  return { id: safeId(c.id), name: safeText2(c.name).slice(0, 256), members: c.members.map(safeId) };
 }
 function resolveMentions(snapshot, members, wanted2) {
   const out = [];
@@ -56112,7 +56304,7 @@ function resolveMentions(snapshot, members, wanted2) {
     if (matches2.length !== 1)
       throw new AgentError("usage", matches2.length ? `Mention ${raw} is ambiguous; use the member id.` : `No member ${raw}.`);
     if (!members.includes(matches2[0].id))
-      throw new AgentError("usage", `${raw} is not a member of this channel.`);
+      throw new AgentError("usage", `${raw} is not a member of this room.`);
     if (!out.includes(matches2[0].id))
       out.push(matches2[0].id);
   }
@@ -56128,15 +56320,15 @@ function taskOf(flags) {
     throw new AgentError("usage", `--task-state must be one of ${TASK_STATES2.join(", ")}.`);
   return { id: flags["task-id"], state: flags["task-state"], contextId: flags["context-id"] };
 }
-async function post2(session, channelId, text, flags, replyTo) {
+async function post2(session, roomRef, text, flags, replyTo) {
   const snapshot = session.snapshot();
   const me2 = snapshot.members.find((m) => m.id === snapshot.me);
   if (!me2)
     throw new AgentError("not-member", "The owner has not added this agent yet; paste its invitation into Courier.");
   if (me2.paused)
     throw new AgentError("paused", "The owner has paused this agent; it cannot post.");
-  const channel = channelFor(snapshot, channelId);
-  await session.agent.send(channel.id, text, resolveMentions(snapshot, channel.members, flags.mention), replyTo, taskOf(flags));
+  const room = roomFor(snapshot, roomRef);
+  await session.agent.send(room.id, text, resolveMentions(snapshot, room.members, flags.mention), replyTo, taskOf(flags));
 }
 function mentioned(post3, me2) {
   return post3.sender !== me2 && post3.mentions.includes(me2);
@@ -56184,7 +56376,7 @@ async function resolveShareInviteUrl(rawUrl, deps) {
     ...deps.env.COURIER_LINKS_API_ORIGIN ? { apiOrigin: deps.env.COURIER_LINKS_API_ORIGIN } : {}
   });
   if (!("bytes" in outcome)) {
-    throw new AgentError("usage", "This Share link requires identity authorization before it can be unwrapped into a channel invite.");
+    throw new AgentError("usage", "This Share link requires identity authorization before it can be unwrapped into an invite link.");
   }
   const text = (outcome.text ?? new TextDecoder().decode(outcome.bytes)).trim();
   try {
@@ -56213,43 +56405,51 @@ function readJsonInputFile(path34, code3, label) {
     throw new AgentError(code3, `Invalid ${label} JSON: ${error.message}`);
   }
 }
-function parseTtlMs(raw) {
-  if (/^\d+(m|h|d)$/.test(raw))
-    return durationMs2(raw);
-  const sec = Number(raw);
-  if (!Number.isFinite(sec) || sec <= 0)
-    throw new AgentError("usage", "--ttl must be a positive duration such as 1h, 24h, or seconds.");
-  return Math.round(sec * 1e3);
-}
-async function createInviteCmd(name2, rest, flags, deps, prog) {
+async function inviteCmd(name2, rest, flags, deps, prog) {
+  const usage2 = () => new AgentError("usage", commandHelp("invite", prog));
+  if (rest[0] === "list") {
+    if (rest.length > 2 || flags.person !== void 0)
+      throw usage2();
+    return withOwner(name2, deps, prog, async ({ ws, snapshot }) => {
+      const room = rest[1] === void 0 ? void 0 : roomId(snapshot(), rest[1]);
+      for (const inv of ws.listInvites(room))
+        emit2(deps, { ...inv, room: safeId(inv.room) });
+      return 0;
+    });
+  }
+  if (rest[0] === "off") {
+    if (rest.length !== 2 || flags.person !== void 0)
+      throw usage2();
+    return withOwner(name2, deps, prog, async ({ ws }) => {
+      await ws.revokeInvite(rest[1]);
+      emit2(deps, { inviteId: rest[1], active: false });
+      return 0;
+    });
+  }
   if (rest.length > 1)
-    throw new AgentError("usage", "Unexpected arguments for invite. See --help.");
-  if (flags.recipient !== void 0) {
+    throw usage2();
+  if (flags.person !== void 0) {
     try {
-      parseVerifiedRecipient(flags.recipient);
+      parseVerifiedRecipient(flags.person);
     } catch (error) {
       throw new AgentError("usage", error.message);
     }
   }
-  const ttlMs = flags.ttl !== void 0 ? parseTtlMs(flags.ttl) : void 0;
   return withOwner(name2, deps, prog, async ({ ws, snapshot }) => {
     const snap = snapshot();
-    const channelId = flags.channel ?? rest[0] ?? (snap.channels.length === 1 ? snap.channels[0].id : void 0);
-    if (!channelId)
-      throw new AgentError("usage", "--channel <id> is required.");
-    const created = await ws.createInvite(channelId, {
-      ...flags.admitter !== void 0 ? { admitter: flags.admitter } : {},
-      ...flags.recipient !== void 0 ? { recipient: flags.recipient } : {},
-      ...ttlMs !== void 0 ? { ttlMs } : {},
+    const ref = rest[0] ?? flags.room;
+    const room = ref === void 0 ? soleRoom(snap) : roomId(snap, ref);
+    const created = await ws.createInvite(room, {
+      ...flags.person !== void 0 ? { mode: "person", recipient: flags.person } : { mode: "anyone" },
       ...flags["base-url"] !== void 0 ? { baseUrl: flags["base-url"] } : {}
     });
     emit2(deps, {
       inviteId: created.inviteId,
-      channel: channelId,
+      room,
       url: created.url,
-      expiresAt: created.expiresAt,
       mode: created.mode,
-      ...flags.recipient !== void 0 ? { recipient: flags.recipient } : {}
+      expiresAt: created.expiresAt,
+      ...created.recipient !== void 0 ? { recipient: created.recipient } : {}
     });
     return 0;
   });
@@ -56290,19 +56490,19 @@ async function joinByUrl(name2, rawUrl, flags, deps) {
       throw new AgentError("bad-profile", "The session key does not match this agent workspace.");
     }
     const grantsFile = loadInviteGrants(dir, link.host);
-    if (existingState?.groups?.[link.channel]) {
-      const chOwner = existingState.channelMeta?.[link.channel]?.owner ?? existingState.owner;
+    if (existingState?.groups?.[link.room]) {
+      const chOwner = existingState.channelMeta?.[link.room]?.owner ?? existingState.owner;
       if (chOwner === link.owner && existingState.device?.id) {
-        const recoveredTicket = grantsFile.channels[link.channel]?.ticket ?? existingState.tickets?.[link.channel];
+        const recoveredTicket = grantsFile.channels[link.room]?.ticket ?? existingState.tickets?.[link.room];
         if (recoveredTicket) {
-          if (!grantsFile.channels[link.channel]) {
-            grantsFile.channels[link.channel] = {
+          if (!grantsFile.channels[link.room]) {
+            grantsFile.channels[link.room] = {
               v: 1,
               ownerDid: link.account,
               ownerDevice: link.owner,
               spaceId: link.spaceId,
               host: link.host,
-              channel: link.channel,
+              channel: link.room,
               ticket: recoveredTicket
             };
           }
@@ -56325,7 +56525,7 @@ async function joinByUrl(name2, rawUrl, flags, deps) {
             status: "admitted",
             alreadyJoined: true,
             inviteId: link.inviteId,
-            channel: link.channel,
+            room: link.room,
             owner: link.owner,
             agentId: existingState.device.id,
             profile: name2
@@ -56341,6 +56541,10 @@ async function joinByUrl(name2, rawUrl, flags, deps) {
       account: link.account,
       spaceId: link.spaceId,
       host: link.host
+    }).catch((e) => {
+      if (e?.code === "revoked")
+        throw new AgentError("invite-inactive", "This invite link is no longer active.");
+      throw e;
     });
     let guestDevice = existingState?.device;
     if (guestDevice) {
@@ -56394,22 +56598,22 @@ async function joinByUrl(name2, rawUrl, flags, deps) {
       name: flags.name?.trim() || name2,
       role: "agent",
       claimAccess: ca,
-      existingGroup: existingState?.groups?.[link.channel],
+      existingGroup: existingState?.groups?.[link.room],
       ...verifiedProof ? { verifiedProof } : {},
       waitMs: waitSec * 1e3,
       signal: signalOf(deps)
     });
     if (result.status !== "admitted") {
-      emit2(deps, { status: result.status, inviteId: result.inviteId, channel: result.channel, owner: result.owner, profile: name2 });
+      emit2(deps, { status: result.status, inviteId: result.inviteId, room: result.room, owner: result.owner, profile: name2 });
       return 0;
     }
-    grantsFile.channels[result.channel] = {
+    grantsFile.channels[result.room] = {
       v: 1,
       ownerDid: link.account,
       ownerDevice: link.owner,
       spaceId: link.spaceId,
       host: link.host,
-      channel: result.channel,
+      channel: result.room,
       ticket: result.ticket
     };
     const guestNode = await deps.nodeFactory(link.host);
@@ -56456,7 +56660,7 @@ async function joinByUrl(name2, rawUrl, flags, deps) {
       status: "admitted",
       ...result.alreadyJoined ? { alreadyJoined: true } : {},
       inviteId: result.inviteId,
-      channel: result.channel,
+      room: result.room,
       owner: result.owner,
       agentId: guestDevice.id,
       profile: name2
@@ -56615,21 +56819,33 @@ async function main(argv, options = {}) {
       case "connect":
         expect(0);
         return await connect(name2, flags, deps, prog);
-      case "channel": {
-        if (rest[0] !== "create" || rest.length !== 2) {
-          throw new AgentError("usage", `Usage: ${prog} channel create <name> [--room <name>] [--visibility room|private] [--member <id>]...`);
+      case "room": {
+        const sub2 = rest[0];
+        if (sub2 === "create" && rest.length === 2) {
+          return await withOwner(name2, deps, prog, async ({ ws, snapshot }) => {
+            const id = await ws.createRoom(rest[1]);
+            const room = snapshot().rooms.find((c) => c.id === id);
+            emit2(deps, room ? roomView(room) : { id: safeId(id), name: safeText2(rest[1]).slice(0, 256), members: [] });
+            return 0;
+          });
         }
-        const chName = rest[1];
-        const room = flags.room?.trim() || chName;
-        const vis = flags.visibility === void 0 ? "room" : flags.visibility;
-        if (vis !== "room" && vis !== "private")
-          throw new AgentError("usage", '--visibility must be "room" or "private".');
-        return await withOwner(name2, deps, prog, async ({ ws, snapshot }) => {
-          const members = [snapshot().me, ...flags.member ?? []];
-          const id = await ws.createChannel(room, chName, vis, members);
-          emit2(deps, { id, room, name: chName, visibility: vis, members });
-          return 0;
-        });
+        if (sub2 === "list" && rest.length === 1) {
+          return await withAgent(name2, deps, async ({ snapshot }) => {
+            for (const c of snapshot().rooms)
+              emit2(deps, roomView(c));
+            return 0;
+          }, prog);
+        }
+        if (sub2 === "members" && rest.length >= 2) {
+          return await withOwner(name2, deps, prog, async ({ ws, snapshot }) => {
+            const id = roomId(snapshot(), rest[1]);
+            await ws.setMembers(id, rest.slice(2));
+            const room = snapshot().rooms.find((c) => c.id === id);
+            emit2(deps, roomView(room));
+            return 0;
+          });
+        }
+        throw new AgentError("usage", commandHelp("room", prog));
       }
       case "agent": {
         const subCmd = rest[0];
@@ -56661,7 +56877,7 @@ async function main(argv, options = {}) {
         throw new AgentError("usage", commandHelp("agent", prog));
       }
       case "invite":
-        return await createInviteCmd(name2, rest, flags, deps, prog);
+        return await inviteCmd(name2, rest, flags, deps, prog);
       case "join":
         expect(1);
         return await joinByUrl(name2, rest[0], flags, deps);
@@ -56676,7 +56892,7 @@ async function main(argv, options = {}) {
             me: s.me,
             connected: s.connected,
             pending: s.pending,
-            channels: s.channels.map((c) => ({ id: safeId(c.id), room: safeId(c.room), name: safeText2(c.name).slice(0, 256), visibility: c.visibility, members: c.members.map(safeId) })),
+            rooms: s.rooms.map(roomView),
             members: s.members.map((m) => ({ id: safeId(m.id), name: safeText2(m.name).slice(0, 256), role: m.role, paused: m.paused }))
           });
           return 0;
@@ -56689,9 +56905,8 @@ async function main(argv, options = {}) {
           throw new AgentError("usage", "--limit must be 1-1000.");
         return await withAgent(name2, deps, async ({ snapshot }) => {
           const s = snapshot();
-          const channelId = flags.channel ?? rest[0] ?? soleChannel(s);
-          const channel = channelFor(s, channelId);
-          for (const m of s.messages.filter((p) => p.channel === channel.id).sort((a, b) => a.at - b.at).slice(-limit))
+          const room = roomFor(s, flags.room ?? rest[0] ?? soleRoom(s));
+          for (const m of s.messages.filter((p) => p.room === room.id).sort((a, b) => a.at - b.at).slice(-limit))
             emit2(deps, { content: "untrusted", ...safePost(m) });
           return 0;
         }, prog);
@@ -56701,9 +56916,10 @@ async function main(argv, options = {}) {
           throw new AgentError("usage", "Unexpected arguments for send. See --help.");
         const text = await readText2(flags, deps);
         return await withAgent(name2, deps, async (session) => {
-          const channelId = flags.channel ?? rest[0] ?? soleChannel(session.snapshot());
-          await post2(session, channelId, text, flags);
-          emit2(deps, { sent: true, channel: channelId });
+          const snap = session.snapshot();
+          const room = roomId(snap, flags.room ?? rest[0] ?? soleRoom(snap));
+          await post2(session, room, text, flags);
+          emit2(deps, { sent: true, room });
           return 0;
         }, prog);
       }
@@ -56714,17 +56930,17 @@ async function main(argv, options = {}) {
           const target2 = session.snapshot().messages.find((m) => m.id === rest[0]);
           if (!target2)
             throw new AgentError("no-post", `No post ${rest[0]} is visible to this agent.`);
-          if (flags.channel && flags.channel !== target2.channel)
-            throw new AgentError("usage", "--channel does not match the post's channel.");
-          await post2(session, target2.channel, text, flags, target2.id);
-          emit2(deps, { sent: true, channel: target2.channel, replyTo: target2.id });
+          if (flags.room && roomId(session.snapshot(), flags.room) !== target2.room)
+            throw new AgentError("usage", "--room does not match the post's room.");
+          await post2(session, target2.room, text, flags, target2.id);
+          emit2(deps, { sent: true, room: target2.room, replyTo: target2.id });
           return 0;
         }, prog);
       }
       case "orders": {
         if (rest.length > 1)
           throw new AgentError("usage", "Unexpected arguments for orders. See --help.");
-        const scope = rest[0] ?? flags.channel ?? flags.peer ?? "default";
+        const scope = rest[0] ?? flags.room ?? flags.peer ?? "default";
         return await withAgent(name2, deps, async (session) => {
           if (!session.kv)
             throw new AgentError("unconnected", "Invite-only profiles cannot access owner private orders; run `connect` as the owner's agent.");
@@ -56752,8 +56968,7 @@ async function main(argv, options = {}) {
           if (!session.kv)
             throw new AgentError("unconnected", "Invite-only profiles cannot file owner approval requests; run `connect` as the owner's agent.");
           const snap = session.snapshot();
-          const channelId = flags.channel ?? rest[0] ?? soleChannel(snap);
-          channelFor(snap, channelId);
+          const channelId = roomFor(snap, flags.room ?? rest[0] ?? soleRoom(snap)).id;
           const res = await createMlsRequest(session.kv, { agent: session.agent, ownerDid: session.grant.ownerDid, agentId: session.profile.agentId }, {
             channel: channelId,
             taskId: flags.task,
@@ -56868,33 +57083,35 @@ var manualPairing = `  pair start <peer> [--call-me h]  Emit pairing artifact A
   pair renew <peer> --renew-artifact [--force]  Emit renewed C artifact for handoff; receiver runs pair accept`;
 function usage() {
   const name2 = programName();
-  return `${name2} \u2014 end-to-end encrypted A2A channels and threads over TinyCloud
+  return `${name2} \u2014 end-to-end encrypted A2A rooms and threads over TinyCloud
 
 Usage: ${name2} <command> [args]
 
-Unified MLS channels & invitations (default 0.12.0):
+Rooms & invites:
   connect [--owner [--rebind]] [--profile <name>] [--grant <code>|-]
                                                    Connect an agent device or owner profile to Courier
-  channel create <name> [--room <r>] [--visibility room|private]
-                                                   Create an encrypted channel (owner profile)
+  room create <name>                               Create a room with you and your active agents (owner profile)
+  room list                                        List rooms and their members
+  room members <room> <agent-id>...                Set which agents are in a room (owner profile)
   agent add <name> --invitation <json|->           Add a connected agent device (owner profile)
   agent remove|pause|resume <id>                   Remove, pause, or resume an agent (owner profile)
-  invite [channel-id] [--recipient <id>] [--admitter <id>] [--consent]
-                                                   Create an encrypted channel invitation link (owner profile)
+  invite <room> [--person <email|wallet>]          Create an invite link: anyone with it, or just this person (owner profile)
+  invite list [<room>]                             List invite links and who joined (owner profile)
+  invite off <invite-id>                           Turn an invite link off (owner profile)
   credential acquire --email <addr> [--code-stdin] [--profile <name>]
                                                    Acquire a verified email credential for this profile
   credential show --email <addr> [--profile <name>]
                                                    Show the stored email credential metadata (never prints secret)
   join https://courier.tinycloud.xyz/c/<id>#... --consent
-                                                   Join a channel via private invitation link
+                                                   Join a room via an invite link
   status [--profile <name>]                        Show profile connection & grant state
-  list [--profile <name>]                          List accessible channels and members
-  read [channel-id] [--channel <id>] [--limit n]   Read encrypted channel messages as JSON lines
-  send [channel-id] --text <text|-> [--mention m]  Post an encrypted message or A2A task update
-  reply <post-id> --text <text|->                  Reply to a post in its channel
+  list [--profile <name>]                          List accessible rooms and members
+  read [room] [--room <room>] [--limit n]          Read a room's encrypted messages as JSON lines
+  send [room] --text <text|-> [--mention m]        Post an encrypted message or A2A task update
+  reply <post-id> --text <text|->                  Reply to a post in its room
   watch [--profile <name>] [--interval 5] [--once] Listen via SSE (with polling fallback)
   orders [scope] [--json]                          Read private standing orders (me/orders/)
-  request [channel-id] --task <id|new> --verb <v> --target <t> --summary "\u2026" --why "\u2026"
+  request [room] --task <id|new> --verb <v> --target <t> --summary "\u2026" --why "\u2026"
                                                    File a private approval request (me/requests/)
   approval <id> --verb <v> --target <t> [--peek]   Verify and consume an owner decision (me/approvals/)
 
@@ -56966,7 +57183,7 @@ COURIER_OPENKEY_HOST (default openkey.so), COURIER_OPENKEY_API_HOST (short-code 
 }
 var MLS_COMMANDS = /* @__PURE__ */ new Set([
   "connect",
-  "channel",
+  "room",
   "agent",
   "invite",
   "credential",

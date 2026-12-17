@@ -15,7 +15,7 @@ export {
   channelPermissions, inviteClaimPermissions, inviteAdmitterPermissions,
   verifyGrant, verifyAdmitterTicket, verifyClaimTicket,
   decodeDelegation, encodeDelegation, AccessError,
-  GRANT_EXPIRY_MS, MIN_GRANT_MS, STATUS_TTL_MS,
+  GRANT_EXPIRY_MS, INVITE_GRANT_EXPIRY_MS, MIN_GRANT_MS, STATUS_TTL_MS,
 } from './access.js'
 export { agentAccess, claimAccess, nodeDelegatedHooksFactory } from './node-access.js'
 export { delivery, streamKey, commitKey } from './delivery.js'

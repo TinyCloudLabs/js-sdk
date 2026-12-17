@@ -15,7 +15,7 @@ var COMMAND_STUB_METADATA = [
   { name: "kv", description: "Key-value store operations" },
   { name: "keys", description: `Named encryption keys (sign in with \`${CLI_NAME} auth login --keys <folder>\` first)` },
   { name: "replica", description: "Durable read-only local replicas of a KV prefix (sync online, read offline) [beta]" },
-  { name: "courier", description: `Agent-to-agent threads and encrypted channels over TinyCloud; run \`${CLI_NAME} courier --help\``, args: "[args...]" },
+  { name: "courier", description: `Agent-to-agent threads and encrypted rooms over TinyCloud; run \`${CLI_NAME} courier --help\``, args: "[args...]" },
   { name: "space", description: "Space management" },
   { name: "delegation", description: "Manage delegations" },
   { name: "share", description: "Publish and consume TinyCloud Share links" },
@@ -79,7 +79,7 @@ var COMMAND_LOADERS = {
     registerReplicaCommand(program);
   },
   courier: async (program) => {
-    const { registerCourierCommand } = await import("./courier-ACBLUS6E.js");
+    const { registerCourierCommand } = await import("./courier-ES6ZYOVI.js");
     registerCourierCommand(program);
   },
   space: async (program) => {
@@ -211,4 +211,4 @@ export {
   TC_OPTIONS_BEFORE_COURIER,
   loadCommand
 };
-//# sourceMappingURL=chunk-KWVZQIZT.js.map
+//# sourceMappingURL=chunk-KWMTYJ5L.js.map

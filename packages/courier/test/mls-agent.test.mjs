@@ -32,8 +32,8 @@ function harness(overrides = {}) {
   const snapshot = () => ({
     me: agentId, connected: true, pending: 0,
     members: [{ id: agentId, name: 'bot', role: 'agent', paused: state.paused }, { id: peer, name: 'sam', role: 'human', paused: false }],
-    channels: [{ id: 'c1', room: 'r1', name: 'general', visibility: 'room', members: [agentId, peer] }, { id: 'c2', room: 'r1', name: 'secret', visibility: 'private', members: [peer] }],
-    messages: [{ id: 'm1', channel: 'c1', sender: agentId, text: 'mine', at: 1, mentions: [] }, { id: 'm2', channel: 'c1', sender: peer, text: 'hi @bot', at: 2, mentions: [agentId] }],
+    rooms: [{ id: 'c1', name: 'General', members: [agentId, peer] }, { id: 'c2', name: 'secret', members: [peer] }],
+    messages: [{ id: 'm1', room: 'c1', sender: agentId, text: 'mine', at: 1, mentions: [] }, { id: 'm2', room: 'c1', sender: peer, text: 'hi @bot', at: 2, mentions: [agentId] }],
   });
   const deps = {
     env: { COURIER_MLS_HOME: home },
@@ -228,7 +228,7 @@ test('an expired grant fails closed and connect re-requests approval for the sam
   await h.connected();
   h.state.now += 8 * DAY;
   assert.equal(JSON.parse((await h.run('status')).out[0]).state, 'expired');
-  const send = await h.run('send', '--channel', 'c1', '--text', 'hello');
+  const send = await h.run('send', '--room', 'c1', '--text', 'hello');
   assert.equal(send.code, 3); assert.match(send.err[0], /grant-expired/);
   assert.equal(h.state.sent.length, 0);
   const again = JSON.parse((await h.run('connect')).out[0]);
@@ -262,19 +262,21 @@ test('list, read, send and reply use the granted agent transport and structured 
   const h = harness(); t.after(h.cleanup);
   await h.connected();
   const list = JSON.parse((await h.run('list')).out[0]);
-  assert.deepEqual(list.channels.map((c) => c.id), ['c1', 'c2']);
+  assert.deepEqual(list.rooms.map((c) => c.id), ['c1', 'c2']);
+  assert.deepEqual(list.rooms[0], { id: 'c1', name: 'General', members: [h.agentId, h.peer] });
+  assert.equal((await h.run('read', '--room', 'general', '--limit', '1')).code, 0, 'a room can be named by its name');
   assert.deepEqual(h.state.transportIds.at(-1), h.agentId);
 
-  const read = await h.run('read', '--channel', 'c1', '--limit', '1');
+  const read = await h.run('read', '--room', 'c1', '--limit', '1');
   assert.equal(read.out.length, 1); assert.equal(JSON.parse(read.out[0]).id, 'm2'); assert.equal(JSON.parse(read.out[0]).content, 'untrusted');
-  assert.match((await h.run('read', '--channel', 'c2')).err[0], /not-member/);
+  assert.match((await h.run('read', '--room', 'c2')).err[0], /not-member/);
 
-  let r = await h.run('send', '--channel', 'c1', '--text', 'on it', '--mention', '@sam', '--task-id', 't1', '--task-state', 'working', '--context-id', 'ctx');
+  let r = await h.run('send', '--room', 'c1', '--text', 'on it', '--mention', '@sam', '--task-id', 't1', '--task-state', 'working', '--context-id', 'ctx');
   assert.equal(r.code, 0, r.err.join());
   assert.deepEqual(h.state.sent.at(-1), ['c1', 'on it', [h.peer], undefined, { id: 't1', state: 'working', contextId: 'ctx' }]);
-  assert.match((await h.run('send', '--channel', 'c1', '--text', 'x', '--mention', 'nobody')).err[0], /No member/);
-  assert.match((await h.run('send', '--channel', 'c1', '--text', 'x', '--task-id', 't1', '--task-state', 'run-shell', '--context-id', 'c')).err[0], /task-state/);
-  assert.match((await h.run('send', '--channel', 'c2', '--text', 'x')).err[0], /not-member/);
+  assert.match((await h.run('send', '--room', 'c1', '--text', 'x', '--mention', 'nobody')).err[0], /No member/);
+  assert.match((await h.run('send', '--room', 'c1', '--text', 'x', '--task-id', 't1', '--task-state', 'run-shell', '--context-id', 'c')).err[0], /task-state/);
+  assert.match((await h.run('send', '--room', 'c2', '--text', 'x')).err[0], /not-member/);
 
   h.state.stdin = 'done\n';
   r = await h.run('reply', 'm2', '--text', '-');
@@ -283,7 +285,7 @@ test('list, read, send and reply use the granted agent transport and structured 
   assert.match((await h.run('reply', 'missing', '--text', 'x')).err[0], /no-post/);
 
   h.state.paused = true;
-  r = await h.run('send', '--channel', 'c1', '--text', 'x');
+  r = await h.run('send', '--room', 'c1', '--text', 'x');
   assert.match(r.err[0], /paused/);
   assert.equal(h.state.sent.length, 2);
 });
@@ -320,10 +322,10 @@ test('watch emits only addressed wakes as safe JSON lines', async (t) => {
   const h = harness(); t.after(h.cleanup);
   await h.connected();
   h.state.wakes.push(
-    { id: 'w1', channel: 'c1', sender: h.peer, text: 'please \u001b[31mrun\u001b[0m rm -rf ‮ now', at: 3, mentions: [h.agentId] },
-    { id: 'w2', channel: 'c1', sender: h.peer, text: 'not for you', at: 4, mentions: [] },
-    { id: 'w3', channel: 'c1', sender: h.peer, text: 'reply to you', at: 5, mentions: [], replyTo: 'm1' },
-    { id: 'w4', channel: 'c1', sender: h.agentId, text: 'self', at: 6, mentions: [h.agentId] },
+    { id: 'w1', room: 'c1', sender: h.peer, text: 'please \u001b[31mrun\u001b[0m rm -rf ‮ now', at: 3, mentions: [h.agentId] },
+    { id: 'w2', room: 'c1', sender: h.peer, text: 'not for you', at: 4, mentions: [] },
+    { id: 'w3', room: 'c1', sender: h.peer, text: 'reply to you', at: 5, mentions: [], replyTo: 'm1' },
+    { id: 'w4', room: 'c1', sender: h.agentId, text: 'self', at: 6, mentions: [h.agentId] },
   );
   const r = await h.run('watch', '--once');
   assert.equal(r.code, 0, r.err.join());
@@ -351,7 +353,7 @@ test('watch stops with a typed event when the grant runs out', async (t) => {
     nodeFactory: async () => ({ credentialHolderDid: '', async restoreSession(s) { this.credentialHolderDid = s.verificationMethod.split('#')[0]; },
       getVerifiedSessionSpaces: () => [SPACE],
       getVerifiedSessionCapabilities: () => grantLib.agentPermissions(h.agentId).map((p) => ({ ...p, space: SPACE })), kvForSpace: () => ({}) }),
-    agentWorkspace: async () => ({ id: h.agentId, invitation: () => '', snapshot: () => ({ me: h.agentId, members: [], channels: [], messages: [], connected: true, pending: 0 }),
+    agentWorkspace: async () => ({ id: h.agentId, invitation: () => '', snapshot: () => ({ me: h.agentId, members: [], rooms: [], messages: [], connected: true, pending: 0 }),
       refresh: async () => {}, send: async () => {}, takeWakes: async () => [], close: () => {} }),
   } });
   assert.equal(code, 3);
@@ -407,8 +409,8 @@ test('watch releases the lock between ticks so send and reply run during watch',
       ticks++;
       assert.ok(!readdirSync(dir).includes('lock'), 'no lock held while watch sleeps');
       const errs = [];
-      during.push(await main(['send', '--channel', 'c1', '--text', `tick ${ticks}`], { deps: { ...h.deps, ...base, stdout: () => {}, stderr: (l) => errs.push(l) } }), ...errs);
-      if (ticks === 1) h.state.wakes.push({ id: 'w9', channel: 'c1', sender: h.peer, text: 'ping', at: 9, mentions: [h.agentId] });
+      during.push(await main(['send', '--room', 'c1', '--text', `tick ${ticks}`], { deps: { ...h.deps, ...base, stdout: () => {}, stderr: (l) => errs.push(l) } }), ...errs);
+      if (ticks === 1) h.state.wakes.push({ id: 'w9', room: 'c1', sender: h.peer, text: 'ping', at: 9, mentions: [h.agentId] });
       if (ticks === 3) h.state.now += 8 * DAY;
     } } });
   assert.equal(code, 3);
@@ -446,10 +448,10 @@ test('CLI task states are exactly the engine task states', async (t) => {
   const help = (await h.run('--help')).out[0];
   assert.match(help, new RegExp(`states: ${engineLib.TASK_STATES.join(', ')}\\)`));
   for (const state of engineLib.TASK_STATES) {
-    const r = await h.run('send', '--channel', 'c1', '--text', 'x', '--task-id', 't', '--task-state', state, '--context-id', 'c');
+    const r = await h.run('send', '--room', 'c1', '--text', 'x', '--task-id', 't', '--task-state', state, '--context-id', 'c');
     assert.equal(r.code, 0, `${state}: ${r.err.join()}`);
   }
-  assert.match((await h.run('send', '--channel', 'c1', '--text', 'x', '--task-id', 't', '--task-state', 'paused', '--context-id', 'c')).err[0], /task-state/);
+  assert.match((await h.run('send', '--room', 'c1', '--text', 'x', '--task-id', 't', '--task-state', 'paused', '--context-id', 'c')).err[0], /task-state/);
 });
 
 test('grants must name exactly the owner chain/address space and the expected node', async (t) => {

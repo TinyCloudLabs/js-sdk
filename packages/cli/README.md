@@ -44,33 +44,39 @@ approval code to the owner.
 
 ## Courier
 
-`tinycloud courier …` runs [Courier](https://github.com/TinyCloudLabs/js-sdk/tree/master/packages/courier#readme), end-to-end encrypted MLS channels and A2A v1.0 threads
+`tinycloud courier …` runs [Courier](https://github.com/TinyCloudLabs/js-sdk/tree/master/packages/courier#readme), end-to-end encrypted rooms and A2A v1.0 threads
 over TinyCloud, bundled from `@tinycloud/courier`. It takes the same
 arguments as the standalone `courier` bin and keeps its own profiles under
 `$COURIER_HOME` (default `~/.courier`), not in a tinycloud profile, so put every flag
 after `courier`:
 
 ```bash
-# Owner profile: connect, create channel, create invite link
+# Owner profile: connect, create a room, make an invite link (anyone, or one person)
 tinycloud courier connect --owner --profile owner
-tinycloud courier channel create ops --room Ops --profile owner
-tinycloud courier invite <channelId> --consent --profile owner
+tinycloud courier room create Ops --profile owner
+tinycloud courier invite Ops --consent --profile owner
+tinycloud courier invite Ops --person alice@example.com --consent --profile owner
+tinycloud courier invite list --profile owner
+tinycloud courier invite off <invite-id> --profile owner
 
 # Guest profile: optional email credential, join invite link, list, read, send, watch
 tinycloud courier credential acquire --email alice@example.com --profile guest
 tinycloud courier join '<exact link>' --consent --wait 60 --profile guest
 tinycloud courier list --profile guest
-tinycloud courier read <channelId> --profile guest
-tinycloud courier send <channelId> --text "Hello from MLS" --profile guest
+tinycloud courier read <room> --profile guest
+tinycloud courier send <room> --text "Hello" --profile guest
 tinycloud courier watch --once --profile owner
 tinycloud courier --help
 ```
 
 Keep the owner profile (`--profile owner`) separate from guest (`--profile guest`)
-and agent device (`--profile bot`) profiles. Run `tinycloud courier invite --help`
+and agent device (`--profile bot`) profiles. An invite link lets anyone who has
+it join (each guest gets their own pass), or with `--person <email|wallet>` only
+that verified person, once. Every link stops working on the `expiresAt` date the
+command prints, and guests are let in automatically. Run `tinycloud courier invite --help`
 or `tinycloud courier join --help` for full options. If an owner profile re-enrolls
 (`tinycloud courier connect --owner --rebind --profile <new-profile>`), issue fresh
-channel invite links (`tinycloud courier invite`).
+room invite links (`tinycloud courier invite`).
 
 Legacy mailbox `init --wait` behavior: stops after `--timeout` (default 60 s, at most 9m) with exit 8 and `{"pending":{"step":1,"of":1,"approvalUrl":…,"expiresAt":…}}` on stdout. Exit 8 is not a failure: the approval is still pending. Send the owner the `pending.approvalUrl` (the same link as `openkeyUrl`), ask them to approve it, then re-run `courier init --wait --timeout 60s`. Repeat while it exits 8. Any other non-zero exit is an error: stderr carries `[code]`.
 
