@@ -5,7 +5,8 @@ import type {
   FeedApi, FeedCard, FeedCardIdentity, FeedDatabase, FeedHandling, FeedReadDatabase, FeedResponse,
   FeedResponseHandling, FeedResponseIdentity, FeedResponsePayload, NewFeedMessage, NewFeedResponse,
 } from "./types";
-import { feedChoiceEdit, feedChoiceEditSchema, feedEditTextLimit, feedPayloadEditSchema, feedResponseHeaderSchema, feedResponsePayloadSchema, newFeedMessageSchema, newFeedResponseSchema } from "./schemas";
+import { feedCardRatingPayloadSchema, feedChoiceEdit, feedChoiceEditSchema, feedEditTextLimit, feedPayloadEditSchema, feedResponseHeaderSchema, feedResponsePayloadSchema, newFeedMessageSchema, newFeedResponseSchema } from "./schemas";
+import { CARD_RATING_MESSAGE_TYPE, formatCardRatingText } from "./rating";
 import { projectFeedResponseNotification } from "./notification";
 
 const PRIVATE_RESPONSE_OPTIONS: QueryOptions & { redactErrors: true } = { redactErrors: true };
@@ -200,6 +201,18 @@ async function appendResponse(
       const parsed = feedResponsePayloadSchema.safeParse(inputPayload);
       if (!parsed.success) return feedError("INVALID_INPUT", "Invalid private feed response payload");
       payload = parsed.data;
+    }
+    if (payload?.type === CARD_RATING_MESSAGE_TYPE) {
+      if (response.kind !== "message") {
+        return feedError("INVALID_INPUT", "Card ratings must be sent as feed messages");
+      }
+      const rating = feedCardRatingPayloadSchema.safeParse(payload);
+      if (!rating.success) {
+        return feedError("INVALID_INPUT", "Invalid card rating payload");
+      }
+      if (response.text !== formatCardRatingText(rating.data.data)) {
+        return feedError("INVALID_INPUT", "Card rating message text must match the canonical rating header");
+      }
     }
   } catch {
     return feedError("INVALID_INPUT", "Invalid feed response or private payload");

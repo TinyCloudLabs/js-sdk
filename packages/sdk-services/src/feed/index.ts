@@ -4,6 +4,7 @@ export type {
   FeedDirectMessage, FeedWatchEvent,
   FeedOwnerSettings, FeedOwnerView, FeedReadDatabase, FeedResponse, FeedSelector,
   FeedSource, FeedCardState, FeedResponseHandling, NewFeedMessage, NewFeedResponse, FeedResponseIdentity, FeedResponsePayload, JSONValue,
+  FeedRatingVote, FeedCardRatingPayloadData, FeedCardRatingPayload, ParsedFeedCardRating,
 } from "./types";
 export {
   initializeFeedDatabases, publishFeedCard, appendFeedResponse, appendFeedMessage, listFeedCards,
@@ -14,7 +15,18 @@ export { listenFeedResponses } from "./listener";
 export { feedResourceNames } from "./resources";
 export { readFeedCardMd } from "./card-md";
 export type { FeedCardMd } from "./card-md";
-export { FEED_EDIT_TEXT_MAX, feedEditTextLimit, feedChoiceEdit, feedChoiceEditSchema, feedPayloadEditSchema, feedCardSchema, newFeedResponseSchema, newFeedMessageSchema, feedHandlingSchema, feedResponsePayloadSchema } from "./schemas";
+export {
+  FEED_EDIT_TEXT_MAX, feedEditTextLimit, feedChoiceEdit, feedChoiceEditSchema, feedPayloadEditSchema, feedCardSchema,
+  newFeedResponseSchema, newFeedMessageSchema, feedHandlingSchema, feedResponsePayloadSchema,
+  feedRatingVoteSchema, feedCardRatingPayloadDataSchema, feedCardRatingPayloadSchema,
+} from "./schemas";
+export {
+  CARD_RATING_MESSAGE_TYPE, CARD_RATING_VERSION, FEED_RATING_NOTE_MAX, FEED_RATING_REASONS,
+  FEED_RATING_REASON_RE, FEED_RATING_TEXT_RE, normalizeCardRatingNote, isValidCardRatingNote,
+  isCardRatingVote, isCardRatingReason, formatCardRatingText, parseCardRatingText,
+  isCardRating, cardRatingMessage,
+} from "./rating";
+export type { FeedRatingReasonId } from "./rating";
 export { projectFeedResponseNotification } from "./notification";
 export type { FeedRestoreOrigin, FeedRestoreDeliveryPolicy, FeedRestoreResponse, FeedRestoreRecords, FeedResponseDeliveryPage } from "./restore-types";
 export { restoreFeedRecords } from "./restore";

@@ -1,5 +1,6 @@
 import { z } from "zod";
-import type { FeedCard, FeedChoiceEdit, FeedHandling, FeedResponsePayload, JSONValue, NewFeedMessage, NewFeedResponse } from "./types";
+import type { FeedCard, FeedCardRatingPayload, FeedCardRatingPayloadData, FeedChoiceEdit, FeedHandling, FeedRatingVote, FeedResponsePayload, JSONValue, NewFeedMessage, NewFeedResponse } from "./types";
+import { CARD_RATING_MESSAGE_TYPE, CARD_RATING_VERSION, FEED_RATING_NOTE_MAX, FEED_RATING_REASON_RE, isValidCardRatingNote } from "./rating";
 
 function isJSONValue(value: unknown, active = new Set<object>()): value is JSONValue {
   if (value === null || typeof value === "boolean" || typeof value === "string") return true;
@@ -102,3 +103,27 @@ export const feedHandlingSchema: z.ZodType<FeedHandling> = z.object({
   phase: z.enum(["acknowledged", "succeeded", "failed"]), createdAt: z.string().min(1),
   detail: z.record(z.unknown()).optional(),
 });
+
+export const feedRatingVoteSchema: z.ZodType<FeedRatingVote> = z.enum(["up", "down", "clear"]);
+
+export const feedCardRatingPayloadDataSchema: z.ZodType<FeedCardRatingPayloadData> = z.object({
+  vote: feedRatingVoteSchema,
+  reason: z.string().regex(FEED_RATING_REASON_RE, "reason must be a lowercase slug").optional(),
+  note: z.string().min(1).max(FEED_RATING_NOTE_MAX)
+    .refine(isValidCardRatingNote, "note must be single-line, trimmed, non-empty, and without control characters")
+    .optional(),
+  supersedesResponseId: z.string().min(1).optional(),
+}).strict().superRefine((data, ctx) => {
+  if (data.vote === "clear" && (data.reason !== undefined || data.note !== undefined)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "clear ratings cannot include a reason or note",
+    });
+  }
+});
+
+export const feedCardRatingPayloadSchema: z.ZodType<FeedCardRatingPayload> = z.object({
+  type: z.literal(CARD_RATING_MESSAGE_TYPE),
+  version: z.literal(CARD_RATING_VERSION),
+  data: feedCardRatingPayloadDataSchema,
+}).strict();
