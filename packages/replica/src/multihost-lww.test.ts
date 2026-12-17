@@ -34,7 +34,7 @@ afterAll(async () => {
 });
 
 class StampedHost implements ReplicaTransport {
-  readonly values = new Map<string, { value: string; stamp: HlcStamp; originHost: string }>();
+  readonly values = new Map<string, { value: string; stamp?: HlcStamp; originHost: string }>();
   readonly cursorsSeen: Array<string | undefined> = [];
   seq = 0;
   readonly entries = new Map<string, { seq: number; change: Change }>();
@@ -46,20 +46,21 @@ class StampedHost implements ReplicaTransport {
 
   constructor(readonly nodeDid: string) {}
 
-  put(key: string, value: string, stamp: HlcStamp, originHost = this.nodeDid): void {
-    this.values.set(key, { value, stamp, originHost });
+  put(key: string, value: string, stamp: HlcStamp | undefined, originHost = this.nodeDid): void {
+    const stamped = stamp === undefined ? {} : { stamp };
+    this.values.set(key, { value, ...stamped, originHost });
     const etag = `"blake3-${hashHex(value)}"`;
     this.entries.set(key, {
       seq: ++this.seq,
-      change: { key, deleted: false, etag, metadata: {}, stamp, originHost },
+      change: { key, deleted: false, etag, metadata: {}, ...stamped, originHost },
     });
   }
 
-  delete(key: string, stamp: HlcStamp, originHost = this.nodeDid): void {
+  delete(key: string, stamp: HlcStamp | undefined, originHost = this.nodeDid): void {
     this.values.delete(key);
     this.entries.set(key, {
       seq: ++this.seq,
-      change: { key, deleted: true, stamp, originHost },
+      change: { key, deleted: true, ...(stamp === undefined ? {} : { stamp }), originHost },
     });
   }
 
@@ -116,8 +117,9 @@ describe("HLC stamp ordering and multi-host failover", () => {
     expect(compareHlcStamps({ l: 20, c: 1, h: hLow }, { l: 20, c: 1, h: hHigh })).toBe(-1);
     expect(compareHlcStamps({ l: 20, c: 1, h: hHigh }, { l: 20, c: 1, h: hHigh })).toBe(0);
 
-    // Unstamped loses to stamped; stamped beats older stamp; equal stamp only repairs missing content.
-    expect(shouldApplyStampedChange({ deleted: false, stamp: { l: 5, c: 0, h: hLow } }, { deleted: false, stamp: undefined })).toBe(false);
+    // Unstamped follows feed order; stamped beats older stamp; equal stamp only repairs missing content.
+    expect(shouldApplyStampedChange({ deleted: false, stamp: { l: 5, c: 0, h: hLow } }, { deleted: false, stamp: undefined })).toBe(true);
+    expect(shouldApplyStampedChange({ deleted: false, stamp: { l: 5, c: 0, h: hLow } }, { deleted: true })).toBe(true);
     expect(shouldApplyStampedChange({ deleted: false, stamp: undefined }, { deleted: false, stamp: { l: 5, c: 0, h: hLow } })).toBe(true);
     expect(shouldApplyStampedChange({ deleted: false, stamp: { l: 10, c: 1, h: hHigh } }, { deleted: false, stamp: { l: 10, c: 1, h: hLow } })).toBe(false);
     expect(
@@ -233,6 +235,65 @@ describe("HLC stamp ordering and multi-host failover", () => {
         await replica.sync();
         expect(hostB.cursorsSeen).toEqual([undefined, "2"]);
         expect((await replica.get("notes/only-a")).status).toBe("deleted");
+      } finally {
+        await store.close();
+      }
+    });
+  }
+
+  for (const kind of ["sqlite", "indexeddb"] as const) {
+    test(`single-host mode applies unstamped changes after a stamped entry (${kind})`, async () => {
+      const host = new StampedHost(HOST_A);
+      host.put("notes/k", "stamped", { l: 1000, c: 0, h: "11".repeat(32) });
+      host.put("notes/d", "stamped", { l: 1000, c: 0, h: "22".repeat(32) });
+      const store =
+        kind === "sqlite"
+          ? await SqliteReplicaStore.open(await tempDir(), { create: true })
+          : await IndexedDbReplicaStore.open(`r-unstamped-${Date.now()}-${Math.random()}`, { holder: "h1" });
+      try {
+        await store.init(config({ replicaId: `unstamped-${kind}` }));
+        await store.installGrant(deviceGrant({ prefix: "notes/" }));
+        const replica = new Replica({ store, transport: host });
+        await replica.sync();
+
+        host.put("notes/k", "unstamped", undefined);
+        host.delete("notes/d", undefined);
+        await replica.sync();
+
+        const read = await replica.get("notes/k");
+        expect(read.status === "present" && dec.decode(read.value)).toBe("unstamped");
+        expect((await replica.get("notes/d")).status).toBe("deleted");
+
+        // A later unstamped change keeps following feed order.
+        host.put("notes/k", "unstamped-2", undefined);
+        await replica.sync();
+        const again = await replica.get("notes/k");
+        expect(again.status === "present" && dec.decode(again.value)).toBe("unstamped-2");
+      } finally {
+        await store.close();
+      }
+    });
+  }
+
+  for (const deleted of [false, true]) {
+    test(`multi-host mode refuses an unstamped ${deleted ? "delete" : "write"} after a stamped entry without moving the cursor`, async () => {
+      const host = new StampedHost(HOST_A);
+      host.put("notes/k", "stamped", { l: 1000, c: 0, h: "11".repeat(32) });
+      const store = await SqliteReplicaStore.open(await tempDir(), { create: true });
+      try {
+        await store.init(config({ replicaId: `mh-unstamped-${deleted}`, multiHostFailover: true }));
+        await store.installGrant(deviceGrant({ prefix: "notes/" }));
+        const replica = new Replica({ store, transport: new SwitchableTransport(host), multiHostFailover: true });
+        await replica.sync();
+        expect((await store.open())?.cursorsByHost).toEqual({ [HOST_A]: "1" });
+
+        if (deleted) host.delete("notes/k", undefined);
+        else host.put("notes/k", "unstamped", undefined);
+        await expect(replica.sync()).rejects.toMatchObject({ code: ReplicaErrorCode.PROTOCOL_ERROR });
+
+        expect((await store.open())?.cursorsByHost).toEqual({ [HOST_A]: "1" });
+        const read = await replica.get("notes/k");
+        expect(read.status === "present" && dec.decode(read.value)).toBe("stamped");
       } finally {
         await store.close();
       }
