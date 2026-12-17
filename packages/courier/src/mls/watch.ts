@@ -131,7 +131,7 @@ function usageOnly<T>(fn: () => T): T {
 
 export const WATCH_HELP = (prog: string) => `Usage: ${prog} watch [--profile <name>] [--all] [--interval <seconds>] [--once]
          [--webhook <url> [--webhook-secret-file <path>]]
-         [--wake claude|paseo|exec [--exec <cmd> --unguarded]] [--cwd <dir>] [--debounce <s>] [--wake-budget <n>] [--wake-timeout <s>]
+         [--wake claude|paseo|exec [--exec <cmd> --unguarded [--agent-cli]]] [--cwd <dir>] [--debounce <s>] [--wake-budget <n>] [--wake-timeout <s>]
          [--notify osascript|exec|none [--notify-exec <cmd>]]
        ${prog} watch … (--install-systemd | --install-launchd) [--dry-run] [--name <service-name>]
 
@@ -151,7 +151,8 @@ Events (stdout and webhook):
 
 Reacting:
   (default)               Wake on posts that mention this profile
-  --all                   Wake on every new post from someone else (mentions are marked "reason":"mention")
+  --all                   Wake on every new post from someone else in this profile's rooms, not only mentions
+                          (posts that mention this profile are still marked "reason":"mention")
 
 Webhook:
   --webhook <url>         POST every event as JSON (HTTPS; http only for localhost). Retried with backoff.
@@ -161,8 +162,8 @@ Webhook:
   Headers (Standard Webhooks):
     webhook-id            Unique per event; the same on every retry of that event
     webhook-timestamp     Unix seconds of this attempt
-    webhook-signature     "v1,<base64 HMAC-SHA256(secret, id.timestamp.body)>" when a secret is set, then
-                          "v1a,<base64 Ed25519(id.timestamp.body)>" signed by this profile's device key (space-separated)
+    webhook-signature     Always "v1a,<base64 Ed25519(id.timestamp.body)>", signed by this profile's device key. When a
+                          secret is set, "v1,<base64 HMAC-SHA256(secret, id.timestamp.body)>" comes first (space-separated).
     webhook-signer        The device did:key that made the v1a signature
   A receiver checks a v1 (or v1a against the did:key it expects) signature over "<webhook-id>.<webhook-timestamp>.<raw body>",
   rejects a timestamp more than 5 minutes from its clock, and ignores a webhook-id it has already processed.
@@ -172,7 +173,10 @@ Waking an agent (one run per room at a time; a woken agent gets a clean HOME and
   --wake claude           Run claude -p in --cwd under the Courier guard (--claude-bin, --claude-settings, --claude-allow)
   --wake paseo            Start or message a guarded Paseo agent (--paseo-bin, --paseo-provider claude, --paseo-mode)
   --wake exec --exec <cmd> --unguarded
-                          Run <cmd> with sh -c; it gets COURIER_PROMPT, COURIER_ROOM, COURIER_MESSAGES, COURIER_MLS_HOME, COURIER_PROFILE
+                          Run <cmd> with sh -c, without the Courier guard: --unguarded is required, nothing asks for
+                          approval before a run, and every run prints a notice on stderr. It gets COURIER_PROMPT,
+                          COURIER_ROOM, COURIER_MESSAGES, COURIER_MLS_HOME, COURIER_PROFILE
+  --agent-cli             Let --exec start an agent CLI other than claude or paseo (those use --wake claude / paseo)
   --env-pass <NAME>       Also pass this variable to the woken agent (repeatable); --home-file <rel> copies a HOME file
   --debounce <seconds>    Wait for a room to go quiet before waking (0-600, default 30; at most twice that after the first post)
   --wake-budget <n>       Wakes per room per UTC day (1-1000, default 12)

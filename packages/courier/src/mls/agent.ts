@@ -110,7 +110,7 @@ Commands:
                           Post to a room (--text - reads standard input)
   reply <post-id> --text <text|->
                           Reply in the post's room
-  watch                   Watch rooms: JSON lines, signed webhooks, agent wakes, service install (see watch --help)
+  watch                   Watch one profile's rooms: JSON lines, signed webhooks, agent wakes, service install (see watch --help)
   orders [scope]          Read private standing orders (me/orders/<scope>.md or defaults)
   request [room]          File a private approval request (me/requests/) and post AUTH_REQUIRED task
   approval <id>           Verify and consume an owner decision in me/approvals/<id>.json
@@ -146,9 +146,9 @@ Options:
   --limit <n>             Messages to print (read; default 50)
   --interval <seconds>    Poll interval (watch; default 5)
   --once                  Poll once and exit (watch)
-  --all                   React to every new post, not only mentions (watch)
+  --all                   Wake on every new post in the profile's rooms, not only mentions (watch)
   --webhook <url>         POST each watch event, signed (watch; see watch --help)
-  --wake <adapter>        Wake an agent: claude, paseo or exec (watch; see watch --help)
+  --wake <adapter>        Wake an agent: claude or paseo (guarded), or exec with --unguarded (watch; see watch --help)
   --json                  Emit JSON output
   -h, --help              Show this help
 

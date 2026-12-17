@@ -333,8 +333,13 @@ and prints JSON lines to stdout. Optionally it also posts every event to a signe
 webhook, wakes an agent, and installs itself as a background service. Run
 `courier watch --help` for every flag.
 
-- **What wakes it:** posts that mention the profile (the default), or every new
-  post from someone else with `--all` (mentions are still marked
+- **One profile per watcher:** `watch` follows the rooms of the profile named by
+  `--profile` (default `default`). To watch several profiles, run one watcher per
+  profile (`--name` gives each its own service). Watch flags may come before or
+  after the word `watch` (`courier --profile bot --all watch` works).
+- **What wakes it:** posts that mention the profile (the default), or, with
+  `--all`, every new post from someone else in that profile's rooms, not only
+  mentions (posts that mention the profile are still marked
   `"reason": "mention"`).
 
 - **Exact-once wake cursor:** Both owner (`--profile owner`), agent device
@@ -346,7 +351,7 @@ webhook, wakes an agent, and installs itself as a background service. Run
   pending claims, emits `ready` and any new `wake` events, and exits `0`.
 - **Signal handling:** In continuous mode (`watch` without `--once`), `SIGINT`
   and `SIGTERM` abort any active SSE wait cleanly and exit `0`.
-- **Grant renewal:** The channels grant lasts 30 days. Seven days before it
+- **Grant renewal:** The Courier grant lasts 30 days. Seven days before it
   ends, the watcher asks OpenKey for the same grant again. When OpenKey can renew
   it without the owner, the new grant is installed silently (`grant-renewed`).
   When the owner has to approve, the watcher emits `grant-renewal` with the
@@ -403,13 +408,15 @@ headers:
 |---|---|
 | `webhook-id` | `msg_<hex>`, unique per event and the same on every retry of it |
 | `webhook-timestamp` | Unix seconds of this attempt |
-| `webhook-signature` | `v1,<base64 HMAC-SHA256>` with the shared secret (when one is set), then `v1a,<base64 Ed25519>` by the profile's device key, space-separated |
+| `webhook-signature` | Always `v1a,<base64 Ed25519>` by the profile's device key; when a shared secret is set, `v1,<base64 HMAC-SHA256>` with it comes first, space-separated |
 | `webhook-signer` | The device `did:key` that made the `v1a` signature |
 
 Both signatures cover `<webhook-id>.<webhook-timestamp>.<raw body>`. The shared
 secret comes from `--webhook-secret-file` (or `COURIER_WEBHOOK_SECRET`), either
 `whsec_<base64>` as Standard Webhooks libraries use it or plain text of at least
-16 bytes. A receiver should:
+16 bytes. The secret file must be private to you (`chmod 600`); `watch` refuses
+one that other users can read or change. Without a secret, every request still
+carries the `v1a` signature. A receiver should:
 
 1. verify the `v1` signature with the shared secret, or the `v1a` signature
    against the device `did:key` it expects (compare `webhook-signer` to it);
@@ -418,7 +425,21 @@ secret comes from `--webhook-secret-file` (or `COURIER_WEBHOOK_SECRET`), either
    repeats.
 
 Any Standard Webhooks library verifies the `v1` signature with the
-`whsec_…` secret.
+`whsec_…` secret. In Node.js, `verifyWebhook()` from `@tinycloud/courier` does
+all three checks:
+
+```js
+import { verifyWebhook } from '@tinycloud/courier';
+
+// headers: a plain object (any letter case) or a Headers object; body: the raw request body as a string
+const event = verifyWebhook(headers, body, { secret: process.env.COURIER_WEBHOOK_SECRET, signerDid: 'did:key:z6Mk...' });
+```
+
+Pass `secret`, `signerDid` or both; each one given must verify. It throws when a
+check fails and returns the parsed event otherwise. Processed `webhook-id`s are
+remembered in a bounded in-memory store by default (each until its 5-minute
+window has passed, at most 10,000); pass `seen` with your own store (for
+example a `Set`, or a `WebhookIdStore` per receiver) to keep them elsewhere.
 
 ### Waking an agent
 
@@ -432,7 +453,11 @@ with the same adapters as the 0.11 watcher:
   `--paseo-mode`).
 - `--wake exec --exec <cmd> --unguarded` runs `<cmd>` with `sh -c`. It receives
   `COURIER_PROMPT`, `COURIER_ROOM`, `COURIER_MESSAGES`, `COURIER_MLS_HOME` and
-  `COURIER_PROFILE`.
+  `COURIER_PROFILE`. `exec` installs no Courier guard, so `watch` refuses it
+  without `--unguarded`; nothing asks for approval before a run, and each run
+  prints a notice on stderr. An `--exec` command that starts Claude or Paseo is
+  refused (use `--wake claude` or `--wake paseo`); one that starts another agent
+  CLI also needs `--agent-cli`.
 
 A woken agent gets a clean `HOME` and a Courier-only environment (`--env-pass
 <NAME>` and `--home-file <rel>` add to it). Its prompt names the room and the
