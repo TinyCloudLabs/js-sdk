@@ -130,16 +130,34 @@ describe("tc courier", () => {
     for (const helpArgs of [
       ["courier", "invite", "--help"],
       ["courier", "join", "--help"],
+      ["courier", "room", "--help"],
       ["courier", "credential", "--help"],
     ]) {
       const h = tc(helpArgs);
       expect(h.code).toBe(0);
     }
 
+    const help = tc(["courier", "--help"]);
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain("room create <name>");
+    expect(help.stdout).toContain("invite off <invite-id>");
+    expect(help.stdout).toContain("--person");
+    expect(help.stdout).not.toContain("channel create");
+    expect(help.stdout).not.toContain("--visibility");
+    expect(help.stdout).not.toContain("--admitter");
+    const inviteHelp = tc(["courier", "invite", "--help"]);
+    expect(inviteHelp.stdout).toContain("--person");
+    expect(inviteHelp.stdout).toContain("expiresAt");
+
     for (const removed of [
       ["courier", "invite", "--session", "s1"],
       ["courier", "invite", "serve", "inv_1"],
       ["courier", "send", "--thread", "t1", "--text", "hi"],
+      ["courier", "send", "--channel", "c1", "--text", "hi"],
+      ["courier", "invite", "c1", "--admitter", "a1"],
+      ["courier", "invite", "c1", "--ttl", "1h"],
+      ["courier", "invite", "c1", "--recipient", "bob@example.com"],
+      ["courier", "channel", "create", "ops"],
     ]) {
       const bad = tc(removed);
       expect(bad.code).toBe(2);
