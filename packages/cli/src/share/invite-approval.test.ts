@@ -35,22 +35,25 @@ function approverOver(outcomes: Array<InvitationApprovalOutcome | Error>, profil
 afterEach(() => { delete process.env.TC_OPENKEY_HOST; });
 
 test("it shows the link once, asks again until the approval arrives, and returns the installed key", async () => {
-  const links: string[] = [];
+  const links: unknown[] = [];
   const { approve, asked, pauses } = approverOver([link, link, approved], { ownerDid, openkeyHost: "https://configured.example" });
-  const result = await approve({ ...request, onApprovalRequest: (shown) => { links.push(shown.approvalUrl); } });
+  const result = await approve({ ...request, onApprovalRequest: (shown) => { links.push(shown); } });
   expect(result).toEqual({ shareId: approved.shareId, accessExpiresAt: approved.accessExpiresAt, resumed: true });
-  expect(links).toEqual([link.approvalUrl]);
+  expect(links).toEqual([link]);
+  expect(links[0]).not.toHaveProperty("ownerNotice");
   expect(pauses).toEqual([2000, 2000]);
   expect(asked).toHaveLength(3);
   expect(asked[0]).toMatchObject({ profile: "work", ownerDid, recipientEmail: "reader@example.com", contentSha256: "sha-one", requestedDurationMs: 60_000, openkeyHost: "https://configured.example" });
 });
 
-test("without a hook the link goes to stderr, and the browser stays closed when a popup is off", async () => {
+test("without a hook the link goes to stderr, names no owner wallet, and the browser stays closed when a popup is off", async () => {
   process.env.TC_NO_POPUP = "1";
   const written = spyOn(console, "error").mockImplementation(() => {});
   try {
     await approverOver([link, approved]).approve(request);
-    expect(String(written.mock.calls[0]![0])).toContain(link.approvalUrl);
+    const printed = String(written.mock.calls[0]![0]);
+    expect(printed).toContain(link.approvalUrl);
+    expect(printed).not.toContain("This link is for the OpenKey account");
   } finally {
     written.mockRestore();
     delete process.env.TC_NO_POPUP;

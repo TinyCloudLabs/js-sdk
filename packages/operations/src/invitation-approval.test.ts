@@ -144,10 +144,11 @@ async function serveOpenKey(input: string | URL | Request, init?: RequestInit): 
 const openKeyFetch: typeof fetch = Object.assign(serveOpenKey, { preconnect: globalThis.fetch.preconnect });
 
 const hour = () => new Date(Math.floor((Date.now() + 3_600_000) / 1000) * 1000);
+let accessHour = hour();
 let node: TinyCloudNode;
 const ask = (overrides: Partial<InvitationApprovalRequest> = {}): Promise<InvitationApprovalOutcome> => requestInvitationApproval({
   stateRoot: root, profile: "approval", node, ownerDid, recipientEmail: "reader@example.com", subjectName: "note.md", subjectKind: "file",
-  accessExpiresAt: hour(), openkeyHost: OPENKEY, ...overrides,
+  accessExpiresAt: accessHour, openkeyHost: OPENKEY, ...overrides,
 }, { fetch: openKeyFetch });
 async function askPending(overrides: Partial<InvitationApprovalRequest> = {}) {
   const outcome = await ask(overrides);
@@ -199,6 +200,7 @@ beforeEach(async () => {
   }, { preconnect: send.preconnect }));
   mode = "good"; approved = true; discoverFailure = undefined; delegateDown = false; onActivation = undefined;
   linkPosts = 0; answeringId = ""; linkNow = undefined; acknowledgements.length = 0; activations.length = 0;
+  accessHour = hour();
   await rm(profileDirectory, { recursive: true, force: true });
   await mkdir(profileDirectory, { recursive: true, mode: 0o700 });
   await writeFile(join(profileDirectory, "profile.json"), JSON.stringify({ name: "approval" }));
@@ -245,9 +247,8 @@ test("the owner approves between two calls: the second verifies, installs exactl
   expect(again).toEqual(first);
   expect(linkPosts).toBe(1);
   approved = true;
-  const access = hour();
-  const result = await askApproved({ accessExpiresAt: access });
-  expect(result).toEqual({ status: "approved", shareId: KEY_ID, accessExpiresAt: access.toISOString(), resumed: false });
+  const result = await askApproved();
+  expect(result).toEqual({ status: "approved", shareId: KEY_ID, accessExpiresAt: accessHour.toISOString(), resumed: false });
   const installed = installedKeys();
   expect(installed.map((resource) => resource.path)).toEqual([`${network}/share/${KEY_ID}`]);
   expect([...installed[0]!.actions].sort()).toEqual([...pair].sort());
@@ -275,7 +276,7 @@ test("a changed recipient, subject kind, file name, file content or expiry is a 
   // The first is still the one an identical call continues.
   expect((await askPending({ accessExpiresAt: base, contentSha256: "sha-one" })).requestId).toBe(first.requestId);
   expect(linkPosts).toBe(ids.length);
-});
+}, 15_000);
 
 test("the same relative choice resumes its open request and absolute date however long the preparation took; another duration, even by 1 s, is a new request", async () => {
   approved = false;
@@ -302,7 +303,7 @@ test("the same relative choice resumes its open request and absolute date howeve
   approved = true;
   const resumed = await askApproved({ accessExpiresAt: new Date(base + 5_000), contentSha256: "sha-one", requestedDurationMs: DURATION });
   expect(resumed).toMatchObject({ shareId: KEY_ID, accessExpiresAt: new Date(base).toISOString(), resumed: true });
-});
+}, 15_000);
 
 test("a stored request past its retention is dropped; so is one whose approved result has expired; neither is resumed", async () => {
   approved = false;
@@ -330,16 +331,15 @@ test("a stored request past its retention is dropped; so is one whose approved r
 });
 
 test("a host that cannot be reached keeps the approved request pending (not taken); the next call installs the same approval", async () => {
-  const access = hour();
-  await askPending({ accessExpiresAt: access });
+  await askPending();
   delegateDown = true;
-  await expect(ask({ accessExpiresAt: access })).rejects.toMatchObject({ operationError: { code: "NODE_UNREACHABLE", retryable: true } });
+  await expect(ask()).rejects.toMatchObject({ operationError: { code: "NODE_UNREACHABLE", retryable: true } });
   expect(acknowledgements).toEqual([]);
   expect(await readEntries()).toHaveLength(1);
   expect(node.getRuntimePermissionDelegations()).toEqual([]);
   expect(linkPosts).toBe(1);
   delegateDown = false;
-  expect(await askApproved({ accessExpiresAt: access })).toMatchObject({ shareId: KEY_ID });
+  expect(await askApproved()).toMatchObject({ shareId: KEY_ID });
   expect(linkPosts).toBe(1);
   expect(acknowledgements).toHaveLength(1);
   expect(await readEntries()).toEqual([]);

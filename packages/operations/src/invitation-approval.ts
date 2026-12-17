@@ -240,13 +240,17 @@ interface Match {
   now: number;
 }
 
+function invitationContext(entry: PendingInvitation): ShareInvitationApprovalContext | undefined {
+  return entry.request.context?.kind === "share-invitation" ? entry.request.context : undefined;
+}
+
 /**
  * Whether an open request is the one this call continues. Everything the owner was shown must match: recipient, subject kind
  * and name, and the content's access expiry (or the SAME relative choice the user made then: the exact duration, never inferred
  * from timing). Any other duration, even by a second, is a new choice and a new request.
  */
 function continues(entry: PendingInvitation, match: Match): boolean {
-  const context = entry.request.context;
+  const context = invitationContext(entry);
   if (context === undefined) return false;
   return context.recipientEmail === match.recipientEmail && context.subjectKind === match.subjectKind && context.subjectName === match.subjectName
     && Date.parse(context.acceptanceExpiresAt) > match.now && entry.invitationMeta?.contentSha256 === match.contentSha256
@@ -301,7 +305,7 @@ async function remoteFailure(profile: string, entry: PendingInvitation, error: u
  * of the opened result is permanent: the caller drops the request. A result that cannot be opened at all keeps it (it is fetched again).
  */
 async function verifyStoredResult(entry: PendingInvitation, key: Ed25519PrivateJwk, now: number): Promise<VerifiedInvitationGrant> {
-  const context = entry.request.context;
+  const context = invitationContext(entry);
   if (!entry.resultRef || !entry.resultEnvelope) throw fail("APPROVAL_RESULT_INVALID", "No encrypted approval result is available.");
   // Everything about the key comes from the owner-signed grant for THIS request; the owner must be the profile's own account.
   if (context === undefined) throw fail("APPROVAL_RESULT_INVALID", "This is not an invitation approval for this profile.");
@@ -347,7 +351,7 @@ class DroppedRefusal extends OperationInvocationError {
 
 /** Install the verified key on the node as one runtime delegation (the same path the CLI's escalation grants use). */
 async function installGrant(node: TinyCloudNode, host: string, entry: PendingInvitation, grant: VerifiedInvitationGrant): Promise<void> {
-  const context = entry.request.context!;
+  const context = invitationContext(entry)!;
   const entryKey = grant.permissions[0]!;
   const { signed } = grant;
   const portable: PortableDelegation = {
@@ -450,7 +454,7 @@ async function run(request: InvitationApprovalRequest, deps: InvitationApprovalD
   const taken = await updatePending(profile, clock(), (entries) => ({ entries: entries.filter((item) => item.requestId !== entry!.requestId), result: entries.some((item) => item.requestId === entry!.requestId) }));
   if (!taken) throw fail("APPROVAL_RESULT_INVALID", "This invitation approval was already used; request a new one.");
   try { await ackApprovalResult(state, entry.resultRef!, entry.ackId, { fetch: deps.fetch }); } catch { /* the result expires on its own */ }
-  const context = entry.request.context!;
+  const context = invitationContext(entry)!;
   return { status: "approved", shareId: grant.shareId, accessExpiresAt: context.accessExpiresAt, resumed: context.accessExpiresAt !== accessExpiresAt };
 }
 
