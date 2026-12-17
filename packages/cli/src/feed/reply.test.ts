@@ -301,3 +301,210 @@ test("replyToFeedComment measures the 2,500-char limit in UTF-16 code units (.le
   });
   expect(ok.revision).toBe(2);
 });
+
+test("replyToFeedComment retries a sitrep reply idempotently across distinct timestamps", async () => {
+  const { output, responses } = await feed();
+  const typed: FeedCard = {
+    ...baseCard,
+    cardId: "sitrep-retry",
+    issuanceId: "sitrep-retry-r1",
+    kind: "ask",
+    payload: {
+      sitrep: {
+        version: 1,
+        record: { kind: "ask", id: "ask-retry", from: "OpsAgent", title: "Ship?", body: "Ready?", at: "2026-12-17T09:00:00Z", options: [{ id: "yes", label: "Yes" }] },
+      },
+    },
+  };
+  unwrap(await publishFeedCard(output, typed));
+  const msgId = "20261217T100500000Z-abcdef0123456789abcdef0123456789";
+  unwrap(await appendFeedMessage(
+    output,
+    responses,
+    commentMsg("resp-sitrep-retry", typed, "Confirm staging first"),
+    { type: "sitrep.thread", version: 1, data: { messageId: msgId } },
+  ));
+
+  const first = await replyToFeedComment({
+    output,
+    responses,
+    agent: "roci",
+    cardId: "sitrep-retry",
+    responseId: "resp-sitrep-retry",
+    text: "Staging passed before production.",
+    now: () => new Date("2026-12-17T10:07:00.123Z"),
+  });
+  expect(first.mode).toBe("sitrep");
+  expect(first.alreadyReplied).toBeUndefined();
+
+  const retry = await replyToFeedComment({
+    output,
+    responses,
+    agent: "roci",
+    cardId: "sitrep-retry",
+    responseId: "resp-sitrep-retry",
+    text: "Staging passed before production.",
+    now: () => new Date("2026-12-17T10:08:05.789Z"),
+  });
+  expect(retry).toEqual({
+    cardId: first.cardId,
+    revision: first.revision,
+    issuanceId: first.issuanceId,
+    replyTo: "resp-sitrep-retry",
+    replyId: first.replyId,
+    acknowledged: true,
+    mode: "sitrep",
+    alreadyReplied: true,
+  });
+
+  const wrappers = unwrap(await listFeedCards(output)).filter((c) => c.cardId === first.cardId);
+  expect(wrappers).toHaveLength(1);
+});
+
+test("prepareRevisionInReplyTo rejects typed sitrep cards cleanly and directs to tinycloud feed reply", async () => {
+  const { output, responses } = await feed();
+  const typedR1: FeedCard = {
+    ...baseCard,
+    cardId: "sitrep-rev",
+    issuanceId: "sitrep-rev-r1",
+    kind: "ask",
+    payload: {
+      sitrep: {
+        version: 1,
+        record: { kind: "ask", id: "ask-rev", from: "OpsAgent", title: "Deploy?", body: "Ready?", at: "2026-12-17T09:00:00Z", options: [{ id: "yes", label: "Yes" }] },
+      },
+    },
+  };
+  unwrap(await publishFeedCard(output, typedR1));
+  unwrap(await appendFeedMessage(output, responses, commentMsg("resp-sr", typedR1, "Explain option")));
+
+  const typedR2: FeedCard = {
+    ...typedR1,
+    revision: 2,
+    issuanceId: "sitrep-rev-r2",
+    createdAt: "2026-12-17T10:15:00.000Z",
+  };
+  let caughtFromInput: unknown;
+  try {
+    await prepareRevisionInReplyTo({
+      output,
+      responses,
+      card: typedR2,
+      inReplyTo: "resp-sr",
+      replyText: "Clarified",
+    });
+  } catch (err) {
+    caughtFromInput = err;
+  }
+  expect(caughtFromInput).toBeInstanceOf(CLIError);
+  expect((caughtFromInput as CLIError).code).toBe("INVALID_INPUT");
+  expect((caughtFromInput as CLIError).message).toContain("tinycloud feed reply");
+
+  const untypedR2ButLatestSitrep: FeedCard = {
+    ...baseCard,
+    cardId: "sitrep-rev",
+    revision: 2,
+    issuanceId: "sitrep-rev-r2",
+    createdAt: "2026-12-17T10:15:00.000Z",
+    payload: { render: "post" },
+  };
+  let caughtFromLatest: unknown;
+  try {
+    await prepareRevisionInReplyTo({
+      output,
+      responses,
+      card: untypedR2ButLatestSitrep,
+      inReplyTo: "resp-sr",
+      replyText: "Clarified",
+    });
+  } catch (err) {
+    caughtFromLatest = err;
+  }
+  expect(caughtFromLatest).toBeInstanceOf(CLIError);
+  expect((caughtFromLatest as CLIError).code).toBe("INVALID_INPUT");
+  expect((caughtFromLatest as CLIError).message).toContain("tinycloud feed reply");
+});
+
+test("prepareRevisionInReplyTo preserves retry idempotency when --reply is omitted across inline and prior replies", async () => {
+  const { output, responses } = await feed();
+  const r1: FeedCard = {
+    ...baseCard,
+    cardId: "rev-idem",
+    issuanceId: "rev-idem-r1",
+    payload: {
+      render: "post",
+      replies: [{ id: "reply-0", text: "Initial note", at: "2026-12-17T10:01:00.000Z", replyTo: "resp-0" }],
+    },
+  };
+  unwrap(await publishFeedCard(output, r1));
+  unwrap(await appendFeedMessage(output, responses, commentMsg("resp-1", r1, "Add C")));
+  unwrap(await appendFeedMessage(output, responses, commentMsg("resp-2", r1, "Add D")));
+
+  // Sub-case A: inline payload.replies entry without id/revisedCard/revision
+  const r2InlineNoId: FeedCard = {
+    ...baseCard,
+    cardId: "rev-idem",
+    revision: 2,
+    issuanceId: "rev-idem-r2",
+    createdAt: "2026-12-17T10:10:00.000Z",
+    payload: {
+      render: "post",
+      replies: [{ text: "Added Option C.", at: "2026-12-17T10:10:00.000Z", replyTo: "resp-1" }],
+    },
+  };
+  const firstA = await prepareRevisionInReplyTo({ output, responses, card: r2InlineNoId, inReplyTo: "resp-1" });
+  unwrap(await publishFeedCard(output, firstA.card));
+  const retryA = await prepareRevisionInReplyTo({ output, responses, card: r2InlineNoId, inReplyTo: "resp-1" });
+  expect(retryA.card.payload?.replies).toEqual(firstA.card.payload?.replies);
+  expect(retryA.card.payload?.replies).toHaveLength(2);
+  unwrap(await publishFeedCard(output, retryA.card));
+
+  // Sub-case B: inline payload.replies entry with explicit id
+  const r3InlineWithId: FeedCard = {
+    ...baseCard,
+    cardId: "rev-idem",
+    revision: 3,
+    issuanceId: "rev-idem-r3",
+    createdAt: "2026-12-17T10:20:00.000Z",
+    payload: {
+      render: "post",
+      replies: [{ id: "custom-r3", text: "Added Option D.", at: "2026-12-17T10:20:00.000Z", replyTo: "resp-2" }],
+    },
+  };
+  const firstB = await prepareRevisionInReplyTo({ output, responses, card: r3InlineWithId, inReplyTo: "resp-2" });
+  unwrap(await publishFeedCard(output, firstB.card));
+  const retryB = await prepareRevisionInReplyTo({ output, responses, card: r3InlineWithId, inReplyTo: "resp-2" });
+  expect(retryB.card.payload?.replies).toEqual(firstB.card.payload?.replies);
+  expect(retryB.card.payload?.replies).toHaveLength(3);
+  unwrap(await publishFeedCard(output, retryB.card));
+
+  // Sub-case C: prior reply stored on same (revision, issuanceId) via replyText, retried without replyText or inline replies
+  const r4Base: FeedCard = {
+    ...baseCard,
+    cardId: "rev-idem",
+    revision: 4,
+    issuanceId: "rev-idem-r4",
+    createdAt: "2026-12-17T10:30:00.000Z",
+    payload: { render: "post" },
+  };
+  unwrap(await appendFeedMessage(output, responses, commentMsg("resp-3", { ...r3InlineWithId }, "Add E")));
+  const firstC = await prepareRevisionInReplyTo({
+    output,
+    responses,
+    card: r4Base,
+    inReplyTo: "resp-3",
+    replyText: "Added Option E.",
+  });
+  unwrap(await publishFeedCard(output, firstC.card));
+  const retryC = await prepareRevisionInReplyTo({ output, responses, card: r4Base, inReplyTo: "resp-3" });
+  expect(retryC.card.payload?.replies).toEqual(firstC.card.payload?.replies);
+  unwrap(await publishFeedCard(output, retryC.card));
+
+  // Sub-case D: new revision without replyText and without new payload.replies still fails
+  await expect(prepareRevisionInReplyTo({
+    output,
+    responses,
+    card: { ...r4Base, revision: 5, issuanceId: "rev-idem-r5" },
+    inReplyTo: "resp-3",
+  })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+});
