@@ -19,6 +19,12 @@ const DOC_FILES = [
 ];
 
 const FORBIDDEN_REMOVED_COMMANDS = [
+  /\bchannel create\b/,
+  /--visibility\b/,
+  /--admitter\b/,
+  /\binvite\b[^\n]*--recipient\b/,
+  /--ttl\b/,
+  /pending-owner/,
   /\binvite --session\b/,
   /\binvite serve\b/,
   /\bsend --thread\b/,
@@ -109,7 +115,7 @@ test('documented unified MLS CLI guide examples work on both standalone courier 
     for (const helpArgs of [
       ['--help'],
       ['connect', '--help'],
-      ['channel', '--help'],
+      ['room', '--help'],
       ['agent', '--help'],
       ['invite', '--help'],
       ['join', '--help'],
@@ -177,6 +183,11 @@ test('documented unified MLS CLI guide examples work on both standalone courier 
       ['invite', '--session', 's1'],
       ['invite', 'serve', 'inv_1'],
       ['send', '--thread', 't1', '--text', 'hi'],
+      ['send', '--channel', 'c1', '--text', 'hi'],
+      ['channel', 'create', 'ops'],
+      ['invite', 'c1', '--admitter', 'a1'],
+      ['invite', 'c1', '--ttl', '1h'],
+      ['invite', 'c1', '--recipient', 'bob@example.com'],
       ['watch', '--wake', 'none'],
       ['watch', '--notify', 'exec'],
       ['watch', '--install-systemd'],
