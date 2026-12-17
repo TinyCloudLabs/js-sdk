@@ -24,7 +24,7 @@ import {
   writeLocalNodeState,
   writeNodeConfig,
   writePrivateFileAtomic
-} from "./chunk-AKI2YFWF.js";
+} from "./chunk-5LASE6N3.js";
 import {
   assertAbsoluteCleanPath,
   assertCleanValue,
@@ -602,12 +602,14 @@ function registerNodeCommand(program) {
     }
   });
   const remote = node.command("remote").alias("expose").description("Manage optional private remote reachability (Tailscale Serve or Cloudflare Tunnel) while keeping the node on 127.0.0.1");
-  remote.command("enable <provider>").description("Expose the local loopback node remotely over Tailscale Serve or Cloudflare Tunnel").option("--tunnel-name <name>", "Named Cloudflare tunnel name (with cloudflare provider)").option("--hostname <host>", "Hostname mapped inside a named Cloudflare tunnel").option("--port <port>", "Local loopback port override").action(async (provider, options) => {
+  remote.command("enable <provider>").description("Expose the local loopback node remotely over Tailscale Serve or Cloudflare Tunnel").option("--tunnel-name <name>", "Named Cloudflare tunnel name (with cloudflare provider)").option("--hostname <host>", "Hostname mapped inside a named Cloudflare tunnel").option("--port <port>", "Local loopback port override").option("--https-port <port>", "HTTPS port of the node's Tailscale address (with tailscale provider; default 443)").action(async (provider, options) => {
     try {
       const port = options.port !== void 0 ? validateLocalPort(Number.parseInt(options.port, 10)) : void 0;
+      const httpsPort = options.httpsPort !== void 0 ? validateLocalPort(Number(options.httpsPort)) : void 0;
       const result = await enableRemoteAccess({
         provider: provider.toLowerCase(),
         port,
+        httpsPort,
         tunnelName: options.tunnelName,
         hostname: options.hostname
       });
@@ -616,9 +618,9 @@ function registerNodeCommand(program) {
       return handleError(error);
     }
   });
-  remote.command("disable").description("Disable remote reachability for the local node").action(async () => {
+  remote.command("disable [provider]").description("Disable remote reachability for the local node (turns off only the Tailscale port this node turned on)").action(async (provider) => {
     try {
-      outputJson(await disableRemoteAccess());
+      outputJson(await disableRemoteAccess({ provider }));
     } catch (error) {
       return handleError(error);
     }
@@ -685,4 +687,4 @@ function registerNodeCommand(program) {
 export {
   registerNodeCommand
 };
-//# sourceMappingURL=node-UD5UBJPG.js.map
+//# sourceMappingURL=node-I3QZIY2C.js.map

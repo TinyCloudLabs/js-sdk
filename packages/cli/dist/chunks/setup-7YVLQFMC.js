@@ -19,7 +19,7 @@ import {
   waitForNodeReady,
   writeLocalNodeState,
   writeNodeConfig
-} from "./chunk-AKI2YFWF.js";
+} from "./chunk-5LASE6N3.js";
 import {
   publishSpacesToRegistry
 } from "./chunk-OXB3A6PR.js";
@@ -556,8 +556,8 @@ async function runSetupWorkflow(options, globalOpts, deps = {}) {
   });
   let downloadedBinary = false;
   if (!found) {
-    let shouldDownload = options.download === true;
-    if (!shouldDownload && interactive) {
+    let shouldDownload = options.download === true || options.download !== false && options.yes === true;
+    if (!shouldDownload && options.download !== false && interactive) {
       shouldDownload = await promptYesNo(
         `tinycloud-node binary was not found locally. Download verified release into ${paths.installedBinary}? [Y/n] `,
         true
@@ -732,7 +732,8 @@ async function runSetupWorkflow(options, globalOpts, deps = {}) {
     systemdUnitWritten: serviceResult.systemdUnitWritten,
     launchdPlistWritten: serviceResult.launchdPlistWritten,
     running: startNode,
-    ...serviceResult.lingerNotice ? { lingerNotice: serviceResult.lingerNotice } : {}
+    ...serviceResult.lingerNotice ? { lingerNotice: serviceResult.lingerNotice } : {},
+    ...serviceResult.serviceNotice ? { serviceNotice: serviceResult.serviceNotice } : {}
   };
   return {
     configured: true,
@@ -757,7 +758,7 @@ async function runSetupWorkflow(options, globalOpts, deps = {}) {
   };
 }
 function registerSetupCommand(program) {
-  program.command("setup").description("Set up and start a local TinyCloud personal node with zero manual configuration").option("--node-bin <path>", "Path to tinycloud-node binary").option("--port <port>", `Loopback port to bind on 127.0.0.1 (default: ${NODE_SERVICE_DEFAULT_PORT})`).option("--data-dir <path>", "Node data directory (default: ~/.tinycloud/node/data)").option("--default", "Make this local node your default TinyCloud node (writes DID pin)").option("--no-default", "Do not modify your active profile host or default-node settings").option("--publish-registry", "Publish this local node to the TinyCloud location registry").option("--no-publish-registry", "Skip location registry publication").option("--spaces <list>", "Comma-separated spaces to publish (default: default,applications)").option("--remote <provider>", "Configure private remote reachability: none | tailscale | cloudflare", "none").option("--tunnel-name <name>", "Cloudflare named tunnel (with --remote cloudflare)").option("--hostname <host>", "Hostname for named Cloudflare tunnel").option("--download", "Download the pinned tinycloud-node binary if not already installed").option("--no-start", "Write config and service files without starting the node").option("--yes", "Non-interactive mode: accept default setup choices without prompting").action(async (options, cmd) => {
+  program.command("setup").description("Set up and start a local TinyCloud personal node with zero manual configuration").option("--node-bin <path>", "Path to tinycloud-node binary").option("--port <port>", `Loopback port to bind on 127.0.0.1 (default: ${NODE_SERVICE_DEFAULT_PORT})`).option("--data-dir <path>", "Node data directory (default: ~/.tinycloud/node/data)").option("--default", "Make this local node your default TinyCloud node (writes DID pin)").option("--no-default", "Do not modify your active profile host or default-node settings").option("--publish-registry", "Publish this local node to the TinyCloud location registry").option("--no-publish-registry", "Skip location registry publication").option("--spaces <list>", "Comma-separated spaces to publish (default: default,applications)").option("--remote <provider>", "Configure private remote reachability: none | tailscale | cloudflare", "none").option("--tunnel-name <name>", "Cloudflare named tunnel (with --remote cloudflare)").option("--hostname <host>", "Hostname for named Cloudflare tunnel").option("--download", "Download the pinned tinycloud-node binary if not already installed (the default with --yes)").option("--no-download", "Never download tinycloud-node; use a binary already installed or --node-bin").option("--no-start", "Write config and service files without starting the node").option("--yes", "Non-interactive mode: accept default setup choices without prompting").action(async (options, cmd) => {
     try {
       const result = await runSetupWorkflow(options, cmd.optsWithGlobals());
       if (shouldOutputJson()) {
@@ -782,6 +783,11 @@ function registerSetupCommand(program) {
 ${theme.warn(result.lingerNotice)}
 `);
       }
+      if (typeof result.serviceNotice === "string") {
+        process.stdout.write(`
+${theme.warn(result.serviceNotice)}
+`);
+      }
       if (typeof result.defaultHint === "string") {
         process.stdout.write(`
 ${theme.muted(result.defaultHint)}
@@ -797,4 +803,4 @@ export {
   registerSetupCommand,
   runSetupWorkflow
 };
-//# sourceMappingURL=setup-IPM7UJ3V.js.map
+//# sourceMappingURL=setup-7YVLQFMC.js.map
