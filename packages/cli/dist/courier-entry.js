@@ -34994,7 +34994,7 @@ function b64u(bytes3) {
 }
 function unb64u(text) {
   if (!/^[A-Za-z0-9_-]*$/.test(text))
-    throw new BackupError("corrupt-backup", "The backup is damaged");
+    throw damaged();
   const bin = atob(text.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - text.length % 4) % 4));
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++)
@@ -35002,9 +35002,19 @@ function unb64u(text) {
   return out;
 }
 async function deriveBackupKey(material) {
-  const ikm = typeof material === "string" ? utf8.encode(material) : material;
-  if (!(ikm instanceof Uint8Array) || ikm.length < 16)
-    throw new BackupError("invalid-input", "Backup key material must be at least 16 bytes");
+  let ikm;
+  if (typeof material === "string") {
+    const sig = material.trim();
+    if (!SIGNATURE.test(sig))
+      throw new BackupError("invalid-input", "Backup key material must be a wallet signature: 0x followed by at least 130 hex characters");
+    ikm = new Uint8Array(sig.length / 2 - 1);
+    for (let i = 0; i < ikm.length; i++)
+      ikm[i] = parseInt(sig.slice(2 + 2 * i, 4 + 2 * i), 16);
+  } else if (material instanceof Uint8Array && material.length >= 32 && material.length <= 4096) {
+    ikm = material;
+  } else {
+    throw new BackupError("invalid-input", "Backup key material must be at least 32 bytes");
+  }
   const base3 = await subtle().importKey("raw", new Uint8Array(ikm), "HKDF", false, ["deriveKey", "deriveBits"]);
   const params = (info) => ({ name: "HKDF", hash: "SHA-256", salt: utf8.encode(LABEL2), info: utf8.encode(info) });
   const idBits = new Uint8Array(await subtle().deriveBits(params("id"), base3, 128));
@@ -35022,47 +35032,119 @@ function kvBackupStore(kv2, prefix) {
     throw new BackupError("unavailable", "No storage is available for backups");
   if (!prefix.startsWith(ROOT) || !prefix.endsWith("/"))
     throw new BackupError("invalid-input", "invalid backup location");
+  const get = async (name2) => {
+    if (typeof s.get !== "function")
+      throw new BackupError("unavailable", "No storage is available for backups");
+    let r;
+    try {
+      r = await s.get(prefix + name2, { ...KV_OPTS, maxResponseBytes: 4 * PART_CHARS });
+    } catch {
+      throw new BackupError("unavailable", "Your space could not be reached");
+    }
+    if (!r.ok) {
+      if (r.error.code === "KV_NOT_FOUND" || Number(r.error.meta?.status) === 404)
+        return void 0;
+      throw new BackupError("unavailable", "Your space refused or could not serve the backup");
+    }
+    const raw = r.data.data;
+    let v = raw;
+    if (typeof raw === "string") {
+      try {
+        v = JSON.parse(raw);
+      } catch {
+        throw damaged();
+      }
+    }
+    if (!isObj(v) || typeof v.value !== "string")
+      throw damaged();
+    return v.value;
+  };
+  const write = async (name2, value2, extra) => {
+    if (typeof s.put !== "function")
+      throw new BackupError("unavailable", "No storage is available for backups");
+    return s.put(prefix + name2, JSON.stringify({ value: value2 }), { ...KV_OPTS, contentType: "application/json", ...extra });
+  };
   return {
-    async get(name2) {
-      if (typeof s.get !== "function")
-        throw new BackupError("unavailable", "No storage is available for backups");
-      let r;
-      try {
-        r = await s.get(prefix + name2, { ...KV_OPTS, maxResponseBytes: 4 * PART_CHARS });
-      } catch {
-        throw new BackupError("unavailable", "Your space could not be reached");
-      }
-      if (!r.ok) {
-        if (r.error.code === "KV_NOT_FOUND" || Number(r.error.meta?.status) === 404)
-          return void 0;
-        throw new BackupError("unavailable", "Your space refused or could not serve the backup");
-      }
-      const raw = r.data.data;
-      let v = raw;
-      if (typeof raw === "string") {
-        try {
-          v = JSON.parse(raw);
-        } catch {
-          throw new BackupError("corrupt-backup", "The backup is damaged");
-        }
-      }
-      if (!isObj(v) || typeof v.value !== "string")
-        throw new BackupError("corrupt-backup", "The backup is damaged");
-      return v.value;
-    },
+    get,
     async put(name2, value2) {
-      if (typeof s.put !== "function")
-        throw new BackupError("unavailable", "No storage is available for backups");
       let r;
       try {
-        r = await s.put(prefix + name2, JSON.stringify({ value: value2 }), { ...KV_OPTS, contentType: "application/json" });
-      } catch {
+        r = await write(name2, value2, {});
+      } catch (e) {
+        if (e instanceof BackupError)
+          throw e;
         throw new BackupError("unavailable", "Your space could not be reached");
       }
       if (!r.ok)
         throw new BackupError("unavailable", "Your space refused the backup");
+    },
+    async create(name2, value2) {
+      try {
+        const r = await write(name2, value2, { ifNoneMatch: "*" });
+        if (r.ok)
+          return true;
+      } catch (e) {
+        if (e instanceof BackupError)
+          throw e;
+      }
+      const current = await get(name2);
+      if (current === void 0)
+        throw new BackupError("unavailable", "Your space refused the backup");
+      return current === value2;
     }
   };
+}
+async function latestCopy(store2, from3 = 0) {
+  let lo = isCopy(from3) ? from3 : 0, step = 1, hi = lo + 1;
+  while (await hasCopy(store2, hi)) {
+    lo = hi;
+    step *= 2;
+    hi = lo + step;
+  }
+  while (hi - lo > 1) {
+    const mid = lo + Math.floor((hi - lo) / 2);
+    if (await hasCopy(store2, mid))
+      lo = mid;
+    else
+      hi = mid;
+  }
+  return lo;
+}
+async function claimCopy(store2, from3 = 0) {
+  const nonce = hex5(globalThis.crypto.getRandomValues(new Uint8Array(16)));
+  let known = from3;
+  for (let i = 0; i < 32; i++) {
+    const n = await latestCopy(store2, known) + 1;
+    if (await store2.create(copyKey(n), JSON.stringify({ v: 1, kind: COPY_KIND, copy: n, nonce, at: (/* @__PURE__ */ new Date()).toISOString() })))
+      return n;
+    known = n;
+  }
+  throw new BackupError("unavailable", "Your space is busy; try again");
+}
+async function checkCopy(store2, copy) {
+  if (!isCopy(copy))
+    throw new BackupError("invalid-input", "invalid backup copy");
+  if (await hasCopy(store2, copy + 1))
+    throw superseded();
+}
+function vaultCopy(serialized) {
+  if (serialized === void 0 || !serialized.startsWith(MARK))
+    return void 0;
+  const m = /^\{"courierBackupCopy":(\d{1,15})[,}]/.exec(serialized);
+  const n = m ? Number(m[1]) : NaN;
+  return isCopy(n) ? n : void 0;
+}
+function unmark(serialized) {
+  const m = /^\{"courierBackupCopy":\d{1,15}(,?)/.exec(serialized);
+  if (!m)
+    return serialized;
+  return "{" + serialized.slice(m[0].length);
+}
+function mark(serialized, copy) {
+  const s = unmark(serialized);
+  if (!s.startsWith("{"))
+    return s;
+  return s === "{}" ? `${MARK}${copy}}` : `${MARK}${copy},${s.slice(1)}`;
 }
 async function pipe(bytes3, stream) {
   const out = new Response(new Blob([new Uint8Array(bytes3)]).stream().pipeThrough(stream));
@@ -35078,27 +35160,34 @@ function vaultSummary(vault) {
     return { rooms: 0, messages: 0 };
   }
 }
-async function readHead(store2, key) {
-  const raw = await store2.get("head");
+async function readHead(store2, key, copy) {
+  const raw = await store2.get(area(copy, "head"));
   if (raw === void 0)
     return void 0;
   let h;
   try {
     h = JSON.parse(raw);
   } catch {
-    throw new BackupError("corrupt-backup", "The backup is damaged");
+    throw damaged();
   }
   if (!isObj(h) || h.kind !== KIND)
-    throw new BackupError("corrupt-backup", "The backup is damaged");
+    throw damaged();
   if (h.v !== BACKUP_VERSION)
-    throw new BackupError("corrupt-backup", "This backup was made by another Courier version and cannot be opened");
+    throw damaged("This backup was made by another Courier version and cannot be opened");
   if (h.id !== key.id)
     throw new BackupError("wrong-key", "This backup belongs to other keys and cannot be opened with this member's keys");
-  if (h.slot !== "a" && h.slot !== "b" || !Number.isSafeInteger(h.parts) || h.parts < 1 || h.parts > MAX_PARTS || typeof h.iv !== "string" || typeof h.at !== "string" || h.z !== "gzip" && h.z !== "none")
-    throw new BackupError("corrupt-backup", "The backup is damaged");
-  return h;
+  if (copy === 0) {
+    if (h.copy !== void 0 || h.seq !== void 0)
+      throw damaged();
+    h = { ...h, copy: 0, seq: 0 };
+  }
+  const head = h;
+  if (head.copy !== copy || copy !== 0 && !isCopy(head.seq) || head.slot !== "a" && head.slot !== "b" || !Number.isSafeInteger(head.parts) || head.parts < 1 || head.parts > MAX_PARTS || typeof head.iv !== "string" || typeof head.at !== "string" || head.z !== "gzip" && head.z !== "none")
+    throw damaged();
+  return head;
 }
-async function writeBackup(store2, key, contents, now = Date.now()) {
+async function writeBackup(store2, key, contents, options) {
+  const opts = typeof options === "number" ? { now: options } : options ?? {};
   if (!contents || typeof contents.vault !== "string" || !contents.vault)
     throw new BackupError("invalid-input", "There is no Courier state to back up");
   const files = {};
@@ -35107,87 +35196,172 @@ async function writeBackup(store2, key, contents, now = Date.now()) {
       throw new BackupError("invalid-input", "invalid backup file " + k2);
     files[k2] = v;
   }
-  const summary = vaultSummary(contents.vault);
-  const at = new Date(now).toISOString();
-  const plain = utf8.encode(JSON.stringify({ v: BACKUP_VERSION, at, vault: contents.vault, files, ...summary }));
+  let copy = opts.copy;
+  if (copy === void 0) {
+    copy = await latestCopy(store2);
+    if (!copy)
+      copy = await claimCopy(store2);
+  }
+  if (!isCopy(copy))
+    throw new BackupError("invalid-input", "invalid backup copy");
+  const vault = unmark(contents.vault);
+  const summary = vaultSummary(vault);
+  const at = new Date(opts.now ?? Date.now()).toISOString();
+  const plain = utf8.encode(JSON.stringify({ v: BACKUP_VERSION, at, vault, files, ...summary }));
   const z = canZip() ? "gzip" : "none";
   const body = z === "gzip" ? await pipe(plain, new CompressionStream("gzip")) : plain;
   let current;
   try {
-    current = await readHead(store2, key);
+    current = await readHead(store2, key, copy);
   } catch (e) {
     if (!(e instanceof BackupError) || e.code === "unavailable")
       throw e;
   }
   const slot = current?.slot === "a" ? "b" : "a";
+  const seq = (current?.seq ?? 0) + 1;
   const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
   const parts = Math.max(1, Math.ceil(Math.ceil((body.length + 16) * 4 / 3) / PART_CHARS));
   if (parts > MAX_PARTS)
     throw new BackupError("invalid-input", "This workspace is too large to back up");
-  const head = { v: BACKUP_VERSION, kind: KIND, id: key.id, at, slot, parts, iv: b64u(iv), z };
+  const head = { v: BACKUP_VERSION, kind: KIND, id: key.id, copy, seq, at, slot, parts, iv: b64u(iv), z };
   const cipher = new Uint8Array(await subtle().encrypt({ name: "AES-GCM", iv, additionalData: aad(head) }, key.key, new Uint8Array(body)));
   const text = b64u(cipher);
   for (let i = 0; i < parts; i++)
-    await store2.put(slot + i, text.slice(i * PART_CHARS, (i + 1) * PART_CHARS));
-  await store2.put("head", JSON.stringify(head));
-  return { at, ...summary };
+    await store2.put(area(copy, slot + i), text.slice(i * PART_CHARS, (i + 1) * PART_CHARS));
+  await store2.put(area(copy, "head"), JSON.stringify(head));
+  return { at, ...summary, copy, seq };
 }
-async function readBackup(store2, key) {
-  const head = await readHead(store2, key);
-  if (!head)
-    return void 0;
+async function openHead(store2, key, head) {
   let text = "";
   for (let i = 0; i < head.parts; i++) {
-    const part = await store2.get(head.slot + i);
+    const part = await store2.get(area(head.copy, head.slot + i));
     if (part === void 0)
-      throw new BackupError("corrupt-backup", "The backup is incomplete");
+      throw damaged("The backup is incomplete");
     text += part;
   }
-  let plain;
+  let opened;
   try {
-    const opened = new Uint8Array(await subtle().decrypt({ name: "AES-GCM", iv: unb64u(head.iv), additionalData: aad(head) }, key.key, unb64u(text)));
-    plain = head.z === "gzip" ? await pipe(opened, new DecompressionStream("gzip")) : opened;
+    opened = new Uint8Array(await subtle().decrypt({ name: "AES-GCM", iv: unb64u(head.iv), additionalData: aad(head) }, key.key, unb64u(text)));
   } catch (e) {
     if (e instanceof BackupError)
       throw e;
-    throw new BackupError("wrong-key", "This backup cannot be opened with this member's keys");
+    throw damaged();
   }
   let p;
   try {
+    const plain = head.z === "gzip" ? await pipe(opened, new DecompressionStream("gzip")) : opened;
     p = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(plain));
   } catch {
-    throw new BackupError("corrupt-backup", "The backup is damaged");
+    throw damaged();
   }
   if (!isObj(p) || p.v !== BACKUP_VERSION || typeof p.vault !== "string" || p.at !== head.at || !isObj(p.files))
-    throw new BackupError("corrupt-backup", "The backup is damaged");
+    throw damaged();
   const files = {};
   for (const [k2, v] of Object.entries(p.files))
     if (typeof v === "string")
       files[k2] = v;
   const summary = vaultSummary(p.vault);
-  return { vault: p.vault, files, at: head.at, ...summary };
+  return { vault: p.vault, files, at: head.at, ...summary, copy: head.copy, seq: head.seq };
 }
-function syncedVault(inner, opts) {
+async function newestHead(store2, key, below) {
+  let copy = below !== void 0 ? Math.max(0, Math.floor(below) - 1) : await latestCopy(store2);
+  for (; copy > 0; copy--) {
+    const head = await readHead(store2, key, copy);
+    if (head)
+      return head;
+  }
+  return readHead(store2, key, 0);
+}
+function notOlder(head, seen) {
+  if (!seen || !isCopy(seen.copy))
+    return;
+  if (!head || head.copy < seen.copy || head.copy === seen.copy && head.seq < (seen.seq ?? 0))
+    throw new BackupError("older-backup", OLDER);
+}
+function makeSynced(inner, opts, start) {
   const debounce = Math.max(0, opts.debounceMs ?? BACKUP_DEBOUNCE_MS);
   const maxWait = Math.max(debounce, opts.maxWaitMs ?? BACKUP_MAX_WAIT_MS);
-  let latest, written, first = 0;
+  let copy = start.copy;
+  let latest, written = start.written, first = 0, dirty = false, fenced = false, closing;
   let timer;
   let running;
+  let claiming;
   let last;
-  const run3 = () => {
+  let saves = Promise.resolve();
+  const serial = (fn2) => {
+    const r = saves.then(fn2, fn2);
+    saves = r.catch(() => void 0);
+    return r;
+  };
+  const stop = () => {
     if (timer) {
       clearTimeout(timer);
       timer = void 0;
     }
-    first = 0;
+  };
+  const supersede = () => {
+    stop();
+    if (!fenced) {
+      fenced = true;
+      try {
+        opts.onSuperseded?.();
+      } catch {
+      }
+    }
+    throw superseded();
+  };
+  const fence = async (c) => {
+    try {
+      await checkCopy(opts.store, c);
+    } catch (e) {
+      if (e instanceof BackupError && e.code === "superseded")
+        supersede();
+      throw e;
+    }
+  };
+  const ensureCopy = async () => {
+    if (copy !== void 0)
+      return copy;
+    claiming ??= (async () => {
+      const raw = await inner.load();
+      const known = vaultCopy(raw);
+      if (known !== void 0) {
+        copy = known;
+        return known;
+      }
+      if (raw !== void 0 && await latestCopy(opts.store) > 0)
+        supersede();
+      const n = await claimCopy(opts.store);
+      copy = n;
+      await serial(async () => {
+        const cur = await inner.load();
+        if (cur !== void 0)
+          await inner.save(mark(cur, n));
+      });
+      return n;
+    })().finally(() => {
+      claiming = void 0;
+    });
+    return claiming;
+  };
+  const run3 = (pending) => {
+    if (pending === void 0) {
+      stop();
+      first = 0;
+    }
     const prior = running ?? Promise.resolve(void 0);
     const next = prior.catch(() => void 0).then(async () => {
-      const state = latest;
+      if (fenced)
+        supersede();
+      const state = pending ?? latest;
       if (state === void 0 || state === written)
         return void 0;
-      const info = await writeBackup(opts.store, opts.key, { vault: state });
+      const c = await ensureCopy();
+      await fence(c);
+      const info = await writeBackup(opts.store, opts.key, { vault: state }, { copy: c });
       written = state;
       last = info;
+      dirty = latest !== state;
       try {
         opts.onSynced?.(info);
       } catch {
@@ -35207,6 +35381,8 @@ function syncedVault(inner, opts) {
     return next;
   };
   const schedule = () => {
+    if (fenced)
+      return;
     const now = Date.now();
     if (!first)
       first = now;
@@ -35219,47 +35395,112 @@ function syncedVault(inner, opts) {
     timer.unref?.();
   };
   return {
-    load: () => inner.load(),
-    async save(serialized) {
-      await inner.save(serialized);
-      latest = serialized;
-      schedule();
+    async load() {
+      const raw = await inner.load();
+      if (raw === void 0)
+        return void 0;
+      const known = vaultCopy(raw);
+      if (known !== void 0 && copy === void 0)
+        copy = known;
+      const state = unmark(raw);
+      latest ??= state;
+      return state;
+    },
+    save(serialized) {
+      return serial(async () => {
+        await inner.save(copy !== void 0 ? mark(serialized, copy) : serialized);
+        latest = serialized;
+        dirty = true;
+        schedule();
+      });
     },
     close() {
-      inner.close();
-      if (latest !== void 0 && latest !== written)
-        void run3().catch(() => void 0);
+      closing ??= (async () => {
+        stop();
+        await saves;
+        if (dirty && !fenced && latest !== written)
+          await run3().catch(() => void 0);
+        await inner.close();
+      })();
+      return closing;
     },
     flush: () => run3(),
-    lastSynced: () => last
+    lastSynced: () => last,
+    async beforePublish(state) {
+      if (fenced)
+        supersede();
+      await run3(state);
+      await fence(await ensureCopy());
+    },
+    superseded: () => fenced,
+    copy: () => copy
   };
 }
-async function restoreVault(vault, store2, key) {
+async function freshBackedUpVault(vault, opts) {
   if (await vault.load() !== void 0)
-    throw new BackupError("conflict", "This device already holds Courier state; restore into an empty device");
-  const got = await readBackup(store2, key);
-  if (!got)
-    return void 0;
-  await vault.save(got.vault);
-  return got;
+    throw new BackupError("conflict", "This device already holds Courier state");
+  return makeSynced(vault, opts, { copy: await claimCopy(opts.store) });
+}
+async function claimLatest(store2, key, seen) {
+  const atLeast = seen && isCopy(seen.copy) ? seen : void 0;
+  const firstHead = await newestHead(store2, key);
+  notOlder(firstHead, atLeast);
+  const first = firstHead ? await openHead(store2, key, firstHead) : void 0;
+  const copy = await claimCopy(store2, atLeast?.copy ?? 0);
+  const head = await newestHead(store2, key, copy);
+  notOlder(head, atLeast);
+  const got = head && first && head.copy === first.copy && head.seq === first.seq ? first : head ? await openHead(store2, key, head) : void 0;
+  return got ? { copy, got } : { copy };
+}
+async function takeOver(vault, store2, key, local) {
+  const seen = vaultCopy(local);
+  const { copy, got } = await claimLatest(store2, key, seen !== void 0 ? { copy: seen } : void 0);
+  if (!got) {
+    if (local !== void 0)
+      await vault.save(mark(local, copy));
+    return { copy };
+  }
+  await vault.save(mark(got.vault, copy));
+  try {
+    await writeBackup(store2, key, { vault: got.vault, files: got.files }, { copy });
+    return { copy, got, written: got.vault };
+  } catch {
+    return { copy, got };
+  }
 }
 async function backedUpVault(vault, opts) {
-  if (await vault.load() === void 0)
-    await restoreVault(vault, opts.store, opts.key);
-  return syncedVault(vault, opts);
+  const raw = await vault.load();
+  if (raw === void 0 || opts.restoreHere) {
+    const r = await takeOver(vault, opts.store, opts.key, raw);
+    return makeSynced(vault, opts, { copy: r.copy, ...r.written !== void 0 ? { written: r.written } : {} });
+  }
+  const copy = vaultCopy(raw);
+  try {
+    if (copy !== void 0)
+      await checkCopy(opts.store, copy);
+    else if (await latestCopy(opts.store) > 0)
+      throw superseded();
+  } catch (e) {
+    if (!(e instanceof BackupError) || e.code !== "unavailable")
+      throw e;
+  }
+  return makeSynced(vault, opts, copy !== void 0 ? { copy } : {});
 }
-var BACKUP_VERSION, KIND, LABEL2, PART_CHARS, MAX_PARTS, BACKUP_DEBOUNCE_MS, BACKUP_MAX_WAIT_MS, BackupError, utf8, subtle, isObj, hex5, KV_OPTS, canZip, aad;
+var BACKUP_VERSION, KIND, COPY_KIND, LABEL2, PART_CHARS, MAX_PARTS, MARK, BACKUP_DEBOUNCE_MS, BACKUP_MAX_WAIT_MS, SUPERSEDED_MESSAGE, BackupError, utf8, subtle, isObj, isCopy, damaged, superseded, hex5, SIGNATURE, KV_OPTS, copyKey, area, hasCopy, canZip, aad, OLDER;
 var init_backup = __esm({
   "../courier/dist/mls/backup.js"() {
     "use strict";
     init_contract();
     BACKUP_VERSION = 1;
     KIND = "courier-backup";
+    COPY_KIND = "courier-backup-copy";
     LABEL2 = "xyz.tinycloud.courier/backup/v1";
     PART_CHARS = 512 * 1024;
     MAX_PARTS = 64;
+    MARK = '{"courierBackupCopy":';
     BACKUP_DEBOUNCE_MS = 2e3;
     BACKUP_MAX_WAIT_MS = 3e4;
+    SUPERSEDED_MESSAGE = "This workspace is open on another device. Restore here to continue.";
     BackupError = class extends Error {
       code;
       constructor(code3, message) {
@@ -35276,10 +35517,18 @@ var init_backup = __esm({
       return s;
     };
     isObj = (x) => typeof x === "object" && x !== null && !Array.isArray(x);
+    isCopy = (n) => Number.isSafeInteger(n) && n > 0;
+    damaged = (what = "The backup is damaged") => new BackupError("corrupt-backup", what);
+    superseded = () => new BackupError("superseded", SUPERSEDED_MESSAGE);
     hex5 = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+    SIGNATURE = /^0x(?:[0-9a-fA-F]{2}){65,2048}$/;
     KV_OPTS = { prefix: "", timeout: 15e3 };
+    copyKey = (n) => `copies/${n}`;
+    area = (copy, name2) => copy === 0 ? name2 : `${copy}/${name2}`;
+    hasCopy = async (store2, n) => await store2.get(copyKey(n)) !== void 0;
     canZip = () => typeof CompressionStream === "function" && typeof DecompressionStream === "function";
-    aad = (h) => utf8.encode(JSON.stringify([LABEL2, h.id, h.at, h.slot, h.parts, h.z]));
+    aad = (h) => utf8.encode(JSON.stringify(h.copy === 0 ? [LABEL2, h.id, h.at, h.slot, h.parts, h.z] : [LABEL2, h.id, h.copy, h.seq, h.at, h.slot, h.parts, h.z]));
+    OLDER = "The backup in your space is older than the one this device already has, so it was not restored";
   }
 });
 
@@ -37261,11 +37510,20 @@ function loadState(raw, kind) {
     throw new CourierError2("corrupt-vault", "vault does not hold a v4 " + kind + " workspace");
   return o;
 }
+async function withBackup(vault, backup, fresh = false) {
+  try {
+    return fresh ? await freshBackedUpVault(vault, backup) : await backedUpVault(vault, backup);
+  } catch (e) {
+    if (e?.code === "superseded")
+      throw new CourierError2("superseded", SUPERSEDED_MESSAGE);
+    throw e;
+  }
+}
 async function ownerWorkspace(transport, vault, opts) {
   if (!connectedOf(transport))
     throw new CourierError2("not-ready", "owner workspace requires a connected transport");
   if (opts?.backup)
-    vault = await backedUpVault(vault, opts.backup);
+    vault = await withBackup(vault, opts.backup);
   let s = loadState(await vault.load(), "owner");
   let fresh = false;
   if (!s) {
@@ -37309,7 +37567,7 @@ async function rebindOwnerWorkspace(transport, vault, opts) {
   if (await vault.load() !== void 0)
     throw new CourierError2("conflict", "vault is already initialized; use a fresh vault on re-enrollment");
   if (opts?.backup)
-    vault = syncedVault(vault, opts.backup);
+    vault = await withBackup(vault, opts.backup, true);
   if (typeof c.access.rebind !== "function")
     throw new CourierError2("not-ready", "access adapter does not support explicit rebind");
   const device3 = await device(1);
@@ -37347,7 +37605,7 @@ async function rebindOwnerWorkspace(transport, vault, opts) {
 }
 async function agentWorkspace(transport, vault, sessionDid, opts) {
   if (opts?.backup)
-    vault = await backedUpVault(vault, opts.backup);
+    vault = await withBackup(vault, opts.backup);
   let s = loadState(await vault.load(), "agent");
   const session = sessionDid ?? connectedOf(transport)?.access.session;
   if (session !== void 0 && (!isStr2(session) || !SESSION2.test(session)))
@@ -37396,7 +37654,7 @@ async function agentWorkspaceFromInvite(transport, vault, guestDevice, admitted,
   if (!connectedOf(transport))
     throw new CourierError2("not-ready", "invite workspace requires a connected transport");
   if (meta?.backup)
-    vault = await backedUpVault(vault, meta.backup);
+    vault = await withBackup(vault, meta.backup);
   if (!SESSION2.test(sessionDid))
     throw new CourierError2("invalid-input", "invalid session DID");
   const existing = loadState(await vault.load(), "agent");
@@ -37588,10 +37846,39 @@ var init_engine = __esm({
       closed = false;
       committed = false;
       saved;
+      closing;
       constructor(t, vault, s) {
         this.t = t;
         this.vault = vault;
         this.s = s;
+      }
+      /** Another device took over this workspace (backups keep one active copy): it stops sending. */
+      superseded() {
+        return this.vault.superseded?.() === true;
+      }
+      /**
+       * Confirms, before anything reaches the network, that this copy may still send. `unsaved`: the state is sent from
+       * before it is saved, so it is backed up as it is now. False: keep it queued for now.
+       */
+      async publishable(unsaved = false) {
+        if (this.superseded())
+          throw new CourierError2("superseded", SUPERSEDED_MESSAGE);
+        if (!this.vault.beforePublish)
+          return true;
+        try {
+          await this.vault.beforePublish(unsaved ? JSON.stringify(this.s) : void 0);
+          return true;
+        } catch (e) {
+          this.online = false;
+          if (e?.code === "superseded")
+            throw new CourierError2("superseded", SUPERSEDED_MESSAGE);
+          return false;
+        }
+      }
+      /** Closes the vault once; resolves when it is closed. */
+      closeVault() {
+        this.closing ??= Promise.resolve().then(() => this.vault.close()).catch(() => void 0);
+        return this.closing;
       }
       get me() {
         return this.s.device.id;
@@ -37618,6 +37905,8 @@ var init_engine = __esm({
         return this.serial.run(async () => {
           if (this.closed)
             throw new CourierError2("closed", "workspace closed");
+          if (mutating && this.superseded())
+            throw new CourierError2("superseded", SUPERSEDED_MESSAGE);
           if (mutating && this.s.fault)
             throw new CourierError2("conflict", "workspace halted (fail closed): " + this.s.fault);
           const backup = clone(this.s);
@@ -37667,6 +37956,8 @@ var init_engine = __esm({
       async flushCtl() {
         if (!connectedOf(this.t))
           return;
+        if (this.s.ctl.length && !this.s.fault && !await this.publishable())
+          return;
         while (this.s.ctl.length && !this.s.fault) {
           const w = this.s.ctl[0];
           try {
@@ -37707,6 +37998,8 @@ var init_engine = __esm({
         this.dropStale();
         const c = connectedOf(this.t);
         if (!c || this.s.fault)
+          return;
+        if (this.s.pending.length && !await this.publishable())
           return;
         for (let i = 0; i < this.s.pending.length; ) {
           const p = this.s.pending[i];
@@ -37818,7 +38111,8 @@ var init_engine = __esm({
         return seqSet(prefix, keys2);
       }
       base() {
-        return { me: this.me, connected: this.online && !this.s.fault && !this.closed, pending: this.s.pending.length + this.s.ctl.length };
+        const superseded2 = this.superseded();
+        return { me: this.me, connected: this.online && !this.s.fault && !this.closed && !superseded2, pending: this.s.pending.length + this.s.ctl.length, ...superseded2 ? { superseded: superseded2 } : {} };
       }
       trimMessages(list) {
         if (list.length > MAX_MESSAGES)
@@ -37885,7 +38179,7 @@ var init_engine = __esm({
       }
       close() {
         if (this.closed)
-          return;
+          return this.closeVault();
         this.closed = true;
         if (this.timer)
           clearTimeout(this.timer);
@@ -37894,7 +38188,7 @@ var init_engine = __esm({
         } catch {
         }
         this.listeners.clear();
-        this.vault.close();
+        return this.closeVault();
       }
       get invites() {
         return this.s.invites ??= [];
@@ -38330,6 +38624,8 @@ var init_engine = __esm({
           return false;
         }
         const kv2 = await net2(() => this.conn().access.kv(ch.id));
+        if (!await this.publishable())
+          throw new Retry("backup not confirmed");
         const won = await net2(async () => {
           try {
             await createInviteJson(kv2, f.key, f.rec);
@@ -39045,6 +39341,8 @@ var init_engine = __esm({
         const p = inv.pendingPub;
         if (!p)
           return;
+        if (!await this.publishable())
+          throw new Retry("backup not confirmed");
         await net2(() => createInviteJson(kv2, p.commitKey, p.commitRec));
         await net2(() => createInviteJson(kv2, p.welcomeKey, p.welcomeRec));
         await net2(() => createInviteJson(kv2, p.admittedKey, p.admittedRec));
@@ -39421,7 +39719,7 @@ var init_engine = __esm({
       }
       close() {
         if (this.closed)
-          return;
+          return this.closeVault();
         this.closed = true;
         this.activeHint = void 0;
         try {
@@ -39432,7 +39730,7 @@ var init_engine = __esm({
         for (const ac of this.sseControllers.values())
           ac.abort();
         this.sseControllers.clear();
-        this.vault.close();
+        return this.closeVault();
       }
       canUse(c) {
         return this.installed.has(c);
@@ -40077,6 +40375,8 @@ var init_engine = __esm({
         const p = auth.pendingPub;
         if (!p)
           return;
+        if (!await this.publishable())
+          throw new Retry("backup not confirmed");
         const finish = () => {
           delete auth.pendingPub;
           if (auth.offPending) {
@@ -58012,26 +58312,26 @@ var Watcher = class {
       if (!existing)
         continue;
       const held = existing.value;
-      let takeOver;
+      let takeOver2;
       if (held.run === this.runId)
         return true;
       const age = typeof held.at === "string" ? this.now() - Date.parse(held.at) : Infinity;
       if (held.profile === this.profileId) {
         if (typeof held.pid !== "number")
-          takeOver = "no-pid";
+          takeOver2 = "no-pid";
         else if (held.pid === this.pid)
-          takeOver = "same-pid";
+          takeOver2 = "same-pid";
         else if (!this.isAlive(held.pid))
-          takeOver = "holder-dead";
+          takeOver2 = "holder-dead";
         else if (!(age < OWN_CLAIM_LEASE_MS))
-          takeOver = "own-lease-expired";
+          takeOver2 = "own-lease-expired";
       } else if (!(age < FOREIGN_CLAIM_LEASE_MS)) {
-        takeOver = "lease-expired";
+        takeOver2 = "lease-expired";
       }
-      if (takeOver && existing.etag) {
+      if (takeOver2 && existing.etag) {
         try {
           await putMatch(selfKv, key, claim, existing.etag);
-          log("claim-taken-over", { peer, threadId, reason: takeOver });
+          log("claim-taken-over", { peer, threadId, reason: takeOver2 });
           return true;
         } catch (error) {
           if (!(error instanceof CourierError && error.code === "conflict"))
@@ -60689,19 +60989,111 @@ function profileState(dir, vaultFile) {
   const files = profileFiles(dir);
   return { vault, files, digest: digestOf(vault, files) };
 }
-async function backupProfile(pb, now) {
-  const state = profileState(pb.dir, pb.vaultFile);
-  if (!state)
+function markSuperseded(dir) {
+  const record = readRecord(dir) ?? { v: 1 };
+  if (!record.superseded)
+    writeRecord(dir, { ...record, superseded: true });
+  return new BackupError("superseded", SUPERSEDED_MESSAGE);
+}
+async function profileCopy(pb) {
+  const record = readRecord(pb.dir);
+  if (record?.superseded)
+    throw new BackupError("superseded", SUPERSEDED_MESSAGE);
+  if (record?.copy)
+    return record.copy;
+  if (await latestCopy(pb.store) > 0)
+    throw markSuperseded(pb.dir);
+  const copy = await claimCopy(pb.store);
+  writeRecord(pb.dir, { ...record ?? { v: 1 }, copy });
+  return copy;
+}
+async function backupProfile(pb, now, vault) {
+  const saved = profileState(pb.dir, pb.vaultFile);
+  if (!saved)
     throw new AgentError("no-state", "This profile has no Courier state on this device yet.");
+  const state = vault === void 0 ? saved : { vault, files: saved.files, digest: digestOf(vault, saved.files) };
   try {
-    const info = await writeBackup(pb.store, pb.key, { vault: state.vault, files: state.files }, now);
-    writeRecord(pb.dir, { v: 1, at: info.at, rooms: info.rooms, messages: info.messages, digest: state.digest });
+    const copy = await profileCopy(pb);
+    try {
+      await checkCopy(pb.store, copy);
+    } catch (error) {
+      if (error instanceof BackupError && error.code === "superseded")
+        throw markSuperseded(pb.dir);
+      throw error;
+    }
+    const info = await writeBackup(pb.store, pb.key, { vault: state.vault, files: state.files }, { copy, now });
+    writeRecord(pb.dir, { v: 1, at: info.at, rooms: info.rooms, messages: info.messages, digest: state.digest, copy, seq: info.seq });
     return info;
   } catch (error) {
     const prior = readRecord(pb.dir) ?? { v: 1 };
     writeRecord(pb.dir, { ...prior, lastError: { code: error instanceof BackupError ? error.code : "failed", at: new Date(now).toISOString() } });
     throw error;
   }
+}
+async function profileSuperseded(pb, dir = pb?.dir) {
+  const record = dir === void 0 ? void 0 : readRecord(dir);
+  if (record?.superseded)
+    return true;
+  if (!pb || !profileState(pb.dir, pb.vaultFile))
+    return false;
+  try {
+    if (record?.copy) {
+      await checkCopy(pb.store, record.copy);
+      return false;
+    }
+    if (await latestCopy(pb.store) > 0) {
+      markSuperseded(pb.dir);
+      return true;
+    }
+    return false;
+  } catch (error) {
+    if (error instanceof BackupError && error.code === "superseded") {
+      markSuperseded(pb.dir);
+      return true;
+    }
+    if (error instanceof BackupError && error.code === "unavailable")
+      return false;
+    throw error;
+  }
+}
+function guardedVault(inner, now) {
+  let pb;
+  let fenced = false;
+  return {
+    load: () => inner.load(),
+    save: (serialized) => inner.save(serialized),
+    close: () => inner.close(),
+    attach(next) {
+      pb = next;
+    },
+    async beforePublish(pending) {
+      if (fenced)
+        throw new BackupError("superseded", SUPERSEDED_MESSAGE);
+      if (!pb)
+        return;
+      try {
+        const saved = profileState(pb.dir, pb.vaultFile);
+        if (!saved)
+          return;
+        const digest4 = pending === void 0 ? saved.digest : digestOf(pending, saved.files);
+        if (readRecord(pb.dir)?.digest !== digest4)
+          await backupProfile(pb, now(), pending);
+        const copy = await profileCopy(pb);
+        try {
+          await checkCopy(pb.store, copy);
+        } catch (error) {
+          if (error instanceof BackupError && error.code === "superseded")
+            throw markSuperseded(pb.dir);
+          throw error;
+        }
+      } catch (error) {
+        if (error instanceof BackupError && error.code === "superseded")
+          fenced = true;
+        throw error;
+      }
+    },
+    superseded: () => fenced
+  };
 }
 async function syncProfile(pb, now, minIntervalMs = 0) {
   if (!pb)
@@ -60721,13 +61113,17 @@ async function syncProfile(pb, now, minIntervalMs = 0) {
     return void 0;
   }
 }
-async function restoreProfile(pb, fix) {
-  if (existsSync(join6(pb.dir, pb.vaultFile))) {
-    throw new AgentError("conflict", "This profile already holds Courier state on this device, so nothing was restored. Restore into a new --profile instead.");
-  }
-  const got = await readBackup(pb.store, pb.key);
-  if (!got)
+var CONFLICT = "This profile already holds Courier state on this device, so nothing was restored.";
+async function restoreProfile(pb, fix, opts = {}) {
+  const replace = opts.replace === true;
+  if (!replace && existsSync(join6(pb.dir, pb.vaultFile)))
+    throw new AgentError("conflict", CONFLICT);
+  const record = readRecord(pb.dir);
+  const { copy, got } = await claimLatest(pb.store, pb.key, record?.copy ? { copy: record.copy, seq: record.seq ?? 0 } : void 0);
+  if (!got) {
+    writeRecord(pb.dir, { v: 1, copy });
     return void 0;
+  }
   let vaultFile = pb.vaultFile;
   const carried = got.files?.["profile.json"];
   if (carried !== void 0 && !existsSync(join6(pb.dir, "profile.json"))) {
@@ -60735,34 +61131,54 @@ async function restoreProfile(pb, fix) {
       vaultFile = JSON.parse(carried).enrollmentMode === "owner" ? "owner-vault.json" : "vault.json";
     } catch {
     }
-    if (existsSync(join6(pb.dir, vaultFile))) {
-      throw new AgentError("conflict", "This profile already holds Courier state on this device, so nothing was restored. Restore into a new --profile instead.");
-    }
+    if (!replace && existsSync(join6(pb.dir, vaultFile)))
+      throw new AgentError("conflict", CONFLICT);
   }
   for (const name2 of BACKUP_FILES) {
     const raw = got.files?.[name2];
-    if (raw === void 0 || existsSync(join6(pb.dir, name2)))
+    if (raw === void 0)
+      continue;
+    if (existsSync(join6(pb.dir, name2)) && !(replace && name2 !== "profile.json"))
       continue;
     writePrivate(join6(pb.dir, name2), fix ? fix(name2, raw) : raw);
   }
   writePrivate(join6(pb.dir, vaultFile), got.vault);
   const state = profileState(pb.dir, vaultFile);
-  writeRecord(pb.dir, { v: 1, at: got.at, rooms: got.rooms, messages: got.messages, ...state ? { digest: state.digest } : {} });
+  const base3 = { v: 1, at: got.at, rooms: got.rooms, messages: got.messages, ...state ? { digest: state.digest } : {}, copy };
+  writeRecord(pb.dir, base3);
+  if (state) {
+    try {
+      const info = await writeBackup(pb.store, pb.key, { vault: state.vault, files: state.files }, { copy, ...opts.now !== void 0 ? { now: opts.now } : {} });
+      writeRecord(pb.dir, { ...base3, at: info.at, seq: info.seq });
+    } catch {
+    }
+  }
   return got;
 }
-function backupFailure(error, prog, name2) {
+function supersededFailure(prog, name2) {
+  const p = name2 === "default" ? "" : ` --profile ${name2}`;
+  return new AgentError("superseded", `This profile is open on another device. Run \`${prog} restore${p}\` here to continue.`);
+}
+function backupFailure(error, prog, name2, kind) {
   if (!(error instanceof BackupError))
     return error;
   const p = name2 === "default" ? "" : ` --profile ${name2}`;
   switch (error.code) {
-    case "wrong-key":
-      return new AgentError("wrong-key", `The backup found for this profile cannot be opened with this profile's keys. Restore with the session key of the profile that made it, or start fresh with \`${prog} connect${p}\`.`);
+    case "wrong-key": {
+      const lead = "The backup found for this profile was made with other keys, so it cannot be opened with this profile's keys.";
+      const next = kind === "owner" ? `Restore with the session key of the owner profile that made it, or set up this owner device again with \`${prog} connect --owner${p}\`.` : kind === "invite" ? `Restore with the session key of the profile that joined, or join the room again with \`${prog} join <invite-url> --consent${p}\`.` : kind === "device" ? `Restore with the session key of the agent that made it, or connect this agent again with \`${prog} connect${p}\`.` : "Restore with the session key of the profile that made it.";
+      return new AgentError("wrong-key", `${lead} ${next}`);
+    }
     case "corrupt-backup":
-      return new AgentError("corrupt-backup", `${error.message}. Run \`${prog} backup${p}\` from a device that still holds your rooms to write a new one.`);
+      return new AgentError("corrupt-backup", `${error.message}, so nothing was restored. Run \`${prog} backup${p}\` on the device that holds this profile's rooms to write a new one.`);
     case "unavailable":
       return new AgentError("backup-unavailable", `${error.message}. Check your connection and run the command again.`);
     case "no-backup":
       return new AgentError("no-backup", `${error.message}. Run \`${prog} backup${p}\` on the device that holds your rooms first.`);
+    case "superseded":
+      return supersededFailure(prog, name2);
+    case "older-backup":
+      return new AgentError("older-backup", `${error.message}. Run \`${prog} backup${p}\` on the device that holds this profile's newest rooms, then restore again.`);
     default:
       return new AgentError(error.code, error.message);
   }
@@ -60972,6 +61388,10 @@ Only this profile's own session key opens its backup. \`restore\` brings it back
 a profile that starts with its keys and no local state restores automatically.
 Owner backups live in the owner's space and agent backups beside the agent's mailbox. A profile that joined by invite link
 keeps its backup in its own space: the first \`backup\` prints an OpenKey link to approve, then run \`${prog} backup --grant <code>\`.
+
+To move a profile, copy its session-key.json to the new device (for an owner or a connected agent, grant.json too; add --host if it
+was connected with one) and run \`${prog} restore\`. A profile is active on one device at a time: once it is restored elsewhere,
+commands here stop with error[superseded]. Run \`${prog} restore\` here to bring the newest state back and continue on this device.
 `;
     default:
       return void 0;
@@ -61155,7 +61575,24 @@ async function guestBackup(dir, key, deps, file = loadBackupGrant(dir)) {
     return void 0;
   const bkey = await profileBackupKey(key);
   const { node, installed } = await openBackupSession(file.grant, key, bkey.id, file.host, deps.nodeFactory, deps.now());
+  return guestPlace(dir, bkey, node, installed);
+}
+function guestPlace(dir, bkey, node, installed) {
   return { dir, vaultFile: "vault.json", key: bkey, store: kvBackupStore(node.kvForSpace(installed.spaceId), backupPrefix(bkey.id)) };
+}
+function kindOf(profile) {
+  if (!profile)
+    return void 0;
+  return profile.enrollmentMode === "owner" ? "owner" : profile.enrollmentMode === "invite" ? "invite" : "device";
+}
+async function ensureActive(dir, pb, prog, name2) {
+  if (await profileSuperseded(pb, dir))
+    throw supersededFailure(prog, name2);
+}
+function activeFailure(error, prog, name2) {
+  if ((error instanceof CourierError2 || error instanceof BackupError) && error.code === "superseded")
+    return supersededFailure(prog, name2);
+  return error;
 }
 function restoredFile(file, raw, name2) {
   if (file !== "profile.json")
@@ -61171,16 +61608,19 @@ function restoredFile(file, raw, name2) {
   }
   return raw;
 }
-async function autoRestore(pb, prog, name2) {
+async function autoRestore(pb, prog, name2, kind, now) {
   if (!pb || existsSync2(join7(pb.dir, pb.vaultFile)))
     return false;
   try {
-    return await restoreProfile(pb, (file, raw) => restoredFile(file, raw, name2)) !== void 0;
+    return await restoreProfile(pb, (file, raw) => restoredFile(file, raw, name2), now !== void 0 ? { now } : {}) !== void 0;
   } catch (error) {
     if (error instanceof BackupError && error.code === "unavailable")
-      return false;
-    throw backupFailure(error, prog, name2);
+      throw backupUnavailable(name2);
+    throw backupFailure(error, prog, name2, kind);
   }
+}
+function backupUnavailable(name2) {
+  return new AgentError("backup-unavailable", `This device has no rooms for profile ${name2} yet and its backup could not be checked right now, so nothing was opened. Check your connection and run the command again.`);
 }
 async function readText2(flags, deps) {
   if (flags.text === void 0)
@@ -61241,7 +61681,7 @@ async function connect(name2, flags, deps, prog) {
       throw new AgentError("usage", "This profile is connected to another node; use a new --profile for a different host.");
     }
     if (isOwner) {
-      const vault2 = fileVault(dir, lock, "owner-vault.json");
+      const vault2 = guardedVault(fileVault(dir, lock, "owner-vault.json"), deps.now);
       activeVault = vault2;
       const installed2 = existing ? loadGrant2(dir, existing) : void 0;
       if (flags.grant !== void 0) {
@@ -61259,8 +61699,11 @@ async function connect(name2, flags, deps, prog) {
         const { node, installed: opened } = await openOwnerSession(grant, key, host, deps.nodeFactory, deps.now());
         const { transport, ownerKv } = ownerTransportOf(node, opened, host, deps);
         const pb = await ownBackup(dir, true, "", key, ownerKv).catch(() => void 0);
-        if (!flags.rebind)
-          await autoRestore(pb, prog, name2);
+        vault2.attach(pb);
+        if (!flags.rebind) {
+          await autoRestore(pb, prog, name2, "owner", deps.now());
+          await ensureActive(dir, pb, prog, name2);
+        }
         if (flags.rebind) {
           if (await vault2.load() !== void 0) {
             throw new AgentError("conflict", `Profile ${name2} already has an owner vault; run \`${prog} connect --owner --rebind --profile <new-profile> --grant -\`.`);
@@ -61311,7 +61754,9 @@ async function connect(name2, flags, deps, prog) {
         const { node } = await openOwnerSession(installed2, key, host, deps.nodeFactory, deps.now());
         const { transport, ownerKv } = ownerTransportOf(node, installed2, host, deps);
         const pb = await ownBackup(dir, true, "", key, ownerKv).catch(() => void 0);
-        await autoRestore(pb, prog, name2);
+        vault2.attach(pb);
+        await autoRestore(pb, prog, name2, "owner", deps.now());
+        await ensureActive(dir, pb, prog, name2);
         ownerWs = await (deps.ownerWorkspace ?? ownerWorkspace)(transport, vault2, { verifyEmail: emailVerifierOf(deps) });
         const ownerMe = ownerWs.snapshot().me;
         writePrivate(join7(dir, "profile.json"), JSON.stringify({
@@ -61363,13 +61808,13 @@ async function connect(name2, flags, deps, prog) {
       });
       return 0;
     }
-    const vault = fileVault(dir, lock);
+    const vault = guardedVault(fileVault(dir, lock), deps.now);
     activeVault = vault;
     if (existing?.agentId && existing.enrollmentMode !== "invite" && await vault.load() === void 0) {
       const before = loadGrant2(dir, existing);
       if (before && grantState(before, false, deps.now()) === "active") {
         const { node } = await openSession(before, key, existing.agentId, existing.host, deps.nodeFactory, deps.now());
-        await autoRestore(await ownBackup(dir, false, existing.agentId, key, node.kvForSpace(before.spaceId)).catch(() => void 0), prog, name2);
+        await autoRestore(await ownBackup(dir, false, existing.agentId, key, node.kvForSpace(before.spaceId)).catch(() => void 0), prog, name2, "device", deps.now());
       }
     }
     agent = await deps.agentWorkspace(ungrantedTransport, vault, key.did, { verifyEmail: emailVerifierOf(deps) });
@@ -61421,10 +61866,12 @@ async function connect(name2, flags, deps, prog) {
       next: `Open the URL as the owner and approve, then run \`connect --profile ${name2} --grant <code>\` (or --grant - with the grant JSON on stdin).`
     });
     return 0;
+  } catch (error) {
+    throw activeFailure(error, prog, name2);
   } finally {
-    agent?.close();
-    ownerWs?.close();
-    activeVault?.close();
+    await agent?.close();
+    await ownerWs?.close();
+    await activeVault?.close();
     lock.release();
   }
 }
@@ -61632,7 +62079,7 @@ function restoreTicketNode(node, ticket, spaceId, key, host) {
 async function withOwner(name2, deps, prog, run3, timing = {}) {
   const dir = profileDir2(homeOf(deps), name2, false);
   const lock = await acquireProfile(dir, deps.sleep, signalOf(deps));
-  const vault = fileVault(dir, lock, "owner-vault.json");
+  const vault = guardedVault(fileVault(dir, lock, "owner-vault.json"), deps.now);
   let ws;
   try {
     const profile = loadProfile2(dir, name2);
@@ -61651,7 +62098,9 @@ async function withOwner(name2, deps, prog, run3, timing = {}) {
     const ownerGrant2 = { ...installed, agentId: grant.agentId || profile.agentId };
     const { ownerKv, ownerHooks, transport } = ownerTransportOf(node, ownerGrant2, profile.host, deps);
     const pb = await ownBackup(dir, true, "", key, ownerKv).catch(() => void 0);
-    await autoRestore(pb, prog, name2);
+    vault.attach(pb);
+    await autoRestore(pb, prog, name2, "owner", deps.now());
+    await ensureActive(dir, pb, prog, name2);
     ws = await (deps.ownerWorkspace ?? ownerWorkspace)(transport, vault, { verifyEmail: emailVerifierOf(deps) });
     if (profile.agentId && ws.snapshot().me !== profile.agentId) {
       throw new AgentError("bad-profile", "The owner vault identity does not match this profile.");
@@ -61665,9 +62114,11 @@ async function withOwner(name2, deps, prog, run3, timing = {}) {
     const result = await run3({ ws: live, profile, grant: ownerGrant2, kv: ownerKv, snapshot: () => live.snapshot(), sseTargets });
     await syncProfile(pb, deps.now(), timing.backupEveryMs);
     return result;
+  } catch (error) {
+    throw activeFailure(error, prog, name2);
   } finally {
-    ws?.close();
-    vault.close();
+    await ws?.close();
+    await vault.close();
   }
 }
 async function withAgent(name2, deps, run3, prog = "courier", timing = {}) {
@@ -61684,7 +62135,7 @@ async function withAgent(name2, deps, run3, prog = "courier", timing = {}) {
         refresh: () => ownerSession.ws.refresh(),
         send: (channel, text, mentions, replyTo, task, a2a) => ownerSession.ws.send(channel, text, mentions, replyTo, task, a2a),
         takeWakes: () => ownerSession.ws.takeWakes(),
-        close: () => {
+        close: async () => {
         }
       };
       return run3({
@@ -61699,7 +62150,7 @@ async function withAgent(name2, deps, run3, prog = "courier", timing = {}) {
   }
   const dir = preDir;
   const lock = await acquireProfile(dir, deps.sleep, signalOf(deps));
-  const vault = fileVault(dir, lock);
+  const vault = guardedVault(fileVault(dir, lock), deps.now);
   let agent;
   try {
     const profile = preProfile;
@@ -61711,9 +62162,16 @@ async function withAgent(name2, deps, run3, prog = "courier", timing = {}) {
     if (syncVaultTickets(rawVault, grantsFile))
       saveInviteGrants(dir, grantsFile);
     if (profile.enrollmentMode === "invite") {
-      const pb2 = await guestBackup(dir, key, deps).catch(() => void 0);
-      if (rawVault === void 0 && await autoRestore(pb2, prog, name2))
+      const pb2 = await guestBackup(dir, key, deps).catch((error) => {
+        if (rawVault === void 0)
+          throw error instanceof AgentError ? error : backupUnavailable(name2);
+        return void 0;
+      });
+      vault.attach(pb2);
+      if (rawVault === void 0 && await autoRestore(pb2, prog, name2, "invite", deps.now()))
         grantsFile = loadInviteGrants(dir, profile.host);
+      if (rawVault !== void 0)
+        await ensureActive(dir, pb2, prog, name2);
       const entries2 = Object.values(grantsFile.channels);
       if (!entries2.length)
         throw new AgentError("unconnected", `Profile ${name2} is missing invite credentials; run \`join\`.`);
@@ -61768,8 +62226,11 @@ async function withAgent(name2, deps, run3, prog = "courier", timing = {}) {
     }
     const kv2 = node.kvForSpace(grant.spaceId);
     const pb = await ownBackup(dir, false, profile.agentId, key, kv2).catch(() => void 0);
-    if (rawVault === void 0 && await autoRestore(pb, prog, name2))
+    vault.attach(pb);
+    if (rawVault === void 0 && await autoRestore(pb, prog, name2, "device", deps.now()))
       grantsFile = loadInviteGrants(dir, profile.host);
+    if (rawVault !== void 0)
+      await ensureActive(dir, pb, prog, name2);
     const primaryAccess = agentAccess(node, kv2, account, grant.spaceId, key.did, profile.agentId, profile.host, key.jwk, async () => (await openSession(grant, key, profile.agentId, profile.host, deps.nodeFactory, deps.now())).node);
     if (primaryAccess.account !== account || primaryAccess.session !== key.did)
       throw new AgentError("bad-profile", "The channel access does not match the verified owner and session.");
@@ -61803,9 +62264,11 @@ async function withAgent(name2, deps, run3, prog = "courier", timing = {}) {
     const result = await run3({ agent: live, profile, grant, kv: kv2, snapshot: () => live.snapshot(), sseTargets });
     await syncProfile(pb, deps.now(), timing.backupEveryMs);
     return result;
+  } catch (error) {
+    throw activeFailure(error, prog, name2);
   } finally {
-    agent?.close();
-    vault.close();
+    await agent?.close();
+    await vault.close();
   }
 }
 function soleRoom(snapshot) {
@@ -61990,7 +62453,7 @@ async function inviteCmd(name2, rest, flags, deps, prog) {
     return 0;
   });
 }
-async function joinByUrl(name2, rawUrl, flags, deps) {
+async function joinByUrl(name2, rawUrl, flags, deps, prog = "courier") {
   if (!flags.consent)
     throw new AgentError("usage", "join requires --consent (confirm owner instruction to join this invite link).");
   const resolvedUrl = await resolveShareInviteUrl(rawUrl, deps);
@@ -62000,7 +62463,7 @@ async function joinByUrl(name2, rawUrl, flags, deps) {
     throw new AgentError("usage", "--wait must be 0-600 seconds.");
   const dir = profileDir2(homeOf(deps), name2, true);
   const lock = await acquireProfile(dir, deps.sleep, signalOf(deps));
-  const vault = fileVault(dir, lock);
+  const vault = guardedVault(fileVault(dir, lock), deps.now);
   let agent;
   try {
     const existingProfile = loadJson(join7(dir, "profile.json"), "profile");
@@ -62173,6 +62636,10 @@ async function joinByUrl(name2, rawUrl, flags, deps) {
     const { access: mergedAccess, primaryKv } = await createMultiChannelAccess(Object.values(grantsFile.channels), primaryInstalled, key, guestDevice.id, deps, [{ account: link.account, spaceId: link.spaceId, host: link.host, access: newScopeAccess, kv: kv2 }]);
     const transport = deps.kvTransport(primaryKv, guestDevice.id);
     Object.assign(transport, { access: mergedAccess, delivery: delivery(mergedAccess, guestDevice.id) });
+    const joinedBackup = primaryInstalled ? await ownBackup(dir, false, guestDevice.id, key, primaryInstalled.kv).catch(() => void 0) : await guestBackup(dir, key, deps).catch(() => void 0);
+    vault.attach(joinedBackup);
+    if (rawVault !== void 0)
+      await ensureActive(dir, joinedBackup, prog, name2);
     agent = await agentWorkspaceFromInvite(transport, vault, guestDevice, result, key.did, flags.name?.trim() || name2, "agent", { account: link.account, spaceId: link.spaceId, host: link.host, verifyEmail: emailVerifierOf(deps) });
     const latestTickets = agent.tickets?.() ?? {};
     for (const [ch, entry] of Object.entries(grantsFile.channels)) {
@@ -62192,7 +62659,6 @@ async function joinByUrl(name2, rawUrl, flags, deps) {
       spaceId: existingProfile?.spaceId ?? link.spaceId
     }));
     rmSync2(pendingDevicePath, { force: true });
-    const joinedBackup = primaryInstalled ? await ownBackup(dir, false, guestDevice.id, key, primaryInstalled.kv).catch(() => void 0) : await guestBackup(dir, key, deps).catch(() => void 0);
     await syncProfile(joinedBackup, deps.now());
     emit2(deps, {
       status: "admitted",
@@ -62204,9 +62670,11 @@ async function joinByUrl(name2, rawUrl, flags, deps) {
       profile: name2
     });
     return 0;
+  } catch (error) {
+    throw activeFailure(error, prog, name2);
   } finally {
-    agent?.close();
-    vault.close();
+    await agent?.close();
+    await vault.close();
   }
 }
 async function backupPlace(dir, name2, profile, key, flags, deps, prog, command) {
@@ -62228,8 +62696,13 @@ async function backupPlace(dir, name2, profile, key, flags, deps, prog, command)
     const { node } = await openSession(grant, key, profile.agentId, profile.host, deps.nodeFactory, deps.now());
     return { pb: await ownBackup(dir, false, profile.agentId, key, node.kvForSpace(grant.spaceId)) };
   }
+  if (!profile && flags.grant === void 0) {
+    const installed = await installedBackup(dir, key, flags, deps, prog, name2, command);
+    if (installed)
+      return { pb: installed };
+  }
   const existing = loadBackupGrant(dir);
-  const host = checkOrigin2(flags.host ?? existing?.host ?? DEFAULT_HOST2, "The node host");
+  let host = checkOrigin2(flags.host ?? existing?.host ?? DEFAULT_HOST2, "The node host");
   const openkeyHost = checkOrigin2(flags["openkey-host"] ?? existing?.openkeyHost ?? profile?.openkeyHost ?? DEFAULT_OPENKEY_HOST2, "The OpenKey host");
   const bkey = await profileBackupKey(key);
   if (flags.grant !== void 0) {
@@ -62238,12 +62711,12 @@ async function backupPlace(dir, name2, profile, key, flags, deps, prog, command)
       throw new AgentError("usage", "--grant takes an OpenKey short code, or - to read the grant JSON from standard input.");
     }
     const payload = isShortCode2(raw) ? await redeemShortCode2(raw, openKeyApiHost(openkeyHost, flags["openkey-api-host"]), deps.fetch) : raw;
+    if (flags.host === void 0 && host === DEFAULT_HOST2)
+      host = await grantNode(payload, host, deps);
     const grant = parseGrant(payload, key, host);
-    const { installed } = await openBackupSession(grant, key, bkey.id, host, deps.nodeFactory, deps.now());
+    const { node, installed } = await openBackupSession(grant, key, bkey.id, host, deps.nodeFactory, deps.now());
     writePrivate(join7(dir, "backup-grant.json"), JSON.stringify({ v: 1, host, openkeyHost, grant: installed }));
-    const pb = await guestBackup(dir, key, deps);
-    if (pb)
-      return { pb };
+    return { pb: guestPlace(dir, bkey, node, installed) };
   } else if (existing?.grant && grantState(existing.grant, false, deps.now()) === "active" && host === existing.host) {
     const pb = await guestBackup(dir, key, deps, existing);
     if (pb)
@@ -62267,6 +62740,27 @@ async function backupPlace(dir, name2, profile, key, flags, deps, prog, command)
       next: `Open the URL, sign in with your own account and approve, then run \`${prog} ${command}${p} --grant <code>\` (or --grant - with the grant JSON on stdin).`
     }
   };
+}
+async function installedBackup(dir, key, flags, deps, prog, name2, command) {
+  const grant = loadJson(join7(dir, "grant.json"), "grant");
+  if (!grant)
+    return void 0;
+  const p = name2 === "default" ? "" : ` --profile ${name2}`;
+  if (grant.sessionDid !== key.did)
+    throw new AgentError("bad-profile", "The grant.json in this profile belongs to a different session key.");
+  if (grantState(grant, false, deps.now()) !== "active") {
+    throw new AgentError("grant-expired", `The grant copied into this profile has ended. Run \`${prog} ${command}${p}\` on the device that still holds the profile's rooms, or connect this agent again with \`${prog} connect${p}\`.`);
+  }
+  const host = flags.host !== void 0 ? checkOrigin2(flags.host, "The node host") : await grantNode(grant, DEFAULT_HOST2, deps);
+  try {
+    const { node: node2 } = await openSession(grant, key, grant.agentId, host, deps.nodeFactory, deps.now());
+    return await ownBackup(dir, false, grant.agentId, key, node2.kvForSpace(grant.spaceId));
+  } catch (error) {
+    if (!(error instanceof AgentError) || error.code !== "grant-scope")
+      throw error;
+  }
+  const { node, installed } = await openOwnerSession(grant, key, host, deps.nodeFactory, deps.now());
+  return ownBackup(dir, true, "", key, node.kvForSpace(installed.spaceId));
 }
 async function backupCmd(name2, rest, flags, deps, prog) {
   const p = name2 === "default" ? "" : ` --profile ${name2}`;
@@ -62310,7 +62804,7 @@ async function backupCmd(name2, rest, flags, deps, prog) {
     try {
       info = await backupProfile(place.pb, deps.now());
     } catch (error) {
-      throw backupFailure(error, prog, name2);
+      throw backupFailure(error, prog, name2, kindOf(profile));
     }
     emit2(deps, { backedUp: true, at: info.at, rooms: info.rooms });
     return 0;
@@ -62325,34 +62819,53 @@ async function restoreCmd(name2, flags, deps, prog) {
   try {
     const key = loadKey2(dir);
     if (!key) {
-      throw new AgentError("unconnected", `Profile ${name2} has no keys on this device. A backup opens only with the session key of the profile that made it; put that profile's session-key.json in ${dir}, then run \`${prog} restore${p}\`.`);
+      throw new AgentError("unconnected", `Profile ${name2} has no keys on this device. A backup opens only with the session key of the profile that made it; put that profile's session-key.json in ${dir} (for a connected agent, its grant.json too), then run \`${prog} restore${p}\`.`);
     }
     const profile = loadJson(join7(dir, "profile.json"), "profile");
     if (profile && profile.sessionDid !== key.did)
       throw new AgentError("bad-profile", "The session key does not match this profile.");
+    const kind = kindOf(profile);
     const vaultFile = vaultFileOf(profile);
-    if (existsSync2(join7(dir, vaultFile))) {
-      throw new AgentError("conflict", `Profile ${name2} already holds rooms on this device, so nothing was restored. Run \`${prog} restore --profile <new-profile>\` with this profile's session key to restore beside it.`);
-    }
+    const held = existsSync2(join7(dir, vaultFile));
     const place = await backupPlace(dir, name2, profile, key, flags, deps, prog, "restore");
     if ("awaiting" in place) {
+      if (held)
+        throw restoreConflict(name2, prog);
       emit2(deps, place.awaiting);
       return 0;
     }
+    let replace = false;
+    if (held) {
+      try {
+        replace = await profileSuperseded(place.pb, dir);
+      } catch (error) {
+        throw backupFailure(error, prog, name2, kind);
+      }
+      if (!replace)
+        throw restoreConflict(name2, prog);
+    }
     let got;
     try {
-      got = await restoreProfile(place.pb, (file, raw) => restoredFile(file, raw, name2));
+      got = await restoreProfile(place.pb, (file, raw) => restoredFile(file, raw, name2), { replace, now: deps.now() });
     } catch (error) {
-      throw backupFailure(error, prog, name2);
+      throw backupFailure(error, prog, name2, kind);
+    }
+    if (!got && replace) {
+      emit2(deps, { restored: true, rooms: vaultSummary(readPrivate(join7(dir, vaultFile)) ?? "").rooms });
+      return 0;
     }
     if (!got) {
-      throw new AgentError("no-backup", `No backup was found for this profile. Run \`${prog} backup${p}\` on the device that holds its rooms, then restore again.`);
+      const agentHint = profile ? "" : " A connected agent restores through its own grant: put its grant.json beside the session key and run restore again.";
+      throw new AgentError("no-backup", `No backup was found for this profile. Run \`${prog} backup${p}\` on the device that holds its rooms, then restore again.${agentHint}`);
     }
     emit2(deps, { restored: true, at: got.at, rooms: got.rooms });
     return 0;
   } finally {
     lock.release();
   }
+}
+function restoreConflict(name2, prog) {
+  return new AgentError("conflict", `Profile ${name2} is already active on this device with its rooms, so nothing was restored. Run \`${prog} restore${name2 === "default" ? "" : ` --profile ${name2}`}\` on the device you want to move it to.`);
 }
 var watchHost = {
   withAgent: (name2, deps, run3, prog) => withAgent(name2, deps, (session) => run3(session), prog, { backupEveryMs: WATCH_BACKUP_MS }),
@@ -62545,7 +63058,7 @@ async function main(argv, options = {}) {
         return await inviteCmd(name2, rest, flags, deps, prog);
       case "join":
         expect(1);
-        return await joinByUrl(name2, rest[0], flags, deps);
+        return await joinByUrl(name2, rest[0], flags, deps, prog);
       case "status":
         expect(0);
         return status2(name2, deps);
