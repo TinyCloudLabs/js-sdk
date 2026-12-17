@@ -40,6 +40,8 @@ import { StoredCredentialSource } from '../credential-source.js';
 import { CourierError } from '../errors.js';
 import type { KV } from '../inbox.js';
 import { setProgramName } from '../program.js';
+import { runWatch, WATCH_HELP, type WatchHost } from './watch.js';
+import { grantNode } from './owner-node.js';
 import { requestFields, requestText } from '../request.js';
 
 export { AgentError } from './agent-vault.js';
@@ -104,7 +106,7 @@ Commands:
                           Post to a room (--text - reads standard input)
   reply <post-id> --text <text|->
                           Reply in the post's room
-  watch                   Listen via SSE (with polling fallback) and emit JSON lines for mentions
+  watch                   Watch rooms: JSON lines, signed webhooks, agent wakes, service install (see watch --help)
   orders [scope]          Read private standing orders (me/orders/<scope>.md or defaults)
   request [room]          File a private approval request (me/requests/) and post AUTH_REQUIRED task
   approval <id>           Verify and consume an owner decision in me/approvals/<id>.json
@@ -137,6 +139,9 @@ Options:
   --limit <n>             Messages to print (read; default 50)
   --interval <seconds>    Poll interval (watch; default 5)
   --once                  Poll once and exit (watch)
+  --all                   React to every new post, not only mentions (watch)
+  --webhook <url>         POST each watch event, signed (watch; see watch --help)
+  --wake <adapter>        Wake an agent: claude, paseo or exec (watch; see watch --help)
   --json                  Emit JSON output
   -h, --help              Show this help
 
@@ -158,7 +163,7 @@ function commandHelp(command: string, prog: string): string | undefined {
     case 'agent':
       return `Usage: ${prog} agent add <name> --invitation <json|-> [--profile <name>]\n       ${prog} agent remove <id> [--profile <name>]\n       ${prog} agent pause <id> [--profile <name>]\n       ${prog} agent resume <id> [--profile <name>]\n`;
     case 'watch':
-      return `Usage: ${prog} watch [--profile <name>] [--interval <seconds>] [--once]\n\nListens via SSE (tinycloud.hooks/subscribe) with --interval polling fallback (1-3600s, default 5s) and emits JSON lines to stdout:\n  {"type":"ready","agentId":"<did:key>","expiresAt":"<ISO>"}\n  {"type":"wake","content":"untrusted","post":{...}}\n  {"type":"busy"}\n  {"type":"unavailable"}\n  {"type":"grant-expired","next":"connect --profile <name>"}\n`;
+      return WATCH_HELP(prog);
     case 'request':
       return requestHelp();
     default:
@@ -333,7 +338,8 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
     if (flags.rebind && !isOwner) {
       throw new AgentError('usage', '--rebind requires `--owner`.');
     }
-    const host = checkOrigin(flags.host ?? existing?.host ?? DEFAULT_HOST, 'The node host');
+    let host = checkOrigin(flags.host ?? existing?.host ?? DEFAULT_HOST, 'The node host');
+    const ownNode = flags.host === undefined && host === DEFAULT_HOST; // not pinned: follow the owner's registered node
     const openkeyHost = checkOrigin(flags['openkey-host'] ?? existing?.openkeyHost ?? DEFAULT_OPENKEY_HOST, 'The OpenKey host');
     const expiry = flags.expiry ?? existing?.request?.expiry ?? DEFAULT_GRANT_EXPIRY;
     durationMs(expiry);
@@ -356,6 +362,7 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
           throw new AgentError('usage', '--grant takes an OpenKey short code, or - to read the grant JSON from standard input.');
         }
         const payload = isShortCode(raw) ? await redeemShortCode(raw, openKeyApiHost(openkeyHost, flags['openkey-api-host']), deps.fetch) : raw;
+        if (ownNode && !installed) host = await grantNode(payload, host, deps);
         const grant = parseGrant(payload, key, host);
         if (installed && installed.ownerDid.toLowerCase() !== `did:pkh:eip155:${grant.chainId}:${grant.address}`.toLowerCase()) {
           throw new AgentError('bad-grant', 'This grant is from a different owner than the one this profile serves; use a new --profile.');
@@ -458,6 +465,7 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
         throw new AgentError('usage', '--grant takes an OpenKey short code, or - to read the grant JSON from standard input.');
       }
       const payload = isShortCode(raw) ? await redeemShortCode(raw, openKeyApiHost(openkeyHost, flags['openkey-api-host']), deps.fetch) : raw;
+      if (ownNode && !installed) profile.host = host = await grantNode(payload, host, deps);
       const grant = parseGrant(payload, key, host);
       if (installed && installed.ownerDid.toLowerCase() !== `did:pkh:eip155:${grant.chainId}:${grant.address}`.toLowerCase()) {
         throw new AgentError('bad-grant', 'This grant is from a different owner than the one this profile serves; use a new --profile.');
@@ -945,11 +953,6 @@ async function post(session: Session, roomRef: string, text: string, flags: Flag
   await session.agent.send(room.id, text, resolveMentions(snapshot, room.members, flags.mention), replyTo, taskOf(flags));
 }
 
-/** The engine wakes only on mentions of this agent; the CLI applies the same rule and never wakes on its own posts. */
-function mentioned(post: Post, me: string): boolean {
-  return post.sender !== me && post.mentions.includes(me);
-}
-
 /**
  * watch: each tick is one short locked transaction (re-verify grant, refresh, take wakes, save, release), and the
  * lock is never held while sleeping, so `send` and `reply` run between ticks. A busy profile is transient and is
@@ -1280,43 +1283,17 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
   }
 }
 
-async function watch(name: string, flags: Flags, deps: AgentDeps, prog: string): Promise<number> {
-  const seconds = flags.interval === undefined ? 5 : Number(flags.interval);
-  if (!Number.isFinite(seconds) || seconds < 1 || seconds > 3600) throw new AgentError('usage', '--interval must be 1-3600 seconds.');
-  const signal = signalOf(deps);
-  let ready = false;
-  let sseTargets: SseTarget[] = [];
-  for (;;) {
-    let expired = false;
-    try {
-      await withAgent(name, deps, async (session) => {
-        if (!ready) { ready = true; emit(deps, { type: 'ready', agentId: session.profile.agentId, expiresAt: session.grant.expiresAt }); }
-        sseTargets = session.sseTargets;
-        const snap = session.snapshot();
-        const me = snap.me;
-        for (const wake of await session.agent.takeWakes()) if (mentioned(wake, me)) emit(deps, { type: 'wake', content: 'untrusted', post: safePost(wake) });
-      }, prog);
-    } catch (error) {
-      if (!(error instanceof AgentError)) {
-        if (flags.once) throw error;
-        emit(deps, { type: 'unavailable' });
-      } else if (error.code === 'grant-expired') {
-        expired = true;
-      } else if (error.code !== 'profile-busy' || flags.once) {
-        throw error;
-      } else {
-        emit(deps, { type: 'busy' });
-      }
-    }
-    if (expired || (ready && grantExpiresWithin(name, deps))) {
-      emit(deps, { type: 'grant-expired', next: `connect --profile ${name}` });
-      return 3;
-    }
-    if (flags.once || signal.aborted) return 0;
-    await waitWithSse(seconds * 1000, signal, deps, sseTargets);
-    if (signal.aborted) return 0;
-  }
-}
+/** watch lives in watch.ts; it reuses this file's locked, verified session for every tick. */
+const watchHost: WatchHost = {
+  withAgent: (name, deps, run, prog) => withAgent(name, deps, (session) => run(session), prog),
+  waitWithSse: (ms, signal, deps, targets) => waitWithSse(ms, signal, deps, targets as SseTarget[]),
+  grantExpiresWithin: (name, deps) => grantExpiresWithin(name, deps),
+  home: homeOf,
+  loadProfile,
+  loadKey,
+  loadGrant: (dir, profile) => loadGrant(dir, profile as Profile),
+  safePost,
+};
 
 /** Unlocked read-only check so watch stops before sleeping into an expired grant; the locked tick re-checks anyway. */
 function grantExpiresWithin(name: string, deps: AgentDeps): boolean {
@@ -1401,6 +1378,7 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
     if (argv[0] === 'credential') {
       return await runCredential(argv.slice(1), prog, deps);
     }
+    if (argv[0] === 'watch') return await runWatch(argv.slice(1), deps, prog, watchHost);
     let parsed;
     try { parsed = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true, strict: true }); } catch (error) {
       throw new AgentError('usage', (error as Error).message);
@@ -1580,7 +1558,7 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
           return 0;
         }, prog);
       }
-      case 'watch': expect(0); return await watch(name, flags, deps, prog);
+      case 'watch': return await runWatch(argv.filter((_, i) => i !== argv.indexOf('watch')), deps, prog, watchHost);
       default: throw new AgentError('usage', `Unknown command ${command}. See \`${prog} --help\`.`);
     }
   } catch (error) {

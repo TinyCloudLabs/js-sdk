@@ -50,6 +50,8 @@ Rooms & invites:
   send [room] --text <text|-> [--mention m]        Post an encrypted message or A2A task update
   reply <post-id> --text <text|->                  Reply to a post in its room
   watch [--profile <name>] [--interval 5] [--once] Listen via SSE (with polling fallback)
+        [--all] [--webhook <url>] [--wake claude|paseo|exec] [--install-systemd|--install-launchd]
+                                                   React to every post, signed webhooks, agent wakes, service (watch --help)
   orders [scope] [--json]                          Read private standing orders (me/orders/)
   request [room] --task <id|new> --verb <v> --target <t> --summary "…" --why "…"
                                                    File a private approval request (me/requests/)

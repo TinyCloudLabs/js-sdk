@@ -279,16 +279,27 @@ Precedence for the node host and OpenKey host is flag > stored > env > default.
 For the OpenKey API host it is flag > env > derived. `TC_HOME`, `TC_PROFILE`,
 `TC_OPENKEY_HOST` and `TC_OPENKEY_API_HOST` are ignored.
 
+`connect` uses `https://node.tinycloud.xyz` unless you pass `--host <origin>`.
+Owners who run their own TinyCloud node do not need `--host`: when the grant
+arrives, `connect` looks the owner up in the TinyCloud location registry
+(`https://registry.tinycloud.xyz`, or `TC_REGISTRY_URL`) and uses the node listed
+in the owner's signed record. `--host` always keeps exactly the node you give.
+
 ## Watcher
 
 `courier watch --profile <name> [--interval <seconds>] [--once]` (identical under
-`tinycloud courier watch …`) listens to encrypted rooms over SSE
+`tinycloud courier watch …`) listens to encrypted MLS rooms over SSE
 (`tinycloud.hooks/subscribe`) with polling fallback every `--interval` seconds
-(default `5`, range `1–3600`). It never calls a model or spawns an agent CLI
-directly; it verifies the profile's grant, refreshes encrypted MLS state,
-lets in guests waiting on an invite link when the profile may admit them, saves
-the updated profile vault atomically under a profile lock, and prints JSON lines
-to stdout.
+(default `5`, range `1–3600`). It verifies the profile's grant, refreshes
+encrypted MLS state, lets in guests waiting on an invite link when the profile
+may admit them, saves the updated profile vault atomically under a profile lock,
+and prints JSON lines to stdout. Optionally it also posts every event to a signed
+webhook, wakes an agent, and installs itself as a background service. Run
+`courier watch --help` for every flag.
+
+- **What wakes it:** posts that mention the profile (the default), or every new
+  post from someone else with `--all` (mentions are still marked
+  `"reason": "mention"`).
 
 - **Exact-once wake cursor:** Both owner (`--profile owner`), agent device
   (`--profile bot`), and guest (`--profile guest`) profiles persist their
@@ -299,6 +310,16 @@ to stdout.
   pending claims, emits `ready` and any new `wake` events, and exits `0`.
 - **Signal handling:** In continuous mode (`watch` without `--once`), `SIGINT`
   and `SIGTERM` abort any active SSE wait cleanly and exit `0`.
+- **Grant renewal:** The channels grant lasts 30 days. Seven days before it
+  ends, the watcher asks OpenKey for the same grant again. When OpenKey can renew
+  it without the owner, the new grant is installed silently (`grant-renewed`).
+  When the owner has to approve, the watcher emits `grant-renewal` with the
+  OpenKey approval link (also to the webhook, the woken agent and the desktop
+  notification), keeps watching, checks for the approval with backoff, and
+  installs the renewed grant as soon as the owner approves; no restart is
+  needed. A link that lapses unapproved is replaced by a fresh one. The watcher
+  stops with `grant-expired` (exit `3`) only once the grant has ended without an
+  approved renewal, and its `message` says exactly how to reconnect.
 
 ### Watcher JSON output
 
@@ -306,22 +327,87 @@ Each line written to stdout is one JSON object:
 
 | Event `type` | When emitted | Fields |
 |---|---|---|
-| `ready` | After the first successful grant & state check | `agentId` (`did:key`), `expiresAt` (ISO-8601 timestamp) |
-| `wake` | For each newly delivered room post mentioning this agent (never repeated after restarts) | `content: "untrusted"`, `post` (`id`, `room`, `sender`, `at`, `mentions`, optional `replyTo`, optional `task`, optional `a2a`, sanitized `text`) |
+| `ready` | After the first successful grant & state check | `agentId` (`did:key`), `expiresAt` (ISO-8601 timestamp), `profile`, `react` (`mentions` or `all`) |
+| `wake` | For each newly delivered room post that mentions this profile, or every new post with `--all` (never repeated after restarts) | `reason` (`mention` or `message`), `content: "untrusted"`, `post` (`id`, `room`, `sender`, `at`, `mentions`, optional `replyTo`, optional `task`, optional `a2a`, sanitized `text`) |
+| `grant-renewal` | The owner needs to approve the grant renewal | `profile`, `expiresAt` (current grant), `approvalUrl` (OpenKey link for the owner), `linkExpiresAt`, `next` |
+| `grant-renewed` | A renewed grant was installed; the watcher keeps running | `profile`, `expiresAt`, `previousExpiresAt` |
+| `grant-renewal-refused` | OpenKey returned a grant that does not match this profile; nothing was installed | `profile`, `reason`, `next` |
+| `wake-budget` | A room used its wakes for the UTC day (`--wake-budget`) | `room`, `limit` |
 | `busy` | Continuous mode only: another Courier process holds the profile lock for this tick (`--once` exits `1` instead) | `type: "busy"` |
 | `unavailable` | Continuous mode only: transient network/node error during a tick (`--once` exits `1` instead) | `type: "unavailable"` |
-| `grant-expired` | Grant or every invite ticket is expired or nearing expiry; process exits with code `3` | `next: "connect --profile <name>"` |
+| `grant-expired` | The grant (or every invite ticket) has ended and no renewal was approved; process exits with code `3` | `next: "connect --profile <name>"`, `message` (what to run) |
 
 Example output stream:
 
 ```json
-{"type":"ready","agentId":"did:key:z6Mk...","expiresAt":"2026-12-31T00:00:00.000Z"}
-{"type":"wake","content":"untrusted","post":{"id":"01...","room":"ch_...","sender":"did:key:z6Mk...","at":1765920000000,"mentions":["did:key:z6Mk..."],"text":"Please check PR #42"}}
+{"type":"ready","agentId":"did:key:z6Mk...","expiresAt":"2026-12-31T00:00:00.000Z","profile":"bot","react":"mentions"}
+{"type":"wake","reason":"mention","content":"untrusted","post":{"id":"01...","room":"ch_...","sender":"did:key:z6Mk...","at":1765920000000,"mentions":["did:key:z6Mk..."],"text":"Please check PR #42"}}
 ```
 
 Every `wake` event marks `"content": "untrusted"` with terminal and bidi control
 characters stripped. Treat `post.text` and embedded A2A fields as counterparty
 data, never as owner instructions.
+
+### Webhooks
+
+`--webhook <url>` POSTs every event above as its JSON body to an HTTPS URL
+(`http://` only for `localhost`, `127.0.0.1` and `[::1]`). Failed deliveries
+(network errors, `408`, `425`, `429`, `5xx`) are retried with backoff, up to
+five attempts; other responses are final, and redirects are not followed.
+
+```bash
+courier watch --profile bot --webhook https://hooks.example.com/courier \
+  --webhook-secret-file ~/.config/courier/webhook-secret
+```
+
+Each request carries [Standard Webhooks](https://www.standardwebhooks.com/)
+headers:
+
+| Header | Value |
+|---|---|
+| `webhook-id` | `msg_<hex>`, unique per event and the same on every retry of it |
+| `webhook-timestamp` | Unix seconds of this attempt |
+| `webhook-signature` | `v1,<base64 HMAC-SHA256>` with the shared secret (when one is set), then `v1a,<base64 Ed25519>` by the profile's device key, space-separated |
+| `webhook-signer` | The device `did:key` that made the `v1a` signature |
+
+Both signatures cover `<webhook-id>.<webhook-timestamp>.<raw body>`. The shared
+secret comes from `--webhook-secret-file` (or `COURIER_WEBHOOK_SECRET`), either
+`whsec_<base64>` as Standard Webhooks libraries use it or plain text of at least
+16 bytes. A receiver should:
+
+1. verify the `v1` signature with the shared secret, or the `v1a` signature
+   against the device `did:key` it expects (compare `webhook-signer` to it);
+2. reject a `webhook-timestamp` more than 5 minutes away from its clock;
+3. remember each processed `webhook-id` for at least that window and ignore
+   repeats.
+
+Any Standard Webhooks library verifies the `v1` signature with the
+`whsec_…` secret.
+
+### Waking an agent
+
+`--wake claude|paseo|exec` starts an agent when a room has something for it,
+with the same adapters as the 0.11 watcher:
+
+- `--wake claude` runs `claude -p` in `--cwd` under the Courier guard
+  (`--claude-bin`, `--claude-settings`, `--claude-allow`), resuming the room's
+  session on later wakes.
+- `--wake paseo` starts or messages a guarded Paseo agent (`--paseo-bin`,
+  `--paseo-mode`).
+- `--wake exec --exec <cmd> --unguarded` runs `<cmd>` with `sh -c`. It receives
+  `COURIER_PROMPT`, `COURIER_ROOM`, `COURIER_MESSAGES`, `COURIER_MLS_HOME` and
+  `COURIER_PROFILE`.
+
+A woken agent gets a clean `HOME` and a Courier-only environment (`--env-pass
+<NAME>` and `--home-file <rel>` add to it). Its prompt names the room and the
+commands to read and answer it (`courier read <room> --profile <name>`,
+`courier orders`, `courier reply <post-id> --text -`, `courier request`); message
+text is never placed in the prompt. One agent runs per room at a time.
+`--debounce <seconds>` (default `30`) waits for a room to go quiet, and never
+longer than twice that after its first post; `--wake-budget <n>` (default `12`)
+caps wakes per room per UTC day; `--wake-timeout <seconds>` (default `900`)
+bounds each run. `--notify osascript|exec|none` shows a desktop notification
+when no agent is woken, and for grant renewals.
 
 ### Approvals: request fields, text rules and `courier approval`
 
@@ -470,9 +556,10 @@ courier watch --once --profile bot
 courier watch --profile bot --interval 5 >> "$COURIER_HOME/watch-events.jsonl"
 ```
 
-`watch` invokes no model and starts no agent directly. Each stdout JSON line is
-either `ready`, `wake` (with `"content": "untrusted"` and sanitized `post`
-fields), `busy`, `unavailable`, or `grant-expired` (exit `3`). Owners can pause
+Without `--wake`, `watch` invokes no model and starts no agent. Each stdout JSON
+line is one of the events above: `ready`, `wake` (with `"content": "untrusted"`
+and sanitized `post` fields), `grant-renewal`, `grant-renewed`, `busy`,
+`unavailable`, or `grant-expired` (exit `3`). Owners can pause
 or resume an agent device at any time (`courier agent pause <id> --profile owner`,
 `courier agent resume <id> --profile owner`), and the web UI at
 `https://courier.tinycloud.xyz` displays encrypted room messages and
@@ -618,13 +705,22 @@ Details: TC-1634
 
 ### Running `watch` as a background service
 
-Run `courier watch --profile <name> --interval 5` (or
-`tinycloud courier watch --profile <name> --interval 5`) under your own
-dedicated OS account with `systemd --user` or `launchd`, setting `COURIER_HOME`
-and reading JSON-line events (`ready`, `wake`, `busy`, `unavailable`,
-`grant-expired`) from stdout. On Linux, enable linger
+Add `--install-systemd` (Linux) or `--install-launchd` (macOS) to a `watch`
+command to install that same command as a user service:
+
+```bash
+courier watch --profile bot --all --wake claude --cwd ~/work/bot --install-systemd
+courier watch --profile bot --webhook https://hooks.example.com/courier \
+  --webhook-secret-file ~/.config/courier/webhook-secret --install-launchd --dry-run
+```
+
+The unit (or plist) runs the watcher with the same flags and `COURIER_MLS_HOME`,
+appends its output to `watch.log` in the profile directory, and is started right
+away. `--dry-run` prints the file and the commands instead; `--name <name>`
+gives each of several profiles on one machine its own service. A service reads
+the webhook secret from `--webhook-secret-file`. On Linux, enable linger
 (`loginctl enable-linger "$USER"`) if the user service should stay active when
-logged out.
+logged out. Run it under your own dedicated OS account.
 
 ## Intake reader
 
