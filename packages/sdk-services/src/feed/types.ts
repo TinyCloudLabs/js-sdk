@@ -84,9 +84,9 @@ export type FeedRatingVote = "up" | "down" | "clear";
 export interface FeedCardRatingPayloadData {
   vote: FeedRatingVote;
   reason?: string;
-  /** Trimmed, single-line normalized, <= 280 chars; disallowed when vote === "clear". */
+  /** Well-formed, trimmed, single-line normalized, <= 280 UTF-16 code units; disallowed when vote === "clear". */
   note?: string;
-  /** Previous feed.rating responseId on the same card lineage when toggling, switching, or adding a note. */
+  /** Advisory reference to a previous feed.rating responseId (1..128 safe ID chars); active vote resolves by highest sequence. */
   supersedesResponseId?: string;
 }
 

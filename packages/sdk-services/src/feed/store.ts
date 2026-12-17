@@ -202,6 +202,8 @@ async function appendResponse(
       if (!parsed.success) return feedError("INVALID_INPUT", "Invalid private feed response payload");
       payload = parsed.data;
     }
+    // Gate all `feed.rating` payloads against the v1 schema so non-v1 versions fail closed until the store supports them.
+    // `supersedesResponseId` is advisory metadata; consumers resolve the active vote by highest `sequence`.
     if (payload?.type === CARD_RATING_MESSAGE_TYPE) {
       if (response.kind !== "message") {
         return feedError("INVALID_INPUT", "Card ratings must be sent as feed messages");
@@ -209,6 +211,9 @@ async function appendResponse(
       const rating = feedCardRatingPayloadSchema.safeParse(payload);
       if (!rating.success) {
         return feedError("INVALID_INPUT", "Invalid card rating payload");
+      }
+      if (rating.data.data.supersedesResponseId === response.responseId) {
+        return feedError("INVALID_INPUT", "Card rating cannot supersede its own response ID");
       }
       if (response.text !== formatCardRatingText(rating.data.data)) {
         return feedError("INVALID_INPUT", "Card rating message text must match the canonical rating header");

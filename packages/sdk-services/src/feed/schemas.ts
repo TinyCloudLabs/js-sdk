@@ -1,6 +1,14 @@
 import { z } from "zod";
 import type { FeedCard, FeedCardRatingPayload, FeedCardRatingPayloadData, FeedChoiceEdit, FeedHandling, FeedRatingVote, FeedResponsePayload, JSONValue, NewFeedMessage, NewFeedResponse } from "./types";
-import { CARD_RATING_MESSAGE_TYPE, CARD_RATING_VERSION, FEED_RATING_NOTE_MAX, FEED_RATING_REASON_RE, isValidCardRatingNote } from "./rating";
+import {
+  CARD_RATING_MESSAGE_TYPE,
+  CARD_RATING_VERSION,
+  FEED_RATING_NOTE_MAX,
+  FEED_RATING_REASON_RE,
+  FEED_RATING_SUPERSEDES_ID_MAX,
+  FEED_RATING_SUPERSEDES_ID_RE,
+  isValidCardRatingNote,
+} from "./rating";
 
 function isJSONValue(value: unknown, active = new Set<object>()): value is JSONValue {
   if (value === null || typeof value === "boolean" || typeof value === "string") return true;
@@ -110,9 +118,15 @@ export const feedCardRatingPayloadDataSchema: z.ZodType<FeedCardRatingPayloadDat
   vote: feedRatingVoteSchema,
   reason: z.string().regex(FEED_RATING_REASON_RE, "reason must be a lowercase slug").optional(),
   note: z.string().min(1).max(FEED_RATING_NOTE_MAX)
-    .refine(isValidCardRatingNote, "note must be single-line, trimmed, non-empty, and without control characters")
+    .refine(isValidCardRatingNote, "note must be well-formed, single-line, trimmed, non-empty, and normalized")
     .optional(),
-  supersedesResponseId: z.string().min(1).optional(),
+  // Advisory reference to a prior rating response ID; active vote resolution uses highest sequence.
+  supersedesResponseId: z
+    .string()
+    .min(1)
+    .max(FEED_RATING_SUPERSEDES_ID_MAX)
+    .regex(FEED_RATING_SUPERSEDES_ID_RE, "supersedesResponseId must match the response ID format")
+    .optional(),
 }).strict().superRefine((data, ctx) => {
   if (data.vote === "clear" && (data.reason !== undefined || data.note !== undefined)) {
     ctx.addIssue({

@@ -146,8 +146,11 @@ describe("feed.rating v1 contract", () => {
   test("normalizes control characters and whitespace in notes, and rejects non-canonical text", () => {
     expect(feed.normalizeCardRatingNote("  line1\nline2\t\r\u0000\u001b\u001f\u007f  end  ")).toBe("line1 line2 end");
     expect(feed.normalizeCardRatingNote("  Café 👍 ok  ")).toBe("Café 👍 ok");
-    expect(feed.normalizeCardRatingNote("   \n\t\r\u0000\u007f  ")).toBeUndefined();
-    expect(feed.normalizeCardRatingNote("")).toBeUndefined();
+    expect(feed.normalizeCardRatingNote("   \n\t\r\u0000\u007f  ")).toBe("");
+    expect(feed.normalizeCardRatingNote("")).toBe("");
+    expect(feed.normalizeCardRatingNote(null as unknown as string)).toBe("");
+    expect(feed.normalizeCardRatingNote(undefined as unknown as string)).toBe("");
+    expect(feed.normalizeCardRatingNote(123 as unknown as string)).toBe("");
 
     expect(
       feed.formatCardRatingText({ vote: "down", reason: "missing_context", note: "  line1\n\tline2\u0007  " }),
@@ -385,6 +388,210 @@ describe("feed.rating v1 contract", () => {
     expect(feed.isCardRating({ ...base, payloadVersion: 2 })).toBe(false);
     expect(feed.isCardRating({ ...base, payloadType: "feed.drop" })).toBe(false);
     expect(feed.isCardRating({ ...base, payloadType: undefined })).toBe(false);
+    expect(feed.isCardRating(null)).toBe(false);
+    expect(feed.isCardRating(undefined)).toBe(false);
+    expect(feed.isCardRating({ kind: "message", payloadType: null, payloadVersion: null })).toBe(false);
+    expect(
+      feed.isCardRating({
+        kind: "message",
+        payloadType: null,
+        payloadVersion: null,
+        payload: { type: "feed.rating", version: 1, data: { vote: "up" } },
+      }),
+    ).toBe(true);
+  });
+
+  test("normalizes C1 controls, bidi controls, invisible formatting, tag characters, and lone surrogates while preserving ZWJ and ZWNJ", async () => {
+    const { output, responses } = await setupDatabases();
+
+    // C1 controls collapse to single ASCII spaces.
+    expect(feed.normalizeCardRatingNote("a\u0080b\u0085c\u009bd\u009fe")).toBe("a b c d e");
+
+    // Bidi controls (ALM, LRM, RLM, LRE..RLO, LRI..PDI) are removed before whitespace collapse.
+    expect(
+      feed.normalizeCardRatingNote("a \u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069 b"),
+    ).toBe("a b");
+
+    // Invisible formatting (ZWSP, WJ, U+2061..U+2064, soft hyphen, BOM) and Unicode tag characters are removed without leaving double spaces.
+    expect(
+      feed.normalizeCardRatingNote("a \u200b\u2060\u2061\u2062\u2063\u2064\u00ad\ufeff\u{E0041} b"),
+    ).toBe("a b");
+
+    // Lone surrogate becomes U+FFFD in the normalizer, and raw lone surrogate is rejected as unnormalized.
+    expect(feed.normalizeCardRatingNote("ok\uD800end")).toBe("ok\uFFFDend");
+    expect(feed.isValidCardRatingNote("ok\uFFFDend")).toBe(true);
+    expect(feed.isValidCardRatingNote("ok\uD800end")).toBe(false);
+
+    // ZWJ emoji sequences, ZWNJ script text, and variation selectors are preserved.
+    const zwjEmoji = "Family 👨‍👩‍👧‍👦 and ❤️";
+    const zwnjText = "می\u200cخواهم";
+    expect(feed.normalizeCardRatingNote(zwjEmoji)).toBe(zwjEmoji);
+    expect(feed.isValidCardRatingNote(zwjEmoji)).toBe(true);
+    expect(feed.normalizeCardRatingNote(zwnjText)).toBe(zwnjText);
+    expect(feed.isValidCardRatingNote(zwnjText)).toBe(true);
+
+    // Invisible-only notes normalize to empty and are rejected.
+    expect(feed.normalizeCardRatingNote("\u200b\u202e\u2066\u00ad\ufeff\u{E0041}\u0085")).toBe("");
+    expect(() => feed.formatCardRatingText({ vote: "down", note: "\u200b\u202e\u00ad" })).toThrow();
+
+    // Unnormalized characters are rejected across validator, parser, schema, and store.
+    const unnormalizedNotes = [
+      "a\u0080b",
+      "a\u0085b",
+      "a\u009bb",
+      "a\u009fb",
+      "a\u202eb",
+      "a\u202ab",
+      "a\u2066b",
+      "a\u2069b",
+      "a\u200eb",
+      "a\u200fb",
+      "a\u061cb",
+      "a\u200bb",
+      "a\u2060b",
+      "a\u2061b",
+      "a\u2064b",
+      "a\u00adb",
+      "a\ufeffb",
+      "a\u{E0041}b",
+      "a\uD800b",
+    ];
+    for (const [index, badNote] of unnormalizedNotes.entries()) {
+      expect(feed.isValidCardRatingNote(badNote)).toBe(false);
+      expect(feed.parseCardRatingText(`Rating: down: ${badNote}`)).toBeNull();
+      expect(feed.feedCardRatingPayloadDataSchema.safeParse({ vote: "down", note: badNote }).success).toBe(false);
+      const res = await feed.appendFeedMessage(
+        output,
+        responses,
+        {
+          ...identityFor(decisionCard, `resp-unnorm-${index}`),
+          kind: "message",
+          text: `Rating: down: ${badNote}`,
+          createdAt: "2026-12-17T10:01:00Z",
+        },
+        { type: "feed.rating", version: 1, data: { vote: "down", note: badNote } },
+      );
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.error.code).toBe("INVALID_INPUT");
+    }
+  });
+
+  test("validates supersedesResponseId bounds, charset, and self-supersession", async () => {
+    const { output, responses } = await setupDatabases();
+    const validId = "resp_01:abc-123.v1";
+    const maxLenId = "r".repeat(128);
+    expect(feed.feedCardRatingPayloadDataSchema.safeParse({ vote: "up", supersedesResponseId: validId }).success).toBe(true);
+    expect(feed.feedCardRatingPayloadDataSchema.safeParse({ vote: "up", supersedesResponseId: maxLenId }).success).toBe(true);
+
+    const invalidIds = [
+      "",
+      "   ",
+      "r".repeat(129),
+      "resp\nid",
+      "resp\u202eid",
+      "-leading-dash",
+      ".leading-dot",
+      "has space",
+      "bad/slash",
+    ];
+    for (const [index, badId] of invalidIds.entries()) {
+      expect(feed.feedCardRatingPayloadDataSchema.safeParse({ vote: "up", supersedesResponseId: badId }).success).toBe(false);
+      expect(() =>
+        feed.cardRatingMessage(
+          { vote: "up", supersedesResponseId: badId },
+          identityFor(decisionCard, `resp-bad-sup-${index}`),
+          "2026-12-17T10:01:00Z",
+        ),
+      ).toThrow();
+      const res = await feed.appendFeedMessage(
+        output,
+        responses,
+        {
+          ...identityFor(decisionCard, `resp-store-sup-${index}`),
+          kind: "message",
+          text: "Rating: up",
+          createdAt: "2026-12-17T10:01:00Z",
+        },
+        { type: "feed.rating", version: 1, data: { vote: "up", supersedesResponseId: badId } },
+      );
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.error.code).toBe("INVALID_INPUT");
+    }
+
+    // Self-supersession is rejected by both builder and store.
+    expect(() =>
+      feed.cardRatingMessage(
+        { vote: "up", supersedesResponseId: "resp-self" },
+        identityFor(decisionCard, "resp-self"),
+        "2026-12-17T10:01:00Z",
+      ),
+    ).toThrow();
+    const selfRes = await feed.appendFeedMessage(
+      output,
+      responses,
+      {
+        ...identityFor(decisionCard, "resp-self"),
+        kind: "message",
+        text: "Rating: up",
+        createdAt: "2026-12-17T10:01:00Z",
+      },
+      { type: "feed.rating", version: 1, data: { vote: "up", supersedesResponseId: "resp-self" } },
+    );
+    expect(selfRes.ok).toBe(false);
+    if (!selfRes.ok) expect(selfRes.error.code).toBe("INVALID_INPUT");
+
+    // Valid advisory supersedesResponseId succeeds.
+    const validMsg = feed.cardRatingMessage(
+      { vote: "up", supersedesResponseId: validId },
+      identityFor(decisionCard, "resp-valid-sup"),
+      "2026-12-17T10:01:00Z",
+    );
+    const saved = unwrap(await feed.appendFeedMessage(output, responses, validMsg.message, validMsg.payload));
+    expect(saved.responseId).toBe("resp-valid-sup");
+  });
+
+  test("parseCardRating gates strictly on isCardRating and ignores plain comments", () => {
+    expect(feed.parseCardRating(null)).toBeNull();
+    expect(feed.parseCardRating(undefined)).toBeNull();
+    expect(feed.parseCardRating({ kind: "message", text: "Rating: down" })).toBeNull();
+    expect(
+      feed.parseCardRating({ kind: "answer", text: "Rating: down", payloadType: "feed.rating", payloadVersion: 1 }),
+    ).toBeNull();
+    expect(
+      feed.parseCardRating({ kind: "message", text: "Rating: down", payloadType: "feed.rating", payloadVersion: 2 }),
+    ).toBeNull();
+
+    // Valid header-only streamed/listed feed.rating v1 message.
+    expect(
+      feed.parseCardRating({
+        kind: "message",
+        text: "Rating: down [too_technical]: Use plain words",
+        payloadType: "feed.rating",
+        payloadVersion: 1,
+      }),
+    ).toEqual({ vote: "down", reason: "too_technical", note: "Use plain words" });
+
+    // Valid message with attached payload matching header text.
+    expect(
+      feed.parseCardRating({
+        kind: "message",
+        text: "Rating: up: Clear",
+        payloadType: null,
+        payloadVersion: null,
+        payload: { type: "feed.rating", version: 1, data: { vote: "up", note: "Clear" } },
+      }),
+    ).toEqual({ vote: "up", note: "Clear" });
+
+    // Mismatched header and payload returns null.
+    expect(
+      feed.parseCardRating({
+        kind: "message",
+        text: "Rating: up",
+        payloadType: "feed.rating",
+        payloadVersion: 1,
+        payload: { type: "feed.rating", version: 1, data: { vote: "down" } },
+      }),
+    ).toBeNull();
   });
 
   test("persists valid ratings across card kinds without altering getFeedCardState or answer/handling state", async () => {

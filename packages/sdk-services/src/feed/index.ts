@@ -21,12 +21,12 @@ export {
   feedRatingVoteSchema, feedCardRatingPayloadDataSchema, feedCardRatingPayloadSchema,
 } from "./schemas";
 export {
-  CARD_RATING_MESSAGE_TYPE, CARD_RATING_VERSION, FEED_RATING_NOTE_MAX, FEED_RATING_REASONS,
-  FEED_RATING_REASON_RE, FEED_RATING_TEXT_RE, normalizeCardRatingNote, isValidCardRatingNote,
-  isCardRatingVote, isCardRatingReason, formatCardRatingText, parseCardRatingText,
-  isCardRating, cardRatingMessage,
+  CARD_RATING_MESSAGE_TYPE, CARD_RATING_VERSION, FEED_RATING_NOTE_MAX, FEED_RATING_SUPERSEDES_ID_MAX,
+  FEED_RATING_REASONS, FEED_RATING_REASON_RE, FEED_RATING_SUPERSEDES_ID_RE, FEED_RATING_TEXT_RE,
+  normalizeCardRatingNote, isValidCardRatingNote, isCardRatingVote, isCardRatingReason,
+  formatCardRatingText, parseCardRatingText, isCardRating, parseCardRating, cardRatingMessage,
 } from "./rating";
-export type { FeedRatingReasonId } from "./rating";
+export type { CardRatingResponseLike, FeedRatingReasonId } from "./rating";
 export { projectFeedResponseNotification } from "./notification";
 export type { FeedRestoreOrigin, FeedRestoreDeliveryPolicy, FeedRestoreResponse, FeedRestoreRecords, FeedResponseDeliveryPage } from "./restore-types";
 export { restoreFeedRecords } from "./restore";
