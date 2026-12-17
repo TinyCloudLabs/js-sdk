@@ -2,7 +2,7 @@
  * The card.md the Feed gives every agent until its owner changes it. The text is byte for byte the Feed's own default,
  * and card-md-default.test.ts pins its version, which the Feed pins too: change both together.
  */
-export const CARD_MD_DEFAULT_VERSION = "565dc1ecc9ef";
+export const CARD_MD_DEFAULT_VERSION = "4452dcb73453";
 
 export const CARD_MD_DEFAULT = `# card.md
 
@@ -32,6 +32,8 @@ The owner can comment on any card. Answer in the card's own chat with \`payload.
 - \`at\`: when you replied. Without it, the reply takes the \`createdAt\` of the first revision that carries it.
 
 To reply, publish the same card again with \`revision\` one higher and a new \`issuanceId\`. Keep every earlier reply in the list, in order, and add the new one at the end: the Feed reads replies by position, so a list that leaves one out hides your new reply.
+
+On a \`post\` card, the first reply also sets \`payload.render\` to \`thread\`: put \`"render": "thread"\` next to \`payload.replies\` and keep both on every later reply. Change nothing else on the card.
 
 ## What publishing checks
 
