@@ -223,7 +223,7 @@ test('Independent zero-Courier HTTP client interoperates over createA2AHttpHandl
   await owner.addAgent('Worker', a.invitation());
   await a.refresh();
   await owner.refresh();
-  const room2 = await owner.createChannel('Room2', 'ops', 'room', [owner.snapshot().me, a.id]);
+  const room2 = await owner.createRoom('ops');
   await a.refresh();
 
   let rpcUrl = '';
@@ -310,12 +310,12 @@ test('Independent zero-Courier HTTP client interoperates over createA2AHttpHandl
   // Wait for Worker to decrypt follow-up in room 2
   for (let i = 0; i < 40; i++) {
     await a.refresh();
-    if (a.snapshot().messages.some((m) => m.channel === room2 && m.text === 'Follow up with taskId only')) break;
+    if (a.snapshot().messages.some((m) => m.room === room2 && m.text === 'Follow up with taskId only')) break;
     await new Promise((r) => setTimeout(r, 25));
   }
   const agentDecryptedFollowup = a.snapshot().messages.find((m) => m.task?.id === room2TaskId && m.text === 'Follow up with taskId only');
   assert.ok(agentDecryptedFollowup);
-  assert.equal(agentDecryptedFollowup.channel, room2, 'taskId-only follow-up must route to room 2, not room 1');
+  assert.equal(agentDecryptedFollowup.room, room2, 'taskId-only follow-up must route to room 2, not room 1');
 
   await agentBinding.rpc('SendMessage', {
     state: 'TASK_STATE_WORKING',
@@ -338,7 +338,7 @@ test('Independent zero-Courier HTTP client interoperates over createA2AHttpHandl
   });
   for (let i = 0; i < 40; i++) {
     await a.refresh();
-    if (a.snapshot().messages.some((m) => m.channel === room2 && m.text === 'us-east-1')) break;
+    if (a.snapshot().messages.some((m) => m.room === room2 && m.text === 'us-east-1')) break;
     await new Promise((r) => setTimeout(r, 25));
   }
   await agentBinding.rpc('SendMessage', {

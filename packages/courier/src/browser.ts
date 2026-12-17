@@ -1,4 +1,4 @@
-// Browser-safe Courier 0.12.0 entrypoint: zero Node built-ins, zero CLI/filesystem code.
+// Browser-safe Courier entrypoint: zero Node built-ins, zero CLI/filesystem code.
 export * from './errors.js';
 export { PREFIX, EXT, COURIER_SPACE, DEFAULT_HOST, k } from './keys.js';
 export * from './a2a.js';
@@ -13,8 +13,15 @@ export {
 export * from './mls/contract.js';
 export {
   ownerWorkspace, rebindOwnerWorkspace, agentWorkspace, agentWorkspaceFromInvite,
-  parseInvitation, TASK_STATES as ENGINE_TASK_STATES, type Agent, type OwnerWorkspace,
+  parseInvitation, TASK_STATES as ENGINE_TASK_STATES, type Agent, type OwnerWorkspace, type WorkspaceOptions,
 } from './mls/engine.js';
+export {
+  backupWorkspace, restoreWorkspace, deriveBackupKey, backupKeyMessage, backupPrefix,
+  kvBackupStore, memoryBackupStore, syncedVault, backedUpVault, readBackup, writeBackup, vaultSummary,
+  BackupError, BACKUP_VERSION, BACKUP_DEBOUNCE_MS, BACKUP_MAX_WAIT_MS,
+  type BackupKey, type BackupStore, type BackupInfo, type BackupContents, type RestoredBackup,
+  type BackupSyncOptions, type SyncedVault, type BackupErrorCode,
+} from './mls/backup.js';
 export { kvTransport } from './mls/transport.js';
 export { browserVault } from './mls/browser-vault.js';
 export { pendingInvitations, type Candidate } from './mls/discovery.js';
@@ -26,7 +33,7 @@ export {
   exactAdmitterScope, exactClaimScope,
   verifyGrant, verifyAdmitterTicket, verifyClaimTicket,
   decodeDelegation, encodeDelegation, AccessError,
-  GRANT_EXPIRY_MS, MIN_GRANT_MS, STATUS_TTL_MS,
+  GRANT_EXPIRY_MS, INVITE_GRANT_EXPIRY_MS, MIN_GRANT_MS, STATUS_TTL_MS,
 } from './mls/access.js';
 export { delivery, streamKey, commitKey, LIMITS, DeliveryError } from './mls/delivery.js';
 export {

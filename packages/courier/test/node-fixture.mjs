@@ -115,7 +115,7 @@ export async function setup(n=2,ov=memoryVault()){
  const mem=nodeFixture()
  const owner=await ownerWorkspace(mem.owner,ov),agents=[]
  for(let i=0;i<n;i++)agents.push(await mem.agent())
- const general=owner.snapshot().channels[0].id
+ const general=owner.snapshot().rooms[0].id
  const cleanup=()=>{owner.close();for(const x of agents)x.a.close()}
  return {mem,ov,owner,agents,general,cleanup}
 }

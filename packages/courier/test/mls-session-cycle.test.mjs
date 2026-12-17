@@ -73,7 +73,7 @@ test('SDK parent clamp, signed renewal, closed owner, sign-out and restored gran
  let owner=await boot()
  t.after(()=>{owner.close();agent.close()})
  await owner.addAgent('Bravo',agent.invitation())
- const ch=owner.snapshot().channels[0].id
+ const ch=owner.snapshot().rooms[0].id
  await agent.refresh()
  assert.equal(tickets.size,1)
  assert.equal(tickets.get('grant-0').expiry.getTime()-now,7*DAY)
@@ -112,6 +112,6 @@ test('SDK parent clamp, signed renewal, closed owner, sign-out and restored gran
  await agent.send(ch,'back',[])
  await owner.refresh()
  assert.deepEqual(owner.snapshot().messages.map(m=>m.text),['before sign-out','during sign-out','resume','back'])
- await owner.setRoomMembers('Home',[])
+ await owner.setMembers(ch,[])
  assert(revoked.has('grant-2'))
 })

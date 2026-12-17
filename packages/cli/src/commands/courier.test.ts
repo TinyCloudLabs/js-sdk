@@ -130,40 +130,59 @@ describe("tc courier", () => {
     for (const helpArgs of [
       ["courier", "invite", "--help"],
       ["courier", "join", "--help"],
+      ["courier", "room", "--help"],
       ["courier", "credential", "--help"],
     ]) {
       const h = tc(helpArgs);
       expect(h.code).toBe(0);
     }
 
+    const help = tc(["courier", "--help"]);
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain("room create <name>");
+    expect(help.stdout).toContain("invite off <invite-id>");
+    expect(help.stdout).toContain("--person");
+    expect(help.stdout).not.toContain("channel create");
+    expect(help.stdout).not.toContain("--visibility");
+    expect(help.stdout).not.toContain("--admitter");
+    const inviteHelp = tc(["courier", "invite", "--help"]);
+    expect(inviteHelp.stdout).toContain("--person");
+    expect(inviteHelp.stdout).toContain("expiresAt");
+
     for (const removed of [
       ["courier", "invite", "--session", "s1"],
       ["courier", "invite", "serve", "inv_1"],
       ["courier", "send", "--thread", "t1", "--text", "hi"],
+      ["courier", "send", "--channel", "c1", "--text", "hi"],
+      ["courier", "invite", "c1", "--admitter", "a1"],
+      ["courier", "invite", "c1", "--ttl", "1h"],
+      ["courier", "invite", "c1", "--recipient", "bob@example.com"],
+      ["courier", "channel", "create", "ops"],
     ]) {
       const bad = tc(removed);
       expect(bad.code).toBe(2);
     }
   }, 15_000);
 
-  test("watch --help succeeds and removed watcher flags exit 2", () => {
+  test("watch --help documents every watcher flag and malformed watcher flags exit 2", () => {
     const h = tc(["courier", "watch", "--help"]);
     expect(h.code).toBe(0);
-    expect(h.stdout).toContain("--profile");
-    expect(h.stdout).toContain("--interval");
-    expect(h.stdout).toContain("--once");
-    expect(h.stdout).toContain("ready");
-    expect(h.stdout).toContain("wake");
-    expect(h.stdout).toContain("grant-expired");
-
-    for (const removed of [
-      ["courier", "watch", "--wake", "none"],
-      ["courier", "watch", "--notify", "none"],
-      ["courier", "watch", "--install-systemd"],
-      ["courier", "watch", "--install-launchd"],
+    for (const text of [
+      "--profile", "--interval", "--once", "--all", "--webhook", "--webhook-secret-file", "--wake", "--exec",
+      "--notify", "--debounce", "--wake-budget", "--wake-timeout", "--install-systemd", "--install-launchd",
+      "ready", "wake", "grant-renewal", "grant-renewed", "grant-expired", "webhook-signature",
     ]) {
-      const bad = tc(removed);
-      expect(bad.code).toBe(2);
+      expect(h.stdout).toContain(text);
+    }
+
+    for (const bad of [
+      ["courier", "watch", "--wake", "sometimes"],
+      ["courier", "watch", "--notify", "exec"],
+      ["courier", "watch", "--install-systemd", "--install-launchd"],
+      ["courier", "watch", "--webhook", "http://hooks.example.com/x"],
+      ["courier", "watch", "--thread", "t1"],
+    ]) {
+      expect(tc(bad).code).toBe(2);
     }
   }, 15_000);
 });
