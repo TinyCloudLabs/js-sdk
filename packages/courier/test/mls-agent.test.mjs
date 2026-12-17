@@ -346,6 +346,7 @@ test('watch stops with a typed event when the grant runs out', async (t) => {
   const out = [];
   const code = await main(['watch', '--interval', '1'], { deps: {
     env: { COURIER_MLS_HOME: h.home }, stdout: (l) => out.push(l), stderr: () => {},
+    fetch: async () => { throw new Error('no network in tests'); },
     now: () => orig + ticks * DAY, sleep: async () => { ticks++; },
     kvTransport: () => ({ read: async () => undefined, list: async () => [], create: async () => {} }),
     nodeFactory: async () => ({ credentialHolderDid: '', async restoreSession(s) { this.credentialHolderDid = s.verificationMethod.split('#')[0]; },
