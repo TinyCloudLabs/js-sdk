@@ -69,6 +69,15 @@ export interface VerifiedOwnerNodeBinding {
   readonly nodeDid: string;
 }
 
+/** An owner-node binding proven by the owner's signed v1 or v2 location record. */
+export type VerifiedRegisteredOwnerNode = {
+  readonly nodeOrigin: string;
+  readonly nodeDid: string;
+} & (
+  | { readonly registryVersion: 1; readonly record: LocationRecord }
+  | { readonly registryVersion: 2; readonly record: LocationRecordV2 }
+);
+
 export interface PublishLocationRecordOptions {
   /** Public registry that stores the signed discovery record. */
   registryUrl: string;
@@ -310,7 +319,10 @@ export interface DiscoverLocalTinyCloudNodeOptions {
   fetch?: typeof fetch;
   /** Optional signed v2 location record to extract local-link candidates from directly. */
   locationRecordV2?: LocationRecordV2;
-  /** Registry API version to query when looking up local-link candidates (default: 1). */
+  /**
+   * Registry API version to query when looking up local-link candidates (default: 2, the signed
+   * owner record that also lists the owner's nodes). Pass 1 for the legacy v1 record.
+   */
   registryVersion?: 1 | 2;
 }
 
@@ -1013,6 +1025,11 @@ export async function resolveCloudLocation(
   };
 }
 
+/**
+ * @deprecated Reads only the legacy v1 location record and falls back to the default
+ * node. Route resources with `resolveRegistryResource`, which uses the owner's signed
+ * v2 record and only the nodes it lists.
+ */
 export async function resolveTinyCloudHosts(
   subject: string,
   options: ResolveTinyCloudHostsOptions = {},
@@ -1038,6 +1055,8 @@ export async function resolveTinyCloudHosts(
       identityStore: options.localNodeIdentityStore,
       verifyRecords: options.verifyRecords,
       fetch: fetchFn,
+      // This legacy helper resolves the v1 record below; its local lookup reads the same record.
+      registryVersion: 1,
     });
     if (local) {
       const multiaddrs = [httpUrlToMultiaddr(local.url)];
@@ -1286,9 +1305,9 @@ async function fetchRegistryLocalLinkCandidates(
   const registryUrl = options.registryUrl ?? DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL;
   const shouldVerify = options.verifyRecords ?? true;
   try {
-    if (options.registryVersion === 2) {
+    if ((options.registryVersion ?? 2) === 2) {
       const record = await fetchLocationRecordV2(registryUrl, options.subject, fetchFn);
-      if (!record) {
+      if (!record || locationOwnerKeyV2(record.subject) !== locationOwnerKeyV2(options.subject)) {
         return [];
       }
       if (shouldVerify && !(await verifyLocationRecordV2(record))) {
@@ -1329,6 +1348,13 @@ async function fetchRegistryLocalLinkCandidates(
   } catch {
     return [];
   }
+}
+
+/** The chain-independent v2 owner key; an EVM address compares case-insensitively. */
+function locationOwnerKeyV2(subject: string): string {
+  return subject.startsWith("did:pkh:")
+    ? subject.slice(subject.lastIndexOf(":") + 1).toLowerCase()
+    : subject;
 }
 
 async function fetchLocationRecordV2(
@@ -1768,49 +1794,103 @@ function boundedSignal(parent: AbortSignal | undefined, timeoutMs: number): { re
 export async function verifyOwnerNodeBinding(
   options: VerifyOwnerNodeBindingOptions,
 ): Promise<VerifiedOwnerNodeBinding> {
-  validateSubject(options.ownerDid);
-  validateSubject(options.nodeDid);
-  const registryUrl = exactHttpOrigin(options.registryUrl, "registry URL");
-  const nodeOrigin = exactHttpOrigin(options.nodeOrigin, "node origin");
-  const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis);
+  const { registryUrl, nodeOrigin, fetchFn } = ownerNodeBindingInputs(options);
   const lookup = boundedSignal(options.signal, options.timeoutMs ?? OWNER_NODE_BINDING_TIMEOUT_MS);
   try {
-    const record = await fetchLocationRecord(registryUrl, options.ownerDid, fetchFn, lookup.signal);
-    if (record === null) {
-      throw new LocationRecordValidationError("owner has no published location record");
-    }
-    if (record.subject !== options.ownerDid || !(await verifyLocationRecord(record))) {
-      throw new LocationRecordValidationError("owner location record signature is invalid");
-    }
-    const publishedOrigins = publishedHttpOrigins(record);
-    if (!publishedOrigins.includes(nodeOrigin)) {
-      throw new LocationRecordValidationError("share target is not in the owner's signed location record");
-    }
-
-    const response = await fetchFn(new URL("/info", nodeOrigin), {
-      redirect: "error",
-      headers: { accept: "application/json" },
-      signal: lookup.signal,
-    });
-    if (!response.ok) {
-      const failure = new LocationRecordValidationError(`target node /info returned HTTP ${response.status}`);
-      Object.assign(failure, { status: response.status });
-      throw failure;
-    }
-    const text = await boundedResponseText(response, "target node /info", 16 * 1024);
-    let body: unknown;
-    try {
-      body = JSON.parse(text) as unknown;
-    } catch {
-      throw new LocationRecordValidationError("target node /info response is not JSON");
-    }
-    if (body === null || typeof body !== "object" || Array.isArray(body)
-      || (body as { nodeId?: unknown }).nodeId !== options.nodeDid) {
-      throw new LocationRecordValidationError("target node identity does not match the share attestation");
-    }
+    const record = await ownerNodeRecordV1(registryUrl, options.ownerDid, nodeOrigin, fetchFn, lookup.signal);
+    await verifyOwnerNodeInfo(nodeOrigin, options.nodeDid, fetchFn, lookup.signal);
     return Object.freeze({ record, nodeOrigin, nodeDid: options.nodeDid });
   } finally {
     lookup.dispose();
+  }
+}
+
+/**
+ * Like {@link verifyOwnerNodeBinding}, and also accepts the owner's signed v2 location
+ * record when it lists a node whose url is the share target origin and whose DID is the
+ * share's node audience. The v1 record is checked first; the v2 record is read only when
+ * the v1 record does not bind the node. Both lookups share one time budget.
+ */
+export async function verifyRegisteredOwnerNode(
+  options: VerifyOwnerNodeBindingOptions,
+): Promise<VerifiedRegisteredOwnerNode> {
+  const { registryUrl, nodeOrigin, fetchFn } = ownerNodeBindingInputs(options);
+  const lookup = boundedSignal(options.signal, options.timeoutMs ?? OWNER_NODE_BINDING_TIMEOUT_MS);
+  try {
+    let verified: { registryVersion: 1; record: LocationRecord } | { registryVersion: 2; record: LocationRecordV2 };
+    try {
+      verified = { registryVersion: 1, record: await ownerNodeRecordV1(registryUrl, options.ownerDid, nodeOrigin, fetchFn, lookup.signal) };
+    } catch (v1Failure) {
+      if (lookup.signal.aborted) throw v1Failure;
+      const record = await fetchLocationRecordV2(registryUrl, options.ownerDid, fetchFn, lookup.signal);
+      if (record === null) throw v1Failure;
+      if (locationOwnerKeyV2(record.subject) !== locationOwnerKeyV2(options.ownerDid) || !(await verifyLocationRecordV2(record))) {
+        throw new LocationRecordValidationError("owner location record signature is invalid");
+      }
+      if (!record.nodes.some((node) => node.url === nodeOrigin && node.did === options.nodeDid)) {
+        throw new LocationRecordValidationError("share target is not in the owner's signed location record");
+      }
+      verified = { registryVersion: 2, record };
+    }
+    await verifyOwnerNodeInfo(nodeOrigin, options.nodeDid, fetchFn, lookup.signal);
+    return Object.freeze({ ...verified, nodeOrigin, nodeDid: options.nodeDid });
+  } finally {
+    lookup.dispose();
+  }
+}
+
+function ownerNodeBindingInputs(options: VerifyOwnerNodeBindingOptions) {
+  validateSubject(options.ownerDid);
+  validateSubject(options.nodeDid);
+  return {
+    registryUrl: exactHttpOrigin(options.registryUrl, "registry URL"),
+    nodeOrigin: exactHttpOrigin(options.nodeOrigin, "node origin"),
+    fetchFn: options.fetch ?? globalThis.fetch.bind(globalThis),
+  };
+}
+
+async function ownerNodeRecordV1(
+  registryUrl: string,
+  ownerDid: string,
+  nodeOrigin: string,
+  fetchFn: LocationFetch,
+  signal: AbortSignal,
+): Promise<LocationRecord> {
+  const record = await fetchLocationRecord(registryUrl, ownerDid, fetchFn, signal);
+  if (record === null) {
+    throw new LocationRecordValidationError("owner has no published location record");
+  }
+  if (record.subject !== ownerDid || !(await verifyLocationRecord(record))) {
+    throw new LocationRecordValidationError("owner location record signature is invalid");
+  }
+  const publishedOrigins = publishedHttpOrigins(record);
+  if (!publishedOrigins.includes(nodeOrigin)) {
+    throw new LocationRecordValidationError("share target is not in the owner's signed location record");
+  }
+  return record;
+}
+
+async function verifyOwnerNodeInfo(nodeOrigin: string, nodeDid: string, fetchFn: LocationFetch, signal: AbortSignal): Promise<void> {
+  const response = await fetchFn(new URL("/info", nodeOrigin), {
+    redirect: "error",
+    headers: { accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) {
+    const failure = new LocationRecordValidationError(`target node /info returned HTTP ${response.status}`);
+    Object.assign(failure, { status: response.status });
+    throw failure;
+  }
+  const text = await boundedResponseText(response, "target node /info", 16 * 1024);
+  let body: unknown;
+  try {
+    body = JSON.parse(text) as unknown;
+  } catch {
+    throw new LocationRecordValidationError("target node /info response is not JSON");
+  }
+  if (body === null || typeof body !== "object" || Array.isArray(body)
+    || (body as { nodeId?: unknown }).nodeId !== nodeDid) {
+    throw new LocationRecordValidationError("target node identity does not match the share attestation");
   }
 }
 

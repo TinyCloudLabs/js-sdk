@@ -9,7 +9,7 @@ import {
   isCanonicalEmailDomain,
   parseCompactUcanAuthorization,
   signCompactPolicyDescendant,
-  verifyOwnerNodeBinding,
+  verifyRegisteredOwnerNode,
   type CredentialRequirement,
   type UnifiedPolicyV2,
 } from "@tinycloud/sdk-core";
@@ -466,7 +466,7 @@ export class ShareReceiverService {
     // Bind the displayed recipient to the owner's signed policy before any
     // host can present it or any credential is requested.
     const requirement = await verifiedShareRequirement(envelope);
-    await verifyOwnerNodeBinding({
+    await verifyRegisteredOwnerNode({
       registryUrl: this.config.registryOrigin,
       ownerDid: envelope.policy.ownerDid,
       nodeOrigin: envelope.target.origin,
