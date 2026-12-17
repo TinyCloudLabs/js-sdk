@@ -22,3 +22,7 @@ export { agentAccess, claimAccess, nodeDelegatedHooksFactory } from './node-acce
 export { delivery, streamKey, commitKey } from './delivery.js'
 export { transferHistory, exportHistoryArchive, importHistoryArchive, type HistoryTransfer, type HistoryArchive } from './history.js'
 export * as mls from './mls.js'
+export {
+  verifyWebhook, WebhookIdStore, WEBHOOK_TOLERANCE_SECONDS, WEBHOOK_ID_STORE_MAX,
+  type VerifyOptions as WebhookVerifyOptions, type WebhookIdSet, type WebhookHeaders,
+} from './webhook.js'

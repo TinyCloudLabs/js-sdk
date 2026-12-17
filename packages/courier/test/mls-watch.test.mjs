@@ -103,7 +103,7 @@ function harness() {
 
 // ---------- webhook signatures ----------
 
-test('webhook signatures verify with the shared secret and the device key; tamper, stale and replay are refused', () => {
+test('webhook signatures verify with the shared secret and the device key; changed, stale and repeated deliveries are refused', () => {
   const v = deviceVault();
   const signer = webhookLib.deviceSigner(v.json);
   assert.equal(signer.did, v.id);
@@ -117,11 +117,11 @@ test('webhook signatures verify with the shared secret and the device key; tampe
 
   const seen = new Set();
   assert.deepEqual(webhookLib.verifyWebhook(headers, body, { secret: SECRET, signerDid: v.id, now, seen }), JSON.parse(body));
-  // Each key alone is enough for a receiver that holds only that one.
-  assert.ok(webhookLib.verifyWebhook(headers, body, { secret: SECRET, now }));
-  assert.ok(webhookLib.verifyWebhook(headers, body, { signerDid: v.id, now }));
+  // Each key alone is enough for a receiver that holds only that one (seen: false checks the same delivery again).
+  assert.ok(webhookLib.verifyWebhook(headers, body, { secret: SECRET, now, seen: false }));
+  assert.ok(webhookLib.verifyWebhook(headers, body, { signerDid: v.id, now, seen: false }));
 
-  assert.throws(() => webhookLib.verifyWebhook(headers, body, { secret: SECRET, now, seen }), /replayed/);
+  assert.throws(() => webhookLib.verifyWebhook(headers, body, { secret: SECRET, now, seen }), /already processed/);
   assert.throws(() => webhookLib.verifyWebhook(headers, body.replace('p1', 'p2'), { secret: SECRET, now }), /bad v1/);
   assert.throws(() => webhookLib.verifyWebhook(headers, body.replace('p1', 'p2'), { signerDid: v.id, now }), /bad v1a/);
   assert.throws(() => webhookLib.verifyWebhook({ ...headers, 'webhook-timestamp': String(now + 1) }, body, { secret: SECRET, now }), /bad v1/);
@@ -161,7 +161,7 @@ test('webhook delivery retries server errors with the same id, never retries a r
   for (const c of calls) {
     assert.equal(c.init.redirect, 'manual');
     assert.equal(c.init.headers['webhook-id'], 'msg_a');
-    webhookLib.verifyWebhook(c.init.headers, c.init.body, { secret: SECRET, signerDid: v.id, now: 1_800_000_000 });
+    webhookLib.verifyWebhook(c.init.headers, c.init.body, { secret: SECRET, signerDid: v.id, now: 1_800_000_000, seen: false });
   }
   calls.length = 0;
   deps.fetch = async (url, init) => { calls.push({ url, init }); return new Response(null, { status: 400 }); };
