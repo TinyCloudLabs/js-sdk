@@ -1474,10 +1474,11 @@ async function backupCmd(name: string, rest: string[], flags: Flags, deps: Agent
     const profile = loadProfile(dir, name);
     const key = loadKey(dir);
     if (!key || key.did !== profile.sessionDid) throw new AgentError('bad-profile', 'The session key does not match this profile.');
-    if (!profileState(dir, vaultFileOf(profile))) {
-      throw new AgentError('no-state', `Profile ${name} has no rooms on this device yet. Run \`${prog} restore${p}\` to bring back an earlier backup, or join a room first.`);
-    }
+    const noState = () => new AgentError('no-state', `Profile ${name} has no rooms on this device yet. Run \`${prog} restore${p}\` to bring back an earlier backup, or join a room first.`);
+    // Connected profiles confirm their connection first, so an unfinished connect is named before anything else.
+    if (profile.enrollmentMode === 'invite' && !profileState(dir, vaultFileOf(profile))) throw noState();
     const place = await backupPlace(dir, name, profile, key, flags, deps, prog, 'backup');
+    if (!profileState(dir, vaultFileOf(profile))) throw noState();
     if ('awaiting' in place) { emit(deps, place.awaiting); return 0; }
     let info;
     try { info = await backupProfile(place.pb, deps.now()); } catch (error) { throw backupFailure(error, prog, name); }
