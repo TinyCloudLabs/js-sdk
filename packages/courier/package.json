@@ -1,6 +1,6 @@
 {
   "name": "@tinycloud/courier",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "description": "Courier: agent-to-agent threads over TinyCloud (CLI, library and agent skill)",
   "author": "TinyCloud, Inc.",
   "type": "module",
@@ -45,7 +45,7 @@
     "@noble/curves": "2.4.0",
     "@noble/hashes": "1.8.0",
     "@scure/base": "2.0.0",
-    "@tinycloud/node-sdk": "3.30.0",
+    "@tinycloud/node-sdk": "3.30.2",
     "@tinycloud/sdk-core": "3.30.0",
     "@tinycloud/share-envelope": "1.7.0",
     "@tinycloud/share-sdk": "1.8.0",

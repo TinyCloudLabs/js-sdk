@@ -1,5 +1,51 @@
 # @tinycloud/cli
 
+## 1.23.1
+
+### Patch Changes
+
+- 085bfd2: Update headless secret permission hints to emit working grant commands (the manifest `"secrets"` block with `auth request --grant --manifest <manifest.json> --secrets-only` for `get`/`delete`, and exact `auth request --grant --cap ...` commands for `list`/`put`), honor `manifest.prefix` (including `""`) across app-manifest resolution and `manifest resolve`, refuse un-skipped `vault/secrets/...` entries in the `secrets` space before owner approval, warn when an explicit whole-network `:default` decrypt accompanies a named-secret read, and align bundled CLI skill guides with per-secret keys and `--secrets-only`.
+
+  Details: TC-4707, TC-4685, TC-1389, TC-2806
+
+## 1.23.0
+
+### Minor Changes
+
+- c7129d2: `tinycloud_share_email` (local MCP only) shares a text file with one email address. Pass `content`, `filename` and `recipient`, and optionally `expiresInSeconds` (120 seconds to 30 days, default 7 days). Only the person who proves that address through the built-in OpenCredentials issuer can open it, and TinyCloud emails them the invitation. The link is never returned. If the session can't decrypt, the first call returns `authority_required` with an OpenKey approval link for one key for this invitation, and you call the tool again after the owner approves. If the invitation can't be delivered the share is revoked, and the result says `revoked: true` only once that is confirmed; otherwise it says `revoked: false` and names the share. If the OpenCredentials issuer can't be reached, nothing is shared. The share is recorded in the owner's share history, so `tinycloud share list` shows it and `tinycloud share revoke <id>` ends it. The permission it needs lets the agent save, read and delete files under the owner's `shares/` folder, so it can change or delete the owner's other shares and see their encrypted copies, but it can't open them. Domain and DID recipients are not supported.
+
+  Run it on a dedicated publisher profile signed in with OpenKey: a delegate-session (agent) profile, one made by importing an owner's grant, is not supported, and the CLI's `share publish --to <email>` fails on it with `AUTH_REQUIRED` (exit 3).
+
+  The one-key invitation approval is part of `@tinycloud/operations` (`@tinycloud/operations/invitation-approval`), and the CLI's `share publish --to <email>` uses it.
+
+  Upgrading: an invitation approval that is still waiting when you upgrade needs to be approved again.
+
+  Details: TC-3582
+
+### Patch Changes
+
+- Updated dependencies [c7129d2]
+  - @tinycloud/operations@0.13.0
+
+## 1.22.0
+
+### Minor Changes
+
+- 2e3698f: `tinycloud setup --download` installs tinycloud-node v1.26.42, pinned with its checksums. With `--yes`, `tinycloud setup` downloads it when no tinycloud-node is installed, as the interactive prompt does by default; `--no-download` uses only a binary already installed or `--node-bin`.
+
+  `tinycloud node service status` reads `ActiveState` and `MainPID` from `systemctl` by name, so an active service reports `running: true` with its pid whatever order `systemctl` prints them in.
+
+  When a Linux machine has no user service manager, `tinycloud setup` runs the node as a background process and now says so: it stops when the machine restarts, and the result names the commands that switch it to a service (`sudo loginctl enable-linger <user>`, then `tinycloud node service install`). The same text is in the JSON output as `serviceNotice`, and `tinycloud node service status` suggests `tinycloud node service install` once user services are available.
+
+  `tinycloud node remote enable tailscale` takes `--https-port <port>` (default 443); the node's address includes the port. Before serving, it reads `tailscale serve status` and stops with a clear message, naming a free port, when another service already answers on that port. `tinycloud node remote disable` turns off only the port this node turned on. When the account may run `tailscale serve` only through sudo, the message gives the exact command.
+
+  Details: TC-4709, TC-4710, TC-4711, TC-4712
+
+### Patch Changes
+
+- @tinycloud/node-sdk@3.30.2
+- @tinycloud/operations@0.12.4
+
 ## 1.21.0
 
 ### Minor Changes

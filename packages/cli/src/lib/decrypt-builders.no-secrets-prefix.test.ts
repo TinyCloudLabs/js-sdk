@@ -100,7 +100,6 @@ describe("decrypt builders never yield a secrets/ prefix", () => {
 // Every non-test source file in cli/operations/mcp that names the decrypt capability, with what it builds. A new
 // file fails here until its builder is reviewed against the rule and listed.
 const DECRYPT_BUILDERS: Record<string, string> = {
-  "cli/src/auth/invitation-key-grant.ts": "checks a signed invitation grant: one exact share/<hex> key",
   "cli/src/auth/renewal-lease.ts": "predicate only (isShareDecryptOnly): checks existing permission entries for Share share/ decrypt vs secrets",
   "cli/src/auth/scoped-login.ts": "checks signed grants: network, share/, one share key or one exact secret key (rawEncryptionOwnerMatches)",
   "cli/src/commands/replica.ts": "warning text only",
@@ -110,8 +109,10 @@ const DECRYPT_BUILDERS: Record<string, string> = {
   "cli/src/output/errors.ts": "static allowlist copy of grantable capability names for error-hint parsing (parity tested in errors.test.ts)",
   "cli/src/share/adapters.ts": "runtime check on the network root",
   "cli/src/share/publishing-manifest.ts": "default/share/ prefix (Share publishing, not secrets)",
+  "operations/src/invitation-key-grant.ts": "checks a signed invitation grant: one exact share/<hex> key",
   "operations/src/invoke.ts": "checks a planned decrypt is one raw encryption resource",
   "operations/src/operations/secrets-get.ts": "planSecretDecrypt: exact key, or network root when the session already holds it and not the key, or on a non-default network",
+  "operations/src/operations/share-email.ts": "runtime check on one exact share/<hex> key (holdsKeyDecrypt), never secrets/",
   "operations/src/secret-capabilities.ts": "the capability constant",
 };
 

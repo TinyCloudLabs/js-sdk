@@ -1,5 +1,11 @@
 # @tinycloud/courier
 
+## 0.12.1
+
+### Patch Changes
+
+- @tinycloud/node-sdk@3.30.2
+
 ## 0.12.0
 
 ### Minor Changes
