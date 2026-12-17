@@ -687,11 +687,11 @@ export async function runWatch(argv: string[], deps: AgentDeps, prog: string, ho
         }
       }
       if (renewal) renewalEvents(await renewal.tick());
-      if (expired || (ready && host.grantExpiresWithin(name, deps))) {
+      // A renewal installed by the tick above clears the expiry; only a grant that is still ending gets here.
+      if ((expired || ready) && host.grantExpiresWithin(name, deps)) {
         // Last chance: an approval that arrived since the last poll still counts.
-        const last = renewal ? await renewal.tick({ force: true }) : [];
-        renewalEvents(last);
-        if (!(last.some((e) => e.type === 'grant-renewed') && !host.grantExpiresWithin(name, deps))) {
+        if (renewal) renewalEvents(await renewal.tick({ force: true }));
+        if (host.grantExpiresWithin(name, deps)) {
           const owner = profile.enrollmentMode === 'owner';
           const connect = `connect${owner ? ' --owner' : ''} --profile ${name}`;
           const message = `The grant for profile ${name} has ended and no renewal was approved. Run \`${prog} ${connect}\`, ` +

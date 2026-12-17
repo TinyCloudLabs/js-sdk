@@ -25,16 +25,6 @@ const FORBIDDEN_REMOVED_COMMANDS = [
   /\bsend <peer> --new\b/,
   /\bstart --link\b/,
   /create-and-serve/,
-  /--wake\b/,
-  /--notify\b/,
-  /--notify-exec\b/,
-  /--install-systemd\b/,
-  /--install-launchd\b/,
-  /--unguarded\b/,
-  /--agent-cli\b/,
-  /--paseo-provider\b/,
-  /--wake-timeout\b/,
-  /--wake-budget\b/,
 ];
 
 function runBin(binPath, args, home) {
@@ -167,20 +157,23 @@ test('documented unified MLS CLI guide examples work on both standalone courier 
     for (const watchArgs of [
       ['watch', '--once', '--profile', 'owner'],
       ['watch', '--once', '--interval', '5', '--profile', 'bot'],
+      ['watch', '--once', '--all', '--profile', 'bot'],
+      ['watch', '--once', '--wake', 'none', '--notify', 'none', '--profile', 'bot'],
     ]) {
       const w = runBin(binPath, [...prefix, ...watchArgs], home);
       assert.equal(w.code, 3, `${label} ${watchArgs.join(' ')} must exit 3 awaiting-grant, got ${w.code}: ${w.stderr}`);
     }
 
-    // Removed legacy flags/subcommands exit 2 cleanly instead of misleading users
+    // Removed legacy flags/subcommands and malformed watch flags exit 2 cleanly instead of misleading users
     for (const removed of [
       ['invite', '--session', 's1'],
       ['invite', 'serve', 'inv_1'],
       ['send', '--thread', 't1', '--text', 'hi'],
-      ['watch', '--wake', 'none'],
-      ['watch', '--notify', 'exec'],
-      ['watch', '--install-systemd'],
-      ['watch', '--install-launchd'],
+      ['watch', '--thread', 't1'],
+      ['watch', '--wake', 'sometimes', '--profile', 'bot'],
+      ['watch', '--notify', 'exec', '--profile', 'bot'],
+      ['watch', '--install-systemd', '--install-launchd', '--profile', 'bot'],
+      ['watch', '--webhook', 'http://hooks.example.com/x', '--profile', 'bot'],
     ]) {
       const bad = runBin(binPath, [...prefix, ...removed], home);
       assert.equal(bad.code, 2, `${label} ${removed.join(' ')} must exit 2, got ${bad.code}: ${bad.stderr}`);
