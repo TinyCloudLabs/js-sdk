@@ -26,7 +26,7 @@ const ROOT = 'xyz.tinycloud.courier/';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const material = (n) => new Uint8Array(32).fill(n);
 const code = (c) => (e) => e instanceof BackupError && e.code === c;
-const vaultOf = (rooms, messages) => JSON.stringify({ v: 4, kind: 'owner', rooms: Array.from({ length: rooms }, (_, i) => ({ id: 'r' + i })), messages: Array.from({ length: messages }, (_, i) => ({ text: 'm' + i })) });
+const vaultOf = (rooms, messages) => JSON.stringify({ v: 4, kind: 'owner', rooms: Array.from({ length: rooms }, (_, i) => ({ id: 'r' + i })), messages: Array.from({ length: messages }, (_, i) => ({ text: 'plaintext-message-' + i })) });
 
 test('the browser entry exports the backup API', () => {
   for (const name of ['backupWorkspace', 'restoreWorkspace', 'deriveBackupKey', 'backupKeyMessage', 'backupPrefix', 'kvBackupStore', 'memoryBackupStore', 'syncedVault', 'backedUpVault', 'readBackup', 'writeBackup', 'BackupError']) {
@@ -57,7 +57,7 @@ test('a backup round trips and alternates slots so the previous backup stays who
   assert.equal((await readBackup(store, key)).vault, vaultOf(3, 9));
 
   // Nothing readable is stored: no vault text, no room ids.
-  for (const v of store.rows.values()) assert.ok(!v.includes('"rooms"') && !v.includes('m0'));
+  for (const v of store.rows.values()) assert.ok(!v.includes('"rooms"') && !v.includes('plaintext-message-'));
 
   // A large workspace spans parts and still opens.
   const big = JSON.stringify({ v: 4, kind: 'owner', rooms: [], messages: Array.from({ length: 4000 }, () => ({ text: Buffer.from(crypto.getRandomValues(new Uint8Array(200))).toString('base64') })) });
