@@ -9,6 +9,7 @@ name: Web SDK tests
 # the real steps execute. The job name must not change (ruleset context).
 on:
   pull_request:
+  merge_group:
   push:
     branches: [master]
   workflow_dispatch:

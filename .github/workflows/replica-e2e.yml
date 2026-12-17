@@ -22,6 +22,7 @@ on:
     # a replica path" step in each job skips the real work for pull requests that
     # touch no replica path, so the jobs still report success. The path list is
     # duplicated in both jobs; keep them identical.
+  merge_group:
   schedule:
     - cron: "17 4 * * 1"
   push:
