@@ -75,7 +75,11 @@ async function nodeProxy(upstream: string): Promise<{ host: string; paths: strin
   return { host, paths };
 }
 
-test("a native grant for the node the owner's record lists for the space is used on that node", async () => {
+/**
+ * The hosted app, with its own node and the owner's personal node in front of one hermetic node; the owner's record
+ * lists only the personal node for the applications space. Both nodes are on loopback.
+ */
+async function recordedNodeApp(allowPrivateNodeHosts: boolean) {
   const fixture = await createHermeticEncryptedNode({ ownerConnectorCapabilities: true, ownerPrivateKey: OWNER_KEY });
   cleanup.push(() => fixture.stop());
   fixture.configureKv(fixture.applicationsSpaceId, { [TRANSCRIPT_KEY]: { value: "owner transcript" } });
@@ -113,6 +117,7 @@ test("a native grant for the node the owner's record lists for the space is used
     openkeyHost: "https://openkey.test",
     approvalTtlSeconds: 300,
     delegationExpiry: "1h",
+    allowPrivateNodeHosts,
   };
   const { serviceDid } = await new RemoteTenantStore(config).nativeServiceIdentity();
   const app = createHostedMcpApp({
@@ -132,12 +137,18 @@ test("a native grant for the node the owner's record lists for the space is used
     { service: "tinycloud.sql", space: fixture.applicationsSpaceId, path: "xyz.tinycloud.tinychat/connectors", actions: ["tinycloud.sql/read"] },
     { service: "tinycloud.kv", space: fixture.applicationsSpaceId, path: "xyz.tinycloud.tinychat/connectors/", actions: ["tinycloud.kv/get", "tinycloud.kv/list"] },
   ], { expiry: "30m" });
-
-  const granted = await app.fetch(new Request("https://mcp.test/native/grant", {
+  const grant = (host: string) => app.fetch(new Request("https://mcp.test/native/grant", {
     method: "POST",
     headers: { host: "mcp.test", "content-type": "application/json", "x-tinycloud-service-credential": CREDENTIAL },
-    body: JSON.stringify({ delegation: serializeDelegation({ ...delegation, host: personal.host }) }),
+    body: JSON.stringify({ delegation: serializeDelegation({ ...delegation, host }) }),
   }));
+  return { app, fixture, main, personal, grant };
+}
+
+test("a native grant for the node the owner's record lists for the space is used on that node", async () => {
+  // Both nodes are on loopback here, which only a store that allows private node hosts uses.
+  const { app, fixture, main, personal, grant } = await recordedNodeApp(true);
+  const granted = await grant(personal.host);
   expect(granted.status).toBe(201);
 
   const called = await app.fetch(new Request("https://mcp.test/mcp", {
@@ -160,6 +171,23 @@ test("a native grant for the node the owner's record lists for the space is used
   expect(body.result?.structuredContent).toMatchObject({ status: "ok", output: { value: expect.stringContaining("owner transcript") } });
   expect(personal.paths).toContain("/invoke");
   expect(main.paths).not.toContain("/invoke");
+}, 60_000);
+
+test("a native grant for a recorded node that is not a public host is refused without contacting it", async () => {
+  const { personal, grant } = await recordedNodeApp(false);
+  const response = await grant(personal.host);
+  expect(response.status).toBe(401);
+  expect(await response.json()).toMatchObject({ error: "native_grant_rejected" });
+  expect(personal.paths).toEqual([]);
+}, 60_000);
+
+test("a native grant naming a public node is refused when the owner's record lists a node that is not a public host", async () => {
+  const { personal, grant } = await recordedNodeApp(false);
+  // The grant names a public node, but activation would go to the record's loopback node.
+  const response = await grant("https://personal-node.example");
+  expect(response.status).toBe(401);
+  expect(await response.json()).toMatchObject({ error: "native_grant_rejected" });
+  expect(personal.paths).toEqual([]);
 }, 60_000);
 
 test("a native grant for another node is refused when the owner has no location record", async () => {
