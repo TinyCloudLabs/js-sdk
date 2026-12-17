@@ -11,6 +11,9 @@ import {
   InMemoryAccountKeyPinStore,
   InMemoryNonceStore,
   InMemorySessionNonceStore,
+  KB_JWT_MAX_AGE_SECONDS,
+  KB_JWT_MAX_FUTURE_SKEW_SECONDS,
+  KB_JWT_MAX_PRESENTATION_CHARS,
   KEY_BINDING_DOMAIN,
   assertValidKbAudience,
   didKeyFromEd25519PublicKey,
@@ -54,8 +57,11 @@ const KEY_JWK_2 = ed25519JwkFromPublicKey(KEY_PUB_2);
 
 const AUDIENCE = "https://forum.example.com";
 const OTHER_AUDIENCE = "https://notes.example.com";
-const SESSION_A = "acct_session_alice";
-const SESSION_B = "acct_session_bob";
+const SESSION_A = "sess_alice_1";
+const SESSION_A_2 = "sess_alice_2";
+const SESSION_B = "sess_bob_1";
+const ACCOUNT_A = "acct_alice";
+const ACCOUNT_B = "acct_bob";
 const NOW = new Date("2026-10-20T00:00:00.000Z");
 const NOW_S = NOW.getTime() / 1000;
 const DAY = 86400;
@@ -179,7 +185,8 @@ function createHarness() {
     didMethods: { issuer: ["web"] },
     audience: AUDIENCE,
     nonceStore,
-    sessionAccount: SESSION_A,
+    sessionId: SESSION_A,
+    accountId: ACCOUNT_A,
     keyPinStore,
   };
   return { issuerSet, nonceStore, keyPinStore, options };
@@ -207,6 +214,9 @@ describe("Ed25519 did:key and RFC 7800/9901 cnf.jwk helpers", () => {
     expect(() => ed25519JwkFromPublicKey(smallOrder)).toThrow(TypeError);
 
     expect(parseEd25519DidKey("did:key:z6MkInvalid")).toBeNull();
+    expect(parseEd25519DidKey(`did:key:z${KEY_DID_1.slice("did:key:z".length, -1)}`)).toBeNull();
+    expect(parseEd25519DidKey(`did:key:z${KEY_DID_1.slice("did:key:z".length)}a`)).toBeNull();
+    expect(parseEd25519DidKey(`did:key:z${"6".repeat(50_000)}`)).toBeNull();
     expect(parseEd25519DidKey("did:pkh:eip155:1:0x0000000000000000000000000000000000000000")).toBeNull();
     expect(parseEd25519DidKey(`did:key:z1${KEY_DID_1.slice("did:key:z".length)}`)).toBeNull();
     expect(parseEd25519DidKey("did:key:k6Mk")).toBeNull();
@@ -339,7 +349,8 @@ describe("verifyHeldKeyPresentation (RFC 9901 kb+jwt + session nonce + first-use
       issuer: ISSUER_DID,
       subject: KEY_DID_1,
       holderJwk: KEY_JWK_1,
-      sessionAccount: SESSION_A,
+      sessionId: SESSION_A,
+      accountId: ACCOUNT_A,
       pinStatus: "pinned",
       expiresAt: new Date((NOW_S - 1000 + 365 * DAY) * 1000),
       credentialId: "urn:uuid:22222222-2222-4222-8222-222222222222",
@@ -356,23 +367,34 @@ describe("verifyHeldKeyPresentation (RFC 9901 kb+jwt + session nonce + first-use
     const presentation2 = `${sdJwtWithoutKb}${buildKbJwt({ sdJwtWithoutKb, nonce: nonce2 })}`;
     const second = await verifyHeldKeyPresentation(presentation2, h.options);
     expect(second.pinStatus).toBe("matched");
-    expect(h.keyPinStore.getPinnedKey(AUDIENCE, SESSION_A)).toBe(KEY_DID_1);
-    expect(h.keyPinStore.getPinnedAccount(AUDIENCE, KEY_DID_1)).toBe(SESSION_A);
+    expect(h.keyPinStore.getPinnedKey(AUDIENCE, ACCOUNT_A)).toBe(KEY_DID_1);
+    expect(h.keyPinStore.getPinnedAccount(AUDIENCE, KEY_DID_1)).toBe(ACCOUNT_A);
   });
 
-  test("enforces single-use session-bound nonces and isolates sessions", async () => {
+  test("enforces single-use session-bound nonces and separates sessionId from accountId pinning", async () => {
     const h = createHarness();
     const sdJwtWithoutKb = sdJwtWithDomainOnly();
     const nonceA = h.nonceStore.issue(AUDIENCE, SESSION_A);
     const presA = `${sdJwtWithoutKb}${buildKbJwt({ sdJwtWithoutKb, nonce: nonceA })}`;
 
-    // Session B cannot steal or burn Session A's nonce
+    // A nonce minted for Session A is not accepted or consumed under Session B
     expect(
-      await codeOf(verifyHeldKeyPresentation(presA, { ...h.options, sessionAccount: SESSION_B })),
+      await codeOf(verifyHeldKeyPresentation(presA, { ...h.options, sessionId: SESSION_B, accountId: ACCOUNT_B })),
     ).toBe("nonce-replayed");
 
     // Session A's nonce is still unspent and succeeds
     expect(await codeOf(verifyHeldKeyPresentation(presA, h.options))).toBe("ok");
+
+    // A fresh sessionId (SESSION_A_2) for the same durable accountId matches its existing pin
+    const nonceA2 = h.nonceStore.issue(AUDIENCE, SESSION_A_2);
+    const presA2 = `${sdJwtWithoutKb}${buildKbJwt({ sdJwtWithoutKb, nonce: nonceA2 })}`;
+    expect(
+      await codeOf(verifyHeldKeyPresentation(presA2, { ...h.options, sessionId: SESSION_A })),
+    ).toBe("nonce-replayed");
+    const resA2 = await verifyHeldKeyPresentation(presA2, { ...h.options, sessionId: SESSION_A_2 });
+    expect(resA2.pinStatus).toBe("matched");
+    expect(resA2.sessionId).toBe(SESSION_A_2);
+    expect(resA2.accountId).toBe(ACCOUNT_A);
 
     // Replaying the spent nonce fails
     expect(await codeOf(verifyHeldKeyPresentation(presA, h.options))).toBe("nonce-replayed");
@@ -385,30 +407,30 @@ describe("verifyHeldKeyPresentation (RFC 9901 kb+jwt + session nonce + first-use
       signingSeed: KEY_SEED_2,
     })}`;
     expect(
-      await codeOf(verifyHeldKeyPresentation(badSigPres, { ...h.options, sessionAccount: SESSION_B })),
+      await codeOf(verifyHeldKeyPresentation(badSigPres, { ...h.options, sessionId: SESSION_B, accountId: ACCOUNT_B })),
     ).toBe("bad-kb-signature");
-    expect(h.keyPinStore.getPinnedKey(AUDIENCE, SESSION_B)).toBeUndefined();
+    expect(h.keyPinStore.getPinnedKey(AUDIENCE, ACCOUNT_B)).toBeUndefined();
     const validPresB = `${sdJwtWithoutKb}${buildKbJwt({
       sdJwtWithoutKb,
       nonce: nonceFail,
     })}`;
     expect(
-      await codeOf(verifyHeldKeyPresentation(validPresB, { ...h.options, sessionAccount: SESSION_B })),
+      await codeOf(verifyHeldKeyPresentation(validPresB, { ...h.options, sessionId: SESSION_B, accountId: ACCOUNT_B })),
     ).toBe("nonce-replayed");
   });
 
-  test("enforces 1:1 account<->did:key pinning per audience and allows independent pins across audiences", async () => {
+  test("enforces 1:1 account<->did:key pinning, supports repin/unpin, and isolates across audiences", async () => {
     const h = createHarness();
     const sd1 = sdJwtWithDomainOnly({ keyDid: KEY_DID_1, jwk: KEY_JWK_1 });
     const sd2 = sdJwtWithDomainOnly({ keyDid: KEY_DID_2, jwk: KEY_JWK_2 });
 
-    // Pin SESSION_A <-> KEY_DID_1 on AUDIENCE
+    // Pin ACCOUNT_A <-> KEY_DID_1 on AUDIENCE
     const n1 = h.nonceStore.issue(AUDIENCE, SESSION_A);
     expect(
       await codeOf(verifyHeldKeyPresentation(`${sd1}${buildKbJwt({ sdJwtWithoutKb: sd1, nonce: n1 })}`, h.options)),
     ).toBe("ok");
 
-    // SESSION_A presenting KEY_DID_2 on AUDIENCE is refused with key-pin-mismatch
+    // ACCOUNT_A presenting KEY_DID_2 on AUDIENCE is refused with key-pin-mismatch
     const n2 = h.nonceStore.issue(AUDIENCE, SESSION_A);
     expect(
       await codeOf(
@@ -418,28 +440,89 @@ describe("verifyHeldKeyPresentation (RFC 9901 kb+jwt + session nonce + first-use
         ),
       ),
     ).toBe("key-pin-mismatch");
-    expect(h.keyPinStore.getPinnedKey(AUDIENCE, SESSION_A)).toBe(KEY_DID_1);
+    expect(h.keyPinStore.getPinnedKey(AUDIENCE, ACCOUNT_A)).toBe(KEY_DID_1);
 
-    // SESSION_B presenting KEY_DID_1 on AUDIENCE is refused with key-pin-mismatch
+    // ACCOUNT_B presenting KEY_DID_1 on AUDIENCE is refused with key-pin-mismatch
     const n3 = h.nonceStore.issue(AUDIENCE, SESSION_B);
     expect(
       await codeOf(
         verifyHeldKeyPresentation(`${sd1}${buildKbJwt({ sdJwtWithoutKb: sd1, nonce: n3 })}`, {
           ...h.options,
-          sessionAccount: SESSION_B,
+          sessionId: SESSION_B,
+          accountId: ACCOUNT_B,
         }),
       ),
     ).toBe("key-pin-mismatch");
-    expect(h.keyPinStore.getPinnedAccount(AUDIENCE, KEY_DID_1)).toBe(SESSION_A);
+    expect(h.keyPinStore.getPinnedAccount(AUDIENCE, KEY_DID_1)).toBe(ACCOUNT_A);
 
-    // Independent verifier audience can pin SESSION_A to KEY_DID_2 cleanly
+    // Pin ACCOUNT_B <-> KEY_DID_2, then test explicit repin conflict, unpin, and rotation
+    expect(await h.keyPinStore.pinOrVerify(AUDIENCE, ACCOUNT_B, KEY_DID_2)).toEqual({ status: "pinned" });
+    expect(await h.keyPinStore.repin(AUDIENCE, ACCOUNT_A, KEY_DID_2)).toEqual({
+      status: "conflict",
+      reason: "key-pinned-other-account",
+    });
+    expect(await h.keyPinStore.unpin(AUDIENCE, ACCOUNT_B)).toBe(true);
+    expect(await h.keyPinStore.unpin(AUDIENCE, ACCOUNT_B)).toBe(false);
+    expect(await h.keyPinStore.repin(AUDIENCE, ACCOUNT_A, KEY_DID_2)).toEqual({ status: "pinned" });
+    expect(await h.keyPinStore.repin(AUDIENCE, ACCOUNT_A, KEY_DID_2)).toEqual({ status: "matched" });
+    expect(h.keyPinStore.getPinnedAccount(AUDIENCE, KEY_DID_1)).toBeUndefined();
+    expect(await h.keyPinStore.pinOrVerify(AUDIENCE, ACCOUNT_B, KEY_DID_1)).toEqual({ status: "pinned" });
+
+    // Independent verifier audience can pin ACCOUNT_A to KEY_DID_1 cleanly
     const nOther = h.nonceStore.issue(OTHER_AUDIENCE, SESSION_A);
     const otherRes = await verifyHeldKeyPresentation(
-      `${sd2}${buildKbJwt({ sdJwtWithoutKb: sd2, nonce: nOther, aud: OTHER_AUDIENCE, signingSeed: KEY_SEED_2 })}`,
+      `${sd1}${buildKbJwt({ sdJwtWithoutKb: sd1, nonce: nOther, aud: OTHER_AUDIENCE, signingSeed: KEY_SEED_1 })}`,
       { ...h.options, audience: OTHER_AUDIENCE },
     );
     expect(otherRes.pinStatus).toBe("pinned");
-    expect(otherRes.subject).toBe(KEY_DID_2);
+    expect(otherRes.subject).toBe(KEY_DID_1);
+  });
+
+  test("enforces kb+jwt iat clock window [-300s, +60s] and maxPresentationChars (16384)", async () => {
+    const h = createHarness();
+    const sdJwtWithoutKb = sdJwtWithDomainOnly();
+
+    // Boundary iat values succeed
+    const nMin = h.nonceStore.issue(AUDIENCE, SESSION_A);
+    expect(
+      await codeOf(
+        verifyHeldKeyPresentation(
+          `${sdJwtWithoutKb}${buildKbJwt({ sdJwtWithoutKb, nonce: nMin, iat: NOW_S - KB_JWT_MAX_AGE_SECONDS })}`,
+          h.options,
+        ),
+      ),
+    ).toBe("ok");
+    const nMax = h.nonceStore.issue(AUDIENCE, SESSION_A);
+    expect(
+      await codeOf(
+        verifyHeldKeyPresentation(
+          `${sdJwtWithoutKb}${buildKbJwt({ sdJwtWithoutKb, nonce: nMax, iat: NOW_S + KB_JWT_MAX_FUTURE_SKEW_SECONDS })}`,
+          h.options,
+        ),
+      ),
+    ).toBe("ok");
+
+    // Out-of-window or non-positive iat refused BEFORE spending nonce
+    const nReuse = h.nonceStore.issue(AUDIENCE, SESSION_A);
+    for (const badIat of [NOW_S - KB_JWT_MAX_AGE_SECONDS - 1, NOW_S + KB_JWT_MAX_FUTURE_SKEW_SECONDS + 1, 0, -1]) {
+      expect(
+        await codeOf(
+          verifyHeldKeyPresentation(
+            `${sdJwtWithoutKb}${buildKbJwt({ sdJwtWithoutKb, nonce: nReuse, iat: badIat })}`,
+            h.options,
+          ),
+        ),
+      ).toBe("bad-kb-jwt");
+    }
+    expect(
+      await codeOf(
+        verifyHeldKeyPresentation(`${sdJwtWithoutKb}${buildKbJwt({ sdJwtWithoutKb, nonce: nReuse })}`, h.options),
+      ),
+    ).toBe("ok");
+
+    // Oversized presentation (> 16384 chars) refused
+    const oversized = `${sdJwtWithoutKb}${"a".repeat(KB_JWT_MAX_PRESENTATION_CHARS - sdJwtWithoutKb.length + 1)}`;
+    expect(await codeOf(verifyHeldKeyPresentation(oversized, h.options))).toBe("bad-presentation");
   });
 
   test("refuses malformed kb+jwt headers, payloads, audiences, nonces, sd_hash, and signatures", async () => {

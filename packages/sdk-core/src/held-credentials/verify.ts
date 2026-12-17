@@ -12,6 +12,9 @@ import { PRESENTATION_STATEMENT, SD_HASH_RESOURCE_PREFIX, assertValidAudience, p
 export { HELD_LIMITS, type AcceptedIssuer, type AcceptedProfile, type VerifiedHeldCredential } from "./credential";
 
 export const KB_JWT_TYP = "kb+jwt";
+export const KB_JWT_MAX_AGE_SECONDS = 300;
+export const KB_JWT_MAX_FUTURE_SKEW_SECONDS = 60;
+export const KB_JWT_MAX_PRESENTATION_CHARS = HELD_LIMITS.sdJwtChars;
 const NONCE_FORMAT = /^[0-9A-Za-z]{22,}$/;
 const SD_HASH_FORMAT = /^[A-Za-z0-9_-]{43}$/;
 
@@ -145,11 +148,13 @@ export interface VerifyHeldKeyPresentationOptions {
   didMethods: { issuer: readonly string[] };
   /** Verifier canonical https:// origin. */
   audience: string;
-  /** Atomic single-use nonce store bound to `sessionAccount`. */
+  /** Atomic single-use nonce store bound to `sessionId`. */
   nonceStore: NonceStore;
-  /** Authenticated login session identifier at the verifier. */
-  sessionAccount: string;
-  /** Atomic 1:1 store pinning each `did:key` to `sessionAccount` on first use. */
+  /** Authenticated ephemeral login session identifier used to bind and consume the single-use challenge nonce. */
+  sessionId: string;
+  /** Durable verifier account identifier pinned 1:1 to the holder `did:key`. */
+  accountId: string;
+  /** Atomic 1:1 store pinning each `did:key` to `accountId` on first use. */
   keyPinStore: AccountKeyPinStore;
   /** Defaults to shipped rows. */
   rows?: readonly ProfileRow[];
@@ -159,7 +164,8 @@ export interface VerifiedHeldKeyCredential {
   issuer: string;
   subject: string;
   holderJwk: Ed25519PublicJwk;
-  sessionAccount: string;
+  sessionId: string;
+  accountId: string;
   pinStatus: "pinned" | "matched";
   expiresAt: Date;
   credentialId: string;
@@ -171,15 +177,15 @@ export interface VerifiedHeldKeyCredential {
 
 /**
  * Verifies an RFC 9901 SD-JWT + `kb+jwt` presentation (`key-did` profile rows such as
- * `tinycloud.email-key-held/v1`). Binds the single-use nonce to the verifier's authenticated
- * login session and pins the `did:key` to that account on first use.
+ * `tinycloud.email-key-held/v1`). Binds the single-use nonce to `sessionId` and pins the
+ * `did:key` to `accountId` on first use.
  */
 export async function verifyHeldKeyPresentation(
   presentation: unknown,
   options: VerifyHeldKeyPresentationOptions,
 ): Promise<VerifiedHeldKeyCredential> {
   // 1. shape and config
-  const { now, issuerSet, acceptedIssuers, acceptedProfiles, didMethods, audience, nonceStore, sessionAccount, keyPinStore } = options;
+  const { now, issuerSet, acceptedIssuers, acceptedProfiles, didMethods, audience, nonceStore, sessionId, accountId, keyPinStore } = options;
   const rows = options.rows ?? DEFAULT_ROWS;
   if (!(now instanceof Date) || Number.isNaN(now.getTime())) refuse("bad-config", "now must be a valid Date");
   if (!IssuerSet.is(issuerSet)) refuse("bad-config", "issuerSet must come from parseIssuerSet");
@@ -189,10 +195,11 @@ export async function verifyHeldKeyPresentation(
   if (!Array.isArray(acceptedIssuers) || acceptedIssuers.length === 0) refuse("bad-config", "acceptedIssuers must not be empty");
   if (!Array.isArray(acceptedProfiles) || acceptedProfiles.length === 0) refuse("bad-config", "acceptedProfiles must not be empty");
   assertValidKbAudience(audience);
-  if (!isValidSessionAccount(sessionAccount)) refuse("bad-config", "sessionAccount must be a non-empty printable ASCII identifier");
+  if (!isValidSessionAccount(sessionId)) refuse("bad-config", "sessionId must be a non-empty printable ASCII identifier");
+  if (!isValidSessionAccount(accountId)) refuse("bad-config", "accountId must be a non-empty printable ASCII identifier");
 
   if (typeof presentation !== "string" || !isAscii(presentation)) refuse("bad-presentation", "presentation must be an ASCII SD-JWT+KB string");
-  if (presentation.length > HELD_LIMITS.sdJwtChars) refuse("bad-presentation", "presentation is too long");
+  if (presentation.length > KB_JWT_MAX_PRESENTATION_CHARS) refuse("bad-presentation", "presentation is too long");
 
   const parts = presentation.split("~");
   if (parts.length < 2) refuse("bad-presentation", "presentation must carry disclosures separator and key-binding JWT");
@@ -224,8 +231,15 @@ export async function verifyHeldKeyPresentation(
     refuse("bad-kb-jwt", "kb+jwt payload must contain only aud, iat, nonce, and sd_hash");
   }
   if (kbPayload.aud !== audience) refuse("bad-kb-jwt", "kb+jwt aud does not match verifier audience");
-  if (typeof kbPayload.iat !== "number" || !Number.isSafeInteger(kbPayload.iat) || kbPayload.iat <= 0) {
-    refuse("bad-kb-jwt", "kb+jwt iat must be a positive integer");
+  const nowSeconds = Math.floor(now.getTime() / 1000);
+  if (
+    typeof kbPayload.iat !== "number" ||
+    !Number.isSafeInteger(kbPayload.iat) ||
+    kbPayload.iat <= 0 ||
+    kbPayload.iat < nowSeconds - KB_JWT_MAX_AGE_SECONDS ||
+    kbPayload.iat > nowSeconds + KB_JWT_MAX_FUTURE_SKEW_SECONDS
+  ) {
+    refuse("bad-kb-jwt", "kb+jwt iat must be a positive integer within the allowed clock window");
   }
   if (typeof kbPayload.sd_hash !== "string" || !SD_HASH_FORMAT.test(kbPayload.sd_hash)) {
     refuse("bad-kb-jwt", "kb+jwt sd_hash must be a base64url SHA-256 digest");
@@ -234,7 +248,7 @@ export async function verifyHeldKeyPresentation(
     refuse("bad-nonce", "nonce must be at least 22 base62 characters (or 32 hex)");
   }
 
-  const consumed = await nonceStore.consume(audience, kbPayload.nonce, sessionAccount);
+  const consumed = await nonceStore.consume(audience, kbPayload.nonce, sessionId);
   if (!consumed.existed) refuse("nonce-replayed", "nonce is unknown, already used, or bound to another session");
 
   // 3. verify the signed issuer SD-JWT, profile row, cnf.jwk, and disclosures
@@ -260,8 +274,8 @@ export async function verifyHeldKeyPresentation(
     refuse("bad-kb-signature", "kb+jwt signature did not verify");
   }
 
-  // 5. pin did:key <-> authenticated sessionAccount on first use (only after all cryptographic checks pass)
-  const pin = await keyPinStore.pinOrVerify(audience, sessionAccount, checked.subjectKey.did);
+  // 5. pin did:key <-> durable accountId on first use (only after all cryptographic checks pass)
+  const pin = await keyPinStore.pinOrVerify(audience, accountId, checked.subjectKey.did);
   if (pin.status === "conflict") {
     refuse("key-pin-mismatch", `key binding conflict (${pin.reason})`);
   }
@@ -270,7 +284,8 @@ export async function verifyHeldKeyPresentation(
     issuer: checked.issuer,
     subject: checked.subjectKey.did,
     holderJwk: checked.subjectKey.jwk,
-    sessionAccount,
+    sessionId,
+    accountId,
     pinStatus: pin.status,
     expiresAt: checked.expiresAt,
     credentialId: checked.credentialId,

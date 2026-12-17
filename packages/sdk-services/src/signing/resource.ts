@@ -7,6 +7,7 @@
  */
 
 import { ed25519 } from "@noble/curves/ed25519";
+import { sha512 } from "@noble/hashes/sha512";
 import { pkhDid } from "@tinycloud/bootstrap";
 
 export const SIGNING_SERVICE = "tinycloud.signing" as const;
@@ -175,10 +176,56 @@ function decodeBase58Btc(value: string): Uint8Array | null {
   return out;
 }
 
+function bytesToNumberLE(bytes: Uint8Array): bigint {
+  let out = 0n;
+  for (let i = bytes.length - 1; i >= 0; i -= 1) {
+    out = (out << 8n) | BigInt(bytes[i]!);
+  }
+  return out;
+}
+
 export function isStrictEd25519PublicKey(bytes: Uint8Array): boolean {
   if (!(bytes instanceof Uint8Array) || bytes.length !== 32) return false;
   try {
     return !ed25519.ExtendedPoint.fromHex(bytes, false).isSmallOrder();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * RFC 8032 strict Ed25519 verification matching dalek `verify_strict`: canonical `S`,
+ * canonical encodings, no small-order public key or `R`, and cofactorless verification.
+ */
+export function verifyStrictEd25519(
+  signature: Uint8Array,
+  message: Uint8Array,
+  publicKey: Uint8Array,
+): boolean {
+  if (
+    !(signature instanceof Uint8Array) ||
+    !(message instanceof Uint8Array) ||
+    !(publicKey instanceof Uint8Array) ||
+    signature.length !== 64 ||
+    !isStrictEd25519PublicKey(publicKey) ||
+    !isStrictEd25519PublicKey(signature.subarray(0, 32))
+  ) {
+    return false;
+  }
+  try {
+    if (!ed25519.verify(signature, message, publicKey, { zip215: false })) {
+      return false;
+    }
+    const Point = ed25519.ExtendedPoint;
+    const R = Point.fromHex(signature.subarray(0, 32), false);
+    const A = Point.fromHex(publicKey, false);
+    const S = bytesToNumberLE(signature.subarray(32));
+    const input = new Uint8Array(32 + 32 + message.length);
+    input.set(signature.subarray(0, 32), 0);
+    input.set(publicKey, 32);
+    input.set(message, 64);
+    const k = bytesToNumberLE(sha512(input)) % ed25519.CURVE.n;
+    return Point.BASE.multiplyUnsafe(S).equals(R.add(A.multiply(k)));
   } catch {
     return false;
   }
@@ -209,6 +256,7 @@ export function signingJwkFromPublicKey(publicKey: Uint8Array): SigningEd25519Pu
 export function parseSigningDidKey(did: unknown): ParsedSigningDidKey | null {
   if (typeof did !== "string" || !did.startsWith("did:key:z")) return null;
   const identifier = did.slice("did:key:z".length);
+  if (identifier.length !== 47) return null;
   const bytes = decodeBase58Btc(identifier);
   if (!bytes || bytes.length !== 34 || bytes[0] !== 0xed || bytes[1] !== 0x01) return null;
   const publicKey = bytes.slice(2);
@@ -257,40 +305,28 @@ export function assertCanonicalSigningOwner(ownerDid: string): string {
     const chain = colon === -1 ? "" : rest.slice(0, colon);
     const address = colon === -1 ? "" : rest.slice(colon + 1);
     if (!/^\d+$/.test(chain) || !/^0x[a-fA-F0-9]{40}$/.test(address)) {
-      throw new SigningResourceError(
-        "bad_owner",
-        `owner DID is not a valid did:pkh:eip155 (got ${JSON.stringify(ownerDid)})`,
-      );
+      throw new SigningResourceError("bad_owner", "owner DID is not a valid did:pkh:eip155");
     }
     const chainId = BigInt(chain);
     if (chainId === 0n || chainId > MAX_U64) {
-      throw new SigningResourceError(
-        "bad_owner",
-        `did:pkh:eip155 chain id must be a positive u64 (got ${JSON.stringify(chain)})`,
-      );
+      throw new SigningResourceError("bad_owner", "did:pkh:eip155 chain id must be a positive u64");
     }
     const checksummed = pkhDid(address, 1).slice(PKH_EIP155_PREFIX.length + 2);
     const canonical = `${PKH_EIP155_PREFIX}${chainId}:${checksummed}`;
     if (canonical !== ownerDid) {
-      throw new SigningResourceError(
-        "non_canonical_owner",
-        `owner DID is not canonical (expected ${canonical})`,
-      );
+      throw new SigningResourceError("non_canonical_owner", "owner DID is not in canonical EIP-55 form");
     }
     return ownerDid;
   }
   if (ownerDid.startsWith("did:key:")) {
     if (parseSigningDidKey(ownerDid) === null) {
-      throw new SigningResourceError(
-        "bad_owner",
-        `owner DID is not a canonical Ed25519 did:key (got ${JSON.stringify(ownerDid)})`,
-      );
+      throw new SigningResourceError("bad_owner", "owner DID is not a canonical Ed25519 did:key");
     }
     return ownerDid;
   }
   throw new SigningResourceError(
     "bad_owner",
-    `owner DID method is not supported for signing keys (got ${JSON.stringify(ownerDid)})`,
+    "owner DID method is not supported for signing keys",
   );
 }
 
@@ -304,7 +340,7 @@ function assertSigningPath(path: string, what: "key path" | "prefix"): void {
   if (!KEY_PATH_RE.test(path)) {
     throw new SigningResourceError(
       "bad_path",
-      `${what} ${JSON.stringify(path)} must match ${KEY_PATH_RE.source}`,
+      `${what} must match ${KEY_PATH_RE.source}`,
     );
   }
 }
@@ -326,7 +362,7 @@ export function parseSigningResource(uri: string): ParsedSigningResource {
   if (sep <= 0) {
     throw new SigningResourceError(
       "malformed",
-      `resource is not <ownerDid>:${SIGNING_NAMESPACE}/<path> (got ${JSON.stringify(uri)})`,
+      `resource is not <ownerDid>:${SIGNING_NAMESPACE}/<path>`,
     );
   }
   const ownerDid = assertCanonicalSigningOwner(body.slice(0, sep));
@@ -347,7 +383,7 @@ export function formatSigningKeyResource(ownerDid: string, path: string): string
   assertSigningPath(path, "key path");
   const resource = `${SIGNING_URN_PREFIX}${canonicalOwner}:${SIGNING_NAMESPACE}/${path}`;
   if (parseSigningResource(resource).kind !== "key") {
-    throw new SigningResourceError("malformed", `built resource is not a key (got ${JSON.stringify(resource)})`);
+    throw new SigningResourceError("malformed", "built resource is not a key");
   }
   return resource;
 }
@@ -358,7 +394,7 @@ export function formatSigningPrefixResource(ownerDid: string, prefix: string): s
   assertSigningPath(prefix, "prefix");
   const resource = `${SIGNING_URN_PREFIX}${canonicalOwner}:${SIGNING_NAMESPACE}/${prefix}/`;
   if (parseSigningResource(resource).kind !== "prefix") {
-    throw new SigningResourceError("malformed", `built resource is not a prefix (got ${JSON.stringify(resource)})`);
+    throw new SigningResourceError("malformed", "built resource is not a prefix");
   }
   return resource;
 }

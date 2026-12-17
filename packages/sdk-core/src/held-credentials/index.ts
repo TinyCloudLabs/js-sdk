@@ -1,6 +1,9 @@
 // Held-credential verifier and store. Use one build (ESM or CJS) of this entry point per process.
 export { HeldCredentialError, type HeldCredentialErrorCode } from "./errors";
 export {
+  KB_JWT_MAX_AGE_SECONDS,
+  KB_JWT_MAX_FUTURE_SKEW_SECONDS,
+  KB_JWT_MAX_PRESENTATION_CHARS,
   KB_JWT_TYP,
   assertValidKbAudience,
   verifyHeldKeyPresentation,

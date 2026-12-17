@@ -1,48 +1,92 @@
 /**
- * Compute over Data D2 credential re-bind types, signing caveats, upfront
- * timestamp clamping, and opaque app-alias helpers.
+ * Credential re-bind types, signing caveats, upfront timestamp clamping,
+ * opaque app-alias helpers, and wire-contract builders/validators for
+ * `tinycloud.credentials/rebind-*`.
  */
 
+import { secp256k1 } from "@noble/curves/secp256k1";
+import { keccak_256 } from "@noble/hashes/sha3";
 import { sha256 } from "@noble/hashes/sha256";
-import { hexEncode } from "../encryption/canonical";
+import { pkhDid } from "@tinycloud/bootstrap";
+import { canonicalize, hexDecode, hexEncode, utf8Encode, type Json } from "../encryption/canonical";
 import {
   assertCanonicalSigningOwner,
+  decodeBase64UrlBytes,
   encodeBase64UrlBytes,
   parseSigningDidKey,
   parseSigningEd25519Jwk,
+  verifyStrictEd25519,
   type SigningEd25519PublicJwk,
 } from "./resource";
 
-export const REBIND_PROOF_TYPE = "tinycloud.credentials/rebind-proof/v1" as const;
-export const REBIND_OWNER_APPROVAL_SCHEMA = "tinycloud.credentials/rebind-owner-approval/v1" as const;
-export const REBIND_REQUEST_SCHEMA = "tinycloud.credentials/rebind-request/v1" as const;
-export const REBIND_RESPONSE_SCHEMA = "tinycloud.credentials/rebind-response/v1" as const;
+export const REBIND_AUDIENCE = "https://witness.credentials.org" as const;
+export const REBIND_CHALLENGE_ENDPOINT = "/v1/credentials/rebind/challenge" as const;
+export const REBIND_ENDPOINT = "/v1/credentials/rebind" as const;
+
+export const REBIND_CHALLENGE_TYPE = "tinycloud.credentials/rebind-challenge/v1" as const;
+export const REBIND_SOURCE_PROOF_TYPE = "tinycloud.credentials/rebind-source-proof/v1" as const;
+export const REBIND_OWNER_APPROVAL_TYPE = "tinycloud.credentials/rebind-owner-approval/v1" as const;
+export const REBIND_TARGET_POP_TYPE = "tinycloud.credentials/rebind-target-pop/v1" as const;
+export const REBIND_RESULT_TYPE = "tinycloud.credentials/rebind-result/v1" as const;
+export const REBIND_ERROR_TYPE = "tinycloud.credentials/error/v1" as const;
 export const REBIND_BATCH_APPROVAL_SCHEMA = "tinycloud.credentials/rebind-batch-approval/v1" as const;
 
 export const EMAIL_HELD_PROFILE_ID = "tinycloud.email-held/v1" as const;
 export const EMAIL_KEY_HELD_PROFILE_ID = "tinycloud.email-key-held/v1" as const;
 export const EMAIL_CREDENTIAL_VCT = "opencredentials.email/v1" as const;
+export const ACCOUNT_BINDING_DOMAIN = "tinycloud.credentials/account-binding/v1" as const;
+export const KEY_BINDING_DOMAIN = "tinycloud.credentials/key-binding/v1" as const;
+export const WITNESS_ISSUER_DID = "did:web:issuer.credentials.org" as const;
 
 export const DEFAULT_WITNESS_ORIGINS: readonly string[] = Object.freeze([
+  "https://witness.credentials.org",
   "https://issuer.credentials.org",
   "https://credentials.org",
 ]);
 
+export const REBIND_CHALLENGE_TTL_SECONDS = 300;
+export const MAX_OWNER_APPROVAL_TTL_SECONDS = 900;
+export const OWNER_APPROVAL_FUTURE_SKEW_SECONDS = 60;
+export const MAX_TARGETS_PER_APPROVAL = 32;
+export const REBIND_TIME_BUCKET_SECONDS = 3600;
 export const DEFAULT_EXP_BUCKET_SECONDS = 3600;
 export const DEFAULT_IAT_BUCKET_SECONDS = 3600;
 export const DEFAULT_SIGNING_CAVEAT_MAX_TTL_SECONDS = 300;
 export const DEFAULT_SIGNING_CAVEAT_MAX_INVOCATIONS = 100;
 export const MAX_EMAIL_CREDENTIAL_LIFETIME_SECONDS = 365 * 24 * 60 * 60;
+export const MAX_REBIND_PRESENTATION_CHARS = 16384;
+export const REBIND_CHALLENGE_NONCE_PATTERN = /^[0-9a-f]{48}$/;
 
 const APP_ALIAS_RE = /^[a-z][a-z0-9_-]{7,63}$/;
 const BINDING_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const KEY_PATH_RE = /^[a-z0-9][a-z0-9._-]{0,63}(?:\/[a-z0-9][a-z0-9._-]{0,63}){0,7}$/;
 const DISCLOSURE_POINTER_RE = /^\/[A-Za-z0-9_]+$/;
 const PROFILE_OR_VCT_RE = /^[a-z0-9][a-z0-9._/-]{0,127}$/;
-const NONCE_RE = /^[0-9A-Za-z]{22,}$/;
+const SHA256_B64U_RE = /^[A-Za-z0-9_-]{43}$/;
 const UUID_V4_JTI_RE = /^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const AUTHORITY_RE = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::([1-9][0-9]{0,4}))?$/;
 const EVM_HEX_RE = /0x[0-9a-f]{4,}/i;
+const RAW_40_HEX_RE = /[0-9a-f]{40}/i;
+const RFC3339_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/;
+const EMAIL_LOCAL_RE = /^[^\s@]+@[^\s@]+$/;
+
+const RESERVED_CREDENTIAL_CLAIMS = new Set([
+  "iss",
+  "sub",
+  "iat",
+  "nbf",
+  "exp",
+  "jti",
+  "vct",
+  "profile",
+  "profileVersion",
+  "holderBinding",
+  "status",
+  "_sd_alg",
+  "_sd",
+  "...",
+  "cnf",
+]);
 
 export type SigningValidationErrorCode =
   | "INVALID_APP_ALIAS"
@@ -66,6 +110,106 @@ export class SigningValidationError extends Error {
   }
 }
 
+export type WitnessRebindErrorCode =
+  | "UNSUPPORTED_PROFILE"
+  | "INVALID_APPROVAL"
+  | "APPROVAL_EXPIRED"
+  | "SOURCE_EXPIRING_TOO_SOON"
+  | "REBIND_OWNER_NOT_RECORDED"
+  | "OWNER_MISMATCH"
+  | "NONCE_REPLAYED"
+  | "REBIND_LINEAGE_NOT_FOUND"
+  | "REBIND_CAP_EXCEEDED"
+  | "RATE_LIMITED"
+  | "REBIND_STORAGE_UNAVAILABLE"
+  | "ISSUER_UNREADY"
+  | "TARGET_NOT_APPROVED"
+  | "INVALID_OWNER"
+  | "INVALID_TARGET"
+  | "INVALID_AUDIENCE"
+  | "INVALID_NONCE"
+  | "KB_JWT_NOT_ACCEPTED"
+  | "INVALID_PROOF_TYPE"
+  | "SIGNATURE_REJECTED"
+  | "SOURCE_EXPIRED"
+  | "SOURCE_NOT_YET_VALID"
+  | "MISSING_SOURCE_CLAIMS"
+  | "INVALID_SOURCE_CREDENTIAL"
+  | "SAME_SUBJECT"
+  | "UNSUPPORTED_REBIND_DIRECTION"
+  | "ISSUER_NOT_YET_VALID"
+  | "ISSUER_RETIRED"
+  | "MALFORMED_REQUEST"
+  | "MALFORMED_JSON"
+  | "MALFORMED_DIGEST";
+
+export interface WitnessRebindError {
+  readonly status: number;
+  readonly type: typeof REBIND_ERROR_TYPE;
+  readonly code: WitnessRebindErrorCode;
+  readonly recoverable: boolean;
+  readonly state: string;
+  readonly message?: string;
+  readonly retryAfter?: number;
+}
+
+const KNOWN_WITNESS_ERROR_CODES: Readonly<Record<string, true>> = Object.assign(
+  Object.create(null) as Record<string, true>,
+  {
+    UNSUPPORTED_PROFILE: true,
+    INVALID_APPROVAL: true,
+    APPROVAL_EXPIRED: true,
+    SOURCE_EXPIRING_TOO_SOON: true,
+    REBIND_OWNER_NOT_RECORDED: true,
+    OWNER_MISMATCH: true,
+    NONCE_REPLAYED: true,
+    REBIND_LINEAGE_NOT_FOUND: true,
+    REBIND_CAP_EXCEEDED: true,
+    RATE_LIMITED: true,
+    REBIND_STORAGE_UNAVAILABLE: true,
+    ISSUER_UNREADY: true,
+    TARGET_NOT_APPROVED: true,
+    INVALID_OWNER: true,
+    INVALID_TARGET: true,
+    INVALID_AUDIENCE: true,
+    INVALID_NONCE: true,
+    KB_JWT_NOT_ACCEPTED: true,
+    INVALID_PROOF_TYPE: true,
+    SIGNATURE_REJECTED: true,
+    SOURCE_EXPIRED: true,
+    SOURCE_NOT_YET_VALID: true,
+    MISSING_SOURCE_CLAIMS: true,
+    INVALID_SOURCE_CREDENTIAL: true,
+    SAME_SUBJECT: true,
+    UNSUPPORTED_REBIND_DIRECTION: true,
+    ISSUER_NOT_YET_VALID: true,
+    ISSUER_RETIRED: true,
+    MALFORMED_REQUEST: true,
+    MALFORMED_JSON: true,
+    MALFORMED_DIGEST: true,
+  } satisfies Record<WitnessRebindErrorCode, true>,
+);
+
+/** Parses a witness JSON error body (`tinycloud.credentials/error/v1`), returning `null` if not a witness error. */
+export function parseWitnessRebindError(status: number, raw: unknown): WitnessRebindError | null {
+  if (!isPlainObject(raw) || raw.type !== REBIND_ERROR_TYPE) return null;
+  if (typeof raw.code !== "string" || KNOWN_WITNESS_ERROR_CODES[raw.code] !== true) return null;
+  if (typeof raw.recoverable !== "boolean" || typeof raw.state !== "string" || raw.state.length === 0) {
+    return null;
+  }
+  return Object.freeze({
+    status,
+    type: REBIND_ERROR_TYPE,
+    code: raw.code as WitnessRebindErrorCode,
+    recoverable: raw.recoverable,
+    state: raw.state,
+    ...(typeof raw.message === "string" && raw.message.length > 0 ? { message: raw.message } : {}),
+    ...(typeof raw.retryAfter === "number" && Number.isSafeInteger(raw.retryAfter) && raw.retryAfter >= 0
+      ? { retryAfter: raw.retryAfter }
+      : {}),
+  });
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const proto = Object.getPrototypeOf(value);
@@ -77,6 +221,12 @@ function isAscii(value: string): boolean {
     if (value.charCodeAt(i) > 0x7f) return false;
   }
   return true;
+}
+
+function exactKeys(record: Record<string, unknown>, expectedSortedKeys: string, errCode: SigningValidationErrorCode, label: string): void {
+  if (Object.keys(record).sort().join() !== expectedSortedKeys) {
+    throw new SigningValidationError(errCode, `${label} has unexpected or missing fields`);
+  }
 }
 
 function parseCanonicalHttpsOrigin(origin: unknown, label: string): string {
@@ -111,9 +261,104 @@ function parseCanonicalHttpsOrigin(origin: unknown, label: string): string {
   return origin;
 }
 
+/** Parses strict RFC 3339 timestamp strings into Unix integer seconds. */
+export function parseRfc3339Seconds(
+  value: unknown,
+  label: string,
+  errCode: SigningValidationErrorCode = "INVALID_TIMESTAMP",
+): number {
+  if (typeof value !== "string") {
+    throw new SigningValidationError(errCode, `${label} must be an RFC 3339 string`);
+  }
+  const m = RFC3339_RE.exec(value);
+  if (!m) {
+    throw new SigningValidationError(errCode, `${label} must be a valid RFC 3339 timestamp`);
+  }
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  const offset = m[8]!;
+  if (month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59) {
+    throw new SigningValidationError(errCode, `${label} contains an out-of-range calendar field`);
+  }
+  const check = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    throw new SigningValidationError(errCode, `${label} contains an invalid calendar date`);
+  }
+  let offsetSeconds = 0;
+  if (offset !== "Z") {
+    const sign = offset[0] === "+" ? 1 : -1;
+    const offHour = Number(offset.slice(1, 3));
+    const offMin = Number(offset.slice(4, 6));
+    if (offHour > 23 || offMin > 59) {
+      throw new SigningValidationError(errCode, `${label} contains an invalid timezone offset`);
+    }
+    offsetSeconds = sign * (offHour * 3600 + offMin * 60);
+  }
+  const utcSeconds = Math.floor(check.getTime() / 1000) - offsetSeconds;
+  if (!Number.isSafeInteger(utcSeconds) || utcSeconds < 0) {
+    throw new SigningValidationError(errCode, `${label} is outside supported timestamp bounds`);
+  }
+  return utcSeconds;
+}
+
+function assertCanonicalOwnerRootDid(did: unknown, errCode: SigningValidationErrorCode): string {
+  if (typeof did !== "string" || !did.startsWith("did:pkh:eip155:1:")) {
+    throw new SigningValidationError(errCode, "ownerRootDid must be a canonical chain-1 did:pkh:eip155 account");
+  }
+  try {
+    return assertCanonicalSigningOwner(did);
+  } catch (error) {
+    throw new SigningValidationError(errCode, error instanceof Error ? error.message : "invalid ownerRootDid");
+  }
+}
+
+function assertCanonicalRebindTargetDid(
+  did: unknown,
+  errCode: SigningValidationErrorCode,
+): { kind: "pkh" | "key"; did: string; jwk?: SigningEd25519PublicJwk } {
+  if (typeof did !== "string") {
+    throw new SigningValidationError(errCode, "targetDid must be a string");
+  }
+  if (did.startsWith("did:key:")) {
+    const parsed = parseSigningDidKey(did);
+    if (!parsed) {
+      throw new SigningValidationError(errCode, "targetDid must be a canonical Ed25519 did:key");
+    }
+    return { kind: "key", did: parsed.did, jwk: parsed.jwk };
+  }
+  if (did.startsWith("did:pkh:eip155:1:")) {
+    try {
+      return { kind: "pkh", did: assertCanonicalSigningOwner(did) };
+    } catch (error) {
+      throw new SigningValidationError(errCode, error instanceof Error ? error.message : "invalid targetDid");
+    }
+  }
+  throw new SigningValidationError(errCode, "targetDid must be a canonical Ed25519 did:key or chain-1 did:pkh:eip155 account");
+}
+
+function hasDisallowedIdentifierFragments(value: string): boolean {
+  return (
+    EVM_HEX_RE.test(value) ||
+    RAW_40_HEX_RE.test(value) ||
+    value.includes("did:") ||
+    value.includes("tinycloud:") ||
+    value.includes(":") ||
+    value.includes("/") ||
+    value.includes("%")
+  );
+}
+
 /**
  * Validates an opaque per-app alias used in app-facing compute paths and receipts.
- * Refuses any raw `0x...` address substring or DID prefix.
+ * Refuses any `0x...` address substring, any 40-hex run, or DID/URN fragments.
  */
 export function assertOpaqueAppAlias(alias: string): string {
   if (typeof alias !== "string" || !APP_ALIAS_RE.test(alias)) {
@@ -122,14 +367,7 @@ export function assertOpaqueAppAlias(alias: string): string {
       "appAlias must match ^[a-z][a-z0-9_-]{7,63}$",
     );
   }
-  if (
-    EVM_HEX_RE.test(alias) ||
-    alias.includes("did:") ||
-    alias.includes("tinycloud:") ||
-    alias.includes(":") ||
-    alias.includes("/") ||
-    alias.includes("%")
-  ) {
+  if (hasDisallowedIdentifierFragments(alias)) {
     throw new SigningValidationError(
       "INVALID_APP_ALIAS",
       "appAlias must be an opaque identifier without address or DID fragments",
@@ -148,6 +386,23 @@ export function isOpaqueAppAlias(alias: unknown): alias is string {
   }
 }
 
+/** Validates an opaque binding identifier, refusing any `0x...` or 40-hex run or DID fragment. */
+export function assertOpaqueBindingId(bindingId: string): string {
+  if (typeof bindingId !== "string" || !BINDING_ID_RE.test(bindingId)) {
+    throw new SigningValidationError(
+      "INVALID_BINDING_ID",
+      "bindingId must match ^[a-z0-9][a-z0-9._-]{0,63}$",
+    );
+  }
+  if (hasDisallowedIdentifierFragments(bindingId)) {
+    throw new SigningValidationError(
+      "INVALID_BINDING_ID",
+      "bindingId must be an opaque identifier without address or DID fragments",
+    );
+  }
+  return bindingId;
+}
+
 /** Generates a random opaque app alias (`app_<32 lowercase hex>`). */
 export function createOpaqueAppAlias(randomBytes?: (length: number) => Uint8Array): string {
   const bytes = randomBytes
@@ -162,25 +417,24 @@ export function createOpaqueAppAlias(randomBytes?: (length: number) => Uint8Arra
 /** Formats an app-facing compute invoke path `/${appAlias}/compute/bindings/${bindingId}` without exposing owner addresses. */
 export function formatOpaqueComputeInvokePath(appAlias: string, bindingId: string): string {
   const cleanAlias = assertOpaqueAppAlias(appAlias);
-  if (typeof bindingId !== "string" || !BINDING_ID_RE.test(bindingId)) {
-    throw new SigningValidationError(
-      "INVALID_BINDING_ID",
-      "bindingId must match ^[a-z0-9][a-z0-9._-]{0,63}$",
-    );
-  }
-  return `/${cleanAlias}/compute/bindings/${bindingId}`;
+  const cleanBindingId = assertOpaqueBindingId(bindingId);
+  return `/${cleanAlias}/compute/bindings/${cleanBindingId}`;
 }
 
 /**
  * Validates a verifier audience for `tinycloud.signing/sign.kb-jwt`.
- * Requires a canonical `https://` origin and refuses witness origins.
+ * Requires a canonical `https://` origin and ALWAYS refuses default witness origins
+ * in addition to any custom `witnessOrigins`.
  */
 export function assertValidSigningAudience(
   audience: string,
-  witnessOrigins: readonly string[] = DEFAULT_WITNESS_ORIGINS,
+  witnessOrigins?: readonly string[],
 ): string {
   const canonical = parseCanonicalHttpsOrigin(audience, "audience");
-  for (const witness of witnessOrigins) {
+  const blocked = witnessOrigins
+    ? [...DEFAULT_WITNESS_ORIGINS, ...witnessOrigins]
+    : DEFAULT_WITNESS_ORIGINS;
+  for (const witness of blocked) {
     const cleanWitness = parseCanonicalHttpsOrigin(witness, "witnessOrigin");
     if (canonical === cleanWitness) {
       throw new SigningValidationError(
@@ -438,100 +692,184 @@ export function bucketRebindIssuedAt(input: BucketRebindIssuedAtInput): number {
   return Math.max(bucketed, issuerNotBeforeSeconds);
 }
 
-export type RebindDirection = "pkh-to-key" | "key-to-pkh" | "key-to-key";
 export type RebindTargetProfile = typeof EMAIL_KEY_HELD_PROFILE_ID | typeof EMAIL_HELD_PROFILE_ID;
+export type RebindProofAlg = "EIP191" | "EdDSA";
 
-export interface RebindOwnerApproval {
-  readonly schema: typeof REBIND_OWNER_APPROVAL_SCHEMA;
-  readonly ownerDid: string;
-  readonly approvedTargetDids: readonly string[];
+export interface RebindOwnerApprovalPayload {
+  readonly type: typeof REBIND_OWNER_APPROVAL_TYPE;
+  readonly audience: string;
+  readonly ownerRootDid: string;
+  readonly sourceDid: string;
+  readonly sourceCredentialHash: string;
+  readonly allowedTargetDids: readonly string[];
   readonly issuedAt: number;
   readonly expiresAt: number;
-  readonly proofSignature: string;
 }
 
-export interface RebindTargetProofOfPossession {
-  readonly type: typeof REBIND_PROOF_TYPE;
-  readonly targetDid: string;
-  readonly nonce: string;
-  readonly audience: string;
+export interface RebindOwnerApproval {
+  readonly payload: RebindOwnerApprovalPayload;
+  readonly alg: "EIP191";
   readonly signature: string;
 }
 
-export interface WitnessRebindChallengeRequest {
-  readonly direction: RebindDirection;
+export interface RebindSourceProofPayload {
+  readonly type: typeof REBIND_SOURCE_PROOF_TYPE;
+  readonly audience: string;
+  readonly nonce: string;
+  readonly ownerRootDid: string;
+  readonly sourceCredentialHash: string;
+  readonly sourceDid: string;
+  readonly sourceProfile: RebindTargetProfile;
+  readonly targetDid: string;
+  readonly targetProfile: RebindTargetProfile;
+}
+
+export interface RebindTargetPopPayload {
+  readonly type: typeof REBIND_TARGET_POP_TYPE;
+  readonly audience: string;
+  readonly nonce: string;
+  readonly ownerRootDid: string;
   readonly sourceCredentialHash: string;
   readonly targetDid: string;
-  readonly audience: string;
+  readonly targetProfile: RebindTargetProfile;
+}
+
+export interface WitnessRebindSourceProof {
+  readonly proofType: typeof REBIND_SOURCE_PROOF_TYPE;
+  readonly alg: RebindProofAlg;
+  readonly signature: string;
+}
+
+export interface WitnessRebindTargetProof {
+  readonly proofType: typeof REBIND_TARGET_POP_TYPE;
+  readonly alg: RebindProofAlg;
+  readonly signature: string;
+}
+
+export interface BuildWitnessRebindChallengeRequestInput {
+  readonly sourceCredential?: string;
+  readonly sourceCredentialHash?: string;
+  readonly targetDid: string;
+  readonly ownerRootDid: string;
+}
+
+export interface WitnessRebindChallengeRequest {
+  readonly sourceCredentialHash: string;
+  readonly targetDid: string;
+  readonly ownerRootDid: string;
+}
+
+export interface ExpectedWitnessRebindChallengeResponse {
+  readonly sourceCredentialHash: string;
+  readonly targetDid: string;
+  readonly ownerRootDid: string;
+  readonly audience?: string;
+  readonly nowSeconds: number;
+  readonly maxTtlSeconds?: number;
 }
 
 export interface WitnessRebindChallengeResponse {
+  readonly type: typeof REBIND_CHALLENGE_TYPE;
   readonly nonce: string;
   readonly audience: string;
-  readonly expiresAt: number;
+  readonly sourceCredentialHash: string;
+  readonly targetDid: string;
+  readonly ownerRootDid: string;
+  readonly expiresAt: string;
+  readonly expiresAtSeconds: number;
 }
 
 export interface BuildWitnessRebindRequestInput {
-  readonly direction: RebindDirection;
-  readonly sourceProfile: RebindTargetProfile;
-  readonly targetProfile: RebindTargetProfile;
+  readonly nonce: string;
+  readonly audience?: string;
   readonly sourceCredential: string;
   readonly sourceCredentialHash?: string;
-  readonly sourceExp: number;
-  readonly requestedExp?: number;
-  readonly nowSeconds: number;
-  readonly bucketSeconds?: number;
-  readonly maxLifetimeSeconds?: number;
   readonly targetDid: string;
-  readonly targetJwk?: SigningEd25519PublicJwk;
-  readonly challengeNonce: string;
-  readonly audience: string;
+  readonly ownerRootDid: string;
+  readonly sourceProof: WitnessRebindSourceProof;
   readonly ownerApproval: RebindOwnerApproval;
-  readonly targetProofOfPossession: RebindTargetProofOfPossession;
-  readonly appAlias?: string;
+  readonly targetProof: WitnessRebindTargetProof;
+  readonly nowSeconds: number;
 }
 
 export interface WitnessRebindRequest {
-  readonly schema: typeof REBIND_REQUEST_SCHEMA;
-  readonly direction: RebindDirection;
-  readonly sourceProfile: RebindTargetProfile;
-  readonly targetProfile: RebindTargetProfile;
-  readonly sourceCredential: string;
-  readonly sourceCredentialHash: string;
-  readonly sourceExp: number;
-  readonly targetDid: string;
-  readonly targetJwk?: SigningEd25519PublicJwk;
-  readonly requestedExp: number;
-  readonly challengeNonce: string;
+  readonly nonce: string;
   readonly audience: string;
+  readonly sourceCredential: string;
+  readonly targetDid: string;
+  readonly ownerRootDid: string;
+  readonly sourceProof: WitnessRebindSourceProof;
   readonly ownerApproval: RebindOwnerApproval;
-  readonly targetProofOfPossession: RebindTargetProofOfPossession;
-  readonly appAlias?: string;
+  readonly targetProof: WitnessRebindTargetProof;
+}
+
+export interface WitnessRebindValidity {
+  readonly issuedAt: string;
+  readonly expiresAt: string;
+  readonly originalVerifiedAt: string;
+}
+
+export interface WitnessRebindHolderBinding {
+  readonly did: string;
+  readonly signingDomain: typeof ACCOUNT_BINDING_DOMAIN | typeof KEY_BINDING_DOMAIN;
 }
 
 export interface WitnessRebindResponse {
-  readonly schema: typeof REBIND_RESPONSE_SCHEMA;
-  readonly direction: RebindDirection;
+  readonly type: typeof REBIND_RESULT_TYPE;
+  readonly format: "vc+sd-jwt";
   readonly profile: RebindTargetProfile;
   readonly profileVersion: 1;
-  readonly vct: string;
-  readonly targetDid: string;
-  readonly targetJwk?: SigningEd25519PublicJwk;
-  readonly sdJwt: string;
+  readonly issuer: string;
+  readonly issuerKid: string;
+  readonly subject: string;
+  readonly holderBinding: WitnessRebindHolderBinding;
+  readonly validity: WitnessRebindValidity;
+  readonly credential: string;
+  readonly credentialDigest: string;
+}
+
+export interface WitnessRebindIssuerKeyExpectation {
+  readonly issuerDid: string;
+  readonly issuerKid: string;
+  readonly publicKey: Uint8Array;
+  readonly notBeforeSeconds: number;
+  readonly retiredAtSeconds?: number | null;
+  readonly notAfterSeconds?: number | null;
+}
+
+export interface VerifiedReboundCredentialSummary {
+  readonly issuer: string;
+  readonly subject: string;
+  readonly holderJwk?: SigningEd25519PublicJwk;
+  readonly issuedAt: Date;
+  readonly expiresAt: Date;
   readonly credentialId: string;
-  readonly issuedAt: number;
-  readonly expiresAt: number;
-  readonly mailboxVerifiedAt: number;
-  readonly remainingRebinds?: number;
-  readonly appAlias?: string;
+  readonly profile: string;
+  readonly profileVersion: number;
+  readonly vct: string;
+  readonly claims: Record<string, Json>;
 }
 
 export interface ExpectedWitnessRebindResponse {
-  readonly direction: RebindDirection;
   readonly targetProfile: RebindTargetProfile;
   readonly targetDid: string;
   readonly sourceExp: number;
+  readonly nowSeconds: number;
   readonly issuerNotBeforeSeconds: number;
+  readonly bucketSeconds?: number;
+  readonly issuerDid?: string;
+  readonly issuerKid?: string;
+  readonly issuerKey?: WitnessRebindIssuerKeyExpectation;
+  readonly verifyCredential?: (sdJwt: string) => VerifiedReboundCredentialSummary;
+}
+
+export interface VerifiedWitnessRebindResponse extends WitnessRebindResponse {
+  readonly credentialId: string;
+  readonly issuedAtSeconds: number;
+  readonly expiresAtSeconds: number;
+  readonly originalVerifiedAtSeconds: number;
+  readonly claims: Record<string, Json>;
+  readonly holderJwk?: SigningEd25519PublicJwk;
 }
 
 export interface RebindBatchRenewalTarget {
@@ -539,15 +877,26 @@ export interface RebindBatchRenewalTarget {
   readonly keyPath: string;
   readonly targetDid: string;
   readonly targetJwk: SigningEd25519PublicJwk;
-  readonly targetProofOfPossession: RebindTargetProofOfPossession;
+  readonly challengeNonce: string;
+  readonly targetProof: {
+    readonly proofType: typeof REBIND_TARGET_POP_TYPE;
+    readonly alg: "EdDSA";
+    readonly signature: string;
+  };
+}
+
+export interface ValidateRebindBatchRenewalOptions {
+  readonly nowSeconds: number;
+  readonly audience: string;
 }
 
 export interface RebindBatchRenewalRequest {
   readonly schema: typeof REBIND_BATCH_APPROVAL_SCHEMA;
-  readonly ownerDid: string;
+  readonly ownerRootDid: string;
   readonly rootCredentialHash: string;
   readonly rootExp: number;
   readonly requestedExp: number;
+  readonly audience: string;
   readonly targets: readonly RebindBatchRenewalTarget[];
   readonly ownerApproval: RebindOwnerApproval;
 }
@@ -556,364 +905,1071 @@ function validateSdJwtWithoutKb(sdJwt: unknown, label: string, errCode: SigningV
   if (typeof sdJwt !== "string" || sdJwt.length === 0 || !isAscii(sdJwt)) {
     throw new SigningValidationError(errCode, `${label} must be a non-empty ASCII SD-JWT`);
   }
+  if (sdJwt.length > MAX_REBIND_PRESENTATION_CHARS) {
+    throw new SigningValidationError(errCode, `${label} exceeds maximum SD-JWT length`);
+  }
   const parts = sdJwt.split("~");
   if (parts.length < 2 || parts[parts.length - 1] !== "") {
     throw new SigningValidationError(errCode, `${label} must end with ~ and omit any kb+jwt`);
   }
+  if (parts.slice(1, -1).some((d) => d.length === 0)) {
+    throw new SigningValidationError(errCode, `${label} contains an empty disclosure`);
+  }
   return sdJwt;
 }
 
-function computeCredentialHash(sdJwt: string): string {
-  const ascii = new Uint8Array(sdJwt.length);
-  for (let i = 0; i < sdJwt.length; i += 1) ascii[i] = sdJwt.charCodeAt(i);
-  return encodeBase64UrlBytes(sha256(ascii));
+/** Computes the canonical SHA-256 base64url digest over an ASCII SD-JWT (without trailing `kb+jwt`). */
+export function computeRebindCredentialHash(sdJwtWithoutKb: string): string {
+  validateSdJwtWithoutKb(sdJwtWithoutKb, "sdJwtWithoutKb", "INVALID_REBIND_REQUEST");
+  return encodeBase64UrlBytes(sha256(utf8Encode(sdJwtWithoutKb)));
 }
 
-function assertDirectionMatchesProfiles(
-  direction: RebindDirection,
-  sourceProfile: RebindTargetProfile,
-  targetProfile: RebindTargetProfile,
-): void {
-  const expected: Record<RebindDirection, [RebindTargetProfile, RebindTargetProfile]> = {
-    "pkh-to-key": [EMAIL_HELD_PROFILE_ID, EMAIL_KEY_HELD_PROFILE_ID],
-    "key-to-pkh": [EMAIL_KEY_HELD_PROFILE_ID, EMAIL_HELD_PROFILE_ID],
-    "key-to-key": [EMAIL_KEY_HELD_PROFILE_ID, EMAIL_KEY_HELD_PROFILE_ID],
-  };
-  const pair = expected[direction];
-  if (!pair || sourceProfile !== pair[0] || targetProfile !== pair[1]) {
-    throw new SigningValidationError(
-      "INVALID_REBIND_REQUEST",
-      `direction ${direction} does not match profiles ${sourceProfile} -> ${targetProfile}`,
-    );
+function assertSha256B64u(value: unknown, label: string, errCode: SigningValidationErrorCode): string {
+  if (typeof value !== "string" || !SHA256_B64U_RE.test(value)) {
+    throw new SigningValidationError(errCode, `${label} must be a 43-character base64url SHA-256 digest`);
   }
+  const decoded = decodeBase64UrlBytes(value);
+  if (!decoded || decoded.length !== 32) {
+    throw new SigningValidationError(errCode, `${label} must decode to 32 bytes`);
+  }
+  return value;
+}
+
+/** Builds the canonical re-bind signing string `type || 0x00 || canonical JSON` (sorted keys, no whitespace). */
+export function buildRebindSigningInput(type: string, payload: Json): string {
+  return `${type}\u0000${canonicalize(payload)}`;
+}
+
+/** UTF-8 bytes of `buildRebindSigningInput(type, payload)`. */
+export function buildRebindSigningInputBytes(type: string, payload: Json): Uint8Array {
+  return utf8Encode(buildRebindSigningInput(type, payload));
+}
+
+export function buildRebindOwnerApprovalSigningInput(payload: RebindOwnerApprovalPayload): string {
+  return buildRebindSigningInput(REBIND_OWNER_APPROVAL_TYPE, {
+    type: payload.type,
+    audience: payload.audience,
+    ownerRootDid: payload.ownerRootDid,
+    sourceDid: payload.sourceDid,
+    sourceCredentialHash: payload.sourceCredentialHash,
+    allowedTargetDids: [...payload.allowedTargetDids],
+    issuedAt: payload.issuedAt,
+    expiresAt: payload.expiresAt,
+  });
+}
+
+export function buildRebindSourceProofSigningInput(payload: RebindSourceProofPayload): string {
+  return buildRebindSigningInput(REBIND_SOURCE_PROOF_TYPE, {
+    type: payload.type,
+    audience: payload.audience,
+    nonce: payload.nonce,
+    ownerRootDid: payload.ownerRootDid,
+    sourceCredentialHash: payload.sourceCredentialHash,
+    sourceDid: payload.sourceDid,
+    sourceProfile: payload.sourceProfile,
+    targetDid: payload.targetDid,
+    targetProfile: payload.targetProfile,
+  });
+}
+
+export function buildRebindTargetPopSigningInput(payload: RebindTargetPopPayload): string {
+  return buildRebindSigningInput(REBIND_TARGET_POP_TYPE, {
+    type: payload.type,
+    audience: payload.audience,
+    nonce: payload.nonce,
+    ownerRootDid: payload.ownerRootDid,
+    sourceCredentialHash: payload.sourceCredentialHash,
+    targetDid: payload.targetDid,
+    targetProfile: payload.targetProfile,
+  });
+}
+
+/** Verifies an EIP-191 `personal_sign` hex signature over `signingInput` against a canonical chain-1 `did:pkh`. */
+export function verifyRebindEip191Signature(
+  signingInput: string | Uint8Array,
+  signatureHex: string,
+  expectedPkhDid: string,
+): boolean {
+  if (
+    typeof signatureHex !== "string" ||
+    signatureHex.includes(".") ||
+    !/^0x[0-9a-fA-F]{130}$/.test(signatureHex)
+  ) {
+    return false;
+  }
+  const body = typeof signingInput === "string" ? utf8Encode(signingInput) : signingInput;
+  const sigBytes = hexDecode(signatureHex.slice(2));
+  const v = sigBytes[64]!;
+  const recovery = v >= 27 ? v - 27 : v;
+  if (recovery !== 0 && recovery !== 1) return false;
+  try {
+    const prefix = utf8Encode(`\x19Ethereum Signed Message:\n${body.length}`);
+    const message = new Uint8Array(prefix.length + body.length);
+    message.set(prefix, 0);
+    message.set(body, prefix.length);
+    const digest = keccak_256(message);
+    const publicKey = secp256k1.Signature.fromCompact(sigBytes.subarray(0, 64))
+      .addRecoveryBit(recovery)
+      .recoverPublicKey(digest)
+      .toRawBytes(false);
+    const address = `0x${hexEncode(keccak_256(publicKey.subarray(1)).subarray(12))}`;
+    return pkhDid(address, 1) === expectedPkhDid;
+  } catch {
+    return false;
+  }
+}
+
+/** Verifies a strict RFC 8032 Ed25519 base64url signature over `signingInput` against a canonical `did:key`. */
+export function verifyRebindEd25519Signature(
+  signingInput: string | Uint8Array,
+  signatureB64Url: string,
+  expectedDidKey: string,
+): boolean {
+  if (typeof signatureB64Url !== "string" || signatureB64Url.includes(".")) return false;
+  const parsedKey = parseSigningDidKey(expectedDidKey);
+  const sig = decodeBase64UrlBytes(signatureB64Url);
+  if (!parsedKey || !sig || sig.length !== 64) return false;
+  const body = typeof signingInput === "string" ? utf8Encode(signingInput) : signingInput;
+  return verifyStrictEd25519(sig, body, parsedKey.publicKey);
+}
+
+function decodeJwtObjectSegment(
+  segment: string,
+  errCode: SigningValidationErrorCode,
+  label: string,
+): Record<string, unknown> {
+  const raw = decodeBase64UrlBytes(segment);
+  if (!raw) {
+    throw new SigningValidationError(errCode, `${label} is not valid unpadded base64url`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
+  } catch {
+    throw new SigningValidationError(errCode, `${label} is not valid UTF-8 JSON`);
+  }
+  if (!isPlainObject(parsed)) {
+    throw new SigningValidationError(errCode, `${label} must be a JSON object`);
+  }
+  return parsed;
+}
+
+function parseSdJwtStructure(
+  sdJwtWithoutKb: string,
+  errCode: SigningValidationErrorCode,
+  label: string,
+): {
+  header: Record<string, unknown>;
+  payload: Record<string, unknown>;
+  headerB64: string;
+  payloadB64: string;
+  sigB64: string;
+  disclosures: string[];
+} {
+  validateSdJwtWithoutKb(sdJwtWithoutKb, label, errCode);
+  const parts = sdJwtWithoutKb.split("~");
+  const jwt = parts[0]!;
+  const segments = jwt.split(".");
+  if (segments.length !== 3 || segments.some((s) => s.length === 0)) {
+    throw new SigningValidationError(errCode, `${label} JWT must have three non-empty segments`);
+  }
+  const [headerB64, payloadB64, sigB64] = segments as [string, string, string];
+  const header = decodeJwtObjectSegment(headerB64, errCode, `${label} header`);
+  const payload = decodeJwtObjectSegment(payloadB64, errCode, `${label} payload`);
+  if (!decodeBase64UrlBytes(sigB64)) {
+    throw new SigningValidationError(errCode, `${label} signature is not valid base64url`);
+  }
+  return {
+    header,
+    payload,
+    headerB64,
+    payloadB64,
+    sigB64,
+    disclosures: parts.slice(1, -1),
+  };
 }
 
 function validateOwnerApproval(
   approval: unknown,
-  requiredTargets: readonly string[],
-  nowSeconds: number,
-  errCode: SigningValidationErrorCode,
+  opts: {
+    expectedAudience: string;
+    expectedOwnerRootDid: string;
+    expectedSourceDid: string;
+    expectedSourceCredentialHash: string;
+    requiredTargets: readonly string[];
+    requireExactTargets: boolean;
+    nowSeconds: number;
+    errCode: SigningValidationErrorCode;
+  },
 ): RebindOwnerApproval {
+  const {
+    expectedAudience,
+    expectedOwnerRootDid,
+    expectedSourceDid,
+    expectedSourceCredentialHash,
+    requiredTargets,
+    requireExactTargets,
+    nowSeconds,
+    errCode,
+  } = opts;
   if (!isPlainObject(approval)) {
     throw new SigningValidationError(errCode, "ownerApproval must be an object");
   }
-  if (approval.schema !== REBIND_OWNER_APPROVAL_SCHEMA) {
-    throw new SigningValidationError(errCode, "ownerApproval schema mismatch");
+  exactKeys(approval, "alg,payload,signature", errCode, "ownerApproval");
+  if (approval.alg !== "EIP191") {
+    throw new SigningValidationError(errCode, "ownerApproval.alg must be EIP191");
   }
-  if (typeof approval.ownerDid !== "string") {
-    throw new SigningValidationError(errCode, "ownerApproval.ownerDid must be a canonical DID");
+  if (typeof approval.signature !== "string" || approval.signature.length === 0) {
+    throw new SigningValidationError(errCode, "ownerApproval.signature is required");
   }
-  try {
-    assertCanonicalSigningOwner(approval.ownerDid);
-  } catch (error) {
-    throw new SigningValidationError(errCode, error instanceof Error ? error.message : "invalid ownerDid");
+  if (!isPlainObject(approval.payload)) {
+    throw new SigningValidationError(errCode, "ownerApproval.payload must be an object");
   }
-  if (!Array.isArray(approval.approvedTargetDids) || approval.approvedTargetDids.length === 0) {
-    throw new SigningValidationError(errCode, "ownerApproval.approvedTargetDids must be non-empty");
+  const payload = approval.payload;
+  exactKeys(
+    payload,
+    "allowedTargetDids,audience,expiresAt,issuedAt,ownerRootDid,sourceCredentialHash,sourceDid,type",
+    errCode,
+    "ownerApproval.payload",
+  );
+  if (payload.type !== REBIND_OWNER_APPROVAL_TYPE) {
+    throw new SigningValidationError(errCode, "ownerApproval.payload.type mismatch");
   }
-  for (const target of approval.approvedTargetDids) {
-    if (typeof target !== "string" || target.length === 0) {
-      throw new SigningValidationError(errCode, "ownerApproval.approvedTargetDids entries must be strings");
-    }
+  const payloadAudience = parseCanonicalHttpsOrigin(payload.audience, "ownerApproval.payload.audience");
+  if (payloadAudience !== expectedAudience) {
+    throw new SigningValidationError(errCode, "ownerApproval.payload.audience mismatch");
   }
-  for (const requiredTarget of requiredTargets) {
-    if (!approval.approvedTargetDids.includes(requiredTarget)) {
-      throw new SigningValidationError(
-        errCode,
-        `ownerApproval must explicitly authorize target ${requiredTarget}`,
-      );
-    }
+  const payloadOwner = assertCanonicalOwnerRootDid(payload.ownerRootDid, errCode);
+  if (payloadOwner !== expectedOwnerRootDid) {
+    throw new SigningValidationError(errCode, "ownerApproval.payload.ownerRootDid mismatch");
+  }
+  if (payload.sourceDid !== expectedSourceDid) {
+    throw new SigningValidationError(errCode, "ownerApproval.payload.sourceDid mismatch");
+  }
+  if (payload.sourceCredentialHash !== expectedSourceCredentialHash) {
+    throw new SigningValidationError(errCode, "ownerApproval.payload.sourceCredentialHash mismatch");
   }
   if (
-    typeof approval.issuedAt !== "number" ||
-    !Number.isSafeInteger(approval.issuedAt) ||
-    typeof approval.expiresAt !== "number" ||
-    !Number.isSafeInteger(approval.expiresAt) ||
-    approval.expiresAt <= approval.issuedAt ||
-    approval.expiresAt <= nowSeconds
+    !Array.isArray(payload.allowedTargetDids) ||
+    payload.allowedTargetDids.length === 0 ||
+    payload.allowedTargetDids.length > MAX_TARGETS_PER_APPROVAL
   ) {
-    throw new SigningValidationError(errCode, "ownerApproval validity window is invalid or expired");
+    throw new SigningValidationError(
+      errCode,
+      `ownerApproval.payload.allowedTargetDids must contain 1 to ${MAX_TARGETS_PER_APPROVAL} entries`,
+    );
   }
-  if (typeof approval.proofSignature !== "string" || approval.proofSignature.length === 0) {
-    throw new SigningValidationError(errCode, "ownerApproval.proofSignature is required");
+  const seenTargets = new Set<string>();
+  const cleanTargets: string[] = [];
+  for (const item of payload.allowedTargetDids) {
+    const parsedTarget = assertCanonicalRebindTargetDid(item, errCode);
+    if (parsedTarget.kind === "pkh" && parsedTarget.did !== expectedOwnerRootDid) {
+      throw new SigningValidationError(errCode, "ownerApproval cannot target a different wallet owner");
+    }
+    if (seenTargets.has(parsedTarget.did)) {
+      throw new SigningValidationError(errCode, "ownerApproval.payload.allowedTargetDids must be unique");
+    }
+    seenTargets.add(parsedTarget.did);
+    cleanTargets.push(parsedTarget.did);
+  }
+  for (const requiredTarget of requiredTargets) {
+    if (!seenTargets.has(requiredTarget)) {
+      throw new SigningValidationError(errCode, "ownerApproval does not authorize requested target");
+    }
+  }
+  if (requireExactTargets && cleanTargets.length !== requiredTargets.length) {
+    throw new SigningValidationError(errCode, "ownerApproval.allowedTargetDids must match batch targets exactly");
+  }
+  if (
+    typeof payload.issuedAt !== "number" ||
+    !Number.isSafeInteger(payload.issuedAt) ||
+    typeof payload.expiresAt !== "number" ||
+    !Number.isSafeInteger(payload.expiresAt) ||
+    payload.issuedAt <= 0 ||
+    payload.expiresAt <= payload.issuedAt
+  ) {
+    throw new SigningValidationError(errCode, "ownerApproval timestamps are invalid");
+  }
+  const ttl = payload.expiresAt - payload.issuedAt;
+  if (ttl <= 0 || ttl > MAX_OWNER_APPROVAL_TTL_SECONDS) {
+    throw new SigningValidationError(
+      errCode,
+      `ownerApproval TTL must not exceed ${MAX_OWNER_APPROVAL_TTL_SECONDS}s`,
+    );
+  }
+  if (payload.issuedAt > nowSeconds + OWNER_APPROVAL_FUTURE_SKEW_SECONDS) {
+    throw new SigningValidationError(
+      errCode,
+      `ownerApproval issuedAt exceeds +${OWNER_APPROVAL_FUTURE_SKEW_SECONDS}s skew limit`,
+    );
+  }
+  if (nowSeconds >= payload.expiresAt) {
+    throw new SigningValidationError(errCode, "ownerApproval has expired");
+  }
+
+  const normalizedPayload: RebindOwnerApprovalPayload = Object.freeze({
+    type: REBIND_OWNER_APPROVAL_TYPE,
+    audience: payloadAudience,
+    ownerRootDid: payloadOwner,
+    sourceDid: expectedSourceDid,
+    sourceCredentialHash: expectedSourceCredentialHash,
+    allowedTargetDids: Object.freeze(cleanTargets),
+    issuedAt: payload.issuedAt,
+    expiresAt: payload.expiresAt,
+  });
+  const signingInput = buildRebindOwnerApprovalSigningInput(normalizedPayload);
+  if (!verifyRebindEip191Signature(signingInput, approval.signature, expectedOwnerRootDid)) {
+    throw new SigningValidationError(errCode, "ownerApproval EIP-191 signature verification failed");
   }
   return Object.freeze({
-    schema: REBIND_OWNER_APPROVAL_SCHEMA,
-    ownerDid: approval.ownerDid,
-    approvedTargetDids: Object.freeze([...(approval.approvedTargetDids as string[])]),
-    issuedAt: approval.issuedAt,
-    expiresAt: approval.expiresAt,
-    proofSignature: approval.proofSignature,
+    payload: normalizedPayload,
+    alg: "EIP191" as const,
+    signature: approval.signature,
   });
 }
 
-function validateTargetPop(
-  pop: unknown,
-  expectedTargetDid: string,
-  expectedNonce: string | undefined,
-  expectedAudience: string | undefined,
+function validateDedicatedProof<T extends typeof REBIND_SOURCE_PROOF_TYPE | typeof REBIND_TARGET_POP_TYPE>(
+  rawProof: unknown,
+  expectedProofType: T,
+  expectedAlg: RebindProofAlg,
+  signingInput: string,
+  signerDid: string,
   errCode: SigningValidationErrorCode,
-): RebindTargetProofOfPossession {
-  if (!isPlainObject(pop)) {
-    throw new SigningValidationError(errCode, "targetProofOfPossession must be an object");
+  label: string,
+): { readonly proofType: T; readonly alg: RebindProofAlg; readonly signature: string } {
+  if (!isPlainObject(rawProof)) {
+    throw new SigningValidationError(errCode, `${label} must be an object`);
   }
-  if (pop.type !== REBIND_PROOF_TYPE) {
-    throw new SigningValidationError(errCode, `targetProofOfPossession.type must be ${REBIND_PROOF_TYPE}`);
+  exactKeys(rawProof, "alg,proofType,signature", errCode, label);
+  if (rawProof.proofType !== expectedProofType) {
+    throw new SigningValidationError(errCode, `${label}.proofType must be ${expectedProofType}`);
   }
-  if (pop.targetDid !== expectedTargetDid) {
-    throw new SigningValidationError(errCode, "targetProofOfPossession.targetDid mismatch");
+  if (rawProof.alg !== expectedAlg) {
+    throw new SigningValidationError(errCode, `${label}.alg must be ${expectedAlg}`);
   }
-  if (typeof pop.nonce !== "string" || !NONCE_RE.test(pop.nonce)) {
-    throw new SigningValidationError(errCode, "targetProofOfPossession.nonce must be at least 22 base62 characters");
+  if (typeof rawProof.signature !== "string" || rawProof.signature.length === 0 || rawProof.signature.includes(".")) {
+    throw new SigningValidationError(errCode, `${label}.signature is invalid`);
   }
-  if (expectedNonce !== undefined && pop.nonce !== expectedNonce) {
-    throw new SigningValidationError(errCode, "targetProofOfPossession.nonce does not match challengeNonce");
-  }
-  const cleanAudience = parseCanonicalHttpsOrigin(pop.audience, "targetProofOfPossession.audience");
-  if (expectedAudience !== undefined && cleanAudience !== expectedAudience) {
-    throw new SigningValidationError(errCode, "targetProofOfPossession.audience mismatch");
-  }
-  if (typeof pop.signature !== "string" || pop.signature.length === 0) {
-    throw new SigningValidationError(errCode, "targetProofOfPossession.signature is required");
+  const ok =
+    expectedAlg === "EIP191"
+      ? verifyRebindEip191Signature(signingInput, rawProof.signature, signerDid)
+      : verifyRebindEd25519Signature(signingInput, rawProof.signature, signerDid);
+  if (!ok) {
+    throw new SigningValidationError(errCode, `${label} signature verification failed`);
   }
   return Object.freeze({
-    type: REBIND_PROOF_TYPE,
-    targetDid: expectedTargetDid,
-    nonce: pop.nonce,
-    audience: cleanAudience,
-    signature: pop.signature,
+    proofType: expectedProofType,
+    alg: expectedAlg,
+    signature: rawProof.signature,
   });
 }
 
 /**
- * Builds and validates a D2 witness re-bind request (`did:pkh` <-> `did:key` or `did:key` -> `did:key`)
- * with upfront Principle #22 `exp` clamping, exact target approval, and target PoP binding.
+ * Builds and validates a `POST /v1/credentials/rebind/challenge` request matching `OpenCredentials#312`.
+ */
+export function buildWitnessRebindChallengeRequest(
+  input: BuildWitnessRebindChallengeRequestInput,
+): WitnessRebindChallengeRequest {
+  const ownerRootDid = assertCanonicalOwnerRootDid(input.ownerRootDid, "INVALID_REBIND_REQUEST");
+  const target = assertCanonicalRebindTargetDid(input.targetDid, "INVALID_REBIND_REQUEST");
+  if (target.kind === "pkh" && target.did !== ownerRootDid) {
+    throw new SigningValidationError(
+      "INVALID_REBIND_REQUEST",
+      "did:pkh targetDid must equal ownerRootDid",
+    );
+  }
+  let sourceCredentialHash: string;
+  if (input.sourceCredential !== undefined) {
+    sourceCredentialHash = computeRebindCredentialHash(input.sourceCredential);
+    if (input.sourceCredentialHash !== undefined && input.sourceCredentialHash !== sourceCredentialHash) {
+      throw new SigningValidationError(
+        "INVALID_REBIND_REQUEST",
+        "sourceCredentialHash does not match SHA-256 of sourceCredential",
+      );
+    }
+  } else {
+    sourceCredentialHash = assertSha256B64u(
+      input.sourceCredentialHash,
+      "sourceCredentialHash",
+      "INVALID_REBIND_REQUEST",
+    );
+  }
+  return {
+    sourceCredentialHash,
+    targetDid: target.did,
+    ownerRootDid,
+  };
+}
+
+/**
+ * Validates a `201 Created` response from `POST /v1/credentials/rebind/challenge`.
+ */
+export function validateWitnessRebindChallengeResponse(
+  raw: unknown,
+  expected: ExpectedWitnessRebindChallengeResponse,
+): WitnessRebindChallengeResponse {
+  if (!Number.isSafeInteger(expected.nowSeconds) || expected.nowSeconds < 0) {
+    throw new SigningValidationError("INVALID_TIMESTAMP", "nowSeconds must be a non-negative integer");
+  }
+  if (!isPlainObject(raw)) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "rebind challenge response must be an object");
+  }
+  exactKeys(
+    raw,
+    "audience,expiresAt,nonce,ownerRootDid,sourceCredentialHash,targetDid,type",
+    "INVALID_REBIND_RESPONSE",
+    "rebind challenge response",
+  );
+  if (raw.type !== REBIND_CHALLENGE_TYPE) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "rebind challenge type mismatch");
+  }
+  if (typeof raw.nonce !== "string" || !REBIND_CHALLENGE_NONCE_PATTERN.test(raw.nonce)) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "rebind challenge nonce must be 48 lowercase hex chars");
+  }
+  const expectedAudience = parseCanonicalHttpsOrigin(expected.audience ?? REBIND_AUDIENCE, "expected.audience");
+  const audience = parseCanonicalHttpsOrigin(raw.audience, "challengeResponse.audience");
+  if (audience !== expectedAudience) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "rebind challenge audience mismatch");
+  }
+  if (raw.sourceCredentialHash !== expected.sourceCredentialHash) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "rebind challenge sourceCredentialHash mismatch");
+  }
+  if (raw.targetDid !== expected.targetDid) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "rebind challenge targetDid mismatch");
+  }
+  if (raw.ownerRootDid !== expected.ownerRootDid) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "rebind challenge ownerRootDid mismatch");
+  }
+  const expiresAtSeconds = parseRfc3339Seconds(
+    raw.expiresAt,
+    "challengeResponse.expiresAt",
+    "INVALID_REBIND_RESPONSE",
+  );
+  const maxTtl = expected.maxTtlSeconds ?? REBIND_CHALLENGE_TTL_SECONDS;
+  if (expiresAtSeconds <= expected.nowSeconds || expiresAtSeconds > expected.nowSeconds + maxTtl) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "rebind challenge expiresAt is expired or exceeds TTL");
+  }
+  return {
+    type: REBIND_CHALLENGE_TYPE,
+    nonce: raw.nonce,
+    audience,
+    sourceCredentialHash: raw.sourceCredentialHash as string,
+    targetDid: raw.targetDid as string,
+    ownerRootDid: raw.ownerRootDid as string,
+    expiresAt: raw.expiresAt as string,
+    expiresAtSeconds,
+  };
+}
+
+/**
+ * Builds and cryptographically validates a `POST /v1/credentials/rebind` request
+ * matching `OpenCredentials#312`: canonical `did:pkh` `ownerRootDid`, same-owner checks,
+ * EIP-191 `ownerApproval`, and dedicated `sourceProof` / `targetProof` over `type || 0x00 || canonical JSON`.
  */
 export function buildWitnessRebindRequest(input: BuildWitnessRebindRequestInput): WitnessRebindRequest {
-  assertDirectionMatchesProfiles(input.direction, input.sourceProfile, input.targetProfile);
+  if (!Number.isSafeInteger(input.nowSeconds) || input.nowSeconds < 0) {
+    throw new SigningValidationError("INVALID_TIMESTAMP", "nowSeconds must be a non-negative integer");
+  }
+  const audience = parseCanonicalHttpsOrigin(input.audience ?? REBIND_AUDIENCE, "audience");
+  if (typeof input.nonce !== "string" || !REBIND_CHALLENGE_NONCE_PATTERN.test(input.nonce)) {
+    throw new SigningValidationError("INVALID_REBIND_REQUEST", "nonce must be 48 lowercase hex characters");
+  }
+  const ownerRootDid = assertCanonicalOwnerRootDid(input.ownerRootDid, "INVALID_REBIND_REQUEST");
   const sourceCredential = validateSdJwtWithoutKb(
     input.sourceCredential,
     "sourceCredential",
     "INVALID_REBIND_REQUEST",
   );
-  const sourceCredentialHash = computeCredentialHash(sourceCredential);
+  const sourceCredentialHash = computeRebindCredentialHash(sourceCredential);
   if (input.sourceCredentialHash !== undefined && input.sourceCredentialHash !== sourceCredentialHash) {
     throw new SigningValidationError(
       "INVALID_REBIND_REQUEST",
       "sourceCredentialHash does not match SHA-256 of sourceCredential",
     );
   }
-  if (typeof input.challengeNonce !== "string" || !NONCE_RE.test(input.challengeNonce)) {
-    throw new SigningValidationError("INVALID_REBIND_REQUEST", "challengeNonce must be at least 22 base62 characters");
-  }
-  const audience = parseCanonicalHttpsOrigin(input.audience, "audience");
 
-  let targetJwk: SigningEd25519PublicJwk | undefined;
-  if (input.targetProfile === EMAIL_KEY_HELD_PROFILE_ID) {
-    const parsedTarget = parseSigningDidKey(input.targetDid);
-    if (!parsedTarget) {
-      throw new SigningValidationError("INVALID_REBIND_REQUEST", "targetDid must be a canonical Ed25519 did:key");
+  const parsedSource = parseSdJwtStructure(sourceCredential, "INVALID_REBIND_REQUEST", "sourceCredential");
+  const rawSourceProfile = parsedSource.payload.profile;
+  if (rawSourceProfile !== EMAIL_HELD_PROFILE_ID && rawSourceProfile !== EMAIL_KEY_HELD_PROFILE_ID) {
+    throw new SigningValidationError("INVALID_REBIND_REQUEST", "unsupported sourceCredential profile");
+  }
+  const sourceExp = parsedSource.payload.exp;
+  if (typeof sourceExp !== "number" || !Number.isSafeInteger(sourceExp) || sourceExp <= input.nowSeconds) {
+    throw new SigningValidationError("SOURCE_CREDENTIAL_EXPIRED", "sourceCredential has expired");
+  }
+
+  const target = assertCanonicalRebindTargetDid(input.targetDid, "INVALID_REBIND_REQUEST");
+  let sourceDid: string;
+  let sourceAlg: RebindProofAlg;
+  let targetProfile: RebindTargetProfile;
+
+  if (rawSourceProfile === EMAIL_HELD_PROFILE_ID) {
+    sourceDid = assertCanonicalOwnerRootDid(parsedSource.payload.sub, "INVALID_REBIND_REQUEST");
+    if (sourceDid !== ownerRootDid) {
+      throw new SigningValidationError("INVALID_REBIND_REQUEST", "root sourceCredential sub must equal ownerRootDid");
     }
-    if (input.targetJwk !== undefined) {
-      const parsedJwk = parseSigningEd25519Jwk(input.targetJwk);
-      if (!parsedJwk || parsedJwk.did !== parsedTarget.did) {
-        throw new SigningValidationError("INVALID_REBIND_REQUEST", "targetJwk must match targetDid");
-      }
-      targetJwk = parsedJwk.jwk;
-    } else {
-      targetJwk = parsedTarget.jwk;
+    if (target.kind !== "key") {
+      throw new SigningValidationError("INVALID_REBIND_REQUEST", "did:pkh root credential can only re-bind to a did:key");
     }
+    sourceAlg = "EIP191";
+    targetProfile = EMAIL_KEY_HELD_PROFILE_ID;
   } else {
-    try {
-      assertCanonicalSigningOwner(input.targetDid);
-    } catch (error) {
-      throw new SigningValidationError("INVALID_REBIND_REQUEST", error instanceof Error ? error.message : "invalid targetDid");
+    const parsedSourceKey = parseSigningDidKey(parsedSource.payload.sub);
+    if (!parsedSourceKey) {
+      throw new SigningValidationError("INVALID_REBIND_REQUEST", "key-bound sourceCredential sub must be a canonical did:key");
     }
-    if (!input.targetDid.startsWith("did:pkh:eip155:1:")) {
-      throw new SigningValidationError("INVALID_REBIND_REQUEST", "targetDid must be a chain-1 did:pkh:eip155 account");
-    }
-    if (input.targetJwk !== undefined) {
-      throw new SigningValidationError("INVALID_REBIND_REQUEST", "targetJwk must be omitted for account-pkh targetProfile");
+    sourceDid = parsedSourceKey.did;
+    sourceAlg = "EdDSA";
+    if (target.kind === "pkh") {
+      if (target.did !== ownerRootDid) {
+        throw new SigningValidationError(
+          "INVALID_REBIND_REQUEST",
+          "did:key -> did:pkh re-bind requires targetDid === ownerRootDid",
+        );
+      }
+      targetProfile = EMAIL_HELD_PROFILE_ID;
+    } else {
+      if (target.did === sourceDid) {
+        throw new SigningValidationError("INVALID_REBIND_REQUEST", "did:key -> did:key requires a distinct targetDid");
+      }
+      targetProfile = EMAIL_KEY_HELD_PROFILE_ID;
     }
   }
 
-  const requestedExp = clampRebindExpiryDown({
-    sourceExp: input.sourceExp,
-    requestedExp: input.requestedExp,
+  const ownerApproval = validateOwnerApproval(input.ownerApproval, {
+    expectedAudience: audience,
+    expectedOwnerRootDid: ownerRootDid,
+    expectedSourceDid: sourceDid,
+    expectedSourceCredentialHash: sourceCredentialHash,
+    requiredTargets: [target.did],
+    requireExactTargets: false,
     nowSeconds: input.nowSeconds,
-    bucketSeconds: input.bucketSeconds,
-    maxLifetimeSeconds: input.maxLifetimeSeconds,
+    errCode: "INVALID_REBIND_REQUEST",
   });
 
-  const ownerApproval = validateOwnerApproval(
-    input.ownerApproval,
-    [input.targetDid],
-    input.nowSeconds,
-    "INVALID_REBIND_REQUEST",
-  );
-  const targetProofOfPossession = validateTargetPop(
-    input.targetProofOfPossession,
-    input.targetDid,
-    input.challengeNonce,
+  const sourceSigningInput = buildRebindSourceProofSigningInput({
+    type: REBIND_SOURCE_PROOF_TYPE,
     audience,
+    nonce: input.nonce,
+    ownerRootDid,
+    sourceCredentialHash,
+    sourceDid,
+    sourceProfile: rawSourceProfile,
+    targetDid: target.did,
+    targetProfile,
+  });
+  const sourceProof = validateDedicatedProof(
+    input.sourceProof,
+    REBIND_SOURCE_PROOF_TYPE,
+    sourceAlg,
+    sourceSigningInput,
+    sourceDid,
     "INVALID_REBIND_REQUEST",
+    "sourceProof",
   );
-  const appAlias = input.appAlias !== undefined ? assertOpaqueAppAlias(input.appAlias) : undefined;
+
+  const targetAlg: RebindProofAlg = target.kind === "key" ? "EdDSA" : "EIP191";
+  const targetSigningInput = buildRebindTargetPopSigningInput({
+    type: REBIND_TARGET_POP_TYPE,
+    audience,
+    nonce: input.nonce,
+    ownerRootDid,
+    sourceCredentialHash,
+    targetDid: target.did,
+    targetProfile,
+  });
+  const targetProof = validateDedicatedProof(
+    input.targetProof,
+    REBIND_TARGET_POP_TYPE,
+    targetAlg,
+    targetSigningInput,
+    target.did,
+    "INVALID_REBIND_REQUEST",
+    "targetProof",
+  );
 
   return {
-    schema: REBIND_REQUEST_SCHEMA,
-    direction: input.direction,
-    sourceProfile: input.sourceProfile,
-    targetProfile: input.targetProfile,
-    sourceCredential,
-    sourceCredentialHash,
-    sourceExp: input.sourceExp,
-    targetDid: input.targetDid,
-    ...(targetJwk !== undefined ? { targetJwk } : {}),
-    requestedExp,
-    challengeNonce: input.challengeNonce,
+    nonce: input.nonce,
     audience,
+    sourceCredential,
+    targetDid: target.did,
+    ownerRootDid,
+    sourceProof,
     ownerApproval,
-    targetProofOfPossession,
-    ...(appAlias !== undefined ? { appAlias } : {}),
+    targetProof,
   };
 }
 
-/** Validates a witness re-bind response against source expiry, issuer `notBefore`, and target key rules. */
+function validateReboundDisclosedEmail(claims: Record<string, Json>): void {
+  const { email, emailDomain } = claims;
+  if (typeof email === "string") {
+    if (
+      !isAscii(email) ||
+      email !== email.toLowerCase() ||
+      !EMAIL_LOCAL_RE.test(email) ||
+      email.split("@").length !== 2 ||
+      email.length < 3 ||
+      email.length > 320 ||
+      /[\s\u0000-\u001f]/.test(email)
+    ) {
+      throw new SigningValidationError("INVALID_REBIND_RESPONSE", "disclosed email is invalid");
+    }
+  }
+  if (typeof emailDomain === "string") {
+    if (!isAscii(emailDomain) || emailDomain.length === 0 || emailDomain !== emailDomain.toLowerCase() || emailDomain.includes("@")) {
+      throw new SigningValidationError("INVALID_REBIND_RESPONSE", "disclosed emailDomain is invalid");
+    }
+  }
+  if (typeof email === "string" && typeof emailDomain === "string" && email.slice(email.lastIndexOf("@") + 1) !== emailDomain) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "disclosed emailDomain does not match email");
+  }
+  if (typeof email !== "string" && typeof emailDomain !== "string") {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "re-bound credential must disclose email or emailDomain");
+  }
+}
+
+function verifyReboundSdJwtWithIssuerKey(
+  sdJwt: string,
+  issuerKey: WitnessRebindIssuerKeyExpectation,
+  targetProfile: RebindTargetProfile,
+  targetDid: string,
+  nowSeconds: number,
+): VerifiedReboundCredentialSummary {
+  const { header, payload, headerB64, payloadB64, sigB64, disclosures } = parseSdJwtStructure(
+    sdJwt,
+    "INVALID_REBIND_RESPONSE",
+    "credential",
+  );
+  if (Object.keys(header).sort().join() !== "alg,kid,typ") {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential header must contain only alg, kid, typ");
+  }
+  if (header.alg !== "EdDSA" || header.typ !== "vc+sd-jwt") {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential header alg/typ mismatch");
+  }
+  if (header.kid !== issuerKey.issuerKid || !String(header.kid).startsWith(`${issuerKey.issuerDid}#`)) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential header kid mismatch");
+  }
+  if (nowSeconds < issuerKey.notBeforeSeconds) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "issuer key is not yet valid");
+  }
+  if (issuerKey.notAfterSeconds !== undefined && issuerKey.notAfterSeconds !== null && nowSeconds >= issuerKey.notAfterSeconds) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "issuer key is past hard stop");
+  }
+
+  const sigBytes = decodeBase64UrlBytes(sigB64);
+  if (!sigBytes || !verifyStrictEd25519(sigBytes, utf8Encode(`${headerB64}.${payloadB64}`), issuerKey.publicKey)) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential issuer signature did not verify");
+  }
+
+  if (payload.iss !== issuerKey.issuerDid) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential iss mismatch");
+  }
+  const { iat, nbf, exp, jti, profile, profileVersion, vct, status, sub, holderBinding } = payload;
+  if (
+    typeof iat !== "number" ||
+    !Number.isSafeInteger(iat) ||
+    typeof nbf !== "number" ||
+    !Number.isSafeInteger(nbf) ||
+    typeof exp !== "number" ||
+    !Number.isSafeInteger(exp) ||
+    nbf !== iat
+  ) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential iat/nbf/exp are invalid");
+  }
+  if (iat < issuerKey.notBeforeSeconds) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential precedes issuer key notBefore");
+  }
+  if (issuerKey.retiredAtSeconds !== undefined && issuerKey.retiredAtSeconds !== null && iat >= issuerKey.retiredAtSeconds) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential issued at or after issuer key retirement");
+  }
+  if (nowSeconds < nbf || nowSeconds >= exp) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential is expired or not yet valid");
+  }
+  const lifetime = exp - iat;
+  if (lifetime <= 0 || lifetime > MAX_EMAIL_CREDENTIAL_LIFETIME_SECONDS) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential lifetime out of bounds");
+  }
+  if (profile !== targetProfile || profileVersion !== 1 || vct !== EMAIL_CREDENTIAL_VCT) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential profile/vct mismatch");
+  }
+  if (typeof jti !== "string" || !UUID_V4_JTI_RE.test(jti)) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential jti must be a urn:uuid v4");
+  }
+  if (!isPlainObject(status) || Object.keys(status).join() !== "method" || status.method !== "none") {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential status must be { method: 'none' }");
+  }
+  if (payload._sd_alg !== "sha-256" || !Array.isArray(payload._sd) || payload._sd.some((d) => typeof d !== "string")) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential _sd_alg or _sd is invalid");
+  }
+  if (new Set(payload._sd as string[]).size !== (payload._sd as string[]).length) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential _sd contains duplicate digests");
+  }
+
+  let holderJwk: SigningEd25519PublicJwk | undefined;
+  const expectedDomain = targetProfile === EMAIL_KEY_HELD_PROFILE_ID ? KEY_BINDING_DOMAIN : ACCOUNT_BINDING_DOMAIN;
+  if (!isPlainObject(holderBinding) || Object.keys(holderBinding).sort().join() !== "did,signingDomain") {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential holderBinding shape mismatch");
+  }
+  if (holderBinding.did !== targetDid || holderBinding.signingDomain !== expectedDomain) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential holderBinding does not match target");
+  }
+  if (sub !== targetDid) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential sub does not match targetDid");
+  }
+  if (targetProfile === EMAIL_KEY_HELD_PROFILE_ID) {
+    const parsedSub = parseSigningDidKey(sub);
+    if (!parsedSub || !isPlainObject(payload.cnf) || Object.keys(payload.cnf).join() !== "jwk") {
+      throw new SigningValidationError("INVALID_REBIND_RESPONSE", "key-bound credential must carry cnf.jwk");
+    }
+    const parsedCnf = parseSigningEd25519Jwk(payload.cnf.jwk);
+    if (!parsedCnf || parsedCnf.did !== parsedSub.did || parsedCnf.jwk.x !== parsedSub.jwk.x) {
+      throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential cnf.jwk does not match sub");
+    }
+    holderJwk = parsedCnf.jwk;
+  } else if (payload.cnf !== undefined) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "account-bound credential must not carry cnf");
+  }
+
+  const sdDigests = new Set(payload._sd as string[]);
+  const seenDigests = new Set<string>();
+  const claims: Record<string, Json> = {};
+  for (const disclosure of disclosures) {
+    const digest = encodeBase64UrlBytes(sha256(utf8Encode(disclosure)));
+    if (!sdDigests.has(digest) || seenDigests.has(digest)) {
+      throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential disclosure digest mismatch");
+    }
+    seenDigests.add(digest);
+    const rawBytes = decodeBase64UrlBytes(disclosure);
+    if (!rawBytes) {
+      throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential disclosure is not valid base64url");
+    }
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(rawBytes));
+    } catch {
+      throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential disclosure is not valid UTF-8 JSON");
+    }
+    if (!Array.isArray(decoded) || decoded.length !== 3 || typeof decoded[0] !== "string" || typeof decoded[1] !== "string") {
+      throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential disclosure must be [salt, name, value]");
+    }
+    const [, name, value] = decoded as [string, string, unknown];
+    if (RESERVED_CREDENTIAL_CLAIMS.has(name) || (name !== "email" && name !== "emailDomain")) {
+      throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential disclosure claim is disallowed");
+    }
+    if (typeof value !== "string" || Object.prototype.hasOwnProperty.call(claims, name)) {
+      throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential disclosure value is invalid or duplicated");
+    }
+    claims[name] = value;
+  }
+  validateReboundDisclosedEmail(claims);
+
+  return {
+    issuer: issuerKey.issuerDid,
+    subject: targetDid,
+    ...(holderJwk !== undefined ? { holderJwk } : {}),
+    issuedAt: new Date(iat * 1000),
+    expiresAt: new Date(exp * 1000),
+    credentialId: jti,
+    profile: targetProfile,
+    profileVersion: 1,
+    vct: EMAIL_CREDENTIAL_VCT,
+    claims,
+  };
+}
+
+/**
+ * Validates a `200 OK` witness re-bind response (`tinycloud.credentials/rebind-result/v1`),
+ * verifies `response.credential` cryptographically, cross-checks all signed claims (`sub`,
+ * `cnf`, `iat`, `exp`, `jti`, `subject`, `holderBinding`, `validity`), and enforces same-hour
+ * `originalVerifiedAt` bounds (`<= nowSeconds` and `<= issuedAt + bucketSeconds`).
+ */
 export function validateWitnessRebindResponse(
   raw: unknown,
   expected: ExpectedWitnessRebindResponse,
-): WitnessRebindResponse {
+): VerifiedWitnessRebindResponse {
+  if (
+    !Number.isSafeInteger(expected.nowSeconds) ||
+    expected.nowSeconds < 0 ||
+    !Number.isSafeInteger(expected.sourceExp) ||
+    expected.sourceExp <= 0 ||
+    !Number.isSafeInteger(expected.issuerNotBeforeSeconds) ||
+    expected.issuerNotBeforeSeconds < 0
+  ) {
+    throw new SigningValidationError("INVALID_TIMESTAMP", "expected timestamps must be valid safe integers");
+  }
+  const bucketSeconds = expected.bucketSeconds ?? REBIND_TIME_BUCKET_SECONDS;
+  if (!Number.isSafeInteger(bucketSeconds) || bucketSeconds < 1) {
+    throw new SigningValidationError("INVALID_TIMESTAMP", "bucketSeconds must be a positive integer");
+  }
+  if (!expected.verifyCredential && !expected.issuerKey) {
+    throw new SigningValidationError(
+      "INVALID_REBIND_RESPONSE",
+      "expected.verifyCredential or expected.issuerKey is required to verify returned credential",
+    );
+  }
   if (!isPlainObject(raw)) {
     throw new SigningValidationError("INVALID_REBIND_RESPONSE", "re-bind response must be an object");
   }
-  if (raw.schema !== REBIND_RESPONSE_SCHEMA) {
-    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "re-bind response schema mismatch");
+  exactKeys(
+    raw,
+    "credential,credentialDigest,format,holderBinding,issuer,issuerKid,profile,profileVersion,subject,type,validity",
+    "INVALID_REBIND_RESPONSE",
+    "re-bind response",
+  );
+  if (raw.type !== REBIND_RESULT_TYPE || raw.format !== "vc+sd-jwt") {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "re-bind response type or format mismatch");
   }
-  if (raw.direction !== expected.direction) {
-    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "re-bind response direction mismatch");
+  if (raw.profile !== expected.targetProfile || raw.profileVersion !== 1) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "re-bind response profile mismatch");
   }
-  if (raw.profile !== expected.targetProfile || raw.profileVersion !== 1 || raw.vct !== EMAIL_CREDENTIAL_VCT) {
-    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "re-bind response profile or vct mismatch");
+  const expectedIssuerDid = expected.issuerDid ?? expected.issuerKey?.issuerDid ?? WITNESS_ISSUER_DID;
+  if (raw.issuer !== expectedIssuerDid) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "re-bind response issuer mismatch");
   }
-  if (raw.targetDid !== expected.targetDid) {
-    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "re-bind response targetDid mismatch");
+  if (
+    typeof raw.issuerKid !== "string" ||
+    !raw.issuerKid.startsWith(`${expectedIssuerDid}#`) ||
+    raw.issuerKid.length <= expectedIssuerDid.length + 1
+  ) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "re-bind response issuerKid is invalid");
   }
-  let targetJwk: SigningEd25519PublicJwk | undefined;
+  if (expected.issuerKid !== undefined && raw.issuerKid !== expected.issuerKid) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "re-bind response issuerKid mismatch");
+  }
+  if (expected.issuerKey !== undefined && raw.issuerKid !== expected.issuerKey.issuerKid) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "re-bind response issuerKid does not match issuerKey");
+  }
+  if (raw.subject !== expected.targetDid) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "re-bind response subject mismatch");
+  }
+  const expectedSigningDomain =
+    expected.targetProfile === EMAIL_KEY_HELD_PROFILE_ID ? KEY_BINDING_DOMAIN : ACCOUNT_BINDING_DOMAIN;
+  if (!isPlainObject(raw.holderBinding)) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "re-bind response holderBinding must be an object");
+  }
+  exactKeys(raw.holderBinding, "did,signingDomain", "INVALID_REBIND_RESPONSE", "holderBinding");
+  if (raw.holderBinding.did !== expected.targetDid || raw.holderBinding.signingDomain !== expectedSigningDomain) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "re-bind response holderBinding mismatch");
+  }
+
+  if (!isPlainObject(raw.validity)) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "re-bind response validity must be an object");
+  }
+  exactKeys(raw.validity, "expiresAt,issuedAt,originalVerifiedAt", "INVALID_REBIND_RESPONSE", "validity");
+  const issuedAtSeconds = parseRfc3339Seconds(raw.validity.issuedAt, "validity.issuedAt", "INVALID_REBIND_RESPONSE");
+  const expiresAtSeconds = parseRfc3339Seconds(raw.validity.expiresAt, "validity.expiresAt", "INVALID_REBIND_RESPONSE");
+  const originalVerifiedAtSeconds = parseRfc3339Seconds(
+    raw.validity.originalVerifiedAt,
+    "validity.originalVerifiedAt",
+    "INVALID_REBIND_RESPONSE",
+  );
+
+  const credential = validateSdJwtWithoutKb(raw.credential, "credential", "INVALID_REBIND_RESPONSE");
+  const expectedDigest = computeRebindCredentialHash(credential);
+  if (raw.credentialDigest !== expectedDigest) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "re-bind response credentialDigest mismatch");
+  }
+
+  const issuerVerified = expected.issuerKey
+    ? verifyReboundSdJwtWithIssuerKey(
+        credential,
+        expected.issuerKey,
+        expected.targetProfile,
+        expected.targetDid,
+        expected.nowSeconds,
+      )
+    : undefined;
+  let customVerified: VerifiedReboundCredentialSummary | undefined;
+  if (expected.verifyCredential) {
+    try {
+      customVerified = expected.verifyCredential(credential);
+    } catch (error) {
+      throw new SigningValidationError(
+        "INVALID_REBIND_RESPONSE",
+        error instanceof Error ? error.message : "re-bound credential verification failed",
+      );
+    }
+  }
+  const verified = customVerified ?? issuerVerified;
+  if (!verified) {
+    throw new SigningValidationError(
+      "INVALID_REBIND_RESPONSE",
+      "expected.verifyCredential or expected.issuerKey is required to verify returned credential",
+    );
+  }
+
+  // Cross-check decoded signed SD-JWT claims (`header.kid`, `iss`, `sub`, `cnf`, `iat`, `exp`, `jti`, `holderBinding`)
+  const parsedCred = parseSdJwtStructure(credential, "INVALID_REBIND_RESPONSE", "credential");
+  if (parsedCred.header.kid !== raw.issuerKid) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential header.kid does not match response issuerKid");
+  }
+  if (parsedCred.payload.iss !== verified.issuer || verified.issuer !== raw.issuer) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential iss does not match response issuer");
+  }
+  if (parsedCred.payload.sub !== expected.targetDid || verified.subject !== expected.targetDid) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential sub does not match expected targetDid");
+  }
+  if (
+    parsedCred.payload.profile !== expected.targetProfile ||
+    parsedCred.payload.profileVersion !== 1 ||
+    parsedCred.payload.vct !== EMAIL_CREDENTIAL_VCT ||
+    verified.profile !== expected.targetProfile ||
+    verified.profileVersion !== 1 ||
+    verified.vct !== EMAIL_CREDENTIAL_VCT
+  ) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential profile or vct mismatch");
+  }
+  if (
+    parsedCred.payload.iat !== issuedAtSeconds ||
+    Math.floor(verified.issuedAt.getTime() / 1000) !== issuedAtSeconds
+  ) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential iat does not match validity.issuedAt");
+  }
+  if (
+    parsedCred.payload.exp !== expiresAtSeconds ||
+    Math.floor(verified.expiresAt.getTime() / 1000) !== expiresAtSeconds
+  ) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential exp does not match validity.expiresAt");
+  }
+  if (
+    typeof parsedCred.payload.jti !== "string" ||
+    !UUID_V4_JTI_RE.test(parsedCred.payload.jti) ||
+    parsedCred.payload.jti !== verified.credentialId
+  ) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential jti mismatch");
+  }
+  if (
+    !isPlainObject(parsedCred.payload.holderBinding) ||
+    parsedCred.payload.holderBinding.did !== expected.targetDid ||
+    parsedCred.payload.holderBinding.signingDomain !== expectedSigningDomain
+  ) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential holderBinding does not match response");
+  }
   if (expected.targetProfile === EMAIL_KEY_HELD_PROFILE_ID) {
     const parsedTarget = parseSigningDidKey(expected.targetDid);
-    const parsedJwk = parseSigningEd25519Jwk(raw.targetJwk);
-    if (!parsedTarget || !parsedJwk || parsedJwk.did !== parsedTarget.did) {
-      throw new SigningValidationError("INVALID_REBIND_RESPONSE", "re-bind response targetJwk does not match targetDid");
+    const parsedCnf = isPlainObject(parsedCred.payload.cnf) ? parseSigningEd25519Jwk(parsedCred.payload.cnf.jwk) : null;
+    if (
+      !parsedTarget ||
+      !parsedCnf ||
+      parsedCnf.did !== parsedTarget.did ||
+      parsedCnf.jwk.x !== parsedTarget.jwk.x ||
+      !verified.holderJwk ||
+      verified.holderJwk.x !== parsedTarget.jwk.x
+    ) {
+      throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credential cnf.jwk does not match targetDid");
     }
-    targetJwk = parsedJwk.jwk;
-  } else if (raw.targetJwk !== undefined) {
-    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "targetJwk must be omitted for account-pkh response");
+  } else if (parsedCred.payload.cnf !== undefined || verified.holderJwk !== undefined) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "account-pkh credential must not carry cnf.jwk");
   }
 
-  const sdJwt = validateSdJwtWithoutKb(raw.sdJwt, "sdJwt", "INVALID_REBIND_RESPONSE");
-  if (typeof raw.credentialId !== "string" || !UUID_V4_JTI_RE.test(raw.credentialId)) {
-    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "credentialId must be a lowercase urn:uuid v4");
+  // Enforce timestamp clamping and same-hour originalVerifiedAt bounds
+  if (expiresAtSeconds > expected.sourceExp) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "re-bound expiresAt must not exceed sourceExp");
+  }
+  if (issuedAtSeconds < expected.issuerNotBeforeSeconds) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "re-bound issuedAt precedes issuer notBefore");
+  }
+  if (issuedAtSeconds >= expiresAtSeconds || expiresAtSeconds <= expected.nowSeconds) {
+    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "re-bound credential validity window is invalid or expired");
   }
   if (
-    typeof raw.issuedAt !== "number" ||
-    !Number.isSafeInteger(raw.issuedAt) ||
-    typeof raw.expiresAt !== "number" ||
-    !Number.isSafeInteger(raw.expiresAt) ||
-    typeof raw.mailboxVerifiedAt !== "number" ||
-    !Number.isSafeInteger(raw.mailboxVerifiedAt)
+    originalVerifiedAtSeconds <= 0 ||
+    originalVerifiedAtSeconds > expected.nowSeconds ||
+    originalVerifiedAtSeconds > issuedAtSeconds + bucketSeconds
   ) {
-    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "timestamps must be safe integers");
-  }
-  if (raw.expiresAt > expected.sourceExp) {
     throw new SigningValidationError(
       "INVALID_REBIND_RESPONSE",
-      "re-bound expiresAt must not exceed sourceExp",
+      "originalVerifiedAt must be positive, not in the future, and within the issuance time bucket",
     );
   }
-  if (raw.issuedAt < expected.issuerNotBeforeSeconds) {
+  if (expiresAtSeconds > originalVerifiedAtSeconds + MAX_EMAIL_CREDENTIAL_LIFETIME_SECONDS) {
     throw new SigningValidationError(
       "INVALID_REBIND_RESPONSE",
-      "re-bound issuedAt must not precede issuer notBefore",
+      "re-bound expiresAt exceeds maximum lifetime from originalVerifiedAt",
     );
   }
-  if (raw.issuedAt >= raw.expiresAt) {
-    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "re-bound issuedAt must be before expiresAt");
-  }
-  if (raw.mailboxVerifiedAt > raw.issuedAt || raw.mailboxVerifiedAt <= 0) {
-    throw new SigningValidationError(
-      "INVALID_REBIND_RESPONSE",
-      "mailboxVerifiedAt must be a positive timestamp at or before issuedAt",
-    );
-  }
-  if (
-    raw.remainingRebinds !== undefined &&
-    (typeof raw.remainingRebinds !== "number" || !Number.isSafeInteger(raw.remainingRebinds) || raw.remainingRebinds < 0)
-  ) {
-    throw new SigningValidationError("INVALID_REBIND_RESPONSE", "remainingRebinds must be a non-negative integer");
-  }
-  const appAlias = raw.appAlias !== undefined ? assertOpaqueAppAlias(raw.appAlias as string) : undefined;
 
   return {
-    schema: REBIND_RESPONSE_SCHEMA,
-    direction: expected.direction,
+    type: REBIND_RESULT_TYPE,
+    format: "vc+sd-jwt",
     profile: expected.targetProfile,
     profileVersion: 1,
-    vct: EMAIL_CREDENTIAL_VCT,
-    targetDid: expected.targetDid,
-    ...(targetJwk !== undefined ? { targetJwk } : {}),
-    sdJwt,
-    credentialId: raw.credentialId,
-    issuedAt: raw.issuedAt,
-    expiresAt: raw.expiresAt,
-    mailboxVerifiedAt: raw.mailboxVerifiedAt,
-    ...(raw.remainingRebinds !== undefined ? { remainingRebinds: raw.remainingRebinds } : {}),
-    ...(appAlias !== undefined ? { appAlias } : {}),
+    issuer: raw.issuer as string,
+    issuerKid: raw.issuerKid as string,
+    subject: expected.targetDid,
+    holderBinding: Object.freeze({
+      did: expected.targetDid,
+      signingDomain: expectedSigningDomain,
+    }),
+    validity: Object.freeze({
+      issuedAt: raw.validity.issuedAt as string,
+      expiresAt: raw.validity.expiresAt as string,
+      originalVerifiedAt: raw.validity.originalVerifiedAt as string,
+    }),
+    credential,
+    credentialDigest: raw.credentialDigest as string,
+    credentialId: verified.credentialId,
+    issuedAtSeconds,
+    expiresAtSeconds,
+    originalVerifiedAtSeconds,
+    claims: verified.claims,
+    ...(verified.holderJwk !== undefined ? { holderJwk: verified.holderJwk } : {}),
   };
 }
 
-/** Validates an explicit yearly batch renewal request covering active per-app paired keys. */
+/**
+ * Fail-closed validator for batch renewal requests covering active per-app paired keys.
+ * Requires explicit `nowSeconds` and `audience`, exact target authorization in
+ * `ownerApproval.payload.allowedTargetDids`, `rootCredentialHash` binding, and per-target PoP verification.
+ */
 export function validateRebindBatchRenewalRequest(
   raw: unknown,
-  nowSeconds = 0,
+  options: ValidateRebindBatchRenewalOptions,
 ): RebindBatchRenewalRequest {
+  if (!isPlainObject(options)) {
+    throw new SigningValidationError("INVALID_BATCH_RENEWAL", "options with nowSeconds and audience are required");
+  }
+  if (!Number.isSafeInteger(options.nowSeconds) || options.nowSeconds < 0) {
+    throw new SigningValidationError("INVALID_TIMESTAMP", "nowSeconds must be a non-negative integer");
+  }
+  const cleanAudience = parseCanonicalHttpsOrigin(options.audience, "options.audience");
   if (!isPlainObject(raw)) {
     throw new SigningValidationError("INVALID_BATCH_RENEWAL", "batch renewal request must be an object");
   }
   if (raw.schema !== REBIND_BATCH_APPROVAL_SCHEMA) {
     throw new SigningValidationError("INVALID_BATCH_RENEWAL", "batch renewal schema mismatch");
   }
-  if (typeof raw.ownerDid !== "string") {
-    throw new SigningValidationError("INVALID_BATCH_RENEWAL", "ownerDid must be a string");
-  }
-  try {
-    assertCanonicalSigningOwner(raw.ownerDid);
-  } catch (error) {
-    throw new SigningValidationError("INVALID_BATCH_RENEWAL", error instanceof Error ? error.message : "invalid ownerDid");
-  }
-  if (typeof raw.rootCredentialHash !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(raw.rootCredentialHash)) {
-    throw new SigningValidationError("INVALID_BATCH_RENEWAL", "rootCredentialHash must be a base64url SHA-256 digest");
-  }
+  const ownerRootDid = assertCanonicalOwnerRootDid(raw.ownerRootDid, "INVALID_BATCH_RENEWAL");
+  const rootCredentialHash = assertSha256B64u(
+    raw.rootCredentialHash,
+    "rootCredentialHash",
+    "INVALID_BATCH_RENEWAL",
+  );
   if (
     typeof raw.rootExp !== "number" ||
     !Number.isSafeInteger(raw.rootExp) ||
     typeof raw.requestedExp !== "number" ||
     !Number.isSafeInteger(raw.requestedExp) ||
     raw.requestedExp > raw.rootExp ||
-    raw.requestedExp <= nowSeconds
+    raw.requestedExp <= options.nowSeconds ||
+    raw.requestedExp > options.nowSeconds + MAX_EMAIL_CREDENTIAL_LIFETIME_SECONDS
   ) {
     throw new SigningValidationError(
       "INVALID_BATCH_RENEWAL",
-      "requestedExp must be clamped at or below rootExp and after nowSeconds",
+      "requestedExp must be clamped at or below rootExp and within valid lifetime",
     );
   }
-  if (!Array.isArray(raw.targets) || raw.targets.length === 0) {
-    throw new SigningValidationError("INVALID_BATCH_RENEWAL", "targets must be a non-empty list");
+  if (!Array.isArray(raw.targets) || raw.targets.length === 0 || raw.targets.length > MAX_TARGETS_PER_APPROVAL) {
+    throw new SigningValidationError(
+      "INVALID_BATCH_RENEWAL",
+      `targets must contain 1 to ${MAX_TARGETS_PER_APPROVAL} entries`,
+    );
   }
 
   const seenDids = new Set<string>();
   const seenAliases = new Set<string>();
   const seenPaths = new Set<string>();
+  const seenNonces = new Set<string>();
   const validatedTargets: RebindBatchRenewalTarget[] = [];
   for (const item of raw.targets) {
     if (!isPlainObject(item)) {
@@ -928,8 +1984,11 @@ export function validateRebindBatchRenewalRequest(
     if (!parsedDid || !parsedJwk || parsedJwk.did !== parsedDid.did) {
       throw new SigningValidationError("INVALID_BATCH_RENEWAL", "targetDid and targetJwk must match a canonical did:key");
     }
+    if (typeof item.challengeNonce !== "string" || !REBIND_CHALLENGE_NONCE_PATTERN.test(item.challengeNonce)) {
+      throw new SigningValidationError("INVALID_BATCH_RENEWAL", "target challengeNonce must be 48 lowercase hex chars");
+    }
     if (seenDids.has(parsedDid.did)) {
-      throw new SigningValidationError("INVALID_BATCH_RENEWAL", `duplicate targetDid ${parsedDid.did}`);
+      throw new SigningValidationError("INVALID_BATCH_RENEWAL", "duplicate targetDid in batch renewal");
     }
     if (seenAliases.has(appAlias)) {
       throw new SigningValidationError("INVALID_BATCH_RENEWAL", `duplicate appAlias ${appAlias}`);
@@ -937,43 +1996,67 @@ export function validateRebindBatchRenewalRequest(
     if (seenPaths.has(item.keyPath)) {
       throw new SigningValidationError("INVALID_BATCH_RENEWAL", `duplicate keyPath ${item.keyPath}`);
     }
+    if (seenNonces.has(item.challengeNonce)) {
+      throw new SigningValidationError("INVALID_BATCH_RENEWAL", "duplicate challengeNonce in batch renewal");
+    }
     seenDids.add(parsedDid.did);
     seenAliases.add(appAlias);
     seenPaths.add(item.keyPath);
-    const pop = validateTargetPop(
-      item.targetProofOfPossession,
+    seenNonces.add(item.challengeNonce);
+
+    const targetSigningInput = buildRebindTargetPopSigningInput({
+      type: REBIND_TARGET_POP_TYPE,
+      audience: cleanAudience,
+      nonce: item.challengeNonce,
+      ownerRootDid,
+      sourceCredentialHash: rootCredentialHash,
+      targetDid: parsedDid.did,
+      targetProfile: EMAIL_KEY_HELD_PROFILE_ID,
+    });
+    const verifiedProof = validateDedicatedProof(
+      item.targetProof,
+      REBIND_TARGET_POP_TYPE,
+      "EdDSA",
+      targetSigningInput,
       parsedDid.did,
-      undefined,
-      undefined,
       "INVALID_BATCH_RENEWAL",
+      "targetProof",
     );
+
     validatedTargets.push(
       Object.freeze({
         appAlias,
         keyPath: item.keyPath,
         targetDid: parsedDid.did,
         targetJwk: parsedJwk.jwk,
-        targetProofOfPossession: pop,
+        challengeNonce: item.challengeNonce,
+        targetProof: {
+          proofType: REBIND_TARGET_POP_TYPE,
+          alg: "EdDSA" as const,
+          signature: verifiedProof.signature,
+        },
       }),
     );
   }
 
-  const ownerApproval = validateOwnerApproval(
-    raw.ownerApproval,
-    validatedTargets.map((t) => t.targetDid),
-    nowSeconds,
-    "INVALID_BATCH_RENEWAL",
-  );
-  if (ownerApproval.ownerDid !== raw.ownerDid) {
-    throw new SigningValidationError("INVALID_BATCH_RENEWAL", "ownerApproval.ownerDid must match ownerDid");
-  }
+  const ownerApproval = validateOwnerApproval(raw.ownerApproval, {
+    expectedAudience: cleanAudience,
+    expectedOwnerRootDid: ownerRootDid,
+    expectedSourceDid: ownerRootDid,
+    expectedSourceCredentialHash: rootCredentialHash,
+    requiredTargets: validatedTargets.map((t) => t.targetDid),
+    requireExactTargets: true,
+    nowSeconds: options.nowSeconds,
+    errCode: "INVALID_BATCH_RENEWAL",
+  });
 
   return {
     schema: REBIND_BATCH_APPROVAL_SCHEMA,
-    ownerDid: raw.ownerDid,
-    rootCredentialHash: raw.rootCredentialHash,
+    ownerRootDid,
+    rootCredentialHash,
     rootExp: raw.rootExp,
     requestedExp: raw.requestedExp,
+    audience: cleanAudience,
     targets: Object.freeze(validatedTargets),
     ownerApproval,
   };

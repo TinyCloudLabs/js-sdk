@@ -32,6 +32,7 @@ import {
   SIGNING_KEY_PURPOSE,
   SIGNING_KEY_UNBLOCK_ABILITY,
   SIGNING_SIGN_KB_JWT_ABILITY,
+  verifyStrictEd25519,
   type ParsedSigningKeyResource,
   type SigningEd25519PublicJwk,
 } from "./resource";
@@ -42,9 +43,13 @@ export const SIGNING_KB_JWT_FACT_TYPE = "tinycloud.signing.sign-kb-jwt/v1" as co
 export const SIGNING_KEY_DELETE_FACT_TYPE = "tinycloud.signing.key-delete/v1" as const;
 
 const NONCE_RE = /^[0-9A-Za-z]{22,}$/;
+const SD_HASH_RE = /^[A-Za-z0-9_-]{43}$/;
 const NODE_ERROR_RE = /^([a-z][a-z0-9_]*):\s?([\s\S]*)$/;
+const PKH_DID_IN_TEXT_RE = /did:pkh:eip155:\d+:0x[0-9a-fA-F]{40}/g;
+const ETH_ADDRESS_IN_TEXT_RE = /0x[0-9a-fA-F]{40}/g;
 const MAX_NODE_CODE_CHARS = 64;
 const MAX_ECHO_CHARS = 160;
+const MAX_SD_JWT_CHARS = 16384;
 
 export type SigningKeyErrorCode =
   | "SIGNING_KEYS_UNSUPPORTED"
@@ -66,6 +71,12 @@ export type SigningKeyErrorCode =
   | "INVALID_RESPONSE"
   | "NODE_ERROR";
 
+function redactSensitive(text: string): string {
+  return text
+    .replace(PKH_DID_IN_TEXT_RE, "[redacted-did]")
+    .replace(ETH_ADDRESS_IN_TEXT_RE, "[redacted-address]");
+}
+
 function escapeNonPrintable(text: string): string {
   let out = "";
   for (const ch of text) {
@@ -76,7 +87,7 @@ function escapeNonPrintable(text: string): string {
 }
 
 function safeEcho(value: unknown): string {
-  const text = String(value);
+  const text = redactSensitive(String(value));
   const chars = Array.from(text);
   const clipped = chars.length > MAX_ECHO_CHARS ? `${chars.slice(0, MAX_ECHO_CHARS).join("")}...` : text;
   return escapeNonPrintable(clipped);
@@ -97,17 +108,29 @@ export class SigningKeyError extends Error {
   readonly nodeCode?: string;
   readonly detail?: string;
   readonly rawState?: string;
-  readonly input?: string;
+  declare readonly input?: string;
 
   constructor(code: SigningKeyErrorCode, message: string, init: SigningKeyErrorInit = {}) {
-    super(escapeNonPrintable(message), init.cause === undefined ? undefined : { cause: init.cause });
+    super(
+      escapeNonPrintable(redactSensitive(message)),
+      init.cause === undefined ? undefined : { cause: init.cause },
+    );
     this.name = "SigningKeyError";
     this.code = code;
     if (init.status !== undefined) this.status = init.status;
-    if (init.nodeCode !== undefined) this.nodeCode = init.nodeCode;
-    if (init.detail !== undefined) this.detail = init.detail;
-    if (init.rawState !== undefined) this.rawState = init.rawState;
-    if (init.input !== undefined) this.input = init.input;
+    if (init.nodeCode !== undefined) {
+      this.nodeCode = escapeNonPrintable(redactSensitive(init.nodeCode)).slice(0, MAX_NODE_CODE_CHARS);
+    }
+    if (init.detail !== undefined) this.detail = safeEcho(init.detail);
+    if (init.rawState !== undefined) this.rawState = safeEcho(init.rawState);
+    if (init.input !== undefined) {
+      Object.defineProperty(this, "input", {
+        value: safeEcho(init.input),
+        enumerable: false,
+        configurable: false,
+        writable: false,
+      });
+    }
   }
 }
 
@@ -139,12 +162,14 @@ export function mapNodeSigningError(
   context: string,
 ): SigningKeyError {
   const match = NODE_ERROR_RE.exec(text.trim());
-  const nodeCode = match?.[1]?.slice(0, MAX_NODE_CODE_CHARS);
-  const detail = match?.[2]?.trim();
+  const rawNodeCode = match?.[1]?.slice(0, MAX_NODE_CODE_CHARS);
+  const nodeCode = rawNodeCode ? escapeNonPrintable(redactSensitive(rawNodeCode)) : undefined;
+  const rawDetail = match?.[2]?.trim();
+  const detail = rawDetail && rawDetail.length > 0 ? safeEcho(rawDetail) : undefined;
   const base = {
     status,
     ...(nodeCode === undefined ? {} : { nodeCode }),
-    ...(detail === undefined || detail.length === 0 ? {} : { detail }),
+    ...(detail === undefined ? {} : { detail }),
   };
   if (nodeCode !== undefined) {
     const mapped = NODE_CODE_MAP[nodeCode];
@@ -261,14 +286,13 @@ export function requireSigningKeyTarget(resource: string): ParsedSigningKeyResou
     throw new SigningKeyError(
       "INVALID_KEY_TARGET",
       `not a valid signing key resource: ${safeEcho(error instanceof Error ? error.message : error)}`,
-      { cause: error, input: resource },
+      { cause: error },
     );
   }
   if (parsed.kind !== "key") {
     throw new SigningKeyError(
       "INVALID_KEY_TARGET",
       "a signing key prefix cannot be an invocation target; an exact key is required",
-      { input: resource },
     );
   }
   return parsed;
@@ -419,9 +443,42 @@ function isAsciiString(value: string): boolean {
   return true;
 }
 
-function extractDisclosureNames(sdJwtWithoutKb: string): string[] {
+function isPlainObjectRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function decodeJwtObjectSegment(
+  segment: string,
+  errorCode: "INVALID_INPUT" | "INVALID_RESPONSE",
+  label: string,
+): Record<string, unknown> {
+  const bytes = decodeBase64UrlBytes(segment);
+  if (!bytes) {
+    throw new SigningKeyError(errorCode, `${label} is not valid unpadded base64url`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    throw new SigningKeyError(errorCode, `${label} is not valid UTF-8 JSON`);
+  }
+  if (!isPlainObjectRecord(parsed)) {
+    throw new SigningKeyError(errorCode, `${label} must be a JSON object`);
+  }
+  return parsed;
+}
+
+function extractSdJwtInfo(sdJwtWithoutKb: string): {
+  disclosedNames: string[];
+  cnfDid: string;
+} {
   if (typeof sdJwtWithoutKb !== "string" || sdJwtWithoutKb.length === 0 || !isAsciiString(sdJwtWithoutKb)) {
     throw new SigningKeyError("INVALID_INPUT", "sdJwtWithoutKb must be a non-empty ASCII string");
+  }
+  if (sdJwtWithoutKb.length > MAX_SD_JWT_CHARS) {
+    throw new SigningKeyError("INVALID_INPUT", "sdJwtWithoutKb exceeds maximum presentation length");
   }
   const parts = sdJwtWithoutKb.split("~");
   if (parts.length < 2 || parts[parts.length - 1] !== "") {
@@ -430,6 +487,30 @@ function extractDisclosureNames(sdJwtWithoutKb: string): string[] {
       "sdJwtWithoutKb must end with ~ and omit any trailing kb+jwt",
     );
   }
+  const jwtSegments = parts[0]!.split(".");
+  if (jwtSegments.length !== 3 || jwtSegments.some((segment) => segment.length === 0)) {
+    throw new SigningKeyError("INVALID_INPUT", "sdJwtWithoutKb issuer JWT must have three non-empty segments");
+  }
+  decodeJwtObjectSegment(jwtSegments[0]!, "INVALID_INPUT", "sdJwtWithoutKb header");
+  const payload = decodeJwtObjectSegment(jwtSegments[1]!, "INVALID_INPUT", "sdJwtWithoutKb payload");
+  if (!decodeBase64UrlBytes(jwtSegments[2]!)) {
+    throw new SigningKeyError("INVALID_INPUT", "sdJwtWithoutKb signature segment is invalid base64url");
+  }
+  if (!isPlainObjectRecord(payload.cnf)) {
+    throw new SigningKeyError("INVALID_INPUT", "sdJwtWithoutKb payload must include a cnf object");
+  }
+  const cnfKeys = Object.keys(payload.cnf);
+  if (cnfKeys.length !== 1 || cnfKeys[0] !== "jwk") {
+    throw new SigningKeyError("INVALID_INPUT", "sdJwtWithoutKb payload cnf must contain only jwk");
+  }
+  const parsedCnf = parseSigningEd25519Jwk(payload.cnf.jwk);
+  if (!parsedCnf) {
+    throw new SigningKeyError("INVALID_INPUT", "sdJwtWithoutKb payload cnf.jwk must be a canonical Ed25519 OKP JWK");
+  }
+  if (payload.sub !== undefined && payload.sub !== parsedCnf.did) {
+    throw new SigningKeyError("INVALID_INPUT", "sdJwtWithoutKb sub must match cnf.jwk");
+  }
+
   const disclosures = parts.slice(1, -1);
   if (disclosures.some((d) => d.length === 0)) {
     throw new SigningKeyError("INVALID_INPUT", "sdJwtWithoutKb contains an empty disclosure segment");
@@ -451,7 +532,7 @@ function extractDisclosureNames(sdJwtWithoutKb: string): string[] {
     }
     names.push(parsed[1]);
   }
-  return names;
+  return { disclosedNames: names, cnfDid: parsedCnf.did };
 }
 
 function mapValidationError(error: unknown): never {
@@ -497,7 +578,7 @@ export class SigningKeyClient {
       throw new SigningKeyError(
         "INVALID_KEY_TARGET",
         safeEcho(error instanceof Error ? error.message : error),
-        { cause: error, input: raw },
+        { cause: error },
       );
     }
   }
@@ -509,7 +590,7 @@ export class SigningKeyClient {
       throw new SigningKeyError(
         "INVALID_KEY_TARGET",
         safeEcho(error instanceof Error ? error.message : error),
-        { cause: error, input: `${ownerDid}/${path}` },
+        { cause: error },
       );
     }
   }
@@ -677,7 +758,7 @@ export class SigningKeyClient {
       throw new SigningKeyError("INVALID_INPUT", "issuedAtSeconds must be a positive integer");
     }
 
-    const disclosedNames = extractDisclosureNames(input.sdJwtWithoutKb);
+    const { disclosedNames, cnfDid } = extractSdJwtInfo(input.sdJwtWithoutKb);
     for (const claimName of disclosedNames) {
       const pointer = `/${claimName}`;
       if (!cleanCaveats.allowedDisclosures.includes(pointer)) {
@@ -690,6 +771,9 @@ export class SigningKeyClient {
     }
 
     const sdHash = encodeBase64UrlBytes(this.config.crypto.sha256(utf8Encode(input.sdJwtWithoutKb)));
+    if (!SD_HASH_RE.test(sdHash)) {
+      throw new SigningKeyError("INVALID_INPUT", "computed sdHash must be a base64url SHA-256 digest");
+    }
     const body: Json = {
       keyPath: path,
       aud: cleanAud,
@@ -741,19 +825,27 @@ export class SigningKeyClient {
     if (!parsedDid) {
       throw invalidResponse("sign.kb-jwt holderDid");
     }
-    if (
-      typeof result.kbJwt !== "string" ||
-      result.kbJwt.split(".").length !== 3 ||
-      result.kbJwt.split(".").some((s) => s.length === 0)
-    ) {
+    if (parsedDid.did !== cnfDid) {
+      throw invalidResponse("sign.kb-jwt holderDid (does not match credential cnf.jwk)");
+    }
+    if (typeof result.kbJwt !== "string" || result.kbJwt.length === 0) {
       throw invalidResponse("sign.kb-jwt token");
     }
-    const expectedPresentation = `${input.sdJwtWithoutKb}${result.kbJwt}`;
-    if (result.presentation !== expectedPresentation) {
-      throw invalidResponse("sign.kb-jwt presentation mismatch");
+    const kbSegments = result.kbJwt.split(".");
+    if (kbSegments.length !== 3 || kbSegments.some((s) => s.length === 0)) {
+      throw invalidResponse("sign.kb-jwt token");
     }
-    if (result.sdHash !== sdHash) {
-      throw invalidResponse("sign.kb-jwt sdHash mismatch");
+    const [kbHeaderB64, kbPayloadB64, kbSigB64] = kbSegments as [string, string, string];
+    const kbHeader = decodeJwtObjectSegment(kbHeaderB64, "INVALID_RESPONSE", "sign.kb-jwt header");
+    if (Object.keys(kbHeader).sort().join() !== "alg,typ" || kbHeader.alg !== "EdDSA" || kbHeader.typ !== "kb+jwt") {
+      throw invalidResponse("sign.kb-jwt header");
+    }
+    const kbPayload = decodeJwtObjectSegment(kbPayloadB64, "INVALID_RESPONSE", "sign.kb-jwt payload");
+    if (Object.keys(kbPayload).sort().join() !== "aud,iat,nonce,sd_hash") {
+      throw invalidResponse("sign.kb-jwt payload");
+    }
+    if (kbPayload.aud !== cleanAud || kbPayload.nonce !== input.nonce || kbPayload.sd_hash !== sdHash) {
+      throw invalidResponse("sign.kb-jwt payload claims mismatch");
     }
     if (
       typeof result.keyVersion !== "number" ||
@@ -764,6 +856,30 @@ export class SigningKeyClient {
       result.issuedAt <= 0
     ) {
       throw invalidResponse("sign.kb-jwt metadata");
+    }
+    if (
+      typeof kbPayload.iat !== "number" ||
+      !Number.isSafeInteger(kbPayload.iat) ||
+      kbPayload.iat <= 0 ||
+      kbPayload.iat !== result.issuedAt ||
+      (input.issuedAtSeconds !== undefined && kbPayload.iat !== input.issuedAtSeconds)
+    ) {
+      throw invalidResponse("sign.kb-jwt iat mismatch");
+    }
+    const kbSig = decodeBase64UrlBytes(kbSigB64);
+    if (!kbSig || !verifyStrictEd25519(kbSig, utf8Encode(`${kbHeaderB64}.${kbPayloadB64}`), parsedDid.publicKey)) {
+      throw invalidResponse("sign.kb-jwt signature");
+    }
+
+    const expectedPresentation = `${input.sdJwtWithoutKb}${result.kbJwt}`;
+    if (expectedPresentation.length > MAX_SD_JWT_CHARS) {
+      throw invalidResponse("sign.kb-jwt presentation (exceeds max length)");
+    }
+    if (result.presentation !== expectedPresentation) {
+      throw invalidResponse("sign.kb-jwt presentation mismatch");
+    }
+    if (result.sdHash !== sdHash) {
+      throw invalidResponse("sign.kb-jwt sdHash mismatch");
     }
 
     return {

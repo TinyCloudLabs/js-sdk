@@ -324,6 +324,10 @@ export interface VerifiedHeldKeyEmailCredential {
   issuer: string;
   subject: string;
   holderJwk: Ed25519PublicJwk;
+  /**
+   * Signed, hour-bucketed issuance timestamp (`iat`), NOT the original mailbox verification time
+   * (`originalVerifiedAt`), which may be earlier (on re-bound credentials) or later within the same hour bucket.
+   */
   issuedAt: Date;
   expiresAt: Date;
   credentialId: string;
@@ -347,6 +351,9 @@ export interface HeldKeyEmailCredentialOptions {
 
 /**
  * Verifies a standalone `tinycloud.email-key-held/v1` credential without a presentation proof or nonce.
+ *
+ * Note: the returned `issuedAt` reflects the signed, hour-bucketed `iat` claim from the SD-JWT,
+ * not the original mailbox verification timestamp (`originalVerifiedAt`).
  */
 export function verifyHeldKeyEmailCredential(sdJwt: unknown, options: HeldKeyEmailCredentialOptions): VerifiedHeldKeyEmailCredential {
   const { now, issuerSet, acceptedIssuers, didMethods, holderDid } = options;

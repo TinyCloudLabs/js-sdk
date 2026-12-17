@@ -1,21 +1,49 @@
 import { describe, expect, it } from "bun:test";
 import { ed25519 } from "@noble/curves/ed25519";
+import { secp256k1 } from "@noble/curves/secp256k1";
+import { keccak_256 } from "@noble/hashes/sha3";
 import { sha256 } from "@noble/hashes/sha256";
+import { hexDecode, hexEncode, utf8Encode } from "../encryption/canonical";
 import {
-  buildSigningKbJwtFacts,
-  buildSigningKeyAdminFacts,
-  buildSigningKeyDeleteFacts,
-  buildWitnessRebindRequest,
-  bucketRebindIssuedAt,
-  clampRebindExpiryDown,
-  clampSigningCaveats,
-  createOpaqueAppAlias,
-  assertOpaqueAppAlias,
-  assertValidSigningAudience,
+  ACCOUNT_BINDING_DOMAIN,
   DEFAULT_WITNESS_ORIGINS,
   EMAIL_CREDENTIAL_VCT,
   EMAIL_HELD_PROFILE_ID,
   EMAIL_KEY_HELD_PROFILE_ID,
+  KEY_BINDING_DOMAIN,
+  REBIND_AUDIENCE,
+  REBIND_BATCH_APPROVAL_SCHEMA,
+  REBIND_CHALLENGE_TYPE,
+  REBIND_OWNER_APPROVAL_TYPE,
+  REBIND_RESULT_TYPE,
+  REBIND_SOURCE_PROOF_TYPE,
+  REBIND_TARGET_POP_TYPE,
+  SIGNING_FEATURE,
+  SIGNING_KEY_BLOCK_ABILITY,
+  SIGNING_KEY_CREATE_ABILITY,
+  SIGNING_KEY_DELETE_ABILITY,
+  SIGNING_KEY_PURPOSE,
+  SIGNING_KEY_UNBLOCK_ABILITY,
+  SigningKeyClient,
+  SigningKeyError,
+  SigningResourceError,
+  SigningValidationError,
+  assertOpaqueAppAlias,
+  assertOpaqueBindingId,
+  assertValidSigningAudience,
+  bucketRebindIssuedAt,
+  buildRebindOwnerApprovalSigningInput,
+  buildRebindSourceProofSigningInput,
+  buildRebindTargetPopSigningInput,
+  buildSigningKbJwtFacts,
+  buildSigningKeyAdminFacts,
+  buildSigningKeyDeleteFacts,
+  buildWitnessRebindChallengeRequest,
+  buildWitnessRebindRequest,
+  clampRebindExpiryDown,
+  clampSigningCaveats,
+  computeRebindCredentialHash,
+  createOpaqueAppAlias,
   encodeBase64UrlBytes,
   formatOpaqueComputeInvokePath,
   formatSigningKeyResource,
@@ -24,39 +52,35 @@ import {
   nodeSupportsSigningKeys,
   parseSigningDidKey,
   parseSigningResource,
-  REBIND_BATCH_APPROVAL_SCHEMA,
-  REBIND_OWNER_APPROVAL_SCHEMA,
-  REBIND_PROOF_TYPE,
-  REBIND_REQUEST_SCHEMA,
-  REBIND_RESPONSE_SCHEMA,
-  SIGNING_FEATURE,
-  SIGNING_KEY_BLOCK_ABILITY,
-  SIGNING_KEY_CREATE_ABILITY,
-  SIGNING_KEY_DELETE_ABILITY,
-  SIGNING_KEY_PURPOSE,
-  SIGNING_KEY_UNBLOCK_ABILITY,
-  SIGNING_SIGN_KB_JWT_ABILITY,
-  SigningKeyClient,
-  SigningKeyError,
   signingDidKeyFromPublicKey,
   signingJwkFromPublicKey,
   signingResourceContains,
-  SigningResourceError,
-  SigningValidationError,
   validateRebindBatchRenewalRequest,
   validateSigningCaveats,
+  validateWitnessRebindChallengeResponse,
   validateWitnessRebindResponse,
+  type RebindOwnerApprovalPayload,
   type SigningCaveats,
   type SigningCrypto,
   type SigningKeyClientConfig,
   type SigningKeyInvocationInput,
 } from "./index";
 
-const OWNER = "did:pkh:eip155:1:0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
+// Anvil test account 0
+const OWNER_SECKEY = hexDecode("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80");
+const OWNER = "did:pkh:eip155:1:0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
+const OTHER_OWNER = "did:pkh:eip155:1:0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
+
+const ISSUER_DID = "did:web:issuer.credentials.org";
+const ISSUER_KID = `${ISSUER_DID}#controller`;
+const ISSUER_SEED = Uint8Array.from({ length: 32 }, (_, i) => i + 7);
+const ISSUER_PUB = ed25519.getPublicKey(ISSUER_SEED);
+
 const KEY_SEED = Uint8Array.from({ length: 32 }, (_, i) => i + 11);
 const KEY_PUB = ed25519.getPublicKey(KEY_SEED);
 const KEY_DID = signingDidKeyFromPublicKey(KEY_PUB);
 const KEY_JWK = signingJwkFromPublicKey(KEY_PUB);
+
 const KEY_SEED_2 = Uint8Array.from({ length: 32 }, (_, i) => i + 31);
 const KEY_PUB_2 = ed25519.getPublicKey(KEY_SEED_2);
 const KEY_DID_2 = signingDidKeyFromPublicKey(KEY_PUB_2);
@@ -68,13 +92,93 @@ const PATH = "email-forum";
 const KEY_URN = formatSigningKeyResource(OWNER, PATH);
 const AUDIENCE = "https://forum.example.com";
 const NONCE = "AbCdEfGhIjKlMnOpQrSt12";
+const CHALLENGE_HEX_NONCE = "5b1f0c2d3e4a59687f8091a2b3c4d5e6f708192a3b4c5d6e";
+const CHALLENGE_HEX_NONCE_2 = "6b1f0c2d3e4a59687f8091a2b3c4d5e6f708192a3b4c5d6f";
 
-const encJson = (value: unknown) =>
-  encodeBase64UrlBytes(new TextEncoder().encode(JSON.stringify(value)));
+const encJson = (value: unknown) => encodeBase64UrlBytes(utf8Encode(JSON.stringify(value)));
 
-function makeSdJwtWithoutKb(claims: [string, string][]): string {
-  const discs = claims.map(([name, val]) => encJson(["salt123", name, val]));
-  return [`${encJson({ alg: "EdDSA", typ: "vc+sd-jwt", kid: "did:web:issuer.credentials.org#k1" })}.${encJson({ iss: "did:web:issuer.credentials.org" })}.sig`, ...discs, ""].join("~");
+function personalSign(signingInput: string, privKey: Uint8Array = OWNER_SECKEY): string {
+  const body = utf8Encode(signingInput);
+  const prefix = utf8Encode(`\x19Ethereum Signed Message:\n${body.length}`);
+  const full = new Uint8Array(prefix.length + body.length);
+  full.set(prefix, 0);
+  full.set(body, prefix.length);
+  const sig = secp256k1.sign(keccak_256(full), privKey);
+  return `0x${hexEncode(sig.toCompactRawBytes())}${(27 + sig.recovery).toString(16)}`;
+}
+
+function ed25519SignB64u(signingInput: string, seed: Uint8Array): string {
+  return encodeBase64UrlBytes(ed25519.sign(utf8Encode(signingInput), seed));
+}
+
+function isoUtc(seconds: number): string {
+  return new Date(seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+function makeSignedSdJwt(opts: {
+  profile: typeof EMAIL_HELD_PROFILE_ID | typeof EMAIL_KEY_HELD_PROFILE_ID;
+  sub: string;
+  jti?: string;
+  iat?: number;
+  exp?: number;
+  claims?: [string, string][];
+  cnfJwk?: ReturnType<typeof signingJwkFromPublicKey>;
+  issuerSeed?: Uint8Array;
+  issuerKid?: string;
+}): string {
+  const now = 1_767_225_600;
+  const iat = opts.iat ?? now;
+  const exp = opts.exp ?? now + 365 * 86_400;
+  const discs = (opts.claims ?? [["emailDomain", "tinycloud.xyz"]]).map(([name, val], idx) =>
+    encJson([`salt_${idx}_${name}`, name, val]),
+  );
+  const digests = discs.map((d) => encodeBase64UrlBytes(sha256(utf8Encode(d))));
+  const headerB64 = encJson({ alg: "EdDSA", typ: "vc+sd-jwt", kid: opts.issuerKid ?? ISSUER_KID });
+  const payload: Record<string, unknown> = {
+    iss: ISSUER_DID,
+    sub: opts.sub,
+    iat,
+    nbf: iat,
+    exp,
+    jti: opts.jti ?? "urn:uuid:11111111-1111-4111-8111-111111111111",
+    vct: EMAIL_CREDENTIAL_VCT,
+    profile: opts.profile,
+    profileVersion: 1,
+    holderBinding: {
+      did: opts.sub,
+      signingDomain: opts.profile === EMAIL_KEY_HELD_PROFILE_ID ? KEY_BINDING_DOMAIN : ACCOUNT_BINDING_DOMAIN,
+    },
+    ...(opts.profile === EMAIL_KEY_HELD_PROFILE_ID
+      ? { cnf: { jwk: opts.cnfJwk ?? KEY_JWK } }
+      : {}),
+    status: { method: "none" },
+    _sd_alg: "sha-256",
+    _sd: digests,
+  };
+  const payloadB64 = encJson(payload);
+  const sig = ed25519SignB64u(`${headerB64}.${payloadB64}`, opts.issuerSeed ?? ISSUER_SEED);
+  return [`${headerB64}.${payloadB64}.${sig}`, ...discs, ""].join("~");
+}
+
+function signKbJwtToken(spec: {
+  sdJwtWithoutKb: string;
+  aud?: string;
+  nonce?: string;
+  iat?: number;
+  sdHash?: string;
+  typ?: string;
+  alg?: string;
+  seed?: Uint8Array;
+}): string {
+  const headerB64 = encJson({ alg: spec.alg ?? "EdDSA", typ: spec.typ ?? "kb+jwt" });
+  const payloadB64 = encJson({
+    aud: spec.aud ?? AUDIENCE,
+    iat: spec.iat ?? 1_760_000_000,
+    nonce: spec.nonce ?? NONCE,
+    sd_hash: spec.sdHash ?? encodeBase64UrlBytes(sha256(utf8Encode(spec.sdJwtWithoutKb))),
+  });
+  const sig = ed25519SignB64u(`${headerB64}.${payloadB64}`, spec.seed ?? KEY_SEED);
+  return `${headerB64}.${payloadB64}.${sig}`;
 }
 
 const cryptoImpl: SigningCrypto = {
@@ -82,7 +186,7 @@ const cryptoImpl: SigningCrypto = {
   randomBytes: (len) => Uint8Array.from({ length: len }, (_, i) => (i * 17 + 5) & 0xff),
 };
 
-describe("tinycloud.signing resource URN grammar", () => {
+describe("tinycloud.signing resource URN grammar & did:key guard", () => {
   it("parses, formats, and checks containment for pkh and did:key owners", () => {
     const pkhKey = parseSigningResource(`urn:tinycloud:signing:${OWNER}:credentials/${PATH}`);
     expect(pkhKey).toEqual({
@@ -110,15 +214,37 @@ describe("tinycloud.signing resource URN grammar", () => {
     expect(signingResourceContains(prefix, formatSigningKeyResource(KEY_DID, "apps/forum"))).toBe(false);
   });
 
-  it("rejects non-canonical owners, disallowed DID methods, and malformed paths", () => {
-    expect(() => formatSigningKeyResource(OWNER.toLowerCase(), PATH)).toThrow(SigningResourceError);
-    expect(() => formatSigningKeyResource("did:ethr:0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed", PATH)).toThrow(SigningResourceError);
+  it("rejects non-canonical owners, disallowed DID methods, malformed paths, and non-47-char did:key", () => {
+    expect(parseSigningDidKey(KEY_DID)?.did).toBe(KEY_DID);
+    expect(parseSigningDidKey(`did:key:z${KEY_DID.slice("did:key:z".length, -1)}`)).toBeNull();
+    expect(parseSigningDidKey(`did:key:z${KEY_DID.slice("did:key:z".length)}a`)).toBeNull();
+    expect(parseSigningDidKey(`did:key:z${"6".repeat(50_000)}`)).toBeNull();
+
+    // Error messages never echo raw wallet addresses
+    try {
+      formatSigningKeyResource(OWNER.toLowerCase(), PATH);
+      throw new Error("expected failure");
+    } catch (error) {
+      expect(error).toBeInstanceOf(SigningResourceError);
+      expect((error as Error).message).not.toContain("f39f");
+      expect((error as Error).message).not.toContain("f39F");
+    }
+
+    expect(() => formatSigningKeyResource("did:ethr:0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266", PATH)).toThrow(
+      SigningResourceError,
+    );
     expect(() => formatSigningKeyResource("did:web:example.com", PATH)).toThrow(SigningResourceError);
     expect(() => parseSigningResource(`urn:tinycloud:signing:${OWNER}:other/${PATH}`)).toThrow(SigningResourceError);
     expect(() => parseSigningResource(`urn:tinycloud:signing:${OWNER}:credentials/`)).toThrow(SigningResourceError);
-    expect(() => parseSigningResource(`urn:tinycloud:signing:${OWNER}:credentials/../secret`)).toThrow(SigningResourceError);
-    expect(() => parseSigningResource(`urn:tinycloud:signing:${OWNER}:credentials/a/b/c/d/e/f/g/h/i`)).toThrow(SigningResourceError);
-    expect(() => parseSigningResource(`urn:tinycloud:signing:${OWNER}:credentials/BadCase`)).toThrow(SigningResourceError);
+    expect(() => parseSigningResource(`urn:tinycloud:signing:${OWNER}:credentials/../secret`)).toThrow(
+      SigningResourceError,
+    );
+    expect(() => parseSigningResource(`urn:tinycloud:signing:${OWNER}:credentials/a/b/c/d/e/f/g/h/i`)).toThrow(
+      SigningResourceError,
+    );
+    expect(() => parseSigningResource(`urn:tinycloud:signing:${OWNER}:credentials/BadCase`)).toThrow(
+      SigningResourceError,
+    );
   });
 
   it("gates on exact signing-keys-v1 /info feature", () => {
@@ -128,27 +254,68 @@ describe("tinycloud.signing resource URN grammar", () => {
   });
 });
 
-describe("opaque app aliases, signing caveats, and Principle #22 clamping", () => {
-  it("generates and validates opaque app aliases and compute invoke paths", () => {
+describe("opaque app aliases, witness origin denylist, signing caveats, and clamping", () => {
+  it("refuses 0x prefixes and any 40-hex run in both appAlias and bindingId", () => {
     const alias = createOpaqueAppAlias((n) => Uint8Array.from({ length: n }, (_, i) => i + 1));
     expect(isOpaqueAppAlias(alias)).toBe(true);
+    expect(assertOpaqueBindingId("prove-email-domain")).toBe("prove-email-domain");
     expect(formatOpaqueComputeInvokePath(alias, "prove-email-domain")).toBe(
       `/${alias}/compute/bindings/prove-email-domain`,
     );
+    expect(assertOpaqueAppAlias("tcsa_abcdef234567abcdef234567abcdef23")).toBe(
+      "tcsa_abcdef234567abcdef234567abcdef23",
+    );
 
-    for (const bad of [
-      "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
-      "app_0x5aaeb605",
+    const bare40Hex = "f39fd6e51aad88f6f4ce6ab8827279cfffb92266";
+    for (const badAlias of [
+      "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+      "app_0xf39fd6e5",
+      bare40Hex,
+      `app_${bare40Hex}`,
       "did:pkh:eip155:1:0x1111",
       "short",
       "bad/alias",
     ]) {
-      expect(isOpaqueAppAlias(bad)).toBe(false);
-      expect(() => assertOpaqueAppAlias(bad)).toThrow(SigningValidationError);
+      expect(isOpaqueAppAlias(badAlias)).toBe(false);
+      expect(() => assertOpaqueAppAlias(badAlias)).toThrow(SigningValidationError);
+    }
+
+    for (const badBinding of [bare40Hex, `b_${bare40Hex}`, "0xf39fd6", "b_0x1234", "did:key:z123"]) {
+      expect(() => assertOpaqueBindingId(badBinding)).toThrow(SigningValidationError);
+      expect(() => formatOpaqueComputeInvokePath(alias, badBinding)).toThrow(SigningValidationError);
     }
   });
 
-  it("enforces mandatory non-empty caveats and refuses witness audiences", () => {
+  it("includes https://witness.credentials.org and always merges custom witnessOrigins with defaults", () => {
+    expect(DEFAULT_WITNESS_ORIGINS).toContain("https://witness.credentials.org");
+    expect(DEFAULT_WITNESS_ORIGINS).toContain("https://issuer.credentials.org");
+    expect(DEFAULT_WITNESS_ORIGINS).toContain("https://credentials.org");
+
+    const valid: SigningCaveats = {
+      allowedDisclosures: ["/emailDomain"],
+      allowedAudiences: [AUDIENCE],
+      credentialProfile: EMAIL_KEY_HELD_PROFILE_ID,
+      credentialType: EMAIL_CREDENTIAL_VCT,
+      maxTtlSeconds: 300,
+      maxInvocations: 10,
+    };
+
+    for (const customList of [undefined, [], ["https://staging-witness.credentials.org"]]) {
+      for (const witness of DEFAULT_WITNESS_ORIGINS) {
+        expect(() => assertValidSigningAudience(witness, customList)).toThrow(SigningValidationError);
+        expect(() =>
+          validateSigningCaveats({ ...valid, allowedAudiences: [witness] }, { witnessOrigins: customList }),
+        ).toThrow(SigningValidationError);
+      }
+    }
+    expect(() =>
+      assertValidSigningAudience("https://staging-witness.credentials.org", [
+        "https://staging-witness.credentials.org",
+      ]),
+    ).toThrow(SigningValidationError);
+  });
+
+  it("enforces mandatory non-empty caveats and Principle #22 clamping", () => {
     const valid: SigningCaveats = {
       allowedDisclosures: ["/emailDomain"],
       allowedAudiences: [AUDIENCE],
@@ -159,21 +326,12 @@ describe("opaque app aliases, signing caveats, and Principle #22 clamping", () =
     };
     expect(validateSigningCaveats(valid).allowedDisclosures).toEqual(["/emailDomain"]);
 
-    for (const witness of DEFAULT_WITNESS_ORIGINS) {
-      try {
-        assertValidSigningAudience(witness);
-        throw new Error("expected witness rejection");
-      } catch (err) {
-        expect(err).toBeInstanceOf(SigningValidationError);
-        expect((err as SigningValidationError).code).toBe("WITNESS_AUDIENCE_FORBIDDEN");
-      }
-      expect(() => validateSigningCaveats({ ...valid, allowedAudiences: [witness] })).toThrow(SigningValidationError);
-    }
-
     expect(() => validateSigningCaveats({ ...valid, allowedDisclosures: [] })).toThrow(SigningValidationError);
     expect(() => validateSigningCaveats({ ...valid, allowedDisclosures: ["/*"] })).toThrow(SigningValidationError);
     expect(() => validateSigningCaveats({ ...valid, allowedAudiences: [] })).toThrow(SigningValidationError);
-    expect(() => validateSigningCaveats({ ...valid, allowedAudiences: ["https://forum.example.com:443"] })).toThrow(SigningValidationError);
+    expect(() => validateSigningCaveats({ ...valid, allowedAudiences: ["https://forum.example.com:443"] })).toThrow(
+      SigningValidationError,
+    );
     expect(() => validateSigningCaveats({ ...valid, maxTtlSeconds: 0 })).toThrow(SigningValidationError);
     expect(() => validateSigningCaveats({ ...valid, maxInvocations: 0 })).toThrow(SigningValidationError);
 
@@ -185,193 +343,595 @@ describe("opaque app aliases, signing caveats, and Principle #22 clamping", () =
     expect(clamped.maxInvocations).toBe(25);
 
     expect(() =>
-      clampSigningCaveats(valid, { maxTtlSeconds: 600, maxInvocations: 25, credentialExpiresAtSeconds: 10_000, nowSeconds: 10_000 }),
+      clampSigningCaveats(valid, {
+        maxTtlSeconds: 600,
+        maxInvocations: 25,
+        credentialExpiresAtSeconds: 10_000,
+        nowSeconds: 10_000,
+      }),
     ).toThrow(SigningValidationError);
   });
 
   it("clamps re-bind exp DOWN and buckets iat without crossing issuer notBefore", () => {
     const now = 1_760_001_234;
     const sourceExp = 1_760_090_500;
-    const clamped = clampRebindExpiryDown({ sourceExp, requestedExp: sourceExp + 86_400, nowSeconds: now, bucketSeconds: 3600 });
+    const clamped = clampRebindExpiryDown({
+      sourceExp,
+      requestedExp: sourceExp + 86_400,
+      nowSeconds: now,
+      bucketSeconds: 3600,
+    });
     expect(clamped).toBe(Math.floor(sourceExp / 3600) * 3600);
     expect(clamped).toBeLessThanOrEqual(sourceExp);
 
     expect(() => clampRebindExpiryDown({ sourceExp: now, nowSeconds: now })).toThrow(SigningValidationError);
-    expect(() => clampRebindExpiryDown({ sourceExp: now + 60, nowSeconds: now, bucketSeconds: 3600 })).toThrow(SigningValidationError);
+    expect(() => clampRebindExpiryDown({ sourceExp: now + 60, nowSeconds: now, bucketSeconds: 3600 })).toThrow(
+      SigningValidationError,
+    );
 
     const nbf = 1_760_001_000;
-    expect(bucketRebindIssuedAt({ nowSeconds: 1_760_001_500, issuerNotBeforeSeconds: nbf, bucketSeconds: 3600 })).toBe(nbf);
-    expect(bucketRebindIssuedAt({ nowSeconds: 1_760_004_500, issuerNotBeforeSeconds: nbf, bucketSeconds: 3600 })).toBe(1_760_004_000);
+    expect(bucketRebindIssuedAt({ nowSeconds: 1_760_001_500, issuerNotBeforeSeconds: nbf, bucketSeconds: 3600 })).toBe(
+      nbf,
+    );
+    expect(bucketRebindIssuedAt({ nowSeconds: 1_760_004_500, issuerNotBeforeSeconds: nbf, bucketSeconds: 3600 })).toBe(
+      1_760_004_000,
+    );
   });
+});
 
-  it("builds and validates symmetric D2 re-bind requests, responses, and yearly batch renewal", () => {
-    const now = 1_760_010_000;
-    const sourceExp = now + 100_000;
-    const sourceSdJwt = makeSdJwtWithoutKb([["email", "alice@tinycloud.xyz"], ["emailDomain", "tinycloud.xyz"]]);
-    const alias = createOpaqueAppAlias((n) => Uint8Array.from({ length: n }, (_, i) => i + 3));
-    const witnessAud = "https://issuer.credentials.org";
+describe("symmetric witness re-bind contract, same-owner checks, response verification, and batch renewal", () => {
+  it("builds and validates symmetric credential re-bind requests, responses, same-hour timestamps, and batch renewal", () => {
+    const issuedBucket = 1_767_229_200; // 2026-01-01T01:00:00Z
+    const originalVerifiedSameHour = issuedBucket + 600; // +10 min inside same hour
+    const now = issuedBucket + 900; // +15 min
+    const sourceExp = issuedBucket + 100 * 3600;
 
-    const reqPkhToKey = buildWitnessRebindRequest({
-      direction: "pkh-to-key",
-      sourceProfile: EMAIL_HELD_PROFILE_ID,
-      targetProfile: EMAIL_KEY_HELD_PROFILE_ID,
-      sourceCredential: sourceSdJwt,
-      sourceExp,
-      requestedExp: sourceExp + 50_000,
-      nowSeconds: now,
+    const rootSdJwt = makeSignedSdJwt({
+      profile: EMAIL_HELD_PROFILE_ID,
+      sub: OWNER,
+      iat: issuedBucket - 3600,
+      exp: sourceExp,
+      claims: [
+        ["email", "alice@tinycloud.xyz"],
+        ["emailDomain", "tinycloud.xyz"],
+      ],
+    });
+    const rootHash = computeRebindCredentialHash(rootSdJwt);
+
+    // Challenge request & response
+    const challengeReq = buildWitnessRebindChallengeRequest({
+      sourceCredential: rootSdJwt,
       targetDid: KEY_DID,
-      challengeNonce: NONCE,
-      audience: witnessAud,
-      ownerApproval: {
-        schema: REBIND_OWNER_APPROVAL_SCHEMA,
-        ownerDid: OWNER,
-        approvedTargetDids: [KEY_DID],
-        issuedAt: now - 10,
-        expiresAt: now + 300,
-        proofSignature: "0xsig",
-      },
-      targetProofOfPossession: {
-        type: REBIND_PROOF_TYPE,
-        targetDid: KEY_DID,
-        nonce: NONCE,
-        audience: witnessAud,
-        signature: "ed25519sig",
-      },
-      appAlias: alias,
+      ownerRootDid: OWNER,
     });
-    expect(reqPkhToKey.schema).toBe(REBIND_REQUEST_SCHEMA);
-    expect(reqPkhToKey.requestedExp).toBeLessThanOrEqual(sourceExp);
-    expect(reqPkhToKey.targetJwk).toEqual(KEY_JWK);
-
-    const reqKeyToPkh = buildWitnessRebindRequest({
-      direction: "key-to-pkh",
-      sourceProfile: EMAIL_KEY_HELD_PROFILE_ID,
-      targetProfile: EMAIL_HELD_PROFILE_ID,
-      sourceCredential: sourceSdJwt,
-      sourceExp,
-      nowSeconds: now,
-      targetDid: OWNER,
-      challengeNonce: NONCE,
-      audience: witnessAud,
-      ownerApproval: {
-        schema: REBIND_OWNER_APPROVAL_SCHEMA,
-        ownerDid: OWNER,
-        approvedTargetDids: [OWNER],
-        issuedAt: now - 10,
-        expiresAt: now + 300,
-        proofSignature: "0xsig",
-      },
-      targetProofOfPossession: {
-        type: REBIND_PROOF_TYPE,
-        targetDid: OWNER,
-        nonce: NONCE,
-        audience: witnessAud,
-        signature: "0xpop",
-      },
+    expect(challengeReq).toEqual({
+      sourceCredentialHash: rootHash,
+      targetDid: KEY_DID,
+      ownerRootDid: OWNER,
     });
-    expect(reqKeyToPkh.targetJwk).toBeUndefined();
-
-    const validResponse = validateWitnessRebindResponse(
+    const challengeRes = validateWitnessRebindChallengeResponse(
       {
-        schema: REBIND_RESPONSE_SCHEMA,
-        direction: "pkh-to-key",
-        profile: EMAIL_KEY_HELD_PROFILE_ID,
-        profileVersion: 1,
-        vct: EMAIL_CREDENTIAL_VCT,
+        type: REBIND_CHALLENGE_TYPE,
+        nonce: CHALLENGE_HEX_NONCE,
+        audience: REBIND_AUDIENCE,
+        sourceCredentialHash: rootHash,
         targetDid: KEY_DID,
-        targetJwk: KEY_JWK,
-        sdJwt: sourceSdJwt,
-        credentialId: "urn:uuid:33333333-3333-4333-8333-333333333333",
-        issuedAt: now,
-        expiresAt: reqPkhToKey.requestedExp,
-        mailboxVerifiedAt: now - 86_400,
-        remainingRebinds: 4,
-        appAlias: alias,
+        ownerRootDid: OWNER,
+        expiresAt: isoUtc(now + 300),
       },
       {
-        direction: "pkh-to-key",
-        targetProfile: EMAIL_KEY_HELD_PROFILE_ID,
+        sourceCredentialHash: rootHash,
         targetDid: KEY_DID,
-        sourceExp,
-        issuerNotBeforeSeconds: now - 10_000,
+        ownerRootDid: OWNER,
+        nowSeconds: now,
       },
     );
-    expect(validResponse.expiresAt).toBeLessThanOrEqual(sourceExp);
+    expect(challengeRes.expiresAtSeconds).toBe(now + 300);
 
-    // Witness response exceeding sourceExp or falsifying mailboxVerifiedAt is refused
+    // did:pkh -> did:key request
+    const ownerApprovalPayload: RebindOwnerApprovalPayload = {
+      type: REBIND_OWNER_APPROVAL_TYPE,
+      audience: REBIND_AUDIENCE,
+      ownerRootDid: OWNER,
+      sourceDid: OWNER,
+      sourceCredentialHash: rootHash,
+      allowedTargetDids: [KEY_DID],
+      issuedAt: now - 10,
+      expiresAt: now + 300,
+    };
+    const pkhToKeyReq = buildWitnessRebindRequest({
+      nonce: CHALLENGE_HEX_NONCE,
+      audience: REBIND_AUDIENCE,
+      sourceCredential: rootSdJwt,
+      targetDid: KEY_DID,
+      ownerRootDid: OWNER,
+      nowSeconds: now,
+      ownerApproval: {
+        payload: ownerApprovalPayload,
+        alg: "EIP191",
+        signature: personalSign(buildRebindOwnerApprovalSigningInput(ownerApprovalPayload)),
+      },
+      sourceProof: {
+        proofType: REBIND_SOURCE_PROOF_TYPE,
+        alg: "EIP191",
+        signature: personalSign(
+          buildRebindSourceProofSigningInput({
+            type: REBIND_SOURCE_PROOF_TYPE,
+            audience: REBIND_AUDIENCE,
+            nonce: CHALLENGE_HEX_NONCE,
+            ownerRootDid: OWNER,
+            sourceCredentialHash: rootHash,
+            sourceDid: OWNER,
+            sourceProfile: EMAIL_HELD_PROFILE_ID,
+            targetDid: KEY_DID,
+            targetProfile: EMAIL_KEY_HELD_PROFILE_ID,
+          }),
+        ),
+      },
+      targetProof: {
+        proofType: REBIND_TARGET_POP_TYPE,
+        alg: "EdDSA",
+        signature: ed25519SignB64u(
+          buildRebindTargetPopSigningInput({
+            type: REBIND_TARGET_POP_TYPE,
+            audience: REBIND_AUDIENCE,
+            nonce: CHALLENGE_HEX_NONCE,
+            ownerRootDid: OWNER,
+            sourceCredentialHash: rootHash,
+            targetDid: KEY_DID,
+            targetProfile: EMAIL_KEY_HELD_PROFILE_ID,
+          }),
+          KEY_SEED,
+        ),
+      },
+    });
+    expect(pkhToKeyReq.targetDid).toBe(KEY_DID);
+
+    // Response with same-hour originalVerifiedAt (> issuedAt, <= nowSeconds) is ACCEPTED
+    const childSdJwt = makeSignedSdJwt({
+      profile: EMAIL_KEY_HELD_PROFILE_ID,
+      sub: KEY_DID,
+      iat: issuedBucket,
+      exp: sourceExp,
+      claims: [
+        ["email", "alice@tinycloud.xyz"],
+        ["emailDomain", "tinycloud.xyz"],
+      ],
+    });
+    const childDigest = computeRebindCredentialHash(childSdJwt);
+    const validResponse = {
+      type: REBIND_RESULT_TYPE,
+      format: "vc+sd-jwt",
+      profile: EMAIL_KEY_HELD_PROFILE_ID,
+      profileVersion: 1,
+      issuer: ISSUER_DID,
+      issuerKid: ISSUER_KID,
+      subject: KEY_DID,
+      holderBinding: {
+        did: KEY_DID,
+        signingDomain: KEY_BINDING_DOMAIN,
+      },
+      validity: {
+        issuedAt: isoUtc(issuedBucket),
+        expiresAt: isoUtc(sourceExp),
+        originalVerifiedAt: isoUtc(originalVerifiedSameHour),
+      },
+      credential: childSdJwt,
+      credentialDigest: childDigest,
+    };
+    const expectedOpts = {
+      targetProfile: EMAIL_KEY_HELD_PROFILE_ID,
+      targetDid: KEY_DID,
+      sourceExp,
+      nowSeconds: now,
+      issuerNotBeforeSeconds: issuedBucket - 86_400,
+      issuerKey: {
+        issuerDid: ISSUER_DID,
+        issuerKid: ISSUER_KID,
+        publicKey: ISSUER_PUB,
+        notBeforeSeconds: issuedBucket - 86_400,
+      },
+    } as const;
+    const verifiedRes = validateWitnessRebindResponse(validResponse, expectedOpts);
+    expect(verifiedRes.originalVerifiedAtSeconds).toBe(originalVerifiedSameHour);
+    expect(verifiedRes.holderJwk).toEqual(KEY_JWK);
+
+    // did:key -> did:pkh same-owner request succeeds when targetDid === ownerRootDid
+    const childHash = computeRebindCredentialHash(childSdJwt);
+    const backApprovalPayload: RebindOwnerApprovalPayload = {
+      type: REBIND_OWNER_APPROVAL_TYPE,
+      audience: REBIND_AUDIENCE,
+      ownerRootDid: OWNER,
+      sourceDid: KEY_DID,
+      sourceCredentialHash: childHash,
+      allowedTargetDids: [OWNER],
+      issuedAt: now - 10,
+      expiresAt: now + 300,
+    };
+    const keyToPkhReq = buildWitnessRebindRequest({
+      nonce: CHALLENGE_HEX_NONCE_2,
+      sourceCredential: childSdJwt,
+      targetDid: OWNER,
+      ownerRootDid: OWNER,
+      nowSeconds: now,
+      ownerApproval: {
+        payload: backApprovalPayload,
+        alg: "EIP191",
+        signature: personalSign(buildRebindOwnerApprovalSigningInput(backApprovalPayload)),
+      },
+      sourceProof: {
+        proofType: REBIND_SOURCE_PROOF_TYPE,
+        alg: "EdDSA",
+        signature: ed25519SignB64u(
+          buildRebindSourceProofSigningInput({
+            type: REBIND_SOURCE_PROOF_TYPE,
+            audience: REBIND_AUDIENCE,
+            nonce: CHALLENGE_HEX_NONCE_2,
+            ownerRootDid: OWNER,
+            sourceCredentialHash: childHash,
+            sourceDid: KEY_DID,
+            sourceProfile: EMAIL_KEY_HELD_PROFILE_ID,
+            targetDid: OWNER,
+            targetProfile: EMAIL_HELD_PROFILE_ID,
+          }),
+          KEY_SEED,
+        ),
+      },
+      targetProof: {
+        proofType: REBIND_TARGET_POP_TYPE,
+        alg: "EIP191",
+        signature: personalSign(
+          buildRebindTargetPopSigningInput({
+            type: REBIND_TARGET_POP_TYPE,
+            audience: REBIND_AUDIENCE,
+            nonce: CHALLENGE_HEX_NONCE_2,
+            ownerRootDid: OWNER,
+            sourceCredentialHash: childHash,
+            targetDid: OWNER,
+            targetProfile: EMAIL_HELD_PROFILE_ID,
+          }),
+        ),
+      },
+    });
+    expect(keyToPkhReq.targetDid).toBe(OWNER);
+
+    // Same-owner check refuses did:key -> did:pkh when targetDid !== ownerRootDid
     expect(() =>
-      validateWitnessRebindResponse(
-        {
-          ...validResponse,
-          expiresAt: sourceExp + 1,
-        },
-        {
-          direction: "pkh-to-key",
-          targetProfile: EMAIL_KEY_HELD_PROFILE_ID,
-          targetDid: KEY_DID,
-          sourceExp,
-          issuerNotBeforeSeconds: now - 10_000,
-        },
-      ),
+      buildWitnessRebindChallengeRequest({
+        sourceCredentialHash: childHash,
+        targetDid: OTHER_OWNER,
+        ownerRootDid: OWNER,
+      }),
+    ).toThrow(SigningValidationError);
+    expect(() =>
+      buildWitnessRebindRequest({
+        ...keyToPkhReq,
+        targetDid: OTHER_OWNER,
+        nowSeconds: now,
+      }),
     ).toThrow(SigningValidationError);
 
-    expect(() =>
-      validateWitnessRebindResponse(
-        {
-          ...validResponse,
-          mailboxVerifiedAt: validResponse.issuedAt + 1,
-        },
-        {
-          direction: "pkh-to-key",
-          targetProfile: EMAIL_KEY_HELD_PROFILE_ID,
-          targetDid: KEY_DID,
-          sourceExp,
-          issuerNotBeforeSeconds: now - 10_000,
-        },
-      ),
-    ).toThrow(SigningValidationError);
-
+    // Batch renewal requires { nowSeconds, audience } and enforces exact targets & target PoP
+    const batchApprovalPayload: RebindOwnerApprovalPayload = {
+      type: REBIND_OWNER_APPROVAL_TYPE,
+      audience: REBIND_AUDIENCE,
+      ownerRootDid: OWNER,
+      sourceDid: OWNER,
+      sourceCredentialHash: rootHash,
+      allowedTargetDids: [KEY_DID, KEY_DID_2],
+      issuedAt: now - 5,
+      expiresAt: now + 300,
+    };
     const batch = validateRebindBatchRenewalRequest(
       {
         schema: REBIND_BATCH_APPROVAL_SCHEMA,
-        ownerDid: OWNER,
-        rootCredentialHash: reqPkhToKey.sourceCredentialHash,
+        ownerRootDid: OWNER,
+        rootCredentialHash: rootHash,
         rootExp: sourceExp,
         requestedExp: sourceExp,
         targets: [
           {
-            appAlias: alias,
+            appAlias: "app_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             keyPath: "apps/forum",
             targetDid: KEY_DID,
             targetJwk: KEY_JWK,
-            targetProofOfPossession: reqPkhToKey.targetProofOfPossession,
+            challengeNonce: CHALLENGE_HEX_NONCE,
+            targetProof: {
+              proofType: REBIND_TARGET_POP_TYPE,
+              alg: "EdDSA",
+              signature: ed25519SignB64u(
+                buildRebindTargetPopSigningInput({
+                  type: REBIND_TARGET_POP_TYPE,
+                  audience: REBIND_AUDIENCE,
+                  nonce: CHALLENGE_HEX_NONCE,
+                  ownerRootDid: OWNER,
+                  sourceCredentialHash: rootHash,
+                  targetDid: KEY_DID,
+                  targetProfile: EMAIL_KEY_HELD_PROFILE_ID,
+                }),
+                KEY_SEED,
+              ),
+            },
           },
           {
             appAlias: "app_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
             keyPath: "apps/notes",
             targetDid: KEY_DID_2,
             targetJwk: KEY_JWK_2,
-            targetProofOfPossession: {
-              type: REBIND_PROOF_TYPE,
-              targetDid: KEY_DID_2,
-              nonce: NONCE,
-              audience: witnessAud,
-              signature: "sig2",
+            challengeNonce: CHALLENGE_HEX_NONCE_2,
+            targetProof: {
+              proofType: REBIND_TARGET_POP_TYPE,
+              alg: "EdDSA",
+              signature: ed25519SignB64u(
+                buildRebindTargetPopSigningInput({
+                  type: REBIND_TARGET_POP_TYPE,
+                  audience: REBIND_AUDIENCE,
+                  nonce: CHALLENGE_HEX_NONCE_2,
+                  ownerRootDid: OWNER,
+                  sourceCredentialHash: rootHash,
+                  targetDid: KEY_DID_2,
+                  targetProfile: EMAIL_KEY_HELD_PROFILE_ID,
+                }),
+                KEY_SEED_2,
+              ),
             },
           },
         ],
         ownerApproval: {
-          schema: REBIND_OWNER_APPROVAL_SCHEMA,
-          ownerDid: OWNER,
-          approvedTargetDids: [KEY_DID, KEY_DID_2],
-          issuedAt: now - 5,
-          expiresAt: now + 300,
-          proofSignature: "0xbatchsig",
+          payload: batchApprovalPayload,
+          alg: "EIP191",
+          signature: personalSign(buildRebindOwnerApprovalSigningInput(batchApprovalPayload)),
         },
       },
-      now,
+      { nowSeconds: now, audience: REBIND_AUDIENCE },
     );
     expect(batch.targets).toHaveLength(2);
+  });
+
+  it("refuses unverified responses, tampered SD-JWT claims, and out-of-bounds timestamps", () => {
+    const issuedBucket = 1_767_229_200;
+    const now = issuedBucket + 900;
+    const sourceExp = issuedBucket + 100 * 3600;
+    const childSdJwt = makeSignedSdJwt({
+      profile: EMAIL_KEY_HELD_PROFILE_ID,
+      sub: KEY_DID,
+      iat: issuedBucket,
+      exp: sourceExp,
+      claims: [
+        ["email", "alice@tinycloud.xyz"],
+        ["emailDomain", "tinycloud.xyz"],
+      ],
+    });
+    const baseResponse = {
+      type: REBIND_RESULT_TYPE,
+      format: "vc+sd-jwt",
+      profile: EMAIL_KEY_HELD_PROFILE_ID,
+      profileVersion: 1,
+      issuer: ISSUER_DID,
+      issuerKid: ISSUER_KID,
+      subject: KEY_DID,
+      holderBinding: { did: KEY_DID, signingDomain: KEY_BINDING_DOMAIN },
+      validity: {
+        issuedAt: isoUtc(issuedBucket),
+        expiresAt: isoUtc(sourceExp),
+        originalVerifiedAt: isoUtc(issuedBucket - 3600),
+      },
+      credential: childSdJwt,
+      credentialDigest: computeRebindCredentialHash(childSdJwt),
+    };
+    const expectedBase = {
+      targetProfile: EMAIL_KEY_HELD_PROFILE_ID,
+      targetDid: KEY_DID,
+      sourceExp,
+      nowSeconds: now,
+      issuerNotBeforeSeconds: issuedBucket - 86_400,
+    };
+
+    // Fail closed when neither verifyCredential nor issuerKey is supplied
+    expect(() => validateWitnessRebindResponse(baseResponse, expectedBase)).toThrow(SigningValidationError);
+
+    const withIssuer = {
+      ...expectedBase,
+      issuerKey: {
+        issuerDid: ISSUER_DID,
+        issuerKid: ISSUER_KID,
+        publicKey: ISSUER_PUB,
+        notBeforeSeconds: issuedBucket - 86_400,
+      },
+    };
+
+    // Tampered SD-JWT signature refused
+    const [jwt, ...rest] = childSdJwt.split("~");
+    const [h, p, s] = jwt!.split(".");
+    const badSigJwt = `${h}.${p}.${s!.slice(0, -1)}${s!.endsWith("A") ? "B" : "A"}~${rest.join("~")}`;
+    expect(() =>
+      validateWitnessRebindResponse(
+        { ...baseResponse, credential: badSigJwt, credentialDigest: computeRebindCredentialHash(badSigJwt) },
+        withIssuer,
+      ),
+    ).toThrow(SigningValidationError);
+
+    // Mismatched sub / cnf inside signed credential vs expected targetDid refused
+    const wrongKeyCred = makeSignedSdJwt({
+      profile: EMAIL_KEY_HELD_PROFILE_ID,
+      sub: KEY_DID_2,
+      cnfJwk: KEY_JWK_2,
+      iat: issuedBucket,
+      exp: sourceExp,
+      claims: [
+        ["email", "alice@tinycloud.xyz"],
+        ["emailDomain", "tinycloud.xyz"],
+      ],
+    });
+    expect(() =>
+      validateWitnessRebindResponse(
+        {
+          ...baseResponse,
+          credential: wrongKeyCred,
+          credentialDigest: computeRebindCredentialHash(wrongKeyCred),
+        },
+        withIssuer,
+      ),
+    ).toThrow(SigningValidationError);
+
+    // Re-bind responses whose expiresAt exceeds sourceExp or whose originalVerifiedAt is out of bounds are refused
+    expect(() =>
+      validateWitnessRebindResponse(
+        {
+          ...baseResponse,
+          validity: { ...baseResponse.validity, expiresAt: isoUtc(sourceExp + 1) },
+        },
+        withIssuer,
+      ),
+    ).toThrow(SigningValidationError);
+    expect(() =>
+      validateWitnessRebindResponse(
+        {
+          ...baseResponse,
+          validity: { ...baseResponse.validity, originalVerifiedAt: isoUtc(now + 1) },
+        },
+        withIssuer,
+      ),
+    ).toThrow(SigningValidationError);
+    expect(() =>
+      validateWitnessRebindResponse(
+        {
+          ...baseResponse,
+          validity: { ...baseResponse.validity, originalVerifiedAt: isoUtc(issuedBucket + 3601) },
+        },
+        { ...withIssuer, nowSeconds: issuedBucket + 4000 },
+      ),
+    ).toThrow(SigningValidationError);
+  });
+
+  it("enforces fail-closed #312 limits on batch renewal requests", () => {
+    const now = 1_767_230_100;
+    const sourceExp = now + 100_000;
+    const rootHash = "teIIJmg3tFRgKToia_fJLzwqFSoci2nEan512DQuXBs";
+
+    const makeTarget = (idx: number, seed: Uint8Array, did: string, jwk: typeof KEY_JWK, nonce: string) => ({
+      appAlias: `app_${String(idx).padStart(32, "a")}`,
+      keyPath: `apps/app-${idx}`,
+      targetDid: did,
+      targetJwk: jwk,
+      challengeNonce: nonce,
+      targetProof: {
+        proofType: REBIND_TARGET_POP_TYPE,
+        alg: "EdDSA" as const,
+        signature: ed25519SignB64u(
+          buildRebindTargetPopSigningInput({
+            type: REBIND_TARGET_POP_TYPE,
+            audience: REBIND_AUDIENCE,
+            nonce,
+            ownerRootDid: OWNER,
+            sourceCredentialHash: rootHash,
+            targetDid: did,
+            targetProfile: EMAIL_KEY_HELD_PROFILE_ID,
+          }),
+          seed,
+        ),
+      },
+    });
+
+    const baseApprovalPayload: RebindOwnerApprovalPayload = {
+      type: REBIND_OWNER_APPROVAL_TYPE,
+      audience: REBIND_AUDIENCE,
+      ownerRootDid: OWNER,
+      sourceDid: OWNER,
+      sourceCredentialHash: rootHash,
+      allowedTargetDids: [KEY_DID],
+      issuedAt: now - 5,
+      expiresAt: now + 300,
+    };
+
+    const makeBatch = (over: {
+      approvalPayload?: RebindOwnerApprovalPayload;
+      targets?: ReturnType<typeof makeTarget>[];
+      ownerRootDid?: string;
+    }) => {
+      const payload = over.approvalPayload ?? baseApprovalPayload;
+      return {
+        schema: REBIND_BATCH_APPROVAL_SCHEMA,
+        ownerRootDid: over.ownerRootDid ?? OWNER,
+        rootCredentialHash: rootHash,
+        rootExp: sourceExp,
+        requestedExp: sourceExp,
+        targets: over.targets ?? [makeTarget(1, KEY_SEED, KEY_DID, KEY_JWK, CHALLENGE_HEX_NONCE)],
+        ownerApproval: {
+          payload,
+          alg: "EIP191" as const,
+          signature: personalSign(buildRebindOwnerApprovalSigningInput(payload)),
+        },
+      };
+    };
+
+    // Extra unrequested target in allowedTargetDids refused (exact match required)
+    expect(() =>
+      validateRebindBatchRenewalRequest(
+        makeBatch({
+          approvalPayload: { ...baseApprovalPayload, allowedTargetDids: [KEY_DID, KEY_DID_2] },
+        }),
+        { nowSeconds: now, audience: REBIND_AUDIENCE },
+      ),
+    ).toThrow(SigningValidationError);
+
+    // TTL > 900s refused
+    expect(() =>
+      validateRebindBatchRenewalRequest(
+        makeBatch({
+          approvalPayload: { ...baseApprovalPayload, issuedAt: now, expiresAt: now + 901 },
+        }),
+        { nowSeconds: now, audience: REBIND_AUDIENCE },
+      ),
+    ).toThrow(SigningValidationError);
+
+    // Future skew > +60s refused
+    expect(() =>
+      validateRebindBatchRenewalRequest(
+        makeBatch({
+          approvalPayload: { ...baseApprovalPayload, issuedAt: now + 61, expiresAt: now + 361 },
+        }),
+        { nowSeconds: now, audience: REBIND_AUDIENCE },
+      ),
+    ).toThrow(SigningValidationError);
+
+    // Non-chain-1 ownerRootDid refused
+    expect(() =>
+      validateRebindBatchRenewalRequest(
+        makeBatch({
+          ownerRootDid: "did:pkh:eip155:10:0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+        }),
+        { nowSeconds: now, audience: REBIND_AUDIENCE },
+      ),
+    ).toThrow(SigningValidationError);
+
+    // > 32 targets refused
+    const tooManyTargets = Array.from({ length: 33 }, (_, i) => {
+      const seed = Uint8Array.from({ length: 32 }, (__, j) => ((i + 1) * 7 + j) & 0xff);
+      const pub = ed25519.getPublicKey(seed);
+      const nonce = `${i.toString(16).padStart(2, "0")}${CHALLENGE_HEX_NONCE.slice(2)}`;
+      return makeTarget(i, seed, signingDidKeyFromPublicKey(pub), signingJwkFromPublicKey(pub), nonce);
+    });
+    expect(() =>
+      validateRebindBatchRenewalRequest(
+        makeBatch({
+          targets: tooManyTargets,
+          approvalPayload: {
+            ...baseApprovalPayload,
+            allowedTargetDids: tooManyTargets.map((t) => t.targetDid),
+          },
+        }),
+        { nowSeconds: now, audience: REBIND_AUDIENCE },
+      ),
+    ).toThrow(SigningValidationError);
+
+    // Wrong audience passed to validator fails target PoP and approval checks
+    expect(() =>
+      validateRebindBatchRenewalRequest(makeBatch({}), {
+        nowSeconds: now,
+        audience: "https://other.credentials.org",
+      }),
+    ).toThrow(SigningValidationError);
   });
 });
 
@@ -383,14 +943,15 @@ describe("SigningKeyClient (tinycloud.signing/*)", () => {
     body?: string;
   }
 
-  function makeHarness(handler: (req: Recorded) => Response) {
+  function makeHarness(handler: (req: Recorded) => Response, witnessOrigins?: readonly string[]) {
     const requests: Recorded[] = [];
     const invocations: SigningKeyInvocationInput[] = [];
     const config: SigningKeyClientConfig = {
       host: HOST,
       crypto: cryptoImpl,
       defaultOwnerDid: () => OWNER,
-      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      ...(witnessOrigins !== undefined ? { witnessOrigins } : {}),
+      fetch: (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
         const rec: Recorded = {
           method: init?.method ?? "GET",
           url: String(input),
@@ -445,17 +1006,23 @@ describe("SigningKeyClient (tinycloud.signing/*)", () => {
     expect(h.invocations[0]!.resource).toBe(KEY_URN);
   });
 
-  it("exercises createKey, describeKey, signKbJwt, blockKey, unblockKey, and deleteKey", async () => {
-    const domainOnlySdJwt = makeSdJwtWithoutKb([["emailDomain", "tinycloud.xyz"]]);
-    const expectedSdHash = encodeBase64UrlBytes(sha256(new TextEncoder().encode(domainOnlySdJwt)));
-    const kbJwt = `${encJson({ alg: "EdDSA", typ: "kb+jwt" })}.${encJson({ aud: AUDIENCE, iat: 1_760_000_000, nonce: NONCE, sd_hash: expectedSdHash })}.kbsig`;
+  it("exercises createKey, describeKey, signKbJwt (with Ed25519 verification), blockKey, unblockKey, and deleteKey", async () => {
+    const domainOnlySdJwt = makeSignedSdJwt({
+      profile: EMAIL_KEY_HELD_PROFILE_ID,
+      sub: KEY_DID,
+      claims: [["emailDomain", "tinycloud.xyz"]],
+    });
+    const expectedSdHash = encodeBase64UrlBytes(sha256(utf8Encode(domainOnlySdJwt)));
+    const kbJwt = signKbJwtToken({ sdJwtWithoutKb: domainOnlySdJwt, sdHash: expectedSdHash });
 
     const h = makeHarness((req) => {
       if (req.url === `${HOST}/info`) {
         return new Response(JSON.stringify({ nodeId: NODE_DID, features: [SIGNING_FEATURE] }), { status: 200 });
       }
       if (req.method === "POST" && req.url === `${HOST}/signing/keys`) {
-        return new Response(JSON.stringify(descriptorPayload({ appAlias: "app_0123456789abcdef0123456789abcdef" })), { status: 201 });
+        return new Response(JSON.stringify(descriptorPayload({ appAlias: "app_0123456789abcdef0123456789abcdef" })), {
+          status: 201,
+        });
       }
       if (req.method === "GET" && req.url === `${HOST}/signing/keys/${OWNER}/credentials/${PATH}`) {
         return new Response("key_not_found: missing", { status: 404 });
@@ -533,14 +1100,135 @@ describe("SigningKeyClient (tinycloud.signing/*)", () => {
     expect(h.invocations.at(-1)!.action).toBe(SIGNING_KEY_DELETE_ABILITY);
 
     // Check fact builders
-    expect(buildSigningKeyAdminFacts({ crypto: cryptoImpl, targetNode: NODE_DID, keyResource: KEY_URN, action: SIGNING_KEY_CREATE_ABILITY, body: {} }).ownerDid).toBe(OWNER);
-    expect(buildSigningKbJwtFacts({ crypto: cryptoImpl, targetNode: NODE_DID, keyResource: KEY_URN, aud: AUDIENCE, sdHash: expectedSdHash, body: {} }).purpose).toBe(SIGNING_KEY_PURPOSE);
-    expect(buildSigningKeyDeleteFacts({ crypto: cryptoImpl, targetNode: NODE_DID, keyResource: KEY_URN, nonce: NONCE, body: {} }).nonce).toBe(NONCE);
+    expect(
+      buildSigningKeyAdminFacts({
+        crypto: cryptoImpl,
+        targetNode: NODE_DID,
+        keyResource: KEY_URN,
+        action: SIGNING_KEY_CREATE_ABILITY,
+        body: {},
+      }).ownerDid,
+    ).toBe(OWNER);
+    expect(
+      buildSigningKbJwtFacts({
+        crypto: cryptoImpl,
+        targetNode: NODE_DID,
+        keyResource: KEY_URN,
+        aud: AUDIENCE,
+        sdHash: expectedSdHash,
+        body: {},
+      }).purpose,
+    ).toBe(SIGNING_KEY_PURPOSE);
+    expect(
+      buildSigningKeyDeleteFacts({
+        crypto: cryptoImpl,
+        targetNode: NODE_DID,
+        keyResource: KEY_URN,
+        nonce: NONCE,
+        body: {},
+      }).nonce,
+    ).toBe(NONCE);
   });
 
-  it("refuses witness audience and unapproved disclosures locally before network calls", async () => {
-    const h = makeHarness(() => {
-      throw new Error("should not call fetch");
+  it("refuses default and custom witness audiences, unapproved disclosures, and malformed SD-JWTs before network calls", async () => {
+    const h = makeHarness(
+      () => {
+        throw new Error("should not call fetch");
+      },
+      ["https://custom-witness.example"],
+    );
+
+    const caveats: SigningCaveats = {
+      allowedDisclosures: ["/emailDomain"],
+      allowedAudiences: [AUDIENCE],
+      credentialProfile: EMAIL_KEY_HELD_PROFILE_ID,
+      credentialType: EMAIL_CREDENTIAL_VCT,
+      maxTtlSeconds: 300,
+      maxInvocations: 10,
+    };
+
+    const validSdJwt = makeSignedSdJwt({
+      profile: EMAIL_KEY_HELD_PROFILE_ID,
+      sub: KEY_DID,
+      claims: [["emailDomain", "tinycloud.xyz"]],
+    });
+
+    // All default witness origins (including witness.credentials.org) remain blocked even when custom witnessOrigins provided
+    for (const witness of [...DEFAULT_WITNESS_ORIGINS, "https://custom-witness.example"]) {
+      await expect(
+        h.client.signKbJwt(PATH, {
+          aud: witness,
+          nonce: NONCE,
+          sdJwtWithoutKb: validSdJwt,
+          caveats,
+        }),
+      ).rejects.toMatchObject({ code: "WITNESS_AUDIENCE_FORBIDDEN" });
+    }
+
+    // Unapproved /email disclosure rejected before any network call
+    await expect(
+      h.client.signKbJwt(PATH, {
+        aud: AUDIENCE,
+        nonce: NONCE,
+        sdJwtWithoutKb: makeSignedSdJwt({
+          profile: EMAIL_KEY_HELD_PROFILE_ID,
+          sub: KEY_DID,
+          claims: [
+            ["email", "alice@tinycloud.xyz"],
+            ["emailDomain", "tinycloud.xyz"],
+          ],
+        }),
+        caveats,
+      }),
+    ).rejects.toMatchObject({ code: "CAVEAT_VIOLATION" });
+
+    // Non-3-segment or empty-segment issuer JWT rejected before any network call
+    await expect(
+      h.client.signKbJwt(PATH, {
+        aud: AUDIENCE,
+        nonce: NONCE,
+        sdJwtWithoutKb: "onlytwo.segments~",
+        caveats,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(
+      h.client.signKbJwt(PATH, {
+        aud: AUDIENCE,
+        nonce: NONCE,
+        sdJwtWithoutKb: "a..c~",
+        caveats,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+
+    expect(h.requests).toHaveLength(0);
+    expect(h.invocations).toHaveLength(0);
+  });
+
+  it("verifies returned kbJwt signature, claims, and holderDid === cnf in signKbJwt", async () => {
+    const domainOnlySdJwt = makeSignedSdJwt({
+      profile: EMAIL_KEY_HELD_PROFILE_ID,
+      sub: KEY_DID,
+      claims: [["emailDomain", "tinycloud.xyz"]],
+    });
+    const expectedSdHash = encodeBase64UrlBytes(sha256(utf8Encode(domainOnlySdJwt)));
+    let nextKbJwt = signKbJwtToken({ sdJwtWithoutKb: domainOnlySdJwt, sdHash: expectedSdHash });
+    let nextHolderDid = KEY_DID;
+
+    const h = makeHarness((req) => {
+      if (req.url === `${HOST}/info`) {
+        return new Response(JSON.stringify({ nodeId: NODE_DID, features: [SIGNING_FEATURE] }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          presentation: `${domainOnlySdJwt}${nextKbJwt}`,
+          kbJwt: nextKbJwt,
+          holderDid: nextHolderDid,
+          sdHash: expectedSdHash,
+          keyVersion: 1,
+          issuedAt: 1_760_000_000,
+        }),
+        { status: 200 },
+      );
     });
 
     const caveats: SigningCaveats = {
@@ -552,47 +1240,70 @@ describe("SigningKeyClient (tinycloud.signing/*)", () => {
       maxInvocations: 10,
     };
 
-    // Witness audience rejected before any network call
-    await expect(
-      h.client.signKbJwt(PATH, {
-        aud: "https://issuer.credentials.org",
-        nonce: NONCE,
-        sdJwtWithoutKb: makeSdJwtWithoutKb([["emailDomain", "tinycloud.xyz"]]),
-        caveats,
-      }),
-    ).rejects.toMatchObject({ code: "WITNESS_AUDIENCE_FORBIDDEN" });
-
-    // Unapproved /email disclosure rejected before any network call
+    // Wrong signing key (signature fails Ed25519 verification against cnf.jwk)
+    nextKbJwt = signKbJwtToken({ sdJwtWithoutKb: domainOnlySdJwt, sdHash: expectedSdHash, seed: KEY_SEED_2 });
     await expect(
       h.client.signKbJwt(PATH, {
         aud: AUDIENCE,
         nonce: NONCE,
-        sdJwtWithoutKb: makeSdJwtWithoutKb([["email", "alice@tinycloud.xyz"], ["emailDomain", "tinycloud.xyz"]]),
+        sdJwtWithoutKb: domainOnlySdJwt,
         caveats,
+        issuedAtSeconds: 1_760_000_000,
       }),
-    ).rejects.toMatchObject({ code: "CAVEAT_VIOLATION" });
+    ).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
 
-    // Unapproved audience rejected before any network call
+    // Wrong audience inside kbJwt payload
+    nextKbJwt = signKbJwtToken({ sdJwtWithoutKb: domainOnlySdJwt, aud: "https://other.example.com" });
     await expect(
       h.client.signKbJwt(PATH, {
-        aud: "https://evil.example.com",
+        aud: AUDIENCE,
         nonce: NONCE,
-        sdJwtWithoutKb: makeSdJwtWithoutKb([["emailDomain", "tinycloud.xyz"]]),
+        sdJwtWithoutKb: domainOnlySdJwt,
         caveats,
+        issuedAtSeconds: 1_760_000_000,
       }),
-    ).rejects.toMatchObject({ code: "CAVEAT_VIOLATION" });
+    ).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
 
-    expect(h.requests).toHaveLength(0);
-    expect(h.invocations).toHaveLength(0);
+    // Wrong typ inside kbJwt header
+    nextKbJwt = signKbJwtToken({ sdJwtWithoutKb: domainOnlySdJwt, typ: "jwt" });
+    await expect(
+      h.client.signKbJwt(PATH, {
+        aud: AUDIENCE,
+        nonce: NONCE,
+        sdJwtWithoutKb: domainOnlySdJwt,
+        caveats,
+        issuedAtSeconds: 1_760_000_000,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+
+    // holderDid mismatch vs credential cnf.jwk
+    nextHolderDid = KEY_DID_2;
+    nextKbJwt = signKbJwtToken({ sdJwtWithoutKb: domainOnlySdJwt, seed: KEY_SEED_2 });
+    await expect(
+      h.client.signKbJwt(PATH, {
+        aud: AUDIENCE,
+        nonce: NONCE,
+        sdJwtWithoutKb: domainOnlySdJwt,
+        caveats,
+        issuedAtSeconds: 1_760_000_000,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
   });
 
-  it("maps node plain-text error codes cleanly", async () => {
-    const domainOnlySdJwt = makeSdJwtWithoutKb([["emailDomain", "tinycloud.xyz"]]);
+  it("maps node plain-text error codes and redacts/bounds error text and enumerable properties", async () => {
+    const domainOnlySdJwt = makeSignedSdJwt({
+      profile: EMAIL_KEY_HELD_PROFILE_ID,
+      sub: KEY_DID,
+      claims: [["emailDomain", "tinycloud.xyz"]],
+    });
     const h = makeHarness((req) => {
       if (req.url === `${HOST}/info`) {
         return new Response(JSON.stringify({ nodeId: NODE_DID, features: [SIGNING_FEATURE] }), { status: 200 });
       }
-      return new Response("key_blocked: key is blocked by owner", { status: 403 });
+      return new Response(
+        `key_blocked: key blocked for ${OWNER} (${"x".repeat(300)})`,
+        { status: 403 },
+      );
     });
 
     const caveats: SigningCaveats = {
@@ -614,8 +1325,33 @@ describe("SigningKeyClient (tinycloud.signing/*)", () => {
       throw new Error("expected SigningKeyError");
     } catch (error) {
       expect(error).toBeInstanceOf(SigningKeyError);
-      expect((error as SigningKeyError).code).toBe("KEY_BLOCKED");
-      expect((error as SigningKeyError).nodeCode).toBe("key_blocked");
+      const err = error as SigningKeyError;
+      expect(err.code).toBe("KEY_BLOCKED");
+      expect(err.nodeCode).toBe("key_blocked");
+      expect(err.detail).toContain("[redacted-did]");
+      expect(err.detail).not.toContain("f39F");
+      expect(err.detail!.length).toBeLessThanOrEqual(163);
+    }
+
+    // Invalid owner DID never leaks wallet address in message or enumerable error.input
+    const badClient = new SigningKeyClient({
+      host: HOST,
+      crypto: cryptoImpl,
+      defaultOwnerDid: () => OWNER.toLowerCase(),
+      fetch: (() => {
+        throw new Error("should not fetch");
+      }) as unknown as typeof fetch,
+      signInvocation: async () => ({ authorization: "Bearer x", invocationCid: "bafk" }),
+    });
+    try {
+      await badClient.createKey(PATH);
+      throw new Error("expected SigningKeyError");
+    } catch (error) {
+      const err = error as SigningKeyError;
+      expect(err.code).toBe("INVALID_KEY_TARGET");
+      expect(err.message).not.toContain("f39f");
+      expect(Object.keys(err)).not.toContain("input");
+      expect(JSON.stringify(err)).not.toContain("f39f");
     }
   });
 });

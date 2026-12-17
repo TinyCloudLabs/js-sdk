@@ -102,6 +102,7 @@ export function didKeyFromEd25519PublicKey(publicKey: Uint8Array): string {
 export function parseEd25519DidKey(did: unknown): Ed25519KeyDid | null {
   if (typeof did !== "string" || !did.startsWith("did:key:z")) return null;
   const identifier = did.slice("did:key:z".length);
+  if (identifier.length !== 47) return null;
   const bytes = decodeBase58Btc(identifier);
   if (!bytes || bytes.length !== 34 || bytes[0] !== 0xed || bytes[1] !== 0x01) return null;
   const publicKey = bytes.slice(2);
