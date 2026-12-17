@@ -30,7 +30,7 @@ function registerConfiguredShareCommand(program) {
       import("./profiles-YCIWANGQ.js"),
       import("./share-4EZKCT3F.js"),
       import("./adapters-TIW7N6LW.js"),
-      import("./invite-approval-UTRLMFDW.js")
+      import("./invite-approval-Q2J3EIBH.js")
     ]);
     const shareAuthority = createShareAuthorityAdapters({
       profileName: async () => selectedShareProfile() ?? (await ProfileManager.getConfig()).defaultProfile,
@@ -55,4 +55,4 @@ function registerConfiguredShareCommand(program) {
 export {
   registerConfiguredShareCommand
 };
-//# sourceMappingURL=register-KMUXW2DQ.js.map
+//# sourceMappingURL=register-PMOJHMRX.js.map

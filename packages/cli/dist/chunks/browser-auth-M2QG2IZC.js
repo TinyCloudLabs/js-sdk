@@ -1,10 +1,9 @@
 import {
-  acquireDeviceDelegation,
-  decryptRelayResult,
-  loginWithDeviceAuthorization,
-  relayPublicJwkOf,
-  resolveDeviceApiHost
-} from "./chunk-JILVTXZC.js";
+  buildAuthUrl,
+  delegationFromInput,
+  startAuthFlow,
+  validateDelegationCallbackPayload
+} from "./chunk-OYU57VUE.js";
 import "./chunk-K5MTISDR.js";
 import "./chunk-N5HHSLV2.js";
 import "./chunk-FKBR5G67.js";
@@ -35,10 +34,9 @@ import "./chunk-TI2LCSFB.js";
 import "./chunk-3RSXBCGK.js";
 import "./chunk-W7NC74ZX.js";
 export {
-  acquireDeviceDelegation,
-  decryptRelayResult,
-  loginWithDeviceAuthorization,
-  relayPublicJwkOf,
-  resolveDeviceApiHost
+  buildAuthUrl,
+  delegationFromInput,
+  startAuthFlow,
+  validateDelegationCallbackPayload
 };
-//# sourceMappingURL=device-auth-5QTN7IT2.js.map
+//# sourceMappingURL=browser-auth-M2QG2IZC.js.map

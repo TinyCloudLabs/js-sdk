@@ -56,7 +56,6 @@ import {
 } from "./chunk-VO2SELXF.js";
 import {
   DEFAULT_LINKS_API_ORIGIN,
-  buildShareInvitationApprovalSpec,
   checkApprovalResultBinding,
   createApprovalRequest,
   signerFromJwk
@@ -197,108 +196,6 @@ async function dropCommittedDelegation(profile, delegation) {
   } catch (error) {
     console.error(`warning: could not remove the saved delegation code record (${error.message}); it expires on its own.`);
   }
-}
-
-// src/auth/invitation-key-grant.ts
-import { NodeWasmBindings } from "@tinycloud/node-sdk";
-import { SiweMessage } from "@tinycloud/sdk-core";
-var KEY_ACTIONS = ["tinycloud.encryption/key.create", "tinycloud.encryption/decrypt"];
-var FUTURE_ISSUE_MS = 5 * 6e4;
-var DAY_MS = 864e5;
-function refuse(message) {
-  throw new CLIError("APPROVAL_RESULT_INVALID", message, ExitCode.PERMISSION_DENIED);
-}
-function parseApprovalSiwe(siwe) {
-  let message;
-  try {
-    message = new SiweMessage(siwe);
-  } catch {
-    refuse("The approval message is not a valid sign-in message; no invitation was sent.");
-  }
-  if (message.prepareMessage() !== siwe) refuse("The approval message is not in its canonical form; no invitation was sent.");
-  return { raw: siwe, requestId: message.requestId, issuedAt: message.issuedAt ?? "" };
-}
-function assertApprovalRequestBinding(siwe, request) {
-  const parsed = typeof siwe === "string" ? parseApprovalSiwe(siwe) : siwe;
-  if (parsed.requestId !== `urn:tinycloud:approval-request:${request.requestId}:${request.bodyCid}`) {
-    refuse("The approval was not signed for this invitation request; no invitation was sent.");
-  }
-}
-function invitationKeyFromGrant(permissions, input) {
-  const now = input.now ?? Date.now();
-  const prefix = `urn:tinycloud:encryption:${input.ownerDid}:default/share/`;
-  const ids = /* @__PURE__ */ new Set();
-  const actions = /* @__PURE__ */ new Set();
-  for (const entry of permissions) {
-    const id = entry.path.startsWith(prefix) ? entry.path.slice(prefix.length) : "";
-    if (entry.service !== "tinycloud.encryption" || !/^[a-f0-9]{32}$/.test(id) || (entry.caveats?.length ?? 0) > 0 || !entry.actions.every((action) => KEY_ACTIONS.includes(action))) {
-      refuse("The approval holds more than one invitation key and nothing else; no invitation was sent.");
-    }
-    ids.add(id);
-    for (const action of entry.actions) actions.add(action);
-  }
-  if (ids.size !== 1 || !KEY_ACTIONS.every((action) => actions.has(action))) {
-    refuse("The approval does not hold key.create and decrypt on exactly one invitation key; no invitation was sent.");
-  }
-  const issued = Date.parse(input.issuedAt);
-  const expiry = Date.parse(input.expiresAt);
-  if (!Number.isFinite(issued) || !Number.isFinite(expiry)) refuse("The invitation approval has no signed lifetime; no invitation was sent.");
-  if (issued > now + FUTURE_ISSUE_MS) refuse("The invitation approval was issued in the future; no invitation was sent.");
-  if (expiry <= now) refuse("The invitation approval has expired; no invitation was sent.");
-  if (expiry - issued > DAY_MS || expiry > Date.parse(input.acceptanceExpiresAt)) {
-    refuse("The approval lasts longer than the invitation it was requested for; no invitation was sent.");
-  }
-  return [...ids][0];
-}
-function verifyInvitationGrant(data, key, expected) {
-  const text = (value) => typeof value === "string" ? value : refuse("OpenKey did not return a complete, verifiable invitation approval; no invitation was sent.");
-  const parsed = parseApprovalSiwe(text(data.siwe));
-  const siwe = parsed.raw;
-  const signature = text(data.signature);
-  const address = text(data.address);
-  const delegationCid = text(data.delegationCid);
-  const spaceId = text(data.spaceId);
-  const verificationMethod = text(data.verificationMethod);
-  const header = data.delegationHeader;
-  if (!Number.isSafeInteger(data.chainId) || typeof header?.Authorization !== "string" || verificationMethod.split("#")[0] !== expected.targetDid.split("#")[0]) {
-    refuse("The invitation approval was not issued to this profile's key; no invitation was sent.");
-  }
-  assertApprovalRequestBinding(parsed, expected.request);
-  const bindings = new NodeWasmBindings();
-  if (typeof bindings.validateSessionGrant !== "function") refuse("Invitation approval could not be verified; no invitation was sent.");
-  let proof;
-  try {
-    proof = bindings.validateSessionGrant({
-      delegationHeader: { Authorization: header.Authorization },
-      delegationCid,
-      spaceId,
-      jwk: key,
-      address,
-      chainId: data.chainId,
-      siwe,
-      signature
-    });
-  } catch {
-    refuse("OpenKey did not return a complete, verifiable invitation approval; no invitation was sent.");
-  }
-  if (!proof.verifiedRecap?.length || typeof proof.expiresAt !== "string") refuse("The invitation approval has no signed authority; no invitation was sent.");
-  const ownerDid = `did:pkh:eip155:${data.chainId}:${address}`;
-  if (normalizePkhIdentifier(ownerDid) !== normalizePkhIdentifier(expected.ownerDid)) {
-    refuse("The approval was given by a different account than this profile's owner; no invitation was sent.");
-  }
-  const permissions = proof.verifiedRecap.map((entry) => {
-    const service = entry.service.startsWith("tinycloud.") ? entry.service : `tinycloud.${entry.service}`;
-    return {
-      service,
-      space: entry.space,
-      path: entry.path,
-      actions: entry.actions.map((action) => action.includes("/") ? action : `${service}/${action}`),
-      ...entry.caveats?.length ? { caveats: [...entry.caveats] } : {}
-    };
-  });
-  const issuedAt = parsed.issuedAt;
-  const shareId = invitationKeyFromGrant(permissions, { ownerDid, issuedAt, expiresAt: proof.expiresAt, acceptanceExpiresAt: expected.acceptanceExpiresAt, now: expected.now });
-  return { shareId, ownerDid, issuedAt, expiresAt: proof.expiresAt, permissions };
 }
 
 // src/auth/approval-request.ts
@@ -457,6 +354,7 @@ async function activePending(profile) {
     const entries = await readJson(path) ?? [];
     const now = Date.now();
     const active = entries.filter((entry) => {
+      if (entry.request.context !== void 0) return false;
       const expiry = entry.command ? entry.command.result.expiry : entry.resultExpiresAt;
       return expiry === void 0 || !(Date.parse(expiry) <= now);
     });
@@ -583,19 +481,6 @@ function verifyPendingResult(entry, key) {
     seen = opened.delegation;
     if (opened.resultVersion !== 1 || opened.requestId !== entry.requestId || opened.requestDigest !== entry.bodyCid || opened.requesterDid !== entry.request.issuer || opened.targetDid !== entry.request.targetDid || signer.did !== entry.request.issuer || typeof opened.ownerDid !== "string" || typeof opened.delegationExpiresAt !== "string" || !Number.isFinite(Date.parse(opened.delegationExpiresAt)) || new Date(opened.delegationExpiresAt).toISOString() !== opened.delegationExpiresAt || !opened.delegation || typeof opened.delegation !== "object") throw invalid("Encrypted result binding does not match this request.");
     const delegation = opened.delegation;
-    if (entry.request.context) {
-      if (entry.expectedOwner === void 0) throw invalid("An invitation approval needs the profile's own account to check it against.");
-      const grant = verifyInvitationGrant(delegation, key, {
-        targetDid: entry.request.targetDid,
-        ownerDid: entry.expectedOwner,
-        request: { requestId: entry.requestId, bodyCid: entry.bodyCid },
-        acceptanceExpiresAt: entry.request.context.acceptanceExpiresAt
-      });
-      if (grant.ownerDid.toLowerCase() !== opened.ownerDid.toLowerCase() || grant.expiresAt !== opened.delegationExpiresAt) {
-        throw invalid("Result owner or expiry differs from its signed delegation.");
-      }
-      return { delegation, session: { ownerDid: grant.ownerDid, permissions: grant.permissions, expiresAt: grant.expiresAt } };
-    }
     const verified = verifyScopedLogin(
       delegation,
       key,
@@ -679,7 +564,7 @@ function pendingApproval(entry, approvalWait, created = false, profileName) {
   );
 }
 function linkOwner(entry) {
-  return entry.request.context === void 0 ? entry.expectedOwner : void 0;
+  return entry.expectedOwner;
 }
 function bodyCutOff(error) {
   return error instanceof TypeError || error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError" || error.code === "ECONNRESET");
@@ -762,7 +647,7 @@ async function pauseBetweenAttempts(profile, entry, approvalWait, reached = fals
 }
 async function acquireApprovalRequest(_did, options) {
   const profile = options.profileName;
-  if (!profile || !options.jwk || !options.host || !options.permissions?.length && !options.invitationContext || options.invitationContext && !options.expectedOwner) {
+  if (!profile || !options.jwk || !options.host || !options.permissions?.length) {
     throw new CLIError("APPROVAL_REQUEST_CONTEXT_REQUIRED", "Approval requires a profile, session key, host and permissions.", ExitCode.USAGE_ERROR);
   }
   const signingKey = options.jwk;
@@ -771,13 +656,12 @@ async function acquireApprovalRequest(_did, options) {
   const openkeyOrigin = configuredOrigin(options.openkeyHost ?? DEFAULT_OPENKEY_HOST, "OpenKey");
   const apiOrigin = configuredOrigin(options.openkeyApiHost ?? process.env.TC_OPENKEY_API_HOST ?? (openkeyOrigin === DEFAULT_OPENKEY_HOST ? DEFAULT_OPENKEY_DEVICE_API_HOST : openkeyOrigin), "OpenKey API");
   const linkApiOrigin = configuredOrigin(process.env.TC_LINKS_API_ORIGIN ?? DEFAULT_LINKS_API_ORIGIN, "Links API");
-  const context = options.invitationContext;
   const targetPublicJwk = {
     kty: signingKey.kty,
     crv: signingKey.crv,
     x: signingKey.x
   };
-  const spec = context ? buildShareInvitationApprovalSpec({ targetDid: signer.did, targetPublicJwk, nodeOrigin: options.host, context, now: Date.now() }) : {
+  const spec = {
     issuer: signer.did,
     requestVersion: 1,
     targetDid: signer.did,
@@ -798,8 +682,7 @@ async function acquireApprovalRequest(_did, options) {
   const matching = (await activePending(profile)).filter((item) => {
     if (item.commandIntent !== options.commandIntent) return false;
     const { resultEncryptionPublicJwk: _, permissions: priorPermissions, ...prior } = item.request;
-    const { permissions: nextPermissions, ...nextRaw } = spec;
-    const next = context ? { ...nextRaw, grantLifetimeSeconds: prior.grantLifetimeSeconds, suggestedLifetimeSeconds: prior.suggestedLifetimeSeconds } : nextRaw;
+    const { permissions: nextPermissions, ...next } = spec;
     if (canonicalJson(prior) !== canonicalJson(next) || item.apiOrigin !== apiOrigin || item.linkApiOrigin !== linkApiOrigin || item.openkeyOrigin !== openkeyOrigin || priorPermissions.length !== nextPermissions.length) return false;
     let owner;
     try {
@@ -836,13 +719,7 @@ async function acquireApprovalRequest(_did, options) {
     const relay = createECDH("prime256v1");
     relay.generateKeys();
     const request = { ...spec, resultEncryptionPublicJwk: relayPublicJwkOf(relay) };
-    const created = await createApprovalRequest({
-      request,
-      issuerKey: signer,
-      apiOrigin: linkApiOrigin,
-      openkeyOrigin,
-      ...context ? { expiresAt: new Date(context.acceptanceExpiresAt) } : {}
-    });
+    const created = await createApprovalRequest({ request, issuerKey: signer, apiOrigin: linkApiOrigin, openkeyOrigin });
     const profileKey = await ProfileManager.getKey(profile);
     entry = {
       version: 1,
@@ -859,7 +736,6 @@ async function acquireApprovalRequest(_did, options) {
       relayPrivateKey: relay.getPrivateKey().toString("base64url"),
       expectedOwner: options.expectedOwner,
       ackId: randomUUID(),
-      ...options.invitationMeta === void 0 ? {} : { invitationMeta: options.invitationMeta },
       ...options.commandIntent === void 0 ? {} : { commandIntent: options.commandIntent }
     };
     await updatePending(profile, (items) => [...items, entry]);
@@ -1042,37 +918,6 @@ async function completeApprovalResult(profile, delegation) {
     }
     await updatePending(profile, (items) => entry.command ? items.map((item) => item.requestId === entry.requestId ? { ...entry, acknowledged: true } : item) : items.filter((item) => item.requestId !== entry.requestId));
   }
-}
-async function pendingInvitationContext(profile, match) {
-  const now = match.now ?? Date.now();
-  return (await activePending(profile)).flatMap((entry) => entry.request.context ? [{ context: entry.request.context, entry }] : []).find(({ context, entry }) => context.recipientEmail === match.recipientEmail && context.subjectKind === match.subjectKind && context.subjectName === match.subjectName && Date.parse(context.acceptanceExpiresAt) > now && entry.invitationMeta?.contentSha256 === match.contentSha256 && (context.accessExpiresAt === match.accessExpiresAt || match.requestedDurationMs !== void 0 && entry.invitationMeta?.requestedDurationMs === match.requestedDurationMs && Date.parse(context.accessExpiresAt) < Date.parse(match.accessExpiresAt) && Date.parse(context.accessExpiresAt) > now + 6e4))?.context;
-}
-async function takeInvitationApproval(profile, delegation) {
-  const entry = acquisitions.get(delegation);
-  if (!entry?.request.context || !entry.resultRef) throw invalid("This is not an invitation approval that has a result.");
-  const profileKey = await ProfileManager.getKey(profile);
-  const key = entry.signingKey ?? profileKey;
-  if (!key || signerFromJwk(key).did !== entry.request.targetDid) throw invalid("The approval was not requested by this profile's key.");
-  let present = false;
-  await updatePending(profile, (items) => {
-    present = items.some((item) => item.requestId === entry.requestId);
-    return items.filter((item) => item.requestId !== entry.requestId);
-  });
-  if (!present) throw invalid("This invitation approval was already used; request a new one.");
-  try {
-    await post(entry, "ack", key);
-  } catch {
-  }
-}
-function invitationGrantOf(delegation, key) {
-  const entry = acquisitions.get(delegation);
-  if (!entry?.request.context || entry.expectedOwner === void 0) throw invalid("This is not an invitation approval for this profile.");
-  return verifyInvitationGrant(delegation, key, {
-    targetDid: entry.request.targetDid,
-    ownerDid: entry.expectedOwner,
-    request: { requestId: entry.requestId, bodyCid: entry.bodyCid },
-    acceptanceExpiresAt: entry.request.context.acceptanceExpiresAt
-  });
 }
 
 // src/auth/browser-auth.ts
@@ -1457,11 +1302,11 @@ async function discardRefusedApproval(site, error, result) {
   try {
     if (delegation !== void 0) {
       await dropCommittedDelegation(site.profileName, delegation);
-      const { dropRefusedApproval: dropRefusedApproval2 } = await import("./approval-request-B7S44AIB.js");
+      const { dropRefusedApproval: dropRefusedApproval2 } = await import("./approval-request-MT73E6VL.js");
       await dropRefusedApproval2(site.profileName, delegation);
     }
     if (heldOnlyInMemory(site)) {
-      const { approvalHoldsKey: approvalHoldsKey2 } = await import("./approval-request-B7S44AIB.js");
+      const { approvalHoldsKey: approvalHoldsKey2 } = await import("./approval-request-MT73E6VL.js");
       if (!await approvalHoldsKey2(site.profileName, site.key.x)) outcome = { kind: "deleted" };
     } else if (site.createdProfile !== void 0) {
       outcome = await deleteCreatedProfileKey(site);
@@ -1502,7 +1347,7 @@ async function refusing(site, step) {
     let swept = { dropped: false, approved: false };
     if (site.rotation === true) {
       try {
-        const { dropApprovalsHoldingKey: dropApprovalsHoldingKey2 } = await import("./approval-request-B7S44AIB.js");
+        const { dropApprovalsHoldingKey: dropApprovalsHoldingKey2 } = await import("./approval-request-MT73E6VL.js");
         swept = await dropApprovalsHoldingKey2(site.profileName, site.key.x);
       } catch {
       }
@@ -1959,7 +1804,6 @@ export {
   decryptRelayResult,
   acquireDeviceDelegation,
   loginWithDeviceAuthorization,
-  invitationKeyFromGrant,
   trackApprovalResult,
   approvalRenewalOf,
   approvalRenewalChoiceOf,
@@ -1975,12 +1819,9 @@ export {
   approvalSessionProof,
   acquireApprovalRequest,
   completeApprovalResult,
-  pendingInvitationContext,
-  takeInvitationApproval,
-  invitationGrantOf,
   startAuthFlow,
   buildAuthUrl,
   validateDelegationCallbackPayload,
   delegationFromInput
 };
-//# sourceMappingURL=chunk-JILVTXZC.js.map
+//# sourceMappingURL=chunk-OYU57VUE.js.map
