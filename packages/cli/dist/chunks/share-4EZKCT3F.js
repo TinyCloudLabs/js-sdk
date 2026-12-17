@@ -1,6 +1,6 @@
 import {
   registerShareCommand
-} from "./chunk-NWTCINUJ.js";
+} from "./chunk-Y44E3Q2K.js";
 import {
   parseDuration
 } from "./chunk-GHRMMBVK.js";
@@ -41,7 +41,7 @@ import {
   shareHistoryReason,
   shortLinkId,
   showShare
-} from "./chunk-QKY2UB5W.js";
+} from "./chunk-BXAL6657.js";
 import "./chunk-WKL5HFEG.js";
 import "./chunk-DPEB6NTC.js";
 import "./chunk-GKF5TURW.js";
@@ -69,6 +69,7 @@ import {
 import "./chunk-W7NC74ZX.js";
 
 // src/commands/share.ts
+import { readFile as readFile2 } from "fs/promises";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import { ProfileLockTimeoutError } from "@tinycloud/operations/state";
 
@@ -1612,6 +1613,9 @@ function shareCliError(error, operation = "publish") {
       const outcome = operation === "publish" ? "nothing was shared" : "no invitation was sent";
       return new CLIError("SHARE_SERVICE_UNAVAILABLE", `the Share service at ${failure.origin} could not be reached, so ${outcome}; try again shortly`, 4);
     }
+    if (failure.kind === "email-issuer-unavailable") {
+      return new CLIError("UNAVAILABLE", failure.reason === "mismatch" ? "the OpenCredentials email issuer doesn't match the issuer this CLI trusts, so nothing was shared" : "couldn't reach the OpenCredentials email issuer, so nothing was shared; try again shortly", 4);
+    }
     if (failure.kind === "node-info-unavailable") {
       const outcome = operation === "publish" ? "nothing was shared and no invitation was sent" : "no invitation was sent";
       return new CLIError("UNAVAILABLE", `could not verify TinyCloud node 1.17.3 domain delivery support; ${outcome}. Check the node and retry`, 4);
@@ -1806,7 +1810,6 @@ async function runSharePublish(files, options, command) {
       throw new CLIError("UNSUPPORTED_TARGET", `share publish does not address X accounts (x:${resolvedTarget.xAccountId}); nothing was shared`, 2);
     }
     const target = resolvedTarget;
-    if (target.kind === "email") throw new CLIError("UNAVAILABLE", "email-addressed shares are not available in this release; nothing was shared", 4);
     const renewMs = options.renew === void 0 ? void 0 : renewDuration(options.renew);
     if (renewMs !== void 0 && target.kind !== "bearer") throw new CLIError("INVALID_RENEW", "--renew is available only with --to anyone: an addressed share signs its expiry into its policy; nothing was shared", 2);
     const maxBytes = byteLimit(options.maxBytes);
@@ -1815,8 +1818,20 @@ async function runSharePublish(files, options, command) {
     const name = files.length === 1 ? options.name : void 0;
     const actions = requestedActions(options.action);
     if (options.notify === true && !actions.includes("read")) throw new CLIError("INVALID_ARGUMENT", "--notify requires the read action; nothing was shared", 2);
-    if (options.credentialDescriptor || options.issuerDid || options.issuerKid) {
+    const credentialOptions = [options.credentialDescriptor, options.issuerDid, options.issuerKid];
+    if (target.kind !== "email" && credentialOptions.some(Boolean)) {
       throw new CLIError("INVALID_ARGUMENT", "credential options require an exact email target", 2);
+    }
+    if (target.kind === "email" && credentialOptions.some(Boolean) && !credentialOptions.every(Boolean)) {
+      throw new CLIError("INVALID_ARGUMENT", "--credential-descriptor, --issuer-did and --issuer-kid go together; give all three, or none to use the built-in OpenCredentials issuer", 2);
+    }
+    let credentialDescriptor;
+    if (target.kind === "email" && options.credentialDescriptor) {
+      try {
+        credentialDescriptor = JSON.parse(await readFile2(options.credentialDescriptor, "utf8"));
+      } catch {
+        throw new CLIError("INVALID_ARGUMENT", "--credential-descriptor must be a readable JSON file; nothing was shared", 2);
+      }
     }
     const folder = files.length === 1 && target.kind === "bearer" && options.prefix !== true && await isDirectoryInput(files[0]);
     let inputs;
@@ -1845,7 +1860,8 @@ async function runSharePublish(files, options, command) {
       throw new CLIError("INVALID_ARGUMENT", "--notify-to requires --to domain:<name> --notify", 2);
     }
     let notifyRecipient;
-    if (options.notify === true && target.kind === "emailDomain") {
+    if (options.notify === true && target.kind === "email") notifyRecipient = target.address;
+    else if (options.notify === true && target.kind === "emailDomain") {
       const mailbox = options.notifyTo === void 0 ? void 0 : canonicalMailbox(options.notifyTo);
       if (mailbox === void 0 || mailbox.domain !== target.domain) {
         throw new CLIError("INVALID_ARGUMENT", "--to domain:<name> --notify requires --notify-to <email> at that exact domain (node 1.17.3+)", 2);
@@ -1874,6 +1890,7 @@ async function runSharePublish(files, options, command) {
       ...maxBytes === void 0 ? {} : { maxBytes },
       ...renewMs === void 0 ? {} : { renewMs },
       notify: options.notify === true,
+      ...credentialDescriptor === void 0 ? {} : { credentialDescriptor, issuerDid: options.issuerDid, issuerKid: options.issuerKid },
       // The artifact request rides on the adapter call rather than through `publishTargetShare`, whose code is part of
       // the browser bundles (the web-sdk size ceiling counts every byte it carries).
       targetAdapter: artifact === void 0 || shareServices.targetAdapter === void 0 ? shareServices.targetAdapter : { publish: (request) => shareServices.targetAdapter.publish({ ...request, artifact }) }
@@ -2159,4 +2176,4 @@ export {
   shareCliError,
   shareHistoryRecoverError
 };
-//# sourceMappingURL=share-ZMHUREEC.js.map
+//# sourceMappingURL=share-4EZKCT3F.js.map
