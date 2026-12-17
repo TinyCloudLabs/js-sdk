@@ -609,7 +609,7 @@ export class TinyCloudWeb {
 
   private clearRoutingCaches(): void {
     this.registryVerdictCache?.clear?.();
-    this._node?.retireNodeDiscovery();
+    this._node?.retireNodeDiscovery?.();
   }
 
   private resetSessionScopedCaches(): void {

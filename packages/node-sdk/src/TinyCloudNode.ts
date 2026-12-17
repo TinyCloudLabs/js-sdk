@@ -2527,10 +2527,18 @@ export class TinyCloudNode {
   }
 
   private throwRegistryRefusal(status: number, text: string): void {
-    if ((status !== 403 && status !== 503) ||
-      (!text.startsWith("registry_unavailable:") && !text.startsWith("registry_hosting_denied:"))) return;
-    const code = status === 503 ? "registry_unavailable" : "node_registry_entry_exists";
-    throw Object.assign(new Error(status === 503 ? "The location registry is unavailable for this resource." : "The registry does not authorize this node for the requested resource."), { code, meta: { status } });
+    if (status === 503 && text.startsWith("registry_unavailable:")) {
+      throw Object.assign(new Error("The location registry is unavailable for this resource."), {
+        code: "registry_unavailable",
+        meta: { status },
+      });
+    }
+    if (status === 403 && text.startsWith("registry_hosting_denied:")) {
+      throw Object.assign(new Error("The registry does not authorize this node for the requested resource."), {
+        code: "node_registry_entry_exists",
+        meta: { status },
+      });
+    }
   }
 
   private createServiceGraphLifetime(session?: ServiceSession): ServiceGraphLifetime {
@@ -2723,7 +2731,7 @@ export class TinyCloudNode {
     return async (url, init) => {
       graph.assertActive();
       // node-floor-ok: Node 20.3+; floor raise tracked in TC-4280
-      const signal = init?.signal ? AbortSignal.any([init.signal, graph.signal]) : graph.signal;
+      const signal = init?.signal && graph.signal ? AbortSignal.any([init.signal, graph.signal]) : (init?.signal ?? graph.signal);
       const response = await globalThis.fetch(url, { ...init, signal });
       graph.assertActive();
       this.reportAcceptedInvocation(url, init, response);
@@ -7082,11 +7090,12 @@ export class TinyCloudNode {
     const destination = (await this.routingDestinations(networkId, "encryption"))[0];
     graph.assertActive();
     if (!destination) throw new Error("No encryption destination is registered");
+    const nodeIdentities = graph.nodeIdentities ?? this._serviceGraph.nodeIdentities;
     try {
-      await graph.nodeIdentities.verify(destination, this.fetchForGraph(graph));
+      await nodeIdentities.verify(destination, this.fetchForGraph(graph));
     } catch (error) {
       if (failureRetiresNodeIdentity(error)) {
-        graph.nodeIdentities.evict(destination);
+        nodeIdentities.evict(destination);
         this.invalidateRegistryVerdictForResource(networkId);
       }
       throw error;

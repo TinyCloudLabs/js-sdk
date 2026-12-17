@@ -432,3 +432,34 @@ test("resourceTransport evicts node identity and retries once on 403 registry_ho
     f.cleanup();
   }
 });
+
+test("throwRegistryRefusal matches both HTTP status and refusal body prefix", async () => {
+  const f = await setup();
+  try {
+    const check = (status: number, body: string) => {
+      try {
+        (f.client as unknown as { throwRegistryRefusal(s: number, t: string): void }).throwRegistryRefusal(status, body);
+        return undefined;
+      } catch (error) {
+        return error as { code?: string; meta?: { status?: number } };
+      }
+    };
+
+    expect(check(403, "registry_hosting_denied: unlisted")).toMatchObject({ code: "node_registry_entry_exists", meta: { status: 403 } });
+    expect(check(503, "registry_unavailable: timeout")).toMatchObject({ code: "registry_unavailable", meta: { status: 503 } });
+    expect(check(403, "registry_unavailable: mismatch")).toBeUndefined();
+    expect(check(503, "registry_hosting_denied: mismatch")).toBeUndefined();
+    expect(check(403, "Forbidden")).toBeUndefined();
+
+    // End-to-end check: mismatched 403 with registry_unavailable prefix returns a generic HTTP error rather than node_registry_entry_exists.
+    f.setInvokeA(() => new Response("registry_unavailable: mismatch", { status: 403 }));
+    const res = await f.client.kv.get("mismatch");
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error.code).not.toBe("node_registry_entry_exists");
+      expect(res.error.code).not.toBe("registry_unavailable");
+    }
+  } finally {
+    f.cleanup();
+  }
+});
