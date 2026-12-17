@@ -148,10 +148,11 @@ const shellWord = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace
 
 export type CommandRunner = (argv: string[]) => { status: number | null; stderr: string };
 
-/** Writes the service file (0644, it holds no secrets) and runs the manager commands. */
+/** Writes the service file owner-only (its argv may hold a webhook URL) and runs the manager commands. */
 export function applyPlan(plan: ServicePlan, run: CommandRunner): void {
   fs.mkdirSync(path.dirname(plan.file), { recursive: true });
-  fs.writeFileSync(plan.file, plan.content, { mode: 0o644 });
+  fs.writeFileSync(plan.file, plan.content, { mode: 0o600 });
+  fs.chmodSync(plan.file, 0o600);
   for (const command of plan.commands) {
     const result = run(command.argv);
     if (result.status !== 0 && !command.ignoreFailure) {
