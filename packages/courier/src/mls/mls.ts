@@ -53,16 +53,18 @@ export interface VerifiedRecipient{
   kind:'email'|'did'|'wallet'
   value:string
 }
+/** `anyone`: reusable, each guest admitted once. `person`: one admission, bound to a verified recipient. */
+export type InvitePolicyMode='anyone'|'person'
 export interface InvitePolicy{
-  v:1
+  v:2
   inviteId:string
-  channel:string
+  room:string
+  mode:InvitePolicyMode
   owner:string
   account:string
   spaceId:string
   admitter?:string
   admitterSession?:string
-  maxUses:1
   expiresAt:string
   recipient?:string
   recipientIdentifier?:VerifiedRecipient
@@ -381,28 +383,34 @@ function validVerifiedRecipient(r:unknown):r is VerifiedRecipient{
   if(rec.kind==='email')return rec.value===rec.value.trim().toLowerCase()&&EMAIL_CANON.test(rec.value)
   return false
 }
+/** Replay key: a person invite is spent once; an anyone invite once per guest. */
+const inviteUse=(p:InvitePolicy,guest:string)=>p.mode==='person'?p.inviteId:p.inviteId+'\n'+guest
 function invitePolicyBytes(p:Omit<InvitePolicy,'sig'>){
-  return enc.encode(JSON.stringify(['xyz.tinycloud.courier/mls/v1/invite-policy',p.v,p.inviteId,p.channel,p.owner,p.account,p.spaceId,p.admitter??null,p.admitterSession??null,p.maxUses,p.expiresAt,p.recipient??null,p.recipientIdentifier??null]))
+  return enc.encode(JSON.stringify(['xyz.tinycloud.courier/mls/v1/invite-policy',p.v,p.inviteId,p.room,p.mode,p.owner,p.account,p.spaceId,p.admitter??null,p.admitterSession??null,p.expiresAt,p.recipient??null,p.recipientIdentifier??null]))
 }
-export function signInvitePolicy(ownerDevice:Device,fields:Omit<InvitePolicy,'v'|'maxUses'|'sig'>):InvitePolicy{
+export function signInvitePolicy(ownerDevice:Device,fields:Omit<InvitePolicy,'v'|'sig'>):InvitePolicy{
   const {s,seed}=deviceSecret(ownerDevice)
   if(s.id!==fields.owner)fail('invite policy owner does not match device')
-  if(!validChannel(fields.channel))fail('invalid channel')
+  if(!validChannel(fields.room))fail('invalid room')
+  if(fields.mode!=='anyone'&&fields.mode!=='person')fail('invalid invite mode')
+  if(fields.mode==='person'&&!fields.recipient&&!fields.recipientIdentifier)fail('person invite needs a recipient')
+  if(fields.mode==='anyone'&&(fields.recipient||fields.recipientIdentifier))fail('anyone invite cannot name a recipient')
   if(!fields.inviteId||typeof fields.inviteId!=='string'||fields.inviteId.length>128)fail('invalid inviteId')
   const expMs=Date.parse(fields.expiresAt)
   if(!Number.isFinite(expMs))fail('invalid invite expiry')
   if(fields.admitter!==undefined&&!publicKeyFromDid(fields.admitter))fail('invalid admitter id')
   if(fields.recipient!==undefined&&!publicKeyFromDid(fields.recipient))fail('invalid recipient id')
   if(fields.recipientIdentifier!==undefined&&!validVerifiedRecipient(fields.recipientIdentifier))fail('invalid recipient identifier')
-  const body:Omit<InvitePolicy,'sig'>={v:1,maxUses:1,...fields}
+  const body:Omit<InvitePolicy,'sig'>={v:2,...fields}
   return {...body,sig:wire('signature',ed25519.sign(invitePolicyBytes(body),seed))}
 }
 export function verifyInvitePolicy(ownerDid:string,raw:unknown):raw is InvitePolicy{
   if(!raw||typeof raw!=='object'||Array.isArray(raw))return false
   const p=raw as Partial<InvitePolicy>
   const pub=publicKeyFromDid(ownerDid)
-  if(!pub||p.v!==1||p.maxUses!==1||p.owner!==ownerDid)return false
-  if(!validChannel(p.channel)||typeof p.inviteId!=='string'||!p.inviteId||p.inviteId.length>128)return false
+  if(!pub||p.v!==2||p.owner!==ownerDid)return false
+  if(p.mode==='person'?!p.recipient&&!p.recipientIdentifier:p.mode!=='anyone'||p.recipient!==undefined||p.recipientIdentifier!==undefined)return false
+  if(!validChannel(p.room)||typeof p.inviteId!=='string'||!p.inviteId||p.inviteId.length>128)return false
   if(typeof p.account!=='string'||!p.account||typeof p.spaceId!=='string'||!p.spaceId)return false
   if(typeof p.expiresAt!=='string'||!Number.isFinite(Date.parse(p.expiresAt)))return false
   if(p.admitter!==undefined&&!publicKeyFromDid(p.admitter))return false
@@ -464,11 +472,11 @@ export async function addByInvite(
   requireActive(state);requireUncommitted(state)
   if(!verifyInvitePolicy(w.owner,policy))fail('invalid invite policy')
   if(!policy.admitter||w.me!==policy.admitter)fail('device is not the authorized invite admitter')
-  if(policy.channel!==w.channel||policy.maxUses!==1)fail('invite policy mismatch')
+  if(policy.room!==w.channel)fail('invite policy mismatch')
   if(Date.parse(policy.expiresAt)<now)fail('invite expired')
   if(!publicKeyFromDid(guestId))fail('invalid member id')
   if(policy.recipient&&policy.recipient!==guestId)fail('invite is bound to a different recipient')
-  if((w.usedInvites??[]).includes(policy.inviteId))fail('invite already used')
+  if((w.usedInvites??[]).includes(inviteUse(policy,guestId)))fail('invite already used')
   if(leafOf(state.ratchetTree,guestId))fail('already a member')
   const m=decodeMessage('keyPackage',keyPackage)
   if(m.wireformat!==wireformats.mls_key_package)return fail('expected key package')
@@ -498,7 +506,7 @@ export async function addByInvite(
   if(r.newState.groupContext.epoch!==epoch)fail('unexpected epoch')
   wipe(r.consumed)
   committedEpochs.add(epochKey(state))
-  const out=await save({...w,used:[...w.used,refB64],usedInvites:[...(w.usedInvites??[]),policy.inviteId]},r.newState,hash)
+  const out=await save({...w,used:[...w.used,refB64],usedInvites:[...(w.usedInvites??[]),inviteUse(policy,guestId)]},r.newState,hash)
   const auth:DelegatedAdmitAuth={policy,admitter:w.me,guest:guestId,keyPackageRef:refB64,admitterSig}
   return {group:out,commit:wire('commit',encode(mlsMessageEncoder,r.commit)),welcome:wire('welcome',encode(mlsMessageEncoder,r.welcome!)),auth}
 }
@@ -550,7 +558,7 @@ export async function join(me:Device,owner:string,channel:string,welcome:string,
     try{parsed=JSON.parse(dec.decode(dExt.extensionData as Uint8Array)) as Record<string,unknown>}catch{return fail('malformed delegated welcome extension')}
     if(parsed?.v!==1||!verifyInvitePolicy(owner,parsed.policy))return fail('delegated welcome has invalid invite policy')
     const policy=parsed.policy as InvitePolicy
-    if(policy.channel!==channel||policy.maxUses!==1||parsed.admitter!==policy.admitter)return fail('delegated welcome policy mismatch')
+    if(policy.room!==channel||parsed.admitter!==policy.admitter)return fail('delegated welcome policy mismatch')
     if(parsed.guest!==s.id||(policy.recipient&&policy.recipient!==s.id))return fail('delegated welcome guest mismatch')
     if(parsed.epoch!==Number(state.groupContext.epoch)||parsed.ref!==pkg.ref)return fail('delegated welcome binding mismatch')
     if(Date.parse(policy.expiresAt)+CLOCK_SKEW*1000<now)return fail('delegated welcome invite expired')
@@ -559,7 +567,7 @@ export async function join(me:Device,owner:string,channel:string,welcome:string,
     if(!admitterLeaf||typeof admitterSigRaw!=='string')return fail('delegated welcome admitter is not an active member')
     const sigOk=ed25519.verify(unb64(admitterSigRaw),delegatedAdmitAttestation(state.groupContext.groupId,state.groupContext.epoch,unb64(pkg.ref),policy.inviteId,s.id),admitterLeaf.key)
     if(!sigOk)return fail('delegated welcome signature invalid')
-    usedInvites=[policy.inviteId]
+    usedInvites=[inviteUse(policy,s.id)]
   }
   // Consume the single-use key package in place so the caller persists the reduced device.
   spentPackages.add(pkg.ref)
@@ -659,12 +667,12 @@ export async function advance(group:Group,owner:string,commit:string,auth?:Deleg
   if(w.me===auth.admitter)fail('admitter applies its own commits locally')
   if(!verifyInvitePolicy(w.owner,auth.policy))fail('invalid delegated admit policy')
   const policy=auth.policy
-  if(policy.channel!==w.channel||policy.maxUses!==1||policy.admitter!==auth.admitter)fail('delegated admit policy mismatch')
+  if(policy.room!==w.channel||policy.admitter!==auth.admitter)fail('delegated admit policy mismatch')
   const now=opts?.now??Date.now()
   if(Date.parse(policy.expiresAt)+CLOCK_SKEW*1000<now)fail('delegated admit invite expired')
   if(!publicKeyFromDid(auth.guest))fail('invalid guest id')
   if(policy.recipient&&policy.recipient!==auth.guest)fail('delegated admit recipient mismatch')
-  if((w.usedInvites??[]).includes(policy.inviteId))fail('invite already used')
+  if((w.usedInvites??[]).includes(inviteUse(policy,auth.guest)))fail('invite already used')
   if(w.used.includes(auth.keyPackageRef))fail('key package already used')
   if(leafOf(state.ratchetTree,auth.guest))fail('guest is already a member')
   const admitterLeaf=leafOf(state.ratchetTree,auth.admitter)
@@ -694,7 +702,7 @@ export async function advance(group:Group,owner:string,commit:string,auth?:Deleg
   if(r.newState.groupContext.epoch!==state.groupContext.epoch+1n)fail('unexpected epoch')
   wipe(r.consumed)
   if(w.me===w.owner)committedEpochs.add(epochKey(state))
-  return save({...w,used:[...w.used,auth.keyPackageRef],usedInvites:[...(w.usedInvites??[]),policy.inviteId]},r.newState,hash)
+  return save({...w,used:[...w.used,auth.keyPackageRef],usedInvites:[...(w.usedInvites??[]),inviteUse(policy,auth.guest)]},r.newState,hash)
 }
 
 // ---------- detached signatures ----------

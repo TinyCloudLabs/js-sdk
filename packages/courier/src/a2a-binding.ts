@@ -186,7 +186,7 @@ export function buildAgentCard(opts: {
           {
             id: 'courier-mls-messaging',
             name: 'Courier MLS Messaging & Tasks',
-            description: 'Exchange end-to-end encrypted A2A v1.0 messages and track stateful tasks across TinyCloud Courier rooms and channels.',
+            description: 'Exchange end-to-end encrypted A2A v1.0 messages and track stateful tasks across TinyCloud Courier rooms.',
             tags: ['a2a', 'mls', 'tinycloud', 'courier'],
             inputModes: ['text/plain', 'text/markdown', 'application/json'],
             outputModes: ['text/plain', 'text/markdown', 'application/json'],
@@ -442,7 +442,7 @@ function collectTasksFromPosts(posts: readonly Post[]): Map<string, CourierTask>
       const existing = tasks.get(task.id);
       if (existing && TERMINAL_TASK_STATES.has(existing.status.state)) continue;
       const state = toA2ATaskState(task.status.state);
-      const ctxId = task.contextId || post.channel;
+      const ctxId = task.contextId || post.room;
       const rawStatusMsg = isRecord(task.status.message) ? task.status.message : undefined;
       const statusParts = Array.isArray(rawStatusMsg?.parts) && rawStatusMsg.parts.length
         ? structuredClone(rawStatusMsg.parts) as MessagePart[]
@@ -493,7 +493,7 @@ function collectTasksFromPosts(posts: readonly Post[]): Map<string, CourierTask>
       const existing = tasks.get(t.id);
       if (existing && TERMINAL_TASK_STATES.has(existing.status.state)) continue;
       const state = toA2ATaskState(t.state);
-      const ctxId = t.contextId || post.channel;
+      const ctxId = t.contextId || post.room;
       const msg: CourierMessage = {
         messageId: post.id,
         contextId: ctxId,
@@ -609,15 +609,15 @@ export class A2ACourierBinding {
       resolvedContextId = existing.contextId;
     } else {
       id = ulid();
-      resolvedContextId = norm.providedContextId ?? snap.channels[0]?.id ?? '';
+      resolvedContextId = norm.providedContextId ?? snap.rooms[0]?.id ?? '';
       if (!resolvedContextId) {
         throw new A2AError(A2A_ERROR_CODES.INVALID_PARAMS, 'contextId is required');
       }
     }
 
-    const channel = snap.channels.find((c) => c.id === resolvedContextId);
+    const channel = snap.rooms.find((c) => c.id === resolvedContextId);
     if (!channel) {
-      throw new A2AError(A2A_ERROR_CODES.INVALID_PARAMS, `Unknown A2A contextId (channel): ${resolvedContextId}`);
+      throw new A2AError(A2A_ERROR_CODES.INVALID_PARAMS, `Unknown A2A contextId (room): ${resolvedContextId}`);
     }
 
     const nextState: TaskState = norm.explicitState ?? (existing ? 'TASK_STATE_WORKING' : 'TASK_STATE_SUBMITTED');
