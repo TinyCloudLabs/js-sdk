@@ -7,6 +7,12 @@ import { cliErrorFromService } from "../output/errors.js";
 export const FEED_PREFIX = "xyz.tinycloud.tinychat/feed";
 export const FEED_REGISTRY = "xyz.tinycloud.tinychat/home_feed";
 
+export const FEED_SKILL_DOC = Object.freeze({
+  url: "https://agents.tinycloud.xyz/skills/feed.md",
+  title: "TinyCloud One Feed skill",
+  description: "Read before publishing cards, reading responses, or replying in TinyCloud One Feed.",
+});
+
 function value<T>(result: Result<T>): T {
   if (!result.ok) throw cliErrorFromService(result.error);
   return result.data;

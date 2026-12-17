@@ -1,4 +1,5 @@
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
+import type { ManifestDocPointer } from "@tinycloud/sdk-core";
 import { Command } from "commander";
 import { readFile } from "node:fs/promises";
 import { ProfileManager } from "../config/profiles.js";
@@ -24,6 +25,7 @@ interface Manifest {
   space?: string;
   defaults?: boolean;
   knowledge?: true | string;
+  docs?: ManifestDocPointer[];
   permissions?: ManifestPermission[];
 }
 
@@ -50,6 +52,7 @@ Examples:
 What it shows:
   - app_id, name, manifest_version
   - effective space name (default: "applications") and full space URI for the active profile
+  - recommended agent docs (public HTTPS markdown/skill URLs, when declared)
   - per-permission: service, fully-qualified path, actions
   - SQL database names: each tinycloud.sql path that names one database (a trailing slash names a namespace)
 
@@ -75,7 +78,7 @@ the manifest against the active profile's address/chain so you know which
 
         // Make sure we have an authenticated profile so we can resolve
         // the user's space URI. We don't use the node — just the profile.
-        const [{ ensureAuthenticated }, { resolveManifestKnowledgeRoot }, { appManifestPath }] = await Promise.all([
+        const [{ ensureAuthenticated }, { resolveManifestDocs, resolveManifestKnowledgeRoot }, { appManifestPath }] = await Promise.all([
           import("../lib/sdk.js"),
           import("@tinycloud/sdk-core"),
           import("../lib/permissions.js"),
@@ -85,6 +88,7 @@ the manifest against the active profile's address/chain so you know which
         const spaceName = parsed.space ?? DEFAULT_APP_SPACE;
         const spaceUri = await resolveSpaceUri(spaceName, ctx.profile);
         const knowledgeRoot = resolveManifestKnowledgeRoot(parsed.knowledge);
+        const docs = resolveManifestDocs(parsed.docs);
 
         const permissions = (parsed.permissions ?? []).map((p) => {
           const resolvedPath = appManifestPath(p, parsed.app_id!);
@@ -108,6 +112,7 @@ the manifest against the active profile's address/chain so you know which
           name: parsed.name,
           manifest_version: parsed.manifest_version,
           knowledgeRoot,
+          docs,
           space: {
             name: spaceName,
             uri: spaceUri,
@@ -131,6 +136,17 @@ the manifest against the active profile's address/chain so you know which
         }
         if (knowledgeRoot) {
           process.stdout.write(`${theme.label("Knowledge")}: ${theme.value(knowledgeRoot)}\n`);
+        }
+        if (docs.length > 0) {
+          process.stdout.write(`\n${theme.heading("Recommended docs")}\n`);
+          for (const doc of docs) {
+            const header = doc.title ? `${doc.title} (${doc.url})` : doc.url;
+            process.stdout.write(`  ${theme.value(header)}\n`);
+            if (doc.description) {
+              process.stdout.write(`    ${theme.muted(doc.description)}\n`);
+            }
+          }
+          process.stdout.write(theme.muted("\nRead these docs before interfacing with this app.\n"));
         }
 
         if (sqlDbs.length > 0) {

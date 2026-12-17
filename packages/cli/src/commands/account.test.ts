@@ -666,4 +666,76 @@ describe("tc account", () => {
     expect(recorded.errors).toEqual([]);
     expect(recorded.outputs).toHaveLength(1);
   });
+
+  test("account apps list and info surface manifest docs when declared and omit when absent", async () => {
+    const originalList = node.account.applications.list;
+    const originalGet = node.account.applications.get;
+    node.account.applications.list = async () => ({
+      ok: true,
+      data: [
+        {
+          appId: "xyz.tinycloud.tinychat",
+          name: "TinyCloud One",
+          manifests: [
+            {
+              app_id: "xyz.tinycloud.tinychat",
+              name: "TinyCloud One",
+              docs: [
+                {
+                  url: "https://agents.tinycloud.xyz/skills/feed.md",
+                  title: "TinyCloud One Feed skill",
+                },
+              ],
+            },
+          ],
+          updatedAt: "2026-12-17T00:00:00.000Z",
+        },
+        {
+          appId: "com.plain.app",
+          name: "Plain",
+          manifests: [{ app_id: "com.plain.app", name: "Plain" }],
+          updatedAt: "2026-12-17T00:00:00.000Z",
+        },
+      ],
+    });
+    node.account.applications.get = async (appId: string) => ({
+      ok: true,
+      data: {
+        appId,
+        name: "TinyCloud One",
+        manifests: [
+          {
+            app_id: appId,
+            name: "TinyCloud One",
+            docs: ["https://agents.tinycloud.xyz/skills/feed.md"],
+          },
+        ],
+      },
+    });
+    try {
+      await runAccount(["apps", "list"]);
+      expect(recorded.errors).toEqual([]);
+      const listOutput = recorded.outputs[0] as {
+        applications: Array<{ appId: string; docs?: unknown[] }>;
+      };
+      expect(listOutput.applications[0]!.docs).toEqual([
+        {
+          url: "https://agents.tinycloud.xyz/skills/feed.md",
+          title: "TinyCloud One Feed skill",
+        },
+      ]);
+      expect("docs" in listOutput.applications[1]!).toBe(false);
+
+      recorded.outputs = [];
+      await runAccount(["apps", "info", "xyz.tinycloud.tinychat"]);
+      expect(recorded.errors).toEqual([]);
+      expect(recorded.outputs[0]).toMatchObject({
+        appId: "xyz.tinycloud.tinychat",
+        docs: [{ url: "https://agents.tinycloud.xyz/skills/feed.md" }],
+      });
+    } finally {
+      node.account.applications.list = originalList;
+      node.account.applications.get = originalGet;
+    }
+  });
 });

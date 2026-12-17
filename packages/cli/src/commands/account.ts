@@ -1,7 +1,7 @@
 import { Command } from "commander";
 import open from "open";
 import { readFile } from "node:fs/promises";
-import type { AccountDelegation, AccountSpace, Manifest, SqlValue } from "@tinycloud/node-sdk";
+import type { AccountDelegation, AccountSpace, Manifest, ResolvedManifestDoc, SqlValue } from "@tinycloud/node-sdk";
 import { ProfileManager } from "../config/profiles.js";
 import { ExitCode } from "../config/constants.js";
 import type { AccountNeed } from "../lib/account-access.js";
@@ -48,19 +48,25 @@ export function registerAccountCommand(program: Command): void {
           ? await node.account.applications.list()
           : await node.account.applications.list({ preferIndex: true });
         assertOk(result);
-        const payload = { applications: result.data, count: result.data.length };
+        const applications = await Promise.all(
+          result.data.map(async (app) => {
+            const docs = await collectAccountAppDocs(app.manifests);
+            return docs.length > 0 ? { ...app, docs } : app;
+          }),
+        );
+        const payload = { applications, count: applications.length };
         if (shouldOutputJson()) {
           outputJson(payload);
           return;
         }
-        if (result.data.length === 0) {
+        if (applications.length === 0) {
           process.stdout.write(theme.muted("No account applications registered.") + "\n");
           return;
         }
         process.stdout.write(
           formatTable(
             ["App ID", "Name", "Manifests", "Updated"],
-            result.data.map((app) => [
+            applications.map((app) => [
               app.appId,
               app.name ?? "—",
               String(app.manifests.length),
@@ -68,6 +74,20 @@ export function registerAccountCommand(program: Command): void {
             ]),
           ) + "\n",
         );
+        const appsWithDocs = applications.filter(
+          (app): app is typeof app & { docs: ResolvedManifestDoc[] } =>
+            "docs" in app && Array.isArray(app.docs) && app.docs.length > 0,
+        );
+        if (appsWithDocs.length > 0) {
+          process.stdout.write(`\n${theme.heading("Recommended docs")}\n`);
+          for (const app of appsWithDocs) {
+            for (const doc of app.docs) {
+              const detail = doc.title ? `${doc.url} (${doc.title})` : doc.url;
+              process.stdout.write(`  ${theme.label(app.appId)}: ${theme.value(detail)}\n`);
+            }
+          }
+          process.stdout.write(theme.muted("\nRead an app's docs before interfacing with its data.\n"));
+        }
       } catch (error) {
         return handleError(error);
       }
@@ -188,7 +208,8 @@ export function registerAccountCommand(program: Command): void {
         const node = await authenticatedNode(cmd);
         const result = await node.account.applications.get(appId);
         assertOk(result);
-        outputJson(result.data);
+        const docs = await collectAccountAppDocs(result.data.manifests);
+        outputJson(docs.length > 0 ? { ...result.data, docs } : result.data);
       } catch (error) {
         return handleError(error);
       }
@@ -364,6 +385,33 @@ export function registerAccountCommand(program: Command): void {
         }
       });
   }
+}
+
+async function collectAccountAppDocs(
+  manifests: readonly Manifest[] | undefined,
+): Promise<ResolvedManifestDoc[]> {
+  const candidates = (manifests ?? []).filter(
+    (manifest): manifest is Manifest =>
+      Boolean(manifest) && typeof manifest === "object" && manifest.docs !== undefined,
+  );
+  if (candidates.length === 0) return [];
+  const { resolveManifestDocs } = await import("@tinycloud/sdk-core");
+  const docs: ResolvedManifestDoc[] = [];
+  const seen = new Set<string>();
+  for (const manifest of candidates) {
+    let resolved: ResolvedManifestDoc[];
+    try {
+      resolved = resolveManifestDocs(manifest.docs);
+    } catch {
+      continue;
+    }
+    for (const doc of resolved) {
+      if (seen.has(doc.url)) continue;
+      seen.add(doc.url);
+      docs.push(doc);
+    }
+  }
+  return docs;
 }
 
 async function authenticatedNode(cmd: Command, need: AccountNeed = "registry", cid?: string) {

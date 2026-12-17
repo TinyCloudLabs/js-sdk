@@ -52,6 +52,7 @@ publish and watch print the text once on stderr when its version differs from th
 one this profile saw for the agent. publish also adds cardMd {version} to its JSON each time,
 with default: true while it is the default.
 An agent connected before card.md existed reads it with the same grant.
+Feed agent docs: https://agents.tinycloud.xyz/skills/feed.md
 
 export captures an owner-only raw KV snapshot to an unused private file. Source space,
 slash prefix and output are explicit; source get/sync grants are separate from feed SQL.
