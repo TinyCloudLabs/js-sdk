@@ -44,6 +44,10 @@
       "types": "./dist/kv-storage-testing.d.ts",
       "import": "./dist/kv-storage-testing.js"
     },
+    "./kv-storage/native": {
+      "types": "./dist/kv-storage-native.d.ts",
+      "import": "./dist/kv-storage-native.js"
+    },
     "./package.json": "./package.json"
   },
   "sideEffects": false,
