@@ -35112,7 +35112,7 @@ async function latestCopy(store2, from3 = 0) {
 }
 async function claimCopy(store2, from3 = 0) {
   const nonce = hex5(globalThis.crypto.getRandomValues(new Uint8Array(16)));
-  let known = from3;
+  let known = isCopy(from3) && await hasCopy(store2, from3) ? from3 : 0;
   for (let i = 0; i < 32; i++) {
     const n = await latestCopy(store2, known) + 1;
     if (await store2.create(copyKey(n), JSON.stringify({ v: 1, kind: COPY_KIND, copy: n, nonce, at: (/* @__PURE__ */ new Date()).toISOString() })))
@@ -35461,7 +35461,8 @@ async function claimLatest(store2, key, seen, opts = {}) {
   return got ? { copy, got } : { copy };
 }
 async function takeOver(vault, store2, key, local) {
-  const { copy, got } = await claimLatest(store2, key);
+  const seen = vaultCopy(local);
+  const { copy, got } = await claimLatest(store2, key, seen !== void 0 ? { copy: seen } : void 0);
   if (!got) {
     if (local === void 0)
       return { copy };
@@ -61148,7 +61149,7 @@ async function restoreProfile(pb, fix, opts = {}) {
   if (!replace && existsSync(join6(pb.dir, pb.vaultFile)))
     throw new AgentError("conflict", CONFLICT);
   const record = readRecord(pb.dir);
-  const seen = record?.copy && record.seq ? { copy: record.copy, seq: record.seq } : void 0;
+  const seen = record?.copy ? record.seq ? { copy: record.copy, seq: record.seq } : { copy: record.copy } : void 0;
   const claimed = await claimLatest(pb.store, pb.key, seen, { claimWhenEmpty: replace });
   if (!claimed)
     return void 0;

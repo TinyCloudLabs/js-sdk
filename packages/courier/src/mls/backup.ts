@@ -204,7 +204,8 @@ export async function latestCopy(store:BackupStore,from=0):Promise<number>{
 /** Claim the next copy number for this device. Every later device that claims one makes this copy stop sending. */
 export async function claimCopy(store:BackupStore,from=0):Promise<number>{
  const nonce=hex(globalThis.crypto.getRandomValues(new Uint8Array(16)))
- let known=from
+ // Copies are numbered without gaps: `from` is a starting point only when this space holds it.
+ let known=isCopy(from)&&await hasCopy(store,from)?from:0
  for(let i=0;i<32;i++){
   const n=await latestCopy(store,known)+1
   if(await store.create(copyKey(n),JSON.stringify({v:1,kind:COPY_KIND,copy:n,nonce,at:new Date().toISOString()})))return n
@@ -572,7 +573,9 @@ export async function claimLatest(store:BackupStore,key:BackupKey,seen?:{copy:nu
  * the state already here continues as the new copy and is backed up straight away.
  */
 async function takeOver(vault:Vault,store:BackupStore,key:BackupKey,local:string|undefined):Promise<{copy:number;got?:RestoredBackup;written?:string}>{
- const {copy,got}=await claimLatest(store,key)
+ // The copy this vault holds is the floor: a backup from an earlier copy is not restored over it.
+ const seen=vaultCopy(local)
+ const {copy,got}=await claimLatest(store,key,seen!==undefined?{copy:seen}:undefined)
  if(!got){
   if(local===undefined)return {copy}
   const state=unmark(local)

@@ -202,7 +202,8 @@ const CONFLICT = 'This profile already holds Courier state on this device, so no
  * vault, and carried files are written only where the profile has none. With `replace` (a profile another device
  * took over) the vault and invite credentials are replaced by the backup's; with no backup to take, the rooms here
  * continue as the new copy and are backed up straight away. Without `replace` and with no backup in the space,
- * nothing is claimed or written. A backup older than the one this profile last wrote or restored is refused.
+ * nothing is claimed or written. A backup from an earlier copy than this profile's, or older than the one it last wrote
+ * or restored, is refused.
  */
 export async function restoreProfile(
   pb: ProfileBackup,
@@ -212,8 +213,10 @@ export async function restoreProfile(
   const replace = opts.replace === true;
   if (!replace && existsSync(join(pb.dir, pb.vaultFile))) throw new AgentError('conflict', CONFLICT);
   const record = readRecord(pb.dir);
-  // Only a backup this profile wrote or restored (a copy and a sequence) sets how old a backup may be.
-  const seen = record?.copy && record.seq ? { copy: record.copy, seq: record.seq } : undefined;
+  // Keep the copy floor even before a sequence is recorded; a space with no backup is refused only once seq >= 1.
+  const seen = record?.copy
+    ? (record.seq ? { copy: record.copy, seq: record.seq } : { copy: record.copy })
+    : undefined;
   const claimed = await claimLatest(pb.store, pb.key, seen, { claimWhenEmpty: replace });
   if (!claimed) return undefined;
   const { copy, got } = claimed;

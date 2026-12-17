@@ -11,7 +11,7 @@ import { main as runAgentCli } from '../dist/mls/agent.js';
 import { ed25519DidKey } from '../dist/mls/agent-grant.js';
 import { backupFailure, profileBackupKey, readRecord, restoreProfile } from '../dist/mls/agent-backup.js';
 import { writePrivate } from '../dist/mls/agent-vault.js';
-import { ownerWorkspace, BackupError, claimLatest, deriveBackupKey, latestCopy, memoryBackupStore, readBackup } from '../dist/index.js';
+import { ownerWorkspace, BackupError, claimLatest, deriveBackupKey, latestCopy, memoryBackupStore, readBackup, writeBackup } from '../dist/index.js';
 import { HOST, makeEthWallet, memoryVault, multiHostSim } from './support/multi-host-sim.mjs';
 
 const ROOT = 'xyz.tinycloud.courier/';
@@ -214,6 +214,40 @@ test('a restore that finds no backup leaves the profile on its first device acti
   json(await a.run('send', general, '--text', '-'));
   await ws.refresh();
   assert.ok(ws.snapshot().messages.some((m) => m.text === 'the first device keeps sending'));
+});
+
+test('a profile that recorded its copy but no sequence yet does not restore a backup from an earlier copy', async (t) => {
+  const key = await deriveBackupKey(new Uint8Array(32).fill(32));
+  const local = JSON.stringify({ v: 4, kind: 'agent', rooms: [{ id: 'r0' }], messages: [{ text: 'on this device' }] });
+  const profile = (record) => {
+    const dir = mkdtempSync(join(tmpdir(), 'mls-backup-cli-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writePrivate(join(dir, 'vault.json'), local);
+    writePrivate(join(dir, 'backup.json'), JSON.stringify(record));
+    return dir;
+  };
+
+  // Copy 1 wrote a backup; this device then claimed copy 2, and its first backup was not written.
+  const store = memoryBackupStore();
+  const { copy: one } = await claimLatest(store, key);
+  await writeBackup(store, key, { vault: JSON.stringify({ v: 4, kind: 'agent', rooms: [], messages: [{ text: 'from copy 1' }] }) }, { copy: one });
+  assert.equal((await claimLatest(store, key)).copy, 2);
+  const dir = profile({ v: 1, copy: 2 });
+  for (const replace of [true, false]) {
+    if (!replace) rmSync(join(dir, 'vault.json'));
+    await assert.rejects(restoreProfile({ dir, vaultFile: 'vault.json', store, key }, (_file, raw) => raw, { replace }), (e) => e instanceof BackupError && e.code === 'older-backup');
+  }
+  assert.equal(await latestCopy(store), 2, 'no new copy was claimed');
+  assert.deepEqual(readRecord(dir), { v: 1, copy: 2 });
+
+  // With no backup in the space at all, the rooms here continue and are backed up.
+  const empty = memoryBackupStore();
+  const fresh = profile({ v: 1, copy: 2 });
+  assert.equal(await restoreProfile({ dir: fresh, vaultFile: 'vault.json', store: empty, key }, (_file, raw) => raw, { replace: true }), undefined);
+  const record = readRecord(fresh);
+  assert.equal(record.seq, 1);
+  assert.equal(record.copy, await latestCopy(empty), 'the copy claimed is the space\'s newest');
+  assert.equal((await readBackup(empty, key)).vault, local);
 });
 
 test('a profile taken over before any backup was written continues here and backs up its rooms', async (t) => {

@@ -238,6 +238,31 @@ test('restoring when the space holds no backup yet leaves the active copy as it 
   assert.equal(JSON.parse((await readBackup(store, key)).vault).messages[0].text, 'live');
 });
 
+test('restoring here keeps this device\'s copy as the floor: a backup from an earlier copy is not restored over it', async (t) => {
+  const key = await deriveBackupKey(material(26));
+  const store = memoryBackupStore();
+  const state = (text) => JSON.stringify({ v: 4, kind: 'owner', rooms: [], messages: [{ text }] });
+  const first = await backedUpVault(memoryVault(), { store, key, debounceMs: 60_000 });
+  assert.equal(first.copy(), 1);
+  await first.save(state('a1'));
+  assert.equal((await first.flush()).copy, 1);
+  const phone = memoryVault();
+  const second = await backedUpVault(phone, { store, key, debounceMs: 60_000 });
+  assert.equal(second.copy(), 2);
+  await second.save(state('b-new'));
+  const written = await second.flush();
+  assert.deepEqual([written.copy, written.seq], [2, 2]);
+  await second.close();
+  await first.close().catch(() => {});
+
+  // Storage that serves only copy 1's backup.
+  const partial = { get: (k) => (k === '2/head' ? Promise.resolve(undefined) : store.get(k)), put: (k, v) => store.put(k, v), create: (k, v) => store.create(k, v) };
+  const before = await latestCopy(store);
+  await assert.rejects(backedUpVault(phone, { store: partial, key, restoreHere: true }), backupCode('older-backup'));
+  assert.equal(await latestCopy(store), before, 'no new copy was claimed');
+  assert.equal(JSON.parse(await phone.load()).messages[0].text, 'b-new', 'this device keeps its own state');
+});
+
 test('a copy taken over before either copy wrote a backup continues here and backs up its own state', async (t) => {
   const key = await deriveBackupKey(material(24));
   const store = memoryBackupStore();
