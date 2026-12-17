@@ -24,13 +24,13 @@ import {
   writeLocalNodeState,
   writeNodeConfig,
   writePrivateFileAtomic
-} from "./chunk-BPHE7B5I.js";
+} from "./chunk-AKI2YFWF.js";
 import {
   assertAbsoluteCleanPath,
   assertCleanValue,
   assertNoSymlinkPath,
   defaultCommandRunner
-} from "./chunk-4OVJ3Y4E.js";
+} from "./chunk-RLIA2PNE.js";
 import {
   ProfileManager
 } from "./chunk-AAFPPDJL.js";
@@ -211,7 +211,7 @@ function compileMacosMenubarIfNeeded(swiftSource, outputBinary, compileSwift) {
     if (compileSwift) {
       compileSwift(swiftSource, outputBinary);
     } else {
-      const res = spawnSync("swiftc", ["-O", swiftSource, "-o", outputBinary], { encoding: "utf8" });
+      const res = spawnSync("swiftc", ["-O", swiftSource, "-o", outputBinary], { encoding: "utf8", env: process.env });
       if (res.status !== 0) {
         throw new CLIError(
           "TRAY_BUILD_FAILED",
@@ -685,4 +685,4 @@ function registerNodeCommand(program) {
 export {
   registerNodeCommand
 };
-//# sourceMappingURL=node-RD3E2VFR.js.map
+//# sourceMappingURL=node-UD5UBJPG.js.map

@@ -10,6 +10,11 @@ examples/web-sdk-example:
 ## Versioning
 
 Classify compatibility accurately. For stable packages (1.0.0 and later), incompatible public API changes require a `major` changeset with migration notes, or a compatibility path. Use `minor` for compatible features and `patch` for compatible fixes. Follow the documented pre-1.0 policy for 0.x packages. Preparing a changeset does not authorize publishing: actual major version bumps and releases retain maintainer sign-off. Agents write an `approve-major-release` commit only for a major that Sam approved on a TinyCloud One Feed card, and record that approval in the same commit with `Feed-Card: <card id>` and `Feed-Response: <response id>` trailers; never otherwise. See `agent.dev.md`.
+
+## Tests
+
+Run tests in a disposable home, never against the account's `~/.tinycloud` or its running node: from the repository root, `bash .github/scripts/run-private-tests.sh bun test <files>`. A `bun test` started in `packages/cli` gets its own home from `packages/cli/bunfig.toml`.
+
 ## Agent clients
 
 No Claude bias in what we build: products must not assume one AI vendor. The CLI, skills, guides and SDKs work the same in every agent client (Claude Code, Codex, Gemini CLI, Cursor and others). Install skills, configs and instructions where each client expects them, following its conventions, never only under Claude paths such as `~/.claude`. Test with more than one client.

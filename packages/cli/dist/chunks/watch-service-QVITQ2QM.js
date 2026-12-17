@@ -28,7 +28,7 @@ import {
   serviceSystemdUnit,
   uninstallWatchService,
   validateServiceName
-} from "./chunk-4OVJ3Y4E.js";
+} from "./chunk-RLIA2PNE.js";
 import "./chunk-TI2LCSFB.js";
 import "./chunk-3RSXBCGK.js";
 import "./chunk-W7NC74ZX.js";
@@ -63,4 +63,4 @@ export {
   uninstallWatchService,
   validateServiceName
 };
-//# sourceMappingURL=watch-service-VFVSBPFS.js.map
+//# sourceMappingURL=watch-service-QVITQ2QM.js.map

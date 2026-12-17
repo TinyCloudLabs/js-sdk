@@ -316,7 +316,7 @@ export function defaultReadPidCmdline(pid: number): string | null {
       return null;
     }
   }
-  const res = spawnSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8" });
+  const res = spawnSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8", env: process.env });
   return res.status === 0 ? (res.stdout ?? "").trim() : null;
 }
 

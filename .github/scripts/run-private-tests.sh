@@ -6,5 +6,9 @@ set -euo pipefail
 home="$(mktemp -d "${TMPDIR:-/tmp}/tinycloud-bun-tests.XXXXXX")"
 trap 'status=$?; rm -rf -- "$home"; exit "$status"' EXIT
 export HOME="$home" TC_HOME="$home" USERPROFILE="$home"
+# No session bus: `systemctl --user` in a test reaches no running service manager.
+mkdir -m 700 "$home/.run"
+export XDG_RUNTIME_DIR="$home/.run"
+unset DBUS_SESSION_BUS_ADDRESS
 
 "$@"

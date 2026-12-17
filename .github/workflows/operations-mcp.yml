@@ -101,6 +101,11 @@ jobs:
           bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test packages/cli/src/share/native-receive.test.ts
           bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test packages/cli/src/commands/share-folder.test.ts
           bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test packages/cli/src/share/html-folder.test.ts
+      - name: Run CLI test home isolation checks
+        run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test packages/cli/src/lib/test-home-isolation.test.ts
+          # A bare run from the package gets its home from packages/cli/bunfig.toml.
+          cd packages/cli && bun test src/lib/test-home-isolation.test.ts
       - name: Run production private-key secrets regression in isolation
         run: bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test packages/cli/src/commands/secrets-private-key-production.test.ts
       - name: Run MCP CLI regression in isolation

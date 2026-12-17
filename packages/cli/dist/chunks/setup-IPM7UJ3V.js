@@ -19,12 +19,12 @@ import {
   waitForNodeReady,
   writeLocalNodeState,
   writeNodeConfig
-} from "./chunk-BPHE7B5I.js";
+} from "./chunk-AKI2YFWF.js";
 import {
   publishSpacesToRegistry
 } from "./chunk-OXB3A6PR.js";
 import "./chunk-LRHDLLAJ.js";
-import "./chunk-4OVJ3Y4E.js";
+import "./chunk-RLIA2PNE.js";
 import "./chunk-N5HHSLV2.js";
 import "./chunk-VO2SELXF.js";
 import "./chunk-WKL5HFEG.js";
@@ -797,4 +797,4 @@ export {
   registerSetupCommand,
   runSetupWorkflow
 };
-//# sourceMappingURL=setup-O6J566C3.js.map
+//# sourceMappingURL=setup-IPM7UJ3V.js.map

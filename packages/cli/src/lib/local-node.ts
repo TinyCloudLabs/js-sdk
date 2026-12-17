@@ -761,6 +761,7 @@ function querySqliteViaCli(
   try {
     const res = spawnSync("sqlite3", ["-readonly", "-json", "-cmd", ".timeout 1000", dbPath, sql], {
       encoding: "utf8",
+      env: process.env,
       timeout: 2_000,
     });
     if ((res.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {

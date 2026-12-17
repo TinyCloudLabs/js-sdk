@@ -11,6 +11,7 @@ function resolveCommitHash(): string | null {
     return (
       execSync("git rev-parse --short HEAD", {
         encoding: "utf-8",
+        env: process.env,
         stdio: ["pipe", "pipe", "pipe"],
       }).trim() || null
     );
