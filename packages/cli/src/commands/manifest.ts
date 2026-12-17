@@ -22,6 +22,7 @@ interface Manifest {
   name?: string;
   description?: string;
   space?: string;
+  prefix?: string;
   defaults?: boolean;
   knowledge?: true | string;
   permissions?: ManifestPermission[];
@@ -87,7 +88,7 @@ the manifest against the active profile's address/chain so you know which
         const knowledgeRoot = resolveManifestKnowledgeRoot(parsed.knowledge);
 
         const permissions = (parsed.permissions ?? []).map((p) => {
-          const resolvedPath = appManifestPath(p, parsed.app_id!);
+          const resolvedPath = appManifestPath(p, parsed.app_id!, parsed.prefix, spaceName);
           return {
             service: p.service,
             path: resolvedPath,

@@ -1892,21 +1892,25 @@ describe("CLI secrets commands", () => {
     const denied = { ok: false as const, error: { code: "PERMISSION_DENIED", service: "secrets", message: "Cannot autosign tinycloud.kv/get for OTHER_KEY" } };
     currentNode = makeFakeNode({ getResult: denied, listResult: denied, putResult: denied, deleteResult: denied });
 
-    for (const args of [
-      ["secrets", "get", "OTHER_KEY", "--raw"],
-      ["secrets", "list"],
-      ["secrets", "put", "OTHER_KEY", "value"],
-      ["secrets", "delete", "OTHER_KEY"],
-    ]) {
+    for (const [args, expectedHintParts] of [
+      [["secrets", "get", "OTHER_KEY", "--raw"], ['"app_id":"<your-app-id>"', '"secrets":', "auth request --grant --manifest <manifest.json> --secrets-only"]],
+      [["secrets", "list"], ["auth request --grant --cap tinycloud.kv:secrets:vault/secrets/:list"]],
+      [["secrets", "put", "OTHER_KEY", "value"], ["auth request --grant --cap tinycloud.kv:secrets:vault/secrets/OTHER_KEY:put,get --cap tinycloud.encryption:encryption:", ":default/secrets/other_key:key.create,decrypt"]],
+      [["secrets", "delete", "OTHER_KEY"], ['"app_id":"<your-app-id>"', '"secrets":', "auth request --grant --manifest <manifest.json> --secrets-only"]],
+    ] as const) {
       resetRecorded();
-      await runSecretsCommand(args);
+      await runSecretsCommand([...args]);
       expect(recorded.permissionRequests).toEqual([]);
       expect(recorded.sessionRefreshes).toEqual([]);
       expect(recorded.errors).toEqual([expect.objectContaining({
         code: "PERMISSION_DENIED",
         exitCode: 5,
-        metadata: { hint: expect.stringContaining("auth login --method openkey --paste --manifest") },
       })]);
+      const hint = (recorded.errors[0] as CLIErrorLike).metadata?.hint ?? "";
+      for (const expectedPart of expectedHintParts) {
+        expect(hint).toContain(expectedPart);
+      }
+      expect(hint).not.toContain("auth login --method openkey");
     }
   });
   test("names decrypt only when it is the sole missing headless read capability", async () => {
@@ -1916,11 +1920,14 @@ describe("CLI secrets commands", () => {
 
     await runSecretsCommand(["secrets", "get", "KEY", "--scope", "team", "--raw"]);
     const getError = recorded.errors[0] as CLIErrorLike;
+    const hint = getError.metadata?.hint;
     expect(getError).toMatchObject({
       code: "PERMISSION_DENIED",
       exitCode: 5,
-      metadata: { hint: expect.stringContaining("auth login --method openkey --paste --manifest") },
     });
+    expect(hint).toContain('{"app_id":"<your-app-id>","secrets":{"KEY":{"scope":"team","actions":["get"]}}}');
+    expect(hint).toContain("auth request --grant --manifest <manifest.json> --secrets-only");
+    expect(hint).not.toContain("auth login --method openkey");
     expect(getError.message).toContain("read or decrypt grant");
     expect(getError.message).toContain('secret "KEY"');
     expect(getError.message).not.toContain("holds no grant");
