@@ -41,6 +41,7 @@ import { CourierError } from '../errors.js';
 import type { KV } from '../inbox.js';
 import { setProgramName } from '../program.js';
 import { runWatch, WATCH_HELP, type WatchHost } from './watch.js';
+import { grantNode } from './owner-node.js';
 import { requestFields, requestText } from '../request.js';
 
 export { AgentError } from './agent-vault.js';
@@ -336,7 +337,8 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
     if (flags.rebind && !isOwner) {
       throw new AgentError('usage', '--rebind requires `--owner`.');
     }
-    const host = checkOrigin(flags.host ?? existing?.host ?? DEFAULT_HOST, 'The node host');
+    let host = checkOrigin(flags.host ?? existing?.host ?? DEFAULT_HOST, 'The node host');
+    const ownNode = flags.host === undefined && host === DEFAULT_HOST; // not pinned: follow the owner's registered node
     const openkeyHost = checkOrigin(flags['openkey-host'] ?? existing?.openkeyHost ?? DEFAULT_OPENKEY_HOST, 'The OpenKey host');
     const expiry = flags.expiry ?? existing?.request?.expiry ?? DEFAULT_GRANT_EXPIRY;
     durationMs(expiry);
@@ -359,6 +361,7 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
           throw new AgentError('usage', '--grant takes an OpenKey short code, or - to read the grant JSON from standard input.');
         }
         const payload = isShortCode(raw) ? await redeemShortCode(raw, openKeyApiHost(openkeyHost, flags['openkey-api-host']), deps.fetch) : raw;
+        if (ownNode && !installed) host = await grantNode(payload, host, deps);
         const grant = parseGrant(payload, key, host);
         if (installed && installed.ownerDid.toLowerCase() !== `did:pkh:eip155:${grant.chainId}:${grant.address}`.toLowerCase()) {
           throw new AgentError('bad-grant', 'This grant is from a different owner than the one this profile serves; use a new --profile.');
@@ -461,6 +464,7 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
         throw new AgentError('usage', '--grant takes an OpenKey short code, or - to read the grant JSON from standard input.');
       }
       const payload = isShortCode(raw) ? await redeemShortCode(raw, openKeyApiHost(openkeyHost, flags['openkey-api-host']), deps.fetch) : raw;
+      if (ownNode && !installed) profile.host = host = await grantNode(payload, host, deps);
       const grant = parseGrant(payload, key, host);
       if (installed && installed.ownerDid.toLowerCase() !== `did:pkh:eip155:${grant.chainId}:${grant.address}`.toLowerCase()) {
         throw new AgentError('bad-grant', 'This grant is from a different owner than the one this profile serves; use a new --profile.');

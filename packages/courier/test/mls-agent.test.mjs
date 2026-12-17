@@ -248,7 +248,7 @@ test('a grant from a different owner cannot take over a connected profile', asyn
 
 test('short codes are redeemed from the OpenKey API without a shell', async (t) => {
   let asked;
-  const h = harness({ fetch: async (url, init) => { asked = { url, init }; return new Response(JSON.stringify({ delegation: payload })); } });
+  const h = harness({ fetch: async (url, init) => { if (String(url).includes('openkey')) asked = { url, init }; return new Response(JSON.stringify({ delegation: payload })); } });
   t.after(h.cleanup);
   await h.run('connect');
   const payload = h.grantFor(h.keyOf());
