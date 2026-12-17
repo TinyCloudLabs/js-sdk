@@ -77,7 +77,7 @@ test('Courier nodes of one process re-read a registered owner on every call and 
     for (let i = 0; i < 5; i++) await first.kv.get(`${PREFIX}/me/probe/a${i}.json`);
     const second = await courierNode(loaded, home);
     for (let i = 0; i < 5; i++) await second.kv.get(`${PREFIX}/me/probe/b${i}.json`);
-    assert.equal(lookups.v2, 12, 'ten calls and one owner prefetch per node: a registered owner is re-read on every call');
+    assert.equal(lookups.v2, 10, 'ten sequential calls (each node coalesces its concurrent owner prefetch): a registered owner is re-read on every call');
     assert.equal(lookups.v1, 0, 'v1 is never asked when v2 has the record');
 
     // The registry now serves an older signed record. A third node of the process refuses it: the floor the first two

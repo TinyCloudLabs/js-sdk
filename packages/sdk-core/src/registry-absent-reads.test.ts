@@ -68,7 +68,7 @@ for (const access of ["write", "host", "encryption"] as const) {
   });
 }
 
-test("a registered in-flight result is not reused by the next reader", async () => {
+test("a registered in-flight result is shared with concurrent dataRead waiters, not kept for later reads", async () => {
   const cache = createRegistryVerdictCache({ mode: "absent-reads" });
   const pending = Promise.withResolvers<RegistryVerdict>();
   const scope = { registryUrl: "https://registry.test", subject, dataRead: true };
@@ -77,7 +77,11 @@ test("a registered in-flight result is not reused by the next reader", async () 
   const second = cache.get(scope, async () => { calls++; return { status: "unavailable", subject, reason: "network-error", source: "offchain", message: "unavailable", hosts: [] }; });
   pending.resolve({ status: "registered", subject, source: "offchain", sequence: 0, hosts: [{ urls: ["https://old-node.test"], source: "offchain" }] });
   expect((await first).status).toBe("registered");
-  expect((await second).status).toBe("unavailable");
+  expect((await second).status).toBe("registered");
+  expect(calls).toBe(1);
+  // After settlement, absent-reads drops the registered entry so the next sequential read looks up fresh.
+  const third = await cache.get(scope, async () => { calls++; return { status: "unavailable", subject, reason: "network-error", source: "offchain", message: "unavailable", hosts: [] }; });
+  expect(third.status).toBe("unavailable");
   expect(calls).toBe(2);
 });
 

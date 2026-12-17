@@ -8,12 +8,21 @@ import { registryOwnerKeyV2, type RegistryVerdict } from "./registry-verdict";
 
 export type { RegistryVerdictCache, RegistryVerdictScope };
 
-/** How long a {@link RegistryVerdictCache} reuses a verified registered record, so a revoked registration stops routing within a minute. */
+/** Hard ceiling on how long a {@link RegistryVerdictCache} reuses a verified registered record. */
 export const REGISTRY_VERDICT_REGISTERED_TTL_MS = 60_000;
+/** Default TTL for verified registered records in `reads` mode (matching node identity verification). */
+export const REGISTRY_VERDICT_READ_REGISTERED_TTL_MS = 30_000;
 /** How long it reuses a confirmed absence (v2 and v1 both not found), so a new registration is seen within a minute. */
 export const REGISTRY_VERDICT_UNREGISTERED_TTL_MS = 60_000;
 /** Owners one cache holds; expired entries go first, then the oldest. */
 export const REGISTRY_VERDICT_CACHE_MAX_ENTRIES = 256;
+
+export interface RegistryVerdictCacheOptions {
+  now?: () => number;
+  mode?: "absent-reads" | "reads";
+  /** Positive TTL in milliseconds for kept `registered` verdicts; capped at {@link REGISTRY_VERDICT_REGISTERED_TTL_MS}. */
+  registeredTtlMs?: number;
+}
 
 interface Entry {
   verdict: Promise<RegistryVerdict>;
@@ -78,15 +87,33 @@ async function registration(store: RegistrySequenceStore | undefined, ownerKey: 
 
 /**
  * Concurrent lookups of one owner share one request. Only a live registered
- * record or a confirmed absence is kept, each for 60 s; an unavailable verdict,
- * an outage fallback from saved settings and a failed lookup are dropped as
- * they settle, so the next call asks the registry again. A kept verdict is
- * served to a client only if its own stores allow it. Times use a monotonic
- * clock (`performance.now`). The absent-reads mode retains only confirmed absence, for lookups marked
- * `dataRead`; registered results and every unmarked lookup always perform their own lookup.
+ * record or a confirmed absence is kept; an unavailable verdict, an outage
+ * fallback from saved settings and a failed lookup are dropped as they settle,
+ * so the next call asks the registry again. A kept or joined verdict is served
+ * to a caller only if its own stores allow it. Times use a monotonic clock
+ * (`performance.now`) and hits do not extend expiry.
+ *
+ * - Default mode keeps `registered` and `unregistered` verdicts up to 60 s.
+ * - `absent-reads` keeps only confirmed absences for lookups marked `dataRead`;
+ *   concurrent `dataRead` waiters still share an in-flight `registered` result.
+ * - `reads` keeps both confirmed absences (60 s) and `registered` verdicts
+ *   (default 30 s, ceiling 60 s) for lookups marked `dataRead` only; every
+ *   non-`dataRead` lookup drops the entry and asks the registry fresh.
  */
-export function createRegistryVerdictCache(options: { now?: () => number; mode?: "absent-reads" } = {}): RegistryVerdictCache {
+export function createRegistryVerdictCache(options: RegistryVerdictCacheOptions = {}): RegistryVerdictCache & { clear(): void } {
+  if (options.registeredTtlMs !== undefined) {
+    if (options.mode === "absent-reads") {
+      throw new RangeError('registeredTtlMs cannot be set in "absent-reads" mode');
+    }
+    if (!Number.isFinite(options.registeredTtlMs) || options.registeredTtlMs <= 0 || options.registeredTtlMs > REGISTRY_VERDICT_REGISTERED_TTL_MS) {
+      throw new RangeError(`registeredTtlMs must be a positive number <= ${REGISTRY_VERDICT_REGISTERED_TTL_MS}`);
+    }
+  }
   const now = options.now ?? (() => performance.now());
+  const readOnlyMode = options.mode === "absent-reads" || options.mode === "reads";
+  const registeredTtlMs = options.mode === "absent-reads"
+    ? undefined
+    : options.registeredTtlMs ?? (options.mode === "reads" ? REGISTRY_VERDICT_READ_REGISTERED_TTL_MS : REGISTRY_VERDICT_REGISTERED_TTL_MS);
   const entries = new Map<string, Entry>();
   const keyOf = (registryUrl: string, subject: string) => JSON.stringify([registryKey(registryUrl), subject]);
   const insert = (key: string, entry: Entry) => {
@@ -98,17 +125,21 @@ export function createRegistryVerdictCache(options: { now?: () => number; mode?:
   return {
     async get(scope, lookup) {
       const key = keyOf(scope.registryUrl, scope.subject);
-      if (options.mode === "absent-reads" && scope.dataRead !== true) {
+      if (readOnlyMode && scope.dataRead !== true) {
         entries.delete(key);
         return lookup();
       }
       const known = entries.get(key);
       if (known && now() < known.expiresAt) {
+        const wasInFlight = known.settled === undefined;
         // Kept or still in flight: either way the reader's own checks run on the result. A failure (thrown or
         // unavailable) fails closed for every caller, so it is shared as it is.
         const verdict = await known.verdict;
         if (verdict.status === "unavailable" ||
-            (verdict.status !== "registered" || options.mode !== "absent-reads") && await usableFor(scope, verdict)) return verdict;
+            (verdict.status !== "registered" || registeredTtlMs !== undefined || wasInFlight) && await usableFor(scope, verdict)) {
+          if (!wasInFlight) scope.onCacheHit?.(verdict);
+          return verdict;
+        }
         if (entries.get(key) === known) entries.delete(key);
       }
       // In flight: shared until it settles. Registered first, so it settles the entry before any caller resumes.
@@ -117,7 +148,7 @@ export function createRegistryVerdictCache(options: { now?: () => number; mode?:
       entry.verdict.then((verdict) => {
         if (entries.get(key) !== entry) return;
         const ttl = verdict.status === "unavailable" || verdict.offline ? undefined
-          : verdict.status === "registered" ? (options.mode === "absent-reads" ? undefined : REGISTRY_VERDICT_REGISTERED_TTL_MS) : REGISTRY_VERDICT_UNREGISTERED_TTL_MS;
+          : verdict.status === "registered" ? registeredTtlMs : REGISTRY_VERDICT_UNREGISTERED_TTL_MS;
         if (ttl === undefined) entries.delete(key);
         else {
           entry.settled = verdict;
@@ -131,6 +162,9 @@ export function createRegistryVerdictCache(options: { now?: () => number; mode?:
     invalidate(registryUrl, subject) {
       // A refused registry URL never has an entry.
       if (!/[?#@\\\s]/.test(registryUrl)) entries.delete(keyOf(registryUrl, subject));
+    },
+    clear() {
+      entries.clear();
     },
   };
 }
