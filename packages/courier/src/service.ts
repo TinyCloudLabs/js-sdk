@@ -7,7 +7,10 @@ export interface ServiceSpec {
   /** Absolute command: node, the courier entry point, any `tc` prefix, `watch` and its flags. */
   argv: string[];
   cwd: string;
-  /** Only what the watcher needs (COURIER_HOME, PATH, COURIER_HOST). Never secrets: unit files are world-readable. */
+  /**
+   * Only what the watcher needs (COURIER_HOME, PATH, COURIER_HOST). The unit file is written owner-only (0600), and
+   * secrets still stay out of it: the watcher reads them from files such as --webhook-secret-file when it starts.
+   */
   env: Record<string, string>;
   logFile: string;
   /** Distinguishes several profiles on one machine. */
