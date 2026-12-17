@@ -444,7 +444,7 @@ export class Replica {
       this.#checkPage(page, config.space, config.prefix, pinned, multiHost);
       // Fetch only while the attested window holds; the store re-checks it at commit.
       const window = this.#syncWindow(page.authority, attempt.grant);
-      const verified = await this.#verify(page, attempt);
+      const verified = await this.#verify(page, attempt, multiHost);
       coverage = page.more ? (coverage === "complete" ? "complete" : "bootstrapping") : "complete";
       const at = new Date(this.#now()).toISOString();
       // The store checks `window` against its clock inside the commit transaction.
@@ -521,16 +521,24 @@ export class Replica {
   async #verify(
     page: SyncPage,
     attempt: Attempt,
+    multiHost: boolean,
   ): Promise<{ changes: VerifiedChange[]; blobs: Map<string, Uint8Array>; fetched: number }> {
     const blobs = new Map<string, Uint8Array>();
     const changes: VerifiedChange[] = [];
     const candidates: Array<{ index: number; key: string; etag: string; hash: string }> = [];
 
     for (const change of page.changes) {
-      const stampExtra = change.stamp === undefined ? {} : { stamp: change.stamp };
-      const hostExtra = change.originHost === undefined ? {} : { originHost: change.originHost };
+      const extra = {
+        ...(change.stamp === undefined ? {} : { stamp: change.stamp }),
+        ...(change.originHost === undefined ? {} : { originHost: change.originHost }),
+      };
+      const previous = await this.#store.get(change.key);
+      // Across hosts only stamps order a key's changes: an unstamped one cannot follow a stamped entry.
+      if (multiHost && previous?.stamp && !change.stamp) {
+        throw new ReplicaError(ReplicaErrorCode.PROTOCOL_ERROR, `The feed sent ${change.key} without a stamp, though the replica holds a stamped entry; nothing was committed.`);
+      }
       if (change.deleted) {
-        changes.push({ key: change.key, deleted: true, ...stampExtra, ...hostExtra });
+        changes.push({ key: change.key, deleted: true, ...extra });
         continue;
       }
       const hash = hashFromEtag(change.etag);
@@ -539,33 +547,12 @@ export class Replica {
           key: change.key,
         });
       }
-      const previous = await this.#store.get(change.key);
-      if (!shouldApplyStampedChange(previous, { deleted: false, hash, content: false, ...stampExtra })) {
-        changes.push({
-          key: change.key,
-          deleted: false,
-          etag: change.etag,
-          hash,
-          metadata: change.metadata,
-          content: false,
-          ...stampExtra,
-          ...hostExtra,
-        });
-        continue;
-      }
+      // A change that loses to the stored stamp commits without content and fetches none.
+      const applies = shouldApplyStampedChange(previous, { deleted: false, hash, content: false, ...extra });
       // A metadata-only change moves position without changing the ETag.
-      const unchanged = previous !== undefined && !previous.deleted && previous.etag === change.etag && previous.content;
-      changes.push({
-        key: change.key,
-        deleted: false,
-        etag: change.etag,
-        hash,
-        metadata: change.metadata,
-        content: unchanged,
-        ...stampExtra,
-        ...hostExtra,
-      });
-      if (!unchanged) candidates.push({ index: changes.length - 1, key: change.key, etag: change.etag, hash });
+      const unchanged = applies && previous !== undefined && !previous.deleted && previous.etag === change.etag && previous.content;
+      changes.push({ key: change.key, deleted: false, etag: change.etag, hash, metadata: change.metadata, content: unchanged, ...extra });
+      if (applies && !unchanged) candidates.push({ index: changes.length - 1, key: change.key, etag: change.etag, hash });
     }
 
     const held = await this.#store.hasContent([...new Set(candidates.map((candidate) => candidate.hash))]);
