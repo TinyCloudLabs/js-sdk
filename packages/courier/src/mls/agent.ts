@@ -692,7 +692,7 @@ function status(name: string, deps: AgentDeps): number {
   emit(deps, {
     profile: name, state, agentId: profile.agentId, sessionDid: profile.sessionDid, host: profile.host,
     ...(grant ? { ownerDid: grant.ownerDid, expiresAt: grant.expiresAt } : {}),
-    ...(entries.length ? { inviteChannels: entries.map((e) => ({ channel: e.channel, ownerDid: e.ownerDid, expiresAt: new Date(e.ticket.expires).toISOString() })) } : {}),
+    ...(entries.length ? { inviteRooms: entries.map((e) => ({ room: e.channel, ownerDid: e.ownerDid, expiresAt: new Date(e.ticket.expires).toISOString() })) } : {}),
     ...(profile.request ? { approvalUrl: profile.request.url } : {}),
   });
   return 0;
@@ -731,7 +731,7 @@ async function withOwner<T>(name: string, deps: AgentDeps, prog: string, run: (s
   try {
     const profile = loadProfile(dir, name);
     if (profile.enrollmentMode !== 'owner') {
-      throw new AgentError('not-owner', `Profile ${name} is not an owner profile. Connect an owner profile with \`${prog} connect --owner --profile owner\` to manage channels or issue invitations.`);
+      throw new AgentError('not-owner', `Profile ${name} is not an owner profile. Connect an owner profile with \`${prog} connect --owner --profile owner\` to manage rooms or issue invite links.`);
     }
     const key = loadKey(dir);
     if (!key || key.did !== profile.sessionDid) throw new AgentError('bad-profile', 'The session key does not match this profile.');

@@ -14,7 +14,7 @@ const account = `did:pkh:eip155:1:${addr}`;
 const spaceId = `tinycloud:pkh:eip155:1:${addr}:agents`;
 const host = 'https://node.tinycloud.xyz';
 
-test('MLS DELEGATED_ADMIT_EXT enforces single-use InvitePolicy, admitter leaf auth, and rejects mutations or replays', async () => {
+test('MLS DELEGATED_ADMIT_EXT enforces per-guest InvitePolicy use, admitter leaf auth, and rejects mutations or replays', async () => {
   const alice = await mls.device(2);
   const watcher = await mls.device(4);
   const bob = await mls.device(4);
@@ -27,7 +27,10 @@ test('MLS DELEGATED_ADMIT_EXT enforces single-use InvitePolicy, admitter leaf au
 
   const policy = mls.signInvitePolicy(alice, {
     inviteId: 'inv_unit_001',
-    channel: 'ch_invite_1',
+    room: 'ch_invite_1',
+    mode: 'person',
+    recipient: bob.id,
+    recipientIdentifier: { kind: 'did', value: bob.id },
     owner: alice.id,
     account,
     spaceId,
@@ -36,7 +39,7 @@ test('MLS DELEGATED_ADMIT_EXT enforces single-use InvitePolicy, admitter leaf au
   });
   assert.equal(mls.verifyInvitePolicy(alice.id, policy), true);
   assert.equal(mls.verifyInvitePolicy(watcher.id, policy), false);
-  assert.equal(mls.verifyInvitePolicy(alice.id, { ...policy, channel: 'other_ch' }), false);
+  assert.equal(mls.verifyInvitePolicy(alice.id, { ...policy, room: 'other_ch' }), false);
 
   // Admitter creates single-use delegated commit + welcome with 0xf0c2 extension
   const admitted = await mls.addByInvite(watcherG, bob.id, bob.packages[0], policy);
@@ -65,12 +68,16 @@ test('MLS DELEGATED_ADMIT_EXT enforces single-use InvitePolicy, admitter leaf au
   assert.equal(opened.sender, bob.id);
   assert.equal(opened.body, 'hello from bob');
 
-  // Reusing the same inviteId by watcher or owner must fail closed
-  await assert.rejects(() => mls.addByInvite(watcherG, carol.id, carol.packages[0], policy), /invite already used/);
+  // Reusing a person invite by watcher or owner must fail closed
+  await assert.rejects(() => mls.addByInvite(watcherG, carol.id, carol.packages[0], policy), /invite already used|different recipient/);
+  // An anyone invite admits each guest once
   const policy2 = mls.signInvitePolicy(alice, {
-    inviteId: 'inv_unit_002', channel: 'ch_invite_1', owner: alice.id, account, spaceId, admitter: watcher.id, expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    inviteId: 'inv_unit_002', room: 'ch_invite_1', mode: 'anyone', owner: alice.id, account, spaceId, admitter: watcher.id, expiresAt: new Date(Date.now() + 3600_000).toISOString(),
   });
+  assert.throws(() => mls.signInvitePolicy(alice, { inviteId: 'inv_unit_003', room: 'ch_invite_1', mode: 'anyone', recipient: bob.id, owner: alice.id, account, spaceId, expiresAt: new Date(Date.now() + 3600_000).toISOString() }));
+  assert.throws(() => mls.signInvitePolicy(alice, { inviteId: 'inv_unit_004', room: 'ch_invite_1', mode: 'person', owner: alice.id, account, spaceId, expiresAt: new Date(Date.now() + 3600_000).toISOString() }));
   const secondEpochG = await mls.addByInvite(watcherG, carol.id, carol.packages[0], policy2);
+  await assert.rejects(() => mls.addByInvite(secondEpochG.group, carol.id, carol.packages[1], policy2), /invite already used/);
   await assert.rejects(() => mls.advance(aliceG, alice.id, secondEpochG.commit, { ...secondEpochG.auth, policy }), /invite already used|mismatch/);
 
   // Non-owner watcher cannot remove a member (advance with remove proposal is rejected)
@@ -142,11 +149,12 @@ test('History export/import enforces owner authorization, forbids secrets, and r
   const mem = nodeFixture();
   const owner = await ownerWorkspace(mem.owner, memoryVault());
   t.after(() => owner.close());
-  const ch = owner.snapshot().channels[0].id;
+  const ch = owner.snapshot().rooms[0].id;
   await owner.send(ch, 'Important milestone decision', []);
 
   const archive = await exportHistoryArchive(owner, mem.access);
-  assert.equal(archive.v, 1);
+  assert.equal(archive.v, 2);
+  assert.deepEqual(archive.rooms.map((r) => r.name), ['General']);
   assert.equal(archive.kind, 'courier-history-archive');
   assert.equal(archive.messages.length, 1);
   assert.equal(archive.messages[0].text, 'Important milestone decision');
@@ -158,11 +166,13 @@ test('History export/import enforces owner authorization, forbids secrets, and r
   assert.throws(() => importHistoryArchive(archive, 'did:pkh:eip155:1:0x' + '99'.repeat(20)), /account mismatch/);
   assert.throws(() => importHistoryArchive({ ...archive, messages: [{ ...archive.messages[0], jwk: { d: 'leak' } }] }, mem.access.account), /Forbidden/);
 
+  assert.throws(() => importHistoryArchive({ ...archive, v: 1 }, mem.access.account), /older Courier version/);
+
   // Non-owner session refused
   await assert.rejects(() => exportHistoryArchive(owner, { ...mem.access, session: 'did:key:z6MkAgent' }), /Owner device required/);
 });
 
-test('ownerAccess.rebind writes v2 authority record cleanly and unified main() exposes clean 0.12.0 usage', async () => {
+test('ownerAccess.rebind writes v2 authority record cleanly and unified main() exposes clean usage', async () => {
   const kvStore = new Map();
   const kv = {
     async get(k) { return kvStore.has(k) ? { ok: true, data: { data: JSON.parse(kvStore.get(k)) } } : { ok: false, error: { code: 'KV_NOT_FOUND' } }; },
@@ -186,7 +196,7 @@ test('ownerAccess.rebind writes v2 authority record cleanly and unified main() e
   assert.equal(stored.previousOwner, d1);
   assert.equal(stored.generation, 2);
 
-  // Verify unified CLI help prints 0.12.0 surface cleanly without "(beta)"
+  // Verify unified CLI help prints the rooms surface cleanly without "(beta)"
   const lines = [];
   const origWrite = process.stdout.write;
   process.stdout.write = (chunk) => { lines.push(String(chunk)); return true; };
@@ -197,6 +207,9 @@ test('ownerAccess.rebind writes v2 authority record cleanly and unified main() e
   }
   const helpOut = lines.join('');
   assert.match(helpOut, /connect/);
+  assert.match(helpOut, /room create <name>/);
+  assert.match(helpOut, /invite off <invite-id>/);
+  assert.doesNotMatch(helpOut, /channel create|--visibility|--admitter|--ttl/);
   assert.match(helpOut, /https:\/\/courier\.tinycloud\.xyz\/c/);
   assert.doesNotMatch(helpOut, /\(beta\)/i);
 });

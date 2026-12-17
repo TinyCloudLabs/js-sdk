@@ -1055,14 +1055,15 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
   await this.begin()
   const n=cleanLabel(name,'room name')
   // A new room starts with the owner and every active, unpaused agent.
-  const want=Object.entries(this.s.agents).filter(([id,l])=>l.status==='active'&&!this.s.members.find(m=>m.id===id)?.paused&&l.packages.length).map(([id])=>id)
+  const want=Object.entries(this.s.agents).filter(([id,l])=>l.status==='active'&&!this.s.members.find(m=>m.id===id)?.paused).map(([id])=>id)
   const id=rid('ch_')
   this.s.groups[id]=await mls.createGroup(this.s.device,id)
   const ch:Room={id,name:n,members:[this.me]}
   this.s.rooms.push(ch)
   for(const m of want)await this.intendAddition(ch,m)
   await this.persist()
-  await this.completeAdditions()
+  // An agent without a fresh key package joins on a later refresh, once it has published one.
+  try{await this.completeAdditions()}catch(e){if(!(e instanceof CourierError&&e.code==='exhausted'))throw e}
   await this.publish(false)
   return id
  })}
@@ -1645,17 +1646,17 @@ class AgentEngine extends Core<AgentState> implements Agent{
   if(this.s.halt)throw new CourierError('not-ready','owner control log halted: '+this.s.halt)
   const ch=this.s.rooms.find(c=>c.id===channel)
   const g=this.s.groups[channel]
-  if(!ch||!g)throw new CourierError('not-found','unknown channel')
-  if(!this.canUse(channel)||this.s.tickets[channel]?.expires<=Date.now())throw new CourierError('not-ready','channel authority unavailable')
+  if(!ch||!g)throw new CourierError('not-found','unknown room')
+  if(!this.canUse(channel)||this.s.tickets[channel]?.expires<=Date.now())throw new CourierError('not-ready','room access unavailable')
   if(!sameSet(ch.members,g.members))throw new CourierError('not-ready','membership update pending')
   if(this.s.members.find(m=>m.id===this.me)?.paused)throw new CourierError('paused','agent is paused by the owner')
   const postId=rid('m_')
   const at=Date.now()
   const senderRole=this.s.members.find(m=>m.id===this.me)?.role==='human'?'ROLE_USER':'ROLE_AGENT'
   const resolvedA2a=a2a??defaultA2AForPost(this.channelOwner(channel)??this.s.owner??this.me,this.me,senderRole,channel,postId,at,text,replyTo,task)
-  const post=parsePost({t:'post',id:postId,channel,text,at,mentions,replyTo,task,a2a:resolvedA2a},ch,this.me)
+  const post=parsePost({t:'post',id:postId,room:channel,text,at,mentions,replyTo,task,a2a:resolvedA2a},ch,this.me)
   if(!post||new TextEncoder().encode(JSON.stringify(post)).length>256*1024)throw new CourierError('invalid-input','invalid or oversized message')
-  if(replyTo!==undefined&&!this.s.messages.some(m=>m.id===replyTo&&m.room===channel))throw new CourierError('invalid-input','reply target not in channel')
+  if(replyTo!==undefined&&!this.s.messages.some(m=>m.id===replyTo&&m.room===channel))throw new CourierError('invalid-input','reply target not in room')
   // Local echo is confirmed once persisted; the exact ciphertext is appended now or on a later refresh.
   await this.sealPost(ch,post)
   await this.persist()
