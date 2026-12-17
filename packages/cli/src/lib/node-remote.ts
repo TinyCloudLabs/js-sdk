@@ -50,9 +50,14 @@ export interface RemoteStatusResult {
   readonly mode: LocalNodeRemoteState["mode"] | null;
   readonly url: string | null;
   readonly target: string | null;
+  /** Tailscale Serve HTTPS port of the node's address (tailscale only). */
+  readonly httpsPort?: number;
   readonly pid?: number | null;
   readonly warning?: string;
 }
+
+/** Tailscale Serve's default HTTPS port. */
+export const TAILSCALE_DEFAULT_HTTPS_PORT = 443;
 
 interface RemotePidRecord {
   readonly pid: number;
@@ -196,12 +201,139 @@ function updateRemoteState(paths: LocalNodePaths, remote: LocalNodeRemoteState |
   });
 }
 
-function parseTailscaleServeTargets(stdout: string): string {
-  return stdout;
+/** One Tailscale Serve config as `tailscale serve status --json` prints it; only the fields read here. */
+interface TailscaleServeConfig {
+  readonly TCP?: Record<string, unknown>;
+  readonly Web?: Record<string, { readonly Handlers?: Record<string, { readonly Proxy?: unknown } | undefined> } | undefined>;
+  readonly Foreground?: Record<string, TailscaleServeConfig | undefined>;
+}
+
+/** What Tailscale Serve answers on one HTTPS port: the proxy target of each path (or "TCP forward"). */
+export interface TailscaleServePortUse {
+  readonly port: number;
+  readonly handlers: ReadonlyMap<string, string>;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+}
+
+/**
+ * Reads `tailscale serve status --json` into the ports in use and what each serves, including
+ * servers started in the foreground. Empty output means nothing is served.
+ */
+export function parseTailscaleServeStatus(stdout: string): Map<number, TailscaleServePortUse> {
+  const trimmed = stdout.trim();
+  const ports = new Map<number, Map<string, string>>();
+  if (!trimmed) return new Map();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    throw new CLIError("TAILSCALE_SERVE_STATUS_UNREADABLE", "Unable to parse `tailscale serve status --json` output.", ExitCode.ERROR);
+  }
+  const handlersOf = (port: number): Map<string, string> => {
+    let handlers = ports.get(port);
+    if (!handlers) {
+      handlers = new Map();
+      ports.set(port, handlers);
+    }
+    return handlers;
+  };
+  const visit = (value: unknown): void => {
+    const config = asRecord(value) as TailscaleServeConfig | undefined;
+    if (!config) return;
+    for (const [key, entry] of Object.entries(asRecord(config.TCP) ?? {})) {
+      const port = Number(key);
+      if (!Number.isInteger(port)) continue;
+      const handlers = handlersOf(port);
+      const forward = asRecord(entry)?.TCPForward;
+      if (typeof forward === "string") handlers.set("*", `TCP forward to ${forward}`);
+    }
+    for (const [hostPort, site] of Object.entries(asRecord(config.Web) ?? {})) {
+      const port = Number(hostPort.slice(hostPort.lastIndexOf(":") + 1));
+      if (!Number.isInteger(port)) continue;
+      const handlers = handlersOf(port);
+      for (const [path, handler] of Object.entries(asRecord(asRecord(site)?.Handlers) ?? {})) {
+        const proxy = asRecord(handler)?.Proxy;
+        handlers.set(path, typeof proxy === "string" ? proxy : "another handler");
+      }
+    }
+    for (const foreground of Object.values(asRecord(config.Foreground) ?? {})) visit(foreground);
+  };
+  visit(parsed);
+  return new Map([...ports].map(([port, handlers]) => [port, { port, handlers }]));
+}
+
+function sameTarget(a: string, b: string): boolean {
+  return a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
+}
+
+/** True when the port serves only this node: its root path proxies to `target` and nothing else is mounted there. */
+export function servesOnlyTarget(use: TailscaleServePortUse | undefined, target: string): boolean {
+  if (!use || use.handlers.size !== 1) return false;
+  const root = use.handlers.get("/");
+  return root !== undefined && sameTarget(root, target);
+}
+
+/** The HTTPS port of a recorded Tailscale address (`https://host` is 443, `https://host:8443` is 8443). */
+function recordedHttpsPort(url: string): number {
+  try {
+    const port = Number(new URL(url).port);
+    return Number.isInteger(port) && port > 0 ? port : TAILSCALE_DEFAULT_HTTPS_PORT;
+  } catch {
+    return TAILSCALE_DEFAULT_HTTPS_PORT;
+  }
+}
+
+function tailscaleUrl(dnsName: string, httpsPort: number): string {
+  return httpsPort === TAILSCALE_DEFAULT_HTTPS_PORT ? `https://${dnsName}` : `https://${dnsName}:${httpsPort}`;
+}
+
+function describeUse(use: TailscaleServePortUse): string {
+  const served = [...new Set(use.handlers.values())];
+  return served.length > 0 ? served.join(", ") : "another service";
+}
+
+/** A port near the usual alternatives that Tailscale Serve does not use yet. */
+function suggestFreeHttpsPort(inUse: ReadonlyMap<number, TailscaleServePortUse>): number {
+  for (const candidate of [8443, 10000, 4443, 9443]) {
+    if (!inUse.has(candidate)) return candidate;
+  }
+  let candidate = 8444;
+  while (inUse.has(candidate)) candidate += 1;
+  return candidate;
+}
+
+function shellWord(value: string): string {
+  return /^[A-Za-z0-9_./:=@%+-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+function readServeStatus(
+  run: ServiceCommandRunner,
+  tsBin: string,
+  env: Readonly<Record<string, string | undefined>>,
+): Map<number, TailscaleServePortUse> {
+  const res = run([tsBin, "serve", "status", "--json"]);
+  if (res.status !== 0) {
+    const msg = (res.stderr || res.stdout || `exit ${res.status}`).trim();
+    if (/operator|permission|access denied/i.test(msg)) {
+      throw new CLIError(
+        "TAILSCALE_OPERATOR_REQUIRED",
+        `Tailscale denied permission to read its serve settings: ${msg}`,
+        ExitCode.PERMISSION_DENIED,
+        { hint: `Run once: sudo tailscale set --operator=${env.USER || "$USER"}` },
+      );
+    }
+    throw new CLIError("TAILSCALE_SERVE_STATUS_FAILED", `tailscale serve status failed: ${msg}`, ExitCode.ERROR);
+  }
+  return parseTailscaleServeStatus(res.stdout ?? "");
 }
 
 export async function enableTailscaleRemote(options: {
   readonly port?: number;
+  /** HTTPS port Tailscale Serve answers on; defaults to 443. */
+  readonly httpsPort?: number;
   readonly paths?: LocalNodePaths;
   readonly deps?: RemoteDeps;
 }): Promise<RemoteStatusResult> {
@@ -212,6 +344,7 @@ export async function enableTailscaleRemote(options: {
   const state = readLocalNodeState(paths.stateFile);
   const port = options.port ?? state?.port ?? NODE_SERVICE_DEFAULT_PORT;
   const target = `http://127.0.0.1:${port}`;
+  const httpsPort = validateLocalPort(options.httpsPort ?? TAILSCALE_DEFAULT_HTTPS_PORT);
   const run = deps.run ?? defaultCommandRunner;
 
   const tsBin = findTailscaleBinary(platform, env);
@@ -275,31 +408,58 @@ export async function enableTailscaleRemote(options: {
     );
   }
 
-  // Strictly use `tailscale serve --bg` (private tailnet only; NEVER `tailscale funnel`).
-  const serveRes = run([tsBin, "serve", "--bg", target]);
-  if (serveRes.status !== 0) {
-    const msg = (serveRes.stderr || serveRes.stdout || `exit ${serveRes.status}`).trim();
-    if (/operator|permission|access denied/i.test(msg)) {
-      throw new CLIError(
-        "TAILSCALE_OPERATOR_REQUIRED",
-        `Tailscale denied permission to configure serve: ${msg}`,
-        ExitCode.PERMISSION_DENIED,
-        { hint: `Run: sudo tailscale set --operator=${env.USER || "$USER"}` },
-      );
-    }
-    throw new CLIError("TAILSCALE_SERVE_FAILED", `tailscale serve failed: ${msg}`, ExitCode.ERROR);
-  }
-
-  const serveStatusRes = run([tsBin, "serve", "status", "--json"]);
-  if (serveStatusRes.status !== 0 || !parseTailscaleServeTargets(serveStatusRes.stdout ?? "").includes(`127.0.0.1:${port}`)) {
+  // Another service may already answer on this HTTPS port: never replace it.
+  const inUse = readServeStatus(run, tsBin, env);
+  const existing = inUse.get(httpsPort);
+  const alreadyServed = servesOnlyTarget(existing, target);
+  if (existing && !alreadyServed) {
+    const free = suggestFreeHttpsPort(inUse);
     throw new CLIError(
-      "TAILSCALE_SERVE_FAILED",
-      `tailscale serve status did not confirm proxy to ${target}.`,
+      "TAILSCALE_HTTPS_PORT_IN_USE",
+      `Tailscale Serve already uses HTTPS port ${httpsPort} on this machine (for ${describeUse(existing)}).`,
       ExitCode.ERROR,
+      { hint: `Choose a free port, for example: tinycloud node remote enable tailscale --https-port ${free}` },
     );
   }
 
-  const url = `https://${dnsName}`;
+  // Strictly use `tailscale serve --bg` (private tailnet only; NEVER `tailscale funnel`).
+  const serveArgs = ["serve", "--bg", `--https=${httpsPort}`, target];
+  if (!alreadyServed) {
+    const serveRes = run([tsBin, ...serveArgs]);
+    if (serveRes.status !== 0) {
+      const msg = (serveRes.stderr || serveRes.stdout || `exit ${serveRes.status}`).trim();
+      if (/operator|permission|access denied/i.test(msg)) {
+        throw new CLIError(
+          "TAILSCALE_OPERATOR_REQUIRED",
+          `Tailscale denied permission to configure serve: ${msg}`,
+          ExitCode.PERMISSION_DENIED,
+          {
+            hint: `Run once: sudo tailscale set --operator=${env.USER || "$USER"}, then run this command again. `
+              + `Or run: sudo ${["tailscale", ...serveArgs].map(shellWord).join(" ")}, then run this command again to record it.`,
+          },
+        );
+      }
+      throw new CLIError("TAILSCALE_SERVE_FAILED", `tailscale serve failed: ${msg}`, ExitCode.ERROR);
+    }
+    if (!servesOnlyTarget(readServeStatus(run, tsBin, env).get(httpsPort), target)) {
+      throw new CLIError(
+        "TAILSCALE_SERVE_FAILED",
+        `tailscale serve status did not confirm HTTPS port ${httpsPort} proxies to ${target}.`,
+        ExitCode.ERROR,
+      );
+    }
+  }
+
+  // Moving to another port turns off the one this node used before, if it still serves only this node.
+  const previous = state?.remote?.provider === "tailscale" ? state.remote : undefined;
+  if (previous) {
+    const previousPort = recordedHttpsPort(previous.url);
+    if (previousPort !== httpsPort && servesOnlyTarget(inUse.get(previousPort), previous.target)) {
+      run([tsBin, "serve", `--https=${previousPort}`, "off"]);
+    }
+  }
+
+  const url = tailscaleUrl(dnsName, httpsPort);
   updateRemoteState(paths, {
     provider: "tailscale",
     mode: "tailscale-serve",
@@ -315,6 +475,7 @@ export async function enableTailscaleRemote(options: {
     mode: "tailscale-serve",
     url,
     target,
+    httpsPort,
   };
 }
 
@@ -496,6 +657,7 @@ export async function enableCloudflareRemote(options: {
 export async function enableRemoteAccess(options: {
   readonly provider: RemoteProvider;
   readonly port?: number;
+  readonly httpsPort?: number;
   readonly tunnelName?: string;
   readonly hostname?: string;
   readonly paths?: LocalNodePaths;
@@ -505,6 +667,9 @@ export async function enableRemoteAccess(options: {
     return enableTailscaleRemote(options);
   }
   if (options.provider === "cloudflare") {
+    if (options.httpsPort !== undefined) {
+      throw new CLIError("INVALID_INPUT", "--https-port applies to tailscale only.", ExitCode.USAGE_ERROR);
+    }
     return enableCloudflareRemote(options);
   }
   throw new CLIError(
@@ -515,22 +680,57 @@ export async function enableRemoteAccess(options: {
 }
 
 export async function disableRemoteAccess(options: {
+  /** When given, disables remote access only if it uses this provider. */
+  readonly provider?: string;
   readonly paths?: LocalNodePaths;
   readonly deps?: RemoteDeps;
 } = {}): Promise<RemoteStatusResult> {
   const deps = options.deps ?? {};
   const paths = options.paths ?? resolveLocalNodePaths();
   const state = readLocalNodeState(paths.stateFile);
+  if (options.provider !== undefined) {
+    const provider = options.provider.toLowerCase();
+    if (provider !== "tailscale" && provider !== "cloudflare") {
+      throw new CLIError(
+        "INVALID_INPUT",
+        `Unsupported remote provider "${options.provider}". Use "tailscale" or "cloudflare".`,
+        ExitCode.USAGE_ERROR,
+      );
+    }
+    // Remote access through another provider (or none) is left as it is.
+    if (state?.remote?.provider !== provider) return getRemoteAccessStatus({ paths, deps });
+  }
   const run = deps.run ?? defaultCommandRunner;
   const platform = deps.platform ?? (process.platform === "darwin" ? "darwin" : "linux");
   const env = deps.env ?? process.env;
 
   stopRemotePid(paths.remotePidFile, deps);
 
+  let warning: string | undefined;
   if (state?.remote?.provider === "tailscale") {
     const tsBin = findTailscaleBinary(platform, env);
     if (tsBin) {
-      run([tsBin, "serve", "--https=443", "off"]);
+      // Turn off only the port this node turned on, and only while it still serves this node alone.
+      const httpsPort = recordedHttpsPort(state.remote.url);
+      const use = readServeStatus(run, tsBin, env).get(httpsPort);
+      if (servesOnlyTarget(use, state.remote.target)) {
+        const offArgs = ["serve", `--https=${httpsPort}`, "off"];
+        const res = run([tsBin, ...offArgs]);
+        if (res.status !== 0) {
+          const msg = (res.stderr || res.stdout || `exit ${res.status}`).trim();
+          if (/operator|permission|access denied/i.test(msg)) {
+            throw new CLIError(
+              "TAILSCALE_OPERATOR_REQUIRED",
+              `Tailscale denied permission to turn off serve on HTTPS port ${httpsPort}: ${msg}`,
+              ExitCode.PERMISSION_DENIED,
+              { hint: `Run: sudo ${["tailscale", ...offArgs].join(" ")}, then run this command again.` },
+            );
+          }
+          throw new CLIError("TAILSCALE_SERVE_FAILED", `tailscale serve off failed: ${msg}`, ExitCode.ERROR);
+        }
+      } else if (use) {
+        warning = `Tailscale Serve HTTPS port ${httpsPort} now serves ${describeUse(use)}, so it was left on.`;
+      }
     }
   }
 
@@ -542,6 +742,7 @@ export async function disableRemoteAccess(options: {
     mode: null,
     url: null,
     target: null,
+    ...(warning ? { warning } : {}),
   };
 }
 
@@ -570,10 +771,15 @@ export async function getRemoteAccessStatus(options: {
 
   if (remote.provider === "tailscale") {
     const tsBin = findTailscaleBinary(platform, env);
+    const httpsPort = recordedHttpsPort(remote.url);
     let active = false;
     if (tsBin) {
       const res = run([tsBin, "serve", "status", "--json"]);
-      active = res.status === 0 && (res.stdout ?? "").includes(remote.target.replace(/^https?:\/\//, ""));
+      try {
+        active = res.status === 0 && servesOnlyTarget(parseTailscaleServeStatus(res.stdout ?? "").get(httpsPort), remote.target);
+      } catch {
+        active = false;
+      }
     }
     return {
       enabled: true,
@@ -582,6 +788,7 @@ export async function getRemoteAccessStatus(options: {
       mode: remote.mode,
       url: remote.url,
       target: remote.target,
+      httpsPort,
     };
   }
 

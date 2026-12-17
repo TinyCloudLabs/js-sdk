@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
@@ -40,6 +40,7 @@ describe("tinycloud setup command", () => {
         "--spaces",
         "--remote",
         "--download",
+        "--no-download",
         "--no-start",
         "--yes",
       ]),
@@ -148,5 +149,55 @@ describe("tinycloud setup command", () => {
     // Secret must be reused on second run!
     expect(res2.secretCreated).toBe(false);
     expect(readNodeSecretEnvForSpawn(paths.envFile).TINYCLOUD_KEYS__SECRET).toBe(secret);
+  });
+
+  test("--yes downloads the pinned node when none is installed, unless --no-download is given", async () => {
+    const testHome = makeTempDir();
+    const emptyBinDir = makeTempDir();
+    const savedPath = process.env.PATH;
+    const savedNodeBin = process.env.TINYCLOUD_NODE_BIN;
+    process.env.PATH = emptyBinDir;
+    delete process.env.TINYCLOUD_NODE_BIN;
+    try {
+      const paths = resolveLocalNodePaths({ homeDir: testHome });
+      const serviceDeps = {
+        platform: "linux" as const,
+        homeDir: testHome,
+        run: () => ({ status: 1, stdout: "", stderr: "no dbus" }),
+        spawnDetached: () => ({ pid: 525252 }),
+        isPidAlive: () => false,
+        readPidCmdline: () => null,
+        sendSignal: () => {},
+      };
+      const fetched: string[] = [];
+      const fetchNodeImpl = (async ({ destination }: { destination: string }) => {
+        fetched.push(destination);
+        mkdirSync(join(destination, ".."), { recursive: true });
+        writeFileSync(destination, "#!/bin/sh\nexit 0\n");
+        chmodSync(destination, 0o755);
+        return destination;
+      }) as never;
+
+      await expect(
+        runSetupWorkflow(
+          { yes: true, download: false, start: false, default: false, publishRegistry: false, remote: "none" },
+          {},
+          { serviceDeps, fetchNodeImpl },
+        ),
+      ).rejects.toMatchObject({ code: "NODE_BINARY_NOT_FOUND" });
+      expect(fetched).toEqual([]);
+
+      const result = await runSetupWorkflow(
+        { yes: true, start: false, default: false, publishRegistry: false, remote: "none" },
+        {},
+        { serviceDeps, fetchNodeImpl },
+      );
+      expect(fetched).toEqual([paths.installedBinary]);
+      expect(result.configured).toBe(true);
+    } finally {
+      process.env.PATH = savedPath;
+      if (savedNodeBin === undefined) delete process.env.TINYCLOUD_NODE_BIN;
+      else process.env.TINYCLOUD_NODE_BIN = savedNodeBin;
+    }
   });
 });

@@ -434,14 +434,19 @@ export function registerNodeCommand(program: Command): void {
     .option("--tunnel-name <name>", "Named Cloudflare tunnel name (with cloudflare provider)")
     .option("--hostname <host>", "Hostname mapped inside a named Cloudflare tunnel")
     .option("--port <port>", "Local loopback port override")
-    .action(async (provider: string, options: { tunnelName?: string; hostname?: string; port?: string }) => {
+    .option("--https-port <port>", "HTTPS port of the node's Tailscale address (with tailscale provider; default 443)")
+    .action(async (provider: string, options: { tunnelName?: string; hostname?: string; port?: string; httpsPort?: string }) => {
       try {
         const port = options.port !== undefined
           ? validateLocalPort(Number.parseInt(options.port, 10))
           : undefined;
+        const httpsPort = options.httpsPort !== undefined
+          ? validateLocalPort(Number(options.httpsPort))
+          : undefined;
         const result = await enableRemoteAccess({
           provider: provider.toLowerCase() as RemoteProvider,
           port,
+          httpsPort,
           tunnelName: options.tunnelName,
           hostname: options.hostname,
         });
@@ -452,11 +457,11 @@ export function registerNodeCommand(program: Command): void {
     });
 
   remote
-    .command("disable")
-    .description("Disable remote reachability for the local node")
-    .action(async () => {
+    .command("disable [provider]")
+    .description("Disable remote reachability for the local node (turns off only the Tailscale port this node turned on)")
+    .action(async (provider: string | undefined) => {
       try {
-        outputJson(await disableRemoteAccess());
+        outputJson(await disableRemoteAccess({ provider }));
       } catch (error) {
         return handleError(error);
       }

@@ -1,41 +1,41 @@
 {
   "schemaVersion": 1,
-  "recommended": "1.26.32",
+  "recommended": "1.26.42",
   "targets": {
     "aarch64-apple-darwin": {
-      "url": "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.32/tinycloud-node-aarch64-apple-darwin.tar.xz",
-      "sha256": "4b35b4acedd0e0b230901116d8441234f0988ec536af4f5a084235a1067dc095",
-      "size": 12722532,
+      "url": "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.42/tinycloud-node-aarch64-apple-darwin.tar.xz",
+      "sha256": "01431928ac48fffed52e05d41685ce0614c41bd0393588afeb8cf72c62325145",
+      "size": 13410176,
       "binary": {
-        "sha256": "0d0705a470f5e6500975e781d6bea0e357d54de5fb21734a283c20850f1c4b0e",
-        "size": 45830000
+        "sha256": "e92e88127841713770847f28021a57657109b6de93e09550c5c8b1a59515b51f",
+        "size": 48715216
       }
     },
     "x86_64-apple-darwin": {
-      "url": "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.32/tinycloud-node-x86_64-apple-darwin.tar.xz",
-      "sha256": "2d6605b868e5b6200fbec9045b42d122ed2cb92a70ec445010bd97a0c77353bb",
-      "size": 14894736,
+      "url": "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.42/tinycloud-node-x86_64-apple-darwin.tar.xz",
+      "sha256": "ac0bee856987b980b3730f1f4d8cd707cde7b8936845bf7dab97ffda72f38392",
+      "size": 15680692,
       "binary": {
-        "sha256": "f5f009290598764903531ed2e40a5fb74f382b6ca95536d43a4526912f17d74a",
-        "size": 50736708
+        "sha256": "b93adc399f9fc4b5fca52154dc7e6cf2aeca9c3f8dfedbaaa45cadf0a37de9e1",
+        "size": 54572952
       }
     },
     "aarch64-unknown-linux-gnu": {
-      "url": "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.32/tinycloud-node-aarch64-unknown-linux-gnu.tar.xz",
-      "sha256": "9ae4d3349c4bfa80b7fc3e6c1e21abed31eaee26e974771f9b13adb8d121a9ec",
-      "size": 15355480,
+      "url": "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.42/tinycloud-node-aarch64-unknown-linux-gnu.tar.xz",
+      "sha256": "d0525979090e96cebc03562a46b1b24eb616a66a33fe3a4d9e99b7af784486e4",
+      "size": 16099824,
       "binary": {
-        "sha256": "20ca3f486bcf6f350b5f18f422d3ff0ad6f52731e8b5e55e96679569f7a32b39",
-        "size": 52872464
+        "sha256": "fb29ea52936071f471f8afa2400f66bb4fa1c646caa18d05dd13a5712cc75d11",
+        "size": 55612920
       }
     },
     "x86_64-unknown-linux-gnu": {
-      "url": "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.32/tinycloud-node-x86_64-unknown-linux-gnu.tar.xz",
-      "sha256": "f148c4b34e2d884d2145ca00d0a6bb128b71ecd04a020db5a0f03b708d6fa44b",
-      "size": 15159916,
+      "url": "https://github.com/TinyCloudLabs/tinycloud-node/releases/download/v1.26.42/tinycloud-node-x86_64-unknown-linux-gnu.tar.xz",
+      "sha256": "c1fbfd67a9ce1fc6c2b865d6bea7195f6911deb912d71ad7e08c317a953ff9ff",
+      "size": 15923492,
       "binary": {
-        "sha256": "7886373b44156ead29054b0628bcf5f1eb1497263adc4930289bec3941d3cdac",
-        "size": 54220312
+        "sha256": "2a4da609248d3bba773aa5045f9be82621a611fd15954f1af5156453a1207495",
+        "size": 58139416
       }
     }
   }

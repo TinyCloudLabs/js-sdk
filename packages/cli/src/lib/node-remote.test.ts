@@ -8,6 +8,7 @@ import {
   disableRemoteAccess,
   enableRemoteAccess,
   getRemoteAccessStatus,
+  parseTailscaleServeStatus,
   renderCloudflaredConfigYaml,
 } from "./node-remote.js";
 
@@ -49,6 +50,7 @@ describe("node-remote", () => {
     chmodSync(tsBin, 0o755);
 
     const calls: string[][] = [];
+    let served = false;
     const deps = {
       platform: "linux" as const,
       env: { PATH: binDir, USER: "alice" },
@@ -68,10 +70,14 @@ describe("node-remote", () => {
         if (argv[1] === "serve" && argv[2] === "status") {
           return {
             status: 0,
-            stdout: JSON.stringify({ Web: { "my-mac.tail123.ts.net:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:8081" } } } } }),
+            stdout: served
+              ? JSON.stringify({ TCP: { "443": { HTTPS: true } }, Web: { "my-mac.tail123.ts.net:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:8081" } } } } })
+              : "{}",
             stderr: "",
           };
         }
+        if (argv[1] === "serve" && argv[2] === "--bg") served = true;
+        if (argv[1] === "serve" && argv[3] === "off") served = false;
         return { status: 0, stdout: "", stderr: "" };
       },
     };
@@ -84,9 +90,10 @@ describe("node-remote", () => {
       mode: "tailscale-serve",
       url: "https://my-mac.tail123.ts.net",
       target: "http://127.0.0.1:8081",
+      httpsPort: 443,
     });
     expect(calls.some((c) => c.includes("funnel"))).toBe(false);
-    expect(calls.some((c) => c[1] === "serve" && c[2] === "--bg" && c[3] === "http://127.0.0.1:8081")).toBe(true);
+    expect(calls.some((c) => c[1] === "serve" && c[2] === "--bg" && c[3] === "--https=443" && c[4] === "http://127.0.0.1:8081")).toBe(true);
 
     const status = await getRemoteAccessStatus({ paths, deps });
     expect(status.active).toBe(true);
@@ -118,6 +125,7 @@ describe("node-remote", () => {
             stderr: "",
           };
         }
+        if (argv[1] === "serve" && argv[2] === "status") return { status: 0, stdout: "{}", stderr: "" };
         return { status: 1, stdout: "", stderr: "Access denied: serve operator access required" };
       },
     };
@@ -125,6 +133,170 @@ describe("node-remote", () => {
     const err = await enableRemoteAccess({ provider: "tailscale", paths, deps }).catch((e) => e);
     expect(err).toBeInstanceOf(CLIError);
     expect((err as CLIError).code).toBe("TAILSCALE_OPERATOR_REQUIRED");
+    // Names the exact command for an account that may run `tailscale serve` only through sudo.
+    expect((err as CLIError).metadata?.hint).toContain("sudo tailscale set --operator=alice");
+    expect((err as CLIError).metadata?.hint).toContain("sudo tailscale serve --bg --https=443 http://127.0.0.1:8081");
+  });
+
+  function tailscaleDeps(binDir: string, initial: Record<string, unknown>) {
+    let config: Record<string, unknown> = initial;
+    const calls: string[][] = [];
+    return {
+      calls,
+      get config() {
+        return config;
+      },
+      deps: {
+        platform: "linux" as const,
+        env: { PATH: binDir, USER: "alice" },
+        run: (argv: readonly string[]) => {
+          calls.push([...argv]);
+          if (argv[1] === "status") {
+            return {
+              status: 0,
+              stdout: JSON.stringify({ BackendState: "Running", Self: { DNSName: "box.tail.ts.net." }, CertDomains: ["box.tail.ts.net"] }),
+              stderr: "",
+            };
+          }
+          if (argv[1] === "serve" && argv[2] === "status") return { status: 0, stdout: JSON.stringify(config), stderr: "" };
+          if (argv[1] === "serve" && argv[2] === "--bg") {
+            const port = argv[3].replace("--https=", "");
+            const web = { ...((config.Web as Record<string, unknown>) ?? {}), [`box.tail.ts.net:${port}`]: { Handlers: { "/": { Proxy: argv[4] } } } };
+            config = { ...config, TCP: { ...((config.TCP as Record<string, unknown>) ?? {}), [port]: { HTTPS: true } }, Web: web };
+          }
+          if (argv[1] === "serve" && argv[3] === "off") {
+            const port = argv[2].replace("--https=", "");
+            const web = { ...((config.Web as Record<string, unknown>) ?? {}) };
+            delete web[`box.tail.ts.net:${port}`];
+            const tcp = { ...((config.TCP as Record<string, unknown>) ?? {}) };
+            delete tcp[port];
+            config = { ...config, TCP: tcp, Web: web };
+          }
+          return { status: 0, stdout: "", stderr: "" };
+        },
+      },
+    };
+  }
+
+  function fakeTailscale(binDir: string): void {
+    const tsBin = join(binDir, "tailscale");
+    writeFileSync(tsBin, "#!/bin/sh\nexit 0\n");
+    chmodSync(tsBin, 0o755);
+  }
+
+  test("tailscale stops before replacing another service on the HTTPS port and suggests a free one", async () => {
+    const { paths, binDir } = makeTempEnv();
+    fakeTailscale(binDir);
+    const other = {
+      TCP: { "443": { HTTPS: true } },
+      Web: { "box.tail.ts.net:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:3000" } } } },
+    };
+    const ts = tailscaleDeps(binDir, other);
+
+    const err = await enableRemoteAccess({ provider: "tailscale", paths, deps: ts.deps }).catch((e) => e);
+    expect(err).toBeInstanceOf(CLIError);
+    expect((err as CLIError).code).toBe("TAILSCALE_HTTPS_PORT_IN_USE");
+    expect((err as CLIError).message).toContain("http://127.0.0.1:3000");
+    expect((err as CLIError).metadata?.hint).toContain("--https-port 8443");
+    expect(ts.calls.some((c) => c[1] === "serve" && (c[2] === "--bg" || c[3] === "off"))).toBe(false);
+    expect(ts.config).toEqual(other);
+  });
+
+  test("tailscale --https-port serves on that port, reports it in the URL, and disable turns off only that port", async () => {
+    const { paths, binDir } = makeTempEnv();
+    fakeTailscale(binDir);
+    const other = { "box.tail.ts.net:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:3000" } } } };
+    const ts = tailscaleDeps(binDir, { TCP: { "443": { HTTPS: true } }, Web: other });
+
+    const enabled = await enableRemoteAccess({ provider: "tailscale", httpsPort: 8460, paths, deps: ts.deps });
+    expect(enabled.url).toBe("https://box.tail.ts.net:8460");
+    expect(enabled.httpsPort).toBe(8460);
+    expect(ts.calls.some((c) => c[1] === "serve" && c[2] === "--bg" && c[3] === "--https=8460")).toBe(true);
+    expect(readFileSync(paths.stateFile, "utf8")).toContain("https://box.tail.ts.net:8460");
+
+    const status = await getRemoteAccessStatus({ paths, deps: ts.deps });
+    expect(status.active).toBe(true);
+    expect(status.httpsPort).toBe(8460);
+
+    const disabled = await disableRemoteAccess({ paths, deps: ts.deps });
+    expect(disabled.warning).toBeUndefined();
+    const offCalls = ts.calls.filter((c) => c[1] === "serve" && c[3] === "off");
+    expect(offCalls).toEqual([[join(binDir, "tailscale"), "serve", "--https=8460", "off"]]);
+    expect((ts.config.Web as Record<string, unknown>)["box.tail.ts.net:443"]).toEqual(other["box.tail.ts.net:443"]);
+  });
+
+  test("tailscale enable is a no-op on a port that already serves this node (for example after a sudo serve)", async () => {
+    const { paths, binDir } = makeTempEnv();
+    fakeTailscale(binDir);
+    const ts = tailscaleDeps(binDir, {
+      TCP: { "443": { HTTPS: true } },
+      Web: { "box.tail.ts.net:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:8081" } } } },
+    });
+    const enabled = await enableRemoteAccess({ provider: "tailscale", paths, deps: ts.deps });
+    expect(enabled.url).toBe("https://box.tail.ts.net");
+    expect(ts.calls.some((c) => c[1] === "serve" && c[2] === "--bg")).toBe(false);
+  });
+
+  test("tailscale disable leaves a port alone once it serves something else", async () => {
+    const { paths, binDir } = makeTempEnv();
+    fakeTailscale(binDir);
+    const ts = tailscaleDeps(binDir, {});
+    await enableRemoteAccess({ provider: "tailscale", paths, deps: ts.deps });
+    // Someone points port 443 at another service afterwards.
+    const replaced = { TCP: { "443": { HTTPS: true } }, Web: { "box.tail.ts.net:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:3000" } } } } };
+    const ts2 = tailscaleDeps(binDir, replaced);
+    const disabled = await disableRemoteAccess({ paths, deps: ts2.deps });
+    expect(disabled.enabled).toBe(false);
+    expect(disabled.warning).toContain("http://127.0.0.1:3000");
+    expect(ts2.calls.some((c) => c[1] === "serve" && c[3] === "off")).toBe(false);
+    expect(ts2.config).toEqual(replaced);
+  });
+
+  test("tailscale moving to another HTTPS port turns off the old port it used", async () => {
+    const { paths, binDir } = makeTempEnv();
+    fakeTailscale(binDir);
+    const ts = tailscaleDeps(binDir, {});
+    await enableRemoteAccess({ provider: "tailscale", paths, deps: ts.deps });
+    const moved = await enableRemoteAccess({ provider: "tailscale", httpsPort: 8443, paths, deps: ts.deps });
+    expect(moved.url).toBe("https://box.tail.ts.net:8443");
+    expect(ts.calls.some((c) => c[1] === "serve" && c[2] === "--https=443" && c[3] === "off")).toBe(true);
+    expect(Object.keys(ts.config.Web as Record<string, unknown>)).toEqual(["box.tail.ts.net:8443"]);
+  });
+
+  test("disable with a provider leaves remote access through another provider as it is", async () => {
+    const { paths, binDir } = makeTempEnv();
+    fakeTailscale(binDir);
+    const ts = tailscaleDeps(binDir, {});
+    await enableRemoteAccess({ provider: "tailscale", paths, deps: ts.deps });
+
+    const untouched = await disableRemoteAccess({ provider: "cloudflare", paths, deps: ts.deps });
+    expect(untouched.enabled).toBe(true);
+    expect(untouched.provider).toBe("tailscale");
+    expect(ts.calls.some((c) => c[1] === "serve" && c[3] === "off")).toBe(false);
+
+    const disabled = await disableRemoteAccess({ provider: "tailscale", paths, deps: ts.deps });
+    expect(disabled.enabled).toBe(false);
+    expect(ts.calls.some((c) => c[1] === "serve" && c[2] === "--https=443" && c[3] === "off")).toBe(true);
+
+    const err = await disableRemoteAccess({ provider: "ngrok", paths, deps: ts.deps }).catch((e) => e);
+    expect((err as CLIError).code).toBe("INVALID_INPUT");
+  });
+
+  test("--https-port applies to tailscale only", async () => {
+    const { paths } = makeTempEnv();
+    const err = await enableRemoteAccess({ provider: "cloudflare", httpsPort: 8443, paths }).catch((e) => e);
+    expect((err as CLIError).code).toBe("INVALID_INPUT");
+  });
+
+  test("parseTailscaleServeStatus reads TCP forwards, web handlers and foreground servers", () => {
+    const uses = parseTailscaleServeStatus(JSON.stringify({
+      TCP: { "5432": { TCPForward: "127.0.0.1:5432" } },
+      Foreground: { abc: { TCP: { "8460": { HTTPS: true } }, Web: { "box.tail.ts.net:8460": { Handlers: { "/": { Proxy: "http://127.0.0.1:9000" } } } } } },
+    }));
+    expect([...uses.keys()].sort()).toEqual([5432, 8460]);
+    expect(uses.get(5432)?.handlers.get("*")).toBe("TCP forward to 127.0.0.1:5432");
+    expect(uses.get(8460)?.handlers.get("/")).toBe("http://127.0.0.1:9000");
+    expect(parseTailscaleServeStatus("").size).toBe(0);
   });
 
   test("cloudflare quick tunnel parses trycloudflare URL and named tunnel writes validated YAML", async () => {

@@ -7,10 +7,9 @@
 // the file from the upstream release; `check:node-release` fails when the two
 // disagree.
 //
-// The pinned release is v1.26.32 (supports `serve --config`, still packaging
-// legacy archive member `tinycloud`, which `node-fetch` installs as
-// `tinycloud-node` via `nodeArchiveMemberCandidates` until the post-#812 release
-// is tagged).
+// The pinned release is v1.26.42 (supports `serve --config` and packages the
+// archive member `tinycloud-node`; `nodeArchiveMemberCandidates` still accepts
+// the older `tinycloud` member name).
 import { join } from "node:path";
 import { tinycloudHomePath } from "@tinycloud/operations/state";
 import { ExitCode } from "../config/constants.js";

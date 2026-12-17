@@ -16,6 +16,7 @@ import {
   isMatchingProcess,
   LOCAL_NODE_LAUNCHD_LABEL,
   LOCAL_NODE_SYSTEMD_UNIT,
+  parseSystemdProperties,
   readLocalNodeLogs,
   renderLocalNodeLaunchdPlist,
   renderLocalNodeSystemdUnit,
@@ -271,5 +272,117 @@ describe("node-service supervisor", () => {
     expect(logs.stdout.join("\n")).not.toContain(secret);
     expect(logs.stderr.join("\n")).not.toContain(secret);
     expect(logs.stdout.join("\n")).toContain("[REDACTED]");
+  });
+  test("parseSystemdProperties reads Key=value lines in any order", () => {
+    for (const stdout of ["ActiveState=active\nMainPID=4321\n", "MainPID=4321\nActiveState=active\n"]) {
+      const properties = parseSystemdProperties(stdout);
+      expect(properties.get("ActiveState")).toBe("active");
+      expect(properties.get("MainPID")).toBe("4321");
+    }
+  });
+
+  for (const [order, stdout] of [
+    ["ActiveState first", "ActiveState=active\nMainPID=4321\n"],
+    ["MainPID first", "MainPID=4321\nActiveState=active\n"],
+  ] as const) {
+    test(`systemd-user status reports an active service as running (${order})`, async () => {
+      const home = makeTempHome();
+      const paths = resolveLocalNodePaths({ homeDir: home });
+      ensureLocalNodeDirs(paths);
+      ensureNodeSecretEnv(paths.envFile, { stopAt: paths.root });
+      writeNodeConfig(paths.configFile, { port: 18083, dataDir: paths.dataDir, stopAt: paths.root });
+      const showCalls: string[][] = [];
+      const deps = {
+        platform: "linux" as const,
+        homeDir: home,
+        checkLinger: () => true,
+        isPidAlive: () => false,
+        sendSignal: () => {},
+        run: (argv: readonly string[]) => {
+          if (argv[0] === "systemctl" && argv[2] === "show") {
+            showCalls.push([...argv]);
+            return { status: 0, stdout, stderr: "" };
+          }
+          return { status: 0, stdout: "", stderr: "" };
+        },
+      };
+
+      const installed = await installLocalNodeService({ paths, binaryPath: join(home, "tinycloud-node"), port: 18083, start: true, deps });
+      expect(installed.serviceManager).toBe("systemd-user");
+      expect(installed.running).toBe(true);
+      expect(installed.activeState).toBe("active");
+      expect(installed.pid).toBe(4321);
+      expect(installed.serviceNotice).toBeUndefined();
+      expect(showCalls.every((argv) => !argv.includes("--value"))).toBe(true);
+
+      const status = getLocalNodeServiceStatus({ paths, deps });
+      expect(status.running).toBe(true);
+      expect(status.pid).toBe(4321);
+    });
+  }
+
+  test("background-process fallback says it stops at the next restart and how to switch", async () => {
+    const home = makeTempHome();
+    const paths = resolveLocalNodePaths({ homeDir: home });
+    ensureLocalNodeDirs(paths);
+    ensureNodeSecretEnv(paths.envFile, { stopAt: paths.root });
+    writeNodeConfig(paths.configFile, { port: 18084, dataDir: paths.dataDir, stopAt: paths.root });
+    const fakeBin = join(home, "tinycloud-node");
+    let userServices = false;
+    let alive = false;
+    const deps = {
+      platform: "linux" as const,
+      homeDir: home,
+      user: "alice",
+      run: (argv: readonly string[]) => {
+        if (argv[0] === "systemctl" && argv[2] === "show-environment") {
+          return userServices ? { status: 0, stdout: "", stderr: "" } : { status: 1, stdout: "", stderr: "Failed to connect to bus" };
+        }
+        return { status: 0, stdout: "", stderr: "" };
+      },
+      spawnDetached: () => {
+        alive = true;
+        return { pid: 525252 };
+      },
+      isPidAlive: (pid: number) => pid === 525252 && alive,
+      readPidCmdline: (pid: number) => (pid === 525252 ? `${fakeBin} serve --config ${paths.configFile}` : null),
+      sendSignal: () => {
+        alive = false;
+      },
+    };
+
+    const installed = await installLocalNodeService({ paths, binaryPath: fakeBin, port: 18084, start: true, deps });
+    expect(installed.serviceManager).toBe("detached-pid");
+    expect(installed.serviceNotice).toContain("stops when the machine restarts");
+    expect(installed.serviceNotice).toContain("sudo loginctl enable-linger alice");
+    expect(installed.serviceNotice).toContain("tinycloud node service install");
+    expect(installed.serviceNotice).not.toContain("--data-dir");
+
+    // Once user services work, status suggests switching to one.
+    userServices = true;
+    const status = getLocalNodeServiceStatus({ paths, deps });
+    expect(status.serviceManager).toBe("detached-pid");
+    expect(status.serviceNotice).toContain("user services are available now");
+    expect(status.serviceNotice).toContain("tinycloud node service install");
+    expect(status.serviceNotice).not.toContain("loginctl");
+  });
+
+  test("background-process notice keeps an account name it cannot quote out of the command", () => {
+    const home = makeTempHome();
+    const paths = resolveLocalNodePaths({ homeDir: home });
+    ensureLocalNodeDirs(paths);
+    ensureNodeSecretEnv(paths.envFile, { stopAt: paths.root });
+    writeNodeConfig(paths.configFile, { port: 18085, dataDir: paths.dataDir, stopAt: paths.root });
+    const status = getLocalNodeServiceStatus({
+      paths,
+      deps: {
+        platform: "linux",
+        homeDir: home,
+        user: "x; rm -rf ~",
+        run: () => ({ status: 1, stdout: "", stderr: "no bus" }),
+      },
+    });
+    expect(status.serviceNotice).toContain("sudo loginctl enable-linger $USER");
+    expect(status.serviceNotice).not.toContain("rm -rf");
   });
 });

@@ -60,7 +60,11 @@ export default defineConfig([
     // The read-through `KVReplicaStorage` (TC-858 Phase 2) and its test-only
     // fault seams. ESM only, like `browser`: after tsup, hash-worker.ts
     // replaces the literal worker URL with its SHA-256 filename.
-    entry: { "kv-storage": "src/kv-storage/index.ts", "kv-storage-testing": "src/kv-storage/testing.ts" },
+    entry: {
+      "kv-storage": "src/kv-storage/index.ts",
+      "kv-storage-testing": "src/kv-storage/testing.ts",
+      "kv-storage-native": "src/kv-storage/native.ts",
+    },
     format: ["esm"],
     platform: "browser",
     target: "es2022",

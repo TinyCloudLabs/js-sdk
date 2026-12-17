@@ -93,7 +93,7 @@
     { "command": "node service restart", "status": "legacy" },
     { "command": "node remote", "status": "legacy" },
     { "command": "node remote enable <provider>", "status": "legacy" },
-    { "command": "node remote disable", "status": "legacy" },
+    { "command": "node remote disable [provider]", "status": "legacy" },
     { "command": "node remote status", "status": "legacy" },
     { "command": "node tray", "status": "legacy" },
     { "command": "node sync", "status": "legacy" },

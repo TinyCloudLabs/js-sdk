@@ -65,6 +65,45 @@ export interface NodeServiceDeps {
   readonly readPidCmdline?: (pid: number) => string | null;
   readonly sendSignal?: (pid: number, signal: NodeJS.Signals) => void;
   readonly checkLinger?: () => boolean | null;
+  /** Account name for the commands in notices; defaults to `$USER`. */
+  readonly user?: string;
+}
+
+/** Parses `systemctl show` output (`Key=value` lines, in any order). */
+export function parseSystemdProperties(stdout: string): Map<string, string> {
+  const properties = new Map<string, string>();
+  for (const line of stdout.split(/\r?\n/)) {
+    const eq = line.indexOf("=");
+    if (eq > 0) properties.set(line.slice(0, eq).trim(), line.slice(eq + 1).trim());
+  }
+  return properties;
+}
+
+/** No user service manager: the node runs as a plain background process. Says what that means and how to switch. */
+export function backgroundProcessNotice(
+  installCommand = "tinycloud node service install",
+  user: string | undefined = process.env.USER,
+): string {
+  const account = user !== undefined && /^[a-zA-Z0-9._-]+$/.test(user) ? user : "$USER";
+  return "Note: this machine has no user service manager, so tinycloud-node runs as a background process. "
+    + "It stops when the machine restarts and is not restarted if it exits. "
+    + `To run it as a service, run: sudo loginctl enable-linger ${account}, then, in a new login session: ${installCommand}`;
+}
+
+/** The node runs as a background process, and user services are available now. */
+export function userServicesAvailableNotice(installCommand = "tinycloud node service install"): string {
+  return "Note: tinycloud-node runs as a background process, and user services are available now. "
+    + `To run it as a service that starts with the machine, run: ${installCommand}`;
+}
+
+/** The install command that keeps this node's data directory. */
+function serviceInstallCommand(paths: LocalNodePaths, state: LocalNodeState | null): string {
+  const dataDir = state?.dataDir;
+  if (dataDir === undefined || resolve(dataDir) === join(paths.root, "data")) {
+    return "tinycloud node service install";
+  }
+  const quoted = /^[A-Za-z0-9_./-]+$/.test(dataDir) ? dataDir : `'${dataDir.replace(/'/g, "'\\''")}'`;
+  return `tinycloud node service install --data-dir ${quoted}`;
 }
 
 export interface NodeServiceStatusResult {
@@ -77,6 +116,8 @@ export interface NodeServiceStatusResult {
   readonly activeState: string;
   readonly lingerEnabled: boolean | null;
   readonly lingerNotice?: string;
+  /** Set when the node runs as a plain background process rather than an OS service: what that means and how to switch. */
+  readonly serviceNotice?: string;
   readonly binaryPath?: string;
   readonly url?: string;
   readonly nodeDid?: string;
@@ -511,6 +552,13 @@ export async function installLocalNodeService(options: {
     systemdUnitWritten = true;
 
     if (detected.manager === "systemd-user") {
+      // A node started earlier as a background process (no user service manager then) would hold the port.
+      await stopPidSafely(
+        paths.pidFile,
+        [NODE_BINARY_NAME, prevState?.binaryPath ?? "", binaryPath],
+        deps,
+        paths.configFile,
+      );
       runChecked(run, ["systemctl", "--user", "daemon-reload"], paths.envFile);
       runChecked(
         run,
@@ -606,13 +654,15 @@ export function getLocalNodeServiceStatus(options: {
   let activeState = installed ? "inactive" : "not-installed";
   let lingerEnabled: boolean | null = null;
   let lingerNotice: string | undefined;
+  let serviceNotice: string | undefined;
 
   if (manager === "systemd-user") {
-    const res = run(["systemctl", "--user", "show", LOCAL_NODE_SYSTEMD_UNIT, "--property=ActiveState,MainPID", "--value"]);
-    const lines = (res.stdout ?? "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-    if (res.status === 0 && lines.length > 0) {
-      activeState = lines[0] || activeState;
-      const parsedPid = Number(lines[1]);
+    // Read each property by name: systemctl does not promise the order of the lines it prints.
+    const res = run(["systemctl", "--user", "show", LOCAL_NODE_SYSTEMD_UNIT, "--property=ActiveState,MainPID"]);
+    if (res.status === 0) {
+      const properties = parseSystemdProperties(res.stdout ?? "");
+      activeState = properties.get("ActiveState") || activeState;
+      const parsedPid = Number(properties.get("MainPID") ?? "");
       pid = Number.isInteger(parsedPid) && parsedPid > 0 ? parsedPid : null;
       running = activeState === "active";
     }
@@ -639,6 +689,12 @@ export function getLocalNodeServiceStatus(options: {
     } else if (existsSync(paths.configFile) && existsSync(paths.envFile)) {
       activeState = "stopped";
     }
+    if (detected.platform === "linux" && (existsSync(paths.configFile) || record)) {
+      const installCommand = serviceInstallCommand(paths, state);
+      serviceNotice = detected.manager === "systemd-user"
+        ? userServicesAvailableNotice(installCommand)
+        : backgroundProcessNotice(installCommand, deps.user);
+    }
   }
 
   return {
@@ -651,6 +707,7 @@ export function getLocalNodeServiceStatus(options: {
     activeState,
     lingerEnabled,
     ...(lingerNotice ? { lingerNotice } : {}),
+    ...(serviceNotice ? { serviceNotice } : {}),
     ...(state?.binaryPath ? { binaryPath: state.binaryPath } : {}),
     ...(state?.url ? { url: state.url } : {}),
     ...(state?.nodeDid ? { nodeDid: state.nodeDid } : {}),
