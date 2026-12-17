@@ -16,6 +16,7 @@ import {AUTH, INVITES, STREAM, type AdmitterHandle, type Connected, type Ticket,
 import {EXT} from '../keys.js'
 import {commitKey} from './delivery.js'
 import {importHistoryArchive} from './history.js'
+import {backedUpVault, syncedVault, type BackupSyncOptions} from './backup.js'
 import {
   buildInviteUrl, claimGuests, createInviteJson, INVITE_LIFETIME_MS,
   inviteAdmittedKey, inviteClaimKey, inviteClaimsPrefix, invitePolicyKey, inviteStatusKey, inviteWelcomeKey, listInviteKeys, newClaimKeyPair,
@@ -1369,8 +1370,12 @@ class OwnerEngine extends Core<OwnerState> implements OwnerWorkspace{
  },false)}
 }
 
-export async function ownerWorkspace(transport:Transport,vault:Vault,opts?:{verifyEmail?:EmailProofVerifier}):Promise<OwnerWorkspace>{
+/** Workspace options. `backup` keeps the member's own encrypted backup in sync and restores it into an empty vault. */
+export interface WorkspaceOptions{verifyEmail?:EmailProofVerifier;backup?:BackupSyncOptions}
+
+export async function ownerWorkspace(transport:Transport,vault:Vault,opts?:WorkspaceOptions):Promise<OwnerWorkspace>{
  if(!connectedOf(transport))throw new CourierError('not-ready','owner workspace requires a connected transport')
+ if(opts?.backup)vault=await backedUpVault(vault,opts.backup)
  let s=loadState<OwnerState>(await vault.load(),'owner')
  let fresh=false
  if(!s){
@@ -1389,10 +1394,11 @@ export async function ownerWorkspace(transport:Transport,vault:Vault,opts?:{veri
 }
 
 /** Explicit owner device re-enrollment: generates a new MLS identity, writes v2 authority, and initializes fresh workspace state. */
-export async function rebindOwnerWorkspace(transport:Transport,vault:Vault,opts?:{verifyEmail?:EmailProofVerifier}):Promise<OwnerWorkspace>{
+export async function rebindOwnerWorkspace(transport:Transport,vault:Vault,opts?:WorkspaceOptions):Promise<OwnerWorkspace>{
  const c=connectedOf(transport)
  if(!c)throw new CourierError('not-ready','owner workspace requires a connected transport')
  if(await vault.load()!==undefined)throw new CourierError('conflict','vault is already initialized; use a fresh vault on re-enrollment')
+ if(opts?.backup)vault=syncedVault(vault,opts.backup)
  if(typeof c.access.rebind!=='function')throw new CourierError('not-ready','access adapter does not support explicit rebind')
  const device=await mls.device(1)
  await c.access.rebind(device.id)
@@ -2079,7 +2085,8 @@ class AgentEngine extends Core<AgentState> implements Agent{
 }
 
 /** Never touches the network. `sessionDid` (or transport.access.session) is required to enroll. */
-export async function agentWorkspace(transport:Transport,vault:Vault,sessionDid?:string,opts?:{verifyEmail?:EmailProofVerifier}):Promise<Agent>{
+export async function agentWorkspace(transport:Transport,vault:Vault,sessionDid?:string,opts?:WorkspaceOptions):Promise<Agent>{
+ if(opts?.backup)vault=await backedUpVault(vault,opts.backup)
  let s=loadState<AgentState>(await vault.load(),'agent')
  const session=sessionDid??connectedOf(transport)?.access.session
  if(session!==undefined&&(!isStr(session)||!SESSION.test(session)))throw new CourierError('invalid-input','invalid session DID')
@@ -2109,9 +2116,10 @@ export async function agentWorkspaceFromInvite(
  sessionDid:string,
  name:string,
  role:'human'|'agent'='agent',
- meta?:{account?:string;spaceId?:string;host?:string;verifyEmail?:EmailProofVerifier},
+ meta?:{account?:string;spaceId?:string;host?:string;verifyEmail?:EmailProofVerifier;backup?:BackupSyncOptions},
 ):Promise<Agent>{
  if(!connectedOf(transport))throw new CourierError('not-ready','invite workspace requires a connected transport')
+ if(meta?.backup)vault=await backedUpVault(vault,meta.backup)
  if(!SESSION.test(sessionDid))throw new CourierError('invalid-input','invalid session DID')
  const existing=loadState<AgentState>(await vault.load(),'agent')
  const chId=admitted.room

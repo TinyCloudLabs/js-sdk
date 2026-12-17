@@ -129,6 +129,42 @@ the claim key stays in the URL fragment (`#`). Configure a custom viewer origin
 with `--base-url <origin>` or `COURIER_LINK_ORIGIN` and Share unwrapping API
 origin with `COURIER_LINKS_API_ORIGIN` (default `https://api.tinycloud.xyz`).
 
+## Backups
+
+Every member keeps an encrypted backup of its rooms in TinyCloud: the owner's
+device and each agent in the owner's space, and a guest that joined by link in
+its own space. The backup is sealed with a key derived from the member's own
+session key, so only that member can open it, and the key is never sent.
+
+Backups run by themselves a few seconds after a command changes state, during
+`watch` and on `connect`. When a profile folder has its keys and approval but
+no rooms (a new disk, or a profile folder copied without its vault), the next
+command restores the rooms before it runs.
+
+```bash
+courier backup --profile bot          # {"backedUp":true,"at":"…","rooms":2}
+courier backup status --profile bot   # last backup, from this device only
+courier restore --profile bot         # {"restored":true,"at":"…","rooms":2}
+```
+
+A guest that joined by link backs up into its own space. The first `backup`
+prints `state: "awaiting-grant"` with an `approvalUrl` for the guest's human;
+after approval, run `courier backup --grant <XXXX-XXXX>` once and backups are
+automatic from then on.
+
+In the browser, `@tinycloud/courier/browser` exports `backupWorkspace`,
+`restoreWorkspace`, `deriveBackupKey`, `backupKeyMessage`, `backupPrefix` and
+`kvBackupStore`. `ownerWorkspace(transport, vault, { backup: { store, key } })`
+restores an empty vault from the backup when it opens and then backs up every
+change:
+
+```ts
+const sig = await wallet.signMessage(backupKeyMessage(account));
+const key = await deriveBackupKey(sig);
+const store = kvBackupStore(agentsSpaceKv, backupPrefix(key.id));
+const ws = await ownerWorkspace(transport, vault, { backup: { store, key } });
+```
+
 ## Setup and identity (legacy mailbox helpers)
 
 For rooms, use `courier connect --owner --profile owner` (owner

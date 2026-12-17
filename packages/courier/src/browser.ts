@@ -13,8 +13,15 @@ export {
 export * from './mls/contract.js';
 export {
   ownerWorkspace, rebindOwnerWorkspace, agentWorkspace, agentWorkspaceFromInvite,
-  parseInvitation, TASK_STATES as ENGINE_TASK_STATES, type Agent, type OwnerWorkspace,
+  parseInvitation, TASK_STATES as ENGINE_TASK_STATES, type Agent, type OwnerWorkspace, type WorkspaceOptions,
 } from './mls/engine.js';
+export {
+  backupWorkspace, restoreWorkspace, deriveBackupKey, backupKeyMessage, backupPrefix,
+  kvBackupStore, memoryBackupStore, syncedVault, backedUpVault, readBackup, writeBackup, vaultSummary,
+  BackupError, BACKUP_VERSION, BACKUP_DEBOUNCE_MS, BACKUP_MAX_WAIT_MS,
+  type BackupKey, type BackupStore, type BackupInfo, type BackupContents, type RestoredBackup,
+  type BackupSyncOptions, type SyncedVault, type BackupErrorCode,
+} from './mls/backup.js';
 export { kvTransport } from './mls/transport.js';
 export { browserVault } from './mls/browser-vault.js';
 export { pendingInvitations, type Candidate } from './mls/discovery.js';

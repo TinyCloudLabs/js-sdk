@@ -5387,11 +5387,11 @@ function bytesToHex(bytes3) {
   abytes(bytes3);
   if (hasHexBuiltin)
     return bytes3.toHex();
-  let hex5 = "";
+  let hex6 = "";
   for (let i = 0; i < bytes3.length; i++) {
-    hex5 += hexes[bytes3[i]];
+    hex6 += hexes[bytes3[i]];
   }
-  return hex5;
+  return hex6;
 }
 function asciiToBase16(ch) {
   if (ch >= asciis._0 && ch <= asciis._9)
@@ -5402,21 +5402,21 @@ function asciiToBase16(ch) {
     return ch - (asciis.a - 10);
   return;
 }
-function hexToBytes(hex5) {
-  if (typeof hex5 !== "string")
-    throw new Error("hex string expected, got " + typeof hex5);
+function hexToBytes(hex6) {
+  if (typeof hex6 !== "string")
+    throw new Error("hex string expected, got " + typeof hex6);
   if (hasHexBuiltin)
-    return Uint8Array.fromHex(hex5);
-  const hl = hex5.length;
+    return Uint8Array.fromHex(hex6);
+  const hl = hex6.length;
   const al = hl / 2;
   if (hl % 2)
     throw new Error("hex string expected, got unpadded hex of length " + hl);
   const array = new Uint8Array(al);
   for (let ai = 0, hi = 0; ai < al; ai++, hi += 2) {
-    const n1 = asciiToBase16(hex5.charCodeAt(hi));
-    const n2 = asciiToBase16(hex5.charCodeAt(hi + 1));
+    const n1 = asciiToBase16(hex6.charCodeAt(hi));
+    const n2 = asciiToBase16(hex6.charCodeAt(hi + 1));
     if (n1 === void 0 || n2 === void 0) {
-      const char = hex5[hi] + hex5[hi + 1];
+      const char = hex6[hi] + hex6[hi + 1];
       throw new Error('hex string expected, got non-hex character "' + char + '" at index ' + hi);
     }
     array[ai] = n1 * 16 + n2;
@@ -6101,13 +6101,13 @@ function _abytes2(value2, length3, title = "") {
   return value2;
 }
 function numberToHexUnpadded(num) {
-  const hex5 = num.toString(16);
-  return hex5.length & 1 ? "0" + hex5 : hex5;
+  const hex6 = num.toString(16);
+  return hex6.length & 1 ? "0" + hex6 : hex6;
 }
-function hexToNumber(hex5) {
-  if (typeof hex5 !== "string")
-    throw new Error("hex string expected, got " + typeof hex5);
-  return hex5 === "" ? _0n : BigInt("0x" + hex5);
+function hexToNumber(hex6) {
+  if (typeof hex6 !== "string")
+    throw new Error("hex string expected, got " + typeof hex6);
+  return hex6 === "" ? _0n : BigInt("0x" + hex6);
 }
 function bytesToNumberBE(bytes3) {
   return hexToNumber(bytesToHex(bytes3));
@@ -6122,16 +6122,16 @@ function numberToBytesBE(n, len) {
 function numberToBytesLE(n, len) {
   return numberToBytesBE(n, len).reverse();
 }
-function ensureBytes(title, hex5, expectedLength) {
+function ensureBytes(title, hex6, expectedLength) {
   let res;
-  if (typeof hex5 === "string") {
+  if (typeof hex6 === "string") {
     try {
-      res = hexToBytes(hex5);
+      res = hexToBytes(hex6);
     } catch (e) {
       throw new Error(title + " must be hex string or Uint8Array, cause: " + e);
     }
-  } else if (isBytes(hex5)) {
-    res = Uint8Array.from(hex5);
+  } else if (isBytes(hex6)) {
+    res = Uint8Array.from(hex6);
   } else {
     throw new Error(title + " must be hex string or Uint8Array");
   }
@@ -8022,8 +8022,8 @@ var init_ed25519 = __esm({
         return new __RistrettoPoint(ep);
       }
       /** @deprecated use `import { ristretto255_hasher } from '@noble/curves/ed25519.js';` */
-      static hashToCurve(hex5) {
-        return ristretto255_map(ensureBytes("ristrettoHash", hex5, 64));
+      static hashToCurve(hex6) {
+        return ristretto255_map(ensureBytes("ristrettoHash", hex6, 64));
       }
       static fromBytes(bytes3) {
         abytes(bytes3, 32);
@@ -8056,8 +8056,8 @@ var init_ed25519 = __esm({
        * Described in [RFC9496](https://www.rfc-editor.org/rfc/rfc9496#name-decode).
        * @param hex Ristretto-encoded 32 bytes. Not every 32-byte string is valid ristretto encoding
        */
-      static fromHex(hex5) {
-        return __RistrettoPoint.fromBytes(ensureBytes("ristrettoHex", hex5, 32));
+      static fromHex(hex6) {
+        return __RistrettoPoint.fromBytes(ensureBytes("ristrettoHex", hex6, 32));
       }
       static msm(points, scalars) {
         return pippenger(__RistrettoPoint, ed25519.Point.Fn, points, scalars);
@@ -8441,8 +8441,8 @@ function weierstrassN(params, extraOpts = {}) {
       P.assertValidity();
       return P;
     }
-    static fromHex(hex5) {
-      return Point.fromBytes(ensureBytes("pointHex", hex5));
+    static fromHex(hex6) {
+      return Point.fromBytes(ensureBytes("pointHex", hex6));
     }
     get x() {
       return this.toAffine().x;
@@ -8962,8 +8962,8 @@ function ecdsa(Point, hash, ecdsaOpts = {}) {
       const s = bytes3.subarray(L, L * 2);
       return new Signature(Fn3.fromBytes(r), Fn3.fromBytes(s), recid);
     }
-    static fromHex(hex5, format3) {
-      return this.fromBytes(hexToBytes(hex5), format3);
+    static fromHex(hex6, format3) {
+      return this.fromBytes(hexToBytes(hex6), format3);
     }
     addRecoveryBit(recovery) {
       return new Signature(this.r, this.s, recovery);
@@ -9014,11 +9014,11 @@ function ecdsa(Point, hash, ecdsaOpts = {}) {
     // TODO: remove
     assertValidity() {
     }
-    static fromCompact(hex5) {
-      return Signature.fromBytes(ensureBytes("sig", hex5), "compact");
+    static fromCompact(hex6) {
+      return Signature.fromBytes(ensureBytes("sig", hex6), "compact");
     }
-    static fromDER(hex5) {
-      return Signature.fromBytes(ensureBytes("sig", hex5), "der");
+    static fromDER(hex6) {
+      return Signature.fromBytes(ensureBytes("sig", hex6), "der");
     }
     normalizeS() {
       return this.hasHighS() ? new Signature(this.r, Fn3.neg(this.s), this.recovery) : this;
@@ -9101,10 +9101,10 @@ function ecdsa(Point, hash, ecdsaOpts = {}) {
   function tryParsingSig(sg) {
     let sig = void 0;
     const isHex = typeof sg === "string" || isBytes(sg);
-    const isObj3 = !isHex && sg !== null && typeof sg === "object" && typeof sg.r === "bigint" && typeof sg.s === "bigint";
-    if (!isHex && !isObj3)
+    const isObj4 = !isHex && sg !== null && typeof sg === "object" && typeof sg.r === "bigint" && typeof sg.s === "bigint";
+    if (!isHex && !isObj4)
       throw new Error("invalid signature, expected Uint8Array, hex string or Signature instance");
-    if (isObj3) {
+    if (isObj4) {
       sig = new Signature(sg.r, sg.s);
     } else if (isHex) {
       try {
@@ -9303,12 +9303,12 @@ var init_weierstrass = __esm({
           const { Err: E } = DER;
           if (num < _0n7)
             throw new E("integer: negative integers are not allowed");
-          let hex5 = numberToHexUnpadded(num);
-          if (Number.parseInt(hex5[0], 16) & 8)
-            hex5 = "00" + hex5;
-          if (hex5.length & 1)
+          let hex6 = numberToHexUnpadded(num);
+          if (Number.parseInt(hex6[0], 16) & 8)
+            hex6 = "00" + hex6;
+          if (hex6.length & 1)
             throw new E("unexpected DER parsing assertion: unpadded hex");
-          return hex5;
+          return hex6;
         },
         decode(data) {
           const { Err: E } = DER;
@@ -9319,9 +9319,9 @@ var init_weierstrass = __esm({
           return bytesToNumberBE(data);
         }
       },
-      toSig(hex5) {
+      toSig(hex6) {
         const { Err: E, _int: int2, _tlv: tlv } = DER;
-        const data = ensureBytes("signature", hex5);
+        const data = ensureBytes("signature", hex6);
         const { v: seqBytes, l: seqLeftBytes } = tlv.decode(48, data);
         if (seqLeftBytes.length)
           throw new E("invalid signature: left bytes after parsing");
@@ -15165,16 +15165,16 @@ function registeredWrappedKeyDigest(encryptedSymmetricKey, pathBound) {
   const rawDigest = hex4(sha2562(fromBase64(encryptedSymmetricKey, "v3 encrypted symmetric key")));
   return pathBound ? rawDigest : canonicalHashHex(encryptedSymmetricKey);
 }
-async function aesGcmDecrypt(key, blob, aad) {
+async function aesGcmDecrypt(key, blob, aad2) {
   if (key.length !== 32 || blob.length < 28) throw new Error("encrypted content is malformed");
   const cryptoKey = await crypto.subtle.importKey("raw", key, "AES-GCM", false, ["decrypt"]);
-  return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: blob.slice(0, 12), ...aad && { additionalData: aad } }, cryptoKey, blob.slice(12)));
+  return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: blob.slice(0, 12), ...aad2 && { additionalData: aad2 } }, cryptoKey, blob.slice(12)));
 }
-async function aesGcmEncrypt(key, plaintext, aad) {
+async function aesGcmEncrypt(key, plaintext, aad2) {
   if (key.length !== 32) throw new Error("encrypted content key is malformed");
   const nonce = crypto.getRandomValues(new Uint8Array(12));
   const cryptoKey = await crypto.subtle.importKey("raw", key, "AES-GCM", false, ["encrypt"]);
-  const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, ...aad && { additionalData: aad } }, cryptoKey, plaintext));
+  const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, ...aad2 && { additionalData: aad2 } }, cryptoKey, plaintext));
   const output = new Uint8Array(nonce.length + ciphertext.length);
   output.set(nonce);
   output.set(ciphertext, nonce.length);
@@ -20926,7 +20926,7 @@ var init_dist = __esm({
         const encrypted = parseV3InlineEncryptedEnvelope(bytes3, envelope);
         const ciphertext = fromBase64(encrypted.ciphertext, "v3 encrypted content");
         if (ciphertext.length < 28) throw new Error("encrypted content is malformed");
-        const aad = encrypted.aad === void 0 ? void 0 : fromBase64(encrypted.aad, "v3 encrypted content AAD");
+        const aad2 = encrypted.aad === void 0 ? void 0 : fromBase64(encrypted.aad, "v3 encrypted content AAD");
         const receiverPrivateKey = crypto.getRandomValues(new Uint8Array(32));
         const receiverPublicKey = toBase64(x25519.getPublicKey(receiverPrivateKey));
         const receiverPublicKeyHash = canonicalHashHex(receiverPublicKey);
@@ -20963,7 +20963,7 @@ var init_dist = __esm({
           const symmetricKey = await aesGcmDecrypt(shared, wrapped.slice(33));
           shared.fill(0);
           if (symmetricKey.length !== 32) throw new Error("v3 content key is malformed");
-          const plaintext = await aesGcmDecrypt(symmetricKey, ciphertext, aad);
+          const plaintext = await aesGcmDecrypt(symmetricKey, ciphertext, aad2);
           this.v3ContentKey?.fill(0);
           this.v3ContentKey = symmetricKey;
           this.v3ContentEnvelope = encrypted;
@@ -20976,8 +20976,8 @@ var init_dist = __esm({
       async encryptV3Content(bytes3, mediaType) {
         if (this.options.envelope.version !== 3 || this.v3ContentKey === void 0 || this.v3ContentEnvelope === void 0) throw new Error("v3 content must be decrypted before it can be saved");
         const envelope = this.v3ContentEnvelope;
-        const aad = envelope.aad === void 0 ? void 0 : fromBase64(envelope.aad, "v3 encrypted content AAD");
-        return new TextEncoder().encode(canonicalize3({ ...envelope, ciphertext: toBase64(await aesGcmEncrypt(this.v3ContentKey, bytes3, aad)), metadata: { ...envelope.metadata ?? {}, contentType: mediaType } }));
+        const aad2 = envelope.aad === void 0 ? void 0 : fromBase64(envelope.aad, "v3 encrypted content AAD");
+        return new TextEncoder().encode(canonicalize3({ ...envelope, ciphertext: toBase64(await aesGcmEncrypt(this.v3ContentKey, bytes3, aad2)), metadata: { ...envelope.metadata ?? {}, contentType: mediaType } }));
       }
       async resumeWithProof(envelope, resumeToken, proof) {
         void envelope;
@@ -21141,37 +21141,37 @@ function bytesToHex2(bytes3) {
   abytes2(bytes3);
   if (hasHexBuiltin2)
     return bytes3.toHex();
-  let hex5 = "";
+  let hex6 = "";
   for (let i = 0; i < bytes3.length; i++) {
-    hex5 += hexes2[bytes3[i]];
+    hex6 += hexes2[bytes3[i]];
   }
-  return hex5;
+  return hex6;
 }
 function asciiToBase162(ch) {
   return ch >= 48 && ch <= 57 ? ch - 48 : ch >= 65 && ch <= 70 ? ch - (65 - 10) : ch >= 97 && ch <= 102 ? ch - (97 - 10) : void 0;
 }
-function hexToBytes2(hex5) {
-  if (typeof hex5 !== "string")
-    throw new TypeError("hex string expected, got " + typeof hex5);
+function hexToBytes2(hex6) {
+  if (typeof hex6 !== "string")
+    throw new TypeError("hex string expected, got " + typeof hex6);
   if (hasHexBuiltin2) {
     try {
-      return Uint8Array.fromHex(hex5);
+      return Uint8Array.fromHex(hex6);
     } catch (error) {
       if (error instanceof SyntaxError)
         throw new RangeError(error.message);
       throw error;
     }
   }
-  const hl = hex5.length;
+  const hl = hex6.length;
   const al = hl / 2;
   if (hl % 2)
     throw new RangeError("hex string expected, got unpadded hex of length " + hl);
   const array = new Uint8Array(al);
   for (let ai = 0, hi = 0; ai < al; ai++, hi += 2) {
-    const n1 = asciiToBase162(hex5.charCodeAt(hi));
-    const n2 = asciiToBase162(hex5.charCodeAt(hi + 1));
+    const n1 = asciiToBase162(hex6.charCodeAt(hi));
+    const n2 = asciiToBase162(hex6.charCodeAt(hi + 1));
     if (n1 === void 0 || n2 === void 0) {
-      const char = hex5[hi] + hex5[hi + 1];
+      const char = hex6[hi] + hex6[hi + 1];
       throw new RangeError('hex string expected, got non-hex character "' + char + '" at index ' + hi);
     }
     array[ai] = n1 * 16 + n2;
@@ -21847,13 +21847,13 @@ function asafenumber(value2, title = "") {
   }
 }
 function numberToHexUnpadded2(num) {
-  const hex5 = abignumber(num).toString(16);
-  return hex5.length & 1 ? "0" + hex5 : hex5;
+  const hex6 = abignumber(num).toString(16);
+  return hex6.length & 1 ? "0" + hex6 : hex6;
 }
-function hexToNumber2(hex5) {
-  if (typeof hex5 !== "string")
-    throw new TypeError("hex string expected, got " + typeof hex5);
-  return hex5 === "" ? _0n9 : BigInt("0x" + hex5);
+function hexToNumber2(hex6) {
+  if (typeof hex6 !== "string")
+    throw new TypeError("hex string expected, got " + typeof hex6);
+  return hex6 === "" ? _0n9 : BigInt("0x" + hex6);
 }
 function bytesToNumberBE2(bytes3) {
   return hexToNumber2(bytesToHex2(bytes3));
@@ -21867,10 +21867,10 @@ function numberToBytesBE2(n, len) {
     throw new Error("zero output length is invalid");
   n = abignumber(n);
   const expectedLen = len * 2;
-  const hex5 = n.toString(16);
-  if (hex5.length > expectedLen)
+  const hex6 = n.toString(16);
+  if (hex6.length > expectedLen)
     throw new RangeError("number is too large");
-  return hexToBytes2(hex5.padStart(expectedLen, "0"));
+  return hexToBytes2(hex6.padStart(expectedLen, "0"));
 }
 function numberToBytesLE2(n, len) {
   return numberToBytesBE2(n, len).reverse();
@@ -21973,7 +21973,7 @@ var init_utils4 = __esm({
     anumber3 = anumber2;
     bytesToHex3 = bytesToHex2;
     concatBytes3 = (...arrays) => concatBytes2(...arrays);
-    hexToBytes3 = (hex5) => hexToBytes2(hex5);
+    hexToBytes3 = (hex6) => hexToBytes2(hex6);
     isBytes3 = isBytes2;
     randomBytes11 = (bytesLength) => randomBytes10(bytesLength);
     _0n9 = /* @__PURE__ */ BigInt(0);
@@ -22955,8 +22955,8 @@ function edwards2(params, extraOpts = {}) {
         x = Fp4.neg(x);
       return Point.fromAffine({ x, y });
     }
-    static fromHex(hex5, zip215 = false) {
-      return Point.fromBytes(hexToBytes3(hex5), zip215);
+    static fromHex(hex6, zip215 = false) {
+      return Point.fromBytes(hexToBytes3(hex6), zip215);
     }
     get x() {
       return this.toAffine().x;
@@ -26439,7 +26439,7 @@ var init_sender = __esm({
       generation,
       reuseGuard
     }));
-    senderDataAADEncoder = contramapBufferEncoders([varLenDataEncoder, uint64Encoder, contentTypeEncoder], (aad) => [aad.groupId, aad.epoch, aad.contentType]);
+    senderDataAADEncoder = contramapBufferEncoders([varLenDataEncoder, uint64Encoder, contentTypeEncoder], (aad2) => [aad2.groupId, aad2.epoch, aad2.contentType]);
     senderDataAADDecoder = mapDecoders([varLenDataDecoder, uint64Decoder, contentTypeDecoder], (groupId, epoch, contentType) => ({
       groupId,
       epoch,
@@ -28549,18 +28549,18 @@ function privateMessageContentEncoder(config) {
 async function decryptSenderData(msg, senderDataSecret, cs) {
   const key = await expandSenderDataKey(cs, senderDataSecret, msg.ciphertext);
   const nonce = await expandSenderDataNonce(cs, senderDataSecret, msg.ciphertext);
-  const aad = {
+  const aad2 = {
     groupId: msg.groupId,
     epoch: msg.epoch,
     contentType: msg.contentType
   };
-  const decrypted = await cs.hpke.decryptAead(key, nonce, encode5(senderDataAADEncoder, aad), msg.encryptedSenderData);
+  const decrypted = await cs.hpke.decryptAead(key, nonce, encode5(senderDataAADEncoder, aad2), msg.encryptedSenderData);
   return senderDataDecoder(decrypted, 0)?.[0];
 }
-async function encryptSenderData(senderDataSecret, senderData, aad, ciphertext, cs) {
+async function encryptSenderData(senderDataSecret, senderData, aad2, ciphertext, cs) {
   const key = await expandSenderDataKey(cs, senderDataSecret, ciphertext);
   const nonce = await expandSenderDataNonce(cs, senderDataSecret, ciphertext);
-  return await cs.hpke.encryptAead(key, nonce, encode5(senderDataAADEncoder, aad), encode5(senderDataEncoder, senderData));
+  return await cs.hpke.encryptAead(key, nonce, encode5(senderDataAADEncoder, aad2), encode5(senderDataEncoder, senderData));
 }
 function toAuthenticatedContent(content, msg, senderLeafIndex) {
   return {
@@ -28627,7 +28627,7 @@ var init_privateMessage = __esm({
       encryptedSenderData,
       ciphertext
     }));
-    privateContentAADEncoder = contramapBufferEncoders([varLenDataEncoder, uint64Encoder, contentTypeEncoder, varLenDataEncoder], (aad) => [aad.groupId, aad.epoch, aad.contentType, aad.authenticatedData]);
+    privateContentAADEncoder = contramapBufferEncoders([varLenDataEncoder, uint64Encoder, contentTypeEncoder, varLenDataEncoder], (aad2) => [aad2.groupId, aad2.epoch, aad2.contentType, aad2.authenticatedData]);
     privateContentAADDecoder = mapDecoders([varLenDataDecoder, uint64Decoder, contentTypeDecoder, varLenDataDecoder], (groupId, epoch, contentType, authenticatedData) => ({
       groupId,
       epoch,
@@ -28666,13 +28666,13 @@ async function protectApplicationData(signKey, senderDataSecret, applicationData
 }
 async function protect(senderDataSecret, authenticatedData, groupContext, secretTree, content, leafIndex, config, cs) {
   const { newTree, generation, reuseGuard, nonce, key, consumed } = await consumeRatchet(secretTree, toLeafIndex(leafIndex), content.contentType, cs);
-  const aad = {
+  const aad2 = {
     groupId: groupContext.groupId,
     epoch: groupContext.epoch,
     contentType: content.contentType,
     authenticatedData
   };
-  const ciphertext = await cs.hpke.encryptAead(key, nonce, encode5(privateContentAADEncoder, aad), encode5(privateMessageContentEncoder(config), content));
+  const ciphertext = await cs.hpke.encryptAead(key, nonce, encode5(privateContentAADEncoder, aad2), encode5(privateMessageContentEncoder(config), content));
   const senderData = {
     leafIndex,
     generation,
@@ -28703,13 +28703,13 @@ async function unprotectPrivateMessage(senderDataSecret, msg, secretTree, ratche
     throw new CodecError("Could not decode senderdata");
   throwIfDefined(validateSenderData(senderData, ratchetTree));
   const { key, nonce, newTree, consumed } = await ratchetToGeneration(secretTree, senderData, msg.contentType, config, cs);
-  const aad = {
+  const aad2 = {
     groupId: msg.groupId,
     epoch: msg.epoch,
     contentType: msg.contentType,
     authenticatedData: msg.authenticatedData
   };
-  const decrypted = await cs.hpke.decryptAead(key, nonce, encode5(privateContentAADEncoder, aad), msg.ciphertext);
+  const decrypted = await cs.hpke.decryptAead(key, nonce, encode5(privateContentAADEncoder, aad2), msg.ciphertext);
   const pmc = privateMessageContentDecoder(msg.contentType)(decrypted, 0)?.[0];
   if (pmc === void 0)
     throw new CodecError("Could not decode PrivateMessageContent");
@@ -30814,22 +30814,22 @@ var init_aesGcm = __esm({
         });
         this._rawKey = toArrayBuffer(key);
       }
-      async seal(iv, data, aad) {
+      async seal(iv, data, aad2) {
         await this._setupKey();
         const alg = {
           name: "AES-GCM",
           iv: toArrayBuffer(iv),
-          additionalData: toArrayBuffer(aad)
+          additionalData: toArrayBuffer(aad2)
         };
         const ct = await this._api.encrypt(alg, this._key, toArrayBuffer(data));
         return ct;
       }
-      async open(iv, data, aad) {
+      async open(iv, data, aad2) {
         await this._setupKey();
         const alg = {
           name: "AES-GCM",
           iv: toArrayBuffer(iv),
-          additionalData: toArrayBuffer(aad)
+          additionalData: toArrayBuffer(aad2)
         };
         const pt = await this._api.decrypt(alg, this._key, toArrayBuffer(data));
         return pt;
@@ -31066,12 +31066,12 @@ var init_recipientContext = __esm({
         super(...arguments);
         _RecipientContextImpl_mutex.set(this, void 0);
       }
-      async open(data, aad = EMPTY.buffer) {
+      async open(data, aad2 = EMPTY.buffer) {
         __classPrivateFieldSet2(this, _RecipientContextImpl_mutex, __classPrivateFieldGet2(this, _RecipientContextImpl_mutex, "f") ?? new Mutex(), "f");
         const release = await __classPrivateFieldGet2(this, _RecipientContextImpl_mutex, "f").lock();
         let pt;
         try {
-          pt = await this._ctx.key.open(this.computeNonce(this._ctx), toArrayBuffer(data), toArrayBuffer(aad));
+          pt = await this._ctx.key.open(this.computeNonce(this._ctx), toArrayBuffer(data), toArrayBuffer(aad2));
         } catch (e) {
           throw new OpenError(e);
         } finally {
@@ -31116,12 +31116,12 @@ var init_senderContext = __esm({
         _SenderContextImpl_mutex.set(this, void 0);
         this.enc = enc3;
       }
-      async seal(data, aad = EMPTY.buffer) {
+      async seal(data, aad2 = EMPTY.buffer) {
         __classPrivateFieldSet3(this, _SenderContextImpl_mutex, __classPrivateFieldGet3(this, _SenderContextImpl_mutex, "f") ?? new Mutex(), "f");
         const release = await __classPrivateFieldGet3(this, _SenderContextImpl_mutex, "f").lock();
         let ct;
         try {
-          ct = await this._ctx.key.seal(this.computeNonce(this._ctx), toArrayBuffer(data), toArrayBuffer(aad));
+          ct = await this._ctx.key.seal(this.computeNonce(this._ctx), toArrayBuffer(data), toArrayBuffer(aad2));
         } catch (e) {
           throw new SealError(e);
         } finally {
@@ -31331,10 +31331,10 @@ var init_cipherSuiteNative = __esm({
        * @returns A cipher text and an encapsulated key as bytes.
        * @throws {@link EncapError}, {@link MessageLimitReachedError}, {@link SealError}, {@link ValidationError}
        */
-      async seal(params, pt, aad = EMPTY.buffer) {
+      async seal(params, pt, aad2 = EMPTY.buffer) {
         const ctx2 = await this.createSenderContext(params);
         return {
-          ct: await ctx2.seal(pt, aad),
+          ct: await ctx2.seal(pt, aad2),
           enc: ctx2.enc
         };
       }
@@ -31349,9 +31349,9 @@ var init_cipherSuiteNative = __esm({
        * @returns A decrypted plain text as bytes.
        * @throws {@link DecapError}, {@link DeserializeError}, {@link OpenError}, {@link ValidationError}
        */
-      async open(params, ct, aad = EMPTY.buffer) {
+      async open(params, ct, aad2 = EMPTY.buffer) {
         const ctx2 = await this.createRecipientContext(params);
-        return await ctx2.open(ct, aad);
+        return await ctx2.open(ct, aad2);
       }
       // private verifyPskInputs(mode: Mode, params: KeyScheduleParams) {
       //   const gotPsk = (params.psk !== undefined);
@@ -31635,12 +31635,12 @@ var init_mod2 = __esm({
 // ../../node_modules/ts-mls/dist/src/crypto/implementation/hpke.js
 async function makeGenericHpke(hpkealg, aead, cs) {
   return {
-    async open(privateKey, kemOutput, ciphertext, info, aad) {
-      const result = await cs.open({ recipientKey: privateKey, enc: bytesToArrayBuffer(kemOutput), info: bytesToArrayBuffer(info) }, bytesToArrayBuffer(ciphertext), aad ? bytesToArrayBuffer(aad) : new ArrayBuffer());
+    async open(privateKey, kemOutput, ciphertext, info, aad2) {
+      const result = await cs.open({ recipientKey: privateKey, enc: bytesToArrayBuffer(kemOutput), info: bytesToArrayBuffer(info) }, bytesToArrayBuffer(ciphertext), aad2 ? bytesToArrayBuffer(aad2) : new ArrayBuffer());
       return new Uint8Array(result);
     },
-    async seal(publicKey, plaintext, info, aad) {
-      const result = await cs.seal({ recipientPublicKey: publicKey, info: bytesToArrayBuffer(info) }, bytesToArrayBuffer(plaintext), aad ? bytesToArrayBuffer(aad) : new ArrayBuffer());
+    async seal(publicKey, plaintext, info, aad2) {
+      const result = await cs.seal({ recipientPublicKey: publicKey, info: bytesToArrayBuffer(info) }, bytesToArrayBuffer(plaintext), aad2 ? bytesToArrayBuffer(aad2) : new ArrayBuffer());
       return {
         ct: new Uint8Array(result.ct),
         enc: new Uint8Array(result.enc)
@@ -31674,11 +31674,11 @@ async function makeGenericHpke(hpkealg, aead, cs) {
     async exportPrivateKey(k2) {
       return new Uint8Array(await cs.kem.serializePrivateKey(k2));
     },
-    async encryptAead(key, nonce, aad, plaintext) {
-      return aead.encrypt(key, nonce, aad ? aad : new Uint8Array(), plaintext);
+    async encryptAead(key, nonce, aad2, plaintext) {
+      return aead.encrypt(key, nonce, aad2 ? aad2 : new Uint8Array(), plaintext);
     },
-    async decryptAead(key, nonce, aad, ciphertext) {
-      return await aead.decrypt(key, nonce, aad ? aad : new Uint8Array(), ciphertext);
+    async decryptAead(key, nonce, aad2, ciphertext) {
+      return await aead.decrypt(key, nonce, aad2 ? aad2 : new Uint8Array(), ciphertext);
     },
     async deriveKeyPair(ikm) {
       const kp = await cs.kem.deriveKeyPair(bytesToArrayBuffer(ikm));
@@ -32619,11 +32619,11 @@ async function makeAead(aeadAlg) {
     case "AES128GCM":
       return [
         {
-          encrypt(key, nonce, aad, plaintext) {
-            return encryptAesGcm(key, nonce, aad, plaintext);
+          encrypt(key, nonce, aad2, plaintext) {
+            return encryptAesGcm(key, nonce, aad2, plaintext);
           },
-          decrypt(key, nonce, aad, ciphertext) {
-            return decryptAesGcm(key, nonce, aad, ciphertext);
+          decrypt(key, nonce, aad2, ciphertext) {
+            return decryptAesGcm(key, nonce, aad2, ciphertext);
           }
         },
         new Aes128Gcm()
@@ -32631,11 +32631,11 @@ async function makeAead(aeadAlg) {
     case "AES256GCM":
       return [
         {
-          encrypt(key, nonce, aad, plaintext) {
-            return encryptAesGcm(key, nonce, aad, plaintext);
+          encrypt(key, nonce, aad2, plaintext) {
+            return encryptAesGcm(key, nonce, aad2, plaintext);
           },
-          decrypt(key, nonce, aad, ciphertext) {
-            return decryptAesGcm(key, nonce, aad, ciphertext);
+          decrypt(key, nonce, aad2, ciphertext) {
+            return decryptAesGcm(key, nonce, aad2, ciphertext);
           }
         },
         new Aes256Gcm()
@@ -32646,11 +32646,11 @@ async function makeAead(aeadAlg) {
         const { chacha20poly1305: chacha20poly13052 } = await Promise.resolve().then(() => (init_chacha(), chacha_exports));
         return [
           {
-            async encrypt(key, nonce, aad, plaintext) {
-              return chacha20poly13052(key, nonce, aad).encrypt(plaintext);
+            async encrypt(key, nonce, aad2, plaintext) {
+              return chacha20poly13052(key, nonce, aad2).encrypt(plaintext);
             },
-            async decrypt(key, nonce, aad, ciphertext) {
-              return chacha20poly13052(key, nonce, aad).decrypt(ciphertext);
+            async decrypt(key, nonce, aad2, ciphertext) {
+              return chacha20poly13052(key, nonce, aad2).decrypt(ciphertext);
             }
           },
           new Chacha20Poly1305()
@@ -32660,26 +32660,26 @@ async function makeAead(aeadAlg) {
       }
   }
 }
-async function encryptAesGcm(key, nonce, aad, plaintext) {
+async function encryptAesGcm(key, nonce, aad2, plaintext) {
   const cryptoKey = await crypto.subtle.importKey("raw", toBufferSource(key), { name: "AES-GCM" }, false, ["encrypt"]);
   const params = {
     name: "AES-GCM",
     iv: toBufferSource(nonce)
   };
-  if (aad.length > 0) {
-    params.additionalData = toBufferSource(aad);
+  if (aad2.length > 0) {
+    params.additionalData = toBufferSource(aad2);
   }
   const result = await crypto.subtle.encrypt(params, cryptoKey, toBufferSource(plaintext));
   return new Uint8Array(result);
 }
-async function decryptAesGcm(key, nonce, aad, ciphertext) {
+async function decryptAesGcm(key, nonce, aad2, ciphertext) {
   const cryptoKey = await crypto.subtle.importKey("raw", toBufferSource(key), { name: "AES-GCM" }, false, ["decrypt"]);
   const params = {
     name: "AES-GCM",
     iv: toBufferSource(nonce)
   };
-  if (aad.length > 0) {
-    params.additionalData = toBufferSource(aad);
+  if (aad2.length > 0) {
+    params.additionalData = toBufferSource(aad2);
   }
   const result = await crypto.subtle.decrypt(params, cryptoKey, toBufferSource(ciphertext));
   return new Uint8Array(result);
@@ -33080,8 +33080,8 @@ var init_ed448 = __esm({
         return new __DecafPoint(ep);
       }
       /** @deprecated use `import { decaf448_hasher } from '@noble/curves/ed448.js';` */
-      static hashToCurve(hex5) {
-        return decaf448_map(ensureBytes("decafHash", hex5, 112));
+      static hashToCurve(hex6) {
+        return decaf448_map(ensureBytes("decafHash", hex6, 112));
       }
       static fromBytes(bytes3) {
         abytes(bytes3, 56);
@@ -33111,8 +33111,8 @@ var init_ed448 = __esm({
        * Described in [RFC9496](https://www.rfc-editor.org/rfc/rfc9496#name-decode-2).
        * @param hex Decaf-encoded 56 bytes. Not every 56-byte string is valid decaf encoding
        */
-      static fromHex(hex5) {
-        return __DecafPoint.fromBytes(ensureBytes("decafHex", hex5, 56));
+      static fromHex(hex6) {
+        return __DecafPoint.fromBytes(ensureBytes("decafHex", hex6, 56));
       }
       /** @deprecated use `import { pippenger } from '@noble/curves/abstract/curve.js';` */
       static msm(points, scalars) {
@@ -33207,23 +33207,23 @@ function rawEd25519ToPKCS8(rawKey) {
 async function makeNobleSignatureImpl(alg) {
   switch (alg) {
     case "Ed25519": {
-      const subtle = globalThis.crypto?.subtle;
-      if (subtle !== void 0) {
+      const subtle2 = globalThis.crypto?.subtle;
+      if (subtle2 !== void 0) {
         return {
           async sign(signKey, message) {
             const keyData = signKey.length === 32 ? rawEd25519ToPKCS8(signKey) : signKey;
-            const key = await subtle.importKey("pkcs8", toBufferSource(keyData), "Ed25519", false, ["sign"]);
-            const sig = await subtle.sign("Ed25519", key, toBufferSource(message));
+            const key = await subtle2.importKey("pkcs8", toBufferSource(keyData), "Ed25519", false, ["sign"]);
+            const sig = await subtle2.sign("Ed25519", key, toBufferSource(message));
             return new Uint8Array(sig);
           },
           async verify(publicKey, message, signature) {
-            const key = await subtle.importKey("raw", toBufferSource(publicKey), "Ed25519", false, ["verify"]);
-            return subtle.verify("Ed25519", key, toBufferSource(signature), toBufferSource(message));
+            const key = await subtle2.importKey("raw", toBufferSource(publicKey), "Ed25519", false, ["verify"]);
+            return subtle2.verify("Ed25519", key, toBufferSource(signature), toBufferSource(message));
           },
           async keygen() {
-            const keyPair = await subtle.generateKey("Ed25519", true, ["sign", "verify"]);
-            const publicKeyBuffer = await subtle.exportKey("raw", keyPair.publicKey);
-            const privateKeyBuffer = await subtle.exportKey("pkcs8", keyPair.privateKey);
+            const keyPair = await subtle2.generateKey("Ed25519", true, ["sign", "verify"]);
+            const publicKeyBuffer = await subtle2.exportKey("raw", keyPair.publicKey);
+            const privateKeyBuffer = await subtle2.exportKey("pkcs8", keyPair.privateKey);
             const publicKey = new Uint8Array(publicKeyBuffer);
             const signKey = new Uint8Array(privateKeyBuffer);
             return { signKey, publicKey };
@@ -34978,6 +34978,304 @@ var init_history = __esm({
   }
 });
 
+// ../courier/dist/mls/backup.js
+function b64u(bytes3) {
+  let s = "";
+  for (let i = 0; i < bytes3.length; i += 32768)
+    s += String.fromCharCode(...bytes3.subarray(i, i + 32768));
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function unb64u(text) {
+  if (!/^[A-Za-z0-9_-]*$/.test(text))
+    throw new BackupError("corrupt-backup", "The backup is damaged");
+  const bin = atob(text.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - text.length % 4) % 4));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++)
+    out[i] = bin.charCodeAt(i);
+  return out;
+}
+async function deriveBackupKey(material) {
+  const ikm = typeof material === "string" ? utf8.encode(material) : material;
+  if (!(ikm instanceof Uint8Array) || ikm.length < 16)
+    throw new BackupError("invalid-input", "Backup key material must be at least 16 bytes");
+  const base3 = await subtle().importKey("raw", new Uint8Array(ikm), "HKDF", false, ["deriveKey", "deriveBits"]);
+  const params = (info) => ({ name: "HKDF", hash: "SHA-256", salt: utf8.encode(LABEL2), info: utf8.encode(info) });
+  const idBits = new Uint8Array(await subtle().deriveBits(params("id"), base3, 128));
+  const key = await subtle().deriveKey(params("aes-256-gcm"), base3, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  return { id: hex5(idBits), key };
+}
+function backupPrefix(id) {
+  if (!/^[0-9a-f]{32}$/.test(id))
+    throw new BackupError("invalid-input", "invalid backup id");
+  return `${ROOT}backups/${id}/`;
+}
+function kvBackupStore(kv2, prefix) {
+  const s = kv2;
+  if (!s || typeof s !== "object")
+    throw new BackupError("unavailable", "No storage is available for backups");
+  if (!prefix.startsWith(ROOT) || !prefix.endsWith("/"))
+    throw new BackupError("invalid-input", "invalid backup location");
+  return {
+    async get(name2) {
+      if (typeof s.get !== "function")
+        throw new BackupError("unavailable", "No storage is available for backups");
+      let r;
+      try {
+        r = await s.get(prefix + name2, { ...KV_OPTS, maxResponseBytes: 4 * PART_CHARS });
+      } catch {
+        throw new BackupError("unavailable", "Your space could not be reached");
+      }
+      if (!r.ok) {
+        if (r.error.code === "KV_NOT_FOUND" || Number(r.error.meta?.status) === 404)
+          return void 0;
+        throw new BackupError("unavailable", "Your space refused or could not serve the backup");
+      }
+      const raw = r.data.data;
+      let v = raw;
+      if (typeof raw === "string") {
+        try {
+          v = JSON.parse(raw);
+        } catch {
+          throw new BackupError("corrupt-backup", "The backup is damaged");
+        }
+      }
+      if (!isObj(v) || typeof v.value !== "string")
+        throw new BackupError("corrupt-backup", "The backup is damaged");
+      return v.value;
+    },
+    async put(name2, value2) {
+      if (typeof s.put !== "function")
+        throw new BackupError("unavailable", "No storage is available for backups");
+      let r;
+      try {
+        r = await s.put(prefix + name2, JSON.stringify({ value: value2 }), { ...KV_OPTS, contentType: "application/json" });
+      } catch {
+        throw new BackupError("unavailable", "Your space could not be reached");
+      }
+      if (!r.ok)
+        throw new BackupError("unavailable", "Your space refused the backup");
+    }
+  };
+}
+async function pipe(bytes3, stream) {
+  const out = new Response(new Blob([new Uint8Array(bytes3)]).stream().pipeThrough(stream));
+  return new Uint8Array(await out.arrayBuffer());
+}
+function vaultSummary(vault) {
+  try {
+    const s = JSON.parse(vault);
+    if (!isObj(s))
+      return { rooms: 0, messages: 0 };
+    return { rooms: Array.isArray(s.rooms) ? s.rooms.length : 0, messages: Array.isArray(s.messages) ? s.messages.length : 0 };
+  } catch {
+    return { rooms: 0, messages: 0 };
+  }
+}
+async function readHead(store2, key) {
+  const raw = await store2.get("head");
+  if (raw === void 0)
+    return void 0;
+  let h;
+  try {
+    h = JSON.parse(raw);
+  } catch {
+    throw new BackupError("corrupt-backup", "The backup is damaged");
+  }
+  if (!isObj(h) || h.kind !== KIND)
+    throw new BackupError("corrupt-backup", "The backup is damaged");
+  if (h.v !== BACKUP_VERSION)
+    throw new BackupError("corrupt-backup", "This backup was made by another Courier version and cannot be opened");
+  if (h.id !== key.id)
+    throw new BackupError("wrong-key", "This backup belongs to other keys and cannot be opened with this member's keys");
+  if (h.slot !== "a" && h.slot !== "b" || !Number.isSafeInteger(h.parts) || h.parts < 1 || h.parts > MAX_PARTS || typeof h.iv !== "string" || typeof h.at !== "string" || h.z !== "gzip" && h.z !== "none")
+    throw new BackupError("corrupt-backup", "The backup is damaged");
+  return h;
+}
+async function writeBackup(store2, key, contents, now = Date.now()) {
+  if (!contents || typeof contents.vault !== "string" || !contents.vault)
+    throw new BackupError("invalid-input", "There is no Courier state to back up");
+  const files = {};
+  for (const [k2, v] of Object.entries(contents.files ?? {})) {
+    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(k2) || typeof v !== "string")
+      throw new BackupError("invalid-input", "invalid backup file " + k2);
+    files[k2] = v;
+  }
+  const summary = vaultSummary(contents.vault);
+  const at = new Date(now).toISOString();
+  const plain = utf8.encode(JSON.stringify({ v: BACKUP_VERSION, at, vault: contents.vault, files, ...summary }));
+  const z = canZip() ? "gzip" : "none";
+  const body = z === "gzip" ? await pipe(plain, new CompressionStream("gzip")) : plain;
+  let current;
+  try {
+    current = await readHead(store2, key);
+  } catch (e) {
+    if (!(e instanceof BackupError) || e.code === "unavailable")
+      throw e;
+  }
+  const slot = current?.slot === "a" ? "b" : "a";
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const parts = Math.max(1, Math.ceil(Math.ceil((body.length + 16) * 4 / 3) / PART_CHARS));
+  if (parts > MAX_PARTS)
+    throw new BackupError("invalid-input", "This workspace is too large to back up");
+  const head = { v: BACKUP_VERSION, kind: KIND, id: key.id, at, slot, parts, iv: b64u(iv), z };
+  const cipher = new Uint8Array(await subtle().encrypt({ name: "AES-GCM", iv, additionalData: aad(head) }, key.key, new Uint8Array(body)));
+  const text = b64u(cipher);
+  for (let i = 0; i < parts; i++)
+    await store2.put(slot + i, text.slice(i * PART_CHARS, (i + 1) * PART_CHARS));
+  await store2.put("head", JSON.stringify(head));
+  return { at, ...summary };
+}
+async function readBackup(store2, key) {
+  const head = await readHead(store2, key);
+  if (!head)
+    return void 0;
+  let text = "";
+  for (let i = 0; i < head.parts; i++) {
+    const part = await store2.get(head.slot + i);
+    if (part === void 0)
+      throw new BackupError("corrupt-backup", "The backup is incomplete");
+    text += part;
+  }
+  let plain;
+  try {
+    const opened = new Uint8Array(await subtle().decrypt({ name: "AES-GCM", iv: unb64u(head.iv), additionalData: aad(head) }, key.key, unb64u(text)));
+    plain = head.z === "gzip" ? await pipe(opened, new DecompressionStream("gzip")) : opened;
+  } catch (e) {
+    if (e instanceof BackupError)
+      throw e;
+    throw new BackupError("wrong-key", "This backup cannot be opened with this member's keys");
+  }
+  let p;
+  try {
+    p = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(plain));
+  } catch {
+    throw new BackupError("corrupt-backup", "The backup is damaged");
+  }
+  if (!isObj(p) || p.v !== BACKUP_VERSION || typeof p.vault !== "string" || p.at !== head.at || !isObj(p.files))
+    throw new BackupError("corrupt-backup", "The backup is damaged");
+  const files = {};
+  for (const [k2, v] of Object.entries(p.files))
+    if (typeof v === "string")
+      files[k2] = v;
+  const summary = vaultSummary(p.vault);
+  return { vault: p.vault, files, at: head.at, ...summary };
+}
+function syncedVault(inner, opts) {
+  const debounce = Math.max(0, opts.debounceMs ?? BACKUP_DEBOUNCE_MS);
+  const maxWait = Math.max(debounce, opts.maxWaitMs ?? BACKUP_MAX_WAIT_MS);
+  let latest, written, first = 0;
+  let timer;
+  let running;
+  let last;
+  const run3 = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = void 0;
+    }
+    first = 0;
+    const prior = running ?? Promise.resolve(void 0);
+    const next = prior.catch(() => void 0).then(async () => {
+      const state = latest;
+      if (state === void 0 || state === written)
+        return void 0;
+      const info = await writeBackup(opts.store, opts.key, { vault: state });
+      written = state;
+      last = info;
+      try {
+        opts.onSynced?.(info);
+      } catch {
+      }
+      return info;
+    });
+    running = next;
+    next.catch((e) => {
+      try {
+        opts.onError?.(e);
+      } catch {
+      }
+    }).finally(() => {
+      if (running === next)
+        running = void 0;
+    });
+    return next;
+  };
+  const schedule = () => {
+    const now = Date.now();
+    if (!first)
+      first = now;
+    if (timer)
+      clearTimeout(timer);
+    const wait = Math.min(debounce, Math.max(0, first + maxWait - now));
+    timer = setTimeout(() => {
+      void run3().catch(() => void 0);
+    }, wait);
+    timer.unref?.();
+  };
+  return {
+    load: () => inner.load(),
+    async save(serialized) {
+      await inner.save(serialized);
+      latest = serialized;
+      schedule();
+    },
+    close() {
+      inner.close();
+      if (latest !== void 0 && latest !== written)
+        void run3().catch(() => void 0);
+    },
+    flush: () => run3(),
+    lastSynced: () => last
+  };
+}
+async function restoreVault(vault, store2, key) {
+  if (await vault.load() !== void 0)
+    throw new BackupError("conflict", "This device already holds Courier state; restore into an empty device");
+  const got = await readBackup(store2, key);
+  if (!got)
+    return void 0;
+  await vault.save(got.vault);
+  return got;
+}
+async function backedUpVault(vault, opts) {
+  if (await vault.load() === void 0)
+    await restoreVault(vault, opts.store, opts.key);
+  return syncedVault(vault, opts);
+}
+var BACKUP_VERSION, KIND, LABEL2, PART_CHARS, MAX_PARTS, BACKUP_DEBOUNCE_MS, BACKUP_MAX_WAIT_MS, BackupError, utf8, subtle, isObj, hex5, KV_OPTS, canZip, aad;
+var init_backup = __esm({
+  "../courier/dist/mls/backup.js"() {
+    "use strict";
+    init_contract();
+    BACKUP_VERSION = 1;
+    KIND = "courier-backup";
+    LABEL2 = "xyz.tinycloud.courier/backup/v1";
+    PART_CHARS = 512 * 1024;
+    MAX_PARTS = 64;
+    BACKUP_DEBOUNCE_MS = 2e3;
+    BACKUP_MAX_WAIT_MS = 3e4;
+    BackupError = class extends Error {
+      code;
+      constructor(code3, message) {
+        super(message);
+        this.code = code3;
+        this.name = "BackupError";
+      }
+    };
+    utf8 = new TextEncoder();
+    subtle = () => {
+      const s = globalThis.crypto?.subtle;
+      if (!s)
+        throw new BackupError("unavailable", "Courier backups need WebCrypto");
+      return s;
+    };
+    isObj = (x) => typeof x === "object" && x !== null && !Array.isArray(x);
+    hex5 = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+    KV_OPTS = { prefix: "", timeout: 15e3 };
+    canZip = () => typeof CompressionStream === "function" && typeof DecompressionStream === "function";
+    aad = (h) => utf8.encode(JSON.stringify([LABEL2, h.id, h.at, h.slot, h.parts, h.z]));
+  }
+});
+
 // ../courier/node_modules/@noble/curves/node_modules/@noble/hashes/hmac.js
 var _HMAC, hmac2;
 var init_hmac2 = __esm({
@@ -35142,12 +35440,12 @@ var init_der = __esm({
           abignumber(num);
           if (num < _0n13)
             throw new E("integer: negative integers are not allowed");
-          let hex5 = numberToHexUnpadded2(num);
-          if (Number.parseInt(hex5[0], 16) & 8)
-            hex5 = "00" + hex5;
-          if (hex5.length & 1)
+          let hex6 = numberToHexUnpadded2(num);
+          if (Number.parseInt(hex6[0], 16) & 8)
+            hex6 = "00" + hex6;
+          if (hex6.length & 1)
             throw new E("unexpected DER parsing assertion: unpadded hex");
-          return hex5;
+          return hex6;
         },
         decode(data) {
           const { Err: E } = _DER;
@@ -35400,8 +35698,8 @@ function weierstrass2(params, extraOpts = {}) {
       P.assertValidity();
       return P;
     }
-    static fromHex(hex5) {
-      return Point.fromBytes(hexToBytes3(hex5));
+    static fromHex(hex6) {
+      return Point.fromBytes(hexToBytes3(hex6));
     }
     get x() {
       return this.toAffine().x;
@@ -35842,8 +36140,8 @@ function ecdsa2(Point, hash, ecdsaOpts = {}) {
       const s = bytes3.subarray(L, L * 2);
       return new Signature(Fn3.fromBytes(r), Fn3.fromBytes(s), recid);
     }
-    static fromHex(hex5, format3) {
-      return this.fromBytes(hexToBytes3(hex5), format3);
+    static fromHex(hex6, format3) {
+      return this.fromBytes(hexToBytes3(hex6), format3);
     }
     assertRecovery() {
       const { recovery } = this;
@@ -36212,7 +36510,7 @@ async function signInviteStatus(owner, inviteId, state) {
   return { v: 2, inviteId, state, sig: await sign3(owner, statusBody(inviteId, state)) };
 }
 async function verifyInviteStatus(raw, owner, inviteId) {
-  if (!isObj(raw) || raw.v !== 2 || raw.inviteId !== inviteId || raw.state !== "used" && raw.state !== "off" || !isStr(raw.sig))
+  if (!isObj2(raw) || raw.v !== 2 || raw.inviteId !== inviteId || raw.state !== "used" && raw.state !== "off" || !isStr(raw.sig))
     return void 0;
   return await verify3(owner, statusBody(inviteId, raw.state), raw.sig) ? raw.state : void 0;
 }
@@ -36223,7 +36521,7 @@ function newClaimKeyPair() {
   return { did: did2, jwk: { kty: "OKP", crv: "Ed25519", x: base64urlnopad.encode(pub), d: base64urlnopad.encode(secret) } };
 }
 function verifyClaimKeyPair(raw) {
-  if (!isObj(raw) || !isObj(raw.jwk))
+  if (!isObj2(raw) || !isObj2(raw.jwk))
     throw Error("Invalid invite claim key");
   const did2 = checkId(raw.did, DEVICE, "claimKey.did");
   const { kty, crv, x, d } = raw.jwk;
@@ -36238,7 +36536,7 @@ function verifyClaimKeyPair(raw) {
   return { did: did2, jwk: { kty: "OKP", crv: "Ed25519", x, d } };
 }
 function parseTicketObj(x, room, subject) {
-  if (!isObj(x) || !isStr(x.cid) || !isStr(x.subject) || !isStr(x.wire) || x.channel !== room || !Number.isSafeInteger(x.expires)) {
+  if (!isObj2(x) || !isStr(x.cid) || !isStr(x.subject) || !isStr(x.wire) || x.channel !== room || !Number.isSafeInteger(x.expires)) {
     throw Error("Invalid invite ticket");
   }
   if (subject !== void 0 && x.subject !== subject)
@@ -36276,9 +36574,9 @@ function parseInviteUrl(rawUrl) {
   } catch {
     throw Error("Malformed invite fragment");
   }
-  if (isObj(parsed) && parsed.v === 1)
+  if (isObj2(parsed) && parsed.v === 1)
     throw Error("This invite link was made by an older Courier version; ask for a new link");
-  if (!isObj(parsed) || parsed.v !== 2 || parsed.inviteId !== inviteId)
+  if (!isObj2(parsed) || parsed.v !== 2 || parsed.inviteId !== inviteId)
     throw Error("Invite URL payload mismatch");
   const room = checkId(parsed.room, ROOM, "room");
   const owner = checkId(parsed.owner, DEVICE, "owner");
@@ -36308,7 +36606,7 @@ async function signJoinClaim(guest, fields, sessionJwk) {
 function parseVerifiedProof(raw) {
   if (raw === void 0)
     return void 0;
-  if (!isObj(raw))
+  if (!isObj2(raw))
     return false;
   if (raw.kind !== "email" && raw.kind !== "wallet")
     return false;
@@ -36327,7 +36625,7 @@ function parseVerifiedProof(raw) {
   };
 }
 async function verifyJoinClaim(raw, expectedInviteId, expectedRoom) {
-  if (!isObj(raw) || raw.v !== 2)
+  if (!isObj2(raw) || raw.v !== 2)
     return void 0;
   const { inviteId, room, guest, session, name: name2, role, keyPackage, claimedAt, sig, sessionSig } = raw;
   if (!isStr(inviteId) || !INVITE_ID.test(inviteId) || expectedInviteId && inviteId !== expectedInviteId)
@@ -36401,7 +36699,7 @@ async function signInviteWelcome(signer, fields) {
   return { ...body, sig: await sign3(signer, welcomeBody(body)) };
 }
 async function verifyInviteWelcome(raw, expectedSigner, inviteId, room, guest) {
-  if (!isObj(raw) || raw.v !== 2 || raw.inviteId !== inviteId || raw.room !== room || raw.guest !== guest || raw.admitter !== expectedSigner)
+  if (!isObj2(raw) || raw.v !== 2 || raw.inviteId !== inviteId || raw.room !== room || raw.guest !== guest || raw.admitter !== expectedSigner)
     return void 0;
   if (!Number.isSafeInteger(raw.commitEpoch) || !isStr(raw.welcome) || !isStr(raw.sig))
     return void 0;
@@ -36425,7 +36723,7 @@ async function signInviteAdmitted(signer, fields) {
   return { ...body, sig: await sign3(signer, admittedBody(body)) };
 }
 async function verifyInviteAdmitted(raw, expectedSigner, inviteId, room) {
-  if (!isObj(raw) || raw.v !== 2 || raw.inviteId !== inviteId || raw.room !== room || raw.admitter !== expectedSigner)
+  if (!isObj2(raw) || raw.v !== 2 || raw.inviteId !== inviteId || raw.room !== room || raw.admitter !== expectedSigner)
     return void 0;
   if (!Number.isSafeInteger(raw.epoch) || !isStr(raw.guest) || !DEVICE.test(raw.guest) || !isStr(raw.session) || !SESSION.test(raw.session))
     return void 0;
@@ -36576,7 +36874,7 @@ async function claimInvite(args) {
     ...args.verifiedProof ? { verifiedProof: args.verifiedProof } : {}
   }, args.guestSessionJwk);
   try {
-    await createInviteJson(args.claimAccess.kv, inviteClaimKey(link.inviteId, me2), claim, (existing) => isObj(existing) && existing.v === 2 && existing.inviteId === link.inviteId && existing.room === link.room && existing.guest === me2 && existing.session === args.guestSession);
+    await createInviteJson(args.claimAccess.kv, inviteClaimKey(link.inviteId, me2), claim, (existing) => isObj2(existing) && existing.v === 2 && existing.inviteId === link.inviteId && existing.room === link.room && existing.guest === me2 && existing.session === args.guestSession);
   } catch (e) {
     throw inactive(e);
   }
@@ -36620,7 +36918,7 @@ async function claimInvite(args) {
     args.signal?.removeEventListener("abort", onAbort);
   }
 }
-var DEFAULT_INVITE_BASE_URL, INVITE_LIFETIME_MS, INVITE_ID, DEVICE, ROOM, ACCOUNT, SESSION, MAX_KV_BYTES, enc2, dec2, registeredEmailVerifier, isObj, isStr, statusBody, CLAIM_SIGN_LABEL, claimBody, welcomeBody, admittedBody, sleep3;
+var DEFAULT_INVITE_BASE_URL, INVITE_LIFETIME_MS, INVITE_ID, DEVICE, ROOM, ACCOUNT, SESSION, MAX_KV_BYTES, enc2, dec2, registeredEmailVerifier, isObj2, isStr, statusBody, CLAIM_SIGN_LABEL, claimBody, welcomeBody, admittedBody, sleep3;
 var init_invites = __esm({
   "../courier/dist/mls/invites.js"() {
     "use strict";
@@ -36641,7 +36939,7 @@ var init_invites = __esm({
     MAX_KV_BYTES = 512 * 1024;
     enc2 = new TextEncoder();
     dec2 = new TextDecoder("utf-8", { fatal: true });
-    isObj = (x) => typeof x === "object" && x !== null && !Array.isArray(x);
+    isObj2 = (x) => typeof x === "object" && x !== null && !Array.isArray(x);
     isStr = (x) => typeof x === "string";
     statusBody = (inviteId, state) => JSON.stringify(["xyz.tinycloud.courier/mls/v1/invite-status", 2, inviteId, state]);
     CLAIM_SIGN_LABEL = enc2.encode("xyz.tinycloud.courier/sign/v1\n");
@@ -36709,7 +37007,7 @@ function parseJson2(s) {
 }
 function connectedOf(t) {
   const c = t;
-  return isObj2(c.access) && isObj2(c.delivery) ? t : void 0;
+  return isObj3(c.access) && isObj3(c.delivery) ? t : void 0;
 }
 function seqSet(prefix, keys2) {
   const out = /* @__PURE__ */ new Set();
@@ -36727,7 +37025,7 @@ async function signOwnerCommitRecord(me2, fields) {
   return { ...body, sig: await sign3(me2, ownerCommitCanon(body)) };
 }
 async function verifyOwnerCommitRecord(raw, owner, channel) {
-  if (!isObj2(raw) || raw.v !== 1 || raw.kind !== "owner-commit" || raw.channel !== channel || raw.from !== owner || !Number.isSafeInteger(raw.epoch) || !isStr2(raw.commit) || !isStr2(raw.sig))
+  if (!isObj3(raw) || raw.v !== 1 || raw.kind !== "owner-commit" || raw.channel !== channel || raw.from !== owner || !Number.isSafeInteger(raw.epoch) || !isStr2(raw.commit) || !isStr2(raw.sig))
     return void 0;
   const metaEpoch = raw.metaEpoch === void 0 ? void 0 : Number.isSafeInteger(raw.metaEpoch) ? raw.metaEpoch : null;
   const metaPacket = raw.metaPacket === void 0 ? void 0 : isStr2(raw.metaPacket) ? raw.metaPacket : null;
@@ -36744,17 +37042,17 @@ async function encodeFrame(me2, head, body) {
 }
 async function decodeFrame(value2, head) {
   const outer = parseJson2(value2);
-  if (!isObj2(outer) || !isStr2(outer.p) || !isStr2(outer.s))
+  if (!isObj3(outer) || !isStr2(outer.p) || !isStr2(outer.s))
     return void 0;
   const f = parseJson2(outer.p);
-  if (!isObj2(f) || f.v !== V || f.from !== head.from || f.to !== head.to || f.dir !== head.dir || f.seq !== head.seq || !isObj2(f.body))
+  if (!isObj3(f) || f.v !== V || f.from !== head.from || f.to !== head.to || f.dir !== head.dir || f.seq !== head.seq || !isObj3(f.body))
     return void 0;
   if (!await verify3(head.from, outer.p, outer.s))
     return void 0;
   return f.body;
 }
 function parseTicket(x, channel) {
-  if (!isObj2(x))
+  if (!isObj3(x))
     return void 0;
   const { cid: cid2, subject, expires, wire: wire2 } = x;
   if (!isStr2(cid2) || !isStr2(subject) || !isStr2(wire2) || x.channel !== channel || !Number.isSafeInteger(expires))
@@ -36789,7 +37087,7 @@ function checkOwnerBody(b) {
     case "meta":
       return isStr2(ch) && isStr2(b.packet) && b.packet.length < 1 << 20 && Number.isSafeInteger(b.epoch) ? { kind: "meta", channel: ch, epoch: b.epoch, packet: b.packet } : void 0;
     case "invite-auth": {
-      if (!isStr2(ch) || !isStr2(b.inviteId) || !isObj2(b.policy))
+      if (!isStr2(ch) || !isStr2(b.inviteId) || !isObj3(b.policy))
         return void 0;
       const ticket = parseTicket(b.admitterTicket, ch);
       return ticket && { kind: "invite-auth", inviteId: b.inviteId, channel: ch, policy: b.policy, admitterTicket: ticket };
@@ -36801,7 +37099,7 @@ function checkOwnerBody(b) {
 function parseTask(x) {
   if (x === void 0)
     return void 0;
-  if (!isObj2(x) || !isStr2(x.id) || !TASK_ID.test(x.id) || !isStr2(x.contextId) || !TASK_ID.test(x.contextId))
+  if (!isObj3(x) || !isStr2(x.id) || !TASK_ID.test(x.id) || !isStr2(x.contextId) || !TASK_ID.test(x.contextId))
     return false;
   if (!TASK_STATES2.includes(x.state))
     return false;
@@ -36811,7 +37109,7 @@ function parseTask(x) {
       return false;
     const arts = [];
     for (const a of x.artifacts) {
-      if (!isObj2(a) || !isStr2(a.name) || a.name.length > 200 || !isStr2(a.text) || a.text.length > 64e3)
+      if (!isObj3(a) || !isStr2(a.name) || a.name.length > 200 || !isStr2(a.text) || a.text.length > 64e3)
         return false;
       arts.push({ name: a.name, text: a.text });
     }
@@ -36863,7 +37161,7 @@ function defaultA2AForPost(owner, sender, role, channel, postId, at, text, reply
   };
 }
 function parsePost(raw, ch, sender) {
-  if (!isObj2(raw) || raw.t !== "post" || raw.room !== ch.id)
+  if (!isObj3(raw) || raw.t !== "post" || raw.room !== ch.id)
     return void 0;
   const { id, text, at, mentions, replyTo } = raw;
   if (!isStr2(id) || !ID2.test(id) || !isStr2(text) || text.length > MAX_TEXT)
@@ -36881,7 +37179,7 @@ function parsePost(raw, ch, sender) {
     return void 0;
   if (!text && !task)
     return void 0;
-  if (raw.a2a !== void 0 && (!isObj2(raw.a2a) || new TextEncoder().encode(JSON.stringify(raw.a2a)).length > MAX_A2A_BYTES))
+  if (raw.a2a !== void 0 && (!isObj3(raw.a2a) || new TextEncoder().encode(JSON.stringify(raw.a2a)).length > MAX_A2A_BYTES))
     return void 0;
   const post3 = { id, room: ch.id, sender, text, at, mentions: [...mentions] };
   if (replyTo !== void 0)
@@ -36893,14 +37191,14 @@ function parsePost(raw, ch, sender) {
   return post3;
 }
 function parseMember(x) {
-  if (!isObj2(x) || !isStr2(x.id) || !DID.test(x.id) || !isStr2(x.name) || x.name.length > 80)
+  if (!isObj3(x) || !isStr2(x.id) || !DID.test(x.id) || !isStr2(x.name) || x.name.length > 80)
     return void 0;
   if (x.role !== "human" && x.role !== "agent" || typeof x.paused !== "boolean")
     return void 0;
   return { id: x.id, name: x.name, role: x.role, paused: x.paused };
 }
 function parseRoom(x, id) {
-  if (!isObj2(x) || x.id !== id || !isStr2(x.name) || x.name.length > 80)
+  if (!isObj3(x) || x.id !== id || !isStr2(x.name) || x.name.length > 80)
     return void 0;
   if (!Array.isArray(x.members) || !x.members.every((m) => isStr2(m) && DID.test(m)))
     return void 0;
@@ -36909,7 +37207,7 @@ function parseRoom(x, id) {
 async function parseInvitation2(text) {
   const o = isStr2(text) ? parseJson2(text.trim()) : void 0;
   const bad2 = () => new CourierError2("invalid-input", "invalid agent invitation");
-  if (!isObj2(o) || o.v !== V || o.kind !== INVITE_KIND || !isStr2(o.id) || !DID.test(o.id) || !isStr2(o.session) || !SESSION2.test(o.session) || !isStr2(o.sig))
+  if (!isObj3(o) || o.v !== V || o.kind !== INVITE_KIND || !isStr2(o.id) || !DID.test(o.id) || !isStr2(o.session) || !SESSION2.test(o.session) || !isStr2(o.sig))
     throw bad2();
   if (!/^did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{44}$/.test(o.session))
     throw bad2();
@@ -36927,15 +37225,17 @@ function loadState(raw, kind) {
   if (raw === void 0)
     return void 0;
   const o = parseJson2(raw);
-  if (isObj2(o) && Number.isSafeInteger(o.v) && o.v < V)
+  if (isObj3(o) && Number.isSafeInteger(o.v) && o.v < V)
     throw new CourierError2("corrupt-vault", "this Courier workspace was created by an older version (0.12 or earlier) and cannot be opened; start a new workspace");
-  if (!isObj2(o) || o.v !== V || o.kind !== kind || !isObj2(o.device) || !Array.isArray(o.pending) || !Array.isArray(o.ctl))
+  if (!isObj3(o) || o.v !== V || o.kind !== kind || !isObj3(o.device) || !Array.isArray(o.pending) || !Array.isArray(o.ctl))
     throw new CourierError2("corrupt-vault", "vault does not hold a v4 " + kind + " workspace");
   return o;
 }
 async function ownerWorkspace(transport, vault, opts) {
   if (!connectedOf(transport))
     throw new CourierError2("not-ready", "owner workspace requires a connected transport");
+  if (opts?.backup)
+    vault = await backedUpVault(vault, opts.backup);
   let s = loadState(await vault.load(), "owner");
   let fresh = false;
   if (!s) {
@@ -36978,6 +37278,8 @@ async function rebindOwnerWorkspace(transport, vault, opts) {
     throw new CourierError2("not-ready", "owner workspace requires a connected transport");
   if (await vault.load() !== void 0)
     throw new CourierError2("conflict", "vault is already initialized; use a fresh vault on re-enrollment");
+  if (opts?.backup)
+    vault = syncedVault(vault, opts.backup);
   if (typeof c.access.rebind !== "function")
     throw new CourierError2("not-ready", "access adapter does not support explicit rebind");
   const device3 = await device(1);
@@ -37014,6 +37316,8 @@ async function rebindOwnerWorkspace(transport, vault, opts) {
   return ws;
 }
 async function agentWorkspace(transport, vault, sessionDid, opts) {
+  if (opts?.backup)
+    vault = await backedUpVault(vault, opts.backup);
   let s = loadState(await vault.load(), "agent");
   const session = sessionDid ?? connectedOf(transport)?.access.session;
   if (session !== void 0 && (!isStr2(session) || !SESSION2.test(session)))
@@ -37061,6 +37365,8 @@ async function agentWorkspace(transport, vault, sessionDid, opts) {
 async function agentWorkspaceFromInvite(transport, vault, guestDevice, admitted, sessionDid, name2, role = "agent", meta) {
   if (!connectedOf(transport))
     throw new CourierError2("not-ready", "invite workspace requires a connected transport");
+  if (meta?.backup)
+    vault = await backedUpVault(vault, meta.backup);
   if (!SESSION2.test(sessionDid))
     throw new CourierError2("invalid-input", "invalid session DID");
   const existing = loadState(await vault.load(), "agent");
@@ -37077,7 +37383,7 @@ async function agentWorkspaceFromInvite(transport, vault, guestDevice, admitted,
     try {
       const opened = await open3(group, admitted.metaPacket);
       const inner = parseJson2(opened.body);
-      if (isObj2(inner) && inner.t === "meta" && inner.v === V && Array.isArray(inner.members)) {
+      if (isObj3(inner) && inner.t === "meta" && inner.v === V && Array.isArray(inner.members)) {
         const parsedCh = parseRoom(inner.room, chId);
         const parsedMembers = inner.members.map(parseMember).filter((m) => !!m);
         if (parsedCh && parsedMembers.length)
@@ -37170,7 +37476,7 @@ async function agentWorkspaceFromInvite(transport, vault, guestDevice, admitted,
   }
   return agent;
 }
-var CourierError2, Retry, V, AGENT_PACKAGES, LOW_PACKAGES, MAX_HELD_PACKAGES, BASE_MS, MAX_BACKOFF_MS, MAX_TEXT, MAX_MENTIONS, MAX_MESSAGES, MAX_WOKEN, MAX_WAKES, MAX_PENDING2, MAX_CTL, LOOP_CAP, RENEW_BEFORE_MS, RENEW_GAP_MS, EXPIRED_MS, CHECK_MS, CHECK_RETRY_MS, OWNER_ADMIT_GRACE_MS, LOOKAHEAD, TASK_STATES2, DID, SESSION2, ID2, TASK_ID, INVITE_KIND, isStr2, isObj2, clone, unique, sameSet, inbox, outbox, seqKey, channelTicketKey, channelTicketAckKey, ticketAckCanon, ownerCommitCanon, MAX_A2A_BYTES, inviteCanon, Serial, Core, pairKey, OwnerEngine, AgentEngine;
+var CourierError2, Retry, V, AGENT_PACKAGES, LOW_PACKAGES, MAX_HELD_PACKAGES, BASE_MS, MAX_BACKOFF_MS, MAX_TEXT, MAX_MENTIONS, MAX_MESSAGES, MAX_WOKEN, MAX_WAKES, MAX_PENDING2, MAX_CTL, LOOP_CAP, RENEW_BEFORE_MS, RENEW_GAP_MS, EXPIRED_MS, CHECK_MS, CHECK_RETRY_MS, OWNER_ADMIT_GRACE_MS, LOOKAHEAD, TASK_STATES2, DID, SESSION2, ID2, TASK_ID, INVITE_KIND, isStr2, isObj3, clone, unique, sameSet, inbox, outbox, seqKey, channelTicketKey, channelTicketAckKey, ticketAckCanon, ownerCommitCanon, MAX_A2A_BYTES, inviteCanon, Serial, Core, pairKey, OwnerEngine, AgentEngine;
 var init_engine = __esm({
   "../courier/dist/mls/engine.js"() {
     "use strict";
@@ -37180,6 +37486,7 @@ var init_engine = __esm({
     init_keys();
     init_delivery();
     init_history();
+    init_backup();
     init_invites();
     CourierError2 = class extends Error {
       code;
@@ -37219,7 +37526,7 @@ var init_engine = __esm({
     TASK_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
     INVITE_KIND = "courier-agent-invitation";
     isStr2 = (x) => typeof x === "string";
-    isObj2 = (x) => typeof x === "object" && x !== null && !Array.isArray(x);
+    isObj3 = (x) => typeof x === "object" && x !== null && !Array.isArray(x);
     clone = (x) => structuredClone(x);
     unique = (xs) => [...new Set(xs)];
     sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
@@ -37440,7 +37747,7 @@ var init_engine = __esm({
       }
       async receive(c, E, item) {
         const g = this.s.groups[c];
-        if (!g || g.epoch !== E || !isObj2(item) || item.epoch !== E || item.sender === this.me || !g.members.includes(item.sender) || !isStr2(item.value)) {
+        if (!g || g.epoch !== E || !isObj3(item) || item.epoch !== E || item.sender === this.me || !g.members.includes(item.sender) || !isStr2(item.value)) {
           this.s.rejected++;
           return false;
         }
@@ -37458,7 +37765,7 @@ var init_engine = __esm({
         }
         this.s.groups[c] = r.group;
         const raw = parseJson2(r.body);
-        if (!isObj2(raw) || raw.v !== V || raw.e !== E || raw.sender !== item.sender || raw.room !== c) {
+        if (!isObj3(raw) || raw.v !== V || raw.e !== E || raw.sender !== item.sender || raw.room !== c) {
           this.s.rejected++;
           return false;
         }
@@ -37809,7 +38116,7 @@ var init_engine = __esm({
         if (this.invited[r.agent] && !r.stale && r.old.expires > Date.now() && r.old.cid !== nextTicket.cid) {
           const kv2 = await net2(() => a.kv(ch.id));
           const ackRaw = await net2(() => readInviteJson(kv2, channelTicketAckKey(ch.id, r.agent, nextTicket.cid)));
-          const ackOk = isObj2(ackRaw) && ackRaw.v === 1 && ackRaw.channel === ch.id && ackRaw.guest === r.agent && ackRaw.cid === nextTicket.cid && isStr2(ackRaw.sig) && await verify3(r.agent, ticketAckCanon(ch.id, r.agent, nextTicket.cid), ackRaw.sig);
+          const ackOk = isObj3(ackRaw) && ackRaw.v === 1 && ackRaw.channel === ch.id && ackRaw.guest === r.agent && ackRaw.cid === nextTicket.cid && isStr2(ackRaw.sig) && await verify3(r.agent, ticketAckCanon(ch.id, r.agent, nextTicket.cid), ackRaw.sig);
           if (!ackOk)
             return false;
         }
@@ -38372,7 +38679,7 @@ var init_engine = __esm({
       }
       importHistory(archive) {
         return this.op(async () => {
-          if (!isObj2(archive) || !Array.isArray(archive.rooms) || !Array.isArray(archive.messages))
+          if (!isObj3(archive) || !Array.isArray(archive.rooms) || !Array.isArray(archive.messages))
             throw new CourierError2("invalid-input", "invalid history archive");
           const account = this.conn().access.account;
           let sanitized;
@@ -38404,7 +38711,7 @@ var init_engine = __esm({
           for (let step = 0; step < 32; step++) {
             const g = this.s.groups[ch.id];
             const raw = await net2(() => readInviteJson(kv2, commitKey(ch.id, g.epoch)));
-            if (!raw || !isObj2(raw) || raw.v !== 1 || raw.channel !== ch.id || raw.epoch !== g.epoch || !isStr2(raw.commit) || !isObj2(raw.auth))
+            if (!raw || !isObj3(raw) || raw.v !== 1 || raw.channel !== ch.id || raw.epoch !== g.epoch || !isStr2(raw.commit) || !isObj3(raw.auth))
               break;
             if (g.members.length > 1) {
               try {
@@ -39190,7 +39497,7 @@ var init_engine = __esm({
         const inner = parseJson2(r.body);
         if (r.sender !== owner && r.sender !== this.me && !g.members.includes(r.sender))
           throw new Error("bad meta sender");
-        if (!isObj2(inner) || inner.t !== "meta" || inner.v !== V || inner.e !== epoch || !Array.isArray(inner.members))
+        if (!isObj3(inner) || inner.t !== "meta" || inner.v !== V || inner.e !== epoch || !Array.isArray(inner.members))
           throw new Error("bad metadata");
         const ch = parseRoom(inner.room, channel);
         const ms2 = inner.members.map(parseMember);
@@ -39250,7 +39557,7 @@ var init_engine = __esm({
             } catch {
               break;
             }
-            if (!isObj2(rec) || rec.v !== 1 || !isStr2(rec.frame))
+            if (!isObj3(rec) || rec.v !== 1 || !isStr2(rec.frame))
               break;
             const bodyRaw = await decodeFrame(rec.frame, { from: owner, to: this.me, dir: "in", seq });
             const body = bodyRaw && checkOwnerBody(bodyRaw);
@@ -39304,9 +39611,9 @@ var init_engine = __esm({
             } catch {
               break;
             }
-            if (!rec || !isObj2(rec))
+            if (!rec || !isObj3(rec))
               break;
-            if (rec.v === 1 && rec.channel === ch && rec.epoch === g.epoch && isStr2(rec.commit) && isObj2(rec.auth)) {
+            if (rec.v === 1 && rec.channel === ch && rec.epoch === g.epoch && isStr2(rec.commit) && isObj3(rec.auth)) {
               const auth = rec.auth;
               if (auth.admitter === this.me)
                 break;
@@ -53406,10 +53713,10 @@ function checkSocketDir(dir, group, gidOf) {
     throw new CourierError("unsafe-socket-dir", "socket directory group must equal the configured group");
   return gid;
 }
-function listen(server, pipe) {
+function listen(server, pipe2) {
   return new Promise((resolve2, reject) => {
     server.once("error", reject);
-    server.listen(pipe, () => {
+    server.listen(pipe2, () => {
       server.off("error", reject);
       resolve2();
     });
@@ -54638,9 +54945,9 @@ function courierVersion() {
 init_contract();
 init_engine();
 import { parseArgs as parseArgs2 } from "util";
-import { existsSync, readFileSync as readFileSync4, rmSync as rmSync2 } from "fs";
+import { existsSync as existsSync2, readFileSync as readFileSync4, rmSync as rmSync2 } from "fs";
 import { homedir as homedir2 } from "os";
-import { join as join6 } from "path";
+import { join as join7 } from "path";
 import { emailProofRequirement as emailProofRequirement3 } from "@tinycloud/node-sdk/credentials";
 import { credentialRequirementDigest as credentialRequirementDigest3 } from "@tinycloud/sdk-core";
 
@@ -55943,12 +56250,25 @@ function agentPermissions(agentId2) {
   return [
     { service: "tinycloud.kv", space: AGENTS_SPACE, path: `${base3}/in/`, actions: ["tinycloud.kv/get", "tinycloud.kv/list"] },
     { service: "tinycloud.kv", space: AGENTS_SPACE, path: `${base3}/out/`, actions: ["tinycloud.kv/get", "tinycloud.kv/list", "tinycloud.kv/put"] },
+    { service: "tinycloud.kv", space: AGENTS_SPACE, path: `${base3}/backup/`, actions: ["tinycloud.kv/get", "tinycloud.kv/list", "tinycloud.kv/put"] },
     { service: "tinycloud.kv", space: AGENTS_SPACE, path: `${ROOT}me/orders/`, actions: ["tinycloud.kv/get", "tinycloud.kv/list"] },
     { service: "tinycloud.kv", space: AGENTS_SPACE, path: `${ROOT}me/requests/`, actions: ["tinycloud.kv/get", "tinycloud.kv/list", "tinycloud.kv/put"] },
     { service: "tinycloud.kv", space: AGENTS_SPACE, path: `${ROOT}me/approvals/`, actions: ["tinycloud.kv/get", "tinycloud.kv/list"] },
     { service: "tinycloud.kv", space: AGENTS_SPACE, path: `${ROOT}me/consumed/`, actions: ["tinycloud.kv/get", "tinycloud.kv/put"] },
     { service: "tinycloud.kv", space: AGENTS_SPACE, path: AUTH, actions: ["tinycloud.kv/get"] },
     { service: "tinycloud.hooks", space: AGENTS_SPACE, path: `kv/${base3}/in`, actions: ["tinycloud.hooks/subscribe"] }
+  ];
+}
+function agentBackupPrefix(agentId2) {
+  if (!DEVICE3.test(agentId2))
+    throw new AgentError("bad-identity", "The agent device identity is not an Ed25519 did:key.");
+  return `${ROOT}devices/${agentId2}/backup/`;
+}
+function backupPermissions(backupId) {
+  if (!/^[0-9a-f]{32}$/.test(backupId))
+    throw new AgentError("bad-identity", "The backup id is invalid.");
+  return [
+    { service: "tinycloud.kv", space: AGENTS_SPACE, path: `${ROOT}backups/${backupId}/`, actions: ["tinycloud.kv/get", "tinycloud.kv/list", "tinycloud.kv/put"] }
   ];
 }
 function ownerPermissions() {
@@ -55979,7 +56299,8 @@ function checkOrigin2(value2, label2) {
   }
   return url.origin;
 }
-var GRANT_REASON = "Let this Courier agent read its inbox, post to its outbox, read your private orders and approvals, file approval requests, and read your owner record in your agents space.";
+var GRANT_REASON = "Let this Courier agent read its inbox, post to its outbox, keep its encrypted backup, read your private orders and approvals, file approval requests, and read your owner record in your agents space.";
+var BACKUP_GRANT_REASON = "Let Courier keep an encrypted backup of your rooms and messages in your agents space, so you can restore them on another device.";
 var OWNER_GRANT_REASON = "Let this Courier owner CLI manage your encrypted channels, approve agents, issue channel invitations, and read your private orders and approvals in your agents space.";
 function buildApprovalUrl(options) {
   durationMs2(options.expiry);
@@ -56006,6 +56327,16 @@ function ownerApprovalUrl(options) {
     expiry: options.expiry,
     reason: OWNER_GRANT_REASON,
     permissions: ownerPermissions()
+  });
+}
+function backupApprovalUrl(options) {
+  return buildApprovalUrl({
+    openkeyHost: options.openkeyHost,
+    host: options.host,
+    key: options.key,
+    expiry: options.expiry,
+    reason: BACKUP_GRANT_REASON,
+    permissions: backupPermissions(options.backupId)
   });
 }
 function isShortCode2(input) {
@@ -56189,6 +56520,9 @@ async function openSession(grant, key, agentId2, host, factory, now) {
 }
 async function openOwnerSession(grant, key, host, factory, now) {
   return verifyAndOpenSession(grant, key, "", host, factory, now, ownerPermissions(), "Approve the Courier owner capabilities in your agents space.", "run `connect --owner` to request a new owner approval.");
+}
+async function openBackupSession(grant, key, backupId, host, factory, now) {
+  return verifyAndOpenSession(grant, key, "", host, factory, now, backupPermissions(backupId), "Approve exactly the Courier backup path in your agents space.", "run `backup` to request a new approval.");
 }
 
 // ../courier/dist/mls/agent.js
@@ -59774,6 +60108,132 @@ async function runWatch(argv, deps, prog, host) {
   }
 }
 
+// ../courier/dist/mls/agent.js
+init_backup();
+
+// ../courier/dist/mls/agent-backup.js
+init_backup();
+import { createHash as createHash8 } from "crypto";
+import { existsSync } from "fs";
+import { join as join6 } from "path";
+var BACKUP_FILES = ["profile.json", "invite-grants.json"];
+var RECORD_FILE = "backup.json";
+var WATCH_BACKUP_MS = 1e4;
+async function profileBackupKey(key) {
+  return deriveBackupKey(new Uint8Array(Buffer.from(key.jwk.d, "base64url")));
+}
+function readRecord(dir) {
+  const raw = readPrivate(join6(dir, RECORD_FILE));
+  if (raw === void 0)
+    return void 0;
+  try {
+    const r = JSON.parse(raw);
+    return r && r.v === 1 ? r : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function writeRecord(dir, record) {
+  writePrivate(join6(dir, RECORD_FILE), JSON.stringify(record));
+}
+function profileFiles(dir) {
+  const files = {};
+  for (const name2 of BACKUP_FILES) {
+    const raw = readPrivate(join6(dir, name2));
+    if (raw !== void 0)
+      files[name2] = raw;
+  }
+  return files;
+}
+function digestOf(vault, files) {
+  return createHash8("sha256").update(JSON.stringify([vault, Object.entries(files).sort(([a], [b]) => a.localeCompare(b))])).digest("hex");
+}
+function profileState(dir, vaultFile) {
+  const vault = readPrivate(join6(dir, vaultFile));
+  if (vault === void 0)
+    return void 0;
+  const files = profileFiles(dir);
+  return { vault, files, digest: digestOf(vault, files) };
+}
+async function backupProfile(pb, now) {
+  const state = profileState(pb.dir, pb.vaultFile);
+  if (!state)
+    throw new AgentError("no-state", "This profile has no Courier state on this device yet.");
+  try {
+    const info = await writeBackup(pb.store, pb.key, { vault: state.vault, files: state.files }, now);
+    writeRecord(pb.dir, { v: 1, at: info.at, rooms: info.rooms, messages: info.messages, digest: state.digest });
+    return info;
+  } catch (error) {
+    const prior = readRecord(pb.dir) ?? { v: 1 };
+    writeRecord(pb.dir, { ...prior, lastError: { code: error instanceof BackupError ? error.code : "failed", at: new Date(now).toISOString() } });
+    throw error;
+  }
+}
+async function syncProfile(pb, now, minIntervalMs = 0) {
+  if (!pb)
+    return void 0;
+  try {
+    const state = profileState(pb.dir, pb.vaultFile);
+    if (!state)
+      return void 0;
+    const record = readRecord(pb.dir);
+    if (record?.digest === state.digest)
+      return void 0;
+    const last = record?.at ? Date.parse(record.at) : NaN;
+    if (minIntervalMs > 0 && record?.digest && Number.isFinite(last) && now - last < minIntervalMs)
+      return void 0;
+    return await backupProfile(pb, now);
+  } catch {
+    return void 0;
+  }
+}
+async function restoreProfile(pb, fix) {
+  if (existsSync(join6(pb.dir, pb.vaultFile))) {
+    throw new AgentError("conflict", "This profile already holds Courier state on this device, so nothing was restored. Restore into a new --profile instead.");
+  }
+  const got = await readBackup(pb.store, pb.key);
+  if (!got)
+    return void 0;
+  let vaultFile = pb.vaultFile;
+  const carried = got.files?.["profile.json"];
+  if (carried !== void 0 && !existsSync(join6(pb.dir, "profile.json"))) {
+    try {
+      vaultFile = JSON.parse(carried).enrollmentMode === "owner" ? "owner-vault.json" : "vault.json";
+    } catch {
+    }
+    if (existsSync(join6(pb.dir, vaultFile))) {
+      throw new AgentError("conflict", "This profile already holds Courier state on this device, so nothing was restored. Restore into a new --profile instead.");
+    }
+  }
+  for (const name2 of BACKUP_FILES) {
+    const raw = got.files?.[name2];
+    if (raw === void 0 || existsSync(join6(pb.dir, name2)))
+      continue;
+    writePrivate(join6(pb.dir, name2), fix ? fix(name2, raw) : raw);
+  }
+  writePrivate(join6(pb.dir, vaultFile), got.vault);
+  const state = profileState(pb.dir, vaultFile);
+  writeRecord(pb.dir, { v: 1, at: got.at, rooms: got.rooms, messages: got.messages, ...state ? { digest: state.digest } : {} });
+  return got;
+}
+function backupFailure(error, prog, name2) {
+  if (!(error instanceof BackupError))
+    return error;
+  const p = name2 === "default" ? "" : ` --profile ${name2}`;
+  switch (error.code) {
+    case "wrong-key":
+      return new AgentError("wrong-key", `The backup found for this profile cannot be opened with this profile's keys. Restore with the session key of the profile that made it, or start fresh with \`${prog} connect${p}\`.`);
+    case "corrupt-backup":
+      return new AgentError("corrupt-backup", `${error.message}. Run \`${prog} backup${p}\` from a device that still holds your rooms to write a new one.`);
+    case "unavailable":
+      return new AgentError("backup-unavailable", `${error.message}. Check your connection and run the command again.`);
+    case "no-backup":
+      return new AgentError("no-backup", `${error.message}. Run \`${prog} backup${p}\` on the device that holds your rooms first.`);
+    default:
+      return new AgentError(error.code, error.message);
+  }
+}
+
 // ../courier/dist/mls/owner-node.js
 import { DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL, registryOwnerSubjectV1, resolveOwnerHosts } from "@tinycloud/sdk-core";
 var OWNER_ADDRESS2 = /^0x[0-9a-fA-F]{40}$/;
@@ -59879,6 +60339,9 @@ Commands:
   orders [scope]          Read private standing orders (me/orders/<scope>.md or defaults)
   request [room]          File a private approval request (me/requests/) and post AUTH_REQUIRED task
   approval <id>           Verify and consume an owner decision in me/approvals/<id>.json
+  backup                  Back up this profile's rooms, keys and messages, encrypted, to your TinyCloud space
+  backup status           Show when this profile was last backed up
+  restore                 Restore this profile's backup onto this device
 
 Options:
   --profile <name>        Named profile (default: default); state lives in COURIER_MLS_HOME (or COURIER_HOME)
@@ -59898,7 +60361,7 @@ Options:
   --openkey-api-host <origin>
                           Where OpenKey short codes are redeemed (connect)
   --expiry <duration>     Grant lifetime to ask for, e.g. 12h or 30d (connect; default ${DEFAULT_GRANT_EXPIRY}, at most 90d)
-  --grant <code|->        Install the owner's approval: an OpenKey short code, or - to read the grant JSON from stdin
+  --grant <code|->        Install an OpenKey approval (connect, backup, restore): a short code, or - to read the grant JSON from stdin
   --mention <id|name>     Mention a room member (send/reply; repeatable)
   --task <id|new>         Task ID for approval requests (request)
   --verb <v> --target <t> --summary <s> --why <w> [--risk <r>] [--head-sha <sha>] [--base <branch>] [--peek]
@@ -59961,6 +60424,19 @@ A new room holds you and your active agents. \`room members\` sets the room's ag
       return WATCH_HELP(prog);
     case "request":
       return requestHelp();
+    case "backup":
+    case "restore":
+      return `Usage: ${prog} backup [--profile <name>] [--grant <code|->]
+       ${prog} backup status [--profile <name>]
+       ${prog} restore [--profile <name>] [--grant <code|->]
+
+Every profile keeps its own encrypted backup of its rooms, the keys it needs to read them, and its message history.
+Backups happen automatically after each change (and during watch); \`backup\` writes one now and prints {"backedUp":true,"at":...,"rooms":N}.
+Only this profile's own session key opens its backup. \`restore\` brings it back on a device that has the profile's keys but no rooms yet;
+a profile that starts with its keys and no local state restores automatically.
+Owner backups live in the owner's space and agent backups beside the agent's mailbox. A profile that joined by invite link
+keeps its backup in its own space: the first \`backup\` prints an OpenKey link to approve, then run \`${prog} backup --grant <code>\`.
+`;
     default:
       return void 0;
   }
@@ -60063,7 +60539,7 @@ var ungrantedTransport = {
   }
 };
 function homeOf(deps) {
-  return deps.env.COURIER_MLS_HOME || deps.env.COURIER_HOME || join6(homedir2(), ".courier");
+  return deps.env.COURIER_MLS_HOME || deps.env.COURIER_HOME || join7(homedir2(), ".courier");
 }
 function loadJson(path34, label2) {
   const raw = readPrivate(path34);
@@ -60076,7 +60552,7 @@ function loadJson(path34, label2) {
   }
 }
 function loadProfile2(dir, name2) {
-  const profile = loadJson(join6(dir, "profile.json"), "profile");
+  const profile = loadJson(join7(dir, "profile.json"), "profile");
   if (!profile)
     throw new AgentError("unconnected", `Profile ${name2} is not connected; run \`connect --profile ${name2}\` or \`join <invite-url> --consent\`.`);
   if (profile.v !== 1 || profile.name !== name2 || typeof profile.agentId !== "string" || typeof profile.sessionDid !== "string") {
@@ -60085,11 +60561,11 @@ function loadProfile2(dir, name2) {
   return profile;
 }
 function loadKey2(dir) {
-  const raw = readPrivate(join6(dir, "session-key.json"));
+  const raw = readPrivate(join7(dir, "session-key.json"));
   return raw === void 0 ? void 0 : parseSessionKey(raw);
 }
 function loadGrant2(dir, profile) {
-  const grant = loadJson(join6(dir, "grant.json"), "grant");
+  const grant = loadJson(join7(dir, "grant.json"), "grant");
   if (grant && (grant.sessionDid !== profile.sessionDid || profile.agentId && grant.agentId !== profile.agentId)) {
     throw new AgentError("bad-profile", "The installed grant belongs to a different agent identity.");
   }
@@ -60120,6 +60596,54 @@ function ownerTransportOf(node, installed, host, deps) {
   const transport = deps.kvTransport(ownerKv);
   Object.assign(transport, { access, delivery: delivery(access, "") });
   return { ownerKv, ownerHooks, transport };
+}
+function vaultFileOf(profile) {
+  return profile?.enrollmentMode === "owner" ? "owner-vault.json" : "vault.json";
+}
+function loadBackupGrant(dir) {
+  const file = loadJson(join7(dir, "backup-grant.json"), "backup grant");
+  return file?.v === 1 && typeof file.host === "string" && typeof file.openkeyHost === "string" ? file : void 0;
+}
+async function ownBackup(dir, owner, agentId2, key, kv2) {
+  const bkey = await profileBackupKey(key);
+  return {
+    dir,
+    vaultFile: owner ? "owner-vault.json" : "vault.json",
+    key: bkey,
+    store: kvBackupStore(kv2, owner ? backupPrefix(bkey.id) : agentBackupPrefix(agentId2))
+  };
+}
+async function guestBackup(dir, key, deps, file = loadBackupGrant(dir)) {
+  if (!file?.grant || grantState(file.grant, false, deps.now()) !== "active")
+    return void 0;
+  const bkey = await profileBackupKey(key);
+  const { node, installed } = await openBackupSession(file.grant, key, bkey.id, file.host, deps.nodeFactory, deps.now());
+  return { dir, vaultFile: "vault.json", key: bkey, store: kvBackupStore(node.kvForSpace(installed.spaceId), backupPrefix(bkey.id)) };
+}
+function restoredFile(file, raw, name2) {
+  if (file !== "profile.json")
+    return raw;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object") {
+      parsed.name = name2;
+      delete parsed.request;
+      return JSON.stringify(parsed);
+    }
+  } catch {
+  }
+  return raw;
+}
+async function autoRestore(pb, prog, name2) {
+  if (!pb || existsSync2(join7(pb.dir, pb.vaultFile)))
+    return false;
+  try {
+    return await restoreProfile(pb, (file, raw) => restoredFile(file, raw, name2)) !== void 0;
+  } catch (error) {
+    if (error instanceof BackupError && error.code === "unavailable")
+      return false;
+    throw backupFailure(error, prog, name2);
+  }
 }
 async function readText2(flags, deps) {
   if (flags.text === void 0)
@@ -60155,7 +60679,7 @@ async function connect(name2, flags, deps, prog) {
   let ownerWs;
   let activeVault;
   try {
-    const existing = loadJson(join6(dir, "profile.json"), "profile");
+    const existing = loadJson(join7(dir, "profile.json"), "profile");
     if (flags.owner && existing && existing.enrollmentMode && existing.enrollmentMode !== "owner") {
       throw new AgentError("bad-profile", `Profile ${name2} is already a ${existing.enrollmentMode} profile; use \`--owner --profile owner\`.`);
     }
@@ -60171,7 +60695,7 @@ async function connect(name2, flags, deps, prog) {
     let key = loadKey2(dir);
     if (!key) {
       key = newSessionKey();
-      writePrivate(join6(dir, "session-key.json"), JSON.stringify(key));
+      writePrivate(join7(dir, "session-key.json"), JSON.stringify(key));
     }
     if (existing && existing.sessionDid !== key.did) {
       throw new AgentError("bad-profile", `Profile ${name2} changed identity; it was refused. Use a new --profile.`);
@@ -60196,7 +60720,10 @@ async function connect(name2, flags, deps, prog) {
           throw new AgentError("bad-grant", "This grant is from a different owner than the one this profile serves; use a new --profile.");
         }
         const { node, installed: opened } = await openOwnerSession(grant, key, host, deps.nodeFactory, deps.now());
-        const { transport } = ownerTransportOf(node, opened, host, deps);
+        const { transport, ownerKv } = ownerTransportOf(node, opened, host, deps);
+        const pb = await ownBackup(dir, true, "", key, ownerKv).catch(() => void 0);
+        if (!flags.rebind)
+          await autoRestore(pb, prog, name2);
         if (flags.rebind) {
           if (await vault2.load() !== void 0) {
             throw new AgentError("conflict", `Profile ${name2} already has an owner vault; run \`${prog} connect --owner --rebind --profile <new-profile> --grant -\`.`);
@@ -60217,8 +60744,8 @@ async function connect(name2, flags, deps, prog) {
           throw new AgentError("bad-profile", `Profile ${name2} changed owner identity; use a new --profile.`);
         }
         const next = { ...opened, agentId: ownerMe };
-        writePrivate(join6(dir, "grant.json"), JSON.stringify(next));
-        writePrivate(join6(dir, "profile.json"), JSON.stringify({
+        writePrivate(join7(dir, "grant.json"), JSON.stringify(next));
+        writePrivate(join7(dir, "profile.json"), JSON.stringify({
           v: 1,
           name: name2,
           host,
@@ -60229,6 +60756,7 @@ async function connect(name2, flags, deps, prog) {
           ownerDid: next.ownerDid,
           spaceId: next.spaceId
         }));
+        await syncProfile(pb, deps.now());
         emit2(deps, {
           state: "active",
           role: "owner",
@@ -60244,10 +60772,12 @@ async function connect(name2, flags, deps, prog) {
       const state2 = grantState(installed2, !!existing?.request, deps.now());
       if (state2 === "active" && installed2) {
         const { node } = await openOwnerSession(installed2, key, host, deps.nodeFactory, deps.now());
-        const { transport } = ownerTransportOf(node, installed2, host, deps);
+        const { transport, ownerKv } = ownerTransportOf(node, installed2, host, deps);
+        const pb = await ownBackup(dir, true, "", key, ownerKv).catch(() => void 0);
+        await autoRestore(pb, prog, name2);
         ownerWs = await (deps.ownerWorkspace ?? ownerWorkspace)(transport, vault2, { verifyEmail: emailVerifierOf(deps) });
         const ownerMe = ownerWs.snapshot().me;
-        writePrivate(join6(dir, "profile.json"), JSON.stringify({
+        writePrivate(join7(dir, "profile.json"), JSON.stringify({
           v: 1,
           name: name2,
           host,
@@ -60258,6 +60788,7 @@ async function connect(name2, flags, deps, prog) {
           ownerDid: installed2.ownerDid,
           spaceId: installed2.spaceId
         }));
+        await syncProfile(pb, deps.now());
         emit2(deps, {
           state: state2,
           role: "owner",
@@ -60283,7 +60814,7 @@ async function connect(name2, flags, deps, prog) {
         ...existing?.spaceId ? { spaceId: existing.spaceId } : {},
         request: { url: url2, expiry, at: new Date(deps.now()).toISOString() }
       };
-      writePrivate(join6(dir, "profile.json"), JSON.stringify(nextProfile));
+      writePrivate(join7(dir, "profile.json"), JSON.stringify(nextProfile));
       emit2(deps, {
         state: "awaiting-grant",
         role: "owner",
@@ -60297,6 +60828,13 @@ async function connect(name2, flags, deps, prog) {
     }
     const vault = fileVault(dir, lock);
     activeVault = vault;
+    if (existing?.agentId && existing.enrollmentMode !== "invite" && await vault.load() === void 0) {
+      const before = loadGrant2(dir, existing);
+      if (before && grantState(before, false, deps.now()) === "active") {
+        const { node } = await openSession(before, key, existing.agentId, existing.host, deps.nodeFactory, deps.now());
+        await autoRestore(await ownBackup(dir, false, existing.agentId, key, node.kvForSpace(before.spaceId)).catch(() => void 0), prog, name2);
+      }
+    }
     agent = await deps.agentWorkspace(ungrantedTransport, vault, key.did, { verifyEmail: emailVerifierOf(deps) });
     const agentId2 = agent.id;
     if (existing && existing.agentId !== agentId2) {
@@ -60317,24 +60855,26 @@ async function connect(name2, flags, deps, prog) {
         throw new AgentError("bad-grant", "This grant is from a different owner than the one this profile serves; use a new --profile.");
       }
       const { node, installed: next } = await openSession(grant, key, agentId2, host, deps.nodeFactory, deps.now());
-      writePrivate(join6(dir, "grant.json"), JSON.stringify(next));
+      writePrivate(join7(dir, "grant.json"), JSON.stringify(next));
       delete profile.request;
-      writePrivate(join6(dir, "profile.json"), JSON.stringify(profile));
+      writePrivate(join7(dir, "profile.json"), JSON.stringify(profile));
       const invitation = await publishInvitation(deps, node, next, agent, name2);
+      await syncProfile(await ownBackup(dir, false, agentId2, key, node.kvForSpace(next.spaceId)).catch(() => void 0), deps.now());
       emit2(deps, { state: "active", profile: name2, agentId: agentId2, ownerDid: next.ownerDid, expiresAt: next.expiresAt, invitation, published: true, next: CONNECT_NEXT });
       return 0;
     }
     const state = grantState(installed, !!profile.request, deps.now());
     if (state === "active" && installed) {
       const { node } = await openSession(installed, key, agentId2, host, deps.nodeFactory, deps.now());
-      writePrivate(join6(dir, "profile.json"), JSON.stringify(profile));
+      writePrivate(join7(dir, "profile.json"), JSON.stringify(profile));
       const invitation = await publishInvitation(deps, node, installed, agent, name2);
+      await syncProfile(await ownBackup(dir, false, agentId2, key, node.kvForSpace(installed.spaceId)).catch(() => void 0), deps.now());
       emit2(deps, { state, profile: name2, agentId: agentId2, ownerDid: installed.ownerDid, expiresAt: installed.expiresAt, invitation, published: true, next: CONNECT_NEXT });
       return 0;
     }
     const url = approvalUrl({ openkeyHost, host, key, agentId: agentId2, expiry });
     profile.request = { url, expiry, at: new Date(deps.now()).toISOString() };
-    writePrivate(join6(dir, "profile.json"), JSON.stringify(profile));
+    writePrivate(join7(dir, "profile.json"), JSON.stringify(profile));
     emit2(deps, {
       state: "awaiting-grant",
       previous: state,
@@ -60352,7 +60892,7 @@ async function connect(name2, flags, deps, prog) {
   }
 }
 function loadInviteGrants(dir, defaultHost) {
-  const raw = loadJson(join6(dir, "invite-grants.json"), "invite-grants");
+  const raw = loadJson(join7(dir, "invite-grants.json"), "invite-grants");
   const channels = {};
   if (raw?.v === 1 && raw.channels && typeof raw.channels === "object") {
     for (const [ch, entry] of Object.entries(raw.channels)) {
@@ -60369,7 +60909,7 @@ function loadInviteGrants(dir, defaultHost) {
       }
     }
   }
-  const legacy = loadJson(join6(dir, "invite-grant.json"), "invite-grant");
+  const legacy = loadJson(join7(dir, "invite-grant.json"), "invite-grant");
   if (legacy?.ticket) {
     const ch = legacy.channel ?? legacy.ticket.channel;
     if (ch && !channels[ch]) {
@@ -60387,10 +60927,10 @@ function loadInviteGrants(dir, defaultHost) {
   return { v: 1, channels };
 }
 function saveInviteGrants(dir, file) {
-  writePrivate(join6(dir, "invite-grants.json"), JSON.stringify(file));
+  writePrivate(join7(dir, "invite-grants.json"), JSON.stringify(file));
   const first = Object.values(file.channels)[0];
   if (first) {
-    writePrivate(join6(dir, "invite-grant.json"), JSON.stringify({
+    writePrivate(join7(dir, "invite-grant.json"), JSON.stringify({
       ownerDid: first.ownerDid,
       ...first.ownerDevice ? { ownerDevice: first.ownerDevice } : {},
       spaceId: first.spaceId,
@@ -60552,7 +61092,7 @@ function restoreTicketNode(node, ticket, spaceId, key, host) {
     tinycloudHosts: [host]
   });
 }
-async function withOwner(name2, deps, prog, run3) {
+async function withOwner(name2, deps, prog, run3, timing = {}) {
   const dir = profileDir2(homeOf(deps), name2, false);
   const lock = await acquireProfile(dir, deps.sleep, signalOf(deps));
   const vault = fileVault(dir, lock, "owner-vault.json");
@@ -60573,6 +61113,8 @@ async function withOwner(name2, deps, prog, run3) {
     const { node, installed } = await openOwnerSession(grant, key, profile.host, deps.nodeFactory, deps.now());
     const ownerGrant2 = { ...installed, agentId: grant.agentId || profile.agentId };
     const { ownerKv, ownerHooks, transport } = ownerTransportOf(node, ownerGrant2, profile.host, deps);
+    const pb = await ownBackup(dir, true, "", key, ownerKv).catch(() => void 0);
+    await autoRestore(pb, prog, name2);
     ws = await (deps.ownerWorkspace ?? ownerWorkspace)(transport, vault, { verifyEmail: emailVerifierOf(deps) });
     if (profile.agentId && ws.snapshot().me !== profile.agentId) {
       throw new AgentError("bad-profile", "The owner vault identity does not match this profile.");
@@ -60583,13 +61125,15 @@ async function withOwner(name2, deps, prog, run3) {
       { hooks: ownerHooks, spaceId: ownerGrant2.spaceId, pathPrefix: INVITES }
     ] : [];
     const live = ws;
-    return await run3({ ws: live, profile, grant: ownerGrant2, kv: ownerKv, snapshot: () => live.snapshot(), sseTargets });
+    const result = await run3({ ws: live, profile, grant: ownerGrant2, kv: ownerKv, snapshot: () => live.snapshot(), sseTargets });
+    await syncProfile(pb, deps.now(), timing.backupEveryMs);
+    return result;
   } finally {
     ws?.close();
     vault.close();
   }
 }
-async function withAgent(name2, deps, run3, prog = "courier") {
+async function withAgent(name2, deps, run3, prog = "courier", timing = {}) {
   const preDir = profileDir2(homeOf(deps), name2, false);
   const preProfile = loadProfile2(preDir, name2);
   if (preProfile.enrollmentMode === "owner") {
@@ -60614,7 +61158,7 @@ async function withAgent(name2, deps, run3, prog = "courier") {
         snapshot: ownerSession.snapshot,
         sseTargets: ownerSession.sseTargets
       });
-    });
+    }, timing);
   }
   const dir = preDir;
   const lock = await acquireProfile(dir, deps.sleep, signalOf(deps));
@@ -60625,11 +61169,14 @@ async function withAgent(name2, deps, run3, prog = "courier") {
     const key = loadKey2(dir);
     if (!key || key.did !== profile.sessionDid)
       throw new AgentError("bad-profile", "The session key does not match this profile.");
-    const grantsFile = loadInviteGrants(dir, profile.host);
+    let grantsFile = loadInviteGrants(dir, profile.host);
     const rawVault = await vault.load();
     if (syncVaultTickets(rawVault, grantsFile))
       saveInviteGrants(dir, grantsFile);
     if (profile.enrollmentMode === "invite") {
+      const pb2 = await guestBackup(dir, key, deps).catch(() => void 0);
+      if (rawVault === void 0 && await autoRestore(pb2, prog, name2))
+        grantsFile = loadInviteGrants(dir, profile.host);
       const entries2 = Object.values(grantsFile.channels);
       if (!entries2.length)
         throw new AgentError("unconnected", `Profile ${name2} is missing invite credentials; run \`join\`.`);
@@ -60668,7 +61215,9 @@ async function withAgent(name2, deps, run3, prog = "courier") {
         sessionDid: key.did
       };
       const sseTargets2 = await live2.sseTargets?.().catch(() => void 0) ?? [];
-      return await run3({ agent: live2, profile, grant: syntheticGrant, snapshot: () => live2.snapshot(), sseTargets: sseTargets2 });
+      const result2 = await run3({ agent: live2, profile, grant: syntheticGrant, snapshot: () => live2.snapshot(), sseTargets: sseTargets2 });
+      await syncProfile(pb2, deps.now(), timing.backupEveryMs);
+      return result2;
     }
     const grant = loadGrant2(dir, profile);
     const state = grantState(grant, !!profile.request, deps.now());
@@ -60681,6 +61230,9 @@ async function withAgent(name2, deps, run3, prog = "courier") {
       throw new AgentError("bad-profile", "The installed grant does not match the verified owner, session or agent.");
     }
     const kv2 = node.kvForSpace(grant.spaceId);
+    const pb = await ownBackup(dir, false, profile.agentId, key, kv2).catch(() => void 0);
+    if (rawVault === void 0 && await autoRestore(pb, prog, name2))
+      grantsFile = loadInviteGrants(dir, profile.host);
     const primaryAccess = agentAccess(node, kv2, account, grant.spaceId, key.did, profile.agentId, profile.host, key.jwk, async () => (await openSession(grant, key, profile.agentId, profile.host, deps.nodeFactory, deps.now())).node);
     if (primaryAccess.account !== account || primaryAccess.session !== key.did)
       throw new AgentError("bad-profile", "The channel access does not match the verified owner and session.");
@@ -60711,7 +61263,9 @@ async function withAgent(name2, deps, run3, prog = "courier") {
     if (!sseTargets.length && nodeHooks) {
       sseTargets = [{ hooks: nodeHooks, spaceId: grant.spaceId, pathPrefix: `${ROOT}devices/${profile.agentId}/in` }];
     }
-    return await run3({ agent: live, profile, grant, kv: kv2, snapshot: () => live.snapshot(), sseTargets });
+    const result = await run3({ agent: live, profile, grant, kv: kv2, snapshot: () => live.snapshot(), sseTargets });
+    await syncProfile(pb, deps.now(), timing.backupEveryMs);
+    return result;
   } finally {
     agent?.close();
     vault.close();
@@ -60909,12 +61463,12 @@ async function joinByUrl(name2, rawUrl, flags, deps) {
   const vault = fileVault(dir, lock);
   let agent;
   try {
-    const existingProfile = loadJson(join6(dir, "profile.json"), "profile");
+    const existingProfile = loadJson(join7(dir, "profile.json"), "profile");
     if (existingProfile?.enrollmentMode === "owner") {
       throw new AgentError("bad-profile", `Profile ${name2} is an owner profile and cannot join invite links; use a new --profile or default agent profile.`);
     }
     const rawVault = await vault.load();
-    const pendingDevicePath = join6(dir, "pending-join-device.json");
+    const pendingDevicePath = join7(dir, "pending-join-device.json");
     let existingState;
     if (rawVault) {
       try {
@@ -60926,7 +61480,7 @@ async function joinByUrl(name2, rawUrl, flags, deps) {
     let key = loadKey2(dir);
     if (!key) {
       key = newSessionKey();
-      writePrivate(join6(dir, "session-key.json"), JSON.stringify(key));
+      writePrivate(join7(dir, "session-key.json"), JSON.stringify(key));
     }
     if (existingState?.session && existingState.session !== key.did) {
       throw new AgentError("bad-profile", "The session key does not match this agent workspace.");
@@ -60950,7 +61504,7 @@ async function joinByUrl(name2, rawUrl, flags, deps) {
           }
           saveInviteGrants(dir, grantsFile);
           if (!existingProfile) {
-            writePrivate(join6(dir, "profile.json"), JSON.stringify({
+            writePrivate(join7(dir, "profile.json"), JSON.stringify({
               v: 1,
               name: name2,
               host: link.host,
@@ -61086,7 +61640,7 @@ async function joinByUrl(name2, rawUrl, flags, deps) {
         entry.ticket = latestTickets[ch];
     }
     saveInviteGrants(dir, grantsFile);
-    writePrivate(join6(dir, "profile.json"), JSON.stringify({
+    writePrivate(join7(dir, "profile.json"), JSON.stringify({
       v: 1,
       name: name2,
       host: existingProfile?.host ?? link.host,
@@ -61098,6 +61652,8 @@ async function joinByUrl(name2, rawUrl, flags, deps) {
       spaceId: existingProfile?.spaceId ?? link.spaceId
     }));
     rmSync2(pendingDevicePath, { force: true });
+    const joinedBackup = primaryInstalled ? await ownBackup(dir, false, guestDevice.id, key, primaryInstalled.kv).catch(() => void 0) : await guestBackup(dir, key, deps).catch(() => void 0);
+    await syncProfile(joinedBackup, deps.now());
     emit2(deps, {
       status: "admitted",
       ...result.alreadyJoined ? { alreadyJoined: true } : {},
@@ -61113,8 +61669,153 @@ async function joinByUrl(name2, rawUrl, flags, deps) {
     vault.close();
   }
 }
+async function backupPlace(dir, name2, profile, key, flags, deps, prog, command) {
+  const p = name2 === "default" ? "" : ` --profile ${name2}`;
+  if (profile && profile.enrollmentMode !== "invite") {
+    if (flags.grant !== void 0)
+      throw new AgentError("usage", `--grant is for profiles that joined by invite link; this profile backs up with its own connection.`);
+    const owner = profile.enrollmentMode === "owner";
+    const grant = loadGrant2(dir, profile);
+    const state = grantState(grant, !!profile.request, deps.now());
+    const connect2 = `${prog} connect${owner ? " --owner" : ""}${p}`;
+    if (state !== "active" || !grant) {
+      throw new AgentError(state === "expired" ? "grant-expired" : state, state === "expired" ? `The grant for this profile has ended; run \`${connect2}\` for a new approval, then \`${prog} ${command}${p}\`.` : `Profile ${name2} is not connected yet; run \`${connect2}\` and install the approval, then \`${prog} ${command}${p}\`.`);
+    }
+    if (owner) {
+      const { node: node2, installed } = await openOwnerSession(grant, key, profile.host, deps.nodeFactory, deps.now());
+      return { pb: await ownBackup(dir, true, "", key, node2.kvForSpace(installed.spaceId)) };
+    }
+    const { node } = await openSession(grant, key, profile.agentId, profile.host, deps.nodeFactory, deps.now());
+    return { pb: await ownBackup(dir, false, profile.agentId, key, node.kvForSpace(grant.spaceId)) };
+  }
+  const existing = loadBackupGrant(dir);
+  const host = checkOrigin2(flags.host ?? existing?.host ?? DEFAULT_HOST2, "The node host");
+  const openkeyHost = checkOrigin2(flags["openkey-host"] ?? existing?.openkeyHost ?? profile?.openkeyHost ?? DEFAULT_OPENKEY_HOST2, "The OpenKey host");
+  const bkey = await profileBackupKey(key);
+  if (flags.grant !== void 0) {
+    const raw = flags.grant === "-" ? await deps.readStdin() : flags.grant;
+    if (flags.grant !== "-" && !isShortCode2(raw)) {
+      throw new AgentError("usage", "--grant takes an OpenKey short code, or - to read the grant JSON from standard input.");
+    }
+    const payload = isShortCode2(raw) ? await redeemShortCode2(raw, openKeyApiHost(openkeyHost, flags["openkey-api-host"]), deps.fetch) : raw;
+    const grant = parseGrant(payload, key, host);
+    const { installed } = await openBackupSession(grant, key, bkey.id, host, deps.nodeFactory, deps.now());
+    writePrivate(join7(dir, "backup-grant.json"), JSON.stringify({ v: 1, host, openkeyHost, grant: installed }));
+    const pb = await guestBackup(dir, key, deps);
+    if (pb)
+      return { pb };
+  } else if (existing?.grant && grantState(existing.grant, false, deps.now()) === "active" && host === existing.host) {
+    const pb = await guestBackup(dir, key, deps, existing);
+    if (pb)
+      return { pb };
+  }
+  const expiry = flags.expiry ?? DEFAULT_GRANT_EXPIRY;
+  const url = backupApprovalUrl({ openkeyHost, host, key, backupId: bkey.id, expiry });
+  writePrivate(join7(dir, "backup-grant.json"), JSON.stringify({
+    v: 1,
+    host,
+    openkeyHost,
+    request: { url, expiry, at: new Date(deps.now()).toISOString() }
+  }));
+  const done = command === "backup" ? { backedUp: false } : { restored: false };
+  return {
+    awaiting: {
+      ...done,
+      state: "awaiting-grant",
+      profile: name2,
+      approvalUrl: url,
+      next: `Open the URL, sign in with your own account and approve, then run \`${prog} ${command}${p} --grant <code>\` (or --grant - with the grant JSON on stdin).`
+    }
+  };
+}
+async function backupCmd(name2, rest, flags, deps, prog) {
+  const p = name2 === "default" ? "" : ` --profile ${name2}`;
+  if (rest[0] === "status") {
+    if (rest.length !== 1)
+      throw new AgentError("usage", commandHelp("backup", prog));
+    const dir2 = profileDir2(homeOf(deps), name2, false);
+    const profile = loadProfile2(dir2, name2);
+    const record = readRecord(dir2);
+    const state = profileState(dir2, vaultFileOf(profile));
+    const backedUp = Boolean(record?.at);
+    emit2(deps, {
+      backedUp,
+      ...backedUp ? { at: record.at, rooms: record.rooms ?? 0 } : {},
+      upToDate: Boolean(backedUp && state && record.digest === state.digest),
+      ...record?.lastError ? { lastError: record.lastError } : {},
+      ...!backedUp ? { next: `Run \`${prog} backup${p}\` to back up this profile now.` } : {}
+    });
+    return 0;
+  }
+  if (rest.length)
+    throw new AgentError("usage", commandHelp("backup", prog));
+  const dir = profileDir2(homeOf(deps), name2, false);
+  const lock = await acquireProfile(dir, deps.sleep, signalOf(deps));
+  try {
+    const profile = loadProfile2(dir, name2);
+    const key = loadKey2(dir);
+    if (!key || key.did !== profile.sessionDid)
+      throw new AgentError("bad-profile", "The session key does not match this profile.");
+    const noState = () => new AgentError("no-state", `Profile ${name2} has no rooms on this device yet. Run \`${prog} restore${p}\` to bring back an earlier backup, or join a room first.`);
+    if (profile.enrollmentMode === "invite" && !profileState(dir, vaultFileOf(profile)))
+      throw noState();
+    const place = await backupPlace(dir, name2, profile, key, flags, deps, prog, "backup");
+    if (!profileState(dir, vaultFileOf(profile)))
+      throw noState();
+    if ("awaiting" in place) {
+      emit2(deps, place.awaiting);
+      return 0;
+    }
+    let info;
+    try {
+      info = await backupProfile(place.pb, deps.now());
+    } catch (error) {
+      throw backupFailure(error, prog, name2);
+    }
+    emit2(deps, { backedUp: true, at: info.at, rooms: info.rooms });
+    return 0;
+  } finally {
+    lock.release();
+  }
+}
+async function restoreCmd(name2, flags, deps, prog) {
+  const p = name2 === "default" ? "" : ` --profile ${name2}`;
+  const dir = profileDir2(homeOf(deps), name2, true);
+  const lock = await acquireProfile(dir, deps.sleep, signalOf(deps));
+  try {
+    const key = loadKey2(dir);
+    if (!key) {
+      throw new AgentError("unconnected", `Profile ${name2} has no keys on this device. A backup opens only with the session key of the profile that made it; put that profile's session-key.json in ${dir}, then run \`${prog} restore${p}\`.`);
+    }
+    const profile = loadJson(join7(dir, "profile.json"), "profile");
+    if (profile && profile.sessionDid !== key.did)
+      throw new AgentError("bad-profile", "The session key does not match this profile.");
+    const vaultFile = vaultFileOf(profile);
+    if (existsSync2(join7(dir, vaultFile))) {
+      throw new AgentError("conflict", `Profile ${name2} already holds rooms on this device, so nothing was restored. Run \`${prog} restore --profile <new-profile>\` with this profile's session key to restore beside it.`);
+    }
+    const place = await backupPlace(dir, name2, profile, key, flags, deps, prog, "restore");
+    if ("awaiting" in place) {
+      emit2(deps, place.awaiting);
+      return 0;
+    }
+    let got;
+    try {
+      got = await restoreProfile(place.pb, (file, raw) => restoredFile(file, raw, name2));
+    } catch (error) {
+      throw backupFailure(error, prog, name2);
+    }
+    if (!got) {
+      throw new AgentError("no-backup", `No backup was found for this profile. Run \`${prog} backup${p}\` on the device that holds its rooms, then restore again.`);
+    }
+    emit2(deps, { restored: true, at: got.at, rooms: got.rooms });
+    return 0;
+  } finally {
+    lock.release();
+  }
+}
 var watchHost = {
-  withAgent: (name2, deps, run3, prog) => withAgent(name2, deps, (session) => run3(session), prog),
+  withAgent: (name2, deps, run3, prog) => withAgent(name2, deps, (session) => run3(session), prog, { backupEveryMs: WATCH_BACKUP_MS }),
   waitWithSse: (ms2, signal, deps, targets) => waitWithSse(ms2, signal, deps, targets),
   grantExpiresWithin: (name2, deps) => grantExpiresWithin(name2, deps),
   home: homeOf,
@@ -61158,7 +61859,7 @@ async function runCredential(subArgv, prog, deps) {
   if (action !== "acquire" && action !== "show") {
     throw new AgentError("usage", commandHelp("credential", prog));
   }
-  const profileRoot = join6(homeOf(deps), "profiles", name2);
+  const profileRoot = join7(homeOf(deps), "profiles", name2);
   await cmdCredential(parsed, {
     home: profileRoot,
     now: () => new Date(deps.now()),
@@ -61177,12 +61878,12 @@ async function runCredential(subArgv, prog, deps) {
         let key2 = loadKey2(dir2);
         if (!key2) {
           key2 = newSessionKey();
-          writePrivate(join6(dir2, "session-key.json"), JSON.stringify(key2));
+          writePrivate(join7(dir2, "session-key.json"), JSON.stringify(key2));
         }
         return { v: 1, jwk: key2.jwk, did: key2.did, createdAt: new Date(deps.now()).toISOString() };
       }
       const rawEmail = parsed.get("email")?.trim() || "<addr>";
-      if (!existsSync(profileRoot)) {
+      if (!existsSync2(profileRoot)) {
         throw new CourierError("credential.show.NOT_FOUND", `No valid stored email credential for ${rawEmail}. Run \`${prog} credential acquire --email ${rawEmail}\`.`);
       }
       const dir = profileDir2(homeOf(deps), name2, false);
@@ -61413,6 +62114,11 @@ async function main(argv, options = {}) {
           return 0;
         }, prog);
       }
+      case "backup":
+        return await backupCmd(name2, rest, flags, deps, prog);
+      case "restore":
+        expect(0);
+        return await restoreCmd(name2, flags, deps, prog);
       case "watch":
         return await runWatch(argv.filter((_, i) => i !== argv.indexOf("watch")), deps, prog, watchHost);
       default:
@@ -61523,6 +62229,9 @@ Rooms & invites:
   request [room] --task <id|new> --verb <v> --target <t> --summary "\u2026" --why "\u2026"
                                                    File a private approval request (me/requests/)
   approval <id> --verb <v> --target <t> [--peek]   Verify and consume an owner decision (me/approvals/)
+  backup [--profile <name>]                        Back up this profile's rooms, keys and messages, encrypted, to your space
+  backup status [--profile <name>]                 Show when this profile was last backed up
+  restore [--profile <name>]                       Restore this profile's backup onto this device
 
 Courier setup & threads (legacy helpers):
   ${startUsage}
@@ -61605,7 +62314,9 @@ var MLS_COMMANDS = /* @__PURE__ */ new Set([
   "watch",
   "orders",
   "request",
-  "approval"
+  "approval",
+  "backup",
+  "restore"
 ]);
 async function run2(argv) {
   const args = parseArgs(argv);
@@ -61707,10 +62418,11 @@ var BLOCKING_DONE_STATES = /* @__PURE__ */ new Set([
 init_invites();
 init_contract();
 init_engine();
+init_backup();
 init_transport();
 
 // ../courier/dist/mls/browser-vault.js
-var utf8 = new TextEncoder();
+var utf82 = new TextEncoder();
 
 // ../courier/dist/mls/discovery.js
 init_contract();

@@ -71,6 +71,11 @@ and its members. Keep owner, agent-device, and guest profiles separate (`--profi
 "$TC" courier orders [scope] --json --profile bot
 "$TC" courier request <room> --task <id|new> --verb … --target … --summary "…" --why "…" --profile bot
 "$TC" courier approval <id> --verb … --target … [--peek] --profile bot
+
+# 6. Encrypted backups (any profile)
+"$TC" courier backup --profile bot
+"$TC" courier backup status --profile bot
+"$TC" courier restore --profile bot
 ```
 
 `<room>` is a room id or its name. A new room holds the owner and the owner's
@@ -103,6 +108,21 @@ Guests are let in automatically: an agent in the room admits them, and when no
 agent is in the room the owner's device does it the next time it opens
 (`courier list --profile owner` or `watch --once --profile owner`). Letting the
 same guest in twice has no further effect.
+
+## Backups
+
+Every profile keeps an encrypted backup of its rooms in TinyCloud, sealed with
+a key derived from that profile's own session key, so only that profile can
+open it. Backups happen by themselves after commands that change state, and
+during `watch` and `connect`. `backup` makes one now and prints
+`{"backedUp":true,"at":…,"rooms":N}`; `backup status` shows the last one
+without going online. When a profile folder still has its keys and approval
+but no rooms (a new disk, a profile folder copied without its vault), the next
+command restores the rooms by itself, or run `restore`. A profile that joined
+by invite link needs storage in its own space first: run `backup` once, send
+the `approvalUrl` it prints (`state: "awaiting-grant"`) to your human, then
+run `backup --grant <XXXX-XXXX>` after approval; backups are automatic from
+then on.
 
 ## Connect with a private invitation link
 
