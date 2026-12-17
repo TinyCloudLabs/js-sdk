@@ -2,6 +2,13 @@ import { refuse } from "./errors";
 import type { Json } from "./encoding";
 
 /**
+ * Supported credential holder binding modes.
+ */
+export type ProfileHolder =
+  | { kind: "account-pkh"; chainId: string }
+  | { kind: "key-did" };
+
+/**
  * A profile row is the complete definition of a held profile (spec §3.3). Every profile rule is
  * keyed on the row selected by the credential's signed `profile`, never on the issuer.
  */
@@ -9,7 +16,7 @@ export interface ProfileRow {
   profile: string;
   profileVersion: number;
   vct: string;
-  holder: { kind: "account-pkh"; chainId: string };
+  holder: ProfileHolder;
   bindingDomain: string;
   /** Top-level claim names that may be selectively disclosed; nothing else is disclosable. */
   disclosable: readonly string[];
@@ -31,6 +38,8 @@ export interface ProfileRow {
 
 export const HELD_EMAIL_TTL_SECONDS = 365 * 24 * 60 * 60;
 export const ACCOUNT_BINDING_DOMAIN = "tinycloud.credentials/account-binding/v1";
+export const KEY_BINDING_DOMAIN = "tinycloud.credentials/key-binding/v1";
+export const EMAIL_KEY_HELD_PROFILE = "tinycloud.email-key-held/v1";
 
 const ORG_MEMBERSHIP_BINDING_DOMAIN = "tinycloud.credentials/org-binding/v1";
 const ORG_MEMBERSHIP_TTL_SECONDS = 365 * 24 * 60 * 60;
@@ -54,6 +63,29 @@ function freezeRow(row: ProfileRow): ProfileRow {
   return Object.freeze(row);
 }
 
+function validateEmailDisclosed(claims: Readonly<Record<string, Json>>): void {
+  const { email, emailDomain } = claims;
+  if ((typeof email === "string" && /[^\x00-\x7F]/.test(email)) || (typeof emailDomain === "string" && /[^\x00-\x7F]/.test(emailDomain))) {
+    refuse("bad-disclosure", "email must be ASCII");
+  }
+  if (email !== undefined) {
+    if (typeof email === "string" && (email.indexOf("@") < 1 || email.indexOf("@") === email.length - 1)) {
+      refuse("bad-disclosure", "email needs a non-empty local part and domain");
+    }
+    if (typeof email !== "string" || email !== email.toLowerCase() || email.split("@").length !== 2 || email.length < 3 || email.length > 320 || /[\s\u0000-\u001f]/.test(email)) {
+      refuse("bad-disclosure", "email is not a canonical lowercase address");
+    }
+  }
+  if (emailDomain !== undefined) {
+    if (typeof emailDomain !== "string" || emailDomain === "" || emailDomain !== emailDomain.toLowerCase() || emailDomain.includes("@")) {
+      refuse("bad-disclosure", "emailDomain is not a lowercase domain");
+    }
+  }
+  if (typeof email === "string" && typeof emailDomain === "string" && email.slice(email.lastIndexOf("@") + 1) !== emailDomain) {
+    refuse("bad-disclosure", "emailDomain does not match email");
+  }
+}
+
 export const EMAIL_HELD_ROW: ProfileRow = freezeRow({
   profile: "tinycloud.email-held/v1",
   profileVersion: 1,
@@ -66,28 +98,22 @@ export const EMAIL_HELD_ROW: ProfileRow = freezeRow({
   statusMethods: ["none"],
   // The email row admits only its literal issuer. The org family and every other DID are refused.
   permitsIssuer: (issuerDid) => issuerDid === EMAIL_ISSUER_DID,
-  validateDisclosed(claims) {
-    const { email, emailDomain } = claims;
-    if ((typeof email === "string" && /[^\x00-\x7F]/.test(email)) || (typeof emailDomain === "string" && /[^\x00-\x7F]/.test(emailDomain))) {
-      refuse("bad-disclosure", "email must be ASCII");
-    }
-    if (email !== undefined) {
-      if (typeof email === "string" && (email.indexOf("@") < 1 || email.indexOf("@") === email.length - 1)) {
-        refuse("bad-disclosure", "email needs a non-empty local part and domain");
-      }
-      if (typeof email !== "string" || email !== email.toLowerCase() || email.split("@").length !== 2 || email.length < 3 || email.length > 320 || /[\s\u0000-\u001f]/.test(email)) {
-        refuse("bad-disclosure", "email is not a canonical lowercase address");
-      }
-    }
-    if (emailDomain !== undefined) {
-      if (typeof emailDomain !== "string" || emailDomain === "" || emailDomain !== emailDomain.toLowerCase() || emailDomain.includes("@")) {
-        refuse("bad-disclosure", "emailDomain is not a lowercase domain");
-      }
-    }
-    if (typeof email === "string" && typeof emailDomain === "string" && email.slice(email.lastIndexOf("@") + 1) !== emailDomain) {
-      refuse("bad-disclosure", "emailDomain does not match email");
-    }
-  },
+  validateDisclosed: validateEmailDisclosed,
+});
+
+/** Additive key-bound email credential row (`tinycloud.email-key-held/v1`, RFC 9901 `cnf.jwk` + `kb+jwt`). */
+export const EMAIL_KEY_HELD_ROW: ProfileRow = freezeRow({
+  profile: EMAIL_KEY_HELD_PROFILE,
+  profileVersion: 1,
+  vct: "opencredentials.email/v1",
+  holder: { kind: "key-did" },
+  bindingDomain: KEY_BINDING_DOMAIN,
+  disclosable: ["email", "emailDomain"],
+  optionalSignedClaims: [],
+  maxLifetimeSeconds: HELD_EMAIL_TTL_SECONDS,
+  statusMethods: ["none"],
+  permitsIssuer: (issuerDid) => issuerDid === EMAIL_ISSUER_DID,
+  validateDisclosed: validateEmailDisclosed,
 });
 
 function orgMembershipRow(profile: string, maxLifetimeSeconds: number): ProfileRow {
@@ -121,13 +147,13 @@ export const ORG_MEMBERSHIP_FREE_ROW: ProfileRow = orgMembershipRow("tinycloud.o
 /** Both org rows. Not in `DEFAULT_ROWS`: a caller opts in by passing them as `rows`. */
 export const ORG_MEMBERSHIP_ROWS: readonly ProfileRow[] = Object.freeze([ORG_MEMBERSHIP_ROW, ORG_MEMBERSHIP_FREE_ROW]);
 
-export const DEFAULT_ROWS: readonly ProfileRow[] = Object.freeze([EMAIL_HELD_ROW]);
+export const DEFAULT_ROWS: readonly ProfileRow[] = Object.freeze([EMAIL_HELD_ROW, EMAIL_KEY_HELD_ROW]);
 
 /**
  * Every row this package ships. The issuer set loader applies each shipped row's `permitsIssuer`
  * whatever rows the caller passes, so a caller row cannot relax a shipped profile's issuer rule.
  */
-export const SHIPPED_ROWS: readonly ProfileRow[] = Object.freeze([EMAIL_HELD_ROW, ...ORG_MEMBERSHIP_ROWS]);
+export const SHIPPED_ROWS: readonly ProfileRow[] = Object.freeze([EMAIL_HELD_ROW, EMAIL_KEY_HELD_ROW, ...ORG_MEMBERSHIP_ROWS]);
 
 export function findRow(rows: readonly ProfileRow[], profile: string, profileVersion: number): ProfileRow | undefined {
   return rows.find((row) => row.profile === profile && row.profileVersion === profileVersion);

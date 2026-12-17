@@ -136,6 +136,21 @@
         "default": "./dist/encryption/named-keys.cjs"
       }
     },
+    "./signing": {
+      "types": "./dist/signing/index.d.ts",
+      "import": "./dist/signing/index.js",
+      "require": "./dist/signing/index.cjs"
+    },
+    "./signing/resource": {
+      "import": {
+        "types": "./dist/signing/resource.d.ts",
+        "default": "./dist/signing/resource.js"
+      },
+      "require": {
+        "types": "./dist/signing/resource.d.cts",
+        "default": "./dist/signing/resource.cjs"
+      }
+    },
     "./secrets/totp": {
       "import": {
         "types": "./dist/secrets/totp.d.ts",
@@ -187,6 +202,12 @@
       ],
       "encryption/named-keys": [
         "dist/encryption/named-keys.d.ts"
+      ],
+      "signing": [
+        "dist/signing/index.d.ts"
+      ],
+      "signing/resource": [
+        "dist/signing/resource.d.ts"
       ],
       "secrets/migrate": [
         "dist/secrets/migrate.d.ts"
