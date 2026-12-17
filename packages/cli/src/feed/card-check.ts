@@ -1,4 +1,4 @@
-import { feedCardSchema } from "@tinycloud/sdk-services/feed";
+import { FEED_REPLY_TEXT_MAX, feedCardSchema } from "@tinycloud/sdk-services/feed";
 import type { FeedCard } from "@tinycloud/sdk-services/feed";
 import { ExitCode } from "../config/constants.js";
 import { CLIError } from "../output/errors.js";
@@ -30,7 +30,10 @@ const BRIEF_PAGE_PATH = /^\/(?!\/)[^?#]*\.(md|markdown|html?)(?:[?#].*)?$/i;
 /** Fields the Feed reads from `payload`, which authors often put at the top level by mistake. */
 const PAYLOAD_FIELDS: Record<string, true> = {
   summary: true, agent: true, brief: true, render: true, url: true, deadline: true, expiresAt: true, page: true,
-  image: true, body: true, source: true, report: true, project: true,
+  image: true, body: true, source: true, report: true, project: true, replies: true,
+};
+const REPLY_FIELDS: Record<string, true> = {
+  id: true, text: true, at: true, replyTo: true, revisedCard: true, revision: true,
 };
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -94,6 +97,22 @@ export function checkFeedCard(raw: unknown): FeedCardWarning[] {
 
   if (payload.render !== undefined && !(FEED_RENDERS as readonly unknown[]).includes(payload.render)) {
     warn("payload.render", `payload.render ${show(payload.render)} is not a known render (${FEED_RENDERS.join(", ")}); Home shows it as a post`);
+  } else if (payload.render === "link" && card.kind !== "update") {
+    warn("payload.render", 'payload.render "link" is only for update cards; Home shows it as a post on other kinds');
+  }
+
+  if (payload.url !== undefined) {
+    let httpsOk = false;
+    if (typeof payload.url === "string" && payload.url.trim() !== "") {
+      try {
+        httpsOk = new URL(payload.url).protocol === "https:";
+      } catch {
+        httpsOk = false;
+      }
+    }
+    if (!httpsOk) {
+      warn("payload.url", "payload.url must be an https:// URL; Home will not open any other");
+    }
   }
 
   if (card.kind === "page" || payload.page !== undefined) {
@@ -126,6 +145,47 @@ export function checkFeedCard(raw: unknown): FeedCardWarning[] {
       warn("payload.brief", "this decision has no brief: payload.brief is missing");
     } else if (!brief || !filled(brief.title) || brief.title.length > BRIEF_TITLE_MAX || !(shownMarkdown(brief.markdown) || shownBriefPage(brief.url))) {
       warn("payload.brief", `Home will not show this decision's brief: payload.brief needs a title (at most ${BRIEF_TITLE_MAX} characters) and either markdown (at most ${BRIEF_MARKDOWN_MAX} characters) or a url that is a path on the Feed's own origin ending .md or .html, such as /briefs/x.md`);
+    }
+  }
+
+  if (payload.replies !== undefined) {
+    if (!Array.isArray(payload.replies)) {
+      warn("payload.replies", "Home will ignore replies: payload.replies is not a list");
+    } else {
+      payload.replies.forEach((item, index) => {
+        const entry = record(item);
+        const prefix = `payload.replies[${index}]`;
+        if (!entry) {
+          warn(prefix, `Home will skip ${prefix}: each reply must be an object with text`);
+          return;
+        }
+        for (const key of Object.keys(entry)) {
+          if (!Object.hasOwn(REPLY_FIELDS, key)) {
+            warn(`${prefix}.${key}`, `${prefix}.${key} is ignored by Home (allowed fields: id, text, at, replyTo, revisedCard, revision)`);
+          }
+        }
+        if (typeof entry.text !== "string" || entry.text.trim() === "") {
+          warn(`${prefix}.text`, `Home will skip ${prefix}: text must be a non-empty string`);
+        } else if (entry.text.trim().length > FEED_REPLY_TEXT_MAX) {
+          warn(`${prefix}.text`, `${prefix}.text exceeds ${FEED_REPLY_TEXT_MAX} characters`);
+        }
+        if (entry.at !== undefined && (typeof entry.at !== "string" || !Number.isFinite(Date.parse(entry.at)))) {
+          warn(`${prefix}.at`, `${prefix}.at is not a valid ISO-8601 timestamp`);
+        }
+        if (entry.replyTo !== undefined) {
+          if (typeof entry.replyTo !== "string" || entry.replyTo.trim() === "") {
+            warn(`${prefix}.replyTo`, `${prefix}.replyTo must be a non-empty responseId`);
+          } else if (entry.replyTo.startsWith("me:")) {
+            warn(`${prefix}.replyTo`, `${prefix}.replyTo must be the raw responseId without the 'me:' prefix`);
+          }
+        }
+        if (entry.revisedCard !== undefined && typeof entry.revisedCard !== "boolean") {
+          warn(`${prefix}.revisedCard`, `${prefix}.revisedCard must be a boolean`);
+        }
+        if (entry.revision !== undefined && (typeof entry.revision !== "number" || !Number.isInteger(entry.revision) || entry.revision <= 0)) {
+          warn(`${prefix}.revision`, `${prefix}.revision must be a positive whole number`);
+        }
+      });
     }
   }
 

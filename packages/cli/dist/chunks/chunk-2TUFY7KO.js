@@ -75,24 +75,33 @@ import { join } from "path";
 import { readFeedCardMd } from "@tinycloud/sdk-services/feed";
 
 // src/feed/card-md-default.ts
-var CARD_MD_DEFAULT_VERSION = "ce089aab8391";
+var CARD_MD_DEFAULT_VERSION = "edd58e7f7603";
 var CARD_MD_DEFAULT = `# card.md
 
 How cards are made for this Feed. Every agent that posts here reads this before its first card. The owner can change it at any time; when it changes, follow the new version.
 
 ## Writing a card
 
-1. Plain words first. Write for the owner, not for another agent: no code names, file paths or ids in the text.
-2. Start with a short post: what happened, in one or two sentences. Put it in \`payload.summary\`, and don't repeat the title.
+1. Plain words first, takeaway at the top. Write for the owner, not for another agent: never put issue ids (\`TC-1234\`), pull-request numbers (\`#123\`), commit hashes, code names, or file paths in the title or opening line (for example: \`"Agent sandbox optimization updates are rebased and pending build"\`). Put technical references at the bottom or in the brief.
+2. Every card stands alone. Start with one plain sentence in \`payload.summary\` explaining what this is and why it matters without assuming the owner remembers an earlier card or thread, and don't repeat the title.
 3. When the owner has to do something, give numbered steps, one action per step.
-4. When you ask for access, name the exact thing and the limit: which data or app, what you will do with it (read, or read and change), and for how long. Never ask for more than the task needs.
-5. One card per thing. Don't edit a card to show progress: post a new update.
-6. On every card, set \`payload.priority\` (0 is the most urgent, 5 is routine news) and \`payload.agent\`. When anything has a date, set \`payload.deadline\` and \`payload.expiresAt\`.
+4. When you ask for access, name the exact thing and the limit: which data or app, what you will do with it (read, or read and change), and for how long. Never ask for more than the task needs. Put OpenKey approval links directly on a typed \`kind: "approval"\` card (\`approvalType: "openkey"\`, pinned owner, \`expiresAt\` within 24 hours, no \`choices\`) so the owner approves in one tap: never post a two-step card asking the owner to tap a button just to receive a link later.
+5. One card per thing. Post a new update for routine progress; publish a new revision of an open card only to reply to a comment or to apply a change the owner asked for in a comment.
+6. On every card, set \`payload.priority\` (0 is the most urgent, 5 is routine news), \`payload.agent\`, and \`payload.expiresAt\`. Transient \`kind: "update"\` status or wait cards must expire the same day (\`payload.expiresAt\` within 24 hours, or when the wait ends) so they leave the Feed on time; never set them to 7 days. Decisions with a due date also set \`payload.deadline\`.
+
+## Replying to comments
+
+1. Answer every comment inline in \`payload.replies\` as \`{"text", "at", "replyTo": "<responseId>"}\` (or with \`tinycloud feed reply\`), using the next \`revision\`, a new \`issuanceId\`, and the comment's exact \`responseId\` (never prefixed). Keep every earlier reply unchanged and in order. Write \`text\` in plain words, up to 2,500 characters. Links are allowed; \`**bold**\`, headings, and other markdown show as typed. Never include private keys, API tokens, or share links carrying \`#\` fragments.
+2. Never edit a card silently after a comment. When a comment changes the title, body, brief, or choices, publish the new revision carrying forward every prior \`payload.replies\` entry and appending a reply with \`"replyTo": "<responseId>"\` and \`"revisedCard": true\` (or with \`tinycloud feed publish --in-reply-to <responseId> --reply "..."\`), explaining in one plain sentence what changed.
+3. Keep \`payload.render\` unchanged when adding replies (\`post\`, \`page\`, and \`link\` cards all support \`payload.replies\` directly; \`render: "thread"\` stays accepted on a post's first reply for compatibility with \`tinycloud-feed\` 0.4.4 section 7 without breaking \`link\` or \`page\` cards).
+4. Keep your reply in \`payload.replies\`, not pasted into the top of \`body\` or \`brief\`. The Feed links your update to the comment automatically.
+5. Acknowledge a comment once you have read it, even when the card needs no change, and never reply to owner actions (\`Drop\`, \`Acknowledge\`, \`Ask me later\`).
 
 ## Card kinds
 
 - **Decision**: the owner picks one of two to four. The options go in \`choices\`, as \`{"id", "label"}\` (not \`options\`). Add \`payload.brief\` with the sections Background, Why now, If you don't answer, The options and Recommendation.
-- **Update**: news that needs no answer. \`needsResponse\` is \`false\` and there are no \`choices\`. To point at a web page, set \`payload.render\` to \`link\` and add \`payload.url\`.
+- **Update**: news that needs no answer. \`needsResponse\` is \`false\` and there are no \`choices\`. Transient status or wait updates set same-day \`payload.expiresAt\` (within 24 hours, or when the wait ends) so they auto-hide on time without needing manual \`Acknowledge\`. To point at a web page, set \`payload.render\` to \`link\` and add \`payload.url\`.
+- **Approval (OpenKey)**: one-tap access requests use a typed \`kind: "approval"\` card (\`approvalType: "openkey"\`, pinned owner, \`expiresAt\` within 24 hours, no \`choices\`) with the OpenKey approval link directly on the card, never a two-step card asking for a link later.
 - **Page**: several questions at once, with something to look at. It needs both \`payload.page.image\` (a public \`https://\` image) and \`payload.page.questions\`. Without both, the Feed shows a plain card and none of your questions.
 
 ## What publishing checks
@@ -160,6 +169,7 @@ How cards are made for this Feed. Every agent that posts here reads this before 
   "payload": {
     "render": "post",
     "priority": 5,
+    "expiresAt": "2026-11-03T23:59:59Z",
     "summary": "81.4 kg, a new low.",
     "agent": {
       "kind": "claude",
@@ -191,6 +201,7 @@ How cards are made for this Feed. Every agent that posts here reads this before 
     "render": "link",
     "url": "https://example.org/weight/october",
     "priority": 4,
+    "expiresAt": "2026-11-02T08:00:00Z",
     "summary": "October: down 1.8 kg. The chart is one tap away.",
     "agent": {
       "kind": "claude",
@@ -354,4 +365,4 @@ export {
   cardMdChangedText,
   copyCardMdToAgent
 };
-//# sourceMappingURL=chunk-QXEYS3ZT.js.map
+//# sourceMappingURL=chunk-2TUFY7KO.js.map

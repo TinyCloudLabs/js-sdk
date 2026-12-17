@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { FeedCard, FeedChoiceEdit, FeedHandling, FeedResponsePayload, JSONValue, NewFeedMessage, NewFeedResponse } from "./types";
+import type { FeedCard, FeedCardReply, FeedChoiceEdit, FeedHandling, FeedResponsePayload, JSONValue, NewFeedMessage, NewFeedResponse } from "./types";
 
 function isJSONValue(value: unknown, active = new Set<object>()): value is JSONValue {
   if (value === null || typeof value === "boolean" || typeof value === "string") return true;
@@ -20,6 +20,22 @@ const jsonValueSchema = z.custom<JSONValue>((value) => isJSONValue(value));
 
 export const feedResponsePayloadSchema: z.ZodType<FeedResponsePayload> = z.object({
   type: z.string().min(1), version: z.number().int().positive(), data: jsonValueSchema,
+}).strict();
+
+/** The most characters an agent reply (`payload.replies[].text`) may carry. */
+export const FEED_REPLY_TEXT_MAX = 2500;
+
+const isoTimestampSchema = z.string().refine((value) => Number.isFinite(Date.parse(value)), {
+  message: "must be a valid ISO-8601 timestamp",
+});
+
+export const feedCardReplySchema: z.ZodType<FeedCardReply> = z.object({
+  id: z.string().trim().min(1).max(128).optional(),
+  text: z.string().trim().min(1).max(FEED_REPLY_TEXT_MAX),
+  at: isoTimestampSchema,
+  replyTo: z.string().trim().min(1).optional(),
+  revisedCard: z.boolean().optional(),
+  revision: z.number().int().positive().optional(),
 }).strict();
 
 /** The most characters an edited answer (`text` on an editable choice) may carry. */
@@ -69,6 +85,15 @@ export function feedEditTextLimit(edit: { maxLength?: number }): number {
 
 const feedChoiceSchema = z.object({ id: z.string().min(1), label: z.string(), edit: feedChoiceEditSchema.optional() });
 
+function isHttpsUrl(value: unknown): boolean {
+  if (typeof value !== "string" || !value.trim()) return false;
+  try {
+    return new URL(value).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 const identity = {
   cardId: z.string().min(1), revision: z.number().int().positive(), issuanceId: z.string().min(1),
 };
@@ -76,6 +101,21 @@ export const feedCardSchema: z.ZodType<FeedCard> = z.object({
   ...identity, kind: z.string().min(1), needsResponse: z.boolean(), title: z.string(), body: z.string(),
   choices: z.array(feedChoiceSchema).optional(),
   urgency: z.number().finite(), createdAt: z.string().min(1), payload: z.record(z.unknown()).optional(),
+}).superRefine((card, ctx) => {
+  if (card.payload?.render === "link" && card.kind !== "update") {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["payload", "render"],
+      message: 'payload.render "link" is only allowed when kind is "update"',
+    });
+  }
+  if (card.payload?.url !== undefined && !isHttpsUrl(card.payload.url)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["payload", "url"],
+      message: "payload.url must be an https:// URL when provided",
+    });
+  }
 });
 /**
  * A card as read back from storage. Writes refuse malformed edit settings (storeFeedCard), but a row written by an

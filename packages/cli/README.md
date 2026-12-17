@@ -287,11 +287,36 @@ tinycloud --profile feed-agent feed handling --agent writer --file handling.json
 tinycloud --profile owner feed show card-draft-01 --agent writer
 ```
 
+`feed show` follows Home's rule for reply-only revisions: when the agent publishes a new revision that only appends
+`payload.replies` (with `payload.render` unchanged, or turning a post's first reply into `thread`), it is the same
+request, so the card is reported at its newest revision with the owner's earlier answer, acknowledgement and outcome, and
+`answeredAtRevision` names the revision that was actually answered. Any other change to the card is a new request and
+starts unanswered.
+
 For an explicit outbound note to that agent, save a separate `message.json`:
 
 ```json
 {"responseId":"message-draft-01","cardId":"card-draft-01","revision":1,"issuanceId":"issuance-draft-01","kind":"message","text":"Please explain the draft before I answer.","createdAt":"2026-10-29T00:02:00Z"}
 ```
+
+### Replying to owner comments
+
+When an owner sends a `kind: "message"` comment on a card, answer it inline instead of modifying the card silently:
+
+```bash
+# Reply without changing the card (preserves payload.render, prior payload.replies, and any existing answer; auto-acknowledges)
+tinycloud --profile feed-agent feed reply --agent writer \
+  --card card-draft-01 --to message-draft-01 \
+  --text "The draft is reversible and touches nothing outside your workspace."
+
+# Revise the card in response to a comment (carries forward prior replies, sets revisedCard: true, auto-acknowledges)
+tinycloud --profile feed-agent feed publish --agent writer --file card-r2.json \
+  --in-reply-to message-draft-01 --reply "Added Option C as requested."
+```
+
+Replies are plain text up to 2,500 characters; normal links are allowed, while private keys, API tokens, and Share `#`
+bearer fragments are refused. `feed reply` handles both plain cards (`payload.replies`) and typed sitrep cards
+(`payload.sitrepThread`), and records an idempotent `acknowledged` handling receipt automatically unless `--no-ack` is passed.
 
 ```bash
 tinycloud --profile owner feed message --agent writer --file message.json

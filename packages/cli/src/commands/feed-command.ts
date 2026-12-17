@@ -19,6 +19,8 @@ name exact output, response and response-hook resources. No agent schema or resp
 publish/respond/message/handling read JSON files carrying full card/revision/issuance
 and response IDs. Retain the same response ID when retrying a saved answer or message.
 Messages never answer cards; saving an answer is not acknowledgement or completion.
+Owner comments must be answered inline via \`feed reply\` (or \`feed publish --in-reply-to\`
+when revising the card).
 
 watch requires Bun or Node.js 22.13+ (built-in SQLite). It subscribes to response hooks,
 reconnects on its own, and keeps a durable per-recipient ledger, so a restart delivers only
@@ -87,15 +89,34 @@ row is removed only after the revoke succeeds; the token stays reserved for the 
   agentOptions(feed.command("publish").description("Agent: publish an immutable card issuance"))
     .requiredOption("--file <path>", "Card JSON file")
     .option("--supersedes <cardId>", "After publishing, withdraw this earlier card so a corrected re-post leaves no duplicate")
+    .option("--in-reply-to <responseId>", "Tie this revision (> 1) to an owner comment, preserving prior replies and acknowledging it")
+    .option("--reply <text>", "Inline reply text explaining what changed (requires --in-reply-to)")
+    .option("--reply-file <path>", "UTF-8 file containing the inline reply text (requires --in-reply-to)")
     .addHelpText("after", `
 publish checks the card's outer fields and refuses a card that fails, naming each failing field and why. A card that passes
 is always published; the payload is then checked and anything Home will not draw as intended is reported as a warning on
 stderr and in the JSON "warnings" list: a page without payload.page.image or payload.page.questions (Home shows a plain
 card), a top-level field that was dropped, a payload.priority outside 0-5, an unknown payload.render, a decision with no
-payload.brief. --supersedes <cardId> then withdraws that earlier card (see feed withdraw); it is checked before anything
-is published.
+payload.brief, and any invalid payload.replies entries. --supersedes <cardId> then withdraws that earlier card (see feed withdraw);
+it is checked before anything is published. --in-reply-to <responseId> requires revision > 1 and --reply <text> (or --reply-file,
+or a new payload.replies entry referencing <responseId>); it preserves prior payload.replies, tags revisedCard: true, and
+records an acknowledged handling receipt after publishing.
 `)
     .action(async (options, command) => (await import("./feed.js")).runFeedPublish(options, command));
+
+  agentOptions(feed.command("reply").description("Agent: reply inline to an owner comment without changing the card (or post a typed sitrep thread reply)"))
+    .requiredOption("--card <cardId>", "Full card ID")
+    .requiredOption("--to <responseId>", "Owner comment responseId (raw id, without 'me:')")
+    .option("--text <text>", "Inline reply text (1-2500 characters; links allowed)")
+    .option("--text-file <path>", "UTF-8 file containing the inline reply text")
+    .option("--from <name>", "Display sender override for typed sitrep thread replies")
+    .option("--no-ack", "Skip recording an automatic acknowledged handling receipt")
+    .addHelpText("after", `
+Publishes a reply-only revision on plain cards (preserving payload.render, prior payload.replies, and any existing owner
+answer) or a sitrepThread wrapper card on typed sitrep cards, then records an idempotent acknowledged handling receipt
+unless --no-ack is passed.
+`)
+    .action(async (options, command) => (await import("./feed.js")).runFeedReply(options, command));
 
   agentOptions(feed.command("withdraw").description("Agent: withdraw a published card, so Home moves it out of the live feed and stops asking for an answer"))
     .requiredOption("--card <cardId>", "ID of the card to withdraw")
@@ -127,7 +148,7 @@ corrected one under a new ID, use feed publish --supersedes <cardId>.
   agentOptions(feed.command("list").description("List current card issuances"))
     .action(async (_options, command) => (await import("./feed.js")).runFeedList(command));
 
-  agentOptions(feed.command("show <reference>").description("Read the current answer, acknowledgement and outcome separately; messages are excluded"))
+  agentOptions(feed.command("show <reference>").description("Read the current answer, acknowledgement and outcome separately; messages are excluded. A revision that only added replies keeps the earlier revision's answer (answeredAtRevision says which), as in Home"))
     .action(async (reference: string, _options, command) =>
       (await import("./feed.js")).runFeedShow(reference, command));
 
