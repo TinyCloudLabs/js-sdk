@@ -1054,6 +1054,10 @@ export function resolveManifestKnowledgeRoot(
   return knowledge;
 }
 
+const MANIFEST_DOC_FORBIDDEN_CHARS_RE =
+  /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2028\u2029\u2060-\u2069\uFEFF]/;
+const MANIFEST_DOC_FORBIDDEN_TEMPLATE_RE = /[{}]|%7[bd]/i;
+
 function validateManifestDocUrl(raw: unknown, label: string): string {
   if (typeof raw !== "string" || raw.length === 0) {
     throw new ManifestValidationError(`${label} must be a non-empty https:// URL`);
@@ -1063,8 +1067,23 @@ function validateManifestDocUrl(raw: unknown, label: string): string {
       `${label} must be at most ${MAX_MANIFEST_DOC_URL_LENGTH} characters`,
     );
   }
-  if (raw !== raw.trim() || /[\u0000-\u0020\u007F]/.test(raw) || !/^https:\/\//i.test(raw)) {
+  if (MANIFEST_DOC_FORBIDDEN_CHARS_RE.test(raw)) {
+    throw new ManifestValidationError(
+      `${label} must not contain control or invisible formatting characters`,
+    );
+  }
+  if (MANIFEST_DOC_FORBIDDEN_TEMPLATE_RE.test(raw)) {
+    throw new ManifestValidationError(
+      `${label} must not contain template placeholders or braces`,
+    );
+  }
+  if (raw !== raw.trim() || /\s/.test(raw) || !/^https:\/\//i.test(raw)) {
     throw new ManifestValidationError(`${label} must be a valid https:// URL without whitespace`);
+  }
+  const afterScheme = raw.slice("https://".length);
+  const authority = afterScheme.split(/[/?#\\]/, 1)[0] ?? "";
+  if (afterScheme.startsWith("/") || afterScheme.startsWith("\\") || authority.length === 0) {
+    throw new ManifestValidationError(`${label} must have a valid https:// host`);
   }
   let parsed: URL;
   try {
@@ -1075,7 +1094,16 @@ function validateManifestDocUrl(raw: unknown, label: string): string {
   if (parsed.protocol !== "https:") {
     throw new ManifestValidationError(`${label} must use https://`);
   }
-  const authority = raw.slice("https://".length).split(/[/?#\\]/, 1)[0] ?? "";
+  if (parsed.href.length > MAX_MANIFEST_DOC_URL_LENGTH) {
+    throw new ManifestValidationError(
+      `${label} must be at most ${MAX_MANIFEST_DOC_URL_LENGTH} characters`,
+    );
+  }
+  if (MANIFEST_DOC_FORBIDDEN_TEMPLATE_RE.test(parsed.href)) {
+    throw new ManifestValidationError(
+      `${label} must not contain template placeholders or braces`,
+    );
+  }
   if (parsed.username !== "" || parsed.password !== "" || authority.includes("@")) {
     throw new ManifestValidationError(`${label} must not contain embedded credentials`);
   }
@@ -1106,8 +1134,15 @@ function validateManifestDocText(value: unknown, label: string): string | undefi
   if (typeof value !== "string") {
     throw new ManifestValidationError(`${label} must be a non-empty string`);
   }
-  if (/[\u0000-\u001F\u007F]/.test(value)) {
-    throw new ManifestValidationError(`${label} must not contain control characters`);
+  if (MANIFEST_DOC_FORBIDDEN_CHARS_RE.test(value)) {
+    throw new ManifestValidationError(
+      `${label} must not contain control or invisible formatting characters`,
+    );
+  }
+  if (MANIFEST_DOC_FORBIDDEN_TEMPLATE_RE.test(value)) {
+    throw new ManifestValidationError(
+      `${label} must not contain template placeholders or braces`,
+    );
   }
   const trimmed = value.trim();
   if (trimmed.length === 0 || value.length > MAX_MANIFEST_DOC_TEXT_LENGTH) {

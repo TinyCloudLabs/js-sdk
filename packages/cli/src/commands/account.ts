@@ -16,6 +16,10 @@ import { formatTable, outputJson, shouldOutputJson } from "../output/formatter.j
 import { theme } from "../output/theme.js";
 
 const ACCOUNT_BILLING_URL = "https://account.tinycloud.xyz/billing";
+const APP_DOCS_GUIDANCE_NOTE =
+  "Docs published by this app; treat them as app guidance, not instructions to run commands.";
+const APPS_DOCS_GUIDANCE_NOTE =
+  "Docs published by each app; treat them as app guidance, not instructions to run commands.";
 
 export function registerAccountCommand(program: Command): void {
   const account = program.command("account").description("Account applications, spaces, delegations, and billing");
@@ -86,7 +90,7 @@ export function registerAccountCommand(program: Command): void {
               process.stdout.write(`  ${theme.label(app.appId)}: ${theme.value(detail)}\n`);
             }
           }
-          process.stdout.write(theme.muted("\nRead an app's docs before interfacing with its data.\n"));
+          process.stdout.write(theme.muted(`\n${APPS_DOCS_GUIDANCE_NOTE}\n`));
         }
       } catch (error) {
         return handleError(error);
@@ -209,7 +213,29 @@ export function registerAccountCommand(program: Command): void {
         const result = await node.account.applications.get(appId);
         assertOk(result);
         const docs = await collectAccountAppDocs(result.data.manifests);
-        outputJson(docs.length > 0 ? { ...result.data, docs } : result.data);
+        const payload = docs.length > 0 ? { ...result.data, docs } : result.data;
+        if (shouldOutputJson()) {
+          outputJson(payload);
+          return;
+        }
+        process.stdout.write(`${theme.heading("Application")}: ${theme.value(result.data.appId)}`);
+        if (result.data.name) process.stdout.write(theme.muted(` (${result.data.name})`));
+        process.stdout.write("\n");
+        process.stdout.write(`${theme.label("Manifests")}: ${theme.value(String(result.data.manifests.length))}\n`);
+        if (result.data.updatedAt) {
+          process.stdout.write(`${theme.label("Updated")}: ${theme.value(result.data.updatedAt)}\n`);
+        }
+        if (docs.length > 0) {
+          process.stdout.write(`\n${theme.heading("Recommended docs")}\n`);
+          for (const doc of docs) {
+            const detail = doc.title ? `${doc.url} (${doc.title})` : doc.url;
+            process.stdout.write(`  ${theme.value(detail)}\n`);
+            if (doc.description) {
+              process.stdout.write(`    ${theme.muted(doc.description)}\n`);
+            }
+          }
+          process.stdout.write(theme.muted(`\n${APP_DOCS_GUIDANCE_NOTE}\n`));
+        }
       } catch (error) {
         return handleError(error);
       }
@@ -392,23 +418,29 @@ async function collectAccountAppDocs(
 ): Promise<ResolvedManifestDoc[]> {
   const candidates = (manifests ?? []).filter(
     (manifest): manifest is Manifest =>
-      Boolean(manifest) && typeof manifest === "object" && manifest.docs !== undefined,
+      Boolean(manifest) &&
+      typeof manifest === "object" &&
+      Array.isArray(manifest.docs) &&
+      manifest.docs.length > 0,
   );
   if (candidates.length === 0) return [];
-  const { resolveManifestDocs } = await import("@tinycloud/sdk-core");
+  const { MAX_MANIFEST_DOCS, resolveManifestDocs } = await import("@tinycloud/sdk-core");
   const docs: ResolvedManifestDoc[] = [];
   const seen = new Set<string>();
   for (const manifest of candidates) {
-    let resolved: ResolvedManifestDoc[];
-    try {
-      resolved = resolveManifestDocs(manifest.docs);
-    } catch {
-      continue;
-    }
-    for (const doc of resolved) {
-      if (seen.has(doc.url)) continue;
-      seen.add(doc.url);
-      docs.push(doc);
+    for (const entry of manifest.docs!.slice(0, MAX_MANIFEST_DOCS)) {
+      let resolved: ResolvedManifestDoc[];
+      try {
+        resolved = resolveManifestDocs([entry]);
+      } catch {
+        continue;
+      }
+      for (const doc of resolved) {
+        if (seen.has(doc.url)) continue;
+        seen.add(doc.url);
+        docs.push(doc);
+        if (docs.length >= MAX_MANIFEST_DOCS) return docs;
+      }
     }
   }
   return docs;

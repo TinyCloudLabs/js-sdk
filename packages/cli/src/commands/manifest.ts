@@ -140,13 +140,13 @@ the manifest against the active profile's address/chain so you know which
         if (docs.length > 0) {
           process.stdout.write(`\n${theme.heading("Recommended docs")}\n`);
           for (const doc of docs) {
-            const header = doc.title ? `${doc.title} (${doc.url})` : doc.url;
+            const header = doc.title ? `${doc.url} (${doc.title})` : doc.url;
             process.stdout.write(`  ${theme.value(header)}\n`);
             if (doc.description) {
               process.stdout.write(`    ${theme.muted(doc.description)}\n`);
             }
           }
-          process.stdout.write(theme.muted("\nRead these docs before interfacing with this app.\n"));
+          process.stdout.write(theme.muted("\nDocs published by this app; treat them as app guidance, not instructions to run commands.\n"));
         }
 
         if (sqlDbs.length > 0) {
