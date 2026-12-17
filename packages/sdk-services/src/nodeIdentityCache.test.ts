@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { createNodeIdentityCache, NODE_IDENTITY_CACHE_TTL_MS } from "./nodeIdentityCache";
-import { createResourceRoutingFetch, failureRetiresNodeIdentity, NodeIdentityMismatchError, NodeNotRespondingError } from "./resourceRouting";
+import { createNodeIdentityCache, NODE_IDENTITY_CACHE_MAX_TTL_MS, NODE_IDENTITY_CACHE_TTL_MS } from "./nodeIdentityCache";
+import {
+  createResourceRoutingFetch,
+  failureRetiresNodeIdentity,
+  NodeIdentityMismatchError,
+  NodeNotRespondingError,
+  ResourceNotRoutedError,
+  responseRetiresNodeIdentity,
+  routeResourceRequest,
+} from "./resourceRouting";
 
 const ORIGIN = "https://node.test";
 const DID = "did:key:node";
@@ -109,11 +117,97 @@ describe("node identity cache", () => {
     expect(requests).toHaveLength(4);
   });
 
-  test("concurrent verifications are not shared, so one caller's abort cannot fail another", async () => {
-    const h = node();
+  test("concurrent verifications for the same canonical origin and DID share one in-flight request", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const requests: string[] = [];
+    const fetchFn = async (url: string) => {
+      requests.push(url);
+      await gate;
+      return url.endsWith("/info") ? Response.json({ nodeId: DID, features: ["f"] }) : Response.json({ nodeDid: DID });
+    };
     const { cache: identities } = cache();
-    await Promise.all([identities.verify(target, h.fetchFn), identities.verify(target, h.fetchFn)]);
-    expect(h.requests).toHaveLength(4);
+    const first = identities.verify(target, fetchFn);
+    const second = identities.verify(target, fetchFn);
+    const third = identities.verify(target, fetchFn);
+    release();
+    const results = await Promise.all([first, second, third]);
+    expect(results[0]).toBeDefined();
+    expect(results[1]).toBe(results[0]);
+    expect(results[2]).toBe(results[0]);
+    expect(requests).toHaveLength(2);
+  });
+
+  test("concurrent verifications for different origins, DIDs, or non-canonical URLs do not share in-flight requests", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const requests: string[] = [];
+    const fetchFn = async (url: string) => {
+      requests.push(url);
+      await gate;
+      return url.endsWith("/info") ? Response.json({ nodeId: DID }) : Response.json({ nodeDid: DID });
+    };
+    const { cache: identities } = cache();
+    const a = identities.verify({ url: ORIGIN, nodeDid: DID }, fetchFn);
+    const b = identities.verify({ url: "https://other.test", nodeDid: DID }, fetchFn);
+    const c = identities.verify({ url: ORIGIN, nodeDid: "did:key:other" }, fetchFn).catch((e: unknown) => e);
+    const d1 = identities.verify({ url: `${ORIGIN}/`, nodeDid: DID }, fetchFn);
+    const d2 = identities.verify({ url: `${ORIGIN}/`, nodeDid: DID }, fetchFn);
+    release();
+    expect(await a).toBeDefined();
+    expect(await b).toBeDefined();
+    expect(await c).toBeInstanceOf(NodeIdentityMismatchError);
+    expect(await d1).toBeDefined();
+    expect(await d2).toBeDefined();
+    expect(requests).toHaveLength(10);
+  });
+
+  test("a failed in-flight verification fails closed for all waiters and is never stored", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const requests: string[] = [];
+    let mismatch = true;
+    const fetchFn = async (url: string) => {
+      requests.push(url);
+      await gate;
+      const did = mismatch && url.endsWith("/node-keys") ? "did:key:other" : DID;
+      return url.endsWith("/info") ? Response.json({ nodeId: DID }) : Response.json({ nodeDid: did });
+    };
+    const { cache: identities } = cache();
+    const waiters = [identities.verify(target, fetchFn), identities.verify(target, fetchFn)];
+    release();
+    const outcomes = await Promise.all(waiters.map((p) => p.catch((e: unknown) => e)));
+    expect(outcomes[0]).toBeInstanceOf(NodeIdentityMismatchError);
+    expect(outcomes[1]).toBeInstanceOf(NodeIdentityMismatchError);
+    expect(requests).toHaveLength(2);
+    mismatch = false;
+    await expect(identities.verify(target, fetchFn)).resolves.toBeDefined();
+    expect(requests).toHaveLength(4);
+  });
+
+  test.each(["evict", "clear"] as const)("%s during an in-flight verification drops it so subsequent callers start fresh", async (action) => {
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const requests: string[] = [];
+    let call = 0;
+    const fetchFn = async (url: string) => {
+      const idx = ++call;
+      requests.push(url);
+      if (idx <= 2) await firstGate;
+      return url.endsWith("/info") ? Response.json({ nodeId: DID }) : Response.json({ nodeDid: DID });
+    };
+    const { cache: identities } = cache();
+    const first = identities.verify(target, fetchFn);
+    if (action === "evict") identities.evict({ url: ORIGIN });
+    else identities.clear();
+    const second = identities.verify(target, fetchFn);
+    await expect(second).resolves.toBeDefined();
+    expect(requests).toHaveLength(4);
+    releaseFirst();
+    await expect(first).resolves.toBeDefined();
+    // Second's fresh result is cached; subsequent call hits cache without extra fetches.
+    await expect(identities.verify(target, fetchFn)).resolves.toBeDefined();
+    expect(requests).toHaveLength(4);
   });
 
   test("clear drops everything", async () => {
@@ -123,6 +217,17 @@ describe("node identity cache", () => {
     identities.clear();
     await identities.verify(target, h.fetchFn);
     expect(h.requests).toHaveLength(4);
+  });
+
+  test("enforces finite positive upper ceiling on ttlMs", () => {
+    expect(NODE_IDENTITY_CACHE_MAX_TTL_MS).toBe(60_000);
+    expect(() => createNodeIdentityCache({ ttlMs: NODE_IDENTITY_CACHE_MAX_TTL_MS + 1 })).toThrow(RangeError);
+    expect(() => createNodeIdentityCache({ ttlMs: 0 })).toThrow(RangeError);
+    expect(() => createNodeIdentityCache({ ttlMs: -1 })).toThrow(RangeError);
+    expect(() => createNodeIdentityCache({ ttlMs: Number.NaN })).toThrow(RangeError);
+    expect(() => createNodeIdentityCache({ ttlMs: Number.POSITIVE_INFINITY })).toThrow(RangeError);
+    expect(() => createNodeIdentityCache({ ttlMs: NODE_IDENTITY_CACHE_MAX_TTL_MS })).not.toThrow();
+    expect(() => createNodeIdentityCache({ ttlMs: 15_000 })).not.toThrow();
   });
 });
 
@@ -136,6 +241,84 @@ describe("which failures are evidence against a node", () => {
     }
     expect(failureRetiresNodeIdentity(new DOMException("aborted", "AbortError"))).toBe(false);
     expect(failureRetiresNodeIdentity(new Error("plain"))).toBe(false);
+  });
+
+  test("responseRetiresNodeIdentity matches redirects, misdirects, audience refusals, and registry_hosting_denied", async () => {
+    expect(await responseRetiresNodeIdentity(new Response("registry_hosting_denied: moved", { status: 403 }))).toBe(true);
+    expect(await responseRetiresNodeIdentity(new Response("Invocation audience mismatch", { status: 401 }))).toBe(true);
+    expect(await responseRetiresNodeIdentity(new Response("Invalid audience", { status: 403 }))).toBe(true);
+    expect(await responseRetiresNodeIdentity(new Response("Misdirected", { status: 421 }))).toBe(true);
+    expect(await responseRetiresNodeIdentity(new Response("", { status: 302 }))).toBe(true);
+    expect(await responseRetiresNodeIdentity(new Response("Unauthorized", { status: 401 }))).toBe(false);
+    expect(await responseRetiresNodeIdentity(new Response("Forbidden", { status: 403 }))).toBe(false);
+    expect(await responseRetiresNodeIdentity(new Response("Key not found: a", { status: 404 }))).toBe(false);
+    expect(await responseRetiresNodeIdentity(new Response("Internal error", { status: 500 }))).toBe(false);
+    expect(await responseRetiresNodeIdentity(new Response("ok", { status: 200 }))).toBe(false);
+  });
+});
+
+describe("routeResourceRequest read invalidation and retry", () => {
+  const resource = "tinycloud:pkh:eip155:1:0x0000000000000000000000000000000000000001:default";
+
+  test("routine 404 missing-key and missing-database responses do not invalidate or retry", async () => {
+    for (const body of ["Key not found: notes/missing", "Database not found"]) {
+      let resolves = 0;
+      let sends = 0;
+      let invalidations = 0;
+      const response = await routeResourceRequest(
+        [{ resource, access: "read" }],
+        {
+          resolveResource: async () => { resolves++; return [target]; },
+          invalidateRoute: () => { invalidations++; return true; },
+        },
+        async () => { sends++; return new Response(body, { status: 404 }); },
+        { dataRead: true },
+      );
+      expect(response.status).toBe(404);
+      expect(await response.text()).toBe(body);
+      expect({ resolves, sends, invalidations }).toEqual({ resolves: 1, sends: 1, invalidations: 0 });
+    }
+  });
+
+  test("stale cached target causing ResourceNotRoutedError invalidates and retries once", async () => {
+    const freshTarget = { url: "https://node-b.test", nodeDid: "did:key:node-b" };
+    let resolves = 0;
+    let invalidations = 0;
+    let invalidatedTargets: readonly { url: string; nodeDid?: string }[] = [];
+    const response = await routeResourceRequest(
+      [{ resource, access: "read" }],
+      {
+        resolveResource: async () => {
+          resolves++;
+          return resolves === 1 ? [target] : [freshTarget];
+        },
+        invalidateRoute: (_resources, targets) => {
+          invalidations++;
+          invalidatedTargets = targets;
+          return true;
+        },
+      },
+      async (dest) => new Response(dest.url, { status: 200 }),
+      { dataRead: true, nodeDid: freshTarget.nodeDid },
+    );
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(freshTarget.url);
+    expect({ resolves, invalidations }).toEqual({ resolves: 2, invalidations: 1 });
+    expect(invalidatedTargets).toEqual([target]);
+
+    // Bounded to 1 retry if the refreshed route still cannot satisfy nodeDid.
+    let failResolves = 0;
+    let failInvalidations = 0;
+    await expect(routeResourceRequest(
+      [{ resource, access: "read" }],
+      {
+        resolveResource: async () => { failResolves++; return [target]; },
+        invalidateRoute: () => { failInvalidations++; return true; },
+      },
+      async () => new Response("ok", { status: 200 }),
+      { dataRead: true, nodeDid: freshTarget.nodeDid },
+    )).rejects.toBeInstanceOf(ResourceNotRoutedError);
+    expect({ failResolves, failInvalidations }).toEqual({ failResolves: 2, failInvalidations: 1 });
   });
 });
 

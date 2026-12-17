@@ -629,7 +629,7 @@ export class NodeUserAuthorization implements IUserAuthorization {
   private readonly spaceCreationHandler?: ISpaceCreationHandler;
   private tinycloudHosts?: string[];
   private registryNoEntryHosts: readonly string[];
-  private readonly tinycloudRegistryUrl?: string | null;
+  private tinycloudRegistryUrl?: string | null;
   private readonly tinycloudFallbackHosts?: string[] | null;
   /** The API origin a biometrics grant's `invokeUrl` must be on. */
   readonly biometricsInvokeOrigin: string;
@@ -1388,8 +1388,20 @@ export class NodeUserAuthorization implements IUserAuthorization {
     };
   }
 
+  /** @internal Update the registry URL when the owning client's config changes. */
+  setRegistryUrl(url: string | null | undefined): void {
+    this.tinycloudRegistryUrl = url;
+  }
+
   /** Current registry routing; mutable restored hosts never supply no-entry authority. */
-  async resolveResourceDestinations(resource: string, access: ResourceAccess, noEntryHosts: readonly string[] = this.registryNoEntryHosts, dataRead?: boolean, ignoreProof = false): Promise<ResourceDestination[]> {
+  async resolveResourceDestinations(
+    resource: string,
+    access: ResourceAccess,
+    noEntryHosts: readonly string[] = this.registryNoEntryHosts,
+    dataRead?: boolean,
+    ignoreProof = false,
+    onVerdictCacheHit?: (verdict: RegistryVerdict) => void,
+  ): Promise<ResourceDestination[]> {
     const owner = resource.startsWith("urn:tinycloud:encryption:")
       ? parseNetworkId(resource.split("/")[0]).ownerDid
       : parseSpaceUri(resource)?.owner ?? (() => {
@@ -1407,6 +1419,7 @@ export class NodeUserAuthorization implements IUserAuthorization {
           cacheStore: this.registryCacheStore,
           verdictCache: this.registryVerdictCache,
           dataRead,
+          onVerdictCacheHit,
           onRegistryFallback: this.onRegistryFallback,
           onChainResolver: this.onChainResolver,
         });

@@ -11,6 +11,7 @@ import {
   verifyResourceDestination,
   createNodeIdentityCache,
   failureRetiresNodeIdentity,
+  responseRetiresNodeIdentity,
   NodeNotRespondingError,
   NodeIdentityMismatchError,
   PartialNodeWriteError,
@@ -185,6 +186,7 @@ import {
   pkhDid,
   parseSpaceUri,
   resolveRegistryResource,
+  DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL,
   warnRegistryDefaultNode,
   NodeNotFoundError,
   AccountSetupRequiredError,
@@ -195,6 +197,7 @@ import {
   refreshOwnerRegistry,
   lookupOwnerRegistryVerdict,
   registryOwnerKeyV2,
+  registryOwnerSubjectV1,
   type RegistryCacheStore,
   type RegistryVerdictCache,
   type RegistryFallbackReason,
@@ -1703,6 +1706,9 @@ export class TinyCloudNode {
    * starts and does not establish its session once it has changed.
    */
   private sessionEpoch = 0;
+  private readonly cachedRegisteredTargets = new WeakSet<ResourceDestination>();
+  private lastRegistryUrl?: string | null;
+  private hasRoutedWithVerdictCache = false;
   /**
    * Numbers sign-in and restore attempts. A cancelled attempt cleans up only
    * while it is still the latest, so it never ends a newer session.
@@ -2374,6 +2380,7 @@ export class TinyCloudNode {
     this.sessionKeyJwk = sessionKey.jwk;
 
     this._requestLog = config.requestLog === true ? new RequestLog() : undefined;
+    this.lastRegistryUrl = config.tinycloudRegistryUrl;
     this._serviceGraph = this.createServiceGraphLifetime();
 
     // Initialize capability registry for all users (needed for tracking received delegations)
@@ -2520,10 +2527,18 @@ export class TinyCloudNode {
   }
 
   private throwRegistryRefusal(status: number, text: string): void {
-    if ((status !== 403 && status !== 503) ||
-      (!text.startsWith("registry_unavailable:") && !text.startsWith("registry_hosting_denied:"))) return;
-    const code = status === 503 ? "registry_unavailable" : "node_registry_entry_exists";
-    throw Object.assign(new Error(status === 503 ? "The location registry is unavailable for this resource." : "The registry does not authorize this node for the requested resource."), { code, meta: { status } });
+    if (status === 503 && text.startsWith("registry_unavailable:")) {
+      throw Object.assign(new Error("The location registry is unavailable for this resource."), {
+        code: "registry_unavailable",
+        meta: { status },
+      });
+    }
+    if (status === 403 && text.startsWith("registry_hosting_denied:")) {
+      throw Object.assign(new Error("The registry does not authorize this node for the requested resource."), {
+        code: "node_registry_entry_exists",
+        meta: { status },
+      });
+    }
   }
 
   private createServiceGraphLifetime(session?: ServiceSession): ServiceGraphLifetime {
@@ -2536,6 +2551,41 @@ export class TinyCloudNode {
       this._requestLog,
       nodeIdentities,
     );
+  }
+
+  private syncRegistryUrlChange(): void {
+    if (this.config.tinycloudRegistryUrl === this.lastRegistryUrl) return;
+    this.lastRegistryUrl = this.config.tinycloudRegistryUrl;
+    this.auth?.setRegistryUrl(this.config.tinycloudRegistryUrl);
+    this.registryRefreshOwners.clear();
+    this.config.registryVerdictCache?.clear?.();
+    this.hasRoutedWithVerdictCache = false;
+    this._serviceGraph.nodeIdentities.clear();
+  }
+
+  private registrySubjectForResource(resource: string): string | undefined {
+    const owner = resource.startsWith("urn:tinycloud:encryption:")
+      ? parseNetworkId(resource.split("/")[0]).ownerDid
+      : parseSpaceUri(resource)?.owner ??
+        (() => { const key = /^tinycloud:key:(z[^:]+):[^/]+$/.exec(resource); return key ? `did:key:${key[1]}` : undefined; })();
+    if (!owner) return undefined;
+    return owner.startsWith("did:pkh:") ? registryOwnerSubjectV1(owner.slice(owner.lastIndexOf(":") + 1), this.config.registryChainId) : owner;
+  }
+
+  private invalidateRegistryVerdictForResource(resource: string): void {
+    const cache = this.config.registryVerdictCache;
+    if (!cache || this.config.tinycloudRegistryUrl === null) return;
+    const subject = this.registrySubjectForResource(resource);
+    if (!subject) return;
+    cache.invalidate(this.config.tinycloudRegistryUrl ?? DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL, subject);
+  }
+
+  private invalidateRouteForResources(resources: readonly string[], targets: readonly ResourceDestination[]): boolean {
+    const wasCached = targets.some((target) => this.cachedRegisteredTargets.has(target));
+    if (wasCached || targets.some((target) => target.nodeDid !== undefined)) {
+      for (const resource of resources) this.invalidateRegistryVerdictForResource(resource);
+    }
+    return wasCached;
   }
 
   /** Routes signed /invoke traffic; `grants` are extra sessions whose invocations it may re-bind. */
@@ -2570,6 +2620,7 @@ export class TinyCloudNode {
           nodeIdentities.evict(target);
           this.auth?.evictVerifiedLanShortcut?.(target.url);
         },
+        invalidateRoute: (resources, targets) => this.invalidateRouteForResources(resources, targets),
       },
     );
   }
@@ -2587,12 +2638,17 @@ export class TinyCloudNode {
     // identity check that follows runs against that origin; nothing retries on
     // the other production name.
     // The secrets space is vault data at space level, whatever the caller says.
-    return access === "encryption" || endToEnd || isVaultResourceUri(resource)
-      ? destinations.map((destination) => ({ ...destination, url: endToEndNodeHost(destination.url) }))
-      : destinations;
+    if (!(access === "encryption" || endToEnd || isVaultResourceUri(resource))) return destinations;
+    return destinations.map((destination) => {
+      const mapped = { ...destination, url: endToEndNodeHost(destination.url) };
+      if (this.cachedRegisteredTargets.has(destination)) this.cachedRegisteredTargets.add(mapped);
+      return mapped;
+    });
   }
 
   private async registryDestinations(resource: string, access: ResourceAccess, noEntryHosts?: readonly string[], dataRead?: boolean): Promise<ResourceDestination[]> {
+    this.syncRegistryUrlChange();
+    if (this.config.registryVerdictCache) this.hasRoutedWithVerdictCache = true;
     const owner = resource.startsWith("urn:tinycloud:encryption:")
       ? parseNetworkId(resource.split("/")[0]).ownerDid : parseSpaceUri(resource)?.owner ??
         (() => { const key = /^tinycloud:key:(z[^:]+):[^/]+$/.exec(resource); return key ? `did:key:${key[1]}` : undefined; })();
@@ -2601,19 +2657,30 @@ export class TinyCloudNode {
     // verified wallet owner when the requested resource belongs to someone else.
     const session = this.currentTinyCloudSession();
     if (session) this.refreshRegistryOwner(pkhDid(session.address, session.chainId));
+    let hitCachedRegistered = false;
+    const onVerdictCacheHit = (verdict: { status: string }) => {
+      if (verdict.status === "registered") hitCachedRegistered = true;
+    };
+    const markCached = (destinations: ResourceDestination[]): ResourceDestination[] => {
+      if (hitCachedRegistered) {
+        for (const destination of destinations) this.cachedRegisteredTargets.add(destination);
+      }
+      return destinations;
+    };
     // Auth receives constructor-trusted hosts separately and may accept an
     // explicit code-supplied sign-in override, never a restored host list.
     if (this.auth) {
       try {
-        return await this.auth.resolveResourceDestinations(resource, access, noEntryHosts, dataRead);
+        return markCached(await this.auth.resolveResourceDestinations(resource, access, noEntryHosts, dataRead, false, onVerdictCacheHit));
       } catch (error) {
         // A restored session whose owner has no registry record routes to the default node only once a read confirms it.
         if (!(error instanceof AccountSetupRequiredError) || !(await this.restoreHostedOwnerProof())) throw error;
-        return this.auth.resolveResourceDestinations(resource, access, noEntryHosts, dataRead);
+        hitCachedRegistered = false;
+        return markCached(await this.auth.resolveResourceDestinations(resource, access, noEntryHosts, dataRead, false, onVerdictCacheHit));
       }
     }
     const candidates = noEntryHosts ?? this.trustedNoEntryHosts;
-    const subject = owner.startsWith("did:pkh:") ? pkhDid(owner.slice(owner.lastIndexOf(":") + 1), this.config.registryChainId ?? 1) : owner;
+    const subject = owner.startsWith("did:pkh:") ? registryOwnerSubjectV1(owner.slice(owner.lastIndexOf(":") + 1), this.config.registryChainId) : owner;
     const resolved = await resolveRegistryResource(subject, resource, access, {
       registryUrl: this.config.tinycloudRegistryUrl,
       registryChainId: this.config.registryChainId,
@@ -2621,6 +2688,7 @@ export class TinyCloudNode {
       cacheStore: this.config.registryCacheStore,
       verdictCache: this.config.registryVerdictCache,
       dataRead,
+      onVerdictCacheHit,
       onRegistryFallback: this.config.onRegistryFallback,
       onChainResolver: this.config.onChainResolver,
     });
@@ -2635,7 +2703,7 @@ export class TinyCloudNode {
       return [{ url }];
     }
     const destinations = resolved.hosts.flatMap((host) => host.urls.map((url) => ({ url, nodeDid: host.nodeDid })));
-    return destinations;
+    return markCached(destinations);
   }
   private async resolveNodeDestination(
     resource: string,
@@ -2646,7 +2714,15 @@ export class TinyCloudNode {
     const target = (await this.routingDestinations(resource, access))[0];
     graph.assertActive();
     if (!target) throw new ResourceNotRoutedError(resource);
-    await verifyResourceDestination(target, this.fetchForGraph(graph));
+    try {
+      await graph.nodeIdentities.verify(target, this.fetchForGraph(graph));
+    } catch (error) {
+      if (failureRetiresNodeIdentity(error)) {
+        graph.nodeIdentities.evict(target);
+        this.invalidateRegistryVerdictForResource(resource);
+      }
+      throw error;
+    }
     graph.assertActive();
     return target;
   }
@@ -2655,7 +2731,7 @@ export class TinyCloudNode {
     return async (url, init) => {
       graph.assertActive();
       // node-floor-ok: Node 20.3+; floor raise tracked in TC-4280
-      const signal = init?.signal ? AbortSignal.any([init.signal, graph.signal]) : graph.signal;
+      const signal = init?.signal && graph.signal ? AbortSignal.any([init.signal, graph.signal]) : (init?.signal ?? graph.signal);
       const response = await globalThis.fetch(url, { ...init, signal });
       graph.assertActive();
       this.reportAcceptedInvocation(url, init, response);
@@ -2697,6 +2773,7 @@ export class TinyCloudNode {
   }
 
   private async transportForPlacedShare(graph: ServiceGraphLifetime, share: EncodedShareData): Promise<ResourceTransport> {
+    this.syncRegistryUrlChange();
     if (this.config.tinycloudRegistryUrl === null) throw new Error("Share placement registry lookup is explicitly disabled");
     const parent = { cid: share.delegation.cid, authHeader: share.delegation.authHeader, spaceId: share.spaceId };
     const { verifySharePlacement } = await import("@tinycloud/sdk-core/share-placement");
@@ -2734,6 +2811,7 @@ export class TinyCloudNode {
           graph.assertActive();
           return targets;
         },
+        invalidateRoute: (requestedResources, targets) => this.invalidateRouteForResources(requestedResources, targets),
       }, async (target) => {
         graph.assertActive();
         // An expected DID from routing or from an existing node-bound authority is reusable; one read from the host
@@ -2764,7 +2842,11 @@ export class TinyCloudNode {
               // node-floor-ok: Node 20.3+; floor raise tracked in TC-4280
               const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
               try {
-                return await rawFetch(url, { ...init, signal, redirect: "error" });
+                const fetchResponse = await rawFetch(url, { ...init, signal, redirect: "error" });
+                if ((fetchResponse.status === 403 || fetchResponse.status === 503) && typeof fetchResponse.clone === "function") {
+                  this.throwRegistryRefusal(fetchResponse.status, await fetchResponse.clone().text());
+                }
+                return fetchResponse;
               } catch (error) {
                 if (init?.signal?.aborted || routingFailure(error)) throw error;
                 graph.assertActive();
@@ -2773,6 +2855,7 @@ export class TinyCloudNode {
             },
           });
           graph.assertActive();
+          if (await responseRetiresNodeIdentity(response)) graph.nodeIdentities.evict(destination);
           return response;
         } catch (error) {
           if (failureRetiresNodeIdentity(error)) graph.nodeIdentities.evict(destination);
@@ -3124,6 +3207,7 @@ export class TinyCloudNode {
     registryUrl: string,
     fetchFn: typeof fetch = globalThis.fetch.bind(globalThis),
   ) {
+    this.syncRegistryUrlChange();
     const graph = this._serviceGraph;
     graph.assertActive();
     const session = this.currentTinyCloudSession();
@@ -3152,6 +3236,9 @@ export class TinyCloudNode {
     });
     // Our own registration changed: the next lookup asks the registry.
     this.config.registryVerdictCache?.invalidate(registryUrl, subject);
+    if (this._address) {
+      this.config.registryVerdictCache?.invalidate(registryUrl, registryOwnerSubjectV1(this._address, this.config.registryChainId));
+    }
     graph.assertActive();
     return record;
   }
@@ -3221,9 +3308,10 @@ export class TinyCloudNode {
   }
 
   private refreshRegistryOwner(owner: string): void {
+    this.syncRegistryUrlChange();
     if (this.config.tinycloudRegistryUrl === null) return;
     const subject = owner.startsWith("did:pkh:")
-      ? pkhDid(owner.slice(owner.lastIndexOf(":") + 1), this.config.registryChainId ?? 1)
+      ? registryOwnerSubjectV1(owner.slice(owner.lastIndexOf(":") + 1), this.config.registryChainId)
       : owner;
     const key = registryOwnerKeyV2(subject);
     if (this.registryRefreshOwners.has(key)) return;
@@ -3664,6 +3752,7 @@ export class TinyCloudNode {
   private teardownSession(): void {
     this.sessionEpoch++;
     this.pendingAccountRegistrySync?.controller.abort();
+    const hadSession = this._activeServiceSession !== undefined || this._restoredTcSession !== undefined || this._address !== undefined;
     const oldGraph = this._serviceGraph;
     const oldCore = this.tc;
     const oldAuth = this.auth;
@@ -3675,6 +3764,10 @@ export class TinyCloudNode {
     this._restoredTcSession = undefined;
     this._activeServiceSession = undefined;
     oldGraph.retire();
+    if (hadSession || this.hasRoutedWithVerdictCache) {
+      this.config.registryVerdictCache?.clear?.();
+      this.hasRoutedWithVerdictCache = false;
+    }
     oldCore?.retireServices();
     this.config.host = this.explicitHost ?? DEFAULT_HOST;
     this._chainId = 1;
@@ -3792,6 +3885,7 @@ export class TinyCloudNode {
     if (!this.signer || !this.tc || !this.auth) {
       throw new Error("Cannot prepare OpenKey sign-in in session-only mode. Provide a signer in config.");
     }
+    this.syncRegistryUrlChange();
     await this.signOutInFlight;
     await this.accountRegistryTail;
     await this.wasmBindings.ensureInitialized?.();
@@ -3832,6 +3926,7 @@ export class TinyCloudNode {
   }
 
   private async signInWith(performSignIn: () => Promise<SignInResult | void>, identity?: PreparedOpenKeyAuthorization["identity"]): Promise<SignInResult | void> {
+    this.syncRegistryUrlChange();
     // Refuse a caveated manifest before any signer, registry or host call.
     refuseCaveated(this.auth?.manifestsForCaveatRefusal);
     // Read synchronously: a sign-out called after this sign-in started wins,
@@ -3958,6 +4053,8 @@ export class TinyCloudNode {
     const oldGraph = this._serviceGraph;
     this._serviceGraph = this.createServiceGraphLifetime();
     oldGraph.retire();
+    this.config.registryVerdictCache?.clear?.();
+    this.hasRoutedWithVerdictCache = false;
     this.tc.retireServices();
 
     // NodeUserAuthorization renames the constructor's "default" key when it
@@ -5597,6 +5694,7 @@ export class TinyCloudNode {
     sessionData: Parameters<TinyCloudNode["restoreSession"]>[0],
     renewalRestore?: { allowExpired: true; effectiveExpiry?: Date },
   ): Promise<void> {
+    this.syncRegistryUrlChange();
     // Read synchronously: a sign-out called after this restore started wins,
     // while a sign-out already in progress finishes before it starts.
     const epoch = this.sessionEpoch;
@@ -5860,6 +5958,7 @@ export class TinyCloudNode {
     }
 
     // Every operation below is a non-throwing pointer/value swap.
+    const hadSession = this._activeServiceSession !== undefined || this._restoredTcSession !== undefined || this._address !== undefined;
     const oldGraph = this._serviceGraph;
     const oldCore = this.tc;
     this.sessionManager = stagedManager;
@@ -5919,6 +6018,10 @@ export class TinyCloudNode {
     this.replicaSessionStamp = restoredReplicaStamp;
     const retiredReplica = this.quiesceReplicaRuntime();
     oldGraph.retire();
+    if (hadSession || this.hasRoutedWithVerdictCache) {
+      this.config.registryVerdictCache?.clear?.();
+      this.hasRoutedWithVerdictCache = false;
+    }
     (oldCore as { retireServices?: () => void } | null)?.retireServices?.();
     if (replicationScopeError) {
       stagedGraph.serviceContext.emit("replication.state", {
@@ -6606,6 +6709,11 @@ export class TinyCloudNode {
 
     // Update config with prefix
     this.config.prefix = prefix;
+    this.lastRegistryUrl = this.config.tinycloudRegistryUrl;
+    this.registryRefreshOwners.clear();
+    this.config.registryVerdictCache?.clear?.();
+    this.hasRoutedWithVerdictCache = false;
+    this._serviceGraph.nodeIdentities.clear();
   }
 
   /**
@@ -6677,6 +6785,11 @@ export class TinyCloudNode {
       retryPolicy: this.config.retryPolicy,
     });
     this.config.prefix = prefix;
+    this.lastRegistryUrl = this.config.tinycloudRegistryUrl;
+    this.registryRefreshOwners.clear();
+    this.config.registryVerdictCache?.clear?.();
+    this.hasRoutedWithVerdictCache = false;
+    this._serviceGraph.nodeIdentities.clear();
   }
 
   /**
@@ -6969,10 +7082,25 @@ export class TinyCloudNode {
     };
   }
 
-  private async encryptionDestination(networkId: string): Promise<ResourceDestination & { nodeDid: string }> {
+  private async encryptionDestination(
+    networkId: string,
+    graph: ServiceGraphLifetime = this._serviceGraph,
+  ): Promise<ResourceDestination & { nodeDid: string }> {
+    graph.assertActive();
     const destination = (await this.routingDestinations(networkId, "encryption"))[0];
+    graph.assertActive();
     if (!destination) throw new Error("No encryption destination is registered");
-    await verifyResourceDestination(destination, globalThis.fetch.bind(globalThis));
+    const nodeIdentities = graph.nodeIdentities ?? this._serviceGraph.nodeIdentities;
+    try {
+      await nodeIdentities.verify(destination, this.fetchForGraph(graph));
+    } catch (error) {
+      if (failureRetiresNodeIdentity(error)) {
+        nodeIdentities.evict(destination);
+        this.invalidateRegistryVerdictForResource(networkId);
+      }
+      throw error;
+    }
+    graph.assertActive();
     return { ...destination, nodeDid: destination.nodeDid ?? await this.fetchNodeId(destination.url) };
   }
 
@@ -7028,7 +7156,7 @@ export class TinyCloudNode {
     const transport: DecryptTransport = {
       postDecrypt: async ({ targetNode, networkId, authorization, canonicalBody, signal }) => {
         graph.assertActive();
-        const destination = await this.encryptionDestination(networkId);
+        const destination = await this.encryptionDestination(networkId, graph);
         if (destination.nodeDid !== targetNode) throw new NodeIdentityMismatchError(destination.url, destination.nodeDid, targetNode);
         const response = await graph.fetch(
           `${destination.url}/encryption/networks/${encodeURIComponent(networkId)}/decrypt`,
@@ -7073,7 +7201,7 @@ export class TinyCloudNode {
       keyWrapV2: this.config.keyWrapV2 ?? false,
       requireKeyWrapV2: this.config.requireKeyWrapV2 ?? false,
       encryptDescriptorCacheTtlMs: this.config.encryptDescriptorCacheTtlMs,
-      resolveTargetNode: async (networkId) => (await this.encryptionDestination(networkId)).nodeDid,
+      resolveTargetNode: async (networkId) => (await this.encryptionDestination(networkId, graph)).nodeDid,
       crypto,
       signer: {
         signDecryptInvocation: async (
@@ -7101,7 +7229,7 @@ export class TinyCloudNode {
       node: {
         fetchByNetworkId: async (networkId) => {
           graph.assertActive();
-          const destination = await this.encryptionDestination(networkId);
+          const destination = await this.encryptionDestination(networkId, graph);
           const descriptor = await this.fetchEncryptionNetworkAt(destination.url, networkId, graph.fetch, graph.signal);
           graph.assertActive();
           return descriptor;
@@ -7116,7 +7244,7 @@ export class TinyCloudNode {
           // session-only restore has no auth object, so ask the router.
           const routed = await this.routingDestinations(networkId, "encryption");
           if (this.auth?.registryRecordPresent || routed.some(({ nodeDid }) => nodeDid !== undefined)) return null;
-          const destination = await this.encryptionDestination(networkId);
+          const destination = await this.encryptionDestination(networkId, graph);
           if (!address || !didPrincipalMatches(principal, did)) {
             return null;
           }
@@ -7989,7 +8117,7 @@ export class TinyCloudNode {
     const session = this.requireEncryptionSession();
     const ownerDid = this.did;
     const networkId = this.getDefaultEncryptionNetworkId(name);
-    const destination = await this.encryptionDestination(networkId);
+    const destination = await this.encryptionDestination(networkId, graph);
     graph.assertActive();
     const targetNode = destination.nodeDid;
     const body = {

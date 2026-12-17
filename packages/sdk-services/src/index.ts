@@ -154,8 +154,9 @@ export {
   PartialNodeWriteError,
   routingFailure,
   failureRetiresNodeIdentity,
+  responseRetiresNodeIdentity,
 } from "./resourceRouting";
-export { createNodeIdentityCache, NODE_IDENTITY_CACHE_TTL_MS } from "./nodeIdentityCache";
+export { createNodeIdentityCache, NODE_IDENTITY_CACHE_MAX_TTL_MS, NODE_IDENTITY_CACHE_TTL_MS } from "./nodeIdentityCache";
 export type { NodeIdentityCache } from "./nodeIdentityCache";
 export type { ResourceAccess, ResourceDestination, ResourceNodeInfo, ResourceRoutingConfig, ResourceTransport, ResourceTransportTarget, ResourceTransportOptions } from "./resourceRouting";
 

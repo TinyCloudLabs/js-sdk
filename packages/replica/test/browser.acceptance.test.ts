@@ -20,6 +20,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { TinyCloudNode, ownerFullAccess } from "@tinycloud/node-sdk";
 import { bootstrapSteps, signLocationRecordV2, verifyLocationRecordV2, type LocationRecordV2Payload } from "@tinycloud/sdk-core";
+import { REGISTRY_VERDICT_READ_REGISTERED_TTL_MS } from "@tinycloud/sdk-core/registry-verdict-cache";
 import { privateKeyToAccount } from "viem/accounts";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -967,6 +968,7 @@ describe.skipIf(NODE_BIN === undefined)("TC-858 browser replication acceptance (
         };
       }, cacheOrigin);
       const page = await context.newPage();
+      await context.clock.install();
       await page.goto(cacheOrigin);
       await page.waitForFunction(() => window.__tcw !== undefined);
       expect(await page.evaluate(() => navigator.serviceWorker.controller === null)).toBe(true);
@@ -982,13 +984,15 @@ describe.skipIf(NODE_BIN === undefined)("TC-858 browser replication acceptance (
       await page.evaluate(() => window.__tcw.signIn());
       expect(await page.evaluate(() => window.__tcw.kvGet("notes/a"))).toEqual({ status: "present", value: "alpha note" });
       expect(dataRpcCalls).toBeGreaterThan(0);
-      // Finish initial sign-in work before changing authority. No wait follows removal.
+      // Finish initial sign-in work before changing authority.
       await page.waitForLoadState("networkidle");
       const requestsBeforeRemoval = registryRequests;
       current = removed;
       const cachedSequence = await page.evaluate(async (url) => (await (await fetch(url)).json()).record.sequence, locationUrl);
       expect(cachedSequence).toBe(0);
       expect(registryRequests).toBe(requestsBeforeRemoval);
+      // Advance past the read-verdict window so the next read asks the registry. test-ruling: TC-4747
+      await page.clock.fastForward(REGISTRY_VERDICT_READ_REGISTERED_TTL_MS + 1_000);
       const dataRpcBeforeSecondRead = dataRpcCalls;
       const second = await page.evaluate(() => window.__tcw.kvGet("notes/a"));
       console.info("TC-2481 HTTP-cache routing receipt", JSON.stringify({

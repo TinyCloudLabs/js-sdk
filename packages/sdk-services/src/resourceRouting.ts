@@ -15,6 +15,11 @@ export interface ResourceRoutingConfig {
    * verification cache must drop it so the next use verifies again. Never called for caller cancellation.
    */
   retireDestination?(target: ResourceDestination): void;
+  /**
+   * Drop cached routing decisions for `resources` after a routed read failure.
+   * Returns `true` when a cached route was dropped and one fresh retry should run.
+   */
+  invalidateRoute?(resources: readonly string[], targets: readonly ResourceDestination[]): boolean;
 }
 
 /** An identity-checked destination bound to one live resource-routing decision. */
@@ -145,6 +150,51 @@ export function failureRetiresNodeIdentity(error: unknown): boolean {
   return code === "NODE_NOT_RESPONDING" || code === "NODE_IDENTITY_MISMATCH" || code === "node_registry_entry_exists";
 }
 
+/**
+ * Whether an HTTP response from a routed node indicates a redirect/misdirect,
+ * audience refusal, or registry hosting denial that should evict the cached
+ * node identity for that origin.
+ */
+export async function responseRetiresNodeIdentity(response: FetchResponse): Promise<boolean> {
+  if (response.ok) return false;
+  if (response.status === 421 || (response.status >= 300 && response.status < 400)) return true;
+  if ((response.status === 401 || response.status === 403) && typeof response.clone === "function") {
+    try {
+      const text = await response.clone().text();
+      return /audience/i.test(text) || (response.status === 403 && text.startsWith("registry_hosting_denied:"));
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+async function isStaleRouteReadResponse(response: FetchResponse): Promise<boolean> {
+  if (response.ok) return false;
+  if (
+    response.status === 401 ||
+    response.status === 403 ||
+    response.status === 421 ||
+    (response.status >= 300 && response.status < 400)
+  ) {
+    return true;
+  }
+  if (typeof response.clone === "function") {
+    try {
+      return /not hosted|space not found|audience/i.test(await response.clone().text());
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function isStaleRouteReadError(error: unknown): boolean {
+  const code = routingFailure(error)?.code;
+  return code === "NODE_IDENTITY_MISMATCH" || code === "NODE_NOT_RESPONDING" ||
+    code === "node_registry_entry_exists" || code === "RESOURCE_NOT_ROUTED";
+}
+
 function authorizationOf(headers: ServiceHeaders | undefined): string | undefined {
   if (headers === undefined) return undefined;
   return (Array.isArray(headers) ? headers : Object.entries(headers)).find(([name]) => name.toLowerCase() === "authorization")?.[1];
@@ -257,46 +307,82 @@ function invocationResources(authorization: string): { resources: Array<{ resour
 /** Share target selection and read/write outcomes with resource-specific adapters. */
 export async function routeResourceRequest(
   resources: readonly { resource: string; access: ResourceAccess }[],
-  routing: Pick<ResourceRoutingConfig, "resolveResource">,
+  routing: Pick<ResourceRoutingConfig, "resolveResource" | "invalidateRoute">,
   send: (target: ResourceDestination) => Promise<FetchResponse>,
   options?: ResourceTransportOptions,
 ): Promise<FetchResponse> {
   if (resources.length === 0) throw new ResourceNotRoutedError("empty request");
-  const routes = await Promise.all(resources.map(({ resource, access }) => routing.resolveResource(resource, access, options?.dataRead, options?.endToEnd)));
-  if (routes.some((route) => route.length === 0)) throw new ResourceNotRoutedError(resources[routes.findIndex((route) => route.length === 0)].resource);
   const write = options?.independentResources === true || resources.some(({ access }) => access === "write" || access === "host");
-  let targets: readonly ResourceDestination[];
-  if (options?.independentResources) {
-    targets = routes.flat();
-    const identities = new Map<string, string | undefined>();
-    for (const target of targets) {
-      if (identities.has(target.url) && identities.get(target.url) !== target.nodeDid) throw new ResourceNotRoutedError(target.url);
-      identities.set(target.url, target.nodeDid);
-    }
-  } else {
-    targets = routes[0].filter((target) => routes.every((route) => route.some((other) => other.url === target.url && other.nodeDid === target.nodeDid)));
-    // A single atomic operation cannot be split across different destination sets.
-    if (targets.length === 0 || (write && routes.some((route) => route.length !== targets.length))) throw new ResourceNotRoutedError(resources.map(({ resource }) => resource).join(", "));
-  }
-  targets = targets.filter((target, index) => targets.findIndex((other) => other.url === target.url) === index);
-  if (options?.nodeDid) targets = targets.filter((target) => target.nodeDid === options.nodeDid || target.nodeDid === undefined);
-  if (targets.length === 0 || (options?.nodeLocal && targets.length !== 1)) throw new ResourceNotRoutedError(resources.map(({ resource }) => resource).join(", "));
-  if (!write) {
-    let response: FetchResponse | undefined;
-    let failure: unknown;
-    for (const target of targets) {
-      try {
-        response = await send(target);
-        if (response.ok || response.status !== 404) return response;
-      } catch (error) {
-        if (!(error instanceof NodeNotRespondingError)) throw error;
-        failure = error;
+  let resolvedDestinations: ResourceDestination[] = [];
+  const resolveTargets = async (): Promise<readonly ResourceDestination[]> => {
+    resolvedDestinations = [];
+    const routes = await Promise.all(resources.map(({ resource, access }) => routing.resolveResource(resource, access, options?.dataRead, options?.endToEnd)));
+    resolvedDestinations = routes.flat();
+    if (routes.some((route) => route.length === 0)) throw new ResourceNotRoutedError(resources[routes.findIndex((route) => route.length === 0)].resource);
+    let targets: readonly ResourceDestination[];
+    if (options?.independentResources) {
+      targets = routes.flat();
+      const identities = new Map<string, string | undefined>();
+      for (const target of targets) {
+        if (identities.has(target.url) && identities.get(target.url) !== target.nodeDid) throw new ResourceNotRoutedError(target.url);
+        identities.set(target.url, target.nodeDid);
       }
+    } else {
+      targets = routes[0].filter((target) => routes.every((route) => route.some((other) => other.url === target.url && other.nodeDid === target.nodeDid)));
+      // A single atomic operation cannot be split across different destination sets.
+      if (targets.length === 0 || (write && routes.some((route) => route.length !== targets.length))) throw new ResourceNotRoutedError(resources.map(({ resource }) => resource).join(", "));
     }
-    if (failure) throw new NodeNotRespondingError(targets.map(({ url }) => url), failure);
-    if (response) return response;
-    throw new NodeNotRespondingError(targets.map(({ url }) => url), failure);
+    targets = targets.filter((target, index) => targets.findIndex((other) => other.url === target.url) === index);
+    if (options?.nodeDid) targets = targets.filter((target) => target.nodeDid === options.nodeDid || target.nodeDid === undefined);
+    if (targets.length === 0 || (options?.nodeLocal && targets.length !== 1)) throw new ResourceNotRoutedError(resources.map(({ resource }) => resource).join(", "));
+    return targets;
+  };
+  if (!write) {
+    const resourceNames = resources.map(({ resource }) => resource);
+    for (let attempt = 0; ; attempt++) {
+      let targets: readonly ResourceDestination[];
+      try {
+        targets = await resolveTargets();
+      } catch (error) {
+        if (attempt === 0 && error instanceof ResourceNotRoutedError && routing.invalidateRoute) {
+          const dropped = routing.invalidateRoute(resourceNames, resolvedDestinations);
+          if (dropped) continue;
+        }
+        throw error;
+      }
+      let response: FetchResponse | undefined;
+      let failure: unknown;
+      let terminalError: unknown;
+      for (const target of targets) {
+        try {
+          response = await send(target);
+          if (response.ok) return response;
+          if (response.status !== 404) {
+            failure = undefined;
+            break;
+          }
+        } catch (error) {
+          if (!(error instanceof NodeNotRespondingError)) {
+            terminalError = error;
+            break;
+          }
+          failure = error;
+        }
+      }
+      const failedError = terminalError ?? failure;
+      const retryableError = failedError !== undefined && isStaleRouteReadError(failedError);
+      const failedResponse = failedError === undefined && response !== undefined && await isStaleRouteReadResponse(response);
+      if ((failedResponse || retryableError) && routing.invalidateRoute) {
+        const dropped = routing.invalidateRoute(resourceNames, targets);
+        if (attempt === 0 && dropped) continue;
+      }
+      if (terminalError !== undefined) throw terminalError;
+      if (failure !== undefined) throw new NodeNotRespondingError(targets.map(({ url }) => url), failure);
+      if (response !== undefined) return response;
+      throw new NodeNotRespondingError(targets.map(({ url }) => url), failure);
+    }
   }
+  const targets = await resolveTargets();
   const succeeded: string[] = [];
   const failed: Array<{ url: string; status?: number; cause?: unknown }> = [];
   let response: FetchResponse | undefined;
@@ -367,6 +453,7 @@ export function createResourceRoutingFetch(fetchFn: FetchFunction, routing: Reso
           const response = await fetchFn(`${target.url}${parsed.pathname}${parsed.search}`, { ...requestInit, headers, signal, redirect: "error" });
           const refusal = classifyInvocationRefusal(response.status, signed);
           if (refusal !== undefined) refusedInvocations.set(response, refusal);
+          if (!init?.signal?.aborted && await responseRetiresNodeIdentity(response)) routing.retireDestination?.(target);
           return response;
         } catch (error) {
           if (headerController?.signal.aborted) throw headerController.signal.reason;

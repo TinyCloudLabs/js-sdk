@@ -17,6 +17,7 @@ import {
 } from "./registry-policy";
 import {
   REGISTRY_VERDICT_CACHE_MAX_ENTRIES,
+  REGISTRY_VERDICT_READ_REGISTERED_TTL_MS,
   REGISTRY_VERDICT_REGISTERED_TTL_MS,
   REGISTRY_VERDICT_UNREGISTERED_TTL_MS,
   createRegistryVerdictCache,
@@ -570,5 +571,150 @@ describe("registry verdict cache bounds and keys (TC-2970 review F2-F4)", () => 
     await verdictCache.get({ registryUrl: "registry-a", subject: "|did:key:z1" }, async () => { lookups++; return unregistered("|did:key:z1"); });
     await verdictCache.get({ registryUrl: "registry-a|", subject: "did:key:z1" }, async () => { lookups++; return unregistered("did:key:z1"); });
     expect(lookups).toBe(2);
+  });
+});
+
+describe("reads mode registered verdict cache (TC-4747)", () => {
+  it("caches registered verdicts for dataRead lookups for 30 s, non-sliding, on a monotonic clock", async () => {
+    expect(REGISTRY_VERDICT_READ_REGISTERED_TTL_MS).toBe(30_000);
+    const body = await recordBody();
+    const r = registry(() => new Response(body));
+    const time = clock();
+    const verdictCache = createRegistryVerdictCache({ now: time.now, mode: "reads" });
+    const stores = clientStores();
+    const read = () => resolveRegistryResource(SUBJECT, SPACE, "read", {
+      registryUrl: REGISTRY, fetch: r.fetch, verdictCache, dataRead: true, ...stores,
+    });
+    expect((await read()).hosts[0]?.nodeDid).toBe(NODE_DID);
+    expect(r.requests).toHaveLength(1);
+    // Repeated hits inside 30 s do not extend the expiry (non-sliding).
+    time.advance(15_000);
+    expect((await read()).hosts[0]?.nodeDid).toBe(NODE_DID);
+    time.advance(14_999);
+    expect((await read()).hosts[0]?.nodeDid).toBe(NODE_DID);
+    expect(r.requests).toHaveLength(1);
+    time.advance(1);
+    expect((await read()).hosts[0]?.nodeDid).toBe(NODE_DID);
+    expect(r.requests).toHaveLength(2);
+  });
+
+  it("enforces the 60 s hard ceiling on registeredTtlMs and rejects it in absent-reads mode", () => {
+    expect(() => createRegistryVerdictCache({ mode: "reads", registeredTtlMs: 60_001 })).toThrow(RangeError);
+    expect(() => createRegistryVerdictCache({ mode: "reads", registeredTtlMs: 0 })).toThrow(RangeError);
+    expect(() => createRegistryVerdictCache({ mode: "reads", registeredTtlMs: -1 })).toThrow(RangeError);
+    expect(() => createRegistryVerdictCache({ mode: "reads", registeredTtlMs: Number.NaN })).toThrow(RangeError);
+    expect(() => createRegistryVerdictCache({ mode: "reads", registeredTtlMs: Number.POSITIVE_INFINITY })).toThrow(RangeError);
+    expect(() => createRegistryVerdictCache({ mode: "absent-reads", registeredTtlMs: 30_000 })).toThrow(RangeError);
+    expect(() => createRegistryVerdictCache({ mode: "reads", registeredTtlMs: REGISTRY_VERDICT_REGISTERED_TTL_MS })).not.toThrow();
+    expect(() => createRegistryVerdictCache({ mode: "reads", registeredTtlMs: 15_000 })).not.toThrow();
+  });
+
+  it("never serves a kept registered verdict to write, host, encryption, or unmarked lookups and drops the entry", async () => {
+    const first = await recordBody([SPACE], 1);
+    const second = await recordBody([SPACE], 2);
+    const r = registry(() => new Response(first));
+    const time = clock();
+    const verdictCache = createRegistryVerdictCache({ now: time.now, mode: "reads" });
+    const stores = clientStores();
+    const base = { registryUrl: REGISTRY, fetch: r.fetch, verdictCache, ...stores };
+
+    for (const kind of ["write", "host", "encryption", "unmarked-read"] as const) {
+      verdictCache.clear();
+      r.set(() => new Response(first));
+      const freshStores = clientStores();
+      const opts = { ...base, ...freshStores };
+      // Seed cache via signed dataRead.
+      expect((await resolveRegistryResource(SUBJECT, SPACE, "read", { ...opts, dataRead: true })).verdict).toMatchObject({ status: "registered", sequence: 1 });
+      const seededCount = r.requests.length;
+
+      // Update registry to sequence 2.
+      r.set(() => new Response(second));
+      const res = kind === "encryption"
+        ? await resolveRegistryResource(SUBJECT, `urn:tinycloud:encryption:${SUBJECT}:default`, "encryption", { ...opts, dataRead: true })
+        : kind === "unmarked-read"
+          ? await resolveRegistryResource(SUBJECT, SPACE, "read", opts)
+          : await resolveRegistryResource(SUBJECT, SPACE, kind, { ...opts, dataRead: true });
+      expect(res.verdict).toMatchObject({ status: "registered", sequence: 2 });
+      expect(r.requests.length).toBe(seededCount + 1);
+
+      // The non-dataRead lookup dropped the cached entry without retaining a new one, so the next dataRead refreshes too.
+      const afterRead = await resolveRegistryResource(SUBJECT, SPACE, "read", { ...opts, dataRead: true });
+      expect(afterRead.verdict).toMatchObject({ status: "registered", sequence: 2 });
+      expect(r.requests.length).toBe(seededCount + 2);
+    }
+  });
+
+  it("refuses a kept registered verdict when the reader's sequence differs", async () => {
+    const first = await recordBody([SPACE], 1);
+    const second = await recordBody([SPACE], 2);
+    const r = registry(() => new Response(second));
+    const time = clock();
+    const verdictCache = createRegistryVerdictCache({ now: time.now, mode: "reads" });
+    const A = clientStores();
+    const B = clientStores();
+    // B records sequence 2.
+    await resolveRegistryResource(SUBJECT, SPACE, "read", { registryUrl: REGISTRY, fetch: r.fetch, verdictCache, dataRead: true, ...B });
+    time.advance(REGISTRY_VERDICT_READ_REGISTERED_TTL_MS);
+    // Registry rolls back to sequence 1; A caches sequence 1.
+    r.set(() => new Response(first));
+    expect((await resolveRegistryResource(SUBJECT, SPACE, "read", { registryUrl: REGISTRY, fetch: r.fetch, verdictCache, dataRead: true, ...A })).verdict)
+      .toMatchObject({ status: "registered", sequence: 1 });
+    // B refuses A's cached sequence 1 via usableFor and runs its own lookup (rollback -> unavailable).
+    await expect(resolveRegistryResource(SUBJECT, SPACE, "read", { registryUrl: REGISTRY, fetch: r.fetch, verdictCache, dataRead: true, ...B }))
+      .rejects.toMatchObject({ code: "registry_unavailable" });
+  });
+
+  it("coalesced waiters each run usableFor independently and never share across different subjects or registries", async () => {
+    const first = await recordBody([SPACE], 1);
+    const second = await recordBody([SPACE], 2);
+    const r = registry(() => new Response(second));
+    const verdictCache = createRegistryVerdictCache({ mode: "reads" });
+    const A = clientStores();
+    const B = clientStores();
+    // B already knows sequence 2.
+    await lookupOwnerRegistryVerdict(SUBJECT, { registryUrl: REGISTRY, fetch: r.fetch, ...B });
+
+    const gate = gated(r, () => new Response(first));
+    const a = lookupOwnerRegistryVerdict(SUBJECT, { registryUrl: REGISTRY, fetch: r.fetch, verdictCache, dataRead: true, ...A });
+    const b = lookupOwnerRegistryVerdict(SUBJECT, { registryUrl: REGISTRY, fetch: r.fetch, verdictCache, dataRead: true, ...B });
+    const otherSubject = lookupOwnerRegistryVerdict(OTHER_SUBJECT, { registryUrl: REGISTRY, fetch: r.fetch, verdictCache, dataRead: true, ...A });
+    const otherRegistry = lookupOwnerRegistryVerdict(SUBJECT, { registryUrl: "https://registry-two.test", fetch: r.fetch, verdictCache, dataRead: true, ...A });
+    gate.open();
+    expect(await a).toMatchObject({ status: "registered", sequence: 1 });
+    // B rejected A's joined sequence 1 via usableFor and saw rollback on its own lookup.
+    expect(await b).toMatchObject({ status: "unavailable", reason: "rollback" });
+    expect((await otherSubject).subject).toBe(OTHER_SUBJECT);
+    expect((await otherRegistry).status).toBe("registered");
+  });
+
+  it("clear() drops both kept and in-flight entries immediately", async () => {
+    const body = await recordBody([SPACE], 1);
+    const r = registry(() => new Response(body));
+    const verdictCache = createRegistryVerdictCache({ mode: "reads" });
+    const stores = clientStores();
+    const read = () => resolveRegistryResource(SUBJECT, SPACE, "read", {
+      registryUrl: REGISTRY, fetch: r.fetch, verdictCache, dataRead: true, ...stores,
+    });
+    await read();
+    expect(r.requests).toHaveLength(1);
+    verdictCache.clear();
+    await read();
+    expect(r.requests).toHaveLength(2);
+
+    // Clear during an in-flight lookup forces a subsequent caller to start fresh and prevents late storage.
+    verdictCache.clear();
+    const pending = Promise.withResolvers<RegistryVerdict>();
+    let directCalls = 0;
+    const scope = { registryUrl: REGISTRY, subject: SUBJECT, dataRead: true };
+    const inFlight = verdictCache.get(scope, () => { directCalls++; return pending.promise; });
+    verdictCache.clear();
+    const fresh = await verdictCache.get(scope, async () => { directCalls++; return registered(SUBJECT); });
+    expect(fresh.status).toBe("registered");
+    expect(directCalls).toBe(2);
+    pending.resolve(registered(SUBJECT));
+    await inFlight;
+    // The fresh result is cached (not overwritten or dropped by the stale in-flight resolution).
+    await verdictCache.get(scope, async () => { directCalls++; return registered(SUBJECT); });
+    expect(directCalls).toBe(2);
   });
 });

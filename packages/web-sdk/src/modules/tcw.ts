@@ -607,8 +607,14 @@ export class TinyCloudWeb {
   private _manifest?: Manifest | Manifest[];
   private _capabilityRequest?: ComposedManifestRequest;
 
+  private clearRoutingCaches(): void {
+    this.registryVerdictCache?.clear?.();
+    this._node?.retireNodeDiscovery?.();
+  }
+
   private resetSessionScopedCaches(): void {
     this._secrets.clear();
+    this.clearRoutingCaches();
   }
 
   /**
@@ -1275,7 +1281,10 @@ export class TinyCloudWeb {
         }
       } finally {
         // Also when a later step throws after the node committed the new account. A sign-out resets itself.
-        if (was && was !== node.spaceId && this.signOutCount === signOuts && !this.signOutInFlight) this.uiClient.reset();
+        if (was && was !== node.spaceId && this.signOutCount === signOuts && !this.signOutInFlight) {
+          this.clearRoutingCaches();
+          this.uiClient.reset();
+        }
       }
       // Another instance on this storage may have signed this session out while the node restored it.
       if (fencing.isSignedOut?.(restoreAddress, loaded.data.signature)) {
@@ -1996,7 +2005,10 @@ export class TinyCloudWeb {
         }
       }
     } finally {
-      if (was && was !== node.spaceId && this.signOutCount === signOuts && !this.signOutInFlight) this.uiClient.reset();
+      if (was && was !== node.spaceId && this.signOutCount === signOuts && !this.signOutInFlight) {
+        this.clearRoutingCaches();
+        this.uiClient.reset();
+      }
     }
     assertNotSignedOut();
     this.resetSessionScopedCaches();
@@ -2205,6 +2217,7 @@ export class TinyCloudWeb {
         if (node && remote === prior.remote) return prior.result;
       }
       this.signOutCount++;
+      this.clearRoutingCaches();
       closeActiveModal();
       this.runtimeSigner = undefined;
       this.openKeySession = undefined;
@@ -2449,6 +2462,7 @@ export class TinyCloudWeb {
         prefix: options?.spacePrefix,
       });
     }
+    this.clearRoutingCaches();
   }
 
   // ===========================================================================
@@ -2845,13 +2859,16 @@ export class TinyCloudWeb {
    * signer or the session.
    */
   setRuntimePermissionSigner(signer?: RuntimePermissionSigner, options?: { openKey?: boolean }): void {
+    const previous = this.runtimeSigner?.signer;
     if (signer === undefined) {
       this.runtimeSigner = undefined;
+      if (previous !== undefined) this.clearRoutingCaches();
       return;
     }
     const address = this._node?.address;
     if (address === undefined) throw new Error("setRuntimePermissionSigner requires a signed-in session.");
     this.runtimeSigner = { signer, address, signOuts: this.signOutCount, openKey: options?.openKey === true };
+    if (previous !== signer) this.clearRoutingCaches();
   }
 
   /** True when the panel may ask for a permission: a manifest, a page signer and a live session exist. */

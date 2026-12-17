@@ -1041,8 +1041,10 @@ export interface LookupOwnerRegistryVerdictOptions {
   onRegistryFallback?: (reason: string, code?: RegistryFallbackReason) => void;
   /** Opt-in reuse of fresh verdicts; without it every call asks the registry. */
   verdictCache?: RegistryVerdictCache;
-  /** A signed data read whose result answers only that read: the absent-reads cache serves nothing else. */
+  /** A signed data read whose result answers only that read: read-scoped caches serve nothing else. */
   dataRead?: boolean;
+  /** @internal Called when `verdictCache` served a verdict without running a fresh lookup. */
+  onVerdictCacheHit?: (verdict: RegistryVerdict) => void;
   /** Optional on-chain registry resolver (takes precedence over off-chain registry when non-null). */
   onChainResolver?: ResolveOwnerHostsOptions["onChainResolver"];
 }
@@ -1054,6 +1056,8 @@ export interface RegistryVerdictScope {
   subject: string;
   sequenceStore?: RegistrySequenceStore;
   cacheStore?: RegistryCacheStore;
+  /** @internal Called when a kept (settled) cached verdict is served without running a lookup. */
+  onCacheHit?: (verdict: RegistryVerdict) => void;
 }
 
 /**
@@ -1066,6 +1070,8 @@ export interface RegistryVerdictCache {
   get(scope: RegistryVerdictScope, lookup: () => Promise<RegistryVerdict>): Promise<RegistryVerdict>;
   /** Drops the owner's verdict for this registry: the next call asks the registry. */
   invalidate(registryUrl: string, subject: string): void;
+  /** Drops every kept and in-flight verdict. */
+  clear?(): void;
 }
 
 /**
@@ -1082,9 +1088,16 @@ export async function lookupOwnerRegistryVerdict(
       message: "no location registry is configured",
     });
   }
-  return options.verdictCache
-    ? options.verdictCache.get({ ...options, registryUrl: options.registryUrl ?? DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL, subject }, () => lookupOwnerRegistry(subject, options))
-    : lookupOwnerRegistry(subject, options);
+  if (!options.verdictCache) return lookupOwnerRegistry(subject, options);
+  return options.verdictCache.get(
+    {
+      ...options,
+      registryUrl: options.registryUrl ?? DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL,
+      subject,
+      ...(options.onVerdictCacheHit ? { onCacheHit: options.onVerdictCacheHit } : {}),
+    },
+    () => lookupOwnerRegistry(subject, options),
+  );
 }
 
 async function lookupOwnerRegistry(subject: string, options: LookupOwnerRegistryVerdictOptions): Promise<RegistryVerdict> {

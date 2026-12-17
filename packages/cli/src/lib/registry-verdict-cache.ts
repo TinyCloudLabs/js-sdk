@@ -20,6 +20,7 @@ export function createCliRegistryVerdictCache(sleep: (ms: number) => Promise<voi
       });
     },
     invalidate(registryUrl, subject) { cache.invalidate(registryUrl, subject); },
+    clear() { cache.clear(); },
   };
 }
 

@@ -116,3 +116,15 @@ for (const status of [401, 429]) {
     expect(await cache.get(scope, async () => absent)).toEqual(absent);
   });
 }
+
+test("clear() forwards to the underlying verdict cache and forces a fresh lookup", async () => {
+  const cache = createCliRegistryVerdictCache(async () => {});
+  let lookups = 0;
+  const lookup = async () => { lookups++; return absent; };
+  expect(await cache.get(scope, lookup)).toEqual(absent);
+  expect(await cache.get(scope, lookup)).toEqual(absent);
+  expect(lookups).toBe(1);
+  cache.clear?.();
+  expect(await cache.get(scope, lookup)).toEqual(absent);
+  expect(lookups).toBe(2);
+});
