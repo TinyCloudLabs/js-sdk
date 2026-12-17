@@ -167,7 +167,7 @@ Webhook:
     webhook-signer        The device did:key that made the v1a signature
   A receiver checks a v1 (or v1a against the did:key it expects) signature over "<webhook-id>.<webhook-timestamp>.<raw body>",
   rejects a timestamp more than 5 minutes from its clock, and ignores a webhook-id it has already processed.
-  verifyWebhook() from @tinycloud/courier does all three.
+  verifyWebhook(), exported by the Courier package, does all three.
 
 Waking an agent (one run per room at a time; a woken agent gets a clean HOME and Courier-only environment):
   --wake claude           Run claude -p in --cwd under the Courier guard (--claude-bin, --claude-settings, --claude-allow)
