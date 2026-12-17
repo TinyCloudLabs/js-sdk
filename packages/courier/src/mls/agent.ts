@@ -1142,6 +1142,9 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
       account: link.account,
       spaceId: link.spaceId,
       host: link.host,
+    }).catch((e: unknown) => {
+      if ((e as { code?: string })?.code === 'revoked') throw new AgentError('invite-inactive', 'This invite link is no longer active.');
+      throw e;
     });
     let guestDevice = existingState?.device;
     if (guestDevice) {

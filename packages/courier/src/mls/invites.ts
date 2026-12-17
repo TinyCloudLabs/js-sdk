@@ -500,14 +500,6 @@ export async function claimInvite(args:{
   if(policy.inviteId!==link.inviteId||policy.room!==link.room||policy.account!==link.account||policy.spaceId!==link.spaceId){
     throw Error('Invite policy does not match link')
   }
-  if(policy.recipient&&policy.recipient!==me)throw Error('Invite is for someone else')
-  if(policy.recipientIdentifier?.kind==='did'&&policy.recipientIdentifier.value!==me)throw Error('Invite is for someone else')
-  if(policy.recipientIdentifier?.kind==='email'&&(!args.verifiedProof||args.verifiedProof.kind!=='email'||args.verifiedProof.identifier.toLowerCase()!==policy.recipientIdentifier.value.toLowerCase())){
-    throw Error(`Invite requires a verified email credential for ${policy.recipientIdentifier.value}`)
-  }
-  if(policy.recipientIdentifier?.kind==='wallet'&&(!args.verifiedProof||args.verifiedProof.kind!=='wallet'||args.verifiedProof.identifier.toLowerCase()!==policy.recipientIdentifier.value.toLowerCase()||!args.verifiedProof.sig)){
-    throw Error(`Invite requires wallet proof for ${policy.recipientIdentifier.value}`)
-  }
   const base={inviteId:link.inviteId,room:link.room,owner:link.owner,policy}
   const welcomeKey=inviteWelcomeKey(link.inviteId,me)
   const admitted=async(raw:unknown):Promise<ClaimInviteResult>=>{
@@ -520,8 +512,17 @@ export async function claimInvite(args:{
     }
     return {status:'admitted',...base,group:await mls.join(args.guestDevice,link.owner,link.room,w.welcome),...extra}
   }
+  // A guest already let in gets its welcome back; it only opens with this device's key package.
   const existingWelcome=await readInviteJson(args.claimAccess.kv,welcomeKey).catch(e=>{throw inactive(e)})
   if(existingWelcome)return admitted(existingWelcome)
+  if(policy.recipient&&policy.recipient!==me)throw Error('Invite is for someone else')
+  if(policy.recipientIdentifier?.kind==='did'&&policy.recipientIdentifier.value!==me)throw Error('Invite is for someone else')
+  if(policy.recipientIdentifier?.kind==='email'&&(!args.verifiedProof||args.verifiedProof.kind!=='email'||args.verifiedProof.identifier.toLowerCase()!==policy.recipientIdentifier.value.toLowerCase())){
+    throw Error(`Invite requires a verified email credential for ${policy.recipientIdentifier.value}`)
+  }
+  if(policy.recipientIdentifier?.kind==='wallet'&&(!args.verifiedProof||args.verifiedProof.kind!=='wallet'||args.verifiedProof.identifier.toLowerCase()!==policy.recipientIdentifier.value.toLowerCase()||!args.verifiedProof.sig)){
+    throw Error(`Invite requires wallet proof for ${policy.recipientIdentifier.value}`)
+  }
   if(Date.now()>Date.parse(policy.expiresAt))throw Error('This invite link has expired')
   const state=await verifyInviteStatus(await readInviteJson(args.claimAccess.kv,inviteStatusKey(link.inviteId)).catch(e=>{throw inactive(e)}),link.owner,link.inviteId)
   if(state==='used')throw Error('This invite link has already been used')
