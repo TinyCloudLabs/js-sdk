@@ -1,6 +1,6 @@
 import {
   TC_OPTIONS_BEFORE_COURIER
-} from "./chunk-MTYRH4GV.js";
+} from "./chunk-DYC756CJ.js";
 import "./chunk-W7NC74ZX.js";
 
 // src/commands/courier.ts
@@ -13,4 +13,4 @@ export {
   TC_OPTIONS_BEFORE_COURIER,
   registerCourierCommand
 };
-//# sourceMappingURL=courier-DKA55GMY.js.map
+//# sourceMappingURL=courier-KIVRG2IZ.js.map

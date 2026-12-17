@@ -79,7 +79,7 @@ var COMMAND_LOADERS = {
     registerReplicaCommand(program);
   },
   courier: async (program) => {
-    const { registerCourierCommand } = await import("./courier-DKA55GMY.js");
+    const { registerCourierCommand } = await import("./courier-KIVRG2IZ.js");
     registerCourierCommand(program);
   },
   space: async (program) => {
@@ -95,7 +95,7 @@ var COMMAND_LOADERS = {
     await registerConfiguredShareCommand(program);
   },
   node: async (program) => {
-    const { registerNodeCommand } = await import("./node-5SLZNIXU.js");
+    const { registerNodeCommand } = await import("./node-JOO4X6P3.js");
     registerNodeCommand(program);
   },
   setup: async (program) => {
@@ -211,4 +211,4 @@ export {
   TC_OPTIONS_BEFORE_COURIER,
   loadCommand
 };
-//# sourceMappingURL=chunk-MTYRH4GV.js.map
+//# sourceMappingURL=chunk-DYC756CJ.js.map

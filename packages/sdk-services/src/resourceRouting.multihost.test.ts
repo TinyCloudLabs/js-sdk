@@ -28,7 +28,8 @@ const makeInvocation = (servicePath: string, action: string) =>
 describe("replication-aware multi-host resource routing", () => {
   test("KV writes fail over to next reachable read-write replicated host instead of throwing PartialNodeWriteError", async () => {
     const calls: string[] = [];
-    const targets = [hostA, hostB, hostC];
+    // hostA is offline, so only its registry entry tells that it replicates.
+    const targets = [{ ...hostA, features: [KV_HOST_REPLICATION_FEATURE] }, hostB, hostC];
     const ctx = new ServiceContext({
       hosts: ["https://stale.invalid"],
       invoke: () => ({}),
@@ -73,7 +74,8 @@ describe("replication-aware multi-host resource routing", () => {
 
   test("replicated KV write returns after first reachable read-write host even if secondary hosts are offline", async () => {
     const invokes: string[] = [];
-    const targets = [hostA, hostB];
+    // hostB is offline, so only its registry entry tells that it replicates.
+    const targets = [hostA, { ...hostB, features: [KV_HOST_REPLICATION_FEATURE] }];
     const ctx = new ServiceContext({
       hosts: ["https://stale.invalid"],
       invoke: () => ({}),
@@ -195,5 +197,61 @@ describe("replication-aware multi-host resource routing", () => {
 
     expect(writes).toEqual([hostA.url]);
     expect(err).toBeInstanceOf(PartialNodeWriteError);
+  });
+
+  const replicating = (target: typeof hostA) => ({ ...target, features: [KV_HOST_REPLICATION_FEATURE] });
+  const kvWrite = (
+    targets: readonly { url: string; nodeDid: string; features?: unknown }[],
+    respond: (url: string) => Response | Promise<Response>,
+  ) => {
+    const writes: string[] = [];
+    const result = routeResourceRequest(
+      [{ resource: space, access: "write", service: "kv" }],
+      { resolveResource: async () => targets },
+      async (target) => {
+        writes.push(target.url);
+        return respond(target.url);
+      },
+      { writeKind: "kv" },
+    ).catch((error) => error);
+    return { writes, result };
+  };
+
+  test("a KV write stops at one host when every read-write host replicates", async () => {
+    const { writes, result } = kvWrite([replicating(hostA), replicating(hostB)], () => new Response("ok"));
+    expect((await result).status).toBe(200);
+    expect(writes).toEqual([hostA.url]);
+  });
+
+  test("a KV write accepted by a replicating host still reaches a host that does not replicate", async () => {
+    const { writes, result } = kvWrite([replicating(hostA), hostB, replicating(hostC)], () => new Response("ok"));
+    expect((await result).status).toBe(200);
+    expect(writes).toEqual([hostA.url, hostB.url, hostC.url]);
+  });
+
+  test("a KV write rejected by a replicating host and accepted only by one that does not replicate is partial", async () => {
+    const { writes, result } = kvWrite([replicating(hostA), hostB], (url) =>
+      url === hostA.url ? new Response("unavailable", { status: 503 }) : new Response("ok"),
+    );
+    const error = await result;
+    expect(writes).toEqual([hostA.url, hostB.url]);
+    expect(error).toBeInstanceOf(PartialNodeWriteError);
+    expect(error.succeeded).toEqual([hostB.url]);
+    expect(error.failed).toEqual([{ url: hostA.url, status: 503 }]);
+  });
+
+  test("a KV write accepted by a host that does not replicate continues to the replicating ones", async () => {
+    const { writes, result } = kvWrite([hostA, replicating(hostB)], () => new Response("ok"));
+    expect((await result).status).toBe(200);
+    expect(writes).toEqual([hostA.url, hostB.url]);
+  });
+
+  test("an offline host of unknown features makes a KV write partial", async () => {
+    const { writes, result } = kvWrite([replicating(hostA), hostB], (url) => {
+      if (url === hostB.url) throw new NodeNotRespondingError([url]);
+      return new Response("ok");
+    });
+    expect(await result).toBeInstanceOf(PartialNodeWriteError);
+    expect(writes).toEqual([hostA.url, hostB.url]);
   });
 });

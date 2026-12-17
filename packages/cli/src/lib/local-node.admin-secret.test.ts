@@ -19,6 +19,7 @@ function nodeWithAdminLine(line: string) {
   ensureLocalNodeDirs(paths);
   ensureNodeSecretEnv(paths.envFile, { stopAt: paths.root });
   writeFileSync(paths.envFile, `${readFileSync(paths.envFile, "utf8")}${line}\n`, { mode: 0o600 });
+  writeFileSync(paths.stateFile, JSON.stringify({ version: 1, port: 8799, url: "http://127.0.0.1:8799", envFile: paths.envFile }), "utf8");
   return paths;
 }
 

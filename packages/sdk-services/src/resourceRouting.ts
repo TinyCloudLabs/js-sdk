@@ -388,38 +388,33 @@ export async function routeResourceRequest(
   const failed: Array<{ url: string; status?: number; cause?: unknown }> = [];
   let response: FetchResponse | undefined;
   let failureResponse: FetchResponse | undefined;
-  let replicationActive = targets.some((target) => hasKvHostReplicationFeature(resolveTargetInfo(target)));
+  const readOnly = new Set<string>();
   let skippedReadOnly = 0;
+  // A KV write may rest on one host only when every read-write destination (so also the accepting one) replicates
+  // between hosts; otherwise it is written to each destination.
+  const replicatedKv = () =>
+    writeKind === "kv" &&
+    targets.every((target) => readOnly.has(target.url) || hasKvHostReplicationFeature(resolveTargetInfo(target)));
   for (const target of targets) {
-    const preInfo = resolveTargetInfo(target);
-    if (preInfo && isReadOnlyHost(preInfo)) {
-      if (hasKvHostReplicationFeature(preInfo)) replicationActive = true;
+    if (isReadOnlyHost(resolveTargetInfo(target))) {
+      readOnly.add(target.url);
       skippedReadOnly += 1;
       continue;
     }
     try {
       const result = await trySend(target);
-      const postInfo = resolveTargetInfo(target) ?? preInfo;
-      if (postInfo && hasKvHostReplicationFeature(postInfo)) replicationActive = true;
       if (result.ok) {
         succeeded.push(target.url);
         response ??= result;
-        if ((writeKind === "kv" && replicationActive) || writeKind === "sql") {
-          return result;
-        }
+        if (writeKind === "sql" || replicatedKv()) return result;
       } else {
         failed.push({ url: target.url, status: result.status });
         failureResponse ??= result;
-        if (writeKind === "sql") {
-          return result;
-        }
-        if (writeKind === "kv" && replicationActive && result.status < 500) {
-          return result;
-        }
+        if (writeKind === "sql" || (result.status < 500 && replicatedKv())) return result;
       }
     } catch (error) {
       if (error instanceof ReadOnlyResourceHostError) {
-        if (hasKvHostReplicationFeature(error.nodeInfo)) replicationActive = true;
+        readOnly.add(target.url);
         skippedReadOnly += 1;
         continue;
       }
@@ -433,8 +428,7 @@ export async function routeResourceRequest(
   if (failed.length > 0) {
     if (
       succeeded.length > 0 &&
-      writeKind === "kv" &&
-      replicationActive &&
+      replicatedKv() &&
       failed.every((entry) => entry.cause instanceof NodeNotRespondingError || (entry.status !== undefined && entry.status >= 500))
     ) {
       return response!;
@@ -444,7 +438,7 @@ export async function routeResourceRequest(
       if (failed[0]?.cause && !(failed[0].cause instanceof NodeNotRespondingError)) throw failed[0].cause;
       throw new NodeNotRespondingError(targets.map(({ url }) => url), failed[0]?.cause);
     }
-    if (writeKind === "kv" && replicationActive && succeeded.length === 0) {
+    if (succeeded.length === 0 && replicatedKv()) {
       if (failureResponse) return failureResponse;
       if (failed.every((entry) => entry.cause instanceof NodeNotRespondingError)) {
         throw new NodeNotRespondingError(targets.map(({ url }) => url), failed[0]?.cause);

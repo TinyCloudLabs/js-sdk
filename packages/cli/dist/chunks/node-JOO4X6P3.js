@@ -76,11 +76,21 @@ function readAdminSecretFromEnvFile(envFile) {
   }
   return void 0;
 }
+function parseUrl(value) {
+  try {
+    return new URL(value);
+  } catch {
+    return void 0;
+  }
+}
+function isLoopbackHostname(hostname) {
+  return hostname === "localhost" || hostname === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(hostname);
+}
 function resolveNodeSyncTarget(options = {}) {
   const env = options.env ?? process.env;
   const paths = options.paths ?? resolveLocalNodePaths({ env });
   const localState = readLocalNodeState(paths.stateFile);
-  const rawHost = options.host ?? localState?.url ?? env.TINYCLOUD_HOST;
+  const rawHost = options.host ?? localState?.url;
   if (!rawHost || rawHost.trim().length === 0) {
     throw new CLIError(
       "MISSING_CONFIG",
@@ -89,21 +99,22 @@ function resolveNodeSyncTarget(options = {}) {
     );
   }
   const baseUrl = rawHost.trim().replace(/\/+$/, "");
-  let parsed;
-  try {
-    parsed = new URL(baseUrl);
-  } catch {
-    parsed = void 0;
+  const parsed = parseUrl(baseUrl);
+  if (parsed === void 0 || parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopbackHostname(parsed.hostname))) {
+    throw new CLIError(
+      "INVALID_INPUT",
+      "--host must be an https URL, or an http URL on this computer (localhost, 127.0.0.1 or [::1]).",
+      ExitCode.USAGE_ERROR
+    );
   }
-  if (parsed === void 0 || parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new CLIError("INVALID_INPUT", "--host must be an http(s) URL.", ExitCode.USAGE_ERROR);
-  }
+  const localOrigin = localState ? parseUrl(localState.url)?.origin : void 0;
   const envFile = localState?.envFile ?? paths.envFile;
-  const secret = options.adminSecret?.trim() || env.TINYCLOUD_ADMIN_SECRET?.trim() || readAdminSecretFromEnvFile(envFile);
+  const localSecret = localOrigin === parsed.origin ? readAdminSecretFromEnvFile(envFile) : void 0;
+  const secret = options.adminSecret?.trim() || env.TINYCLOUD_ADMIN_SECRET?.trim() || localSecret;
   if (!secret) {
     throw new CLIError(
       "MISSING_CONFIG",
-      `TINYCLOUD_ADMIN_SECRET is required for node replication admin endpoints. Set TINYCLOUD_ADMIN_SECRET, or add a line TINYCLOUD_ADMIN_SECRET=<value> (letters, digits and ._~+/=- only) to ${envFile}.`,
+      localOrigin === parsed.origin ? `TINYCLOUD_ADMIN_SECRET is required for node replication admin endpoints. Set TINYCLOUD_ADMIN_SECRET, or add a line TINYCLOUD_ADMIN_SECRET=<value> (letters, digits and ._~+/=- only) to ${envFile}.` : `TINYCLOUD_ADMIN_SECRET is required for node replication admin endpoints. Set TINYCLOUD_ADMIN_SECRET to the admin secret of ${parsed.origin}.`,
       ExitCode.USAGE_ERROR
     );
   }
@@ -880,4 +891,4 @@ function registerNodeCommand(program) {
 export {
   registerNodeCommand
 };
-//# sourceMappingURL=node-5SLZNIXU.js.map
+//# sourceMappingURL=node-JOO4X6P3.js.map

@@ -91,6 +91,18 @@ function readAdminSecretFromEnvFile(envFile: string): string | undefined {
   return undefined;
 }
 
+function parseUrl(value: string): URL | undefined {
+  try {
+    return new URL(value);
+  } catch {
+    return undefined;
+  }
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  return hostname === "localhost" || hostname === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(hostname);
+}
+
 export function resolveNodeSyncTarget(options: NodeSyncOptions = {}): {
   readonly baseUrl: string;
   readonly adminSecret: string;
@@ -99,7 +111,7 @@ export function resolveNodeSyncTarget(options: NodeSyncOptions = {}): {
   const paths = options.paths ?? resolveLocalNodePaths({ env });
   const localState = readLocalNodeState(paths.stateFile);
 
-  const rawHost = options.host ?? localState?.url ?? env.TINYCLOUD_HOST;
+  const rawHost = options.host ?? localState?.url;
   if (!rawHost || rawHost.trim().length === 0) {
     throw new CLIError(
       "MISSING_CONFIG",
@@ -108,26 +120,27 @@ export function resolveNodeSyncTarget(options: NodeSyncOptions = {}): {
     );
   }
   const baseUrl = rawHost.trim().replace(/\/+$/, "");
-  let parsed: URL | undefined;
-  try {
-    parsed = new URL(baseUrl);
-  } catch {
-    parsed = undefined;
-  }
-  if (parsed === undefined || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
-    throw new CLIError("INVALID_INPUT", "--host must be an http(s) URL.", ExitCode.USAGE_ERROR);
+  const parsed = parseUrl(baseUrl);
+  if (parsed === undefined || (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopbackHostname(parsed.hostname)))) {
+    throw new CLIError(
+      "INVALID_INPUT",
+      "--host must be an https URL, or an http URL on this computer (localhost, 127.0.0.1 or [::1]).",
+      ExitCode.USAGE_ERROR,
+    );
   }
 
+  // The local node's own admin secret is sent only to the local node itself.
+  const localOrigin = localState ? parseUrl(localState.url)?.origin : undefined;
   const envFile = localState?.envFile ?? paths.envFile;
-  const secret =
-    options.adminSecret?.trim() ||
-    env.TINYCLOUD_ADMIN_SECRET?.trim() ||
-    readAdminSecretFromEnvFile(envFile);
+  const localSecret = localOrigin === parsed.origin ? readAdminSecretFromEnvFile(envFile) : undefined;
+  const secret = options.adminSecret?.trim() || env.TINYCLOUD_ADMIN_SECRET?.trim() || localSecret;
 
   if (!secret) {
     throw new CLIError(
       "MISSING_CONFIG",
-      `TINYCLOUD_ADMIN_SECRET is required for node replication admin endpoints. Set TINYCLOUD_ADMIN_SECRET, or add a line TINYCLOUD_ADMIN_SECRET=<value> (letters, digits and ._~+/=- only) to ${envFile}.`,
+      localOrigin === parsed.origin
+        ? `TINYCLOUD_ADMIN_SECRET is required for node replication admin endpoints. Set TINYCLOUD_ADMIN_SECRET, or add a line TINYCLOUD_ADMIN_SECRET=<value> (letters, digits and ._~+/=- only) to ${envFile}.`
+        : `TINYCLOUD_ADMIN_SECRET is required for node replication admin endpoints. Set TINYCLOUD_ADMIN_SECRET to the admin secret of ${parsed.origin}.`,
       ExitCode.USAGE_ERROR,
     );
   }
