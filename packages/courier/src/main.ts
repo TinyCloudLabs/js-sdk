@@ -56,6 +56,9 @@ Rooms & invites:
   request [room] --task <id|new> --verb <v> --target <t> --summary "…" --why "…"
                                                    File a private approval request (me/requests/)
   approval <id> --verb <v> --target <t> [--peek]   Verify and consume an owner decision (me/approvals/)
+  backup [--profile <name>]                        Back up this profile's rooms, keys and messages, encrypted, to your space
+  backup status [--profile <name>]                 Show when this profile was last backed up
+  restore [--profile <name>]                       Restore this profile's backup onto this device
 
 Courier setup & threads (legacy helpers):
   ${startUsage}
@@ -126,7 +129,7 @@ COURIER_OPENKEY_HOST (default openkey.so), COURIER_OPENKEY_API_HOST (short-code 
 
 const MLS_COMMANDS = new Set([
   'connect', 'room', 'agent', 'invite', 'credential', 'join', 'status', 'list',
-  'read', 'send', 'reply', 'watch', 'orders', 'request', 'approval',
+  'read', 'send', 'reply', 'watch', 'orders', 'request', 'approval', 'backup', 'restore',
 ]);
 
 export async function run(argv: string[]): Promise<void> {

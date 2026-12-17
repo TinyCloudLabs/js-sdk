@@ -110,13 +110,24 @@ export async function restoreProfile(pb: ProfileBackup, fix?: (name: string, raw
   }
   const got = await readBackup(pb.store, pb.key);
   if (!got) return undefined;
+  // A profile restored from nothing but its key takes its kind (owner or not) from the restored profile.
+  let vaultFile = pb.vaultFile;
+  const carried = got.files?.['profile.json'];
+  if (carried !== undefined && !existsSync(join(pb.dir, 'profile.json'))) {
+    try {
+      vaultFile = (JSON.parse(carried) as { enrollmentMode?: string }).enrollmentMode === 'owner' ? 'owner-vault.json' : 'vault.json';
+    } catch { /* keep the requested vault file */ }
+    if (existsSync(join(pb.dir, vaultFile))) {
+      throw new AgentError('conflict', 'This profile already holds Courier state on this device, so nothing was restored. Restore into a new --profile instead.');
+    }
+  }
   for (const name of BACKUP_FILES) {
     const raw = got.files?.[name];
     if (raw === undefined || existsSync(join(pb.dir, name))) continue;
     writePrivate(join(pb.dir, name), fix ? fix(name, raw) : raw);
   }
-  writePrivate(join(pb.dir, pb.vaultFile), got.vault);
-  const state = profileState(pb.dir, pb.vaultFile);
+  writePrivate(join(pb.dir, vaultFile), got.vault);
+  const state = profileState(pb.dir, vaultFile);
   writeRecord(pb.dir, { v: 1, at: got.at, rooms: got.rooms, messages: got.messages, ...(state ? { digest: state.digest } : {}) });
   return got;
 }

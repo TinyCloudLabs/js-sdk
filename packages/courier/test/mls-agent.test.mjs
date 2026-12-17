@@ -143,6 +143,7 @@ test('connect requests an exact owner approval and keeps secrets off stdout in p
   assert.deepEqual(perms, [
     { service: 'tinycloud.kv', space: 'agents', path: `xyz.tinycloud.courier/devices/${h.agentId}/in/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list'] },
     { service: 'tinycloud.kv', space: 'agents', path: `xyz.tinycloud.courier/devices/${h.agentId}/out/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list', 'tinycloud.kv/put'] },
+    { service: 'tinycloud.kv', space: 'agents', path: `xyz.tinycloud.courier/devices/${h.agentId}/backup/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list', 'tinycloud.kv/put'] },
     { service: 'tinycloud.kv', space: 'agents', path: 'xyz.tinycloud.courier/me/orders/', actions: ['tinycloud.kv/get', 'tinycloud.kv/list'] },
     { service: 'tinycloud.kv', space: 'agents', path: 'xyz.tinycloud.courier/me/requests/', actions: ['tinycloud.kv/get', 'tinycloud.kv/list', 'tinycloud.kv/put'] },
     { service: 'tinycloud.kv', space: 'agents', path: 'xyz.tinycloud.courier/me/approvals/', actions: ['tinycloud.kv/get', 'tinycloud.kv/list'] },
