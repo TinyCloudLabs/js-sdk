@@ -1,5 +1,110 @@
 # @tinycloudlabs/sdk-core
 
+## 3.30.0
+
+### Minor Changes
+
+- 505d377: Team spaces: a space folder shared with every member of an org. `createTeamSpace({ org: { issuerDid, descriptorDigests: { paid, free } }, claims? })` on `TinyCloudNode` and the web SDK registers a credential policy over `shared/` of an owned space and returns a `TeamSpace` handle. A member calls `joinTeamSpace({ teamSpace, credential })` with their org-membership credential and then reads all of `shared/` and writes under `shared/<their EIP-55 address>/`. The admin keeps access through space ownership; claims such as `role` only narrow who is admitted.
+
+  `grantCredentialAccess({ requirement, issuerDid, contentSource, capabilities })` is the general form: it signs a Policy/v2 for any credential requirement, publishes its two owner roots and registers it. Grants default to 30 days.
+
+  `@tinycloud/sdk-core` adds `createOrgMembershipRequirement` (profile `tinycloud.org-membership/v1`, credential type `opencredentials.org-membership/v1`, 365-day freshness, paid and free admitted rows), `createXAccountCredentialRequirement` (`tinycloud.x-verification/v2`), the `writer-prefix` capability selector, `teamSpaceCapabilityCeiling`, `teamSpaceMemberCapabilities`, `signUnifiedPolicyV2` and `validateTeamSpace`. A policy's `issuerKid` is optional: without it any key of the issuer the node trusts is accepted. Org-membership credentials are admitted with an account (presentation v3); presentation v4 refuses them with `credential-profile-requires-account`. Capabilities naming one resource merge into one attenuation entry when their caveats match; overlapping actions are refused with `capability-duplicate`. Share recipients include `{ kind: "xAccount", xAccountId }`.
+
+  Details: TC-1553
+
+## 3.29.0
+
+### Minor Changes
+
+- 9886237: Add optional `resource` and `access` details to `NodeNotFoundError` and export `unregisteredSpaceNameFromError` in `@tinycloud/sdk-core` (and propagate route context from `@tinycloud/node-sdk`) so callers can identify owner-scoped spaces missing from a registered owner's v2 location record. In `@tinycloud/web-sdk`, `TinyCloudWeb` now recovers automatically on managed OpenKey sign-in and owned-space operations (`config.openkey.client` and `OpenKeyProvider`-compatible `config.provider`) by invoking `registerSpace`, invalidating cached registry verdicts/records, and retrying once.
+
+  Details: TC-4650
+
+## 3.28.1
+
+### Patch Changes
+
+- 49130af: Support the reserved `biometrics/voiceprint/v1` deletable named key across `@tinycloud/sdk-services`, `@tinycloud/sdk-core`, `@tinycloud/node-sdk`, `@tinycloud/web-sdk`, and `@tinycloud/cli`.
+  - `NamedKeyClient` treats `biometrics/...` paths as seeded (`deletable`) keys and fetches descriptors through authenticated key-describe calls rather than unauthenticated public gets.
+  - Manifest expansion permits `tinycloud.encryption/decrypt` and `tinycloud.encryption/key.create` on exact `urn:tinycloud:encryption:<owner>:default/biometrics/voiceprint/v1` entries while refusing broader `biometrics/` prefixes or paths.
+  - `tc --keys` refuses `biometrics` prefixes so CLI named-key grants cannot target the biometrics namespace.
+
+  Details: TC-4655
+
+- Updated dependencies [49130af]
+  - @tinycloud/sdk-services@3.28.1
+
+## 3.28.0
+
+### Minor Changes
+
+- 3fa46e3: Envelope payloads are encrypted with WebCrypto AES-256-GCM and bind the envelope's `aad`: decrypting needs the same `aad`. Where `crypto.subtle` is missing, such as a plain-http origin, `@noble/ciphers` produces the same bytes. `EncryptionCrypto` gains optional `authEncryptAsync` and `authDecryptAsync`, and `aeadEncrypt` / `aeadDecrypt` are exported.
+
+  Upgrading: envelopes already stored still open. An envelope written with `aad` by this version opens with this version or later, so upgrade everything that reads it.
+
+  `encryptDescriptorCacheTtlMs` (new, on `TinyCloudNode`, `TinyCloudWeb`, `createNamedKeyClient` and `EncryptionService`) lets a run of encrypts reuse the key or network descriptor they last read, for up to one minute. The default, `0`, reads it for every encrypt.
+
+  `@tinycloud/sdk-services/encryption` adds scope keys, opt-in: `ScopeKeyCache` unwraps one key for all the records under a path prefix and keeps it in memory for at most an hour, and `sealBinaryEnvelope` / `openBinaryEnvelope` store each record as raw bytes with a fixed 74-byte overhead. A scope key belongs to one delegation, space and prefix and carries an epoch for rotation. Secrets keep their own keys.
+
+  Details: TC-1441
+
+- 6154b4b: Each secret has its own key, and reading one takes one approval. `tc secrets put` seals every secret to its own key on the default network (`urn:tinycloud:encryption:<owner>:default/secrets/<name>`), and its one approval covers the record and `key.create` and `decrypt` on that key. A node without per-secret keys returns `NAMED_KEYS_UNSUPPORTED`. `tinycloud.secrets.get`, `tc secrets get` and a manifest `secrets` block ask for decrypt on each named secret's own key together with the read, so the owner approves once and the read goes straight through. `composeManifestRequest` and `resolveManifest` take an `ownerDid` option for this. A session that already reads with the network decrypt keeps it.
+
+  Details: TC-4685
+
+### Patch Changes
+
+- Updated dependencies [3fa46e3]
+  - @tinycloud/sdk-services@3.28.0
+
+## 3.27.1
+
+### Patch Changes
+
+- Updated dependencies [deeb2cb]
+  - @tinycloud/sdk-services@3.27.1
+
+## 3.27.0
+
+### Minor Changes
+
+- be88189: Include `credentials`, `files-for-you`, and `messages` in `BOOTSTRAP_SPACE_NAMES` with canonical space manifests so v2 location records and TinyCloud One repair include all first-party spaces (`biometrics` remains excluded until explicit enrollment).
+
+  Add `registry-publish` approval request support (`buildRegistryPublishApprovalSpec`, `checkRegistryPublishResultBinding`) to `@tinycloud/share-envelope/links` and wire OpenKey approval-link signing (including `--timeout` and pending-request resumption) into `tinycloud registry publish` so OpenKey profiles can sign and publish v2 location records from the CLI without raw private keys.
+
+  Details: TC-4650, TC-4651
+
+### Patch Changes
+
+- Updated dependencies [be88189]
+  - @tinycloud/bootstrap@2.13.0
+  - @tinycloud/sdk-services@3.27.0
+
+## 3.26.0
+
+### Minor Changes
+
+- ee11fa0: Align local-node defaults and fail-closed personal-node routing for web and desktop apps:
+  - Change `DEFAULT_LOCAL_NODE_URL` to `http://127.0.0.1:8081` and add LAN HTTPS derivation and ranking helpers (`deriveLocalLinkCandidatesFromRemoteUrl`, `extractLocalLinkCandidatesFromRecordV2`, `rankReachableDestinations`, `classifyNodeTransport`, `DEFAULT_LOCAL_LINK_PORT`) for `*.tinycloud.link` and `*.local.tinycloud.link` nodes, plus v2 registry record discovery in `discoverLocalTinyCloudNode`.
+  - Add `NodeUnreachableError` (`code: "node_unreachable"`) and `onChainResolver` support on registry lookup policy so registered owners and explicit local-node configurations fail closed when reachable hosts are offline instead of falling back to `node.tinycloud.xyz`.
+  - Prefer verified `*.local.tinycloud.link` LAN HTTPS over remote `*.tinycloud.link` at sign-in and resource routing, allow multi-host sign-in when at least one verified host responds, evict stale LAN shortcuts on failure, and expose `activeNodeInfo` across `NodeUserAuthorization`, `TinyCloudNode`, and `TinyCloudWeb`.
+  - Activate a session on every node it needs: redundant hosts of the same space fail over to each other (and a LAN shortcut falls back to its remote origin), each requested space and the encryption node must activate, a node serving several spaces is activated once, and a required space or encryption node that cannot be reached surfaces `PartialNodeWriteError`. Derived `*.local.tinycloud.link` probes are bounded by `LOCAL_LINK_PROBE_TIMEOUT_MS` at both sign-in and session activation.
+
+  Details: TC-1443, TC-1444
+
+### Patch Changes
+
+- Updated dependencies [ee11fa0]
+  - @tinycloud/sdk-services@3.26.0
+
+## 3.25.2
+
+### Patch Changes
+
+- Updated dependencies [776a5fc]
+  - @tinycloud/bootstrap@2.12.0
+  - @tinycloud/sdk-services@3.25.2
+
 ## 3.25.1
 
 ### Patch Changes

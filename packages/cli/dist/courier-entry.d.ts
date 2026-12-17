@@ -2,6 +2,7 @@ export { CourierWatchEvent, CourierWatchEventType, WatchCourierEventsOptions, is
 
 /** Lazy entry for `tc courier` and unified watch's courier source: Courier is bundled here so other commands never load it. */
 
+/** Run `tc courier ...` using the bundled unified @tinycloud/courier entry. */
 declare function runCourier(argv: string[]): Promise<number>;
 
 export { runCourier };

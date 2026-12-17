@@ -177,18 +177,36 @@ export interface EncryptionCrypto {
   x25519FromSeed(seed: Uint8Array): ReceiverKeyPair;
   /** Compute the x25519 ECDH shared secret. */
   x25519Dh(privateKey: Uint8Array, publicKey: Uint8Array): Uint8Array;
-  /** Authenticated symmetric encryption (the node's symmetric scheme). */
+  /**
+   * Authenticated symmetric encryption (the node's symmetric scheme). `aad`
+   * is bound into the authentication tag.
+   */
   authEncrypt(
     key: Uint8Array,
     plaintext: Uint8Array,
     aad?: Uint8Array,
   ): Uint8Array;
-  /** Authenticated symmetric decryption (matched to authEncrypt). */
+  /** Authenticated symmetric decryption (matched to authEncrypt). Throws when `aad` differs. */
   authDecrypt(
     key: Uint8Array,
     ciphertext: Uint8Array,
     aad?: Uint8Array,
   ): Uint8Array;
+  /**
+   * Asynchronous {@link authEncrypt} with the same output format, such as
+   * WebCrypto. Envelope payloads use it when present.
+   */
+  authEncryptAsync?(
+    key: Uint8Array,
+    plaintext: Uint8Array,
+    aad?: Uint8Array,
+  ): Promise<Uint8Array>;
+  /** Asynchronous {@link authDecrypt}. */
+  authDecryptAsync?(
+    key: Uint8Array,
+    ciphertext: Uint8Array,
+    aad?: Uint8Array,
+  ): Promise<Uint8Array>;
   /**
    * Wrap a symmetric key for the network's public encryption key using
    * a sealed-box / hpke / x25519+symmetric construction. Implementation

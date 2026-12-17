@@ -63,6 +63,8 @@ export interface AuthRuntimeFixtureOptions {
   readonly delegateBasePermissions?: boolean;
   readonly secretPayloadValue?: string;
   readonly secretPresent?: boolean;
+  /** Seal the canary secret to its own key; `permissions` then names decrypt on that key. */
+  readonly secretSealedToKey?: boolean;
 }
 
 export interface AuthRuntimeFixture {

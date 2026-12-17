@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { ulid } from 'ulid';
 import { canonicalize } from '@tinycloud/share-envelope';
 import { buildShortLink, prepareLinkRecord, signerFromJwk } from '@tinycloud/share-envelope/links';
-import { main } from '../dist/main.js';
+import { legacyMain as main } from './support/legacy-cli.mjs';
 import { loadProfile } from '../dist/profile.js';
 import { captureStdout, homeFile, readySpace, scenario, stubSpaceProbe } from './support/approval-fixture.mjs';
 import { OWNER, SPACE, identity } from './support/email-invitation-fixture.mjs';

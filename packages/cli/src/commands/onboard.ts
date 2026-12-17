@@ -82,8 +82,9 @@ export function registerOnboardCommand(program: Command): void {
             // Onboarding is standing access, so OpenKey starts the renewal box ticked; the owner can untick it (TC-4247).
             ...(flow.renewalLeaseSeconds === undefined ? {} : { renewalPurpose: "standing" as const }),
             ...(deadlineMs === undefined ? {} : { approvalWait: { deadlineMs, step: currentStep, of: steps.length } }),
-            onApprovalRequest: ({ approvalUrl }) => {
-              console.error(`Approve in OpenKey (open the complete link):\n${approvalUrl}\n${deadlineMs === undefined ? "\nWaiting for approval. Re-run this command after an interruption; no code is needed." : ""}`);
+            // With --timeout the pending exit (8) names the owner before its Next line; without it the link does here.
+            onApprovalRequest: ({ approvalUrl, ownerNotice }) => {
+              console.error(`Approve in OpenKey (open the complete link):\n${approvalUrl}\n${ownerNotice === undefined ? "" : `${ownerNotice}\n`}${deadlineMs === undefined ? "\nWaiting for approval. Re-run this command after an interruption; no code is needed." : ""}`);
             },
           });
           approvalCid = approval.delegationCid;

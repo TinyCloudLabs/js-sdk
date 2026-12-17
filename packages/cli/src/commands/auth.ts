@@ -73,6 +73,7 @@ import {
   expectedOwnerFor,
   declinedPermissions,
   parseRequestedExpiry,
+  ownerProfileFor,
   pinnedOwner,
   grantRequestPermissions,
   scopedLoginPermissions,
@@ -101,6 +102,7 @@ import { assertNotLocalOwner, assertSessionReplaceable, commitLogin, readProfile
 import { previousSignInNotice } from "../auth/previous-sign-in.js";
 import { ownerIdentitySigner, startPreparedOpenKeyHandoff, type PreparedOpenKeyHandoff } from "../auth/prepared-openkey.js";
 import { announceFirstOwner, openKeyPrimaryFlag, ownerLoginPermissions, warnIfNotPrimaryKey, withOwnerKeyPrimary } from "../auth/owner-key.js";
+import { anotherAccountSteps, ownerLinkNotice, ownerMismatchNames } from "../auth/owner-notice.js";
 import { SHARE_PUBLISHING_MANIFEST_REF } from "../share/publishing-manifest.js";
 import {
   generateLocalIdentity,
@@ -1048,6 +1050,7 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command)
             key,
             sessionDid: profile.sessionDid ?? profile.did,
             expectedOwner: pinnedOwner(profile),
+            ownerProfile: ownerProfileFor(ctx.profile, profile),
             expiry: expiryCap,
             // Only a plain paste link for a custom grant opts in; the device and approval-request paths, and the agent
             // preset, keep the --expiry ceiling.
@@ -1074,6 +1077,8 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command)
                   permissions: request,
                   expiry: parseRequestedExpiry(expiryOption ?? "7d"),
                   expectedOwner: pinnedOwner(profile),
+                  profileName: ctx.profile,
+                  ownerProfile: ownerProfileFor(ctx.profile, profile),
                   openkeyHost: resolveDeviceApiHost(profile),
                 });
                 declined.push(...approval.declined);
@@ -2345,6 +2350,8 @@ export interface PortableGrantProof {
   key: object;
   sessionDid: string;
   expectedOwner?: string;
+  /** The profile whose recorded owner `expectedOwner` is; a mismatch names it. */
+  ownerProfile?: string;
   expiry?: RequestedExpiry;
   /** The grant's link was a plain paste link that carried the expiryChangeable opt-in: no `expiry` ceiling applies to the signed expiry. */
   expiryChangeable?: boolean;
@@ -2377,6 +2384,7 @@ export function verifyOpenKeyApproval(
 ): OpenKeyApproval {
   const { session, legacyNested } = verifyScopedLogin(data, proof.key, proof.sessionDid, requested, {
     expectedOwner: proof.expectedOwner,
+    ...(proof.ownerProfile === undefined ? {} : { ownerProfile: proof.ownerProfile }),
     expiry: proof.expiry,
     ...(proof.expiryChangeable === true ? { expiryChangeable: true } : {}),
     purpose: "grant",
@@ -2814,7 +2822,8 @@ async function refreshPreparedOpenKeySession(params: {
       ExitCode.AUTH_REQUIRED);
   }
   if (expectedOwner && normalizePkhIdentifier(owner) !== normalizePkhIdentifier(expectedOwner)) {
-    throw new CLIError("OPENKEY_OWNER_MISMATCH", "The verified owner differs from this profile. No approval was started.", ExitCode.PERMISSION_DENIED);
+    const names = ownerMismatchNames(expectedOwner, owner);
+    throw new CLIError("OPENKEY_OWNER_MISMATCH", `Profile "${profileName}" belongs to ${names.expected}, and this sign-in is for ${names.actual}. No approval was started. ${anotherAccountSteps()}`, ExitCode.PERMISSION_DENIED);
   }
   const namedKeys = options.keys === undefined ? undefined : parseKeysPrefix(options.keys, canonicalOwnerDid(owner));
   if (namedKeys !== undefined) await assertNodeSupportsNamedKeys(host);
@@ -2851,7 +2860,7 @@ async function refreshPreparedOpenKeySession(params: {
       preparedDid = prepared.verificationMethod;
       handoff = await startPreparedOpenKeyHandoff({
         prepared, openKeyHost: resolveOpenKeyHost(profile),
-        noPopup: options.noPopup, paste: options.paste,
+        noPopup: options.noPopup, paste: options.paste, ownerNotice: ownerLinkNotice(profileName, owner),
       });
       return handoff.result.then((result) => {
         handedBackSiwe = result.signedMessage;
@@ -2865,7 +2874,7 @@ async function refreshPreparedOpenKeySession(params: {
     }
     const key = active.jwk;
     const verified = verifyScopedLogin({ ...active }, key, preparedDid, permissions, {
-      expectedOwner: owner, expiry, ...(namedKeys === undefined ? {} : { namedKeyRow: namedKeys }),
+      expectedOwner: owner, ownerProfile: ownerProfileFor(profileName, profile), expiry, ...(namedKeys === undefined ? {} : { namedKeyRow: namedKeys }),
     });
     const grant = namedKeys === undefined ? "none" : namedKeysGrantIn(active.siwe, namedKeys);
     if (grant === "partial") throw partialKeysGrantError();
@@ -2981,7 +2990,8 @@ async function refreshPreparedKeysSession(params: {
       ExitCode.AUTH_REQUIRED);
   }
   if (expectedOwner && normalizePkhIdentifier(owner) !== normalizePkhIdentifier(expectedOwner)) {
-    throw new CLIError("OPENKEY_OWNER_MISMATCH", "The verified owner differs from this profile. No approval was started.", ExitCode.PERMISSION_DENIED);
+    const names = ownerMismatchNames(expectedOwner, owner);
+    throw new CLIError("OPENKEY_OWNER_MISMATCH", `Profile "${profileName}" belongs to ${names.expected}, and this sign-in is for ${names.actual}. No approval was started. ${anotherAccountSteps()}`, ExitCode.PERMISSION_DENIED);
   }
   // Validate the folder and the node before the hand-off opens.
   const namedKeys = parseKeysPrefix(options.keys!, canonicalOwnerDid(owner));
@@ -3009,7 +3019,7 @@ async function refreshPreparedKeysSession(params: {
       preparedDid = prepared.verificationMethod;
       handoff = await startPreparedOpenKeyHandoff({
         prepared, openKeyHost: resolveOpenKeyHost(profile),
-        noPopup: options.noPopup, paste: options.paste,
+        noPopup: options.noPopup, paste: options.paste, ownerNotice: ownerLinkNotice(profileName, owner),
       });
       return handoff.result.then((result) => {
         handedBackSiwe = result.signedMessage;
@@ -3021,7 +3031,7 @@ async function refreshPreparedKeysSession(params: {
       throw new CLIError("OPENKEY_SESSION_MISMATCH", "OpenKey signed a different SDK session key; no profile or session was saved.", ExitCode.PERMISSION_DENIED);
     }
     const key = active.jwk;
-    const signed = verifySignedSession({ ...active }, key, preparedDid, { expectedOwner: owner, expiry });
+    const signed = verifySignedSession({ ...active }, key, preparedDid, { expectedOwner: owner, ownerProfile: ownerProfileFor(profileName, profile), expiry });
     const grant = namedKeysGrantIn(active.siwe, namedKeys);
     if (grant === "partial") throw partialKeysGrantError();
     const session = { ...withVerifiedAuthority({ ...active, jwk: key }, signed), authMethod: "openkey" };
@@ -3210,14 +3220,14 @@ export async function refreshOpenKeySession(
   let declined: PermissionEntry[] = [];
   let legacyNested: PermissionEntry[] = [];
   if (permissions) {
-    const verified = verifyScopedLogin(delegationData, key, sessionDid, permissions, { expectedOwner, expiry, ...(plainPasteLink ? { expiryChangeable: true } : {}) });
+    const verified = verifyScopedLogin(delegationData, key, sessionDid, permissions, { expectedOwner, ownerProfile: ownerProfileFor(profileName, profile), expiry, ...(plainPasteLink ? { expiryChangeable: true } : {}) });
     sanitizedSession = verified.session;
     legacyNested = verified.legacyNested;
     verifiedOwner = sanitizedSession.ownerDid as string;
     declined = declinedPermissions(permissions, sanitizedSession.permissions as PermissionEntry[], verifiedOwner);
   } else {
     // A delegation without a verifiable proof for this key is refused, never saved (TC-1053).
-    const signed = verifySignedSession(delegationData, key, sessionDid, { expectedOwner, expiry, ...(plainPasteLink ? { expiryChangeable: true } : {}) });
+    const signed = verifySignedSession(delegationData, key, sessionDid, { expectedOwner, ownerProfile: ownerProfileFor(profileName, profile), expiry, ...(plainPasteLink ? { expiryChangeable: true } : {}) });
     // The session's space must belong to the signing owner, as on the scoped path.
     const spaceId = String(delegationData.spaceId);
     if (normalizePkhIdentifier(ownerSpaceId(spaceId.split(":").at(-1) ?? "", signed.ownerDid)) !== normalizePkhIdentifier(spaceId)) {

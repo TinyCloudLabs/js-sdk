@@ -1,0 +1,189 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const COURIER_CLI = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+const TC_CLI = fileURLToPath(new URL('../../cli/dist/index.js', import.meta.url));
+
+const DOC_FILES = [
+  '../README.md',
+  '../skills/courier/SKILL.md',
+  '../skills/courier/start.md',
+  '../../cli/README.md',
+  '../../cli/skills/courier/SKILL.md',
+  '../../cli/skills/courier/start.md',
+];
+
+const FORBIDDEN_REMOVED_COMMANDS = [
+  /\binvite --session\b/,
+  /\binvite serve\b/,
+  /\bsend --thread\b/,
+  /\bsend <peer> --new\b/,
+  /\bstart --link\b/,
+  /create-and-serve/,
+  /--wake\b/,
+  /--notify\b/,
+  /--notify-exec\b/,
+  /--install-systemd\b/,
+  /--install-launchd\b/,
+  /--unguarded\b/,
+  /--agent-cli\b/,
+  /--paseo-provider\b/,
+  /--wake-timeout\b/,
+  /--wake-budget\b/,
+];
+
+function runBin(binPath, args, home) {
+  const {
+    NODE_OPTIONS: _no,
+    TC_PROFILE: _tp,
+    TC_HOST: _th,
+    TC_PRIVATE_KEY: _tk,
+    ...ambient
+  } = process.env;
+  const res = spawnSync(process.execPath, [binPath, ...args], {
+    encoding: 'utf8',
+    timeout: 30_000,
+    env: {
+      ...ambient,
+      CI: '1',
+      TC_NO_AUTO_UPDATE: '1',
+      NO_COLOR: '1',
+      HOME: home,
+      TC_HOME: join(home, '.tinycloud'),
+      COURIER_HOME: join(home, '.courier'),
+    },
+  });
+  return { code: res.status ?? 1, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
+}
+
+test('shipped README, CLI README, and skill guides contain zero removed commands and stay synced', () => {
+  for (const rel of DOC_FILES) {
+    const abs = fileURLToPath(new URL(rel, import.meta.url));
+    const text = readFileSync(abs, 'utf8');
+    for (const pat of FORBIDDEN_REMOVED_COMMANDS) {
+      assert.equal(pat.test(text), false, `${rel} must not contain removed command matching ${pat}`);
+    }
+  }
+
+  for (const file of ['SKILL.md', 'start.md']) {
+    const src = readFileSync(fileURLToPath(new URL(`../skills/courier/${file}`, import.meta.url)), 'utf8');
+    const mirrored = readFileSync(fileURLToPath(new URL(`../../cli/skills/courier/${file}`, import.meta.url)), 'utf8');
+    assert.equal(mirrored, src, `packages/cli/skills/courier/${file} must match packages/courier/skills/courier/${file}`);
+  }
+
+  for (const rel of ['../README.md', '../skills/courier/SKILL.md', '../../cli/README.md']) {
+    const text = readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
+    assert.match(text, /connect --owner --profile owner/, `${rel} must show distinct owner profile connect`);
+    assert.match(text, /join .*--profile guest/, `${rel} must show distinct guest profile join`);
+  }
+
+  for (const rel of ['../README.md', '../skills/courier/SKILL.md']) {
+    const text = readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
+    assert.match(text, /watch --once --profile owner/, `${rel} must show watch --once --profile owner`);
+    assert.match(text, /--interval/, `${rel} must document watch --interval`);
+    assert.match(text, /\bready\b/, `${rel} must document watch ready event`);
+    assert.match(text, /\bwake\b/, `${rel} must document watch wake event`);
+    assert.match(text, /\bgrant-expired\b/, `${rel} must document watch grant-expired event`);
+  }
+});
+
+test('documented unified MLS CLI guide examples work on both standalone courier and bundled tinycloud courier', (t) => {
+  assert.equal(existsSync(COURIER_CLI), true, `Missing standalone CLI build at ${COURIER_CLI}`);
+  assert.equal(existsSync(TC_CLI), true, `Missing bundled CLI build at ${TC_CLI}`);
+
+  const baseRoot = process.env.COURIER_TEST_HOME || tmpdir();
+  const root = mkdtempSync(join(baseRoot, 'guide-cli-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  for (const [label, binPath, prefix] of [
+    ['standalone courier', COURIER_CLI, []],
+    ['bundled tinycloud courier', TC_CLI, ['courier']],
+  ]) {
+    const home = mkdtempSync(join(root, label.replace(/\s+/g, '-') + '-'));
+
+    for (const helpArgs of [
+      ['--help'],
+      ['connect', '--help'],
+      ['channel', '--help'],
+      ['agent', '--help'],
+      ['invite', '--help'],
+      ['join', '--help'],
+      ['credential', '--help'],
+      ['send', '--help'],
+      ['read', '--help'],
+      ['watch', '--help'],
+    ]) {
+      const r = runBin(binPath, [...prefix, ...helpArgs], home);
+      assert.equal(r.code, 0, `${label} ${helpArgs.join(' ')} failed: ${r.stderr}`);
+      if (helpArgs[0] === 'watch') {
+        assert.match(r.stdout, /--profile/);
+        assert.match(r.stdout, /--interval/);
+        assert.match(r.stdout, /--once/);
+        assert.match(r.stdout, /ready/);
+        assert.match(r.stdout, /wake/);
+        assert.match(r.stdout, /grant-expired/);
+      }
+    }
+
+    // Distinct owner profile setup + offline status
+    const ownerConn = runBin(binPath, [...prefix, 'connect', '--owner', '--profile', 'owner', '--host', 'https://node.example'], home);
+    assert.equal(ownerConn.code, 0, `${label} owner connect failed: ${ownerConn.stderr}`);
+    const ownerConnJson = JSON.parse(ownerConn.stdout.trim());
+    assert.equal(ownerConnJson.state, 'awaiting-grant');
+    assert.equal(ownerConnJson.role, 'owner');
+    assert.equal(ownerConnJson.profile, 'owner');
+
+    const ownerStatus = runBin(binPath, [...prefix, 'status', '--profile', 'owner'], home);
+    assert.equal(ownerStatus.code, 0, ownerStatus.stderr);
+    assert.equal(JSON.parse(ownerStatus.stdout.trim()).role, 'owner');
+
+    // Distinct agent device profile setup + offline status
+    const botConn = runBin(binPath, [...prefix, 'connect', '--profile', 'bot', '--host', 'https://node.example'], home);
+    assert.equal(botConn.code, 0, `${label} bot connect failed: ${botConn.stderr}`);
+    const botConnJson = JSON.parse(botConn.stdout.trim());
+    assert.equal(botConnJson.state, 'awaiting-grant');
+    assert.equal(botConnJson.profile, 'bot');
+
+    const botStatus = runBin(binPath, [...prefix, 'status', '--profile', 'bot'], home);
+    assert.equal(botStatus.code, 0, botStatus.stderr);
+    assert.equal(JSON.parse(botStatus.stdout.trim()).state, 'awaiting-grant');
+
+    // Owner profile refuses join; non-owner profile refuses invite
+    const ownerJoinErr = runBin(binPath, [...prefix, 'join', 'https://courier.tinycloud.xyz/c/invalid#not-an-invite', '--consent', '--profile', 'owner'], home);
+    assert.equal(ownerJoinErr.code, 1);
+
+    // Guest credential show on fresh profile fails cleanly pointing to credential acquire
+    const credShow = runBin(binPath, [...prefix, 'credential', 'show', '--email', 'alice@example.com', '--profile', 'guest'], home);
+    assert.equal(credShow.code, 1);
+    assert.match(credShow.stderr, /credential\.show\.NOT_FOUND/);
+    assert.match(credShow.stderr, /credential acquire/);
+
+    // Supported profile-based watch commands parse cleanly (exit 3 awaiting-grant on unconnected profiles, not exit 2 usage)
+    for (const watchArgs of [
+      ['watch', '--once', '--profile', 'owner'],
+      ['watch', '--once', '--interval', '5', '--profile', 'bot'],
+    ]) {
+      const w = runBin(binPath, [...prefix, ...watchArgs], home);
+      assert.equal(w.code, 3, `${label} ${watchArgs.join(' ')} must exit 3 awaiting-grant, got ${w.code}: ${w.stderr}`);
+    }
+
+    // Removed legacy flags/subcommands exit 2 cleanly instead of misleading users
+    for (const removed of [
+      ['invite', '--session', 's1'],
+      ['invite', 'serve', 'inv_1'],
+      ['send', '--thread', 't1', '--text', 'hi'],
+      ['watch', '--wake', 'none'],
+      ['watch', '--notify', 'exec'],
+      ['watch', '--install-systemd'],
+      ['watch', '--install-launchd'],
+    ]) {
+      const bad = runBin(binPath, [...prefix, ...removed], home);
+      assert.equal(bad.code, 2, `${label} ${removed.join(' ')} must exit 2, got ${bad.code}: ${bad.stderr}`);
+    }
+  }
+});

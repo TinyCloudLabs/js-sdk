@@ -18,6 +18,7 @@ export namespace tinycloud {
   export import completeSessionSetup = lib.completeSessionSetup;
   export import validatePersistedSession = lib.validatePersistedSession;
   export import validatePersistedSessionForRenewal = lib.validatePersistedSessionForRenewal;
+  export import validateSessionGrant = lib.validateSessionGrant;
   export import validateSessionRoot = lib.validateSessionRoot;
   export import generateHostSIWEMessage = lib.generateHostSIWEMessage;
   export import siweToDelegationHeaders = lib.siweToDelegationHeaders;
@@ -41,13 +42,6 @@ export namespace tinycloud {
   export import parseVerifiedRecapFromSiwe = lib.parseVerifiedRecapFromSiwe;
   // Protocol version
   export import protocolVersion = lib.protocolVersion;
-  // Vault crypto
-  export import vault_encrypt = lib.vault_encrypt;
-  export import vault_decrypt = lib.vault_decrypt;
-  export import vault_x25519_from_seed = lib.vault_x25519_from_seed;
-  export import vault_x25519_dh = lib.vault_x25519_dh;
-  export import vault_random_bytes = lib.vault_random_bytes;
-  export import vault_sha256 = lib.vault_sha256;
 }
 
 // Note: CreateDelegationWasmParams and CreateDelegationWasmResult types are available

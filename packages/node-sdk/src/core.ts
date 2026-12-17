@@ -14,7 +14,15 @@
  */
 
 // Re-export core values
-export { TinyCloud } from "@tinycloud/sdk-core";
+export {
+  TinyCloud,
+  NodeUnreachableError,
+  classifyNodeTransport,
+  deriveLocalLinkCandidatesFromRemoteUrl,
+  rankReachableDestinations,
+  type ActiveNodeInfo,
+  type NodeTransportKind,
+} from "@tinycloud/sdk-core";
 export { NodeNotRespondingError, NodeIdentityMismatchError, PartialNodeWriteError } from "@tinycloud/sdk-services";
 
 // Re-export core types
@@ -173,6 +181,12 @@ export {
   type UnifiedOwnerRootReceipt,
   type BootstrapWarning,
 } from "./TinyCloudNode";
+export type {
+  CreateTeamSpaceInput,
+  GrantCredentialAccessInput,
+  JoinTeamSpaceInput,
+  TeamSpaceMembership,
+} from "./team-space";
 
 export { AccountService } from "./account/AccountService";
 export type {

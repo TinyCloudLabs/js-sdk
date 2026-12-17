@@ -122,26 +122,9 @@ async function withNodeFetch<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-test("prepared OpenKey sign-in starts in iframe mode by default in the click handler", async () => {
+test("prepared OpenKey sign-in starts in popup mode by default in the click handler", async () => {
   open.mockClear();
   const setup = client();
-  const web = await setup.create();
-  await web.prepareSignIn();
-  let beforeFirstMicrotask = false;
-  const click = () => {
-    const signing = web.signIn();
-    beforeFirstMicrotask = open.mock.calls.length === 1;
-    return signing;
-  };
-  await expect(click()).rejects.toThrow("approval stopped by test");
-  expect(beforeFirstMicrotask).toBe(true);
-  expect(setup.modes).toEqual([{ mode: "iframe" }]);
-  expect(setup.legacyCalls).toEqual([]);
-});
-
-test("prepared OpenKey sign-in in explicit popup mode opens the popup in the click handler", async () => {
-  open.mockClear();
-  const setup = client(undefined, "popup");
   const web = await setup.create();
   await web.prepareSignIn();
   let beforeFirstMicrotask = false;
@@ -156,6 +139,23 @@ test("prepared OpenKey sign-in in explicit popup mode opens the popup in the cli
   expect(setup.legacyCalls).toEqual([]);
 });
 
+test("prepared OpenKey sign-in in explicit iframe mode opens in the click handler", async () => {
+  open.mockClear();
+  const setup = client(undefined, "iframe");
+  const web = await setup.create();
+  await web.prepareSignIn();
+  let beforeFirstMicrotask = false;
+  const click = () => {
+    const signing = web.signIn();
+    beforeFirstMicrotask = open.mock.calls.length === 1;
+    return signing;
+  };
+  await expect(click()).rejects.toThrow("approval stopped by test");
+  expect(beforeFirstMicrotask).toBe(true);
+  expect(setup.modes).toEqual([{ mode: "iframe" }]);
+  expect(setup.legacyCalls).toEqual([]);
+});
+
 test("OpenKey sign-in without preparation opens after the click handler", async () => {
   open.mockClear();
   const setup = client();
@@ -164,7 +164,7 @@ test("OpenKey sign-in without preparation opens after the click handler", async 
   expect(open.mock.calls).toHaveLength(0);
   await expect(signing).rejects.toThrow("approval stopped by test");
   expect(open.mock.calls).toHaveLength(1);
-  expect(setup.modes).toEqual([{ mode: "iframe" }]);
+  expect(setup.modes).toEqual([{ mode: "popup" }]);
   expect(setup.legacyCalls).toEqual([]);
 });
 

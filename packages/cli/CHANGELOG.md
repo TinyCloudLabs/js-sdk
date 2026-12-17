@@ -1,5 +1,161 @@
 # @tinycloud/cli
 
+## 1.21.0
+
+### Minor Changes
+
+- 5988b83: `tinycloud share publish --to person@example.com` (or `--to email:person@example.com`) shares to one email address. Only the person who proves that address through the built-in OpenCredentials issuer can open the share, and you give no credential options. If the CLI can't reach that issuer, or the issuer doesn't match the one the CLI trusts, it stops with `UNAVAILABLE` (exit 4) and nothing is shared. To use another issuer, give `--credential-descriptor`, `--issuer-did` and `--issuer-kid` together. `--notify` emails the invitation to that address. If the sign-in can't decrypt, the CLI asks the owner to approve the share's own key first and publishes only after that. Publish from a dedicated publisher profile signed in with OpenKey: a delegate-session (agent) profile cannot publish to an email address and fails with `AUTH_REQUIRED` (exit 3). `--to did:` and `--to domain:` are refused with `UNAVAILABLE` (exit 4). Needs a TinyCloud node with named keys switched on.
+
+  Upgrading: `--to email:` stopped with `UNAVAILABLE` in earlier versions; it shares to that address.
+
+  Details: TC-3582
+
+## 1.20.1
+
+### Patch Changes
+
+- 19787e4: An OpenKey sign-in link for a profile that belongs to a wallet now says which wallet and profile it is for, and how to use another OpenKey account: make a new profile with `tinycloud init --name <new-profile> --key-only`, then run the command again with `--profile <new-profile>`. `tinycloud profile list` shows the profiles you already have. This appears with the paste, device, approval-link and browser sign-ins, with `onboard` (with or without `--timeout`) and with `auth request --grant --device`. When an approval wait ends with exit 8, these lines come before the final `Next:` line, which stays last.
+
+  The `OPENKEY_OWNER_MISMATCH` messages now name both wallets and give the same steps. When both sides hold the same address on different chains, they show the full `did:pkh` identifiers. A sign-in with `--owner` on a profile without an owner says which wallet the sign-in expects. Error codes and exit codes are unchanged.
+
+  Details: TC-3328, TC-57
+
+## 1.20.0
+
+### Minor Changes
+
+- 8eeb38f: Consolidate TinyCloud Courier into `@tinycloud/courier` `0.12.0` (`@tinycloud/courier/browser` and `@tinycloud/courier/a2a`) and one `tc courier` CLI command family carrying A2A v1.0 objects over end-to-end encrypted MLS channels with real-time SSE delivery and invitation links.
+
+  Details: TC-4690
+
+## 1.19.1
+
+### Patch Changes
+
+- Updated dependencies [ca4c4cd]
+  - @tinycloud/operations@0.12.3
+
+## 1.19.0
+
+### Minor Changes
+
+- fbcbd0b: `tinycloud space host <name>` (alias `space create`) now works for accounts that sign in with OpenKey. The CLI asks the storage server for its key for the space, then asks the owner to approve hosting through an OpenKey approval link. Once the owner approves, the CLI hands the signed delegation to the server and prints `{"spaceId","name","hosted":true,"server"}`. New options: `--server <url>` picks the storage server (default: the profile's server), and `--timeout <duration>` makes the command exit 8 with the pending link so an agent can send it to the owner and run the same command again to finish. A declined request exits 5 (`APPROVAL_REQUEST_DECLINED`). If the server's answer is lost, running the same command again sends the same approval; if that still does not show whether the server hosts the space, the command exits with `SPACE_HOST_UNCONFIRMED`, and the next run makes a new approval link that gives a definite answer. Local-key profiles host as before. The hint shown when an OpenKey owner's space is not hosted yet now points at this command.
+
+  `@tinycloud/share-envelope` adds the typed `space-host` approval request the CLI uses: `buildSpaceHostApprovalSpec` builds it from the space, the server address and the server's key, and `checkSpaceHostResultBinding` checks the answer.
+
+  Details: TC-4651
+
+## 1.18.1
+
+### Patch Changes
+
+- 9b9f710: Speed up `feed withdraw` and `feed publish --supersedes` on large Feeds by reading only the named card at each check.
+
+  Details: TC-4107
+
+## 1.18.0
+
+### Minor Changes
+
+- 505d377: `tc share --to x:<account id>` and `--to x:@handle` name an X account. A numeric id is used as given; a handle is resolved once to its numeric id and is not stored. `tc share` refuses X account targets with `UNSUPPORTED_TARGET`, and nothing is shared.
+
+  Details: TC-1553
+
+### Patch Changes
+
+- Updated dependencies [505d377]
+  - @tinycloud/sdk-core@3.30.0
+  - @tinycloud/node-sdk@3.30.0
+  - @tinycloud/operations@0.12.2
+
+## 1.17.1
+
+### Patch Changes
+
+- Updated dependencies [9886237]
+  - @tinycloud/sdk-core@3.29.0
+  - @tinycloud/node-sdk@3.29.0
+  - @tinycloud/operations@0.12.1
+
+## 1.17.0
+
+### Minor Changes
+
+- d48e0a4: Use `tc courier channels` to connect an agent, follow conversations and reply to mentions. The CLI loads Channels only when you use that command.
+
+  Details: TC-4690
+
+- be88189: Include `credentials`, `files-for-you`, and `messages` in `BOOTSTRAP_SPACE_NAMES` with canonical space manifests so v2 location records and TinyCloud One repair include all first-party spaces (`biometrics` remains excluded until explicit enrollment).
+
+  Add `registry-publish` approval request support (`buildRegistryPublishApprovalSpec`, `checkRegistryPublishResultBinding`) to `@tinycloud/share-envelope/links` and wire OpenKey approval-link signing (including `--timeout` and pending-request resumption) into `tinycloud registry publish` so OpenKey profiles can sign and publish v2 location records from the CLI without raw private keys.
+
+  Details: TC-4650, TC-4651
+
+- 6154b4b: Each secret has its own key, and reading one takes one approval. `tc secrets put` seals every secret to its own key on the default network (`urn:tinycloud:encryption:<owner>:default/secrets/<name>`), and its one approval covers the record and `key.create` and `decrypt` on that key. A node without per-secret keys returns `NAMED_KEYS_UNSUPPORTED`. `tinycloud.secrets.get`, `tc secrets get` and a manifest `secrets` block ask for decrypt on each named secret's own key together with the read, so the owner approves once and the read goes straight through. `composeManifestRequest` and `resolveManifest` take an `ownerDid` option for this. A session that already reads with the network decrypt keeps it.
+
+  Details: TC-4685
+
+- 590ca82: BREAKING: DataVault always uses your encryption network; `vault.unlock(signer)` and key grants via `.well-known/vault-pubkey` are removed.
+
+  The vault is ready as soon as you sign in: `put`, `get`, `head`, `list`, `delete` and `getShared` work with no extra step. `DataVaultService` takes `{ spaceId, encryption, tc: { kv } }`, and `encryption` is required.
+
+  Removed from the public API:
+  - `vault.unlock`, `vault.lock`, `vault.clearCache`, `vault.isUnlocked`, `vault.publicKey`, `vault.grant`, `vault.reencrypt`, `vault.revoke`, `vault.listGrants` and `vault.resolvePublicKey`.
+  - `secrets.unlock`, `secrets.lock` and `secrets.isUnlocked`, and the `getUnlockSigner` option of the Node and web secrets services.
+  - `createVaultCrypto`, `VaultCrypto`, `WasmVaultFunctions`, `VaultGrantOptions`, `VaultPublicSpaceKVActions`, `VaultVersionConfig` and `CURRENT_VAULT_VERSION`, and the `keyRotation` option of `DataVaultConfig`.
+  - The `vault_derive_key` WASM binding.
+  - The `tc vault unlock` CLI command; the other `tc vault` commands no longer unlock first.
+
+  Reading a `vault/<key>` entry stored as a `{ data, metadata }` record returns an `UNSUPPORTED_FORMAT` error that names the entry. Delete it and store the value again with `vault.put`.
+
+  Upgrading: remove `vault.unlock(...)` and `secrets.unlock(...)` calls. To share an entry, give the reader a delegation that covers the entry and decrypt on your encryption network; the reader opens it with `vault.getShared`.
+
+  Details: TC-2518
+
+### Patch Changes
+
+- 49130af: Support the reserved `biometrics/voiceprint/v1` deletable named key across `@tinycloud/sdk-services`, `@tinycloud/sdk-core`, `@tinycloud/node-sdk`, `@tinycloud/web-sdk`, and `@tinycloud/cli`.
+  - `NamedKeyClient` treats `biometrics/...` paths as seeded (`deletable`) keys and fetches descriptors through authenticated key-describe calls rather than unauthenticated public gets.
+  - Manifest expansion permits `tinycloud.encryption/decrypt` and `tinycloud.encryption/key.create` on exact `urn:tinycloud:encryption:<owner>:default/biometrics/voiceprint/v1` entries while refusing broader `biometrics/` prefixes or paths.
+  - `tc --keys` refuses `biometrics` prefixes so CLI named-key grants cannot target the biometrics namespace.
+
+  Details: TC-4655
+
+- 02aee12: The CLI starts about ten times faster. From an npm global install, `tinycloud --version`, `--help`, `profile list` and command help finish in 80 to 120 ms instead of about 950 ms, in a terminal and with piped output. Each command now loads only its own code. Before switching to a new version, background updates also check that its commands load.
+
+  Details: TC-4680
+
+- 6da9c73: The SDKs no longer load `siwe` or `ethers`. `SiweMessage` now comes from `@tinycloud/sdk-core`, which builds and parses messages with `@spruceid/siwe-parser` and verifies signatures with the noble code it already ships. Its messages are byte-identical to `siwe` 3.0.0's, and a test compares the two. `verify()` keeps the same options and error types. `sdk-core` also exports `generateNonce`.
+
+  Effect: importing `@tinycloud/sdk-core` or `@tinycloud/node-sdk` no longer pulls in ethers (about 170 ms of module loading in Node), the web-sdk bundle drops its ethers v5 copy (about 357 KB raw, 123 KB gzip), and node-sdk's dist roughly halves. `PrivateKeySigner` derives its address with noble, and an invalid private key now throws.
+
+  Details: TC-4653
+
+- 38ba3d0: `tinycloud node tray` reads a local node's spaces and delegates from its content folder, `Storage.noindex` on macOS, so a Mac node's data stays out of Spotlight.
+
+  Details: TC-1445
+
+- 271a097: `tinycloud secrets migrate` now reads and reseals up to 6 secrets at a time instead of one by one, so moving many secrets onto their own keys finishes much sooner. Counts and approvals are unchanged, and a rerun still moves exactly what is left. If a move stops on an error, a few secrets already in progress may finish moving first; a rerun then counts them as already moved. SDK callers can set `concurrency` (1 to 16) on `migrateSecrets`.
+
+  Details: TC-4255
+
+- 776a5fc: Align `@tinycloud/web-sdk`'s bundled WASM and the vendored capability registry with tinycloud-node release v1.26.41 (commit `f8463322`).
+  - `@tinycloud/web-sdk`: bundles the v1.26.41 browser WASM (`dist/index.mjs` drops from 4,437,463 to 4,071,839 raw bytes; 1,380,526 to 1,269,012 bytes gzip -9 under Node zlib). `invoke` signs invocations with a 120-second default expiry (was 60), and session signatures with recovery id 0/1 produce the same delegation CID as 27/28.
+  - `@tinycloud/bootstrap`: re-vendors `CAPABILITY_REGISTRY` from `tinycloud-node@f8463322` and adds the `tinycloud.encryption/key.*`, `tinycloud.encryption/member.admit`, `tinycloud.space/delete`, `tinycloud.space/retire-owner` and `tinycloud.resource/*` actions (typed on `ENCRYPTION` and `SPACE`).
+  - `@tinycloud/sdk-services`: isolates and lazily initializes `grantableActions` and `capabilityServices` in `capabilityErrors.ts` so entrypoints that do not call `validatedCapabilityOf` or `parseCapabilityResource` tree-shake `CAPABILITY_REGISTRY`.
+  - `@tinycloud/cli`: updates `GRANTABLE_ACTIONS` and `CAPABILITY_SERVICES` in `output/errors.ts` (and rebuilt `dist/`) to match the v1.26.41 capability registry.
+
+  Details: TC-4681
+
+- Updated dependencies [ee11fa0]
+- Updated dependencies [e6f818c]
+- Updated dependencies [6154b4b]
+- Updated dependencies [590ca82]
+- Updated dependencies [776a5fc]
+  - @tinycloud/operations@0.12.0
+  - @tinycloud/node-sdk-wasm@2.0.0
+  - @tinycloud/node-sdk@3.28.2
+
 ## 1.16.0
 
 ### Minor Changes

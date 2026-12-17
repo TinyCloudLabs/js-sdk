@@ -9,12 +9,13 @@ import {
 import { CLIError, wrapError } from "../output/errors.js";
 
 /** Run the paste flow with `chunks` as stdin. */
-async function pasteWithStdin(chunks: string[], options: { did?: string; jwk?: object; openkeyApiHost?: string } = {}) {
+async function pasteWithStdin(chunks: string[], options: { did?: string; jwk?: object; openkeyApiHost?: string; profileName?: string; expectedOwner?: string } = {}) {
   const stdin = Object.getOwnPropertyDescriptor(process, "stdin");
   Object.defineProperty(process, "stdin", { configurable: true, value: Readable.from(chunks) });
   try {
     return await startAuthFlow(options.did ?? "did:key:z6MkDelegate", {
       paste: true, openkeyHost: "https://openkey.test", jwk: options.jwk, openkeyApiHost: options.openkeyApiHost,
+      profileName: options.profileName, expectedOwner: options.expectedOwner,
     });
   } finally {
     if (stdin) Object.defineProperty(process, "stdin", stdin);
@@ -215,3 +216,32 @@ describe("paste login cancellation", () => {
   });
 });
 
+
+describe("paste login for a profile that belongs to one wallet (TC-3328)", () => {
+  const wallet = "0xd559CCd9EB87c530A9a349262669386dE93cf412";
+
+  test("prints which wallet and profile the link is for, and how to use another account", async () => {
+    const printed: string[] = [];
+    const error = spyOn(console, "error").mockImplementation(((...args: unknown[]) => { printed.push(args.join(" ")); }) as never);
+    try {
+      await expect(pasteWithStdin([], { profileName: "publisher", expectedOwner: `did:pkh:eip155:1:${wallet}` })).rejects.toBeInstanceOf(CLIError);
+    } finally {
+      error.mockRestore();
+    }
+    const text = printed.join("\n");
+    expect(text).toContain(`wallet ${wallet} (profile "publisher")`);
+    expect(text).toContain("init --name <new-profile> --key-only");
+    expect(text).toContain("profile list");
+    expect(text.indexOf(wallet)).toBeGreaterThan(text.indexOf("https://openkey.test"));
+  });
+  test("prints no owner line when the profile belongs to no wallet yet", async () => {
+    const printed: string[] = [];
+    const error = spyOn(console, "error").mockImplementation(((...args: unknown[]) => { printed.push(args.join(" ")); }) as never);
+    try {
+      await expect(pasteWithStdin([], { profileName: "fresh" })).rejects.toBeInstanceOf(CLIError);
+    } finally {
+      error.mockRestore();
+    }
+    expect(printed.join("\n")).not.toContain("init --name <new-profile>");
+  });
+});

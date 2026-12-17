@@ -39,7 +39,15 @@ import "./nodeDefaults";
 import "./replication/node-loader";
 
 // Re-export core values
-export { TinyCloud } from "@tinycloud/sdk-core";
+export {
+  TinyCloud,
+  NodeUnreachableError,
+  classifyNodeTransport,
+  deriveLocalLinkCandidatesFromRemoteUrl,
+  rankReachableDestinations,
+  type ActiveNodeInfo,
+  type NodeTransportKind,
+} from "@tinycloud/sdk-core";
 export { NodeNotRespondingError, NodeIdentityMismatchError, PartialNodeWriteError } from "@tinycloud/sdk-services";
 
 // Re-export core types
@@ -237,6 +245,21 @@ export {
   BOOTSTRAP_COMPLETION_MARKER_VERSION,
   ACCEPTED_MARKER_VERSIONS,
 } from "./TinyCloudNode";
+export type {
+  CreateTeamSpaceInput,
+  GrantCredentialAccessInput,
+  JoinTeamSpaceInput,
+  TeamSpaceMembership,
+} from "./team-space";
+export {
+  createOrgMembershipRequirement,
+  createXAccountCredentialRequirement,
+  teamSpaceCapabilityCeiling,
+  teamSpaceMemberCapabilities,
+  validateTeamSpace,
+  type CredentialAccessGrant,
+  type TeamSpace,
+} from "@tinycloud/sdk-core";
 export {
   extractSiweExpiration,
   SECRET_KEY_GRANT_DEFAULT_MS,

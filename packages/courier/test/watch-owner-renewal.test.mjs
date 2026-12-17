@@ -9,7 +9,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { test, mock } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { ed25519 } from '@noble/curves/ed25519';
+import { ed25519 } from '@noble/curves/ed25519.js';
 import { blake3 } from '@noble/hashes/blake3';
 import { bases } from 'multiformats/basics';
 import { CID } from 'multiformats/cid';

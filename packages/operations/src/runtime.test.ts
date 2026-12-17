@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NodeWasmBindings, PrivateKeySigner, TinyCloudNode } from "@tinycloud/node-sdk";
-import type { PermissionEntry } from "@tinycloud/sdk-core";
+import { NodeNotFoundError, RegistryUnavailableError, type PermissionEntry } from "@tinycloud/sdk-core";
 
 import { canonicalizeCapabilities, evaluateAuthority } from "./authority.js";
 import type { OperationDefinition, RuntimeOperationContext } from "./contract.js";
@@ -229,6 +229,113 @@ test("skipped-grant warnings publish fixed codes, never a node response or a sto
     expect(published).not.toContain(responseCanary);
     expect(published).not.toContain(userinfoCanary);
     expect(published).not.toContain("evil.example");
+  } finally {
+    fixture.hermetic.stop();
+  }
+});
+
+/** Activation of `cid` fails with `error`; every other grant activates for real. */
+function failActivation(cid: string, error: () => Error) {
+  const original = TinyCloudNode.prototype.useRuntimeDelegation;
+  return spyOn(TinyCloudNode.prototype, "useRuntimeDelegation").mockImplementation(
+    async function (this: TinyCloudNode, delegation: Parameters<TinyCloudNode["useRuntimeDelegation"]>[0]) {
+      if (delegation.cid === cid) throw error();
+      return original.call(this, delegation);
+    } as TinyCloudNode["useRuntimeDelegation"],
+  );
+}
+
+const UNROUTED_OWNER = "did:pkh:eip155:1:0x0000000000000000000000000000000000000001";
+
+/** What sdk-core's `denyRoute` throws: the owner's verified record names no server for the space. */
+function unroutedByRecord(): Error {
+  return new NodeNotFoundError(UNROUTED_OWNER, {
+    status: "registered", subject: UNROUTED_OWNER, source: "offchain", sequence: 1, hosts: [],
+  } as unknown as ConstructorParameters<typeof NodeNotFoundError>[1]);
+}
+
+for (const requirement of ["authenticated", "restored"] as const) {
+  test(`${requirement}: a grant the owner's registry record routes nowhere is skipped and the others still install`, async () => {
+    const fixture = await createAuthRuntimeFixture();
+    const grants = [
+      await fixture.hermetic.mintDelegation(),
+      await fixture.hermetic.mintDelegation(),
+      await fixture.hermetic.mintDelegation(),
+    ];
+    expect(new Set(grants.map(({ cid }) => cid)).size).toBe(3);
+    const activations = failActivation(grants[1]!.cid, unroutedByRecord);
+    try {
+      await persistRuntimeDelegations(fixture, grants);
+      const runtime = await createInvocationRuntime({ profile: fixture.profile }, requirement);
+      if (!runtime.ok) throw new Error(`expected a runtime: ${runtime.error.code}`);
+      const context = runtime.context as RuntimeOperationContext;
+      expect(installedCids(context)).toEqual([grants[0]!.cid, grants[2]!.cid]);
+      expect(context.runtime.replayedGrants).toBe(2);
+      expect(context.runtime.warnings).toEqual([
+        { code: "STORED_GRANT_SKIPPED", reason: "unrouted", grantCid: grants[1]!.cid },
+      ]);
+      expect(context.runtime.skippedGrantReasons).toEqual(["unrouted"]);
+      expect(context.runtime.granted).toEqual(canonicalizeCapabilities(fixture.hermetic.permissions));
+    } finally {
+      activations.mockRestore();
+      fixture.hermetic.stop();
+    }
+  });
+}
+
+test("a transient or unanswered routing failure still fails the runtime, without the session key as principal", async () => {
+  const fixture = await createAuthRuntimeFixture();
+  const cases = [
+    { label: "registry unavailable", code: "REGISTRY_UNAVAILABLE", retryable: true,
+      error: () => new RegistryUnavailableError(UNROUTED_OWNER, undefined, { message: "timed out" }) },
+    { label: "unregistered owner with no host", code: "NODE_NOT_FOUND", retryable: false,
+      error: () => new NodeNotFoundError(UNROUTED_OWNER, {
+        status: "unregistered", subject: UNROUTED_OWNER, source: "offchain", hosts: [],
+      } as ConstructorParameters<typeof NodeNotFoundError>[1]) },
+  ] as const;
+  try {
+    const grants = [await fixture.hermetic.mintDelegation(), await fixture.hermetic.mintDelegation()];
+    await persistRuntimeDelegations(fixture, grants);
+    for (const { label, code, retryable, error } of cases) {
+      for (const requirement of ["authenticated", "restored"] as const) {
+        const activations = failActivation(grants[1]!.cid, error);
+        try {
+          const runtime = await createInvocationRuntime({ profile: fixture.profile }, requirement);
+          expect(runtime.ok, `${label} ${requirement}`).toBe(false);
+          if (runtime.ok) continue;
+          expect(runtime.error, `${label} ${requirement}`).toMatchObject({ code, retryable });
+          // The fixture's stored `did` is the session key; it is not the principal.
+          expect(runtime.context.posture).toBe("delegate-session");
+          expect(runtime.context.principalDid, `${label} ${requirement}`).toBeUndefined();
+          expect(runtime.context.sessionDid).toBe(fixture.sessionDid);
+          expect(JSON.stringify(runtime)).not.toContain(`"principalDid":"${fixture.sessionDid}"`);
+        } finally {
+          activations.mockRestore();
+        }
+      }
+    }
+  } finally {
+    fixture.hermetic.stop();
+  }
+});
+
+test("a failed delegate-session runtime still reports a stored principal that is the owner", async () => {
+  const fixture = await createAuthRuntimeFixture();
+  try {
+    const stored = await readJson<Record<string, unknown>>(profileConfigPath(fixture.profile));
+    if (stored === null) throw new Error("expected the stored fixture profile");
+    await writeJsonAtomic(profileConfigPath(fixture.profile), {
+      ...stored, did: fixture.hermetic.ownerDid, ownerDid: fixture.hermetic.ownerDid,
+    });
+    await rm(sessionPath(fixture.profile));
+    const runtime = await createInvocationRuntime({ profile: fixture.profile });
+    if (runtime.ok) throw new Error("expected a failed runtime");
+    expect(runtime.error.code).toBe("SESSION_NOT_FOUND");
+    expect(runtime.context).toMatchObject({
+      posture: "delegate-session",
+      principalDid: fixture.hermetic.ownerDid,
+      ownerDid: fixture.hermetic.ownerDid,
+    });
   } finally {
     fixture.hermetic.stop();
   }

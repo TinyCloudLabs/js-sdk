@@ -9,8 +9,13 @@ import type {
   IEncryptionService,
 } from "../encryption";
 import type { NamedKeyClient } from "../encryption/namedKeys";
+
 import type { PermissionHint, ServiceError } from "../types";
 import type { RoutingFailure } from "../resourceRouting";
+
+/** The named-key calls a vault makes. */
+export type VaultNamedKeys = Pick<NamedKeyClient, "encrypt" | "decrypt"> &
+  Partial<Pick<NamedKeyClient, "clearDescriptorCache">>;
 
 export interface VaultNetworkEncryptionConfig {
   /** Default encryption network used for inline vault envelopes. */
@@ -26,7 +31,7 @@ export interface VaultNetworkEncryptionConfig {
    * TC-3284), loaded on first use. It signs with the same session as
    * `decryptCapabilityProof`.
    */
-  namedKeys?: () => Promise<Pick<NamedKeyClient, "encrypt" | "decrypt">>;
+  namedKeys?: () => Promise<VaultNamedKeys>;
 }
 
 /**

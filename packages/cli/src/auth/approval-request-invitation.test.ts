@@ -411,3 +411,26 @@ test("approveEmailInviteKey refuses a profile that records no owner account, and
   expect(node.getRuntimePermissionDelegations()).toEqual([]);
 });
 void mock;
+
+test("an invitation link names no owner wallet: the approver chooses the key (TC-3328)", async () => {
+  const asked: Array<{ ownerNotice?: string }> = [];
+  await acquireApprovalRequest(did, {
+    profileName: "approval", jwk: key, host, invitationContext: context(), expectedOwner: ownerDid,
+    openkeyHost: "https://openkey.example", openkeyApiHost: server.url.origin, noPopup: true, onApprovalRequest: (request) => { asked.push(request); },
+  });
+  expect(asked).toHaveLength(1);
+  expect(asked[0]).not.toHaveProperty("ownerNotice");
+  await rm(pendingFile(), { force: true });
+  const printed: string[] = [];
+  const error = spyOn(console, "error").mockImplementation(((...args: unknown[]) => { printed.push(args.join(" ")); }) as never);
+  try {
+    await acquireApprovalRequest(did, {
+      profileName: "approval", jwk: key, host, invitationContext: context({ subjectName: "other.md" }), expectedOwner: ownerDid,
+      openkeyHost: "https://openkey.example", openkeyApiHost: server.url.origin, noPopup: true,
+    });
+  } finally {
+    error.mockRestore();
+  }
+  expect(printed.some((line) => line.startsWith("Approve this request in OpenKey"))).toBe(true);
+  expect(printed.join("\n")).not.toContain("This link is for the OpenKey account");
+});

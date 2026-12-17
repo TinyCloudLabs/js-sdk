@@ -1,16 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { Command } from "commander";
-import { CONFIG_DIR } from "../config/constants.js";
 import { ProfileManager } from "../config/profiles.js";
 import { readNodeSecretEnvForSpawn, resolveLocalNodePaths } from "../lib/local-node.js";
 import { registerSetupCommand, runSetupWorkflow } from "./setup.js";
 
 const tempDirs: string[] = [];
 
-function makeTempBinDir(): string {
+function makeTempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "tc-setup-cmd-test-"));
   tempDirs.push(dir);
   return dir;
@@ -48,12 +47,13 @@ describe("tinycloud setup command", () => {
   });
 
   test("provisions config, 0600 secret, systemd unit, DID-pinned profile with zero secret leaks", async () => {
-    const binDir = makeTempBinDir();
+    const binDir = makeTempDir();
     const fakeBin = join(binDir, "tinycloud-node");
     writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n");
     chmodSync(fakeBin, 0o755);
 
-    const testHome = dirname(CONFIG_DIR);
+    // Node files, service units and pid records live in a home of the test's own; signals reach no real process.
+    const testHome = makeTempDir();
     const paths = resolveLocalNodePaths({ homeDir: testHome });
     const profileName = `setup-test-${Date.now()}`;
     let spawnedPid = false;
@@ -78,6 +78,7 @@ describe("tinycloud setup command", () => {
           },
           isPidAlive: () => true,
           readPidCmdline: () => `${fakeBin} serve --config ${paths.configFile}`,
+          sendSignal: () => {},
         },
         waitReadyImpl: async () => ({
           healthy: true,

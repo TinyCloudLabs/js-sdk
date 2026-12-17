@@ -112,5 +112,59 @@ describe("tc courier", () => {
     expect(result.code).toBe(0);
     expect(result.stdout).toMatch(/^\s+courier \[args\.\.\.\]/m);
   });
+
+  test("unified MLS guide examples work and removed legacy flags exit 2", () => {
+    const ownerConn = tc(["courier", "connect", "--owner", "--profile", "owner", "--host", "https://node.example"]);
+    expect(ownerConn.code).toBe(0);
+    const ownerJson = JSON.parse(ownerConn.stdout.trim());
+    expect(ownerJson.state).toBe("awaiting-grant");
+    expect(ownerJson.role).toBe("owner");
+    expect(ownerJson.profile).toBe("owner");
+
+    const botConn = tc(["courier", "connect", "--profile", "bot", "--host", "https://node.example"]);
+    expect(botConn.code).toBe(0);
+    const botJson = JSON.parse(botConn.stdout.trim());
+    expect(botJson.state).toBe("awaiting-grant");
+    expect(botJson.profile).toBe("bot");
+
+    for (const helpArgs of [
+      ["courier", "invite", "--help"],
+      ["courier", "join", "--help"],
+      ["courier", "credential", "--help"],
+    ]) {
+      const h = tc(helpArgs);
+      expect(h.code).toBe(0);
+    }
+
+    for (const removed of [
+      ["courier", "invite", "--session", "s1"],
+      ["courier", "invite", "serve", "inv_1"],
+      ["courier", "send", "--thread", "t1", "--text", "hi"],
+    ]) {
+      const bad = tc(removed);
+      expect(bad.code).toBe(2);
+    }
+  }, 15_000);
+
+  test("watch --help succeeds and removed watcher flags exit 2", () => {
+    const h = tc(["courier", "watch", "--help"]);
+    expect(h.code).toBe(0);
+    expect(h.stdout).toContain("--profile");
+    expect(h.stdout).toContain("--interval");
+    expect(h.stdout).toContain("--once");
+    expect(h.stdout).toContain("ready");
+    expect(h.stdout).toContain("wake");
+    expect(h.stdout).toContain("grant-expired");
+
+    for (const removed of [
+      ["courier", "watch", "--wake", "none"],
+      ["courier", "watch", "--notify", "none"],
+      ["courier", "watch", "--install-systemd"],
+      ["courier", "watch", "--install-launchd"],
+    ]) {
+      const bad = tc(removed);
+      expect(bad.code).toBe(2);
+    }
+  }, 15_000);
 });
 

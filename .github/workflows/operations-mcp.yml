@@ -90,7 +90,8 @@ jobs:
           bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test packages/node-sdk/src/TinyCloudNode.accountRegistrySync.test.ts
           bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test packages/mcp/src/results.test.ts packages/mcp/src/tools.test.ts packages/mcp/src/stdio.test.ts packages/mcp/src/http.test.ts packages/mcp/src/remote-store.test.ts packages/mcp/src/http.e2e.test.ts
           bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test packages/cli/src/commands/share.test.ts
-          bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test packages/cli/src/commands/share-email-unavailable.test.ts
+          bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test packages/cli/src/commands/share-email.test.ts
+          bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test packages/cli/src/share/adapters-invite-approval.test.ts
           bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test packages/cli/src/commands/share-addressed-unavailable.test.ts
           bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test packages/cli/src/commands/share-receive-email-claim.test.ts
           bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test packages/cli/src/commands/share-artifact.test.ts
@@ -101,12 +102,19 @@ jobs:
           bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test packages/cli/src/share/native-receive.test.ts
           bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test packages/cli/src/commands/share-folder.test.ts
           bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test packages/cli/src/share/html-folder.test.ts
+      - name: Run CLI test home isolation checks
+        run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test packages/cli/src/lib/test-home-isolation.test.ts
+          # A bare run from the package gets its home from packages/cli/bunfig.toml.
+          cd packages/cli && bun test src/lib/test-home-isolation.test.ts
       - name: Run production private-key secrets regression in isolation
         run: bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test packages/cli/src/commands/secrets-private-key-production.test.ts
       - name: Run MCP CLI regression in isolation
         run: bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test packages/mcp/src/cli.test.ts
       - name: Run packed MCP CLI regression in isolation
         run: bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test packages/mcp/src/packed-cli.test.ts
+      - name: Test Courier MLS and A2A suites
+        run: node --import ./packages/courier/test/setup-home.mjs --test --test-timeout=120000 packages/courier/test/mls-*.test.mjs packages/courier/test/a2a*.test.mjs
       - name: Verify generated files and coverage ledger
         run: |
           bun run check:operations-mcp
@@ -214,7 +222,6 @@ jobs:
             # Run in their own step in conformance-core:
             [packages/cli/src/commands/secrets-private-key-production.test.ts]="run in isolation by its own step"
             # Known failures, tracked:
-            [packages/cli/src/config/shared-state-writers.test.ts]="fails on master: test-support harness writes shared state directly; TC-1898"
             [tests/cli/duckdb/duckdb.test.ts]="needs a DuckDB-enabled node; the node binary the live-node lanes use is built without DuckDB; TC-1965"
           )
           failed=()

@@ -43,13 +43,64 @@ const invitationContext = z.object({
   subjectKind: z.enum(["session", "file"]), subjectName: z.string().min(1).max(120),
   acceptanceExpiresAt: isoUtc, accessExpiresAt: isoUtc,
  }).strict();
+const registryPublishNode = z.object({
+  did: z.string().min(1).max(256),
+  url: origin,
+}).strict();
+const registryPublishSpaceNode = z.object({
+  did: z.string().min(1).max(256),
+  mode: z.enum(["read-write", "read-only"]),
+}).strict();
+const registryPublishSpace = z.object({
+  space: z.string().min(1).max(256),
+  nodes: z.array(registryPublishSpaceNode).min(1).max(16),
+}).strict();
+const registryPublishPayload = z.object({
+  version: z.literal(2),
+  subject: z.string().regex(/^did:pkh:eip155:[1-9]\d*:0x[0-9a-fA-F]{40}$/),
+  nodes: z.array(registryPublishNode).max(32),
+  spaces: z.array(registryPublishSpace).max(64),
+  encryptionNode: z.string().min(1).max(256).nullable(),
+  updated_at: z.string().min(1).max(64),
+  sequence: z.number().int().nonnegative(),
+}).strict();
+/**
+ * A location-registry publication intent (TC-4651), sealed into the signed approval request body.
+ * It carries no delegated permissions: the owner reviews the plain-English storage settings in
+ * OpenKey and returns a single owner signature over the canonical v2 location record payload.
+ */
+const registryPublishContext = z.object({
+  kind: z.literal("registry-publish"),
+  version: z.literal(1),
+  payload: registryPublishPayload,
+}).strict();
+const spaceHostPayload = z.object({
+  /** The space to host, `tinycloud:pkh:eip155:<chainId>:<address>:<name>`, the address in EIP-55 form. */
+  spaceId: z.string().regex(/^tinycloud:pkh:eip155:[1-9]\d{0,15}:0x[0-9a-fA-F]{40}:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/),
+  /** The storage server's origin; always the request's `nodeOrigin`. */
+  nodeOrigin: origin,
+  /** The storage server's key for this space (`GET /peer/generate/<space>`). */
+  nodeDid: z.string().refine((value) => {
+    const key = linkIssuerPublicKey(value);
+    return key !== null && ed25519KeyProblem(key) === null;
+  }),
+}).strict();
+/**
+ * A request to host ONE of the owner's spaces on ONE storage server (TC-4651). It carries no delegated permissions:
+ * OpenKey builds the host message from these three values, the owner reviews that message, and the result is the
+ * owner's signature over it.
+ */
+const spaceHostContext = z.object({
+  kind: z.literal("space-host"), version: z.literal(1), payload: spaceHostPayload,
+}).strict();
+const approvalContext = z.discriminatedUnion("kind", [invitationContext, registryPublishContext, spaceHostContext]);
 const requestSchema = z.object({
   issuer: z.string(), requestVersion: z.literal(1), targetDid: z.string(),
   requesterDid: z.string().optional(),
   targetPublicJwk: ed25519Jwk, nodeOrigin: origin,
   permissions: z.array(permission), reason: z.string().optional(),
   grantLifetimeSeconds: z.number().int().positive(), resultEncryptionPublicJwk: p256Jwk,
-  context: invitationContext.optional(),
+  context: approvalContext.optional(),
   /** D11: absence means task; keep absent bytes unchanged for signed request compatibility. */
   purpose: z.enum(["task", "standing"]).optional(),
   renewal: approvalRenewalRequestSchema.optional(),
@@ -59,12 +110,85 @@ const requestSchema = z.object({
    */
   suggestedLifetimeSeconds: z.number().int().positive().optional(),
 }).strict().refine((request) => request.suggestedLifetimeSeconds === undefined || request.suggestedLifetimeSeconds <= request.grantLifetimeSeconds)
-  .refine((request) => request.context === undefined ? request.permissions.length > 0 : request.permissions.length === 0);
+  .refine((request) => request.context === undefined ? request.permissions.length > 0 : request.permissions.length === 0)
+  // One temporary key makes a space-host request and collects its answer, and the request has no words of its own.
+  .refine((request) => request.context?.kind !== "space-host" || (request.context.payload.nodeOrigin === request.nodeOrigin &&
+    request.requesterDid === undefined && request.reason === undefined && request.suggestedLifetimeSeconds === undefined));
 
 export type OpenKeyApprovalRequestV1 = z.infer<typeof requestSchema>;
 export type ShareInvitationApprovalContext = z.infer<typeof invitationContext>;
+export type RegistryPublishApprovalPayload = z.infer<typeof registryPublishPayload>;
+export type RegistryPublishApprovalContext = z.infer<typeof registryPublishContext>;
+export type SpaceHostApprovalPayload = z.infer<typeof spaceHostPayload>;
+export type SpaceHostApprovalContext = z.infer<typeof spaceHostContext>;
 
 const DAY_SECONDS = 86_400;
+const DEFAULT_REGISTRY_PUBLISH_LIFETIME_SECONDS = 600;
+const SPACE_HOST_REQUEST_LIFETIME_SECONDS = 600;
+
+/**
+ * The intent request for ONE v2 location-registry publication: no delegated permissions.
+ * OpenKey verifies the payload against the signed-in owner key and returns an owner signature
+ * over its canonical JSON.
+ */
+export function buildRegistryPublishApprovalSpec(input: {
+  readonly targetDid: string;
+  readonly targetPublicJwk: OpenKeyApprovalRequestV1["targetPublicJwk"];
+  readonly nodeOrigin: string;
+  readonly payload: RegistryPublishApprovalPayload;
+  readonly grantLifetimeSeconds?: number;
+  readonly requesterDid?: string;
+  readonly reason?: string;
+}): Omit<OpenKeyApprovalRequestV1, "resultEncryptionPublicJwk"> {
+  const lifetime = input.grantLifetimeSeconds ?? DEFAULT_REGISTRY_PUBLISH_LIFETIME_SECONDS;
+  if (!Number.isSafeInteger(lifetime) || lifetime <= 0 || lifetime > DAY_SECONDS) {
+    throw new LinkError("body_validation_failed", "approval must expire within 24 hours");
+  }
+  const parsedPayload = registryPublishPayload.safeParse(input.payload);
+  if (!parsedPayload.success) {
+    throw new LinkError("body_validation_failed", "invalid registry publish payload");
+  }
+  return {
+    issuer: input.requesterDid ?? input.targetDid,
+    ...(input.requesterDid === undefined ? null : { requesterDid: input.requesterDid }),
+    requestVersion: 1,
+    targetDid: input.targetDid,
+    targetPublicJwk: input.targetPublicJwk,
+    nodeOrigin: input.nodeOrigin,
+    permissions: [],
+    ...(input.reason === undefined ? null : { reason: input.reason }),
+    grantLifetimeSeconds: lifetime,
+    suggestedLifetimeSeconds: lifetime,
+    context: {
+      kind: "registry-publish",
+      version: 1,
+      payload: parsedPayload.data,
+    },
+  };
+}
+
+/**
+ * The intent request for hosting ONE space on ONE storage server: no delegated permissions. The requester's own
+ * temporary key is both the issuer and the target, so the same key asks for the approval and collects the answer.
+ */
+export function buildSpaceHostApprovalSpec(input: {
+  readonly requesterDid: string;
+  readonly requesterPublicJwk: OpenKeyApprovalRequestV1["targetPublicJwk"];
+  readonly payload: SpaceHostApprovalPayload;
+}): Omit<OpenKeyApprovalRequestV1, "resultEncryptionPublicJwk"> {
+  const payload = spaceHostPayload.safeParse(input.payload);
+  if (!payload.success) throw new LinkError("body_validation_failed", "invalid space host payload");
+  return {
+    issuer: input.requesterDid,
+    requestVersion: 1,
+    targetDid: input.requesterDid,
+    targetPublicJwk: input.requesterPublicJwk,
+    nodeOrigin: payload.data.nodeOrigin,
+    permissions: [],
+    grantLifetimeSeconds: SPACE_HOST_REQUEST_LIFETIME_SECONDS,
+    context: { kind: "space-host", version: 1, payload: payload.data },
+  };
+}
 
 /**
  * The intent request for ONE invitation: no permissions and no key id. The approver's service picks the key id and the

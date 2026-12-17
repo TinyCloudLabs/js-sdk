@@ -148,12 +148,24 @@ A concurrent local removal after revocation reports `removed: 0` as success. Oth
 ```bash
 tinycloud space list
 tinycloud space create myspace
+tinycloud space host myspace --server https://node.example.com --timeout 60s
 tinycloud space info                   # Current space
 tinycloud space info <space-id>        # Specific space
 tinycloud space switch myspace
 ```
 
 `space list` reads the owner's account registry (`account/spaces/`) when the session holds `tinycloud.kv/get` and `tinycloud.kv/list` on the account space's `spaces/` prefix, and falls back to `tinycloud.space/list` only when the session holds that. A session with neither (including the default OpenKey owner sign-in, which covers only the `default` space) fails with `PERMISSION_DENIED` (exit 5) naming both; an owner grants the registry read with `tinycloud auth request --grant --cap tinycloud.kv:account:spaces/:get,list`.
+
+`space host <name>` (the same command as `space create`) asks a storage server to keep one of your own spaces, so it can hold data. `--server <url>` picks the server; without it the profile's server is used. Only the space's owner can host it; a delegate uses `space host-request`.
+
+- A local-key profile signs the host delegation itself, as before.
+- An OpenKey owner profile gets an OpenKey approval link instead. The CLI asks the server for its key for this space, then the owner opens the link, checks the space and the server, and approves. The CLI checks that the signed delegation is exactly "host this space" for this account and this server, hands it to the server, and prints `{"spaceId","name","hosted":true,"server"}`. A server reply that does not name the space as hosted is an error.
+- The `secrets` space on TinyCloud's own hosting is handed only to the end-to-end address `https://tee.node.tinycloud.xyz`, as with a local key. A self-hosted server has one address and gets it there.
+- With `--timeout`, a new link exits 8 at once with `{"pending":{"step","of","approvalUrl","expiresAt"}}`; send the owner the link and run the same command again to collect the approval. A re-run waits up to `--timeout` and exits 8 again while the owner has not answered. The link lasts one hour. A declined request exits 5 (`APPROVAL_REQUEST_DECLINED`); an expired link exits 3 (`APPROVAL_EXPIRED`) and the next run makes a new link.
+- If the server does not answer after the owner approved, run the same command again: it sends the same approval while OpenKey keeps it (10 minutes). If that still does not show whether the server hosts the space, the command exits 1 with `SPACE_HOST_UNCONFIRMED`. Run the same command once more: it makes a new approval link, and once the owner approves it, the server gives a definite answer.
+- The CLI prints the approval link on stderr whenever it waits for the owner, including with `--json`. With `--json --timeout`, the link is in the exit-8 result instead.
+
+After hosting a space on a new server, publish the storage settings so TinyCloud uses that server for it: `tinycloud registry publish <space...> --server <url>`.
 
 ## Profiles
 
@@ -399,7 +411,7 @@ tinycloud completion fish | source
 
 Publishing needs the publishing scope in the owner's `default` space, on a dedicated profile: `tinycloud init --name publisher --key-only`, then `tinycloud --profile publisher auth login --manifest builtin:share-publishing --no-popup` and send the owner the approval link it prints. Publish with `tinycloud --profile publisher share publish ...`.
 
-`--to did:` and `--to domain:` create addressed shares. `--to email:` stops with `UNAVAILABLE` and shares nothing; to share with one email address, point the owner to share.tinycloud.xyz.
+`--to person@example.com` (or `--to email:person@example.com`) creates one that opens only for the person who proves that exact address. An email share uses the built-in OpenCredentials issuer (`did:web:issuer.credentials.org`): you give no credential options. `--credential-descriptor <file>`, `--issuer-did` and `--issuer-kid` replace that issuer, and all three go together. `--notify` emails the invitation to that address. From a session-only sign-in without decrypt, the CLI asks the owner for a one-key approval first and publishes only after it. `--to did:` and `--to domain:` are refused with `UNAVAILABLE` (exit 4) and nothing is shared.
 
 ```bash
 tinycloud share publish ./note.md --json                                  # bearer link; JSON has no URL: use share show <id> --reveal-link
@@ -444,7 +456,9 @@ The fragment after `#` is the read key. Browsers never send it to a server; `--n
 
 **Notification window.** The CLI requests a stable signed delivery authorization until the earlier of share expiry and 5 minutes after its sender-history `registeredAt` timestamp. The node allows an authorization no more than 5 minutes in the future; keeping the expiry stable also makes idempotent retries use the same request. After the window, `tinycloud share notify` prints `partial-failure` (exit 9; JSON `retryable: false`, `reason: "delivery-window-expired"`) and explains that the sender must publish a new share and invite the recipient then. `share publish --notify --json` includes the same failure under `notification`. A confirmed repeat within the window prints `already-delivered`; an unconfirmed failed attempt remains retryable until the window closes. If the sender history cannot record a successful delivery confirmation, the CLI warns on stderr but preserves the successful publish/notify result; a later repeat can report `delivered` again.
 
-**Email-addressed shares need decrypt.** An addressed share (`--to email:`, `did:`, `domain:`) is encrypted to the owner's encryption network, so the publishing session must hold `tinycloud.encryption/decrypt` on it. A local-key profile always does. A session-only sign-in such as `builtin:share-publishing` does not (the manifest deliberately omits it), and the CLI refuses before any upload, registry write or network call: `PERMISSION_DENIED`, exit 5, "this sign-in can't create email-addressed shares ... Nothing was shared." Share from https://share.tinycloud.xyz as the account owner, ask the owner to share it, or use `--to anyone`, which works from that sign-in.
+**Email-addressed shares need a publisher profile.** A delegate-session (agent) profile, one made with `auth import` of an owner's grant, cannot publish to an email address: it fails with `AUTH_REQUIRED` (exit 3) before anything is sent. Use a dedicated publisher profile signed in with OpenKey.
+
+**Email-addressed shares need decrypt.** An email share is encrypted under its own key on the owner's encryption network, so the publishing session must hold `tinycloud.encryption/decrypt` on that key. A local-key profile always does. A session-only sign-in such as `builtin:share-publishing` over a paste login holds it. Without it, the CLI asks the owner for a one-key approval (the share's own key only, for at most a day) before anything is uploaded, registered or sent, and publishes only after the owner approves; if no approval can be asked, it refuses: `PERMISSION_DENIED`, exit 5, "Email shares need a paste sign-in". The OpenCredentials issuer is reached before the approval is asked: if it cannot be reached or does not match the pinned issuer, the CLI stops with `UNAVAILABLE`, exit 4, and nothing is shared. The node must have named keys switched on (otherwise `NAMED_KEYS_UNAVAILABLE`).
 
 **History and node preflight.** Post-publication sender-history writes wait up to 45 seconds for another process's profile lock (including stale-lock recovery). If the first history write still fails, the CLI warns and keeps its normal exit status: human output still prints the published link, but `--json` output stays redacted, and because the share was not recorded, `share show <id> --reveal-link` cannot recover it either. A later `share list`, `share notify <id>`, or `share revoke <id>` cannot find that share by ID. An immediate `--notify` can still deliver using the in-process record. Other share-command profile-lock timeouts report `PROFILE_LOCK_TIMEOUT` with a retry hint. Standalone domain notification validates the recipient and expired delivery window locally before contacting `/info`: an expired window remains exit 9 even if the node is unavailable. A node-info transport failure, including a stalled response body, is `UNAVAILABLE` (exit 4); a completed but unsupported or malformed version is `INVALID_ARGUMENT` (exit 2). Publish-time refusals say nothing was shared and no invitation was sent; standalone notify refusals say no invitation was sent.
 
@@ -462,8 +476,10 @@ A node or network failure that no specific Share mapping claims is named by clas
 |------|-------------|---------|
 | `files` | One or more files, or `-` for bounded stdin | required |
 | `--name <filename>` | Safe filename for stdin | `stdin.md` |
-| `--to <target>` | `anyone`, recipient DID, or `domain:<name>`; an email address is refused with `UNAVAILABLE` | `anyone` |
-| `--notify` | Email one domain mailbox named with `--notify-to`; requires `read` | off |
+| `--to <target>` | `anyone`, an email address (`person@example.com` or `email:person@example.com`), recipient DID, or `domain:<name>`. A DID or domain target is refused with `UNAVAILABLE` | `anyone` |
+| `--credential-descriptor <path>` | Email target only: use this credential descriptor (JSON file) instead of the built-in OpenCredentials issuer. Needs `--issuer-did` and `--issuer-kid` | built-in issuer |
+| `--issuer-did <did>` / `--issuer-kid <kid>` | Email target only: the issuer of `--credential-descriptor` | built-in issuer |
+| `--notify` | Email the recipient's address, or one domain mailbox named with `--notify-to`; requires `read` | off |
 | `--notify-to <email>` | Canonical mailbox at the `--to domain:<name>` target (node 1.17.3+) | required for domain `--notify` |
 | `--expires <duration>` | Duration: `1h`, `7d`, `1w`, or ISO date | implicit `7d`, clamped for session-only profiles |
 | `--media-type <type>` | Media type for a single input. `.md` `text/markdown`, `.html` `text/html`, `.jsx` `text/jsx`, `.tsx` `text/tsx` | inferred |
@@ -584,7 +600,7 @@ General storage/auth exit codes: 0 success, 1 operation error (including `PROFIL
 
 `tinycloud upgrade` uses its own: 0 success; 1: `tinycloud upgrade` hit an unexpected error before changing anything; the current version runs. 12: `tinycloud upgrade` refused; nothing changed (`reason` in the JSON). 13: the update failed; the previous version runs. 14: the update failed and the previous version couldn't be restored; the output names the recovery command.
 
-`tinycloud secrets put` seals to the network key by default. Set `TC_SECRETS_NAMED_KEY_WRITES=1` to seal to the secret's own key. With opt-in, a node without `encryption-named-keys-v1` returns `NAMED_KEYS_UNSUPPORTED` (exit 11) before any secret permission request or write. A failed feature check returns `NAMED_KEYS_CHECK_FAILED` (exit 6). Adopt readers for both formats before enabling per-secret keys for writes.
+`tinycloud secrets put` seals each secret to its own key on the default network. Its one approval covers put and get on that secret's record and `key.create` and `decrypt` on that secret's key. A node without `encryption-named-keys-v1` returns `NAMED_KEYS_UNSUPPORTED` (exit 11) before any secret permission request or write. A failed feature check returns `NAMED_KEYS_CHECK_FAILED` (exit 6).
 
 `tinycloud secrets run` exits with its command's status once the command has started. Before that it uses the codes above, plus 126 (the command cannot be executed or started) and 127 (the command does not exist).
 

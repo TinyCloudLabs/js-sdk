@@ -17,6 +17,7 @@ import {
   type RegistryCacheStore,
 } from "./registry-cache";
 import { pkhDid } from "./identity";
+import { sameTinyCloudNode } from "./tinycloud-node";
 import {
   DEFAULT_TINYCLOUD_FALLBACK_HOST,
   DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL,
@@ -25,7 +26,10 @@ import {
   defaultWebStorage,
   discoverLocalTinyCloudNode,
   exactHttpOrigin,
+  validateLocationRecordV2,
+  verifyLocationRecordV2,
   type LocalNodeIdentityStore,
+  type LocationRecordV2,
   type WebStorageLike,
 } from "./location";
 import {
@@ -237,6 +241,8 @@ export interface ResolveOwnerHostsOptions {
   timeoutMs?: number;
   /** V1 format-probe chain for EOA owners. V2 lookup is chain-independent. */
   registryChainId?: number;
+  /** Optional on-chain registry resolver (takes precedence over off-chain registry when non-null). */
+  onChainResolver?: (ownerAddress: string) => Promise<LocationRecordV2 | null | undefined>;
 }
 
 function assertRegistrySubject(subject: string): void {
@@ -265,6 +271,26 @@ export async function resolveOwnerHosts(
   const cache = options.cacheStore;
   const authority = cache ? cacheAuthority(cache, ownerKey) : undefined;
   const highWater = Math.max(remembered ?? -1, authority?.sequence ?? -1);
+  if (options.onChainResolver) {
+    const chainVerdict = await resolveOnChainOwnerRegistry(
+      subject,
+      ownerKey,
+      options.onChainResolver,
+      store,
+      remembered,
+      highWater,
+    );
+    if (chainVerdict !== null) {
+      if (chainVerdict.status === "registered" && authority) {
+        authority.sequence = Math.max(highWater, chainVerdict.sequence);
+      }
+      if (cache) {
+        const revision = await cache.getRevision(ownerKey);
+        if (isSequence(revision)) verdictRevisions.set(chainVerdict, revision);
+      }
+      return chainVerdict;
+    }
+  }
   if (cache) {
     const cached = await cache.get(ownerKey);
     if (cached !== undefined) {
@@ -276,6 +302,94 @@ export async function resolveOwnerHosts(
       ? undefined : Math.max(highWater, authority!.sequence));
   }
   return (await fetchOwnerRegistry(subject, options, remembered)).verdict;
+}
+
+async function resolveOnChainOwnerRegistry(
+  subject: string,
+  ownerKey: string,
+  onChainResolver: NonNullable<ResolveOwnerHostsOptions["onChainResolver"]>,
+  store: RegistrySequenceStore | undefined,
+  remembered: number | undefined,
+  highWater: number,
+): Promise<RegistryVerdict | null> {
+  let raw: LocationRecordV2 | null | undefined;
+  try {
+    raw = await onChainResolver(ownerKey);
+  } catch (error) {
+    return {
+      status: "unavailable",
+      subject,
+      source: "chain",
+      reason: "network-error",
+      message: error instanceof Error ? error.message : "on-chain registry lookup failed",
+      hosts: [],
+    };
+  }
+  if (raw === null || raw === undefined) return null;
+
+  let record: LocationRecordV2;
+  try {
+    record = validateLocationRecordV2(raw);
+  } catch (error) {
+    return {
+      status: "unavailable",
+      subject,
+      source: "chain",
+      reason: "malformed-response",
+      message: error instanceof Error ? error.message : "on-chain location record is invalid",
+      hosts: [],
+    };
+  }
+  if (registryOwnerKeyV2(record.subject) !== ownerKey) {
+    return {
+      status: "unavailable",
+      subject,
+      source: "chain",
+      reason: "subject-mismatch",
+      message: "on-chain location record owner does not match requested owner key",
+      hosts: [],
+    };
+  }
+  let signatureValid = false;
+  try {
+    signatureValid = await verifyLocationRecordV2(record);
+  } catch {
+    signatureValid = false;
+  }
+  if (!signatureValid) {
+    return {
+      status: "unavailable",
+      subject,
+      source: "chain",
+      reason: "invalid-signature",
+      message: "on-chain location record signature is invalid",
+      hosts: [],
+    };
+  }
+  if (highWater >= 0 && record.sequence < highWater) {
+    return {
+      status: "unavailable",
+      subject,
+      source: "chain",
+      reason: "rollback",
+      message: `on-chain location record sequence ${record.sequence} is below remembered sequence ${highWater}`,
+      hosts: [],
+    };
+  }
+  const verdict: RegisteredRegistryVerdict = {
+    status: "registered",
+    subject,
+    source: "chain",
+    sequence: record.sequence,
+    record,
+    hosts: record.nodes.map(({ did, url }) => ({
+      nodeDid: did,
+      urls: [url],
+      source: "chain",
+    })),
+  };
+  await rememberAcceptedSequence(store, ownerKey, remembered, verdict);
+  return verdict;
 }
 
 interface OwnerRegistryResult {
@@ -723,13 +837,57 @@ async function readRegistry(
   }
 }
 
+/** Sign-in found a registered or configured personal node, but every destination failed to answer. */
+export class NodeUnreachableError extends Error {
+  readonly code = "node_unreachable" as const;
+  readonly attemptedUrls: readonly string[];
+  readonly hosts: readonly string[];
+  readonly verdict?: RegistryVerdict;
+  readonly cause?: unknown;
+
+  constructor(
+    readonly subject: string,
+    attemptedUrls: readonly string[],
+    verdict?: RegistryVerdict,
+    cause?: unknown,
+  ) {
+    super("Your TinyCloud node isn't reachable right now. Make sure it's running on your computer, then try again.");
+    this.name = "NodeUnreachableError";
+    this.attemptedUrls = [...attemptedUrls];
+    this.hosts = this.attemptedUrls;
+    if (verdict !== undefined) this.verdict = verdict;
+    if (cause !== undefined) this.cause = cause;
+  }
+}
+
+export type RegistryResourceAccess = "read" | "write" | "host" | "encryption";
+
+export interface NodeNotFoundDetail {
+  readonly resource?: string;
+  readonly access?: RegistryResourceAccess;
+}
+
+export interface UnregisteredSpaceFromError {
+  readonly subject: string;
+  readonly spaceId: string;
+  readonly spaceName: string;
+  readonly isDefaultHostOnly: boolean;
+}
+
+const SPACE_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,62}$/;
+const OWNER_SPACE_URI_RE = /^tinycloud:pkh:eip155:([1-9][0-9]*):(0x[a-fA-F0-9]{40}):([^/?#\s]+)$/;
+const OWNER_SUBJECT_PKH_RE = /^did:pkh:eip155:([1-9][0-9]*):(0x[a-fA-F0-9]{40})$/;
+
 /** Sign-in found no usable host for a registered owner, or none for an unregistered owner when `newUserHost` is null. */
 export class NodeNotFoundError extends Error {
   readonly code = "node_not_found" as const;
+  readonly resource?: string;
+  readonly access?: RegistryResourceAccess;
 
   constructor(
     readonly subject: string,
     readonly verdict: RegisteredRegistryVerdict | UnregisteredRegistryVerdict,
+    detail?: NodeNotFoundDetail,
   ) {
     super(
       verdict.status === "registered"
@@ -737,7 +895,100 @@ export class NodeNotFoundError extends Error {
         : `${subject} is not registered and newUserHost is null`,
     );
     this.name = "NodeNotFoundError";
+    if (detail?.resource !== undefined) this.resource = detail.resource;
+    if (detail?.access !== undefined) this.access = detail.access;
   }
+}
+
+/**
+ * Inspect a `NodeNotFoundError` (instanceof or duck-typed `code === "node_not_found"`)
+ * and extract the unregistered owner-scoped space name when a registered owner's
+ * requested space has no usable host in `verdict.record.spaces`.
+ */
+export function unregisteredSpaceNameFromError(
+  error: unknown,
+): UnregisteredSpaceFromError | null {
+  if (error === null || typeof error !== "object") return null;
+  const candidate = error as {
+    readonly code?: unknown;
+    readonly subject?: unknown;
+    readonly verdict?: unknown;
+    readonly resource?: unknown;
+    readonly access?: unknown;
+  };
+  if (!(error instanceof NodeNotFoundError) && candidate.code !== "node_not_found") {
+    return null;
+  }
+
+  const { subject, verdict, resource, access } = candidate;
+  if (access === "encryption") return null;
+  if (access !== undefined && access !== "read" && access !== "write" && access !== "host") {
+    return null;
+  }
+  if (typeof subject !== "string" || typeof resource !== "string") return null;
+
+  const subjectMatch = OWNER_SUBJECT_PKH_RE.exec(subject);
+  const spaceMatch = OWNER_SPACE_URI_RE.exec(resource);
+  if (subjectMatch === null || spaceMatch === null) return null;
+  if (spaceMatch[2]!.toLowerCase() !== subjectMatch[2]!.toLowerCase()) return null;
+
+  const spaceName = spaceMatch[3]!;
+  if (!SPACE_SLUG_RE.test(spaceName)) return null;
+
+  if (verdict === null || typeof verdict !== "object") return null;
+  const v = verdict as Partial<RegisteredRegistryVerdict | UnregisteredRegistryVerdict>;
+  if (v.status !== "registered") return null;
+  const record = (v as RegisteredRegistryVerdict).record;
+  if (
+    record === null ||
+    typeof record !== "object" ||
+    !Array.isArray(record.nodes) ||
+    !Array.isArray(record.spaces)
+  ) {
+    return null;
+  }
+
+  const nodeUrls = new Map<string, string>();
+  for (const node of record.nodes) {
+    if (node && typeof node === "object" && typeof node.did === "string" && typeof node.url === "string") {
+      nodeUrls.set(node.did, node.url);
+    }
+  }
+
+  const matchingSpace = record.spaces.find(
+    (entry) =>
+      entry !== null &&
+      typeof entry === "object" &&
+      typeof entry.space === "string" &&
+      sameSpaceIdentifier(entry.space, resource),
+  );
+  if (matchingSpace && Array.isArray(matchingSpace.nodes)) {
+    const hasUsableHost = matchingSpace.nodes.some((entry) => {
+      if (entry === null || typeof entry !== "object" || typeof entry.did !== "string") return false;
+      if (access === "write" && entry.mode !== "read-write") return false;
+      const url = nodeUrls.get(entry.did);
+      if (url === undefined) return false;
+      try {
+        exactHttpOrigin(url, "registry host");
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    if (hasUsableHost) return null;
+  }
+
+  const singleNode = record.nodes.length === 1 ? record.nodes[0] : undefined;
+  const singleOrigin = singleNode && typeof singleNode.url === "string" ? httpOrigin(singleNode.url) : undefined;
+  const isDefaultHostOnly =
+    singleOrigin !== undefined && sameTinyCloudNode(singleOrigin, DEFAULT_TINYCLOUD_FALLBACK_HOST);
+
+  return {
+    subject,
+    spaceId: resource,
+    spaceName,
+    isDefaultHostOnly,
+  };
 }
 
 /**
@@ -792,6 +1043,8 @@ export interface LookupOwnerRegistryVerdictOptions {
   verdictCache?: RegistryVerdictCache;
   /** A signed data read whose result answers only that read: the absent-reads cache serves nothing else. */
   dataRead?: boolean;
+  /** Optional on-chain registry resolver (takes precedence over off-chain registry when non-null). */
+  onChainResolver?: ResolveOwnerHostsOptions["onChainResolver"];
 }
 
 /** The owner a cached verdict is for, and the reading client's own fail-closed stores. */
@@ -824,7 +1077,7 @@ export async function lookupOwnerRegistryVerdict(
   subject: string,
   options: LookupOwnerRegistryVerdictOptions = {},
 ): Promise<RegistryVerdict> {
-  if (options.registryUrl === null) {
+  if (options.registryUrl === null && !options.onChainResolver) {
     throw new RegistryUnavailableError(subject, undefined, {
       message: "no location registry is configured",
     });
@@ -837,15 +1090,37 @@ export async function lookupOwnerRegistryVerdict(
 async function lookupOwnerRegistry(subject: string, options: LookupOwnerRegistryVerdictOptions): Promise<RegistryVerdict> {
   let verdict: RegistryVerdict;
   try {
-    verdict = await resolveOwnerHosts(subject, {
-      registryUrl: options.registryUrl ?? undefined,
-      sequenceStore: options.sequenceStore,
-      cacheStore: options.cacheStore,
-      fetch: options.fetch,
-      timeoutMs: options.timeoutMs,
-      registryChainId: options.registryChainId,
-    });
+    if (options.registryUrl === null && options.onChainResolver) {
+      assertRegistrySubject(subject);
+      const ownerKey = registryOwnerKeyV2(subject);
+      const remembered = v2SequenceBound(await readRegistryRegistration(options.sequenceStore, ownerKey));
+      const chainVerdict = await resolveOnChainOwnerRegistry(
+        subject,
+        ownerKey,
+        options.onChainResolver,
+        options.sequenceStore,
+        remembered,
+        remembered ?? -1,
+      );
+      if (chainVerdict === null) {
+        throw new RegistryUnavailableError(subject, undefined, {
+          message: "no location registry is configured",
+        });
+      }
+      verdict = chainVerdict;
+    } else {
+      verdict = await resolveOwnerHosts(subject, {
+        registryUrl: options.registryUrl ?? undefined,
+        sequenceStore: options.sequenceStore,
+        cacheStore: options.cacheStore,
+        fetch: options.fetch,
+        timeoutMs: options.timeoutMs,
+        registryChainId: options.registryChainId,
+        onChainResolver: options.onChainResolver,
+      });
+    }
   } catch (error) {
+    if (error instanceof RegistryUnavailableError) throw error;
     throw new RegistryUnavailableError(subject, undefined, {
       message: error instanceof Error ? error.message : String(error),
       cause: error,
@@ -889,7 +1164,7 @@ export async function resolveRegistryResource(
     if (options.cacheStore) {
       await dropOwnerRegistryCache(subject, options.cacheStore, options.sequenceStore, registryOwnerKeyV2(subject), verdict.sequence, verdictRevisions.get(verdict)!);
     }
-    throw new NodeNotFoundError(subject, verdict);
+    throw new NodeNotFoundError(subject, verdict, { resource, access });
   };
 
   let targetDids: string[];

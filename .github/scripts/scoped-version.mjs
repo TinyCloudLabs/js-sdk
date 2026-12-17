@@ -15,7 +15,8 @@
 //      packages, which follow the new in-scope versions so the workspace still links; and puts back every
 //      in-scope package's pins on out-of-scope packages, dropping the "Updated dependencies" lines for them
 //      from its new CHANGELOG entry (a dependent bump of a held package is a version nobody publishes),
-//   4. refuses the result unless each in-scope bump is a stable, same-major, higher version, the result
+//   4. refuses the result unless each in-scope bump is a stable, higher version that keeps its major (or is the next
+//      major, locked in `expect`), the result
 //      matches the locked inventory (`expect`, when set), no in-scope package requires a
 //      prerelease of a package outside the scope, every in-scope runtime pin on a workspace package is
 //      either this release's version of it or a held version npm already has, and no planned version
@@ -256,6 +257,12 @@ export function releaseInventory(before, after, scope) {
   return out;
 }
 
+// A major bump releases only when the reviewed scope file locks exactly that version in `expect`; the
+// Release job has already required the maintainer's `approve-major-release:` sign-off for its changeset.
+function lockedMajor(name, a, b, to, expect) {
+  return b.major === a.major + 1 && b.minor === 0 && b.patch === 0 && expect[name] === to;
+}
+
 export function verifyInventory({ inventory, expect, outOfScopeChanges }) {
   const problems = [];
   for (const { name, from, to } of inventory) {
@@ -263,7 +270,7 @@ export function verifyInventory({ inventory, expect, outOfScopeChanges }) {
     const b = parseVersion(to);
     if (!a || !b) problems.push(`${name}: cannot read ${from} -> ${to}`);
     else if (b.prerelease) problems.push(`${name}: ${to} is a prerelease`);
-    else if (b.major !== a.major) problems.push(`${name}: ${from} -> ${to} changes the major version`);
+    else if (b.major !== a.major && !lockedMajor(name, a, b, to, expect)) problems.push(`${name}: ${from} -> ${to} changes the major version`);
     else if (compare(b, a) <= 0) problems.push(`${name}: ${from} -> ${to} is not an increase`);
   }
   for (const name of outOfScopeChanges) problems.push(`${name} is outside the release scope but its version changed`);

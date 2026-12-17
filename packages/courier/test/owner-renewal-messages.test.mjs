@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
-import { ed25519 } from '@noble/curves/ed25519';
+import { ed25519 } from '@noble/curves/ed25519.js';
 import { bases } from 'multiformats/basics';
 import { assertOwnerRenewalIdentity, verifyOwnerRenewal } from '../dist/owner-renewal.js';
 import { CourierError } from '../dist/errors.js';
@@ -10,7 +10,7 @@ import { CourierError } from '../dist/errors.js';
 const fixture = JSON.parse(readFileSync(new URL('../../sdk-core/test-fixtures/siwe-cacao/owner-share.json', import.meta.url), 'utf8'));
 const payload = { delegationHeader: { Authorization: fixture.delegation.authorization }, delegationCid: fixture.delegation.cid, verificationMethod: fixture.delegation.audience };
 function identity(epoch = 0) {
-  const publicKey = ed25519.getPublicKey(ed25519.utils.randomPrivateKey());
+  const publicKey = ed25519.getPublicKey(ed25519.utils.randomSecretKey());
   const did = `did:key:${bases.base58btc.encode(new Uint8Array([0xed, 0x01, ...publicKey]))}`;
   return { nodeDid: did, renewerDid: did, renewerPublicKey: Buffer.from(publicKey).toString('base64url'), renewerEpoch: epoch };
 }

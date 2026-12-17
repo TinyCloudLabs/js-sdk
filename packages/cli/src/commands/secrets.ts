@@ -357,8 +357,6 @@ async function runSecretOperation<T>(params: {
   space?: string;
   label: string;
   operation: () => Promise<SecretResult<T>>;
-  /** The write seals the secret to a key of its own (TC-3801). */
-  namedKey?: boolean;
   /** Test seam for the owner OpenKey acquisition boundary. */
   openKeyAcquisition?: OpenKeyAcquisition;
 }): Promise<SecretResult<T>> {
@@ -379,7 +377,6 @@ async function runSecretOperation<T>(params: {
     options: params.scopeOptions,
     space: params.space,
     node: params.node,
-    namedKey: params.namedKey,
   });
   await withSpinner("Requesting secret permissions...", () =>
     ensureDelegationAuthority({
@@ -1180,9 +1177,10 @@ function secretKvAbility(action: SecretAction): SecretKvAbility {
 }
 
 /**
- * What an owner approves for one secret command. A read decrypts with the network. A write that opts in to a key of the
- * secret's own (`namedKey`, TC-3801) asks to create it (the key's descriptor carries the public key the value is sealed
- * to) and, so the owner's put→get round trip needs one approval, to read that same secret and decrypt that same key.
+ * What an owner approves for one secret command. A read decrypts with the secret's own key on the default network, and
+ * with the network root on any other network. A write seals the value to the secret's own key: it asks to create that
+ * key (the key's descriptor carries the public key the value is sealed to) and, so the owner's put→get round trip needs
+ * one approval, to read that same secret and decrypt that same key.
  * `resolveSecretPath` refuses a name or scope over 64 characters, so no key is built for one. Never a `secrets/` prefix.
  */
 export function secretPermissionEntries(params: {
@@ -1191,35 +1189,34 @@ export function secretPermissionEntries(params: {
   options?: SecretScopeOptions;
   space?: string;
   node: TinyCloudNode;
-  namedKey?: boolean;
 }): PermissionEntry[] {
   const path = params.action === "list"
     ? resolveSecretListPrefix(params.options)
     : resolveSecretPath(params.name ?? "", params.options).permissionPaths.vault;
-  const namedKeyPut = params.action === "put" && params.namedKey === true;
+  const put = params.action === "put";
   const permissions: PermissionEntry[] = [{
     service: "tinycloud.kv",
     space: params.space ?? SECRETS_SPACE,
     path,
-    actions: namedKeyPut ? [secretKvAbility("put"), secretKvAbility("get")] : [secretKvAbility(params.action)],
+    actions: put ? [secretKvAbility("put"), secretKvAbility("get")] : [secretKvAbility(params.action)],
     skipPrefix: true,
   }];
-  if (params.action !== "get" && !namedKeyPut) return permissions;
+  if (params.action !== "get" && !put) return permissions;
 
   const networkId = "getEncryptionNetworkIdForSpace" in params.node &&
     typeof params.node.getEncryptionNetworkIdForSpace === "function"
     ? params.node.getEncryptionNetworkIdForSpace(params.space ?? SECRETS_SPACE)
     : params.node.getDefaultEncryptionNetworkId();
+  const key = networkId.endsWith(":default") ? secretKeyResourceForVaultPath(networkId, path) : undefined;
   if (params.action === "get") {
     permissions.push({
       service: "tinycloud.encryption",
-      path: networkId,
+      path: key ?? networkId,
       actions: [SECRET_DECRYPT_CAPABILITY],
       skipPrefix: true,
     });
     return permissions;
   }
-  const key = networkId.endsWith(":default") ? secretKeyResourceForVaultPath(networkId, path) : undefined;
   if (key !== undefined) {
     permissions.push({
       service: "tinycloud.encryption",
@@ -1950,17 +1947,13 @@ export async function runSecretsPut(
 
         const scopeOptions = resolveSecretScope(options);
         assertSecretValueMatchesType(secretType, secretValue);
-        const namedKey = process.env.TC_SECRETS_NAMED_KEY_WRITES === "1";
-        const putOptions = secretType === undefined && !namedKey
-          ? scopeOptions
-          : { ...scopeOptions, ...(secretType === undefined ? {} : { type: secretType }), ...(namedKey ? { namedKey: true } : {}) };
+        const putOptions = { ...scopeOptions, ...(secretType === undefined ? {} : { type: secretType }), namedKey: true };
         const result = await runSecretOperation({
           ctx,
           openKeyAcquisition,
           node,
           action: "put",
           name,
-          namedKey,
           scopeOptions,
           space: spaceUri,
           label: `Storing secret ${name}...`,

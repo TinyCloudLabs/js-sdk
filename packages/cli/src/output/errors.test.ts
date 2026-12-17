@@ -444,7 +444,7 @@ const ERROR_KEYS = ["code", "message", "hint", "recovery", "setup", "progress", 
 const SPAWN_TEST_TIMEOUT_MS = 30_000;
 
 function spawnHandleError(spec: { code: string; message: string; exitCode: number; metadata?: Record<string, unknown> }) {
-  const result = spawnSync(process.execPath, [HARNESS, JSON.stringify(spec)], { encoding: "utf8" });
+  const result = spawnSync(process.execPath, [HARNESS, JSON.stringify(spec)], { encoding: "utf8", env: process.env });
   const error = (JSON.parse(result.stderr) as { error: Record<string, unknown> }).error;
   for (const key of Object.keys(error)) expect(ERROR_KEYS).toContain(key);
   return { status: result.status, error };

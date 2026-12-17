@@ -88,11 +88,14 @@ export function firstCheckTimeoutMs(wait: ApprovalWait): number {
   return wait.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
 }
 
-/** Exit 8 with `{"pending":{...}}` on stdout. It is the approval only; OpenKey being unavailable has its own errors. `created`: the link is new in this run. */
-export function approvalPendingError(pending: ApprovalPending, created = false): CLIError {
+/**
+ * Exit 8 with `{"pending":{...}}` on stdout. It is the approval only; OpenKey being unavailable has its own errors. `created`: the link is new in this run.
+ * `ownerNotice`: for a link that names its owner, which account approves it and how to use another; before the Next line, which stays last (TC-2360).
+ */
+export function approvalPendingError(pending: ApprovalPending, created = false, ownerNotice?: string): CLIError {
   return new CLIError(
     "APPROVAL_PENDING",
-    `Still waiting for the owner to approve in OpenKey. Run the same command again to keep waiting; the link stays valid until ${pending.expiresAt}.\n${approvalNextLine(created)}`,
+    `Still waiting for the owner to approve in OpenKey. Run the same command again to keep waiting; the link stays valid until ${pending.expiresAt}.\n${ownerNotice === undefined ? "" : `${ownerNotice}\n`}${approvalNextLine(created)}`,
     ExitCode.PENDING,
     { pending },
   );

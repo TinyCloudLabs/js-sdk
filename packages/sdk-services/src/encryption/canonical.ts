@@ -145,6 +145,8 @@ export function base64Encode(bytes: Uint8Array): string {
   return out;
 }
 
+const WELL_FORMED_BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
 /**
  * Decode standard base64. Characters outside `A-Za-z0-9+/=` are ignored;
  * the remaining length must be a multiple of four. Well-formed padded input
@@ -152,12 +154,14 @@ export function base64Encode(bytes: Uint8Array): string {
  * decoding byte for byte.
  */
 export function base64Decode(s: string): Uint8Array {
-  const clean = s.replace(/[^A-Za-z0-9+/=]/g, "");
+  // Well-formed input, the usual case, is scanned once and not copied.
+  const wellFormed = WELL_FORMED_BASE64.test(s);
+  const clean = wellFormed ? s : s.replace(/[^A-Za-z0-9+/=]/g, "");
   const len = clean.length;
   if (len % 4 !== 0) {
     throw new Error("invalid base64 input");
   }
-  if (backend !== "js" && /^[A-Za-z0-9+/]*={0,2}$/.test(clean)) {
+  if (backend !== "js" && (wellFormed || WELL_FORMED_BASE64.test(clean))) {
     const B = hostBuffer();
     // Copied into an owned buffer: Node's small Buffers share a pool, and
     // callers may hand `.buffer` to APIs that read the whole ArrayBuffer.

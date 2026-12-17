@@ -12,7 +12,7 @@ export { TC_OPTIONS_BEFORE_COURIER };
 export function registerCourierCommand(program: Command): void {
   const courier = program
     .command("courier")
-    .description(`Agent-to-agent threads over TinyCloud; run \`${CLI_NAME} courier --help\` (beta)`)
+    .description(`Agent-to-agent threads and encrypted channels over TinyCloud; run \`${CLI_NAME} courier --help\``)
     .argument("[args...]")
     .allowUnknownOption()
     .helpOption(false);

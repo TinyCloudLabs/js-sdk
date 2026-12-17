@@ -11,6 +11,7 @@ import { parseEncryptionResource as parseNamedEncryptionResource } from "@tinycl
 import type { FetchFunction, ResourceTransport } from "@tinycloud/sdk-services";
 import { jcsCanonicalize } from "./jcs";
 import { httpResponseError } from "../http-error";
+import { getAddress } from "../evm";
 
 export const POLICY_V1_SCHEMA = "xyz.tinycloud.policy/policy/v1" as const;
 export const POLICY_CAPABILITY_V1_SCHEMA =
@@ -45,16 +46,28 @@ export const LAST_V2_READ_AT = "2027-01-05T00:00:00Z" as const;
 
 export type UnifiedResourceSelector = "exact" | "prefix";
 
+/**
+ * Selector of a ceiling entry. `writer-prefix` grants each admitted account
+ * only its own folder `<resource>/<0x EIP-55 address>[/...]`; the node binds
+ * the folder to the authenticated account at mint.
+ */
+export type UnifiedCapabilitySelector = UnifiedResourceSelector | "writer-prefix";
+
+export const WRITER_PREFIX_SELECTOR = "writer-prefix" as const;
+export const WRITER_PREFIX_CAVEAT_TYPE = "xyz.tinycloud.resource/writer-prefix" as const;
+
+export type UnifiedKvAction =
+  | "tinycloud.kv/del"
+  | "tinycloud.kv/get"
+  | "tinycloud.kv/list"
+  | "tinycloud.kv/metadata"
+  | "tinycloud.kv/put";
+
 export interface UnifiedKvCapability {
   readonly kind: "kv";
   readonly resource: string;
-  readonly selector: UnifiedResourceSelector;
-  readonly actions: readonly (
-    | "tinycloud.kv/get"
-    | "tinycloud.kv/list"
-    | "tinycloud.kv/metadata"
-    | "tinycloud.kv/put"
-  )[];
+  readonly selector: UnifiedCapabilitySelector;
+  readonly actions: readonly UnifiedKvAction[];
 }
 
 export interface UnifiedEncryptionCapability {
@@ -254,21 +267,36 @@ export async function mintPolicySessionV3(input: {
   return session;
 }
 
+/**
+ * The compact attenuation of a capability list, as the owner roots and policy
+ * sessions carry it. Entries naming the same resource merge into one map when
+ * their caveats are identical and their actions do not overlap; anything else
+ * is refused with `capability-duplicate`. A writer-prefix entry is carried as
+ * a prefix grant on its resource (the node narrows it per writer at mint).
+ */
 export function compactAttenuationForPolicyCapabilities(
   input: readonly UnifiedPolicyCapability[],
 ): Readonly<Record<string, Readonly<Record<string, readonly unknown[]>>>> {
   const attenuation: Record<string, Record<string, readonly unknown[]>> = {};
   for (const raw of input) {
     const capability = normalizeUnifiedPolicyCapability(raw);
-    if (attenuation[capability.resource] !== undefined)
-      throw new Error("policy capabilities contain a duplicate resource");
-    attenuation[capability.resource] = capability.kind === "encryption"
+    const abilities: Record<string, readonly unknown[]> = capability.kind === "encryption"
       ? { [capability.action]: [{}] }
       : Object.fromEntries(capability.actions.map((action) => [action, [{
           type: "xyz.tinycloud.resource/selector",
-          kind: capability.selector,
+          kind: capability.selector === WRITER_PREFIX_SELECTOR ? "prefix" : capability.selector,
           value: capability.resource,
         }]]));
+    const existing = attenuation[capability.resource];
+    if (existing === undefined) {
+      attenuation[capability.resource] = abilities;
+      continue;
+    }
+    const caveats = (map: Record<string, readonly unknown[]>) => new Set(Object.values(map).map((value) => jcsCanonicalize(value)));
+    const merged = new Set([...caveats(existing), ...caveats(abilities)]);
+    if (merged.size !== 1 || Object.keys(abilities).some((action) => existing[action] !== undefined))
+      throw new Error("capability-duplicate");
+    attenuation[capability.resource] = { ...existing, ...abilities };
   }
   return attenuation;
 }
@@ -524,6 +552,7 @@ const POLICY_SESSION_V4_AUDIT_FACT_KEYS = [
 const LOWER_SHA256_HEX = /^[0-9a-f]{64}$/;
 
 const KV_ACTIONS = new Set<string>([
+  "tinycloud.kv/del",
   "tinycloud.kv/get",
   "tinycloud.kv/list",
   "tinycloud.kv/metadata",
@@ -597,7 +626,7 @@ export function normalizeUnifiedPolicyCapability(
     );
     const resource = nonEmptyString(value.resource, "capability.resource");
     parseKvResource(resource);
-    if (value.selector !== "exact" && value.selector !== "prefix")
+    if (value.selector !== "exact" && value.selector !== "prefix" && value.selector !== WRITER_PREFIX_SELECTOR)
       throw new Error("capability.selector is invalid");
     if (!Array.isArray(value.actions) || value.actions.length === 0)
       throw new Error("capability.actions is invalid");
@@ -664,6 +693,13 @@ export function unifiedPolicyCapabilityContains(
     if (authority.kind !== "kv" || requested.kind !== "kv") return false;
     const { resource: authorized } = authority;
     const { resource: requestedResource } = requested;
+    if (requested.selector === WRITER_PREFIX_SELECTOR) return false;
+    if (authority.selector === WRITER_PREFIX_SELECTOR) {
+      return (
+        writerPrefixContains(authorized, requestedResource) &&
+        requested.actions.every((action) => authority.actions.includes(action))
+      );
+    }
     const pathContained =
       authority.selector === "exact"
         ? authorized === requestedResource
@@ -677,6 +713,33 @@ export function unifiedPolicyCapabilityContains(
     return requested.actions.every((action) =>
       authority.actions.includes(action),
     );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether `resource` lies in one writer folder below a writer-prefix entry:
+ * `<entry>/<0x EIP-55 address>[/<rest>]`, no segment empty, `.` or `..`, and
+ * no `%`, `\\` or control character. Which writer may use the folder is the
+ * node's check: it binds the address to the authenticated account.
+ */
+export function writerPrefixContains(entryResource: string, resource: string): boolean {
+  if (!resource.startsWith(`${entryResource}/`)) return false;
+  const rest = resource.slice(entryResource.length + 1);
+  const segments = rest.split("/");
+  if (
+    segments.some((segment) => segment.length === 0 || segment === "." || segment === "..") ||
+    // eslint-disable-next-line no-control-regex
+    /[%\\\u0000-\u001f\u007f-\u009f]/.test(rest)
+  ) return false;
+  return isChecksummedEvmAddress(segments[0]!);
+}
+
+/** A `0x` address in its EIP-55 form (not all-lowercase unless it has no letters). */
+export function isChecksummedEvmAddress(value: string): boolean {
+  try {
+    return /^0x[0-9a-fA-F]{40}$/.test(value) && getAddress(value) === value;
   } catch {
     return false;
   }
@@ -700,11 +763,17 @@ export function projectUnifiedPolicyCapability(
     space,
     path,
     actions: [...capability.actions],
-    caveat: {
-      type: "xyz.tinycloud.resource/selector",
-      kind: capability.selector,
-      value: capability.resource,
-    },
+    caveat: capability.selector === WRITER_PREFIX_SELECTOR
+      ? {
+          kind: WRITER_PREFIX_SELECTOR,
+          type: WRITER_PREFIX_CAVEAT_TYPE,
+          value: capability.resource,
+        }
+      : {
+          type: "xyz.tinycloud.resource/selector",
+          kind: capability.selector,
+          value: capability.resource,
+        },
   };
 }
 
@@ -766,9 +835,10 @@ export function unifiedPolicyCapabilityFromNative(
     throw new Error("native capability is not supported");
   const caveat = object(value.caveat, "native.caveat");
   exactKeys(caveat, ["type", "kind", "value"], "native selector caveat");
+  const writerPrefix = caveat.type === WRITER_PREFIX_CAVEAT_TYPE && caveat.kind === WRITER_PREFIX_SELECTOR;
   if (
-    caveat.type !== "xyz.tinycloud.resource/selector" ||
-    (caveat.kind !== "exact" && caveat.kind !== "prefix") ||
+    (!writerPrefix && caveat.type !== "xyz.tinycloud.resource/selector") ||
+    (!writerPrefix && caveat.kind !== "exact" && caveat.kind !== "prefix") ||
     caveat.value !== `${value.space.startsWith("tinycloud:") ? value.space : `tinycloud://${value.space}`}/kv/${value.path}`
   )
     throw new Error("native selector caveat does not match capability");

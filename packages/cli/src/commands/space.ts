@@ -10,6 +10,7 @@ import { handleError, CLIError, cliErrorFromService } from "../output/errors.js"
 import { ExitCode } from "../config/constants.js";
 import { isRootAuthority, ownerDidFromSpaceUri, resolveHostSpace, spaceNameFromUri, type HostRequestArtifact } from "../lib/host.js";
 import { theme } from "../output/theme.js";
+import { hostSpaceCommand, SPACE_HOST_HELP, SPACE_HOST_TIMEOUT_DESCRIPTION } from "./space-host.js";
 
 const ACCOUNT_REGISTRY_SPACE = "account";
 const ensureAuthenticated: typeof import("../lib/sdk.js").ensureAuthenticated = async (...args) =>
@@ -103,15 +104,20 @@ export function registerSpaceCommand(program: Command): void {
   space
     .command("create <name>")
     .alias("host")
-    .description("Create (host) one of your owned spaces by name")
-    .action(async (name: string, _options, cmd) => {
+    .description("Host one of your own spaces on a storage server, so it can hold data")
+    .option("--server <url>", "Storage server to host the space on (default: this profile's server)")
+    .option("--timeout <duration>", SPACE_HOST_TIMEOUT_DESCRIPTION)
+    .addHelpText("after", SPACE_HOST_HELP)
+    .action(async (name: string, options: { server?: string; timeout?: string }, cmd) => {
       try {
-        const globalOpts = cmd.optsWithGlobals();
-        const ctx = await ProfileManager.resolveContext(globalOpts);
-        const node = await ensureAuthenticated(ctx);
-
-        const spaceId = await node.hostOwnedSpace(name);
-        outputJson({ spaceId, name, hosted: true });
+        const result = await hostSpaceCommand({
+          globalOpts: cmd.optsWithGlobals(),
+          name,
+          server: options.server,
+          timeout: options.timeout,
+          hostWithLocalKey: async (ctx, spaceName) => (await ensureAuthenticated(ctx)).hostOwnedSpace(spaceName),
+        });
+        outputJson(result);
       } catch (error) {
         return handleError(error);
       }

@@ -5,6 +5,8 @@
  */
 import { describe, expect, it } from "bun:test";
 
+import { vaultDecrypt, vaultEncrypt } from "../vault/vaultFunctions";
+import { aeadDecrypt, aeadEncrypt } from "./aead";
 import {
   base64Decode,
   base64Encode,
@@ -14,6 +16,8 @@ import {
 } from "./canonical";
 import {
   DEFAULT_DECRYPT_MANY_CONCURRENCY,
+  MAX_CACHED_KEY_DESCRIPTORS,
+  MAX_ENCRYPT_DESCRIPTOR_CACHE_TTL_MS,
   NamedKeyClient,
   NamedKeyError,
   type NamedKeyClientConfig,
@@ -532,5 +536,122 @@ describe("decryptMany", () => {
     expect(h.invokes()).toHaveLength(12);
     const receivers = new Set(h.invokes().map((r) => (JSON.parse(r.body!) as { receiverPublicKey: string }).receiverPublicKey));
     expect(receivers.size).toBe(12);
+  });
+});
+
+describe("encryptDescriptorCacheTtlMs: reusing a key descriptor", () => {
+  const cached = (ttl: number, state: Partial<NodeState> = {}) => {
+    const clock = { now: 1_000 };
+    return { clock, ...harness({ encryptDescriptorCacheTtlMs: ttl, now: () => clock.now }, state) };
+  };
+
+  it("a run of ensureKey writes to one key reads it once", async () => {
+    const h = cached(30_000, { existing: new Set([`${NETWORK_ID} ${SEEDED}`]) });
+    for (let i = 0; i < 50; i++) await h.client.encrypt(SEEDED, plaintext, { ensureKey: true });
+    expect(h.keyReads()).toHaveLength(1);
+  });
+
+  it("reads again when the time is up, at most one minute", async () => {
+    for (const [ttl, limit] of [[5_000, 5_000], [Infinity, MAX_ENCRYPT_DESCRIPTOR_CACHE_TTL_MS]] as const) {
+      const h = cached(ttl);
+      await h.client.encrypt(DETERMINISTIC, plaintext);
+      h.clock.now += limit - 1;
+      await h.client.encrypt(DETERMINISTIC, plaintext);
+      expect(h.keyReads()).toHaveLength(1);
+      h.clock.now += 1;
+      await h.client.encrypt(DETERMINISTIC, plaintext);
+      expect(h.keyReads()).toHaveLength(2);
+    }
+    expect(MAX_ENCRYPT_DESCRIPTOR_CACHE_TTL_MS).toBe(60_000);
+  });
+
+  it.each([0, -1, NaN])("is off at %p", async (ttl) => {
+    const h = cached(ttl);
+    for (let i = 0; i < 2; i++) await h.client.encrypt(DETERMINISTIC, plaintext);
+    expect(h.keyReads()).toHaveLength(2);
+  });
+
+  it("is separate per network, key, and ensure mode", async () => {
+    const h = cached(30_000);
+    const calls = [
+      () => h.client.encrypt(DETERMINISTIC, plaintext),
+      () => h.client.encrypt("agents/other", plaintext),
+      () => h.client.encrypt(DETERMINISTIC, plaintext, { networkId: OTHER_NETWORK_ID }),
+      () => h.client.encrypt(DETERMINISTIC, plaintext, { ensureKey: true }),
+    ];
+    for (const call of [...calls, ...calls]) await call();
+    expect(h.keyReads()).toHaveLength(4);
+  });
+
+  it("a refused key is read again", async () => {
+    const h = cached(30_000, { existing: new Set([`${NETWORK_ID} ${SEEDED}`]), blocked: new Set([`${NETWORK_ID} ${SEEDED}`]) });
+    await expect(h.client.encrypt(SEEDED, plaintext)).rejects.toMatchObject({ code: "KEY_BLOCKED" });
+    h.node.blocked!.clear();
+    expect((await h.client.encrypt(SEEDED, plaintext)).keyPath).toBe(SEEDED);
+  });
+
+  it.each(["blockKey", "unblockKey", "createKey"] as const)("%s reads the key again", async (change) => {
+    const h = cached(30_000, { existing: new Set([`${NETWORK_ID} ${SEEDED}`]) });
+    await h.client.encrypt(SEEDED, plaintext);
+    await h.client[change](SEEDED);
+    await h.client.encrypt(SEEDED, plaintext);
+    expect(h.keyReads()).toHaveLength(2);
+  });
+
+  it.each(["clearDescriptorCache", "refreshNodeInfo"] as const)("%s reads the key again", async (reset) => {
+    const h = cached(30_000);
+    await h.client.encrypt(DETERMINISTIC, plaintext);
+    h.client[reset]();
+    await h.client.encrypt(DETERMINISTIC, plaintext);
+    expect(h.keyReads()).toHaveLength(2);
+  });
+
+  it("a failed decrypt under the key reads it again", async () => {
+    const h = cached(30_000);
+    const envelope = await h.client.encrypt(DETERMINISTIC, plaintext);
+    h.node.invokeError = () => text("key_blocked: blocked", 403);
+    await expect(h.client.decrypt(envelope)).rejects.toMatchObject({ code: "KEY_BLOCKED" });
+    await h.client.encrypt(DETERMINISTIC, plaintext);
+    expect(h.keyReads()).toHaveLength(2);
+  });
+
+  it("an envelope under a newer key version reads the key again", async () => {
+    const h = cached(30_000);
+    const envelope = await h.client.encrypt(DETERMINISTIC, plaintext);
+    await h.client.decrypt(envelope);
+    expect((await h.client.encrypt(DETERMINISTIC, plaintext)).keyVersion).toBe(1);
+    h.node.keyVersion = 2;
+    await h.client.decrypt({ ...envelope, keyVersion: 2 });
+    expect((await h.client.encrypt(DETERMINISTIC, plaintext)).keyVersion).toBe(2);
+  });
+
+  it("keeps a bounded number of keys", async () => {
+    const h = cached(30_000);
+    for (let i = 0; i <= MAX_CACHED_KEY_DESCRIPTORS; i++) await h.client.encrypt(`agents/${i}`, plaintext);
+    await h.client.encrypt(`agents/${MAX_CACHED_KEY_DESCRIPTORS}`, plaintext);
+    expect(h.keyReads()).toHaveLength(MAX_CACHED_KEY_DESCRIPTORS + 1);
+    await h.client.encrypt("agents/0", plaintext);
+    expect(h.keyReads()).toHaveLength(MAX_CACHED_KEY_DESCRIPTORS + 2);
+  });
+});
+
+describe("an envelope's aad", () => {
+  const aad = utf8Encode("space:key");
+  const gcm = () => harness({ crypto: { ...makeCrypto(), authEncrypt: vaultEncrypt, authDecrypt: vaultDecrypt, authEncryptAsync: aeadEncrypt, authDecryptAsync: aeadDecrypt } });
+
+  it("is authenticated: a changed or removed aad does not decrypt", async () => {
+    const h = gcm();
+    const envelope = await h.client.encrypt(DETERMINISTIC, plaintext, { aad });
+    expect(await h.client.decrypt(envelope)).toEqual(plaintext);
+    const { aad: _aad, ...removed } = envelope;
+    for (const changed of [{ ...envelope, aad: base64Encode(utf8Encode("space:other")) }, removed]) {
+      await expect(h.client.decrypt(changed as NamedKeyEnvelope)).rejects.toMatchObject({ code: "DECRYPT_FAILED" });
+    }
+  });
+
+  it("a stored envelope sealed without it still decrypts", async () => {
+    const h = gcm();
+    const envelope = await h.client.encrypt(DETERMINISTIC, plaintext);
+    expect(await h.client.decrypt({ ...envelope, aad: base64Encode(aad) })).toEqual(plaintext);
   });
 });

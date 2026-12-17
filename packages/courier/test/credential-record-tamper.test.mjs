@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StoredCredentialSource } from '../dist/credential-source.js';
@@ -146,10 +146,12 @@ for (const tamper of tampers) {
   test(`courier credential show refuses a stored record whose ${tamper.name}, keeps it, and prints no credential bytes`, async () => {
     const home = freshHome();
     chmodSync(home, 0o700);
+    const profDir = join(home, 'profiles', 'default');
+    mkdirSync(profDir, { recursive: true, mode: 0o700 });
     const holder = generateHolderKey();
     const nowMs = Date.now();
-    const { file, original } = await storedRecord(home, holder, nowMs);
-    writeFileSync(join(home, 'key.json'), JSON.stringify({ v: 1, jwk: holder.jwk, did: holder.bare, createdAt: new Date(nowMs).toISOString() }), { mode: 0o600 });
+    const { file, original } = await storedRecord(profDir, holder, nowMs);
+    writeFileSync(join(profDir, 'session-key.json'), JSON.stringify({ v: 1, did: holder.bare, jwk: holder.jwk }), { mode: 0o600 });
     writeFileSync(file, JSON.stringify(tamper.mutate(original), null, 2) + '\n');
     const before = readFileSync(file);
     const tampered = JSON.parse(before.toString('utf8'));

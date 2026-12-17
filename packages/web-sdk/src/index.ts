@@ -9,6 +9,9 @@ export {
   type ShareReceiveResult,
   type SessionRestoreResult,
   type SessionRestoreStatus,
+  type SpaceRegistrationOutcome,
+  type SpaceRegistrationRequestOptions,
+  type SpaceRegistrationResult,
 } from "./modules/tcw";
 export type { TinyCloudUI, UiConfig, UiPosition } from "./ui";
 export type {
@@ -47,13 +50,30 @@ export type {
   UnifiedOwnerRootReceipt,
   RegisterPolicyV3Input,
   RegisterPolicyV3Receipt,
+  CreateTeamSpaceInput,
+  GrantCredentialAccessInput,
+  JoinTeamSpaceInput,
+  TeamSpaceMembership,
 } from "@tinycloud/node-sdk/core";
-export type {
-  CreateOwnerDelegationParams,
-  OwnerDelegationPermission,
-  OwnerDelegationReceipt,
-  RegisterOwnerSharePolicyParams,
-  OwnerSharePolicyRegistrationReceipt,
+export {
+  createOrgMembershipRequirement,
+  createXAccountCredentialRequirement,
+  teamSpaceCapabilityCeiling,
+  teamSpaceMemberCapabilities,
+  validateTeamSpace,
+  type CredentialAccessGrant,
+  type TeamSpace,
+  NodeUnreachableError,
+  classifyNodeTransport,
+  deriveLocalLinkCandidatesFromRemoteUrl,
+  rankReachableDestinations,
+  type ActiveNodeInfo,
+  type NodeTransportKind,
+  type CreateOwnerDelegationParams,
+  type OwnerDelegationPermission,
+  type OwnerDelegationReceipt,
+  type RegisterOwnerSharePolicyParams,
+  type OwnerSharePolicyRegistrationReceipt,
 } from "@tinycloud/sdk-core";
 
 // Replica wiring: registration and the shared-core exports the optional replica
