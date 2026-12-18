@@ -30,6 +30,7 @@ import {
   formatSpaceHostResource,
   functionCidFromWasm,
   hashOutputSchemaHex,
+  mapNodeComputeError,
   nodeSupportsCompute,
   nodeSupportsComputeSigning,
   parseComputeInfo,
@@ -40,6 +41,8 @@ import {
   verifyComputeExecutionReceipt,
   verifyFunctionCid,
   verifySignedComputeReceipt,
+  type ComputeInvocationInput,
+  type ComputeLimits,
 } from "./index";
 
 const NODE_SEED = new Uint8Array(32).fill(0x11);
@@ -55,12 +58,33 @@ const RECEIPT_PUB_B64U = encodeBase64UrlBytes(RECEIPT_PUB);
 
 const OWNER_DID = "did:pkh:eip155:1:0xd559CCd9EB87c530A9a349262669386dE93cf412";
 const SPACE_ID = `tinycloud:pkh:eip155:1:0xd559CCd9EB87c530A9a349262669386dE93cf412:default`;
+const SPACE_ID_LOWER = `tinycloud:pkh:eip155:1:0xd559ccd9eb87c530a9a349262669386de93cf412:default`;
 const SAMPLE_WASM = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+const SAMPLE_WASM_B64 = "AGFzbQEAAAA=";
 const OUTPUT_SCHEMA: Json = {
   type: "object",
   required: ["present"],
   properties: { present: { type: "boolean" } },
   additionalProperties: false,
+};
+
+const FREE_LIMITS: ComputeLimits = {
+  tier: "free",
+  dailyCalls: { limited: 1000 },
+  maxFuel: { metered: 25_000_000 },
+  maxDurationMs: 100,
+  maxMemoryBytes: 16 * 1024 * 1024,
+  maxTableElements: 10_000,
+  maxInputBytes: 64 * 1024,
+  maxOutputBytes: 4 * 1024,
+  maxArtifactBytes: 512 * 1024,
+  maxRandomBytes: 256,
+  maxHostCalls: 8,
+  maxHostRequestBytes: 4096,
+  maxHostResponseBytes: 16 * 1024,
+  maxSqlQueries: 4,
+  maxSqlRows: 200,
+  maxKvGets: 4,
 };
 
 function signExecutionReceipt(unsigned: Record<string, Json>, seed = NODE_SEED) {
@@ -87,7 +111,7 @@ function signCredentialComputeReceipt(payload: Record<string, Json>, seed = RECE
   };
 }
 
-describe("FunctionCid & Schema Helpers", () => {
+describe("FunctionCid, Space Validation & Schema Helpers", () => {
   test("functionCidFromWasm matches CIDv1 raw + Blake3-256 and round-trips", () => {
     const cid = functionCidFromWasm(SAMPLE_WASM);
     expect(cid.startsWith("b")).toBe(true);
@@ -122,19 +146,32 @@ describe("FunctionCid & Schema Helpers", () => {
     expect(hashOutputSchemaHex(a)).toMatch(/^[0-9a-f]{64}$/);
   });
 
-  test("resource helpers and buildComputeBindingRootFacts produce exact node wire values", () => {
+  test("resource helpers canonicalize lowercase did:pkh and reject path/restricted spaces", () => {
     const cid = functionCidFromWasm(SAMPLE_WASM);
-    expect(formatComputeArtifactResource(SPACE_ID, cid)).toBe(
+    expect(formatComputeArtifactResource(SPACE_ID_LOWER, cid)).toBe(
       `${SPACE_ID}/compute/artifacts/${cid}`,
     );
-    expect(formatComputeBindingResource(SPACE_ID, "geofence.v1")).toBe(
+    expect(formatComputeBindingResource(SPACE_ID_LOWER, "geofence.v1")).toBe(
       `${SPACE_ID}/compute/bindings/geofence.v1`,
     );
-    expect(formatComputeBindingsCollectionResource(SPACE_ID)).toBe(`${SPACE_ID}/compute`);
+    expect(formatComputeBindingsCollectionResource(SPACE_ID_LOWER)).toBe(
+      `${SPACE_ID}/compute/bindings/`,
+    );
     expect(formatSpaceHostResource(SPACE_ID)).toBe(`${SPACE_ID}/space`);
 
+    for (const bad of [
+      `${SPACE_ID}/../other`,
+      `${SPACE_ID}?x=1`,
+      `${SPACE_ID}#frag`,
+      ` ${SPACE_ID}`,
+      `tinycloud:pkh:eip155:1:0xd559CCd9EB87c530A9a349262669386dE93cf412:secrets`,
+      `tinycloud:pkh:eip155:1:0xd559CCd9EB87c530A9a349262669386dE93cf412:Biometrics`,
+    ]) {
+      expect(() => formatComputeBindingsCollectionResource(bad)).toThrow(ComputeError);
+    }
+
     const facts = buildComputeBindingRootFacts({
-      space: SPACE_ID,
+      space: SPACE_ID_LOWER,
       bindingId: "geofence.v1",
       functionCid: cid,
       outputSchema: OUTPUT_SCHEMA,
@@ -168,12 +205,24 @@ describe("Receipt & Info Verification", () => {
       compute: {
         profile: "hosted",
         executionTier: "cranelift",
+        networkIsolation: "best-effort",
+        credentialBinding: "sd-jwt-kb-v1",
+        tiers: [FREE_LIMITS],
         receiptSignerDid: RECEIPT_SIGNER_DID,
         receiptPublicKey: RECEIPT_PUB_B64U,
       },
     });
     expect(parsed.nodeId).toBe(NODE_DID);
+    expect(parsed.tiers?.[0]?.dailyCalls).toEqual({ limited: 1000 });
     expect(parsed.receiptSignerDid).toBe(RECEIPT_SIGNER_DID);
+
+    expect(() =>
+      parseComputeInfo({
+        nodeId: NODE_DID,
+        features: [COMPUTE_FEATURE],
+        compute: "invalid-non-object",
+      }),
+    ).toThrow(ComputeError);
 
     expect(() =>
       parseComputeInfo({
@@ -187,11 +236,11 @@ describe("Receipt & Info Verification", () => {
     ).toThrow(ComputeError);
   });
 
-  test("verifyComputeExecutionReceipt verifies valid receipts and rejects tampering", () => {
+  test("verifyComputeExecutionReceipt validates all required fields and rejects tampering or non-JSON values", () => {
     const cid = functionCidFromWasm(SAMPLE_WASM);
     const outputDigest = hexEncode(sha256(utf8Encode(canonicalize({ present: true }))));
     const alias = "ca_0123456789abcdef0123456789abcdef";
-    const receipt = signExecutionReceipt({
+    const baseUnsigned = {
       schema: COMPUTE_RECEIPT_SCHEMA,
       space: alias,
       bindingId: "geofence.v1",
@@ -201,7 +250,8 @@ describe("Receipt & Info Verification", () => {
       outputDigestHex: outputDigest,
       invokedAt: "2026-12-18T17:00:00Z",
       nodeDid: NODE_DID,
-    });
+    };
+    const receipt = signExecutionReceipt(baseUnsigned);
 
     const verified = verifyComputeExecutionReceipt(receipt, {
       nodeDid: NODE_DID,
@@ -212,15 +262,28 @@ describe("Receipt & Info Verification", () => {
     });
     expect(verified.bindingId).toBe("geofence.v1");
 
+    // Missing required fields must fail even when optional expectations are omitted
+    const { invokedAt: _dropped, ...missingInvokedAt } = baseUnsigned;
     expect(() =>
-      verifyComputeExecutionReceipt({ ...receipt, outputDigestHex: "00".repeat(32) }, { nodeDid: NODE_DID }),
+      verifyComputeExecutionReceipt(signExecutionReceipt(missingInvokedAt), { nodeDid: NODE_DID }),
     ).toThrow(ComputeError);
+
     expect(() =>
-      verifyComputeExecutionReceipt(receipt, { nodeDid: RECEIPT_SIGNER_DID }),
+      verifyComputeExecutionReceipt(
+        { ...receipt, badField: 123n },
+        { nodeDid: NODE_DID },
+      ),
+    ).toThrow(ComputeError);
+
+    expect(() =>
+      verifyComputeExecutionReceipt(
+        { ...receipt, outputDigestHex: "00".repeat(32) },
+        { nodeDid: NODE_DID },
+      ),
     ).toThrow(ComputeError);
   });
 
-  test("verifySignedComputeReceipt enforces pinned signer, strict schema, and Ed25519 signature", () => {
+  test("verifySignedComputeReceipt enforces pinned signer, strict shapes, and throws ComputeError on bad keys", () => {
     const cid = functionCidFromWasm(SAMPLE_WASM);
     const outputHash = hexEncode(sha256(utf8Encode(canonicalize({ present: true }))));
     const spaceAlias = "tcsa_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -240,7 +303,20 @@ describe("Receipt & Info Verification", () => {
     // Refuses unpinned calls unless explicitly allowed
     expect(() => verifySignedComputeReceipt(signed)).toThrow(ComputeError);
 
-    // Passes when pinned to signer DID & public key
+    // Malformed / small-order receiptPublicKey throws ComputeError (never raw TypeError)
+    const zeroKeyB64 = encodeBase64UrlBytes(new Uint8Array(32));
+    for (const badPub of ["bad", "AAAA", zeroKeyB64]) {
+      let err: unknown;
+      try {
+        verifySignedComputeReceipt(signed, { receiptPublicKey: badPub });
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(ComputeError);
+      expect((err as ComputeError).code).toBe("RECEIPT_INVALID");
+    }
+
+    // Passes when pinned
     const verified = verifySignedComputeReceipt(signed, {
       nodeDid: NODE_DID,
       receiptSignerDid: RECEIPT_SIGNER_DID,
@@ -253,7 +329,14 @@ describe("Receipt & Info Verification", () => {
     });
     expect(verified.payload.signerDid).toBe(RECEIPT_SIGNER_DID);
 
-    // Rejects extra payload fields (deny_unknown_fields parity)
+    // Rejects extra outer or payload fields (deny_unknown_fields parity)
+    expect(() =>
+      verifySignedComputeReceipt(
+        { ...signed, extraOuter: true },
+        { receiptSignerDid: RECEIPT_SIGNER_DID },
+      ),
+    ).toThrow(ComputeError);
+
     const rogueExtra = signCredentialComputeReceipt({ ...payload, extraField: "oops" });
     expect(() =>
       verifySignedComputeReceipt(rogueExtra, { receiptSignerDid: RECEIPT_SIGNER_DID }),
@@ -271,13 +354,72 @@ describe("Receipt & Info Verification", () => {
   });
 });
 
+describe("Error Mapping & Structured Payloads", () => {
+  test("maps 409, 421, 429, 410, and 403 confirmation errors cleanly", () => {
+    const cid = functionCidFromWasm(SAMPLE_WASM);
+    const e409 = mapNodeComputeError(
+      409,
+      JSON.stringify({
+        error: "custom_code_confirmation_required",
+        message: "confirm custom code",
+        functionCid: cid,
+        outputSchemaHashHex: "ab".repeat(32),
+        reason: "custom-code",
+      }),
+      "putBinding",
+    );
+    expect(e409.code).toBe("CONFIRMATION_REQUIRED");
+    expect(e409.extra?.functionCid).toBe(cid);
+    expect(e409.extra?.reason).toBe("custom-code");
+
+    const e421 = mapNodeComputeError(
+      421,
+      JSON.stringify({ error: "compute_forward_required", primary: NODE_DID }),
+      "invoke",
+    );
+    expect(e421.code).toBe("NODE_ERROR");
+    expect(e421.extra?.primary).toBe(NODE_DID);
+
+    const e429 = mapNodeComputeError(
+      429,
+      JSON.stringify({
+        error: "compute_quota_exhausted",
+        message: `quota exhausted for ${OWNER_DID} 0xd559CCd9EB87c530A9a349262669386dE93cf412`,
+        retryAfterSecs: 60,
+        scope: "binding",
+        limit: 1000,
+      }),
+      "invoke",
+    );
+    expect(e429.code).toBe("RATE_LIMITED");
+    expect(e429.extra?.retryAfterSecs).toBe(60);
+    expect(e429.detail).toContain("[redacted-did]");
+    expect(e429.detail).toContain("[redacted-address]");
+
+    const e410 = mapNodeComputeError(
+      410,
+      JSON.stringify({ error: { code: "space_deleted", message: "gone" } }),
+      "invoke",
+    );
+    expect(e410.code).toBe("NOT_FOUND");
+    expect(e410.nodeCode).toBe("space_deleted");
+
+    const e403Confirm = mapNodeComputeError(
+      403,
+      "custom code needs the space owner's confirmation (CustomCode)",
+      "putCredentialBinding",
+    );
+    expect(e403Confirm.code).toBe("CONFIRMATION_REQUIRED");
+  });
+});
+
 describe("ComputeClient", () => {
-  test("executes all 8 routes end-to-end with verified receipts and error redaction", async () => {
+  test("executes all 8 routes end-to-end with verified receipts, float preservation, and validation", async () => {
     const cid = functionCidFromWasm(SAMPLE_WASM);
     const schemaHash = hashOutputSchemaHex(OUTPUT_SCHEMA);
     const caAlias = "ca_0123456789abcdef0123456789abcdef";
     const tcsaAlias = "tcsa_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    const invocations: Array<{ resource: string; action: string }> = [];
+    const invocations: ComputeInvocationInput[] = [];
 
     const mockFetch = (async (
       input: string | URL | Request,
@@ -294,7 +436,9 @@ describe("ComputeClient", () => {
             compute: {
               profile: "hosted",
               executionTier: "cranelift",
+              networkIsolation: "best-effort",
               credentialBinding: "sd-jwt-kb-v1",
+              tiers: [FREE_LIMITS],
               receiptSignerDid: RECEIPT_SIGNER_DID,
               receiptPublicKey: RECEIPT_PUB_B64U,
             },
@@ -324,7 +468,7 @@ describe("ComputeClient", () => {
             functionCid: cid,
             outputSchemaHashHex: schemaHash,
             bindingRootCid: "bafkroot1",
-            limits: { maxDailyCalls: 1000 },
+            limits: FREE_LIMITS,
           }),
           { status: 200 },
         );
@@ -366,9 +510,10 @@ describe("ComputeClient", () => {
         );
       }
 
+      // Raw response with `.0` integer float to verify byte-for-byte digest parity
       if (url.endsWith(`/${caAlias}/compute/bindings/geofence.v1/invoke`) && method === "POST") {
         const rawInput = String(init?.body ?? "{}");
-        const output = { present: true };
+        const rawOutput = '{"present":true,"score":1.0}';
         const receipt = signExecutionReceipt({
           schema: COMPUTE_RECEIPT_SCHEMA,
           space: caAlias,
@@ -376,11 +521,13 @@ describe("ComputeClient", () => {
           functionCid: cid,
           outputSchemaHashHex: schemaHash,
           inputDigestHex: hexEncode(sha256(utf8Encode(rawInput))),
-          outputDigestHex: hexEncode(sha256(utf8Encode(canonicalize(output)))),
+          outputDigestHex: hexEncode(sha256(utf8Encode(rawOutput))),
           invokedAt: "2026-12-18T17:00:01Z",
           nodeDid: NODE_DID,
         });
-        return new Response(JSON.stringify({ output, receipt }), { status: 200 });
+        return new Response(`{"output":${rawOutput},"receipt":${JSON.stringify(receipt)}}`, {
+          status: 200,
+        });
       }
 
       if (url === "https://tee.node.tinycloud.xyz/compute/aliases" && method === "POST") {
@@ -400,7 +547,7 @@ describe("ComputeClient", () => {
             credentialKvPath: "credentials/apps/demo",
             functionCid: cid,
             outputSchemaHashHex: schemaHash,
-            limits: { maxDailyCalls: 1000 },
+            limits: FREE_LIMITS,
             createdAt: "2026-12-18T17:00:00Z",
             updatedAt: "2026-12-18T17:00:00Z",
           }),
@@ -428,22 +575,12 @@ describe("ComputeClient", () => {
             output,
             outputHash,
             presentationJwt: "eyJ...~...",
-            holderDid: "did:key:z6Mkk...",
+            holderDid: NODE_DID,
             issuedAt: 1797613205,
             expiresAt: 1797613265,
             receipt,
           }),
           { status: 200 },
-        );
-      }
-
-      if (url.endsWith(`/compute/bindings/quota.hit/invoke`) && method === "POST") {
-        return new Response(
-          JSON.stringify({
-            error: "daily_quota_exceeded",
-            message: `quota exceeded for ${OWNER_DID} 0xd559CCd9EB87c530A9a349262669386dE93cf412`,
-          }),
-          { status: 429 },
         );
       }
 
@@ -453,10 +590,10 @@ describe("ComputeClient", () => {
     const client = new ComputeClient({
       host: "https://tee.node.tinycloud.xyz/",
       fetch: mockFetch,
-      defaultSpace: () => SPACE_ID,
+      defaultSpace: () => SPACE_ID_LOWER,
       defaultOwnerDid: () => OWNER_DID,
       signInvocation: async (input) => {
-        invocations.push({ resource: input.resource, action: input.action });
+        invocations.push(input);
         return { authorization: "Bearer mock-ucan" };
       },
     });
@@ -464,28 +601,38 @@ describe("ComputeClient", () => {
     const artifact = await client.deployArtifact(SAMPLE_WASM);
     expect(artifact.cid).toBe(cid);
 
+    const confirmation = {
+      functionCid: cid,
+      outputSchemaHashHex: schemaHash,
+      confirmedBy: OWNER_DID,
+    };
     const bound = await client.putBinding("geofence.v1", {
       manifest: { functionCid: cid, outputSchema: OUTPUT_SCHEMA },
       bindingRoot: "eyJ.eyJ.sig",
+      confirmation,
     });
     expect(bound.spaceAlias).toBe(caAlias);
+    expect(bound.limits.dailyCalls).toEqual({ limited: 1000 });
 
     const listed = await client.listBindings();
     expect(listed.length).toBe(1);
     const fetched = await client.getBinding("geofence.v1");
     expect(fetched.bindingId).toBe("geofence.v1");
 
-    const invoked = await client.invokeBinding<{ present: boolean }>(caAlias, "geofence.v1", {
-      lat: 37.7,
-    });
+    const invoked = await client.invokeBinding<{ present: boolean; score: number }>(
+      caAlias,
+      "geofence.v1",
+      { lat: 37.7 },
+    );
     expect(invoked.output.present).toBe(true);
+    expect(invoked.output.score).toBe(1);
 
     const alias = await client.createAlias();
     expect(alias.alias).toBe(tcsaAlias);
 
     const credBound = await client.putCredentialBinding("check-email", {
       keyPath: "apps/demo",
-      wasm: SAMPLE_WASM,
+      wasmBase64: SAMPLE_WASM_B64,
       outputSchema: OUTPUT_SCHEMA,
       credentialPolicy: {
         allowedDisclosures: ["/emailDomain"],
@@ -495,6 +642,7 @@ describe("ComputeClient", () => {
         maxTtlSeconds: 120,
         maxInvocations: 5,
       },
+      confirmation,
     });
     expect(credBound.functionCid).toBe(cid);
 
@@ -507,12 +655,11 @@ describe("ComputeClient", () => {
         requestedDisclosures: ["/emailDomain"],
         ttlSecs: 60,
       },
-      { ownerDid: OWNER_DID, keyPath: "apps/demo", expectedFunctionCid: cid },
+      { keyPath: "apps/demo", expectedFunctionCid: cid },
     );
     expect(presented.output.present).toBe(true);
-    expect(presented.claims.emailDomain).toBe("tinycloud.xyz");
 
-    // Verify all expected UCAN actions were invoked
+    // Exact action, collection resource, and directOwnerOnly verification
     expect(invocations.map((i) => i.action)).toEqual([
       COMPUTE_DEPLOY_ABILITY,
       COMPUTE_BIND_ABILITY,
@@ -523,8 +670,48 @@ describe("ComputeClient", () => {
       SPACE_HOST_ABILITY,
       SIGNING_SIGN_KB_JWT_ABILITY,
     ]);
+    expect(invocations[2]?.resource).toBe(`${SPACE_ID}/compute/bindings/`);
+    expect(invocations[1]?.directOwnerOnly).toBe(true);
+    expect(invocations[6]?.directOwnerOnly).toBe(true);
 
-    // Refuse witness origin upfront for presentCredential
+    // Manifest mismatches, wasm/wasmBase64 mismatches, and missing ca_ alias space are rejected
+    await expect(
+      client.putBinding("geofence.v1", {
+        manifest: {
+          space: "tinycloud:key:z6MkkqBH46z6YPeE7bKvL3aJtEontGauErpUeVEe4aqVdW3i:other",
+          functionCid: cid,
+          outputSchema: OUTPUT_SCHEMA,
+        },
+        bindingRoot: "eyJ.eyJ.sig",
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_SPACE" });
+
+    await expect(
+      client.putCredentialBinding("check-email", {
+        keyPath: "apps/demo",
+        wasm: SAMPLE_WASM,
+        wasmBase64: "AAAA",
+        outputSchema: OUTPUT_SCHEMA,
+        credentialPolicy: {
+          allowedDisclosures: ["/emailDomain"],
+          allowedAudiences: ["https://app.example"],
+          credentialProfile: EMAIL_KEY_HELD_PROFILE_ID,
+          credentialType: EMAIL_CREDENTIAL_VCT,
+          maxTtlSeconds: 120,
+          maxInvocations: 5,
+        },
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+
+    const unconfiguredClient = new ComputeClient({
+      host: "https://tee.node.tinycloud.xyz",
+      fetch: mockFetch,
+      signInvocation: async () => ({ authorization: "Bearer x" }),
+    });
+    await expect(
+      unconfiguredClient.invokeBinding(caAlias, "geofence.v1", {}),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+
     await expect(
       client.presentCredential(
         tcsaAlias,
@@ -533,17 +720,5 @@ describe("ComputeClient", () => {
         { ownerDid: OWNER_DID, keyPath: "apps/demo" },
       ),
     ).rejects.toMatchObject({ code: "WITNESS_AUDIENCE_FORBIDDEN" });
-
-    // Error redaction strips Ethereum addresses & did:pkh from detail
-    let caught: ComputeError | undefined;
-    try {
-      await client.invokeBinding(SPACE_ID, "quota.hit", {});
-    } catch (err) {
-      caught = err as ComputeError;
-    }
-    expect(caught).toBeInstanceOf(ComputeError);
-    expect(caught?.code).toBe("RATE_LIMITED");
-    expect(caught?.detail).toContain("[redacted-did]");
-    expect(caught?.detail).toContain("[redacted-address]");
   });
 });

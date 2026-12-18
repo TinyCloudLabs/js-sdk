@@ -2,6 +2,8 @@ import { defineConfig } from "tsup";
 
 const canonicalDecryptTransportError =
   "@tinycloud/sdk-services/internal/decrypt-transport-response-error";
+const canonicalComputeError =
+  "@tinycloud/sdk-services/internal/compute-error";
 
 export default defineConfig({
   entry: {
@@ -27,14 +29,16 @@ export default defineConfig({
     "secrets/migrate": "src/secrets/migrate.ts",
     "internal/decrypt-transport-response-error":
       "src/encryption/DecryptTransportResponseError.ts",
+    "internal/compute-error":
+      "src/compute/ComputeError.ts",
   },
   format: ["esm", "cjs"],
   dts: true,
   clean: true,
   sourcemap: true,
   splitting: false,
-  // The public entrypoints share this one CJS module. Node's CJS cache is
-  // common to require() and import(), so the error retains normal identity
-  // across root and `/encryption` in both module systems.
-  external: ["zod", canonicalDecryptTransportError],
+  // The public entrypoints share these CJS modules. Node's CJS cache is
+  // common to require() and import(), so errors retain normal identity
+  // across root and subpath exports in both module systems.
+  external: ["zod", canonicalDecryptTransportError, canonicalComputeError],
 });

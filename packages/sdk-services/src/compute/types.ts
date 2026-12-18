@@ -1,5 +1,13 @@
 import type { Json } from "../encryption/canonical";
 
+export {
+  ComputeError,
+  mapNodeComputeError,
+  type ComputeErrorCode,
+  type ComputeErrorExtra,
+  type ComputeErrorInit,
+} from "@tinycloud/sdk-services/internal/compute-error";
+
 export const COMPUTE_FEATURE = "compute-v1" as const;
 export const COMPUTE_SIGNING_FEATURE = "signing-keys-v1" as const;
 
@@ -17,167 +25,29 @@ export const COMPUTE_RECEIPT_DOMAIN = "tinycloud.compute/receipt/v1\0" as const;
 export const SIGNED_COMPUTE_RECEIPT_DOMAIN = "xyz.tinycloud.compute/ExecutionReceipt/v1" as const;
 export const SIGNED_COMPUTE_RECEIPT_TYPE = "xyz.tinycloud.compute/receipt/v1" as const;
 
-const PKH_DID_IN_TEXT_RE = /did:pkh:eip155:\d+:0x[0-9a-fA-F]{40}/g;
-const ETH_ADDRESS_IN_TEXT_RE = /0x[0-9a-fA-F]{40}/g;
-const TEXT_NODE_ERROR_RE = /^([a-z][a-z0-9_]*):\s?([\s\S]*)$/;
-const MAX_NODE_CODE_CHARS = 64;
-const MAX_ECHO_CHARS = 180;
+export type ComputeTier = "free" | "paid" | "local-sovereign";
 
-export type ComputeErrorCode =
-  | "COMPUTE_UNSUPPORTED"
-  | "SIGNING_KEYS_UNSUPPORTED"
-  | "NODE_IDENTITY_MISMATCH"
-  | "INVALID_INPUT"
-  | "INVALID_SPACE"
-  | "INVALID_AUDIENCE"
-  | "WITNESS_AUDIENCE_FORBIDDEN"
-  | "INVALID_RESPONSE"
-  | "RECEIPT_INVALID"
-  | "ARTIFACT_CID_MISMATCH"
-  | "CONFIRMATION_REQUIRED"
-  | "RATE_LIMITED"
-  | "PERMISSION_DENIED"
-  | "NOT_FOUND"
-  | "PRESENTATION_UNAVAILABLE"
-  | "NODE_ERROR";
+export type DailyCallLimit = { readonly limited: number } | "unlimited";
 
-function redactSensitive(text: string): string {
-  return text
-    .replace(PKH_DID_IN_TEXT_RE, "[redacted-did]")
-    .replace(ETH_ADDRESS_IN_TEXT_RE, "[redacted-address]");
-}
-
-function escapeNonPrintable(text: string): string {
-  let out = "";
-  for (const ch of text) {
-    const code = ch.codePointAt(0)!;
-    out += code >= 0x20 && code <= 0x7e ? ch : `\\u${code.toString(16).padStart(4, "0")}`;
-  }
-  return out;
-}
-
-function safeEcho(value: unknown): string {
-  const clean = redactSensitive(String(value));
-  const chars = Array.from(clean);
-  const clipped =
-    chars.length > MAX_ECHO_CHARS ? `${chars.slice(0, MAX_ECHO_CHARS).join("")}...` : clean;
-  return escapeNonPrintable(clipped);
-}
-
-export interface ComputeErrorInit {
-  status?: number;
-  nodeCode?: string;
-  detail?: string;
-  cause?: unknown;
-}
-
-export class ComputeError extends Error {
-  readonly code: ComputeErrorCode;
-  readonly status?: number;
-  readonly nodeCode?: string;
-  readonly detail?: string;
-
-  constructor(code: ComputeErrorCode, message: string, init: ComputeErrorInit = {}) {
-    super(
-      escapeNonPrintable(redactSensitive(message)),
-      init.cause === undefined ? undefined : { cause: init.cause },
-    );
-    this.name = "ComputeError";
-    this.code = code;
-    if (init.status !== undefined) this.status = init.status;
-    if (init.nodeCode !== undefined) {
-      this.nodeCode = escapeNonPrintable(redactSensitive(init.nodeCode)).slice(
-        0,
-        MAX_NODE_CODE_CHARS,
-      );
-    }
-    if (init.detail !== undefined) this.detail = safeEcho(init.detail);
-  }
-}
-
-const NODE_CODE_MAP: Readonly<Record<string, ComputeErrorCode>> = Object.assign(
-  Object.create(null) as Record<string, ComputeErrorCode>,
-  {
-    artifact_cid_mismatch: "ARTIFACT_CID_MISMATCH",
-    custom_code_confirmation_required: "CONFIRMATION_REQUIRED",
-    presentation_unavailable: "PRESENTATION_UNAVAILABLE",
-    daily_quota_exceeded: "RATE_LIMITED",
-    quota_exceeded: "RATE_LIMITED",
-    witness_audience_forbidden: "WITNESS_AUDIENCE_FORBIDDEN",
-    owner_required: "PERMISSION_DENIED",
-    invalid_input: "INVALID_INPUT",
-    invalid_space: "INVALID_SPACE",
-  },
-);
-
-/** Maps JSON `{ error, message }` or `<code>: <detail>` node errors to {@link ComputeError}. */
-export function mapNodeComputeError(status: number, bodyText: string, context: string): ComputeError {
-  const trimmed = bodyText.trim();
-  let rawCode: string | undefined;
-  let rawMessage: string | undefined;
-
-  if (trimmed.startsWith("{")) {
-    try {
-      const parsed = JSON.parse(trimmed) as { error?: unknown; message?: unknown };
-      if (typeof parsed.error === "string" && parsed.error.length > 0) {
-        rawCode = parsed.error;
-      }
-      if (typeof parsed.message === "string" && parsed.message.length > 0) {
-        rawMessage = parsed.message;
-      }
-    } catch {
-      // Fall through to text parser
-    }
-  }
-  if (rawCode === undefined) {
-    const match = TEXT_NODE_ERROR_RE.exec(trimmed);
-    if (match) {
-      rawCode = match[1];
-      rawMessage = match[2];
-    } else if (trimmed.length > 0) {
-      rawMessage = trimmed;
-    }
-  }
-
-  const nodeCode = rawCode ? escapeNonPrintable(redactSensitive(rawCode)).slice(0, MAX_NODE_CODE_CHARS) : undefined;
-  const detail = rawMessage && rawMessage.length > 0 ? safeEcho(rawMessage) : undefined;
-  const init: ComputeErrorInit = {
-    status,
-    ...(nodeCode !== undefined ? { nodeCode } : {}),
-    ...(detail !== undefined ? { detail } : {}),
-  };
-
-  if (nodeCode && NODE_CODE_MAP[nodeCode]) {
-    return new ComputeError(NODE_CODE_MAP[nodeCode]!, `${context}: ${nodeCode}`, init);
-  }
-  if (status === 404) {
-    return new ComputeError("NOT_FOUND", `${context}: not found`, init);
-  }
-  if (status === 429) {
-    return new ComputeError("RATE_LIMITED", `${context}: rate limit exceeded`, init);
-  }
-  if (status === 401 || status === 403) {
-    return new ComputeError("PERMISSION_DENIED", `${context}: permission denied (${status})`, init);
-  }
-  if (status === 400 || status === 422) {
-    return new ComputeError("INVALID_INPUT", `${context}: invalid request (${status})`, init);
-  }
-  return new ComputeError("NODE_ERROR", `${context}: node responded ${status}`, init);
-}
+export type FuelLimit = { readonly metered: number } | "unmetered";
 
 export interface ComputeLimits {
-  readonly maxFuel: number;
+  readonly tier: ComputeTier;
+  readonly dailyCalls: DailyCallLimit;
+  readonly maxFuel: FuelLimit;
   readonly maxDurationMs: number;
   readonly maxMemoryBytes: number;
-  readonly maxArtifactBytes: number;
-  readonly maxPrecompiledBytes: number;
+  readonly maxTableElements: number;
   readonly maxInputBytes: number;
   readonly maxOutputBytes: number;
-  readonly maxDailyCalls: number;
+  readonly maxArtifactBytes: number;
+  readonly maxRandomBytes: number;
+  readonly maxHostCalls: number;
+  readonly maxHostRequestBytes: number;
+  readonly maxHostResponseBytes: number;
   readonly maxSqlQueries: number;
   readonly maxSqlRows: number;
   readonly maxKvGets: number;
-  readonly maxKvValueBytes: number;
 }
 
 export interface ResourceRequest {
@@ -244,6 +114,8 @@ export interface ComputeClientConfig {
 export interface ComputeCallOptions {
   readonly space?: string;
   readonly ownerDid?: string;
+  readonly proofs?: readonly string[];
+  readonly caveats?: Readonly<Record<string, unknown>>;
 }
 
 export interface DeployArtifactOptions extends ComputeCallOptions {
@@ -345,7 +217,6 @@ export interface CredentialBindingPolicy {
 export interface CreateComputeAliasOptions extends ComputeCallOptions {
   readonly authResource?: string;
   readonly authAction?: string;
-  readonly proofs?: readonly string[];
 }
 
 export interface ComputeAliasView {
@@ -391,9 +262,10 @@ export interface PresentCredentialInput {
 }
 
 export interface PresentCredentialOptions {
-  readonly ownerDid: string;
+  readonly ownerDid?: string;
   readonly keyPath: string;
   readonly proofs?: readonly string[];
+  readonly caveats?: Readonly<Record<string, unknown>>;
   readonly verifyReceipt?: boolean;
   readonly expectedFunctionCid?: string;
 }

@@ -780,7 +780,11 @@ export {
 } from "./compute";
 export type {
   ComputeErrorCode,
+  ComputeErrorExtra,
   ComputeErrorInit,
+  ComputeTier,
+  DailyCallLimit,
+  FuelLimit,
   ComputeLimits,
   ResourceRequest,
   ComputeProvenance,

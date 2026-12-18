@@ -1,5 +1,13 @@
+import { pkhDid } from "@tinycloud/bootstrap";
 import { sha256 } from "@noble/hashes/sha2";
-import { base64Encode, canonicalize, hexEncode, utf8Encode, type Json } from "../encryption/canonical";
+import {
+  base64Decode,
+  base64Encode,
+  canonicalize,
+  hexEncode,
+  utf8Encode,
+  type Json,
+} from "../encryption/canonical";
 import {
   assertOpaqueBindingId,
   assertValidSigningAudience,
@@ -8,6 +16,7 @@ import {
 import {
   assertCanonicalSigningOwner,
   formatSigningKeyResource,
+  parseSigningDidKey,
   SIGNING_SIGN_KB_JWT_ABILITY,
 } from "../signing/resource";
 import {
@@ -55,12 +64,9 @@ import {
   type PutCredentialBindingResponse,
 } from "./types";
 
-function assertNonEmptySpace(space: string): string {
-  if (typeof space !== "string" || space.trim().length === 0 || !space.startsWith("tinycloud:")) {
-    throw new ComputeError("INVALID_SPACE", "space must be a canonical tinycloud:<did>:<name> identifier");
-  }
-  return space.trim();
-}
+const MAX_U64 = 0xffff_ffff_ffff_ffffn;
+const SPACE_NAME_RE = /^[A-Za-z0-9._-]+$/;
+const STANDARD_BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
@@ -76,8 +82,309 @@ async function safeText(response: Response): Promise<string> {
   }
 }
 
+async function parseJsonResponse(response: Response, context: string): Promise<unknown> {
+  const text = await safeText(response);
+  try {
+    return JSON.parse(text) as unknown;
+  } catch (error) {
+    throw new ComputeError("INVALID_RESPONSE", `${context}: response body is not valid JSON`, {
+      status: response.status,
+      cause: error,
+    });
+  }
+}
+
 function normalizeHost(host: string): string {
   return host.replace(/\/+$/, "");
+}
+
+function canonicalizeComputeSpace(space: string): string {
+  if (typeof space !== "string" || space.length === 0 || space !== space.trim()) {
+    throw new ComputeError("INVALID_SPACE", "space must be a non-empty string without leading/trailing whitespace");
+  }
+  for (let i = 0; i < space.length; i += 1) {
+    const code = space.charCodeAt(i);
+    if (
+      code <= 0x20 ||
+      code === 0x7f ||
+      space[i] === "/" ||
+      space[i] === "?" ||
+      space[i] === "#" ||
+      space[i] === "\\"
+    ) {
+      throw new ComputeError("INVALID_SPACE", "space contains disallowed path, query, fragment, or whitespace characters");
+    }
+  }
+  if (!space.startsWith("tinycloud:")) {
+    throw new ComputeError("INVALID_SPACE", "space must start with tinycloud:");
+  }
+  const rest = space.slice("tinycloud:".length);
+  const lastColon = rest.lastIndexOf(":");
+  if (lastColon <= 0) {
+    throw new ComputeError("INVALID_SPACE", "space must have form tinycloud:<did-suffix>:<name>");
+  }
+  const suffix = rest.slice(0, lastColon);
+  const name = rest.slice(lastColon + 1);
+  if (
+    !SPACE_NAME_RE.test(name) ||
+    name === "." ||
+    name === ".." ||
+    name.toLowerCase() === "secrets" ||
+    name.toLowerCase() === "biometrics"
+  ) {
+    throw new ComputeError("INVALID_SPACE", "space name is invalid or restricted for compute");
+  }
+
+  const did = `did:${suffix}`;
+  if (did.startsWith("did:pkh:eip155:")) {
+    const pkhRest = did.slice("did:pkh:eip155:".length);
+    const colon = pkhRest.indexOf(":");
+    const chain = colon === -1 ? "" : pkhRest.slice(0, colon);
+    const address = colon === -1 ? "" : pkhRest.slice(colon + 1);
+    if (!/^\d+$/.test(chain) || !/^0x[0-9a-fA-F]{40}$/.test(address)) {
+      throw new ComputeError("INVALID_SPACE", "space contains invalid did:pkh:eip155 owner DID");
+    }
+    const chainId = BigInt(chain);
+    if (chainId === 0n || chainId > MAX_U64) {
+      throw new ComputeError("INVALID_SPACE", "did:pkh chain id out of u64 range");
+    }
+    const checksummed = pkhDid(address, 1).slice("did:pkh:eip155:1:".length);
+    return `tinycloud:pkh:eip155:${chainId}:${checksummed}:${name}`;
+  }
+  if (did.startsWith("did:key:")) {
+    if (!parseSigningDidKey(did)) {
+      throw new ComputeError("INVALID_SPACE", "space contains invalid Ed25519 did:key owner DID");
+    }
+    return `tinycloud:${suffix}:${name}`;
+  }
+  throw new ComputeError("INVALID_SPACE", "space owner DID method is not supported for compute");
+}
+
+function wrapInputError<T>(fn: () => T): T {
+  try {
+    return fn();
+  } catch (error) {
+    if (error instanceof ComputeError) throw error;
+    throw new ComputeError(
+      "INVALID_INPUT",
+      error instanceof Error ? error.message : String(error),
+      { cause: error },
+    );
+  }
+}
+
+function decodeStrictStandardBase64(b64: string): Uint8Array {
+  if (
+    typeof b64 !== "string" ||
+    b64.length === 0 ||
+    b64.length % 4 !== 0 ||
+    !STANDARD_BASE64_RE.test(b64)
+  ) {
+    throw new ComputeError("INVALID_INPUT", "wasmBase64 must be non-empty canonical padded base64");
+  }
+  const bytes = base64Decode(b64);
+  if (bytes.length === 0 || base64Encode(bytes) !== b64) {
+    throw new ComputeError("INVALID_INPUT", "wasmBase64 must decode cleanly to non-empty bytes");
+  }
+  return bytes;
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a[i]! ^ b[i]!;
+  }
+  return diff === 0;
+}
+
+/**
+ * Canonicalizes a raw JSON text value while preserving exact JSON number lexemes (such as `1.0`)
+ * so SHA-256 receipt digest checks match Rust `Schema::clamp` output byte-for-byte.
+ */
+function canonicalizeRawJson(text: string): string {
+  let i = 0;
+  const n = text.length;
+
+  const skipWs = (): void => {
+    while (i < n && (text[i] === " " || text[i] === "\n" || text[i] === "\r" || text[i] === "\t")) {
+      i += 1;
+    }
+  };
+
+  const readStringToken = (): { raw: string; decoded: string } => {
+    const start = i;
+    i += 1; // opening quote
+    while (i < n) {
+      const ch = text[i]!;
+      if (ch === "\\") {
+        i += 2;
+      } else if (ch === '"') {
+        i += 1;
+        const raw = text.slice(start, i);
+        const decoded = JSON.parse(raw) as string;
+        return { raw: JSON.stringify(decoded), decoded };
+      } else {
+        i += 1;
+      }
+    }
+    throw new Error("unterminated JSON string");
+  };
+
+  const readValue = (): string => {
+    skipWs();
+    if (i >= n) throw new Error("unexpected end of JSON");
+    const ch = text[i]!;
+    if (ch === '"') {
+      return readStringToken().raw;
+    }
+    if (ch === "{") {
+      i += 1;
+      skipWs();
+      const entries: Array<[string, string]> = [];
+      if (i < n && text[i] === "}") {
+        i += 1;
+        return "{}";
+      }
+      while (i < n) {
+        skipWs();
+        if (text[i] !== '"') throw new Error("expected object key");
+        const key = readStringToken();
+        skipWs();
+        if (text[i] !== ":") throw new Error("expected ':'");
+        i += 1;
+        const val = readValue();
+        entries.push([key.decoded, `${key.raw}:${val}`]);
+        skipWs();
+        if (text[i] === ",") {
+          i += 1;
+          continue;
+        }
+        if (text[i] === "}") {
+          i += 1;
+          break;
+        }
+        throw new Error("expected ',' or '}'");
+      }
+      entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      return `{${entries.map((e) => e[1]).join(",")}}`;
+    }
+    if (ch === "[") {
+      i += 1;
+      skipWs();
+      const items: string[] = [];
+      if (i < n && text[i] === "]") {
+        i += 1;
+        return "[]";
+      }
+      while (i < n) {
+        items.push(readValue());
+        skipWs();
+        if (text[i] === ",") {
+          i += 1;
+          continue;
+        }
+        if (text[i] === "]") {
+          i += 1;
+          break;
+        }
+        throw new Error("expected ',' or ']'");
+      }
+      return `[${items.join(",")}]`;
+    }
+    const start = i;
+    while (i < n && !",}] \n\r\t".includes(text[i]!)) {
+      i += 1;
+    }
+    return text.slice(start, i);
+  };
+
+  return readValue();
+}
+
+function extractCanonicalRawOutputHashHex(rawBodyText: string, parsedOutput: Json): string {
+  try {
+    let i = 0;
+    const n = rawBodyText.length;
+    const skipWs = (): void => {
+      while (
+        i < n &&
+        (rawBodyText[i] === " " ||
+          rawBodyText[i] === "\n" ||
+          rawBodyText[i] === "\r" ||
+          rawBodyText[i] === "\t")
+      ) {
+        i += 1;
+      }
+    };
+    const skipString = (): string => {
+      const start = i;
+      i += 1;
+      while (i < n) {
+        if (rawBodyText[i] === "\\") i += 2;
+        else if (rawBodyText[i] === '"') {
+          i += 1;
+          return JSON.parse(rawBodyText.slice(start, i)) as string;
+        } else i += 1;
+      }
+      throw new Error("unterminated string");
+    };
+    const scanValueSlice = (): string => {
+      skipWs();
+      const start = i;
+      const ch = rawBodyText[i];
+      if (ch === '"') {
+        skipString();
+        return rawBodyText.slice(start, i);
+      }
+      if (ch === "{" || ch === "[") {
+        let depth = 0;
+        while (i < n) {
+          const c = rawBodyText[i];
+          if (c === '"') {
+            skipString();
+          } else if (c === "{" || c === "[") {
+            depth += 1;
+            i += 1;
+          } else if (c === "}" || c === "]") {
+            depth -= 1;
+            i += 1;
+            if (depth === 0) break;
+          } else {
+            i += 1;
+          }
+        }
+        return rawBodyText.slice(start, i);
+      }
+      while (i < n && !",}] \n\r\t".includes(rawBodyText[i]!)) {
+        i += 1;
+      }
+      return rawBodyText.slice(start, i);
+    };
+
+    skipWs();
+    if (rawBodyText[i] === "{") {
+      i += 1;
+      while (i < n) {
+        skipWs();
+        if (rawBodyText[i] === "}") break;
+        const key = skipString();
+        skipWs();
+        if (rawBodyText[i] !== ":") break;
+        i += 1;
+        const valSlice = scanValueSlice();
+        if (key === "output") {
+          const canonical = canonicalizeRawJson(valSlice);
+          return hexEncode(sha256(utf8Encode(canonical)));
+        }
+        skipWs();
+        if (rawBodyText[i] === ",") i += 1;
+      }
+    }
+  } catch {
+    // Fall back to parsed JSON canonicalization if raw slicing fails
+  }
+  return hexEncode(sha256(utf8Encode(canonicalize(parsedOutput))));
 }
 
 function validateHttpsAudience(audience: string, witnessOrigins?: readonly string[]): string {
@@ -96,24 +403,24 @@ function validateHttpsAudience(audience: string, witnessOrigins?: readonly strin
 }
 
 export function formatComputeArtifactResource(space: string, functionCid: string): string {
-  const cleanSpace = assertNonEmptySpace(space);
-  parseFunctionCid(functionCid);
+  const cleanSpace = canonicalizeComputeSpace(space);
+  wrapInputError(() => parseFunctionCid(functionCid));
   return `${cleanSpace}/compute/artifacts/${functionCid}`;
 }
 
 export function formatComputeBindingResource(space: string, bindingId: string): string {
-  const cleanSpace = assertNonEmptySpace(space);
-  const cleanId = assertOpaqueBindingId(bindingId);
+  const cleanSpace = canonicalizeComputeSpace(space);
+  const cleanId = wrapInputError(() => assertOpaqueBindingId(bindingId));
   return `${cleanSpace}/compute/bindings/${cleanId}`;
 }
 
 export function formatComputeBindingsCollectionResource(space: string): string {
-  const cleanSpace = assertNonEmptySpace(space);
-  return `${cleanSpace}/compute`;
+  const cleanSpace = canonicalizeComputeSpace(space);
+  return `${cleanSpace}/compute/bindings/`;
 }
 
 export function formatSpaceHostResource(space: string): string {
-  const cleanSpace = assertNonEmptySpace(space);
+  const cleanSpace = canonicalizeComputeSpace(space);
   return `${cleanSpace}/space`;
 }
 
@@ -124,9 +431,10 @@ export function buildComputeBindingRootFacts(input: {
   readonly functionCid: string;
   readonly outputSchema: Json;
 }): readonly Record<string, unknown>[] {
-  const cleanSpace = assertNonEmptySpace(input.space);
-  const cleanBindingId = assertComputeBindingId(input.bindingId);
-  parseFunctionCid(input.functionCid);
+  const cleanSpace = canonicalizeComputeSpace(input.space);
+  const cleanBindingId = wrapInputError(() => assertComputeBindingId(input.bindingId));
+  wrapInputError(() => parseFunctionCid(input.functionCid));
+  const outputSchemaHashHex = wrapInputError(() => hashOutputSchemaHex(input.outputSchema));
   return [
     {
       [COMPUTE_ROOT_PROFILE_FACT_KEY]: {
@@ -134,7 +442,7 @@ export function buildComputeBindingRootFacts(input: {
         space: cleanSpace,
         bindingId: cleanBindingId,
         functionCid: input.functionCid,
-        outputSchemaHashHex: hashOutputSchemaHex(input.outputSchema),
+        outputSchemaHashHex,
         nonTransferable: true,
       },
     },
@@ -155,7 +463,7 @@ export class ComputeClient {
     if (!raw) {
       throw new ComputeError("INVALID_SPACE", "space is required when defaultSpace is not configured");
     }
-    return assertNonEmptySpace(raw);
+    return canonicalizeComputeSpace(raw);
   }
 
   private async resolveNodeEntry(
@@ -187,7 +495,7 @@ export class ComputeClient {
     if (!response.ok) {
       throw mapNodeComputeError(response.status, await safeText(response), "failed to read node info");
     }
-    const raw = (await response.json()) as unknown;
+    const raw = await parseJsonResponse(response, "failed to read node info");
     const info = parseComputeInfo(raw);
     if (expectedDid !== undefined && info.nodeId !== expectedDid) {
       throw new ComputeError(
@@ -218,7 +526,7 @@ export class ComputeClient {
       throw new ComputeError("INVALID_INPUT", "wasm must be a non-empty Uint8Array");
     }
     const space = this.spaceFor(options);
-    const computedCid = functionCidFromWasm(wasm);
+    const computedCid = wrapInputError(() => functionCidFromWasm(wasm));
     if (options?.functionCid !== undefined && options.functionCid !== computedCid) {
       throw new ComputeError(
         "ARTIFACT_CID_MISMATCH",
@@ -232,6 +540,8 @@ export class ComputeClient {
       targetNode: info.nodeId,
       resource,
       action: COMPUTE_DEPLOY_ABILITY,
+      ...(options?.proofs !== undefined ? { proofs: options.proofs } : {}),
+      ...(options?.caveats !== undefined ? { caveats: options.caveats } : {}),
     });
     const response = await this.config.fetch(
       `${url}/${encodeURIComponent(space)}/compute/artifacts/${encodeURIComponent(computedCid)}`,
@@ -247,7 +557,7 @@ export class ComputeClient {
     if (!response.ok) {
       throw mapNodeComputeError(response.status, await safeText(response), "failed to deploy artifact");
     }
-    const result = (await response.json()) as unknown;
+    const result = await parseJsonResponse(response, "deployArtifact");
     if (
       !isPlainObject(result) ||
       result.cid !== computedCid ||
@@ -266,17 +576,32 @@ export class ComputeClient {
     input: PutBindingInput,
     options?: ComputeCallOptions,
   ): Promise<PutBindingResponse> {
-    const cleanId = assertComputeBindingId(bindingId);
+    const cleanId = wrapInputError(() => assertComputeBindingId(bindingId));
     const space = this.spaceFor(options);
     if (typeof input.bindingRoot !== "string" || input.bindingRoot.length === 0) {
       throw new ComputeError("INVALID_INPUT", "bindingRoot compact UCAN JWT is required");
     }
-    parseFunctionCid(input.manifest.functionCid);
+    if (input.manifest.space !== undefined) {
+      const manifestSpace = canonicalizeComputeSpace(input.manifest.space);
+      if (manifestSpace !== space) {
+        throw new ComputeError(
+          "INVALID_SPACE",
+          "input.manifest.space does not match target space",
+        );
+      }
+    }
+    if (input.manifest.bindingId !== undefined && input.manifest.bindingId !== cleanId) {
+      throw new ComputeError(
+        "INVALID_INPUT",
+        "input.manifest.bindingId does not match target bindingId",
+      );
+    }
+    wrapInputError(() => parseFunctionCid(input.manifest.functionCid));
 
     const { url, info } = await this.resolveNodeEntry(space);
     const manifest = {
-      space: input.manifest.space ?? space,
-      bindingId: input.manifest.bindingId ?? cleanId,
+      space,
+      bindingId: cleanId,
       functionCid: input.manifest.functionCid,
       outputSchema: input.manifest.outputSchema,
       ...(input.manifest.inputSchema !== undefined ? { inputSchema: input.manifest.inputSchema } : {}),
@@ -302,6 +627,9 @@ export class ComputeClient {
       targetNode: info.nodeId,
       resource: formatComputeBindingResource(space, cleanId),
       action: COMPUTE_BIND_ABILITY,
+      ...(input.confirmation !== undefined ? { directOwnerOnly: true } : {}),
+      ...(options?.proofs !== undefined ? { proofs: options.proofs } : {}),
+      ...(options?.caveats !== undefined ? { caveats: options.caveats } : {}),
     });
     const response = await this.config.fetch(
       `${url}/${encodeURIComponent(space)}/compute/bindings/${encodeURIComponent(cleanId)}`,
@@ -317,7 +645,7 @@ export class ComputeClient {
     if (!response.ok) {
       throw mapNodeComputeError(response.status, await safeText(response), "failed to put compute binding");
     }
-    const result = (await response.json()) as unknown;
+    const result = await parseJsonResponse(response, "putBinding");
     if (
       !isPlainObject(result) ||
       result.bindingId !== cleanId ||
@@ -342,6 +670,8 @@ export class ComputeClient {
       targetNode: info.nodeId,
       resource: formatComputeBindingsCollectionResource(space),
       action: COMPUTE_LIST_ABILITY,
+      ...(options?.proofs !== undefined ? { proofs: options.proofs } : {}),
+      ...(options?.caveats !== undefined ? { caveats: options.caveats } : {}),
     });
     const response = await this.config.fetch(
       `${url}/${encodeURIComponent(space)}/compute/bindings`,
@@ -353,7 +683,7 @@ export class ComputeClient {
     if (!response.ok) {
       throw mapNodeComputeError(response.status, await safeText(response), "failed to list bindings");
     }
-    const result = (await response.json()) as unknown;
+    const result = await parseJsonResponse(response, "listBindings");
     if (!Array.isArray(result)) {
       throw new ComputeError("INVALID_RESPONSE", "node returned non-array listBindings response");
     }
@@ -362,13 +692,15 @@ export class ComputeClient {
 
   /** Inspects a single compute binding via `GET /<space>/compute/bindings/<bindingId>`. */
   async getBinding(bindingId: string, options?: ComputeCallOptions): Promise<BindingSummary> {
-    const cleanId = assertComputeBindingId(bindingId);
+    const cleanId = wrapInputError(() => assertComputeBindingId(bindingId));
     const space = this.spaceFor(options);
     const { url, info } = await this.resolveNodeEntry(space);
     const signed = await this.config.signInvocation({
       targetNode: info.nodeId,
       resource: formatComputeBindingResource(space, cleanId),
       action: COMPUTE_LIST_ABILITY,
+      ...(options?.proofs !== undefined ? { proofs: options.proofs } : {}),
+      ...(options?.caveats !== undefined ? { caveats: options.caveats } : {}),
     });
     const response = await this.config.fetch(
       `${url}/${encodeURIComponent(space)}/compute/bindings/${encodeURIComponent(cleanId)}`,
@@ -380,7 +712,7 @@ export class ComputeClient {
     if (!response.ok) {
       throw mapNodeComputeError(response.status, await safeText(response), "failed to get binding");
     }
-    const result = (await response.json()) as unknown;
+    const result = await parseJsonResponse(response, "getBinding");
     if (!isPlainObject(result) || result.bindingId !== cleanId) {
       throw new ComputeError("INVALID_RESPONSE", "node returned invalid getBinding response");
     }
@@ -397,19 +729,29 @@ export class ComputeClient {
     input: Json = {},
     options?: InvokeBindingOptions,
   ): Promise<InvokeBindingResponse<TOutput>> {
-    const cleanId = assertComputeBindingId(bindingId);
-    const isAlias = spaceOrAlias.startsWith("ca_");
-    if (isAlias) {
-      assertComputeSpaceAlias(spaceOrAlias);
-    } else {
-      assertNonEmptySpace(spaceOrAlias);
+    const cleanId = wrapInputError(() => assertComputeBindingId(bindingId));
+    if (typeof spaceOrAlias !== "string") {
+      throw new ComputeError("INVALID_SPACE", "spaceOrAlias must be a string");
     }
+    const isAlias = spaceOrAlias.startsWith("ca_");
+    const targetSpaceOrAlias = isAlias
+      ? wrapInputError(() => assertComputeSpaceAlias(spaceOrAlias))
+      : canonicalizeComputeSpace(spaceOrAlias);
     const capabilityResource =
       options?.capabilityResource ??
       (isAlias
-        ? formatComputeBindingResource(this.spaceFor(options), cleanId)
-        : formatComputeBindingResource(spaceOrAlias, cleanId));
-    const lookupKey = options?.space ?? (isAlias ? undefined : spaceOrAlias);
+        ? (() => {
+            const capSpace = options?.space ?? this.config.defaultSpace?.();
+            if (!capSpace) {
+              throw new ComputeError(
+                "INVALID_INPUT",
+                "options.capabilityResource or options.space/defaultSpace is required when invoking via ca_... alias",
+              );
+            }
+            return formatComputeBindingResource(capSpace, cleanId);
+          })()
+        : formatComputeBindingResource(targetSpaceOrAlias, cleanId));
+    const lookupKey = options?.space ? canonicalizeComputeSpace(options.space) : isAlias ? undefined : targetSpaceOrAlias;
     const { url, info } = await this.resolveNodeEntry(lookupKey);
 
     const signed = await this.config.signInvocation({
@@ -419,10 +761,10 @@ export class ComputeClient {
       ...(options?.proofs !== undefined ? { proofs: options.proofs } : {}),
       ...(options?.caveats !== undefined ? { caveats: options.caveats } : {}),
     });
-    const encodedInput = canonicalize(input);
+    const encodedInput = wrapInputError(() => canonicalize(input));
     const expectedInputDigestHex = hexEncode(sha256(utf8Encode(encodedInput)));
     const response = await this.config.fetch(
-      `${url}/${encodeURIComponent(spaceOrAlias)}/compute/bindings/${encodeURIComponent(cleanId)}/invoke`,
+      `${url}/${encodeURIComponent(targetSpaceOrAlias)}/compute/bindings/${encodeURIComponent(cleanId)}/invoke`,
       {
         method: "POST",
         headers: {
@@ -435,15 +777,24 @@ export class ComputeClient {
     if (!response.ok) {
       throw mapNodeComputeError(response.status, await safeText(response), "failed to invoke compute binding");
     }
-    const result = (await response.json()) as unknown;
+    const rawBodyText = await safeText(response);
+    let result: unknown;
+    try {
+      result = JSON.parse(rawBodyText) as unknown;
+    } catch (error) {
+      throw new ComputeError("INVALID_RESPONSE", "invokeBinding: response body is not valid JSON", {
+        status: response.status,
+        cause: error,
+      });
+    }
     if (!isPlainObject(result) || !("output" in result) || !isPlainObject(result.receipt)) {
       throw new ComputeError("INVALID_RESPONSE", "node returned invalid invokeBinding response");
     }
     if (options?.verifyReceipt !== false) {
-      const outputDigestHex = hexEncode(sha256(utf8Encode(canonicalize(result.output as Json))));
+      const outputDigestHex = extractCanonicalRawOutputHashHex(rawBodyText, result.output as Json);
       verifyComputeExecutionReceipt(result.receipt, {
         nodeDid: info.nodeId,
-        expectedSpaceAlias: isAlias ? spaceOrAlias : undefined,
+        expectedSpaceAlias: isAlias ? targetSpaceOrAlias : undefined,
         expectedBindingId: cleanId,
         expectedFunctionCid: options?.expectedFunctionCid,
         expectedOutputSchemaHashHex: options?.expectedOutputSchemaHashHex,
@@ -469,6 +820,7 @@ export class ComputeClient {
       resource: options?.authResource ?? formatSpaceHostResource(space),
       action: options?.authAction ?? SPACE_HOST_ABILITY,
       ...(options?.proofs !== undefined ? { proofs: options.proofs } : {}),
+      ...(options?.caveats !== undefined ? { caveats: options.caveats } : {}),
     });
     const response = await this.config.fetch(`${url}/compute/aliases`, {
       method: "POST",
@@ -481,11 +833,17 @@ export class ComputeClient {
     if (!response.ok) {
       throw mapNodeComputeError(response.status, await safeText(response), "failed to create compute alias");
     }
-    const result = (await response.json()) as unknown;
+    const result = await parseJsonResponse(response, "createAlias");
     if (!isPlainObject(result) || typeof result.alias !== "string" || typeof result.appDid !== "string") {
       throw new ComputeError("INVALID_RESPONSE", "node returned invalid createAlias response");
     }
-    assertCredentialSpaceAlias(result.alias);
+    try {
+      assertCredentialSpaceAlias(result.alias);
+    } catch (error) {
+      throw new ComputeError("INVALID_RESPONSE", "node returned malformed tcsa_ space alias", {
+        cause: error,
+      });
+    }
     return result as unknown as ComputeAliasView;
   }
 
@@ -495,28 +853,47 @@ export class ComputeClient {
     input: PutCredentialBindingInput,
     options?: ComputeCallOptions,
   ): Promise<PutCredentialBindingResponse> {
-    const cleanId = assertComputeBindingId(bindingId);
+    const cleanId = wrapInputError(() => assertComputeBindingId(bindingId));
     const space = this.spaceFor(options);
     if (!input.wasm && !input.wasmBase64) {
       throw new ComputeError("INVALID_INPUT", "either wasm or wasmBase64 must be provided");
     }
-    let functionCid = input.functionCid;
-    let wasmBase64 = input.wasmBase64;
-    if (input.wasm) {
-      const computedCid = functionCidFromWasm(input.wasm);
-      if (functionCid !== undefined && !verifyFunctionCid(functionCid, input.wasm)) {
+    if (input.wasm !== undefined && (!(input.wasm instanceof Uint8Array) || input.wasm.length === 0)) {
+      throw new ComputeError("INVALID_INPUT", "wasm must be a non-empty Uint8Array");
+    }
+
+    let resolvedWasm: Uint8Array;
+    let wasmBase64: string;
+    if (input.wasm && input.wasmBase64 !== undefined) {
+      const decoded = decodeStrictStandardBase64(input.wasmBase64);
+      if (!bytesEqual(decoded, input.wasm)) {
         throw new ComputeError(
-          "ARTIFACT_CID_MISMATCH",
-          "functionCid does not match wasm bytes digest",
+          "INVALID_INPUT",
+          "wasmBase64 does not decode to the same bytes as wasm",
         );
       }
-      functionCid = computedCid;
-      wasmBase64 = wasmBase64 ?? base64Encode(input.wasm);
+      resolvedWasm = input.wasm;
+      wasmBase64 = input.wasmBase64;
+    } else if (input.wasm) {
+      resolvedWasm = input.wasm;
+      wasmBase64 = base64Encode(input.wasm);
+    } else {
+      resolvedWasm = decodeStrictStandardBase64(input.wasmBase64!);
+      wasmBase64 = input.wasmBase64!;
     }
-    if (!functionCid || !wasmBase64) {
-      throw new ComputeError("INVALID_INPUT", "functionCid and wasmBase64 are required");
+
+    const computedCid = wrapInputError(() => functionCidFromWasm(resolvedWasm));
+    if (input.functionCid !== undefined) {
+      wrapInputError(() => parseFunctionCid(input.functionCid!));
+      if (!verifyFunctionCid(input.functionCid, resolvedWasm)) {
+        throw new ComputeError(
+          "ARTIFACT_CID_MISMATCH",
+          "functionCid does not match WASM bytes digest",
+        );
+      }
     }
-    parseFunctionCid(functionCid);
+    const functionCid = input.functionCid ?? computedCid;
+
     if (
       !Array.isArray(input.credentialPolicy.allowedAudiences) ||
       input.credentialPolicy.allowedAudiences.length === 0
@@ -552,6 +929,9 @@ export class ComputeClient {
       targetNode: info.nodeId,
       resource: formatSpaceHostResource(space),
       action: SPACE_HOST_ABILITY,
+      ...(input.confirmation !== undefined ? { directOwnerOnly: true } : {}),
+      ...(options?.proofs !== undefined ? { proofs: options.proofs } : {}),
+      ...(options?.caveats !== undefined ? { caveats: options.caveats } : {}),
     });
     const response = await this.config.fetch(
       `${url}/compute/spaces/${encodeURIComponent(space)}/bindings/${encodeURIComponent(cleanId)}`,
@@ -571,7 +951,7 @@ export class ComputeClient {
         "failed to put credential compute binding",
       );
     }
-    const result = (await response.json()) as unknown;
+    const result = await parseJsonResponse(response, "putCredentialBinding");
     if (
       !isPlainObject(result) ||
       result.bindingId !== cleanId ||
@@ -594,32 +974,28 @@ export class ComputeClient {
     request: PresentCredentialInput,
     options: PresentCredentialOptions,
   ): Promise<PresentCredentialResponse<TOutput>> {
-    try {
+    wrapInputError(() => {
       assertCredentialSpaceAlias(spaceAlias);
       assertComputeBindingId(bindingId);
-    } catch (error) {
-      throw new ComputeError(
-        "INVALID_INPUT",
-        error instanceof Error ? error.message : String(error),
-        { cause: error },
-      );
-    }
+    });
     const cleanAudience = validateHttpsAudience(request.audience, this.config.witnessOrigins);
     if (typeof request.nonce !== "string" || request.nonce.trim().length === 0) {
       throw new ComputeError("INVALID_INPUT", "nonce must be a non-empty string");
     }
-    let ownerDid: string;
-    let keyResource: string;
-    try {
-      ownerDid = assertCanonicalSigningOwner(options.ownerDid);
-      keyResource = formatSigningKeyResource(ownerDid, options.keyPath);
-    } catch (error) {
+    const rawOwnerDid = options.ownerDid ?? this.config.defaultOwnerDid?.();
+    if (!rawOwnerDid) {
       throw new ComputeError(
         "INVALID_INPUT",
-        error instanceof Error ? error.message : String(error),
-        { cause: error },
+        "options.ownerDid is required when defaultOwnerDid is not configured",
       );
     }
+    const { ownerDid, keyResource } = wrapInputError(() => {
+      const canonical = assertCanonicalSigningOwner(rawOwnerDid);
+      return {
+        ownerDid: canonical,
+        keyResource: formatSigningKeyResource(canonical, options.keyPath),
+      };
+    });
 
     const { url, info } = await this.resolveNodeEntry(ownerDid);
     if (!nodeSupportsComputeSigning(info)) {
@@ -634,6 +1010,7 @@ export class ComputeClient {
       resource: keyResource,
       action: SIGNING_SIGN_KB_JWT_ABILITY,
       ...(options.proofs !== undefined ? { proofs: options.proofs } : {}),
+      ...(options.caveats !== undefined ? { caveats: options.caveats } : {}),
     });
     const body = {
       audience: cleanAudience,
@@ -663,7 +1040,17 @@ export class ComputeClient {
         "failed to present credential over compute",
       );
     }
-    const result = (await response.json()) as unknown;
+    const rawBodyText = await safeText(response);
+    let result: unknown;
+    try {
+      result = JSON.parse(rawBodyText) as unknown;
+    } catch (error) {
+      throw new ComputeError(
+        "INVALID_RESPONSE",
+        "presentCredential: response body is not valid JSON",
+        { status: response.status, cause: error },
+      );
+    }
     if (
       !isPlainObject(result) ||
       !isPlainObject(result.claims) ||
@@ -671,15 +1058,19 @@ export class ComputeClient {
       typeof result.outputHash !== "string" ||
       typeof result.presentationJwt !== "string" ||
       typeof result.holderDid !== "string" ||
+      !parseSigningDidKey(result.holderDid) ||
       typeof result.issuedAt !== "number" ||
+      !Number.isSafeInteger(result.issuedAt) ||
       typeof result.expiresAt !== "number" ||
+      !Number.isSafeInteger(result.expiresAt) ||
+      result.expiresAt <= result.issuedAt ||
       !isPlainObject(result.receipt)
     ) {
       throw new ComputeError("INVALID_RESPONSE", "node returned invalid presentCredential response");
     }
 
     if (options.verifyReceipt !== false) {
-      const actualOutputHash = hexEncode(sha256(utf8Encode(canonicalize(result.output as Json))));
+      const actualOutputHash = extractCanonicalRawOutputHashHex(rawBodyText, result.output as Json);
       if (actualOutputHash !== result.outputHash) {
         throw new ComputeError("RECEIPT_INVALID", "presentCredential outputHash mismatch");
       }
@@ -689,7 +1080,7 @@ export class ComputeClient {
           "node /info did not publish compute.receiptSignerDid required to verify receipt",
         );
       }
-      verifySignedComputeReceipt(result.receipt, {
+      const verifiedReceipt = verifySignedComputeReceipt(result.receipt, {
         nodeDid: info.nodeId,
         receiptSignerDid: info.receiptSignerDid,
         receiptPublicKey: info.receiptPublicKey,
@@ -699,6 +1090,12 @@ export class ComputeClient {
         expectedOutputHash: result.outputHash,
         expectedNonce: request.receiptNonce ?? request.nonce,
       });
+      if (verifiedReceipt.payload.issuedAt !== result.issuedAt) {
+        throw new ComputeError(
+          "RECEIPT_INVALID",
+          "presentCredential receipt issuedAt does not match response issuedAt",
+        );
+      }
     }
 
     return result as unknown as PresentCredentialResponse<TOutput>;

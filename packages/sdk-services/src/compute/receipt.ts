@@ -1,5 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2";
 import { canonicalize, utf8Encode, type Json } from "../encryption/canonical";
+import { assertOpaqueBindingId } from "../signing/rebind";
 import {
   decodeBase64UrlBytes,
   nodeSupportsSigningKeys,
@@ -7,7 +8,11 @@ import {
   signingDidKeyFromPublicKey,
   verifyStrictEd25519,
 } from "../signing/resource";
-import { COMPUTE_SPACE_ALIAS_RE, CREDENTIAL_SPACE_ALIAS_RE } from "./cid";
+import {
+  COMPUTE_SPACE_ALIAS_RE,
+  CREDENTIAL_SPACE_ALIAS_RE,
+  parseFunctionCid,
+} from "./cid";
 import {
   COMPUTE_FEATURE,
   COMPUTE_RECEIPT_DOMAIN,
@@ -20,10 +25,64 @@ import {
   type SignedComputeReceipt,
 } from "./types";
 
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+const SIGNED_COMPUTE_RECEIPT_TOP_KEYS = new Set(["domain", "payload", "signature"]);
+const SIGNED_COMPUTE_RECEIPT_PAYLOAD_KEYS = new Set([
+  "type",
+  "space",
+  "bindingId",
+  "functionCid",
+  "outputHash",
+  "issuedAt",
+  "nodeDid",
+  "signerDid",
+  "nonce",
+]);
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
+}
+
+function assertStrictJsonValue(value: unknown): Json {
+  if (value === null || typeof value === "boolean" || typeof value === "string") {
+    return value;
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) {
+      throw new ComputeError("RECEIPT_INVALID", "receipt contains non-finite number");
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => assertStrictJsonValue(item));
+  }
+  if (isPlainObject(value)) {
+    const out: { [key: string]: Json } = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v === undefined) {
+        throw new ComputeError("RECEIPT_INVALID", `receipt field ${k} must not be undefined`);
+      }
+      out[k] = assertStrictJsonValue(v);
+    }
+    return out;
+  }
+  throw new ComputeError("RECEIPT_INVALID", `receipt contains unsupported value type ${typeof value}`);
+}
+
+function strictCanonicalizeReceipt(value: unknown): string {
+  const checked = assertStrictJsonValue(value);
+  try {
+    return canonicalize(checked);
+  } catch (error) {
+    throw new ComputeError(
+      "RECEIPT_INVALID",
+      error instanceof Error ? error.message : "receipt canonicalization failed",
+      { cause: error },
+    );
+  }
 }
 
 /** True only when node `/info` features explicitly include `"compute-v1"`. */
@@ -52,10 +111,13 @@ export function parseComputeInfo(raw: unknown): ComputeInfoSummary {
   if (typeof raw.nodeId !== "string" || raw.nodeId.length === 0) {
     throw new ComputeError("INVALID_RESPONSE", "node /info payload missing nodeId");
   }
+  if (raw.compute !== undefined && !isPlainObject(raw.compute)) {
+    throw new ComputeError("INVALID_RESPONSE", "node /info compute field must be a JSON object");
+  }
   const features = Array.isArray(raw.features)
     ? raw.features.filter((f): f is string => typeof f === "string")
     : [];
-  const computeBlock = isPlainObject(raw.compute) ? raw.compute : undefined;
+  const computeBlock = raw.compute;
 
   let receiptSignerDid: string | undefined;
   let receiptPublicKey: string | undefined;
@@ -160,6 +222,51 @@ export function verifyComputeExecutionReceipt(
   if (typeof receipt.space !== "string" || !COMPUTE_SPACE_ALIAS_RE.test(receipt.space)) {
     throw new ComputeError("RECEIPT_INVALID", "compute receipt space must be an opaque ca_... alias");
   }
+  if (typeof receipt.bindingId !== "string") {
+    throw new ComputeError("RECEIPT_INVALID", "compute receipt missing bindingId");
+  }
+  try {
+    assertOpaqueBindingId(receipt.bindingId);
+  } catch (error) {
+    throw new ComputeError("RECEIPT_INVALID", "compute receipt has invalid bindingId", {
+      cause: error,
+    });
+  }
+  if (typeof receipt.functionCid !== "string") {
+    throw new ComputeError("RECEIPT_INVALID", "compute receipt missing functionCid");
+  }
+  try {
+    parseFunctionCid(receipt.functionCid);
+  } catch (error) {
+    throw new ComputeError("RECEIPT_INVALID", "compute receipt has invalid functionCid", {
+      cause: error,
+    });
+  }
+  if (
+    typeof receipt.outputSchemaHashHex !== "string" ||
+    !SHA256_HEX_RE.test(receipt.outputSchemaHashHex)
+  ) {
+    throw new ComputeError(
+      "RECEIPT_INVALID",
+      "compute receipt missing or invalid outputSchemaHashHex",
+    );
+  }
+  if (
+    typeof receipt.inputDigestHex !== "string" ||
+    !SHA256_HEX_RE.test(receipt.inputDigestHex)
+  ) {
+    throw new ComputeError("RECEIPT_INVALID", "compute receipt missing or invalid inputDigestHex");
+  }
+  if (
+    typeof receipt.outputDigestHex !== "string" ||
+    !SHA256_HEX_RE.test(receipt.outputDigestHex)
+  ) {
+    throw new ComputeError("RECEIPT_INVALID", "compute receipt missing or invalid outputDigestHex");
+  }
+  if (typeof receipt.invokedAt !== "string" || receipt.invokedAt.trim().length === 0) {
+    throw new ComputeError("RECEIPT_INVALID", "compute receipt missing invokedAt");
+  }
+
   if (expected.expectedSpaceAlias && receipt.space !== expected.expectedSpaceAlias) {
     throw new ComputeError("RECEIPT_INVALID", "compute receipt space alias mismatch");
   }
@@ -209,31 +316,19 @@ export function verifyComputeExecutionReceipt(
     );
   }
 
-  const unsigned: { [key: string]: Json } = {};
+  const unsigned: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(receipt)) {
     if (k !== "signature") {
-      unsigned[k] = v as Json;
+      unsigned[k] = v;
     }
   }
-  const canonicalUnsigned = canonicalize(unsigned);
+  const canonicalUnsigned = strictCanonicalizeReceipt(unsigned);
   const digest = sha256(utf8Encode(`${COMPUTE_RECEIPT_DOMAIN}${canonicalUnsigned}`));
   if (!verifyStrictEd25519(sigBytes, digest, parsedNodeKey.publicKey)) {
     throw new ComputeError("RECEIPT_INVALID", "compute execution receipt signature is invalid");
   }
   return receipt as unknown as ComputeExecutionReceipt;
 }
-
-const SIGNED_COMPUTE_RECEIPT_PAYLOAD_KEYS = new Set([
-  "type",
-  "space",
-  "bindingId",
-  "functionCid",
-  "outputHash",
-  "issuedAt",
-  "nodeDid",
-  "signerDid",
-  "nonce",
-]);
 
 export interface VerifySignedComputeReceiptExpectations {
   readonly nodeDid?: string;
@@ -271,6 +366,16 @@ export function verifySignedComputeReceipt(
       "verifySignedComputeReceipt requires receiptSignerDid or receiptPublicKey unless allowUnpinnedSigner is true",
     );
   }
+  const outerKeys = Object.keys(receipt);
+  if (
+    outerKeys.length !== SIGNED_COMPUTE_RECEIPT_TOP_KEYS.size ||
+    outerKeys.some((k) => !SIGNED_COMPUTE_RECEIPT_TOP_KEYS.has(k))
+  ) {
+    throw new ComputeError(
+      "RECEIPT_INVALID",
+      "signed compute receipt must contain only domain, payload, and signature",
+    );
+  }
   if (receipt.domain !== SIGNED_COMPUTE_RECEIPT_DOMAIN) {
     throw new ComputeError("RECEIPT_INVALID", "unexpected signed compute receipt domain");
   }
@@ -300,7 +405,7 @@ export function verifySignedComputeReceipt(
     typeof p.functionCid !== "string" ||
     p.functionCid.length === 0 ||
     typeof p.outputHash !== "string" ||
-    p.outputHash.length === 0 ||
+    !SHA256_HEX_RE.test(p.outputHash) ||
     typeof p.nodeDid !== "string" ||
     p.nodeDid.length === 0 ||
     typeof p.signerDid !== "string" ||
@@ -308,9 +413,23 @@ export function verifySignedComputeReceipt(
     typeof p.nonce !== "string" ||
     p.nonce.length === 0 ||
     typeof p.issuedAt !== "number" ||
-    !Number.isSafeInteger(p.issuedAt)
+    !Number.isSafeInteger(p.issuedAt) ||
+    p.issuedAt <= 0
   ) {
-    throw new ComputeError("RECEIPT_INVALID", "signed compute receipt payload missing required fields");
+    throw new ComputeError(
+      "RECEIPT_INVALID",
+      "signed compute receipt payload missing or invalid required fields",
+    );
+  }
+  try {
+    assertOpaqueBindingId(p.bindingId);
+    parseFunctionCid(p.functionCid);
+  } catch (error) {
+    throw new ComputeError(
+      "RECEIPT_INVALID",
+      error instanceof Error ? error.message : "signed compute receipt contains invalid identifiers",
+      { cause: error },
+    );
   }
   if (expected.nodeDid && p.nodeDid !== expected.nodeDid) {
     throw new ComputeError("RECEIPT_INVALID", "signed compute receipt nodeDid mismatch");
@@ -342,8 +461,30 @@ export function verifySignedComputeReceipt(
     );
   }
   if (expected.receiptPublicKey !== undefined) {
+    if (typeof expected.receiptPublicKey !== "string") {
+      throw new ComputeError(
+        "RECEIPT_INVALID",
+        "expected receiptPublicKey must be a base64url string",
+      );
+    }
     const pub = decodeBase64UrlBytes(expected.receiptPublicKey);
-    if (!pub || signingDidKeyFromPublicKey(pub) !== p.signerDid) {
+    if (!pub || pub.length !== 32) {
+      throw new ComputeError(
+        "RECEIPT_INVALID",
+        "expected receiptPublicKey must decode to 32 bytes",
+      );
+    }
+    let expectedSignerDid: string;
+    try {
+      expectedSignerDid = signingDidKeyFromPublicKey(pub);
+    } catch (error) {
+      throw new ComputeError(
+        "RECEIPT_INVALID",
+        "expected receiptPublicKey is not a strict Ed25519 public key",
+        { cause: error },
+      );
+    }
+    if (expectedSignerDid !== p.signerDid) {
       throw new ComputeError(
         "RECEIPT_INVALID",
         "signed compute receipt signerDid does not match expected receiptPublicKey",
@@ -363,7 +504,7 @@ export function verifySignedComputeReceipt(
   }
 
   const signingBytes = utf8Encode(
-    `${SIGNED_COMPUTE_RECEIPT_DOMAIN}\0${canonicalize(p as Json)}`,
+    `${SIGNED_COMPUTE_RECEIPT_DOMAIN}\0${strictCanonicalizeReceipt(p)}`,
   );
   if (!verifyStrictEd25519(sigBytes, signingBytes, parsedSignerKey.publicKey)) {
     throw new ComputeError("RECEIPT_INVALID", "signed compute receipt signature is invalid");

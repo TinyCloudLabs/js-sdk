@@ -152,9 +152,14 @@
       }
     },
     "./compute": {
-      "types": "./dist/compute/index.d.ts",
-      "import": "./dist/compute/index.js",
-      "require": "./dist/compute/index.cjs"
+      "import": {
+        "types": "./dist/compute/index.d.ts",
+        "default": "./dist/compute/index.js"
+      },
+      "require": {
+        "types": "./dist/compute/index.d.cts",
+        "default": "./dist/compute/index.cjs"
+      }
     },
     "./secrets/totp": {
       "import": {
@@ -180,6 +185,11 @@
       "types": "./dist/internal/decrypt-transport-response-error.d.cts",
       "import": "./dist/internal/decrypt-transport-response-error.cjs",
       "require": "./dist/internal/decrypt-transport-response-error.cjs"
+    },
+    "./internal/compute-error": {
+      "types": "./dist/internal/compute-error.d.cts",
+      "import": "./dist/internal/compute-error.cjs",
+      "require": "./dist/internal/compute-error.cjs"
     }
   },
   "typesVersions": {
