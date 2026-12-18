@@ -48,7 +48,7 @@ import { CLI_DEFAULT_SESSION_EXPIRY_MS, ExitCode } from "../config/constants.js"
 import { validatePrivateOutput, writePrivateOutput } from "../lib/private-output.js";
 import { ensureAuthenticated } from "../lib/sdk.js";
 import { closeReplication } from "../lib/replication-registry.js";
-import { sessionExpiredError, withSignInHint } from "../auth/session-expired.js";
+import { isSessionExpiredError, sessionExpiredError, withSignInHint } from "../auth/session-expired.js";
 import { sessionExpiresAt } from "../auth/scoped-login.js";
 import { resolveSpaceUri } from "../lib/space.js";
 import { assertSecretValueMatchesType, parseSecretTypeOption } from "../lib/secret-type.js";
@@ -538,7 +538,7 @@ export function secretsListAuthHint(
 ): string {
   const space = options.space ?? SECRETS_SPACE;
   const listPrefix = resolveSecretListPrefix(options.scope ? { scope: options.scope } : {});
-  return `Sign in with OpenKey (${CLI_NAME} --profile ${profileName} auth login --method openkey --no-popup) or request secret-list access (${CLI_NAME} --profile ${profileName} auth login --method openkey --cap tinycloud.kv:${space}:${listPrefix}:list --no-popup). If you have an existing login method, run \`${CLI_NAME} --profile ${profileName} auth login\`.`;
+  return `Sign in with OpenKey (${CLI_NAME} --profile ${profileName} auth login --method openkey --no-popup), then request secret-list access (${CLI_NAME} --profile ${profileName} auth request --grant --cap tinycloud.kv:${space}:${listPrefix}:list --no-popup). If you have an existing login method, run \`${CLI_NAME} --profile ${profileName} auth login\`.`;
 }
 
 /** What a network grant lets the recipient do, printed once the grant is made; `expiry` is the signed end, when the node-sdk reports one. */
@@ -1947,7 +1947,7 @@ export async function runSecretsList(
         });
       } catch (error) {
         if (error instanceof CLIError) {
-          if (error.code === "AUTH_REQUIRED" && error.metadata?.hint !== scopedSecretSessionHint(profileName)) {
+          if (error.code === "AUTH_REQUIRED" && !error.metadata?.hint && !isSessionExpiredError(error)) {
             const hint = secretsListAuthHint(profileName, {
               ...(resolvedScope !== undefined ? { scope: resolvedScope } : {}),
               ...(typeof options.space === "string" ? { space: options.space } : {}),

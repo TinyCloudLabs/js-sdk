@@ -254,6 +254,26 @@ function ifMatchWriteError(
 }
 
 /**
+ * Maps KV `AUTH_UNAUTHORIZED` (401/403) failures to `AUTH_UNAUTHORIZED` or
+ * `PERMISSION_DENIED`, keeping `meta` and the typed KV error as `cause`.
+ */
+function kvAuthError(
+  context: string,
+  error: ServiceError
+): Result<never, VaultError> | undefined {
+  if (error.code !== ErrorCodes.AUTH_UNAUTHORIZED) return undefined;
+  const code = authorizationVerdictOf(error) === "unauthenticated"
+    ? "AUTH_UNAUTHORIZED"
+    : "PERMISSION_DENIED";
+  return vaultError({
+    code,
+    message: `${context}: ${error.message}`,
+    ...(error.meta !== undefined ? { meta: error.meta } : {}),
+    cause: typedKvCause(error),
+  });
+}
+
+/**
  * Wrap a failed KV write. A storage rejection keeps its code, message and
  * byte counts so callers can tell "storage full" from other failures. An
  * authorization refusal is split by the SDK's own verdict: a 401 stays
@@ -273,16 +293,9 @@ function kvWriteError(
   ) {
     return vaultError({ code: error.code, message: error.message, meta: error.meta });
   }
+  const auth = kvAuthError(context, error);
+  if (auth) return auth;
   const message = `${context}: ${error.message}`;
-  if (error.code === ErrorCodes.AUTH_UNAUTHORIZED) {
-    const code = authorizationVerdictOf(error) === "unauthenticated" ? "AUTH_UNAUTHORIZED" : "PERMISSION_DENIED";
-    return vaultError({
-      code,
-      message,
-      ...(error.meta !== undefined ? { meta: error.meta } : {}),
-      cause: typedKvCause(error),
-    });
-  }
   return vaultError({
     code: "STORAGE_ERROR",
     cause: new Error(message, { cause: typedKvCause(error) }),
@@ -1018,17 +1031,8 @@ export class DataVaultService extends BaseService implements IDataVaultService {
         if (!listResult.ok) {
           const routing = routingFailure(listResult.error);
           if (routing) return vaultError(routing);
-          if (listResult.error.code === ErrorCodes.AUTH_UNAUTHORIZED) {
-            const code = authorizationVerdictOf(listResult.error) === "unauthenticated"
-              ? "AUTH_UNAUTHORIZED"
-              : "PERMISSION_DENIED";
-            return vaultError({
-              code,
-              message: `Failed to list vault keys: ${listResult.error.message}`,
-              ...(listResult.error.meta !== undefined ? { meta: listResult.error.meta } : {}),
-              cause: typedKvCause(listResult.error),
-            });
-          }
+          const auth = kvAuthError("Failed to list vault keys", listResult.error);
+          if (auth) return auth;
           return vaultError({
             code: "STORAGE_ERROR",
             cause: new Error(

@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
+import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import { cliErrorFromService } from "../output/errors.js";
 import { secretsListAuthHint } from "./secrets.js";
 
@@ -45,18 +46,20 @@ afterEach(() => {
 });
 
 describe("secretsListAuthHint unit behavior (TC-4765, TC-3537)", () => {
-  test("builds actionable --no-popup hint for global and scoped secret lists without --paste", () => {
+  test("builds actionable --no-popup hint for global and scoped secret lists using auth request --grant --cap without --paste", () => {
     const globalHint = secretsListAuthHint("agent");
     expect(globalHint).toContain("--profile agent auth login --method openkey --no-popup");
-    expect(globalHint).toContain("--cap tinycloud.kv:secrets:vault/secrets/:list --no-popup");
+    expect(globalHint).toContain("--profile agent auth request --grant --cap tinycloud.kv:secrets:vault/secrets/:list --no-popup");
+    expect(globalHint).not.toContain("auth login --method openkey --cap");
     expect(globalHint).not.toContain("--paste");
 
     const scopedHint = secretsListAuthHint("agent", { scope: "team" });
-    expect(scopedHint).toContain("--cap tinycloud.kv:secrets:vault/secrets/scoped/team/:list --no-popup");
+    expect(scopedHint).toContain("--profile agent auth request --grant --cap tinycloud.kv:secrets:vault/secrets/scoped/team/:list --no-popup");
+    expect(scopedHint).not.toContain("auth login --method openkey --cap");
     expect(scopedHint).not.toContain("--paste");
 
     const customSpaceHint = secretsListAuthHint("agent", { scope: "team", space: "custom" });
-    expect(customSpaceHint).toContain("--cap tinycloud.kv:custom:vault/secrets/scoped/team/:list --no-popup");
+    expect(customSpaceHint).toContain("--profile agent auth request --grant --cap tinycloud.kv:custom:vault/secrets/scoped/team/:list --no-popup");
   });
 
   test("cliErrorFromService maps DataVaultService AUTH_UNAUTHORIZED (401) and PERMISSION_DENIED (403) accurately", () => {
@@ -90,13 +93,14 @@ describe("tinycloud secrets list AUTH_REQUIRED hints end-to-end (TC-4765)", () =
     expect(globalList.status).toBe(3);
     expect(globalList.json?.error?.code).toBe("AUTH_REQUIRED");
     expect(globalList.json?.error?.hint).toContain("--profile repro-key auth login --method openkey --no-popup");
-    expect(globalList.json?.error?.hint).toContain("--cap tinycloud.kv:secrets:vault/secrets/:list --no-popup");
+    expect(globalList.json?.error?.hint).toContain("--profile repro-key auth request --grant --cap tinycloud.kv:secrets:vault/secrets/:list --no-popup");
+    expect(globalList.json?.error?.hint).not.toContain("auth login --method openkey --cap");
     expect(globalList.json?.error?.hint).not.toContain("--paste");
 
     const scopedList = runCli(home, ["--profile", "repro-key", "secrets", "list", "--scope", "team", "--json"]);
     expect(scopedList.status).toBe(3);
     expect(scopedList.json?.error?.code).toBe("AUTH_REQUIRED");
-    expect(scopedList.json?.error?.hint).toContain("--cap tinycloud.kv:secrets:vault/secrets/scoped/team/:list --no-popup");
+    expect(scopedList.json?.error?.hint).toContain("--profile repro-key auth request --grant --cap tinycloud.kv:secrets:vault/secrets/scoped/team/:list --no-popup");
   }, 15_000);
 
   test("delegate-session without session receives actionable AUTH_REQUIRED hint", () => {
@@ -107,8 +111,8 @@ describe("tinycloud secrets list AUTH_REQUIRED hints end-to-end (TC-4765)", () =
     const delList = runCli(home, ["--profile", "repro-del", "secrets", "list", "--json"]);
     expect(delList.status).toBe(3);
     expect(delList.json?.error?.code).toBe("AUTH_REQUIRED");
-    expect(delList.json?.error?.hint).toContain("--profile repro-del");
-    expect(delList.json?.error?.hint).toContain("tinycloud.kv:secrets:vault/secrets/:list");
+    expect(delList.json?.error?.hint).toContain("--profile repro-del auth login --method openkey --no-popup");
+    expect(delList.json?.error?.hint).toContain("--profile repro-del auth request --grant --cap tinycloud.kv:secrets:vault/secrets/:list --no-popup");
   }, 15_000);
 
   test("signed-out profile receives actionable AUTH_REQUIRED hint", () => {
@@ -122,6 +126,48 @@ describe("tinycloud secrets list AUTH_REQUIRED hints end-to-end (TC-4765)", () =
     expect(signedOutList.status).toBe(3);
     expect(signedOutList.json?.error?.code).toBe("AUTH_REQUIRED");
     expect(signedOutList.json?.error?.hint).toContain("--profile repro-out");
-    expect(signedOutList.json?.error?.hint).toContain("--no-popup");
+    expect(signedOutList.json?.error?.hint).toContain("auth request --grant --cap tinycloud.kv:secrets:vault/secrets/:list --no-popup");
+  }, 15_000);
+
+  test("preserves existing posture-specific AUTH_REQUIRED hint when private key material is missing", () => {
+    const home = createTempHome();
+    const profileDir = join(home, ".tinycloud", "profiles", "missing-key");
+    mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(profileDir, "profile.json"),
+      JSON.stringify({
+        name: "missing-key",
+        host: "https://node.tinycloud.test",
+        chainId: 1,
+        spaceName: "default",
+        spaceId: "tinycloud:pkh:eip155:1:0x1111111111111111111111111111111111111111:default",
+        did: "did:key:z6MkMissingKey",
+        ownerDid: "did:pkh:eip155:1:0x1111111111111111111111111111111111111111",
+        authMethod: "openkey",
+        posture: "owner-openkey",
+        createdAt: "2026-06-01T00:00:00.000Z",
+      }),
+      { mode: 0o600 },
+    );
+    writeFileSync(
+      join(profileDir, "session.json"),
+      JSON.stringify({
+        delegationHeader: { Authorization: "Bearer test" },
+        delegationCid: "bafy-missing-key",
+        spaceId: "tinycloud:pkh:eip155:1:0x1111111111111111111111111111111111111111:default",
+        verificationMethod: "did:key:z6MkMissingKey",
+        jwk: { kty: "OKP", crv: "Ed25519", x: "public-only" },
+        siwe: "siwe-message",
+        signature: "0xsig",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+      }),
+      { mode: 0o600 },
+    );
+
+    const res = runCli(home, ["--profile", "missing-key", "secrets", "list", "--json"]);
+    expect(res.status).toBe(3);
+    expect(res.json?.error?.code).toBe("AUTH_REQUIRED");
+    expect(res.json?.error?.message).toContain("private key material is missing");
+    expect(res.json?.error?.hint).toBe(`Sign in again with: ${CLI_NAME} --profile missing-key auth login --method openkey`);
   }, 15_000);
 });

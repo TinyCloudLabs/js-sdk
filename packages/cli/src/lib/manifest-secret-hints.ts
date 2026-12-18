@@ -78,12 +78,48 @@ export function prefixedVaultSecretsError(path: string, effectivePrefix: string,
   );
 }
 
+export function doublePrefixedVaultServiceError(
+  path: string,
+  appliedPrefix: string,
+  space?: string,
+  actions?: readonly string[],
+): CLIError {
+  const normalized = path.replace(/^\/+/, "");
+  const suggestedPath = normalized === "vault" ? "" : normalized.replace(/^vault\//, "");
+  const resultingPath = appliedPrefix ? `vault/${appliedPrefix}/${normalized}` : `vault/${normalized}`;
+  if (parseVaultSecretPath(path).isVaultSecrets) {
+    const parsed = parseVaultSecretPath(path);
+    const spaceNote = space !== undefined && !isSecretsSpace(space)
+      ? ` Note: secrets also live in "space": "secrets" (resolved space here is ${JSON.stringify(space)}).`
+      : "";
+    const advice = parsed.name !== undefined
+      ? `Declare the secret in the manifest "secrets" block instead (${secretsShorthandSnippet(parsed, actions)}) and request it with \`${CLI_NAME} auth request --grant --manifest <manifest.json> --secrets-only\`, ` +
+        `drop the leading "vault/" on "tinycloud.vault" (use ${JSON.stringify(suggestedPath)} with "skipPrefix": true or manifest "prefix": ""), ` +
+        `or switch to "service": "tinycloud.kv" on ${JSON.stringify(normalized)} with "skipPrefix": true (or "prefix": "").`
+      : `Drop the leading "vault/" on "tinycloud.vault" (use ${JSON.stringify(suggestedPath)} with "skipPrefix": true or manifest "prefix": ""), ` +
+        `switch to "service": "tinycloud.kv" on ${JSON.stringify(normalized)} with "skipPrefix": true (or "prefix": ""), ` +
+        `or declare named secrets in the manifest "secrets" block.`;
+    return new CLIError(
+      "INVALID_MANIFEST",
+      `Manifest vault permission path ${JSON.stringify(path)} already starts with "vault/", which "tinycloud.vault" prepends automatically (producing ${JSON.stringify(resultingPath)}). ${advice}${spaceNote}`,
+      ExitCode.USAGE_ERROR,
+    );
+  }
+  const fixedVaultTarget = appliedPrefix ? `vault/${appliedPrefix}/${suggestedPath}` : `vault/${suggestedPath}`;
+  return new CLIError(
+    "INVALID_MANIFEST",
+    `Manifest vault permission path ${JSON.stringify(path)} already starts with "vault/", which "tinycloud.vault" prepends automatically (producing ${JSON.stringify(resultingPath)}). ` +
+      `Remove the leading "vault/" on "tinycloud.vault" (use ${JSON.stringify(suggestedPath)} for ${JSON.stringify(fixedVaultTarget)}), ` +
+      `switch to "service": "tinycloud.kv" with "skipPrefix": true (or "prefix": "") to target top-level ${JSON.stringify(normalized)}, or use the manifest "secrets" block for secrets.`,
+    ExitCode.USAGE_ERROR,
+  );
+}
+
 export function prefixedVaultPathError(
   path: string,
   effectivePrefix: string,
   space?: string,
   actions?: readonly string[],
-  service?: string,
 ): CLIError {
   if (parseVaultSecretPath(path).isVaultSecrets) {
     const base = prefixedVaultSecretsError(path, effectivePrefix, actions);
@@ -98,16 +134,6 @@ export function prefixedVaultPathError(
   }
   const normalized = path.replace(/^\/+/, "");
   const prefixed = `${effectivePrefix}/${normalized}`;
-  if (service === "tinycloud.vault") {
-    const suggestedPath = normalized === "vault" ? "" : normalized.replace(/^vault\//, "");
-    return new CLIError(
-      "INVALID_MANIFEST",
-      `Manifest vault permission path ${JSON.stringify(path)} already starts with "vault/", which "tinycloud.vault" prepends automatically (producing ${JSON.stringify(`vault/${prefixed}`)}). ` +
-        `Drop the leading "vault/" (use ${JSON.stringify(suggestedPath)} for an app-prefixed path "vault/${effectivePrefix}/${suggestedPath}"), ` +
-        `use "service": "tinycloud.kv" with "skipPrefix": true (or "prefix": "") to target top-level "vault/...", or use the manifest "secrets" block for secrets.`,
-      ExitCode.USAGE_ERROR,
-    );
-  }
   return new CLIError(
     "INVALID_MANIFEST",
     `Manifest KV permission path ${JSON.stringify(path)} would be prefixed with ${JSON.stringify(`${effectivePrefix}/`)}, producing ${JSON.stringify(prefixed)} instead of DataVault's top-level "vault/" namespace. ` +
