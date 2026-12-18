@@ -24,6 +24,8 @@ export interface OwnerRecordOptions {
   readonly allowPrivateHosts?: boolean;
   /** The server's own node, which is used even when it is not a public host. */
   readonly nodeHost?: string;
+  /** Every address a host name resolves to. Defaults to `dns.lookup` on Node and Bun; tests replace it. */
+  readonly lookup?: (hostname: string) => Promise<readonly string[]>;
 }
 
 /** A node an owner's verified record lists: its origin and the node DID the record names for it. */
@@ -76,14 +78,15 @@ export async function approvalNodeHost(
   const registered = await node.resolveRegisteredDelegationHost(scoped, nodeHost);
   if (registered === undefined) return nodeHost;
   const origin = new URL(registered).origin;
-  return usableNodeOrigin(origin, nodeHost, options) ? origin : nodeHost;
+  return await usableNodeAddress(origin, nodeHost, options) ? origin : nodeHost;
 }
 
 /**
  * Every node the owners' verified records list for `spaces`, in record order and without repeats, with the node DID
  * each record names. `undefined` when no owner of these spaces has a record (or only a legacy one that names no node),
  * so the caller keeps its own node. A space its owner's record does not list adds nothing; a recorded address that is
- * not a public host is left out. Throws when the registry cannot be read.
+ * not a public host, or whose name resolves to an address that is not public, is left out. Throws when the registry
+ * cannot be read or a recorded name cannot be resolved.
  */
 export async function recordedSpaceNodes(
   spaces: readonly string[],
@@ -112,7 +115,7 @@ export async function recordedSpaceNodes(
     for (const host of resolved.hosts) {
       for (const url of host.urls) {
         const origin = nodeOrigin(url);
-        if (origin === undefined || !usableNodeOrigin(origin, options.nodeHost, options)) continue;
+        if (origin === undefined || !(await usableNodeAddress(origin, options.nodeHost, options))) continue;
         if (!nodes.some((node) => node.origin === origin)) nodes.push({ origin, nodeDid: host.nodeDid! });
       }
     }
@@ -124,7 +127,7 @@ export async function recordedSpaceNodes(
  * Where a tenant's key is retired: every node the owners' records list for `spaces`, every node the grants were
  * activated on (`activationHosts`), and the server's own `nodeHost`, each once. Node DIDs come from the records.
  * An activation host that is not a public host is left out unless it is `nodeHost`. Throws when the registry cannot
- * be read.
+ * be read or a host name cannot be resolved.
  */
 export async function retirementTargets(
   input: { readonly nodeHost: string; readonly spaces: readonly string[]; readonly activationHosts: readonly string[] },
@@ -138,7 +141,7 @@ export async function retirementTargets(
   }
   for (const host of input.activationHosts) {
     const origin = nodeOrigin(host);
-    if (origin === undefined || !usableNodeOrigin(origin, input.nodeHost, options)) continue;
+    if (origin === undefined || !(await usableNodeAddress(origin, input.nodeHost, options))) continue;
     if (!hosts.includes(origin)) hosts.push(origin);
   }
   const own = new URL(input.nodeHost).origin;
@@ -155,9 +158,51 @@ export function usableNodeOrigin(origin: string, nodeHost: string | undefined, o
 }
 
 /**
+ * {@link usableNodeOrigin}, and on a server also every address the host name resolves to is public: a name that
+ * resolves to a loopback, private, link-local, unspecified, shared (CGNAT) or multicast address, or a mapped or NAT64
+ * form of one, is not used. Checked before each request to a node a record or grant names, as the name may change what
+ * it resolves to. Browsers cannot resolve names, so there only the name is judged. Throws when the name cannot be
+ * resolved.
+ */
+export async function usableNodeAddress(
+  origin: string,
+  nodeHost: string | undefined,
+  options: OwnerRecordOptions = {},
+): Promise<boolean> {
+  if (!usableNodeOrigin(origin, nodeHost, options)) return false;
+  const parsed = nodeOrigin(origin)!;
+  if (options.allowPrivateHosts === true || (nodeHost !== undefined && parsed === nodeOrigin(nodeHost))) return true;
+  const host = new URL(parsed).hostname;
+  // Address literals were judged above.
+  if (isIP(host) !== 0 || host.startsWith("[")) return true;
+  const lookup = options.lookup ?? (isServer() ? lookupAll : undefined);
+  if (lookup === undefined) return true;
+  const addresses = await lookup(host);
+  return addresses.length > 0 && addresses.every(isPublicAddress);
+}
+
+function isServer(): boolean {
+  return typeof process !== "undefined" && typeof process.versions?.node === "string";
+}
+
+async function lookupAll(hostname: string): Promise<string[]> {
+  const { lookup } = await import("node:dns/promises");
+  return (await lookup(hostname, { all: true, verbatim: true })).map((entry) => entry.address);
+}
+
+/** Whether a resolved IPv4 or IPv6 address is public, by the rules of {@link isPublicNodeOrigin}. */
+function isPublicAddress(address: string): boolean {
+  const bare = address.split("%", 1)[0]!; // an IPv6 zone index
+  if (isIP(bare) === 4) return publicIpv4(ipv4Octets(bare)!);
+  const groups = ipv6Groups(bare);
+  return groups !== undefined && publicIpv6(groups);
+}
+
+/**
  * Whether an http(s) node address names a public host: not `localhost`, and not a loopback, private (RFC 1918,
  * shared 100.64.0.0/10, IPv6 unique-local), link-local, unspecified, multicast or reserved address, including the
- * IPv4-mapped, IPv4-compatible, NAT64 and 6to4 IPv6 forms of those. Host names are judged by name only.
+ * IPv4-mapped, IPv4-compatible, NAT64 and 6to4 IPv6 forms of those. Host names are judged by name only; see
+ * {@link usableNodeAddress} for the addresses a name resolves to.
  */
 export function isPublicNodeOrigin(value: string): boolean {
   let url: URL;

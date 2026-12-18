@@ -53,6 +53,7 @@ import {
   approvalNodeHost,
   ownerRegistryUrl,
   retirementTargets,
+  usableNodeAddress,
   usableNodeOrigin,
   type OwnerRecordOptions,
   type RetirementTargets,
@@ -1681,6 +1682,10 @@ export class RemoteTenantStore {
         const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         const origin = new URL(url).origin;
         if (rateLimited.has(origin)) return new Response("Rate limit exceeded", { status: 429 });
+        // A host name is resolved again before each request; one that now resolves to a private address is not sent to.
+        if (!(await usableNodeAddress(origin, this.#config.nodeHost, this.#ownerRecordOptions))) {
+          throw new Error(`Node ${origin} does not resolve to a public address.`);
+        }
         const retire = url.endsWith("/session/retire");
         if (retire) requests++;
         // A node answers here or not at all: a redirect is a failed request.
@@ -1837,9 +1842,10 @@ export class RemoteTenantStore {
     if (!isCapabilitySubset(pending.permissions, node.getVerifiedSessionCapabilities()).subset) {
       throw new Error("The approved delegation does not cover the requested account access.");
     }
+    const approvedHost = await this.#approvedNodeHost(pending);
     const approvedAt = renewal === undefined
       ? issuedAt
-      : await this.#admitRenewal(tenant, node.did, session, renewal, this.#approvedNodeHost(pending));
+      : await this.#admitRenewal(tenant, node.did, session, renewal, approvedHost);
     const profile = await readJson<Record<string, unknown>>(this.#profilePath(tenant.stateRoot));
     await secureWrite(this.#profilePath(tenant.stateRoot), {
       ...profile,
@@ -1851,7 +1857,7 @@ export class RemoteTenantStore {
     await secureWrite(this.#sessionPath(tenant.stateRoot), {
       authMethod: "openkey",
       ...session,
-      activatedHosts: [new URL(this.#approvedNodeHost(pending)).origin],
+      activatedHosts: [new URL(approvedHost).origin],
       ...(renewal === undefined ? {} : { renewal }),
     });
     this.#renewalRequired.delete(tenant.stateRoot);
@@ -1927,9 +1933,10 @@ export class RemoteTenantStore {
     }
     // The lease is checked against the grant and admitted at the node before the grant is stored with it, as for the
     // connection; replay past the grant's signed end then goes through the node's verified renewal.
+    const approvedHost = await this.#approvedNodeHost(pending);
     const approvedAt = renewal === undefined
       ? issuedAt
-      : await this.#admitRenewal(tenant, node.did, session, renewal, this.#approvedNodeHost(pending));
+      : await this.#admitRenewal(tenant, node.did, session, renewal, approvedHost);
     // OpenKey returns a signed-login (CACAO) delegation. Every field is
     // projected from the verified SIWE; `tinycloud.auth.import` verifies it
     // again and checks it stays within the stored request.
@@ -1944,7 +1951,7 @@ export class RemoteTenantStore {
         siwe: session.siwe,
         signature: session.signature,
         // Activated by OpenKey on the node the request named; the import reconciles it with the owner's record.
-        host: this.#approvedNodeHost(pending),
+        host: approvedHost,
       });
     } catch (error) {
       throw new ApprovalStageError(
@@ -1980,13 +1987,17 @@ export class RemoteTenantStore {
     return { cid: session.delegationCid, approvedAt };
   }
 
-  /** The node an approval was asked for and activated on: the request's node, or this server's node. */
-  #approvedNodeHost(pending: PendingApproval): string {
+  /**
+   * The node an approval was asked for and activated on: the request's node, or this server's node when the request
+   * named none or names one that is not a public host or no longer resolves to a public address.
+   */
+  async #approvedNodeHost(pending: PendingApproval): Promise<string> {
     const origin = pending.openkey?.request.nodeOrigin;
     if (origin === undefined || !URL.canParse(origin)) return this.#config.nodeHost;
     const approved = new URL(origin).origin;
     if (approved === new URL(this.#config.nodeHost).origin) return this.#config.nodeHost;
-    return usableNodeOrigin(approved, this.#config.nodeHost, this.#ownerRecordOptions) ? approved : this.#config.nodeHost;
+    const usable = await usableNodeAddress(approved, this.#config.nodeHost, this.#ownerRecordOptions).catch(() => false);
+    return usable ? approved : this.#config.nodeHost;
   }
 
   #assertCurrentApproval(pending: PendingApproval, session: CallbackSession): number {
@@ -2462,17 +2473,17 @@ export class RemoteTenantStore {
       host: this.#config.nodeHost,
       ...(registryUrl === undefined ? {} : { tinycloudRegistryUrl: registryUrl }),
     });
-    if (!sameNodeHost(delegation.host, this.#config.nodeHost)) {
-      // Activation goes to the node the owner's record lists first for the grant's space, read through `node` so
-      // activation uses the same record. That node, too, must be one this server uses.
-      const routed = await node.resolveRegisteredDelegationHost(
-        [{ service: "tinycloud.kv", space: delegation.spaceId, path: "", actions: ["tinycloud.kv/get"] }],
-        this.#config.nodeHost,
-      ).catch(() => undefined);
-      if (routed !== undefined && !usableNodeOrigin(routed, this.#config.nodeHost, this.#ownerRecordOptions)) {
+    // A grant for another node is activated on the node the owner's record lists first for the grant's space. That
+    // node, too, must be one this server uses: the host activation resolves is checked before anything is sent to it.
+    // A registry that cannot be read, or a name that cannot be resolved, fails activation as unavailable.
+    const resolve = node.resolveRegisteredDelegationHost.bind(node);
+    node.resolveRegisteredDelegationHost = async (permissions, noEntryHost) => {
+      const routed = await resolve(permissions, noEntryHost);
+      if (routed !== undefined && !(await usableNodeAddress(routed, this.#config.nodeHost, this.#ownerRecordOptions))) {
         throw new NativeGrantValidationError("native_grant_rejected");
       }
-    }
+      return routed;
+    };
     try {
       await node.restoreSession({
         delegationHeader: delegation.delegationHeader,

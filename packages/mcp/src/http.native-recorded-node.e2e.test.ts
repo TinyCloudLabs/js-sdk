@@ -79,7 +79,7 @@ async function nodeProxy(upstream: string): Promise<{ host: string; paths: strin
  * The hosted app, with its own node and the owner's personal node in front of one hermetic node; the owner's record
  * lists only the personal node for the applications space. Both nodes are on loopback.
  */
-async function recordedNodeApp(allowPrivateNodeHosts: boolean) {
+async function recordedNodeApp(allowPrivateNodeHosts: boolean, registryFailures = 0) {
   const fixture = await createHermeticEncryptedNode({ ownerConnectorCapabilities: true, ownerPrivateKey: OWNER_KEY });
   cleanup.push(() => fixture.stop());
   fixture.configureKv(fixture.applicationsSpaceId, { [TRANSCRIPT_KEY]: { value: "owner transcript" } });
@@ -97,7 +97,10 @@ async function recordedNodeApp(allowPrivateNodeHosts: boolean) {
     updated_at: new Date().toISOString(),
     sequence: 0,
   }, { type: "did:pkh", signMessage: (message) => owner.signMessage(message) });
-  const registry = await serve(async (url) => url.pathname.startsWith("/v2/locations/")
+  let failures = registryFailures;
+  const registry = await serve(async (url) => failures-- > 0
+    ? Response.json({ error: "unavailable" }, { status: 503 })
+    : url.pathname.startsWith("/v2/locations/")
     ? Response.json({ record })
     : Response.json({ error: "not found" }, { status: 404 }));
   const previousRegistry = process.env.TC_REGISTRY_URL;
@@ -187,6 +190,21 @@ test("a native grant naming a public node is refused when the owner's record lis
   const response = await grant("https://personal-node.example");
   expect(response.status).toBe(401);
   expect(await response.json()).toMatchObject({ error: "native_grant_rejected" });
+  expect(personal.paths).toEqual([]);
+}, 60_000);
+
+test("a native grant for another node is not activated when the owner's record cannot be read", async () => {
+  const { personal, grant } = await recordedNodeApp(true, Number.MAX_SAFE_INTEGER);
+  const response = await grant(personal.host);
+  expect(await response.json()).toMatchObject({ error: "native_grant_validation_unavailable" });
+  expect(personal.paths).toEqual([]);
+}, 60_000);
+
+test("a failed registry read stops activation even when a later read would answer", async () => {
+  // Only the first registry read fails; a later one would route activation to the record's loopback node.
+  const { personal, grant } = await recordedNodeApp(false, 1);
+  const response = await grant("https://personal-node.example");
+  expect(await response.json()).toMatchObject({ error: "native_grant_validation_unavailable" });
   expect(personal.paths).toEqual([]);
 }, 60_000);
 

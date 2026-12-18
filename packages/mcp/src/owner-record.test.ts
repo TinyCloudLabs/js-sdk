@@ -9,7 +9,13 @@ import {
   signLocationRecordV2,
   type LocationRecordV2Payload,
 } from "@tinycloud/sdk-core";
-import { approvalNodeHost, isPublicNodeOrigin, recordedSpaceNodes, retirementTargets } from "./owner-record.js";
+import {
+  approvalNodeHost,
+  isPublicNodeOrigin,
+  recordedSpaceNodes,
+  retirementTargets,
+  usableNodeAddress,
+} from "./owner-record.js";
 
 const REGISTRY = "https://registry.test";
 const MAIN = "https://node.tinycloud.xyz";
@@ -20,6 +26,8 @@ const PERSONAL_DID = nodeDid();
 const OWNER_KEY = "0x" + "11".repeat(32);
 const owner = new PrivateKeySigner(OWNER_KEY);
 const originalFetch = globalThis.fetch;
+/** Every test host name resolves to a public address unless a test says otherwise. */
+const publicLookup = async () => ["93.184.215.14"];
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
@@ -66,20 +74,20 @@ test("an approval names the node the owner's record lists first for the space", 
     space: makePkhSpaceId(address, 1, "applications").toLowerCase(),
     nodes: [{ did: PERSONAL_DID, mode: "read-write" }, { did: MAIN_DID, mode: "read-write" }],
   }]);
-  const host = await approvalNodeHost(MAIN, [pkhDid(address, 1)], [kv("applications")], { registryUrl: REGISTRY });
+  const host = await approvalNodeHost(MAIN, [pkhDid(address, 1)], [kv("applications")], { registryUrl: REGISTRY, lookup: publicLookup });
   expect(host).toBe(PERSONAL);
 });
 
 test("an approval for an owner with no record names the server's node", async () => {
   await registry(() => []);
   const stranger = pkhDid(`0x${"ab".repeat(20)}`, 1);
-  expect(await approvalNodeHost(MAIN, [stranger], [kv("applications")], { registryUrl: REGISTRY })).toBe(MAIN);
+  expect(await approvalNodeHost(MAIN, [stranger], [kv("applications")], { registryUrl: REGISTRY, lookup: publicLookup })).toBe(MAIN);
 });
 
 test("an approval that could come from several owners names the server's node without reading a record", async () => {
   const { address, seen } = await registry(() => []);
   const stranger = pkhDid(`0x${"ab".repeat(20)}`, 1);
-  expect(await approvalNodeHost(MAIN, [pkhDid(address, 1), stranger], [kv("applications")], { registryUrl: REGISTRY })).toBe(MAIN);
+  expect(await approvalNodeHost(MAIN, [pkhDid(address, 1), stranger], [kv("applications")], { registryUrl: REGISTRY, lookup: publicLookup })).toBe(MAIN);
   expect(seen).toEqual([]);
 });
 
@@ -94,16 +102,16 @@ test("every node the record lists for a space is returned, in record order", asy
   expect(await recordedSpaceNodes([
     makePkhSpaceId(address, 1, "secrets"),
     makePkhSpaceId(address, 1, "applications"),
-  ], { registryUrl: REGISTRY })).toEqual([{ origin: PERSONAL, nodeDid: PERSONAL_DID }, { origin: MAIN, nodeDid: MAIN_DID }]);
+  ], { registryUrl: REGISTRY, lookup: publicLookup })).toEqual([{ origin: PERSONAL, nodeDid: PERSONAL_DID }, { origin: MAIN, nodeDid: MAIN_DID }]);
 });
 
 test("a space the owner's record does not list adds no node; an owner with no record has none", async () => {
   const { address } = await registry((address) => [
     { space: makePkhSpaceId(address, 1, "applications").toLowerCase(), nodes: [{ did: PERSONAL_DID, mode: "read-write" }] },
   ]);
-  expect(await recordedSpaceNodes([makePkhSpaceId(address, 1, "photos")], { registryUrl: REGISTRY })).toEqual([]);
+  expect(await recordedSpaceNodes([makePkhSpaceId(address, 1, "photos")], { registryUrl: REGISTRY, lookup: publicLookup })).toEqual([]);
   const stranger = `0x${"ab".repeat(20)}`;
-  expect(await recordedSpaceNodes([makePkhSpaceId(stranger, 1, "applications")], { registryUrl: REGISTRY })).toBeUndefined();
+  expect(await recordedSpaceNodes([makePkhSpaceId(stranger, 1, "applications")], { registryUrl: REGISTRY, lookup: publicLookup })).toBeUndefined();
 });
 
 test("a registry that cannot be read is an error, not an owner without a record", async () => {
@@ -111,10 +119,10 @@ test("a registry that cannot be read is an error, not an owner without a record"
   globalThis.fetch = (async () => {
     throw new TypeError("fetch failed");
   }) as unknown as typeof fetch;
-  await expect(recordedSpaceNodes([makePkhSpaceId(address, 1, "applications")], { registryUrl: REGISTRY })).rejects.toThrow();
+  await expect(recordedSpaceNodes([makePkhSpaceId(address, 1, "applications")], { registryUrl: REGISTRY, lookup: publicLookup })).rejects.toThrow();
   await expect(retirementTargets(
     { nodeHost: MAIN, spaces: [makePkhSpaceId(address, 1, "applications")], activationHosts: [] },
-    { registryUrl: REGISTRY },
+    { registryUrl: REGISTRY, lookup: publicLookup },
   )).rejects.toThrow();
 });
 
@@ -127,7 +135,7 @@ test("retirement targets the record's nodes, each grant's activation node and th
     nodeHost: `${MAIN}/`,
     spaces: [makePkhSpaceId(address, 1, "applications"), makePkhSpaceId(address, 1, "applications")],
     activationHosts: [`${PERSONAL}/`, ACTIVATED, `${ACTIVATED}/`, MAIN, "not a url"],
-  }, { registryUrl: REGISTRY });
+  }, { registryUrl: REGISTRY, lookup: publicLookup });
   expect(targets.hosts).toEqual([PERSONAL, ACTIVATED, MAIN]);
   // The record names the node DID for its node; the others are learned from the node itself.
   expect([...targets.knownNodeIds]).toEqual([[PERSONAL, PERSONAL_DID]]);
@@ -140,7 +148,7 @@ test("an owner with no record retires on the activation nodes and the server's n
     nodeHost: MAIN,
     spaces: [makePkhSpaceId(stranger, 1, "applications")],
     activationHosts: [PERSONAL],
-  }, { registryUrl: REGISTRY });
+  }, { registryUrl: REGISTRY, lookup: publicLookup });
   expect(targets).toEqual({ hosts: [PERSONAL, MAIN], knownNodeIds: new Map() });
 });
 
@@ -151,20 +159,20 @@ test("a recorded or activation node that is not a public host is not used; the s
     nodes: [{ did: PERSONAL_DID, mode: "read-write" }, { did: MAIN_DID, mode: "read-write" }],
   }], { personal: PRIVATE });
   const space = makePkhSpaceId(address, 1, "applications");
-  expect(await recordedSpaceNodes([space], { registryUrl: REGISTRY })).toEqual([{ origin: MAIN, nodeDid: MAIN_DID }]);
+  expect(await recordedSpaceNodes([space], { registryUrl: REGISTRY, lookup: publicLookup })).toEqual([{ origin: MAIN, nodeDid: MAIN_DID }]);
   // The approval falls back to the server's node rather than naming the private one the record lists first.
-  expect(await approvalNodeHost(MAIN, [pkhDid(address, 1)], [kv("applications")], { registryUrl: REGISTRY })).toBe(MAIN);
+  expect(await approvalNodeHost(MAIN, [pkhDid(address, 1)], [kv("applications")], { registryUrl: REGISTRY, lookup: publicLookup })).toBe(MAIN);
   const LOCAL = "http://127.0.0.1:8000";
   const targets = await retirementTargets(
     { nodeHost: LOCAL, spaces: [space], activationHosts: ["http://[fd00::1]:8000", "http://169.254.169.254", PRIVATE] },
-    { registryUrl: REGISTRY },
+    { registryUrl: REGISTRY, lookup: publicLookup },
   );
   expect(targets.hosts).toEqual([MAIN, LOCAL]);
   expect([...targets.knownNodeIds]).toEqual([[MAIN, MAIN_DID]]);
   // Local development and tests may opt in.
-  expect(await recordedSpaceNodes([space], { registryUrl: REGISTRY, allowPrivateHosts: true }))
+  expect(await recordedSpaceNodes([space], { registryUrl: REGISTRY, lookup: publicLookup, allowPrivateHosts: true }))
     .toEqual([{ origin: PRIVATE, nodeDid: PERSONAL_DID }, { origin: MAIN, nodeDid: MAIN_DID }]);
-  expect(await approvalNodeHost(MAIN, [pkhDid(address, 1)], [kv("applications")], { registryUrl: REGISTRY, allowPrivateHosts: true }))
+  expect(await approvalNodeHost(MAIN, [pkhDid(address, 1)], [kv("applications")], { registryUrl: REGISTRY, lookup: publicLookup, allowPrivateHosts: true }))
     .toBe(PRIVATE);
 });
 
@@ -186,4 +194,64 @@ test("only public hosts count as public node addresses", () => {
   ];
   expect(notPublic.filter(isPublicNodeOrigin)).toEqual([]);
   expect(isPublic.filter((url) => !isPublicNodeOrigin(url))).toEqual([]);
+});
+
+test("a recorded or activation host whose name resolves to an address that is not public is not used", async () => {
+  const ALIAS = "https://loopback-alias.test";
+  const { address } = await registry((address) => [{
+    space: makePkhSpaceId(address, 1, "applications").toLowerCase(),
+    nodes: [{ did: PERSONAL_DID, mode: "read-write" }, { did: MAIN_DID, mode: "read-write" }],
+  }], { personal: ALIAS });
+  const space = makePkhSpaceId(address, 1, "applications");
+  const looked: string[] = [];
+  const resolving = (addresses: readonly string[]) => async (hostname: string) => {
+    looked.push(hostname);
+    return hostname === "loopback-alias.test" ? addresses : ["93.184.215.14"];
+  };
+  for (const addresses of [
+    ["127.0.0.1"], ["10.0.0.7"], ["169.254.169.254"], ["0.0.0.0"], ["100.64.1.1"], ["224.0.0.251"], ["::1"],
+    ["fd00::1"], ["fe80::1%eth0"], ["::ffff:192.168.1.1"], ["64:ff9b::a9fe:a9fe"], ["93.184.215.14", "127.0.0.1"], [],
+  ]) {
+    const lookup = resolving(addresses);
+    expect(await recordedSpaceNodes([space], { registryUrl: REGISTRY, lookup })).toEqual([{ origin: MAIN, nodeDid: MAIN_DID }]);
+    expect(await approvalNodeHost(MAIN, [pkhDid(address, 1)], [kv("applications")], { registryUrl: REGISTRY, lookup })).toBe(MAIN);
+    const targets = await retirementTargets(
+      { nodeHost: MAIN, spaces: [space], activationHosts: [ALIAS, "https://activated-node.test"] },
+      { registryUrl: REGISTRY, lookup },
+    );
+    expect(targets.hosts).toEqual([MAIN, "https://activated-node.test"]);
+  }
+  // A public answer keeps the node; the server's own node and literal addresses are not looked up.
+  looked.length = 0;
+  expect(await recordedSpaceNodes([space], { registryUrl: REGISTRY, lookup: resolving(["2606:4700::1"]), nodeHost: MAIN }))
+    .toEqual([{ origin: ALIAS, nodeDid: PERSONAL_DID }, { origin: MAIN, nodeDid: MAIN_DID }]);
+  expect(looked).toEqual(["loopback-alias.test"]);
+  expect(await usableNodeAddress("https://8.8.8.8", MAIN, { lookup: resolving(["127.0.0.1"]) })).toBe(true);
+  expect(await usableNodeAddress("http://127.0.0.1:8000", "http://127.0.0.1:8000", { lookup: resolving(["127.0.0.1"]) })).toBe(true);
+  // Local development and tests may opt in.
+  expect(await usableNodeAddress(ALIAS, MAIN, { allowPrivateHosts: true, lookup: resolving(["127.0.0.1"]) })).toBe(true);
+  expect(looked).toEqual(["loopback-alias.test"]);
+});
+
+test("a recorded host name that cannot be resolved is an error, not a host to leave out", async () => {
+  const { address } = await registry((address) => [{
+    space: makePkhSpaceId(address, 1, "applications").toLowerCase(),
+    nodes: [{ did: PERSONAL_DID, mode: "read-write" }],
+  }]);
+  const space = makePkhSpaceId(address, 1, "applications");
+  const lookup = async () => {
+    throw Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" });
+  };
+  await expect(recordedSpaceNodes([space], { registryUrl: REGISTRY, lookup })).rejects.toThrow("ENOTFOUND");
+  await expect(retirementTargets({ nodeHost: MAIN, spaces: [space], activationHosts: [] }, { registryUrl: REGISTRY, lookup }))
+    .rejects.toThrow("ENOTFOUND");
+  expect(await usableNodeAddress("not a url", MAIN, { lookup })).toBe(false);
+});
+
+test("on a server a host name is resolved with the system resolver", async () => {
+  // `localhost` is refused by name; a numeric host is an address literal. Both are judged without a lookup.
+  expect(await usableNodeAddress("http://localhost:8000", undefined)).toBe(false);
+  expect(await usableNodeAddress("http://2130706433", undefined)).toBe(false);
+  // A name the resolver cannot find is an error.
+  await expect(usableNodeAddress("https://no-such-node.invalid", undefined)).rejects.toThrow();
 });
