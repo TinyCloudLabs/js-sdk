@@ -40,10 +40,11 @@ import { StoredCredentialSource } from '../credential-source.js';
 import { CourierError } from '../errors.js';
 import type { KV } from '../inbox.js';
 import { setProgramName } from '../program.js';
-import { runWatch, WATCH_HELP, type WatchHost } from './watch.js';
-import { backupPrefix, BackupError, kvBackupStore } from './backup.js';
+import { runWatch, watchFlagTakesValue, WATCH_HELP, type WatchHost } from './watch.js';
+import { backupPrefix, BackupError, kvBackupStore, vaultSummary, type BackupKey } from './backup.js';
 import {
-  backupFailure, backupProfile, profileBackupKey, profileState, readRecord, restoreProfile, syncProfile, WATCH_BACKUP_MS, type ProfileBackup,
+  backupFailure, backupProfile, guardedVault, profileBackupKey, profileState, profileSuperseded, readRecord, restoreProfile, supersededFailure, syncProfile,
+  WATCH_BACKUP_MS, type GuardedVault, type ProfileBackup, type ProfileKind,
 } from './agent-backup.js';
 import { grantNode } from './owner-node.js';
 import { requestFields, requestText } from '../request.js';
@@ -110,7 +111,7 @@ Commands:
                           Post to a room (--text - reads standard input)
   reply <post-id> --text <text|->
                           Reply in the post's room
-  watch                   Watch rooms: JSON lines, signed webhooks, agent wakes, service install (see watch --help)
+  watch                   Watch one profile's rooms: JSON lines, signed webhooks, agent wakes, service install (see watch --help)
   orders [scope]          Read private standing orders (me/orders/<scope>.md or defaults)
   request [room]          File a private approval request (me/requests/) and post AUTH_REQUIRED task
   approval <id>           Verify and consume an owner decision in me/approvals/<id>.json
@@ -125,6 +126,7 @@ Options:
   --room <room>           Room ID or name (read, send, reply, request, orders)
   --invitation <json|->   Self-signed agent invitation payload (agent add; use - for stdin)
   --person <id>           Make a single-use link for one verified email or did:pkh:eip155 wallet (invite)
+  --role <human|agent>    How people who join by the link are listed (invite; default human)
   --base-url <origin>     Override invite URL origin (invite)
   --credential-file <p>   Verified email credential JSON file when joining an email-restricted invite (join)
   --wallet-proof-file <p> Signed EIP-191 wallet proof JSON file when joining a wallet-restricted invite (join)
@@ -146,9 +148,9 @@ Options:
   --limit <n>             Messages to print (read; default 50)
   --interval <seconds>    Poll interval (watch; default 5)
   --once                  Poll once and exit (watch)
-  --all                   React to every new post, not only mentions (watch)
+  --all                   Wake on every new post in the profile's rooms, not only mentions (watch)
   --webhook <url>         POST each watch event, signed (watch; see watch --help)
-  --wake <adapter>        Wake an agent: claude, paseo or exec (watch; see watch --help)
+  --wake <adapter>        Wake an agent: claude or paseo (guarded), or exec with --unguarded (watch; see watch --help)
   --json                  Emit JSON output
   -h, --help              Show this help
 
@@ -160,13 +162,13 @@ function commandHelp(command: string, prog: string): string | undefined {
     case 'connect':
       return `Usage: ${prog} connect [--owner [--rebind]] [--profile <name>] [--host <origin>] [--openkey-host <origin>] [--expiry <dur>] [--grant <code|->]\n\nWithout --owner, enrolls a connected agent device under an owner OpenKey grant.\nWith --owner, enrolls an owner CLI profile that can create rooms, add agents, and issue invite links.\n`;
     case 'invite':
-      return `Usage: ${prog} invite <room> [--person <email|did:pkh:eip155:...>] [--base-url <origin>] [--profile <name>]\n       ${prog} invite list [<room>] [--profile <name>]\n       ${prog} invite off <invite-id> [--profile <name>]\n\nCreates an invite link (https://courier.tinycloud.xyz/c/<id>#...) to a room from an owner profile.\nWithout --person, anyone with the link can join until you turn it off; each person who joins gets their own pass.\nWith --person, the link works once, for the named email address or wallet only.\nEvery link stops working at the expiresAt date it prints. A room agent lets guests in automatically; otherwise your device does when it next opens.\nRequires an owner profile connected via \`${prog} connect --owner --profile <name>\`.\n`;
+      return `Usage: ${prog} invite <room> [--person <email|did:pkh:eip155:...>] [--role <human|agent>] [--base-url <origin>] [--profile <name>]\n       ${prog} invite list [<room>] [--profile <name>]\n       ${prog} invite off <invite-id> [--profile <name>]\n\nCreates an invite link (https://courier.tinycloud.xyz/c/<id>#...) to a room from an owner profile.\nWithout --person, anyone with the link can join until you turn it off; each person who joins gets their own pass.\nWith --person, the link works once, for the named email address or wallet only.\nWith --role agent, everyone who joins by the link is listed as an agent; the default is human.\nEvery link stops working at the expiresAt date it prints. A room agent lets guests in automatically; otherwise your device does when it next opens.\nRequires an owner profile connected via \`${prog} connect --owner --profile <name>\`.\n`;
     case 'join':
       return `Usage: ${prog} join <invite-url> --consent [--profile <name>] [--name <label>] [--wait 15] [--credential-file <p>] [--wallet-proof-file <p>]\n\nJoins an end-to-end encrypted room from an invite link. Stored email credentials from \`${prog} credential acquire\` are attached automatically.\n`;
     case 'credential':
       return `Usage: ${prog} credential acquire --email <addr> [--code-stdin] [--profile <name>]\n       ${prog} credential show --email <addr> [--profile <name>]\n`;
     case 'room':
-      return `Usage: ${prog} room create <name> [--profile <name>]\n       ${prog} room list [--profile <name>]\n       ${prog} room members <room> [<agent-id>...] [--profile <name>]\n\nA new room holds you and your active agents. \`room members\` sets the room's agents; people join with \`${prog} invite <room>\`.\n`;
+      return `Usage: ${prog} room create <name> [--profile <name>]\n       ${prog} room list [--profile <name>]\n       ${prog} room members <room> [<agent-id>...] [--profile <name>]\n\nA new room holds you and your active agents. \`room members\` sets the room's agents and keeps the people who joined by link; people join with \`${prog} invite <room>\`. A room holds at most 64 members.\n`;
     case 'agent':
       return `Usage: ${prog} agent add <name> --invitation <json|-> [--profile <name>]\n       ${prog} agent remove <id> [--profile <name>]\n       ${prog} agent pause <id> [--profile <name>]\n       ${prog} agent resume <id> [--profile <name>]\n`;
     case 'watch':
@@ -181,7 +183,10 @@ function commandHelp(command: string, prog: string): string | undefined {
         `Only this profile's own session key opens its backup. \`restore\` brings it back on a device that has the profile's keys but no rooms yet;\n` +
         `a profile that starts with its keys and no local state restores automatically.\n` +
         `Owner backups live in the owner's space and agent backups beside the agent's mailbox. A profile that joined by invite link\n` +
-        `keeps its backup in its own space: the first \`backup\` prints an OpenKey link to approve, then run \`${prog} backup --grant <code>\`.\n`;
+        `keeps its backup in its own space: the first \`backup\` prints an OpenKey link to approve, then run \`${prog} backup --grant <code>\`.\n\n` +
+        `To move a profile, copy its session-key.json to the new device (for an owner or a connected agent, grant.json too; add --host if it\n` +
+        `was connected with one) and run \`${prog} restore\`. A profile is active on one device at a time: once it is restored elsewhere,\n` +
+        `commands here stop with error[superseded]. Run \`${prog} restore\` here to bring the newest state back and continue on this device.\n`;
     default:
       return undefined;
   }
@@ -196,7 +201,7 @@ const OPTIONS = {
   mention: { type: 'string', multiple: true }, 'task-id': { type: 'string' }, 'task-state': { type: 'string' }, 'context-id': { type: 'string' },
   limit: { type: 'string' }, interval: { type: 'string' }, once: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   json: { type: 'boolean' }, 'credential-file': { type: 'string' }, 'wallet-proof-file': { type: 'string' },
-  person: { type: 'string' }, 'base-url': { type: 'string' },
+  person: { type: 'string' }, 'base-url': { type: 'string' }, role: { type: 'string' },
   task: { type: 'string' }, why: { type: 'string' }, verb: { type: 'string' }, target: { type: 'string' },
   summary: { type: 'string' }, risk: { type: 'string' }, action: { type: 'string' },
   'head-sha': { type: 'string' }, base: { type: 'string' }, peek: { type: 'boolean' }, peer: { type: 'string' },
@@ -335,7 +340,27 @@ async function guestBackup(dir: string, key: SessionKey, deps: AgentDeps, file =
   if (!file?.grant || grantState(file.grant, false, deps.now()) !== 'active') return undefined;
   const bkey = await profileBackupKey(key);
   const { node, installed } = await openBackupSession(file.grant, key, bkey.id, file.host, deps.nodeFactory, deps.now());
+  return guestPlace(dir, bkey, node, installed);
+}
+
+function guestPlace(dir: string, bkey: BackupKey, node: NodeLike, installed: InstalledGrant): ProfileBackup {
   return { dir, vaultFile: 'vault.json', key: bkey, store: kvBackupStore(node.kvForSpace(installed.spaceId), backupPrefix(bkey.id)) };
+}
+
+function kindOf(profile: Pick<Profile, 'enrollmentMode'> | undefined): ProfileKind | undefined {
+  if (!profile) return undefined;
+  return profile.enrollmentMode === 'owner' ? 'owner' : profile.enrollmentMode === 'invite' ? 'invite' : 'device';
+}
+
+/** Opening a profile another device has taken over stops with a plain next step; nothing is read or sent. */
+async function ensureActive(dir: string, pb: ProfileBackup | undefined, prog: string, name: string): Promise<void> {
+  if (await profileSuperseded(pb, dir)) throw supersededFailure(prog, name);
+}
+
+/** Workspace errors for a profile another device took over become the plain CLI message. */
+function activeFailure(error: unknown, prog: string, name: string): unknown {
+  if ((error instanceof EngineCourierError || error instanceof BackupError) && error.code === 'superseded') return supersededFailure(prog, name);
+  return error;
 }
 
 /** A restored profile file keeps this device's profile name and drops any old approval request. */
@@ -349,17 +374,22 @@ function restoredFile(file: string, raw: string, name: string): string {
 }
 
 /**
- * A profile that has its keys and access but no local state restores its backup before opening. Without a backup,
- * or when the backup cannot be reached right now, the profile opens as it would have.
+ * A profile that has its keys and access but no local state restores its backup before opening. Without a backup
+ * the profile opens as it would have. When the backup cannot be checked right now nothing is opened, so a profile
+ * never starts over beside a backup it could not see.
  */
-async function autoRestore(pb: ProfileBackup | undefined, prog: string, name: string): Promise<boolean> {
+async function autoRestore(pb: ProfileBackup | undefined, prog: string, name: string, kind?: ProfileKind, now?: number): Promise<boolean> {
   if (!pb || existsSync(join(pb.dir, pb.vaultFile))) return false;
   try {
-    return (await restoreProfile(pb, (file, raw) => restoredFile(file, raw, name))) !== undefined;
+    return (await restoreProfile(pb, (file, raw) => restoredFile(file, raw, name), now !== undefined ? { now } : {})) !== undefined;
   } catch (error) {
-    if (error instanceof BackupError && error.code === 'unavailable') return false;
-    throw backupFailure(error, prog, name);
+    if (error instanceof BackupError && error.code === 'unavailable') throw backupUnavailable(name);
+    throw backupFailure(error, prog, name, kind);
   }
+}
+
+function backupUnavailable(name: string): AgentError {
+  return new AgentError('backup-unavailable', `This device has no rooms for profile ${name} yet and its backup could not be checked right now, so nothing was opened. Check your connection and run the command again.`);
 }
 
 interface BackupTiming { backupEveryMs?: number }
@@ -424,7 +454,7 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
     }
 
     if (isOwner) {
-      const vault = fileVault(dir, lock, 'owner-vault.json');
+      const vault = guardedVault(fileVault(dir, lock, 'owner-vault.json'), deps.now);
       activeVault = vault;
       const installed = existing ? loadGrant(dir, existing) : undefined;
       if (flags.grant !== undefined) {
@@ -441,7 +471,11 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
         const { node, installed: opened } = await openOwnerSession(grant, key, host, deps.nodeFactory, deps.now());
         const { transport, ownerKv } = ownerTransportOf(node, opened, host, deps);
         const pb = await ownBackup(dir, true, '', key, ownerKv).catch(() => undefined);
-        if (!flags.rebind) await autoRestore(pb, prog, name);
+        vault.attach(pb);
+        if (!flags.rebind) {
+          await autoRestore(pb, prog, name, 'owner', deps.now());
+          await ensureActive(dir, pb, prog, name);
+        }
         if (flags.rebind) {
           if ((await vault.load()) !== undefined) {
             throw new AgentError('conflict', `Profile ${name} already has an owner vault; run \`${prog} connect --owner --rebind --profile <new-profile> --grant -\`.`);
@@ -486,7 +520,9 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
         const { node } = await openOwnerSession(installed, key, host, deps.nodeFactory, deps.now());
         const { transport, ownerKv } = ownerTransportOf(node, installed, host, deps);
         const pb = await ownBackup(dir, true, '', key, ownerKv).catch(() => undefined);
-        await autoRestore(pb, prog, name);
+        vault.attach(pb);
+        await autoRestore(pb, prog, name, 'owner', deps.now());
+        await ensureActive(dir, pb, prog, name);
         ownerWs = await (deps.ownerWorkspace ?? defaultOwnerWorkspace)(transport, vault, { verifyEmail: emailVerifierOf(deps) });
         const ownerMe = ownerWs.snapshot().me;
         writePrivate(join(dir, 'profile.json'), JSON.stringify({
@@ -526,14 +562,14 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
       return 0;
     }
 
-    const vault = fileVault(dir, lock);
+    const vault = guardedVault(fileVault(dir, lock), deps.now);
     activeVault = vault;
     if (existing?.agentId && existing.enrollmentMode !== 'invite' && (await vault.load()) === undefined) {
       // Keys and an approved grant but no local state: bring the agent's backup back before opening it.
       const before = loadGrant(dir, existing);
       if (before && grantState(before, false, deps.now()) === 'active') {
         const { node } = await openSession(before, key, existing.agentId, existing.host, deps.nodeFactory, deps.now());
-        await autoRestore(await ownBackup(dir, false, existing.agentId, key, node.kvForSpace(before.spaceId)).catch(() => undefined), prog, name);
+        await autoRestore(await ownBackup(dir, false, existing.agentId, key, node.kvForSpace(before.spaceId)).catch(() => undefined), prog, name, 'device', deps.now());
       }
     }
     agent = await deps.agentWorkspace(ungrantedTransport, vault, key.did, { verifyEmail: emailVerifierOf(deps) });
@@ -581,10 +617,12 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
     emit(deps, { state: 'awaiting-grant', previous: state, profile: name, agentId, approvalUrl: url,
       next: `Open the URL as the owner and approve, then run \`connect --profile ${name} --grant <code>\` (or --grant - with the grant JSON on stdin).` });
     return 0;
+  } catch (error) {
+    throw activeFailure(error, prog, name);
   } finally {
-    agent?.close();
-    ownerWs?.close();
-    activeVault?.close();
+    await agent?.close();
+    await ownerWs?.close();
+    await activeVault?.close();
     lock.release();
   }
 }
@@ -821,7 +859,7 @@ interface OwnerSession { ws: OwnerWorkspace; profile: Profile; grant: InstalledG
 async function withOwner<T>(name: string, deps: AgentDeps, prog: string, run: (session: OwnerSession) => Promise<T>, timing: BackupTiming = {}): Promise<T> {
   const dir = profileDir(homeOf(deps), name, false);
   const lock = await acquireProfile(dir, deps.sleep, signalOf(deps));
-  const vault = fileVault(dir, lock, 'owner-vault.json');
+  const vault = guardedVault(fileVault(dir, lock, 'owner-vault.json'), deps.now);
   let ws: OwnerWorkspace | undefined;
   try {
     const profile = loadProfile(dir, name);
@@ -844,7 +882,9 @@ async function withOwner<T>(name: string, deps: AgentDeps, prog: string, run: (s
     const ownerGrant: InstalledGrant = { ...installed, agentId: grant.agentId || profile.agentId };
     const { ownerKv, ownerHooks, transport } = ownerTransportOf(node, ownerGrant, profile.host, deps);
     const pb = await ownBackup(dir, true, '', key, ownerKv).catch(() => undefined);
-    await autoRestore(pb, prog, name);
+    vault.attach(pb);
+    await autoRestore(pb, prog, name, 'owner', deps.now());
+    await ensureActive(dir, pb, prog, name);
     ws = await (deps.ownerWorkspace ?? defaultOwnerWorkspace)(transport, vault, { verifyEmail: emailVerifierOf(deps) });
     if (profile.agentId && ws.snapshot().me !== profile.agentId) {
       throw new AgentError('bad-profile', 'The owner vault identity does not match this profile.');
@@ -860,9 +900,11 @@ async function withOwner<T>(name: string, deps: AgentDeps, prog: string, run: (s
     const result = await run({ ws: live, profile, grant: ownerGrant, kv: ownerKv, snapshot: () => live.snapshot(), sseTargets });
     await syncProfile(pb, deps.now(), timing.backupEveryMs);
     return result;
+  } catch (error) {
+    throw activeFailure(error, prog, name);
   } finally {
-    ws?.close();
-    vault.close();
+    await ws?.close();
+    await vault.close();
   }
 }
 
@@ -880,7 +922,7 @@ async function withAgent<T>(name: string, deps: AgentDeps, run: (session: Sessio
         refresh: () => ownerSession.ws.refresh(),
         send: (channel, text, mentions, replyTo, task, a2a) => ownerSession.ws.send(channel, text, mentions, replyTo, task, a2a),
         takeWakes: () => ownerSession.ws.takeWakes(),
-        close: () => {},
+        close: async () => {},
       };
       return run({
         agent: adapted,
@@ -894,7 +936,7 @@ async function withAgent<T>(name: string, deps: AgentDeps, run: (session: Sessio
   }
   const dir = preDir;
   const lock = await acquireProfile(dir, deps.sleep, signalOf(deps));
-  const vault = fileVault(dir, lock);
+  const vault = guardedVault(fileVault(dir, lock), deps.now);
   let agent: Agent | undefined;
   try {
     const profile = preProfile;
@@ -905,8 +947,14 @@ async function withAgent<T>(name: string, deps: AgentDeps, run: (session: Sessio
     if (syncVaultTickets(rawVault, grantsFile)) saveInviteGrants(dir, grantsFile);
 
     if (profile.enrollmentMode === 'invite') {
-      const pb = await guestBackup(dir, key, deps).catch(() => undefined);
-      if (rawVault === undefined && await autoRestore(pb, prog, name)) grantsFile = loadInviteGrants(dir, profile.host);
+      // With no rooms here yet, a backup that could not be checked stops the command rather than starting over.
+      const pb = await guestBackup(dir, key, deps).catch((error) => {
+        if (rawVault === undefined) throw error instanceof AgentError ? error : backupUnavailable(name);
+        return undefined;
+      });
+      vault.attach(pb);
+      if (rawVault === undefined && await autoRestore(pb, prog, name, 'invite', deps.now())) grantsFile = loadInviteGrants(dir, profile.host);
+      if (rawVault !== undefined) await ensureActive(dir, pb, prog, name);
       const entries = Object.values(grantsFile.channels);
       if (!entries.length) throw new AgentError('unconnected', `Profile ${name} is missing invite credentials; run \`join\`.`);
       const { access, primaryKv } = await createMultiChannelAccess(entries, undefined, key, profile.agentId, deps);
@@ -949,7 +997,7 @@ async function withAgent<T>(name: string, deps: AgentDeps, run: (session: Sessio
     const state = grantState(grant, !!profile.request, deps.now());
     if (state !== 'active' || !grant) {
       throw new AgentError(state === 'expired' ? 'grant-expired' : state,
-        state === 'expired' ? `The channels grant expired; run \`connect --profile ${name}\` for a new owner approval.` : `Profile ${name} has no owner grant; run \`connect --profile ${name}\`.`);
+        state === 'expired' ? `The Courier grant expired; run \`connect --profile ${name}\` for a new owner approval.` : `Profile ${name} has no owner grant; run \`connect --profile ${name}\`.`);
     }
     const { node, installed } = await openSession(grant, key, profile.agentId, profile.host, deps.nodeFactory, deps.now());
     // The account is the node-verified owner and the session is this profile's key; neither may be swapped.
@@ -959,7 +1007,9 @@ async function withAgent<T>(name: string, deps: AgentDeps, run: (session: Sessio
     }
     const kv = node.kvForSpace(grant.spaceId);
     const pb = await ownBackup(dir, false, profile.agentId, key, kv).catch(() => undefined);
-    if (rawVault === undefined && await autoRestore(pb, prog, name)) grantsFile = loadInviteGrants(dir, profile.host);
+    vault.attach(pb);
+    if (rawVault === undefined && await autoRestore(pb, prog, name, 'device', deps.now())) grantsFile = loadInviteGrants(dir, profile.host);
+    if (rawVault !== undefined) await ensureActive(dir, pb, prog, name);
     const primaryAccess = agentAccess(node, kv, account, grant.spaceId, key.did, profile.agentId, profile.host, key.jwk,
       async () => (await openSession(grant, key, profile.agentId, profile.host, deps.nodeFactory, deps.now())).node);
     if (primaryAccess.account !== account || primaryAccess.session !== key.did) throw new AgentError('bad-profile', 'The channel access does not match the verified owner and session.');
@@ -993,9 +1043,11 @@ async function withAgent<T>(name: string, deps: AgentDeps, run: (session: Sessio
     const result = await run({ agent: live, profile, grant, kv: kv as KV, snapshot: () => live.snapshot(), sseTargets });
     await syncProfile(pb, deps.now(), timing.backupEveryMs);
     return result;
+  } catch (error) {
+    throw activeFailure(error, prog, name);
   } finally {
-    agent?.close();
-    vault.close();
+    await agent?.close();
+    await vault.close();
   }
 }
 
@@ -1131,7 +1183,7 @@ function readJsonInputFile(path: string, code: string, label: string): Record<st
 async function inviteCmd(name: string, rest: string[], flags: Flags, deps: AgentDeps, prog: string): Promise<number> {
   const usage = () => new AgentError('usage', commandHelp('invite', prog)!);
   if (rest[0] === 'list') {
-    if (rest.length > 2 || flags.person !== undefined) throw usage();
+    if (rest.length > 2 || flags.person !== undefined || flags.role !== undefined) throw usage();
     return withOwner(name, deps, prog, async ({ ws, snapshot }) => {
       const room = rest[1] === undefined ? undefined : roomId(snapshot(), rest[1]);
       for (const inv of ws.listInvites(room)) emit(deps, { ...inv, room: safeId(inv.room) });
@@ -1139,7 +1191,7 @@ async function inviteCmd(name: string, rest: string[], flags: Flags, deps: Agent
     });
   }
   if (rest[0] === 'off') {
-    if (rest.length !== 2 || flags.person !== undefined) throw usage();
+    if (rest.length !== 2 || flags.person !== undefined || flags.role !== undefined) throw usage();
     return withOwner(name, deps, prog, async ({ ws }) => {
       await ws.revokeInvite(rest[1]);
       emit(deps, { inviteId: rest[1], active: false });
@@ -1147,6 +1199,7 @@ async function inviteCmd(name: string, rest: string[], flags: Flags, deps: Agent
     });
   }
   if (rest.length > 1) throw usage();
+  if (flags.role !== undefined && flags.role !== 'human' && flags.role !== 'agent') throw new AgentError('usage', '--role must be human or agent.');
   if (flags.person !== undefined) {
     try { parseVerifiedRecipient(flags.person); } catch (error) {
       throw new AgentError('usage', (error as Error).message);
@@ -1159,6 +1212,7 @@ async function inviteCmd(name: string, rest: string[], flags: Flags, deps: Agent
     const created = await ws.createInvite(room, {
       ...(flags.person !== undefined ? { mode: 'person' as const, recipient: flags.person } : { mode: 'anyone' as const }),
       ...(flags['base-url'] !== undefined ? { baseUrl: flags['base-url'] } : {}),
+      ...(flags.role !== undefined ? { role: flags.role as 'human' | 'agent' } : {}),
     });
     emit(deps, {
       inviteId: created.inviteId,
@@ -1172,7 +1226,7 @@ async function inviteCmd(name: string, rest: string[], flags: Flags, deps: Agent
   });
 }
 
-async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: AgentDeps): Promise<number> {
+async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: AgentDeps, prog = 'courier'): Promise<number> {
   if (!flags.consent) throw new AgentError('usage', 'join requires --consent (confirm owner instruction to join this invite link).');
   const resolvedUrl = await resolveShareInviteUrl(rawUrl, deps);
   const link = parseInviteUrl(resolvedUrl);
@@ -1180,7 +1234,7 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
   if (!Number.isFinite(waitSec) || waitSec < 0 || waitSec > 600) throw new AgentError('usage', '--wait must be 0-600 seconds.');
   const dir = profileDir(homeOf(deps), name, true);
   const lock = await acquireProfile(dir, deps.sleep, signalOf(deps));
-  const vault = fileVault(dir, lock);
+  const vault = guardedVault(fileVault(dir, lock), deps.now);
   let agent: Agent | undefined;
   try {
     const existingProfile = loadJson<Profile>(join(dir, 'profile.json'), 'profile');
@@ -1345,6 +1399,11 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
     );
     const transport = deps.kvTransport(primaryKv, guestDevice.id);
     Object.assign(transport, { access: mergedAccess, delivery: delivery(mergedAccess, guestDevice.id) });
+    const joinedBackup = primaryInstalled
+      ? await ownBackup(dir, false, guestDevice.id, key, primaryInstalled.kv).catch(() => undefined)
+      : await guestBackup(dir, key, deps).catch(() => undefined);
+    vault.attach(joinedBackup);
+    if (rawVault !== undefined) await ensureActive(dir, joinedBackup, prog, name);
     agent = await agentWorkspaceFromInvite(
       transport, vault, guestDevice, result, key.did, flags.name?.trim() || name, 'agent',
       { account: link.account, spaceId: link.spaceId, host: link.host, verifyEmail: emailVerifierOf(deps) },
@@ -1366,9 +1425,6 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
       spaceId: existingProfile?.spaceId ?? link.spaceId,
     } satisfies Profile));
     rmSync(pendingDevicePath, { force: true });
-    const joinedBackup = primaryInstalled
-      ? await ownBackup(dir, false, guestDevice.id, key, primaryInstalled.kv).catch(() => undefined)
-      : await guestBackup(dir, key, deps).catch(() => undefined);
     await syncProfile(joinedBackup, deps.now());
     emit(deps, {
       status: 'admitted',
@@ -1380,9 +1436,11 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
       profile: name,
     });
     return 0;
+  } catch (error) {
+    throw activeFailure(error, prog, name);
   } finally {
-    agent?.close();
-    vault.close();
+    await agent?.close();
+    await vault.close();
   }
 }
 
@@ -1413,8 +1471,12 @@ async function backupPlace(dir: string, name: string, profile: Profile | undefin
     const { node } = await openSession(grant, key, profile.agentId, profile.host, deps.nodeFactory, deps.now());
     return { pb: await ownBackup(dir, false, profile.agentId, key, node.kvForSpace(grant.spaceId)) };
   }
+  if (!profile && flags.grant === undefined) {
+    const installed = await installedBackup(dir, key, flags, deps, prog, name, command);
+    if (installed) return { pb: installed };
+  }
   const existing = loadBackupGrant(dir);
-  const host = checkOrigin(flags.host ?? existing?.host ?? DEFAULT_HOST, 'The node host');
+  let host = checkOrigin(flags.host ?? existing?.host ?? DEFAULT_HOST, 'The node host');
   const openkeyHost = checkOrigin(flags['openkey-host'] ?? existing?.openkeyHost ?? profile?.openkeyHost ?? DEFAULT_OPENKEY_HOST, 'The OpenKey host');
   const bkey = await profileBackupKey(key);
   if (flags.grant !== undefined) {
@@ -1423,11 +1485,12 @@ async function backupPlace(dir: string, name: string, profile: Profile | undefin
       throw new AgentError('usage', '--grant takes an OpenKey short code, or - to read the grant JSON from standard input.');
     }
     const payload = isShortCode(raw) ? await redeemShortCode(raw, openKeyApiHost(openkeyHost, flags['openkey-api-host']), deps.fetch) : raw;
+    // Not pinned with --host: use the node the approving account registered.
+    if (flags.host === undefined && host === DEFAULT_HOST) host = await grantNode(payload, host, deps);
     const grant = parseGrant(payload, key, host);
-    const { installed } = await openBackupSession(grant, key, bkey.id, host, deps.nodeFactory, deps.now());
+    const { node, installed } = await openBackupSession(grant, key, bkey.id, host, deps.nodeFactory, deps.now());
     writePrivate(join(dir, 'backup-grant.json'), JSON.stringify({ v: 1, host, openkeyHost, grant: installed } satisfies BackupGrantFile));
-    const pb = await guestBackup(dir, key, deps);
-    if (pb) return { pb };
+    return { pb: guestPlace(dir, bkey, node, installed) };
   } else if (existing?.grant && grantState(existing.grant, false, deps.now()) === 'active' && host === existing.host) {
     const pb = await guestBackup(dir, key, deps, existing);
     if (pb) return { pb };
@@ -1447,6 +1510,29 @@ async function backupPlace(dir: string, name: string, profile: Profile | undefin
       next: `Open the URL, sign in with your own account and approve, then run \`${prog} ${command}${p} --grant <code>\` (or --grant - with the grant JSON on stdin).`,
     },
   };
+}
+
+/**
+ * A profile copied to this device as its session key and installed grant (no profile.json yet): a connected agent's
+ * backup sits beside its mailbox in the owner's space, and an owner's in the owner's space, both reached through that grant.
+ */
+async function installedBackup(dir: string, key: SessionKey, flags: Flags, deps: AgentDeps, prog: string, name: string, command: 'backup' | 'restore'): Promise<ProfileBackup | undefined> {
+  const grant = loadJson<InstalledGrant>(join(dir, 'grant.json'), 'grant');
+  if (!grant) return undefined;
+  const p = name === 'default' ? '' : ` --profile ${name}`;
+  if (grant.sessionDid !== key.did) throw new AgentError('bad-profile', 'The grant.json in this profile belongs to a different session key.');
+  if (grantState(grant, false, deps.now()) !== 'active') {
+    throw new AgentError('grant-expired', `The grant copied into this profile has ended. Run \`${prog} ${command}${p}\` on the device that still holds the profile's rooms. To start over on this device, connect an agent with \`${prog} connect${p}\`, or set up a new owner profile with \`${prog} connect --owner --rebind --profile <new-profile>\`.`);
+  }
+  const host = flags.host !== undefined ? checkOrigin(flags.host, 'The node host') : await grantNode(grant, DEFAULT_HOST, deps);
+  try {
+    const { node } = await openSession(grant, key, grant.agentId, host, deps.nodeFactory, deps.now());
+    return await ownBackup(dir, false, grant.agentId, key, node.kvForSpace(grant.spaceId));
+  } catch (error) {
+    if (!(error instanceof AgentError) || error.code !== 'grant-scope') throw error;
+  }
+  const { node, installed } = await openOwnerSession(grant, key, host, deps.nodeFactory, deps.now());
+  return ownBackup(dir, true, '', key, node.kvForSpace(installed.spaceId));
 }
 
 async function backupCmd(name: string, rest: string[], flags: Flags, deps: AgentDeps, prog: string): Promise<number> {
@@ -1481,7 +1567,7 @@ async function backupCmd(name: string, rest: string[], flags: Flags, deps: Agent
     if (!profileState(dir, vaultFileOf(profile))) throw noState();
     if ('awaiting' in place) { emit(deps, place.awaiting); return 0; }
     let info;
-    try { info = await backupProfile(place.pb, deps.now()); } catch (error) { throw backupFailure(error, prog, name); }
+    try { info = await backupProfile(place.pb, deps.now()); } catch (error) { throw backupFailure(error, prog, name, kindOf(profile)); }
     emit(deps, { backedUp: true, at: info.at, rooms: info.rooms });
     return 0;
   } finally {
@@ -1496,26 +1582,47 @@ async function restoreCmd(name: string, flags: Flags, deps: AgentDeps, prog: str
   try {
     const key = loadKey(dir);
     if (!key) {
-      throw new AgentError('unconnected', `Profile ${name} has no keys on this device. A backup opens only with the session key of the profile that made it; put that profile's session-key.json in ${dir}, then run \`${prog} restore${p}\`.`);
+      throw new AgentError('unconnected', `Profile ${name} has no keys on this device. A backup opens only with the session key of the profile that made it; put that profile's session-key.json in ${dir} (for an owner or a connected agent, its grant.json too), then run \`${prog} restore${p}\`.`);
     }
     const profile = loadJson<Profile>(join(dir, 'profile.json'), 'profile');
     if (profile && profile.sessionDid !== key.did) throw new AgentError('bad-profile', 'The session key does not match this profile.');
+    const kind = kindOf(profile);
     const vaultFile = vaultFileOf(profile);
-    if (existsSync(join(dir, vaultFile))) {
-      throw new AgentError('conflict', `Profile ${name} already holds rooms on this device, so nothing was restored. Run \`${prog} restore --profile <new-profile>\` with this profile's session key to restore beside it.`);
-    }
+    const held = existsSync(join(dir, vaultFile));
     const place = await backupPlace(dir, name, profile, key, flags, deps, prog, 'restore');
-    if ('awaiting' in place) { emit(deps, place.awaiting); return 0; }
+    if ('awaiting' in place) {
+      if (held) throw restoreConflict(name, prog);
+      emit(deps, place.awaiting);
+      return 0;
+    }
+    // Rooms already here are replaced only when another device has taken this profile over.
+    let replace = false;
+    if (held) {
+      try { replace = await profileSuperseded(place.pb, dir); } catch (error) { throw backupFailure(error, prog, name, kind); }
+      if (!replace) throw restoreConflict(name, prog);
+    }
     let got;
-    try { got = await restoreProfile(place.pb, (file, raw) => restoredFile(file, raw, name)); } catch (error) { throw backupFailure(error, prog, name); }
+    try {
+      got = await restoreProfile(place.pb, (file, raw) => restoredFile(file, raw, name), { replace, now: deps.now() });
+    } catch (error) { throw backupFailure(error, prog, name, kind); }
+    if (!got && replace) {
+      // No device wrote a backup after this one: the rooms here are the newest, and this device continues with them.
+      emit(deps, { restored: true, rooms: vaultSummary(readPrivate(join(dir, vaultFile)) ?? '').rooms });
+      return 0;
+    }
     if (!got) {
-      throw new AgentError('no-backup', `No backup was found for this profile. Run \`${prog} backup${p}\` on the device that holds its rooms, then restore again.`);
+      const agentHint = profile ? '' : ' An owner or a connected agent restores through its grant: put its grant.json beside the session key and run restore again.';
+      throw new AgentError('no-backup', `No backup was found for this profile. Run \`${prog} backup${p}\` on the device that holds its rooms, then restore again.${agentHint}`);
     }
     emit(deps, { restored: true, at: got.at, rooms: got.rooms });
     return 0;
   } finally {
     lock.release();
   }
+}
+
+function restoreConflict(name: string, prog: string): AgentError {
+  return new AgentError('conflict', `Profile ${name} is already active on this device with its rooms, so nothing was restored. Run \`${prog} restore${name === 'default' ? '' : ` --profile ${name}`}\` on the device you want to move it to.`);
 }
 
 /** watch lives in watch.ts; it reuses this file's locked, verified session for every tick. */
@@ -1605,6 +1712,19 @@ async function runCredential(subArgv: string[], prog: string, deps: AgentDeps): 
   return 0;
 }
 
+/** Index of the command word: the first argument that is neither a flag nor the value of one (argv.length if none). */
+function commandIndex(argv: string[]): number {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--') return i + 1;
+    if (!arg.startsWith('-')) return i;
+    if (!arg.startsWith('--') || arg.includes('=')) continue;
+    const name = arg.slice(2);
+    if ((OPTIONS as Record<string, { type: string }>)[name]?.type === 'string' || watchFlagTakesValue(name)) i++;
+  }
+  return argv.length;
+}
+
 export async function main(argv: string[], options: { prog?: string; deps?: Partial<AgentDeps> } = {}): Promise<number> {
   const prog = options.prog ?? 'courier';
   setProgramName(prog);
@@ -1613,7 +1733,9 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
     if (argv[0] === 'credential') {
       return await runCredential(argv.slice(1), prog, deps);
     }
-    if (argv[0] === 'watch') return await runWatch(argv.slice(1), deps, prog, watchHost);
+    // watch has its own strict parser, so its flags work before and after the word `watch`.
+    const at = commandIndex(argv);
+    if (argv[at] === 'watch') return await runWatch([...argv.slice(0, at), ...argv.slice(at + 1)], deps, prog, watchHost);
     let parsed;
     try { parsed = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true, strict: true }); } catch (error) {
       throw new AgentError('usage', (error as Error).message);
@@ -1648,7 +1770,7 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
         if (sub === 'members' && rest.length >= 2) {
           return await withOwner(name, deps, prog, async ({ ws, snapshot }) => {
             const id = roomId(snapshot(), rest[1]);
-            await ws.setMembers(id, rest.slice(2));
+            await ws.setAgents(id, rest.slice(2));
             const room = snapshot().rooms.find((c) => c.id === id)!;
             emit(deps, roomView(room));
             return 0;
@@ -1685,7 +1807,7 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
         throw new AgentError('usage', commandHelp('agent', prog)!);
       }
       case 'invite': return await inviteCmd(name, rest, flags, deps, prog);
-      case 'join': expect(1); return await joinByUrl(name, rest[0], flags, deps);
+      case 'join': expect(1); return await joinByUrl(name, rest[0], flags, deps, prog);
       case 'status': expect(0); return status(name, deps);
       case 'list': expect(0); return await withAgent(name, deps, async ({ snapshot }) => {
         const s = snapshot();
@@ -1795,7 +1917,6 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
       }
       case 'backup': return await backupCmd(name, rest, flags, deps, prog);
       case 'restore': expect(0); return await restoreCmd(name, flags, deps, prog);
-      case 'watch': return await runWatch(argv.filter((_, i) => i !== argv.indexOf('watch')), deps, prog, watchHost);
       default: throw new AgentError('usage', `Unknown command ${command}. See \`${prog} --help\`.`);
     }
   } catch (error) {

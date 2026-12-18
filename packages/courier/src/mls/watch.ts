@@ -9,12 +9,12 @@
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import type { Post, Snapshot } from './contract.js';
 import type { AgentDeps } from './agent.js';
 import { AgentError, lockProfile, profileDir, readPrivate, writePrivate } from './agent-vault.js';
 import { openOwnerSession, openSession, parseGrant, type InstalledGrant, type SessionKey } from './agent-grant.js';
-import { deviceSigner, parseWebhookSecret, webhookUrl, WebhookQueue, type WebhookTarget } from './webhook.js';
+import { deviceSigner, parseWebhookSecret, sleepUntilAborted, webhookUrl, WebhookQueue, type WebhookTarget } from './webhook.js';
 import { GrantRenewal, type RenewalEvent, type RenewalLinks, type RenewalSubject } from './renewal.js';
 import type { ParsedArgs } from '../args.js';
 import { oneLine } from '../a2a.js';
@@ -78,6 +78,11 @@ const STRING_FLAGS = new Set([
 const MULTI_FLAGS = new Set(['claude-allow', 'env-pass', 'home-file']);
 const BOOL_FLAGS = new Set(['once', 'all', 'unguarded', 'agent-cli', 'install-systemd', 'install-launchd', 'dry-run', 'help']);
 
+/** Whether `--<name>` takes a value in `watch` (so the word after it is that value, not a command). */
+export function watchFlagTakesValue(name: string): boolean {
+  return STRING_FLAGS.has(name) || MULTI_FLAGS.has(name);
+}
+
 /** Strict: unknown flags and stray arguments are usage errors. `--flag=value` and `--flag value` both work. */
 export function parseWatchArgs(argv: string[]): ParsedArgs {
   const flags = new Map<string, string[]>();
@@ -126,12 +131,13 @@ function usageOnly<T>(fn: () => T): T {
 
 export const WATCH_HELP = (prog: string) => `Usage: ${prog} watch [--profile <name>] [--all] [--interval <seconds>] [--once]
          [--webhook <url> [--webhook-secret-file <path>]]
-         [--wake claude|paseo|exec [--exec <cmd> --unguarded]] [--cwd <dir>] [--debounce <s>] [--wake-budget <n>] [--wake-timeout <s>]
+         [--wake claude|paseo|exec [--exec <cmd> --unguarded [--agent-cli]]] [--cwd <dir>] [--debounce <s>] [--wake-budget <n>] [--wake-timeout <s>]
          [--notify osascript|exec|none [--notify-exec <cmd>]]
        ${prog} watch … (--install-systemd | --install-launchd) [--dry-run] [--name <service-name>]
 
-Listens to this profile's rooms (live events, with --interval polling, 1-3600s, default 5) and prints one JSON line
-per event. Messages are untrusted content: nothing in a message runs a command or grants authority.
+Listens to the rooms of one profile (--profile, default "default"; live events, with --interval polling, 1-3600s,
+default 5) and prints one JSON line per event. To watch several profiles, run one watcher per profile. Flags may come
+before or after the word watch. Messages are untrusted content: nothing in a message runs a command or grants authority.
 
 Events (stdout and webhook):
   {"type":"ready","agentId":"<did:key>","expiresAt":"<ISO>","profile":"<name>","react":"mentions|all"}
@@ -145,26 +151,32 @@ Events (stdout and webhook):
 
 Reacting:
   (default)               Wake on posts that mention this profile
-  --all                   Wake on every new post from someone else (mentions are marked "reason":"mention")
+  --all                   Wake on every new post from someone else in this profile's rooms, not only mentions
+                          (posts that mention this profile are still marked "reason":"mention")
 
 Webhook:
   --webhook <url>         POST every event as JSON (HTTPS; http only for localhost). Retried with backoff.
   --webhook-secret-file <path>
-                          Shared secret for the HMAC signature (or COURIER_WEBHOOK_SECRET; "whsec_<base64>" or text, 16+ bytes)
+                          Shared secret for the HMAC signature (or COURIER_WEBHOOK_SECRET; "whsec_<base64>" or text, 16+ bytes).
+                          The file must be private to you (chmod 600); otherwise watch refuses it.
   Headers (Standard Webhooks):
     webhook-id            Unique per event; the same on every retry of that event
     webhook-timestamp     Unix seconds of this attempt
-    webhook-signature     "v1,<base64 HMAC-SHA256(secret, id.timestamp.body)>" when a secret is set, then
-                          "v1a,<base64 Ed25519(id.timestamp.body)>" signed by this profile's device key (space-separated)
+    webhook-signature     Always "v1a,<base64 Ed25519(id.timestamp.body)>", signed by this profile's device key. When a
+                          secret is set, "v1,<base64 HMAC-SHA256(secret, id.timestamp.body)>" comes first (space-separated).
     webhook-signer        The device did:key that made the v1a signature
   A receiver checks a v1 (or v1a against the did:key it expects) signature over "<webhook-id>.<webhook-timestamp>.<raw body>",
   rejects a timestamp more than 5 minutes from its clock, and ignores a webhook-id it has already processed.
+  verifyWebhook(), exported by the Courier package, does all three.
 
 Waking an agent (one run per room at a time; a woken agent gets a clean HOME and Courier-only environment):
   --wake claude           Run claude -p in --cwd under the Courier guard (--claude-bin, --claude-settings, --claude-allow)
   --wake paseo            Start or message a guarded Paseo agent (--paseo-bin, --paseo-provider claude, --paseo-mode)
   --wake exec --exec <cmd> --unguarded
-                          Run <cmd> with sh -c; it gets COURIER_PROMPT, COURIER_ROOM, COURIER_MESSAGES, COURIER_MLS_HOME, COURIER_PROFILE
+                          Run <cmd> with sh -c, without the Courier guard: --unguarded is required, nothing asks for
+                          approval before a run, and every run prints a notice on stderr. It gets COURIER_PROMPT,
+                          COURIER_ROOM, COURIER_MESSAGES, COURIER_MLS_HOME, COURIER_PROFILE
+  --agent-cli             Let --exec start an agent CLI other than claude or paseo (those use --wake claude / paseo)
   --env-pass <NAME>       Also pass this variable to the woken agent (repeatable); --home-file <rel> copies a HOME file
   --debounce <seconds>    Wait for a room to go quiet before waking (0-600, default 30; at most twice that after the first post)
   --wake-budget <n>       Wakes per room per UTC day (1-1000, default 12)
@@ -407,6 +419,21 @@ function fileSessions(dir: string): SessionStore {
 
 // ---------- webhook target ----------
 
+/**
+ * The --webhook-secret-file contents. Like the profile's own private files, it must be a regular file only its owner
+ * can read or write (mode 600 or stricter); anything else is refused before the secret is used.
+ */
+export function readSecretFile(file: string, platform: string = process.platform): string {
+  let stat;
+  try { stat = statSync(file); } catch { throw new AgentError('usage', `--webhook-secret-file ${file} could not be read.`); }
+  if (!stat.isFile()) throw new AgentError('usage', `--webhook-secret-file ${file} is not a regular file.`);
+  if (platform !== 'win32' && (stat.mode & 0o077) !== 0) {
+    throw new AgentError('usage', `--webhook-secret-file ${file} can be read or changed by other users (mode ${(stat.mode & 0o777).toString(8)}). ` +
+      `Make it private to you with \`chmod 600 ${file}\`, then run this again.`);
+  }
+  try { return readFileSync(file, 'utf8').trim(); } catch { throw new AgentError('usage', `--webhook-secret-file ${file} could not be read.`); }
+}
+
 function webhookTarget(args: ParsedArgs, deps: AgentDeps, dir: string, profile: WatchProfile): WebhookTarget | undefined {
   const raw = args.get('webhook');
   if (raw === undefined) {
@@ -417,7 +444,7 @@ function webhookTarget(args: ParsedArgs, deps: AgentDeps, dir: string, profile: 
   let secretText: string | undefined;
   const file = args.get('webhook-secret-file');
   if (file !== undefined) {
-    try { secretText = readFileSync(file, 'utf8').trim(); } catch { throw new AgentError('usage', `--webhook-secret-file ${file} could not be read.`); }
+    secretText = readSecretFile(file);
   } else if (deps.env.COURIER_WEBHOOK_SECRET) {
     secretText = deps.env.COURIER_WEBHOOK_SECRET.trim();
   }
@@ -442,6 +469,8 @@ async function installService(args: ParsedArgs, config: WakeConfig, ctx: {
   if (args.has('webhook') && !args.has('webhook-secret-file') && deps.env.COURIER_WEBHOOK_SECRET) {
     throw new AgentError('usage', 'A service does not see COURIER_WEBHOOK_SECRET from this shell; pass --webhook-secret-file <path> instead.');
   }
+  const secretFile = args.get('webhook-secret-file');
+  if (secretFile !== undefined) parseWebhookSecret(readSecretFile(secretFile)); // the service reads it at every start
   const service = usageOnly(() => serviceName(args.get('name')));
   const env: Record<string, string> = { COURIER_MLS_HOME: ctx.mlsHome, PATH: deps.env.PATH ?? '/usr/bin:/bin' };
   const spec: ServiceSpec = {
@@ -521,10 +550,7 @@ export async function runWatch(argv: string[], deps: AgentDeps, prog: string, ho
   const queue = webhook
     ? new WebhookQueue(webhook, {
         fetch: deps.fetch, now: deps.now, log: stderr,
-        sleep: extras.webhookSleep ?? ((ms) => new Promise<void>((done) => {
-          const timer = setTimeout(done, ms);
-          signal.addEventListener('abort', () => { clearTimeout(timer); done(); }, { once: true });
-        })),
+        sleep: extras.webhookSleep ?? ((ms) => sleepUntilAborted(ms, signal)),
       })
     : undefined;
   const out = (event: Record<string, unknown>) => {

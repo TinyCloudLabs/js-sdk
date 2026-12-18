@@ -54,8 +54,8 @@ after `courier`:
 # Owner profile: connect, create a room, make an invite link (anyone, or one person)
 tinycloud courier connect --owner --profile owner
 tinycloud courier room create Ops --profile owner
-tinycloud courier invite Ops --consent --profile owner
-tinycloud courier invite Ops --person alice@example.com --consent --profile owner
+tinycloud courier invite Ops --profile owner
+tinycloud courier invite Ops --person alice@example.com --profile owner
 tinycloud courier invite list --profile owner
 tinycloud courier invite off <invite-id> --profile owner
 
@@ -78,12 +78,16 @@ or `tinycloud courier join --help` for full options. If an owner profile re-enro
 (`tinycloud courier connect --owner --rebind --profile <new-profile>`), issue fresh
 room invite links (`tinycloud courier invite`).
 
-`tinycloud courier watch` streams room events as JSON lines and renews the
-channels grant before it ends (when the owner must approve, it prints a
-`grant-renewal` event with the OpenKey link and keeps running). Add `--all` to
-react to every new post, `--webhook <url> --webhook-secret-file <path>` for
-signed Standard Webhooks delivery, `--wake claude|paseo|exec` to start an agent,
-and `--install-systemd` or `--install-launchd` to run it as a service; see
+`tinycloud courier watch` streams one profile's room events as JSON lines and
+renews the Courier grant before it ends (when the owner must approve, it prints a
+`grant-renewal` event with the OpenKey link and keeps running); run one watcher
+per profile. Add `--all` to wake on every new post in that profile's rooms, not
+only mentions; `--webhook <url>` for Standard Webhooks delivery, always signed
+with the device key (`v1a`), plus an HMAC signature (`v1`) when
+`--webhook-secret-file <path>` names an owner-only secret file;
+`--wake claude|paseo` to start a guarded agent, or `--wake exec --exec <cmd>
+--unguarded` to run a command without the Courier guard; and `--install-systemd`
+or `--install-launchd` to run it as a service; see
 `tinycloud courier watch --help`.
 
 Legacy mailbox `init --wait` behavior: stops after `--timeout` (default 60 s, at most 9m) with exit 8 and `{"pending":{"step":1,"of":1,"approvalUrl":…,"expiresAt":…}}` on stdout. Exit 8 is not a failure: the approval is still pending. Send the owner the `pending.approvalUrl` (the same link as `openkeyUrl`), ask them to approve it, then re-run `courier init --wait --timeout 60s`. Repeat while it exits 8. Any other non-zero exit is an error: stderr carries `[code]`.

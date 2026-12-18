@@ -17,10 +17,11 @@ export {
 } from './mls/engine.js';
 export {
   backupWorkspace, restoreWorkspace, deriveBackupKey, backupKeyMessage, backupPrefix,
-  kvBackupStore, memoryBackupStore, syncedVault, backedUpVault, readBackup, writeBackup, vaultSummary,
-  BackupError, BACKUP_VERSION, BACKUP_DEBOUNCE_MS, BACKUP_MAX_WAIT_MS,
+  kvBackupStore, memoryBackupStore, syncedVault, backedUpVault, freshBackedUpVault, restoreVault, readBackup, writeBackup, vaultSummary,
+  latestCopy, claimCopy, claimLatest, checkCopy, vaultCopy,
+  BackupError, BACKUP_VERSION, BACKUP_DEBOUNCE_MS, BACKUP_MAX_WAIT_MS, COURIER_BACKUP_ORIGIN, SUPERSEDED_MESSAGE,
   type BackupKey, type BackupStore, type BackupInfo, type BackupContents, type RestoredBackup,
-  type BackupSyncOptions, type SyncedVault, type BackupErrorCode,
+  type BackupSyncOptions, type SyncedVault, type BackupErrorCode, type ReadBackupOptions, type WriteBackupOptions, type ClaimLatestOptions,
 } from './mls/backup.js';
 export { kvTransport } from './mls/transport.js';
 export { browserVault } from './mls/browser-vault.js';

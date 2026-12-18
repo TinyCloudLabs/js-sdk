@@ -33930,7 +33930,7 @@ function validVerifiedRecipient(r) {
   return false;
 }
 function invitePolicyBytes(p) {
-  return enc.encode(JSON.stringify(["xyz.tinycloud.courier/mls/v1/invite-policy", p.v, p.inviteId, p.room, p.mode, p.owner, p.account, p.spaceId, p.admitter ?? null, p.admitterSession ?? null, p.expiresAt, p.recipient ?? null, p.recipientIdentifier ?? null]));
+  return enc.encode(JSON.stringify(["xyz.tinycloud.courier/mls/v1/invite-policy", p.v, p.inviteId, p.room, p.mode, p.owner, p.account, p.spaceId, p.admitter ?? null, p.admitterSession ?? null, p.expiresAt, p.recipient ?? null, p.recipientIdentifier ?? null, ...p.role !== void 0 ? [p.role] : []]));
 }
 function signInvitePolicy(ownerDevice, fields) {
   const { s, seed } = deviceSecret(ownerDevice);
@@ -33955,6 +33955,8 @@ function signInvitePolicy(ownerDevice, fields) {
     fail5("invalid recipient id");
   if (fields.recipientIdentifier !== void 0 && !validVerifiedRecipient(fields.recipientIdentifier))
     fail5("invalid recipient identifier");
+  if (fields.role !== void 0 && fields.role !== "human" && fields.role !== "agent")
+    fail5("invalid invite role");
   const body = { v: 2, ...fields };
   return { ...body, sig: wire("signature", ed255192.sign(invitePolicyBytes(body), seed)) };
 }
@@ -33980,6 +33982,8 @@ function verifyInvitePolicy(ownerDid, raw) {
   if (p.recipient !== void 0 && !publicKeyFromDid(p.recipient))
     return false;
   if (p.recipientIdentifier !== void 0 && !validVerifiedRecipient(p.recipientIdentifier))
+    return false;
+  if (p.role !== void 0 && p.role !== "human" && p.role !== "agent")
     return false;
   if (typeof p.sig !== "string")
     return false;
@@ -34621,7 +34625,7 @@ function delivery(access, actor) {
       int("epoch", epoch);
       remember2(channel);
       const list = [...new Set(senders)].sort();
-      if (list.length > LIMITS.senders)
+      if (list.length > LIMITS.maxSenders)
         throw new DeliveryError("LIMIT", "too many senders");
       list.forEach((s) => seg("sender", s));
       if (!cursor.seen || typeof cursor.seen !== "object")
@@ -34683,9 +34687,10 @@ function delivery(access, actor) {
             break;
         }
       }
+      const step = list.length > LIMITS.senders ? LIMITS.senders : 1;
       const offset = Number(cursor.turn ?? 0) % Math.max(1, list.length);
       list.push(...list.splice(0, offset));
-      cursor.turn = (offset + 1) % Math.max(1, list.length);
+      cursor.turn = (offset + step) % Math.max(1, list.length);
       let items = 0, reads = 0;
       const budget = () => items < LIMITS.items && reads < LIMITS.reads;
       const deliver = async (sender, seq, key, r) => {
@@ -34873,6 +34878,8 @@ var init_delivery = __esm({
     init_ports();
     LIMITS = {
       senders: 64,
+      // senders per page; a drain visits every page within the item and read budgets
+      maxSenders: 4096,
       // max distinct senders per drain
       items: 256,
       // max records visited per drain (all senders)
@@ -34987,7 +34994,7 @@ function b64u(bytes3) {
 }
 function unb64u(text) {
   if (!/^[A-Za-z0-9_-]*$/.test(text))
-    throw new BackupError("corrupt-backup", "The backup is damaged");
+    throw damaged();
   const bin = atob(text.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - text.length % 4) % 4));
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++)
@@ -34995,9 +35002,19 @@ function unb64u(text) {
   return out;
 }
 async function deriveBackupKey(material) {
-  const ikm = typeof material === "string" ? utf8.encode(material) : material;
-  if (!(ikm instanceof Uint8Array) || ikm.length < 16)
-    throw new BackupError("invalid-input", "Backup key material must be at least 16 bytes");
+  let ikm;
+  if (typeof material === "string") {
+    const sig = material.trim();
+    if (!SIGNATURE.test(sig))
+      throw new BackupError("invalid-input", "Backup key material must be a wallet signature: 0x followed by at least 130 hex characters");
+    ikm = new Uint8Array(sig.length / 2 - 1);
+    for (let i = 0; i < ikm.length; i++)
+      ikm[i] = parseInt(sig.slice(2 + 2 * i, 4 + 2 * i), 16);
+  } else if (material instanceof Uint8Array && material.length >= 32 && material.length <= 4096) {
+    ikm = material;
+  } else {
+    throw new BackupError("invalid-input", "Backup key material must be at least 32 bytes");
+  }
   const base3 = await subtle().importKey("raw", new Uint8Array(ikm), "HKDF", false, ["deriveKey", "deriveBits"]);
   const params = (info) => ({ name: "HKDF", hash: "SHA-256", salt: utf8.encode(LABEL2), info: utf8.encode(info) });
   const idBits = new Uint8Array(await subtle().deriveBits(params("id"), base3, 128));
@@ -35015,47 +35032,119 @@ function kvBackupStore(kv2, prefix) {
     throw new BackupError("unavailable", "No storage is available for backups");
   if (!prefix.startsWith(ROOT) || !prefix.endsWith("/"))
     throw new BackupError("invalid-input", "invalid backup location");
+  const get = async (name2) => {
+    if (typeof s.get !== "function")
+      throw new BackupError("unavailable", "No storage is available for backups");
+    let r;
+    try {
+      r = await s.get(prefix + name2, { ...KV_OPTS, maxResponseBytes: 4 * PART_CHARS });
+    } catch {
+      throw new BackupError("unavailable", "Your space could not be reached");
+    }
+    if (!r.ok) {
+      if (r.error.code === "KV_NOT_FOUND" || Number(r.error.meta?.status) === 404)
+        return void 0;
+      throw new BackupError("unavailable", "Your space refused or could not serve the backup");
+    }
+    const raw = r.data.data;
+    let v = raw;
+    if (typeof raw === "string") {
+      try {
+        v = JSON.parse(raw);
+      } catch {
+        throw damaged();
+      }
+    }
+    if (!isObj(v) || typeof v.value !== "string")
+      throw damaged();
+    return v.value;
+  };
+  const write = async (name2, value2, extra) => {
+    if (typeof s.put !== "function")
+      throw new BackupError("unavailable", "No storage is available for backups");
+    return s.put(prefix + name2, JSON.stringify({ value: value2 }), { ...KV_OPTS, contentType: "application/json", ...extra });
+  };
   return {
-    async get(name2) {
-      if (typeof s.get !== "function")
-        throw new BackupError("unavailable", "No storage is available for backups");
-      let r;
-      try {
-        r = await s.get(prefix + name2, { ...KV_OPTS, maxResponseBytes: 4 * PART_CHARS });
-      } catch {
-        throw new BackupError("unavailable", "Your space could not be reached");
-      }
-      if (!r.ok) {
-        if (r.error.code === "KV_NOT_FOUND" || Number(r.error.meta?.status) === 404)
-          return void 0;
-        throw new BackupError("unavailable", "Your space refused or could not serve the backup");
-      }
-      const raw = r.data.data;
-      let v = raw;
-      if (typeof raw === "string") {
-        try {
-          v = JSON.parse(raw);
-        } catch {
-          throw new BackupError("corrupt-backup", "The backup is damaged");
-        }
-      }
-      if (!isObj(v) || typeof v.value !== "string")
-        throw new BackupError("corrupt-backup", "The backup is damaged");
-      return v.value;
-    },
+    get,
     async put(name2, value2) {
-      if (typeof s.put !== "function")
-        throw new BackupError("unavailable", "No storage is available for backups");
       let r;
       try {
-        r = await s.put(prefix + name2, JSON.stringify({ value: value2 }), { ...KV_OPTS, contentType: "application/json" });
-      } catch {
+        r = await write(name2, value2, {});
+      } catch (e) {
+        if (e instanceof BackupError)
+          throw e;
         throw new BackupError("unavailable", "Your space could not be reached");
       }
       if (!r.ok)
         throw new BackupError("unavailable", "Your space refused the backup");
+    },
+    async create(name2, value2) {
+      try {
+        const r = await write(name2, value2, { ifNoneMatch: "*" });
+        if (r.ok)
+          return true;
+      } catch (e) {
+        if (e instanceof BackupError)
+          throw e;
+      }
+      const current = await get(name2);
+      if (current === void 0)
+        throw new BackupError("unavailable", "Your space refused the backup");
+      return current === value2;
     }
   };
+}
+async function latestCopy(store2, from3 = 0) {
+  let lo = isCopy(from3) ? from3 : 0, step = 1, hi = lo + 1;
+  while (await hasCopy(store2, hi)) {
+    lo = hi;
+    step *= 2;
+    hi = lo + step;
+  }
+  while (hi - lo > 1) {
+    const mid = lo + Math.floor((hi - lo) / 2);
+    if (await hasCopy(store2, mid))
+      lo = mid;
+    else
+      hi = mid;
+  }
+  return lo;
+}
+async function claimCopy(store2, from3 = 0) {
+  const nonce = hex5(globalThis.crypto.getRandomValues(new Uint8Array(16)));
+  let known = isCopy(from3) && await hasCopy(store2, from3) ? from3 : 0;
+  for (let i = 0; i < 32; i++) {
+    const n = await latestCopy(store2, known) + 1;
+    if (await store2.create(copyKey(n), JSON.stringify({ v: 1, kind: COPY_KIND, copy: n, nonce, at: (/* @__PURE__ */ new Date()).toISOString() })))
+      return n;
+    known = n;
+  }
+  throw new BackupError("unavailable", "Your space is busy; try again");
+}
+async function checkCopy(store2, copy) {
+  if (!isCopy(copy))
+    throw new BackupError("invalid-input", "invalid backup copy");
+  if (await hasCopy(store2, copy + 1))
+    throw superseded();
+}
+function vaultCopy(serialized) {
+  if (serialized === void 0 || !serialized.startsWith(MARK))
+    return void 0;
+  const m = /^\{"courierBackupCopy":(\d{1,15})[,}]/.exec(serialized);
+  const n = m ? Number(m[1]) : NaN;
+  return isCopy(n) ? n : void 0;
+}
+function unmark(serialized) {
+  const m = /^\{"courierBackupCopy":\d{1,15}(,?)/.exec(serialized);
+  if (!m)
+    return serialized;
+  return "{" + serialized.slice(m[0].length);
+}
+function mark(serialized, copy) {
+  const s = unmark(serialized);
+  if (!s.startsWith("{"))
+    return s;
+  return s === "{}" ? `${MARK}${copy}}` : `${MARK}${copy},${s.slice(1)}`;
 }
 async function pipe(bytes3, stream) {
   const out = new Response(new Blob([new Uint8Array(bytes3)]).stream().pipeThrough(stream));
@@ -35071,27 +35160,34 @@ function vaultSummary(vault) {
     return { rooms: 0, messages: 0 };
   }
 }
-async function readHead(store2, key) {
-  const raw = await store2.get("head");
+async function readHead(store2, key, copy) {
+  const raw = await store2.get(area(copy, "head"));
   if (raw === void 0)
     return void 0;
   let h;
   try {
     h = JSON.parse(raw);
   } catch {
-    throw new BackupError("corrupt-backup", "The backup is damaged");
+    throw damaged();
   }
   if (!isObj(h) || h.kind !== KIND)
-    throw new BackupError("corrupt-backup", "The backup is damaged");
+    throw damaged();
   if (h.v !== BACKUP_VERSION)
-    throw new BackupError("corrupt-backup", "This backup was made by another Courier version and cannot be opened");
+    throw damaged("This backup was made by another Courier version and cannot be opened");
   if (h.id !== key.id)
     throw new BackupError("wrong-key", "This backup belongs to other keys and cannot be opened with this member's keys");
-  if (h.slot !== "a" && h.slot !== "b" || !Number.isSafeInteger(h.parts) || h.parts < 1 || h.parts > MAX_PARTS || typeof h.iv !== "string" || typeof h.at !== "string" || h.z !== "gzip" && h.z !== "none")
-    throw new BackupError("corrupt-backup", "The backup is damaged");
-  return h;
+  if (copy === 0) {
+    if (h.copy !== void 0 || h.seq !== void 0)
+      throw damaged();
+    h = { ...h, copy: 0, seq: 0 };
+  }
+  const head = h;
+  if (head.copy !== copy || copy !== 0 && !isCopy(head.seq) || head.slot !== "a" && head.slot !== "b" || !Number.isSafeInteger(head.parts) || head.parts < 1 || head.parts > MAX_PARTS || typeof head.iv !== "string" || typeof head.at !== "string" || head.z !== "gzip" && head.z !== "none")
+    throw damaged();
+  return head;
 }
-async function writeBackup(store2, key, contents, now = Date.now()) {
+async function writeBackup(store2, key, contents, options) {
+  const opts = typeof options === "number" ? { now: options } : options ?? {};
   if (!contents || typeof contents.vault !== "string" || !contents.vault)
     throw new BackupError("invalid-input", "There is no Courier state to back up");
   const files = {};
@@ -35100,87 +35196,178 @@ async function writeBackup(store2, key, contents, now = Date.now()) {
       throw new BackupError("invalid-input", "invalid backup file " + k2);
     files[k2] = v;
   }
-  const summary = vaultSummary(contents.vault);
-  const at = new Date(now).toISOString();
-  const plain = utf8.encode(JSON.stringify({ v: BACKUP_VERSION, at, vault: contents.vault, files, ...summary }));
+  let copy = opts.copy;
+  if (copy === void 0) {
+    copy = await latestCopy(store2);
+    if (!copy)
+      copy = await claimCopy(store2);
+  }
+  if (!isCopy(copy))
+    throw new BackupError("invalid-input", "invalid backup copy");
+  const vault = unmark(contents.vault);
+  const summary = vaultSummary(vault);
+  const at = new Date(opts.now ?? Date.now()).toISOString();
+  const plain = utf8.encode(JSON.stringify({ v: BACKUP_VERSION, at, vault, files, ...summary }));
   const z = canZip() ? "gzip" : "none";
   const body = z === "gzip" ? await pipe(plain, new CompressionStream("gzip")) : plain;
   let current;
   try {
-    current = await readHead(store2, key);
+    current = await readHead(store2, key, copy);
   } catch (e) {
     if (!(e instanceof BackupError) || e.code === "unavailable")
       throw e;
   }
   const slot = current?.slot === "a" ? "b" : "a";
+  const seq = (current?.seq ?? 0) + 1;
   const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
   const parts = Math.max(1, Math.ceil(Math.ceil((body.length + 16) * 4 / 3) / PART_CHARS));
   if (parts > MAX_PARTS)
     throw new BackupError("invalid-input", "This workspace is too large to back up");
-  const head = { v: BACKUP_VERSION, kind: KIND, id: key.id, at, slot, parts, iv: b64u(iv), z };
+  const head = { v: BACKUP_VERSION, kind: KIND, id: key.id, copy, seq, at, slot, parts, iv: b64u(iv), z };
   const cipher = new Uint8Array(await subtle().encrypt({ name: "AES-GCM", iv, additionalData: aad(head) }, key.key, new Uint8Array(body)));
   const text = b64u(cipher);
   for (let i = 0; i < parts; i++)
-    await store2.put(slot + i, text.slice(i * PART_CHARS, (i + 1) * PART_CHARS));
-  await store2.put("head", JSON.stringify(head));
-  return { at, ...summary };
+    await store2.put(area(copy, slot + i), text.slice(i * PART_CHARS, (i + 1) * PART_CHARS));
+  await store2.put(area(copy, "head"), JSON.stringify(head));
+  return { at, ...summary, copy, seq };
 }
-async function readBackup(store2, key) {
-  const head = await readHead(store2, key);
-  if (!head)
-    return void 0;
+async function openHead(store2, key, head) {
   let text = "";
   for (let i = 0; i < head.parts; i++) {
-    const part = await store2.get(head.slot + i);
+    const part = await store2.get(area(head.copy, head.slot + i));
     if (part === void 0)
-      throw new BackupError("corrupt-backup", "The backup is incomplete");
+      throw damaged("The backup is incomplete");
     text += part;
   }
-  let plain;
+  let opened;
   try {
-    const opened = new Uint8Array(await subtle().decrypt({ name: "AES-GCM", iv: unb64u(head.iv), additionalData: aad(head) }, key.key, unb64u(text)));
-    plain = head.z === "gzip" ? await pipe(opened, new DecompressionStream("gzip")) : opened;
+    opened = new Uint8Array(await subtle().decrypt({ name: "AES-GCM", iv: unb64u(head.iv), additionalData: aad(head) }, key.key, unb64u(text)));
   } catch (e) {
     if (e instanceof BackupError)
       throw e;
-    throw new BackupError("wrong-key", "This backup cannot be opened with this member's keys");
+    throw damaged();
   }
   let p;
   try {
+    const plain = head.z === "gzip" ? await pipe(opened, new DecompressionStream("gzip")) : opened;
     p = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(plain));
   } catch {
-    throw new BackupError("corrupt-backup", "The backup is damaged");
+    throw damaged();
   }
   if (!isObj(p) || p.v !== BACKUP_VERSION || typeof p.vault !== "string" || p.at !== head.at || !isObj(p.files))
-    throw new BackupError("corrupt-backup", "The backup is damaged");
+    throw damaged();
   const files = {};
   for (const [k2, v] of Object.entries(p.files))
     if (typeof v === "string")
       files[k2] = v;
   const summary = vaultSummary(p.vault);
-  return { vault: p.vault, files, at: head.at, ...summary };
+  return { vault: p.vault, files, at: head.at, ...summary, copy: head.copy, seq: head.seq };
 }
-function syncedVault(inner, opts) {
+async function newestHead(store2, key, below) {
+  let copy = below !== void 0 ? Math.max(0, Math.floor(below) - 1) : await latestCopy(store2);
+  for (; copy > 0; copy--) {
+    const head = await readHead(store2, key, copy);
+    if (head)
+      return head;
+  }
+  return readHead(store2, key, 0);
+}
+function notOlder(head, seen) {
+  if (!seen || !isCopy(seen.copy))
+    return;
+  const seq = typeof seen.seq === "number" && Number.isSafeInteger(seen.seq) && seen.seq >= 1 ? seen.seq : void 0;
+  if (!head) {
+    if (seq !== void 0)
+      throw new BackupError("older-backup", OLDER);
+    return;
+  }
+  if (head.copy < seen.copy || head.copy === seen.copy && seq !== void 0 && head.seq < seq)
+    throw new BackupError("older-backup", OLDER);
+}
+function makeSynced(inner, opts, start) {
   const debounce = Math.max(0, opts.debounceMs ?? BACKUP_DEBOUNCE_MS);
   const maxWait = Math.max(debounce, opts.maxWaitMs ?? BACKUP_MAX_WAIT_MS);
-  let latest, written, first = 0;
+  let copy = start.copy;
+  let latest, written = start.written, first = 0, dirty = false, fenced = false, closing;
   let timer;
   let running;
+  let claiming;
   let last;
-  const run3 = () => {
+  let saves = Promise.resolve();
+  const serial = (fn2) => {
+    const r = saves.then(fn2, fn2);
+    saves = r.catch(() => void 0);
+    return r;
+  };
+  const stop = () => {
     if (timer) {
       clearTimeout(timer);
       timer = void 0;
     }
-    first = 0;
+  };
+  const supersede = () => {
+    stop();
+    if (!fenced) {
+      fenced = true;
+      try {
+        opts.onSuperseded?.();
+      } catch {
+      }
+    }
+    throw superseded();
+  };
+  const fence = async (c) => {
+    try {
+      await checkCopy(opts.store, c);
+    } catch (e) {
+      if (e instanceof BackupError && e.code === "superseded")
+        supersede();
+      throw e;
+    }
+  };
+  const ensureCopy = async () => {
+    if (copy !== void 0)
+      return copy;
+    claiming ??= (async () => {
+      const raw = await inner.load();
+      const known = vaultCopy(raw);
+      if (known !== void 0) {
+        copy = known;
+        return known;
+      }
+      if (raw !== void 0 && await latestCopy(opts.store) > 0)
+        supersede();
+      const n = await claimCopy(opts.store);
+      copy = n;
+      await serial(async () => {
+        const cur = await inner.load();
+        if (cur !== void 0)
+          await inner.save(mark(cur, n));
+      });
+      return n;
+    })().finally(() => {
+      claiming = void 0;
+    });
+    return claiming;
+  };
+  const run3 = (pending) => {
+    if (pending === void 0) {
+      stop();
+      first = 0;
+    }
     const prior = running ?? Promise.resolve(void 0);
     const next = prior.catch(() => void 0).then(async () => {
-      const state = latest;
+      if (fenced)
+        supersede();
+      const state = pending ?? latest;
       if (state === void 0 || state === written)
         return void 0;
-      const info = await writeBackup(opts.store, opts.key, { vault: state });
+      const c = await ensureCopy();
+      await fence(c);
+      const info = await writeBackup(opts.store, opts.key, { vault: state }, { copy: c });
       written = state;
       last = info;
+      dirty = latest !== state;
       try {
         opts.onSynced?.(info);
       } catch {
@@ -35200,6 +35387,8 @@ function syncedVault(inner, opts) {
     return next;
   };
   const schedule = () => {
+    if (fenced)
+      return;
     const now = Date.now();
     if (!first)
       first = now;
@@ -35212,47 +35401,121 @@ function syncedVault(inner, opts) {
     timer.unref?.();
   };
   return {
-    load: () => inner.load(),
-    async save(serialized) {
-      await inner.save(serialized);
-      latest = serialized;
-      schedule();
+    async load() {
+      const raw = await inner.load();
+      if (raw === void 0)
+        return void 0;
+      const known = vaultCopy(raw);
+      if (known !== void 0 && copy === void 0)
+        copy = known;
+      const state = unmark(raw);
+      latest ??= state;
+      return state;
+    },
+    save(serialized) {
+      return serial(async () => {
+        await inner.save(copy !== void 0 ? mark(serialized, copy) : serialized);
+        latest = serialized;
+        dirty = true;
+        schedule();
+      });
     },
     close() {
-      inner.close();
-      if (latest !== void 0 && latest !== written)
-        void run3().catch(() => void 0);
+      closing ??= (async () => {
+        stop();
+        await saves;
+        if (dirty && !fenced && latest !== written)
+          await run3().catch(() => void 0);
+        await inner.close();
+      })();
+      return closing;
     },
     flush: () => run3(),
-    lastSynced: () => last
+    lastSynced: () => last,
+    async beforePublish(state) {
+      if (fenced)
+        supersede();
+      await run3(state);
+      await fence(await ensureCopy());
+    },
+    superseded: () => fenced,
+    copy: () => copy
   };
 }
-async function restoreVault(vault, store2, key) {
+async function freshBackedUpVault(vault, opts) {
   if (await vault.load() !== void 0)
-    throw new BackupError("conflict", "This device already holds Courier state; restore into an empty device");
-  const got = await readBackup(store2, key);
-  if (!got)
+    throw new BackupError("conflict", "This device already holds Courier state");
+  return makeSynced(vault, opts, { copy: await claimCopy(opts.store) });
+}
+async function claimLatest(store2, key, seen, opts = {}) {
+  const atLeast = seen && isCopy(seen.copy) ? seen : void 0;
+  const firstHead = await newestHead(store2, key);
+  notOlder(firstHead, atLeast);
+  if (!firstHead && opts.claimWhenEmpty === false)
     return void 0;
-  await vault.save(got.vault);
-  return got;
+  const first = firstHead ? await openHead(store2, key, firstHead) : void 0;
+  const copy = await claimCopy(store2, atLeast?.copy ?? 0);
+  const head = await newestHead(store2, key, copy);
+  notOlder(head, atLeast);
+  const got = head && first && head.copy === first.copy && head.seq === first.seq ? first : head ? await openHead(store2, key, head) : void 0;
+  return got ? { copy, got } : { copy };
+}
+async function takeOver(vault, store2, key, local) {
+  const seen = vaultCopy(local);
+  const { copy, got } = await claimLatest(store2, key, seen !== void 0 ? { copy: seen } : void 0);
+  if (!got) {
+    if (local === void 0)
+      return { copy };
+    const state = unmark(local);
+    await vault.save(mark(state, copy));
+    try {
+      await writeBackup(store2, key, { vault: state }, { copy });
+      return { copy, written: state };
+    } catch {
+      return { copy };
+    }
+  }
+  await vault.save(mark(got.vault, copy));
+  try {
+    await writeBackup(store2, key, { vault: got.vault, files: got.files }, { copy });
+    return { copy, got, written: got.vault };
+  } catch {
+    return { copy, got };
+  }
 }
 async function backedUpVault(vault, opts) {
-  if (await vault.load() === void 0)
-    await restoreVault(vault, opts.store, opts.key);
-  return syncedVault(vault, opts);
+  const raw = await vault.load();
+  if (raw === void 0 || opts.restoreHere) {
+    const r = await takeOver(vault, opts.store, opts.key, raw);
+    return makeSynced(vault, opts, { copy: r.copy, ...r.written !== void 0 ? { written: r.written } : {} });
+  }
+  const copy = vaultCopy(raw);
+  try {
+    if (copy !== void 0)
+      await checkCopy(opts.store, copy);
+    else if (await latestCopy(opts.store) > 0)
+      throw superseded();
+  } catch (e) {
+    if (!(e instanceof BackupError) || e.code !== "unavailable")
+      throw e;
+  }
+  return makeSynced(vault, opts, copy !== void 0 ? { copy } : {});
 }
-var BACKUP_VERSION, KIND, LABEL2, PART_CHARS, MAX_PARTS, BACKUP_DEBOUNCE_MS, BACKUP_MAX_WAIT_MS, BackupError, utf8, subtle, isObj, hex5, KV_OPTS, canZip, aad;
+var BACKUP_VERSION, KIND, COPY_KIND, LABEL2, PART_CHARS, MAX_PARTS, MARK, BACKUP_DEBOUNCE_MS, BACKUP_MAX_WAIT_MS, SUPERSEDED_MESSAGE, BackupError, utf8, subtle, isObj, isCopy, damaged, superseded, hex5, SIGNATURE, KV_OPTS, copyKey, area, hasCopy, canZip, aad, OLDER;
 var init_backup = __esm({
   "../courier/dist/mls/backup.js"() {
     "use strict";
     init_contract();
     BACKUP_VERSION = 1;
     KIND = "courier-backup";
+    COPY_KIND = "courier-backup-copy";
     LABEL2 = "xyz.tinycloud.courier/backup/v1";
     PART_CHARS = 512 * 1024;
     MAX_PARTS = 64;
+    MARK = '{"courierBackupCopy":';
     BACKUP_DEBOUNCE_MS = 2e3;
     BACKUP_MAX_WAIT_MS = 3e4;
+    SUPERSEDED_MESSAGE = "This workspace is open on another device. Restore here to continue.";
     BackupError = class extends Error {
       code;
       constructor(code3, message) {
@@ -35269,10 +35532,18 @@ var init_backup = __esm({
       return s;
     };
     isObj = (x) => typeof x === "object" && x !== null && !Array.isArray(x);
+    isCopy = (n) => Number.isSafeInteger(n) && n > 0;
+    damaged = (what = "The backup is damaged") => new BackupError("corrupt-backup", what);
+    superseded = () => new BackupError("superseded", SUPERSEDED_MESSAGE);
     hex5 = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+    SIGNATURE = /^0x(?:[0-9a-fA-F]{2}){65,2048}$/;
     KV_OPTS = { prefix: "", timeout: 15e3 };
+    copyKey = (n) => `copies/${n}`;
+    area = (copy, name2) => copy === 0 ? name2 : `${copy}/${name2}`;
+    hasCopy = async (store2, n) => await store2.get(copyKey(n)) !== void 0;
     canZip = () => typeof CompressionStream === "function" && typeof DecompressionStream === "function";
-    aad = (h) => utf8.encode(JSON.stringify([LABEL2, h.id, h.at, h.slot, h.parts, h.z]));
+    aad = (h) => utf8.encode(JSON.stringify(h.copy === 0 ? [LABEL2, h.id, h.at, h.slot, h.parts, h.z] : [LABEL2, h.id, h.copy, h.seq, h.at, h.slot, h.parts, h.z]));
+    OLDER = "The backup in your space is older than the one this device already has, so it was not restored";
   }
 });
 
@@ -36780,6 +37051,29 @@ async function createInviteJson(kvObj, key, value2, sameMatch) {
   }
   throw Error(`Invite write failed (${code3 ?? status3})`);
 }
+function guestRole(policy, claimed) {
+  return claimed === "agent" || policy.role === "agent" ? "agent" : "human";
+}
+function guestName(name2, taken) {
+  const n = name2.trim();
+  const key = n.toLowerCase();
+  if (key === "owner" || taken.some((t) => t.trim().toLowerCase() === key))
+    return `${n.slice(0, 72)} (guest)`;
+  return n;
+}
+async function putClaim(kvObj, key, claim) {
+  const serialized = JSON.stringify(claim);
+  if (enc2.encode(serialized).length > MAX_KV_BYTES)
+    throw Error("Invite record too large");
+  const r = await asKv2(kvObj).put(key, serialized, { prefix: "", ifNoneMatch: "*", contentType: "application/json", timeout: 8e3 });
+  if (r.ok)
+    return;
+  const code3 = r.error?.code;
+  const status3 = Number(r.error?.meta?.status);
+  if (code3 === "KV_PRECONDITION_FAILED" || status3 === 412)
+    return;
+  throw Error(`Invite write failed (${code3 ?? status3})`);
+}
 async function listInviteKeys(kvObj, prefix) {
   const kv2 = kvObj;
   if (!kv2 || typeof kv2.list !== "function")
@@ -36874,7 +37168,7 @@ async function claimInvite(args) {
     ...args.verifiedProof ? { verifiedProof: args.verifiedProof } : {}
   }, args.guestSessionJwk);
   try {
-    await createInviteJson(args.claimAccess.kv, inviteClaimKey(link.inviteId, me2), claim, (existing) => isObj2(existing) && existing.v === 2 && existing.inviteId === link.inviteId && existing.room === link.room && existing.guest === me2 && existing.session === args.guestSession);
+    await putClaim(args.claimAccess.kv, inviteClaimKey(link.inviteId, me2), claim);
   } catch (e) {
     throw inactive(e);
   }
@@ -36935,7 +37229,7 @@ var init_invites = __esm({
     DEVICE = /^did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{44}$/;
     ROOM = /^[A-Za-z0-9_-]{1,128}$/;
     ACCOUNT = /^did:pkh:eip155:(\d{1,12}):(0x[0-9a-f]{40})$/;
-    SESSION = /^did:[a-z0-9]{1,16}:[A-Za-z0-9._:%-]{1,256}$/;
+    SESSION = DEVICE;
     MAX_KV_BYTES = 512 * 1024;
     enc2 = new TextEncoder();
     dec2 = new TextDecoder("utf-8", { fatal: true });
@@ -37004,6 +37298,19 @@ function parseJson2(s) {
   } catch {
     return void 0;
   }
+}
+function admissionTime(raw, expiresAt, createdAt) {
+  if (raw === void 0)
+    return "missing";
+  if (!Number.isSafeInteger(raw) || raw <= 0)
+    return "outside";
+  const at = raw;
+  const end = isStr2(expiresAt) ? Date.parse(expiresAt) : NaN;
+  if (!Number.isFinite(end) || at > end + ADMIT_CLOCK_MS)
+    return "outside";
+  if (createdAt !== void 0 && Number.isFinite(createdAt) && at < createdAt - ADMIT_CLOCK_MS)
+    return "outside";
+  return at;
 }
 function connectedOf(t) {
   const c = t;
@@ -37231,11 +37538,20 @@ function loadState(raw, kind) {
     throw new CourierError2("corrupt-vault", "vault does not hold a v4 " + kind + " workspace");
   return o;
 }
+async function withBackup(vault, backup, fresh = false) {
+  try {
+    return fresh ? await freshBackedUpVault(vault, backup) : await backedUpVault(vault, backup);
+  } catch (e) {
+    if (e?.code === "superseded")
+      throw new CourierError2("superseded", SUPERSEDED_MESSAGE);
+    throw e;
+  }
+}
 async function ownerWorkspace(transport, vault, opts) {
   if (!connectedOf(transport))
     throw new CourierError2("not-ready", "owner workspace requires a connected transport");
   if (opts?.backup)
-    vault = await backedUpVault(vault, opts.backup);
+    vault = await withBackup(vault, opts.backup);
   let s = loadState(await vault.load(), "owner");
   let fresh = false;
   if (!s) {
@@ -37279,7 +37595,7 @@ async function rebindOwnerWorkspace(transport, vault, opts) {
   if (await vault.load() !== void 0)
     throw new CourierError2("conflict", "vault is already initialized; use a fresh vault on re-enrollment");
   if (opts?.backup)
-    vault = syncedVault(vault, opts.backup);
+    vault = await withBackup(vault, opts.backup, true);
   if (typeof c.access.rebind !== "function")
     throw new CourierError2("not-ready", "access adapter does not support explicit rebind");
   const device3 = await device(1);
@@ -37317,7 +37633,7 @@ async function rebindOwnerWorkspace(transport, vault, opts) {
 }
 async function agentWorkspace(transport, vault, sessionDid, opts) {
   if (opts?.backup)
-    vault = await backedUpVault(vault, opts.backup);
+    vault = await withBackup(vault, opts.backup);
   let s = loadState(await vault.load(), "agent");
   const session = sessionDid ?? connectedOf(transport)?.access.session;
   if (session !== void 0 && (!isStr2(session) || !SESSION2.test(session)))
@@ -37366,7 +37682,7 @@ async function agentWorkspaceFromInvite(transport, vault, guestDevice, admitted,
   if (!connectedOf(transport))
     throw new CourierError2("not-ready", "invite workspace requires a connected transport");
   if (meta?.backup)
-    vault = await backedUpVault(vault, meta.backup);
+    vault = await withBackup(vault, meta.backup);
   if (!SESSION2.test(sessionDid))
     throw new CourierError2("invalid-input", "invalid session DID");
   const existing = loadState(await vault.load(), "agent");
@@ -37476,7 +37792,7 @@ async function agentWorkspaceFromInvite(transport, vault, guestDevice, admitted,
   }
   return agent;
 }
-var CourierError2, Retry, V, AGENT_PACKAGES, LOW_PACKAGES, MAX_HELD_PACKAGES, BASE_MS, MAX_BACKOFF_MS, MAX_TEXT, MAX_MENTIONS, MAX_MESSAGES, MAX_WOKEN, MAX_WAKES, MAX_PENDING2, MAX_CTL, LOOP_CAP, RENEW_BEFORE_MS, RENEW_GAP_MS, EXPIRED_MS, CHECK_MS, CHECK_RETRY_MS, OWNER_ADMIT_GRACE_MS, LOOKAHEAD, TASK_STATES2, DID, SESSION2, ID2, TASK_ID, INVITE_KIND, isStr2, isObj3, clone, unique, sameSet, inbox, outbox, seqKey, channelTicketKey, channelTicketAckKey, ticketAckCanon, ownerCommitCanon, MAX_A2A_BYTES, inviteCanon, Serial, Core, pairKey, OwnerEngine, AgentEngine;
+var CourierError2, Retry, V, AGENT_PACKAGES, LOW_PACKAGES, MAX_HELD_PACKAGES, BASE_MS, MAX_BACKOFF_MS, MAX_TEXT, MAX_MENTIONS, MAX_MESSAGES, MAX_WOKEN, MAX_WAKES, MAX_PENDING2, MAX_CTL, LOOP_CAP, RENEW_BEFORE_MS, RENEW_GAP_MS, EXPIRED_MS, CHECK_MS, CHECK_RETRY_MS, OWNER_ADMIT_GRACE_MS, ADMIT_CLOCK_MS, MAX_ROOM_MEMBERS, LOOKAHEAD, TASK_STATES2, DID, SESSION2, ID2, TASK_ID, INVITE_KIND, isStr2, isObj3, clone, unique, sameSet, inbox, outbox, seqKey, channelTicketKey, channelTicketAckKey, ticketAckCanon, ownerCommitCanon, MAX_A2A_BYTES, inviteCanon, Serial, Core, pairKey, OwnerEngine, AgentEngine;
 var init_engine = __esm({
   "../courier/dist/mls/engine.js"() {
     "use strict";
@@ -37518,6 +37834,8 @@ var init_engine = __esm({
     CHECK_MS = 15 * 6e4;
     CHECK_RETRY_MS = 6e4;
     OWNER_ADMIT_GRACE_MS = 5 * 6e4;
+    ADMIT_CLOCK_MS = 5 * 6e4;
+    MAX_ROOM_MEMBERS = 64;
     LOOKAHEAD = 64;
     TASK_STATES2 = ["submitted", "working", "input-required", "completed", "canceled", "failed", "rejected", "auth-required", "unknown"];
     DID = /^did:key:z[1-9A-HJ-NP-Za-km-z]{16,128}$/;
@@ -37557,10 +37875,39 @@ var init_engine = __esm({
       closed = false;
       committed = false;
       saved;
+      closing;
       constructor(t, vault, s) {
         this.t = t;
         this.vault = vault;
         this.s = s;
+      }
+      /** Another device took over this workspace (backups keep one active copy): it stops sending. */
+      superseded() {
+        return this.vault.superseded?.() === true;
+      }
+      /**
+       * Confirms, before anything reaches the network, that this copy may still send. `unsaved`: the state is sent from
+       * before it is saved, so it is backed up as it is now. False: keep it queued for now.
+       */
+      async publishable(unsaved = false) {
+        if (this.superseded())
+          throw new CourierError2("superseded", SUPERSEDED_MESSAGE);
+        if (!this.vault.beforePublish)
+          return true;
+        try {
+          await this.vault.beforePublish(unsaved ? JSON.stringify(this.s) : void 0);
+          return true;
+        } catch (e) {
+          this.online = false;
+          if (e?.code === "superseded")
+            throw new CourierError2("superseded", SUPERSEDED_MESSAGE);
+          return false;
+        }
+      }
+      /** Closes the vault once; resolves when it is closed. */
+      closeVault() {
+        this.closing ??= Promise.resolve().then(() => this.vault.close()).catch(() => void 0);
+        return this.closing;
       }
       get me() {
         return this.s.device.id;
@@ -37587,6 +37934,8 @@ var init_engine = __esm({
         return this.serial.run(async () => {
           if (this.closed)
             throw new CourierError2("closed", "workspace closed");
+          if (mutating && this.superseded())
+            throw new CourierError2("superseded", SUPERSEDED_MESSAGE);
           if (mutating && this.s.fault)
             throw new CourierError2("conflict", "workspace halted (fail closed): " + this.s.fault);
           const backup = clone(this.s);
@@ -37636,6 +37985,8 @@ var init_engine = __esm({
       async flushCtl() {
         if (!connectedOf(this.t))
           return;
+        if (this.s.ctl.length && !this.s.fault && !await this.publishable())
+          return;
         while (this.s.ctl.length && !this.s.fault) {
           const w = this.s.ctl[0];
           try {
@@ -37676,6 +38027,8 @@ var init_engine = __esm({
         this.dropStale();
         const c = connectedOf(this.t);
         if (!c || this.s.fault)
+          return;
+        if (this.s.pending.length && !await this.publishable())
           return;
         for (let i = 0; i < this.s.pending.length; ) {
           const p = this.s.pending[i];
@@ -37787,7 +38140,8 @@ var init_engine = __esm({
         return seqSet(prefix, keys2);
       }
       base() {
-        return { me: this.me, connected: this.online && !this.s.fault && !this.closed, pending: this.s.pending.length + this.s.ctl.length };
+        const superseded2 = this.superseded();
+        return { me: this.me, connected: this.online && !this.s.fault && !this.closed && !superseded2, pending: this.s.pending.length + this.s.ctl.length, ...superseded2 ? { superseded: superseded2 } : {} };
       }
       trimMessages(list) {
         if (list.length > MAX_MESSAGES)
@@ -37854,7 +38208,7 @@ var init_engine = __esm({
       }
       close() {
         if (this.closed)
-          return;
+          return this.closeVault();
         this.closed = true;
         if (this.timer)
           clearTimeout(this.timer);
@@ -37863,7 +38217,7 @@ var init_engine = __esm({
         } catch {
         }
         this.listeners.clear();
-        this.vault.close();
+        return this.closeVault();
       }
       get invites() {
         return this.s.invites ??= [];
@@ -37885,11 +38239,6 @@ var init_engine = __esm({
         const n = inv.ticketSeq[channel] ?? 0;
         inv.ticketSeq[channel] = n + 1;
         return n;
-      }
-      async writeChannelCommit(ch, fromEpoch, commit, metaEpoch, metaPacket) {
-        const kv2 = await this.conn().access.kv(ch.id);
-        const rec = await signOwnerCommitRecord(this.s.device, { channel: ch.id, epoch: fromEpoch, commit, ...metaEpoch !== void 0 ? { metaEpoch } : {}, ...metaPacket !== void 0 ? { metaPacket } : {} });
-        await net2(() => createInviteJson(kv2, commitKey(ch.id, fromEpoch), rec));
       }
       room(id) {
         const ch = this.s.rooms.find((c) => c.id === id);
@@ -38140,7 +38489,7 @@ var init_engine = __esm({
         return true;
       }
       busy(c) {
-        return this.s.removals.some((r) => r.channel === c) || this.adds.some((a) => a.channel === c);
+        return this.s.removals.some((r) => r.channel === c) || this.adds.some((a) => a.channel === c && !a.waiting) || this.s.fence?.channel === c;
       }
       /** Before an epoch change, publish our own posts and collect peers' posts for the old epoch. */
       async settle(c) {
@@ -38171,33 +38520,48 @@ var init_engine = __esm({
           return;
         this.adds.push({ channel: ch.id, agent: id });
       }
-      /** Replays addition intents in order. A receipt is persisted before the commit; stale ones are reissued. */
+      /**
+       * Replays addition intents. A receipt is persisted before the commit; stale ones are reissued. An agent
+       * without a usable key package, or a full room, leaves its addition waiting without holding up the others.
+       */
       async completeAdditions() {
-        while (this.adds.length) {
-          const a = this.adds[0];
+        for (let i = 0; i < this.adds.length; ) {
+          const a = this.adds[i];
           const ch = this.s.rooms.find((c) => c.id === a.channel);
           const link = this.s.agents[a.agent];
           if (!ch || !link || link.status !== "active" || ch.members.includes(a.agent)) {
             if (a.ticket && !ch?.members.includes(a.agent))
               this.s.removals.push({ channel: a.channel, agent: a.agent, ticket: a.ticket });
-            this.adds.shift();
+            this.adds.splice(i, 1);
             await this.persist();
             continue;
           }
-          await this.addMember(ch, a);
-          this.adds.shift();
-          await this.sendMeta(ch);
-          await this.persist();
+          if (!await this.addMember(ch, a)) {
+            if (!a.waiting) {
+              a.waiting = true;
+              await this.persist();
+            }
+            i++;
+            continue;
+          }
         }
       }
-      /** Adds one agent: node grant first, then the (state-spending) commit, persisted immediately. */
+      /** Adds one agent: node grant first, then the (state-spending) commit. False while it has to wait. */
       async addMember(ch, a) {
         const id = a.agent, link = this.activeAgent(id);
-        await this.usablePackage(id, link);
+        if (ch.members.length >= MAX_ROOM_MEMBERS)
+          return false;
+        try {
+          await this.usablePackage(id, link);
+        } catch (e) {
+          if (e instanceof CourierError2 && e.code === "exhausted")
+            return false;
+          throw e;
+        }
         this.ctlRoom(2 * ch.members.length + 3);
         if (!a.ticket || a.ticket.expires <= Date.now() + 6e4) {
-          const t = await net2(() => this.conn().access.issue(ch.id, id, link.session, async (ticket2) => {
-            a.prepared = ticket2;
+          const t = await net2(() => this.conn().access.issue(ch.id, id, link.session, async (ticket) => {
+            a.prepared = ticket;
             await this.persist();
           }, a.prepared));
           const ok2 = parseTicket(t, ch.id);
@@ -38207,24 +38571,319 @@ var init_engine = __esm({
           delete a.prepared;
           await this.persist();
         }
-        await this.settle(ch.id);
-        const ticket = a.ticket;
-        const pkg = link.packages.shift();
-        const from3 = this.s.groups[ch.id].epoch;
-        const notifyInviteGuests = this.hasInviteMembers(ch.id);
-        const r = await add3(this.s.groups[ch.id], id, pkg);
-        this.s.groups[ch.id] = r.group;
+        for (let attempt = 0; ; attempt++) {
+          await this.prepareCommit(ch);
+          if (ch.members.includes(id)) {
+            this.adds.splice(this.adds.indexOf(a), 1);
+            await this.persist();
+            return true;
+          }
+          if (ch.members.length >= MAX_ROOM_MEMBERS)
+            return false;
+          this.ctlRoom(2 * ch.members.length + 3);
+          const pkg = await this.usablePackage(id, link);
+          link.packages.shift();
+          const from3 = this.s.groups[ch.id].epoch;
+          const r = await add3(this.s.groups[ch.id], id, pkg);
+          if (await this.commitOwnerChange(ch, { op: "add", channel: ch.id, member: id, epoch: from3, commit: r.commit, next: r.group, welcome: r.welcome, ticket: a.ticket }, [...ch.members, id]))
+            return true;
+          if (attempt >= 2)
+            throw new Retry("membership change pending");
+        }
+      }
+      fenced(ch) {
+        return this.invites.some((i) => i.channel === ch.id) || this.hasInviteMembers(ch.id);
+      }
+      /**
+       * Before an owner commit: publish our posts, close the old epoch and apply every membership commit
+       * already recorded for the room, so the new commit always builds on the latest epoch.
+       */
+      async prepareCommit(ch) {
+        for (let i = 0; i < 8; i++) {
+          await this.settle(ch.id);
+          if (!await this.catchUp(ch))
+            return;
+        }
+        throw new Retry("membership change pending");
+      }
+      /**
+       * Applies an owner commit. In a room with invite links its signed commit record is written first
+       * (create-only, with the room metadata for invite-joined members); the commit is applied only once
+       * that record is in the log. Returns false when another commit took the epoch first: the pending
+       * state is dropped and the room has caught up, so the caller can prepare the change again.
+       */
+      async commitOwnerChange(ch, f, members) {
+        if (!this.fenced(ch)) {
+          await this.applyFence(f);
+          return true;
+        }
+        const old = this.s.groups[ch.id];
+        try {
+          await this.sealFence(ch, f, members);
+        } catch (e) {
+          await restoreUnpublished(old);
+          throw e;
+        }
+        this.s.fence = f;
+        await this.persist();
+        return await this.publishFence();
+      }
+      async sealFence(ch, f, members) {
+        const room = { ...ch, members };
+        const rows = members.map((id) => this.s.members.find((m) => m.id === id) ?? (f.admit && id === f.member ? { id, name: f.admit.name, role: f.admit.role, paused: false } : void 0)).filter((m) => !!m);
+        const meta = await seal3(f.next, JSON.stringify({ t: "meta", v: V, e: f.next.epoch, room, members: rows }));
+        f.next = meta.group;
+        f.key = commitKey(ch.id, f.epoch);
+        f.rec = await signOwnerCommitRecord(this.s.device, { channel: ch.id, epoch: f.epoch, commit: f.commit, metaEpoch: meta.group.epoch, metaPacket: meta.packet });
+        if (f.admit) {
+          const x = f.admit, ticket = f.ticket, epoch = meta.group.epoch;
+          x.welcomeRec = await signInviteWelcome(this.s.device, { inviteId: x.inviteId, room: ch.id, guest: f.member, commitEpoch: epoch, welcome: f.welcome, ticket, metaEpoch: epoch, metaPacket: meta.packet });
+          x.admittedRec = await signInviteAdmitted(this.s.device, { inviteId: x.inviteId, room: ch.id, epoch, guest: f.member, session: x.session, name: x.name, role: x.role, ticket, commit: f.commit });
+        }
+      }
+      /** Writes the pending commit record and applies the commit once it is in the log. */
+      async publishFence() {
+        const f = this.s.fence;
+        if (!f)
+          return true;
+        const ch = this.s.rooms.find((c) => c.id === f.channel);
+        if (!ch || this.s.groups[f.channel]?.epoch !== f.epoch || !f.key || !f.rec) {
+          delete this.s.fence;
+          await this.persist();
+          return false;
+        }
+        const kv2 = await net2(() => this.conn().access.kv(ch.id));
+        if (!await this.publishable())
+          throw new Retry("backup not confirmed");
+        const won = await net2(async () => {
+          try {
+            await createInviteJson(kv2, f.key, f.rec);
+            return true;
+          } catch (e) {
+            if (e?.message === "Invite record conflict")
+              return false;
+            throw e;
+          }
+        });
+        if (won) {
+          await this.applyFence(f);
+          return true;
+        }
+        await restoreUnpublished(this.s.groups[ch.id]);
+        delete this.s.fence;
+        if (f.op === "admit" && f.ticket)
+          await this.retire(f.ticket).catch(() => void 0);
+        await this.persist();
+        await this.catchUp(ch);
+        return false;
+      }
+      /** Applies a commit whose record is in the log (or a room without invite links): state, frames, metadata. */
+      async applyFence(f) {
+        const ch = this.room(f.channel);
+        this.s.groups[ch.id] = f.next;
+        delete this.s.fence;
         for (const agent of this.agentMembers(ch))
-          await this.toAgent(agent, { kind: "commit", channel: ch.id, epoch: from3, commit: r.commit });
-        ch.members.push(id);
-        (this.s.tickets[ch.id] ??= {})[id] = ticket;
-        (this.s.renewedAt ??= {})[pairKey(ch.id, id)] = Date.now();
-        await this.toAgent(id, { kind: "welcome", channel: ch.id, welcome: r.welcome, ticket });
-        if (notifyInviteGuests) {
-          const members = ch.members.map((mid) => this.s.members.find((m) => m.id === mid)).filter((m) => !!m);
-          const sealedMeta = await seal3(this.s.groups[ch.id], JSON.stringify({ t: "meta", v: V, e: this.s.groups[ch.id].epoch, room: ch, members }));
-          this.s.groups[ch.id] = sealedMeta.group;
-          await this.writeChannelCommit(ch, from3, r.commit, this.s.groups[ch.id].epoch, sealedMeta.packet);
+          if (agent !== f.member)
+            await this.toAgent(agent, { kind: "commit", channel: ch.id, epoch: f.epoch, commit: f.commit });
+        if (f.op === "add") {
+          const a = this.adds.find((x) => x.channel === ch.id && x.agent === f.member);
+          const ticket = f.ticket;
+          if (!ch.members.includes(f.member))
+            ch.members.push(f.member);
+          (this.s.tickets[ch.id] ??= {})[f.member] = ticket;
+          (this.s.renewedAt ??= {})[pairKey(ch.id, f.member)] = Date.now();
+          await this.toAgent(f.member, { kind: "welcome", channel: ch.id, welcome: f.welcome, ticket });
+          if (a)
+            this.adds.splice(this.adds.indexOf(a), 1);
+          await this.sendMeta(ch);
+        } else if (f.op === "remove") {
+          ch.members = ch.members.filter((m) => m !== f.member);
+          if (this.s.agents[f.member] && this.s.agents[f.member].status !== "revoked")
+            await this.toAgent(f.member, { kind: "removed", channel: ch.id });
+          await this.sendMeta(ch);
+        } else if (f.op === "admit" && f.admit) {
+          const x = f.admit, inv = this.invites.find((i) => i.inviteId === x.inviteId);
+          if (!ch.members.includes(f.member))
+            ch.members.push(f.member);
+          if (!this.s.members.some((m) => m.id === f.member))
+            this.s.members.push({ id: f.member, name: x.name, role: x.role, paused: false });
+          this.invited[f.member] = { session: x.session, name: x.name, role: x.role, ticketSeq: this.invited[f.member]?.ticketSeq ?? {} };
+          (this.s.tickets[ch.id] ??= {})[f.member] = f.ticket;
+          (this.s.renewedAt ??= {})[pairKey(ch.id, f.member)] = Date.now();
+          if (inv) {
+            inv.joined = unique([...inv.joined ?? [], f.member]);
+            if (inv.seen)
+              delete inv.seen[f.member];
+            if (x.welcomeRec && x.admittedRec)
+              inv.pendingPub = {
+                guest: f.member,
+                commitKey: f.key,
+                commitRec: f.rec,
+                welcomeKey: inviteWelcomeKey(x.inviteId, f.member),
+                welcomeRec: x.welcomeRec,
+                admittedKey: inviteAdmittedKey(x.inviteId, f.member),
+                admittedRec: x.admittedRec
+              };
+          }
+        }
+        await this.persist();
+        if (f.op === "admit") {
+          const inv = this.invites.find((i) => i.inviteId === f.admit?.inviteId);
+          if (inv?.pendingPub) {
+            try {
+              await this.flushOwnerInvitePub(await net2(() => this.conn().access.kv(ch.id)), inv, ch);
+            } catch (e) {
+              if (!(e instanceof Retry))
+                throw e;
+              this.online = false;
+            }
+          }
+        }
+      }
+      /** Finishes an owner commit left pending by an earlier run before anything else touches the room. */
+      async resumeFence() {
+        if (!this.s.fence)
+          return;
+        const f = this.s.fence;
+        const ch = this.s.rooms.find((c) => c.id === f.channel);
+        if (!ch || this.s.groups[f.channel]?.epoch !== f.epoch || !f.key || !f.rec) {
+          delete this.s.fence;
+          await this.persist();
+          return;
+        }
+        const kv2 = await net2(() => this.conn().access.kv(ch.id));
+        const cur = await net2(() => readInviteJson(kv2, f.key));
+        if (cur !== void 0 && JSON.stringify(cur) !== JSON.stringify(f.rec)) {
+          delete this.s.fence;
+          if (f.op === "admit" && f.ticket)
+            await this.retire(f.ticket).catch(() => void 0);
+          await this.persist();
+          await this.catchUp(ch);
+          return;
+        }
+        if (cur !== void 0) {
+          await this.applyFence(f);
+          return;
+        }
+        if (!await this.publishFence() && f.op === "remove") {
+        }
+      }
+      /**
+       * Applies membership commits already in the room's log at its current epoch (admissions by an admitter
+       * agent). Returns true when it applied one. Throws Retry while the old epoch is still being read.
+       */
+      async catchUp(ch) {
+        if (!this.fenced(ch))
+          return false;
+        const kv2 = await net2(() => this.conn().access.kv(ch.id));
+        let applied = false;
+        for (let step = 0; step < 32; step++) {
+          const g = this.s.groups[ch.id];
+          const raw = await net2(() => readInviteJson(kv2, commitKey(ch.id, g.epoch)));
+          if (raw === void 0 || raw === null)
+            return applied;
+          if (!isObj3(raw) || raw.v !== 1 || raw.channel !== ch.id || raw.epoch !== g.epoch || !isStr2(raw.commit) || !isObj3(raw.auth))
+            throw new Retry("membership change pending");
+          await this.applyAdmission(ch, kv2, raw);
+          applied = true;
+        }
+        return applied;
+      }
+      /**
+       * Applies one admission recorded by an admitter agent. The commit is always applied so this device stays
+       * in step with the room; a guest the link did not allow is then removed again.
+       */
+      async applyAdmission(ch, kv2, rec) {
+        if (this.s.groups[ch.id].members.length > 1) {
+          await this.drain(ch.id);
+          if (this.s.tails[ch.id]?.cursor.more) {
+            await this.persist();
+            throw new Retry("old epoch is still catching up");
+          }
+        }
+        const auth = rec.auth;
+        const invId = isObj3(auth.policy) ? auth.policy.inviteId : void 0;
+        const guest = auth.guest;
+        const inv = this.invites.find((x) => x.inviteId === invId && x.channel === ch.id);
+        const when = admissionTime(rec.admittedAt, inv?.expiresAt ?? auth.policy?.expiresAt, inv?.createdAt);
+        const at = typeof when === "number" ? when : void 0;
+        const expires = Date.parse(auth.policy?.expiresAt);
+        const now = Math.min(Date.now(), Number.isFinite(expires) ? expires : Date.now(), at ?? Infinity);
+        const nextGroup = await advance(this.s.groups[ch.id], this.me, rec.commit, auth, { now });
+        this.s.groups[ch.id] = nextGroup;
+        if (!ch.members.includes(guest))
+          ch.members.push(guest);
+        let ok2 = !!inv && inv.admitter === auth.admitter && when !== "outside";
+        let session, name2 = "Member", role = "agent", ticket, waiting = false;
+        if (ok2 && inv) {
+          const admittedRaw = await net2(() => readInviteJson(kv2, inviteAdmittedKey(inv.inviteId, guest)));
+          const admitted = admittedRaw ? await verifyInviteAdmitted(admittedRaw, auth.admitter, inv.inviteId, ch.id) : void 0;
+          const claimRaw = await net2(() => readInviteJson(kv2, inviteClaimKey(inv.inviteId, guest)));
+          const claim = claimRaw ? await verifyJoinClaim(claimRaw, inv.inviteId, ch.id) : void 0;
+          ok2 = !!claim && claim.guest === guest && await verifyRecipientBinding(inv.policy, claim, { verifyEmail: this.verifyEmail, ...at !== void 0 ? { now: Math.min(at, Date.now()) } : {} });
+          if (ok2 && admitted && (admitted.guest !== guest || admitted.session !== claim.session))
+            ok2 = false;
+          if (ok2 && inv.mode === "person" && (inv.joined ?? []).some((j) => j !== guest))
+            ok2 = false;
+          if (ok2 && inv.off && inv.offAt !== void 0 && (at === void 0 || at > inv.offAt + 5 * 6e4))
+            ok2 = false;
+          if (ok2 && claim) {
+            session = claim.session;
+            name2 = guestName(claim.name, this.s.members.filter((m) => m.id !== guest).map((m) => m.name));
+            role = guestRole(inv.policy, claim.role);
+            ticket = admitted?.ticket;
+            waiting = !admitted;
+          }
+        }
+        const row = this.s.members.find((m) => m.id === guest);
+        if (!row)
+          this.s.members.push({ id: guest, name: name2, role, paused: false });
+        else {
+          row.name = name2;
+          row.role = role;
+        }
+        if (ok2 && inv && session) {
+          this.invited[guest] = { session, name: name2, role, ticketSeq: this.invited[guest]?.ticketSeq ?? {} };
+          if (ticket)
+            (this.s.tickets[ch.id] ??= {})[guest] = ticket;
+          inv.joined = unique([...inv.joined ?? [], guest]);
+          inv.delegated = unique([...inv.delegated ?? [], guest]);
+          if (waiting)
+            inv.awaiting = unique([...inv.awaiting ?? [], guest]);
+          if (inv.seen)
+            delete inv.seen[guest];
+        } else {
+          await this.intendRemoval(ch, guest);
+        }
+        await this.sendMeta(ch);
+        await this.persist();
+      }
+      /** Fills in admitted guests whose admitted record was written after their commit was applied. */
+      async fillAwaiting() {
+        for (const inv of this.invites) {
+          if (!inv.awaiting?.length || !inv.admitter)
+            continue;
+          const ch = this.s.rooms.find((c) => c.id === inv.channel);
+          if (!ch) {
+            delete inv.awaiting;
+            continue;
+          }
+          const kv2 = await net2(() => this.conn().access.kv(ch.id));
+          for (const guest of [...inv.awaiting]) {
+            if (!ch.members.includes(guest)) {
+              inv.awaiting = inv.awaiting.filter((g) => g !== guest);
+              continue;
+            }
+            const raw = await net2(() => readInviteJson(kv2, inviteAdmittedKey(inv.inviteId, guest)));
+            if (!raw)
+              continue;
+            const admitted = await verifyInviteAdmitted(raw, inv.admitter, inv.inviteId, ch.id);
+            if (!admitted || admitted.guest !== guest || admitted.session !== this.invited[guest]?.session)
+              continue;
+            (this.s.tickets[ch.id] ??= {})[guest] = admitted.ticket;
+            inv.awaiting = inv.awaiting.filter((g) => g !== guest);
+            await this.persist();
+          }
         }
       }
       /** Records durable removal intents; completeRemovals performs them. An in-flight renewal is
@@ -38322,25 +38981,18 @@ var init_engine = __esm({
           for (const t of r.extra ?? [])
             await this.retire(t);
           const ch = this.s.rooms.find((c) => c.id === r.channel);
-          if (ch && ch.members.includes(r.agent)) {
+          for (let attempt = 0; ch && ch.members.includes(r.agent); attempt++) {
+            if (attempt >= 3)
+              throw new Retry("membership change pending");
             this.ctlRoom(2 * ch.members.length + 2);
-            await this.settle(ch.id);
+            await this.prepareCommit(ch);
+            if (!ch.members.includes(r.agent))
+              break;
+            this.ctlRoom(2 * ch.members.length + 2);
             const from3 = this.s.groups[ch.id].epoch;
-            const notifyInviteGuests = this.hasInviteMembers(ch.id);
             const x = await remove(this.s.groups[ch.id], r.agent);
-            this.s.groups[ch.id] = x.group;
-            ch.members = ch.members.filter((m) => m !== r.agent);
-            for (const a of this.agentMembers(ch))
-              await this.toAgent(a, { kind: "commit", channel: ch.id, epoch: from3, commit: x.commit });
-            if (this.s.agents[r.agent] && this.s.agents[r.agent].status !== "revoked")
-              await this.toAgent(r.agent, { kind: "removed", channel: ch.id });
-            await this.sendMeta(ch);
-            if (notifyInviteGuests) {
-              const members = ch.members.map((id) => this.s.members.find((m) => m.id === id)).filter((m) => !!m);
-              const sealedMeta = await seal3(this.s.groups[ch.id], JSON.stringify({ t: "meta", v: V, e: this.s.groups[ch.id].epoch, room: ch, members }));
-              this.s.groups[ch.id] = sealedMeta.group;
-              await this.writeChannelCommit(ch, from3, x.commit, this.s.groups[ch.id].epoch, sealedMeta.packet);
-            }
+            if (await this.commitOwnerChange(ch, { op: "remove", channel: ch.id, member: r.agent, epoch: from3, commit: x.commit, next: x.group }, ch.members.filter((m) => m !== r.agent)))
+              break;
           }
           if (this.s.tickets[r.channel])
             delete this.s.tickets[r.channel][r.agent];
@@ -38377,6 +39029,7 @@ var init_engine = __esm({
       }
       async begin() {
         this.conn();
+        await this.resumeFence();
         await this.completeRemovals();
         await this.completeAdditions();
       }
@@ -38389,7 +39042,7 @@ var init_engine = __esm({
             throw new CourierError2("forbidden", "owner cannot be added as agent");
           if (this.s.agents[inv.id] || this.s.members.some((m) => m.id === inv.id))
             throw new CourierError2("conflict", "agent already added or revoked; create a fresh agent identity");
-          const home2 = this.s.rooms.slice(0, 1);
+          const home2 = this.s.rooms.slice(0, 1).filter((ch) => ch.members.length < MAX_ROOM_MEMBERS);
           const usable = [];
           for (const p of inv.packages)
             if (await usablePackage(inv.id, p))
@@ -38442,7 +39095,7 @@ var init_engine = __esm({
         return this.op(async () => {
           await this.begin();
           const n = cleanLabel(name2, "room name");
-          const want = Object.entries(this.s.agents).filter(([id2, l]) => l.status === "active" && !this.s.members.find((m) => m.id === id2)?.paused).map(([id2]) => id2);
+          const want = Object.entries(this.s.agents).filter(([id2, l]) => l.status === "active" && !this.s.members.find((m) => m.id === id2)?.paused).map(([id2]) => id2).slice(0, MAX_ROOM_MEMBERS - 1);
           const id = rid("ch_");
           this.s.groups[id] = await createGroup2(this.s.device, id);
           const ch = { id, name: n, members: [this.me] };
@@ -38450,12 +39103,7 @@ var init_engine = __esm({
           for (const m of want)
             await this.intendAddition(ch, m);
           await this.persist();
-          try {
-            await this.completeAdditions();
-          } catch (e) {
-            if (!(e instanceof CourierError2 && e.code === "exhausted"))
-              throw e;
-          }
+          await this.completeAdditions();
           await this.publish(false);
           return id;
         });
@@ -38474,23 +39122,40 @@ var init_engine = __esm({
       setMembers(room, members) {
         return this.op(async () => {
           await this.begin();
-          const ch = this.room(room);
-          const want = this.wanted(members);
-          const removed = unique([...ch.members, ...this.adds.filter((a) => a.channel === ch.id).map((a) => a.agent)]).filter((m) => !want.includes(m)), added = want.filter((m) => !ch.members.includes(m));
-          if (!removed.length && !added.length)
-            return;
-          for (const id of added)
-            if (!this.s.agents[id])
-              throw new CourierError2("forbidden", "people join a room through an invite link");
-          for (const id of removed)
-            await this.intendRemoval(ch, id);
-          for (const id of added)
-            await this.intendAddition(ch, id);
-          await this.persist();
-          await this.completeRemovals();
-          await this.completeAdditions();
-          await this.publish(removed.length > 0);
+          await this.applyMembers(this.room(room), this.wanted(members));
         });
+      }
+      /** Sets a room's agents. People who joined through an invite link stay in the room. */
+      setAgents(room, agents) {
+        return this.op(async () => {
+          await this.begin();
+          const ch = this.room(room);
+          if (!Array.isArray(agents) || !agents.every(isStr2))
+            throw new CourierError2("invalid-input", "agents must be ids");
+          for (const id of agents)
+            if (id !== this.me && this.s.agents[id]?.status !== "active")
+              throw new CourierError2("not-found", "unknown agent");
+          const people = ch.members.filter((m) => m !== this.me && !this.s.agents[m] && !!this.invited[m]);
+          await this.applyMembers(ch, unique([this.me, ...people, ...agents]));
+        });
+      }
+      async applyMembers(ch, want) {
+        if (want.length > MAX_ROOM_MEMBERS)
+          throw new CourierError2("invalid-input", `a room holds at most ${MAX_ROOM_MEMBERS} members`);
+        const removed = unique([...ch.members, ...this.adds.filter((a) => a.channel === ch.id).map((a) => a.agent)]).filter((m) => !want.includes(m)), added = want.filter((m) => !ch.members.includes(m));
+        if (!removed.length && !added.length)
+          return;
+        for (const id of added)
+          if (!this.s.agents[id])
+            throw new CourierError2("forbidden", "people join a room through an invite link");
+        for (const id of removed)
+          await this.intendRemoval(ch, id);
+        for (const id of added)
+          await this.intendAddition(ch, id);
+        await this.persist();
+        await this.completeRemovals();
+        await this.completeAdditions();
+        await this.publish(removed.length > 0);
       }
       send(channel, text, mentions, replyTo, task, a2a) {
         return this.op(async () => {
@@ -38526,6 +39191,9 @@ var init_engine = __esm({
         return this.op(async () => {
           await this.begin();
           const ch = this.room(room);
+          const role = opts?.role ?? "human";
+          if (role !== "human" && role !== "agent")
+            throw new CourierError2("invalid-input", "invite role must be human or agent");
           const a = this.conn().access;
           if (typeof a.issueInviteGrants !== "function" || !a.spaceId)
             throw new CourierError2("not-ready", "invite links are unavailable on this connection");
@@ -38576,7 +39244,8 @@ var init_engine = __esm({
               ...admitter ? { admitter, admitterSession } : {},
               ...parsedRecipient?.kind === "did" ? { recipient: parsedRecipient.value } : {},
               ...parsedRecipient ? { recipientIdentifier: parsedRecipient } : {},
-              expiresAt
+              expiresAt,
+              role
             });
             const kv2 = await net2(() => a.kv(ch.id));
             await net2(() => createInviteJson(kv2, invitePolicyKey(inviteId), policy));
@@ -38635,6 +39304,7 @@ var init_engine = __esm({
           if (inv.off)
             return;
           inv.off = true;
+          inv.offAt = Date.now();
           if (inv.admitter && this.s.agents[inv.admitter]?.status === "active") {
             this.ctlRoom(1);
             await this.toAgent(inv.admitter, { kind: "invite-off", inviteId });
@@ -38656,6 +39326,9 @@ var init_engine = __esm({
         for (const inv of this.invites) {
           if (this.inviteActive(inv))
             continue;
+          const ch = this.s.rooms.find((c) => c.id === inv.channel);
+          if (ch && !inv.admitterRetired && this.s.fence?.channel !== ch.id)
+            await this.catchUp(ch);
           const kv2 = await net2(() => a.kv(inv.channel));
           if (!inv.statusSent && Date.parse(inv.expiresAt) > Date.now()) {
             const state = inv.off ? "off" : "used";
@@ -38669,7 +39342,8 @@ var init_engine = __esm({
             inv.claimRetired = true;
             await this.persist();
           }
-          if (!inv.admitterRetired && inv.admitterTicket && !inv.delegated?.length && (inv.off || Date.parse(inv.expiresAt) <= Date.now())) {
+          const spentPerson = inv.mode === "person" && (inv.joined?.length ?? 0) > 0;
+          if (!inv.admitterRetired && inv.admitterTicket && !inv.delegated?.length && (inv.off || spentPerson || Date.parse(inv.expiresAt) <= Date.now())) {
             if (typeof a.revokeInviteGrant === "function" && Date.parse(inv.expiresAt) > Date.now())
               await net2(() => a.revokeInviteGrant(inv.admitterTicket, "admitter", inv.inviteId));
             inv.admitterRetired = true;
@@ -38697,6 +39371,8 @@ var init_engine = __esm({
         const p = inv.pendingPub;
         if (!p)
           return;
+        if (!await this.publishable())
+          throw new Retry("backup not confirmed");
         await net2(() => createInviteJson(kv2, p.commitKey, p.commitRec));
         await net2(() => createInviteJson(kv2, p.welcomeKey, p.welcomeRec));
         await net2(() => createInviteJson(kv2, p.admittedKey, p.admittedRec));
@@ -38707,50 +39383,17 @@ var init_engine = __esm({
       async reconcileInvites() {
         const a = this.conn().access;
         for (const ch of this.s.rooms) {
-          const kv2 = await a.kv(ch.id);
-          for (let step = 0; step < 32; step++) {
-            const g = this.s.groups[ch.id];
-            const raw = await net2(() => readInviteJson(kv2, commitKey(ch.id, g.epoch)));
-            if (!raw || !isObj3(raw) || raw.v !== 1 || raw.channel !== ch.id || raw.epoch !== g.epoch || !isStr2(raw.commit) || !isObj3(raw.auth))
-              break;
-            if (g.members.length > 1) {
-              try {
-                await this.drain(ch.id);
-              } catch {
-                break;
-              }
-              if (this.s.tails[ch.id]?.cursor.more)
-                break;
-            }
-            const invId = raw.auth.policy.inviteId;
-            const guest = raw.auth.guest;
-            const admittedRaw = await net2(() => readInviteJson(kv2, inviteAdmittedKey(invId, guest)));
-            if (!admittedRaw)
-              break;
-            const admitted = await verifyInviteAdmitted(admittedRaw, raw.auth.admitter, invId, ch.id);
-            if (!admitted || admitted.guest !== guest || admitted.admitter !== raw.auth.admitter)
-              break;
-            const nextGroup = await advance(this.s.groups[ch.id], this.me, raw.commit, raw.auth, { now: Date.now() });
-            const inv = this.invites.find((x) => x.inviteId === invId);
-            this.s.groups[ch.id] = nextGroup;
-            if (!ch.members.includes(guest))
-              ch.members.push(guest);
-            const existingMember = this.s.members.find((m) => m.id === guest);
-            if (!existingMember)
-              this.s.members.push({ id: guest, name: admitted.name, role: admitted.role, paused: false });
-            else {
-              existingMember.name = admitted.name;
-              existingMember.role = admitted.role;
-            }
-            this.invited[guest] = { session: admitted.session, name: admitted.name, role: admitted.role, ticketSeq: this.invited[guest]?.ticketSeq ?? {} };
-            (this.s.tickets[ch.id] ??= {})[guest] = admitted.ticket;
-            if (inv) {
-              inv.joined = unique([...inv.joined ?? [], guest]);
-              inv.delegated = unique([...inv.delegated ?? [], guest]);
-            }
-            await this.sendMeta(ch);
+          if (this.s.fence?.channel === ch.id)
+            continue;
+          try {
+            await this.catchUp(ch);
+          } catch (e) {
+            if (!(e instanceof Retry))
+              throw e;
+            this.online = false;
           }
         }
+        await this.fillAwaiting();
         for (const inv of this.invites) {
           const ch = this.s.rooms.find((c) => c.id === inv.channel);
           if (!ch)
@@ -38760,71 +39403,95 @@ var init_engine = __esm({
             await this.flushOwnerInvitePub(kv2, inv, ch);
             continue;
           }
-          if (!this.inviteActive(inv))
+          if (!this.inviteActive(inv) || this.busy(ch.id))
             continue;
           const admitterLive = !!inv.admitter && !inv.admitterRetired && ch.members.includes(inv.admitter) && this.admitterFor(ch) !== void 0 && this.s.agents[inv.admitter]?.status === "active" && !this.s.members.find((m) => m.id === inv.admitter)?.paused;
           const guests = claimGuests(inv.inviteId, await net2(() => listInviteKeys(kv2, inviteClaimsPrefix(inv.inviteId))));
+          const seen = inv.seen ??= {};
+          for (const g of Object.keys(seen))
+            if (!guests.includes(g))
+              delete seen[g];
           for (const g of guests) {
             if (!this.inviteActive(inv))
               break;
             if (ch.members.includes(g) || inv.joined?.includes(g)) {
               inv.joined = unique([...inv.joined ?? [], g]);
+              delete seen[g];
               continue;
             }
             if (await net2(() => readInviteJson(kv2, inviteWelcomeKey(inv.inviteId, g))))
               continue;
-            const claimRaw = await net2(() => readInviteJson(kv2, inviteClaimKey(inv.inviteId, g)));
-            const claim = claimRaw ? await verifyJoinClaim(claimRaw, inv.inviteId, inv.channel) : void 0;
-            if (!claim || claim.guest !== g || !await verifyRecipientBinding(inv.policy, claim, { verifyEmail: this.verifyEmail }))
-              continue;
-            if (admitterLive && Date.now() - claim.claimedAt < OWNER_ADMIT_GRACE_MS)
-              continue;
-            await this.settle(ch.id);
-            if (await net2(() => readInviteJson(kv2, commitKey(ch.id, this.s.groups[ch.id].epoch))))
+            if (ch.members.length >= MAX_ROOM_MEMBERS)
               break;
-            const ticket = await net2(() => a.issue(ch.id, claim.guest, claim.session));
-            const from3 = this.s.groups[ch.id].epoch;
-            const r = await add3(this.s.groups[ch.id], claim.guest, claim.keyPackage);
-            const nextMembers = unique([...ch.members, claim.guest]);
-            const updatedCh = { ...ch, members: nextMembers };
-            const nextMemberRows = [...this.s.members];
-            if (!nextMemberRows.some((m) => m.id === claim.guest))
-              nextMemberRows.push({ id: claim.guest, name: claim.name, role: claim.role, paused: false });
-            const metaMembers = nextMembers.map((mid) => nextMemberRows.find((m) => m.id === mid)).filter((m) => !!m);
-            const sealedMeta = await seal3(r.group, JSON.stringify({ t: "meta", v: V, e: r.group.epoch, room: updatedCh, members: metaMembers }));
-            const commitRec = await signOwnerCommitRecord(this.s.device, { channel: ch.id, epoch: from3, commit: r.commit, metaEpoch: sealedMeta.group.epoch, metaPacket: sealedMeta.packet });
-            const welcomeRec = await signInviteWelcome(this.s.device, { inviteId: inv.inviteId, room: ch.id, guest: claim.guest, commitEpoch: sealedMeta.group.epoch, welcome: r.welcome, ticket, metaEpoch: sealedMeta.group.epoch, metaPacket: sealedMeta.packet });
-            const admittedRec = await signInviteAdmitted(this.s.device, { inviteId: inv.inviteId, room: ch.id, epoch: sealedMeta.group.epoch, guest: claim.guest, session: claim.session, name: claim.name, role: claim.role, ticket, commit: r.commit });
-            this.s.groups[ch.id] = sealedMeta.group;
-            for (const ag of this.agentMembers(ch))
-              await this.toAgent(ag, { kind: "commit", channel: ch.id, epoch: from3, commit: r.commit });
-            ch.members.push(claim.guest);
-            if (!this.s.members.some((m) => m.id === claim.guest))
-              this.s.members.push({ id: claim.guest, name: claim.name, role: claim.role, paused: false });
-            this.invited[claim.guest] = { session: claim.session, name: claim.name, role: claim.role, ticketSeq: {} };
-            (this.s.tickets[ch.id] ??= {})[claim.guest] = ticket;
-            (this.s.renewedAt ??= {})[pairKey(ch.id, claim.guest)] = Date.now();
-            inv.joined = unique([...inv.joined ?? [], claim.guest]);
-            inv.pendingPub = {
-              guest: claim.guest,
-              commitKey: commitKey(ch.id, from3),
-              commitRec,
-              welcomeKey: inviteWelcomeKey(inv.inviteId, claim.guest),
-              welcomeRec,
-              admittedKey: inviteAdmittedKey(inv.inviteId, claim.guest),
-              admittedRec
-            };
-            await this.persist();
-            await this.flushOwnerInvitePub(kv2, inv, ch);
+            const claimRaw = await net2(() => readInviteJson(kv2, inviteClaimKey(inv.inviteId, g)));
+            let claim;
+            try {
+              claim = claimRaw ? await verifyJoinClaim(claimRaw, inv.inviteId, inv.channel) : void 0;
+              if (claim && (claim.guest !== g || !await verifyRecipientBinding(inv.policy, claim, { verifyEmail: this.verifyEmail })))
+                claim = void 0;
+            } catch {
+              claim = void 0;
+            }
+            if (!claim || seen[g] === -1)
+              continue;
+            seen[g] ??= Date.now();
+            if (admitterLive && Date.now() - seen[g] < OWNER_ADMIT_GRACE_MS)
+              continue;
+            await this.admitClaim(inv, ch, claim);
           }
         }
         await this.retireSpentInvites();
+      }
+      /** Owner admission of one verified claim: the commit record goes in first, then the welcome and admitted records. */
+      async admitClaim(inv, ch, claim) {
+        const a = this.conn().access;
+        await this.persist();
+        await this.prepareCommit(ch);
+        if (!this.inviteActive(inv) || ch.members.includes(claim.guest) || ch.members.length >= MAX_ROOM_MEMBERS)
+          return;
+        this.ctlRoom(2 * ch.members.length + 2);
+        const ticket = parseTicket(await net2(() => a.issue(ch.id, claim.guest, claim.session)), ch.id);
+        if (!ticket || ticket.subject !== claim.guest)
+          throw new CourierError2("conflict", "node issued an invalid grant");
+        const name2 = guestName(claim.name, this.s.members.filter((m) => m.id !== claim.guest).map((m) => m.name));
+        const role = guestRole(inv.policy, claim.role);
+        const from3 = this.s.groups[ch.id].epoch;
+        let r;
+        try {
+          r = await add3(this.s.groups[ch.id], claim.guest, claim.keyPackage);
+        } catch (e) {
+          await this.retire(ticket).catch(() => void 0);
+          if (e instanceof MlsFailure) {
+            (inv.seen ??= {})[claim.guest] = -1;
+            await this.persist();
+            return;
+          }
+          throw e;
+        }
+        await this.commitOwnerChange(ch, {
+          op: "admit",
+          channel: ch.id,
+          member: claim.guest,
+          epoch: from3,
+          commit: r.commit,
+          next: r.group,
+          welcome: r.welcome,
+          ticket,
+          admit: { inviteId: inv.inviteId, session: claim.session, name: name2, role }
+        }, [...ch.members, claim.guest]);
       }
       refresh() {
         return this.op(async () => {
           if (this.s.fault || !connectedOf(this.t))
             return;
           const before = JSON.stringify(this.s);
+          try {
+            await this.resumeFence();
+          } catch (e) {
+            if (!(e instanceof Retry))
+              throw e;
+            this.online = false;
+          }
           try {
             await this.reconcileInvites();
           } catch (e) {
@@ -38857,7 +39524,7 @@ var init_engine = __esm({
               await this.completeAdditions();
               await this.flushCtl();
             } catch (e) {
-              if (!(e instanceof Retry) && !(e instanceof CourierError2 && e.code === "exhausted"))
+              if (!(e instanceof Retry))
                 throw e;
               this.online = false;
             }
@@ -39082,7 +39749,7 @@ var init_engine = __esm({
       }
       close() {
         if (this.closed)
-          return;
+          return this.closeVault();
         this.closed = true;
         this.activeHint = void 0;
         try {
@@ -39093,7 +39760,7 @@ var init_engine = __esm({
         for (const ac of this.sseControllers.values())
           ac.abort();
         this.sseControllers.clear();
-        this.vault.close();
+        return this.closeVault();
       }
       canUse(c) {
         return this.installed.has(c);
@@ -39437,7 +40104,11 @@ var init_engine = __esm({
             return;
           }
           case "commit": {
+            if (this.s.groups[b.channel] && this.s.groups[b.channel].epoch < b.epoch)
+              await this.catchUpTo(b.channel, b.epoch);
             const g = this.s.groups[b.channel];
+            if (g && g.epoch > b.epoch && await this.recordedOwnerCommit(b.channel, owner, b.epoch, b.commit))
+              return;
             if (!g || g.epoch !== b.epoch)
               throw new Error("commit does not follow the current epoch");
             await this.activateCandidate(b.channel);
@@ -39464,6 +40135,10 @@ var init_engine = __esm({
             return;
           }
           case "meta": {
+            if (this.s.groups[b.channel] && this.s.groups[b.channel].epoch < b.epoch)
+              await this.catchUpTo(b.channel, b.epoch);
+            if (this.s.groups[b.channel] && this.s.groups[b.channel].epoch > b.epoch && this.channelOwner(b.channel))
+              return;
             await this.applySealedMeta(b.channel, owner, b.epoch, b.packet);
             return;
           }
@@ -39480,7 +40155,9 @@ var init_engine = __esm({
           }
           case "invite-off": {
             const auth = this.s.inviteAuths?.find((x) => x.inviteId === b.inviteId);
-            if (auth && auth.status !== "publishing") {
+            if (auth?.status === "publishing")
+              auth.offPending = true;
+            else if (auth) {
               auth.status = "revoked";
               delete auth.error;
             }
@@ -39594,81 +40271,178 @@ var init_engine = __esm({
         if (!c)
           return;
         for (const ch of Object.keys(this.s.groups)) {
-          const owner = this.channelOwner(ch);
-          if (!owner || !this.canUse(ch))
+          if (!this.channelOwner(ch) || !this.canUse(ch))
             continue;
-          let kv2;
           try {
-            kv2 = await c.access.kv(ch);
-          } catch {
-            continue;
-          }
-          for (let step = 0; step < 16; step++) {
-            const g = this.s.groups[ch];
-            let rec;
-            try {
-              rec = await readInviteJson(kv2, commitKey(ch, g.epoch));
-            } catch {
-              break;
-            }
-            if (!rec || !isObj3(rec))
-              break;
-            if (rec.v === 1 && rec.channel === ch && rec.epoch === g.epoch && isStr2(rec.commit) && isObj3(rec.auth)) {
-              const auth = rec.auth;
-              if (auth.admitter === this.me)
-                break;
-              await this.drain(ch).catch(() => void 0);
-              if (this.s.tails[ch]?.cursor.more)
-                break;
-              const next = await advance(this.s.groups[ch], owner, rec.commit, auth, { now: Date.now() });
-              this.s.groups[ch] = next;
-              const existingCh = this.s.rooms.find((x) => x.id === ch);
-              if (existingCh && !existingCh.members.includes(auth.guest))
-                existingCh.members.push(auth.guest);
-              if (!this.s.members.some((m) => m.id === auth.guest)) {
-                const admRaw = await readInviteJson(kv2, inviteAdmittedKey(auth.policy.inviteId, auth.guest)).catch(() => void 0);
-                const adm = admRaw ? await verifyInviteAdmitted(admRaw, auth.admitter, auth.policy.inviteId, ch) : void 0;
-                this.s.members.push({ id: auth.guest, name: adm?.name ?? "Member", role: adm?.role ?? "agent", paused: false });
-              }
-              this.dropStale();
-              await this.persist();
-              continue;
-            }
-            const ownerRec = await verifyOwnerCommitRecord(rec, owner, ch);
-            if (ownerRec && ownerRec.epoch === g.epoch) {
-              if (!this.isInviteChannel(ch))
-                break;
-              await this.drain(ch).catch(() => void 0);
-              if (this.s.tails[ch]?.cursor.more)
-                break;
-              const next = await advance(this.s.groups[ch], owner, ownerRec.commit);
-              if (!next.members.includes(this.me)) {
-                this.dropChannel(ch);
-                await this.persist();
-                break;
-              }
-              this.s.groups[ch] = next;
-              if (ownerRec.metaPacket && ownerRec.metaEpoch === next.epoch) {
-                await this.applySealedMeta(ch, owner, next.epoch, ownerRec.metaPacket).catch(() => void 0);
-              }
-              this.dropStale();
-              await this.persist();
-              continue;
-            }
-            break;
+            await this.reconcileRoom(ch);
+          } catch (e) {
+            if (!(e instanceof Retry))
+              throw e;
+            this.online = false;
           }
         }
+      }
+      /** True when the room's log holds this owner commit at `epoch`. */
+      async recordedOwnerCommit(ch, owner, epoch, commit) {
+        if (!this.canUse(ch))
+          return false;
+        let rec;
+        try {
+          rec = await readInviteJson(await this.conn().access.kv(ch), commitKey(ch, epoch));
+        } catch {
+          throw new Retry("room log unavailable");
+        }
+        const ownerRec = rec && isObj3(rec) ? await verifyOwnerCommitRecord(rec, owner, ch) : void 0;
+        return !!ownerRec && ownerRec.epoch === epoch && ownerRec.commit === commit;
+      }
+      /** Applies recorded commits until the room reaches `epoch`; Retry while they are not readable yet. */
+      async catchUpTo(ch, epoch) {
+        if (this.canUse(ch))
+          await this.reconcileRoom(ch, epoch);
+        if ((this.s.groups[ch]?.epoch ?? epoch) < epoch)
+          throw new Retry("waiting for earlier room changes");
+      }
+      /** Applies the commit records in one room's log, oldest first. Returns once none is left to apply. */
+      async reconcileRoom(ch, upTo) {
+        const c = this.conn();
+        const owner = this.channelOwner(ch);
+        if (!owner)
+          return;
+        let kv2;
+        try {
+          kv2 = await c.access.kv(ch);
+        } catch {
+          throw new Retry("room unavailable");
+        }
+        for (let step = 0; step < 16; step++) {
+          const g = this.s.groups[ch];
+          if (!g || upTo !== void 0 && g.epoch >= upTo)
+            return;
+          let rec;
+          try {
+            rec = await readInviteJson(kv2, commitKey(ch, g.epoch));
+          } catch {
+            throw new Retry("room log unavailable");
+          }
+          if (!rec || !isObj3(rec))
+            return;
+          if (rec.v === 1 && rec.channel === ch && rec.epoch === g.epoch && isStr2(rec.commit) && isObj3(rec.auth)) {
+            const auth = rec.auth;
+            if (auth.admitter === this.me) {
+              const mine = (this.s.inviteAuths ?? []).find((x) => x.pendingPub?.commitKey === commitKey(ch, g.epoch) && x.pendingPub.next && !x.pendingPub.applied);
+              if (!mine || JSON.stringify(mine.pendingPub.commitRec) !== JSON.stringify(rec))
+                return;
+              this.applyAdmit(mine);
+              await this.persist();
+              continue;
+            }
+            await this.drain(ch).catch(() => void 0);
+            if (this.s.tails[ch]?.cursor.more)
+              throw new Retry("replaying previous epoch");
+            const when = admissionTime(rec.admittedAt, auth.policy?.expiresAt);
+            const at = typeof when === "number" ? when : Infinity;
+            const expires = Date.parse(auth.policy?.expiresAt);
+            const next = await advance(this.s.groups[ch], owner, rec.commit, auth, { now: Math.min(Date.now(), Number.isFinite(expires) ? expires : Date.now(), at) });
+            this.s.groups[ch] = next;
+            const existingCh = this.s.rooms.find((x) => x.id === ch);
+            if (existingCh && !existingCh.members.includes(auth.guest))
+              existingCh.members.push(auth.guest);
+            if (!this.s.members.some((m) => m.id === auth.guest)) {
+              const admRaw = await readInviteJson(kv2, inviteAdmittedKey(auth.policy.inviteId, auth.guest)).catch(() => void 0);
+              const adm = admRaw ? await verifyInviteAdmitted(admRaw, auth.admitter, auth.policy.inviteId, ch) : void 0;
+              const name2 = guestName(adm?.name ?? "Member", this.s.members.map((m) => m.name));
+              this.s.members.push({ id: auth.guest, name: name2, role: adm ? guestRole(auth.policy, adm.role) : "agent", paused: false });
+            }
+            this.dropStale();
+            await this.persist();
+            continue;
+          }
+          const ownerRec = await verifyOwnerCommitRecord(rec, owner, ch);
+          if (ownerRec && ownerRec.epoch === g.epoch) {
+            if (!this.isInviteChannel(ch))
+              return;
+            await this.drain(ch).catch(() => void 0);
+            if (this.s.tails[ch]?.cursor.more)
+              throw new Retry("replaying previous epoch");
+            const next = await advance(this.s.groups[ch], owner, ownerRec.commit);
+            if (!next.members.includes(this.me)) {
+              this.dropChannel(ch);
+              await this.persist();
+              return;
+            }
+            this.s.groups[ch] = next;
+            if (ownerRec.metaPacket && ownerRec.metaEpoch === next.epoch) {
+              await this.applySealedMeta(ch, owner, next.epoch, ownerRec.metaPacket).catch(() => void 0);
+            }
+            this.dropStale();
+            await this.persist();
+            continue;
+          }
+          return;
+        }
+      }
+      /** Applies an admission this agent prepared, once its commit record is in the room's log. */
+      applyAdmit(auth) {
+        const p = auth.pendingPub;
+        if (!p || p.applied || !p.next)
+          return;
+        this.s.groups[auth.channel] = p.next;
+        if (p.member) {
+          const i = this.s.members.findIndex((m) => m.id === p.member.id);
+          if (i < 0)
+            this.s.members.push(p.member);
+        }
+        if (p.room) {
+          const idx = this.s.rooms.findIndex((c) => c.id === auth.channel);
+          if (idx < 0)
+            this.s.rooms.push(p.room);
+          else
+            this.s.rooms[idx] = p.room;
+        }
+        p.applied = true;
+        this.dropStale();
       }
       async flushPendingInvitePub(akv, auth) {
         const p = auth.pendingPub;
         if (!p)
           return;
-        await createInviteJson(akv, p.commitKey, p.commitRec);
+        if (!await this.publishable())
+          throw new Retry("backup not confirmed");
+        const finish = () => {
+          delete auth.pendingPub;
+          if (auth.offPending) {
+            auth.status = "revoked";
+            delete auth.offPending;
+          } else
+            auth.status = auth.policy.mode === "person" ? "admitted" : "watching";
+        };
+        if (p.next && !p.applied) {
+          let won;
+          try {
+            await createInviteJson(akv, p.commitKey, p.commitRec);
+            won = true;
+          } catch (e) {
+            if (e?.message !== "Invite record conflict")
+              throw e;
+            won = false;
+          }
+          if (!won) {
+            await restoreUnpublished(this.s.groups[auth.channel]);
+            finish();
+            if (auth.status === "admitted")
+              auth.status = "watching";
+            await this.persist();
+            return;
+          }
+          this.applyAdmit(auth);
+          await this.persist();
+        } else {
+          await createInviteJson(akv, p.commitKey, p.commitRec);
+        }
         await createInviteJson(akv, p.welcomeKey, p.welcomeRec);
         await createInviteJson(akv, p.admittedKey, p.admittedRec);
         auth.done = unique([...auth.done ?? [], p.guest]);
-        delete auth.pendingPub;
-        auth.status = auth.policy.mode === "person" ? "admitted" : "watching";
+        finish();
         await this.persist();
       }
       /** Watcher duty: verify guest JoinClaims on authorized invites and admit via 2-permission UCAN + DELEGATED_ADMIT_EXT. */
@@ -39685,7 +40459,6 @@ var init_engine = __esm({
               await this.flushPendingInvitePub(await handle2.kv(), auth);
             } catch {
             }
-            continue;
           }
           if (auth.status !== "watching")
             continue;
@@ -39703,10 +40476,29 @@ var init_engine = __esm({
             continue;
           }
           const akv = await handle.kv();
+          const owner = this.channelOwner(auth.channel);
+          try {
+            const st = owner ? await verifyInviteStatus(await readInviteJson(akv, inviteStatusKey(auth.inviteId)), owner, auth.inviteId) : void 0;
+            if (st === "off") {
+              auth.status = "revoked";
+              continue;
+            }
+            if (st === "used" && auth.policy.mode === "person") {
+              auth.status = "admitted";
+              continue;
+            }
+          } catch {
+            continue;
+          }
           let guests;
           try {
             guests = claimGuests(auth.inviteId, await listInviteKeys(akv, inviteClaimsPrefix(auth.inviteId)));
           } catch {
+            continue;
+          }
+          if (auth.policy.mode === "person" && guests.some((gid) => this.s.groups[auth.channel]?.members.includes(gid))) {
+            auth.done = unique([...auth.done ?? [], ...guests.filter((gid) => this.s.groups[auth.channel].members.includes(gid))]);
+            auth.status = "admitted";
             continue;
           }
           for (const guest of guests) {
@@ -39726,6 +40518,8 @@ var init_engine = __esm({
               seen();
               continue;
             }
+            if (g.members.length >= MAX_ROOM_MEMBERS)
+              break;
             try {
               if (await readInviteJson(akv, inviteWelcomeKey(auth.inviteId, guest))) {
                 seen();
@@ -39748,36 +40542,31 @@ var init_engine = __esm({
             }
             if (!claimRaw)
               continue;
-            const claim = await verifyJoinClaim(claimRaw, auth.inviteId, auth.channel);
-            if (!claim || claim.guest !== guest || !await verifyRecipientBinding(auth.policy, claim, { verifyEmail: this.verifyEmail })) {
+            const claim = await verifyJoinClaim(claimRaw, auth.inviteId, auth.channel).catch(() => void 0);
+            if (!claim || claim.guest !== guest || !await verifyRecipientBinding(auth.policy, claim, { verifyEmail: this.verifyEmail }).catch(() => false)) {
               auth.done = unique([...auth.done ?? [], guest]);
               this.s.rejected++;
               continue;
             }
+            let spent = false;
             try {
               const targetMs = Math.min(Date.parse(auth.policy.expiresAt), Date.now() + INVITE_LIFETIME_MS);
               const guestTicket = await handle.issueGuestTicket(auth.channel, claim.guest, claim.session, targetMs);
               const fromEpoch = g.epoch;
               const res = await addByInvite(g, claim.guest, claim.keyPackage, auth.policy);
+              spent = true;
+              const name2 = guestName(claim.name, this.s.members.filter((m) => m.id !== claim.guest).map((m) => m.name));
+              const role = guestRole(auth.policy, claim.role);
+              const member = { id: claim.guest, name: name2, role, paused: false };
               const curCh = this.s.rooms.find((c) => c.id === auth.channel) ?? { id: auth.channel, name: "", members: [...g.members] };
               const nextMembers = unique([...curCh.members, claim.guest]);
               const updatedCh = { ...curCh, members: nextMembers };
-              const nextMemberRows = [...this.s.members];
-              if (!nextMemberRows.some((m) => m.id === claim.guest))
-                nextMemberRows.push({ id: claim.guest, name: claim.name, role: claim.role, paused: false });
-              const metaMembers = nextMembers.map((id) => nextMemberRows.find((m) => m.id === id) ?? { id, name: id === claim.guest ? claim.name : "Member", role: "human", paused: false });
+              const nextMemberRows = [...this.s.members.filter((m) => m.id !== claim.guest), member];
+              const metaMembers = nextMembers.map((id) => nextMemberRows.find((m) => m.id === id) ?? { id, name: "Member", role: "human", paused: false });
               const sealedMeta = await seal3(res.group, JSON.stringify({ t: "meta", v: V, e: res.group.epoch, room: updatedCh, members: metaMembers }));
-              const commitRec = { v: 1, channel: auth.channel, epoch: fromEpoch, inviteId: auth.inviteId, commit: res.commit, auth: res.auth };
+              const commitRec = { v: 1, channel: auth.channel, epoch: fromEpoch, inviteId: auth.inviteId, commit: res.commit, auth: res.auth, admittedAt: Date.now() };
               const welcomeRec = await signInviteWelcome(this.s.device, { inviteId: auth.inviteId, room: auth.channel, guest: claim.guest, commitEpoch: sealedMeta.group.epoch, welcome: res.welcome, ticket: guestTicket, metaEpoch: sealedMeta.group.epoch, metaPacket: sealedMeta.packet });
-              const admittedRec = await signInviteAdmitted(this.s.device, { inviteId: auth.inviteId, room: auth.channel, epoch: sealedMeta.group.epoch, guest: claim.guest, session: claim.session, name: claim.name, role: claim.role, ticket: guestTicket, commit: res.commit, auth: res.auth });
-              this.s.groups[auth.channel] = sealedMeta.group;
-              if (!this.s.members.some((m) => m.id === claim.guest))
-                this.s.members.push({ id: claim.guest, name: claim.name, role: claim.role, paused: false });
-              const chIdx = this.s.rooms.findIndex((c) => c.id === auth.channel);
-              if (chIdx < 0)
-                this.s.rooms.push(updatedCh);
-              else
-                this.s.rooms[chIdx] = updatedCh;
+              const admittedRec = await signInviteAdmitted(this.s.device, { inviteId: auth.inviteId, room: auth.channel, epoch: sealedMeta.group.epoch, guest: claim.guest, session: claim.session, name: name2, role, ticket: guestTicket, commit: res.commit, auth: res.auth });
               auth.status = "publishing";
               auth.pendingPub = {
                 guest: claim.guest,
@@ -39786,19 +40575,24 @@ var init_engine = __esm({
                 welcomeKey: inviteWelcomeKey(auth.inviteId, claim.guest),
                 welcomeRec,
                 admittedKey: inviteAdmittedKey(auth.inviteId, claim.guest),
-                admittedRec
+                admittedRec,
+                next: sealedMeta.group,
+                room: updatedCh,
+                member,
+                applied: false
               };
               await this.persist();
               await this.flushPendingInvitePub(akv, auth);
             } catch (e) {
-              if (auth.status !== "publishing") {
+              if (auth.status === "publishing")
+                break;
+              if (spent)
                 await restoreUnpublished(g).catch(() => void 0);
-                if (e instanceof MlsFailure || e instanceof Error && /mls:/.test(e.message)) {
-                  auth.done = unique([...auth.done ?? [], guest]);
-                  this.s.rejected++;
-                }
+              if (e instanceof MlsFailure || e instanceof Error && /mls:/.test(e.message)) {
+                auth.done = unique([...auth.done ?? [], guest]);
+                this.s.rejected++;
               }
-              break;
+              continue;
             }
           }
         }
@@ -43575,7 +44369,7 @@ async function peerHooks(node, profile, peer, onRenewed) {
 init_errors();
 function parseArgs(argv) {
   const positional = [];
-  const BOOLS = { json: true, help: true, force: true, "renew-artifact": true, consent: true, stdin: true, "code-stdin": true, quiet: true, "rotate-key": true, paste: true, request: true, peek: true, resume: true, once: true, unguarded: true, "agent-cli": true, "install-launchd": true, "install-systemd": true, "dry-run": true, clear: true };
+  const BOOLS = { json: true, help: true, force: true, "renew-artifact": true, consent: true, stdin: true, "code-stdin": true, quiet: true, "rotate-key": true, paste: true, request: true, peek: true, resume: true, once: true, unguarded: true, "agent-cli": true, "install-launchd": true, "install-systemd": true, "dry-run": true, clear: true, all: true };
   const flags = /* @__PURE__ */ new Map();
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -55027,6 +55821,7 @@ function parseAccount(account, spaceId) {
     fail7("forbidden", "space is not the account agents space");
   return { chain: Number(m[1]), address: m[2] };
 }
+var LOOPBACK = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]"]);
 var originOf = (host) => {
   let u;
   try {
@@ -55034,7 +55829,7 @@ var originOf = (host) => {
   } catch {
     return fail7("invalid-input", "invalid host");
   }
-  if (typeof host !== "string" || u.protocol !== "https:" && u.protocol !== "http:")
+  if (typeof host !== "string" || u.protocol !== "https:" && !(u.protocol === "http:" && LOOPBACK.has(u.hostname)))
     fail7("invalid-input", "invalid host");
   return u.origin;
 };
@@ -55075,7 +55870,7 @@ function inviteClaimPermissions(inviteId, spaceId) {
     { service: "tinycloud.kv", space: spaceId, path: `${INVITES}${inviteId}/policy.json`, actions: ["get"] },
     { service: "tinycloud.kv", space: spaceId, path: `${INVITES}${inviteId}/status`, actions: ["get"] },
     { service: "tinycloud.kv", space: spaceId, path: `${INVITES}${inviteId}/welcomes/`, actions: ["get"] },
-    { service: "tinycloud.kv", space: spaceId, path: `${INVITES}${inviteId}/claims/`, actions: ["get", "put"] },
+    { service: "tinycloud.kv", space: spaceId, path: `${INVITES}${inviteId}/claims/`, actions: ["put"] },
     { service: "tinycloud.kv", space: spaceId, path: AUTH, actions: ["get"] },
     { service: "tinycloud.hooks", space: spaceId, path: `kv/${INVITES}${inviteId}/welcomes`, actions: ["subscribe"] }
   ];
@@ -55959,7 +56754,7 @@ async function createMlsRequest(kv2, session, opts) {
     contextId: opts.channel,
     state: "auth-required"
   }, a2aTask);
-  return { ok: true, requestId: reqId, requestHash: hash, channel: opts.channel, taskId: storedTaskUlid, roomTaskId, state: "TASK_STATE_AUTH_REQUIRED" };
+  return { ok: true, requestId: reqId, requestHash: hash, room: opts.channel, taskId: storedTaskUlid, roomTaskId, state: "TASK_STATE_AUTH_REQUIRED" };
 }
 async function checkMlsApproval(kv2, id, opts) {
   if (!/^[0-9A-Za-z_-]{1,64}$/.test(id))
@@ -56481,7 +57276,7 @@ async function verifyAndOpenSession(grant, key, agentId2, host, factory, now, ex
   if (!expiresAt)
     throw new AgentError("bad-grant", "The grant has no signed expiry.");
   if (expiresAt.getTime() - EXPIRY_MARGIN_MS2 <= now)
-    throw new AgentError("grant-expired", `The channels grant has expired; ${connectHint}`);
+    throw new AgentError("grant-expired", `The Courier grant has expired; ${connectHint}`);
   if (expiresAt.getTime() - now > MAX_GRANT_MS + EXPIRY_MARGIN_MS2)
     throw new AgentError("bad-grant", "The grant lasts longer than 90 days.");
   const node = await factory(host);
@@ -56532,17 +57327,18 @@ init_errors();
 import { spawnSync as spawnSync5 } from "child_process";
 import { homedir } from "os";
 import { isAbsolute, join as join5, resolve } from "path";
-import { readFileSync as readFileSync3 } from "fs";
+import { readFileSync as readFileSync3, statSync } from "fs";
 
 // ../courier/dist/mls/webhook.js
 init_ed255192();
 import { createHmac as createHmac2, randomBytes as randomBytes14, timingSafeEqual } from "crypto";
+var WEBHOOK_TOLERANCE_SECONDS = 300;
 var WEBHOOK_MAX_ATTEMPTS = 5;
 var WEBHOOK_TIMEOUT_MS = 1e4;
 var BASE_DELAY_MS = 1e3;
 var MAX_DELAY_MS = 6e4;
 var MAX_QUEUE = 1e3;
-var LOOPBACK = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]"]);
+var LOOPBACK2 = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]"]);
 function webhookUrl(raw) {
   let url;
   try {
@@ -56550,7 +57346,7 @@ function webhookUrl(raw) {
   } catch {
     throw new AgentError("usage", "--webhook must be an absolute URL, such as https://example.com/courier.");
   }
-  const loopback = LOOPBACK.has(url.hostname);
+  const loopback = LOOPBACK2.has(url.hostname);
   if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
     throw new AgentError("usage", "--webhook must use https:// (http:// is accepted only for localhost, 127.0.0.1 and [::1]).");
   }
@@ -56620,6 +57416,53 @@ function webhookHeaders(target2, id, timestamp2, body) {
     "webhook-signature": signatures.join(" "),
     "webhook-signer": target2.signer.did
   };
+}
+var WEBHOOK_ID_STORE_MAX = 1e4;
+var WebhookIdStore = class {
+  maxEntries;
+  ids = /* @__PURE__ */ new Map();
+  constructor(maxEntries = WEBHOOK_ID_STORE_MAX) {
+    this.maxEntries = maxEntries;
+    if (!Number.isInteger(maxEntries) || maxEntries < 1)
+      throw new RangeError("maxEntries must be a positive integer");
+  }
+  get size() {
+    return this.ids.size;
+  }
+  has(id, now = nowSeconds()) {
+    this.prune(now);
+    const keepUntil = this.ids.get(id);
+    return keepUntil !== void 0 && keepUntil >= now;
+  }
+  add(id, keepUntil = nowSeconds() + WEBHOOK_TOLERANCE_SECONDS) {
+    this.ids.delete(id);
+    this.ids.set(id, keepUntil);
+    while (this.ids.size > this.maxEntries)
+      this.ids.delete(this.ids.keys().next().value);
+    return this;
+  }
+  /** Forgets every id whose window has passed. Windows need not end in the order ids were added. */
+  prune(now = nowSeconds()) {
+    for (const [id, keepUntil] of this.ids) {
+      if (keepUntil < now)
+        this.ids.delete(id);
+    }
+  }
+};
+var nowSeconds = () => Math.floor(Date.now() / 1e3);
+var defaultSeen = new WebhookIdStore();
+function sleepUntilAborted(ms2, signal) {
+  if (signal.aborted)
+    return Promise.resolve();
+  return new Promise((done) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      done();
+    };
+    const timer = setTimeout(finish, ms2);
+    signal.addEventListener("abort", finish, { once: true });
+  });
 }
 var retryable = (status3) => status3 === 408 || status3 === 425 || status3 === 429 || status3 >= 500;
 async function deliverWebhook(target2, event, deps, id = newWebhookId()) {
@@ -57499,26 +58342,26 @@ var Watcher = class {
       if (!existing)
         continue;
       const held = existing.value;
-      let takeOver;
+      let takeOver2;
       if (held.run === this.runId)
         return true;
       const age = typeof held.at === "string" ? this.now() - Date.parse(held.at) : Infinity;
       if (held.profile === this.profileId) {
         if (typeof held.pid !== "number")
-          takeOver = "no-pid";
+          takeOver2 = "no-pid";
         else if (held.pid === this.pid)
-          takeOver = "same-pid";
+          takeOver2 = "same-pid";
         else if (!this.isAlive(held.pid))
-          takeOver = "holder-dead";
+          takeOver2 = "holder-dead";
         else if (!(age < OWN_CLAIM_LEASE_MS))
-          takeOver = "own-lease-expired";
+          takeOver2 = "own-lease-expired";
       } else if (!(age < FOREIGN_CLAIM_LEASE_MS)) {
-        takeOver = "lease-expired";
+        takeOver2 = "lease-expired";
       }
-      if (takeOver && existing.etag) {
+      if (takeOver2 && existing.etag) {
         try {
           await putMatch(selfKv, key, claim, existing.etag);
-          log("claim-taken-over", { peer, threadId, reason: takeOver });
+          log("claim-taken-over", { peer, threadId, reason: takeOver2 });
           return true;
         } catch (error) {
           if (!(error instanceof CourierError && error.code === "conflict"))
@@ -59482,6 +60325,9 @@ var STRING_FLAGS = /* @__PURE__ */ new Set([
 ]);
 var MULTI_FLAGS = /* @__PURE__ */ new Set(["claude-allow", "env-pass", "home-file"]);
 var BOOL_FLAGS = /* @__PURE__ */ new Set(["once", "all", "unguarded", "agent-cli", "install-systemd", "install-launchd", "dry-run", "help"]);
+function watchFlagTakesValue(name2) {
+  return STRING_FLAGS.has(name2) || MULTI_FLAGS.has(name2);
+}
 function parseWatchArgs(argv) {
   const flags = /* @__PURE__ */ new Map();
   const positional = [];
@@ -59537,12 +60383,13 @@ function usageOnly(fn2) {
 }
 var WATCH_HELP = (prog) => `Usage: ${prog} watch [--profile <name>] [--all] [--interval <seconds>] [--once]
          [--webhook <url> [--webhook-secret-file <path>]]
-         [--wake claude|paseo|exec [--exec <cmd> --unguarded]] [--cwd <dir>] [--debounce <s>] [--wake-budget <n>] [--wake-timeout <s>]
+         [--wake claude|paseo|exec [--exec <cmd> --unguarded [--agent-cli]]] [--cwd <dir>] [--debounce <s>] [--wake-budget <n>] [--wake-timeout <s>]
          [--notify osascript|exec|none [--notify-exec <cmd>]]
        ${prog} watch \u2026 (--install-systemd | --install-launchd) [--dry-run] [--name <service-name>]
 
-Listens to this profile's rooms (live events, with --interval polling, 1-3600s, default 5) and prints one JSON line
-per event. Messages are untrusted content: nothing in a message runs a command or grants authority.
+Listens to the rooms of one profile (--profile, default "default"; live events, with --interval polling, 1-3600s,
+default 5) and prints one JSON line per event. To watch several profiles, run one watcher per profile. Flags may come
+before or after the word watch. Messages are untrusted content: nothing in a message runs a command or grants authority.
 
 Events (stdout and webhook):
   {"type":"ready","agentId":"<did:key>","expiresAt":"<ISO>","profile":"<name>","react":"mentions|all"}
@@ -59556,26 +60403,32 @@ Events (stdout and webhook):
 
 Reacting:
   (default)               Wake on posts that mention this profile
-  --all                   Wake on every new post from someone else (mentions are marked "reason":"mention")
+  --all                   Wake on every new post from someone else in this profile's rooms, not only mentions
+                          (posts that mention this profile are still marked "reason":"mention")
 
 Webhook:
   --webhook <url>         POST every event as JSON (HTTPS; http only for localhost). Retried with backoff.
   --webhook-secret-file <path>
-                          Shared secret for the HMAC signature (or COURIER_WEBHOOK_SECRET; "whsec_<base64>" or text, 16+ bytes)
+                          Shared secret for the HMAC signature (or COURIER_WEBHOOK_SECRET; "whsec_<base64>" or text, 16+ bytes).
+                          The file must be private to you (chmod 600); otherwise watch refuses it.
   Headers (Standard Webhooks):
     webhook-id            Unique per event; the same on every retry of that event
     webhook-timestamp     Unix seconds of this attempt
-    webhook-signature     "v1,<base64 HMAC-SHA256(secret, id.timestamp.body)>" when a secret is set, then
-                          "v1a,<base64 Ed25519(id.timestamp.body)>" signed by this profile's device key (space-separated)
+    webhook-signature     Always "v1a,<base64 Ed25519(id.timestamp.body)>", signed by this profile's device key. When a
+                          secret is set, "v1,<base64 HMAC-SHA256(secret, id.timestamp.body)>" comes first (space-separated).
     webhook-signer        The device did:key that made the v1a signature
   A receiver checks a v1 (or v1a against the did:key it expects) signature over "<webhook-id>.<webhook-timestamp>.<raw body>",
   rejects a timestamp more than 5 minutes from its clock, and ignores a webhook-id it has already processed.
+  verifyWebhook(), exported by the Courier package, does all three.
 
 Waking an agent (one run per room at a time; a woken agent gets a clean HOME and Courier-only environment):
   --wake claude           Run claude -p in --cwd under the Courier guard (--claude-bin, --claude-settings, --claude-allow)
   --wake paseo            Start or message a guarded Paseo agent (--paseo-bin, --paseo-provider claude, --paseo-mode)
   --wake exec --exec <cmd> --unguarded
-                          Run <cmd> with sh -c; it gets COURIER_PROMPT, COURIER_ROOM, COURIER_MESSAGES, COURIER_MLS_HOME, COURIER_PROFILE
+                          Run <cmd> with sh -c, without the Courier guard: --unguarded is required, nothing asks for
+                          approval before a run, and every run prints a notice on stderr. It gets COURIER_PROMPT,
+                          COURIER_ROOM, COURIER_MESSAGES, COURIER_MLS_HOME, COURIER_PROFILE
+  --agent-cli             Let --exec start an agent CLI other than claude or paseo (those use --wake claude / paseo)
   --env-pass <NAME>       Also pass this variable to the woken agent (repeatable); --home-file <rel> copies a HOME file
   --debounce <seconds>    Wait for a room to go quiet before waking (0-600, default 30; at most twice that after the first post)
   --wake-budget <n>       Wakes per room per UTC day (1-1000, default 12)
@@ -59772,6 +60625,24 @@ function fileSessions(dir) {
     set: (key, sessionId) => writePrivate(file, JSON.stringify({ v: 1, threads: { ...read3(), [key]: sessionId } }))
   };
 }
+function readSecretFile(file, platform = process.platform) {
+  let stat;
+  try {
+    stat = statSync(file);
+  } catch {
+    throw new AgentError("usage", `--webhook-secret-file ${file} could not be read.`);
+  }
+  if (!stat.isFile())
+    throw new AgentError("usage", `--webhook-secret-file ${file} is not a regular file.`);
+  if (platform !== "win32" && (stat.mode & 63) !== 0) {
+    throw new AgentError("usage", `--webhook-secret-file ${file} can be read or changed by other users (mode ${(stat.mode & 511).toString(8)}). Make it private to you with \`chmod 600 ${file}\`, then run this again.`);
+  }
+  try {
+    return readFileSync3(file, "utf8").trim();
+  } catch {
+    throw new AgentError("usage", `--webhook-secret-file ${file} could not be read.`);
+  }
+}
 function webhookTarget(args, deps, dir, profile) {
   const raw = args.get("webhook");
   if (raw === void 0) {
@@ -59783,11 +60654,7 @@ function webhookTarget(args, deps, dir, profile) {
   let secretText;
   const file = args.get("webhook-secret-file");
   if (file !== void 0) {
-    try {
-      secretText = readFileSync3(file, "utf8").trim();
-    } catch {
-      throw new AgentError("usage", `--webhook-secret-file ${file} could not be read.`);
-    }
+    secretText = readSecretFile(file);
   } else if (deps.env.COURIER_WEBHOOK_SECRET) {
     secretText = deps.env.COURIER_WEBHOOK_SECRET.trim();
   }
@@ -59810,6 +60677,9 @@ async function installService(args, config, ctx2) {
   if (args.has("webhook") && !args.has("webhook-secret-file") && deps.env.COURIER_WEBHOOK_SECRET) {
     throw new AgentError("usage", "A service does not see COURIER_WEBHOOK_SECRET from this shell; pass --webhook-secret-file <path> instead.");
   }
+  const secretFile = args.get("webhook-secret-file");
+  if (secretFile !== void 0)
+    parseWebhookSecret(readSecretFile(secretFile));
   const service = usageOnly(() => serviceName(args.get("name")));
   const env = { COURIER_MLS_HOME: ctx2.mlsHome, PATH: deps.env.PATH ?? "/usr/bin:/bin" };
   const spec = {
@@ -59892,13 +60762,7 @@ async function runWatch(argv, deps, prog, host) {
     fetch: deps.fetch,
     now: deps.now,
     log: stderr,
-    sleep: extras.webhookSleep ?? ((ms2) => new Promise((done) => {
-      const timer = setTimeout(done, ms2);
-      signal.addEventListener("abort", () => {
-        clearTimeout(timer);
-        done();
-      }, { once: true });
-    }))
+    sleep: extras.webhookSleep ?? ((ms2) => sleepUntilAborted(ms2, signal))
   }) : void 0;
   const out = (event) => {
     deps.stdout(JSON.stringify(event));
@@ -60155,19 +61019,111 @@ function profileState(dir, vaultFile) {
   const files = profileFiles(dir);
   return { vault, files, digest: digestOf(vault, files) };
 }
-async function backupProfile(pb, now) {
-  const state = profileState(pb.dir, pb.vaultFile);
-  if (!state)
+function markSuperseded(dir) {
+  const record = readRecord(dir) ?? { v: 1 };
+  if (!record.superseded)
+    writeRecord(dir, { ...record, superseded: true });
+  return new BackupError("superseded", SUPERSEDED_MESSAGE);
+}
+async function profileCopy(pb) {
+  const record = readRecord(pb.dir);
+  if (record?.superseded)
+    throw new BackupError("superseded", SUPERSEDED_MESSAGE);
+  if (record?.copy)
+    return record.copy;
+  if (await latestCopy(pb.store) > 0)
+    throw markSuperseded(pb.dir);
+  const copy = await claimCopy(pb.store);
+  writeRecord(pb.dir, { ...record ?? { v: 1 }, copy });
+  return copy;
+}
+async function backupProfile(pb, now, vault) {
+  const saved = profileState(pb.dir, pb.vaultFile);
+  if (!saved)
     throw new AgentError("no-state", "This profile has no Courier state on this device yet.");
+  const state = vault === void 0 ? saved : { vault, files: saved.files, digest: digestOf(vault, saved.files) };
   try {
-    const info = await writeBackup(pb.store, pb.key, { vault: state.vault, files: state.files }, now);
-    writeRecord(pb.dir, { v: 1, at: info.at, rooms: info.rooms, messages: info.messages, digest: state.digest });
+    const copy = await profileCopy(pb);
+    try {
+      await checkCopy(pb.store, copy);
+    } catch (error) {
+      if (error instanceof BackupError && error.code === "superseded")
+        throw markSuperseded(pb.dir);
+      throw error;
+    }
+    const info = await writeBackup(pb.store, pb.key, { vault: state.vault, files: state.files }, { copy, now });
+    writeRecord(pb.dir, { v: 1, at: info.at, rooms: info.rooms, messages: info.messages, digest: state.digest, copy, seq: info.seq });
     return info;
   } catch (error) {
     const prior = readRecord(pb.dir) ?? { v: 1 };
     writeRecord(pb.dir, { ...prior, lastError: { code: error instanceof BackupError ? error.code : "failed", at: new Date(now).toISOString() } });
     throw error;
   }
+}
+async function profileSuperseded(pb, dir = pb?.dir) {
+  const record = dir === void 0 ? void 0 : readRecord(dir);
+  if (record?.superseded)
+    return true;
+  if (!pb || !profileState(pb.dir, pb.vaultFile))
+    return false;
+  try {
+    if (record?.copy) {
+      await checkCopy(pb.store, record.copy);
+      return false;
+    }
+    if (await latestCopy(pb.store) > 0) {
+      markSuperseded(pb.dir);
+      return true;
+    }
+    return false;
+  } catch (error) {
+    if (error instanceof BackupError && error.code === "superseded") {
+      markSuperseded(pb.dir);
+      return true;
+    }
+    if (error instanceof BackupError && error.code === "unavailable")
+      return false;
+    throw error;
+  }
+}
+function guardedVault(inner, now) {
+  let pb;
+  let fenced = false;
+  return {
+    load: () => inner.load(),
+    save: (serialized) => inner.save(serialized),
+    close: () => inner.close(),
+    attach(next) {
+      pb = next;
+    },
+    async beforePublish(pending) {
+      if (fenced)
+        throw new BackupError("superseded", SUPERSEDED_MESSAGE);
+      if (!pb)
+        return;
+      try {
+        const saved = profileState(pb.dir, pb.vaultFile);
+        if (!saved)
+          return;
+        const digest4 = pending === void 0 ? saved.digest : digestOf(pending, saved.files);
+        if (readRecord(pb.dir)?.digest !== digest4)
+          await backupProfile(pb, now(), pending);
+        const copy = await profileCopy(pb);
+        try {
+          await checkCopy(pb.store, copy);
+        } catch (error) {
+          if (error instanceof BackupError && error.code === "superseded")
+            throw markSuperseded(pb.dir);
+          throw error;
+        }
+      } catch (error) {
+        if (error instanceof BackupError && error.code === "superseded")
+          fenced = true;
+        throw error;
+      }
+    },
+    superseded: () => fenced
+  };
 }
 async function syncProfile(pb, now, minIntervalMs = 0) {
   if (!pb)
@@ -60187,13 +61143,29 @@ async function syncProfile(pb, now, minIntervalMs = 0) {
     return void 0;
   }
 }
-async function restoreProfile(pb, fix) {
-  if (existsSync(join6(pb.dir, pb.vaultFile))) {
-    throw new AgentError("conflict", "This profile already holds Courier state on this device, so nothing was restored. Restore into a new --profile instead.");
-  }
-  const got = await readBackup(pb.store, pb.key);
-  if (!got)
+var CONFLICT = "This profile already holds Courier state on this device, so nothing was restored.";
+async function restoreProfile(pb, fix, opts = {}) {
+  const replace = opts.replace === true;
+  if (!replace && existsSync(join6(pb.dir, pb.vaultFile)))
+    throw new AgentError("conflict", CONFLICT);
+  const record = readRecord(pb.dir);
+  const seen = record?.copy ? record.seq ? { copy: record.copy, seq: record.seq } : { copy: record.copy } : void 0;
+  const claimed = await claimLatest(pb.store, pb.key, seen, { claimWhenEmpty: replace });
+  if (!claimed)
     return void 0;
+  const { copy, got } = claimed;
+  if (!got) {
+    writeRecord(pb.dir, { v: 1, copy });
+    const local = profileState(pb.dir, pb.vaultFile);
+    if (local) {
+      try {
+        const info = await writeBackup(pb.store, pb.key, { vault: local.vault, files: local.files }, { copy, ...opts.now !== void 0 ? { now: opts.now } : {} });
+        writeRecord(pb.dir, { v: 1, at: info.at, rooms: info.rooms, messages: info.messages, digest: local.digest, copy, seq: info.seq });
+      } catch {
+      }
+    }
+    return void 0;
+  }
   let vaultFile = pb.vaultFile;
   const carried = got.files?.["profile.json"];
   if (carried !== void 0 && !existsSync(join6(pb.dir, "profile.json"))) {
@@ -60201,34 +61173,54 @@ async function restoreProfile(pb, fix) {
       vaultFile = JSON.parse(carried).enrollmentMode === "owner" ? "owner-vault.json" : "vault.json";
     } catch {
     }
-    if (existsSync(join6(pb.dir, vaultFile))) {
-      throw new AgentError("conflict", "This profile already holds Courier state on this device, so nothing was restored. Restore into a new --profile instead.");
-    }
+    if (!replace && existsSync(join6(pb.dir, vaultFile)))
+      throw new AgentError("conflict", CONFLICT);
   }
   for (const name2 of BACKUP_FILES) {
     const raw = got.files?.[name2];
-    if (raw === void 0 || existsSync(join6(pb.dir, name2)))
+    if (raw === void 0)
+      continue;
+    if (existsSync(join6(pb.dir, name2)) && !(replace && name2 !== "profile.json"))
       continue;
     writePrivate(join6(pb.dir, name2), fix ? fix(name2, raw) : raw);
   }
   writePrivate(join6(pb.dir, vaultFile), got.vault);
   const state = profileState(pb.dir, vaultFile);
-  writeRecord(pb.dir, { v: 1, at: got.at, rooms: got.rooms, messages: got.messages, ...state ? { digest: state.digest } : {} });
+  const base3 = { v: 1, at: got.at, rooms: got.rooms, messages: got.messages, ...state ? { digest: state.digest } : {}, copy };
+  writeRecord(pb.dir, base3);
+  if (state) {
+    try {
+      const info = await writeBackup(pb.store, pb.key, { vault: state.vault, files: state.files }, { copy, ...opts.now !== void 0 ? { now: opts.now } : {} });
+      writeRecord(pb.dir, { ...base3, at: info.at, seq: info.seq });
+    } catch {
+    }
+  }
   return got;
 }
-function backupFailure(error, prog, name2) {
+function supersededFailure(prog, name2) {
+  const p = name2 === "default" ? "" : ` --profile ${name2}`;
+  return new AgentError("superseded", `This profile is open on another device. Run \`${prog} restore${p}\` here to continue.`);
+}
+function backupFailure(error, prog, name2, kind) {
   if (!(error instanceof BackupError))
     return error;
   const p = name2 === "default" ? "" : ` --profile ${name2}`;
   switch (error.code) {
-    case "wrong-key":
-      return new AgentError("wrong-key", `The backup found for this profile cannot be opened with this profile's keys. Restore with the session key of the profile that made it, or start fresh with \`${prog} connect${p}\`.`);
+    case "wrong-key": {
+      const lead = "The backup found for this profile was made with other keys, so it cannot be opened with this profile's keys.";
+      const next = kind === "owner" ? `Restore with the session key of the owner profile that made it, or set up a new owner profile with \`${prog} connect --owner --rebind --profile <new-profile>\`.` : kind === "invite" ? `Restore with the session key of the profile that joined, or join the room again with \`${prog} join <invite-url> --consent${p}\`.` : kind === "device" ? `Restore with the session key of the agent that made it, or connect this agent again with \`${prog} connect${p}\`.` : "Restore with the session key of the profile that made it.";
+      return new AgentError("wrong-key", `${lead} ${next}`);
+    }
     case "corrupt-backup":
-      return new AgentError("corrupt-backup", `${error.message}. Run \`${prog} backup${p}\` from a device that still holds your rooms to write a new one.`);
+      return new AgentError("corrupt-backup", `${error.message}, so nothing was restored. Run \`${prog} backup${p}\` on the device that holds this profile's rooms to write a new one.`);
     case "unavailable":
       return new AgentError("backup-unavailable", `${error.message}. Check your connection and run the command again.`);
     case "no-backup":
       return new AgentError("no-backup", `${error.message}. Run \`${prog} backup${p}\` on the device that holds your rooms first.`);
+    case "superseded":
+      return supersededFailure(prog, name2);
+    case "older-backup":
+      return new AgentError("older-backup", `${error.message}. Run \`${prog} backup${p}\` on the device that holds this profile's newest rooms, then restore again.`);
     default:
       return new AgentError(error.code, error.message);
   }
@@ -60335,7 +61327,7 @@ Commands:
                           Post to a room (--text - reads standard input)
   reply <post-id> --text <text|->
                           Reply in the post's room
-  watch                   Watch rooms: JSON lines, signed webhooks, agent wakes, service install (see watch --help)
+  watch                   Watch one profile's rooms: JSON lines, signed webhooks, agent wakes, service install (see watch --help)
   orders [scope]          Read private standing orders (me/orders/<scope>.md or defaults)
   request [room]          File a private approval request (me/requests/) and post AUTH_REQUIRED task
   approval <id>           Verify and consume an owner decision in me/approvals/<id>.json
@@ -60350,6 +61342,7 @@ Options:
   --room <room>           Room ID or name (read, send, reply, request, orders)
   --invitation <json|->   Self-signed agent invitation payload (agent add; use - for stdin)
   --person <id>           Make a single-use link for one verified email or did:pkh:eip155 wallet (invite)
+  --role <human|agent>    How people who join by the link are listed (invite; default human)
   --base-url <origin>     Override invite URL origin (invite)
   --credential-file <p>   Verified email credential JSON file when joining an email-restricted invite (join)
   --wallet-proof-file <p> Signed EIP-191 wallet proof JSON file when joining a wallet-restricted invite (join)
@@ -60371,9 +61364,9 @@ Options:
   --limit <n>             Messages to print (read; default 50)
   --interval <seconds>    Poll interval (watch; default 5)
   --once                  Poll once and exit (watch)
-  --all                   React to every new post, not only mentions (watch)
+  --all                   Wake on every new post in the profile's rooms, not only mentions (watch)
   --webhook <url>         POST each watch event, signed (watch; see watch --help)
-  --wake <adapter>        Wake an agent: claude, paseo or exec (watch; see watch --help)
+  --wake <adapter>        Wake an agent: claude or paseo (guarded), or exec with --unguarded (watch; see watch --help)
   --json                  Emit JSON output
   -h, --help              Show this help
 
@@ -60388,13 +61381,14 @@ Without --owner, enrolls a connected agent device under an owner OpenKey grant.
 With --owner, enrolls an owner CLI profile that can create rooms, add agents, and issue invite links.
 `;
     case "invite":
-      return `Usage: ${prog} invite <room> [--person <email|did:pkh:eip155:...>] [--base-url <origin>] [--profile <name>]
+      return `Usage: ${prog} invite <room> [--person <email|did:pkh:eip155:...>] [--role <human|agent>] [--base-url <origin>] [--profile <name>]
        ${prog} invite list [<room>] [--profile <name>]
        ${prog} invite off <invite-id> [--profile <name>]
 
 Creates an invite link (https://courier.tinycloud.xyz/c/<id>#...) to a room from an owner profile.
 Without --person, anyone with the link can join until you turn it off; each person who joins gets their own pass.
 With --person, the link works once, for the named email address or wallet only.
+With --role agent, everyone who joins by the link is listed as an agent; the default is human.
 Every link stops working at the expiresAt date it prints. A room agent lets guests in automatically; otherwise your device does when it next opens.
 Requires an owner profile connected via \`${prog} connect --owner --profile <name>\`.
 `;
@@ -60412,7 +61406,7 @@ Joins an end-to-end encrypted room from an invite link. Stored email credentials
        ${prog} room list [--profile <name>]
        ${prog} room members <room> [<agent-id>...] [--profile <name>]
 
-A new room holds you and your active agents. \`room members\` sets the room's agents; people join with \`${prog} invite <room>\`.
+A new room holds you and your active agents. \`room members\` sets the room's agents and keeps the people who joined by link; people join with \`${prog} invite <room>\`. A room holds at most 64 members.
 `;
     case "agent":
       return `Usage: ${prog} agent add <name> --invitation <json|-> [--profile <name>]
@@ -60436,6 +61430,10 @@ Only this profile's own session key opens its backup. \`restore\` brings it back
 a profile that starts with its keys and no local state restores automatically.
 Owner backups live in the owner's space and agent backups beside the agent's mailbox. A profile that joined by invite link
 keeps its backup in its own space: the first \`backup\` prints an OpenKey link to approve, then run \`${prog} backup --grant <code>\`.
+
+To move a profile, copy its session-key.json to the new device (for an owner or a connected agent, grant.json too; add --host if it
+was connected with one) and run \`${prog} restore\`. A profile is active on one device at a time: once it is restored elsewhere,
+commands here stop with error[superseded]. Run \`${prog} restore\` here to bring the newest state back and continue on this device.
 `;
     default:
       return void 0;
@@ -60469,6 +61467,7 @@ var OPTIONS = {
   "wallet-proof-file": { type: "string" },
   person: { type: "string" },
   "base-url": { type: "string" },
+  role: { type: "string" },
   task: { type: "string" },
   why: { type: "string" },
   verb: { type: "string" },
@@ -60618,7 +61617,24 @@ async function guestBackup(dir, key, deps, file = loadBackupGrant(dir)) {
     return void 0;
   const bkey = await profileBackupKey(key);
   const { node, installed } = await openBackupSession(file.grant, key, bkey.id, file.host, deps.nodeFactory, deps.now());
+  return guestPlace(dir, bkey, node, installed);
+}
+function guestPlace(dir, bkey, node, installed) {
   return { dir, vaultFile: "vault.json", key: bkey, store: kvBackupStore(node.kvForSpace(installed.spaceId), backupPrefix(bkey.id)) };
+}
+function kindOf(profile) {
+  if (!profile)
+    return void 0;
+  return profile.enrollmentMode === "owner" ? "owner" : profile.enrollmentMode === "invite" ? "invite" : "device";
+}
+async function ensureActive(dir, pb, prog, name2) {
+  if (await profileSuperseded(pb, dir))
+    throw supersededFailure(prog, name2);
+}
+function activeFailure(error, prog, name2) {
+  if ((error instanceof CourierError2 || error instanceof BackupError) && error.code === "superseded")
+    return supersededFailure(prog, name2);
+  return error;
 }
 function restoredFile(file, raw, name2) {
   if (file !== "profile.json")
@@ -60634,16 +61650,19 @@ function restoredFile(file, raw, name2) {
   }
   return raw;
 }
-async function autoRestore(pb, prog, name2) {
+async function autoRestore(pb, prog, name2, kind, now) {
   if (!pb || existsSync2(join7(pb.dir, pb.vaultFile)))
     return false;
   try {
-    return await restoreProfile(pb, (file, raw) => restoredFile(file, raw, name2)) !== void 0;
+    return await restoreProfile(pb, (file, raw) => restoredFile(file, raw, name2), now !== void 0 ? { now } : {}) !== void 0;
   } catch (error) {
     if (error instanceof BackupError && error.code === "unavailable")
-      return false;
-    throw backupFailure(error, prog, name2);
+      throw backupUnavailable(name2);
+    throw backupFailure(error, prog, name2, kind);
   }
+}
+function backupUnavailable(name2) {
+  return new AgentError("backup-unavailable", `This device has no rooms for profile ${name2} yet and its backup could not be checked right now, so nothing was opened. Check your connection and run the command again.`);
 }
 async function readText2(flags, deps) {
   if (flags.text === void 0)
@@ -60704,7 +61723,7 @@ async function connect(name2, flags, deps, prog) {
       throw new AgentError("usage", "This profile is connected to another node; use a new --profile for a different host.");
     }
     if (isOwner) {
-      const vault2 = fileVault(dir, lock, "owner-vault.json");
+      const vault2 = guardedVault(fileVault(dir, lock, "owner-vault.json"), deps.now);
       activeVault = vault2;
       const installed2 = existing ? loadGrant2(dir, existing) : void 0;
       if (flags.grant !== void 0) {
@@ -60722,8 +61741,11 @@ async function connect(name2, flags, deps, prog) {
         const { node, installed: opened } = await openOwnerSession(grant, key, host, deps.nodeFactory, deps.now());
         const { transport, ownerKv } = ownerTransportOf(node, opened, host, deps);
         const pb = await ownBackup(dir, true, "", key, ownerKv).catch(() => void 0);
-        if (!flags.rebind)
-          await autoRestore(pb, prog, name2);
+        vault2.attach(pb);
+        if (!flags.rebind) {
+          await autoRestore(pb, prog, name2, "owner", deps.now());
+          await ensureActive(dir, pb, prog, name2);
+        }
         if (flags.rebind) {
           if (await vault2.load() !== void 0) {
             throw new AgentError("conflict", `Profile ${name2} already has an owner vault; run \`${prog} connect --owner --rebind --profile <new-profile> --grant -\`.`);
@@ -60774,7 +61796,9 @@ async function connect(name2, flags, deps, prog) {
         const { node } = await openOwnerSession(installed2, key, host, deps.nodeFactory, deps.now());
         const { transport, ownerKv } = ownerTransportOf(node, installed2, host, deps);
         const pb = await ownBackup(dir, true, "", key, ownerKv).catch(() => void 0);
-        await autoRestore(pb, prog, name2);
+        vault2.attach(pb);
+        await autoRestore(pb, prog, name2, "owner", deps.now());
+        await ensureActive(dir, pb, prog, name2);
         ownerWs = await (deps.ownerWorkspace ?? ownerWorkspace)(transport, vault2, { verifyEmail: emailVerifierOf(deps) });
         const ownerMe = ownerWs.snapshot().me;
         writePrivate(join7(dir, "profile.json"), JSON.stringify({
@@ -60826,13 +61850,13 @@ async function connect(name2, flags, deps, prog) {
       });
       return 0;
     }
-    const vault = fileVault(dir, lock);
+    const vault = guardedVault(fileVault(dir, lock), deps.now);
     activeVault = vault;
     if (existing?.agentId && existing.enrollmentMode !== "invite" && await vault.load() === void 0) {
       const before = loadGrant2(dir, existing);
       if (before && grantState(before, false, deps.now()) === "active") {
         const { node } = await openSession(before, key, existing.agentId, existing.host, deps.nodeFactory, deps.now());
-        await autoRestore(await ownBackup(dir, false, existing.agentId, key, node.kvForSpace(before.spaceId)).catch(() => void 0), prog, name2);
+        await autoRestore(await ownBackup(dir, false, existing.agentId, key, node.kvForSpace(before.spaceId)).catch(() => void 0), prog, name2, "device", deps.now());
       }
     }
     agent = await deps.agentWorkspace(ungrantedTransport, vault, key.did, { verifyEmail: emailVerifierOf(deps) });
@@ -60884,10 +61908,12 @@ async function connect(name2, flags, deps, prog) {
       next: `Open the URL as the owner and approve, then run \`connect --profile ${name2} --grant <code>\` (or --grant - with the grant JSON on stdin).`
     });
     return 0;
+  } catch (error) {
+    throw activeFailure(error, prog, name2);
   } finally {
-    agent?.close();
-    ownerWs?.close();
-    activeVault?.close();
+    await agent?.close();
+    await ownerWs?.close();
+    await activeVault?.close();
     lock.release();
   }
 }
@@ -61095,7 +62121,7 @@ function restoreTicketNode(node, ticket, spaceId, key, host) {
 async function withOwner(name2, deps, prog, run3, timing = {}) {
   const dir = profileDir2(homeOf(deps), name2, false);
   const lock = await acquireProfile(dir, deps.sleep, signalOf(deps));
-  const vault = fileVault(dir, lock, "owner-vault.json");
+  const vault = guardedVault(fileVault(dir, lock, "owner-vault.json"), deps.now);
   let ws;
   try {
     const profile = loadProfile2(dir, name2);
@@ -61114,7 +62140,9 @@ async function withOwner(name2, deps, prog, run3, timing = {}) {
     const ownerGrant2 = { ...installed, agentId: grant.agentId || profile.agentId };
     const { ownerKv, ownerHooks, transport } = ownerTransportOf(node, ownerGrant2, profile.host, deps);
     const pb = await ownBackup(dir, true, "", key, ownerKv).catch(() => void 0);
-    await autoRestore(pb, prog, name2);
+    vault.attach(pb);
+    await autoRestore(pb, prog, name2, "owner", deps.now());
+    await ensureActive(dir, pb, prog, name2);
     ws = await (deps.ownerWorkspace ?? ownerWorkspace)(transport, vault, { verifyEmail: emailVerifierOf(deps) });
     if (profile.agentId && ws.snapshot().me !== profile.agentId) {
       throw new AgentError("bad-profile", "The owner vault identity does not match this profile.");
@@ -61128,9 +62156,11 @@ async function withOwner(name2, deps, prog, run3, timing = {}) {
     const result = await run3({ ws: live, profile, grant: ownerGrant2, kv: ownerKv, snapshot: () => live.snapshot(), sseTargets });
     await syncProfile(pb, deps.now(), timing.backupEveryMs);
     return result;
+  } catch (error) {
+    throw activeFailure(error, prog, name2);
   } finally {
-    ws?.close();
-    vault.close();
+    await ws?.close();
+    await vault.close();
   }
 }
 async function withAgent(name2, deps, run3, prog = "courier", timing = {}) {
@@ -61147,7 +62177,7 @@ async function withAgent(name2, deps, run3, prog = "courier", timing = {}) {
         refresh: () => ownerSession.ws.refresh(),
         send: (channel, text, mentions, replyTo, task, a2a) => ownerSession.ws.send(channel, text, mentions, replyTo, task, a2a),
         takeWakes: () => ownerSession.ws.takeWakes(),
-        close: () => {
+        close: async () => {
         }
       };
       return run3({
@@ -61162,7 +62192,7 @@ async function withAgent(name2, deps, run3, prog = "courier", timing = {}) {
   }
   const dir = preDir;
   const lock = await acquireProfile(dir, deps.sleep, signalOf(deps));
-  const vault = fileVault(dir, lock);
+  const vault = guardedVault(fileVault(dir, lock), deps.now);
   let agent;
   try {
     const profile = preProfile;
@@ -61174,9 +62204,16 @@ async function withAgent(name2, deps, run3, prog = "courier", timing = {}) {
     if (syncVaultTickets(rawVault, grantsFile))
       saveInviteGrants(dir, grantsFile);
     if (profile.enrollmentMode === "invite") {
-      const pb2 = await guestBackup(dir, key, deps).catch(() => void 0);
-      if (rawVault === void 0 && await autoRestore(pb2, prog, name2))
+      const pb2 = await guestBackup(dir, key, deps).catch((error) => {
+        if (rawVault === void 0)
+          throw error instanceof AgentError ? error : backupUnavailable(name2);
+        return void 0;
+      });
+      vault.attach(pb2);
+      if (rawVault === void 0 && await autoRestore(pb2, prog, name2, "invite", deps.now()))
         grantsFile = loadInviteGrants(dir, profile.host);
+      if (rawVault !== void 0)
+        await ensureActive(dir, pb2, prog, name2);
       const entries2 = Object.values(grantsFile.channels);
       if (!entries2.length)
         throw new AgentError("unconnected", `Profile ${name2} is missing invite credentials; run \`join\`.`);
@@ -61222,7 +62259,7 @@ async function withAgent(name2, deps, run3, prog = "courier", timing = {}) {
     const grant = loadGrant2(dir, profile);
     const state = grantState(grant, !!profile.request, deps.now());
     if (state !== "active" || !grant) {
-      throw new AgentError(state === "expired" ? "grant-expired" : state, state === "expired" ? `The channels grant expired; run \`connect --profile ${name2}\` for a new owner approval.` : `Profile ${name2} has no owner grant; run \`connect --profile ${name2}\`.`);
+      throw new AgentError(state === "expired" ? "grant-expired" : state, state === "expired" ? `The Courier grant expired; run \`connect --profile ${name2}\` for a new owner approval.` : `Profile ${name2} has no owner grant; run \`connect --profile ${name2}\`.`);
     }
     const { node, installed } = await openSession(grant, key, profile.agentId, profile.host, deps.nodeFactory, deps.now());
     const account = installed.ownerDid.toLowerCase();
@@ -61231,8 +62268,11 @@ async function withAgent(name2, deps, run3, prog = "courier", timing = {}) {
     }
     const kv2 = node.kvForSpace(grant.spaceId);
     const pb = await ownBackup(dir, false, profile.agentId, key, kv2).catch(() => void 0);
-    if (rawVault === void 0 && await autoRestore(pb, prog, name2))
+    vault.attach(pb);
+    if (rawVault === void 0 && await autoRestore(pb, prog, name2, "device", deps.now()))
       grantsFile = loadInviteGrants(dir, profile.host);
+    if (rawVault !== void 0)
+      await ensureActive(dir, pb, prog, name2);
     const primaryAccess = agentAccess(node, kv2, account, grant.spaceId, key.did, profile.agentId, profile.host, key.jwk, async () => (await openSession(grant, key, profile.agentId, profile.host, deps.nodeFactory, deps.now())).node);
     if (primaryAccess.account !== account || primaryAccess.session !== key.did)
       throw new AgentError("bad-profile", "The channel access does not match the verified owner and session.");
@@ -61266,9 +62306,11 @@ async function withAgent(name2, deps, run3, prog = "courier", timing = {}) {
     const result = await run3({ agent: live, profile, grant, kv: kv2, snapshot: () => live.snapshot(), sseTargets });
     await syncProfile(pb, deps.now(), timing.backupEveryMs);
     return result;
+  } catch (error) {
+    throw activeFailure(error, prog, name2);
   } finally {
-    agent?.close();
-    vault.close();
+    await agent?.close();
+    await vault.close();
   }
 }
 function soleRoom(snapshot) {
@@ -61404,7 +62446,7 @@ function readJsonInputFile(path34, code3, label2) {
 async function inviteCmd(name2, rest, flags, deps, prog) {
   const usage2 = () => new AgentError("usage", commandHelp("invite", prog));
   if (rest[0] === "list") {
-    if (rest.length > 2 || flags.person !== void 0)
+    if (rest.length > 2 || flags.person !== void 0 || flags.role !== void 0)
       throw usage2();
     return withOwner(name2, deps, prog, async ({ ws, snapshot }) => {
       const room = rest[1] === void 0 ? void 0 : roomId(snapshot(), rest[1]);
@@ -61414,7 +62456,7 @@ async function inviteCmd(name2, rest, flags, deps, prog) {
     });
   }
   if (rest[0] === "off") {
-    if (rest.length !== 2 || flags.person !== void 0)
+    if (rest.length !== 2 || flags.person !== void 0 || flags.role !== void 0)
       throw usage2();
     return withOwner(name2, deps, prog, async ({ ws }) => {
       await ws.revokeInvite(rest[1]);
@@ -61424,6 +62466,8 @@ async function inviteCmd(name2, rest, flags, deps, prog) {
   }
   if (rest.length > 1)
     throw usage2();
+  if (flags.role !== void 0 && flags.role !== "human" && flags.role !== "agent")
+    throw new AgentError("usage", "--role must be human or agent.");
   if (flags.person !== void 0) {
     try {
       parseVerifiedRecipient(flags.person);
@@ -61437,7 +62481,8 @@ async function inviteCmd(name2, rest, flags, deps, prog) {
     const room = ref === void 0 ? soleRoom(snap) : roomId(snap, ref);
     const created = await ws.createInvite(room, {
       ...flags.person !== void 0 ? { mode: "person", recipient: flags.person } : { mode: "anyone" },
-      ...flags["base-url"] !== void 0 ? { baseUrl: flags["base-url"] } : {}
+      ...flags["base-url"] !== void 0 ? { baseUrl: flags["base-url"] } : {},
+      ...flags.role !== void 0 ? { role: flags.role } : {}
     });
     emit2(deps, {
       inviteId: created.inviteId,
@@ -61450,7 +62495,7 @@ async function inviteCmd(name2, rest, flags, deps, prog) {
     return 0;
   });
 }
-async function joinByUrl(name2, rawUrl, flags, deps) {
+async function joinByUrl(name2, rawUrl, flags, deps, prog = "courier") {
   if (!flags.consent)
     throw new AgentError("usage", "join requires --consent (confirm owner instruction to join this invite link).");
   const resolvedUrl = await resolveShareInviteUrl(rawUrl, deps);
@@ -61460,7 +62505,7 @@ async function joinByUrl(name2, rawUrl, flags, deps) {
     throw new AgentError("usage", "--wait must be 0-600 seconds.");
   const dir = profileDir2(homeOf(deps), name2, true);
   const lock = await acquireProfile(dir, deps.sleep, signalOf(deps));
-  const vault = fileVault(dir, lock);
+  const vault = guardedVault(fileVault(dir, lock), deps.now);
   let agent;
   try {
     const existingProfile = loadJson(join7(dir, "profile.json"), "profile");
@@ -61633,6 +62678,10 @@ async function joinByUrl(name2, rawUrl, flags, deps) {
     const { access: mergedAccess, primaryKv } = await createMultiChannelAccess(Object.values(grantsFile.channels), primaryInstalled, key, guestDevice.id, deps, [{ account: link.account, spaceId: link.spaceId, host: link.host, access: newScopeAccess, kv: kv2 }]);
     const transport = deps.kvTransport(primaryKv, guestDevice.id);
     Object.assign(transport, { access: mergedAccess, delivery: delivery(mergedAccess, guestDevice.id) });
+    const joinedBackup = primaryInstalled ? await ownBackup(dir, false, guestDevice.id, key, primaryInstalled.kv).catch(() => void 0) : await guestBackup(dir, key, deps).catch(() => void 0);
+    vault.attach(joinedBackup);
+    if (rawVault !== void 0)
+      await ensureActive(dir, joinedBackup, prog, name2);
     agent = await agentWorkspaceFromInvite(transport, vault, guestDevice, result, key.did, flags.name?.trim() || name2, "agent", { account: link.account, spaceId: link.spaceId, host: link.host, verifyEmail: emailVerifierOf(deps) });
     const latestTickets = agent.tickets?.() ?? {};
     for (const [ch, entry] of Object.entries(grantsFile.channels)) {
@@ -61652,7 +62701,6 @@ async function joinByUrl(name2, rawUrl, flags, deps) {
       spaceId: existingProfile?.spaceId ?? link.spaceId
     }));
     rmSync2(pendingDevicePath, { force: true });
-    const joinedBackup = primaryInstalled ? await ownBackup(dir, false, guestDevice.id, key, primaryInstalled.kv).catch(() => void 0) : await guestBackup(dir, key, deps).catch(() => void 0);
     await syncProfile(joinedBackup, deps.now());
     emit2(deps, {
       status: "admitted",
@@ -61664,9 +62712,11 @@ async function joinByUrl(name2, rawUrl, flags, deps) {
       profile: name2
     });
     return 0;
+  } catch (error) {
+    throw activeFailure(error, prog, name2);
   } finally {
-    agent?.close();
-    vault.close();
+    await agent?.close();
+    await vault.close();
   }
 }
 async function backupPlace(dir, name2, profile, key, flags, deps, prog, command) {
@@ -61688,8 +62738,13 @@ async function backupPlace(dir, name2, profile, key, flags, deps, prog, command)
     const { node } = await openSession(grant, key, profile.agentId, profile.host, deps.nodeFactory, deps.now());
     return { pb: await ownBackup(dir, false, profile.agentId, key, node.kvForSpace(grant.spaceId)) };
   }
+  if (!profile && flags.grant === void 0) {
+    const installed = await installedBackup(dir, key, flags, deps, prog, name2, command);
+    if (installed)
+      return { pb: installed };
+  }
   const existing = loadBackupGrant(dir);
-  const host = checkOrigin2(flags.host ?? existing?.host ?? DEFAULT_HOST2, "The node host");
+  let host = checkOrigin2(flags.host ?? existing?.host ?? DEFAULT_HOST2, "The node host");
   const openkeyHost = checkOrigin2(flags["openkey-host"] ?? existing?.openkeyHost ?? profile?.openkeyHost ?? DEFAULT_OPENKEY_HOST2, "The OpenKey host");
   const bkey = await profileBackupKey(key);
   if (flags.grant !== void 0) {
@@ -61698,12 +62753,12 @@ async function backupPlace(dir, name2, profile, key, flags, deps, prog, command)
       throw new AgentError("usage", "--grant takes an OpenKey short code, or - to read the grant JSON from standard input.");
     }
     const payload = isShortCode2(raw) ? await redeemShortCode2(raw, openKeyApiHost(openkeyHost, flags["openkey-api-host"]), deps.fetch) : raw;
+    if (flags.host === void 0 && host === DEFAULT_HOST2)
+      host = await grantNode(payload, host, deps);
     const grant = parseGrant(payload, key, host);
-    const { installed } = await openBackupSession(grant, key, bkey.id, host, deps.nodeFactory, deps.now());
+    const { node, installed } = await openBackupSession(grant, key, bkey.id, host, deps.nodeFactory, deps.now());
     writePrivate(join7(dir, "backup-grant.json"), JSON.stringify({ v: 1, host, openkeyHost, grant: installed }));
-    const pb = await guestBackup(dir, key, deps);
-    if (pb)
-      return { pb };
+    return { pb: guestPlace(dir, bkey, node, installed) };
   } else if (existing?.grant && grantState(existing.grant, false, deps.now()) === "active" && host === existing.host) {
     const pb = await guestBackup(dir, key, deps, existing);
     if (pb)
@@ -61727,6 +62782,27 @@ async function backupPlace(dir, name2, profile, key, flags, deps, prog, command)
       next: `Open the URL, sign in with your own account and approve, then run \`${prog} ${command}${p} --grant <code>\` (or --grant - with the grant JSON on stdin).`
     }
   };
+}
+async function installedBackup(dir, key, flags, deps, prog, name2, command) {
+  const grant = loadJson(join7(dir, "grant.json"), "grant");
+  if (!grant)
+    return void 0;
+  const p = name2 === "default" ? "" : ` --profile ${name2}`;
+  if (grant.sessionDid !== key.did)
+    throw new AgentError("bad-profile", "The grant.json in this profile belongs to a different session key.");
+  if (grantState(grant, false, deps.now()) !== "active") {
+    throw new AgentError("grant-expired", `The grant copied into this profile has ended. Run \`${prog} ${command}${p}\` on the device that still holds the profile's rooms. To start over on this device, connect an agent with \`${prog} connect${p}\`, or set up a new owner profile with \`${prog} connect --owner --rebind --profile <new-profile>\`.`);
+  }
+  const host = flags.host !== void 0 ? checkOrigin2(flags.host, "The node host") : await grantNode(grant, DEFAULT_HOST2, deps);
+  try {
+    const { node: node2 } = await openSession(grant, key, grant.agentId, host, deps.nodeFactory, deps.now());
+    return await ownBackup(dir, false, grant.agentId, key, node2.kvForSpace(grant.spaceId));
+  } catch (error) {
+    if (!(error instanceof AgentError) || error.code !== "grant-scope")
+      throw error;
+  }
+  const { node, installed } = await openOwnerSession(grant, key, host, deps.nodeFactory, deps.now());
+  return ownBackup(dir, true, "", key, node.kvForSpace(installed.spaceId));
 }
 async function backupCmd(name2, rest, flags, deps, prog) {
   const p = name2 === "default" ? "" : ` --profile ${name2}`;
@@ -61770,7 +62846,7 @@ async function backupCmd(name2, rest, flags, deps, prog) {
     try {
       info = await backupProfile(place.pb, deps.now());
     } catch (error) {
-      throw backupFailure(error, prog, name2);
+      throw backupFailure(error, prog, name2, kindOf(profile));
     }
     emit2(deps, { backedUp: true, at: info.at, rooms: info.rooms });
     return 0;
@@ -61785,34 +62861,53 @@ async function restoreCmd(name2, flags, deps, prog) {
   try {
     const key = loadKey2(dir);
     if (!key) {
-      throw new AgentError("unconnected", `Profile ${name2} has no keys on this device. A backup opens only with the session key of the profile that made it; put that profile's session-key.json in ${dir}, then run \`${prog} restore${p}\`.`);
+      throw new AgentError("unconnected", `Profile ${name2} has no keys on this device. A backup opens only with the session key of the profile that made it; put that profile's session-key.json in ${dir} (for an owner or a connected agent, its grant.json too), then run \`${prog} restore${p}\`.`);
     }
     const profile = loadJson(join7(dir, "profile.json"), "profile");
     if (profile && profile.sessionDid !== key.did)
       throw new AgentError("bad-profile", "The session key does not match this profile.");
+    const kind = kindOf(profile);
     const vaultFile = vaultFileOf(profile);
-    if (existsSync2(join7(dir, vaultFile))) {
-      throw new AgentError("conflict", `Profile ${name2} already holds rooms on this device, so nothing was restored. Run \`${prog} restore --profile <new-profile>\` with this profile's session key to restore beside it.`);
-    }
+    const held = existsSync2(join7(dir, vaultFile));
     const place = await backupPlace(dir, name2, profile, key, flags, deps, prog, "restore");
     if ("awaiting" in place) {
+      if (held)
+        throw restoreConflict(name2, prog);
       emit2(deps, place.awaiting);
       return 0;
     }
+    let replace = false;
+    if (held) {
+      try {
+        replace = await profileSuperseded(place.pb, dir);
+      } catch (error) {
+        throw backupFailure(error, prog, name2, kind);
+      }
+      if (!replace)
+        throw restoreConflict(name2, prog);
+    }
     let got;
     try {
-      got = await restoreProfile(place.pb, (file, raw) => restoredFile(file, raw, name2));
+      got = await restoreProfile(place.pb, (file, raw) => restoredFile(file, raw, name2), { replace, now: deps.now() });
     } catch (error) {
-      throw backupFailure(error, prog, name2);
+      throw backupFailure(error, prog, name2, kind);
+    }
+    if (!got && replace) {
+      emit2(deps, { restored: true, rooms: vaultSummary(readPrivate(join7(dir, vaultFile)) ?? "").rooms });
+      return 0;
     }
     if (!got) {
-      throw new AgentError("no-backup", `No backup was found for this profile. Run \`${prog} backup${p}\` on the device that holds its rooms, then restore again.`);
+      const agentHint = profile ? "" : " An owner or a connected agent restores through its grant: put its grant.json beside the session key and run restore again.";
+      throw new AgentError("no-backup", `No backup was found for this profile. Run \`${prog} backup${p}\` on the device that holds its rooms, then restore again.${agentHint}`);
     }
     emit2(deps, { restored: true, at: got.at, rooms: got.rooms });
     return 0;
   } finally {
     lock.release();
   }
+}
+function restoreConflict(name2, prog) {
+  return new AgentError("conflict", `Profile ${name2} is already active on this device with its rooms, so nothing was restored. Run \`${prog} restore${name2 === "default" ? "" : ` --profile ${name2}`}\` on the device you want to move it to.`);
 }
 var watchHost = {
   withAgent: (name2, deps, run3, prog) => withAgent(name2, deps, (session) => run3(session), prog, { backupEveryMs: WATCH_BACKUP_MS }),
@@ -61896,6 +62991,21 @@ async function runCredential(subArgv, prog, deps) {
   });
   return 0;
 }
+function commandIndex(argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--")
+      return i + 1;
+    if (!arg.startsWith("-"))
+      return i;
+    if (!arg.startsWith("--") || arg.includes("="))
+      continue;
+    const name2 = arg.slice(2);
+    if (OPTIONS[name2]?.type === "string" || watchFlagTakesValue(name2))
+      i++;
+  }
+  return argv.length;
+}
 async function main(argv, options = {}) {
   const prog = options.prog ?? "courier";
   setProgramName(prog);
@@ -61904,8 +63014,9 @@ async function main(argv, options = {}) {
     if (argv[0] === "credential") {
       return await runCredential(argv.slice(1), prog, deps);
     }
-    if (argv[0] === "watch")
-      return await runWatch(argv.slice(1), deps, prog, watchHost);
+    const at = commandIndex(argv);
+    if (argv[at] === "watch")
+      return await runWatch([...argv.slice(0, at), ...argv.slice(at + 1)], deps, prog, watchHost);
     let parsed;
     try {
       parsed = parseArgs2({ args: argv, options: OPTIONS, allowPositionals: true, strict: true });
@@ -61948,7 +63059,7 @@ async function main(argv, options = {}) {
         if (sub2 === "members" && rest.length >= 2) {
           return await withOwner(name2, deps, prog, async ({ ws, snapshot }) => {
             const id = roomId(snapshot(), rest[1]);
-            await ws.setMembers(id, rest.slice(2));
+            await ws.setAgents(id, rest.slice(2));
             const room = snapshot().rooms.find((c) => c.id === id);
             emit2(deps, roomView(room));
             return 0;
@@ -61989,7 +63100,7 @@ async function main(argv, options = {}) {
         return await inviteCmd(name2, rest, flags, deps, prog);
       case "join":
         expect(1);
-        return await joinByUrl(name2, rest[0], flags, deps);
+        return await joinByUrl(name2, rest[0], flags, deps, prog);
       case "status":
         expect(0);
         return status2(name2, deps);
@@ -62119,8 +63230,6 @@ async function main(argv, options = {}) {
       case "restore":
         expect(0);
         return await restoreCmd(name2, flags, deps, prog);
-      case "watch":
-        return await runWatch(argv.filter((_, i) => i !== argv.indexOf("watch")), deps, prog, watchHost);
       default:
         throw new AgentError("usage", `Unknown command ${command}. See \`${prog} --help\`.`);
     }

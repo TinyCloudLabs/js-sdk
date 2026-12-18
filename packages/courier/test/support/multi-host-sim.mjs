@@ -4,7 +4,7 @@ import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { base58, base64urlnopad } from '@scure/base';
-import { agentPermissions, ownerPermissions } from '../../dist/mls/agent-grant.js';
+import { agentPermissions, backupPermissions, ownerPermissions } from '../../dist/mls/agent-grant.js';
 import { ownerAccess, kvTransport, delivery } from '../../dist/index.js';
 
 export const HOST = 'https://node.courier.test';
@@ -270,5 +270,10 @@ export function multiHostSim() {
     return registerGrant('owner-grant', ownerPermissions(), key, ownerCtx);
   }
 
-  return { createNode, createOwner, registerAgentGrant, registerOwnerGrant, getSpace, kvFor };
+  /** A member's own backup grant, in the member's own space (`memberCtx` from createOwner). */
+  function registerBackupGrant(backupId, key, memberCtx) {
+    return registerGrant('backup-grant', backupPermissions(backupId), key, memberCtx);
+  }
+
+  return { createNode, createOwner, registerAgentGrant, registerOwnerGrant, registerBackupGrant, getSpace, kvFor };
 }

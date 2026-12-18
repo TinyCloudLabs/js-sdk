@@ -597,7 +597,7 @@ test('connect publishes the exact invitation for Courier discovery, idempotently
   assert.equal(code, 0, err.join());
   const body = JSON.parse(out[0]);
   const inviteKey = `xyz.tinycloud.courier/devices/${agentId}/out/invite`;
-  assert.deepEqual([...data.keys()], [inviteKey]);
+  assert.deepEqual([...data.keys()].filter((k) => !k.includes('/backup/')), [inviteKey]);
   assert.equal(JSON.parse(data.get(inviteKey)).frame, body.invitation, 'the published value is exactly agent.invitation()');
   assert.equal(JSON.parse(body.invitation).id, agentId);
   assert.equal(body.published, true);
@@ -605,7 +605,7 @@ test('connect publishes the exact invitation for Courier discovery, idempotently
   assert.ok(!out.join('\n').includes(key.jwk.d));
   // Repeating connect is idempotent: same key, same value, still success.
   assert.equal(await run('connect'), 0, err.join());
-  assert.equal(data.size, 1);
+  assert.deepEqual([...data.keys()].filter((k) => !k.includes('/backup/')), [inviteKey]);
   assert.equal(JSON.parse(data.get(inviteKey)).frame, JSON.parse(out[0]).invitation);
 });
 

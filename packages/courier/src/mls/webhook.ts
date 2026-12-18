@@ -125,6 +125,56 @@ function didKeyPublicKey(did: string): Uint8Array | undefined {
   }
 }
 
+/** Where `verifyWebhook` remembers processed webhook-ids. A `Set<string>` works; `WebhookIdStore` also forgets old ids. */
+export interface WebhookIdSet {
+  /** Whether `id` was already processed. `now` is Unix seconds. */
+  has(id: string, now?: number): boolean;
+  /** Records `id`; `keepUntil` (Unix seconds) is when it may be forgotten. */
+  add(id: string, keepUntil?: number): unknown;
+}
+
+/** How many webhook-ids a `WebhookIdStore` keeps by default. */
+export const WEBHOOK_ID_STORE_MAX = 10_000;
+
+/**
+ * A bounded set of processed webhook-ids. Each id is kept until its timestamp window has passed (a delivery that old
+ * is refused by its timestamp anyway), and at most `maxEntries` are kept: past that, the oldest is forgotten first.
+ */
+export class WebhookIdStore implements WebhookIdSet {
+  private readonly ids = new Map<string, number>();
+
+  constructor(readonly maxEntries: number = WEBHOOK_ID_STORE_MAX) {
+    if (!Number.isInteger(maxEntries) || maxEntries < 1) throw new RangeError('maxEntries must be a positive integer');
+  }
+
+  get size(): number { return this.ids.size; }
+
+  has(id: string, now: number = nowSeconds()): boolean {
+    this.prune(now);
+    const keepUntil = this.ids.get(id);
+    return keepUntil !== undefined && keepUntil >= now;
+  }
+
+  add(id: string, keepUntil: number = nowSeconds() + WEBHOOK_TOLERANCE_SECONDS): this {
+    this.ids.delete(id);
+    this.ids.set(id, keepUntil);
+    while (this.ids.size > this.maxEntries) this.ids.delete(this.ids.keys().next().value as string);
+    return this;
+  }
+
+  /** Forgets every id whose window has passed. Windows need not end in the order ids were added. */
+  prune(now: number = nowSeconds()): void {
+    for (const [id, keepUntil] of this.ids) {
+      if (keepUntil < now) this.ids.delete(id);
+    }
+  }
+}
+
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+/** Used by `verifyWebhook` when the caller passes no `seen` store. */
+const defaultSeen = new WebhookIdStore();
+
 export interface VerifyOptions {
   /** The shared secret; checks the `v1` signature. */
   secret?: Uint8Array | string;
@@ -133,24 +183,49 @@ export interface VerifyOptions {
   /** Unix seconds; default now. */
   now?: number;
   toleranceSeconds?: number;
-  /** webhook-ids already processed; a repeat is refused. The id is added after a successful check. */
-  seen?: Set<string>;
+  /**
+   * webhook-ids already processed; a repeat is refused. The id is added after a successful check. Defaults to one
+   * `WebhookIdStore` shared by every call in this process; `false` turns the check off (the caller tracks ids itself).
+   */
+  seen?: WebhookIdSet | false;
+}
+
+/** Plain header objects (any letter case; Node's string[] values are joined) or a `Headers`-like object with `get`. */
+export type WebhookHeaders =
+  | Record<string, string | string[] | undefined>
+  | { get(name: string): string | null | undefined };
+
+function headerReader(headers: WebhookHeaders): (name: string) => string | undefined {
+  if (typeof (headers as { get?: unknown }).get === 'function') {
+    const h = headers as { get(name: string): string | null | undefined };
+    return (name) => h.get(name) ?? undefined;
+  }
+  const lower = new Map<string, string>();
+  for (const [key, value] of Object.entries(headers as Record<string, string | string[] | undefined>)) {
+    if (value === undefined) continue;
+    const name = key.toLowerCase();
+    if (!lower.has(name)) lower.set(name, Array.isArray(value) ? value.join(' ') : String(value));
+  }
+  return (name) => lower.get(name);
 }
 
 /**
  * Receiver-side check (also what the tests use): a valid signature for every configured key, a fresh timestamp and an
- * unseen webhook-id. Returns the parsed body; throws an Error naming the first check that failed.
+ * unseen webhook-id. Header names match in any letter case. Returns the parsed body; throws an Error naming the first
+ * check that failed.
  */
-export function verifyWebhook(headers: Record<string, string | undefined>, body: string, options: VerifyOptions): unknown {
-  const get = (name: string) => headers[name] ?? headers[name.toLowerCase()];
+export function verifyWebhook(headers: WebhookHeaders, body: string, options: VerifyOptions): unknown {
+  const get = headerReader(headers);
   const id = get('webhook-id');
   const ts = get('webhook-timestamp');
   const header = get('webhook-signature');
   if (!id || !ts || !header) throw new Error('missing webhook headers');
   if (!/^\d{1,12}$/.test(ts)) throw new Error('bad timestamp');
-  const now = options.now ?? Math.floor(Date.now() / 1000);
-  if (Math.abs(now - Number(ts)) > (options.toleranceSeconds ?? WEBHOOK_TOLERANCE_SECONDS)) throw new Error('timestamp outside tolerance');
-  if (options.seen?.has(id)) throw new Error('replayed webhook-id');
+  const now = options.now ?? nowSeconds();
+  const tolerance = options.toleranceSeconds ?? WEBHOOK_TOLERANCE_SECONDS;
+  if (Math.abs(now - Number(ts)) > tolerance) throw new Error('timestamp outside tolerance');
+  const seen = options.seen === false ? undefined : options.seen ?? defaultSeen;
+  if (seen?.has(id, now)) throw new Error('webhook-id already processed');
   if (options.secret === undefined && options.signerDid === undefined) throw new Error('no verification key configured');
   const content = signedContent(id, Number(ts), body);
   const signatures = header.split(' ').map((s) => s.split(',', 2) as [string, string]);
@@ -174,8 +249,23 @@ export function verifyWebhook(headers: Record<string, string | undefined>, body:
     });
     if (!ok) throw new Error('bad v1a signature');
   }
-  options.seen?.add(id);
+  // Kept until a delivery with this id could no longer pass the timestamp check.
+  seen?.add(id, Math.max(now, Number(ts)) + tolerance);
   return JSON.parse(body);
+}
+
+/** Waits `ms`, or less when `signal` aborts; resolves at once when it already has. Leaves no listener behind. */
+export function sleepUntilAborted(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise<void>((done) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      done();
+    };
+    const timer = setTimeout(finish, ms);
+    signal.addEventListener('abort', finish, { once: true });
+  });
 }
 
 export interface DeliveryDeps {

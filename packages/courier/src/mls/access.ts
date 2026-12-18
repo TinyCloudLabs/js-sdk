@@ -99,10 +99,12 @@ function parseAccount(account:string,spaceId:string){
   if(!sameSpace(spaceId,`tinycloud:pkh:eip155:${m[1]}:${m[2]}:agents`))fail('forbidden','space is not the account agents space')
   return {chain:Number(m[1]),address:m[2]}
 }
+// Plain http is accepted only for a node on this machine.
+const LOOPBACK=new Set(['localhost','127.0.0.1','[::1]'])
 const originOf=(host:unknown)=>{
   let u:URL
   try{u=new URL(String(host))}catch{return fail('invalid-input','invalid host')}
-  if(typeof host!=='string'||(u.protocol!=='https:'&&u.protocol!=='http:'))fail('invalid-input','invalid host')
+  if(typeof host!=='string'||(u.protocol!=='https:'&&!(u.protocol==='http:'&&LOOPBACK.has(u.hostname))))fail('invalid-input','invalid host')
   return u.origin
 }
 function verifyHost(host:unknown,expected:string){
@@ -132,7 +134,7 @@ export function inviteClaimPermissions(inviteId:string,spaceId:string):Permissio
     {service:'tinycloud.kv',space:spaceId,path:`${INVITES}${inviteId}/policy.json`,actions:['get']},
     {service:'tinycloud.kv',space:spaceId,path:`${INVITES}${inviteId}/status`,actions:['get']},
     {service:'tinycloud.kv',space:spaceId,path:`${INVITES}${inviteId}/welcomes/`,actions:['get']},
-    {service:'tinycloud.kv',space:spaceId,path:`${INVITES}${inviteId}/claims/`,actions:['get','put']},
+    {service:'tinycloud.kv',space:spaceId,path:`${INVITES}${inviteId}/claims/`,actions:['put']},
     {service:'tinycloud.kv',space:spaceId,path:AUTH,actions:['get']},
     {service:'tinycloud.hooks',space:spaceId,path:`kv/${INVITES}${inviteId}/welcomes`,actions:['subscribe']},
   ]

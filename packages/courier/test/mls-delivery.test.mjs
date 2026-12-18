@@ -112,6 +112,16 @@ test('gap lookahead respects the per-drain read budget even with outstanding hol
   assert(s.calls>0&&s.calls<=LIMITS.reads)
 })
 
+test('a room with more senders than one page is read page by page',async()=>{
+  const s=store(),a=delivery(access(s),'A')
+  const senders=Array.from({length:LIMITS.senders+6},(_,i)=>'s'+String(i).padStart(3,'0'))
+  const last=senders.at(-1)
+  await delivery(access(s),last).append('c',0,last,0,'late page')
+  const cur={seen:{}},{out,visit}=collect()
+  for(let i=0;i<4&&!out.length;i++)await a.drain('c',0,senders,cur,visit)
+  assert.deepEqual(out,[`${last}:0:late page`])
+})
+
 test('gap probes need only network get, even when metadata methods exist',async()=>{
   const s=store(),a=delivery(access(s),'A'),cur={seen:{}},{out,visit}=collect()
   await a.append('c',0,'A',1,'after')
@@ -153,7 +163,7 @@ test('drain is bounded per call and epochs are isolated',async()=>{
   const r=collect(); await a.drain('c',1,['A'],cur,r.visit)
   assert.deepEqual(r.out,['A:0:e1'])
   await assert.rejects(a.drain('c',0,['A'],cur,r.visit),/epoch regressed/)
-  await assert.rejects(a.drain('c',1,Array.from({length:LIMITS.senders+1},(_,i)=>'s'+i),cur,r.visit),/too many/)
+  await assert.rejects(a.drain('c',1,Array.from({length:LIMITS.maxSenders+1},(_,i)=>'s'+i),cur,r.visit),/too many/)
   await assert.rejects(a.append('c',0,'A',total,'x'.repeat(LIMITS.frame+1)),/invalid frame/)
 })
 

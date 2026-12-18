@@ -16,6 +16,10 @@ import {
   readBackup,
   writeBackup,
   syncedVault,
+  backedUpVault,
+  claimCopy,
+  checkCopy,
+  latestCopy,
   BackupError,
 } from '../dist/index.js';
 import * as browser from '../dist/browser.js';
@@ -32,7 +36,35 @@ test('the browser entry exports the backup API', () => {
   for (const name of ['backupWorkspace', 'restoreWorkspace', 'deriveBackupKey', 'backupKeyMessage', 'backupPrefix', 'kvBackupStore', 'memoryBackupStore', 'syncedVault', 'backedUpVault', 'readBackup', 'writeBackup', 'BackupError']) {
     assert.equal(typeof browser[name], 'function', name);
   }
-  assert.match(browser.backupKeyMessage('0xabc'), /0xabc/);
+  for (const name of ['backupKeyMessage', 'latestCopy', 'claimCopy', 'claimLatest', 'checkCopy', 'vaultCopy', 'freshBackedUpVault']) assert.equal(typeof browser[name], 'function', name);
+  assert.equal(browser.SUPERSEDED_MESSAGE, 'This workspace is open on another device. Restore here to continue.');
+});
+
+test('the backup key message names the account and the Courier site it is for', () => {
+  const message = browser.backupKeyMessage('0xABC');
+  assert.match(message, /account: 0xabc/);
+  assert.match(message, /^site: courier\.tinycloud\.xyz$/m);
+  assert.match(message, /Courier at courier\.tinycloud\.xyz/);
+  const other = browser.backupKeyMessage('0xabc', 'https://chat.example.com');
+  assert.match(other, /^site: chat\.example\.com$/m);
+  assert.notEqual(other, message, 'another site signs a different message, so it derives a different key');
+  assert.match(browser.backupKeyMessage('0xabc', 'http://localhost:5173'), /^site: localhost:5173$/m);
+  for (const bad of ['http://chat.example.com', 'https://chat.example.com/path', 'not a site', '']) {
+    assert.throws(() => browser.backupKeyMessage('0xabc', bad), code('invalid-input'), bad);
+  }
+});
+
+test('backup key material must be a full wallet signature or at least 32 secret bytes', async () => {
+  const signature = '0x' + 'ab'.repeat(65);
+  const a = await deriveBackupKey(signature);
+  assert.equal((await deriveBackupKey(signature.toUpperCase().replace('0X', '0x'))).id, a.id, 'hex case does not change the key');
+  assert.equal((await deriveBackupKey(material(9))).id, (await deriveBackupKey(new Uint8Array(32).fill(9))).id);
+  for (const bad of ['', '0x', '0xabc', 'member key material', '0x' + 'ab'.repeat(64), '0x' + 'zz'.repeat(65), '0x' + 'a'.repeat(131)]) {
+    await assert.rejects(deriveBackupKey(bad), code('invalid-input'), JSON.stringify(bad));
+  }
+  for (const bad of [new Uint8Array(0), new Uint8Array(31), undefined, 42, [1, 2, 3]]) {
+    await assert.rejects(deriveBackupKey(bad), code('invalid-input'));
+  }
 });
 
 test('a backup round trips and alternates slots so the previous backup stays whole', async () => {
@@ -44,16 +76,17 @@ test('a backup round trips and alternates slots so the previous backup stays who
   assert.equal(await readBackup(store, key), undefined);
 
   const first = await writeBackup(store, key, { vault: vaultOf(2, 3), files: { 'profile.json': '{"v":1}' } }, Date.UTC(2026, 0, 1));
-  assert.deepEqual(first, { at: '2026-01-01T00:00:00.000Z', rooms: 2, messages: 3 });
-  assert.equal(JSON.parse(store.rows.get('head')).slot, 'a');
+  assert.deepEqual(first, { at: '2026-01-01T00:00:00.000Z', rooms: 2, messages: 3, copy: 1, seq: 1 });
+  assert.ok(store.rows.has('copies/1'), 'the first backup claims the first copy');
+  assert.equal(JSON.parse(store.rows.get('1/head')).slot, 'a');
   const got = await readBackup(store, key);
   assert.equal(got.vault, vaultOf(2, 3));
   assert.deepEqual(got.files, { 'profile.json': '{"v":1}' });
   assert.equal(got.rooms, 2);
 
-  await writeBackup(store, key, { vault: vaultOf(3, 9) });
-  assert.equal(JSON.parse(store.rows.get('head')).slot, 'b');
-  assert.ok(store.rows.has('a0'), 'the earlier slot is kept');
+  assert.equal((await writeBackup(store, key, { vault: vaultOf(3, 9) })).seq, 2);
+  assert.equal(JSON.parse(store.rows.get('1/head')).slot, 'b');
+  assert.ok(store.rows.has('1/a0'), 'the earlier slot is kept');
   assert.equal((await readBackup(store, key)).vault, vaultOf(3, 9));
 
   // Nothing readable is stored: no vault text, no room ids.
@@ -62,7 +95,7 @@ test('a backup round trips and alternates slots so the previous backup stays who
   // A large workspace spans parts and still opens.
   const big = JSON.stringify({ v: 4, kind: 'owner', rooms: [], messages: Array.from({ length: 4000 }, () => ({ text: Buffer.from(crypto.getRandomValues(new Uint8Array(200))).toString('base64') })) });
   await writeBackup(store, key, { vault: big });
-  assert.ok(JSON.parse(store.rows.get('head')).parts > 1);
+  assert.ok(JSON.parse(store.rows.get('1/head')).parts > 1);
   assert.equal((await readBackup(store, key)).vault, big);
 });
 
@@ -76,61 +109,140 @@ test('a backup cannot be opened with other keys, and a damaged backup is refused
   await assert.rejects(restoreWorkspace({ vault: memoryVault(), store, key: other }), code('wrong-key'));
 
   // Relabelled for the other keys, it still does not open.
-  const head = JSON.parse(store.rows.get('head'));
+  const head = JSON.parse(store.rows.get('1/head'));
   const relabelled = memoryBackupStore();
   for (const [k, v] of store.rows) relabelled.rows.set(k, v);
-  relabelled.rows.set('head', JSON.stringify({ ...head, id: other.id }));
-  await assert.rejects(readBackup(relabelled, other), code('wrong-key'));
+  relabelled.rows.set('1/head', JSON.stringify({ ...head, id: other.id }));
+  await assert.rejects(readBackup(relabelled, other), code('corrupt-backup'));
 
-  // Changed ciphertext or a changed head does not open.
-  const part = store.rows.get('a0');
-  store.rows.set('a0', (part[0] === 'A' ? 'B' : 'A') + part.slice(1));
-  await assert.rejects(readBackup(store, key), code('wrong-key'));
-  store.rows.set('a0', part);
-  store.rows.set('head', JSON.stringify({ ...head, at: new Date(0).toISOString() }));
-  await assert.rejects(readBackup(store, key), code('wrong-key'));
-  store.rows.set('head', '{not json');
+  // Changed ciphertext or a changed head is reported as a damaged backup, never as other keys.
+  const part = store.rows.get('1/a0');
+  store.rows.set('1/a0', (part[0] === 'A' ? 'B' : 'A') + part.slice(1));
   await assert.rejects(readBackup(store, key), code('corrupt-backup'));
-  store.rows.set('head', JSON.stringify({ ...head, parts: 2 }));
-  await assert.rejects(readBackup(store, key), (e) => e instanceof BackupError);
+  store.rows.set('1/a0', part);
+  for (const changed of [{ at: new Date(0).toISOString() }, { seq: 7 }, { z: head.z === 'gzip' ? 'none' : 'gzip' }]) {
+    store.rows.set('1/head', JSON.stringify({ ...head, ...changed }));
+    await assert.rejects(readBackup(store, key), code('corrupt-backup'), JSON.stringify(changed));
+  }
+  store.rows.set('1/head', '{not json');
+  await assert.rejects(readBackup(store, key), code('corrupt-backup'));
+  store.rows.set('1/head', JSON.stringify({ ...head, parts: 2 }));
+  await assert.rejects(readBackup(store, key), code('corrupt-backup'));
+  store.rows.set('1/head', JSON.stringify(head));
+  assert.equal((await readBackup(store, key)).rooms, 1);
 });
 
-test('workspace state is backed up once after a burst of messages, and closing writes what is pending', async () => {
+test('a backup written by a newer copy wins, and a backup older than one already seen is refused', async () => {
+  const key = await deriveBackupKey(material(6));
+  const store = memoryBackupStore();
+  const one = await writeBackup(store, key, { vault: vaultOf(1, 1) });
+  assert.deepEqual([one.copy, one.seq], [1, 1]);
+  assert.deepEqual([(await writeBackup(store, key, { vault: vaultOf(1, 2) }, { copy: 1 })).seq], [2]);
+  const two = await claimCopy(store);
+  assert.equal(two, 2);
+  assert.equal(await latestCopy(store), 2);
+  await assert.rejects(checkCopy(store, 1), code('superseded'));
+  await checkCopy(store, 2);
+  // Copy 2 has not written yet, so readers still get copy 1's latest backup.
+  assert.equal((await readBackup(store, key)).messages, 2);
+  await writeBackup(store, key, { vault: vaultOf(1, 5) }, { copy: 2 });
+  assert.equal((await readBackup(store, key)).messages, 5);
+  assert.equal((await readBackup(store, key, { below: 2 })).messages, 2, 'a device reads what came before its own copy');
+  await assert.rejects(readBackup(store, key, { atLeast: { copy: 3 } }), code('older-backup'));
+  await assert.rejects(readBackup(store, key, { atLeast: { copy: 2, seq: 2 } }), code('older-backup'));
+  assert.equal((await readBackup(store, key, { atLeast: { copy: 2, seq: 1 } })).messages, 5);
+  await assert.rejects(readBackup(memoryBackupStore(), key, { atLeast: { copy: 1, seq: 1 } }), code('older-backup'));
+  assert.equal(await readBackup(memoryBackupStore(), key, { atLeast: { copy: 1 } }), undefined, 'a copy that wrote nothing yet expects no backup');
+
+  // Many claims are found quickly and in order.
+  for (let i = 3; i <= 40; i++) assert.equal(await claimCopy(store, i - 1), i);
+  assert.equal(await latestCopy(store), 40);
+  assert.equal(await latestCopy(store, 17), 40);
+});
+
+test('parts from different backups never combine into one restore', async () => {
+  const key = await deriveBackupKey(material(7));
+  const store = memoryBackupStore();
+  const big = (seed) => JSON.stringify({ v: 4, kind: 'owner', rooms: [], messages: Array.from({ length: 4000 }, (_, i) => ({ text: Buffer.from(crypto.getRandomValues(new Uint8Array(200))).toString('base64') + seed + i })) });
+  await writeBackup(store, key, { vault: big('x') }, { copy: (await claimCopy(store)) });
+  const headX = store.rows.get('1/head');
+  const partsX = new Map([...store.rows].filter(([k]) => /^1\/a\d+$/.test(k)));
+  await writeBackup(store, key, { vault: big('y') }, { copy: 1 });
+  await writeBackup(store, key, { vault: big('z') }, { copy: 1 });
+  // Slot a now holds the third backup; put back one part of the first beside it.
+  const head = JSON.parse(store.rows.get('1/head'));
+  assert.equal(head.slot, 'a');
+  assert.ok(head.parts > 1);
+  store.rows.set('1/a1', partsX.get('1/a1'));
+  await assert.rejects(readBackup(store, key), code('corrupt-backup'));
+  // And the first head over the third backup's parts does not open either.
+  store.rows.set('1/head', headX);
+  await assert.rejects(readBackup(store, key), code('corrupt-backup'));
+});
+
+test('workspace changes are backed up once they settle, and every send is backed up before it leaves', async () => {
   const mem = nodeFixture();
   {
     const key = await deriveBackupKey(material(3));
     const rows = memoryBackupStore();
     let heads = 0;
-    const store = { get: (k) => rows.get(k), put: async (k, v) => { if (k === 'head') heads++; await rows.put(k, v); } };
+    const store = { get: (k) => rows.get(k), create: (k, v) => rows.create(k, v), put: async (k, v) => { if (k.endsWith('/head')) heads++; await rows.put(k, v); } };
     const synced = [];
     const vault = memoryVault();
     const ws = await ownerWorkspace(mem.owner, vault, { backup: { store, key, debounceMs: 150, onSynced: (i) => synced.push(i) } });
     const room = ws.snapshot().rooms[0].id;
     await sleep(300);
     heads = 0; synced.length = 0;
-    for (let i = 0; i < 5; i++) await ws.send(room, 'burst ' + i, []);
-    assert.equal(heads, 0, 'nothing is written while messages keep coming');
+    for (let i = 0; i < 5; i++) {
+      await ws.send(room, 'burst ' + i, []);
+      assert.equal(heads, i + 1, 'each message is in the backup before it is sent');
+    }
     await sleep(400);
-    assert.equal(heads, 1, 'a burst becomes one backup');
-    assert.equal(synced.length, 1);
+    // What the sends changed afterwards (nothing left to send) settles into at most one more backup.
+    assert.ok(heads <= 6, 'a burst of sends adds at most one settled backup');
+    assert.equal(synced.length, heads);
+    const settled = heads;
+    await sleep(300);
+    assert.equal(heads, settled, 'nothing more is written once the backup is current');
     const got = await readBackup(store, key);
-    assert.equal(got.vault, vault.data);
+    assert.equal(got.vault, JSON.stringify(JSON.parse(vault.data.replace(/^\{"courierBackupCopy":\d+,/, '{'))));
     assert.ok(JSON.parse(got.vault).messages.some((m) => m.text === 'burst 4'));
 
+    // Changes that are not sends (here, saved state) are written once they settle.
+    const quiet = memoryVault();
+    const other = memoryBackupStore();
+    let quietHeads = 0;
+    const sq = syncedVault(quiet, { store: { get: other.get, create: other.create, put: async (k, v) => { if (k.endsWith('/head')) quietHeads++; await other.put(k, v); } }, key, debounceMs: 150 });
+    for (let i = 0; i < 5; i++) await sq.save(vaultOf(1, i + 1));
+    assert.equal(quietHeads, 0, 'nothing is written while changes keep coming');
+    await sleep(400);
+    assert.equal(quietHeads, 1, 'a burst becomes one backup');
+    assert.equal((await readBackup(other, key)).messages, 5);
+    await sq.close();
+
     await ws.send(room, 'just before close', []);
-    ws.close();
-    await sleep(50);
-    assert.equal(heads, 2, 'close writes the pending change');
+    assert.equal(heads, settled + 1);
     assert.ok(JSON.parse((await readBackup(store, key)).vault).messages.some((m) => m.text === 'just before close'));
+    await ws.close();
+    assert.ok(heads <= settled + 2, 'close writes only what changed after the send');
+    assert.equal((await readBackup(store, key)).vault, JSON.stringify(JSON.parse(vault.data.replace(/^\{"courierBackupCopy":\d+,/, '{'))), 'after close the backup matches the device');
 
     // A vault that keeps changing is still backed up by maxWait.
     const steady = memoryVault();
     let writes = 0;
-    const sv = syncedVault(steady, { store: { get: rows.get, put: async (k, v) => { if (k === 'head') writes++; await rows.put(k, v); } }, key, debounceMs: 100, maxWaitMs: 250 });
+    const steadyStore = memoryBackupStore();
+    const sv = syncedVault(steady, { store: { get: steadyStore.get, create: steadyStore.create, put: async (k, v) => { if (k.endsWith('/head')) writes++; await steadyStore.put(k, v); } }, key, debounceMs: 100, maxWaitMs: 250 });
     for (let i = 0; i < 8; i++) { await sv.save(vaultOf(1, i + 1)); await sleep(60); }
     assert.ok(writes >= 1, 'changes that never settle are still backed up');
     assert.deepEqual(await sv.flush(), sv.lastSynced());
     assert.equal(await sv.flush(), undefined, 'flush is a no-op when the backup is current');
+
+    // Closing writes a change that is still waiting, and resolves once it is stored.
+    await sv.save(vaultOf(1, 99));
+    const before = writes;
+    await sv.close();
+    assert.equal(writes, before + 1, 'close writes the pending change');
+    assert.equal((await readBackup(steadyStore, key)).messages, 99);
   }
 });
 
@@ -238,7 +350,7 @@ test('courier backup, backup status and restore print plain JSON for an owner pr
 
   const conflict = await o.run('restore');
   assert.notEqual(conflict.code, 0);
-  assert.match(conflict.err.join('\n'), /^error\[conflict\]: .*restore --profile/m);
+  assert.match(conflict.err.join('\n'), /^error\[conflict\]: Profile default is already active on this device with its rooms, so nothing was restored\. Run `tc courier restore` on the device you want to move it to\.$/m);
 
   // A wiped vault is restored on demand ...
   unlinkSync(join(dir, 'owner-vault.json'));
@@ -302,7 +414,7 @@ test('a connected agent backs up into its own device folder and restores from it
   assert.equal(done.backedUp, true);
   assert.equal(done.rooms, 1);
   const prefix = ROOT + 'devices/' + c1.agentId + '/backup/';
-  assert.ok(sim.getSpace(ctx.wallet.spaceId).map.has(prefix + 'head'));
+  assert.ok(sim.getSpace(ctx.wallet.spaceId).map.has(prefix + '1/head'));
 
   unlinkSync(join(dir, 'vault.json'));
   const back = json(await a.run('restore'));
@@ -319,11 +431,18 @@ test('the store adapter keeps backups under the member prefix', async () => {
   const rows = new Map();
   const kv = {
     async get(k) { return rows.has(k) ? { ok: true, data: { data: rows.get(k) } } : { ok: false, error: { code: 'KV_NOT_FOUND', meta: { status: 404 } } }; },
-    async put(k, v) { rows.set(k, typeof v === 'string' ? v : JSON.stringify(v)); return { ok: true, data: {} }; },
+    async put(k, v, o) {
+      if (o.ifNoneMatch === '*' && rows.has(k)) return { ok: false, error: { code: 'KV_PRECONDITION_FAILED', meta: { status: 412 } } };
+      rows.set(k, typeof v === 'string' ? v : JSON.stringify(v));
+      return { ok: true, data: {} };
+    },
   };
-  const key = await deriveBackupKey('member key material');
+  const key = await deriveBackupKey('0x' + '5a'.repeat(65));
   const store = kvBackupStore(kv, backupPrefix(key.id));
   await writeBackup(store, key, { vault: vaultOf(1, 0) });
   assert.ok([...rows.keys()].every((k) => k.startsWith(ROOT + 'backups/' + key.id + '/')));
   assert.equal((await readBackup(store, key)).rooms, 1);
+  // Copy claims are create-only: a second claim takes the next number.
+  assert.equal(await store.create('copies/1', 'another'), false);
+  assert.equal(await claimCopy(store), 2);
 });

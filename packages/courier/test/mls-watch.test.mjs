@@ -2,7 +2,7 @@
 // Runs against the compiled package in dist (npm run build).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -103,7 +103,7 @@ function harness() {
 
 // ---------- webhook signatures ----------
 
-test('webhook signatures verify with the shared secret and the device key; tamper, stale and replay are refused', () => {
+test('webhook signatures verify with the shared secret and the device key; changed, stale and repeated deliveries are refused', () => {
   const v = deviceVault();
   const signer = webhookLib.deviceSigner(v.json);
   assert.equal(signer.did, v.id);
@@ -117,11 +117,11 @@ test('webhook signatures verify with the shared secret and the device key; tampe
 
   const seen = new Set();
   assert.deepEqual(webhookLib.verifyWebhook(headers, body, { secret: SECRET, signerDid: v.id, now, seen }), JSON.parse(body));
-  // Each key alone is enough for a receiver that holds only that one.
-  assert.ok(webhookLib.verifyWebhook(headers, body, { secret: SECRET, now }));
-  assert.ok(webhookLib.verifyWebhook(headers, body, { signerDid: v.id, now }));
+  // Each key alone is enough for a receiver that holds only that one (seen: false checks the same delivery again).
+  assert.ok(webhookLib.verifyWebhook(headers, body, { secret: SECRET, now, seen: false }));
+  assert.ok(webhookLib.verifyWebhook(headers, body, { signerDid: v.id, now, seen: false }));
 
-  assert.throws(() => webhookLib.verifyWebhook(headers, body, { secret: SECRET, now, seen }), /replayed/);
+  assert.throws(() => webhookLib.verifyWebhook(headers, body, { secret: SECRET, now, seen }), /already processed/);
   assert.throws(() => webhookLib.verifyWebhook(headers, body.replace('p1', 'p2'), { secret: SECRET, now }), /bad v1/);
   assert.throws(() => webhookLib.verifyWebhook(headers, body.replace('p1', 'p2'), { signerDid: v.id, now }), /bad v1a/);
   assert.throws(() => webhookLib.verifyWebhook({ ...headers, 'webhook-timestamp': String(now + 1) }, body, { secret: SECRET, now }), /bad v1/);
@@ -161,7 +161,7 @@ test('webhook delivery retries server errors with the same id, never retries a r
   for (const c of calls) {
     assert.equal(c.init.redirect, 'manual');
     assert.equal(c.init.headers['webhook-id'], 'msg_a');
-    webhookLib.verifyWebhook(c.init.headers, c.init.body, { secret: SECRET, signerDid: v.id, now: 1_800_000_000 });
+    webhookLib.verifyWebhook(c.init.headers, c.init.body, { secret: SECRET, signerDid: v.id, now: 1_800_000_000, seen: false });
   }
   calls.length = 0;
   deps.fetch = async (url, init) => { calls.push({ url, init }); return new Response(null, { status: 400 }); };
@@ -204,6 +204,52 @@ test('watch --webhook refuses a plain-http remote receiver and a profile without
   assert.equal(r.code, 2); assert.match(r.err[0], /connected profile/);
   r = await h.run(['watch', '--once', '--bogus']);
   assert.equal(r.code, 2); assert.match(r.err[0], /Unknown option '--bogus'/);
+});
+
+test('watch --webhook-secret-file must be private to its owner', async (t) => {
+  const h = harness(); t.after(h.cleanup);
+  await h.connected();
+  h.useDeviceVault();
+  const secretFile = join(h.home, 'hook-secret');
+  writeFileSync(secretFile, `${SECRET}\n`, { mode: 0o600 });
+  chmodSync(secretFile, 0o640);
+  const fetch = async () => new Response(null, { status: 200 });
+  for (const argv of [
+    ['watch', '--once', '--webhook', 'https://hooks.test/c', '--webhook-secret-file', secretFile],
+    ['watch', '--install-systemd', '--dry-run', '--webhook', 'https://hooks.test/c', '--webhook-secret-file', secretFile],
+  ]) {
+    const r = await h.run(argv, { fetch, watch: { homedir: '/home/u', invocation: [process.execPath, '/opt/courier/cli.js', 'watch'] } });
+    assert.equal(r.code, 2, argv.join(' '));
+    assert.match(r.err[0], /can be read or changed by other users \(mode 640\)/);
+    assert.match(r.err[0], /chmod 600/);
+    assert.ok(r.err.every((l) => !l.includes('whsec_')));
+  }
+  chmodSync(secretFile, 0o600);
+  const r = await h.run(['watch', '--once', '--webhook', 'https://hooks.test/c', '--webhook-secret-file', secretFile], { fetch, now: () => Date.now() });
+  assert.equal(r.code, 0, r.err.join('\n'));
+});
+
+test('watch flags work before the word watch too', async (t) => {
+  const h = harness(); t.after(h.cleanup);
+  await h.connected();
+  let r = await h.run(['--all', 'watch', '--once']);
+  assert.equal(r.code, 0, r.err.join('\n'));
+  assert.equal(r.events[0].react, 'all');
+  r = await h.run(['--profile', 'default', '--interval', '7', '--all', '--once', 'watch']);
+  assert.equal(r.code, 0, r.err.join('\n'));
+  assert.equal(r.events[0].react, 'all');
+  r = await h.run(['--webhook', 'http://hooks.test/x', 'watch', '--once']);
+  assert.equal(r.code, 2); assert.match(r.err[0], /must use https:\/\//);
+  r = await h.run(['--bogus', 'watch']);
+  assert.equal(r.code, 2); assert.match(r.err[0], /Unknown option '--bogus'/);
+  r = await h.run(['--help', 'watch']);
+  assert.equal(r.code, 0); assert.match(r.out.join('\n'), /Flags may come\s+before or after the word watch/);
+
+  // The top-level `courier` / `tc courier` parser (and the guard, which uses it) finds the same command word.
+  const { parseArgs } = await import(join(here, '..', 'dist', 'args.js'));
+  for (const argv of [['--all', 'watch'], ['--once', '--all', 'watch'], ['--webhook', 'https://hooks.test/c', '--all', 'watch']]) {
+    assert.equal(parseArgs(argv).positional[0], 'watch', argv.join(' '));
+  }
 });
 
 // ---------- --all vs mentions ----------

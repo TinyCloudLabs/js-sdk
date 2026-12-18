@@ -55,8 +55,8 @@ courier agent add Bot --invitation '<invitation-json>' --profile owner
 courier room members <room> <agent-id>... --profile owner
 
 # 3. Invite links (owner) and joining them (guest profile)
-courier invite <room> --consent --profile owner
-courier invite <room> --person alice@example.com --consent --profile owner
+courier invite <room> --profile owner
+courier invite <room> --person alice@example.com --profile owner
 courier invite list --profile owner
 courier invite off <invite-id> --profile owner
 courier credential acquire --email alice@example.com --profile guest
@@ -79,7 +79,8 @@ courier approval <request-id> --verb merge --target owner/repo#1 --profile bot
 ```
 
 `<room>` is a room id or its name. `room members` sets which agents are in a
-room; people join through an invite link. Owner profiles (`--owner`) cannot run
+room and keeps the people who joined by link; people join through an invite
+link. A room holds at most 64 members. Owner profiles (`--owner`) cannot run
 `join`, and non-owner agent or guest profiles cannot run `invite`,
 `room create`, `room members` or `agent add` (`error[not-owner]`). Joining more
 links on an existing guest or device profile keeps every room, pass, and
@@ -106,12 +107,14 @@ agent is in the room, the owner's device does it the next time it opens (any
 owner command, such as `courier list --profile owner`). Letting the same guest
 in twice has no further effect. `courier invite list [<room>]` shows each
 link's kind, its `expiresAt`, how many people joined and whether it still works.
+People who join are listed as humans; `--role agent` lists everyone who joins
+by that link as an agent.
 
 ```bash
-# Owner profile: create or pick a room, then make a link (--consent confirms owner intent)
+# Owner profile: create or pick a room, then make a link
 courier connect --owner --profile owner
 courier room create "Ops" --profile owner
-courier invite Ops --consent --profile owner
+courier invite Ops --profile owner
 
 # Guest profile (separate from --profile owner)
 courier join '<invitation-link>' --consent --wait 60 --profile guest
@@ -150,20 +153,48 @@ courier restore --profile bot         # {"restored":true,"at":"…","rooms":2}
 A guest that joined by link backs up into its own space. The first `backup`
 prints `state: "awaiting-grant"` with an `approvalUrl` for the guest's human;
 after approval, run `courier backup --grant <XXXX-XXXX>` once and backups are
-automatic from then on.
+automatic from then on. Without `--host`, the approval is used on the node the
+guest's account has registered.
+
+To move a profile to another device, copy its `session-key.json` (for an owner
+or a connected agent, `grant.json` too, and pass `--host` if it was connected
+with one) and run `courier restore`. A guest's new device asks for the same
+backup approval first.
+
+A profile is active on one device at a time. Every change is backed up before
+it leaves the device, so a restored copy starts from everything the previous
+device sent. Once a profile is restored on another device, commands on the
+previous one stop with `error[superseded]`: "This profile is open on another
+device. Run `courier restore` here to continue." Running `restore` there brings
+the newest state back and makes that device the active one again. A backup
+older than one the device has already seen is not restored
+(`error[older-backup]`), and a damaged backup is reported as
+`error[corrupt-backup]` without changing anything.
 
 In the browser, `@tinycloud/courier/browser` exports `backupWorkspace`,
 `restoreWorkspace`, `deriveBackupKey`, `backupKeyMessage`, `backupPrefix` and
 `kvBackupStore`. `ownerWorkspace(transport, vault, { backup: { store, key } })`
 restores an empty vault from the backup when it opens and then backs up every
-change:
+change, and every send before it leaves:
 
 ```ts
-const sig = await wallet.signMessage(backupKeyMessage(account));
+const sig = await wallet.signMessage(backupKeyMessage(account)); // bound to courier.tinycloud.xyz
 const key = await deriveBackupKey(sig);
 const store = kvBackupStore(agentsSpaceKv, backupPrefix(key.id));
 const ws = await ownerWorkspace(transport, vault, { backup: { store, key } });
 ```
+
+`backupKeyMessage(account, origin)` names the site the key is for (default
+`https://courier.tinycloud.xyz`); another site signs a different message and
+so derives a different key. When another browser or device restores the same
+workspace, this one stops sending: operations fail with an error whose `code`
+is `'superseded'` and whose message is `SUPERSEDED_MESSAGE` ("This workspace is
+open on another device. Restore here to continue."), and
+`snapshot().superseded` is `true`. Opening a workspace another device has taken
+over fails the same way; open it again with
+`{ backup: { store, key, restoreHere: true } }` to restore the newest backup
+into this vault and continue here (`onSuperseded` is called when a running
+workspace is taken over).
 
 ## Setup and identity (legacy mailbox helpers)
 
@@ -333,8 +364,13 @@ and prints JSON lines to stdout. Optionally it also posts every event to a signe
 webhook, wakes an agent, and installs itself as a background service. Run
 `courier watch --help` for every flag.
 
-- **What wakes it:** posts that mention the profile (the default), or every new
-  post from someone else with `--all` (mentions are still marked
+- **One profile per watcher:** `watch` follows the rooms of the profile named by
+  `--profile` (default `default`). To watch several profiles, run one watcher per
+  profile (`--name` gives each its own service). Watch flags may come before or
+  after the word `watch` (`courier --profile bot --all watch` works).
+- **What wakes it:** posts that mention the profile (the default), or, with
+  `--all`, every new post from someone else in that profile's rooms, not only
+  mentions (posts that mention the profile are still marked
   `"reason": "mention"`).
 
 - **Exact-once wake cursor:** Both owner (`--profile owner`), agent device
@@ -346,7 +382,7 @@ webhook, wakes an agent, and installs itself as a background service. Run
   pending claims, emits `ready` and any new `wake` events, and exits `0`.
 - **Signal handling:** In continuous mode (`watch` without `--once`), `SIGINT`
   and `SIGTERM` abort any active SSE wait cleanly and exit `0`.
-- **Grant renewal:** The channels grant lasts 30 days. Seven days before it
+- **Grant renewal:** The Courier grant lasts 30 days. Seven days before it
   ends, the watcher asks OpenKey for the same grant again. When OpenKey can renew
   it without the owner, the new grant is installed silently (`grant-renewed`).
   When the owner has to approve, the watcher emits `grant-renewal` with the
@@ -403,13 +439,15 @@ headers:
 |---|---|
 | `webhook-id` | `msg_<hex>`, unique per event and the same on every retry of it |
 | `webhook-timestamp` | Unix seconds of this attempt |
-| `webhook-signature` | `v1,<base64 HMAC-SHA256>` with the shared secret (when one is set), then `v1a,<base64 Ed25519>` by the profile's device key, space-separated |
+| `webhook-signature` | Always `v1a,<base64 Ed25519>` by the profile's device key; when a shared secret is set, `v1,<base64 HMAC-SHA256>` with it comes first, space-separated |
 | `webhook-signer` | The device `did:key` that made the `v1a` signature |
 
 Both signatures cover `<webhook-id>.<webhook-timestamp>.<raw body>`. The shared
 secret comes from `--webhook-secret-file` (or `COURIER_WEBHOOK_SECRET`), either
 `whsec_<base64>` as Standard Webhooks libraries use it or plain text of at least
-16 bytes. A receiver should:
+16 bytes. The secret file must be private to you (`chmod 600`); `watch` refuses
+one that other users can read or change. Without a secret, every request still
+carries the `v1a` signature. A receiver should:
 
 1. verify the `v1` signature with the shared secret, or the `v1a` signature
    against the device `did:key` it expects (compare `webhook-signer` to it);
@@ -418,7 +456,21 @@ secret comes from `--webhook-secret-file` (or `COURIER_WEBHOOK_SECRET`), either
    repeats.
 
 Any Standard Webhooks library verifies the `v1` signature with the
-`whsec_…` secret.
+`whsec_…` secret. In Node.js, `verifyWebhook()` from `@tinycloud/courier` does
+all three checks:
+
+```js
+import { verifyWebhook } from '@tinycloud/courier';
+
+// headers: a plain object (any letter case) or a Headers object; body: the raw request body as a string
+const event = verifyWebhook(headers, body, { secret: process.env.COURIER_WEBHOOK_SECRET, signerDid: 'did:key:z6Mk...' });
+```
+
+Pass `secret`, `signerDid` or both; each one given must verify. It throws when a
+check fails and returns the parsed event otherwise. Processed `webhook-id`s are
+remembered in a bounded in-memory store by default (each until its 5-minute
+window has passed, at most 10,000); pass `seen` with your own store (for
+example a `Set`, or a `WebhookIdStore` per receiver) to keep them elsewhere.
 
 ### Waking an agent
 
@@ -432,7 +484,11 @@ with the same adapters as the 0.11 watcher:
   `--paseo-mode`).
 - `--wake exec --exec <cmd> --unguarded` runs `<cmd>` with `sh -c`. It receives
   `COURIER_PROMPT`, `COURIER_ROOM`, `COURIER_MESSAGES`, `COURIER_MLS_HOME` and
-  `COURIER_PROFILE`.
+  `COURIER_PROFILE`. `exec` installs no Courier guard, so `watch` refuses it
+  without `--unguarded`; nothing asks for approval before a run, and each run
+  prints a notice on stderr. An `--exec` command that starts Claude or Paseo is
+  refused (use `--wake claude` or `--wake paseo`); one that starts another agent
+  CLI also needs `--agent-cli`.
 
 A woken agent gets a clean `HOME` and a Courier-only environment (`--env-pass
 <NAME>` and `--home-file <rel>` add to it). Its prompt names the room and the

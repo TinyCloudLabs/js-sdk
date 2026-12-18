@@ -68,6 +68,8 @@ export interface InvitePolicy{
   expiresAt:string
   recipient?:string
   recipientIdentifier?:VerifiedRecipient
+  /** Role given to people who join with this link. A guest that joins as an agent stays an agent. */
+  role?:'human'|'agent'
   sig:string
 }
 export interface DelegatedAdmitAuth{
@@ -386,7 +388,7 @@ function validVerifiedRecipient(r:unknown):r is VerifiedRecipient{
 /** Replay key: a person invite is spent once; an anyone invite once per guest. */
 const inviteUse=(p:InvitePolicy,guest:string)=>p.mode==='person'?p.inviteId:p.inviteId+'\n'+guest
 function invitePolicyBytes(p:Omit<InvitePolicy,'sig'>){
-  return enc.encode(JSON.stringify(['xyz.tinycloud.courier/mls/v1/invite-policy',p.v,p.inviteId,p.room,p.mode,p.owner,p.account,p.spaceId,p.admitter??null,p.admitterSession??null,p.expiresAt,p.recipient??null,p.recipientIdentifier??null]))
+  return enc.encode(JSON.stringify(['xyz.tinycloud.courier/mls/v1/invite-policy',p.v,p.inviteId,p.room,p.mode,p.owner,p.account,p.spaceId,p.admitter??null,p.admitterSession??null,p.expiresAt,p.recipient??null,p.recipientIdentifier??null,...(p.role!==undefined?[p.role]:[])]))
 }
 export function signInvitePolicy(ownerDevice:Device,fields:Omit<InvitePolicy,'v'|'sig'>):InvitePolicy{
   const {s,seed}=deviceSecret(ownerDevice)
@@ -401,6 +403,7 @@ export function signInvitePolicy(ownerDevice:Device,fields:Omit<InvitePolicy,'v'
   if(fields.admitter!==undefined&&!publicKeyFromDid(fields.admitter))fail('invalid admitter id')
   if(fields.recipient!==undefined&&!publicKeyFromDid(fields.recipient))fail('invalid recipient id')
   if(fields.recipientIdentifier!==undefined&&!validVerifiedRecipient(fields.recipientIdentifier))fail('invalid recipient identifier')
+  if(fields.role!==undefined&&fields.role!=='human'&&fields.role!=='agent')fail('invalid invite role')
   const body:Omit<InvitePolicy,'sig'>={v:2,...fields}
   return {...body,sig:wire('signature',ed25519.sign(invitePolicyBytes(body),seed))}
 }
@@ -417,6 +420,7 @@ export function verifyInvitePolicy(ownerDid:string,raw:unknown):raw is InvitePol
   if(p.admitterSession!==undefined&&(typeof p.admitterSession!=='string'||!p.admitterSession))return false
   if(p.recipient!==undefined&&!publicKeyFromDid(p.recipient))return false
   if(p.recipientIdentifier!==undefined&&!validVerifiedRecipient(p.recipientIdentifier))return false
+  if(p.role!==undefined&&p.role!=='human'&&p.role!=='agent')return false
   if(typeof p.sig!=='string')return false
   try{
     const sig=unwire('signature',p.sig)
