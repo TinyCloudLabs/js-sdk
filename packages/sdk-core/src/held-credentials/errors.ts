@@ -18,13 +18,17 @@ export type HeldCredentialErrorCode =
   | "bad-lifetime"
   | "bad-status"
   | "bad-holder-binding"
+  | "bad-cnf"
   | "bad-subject"
   | "bad-disclosure"
   | "bad-siwe"
   | "bad-siwe-signature"
+  | "bad-kb-jwt"
+  | "bad-kb-signature"
   | "bad-nonce"
   | "nonce-replayed"
-  | "nonce-account-mismatch";
+  | "nonce-account-mismatch"
+  | "key-pin-mismatch";
 
 /** Every refusal is one of these. The code is stable; the message is for logs and never carries a credential. */
 export class HeldCredentialError extends Error {

@@ -1,14 +1,22 @@
-import { recoverEip191Address } from "./crypto";
-import { parsePkhDid, pkhPrincipalsEqual } from "./did";
-import { hexToBytes, isAscii, isObject } from "./encoding";
+import { recoverEip191Address, verifyEd25519Strict } from "./crypto";
+import { parsePkhDid, pkhPrincipalsEqual, type Ed25519PublicJwk } from "./did";
+import { asciiBytes, decodeBase64Url, decodeUtf8, hexToBytes, isAscii, isObject, parseStrictJson, type Json } from "./encoding";
 import { refuse } from "./errors";
 import { HELD_LIMITS, checkHeldCredential, sdHash, toVerifiedCredential, type AcceptedIssuer, type AcceptedProfile, type VerifiedHeldCredential } from "./credential";
 import { IssuerSet } from "./issuer-set";
-import type { NonceStore } from "./nonce-store";
+import type { AccountKeyPinStore } from "./key-pin-store";
+import { isValidSessionAccount, type NonceStore } from "./nonce-store";
 import { DEFAULT_ROWS, type ProfileRow } from "./rows";
 import { PRESENTATION_STATEMENT, SD_HASH_RESOURCE_PREFIX, assertValidAudience, parseRfc3339, parseStrictSiwe } from "./siwe";
 
 export { HELD_LIMITS, type AcceptedIssuer, type AcceptedProfile, type VerifiedHeldCredential } from "./credential";
+
+export const KB_JWT_TYP = "kb+jwt";
+export const KB_JWT_MAX_AGE_SECONDS = 300;
+export const KB_JWT_MAX_FUTURE_SKEW_SECONDS = 60;
+export const KB_JWT_MAX_PRESENTATION_CHARS = HELD_LIMITS.sdJwtChars;
+const NONCE_FORMAT = /^[0-9A-Za-z]{22,}$/;
+const SD_HASH_FORMAT = /^[A-Za-z0-9_-]{43}$/;
 
 export interface HeldPresentation {
   sdJwt: string;
@@ -75,6 +83,9 @@ export async function verifyHeldPresentation(presentation: unknown, options: Ver
 
   // 3. the signed credential (spec §4.4 steps 2 to 9), shared with verifyHeldEmailCredential
   const checked = checkHeldCredential(sdJwtText, { now, issuerSet, acceptedIssuers, acceptedProfiles, didMethods, rows });
+  if (checked.holderKind !== "account-pkh" || !checked.subjectPkh) {
+    refuse("profile-mismatch", "SIWE presentations require an account-pkh profile");
+  }
   const subject = checked.subject;
   const subjectPkh = checked.subjectPkh;
 
@@ -98,4 +109,192 @@ export async function verifyHeldPresentation(presentation: unknown, options: Ver
   if (!pkhPrincipalsEqual(callerAccount, subject)) refuse("nonce-account-mismatch", "subject is not the authenticated caller");
 
   return toVerifiedCredential(checked);
+}
+
+/** Validates an RFC 9901 `kb+jwt` verifier audience: canonical `https://host[:port]` origin without userinfo, path, query, fragment, or default `:443`. */
+export function assertValidKbAudience(audience: string): void {
+  if (typeof audience !== "string" || !audience.startsWith("https://")) {
+    refuse("bad-config", "audience must be a canonical https:// origin");
+  }
+  let url: URL;
+  try {
+    url = new URL(audience);
+  } catch {
+    refuse("bad-config", "audience must be a canonical https:// origin");
+  }
+  if (
+    url.protocol !== "https:" ||
+    url.username !== "" ||
+    url.password !== "" ||
+    url.pathname !== "/" ||
+    url.search !== "" ||
+    url.hash !== "" ||
+    url.origin !== audience
+  ) {
+    refuse("bad-config", "audience must be a canonical https:// origin");
+  }
+  assertValidAudience(audience.slice("https://".length));
+}
+
+export interface VerifyHeldKeyPresentationOptions {
+  /** Explicit clock. The verifier never reads one. */
+  now: Date;
+  issuerSet: IssuerSet;
+  /** From the caller's allow-list. Empty is refused. */
+  acceptedIssuers: readonly AcceptedIssuer[];
+  /** Empty is refused. */
+  acceptedProfiles: readonly AcceptedProfile[];
+  /** docs/principles.md principle 2. Issuer methods the caller enables, e.g. ["web"]. */
+  didMethods: { issuer: readonly string[] };
+  /** Verifier canonical https:// origin. */
+  audience: string;
+  /** Atomic single-use nonce store bound to `sessionId`. */
+  nonceStore: NonceStore;
+  /** Authenticated ephemeral login session identifier used to bind and consume the single-use challenge nonce. */
+  sessionId: string;
+  /** Durable verifier account identifier pinned 1:1 to the holder `did:key`. */
+  accountId: string;
+  /** Atomic 1:1 store pinning each `did:key` to `accountId` on first use. */
+  keyPinStore: AccountKeyPinStore;
+  /** Defaults to shipped rows. */
+  rows?: readonly ProfileRow[];
+}
+
+export interface VerifiedHeldKeyCredential {
+  issuer: string;
+  subject: string;
+  holderJwk: Ed25519PublicJwk;
+  sessionId: string;
+  accountId: string;
+  pinStatus: "pinned" | "matched";
+  expiresAt: Date;
+  credentialId: string;
+  profile: string;
+  profileVersion: number;
+  vct: string;
+  claims: Record<string, Json>;
+}
+
+/**
+ * Verifies an RFC 9901 SD-JWT + `kb+jwt` presentation (`key-did` profile rows such as
+ * `tinycloud.email-key-held/v1`). Binds the single-use nonce to `sessionId` and pins the
+ * `did:key` to `accountId` on first use.
+ */
+export async function verifyHeldKeyPresentation(
+  presentation: unknown,
+  options: VerifyHeldKeyPresentationOptions,
+): Promise<VerifiedHeldKeyCredential> {
+  // 1. shape and config
+  const { now, issuerSet, acceptedIssuers, acceptedProfiles, didMethods, audience, nonceStore, sessionId, accountId, keyPinStore } = options;
+  const rows = options.rows ?? DEFAULT_ROWS;
+  if (!(now instanceof Date) || Number.isNaN(now.getTime())) refuse("bad-config", "now must be a valid Date");
+  if (!IssuerSet.is(issuerSet)) refuse("bad-config", "issuerSet must come from parseIssuerSet");
+  if (!nonceStore || typeof nonceStore.consume !== "function") refuse("bad-config", "nonceStore is required");
+  if (!keyPinStore || typeof keyPinStore.pinOrVerify !== "function") refuse("bad-config", "keyPinStore is required");
+  if (!didMethods || !Array.isArray(didMethods.issuer)) refuse("bad-config", "didMethods is required");
+  if (!Array.isArray(acceptedIssuers) || acceptedIssuers.length === 0) refuse("bad-config", "acceptedIssuers must not be empty");
+  if (!Array.isArray(acceptedProfiles) || acceptedProfiles.length === 0) refuse("bad-config", "acceptedProfiles must not be empty");
+  assertValidKbAudience(audience);
+  if (!isValidSessionAccount(sessionId)) refuse("bad-config", "sessionId must be a non-empty printable ASCII identifier");
+  if (!isValidSessionAccount(accountId)) refuse("bad-config", "accountId must be a non-empty printable ASCII identifier");
+
+  if (typeof presentation !== "string" || !isAscii(presentation)) refuse("bad-presentation", "presentation must be an ASCII SD-JWT+KB string");
+  if (presentation.length > KB_JWT_MAX_PRESENTATION_CHARS) refuse("bad-presentation", "presentation is too long");
+
+  const parts = presentation.split("~");
+  if (parts.length < 2) refuse("bad-presentation", "presentation must carry disclosures separator and key-binding JWT");
+  const kbJwt = parts[parts.length - 1]!;
+  if (kbJwt === "") refuse("bad-kb-jwt", "key-binding JWT is required");
+  if (kbJwt.length > HELD_LIMITS.kbJwtChars) refuse("bad-kb-jwt", "key-binding JWT is too long");
+
+  const kbSegments = kbJwt.split(".");
+  if (kbSegments.length !== 3 || kbSegments.some((s) => s === "")) refuse("bad-kb-jwt", "kb+jwt must have three segments");
+  const [kbHeaderB64, kbPayloadB64, kbSigB64] = kbSegments as [string, string, string];
+  if (
+    kbHeaderB64.length > HELD_LIMITS.headerSegmentChars ||
+    kbPayloadB64.length > HELD_LIMITS.payloadSegmentChars ||
+    kbSigB64.length > HELD_LIMITS.signatureSegmentChars
+  ) {
+    refuse("bad-kb-jwt", "kb+jwt segment is too long");
+  }
+
+  // 2. parse kb+jwt protected header & payload and spend the session-bound nonce FIRST
+  const kbHeader = parseStrictJson(decodeUtf8(decodeBase64Url(kbHeaderB64, "bad-kb-jwt"), "bad-kb-jwt"), "bad-kb-jwt");
+  if (!isObject(kbHeader) || Object.keys(kbHeader).sort().join() !== "alg,typ") {
+    refuse("bad-kb-jwt", "kb+jwt header must contain only alg and typ");
+  }
+  if (kbHeader.alg !== "EdDSA") refuse("bad-kb-jwt", "kb+jwt alg must be EdDSA");
+  if (kbHeader.typ !== KB_JWT_TYP) refuse("bad-kb-jwt", "kb+jwt typ must be kb+jwt");
+
+  const kbPayload = parseStrictJson(decodeUtf8(decodeBase64Url(kbPayloadB64, "bad-kb-jwt"), "bad-kb-jwt"), "bad-kb-jwt");
+  if (!isObject(kbPayload) || Object.keys(kbPayload).sort().join() !== "aud,iat,nonce,sd_hash") {
+    refuse("bad-kb-jwt", "kb+jwt payload must contain only aud, iat, nonce, and sd_hash");
+  }
+  if (kbPayload.aud !== audience) refuse("bad-kb-jwt", "kb+jwt aud does not match verifier audience");
+  const nowSeconds = Math.floor(now.getTime() / 1000);
+  if (
+    typeof kbPayload.iat !== "number" ||
+    !Number.isSafeInteger(kbPayload.iat) ||
+    kbPayload.iat <= 0 ||
+    kbPayload.iat < nowSeconds - KB_JWT_MAX_AGE_SECONDS ||
+    kbPayload.iat > nowSeconds + KB_JWT_MAX_FUTURE_SKEW_SECONDS
+  ) {
+    refuse("bad-kb-jwt", "kb+jwt iat must be a positive integer within the allowed clock window");
+  }
+  if (typeof kbPayload.sd_hash !== "string" || !SD_HASH_FORMAT.test(kbPayload.sd_hash)) {
+    refuse("bad-kb-jwt", "kb+jwt sd_hash must be a base64url SHA-256 digest");
+  }
+  if (typeof kbPayload.nonce !== "string" || !NONCE_FORMAT.test(kbPayload.nonce)) {
+    refuse("bad-nonce", "nonce must be at least 22 base62 characters (or 32 hex)");
+  }
+
+  const consumed = await nonceStore.consume(audience, kbPayload.nonce, sessionId);
+  if (!consumed.existed) refuse("nonce-replayed", "nonce is unknown, already used, or bound to another session");
+
+  // 3. verify the signed issuer SD-JWT, profile row, cnf.jwk, and disclosures
+  const checked = checkHeldCredential(presentation, {
+    now,
+    issuerSet,
+    acceptedIssuers,
+    acceptedProfiles,
+    didMethods,
+    rows,
+    allowKbJwt: true,
+  });
+  if (checked.holderKind !== "key-did" || !checked.subjectKey) {
+    refuse("profile-mismatch", "kb+jwt presentations require a key-did profile");
+  }
+
+  // 4. bind sd_hash and verify strict Ed25519 kb+jwt signature against cnf.jwk / sub
+  if (kbPayload.sd_hash !== sdHash(checked.sdJwtWithoutKb)) {
+    refuse("bad-kb-jwt", "kb+jwt sd_hash does not match presentation");
+  }
+  const kbSig = decodeBase64Url(kbSigB64, "bad-kb-signature");
+  if (!verifyEd25519Strict(kbSig, asciiBytes(`${kbHeaderB64}.${kbPayloadB64}`), checked.subjectKey.publicKey)) {
+    refuse("bad-kb-signature", "kb+jwt signature did not verify");
+  }
+
+  // 5. pin did:key <-> durable accountId on first use (only after all cryptographic checks pass)
+  const pin = await keyPinStore.pinOrVerify(audience, accountId, checked.subjectKey.did);
+  if (pin?.status === "conflict") {
+    refuse("key-pin-mismatch", `key binding conflict (${pin.reason})`);
+  }
+  if (pin?.status !== "pinned" && pin?.status !== "matched") {
+    refuse("bad-config", "keyPinStore returned an invalid pin outcome");
+  }
+
+  return {
+    issuer: checked.issuer,
+    subject: checked.subjectKey.did,
+    holderJwk: checked.subjectKey.jwk,
+    sessionId,
+    accountId,
+    pinStatus: pin.status,
+    expiresAt: checked.expiresAt,
+    credentialId: checked.credentialId,
+    profile: checked.profile,
+    profileVersion: checked.profileVersion,
+    vct: checked.vct,
+    claims: checked.claims,
+  };
 }

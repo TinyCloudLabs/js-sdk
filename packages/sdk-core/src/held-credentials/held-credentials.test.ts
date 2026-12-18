@@ -28,7 +28,7 @@ import { MAX_JSON_DEPTH, decodeBase64Url, decodeUtf8, asciiBytes, bytesToHex, en
 import { HELD_LIMITS } from "./verify";
 import { verifyEd25519Strict } from "./crypto";
 import { parseRfc3339, parseStrictSiwe } from "./siwe";
-import { DEFAULT_ROWS, EMAIL_HELD_ROW, ORG_MEMBERSHIP_FREE_ROW, ORG_MEMBERSHIP_ROW, SHIPPED_ROWS, rowPermitsIssuer } from "./rows";
+import { DEFAULT_ROWS, EMAIL_HELD_ROW, EMAIL_KEY_HELD_ROW, ORG_MEMBERSHIP_FREE_ROW, ORG_MEMBERSHIP_ROW, SHIPPED_ROWS, rowPermitsIssuer } from "./rows";
 import { selectDisclosures, sdHash, verifyHeldEmailCredential, type HeldEmailCredentialOptions } from "./credential";
 import { buildHeldPresentationSiwe, checkReturnedPresentation, type BuildHeldPresentationSiweInput, type CheckReturnedPresentationOptions } from "./presentation";
 
@@ -522,7 +522,7 @@ function stripComments(source: string): string {
 }
 
 test("the module has no Node-only imports (Worker-safe)", async () => {
-  for (const file of ["credential", "crypto", "did", "email", "encoding", "errors", "issuer-set", "nonce-store", "presentation", "rows", "siwe", "store", "store-core", "verify", "index"]) {
+  for (const file of ["credential", "crypto", "did", "email", "encoding", "errors", "issuer-set", "key-pin-store", "nonce-store", "presentation", "rows", "siwe", "store", "store-core", "verify", "index"]) {
     const text = await Bun.file(new URL(`./${file}.ts`, import.meta.url)).text();
     expect(stripComments(text)).not.toMatch(FORBIDDEN_NODE_ACCESS);
   }
@@ -1127,7 +1127,7 @@ describe("TC-1553: org membership rows", () => {
     expect(await paid({ disclosures: [["membershipType", "a".repeat(63)]] })).toBe("ok");
   });
   test("shipped rows and their nested containers are frozen", () => {
-    for (const row of [EMAIL_HELD_ROW, ORG_MEMBERSHIP_ROW, ORG_MEMBERSHIP_FREE_ROW]) {
+    for (const row of [EMAIL_HELD_ROW, EMAIL_KEY_HELD_ROW, ORG_MEMBERSHIP_ROW, ORG_MEMBERSHIP_FREE_ROW]) {
       expect(Object.isFrozen(row)).toBe(true);
       expect(Object.isFrozen(row.holder)).toBe(true);
       expect(Object.isFrozen(row.disclosable)).toBe(true);

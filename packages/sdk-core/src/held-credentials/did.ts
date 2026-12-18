@@ -1,5 +1,153 @@
-import { keccak_256 } from "./crypto";
-import { asciiBytes } from "./encoding";
+import { isStrictEd25519Point, keccak_256 } from "./crypto";
+import { asciiBytes, decodeBase64Url, encodeBase64Url, isObject } from "./encoding";
+
+const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const BASE58_INDEX = (() => {
+  const map = new Int16Array(128).fill(-1);
+  for (let i = 0; i < BASE58_ALPHABET.length; i += 1) {
+    map[BASE58_ALPHABET.charCodeAt(i)] = i;
+  }
+  return map;
+})();
+
+export interface Ed25519PublicJwk {
+  readonly kty: "OKP";
+  readonly crv: "Ed25519";
+  readonly x: string;
+}
+
+export interface Ed25519KeyDid {
+  readonly did: string;
+  readonly publicKey: Uint8Array;
+  readonly jwk: Ed25519PublicJwk;
+}
+
+function encodeBase58Btc(bytes: Uint8Array): string {
+  if (bytes.length === 0) return "";
+  let zeros = 0;
+  while (zeros < bytes.length && bytes[zeros] === 0) zeros += 1;
+  const digits: number[] = [];
+  for (let i = zeros; i < bytes.length; i += 1) {
+    let carry = bytes[i]!;
+    for (let j = 0; j < digits.length; j += 1) {
+      carry += digits[j]! << 8;
+      digits[j] = carry % 58;
+      carry = Math.floor(carry / 58);
+    }
+    while (carry > 0) {
+      digits.push(carry % 58);
+      carry = Math.floor(carry / 58);
+    }
+  }
+  let out = "1".repeat(zeros);
+  for (let i = digits.length - 1; i >= 0; i -= 1) {
+    out += BASE58_ALPHABET[digits[i]!]!;
+  }
+  return out;
+}
+
+function decodeBase58Btc(value: string): Uint8Array | null {
+  if (typeof value !== "string" || value.length === 0) return null;
+  let zeros = 0;
+  while (zeros < value.length && value[zeros] === "1") zeros += 1;
+  const bytes: number[] = [];
+  for (let i = zeros; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 128) return null;
+    const digit = BASE58_INDEX[code]!;
+    if (digit === -1) return null;
+    let carry = digit;
+    for (let j = 0; j < bytes.length; j += 1) {
+      carry += bytes[j]! * 58;
+      bytes[j] = carry & 0xff;
+      carry >>= 8;
+    }
+    while (carry > 0) {
+      bytes.push(carry & 0xff);
+      carry >>= 8;
+    }
+  }
+  const out = new Uint8Array(zeros + bytes.length);
+  for (let i = 0; i < bytes.length; i += 1) {
+    out[out.length - 1 - i] = bytes[i]!;
+  }
+  return out;
+}
+
+/** Builds a frozen RFC 7800/8037 OKP Ed25519 public JWK from a strict 32-byte public key. */
+export function ed25519JwkFromPublicKey(publicKey: Uint8Array): Ed25519PublicJwk {
+  if (!(publicKey instanceof Uint8Array) || publicKey.length !== 32 || !isStrictEd25519Point(publicKey)) {
+    throw new TypeError("Ed25519 public key must be a strict 32-byte point");
+  }
+  return Object.freeze({
+    kty: "OKP" as const,
+    crv: "Ed25519" as const,
+    x: encodeBase64Url(publicKey),
+  });
+}
+
+/** Encodes a strict 32-byte Ed25519 public key as canonical `did:key:z6Mk...`. */
+export function didKeyFromEd25519PublicKey(publicKey: Uint8Array): string {
+  if (!(publicKey instanceof Uint8Array) || publicKey.length !== 32 || !isStrictEd25519Point(publicKey)) {
+    throw new TypeError("Ed25519 public key must be a strict 32-byte point");
+  }
+  const prefixed = new Uint8Array(34);
+  prefixed[0] = 0xed;
+  prefixed[1] = 0x01;
+  prefixed.set(publicKey, 2);
+  return `did:key:z${encodeBase58Btc(prefixed)}`;
+}
+
+/** Parses canonical Ed25519 `did:key:z6Mk...` (strict RFC 8032 point and multicodec [0xed, 0x01]). */
+export function parseEd25519DidKey(did: unknown): Ed25519KeyDid | null {
+  if (typeof did !== "string" || !did.startsWith("did:key:z")) return null;
+  const identifier = did.slice("did:key:z".length);
+  if (identifier.length !== 47) return null;
+  const bytes = decodeBase58Btc(identifier);
+  if (!bytes || bytes.length !== 34 || bytes[0] !== 0xed || bytes[1] !== 0x01) return null;
+  const publicKey = bytes.slice(2);
+  if (!isStrictEd25519Point(publicKey)) return null;
+  if (`did:key:z${encodeBase58Btc(bytes)}` !== did) return null;
+  return {
+    did,
+    publicKey,
+    jwk: Object.freeze({
+      kty: "OKP" as const,
+      crv: "Ed25519" as const,
+      x: encodeBase64Url(publicKey),
+    }),
+  };
+}
+
+/** Parses a strict RFC 7800/8037 OKP Ed25519 public JWK (`{ kty: "OKP", crv: "Ed25519", x }`). */
+export function parseEd25519PublicJwk(value: unknown): Ed25519KeyDid | null {
+  if (!isObject(value)) return null;
+  if (Object.keys(value).sort().join() !== "crv,kty,x") return null;
+  if (value.kty !== "OKP" || value.crv !== "Ed25519" || typeof value.x !== "string") return null;
+  let publicKey: Uint8Array;
+  try {
+    publicKey = decodeBase64Url(value.x, "bad-cnf");
+  } catch {
+    return null;
+  }
+  if (publicKey.length !== 32 || !isStrictEd25519Point(publicKey)) return null;
+  return {
+    did: didKeyFromEd25519PublicKey(publicKey),
+    publicKey,
+    jwk: Object.freeze({
+      kty: "OKP" as const,
+      crv: "Ed25519" as const,
+      x: value.x,
+    }),
+  };
+}
+
+/** Principal equality for canonical Ed25519 `did:key` holders. */
+export function keyDidPrincipalsEqual(a: unknown, b: unknown): boolean {
+  const left = parseEd25519DidKey(a);
+  const right = parseEd25519DidKey(b);
+  return left !== null && right !== null && left.did === right.did;
+}
 
 export interface PkhDid {
   chainId: string;

@@ -1,0 +1,224 @@
+{
+  "challengeRequest": {
+    "ownerRootDid": "did:pkh:eip155:1:0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "sourceCredentialHash": "teIIJmg3tFRgKToia_fJLzwqFSoci2nEan512DQuXBs",
+    "targetDid": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs"
+  },
+  "challengeResponse": {
+    "audience": "https://witness.credentials.org",
+    "expiresAt": "2026-01-01T01:35:00Z",
+    "nonce": "5b1f0c2d3e4a59687f8091a2b3c4d5e6f708192a3b4c5d6e",
+    "ownerRootDid": "did:pkh:eip155:1:0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "sourceCredentialHash": "teIIJmg3tFRgKToia_fJLzwqFSoci2nEan512DQuXBs",
+    "targetDid": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+    "type": "tinycloud.credentials/rebind-challenge/v1"
+  },
+  "childClaimsWithoutSd": {
+    "cnf": {
+      "jwk": {
+        "crv": "Ed25519",
+        "kty": "OKP",
+        "x": "1UIH2hlJd9z0atv-wrwudbUtWopCGE_t_cAAJPDj6No"
+      }
+    },
+    "exp": 1798761600,
+    "holderBinding": {
+      "did": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+      "signingDomain": "tinycloud.credentials/key-binding/v1"
+    },
+    "iat": 1767229200,
+    "iss": "did:web:issuer.credentials.org",
+    "jti": "urn:uuid:01234567-89ab-4cde-bedf-037429513119",
+    "nbf": 1767229200,
+    "profile": "tinycloud.email-key-held/v1",
+    "profileVersion": 1,
+    "status": {
+      "method": "none"
+    },
+    "sub": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+    "vct": "opencredentials.email/v1"
+  },
+  "constants": {
+    "audience": "https://witness.credentials.org",
+    "challengeNonceFormat": "^[0-9a-f]{48}$",
+    "challengeTtlSeconds": 300,
+    "challengeType": "tinycloud.credentials/rebind-challenge/v1",
+    "credentialTtlSeconds": 31536000,
+    "jti": {
+      "format": "urn:uuid:<RFC 4122 version 4>",
+      "jtiDomain": "tinycloud.credentials/rebind-jti/v1",
+      "layout": "nonce[59..12] (48 bits) | version 4 | nonce[11..0] (12 bits) | variant 10 | tag (62 bits)",
+      "tag": "first 8 bytes (big-endian) of HMAC-SHA256(rebindKey, jtiDomain || nonce u64 BE || exp i64 BE), shifted right by 2"
+    },
+    "kbJwt": {
+      "alg": "EdDSA",
+      "maxAgeSeconds": 300,
+      "maxFutureSkewSeconds": 60,
+      "maxPresentationChars": 16384,
+      "nonceFormat": "^[0-9A-Za-z]{22,}$",
+      "sdHashFormat": "^[A-Za-z0-9_-]{43}$",
+      "typ": "kb+jwt"
+    },
+    "maxActiveChallenges": 10000,
+    "maxActiveChallengesPerOwnerAndSource": 8,
+    "maxOwnerApprovalTtlSeconds": 900,
+    "maxTargetsPerApproval": 32,
+    "ownerApprovalFutureSkewSeconds": 60,
+    "ownerApprovalType": "tinycloud.credentials/rebind-owner-approval/v1",
+    "rebindKey": {
+      "derivation": "HKDF-SHA256(salt, ikm = issuer Ed25519 seed, info), 32 bytes",
+      "info": "tinycloud.credentials/rebind-hmac/v1",
+      "salt": "tinycloud.credentials/rebind-key/v1"
+    },
+    "resultType": "tinycloud.credentials/rebind-result/v1",
+    "sourceProofType": "tinycloud.credentials/rebind-source-proof/v1",
+    "storageDigest": {
+      "fieldDomain": "tinycloud.credentials/rebind-field/v1",
+      "format": "base64url(HMAC-SHA256(rebindKey, fieldDomain || 0x00 || label || 0x00 || value))"
+    },
+    "targetPopType": "tinycloud.credentials/rebind-target-pop/v1",
+    "timeBucketSeconds": 3600
+  },
+  "description": "tinycloud.credentials re-bind v1: one root did:pkh -> did:key re-bind at fixed keys, times and nonces. Signing input = type || 0x00 || canonical JSON (keys sorted, no whitespace). EIP191 signatures are personal_sign over the signing input.",
+  "endpoints": {
+    "challenge": "POST /v1/credentials/rebind/challenge",
+    "rebind": "POST /v1/credentials/rebind"
+  },
+  "errors": {
+    "directDidKeySource": {
+      "code": "REBIND_OWNER_NOT_RECORDED",
+      "message": "Verify the email address again, or re-bind from the root credential.",
+      "recoverable": false,
+      "state": "request_rejected",
+      "type": "tinycloud.credentials/error/v1"
+    },
+    "replayedNonce": {
+      "code": "NONCE_REPLAYED",
+      "recoverable": false,
+      "state": "nonce_replayed",
+      "type": "tinycloud.credentials/error/v1"
+    }
+  },
+  "fixedRandomness": {
+    "challengeNonce": "5b1f0c2d3e4a59687f8091a2b3c4d5e6f708192a3b4c5d6e",
+    "jtiNonce": "0x0123456789abcde",
+    "sourceSaltSeedHex": "0909090909090909090909090909090909090909090909090909090909090909"
+  },
+  "keys": {
+    "issuerDid": "did:web:issuer.credentials.org",
+    "issuerKeyValidFrom": "2025-01-01T00:00:00Z",
+    "issuerKid": "did:web:issuer.credentials.org#controller",
+    "issuerSeedHex": "0707070707070707070707070707070707070707070707070707070707070707",
+    "ownerDid": "did:pkh:eip155:1:0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "ownerSecp256k1Hex": "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
+    "rebindKeyB64u": "bZqRdT_6YQy7elg-Atg3ihZzDb96pbqmMRwPSLNyqkQ",
+    "targetDid": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+    "targetEd25519SeedHex": "1515151515151515151515151515151515151515151515151515151515151515"
+  },
+  "ownerApprovalPayload": {
+    "allowedTargetDids": [
+      "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs"
+    ],
+    "audience": "https://witness.credentials.org",
+    "expiresAt": 1767231270,
+    "issuedAt": 1767230970,
+    "ownerRootDid": "did:pkh:eip155:1:0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "sourceCredentialHash": "teIIJmg3tFRgKToia_fJLzwqFSoci2nEan512DQuXBs",
+    "sourceDid": "did:pkh:eip155:1:0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "type": "tinycloud.credentials/rebind-owner-approval/v1"
+  },
+  "ownerApprovalSigningInput": "tinycloud.credentials/rebind-owner-approval/v1\u0000{\"allowedTargetDids\":[\"did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs\"],\"audience\":\"https://witness.credentials.org\",\"expiresAt\":1767231270,\"issuedAt\":1767230970,\"ownerRootDid\":\"did:pkh:eip155:1:0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266\",\"sourceCredentialHash\":\"teIIJmg3tFRgKToia_fJLzwqFSoci2nEan512DQuXBs\",\"sourceDid\":\"did:pkh:eip155:1:0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266\",\"type\":\"tinycloud.credentials/rebind-owner-approval/v1\"}",
+  "rebindRequest": {
+    "audience": "https://witness.credentials.org",
+    "nonce": "5b1f0c2d3e4a59687f8091a2b3c4d5e6f708192a3b4c5d6e",
+    "ownerApproval": {
+      "alg": "EIP191",
+      "payload": {
+        "allowedTargetDids": [
+          "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs"
+        ],
+        "audience": "https://witness.credentials.org",
+        "expiresAt": 1767231270,
+        "issuedAt": 1767230970,
+        "ownerRootDid": "did:pkh:eip155:1:0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+        "sourceCredentialHash": "teIIJmg3tFRgKToia_fJLzwqFSoci2nEan512DQuXBs",
+        "sourceDid": "did:pkh:eip155:1:0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+        "type": "tinycloud.credentials/rebind-owner-approval/v1"
+      },
+      "signature": "0x320cc0f45288dca679b7db09c03415edef4ec08fd425e5ec5d95f30cd57aeab5469bda45124099db10b41f10f29c9717e89d6b81ee80f773b0765612e591a6fc1b"
+    },
+    "ownerRootDid": "did:pkh:eip155:1:0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "sourceCredential": "eyJhbGciOiJFZERTQSIsInR5cCI6InZjK3NkLWp3dCIsImtpZCI6ImRpZDp3ZWI6aXNzdWVyLmNyZWRlbnRpYWxzLm9yZyNjb250cm9sbGVyIn0.eyJfc2QiOlsiOUZSM1NySExrSW4tc01vOUIyQ3RIZWtIRTlWdFVjQkpkZDBOdlFDYUJpNCIsIklYb1BsMDRYeEc2YnRNOUE1YzZPYkxmdHBHVmt4UXFrdGxCMl96Vnl2RW8iXSwiX3NkX2FsZyI6InNoYS0yNTYiLCJleHAiOjE3OTg3NjE2MDAsImhvbGRlckJpbmRpbmciOnsiZGlkIjoiZGlkOnBraDplaXAxNTU6MToweGYzOUZkNmU1MWFhZDg4RjZGNGNlNmFCODgyNzI3OWNmZkZiOTIyNjYiLCJzaWduaW5nRG9tYWluIjoidGlueWNsb3VkLmNyZWRlbnRpYWxzL2FjY291bnQtYmluZGluZy92MSJ9LCJpYXQiOjE3NjcyMjU2MDAsImlzcyI6ImRpZDp3ZWI6aXNzdWVyLmNyZWRlbnRpYWxzLm9yZyIsImp0aSI6InVybjp1dWlkOjVmMWM5YTJlLTdiM2QtNGU4YS05YzYxLTJkNGI4ZTdmMGExMyIsIm5iZiI6MTc2NzIyNTYwMCwicHJvZmlsZSI6InRpbnljbG91ZC5lbWFpbC1oZWxkL3YxIiwicHJvZmlsZVZlcnNpb24iOjEsInN0YXR1cyI6eyJtZXRob2QiOiJub25lIn0sInN1YiI6ImRpZDpwa2g6ZWlwMTU1OjE6MHhmMzlGZDZlNTFhYWQ4OEY2RjRjZTZhQjg4MjcyNzljZmZGYjkyMjY2IiwidmN0Ijoib3BlbmNyZWRlbnRpYWxzLmVtYWlsL3YxIn0.y_YC8sAWMdeKkptn-PC-fqMOY0v441C0dAh9ukQKBUKjYNQE-EANd2m6YE-BUugwU5T2dZANVoXYl8yRZoy0AA~WyIwMHFGc0Jjd1hFckhwWkdoZXp2RlNBIiwiZW1haWwiLCJhbGljZUBleGFtcGxlLmNvbSJd~WyIwTDg2bnAxQ3NPVHZTT0pwVmQxdHhRIiwiZW1haWxEb21haW4iLCJleGFtcGxlLmNvbSJd~",
+    "sourceProof": {
+      "alg": "EIP191",
+      "proofType": "tinycloud.credentials/rebind-source-proof/v1",
+      "signature": "0x2ac19805ddd36229125a790dd8f6409b58dd53391bb7d014708ccfd135783efd372d6911dc2a9391c802942c167081a2401a579201a134959e2037ab76ee82421b"
+    },
+    "targetDid": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+    "targetProof": {
+      "alg": "EdDSA",
+      "proofType": "tinycloud.credentials/rebind-target-pop/v1",
+      "signature": "8cw7yZ2kYiwVTDFHWbhrct8g0MowuT-RUlgIlrbKSR7chf5J6kFcnkx4CEJzicnC8p5sjRrgfa3InE5lnoG5Cw"
+    }
+  },
+  "rebindResponseWithoutCredential": {
+    "format": "vc+sd-jwt",
+    "holderBinding": {
+      "did": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+      "signingDomain": "tinycloud.credentials/key-binding/v1"
+    },
+    "issuer": "did:web:issuer.credentials.org",
+    "issuerKid": "did:web:issuer.credentials.org#controller",
+    "profile": "tinycloud.email-key-held/v1",
+    "profileVersion": 1,
+    "subject": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+    "type": "tinycloud.credentials/rebind-result/v1",
+    "validity": {
+      "expiresAt": "2027-01-01T00:00:00Z",
+      "issuedAt": "2026-01-01T01:00:00Z",
+      "originalVerifiedAt": "2026-01-01T00:00:00Z"
+    }
+  },
+  "source": {
+    "credential": "eyJhbGciOiJFZERTQSIsInR5cCI6InZjK3NkLWp3dCIsImtpZCI6ImRpZDp3ZWI6aXNzdWVyLmNyZWRlbnRpYWxzLm9yZyNjb250cm9sbGVyIn0.eyJfc2QiOlsiOUZSM1NySExrSW4tc01vOUIyQ3RIZWtIRTlWdFVjQkpkZDBOdlFDYUJpNCIsIklYb1BsMDRYeEc2YnRNOUE1YzZPYkxmdHBHVmt4UXFrdGxCMl96Vnl2RW8iXSwiX3NkX2FsZyI6InNoYS0yNTYiLCJleHAiOjE3OTg3NjE2MDAsImhvbGRlckJpbmRpbmciOnsiZGlkIjoiZGlkOnBraDplaXAxNTU6MToweGYzOUZkNmU1MWFhZDg4RjZGNGNlNmFCODgyNzI3OWNmZkZiOTIyNjYiLCJzaWduaW5nRG9tYWluIjoidGlueWNsb3VkLmNyZWRlbnRpYWxzL2FjY291bnQtYmluZGluZy92MSJ9LCJpYXQiOjE3NjcyMjU2MDAsImlzcyI6ImRpZDp3ZWI6aXNzdWVyLmNyZWRlbnRpYWxzLm9yZyIsImp0aSI6InVybjp1dWlkOjVmMWM5YTJlLTdiM2QtNGU4YS05YzYxLTJkNGI4ZTdmMGExMyIsIm5iZiI6MTc2NzIyNTYwMCwicHJvZmlsZSI6InRpbnljbG91ZC5lbWFpbC1oZWxkL3YxIiwicHJvZmlsZVZlcnNpb24iOjEsInN0YXR1cyI6eyJtZXRob2QiOiJub25lIn0sInN1YiI6ImRpZDpwa2g6ZWlwMTU1OjE6MHhmMzlGZDZlNTFhYWQ4OEY2RjRjZTZhQjg4MjcyNzljZmZGYjkyMjY2IiwidmN0Ijoib3BlbmNyZWRlbnRpYWxzLmVtYWlsL3YxIn0.y_YC8sAWMdeKkptn-PC-fqMOY0v441C0dAh9ukQKBUKjYNQE-EANd2m6YE-BUugwU5T2dZANVoXYl8yRZoy0AA~WyIwMHFGc0Jjd1hFckhwWkdoZXp2RlNBIiwiZW1haWwiLCJhbGljZUBleGFtcGxlLmNvbSJd~WyIwTDg2bnAxQ3NPVHZTT0pwVmQxdHhRIiwiZW1haWxEb21haW4iLCJleGFtcGxlLmNvbSJd~",
+    "credentialHash": "teIIJmg3tFRgKToia_fJLzwqFSoci2nEan512DQuXBs",
+    "email": "alice@example.com",
+    "jti": "urn:uuid:5f1c9a2e-7b3d-4e8a-9c61-2d4b8e7f0a13"
+  },
+  "sourceProofPayload": {
+    "audience": "https://witness.credentials.org",
+    "nonce": "5b1f0c2d3e4a59687f8091a2b3c4d5e6f708192a3b4c5d6e",
+    "ownerRootDid": "did:pkh:eip155:1:0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "sourceCredentialHash": "teIIJmg3tFRgKToia_fJLzwqFSoci2nEan512DQuXBs",
+    "sourceDid": "did:pkh:eip155:1:0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "sourceProfile": "tinycloud.email-held/v1",
+    "targetDid": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+    "targetProfile": "tinycloud.email-key-held/v1",
+    "type": "tinycloud.credentials/rebind-source-proof/v1"
+  },
+  "sourceProofSigningInput": "tinycloud.credentials/rebind-source-proof/v1\u0000{\"audience\":\"https://witness.credentials.org\",\"nonce\":\"5b1f0c2d3e4a59687f8091a2b3c4d5e6f708192a3b4c5d6e\",\"ownerRootDid\":\"did:pkh:eip155:1:0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266\",\"sourceCredentialHash\":\"teIIJmg3tFRgKToia_fJLzwqFSoci2nEan512DQuXBs\",\"sourceDid\":\"did:pkh:eip155:1:0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266\",\"sourceProfile\":\"tinycloud.email-held/v1\",\"targetDid\":\"did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs\",\"targetProfile\":\"tinycloud.email-key-held/v1\",\"type\":\"tinycloud.credentials/rebind-source-proof/v1\"}",
+  "storageDigests": {
+    "audienceHmac": "GEHZgz0qU7Us7QR_0v2iXM9ZVVyyOU0I36W94Ss5Lx8",
+    "childCredentialIdHmac": "nwZBEIops98o715mHHtzGgPqqXI_f7NLpARoz996ZVU",
+    "nonceHmac": "00H2O7J-oxtorQZzL81PGhaLd1pjYTiNn_BWsIT0sOM",
+    "ownerDidHmac": "A4WD9eLT7O-bYf56xjg_BY2U1_Uzj5qk1gN-NbV1shU",
+    "rootCredentialIdHmac": "oj5lHGXozU6KCNdfP5W627WR16b9fEBh2YoycMRL1Yc",
+    "sourceCredentialHashHmac": "7pYfQ--D3g7qInNkRoOBDUWvXgSZQYa_5K9IwjgCi80",
+    "targetDidHmac": "LRRDcmz8_1lb_3xs0oovfyfGPK3WWXvO1UT9ytxBatQ"
+  },
+  "targetPopPayload": {
+    "audience": "https://witness.credentials.org",
+    "nonce": "5b1f0c2d3e4a59687f8091a2b3c4d5e6f708192a3b4c5d6e",
+    "ownerRootDid": "did:pkh:eip155:1:0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "sourceCredentialHash": "teIIJmg3tFRgKToia_fJLzwqFSoci2nEan512DQuXBs",
+    "targetDid": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+    "targetProfile": "tinycloud.email-key-held/v1",
+    "type": "tinycloud.credentials/rebind-target-pop/v1"
+  },
+  "targetPopSigningInput": "tinycloud.credentials/rebind-target-pop/v1\u0000{\"audience\":\"https://witness.credentials.org\",\"nonce\":\"5b1f0c2d3e4a59687f8091a2b3c4d5e6f708192a3b4c5d6e\",\"ownerRootDid\":\"did:pkh:eip155:1:0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266\",\"sourceCredentialHash\":\"teIIJmg3tFRgKToia_fJLzwqFSoci2nEan512DQuXBs\",\"targetDid\":\"did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs\",\"targetProfile\":\"tinycloud.email-key-held/v1\",\"type\":\"tinycloud.credentials/rebind-target-pop/v1\"}",
+  "times": {
+    "now": 1767231000,
+    "sourceExp": 1798761600,
+    "sourceIat": 1767225600
+  }
+}

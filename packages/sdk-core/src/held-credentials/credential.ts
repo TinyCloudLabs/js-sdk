@@ -1,9 +1,20 @@
 import { sha256, verifyEd25519Strict } from "./crypto";
-import { canonicalPkhDid, parsePkhDid, pkhPrincipalsEqual, registryKey, type PkhDid } from "./did";
+import {
+  canonicalPkhDid,
+  keyDidPrincipalsEqual,
+  parseEd25519DidKey,
+  parseEd25519PublicJwk,
+  parsePkhDid,
+  pkhPrincipalsEqual,
+  registryKey,
+  type Ed25519KeyDid,
+  type Ed25519PublicJwk,
+  type PkhDid,
+} from "./did";
 import { asciiBytes, decodeBase64Url, decodeUtf8, encodeBase64Url, isAscii, isObject, parseStrictJson, type Json } from "./encoding";
 import { refuse } from "./errors";
 import { IssuerSet, didMethod, isWellFormedKid, lookupIssuerEntry, type IssuerEntry } from "./issuer-set";
-import { EMAIL_HELD_ROW, findRow, rowPermitsIssuer, type ProfileRow } from "./rows";
+import { EMAIL_HELD_ROW, EMAIL_KEY_HELD_ROW, findRow, rowPermitsIssuer, type ProfileRow } from "./rows";
 
 export interface AcceptedIssuer { issuerDid: string; kid?: string }
 export interface AcceptedProfile { profile: string; profileVersion: number }
@@ -27,6 +38,7 @@ const RESERVED_CLAIMS = new Set([...SHARED_SIGNED, "...", "cnf"]);
 /** Size limits, enforced on the raw strings before any decoding or parsing (TC-1540). */
 export const HELD_LIMITS = {
   sdJwtChars: 16384,
+  kbJwtChars: 2048,
   siweMessageChars: 2048,
   siweSignatureChars: 132,
   disclosures: 8,
@@ -57,14 +69,22 @@ export interface HeldCredentialPolicy {
   acceptedProfiles: readonly AcceptedProfile[];
   didMethods: { issuer: readonly string[] };
   rows: readonly ProfileRow[];
+  /** When true, accepts a trailing RFC 9901 key-binding JWT after the final `~` (for `key-did` rows). */
+  allowKbJwt?: boolean;
 }
 
-/** Output of the signed-credential checks. The subject is not yet tied to a SIWE proof or a caller. */
+/** Output of the signed-credential checks. The subject is not yet tied to a presentation proof or a caller. */
 export interface CheckedHeldCredential {
   issuer: string;
-  /** The `sub` claim as signed (already a valid eip155 did:pkh on the row's chain). */
+  holderKind: "account-pkh" | "key-did";
+  /** The `sub` claim as signed. */
   subject: string;
-  subjectPkh: PkhDid;
+  subjectPkh?: PkhDid;
+  subjectKey?: Ed25519KeyDid;
+  /** The SD-JWT without any trailing key-binding JWT, always ending in `~`. */
+  sdJwtWithoutKb: string;
+  /** Trailing key-binding JWT when present. */
+  kbJwt?: string;
   /** The signed `iat`. */
   issuedAt: Date;
   expiresAt: Date;
@@ -78,13 +98,18 @@ export interface CheckedHeldCredential {
 /**
  * Spec §4.4 steps 2 to 9 for an SD-JWT that has already passed the caller's size checks: header,
  * policy selection, issuer signature, claims, profile row, and disclosures. Does not spend nonces,
- * read SIWE, or compare the subject with a caller. Throws a HeldCredentialError on the first failure.
+ * read presentation proofs, or compare the subject with a caller. Throws a HeldCredentialError on the first failure.
  */
 export function checkHeldCredential(sdJwtText: string, policy: HeldCredentialPolicy): CheckedHeldCredential {
-  const { now, issuerSet, acceptedIssuers, acceptedProfiles, didMethods, rows } = policy;
+  const { now, issuerSet, acceptedIssuers, acceptedProfiles, didMethods, rows, allowKbJwt = false } = policy;
   const parts = sdJwtText.split("~");
-  if (parts.length < 2 || parts[parts.length - 1] !== "") refuse("bad-presentation", "sdJwt must end with ~ and carry no key-binding JWT");
-  const [jwt, ...disclosureParts] = parts.slice(0, -1) as [string, ...string[]];
+  if (parts.length < 2) refuse("bad-presentation", "sdJwt must end with ~ and carry no key-binding JWT");
+  const trailing = parts[parts.length - 1]!;
+  if (trailing !== "" && !allowKbJwt) refuse("bad-presentation", "sdJwt must end with ~ and carry no key-binding JWT");
+  if (trailing !== "" && trailing.length > HELD_LIMITS.kbJwtChars) refuse("bad-kb-jwt", "key-binding JWT is too long");
+  const sdParts = parts.slice(0, -1) as [string, ...string[]];
+  const [jwt, ...disclosureParts] = sdParts;
+  const sdJwtWithoutKb = `${sdParts.join("~")}~`;
   if (disclosureParts.some((d) => d === "")) refuse("bad-presentation", "empty disclosure");
   if (disclosureParts.length > HELD_LIMITS.disclosures) refuse("bad-presentation", "too many disclosures");
   if (disclosureParts.some((d) => d.length > HELD_LIMITS.disclosureChars)) refuse("bad-presentation", "disclosure is too long");
@@ -145,8 +170,11 @@ export function checkHeldCredential(sdJwtText: string, policy: HeldCredentialPol
   if (!rowPermitsIssuer(row, issuerDid)) refuse("issuer-not-accepted", "this profile row does not permit the issuer DID");
 
   // claims against the row
+  const allowCnf = row.holder.kind === "key-did";
   for (const key of Object.keys(payload)) {
-    if (!SHARED_SIGNED.has(key) && !row.optionalSignedClaims.includes(key)) refuse("bad-payload", `unexpected claim ${key}`);
+    if (!SHARED_SIGNED.has(key) && !(allowCnf && key === "cnf") && !row.optionalSignedClaims.includes(key)) {
+      refuse("bad-payload", `unexpected claim ${key}`);
+    }
   }
   if (payload._sd_alg !== "sha-256") refuse("bad-payload", "_sd_alg must be sha-256");
   if (!Array.isArray(payload._sd) || payload._sd.some((d) => typeof d !== "string")) refuse("bad-payload", "_sd must be a list of digests");
@@ -160,10 +188,38 @@ export function checkHeldCredential(sdJwtText: string, policy: HeldCredentialPol
   const status = payload.status;
   if (!isObject(status) || Object.keys(status).join() !== "method" || typeof status.method !== "string" || !row.statusMethods.includes(status.method)) refuse("bad-status", "status method is not accepted");
   const subject = payload.sub;
-  const subjectPkh = parsePkhDid(subject);
-  if (!subjectPkh || typeof subject !== "string" || subjectPkh.chainId !== row.holder.chainId) refuse("bad-subject", "sub is not an eip155 did:pkh on the row's chain");
-  const binding = payload.holderBinding;
-  if (!isObject(binding) || Object.keys(binding).sort().join() !== "did,signingDomain" || binding.signingDomain !== row.bindingDomain || !pkhPrincipalsEqual(binding.did, subject)) refuse("bad-holder-binding", "holderBinding does not match the row and sub");
+  let subjectPkh: PkhDid | undefined;
+  let subjectKey: Ed25519KeyDid | undefined;
+  if (row.holder.kind === "account-pkh") {
+    if (trailing !== "") refuse("bad-presentation", "account-pkh credential must not carry a key-binding JWT");
+    const parsedPkh = parsePkhDid(subject);
+    if (!parsedPkh || typeof subject !== "string" || parsedPkh.chainId !== row.holder.chainId) {
+      refuse("bad-subject", "sub is not an eip155 did:pkh on the row's chain");
+    }
+    subjectPkh = parsedPkh;
+    const binding = payload.holderBinding;
+    if (!isObject(binding) || Object.keys(binding).sort().join() !== "did,signingDomain" || binding.signingDomain !== row.bindingDomain || !pkhPrincipalsEqual(binding.did, subject)) {
+      refuse("bad-holder-binding", "holderBinding does not match the row and sub");
+    }
+  } else {
+    const parsedKey = parseEd25519DidKey(subject);
+    if (!parsedKey || typeof subject !== "string") {
+      refuse("bad-subject", "sub is not a canonical Ed25519 did:key");
+    }
+    subjectKey = parsedKey;
+    const binding = payload.holderBinding;
+    if (!isObject(binding) || Object.keys(binding).sort().join() !== "did,signingDomain" || binding.signingDomain !== row.bindingDomain || !keyDidPrincipalsEqual(binding.did, subject)) {
+      refuse("bad-holder-binding", "holderBinding does not match the row and sub");
+    }
+    const cnf = payload.cnf;
+    if (!isObject(cnf) || Object.keys(cnf).join() !== "jwk") {
+      refuse("bad-cnf", "cnf must contain only jwk");
+    }
+    const cnfKey = parseEd25519PublicJwk(cnf.jwk);
+    if (!cnfKey || cnfKey.did !== parsedKey.did || cnfKey.jwk.x !== parsedKey.jwk.x) {
+      refuse("bad-cnf", "cnf.jwk must match sub Ed25519 key");
+    }
+  }
 
   // disclosures
   const digests = new Set(payload._sd as string[]);
@@ -187,8 +243,12 @@ export function checkHeldCredential(sdJwtText: string, policy: HeldCredentialPol
 
   return {
     issuer: issuerDid,
-    subject,
-    subjectPkh,
+    holderKind: row.holder.kind,
+    subject: subject as string,
+    ...(subjectPkh !== undefined ? { subjectPkh } : {}),
+    ...(subjectKey !== undefined ? { subjectKey } : {}),
+    sdJwtWithoutKb,
+    ...(trailing !== "" ? { kbJwt: trailing } : {}),
     issuedAt: new Date((iat as number) * 1000),
     expiresAt: new Date((exp as number) * 1000),
     credentialId: payload.jti as string,
@@ -199,8 +259,11 @@ export function checkHeldCredential(sdJwtText: string, policy: HeldCredentialPol
   };
 }
 
-/** Public result shape. The subject is canonical and the address is the registry key. */
+/** Public result shape for account-pkh credentials. The subject is canonical and the address is the registry key. */
 export function toVerifiedCredential(checked: CheckedHeldCredential): VerifiedHeldCredential {
+  if (checked.holderKind !== "account-pkh" || !checked.subjectPkh) {
+    refuse("profile-mismatch", "expected an account-pkh credential");
+  }
   return {
     issuer: checked.issuer,
     subject: canonicalPkhDid(checked.subject) as string,
@@ -254,6 +317,74 @@ export function verifyHeldEmailCredential(sdJwt: unknown, options: HeldEmailCred
   });
   if (!pkhPrincipalsEqual(owner, checked.subject)) refuse("nonce-account-mismatch", "subject is not the authenticated owner");
   return { ...toVerifiedCredential(checked), issuedAt: checked.issuedAt };
+}
+
+/** Output of `verifyHeldKeyEmailCredential` for `tinycloud.email-key-held/v1`. */
+export interface VerifiedHeldKeyEmailCredential {
+  issuer: string;
+  subject: string;
+  holderJwk: Ed25519PublicJwk;
+  /**
+   * Signed, hour-bucketed issuance timestamp (`iat`), NOT the original mailbox verification time
+   * (`originalVerifiedAt`), which may be earlier (on re-bound credentials) or later within the same hour bucket.
+   */
+  issuedAt: Date;
+  expiresAt: Date;
+  credentialId: string;
+  profile: string;
+  profileVersion: number;
+  vct: string;
+  claims: Record<string, Json>;
+}
+
+export interface HeldKeyEmailCredentialOptions {
+  /** Explicit clock. The verifier never reads one. */
+  now: Date;
+  issuerSet: IssuerSet;
+  /** From the owner-signed policy or the caller's allow-list. Empty is refused. */
+  acceptedIssuers: readonly AcceptedIssuer[];
+  /** Issuer methods the caller enables, e.g. ["web"]. */
+  didMethods: { issuer: readonly string[] };
+  /** The node-resident `did:key:z6Mk...` holder key. The credential subject must equal it. */
+  holderDid: string;
+}
+
+/**
+ * Verifies a standalone `tinycloud.email-key-held/v1` credential without a presentation proof or nonce.
+ *
+ * Note: the returned `issuedAt` reflects the signed, hour-bucketed `iat` claim from the SD-JWT,
+ * not the original mailbox verification timestamp (`originalVerifiedAt`).
+ */
+export function verifyHeldKeyEmailCredential(sdJwt: unknown, options: HeldKeyEmailCredentialOptions): VerifiedHeldKeyEmailCredential {
+  const { now, issuerSet, acceptedIssuers, didMethods, holderDid } = options;
+  if (!(now instanceof Date) || Number.isNaN(now.getTime())) refuse("bad-config", "now must be a valid Date");
+  if (!IssuerSet.is(issuerSet)) refuse("bad-config", "issuerSet must come from parseIssuerSet");
+  if (!didMethods || !Array.isArray(didMethods.issuer)) refuse("bad-config", "didMethods is required");
+  if (!Array.isArray(acceptedIssuers) || acceptedIssuers.length === 0) refuse("bad-config", "acceptedIssuers must not be empty");
+  if (parseEd25519DidKey(holderDid) === null) refuse("bad-config", "holderDid must be a canonical Ed25519 did:key");
+  if (typeof sdJwt !== "string" || !isAscii(sdJwt)) refuse("bad-presentation", "sdJwt must be an ASCII string");
+  if (sdJwt.length > HELD_LIMITS.sdJwtChars) refuse("bad-presentation", "sdJwt is too long");
+
+  const checked = checkHeldCredential(sdJwt, {
+    now, issuerSet, acceptedIssuers, didMethods,
+    acceptedProfiles: [{ profile: EMAIL_KEY_HELD_ROW.profile, profileVersion: EMAIL_KEY_HELD_ROW.profileVersion }],
+    rows: [EMAIL_KEY_HELD_ROW],
+  });
+  if (checked.holderKind !== "key-did" || !checked.subjectKey || !keyDidPrincipalsEqual(holderDid, checked.subject)) {
+    refuse("nonce-account-mismatch", "subject is not the expected holder key");
+  }
+  return {
+    issuer: checked.issuer,
+    subject: checked.subjectKey.did,
+    holderJwk: checked.subjectKey.jwk,
+    issuedAt: checked.issuedAt,
+    expiresAt: checked.expiresAt,
+    credentialId: checked.credentialId,
+    profile: checked.profile,
+    profileVersion: checked.profileVersion,
+    vct: checked.vct,
+    claims: checked.claims,
+  };
 }
 
 /**

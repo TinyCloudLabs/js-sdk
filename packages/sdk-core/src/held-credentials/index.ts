@@ -1,13 +1,74 @@
 // Held-credential verifier and store. Use one build (ESM or CJS) of this entry point per process.
 export { HeldCredentialError, type HeldCredentialErrorCode } from "./errors";
-export { verifyHeldPresentation, type AcceptedIssuer, type AcceptedProfile, type HeldPresentation, type VerifiedHeldCredential, type VerifyHeldPresentationOptions } from "./verify";
+export {
+  KB_JWT_MAX_AGE_SECONDS,
+  KB_JWT_MAX_FUTURE_SKEW_SECONDS,
+  KB_JWT_MAX_PRESENTATION_CHARS,
+  KB_JWT_TYP,
+  assertValidKbAudience,
+  verifyHeldKeyPresentation,
+  verifyHeldPresentation,
+  type AcceptedIssuer,
+  type AcceptedProfile,
+  type HeldPresentation,
+  type VerifiedHeldCredential,
+  type VerifiedHeldKeyCredential,
+  type VerifyHeldKeyPresentationOptions,
+  type VerifyHeldPresentationOptions,
+} from "./verify";
 export { ISSUER_SET_FORMAT, IssuerSet, parseIssuerSet, type IssuerEntry, type IssuerSetOptions } from "./issuer-set";
-export { ACCOUNT_BINDING_DOMAIN, DEFAULT_ROWS, EMAIL_HELD_ROW, HELD_EMAIL_TTL_SECONDS, ORG_MEMBERSHIP_FREE_ROW, ORG_MEMBERSHIP_ROW, ORG_MEMBERSHIP_ROWS, type ProfileRow } from "./rows";
-export { InMemoryNonceStore, randomNonce, type NonceStore } from "./nonce-store";
+export {
+  ACCOUNT_BINDING_DOMAIN,
+  DEFAULT_ROWS,
+  EMAIL_HELD_ROW,
+  EMAIL_KEY_HELD_PROFILE,
+  EMAIL_KEY_HELD_ROW,
+  HELD_EMAIL_TTL_SECONDS,
+  KEY_BINDING_DOMAIN,
+  ORG_MEMBERSHIP_FREE_ROW,
+  ORG_MEMBERSHIP_ROW,
+  ORG_MEMBERSHIP_ROWS,
+  type ProfileHolder,
+  type ProfileRow,
+} from "./rows";
+export {
+  InMemoryNonceStore,
+  InMemorySessionNonceStore,
+  assertValidSessionAccount,
+  isValidSessionAccount,
+  randomNonce,
+  type NonceStore,
+} from "./nonce-store";
+export {
+  InMemoryAccountKeyPinStore,
+  type AccountKeyPinStore,
+  type KeyPinOutcome,
+} from "./key-pin-store";
 export { PRESENTATION_STATEMENT, SD_HASH_RESOURCE_PREFIX, assertValidAudience } from "./siwe";
-export { parsePkhDid, pkhPrincipalsEqual, registryKey, toChecksumAddress } from "./did";
+export {
+  didKeyFromEd25519PublicKey,
+  ed25519JwkFromPublicKey,
+  keyDidPrincipalsEqual,
+  parseEd25519DidKey,
+  parseEd25519PublicJwk,
+  parsePkhDid,
+  pkhPrincipalsEqual,
+  registryKey,
+  toChecksumAddress,
+  type Ed25519KeyDid,
+  type Ed25519PublicJwk,
+} from "./did";
 export { normaliseEmail } from "./email";
-export { verifyHeldEmailCredential, selectDisclosures, sdHash, type HeldEmailCredentialOptions, type VerifiedHeldEmailCredential } from "./credential";
+export {
+  verifyHeldEmailCredential,
+  verifyHeldKeyEmailCredential,
+  selectDisclosures,
+  sdHash,
+  type HeldEmailCredentialOptions,
+  type HeldKeyEmailCredentialOptions,
+  type VerifiedHeldEmailCredential,
+  type VerifiedHeldKeyEmailCredential,
+} from "./credential";
 export { buildHeldPresentationSiwe, checkReturnedPresentation, type BuildHeldPresentationSiweInput, type CheckReturnedPresentationOptions, type HeldPresentationSiwe, type HeldPresentationSigner } from "./presentation";
 export {
   HELD_READ_MAX_RECORDS,
