@@ -160,6 +160,8 @@ export {
 } from "./resourceRouting";
 export { createNodeIdentityCache, NODE_IDENTITY_CACHE_TTL_MS } from "./nodeIdentityCache";
 export type { NodeIdentityCache } from "./nodeIdentityCache";
+export { createHostHealthMemory, firstVerifiedDestination, orderResourceDestinations } from "./hostPreference";
+export type { HostHealthMemory } from "./hostPreference";
 export type {
   ResourceAccess,
   ResourceDestination,

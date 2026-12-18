@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { ed25519, x25519 } from "@noble/curves/ed25519";
 import { sha256 } from "@noble/hashes/sha256";
 import { base58btc } from "multiformats/bases/base58";
-import { canonicalDigest, createEmailCredentialRequirement, httpUrlToMultiaddr, signLocationRecord, type CredentialFlowDescriptor } from "@tinycloud/sdk-core";
+import { canonicalDigest, createEmailCredentialRequirement, httpUrlToMultiaddr, signLocationRecord, signLocationRecordV2, type CredentialFlowDescriptor } from "@tinycloud/sdk-core";
 import { publishAddressedShare, addressedCredentialRequirement } from "@tinycloud/share-sdk";
 import { canonicalize, fromBase64Url, signCompactUcanAuthorization, toBase64Url, verifyCompactUcanAuthorization } from "@tinycloud/share-envelope";
 import { buildShortLink, parseLink } from "@tinycloud/share-envelope/links";
@@ -288,3 +288,35 @@ test("a proved recipient session reads and decrypts the signed share; a refused 
   refuseRead = true;
   await expect(openVerifiedAgentShare(pending, credential, requirement, options)).rejects.toMatchObject({ code: "authorization-denied" });
 });
+
+for (const [label, listedDid, expected] of [
+  ["accepts", nodeDid, "share node refused the email credential"],
+  ["refuses", did(key(25)), "share owner Node binding could not be verified"],
+] as const) {
+  test(`node binding ${label} an owner whose v2 record lists the share node ${label === "accepts" ? "with" : "without"} its audience DID`, async () => {
+    const share = await published();
+    const envelope = share.deliveryMaterial!.envelope;
+    const witness = makeWitness({ code: "12345678" });
+    const record = await signLocationRecordV2({
+      version: 2, subject: ownerDid, nodes: [{ did: listedDid, url: "https://node.example" }], spaces: [],
+      encryptionNode: null, updated_at: new Date().toISOString(), sequence: 1,
+    }, { type: "did:key", signBytes: async (bytes) => ed25519.sign(bytes, ownerKey) });
+    const calls: string[] = [];
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      calls.push(`${init?.method ?? "GET"} ${url.origin}${url.pathname}`);
+      if (url.hostname === "witness.credentials.org") return witness.fetch(input, init);
+      // This owner publishes only the v2 record.
+      if (url.hostname === "registry.example") return url.pathname.startsWith("/v2/") ? Response.json({ record }) : Response.json({ error: "not found" }, { status: 404 });
+      if (url.pathname === "/info") return Response.json({ nodeId: nodeDid });
+      if (url.pathname === "/policy/v3/challenges") return new Response("refused", { status: 403 });
+      throw new Error(`unexpected route ${url.pathname}`);
+    }) as typeof globalThis.fetch;
+    const options = { holder, registryOrigin: "https://registry.example", expectedOrigin: "https://share.tinycloud.xyz", fetch: fetchFn };
+    const pending = await requestAgentShareEmailProof(share.url, options);
+    const credential = await completeEmailProofWithIssuerKeys({ pending: pending.proof, code: "12345678", holder, fetch: fetchFn }, witness.issuerKeys);
+    const requirement = createEmailCredentialRequirement({ email: address, profile: envelope.policy.credentialRequirement.profile, credentialType: envelope.policy.credentialRequirement.credentialType });
+    await expect(openVerifiedAgentShare(pending, credential, requirement, options)).rejects.toThrow(expected);
+    expect(calls).toContain(`GET https://registry.example/v2/locations/${encodeURIComponent(ownerDid)}`);
+  });
+}

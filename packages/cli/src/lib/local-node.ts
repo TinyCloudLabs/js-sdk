@@ -104,6 +104,8 @@ export interface ResolveLocalNodePathsOptions {
 
 export const NODE_SECRET_TYPE_LINE = "TINYCLOUD_KEYS__TYPE=Static";
 export const NODE_SECRET_LINE_RE = /^TINYCLOUD_KEYS__SECRET=([A-Za-z0-9_-]{43,})$/;
+/** Optional admin bearer secret for the node's replication admin endpoints (`tinycloud node sync`). */
+export const NODE_ADMIN_SECRET_LINE_RE = /^TINYCLOUD_ADMIN_SECRET=(?:"([A-Za-z0-9._~+/=-]+)"|'([A-Za-z0-9._~+/=-]+)'|([A-Za-z0-9._~+/=-]+))$/;
 
 /** Resolve standard `~/.tinycloud/node/...` layout cleanly on demand. */
 export function resolveLocalNodePaths(options: ResolveLocalNodePathsOptions = {}): LocalNodePaths {
@@ -277,7 +279,7 @@ export function writePrivateFileAtomic(filePath: string, content: string, mode =
 }
 
 /** Parse and validate `node.env` strictly; throws if tampered or invalid. */
-function parseValidatedNodeEnv(envPath: string): { type: "Static"; secret: string } {
+function parseValidatedNodeEnv(envPath: string): { type: "Static"; secret: string; adminSecret?: string } {
   const abs = assertAbsoluteCleanPath(envPath, "node.env");
   let info;
   try {
@@ -291,6 +293,7 @@ function parseValidatedNodeEnv(envPath: string): { type: "Static"; secret: strin
   const raw = readFileSync(abs, "utf8");
   let sawType = false;
   let secret: string | undefined;
+  let adminSecret: string | undefined;
   for (const rawLine of raw.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith("#")) continue;
@@ -303,12 +306,25 @@ function parseValidatedNodeEnv(envPath: string): { type: "Static"; secret: strin
       secret = match[1];
       continue;
     }
+    const admin = NODE_ADMIN_SECRET_LINE_RE.exec(line);
+    if (admin) {
+      adminSecret = admin[1] ?? admin[2] ?? admin[3];
+      continue;
+    }
     throw new CLIError("NODE_ENV_INVALID", `Unexpected directive in ${abs}`, ExitCode.ERROR);
   }
   if (!sawType || !secret) {
     throw new CLIError("NODE_ENV_INVALID", `Missing static key secret in ${abs}`, ExitCode.ERROR);
   }
-  return { type: "Static", secret };
+  return adminSecret === undefined ? { type: "Static", secret } : { type: "Static", secret, adminSecret };
+}
+
+function existingAdminSecret(envPath: string): string | undefined {
+  try {
+    return parseValidatedNodeEnv(envPath).adminSecret;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -337,7 +353,10 @@ export function ensureNodeSecretEnv(
   }
 
   const secret = randomBytes(48).toString("base64url");
-  const body = `${NODE_SECRET_TYPE_LINE}\nTINYCLOUD_KEYS__SECRET=${secret}\n`;
+  // Rotating the key secret keeps an admin secret line the owner added.
+  const adminSecret = alreadyExists ? existingAdminSecret(abs) : undefined;
+  const body = `${NODE_SECRET_TYPE_LINE}\nTINYCLOUD_KEYS__SECRET=${secret}\n` +
+    (adminSecret === undefined ? "" : `TINYCLOUD_ADMIN_SECRET=${adminSecret}\n`);
 
   if (!alreadyExists) {
     const flags =
@@ -364,28 +383,34 @@ export function ensureNodeSecretEnv(
 export function readNodeSecretEnvForSpawn(envPath: string): {
   TINYCLOUD_KEYS__TYPE: "Static";
   TINYCLOUD_KEYS__SECRET: string;
+  TINYCLOUD_ADMIN_SECRET?: string;
 } {
   const parsed = parseValidatedNodeEnv(envPath);
+  // The systemd unit reads the same file, so a spawned node gets the same variables.
   return {
     TINYCLOUD_KEYS__TYPE: parsed.type,
     TINYCLOUD_KEYS__SECRET: parsed.secret,
+    ...(parsed.adminSecret === undefined ? {} : { TINYCLOUD_ADMIN_SECRET: parsed.adminSecret }),
   };
 }
 
-/** Redact `TINYCLOUD_KEYS__SECRET` (or explicit secret) before surfacing log/stderr text. */
+/** Redact `TINYCLOUD_KEYS__SECRET`, `TINYCLOUD_ADMIN_SECRET` (or an explicit secret) before surfacing log/stderr text. */
 export function redactSecret(text: string, envFileOrSecret?: string): string {
-  let out = text.replace(/(TINYCLOUD_KEYS__SECRET\s*=\s*)([^\s'"]+)/g, "$1[REDACTED]");
+  let out = text.replace(/(TINYCLOUD_(?:KEYS__|ADMIN_)SECRET\s*=\s*)([^\s'"]+)/g, "$1[REDACTED]");
   if (!envFileOrSecret) return out;
-  let secret = envFileOrSecret;
+  let secrets = [envFileOrSecret];
   if (envFileOrSecret.includes("/") || envFileOrSecret.includes("\\")) {
     try {
-      secret = parseValidatedNodeEnv(envFileOrSecret).secret;
+      const parsed = parseValidatedNodeEnv(envFileOrSecret);
+      secrets = parsed.adminSecret === undefined ? [parsed.secret] : [parsed.secret, parsed.adminSecret];
     } catch {
       return out;
     }
   }
-  if (secret && secret.length >= 16) {
-    out = out.split(secret).join("[REDACTED]");
+  for (const secret of secrets) {
+    if (secret && secret.length >= 16) {
+      out = out.split(secret).join("[REDACTED]");
+    }
   }
   return out;
 }

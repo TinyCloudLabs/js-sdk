@@ -47,11 +47,11 @@ var COMMAND_STUB_NAMES = new Set(
 // src/command-summaries.ts
 var COMMAND_LOADERS = {
   init: async (program) => {
-    const { registerInitCommand } = await import("./init-FRHHWBXK.js");
+    const { registerInitCommand } = await import("./init-TYDH67HE.js");
     registerInitCommand(program);
   },
   onboard: async (program) => {
-    const { registerOnboardCommand } = await import("./onboard-H2GNMLMM.js");
+    const { registerOnboardCommand } = await import("./onboard-K2Q6YN47.js");
     registerOnboardCommand(program);
   },
   context: async (program) => {
@@ -59,7 +59,7 @@ var COMMAND_LOADERS = {
     registerContextCommand(program);
   },
   auth: async (program) => {
-    const { registerAuthCommand } = await import("./auth-command-MWTT7NSQ.js");
+    const { registerAuthCommand } = await import("./auth-command-STDZE4LG.js");
     registerAuthCommand(program);
   },
   enable: async (program) => {
@@ -79,7 +79,7 @@ var COMMAND_LOADERS = {
     registerReplicaCommand(program);
   },
   courier: async (program) => {
-    const { registerCourierCommand } = await import("./courier-TEMU6XPC.js");
+    const { registerCourierCommand } = await import("./courier-U276GV42.js");
     registerCourierCommand(program);
   },
   space: async (program) => {
@@ -87,7 +87,7 @@ var COMMAND_LOADERS = {
     registerSpaceCommand(program);
   },
   delegation: async (program) => {
-    const { registerDelegationCommand } = await import("./delegation-3UNGMMOI.js");
+    const { registerDelegationCommand } = await import("./delegation-GX4V3CSF.js");
     registerDelegationCommand(program);
   },
   share: async (program) => {
@@ -95,11 +95,11 @@ var COMMAND_LOADERS = {
     await registerConfiguredShareCommand(program);
   },
   node: async (program) => {
-    const { registerNodeCommand } = await import("./node-YQSXNPFS.js");
+    const { registerNodeCommand } = await import("./node-FCXJRX46.js");
     registerNodeCommand(program);
   },
   setup: async (program) => {
-    const { registerSetupCommand } = await import("./setup-CGJ3LQDR.js");
+    const { registerSetupCommand } = await import("./setup-Z73DYRED.js");
     registerSetupCommand(program);
   },
   profile: async (program) => {
@@ -119,7 +119,7 @@ var COMMAND_LOADERS = {
     registerVaultCommand(program);
   },
   secrets: async (program) => {
-    const { registerSecretsCommand } = await import("./secrets-command-QI33EQNN.js");
+    const { registerSecretsCommand } = await import("./secrets-command-NLIZI3IS.js");
     registerSecretsCommand(program);
   },
   vars: async (program) => {
@@ -135,7 +135,7 @@ var COMMAND_LOADERS = {
     registerSqlCommand(program);
   },
   feed: async (program) => {
-    const { registerFeedCommand } = await import("./feed-command-XUWB4IHB.js");
+    const { registerFeedCommand } = await import("./feed-command-S4P24B3J.js");
     registerFeedCommand(program);
   },
   duckdb: async (program) => {
@@ -211,4 +211,4 @@ export {
   TC_OPTIONS_BEFORE_COURIER,
   loadCommand
 };
-//# sourceMappingURL=chunk-HYS6AHIO.js.map
+//# sourceMappingURL=chunk-R237ZP3B.js.map

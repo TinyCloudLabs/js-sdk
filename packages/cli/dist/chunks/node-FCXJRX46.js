@@ -24,7 +24,7 @@ import {
   writeLocalNodeState,
   writeNodeConfig,
   writePrivateFileAtomic
-} from "./chunk-5LASE6N3.js";
+} from "./chunk-YJTL6O73.js";
 import {
   assertAbsoluteCleanPath,
   assertCleanValue,
@@ -50,6 +50,7 @@ import "./chunk-W7NC74ZX.js";
 
 // src/lib/node-sync.ts
 import { existsSync, lstatSync, readFileSync } from "fs";
+var NODE_SYNC_TIMEOUT_MS = 1e4;
 function unquoteEnvValue(raw) {
   const trimmed = raw.trim();
   if (trimmed.startsWith('"') && trimmed.endsWith('"') || trimmed.startsWith("'") && trimmed.endsWith("'")) {
@@ -75,48 +76,87 @@ function readAdminSecretFromEnvFile(envFile) {
   }
   return void 0;
 }
+function parseUrl(value) {
+  try {
+    return new URL(value);
+  } catch {
+    return void 0;
+  }
+}
+function isLoopbackHostname(hostname) {
+  return hostname === "localhost" || hostname === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(hostname);
+}
 function resolveNodeSyncTarget(options = {}) {
   const env = options.env ?? process.env;
   const paths = options.paths ?? resolveLocalNodePaths({ env });
   const localState = readLocalNodeState(paths.stateFile);
-  const rawHost = options.host ?? localState?.url ?? env.TINYCLOUD_HOST;
+  const rawHost = options.host ?? localState?.url;
   if (!rawHost || rawHost.trim().length === 0) {
     throw new CLIError(
       "MISSING_CONFIG",
-      "Could not determine node URL. Pass --host <url> or configure a profile/local node.",
+      "No node to ask. Pass --host <url> for the node to inspect, or run this on the computer with your local node.",
       ExitCode.USAGE_ERROR
     );
   }
   const baseUrl = rawHost.trim().replace(/\/+$/, "");
+  const parsed = parseUrl(baseUrl);
+  if (parsed === void 0 || parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopbackHostname(parsed.hostname))) {
+    throw new CLIError(
+      "INVALID_INPUT",
+      "--host must be an https URL, or an http URL on this computer (localhost, 127.0.0.1 or [::1]).",
+      ExitCode.USAGE_ERROR
+    );
+  }
+  const localOrigin = localState ? parseUrl(localState.url)?.origin : void 0;
   const envFile = localState?.envFile ?? paths.envFile;
-  const secret = options.adminSecret?.trim() || env.TINYCLOUD_ADMIN_SECRET?.trim() || readAdminSecretFromEnvFile(envFile);
+  const localSecret = localOrigin === parsed.origin ? readAdminSecretFromEnvFile(envFile) : void 0;
+  const secret = options.adminSecret?.trim() || env.TINYCLOUD_ADMIN_SECRET?.trim() || localSecret;
   if (!secret) {
     throw new CLIError(
       "MISSING_CONFIG",
-      "TINYCLOUD_ADMIN_SECRET is required for node replication admin endpoints. Set TINYCLOUD_ADMIN_SECRET or add it to your node env file.",
+      localOrigin === parsed.origin ? `TINYCLOUD_ADMIN_SECRET is required for node replication admin endpoints. Set TINYCLOUD_ADMIN_SECRET, or add a line TINYCLOUD_ADMIN_SECRET=<value> (letters, digits and ._~+/=- only) to ${envFile}.` : `TINYCLOUD_ADMIN_SECRET is required for node replication admin endpoints. Set TINYCLOUD_ADMIN_SECRET to the admin secret of ${parsed.origin}.`,
       ExitCode.USAGE_ERROR
     );
   }
   return { baseUrl, adminSecret: secret };
 }
-async function fetchAdminJson(url, method, adminSecret, fetchImpl) {
-  const response = await fetchImpl(url, {
-    method,
-    headers: {
-      Authorization: `Bearer ${adminSecret}`,
-      Accept: "application/json"
+async function fetchAdminJson(url, method, adminSecret, fetchImpl, timeoutMs = NODE_SYNC_TIMEOUT_MS) {
+  const signal = AbortSignal.timeout(timeoutMs);
+  const origin = new URL(url).origin;
+  try {
+    const response = await fetchImpl(url, {
+      method,
+      headers: {
+        Authorization: `Bearer ${adminSecret}`,
+        Accept: "application/json"
+      },
+      redirect: "error",
+      signal
+    });
+    if (!response.ok) {
+      const body = (await response.text().catch(() => "")).trim();
+      const detail = body.length > 0 ? `: ${body}` : "";
+      throw new CLIError(
+        "NODE_ERROR",
+        `Node admin replication endpoint returned HTTP ${response.status}${detail}`,
+        ExitCode.NODE_ERROR
+      );
     }
-  });
-  if (!response.ok) {
-    const body = (await response.text().catch(() => "")).trim();
-    const detail = body.length > 0 ? `: ${body}` : "";
-    throw new CLIError(
-      "NODE_ERROR",
-      `Node admin replication endpoint returned HTTP ${response.status}${detail}`,
-      ExitCode.NODE_ERROR
-    );
+    return await response.json();
+  } catch (error) {
+    if (error instanceof CLIError) throw error;
+    if (signal.aborted) {
+      throw new CLIError(
+        "NETWORK_ERROR",
+        `${origin} did not answer within ${Math.round(timeoutMs / 1e3)}s.`,
+        ExitCode.NETWORK_ERROR
+      );
+    }
+    if (error instanceof SyntaxError) {
+      throw new CLIError("NODE_ERROR", `${origin} returned a response that is not JSON.`, ExitCode.NODE_ERROR);
+    }
+    throw new CLIError("NETWORK_ERROR", `Could not reach ${origin}.`, ExitCode.NETWORK_ERROR);
   }
-  return await response.json();
 }
 async function getNodeSyncStatus(options = {}) {
   const { baseUrl, adminSecret } = resolveNodeSyncTarget(options);
@@ -126,7 +166,8 @@ async function getNodeSyncStatus(options = {}) {
     `${baseUrl}/admin/replication/status${query}`,
     "GET",
     adminSecret,
-    fetchImpl
+    fetchImpl,
+    options.timeoutMs
   );
 }
 async function triggerNodeSyncNow(options) {
@@ -140,7 +181,8 @@ async function triggerNodeSyncNow(options) {
     `${baseUrl}/admin/replication/sync/${encodeURIComponent(space)}`,
     "POST",
     adminSecret,
-    fetchImpl
+    fetchImpl,
+    options.timeoutMs
   );
 }
 
@@ -784,14 +826,9 @@ function registerNodeCommand(program) {
     try {
       const globalOpts = cmd.optsWithGlobals();
       const paths = resolveLocalNodePaths();
-      const localState = readLocalNodeState(paths.stateFile);
-      let fallbackHost = options.host ?? (typeof globalOpts.host === "string" ? globalOpts.host : void 0) ?? localState?.url;
-      if (!fallbackHost) {
-        const ctx = await ProfileManager.resolveContext(globalOpts, { storedSession: "unused" });
-        fallbackHost = ctx.host;
-      }
+      const host = options.host ?? (typeof globalOpts.host === "string" ? globalOpts.host : void 0);
       const status = await getNodeSyncStatus({
-        host: fallbackHost,
+        host,
         space: options.space,
         paths
       });
@@ -827,14 +864,9 @@ function registerNodeCommand(program) {
     try {
       const globalOpts = cmd.optsWithGlobals();
       const paths = resolveLocalNodePaths();
-      const localState = readLocalNodeState(paths.stateFile);
-      let fallbackHost = options.host ?? (typeof globalOpts.host === "string" ? globalOpts.host : void 0) ?? localState?.url;
-      if (!fallbackHost) {
-        const ctx = await ProfileManager.resolveContext(globalOpts, { storedSession: "unused" });
-        fallbackHost = ctx.host;
-      }
+      const host = options.host ?? (typeof globalOpts.host === "string" ? globalOpts.host : void 0);
       const report = await triggerNodeSyncNow({
-        host: fallbackHost,
+        host,
         space: options.space,
         paths
       });
@@ -859,4 +891,4 @@ function registerNodeCommand(program) {
 export {
   registerNodeCommand
 };
-//# sourceMappingURL=node-YQSXNPFS.js.map
+//# sourceMappingURL=node-FCXJRX46.js.map

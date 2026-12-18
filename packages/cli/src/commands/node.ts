@@ -552,14 +552,10 @@ export function registerNodeCommand(program: Command): void {
       try {
         const globalOpts = cmd.optsWithGlobals();
         const paths = resolveLocalNodePaths();
-        const localState = readLocalNodeState(paths.stateFile);
-        let fallbackHost = options.host ?? (typeof globalOpts.host === "string" ? globalOpts.host : undefined) ?? localState?.url;
-        if (!fallbackHost) {
-          const ctx = await ProfileManager.resolveContext(globalOpts, { storedSession: "unused" });
-          fallbackHost = ctx.host;
-        }
+        // The admin secret goes only to a node named here or the local node, never to a profile's default node.
+        const host = options.host ?? (typeof globalOpts.host === "string" ? globalOpts.host : undefined);
         const status = await getNodeSyncStatus({
-          host: fallbackHost,
+          host,
           space: options.space,
           paths,
         });
@@ -595,14 +591,10 @@ export function registerNodeCommand(program: Command): void {
       try {
         const globalOpts = cmd.optsWithGlobals();
         const paths = resolveLocalNodePaths();
-        const localState = readLocalNodeState(paths.stateFile);
-        let fallbackHost = options.host ?? (typeof globalOpts.host === "string" ? globalOpts.host : undefined) ?? localState?.url;
-        if (!fallbackHost) {
-          const ctx = await ProfileManager.resolveContext(globalOpts, { storedSession: "unused" });
-          fallbackHost = ctx.host;
-        }
+        // The admin secret goes only to a node named here or the local node, never to a profile's default node.
+        const host = options.host ?? (typeof globalOpts.host === "string" ? globalOpts.host : undefined);
         const report = await triggerNodeSyncNow({
-          host: fallbackHost,
+          host,
           space: options.space,
           paths,
         });

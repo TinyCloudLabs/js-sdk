@@ -32,6 +32,11 @@ describe("tinycloud node sync", () => {
       "TINYCLOUD_KEYS__TYPE=Static\nTINYCLOUD_KEYS__SECRET=secret\nTINYCLOUD_ADMIN_SECRET=\"env-admin-secret\"\n",
       "utf8",
     );
+    writeFileSync(
+      paths.stateFile,
+      JSON.stringify({ version: 1, port: 8799, url: "http://127.0.0.1:8799", envFile: paths.envFile }),
+      "utf8",
+    );
 
     const resolved = resolveNodeSyncTarget({
       host: "http://127.0.0.1:8799/",
