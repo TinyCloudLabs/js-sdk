@@ -1018,6 +1018,17 @@ export class DataVaultService extends BaseService implements IDataVaultService {
         if (!listResult.ok) {
           const routing = routingFailure(listResult.error);
           if (routing) return vaultError(routing);
+          if (listResult.error.code === ErrorCodes.AUTH_UNAUTHORIZED) {
+            const code = authorizationVerdictOf(listResult.error) === "unauthenticated"
+              ? "AUTH_UNAUTHORIZED"
+              : "PERMISSION_DENIED";
+            return vaultError({
+              code,
+              message: `Failed to list vault keys: ${listResult.error.message}`,
+              ...(listResult.error.meta !== undefined ? { meta: listResult.error.meta } : {}),
+              cause: typedKvCause(listResult.error),
+            });
+          }
           return vaultError({
             code: "STORAGE_ERROR",
             cause: new Error(

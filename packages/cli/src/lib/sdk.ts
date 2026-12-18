@@ -588,9 +588,12 @@ export async function ensureAuthenticated(
 
   const profile = await ProfileManager.getProfile(ctx.profile).catch(() => null);
   if (profile?.authSignedOut === true) {
-    throw new CLIError("AUTH_REQUIRED",
+    throw new CLIError(
+      "AUTH_REQUIRED",
       `Profile "${ctx.profile}" was explicitly signed out. Run \`${CLI_NAME} --profile ${ctx.profile} auth login\` to establish a new session.`,
-      ExitCode.AUTH_REQUIRED);
+      ExitCode.AUTH_REQUIRED,
+      { hint: `Run \`${CLI_NAME} --profile ${ctx.profile} auth login\` to establish a new session.` },
+    );
   }
 
   // For local auth, we can sign in directly without a stored session. The
@@ -607,6 +610,7 @@ export async function ensureAuthenticated(
       "AUTH_REQUIRED",
       `Not authenticated. Run \`${CLI_NAME} auth login\` or \`${CLI_NAME} init\` first.`,
       ExitCode.AUTH_REQUIRED,
+      { hint: `Run \`${CLI_NAME} --profile ${ctx.profile} auth login\` or \`${CLI_NAME} init\` first.` },
     );
   }
 

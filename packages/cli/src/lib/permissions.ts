@@ -20,6 +20,7 @@ import {
   withPinnedProfileDirectory,
   writeJsonAtomic,
 } from "@tinycloud/operations/state";
+import { parseNetworkId } from "@tinycloud/sdk-services";
 import {
   applyPrefix,
   ENCRYPTION_MANIFEST_SPACE,
@@ -28,9 +29,10 @@ import {
   expandPermissionEntry,
   ManifestValidationError,
   resolveManifest,
+  VAULT_PERMISSION_SERVICE,
 } from "../../../sdk-core/src/manifest.js";
 import { secretKeyResourceForVaultPath } from "./secret-keys.js";
-import { isSecretsSpace, parseVaultSecretPath, prefixedVaultSecretsError } from "./manifest-secret-hints.js";
+import { isSecretsSpace, isVaultPath, parseVaultSecretPath, prefixedVaultPathError, prefixedVaultSecretsError } from "./manifest-secret-hints.js";
 import { isCapabilitySubset } from "../../../sdk-core/src/capabilities.js";
 import {
   type AuthRequestArtifact,
@@ -44,7 +46,7 @@ import { ProfileManager } from "../config/profiles.js";
 import { CLIError } from "../output/errors.js";
 import { ExitCode } from "../config/constants.js";
 import { resolveSpaceUri } from "./space.js";
-import { deviceRefusal, deviceRefusalMessage, isBiometricsKeyResource, isDeviceDefaultDecrypt, isRawEncryptionPermission, isSecretsKeyResource, isSharePublishingPrefixDecrypt } from "./raw-encryption.js";
+import { deviceRefusal, deviceRefusalMessage, isDeviceDefaultDecrypt, isRawEncryptionPermission, isSharePublishingPrefixDecrypt } from "./raw-encryption.js";
 import {
   compactPermission,
   loadAdditionalDelegations,
@@ -520,16 +522,26 @@ export async function loadManifestPermissions(
     const ownerDid = secrets !== "exclude" && manifestReadsSecrets(manifest)
       ? await defaultSecretsOwner(profile, options.ownerDid)
       : undefined;
-    const resolved = resolveManifest(
-      manifest as Parameters<typeof resolveManifest>[0],
-      ownerDid === undefined ? {} : { ownerDid },
-    );
-    let resources = resolved.resources;
-    if (secrets !== "include" && manifest.secrets !== undefined) {
-      const { secrets: _secrets, ...rest } = manifest;
-      const general = resolveManifest(rest as unknown as Parameters<typeof resolveManifest>[0]).resources;
-      const generalKeys = new Set(general.map((entry) => JSON.stringify(entry)));
-      resources = secrets === "exclude" ? general : resources.filter((entry) => !generalKeys.has(JSON.stringify(entry)));
+    let resolved: ReturnType<typeof resolveManifest>;
+    let resources: PermissionEntry[];
+    try {
+      resolved = resolveManifest(
+        manifest as unknown as Parameters<typeof resolveManifest>[0],
+        ownerDid === undefined ? {} : { ownerDid },
+      );
+      resources = resolved.resources;
+      if (secrets !== "include" && manifest.secrets !== undefined) {
+        const { secrets: _secrets, ...rest } = manifest;
+        const general = resolveManifest(rest as unknown as Parameters<typeof resolveManifest>[0]).resources;
+        const generalKeys = new Set(general.map((entry) => JSON.stringify(entry)));
+        resources = secrets === "exclude" ? general : resources.filter((entry) => !generalKeys.has(JSON.stringify(entry)));
+      }
+    } catch (error) {
+      if (!(error instanceof ManifestValidationError)) throw error;
+      const hint = /unknown encryption action/i.test(error.message) && /encrypt/.test(error.message)
+        ? ' Encryption uses the public key without a permission grant; raw encryption entries only allow "tinycloud.encryption/decrypt".'
+        : "";
+      throw new CLIError("INVALID_MANIFEST", `${error.message}${hint}`, ExitCode.USAGE_ERROR);
     }
     const refused = options.device ? deviceRefusal(resources) : undefined;
     if (refused !== undefined) {
@@ -561,6 +573,32 @@ function manifestPrefixOption(manifest: Record<string, unknown>): string | undef
   return manifest.prefix;
 }
 
+function assertPrefixedVaultEntryAllowed(
+  service: string,
+  rawPath: string,
+  effectivePrefix: string,
+  effectiveSpace: string | undefined,
+  actions: readonly string[] | undefined,
+): void {
+  if (effectivePrefix === "") return;
+  if (service === "tinycloud.kv" && isVaultPath(rawPath)) {
+    if (isSecretsSpace(effectiveSpace) && parseVaultSecretPath(rawPath).isVaultSecrets) {
+      throw prefixedVaultSecretsError(rawPath, effectivePrefix, actions);
+    }
+    throw prefixedVaultPathError(rawPath, effectivePrefix, effectiveSpace, actions);
+  }
+  if (service === VAULT_PERMISSION_SERVICE) {
+    const clean = rawPath.replace(/^\/+/, "");
+    if (isSecretsSpace(effectiveSpace) && (clean === "secrets" || clean.startsWith("secrets/") || parseVaultSecretPath(rawPath).isVaultSecrets)) {
+      const normalizedSecretVaultPath = clean.startsWith("vault/") ? clean : `vault/${clean}`;
+      throw prefixedVaultSecretsError(normalizedSecretVaultPath, effectivePrefix, actions);
+    }
+    if (isVaultPath(rawPath)) {
+      throw prefixedVaultPathError(rawPath, effectivePrefix, effectiveSpace, actions, service);
+    }
+  }
+}
+
 function assertNoPrefixedVaultSecretEntries(manifest: Record<string, unknown>): void {
   if (!Array.isArray(manifest.permissions)) return;
   const manifestPrefix = manifestPrefixOption(manifest);
@@ -577,13 +615,10 @@ function assertNoPrefixedVaultSecretEntries(manifest: Record<string, unknown>): 
     const entry = raw as Record<string, unknown>;
     if (entry.skipPrefix === true) continue;
     const service = normalizeService(String(entry.service ?? ""));
-    if (service !== "tinycloud.kv" && service !== "tinycloud.vault") continue;
     const space = typeof entry.space === "string" ? entry.space : manifestSpace;
-    if (!isSecretsSpace(space)) continue;
     const path = String(entry.path ?? "");
-    if (!parseVaultSecretPath(path).isVaultSecrets) continue;
     const actions = Array.isArray(entry.actions) ? entry.actions.map(String) : undefined;
-    throw prefixedVaultSecretsError(path, effectivePrefix, actions);
+    assertPrefixedVaultEntryAllowed(service, path, effectivePrefix, space, actions);
   }
 }
 
@@ -591,15 +626,15 @@ function assertNoPrefixedVaultSecretEntries(manifest: Record<string, unknown>): 
 function appManifestEntries(manifest: Record<string, unknown>): PermissionEntry[] {
   return ((manifest.permissions as unknown[]) ?? [])
     .filter((entry): entry is Record<string, unknown> => entry !== null && typeof entry === "object")
-    .map((entry) => appManifestEntry(entry, manifest));
+    .flatMap((entry) => appManifestEntry(entry, manifest));
 }
 
 /**
  * The path an app-manifest permission is requested at: `<prefix>/<path>` (where `prefix` defaults to `app_id`, and
  * `""` leaves paths unprefixed, matching sdk-core `resolveManifest` / `applyPrefix`), unless `skipPrefix` or an
- * encryption entry (a network, never a path under the app). Explicit `vault/secrets/...` entries in the `secrets`
- * space that would be prefixed are refused before the owner is asked. `tinycloud manifest resolve` uses this same
- * function, so what it prints is what the sign-in asks for.
+ * encryption entry (a network, never a path under the app). Explicit `vault/...` entries for `tinycloud.kv` (and
+ * un-skipped `secrets/...` or `vault/...` entries on `tinycloud.vault`) that would be prefixed are refused before the
+ * owner is asked. `tinycloud manifest resolve` uses this same function, so what it prints is what the sign-in asks for.
  */
 export function appManifestPath(
   entry: { service: string; path?: string; skipPrefix?: boolean; space?: string; actions?: readonly string[] },
@@ -619,14 +654,8 @@ export function appManifestPath(
   const effectivePrefix = prefix !== undefined ? prefix : appId;
   const rawPath = entry.path ?? "";
   const effectiveSpace = typeof entry.space === "string" ? entry.space : manifestSpace;
-  if (
-    !skip &&
-    effectivePrefix !== "" &&
-    (service === "tinycloud.kv" || service === "tinycloud.vault") &&
-    isSecretsSpace(effectiveSpace) &&
-    parseVaultSecretPath(rawPath).isVaultSecrets
-  ) {
-    throw prefixedVaultSecretsError(rawPath, effectivePrefix, entry.actions);
+  if (!skip) {
+    assertPrefixedVaultEntryAllowed(service, rawPath, effectivePrefix, effectiveSpace, entry.actions);
   }
   return applyPrefix(effectivePrefix, rawPath, skip);
 }
@@ -635,57 +664,150 @@ export function appManifestPath(
  * One app-manifest permission as it will be requested. Paths get the manifest prefix (`manifest.prefix ?? app_id`, or
  * unprefixed when `prefix` is `""`) unless `skipPrefix`. An encryption entry names a network, not a path in a space,
  * so the prefix never applies (as in sdk-core resolveManifest), and its network is its own `space`, else the
- * manifest's. The device check and the login resolve the same entry.
+ * manifest's. `tinycloud.vault` entries expand to canonical `tinycloud.kv` permissions after prefixing. The device
+ * check and the login resolve the same entry.
  */
-function appManifestEntry(entry: Record<string, unknown>, manifest: Record<string, unknown>): PermissionEntry {
+function expandVaultPermissionEntry(
+  resolvedPath: string,
+  rawActions: string[],
+  caveats: unknown,
+): PermissionEntry[] {
+  try {
+    return expandPermissionEntry({
+      service: VAULT_PERMISSION_SERVICE,
+      path: resolvedPath,
+      actions: rawActions,
+      skipPrefix: true,
+      ...(Array.isArray(caveats) ? { caveats: caveats as PermissionEntry["caveats"] } : {}),
+    });
+  } catch (error) {
+    if (!(error instanceof ManifestValidationError)) throw error;
+    throw new CLIError("INVALID_MANIFEST", error.message, ExitCode.USAGE_ERROR);
+  }
+}
+
+function appManifestEntry(entry: Record<string, unknown>, manifest: Record<string, unknown>): PermissionEntry[] {
   const service = normalizeService(String(entry.service ?? ""));
   const path = String(entry.path ?? "");
-  const actions = expandActionShortNames(service, Array.isArray(entry.actions) ? entry.actions.map(String) : []);
+  const rawActions = Array.isArray(entry.actions) ? entry.actions.map(String) : [];
+  const actions = expandActionShortNames(service, rawActions);
   // A raw encryption network URN is owner-scoped, not a path in the
   // manifest's space (sdk-core resolveManifest keeps it the same way).
   if (isRawEncryptionPermission({ service, path })) {
-    return { service, space: ENCRYPTION_MANIFEST_SPACE, ...rawEncryptionEntry(path, actions) };
+    return [{ service, space: ENCRYPTION_MANIFEST_SPACE, ...validateRawEncryptionEntry(path, actions) }];
   }
   const encryption = service === ENCRYPTION_PERMISSION_SERVICE;
   const ownSpace = encryption && typeof entry.space === "string" ? entry.space : undefined;
   const manifestPrefix = manifestPrefixOption(manifest);
   const manifestSpace = typeof manifest.space === "string" ? manifest.space : "applications";
   const entrySpace = typeof entry.space === "string" ? entry.space : undefined;
-  return {
+  const resolvedPath = appManifestPath(
+    {
+      service,
+      path,
+      skipPrefix: entry.skipPrefix === true,
+      ...(entrySpace === undefined ? {} : { space: entrySpace }),
+      actions,
+    },
+    manifest.app_id as string,
+    manifestPrefix,
+    manifestSpace,
+  );
+  const targetSpace = ownSpace ?? manifestSpace;
+  if (service === VAULT_PERMISSION_SERVICE) {
+    return expandVaultPermissionEntry(resolvedPath, rawActions, entry.caveats)
+      .map((item) => ({ ...item, space: targetSpace }));
+  }
+  return [{
     service,
-    space: ownSpace ?? manifestSpace,
-    path: appManifestPath(
-      {
-        service,
-        path,
-        skipPrefix: entry.skipPrefix === true,
-        ...(entrySpace === undefined ? {} : { space: entrySpace }),
-        actions,
-      },
-      manifest.app_id as string,
-      manifestPrefix,
-      manifestSpace,
-    ),
+    space: targetSpace,
+    path: resolvedPath,
     actions,
     ...(Array.isArray(entry.caveats) ? { caveats: entry.caveats as PermissionEntry["caveats"] } : {}),
-  };
+  }];
 }
 
 /**
- * A raw encryption entry as requested. A named key (a path after the network, other than Share's) goes through the
- * SDK manifest validator: only one secret's exact key on the owner's default network passes, with its owner in
- * EIP-55 form. Every other named key or prefix is refused here, before any sign-in.
+ * Resolve one app-manifest permission for `tinycloud manifest resolve` preview, applying the same raw-encryption
+ * validation, `vault/` prefix guards, and `tinycloud.vault` -> `tinycloud.kv` expansion used at sign-in time.
  */
-function rawEncryptionEntry(path: string, actions: string[]): { path: string; actions: string[] } {
+export function resolveAppPermissionForPreview(
+  entry: { service: string; path?: string; skipPrefix?: boolean; space?: string; actions?: readonly string[]; caveats?: readonly unknown[] },
+  appId: string,
+  prefix: string | undefined,
+  manifestSpace: string,
+): Array<{ service: string; path: string; actions: readonly string[] }> {
+  const service = normalizeService(entry.service);
+  const rawPath = entry.path ?? "";
+  const rawActions = Array.isArray(entry.actions) ? entry.actions.map(String) : [];
+  if (isRawEncryptionPermission({ service, path: rawPath })) {
+    const checked = validateRawEncryptionEntry(rawPath, rawActions);
+    return [{ service, path: checked.path, actions: checked.actions }];
+  }
+  const resolvedPath = appManifestPath(entry, appId, prefix, manifestSpace);
+  if (service === VAULT_PERMISSION_SERVICE) {
+    return expandVaultPermissionEntry(resolvedPath, rawActions, entry.caveats)
+      .map((item) => ({ service: item.service, path: item.path, actions: item.actions }));
+  }
+  return [{ service: entry.service, path: resolvedPath, actions: entry.actions ?? [] }];
+}
+
+/**
+ * Validate a raw encryption URN or exact secret/biometrics key resource and its actions upfront so CLI rejects invalid
+ * actions (such as "tinycloud.encryption/encrypt") before opening OpenKey. Named key paths go through the SDK manifest
+ * validator: only one secret's or biometrics' exact key on the owner's default network passes, with its owner in EIP-55
+ * form. Bare networks and /share/ paths accept only "tinycloud.encryption/decrypt" and a valid network URN.
+ */
+export function validateRawEncryptionEntry(path: string, actions: string[]): { path: string; actions: string[] } {
+  const expanded = expandActionShortNames(ENCRYPTION_PERMISSION_SERVICE, actions);
   const slash = path.indexOf("/");
+  const networkPart = slash === -1 ? path : path.slice(0, slash);
   const rest = slash === -1 ? "" : path.slice(slash);
-  if (rest === "" || /^\/share\/(?:[0-9a-f]{32})?$/.test(rest)) return { path, actions };
+  if (rest === "" || /^\/share\/(?:[0-9a-f]{32})?$/.test(rest)) {
+    if (expanded.length === 0) {
+      throw new CLIError(
+        "INVALID_MANIFEST",
+        `Manifest encryption entry ${JSON.stringify(path)} must include at least one allowed action ("${ENCRYPTION_PERMISSION_SERVICE}/decrypt").`,
+        ExitCode.USAGE_ERROR,
+      );
+    }
+    const invalid = expanded.filter((action) => action !== `${ENCRYPTION_PERMISSION_SERVICE}/decrypt`);
+    if (invalid.length > 0) {
+      const hasEncrypt = invalid.some((action) => action === `${ENCRYPTION_PERMISSION_SERVICE}/encrypt` || action === "encrypt");
+      const detail = hasEncrypt
+        ? `cannot request ${JSON.stringify(invalid[0])}: encryption uses the public key without a permission grant, and raw encryption entries only allow "${ENCRYPTION_PERMISSION_SERVICE}/decrypt". Remove "encrypt" from actions.`
+        : `does not allow action ${JSON.stringify(invalid[0])}: raw encryption entries only support "${ENCRYPTION_PERMISSION_SERVICE}/decrypt".`;
+      throw new CLIError(
+        "INVALID_MANIFEST",
+        `Manifest encryption entry ${JSON.stringify(path)} ${detail}`,
+        ExitCode.USAGE_ERROR,
+      );
+    }
+    let parsedNetwork: ReturnType<typeof parseNetworkId> | null = null;
+    try {
+      parsedNetwork = parseNetworkId(networkPart);
+    } catch {
+      parsedNetwork = null;
+    }
+    if (!parsedNetwork) {
+      throw new CLIError(
+        "INVALID_MANIFEST",
+        `Manifest encryption entry ${JSON.stringify(path)} must be a valid encryption network URN ("urn:tinycloud:encryption:<ownerDid>:<networkName>").`,
+        ExitCode.USAGE_ERROR,
+      );
+    }
+    return { path, actions: [...new Set(expanded)] };
+  }
   try {
-    const [entry] = expandPermissionEntry({ service: ENCRYPTION_PERMISSION_SERVICE, path, actions, skipPrefix: true });
+    const [entry] = expandPermissionEntry({ service: ENCRYPTION_PERMISSION_SERVICE, path, actions: expanded, skipPrefix: true });
     return { path: entry!.path, actions: entry!.actions };
   } catch (error) {
     if (!(error instanceof ManifestValidationError)) throw error;
-    throw new CLIError("INVALID_MANIFEST", `Manifest encryption entry ${JSON.stringify(path)} is not allowed: ${error.message}.`, ExitCode.USAGE_ERROR);
+    const hasEncrypt = expanded.some((action) => action === `${ENCRYPTION_PERMISSION_SERVICE}/encrypt` || action === "encrypt");
+    const hint = hasEncrypt
+      ? ` Encryption uses the public key without a permission grant; remove "encrypt" from actions.`
+      : "";
+    throw new CLIError("INVALID_MANIFEST", `Manifest encryption entry ${JSON.stringify(path)} is not allowed: ${error.message}.${hint}`, ExitCode.USAGE_ERROR);
   }
 }
 
@@ -807,12 +929,9 @@ export async function resolvePermissionSpaces(
     // Raw encryption network entries keep the `encryption` pseudo-space; an
     // owner space prefix would make the node refuse the decrypt grant.
     if (isRawEncryptionPermission({ service, path: entry.path })) {
-      // A network URN is never prefixed; send OpenKey the contract shape.
+      // A network URN is never prefixed; send OpenKey the contract shape and validate actions/URN upfront.
       const { skipPrefix: _skipPrefix, ...raw } = entry;
-      // A `secrets/` or `biometrics/` key is checked as a manifest's is: exact key only, never a prefix.
-      const checked = isSecretsKeyResource(entry.path) || isBiometricsKeyResource(entry.path)
-        ? rawEncryptionEntry(entry.path, actions)
-        : { path: entry.path, actions };
+      const checked = validateRawEncryptionEntry(entry.path, actions);
       resolved.push({ ...raw, service, space: ENCRYPTION_MANIFEST_SPACE, ...checked });
       continue;
     }

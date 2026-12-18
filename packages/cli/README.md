@@ -644,6 +644,26 @@ still exits 0 and installs the rest. If the schema fails after notes were
 written, it says "notes saved; tables not set up: run again"; running it again
 is safe.
 
+### Secrets manifests
+
+Declare named secrets in a manifest's `"secrets"` block and request them with `tinycloud auth request --grant --manifest <manifest.json> --secrets-only --no-popup`:
+
+```json
+{
+  "app_id": "my.agent",
+  "secrets": {
+    "OPENAI_API_KEY": true,
+    "TEAM_API_KEY": { "scope": "team", "actions": ["get"] },
+    "ROTATED_KEY": { "name": "ROTATED_KEY", "actions": ["get", "put"], "description": "Rotate API key" }
+  }
+}
+```
+
+- **Entry formats:** map each entry key to `true` (`["read"]`), a single action string, an array of action strings, or `{ name?, scope?, actions?, expiry?, description? }`. Supported actions are `"read"` (`"get"`), `"write"` (`"put"`), `"delete"` (`"del"`), `"list"`, `"metadata"`, or `tinycloud.kv/...` equivalents.
+- **Listing & writing via `--cap`:** request directory listing with `tinycloud auth login --method openkey --cap tinycloud.kv:secrets:vault/secrets/:list --no-popup` (use `vault/secrets/scoped/<scope>/` for `--scope <scope>`). Secret creation (`secrets put`) also needs `--cap tinycloud.encryption:encryption:urn:tinycloud:encryption:<OWNER_DID>:default/secrets/<lowercase_name>:key.create,decrypt`.
+- **Vault prefixing:** manifest `permissions` entries are prefixed by `manifest.prefix ?? app_id` (`id`). Set `"prefix": ""` or `"skipPrefix": true` when using `tinycloud.kv` on explicit `vault/` paths (or `tinycloud.vault` on `secrets/` in `secrets` space); un-skipped `vault/` paths are refused before approval.
+- **Raw encryption permissions:** bare encryption network URNs (`urn:tinycloud:encryption:<ownerDid>:<networkName>`) and `/share/` entries allow only `"tinycloud.encryption/decrypt"`; do not request `"tinycloud.encryption/encrypt"`, because encryption uses the public key without a permission grant.
+
 ### Running a command with secrets
 
 ```bash
