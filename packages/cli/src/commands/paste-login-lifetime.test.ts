@@ -1,4 +1,4 @@
-// TC-2276: the plain paste login (`auth login --paste`, `init --paste`, `auth rotate --paste`) tells OpenKey the owner may choose
+// TC-2276: the plain paste login (`auth login --paste --no-renew`) tells OpenKey the owner may choose
 // the lifetime (`expiryChangeable=true`), so the CLI accepts whatever lifetime the owner signed: past 10 years too, no upper cap
 // (an artificial cap is a product decision this CLI does not make). It still refuses a signed lifetime of 60 seconds or less
 // (OPENKEY_EXPIRY_TOO_SHORT) and one a signed message cannot carry; both are post-approval refusals, so the cleanup of TC-2363
@@ -222,7 +222,7 @@ const runAuth = (...args: string[]) => {
   registerAuthCommand(program);
   return capturing(() => program.parseAsync(["node", "tc", "--profile", profileName, "auth", ...args], { from: "node" }));
 };
-const login = (...extra: string[]) => runAuth("login", "--method", "openkey", "--paste", "--no-popup", ...extra);
+const login = (...extra: string[]) => runAuth("login", "--method", "openkey", "--paste", "--no-popup", "--no-renew", ...extra);
 
 describe("plain paste login: the owner's lifetime is accepted as signed, however long", () => {
   for (const [years, lifetimeMs] of [[11, 11 * 365 * DAY], [30, 30 * 365 * DAY]] as const) {

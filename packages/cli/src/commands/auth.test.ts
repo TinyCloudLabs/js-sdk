@@ -2682,52 +2682,28 @@ describe("auth grant on a local-key profile signs entries beyond the preset with
   });
 });
 
-// TC-2276 (PR B): `tc auth rotate --paste` is a plain paste login, so it opts in to a user-chosen lifetime (the other
-// plain paste logins are `auth login --paste`, `tc init --paste` and `auth request --grant --paste`).
-const actualBrowserAuthSpecifier: string = "../auth/browser-auth.js?actual";
-const actualBrowserAuth = await import(actualBrowserAuthSpecifier) as typeof import("../auth/browser-auth.js");
-describe("auth rotate --paste is a plain paste login", () => {
+// TC-4774: `tc auth rotate --paste` asks for the default renewal lease like any rotation, so it is the signed approval
+// link collected with the code OpenKey shows after Approve, not the plain paste link with a user-chosen lifetime.
+describe("auth rotate --paste", () => {
   beforeEach(() => {
     resetState();
   });
 
-  const rotate = async (expiry: string) => {
-    const oldJwk = { kty: "OKP", crv: "Ed25519", x: "old-public", d: "old-private" };
-    const newJwk = { kty: "OKP", crv: "Ed25519", x: "new-public", d: "new-private" };
+  test("is the signed approval link with the default renewal lease and a code handoff, without the expiry opt-in", async () => {
     profiles.set("default", makeProfile({
       ownerDid: "did:pkh:eip155:1:0xowner",
       spaceId: "space-openkey-old",
       openkeyHost: "https://openkey.test",
     }));
-    keys.set("default", oldJwk);
+    keys.set("default", { kty: "OKP", crv: "Ed25519", x: "old-public", d: "old-private" });
     sessions.set("default", { delegationCid: "old-session" });
-    generatedKeys.push({ jwk: newJwk, did: "did:key:new-openkey" });
-    openKeyDelegation = { ...openKeyDelegation, expiry };
+    generatedKeys.push({ jwk: { kty: "OKP", crv: "Ed25519", x: "new-public", d: "new-private" }, did: "did:key:new-openkey" });
+    openKeyDelegation = { ...openKeyDelegation, expiry: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString() };
     await runAuthCommand(["auth", "rotate", "--paste"]);
-  };
-  const inDays = (days: number) => new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
-
-  test("sends the opt-in: its real link carries expiryChangeable=true", async () => {
-    await rotate(inDays(7));
     expect(recorded.errors).toEqual([]);
     const [flow] = recorded.startAuthFlows;
     expect(flow!.options.paste).toBe(true);
-    expect((flow!.options as Record<string, unknown>).expiryChangeable).toBe(true);
-    const link = new URL(actualBrowserAuth.buildAuthUrl(flow!.did, flow!.options as never));
-    expect(link.searchParams.get("expiryChangeable")).toBe("true");
-  });
-
-  test("accepts a one-year pick and saves the signed expiry", async () => {
-    const expiry = inDays(365);
-    await rotate(expiry);
-    expect(recorded.errors).toEqual([]);
-    expect(sessions.get("default")).toMatchObject({ expiresAt: expiry });
-  });
-
-  test("has no upper bound: an 11 year pick is accepted and the signed expiry is saved", async () => {
-    const expiry = inDays(11 * 365);
-    await rotate(expiry);
-    expect(recorded.errors).toEqual([]);
-    expect(sessions.get("default")).toMatchObject({ expiresAt: expiry });
+    expect((flow!.options as Record<string, unknown>).renewalLeaseSeconds).toBe(90 * 86_400);
+    expect((flow!.options as Record<string, unknown>).expiryChangeable).toBeUndefined();
   });
 });

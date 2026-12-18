@@ -1,5 +1,5 @@
-// TC-2276 (PR B): which commands are PLAIN paste logins. `tc init --paste` is one (it opts in to a user-chosen lifetime and
-// accepts the signed one when it is more than 60 s away, with no upper bound); `tc onboard` with a pasted code is not (it
+// TC-2276 (PR B), TC-4774: which commands are PLAIN paste logins. `tc init --paste` is not one (it renews, so it is the signed
+// request collected with an approval code); it asks for no lifetime, so it accepts the signed one. `tc onboard` with a pasted code is not (it
 // never passes `paste`, so it keeps its 30 day ceiling). `auth rotate --paste` is pinned in `auth.test.ts`.
 // Real ProfileManager, real refreshOpenKeySession and real link builder; only the OpenKey acquisition is simulated.
 
@@ -103,21 +103,19 @@ const run = (register: (program: Command) => void, ...args: string[]) => {
 };
 const signedExpiry = (siwe: unknown) => /Expiration Time: (.+)/.exec(String(siwe))![1]!;
 
-describe("tc init --paste is a plain paste login", () => {
+describe("tc init --paste collects the renewing sign-in with an approval code", () => {
   const init = () => run(registerInitCommand, "init", "--name", profileName, "--host", HOST, "--paste");
 
-  test("sends the opt-in: its real link carries expiryChangeable=true", async () => {
+  test("asks for the default renewal lease through the signed request, with no expiryChangeable opt-in", async () => {
     pickedLifetimeMs = 7 * DAY;
     await init();
     expect(recordedErrors).toEqual([]);
     expect(seen).toHaveLength(1);
-    expect(seen[0]!.options.paste).toBe(true);
-    expect(seen[0]!.options.expiryChangeable).toBe(true);
-    const link = new URL(realBrowserAuth.buildAuthUrl(seen[0]!.did, seen[0]!.options as never));
-    expect(link.searchParams.get("expiryChangeable")).toBe("true");
+    expect(seen[0]!.options).toMatchObject({ paste: true, renewalLeaseSeconds: 90 * 86_400 });
+    expect(seen[0]!.options.expiryChangeable).toBeUndefined();
   });
 
-  test("accepts a one-year pick and saves the signed expiry", async () => {
+  test("accepts a one-year lifetime and saves the signed expiry", async () => {
     pickedLifetimeMs = 365 * DAY;
     await init();
     expect(recordedErrors).toEqual([]);
@@ -126,7 +124,7 @@ describe("tc init --paste is a plain paste login", () => {
     expect(Date.parse(saved.expiresAt!) - Date.now()).toBeGreaterThan(364 * DAY);
   });
 
-  test("has no upper bound: an 11 year pick is accepted and the signed expiry is saved", async () => {
+  test("has no upper bound: an 11 year lifetime is accepted and the signed expiry is saved", async () => {
     pickedLifetimeMs = 11 * 365 * DAY;
     await init();
     expect(recordedErrors).toEqual([]);
@@ -135,7 +133,7 @@ describe("tc init --paste is a plain paste login", () => {
     expect(Date.parse(saved.expiresAt!) - Date.now()).toBeGreaterThan(11 * 365 * DAY - 60_000);
   });
 
-  test("without --paste there is no plain link and no opt-in", async () => {
+  test("without --paste there is no opt-in either", async () => {
     pickedLifetimeMs = 7 * DAY;
     await run(registerInitCommand, "init", "--name", profileName, "--host", HOST);
     expect(seen[0]!.options.expiryChangeable).toBeUndefined();

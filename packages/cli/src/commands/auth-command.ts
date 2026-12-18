@@ -17,7 +17,7 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
     .command("login")
     .description("Authenticate with TinyCloud")
     .option("--device", "Approve on another device, such as a phone, through OpenKey. Needs a KV-scoped --manifest. It can ask for decrypt on the default network, which covers every encrypted item in it. Secrets and SQL need browser or --paste login.")
-    .option("--paste", "Use manual paste mode; OpenKey return codes expire after 5 minutes")
+    .option("--paste", "Print the approval link and read back the code OpenKey shows after Approve: a prompt in a terminal, otherwise the first line on stdin. A code lasts 5 minutes. With renewal (the default) the request is saved, so the same command with no code ends pending (exit 8) and a re-run picks up the approval; with --no-renew it reads the plain delegation code")
     .option("--no-popup", "Print the OpenKey URL without opening a browser")
     .option("--method <method>", "Authentication method: local or openkey")
     .option("--manifest <fileOrBase64>", `Request only this manifest's permissions (one space, plus raw encryption network entries); its \`secrets\` are left out and requested with \`${CLI_NAME} auth request --grant --manifest <m> --secrets-only\`; ${SHARE_PUBLISHING_MANIFEST_REF} covers \`${CLI_NAME} share publish\``)
@@ -45,7 +45,7 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
   auth
     .command("rotate")
     .description("Rotate the active profile session key")
-    .option("--paste", "Use manual paste mode; OpenKey return codes expire after 5 minutes")
+    .option("--paste", "Print the approval link and read back the code OpenKey shows after Approve: a prompt in a terminal, otherwise the first line on stdin. A code lasts 5 minutes. The request is saved, so the same command with no code ends pending (exit 8) and a re-run picks up the approval")
     .option("--no-popup", "Print the OpenKey URL without opening a browser")
     .option("--force", "Rotate even when recorded shares could not be checked or hold unexpired shares that need the current session key")
     .action(async (cmdOptions, cmd) => (await import("./auth.js")).runAuthRotate(cmdOptions, cmd));
@@ -86,7 +86,7 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
       [],
     )
     .option("--write", `With --preset ${APPS_AGENT_PRESET}: also let the agent add and change the named --app apps' data: write their knowledge/ and prefs/ files (kv put) and add, change or delete their table rows (sql write). Their code, manifest and install record stay read-only. Creating, changing or dropping tables is granted only for an app's catalog database (today Health Log's healthlog)`)
-    .option("--paste", "With --grant on an OpenKey profile: use manual paste mode (return codes expire after 5 minutes)")
+    .option("--paste", "With --grant on an OpenKey profile: print the approval link and read back the code OpenKey shows after Approve (a code lasts 5 minutes). With --renew the request is saved, so the same command with no code ends pending (exit 8) and a re-run picks up the approval")
     .option("--timeout <duration>", APPROVAL_TIMEOUT_OPTION_DESCRIPTION)
     .option("--fresh", "With --grant on an OpenKey owner profile: ask the owner for a new approval even if the current grants already cover the request. The old grant is kept (not removed, not revoked); the output lists the new CIDs and, from local storage, the stored grants that already covered the request. Revoke is by CID: revoke each to end access")
     .option("--secrets-only", "With --manifest: request only the manifest's secrets (its vault reads and their decrypt), which `auth login --manifest` leaves out. Lasts 1h unless --expiry names longer, at most 7d")

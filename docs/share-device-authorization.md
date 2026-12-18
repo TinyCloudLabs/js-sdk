@@ -13,12 +13,11 @@ tc enable share
 ```
 
 Interactive `tc auth login` continues to use the loopback browser callback.
-If the callback cannot connect, or with `tc auth login --paste` or
-`tc init --paste`, OpenKey shows an eight-character code such as `sf23-22cs`. Enter it
-at the CLI prompt to fetch the public delegation from the OpenKey API. The
-CLI checks that it targets its local session DID and public key before saving
-it. Codes expire after ten minutes; the full base64 delegation remains
-available under “Use full delegation code instead” if the broker is offline.
+With `tc auth login --paste` or `tc init --paste`, OpenKey shows an
+eight-character code such as `sf23-22cs` after Approve. Enter it at the CLI
+prompt within five minutes to collect the approval. The CLI checks that it
+targets its local session DID and public key before saving it. The request is
+saved first, so the same command run again picks the approval up.
 The CLI uses `https://api.openkey.so` by default; for a separately hosted API,
 set `TC_OPENKEY_API_HOST` to its origin. Non-interactive login prefers device
 authorization. `--paste` remains an explicit manual fallback and is never

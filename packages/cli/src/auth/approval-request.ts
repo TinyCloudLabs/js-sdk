@@ -1,5 +1,6 @@
 import { createECDH, createHash, createPrivateKey, randomBytes, randomUUID, sign } from "node:crypto";
 import { open } from "node:fs/promises";
+import { createInterface } from "node:readline";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { tryOpenBrowser } from "../lib/browser.js";
@@ -48,6 +49,11 @@ interface PendingApproval {
   commandIntent?: string;
   command?: { request: AuthRequestArtifact; result: AuthDelegationArtifact };
   acknowledged?: boolean;
+  /**
+   * A code-handoff request (`--paste`): the random claim its approval code is redeemed with, kept only here (mode 0600).
+   * OpenKey binds the code to the first claim that redeems it, so a code read by anyone else is of no use to them.
+   */
+  codeClaim?: string;
 }
 /** Carry transport completion alongside a verified portable grant, never inside its signed claims. */
 export function trackApprovalResult(source: object, verified: object): void {
@@ -255,6 +261,17 @@ export async function pendingApprovalKey(profile: string): Promise<Ed25519Privat
   return entries.find((entry) => entry.commandIntent === undefined && !entry.committed)?.signingKey;
 }
 
+/**
+ * The new key of a rotation that still waits for its approval code (`auth rotate --paste`): the saved request holds it, and it
+ * is not the profile's stored key. The next `auth rotate --paste` rotates to this key, so it picks that request up.
+ */
+export async function pendingRotationKey(profile: string): Promise<Ed25519PrivateJwk | undefined> {
+  const entries = await activePending(profile);
+  const stored = await ProfileManager.getKey(profile) as { x?: unknown } | null;
+  return entries.find((entry) => entry.commandIntent === undefined && !entry.committed && entry.request.resultDelivery === "code" &&
+    entry.signingKey !== undefined && entry.signingKey.x !== stored?.x)?.signingKey;
+}
+
 async function forgetApproval(profile: string, entry: PendingApproval): Promise<void> {
   await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
 }
@@ -288,14 +305,14 @@ export async function approvalHoldsKey(profile: string, x: unknown): Promise<boo
 
 /** Existing OpenKey session proof, purpose- and exact-resource-bound by its credential hash. */
 export function approvalSessionProof(entry: Pick<PendingApproval, "requestId" | "bodyCid" | "apiOrigin"> & { signingKey: Ed25519PrivateJwk },
-  action: "discover" | "fetch" | "ack", resultRef = "", ackId = ""): string {
+  action: "discover" | "fetch" | "ack", resultRef = "", ackId = "", codeBinding?: readonly [codeHash: string, claimHash: string]): string {
   const jwk = entry.signingKey;
   const jkt = createHash("sha256").update(JSON.stringify({ crv: "Ed25519", kty: "OKP", x: jwk.x })).digest("base64url");
   const path = action === "discover" ? `/api/approval-requests/${entry.requestId}/result` : `/api/approval-results/${resultRef}/${action}`;
   const header = Buffer.from(JSON.stringify({ alg: "EdDSA", kid: jkt, typ: "openkey-session-proof+jwt" })).toString("base64url");
   const payload = Buffer.from(JSON.stringify({
     client_id: "openkey-approval-result-v1",
-    cred_hash: createHash("sha256").update(JSON.stringify([action, entry.requestId, entry.bodyCid, resultRef, ackId])).digest("base64url"),
+    cred_hash: createHash("sha256").update(JSON.stringify([action, entry.requestId, entry.bodyCid, resultRef, ackId, ...(codeBinding ?? [])])).digest("base64url"),
     htm: "POST", htu: entry.apiOrigin + path, iat: Math.floor(Date.now() / 1000), jti: randomBytes(24).toString("base64url"),
   })).toString("base64url");
   const input = `${header}.${payload}`;
@@ -361,6 +378,174 @@ async function throwRemoteError(profile: string, entry: PendingApproval, respons
   }
   throw new CLIError(action === "discover" ? "APPROVAL_REQUEST_UNAVAILABLE" : "APPROVAL_RESULT_UNAVAILABLE",
     `OpenKey could not ${action === "discover" ? "discover this request" : "fetch this result"} (HTTP ${response.status}). Retry the command to resume.`, ExitCode.PENDING);
+}
+
+/** The approval code OpenKey shows after Approve on a code-handoff request: 8 characters, as `abcd-2345`. */
+const APPROVAL_CODE = /^[a-z2-7]{4}-[a-z2-7]{4}$/;
+
+/** A pasted approval code, trimmed and in lower case, or undefined when the text is not one. */
+export function approvalCodeOf(input: string): string | undefined {
+  const code = input.trim().toLowerCase();
+  return APPROVAL_CODE.test(code) ? code : undefined;
+}
+
+const sha256 = (value: string): string => createHash("sha256").update(value).digest("base64url");
+
+/**
+ * Redeem a pasted approval code for this saved request only: OpenKey's request-bound redeem, signed by the request's own
+ * key and the saved claim. `approved` stores the result reference; `unavailable` means OpenKey has no live code for this
+ * request under that text (another request's code, a used one, or one past its five minutes).
+ */
+async function redeemApprovalCode(profile: string, entry: PendingApproval, signingKey: Ed25519PrivateJwk, code: string): Promise<"approved" | "unavailable"> {
+  const claim = entry.codeClaim!;
+  const path = `/api/approval-requests/${entry.requestId}/result`;
+  const response = await fetch(entry.apiOrigin + path, {
+    method: "POST", credentials: "omit", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer",
+    headers: { "content-type": "application/json", "OpenKey-Delegation-Claim": claim,
+      "OpenKey-Session-Proof": approvalSessionProof({ requestId: entry.requestId, bodyCid: entry.bodyCid, apiOrigin: entry.apiOrigin, signingKey },
+        "discover", "", "", [sha256(code), sha256(claim)]) },
+    body: JSON.stringify({ bodyCid: entry.bodyCid, header: entry.record.header, signature: entry.record.signature, approvalCode: code }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (response.status === 202) return "unavailable";
+  if (response.status === 404) {
+    // `not_found`: OpenKey has not seen this request yet (its link was never opened), so it has no code for it either.
+    // The plain check that follows registers the request and says whether it is approved.
+    const body = await response.clone().json().catch(() => null) as { code?: unknown } | null;
+    if (body?.code === "approval_code_unavailable" || body?.code === "not_found") return "unavailable";
+  }
+  return discovered(profile, entry, response);
+}
+
+/** One plain status check of a saved request: `approved` stores its result reference. */
+async function checkApproval(profile: string, entry: PendingApproval, signingKey: Ed25519PrivateJwk): Promise<"approved" | "pending"> {
+  const response = await post(entry, "discover", signingKey);
+  if (response.status === 202) return "pending";
+  return discovered(profile, entry, response);
+}
+
+/** An answer to a discover that is not "still pending": the result reference, saved, or the request's end. */
+async function discovered(profile: string, entry: PendingApproval, response: Response): Promise<"approved"> {
+  if (!response.ok && await discoverRefusedAsExpired(entry, response, Date.now())) throw await expiredRequest(profile, entry, true);
+  if (!response.ok) await throwRemoteError(profile, entry, response, "discover");
+  const found = await response.json() as { resultRef?: unknown; expiresAt?: unknown };
+  if (typeof found.resultRef !== "string" || !/^[A-Za-z0-9_-]{20,128}$/.test(found.resultRef) ||
+    typeof found.expiresAt !== "string" || !Number.isFinite(Date.parse(found.expiresAt))) {
+    throw invalid("Invalid approval result reference.");
+  }
+  entry.resultRef = found.resultRef;
+  entry.resultExpiresAt = found.expiresAt;
+  await updatePending(profile, (items) => items.map((item) => item.requestId === entry.requestId ? entry : item));
+  return "approved";
+}
+
+/** How long the link stays open, from its signed expiry: "24 hours", "1 hour", or minutes in its last hour. */
+export function linkLifeWords(expiresAt: string, now = Date.now()): string {
+  const remaining = Date.parse(expiresAt) - now;
+  // A minute of slack, so a link made a moment ago still reads as its full window.
+  const hours = Math.floor((remaining + 60_000) / 3_600_000);
+  if (hours >= 1) return hours === 1 ? "1 hour" : `${hours} hours`;
+  const minutes = Math.max(1, Math.ceil(remaining / 60_000));
+  return minutes === 1 ? "1 minute" : `${minutes} minutes`;
+}
+
+/** The line next to the code prompt: the link, how long it stays open, and what to paste back. */
+export function approvalCodeLine(approvalUrl: string, expiresAt: string, now = Date.now()): string {
+  return `Open this link within ${linkLifeWords(expiresAt, now)} to approve: ${approvalUrl}. After you click Approve, paste the 8-character code back here within 5 minutes.`;
+}
+
+/** Pasted lines, read one at a time: from a terminal with a prompt, otherwise the lines on stdin until it ends. */
+interface CodeInput {
+  readonly interactive: boolean;
+  /** The next non-empty line; undefined once the input has ended. */
+  next(prompt?: string): Promise<string | undefined>;
+  close(): void;
+}
+
+function codeInput(options: AuthFlowOptions): CodeInput {
+  const stream = options.pasteInput?.stream ?? process.stdin;
+  const interactive = options.pasteInput?.interactive ?? process.stdin.isTTY === true;
+  const lines = createInterface({ input: stream, ...(interactive ? { output: process.stderr, terminal: true } : { terminal: false }) });
+  const queued: string[] = [];
+  let ended = false;
+  let cancelled = false;
+  let wake: (() => void) | undefined;
+  lines.on("line", (line) => { if (line.trim() !== "") queued.push(line); wake?.(); });
+  lines.on("close", () => { ended = true; wake?.(); });
+  // On a terminal, readline takes Ctrl-C itself and would only pause (TC-1062).
+  lines.on("SIGINT", () => { cancelled = true; lines.close(); });
+  return {
+    interactive,
+    async next(prompt) {
+      if (prompt !== undefined && interactive && !ended) { lines.setPrompt(prompt); lines.prompt(); }
+      while (queued.length === 0 && !ended) await new Promise<void>((resolve) => { wake = resolve; });
+      wake = undefined;
+      if (cancelled) {
+        throw new CLIError("CANCELLED", "Interrupted before the approval code was pasted. The request is saved: run the same command again to pick it up.", ExitCode.CANCELLED);
+      }
+      return queued.shift();
+    },
+    close() { lines.close(); },
+  };
+}
+
+/** The request is saved and waits for the owner's code; the run ends here (stdin had no code). */
+function codePending(entry: PendingApproval, options: AuthFlowOptions, created: boolean): CLIError {
+  const owner = linkOwner(entry);
+  const notice = owner === undefined ? "" : `${ownerLinkNotice(options.profileName, owner)}\n`;
+  return new CLIError("APPROVAL_PENDING",
+    `${approvalCodeLine(entry.approvalUrl, entry.requestExpiresAt)}\n${notice}` +
+    `Next: ${created ? "send" : "if you have not sent"} the owner the link above${created ? "" : " yet, send it"}. When they send back the 8-character code, run this same command again with the code on stdin.`,
+    ExitCode.PENDING, { pending: { step: 1, of: 1, approvalUrl: entry.approvalUrl, expiresAt: entry.requestExpiresAt } });
+}
+
+/** Show the link and its line by the code prompt: through the caller's hook, or on stderr. */
+function showCodeLine(options: AuthFlowOptions, entry: PendingApproval): void {
+  const owner = linkOwner(entry);
+  const ownerNotice = owner === undefined ? undefined : ownerLinkNotice(options.profileName, owner);
+  options.onApprovalRequest?.({ approvalUrl: entry.approvalUrl, requestId: entry.requestId, expiresAt: entry.requestExpiresAt, ...(ownerNotice === undefined ? {} : { ownerNotice }) });
+  if (!options.onApprovalRequest) console.error(`${approvalCodeLine(entry.approvalUrl, entry.requestExpiresAt)}\n${ownerNotice === undefined ? "" : `${ownerNotice}\n`}`);
+}
+
+const WRONG_CODE = "That code isn't for this request, so nothing was saved. Open the link above, click Approve, and paste the code OpenKey shows.";
+const NOT_A_CODE = "That isn't an approval code. It has 8 characters, like abcd-2345.";
+
+/**
+ * Wait for the owner's approval code on a code-handoff request (`--paste`) and redeem it. Returns once the result
+ * reference is saved; the caller then fetches, verifies and saves it like any approval. A code that OpenKey no longer
+ * has for this request (used, or past its five minutes) is no loss: a plain check of the saved request picks up the
+ * approval all the same. Without a terminal the first line on stdin is the code; with none, the run ends pending.
+ */
+async function awaitApprovalCode(profile: string, entry: PendingApproval, options: AuthFlowOptions, signingKey: Ed25519PrivateJwk,
+  input: CodeInput, pasted: string | undefined, created: boolean): Promise<void> {
+  // A resumed request may already be approved: then there is nothing to paste.
+  if (!created && pasted === undefined && await checkApproval(profile, entry, signingKey) === "approved") return;
+  if (!input.interactive) {
+    if (pasted === undefined) {
+      options.onApprovalRequest?.({ approvalUrl: entry.approvalUrl, requestId: entry.requestId, expiresAt: entry.requestExpiresAt });
+      throw codePending(entry, options, created);
+    }
+    const code = approvalCodeOf(pasted);
+    if (code === undefined) throw invalidCode(NOT_A_CODE);
+    if (await redeemApprovalCode(profile, entry, signingKey, code) === "approved") return;
+    if (await checkApproval(profile, entry, signingKey) === "approved") return;
+    throw invalidCode(WRONG_CODE, entry);
+  }
+  showCodeLine(options, entry);
+  for (;;) {
+    const line = await input.next("Approval code: ");
+    if (line === undefined) throw codePending(entry, options, created);
+    const code = approvalCodeOf(line);
+    if (code === undefined) { console.error(NOT_A_CODE); continue; }
+    if (await redeemApprovalCode(profile, entry, signingKey, code) === "approved") return;
+    if (await checkApproval(profile, entry, signingKey) === "approved") return;
+    console.error(WRONG_CODE);
+  }
+}
+
+function invalidCode(message: string, entry?: PendingApproval): CLIError {
+  return new CLIError("APPROVAL_CODE_INVALID", message, ExitCode.USAGE_ERROR,
+    entry === undefined ? undefined : { approvalUrl: entry.approvalUrl, hint: approvalCodeLine(entry.approvalUrl, entry.requestExpiresAt) });
 }
 
 function verifyPendingResult(entry: PendingApproval, key: Ed25519PrivateJwk): {
@@ -586,6 +771,7 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
   }
   const signingKey = options.jwk as Ed25519PrivateJwk;
   const approvalWait = options.approvalWait;
+  const codeHandoff = options.paste === true;
   const signer = signerFromJwk(signingKey);
   const openkeyOrigin = configuredOrigin(options.openkeyHost ?? DEFAULT_OPENKEY_HOST, "OpenKey");
   const apiOrigin = configuredOrigin(options.openkeyApiHost ?? process.env.TC_OPENKEY_API_HOST ??
@@ -602,7 +788,9 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
     ...(options.renewalLeaseSeconds === undefined ? {} : {
       renewal: { version: 1 as const, leaseLifetimeSeconds: options.renewalLeaseSeconds },
       ...(options.renewalPurpose === undefined ? {} : { purpose: options.renewalPurpose }),
-    }) };
+    }),
+    // `--paste`: the owner's page shows an approval code to paste back here, instead of this command waiting on the link.
+    ...(codeHandoff ? { resultDelivery: "code" as const } : {}) };
   if (options.commandIntent !== undefined && !/^auth-grant:[0-9a-f]{64}$/.test(options.commandIntent)) {
     throw invalid("Invalid approval command intent.");
   }
@@ -655,7 +843,7 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
       }
     }
   }
-  if (!entry) {
+  const createEntry = async (): Promise<PendingApproval> => {
     const relay = createECDH("prime256v1");
     relay.generateKeys();
     const request = { ...spec, resultEncryptionPublicJwk: relayPublicJwkOf(relay) };
@@ -664,13 +852,34 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
     const created = await createApprovalRequest({ request, issuerKey: signer, apiOrigin: linkApiOrigin, openkeyOrigin, now,
       ...(options.expectedOwner ? { expiresAt: new Date(now + PINNED_OWNER_LINK_LIFE_MS) } : {}) });
     const profileKey = await ProfileManager.getKey(profile) as Ed25519PrivateJwk | null;
-    entry = { version: 1, request, requestId: created.id, bodyCid: created.bodyCid, approvalUrl: created.link,
+    const fresh: PendingApproval = { version: 1, request, requestId: created.id, bodyCid: created.bodyCid, approvalUrl: created.link,
       requestExpiresAt: created.expiresAt, record: created.record, apiOrigin, linkApiOrigin, openkeyOrigin,
       ...(profileKey && signerFromJwk(profileKey).did === signer.did ? {} : { signingKey }),
       relayPrivateKey: relay.getPrivateKey().toString("base64url"), expectedOwner: options.expectedOwner, ackId: randomUUID(),
-      ...(options.commandIntent === undefined ? {} : { commandIntent: options.commandIntent }) };
-    await updatePending(profile, (items) => [...items, entry!]);
+      ...(options.commandIntent === undefined ? {} : { commandIntent: options.commandIntent }),
+      ...(codeHandoff ? { codeClaim: randomBytes(32).toString("base64url") } : {}) };
+    // Saved (mode 0600) before the link is shown, so a run that ends now resumes this same request.
+    await updatePending(profile, (items) => [...items, fresh]);
+    return fresh;
+  };
+  if (codeHandoff && !entry?.resultRef && !entry?.resultEnvelope) {
+    const input = codeInput(options);
+    try {
+      // Without a terminal the first line on stdin decides: a code is redeemed against the saved request only, never
+      // against a new one; no line makes the request (or resumes the saved one) and ends pending.
+      const pasted = input.interactive ? undefined : await input.next();
+      if (pasted !== undefined && !entry) {
+        throw new CLIError("APPROVAL_CODE_NO_REQUEST",
+          `There is no saved approval request for profile "${profile}" that this code could be for, so nothing was saved. Run the same command without a code first: it prints the approval link.`,
+          ExitCode.USAGE_ERROR);
+      }
+      if (!entry) { entry = await createEntry(); isNewRequest = true; }
+      await awaitApprovalCode(profile, entry, options, signingKey, input, pasted, isNewRequest);
+    } finally {
+      input.close();
+    }
   }
+  if (!entry) entry = await createEntry();
   let linkWithheld = false;
   if (!entry.resultRef && !entry.resultEnvelope) {
     if (isNewRequest) {

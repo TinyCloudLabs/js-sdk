@@ -1,6 +1,7 @@
 import { Command } from "commander";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import { ProfileManager } from "../config/profiles.js";
+import type { ProfileConfig } from "../config/types.js";
 import { outputJson, withSpinner } from "../output/formatter.js";
 import { handleError, CLIError } from "../output/errors.js";
 import type { PermissionEntry } from "@tinycloud/node-sdk";
@@ -33,6 +34,18 @@ export async function createKeyOnlyProfile(profileName: string, host: string, de
   return { did, previousDefaultProfile: config.defaultProfile };
 }
 
+/**
+ * A profile that `init` or a login created and that was never signed in: it has its key and nothing from an owner. `init --paste`
+ * ends pending until the owner's code arrives, so the same command run again finishes that sign-in.
+ */
+async function unfinishedSignIn(profileName: string): Promise<ProfileConfig | undefined> {
+  const profile = await ProfileManager.getProfile(profileName);
+  if (profile.ownerDid !== undefined || profile.authMethod !== undefined || profile.spaceId !== undefined ||
+    profile.privateKey !== undefined || profile.posture === "delegate-session") return undefined;
+  if (await ProfileManager.getSession(profileName) !== null || await ProfileManager.getKey(profileName) === null) return undefined;
+  return profile;
+}
+
 export function registerInitCommand(program: Command): void {
   program
     .command("init")
@@ -47,7 +60,6 @@ export function registerInitCommand(program: Command): void {
       try {
         const globalOpts = cmd.optsWithGlobals();
         const profileName: string = options.name;
-        const host: string = options.host ?? globalOpts.host ?? DEFAULT_HOST;
         const defaultSpace: string | undefined = options.defaultSpace;
         if (defaultSpace !== undefined && !/^[A-Za-z0-9_-]+$/.test(defaultSpace)) {
           throw new CLIError(
@@ -57,8 +69,9 @@ export function registerInitCommand(program: Command): void {
           );
         }
 
-        // Check if profile already exists
-        if (await ProfileManager.profileExists(profileName)) {
+        const exists = await ProfileManager.profileExists(profileName);
+        const resumed = exists && options.paste === true && !options.keyOnly ? await unfinishedSignIn(profileName) : undefined;
+        if (exists && resumed === undefined) {
           throw new CLIError(
             "PROFILE_EXISTS",
             `Profile "${profileName}" already exists. Use \`${CLI_NAME} profile delete ${profileName}\` first or choose a different name.`,
@@ -66,7 +79,11 @@ export function registerInitCommand(program: Command): void {
           );
         }
 
-        const { did, previousDefaultProfile } = await withSpinner("Generating key...", () => createKeyOnlyProfile(profileName, host, defaultSpace));
+        const host: string = options.host ?? globalOpts.host ?? resumed?.host ?? DEFAULT_HOST;
+        const created = resumed === undefined
+          ? await withSpinner("Generating key...", () => createKeyOnlyProfile(profileName, host, defaultSpace))
+          : undefined;
+        const did = created?.did ?? resumed!.did;
 
         if (options.keyOnly) {
           outputJson({
@@ -88,7 +105,7 @@ export function registerInitCommand(program: Command): void {
           paste: options.paste,
           noPopup: options.popup === false,
           persistHost: true,
-          createdProfile: { previousDefaultProfile },
+          ...(created === undefined ? {} : { createdProfile: { previousDefaultProfile: created.previousDefaultProfile } }),
         });
         await ensureSpaceSetup({ profile: profileName, host }, delegationData, delegationData.permissions as PermissionEntry[] | undefined);
 

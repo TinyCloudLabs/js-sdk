@@ -116,13 +116,13 @@ describe("a redeemed --paste short code is saved before the caller's work", () =
     // The process dies once the redeem has returned: nothing was verified or committed.
     const killed = new Error("killed after the redeem");
     await expect(pasting(CODE, () => refreshOpenKeySession("scoped", host, {
-      paste: true, permissions: requested, expiry: "1h",
+      paste: true, renew: false, permissions: requested, expiry: "1h",
       openKeyAcquisition: async (acquireDid, options) => { await startAuthFlow(acquireDid, options); throw killed; },
     }))).rejects.toBe(killed);
     expect(api.hits).toHaveLength(1);
     expect(await ProfileManager.getSession("scoped")).toBeNull();
 
-    const result = await pasting(CODE, () => refreshOpenKeySession("scoped", host, { paste: true, permissions: requested, expiry: "1h" }));
+    const result = await pasting(CODE, () => refreshOpenKeySession("scoped", host, { paste: true, renew: false, permissions: requested, expiry: "1h" }));
     expect(api.hits).toHaveLength(1);
     const saved = await ProfileManager.getSession("scoped") as Record<string, unknown>;
     expect(saved.delegationCid).toBe(delegation.delegationCid);

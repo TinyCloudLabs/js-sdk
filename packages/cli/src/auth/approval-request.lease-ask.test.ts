@@ -257,9 +257,15 @@ test("a sign-in asking for decrypt or the secrets space asks for no renewal by d
   expect(await leaseAsked({ permissions: requested, expiry: "1h", renew: MAX_RENEWAL_LEASE_SECONDS })).toBe(MAX_RENEWAL_LEASE_SECONDS);
 });
 
-test("a paste link never asks for a lease, and a named --renew with one is refused before OpenKey is asked", async () => {
-  expect(await leaseAsked({ paste: true })).toBeUndefined();
-  await expect(leaseAsked({ paste: true, renew: 365 * DAY })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+test("a paste sign-in asks for the same lease as any approval link, 30 days at most beside secrets, and none with --no-renew", async () => {
+  const secret = { service: "tinycloud.kv", space: "secrets", path: "vault/secrets/KEY", actions: ["tinycloud.kv/get"] };
+  expect(await leaseAsked({ paste: true })).toBe(DEFAULT_RENEWAL_LEASE_SECONDS);
+  expect(await leaseAsked({ paste: true, renew: 365 * DAY })).toBe(365 * DAY);
+  expect(await leaseAsked({ paste: true, renew: false })).toBeUndefined();
+  expect(await leaseAsked({ paste: true, permissions: [secret], expiry: "1h" })).toBeUndefined();
+  expect(await leaseAsked({ paste: true, permissions: [secret], expiry: "1h", renew: SENSITIVE_MAX_RENEWAL_LEASE_SECONDS })).toBe(SENSITIVE_MAX_RENEWAL_LEASE_SECONDS);
+  await expect(leaseAsked({ paste: true, permissions: [secret], expiry: "1h", renew: SENSITIVE_MAX_RENEWAL_LEASE_SECONDS + 1 }))
+    .rejects.toMatchObject({ code: "INVALID_RENEW", exitCode: 2 });
   await expect(leaseAsked({ expiry: "7d", renew: 7 * DAY })).rejects.toMatchObject({ code: "INVALID_RENEW" });
 });
 
@@ -322,7 +328,6 @@ test("a saved request is taken only by a sign-in with the same lease ask, both w
 const execFileAsync = promisify(execFile);
 test.each([
   ["--device", ["--device", "--renew", "30d"]],
-  ["--paste", ["--paste", "--renew", "30d"]],
   ["--method local", ["--method", "local", "--renew", "30d"]],
   ["a lease over the maximum", ["--renew", `${MAX_RENEWAL_LEASE_SECONDS / DAY + 1}d`]],
 ])("auth login refuses --renew with %s before any sign-in starts", async (_label, flags) => {

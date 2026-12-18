@@ -61,7 +61,7 @@ function resolveOpenKeyHost(profile: ProfileConfig): string {
 import { startAuthFlow } from "../auth/browser-auth.js";
 import { APPROVAL_TIMEOUT_OPTION_DESCRIPTION, parseApprovalTimeout, type ApprovalWait } from "../auth/approval-wait.js";
 import { storedGrantsCovering } from "../auth/covering-grants.js";
-import { approvalCommandIntent, approvalRenewalChoiceOf, approvalRenewalOf, approvalResultNeedsAck, commitApprovalCommand, completeApprovalResult, grantLifetimeSeconds, pendingApprovalKey, recoverApprovalCommand, trackApprovalResult } from "../auth/approval-request.js";
+import { approvalCommandIntent, approvalRenewalChoiceOf, approvalRenewalOf, approvalResultNeedsAck, commitApprovalCommand, completeApprovalResult, grantLifetimeSeconds, pendingApprovalKey, pendingRotationKey, recoverApprovalCommand, trackApprovalResult } from "../auth/approval-request.js";
 import { parseRenewOption, reachesSecrets, renewalChoiceFor, renewalIsSensitive, renewalLeaseFor, SECRET_GRANT_DEFAULT_EXPIRY, withoutDefaultRenewal } from "../auth/renewal-lease.js";
 import {
   acquireDeviceDelegation,
@@ -660,8 +660,8 @@ export async function runAuthLogin(options: Record<string, any>, cmd: Command): 
           throw new CLIError("INVALID_ARGUMENT", "--device and --paste are mutually exclusive.", ExitCode.USAGE_ERROR);
         }
         const renew: number | false | undefined = options.renew === undefined || options.renew === false ? options.renew : parseRenewOption(options.renew);
-        if (typeof renew === "number" && (options.device || options.paste || options.method === "local")) {
-          throw new CLIError("INVALID_ARGUMENT", "--renew needs OpenKey sign-in through an approval link: it can't be used with --device, --paste or --method local.", ExitCode.USAGE_ERROR);
+        if (typeof renew === "number" && (options.device || options.method === "local")) {
+          throw new CLIError("INVALID_ARGUMENT", "--renew needs OpenKey sign-in through an approval link: it can't be used with --device or --method local.", ExitCode.USAGE_ERROR);
         }
         const scoped = options.device || options.manifest || options.expiry || options.owner;
         if (scoped && options.method === "local") {
@@ -965,8 +965,8 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command)
           throw new CLIError("INVALID_ARGUMENT", "--secrets-only requires --manifest.", ExitCode.USAGE_ERROR);
         }
         const renew = options.renew === undefined ? undefined : parseRenewOption(options.renew);
-        if (renew !== undefined && (!options.grant || options.paste === true || options.device === true)) {
-          throw new CLIError("INVALID_ARGUMENT", "--renew requires --grant through an OpenKey approval link: it can't be used with --paste or --device.", ExitCode.USAGE_ERROR);
+        if (renew !== undefined && (!options.grant || options.device === true)) {
+          throw new CLIError("INVALID_ARGUMENT", "--renew requires --grant through an OpenKey approval link: it can't be used with --device.", ExitCode.USAGE_ERROR);
         }
         // Refused before anything is contacted. Only an OpenKey approval request link can be left and resumed: a pasted
         // code and a device authorization are not saved requests, and without --grant nothing is approved.
@@ -1068,8 +1068,9 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command)
           const grants: StagedOpenKeyGrant[] = [];
           const expiryCap = expiryOption === undefined ? undefined : parseRequestedExpiry(expiryOption);
           // An agent preset keeps the 7-day agent policy (a product ruling): its link does not opt in, so the user can
-          // shorten the proposed lifetime but not extend it. Custom --cap/--permission/--manifest grants opt in.
-          const grantLinkOptsIn = options.paste === true && preset === undefined;
+          // shorten the proposed lifetime but not extend it. Custom --cap/--permission/--manifest grants opt in. With
+          // --renew, --paste is the signed approval request (collected by code), which keeps the --expiry ceiling.
+          const grantLinkOptsIn = options.paste === true && preset === undefined && renewalLeaseSeconds === undefined;
           const proof: PortableGrantProof = {
             key,
             sessionDid: profile.sessionDid ?? profile.did,
@@ -2502,15 +2503,17 @@ async function rotateAuthKey(
   }
 
   if (!options.force) await assertShareHistoryAllowsKeyDrop(profileName, "rotate");
-  const { jwk, did } = await withSpinner("Generating session key...", async () => {
-    return generateKey();
-  });
+  // A paste rotation that ended before the owner's code arrived goes on with its saved request and that request's key.
+  const waiting = options.paste === true && profile.namedKeys === undefined ? await pendingRotationKey(profileName) : undefined;
+  const { jwk, did } = waiting !== undefined
+    ? { jwk: waiting, did: keyToDID(waiting) }
+    : await withSpinner("Generating session key...", async () => generateKey());
 
   // The session this rotation replaces, read now: the commit overwrites it, and the CLI cannot revoke its delegation.
   const previousNotice = previousSignInNotice(await ProfileManager.getSession(profileName) as Record<string, unknown> | null, profile);
 
-  // key.json is not touched until OpenKey's approval is verified: the new key is held in memory (paste) or in the pending
-  // request's file, mode 0600 (default flow), and refreshOpenKeySession commits key, session and profile in one
+  // key.json is not touched until OpenKey's approval is verified: the new key is held in the pending
+  // request's file, mode 0600, and refreshOpenKeySession commits key, session and profile in one
   // compare-and-commit, so a refused or interrupted rotation leaves the old key and login exactly as they were. A concurrent change to the profile makes that commit refuse. A named-keys profile signs in through
   // a prepared session whose key the SDK creates, so it has no key of ours to stage.
   const result = await refreshOpenKeySession(profileName, host, {
@@ -3159,14 +3162,12 @@ export async function refreshOpenKeySession(
   if (permissions !== undefined) {
     assertNotLocalOwner(profileName, profile, "Scoped browser login");
   }
-  // Only the plain paste link below carries the expiryChangeable opt-in. The prepared logins (replica, --keys) use a
-  // prepared handoff and the non-paste login uses a signed approval request; both keep the --expiry ceiling.
-  const plainPasteLink = options.paste === true && replication.prefixes.length === 0 && options.keys === undefined;
-  // A renewal lease is asked for only in the signed approval request: a paste link and the prepared hand-offs (--keys,
-  // replication) cannot carry the owner's lease, so they ask for none, and a named --renew there is refused.
-  const approvalRequestPath = options.paste !== true && replication.prefixes.length === 0 && options.keys === undefined;
+  // A renewal lease is asked for only in the signed approval request: the prepared hand-offs (--keys, replication)
+  // cannot carry the owner's lease, so they ask for none, and a named --renew there is refused. With --paste the signed
+  // request is collected with the approval code the owner pastes back.
+  const approvalRequestPath = replication.prefixes.length === 0 && options.keys === undefined;
   if (!approvalRequestPath && typeof options.renew === "number") {
-    throw new CLIError("INVALID_ARGUMENT", "--renew needs OpenKey sign-in through an approval link: it can't be used with --paste, --keys or --replication-prefix.", ExitCode.USAGE_ERROR);
+    throw new CLIError("INVALID_ARGUMENT", "--renew needs OpenKey sign-in through an approval link: it can't be used with --keys or --replication-prefix.", ExitCode.USAGE_ERROR);
   }
   // Sign-ins OpenKey treats as sensitive (secrets, decrypt, ...) are never renewed by default; a named --renew beside them asks for its length, at most 30 days
   // (see `renewalChoiceFor`). Refused here, before OpenKey is asked.
@@ -3178,6 +3179,9 @@ export async function refreshOpenKeySession(
   const renewalPurpose = renewalLeaseSeconds !== undefined && !renewalIsSensitive(permissions ?? ownerLoginPermissions(expectedOwner), expectedOwner)
     ? "standing" as const
     : undefined;
+  // Only the plain paste link (--paste with no renewal lease) carries the expiryChangeable opt-in. The prepared logins
+  // (replica, --keys) and the signed approval request, with or without --paste, keep the --expiry ceiling.
+  const plainPasteLink = options.paste === true && approvalRequestPath && renewalLeaseSeconds === undefined;
   if (permissions !== undefined && options.replaceSession !== true) {
     // An opted-in link lets the user pick the lifetime, so `--expiry` is not a lifetime this login will have. Do not
     // refuse before consent for "shortening" a live session on that guess: the commit re-checks with the signed expiry.
@@ -3209,7 +3213,7 @@ export async function refreshOpenKeySession(
   const site = {
     profileName, key, storedKey: snapshot.key,
     ...(options.createdProfile === undefined ? {} : { createdProfile: options.createdProfile }),
-    ...(options.rotation === undefined ? {} : { rotation: true }),
+    ...(options.rotation === undefined ? {} : { rotation: true, resumable: options.paste === true && renewalLeaseSeconds !== undefined }),
   };
   const committed = await refusing(site, async (seen) => {
   // Start browser auth flow

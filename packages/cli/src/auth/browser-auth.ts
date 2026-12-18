@@ -30,7 +30,14 @@ export interface DelegationData {
 }
 
 export interface AuthFlowOptions {
+  /**
+   * `--paste`: no live wait on the link. With a renewal lease asked for, the CLI makes a signed approval request whose page
+   * shows an approval code after Approve, and the code pasted back collects the same result (renewal included). Without
+   * one it prints a plain link and reads the delegation code OpenKey shows.
+   */
   paste?: boolean;
+  /** Where a pasted approval code is read from: stdin by default, with a prompt when stdin is a terminal. */
+  pasteInput?: { stream: NodeJS.ReadableStream; interactive: boolean };
   /** Profile-owned, durable request/result recovery state. */
   profileName?: string;
   expectedOwner?: string;
@@ -76,7 +83,7 @@ export interface AuthFlowOptions {
   /**
    * Ask the owner for a renewal lease of at most this many seconds with the signed approval request. The result's
    * lease is verified and admitted at the node before the login saves it. Set by `refreshOpenKeySession` on the
-   * approval-request path only (see `renewalLeaseFor`); a paste link or device login never carries one.
+   * approval-request path only (see `renewalLeaseFor`), `--paste` included; a device login never carries one.
    */
   renewalLeaseSeconds?: number;
   /**
@@ -87,13 +94,16 @@ export interface AuthFlowOptions {
   renewalPurpose?: "standing";
 }
 
-/** Default: durable remote approval and automatic result discovery. `--paste` remains explicit. */
+/**
+ * Default: durable remote approval and automatic result discovery. `--paste` with a renewal lease is the same signed
+ * request, collected with the approval code the owner pastes back; `--paste` without one is the plain link.
+ */
 export async function startAuthFlow(
   did: string,
   options: AuthFlowOptions = {}
 ): Promise<DelegationData> {
   assertNoCaveatLimits(options.permissions);
-  if (options.paste) {
+  if (options.paste && options.renewalLeaseSeconds === undefined) {
     return pasteFlow(did, options);
   }
 
