@@ -1414,11 +1414,13 @@ export async function runAuthGrant(source: string | undefined, options: Record<s
         // One resolved list is described, gated and signed. The signer's own defaults (an entry with
         // no space is in the owner's `applications` space) and the profile's name resolution are
         // applied once, here, and the signer then consumes this list rather than re-reading the file.
+        // TinyChat's reserved bot-history key is never granted to an agent, by any owner, before anything
+        // is validated, printed, asked, signed or stored.
+        const signingEntries = entriesForSigning(parsed.requested as PermissionEntry[]);
+        assertNoBotHistoryKey(signingEntries);
         const requested = finalizeSigningEntries(
-          await resolvePermissionSpaces(entriesForSigning(parsed.requested as PermissionEntry[]), ctx.profile),
+          await resolvePermissionSpaces(signingEntries, ctx.profile),
         );
-        // TinyChat's reserved bot-history key is never granted to an agent, by any owner, before anything is printed,
-        // asked, signed or stored.
         assertNoBotHistoryKey(requested);
         // Before the scope is printed, the session is checked or any prompt is shown.
         if (profile.authMethod === "openkey") assertNoCaveatLimits(requested);

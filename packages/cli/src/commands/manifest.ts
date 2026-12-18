@@ -76,7 +76,7 @@ the manifest against the active profile's address/chain so you know which
 
         // Make sure we have an authenticated profile so we can resolve
         // the user's space URI. We don't use the node — just the profile.
-        const [{ ensureAuthenticated }, { resolveManifestKnowledgeRoot }, { appManifestPath }] = await Promise.all([
+        const [{ ensureAuthenticated }, { resolveManifestKnowledgeRoot }, { resolveAppPermissionForPreview }] = await Promise.all([
           import("../lib/sdk.js"),
           import("@tinycloud/sdk-core"),
           import("../lib/permissions.js"),
@@ -87,15 +87,14 @@ the manifest against the active profile's address/chain so you know which
         const spaceUri = await resolveSpaceUri(spaceName, ctx.profile);
         const knowledgeRoot = resolveManifestKnowledgeRoot(parsed.knowledge);
 
-        const permissions = (parsed.permissions ?? []).map((p) => {
-          const resolvedPath = appManifestPath(p, parsed.app_id!, parsed.prefix, spaceName);
-          return {
-            service: p.service,
-            path: resolvedPath,
-            actions: p.actions,
-            sqlDb: sqlDatabaseName(p.service, resolvedPath),
-          };
-        });
+        const permissions = (parsed.permissions ?? []).flatMap((p) =>
+          resolveAppPermissionForPreview(p, parsed.app_id!, parsed.prefix, spaceName).map((resolved) => ({
+            service: resolved.service,
+            path: resolved.path,
+            actions: resolved.actions,
+            sqlDb: sqlDatabaseName(resolved.service, resolved.path),
+          }))
+        );
 
         const sqlDbs = unique(
           permissions

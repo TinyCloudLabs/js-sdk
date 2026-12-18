@@ -20,6 +20,11 @@ export function isSecretsSpace(space: unknown): boolean {
   return typeof space === "string" && (space === "secrets" || space.endsWith(":secrets"));
 }
 
+export function isVaultPath(rawPath: string): boolean {
+  const normalized = rawPath.replace(/^\/+/, "");
+  return normalized === "vault" || normalized.startsWith("vault/");
+}
+
 export function parseVaultSecretPath(rawPath: string): { isVaultSecrets: boolean; name?: string; scope?: string } {
   const normalized = rawPath.startsWith("/") ? rawPath.slice(1) : rawPath;
   if (normalized === "vault/secrets") return { isVaultSecrets: true };
@@ -69,6 +74,70 @@ export function prefixedVaultSecretsError(path: string, effectivePrefix: string,
   return new CLIError(
     "INVALID_MANIFEST",
     `Manifest permission path ${JSON.stringify(path)} in the secrets space would be prefixed with ${JSON.stringify(`${effectivePrefix}/`)}, which cannot match any secret. ${guidance}`,
+    ExitCode.USAGE_ERROR,
+  );
+}
+
+export function doublePrefixedVaultServiceError(
+  path: string,
+  appliedPrefix: string,
+  space?: string,
+  actions?: readonly string[],
+): CLIError {
+  const normalized = path.replace(/^\/+/, "");
+  const suggestedPath = normalized === "vault" ? "" : normalized.replace(/^vault\//, "");
+  const resultingPath = appliedPrefix ? `vault/${appliedPrefix}/${normalized}` : `vault/${normalized}`;
+  if (parseVaultSecretPath(path).isVaultSecrets) {
+    const parsed = parseVaultSecretPath(path);
+    const spaceNote = space !== undefined && !isSecretsSpace(space)
+      ? ` Note: secrets also live in "space": "secrets" (resolved space here is ${JSON.stringify(space)}).`
+      : "";
+    const advice = parsed.name !== undefined
+      ? `Declare the secret in the manifest "secrets" block instead (${secretsShorthandSnippet(parsed, actions)}) and request it with \`${CLI_NAME} auth request --grant --manifest <manifest.json> --secrets-only\`, ` +
+        `drop the leading "vault/" on "tinycloud.vault" (use ${JSON.stringify(suggestedPath)} with "skipPrefix": true or manifest "prefix": ""), ` +
+        `or switch to "service": "tinycloud.kv" on ${JSON.stringify(normalized)} with "skipPrefix": true (or "prefix": "").`
+      : `Drop the leading "vault/" on "tinycloud.vault" (use ${JSON.stringify(suggestedPath)} with "skipPrefix": true or manifest "prefix": ""), ` +
+        `switch to "service": "tinycloud.kv" on ${JSON.stringify(normalized)} with "skipPrefix": true (or "prefix": ""), ` +
+        `or declare named secrets in the manifest "secrets" block.`;
+    return new CLIError(
+      "INVALID_MANIFEST",
+      `Manifest vault permission path ${JSON.stringify(path)} already starts with "vault/", which "tinycloud.vault" prepends automatically (producing ${JSON.stringify(resultingPath)}). ${advice}${spaceNote}`,
+      ExitCode.USAGE_ERROR,
+    );
+  }
+  const fixedVaultTarget = appliedPrefix ? `vault/${appliedPrefix}/${suggestedPath}` : `vault/${suggestedPath}`;
+  return new CLIError(
+    "INVALID_MANIFEST",
+    `Manifest vault permission path ${JSON.stringify(path)} already starts with "vault/", which "tinycloud.vault" prepends automatically (producing ${JSON.stringify(resultingPath)}). ` +
+      `Remove the leading "vault/" on "tinycloud.vault" (use ${JSON.stringify(suggestedPath)} for ${JSON.stringify(fixedVaultTarget)}), ` +
+      `switch to "service": "tinycloud.kv" with "skipPrefix": true (or "prefix": "") to target top-level ${JSON.stringify(normalized)}, or use the manifest "secrets" block for secrets.`,
+    ExitCode.USAGE_ERROR,
+  );
+}
+
+export function prefixedVaultPathError(
+  path: string,
+  effectivePrefix: string,
+  space?: string,
+  actions?: readonly string[],
+): CLIError {
+  if (parseVaultSecretPath(path).isVaultSecrets) {
+    const base = prefixedVaultSecretsError(path, effectivePrefix, actions);
+    if (space !== undefined && !isSecretsSpace(space)) {
+      return new CLIError(
+        base.code,
+        `${base.message} Note: secrets also live in "space": "secrets" (resolved space here is ${JSON.stringify(space)}).`,
+        base.exitCode,
+      );
+    }
+    return base;
+  }
+  const normalized = path.replace(/^\/+/, "");
+  const prefixed = `${effectivePrefix}/${normalized}`;
+  return new CLIError(
+    "INVALID_MANIFEST",
+    `Manifest KV permission path ${JSON.stringify(path)} would be prefixed with ${JSON.stringify(`${effectivePrefix}/`)}, producing ${JSON.stringify(prefixed)} instead of DataVault's top-level "vault/" namespace. ` +
+      `Set "skipPrefix": true on the entry (or "prefix": "" on the manifest) to target top-level "vault/...", use "service": "tinycloud.vault" for an app-prefixed vault path ("vault/${effectivePrefix}/..."), or use the manifest "secrets" block for secrets.`,
     ExitCode.USAGE_ERROR,
   );
 }

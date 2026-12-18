@@ -48,7 +48,7 @@ import { CLI_DEFAULT_SESSION_EXPIRY_MS, ExitCode } from "../config/constants.js"
 import { validatePrivateOutput, writePrivateOutput } from "../lib/private-output.js";
 import { ensureAuthenticated } from "../lib/sdk.js";
 import { closeReplication } from "../lib/replication-registry.js";
-import { sessionExpiredError, withSignInHint } from "../auth/session-expired.js";
+import { isSessionExpiredError, sessionExpiredError, withSignInHint } from "../auth/session-expired.js";
 import { sessionExpiresAt } from "../auth/scoped-login.js";
 import { resolveSpaceUri } from "../lib/space.js";
 import { assertSecretValueMatchesType, parseSecretTypeOption } from "../lib/secret-type.js";
@@ -529,6 +529,16 @@ export function scopedSecretGrantHint(
 /** Hint when an OpenKey profile has no valid session in headless mode (`AUTH_REQUIRED`). */
 function scopedSecretSessionHint(profileName: string): string {
   return `Have the owner approve a sign-in (${CLI_NAME} --profile ${profileName} auth login --method openkey --paste --manifest <manifest.json>; pass the code on stdin, newline-terminated), then request secrets with: ${CLI_NAME} --profile ${profileName} auth request --grant --manifest <manifest.json> --secrets-only`;
+}
+
+/** Hint when `secrets list` hits `AUTH_REQUIRED` before a valid session or list grant exists. */
+export function secretsListAuthHint(
+  profileName: string,
+  options: { scope?: string; space?: string } = {},
+): string {
+  const space = options.space ?? SECRETS_SPACE;
+  const listPrefix = resolveSecretListPrefix(options.scope ? { scope: options.scope } : {});
+  return `Sign in with OpenKey (${CLI_NAME} --profile ${profileName} auth login --method openkey --no-popup), then request secret-list access (${CLI_NAME} --profile ${profileName} auth request --grant --cap tinycloud.kv:${space}:${listPrefix}:list --no-popup). If you have an existing login method, run \`${CLI_NAME} --profile ${profileName} auth login\`.`;
 }
 
 /** What a network grant lets the recipient do, printed once the grant is made; `expiry` is the signed end, when the node-sdk reports one. */
@@ -1892,12 +1902,16 @@ export async function runSecretsList(
   cmd: Command,
   openKeyAcquisition?: OpenKeyAcquisition,
 ): Promise<void> {
+      let profileName = "default";
+      let resolvedScope: string | undefined;
       try {
         refuseReservedSecretScope(options);
         const globalOpts = cmd.optsWithGlobals();
         const ctx = await ProfileManager.resolveContext(globalOpts);
-        const node = await ensureSecretsNode(ctx, options, openKeyAcquisition);
+        profileName = ctx.profile;
         const scopeOptions = resolveSecretScope(options);
+        resolvedScope = scopeOptions?.scope;
+        const node = await ensureSecretsNode(ctx, options, openKeyAcquisition);
         const spaceUri = await resolveSecretSpace(options.space, ctx.profile);
         const secrets = secretsServiceForSpace(node, spaceUri);
         const result = await runSecretOperation({
@@ -1932,6 +1946,23 @@ export async function runSecretsList(
           ...(spaceUri ? { space: spaceUri } : {}),
         });
       } catch (error) {
+        if (error instanceof CLIError) {
+          if (error.code === "AUTH_REQUIRED" && !error.metadata?.hint && !isSessionExpiredError(error)) {
+            const hint = secretsListAuthHint(profileName, {
+              ...(resolvedScope !== undefined ? { scope: resolvedScope } : {}),
+              ...(typeof options.space === "string" ? { space: options.space } : {}),
+            });
+            return handleError(new CLIError(error.code, error.message, error.exitCode, { ...error.metadata, hint }));
+          }
+          if (error.code === "PERMISSION_DENIED" && !error.metadata?.hint) {
+            const hint = scopedSecretGrantHint(profileName, {
+              action: "list",
+              ...(resolvedScope !== undefined ? { scope: resolvedScope } : {}),
+              ...(typeof options.space === "string" ? { space: options.space } : {}),
+            });
+            return handleError(new CLIError(error.code, error.message, error.exitCode, { ...error.metadata, hint }));
+          }
+        }
         return handleError(error);
       }
 }
