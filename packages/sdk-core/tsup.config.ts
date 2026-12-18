@@ -29,6 +29,19 @@ const publicationCoreRoot: Plugin = {
   },
 };
 
+// The held store throws `CredentialError` and must throw the root's class, the one a consumer imports from
+// `@tinycloud/sdk-core`. Its root links resolve to the package root in the build. Source imports stay relative.
+const heldStoreCoreRoot: Plugin = {
+  name: "held-store-core-root",
+  setup(build) {
+    build.onResolve({ filter: /^\.\/store-core$/ }, (args) =>
+      args.kind === "import-statement" && /[\\/]held-credentials[\\/]store\.ts$/.test(args.importer)
+        ? { path: "@tinycloud/sdk-core", external: true }
+        : undefined,
+    );
+  },
+};
+
 export default defineConfig({
   entry: [
     "src/index.ts",
@@ -50,7 +63,7 @@ export default defineConfig({
   clean: true,
   sourcemap: true,
   splitting: false,
-  esbuildPlugins: [lazyIssued, publicationCoreRoot],
+  esbuildPlugins: [lazyIssued, publicationCoreRoot, heldStoreCoreRoot],
   // Resolve bundled deps' package.json "exports"/"browser" conditions as a
   // browser platform would. Node 20+ ships a global WebCrypto (globalThis.crypto),
   // so the browser-conditioned code these packages ship also runs correctly under
