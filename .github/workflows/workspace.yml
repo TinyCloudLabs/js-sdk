@@ -18,6 +18,7 @@ name: Workspace
 
 on:
   pull_request:
+  merge_group:
   push:
     branches: [master]
   workflow_dispatch:
