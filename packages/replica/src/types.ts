@@ -21,8 +21,7 @@ export function shouldApplyStampedChange(
   incoming: { deleted: boolean; hash?: string; content?: boolean; stamp?: HlcStamp },
 ): boolean {
   // An unstamped change follows feed order; the engine refuses one over a stamped entry in multi-host mode.
-  if (previous === undefined || previous.stamp === undefined) return true;
-  if (incoming.stamp === undefined) return true;
+  if (previous === undefined || previous.stamp === undefined || incoming.stamp === undefined) return true;
   const cmp = compareHlcStamps(incoming.stamp, previous.stamp);
   if (cmp > 0) return true;
   if (cmp === 0) {
