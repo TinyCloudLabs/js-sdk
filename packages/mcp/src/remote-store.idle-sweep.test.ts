@@ -1,9 +1,13 @@
 import "../../operations/test-support/test-bootstrap.mjs";
 import { afterEach, expect, test } from "bun:test";
-import { access, mkdtemp, readdir, rm, utimes } from "node:fs/promises";
+import { access, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+
+import { PrivateKeySigner } from "@tinycloud/node-sdk";
+import { TCWSessionManager } from "@tinycloud/node-sdk-wasm";
+import { makePkhSpaceId, pkhDid, registryOwnerKeyV2, signLocationRecordV2 } from "@tinycloud/sdk-core";
 
 import { RemoteTenantStore, TENANT_IDLE_MS } from "./remote-store.js";
 import { resetMcpRegistryFixture } from "./test-support/registry-fixture.mjs";
@@ -149,6 +153,179 @@ for (const [name, answer, reason] of [
   }, 30_000);
 }
 
+// A throwaway test key; never used outside this fixture.
+const RECORD_OWNER_KEY = "0x" + "22".repeat(32);
+
+interface RecordingNode {
+  readonly origin: string;
+  /** Each request as `METHOD /path`. */
+  readonly requests: string[];
+  /** The `aud` of each retire request's bearer token. */
+  readonly audiences: string[];
+}
+
+/** A loopback node that answers `/info` with `nodeId` and every retire with `recorded: true`, recording what it saw. */
+function recordingNode(nodeId: string, answer: () => Response = () => Response.json({ recorded: true })): RecordingNode {
+  const requests: string[] = [];
+  const audiences: string[] = [];
+  const node = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const path = new URL(request.url).pathname;
+      requests.push(`${request.method} ${path}`);
+      if (path === "/info") return Response.json({ nodeId });
+      if (path === "/session/retire" && request.method === "POST") {
+        const token = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
+        const payload = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8") || "{}") as { aud?: string };
+        audiences.push(String(payload.aud));
+        return answer();
+      }
+      return new Response("not found", { status: 404 });
+    },
+  });
+  cleanups.push(() => node.stop(true));
+  return { origin: node.url.origin, requests, audiences };
+}
+
+function freshNodeDid(): string {
+  const manager = new TCWSessionManager();
+  return manager.getDID(manager.createSessionKey("node")).split("#", 1)[0]!;
+}
+
+/** Serve the record owner's signed location record, listing `node` for their applications space, as the registry. */
+async function recordRegistry(node: { origin: string; did: string }): Promise<{ applicationsSpace: string }> {
+  const owner = new PrivateKeySigner(RECORD_OWNER_KEY);
+  const address = await owner.getAddress();
+  const subject = pkhDid(address, 1);
+  const applicationsSpace = makePkhSpaceId(address, 1, "applications");
+  const record = await signLocationRecordV2({
+    version: 2,
+    subject,
+    nodes: [{ did: node.did, url: node.origin }],
+    spaces: [{ space: applicationsSpace.toLowerCase(), nodes: [{ did: node.did, mode: "read-write" }] }],
+    encryptionNode: node.did,
+    updated_at: "2026-12-01T00:00:00.000Z",
+    sequence: 1,
+  }, { type: "did:pkh", signMessage: (message) => owner.signMessage(message) });
+  const registry = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const key = decodeURIComponent(new URL(request.url).pathname.split("/").pop() ?? "").toLowerCase();
+      return key === registryOwnerKeyV2(subject).toLowerCase()
+        ? Response.json({ record })
+        : Response.json({ error: "location record not found" }, { status: 404 });
+    },
+  });
+  const previous = process.env.TC_REGISTRY_URL;
+  process.env.TC_REGISTRY_URL = registry.url.origin;
+  cleanups.push(() => {
+    if (previous === undefined) delete process.env.TC_REGISTRY_URL;
+    else process.env.TC_REGISTRY_URL = previous;
+    return registry.stop(true);
+  });
+  return { applicationsSpace };
+}
+
+/** One idle tenant holding a connection activated on `sessionHost` and a grant for `space` activated on `grantHost`. */
+async function seedIdleTenantWithGrants(nodeHost: string, space: string, sessionHost: string, grantHost: string): Promise<string> {
+  const stateDir = await seedIdleTenants(1, nodeHost);
+  const [tenant] = await readdir(join(stateDir, "tenants"));
+  const profile = join(stateDir, "tenants", tenant!, ".tinycloud", "profiles", "agent");
+  await writeFile(join(profile, "session.json"), JSON.stringify({
+    authMethod: "openkey",
+    delegationHeader: { Authorization: "session-root" },
+    delegationCid: "session-cid",
+    spaceId: space,
+    activatedHosts: [sessionHost],
+  }));
+  await writeFile(join(profile, "additional-delegations.json"), JSON.stringify([
+    { delegation: { delegationHeader: { Authorization: "grant-root" }, cid: "grant-cid", spaceId: space, host: grantHost } },
+  ]));
+  const old = new Date(Date.now() - TENANT_IDLE_MS - 60_000);
+  for (const entry of await readdir(join(stateDir, "tenants"), { recursive: true })) {
+    await utimes(join(stateDir, "tenants", entry), old, old);
+  }
+  return stateDir;
+}
+
+test("a tenant's key is retired on the record's node, each grant's activation node and the server's node", async () => {
+  const recordedDid = freshNodeDid();
+  // The recorded node's /info names another DID: the retire must be addressed to the DID the record names.
+  const recorded = recordingNode(freshNodeDid());
+  const own = recordingNode(freshNodeDid());
+  const sessionNode = recordingNode(freshNodeDid());
+  const grantNode = recordingNode(freshNodeDid());
+  const { applicationsSpace } = await recordRegistry({ origin: recorded.origin, did: recordedDid });
+  const stateDir = await seedIdleTenantWithGrants(own.origin, applicationsSpace, sessionNode.origin, grantNode.origin);
+  const store = (await storeWith({ nodeHost: own.origin, retireSpacingMs: 0, allowPrivateNodeHosts: true }, stateDir)).store;
+  const diagnostics = captureDiagnostics();
+
+  expect(await store.sweepIdleTenants()).toBe(1);
+
+  expect(diagnostics.lines).toEqual([`${LINE}idle tenant removed`]);
+  for (const node of [recorded, own, sessionNode, grantNode]) {
+    expect(node.requests.filter((request) => request === "POST /session/retire")).toHaveLength(1);
+  }
+  expect(recorded.requests).not.toContain("GET /info");
+  expect(recorded.audiences).toEqual([recordedDid]);
+  expect(await readdir(join(stateDir, "tenants"))).toEqual([]);
+}, 30_000);
+
+test("a node that has not confirmed keeps the tenant, though the record's node did", async () => {
+  const recordedDid = freshNodeDid();
+  const recorded = recordingNode(recordedDid);
+  const own = recordingNode(freshNodeDid(), () => new Response("boom", { status: 500 }));
+  const grantNode = recordingNode(freshNodeDid());
+  const { applicationsSpace } = await recordRegistry({ origin: recorded.origin, did: recordedDid });
+  const stateDir = await seedIdleTenantWithGrants(own.origin, applicationsSpace, grantNode.origin, grantNode.origin);
+  const store = (await storeWith({ nodeHost: own.origin, retireSpacingMs: 0, allowPrivateNodeHosts: true }, stateDir)).store;
+  const diagnostics = captureDiagnostics();
+
+  expect(await store.sweepIdleTenants()).toBe(0);
+
+  expect(recorded.requests).toContain("POST /session/retire");
+  expect(diagnostics.lines).toEqual([`${LINE}idle tenant retirement not confirmed: reason=server_error`]);
+  expect(await readdir(join(stateDir, "tenants"))).toHaveLength(1);
+}, 30_000);
+
+test("recorded and activation nodes on loopback are not contacted unless the store allows private node hosts", async () => {
+  const recordedDid = freshNodeDid();
+  const recorded = recordingNode(recordedDid);
+  const own = recordingNode(freshNodeDid());
+  const grantNode = recordingNode(freshNodeDid());
+  const { applicationsSpace } = await recordRegistry({ origin: recorded.origin, did: recordedDid });
+  const stateDir = await seedIdleTenantWithGrants(own.origin, applicationsSpace, grantNode.origin, grantNode.origin);
+  const store = (await storeWith({ nodeHost: own.origin, retireSpacingMs: 0 }, stateDir)).store;
+  captureDiagnostics();
+
+  expect(await store.sweepIdleTenants()).toBe(1);
+
+  // The server's own node is used even on loopback; the others are left alone.
+  expect(own.requests).toContain("POST /session/retire");
+  expect(recorded.requests).toEqual([]);
+  expect(grantNode.requests).toEqual([]);
+}, 30_000);
+
+test("a retire answered with a redirect is not followed and keeps the tenant", async () => {
+  const target = recordingNode(freshNodeDid());
+  const own = recordingNode(freshNodeDid(), () => new Response(null, {
+    status: 307,
+    headers: { location: `${target.origin}/session/retire` },
+  }));
+  const stateDir = await seedIdleTenants(1, own.origin);
+  const store = await sweepingStore(own.origin, stateDir, 0);
+  const diagnostics = captureDiagnostics();
+
+  expect(await store.sweepIdleTenants()).toBe(0);
+
+  expect(own.requests).toContain("POST /session/retire");
+  expect(target.requests).toEqual([]);
+  expect(diagnostics.lines).toEqual([`${LINE}idle tenant retirement not confirmed: reason=unreachable`]);
+  expect(await readdir(join(stateDir, "tenants"))).toHaveLength(1);
+}, 30_000);
+
 /** A loopback node that answers `POST /session/retire` with `answer()` and records each status it gave. */
 function retireNode(answer: () => Response): { origin: string; statuses: number[] } {
   const statuses: number[] = [];
@@ -226,7 +403,7 @@ function captureDiagnostics(): { lines: string[] } {
 let currentOpenKey: FakeOpenKey | undefined;
 
 async function storeWith(
-  config: { nodeHost: string; retireSpacingMs?: number },
+  config: { nodeHost: string; retireSpacingMs?: number; allowPrivateNodeHosts?: boolean },
   existingStateDir?: string,
 ): Promise<{ store: RemoteTenantStore; stateDir: string }> {
   const stateDir = existingStateDir ?? await mkdtemp(join(tmpdir(), "tinycloud-hosted-mcp-"));

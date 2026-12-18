@@ -1,0 +1,234 @@
+import "../../operations/test-support/test-bootstrap.mjs";
+import { afterEach, expect, test } from "bun:test";
+import { createServer, type Server } from "node:http";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { PrivateKeySigner, serializeDelegation } from "@tinycloud/node-sdk";
+import { signLocationRecordV2 } from "@tinycloud/sdk-core";
+
+import { createHostedMcpApp } from "./http.js";
+import { RemoteTenantStore } from "./remote-store.js";
+import { createHermeticEncryptedNode } from "./test-support/hermetic-node.mjs";
+import { registerMcpFixtureServer, resetMcpRegistryFixture } from "./test-support/registry-fixture.mjs";
+
+const STATE_SECRET = "test-secret-that-is-at-least-thirty-two-bytes";
+const CREDENTIAL = "native-recorded-node-credential-with-enough-entropy";
+const OWNER_KEY = "5".padStart(64, "0");
+const TRANSCRIPT_KEY = "xyz.tinycloud.tinychat/connectors/source/transcript/record-1";
+
+const cleanup: Array<() => Promise<void> | void> = [];
+afterEach(async () => {
+  try {
+    for (const dispose of cleanup.splice(0).reverse()) await dispose();
+  } finally {
+    resetMcpRegistryFixture();
+  }
+});
+
+/** A loopback server registered with the fixture; `handle` answers each request. */
+async function serve(handle: (url: URL, method: string, headers: Headers, body: Buffer | undefined) => Promise<Response>): Promise<string> {
+  const server: Server = createServer(async (incoming, outgoing) => {
+    try {
+      const chunks: Buffer[] = [];
+      for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
+      const headers = new Headers();
+      for (const [name, value] of Object.entries(incoming.headers)) {
+        if (name === "host" || name === "connection" || name === "content-length" || name === "transfer-encoding") continue;
+        if (typeof value === "string") headers.set(name, value);
+      }
+      const response = await handle(new URL(incoming.url ?? "/", "http://127.0.0.1"), incoming.method ?? "GET", headers,
+        chunks.length > 0 ? Buffer.concat(chunks) : undefined);
+      outgoing.statusCode = response.status;
+      response.headers.forEach((value, name) => {
+        if (name !== "content-length" && name !== "transfer-encoding" && name !== "connection") outgoing.setHeader(name, value);
+      });
+      outgoing.end(Buffer.from(await response.arrayBuffer()));
+    } catch {
+      outgoing.statusCode = 502;
+      outgoing.end("unavailable");
+    }
+  });
+  const { promise: listening, resolve } = Promise.withResolvers<void>();
+  server.listen(0, "127.0.0.1", resolve);
+  await listening;
+  registerMcpFixtureServer(server);
+  cleanup.push(async () => {
+    const { promise: closed, resolve: done } = Promise.withResolvers<void>();
+    server.close(() => done());
+    server.closeAllConnections();
+    await closed;
+  });
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("Fixture server did not start.");
+  return `http://127.0.0.1:${address.port}`;
+}
+
+/** A node origin in front of the hermetic node that records the paths it is asked for. */
+async function nodeProxy(upstream: string): Promise<{ host: string; paths: string[] }> {
+  const paths: string[] = [];
+  const host = await serve(async (url, method, headers, body) => {
+    paths.push(url.pathname);
+    return fetch(new URL(url.pathname + url.search, upstream), { method, headers, ...(body === undefined ? {} : { body }) });
+  });
+  return { host, paths };
+}
+
+/**
+ * The hosted app, with its own node and the owner's personal node in front of one hermetic node; the owner's record
+ * lists only the personal node for the applications space. Both nodes are on loopback.
+ */
+async function recordedNodeApp(allowPrivateNodeHosts: boolean) {
+  const fixture = await createHermeticEncryptedNode({ ownerConnectorCapabilities: true, ownerPrivateKey: OWNER_KEY });
+  cleanup.push(() => fixture.stop());
+  fixture.configureKv(fixture.applicationsSpaceId, { [TRANSCRIPT_KEY]: { value: "owner transcript" } });
+  const { nodeId } = await (await fetch(`${fixture.host}/info`)).json() as { nodeId: string };
+  // The MCP's own node and the owner's personal node; only the personal node holds the space.
+  const main = await nodeProxy(fixture.host);
+  const personal = await nodeProxy(fixture.host);
+  const owner = new PrivateKeySigner(OWNER_KEY);
+  const record = await signLocationRecordV2({
+    version: 2,
+    subject: fixture.ownerDid,
+    nodes: [{ did: nodeId, url: personal.host }],
+    spaces: [{ space: fixture.applicationsSpaceId.toLowerCase(), nodes: [{ did: nodeId, mode: "read-write" }] }],
+    encryptionNode: nodeId,
+    updated_at: new Date().toISOString(),
+    sequence: 0,
+  }, { type: "did:pkh", signMessage: (message) => owner.signMessage(message) });
+  const registry = await serve(async (url) => url.pathname.startsWith("/v2/locations/")
+    ? Response.json({ record })
+    : Response.json({ error: "not found" }, { status: 404 }));
+  const previousRegistry = process.env.TC_REGISTRY_URL;
+  process.env.TC_REGISTRY_URL = registry;
+  cleanup.push(() => {
+    if (previousRegistry === undefined) delete process.env.TC_REGISTRY_URL;
+    else process.env.TC_REGISTRY_URL = previousRegistry;
+  });
+
+  const stateDir = await mkdtemp(join(tmpdir(), "tinycloud-native-recorded-"));
+  cleanup.push(() => rm(stateDir, { recursive: true, force: true }));
+  const config = {
+    stateDir,
+    stateSecret: STATE_SECRET,
+    publicUrl: new URL("https://mcp.test/mcp"),
+    nodeHost: main.host,
+    openkeyHost: "https://openkey.test",
+    approvalTtlSeconds: 300,
+    delegationExpiry: "1h",
+    allowPrivateNodeHosts,
+  };
+  const { serviceDid } = await new RemoteTenantStore(config).nativeServiceIdentity();
+  const app = createHostedMcpApp({
+    ...config,
+    nativeServiceCredential: CREDENTIAL,
+    oauthMetadata: {
+      issuer: "https://openkey.test/api/auth",
+      authorization_endpoint: "https://openkey.test/api/auth/oauth2/authorize",
+      token_endpoint: "https://openkey.test/api/auth/oauth2/token",
+      jwks_uri: "https://openkey.test/api/auth/jwks",
+      registration_endpoint: "https://openkey.test/api/auth/oauth2/register",
+      response_types_supported: ["code"],
+    },
+  });
+  cleanup.push(() => app.close());
+  const delegation = await fixture.mintDelegationForAudienceWithPermissions(serviceDid, [
+    { service: "tinycloud.sql", space: fixture.applicationsSpaceId, path: "xyz.tinycloud.tinychat/connectors", actions: ["tinycloud.sql/read"] },
+    { service: "tinycloud.kv", space: fixture.applicationsSpaceId, path: "xyz.tinycloud.tinychat/connectors/", actions: ["tinycloud.kv/get", "tinycloud.kv/list"] },
+  ], { expiry: "30m" });
+  const grant = (host: string) => app.fetch(new Request("https://mcp.test/native/grant", {
+    method: "POST",
+    headers: { host: "mcp.test", "content-type": "application/json", "x-tinycloud-service-credential": CREDENTIAL },
+    body: JSON.stringify({ delegation: serializeDelegation({ ...delegation, host }) }),
+  }));
+  return { app, fixture, main, personal, grant };
+}
+
+test("a native grant for the node the owner's record lists for the space is used on that node", async () => {
+  // Both nodes are on loopback here, which only a store that allows private node hosts uses.
+  const { app, fixture, main, personal, grant } = await recordedNodeApp(true);
+  const granted = await grant(personal.host);
+  expect(granted.status).toBe(201);
+
+  const called = await app.fetch(new Request("https://mcp.test/mcp", {
+    method: "POST",
+    headers: {
+      host: "mcp.test",
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      "x-tinycloud-service-credential": CREDENTIAL,
+      "x-tinycloud-owner-did": fixture.ownerDid,
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "tinycloud_kv_get", arguments: { space: "applications", key: TRANSCRIPT_KEY, representation: "text" } },
+    }),
+  }));
+  const text = await called.text();
+  const data = text.startsWith("{") ? text : text.split("\n").find((line) => line.startsWith("data:"))?.slice(5).trim();
+  const body = JSON.parse(data ?? "{}") as { result?: { structuredContent?: Record<string, unknown> } };
+  expect(body.result?.structuredContent).toMatchObject({ status: "ok", output: { value: expect.stringContaining("owner transcript") } });
+  expect(personal.paths).toContain("/invoke");
+  expect(main.paths).not.toContain("/invoke");
+}, 60_000);
+
+test("a native grant for a recorded node that is not a public host is refused without contacting it", async () => {
+  const { personal, grant } = await recordedNodeApp(false);
+  const response = await grant(personal.host);
+  expect(response.status).toBe(401);
+  expect(await response.json()).toMatchObject({ error: "native_grant_rejected" });
+  expect(personal.paths).toEqual([]);
+}, 60_000);
+
+test("a native grant naming a public node is refused when the owner's record lists a node that is not a public host", async () => {
+  const { personal, grant } = await recordedNodeApp(false);
+  // The grant names a public node, but activation would go to the record's loopback node.
+  const response = await grant("https://personal-node.example");
+  expect(response.status).toBe(401);
+  expect(await response.json()).toMatchObject({ error: "native_grant_rejected" });
+  expect(personal.paths).toEqual([]);
+}, 60_000);
+
+test("a native grant for another node is refused when the owner has no location record", async () => {
+  const fixture = await createHermeticEncryptedNode({ ownerConnectorCapabilities: true, ownerPrivateKey: OWNER_KEY });
+  cleanup.push(() => fixture.stop());
+  const main = await nodeProxy(fixture.host);
+  const personal = await nodeProxy(fixture.host);
+  const stateDir = await mkdtemp(join(tmpdir(), "tinycloud-native-unrecorded-"));
+  cleanup.push(() => rm(stateDir, { recursive: true, force: true }));
+  const config = {
+    stateDir,
+    stateSecret: STATE_SECRET,
+    publicUrl: new URL("https://mcp.test/mcp"),
+    nodeHost: main.host,
+    openkeyHost: "https://openkey.test",
+    approvalTtlSeconds: 300,
+    delegationExpiry: "1h",
+  };
+  const { serviceDid } = await new RemoteTenantStore(config).nativeServiceIdentity();
+  const app = createHostedMcpApp({
+    ...config,
+    nativeServiceCredential: CREDENTIAL,
+    oauthMetadata: {
+      issuer: "https://openkey.test/api/auth",
+      authorization_endpoint: "https://openkey.test/api/auth/oauth2/authorize",
+      token_endpoint: "https://openkey.test/api/auth/oauth2/token",
+      jwks_uri: "https://openkey.test/api/auth/jwks",
+      registration_endpoint: "https://openkey.test/api/auth/oauth2/register",
+      response_types_supported: ["code"],
+    },
+  });
+  cleanup.push(() => app.close());
+  const delegation = await fixture.mintDelegationForAudienceWithPermissions(serviceDid, [
+    { service: "tinycloud.sql", space: fixture.applicationsSpaceId, path: "xyz.tinycloud.tinychat/connectors", actions: ["tinycloud.sql/read"] },
+    { service: "tinycloud.kv", space: fixture.applicationsSpaceId, path: "xyz.tinycloud.tinychat/connectors/", actions: ["tinycloud.kv/get", "tinycloud.kv/list"] },
+  ], { expiry: "30m" });
+  const response = await app.fetch(new Request("https://mcp.test/native/grant", {
+    method: "POST",
+    headers: { host: "mcp.test", "content-type": "application/json", "x-tinycloud-service-credential": CREDENTIAL },
+    body: JSON.stringify({ delegation: serializeDelegation({ ...delegation, host: personal.host }) }),
+  }));
+  expect(response.status).toBe(401);
+  expect(await response.json()).toMatchObject({ error: "native_grant_rejected" });
+}, 60_000);

@@ -49,6 +49,14 @@ import {
   type OpenKeyRequestState,
 } from "./openkey-approval.js";
 import { deriveRequesterKey, type RequesterKey, type RequesterLabel } from "./requester-keys.js";
+import {
+  approvalNodeHost,
+  ownerRegistryUrl,
+  retirementTargets,
+  usableNodeOrigin,
+  type OwnerRecordOptions,
+  type RetirementTargets,
+} from "./owner-record.js";
 import { tenantFence } from "./tenant-fence.js";
 
 import type { McpOperationInvocation } from "./tools.js";
@@ -181,6 +189,11 @@ export interface RemoteStoreConfig {
   readonly connectProbeMs?: number;
   /** Shared secret used only by the Exo native client, never logged. */
   readonly nativeServiceCredential?: string;
+  /**
+   * Use node addresses from owners' location records and native grants on loopback, private or link-local hosts.
+   * For local development and tests only; the hosted server leaves it off. `nodeHost` is always used.
+   */
+  readonly allowPrivateNodeHosts?: boolean;
 }
 
 interface TenantProfile {
@@ -1085,12 +1098,18 @@ export class RemoteTenantStore {
       for (const exposure of Object.values(exposures.pending)) anchor = Math.min(anchor, exposure.createdAt);
     }
     const lastPossibleEnd = anchor + TENANT_IDLE_MS + IDLE_APPROVAL_HEADROOM_MS;
+    // The approval names the node the owner's location record lists for the space; an owner with none uses ours.
+    const nodeHost = await approvalNodeHost(this.#config.nodeHost, pending.ownerDids, pending.permissions, this.#ownerRecordOptions)
+      .catch((error: unknown) => {
+        writeDiagnostic(`approval node from owner record unavailable: reason=${registryFailureCode(error)}`);
+        return this.#config.nodeHost;
+      });
     let openkey: OpenKeyRequestState;
     try {
       openkey = await createOpenKeyRequest(this.#endpoints, {
         requesterJwk: this.#requester.jwk,
         targetJwk: tenant.jwk,
-        nodeHost: this.#config.nodeHost,
+        nodeHost,
         permissions: pending.permissions,
         reason: approvalReason(pending),
         ...this.#ask(pending.kind, pending.permissions),
@@ -1638,14 +1657,16 @@ export class RemoteTenantStore {
     const delegations: string[] = [];
     if (session !== null) delegations.push(retirementRoot(session));
     for (const entry of additional ?? []) delegations.push(retirementRoot(isRecord(entry) ? entry.delegation : undefined));
-    const host = new URL(this.#config.nodeHost).origin;
+    const { hosts, knownNodeIds } = await this.#retirementTargets(session, additional ?? []);
     const key = createPrivateKey({ key: tenant.jwk, format: "jwk" });
     const startedAt = performance.now();
     let requests = 0;
-    let rateLimited = false;
-    let unclear = false;
+    const rateLimited = new Set<string>();
+    const unclear = new Set<string>();
     const receipt = await retireSessionKey({
-      hosts: [host],
+      hosts,
+      // The node DIDs the owner's record names, so the retire is addressed to the node the record lists.
+      knownNodeIds,
       delegations,
       signer: {
         verificationMethod: tenant.sessionDid,
@@ -1654,36 +1675,74 @@ export class RemoteTenantStore {
           return `${input}.${sign(null, Buffer.from(input), key).toString("base64url")}`;
         },
       },
-      // After one 429 the node's limit is spent: answer the retries here instead of sending them. A 2xx counts as
+      // After one 429 that node's limit is spent: answer its retries here instead of sending them. A 2xx counts as
       // "nothing live" only when it says `recorded: false`; anything else is no answer to act on.
       fetch: Object.assign(async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-        if (rateLimited) return new Response("Rate limit exceeded", { status: 429 });
         const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const origin = new URL(url).origin;
+        if (rateLimited.has(origin)) return new Response("Rate limit exceeded", { status: 429 });
         const retire = url.endsWith("/session/retire");
         if (retire) requests++;
-        const response = await globalThis.fetch(input, init);
-        if (response.status === 429) rateLimited = true;
+        // A node answers here or not at all: a redirect is a failed request.
+        const response = await globalThis.fetch(input, { ...init, redirect: "error" });
+        if (response.status === 429) rateLimited.add(origin);
         if (retire && response.ok) {
           const body: unknown = await response.clone().json().catch(() => undefined);
-          if (!isRecord(body) || typeof body.recorded !== "boolean") unclear = true;
+          if (!isRecord(body) || typeof body.recorded !== "boolean") unclear.add(origin);
         }
         return response;
       }, { preconnect: globalThis.fetch.preconnect }),
-      sleep: (ms) => rateLimited ? Promise.resolve() : sleep(ms),
+      sleep: (ms) => rateLimited.size >= hosts.length ? Promise.resolve() : sleep(ms),
     });
-    // Every request the node saw spent a token of its limit.
+    // Every request a node saw spent a token of its limit.
     this.#retireNotBefore = startedAt + (this.#config.retireSpacingMs ?? RETIRE_SPACING_MS) * Math.max(1, requests);
-    const nothingLive = receipt.nothingToRecord.includes(host);
-    if (nothingLive && unclear) throw new IdleRetirementUnconfirmedError("bad_response");
-    if (!nothingLive && !receipt.confirmed.includes(host)) {
-      throw new IdleRetirementUnconfirmedError(retirementFailure(receipt.notConfirmed.find((entry) => entry.host === host)));
+    // Every node that may hold the grants must confirm: either it recorded the retirement or it holds nothing live.
+    for (const host of hosts) {
+      const hostNothingLive = receipt.nothingToRecord.includes(host);
+      if (hostNothingLive && unclear.has(host)) throw new IdleRetirementUnconfirmedError("bad_response");
+      if (!hostNothingLive && !receipt.confirmed.includes(host)) {
+        throw new IdleRetirementUnconfirmedError(retirementFailure(receipt.notConfirmed.find((entry) => entry.host === host)));
+      }
     }
+    const nothingLive = hosts.every((host) => receipt.nothingToRecord.includes(host));
     await this.#clearAuthority(tenant);
     await this.#removeCustody(stateRoot);
     this.#lastCalls.delete(stateRoot);
     this.#bootstrapStoredAt.delete(stateRoot);
     this.#liveExposureUntil.delete(stateRoot);
     return nothingLive ? "nothing_live" : "retired";
+  }
+
+  /**
+   * The nodes a tenant's grants are retired on: every node the owner's location record lists for the spaces the
+   * stored grants cover, every node a stored grant was activated on, and this server's node. A registry that cannot
+   * be read leaves the tenant for a later pass.
+   */
+  async #retirementTargets(session: unknown, additional: readonly unknown[]): Promise<RetirementTargets> {
+    const spaces: string[] = [];
+    const activationHosts: string[] = [];
+    const hostsOf = (value: unknown) => {
+      if (!isRecord(value)) return;
+      if (typeof value.spaceId === "string") spaces.push(value.spaceId);
+      if (typeof value.host === "string") activationHosts.push(value.host);
+      for (const field of [value.tinycloudHosts, value.activatedHosts]) {
+        if (Array.isArray(field)) for (const host of field) if (typeof host === "string") activationHosts.push(host);
+      }
+    };
+    hostsOf(session);
+    for (const entry of additional) hostsOf(isRecord(entry) ? entry.delegation : undefined);
+    try {
+      return await retirementTargets(
+        { nodeHost: this.#config.nodeHost, spaces, activationHosts },
+        this.#ownerRecordOptions,
+      );
+    } catch {
+      throw new IdleRetirementUnconfirmedError("unavailable");
+    }
+  }
+
+  get #ownerRecordOptions(): OwnerRecordOptions {
+    return { allowPrivateHosts: this.#config.allowPrivateNodeHosts === true, nodeHost: this.#config.nodeHost };
   }
 
   /**
@@ -1778,7 +1837,9 @@ export class RemoteTenantStore {
     if (!isCapabilitySubset(pending.permissions, node.getVerifiedSessionCapabilities()).subset) {
       throw new Error("The approved delegation does not cover the requested account access.");
     }
-    const approvedAt = renewal === undefined ? issuedAt : await this.#admitRenewal(tenant, node.did, session, renewal);
+    const approvedAt = renewal === undefined
+      ? issuedAt
+      : await this.#admitRenewal(tenant, node.did, session, renewal, this.#approvedNodeHost(pending));
     const profile = await readJson<Record<string, unknown>>(this.#profilePath(tenant.stateRoot));
     await secureWrite(this.#profilePath(tenant.stateRoot), {
       ...profile,
@@ -1786,9 +1847,11 @@ export class RemoteTenantStore {
       spaceId: session.spaceId,
     });
     // The lease is kept with the session it renews; restores past the signed end go through the node.
+    // The node OpenKey activated the session on, so a later retirement reaches it.
     await secureWrite(this.#sessionPath(tenant.stateRoot), {
       authMethod: "openkey",
       ...session,
+      activatedHosts: [new URL(this.#approvedNodeHost(pending)).origin],
       ...(renewal === undefined ? {} : { renewal }),
     });
     this.#renewalRequired.delete(tenant.stateRoot);
@@ -1805,6 +1868,7 @@ export class RemoteTenantStore {
     ownerDid: string,
     session: CallbackSession,
     renewal: ApprovalRenewal,
+    nodeHost: string,
   ): Promise<number> {
     let signed: { originalExpiresAt: string; leaseSignedExpiresAt: string };
     try {
@@ -1819,7 +1883,7 @@ export class RemoteTenantStore {
     }
     try {
       await admitOwnerRenewalLease({
-        host: new URL(this.#config.nodeHost).origin,
+        host: new URL(nodeHost).origin,
         originalAuthorization: session.delegationHeader.Authorization,
         originalCid: session.delegationCid,
         ownerDid,
@@ -1863,7 +1927,9 @@ export class RemoteTenantStore {
     }
     // The lease is checked against the grant and admitted at the node before the grant is stored with it, as for the
     // connection; replay past the grant's signed end then goes through the node's verified renewal.
-    const approvedAt = renewal === undefined ? issuedAt : await this.#admitRenewal(tenant, node.did, session, renewal);
+    const approvedAt = renewal === undefined
+      ? issuedAt
+      : await this.#admitRenewal(tenant, node.did, session, renewal, this.#approvedNodeHost(pending));
     // OpenKey returns a signed-login (CACAO) delegation. Every field is
     // projected from the verified SIWE; `tinycloud.auth.import` verifies it
     // again and checks it stays within the stored request.
@@ -1877,7 +1943,8 @@ export class RemoteTenantStore {
         chainId: session.chainId,
         siwe: session.siwe,
         signature: session.signature,
-        host: this.#config.nodeHost,
+        // Activated by OpenKey on the node the request named; the import reconciles it with the owner's record.
+        host: this.#approvedNodeHost(pending),
       });
     } catch (error) {
       throw new ApprovalStageError(
@@ -1911,6 +1978,15 @@ export class RemoteTenantStore {
     }
     if (result.status !== "ok") throw new ApprovalStageError("auth_import", "AUTHORITY_REQUIRED");
     return { cid: session.delegationCid, approvedAt };
+  }
+
+  /** The node an approval was asked for and activated on: the request's node, or this server's node. */
+  #approvedNodeHost(pending: PendingApproval): string {
+    const origin = pending.openkey?.request.nodeOrigin;
+    if (origin === undefined || !URL.canParse(origin)) return this.#config.nodeHost;
+    const approved = new URL(origin).origin;
+    if (approved === new URL(this.#config.nodeHost).origin) return this.#config.nodeHost;
+    return usableNodeOrigin(approved, this.#config.nodeHost, this.#ownerRecordOptions) ? approved : this.#config.nodeHost;
   }
 
   #assertCurrentApproval(pending: PendingApproval, session: CallbackSession): number {
@@ -2364,7 +2440,10 @@ export class RemoteTenantStore {
       typeof delegation.spaceId !== "string" ||
       typeof delegation.ownerAddress !== "string" ||
       !Number.isSafeInteger(delegation.chainId) ||
-      typeof delegation.host !== "string" || !sameNodeHost(delegation.host, this.#config.nodeHost) ||
+      // A grant for another node is reconciled with the owner's location record when it is activated below.
+      typeof delegation.host !== "string" ||
+      !(sameNodeHost(delegation.host, this.#config.nodeHost) ||
+        isNodeOrigin(delegation.host) && usableNodeOrigin(delegation.host, this.#config.nodeHost, this.#ownerRecordOptions)) ||
       !(delegation.expiry instanceof Date) || !Number.isFinite(delegation.expiry.getTime())) {
       throw new NativeGrantValidationError("native_grant_rejected");
     }
@@ -2377,7 +2456,23 @@ export class RemoteTenantStore {
 
     let ownerDid: string | undefined;
     let spaceId: string | undefined;
-    const node = new TinyCloudNode({ host: this.#config.nodeHost });
+    // A grant for another node is activated there only when the owner's record, read from this registry, lists it.
+    const registryUrl = ownerRegistryUrl();
+    const node = new TinyCloudNode({
+      host: this.#config.nodeHost,
+      ...(registryUrl === undefined ? {} : { tinycloudRegistryUrl: registryUrl }),
+    });
+    if (!sameNodeHost(delegation.host, this.#config.nodeHost)) {
+      // Activation goes to the node the owner's record lists first for the grant's space, read through `node` so
+      // activation uses the same record. That node, too, must be one this server uses.
+      const routed = await node.resolveRegisteredDelegationHost(
+        [{ service: "tinycloud.kv", space: delegation.spaceId, path: "", actions: ["tinycloud.kv/get"] }],
+        this.#config.nodeHost,
+      ).catch(() => undefined);
+      if (routed !== undefined && !usableNodeOrigin(routed, this.#config.nodeHost, this.#ownerRecordOptions)) {
+        throw new NativeGrantValidationError("native_grant_rejected");
+      }
+    }
     try {
       await node.restoreSession({
         delegationHeader: delegation.delegationHeader,
@@ -2508,6 +2603,12 @@ async function removeNamed(directory: string, matches: (name: string) => boolean
     throw error;
   }
   for (const name of names) if (matches(name)) await rm(join(directory, name), { recursive: true, force: true });
+}
+
+/** A short, fixed code for why the owner's record could not be read, for diagnostics. */
+function registryFailureCode(error: unknown): string {
+  const code = isRecord(error) ? error.code : undefined;
+  return typeof code === "string" && /^[a-z_]{1,40}$/.test(code) ? code : "unknown";
 }
 
 function retirementFailure(failure: { readonly reason: "unreachable" | "refused" | "unsupported" | "failed"; readonly status?: number } | undefined): IdleRetirementFailure {
@@ -2686,6 +2787,21 @@ function sameNodeHost(left: string, right: string): boolean {
       return url.toString().replace(/\/+$/, "");
     };
     return normalize(left) !== "" && normalize(left) === normalize(right);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a grant's host is a bare http(s) node address. It does not choose the node: a host other than this
+ * server's node is used only when the owner's location record lists it for the grant's space.
+ */
+function isNodeOrigin(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (url.protocol === "https:" || url.protocol === "http:") &&
+      url.username === "" && url.password === "" && url.search === "" && url.hash === "" &&
+      url.pathname.replace(/\/+$/, "") === "";
   } catch {
     return false;
   }
