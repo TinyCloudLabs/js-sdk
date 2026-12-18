@@ -1,5 +1,13 @@
 # @tinycloud/courier
 
+## 0.14.1
+
+### Patch Changes
+
+- Updated dependencies [35a4618]
+  - @tinycloud/sdk-core@3.33.0
+  - @tinycloud/node-sdk@3.33.0
+
 ## 0.14.0
 
 ### Minor Changes
