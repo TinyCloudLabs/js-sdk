@@ -100,14 +100,15 @@ async function signedDelegation(actions = ["tinycloud.kv/list", "tinycloud.kv/ge
     address, chainId: 1, spaceId, ownerDid, siwe: prepared.siwe, signature };
 }
 
-async function stage(delegation: Record<string, unknown>, options: { expectedOwner?: string; grantLifetimeSeconds?: number; resultExpiresAt?: string; breakBinding?: boolean } = { expectedOwner: ownerDid }) {
+async function stage(delegation: Record<string, unknown>, options: { expectedOwner?: string; grantLifetimeSeconds?: number; resultExpiresAt?: string; breakBinding?: boolean; requestLifeMs?: number } = { expectedOwner: ownerDid }) {
+  const now = Date.now();
   const relay = createECDH("prime256v1"); relay.generateKeys();
   const recipientJwk = relayPublicJwkOf(relay);
   const request = { issuer: did, requestVersion: 1 as const, targetDid: did,
     targetPublicJwk: { kty: key.kty, crv: key.crv, x: key.x }, nodeOrigin: host, permissions: requested,
     grantLifetimeSeconds: options.grantLifetimeSeconds ?? 3600, resultEncryptionPublicJwk: recipientJwk };
   const prepared = await prepareLinkRecord({ type: "openkey-approval-request", plaintext: new TextEncoder().encode(JSON.stringify(request)),
-    issuerKey: signerFromJwk(key), apiOrigin: "https://api.tinycloud.xyz", expiresAt: new Date(Date.now() + 3600_000) });
+    issuerKey: signerFromJwk(key), apiOrigin: "https://api.tinycloud.xyz", now, expiresAt: new Date(now + (options.requestLifeMs ?? 3600_000)) });
   const ephemeral = createECDH("prime256v1"); ephemeral.generateKeys();
   const shared = ephemeral.computeSecret(Buffer.concat([
     Buffer.from([4]), Buffer.from(recipientJwk.x, "base64url"), Buffer.from(recipientJwk.y, "base64url"),
@@ -183,6 +184,19 @@ describe("a fetched result that is refused for good drops its pending entry", ()
     await expect(acquireApprovalRequest(did, { ...ACQUIRE, expectedOwner: "did:pkh:eip155:1:0x000000000000000000000000000000000000dEaD" }))
       .rejects.toMatchObject({ code: "OPENKEY_OWNER_MISMATCH" });
     expect(await entries()).toEqual([]);
+    expect(acknowledgements.size).toBe(0);
+  });
+
+  test("OPENKEY_OWNER_MISMATCH on a 24-hour link of a named owner: nothing is saved and the entry is gone", async () => {
+    const named = "did:pkh:eip155:1:0x000000000000000000000000000000000000dEaD";
+    const entry = await stage(await signedDelegation(), { expectedOwner: named, requestLifeMs: 86_400_000 });
+    expect(Date.parse(entry.requestExpiresAt) - Date.parse(entry.record.header.issuedAt)).toBeGreaterThan(86_399_000);
+    const { resultEnvelope: _, ...rest } = entry;
+    await writeJsonDurable(PENDING(), [rest]);
+    await writeJsonDurable(join(profilePath("approval"), "retained-result.json"), entry.resultEnvelope);
+    await expect(acquireApprovalRequest(did, { ...ACQUIRE, expectedOwner: named })).rejects.toMatchObject({ code: "OPENKEY_OWNER_MISMATCH" });
+    expect(await entries()).toEqual([]);
+    expect(await ProfileManager.getSession("approval")).toBeNull();
     expect(acknowledgements.size).toBe(0);
   });
 

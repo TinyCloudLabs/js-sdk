@@ -153,11 +153,28 @@ scenario('a renewal approved by the SAME owner installs, whatever the address ca
   assert.equal(fx.acks.length, 2);
 });
 
+scenario('a link stays open one hour before the agent has an owner and 24 hours once it has one', async (ctx) => {
+  const { t, fx, request } = ctx;
+  stubSpaceProbe(t, readySpace);
+  const life = (created) => Date.parse(created.record.header.expiresAt) - Date.parse(created.record.header.issuedAt);
+  await firstInstall(ctx, WALLET_A);
+  assert.equal(fx.created.length, 1);
+  assert.ok(life(fx.created[0]) > 3_599_000 && life(fx.created[0]) <= 3_600_000, `first link life ${life(fx.created[0])}`);
+  await request();
+  assert.equal(fx.created.length, 2);
+  assert.ok(life(fx.created[1]) > 86_399_000 && life(fx.created[1]) <= 86_400_000, `owner-bound link life ${life(fx.created[1])}`);
+});
+
 scenario('--rotate-key may bind a different owner (it re-pairs everything anyway)', async (ctx) => {
   const { t, fx, request, courier } = ctx;
   stubSpaceProbe(t, readySpace);
   await firstInstall(ctx, WALLET_A);
   const printed = await request('--rotate-key');
+  // The rotation clears the bound owner, so the new link keeps the one-hour window.
+  const life = (created) => Date.parse(created.record.header.expiresAt) - Date.parse(created.record.header.issuedAt);
+  assert.equal(fx.created.length, 2);
+  const rotated = fx.created[1];
+  assert.ok(life(rotated) > 3_599_000 && life(rotated) <= 3_600_000, `rotated link life ${life(rotated)}`);
   await fx.approve(printed.openkeyUrl, { grant: { wallet: WALLET_B } });
   const run = await courier('--wait');
   assert.equal(run.code, 0, run.stderr);

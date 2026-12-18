@@ -5,7 +5,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { tryOpenBrowser } from "../lib/browser.js";
 import { normalizePkhIdentifier } from "../lib/space.js";
 import { additionalDelegationsPath, profilePath } from "@tinycloud/operations/state";
-import { checkApprovalResultBinding, createApprovalRequest, DEFAULT_LINKS_API_ORIGIN, signerFromJwk, type ApprovalRenewal, type Ed25519PrivateJwk, type LinkRecord, type OpenKeyApprovalRequestV1 } from "@tinycloud/share-envelope/links";
+import { checkApprovalResultBinding, createApprovalRequest, DEFAULT_LINKS_API_ORIGIN, LINK_TYPE_SPECS, signerFromJwk, type ApprovalRenewal, type Ed25519PrivateJwk, type LinkRecord, type OpenKeyApprovalRequestV1 } from "@tinycloud/share-envelope/links";
 import { principalDidEquals, type AuthDelegationArtifact, type AuthRequestArtifact, type PermissionEntry } from "@tinycloud/node-sdk";
 import { canonicalizeRecapCaveats, parseSignedCompactUcanAttenuation } from "@tinycloud/sdk-core";
 import { admitOwnerRenewalLease, RENEWAL_LEASE_ORIGINAL_EXPIRED, RENEWAL_RENEWER_CHANGED } from "@tinycloud/sdk-core/delegations/renewal";
@@ -77,6 +77,11 @@ export function approvalResultNeedsAck(delegation: object): boolean {
   return acquisitions.has(delegation);
 }
 const STATE_FILE = "approval-pending.json";
+/**
+ * How long a link stays open when the profile names its owner: the links service maximum, 24 hours. Only that owner's
+ * approval is accepted, so the link can wait for them. A link without a named owner keeps the service default, one hour.
+ */
+const PINNED_OWNER_LINK_LIFE_MS = LINK_TYPE_SPECS["openkey-approval-request"].maxLifeSeconds * 1000;
 
 /** Local identity of the complete prepared request, independent of file spelling. */
 export function approvalCommandIntent(request: AuthRequestArtifact): string {
@@ -654,7 +659,10 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
     const relay = createECDH("prime256v1");
     relay.generateKeys();
     const request = { ...spec, resultEncryptionPublicJwk: relayPublicJwkOf(relay) };
-    const created = await createApprovalRequest({ request, issuerKey: signer, apiOrigin: linkApiOrigin, openkeyOrigin });
+    // One clock reading for both times, so the signed life is exactly the intended window.
+    const now = Date.now();
+    const created = await createApprovalRequest({ request, issuerKey: signer, apiOrigin: linkApiOrigin, openkeyOrigin, now,
+      ...(options.expectedOwner ? { expiresAt: new Date(now + PINNED_OWNER_LINK_LIFE_MS) } : {}) });
     const profileKey = await ProfileManager.getKey(profile) as Ed25519PrivateJwk | null;
     entry = { version: 1, request, requestId: created.id, bodyCid: created.bodyCid, approvalUrl: created.link,
       requestExpiresAt: created.expiresAt, record: created.record, apiOrigin, linkApiOrigin, openkeyOrigin,

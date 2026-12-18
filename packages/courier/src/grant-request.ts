@@ -3,7 +3,7 @@ import { verifyOwnerRenewal } from './owner-renewal.js';
 import { randomUUID } from 'node:crypto';
 import {
   ackApprovalResult, checkApprovalResultBinding, collectApprovalResult, createApprovalRequest, DEFAULT_LINKS_API_ORIGIN, discoverApprovalResult, generateRelayKey,
-  isApprovalClientError, isLinkError, openRelayResult, signerFromJwk,
+  isApprovalClientError, isLinkError, LINK_TYPE_SPECS, openRelayResult, signerFromJwk,
   type ApprovalClientError, type ApprovalRequesterState, type CollectedApprovalResult, type CreatedLink, type Ed25519PrivateJwk, type LinkRecord,
   type LinkSigner, type OpenKeyApprovalRequestV1,
 } from '@tinycloud/share-envelope/links';
@@ -256,7 +256,10 @@ async function createPending(profile: Profile, want: WantedRequest, expected: Pe
   };
   let created: CreatedLink & { readonly record: LinkRecord };
   try {
-    created = await createApprovalRequest({ request, issuerKey: want.signer, apiOrigin: want.linkApiOrigin, openkeyOrigin: want.openkeyOrigin });
+    // A profile bound to its owner accepts only that owner's approval, so its link stays open for the links service maximum (24 hours).
+    const now = Date.now();
+    created = await createApprovalRequest({ request, issuerKey: want.signer, apiOrigin: want.linkApiOrigin, openkeyOrigin: want.openkeyOrigin, now,
+      ...(profile.ownerDid ? { expiresAt: new Date(now + LINK_TYPE_SPECS['openkey-approval-request'].maxLifeSeconds * 1000) } : {}) });
   } catch (error) {
     if (!isLinkError(error)) throw error;
     throw new CourierError('link-unavailable', `Could not create the OpenKey approval link (${error.code}). Check the network and run \`${cmd('init --request')}\` again.`);

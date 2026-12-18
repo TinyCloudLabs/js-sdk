@@ -755,7 +755,7 @@ to the owner from a headless or remote CLI; no localhost callback or pasted code
 is needed. `--no-popup` skips opening a local browser, not automatic result
 retrieval. The CLI verifies the encrypted result, durably saves it, then
 acknowledges delivery. Re-run the same command after an interruption to resume.
-The one-hour request expiry is independent of the requested grant lifetime and
+The request expiry (24 hours when the profile or `--owner` names the owner, otherwise one hour) is independent of the requested grant lifetime and
 result retention. A manifest login without `--expiry` requests one hour (seven
 days for `builtin:share-publishing`), a login without a manifest keeps its
 seven-day default, and onboarding requests
