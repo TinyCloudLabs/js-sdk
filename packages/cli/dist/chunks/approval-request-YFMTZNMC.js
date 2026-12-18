@@ -1,9 +1,20 @@
 import {
-  buildAuthUrl,
-  delegationFromInput,
-  startAuthFlow,
-  validateDelegationCallbackPayload
-} from "./chunk-YETS46ZK.js";
+  acquireApprovalRequest,
+  approvalCommandIntent,
+  approvalHoldsKey,
+  approvalRenewalChoiceOf,
+  approvalRenewalOf,
+  approvalResultNeedsAck,
+  approvalSessionProof,
+  commitApprovalCommand,
+  completeApprovalResult,
+  dropApprovalsHoldingKey,
+  dropRefusedApproval,
+  grantLifetimeSeconds,
+  pendingApprovalKey,
+  recoverApprovalCommand,
+  trackApprovalResult
+} from "./chunk-FKVZXEQV.js";
 import "./chunk-LEFNSTK2.js";
 import "./chunk-N5HHSLV2.js";
 import "./chunk-H3LJFYAX.js";
@@ -34,9 +45,20 @@ import "./chunk-TI2LCSFB.js";
 import "./chunk-3RSXBCGK.js";
 import "./chunk-W7NC74ZX.js";
 export {
-  buildAuthUrl,
-  delegationFromInput,
-  startAuthFlow,
-  validateDelegationCallbackPayload
+  acquireApprovalRequest,
+  approvalCommandIntent,
+  approvalHoldsKey,
+  approvalRenewalChoiceOf,
+  approvalRenewalOf,
+  approvalResultNeedsAck,
+  approvalSessionProof,
+  commitApprovalCommand,
+  completeApprovalResult,
+  dropApprovalsHoldingKey,
+  dropRefusedApproval,
+  grantLifetimeSeconds,
+  pendingApprovalKey,
+  recoverApprovalCommand,
+  trackApprovalResult
 };
-//# sourceMappingURL=browser-auth-KSYMYBKF.js.map
+//# sourceMappingURL=approval-request-YFMTZNMC.js.map

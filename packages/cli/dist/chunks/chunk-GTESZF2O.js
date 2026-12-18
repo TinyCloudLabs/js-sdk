@@ -19,9 +19,9 @@ import {
 import { createInterface } from "readline";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
 var ensureAuthenticated = async (...args) => (await import("./sdk-REHEFZMG.js")).ensureAuthenticated(...args);
-var finishProfileLogout = async (...args) => (await import("./auth-EOBJQXT5.js")).finishProfileLogout(...args);
-var prepareProfileRemoteLogout = async (...args) => (await import("./auth-EOBJQXT5.js")).prepareProfileRemoteLogout(...args);
-var revokeDelegationOnNode = async (...args) => (await import("./revoke-delegation-UTRJDSFU.js")).revokeDelegationOnNode(...args);
+var finishProfileLogout = async (...args) => (await import("./auth-OJMEPKU6.js")).finishProfileLogout(...args);
+var prepareProfileRemoteLogout = async (...args) => (await import("./auth-OJMEPKU6.js")).prepareProfileRemoteLogout(...args);
+var revokeDelegationOnNode = async (...args) => (await import("./revoke-delegation-VEGG7KKK.js")).revokeDelegationOnNode(...args);
 async function queryDelegations(node, options, until) {
   const found = [];
   let cursor;
@@ -266,4 +266,4 @@ export {
   revokeIssuedDelegation,
   registerDelegationCommand
 };
-//# sourceMappingURL=chunk-KR5R2NNF.js.map
+//# sourceMappingURL=chunk-GTESZF2O.js.map

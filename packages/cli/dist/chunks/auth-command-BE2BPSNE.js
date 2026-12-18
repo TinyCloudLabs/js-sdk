@@ -1,6 +1,6 @@
 import {
   registerAuthCommand
-} from "./chunk-OMDW2RJ5.js";
+} from "./chunk-3FKENORE.js";
 import "./chunk-VO2SELXF.js";
 import "./chunk-56OH6RE7.js";
 import "./chunk-IGVE7NF4.js";
@@ -11,4 +11,4 @@ import "./chunk-W7NC74ZX.js";
 export {
   registerAuthCommand
 };
-//# sourceMappingURL=auth-command-STDZE4LG.js.map
+//# sourceMappingURL=auth-command-BE2BPSNE.js.map

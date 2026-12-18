@@ -56,6 +56,7 @@ import {
 } from "./chunk-VO2SELXF.js";
 import {
   DEFAULT_LINKS_API_ORIGIN,
+  LINK_TYPE_SPECS,
   checkApprovalResultBinding,
   createApprovalRequest,
   signerFromJwk
@@ -217,6 +218,7 @@ function approvalResultNeedsAck(delegation) {
   return acquisitions.has(delegation);
 }
 var STATE_FILE = "approval-pending.json";
+var PINNED_OWNER_LINK_LIFE_MS = LINK_TYPE_SPECS["openkey-approval-request"].maxLifeSeconds * 1e3;
 function approvalCommandIntent(request) {
   return "auth-grant:" + createHash2("sha256").update(canonicalJson(request)).digest("hex");
 }
@@ -719,7 +721,15 @@ async function acquireApprovalRequest(_did, options) {
     const relay = createECDH("prime256v1");
     relay.generateKeys();
     const request = { ...spec, resultEncryptionPublicJwk: relayPublicJwkOf(relay) };
-    const created = await createApprovalRequest({ request, issuerKey: signer, apiOrigin: linkApiOrigin, openkeyOrigin });
+    const now = Date.now();
+    const created = await createApprovalRequest({
+      request,
+      issuerKey: signer,
+      apiOrigin: linkApiOrigin,
+      openkeyOrigin,
+      now,
+      ...options.expectedOwner ? { expiresAt: new Date(now + PINNED_OWNER_LINK_LIFE_MS) } : {}
+    });
     const profileKey = await ProfileManager.getKey(profile);
     entry = {
       version: 1,
@@ -1302,11 +1312,11 @@ async function discardRefusedApproval(site, error, result) {
   try {
     if (delegation !== void 0) {
       await dropCommittedDelegation(site.profileName, delegation);
-      const { dropRefusedApproval: dropRefusedApproval2 } = await import("./approval-request-TRISBHXR.js");
+      const { dropRefusedApproval: dropRefusedApproval2 } = await import("./approval-request-YFMTZNMC.js");
       await dropRefusedApproval2(site.profileName, delegation);
     }
     if (heldOnlyInMemory(site)) {
-      const { approvalHoldsKey: approvalHoldsKey2 } = await import("./approval-request-TRISBHXR.js");
+      const { approvalHoldsKey: approvalHoldsKey2 } = await import("./approval-request-YFMTZNMC.js");
       if (!await approvalHoldsKey2(site.profileName, site.key.x)) outcome = { kind: "deleted" };
     } else if (site.createdProfile !== void 0) {
       outcome = await deleteCreatedProfileKey(site);
@@ -1347,7 +1357,7 @@ async function refusing(site, step) {
     let swept = { dropped: false, approved: false };
     if (site.rotation === true) {
       try {
-        const { dropApprovalsHoldingKey: dropApprovalsHoldingKey2 } = await import("./approval-request-TRISBHXR.js");
+        const { dropApprovalsHoldingKey: dropApprovalsHoldingKey2 } = await import("./approval-request-YFMTZNMC.js");
         swept = await dropApprovalsHoldingKey2(site.profileName, site.key.x);
       } catch {
       }
@@ -1824,4 +1834,4 @@ export {
   validateDelegationCallbackPayload,
   delegationFromInput
 };
-//# sourceMappingURL=chunk-YETS46ZK.js.map
+//# sourceMappingURL=chunk-FKVZXEQV.js.map

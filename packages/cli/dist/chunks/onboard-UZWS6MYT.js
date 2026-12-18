@@ -35,18 +35,18 @@ function registerOnboardCommand(program) {
         { ensureDelegationAuthority, refreshOpenKeySession },
         { createKeyOnlyProfile }
       ] = await Promise.all([
-        import("./browser-auth-KSYMYBKF.js"),
+        import("./browser-auth-AL7G22PT.js"),
         import("./session-state-6WUO7EFP.js"),
         import("./session-expired-BQWS2F7D.js"),
-        import("./approval-request-TRISBHXR.js"),
+        import("./approval-request-YFMTZNMC.js"),
         import("./approval-wait-2EJFMGKN.js"),
         import("./onboarding-handoff-UVSB54YE.js"),
         import("./onboarding-scope-ZSHYBG3A.js"),
         import("./space-setup-IUMZH4RM.js"),
         import("./permissions-UGNQDAJM.js"),
         import("./sdk-REHEFZMG.js"),
-        import("./auth-EOBJQXT5.js"),
-        import("./init-TYDH67HE.js")
+        import("./auth-OJMEPKU6.js"),
+        import("./init-KAKHI2Q2.js")
       ]);
       const plan = onboardingPlan(options.with, options.expiry);
       const { permissions } = plan;
@@ -196,4 +196,4 @@ ${"url" in handoff ? handoff.url : handoff.message}`);
 export {
   registerOnboardCommand
 };
-//# sourceMappingURL=onboard-K2Q6YN47.js.map
+//# sourceMappingURL=onboard-UZWS6MYT.js.map

@@ -1,6 +1,6 @@
 {
   "name": "@tinycloud/cli",
-  "version": "1.25.3",
+  "version": "1.26.0",
   "description": "TinyCloud CLI - manage data, delegations, and nodes from the terminal",
   "author": "TinyCloud, Inc.",
   "license": "EGPL",
@@ -52,7 +52,7 @@
     "sigstore": "4.1.1"
   },
   "devDependencies": {
-    "@tinycloud/courier": "0.13.4",
+    "@tinycloud/courier": "0.14.0",
     "@tinycloud/replica": "0.6.1",
     "@types/node": "^20",
     "siwe": "^3.0.0",

@@ -46403,7 +46403,15 @@ async function createPending(profile, want, expected) {
   };
   let created;
   try {
-    created = await createApprovalRequest({ request, issuerKey: want.signer, apiOrigin: want.linkApiOrigin, openkeyOrigin: want.openkeyOrigin });
+    const now = Date.now();
+    created = await createApprovalRequest({
+      request,
+      issuerKey: want.signer,
+      apiOrigin: want.linkApiOrigin,
+      openkeyOrigin: want.openkeyOrigin,
+      now,
+      ...profile.ownerDid ? { expiresAt: new Date(now + LINK_TYPE_SPECS["openkey-approval-request"].maxLifeSeconds * 1e3) } : {}
+    });
   } catch (error) {
     if (!isLinkError(error))
       throw error;
