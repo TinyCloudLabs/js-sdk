@@ -15,15 +15,15 @@
     "@tinycloud/node-sdk-wasm"
   ],
   "baselines": {
-    "@tinycloud/sdk-services": "3.31.0",
-    "@tinycloud/sdk-core": "3.31.1",
-    "@tinycloud/node-sdk": "3.31.1",
-    "@tinycloud/replica": "0.6.0",
+    "@tinycloud/sdk-services": "3.32.0",
+    "@tinycloud/sdk-core": "3.32.0",
+    "@tinycloud/node-sdk": "3.32.0",
+    "@tinycloud/replica": "0.6.1",
     "@tinycloud/bootstrap": "2.13.0",
-    "@tinycloud/web-sdk": "3.31.1",
-    "@tinycloud/courier": "0.13.3",
-    "@tinycloud/cli": "1.25.2",
-    "@tinycloud/operations": "0.13.2",
+    "@tinycloud/web-sdk": "3.32.0",
+    "@tinycloud/courier": "0.13.4",
+    "@tinycloud/cli": "1.25.3",
+    "@tinycloud/operations": "0.13.3",
     "@tinycloud/web-sdk-wasm": "2.0.1",
     "@tinycloud/node-sdk-wasm": "2.0.0"
   },

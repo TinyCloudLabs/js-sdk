@@ -1,5 +1,18 @@
 # @tinycloudlabs/sdk-core
 
+## 3.32.0
+
+### Minor Changes
+
+- c2a4735: Add key-bound held email credential verification (`tinycloud.email-key-held/v1` with RFC 9901 `kb+jwt`, single-use session nonces, and 1:1 account key pinning) in `@tinycloud/sdk-core/held-credentials`, and add node-custodied signing key lifecycle (`SigningKeyClient` for `tinycloud.signing/*` including `signKbJwt` and `rebindProof`), signing caveat clamping, opaque per-app alias helpers, and witness credential re-bind request/response helpers in `@tinycloud/sdk-services/signing`.
+
+  Details: TC-4722
+
+### Patch Changes
+
+- Updated dependencies [c2a4735]
+  - @tinycloud/sdk-services@3.32.0
+
 ## 3.31.1
 
 ### Patch Changes
