@@ -275,25 +275,102 @@ describe("HLC stamp ordering and multi-host failover", () => {
     });
   }
 
-  for (const deleted of [false, true]) {
-    test(`multi-host mode refuses an unstamped ${deleted ? "delete" : "write"} after a stamped entry without moving the cursor`, async () => {
-      const host = new StampedHost(HOST_A);
-      host.put("notes/k", "stamped", { l: 1000, c: 0, h: "11".repeat(32) });
-      const store = await SqliteReplicaStore.open(await tempDir(), { create: true });
+  const openStore = (kind: "sqlite" | "indexeddb", name: string) =>
+    kind === "sqlite"
+      ? tempDir().then((dir) => SqliteReplicaStore.open(dir, { create: true }))
+      : IndexedDbReplicaStore.open(`r-${name}-${Date.now()}-${Math.random()}`, { holder: "h1" });
+
+  for (const kind of ["sqlite", "indexeddb"] as const) {
+    for (const deleted of [false, true]) {
+      test(`multi-host mode skips an unstamped ${deleted ? "delete" : "write"} over a stamped entry and applies the rest of the page (${kind})`, async () => {
+        const host = new StampedHost(HOST_A);
+        host.put("notes/k", "stamped", { l: 1000, c: 0, h: "11".repeat(32) });
+        const store = await openStore(kind, "mh-unstamped");
+        try {
+          await store.init(config({ replicaId: `mh-unstamped-${kind}-${deleted}`, multiHostFailover: true }));
+          await store.installGrant(deviceGrant({ prefix: "notes/" }));
+          const skips: Array<{ nodeDid: string; keys: string[] }> = [];
+          const replica = new Replica({
+            store,
+            transport: new SwitchableTransport(host),
+            multiHostFailover: true,
+            onSkippedUnstamped: (skip) => skips.push(skip),
+          });
+          await replica.sync();
+          expect((await store.open())?.cursorsByHost).toEqual({ [HOST_A]: "1" });
+
+          // A host that does not stamp sends the key again, with another key after it.
+          if (deleted) host.delete("notes/k", undefined);
+          else host.put("notes/k", "unstamped", undefined);
+          host.put("notes/other", "other", undefined);
+          const report = await replica.sync();
+
+          expect(report.skippedUnstamped).toBe(1);
+          expect(skips).toEqual([{ nodeDid: HOST_A, keys: ["notes/k"] }]);
+          expect((await store.open())?.cursorsByHost).toEqual({ [HOST_A]: "3" });
+          const read = await replica.get("notes/k");
+          expect(read.status === "present" && dec.decode(read.value)).toBe("stamped");
+          const other = await replica.get("notes/other");
+          expect(other.status === "present" && dec.decode(other.value)).toBe("other");
+
+          // Later changes from the same host keep syncing.
+          host.put("notes/later", "later", undefined);
+          expect((await replica.sync()).skippedUnstamped).toBe(0);
+          expect((await replica.get("notes/later")).status).toBe("present");
+          expect(skips).toHaveLength(1);
+        } finally {
+          await store.close();
+        }
+      });
+    }
+
+    test(`multi-host mode keeps a stamped change over an unstamped one later in the same page (${kind})`, async () => {
+      const stamped = { l: 1000, c: 0, h: "11".repeat(32) };
+      const etag = (value: string) => `"blake3-${hashHex(value)}"`;
+      const values = new Map([["notes/k", "stamped"], ["notes/j", "unstamped-j"]]);
+      const transport: ReplicaTransport = {
+        nodeDid: HOST_A,
+        async syncPage() {
+          return {
+            changes: [
+              { key: "notes/k", deleted: false, etag: etag("stamped"), metadata: {}, stamp: stamped },
+              { key: "notes/k", deleted: false, etag: etag("unstamped"), metadata: {} },
+              { key: "notes/d", deleted: false, etag: etag("stamped-d"), metadata: {}, stamp: stamped },
+              { key: "notes/d", deleted: true },
+              { key: "notes/j", deleted: false, etag: etag("unstamped-j"), metadata: {} },
+            ],
+            more: false,
+            cursor: "5",
+            source: { nodeDid: HOST_A, space: SPACE, prefix: "notes/" },
+            authority: { notBefore: null, expiresAt: new Date(Date.now() + 3600_000).toISOString(), retainUntil: null },
+          };
+        },
+        async fetchContent(keys) {
+          const out = new Map<string, FetchedContent>();
+          for (const key of keys) {
+            const value = key === "notes/d" ? "stamped-d" : values.get(key);
+            out.set(key, value === undefined ? { missing: true } : { bytes: enc.encode(value), etag: etag(value) });
+          }
+          return out;
+        },
+      };
+      const store = await openStore(kind, "mh-in-page");
       try {
-        await store.init(config({ replicaId: `mh-unstamped-${deleted}`, multiHostFailover: true }));
+        await store.init(config({ replicaId: `mh-in-page-${kind}`, multiHostFailover: true }));
         await store.installGrant(deviceGrant({ prefix: "notes/" }));
-        const replica = new Replica({ store, transport: new SwitchableTransport(host), multiHostFailover: true });
-        await replica.sync();
-        expect((await store.open())?.cursorsByHost).toEqual({ [HOST_A]: "1" });
+        const skips: Array<{ nodeDid: string; keys: string[] }> = [];
+        const replica = new Replica({ store, transport, multiHostFailover: true, onSkippedUnstamped: (skip) => skips.push(skip) });
+        const report = await replica.sync();
 
-        if (deleted) host.delete("notes/k", undefined);
-        else host.put("notes/k", "unstamped", undefined);
-        await expect(replica.sync()).rejects.toMatchObject({ code: ReplicaErrorCode.PROTOCOL_ERROR });
-
-        expect((await store.open())?.cursorsByHost).toEqual({ [HOST_A]: "1" });
+        expect(report.skippedUnstamped).toBe(2);
+        expect(skips).toEqual([{ nodeDid: HOST_A, keys: ["notes/k", "notes/d"] }]);
         const read = await replica.get("notes/k");
         expect(read.status === "present" && dec.decode(read.value)).toBe("stamped");
+        const readD = await replica.get("notes/d");
+        expect(readD.status === "present" && dec.decode(readD.value)).toBe("stamped-d");
+        const readJ = await replica.get("notes/j");
+        expect(readJ.status === "present" && dec.decode(readJ.value)).toBe("unstamped-j");
+        expect((await store.open())?.cursorsByHost).toEqual({ [HOST_A]: "5" });
       } finally {
         await store.close();
       }

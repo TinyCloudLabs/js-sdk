@@ -54,6 +54,8 @@ export type SyncReport = {
   cursorAdvanced: boolean;
   promotedGrant: boolean;
   blobsCollected: number;
+  /** Multi-host only: unstamped changes skipped because the key holds a stamped entry, which wins. */
+  skippedUnstamped: number;
 };
 
 export type ReplicaOptions = {
@@ -72,6 +74,11 @@ export type ReplicaOptions = {
    * that later fails. Lets the caller report partial progress immediately.
    */
   onCommit?: () => void;
+  /**
+   * Multi-host only: called at most once per page whose unstamped changes were skipped because their keys hold a
+   * stamped entry (one that is stored, or earlier in the page). The stamped entry wins; the rest of the page applies.
+   */
+  onSkippedUnstamped?: (skipped: { nodeDid: string; keys: string[] }) => void;
   /**
    * `"eager"` (default) downloads each changed value while syncing. `"lazy"` syncs entry names only:
    * no value is fetched while syncing or repairing, a value not already held is committed without
@@ -148,6 +155,7 @@ export class Replica {
   readonly #now: () => number;
   readonly #leaseTtlMs: number;
   readonly #onCommit: (() => void) | undefined;
+  readonly #onSkippedUnstamped: ReplicaOptions["onSkippedUnstamped"];
   readonly #contentFetch: "eager" | "lazy";
   readonly #multiHostFailover: boolean | undefined;
 
@@ -161,6 +169,7 @@ export class Replica {
     this.#now = options.now ?? Date.now;
     this.#leaseTtlMs = options.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS;
     this.#onCommit = options.onCommit;
+    this.#onSkippedUnstamped = options.onSkippedUnstamped;
     this.#contentFetch = options.contentFetch ?? "eager";
     this.#multiHostFailover = options.multiHostFailover;
   }
@@ -386,6 +395,7 @@ export class Replica {
       cursorAdvanced: false,
       promotedGrant: false,
       blobsCollected: 0,
+      skippedUnstamped: 0,
     };
     const multiHost = this.#multiHostFailover ?? config.multiHostFailover ?? false;
     const cursorsByHost = state.cursorsByHost ?? {};
@@ -471,6 +481,10 @@ export class Replica {
       report.changes += page.changes.length;
       report.deleted += page.changes.filter((change) => change.deleted).length;
       report.fetched += verified.fetched;
+      if (verified.skipped.length > 0) {
+        report.skippedUnstamped += verified.skipped.length;
+        this.#onSkippedUnstamped?.({ nodeDid: page.source.nodeDid, keys: verified.skipped });
+      }
       if (page.cursor !== cursor) report.cursorAdvanced = true;
       cursor = page.cursor;
       pinned = page.source.nodeDid;
@@ -522,10 +536,12 @@ export class Replica {
     page: SyncPage,
     attempt: Attempt,
     multiHost: boolean,
-  ): Promise<{ changes: VerifiedChange[]; blobs: Map<string, Uint8Array>; fetched: number }> {
+  ): Promise<{ changes: VerifiedChange[]; blobs: Map<string, Uint8Array>; fetched: number; skipped: string[] }> {
     const blobs = new Map<string, Uint8Array>();
     const changes: VerifiedChange[] = [];
     const candidates: Array<{ index: number; key: string; etag: string; hash: string }> = [];
+    const stamped = new Set<string>();
+    const skipped: string[] = [];
 
     for (const change of page.changes) {
       const extra = {
@@ -533,10 +549,13 @@ export class Replica {
         ...(change.originHost === undefined ? {} : { originHost: change.originHost }),
       };
       const previous = await this.#store.get(change.key);
-      // Across hosts only stamps order a key's changes: an unstamped one cannot follow a stamped entry.
-      if (multiHost && previous?.stamp && !change.stamp) {
-        throw new ReplicaError(ReplicaErrorCode.PROTOCOL_ERROR, `The feed sent ${change.key} without a stamp, though the replica holds a stamped one; nothing was saved.`);
+      // Across hosts only stamps order a key's changes: an unstamped one (from a host that does not stamp) loses to a
+      // stamped entry, stored or earlier in this page, and is skipped; the rest of the page applies.
+      if (multiHost && !change.stamp && (previous?.stamp || stamped.has(change.key))) {
+        skipped.push(change.key);
+        continue;
       }
+      if (change.stamp) stamped.add(change.key);
       if (change.deleted) {
         changes.push({ key: change.key, deleted: true, ...extra });
         continue;
@@ -563,7 +582,7 @@ export class Replica {
     });
 
     // Lazy: commit the names with content=0; reads of those values go to the network.
-    if (this.#contentFetch === "lazy") return { changes, blobs, fetched: 0 };
+    if (this.#contentFetch === "lazy") return { changes, blobs, fetched: 0, skipped };
     let fetched = 0;
     for (let start = 0; start < needed.length; start += FETCH_CHUNK) {
       const chunk = needed.slice(start, start + FETCH_CHUNK);
@@ -580,7 +599,7 @@ export class Replica {
       }
       await this.#store.renewLease(attempt.lease, this.#leaseTtlMs);
     }
-    return { changes, blobs, fetched };
+    return { changes, blobs, fetched, skipped };
   }
   async #repair(attempt: Attempt, cursor: string | null, nodeDid: string | null, coverage: Coverage, retentionGrantCid: string | null): Promise<number> {
     // Lazy: entries committed without content are not failed fetches; never download them in the background.
