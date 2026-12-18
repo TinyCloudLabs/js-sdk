@@ -151,6 +151,11 @@
         "default": "./dist/signing/resource.cjs"
       }
     },
+    "./compute": {
+      "types": "./dist/compute/index.d.ts",
+      "import": "./dist/compute/index.js",
+      "require": "./dist/compute/index.cjs"
+    },
     "./secrets/totp": {
       "import": {
         "types": "./dist/secrets/totp.d.ts",
@@ -208,6 +213,9 @@
       ],
       "signing/resource": [
         "dist/signing/resource.d.ts"
+      ],
+      "compute": [
+        "dist/compute/index.d.ts"
       ],
       "secrets/migrate": [
         "dist/secrets/migrate.d.ts"

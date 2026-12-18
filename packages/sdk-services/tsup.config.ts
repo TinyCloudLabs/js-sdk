@@ -22,6 +22,7 @@ export default defineConfig({
     "encryption/named-keys": "src/encryption/namedKeys.ts",
     "signing/index": "src/signing/index.ts",
     "signing/resource": "src/signing/resource.ts",
+    "compute/index": "src/compute/index.ts",
     "secrets/totp": "src/secrets/totp.ts",
     "secrets/migrate": "src/secrets/migrate.ts",
     "internal/decrypt-transport-response-error":
