@@ -109,11 +109,18 @@ const requestSchema = z.object({
    * maximum; it has no upper bound of its own, and the approver may still choose less.
    */
   suggestedLifetimeSeconds: z.number().int().positive().optional(),
+  /**
+   * How the requester collects the answer. Absent: it polls with the request id. `"code"`: it has no live wait, so the
+   * approver's page shows a short approval code that the requester's user pastes back to collect the same answer.
+   */
+  resultDelivery: z.literal("code").optional(),
 }).strict().refine((request) => request.suggestedLifetimeSeconds === undefined || request.suggestedLifetimeSeconds <= request.grantLifetimeSeconds)
   .refine((request) => request.context === undefined ? request.permissions.length > 0 : request.permissions.length === 0)
   // One temporary key makes a space-host request and collects its answer, and the request has no words of its own.
   .refine((request) => request.context?.kind !== "space-host" || (request.context.payload.nodeOrigin === request.nodeOrigin &&
-    request.requesterDid === undefined && request.reason === undefined && request.suggestedLifetimeSeconds === undefined));
+    request.requesterDid === undefined && request.reason === undefined && request.suggestedLifetimeSeconds === undefined))
+  // A code handoff collects a permission grant; the context requests are answered on their own pages.
+  .refine((request) => request.resultDelivery === undefined || request.context === undefined);
 
 export type OpenKeyApprovalRequestV1 = z.infer<typeof requestSchema>;
 export type ShareInvitationApprovalContext = z.infer<typeof invitationContext>;
@@ -233,6 +240,11 @@ export function parseApprovalRequest(value: unknown, options: { readonly issuer?
   return request;
 }
 
+
+/** Absence means the requester polls for the answer; `"code"` means the approver's page shows an approval code to paste back. */
+export function approvalResultDelivery(request: Pick<OpenKeyApprovalRequestV1, "resultDelivery">): "poll" | "code" {
+  return request.resultDelivery ?? "poll";
+}
 
 /** Purpose is explicit when supplied; a legacy request is always task, never inferred as standing. */
 export function approvalRequestPurpose(request: Pick<OpenKeyApprovalRequestV1, "purpose">): "task" | "standing" {
