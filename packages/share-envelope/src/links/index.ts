@@ -84,6 +84,7 @@ export {
   buildSpaceHostApprovalSpec,
   parseApprovalRequest,
   approvalRequestPurpose,
+  approvalResultDelivery,
   type OpenKeyApprovalRequestV1,
   type RegistryPublishApprovalContext,
   type RegistryPublishApprovalPayload,
