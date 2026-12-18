@@ -18,6 +18,9 @@
     "paths": {
       "@tinycloud/sdk-services/internal/decrypt-transport-response-error": [
         "src/encryption/DecryptTransportResponseError.ts"
+      ],
+      "@tinycloud/sdk-services/internal/compute-error": [
+        "src/compute/ComputeError.ts"
       ]
     }
   },

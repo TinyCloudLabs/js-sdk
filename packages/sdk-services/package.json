@@ -151,6 +151,16 @@
         "default": "./dist/signing/resource.cjs"
       }
     },
+    "./compute": {
+      "import": {
+        "types": "./dist/compute/index.d.ts",
+        "default": "./dist/compute/index.js"
+      },
+      "require": {
+        "types": "./dist/compute/index.d.cts",
+        "default": "./dist/compute/index.cjs"
+      }
+    },
     "./secrets/totp": {
       "import": {
         "types": "./dist/secrets/totp.d.ts",
@@ -175,6 +185,11 @@
       "types": "./dist/internal/decrypt-transport-response-error.d.cts",
       "import": "./dist/internal/decrypt-transport-response-error.cjs",
       "require": "./dist/internal/decrypt-transport-response-error.cjs"
+    },
+    "./internal/compute-error": {
+      "types": "./dist/internal/compute-error.d.cts",
+      "import": "./dist/internal/compute-error.cjs",
+      "require": "./dist/internal/compute-error.cjs"
     }
   },
   "typesVersions": {
@@ -208,6 +223,9 @@
       ],
       "signing/resource": [
         "dist/signing/resource.d.ts"
+      ],
+      "compute": [
+        "dist/compute/index.d.ts"
       ],
       "secrets/migrate": [
         "dist/secrets/migrate.d.ts"
