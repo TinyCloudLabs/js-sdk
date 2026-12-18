@@ -686,8 +686,8 @@ function extractSdJwtInfo(sdJwtWithoutKb: string): {
   if (!parsedCnf) {
     throw new SigningKeyError("INVALID_INPUT", "sdJwtWithoutKb payload cnf.jwk must be a canonical Ed25519 OKP JWK");
   }
-  if (payload.sub !== undefined && payload.sub !== parsedCnf.did) {
-    throw new SigningKeyError("INVALID_INPUT", "sdJwtWithoutKb sub must match cnf.jwk");
+  if (typeof payload.sub !== "string" || payload.sub !== parsedCnf.did) {
+    throw new SigningKeyError("INVALID_INPUT", "sdJwtWithoutKb payload must include sub matching cnf.jwk");
   }
 
   const disclosures = parts.slice(1, -1);

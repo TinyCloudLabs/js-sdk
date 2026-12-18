@@ -337,6 +337,41 @@ describe("opaque app aliases, witness origin denylist, signing caveats, and clam
       assertValidSigningAudience("https://custom-witness.example", ["https://custom-witness.example"]),
     ).toThrow(SigningValidationError);
 
+    // Non-443 ports, *.credentials.org subdomains, non-canonical variants, and non-canonical custom witnessOrigins
+    for (const witnessVariant of [
+      "https://witness.credentials.org:8443",
+      "https://evil.credentials.org",
+      "http://witness.credentials.org/",
+      "HTTPS://WITNESS.CREDENTIALS.ORG:443",
+      "did:web:witness.credentials.org",
+    ]) {
+      expect(() => assertValidSigningAudience(witnessVariant)).toThrow(SigningValidationError);
+      try {
+        assertValidSigningAudience(witnessVariant);
+      } catch (err) {
+        expect((err as SigningValidationError).code).toBe("WITNESS_AUDIENCE_FORBIDDEN");
+      }
+    }
+
+    const nonCanonicalWitnessOrigins = [
+      "https://custom-witness.example/",
+      "HTTPS://UPPER-WITNESS.EXAMPLE:443/v1",
+      "http://local-witness.example:8080/path",
+    ];
+    expect(assertValidSigningAudience(AUDIENCE, nonCanonicalWitnessOrigins)).toBe(AUDIENCE);
+    expect(() =>
+      assertValidSigningAudience("https://custom-witness.example:8443", nonCanonicalWitnessOrigins),
+    ).toThrow(SigningValidationError);
+    expect(() =>
+      assertValidSigningAudience("https://upper-witness.example", nonCanonicalWitnessOrigins),
+    ).toThrow(SigningValidationError);
+    expect(
+      assertValidWitnessAudience("https://custom-witness.example", ["https://custom-witness.example/"]),
+    ).toBe("https://custom-witness.example");
+    expect(
+      assertValidWitnessAudience("https://upper-witness.example", ["HTTPS://UPPER-WITNESS.EXAMPLE:443/v1"]),
+    ).toBe("https://upper-witness.example");
+
     for (const witness of [...DEFAULT_WITNESS_ORIGINS, "https://custom-witness.example"]) {
       expect(assertValidWitnessAudience(witness, ["https://custom-witness.example"])).toBe(witness);
     }
@@ -658,6 +693,7 @@ describe("symmetric witness re-bind contract, same-owner checks, response verifi
     const batch = validateRebindBatchRenewalRequest(
       {
         schema: REBIND_BATCH_APPROVAL_SCHEMA,
+        audience: REBIND_AUDIENCE,
         ownerRootDid: OWNER,
         rootCredentialHash: rootHash,
         rootExp: sourceExp,
@@ -878,6 +914,7 @@ describe("symmetric witness re-bind contract, same-owner checks, response verifi
     };
 
     const makeBatch = (over: {
+      audience?: string;
       approvalPayload?: RebindOwnerApprovalPayload;
       targets?: ReturnType<typeof makeTarget>[];
       ownerRootDid?: string;
@@ -885,6 +922,7 @@ describe("symmetric witness re-bind contract, same-owner checks, response verifi
       const payload = over.approvalPayload ?? baseApprovalPayload;
       return {
         schema: REBIND_BATCH_APPROVAL_SCHEMA,
+        audience: over.audience ?? REBIND_AUDIENCE,
         ownerRootDid: over.ownerRootDid ?? OWNER,
         rootCredentialHash: rootHash,
         rootExp: sourceExp,
@@ -964,6 +1002,35 @@ describe("symmetric witness re-bind contract, same-owner checks, response verifi
         nowSeconds: now,
         audience: "https://other.credentials.org",
       }),
+    ).toThrow(SigningValidationError);
+
+    // Mismatched or missing raw.audience or unexpected keys on raw / targets[] are refused
+    const { audience: _omitted, ...missingAudienceBatch } = makeBatch({});
+    expect(() =>
+      validateRebindBatchRenewalRequest(missingAudienceBatch, {
+        nowSeconds: now,
+        audience: REBIND_AUDIENCE,
+      }),
+    ).toThrow(SigningValidationError);
+    expect(() =>
+      validateRebindBatchRenewalRequest(makeBatch({ audience: "https://wrong.credentials.org" }), {
+        nowSeconds: now,
+        audience: REBIND_AUDIENCE,
+      }),
+    ).toThrow(SigningValidationError);
+    expect(() =>
+      validateRebindBatchRenewalRequest({ ...makeBatch({}), unexpectedField: true }, {
+        nowSeconds: now,
+        audience: REBIND_AUDIENCE,
+      }),
+    ).toThrow(SigningValidationError);
+    expect(() =>
+      validateRebindBatchRenewalRequest(
+        makeBatch({
+          targets: [{ ...makeTarget(1, KEY_SEED, KEY_DID, KEY_JWK, CHALLENGE_HEX_NONCE), extraKey: 1 } as never],
+        }),
+        { nowSeconds: now, audience: REBIND_AUDIENCE },
+      ),
     ).toThrow(SigningValidationError);
   });
 });

@@ -231,6 +231,95 @@ function exactKeys(record: Record<string, unknown>, expectedSortedKeys: string, 
   }
 }
 
+function isBuiltinWitnessHost(host: string): boolean {
+  return host === "credentials.org" || host.endsWith(".credentials.org");
+}
+
+function decodeDidWebHostSegment(segment: string): string | null {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+}
+
+function extractNormalizedHost(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed || /[\s*]/.test(trimmed)) return null;
+  if (trimmed.slice(0, 8).toLowerCase() === "did:web:") {
+    const rest = trimmed.slice(8).split(/[?#/\\]/, 1)[0] ?? "";
+    const firstSeg = rest.split(":", 1)[0] ?? "";
+    const decodedSeg = decodeDidWebHostSegment(firstSeg);
+    if (!decodedSeg) return null;
+    const beforePath = decodedSeg.split(/[?#/\\]/, 1)[0] ?? "";
+    const atIdx = beforePath.lastIndexOf("@");
+    const hostPort = atIdx >= 0 ? beforePath.slice(atIdx + 1) : beforePath;
+    const colonIdx = hostPort.lastIndexOf(":");
+    const hostOnly =
+      colonIdx >= 0 && /^\d+$/.test(hostPort.slice(colonIdx + 1)) ? hostPort.slice(0, colonIdx) : hostPort;
+    const lower = hostOnly.toLowerCase().replace(/\.+$/, "");
+    return /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(lower) ? lower : null;
+  }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    let url: URL;
+    try {
+      url = new URL(trimmed);
+    } catch {
+      return null;
+    }
+    const lower = url.hostname.toLowerCase().replace(/\.+$/, "");
+    return /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(lower) ? lower : null;
+  }
+  if (!/[\/\\?#:\@]/.test(trimmed)) {
+    const lower = trimmed.toLowerCase().replace(/\.+$/, "");
+    return /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(lower) ? lower : null;
+  }
+  return null;
+}
+
+function normalizeWitnessOriginEntry(raw: unknown): { canonicalOrigin: string | null; host: string | null } {
+  if (typeof raw !== "string") return { canonicalOrigin: null, host: null };
+  const trimmed = raw.trim();
+  if (!trimmed) return { canonicalOrigin: null, host: null };
+  const host = extractNormalizedHost(trimmed);
+  if (!host) return { canonicalOrigin: null, host: null };
+  let canonicalOrigin: string | null = null;
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const url = new URL(trimmed);
+      if (url.protocol === "https:") {
+        const portPart = url.port && url.port !== "443" ? `:${url.port}` : "";
+        const authority = `${host}${portPart}`;
+        const match = AUTHORITY_RE.exec(authority);
+        if (match && (match[1] === undefined || (Number(match[1]) <= 65535 && match[1] !== "443"))) {
+          canonicalOrigin = `https://${authority}`;
+        }
+      }
+    } catch {
+      canonicalOrigin = null;
+    }
+  }
+  return { canonicalOrigin, host };
+}
+
+function isWitnessAudience(audience: string, witnessOrigins?: readonly string[]): boolean {
+  const trimmed = audience.trim();
+  if (!trimmed || trimmed.toLowerCase().startsWith("urn:tinycloud:witness:")) {
+    return true;
+  }
+  const candidateHost = extractNormalizedHost(trimmed);
+  if (!candidateHost) return false;
+  if (isBuiltinWitnessHost(candidateHost)) return true;
+  const entries = witnessOrigins ? [...DEFAULT_WITNESS_ORIGINS, ...witnessOrigins] : DEFAULT_WITNESS_ORIGINS;
+  for (const entry of entries) {
+    const normalized = normalizeWitnessOriginEntry(entry);
+    if (normalized.host !== null && normalized.host === candidateHost) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function parseCanonicalHttpsOrigin(origin: unknown, label: string): string {
   if (typeof origin !== "string" || !origin.startsWith("https://")) {
     throw new SigningValidationError("INVALID_AUDIENCE", `${label} must be a canonical https:// origin`);
@@ -432,20 +521,13 @@ export function assertValidSigningAudience(
   audience: string,
   witnessOrigins?: readonly string[],
 ): string {
-  const canonical = parseCanonicalHttpsOrigin(audience, "audience");
-  const blocked = witnessOrigins
-    ? [...DEFAULT_WITNESS_ORIGINS, ...witnessOrigins]
-    : DEFAULT_WITNESS_ORIGINS;
-  for (const witness of blocked) {
-    const cleanWitness = parseCanonicalHttpsOrigin(witness, "witnessOrigin");
-    if (canonical === cleanWitness) {
-      throw new SigningValidationError(
-        "WITNESS_AUDIENCE_FORBIDDEN",
-        `witness origin ${canonical} cannot be used as a kb+jwt signing audience`,
-      );
-    }
+  if (typeof audience === "string" && isWitnessAudience(audience, witnessOrigins)) {
+    throw new SigningValidationError(
+      "WITNESS_AUDIENCE_FORBIDDEN",
+      `witness audience ${audience.trim()} cannot be used as a kb+jwt signing audience`,
+    );
   }
-  return canonical;
+  return parseCanonicalHttpsOrigin(audience, "audience");
 }
 
 /**
@@ -462,8 +544,8 @@ export function assertValidWitnessAudience(
     ? [...DEFAULT_WITNESS_ORIGINS, ...witnessOrigins]
     : DEFAULT_WITNESS_ORIGINS;
   for (const witness of allowed) {
-    const cleanWitness = parseCanonicalHttpsOrigin(witness, "witnessOrigin");
-    if (canonical === cleanWitness) {
+    const normalized = normalizeWitnessOriginEntry(witness);
+    if (normalized.canonicalOrigin !== null && normalized.canonicalOrigin === canonical) {
       return canonical;
     }
   }
@@ -1963,8 +2045,26 @@ export function validateRebindBatchRenewalRequest(
   if (!isPlainObject(raw)) {
     throw new SigningValidationError("INVALID_BATCH_RENEWAL", "batch renewal request must be an object");
   }
+  exactKeys(
+    raw,
+    "audience,ownerApproval,ownerRootDid,requestedExp,rootCredentialHash,rootExp,schema,targets",
+    "INVALID_BATCH_RENEWAL",
+    "batch renewal request",
+  );
   if (raw.schema !== REBIND_BATCH_APPROVAL_SCHEMA) {
     throw new SigningValidationError("INVALID_BATCH_RENEWAL", "batch renewal schema mismatch");
+  }
+  let rawAudience: string;
+  try {
+    rawAudience = parseCanonicalHttpsOrigin(raw.audience, "audience");
+  } catch (err) {
+    throw new SigningValidationError(
+      "INVALID_BATCH_RENEWAL",
+      err instanceof Error ? err.message : "batch renewal audience is invalid",
+    );
+  }
+  if (rawAudience !== cleanAudience) {
+    throw new SigningValidationError("INVALID_BATCH_RENEWAL", "batch renewal audience does not match options.audience");
   }
   const ownerRootDid = assertCanonicalOwnerRootDid(raw.ownerRootDid, "INVALID_BATCH_RENEWAL");
   const rootCredentialHash = assertSha256B64u(
@@ -2002,6 +2102,12 @@ export function validateRebindBatchRenewalRequest(
     if (!isPlainObject(item)) {
       throw new SigningValidationError("INVALID_BATCH_RENEWAL", "target entry must be an object");
     }
+    exactKeys(
+      item,
+      "appAlias,challengeNonce,keyPath,targetDid,targetJwk,targetProof",
+      "INVALID_BATCH_RENEWAL",
+      "batch renewal target",
+    );
     const appAlias = assertOpaqueAppAlias(item.appAlias as string);
     if (typeof item.keyPath !== "string" || !KEY_PATH_RE.test(item.keyPath)) {
       throw new SigningValidationError("INVALID_BATCH_RENEWAL", "target keyPath is invalid");

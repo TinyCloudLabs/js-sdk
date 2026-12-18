@@ -763,5 +763,21 @@ describe("verifyHeldKeyPresentation (RFC 9901 kb+jwt + session nonce + first-use
         ),
       ),
     ).toBe("bad-presentation");
+
+    const nUnrecognizedPin = h.nonceStore.issue(AUDIENCE, SESSION_A);
+    const validKeySdJwt = selectDisclosures(buildKeyHeldSdJwt(), ["emailDomain"]);
+    expect(
+      await codeOf(
+        verifyHeldKeyPresentation(
+          `${validKeySdJwt}${buildKbJwt({ sdJwtWithoutKb: validKeySdJwt, nonce: nUnrecognizedPin })}`,
+          {
+            ...h.options,
+            keyPinStore: {
+              pinOrVerify: async () => ({ status: "unexpected" }) as never,
+            },
+          },
+        ),
+      ),
+    ).toBe("bad-config");
   });
 });

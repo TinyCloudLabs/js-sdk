@@ -276,8 +276,11 @@ export async function verifyHeldKeyPresentation(
 
   // 5. pin did:key <-> durable accountId on first use (only after all cryptographic checks pass)
   const pin = await keyPinStore.pinOrVerify(audience, accountId, checked.subjectKey.did);
-  if (pin.status === "conflict") {
+  if (pin?.status === "conflict") {
     refuse("key-pin-mismatch", `key binding conflict (${pin.reason})`);
+  }
+  if (pin?.status !== "pinned" && pin?.status !== "matched") {
+    refuse("bad-config", "keyPinStore returned an invalid pin outcome");
   }
 
   return {
