@@ -36,6 +36,7 @@ import {
   type HeldCredentialRecord,
   type HeldIssuerPolicy,
   type HeldRecordEntry,
+  type HeldStoreReader,
 } from "./index";
 import { asciiBytes, bytesToHex, encodeBase64Url } from "./encoding";
 import { HELD_LIMITS } from "./credential";
@@ -138,15 +139,27 @@ async function paddedTo(sdJwt: string, bytes: number): Promise<HeldRecordEntry> 
   return { key, value: padded };
 }
 
+/** `extra` padding with 3-byte UTF-8 characters (`€`) that keeps `.length <= HELD_RECORD_MAX_BYTES` while hitting `utf8Bytes`. */
+async function paddedMultiByteTo(sdJwt: string, utf8Bytes: number): Promise<HeldRecordEntry> {
+  const { key, record } = await rawRecord(sdJwt, OWNER, { pad: "" });
+  const remaining = utf8Bytes - JSON.stringify(record).length;
+  const pad = "€".repeat(Math.floor(remaining / 3)) + "x".repeat(remaining % 3);
+  const padded = { ...record, pad };
+  const serialized = JSON.stringify(padded);
+  expect(serialized.length).toBeLessThanOrEqual(HELD_RECORD_MAX_BYTES);
+  expect(new TextEncoder().encode(serialized).length).toBe(utf8Bytes);
+  return { key, value: padded };
+}
+
 interface FakeKv {
   readonly kv: IKVService;
   readonly data: Map<string, unknown>;
-  readonly calls: { list: unknown[]; get: string[]; put: string[]; delete: string[] };
+  readonly calls: { list: unknown[]; get: string[]; getOptions: unknown[]; put: string[]; delete: string[] };
 }
 
 function fakeKv(): FakeKv {
   const data = new Map<string, unknown>();
-  const calls = { list: [] as unknown[], get: [] as string[], put: [] as string[], delete: [] as string[] };
+  const calls = { list: [] as unknown[], get: [] as string[], getOptions: [] as unknown[], put: [] as string[], delete: [] as string[] };
   const kv = {
     async list(options: { prefix: string; limit?: number }) {
       calls.list.push(options);
@@ -154,8 +167,9 @@ function fakeKv(): FakeKv {
       const page = options.limit === undefined ? keys : keys.slice(0, options.limit);
       return { ok: true, data: { keys: page, truncated: page.length < keys.length } };
     },
-    async get(key: string) {
+    async get(key: string, options?: { maxResponseBytes?: number }) {
       calls.get.push(key);
+      calls.getOptions.push(options);
       if (!data.has(key)) return { ok: false, error: { code: "KV_NOT_FOUND", message: "not found", service: "kv" } };
       return { ok: true, data: { data: structuredClone(data.get(key)) } };
     },
@@ -385,6 +399,17 @@ describe("selectValidHeldRecords", () => {
     expect(result.map((m) => m.recordId)).toEqual([newer.record.recordId, older.record.recordId]);
   });
 
+  test("orders equal issuedAt deterministically by ascending recordId", async () => {
+    const sameIat = NOW_S - 1000;
+    const first = await rawRecord(credential({ n: 1, iat: sameIat }));
+    const second = await rawRecord(credential({ n: 2, iat: sameIat }));
+    expect(first.record.recordId).not.toBe(second.record.recordId);
+    const [smaller, larger] = first.record.recordId < second.record.recordId ? [first, second] : [second, first];
+    const expectedIds = [smaller.record.recordId, larger.record.recordId];
+    expect((await select([larger, smaller].map(({ key, record }) => ({ key, value: record })))).map((m) => m.recordId)).toEqual(expectedIds);
+    expect((await select([smaller, larger].map(({ key, record }) => ({ key, value: record })))).map((m) => m.recordId)).toEqual(expectedIds);
+  });
+
   test("considers at most HELD_READ_MAX_RECORDS record keys", async () => {
     const entries: HeldRecordEntry[] = [];
     for (let n = 0; n < HELD_READ_MAX_RECORDS + 4; n += 1) {
@@ -405,6 +430,15 @@ describe("selectValidHeldRecords", () => {
     expect((await select([atLimit])).length).toBe(1);
   });
 
+  test("measures multi-byte UTF-8 bytes for HELD_RECORD_MAX_BYTES even when string length is smaller", async () => {
+    const over = await paddedMultiByteTo(credential({ n: 1 }), HELD_RECORD_MAX_BYTES + 1);
+    const atLimit = await paddedMultiByteTo(credential({ n: 2 }), HELD_RECORD_MAX_BYTES);
+    expect(JSON.stringify(over.value).length).toBeLessThanOrEqual(HELD_RECORD_MAX_BYTES);
+    expect(await select([over])).toEqual([]);
+    expect(await select([{ key: over.key, value: JSON.stringify(over.value) }])).toEqual([]);
+    expect((await select([atLimit])).map((m) => m.recordId)).toEqual([(atLimit.value as HeldCredentialRecord).recordId]);
+  });
+
   test("stops once the records would pass HELD_READ_MAX_TOTAL_BYTES", async () => {
     const size = 12_000;
     const entries: HeldRecordEntry[] = [await paddedTo(credential({ n: 99 }), HELD_RECORD_MAX_BYTES + 1)];
@@ -417,6 +451,20 @@ describe("selectValidHeldRecords", () => {
     expect(result.every((m) => kept.has(heldRecordKey(OWNER, m.recordId)))).toBe(true);
   });
 
+  test("enforces HELD_READ_MAX_TOTAL_BYTES using UTF-8 bytes for multi-byte records", async () => {
+    const utf8Size = 14_000;
+    const entries: HeldRecordEntry[] = [];
+    for (let n = 0; n < 5; n += 1) entries.push(await paddedMultiByteTo(credential({ n }), utf8Size));
+    const totalUtf16Length = entries.reduce((sum, entry) => sum + JSON.stringify(entry.value).length, 0);
+    expect(totalUtf16Length).toBeLessThan(HELD_READ_MAX_TOTAL_BYTES);
+    const fit = Math.floor(HELD_READ_MAX_TOTAL_BYTES / utf8Size);
+    expect(fit).toBe(3);
+    const result = await select(entries);
+    expect(result.length).toBe(fit);
+    const kept = new Set(entries.slice(0, fit).map((e) => e.key));
+    expect(result.every((m) => kept.has(heldRecordKey(OWNER, m.recordId)))).toBe(true);
+  });
+
   test("throws for the caller's configuration only", async () => {
     const entries = [{ key: "x", value: "y" }];
     expect(await codeOf(() => selectValidHeldRecords({ ...POLICY, ownerDid: "did:key:z6Mk", entries, now: NOW }))).toBe("ACTIVE_SESSION_REQUIRED");
@@ -424,6 +472,28 @@ describe("selectValidHeldRecords", () => {
     expect(await codeOf(() => select(entries, { issuerSet: {} as never }))).toBe("bad-config");
     expect(await codeOf(() => selectValidHeldRecords({ ...POLICY, ownerDid: OWNER, entries, now: new Date(Number.NaN) }))).toBe("bad-config");
     expect(await select(null as never)).toEqual([]);
+  });
+
+  test("refuses malformed acceptedIssuers entries upfront with bad-config", async () => {
+    const entries = [{ key: "x", value: "y" }];
+    const malformedAccepted: unknown[] = [
+      [null],
+      [undefined],
+      [{}],
+      ["did:web:issuer.credentials.org"],
+      [[]],
+      [{ issuerDid: "" }],
+      [{ issuerDid: "   " }],
+      [{ issuerDid: "not-a-did" }],
+      [{ issuerDid: "did:web:" }],
+      [{ issuerDid: 123 }],
+      [{ issuerDid: ISSUER_A }, null],
+      [{ issuerDid: ISSUER_A, kid: 123 }],
+      [{ issuerDid: ISSUER_A, kid: "" }],
+    ];
+    for (const acceptedIssuers of malformedAccepted) {
+      expect(await codeOf(() => select(entries, { acceptedIssuers: acceptedIssuers as HeldIssuerPolicy["acceptedIssuers"] }))).toBe("bad-config");
+    }
   });
 });
 
@@ -485,6 +555,136 @@ describe("readValidHeldRecords", () => {
     expect(await codeOf(() => readValidHeldRecords({ ...POLICY, acceptedIssuers: [], kv, ownerDid: OWNER, now: NOW }))).toBe("bad-config");
     expect(calls.list).toEqual([]);
     expect(calls.get).toEqual([]);
+  });
+
+  test("passes maxResponseBytes: HELD_RECORD_MAX_BYTES to kv.get and accepts a 1-arg HeldStoreReader", async () => {
+    const { kv, data, calls } = fakeKv();
+    const first = await storeHeldCredential({ ...POLICY, kv, ownerDid: OWNER, sdJwt: credential({ n: 1 }), now: NOW });
+    const second = await storeHeldCredential({ ...POLICY, kv, ownerDid: OWNER, sdJwt: credential({ n: 2 }), now: NOW });
+    calls.get.length = 0;
+    calls.getOptions.length = 0;
+
+    const result = await read(kv);
+    expect(result.length).toBe(2);
+    expect(calls.get.length).toBe(2);
+    expect(calls.getOptions).toEqual([
+      { maxResponseBytes: HELD_RECORD_MAX_BYTES },
+      { maxResponseBytes: HELD_RECORD_MAX_BYTES },
+    ]);
+
+    const oneArgGetCalls: string[] = [];
+    const oneArgReader: HeldStoreReader = {
+      async list(options) {
+        return kv.list(options);
+      },
+      async get(key: string) {
+        oneArgGetCalls.push(key);
+        if (!data.has(key)) return { ok: false, error: { code: "KV_NOT_FOUND" } };
+        return { ok: true, data: { data: structuredClone(data.get(key)) } };
+      },
+    };
+    const viaOneArg = await readValidHeldRecords({ ...POLICY, kv: oneArgReader, ownerDid: OWNER, now: NOW });
+    expect(viaOneArg.map((m) => m.recordId).sort()).toEqual([first.record.recordId, second.record.recordId].sort());
+    expect(oneArgGetCalls.length).toBe(2);
+  });
+
+  test("stops issuing trailing kv.get calls once HELD_READ_MAX_TOTAL_BYTES is reached", async () => {
+    const { kv, data, calls } = fakeKv();
+    for (let n = 0; n < 8; n += 1) {
+      const entry = await paddedTo(credential({ n }), 12_000);
+      data.set(entry.key, entry.value);
+    }
+    const result = await read(kv);
+    expect(result.length).toBe(4);
+    expect(calls.get.length).toBe(5);
+    expect(calls.get.length).toBeLessThan(8);
+  });
+
+  test("stops immediately without an extra kv.get when exact HELD_READ_MAX_TOTAL_BYTES is reached", async () => {
+    const { kv, data, calls } = fakeKv();
+    for (let n = 0; n < 6; n += 1) {
+      const entry = await paddedTo(credential({ n }), HELD_RECORD_MAX_BYTES);
+      data.set(entry.key, entry.value);
+    }
+    expect(3 * HELD_RECORD_MAX_BYTES).toBe(HELD_READ_MAX_TOTAL_BYTES);
+    const result = await read(kv);
+    expect(result.length).toBe(3);
+    expect(calls.get.length).toBe(3);
+    expect(calls.get.length).toBeLessThan(6);
+  });
+
+  test("skips an oversize leading record without consuming budget and still stops at HELD_READ_MAX_TOTAL_BYTES", async () => {
+    const oversize = await paddedTo(credential({ n: 99 }), HELD_RECORD_MAX_BYTES + 1);
+    const sized: HeldRecordEntry[] = [];
+    for (let n = 0; n < 7; n += 1) sized.push(await paddedTo(credential({ n }), 12_000));
+    const byKey = new Map<string, unknown>([[oversize.key, oversize.value], ...sized.map((e) => [e.key, e.value] as const)]);
+    const getCalls: string[] = [];
+    const reader: HeldStoreReader = {
+      async list() {
+        return { ok: true, data: { keys: [oversize.key, ...sized.map((e) => e.key)] } };
+      },
+      async get(key) {
+        getCalls.push(key);
+        return { ok: true, data: { data: structuredClone(byKey.get(key)) } };
+      },
+    };
+    const result = await readValidHeldRecords({ ...POLICY, kv: reader, ownerDid: OWNER, now: NOW });
+    expect(result.length).toBe(4);
+    expect(getCalls.length).toBe(6);
+    expect(getCalls.length).toBeLessThan(byKey.size);
+    expect(getCalls[0]).toBe(oversize.key);
+  });
+
+  test("stops issuing trailing kv.get calls on multi-byte UTF-8 cumulative cap", async () => {
+    const { kv, data, calls } = fakeKv();
+    for (let n = 0; n < 5; n += 1) {
+      const entry = await paddedMultiByteTo(credential({ n }), 14_000);
+      data.set(entry.key, entry.value);
+    }
+    const result = await read(kv);
+    expect(result.length).toBe(3);
+    expect(calls.get.length).toBe(4);
+    expect(calls.get.length).toBeLessThan(5);
+  });
+
+  test("refuses malformed acceptedIssuers and invalid kv before any KV call", async () => {
+    const { kv, calls } = fakeKv();
+    const malformedAccepted: unknown[] = [
+      [null],
+      [undefined],
+      [{}],
+      ["did:web:issuer.credentials.org"],
+      [[]],
+      [{ issuerDid: "" }],
+      [{ issuerDid: "   " }],
+      [{ issuerDid: "not-a-did" }],
+      [{ issuerDid: "did:web:" }],
+      [{ issuerDid: 123 }],
+      [{ issuerDid: ISSUER_A }, null],
+      [{ issuerDid: ISSUER_A, kid: 123 }],
+      [{ issuerDid: ISSUER_A, kid: "" }],
+    ];
+    for (const acceptedIssuers of malformedAccepted) {
+      expect(await codeOf(() => readValidHeldRecords({ ...POLICY, acceptedIssuers: acceptedIssuers as HeldIssuerPolicy["acceptedIssuers"], kv, ownerDid: OWNER, now: NOW }))).toBe("bad-config");
+    }
+    expect(calls.list).toEqual([]);
+    expect(calls.get).toEqual([]);
+
+    let spyListCalls = 0;
+    let spyGetCalls = 0;
+    const spyList = async () => {
+      spyListCalls += 1;
+      return { ok: true as const, data: { keys: [] } };
+    };
+    const spyGet = async () => {
+      spyGetCalls += 1;
+      return { ok: false as const, error: { code: "KV_NOT_FOUND" } };
+    };
+    for (const badKv of [null, undefined, "kv", {}, { list: spyList }, { get: spyGet }, { list: "nope", get: spyGet }, { list: spyList, get: null }]) {
+      expect(await codeOf(() => readValidHeldRecords({ ...POLICY, kv: badKv as unknown as HeldStoreReader, ownerDid: OWNER, now: NOW }))).toBe("bad-config");
+    }
+    expect(spyListCalls).toBe(0);
+    expect(spyGetCalls).toBe(0);
   });
 });
 
