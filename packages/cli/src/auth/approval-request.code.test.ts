@@ -198,7 +198,24 @@ describe("the request and its code line", () => {
 
   test("a code is 8 characters of OpenKey's alphabet, trimmed and in lower case", () => {
     expect(approvalCodeOf("  ABCD-2345\n")).toBe("abcd-2345");
-    for (const text of ["abcd2345", "abcd-234", "abcd-2341", "abc!-2345", "abcd-2345-wxyz", ""]) expect(approvalCodeOf(text)).toBeUndefined();
+    for (const text of ["abcd-234", "abcd-2341", "abc!-2345", "abcd-2345-wxyz", ""]) expect(approvalCodeOf(text)).toBeUndefined();
+  });
+
+  test("a code typed without its hyphen, or with a space or spaces in it, is the same code", () => {
+    for (const text of ["abcd2345", "abcd 2345", "ABCD2345\n", " abcd  2345 ", "ab cd-23 45"]) expect(approvalCodeOf(text)).toBe("abcd-2345");
+  });
+
+  test("the request's place in a run of several is the pending object's step and of", async () => {
+    await expect(acquire("", { approvalStep: { step: 2, of: 3 } })).rejects.toMatchObject({
+      code: "APPROVAL_PENDING", exitCode: 8, metadata: { pending: expect.objectContaining({ step: 2, of: 3 }) } });
+  });
+
+  test("a request for a named owner passes the owner notice to the caller's hook with the link", async () => {
+    const notices: Array<string | undefined> = [];
+    await expect(acquire("", { onApprovalRequest: (request: { ownerNotice?: string }) => { notices.push(request.ownerNotice); } }))
+      .rejects.toMatchObject({ code: "APPROVAL_PENDING" });
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain(address);
   });
 });
 
@@ -213,6 +230,27 @@ describe("redeeming the code", () => {
     expect(paths.filter((path) => path === "/v1/links")).toHaveLength(1);
     expect((await saved())[0]!.resultRef).toBe(`result-${entry.requestId}`);
     expect(acks).toBe(0);
+  });
+
+  test("a code typed without its hyphen is redeemed as OpenKey shows it, and the redeem is the run's only status check", async () => {
+    const entry = await firstRun();
+    await approve(entry, "abcd-2345");
+    paths = [];
+    const delegation = await acquire("abcd 2345\n") as Record<string, unknown>;
+    expect(delegation.ownerDid).toBe(ownerDid);
+    expect(redeems).toEqual([{ id: entry.requestId, code: "abcd-2345", status: 200 }]);
+    expect(paths.filter((path) => path === `/api/approval-requests/${entry.requestId}/result`)).toHaveLength(1);
+  });
+
+  test("a saved request with no approval-code claim is refused with APPROVAL_STATE_INVALID before OpenKey is asked", async () => {
+    const entry = await firstRun();
+    await approve(entry, "abcd-2345");
+    const stored = await readJson<Array<Record<string, unknown>>>(PENDING());
+    delete stored![0]!.codeClaim;
+    await Bun.write(PENDING(), JSON.stringify(stored));
+    paths = [];
+    await expect(acquire("abcd-2345\n")).rejects.toMatchObject({ code: "APPROVAL_STATE_INVALID", exitCode: 2 });
+    expect(redeems).toEqual([]);
   });
 
   test("a code with no saved request is refused and makes no request", async () => {

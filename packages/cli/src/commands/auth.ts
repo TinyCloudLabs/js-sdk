@@ -61,7 +61,7 @@ function resolveOpenKeyHost(profile: ProfileConfig): string {
 import { startAuthFlow } from "../auth/browser-auth.js";
 import { APPROVAL_TIMEOUT_OPTION_DESCRIPTION, parseApprovalTimeout, type ApprovalWait } from "../auth/approval-wait.js";
 import { storedGrantsCovering } from "../auth/covering-grants.js";
-import { approvalCommandIntent, approvalRenewalChoiceOf, approvalRenewalOf, approvalResultNeedsAck, commitApprovalCommand, completeApprovalResult, grantLifetimeSeconds, pendingApprovalKey, pendingRotationKey, recoverApprovalCommand, trackApprovalResult } from "../auth/approval-request.js";
+import { approvalCommandIntent, approvalRenewalChoiceOf, approvalRenewalOf, approvalResultNeedsAck, commitApprovalCommand, completeApprovalResult, dropStaleCodeRequestKeys, grantLifetimeSeconds, pendingApprovalKey, pendingRotationKey, recoverApprovalCommand, trackApprovalResult } from "../auth/approval-request.js";
 import { parseRenewOption, reachesSecrets, renewalChoiceFor, renewalIsSensitive, renewalLeaseFor, SECRET_GRANT_DEFAULT_EXPIRY, withoutDefaultRenewal } from "../auth/renewal-lease.js";
 import {
   acquireDeviceDelegation,
@@ -1120,6 +1120,7 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command)
                   noPopup: options.popup === false,
                   paste: options.paste,
                   ...(deadlineMs === undefined ? {} : { approvalWait: { deadlineMs, step: index + 1, of: groups.length } }),
+                  approvalStep: { step: index + 1, of: groups.length },
                   ...(grantLinkOptsIn ? { expiryChangeable: true } : {}),
                   ...(renewalLeaseSeconds === undefined ? {} : {
                     renewalLeaseSeconds,
@@ -3298,6 +3299,8 @@ export async function refreshOpenKeySession(
   // Committed: nothing below is a refusal of the owner's approval.
   const renewalChoice = approvalRenewalChoiceOf(committed.delegationData);
   await completeApprovalResult(profileName, committed.delegationData);
+  // A rotation is committed: the keys of earlier code-collected rotation requests of this profile can no longer be used.
+  if (options.rotation !== undefined) await dropStaleCodeRequestKeys(profileName).catch(() => undefined);
   if (renewalChoice === "finite") {
     process.stderr.write(`The owner approved this sign-in without renewal, so it ends at ${String(committed.sanitizedSession.expiresAt)}. Sign in again after that.\n`);
   }

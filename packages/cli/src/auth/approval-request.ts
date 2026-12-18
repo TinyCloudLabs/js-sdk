@@ -247,6 +247,10 @@ async function activePending(profile: string): Promise<PendingApproval[]> {
     const active = entries.filter((entry) => {
       // An invitation request an earlier release kept here is no login request (share invitations are approved in @tinycloud/operations now).
       if (entry.request.context !== undefined) return false;
+      // A code-handoff request (`--paste`) that holds its own key (a rotation's staged key) and never got an answer goes, with
+      // that key, once no result can be served for it any more: its expiry plus OpenKey's result retention.
+      if (entry.request.resultDelivery === "code" && entry.signingKey !== undefined && entry.resultRef === undefined &&
+        entry.resultEnvelope === undefined && entry.command === undefined && lapsedPastRetention(entry, now)) return false;
       // A saved command remains recoverable until its child expires, independently of transport retention.
       const expiry = entry.command ? entry.command.result.expiry : entry.resultExpiresAt;
       return expiry === undefined || !(Date.parse(expiry) <= now);
@@ -270,6 +274,36 @@ export async function pendingRotationKey(profile: string): Promise<Ed25519Privat
   const stored = await ProfileManager.getKey(profile) as { x?: unknown } | null;
   return entries.find((entry) => entry.commandIntent === undefined && !entry.committed && entry.request.resultDelivery === "code" &&
     entry.signingKey !== undefined && entry.signingKey.x !== stored?.x)?.signingKey;
+}
+
+/**
+ * Whether a sign-in collected with an approval code (`init --paste`, `auth login --paste`) waits on a saved request for the
+ * profile's stored key: the same command run again picks it up.
+ */
+export async function pendingCodeSignIn(profile: string): Promise<boolean> {
+  const key = await ProfileManager.getKey(profile) as Ed25519PrivateJwk | null;
+  if (!key) return false;
+  const did = signerFromJwk(key).did;
+  return (await activePending(profile)).some((entry) => entry.commandIntent === undefined && !entry.committed &&
+    entry.request.resultDelivery === "code" && entry.request.targetDid === did);
+}
+
+/** Whether any saved approval request of the profile is for `key`: signed for its DID, or holding it. */
+export async function approvalPendingFor(profile: string, key: object): Promise<boolean> {
+  const did = signerFromJwk(key as Ed25519PrivateJwk).did;
+  const x = (key as { x?: unknown }).x;
+  return (await activePending(profile)).some((entry) => entry.request.targetDid === did || entry.signingKey?.x === x);
+}
+
+/**
+ * After a rotation is committed: drop the profile's other code-handoff requests (`--paste`) that hold a key which is not the
+ * stored key, such as an earlier `auth rotate --paste` that was never finished. No later run can use those keys.
+ */
+export async function dropStaleCodeRequestKeys(profile: string): Promise<void> {
+  const stored = await ProfileManager.getKey(profile) as { x?: unknown } | null;
+  if (typeof stored?.x !== "string") return;
+  await updatePending(profile, (items) => items.filter((item) => item.request.resultDelivery !== "code" || item.committed === true ||
+    item.signingKey === undefined || item.signingKey.x === stored.x));
 }
 
 async function forgetApproval(profile: string, entry: PendingApproval): Promise<void> {
@@ -380,13 +414,16 @@ async function throwRemoteError(profile: string, entry: PendingApproval, respons
     `OpenKey could not ${action === "discover" ? "discover this request" : "fetch this result"} (HTTP ${response.status}). Retry the command to resume.`, ExitCode.PENDING);
 }
 
-/** The approval code OpenKey shows after Approve on a code-handoff request: 8 characters, as `abcd-2345`. */
-const APPROVAL_CODE = /^[a-z2-7]{4}-[a-z2-7]{4}$/;
+/** The approval code OpenKey shows after Approve on a code-handoff request: 8 characters, shown as `abcd-2345`. */
+const APPROVAL_CODE_CHARACTERS = /^[a-z2-7]{8}$/;
 
-/** A pasted approval code, trimmed and in lower case, or undefined when the text is not one. */
+/**
+ * A pasted approval code in OpenKey's spelling (`abcd-2345`), or undefined when the text is not one. Case, spaces and the
+ * hyphen are the typist's choice: `ABCD2345`, `abcd 2345` and `abcd-2345` are the same code.
+ */
 export function approvalCodeOf(input: string): string | undefined {
-  const code = input.trim().toLowerCase();
-  return APPROVAL_CODE.test(code) ? code : undefined;
+  const characters = input.toLowerCase().replace(/[\s-]/g, "");
+  return APPROVAL_CODE_CHARACTERS.test(characters) ? `${characters.slice(0, 4)}-${characters.slice(4)}` : undefined;
 }
 
 const sha256 = (value: string): string => createHash("sha256").update(value).digest("base64url");
@@ -397,7 +434,13 @@ const sha256 = (value: string): string => createHash("sha256").update(value).dig
  * request under that text (another request's code, a used one, or one past its five minutes).
  */
 async function redeemApprovalCode(profile: string, entry: PendingApproval, signingKey: Ed25519PrivateJwk, code: string): Promise<"approved" | "unavailable"> {
-  const claim = entry.codeClaim!;
+  const claim = entry.codeClaim;
+  if (typeof claim !== "string" || claim === "") {
+    throw new CLIError("APPROVAL_STATE_INVALID",
+      `The saved approval request for profile "${profile}" has no approval-code claim, so a code cannot be redeemed for it. Nothing was saved.`,
+      ExitCode.USAGE_ERROR,
+      { hint: `Remove ${STATE_FILE} from the profile's folder, then run the same command again: it makes a new approval link.` });
+  }
   const path = `/api/approval-requests/${entry.requestId}/result`;
   const response = await fetch(entry.apiOrigin + path, {
     method: "POST", credentials: "omit", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer",
@@ -489,20 +532,27 @@ function codeInput(options: AuthFlowOptions): CodeInput {
   };
 }
 
+/** The line naming the only wallet that can approve this request's link, when the request names one. */
+function codeOwnerNotice(options: AuthFlowOptions, entry: PendingApproval): string | undefined {
+  const owner = linkOwner(entry);
+  return owner === undefined ? undefined : ownerLinkNotice(options.profileName, owner);
+}
+
 /** The request is saved and waits for the owner's code; the run ends here (stdin had no code). */
 function codePending(entry: PendingApproval, options: AuthFlowOptions, created: boolean): CLIError {
-  const owner = linkOwner(entry);
-  const notice = owner === undefined ? "" : `${ownerLinkNotice(options.profileName, owner)}\n`;
+  const ownerNotice = codeOwnerNotice(options, entry);
+  const notice = ownerNotice === undefined ? "" : `${ownerNotice}\n`;
+  // Which approval of the command this is: a grant over several spaces asks for one per space.
+  const position = options.approvalWait ?? options.approvalStep ?? { step: 1, of: 1 };
   return new CLIError("APPROVAL_PENDING",
     `${approvalCodeLine(entry.approvalUrl, entry.requestExpiresAt)}\n${notice}` +
     `Next: ${created ? "send" : "if you have not sent"} the owner the link above${created ? "" : " yet, send it"}. When they send back the 8-character code, run this same command again with the code on stdin.`,
-    ExitCode.PENDING, { pending: { step: 1, of: 1, approvalUrl: entry.approvalUrl, expiresAt: entry.requestExpiresAt } });
+    ExitCode.PENDING, { pending: { step: position.step, of: position.of, approvalUrl: entry.approvalUrl, expiresAt: entry.requestExpiresAt } });
 }
 
 /** Show the link and its line by the code prompt: through the caller's hook, or on stderr. */
 function showCodeLine(options: AuthFlowOptions, entry: PendingApproval): void {
-  const owner = linkOwner(entry);
-  const ownerNotice = owner === undefined ? undefined : ownerLinkNotice(options.profileName, owner);
+  const ownerNotice = codeOwnerNotice(options, entry);
   options.onApprovalRequest?.({ approvalUrl: entry.approvalUrl, requestId: entry.requestId, expiresAt: entry.requestExpiresAt, ...(ownerNotice === undefined ? {} : { ownerNotice }) });
   if (!options.onApprovalRequest) console.error(`${approvalCodeLine(entry.approvalUrl, entry.requestExpiresAt)}\n${ownerNotice === undefined ? "" : `${ownerNotice}\n`}`);
 }
@@ -522,7 +572,8 @@ async function awaitApprovalCode(profile: string, entry: PendingApproval, option
   if (!created && pasted === undefined && await checkApproval(profile, entry, signingKey) === "approved") return;
   if (!input.interactive) {
     if (pasted === undefined) {
-      options.onApprovalRequest?.({ approvalUrl: entry.approvalUrl, requestId: entry.requestId, expiresAt: entry.requestExpiresAt });
+      const ownerNotice = codeOwnerNotice(options, entry);
+      options.onApprovalRequest?.({ approvalUrl: entry.approvalUrl, requestId: entry.requestId, expiresAt: entry.requestExpiresAt, ...(ownerNotice === undefined ? {} : { ownerNotice }) });
       throw codePending(entry, options, created);
     }
     const code = approvalCodeOf(pasted);
@@ -862,6 +913,9 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
     await updatePending(profile, (items) => [...items, fresh]);
     return fresh;
   };
+  // Set when this run's approval code (or the plain check beside it) already saved the result reference: the result is
+  // fetched straight away, with no second status check first.
+  let codeCollected = false;
   if (codeHandoff && !entry?.resultRef && !entry?.resultEnvelope) {
     const input = codeInput(options);
     try {
@@ -875,6 +929,7 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
       }
       if (!entry) { entry = await createEntry(); isNewRequest = true; }
       await awaitApprovalCode(profile, entry, options, signingKey, input, pasted, isNewRequest);
+      codeCollected = entry.resultRef !== undefined;
     } finally {
       input.close();
     }
@@ -896,49 +951,53 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
     // An approval not yet discovered gets its first check with the full request limit whatever the deadline (see firstCheckTimeoutMs):
     // the deadline decides only after an answer. An entry that already holds a result reference keeps the old limits and outcomes.
     let answered = false;
+    let skipDiscover = codeCollected;
     for (;;) {
-      const firstWait = !answered && entry.resultRef === undefined ? approvalWait : undefined;
-      let response: Response;
-      try { response = await post(entry, "discover", signingKey, firstWait ? firstCheckTimeoutMs(firstWait) : approvalRequestTimeoutMs(approvalWait, entry.resultRef !== undefined)); }
-      catch (error) {
-        // No answer at all within the first check's full limit: OpenKey is not reachable. That is not "still pending".
-        if (firstWait && error instanceof Error && error.name === "TimeoutError") {
-          // The hint is set here so the generic network hint (about the TinyCloud node profile) is not attached.
-          throw new CLIError("NETWORK_ERROR", `OpenKey did not answer the approval status check within ${Math.round(firstCheckTimeoutMs(firstWait) / 1000)} seconds. The approval request is saved: run the same command again.`, ExitCode.NETWORK_ERROR,
-            { hint: "The saved approval request resumes on the next run; no new link is needed." });
+      if (!skipDiscover) {
+        const firstWait = !answered && entry.resultRef === undefined ? approvalWait : undefined;
+        let response: Response;
+        try { response = await post(entry, "discover", signingKey, firstWait ? firstCheckTimeoutMs(firstWait) : approvalRequestTimeoutMs(approvalWait, entry.resultRef !== undefined)); }
+        catch (error) {
+          // No answer at all within the first check's full limit: OpenKey is not reachable. That is not "still pending".
+          if (firstWait && error instanceof Error && error.name === "TimeoutError") {
+            // The hint is set here so the generic network hint (about the TinyCloud node profile) is not attached.
+            throw new CLIError("NETWORK_ERROR", `OpenKey did not answer the approval status check within ${Math.round(firstCheckTimeoutMs(firstWait) / 1000)} seconds. The approval request is saved: run the same command again.`, ExitCode.NETWORK_ERROR,
+              { hint: "The saved approval request resumes on the next run; no new link is needed." });
+          }
+          await pauseBetweenAttempts(profile, entry, approvalWait);
+          continue;
         }
-        await pauseBetweenAttempts(profile, entry, approvalWait);
-        continue;
-      }
-      answered = true;
-      if (response.status === 202) {
-        // OpenKey still holds the request open although this clock says it expired (clock skew): its link is live after all.
-        if (linkWithheld) {
-          linkWithheld = false;
-          await showApprovalLink(options, entry);
+        answered = true;
+        if (response.status === 202) {
+          // OpenKey still holds the request open although this clock says it expired (clock skew): its link is live after all.
+          if (linkWithheld) {
+            linkWithheld = false;
+            await showApprovalLink(options, entry);
+          }
+          await pauseBetweenAttempts(profile, entry, approvalWait, true);
+          continue;
         }
-        await pauseBetweenAttempts(profile, entry, approvalWait, true);
-        continue;
+        if (!response.ok && await discoverRefusedAsExpired(entry, response, (approvalWait?.now ?? Date.now)())) {
+          throw await expiredRequest(profile, entry, true);
+        }
+        if (!response.ok) await throwRemoteError(profile, entry, response, "discover");
+        let discovered: { resultRef?: unknown; expiresAt?: unknown };
+        try { discovered = await response.json() as { resultRef?: unknown; expiresAt?: unknown }; } catch (error) {
+          // Under --timeout a body the request cap or the connection cut off is a network failure like a lost request,
+          // but OpenKey did answer (200): it is reached, so the expiry check does not apply.
+          if (!approvalWait || !bodyCutOff(error)) throw error;
+          await pauseBetweenAttempts(profile, entry, approvalWait, true);
+          continue;
+        }
+        if (typeof discovered.resultRef !== "string" || !/^[A-Za-z0-9_-]{20,128}$/.test(discovered.resultRef) ||
+          typeof discovered.expiresAt !== "string" || !Number.isFinite(Date.parse(discovered.expiresAt))) {
+          throw invalid("Invalid approval result reference.");
+        }
+        entry.resultRef = discovered.resultRef;
+        entry.resultExpiresAt = discovered.expiresAt;
+        await updatePending(profile, (items) => items.map((item) => item.requestId === entry!.requestId ? entry! : item));
       }
-      if (!response.ok && await discoverRefusedAsExpired(entry, response, (approvalWait?.now ?? Date.now)())) {
-        throw await expiredRequest(profile, entry, true);
-      }
-      if (!response.ok) await throwRemoteError(profile, entry, response, "discover");
-      let discovered: { resultRef?: unknown; expiresAt?: unknown };
-      try { discovered = await response.json() as { resultRef?: unknown; expiresAt?: unknown }; } catch (error) {
-        // Under --timeout a body the request cap or the connection cut off is a network failure like a lost request,
-        // but OpenKey did answer (200): it is reached, so the expiry check does not apply.
-        if (!approvalWait || !bodyCutOff(error)) throw error;
-        await pauseBetweenAttempts(profile, entry, approvalWait, true);
-        continue;
-      }
-      if (typeof discovered.resultRef !== "string" || !/^[A-Za-z0-9_-]{20,128}$/.test(discovered.resultRef) ||
-        typeof discovered.expiresAt !== "string" || !Number.isFinite(Date.parse(discovered.expiresAt))) {
-        throw invalid("Invalid approval result reference.");
-      }
-      entry.resultRef = discovered.resultRef;
-      entry.resultExpiresAt = discovered.expiresAt;
-      await updatePending(profile, (items) => items.map((item) => item.requestId === entry!.requestId ? entry! : item));
+      skipDiscover = false;
       let fetched: Response;
       try { fetched = await post(entry, "fetch", signingKey, approvalRequestTimeoutMs(approvalWait, true)); } catch {
         // The owner approved: collect past the deadline, paced, for a bounded grace.

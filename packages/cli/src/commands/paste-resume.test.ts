@@ -141,6 +141,8 @@ const run = async (register: (program: Command) => void, input: string, ...args:
 };
 const init = (input: string, ...extra: string[]) => run(registerInitCommand, input, "init", "--name", profileName, "--host", HOST, "--paste", "--no-popup", ...extra);
 const rotate = (input: string) => run(registerAuthCommand, input, "auth", "rotate", "--paste", "--no-popup", "--force");
+const login = (input: string) => run(registerAuthCommand, input, "auth", "login", "--method", "openkey", "--paste", "--no-popup");
+const pendingFile = () => join(profilePath(profileName), "approval-pending.json");
 const onDisk = async () => JSON.stringify([await ProfileManager.getKey(profileName), await ProfileManager.getSession(profileName), await ProfileManager.getProfile(profileName)]);
 
 /** The profile's `did:key` without its verification-method fragment, as a request names it. */
@@ -176,16 +178,19 @@ describe("tc init --paste", () => {
     expect(await saved()).toEqual([]);
   });
 
-  test("once the link has expired unapproved, the same command still makes a new link for the profile", async () => {
+  test("once the link has expired unapproved, the profile it made goes and the same command starts over with a new link", async () => {
+    const { defaultProfile } = await ProfileManager.getConfig();
     await init("");
     const [first] = await saved();
     requests.get(first!.requestId)!.end = { status: 410, body: { code: "expired_request" } };
     await init("");
     expect(recordedErrors).toEqual([expect.objectContaining({ code: "APPROVAL_REQUEST_EXPIRED" })]);
+    expect(await ProfileManager.profileExists(profileName)).toBe(false);
+    expect((await ProfileManager.getConfig()).defaultProfile).toBe(defaultProfile);
     await init("");
     expect(recordedErrors).toEqual([expect.objectContaining({ code: "APPROVAL_PENDING" })]);
     expect(links).toBe(2);
-    expect((await saved())[0]!.request.targetDid).toBe(first!.request.targetDid);
+    expect((await saved())[0]!.request.targetDid).not.toBe(first!.request.targetDid);
   });
 
   test("a profile that is signed in is still refused with PROFILE_EXISTS, unchanged", async () => {
@@ -199,6 +204,36 @@ describe("tc init --paste", () => {
     expect(links).toBe(1);
   });
 
+  test("a profile made with --key-only (no saved request) is refused with PROFILE_EXISTS and no link is made", async () => {
+    await createKeyOnlyProfile(profileName, HOST);
+    const before = await onDisk();
+    await init("");
+    expect(recordedErrors).toEqual([expect.objectContaining({ code: "PROFILE_EXISTS" })]);
+    expect(await onDisk()).toBe(before);
+    expect(links).toBe(0);
+  });
+
+  test("a code with no saved request leaves no profile behind and the default profile as it was", async () => {
+    const { defaultProfile } = await ProfileManager.getConfig();
+    await init("abcd-2345\n");
+    expect(recordedErrors).toEqual([expect.objectContaining({ code: "APPROVAL_CODE_NO_REQUEST", exitCode: 2 })]);
+    expect(await ProfileManager.profileExists(profileName)).toBe(false);
+    expect((await ProfileManager.getConfig()).defaultProfile).toBe(defaultProfile);
+    expect(links).toBe(0);
+  });
+
+  test("a re-run takes its --default-space and then finishes the sign-in", async () => {
+    await init("");
+    await init("", "--default-space", "applications");
+    expect(recordedErrors).toEqual([expect.objectContaining({ code: "APPROVAL_PENDING" })]);
+    expect((await ProfileManager.getProfile(profileName)).defaultSpace).toBe("applications");
+    await approve("abcd-2345");
+    await init("abcd2345\n");
+    expect(recordedErrors).toEqual([]);
+    expect(await ProfileManager.getProfile(profileName)).toMatchObject({ ownerDid, defaultSpace: "applications" });
+    expect(links).toBe(1);
+  });
+
   test("an unfinished profile is refused with PROFILE_EXISTS for --key-only", async () => {
     await init("");
     const before = await onDisk();
@@ -208,10 +243,20 @@ describe("tc init --paste", () => {
   });
 });
 
+describe("tc auth login --paste", () => {
+  test("a code with no saved request leaves no profile behind and the default profile as it was", async () => {
+    const { defaultProfile } = await ProfileManager.getConfig();
+    await login("abcd-2345\n");
+    expect(recordedErrors).toEqual([expect.objectContaining({ code: "APPROVAL_CODE_NO_REQUEST", exitCode: 2 })]);
+    expect(await ProfileManager.profileExists(profileName)).toBe(false);
+    expect((await ProfileManager.getConfig()).defaultProfile).toBe(defaultProfile);
+    expect(links).toBe(0);
+  });
+});
+
 describe("tc auth rotate --paste", () => {
   /** A signed-in profile, and what is on disk for it. */
   const signedIn = async () => {
-    await createKeyOnlyProfile(profileName, HOST);
     await init("");
     await approve("abcd-2345");
     await init("abcd-2345\n");
@@ -269,6 +314,39 @@ describe("tc auth rotate --paste", () => {
     expect(await onDisk()).toBe(before);
     expect(await saved()).toEqual([]);
     expect(acks).toBe(0);
+  });
+
+  test("a finished rotation drops the profile's other code requests that hold a key it no longer uses", async () => {
+    await signedIn();
+    await rotate("");
+    const entry = await approve("wxyz-2345");
+    const stored = await readJson<Array<Record<string, unknown>>>(pendingFile());
+    // An earlier rotation's request, never finished: its own staged key and target.
+    const stale = { ...stored![0]!, requestId: "staleabandonedrotation", signingKey: { ...entry.signingKey, x: randomBytes(32).toString("base64url") },
+      request: { ...(stored![0]!.request as Record<string, unknown>), targetDid: "did:key:z6MkStaleRotationTargetNeverFinished" } };
+    await Bun.write(pendingFile(), JSON.stringify([...stored!, stale]));
+    await rotate("wxyz-2345\n");
+    expect(recordedErrors).toEqual([]);
+    expect(await currentDid()).toBe(entry.request.targetDid);
+    expect(await saved()).toEqual([]);
+  });
+
+  test("a rotation request that was never answered goes once OpenKey can no longer serve a result for it; the next run makes a new key", async () => {
+    const { before } = await signedIn();
+    await rotate("");
+    const [first] = await saved();
+    const stored = await readJson<Array<Record<string, unknown>>>(pendingFile());
+    // Expired 11 minutes ago: past OpenKey's 10-minute result retention and the minute of clock skew.
+    stored![0]!.requestExpiresAt = new Date(Date.now() - 11 * 60_000 - 1000).toISOString();
+    await Bun.write(pendingFile(), JSON.stringify(stored));
+    await rotate("");
+    expect(recordedErrors).toEqual([expect.objectContaining({ code: "APPROVAL_PENDING" })]);
+    expect(await onDisk()).toBe(before);
+    const entries = await saved();
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.request.targetDid).not.toBe(first!.request.targetDid);
+    expect(entries[0]!.signingKey!.x).not.toBe(first!.signingKey!.x);
+    expect(links).toBe(2);
   });
 
   test("after a finished rotation the next one makes its own request with another new key", async () => {

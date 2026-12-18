@@ -45,7 +45,7 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
   auth
     .command("rotate")
     .description("Rotate the active profile session key")
-    .option("--paste", "Print the approval link and read back the code OpenKey shows after Approve: a prompt in a terminal, otherwise the first line on stdin. A code lasts 5 minutes. The request is saved, so the same command with no code ends pending (exit 8) and a re-run picks up the approval")
+    .option("--paste", "Print the approval link and read back the code OpenKey shows after Approve: a prompt in a terminal, otherwise the first line on stdin. A code lasts 5 minutes. The request is saved, so the same command with no code ends pending (exit 8) and a re-run picks up the approval. A rotation with no renewal lease (sensitive permissions) uses the plain paste link: its key is held in memory and nothing is saved")
     .option("--no-popup", "Print the OpenKey URL without opening a browser")
     .option("--force", "Rotate even when recorded shares could not be checked or hold unexpired shares that need the current session key")
     .action(async (cmdOptions, cmd) => (await import("./auth.js")).runAuthRotate(cmdOptions, cmd));

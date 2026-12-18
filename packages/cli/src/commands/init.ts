@@ -5,7 +5,7 @@ import type { ProfileConfig } from "../config/types.js";
 import { outputJson, withSpinner } from "../output/formatter.js";
 import { handleError, CLIError } from "../output/errors.js";
 import type { PermissionEntry } from "@tinycloud/node-sdk";
-import { ExitCode, DEFAULT_HOST, DEFAULT_CHAIN_ID } from "../config/constants.js";
+import { ExitCode, DEFAULT_HOST, DEFAULT_CHAIN_ID, DEFAULT_PROFILE } from "../config/constants.js";
 
 /**
  * A new profile with a fresh session key and no sign-in, as `init --key-only`
@@ -35,15 +35,23 @@ export async function createKeyOnlyProfile(profileName: string, host: string, de
 }
 
 /**
- * A profile that `init` or a login created and that was never signed in: it has its key and nothing from an owner. `init --paste`
- * ends pending until the owner's code arrives, so the same command run again finishes that sign-in.
+ * A profile that `init --paste` or a login created and that was never signed in: it has its key, nothing from an owner, and a saved
+ * approval request for that key that waits on the owner's code. `init --paste` ends pending until the code arrives, so the same
+ * command run again finishes that sign-in. A profile made with `init --key-only` has no such request.
  */
 async function unfinishedSignIn(profileName: string): Promise<ProfileConfig | undefined> {
   const profile = await ProfileManager.getProfile(profileName);
   if (profile.ownerDid !== undefined || profile.authMethod !== undefined || profile.spaceId !== undefined ||
     profile.privateKey !== undefined || profile.posture === "delegate-session") return undefined;
   if (await ProfileManager.getSession(profileName) !== null || await ProfileManager.getKey(profileName) === null) return undefined;
-  return profile;
+  const { pendingCodeSignIn } = await import("../auth/approval-request.js");
+  return await pendingCodeSignIn(profileName) ? profile : undefined;
+}
+
+/** The default profile to restore if this profile goes: the current one, or the built-in default when it is this profile. */
+async function defaultBefore(profileName: string): Promise<string> {
+  const config = await ProfileManager.getConfig();
+  return config.defaultProfile === profileName ? DEFAULT_PROFILE : config.defaultProfile;
 }
 
 export function registerInitCommand(program: Command): void {
@@ -53,7 +61,7 @@ export function registerInitCommand(program: Command): void {
     .option("--name <profile>", "Profile name", "default")
     .option("--key-only", "Only generate key, skip authentication")
     .option("--host <url>", "TinyCloud node URL")
-    .option("--paste", "Use manual paste mode for authentication")
+    .option("--paste", "Approve in a browser on any device, then enter the 8-character code OpenKey shows; run again to pick up the saved request")
     .option("--no-popup", "Print the OpenKey URL without opening a browser")
     .option("--default-space <name>", "Default space used when --space is omitted (e.g. applications)")
     .action(async (options, cmd) => {
@@ -84,6 +92,14 @@ export function registerInitCommand(program: Command): void {
           ? await withSpinner("Generating key...", () => createKeyOnlyProfile(profileName, host, defaultSpace))
           : undefined;
         const did = created?.did ?? resumed!.did;
+        // A re-run takes this run's --default-space.
+        if (resumed !== undefined && defaultSpace !== undefined && resumed.defaultSpace !== defaultSpace) {
+          await ProfileManager.updateProfile(profileName, (profile) => ({ ...profile, defaultSpace }));
+        }
+        // The profile is still the one an earlier `--paste` sign-in created: a refusal or a code with no request removes it again.
+        const createdProfile = created !== undefined
+          ? { previousDefaultProfile: created.previousDefaultProfile }
+          : resumed !== undefined ? { previousDefaultProfile: await defaultBefore(profileName) } : undefined;
 
         if (options.keyOnly) {
           outputJson({
@@ -105,7 +121,7 @@ export function registerInitCommand(program: Command): void {
           paste: options.paste,
           noPopup: options.popup === false,
           persistHost: true,
-          ...(created === undefined ? {} : { createdProfile: { previousDefaultProfile: created.previousDefaultProfile } }),
+          ...(createdProfile === undefined ? {} : { createdProfile }),
         });
         await ensureSpaceSetup({ profile: profileName, host }, delegationData, delegationData.permissions as PermissionEntry[] | undefined);
 

@@ -50,6 +50,8 @@ export interface AuthFlowOptions {
    * APPROVAL_PENDING (exit 8), a resumed one waits until the deadline; an approval that has arrived is always collected.
    */
   approvalWait?: ApprovalWait;
+  /** This request's place in a run of several (one per space, `auth request --grant`), reported with APPROVAL_PENDING. */
+  approvalStep?: { step: number; of: number };
   noPopup?: boolean;
   jwk?: object;
   host?: string;

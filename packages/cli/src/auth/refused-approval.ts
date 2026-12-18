@@ -102,6 +102,9 @@ async function deleteCreatedProfileKey(site: RefusalSite): Promise<KeyOutcome> {
   return outcome;
 }
 
+/** Errors that end a sign-in with nothing approved and no request left to resume. */
+const ENDED_UNSIGNED = new Set(["APPROVAL_CODE_NO_REQUEST", "APPROVAL_REQUEST_EXPIRED"]);
+
 /**
  * Run one approval-and-verify step. A permanent refusal from it is cleaned up and announced (`discardRefusedApproval`), then
  * rethrown unchanged. `seen.result` is set by the step as soon as OpenKey's result is in hand.
@@ -120,6 +123,14 @@ export async function refusing<T>(site: RefusalSite, step: (seen: { result?: obj
         const { dropApprovalsHoldingKey } = await import("./approval-request.js");
         swept = await dropApprovalsHoldingKey(site.profileName, (site.key as { x?: unknown }).x);
       } catch { /* the request only expires on its own */ }
+    }
+    // A code given with no saved request for it, or a request that expired unapproved, signs nothing in: a profile created
+    // for that sign-in goes again, so the same command starts over with a new one.
+    if (site.createdProfile !== undefined && ENDED_UNSIGNED.has(String((error as { code?: unknown } | null)?.code))) {
+      try {
+        const { approvalPendingFor } = await import("./approval-request.js");
+        if (!(await approvalPendingFor(site.profileName, site.key))) await deleteCreatedProfileKey(site);
+      } catch { /* the profile stays as it is */ }
     }
     const announced = await discardRefusedApproval(site, error, seen.result);
     if (!announced && swept.dropped) {
