@@ -23,12 +23,11 @@ export const SIGNING_KEY_BLOCK_ABILITY = "tinycloud.signing/key.block" as const;
 export const SIGNING_KEY_UNBLOCK_ABILITY = "tinycloud.signing/key.unblock" as const;
 export const SIGNING_KEY_DELETE_ABILITY = "tinycloud.signing/key.delete" as const;
 
-/** Delegable signing abilities; `key.delete` is direct-owner only. */
+/** Delegable signing abilities; `key.unblock` and `key.delete` are direct-owner only. */
 export const DELEGABLE_SIGNING_ABILITIES: readonly string[] = Object.freeze([
   SIGNING_KEY_CREATE_ABILITY,
   SIGNING_SIGN_KB_JWT_ABILITY,
   SIGNING_KEY_BLOCK_ABILITY,
-  SIGNING_KEY_UNBLOCK_ABILITY,
 ]);
 
 const SEGMENT_SOURCE = "[a-z0-9][a-z0-9._-]{0,63}";

@@ -3,14 +3,16 @@ import { ed25519 } from "@noble/curves/ed25519";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { keccak_256 } from "@noble/hashes/sha3";
 import { sha256 } from "@noble/hashes/sha256";
-import { hexDecode, hexEncode, utf8Encode } from "../encryption/canonical";
+import { canonicalHashHex, hexDecode, hexEncode, utf8Encode } from "../encryption/canonical";
 import {
   ACCOUNT_BINDING_DOMAIN,
   DEFAULT_WITNESS_ORIGINS,
+  DELEGABLE_SIGNING_ABILITIES,
   EMAIL_CREDENTIAL_VCT,
   EMAIL_HELD_PROFILE_ID,
   EMAIL_KEY_HELD_PROFILE_ID,
   KEY_BINDING_DOMAIN,
+  MAX_SIGNING_REBIND_TTL_SECONDS,
   REBIND_AUDIENCE,
   REBIND_BATCH_APPROVAL_SCHEMA,
   REBIND_CHALLENGE_TYPE,
@@ -24,6 +26,9 @@ import {
   SIGNING_KEY_DELETE_ABILITY,
   SIGNING_KEY_PURPOSE,
   SIGNING_KEY_UNBLOCK_ABILITY,
+  SIGNING_REBIND_FACT_TYPE,
+  SIGNING_REBIND_URI_PREFIX,
+  SIGNING_SIGN_KB_JWT_ABILITY,
   SigningKeyClient,
   SigningKeyError,
   SigningResourceError,
@@ -31,6 +36,7 @@ import {
   assertOpaqueAppAlias,
   assertOpaqueBindingId,
   assertValidSigningAudience,
+  assertValidWitnessAudience,
   bucketRebindIssuedAt,
   buildRebindOwnerApprovalSigningInput,
   buildRebindSourceProofSigningInput,
@@ -38,12 +44,18 @@ import {
   buildSigningKbJwtFacts,
   buildSigningKeyAdminFacts,
   buildSigningKeyDeleteFacts,
+  buildSigningRebindFacts,
+  buildSigningRebindRecapResource,
+  buildSigningRebindSiweAuth,
+  buildSigningRebindSiweStatement,
+  buildSigningRebindSiweUri,
   buildWitnessRebindChallengeRequest,
   buildWitnessRebindRequest,
   clampRebindExpiryDown,
   clampSigningCaveats,
   computeRebindCredentialHash,
   createOpaqueAppAlias,
+  decodeBase64UrlBytes,
   encodeBase64UrlBytes,
   formatOpaqueComputeInvokePath,
   formatSigningKeyResource,
@@ -64,6 +76,7 @@ import {
   type SigningCrypto,
   type SigningKeyClientConfig,
   type SigningKeyInvocationInput,
+  type SigningRebindWindow,
 } from "./index";
 
 // Anvil test account 0
@@ -252,6 +265,16 @@ describe("tinycloud.signing resource URN grammar & did:key guard", () => {
     expect(nodeSupportsSigningKeys({ features: ["encryption-named-keys-v1"] })).toBe(false);
     expect(nodeSupportsSigningKeys(null)).toBe(false);
   });
+
+  it("excludes key.unblock and key.delete from DELEGABLE_SIGNING_ABILITIES", () => {
+    expect(DELEGABLE_SIGNING_ABILITIES).toEqual([
+      SIGNING_KEY_CREATE_ABILITY,
+      SIGNING_SIGN_KB_JWT_ABILITY,
+      SIGNING_KEY_BLOCK_ABILITY,
+    ]);
+    expect(DELEGABLE_SIGNING_ABILITIES).not.toContain(SIGNING_KEY_UNBLOCK_ABILITY);
+    expect(DELEGABLE_SIGNING_ABILITIES).not.toContain(SIGNING_KEY_DELETE_ABILITY);
+  });
 });
 
 describe("opaque app aliases, witness origin denylist, signing caveats, and clamping", () => {
@@ -288,6 +311,8 @@ describe("opaque app aliases, witness origin denylist, signing caveats, and clam
 
   it("includes https://witness.credentials.org and always merges custom witnessOrigins with defaults", () => {
     expect(DEFAULT_WITNESS_ORIGINS).toContain("https://witness.credentials.org");
+    expect(DEFAULT_WITNESS_ORIGINS).toContain("https://staging-witness.credentials.org");
+    expect(DEFAULT_WITNESS_ORIGINS).toContain("https://dev-witness.credentials.org");
     expect(DEFAULT_WITNESS_ORIGINS).toContain("https://issuer.credentials.org");
     expect(DEFAULT_WITNESS_ORIGINS).toContain("https://credentials.org");
 
@@ -300,7 +325,7 @@ describe("opaque app aliases, witness origin denylist, signing caveats, and clam
       maxInvocations: 10,
     };
 
-    for (const customList of [undefined, [], ["https://staging-witness.credentials.org"]]) {
+    for (const customList of [undefined, [], ["https://custom-witness.example"]]) {
       for (const witness of DEFAULT_WITNESS_ORIGINS) {
         expect(() => assertValidSigningAudience(witness, customList)).toThrow(SigningValidationError);
         expect(() =>
@@ -309,10 +334,18 @@ describe("opaque app aliases, witness origin denylist, signing caveats, and clam
       }
     }
     expect(() =>
-      assertValidSigningAudience("https://staging-witness.credentials.org", [
-        "https://staging-witness.credentials.org",
-      ]),
+      assertValidSigningAudience("https://custom-witness.example", ["https://custom-witness.example"]),
     ).toThrow(SigningValidationError);
+
+    for (const witness of [...DEFAULT_WITNESS_ORIGINS, "https://custom-witness.example"]) {
+      expect(assertValidWitnessAudience(witness, ["https://custom-witness.example"])).toBe(witness);
+    }
+    expect(() => assertValidWitnessAudience(AUDIENCE, ["https://custom-witness.example"])).toThrow(
+      SigningValidationError,
+    );
+    expect(() => assertValidWitnessAudience("https://witness.credentials.org/v1")).toThrow(
+      SigningValidationError,
+    );
   });
 
   it("enforces mandatory non-empty caveats and Principle #22 clamping", () => {
@@ -1028,6 +1061,9 @@ describe("SigningKeyClient (tinycloud.signing/*)", () => {
         return new Response("key_not_found: missing", { status: 404 });
       }
       if (req.method === "POST" && req.url === `${HOST}/signing/sign/kb-jwt`) {
+        const parsedBody = JSON.parse(req.body ?? "{}") as Record<string, unknown>;
+        expect("iat" in parsedBody).toBe(false);
+        expect(parsedBody.ttlSecs).toBe(120);
         return new Response(
           JSON.stringify({
             presentation: `${domainOnlySdJwt}${kbJwt}`,
@@ -1036,6 +1072,7 @@ describe("SigningKeyClient (tinycloud.signing/*)", () => {
             sdHash: expectedSdHash,
             keyVersion: 1,
             issuedAt: 1_760_000_000,
+            expiresAt: 1_760_000_120,
           }),
           { status: 200 },
         );
@@ -1080,24 +1117,28 @@ describe("SigningKeyClient (tinycloud.signing/*)", () => {
       nonce: NONCE,
       sdJwtWithoutKb: domainOnlySdJwt,
       caveats,
-      issuedAtSeconds: 1_760_000_000,
+      ttlSecs: 120,
     });
     expect(signed.presentation).toBe(`${domainOnlySdJwt}${kbJwt}`);
     expect(signed.kbJwt).toBe(kbJwt);
     expect(signed.sdHash).toBe(expectedSdHash);
+    expect(signed.expiresAt).toBe(1_760_000_120);
 
     const blocked = await h.client.blockKey(PATH);
     expect(blocked.state).toBe("blocked");
     expect(h.invocations.at(-1)!.action).toBe(SIGNING_KEY_BLOCK_ABILITY);
+    expect(h.invocations.at(-1)!.directOwnerOnly).toBeUndefined();
 
     const unblocked = await h.client.unblockKey(PATH);
     expect(unblocked.state).toBe("active");
     expect(h.invocations.at(-1)!.action).toBe(SIGNING_KEY_UNBLOCK_ABILITY);
+    expect(h.invocations.at(-1)!.directOwnerOnly).toBe(true);
 
     const deleted = await h.client.deleteKey(PATH);
     expect(deleted.deleted).toBe(true);
     expect(deleted.ledgerSeq).toBe(7);
     expect(h.invocations.at(-1)!.action).toBe(SIGNING_KEY_DELETE_ABILITY);
+    expect(h.invocations.at(-1)!.directOwnerOnly).toBe(true);
 
     // Check fact builders
     expect(
@@ -1213,6 +1254,7 @@ describe("SigningKeyClient (tinycloud.signing/*)", () => {
     const expectedSdHash = encodeBase64UrlBytes(sha256(utf8Encode(domainOnlySdJwt)));
     let nextKbJwt = signKbJwtToken({ sdJwtWithoutKb: domainOnlySdJwt, sdHash: expectedSdHash });
     let nextHolderDid = KEY_DID;
+    let nextExpiresAt: number | undefined = 1_760_000_300;
 
     const h = makeHarness((req) => {
       if (req.url === `${HOST}/info`) {
@@ -1226,6 +1268,7 @@ describe("SigningKeyClient (tinycloud.signing/*)", () => {
           sdHash: expectedSdHash,
           keyVersion: 1,
           issuedAt: 1_760_000_000,
+          ...(nextExpiresAt !== undefined ? { expiresAt: nextExpiresAt } : {}),
         }),
         { status: 200 },
       );
@@ -1248,7 +1291,6 @@ describe("SigningKeyClient (tinycloud.signing/*)", () => {
         nonce: NONCE,
         sdJwtWithoutKb: domainOnlySdJwt,
         caveats,
-        issuedAtSeconds: 1_760_000_000,
       }),
     ).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
 
@@ -1260,7 +1302,6 @@ describe("SigningKeyClient (tinycloud.signing/*)", () => {
         nonce: NONCE,
         sdJwtWithoutKb: domainOnlySdJwt,
         caveats,
-        issuedAtSeconds: 1_760_000_000,
       }),
     ).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
 
@@ -1272,7 +1313,6 @@ describe("SigningKeyClient (tinycloud.signing/*)", () => {
         nonce: NONCE,
         sdJwtWithoutKb: domainOnlySdJwt,
         caveats,
-        issuedAtSeconds: 1_760_000_000,
       }),
     ).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
 
@@ -1285,7 +1325,522 @@ describe("SigningKeyClient (tinycloud.signing/*)", () => {
         nonce: NONCE,
         sdJwtWithoutKb: domainOnlySdJwt,
         caveats,
-        issuedAtSeconds: 1_760_000_000,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+
+    // Invalid expiresAt (<= issuedAt or > issuedAt + effectiveTtlSecs)
+    nextHolderDid = KEY_DID;
+    nextKbJwt = signKbJwtToken({ sdJwtWithoutKb: domainOnlySdJwt, sdHash: expectedSdHash });
+    nextExpiresAt = 1_760_000_000;
+    await expect(
+      h.client.signKbJwt(PATH, {
+        aud: AUDIENCE,
+        nonce: NONCE,
+        sdJwtWithoutKb: domainOnlySdJwt,
+        caveats,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+
+    nextExpiresAt = 1_760_000_301;
+    await expect(
+      h.client.signKbJwt(PATH, {
+        aud: AUDIENCE,
+        nonce: NONCE,
+        sdJwtWithoutKb: domainOnlySdJwt,
+        caveats,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+
+    // Additive response omitting expiresAt still succeeds and never sends iat
+    nextExpiresAt = undefined;
+    const withoutExp = await h.client.signKbJwt(PATH, {
+      aud: AUDIENCE,
+      nonce: NONCE,
+      sdJwtWithoutKb: domainOnlySdJwt,
+      caveats,
+    });
+    expect(withoutExp.expiresAt).toBeUndefined();
+    const sentBody = JSON.parse(h.requests.at(-1)!.body!) as Record<string, unknown>;
+    expect("iat" in sentBody).toBe(false);
+    expect("ttlSecs" in sentBody).toBe(false);
+  });
+
+  it("validates ttlSecs on signKbJwt and never includes iat in request bodies", async () => {
+    const domainOnlySdJwt = makeSignedSdJwt({
+      profile: EMAIL_KEY_HELD_PROFILE_ID,
+      sub: KEY_DID,
+      claims: [["emailDomain", "tinycloud.xyz"]],
+    });
+    const h = makeHarness(() => {
+      throw new Error("should not call fetch");
+    });
+    const caveats: SigningCaveats = {
+      allowedDisclosures: ["/emailDomain"],
+      allowedAudiences: [AUDIENCE],
+      credentialProfile: EMAIL_KEY_HELD_PROFILE_ID,
+      credentialType: EMAIL_CREDENTIAL_VCT,
+      maxTtlSeconds: 120,
+      maxInvocations: 10,
+    };
+
+    for (const badTtl of [0, -1, 1.5, Number.NaN]) {
+      await expect(
+        h.client.signKbJwt(PATH, {
+          aud: AUDIENCE,
+          nonce: NONCE,
+          sdJwtWithoutKb: domainOnlySdJwt,
+          caveats,
+          ttlSecs: badTtl,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    }
+    await expect(
+      h.client.signKbJwt(PATH, {
+        aud: AUDIENCE,
+        nonce: NONCE,
+        sdJwtWithoutKb: domainOnlySdJwt,
+        caveats,
+        ttlSecs: 121,
+      }),
+    ).rejects.toMatchObject({ code: "CAVEAT_VIOLATION" });
+    expect(h.requests).toHaveLength(0);
+  });
+
+  it("signs and verifies rebind-target-pop/v1 and rebind-source-proof/v1 proofs with exact node auth contracts", async () => {
+    const goldenSeed = new Uint8Array(32).fill(0x15);
+    const goldenDid = signingDidKeyFromPublicKey(ed25519.getPublicKey(goldenSeed));
+    expect(goldenDid).toBe("did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs");
+
+    const sourceHash = "teIIJmg3tFRgKToia_fJLzwqFSoci2nEan512DQuXBs";
+    const witnessAudience = "https://witness.credentials.org";
+    const windowSpec: SigningRebindWindow = {
+      sourceIat: 1_764_900_000,
+      sourceExp: 1_767_593_234,
+      originalVerifiedAt: 1_764_950_000,
+      issuerNotBeforeMs: 1_764_800_000_000,
+    };
+
+    const targetPopSigningInput = buildRebindTargetPopSigningInput({
+      type: REBIND_TARGET_POP_TYPE,
+      audience: witnessAudience,
+      nonce: CHALLENGE_HEX_NONCE,
+      ownerRootDid: OWNER,
+      sourceCredentialHash: sourceHash,
+      targetDid: goldenDid,
+      targetProfile: EMAIL_KEY_HELD_PROFILE_ID,
+    });
+    const goldenSig = ed25519SignB64u(targetPopSigningInput, goldenSeed);
+    expect(goldenSig).toBe(
+      "8cw7yZ2kYiwVTDFHWbhrct8g0MowuT-RUlgIlrbKSR7chf5J6kFcnkx4CEJzicnC8p5sjRrgfa3InE5lnoG5Cw",
+    );
+
+    const sourceKeyProof = ed25519SignB64u(
+      buildRebindSourceProofSigningInput({
+        type: REBIND_SOURCE_PROOF_TYPE,
+        audience: "https://custom-witness.example",
+        nonce: CHALLENGE_HEX_NONCE,
+        ownerRootDid: OWNER,
+        sourceCredentialHash: sourceHash,
+        sourceDid: KEY_DID,
+        sourceProfile: EMAIL_KEY_HELD_PROFILE_ID,
+        targetDid: KEY_DID_2,
+        targetProfile: EMAIL_KEY_HELD_PROFILE_ID,
+      }),
+      KEY_SEED,
+    );
+    const sourcePkhProof = ed25519SignB64u(
+      buildRebindSourceProofSigningInput({
+        type: REBIND_SOURCE_PROOF_TYPE,
+        audience: witnessAudience,
+        nonce: CHALLENGE_HEX_NONCE,
+        ownerRootDid: OWNER,
+        sourceCredentialHash: sourceHash,
+        sourceDid: KEY_DID,
+        sourceProfile: EMAIL_KEY_HELD_PROFILE_ID,
+        targetDid: OWNER,
+        targetProfile: EMAIL_HELD_PROFILE_ID,
+      }),
+      KEY_SEED,
+    );
+
+    let callIndex = 0;
+    const h = makeHarness(
+      (req) => {
+        if (req.url === `${HOST}/info`) {
+          return new Response(JSON.stringify({ nodeId: NODE_DID, features: [SIGNING_FEATURE] }), { status: 200 });
+        }
+        expect(req.method).toBe("POST");
+        expect(req.url).toBe(`${HOST}/signing/key-actions/rebind-proof`);
+        callIndex += 1;
+        if (callIndex === 1) {
+          const parsedBody = JSON.parse(req.body!) as Record<string, unknown>;
+          expect(parsedBody).toEqual({
+            keyPath: PATH,
+            proofType: REBIND_TARGET_POP_TYPE,
+            targetDid: goldenDid,
+            witnessAudience,
+            nonce: CHALLENGE_HEX_NONCE,
+            sourceCredentialHash: sourceHash,
+            ttlSecs: 120,
+            rebindWindow: windowSpec,
+          });
+          return new Response(
+            JSON.stringify({
+              proofType: REBIND_TARGET_POP_TYPE,
+              alg: "EdDSA",
+              signature: goldenSig,
+              signerDid: goldenDid,
+              targetDid: goldenDid,
+              keyVersion: 1,
+              expiresAt: 1_765_001_354,
+              expectedChildIat: 1_765_000_800,
+              expectedChildExp: 1_767_571_200,
+            }),
+            { status: 200 },
+          );
+        }
+        if (callIndex === 2) {
+          return new Response(
+            JSON.stringify({
+              proofType: REBIND_SOURCE_PROOF_TYPE,
+              alg: "EdDSA",
+              signature: sourceKeyProof,
+              signerDid: KEY_DID,
+              targetDid: KEY_DID_2,
+              keyVersion: 2,
+              expiresAt: 1_765_001_300,
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            proofType: REBIND_SOURCE_PROOF_TYPE,
+            alg: "EdDSA",
+            signature: sourcePkhProof,
+            signerDid: KEY_DID,
+            targetDid: OWNER,
+            keyVersion: 2,
+            expiresAt: 1_765_001_300,
+          }),
+          { status: 200 },
+        );
+      },
+      ["https://custom-witness.example"],
+    );
+
+    const targetPop = await h.client.rebindProof(PATH, {
+      targetDid: goldenDid,
+      witnessAudience,
+      nonce: CHALLENGE_HEX_NONCE,
+      sourceCredentialHash: sourceHash,
+      ttlSecs: 120,
+      rebindWindow: windowSpec,
+    });
+    expect(targetPop).toEqual({
+      proofType: REBIND_TARGET_POP_TYPE,
+      alg: "EdDSA",
+      signature: goldenSig,
+      signerDid: goldenDid,
+      targetDid: goldenDid,
+      keyVersion: 1,
+      expiresAt: 1_765_001_354,
+      expectedChildIat: 1_765_000_800,
+      expectedChildExp: 1_767_571_200,
+    });
+
+    // Verify exact UCAN fact & SIWE ReCap formatting passed to signInvocation
+    const inv1 = h.invocations[0]!;
+    expect(inv1.action).toBe(SIGNING_KEY_CREATE_ABILITY);
+    expect(inv1.resource).toBe(KEY_URN);
+    expect(inv1.directOwnerOnly).toBe(true);
+    expect(inv1.facts).toEqual({
+      type: SIGNING_REBIND_FACT_TYPE,
+      targetNode: NODE_DID,
+      ownerDid: OWNER,
+      keyPath: PATH,
+      proofType: REBIND_TARGET_POP_TYPE,
+      targetDid: goldenDid,
+      witnessAudience,
+      nonce: CHALLENGE_HEX_NONCE,
+      sourceCredentialHash: sourceHash,
+      ttlSecs: 120,
+      rebindWindow: windowSpec,
+      bodyHash: canonicalHashHex(cryptoImpl.sha256, JSON.parse(h.requests[1]!.body!)),
+    });
+    expect((inv1.facts.type as string).startsWith("tinycloud.signing.")).toBe(false);
+    expect(inv1.siwe).toBeDefined();
+    expect(inv1.siwe!.uri).toBe(`${SIGNING_REBIND_URI_PREFIX}${NODE_DID}`);
+    expect(inv1.siwe!.proofs).toEqual([]);
+    expect(inv1.siwe!.maxLifetimeSeconds).toBe(MAX_SIGNING_REBIND_TTL_SECONDS);
+    expect(inv1.siwe!.statement).toBe(
+      `Authorize TinyCloud signing key re-bind ${REBIND_TARGET_POP_TYPE} on ${NODE_DID} at ${KEY_URN} for ${goldenDid} to ${witnessAudience} (nonce ${CHALLENGE_HEX_NONCE}, source ${sourceHash}, ttl 120s).` +
+        ` [window ${windowSpec.sourceIat}/${windowSpec.sourceExp}/${windowSpec.originalVerifiedAt}/${windowSpec.issuerNotBeforeMs}/none]` +
+        ` I further authorize the stated URI to perform the following actions on my behalf: (1) 'tinycloud.signing': 'key.create' for '${KEY_URN}'.`,
+    );
+    const recapB64 = inv1.siwe!.recapResource.replace(/^urn:recap:/, "");
+    const decodedRecap = JSON.parse(new TextDecoder().decode(decodeBase64UrlBytes(recapB64)!)) as Record<
+      string,
+      unknown
+    >;
+    expect(decodedRecap).toEqual({
+      att: {
+        [KEY_URN]: {
+          [SIGNING_KEY_CREATE_ABILITY]: [{}],
+        },
+      },
+      prf: [],
+    });
+
+    // SourceProof -> did:key target using custom witness origin, without rebindWindow
+    const sourceToKey = await h.client.rebindProof(PATH, {
+      proofType: REBIND_SOURCE_PROOF_TYPE,
+      targetDid: KEY_DID_2,
+      witnessAudience: "https://custom-witness.example",
+      nonce: CHALLENGE_HEX_NONCE,
+      sourceCredentialHash: sourceHash,
+      ttlSecs: 300,
+    });
+    expect(sourceToKey.signerDid).toBe(KEY_DID);
+    expect(sourceToKey.targetDid).toBe(KEY_DID_2);
+    expect(sourceToKey.expectedChildIat).toBeUndefined();
+
+    // SourceProof -> same-owner did:pkh target
+    const sourceToPkh = await h.client.rebindProof(PATH, {
+      proofType: REBIND_SOURCE_PROOF_TYPE,
+      targetDid: OWNER,
+      witnessAudience,
+      nonce: CHALLENGE_HEX_NONCE,
+      sourceCredentialHash: sourceHash,
+      ttlSecs: 60,
+    });
+    expect(sourceToPkh.targetDid).toBe(OWNER);
+
+    // Direct auth helper formatting with numeric issuerRetiredAtMs
+    const retiredStatement = buildSigningRebindSiweStatement({
+      targetNode: NODE_DID,
+      keyResource: KEY_URN,
+      proofType: REBIND_SOURCE_PROOF_TYPE,
+      targetDid: OWNER,
+      witnessAudience,
+      nonce: CHALLENGE_HEX_NONCE,
+      sourceCredentialHash: sourceHash,
+      ttlSecs: 60,
+      rebindWindow: { ...windowSpec, issuerRetiredAtMs: 1_765_100_000_000 },
+    });
+    expect(retiredStatement).toContain("[window 1764900000/1767593234/1764950000/1764800000000/1765100000000]");
+    expect(buildSigningRebindSiweUri(NODE_DID)).toBe(`${SIGNING_REBIND_URI_PREFIX}${NODE_DID}`);
+    expect(buildSigningRebindRecapResource(KEY_URN)).toBe(inv1.siwe!.recapResource);
+    expect(
+      buildSigningRebindFacts({
+        crypto: cryptoImpl,
+        targetNode: NODE_DID,
+        keyResource: KEY_URN,
+        targetDid: goldenDid,
+        witnessAudience,
+        nonce: CHALLENGE_HEX_NONCE,
+        sourceCredentialHash: sourceHash,
+        ttlSecs: 120,
+        body: {},
+      }).proofType,
+    ).toBe(REBIND_TARGET_POP_TYPE);
+    expect(
+      buildSigningRebindSiweAuth({
+        targetNode: NODE_DID,
+        keyResource: KEY_URN,
+        targetDid: goldenDid,
+        witnessAudience,
+        nonce: CHALLENGE_HEX_NONCE,
+        sourceCredentialHash: sourceHash,
+        ttlSecs: 120,
+      }).action,
+    ).toBe(SIGNING_KEY_CREATE_ABILITY);
+  });
+
+  it("rejects invalid rebindProof inputs and malformed/forged rebind-proof responses", async () => {
+    const sourceHash = "teIIJmg3tFRgKToia_fJLzwqFSoci2nEan512DQuXBs";
+    const witnessAudience = "https://witness.credentials.org";
+    const windowSpec: SigningRebindWindow = {
+      sourceIat: 1_764_900_000,
+      sourceExp: 1_767_593_234,
+      originalVerifiedAt: 1_764_950_000,
+      issuerNotBeforeMs: 1_764_800_000_000,
+    };
+
+    const validPopSig = ed25519SignB64u(
+      buildRebindTargetPopSigningInput({
+        type: REBIND_TARGET_POP_TYPE,
+        audience: witnessAudience,
+        nonce: CHALLENGE_HEX_NONCE,
+        ownerRootDid: OWNER,
+        sourceCredentialHash: sourceHash,
+        targetDid: KEY_DID,
+        targetProfile: EMAIL_KEY_HELD_PROFILE_ID,
+      }),
+      KEY_SEED,
+    );
+
+    let nextPayload: Record<string, unknown> = {};
+    const h = makeHarness((req) => {
+      if (req.url === `${HOST}/info`) {
+        return new Response(JSON.stringify({ nodeId: NODE_DID, features: [SIGNING_FEATURE] }), { status: 200 });
+      }
+      return new Response(JSON.stringify(nextPayload), { status: 200 });
+    });
+
+    // Non-witness audience
+    await expect(
+      h.client.rebindProof(PATH, {
+        targetDid: KEY_DID,
+        witnessAudience: AUDIENCE,
+        nonce: CHALLENGE_HEX_NONCE,
+        sourceCredentialHash: sourceHash,
+        ttlSecs: 120,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_AUDIENCE" });
+
+    // Out-of-range ttlSecs
+    for (const badTtl of [0, 301, 1.5]) {
+      await expect(
+        h.client.rebindProof(PATH, {
+          targetDid: KEY_DID,
+          witnessAudience,
+          nonce: CHALLENGE_HEX_NONCE,
+          sourceCredentialHash: sourceHash,
+          ttlSecs: badTtl,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    }
+
+    // did:pkh rejected for TargetPop; foreign did:pkh rejected with OWNER_REQUIRED for SourceProof
+    await expect(
+      h.client.rebindProof(PATH, {
+        proofType: REBIND_TARGET_POP_TYPE,
+        targetDid: OWNER,
+        witnessAudience,
+        nonce: CHALLENGE_HEX_NONCE,
+        sourceCredentialHash: sourceHash,
+        ttlSecs: 120,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(
+      h.client.rebindProof(PATH, {
+        proofType: REBIND_SOURCE_PROOF_TYPE,
+        targetDid: OTHER_OWNER,
+        witnessAudience,
+        nonce: CHALLENGE_HEX_NONCE,
+        sourceCredentialHash: sourceHash,
+        ttlSecs: 120,
+      }),
+    ).rejects.toMatchObject({ code: "OWNER_REQUIRED" });
+
+    // Malformed nonce, sourceCredentialHash, and rebindWindow
+    await expect(
+      h.client.rebindProof(PATH, {
+        targetDid: KEY_DID,
+        witnessAudience,
+        nonce: "short-nonce!",
+        sourceCredentialHash: sourceHash,
+        ttlSecs: 120,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(
+      h.client.rebindProof(PATH, {
+        targetDid: KEY_DID,
+        witnessAudience,
+        nonce: CHALLENGE_HEX_NONCE,
+        sourceCredentialHash: "bad-hash",
+        ttlSecs: 120,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(
+      h.client.rebindProof(PATH, {
+        targetDid: KEY_DID,
+        witnessAudience,
+        nonce: CHALLENGE_HEX_NONCE,
+        sourceCredentialHash: sourceHash,
+        ttlSecs: 120,
+        rebindWindow: { ...windowSpec, sourceExp: windowSpec.sourceIat },
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    expect(h.requests).toHaveLength(0);
+
+    // Response checks: JWT signature with dots rejected, forged signature rejected, missing expectedChild* rejected
+    nextPayload = {
+      proofType: REBIND_TARGET_POP_TYPE,
+      alg: "EdDSA",
+      signature: "header.payload.sig",
+      signerDid: KEY_DID,
+      targetDid: KEY_DID,
+      keyVersion: 1,
+      expiresAt: 1_765_001_300,
+    };
+    await expect(
+      h.client.rebindProof(PATH, {
+        targetDid: KEY_DID,
+        witnessAudience,
+        nonce: CHALLENGE_HEX_NONCE,
+        sourceCredentialHash: sourceHash,
+        ttlSecs: 120,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+
+    nextPayload = {
+      proofType: REBIND_TARGET_POP_TYPE,
+      alg: "EdDSA",
+      signature: ed25519SignB64u("wrong-payload", KEY_SEED),
+      signerDid: KEY_DID,
+      targetDid: KEY_DID,
+      keyVersion: 1,
+      expiresAt: 1_765_001_300,
+    };
+    await expect(
+      h.client.rebindProof(PATH, {
+        targetDid: KEY_DID,
+        witnessAudience,
+        nonce: CHALLENGE_HEX_NONCE,
+        sourceCredentialHash: sourceHash,
+        ttlSecs: 120,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+
+    nextPayload = {
+      proofType: REBIND_TARGET_POP_TYPE,
+      alg: "EdDSA",
+      signature: validPopSig,
+      signerDid: KEY_DID_2,
+      targetDid: KEY_DID,
+      keyVersion: 1,
+      expiresAt: 1_765_001_300,
+    };
+    await expect(
+      h.client.rebindProof(PATH, {
+        targetDid: KEY_DID,
+        witnessAudience,
+        nonce: CHALLENGE_HEX_NONCE,
+        sourceCredentialHash: sourceHash,
+        ttlSecs: 120,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+
+    // Missing expectedChildIat/expectedChildExp when rebindWindow was requested
+    nextPayload = {
+      proofType: REBIND_TARGET_POP_TYPE,
+      alg: "EdDSA",
+      signature: validPopSig,
+      signerDid: KEY_DID,
+      targetDid: KEY_DID,
+      keyVersion: 1,
+      expiresAt: 1_765_001_300,
+    };
+    await expect(
+      h.client.rebindProof(PATH, {
+        targetDid: KEY_DID,
+        witnessAudience,
+        nonce: CHALLENGE_HEX_NONCE,
+        sourceCredentialHash: sourceHash,
+        ttlSecs: 120,
+        rebindWindow: windowSpec,
       }),
     ).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
   });

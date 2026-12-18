@@ -40,6 +40,8 @@ export const WITNESS_ISSUER_DID = "did:web:issuer.credentials.org" as const;
 
 export const DEFAULT_WITNESS_ORIGINS: readonly string[] = Object.freeze([
   "https://witness.credentials.org",
+  "https://staging-witness.credentials.org",
+  "https://dev-witness.credentials.org",
   "https://issuer.credentials.org",
   "https://credentials.org",
 ]);
@@ -444,6 +446,31 @@ export function assertValidSigningAudience(
     }
   }
   return canonical;
+}
+
+/**
+ * Validates a witness audience for `tinycloud.signing/key-actions/rebind-proof`.
+ * Requires a canonical `https://` origin present in {@link DEFAULT_WITNESS_ORIGINS}
+ * or caller-configured `witnessOrigins`.
+ */
+export function assertValidWitnessAudience(
+  audience: string,
+  witnessOrigins?: readonly string[],
+): string {
+  const canonical = parseCanonicalHttpsOrigin(audience, "witnessAudience");
+  const allowed = witnessOrigins
+    ? [...DEFAULT_WITNESS_ORIGINS, ...witnessOrigins]
+    : DEFAULT_WITNESS_ORIGINS;
+  for (const witness of allowed) {
+    const cleanWitness = parseCanonicalHttpsOrigin(witness, "witnessOrigin");
+    if (canonical === cleanWitness) {
+      return canonical;
+    }
+  }
+  throw new SigningValidationError(
+    "INVALID_AUDIENCE",
+    `witnessAudience ${canonical} is not a configured or built-in witness origin`,
+  );
 }
 
 export interface SigningCaveats {
