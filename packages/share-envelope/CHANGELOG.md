@@ -1,5 +1,25 @@
 # @tinycloud/share-envelope
 
+## 1.8.0
+
+### Minor Changes
+
+- fbcbd0b: `tinycloud space host <name>` (alias `space create`) now works for accounts that sign in with OpenKey. The CLI asks the storage server for its key for the space, then asks the owner to approve hosting through an OpenKey approval link. Once the owner approves, the CLI hands the signed delegation to the server and prints `{"spaceId","name","hosted":true,"server"}`. New options: `--server <url>` picks the storage server (default: the profile's server), and `--timeout <duration>` makes the command exit 8 with the pending link so an agent can send it to the owner and run the same command again to finish. A declined request exits 5 (`APPROVAL_REQUEST_DECLINED`). If the server's answer is lost, running the same command again sends the same approval; if that still does not show whether the server hosts the space, the command exits with `SPACE_HOST_UNCONFIRMED`, and the next run makes a new approval link that gives a definite answer. Local-key profiles host as before. The hint shown when an OpenKey owner's space is not hosted yet now points at this command.
+
+  `@tinycloud/share-envelope` adds the typed `space-host` approval request the CLI uses: `buildSpaceHostApprovalSpec` builds it from the space, the server address and the server's key, and `checkSpaceHostResultBinding` checks the answer.
+
+  Details: TC-4651
+
+- be88189: Include `credentials`, `files-for-you`, and `messages` in `BOOTSTRAP_SPACE_NAMES` with canonical space manifests so v2 location records and TinyCloud One repair include all first-party spaces (`biometrics` remains excluded until explicit enrollment).
+
+  Add `registry-publish` approval request support (`buildRegistryPublishApprovalSpec`, `checkRegistryPublishResultBinding`) to `@tinycloud/share-envelope/links` and wire OpenKey approval-link signing (including `--timeout` and pending-request resumption) into `tinycloud registry publish` so OpenKey profiles can sign and publish v2 location records from the CLI without raw private keys.
+
+  Details: TC-4650, TC-4651
+
+- 1ece379: Approval requests gain an optional signed `resultDelivery: "code"` field. With it, OpenKey shows a short approval code after Approve, and the requester's user pastes that code back to collect the same answer. `approvalResultDelivery(request)` reads the field and returns `"poll"` when it is absent. The field is for permission requests and is refused beside a `context`. A request without it is unchanged.
+
+  Details: TC-4774
+
 ## 1.7.0
 
 ### Minor Changes

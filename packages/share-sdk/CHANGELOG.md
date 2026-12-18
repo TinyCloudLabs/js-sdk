@@ -1,5 +1,14 @@
 # @tinycloud/share-sdk
 
+## 1.8.1
+
+### Patch Changes
+
+- Updated dependencies [fbcbd0b]
+- Updated dependencies [be88189]
+- Updated dependencies [1ece379]
+  - @tinycloud/share-envelope@1.8.0
+
 ## 1.8.0
 
 ### Minor Changes

@@ -1,5 +1,18 @@
 # @tinycloud/cli
 
+## 1.26.2
+
+### Patch Changes
+
+- Updated dependencies [fbcbd0b]
+- Updated dependencies [be88189]
+- Updated dependencies [1ece379]
+  - @tinycloud/share-envelope@1.8.0
+  - @tinycloud/node-sdk@3.33.1
+  - @tinycloud/operations@0.13.5
+  - @tinycloud/sdk-core@3.33.1
+  - @tinycloud/share-sdk@1.8.1
+
 ## 1.26.1
 
 ### Patch Changes

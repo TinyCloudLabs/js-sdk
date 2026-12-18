@@ -9505,6 +9505,7 @@ __export(links_exports, {
   MAX_LINK_REQUEST_BYTES: () => MAX_LINK_REQUEST_BYTES,
   ackApprovalResult: () => ackApprovalResult,
   approvalRequestPurpose: () => approvalRequestPurpose,
+  approvalResultDelivery: () => approvalResultDelivery,
   approvalSessionProof: () => approvalSessionProof,
   assertDidKeySignature: () => assertDidKeySignature,
   buildFullLink: () => buildFullLink,
@@ -10142,6 +10143,9 @@ function parseApprovalRequest(value2, options = {}) {
     }
   }
   return request;
+}
+function approvalResultDelivery(request) {
+  return request.resultDelivery ?? "poll";
 }
 function approvalRequestPurpose(request) {
   return request.purpose ?? "task";
@@ -10913,8 +10917,13 @@ var init_links = __esm({
        * The lifetime the requester suggests approving, in seconds. Absent means the maximum, `grantLifetimeSeconds`. When present it is at most that
        * maximum; it has no upper bound of its own, and the approver may still choose less.
        */
-      suggestedLifetimeSeconds: external_exports.number().int().positive().optional()
-    }).strict().refine((request) => request.suggestedLifetimeSeconds === void 0 || request.suggestedLifetimeSeconds <= request.grantLifetimeSeconds).refine((request) => request.context === void 0 ? request.permissions.length > 0 : request.permissions.length === 0).refine((request) => request.context?.kind !== "space-host" || request.context.payload.nodeOrigin === request.nodeOrigin && request.requesterDid === void 0 && request.reason === void 0 && request.suggestedLifetimeSeconds === void 0);
+      suggestedLifetimeSeconds: external_exports.number().int().positive().optional(),
+      /**
+       * How the requester collects the answer. Absent: it polls with the request id. `"code"`: it has no live wait, so the
+       * approver's page shows a short approval code that the requester's user pastes back to collect the same answer.
+       */
+      resultDelivery: external_exports.literal("code").optional()
+    }).strict().refine((request) => request.suggestedLifetimeSeconds === void 0 || request.suggestedLifetimeSeconds <= request.grantLifetimeSeconds).refine((request) => request.context === void 0 ? request.permissions.length > 0 : request.permissions.length === 0).refine((request) => request.context?.kind !== "space-host" || request.context.payload.nodeOrigin === request.nodeOrigin && request.requesterDid === void 0 && request.reason === void 0 && request.suggestedLifetimeSeconds === void 0).refine((request) => request.resultDelivery === void 0 || request.context === void 0);
     DAY_SECONDS = 86400;
     DEFAULT_REGISTRY_PUBLISH_LIFETIME_SECONDS = 600;
     SPACE_HOST_REQUEST_LIFETIME_SECONDS = 600;

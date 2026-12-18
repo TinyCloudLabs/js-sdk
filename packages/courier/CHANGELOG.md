@@ -1,5 +1,17 @@
 # @tinycloud/courier
 
+## 0.14.2
+
+### Patch Changes
+
+- Updated dependencies [fbcbd0b]
+- Updated dependencies [be88189]
+- Updated dependencies [1ece379]
+  - @tinycloud/share-envelope@1.8.0
+  - @tinycloud/node-sdk@3.33.1
+  - @tinycloud/sdk-core@3.33.1
+  - @tinycloud/share-sdk@1.8.1
+
 ## 0.14.1
 
 ### Patch Changes
