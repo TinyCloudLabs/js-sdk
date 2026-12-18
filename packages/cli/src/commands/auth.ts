@@ -69,6 +69,7 @@ import {
   resolveDeviceApiHost,
 } from "../auth/device-auth.js";
 import { ensureSpaceSetup } from "../auth/space-setup.js";
+import { resolveDeviceNodeOrigin } from "../auth/device-node.js";
 import {
   expectedOwnerFor,
   declinedPermissions,
@@ -713,9 +714,23 @@ export async function runAuthLogin(options: Record<string, any>, cmd: Command): 
         const persistHost = globalOpts.host !== undefined;
 
         if (options.device) {
+          // When the owner's signed location record lists the space, sign in to one of its nodes.
+          const nodeOrigin = await resolveDeviceNodeOrigin({
+            host: ctx.host,
+            explicitHost: persistHost,
+            permissions: loginPermissions!,
+            ownerDid: owner ?? profileConfig?.ownerDid,
+            registry: {
+              registryUrl: ctx.tinycloudRegistryUrl,
+              cacheStore: createProfileRegistryCacheStore(ctx.profile),
+              sequenceStore: createProfileRegistrySequenceStore(ctx.profile),
+              verdictCache: cliRegistryVerdictCache,
+              onRegistryFallback: recordRegistryFallbackWarning,
+            },
+          });
           const { profile, result } = await loginWithDeviceAuthorization({
             profileName: ctx.profile,
-            nodeOrigin: ctx.host,
+            nodeOrigin,
             shareOrigin: DEFAULT_SHARE_ORIGIN,
             permissions: loginPermissions!,
             ...(options.expiry === undefined ? {} : { expiry: parseRequestedExpiry(parseExpiryOption(options.expiry)!) }),
@@ -727,14 +742,14 @@ export async function runAuthLogin(options: Record<string, any>, cmd: Command): 
           if (replicationOptions.allowSecrets) writeReplicationSecretsWarning();
           reportDeclined(result.declined);
           // OpenKey hosts the space after the approval: wait for it before the first storage call can fail.
-          await ensureSpaceSetup({ profile: ctx.profile, host: ctx.host }, result.session, result.session.permissions);
+          await ensureSpaceSetup({ profile: ctx.profile, host: nodeOrigin }, result.session, result.session.permissions);
           outputJson({
             authenticated: true,
             profile: ctx.profile,
             did: profile.did,
             ownerDid: result.ownerDid,
             spaceId: result.spaceId,
-            host: ctx.host,
+            host: nodeOrigin,
             authMethod: "openkey",
             mode: "device",
             scoped: true,

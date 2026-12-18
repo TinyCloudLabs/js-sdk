@@ -177,7 +177,25 @@ function instant(value: unknown): string | null {
   throw new ReplicaError(ReplicaErrorCode.PROTOCOL_ERROR, `The kv/sync authority holds a bound that is not a timestamp: ${JSON.stringify(value)}.`);
 }
 
-function checkPage(data: KVChangesResponse): SyncPage {
+function parseStamp(raw: unknown): { ok: true; value: { l: number; c: number; h: string } | undefined } | { ok: false } {
+  if (raw === undefined) return { ok: true, value: undefined };
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return { ok: false };
+  const candidate = raw as Record<string, unknown>;
+  if (
+    typeof candidate.l !== "number" ||
+    !Number.isSafeInteger(candidate.l) ||
+    typeof candidate.c !== "number" ||
+    !Number.isSafeInteger(candidate.c) ||
+    candidate.c < 0 ||
+    typeof candidate.h !== "string" ||
+    !/^[0-9a-f]{64}$/i.test(candidate.h)
+  ) {
+    return { ok: false };
+  }
+  return { ok: true, value: { l: candidate.l, c: candidate.c, h: candidate.h.toLowerCase() } };
+}
+
+export function checkPage(data: KVChangesResponse): SyncPage {
   const ok =
     data !== null &&
     typeof data === "object" &&
@@ -192,6 +210,9 @@ function checkPage(data: KVChangesResponse): SyncPage {
     data.changes.every(
       (change) =>
         typeof change?.key === "string" &&
+        (change.originHost === undefined ||
+          (typeof change.originHost === "string" && change.originHost.length > 0)) &&
+        parseStamp(change.stamp).ok &&
         (change.deleted === true ||
           (change.deleted === false &&
             typeof change.etag === "string" &&
@@ -201,9 +222,26 @@ function checkPage(data: KVChangesResponse): SyncPage {
     );
   if (!ok) throw new ReplicaError(ReplicaErrorCode.PROTOCOL_ERROR, "The kv/sync response does not match the wire contract.");
   return {
-    changes: data.changes.map((change) =>
-      change.deleted ? { key: change.key, deleted: true } : { key: change.key, deleted: false, etag: change.etag, metadata: { ...change.metadata } },
-    ),
+    changes: data.changes.map((change) => {
+      const parsedStamp = parseStamp(change.stamp);
+      const stamp = parsedStamp.ok ? parsedStamp.value : undefined;
+      const originHost = change.originHost;
+      return change.deleted
+        ? {
+            key: change.key,
+            deleted: true,
+            ...(stamp === undefined ? {} : { stamp }),
+            ...(originHost === undefined ? {} : { originHost }),
+          }
+        : {
+            key: change.key,
+            deleted: false,
+            etag: change.etag,
+            metadata: { ...change.metadata },
+            ...(stamp === undefined ? {} : { stamp }),
+            ...(originHost === undefined ? {} : { originHost }),
+          };
+    }),
     more: data.more,
     cursor: data.cursor,
     source: { nodeDid: data.source.nodeDid, space: data.source.space, prefix: data.source.prefix },

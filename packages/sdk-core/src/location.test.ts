@@ -654,6 +654,7 @@ describe("discoverLocalTinyCloudNode candidate ordering", () => {
       subject: TEST_SUBJECT,
       registryUrl: "https://registry.example",
       verifyRecords: false,
+      registryVersion: 1,
       fetch: fakeFetch({}, requests, (url) =>
         url.startsWith("https://registry.example")
           ? new Response("{}", { status: 404 })
@@ -859,6 +860,7 @@ describe("discoverLocalTinyCloudNode local-link registry extraction", () => {
       subject: TEST_SUBJECT,
       registryUrl: "https://registry.example",
       verifyRecords: false,
+      registryVersion: 1,
       fetch: fakeFetch({ [linkUrl]: { nodeDid: NODE_DID } }, requests, (url) =>
         url.startsWith("https://registry.example")
           ? Response.json({ record })

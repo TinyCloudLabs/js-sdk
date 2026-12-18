@@ -1,4 +1,4 @@
-import { admitPolicyCredentialV4, credentialMatchesRequirement, verifyOwnerNodeBinding, type CredentialRequirement, type UnifiedPolicyV2 } from "@tinycloud/sdk-core";
+import { admitPolicyCredentialV4, credentialMatchesRequirement, verifyRegisteredOwnerNode, type CredentialRequirement, type UnifiedPolicyV2 } from "@tinycloud/sdk-core";
 import { ShareReceiveError, ShareRecipientClient } from "@tinycloud/share-sdk";
 import { isTicketEmailProofResult, type EmailProofResult } from "./credentials/email-proof.js";
 import type { AgentShareContent, AgentShareReceiveOptions, PendingAgentShareReceive } from "./share-receive.js";
@@ -19,7 +19,7 @@ export async function openVerifiedAgentShare(
   if (envelope.target.nodeAudience !== envelope.attestedEnforcerBinding.nodeAudience) {
     throw new ShareReceiveError("envelope-invalid", "share Node binding is invalid");
   }
-  try { await verifyOwnerNodeBinding({
+  try { await verifyRegisteredOwnerNode({
     registryUrl: options.registryOrigin,
     ownerDid: envelope.policy.ownerDid,
     nodeOrigin: envelope.target.origin,

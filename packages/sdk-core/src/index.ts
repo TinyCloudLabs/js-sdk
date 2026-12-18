@@ -1192,6 +1192,7 @@ export {
   verifyDidKeyEd25519Signature,
   verifyLocationRecord,
   verifyOwnerNodeBinding,
+  verifyRegisteredOwnerNode,
   type ActiveNodeInfo,
   type DestinationCandidate,
   type DiscoverLocalTinyCloudNodeOptions,
@@ -1214,6 +1215,7 @@ export {
   type ResolvedTinyCloudHosts,
   type WebStorageLike,
   type VerifiedOwnerNodeBinding,
+  type VerifiedRegisteredOwnerNode,
   type VerifyOwnerNodeBindingOptions,
 } from "./location";
 

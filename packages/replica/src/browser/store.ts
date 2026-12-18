@@ -23,17 +23,20 @@
 import { ReplicaError, ReplicaErrorCode, isReplicaError } from "../errors.js";
 import { assertFolderPrefix, assertReadable, effectiveAuthority, isInstant } from "../scope.js";
 import { parseUcanGrant } from "../grant.js";
-import type {
-  GrantRecord,
-  LeaseToken,
-  ListOpts,
-  LocalEntry,
-  ReplicaConfig,
-  ReplicaLastError,
-  ReplicaState,
-  ReplicaStatus,
-  ReplicaStore,
-  VerifiedPage,
+import {
+  shouldApplyStampedChange,
+  type GrantRecord,
+  type HlcStamp,
+  type LeaseToken,
+  type ListOpts,
+  type LocalEntry,
+  type ReplicaConfig,
+  type ReplicaLastError,
+  type ReplicaState,
+  type ReplicaStatus,
+  type ReplicaStore,
+  type VerifiedChange,
+  type VerifiedPage,
 } from "../types.js";
 import { compareKeyBytes, idbError, openDatabase, requestAsPromise, transactionDone } from "./idb.js";
 import { principalOf } from "../did.js";
@@ -100,7 +103,7 @@ type TombstoneMeta = {
 type MetaState = LiveMetaState | TombstoneMeta;
 
 type EntryRecord =
-  | { key: string; deleted: true }
+  | { key: string; deleted: true; stamp?: HlcStamp }
   | {
       key: string;
       deleted: false;
@@ -109,6 +112,7 @@ type EntryRecord =
       metadata: Record<string, string>;
       content: boolean;
       size: number | null;
+      stamp?: HlcStamp;
     };
 
 type BlobRecord = { hash: string; bytes: Uint8Array; size: number };
@@ -297,7 +301,8 @@ function isHash(value: unknown): value is string {
 }
 
 function entryOf(record: EntryRecord): LocalEntry {
-  if (record.deleted) return { key: record.key, deleted: true };
+  const stamp = record.stamp;
+  if (record.deleted) return { key: record.key, deleted: true, ...(stamp === undefined ? {} : { stamp }) };
   return {
     key: record.key,
     deleted: false,
@@ -305,6 +310,7 @@ function entryOf(record: EntryRecord): LocalEntry {
     hash: record.hash,
     metadata: { ...record.metadata },
     content: record.content,
+    ...(stamp === undefined ? {} : { stamp }),
   };
 }
 
@@ -593,6 +599,9 @@ export class IndexedDbReplicaStore implements ReplicaStore {
       retentionRevoked: state.retentionRevoked,
       pendingGrantError: state.pendingGrantError,
       cursor: state.cursor,
+      ...(state.cursorsByHost !== undefined && Object.keys(state.cursorsByHost).length > 0
+        ? { cursorsByHost: { ...state.cursorsByHost } }
+        : {}),
       coverage: state.coverage,
       generation: state.generation,
       createdAt: state.createdAt,
@@ -880,13 +889,49 @@ export class IndexedDbReplicaStore implements ReplicaStore {
       const entries = tx.objectStore(STORE_ENTRIES);
       const blobs = tx.objectStore(STORE_BLOBS);
 
+      const previewByKey = new Map<string, EntryRecord | undefined>();
+      const readPrevious = async (key: string): Promise<EntryRecord | undefined> => {
+        if (previewByKey.has(key)) return previewByKey.get(key);
+        const existing = await requestAsPromise<EntryRecord | undefined>(entries.get(layout.entryKey(key)));
+        previewByKey.set(key, existing);
+        return existing;
+      };
+      const winningByKey = new Map<string, VerifiedChange>();
+      for (const change of p.changes) {
+        const previous = await readPrevious(change.key);
+        if (!shouldApplyStampedChange(previous, change)) continue;
+        winningByKey.set(change.key, change);
+        previewByKey.set(
+          change.key,
+          change.deleted
+            ? { key: change.key, deleted: true, ...(change.stamp === undefined ? {} : { stamp: change.stamp }) }
+            : {
+                key: change.key,
+                deleted: false,
+                etag: change.etag,
+                hash: change.hash,
+                metadata: change.metadata,
+                content: change.content,
+                size: null,
+                ...(change.stamp === undefined ? {} : { stamp: change.stamp }),
+              },
+        );
+      }
+      const winningChanges = [...winningByKey.values()];
+      const winningBlobs = new Map<string, Uint8Array>();
+      for (const change of winningChanges) {
+        if (change.deleted || !change.content) continue;
+        const bytes = p.blobs.get(change.hash);
+        if (bytes !== undefined) winningBlobs.set(change.hash, bytes);
+      }
+
       // Resolve every held-blob reference before mutating anything: content
       // reused within one page (same hash, several keys) must find its size
       // without relying on an earlier row's put having landed.
       const sizes = new Map<string, number>();
-      for (const change of p.changes) {
+      for (const change of winningChanges) {
         if (change.deleted || !change.content) continue;
-        const bytes = p.blobs.get(change.hash);
+        const bytes = winningBlobs.get(change.hash);
         if (bytes !== undefined) {
           sizes.set(change.hash, bytes.length);
           continue;
@@ -899,7 +944,7 @@ export class IndexedDbReplicaStore implements ReplicaStore {
         const held = await requestAsPromise<BlobRecord | undefined>(blobs.get(layout.blobKey(change.hash)));
         if (held !== undefined) sizes.set(change.hash, held.size);
       }
-      for (const change of p.changes) {
+      for (const change of winningChanges) {
         if (change.deleted || !change.content) continue;
         if (sizes.get(change.hash) === undefined) {
           throw new ReplicaError(ReplicaErrorCode.STORAGE_ERROR, `No stored content backs ${JSON.stringify(change.key)}.`);
@@ -910,20 +955,25 @@ export class IndexedDbReplicaStore implements ReplicaStore {
       // rewritten in place and counts nothing.
       let blobBytes = 0;
       if (this.#hooks.admitPage !== undefined || this.#hooks.accountCommit !== undefined) {
-        for (const [hash, bytes] of p.blobs) {
+        for (const [hash, bytes] of winningBlobs) {
           if ((await requestAsPromise(blobs.count(layout.blobKey(hash)))) === 0) blobBytes += bytes.length;
         }
       }
-      await this.#hooks.admitPage?.(tx, { partitionId: layout.partitionId, blobBytes, entries: p.changes.length, freeBytes });
+      await this.#hooks.admitPage?.(tx, { partitionId: layout.partitionId, blobBytes, entries: winningChanges.length, freeBytes });
 
-      for (const [hash, bytes] of p.blobs) {
+      for (const [hash, bytes] of winningBlobs) {
         const record = { ...layout.tag, hash, bytes, size: bytes.length } satisfies BlobRecord;
         if (layout.outOfLineKeys) blobs.put(record, layout.blobKey(hash));
         else blobs.put(record);
       }
-      for (const change of p.changes) {
+      for (const change of winningChanges) {
         const record: EntryRecord = change.deleted
-          ? { ...layout.tag, key: change.key, deleted: true }
+          ? {
+              ...layout.tag,
+              key: change.key,
+              deleted: true,
+              ...(change.stamp === undefined ? {} : { stamp: change.stamp }),
+            }
           : {
               ...layout.tag,
               key: change.key,
@@ -933,12 +983,17 @@ export class IndexedDbReplicaStore implements ReplicaStore {
               metadata: change.metadata,
               content: change.content,
               size: change.content ? (sizes.get(change.hash) ?? null) : null,
+              ...(change.stamp === undefined ? {} : { stamp: change.stamp }),
             };
         if (layout.outOfLineKeys) entries.put(record, layout.entryKey(change.key));
         else entries.put(record);
       }
       await this.#hooks.accountCommit?.(tx, { partitionId: layout.partitionId, deltaBytes: blobBytes });
       state.cursor = p.cursor;
+      const nextHostCursors = { ...(state.cursorsByHost ?? {}) };
+      if (p.cursor === null) delete nextHostCursors[p.source.nodeDid];
+      else nextHostCursors[p.source.nodeDid] = p.cursor;
+      state.cursorsByHost = nextHostCursors;
       state.coverage = p.coverage;
       state.serial += 1;
       if (p.authority !== null) {
@@ -1029,6 +1084,7 @@ export class IndexedDbReplicaStore implements ReplicaStore {
       this.#checkFence(state, t);
       await this.#clearRows(tx);
       state.cursor = null;
+      delete state.cursorsByHost;
       // An automatic 410 reset keeps the source pin; a manual reset drops it.
       if (options?.keepSource !== true) state.nodeDid = null;
       state.coverage = "empty";
@@ -1100,6 +1156,7 @@ export class IndexedDbReplicaStore implements ReplicaStore {
   async #eraseContents(tx: IDBTransaction, state: LiveMetaState): Promise<void> {
     await this.#clearRows(tx);
     state.cursor = null;
+    delete state.cursorsByHost;
     state.coverage = "empty";
     state.lastSyncAt = null;
     state.lastCompleteAt = null;

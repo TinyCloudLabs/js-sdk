@@ -8,19 +8,22 @@ import type { ReplicaConsentAnchor } from "@tinycloud/sdk-services/kv/replicatio
 
 import { ReplicaError, ReplicaErrorCode, isReplicaError } from "../errors.js";
 import { assertFolderPrefix, effectiveAuthority } from "../scope.js";
-import type {
-  Coverage,
-  GrantRecord,
-  LeaseToken,
-  ListOpts,
-  LocalEntry,
-  LocalReadPolicy,
-  ReplicaConfig,
-  ReplicaLastError,
-  ReplicaState,
-  ReplicaStatus,
-  ReplicaStore,
-  VerifiedPage,
+import {
+  shouldApplyStampedChange,
+  type Coverage,
+  type GrantRecord,
+  type HlcStamp,
+  type LeaseToken,
+  type ListOpts,
+  type LocalEntry,
+  type LocalReadPolicy,
+  type ReplicaConfig,
+  type ReplicaLastError,
+  type ReplicaState,
+  type ReplicaStatus,
+  type ReplicaStore,
+  type VerifiedChange,
+  type VerifiedPage,
 } from "../types.js";
 import type { ReplicaAdmitHook } from "@tinycloud/sdk-services/kv/replication";
 import { loadSqlite, type SqliteDatabase, type SqliteOpener, type SqlValue } from "./driver.js";
@@ -166,6 +169,7 @@ type ReplicaRow = {
   lease_token: number;
   lease_holder: string | null;
   lease_expires_at: number | null;
+  cursors_by_host?: string | null;
 };
 
 type EntryRow = {
@@ -175,7 +179,32 @@ type EntryRow = {
   hash: string | null;
   metadata: string;
   content: number;
+  stamp_l?: number | null;
+  stamp_c?: number | null;
+  stamp_h?: string | null;
 };
+
+function parseCursorsByHost(raw: string | null | undefined): Record<string, string> | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  const parsed = JSON.parse(raw) as unknown;
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    if (typeof value === "string") out[key] = value;
+  }
+  return out;
+}
+
+function stampOf(row: EntryRow): HlcStamp | undefined {
+  if (
+    typeof row.stamp_l === "number" &&
+    typeof row.stamp_c === "number" &&
+    typeof row.stamp_h === "string"
+  ) {
+    return { l: row.stamp_l, c: row.stamp_c, h: row.stamp_h };
+  }
+  return undefined;
+}
 
 function grantOf(
   cid: string | null,
@@ -190,7 +219,8 @@ function grantOf(
 }
 
 function entryOf(row: EntryRow): LocalEntry {
-  if (row.deleted === 1) return { key: row.key, deleted: true };
+  const stamp = stampOf(row);
+  if (row.deleted === 1) return { key: row.key, deleted: true, ...(stamp === undefined ? {} : { stamp }) };
   return {
     key: row.key,
     deleted: false,
@@ -198,6 +228,7 @@ function entryOf(row: EntryRow): LocalEntry {
     hash: row.hash!,
     metadata: JSON.parse(row.metadata) as Record<string, string>,
     content: row.content === 1,
+    ...(stamp === undefined ? {} : { stamp }),
   };
 }
 
@@ -438,6 +469,7 @@ export class SqliteReplicaStore implements ReplicaStore {
   readonly #partitionId: string;
   readonly #dev: number;
   readonly #namedAncestors: readonly NamedPathIdentity[];
+  readonly #hasStampColumns: boolean;
 
   private constructor(dir: string, db: SqliteDatabase, identity: { dev: number; ino: number }, options: SqliteReplicaStoreOptions, directoryFd?: number, namedAncestors: readonly NamedPathIdentity[] = [], shared?: SharedWritable, readonlySnapshot = false) {
     this.dir = dir;
@@ -460,6 +492,13 @@ export class SqliteReplicaStore implements ReplicaStore {
     this.#partitionId = options.partitionId ?? "";
     this.#guard = options.guard ?? ((section) => section());
     this.#namedAncestors = namedAncestors;
+    this.#hasStampColumns = db.all<{ name: string }>("PRAGMA table_info(entry)").some((col) => col.name === "stamp_l");
+  }
+
+  get #entryColumns(): string {
+    return this.#hasStampColumns
+      ? "key, deleted, etag, hash, metadata, content, stamp_l, stamp_c, stamp_h"
+      : "key, deleted, etag, hash, metadata, content";
   }
 
   /**
@@ -712,6 +751,14 @@ export class SqliteReplicaStore implements ReplicaStore {
           if (version < SCHEMA_VERSION) {
             db.exec("BEGIN IMMEDIATE");
             db.exec(SCHEMA);
+            const replicaCols = new Set(db.all<{ name: string }>("PRAGMA table_info(replica)").map((c) => c.name));
+            if (!replicaCols.has("cursors_by_host")) {
+              db.exec("ALTER TABLE replica ADD COLUMN cursors_by_host TEXT");
+            }
+            const entryCols = new Set(db.all<{ name: string }>("PRAGMA table_info(entry)").map((c) => c.name));
+            if (!entryCols.has("stamp_l")) db.exec("ALTER TABLE entry ADD COLUMN stamp_l INTEGER");
+            if (!entryCols.has("stamp_c")) db.exec("ALTER TABLE entry ADD COLUMN stamp_c INTEGER");
+            if (!entryCols.has("stamp_h")) db.exec("ALTER TABLE entry ADD COLUMN stamp_h TEXT");
             db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
             db.exec("COMMIT");
           }
@@ -944,6 +991,7 @@ export class SqliteReplicaStore implements ReplicaStore {
     }
     if (row === undefined) return null;
     assertFolderPrefix(row.prefix);
+    const cursorsByHost = parseCursorsByHost(row.cursors_by_host);
     return {
       config: {
         name: row.name,
@@ -971,6 +1019,7 @@ export class SqliteReplicaStore implements ReplicaStore {
       retentionRevoked: row.retention_revoked,
       pendingGrantError: row.pending_grant_error === null ? null : (JSON.parse(row.pending_grant_error) as ReplicaLastError),
       cursor: row.cursor,
+      ...(cursorsByHost === undefined ? {} : { cursorsByHost }),
       coverage: row.coverage,
       generation: row.generation,
       createdAt: row.created_at,
@@ -1303,11 +1352,47 @@ export class SqliteReplicaStore implements ReplicaStore {
       // taken over, expired or revoked writes nothing.
       this.#checkLease(t);
       this.#assertInstalledGrantTime();
+      const entryCols = this.#entryColumns;
+      const previewByKey = new Map<string, LocalEntry | undefined>();
+      const readCurrentEntry = (key: string): LocalEntry | undefined => {
+        if (previewByKey.has(key)) return previewByKey.get(key);
+        const row = this.#db.get<EntryRow>(`SELECT ${entryCols} FROM entry WHERE key = ?`, key);
+        const parsed = row === undefined ? undefined : entryOf(row);
+        previewByKey.set(key, parsed);
+        return parsed;
+      };
+      const winningByKey = new Map<string, VerifiedChange>();
+      for (const change of p.changes) {
+        const previous = readCurrentEntry(change.key);
+        if (!shouldApplyStampedChange(previous, change)) continue;
+        winningByKey.set(change.key, change);
+        previewByKey.set(
+          change.key,
+          change.deleted
+            ? { key: change.key, deleted: true, ...(change.stamp === undefined ? {} : { stamp: change.stamp }) }
+            : {
+                key: change.key,
+                deleted: false,
+                etag: change.etag,
+                hash: change.hash,
+                metadata: change.metadata,
+                content: change.content,
+                ...(change.stamp === undefined ? {} : { stamp: change.stamp }),
+              },
+        );
+      }
+      const winningChanges = [...winningByKey.values()];
+      const winningBlobs = new Map<string, Uint8Array>();
+      for (const change of winningChanges) {
+        if (change.deleted || !change.content) continue;
+        const bytes = p.blobs.get(change.hash);
+        if (bytes !== undefined) winningBlobs.set(change.hash, bytes);
+      }
       // Resolve every reused blob's size before any row changes: an earlier
       // row of this page may drop the last entry that references it.
       const reused = new Map<string, number>();
-      for (const change of p.changes) {
-        if (change.deleted || !change.content || p.blobs.has(change.hash) || reused.has(change.hash)) continue;
+      for (const change of winningChanges) {
+        if (change.deleted || !change.content || winningBlobs.has(change.hash) || reused.has(change.hash)) continue;
         const size = this.#db.get<{ size: number | null }>(
           "SELECT size FROM entry WHERE hash = ? AND content = 1 AND size IS NOT NULL LIMIT 1",
           change.hash,
@@ -1327,11 +1412,11 @@ export class SqliteReplicaStore implements ReplicaStore {
       // one page on-disk blob bytes can transiently reach cap + the bytes that page replaces.
       if (this.#admit) {
         await this.#collectLocked(t);
-        const changed = new Set(p.changes.map((change) => change.key));
+        const changed = new Set(winningChanges.map((change) => change.key));
         const kept = new Set<string>();
-        for (const change of p.changes) if (!change.deleted && change.content) kept.add(change.hash);
+        for (const change of winningChanges) if (!change.deleted && change.content) kept.add(change.hash);
         let blobBytes = 0;
-        for (const [hash, bytes] of p.blobs) {
+        for (const [hash, bytes] of winningBlobs) {
           const stored = this.#db.get<{ hit: number }>(
             "SELECT 1 AS hit FROM entry WHERE hash = ? AND content = 1 AND deleted = 0 LIMIT 1",
             hash,
@@ -1356,12 +1441,12 @@ export class SqliteReplicaStore implements ReplicaStore {
         await this.#admit({
           partitionId: this.#partitionId,
           blobBytes: blobBytes - freed,
-          entries: p.changes.length,
+          entries: winningChanges.length,
           freeBytes: null,
         });
       }
       try {
-        await this.#writeBlobs(p.blobs);
+        await this.#writeBlobs(winningBlobs);
       } catch (error) {
         throw storageError(error, "Writing replica content");
       }
@@ -1378,30 +1463,45 @@ export class SqliteReplicaStore implements ReplicaStore {
           if (p.window.expiresAt !== null && now >= Date.parse(p.window.expiresAt)) {
             throw new ReplicaError(ReplicaErrorCode.GRANT_EXPIRED, `The grant expired at ${p.window.expiresAt}; nothing was committed.`);
           }
-          for (const change of p.changes) {
+          for (const change of winningChanges) {
+            const stampL = change.stamp?.l ?? null;
+            const stampC = change.stamp?.c ?? null;
+            const stampH = change.stamp?.h ?? null;
             if (change.deleted) {
               this.#db.run(
-                `INSERT INTO entry (key, deleted, etag, hash, metadata, content, size) VALUES (?, 1, NULL, NULL, '{}', 0, NULL)
-                 ON CONFLICT (key) DO UPDATE SET deleted = 1, etag = NULL, hash = NULL, metadata = '{}', content = 0, size = NULL`,
+                `INSERT INTO entry (key, deleted, etag, hash, metadata, content, size, stamp_l, stamp_c, stamp_h) VALUES (?, 1, NULL, NULL, '{}', 0, NULL, ?, ?, ?)
+                 ON CONFLICT (key) DO UPDATE SET deleted = 1, etag = NULL, hash = NULL, metadata = '{}', content = 0, size = NULL,
+                   stamp_l = excluded.stamp_l, stamp_c = excluded.stamp_c, stamp_h = excluded.stamp_h`,
                 change.key,
+                stampL,
+                stampC,
+                stampH,
               );
               continue;
             }
-            const size = change.content ? (p.blobs.get(change.hash)?.length ?? reused.get(change.hash)!) : null;
+            const size = change.content ? (winningBlobs.get(change.hash)?.length ?? reused.get(change.hash)!) : null;
             this.#db.run(
-              `INSERT INTO entry (key, deleted, etag, hash, metadata, content, size) VALUES (?, 0, ?, ?, ?, ?, ?)
+              `INSERT INTO entry (key, deleted, etag, hash, metadata, content, size, stamp_l, stamp_c, stamp_h) VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT (key) DO UPDATE SET deleted = 0, etag = excluded.etag, hash = excluded.hash,
-                 metadata = excluded.metadata, content = excluded.content, size = excluded.size`,
+                 metadata = excluded.metadata, content = excluded.content, size = excluded.size,
+                 stamp_l = excluded.stamp_l, stamp_c = excluded.stamp_c, stamp_h = excluded.stamp_h`,
               change.key,
               change.etag,
               change.hash,
               JSON.stringify(change.metadata),
               change.content ? 1 : 0,
               size,
+              stampL,
+              stampC,
+              stampH,
             );
           }
-          const sets: string[] = ["cursor = ?", "coverage = ?"];
-          const params: SqlValue[] = [p.cursor, p.coverage];
+          const existingRow = this.#row()!;
+          const hostCursors = parseCursorsByHost(existingRow.cursors_by_host) ?? {};
+          if (p.cursor === null) delete hostCursors[p.source.nodeDid];
+          else hostCursors[p.source.nodeDid] = p.cursor;
+          const sets: string[] = ["cursor = ?", "cursors_by_host = ?", "coverage = ?"];
+          const params: SqlValue[] = [p.cursor, JSON.stringify(hostCursors), p.coverage];
           if (p.authority !== null) {
             sets.push("node_did = ?", "attested = 1", "not_before = ?", "expires_at = ?", "last_sync_at = ?");
             params.push(p.source.nodeDid, p.authority.notBefore, p.authority.expiresAt, p.at);
@@ -1513,7 +1613,7 @@ export class SqliteReplicaStore implements ReplicaStore {
         this.#checkLease(t);
         this.#db.run("DELETE FROM entry");
         this.#db.run(
-          `UPDATE replica SET cursor = NULL, ${options.keepSource ? "" : "node_did = NULL, "}coverage = 'empty', last_sync_at = NULL,
+          `UPDATE replica SET cursor = NULL, cursors_by_host = NULL, ${options.keepSource ? "" : "node_did = NULL, "}coverage = 'empty', last_sync_at = NULL,
              last_complete_at = NULL, last_error = NULL, last_reset = ?, generation = generation + 1 WHERE id = 1`,
           JSON.stringify({ at: new Date(this.#now()).toISOString(), reason }),
         );
@@ -1618,7 +1718,7 @@ export class SqliteReplicaStore implements ReplicaStore {
       this.#db.run("DELETE FROM entry");
       // Bumping the lease token fences every outstanding writer.
       this.#db.run(
-        `UPDATE replica SET revoked_detail = ?, cursor = NULL, coverage = 'empty', purge_pending = 1,
+        `UPDATE replica SET revoked_detail = ?, cursor = NULL, cursors_by_host = NULL, coverage = 'empty', purge_pending = 1,
            lease_token = lease_token + 1, lease_holder = NULL, lease_expires_at = NULL, generation = generation + 1,
            last_error = ? WHERE id = 1`,
         detail,
@@ -1664,7 +1764,7 @@ export class SqliteReplicaStore implements ReplicaStore {
   async get(key: string): Promise<LocalEntry | undefined> {
     this.#assertAccepting();
     try {
-      const row = this.#db.get<EntryRow>("SELECT key, deleted, etag, hash, metadata, content FROM entry WHERE key = ?", key);
+      const row = this.#db.get<EntryRow>(`SELECT ${this.#entryColumns} FROM entry WHERE key = ?`, key);
       return row === undefined ? undefined : entryOf(row);
     } catch (error) {
       throw storageError(error, "Reading the replica");
@@ -1687,7 +1787,7 @@ export class SqliteReplicaStore implements ReplicaStore {
     try {
       return this.#db
         .all<EntryRow>(
-          `SELECT key, deleted, etag, hash, metadata, content FROM entry WHERE ${where.join(" AND ")} ORDER BY key LIMIT ?`,
+          `SELECT ${this.#entryColumns} FROM entry WHERE ${where.join(" AND ")} ORDER BY key LIMIT ?`,
           ...params,
         )
         .map(entryOf);
@@ -1699,7 +1799,7 @@ export class SqliteReplicaStore implements ReplicaStore {
   async pendingRepairs(limit: number): Promise<Array<Extract<LocalEntry, { deleted: false }>>> {
     return this.#db
       .all<EntryRow>(
-        "SELECT key, deleted, etag, hash, metadata, content FROM entry WHERE deleted = 0 AND content = 0 ORDER BY key LIMIT ?",
+        `SELECT ${this.#entryColumns} FROM entry WHERE deleted = 0 AND content = 0 ORDER BY key LIMIT ?`,
         limit,
       )
       .map(entryOf) as Array<Extract<LocalEntry, { deleted: false }>>;

@@ -1,7 +1,7 @@
 {
   "allowance": {
-    "replica.mjs": 53425,
-    "replica.cjs": 68809,
+    "replica.mjs": 53749,
+    "replica.cjs": 69409,
     "activation.mjs": 23412,
     "activation.cjs": 24981
   },
@@ -399,6 +399,15 @@
       "activation.mjs": 0,
       "activation.cjs": 0,
       "note": "Optional first-import and IDB activation gzip deltas against this PR's merge base"
+    },
+    {
+      "pr": "#1332",
+      "ticket": "TC-503",
+      "replica.mjs": 509,
+      "replica.cjs": 759,
+      "activation.mjs": -1,
+      "activation.cjs": -2,
+      "note": "Optional first-import and IDB activation gzip deltas against this PR's merge base"
     }
   ],
   "tc2931": {
@@ -561,5 +570,59 @@
       }
     },
     "reason": "@tinycloud/bootstrap's BOOTSTRAP_SPACE_NAMES adds the credentials, files-for-you and messages first-party spaces with their space manifests, and the replica first import carries that list. The before values are master 24352c8f in run 48496117592 (jobs 148978725862 and 148978726102); the after values reflect the cited run and Sam's 12-14 +1 B replica.mjs approval (run 48849080495). The first-import ceilings become the measured bytes, 184 and 159 above the TC-3947 ceilings of 53241 and 68650; the activation chunks stay under their 23412 and 24981 ceilings and keep them. This is a non-replica PR, so entries[] is unchanged. Details: TC-4650"
+  },
+  "tc503": {
+    "label": "multi-host KV sync and replica write failover, optional admission (TC-503)",
+    "ruling": "size-ruling: Sam 2026-12-17 (OpenBot channel \"Secrets Replication to Multiple Nodes\"), asked \"Approve a TC-503 size ruling for these exact numbers?\" (replica.mjs +324 B, replica.cjs +600 B gzip over the recorded limit), answered \"Approve ruling\": admit only the exact first-import allowance replica.mjs 53749 (+324) and replica.cjs 69409 (+600) gzip bytes over the TC-4650 caps of 53425 and 68809, the cumulative optional ledger totals with the #1332 row as measured by SQLite and PostgreSQL (run 50119601819, jobs 154537921266 and 154537921556), with zero headroom. Root, activation, gated and worker ceilings are unchanged. Details: TC-503",
+    "base": "6a531d07a6f729f8901593af0595a53e4a31e597",
+    "sourceCommits": [
+      "26314131a2a0973024ffb0abe16ab647a1642344"
+    ],
+    "canonicalCI": {
+      "run": "https://github.com/TinyCloudLabs/js-sdk/actions/runs/50119601819",
+      "jobs": [
+        "https://github.com/TinyCloudLabs/js-sdk/actions/runs/50119601819/job/154537921266",
+        "https://github.com/TinyCloudLabs/js-sdk/actions/runs/50119601819/job/154537921556"
+      ],
+      "before": {
+        "replica.mjs": 50492,
+        "replica.cjs": 65867,
+        "activation.mjs": 19145,
+        "activation.cjs": 20117
+      },
+      "after": {
+        "replica.mjs": 51001,
+        "replica.cjs": 66626,
+        "activation.mjs": 19144,
+        "activation.cjs": 20115
+      },
+      "delta": {
+        "replica.mjs": 509,
+        "replica.cjs": 759,
+        "activation.mjs": -1,
+        "activation.cjs": -2
+      }
+    },
+    "firstImport": {
+      "delta": {
+        "replica.mjs": 509,
+        "replica.cjs": 759
+      },
+      "ceiling": {
+        "replica.mjs": 53749,
+        "replica.cjs": 69409
+      }
+    },
+    "activation": {
+      "delta": {
+        "activation.mjs": -1,
+        "activation.cjs": -2
+      },
+      "ceiling": {
+        "activation.mjs": 23412,
+        "activation.cjs": 24981
+      }
+    },
+    "reason": "#1332 adds multi-host KV sync and replica write failover; its replica first import grows by the measured 509 B (replica.mjs) and 759 B (replica.cjs) gzip against merge base 6a531d07 (#1332's entries[] row). The cumulative optional ledger then totals RAW 53749 (replica.mjs) and EFFECTIVE 69409 (replica.cjs, after the fixed TC-2481 four-byte CJS retirement), 324 B and 600 B above the TC-4650 caps of 53425 and 68809, because earlier rows never subtracted later shrinkage; the direct first-import bytes are 51001 and 66626, well under those caps. The first-import ceilings become those exact totals; the activation chunks shrink by 1 B and 2 B and keep their 23412 and 24981 ceilings. Details: TC-503"
   }
 }

@@ -3,22 +3,23 @@ import { bytesToHex } from "@noble/hashes/utils";
 
 import { ReplicaError, ReplicaErrorCode, isReplicaError } from "./errors.js";
 import { assertReadable, effectiveAuthority, hashFromEtag, isInstant, kvPrefixCovers } from "./scope.js";
-import type {
-  AuthorityState,
-  AuthorityWindow,
-  Coverage,
-  FetchedContent,
-  GrantRecord,
-  LeaseToken,
-  ListOpts,
-  LocalEntry,
-  ReplicaLastError,
-  ReplicaState,
-  ReplicaStatus,
-  ReplicaStore,
-  ReplicaTransport,
-  SyncPage,
-  VerifiedChange,
+import {
+  shouldApplyStampedChange,
+  type AuthorityState,
+  type AuthorityWindow,
+  type Coverage,
+  type FetchedContent,
+  type GrantRecord,
+  type LeaseToken,
+  type ListOpts,
+  type LocalEntry,
+  type ReplicaLastError,
+  type ReplicaState,
+  type ReplicaStatus,
+  type ReplicaStore,
+  type ReplicaTransport,
+  type SyncPage,
+  type VerifiedChange,
 } from "./types.js";
 
 /** Metadata every local read carries: the replica reports observed state, never finality. */
@@ -77,6 +78,11 @@ export type ReplicaOptions = {
    * content, and a read of it reports `content_missing`.
    */
   contentFetch?: "eager" | "lazy";
+  /**
+   * Enable multi-host cursor switching (`cursorsByHost`) and LWW failover instead of
+   * raising `SOURCE_CHANGED` when syncing across replicated hosts.
+   */
+  multiHostFailover?: boolean;
 };
 
 const DEFAULT_PAGE_LIMIT = 500;
@@ -143,6 +149,7 @@ export class Replica {
   readonly #leaseTtlMs: number;
   readonly #onCommit: (() => void) | undefined;
   readonly #contentFetch: "eager" | "lazy";
+  readonly #multiHostFailover: boolean | undefined;
 
   /** Failed repair fetches of this session, by key and ETag hash. Never persisted: a new `Replica` retries afresh. */
   readonly #repairTries = new Map<string, { tries: number; nextAttemptAt: number }>();
@@ -155,6 +162,7 @@ export class Replica {
     this.#leaseTtlMs = options.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS;
     this.#onCommit = options.onCommit;
     this.#contentFetch = options.contentFetch ?? "eager";
+    this.#multiHostFailover = options.multiHostFailover;
   }
 
   async #state(): Promise<ReplicaState> {
@@ -379,10 +387,20 @@ export class Replica {
       promotedGrant: false,
       blobsCollected: 0,
     };
-    let cursor = state.cursor;
+    const multiHost = this.#multiHostFailover ?? config.multiHostFailover ?? false;
+    const cursorsByHost = state.cursorsByHost ?? {};
+    const hintedHost = typeof attempt.transport.nodeDid === "function"
+      ? attempt.transport.nodeDid()
+      : attempt.transport.nodeDid;
+    let cursor = multiHost
+      ? (hintedHost !== undefined && hintedHost !== null
+          ? (cursorsByHost[hintedHost] ?? null)
+          : state.cursor)
+      : state.cursor;
     // The source pin survives an automatic reset; only an explicit reset clears it.
     let pinned = state.nodeDid;
     let coverage = state.coverage;
+    let retriedFailoverNullCursor = false;
     // The retention CID this request presents: captured once so every page
     // commits under the same presented CID even if `setRetentionGrant` races.
     const retentionGrantCid = config.retentionGrantCid;
@@ -399,13 +417,23 @@ export class Replica {
           ...(attempt.signal === undefined ? {} : { signal: attempt.signal }),
         });
       } catch (error) {
-        if (isReplicaError(error, ReplicaErrorCode.RESET_REQUIRED) && report.resets === 0) {
-          const reason = typeof error.detail?.reason === "string" ? error.detail.reason : "reset-required";
-          await this.#store.reset(attempt.lease, `node: ${reason}`, { keepSource: true });
-          report.resets += 1;
-          cursor = null;
-          coverage = "empty";
-          continue;
+        if (isReplicaError(error, ReplicaErrorCode.RESET_REQUIRED)) {
+          if (multiHost && cursor !== null && !retriedFailoverNullCursor) {
+            // Failover to a different host invalidates another host's sealed
+            // cursor; switch cleanly to an empty cursor without wiping local
+            // LWW state unless an empty cursor itself fails.
+            retriedFailoverNullCursor = true;
+            cursor = null;
+            continue;
+          }
+          if (report.resets === 0) {
+            const reason = typeof error.detail?.reason === "string" ? error.detail.reason : "reset-required";
+            await this.#store.reset(attempt.lease, `node: ${reason}`, { keepSource: true });
+            report.resets += 1;
+            cursor = null;
+            coverage = "empty";
+            continue;
+          }
         }
         if (isReplicaError(error, ReplicaErrorCode.RETENTION_GRANT_REFUSED) && retentionGrant !== null) {
           throw new ReplicaError(error.code, error.message, { ...error.detail, retentionGrantCid: retentionGrant }, { cause: error });
@@ -413,10 +441,10 @@ export class Replica {
         throw error;
       }
 
-      this.#checkPage(page, config.space, config.prefix, pinned);
+      this.#checkPage(page, config.space, config.prefix, pinned, multiHost);
       // Fetch only while the attested window holds; the store re-checks it at commit.
       const window = this.#syncWindow(page.authority, attempt.grant);
-      const verified = await this.#verify(page, attempt);
+      const verified = await this.#verify(page, attempt, multiHost);
       coverage = page.more ? (coverage === "complete" ? "complete" : "bootstrapping") : "complete";
       const at = new Date(this.#now()).toISOString();
       // The store checks `window` against its clock inside the commit transaction.
@@ -456,7 +484,7 @@ export class Replica {
     return report;
   }
 
-  #checkPage(page: SyncPage, space: string, prefix: string, pinnedNodeDid: string | null): void {
+  #checkPage(page: SyncPage, space: string, prefix: string, pinnedNodeDid: string | null, multiHost = false): void {
     if (page.source.space !== space || page.source.prefix !== prefix) {
       throw new ReplicaError(
         ReplicaErrorCode.PROTOCOL_ERROR,
@@ -472,7 +500,7 @@ export class Replica {
         );
       }
     }
-    if (pinnedNodeDid !== null && page.source.nodeDid !== pinnedNodeDid) {
+    if (!multiHost && pinnedNodeDid !== null && page.source.nodeDid !== pinnedNodeDid) {
       throw new ReplicaError(
         ReplicaErrorCode.SOURCE_CHANGED,
         `The feed now comes from ${page.source.nodeDid}, not the pinned source ${pinnedNodeDid}. Reset the replica to follow a new source.`,
@@ -493,14 +521,24 @@ export class Replica {
   async #verify(
     page: SyncPage,
     attempt: Attempt,
+    multiHost: boolean,
   ): Promise<{ changes: VerifiedChange[]; blobs: Map<string, Uint8Array>; fetched: number }> {
     const blobs = new Map<string, Uint8Array>();
     const changes: VerifiedChange[] = [];
     const candidates: Array<{ index: number; key: string; etag: string; hash: string }> = [];
 
     for (const change of page.changes) {
+      const extra = {
+        ...(change.stamp === undefined ? {} : { stamp: change.stamp }),
+        ...(change.originHost === undefined ? {} : { originHost: change.originHost }),
+      };
+      const previous = await this.#store.get(change.key);
+      // Across hosts only stamps order a key's changes: an unstamped one cannot follow a stamped entry.
+      if (multiHost && previous?.stamp && !change.stamp) {
+        throw new ReplicaError(ReplicaErrorCode.PROTOCOL_ERROR, `The feed sent ${change.key} without a stamp, though the replica holds a stamped one; nothing was saved.`);
+      }
       if (change.deleted) {
-        changes.push({ key: change.key, deleted: true });
+        changes.push({ key: change.key, deleted: true, ...extra });
         continue;
       }
       const hash = hashFromEtag(change.etag);
@@ -509,11 +547,12 @@ export class Replica {
           key: change.key,
         });
       }
-      const previous = await this.#store.get(change.key);
+      // A change that loses to the stored stamp commits without content and fetches none.
+      const applies = shouldApplyStampedChange(previous, { deleted: false, hash, content: false, ...extra });
       // A metadata-only change moves position without changing the ETag.
-      const unchanged = previous !== undefined && !previous.deleted && previous.etag === change.etag && previous.content;
-      changes.push({ key: change.key, deleted: false, etag: change.etag, hash, metadata: change.metadata, content: unchanged });
-      if (!unchanged) candidates.push({ index: changes.length - 1, key: change.key, etag: change.etag, hash });
+      const unchanged = applies && previous !== undefined && !previous.deleted && previous.etag === change.etag && previous.content;
+      changes.push({ key: change.key, deleted: false, etag: change.etag, hash, metadata: change.metadata, content: unchanged, ...extra });
+      if (applies && !unchanged) candidates.push({ index: changes.length - 1, key: change.key, etag: change.etag, hash });
     }
 
     const held = await this.#store.hasContent([...new Set(candidates.map((candidate) => candidate.hash))]);
