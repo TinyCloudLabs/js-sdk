@@ -659,8 +659,10 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
     const relay = createECDH("prime256v1");
     relay.generateKeys();
     const request = { ...spec, resultEncryptionPublicJwk: relayPublicJwkOf(relay) };
-    const created = await createApprovalRequest({ request, issuerKey: signer, apiOrigin: linkApiOrigin, openkeyOrigin,
-      ...(options.expectedOwner === undefined ? {} : { expiresAt: new Date(Date.now() + PINNED_OWNER_LINK_LIFE_MS) }) });
+    // One clock reading for both times, so the signed life is exactly the intended window.
+    const now = Date.now();
+    const created = await createApprovalRequest({ request, issuerKey: signer, apiOrigin: linkApiOrigin, openkeyOrigin, now,
+      ...(options.expectedOwner ? { expiresAt: new Date(now + PINNED_OWNER_LINK_LIFE_MS) } : {}) });
     const profileKey = await ProfileManager.getKey(profile) as Ed25519PrivateJwk | null;
     entry = { version: 1, request, requestId: created.id, bodyCid: created.bodyCid, approvalUrl: created.link,
       requestExpiresAt: created.expiresAt, record: created.record, apiOrigin, linkApiOrigin, openkeyOrigin,

@@ -257,8 +257,9 @@ async function createPending(profile: Profile, want: WantedRequest, expected: Pe
   let created: CreatedLink & { readonly record: LinkRecord };
   try {
     // A profile bound to its owner accepts only that owner's approval, so its link stays open for the links service maximum (24 hours).
-    created = await createApprovalRequest({ request, issuerKey: want.signer, apiOrigin: want.linkApiOrigin, openkeyOrigin: want.openkeyOrigin,
-      ...(profile.ownerDid ? { expiresAt: new Date(Date.now() + LINK_TYPE_SPECS['openkey-approval-request'].maxLifeSeconds * 1000) } : {}) });
+    const now = Date.now();
+    created = await createApprovalRequest({ request, issuerKey: want.signer, apiOrigin: want.linkApiOrigin, openkeyOrigin: want.openkeyOrigin, now,
+      ...(profile.ownerDid ? { expiresAt: new Date(now + LINK_TYPE_SPECS['openkey-approval-request'].maxLifeSeconds * 1000) } : {}) });
   } catch (error) {
     if (!isLinkError(error)) throw error;
     throw new CourierError('link-unavailable', `Could not create the OpenKey approval link (${error.code}). Check the network and run \`${cmd('init --request')}\` again.`);

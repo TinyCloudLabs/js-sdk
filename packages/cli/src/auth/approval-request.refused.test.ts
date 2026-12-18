@@ -101,13 +101,14 @@ async function signedDelegation(actions = ["tinycloud.kv/list", "tinycloud.kv/ge
 }
 
 async function stage(delegation: Record<string, unknown>, options: { expectedOwner?: string; grantLifetimeSeconds?: number; resultExpiresAt?: string; breakBinding?: boolean; requestLifeMs?: number } = { expectedOwner: ownerDid }) {
+  const now = Date.now();
   const relay = createECDH("prime256v1"); relay.generateKeys();
   const recipientJwk = relayPublicJwkOf(relay);
   const request = { issuer: did, requestVersion: 1 as const, targetDid: did,
     targetPublicJwk: { kty: key.kty, crv: key.crv, x: key.x }, nodeOrigin: host, permissions: requested,
     grantLifetimeSeconds: options.grantLifetimeSeconds ?? 3600, resultEncryptionPublicJwk: recipientJwk };
   const prepared = await prepareLinkRecord({ type: "openkey-approval-request", plaintext: new TextEncoder().encode(JSON.stringify(request)),
-    issuerKey: signerFromJwk(key), apiOrigin: "https://api.tinycloud.xyz", expiresAt: new Date(Date.now() + (options.requestLifeMs ?? 3600_000)) });
+    issuerKey: signerFromJwk(key), apiOrigin: "https://api.tinycloud.xyz", now, expiresAt: new Date(now + (options.requestLifeMs ?? 3600_000)) });
   const ephemeral = createECDH("prime256v1"); ephemeral.generateKeys();
   const shared = ephemeral.computeSecret(Buffer.concat([
     Buffer.from([4]), Buffer.from(recipientJwk.x, "base64url"), Buffer.from(recipientJwk.y, "base64url"),

@@ -170,6 +170,11 @@ scenario('--rotate-key may bind a different owner (it re-pairs everything anyway
   stubSpaceProbe(t, readySpace);
   await firstInstall(ctx, WALLET_A);
   const printed = await request('--rotate-key');
+  // The rotation clears the bound owner, so the new link keeps the one-hour window.
+  const life = (created) => Date.parse(created.record.header.expiresAt) - Date.parse(created.record.header.issuedAt);
+  assert.equal(fx.created.length, 2);
+  const rotated = fx.created[1];
+  assert.ok(life(rotated) > 3_599_000 && life(rotated) <= 3_600_000, `rotated link life ${life(rotated)}`);
   await fx.approve(printed.openkeyUrl, { grant: { wallet: WALLET_B } });
   const run = await courier('--wait');
   assert.equal(run.code, 0, run.stderr);
