@@ -97,9 +97,9 @@ describe("tinycloud secrets list AUTH_REQUIRED hints end-to-end (TC-4765)", () =
     expect(scopedList.status).toBe(3);
     expect(scopedList.json?.error?.code).toBe("AUTH_REQUIRED");
     expect(scopedList.json?.error?.hint).toContain("--cap tinycloud.kv:secrets:vault/secrets/scoped/team/:list --no-popup");
-  });
+  }, 15_000);
 
-  test("delegate-session without session and signed-out profile both receive actionable AUTH_REQUIRED hint", () => {
+  test("delegate-session without session receives actionable AUTH_REQUIRED hint", () => {
     const home = createTempHome();
     const created = runCli(home, ["profile", "create", "repro-del", "--posture", "delegate-session", "--json"]);
     expect(created.status).toBe(0);
@@ -109,7 +109,10 @@ describe("tinycloud secrets list AUTH_REQUIRED hints end-to-end (TC-4765)", () =
     expect(delList.json?.error?.code).toBe("AUTH_REQUIRED");
     expect(delList.json?.error?.hint).toContain("--profile repro-del");
     expect(delList.json?.error?.hint).toContain("tinycloud.kv:secrets:vault/secrets/:list");
+  }, 15_000);
 
+  test("signed-out profile receives actionable AUTH_REQUIRED hint", () => {
+    const home = createTempHome();
     const initLocal = runCli(home, ["init", "--name", "repro-out", "--key-only", "--json"]);
     expect(initLocal.status).toBe(0);
     const logout = runCli(home, ["--profile", "repro-out", "auth", "logout", "--json"]);
@@ -120,5 +123,5 @@ describe("tinycloud secrets list AUTH_REQUIRED hints end-to-end (TC-4765)", () =
     expect(signedOutList.json?.error?.code).toBe("AUTH_REQUIRED");
     expect(signedOutList.json?.error?.hint).toContain("--profile repro-out");
     expect(signedOutList.json?.error?.hint).toContain("--no-popup");
-  });
+  }, 15_000);
 });

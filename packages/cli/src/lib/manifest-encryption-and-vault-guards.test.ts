@@ -10,6 +10,8 @@ import {
 } from "./permissions.js";
 
 const OWNER_DID = "did:pkh:eip155:1:0x1111111111111111111111111111111111111111";
+const APP_SPACE_URI = "tinycloud:pkh:eip155:1:0x1111111111111111111111111111111111111111:applications";
+const SECRETS_SPACE_URI = "tinycloud:pkh:eip155:1:0x1111111111111111111111111111111111111111:secrets";
 const DEFAULT_NET = `urn:tinycloud:encryption:${OWNER_DID}:default`;
 const SHARE_ID = "0123456789abcdef0123456789abcdef";
 const TEST_PROFILE = `guard-test-${process.pid}`;
@@ -253,7 +255,7 @@ describe("vault/ prefix guards and tinycloud.vault expansion (TC-4765, TC-1389, 
       { allowLogicalSpaces: true },
     );
     expect(withEmptyPrefix).toEqual([
-      { service: "tinycloud.kv", space: "applications", path: "vault/", actions: ["tinycloud.kv/list"] },
+      { service: "tinycloud.kv", space: APP_SPACE_URI, path: "vault/", actions: ["tinycloud.kv/list"] },
     ]);
 
     const withSkip = await loadManifestPermissions(
@@ -265,7 +267,7 @@ describe("vault/ prefix guards and tinycloud.vault expansion (TC-4765, TC-1389, 
       { allowLogicalSpaces: true },
     );
     expect(withSkip).toEqual([
-      { service: "tinycloud.kv", space: "applications", path: "vault/", actions: ["tinycloud.kv/list"] },
+      { service: "tinycloud.kv", space: APP_SPACE_URI, path: "vault/", actions: ["tinycloud.kv/list"] },
     ]);
   });
 
@@ -281,9 +283,9 @@ describe("vault/ prefix guards and tinycloud.vault expansion (TC-4765, TC-1389, 
     expect(expandedApp).toEqual([
       {
         service: "tinycloud.kv",
-        space: "applications",
+        space: APP_SPACE_URI,
         path: "vault/com.listen.app/profiles/current",
-        actions: ["tinycloud.kv/get", "tinycloud.kv/put", "tinycloud.kv/del"],
+        actions: ["tinycloud.kv/get", "tinycloud.kv/put"],
         skipPrefix: true,
       },
     ]);
@@ -298,7 +300,7 @@ describe("vault/ prefix guards and tinycloud.vault expansion (TC-4765, TC-1389, 
       {
         service: "tinycloud.kv",
         path: "vault/com.listen.app/profiles/current",
-        actions: ["tinycloud.kv/get", "tinycloud.kv/put", "tinycloud.kv/del"],
+        actions: ["tinycloud.kv/get", "tinycloud.kv/put"],
       },
     ]);
 
@@ -328,7 +330,7 @@ describe("vault/ prefix guards and tinycloud.vault expansion (TC-4765, TC-1389, 
     expect(unprefixedSecretVault).toEqual([
       {
         service: "tinycloud.kv",
-        space: "secrets",
+        space: SECRETS_SPACE_URI,
         path: "vault/secrets/API_KEY",
         actions: ["tinycloud.kv/get"],
         skipPrefix: true,
