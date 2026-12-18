@@ -535,7 +535,7 @@ export class Replica {
       const previous = await this.#store.get(change.key);
       // Across hosts only stamps order a key's changes: an unstamped one cannot follow a stamped entry.
       if (multiHost && previous?.stamp && !change.stamp) {
-        throw new ReplicaError(ReplicaErrorCode.PROTOCOL_ERROR, `The feed sent ${change.key} without a stamp, though the replica holds a stamped one; nothing was saved.`);
+        throw new ReplicaError(ReplicaErrorCode.PROTOCOL_ERROR, `The feed sent ${change.key} without a stamp, though the replica holds a stamped entry; nothing was saved.`);
       }
       if (change.deleted) {
         changes.push({ key: change.key, deleted: true, ...extra });
