@@ -2,6 +2,7 @@ import type { IKVService } from "@tinycloud/sdk-services";
 import { CredentialError, canonicalDigest } from "./store-core";
 import { verifyHeldEmailCredential, type HeldEmailCredentialOptions, type VerifiedHeldEmailCredential } from "./credential";
 import { parsePkhDid, pkhPrincipalsEqual, toChecksumAddress } from "./did";
+import { isObject } from "./encoding";
 import { HeldCredentialError, refuse } from "./errors";
 import { IssuerSet } from "./issuer-set";
 
@@ -638,7 +639,19 @@ export interface SelectValidHeldRecordsInput extends HeldIssuerPolicy {
 }
 
 /** The two KV calls `readValidHeldRecords` makes. An `IKVService` satisfies it. */
-export type HeldStoreReader = Pick<IKVService, "list" | "get">;
+export interface HeldStoreReader {
+  list(options?: { prefix?: string; limit?: number }): Promise<
+    | { readonly ok: true; readonly data?: { readonly keys?: readonly unknown[] } }
+    | { readonly ok: false; readonly error?: unknown }
+  >;
+  get(
+    key: string,
+    options?: { maxResponseBytes?: number },
+  ): Promise<
+    | { readonly ok: true; readonly data?: { readonly data?: unknown } }
+    | { readonly ok: false; readonly error?: unknown }
+  >;
+}
 
 export interface ReadValidHeldRecordsInput extends HeldIssuerPolicy {
   /** Needs `kv list` and `kv get` on `heldPrefix(ownerDid)` only. */
@@ -649,6 +662,9 @@ export interface ReadValidHeldRecordsInput extends HeldIssuerPolicy {
   readonly now: Date;
 }
 
+const UTF8_ENCODER = new TextEncoder();
+const ACCEPTED_ISSUER_DID = /^did:[a-z0-9]+:\S+$/;
+
 /**
  * Configuration checks shared by the bounded readers, made before anything is read, so a configuration mistake throws
  * instead of reading as "no records". Returns the canonical owner.
@@ -658,16 +674,33 @@ function checkedReadConfig(input: { readonly ownerDid: unknown; readonly now: un
   const { now, issuerSet, acceptedIssuers, didMethods } = input;
   if (!(now instanceof Date) || Number.isNaN(now.getTime())) refuse("bad-config", "now must be a valid Date");
   if (!IssuerSet.is(issuerSet)) refuse("bad-config", "issuerSet must come from parseIssuerSet");
-  if (!didMethods || !Array.isArray(didMethods.issuer)) refuse("bad-config", "didMethods is required");
+  if (!didMethods || typeof didMethods !== "object" || !Array.isArray(didMethods.issuer)) refuse("bad-config", "didMethods is required");
   if (!Array.isArray(acceptedIssuers) || acceptedIssuers.length === 0) refuse("bad-config", "acceptedIssuers must not be empty");
+  for (const rawEntry of acceptedIssuers) {
+    const entry: unknown = rawEntry;
+    if (
+      !isObject(entry) ||
+      typeof entry.issuerDid !== "string" ||
+      !ACCEPTED_ISSUER_DID.test(entry.issuerDid) ||
+      (entry.kid !== undefined && (typeof entry.kid !== "string" || entry.kid.length === 0))
+    ) {
+      refuse("bad-config", "each acceptedIssuers entry must have a valid issuerDid");
+    }
+  }
   return owner;
 }
 
-/** UTF-8 byte length of the stored JSON: the text itself, or the value serialised. Undefined when it cannot be measured. */
+/**
+ * UTF-8 byte length of the stored JSON (the text itself, or the value serialised), or `undefined` when it cannot be
+ * serialised or exceeds `HELD_RECORD_MAX_BYTES`. Short-circuits on string length before UTF-8 encoding because UTF-8
+ * byte length is always at least UTF-16 `.length`.
+ */
 function storedBytes(value: unknown): number | undefined {
   try {
     const text = typeof value === "string" ? value : JSON.stringify(value);
-    return typeof text === "string" ? new TextEncoder().encode(text).length : undefined;
+    if (typeof text !== "string" || text.length > HELD_RECORD_MAX_BYTES) return undefined;
+    const bytes = UTF8_ENCODER.encode(text).length;
+    return bytes > HELD_RECORD_MAX_BYTES ? undefined : bytes;
   } catch {
     return undefined;
   }
@@ -694,6 +727,33 @@ function candidateKeys(keys: readonly unknown[], prefix: string): string[] {
   return [...seen];
 }
 
+async function selectCandidates(
+  keys: readonly string[],
+  load: (key: string) => Promise<{ readonly present: true; readonly raw: unknown } | { readonly present: false }>,
+  owner: string,
+  policy: HeldIssuerPolicy,
+  now: Date,
+): Promise<readonly HeldMatch[]> {
+  const matches: HeldMatch[] = [];
+  let totalBytes = 0;
+  for (const key of keys) {
+    if (totalBytes >= HELD_READ_MAX_TOTAL_BYTES) break;
+    const loaded = await load(key);
+    if (!loaded.present) continue;
+    const bytes = storedBytes(loaded.raw);
+    if (bytes === undefined || bytes > HELD_RECORD_MAX_BYTES) continue;
+    if (totalBytes + bytes > HELD_READ_MAX_TOTAL_BYTES) break;
+    totalBytes += bytes;
+    try {
+      const reading = await judgeHeld(storedValue(loaded.raw), key, owner, policy, now);
+      if (reading.kind === "verified" && clearsReuseMargin(reading.match.verified.expiresAt, now)) matches.push(reading.match);
+    } catch {
+      // The configuration was checked before any record was read, so a refusal here is this record's: it is skipped.
+    }
+  }
+  return matches.sort(byNewestIssued);
+}
+
 async function selectFrom(entries: readonly HeldRecordEntry[], owner: string, policy: HeldIssuerPolicy, now: Date): Promise<readonly HeldMatch[]> {
   const prefix = heldPrefix(owner);
   const byKey = new Map<string, unknown>();
@@ -701,22 +761,13 @@ async function selectFrom(entries: readonly HeldRecordEntry[], owner: string, po
     if (typeof entry !== "object" || entry === null || typeof entry.key !== "string" || byKey.has(entry.key)) continue;
     byKey.set(entry.key, entry.value);
   }
-  const matches: HeldMatch[] = [];
-  let totalBytes = 0;
-  for (const key of candidateKeys([...byKey.keys()], prefix)) {
-    const raw = byKey.get(key);
-    const bytes = storedBytes(raw);
-    if (bytes === undefined || bytes > HELD_RECORD_MAX_BYTES) continue;
-    if (totalBytes + bytes > HELD_READ_MAX_TOTAL_BYTES) break;
-    totalBytes += bytes;
-    try {
-      const reading = await judgeHeld(storedValue(raw), key, owner, policy, now);
-      if (reading.kind === "verified" && clearsReuseMargin(reading.match.verified.expiresAt, now)) matches.push(reading.match);
-    } catch {
-      // The configuration was checked before any record was read, so a refusal here is this record's: it is skipped.
-    }
-  }
-  return matches.sort(byNewestIssued);
+  return selectCandidates(
+    candidateKeys([...byKey.keys()], prefix),
+    async (key) => ({ present: true, raw: byKey.get(key) }),
+    owner,
+    policy,
+    now,
+  );
 }
 
 /**
@@ -735,8 +786,8 @@ async function selectFrom(entries: readonly HeldRecordEntry[], owner: string, po
  * further record is considered. Order of the result: newest `issuedAt` first, equal `issuedAt` by ascending `recordId`.
  *
  * Throws only for the caller's configuration, before any record is judged: an owner that is not an Ethereum mainnet
- * did:pkh (`CredentialError` `ACTIVE_SESSION_REQUIRED`), or an invalid `now`, `issuerSet`, `didMethods` or empty
- * `acceptedIssuers` (`HeldCredentialError` `bad-config`).
+ * did:pkh (`CredentialError` `ACTIVE_SESSION_REQUIRED`), or an invalid `now`, `issuerSet`, `didMethods`, or
+ * empty/malformed `acceptedIssuers` (`HeldCredentialError` `bad-config`).
  */
 export async function selectValidHeldRecords(input: SelectValidHeldRecordsInput): Promise<readonly HeldMatch[]> {
   const owner = checkedReadConfig(input);
@@ -745,32 +796,46 @@ export async function selectValidHeldRecords(input: SelectValidHeldRecordsInput)
 
 /**
  * Reads and returns the valid held records of one selected account with a bounded number of KV calls: one `kv.list` of
- * `heldPrefix(ownerDid)` (limit `HELD_READ_MAX_RECORDS`, no cursor followed) and one `kv.get` per record key, at most
- * `HELD_READ_MAX_RECORDS`. Each record is judged as in `selectValidHeldRecords`, with the same caps.
+ * `heldPrefix(ownerDid)` (limit `HELD_READ_MAX_RECORDS`, no cursor followed) and one `kv.get`
+ * (`{ maxResponseBytes: HELD_RECORD_MAX_BYTES }`) per record key, at most `HELD_READ_MAX_RECORDS`, stopping once the
+ * `HELD_READ_MAX_TOTAL_BYTES` read budget is reached. Each record is judged as in `selectValidHeldRecords`, with the same caps.
  *
  * Never throws for the store: a list or get that throws or resolves not-ok, a key that is gone, and any record that is
  * unreadable or invalid are skipped silently; a listing that cannot be read is `[]`. It throws only for the caller's
- * configuration, before any KV call (see `selectValidHeldRecords`).
+ * configuration (`kv` or the options checked by `selectValidHeldRecords`), before any KV call.
  */
 export async function readValidHeldRecords(input: ReadValidHeldRecordsInput): Promise<readonly HeldMatch[]> {
   const owner = checkedReadConfig(input);
+  if (
+    typeof input.kv !== "object" ||
+    input.kv === null ||
+    typeof input.kv.list !== "function" ||
+    typeof input.kv.get !== "function"
+  ) {
+    refuse("bad-config", "kv must provide list and get functions");
+  }
   const prefix = heldPrefix(owner);
   let keys: string[];
   try {
     const listing = await input.kv.list({ prefix, limit: HELD_READ_MAX_RECORDS });
-    if (!listing.ok || !Array.isArray(listing.data?.keys)) return [];
+    if (!listing?.ok || !Array.isArray(listing.data?.keys)) return [];
     keys = candidateKeys(listing.data.keys, prefix);
   } catch {
     return [];
   }
-  const entries: HeldRecordEntry[] = [];
-  for (const key of keys) {
-    try {
-      const got = await input.kv.get(key);
-      if (got.ok) entries.push({ key, value: got.data?.data });
-    } catch {
-      // An unreadable record is skipped like an invalid one.
-    }
-  }
-  return selectFrom(entries, owner, input, input.now);
+  return selectCandidates(
+    keys,
+    async (key) => {
+      try {
+        const got = await input.kv.get(key, { maxResponseBytes: HELD_RECORD_MAX_BYTES });
+        return got?.ok ? { present: true, raw: got.data?.data } : { present: false };
+      } catch {
+        // An unreadable record is skipped like an invalid one.
+        return { present: false };
+      }
+    },
+    owner,
+    input,
+    input.now,
+  );
 }
