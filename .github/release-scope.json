@@ -12,6 +12,7 @@
     "@tinycloud/cli",
     "@tinycloud/operations",
     "@tinycloud/share-envelope",
+    "@tinycloud/share-sdk",
     "@tinycloud/web-sdk-wasm",
     "@tinycloud/node-sdk-wasm"
   ],
@@ -26,6 +27,7 @@
     "@tinycloud/cli": "1.26.1",
     "@tinycloud/operations": "0.13.4",
     "@tinycloud/share-envelope": "1.7.0",
+    "@tinycloud/share-sdk": "1.8.0",
     "@tinycloud/web-sdk-wasm": "2.0.1",
     "@tinycloud/node-sdk-wasm": "2.0.0"
   },
