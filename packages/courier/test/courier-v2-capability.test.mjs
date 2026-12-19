@@ -13,7 +13,8 @@ const check = (proof, account, holder, ability, room = 'team', at = Date.now(), 
 test('a wallet CACAO grants each Room Manager ability on every room, and nothing it does not name', async () => {
   const w = wallet(); const d = key();
   const proof = await w.delegate(d.did, [{ path: 'rooms/', abilities: MANAGER }]);
-  for (const a of MANAGER) assert.equal((await check(proof, w.account, d.did, a)).ability, a);
+  for (const a of MANAGER.filter((x) => x !== 'room.join')) assert.equal((await check(proof, w.account, d.did, a)).ability, a);
+  // room.join on every room only lets the manager hand out tickets; a join itself names one room.
   await assert.rejects(check(proof, w.account, d.did, 'room.join'), /does not grant room.join/);
   await assert.rejects(check(proof, w.account, key().did, 'room.post'), /not delegated to the signing device/);
   await assert.rejects(check(proof, wallet().account, d.did, 'room.post'), /not signed by the room account/);

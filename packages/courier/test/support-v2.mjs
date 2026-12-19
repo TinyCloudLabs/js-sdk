@@ -3,7 +3,7 @@
 import { SiweMessage } from 'siwe';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { device } from '../dist/mls/mls.js';
-import { courierResource, fullAbility, proofCids } from '../dist/mls/v2/capability.js';
+import { fullAbility, proofCids } from '../dist/mls/v2/capability.js';
 
 const enc = new TextEncoder();
 
@@ -59,13 +59,20 @@ export function wallet(chainId = 1) {
   const key = privateKeyToAccount(generatePrivateKey());
   const did = `did:pkh:eip155:${chainId}:${key.address}`;
   const account = `did:pkh:eip155:${chainId}:${key.address.toLowerCase()}`;
+  const space = `tinycloud:pkh:eip155:${chainId}:${key.address}:agents`;
+  // Like a TinyCloud wallet approval: the space names the account with its checksummed address, and the
+  // grant covers the storage and change events the rooms live in.
+  const storage = {
+    [`${space}/kv/xyz.tinycloud.courier/`]: Object.fromEntries(['del', 'get', 'list', 'metadata', 'put'].map((a) => [`tinycloud.kv/${a}`, [{}]])),
+    [`${space}/hooks/kv/xyz.tinycloud.courier`]: { 'tinycloud.hooks/subscribe': [{}] },
+  };
   return {
-    key, did, account,
+    key, did, account, space, storage,
     /** Sign one CACAO delegating `grants` [{path, abilities}] to `audience` (a did:key). */
     async delegate(audience, grants, { issuedAt = Date.now() - 60_000, expiresAt = Date.now() + 7 * 86_400_000, notBefore, terminal } = {}) {
-      const att = {};
+      const att = { ...storage };
       for (const g of grants) {
-        const res = courierResource(account, g.path);
+        const res = `${space}/courier/${g.path}`;
         att[res] = { ...(att[res] ?? {}), ...Object.fromEntries(g.abilities.map((a) => [fullAbility(a), [{}]])) };
       }
       const mode = terminal ? ',"xyz.tinycloud.policy/delegationMode":"terminal"' : '';
@@ -92,7 +99,7 @@ export function wallet(chainId = 1) {
   };
 }
 
-export const MANAGER = ['room.create', 'room.admit', 'room.remove', 'invite.issue', 'agent.add', 'room.post'];
+export const MANAGER = ['room.create', 'room.admit', 'room.remove', 'invite.issue', 'agent.add', 'room.join', 'room.post'];
 export const newDevice = () => device(4);
 
 /** In-memory TinyCloud KV node: create-once writes (412), node-side revocation, change events (SSE stand-in). */

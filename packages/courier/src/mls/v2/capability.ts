@@ -176,7 +176,11 @@ function hopLink(jwt:string):Link{
 }
 
 // ---------- containment ----------
-function stripScheme(r:string){return r.startsWith('tinycloud://')?r.slice('tinycloud://'.length):r}
+/** Compare resources without the scheme and with the account address in one case (wallets sign it checksummed). */
+function stripScheme(r:string){
+  const bare=r.startsWith('tinycloud://')?r.slice('tinycloud://'.length):r
+  return bare.replace(/^(tinycloud:pkh:eip155:\d+:)(0x[0-9a-fA-F]{40})(?=:)/,(_,p:string,a:string)=>p+a.toLowerCase())
+}
 /** True when `child` names the same resource as `parent` or one below it. */
 export function resourceExtends(child:string,parent:string){
   const c=stripScheme(child), p=stripScheme(parent)
@@ -290,30 +294,39 @@ export interface UcanFields{
 }
 /** Sign one attenuation hop as a compact EdDSA UCAN JWT. */
 export function issueUcan(f:UcanFields):string{
-  const iss=didKeyOf(ed25519.getPublicKey(f.seed))
-  const header={alg:'EdDSA',typ:'JWT'}
-  const payload:Record<string,unknown>={iss,aud:f.audience,att:f.att,prf:f.prf,exp:Math.floor(f.exp),
+  const pub=ed25519.getPublicKey(f.seed)
+  const did=didKeyOf(pub)
+  // The shape TinyCloud nodes accept at POST /delegate: UCAN 0.10.0, the signer's JWK, and a key DID URL.
+  const header={alg:'EdDSA',jwk:{kty:'OKP',crv:'Ed25519',x:base64urlnopad.encode(pub)},typ:'JWT',ucv:'0.10.0'}
+  const payload:Record<string,unknown>={iss:`${did}#${did.slice('did:key:'.length)}`,aud:f.audience,att:f.att,prf:f.prf,exp:Math.floor(f.exp),
     ...(f.nbf!==undefined?{nbf:Math.floor(f.nbf)}:{}),...(f.terminal?{fct:[{[TERMINAL_FACT_KEY]:'terminal'}]}:{}),
-    ...(f.nonce?{nnc:f.nonce}:{})}
+    nnc:f.nonce??`urn:uuid:${crypto.randomUUID()}`}
   const h=base64urlnopad.encode(enc.encode(JSON.stringify(header)))
   const p=base64urlnopad.encode(enc.encode(JSON.stringify(payload)))
   const s=base64urlnopad.encode(ed25519.sign(enc.encode(`${h}.${p}`),f.seed))
   return `${h}.${p}.${s}`
 }
 /** The CID and audience of the last link of a proof, without verification (for building children). */
-export async function lastLink(proof:CapabilityProof):Promise<{cid:string;audience:string;expiresAt:number}>{
+export async function lastLink(proof:CapabilityProof):Promise<{cid:string;audience:string;expiresAt:number;space?:string}>{
   const hops=proof.hops??[]
-  if(hops.length){const l=hopLink(hops[hops.length-1]!);return {cid:l.cid,audience:l.audience,expiresAt:l.expiresAt}}
+  if(hops.length){const l=hopLink(hops[hops.length-1]!);return {cid:l.cid,audience:l.audience,expiresAt:l.expiresAt,...spaceOf(l.att)}}
   const r=await parseSignedSiweCacao(proof.root)
   const exp=r.expiresAt?Date.parse(r.expiresAt):Number.POSITIVE_INFINITY
-  return {cid:r.cid,audience:bareDid(r.audience),expiresAt:exp}
+  return {cid:r.cid,audience:bareDid(r.audience),expiresAt:exp,...spaceOf(r.attenuation as Attenuation)}
 }
+/** The agents space exactly as the parent names it: nodes compare resource names byte for byte. */
+function spaceOf(att:Attenuation):{space?:string}{
+  for(const res of Object.keys(att)){const i=res.indexOf('/courier/');if(i>0)return {space:res.slice(0,i)}}
+  return {}
+}
+/** The agents space as the wallet signed it in `proof`. */
+export async function proofSpace(proof:CapabilityProof,account:string):Promise<string>{return (await lastLink(proof)).space??courierSpace(account)}
 /** Delegate part of `proof` to `audience` with one more hop signed by the current holder's seed. */
 export async function delegate(proof:CapabilityProof,args:{seed:Uint8Array;audience:string;account:string;grants:{path:string;abilities:CourierAbility[]}[];extra?:Attenuation;expiresAt:number;notBefore?:number;terminal?:boolean}):Promise<CapabilityProof>{
   const parent=await lastLink(proof)
   const att:Attenuation={}
   for(const g of args.grants){
-    const res=courierResource(args.account,g.path)
+    const res=`${parent.space??courierSpace(args.account)}/courier/${g.path}`
     att[res]={...(att[res]??{}),...Object.fromEntries(g.abilities.map(a=>[fullAbility(a),[{}]]))}
   }
   for(const [res,abilities] of Object.entries(args.extra??{}))att[res]={...(att[res]??{}),...abilities}

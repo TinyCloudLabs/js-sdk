@@ -594,7 +594,8 @@ export const COURIER_PERMISSION_SERVICE = "tinycloud.courier";
  * - `invite.issue`: sign invite policies and mint room invite tickets
  * - `agent.add`: enroll agents and add them to rooms
  * - `room.post`: post as the delegating person
- * - `room.join`: self-join one room under a signed invite (scope `rooms/<roomId>` only)
+ * - `room.join`: self-join a room under a signed invite. On `rooms/` it only lets the holder pass single-room
+ *   tickets on to guests
  */
 export const COURIER_ABILITIES = Object.freeze([
   "room.create",
@@ -612,8 +613,7 @@ const COURIER_ROOM_PATH = /^rooms\/(?:[A-Za-z0-9_-]{1,128})?$/;
 /**
  * Expand a `tinycloud.courier` manifest entry. `path` is `rooms/` (every
  * room) or `rooms/<roomId>` (one room) in the owner's space; the manifest
- * prefix never applies. `room.create` needs `rooms/` and `room.join` needs
- * one room.
+ * prefix never applies. `room.create` needs `rooms/`.
  */
 function expandCourierPermissionEntry(entry: PermissionEntry): PermissionEntry {
   if (typeof entry.path !== "string" || !COURIER_ROOM_PATH.test(entry.path)) {
@@ -636,9 +636,6 @@ function expandCourierPermissionEntry(entry: PermissionEntry): PermissionEntry {
     }
     if (short === "room.create" && entry.path !== "rooms/") {
       throw new ManifestValidationError('tinycloud.courier room.create requires path "rooms/"');
-    }
-    if (short === "room.join" && entry.path === "rooms/") {
-      throw new ManifestValidationError('tinycloud.courier room.join requires one room ("rooms/<roomId>")');
     }
     const full = `${COURIER_PERMISSION_SERVICE}/${short}`;
     if (!actions.includes(full)) actions.push(full);

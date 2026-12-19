@@ -19,7 +19,7 @@ test('presets are valid manifest entries and need one approval each', () => {
   }
   const courier = roomManagerPermissions().filter((p) => p.service === 'tinycloud.courier');
   assert.equal(courier.length, 1);
-  assert.ok(!courier[0].actions.includes('room.join'));
+  assert.ok(!courier[0].actions.includes('room.post'), 'an agent never posts as the person');
   const web = webAppPermissions();
   assert.ok(web.some((p) => p.service === 'tinycloud.courier' && p.actions.includes('room.post')));
   assert.ok(web.some((p) => p.service === 'tinycloud.encryption'));
@@ -40,7 +40,7 @@ test('acceptance: one signature, invite, offline join with an email code, web po
   assert.equal(signatures, 1);
 
   // 2. It asks "a specific person or anyone?" and returns a link for one email address.
-  const inv = await client.invite(node, roomA, agentA, { spaceId: 'agents', host: 'https://node.example', mode: 'person', recipient: { kind: 'email', value: 'bea@example.com' } });
+  const inv = await client.invite(node, roomA, agentA, { spaceId: owner.space, host: 'https://node.example', mode: 'person', recipient: { kind: 'email', value: 'bea@example.com' } });
   assert.match(inv.url, /^https:\/\/courier\.tinycloud\.xyz\/join#v=3&/);
 
   // 4. From here the first agent and the owner's browser are offline: only the guest writes.
@@ -60,7 +60,7 @@ test('acceptance: one signature, invite, offline join with an email code, web po
   const woke = { A: [], B: [] };
   const errors = [];
   const pending = [];
-  const listen = (name, room, dev) => node.subscribe('xyz.tinycloud.courier/streams/launch/messages/', () => {
+  const listen = (name, room, dev) => node.subscribe('xyz.tinycloud.courier/streams/launch/msg/', () => {
     pending.push(client.sync(node, room, { recipients: { email: issuer.verifier } }).then((got) => {
       woke[name].push(...got.map((m) => ({ body: m.body, sender: m.sender, from: m.device === dev.id ? 'self' : 'other' })));
     }, (e) => errors.push(`${name}: ${e.message}`)));
