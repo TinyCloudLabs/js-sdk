@@ -2,6 +2,7 @@
 // messages and wakes in one vault, and talks to each room's node through `connect`. Browser-safe.
 import {base64urlnopad} from '@scure/base'
 import {CourierError} from '../../errors.js'
+import {EXT} from '../../keys.js'
 import type {CreatedInvite, InviteInfo, Member, Post, Snapshot, Vault} from '../contract.js'
 import {device as newDevice, type Device} from '../mls.js'
 import type {HooksLike} from '../ports.js'
@@ -89,6 +90,23 @@ interface From{name:string;role:'human'|'agent'}
 
 export const TASK_STATES=['submitted','working','input-required','completed','canceled','failed','rejected','auth-required','unknown'] as const
 const MAX_TEXT=16_000, MAX_MENTIONS=32, MAX_MESSAGES=5000, MAX_WAKES=1000, MAX_WOKEN=4000, LOOP_CAP=5
+
+/** The A2A form of a post, attached when the sender gives none: a Message, or a Task status for a task update. */
+function defaultA2A(owner:string,sender:string,role:'human'|'agent',room:string,id:string,at:number,text:string,replyTo?:string,task?:Post['task']):Record<string,unknown>{
+  const r=role==='human'?'ROLE_USER':'ROLE_AGENT'
+  if(task){
+    const norm=task.state.trim().toUpperCase().replace(/-/g,'_')
+    const state=norm.startsWith('TASK_STATE_')?norm:`TASK_STATE_${norm}`
+    const contextId=task.contextId||room
+    return {
+      id:task.id,contextId,
+      status:{state,timestamp:new Date(at).toISOString(),message:{messageId:id,contextId,taskId:task.id,role:r,parts:[{text:text||state,mediaType:'text/plain'}]}},
+      ...(task.artifacts?.length?{artifacts:task.artifacts.map((a,i)=>({artifactId:`${task.id}-art-${i}`,name:a.name,parts:[{text:a.text,mediaType:'text/markdown'}]}))}:{}),
+      metadata:{[EXT]:{}},
+    }
+  }
+  return {messageId:id,contextId:room,role:r,parts:[{text,mediaType:'text/plain'}],referenceTaskIds:[],metadata:{[EXT]:{from:{owner,agent:sender},intent:replyTo?'answer':'inform',inReplyTo:replyTo??null}}}
+}
 const ID=/^[A-Za-z0-9_-]{8,64}$/
 const TASK_ID=/^[A-Za-z0-9_.:-]{1,128}$/
 const NAMELESS='Room'
@@ -460,7 +478,8 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
       if(named.length>MAX_MENTIONS||named.some(m=>!people.has(m)))bad('You can only mention people in the room.')
       if(replyTo!==undefined&&!s.messages.some(m=>m.id===replyTo&&m.room===room))bad('The message you reply to is not in this room.')
       const t=cleanTask(task)
-      const p:Post={id:rid('ms_'),room,sender:self,text,at:now(),mentions:named,...(replyTo!==undefined?{replyTo}:{}),...(t?{task:t}:{}),...(a2a!==undefined?{a2a}:{})}
+      const id=rid('ms_'),at=now()
+      const p:Post={id,room,sender:self,text,at,mentions:named,...(replyTo!==undefined?{replyTo}:{}),...(t?{task:t}:{}),a2a:a2a??defaultA2A(r.account,self,from.role,room,id,at,text,replyTo,t)}
       const {room:_r,sender:_s,...body}=p
       if(r.client.behind)await rejoin(r)
       await post(r,{t:'post',from,post:body})
