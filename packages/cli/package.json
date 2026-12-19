@@ -1,6 +1,6 @@
 {
   "name": "@tinycloud/cli",
-  "version": "1.27.0",
+  "version": "1.27.1",
   "description": "TinyCloud CLI - manage data, delegations, and nodes from the terminal",
   "author": "TinyCloud, Inc.",
   "license": "EGPL",
@@ -37,13 +37,13 @@
     "postpack": "node scripts/release-shrinkwrap.mjs postpack"
   },
   "dependencies": {
-    "@tinycloud/share-sdk": "1.8.1",
+    "@tinycloud/share-sdk": "1.9.0",
     "@tinycloud/share-envelope": "1.8.0",
-    "@tinycloud/node-sdk": "3.33.1",
+    "@tinycloud/node-sdk": "3.34.0",
     "@tinycloud/node-sdk-wasm": "2.0.0",
-    "@tinycloud/sdk-core": "3.33.1",
-    "@tinycloud/sdk-services": "3.33.0",
-    "@tinycloud/operations": "0.13.5",
+    "@tinycloud/sdk-core": "3.34.0",
+    "@tinycloud/sdk-services": "3.34.0",
+    "@tinycloud/operations": "0.13.6",
     "chalk": "^5.3.0",
     "commander": "^14.0.0",
     "jsdom": "26.1.0",
@@ -52,8 +52,8 @@
     "sigstore": "4.1.1"
   },
   "devDependencies": {
-    "@tinycloud/courier": "0.14.2",
-    "@tinycloud/replica": "0.6.2",
+    "@tinycloud/courier": "0.14.3",
+    "@tinycloud/replica": "0.6.3",
     "@types/node": "^20",
     "siwe": "^3.0.0",
     "tsup": "^8.0.0",

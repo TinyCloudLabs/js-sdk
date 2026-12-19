@@ -71,10 +71,10 @@
   "dependencies": {
     "@modelcontextprotocol/node": "2.0.0-beta.5",
     "@modelcontextprotocol/server": "2.0.0-beta.5",
-    "@tinycloud/node-sdk": "3.33.1",
-    "@tinycloud/sdk-core": "3.33.1",
+    "@tinycloud/node-sdk": "3.34.0",
+    "@tinycloud/sdk-core": "3.34.0",
     "@tinycloud/node-sdk-wasm": "2.0.0",
-    "@tinycloud/operations": "0.13.5",
+    "@tinycloud/operations": "0.13.6",
     "@tinycloud/share-envelope": "1.8.0",
     "jose": "6.2.4"
   },
