@@ -203,6 +203,9 @@ export async function latestRecord(node:RoomNode,account:string,room:string,opts
     if(next.auth.at<prev.auth.at)return false
     const used=next.auth.invite?.policy.mode==='person'?next.auth.invite.policy.inviteId:undefined
     const expect=used!==undefined&&!prev.auth.spent.includes(used)?[...prev.auth.spent,used]:prev.auth.spent
+    const off=new Set([...prev.auth.off,...(next.auth.actions.off??[])])
+    if(JSON.stringify([...next.auth.off].sort())!==JSON.stringify([...off].sort()))return false
+    if(next.auth.invite&&prev.auth.off.includes(next.auth.invite.policy.inviteId))return false
     return JSON.stringify([...next.auth.spent].sort())===JSON.stringify([...expect].sort())||(used!==undefined&&prev.auth.spent.includes(used)&&JSON.stringify([...next.auth.spent].sort())===JSON.stringify([...prev.auth.spent].sort()))
   }
   for(const e of [...epochs].sort((a,b)=>b-a)){
@@ -317,7 +320,10 @@ export async function listInvites(node:RoomNode,c:RoomClient):Promise<InviteEntr
  * ticket whether or not anyone joined: guests who hold a ticket of their own keep their access.
  */
 export async function inviteOff(node:RoomNode,c:RoomClient,inviteId:string,ticket?:CapabilityProof){
+  // First the room's own record: from this epoch on every member refuses a join under this invite, whenever it
+  // reads the node. Members who joined earlier stay; they hold their own access.
   await sync(node,c)
+  if(!c.state.off.includes(inviteId))await commitWithRetry(node,c,()=>commitMembership(c.state,{off:[inviteId],proof:c.proof}))
   await node.put(inviteStatusKey(inviteId),JSON.stringify({v:1,status:'off',at:Date.now()}),c.proof)
   if(ticket)await revokeTicket(node,c,ticket)
 }

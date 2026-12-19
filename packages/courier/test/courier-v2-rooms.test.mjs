@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { proofCids, delegate } from '../dist/mls/v2/capability.js';
 import { slotKey } from '../dist/mls/v2/log.js';
-import { groupIdFor, commitMembership, advance } from '../dist/mls/v2/room-mls.js';
+import { groupIdFor, commitMembership, advance, externalJoin, restoreUnpublished, CLOCK_SKEW_MS } from '../dist/mls/v2/room-mls.js';
 import { signTombstone, revocationKey } from '../dist/mls/v2/revocation.js';
-import { parseInviteLink, OLD_LINK_MESSAGE, walletProofMessage, inviteIdOfLink, bindHolder } from '../dist/mls/v2/index.js';
+import { parseInviteLink, OLD_LINK_MESSAGE, walletProofMessage, inviteIdOfLink, bindHolder, ticketForGuest, invitePolicyKey } from '../dist/mls/v2/index.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { didKeyOf } from '../dist/mls/v2/capability.js';
 import * as client from '../dist/mls/v2/room.js';
@@ -235,4 +235,105 @@ test('an email credential held by the agent session key is handed to the joining
   const ok = bindHolder(session, { inviteId, room: 'team', guest: guest.id });
   const g = await client.joinByLink(node, guest, inv.url, { recipient: { kind: 'email', identifier: 'ops@example.com', credential: cred, ...ok }, recipients: { email: verifier } });
   assert.ok(g.state.members.includes(guest.id));
+});
+
+async function twoMembers() {
+  const base = await ownerRoom();
+  const dev2 = await newDevice();
+  const proof2 = await base.w.delegate(dev2.id, [{ path: 'rooms/', abilities: MANAGER }]);
+  const second = await client.joinAsDevice(base.node, dev2, { account: base.w.account, room: 'team', metaKey: base.owner.metaKey, proof: proof2 });
+  await client.sync(base.node, base.owner);
+  return { ...base, second };
+}
+
+test('a join recorded after an invite was turned off is refused by every member; the same join is valid before it', async () => {
+  const { node, w, dev, proof, owner, second } = await twoMembers();
+  const inv = await client.invite(node, owner, dev, { spaceId: w.space, host: HOST, mode: 'anyone' });
+  const link = parseInviteLink(inv.url);
+  const policy = JSON.parse(await node.get(invitePolicyKey(inv.inviteId)));
+  const before = owner.state;
+  // A sibling history (an admit) that does not turn the invite off, and a join built on it.
+  const { record: sibling } = await commitMembership(before, { add: [(await newDevice()).packages[0]], proof });
+  restoreUnpublished(before);
+  const guest = await newDevice();
+  const { record: join } = await externalJoin(guest, { account: w.account, room: 'team', from: sibling, proof: await ticketForGuest(link, guest.id), invite: { policy } });
+  assert.deepEqual(join.auth.off, []);
+  // Control: with the invite still on, the join applies.
+  const onState = await advance(before, sibling);
+  assert.ok((await advance(onState, join)).members.includes(guest.id), 'a join before the off record is accepted');
+  restoreUnpublished(onState);
+  restoreUnpublished(before);
+  // Turn the invite off through the room.
+  await client.inviteOff(node, owner, inv.inviteId);
+  await client.sync(node, second);
+  for (const m of [owner, second]) {
+    assert.deepEqual(m.state.off, [inv.inviteId], 'every member holds the off state');
+    await assert.rejects(advance(m.state, join), /turned off/);
+  }
+  // The room refuses to build a join on the off record, and nobody can join through the link.
+  const latest = await client.latestRecord(node, w.account, 'team');
+  assert.deepEqual(latest.auth.off, [inv.inviteId]);
+  await assert.rejects(externalJoin(guest, { account: w.account, room: 'team', from: latest, proof: await ticketForGuest(link, guest.id), invite: { policy } }), /turned off/);
+  await assert.rejects(client.joinByLink(node, await newDevice(), inv.url), /turned off/);
+  // A join record already written past it is skipped by both members, which stay on the same epoch.
+  const epoch = owner.state.epoch;
+  node.raw(slotKey('team', epoch + 1, 0), JSON.stringify(join));
+  await client.sync(node, owner); await client.sync(node, second);
+  assert.equal(owner.state.epoch, epoch);
+  assert.equal(second.state.epoch, epoch);
+  assert.ok(!owner.state.members.includes(guest.id) && !second.state.members.includes(guest.id));
+  // Turning an off invite off again adds no record.
+  await client.inviteOff(node, owner, inv.inviteId);
+  assert.equal(owner.state.epoch, epoch);
+});
+
+test('a guest who joined before the invite was turned off stays, and existing members stay connected', async () => {
+  const { node, w, dev, owner, second } = await twoMembers();
+  const inv = await client.invite(node, owner, dev, { spaceId: w.space, host: HOST, mode: 'anyone' });
+  const guestDev = await newDevice();
+  const g = await client.joinByLink(node, guestDev, inv.url);
+  await client.sync(node, owner); await client.sync(node, second);
+  await client.inviteOff(node, owner, inv.inviteId);
+  await client.sync(node, g); await client.sync(node, second);
+  for (const m of [owner, second, g]) {
+    assert.ok(m.state.members.includes(guestDev.id), 'the earlier join stays');
+    assert.equal(m.state.members.length, 3);
+    assert.deepEqual(m.state.off, [inv.inviteId]);
+  }
+  await client.send(node, g, 'still here');
+  assert.deepEqual((await client.sync(node, owner)).map((m) => m.body), ['still here']);
+  await client.send(node, second, 'and here');
+  assert.deepEqual((await client.sync(node, g)).map((m) => m.body), ['and here']);
+  // A later member change keeps the off state.
+  await client.admit(node, owner, [(await newDevice()).packages[0]]);
+  await client.sync(node, g);
+  assert.deepEqual(g.state.off, [inv.inviteId]);
+});
+
+test('a manager without invite.issue cannot record an invite off', async () => {
+  const { node, w, owner } = await ownerRoom();
+  const helper = await newDevice();
+  const helperProof = await w.delegate(helper.id, [{ path: 'rooms/', abilities: ['room.admit'] }]);
+  const added = await client.admit(node, owner, [helper.packages[0]]);
+  const h = await client.joinAdded(node, helper, added, { account: w.account, room: 'team', metaKey: owner.metaKey, proof: helperProof });
+  await assert.rejects(commitMembership(h.state, { off: ['x'], proof: helperProof }), /invite.issue/);
+});
+
+test('record time: a creator cannot backdate beyond the skew; old history still applies', async () => {
+  const { node, w, proof, owner } = await ownerRoom();
+  const st = owner.state;
+  await assert.rejects(commitMembership(st, { add: [(await newDevice()).packages[0]], proof, at: Date.now() - CLOCK_SKEW_MS - 60_000 }), /too far in the past/);
+  // Within the skew the time is taken as given but never goes below the previous record.
+  const { record } = await commitMembership(st, { add: [(await newDevice()).packages[0]], proof, at: Date.now() - 1000 });
+  restoreUnpublished(st);
+  assert.ok(record.auth.at >= owner.state.epoch);
+  // A record that is hours old when a device syncs it is accepted: there is no past bound on receipt.
+  const { record: old } = await commitMembership(st, { add: [(await newDevice()).packages[0]], proof });
+  restoreUnpublished(st);
+  const real = Date.now;
+  Date.now = () => real() + 3 * 3600_000;
+  try {
+    assert.ok(old.auth.at < Date.now() - 2 * 3600_000);
+    assert.equal((await advance(st, old)).epoch, st.epoch + 1);
+  } finally { Date.now = real; }
 });

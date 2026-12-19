@@ -36,6 +36,7 @@ const SUITE='MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519'
 /** GroupInfo extension carrying sha256(canonicalJson(auth)) of the record that produced the epoch. */
 export const AUTH_EXT=0xf0d2
 export const MAX_ROOM_MEMBERS=64
+const MAX_OFF_INVITES=1000
 const MAX_SEND_SKIP=150
 const WIRE={groupInfo:'cgi2.',commit:'ccm2.',welcome:'cwl2.',packet:'cpk2.'} as const
 type WireKind=keyof typeof WIRE
@@ -43,7 +44,7 @@ const enc=new TextEncoder()
 const dec=new TextDecoder('utf-8',{fatal:true})
 
 export type RecordKind='create'|'member'|'external'
-export interface CommitActions{add?:string[];remove?:string[]}
+export interface CommitActions{add?:string[];remove?:string[];/** Invites this record turns off (needs invite.issue). */off?:string[]}
 export interface CommitAuth{
   v:2
   account:string
@@ -61,6 +62,11 @@ export interface CommitAuth{
   invite?:InviteJoin
   /** Person invites spent so far in this room, after this record. */
   spent:string[]
+  /**
+   * Invites turned off so far in this room, after this record. It is room state like `spent`: every member derives
+   * it from the records alone, and a join under an invite listed here is refused by every member alike.
+   */
+  off:string[]
 }
 export interface CommitRecord{
   v:2
@@ -73,8 +79,8 @@ export interface CommitRecord{
   auth:CommitAuth
   at:number
 }
-export interface Room{state:string;room:string;account:string;epoch:number;members:string[]}
-type RoomSecret={v:2;kind:'room';account:string;room:string;me:string;client:string;at:number;spent:string[];used:string[]}
+export interface Room{state:string;room:string;account:string;epoch:number;members:string[];/** Invites the room history has turned off. */off:string[]}
+type RoomSecret={v:2;kind:'room';account:string;room:string;me:string;client:string;at:number;spent:string[];used:string[];off?:string[]}
 
 export interface VerifyOptions{
   revoked?:RevokedSet
@@ -169,7 +175,7 @@ const committed=new Set<string>()
 function bounded<T>(set:Set<T>|Map<T,unknown>){while(set.size>MAX_TRACKED){const k=set.keys().next().value;if(k===undefined)break;set.delete(k)}}
 const epochKey=(w:RoomSecret,state:ClientState)=>`${b64(state.groupContext.groupId)}|${state.groupContext.epoch}|${w.me}`
 const floorKey=(w:RoomSecret,state:ClientState)=>`${b64(state.groupContext.groupId)}|${w.me}`
-const stateDigest=(w:RoomSecret)=>b64(sha256(enc.encode(JSON.stringify([w.account,w.room,w.me,w.client,w.at,w.spent,w.used]))))
+const stateDigest=(w:RoomSecret)=>b64(sha256(enc.encode(JSON.stringify([w.account,w.room,w.me,w.client,w.at,w.spent,w.used,w.off??[]]))))
 
 type Loaded={w:RoomSecret;state:ClientState;hash:string}
 function parseSecret(g:Room):RoomSecret{
@@ -177,6 +183,8 @@ function parseSecret(g:Room):RoomSecret{
   let w:RoomSecret
   try{w=JSON.parse(g.state) as RoomSecret}catch{return fail('malformed room state')}
   if(w?.v!==2||w.kind!=='room'||typeof w.client!=='string'||typeof w.me!=='string'||!Array.isArray(w.spent)||!Array.isArray(w.used))fail('malformed room state')
+  w.off??=[]
+  if(!Array.isArray(w.off))fail('malformed room state')
   if(w.room!==g.room||w.account!==g.account)fail('room binding mismatch')
   return w
 }
@@ -198,7 +206,7 @@ function save(w:RoomSecret,state:ClientState,spent?:string):Room{
   if(spent){spentStates.add(spent);bounded(spentStates)}
   const key=floorKey(w,state)
   floors.delete(key);floors.set(key,{epoch:state.groupContext.epoch,hash});bounded(floors)
-  return {state:JSON.stringify(next),room:w.room,account:w.account,members,epoch:Number(state.groupContext.epoch)}
+  return {state:JSON.stringify(next),room:w.room,account:w.account,members,epoch:Number(state.groupContext.epoch),off:next.off??[]}
 }
 function requireActive(state:ClientState){if(state.groupActiveState.kind!=='active')fail('not an active member of this room')}
 function requireUncommitted(w:RoomSecret,state:ClientState){if(committed.has(epochKey(w,state)))fail('stale room state: epoch already committed')}
@@ -247,8 +255,9 @@ function checkAuthShape(auth:CommitAuth,record:CommitRecord){
   if(!ed25519KeyOfDid(auth.by)||didKeyOf(ed25519KeyOfDid(auth.by)!)!==auth.by)fail('record signer is not a did:key')
   if(!Number.isSafeInteger(auth.at)||auth.at<0)fail('record time is invalid')
   if(!Array.isArray(auth.spent)||auth.spent.some(x=>typeof x!=='string'))fail('record spent list is malformed')
+  if(!Array.isArray(auth.off)||auth.off.length>MAX_OFF_INVITES||auth.off.some(x=>typeof x!=='string'))fail('record off list is malformed')
   const a=auth.actions
-  if(!a||typeof a!=='object'||(a.add!==undefined&&!Array.isArray(a.add))||(a.remove!==undefined&&!Array.isArray(a.remove)))fail('record actions are malformed')
+  if(!a||typeof a!=='object'||(a.add!==undefined&&!Array.isArray(a.add))||(a.remove!==undefined&&!Array.isArray(a.remove))||(a.off!==undefined&&(!Array.isArray(a.off)||a.off.some(x=>typeof x!=='string'))))fail('record actions are malformed')
 }
 /**
  * The capability a record needs, verified against the record alone (no prior group state):
@@ -263,12 +272,12 @@ async function authorize(auth:CommitAuth,opts:VerifyOptions):Promise<VerifiedCap
     out.push(await verifyCapabilityProof(auth.proof!,{...base,ability}))
   }
   if(auth.kind==='create'){
-    if(auth.epoch!==0||auth.actions.add?.length||auth.actions.remove?.length||auth.invite)fail('malformed create record')
+    if(auth.epoch!==0||auth.actions.add?.length||auth.actions.remove?.length||auth.actions.off?.length||auth.off.length||auth.invite)fail('malformed create record')
     await need('room.create')
     return out
   }
   if(auth.kind==='external'){
-    if(auth.actions.add?.length||auth.actions.remove?.length)fail('an external join cannot change other members')
+    if(auth.actions.add?.length||auth.actions.remove?.length||auth.actions.off?.length)fail('an external join cannot change other members')
     if(auth.invite){
       if(!auth.proof)fail('record has no capability proof')
       await verifyInviteJoin(auth.invite,{account:auth.account,room:auth.room,guest:auth.by,at:auth.at,ticket:auth.proof!,revoked:opts.revoked,recipients:opts.recipients})
@@ -279,8 +288,10 @@ async function authorize(auth:CommitAuth,opts:VerifyOptions):Promise<VerifiedCap
   if(auth.invite)fail('only an external join carries an invite')
   if(auth.actions.add?.length)await need(ABILITY_FOR_ADD)
   if(auth.actions.remove?.length)await need('room.remove')
-  // A member record that adds and removes no one still needs a proof: it advances the epoch for the whole room.
-  if(!auth.actions.add?.length&&!auth.actions.remove?.length)await need(['room.admit','room.remove','agent.add','room.post','room.join'])
+  // Turning an invite off is an invite.issue act: whoever may issue invites may retire them.
+  if(auth.actions.off?.length)await need('invite.issue')
+  // A member record that changes nothing still needs a proof: it advances the epoch for the whole room.
+  if(!auth.actions.add?.length&&!auth.actions.remove?.length&&!auth.actions.off?.length)await need(['room.admit','room.remove','agent.add','room.post','room.join'])
   return out
 }
 
@@ -304,27 +315,47 @@ export async function verifyRecord(record:CommitRecord,account:string,room:strin
   return {gi}
 }
 
+// ---------- record time ----------
+/**
+ * The signed time of a record this device creates: its own clock, never earlier than the previous record.
+ * A caller-chosen time may run ahead of the clock (receivers hold such a record back until their clocks catch up)
+ * but may not be set further behind it than the allowed skew: a writer cannot backdate its own record to a moment
+ * when a capability was still valid.
+ * Receivers apply no past bound. A device that syncs old history has to accept records written long ago, and a
+ * check against "now" would make a record valid for one member and invalid for another depending on when each read
+ * it, so the choice of a slot would depend on the clock. The receiver-side checks are the monotonic time (a record
+ * is never earlier than the one before it) and the future hold-back in advance().
+ */
+function creationTime(requested:number|undefined,previous:number){
+  const now=Date.now()
+  if(requested!==undefined&&requested<now-CLOCK_SKEW_MS)fail('record time is too far in the past')
+  return Math.max(requested??now,previous)
+}
+
 // ---------- create ----------
 export async function createRoom(me:Device,args:{account:string;room:string;proof:CapabilityProof;at?:number}):Promise<{room:Room;record:CommitRecord}>{
   const account=canonicalAccount(args.account)??fail('invalid account')
   if(!validRoomId(args.room))fail('invalid room id')
   const {id,seed,pub}=deviceKey(me)
-  const at=args.at??Date.now()
-  const auth:CommitAuth={v:2,account,room:args.room,epoch:0,kind:'create',by:id,at,proof:args.proof,actions:{},spent:[]}
+  const at=creationTime(args.at,0)
+  const auth:CommitAuth={v:2,account,room:args.room,epoch:0,kind:'create',by:id,at,proof:args.proof,actions:{},spent:[],off:[]}
   await authorize(auth,{})
   const ctx=await context()
   const kp=await freshPackage(id,seed,pub)
   const state=await mlsCreateGroup({context:ctx,groupId:groupIdFor(account,args.room),keyPackage:kp.publicPackage,privateKeyPackage:kp.privatePackage})
   const groupInfo=await publishGroupInfo(state,auth)
   const record:CommitRecord={v:2,room:args.room,epoch:0,kind:'create',groupInfo,auth,at}
-  return {room:save({v:2,kind:'room',account,room:args.room,me:id,client:'',at,spent:[],used:[]},state),record}
+  return {room:save({v:2,kind:'room',account,room:args.room,me:id,client:'',at,spent:[],used:[],off:[]},state),record}
 }
 
 // ---------- membership commits ----------
-export async function commitMembership(g:Room,args:{add?:string[];remove?:string[];proof?:CapabilityProof;at?:number}):Promise<{room:Room;record:CommitRecord}>{
+export async function commitMembership(g:Room,args:{add?:string[];remove?:string[];off?:string[];proof?:CapabilityProof;at?:number}):Promise<{room:Room;record:CommitRecord}>{
   const {w,state,hash}=load(g)
   requireActive(state);requireUncommitted(w,state)
-  const at=Math.max(args.at??Date.now(),w.at)
+  const at=creationTime(args.at,w.at)
+  const turnedOff=[...new Set(args.off??[])].filter(id=>!w.off!.includes(id))
+  const off=[...w.off!,...turnedOff]
+  if(off.length>MAX_OFF_INVITES)fail('too many invites turned off')
   const ctx=await context()
   const proposals:unknown[]=[]
   const added:string[]=[], removed:string[]=[], refs:string[]=[]
@@ -349,7 +380,7 @@ export async function commitMembership(g:Room,args:{add?:string[];remove?:string
   if(leaves(state.ratchetTree).length+added.length-removed.length>MAX_ROOM_MEMBERS)fail('room is full')
   const epoch=Number(state.groupContext.epoch)+1
   const auth:CommitAuth={v:2,account:w.account,room:w.room,epoch,kind:'member',by:w.me,at,...(args.proof?{proof:args.proof}:{}),
-    actions:{...(added.length?{add:added}:{}),...(removed.length?{remove:removed}:{})},spent:w.spent}
+    actions:{...(added.length?{add:added}:{}),...(removed.length?{remove:removed}:{}),...(turnedOff.length?{off:turnedOff}:{})},spent:w.spent,off}
   await authorize(auth,{})
   const r=await createCommit({context:ctx,state,extraProposals:proposals as never,ratchetTreeExtension:true,authenticatedData:authDigest(auth)})
   if(r.newState.groupContext.epoch!==BigInt(epoch))fail('unexpected epoch')
@@ -358,7 +389,7 @@ export async function commitMembership(g:Room,args:{add?:string[];remove?:string
   const groupInfo=await publishGroupInfo(r.newState,auth)
   const record:CommitRecord={v:2,room:w.room,epoch,kind:'member',commit:wire('commit',encode(mlsMessageEncoder,r.commit)),
     ...(r.welcome?{welcome:wire('welcome',encode(mlsMessageEncoder,r.welcome))}:{}),groupInfo,auth,at}
-  return {room:save({...w,at,used:[...w.used,...refs]},r.newState,hash),record}
+  return {room:save({...w,at,off,used:[...w.used,...refs]},r.newState,hash),record}
 }
 
 // ---------- external join ----------
@@ -381,14 +412,16 @@ export async function externalJoin(me:Device,args:ExternalJoinArgs):Promise<{roo
   if(!validRoomId(args.room))fail('invalid room id')
   const {gi}=await verifyRecord(args.from,account,args.room,args.verify)
   const {id,seed,pub}=deviceKey(me)
-  const at=Math.max(args.at??Date.now(),args.from.auth.at)
+  const at=creationTime(args.at,args.from.auth.at)
+  // The room's own record says whether this invite is still on; the same rule every member applies in advance().
+  if(args.invite&&args.from.auth.off.includes(args.invite.policy.inviteId))fail('this invitation was turned off')
   const epoch=args.from.epoch+1
   const once=args.invite?.policy.mode==='person'?args.invite.policy.inviteId:undefined
   const used=once!==undefined&&args.from.auth.spent.includes(once)
   // A one-person invite works once; the device that used it may rejoin with it (members check that it is in the room).
   if(used&&!args.resync)fail('this invite was already used')
   const spent=once!==undefined&&!used?[...args.from.auth.spent,once]:args.from.auth.spent
-  const auth:CommitAuth={v:2,account,room:args.room,epoch,kind:'external',by:id,at,proof:args.proof,actions:{},...(args.invite?{invite:args.invite}:{}),spent}
+  const auth:CommitAuth={v:2,account,room:args.room,epoch,kind:'external',by:id,at,proof:args.proof,actions:{},...(args.invite?{invite:args.invite}:{}),spent,off:args.from.auth.off}
   await authorize(auth,args.verify??{})
   const ctx=await context()
   const kp=await freshPackage(id,seed,pub)
@@ -400,7 +433,7 @@ export async function externalJoin(me:Device,args:ExternalJoinArgs):Promise<{roo
   const record:CommitRecord={v:2,room:args.room,epoch,kind:'external',
     commit:wire('commit',encode(mlsMessageEncoder,{wireformat:wireformats.mls_public_message,version:protocolVersions.mls10,publicMessage:commit.publicMessage} as never)),
     groupInfo,auth,at}
-  return {room:save({v:2,kind:'room',account,room:args.room,me:id,client:'',at,spent,used:[]},newState),record}
+  return {room:save({v:2,kind:'room',account,room:args.room,me:id,client:'',at,spent,used:[],off:args.from.auth.off},newState),record}
 }
 
 // ---------- welcome join (online admit fallback) ----------
@@ -426,7 +459,7 @@ export async function joinWelcome(me:Device,record:CommitRecord,args:{account:st
   const rest={...secret,packages:(secret.packages??[]).filter(p=>p.ref!==pkg.ref)}
   me.secret=JSON.stringify(rest)
   me.packages=rest.packages.map(p=>p.pub)
-  return save({v:2,kind:'room',account,room:args.room,me:id,client:'',at:record.at,spent:record.auth.spent,used:[]},state)
+  return save({v:2,kind:'room',account,room:args.room,me:id,client:'',at:record.at,spent:record.auth.spent,used:[],off:record.auth.off},state)
 }
 
 // ---------- advance ----------
@@ -441,11 +474,17 @@ export async function advance(g:Room,record:CommitRecord,opts:VerifyOptions={}):
   if(record.kind==='create')fail('create record after epoch 0')
   const {gi}=await verifyRecord(record,w.account,w.room,opts)
   const auth=record.auth
+  // A join under an invite that the room history has already turned off is refused. The test reads only this
+  // state and this record (never the node's status marker or a clock), so every member decides it identically:
+  // a join recorded before the off record stays, one recorded after it is skipped like any other invalid slot.
+  if(auth.invite&&w.off!.includes(auth.invite.policy.inviteId))fail('invite was turned off')
   if(auth.at<w.at)fail('record time goes backwards')
   // A record stamped ahead of this device's clock is held back, not skipped: the device waits and takes the same
   // record when its time arrives, so the choice between slots never depends on when it was read.
   if(auth.at>Date.now()+CLOCK_SKEW_MS)throw Object.assign(new RoomFailure('record is stamped in the future'),{later:true})
   const invite=auth.invite
+  const expectOff=[...w.off!,...(auth.actions.off??[]).filter(id=>!w.off!.includes(id))]
+  if(!sameList(auth.off,expectOff))fail('record off list does not match room history')
   const once=invite?.policy.mode==='person'?invite.policy.inviteId:undefined
   const reused=once!==undefined&&w.spent.includes(once)
   if(reused&&!leaves(state.ratchetTree).some(l=>l.id===auth.by))fail('invite already used')
@@ -516,7 +555,7 @@ export async function advance(g:Room,record:CommitRecord,opts:VerifyOptions={}):
     if(leaves(r.newState.ratchetTree).length>MAX_ROOM_MEMBERS)fail('room is full')
   }
   if(w.me===auth.by)committed.add(epochKey(w,state))
-  return save({...w,at:auth.at,spent:expectSpent},r.newState,hash)
+  return save({...w,at:auth.at,spent:expectSpent,off:expectOff},r.newState,hash)
 }
 
 // ---------- application messages ----------
