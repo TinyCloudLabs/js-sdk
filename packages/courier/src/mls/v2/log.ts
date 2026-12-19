@@ -1,4 +1,4 @@
-// Courier v2 commit ordering for many writers.
+// Courier commit ordering for many writers.
 // Commits for epoch E are written create-once to streams/<room>/commits/<E>/<slot>, slot 0..15.
 // The winner of an epoch is the lowest valid slot of the contiguous run of written slots from 0, so a
 // garbage record in a slot cannot wedge the room and every reader picks the same winner.

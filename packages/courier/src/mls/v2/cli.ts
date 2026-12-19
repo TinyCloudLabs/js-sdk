@@ -609,9 +609,10 @@ async function inviteCmd(name: string, rest: string[], flags: Flags, deps: Agent
 // ---------- join ----------
 
 async function joinCmd(name: string, raw: string, flags: Flags, deps: AgentDeps, prog: string): Promise<number> {
-  if (!flags.consent) throw new AgentError('usage', 'Joining needs your person\'s go-ahead: ask them, then run this again with --consent.');
+  // The link's own marker is read first: nothing is fetched and no code or credential is used for a link this release cannot read.
   const problem = linkProblem(raw, undefined, deps.cliVersion);
   if (problem) throw new AgentError('link-version', problem);
+  if (!flags.consent) throw new AgentError('usage', 'Joining needs your person\'s go-ahead: ask them, then run this again with --consent.');
   let link;
   try { link = parseInviteLink(raw); } catch (error) { throw roomsFailure(error, prog, name); }
   const label = flags.name;

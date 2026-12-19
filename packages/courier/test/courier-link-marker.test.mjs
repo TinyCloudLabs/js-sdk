@@ -49,7 +49,7 @@ test('a link without a marker, or with an older one, is from an older Courier', 
     assert.equal(linkProblem(url), OLD_LINK_MESSAGE);
     assert.throws(() => parseInviteLink(url), { message: OLD_LINK_MESSAGE });
   }
-  assert.equal(OLD_LINK_MESSAGE, 'This link is from an older Courier version, please ask for a new invite.');
+  assert.equal(OLD_LINK_MESSAGE, 'This link is from an older Courier version. Ask for a new invite.');
 });
 
 // The releases named in links are the first ones that read this format. Before a release they are the next versions

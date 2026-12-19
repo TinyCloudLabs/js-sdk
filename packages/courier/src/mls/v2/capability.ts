@@ -1,4 +1,4 @@
-// Courier v2 capability proofs: offline, deterministic verification of the authority a device holds
+// Courier capability proofs: offline, deterministic verification of the authority a device holds
 // in a wallet-rooted room.
 //
 // A CapabilityProof is a chain:

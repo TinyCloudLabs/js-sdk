@@ -6,7 +6,7 @@ export const LINK_FORMAT={format:3,courier:'0.15.0',cli:'1.28.0'} as const
 export interface LinkMarker{format:number;courier:string;cli:string}
 const VERSION=/^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/
 
-export const OLD_LINK_MESSAGE='This link is from an older Courier version, please ask for a new invite.'
+export const OLD_LINK_MESSAGE='This link is from an older Courier version. Ask for a new invite.'
 /** The command that joins the link in `INVITATION_URL` with a CLI that reads it (`latest` when the link names no newer CLI). */
 export const joinCommand=(cli:string)=>`npx --prefix "$HOME" -y -p @tinycloud/cli@${cli} tinycloud courier join "$INVITATION_URL" --consent`
 const RUN='Set INVITATION_URL to the invite link, then run:'

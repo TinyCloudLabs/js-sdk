@@ -1,4 +1,4 @@
-// Courier v2 room client: wallet-rooted rooms over a TinyCloud KV node.
+// Courier room client: wallet-rooted rooms over a TinyCloud KV node.
 //
 // Layout under the account's agents space:
 //   xyz.tinycloud.courier/rooms/<room>/meta.json            signed creation record (create-once)

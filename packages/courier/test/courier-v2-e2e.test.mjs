@@ -22,7 +22,8 @@ test('presets are valid manifest entries and need one approval each', () => {
   assert.ok(!courier[0].actions.includes('room.post'), 'an agent never posts as the person');
   const web = webAppPermissions();
   assert.ok(web.some((p) => p.service === 'tinycloud.courier' && p.actions.includes('room.post')));
-  assert.ok(web.some((p) => p.service === 'tinycloud.encryption'));
+  assert.deepEqual(web.map((p) => p.service), ['tinycloud.courier', 'tinycloud.kv', 'tinycloud.hooks'], 'no encryption or backup entry');
+  assert.deepEqual(web.slice(1), roomManagerPermissions().slice(1), 'storage and notifications entries match the manager');
 });
 
 test('acceptance: one signature, invite, offline join with an email code, web post as the owner, agents notified', async () => {

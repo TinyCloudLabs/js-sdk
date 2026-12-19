@@ -153,7 +153,7 @@ test('documented unified MLS CLI guide examples work on both standalone courier 
     // A link that no Courier version reads asks for a new invite, before anything else
     const badLink = runBin(binPath, [...prefix, 'join', 'https://courier.tinycloud.xyz/c/invalid#not-an-invite', '--consent', '--profile', 'guest'], home);
     assert.equal(badLink.code, 3);
-    assert.match(badLink.stderr, /please ask for a new invite/);
+    assert.match(badLink.stderr, /Ask for a new invite/);
 
     // invite needs the person's answer: one person or anyone
     const noKind = runBin(binPath, [...prefix, 'invite', 'Ops', '--profile', 'owner'], home);

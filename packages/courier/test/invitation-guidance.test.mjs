@@ -24,7 +24,7 @@ test('a broken private link fails closed cleanly and never emits secrets or manu
   const rJoin = run('join', broken, '--consent');
   assert.equal(rJoin.status, 3, rJoin.stderr);
   assert.equal(rJoin.stdout, '');
-  assert.match(rJoin.stderr, /^error\[link-version\]: This link is from an older Courier version, please ask for a new invite\.\n$/);
+  assert.match(rJoin.stderr, /^error\[link-version\]: This link is from an older Courier version. Ask for a new invite\.\n$/);
   assert.doesNotMatch(rJoin.stderr, /not-an-invite|pair start|pair accept/);
 
   const rGarbage = run('join', 'not a link at all', '--consent');

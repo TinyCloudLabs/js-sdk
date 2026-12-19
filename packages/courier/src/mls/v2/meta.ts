@@ -1,4 +1,4 @@
-// Courier v2 room metadata. meta.json is the immutable, signed creation record; meta-enc.json holds the
+// Courier room metadata. meta.json is the immutable, signed creation record; meta-enc.json holds the
 // room name and roster encrypted under the room metaKey, so the node never sees names in cleartext.
 import {ed25519} from '@noble/curves/ed25519.js'
 import {base64urlnopad} from '@scure/base'

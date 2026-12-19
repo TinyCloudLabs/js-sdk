@@ -1,4 +1,4 @@
-// Courier v2 revocation tombstones. Node revocation (revokeDelegation) stops a delegation at the node at once;
+// Courier revocation tombstones. Node revocation (revokeDelegation) stops a delegation at the node at once;
 // the tombstone lets every room member verify the revocation offline, because node status is issuer-private.
 import {ed25519} from '@noble/curves/ed25519.js'
 import {base64urlnopad} from '@scure/base'

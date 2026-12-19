@@ -1,4 +1,4 @@
-// Courier v2 rooms: RFC 9420 MLS groups rooted in a wallet account (did:pkh) instead of one owner device.
+// Courier rooms: RFC 9420 MLS groups rooted in a wallet account (did:pkh) instead of one owner device.
 // - Group id: SHA-256(JSON.stringify(["xyz.tinycloud.courier/mls/v2/group", accountDid, roomId])).
 // - Every commit is authorized by a capability proof from the account to the committing leaf did:key.
 //   sha256(canonicalJson(auth)) is the MLS authenticatedData of the commit and a GroupInfo extension,
@@ -124,7 +124,7 @@ const authService:AuthenticationService={
 }
 let suite:Promise<CiphersuiteImpl>|undefined
 async function context():Promise<MlsContext>{suite??=getCiphersuiteImpl(SUITE);return {cipherSuite:await suite,authService}}
-/** The v2 MLS group id of a room. It travels in cleartext, so it hashes the binding instead of naming it. */
+/** The MLS group id of a room. It travels in cleartext, so it hashes the binding instead of naming it. */
 export function groupIdFor(account:string,room:string){
   return sha256(enc.encode(JSON.stringify([GROUP_LABEL,account,room])))
 }

@@ -1,4 +1,4 @@
-// Courier v2 invites: v3 InvitePolicy signed under an invite.issue capability, and v3 invite links that
+// Courier invites: v3 InvitePolicy signed under an invite.issue capability, and v3 invite links that
 // let a guest join with an MLS External Commit while nobody else is online.
 //
 // A link carries everything a guest needs, in the URL fragment so it never reaches a web server:

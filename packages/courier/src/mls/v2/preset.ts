@@ -2,7 +2,7 @@
 // that OpenKey shows in words (no raw delegations to the user).
 import {COURIER_SERVICE, type CourierAbility} from './capability.js'
 
-export interface CourierPermission{service:string;space:string;path:string;actions:string[];skipPrefix?:boolean}
+export interface CourierPermission{service:string;space:string;path:string;actions:string[]}
 /** The space Courier rooms live in. */
 export const COURIER_SPACE='agents'
 const KV_PREFIX='xyz.tinycloud.courier/'
@@ -18,17 +18,14 @@ const MANAGER_ABILITIES:CourierAbility[]=['room.create','room.admit','room.remov
 export function roomManagerPermissions():CourierPermission[]{
   return [{service:COURIER_SERVICE,space:COURIER_SPACE,path:'rooms/',actions:[...MANAGER_ABILITIES]},...STORAGE]
 }
-/** The owner's encryption network; `{owner}` is filled in by OpenKey with the signing account. */
-export const COURIER_ENCRYPTION_NETWORK='urn:tinycloud:encryption:{owner}:default'
 /**
- * The Courier web app: one approval for posting as the person, room management, and the app-scoped
- * backup key that seals the browser vault.
+ * The Courier web app: one approval for posting as the person (`room.post`), managing and joining rooms, and
+ * the storage and change notifications those rooms use.
  */
 export function webAppPermissions():CourierPermission[]{
   return [
     {service:COURIER_SERVICE,space:COURIER_SPACE,path:'rooms/',actions:[...MANAGER_ABILITIES,'room.post']},
     ...STORAGE,
-    {service:'tinycloud.encryption',space:'',path:COURIER_ENCRYPTION_NETWORK,actions:['network.create'],skipPrefix:true},
   ]
 }
 /** Least privilege for a helper that only creates rooms and invites people. */
