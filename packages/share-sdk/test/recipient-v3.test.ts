@@ -1,8 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { ed25519, x25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519";
 import { sha256 } from "@noble/hashes/sha256";
 import { canonicalize, didKeyFromEd25519PublicKey, signCompactUcanAuthorization, verifyCompactUcanAuthorization, type ShareEnvelopeV3 } from "@tinycloud/share-envelope";
 import { ShareRecipientClient } from "../src/recipient.js";
+import { hybridResponseFields } from "./support/hybrid-response.js";
 
 const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
 const base64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base64");
@@ -16,7 +17,16 @@ async function aesEncrypt(key: Uint8Array, plaintext: Uint8Array, aad?: Uint8Arr
   return Uint8Array.from([...nonce, ...encrypted]);
 }
 
-async function recipientFixture(version: 1 | 2, aad?: Uint8Array) {
+let lastBody: Record<string, unknown> = {};
+
+interface FixtureOptions {
+  /** The content envelope's key wrap algorithm (named keys are written as v3; v1 is what earlier writers produced). */
+  readonly contentAlg?: string;
+  /** Rewrites the node's response fields before it signs them. */
+  readonly response?: (fields: Record<string, unknown>) => Record<string, unknown>;
+}
+
+async function recipientFixture(version: 1 | 2, aad?: Uint8Array, options: FixtureOptions = {}) {
   const recipientKey = new Uint8Array(32).fill(9);
   const nodeKey = new Uint8Array(32).fill(8);
   const recipientDid = didKeyFromEd25519PublicKey(ed25519.getPublicKey(recipientKey));
@@ -33,24 +43,23 @@ async function recipientFixture(version: 1 | 2, aad?: Uint8Array) {
   const session = await signCompactUcanAuthorization({ issuerDid: nodeDid, audienceDid: recipientDid, attenuation: { [resource]: { "tinycloud.encryption/decrypt": [{}] } }, facts: [{ profile: "policy-session-ucan/v1", policyCid: "policy", recipientDid }], proofs: ["policy-root", "enforcement-root"], notBefore: now - 1, expiresAt: now + 59, nonce: "session", sign: async (bytes) => ed25519.sign(bytes, nodeKey) });
   const symmetricKey = new Uint8Array(32).fill(41);
   const ciphertext = await aesEncrypt(symmetricKey, new TextEncoder().encode("hello"), aad);
-  const content: Record<string, unknown> = { v: version, networkId, ...(keyPath === undefined ? {} : { keyPath }), alg: "x25519-aes256gcm/v1", keyVersion: 3, encryptedSymmetricKey, encryptedSymmetricKeyHash, ciphertext: base64(ciphertext), ...(aad === undefined ? {} : { aad: base64(aad) }), metadata: { contentType: "text/plain", label: "synthetic" } };
+  const content: Record<string, unknown> = { v: version, networkId, ...(keyPath === undefined ? {} : { keyPath }), alg: options.contentAlg ?? "x25519-aes256gcm/v1", keyVersion: 3, encryptedSymmetricKey, encryptedSymmetricKeyHash, ciphertext: base64(ciphertext), ...(aad === undefined ? {} : { aad: base64(aad) }), metadata: { contentType: "text/plain", label: "synthetic" } };
   const stored = encode(content);
   let decryptInvocations = 0;
   const fetchFn: typeof fetch = async (_input, init) => {
     decryptInvocations += 1;
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-    const receiverPublicKey = Uint8Array.from(Buffer.from(String(body.receiverPublicKey), "base64"));
-    const ephemeralPrivate = new Uint8Array(32).fill(23);
-    const ephemeralPublic = x25519.getPublicKey(ephemeralPrivate);
-    const shared = x25519.getSharedSecret(ephemeralPrivate, receiverPublicKey);
-    const wrapped = await aesEncrypt(shared, symmetricKey);
+    lastBody = body;
     const invocation = verifyCompactUcanAuthorization(new Headers(init?.headers).get("Authorization")!);
     expect(invocation.payload.att).toEqual({ [resource]: { "tinycloud.encryption/decrypt": [{}] } });
-    expect(body).toMatchObject({ networkId, keyVersion: 3, encryptedSymmetricKeyHash });
+    expect(body).toMatchObject({ networkId, keyVersion: 3, encryptedSymmetricKeyHash, alg: content.alg });
+    // The request carries a hybrid receiver key: an X25519 key and a 1184-byte ML-KEM-768 encapsulation key.
+    expect(Buffer.from(String(body.receiverKemPublicKey), "base64")).toHaveLength(1184);
     if (keyPath === undefined) expect(body).not.toHaveProperty("keyPath");
     else expect(body.keyPath).toBe(keyPath);
     const bodyHash = canonicalHash(body);
-    const unsigned = { type: "tinycloud.encryption.decrypt-result/v1", targetNode: nodeDid, networkId, invocationCid: invocation.cid, encryptedSymmetricKeyHash, receiverPublicKeyHash: body.receiverPublicKeyHash, wrappedKey: base64(Uint8Array.from([...ephemeralPublic, 1, ...wrapped])), alg: "x25519-aes256gcm/v1", keyVersion: 3, requestHash: hex(sha256(new TextEncoder().encode(`${invocation.cid}${bodyHash}`))), nodeId: nodeDid };
+    const fields = { type: "tinycloud.encryption.decrypt-result/v1", targetNode: nodeDid, networkId, invocationCid: invocation.cid, encryptedSymmetricKeyHash, receiverPublicKeyHash: body.receiverPublicKeyHash, ...hybridResponseFields(body, symmetricKey), keyVersion: 3, requestHash: hex(sha256(new TextEncoder().encode(`${invocation.cid}${bodyHash}`))), nodeId: nodeDid };
+    const unsigned = options.response === undefined ? fields : options.response(fields);
     return Response.json({ ...unsigned, nodeSignature: base64(ed25519.sign(encode(unsigned), nodeKey)) });
   };
   const envelope = {
@@ -85,6 +94,32 @@ describe("v3 recipient content", () => {
     expect(new TextDecoder().decode(opened.bytes)).toBe("hello");
     expect(opened.mediaType).toBe("text/plain");
     expect(fixture.decryptInvocations()).toBe(1);
+  });
+
+  for (const version of [1, 2] as const) {
+    it(`opens v${version} content whose key is wrapped as v3`, async () => {
+      const fixture = await recipientFixture(version, undefined, { contentAlg: "x25519-mlkem768-hkdf-aes256gcm/v3" });
+      const opened = await fixture.client.decryptV3Content(fixture.stored);
+      expect(new TextDecoder().decode(opened.bytes)).toBe("hello");
+    });
+  }
+
+  for (const [label, response] of [
+    ["a classical v1 response", (fields: Record<string, unknown>) => { const { receiverKemPublicKeyHash: _hash, ...rest } = fields; return { ...rest, alg: "x25519-aes256gcm/v1" }; }],
+    ["a v3 response bound to another ML-KEM key", (fields: Record<string, unknown>) => ({ ...fields, receiverKemPublicKeyHash: "0".repeat(64) })],
+    ["a v3 response without its ML-KEM binding", (fields: Record<string, unknown>) => { const { receiverKemPublicKeyHash: _hash, ...rest } = fields; return rest; }],
+  ] as const) {
+    it(`refuses ${label} to a hybrid request`, async () => {
+      const fixture = await recipientFixture(2, undefined, { response });
+      await expect(fixture.client.decryptV3Content(fixture.stored)).rejects.toThrow("v3 decrypt response binding is invalid");
+    });
+  }
+
+  it("refuses a v3 response wrapped for another key path", async () => {
+    const fixture = await recipientFixture(2, undefined, {
+      response: (fields) => ({ ...fields, ...hybridResponseFields({ ...lastBody, keyPath: "share/other" }, new Uint8Array(32).fill(41)), receiverKemPublicKeyHash: fields.receiverKemPublicKeyHash }),
+    });
+    await expect(fixture.client.decryptV3Content(fixture.stored)).rejects.toThrow("v3 wrapped content key binding is invalid");
   });
 
   for (const aad of [undefined, new Uint8Array(), new TextEncoder().encode("share recipient AAD")]) {

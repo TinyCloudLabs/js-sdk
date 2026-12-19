@@ -18,7 +18,9 @@
  *    signer is the only stable secret).
  */
 
+import { x25519 } from "@noble/curves/ed25519";
 import { utf8Encode } from "./canonical";
+import { generateKeyWrapV3KemSeed, keyWrapV3KemPublicKey } from "./keyWrapV3";
 import type {
   EncryptionCrypto,
   ReceiverKeyPair,
@@ -34,6 +36,26 @@ export function generateRandomReceiverKey(
 ): ReceiverKeyPair {
   const seed = input.crypto.randomBytes(32);
   return input.crypto.x25519FromSeed(seed);
+}
+
+/** A per-request hybrid receiver key: an X25519 pair and an ML-KEM-768 seed with its encapsulation key. */
+export interface HybridReceiverKey extends ReceiverKeyPair {
+  kemSeed: Uint8Array;
+  kemPublicKey: Uint8Array;
+}
+
+/**
+ * A fresh random hybrid receiver key for one decrypt request (key wrap v3
+ * response). The X25519 half is computed here with the same curve code that
+ * opens the v3 wrap.
+ */
+export function generateRandomHybridReceiverKey(
+  input: RandomReceiverKeyInput,
+): HybridReceiverKey {
+  const privateKey = input.crypto.randomBytes(32);
+  const publicKey = x25519.getPublicKey(privateKey);
+  const kemSeed = generateKeyWrapV3KemSeed();
+  return { publicKey, privateKey, kemSeed, kemPublicKey: keyWrapV3KemPublicKey(kemSeed) };
 }
 
 export interface SignedReceiverKeyInput {

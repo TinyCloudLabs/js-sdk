@@ -1,7 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { ed25519, x25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519";
 import { sha256 } from "@noble/hashes/sha256";
 import { canonicalize, didKeyFromEd25519PublicKey, signCompactUcanAuthorization, verifyCompactUcanAuthorization, type ShareEnvelopeV3 } from "@tinycloud/share-envelope";
+import { hybridResponseFields } from "./support/hybrid-response.js";
 import { ShareRecipientClient } from "../src/recipient.js";
 
 // The V3 source registers the wrapped-key digest with a meaning that depends on the source kind: a path-bound source
@@ -44,15 +45,11 @@ async function fixture(options: { readonly pathBound: boolean; readonly register
   const fetchFn: typeof fetch = async (_input, init) => {
     decryptInvocations += 1;
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-    const receiverPublicKey = Uint8Array.from(Buffer.from(String(body.receiverPublicKey), "base64"));
-    const ephemeralPrivate = new Uint8Array(32).fill(23);
-    const shared = x25519.getSharedSecret(ephemeralPrivate, receiverPublicKey);
-    const wrapped = await aesEncrypt(shared, symmetricKey);
     const invocation = verifyCompactUcanAuthorization(new Headers(init?.headers).get("Authorization")!);
     // The invoke body carries the canonical envelope hash whatever the source kind registers.
     expect(body.encryptedSymmetricKeyHash).toBe(encryptedSymmetricKeyHash);
     const bodyHash = hex(sha256(encode(body)));
-    const unsigned = { type: "tinycloud.encryption.decrypt-result/v1", targetNode: nodeDid, networkId, invocationCid: invocation.cid, encryptedSymmetricKeyHash, receiverPublicKeyHash: body.receiverPublicKeyHash, wrappedKey: base64(Uint8Array.from([...x25519.getPublicKey(ephemeralPrivate), 1, ...wrapped])), alg: "x25519-aes256gcm/v1", keyVersion: 3, requestHash: hex(sha256(new TextEncoder().encode(`${invocation.cid}${bodyHash}`))), nodeId: nodeDid };
+    const unsigned = { type: "tinycloud.encryption.decrypt-result/v1", targetNode: nodeDid, networkId, invocationCid: invocation.cid, encryptedSymmetricKeyHash, receiverPublicKeyHash: body.receiverPublicKeyHash, ...hybridResponseFields(body, symmetricKey), keyVersion: 3, requestHash: hex(sha256(new TextEncoder().encode(`${invocation.cid}${bodyHash}`))), nodeId: nodeDid };
     return Response.json({ ...unsigned, nodeSignature: base64(ed25519.sign(encode(unsigned), nodeKey)) });
   };
   const envelope = {

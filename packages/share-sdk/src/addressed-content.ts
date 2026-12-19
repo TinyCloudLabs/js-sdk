@@ -60,7 +60,8 @@ const NETWORK = /^urn:tinycloud:encryption:(.+):default$/;
 const OWNER_PKH = /^did:pkh:eip155:([1-9][0-9]*):(0x[0-9a-fA-F]{40})$/;
 const OWNER_KEY = /^did:key:[A-Za-z0-9]+$/;
 const ENVELOPE_FIELDS = ["v", "networkId", "keyPath", "alg", "keyVersion", "encryptedSymmetricKey", "encryptedSymmetricKeyHash", "ciphertext", "aad", "metadata"];
-const ENVELOPE_ALG = "x25519-aes256gcm/v1";
+// Named keys are written only as key wrap v3 (TC-2518).
+const ENVELOPE_ALGS: readonly string[] = ["x25519-mlkem768-hkdf-aes256gcm/v3"];
 const HEX_DIGEST = /^[0-9a-f]{64}$/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const textEncoder = new TextEncoder();
@@ -237,7 +238,7 @@ function assertEnvelope(plan: PathBoundSharePlan, envelope: PathBoundEnvelope): 
   // Mirror what the recipient checks before it opens the content (recipient.ts parseV3InlineEncryptedEnvelope), so a share it would refuse is
   // refused here, before it is uploaded or registered.
   const record = envelope as unknown as Record<string, unknown>;
-  if (Object.keys(record).some((key) => !ENVELOPE_FIELDS.includes(key)) || record.alg !== ENVELOPE_ALG) {
+  if (Object.keys(record).some((key) => !ENVELOPE_FIELDS.includes(key)) || !ENVELOPE_ALGS.includes(record.alg as string)) {
     throw new AddressedContentSourceError("envelope-invalid", "envelope has a field or algorithm the recipient does not accept");
   }
   if (typeof record.ciphertext !== "string" || !BASE64.test(record.ciphertext) || decodeBase64(record.ciphertext).length < 28) {
