@@ -45,8 +45,8 @@ test('UCAN hops attenuate, stay inside the parent window and are capped at four'
   await assert.rejects(check(hop, w.account, b.did, 'invite.issue'), /does not grant/);
   const wider = await delegate(root, { seed: a.seed, audience: b.did, account: w.account, grants: [{ path: 'rooms/', abilities: ['room.remove'] }], expiresAt: exp });
   await assert.rejects(check(wider, w.account, b.did, 'room.remove'), /grants more than its parent/);
-  const forged = await delegate(root, { seed: key().seed, audience: b.did, account: w.account, grants: [{ path: 'rooms/team', abilities: ['room.admit'] }], expiresAt: exp });
-  await assert.rejects(check(forged, w.account, b.did, 'room.admit'), /not issued by the previous audience/);
+  const mismatched = await delegate(root, { seed: key().seed, audience: b.did, account: w.account, grants: [{ path: 'rooms/team', abilities: ['room.admit'] }], expiresAt: exp });
+  await assert.rejects(check(mismatched, w.account, b.did, 'room.admit'), /not issued by the previous audience/);
   let p = root, holder = a;
   for (let i = 0; i <= MAX_HOPS; i++) { const n = key(); p = await delegate(p, { seed: holder.seed, audience: n.did, account: w.account, grants: [{ path: 'rooms/team', abilities: ['room.admit'] }], expiresAt: exp }); holder = n; }
   await assert.rejects(check(p, w.account, holder.did, 'room.admit'), /more than 4 hops/);

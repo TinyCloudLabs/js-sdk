@@ -182,7 +182,7 @@ test('public Courier API: Bun/Node loopback pairs, replies once and isolates two
   assert.deepEqual(incoming2.map(item => item.intent), ['request']);
   await assert.rejects(sendMessage(one, paired, request.threadId, 'wrong thread', replyFor(paired, request.threadId, ask.messageId)), { code: 'bad-reply' });
   await assert.rejects(sendMessage(two, paired2, ask.threadId, 'wrong peer scope', replyFor(paired2, ask.threadId, ask.messageId)), { code: 'bad-reply' });
-  await assert.rejects(sendMessage(one, paired, ask.threadId, 'forged sender', replyFor(paired, ask.threadId, fake.messageId)), { code: 'bad-reply' });
+  await assert.rejects(sendMessage(one, paired, ask.threadId, 'mismatched sender', replyFor(paired, ask.threadId, fake.messageId)), { code: 'bad-reply' });
   await assert.rejects(sendMessage(one, paired, ask.threadId, 'must stay silent', replyFor(paired, ask.threadId, info.messageId)), { code: 'bad-reply' });
   await acknowledgeInbound(one, paired, incoming);
   assert.deepEqual(await listInbound(one, paired), []);

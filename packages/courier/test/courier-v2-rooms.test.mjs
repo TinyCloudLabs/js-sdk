@@ -230,8 +230,8 @@ test('an email credential held by the agent session key is handed to the joining
   const cred = issuer.issue('ops@example.com', sessionDid);
   const guest = await newDevice();
   const inviteId = inviteIdOfLink(parseInviteLink(inv.url));
-  const forged = bindHolder(ed25519.utils.randomSecretKey(), { inviteId, room: 'team', guest: guest.id });
-  await assert.rejects(client.joinByLink(node, guest, inv.url, { recipient: { kind: 'email', identifier: 'ops@example.com', credential: cred, holder: sessionDid, binding: forged.binding }, recipients: { email: verifier } }), /binding does not verify/);
+  const mismatched = bindHolder(ed25519.utils.randomSecretKey(), { inviteId, room: 'team', guest: guest.id });
+  await assert.rejects(client.joinByLink(node, guest, inv.url, { recipient: { kind: 'email', identifier: 'ops@example.com', credential: cred, holder: sessionDid, binding: mismatched.binding }, recipients: { email: verifier } }), /binding does not verify/);
   const ok = bindHolder(session, { inviteId, room: 'team', guest: guest.id });
   const g = await client.joinByLink(node, guest, inv.url, { recipient: { kind: 'email', identifier: 'ops@example.com', credential: cred, ...ok }, recipients: { email: verifier } });
   assert.ok(g.state.members.includes(guest.id));
