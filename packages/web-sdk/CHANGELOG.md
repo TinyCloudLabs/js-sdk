@@ -1,5 +1,14 @@
 # @tinycloudlabs/web-sdk
 
+## 3.35.0
+
+### Patch Changes
+
+- Updated dependencies [c06ab0f]
+- Updated dependencies [c06ab0f]
+  - @tinycloud/node-sdk@3.35.0
+  - @tinycloud/replica@0.6.4
+
 ## 3.34.0
 
 ### Minor Changes

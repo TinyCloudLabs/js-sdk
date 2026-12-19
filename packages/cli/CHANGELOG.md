@@ -1,5 +1,13 @@
 # @tinycloud/cli
 
+## 1.27.2
+
+### Patch Changes
+
+- Updated dependencies [c06ab0f]
+  - @tinycloud/node-sdk@3.35.0
+  - @tinycloud/operations@0.13.7
+
 ## 1.27.1
 
 ### Patch Changes

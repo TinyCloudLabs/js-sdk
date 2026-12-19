@@ -28,7 +28,7 @@
   },
   "dependencies": {
     "@platformatic/vfs": "^0.4.0",
-    "@tinycloud/node-sdk": "3.34.0"
+    "@tinycloud/node-sdk": "3.35.0"
   },
   "devDependencies": {
     "@types/node": "^20",
