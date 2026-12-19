@@ -14,7 +14,7 @@ import { isSecretKeyEntry, resolveExpiryMs, secretKeyGrantExpiryMs } from "../..
 
 import type { TinyCloudWeb as TinyCloudWebType } from "../../src/modules/tcw";
 import { requestPermissionsCore, type RequestPermissionsOptions } from "../../src/modules/requestPermissionsCore";
-import { grantLifetimeMs } from "../../src/notifications/permissionLine";
+import { derivePermissionLine, grantLifetimeMs } from "../../src/notifications/permissionLine";
 
 type Loose = Record<PropertyKey, unknown>;
 
@@ -308,5 +308,22 @@ describe("the stated lifetime is the node's, and the longer one on any doubt", (
     }
     expect(lines(render({ additional: [{ service: "encryption", path: KEY, actions: ["decrypt"] }] }))[0])
       .toEndWith("for up to 7 days.");
+  });
+});
+
+describe("Courier room abilities", () => {
+  const actions = ["room.create", "room.admit", "room.remove", "invite.issue", "agent.add", "room.post", "room.join"]
+    .map((name) => `tinycloud.courier/${name}`);
+
+  test("every room of the account", () => {
+    expect(derivePermissionLine({ service: "tinycloud.courier", path: "rooms/", actions }, 7 * DAY_MS)).toBe(
+      "Create, let people into, remove people from, invite people to, add agents to, post as you in and join any Courier room, for up to 7 days.",
+    );
+  });
+
+  test("one room, named, with the short service name", () => {
+    expect(derivePermissionLine({ service: "courier", path: "rooms/ch_1", space: "agents", actions: ["room.join"] }, DAY_MS)).toBe(
+      "Join the Courier room ch_1 in the agents space, for up to 1 day.",
+    );
   });
 });

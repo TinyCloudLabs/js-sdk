@@ -570,6 +570,7 @@ const SERVICE_LABELS: Record<string, string> = {
   "tinycloud.duckdb": "DuckDB storage permission",
   "tinycloud.capabilities": "Capability registry permission",
   "tinycloud.hooks": "Hook permission",
+  "tinycloud.courier": "Courier room permission",
 };
 
 const CAPABILITY_DESCRIPTIONS: Record<string, CapabilityDescription> = {

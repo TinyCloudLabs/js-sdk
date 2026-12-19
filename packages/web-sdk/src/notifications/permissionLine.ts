@@ -27,6 +27,8 @@ export const PERMISSION_LINE_COPY = {
     exactPath: (path: string) => path,
     pathPrefix: (path: string) => `everything under ${path}`,
     everything: "everything",
+    courierRooms: "any Courier room",
+    courierRoom: (room: string) => `the Courier room ${room}`,
     inSpace: (what: string, space: string) => `${what} in the ${space} space`,
   },
   /**
@@ -87,6 +89,15 @@ export const PERMISSION_LINE_COPY = {
     "tinycloud.delegation": {
       list: "see the delegations of",
       status: "check the delegations of",
+    },
+    "tinycloud.courier": {
+      "room.create": "create",
+      "room.admit": "let people into",
+      "room.remove": "remove people from",
+      "invite.issue": "invite people to",
+      "agent.add": "add agents to",
+      "room.post": "post as you in",
+      "room.join": "join",
     },
   } as Record<string, Record<string, string>>,
   units: {
@@ -178,6 +189,7 @@ const SERVICE_SHORT_TO_LONG: Readonly<Record<string, string>> = {
   hooks: "tinycloud.hooks",
   encryption: "tinycloud.encryption",
   delegation: "tinycloud.delegation",
+  courier: "tinycloud.courier",
 };
 
 /** Encryption entries' reach: a whole network, keys under a prefix, or one key. Undefined for other services. */
@@ -274,7 +286,9 @@ function encryptionResource(reach: EncryptionReach): string {
 
 function spaceResource(entry: PermissionEntry): string {
   const { resource } = PERMISSION_LINE_COPY;
-  const what = entry.path === "" || entry.path === "/"
+  const what = longService(entry.service) === "tinycloud.courier" && entry.path.startsWith("rooms/")
+    ? entry.path === "rooms/" ? resource.courierRooms : resource.courierRoom(entry.path.slice("rooms/".length))
+    : entry.path === "" || entry.path === "/"
     ? resource.everything
     : entry.path.endsWith("/") ? resource.pathPrefix(entry.path) : resource.exactPath(entry.path);
   return entry.space === undefined || entry.space === "" ? what : resource.inSpace(what, entry.space);
