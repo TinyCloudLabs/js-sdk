@@ -39,6 +39,9 @@ export type { CourierInvitation } from './invitation.js';
 export * from './a2a-binding.js';
 export * from './a2a-http.js';
 export * from './mls/index.js';
+export { TASK_STATES } from './a2a.js';
+export { CLOCK_SKEW_MS } from './authority.js';
+export { COURIER_SPACE } from './keys.js';
 export {
   acceptPairing, finalizePairing, listInbound, acknowledgeInbound, sendMessage, unpair, peerReference,
   type HeadlessCourierContext, type CourierTenantScope, type CourierPeerStore, type CourierPeerTransaction,

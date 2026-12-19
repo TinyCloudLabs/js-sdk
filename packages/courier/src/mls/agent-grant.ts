@@ -1,14 +1,13 @@
 /**
- * Owner-approved OpenKey grant for the Courier channels CLI agent. The agent holds its own Ed25519 session key; the
- * owner approves, in OpenKey, a grant to that key for exactly the agent device's mailbox paths in the `agents` space
- * (in/: get,list; out/: get,list,put). A grant is accepted only when it is bound to this session key, names exactly
- * those paths and actions, and has a future signed expiry. Nothing here widens or self-issues authority.
+ * Owner-approved OpenKey grant for a Courier CLI profile. The profile holds its own Ed25519 session key; the owner
+ * approves, in OpenKey, one Room Manager grant to that key in the `agents` space. A grant is accepted only when it is
+ * bound to this session key, names exactly the Room Manager permissions, and has a future signed expiry. Nothing here
+ * widens or self-issues authority.
  */
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { base58 } from '@scure/base';
 import { sameSpace } from './space.js';
-import { ROOT } from './contract.js';
-import { AUTH } from './ports.js';
+import { roomManagerPermissions } from './v2/preset.js';
 import { AgentError } from './agent-vault.js';
 
 export { sameSpace };
@@ -88,49 +87,6 @@ export function parseSessionKey(raw: string): SessionKey {
   return key;
 }
 
-/**
- * The exact grant the agent asks for: its own device mailbox, least-privilege private `me/` scopes
- * (orders get/list, requests get/list/put, approvals get/list, consumed get/put without del), plus get-only on
- * the owner's node-authenticated authority record (one exact key), and nothing else.
- */
-export function agentPermissions(agentId: string): Permission[] {
-  if (!DEVICE.test(agentId)) throw new AgentError('bad-identity', 'The agent device identity is not an Ed25519 did:key.');
-  const base = `${ROOT}devices/${agentId}`;
-  return [
-    { service: 'tinycloud.kv', space: AGENTS_SPACE, path: `${base}/in/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list'] },
-    { service: 'tinycloud.kv', space: AGENTS_SPACE, path: `${base}/out/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list', 'tinycloud.kv/put'] },
-    { service: 'tinycloud.kv', space: AGENTS_SPACE, path: `${base}/backup/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list', 'tinycloud.kv/put'] },
-    { service: 'tinycloud.kv', space: AGENTS_SPACE, path: `${ROOT}me/orders/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list'] },
-    { service: 'tinycloud.kv', space: AGENTS_SPACE, path: `${ROOT}me/requests/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list', 'tinycloud.kv/put'] },
-    { service: 'tinycloud.kv', space: AGENTS_SPACE, path: `${ROOT}me/approvals/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list'] },
-    { service: 'tinycloud.kv', space: AGENTS_SPACE, path: `${ROOT}me/consumed/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/put'] },
-    { service: 'tinycloud.kv', space: AGENTS_SPACE, path: AUTH, actions: ['tinycloud.kv/get'] },
-    { service: 'tinycloud.hooks', space: AGENTS_SPACE, path: `kv/${base}/in`, actions: ['tinycloud.hooks/subscribe'] },
-  ];
-}
-
-/** Where a device agent keeps its own encrypted backup: beside its mailbox, under its granted device path. */
-export function agentBackupPrefix(agentId: string): string {
-  if (!DEVICE.test(agentId)) throw new AgentError('bad-identity', 'The agent device identity is not an Ed25519 did:key.');
-  return `${ROOT}devices/${agentId}/backup/`;
-}
-
-/** A member's backup grant: read and write only their own backup prefix (named by their backup id) in their own agents space. */
-export function backupPermissions(backupId: string): Permission[] {
-  if (!/^[0-9a-f]{32}$/.test(backupId)) throw new AgentError('bad-identity', 'The backup id is invalid.');
-  return [
-    { service: 'tinycloud.kv', space: AGENTS_SPACE, path: `${ROOT}backups/${backupId}/`, actions: ['tinycloud.kv/get', 'tinycloud.kv/list', 'tinycloud.kv/put'] },
-  ];
-}
-
-/** Owner session grant permissions: full Courier namespace under `agents` space for managing channels, invites, and private `me/` state. */
-export function ownerPermissions(): Permission[] {
-  return [
-    { service: 'tinycloud.kv', space: AGENTS_SPACE, path: ROOT, actions: ['tinycloud.kv/get', 'tinycloud.kv/put', 'tinycloud.kv/list', 'tinycloud.kv/sync', 'tinycloud.kv/del', 'tinycloud.kv/metadata'] },
-    { service: 'tinycloud.hooks', space: AGENTS_SPACE, path: `kv/${ROOT}`, actions: ['tinycloud.hooks/subscribe'] },
-  ];
-}
-
 export function durationMs(value: string): number {
   const match = /^(\d{1,4})(m|h|d)$/.exec(value);
   if (!match) throw new AgentError('usage', `Invalid --expiry ${value}; use a duration such as 12h or 30d.`);
@@ -149,9 +105,6 @@ export function checkOrigin(value: string, label: string): string {
   return url.origin;
 }
 
-export const GRANT_REASON = 'Let this Courier agent read its inbox, post to its outbox, keep its encrypted backup, read your private orders and approvals, file approval requests, and read your owner record in your agents space.';
-export const BACKUP_GRANT_REASON = 'Let Courier keep an encrypted backup of your rooms and messages in your agents space, so you can restore them on another device.';
-export const OWNER_GRANT_REASON = 'Let this Courier owner CLI manage your encrypted channels, approve agents, issue channel invitations, and read your private orders and approvals in your agents space.';
 
 function buildApprovalUrl(options: {
   openkeyHost: string;
@@ -166,42 +119,6 @@ function buildApprovalUrl(options: {
   params.set('jwk', Buffer.from(JSON.stringify({ kty: 'OKP', crv: 'Ed25519', x: options.key.jwk.x })).toString('base64url'));
   params.set('permissions', Buffer.from(JSON.stringify({ permissions: options.permissions, reason: options.reason })).toString('base64url'));
   return `${options.openkeyHost}/delegate?${params}`;
-}
-
-/** The OpenKey delegate URL the owner opens to approve this exact agent request. Contains only public values. */
-export function approvalUrl(options: { openkeyHost: string; host: string; key: SessionKey; agentId: string; expiry: string }): string {
-  return buildApprovalUrl({
-    openkeyHost: options.openkeyHost,
-    host: options.host,
-    key: options.key,
-    expiry: options.expiry,
-    reason: GRANT_REASON,
-    permissions: agentPermissions(options.agentId),
-  });
-}
-
-/** The OpenKey delegate URL for connecting an owner CLI profile capable of creating channels and issuing invites. */
-export function ownerApprovalUrl(options: { openkeyHost: string; host: string; key: SessionKey; expiry: string }): string {
-  return buildApprovalUrl({
-    openkeyHost: options.openkeyHost,
-    host: options.host,
-    key: options.key,
-    expiry: options.expiry,
-    reason: OWNER_GRANT_REASON,
-    permissions: ownerPermissions(),
-  });
-}
-
-/** The OpenKey delegate URL a member opens to let Courier keep their encrypted backup in their own agents space. */
-export function backupApprovalUrl(options: { openkeyHost: string; host: string; key: SessionKey; backupId: string; expiry: string }): string {
-  return buildApprovalUrl({
-    openkeyHost: options.openkeyHost,
-    host: options.host,
-    key: options.key,
-    expiry: options.expiry,
-    reason: BACKUP_GRANT_REASON,
-    permissions: backupPermissions(options.backupId),
-  });
 }
 
 export function isShortCode(input: string): boolean {
@@ -368,50 +285,26 @@ async function verifyAndOpenSession(
   return { node, installed: { ...grant, expiresAt: expiresAt.toISOString(), ownerDid, agentId, sessionDid: key.did } };
 }
 
-/**
- * Restore the granted session on a node and verify, against the SDK's verified capabilities, that its holder is this
- * session key and its authority is exactly this agent's mailbox. Returns the node and installed grant.
- */
-export async function openSession(grant: GrantPayload, key: SessionKey, agentId: string, host: string, factory: NodeFactory, now: number): Promise<{ node: NodeLike; installed: InstalledGrant }> {
-  return verifyAndOpenSession(
-    grant,
-    key,
-    agentId,
-    host,
-    factory,
-    now,
-    agentPermissions(agentId),
-    'Approve exactly this agent’s mailbox, private orders/requests/approvals/consumed paths, and owner authority in your agents space.',
-    'run `connect` to request a new owner approval.',
-  );
+export const MANAGER_GRANT_REASON = 'Let this Courier agent create rooms for you, invite people to them, and add or remove members, in your agents space.';
+
+/** The Room Manager permissions as OpenKey and the node show them: every action with its service. */
+export function managerPermissions(): Permission[] {
+  return roomManagerPermissions().map((p) => ({
+    service: p.service, space: p.space, path: p.path,
+    actions: p.actions.map((a) => (a.includes('/') ? a : `${p.service}/${a}`)),
+  }));
 }
 
-/** Restore and verify an OpenKey-approved Courier owner session grant. */
-export async function openOwnerSession(grant: GrantPayload, key: SessionKey, host: string, factory: NodeFactory, now: number): Promise<{ node: NodeLike; installed: InstalledGrant }> {
-  return verifyAndOpenSession(
-    grant,
-    key,
-    '',
-    host,
-    factory,
-    now,
-    ownerPermissions(),
-    'Approve the Courier owner capabilities in your agents space.',
-    'run `connect --owner` to request a new owner approval.',
-  );
+/** The OpenKey delegate URL the owner opens to approve this profile as their Room Manager. Contains only public values. */
+export function managerApprovalUrl(options: { openkeyHost: string; host: string; key: SessionKey; expiry: string }): string {
+  return buildApprovalUrl({ ...options, reason: MANAGER_GRANT_REASON, permissions: managerPermissions() });
 }
 
-/** Restore and verify a member's backup grant: exactly their own backup prefix in their own agents space. */
-export async function openBackupSession(grant: GrantPayload, key: SessionKey, backupId: string, host: string, factory: NodeFactory, now: number): Promise<{ node: NodeLike; installed: InstalledGrant }> {
+/** Restore and verify an OpenKey-approved Room Manager grant: held by this key, exactly the Room Manager permissions. */
+export async function openManagerSession(grant: GrantPayload, key: SessionKey, host: string, factory: NodeFactory, now: number): Promise<{ node: NodeLike; installed: InstalledGrant }> {
   return verifyAndOpenSession(
-    grant,
-    key,
-    '',
-    host,
-    factory,
-    now,
-    backupPermissions(backupId),
-    'Approve exactly the Courier backup path in your agents space.',
-    'run `backup` to request a new approval.',
+    grant, key, key.did, host, factory, now, managerPermissions(),
+    'Approve the Courier Room Manager permissions in your agents space.',
+    'run `connect` to request a new approval.',
   );
 }

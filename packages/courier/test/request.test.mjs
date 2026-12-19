@@ -34,7 +34,7 @@ test('merge pins are mandatory on write and read; request flags cannot smuggle t
     assert.throws(() => requestFields(missing), (e) => e.code === 'usage');
     assert.equal(storedRequestFields(missing), undefined);
   }
-  const args = ['request', '01M5C9EDF03QMRZS2DJXGN5A4C', '--peer', 'bob', '--task', '01M5CBKA6RNA3RZ2819T9M7NK1', '--summary', 'Test request', '--why', 'test'];
+  const args = ['request', '01M5C9EDF03QMRZS2DJXGN5A4C', '--task', '01M5CBKA6RNA3RZ2819T9M7NK1', '--summary', 'Test request', '--why', 'test'];
   const original = console.error;
   let output = '';
   console.error = (message) => { output += message; };

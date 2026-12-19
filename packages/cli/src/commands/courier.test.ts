@@ -114,13 +114,6 @@ describe("tc courier", () => {
   });
 
   test("unified MLS guide examples work and removed legacy flags exit 2", () => {
-    const ownerConn = tc(["courier", "connect", "--owner", "--profile", "owner", "--host", "https://node.example"]);
-    expect(ownerConn.code).toBe(0);
-    const ownerJson = JSON.parse(ownerConn.stdout.trim());
-    expect(ownerJson.state).toBe("awaiting-grant");
-    expect(ownerJson.role).toBe("owner");
-    expect(ownerJson.profile).toBe("owner");
-
     const botConn = tc(["courier", "connect", "--profile", "bot", "--host", "https://node.example"]);
     expect(botConn.code).toBe(0);
     const botJson = JSON.parse(botConn.stdout.trim());
@@ -147,7 +140,8 @@ describe("tc courier", () => {
     expect(help.stdout).not.toContain("--admitter");
     const inviteHelp = tc(["courier", "invite", "--help"]);
     expect(inviteHelp.stdout).toContain("--person");
-    expect(inviteHelp.stdout).toContain("expiresAt");
+    expect(inviteHelp.stdout).toContain("--anyone");
+    expect(inviteHelp.stdout).toContain("invite off <invite-id>");
 
     for (const removed of [
       ["courier", "invite", "--session", "s1"],
@@ -158,6 +152,12 @@ describe("tc courier", () => {
       ["courier", "invite", "c1", "--ttl", "1h"],
       ["courier", "invite", "c1", "--recipient", "bob@example.com"],
       ["courier", "channel", "create", "ops"],
+      ["courier", "connect", "--owner", "--profile", "owner", "--host", "https://node.example"],
+      ["courier", "connect", "--rebind", "--profile", "bot"],
+      ["courier", "agent", "add", "bot"],
+      ["courier", "room", "members", "r1"],
+      ["courier", "backup"],
+      ["courier", "restore"],
     ]) {
       const bad = tc(removed);
       expect(bad.code).toBe(2);

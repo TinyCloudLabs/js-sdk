@@ -1,0 +1,587 @@
+// The rooms of one Courier profile or browser: what an app or the CLI works with. It keeps the MLS state, names,
+// messages and wakes in one vault, and talks to each room's node through `connect`. Browser-safe.
+import {base64urlnopad} from '@scure/base'
+import {CourierError} from '../../errors.js'
+import {EXT} from '../../keys.js'
+import type {CreatedInvite, InviteInfo, Member, Post, Snapshot, Vault} from '../contract.js'
+import {device as newDevice, type Device} from '../mls.js'
+import type {HooksLike} from '../ports.js'
+import {canonicalAccount, delegate, lastLink, verifyCapabilityProof, type CapabilityProof} from './capability.js'
+import {legacyVaultMessage} from './cutover.js'
+import {inviteAccess, inviteIdOfLink, parseInviteLink, parseRecipient, ticketForGuest, type InviteLink, type InviteMode, type RecipientProof, type RecipientVerifiers} from './invite.js'
+import {openDetails, roomPrefix, type RoomRosterEntry} from './meta.js'
+import {NodeError} from './node.js'
+import {revocationKey,signTombstone} from './revocation.js'
+import * as client from './room.js'
+import type {Message, RoomClient, RoomNode} from './room.js'
+
+/** What an account approved for this device: room abilities and the storage the rooms live in. */
+export interface AccountSession{
+  /** The wallet account as the node names it (did:pkh, any address case). */
+  account:string
+  spaceId:string
+  host:string
+  proof:CapabilityProof
+  /** room.post proof: messages then show the account as the sender. */
+  postAs?:CapabilityProof
+}
+export interface RoomScope{account:string;spaceId:string;host:string;proof:CapabilityProof;via:'account'|'invite'}
+export interface RoomConnection{node:RoomNode;hooks?:HooksLike}
+export interface SseTarget{hooks:HooksLike;spaceId:string;pathPrefix:string}
+export interface RoomsOptions{
+  vault:Vault
+  /** Shown to the other members. */
+  name:string
+  role:'human'|'agent'
+  /** Ed25519 seed of the device key the proofs are delegated to. A new vault without one gets its own key. */
+  seed?:Uint8Array
+  session?:AccountSession
+  connect(scope:RoomScope):Promise<RoomConnection>
+  recipients?:RecipientVerifiers
+  /** Join every room of the account, not only those this device created or was invited to (the web app). */
+  allRooms?:boolean
+  now?:()=>number
+}
+export interface Rooms{
+  /** did:key of this device. */
+  readonly device:string
+  snapshot():Snapshot
+  subscribe(listener:(s:Snapshot)=>void):()=>void
+  /** Read every room. A room that cannot be read does not stop the others; see `problems`. */
+  refresh():Promise<void>
+  createRoom(name:string):Promise<string>
+  /** Join from an invite link. Nobody else needs to be online. Returns the room id. */
+  join(url:string,opts?:{recipient?:RecipientProof}):Promise<{room:string;name:string;already:boolean}>
+  invite(room:string,opts?:{mode?:InviteMode;recipient?:string;role?:'human'|'agent';baseUrl?:string}):Promise<CreatedInvite>
+  invites(room?:string):Promise<InviteInfo[]>
+  inviteOff(inviteId:string):Promise<void>
+  removeMember(room:string,member:string):Promise<void>
+  send(room:string,text:string,mentions?:string[],replyTo?:string,task?:Post['task'],a2a?:unknown):Promise<Post>
+  /** Messages that ask for this agent's attention since the last call. */
+  takeWakes():Promise<Post[]>
+  /** Where to listen for changes. */
+  listen():Promise<SseTarget[]>
+  /** Room id -> why it could not be read last time. */
+  problems():Record<string,string>
+  close():Promise<void>
+}
+
+interface StoredClient extends Omit<RoomClient,'metaKey'|'revoked'>{metaKey?:string;revoked:[string,number][]}
+interface StoredRoom{
+  account:string;spaceId:string;host:string;via:'account'|'invite'
+  name:string
+  roster:RoomRosterEntry[]
+  client:StoredClient
+  /** The link this device joined with, to join again after losing its place. */
+  url?:string
+  /** Root of the approval the guests' tickets were cut from. */
+  ticketRoot?:string
+  /** Guest devices that confirmed they hold a ticket of their own, cut from the approval and not from an invite. */
+  upgraded?:string[]
+  /** The own ticket given to each guest device, to end it when that device is removed. */
+  issued?:Record<string,string>
+  /** Invites turned off whose ticket the node still accepts: the guests who joined before, until each holds its own. */
+  holding?:Record<string,{ticket:CapabilityProof;guests:string[]}>
+  removed?:true
+}
+interface State{v:5;device:Device;rooms:Record<string,StoredRoom>;links:Record<string,string>;messages:Post[];wakes:Post[];woken:string[]}
+interface Entry extends Omit<StoredRoom,'client'>{client:RoomClient;dirty?:boolean}
+
+/** What members send each other inside a room. Every body names its sender. */
+type Body=
+  |{t:'post';from:From;post:Omit<Post,'room'|'sender'>}
+  |{t:'hello';from:From;needKey?:true}
+  |{t:'key';from:From;metaKey:string}
+  |{t:'tickets';from:From;tickets:Record<string,CapabilityProof>;own?:true}
+  |{t:'ticket-ok';from:From}
+interface From{name:string;role:'human'|'agent'}
+
+export const TASK_STATES=['submitted','working','input-required','completed','canceled','failed','rejected','auth-required','unknown'] as const
+const MAX_TEXT=16_000, MAX_MENTIONS=32, MAX_MESSAGES=5000, MAX_WAKES=1000, MAX_WOKEN=4000, LOOP_CAP=5
+
+/** The A2A form of a post, attached when the sender gives none: a Message, or a Task status for a task update. */
+function defaultA2A(owner:string,sender:string,role:'human'|'agent',room:string,id:string,at:number,text:string,replyTo?:string,task?:Post['task']):Record<string,unknown>{
+  const r=role==='human'?'ROLE_USER':'ROLE_AGENT'
+  if(task){
+    const norm=task.state.trim().toUpperCase().replace(/-/g,'_')
+    const state=norm.startsWith('TASK_STATE_')?norm:`TASK_STATE_${norm}`
+    const contextId=task.contextId||room
+    return {
+      id:task.id,contextId,
+      status:{state,timestamp:new Date(at).toISOString(),message:{messageId:id,contextId,taskId:task.id,role:r,parts:[{text:text||state,mediaType:'text/plain'}]}},
+      ...(task.artifacts?.length?{artifacts:task.artifacts.map((a,i)=>({artifactId:`${task.id}-art-${i}`,name:a.name,parts:[{text:a.text,mediaType:'text/markdown'}]}))}:{}),
+      metadata:{[EXT]:{}},
+    }
+  }
+  return {messageId:id,contextId:room,role:r,parts:[{text,mediaType:'text/plain'}],referenceTaskIds:[],metadata:{[EXT]:{from:{owner,agent:sender},intent:replyTo?'answer':'inform',inReplyTo:replyTo??null}}}
+}
+const ID=/^[A-Za-z0-9_-]{8,64}$/
+const TASK_ID=/^[A-Za-z0-9_.:-]{1,128}$/
+const NAMELESS='Room'
+
+const isObj=(x:unknown):x is Record<string,unknown>=>typeof x==='object'&&x!==null&&!Array.isArray(x)
+const b64=(b:Uint8Array)=>base64urlnopad.encode(b)
+function rid(prefix:string){return prefix+Array.from(crypto.getRandomValues(new Uint8Array(12)),x=>x.toString(16).padStart(2,'0')).join('')}
+const bad=(message:string):never=>{throw new CourierError('invalid-input',message)}
+function label(x:unknown,what:string):string{
+  const v=typeof x==='string'?x.trim():''
+  if(!v||v.length>80||/[\u0000-\u001f\u007f]/.test(v))return bad(`${what} must be 1-80 printable characters.`)
+  return v
+}
+const cleanFrom=(x:unknown):From|undefined=>{
+  if(!isObj(x)||(x.role!=='human'&&x.role!=='agent'))return undefined
+  try{return {name:label(x.name,'name'),role:x.role}}catch{return undefined}
+}
+function cleanTask(x:unknown):Post['task']{
+  if(x===undefined)return undefined
+  if(!isObj(x)||typeof x.id!=='string'||!TASK_ID.test(x.id)||typeof x.contextId!=='string'||!TASK_ID.test(x.contextId)||!(TASK_STATES as readonly unknown[]).includes(x.state))return bad('That task is malformed.')
+  if(x.artifacts!==undefined&&(!Array.isArray(x.artifacts)||x.artifacts.length>32||x.artifacts.some(a=>!isObj(a)||typeof a.name!=='string'||typeof a.text!=='string')))return bad('Those task artifacts are malformed.')
+  return x as unknown as Post['task']
+}
+function cleanPost(x:unknown,room:string,sender:string):Post|undefined{
+  if(!isObj(x)||typeof x.id!=='string'||!ID.test(x.id)||typeof x.text!=='string'||x.text.length>MAX_TEXT||!Number.isSafeInteger(x.at))return undefined
+  if(!Array.isArray(x.mentions)||x.mentions.length>MAX_MENTIONS||x.mentions.some(m=>typeof m!=='string'))return undefined
+  if(x.replyTo!==undefined&&typeof x.replyTo!=='string')return undefined
+  try{
+    const task=cleanTask(x.task)
+    return {id:x.id,room,sender,text:x.text,at:x.at as number,mentions:x.mentions as string[],...(x.replyTo!==undefined?{replyTo:x.replyTo as string}:{}),...(task?{task}:{}),...(x.a2a!==undefined?{a2a:x.a2a}:{})}
+  }catch{return undefined}
+}
+const shortId=(id:string)=>id.startsWith('did:key:')?`${id.slice(8,14)}…${id.slice(-4)}`:`${id.slice(id.lastIndexOf(':')+1).slice(0,6)}…${id.slice(-4)}`
+
+const freeze=({metaKey,revoked,...c}:RoomClient):StoredClient=>({...c,...(metaKey?{metaKey:b64(metaKey)}:{}),revoked:[...revoked]})
+const thaw=({metaKey,revoked,...c}:StoredClient):RoomClient=>({...c,...(metaKey?{metaKey:base64urlnopad.decode(metaKey)}:{}),revoked:new Map(revoked)})
+
+async function loadState(vault:Vault,seed:Uint8Array|undefined):Promise<State>{
+  const raw=await vault.load()
+  if(raw===undefined)return {v:5,device:await newDevice(0,seed),rooms:{},links:{},messages:[],wakes:[],woken:[]}
+  let s:State
+  try{s=JSON.parse(raw) as State}catch{throw new CourierError('vault-unreadable','The saved rooms could not be read.')}
+  const old=legacyVaultMessage(s)
+  if(old)throw new CourierError('old-vault',old)
+  if(s?.v!==5||!isObj(s.device)||!isObj(s.rooms))throw new CourierError('vault-unreadable','The saved rooms could not be read.')
+  if(seed){
+    const mine=await newDevice(0,seed)
+    if(mine.id!==s.device.id)throw new CourierError('wrong-key','The saved rooms belong to a different key.')
+  }
+  return s
+}
+
+export async function openRooms(o:RoomsOptions):Promise<Rooms>{
+  const now=o.now??Date.now
+  const from:From={name:label(o.name,'The name'),role:o.role}
+  const s=await loadState(o.vault,o.seed)
+  const me=s.device.id
+  const seed=base64urlnopad.decode((JSON.parse(s.device.secret) as {seed:string}).seed)
+  const rooms=new Map<string,Entry>(Object.entries(s.rooms).map(([id,r])=>[id,{...r,client:thaw(r.client)}]))
+  const problems:Record<string,string>={}
+  const listeners=new Set<(s:Snapshot)=>void>()
+  const connections=new Map<string,Promise<RoomConnection>>()
+  const asked=new Map<string,Set<string>>()
+  const confirm=new Set<string>()
+  const recipients=o.recipients?{recipients:o.recipients}:{}
+  const session=o.session
+  const account=session?canonicalAccount(session.account)??bad('That account is not a wallet account.'):undefined
+  const self=session?.postAs?account!:me
+  const root=session?(await lastLink({root:session.proof.root})).cid:undefined
+  let connected=true, closed=false, queue:Promise<unknown>=Promise.resolve()
+
+  // A renewed approval replaces the one saved with each room of the account.
+  for(const r of rooms.values())if(r.via==='account'&&session&&r.account===account){
+    r.client.proof=session.proof;r.host=session.host;r.spaceId=session.spaceId
+    if(session.postAs)r.client.postAs=session.postAs;else delete r.client.postAs
+  }
+
+  const run=<T>(fn:()=>Promise<T>):Promise<T>=>{
+    if(closed)return Promise.reject(new CourierError('closed','Courier is closed.'))
+    const p=queue.then(fn,fn);queue=p.catch(()=>{});return p
+  }
+  async function save(){
+    s.rooms=Object.fromEntries([...rooms].map(([id,{dirty:_,client:c,...r}])=>[id,{...r,client:freeze(c)}]))
+    await o.vault.save(JSON.stringify(s))
+  }
+  const emit=()=>{const snap=snapshot();for(const l of listeners)try{l(snap)}catch{/* a listener's own problem */}}
+  const entry=(room:string):Entry=>{
+    const r=rooms.get(room)
+    if(!r||r.removed)throw new CourierError('no-room','You are not in that room.')
+    return r
+  }
+  function connection(r:{account:string;spaceId:string;host:string;via:'account'|'invite'},proof:CapabilityProof,id:string):Promise<RoomConnection>{
+    const key=r.via==='account'?'account':id
+    let c=connections.get(key)
+    if(!c){
+      c=o.connect({account:r.account,spaceId:r.spaceId,host:r.host,via:r.via,proof})
+      connections.set(key,c)
+      c.catch(()=>{if(connections.get(key)===c)connections.delete(key)})
+    }
+    return c
+  }
+  const nodeOf=async(r:Entry)=>(await connection(r,r.client.proof,r.client.room)).node
+
+  // ---------- people ----------
+  const personOf=(r:Entry,device:string):Member=>{
+    const p=r.roster.find(x=>x.did===device)
+    if(p)return {id:p.account??p.did,name:p.name,role:p.role,paused:false}
+    if(device===me)return {id:self,name:from.name,role:from.role,paused:false}
+    return {id:device,name:shortId(device),role:'agent',paused:false}
+  }
+  const peopleOf=(r:Entry)=>{
+    const out=new Map<string,Member>()
+    for(const d of r.client.state.members){const p=personOf(r,d);if(!out.has(p.id))out.set(p.id,p)}
+    return [...out.values()]
+  }
+  function learn(r:Entry,device:string,f:From,sender:string){
+    const next:RoomRosterEntry={did:device,name:f.name,role:f.role,...(sender!==device?{account:sender}:{})}
+    const i=r.roster.findIndex(x=>x.did===device)
+    if(i>=0&&JSON.stringify(r.roster[i])===JSON.stringify(next))return
+    if(i>=0)r.roster[i]=next;else r.roster.push(next)
+    r.dirty=true
+  }
+  function snapshot():Snapshot{
+    const live=[...rooms.values()].filter(r=>!r.removed)
+    const members=new Map<string,Member>([[self,{id:self,name:from.name,role:from.role,paused:false}]])
+    const list=live.map(r=>{const p=peopleOf(r);for(const m of p)if(m.id!==self)members.set(m.id,m);return {id:r.client.room,name:r.name,members:p.map(m=>m.id)}})
+    return structuredClone({me:self,members:[...members.values()],rooms:list,messages:s.messages,connected,pending:0})
+  }
+
+  // ---------- reading ----------
+  function depth(post:Post,agent:(id:string)=>boolean){
+    let chain=0,tail=0
+    const seen=new Set<string>()
+    for(let p:Post|undefined=post;p&&!seen.has(p.id)&&agent(p.sender);){chain++;seen.add(p.id);const parent:string|undefined=p.replyTo;p=parent?s.messages.find(m=>m.id===parent):undefined}
+    const list=s.messages.filter(m=>m.room===post.room)
+    for(let i=list.length-1;i>=0&&agent(list[i]!.sender);i--)tail++
+    return Math.max(chain,tail)
+  }
+  /** A mention wakes the agents it names; a person's message that names nobody wakes every agent in the room. */
+  function wake(r:Entry,post:Post){
+    if(o.role!=='agent'||post.sender===self||s.woken.includes(post.id))return
+    const people=peopleOf(r)
+    const agent=(id:string)=>people.find(p=>p.id===id)?.role==='agent'
+    if(!post.mentions.includes(self)&&(post.mentions.length>0||agent(post.sender)))return
+    if(agent(post.sender)&&depth(post,agent)>=LOOP_CAP)return
+    s.wakes=[...s.wakes,post].slice(-MAX_WAKES)
+    s.woken=[...s.woken,post.id].slice(-MAX_WOKEN)
+  }
+  function keep(post:Post){
+    if(s.messages.some(m=>m.id===post.id))return false
+    s.messages=[...s.messages,post].slice(-MAX_MESSAGES)
+    return true
+  }
+  async function receive(r:Entry,got:Message[]){
+    let answer=false
+    for(const m of got){
+      let body:Body
+      try{body=JSON.parse(m.body) as Body}catch{continue}
+      const f=isObj(body)?cleanFrom(body.from):undefined
+      if(!f)continue
+      learn(r,m.device,f,m.sender)
+      if(body.t==='post'){
+        const post=cleanPost(body.post,r.client.room,m.sender)
+        if(post&&keep(post))wake(r,post)
+      }else if(body.t==='hello'&&body.needKey===true)answer=true
+      else if(body.t==='key'&&typeof body.metaKey==='string'){
+        answer=false
+        if(!r.client.metaKey)await useKey(r,body.metaKey)
+      }else if(body.t==='tickets'&&isObj(body.tickets))await useTicket(r,body.tickets[me],body.own===true)
+      else if(body.t==='ticket-ok'&&r.via==='account'&&r.client.invited&&Object.values(r.client.invited).some(l=>l.includes(m.device))){
+        const l=(r.upgraded??=[]);if(!l.includes(m.device))l.push(m.device)
+      }
+    }
+    return answer&&!!r.client.metaKey
+  }
+  async function useKey(r:Entry,raw:string){
+    try{
+      const metaKey=base64urlnopad.decode(raw)
+      const sealed=await (await nodeOf(r)).get(`${roomPrefix(r.client.room)}meta-enc.json`)
+      const d=await openDetails(metaKey,JSON.parse(sealed??'null'),r.client.room)
+      r.client.metaKey=metaKey;r.name=d.name;adopt(r,d.roster)
+    }catch{/* not this room's key */}
+  }
+  /** A member with a newer approval hands every guest a ticket cut from it. */
+  async function useTicket(r:Entry,ticket:CapabilityProof|undefined,own:boolean){
+    if(r.via!=='invite'||!ticket)return
+    try{
+      await verifyCapabilityProof(ticket,{account:r.account,room:r.client.room,ability:'room.join',holder:me,at:now(),revoked:r.client.revoked})
+      const longer=(await lastLink(ticket)).expiresAt>(await lastLink(r.client.proof)).expiresAt
+      // A ticket of the guest's own replaces the invite's even when it ends no later: the invite can then be ended.
+      if(!longer&&!own)return
+      r.client.proof=ticket;connections.delete(r.client.room)
+      if(own)confirm.add(r.client.room)
+    }catch{/* not a ticket for this device */}
+  }
+  /** Names saved with the room; what a member said about itself since then wins. */
+  function adopt(r:Entry,saved:RoomRosterEntry[]){
+    const known=new Set(r.roster.map(x=>x.did))
+    for(const x of saved)if(!known.has(x.did)&&typeof x.did==='string'&&cleanFrom(x))r.roster.push(x)
+  }
+  async function post(r:Entry,body:Body){
+    const node=await nodeOf(r), got:Message[]=[]
+    await client.send(node,r.client,JSON.stringify(body),{...recipients,persist:save,received:m=>{got.push(...m)}})
+    await receive(r,got)
+  }
+  async function rejoin(r:Entry){
+    const c=r.client,node=await nodeOf(r)
+    const next=r.via==='account'
+      ?await client.joinAsDevice(node,s.device,{account:r.account,room:c.room,...(c.metaKey?{metaKey:c.metaKey}:{}),proof:c.proof,...(c.postAs?{postAs:c.postAs}:{}),...recipients,resync:true})
+      :await client.joinByLink(node,s.device,r.url!,{...recipients,resync:true})
+    if(r.via==='invite')next.proof=c.proof
+    r.client=next
+  }
+  const management=(r:Entry)=>r.via==='account'&&!!r.client.metaKey
+  async function saveNames(r:Entry){
+    const node=await nodeOf(r)
+    try{adopt(r,(await client.details(node,{account:r.account,room:r.client.room,metaKey:r.client.metaKey!})).roster)}catch(e){if(e instanceof NodeError)throw e}
+    r.roster=r.roster.filter(x=>r.client.state.members.includes(x.did))
+    await client.saveDetails(node,r.client,{name:r.name,roster:r.roster})
+    delete r.dirty
+  }
+  /** Give guests a ticket cut from this device's own approval, so ending their invite does not end their access. */
+  async function sendTickets(r:Entry,guests:{inviteId:string;d:string}[]){
+    if(!guests.length)return
+    const tickets:Record<string,CapabilityProof>={}
+    r.issued??={}
+    const node=await nodeOf(r)
+    for(const {inviteId,d} of guests){
+      tickets[d]=await delegate(r.client.proof,{seed,audience:d,account:r.account,grants:[{path:`rooms/${r.client.room}`,abilities:['room.join']}],extra:inviteAccess(r.spaceId,r.client.room,inviteId,d),expiresAt:Number.POSITIVE_INFINITY})
+      r.issued[d]=(await lastLink(tickets[d]!)).cid
+      // The node knows the ticket before the guest does, so ending it later never depends on the guest having used it.
+      await node.activate?.(tickets[d]!)
+    }
+    await post(r,{t:'tickets',from,tickets,own:true})
+  }
+  const guestsOf=(r:Entry)=>Object.entries(r.client.invited).flatMap(([inviteId,ids])=>ids.filter(d=>d!==me&&r.client.state.members.includes(d)).map(d=>({inviteId,d})))
+  async function renewTickets(r:Entry){
+    await sendTickets(r,guestsOf(r))
+    r.ticketRoot=root
+  }
+  /** Guests who joined through an invite get their own ticket; invites turned off end at the node once none depends on them. */
+  async function settleGuests(r:Entry){
+    const done=new Set(r.upgraded??[])
+    const sent=(asked.get(r.client.room)??new Set<string>())
+    asked.set(r.client.room,sent)
+    const fresh=guestsOf(r).filter(({inviteId,d})=>!done.has(d)&&!sent.has(d)&&(!r.holding?.[inviteId]||r.holding[inviteId]!.guests.includes(d)))
+    for(const {d} of fresh)sent.add(d)
+    await sendTickets(r,fresh)
+    const node=await nodeOf(r)
+    for(const [inviteId,h] of Object.entries(r.holding??{})){
+      // Someone who joined after the invite was turned off is not let stay.
+      const late=(r.client.invited[inviteId]??[]).filter(d=>d!==me&&r.client.state.members.includes(d)&&!h.guests.includes(d))
+      if(late.length)await client.remove(node,r.client,late,recipients)
+      if(h.guests.every(d=>!r.client.state.members.includes(d)||done.has(d))){
+        await client.revokeTicket(node,r.client,h.ticket)
+        delete r.holding![inviteId]
+      }
+    }
+    if(r.holding&&!Object.keys(r.holding).length)delete r.holding
+  }
+  async function read(r:Entry){
+    const before=r.client.state.epoch
+    const got=await client.sync(await nodeOf(r),r.client,recipients)
+    const answer=await receive(r,got)
+    if(r.client.behind){await rejoin(r);await save()}
+    if(!r.client.state.members.includes(me)){r.removed=true;return true}
+    if(answer)await post(r,{t:'key',from,metaKey:b64(r.client.metaKey!)})
+    if(management(r)&&r.dirty)await saveNames(r)
+    if(r.via==='account'&&root!==undefined&&r.ticketRoot!==root)await renewTickets(r)
+    if(r.via==='account')await settleGuests(r)
+    if(r.via==='invite'&&confirm.delete(r.client.room))await post(r,{t:'ticket-ok',from})
+    return got.length>0||r.client.state.epoch!==before
+  }
+  function trouble(e:unknown){return e instanceof Error?e.message:'The room could not be read.'}
+
+  // ---------- joining ----------
+  async function enter(id:string,r:Omit<StoredRoom,'client'|'roster'|'name'>&{name?:string},join:(resync:boolean)=>Promise<RoomClient>):Promise<Entry>{
+    let c:RoomClient
+    try{c=await join(false)}
+    catch(e){
+      if(e instanceof NodeError)throw e
+      // This device may still have its place in the room from before its rooms were lost: take it over.
+      c=await join(true).catch(()=>{throw e})
+    }
+    const e:Entry={account:r.account,spaceId:r.spaceId,host:r.host,via:r.via,...(r.url?{url:r.url}:{}),name:r.name??NAMELESS,roster:[],client:c,...(r.via==='account'&&root?{ticketRoot:root}:{})}
+    rooms.set(id,e)
+    await save()
+    if(c.metaKey)try{const d=await client.details(await nodeOf(e),{account:e.account,room:id,metaKey:c.metaKey});e.name=d.name;adopt(e,d.roster)}catch{/* the key arrives with the next message */}
+    learn(e,me,from,self)
+    await post(e,{t:'hello',from,...(c.metaKey?{}:{needKey:true as const})})
+    if(management(e))await saveNames(e)
+    await save()
+    return e
+  }
+  async function joinOwn(id:string,metaKey?:Uint8Array){
+    const a=session!
+    const node=(await connection({...a,account:account!,via:'account'},a.proof,id)).node
+    return enter(id,{account:account!,spaceId:a.spaceId,host:a.host,via:'account'},resync=>
+      client.joinAsDevice(node,s.device,{account:account!,room:id,...(metaKey?{metaKey}:{}),proof:a.proof,...(a.postAs?{postAs:a.postAs}:{}),...recipients,...(resync?{resync:true}:{})}))
+  }
+  async function discover(){
+    const node=(await connection({...session!,account:account!,via:'account'},session!.proof,'')).node
+    const base=roomPrefix('').replace(/\/$/,'')
+    const ids=new Set((await node.list(base)).filter(k=>k.endsWith('/meta.json')).map(k=>k.slice(base.length).split('/',1)[0]!))
+    let changed=false
+    for(const id of ids){
+      if(rooms.has(id))continue
+      try{await joinOwn(id);delete problems[id];changed=true}catch(e){problems[id]=trouble(e);if(e instanceof NodeError)connected=false}
+    }
+    return changed
+  }
+
+  return {
+    device:me,
+    snapshot,
+    subscribe(l){listeners.add(l);return()=>{listeners.delete(l)}},
+    problems:()=>({...problems}),
+    refresh:()=>run(async()=>{
+      const was=connected
+      connected=true
+      let changed=false
+      for(const [id,r] of rooms){
+        if(r.removed)continue
+        try{changed=await read(r)||changed;delete problems[id]}
+        catch(e){problems[id]=trouble(e);if(e instanceof NodeError)connected=false;changed=true}
+      }
+      if(o.allRooms&&session)try{changed=await discover()||changed}catch(e){connected=false;problems['']=trouble(e)}
+      if(changed)await save()
+      if(changed||was!==connected)emit()
+    }),
+    createRoom:name=>run(async()=>{
+      const clean=label(name,'The room name')
+      const a=session??bad('Connect an account before creating a room.') as never
+      const id=rid('ch_')
+      const node=(await connection({...a,account:account!,via:'account'},a.proof,id)).node
+      const roster:RoomRosterEntry[]=[{did:me,name:from.name,role:from.role,...(self!==me?{account:self}:{})}]
+      const c=await client.createRoom(node,s.device,{account:account!,room:id,name:clean,proof:a.proof,...(a.postAs?{postAs:a.postAs}:{}),roster})
+      rooms.set(id,{account:account!,spaceId:a.spaceId,host:a.host,via:'account',name:clean,roster,client:c,...(root?{ticketRoot:root}:{})})
+      await save();emit()
+      return id
+    }),
+    join:(url,opts={})=>run(async()=>{
+      const link:InviteLink=parseInviteLink(url)
+      const known=rooms.get(link.room)
+      if(known&&!known.removed){
+        if(!known.client.metaKey){await useKey(known,b64(link.metaKey));await save();emit()}
+        return {room:link.room,name:known.name,already:true}
+      }
+      let e:Entry
+      if(account&&link.account===account)e=await joinOwn(link.room,link.metaKey)
+      else{
+        const scope={account:link.account,spaceId:link.spaceId,host:link.host,via:'invite' as const}
+        connections.delete(link.room)
+        const node=(await connection(scope,await ticketForGuest(link,me),link.room)).node
+        e=await enter(link.room,{...scope,url},resync=>client.joinByLink(node,s.device,url,{...opts,...recipients,...(resync?{resync:true}:{})}))
+      }
+      delete problems[link.room]
+      emit()
+      return {room:link.room,name:e.name,already:false}
+    }),
+    invite:(room,opts={})=>run(async()=>{
+      const r=entry(room)
+      if(r.via!=='account')throw new CourierError('not-allowed','Only the people who manage this room can invite to it.')
+      const recipient=opts.recipient!==undefined?parseRecipient(opts.recipient):undefined
+      const mode=opts.mode??(recipient?'person':'anyone')
+      const made=await client.invite(await nodeOf(r),r.client,s.device,{spaceId:r.spaceId,host:r.host,mode,...(recipient?{recipient}:{}),...(opts.role?{role:opts.role}:{}),...(opts.baseUrl?{origin:opts.baseUrl}:{})})
+      s.links[made.inviteId]=made.url
+      await save()
+      const entryOf=(await client.listInvites(await nodeOf(r),r.client)).find(i=>i.policy.inviteId===made.inviteId)
+      return {inviteId:made.inviteId,url:made.url,mode,...(recipient?{recipient:recipient.value}:{}),...(entryOf?{expiresAt:new Date(entryOf.policy.expiresAt).toISOString()}:{})}
+    }),
+    invites:room=>run(async()=>{
+      const out:InviteInfo[]=[]
+      for(const r of room?[entry(room)]:[...rooms.values()].filter(x=>!x.removed&&x.via==='account')){
+        if(r.via!=='account')continue
+        for(const {policy:p,off} of await client.listInvites(await nodeOf(r),r.client))out.push({
+          inviteId:p.inviteId,room:r.client.room,mode:p.mode,...(p.recipient?{recipient:p.recipient.value}:{}),
+          createdAt:new Date(p.at).toISOString(),expiresAt:new Date(p.expiresAt).toISOString(),
+          joined:(r.client.invited[p.inviteId]??[]).length,active:!off&&p.expiresAt>now()&&!(p.mode==='person'&&(r.client.invited[p.inviteId]??[]).length>0)})
+      }
+      return out
+    }),
+    inviteOff:id=>run(async()=>{
+      for(const r of rooms.values()){
+        if(r.removed||r.via!=='account')continue
+        const node=await nodeOf(r)
+        if(!(await client.listInvites(node,r.client)).some(i=>i.policy.inviteId===id))continue
+        await read(r)
+        const link=s.links[id]
+        const ticket=link?parseInviteLink(link).inviteTicket:undefined
+        const guests=(r.client.invited[id]??[]).filter(d=>d!==me&&r.client.state.members.includes(d))
+        const waiting=guests.filter(d=>!(r.upgraded??[]).includes(d))
+        if(ticket&&waiting.length){
+          // Those guests still reach the room through this ticket; it ends once each holds a ticket of its own.
+          await client.inviteOff(node,r.client,id,undefined,recipients)
+          ;(r.holding??={})[id]={ticket,guests}
+          await settleGuests(r)
+        }else await client.inviteOff(node,r.client,id,ticket,recipients)
+        delete s.links[id]
+        await save();return
+      }
+      throw new CourierError('no-invite','There is no invitation with that id.')
+    }),
+    removeMember:(room,member)=>run(async()=>{
+      const r=entry(room)
+      if(r.via!=='account')throw new CourierError('not-allowed','Only the people who manage this room can remove someone.')
+      await read(r)
+      const devices=r.client.state.members.filter(d=>d!==me&&personOf(r,d).id===member)
+      if(!devices.length)throw new CourierError('no-member','That member is not in the room.')
+      const node=await nodeOf(r)
+      await client.remove(node,r.client,devices,recipients)
+      // The removed devices lose their access at the node: their own tickets end, and so do the invites they came in by.
+      for(const d of devices){
+        const cid=r.issued?.[d]
+        if(cid){
+          await node.revokeDelegation(cid,r.client.proof)
+          await node.create(revocationKey(cid),JSON.stringify(signTombstone(seed,{account:r.account,room:r.client.room,cid,proof:r.client.proof})),r.client.proof)
+          delete r.issued![d]
+        }
+      }
+      r.upgraded=(r.upgraded??[]).filter(d=>!devices.includes(d))
+      const left=new Set(r.client.state.members)
+      for(const [inviteId,ids] of Object.entries(r.client.invited)){
+        if(!ids.some(d=>devices.includes(d)))continue
+        const stays=ids.filter(d=>left.has(d)&&d!==me)
+        const link=s.links[inviteId]
+        if(!link)continue
+        const ticket=parseInviteLink(link).inviteTicket
+        await client.inviteOff(node,r.client,inviteId,undefined,recipients)
+        if(stays.some(d=>!(r.upgraded??[]).includes(d)))(r.holding??={})[inviteId]={ticket,guests:stays}
+        else await client.revokeTicket(node,r.client,ticket)
+        delete s.links[inviteId]
+      }
+      await settleGuests(r)
+      if(management(r))await saveNames(r)
+      await save();emit()
+    }),
+    send:(room,text,mentions=[],replyTo,task,a2a)=>run(async()=>{
+      const r=entry(room)
+      if(typeof text!=='string'||(!text.trim()&&!task)||text.length>MAX_TEXT)bad(`A message needs 1 to ${MAX_TEXT} characters.`)
+      const people=new Set(peopleOf(r).map(p=>p.id))
+      const named=[...new Set(mentions)]
+      if(named.length>MAX_MENTIONS||named.some(m=>!people.has(m)))bad('You can only mention people in the room.')
+      if(replyTo!==undefined&&!s.messages.some(m=>m.id===replyTo&&m.room===room))bad('The message you reply to is not in this room.')
+      const t=cleanTask(task)
+      const id=rid('ms_'),at=now()
+      const p:Post={id,room,sender:self,text,at,mentions:named,...(replyTo!==undefined?{replyTo}:{}),...(t?{task:t}:{}),a2a:a2a??defaultA2A(r.account,self,from.role,room,id,at,text,replyTo,t)}
+      const {room:_r,sender:_s,...body}=p
+      if(r.client.behind)await rejoin(r)
+      await post(r,{t:'post',from,post:body})
+      keep(p)
+      await save();emit()
+      return structuredClone(p)
+    }),
+    takeWakes:()=>run(async()=>{
+      const out=s.wakes
+      if(out.length){s.wakes=[];await save()}
+      return out
+    }),
+    listen:()=>run(async()=>{
+      const out:SseTarget[]=[]
+      for(const [id,r] of rooms){
+        if(r.removed)continue
+        try{const {hooks}=await connection(r,r.client.proof,id);if(hooks)out.push({hooks,spaceId:r.spaceId,pathPrefix:client.streamPrefix(id)})}catch{/* refresh reports it */}
+      }
+      return out
+    }),
+    async close(){if(closed)return;const last=queue;closed=true;await last;await o.vault.close()},
+  }
+}

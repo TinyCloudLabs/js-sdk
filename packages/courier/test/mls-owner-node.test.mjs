@@ -7,37 +7,25 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { secp256k1 } from '@noble/curves/secp256k1.js';
-import { keccak_256 } from '@noble/hashes/sha3';
 import { REGISTRY_NOT_FOUND_BODY, registryOwnerSubjectV1, signLocationRecordV2 } from '@tinycloud/sdk-core';
+import { memoryNode, wallet, MANAGER } from './support-v2.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const build = join(here, '..', process.env.COURIER_AGENT_BUILD || 'dist/mls');
-const { main } = await import(join(build, 'agent.js'));
+const { main } = await import(join(build, 'v2', 'cli.js'));
 const grantLib = await import(join(build, 'agent-grant.js'));
 const { ownerRegistryNodes } = await import(join(build, 'owner-node.js'));
 
-const T0 = Date.parse('2026-12-11T00:00:00Z');
+const T0 = Date.now();
 const DAY = 86_400_000;
 const OWN_NODE = 'https://node.owner.example';
 const OTHER_NODE = 'https://node.elsewhere.example';
 
 function randomDid() { return grantLib.ed25519DidKey(ed25519.getPublicKey(ed25519.utils.randomSecretKey())); }
 
-function wallet() {
-  const priv = secp256k1.utils.randomSecretKey();
-  const pub = secp256k1.getPublicKey(priv, false);
-  const address = '0x' + Buffer.from(keccak_256(pub.subarray(1)).subarray(12)).toString('hex');
-  return {
-    address,
-    async signMessage(message) {
-      const raw = new TextEncoder().encode(message);
-      const prefix = new TextEncoder().encode(`\x19Ethereum Signed Message:\n${raw.length}`);
-      const digest = keccak_256(new Uint8Array([...prefix, ...raw]));
-      const sig = secp256k1.sign(digest, priv, { prehash: false, format: 'recovered' });
-      return '0x' + Buffer.from(Uint8Array.from([...sig.subarray(1), sig[0] + 27])).toString('hex');
-    },
-  };
+function ownerWallet() {
+  const w = wallet();
+  return { ...w, address: w.key.address, signMessage: (message) => w.key.signMessage({ message }) };
 }
 
 async function signedRecord(owner, urls) {
@@ -65,8 +53,8 @@ function registry(record, { down = false } = {}) {
 
 function harness(owner, fetch) {
   const home = mkdtempSync(join(tmpdir(), 'mls-owner-node-'));
-  const agentId = randomDid();
-  const space = `tinycloud:pkh:eip155:1:${owner.address}:agents`;
+  const space = owner.space;
+  const room = memoryNode();
   const out = [], err = [];
   const nodes = [];
   let stdin = '';
@@ -77,24 +65,17 @@ function harness(owner, fetch) {
     fetch,
     now: () => T0,
     sleep: async () => {},
-    kvTransport: () => ({ read: async () => undefined, list: async () => [], create: async () => {} }),
     nodeFactory: async (host) => {
       nodes.push(host);
       return {
         credentialHolderDid: '',
         async restoreSession(s) { this.credentialHolderDid = s.verificationMethod.split('#')[0]; },
         getVerifiedSessionSpaces: () => [space],
-        getVerifiedSessionCapabilities: () => grantLib.agentPermissions(agentId).map((p) => ({ ...p, space })),
-        kvForSpace: (s) => ({ space: s, get: async () => ({ ok: false, error: { code: 'KV_NOT_FOUND' } }) }),
+        getVerifiedSessionCapabilities: () => grantLib.managerPermissions().map((p) => ({ ...p, space })),
+        kvForSpace: () => ({}),
       };
     },
-    agentWorkspace: async (transport, vault) => {
-      await vault.save(JSON.stringify({ secret: 'placeholder' }));
-      return {
-        id: agentId, invitation: () => `invite:${agentId}`, refresh: async () => {}, send: async () => {}, takeWakes: async () => [], close: () => {},
-        snapshot: () => ({ me: agentId, connected: true, pending: 0, members: [], rooms: [], messages: [] }),
-      };
-    },
+    connectRoom: async () => ({ node: room }),
   };
   const run = async (argv) => {
     out.length = 0; err.length = 0;
@@ -107,7 +88,7 @@ function harness(owner, fetch) {
     assert.equal(first.code, 0, first.err.join('\n'));
     const key = JSON.parse(readFileSync(join(dir, 'session-key.json'), 'utf8'));
     stdin = JSON.stringify({
-      delegationHeader: { Authorization: 'Bearer ucan' }, delegationCid: 'bafy', spaceId: space, address: owner.address, chainId: 1,
+      delegationHeader: { Authorization: (await owner.delegate(key.did, [{ path: 'rooms/', abilities: MANAGER.filter((a) => a !== 'room.post') }], { expiresAt: T0 + 30 * DAY })).root }, delegationCid: 'bafy', spaceId: space, address: owner.address, chainId: 1,
       siwe: `example.com wants you to sign in\nExpiration Time: ${new Date(T0 + 30 * DAY).toISOString()}`, signature: '0xsig',
       verificationMethod: `${key.did}#${key.did.slice(8)}`, jwk: { kty: 'OKP', crv: 'Ed25519', x: key.jwk.x }, ...fields,
     });
@@ -119,7 +100,7 @@ function harness(owner, fetch) {
 }
 
 test('a grant approved for the owner\'s registered node moves the profile to that node', async (t) => {
-  const owner = wallet();
+  const owner = ownerWallet();
   const reg = registry(await signedRecord(owner, [OWN_NODE]));
   const h = harness(owner, reg.fetch); t.after(h.cleanup);
   const r = await h.connectWith({ host: OWN_NODE });
@@ -130,7 +111,7 @@ test('a grant approved for the owner\'s registered node moves the profile to tha
 });
 
 test('a grant with no node named follows the owner\'s registered node', async (t) => {
-  const owner = wallet();
+  const owner = ownerWallet();
   const reg = registry(await signedRecord(owner, [OWN_NODE]));
   const h = harness(owner, reg.fetch); t.after(h.cleanup);
   const r = await h.connectWith({});
@@ -140,7 +121,7 @@ test('a grant with no node named follows the owner\'s registered node', async (t
 });
 
 test('an owner registered on the hosted node, or not registered, stays on the hosted node', async (t) => {
-  const owner = wallet();
+  const owner = ownerWallet();
   for (const reg of [registry(await signedRecord(owner, [grantLib.DEFAULT_HOST, OWN_NODE])), registry(undefined), registry(undefined, { down: true })]) {
     const h = harness(owner, reg.fetch); t.after(h.cleanup);
     const r = await h.connectWith({});
@@ -151,7 +132,7 @@ test('an owner registered on the hosted node, or not registered, stays on the ho
 });
 
 test('a grant for a node the owner has not registered is refused', async (t) => {
-  const owner = wallet();
+  const owner = ownerWallet();
   const reg = registry(await signedRecord(owner, [OWN_NODE]));
   const h = harness(owner, reg.fetch); t.after(h.cleanup);
   const r = await h.connectWith({ host: OTHER_NODE });
@@ -162,7 +143,7 @@ test('a grant for a node the owner has not registered is refused', async (t) => 
 });
 
 test('a registry record not signed by the owner is ignored', async (t) => {
-  const owner = wallet();
+  const owner = ownerWallet();
   const signed = await signedRecord(owner, [OTHER_NODE]);
   const reg = registry({ ...signed, nodes: signed.nodes.map((n) => ({ ...n, url: OWN_NODE })) });
   const h = harness(owner, reg.fetch); t.after(h.cleanup);
@@ -174,7 +155,7 @@ test('a registry record not signed by the owner is ignored', async (t) => {
 });
 
 test('--host keeps exactly that node and skips the registry', async (t) => {
-  const owner = wallet();
+  const owner = ownerWallet();
   const reg = registry(await signedRecord(owner, [OWN_NODE]));
   const h = harness(owner, reg.fetch); t.after(h.cleanup);
   const r = await h.connectWith({ host: OWN_NODE }, ['--host', OTHER_NODE]);
@@ -190,7 +171,7 @@ test('--host keeps exactly that node and skips the registry', async (t) => {
 });
 
 test('TC_REGISTRY_URL points the lookup at another registry', async () => {
-  const owner = wallet();
+  const owner = ownerWallet();
   const reg = registry(await signedRecord(owner, [OWN_NODE]));
   const found = await ownerRegistryNodes(owner.address, { fetch: reg.fetch, env: { TC_REGISTRY_URL: 'https://registry.test' } });
   assert.deepEqual(found, { status: 'registered', nodes: [OWN_NODE] });

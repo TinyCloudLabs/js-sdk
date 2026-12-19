@@ -31,6 +31,15 @@ const FORBIDDEN_REMOVED_COMMANDS = [
   /\bsend <peer> --new\b/,
   /\bstart --link\b/,
   /create-and-serve/,
+  /connect --owner\b/,
+  /--rebind\b/,
+  /\bagent add\b/,
+  /\bagent (?:pause|resume)\b/,
+  /\broom members\b/,
+  /\bcourier (?:backup|restore)\b/,
+  /\bjoin\b[^\n]*--wait\b/,
+  /--credential-file\b/,
+  /--wallet-proof-file\b/,
 ];
 
 function runBin(binPath, args, home) {
@@ -74,7 +83,9 @@ test('shipped README, CLI README, and skill guides contain zero removed commands
 
   for (const rel of ['../README.md', '../skills/courier/SKILL.md', '../../cli/README.md']) {
     const text = readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
-    assert.match(text, /connect --owner --profile owner/, `${rel} must show distinct owner profile connect`);
+    assert.match(text, /connect --profile owner/, `${rel} must show the owner's agent connect`);
+    assert.match(text, /invite \S+ --person /, `${rel} must show a link for one person`);
+    assert.match(text, /invite \S+ --anyone/, `${rel} must show a link for anyone`);
     assert.match(text, /join .*--profile guest/, `${rel} must show distinct guest profile join`);
   }
 
@@ -106,7 +117,6 @@ test('documented unified MLS CLI guide examples work on both standalone courier 
       ['--help'],
       ['connect', '--help'],
       ['room', '--help'],
-      ['agent', '--help'],
       ['invite', '--help'],
       ['join', '--help'],
       ['credential', '--help'],
@@ -126,32 +136,28 @@ test('documented unified MLS CLI guide examples work on both standalone courier 
       }
     }
 
-    // Distinct owner profile setup + offline status
-    const ownerConn = runBin(binPath, [...prefix, 'connect', '--owner', '--profile', 'owner', '--host', 'https://node.example'], home);
+    // The owner's agent: one approval link, then offline status
+    const ownerConn = runBin(binPath, [...prefix, 'connect', '--profile', 'owner', '--host', 'https://node.example'], home);
     assert.equal(ownerConn.code, 0, `${label} owner connect failed: ${ownerConn.stderr}`);
     const ownerConnJson = JSON.parse(ownerConn.stdout.trim());
     assert.equal(ownerConnJson.state, 'awaiting-grant');
-    assert.equal(ownerConnJson.role, 'owner');
     assert.equal(ownerConnJson.profile, 'owner');
+    assert.match(ownerConnJson.approvalUrl, /^https:\/\/openkey\.so\//);
 
     const ownerStatus = runBin(binPath, [...prefix, 'status', '--profile', 'owner'], home);
     assert.equal(ownerStatus.code, 0, ownerStatus.stderr);
-    assert.equal(JSON.parse(ownerStatus.stdout.trim()).role, 'owner');
+    const ownerStatusJson = JSON.parse(ownerStatus.stdout.trim());
+    assert.equal(ownerStatusJson.kind, 'manager');
+    assert.equal(ownerStatusJson.state, 'awaiting-grant');
 
-    // Distinct agent device profile setup + offline status
-    const botConn = runBin(binPath, [...prefix, 'connect', '--profile', 'bot', '--host', 'https://node.example'], home);
-    assert.equal(botConn.code, 0, `${label} bot connect failed: ${botConn.stderr}`);
-    const botConnJson = JSON.parse(botConn.stdout.trim());
-    assert.equal(botConnJson.state, 'awaiting-grant');
-    assert.equal(botConnJson.profile, 'bot');
+    // A link that no Courier version reads asks for a new invite, before anything else
+    const badLink = runBin(binPath, [...prefix, 'join', 'https://courier.tinycloud.xyz/c/invalid#not-an-invite', '--consent', '--profile', 'guest'], home);
+    assert.equal(badLink.code, 3);
+    assert.match(badLink.stderr, /Ask for a new invite/);
 
-    const botStatus = runBin(binPath, [...prefix, 'status', '--profile', 'bot'], home);
-    assert.equal(botStatus.code, 0, botStatus.stderr);
-    assert.equal(JSON.parse(botStatus.stdout.trim()).state, 'awaiting-grant');
-
-    // Owner profile refuses join; non-owner profile refuses invite
-    const ownerJoinErr = runBin(binPath, [...prefix, 'join', 'https://courier.tinycloud.xyz/c/invalid#not-an-invite', '--consent', '--profile', 'owner'], home);
-    assert.equal(ownerJoinErr.code, 1);
+    // invite needs the person's answer: one person or anyone
+    const noKind = runBin(binPath, [...prefix, 'invite', 'Ops', '--profile', 'owner'], home);
+    assert.equal(noKind.code, 2, `${label} invite without --person/--anyone must exit 2: ${noKind.stderr}`);
 
     // Guest credential show on fresh profile fails cleanly pointing to credential acquire
     const credShow = runBin(binPath, [...prefix, 'credential', 'show', '--email', 'alice@example.com', '--profile', 'guest'], home);
@@ -162,9 +168,9 @@ test('documented unified MLS CLI guide examples work on both standalone courier 
     // Supported profile-based watch commands parse cleanly (exit 3 awaiting-grant on unconnected profiles, not exit 2 usage)
     for (const watchArgs of [
       ['watch', '--once', '--profile', 'owner'],
-      ['watch', '--once', '--interval', '5', '--profile', 'bot'],
-      ['watch', '--once', '--all', '--profile', 'bot'],
-      ['watch', '--once', '--wake', 'none', '--notify', 'none', '--profile', 'bot'],
+      ['watch', '--once', '--interval', '5', '--profile', 'owner'],
+      ['watch', '--once', '--all', '--profile', 'owner'],
+      ['watch', '--once', '--wake', 'none', '--notify', 'none', '--profile', 'owner'],
     ]) {
       const w = runBin(binPath, [...prefix, ...watchArgs], home);
       assert.equal(w.code, 3, `${label} ${watchArgs.join(' ')} must exit 3 awaiting-grant, got ${w.code}: ${w.stderr}`);
@@ -180,6 +186,13 @@ test('documented unified MLS CLI guide examples work on both standalone courier 
       ['invite', 'c1', '--admitter', 'a1'],
       ['invite', 'c1', '--ttl', '1h'],
       ['invite', 'c1', '--recipient', 'bob@example.com'],
+      ['connect', '--owner', '--profile', 'owner'],
+      ['connect', '--rebind', '--profile', 'owner'],
+      ['join', 'https://courier.tinycloud.xyz/c/x#y', '--consent', '--wait', '60'],
+      ['agent', 'add', 'Bot'],
+      ['room', 'members', 'Ops', 'a1'],
+      ['backup'],
+      ['restore'],
       ['watch', '--thread', 't1'],
       ['watch', '--wake', 'sometimes', '--profile', 'bot'],
       ['watch', '--notify', 'exec', '--profile', 'bot'],

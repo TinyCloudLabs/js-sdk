@@ -21,7 +21,7 @@ import {
 } from '@tinycloud/share-envelope/links';
 import { AgentError, readPrivate, writePrivate } from './agent-vault.js';
 import {
-  agentPermissions, checkOrigin, DEFAULT_GRANT_EXPIRY, durationMs, GRANT_REASON, openKeyApiHost, OWNER_GRANT_REASON, ownerPermissions,
+  checkOrigin, DEFAULT_GRANT_EXPIRY, durationMs, MANAGER_GRANT_REASON, managerPermissions, openKeyApiHost,
   type InstalledGrant, type SessionKey,
 } from './agent-grant.js';
 
@@ -84,7 +84,7 @@ interface PendingRenewal {
 
 export interface RenewalSubject {
   dir: string;
-  profile: { name: string; host: string; openkeyHost: string; agentId: string; enrollmentMode?: string };
+  profile: { name: string; host: string; openkeyHost: string; agentId: string };
   key: SessionKey;
   grant: InstalledGrant;
 }
@@ -207,14 +207,13 @@ export class GrantRenewal {
     const openkeyOrigin = checkOrigin(profile.openkeyHost, 'The OpenKey host');
     const apiOrigin = openKeyApiHost(openkeyOrigin, this.deps.env.COURIER_OPENKEY_API_HOST);
     const linkApiOrigin = checkOrigin(this.deps.env.TC_LINKS_API_ORIGIN ?? DEFAULT_LINKS_API_ORIGIN, 'The links API origin');
-    const owner = profile.enrollmentMode === 'owner';
     const relay = this.links.relayKey();
     const request: OpenKeyApprovalRequestV1 = {
       issuer: signer.did, requestVersion: 1, targetDid: signer.did,
       targetPublicJwk: { kty: 'OKP', crv: 'Ed25519', x: key.jwk.x },
       nodeOrigin: profile.host,
-      permissions: (owner ? ownerPermissions() : agentPermissions(profile.agentId)).map((p) => ({ service: p.service, space: p.space, path: p.path, actions: [...p.actions] })),
-      reason: owner ? OWNER_GRANT_REASON : GRANT_REASON,
+      permissions: managerPermissions().map((p) => ({ service: p.service, space: p.space, path: p.path, actions: [...p.actions] })),
+      reason: MANAGER_GRANT_REASON,
       grantLifetimeSeconds: Math.floor(durationMs(DEFAULT_GRANT_EXPIRY) / 1000),
       resultEncryptionPublicJwk: relay.publicJwk,
     };

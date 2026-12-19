@@ -6,7 +6,45 @@ import {
   buildAgentCard, validateAgentCard, A2AError, A2A_ERROR_CODES, A2ACourierBinding,
   createA2AHttpHandler,
 } from '../dist/index.js';
-import { setup } from './node-fixture.mjs';
+import { base64urlnopad } from '@scure/base';
+import { device } from '../dist/mls/mls.js';
+import { openRooms } from '../dist/mls/v2/workspace.js';
+import { memoryNode, wallet, MANAGER } from './support-v2.mjs';
+
+const HOST = 'https://node.example';
+const memoryVault = () => ({ value: undefined, async load() { return this.value; }, async save(v) { this.value = v; }, close() {} });
+
+/** The owner's web app and `n` agents in one room, the agents joined from an invite link. */
+async function setup(n) {
+  const node = memoryNode();
+  const account = wallet();
+  const open = async (name, o = {}) => {
+    const d = await device(0);
+    const seed = base64urlnopad.decode(JSON.parse(d.secret).seed);
+    const session = o.web && { account: account.did, spaceId: account.space, host: HOST, proof: await account.delegate(d.id, [{ path: 'rooms/', abilities: MANAGER }]) };
+    if (session) session.postAs = session.proof;
+    return openRooms({
+      vault: memoryVault(), name, role: o.web ? 'human' : 'agent', seed,
+      ...(session ? { session, allRooms: true } : {}),
+      connect: async (scope) => ({ node, hooks: { scope } }),
+    });
+  };
+  const owner = await open('Owner', { web: true });
+  const general = await owner.createRoom('General');
+  const agents = [];
+  for (let i = 0; i < n; i++) {
+    const link = await owner.invite(general, { role: 'agent' });
+    const a = await open(i === 0 ? 'Worker' : `Worker ${i + 1}`);
+    await a.join(link.url);
+    agents.push({ a });
+  }
+  await owner.refresh();
+  for (const { a } of agents) await a.refresh();
+  return {
+    owner, agents, general,
+    cleanup: async () => { for (const r of [owner, ...agents.map((x) => x.a)]) await r.close().catch(() => undefined); },
+  };
+}
 
 test('A2A v1.0.0 AgentCard builder and validator require supportedInterfaces and skill tags', () => {
   const card = buildAgentCard({
@@ -82,10 +120,9 @@ test('A2A v1.0.0 Task status.message preserves messageId, contextId, taskId, and
   assert.equal(msg.role, 'ROLE_USER');
 });
 
-test('A2A v1.0.0 PascalCase RPC + StreamResponse + multi-part preservation over encrypted MLS workspace', async (t) => {
+test('A2A v1.0.0 PascalCase RPC + StreamResponse + multi-part preservation over encrypted MLS rooms', async (t) => {
   const { owner, agents: [{ a }], general, cleanup } = await setup(1);
   t.after(cleanup);
-  await owner.addAgent('Worker', a.invitation());
   await a.refresh();
   await owner.refresh();
 
@@ -220,10 +257,11 @@ test('A2A v1.0.0 PascalCase RPC + StreamResponse + multi-part preservation over 
 test('Independent zero-Courier HTTP client interoperates over createA2AHttpHandler (two-room taskId routing, blocking SendMessage, SSE)', async (t) => {
   const { owner, agents: [{ a }], general, cleanup } = await setup(1);
   t.after(cleanup);
-  await owner.addAgent('Worker', a.invitation());
   await a.refresh();
   await owner.refresh();
   const room2 = await owner.createRoom('ops');
+  await a.join((await owner.invite(room2, { role: 'agent' })).url);
+  await owner.refresh();
   await a.refresh();
 
   let rpcUrl = '';
@@ -402,7 +440,6 @@ test('Independent zero-Courier HTTP client interoperates over createA2AHttpHandl
 test('Blocking SendMessage stays waiting through WORKING and rejects with timeout error when work outlasts blockingTimeoutMs', async (t) => {
   const { owner, agents: [{ a }], general, cleanup } = await setup(1);
   t.after(cleanup);
-  await owner.addAgent('Worker', a.invitation());
   await a.refresh();
   await owner.refresh();
 
@@ -589,7 +626,7 @@ test('Blocking SendMessage handles slow ws.send() under timeout and client disco
   const afterRejectCard = await postTo(timedUrl, 'GetExtendedAgentCard', {});
   assert.equal(afterRejectCard.result.name, 'Slow Write Timed Endpoint');
 
-  // Case C: default settings (no blockingTimeoutMs) — client disconnects during 400ms write (both resolving and rejecting)
+  // Case C: default settings (no blockingTimeoutMs): client disconnects during 400ms write (both resolving and rejecting)
   let defaultUrl = '';
   const defaultBinding = new A2ACourierBinding(wrappedWs, {
     name: 'Slow Write Default Endpoint',

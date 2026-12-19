@@ -1,0 +1,114 @@
+name: Courier on a real node
+
+# The Courier acceptance flow against a real TinyCloud node binary on loopback: one approval, an invite,
+# a join with nobody else online, the owner's post from the web app, listeners woken by the stream, and
+# access ended at the node when an invite is turned off or a member is removed.
+# The node binary comes from the GHCR image of tinycloud-node 1.26.42, pinned by digest (the same pin as
+# replica-e2e.yml). The tests are not allowed to skip: a skipped test fails the job.
+
+on:
+  pull_request:
+    paths:
+      - "packages/courier/**"
+      - "packages/cli/**"
+      - "packages/node-sdk/**"
+      - "packages/sdk-core/**"
+      - ".github/workflows/courier-real-node.yml"
+  merge_group:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+env:
+  TINYCLOUD_NODE_IMAGE: ghcr.io/tinycloudlabs/tinycloud-node:1.26.42@sha256:aecc105bee4ba1feffae1aea69af81966f3c4d8a547a46fb20d71e2bd2d340c5
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  courier-real-node:
+    name: Courier six steps (Node 22, Bun 1.3.14, real node)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.2
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.0
+          targets: wasm32-unknown-unknown
+
+      - name: Restore Rust/Cargo cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-1.99.0-${{ github.workflow }}-${{ github.job }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-1.99.0-${{ github.workflow }}-${{ github.job }}-
+
+      - name: Install wasm-pack
+        uses: ./.github/actions/install-wasm-pack
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build the CLI and its packages
+        run: |
+          bun run --cwd packages/sdk-rs build:wasm:node
+          bun run --cwd packages/sdk-rs/packages/node build
+          bun run --cwd packages/sdk-rs build:wasm:web
+          bun run --cwd packages/sdk-rs/packages/web build
+          bun run --cwd packages/bootstrap build
+          bun run --cwd packages/sdk-services build
+          bun run --cwd packages/share-envelope build
+          bun run --cwd packages/share-sdk build
+          bun run --cwd packages/sdk-core build
+          bun run --cwd packages/node-sdk build
+          bun run --cwd packages/operations build
+          bun run --cwd packages/replica build
+          bun run --cwd packages/courier build
+          bun run --cwd packages/cli build
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract the pinned node binary
+        run: |
+          docker pull "$TINYCLOUD_NODE_IMAGE"
+          container="$(docker create "$TINYCLOUD_NODE_IMAGE")"
+          docker cp -L "$container:/tinycloud" "$RUNNER_TEMP/tinycloud"
+          docker rm "$container"
+          chmod +x "$RUNNER_TEMP/tinycloud"
+
+      - name: Courier on the real node (no skips allowed)
+        working-directory: packages/courier
+        env:
+          TC_COURIER_HEADLESS_NODE_BIN: ${{ runner.temp }}/tinycloud
+        run: |
+          set -o pipefail
+          node --import ./test/setup-home.mjs --test --test-timeout=300000 \
+            test/courier-six-steps-local-node.test.mjs test/headless-local.test.mjs | tee "$RUNNER_TEMP/courier-real-node.log"
+          grep -E '^# skipped 0$' "$RUNNER_TEMP/courier-real-node.log"
+          grep -E '^# pass [1-9][0-9]*$' "$RUNNER_TEMP/courier-real-node.log"
+          grep -E '^# fail 0$' "$RUNNER_TEMP/courier-real-node.log"

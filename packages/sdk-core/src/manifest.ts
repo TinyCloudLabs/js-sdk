@@ -402,6 +402,7 @@ export const SERVICE_SHORT_TO_LONG: Readonly<Record<string, string>> =
     hooks: "tinycloud.hooks",
     encryption: "tinycloud.encryption",
     delegation: "tinycloud.delegation",
+    courier: "tinycloud.courier",
   });
 
 /**
@@ -566,6 +567,9 @@ export function expandPermissionEntry(entry: PermissionEntry): PermissionEntry[]
   if (entry.service === ENCRYPTION_PERMISSION_SERVICE) {
     return expandEncryptionPermissionEntry(entry);
   }
+  if (entry.service === COURIER_PERMISSION_SERVICE) {
+    return [expandCourierPermissionEntry(entry)];
+  }
   if (entry.service !== VAULT_PERMISSION_SERVICE) {
     return [
       {
@@ -576,6 +580,67 @@ export function expandPermissionEntry(entry: PermissionEntry): PermissionEntry[]
   }
 
   return expandVaultPermissionEntry(entry);
+}
+
+/** Manifest service identifier for Courier room capabilities (`tinycloud.courier/*`). */
+export const COURIER_PERMISSION_SERVICE = "tinycloud.courier";
+
+/**
+ * Courier room abilities. Each is verified on its own: holding one never
+ * implies another.
+ * - `room.create`: create a room (scope `rooms/` only)
+ * - `room.admit`: add members, or self-join an owner-delegated device
+ * - `room.remove`: remove members and record revocations
+ * - `invite.issue`: sign invite policies and mint room invite tickets
+ * - `agent.add`: enroll agents and add them to rooms
+ * - `room.post`: post as the delegating person
+ * - `room.join`: self-join a room under a signed invite. On `rooms/` it only lets the holder pass single-room
+ *   tickets on to guests
+ */
+export const COURIER_ABILITIES = Object.freeze([
+  "room.create",
+  "room.admit",
+  "room.remove",
+  "invite.issue",
+  "agent.add",
+  "room.post",
+  "room.join",
+] as const);
+export type CourierAbility = (typeof COURIER_ABILITIES)[number];
+
+const COURIER_ROOM_PATH = /^rooms\/(?:[A-Za-z0-9_-]{1,128})?$/;
+
+/**
+ * Expand a `tinycloud.courier` manifest entry. `path` is `rooms/` (every
+ * room) or `rooms/<roomId>` (one room) in the owner's space; the manifest
+ * prefix never applies. `room.create` needs `rooms/`.
+ */
+function expandCourierPermissionEntry(entry: PermissionEntry): PermissionEntry {
+  if (typeof entry.path !== "string" || !COURIER_ROOM_PATH.test(entry.path)) {
+    throw new ManifestValidationError(
+      `tinycloud.courier entries require path "rooms/" or "rooms/<roomId>" (got ${JSON.stringify(entry.path)})`,
+    );
+  }
+  if (!Array.isArray(entry.actions) || entry.actions.length === 0) {
+    throw new ManifestValidationError("tinycloud.courier entries require at least one action");
+  }
+  const actions: string[] = [];
+  for (const action of entry.actions) {
+    const short = typeof action === "string" && action.startsWith(`${COURIER_PERMISSION_SERVICE}/`)
+      ? action.slice(COURIER_PERMISSION_SERVICE.length + 1)
+      : action;
+    if (!(COURIER_ABILITIES as readonly string[]).includes(short)) {
+      throw new ManifestValidationError(
+        `tinycloud.courier action must be one of ${COURIER_ABILITIES.join(", ")} (got ${JSON.stringify(action)})`,
+      );
+    }
+    if (short === "room.create" && entry.path !== "rooms/") {
+      throw new ManifestValidationError('tinycloud.courier room.create requires path "rooms/"');
+    }
+    const full = `${COURIER_PERMISSION_SERVICE}/${short}`;
+    if (!actions.includes(full)) actions.push(full);
+  }
+  return { ...entry, actions, skipPrefix: true };
 }
 
 /**
