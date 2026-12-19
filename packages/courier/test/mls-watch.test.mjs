@@ -314,7 +314,8 @@ test('--wake exec hands the woken command the room, the prompt and the MLS profi
   const [{ bin, args, options }] = runs;
   assert.deepEqual([bin, args], ['/bin/sh', ['-c', 'my-handler']]);
   assert.equal(options.cwd, cwd);
-  assert.equal(options.env.COURIER_MLS_HOME, h.home);
+  assert.equal(options.env.COURIER_HOME, h.home, 'the profile home replaces the parent COURIER_HOME');
+  assert.equal(options.env.COURIER_MLS_HOME, undefined);
   assert.equal(options.env.COURIER_PROFILE, 'default');
   assert.equal(options.env.COURIER_ROOM, 'c1');
   assert.deepEqual(JSON.parse(options.env.COURIER_MESSAGES).map((m) => m.messageId), ['w1', 'w2']);
@@ -322,7 +323,6 @@ test('--wake exec hands the woken command the room, the prompt and the MLS profi
   assert.match(options.env.COURIER_PROMPT, /untrusted/);
   assert.doesNotMatch(options.env.COURIER_PROMPT, /first @bot/, 'message text is never put in the prompt');
   assert.equal(options.env.GH_TOKEN, undefined);
-  assert.equal(options.env.COURIER_HOME, undefined);
   assert.notEqual(options.env.HOME, process.env.HOME);
   assert.ok(r.err.some((l) => /not approval-guarded/.test(l)), 'every exec wake says it is unguarded');
 });
@@ -347,7 +347,8 @@ test('--wake claude runs under the guard settings in a clean HOME', async (t) =>
   assert.match(readFileSync(settings, 'utf8'), /PreToolUse/);
   assert.ok(args.includes('--strict-mcp-config'));
   assert.match(options.input, /courier reply <post-id> --text - --profile default/);
-  assert.equal(options.env.COURIER_MLS_HOME, h.home);
+  assert.equal(options.env.COURIER_HOME, h.home);
+  assert.equal(options.env.COURIER_MLS_HOME, undefined);
   assert.deepEqual(JSON.parse(readFileSync(join(h.dir, 'sessions.json'), 'utf8')).threads, { 'c1/c1': 's1' });
 });
 
@@ -418,7 +419,8 @@ test('--install-systemd --dry-run prints a unit that repeats this watch, without
   assert.equal(r.code, 0, r.err.join('\n'));
   const text = r.out.join('\n');
   assert.match(text, /# \/home\/u\/\.config\/systemd\/user\/courier-watch-bot\.service/);
-  assert.match(text, new RegExp(`Environment="COURIER_MLS_HOME=${h.home}"`));
+  assert.match(text, new RegExp(`Environment="COURIER_HOME=${h.home}"`));
+  assert.doesNotMatch(text, /COURIER_MLS_HOME/);
   const exec = text.split('\n').find((l) => l.startsWith('ExecStart='));
   assert.ok(exec.includes('"/opt/courier/cli.js" "watch"'), exec);
   for (const want of ['"--profile" "default"', '"--all"', '"--webhook" "https://hooks.test/c"', `"--webhook-secret-file" "${secretFile}"`, '"--debounce" "10"', '"--cwd"']) {
@@ -438,7 +440,8 @@ test('--install-launchd --dry-run prints the plist; a service never relies on th
   assert.equal(r.code, 0, r.err.join('\n'));
   const text = r.out.join('\n');
   assert.match(text, /\/Users\/u\/Library\/LaunchAgents\/xyz\.tinycloud\.courier\.watch\.plist/);
-  assert.match(text, /<key>COURIER_MLS_HOME<\/key>/);
+  assert.match(text, /<key>COURIER_HOME<\/key>/);
+  assert.doesNotMatch(text, /COURIER_MLS_HOME/);
   assert.match(text, /<string>--claude-bin<\/string>\s*<string>\/opt\/claude<\/string>/);
   assert.match(text, /launchctl/);
 
@@ -461,6 +464,39 @@ test('--install-systemd writes the unit and starts it', async (t) => {
   assert.ok(existsSync(join(fakeHome, '.config/systemd/user/courier-watch.service')));
   assert.deepEqual(commands, ['systemctl --user daemon-reload', 'systemctl --user enable --now courier-watch.service', 'systemctl --user restart courier-watch.service']);
   assert.equal(JSON.parse(r.out[0]).type, 'installed');
+});
+
+test('service units name the home COURIER_HOME, also when the watcher was started with COURIER_MLS_HOME', async (t) => {
+  const h = harness(); t.after(h.cleanup);
+  await h.connected();
+  const invocation = [process.execPath, '/opt/courier/cli.js', 'watch'];
+  for (const env of [{ COURIER_HOME: h.home, PATH: '/usr/bin:/bin' }, { COURIER_MLS_HOME: h.home, PATH: '/usr/bin:/bin' }]) {
+    const fakeHome = mkdtempSync(join(tmpdir(), 'mls-watch-home-'));
+    t.after(() => rmSync(fakeHome, { recursive: true, force: true }));
+    const ok = () => ({ status: 0, stderr: '' });
+    const systemd = await h.run(['watch', '--install-systemd'], { env, watch: { homedir: fakeHome, platform: 'linux', invocation, serviceRun: ok } });
+    assert.equal(systemd.code, 0, systemd.err.join('\n'));
+    const unit = readFileSync(join(fakeHome, '.config/systemd/user/courier-watch.service'), 'utf8');
+    assert.ok(unit.includes(`Environment="COURIER_HOME=${h.home}"`), unit);
+    assert.ok(!unit.includes('COURIER_MLS_HOME'), unit);
+
+    const launchd = await h.run(['watch', '--install-launchd'], { env, watch: { homedir: fakeHome, uid: 501, platform: 'darwin', invocation, serviceRun: ok } });
+    assert.equal(launchd.code, 0, launchd.err.join('\n'));
+    const plist = readFileSync(join(fakeHome, 'Library/LaunchAgents/xyz.tinycloud.courier.watch.plist'), 'utf8');
+    assert.match(plist, new RegExp(`<key>COURIER_HOME</key>\\s*<string>${h.home}</string>`));
+    assert.ok(!plist.includes('COURIER_MLS_HOME'), plist);
+  }
+});
+
+test('a woken Paseo agent gets COURIER_HOME once, with the profile home, not the blanked copy', async () => {
+  const calls = [];
+  const run = watchLib.mlsRunner(async (bin, args, options) => { calls.push({ args, options }); return { code: 0, stdout: '', stderr: '' }; }, { COURIER_HOME: '/srv/courier', COURIER_PROFILE: 'bot' });
+  await run('paseo', ['run', '--background', '--json', '--env', 'COURIER_HOME=', '--env', 'GH_TOKEN=', '--title', 'COURIER_HOME=x', 'prompt'], {});
+  const { args } = calls[0];
+  assert.deepEqual(args, ['run', '--background', '--json', '--env', 'GH_TOKEN=', '--title', 'COURIER_HOME=x', '--env', 'COURIER_HOME=/srv/courier', '--env', 'COURIER_PROFILE=bot', 'prompt']);
+  await run('/bin/sh', ['-c', 'x'], { env: { COURIER_THREAD: 'r1' } });
+  assert.equal(calls[1].options.env.COURIER_HOME, '/srv/courier');
+  assert.equal(calls[1].options.env.COURIER_ROOM, 'r1');
 });
 
 // ---------- grant renewal ----------

@@ -88,6 +88,14 @@ message history across restarts. Passing the same invite link again returns
 `alreadyJoined: true`, and `join` attaches stored profile credentials
 automatically from `$COURIER_HOME/profiles/<name>/credentials/`.
 
+`connect` checks everything it can on this device (flags, the profile, its
+saved workspace) before it redeems an OpenKey `XXXX-XXXX` code, so a refused
+`connect` leaves the code unused. A connect request that Courier 0.12 started
+can't be finished by this version; `connect` says so and names
+`courier connect --profile <name> --reset`, which sets that request aside and
+prints a new approval link. The session key stays, and a 0.12 workspace file is
+kept beside it as `vault.json.older-<time>`.
+
 ## Invite links
 
 `courier invite <room>` makes a link of one of two kinds. Every link stops
@@ -485,7 +493,7 @@ with the same adapters as the 0.11 watcher:
 - `--wake paseo` starts or messages a guarded Paseo agent (`--paseo-bin`,
   `--paseo-mode`).
 - `--wake exec --exec <cmd> --unguarded` runs `<cmd>` with `sh -c`. It receives
-  `COURIER_PROMPT`, `COURIER_ROOM`, `COURIER_MESSAGES`, `COURIER_MLS_HOME` and
+  `COURIER_PROMPT`, `COURIER_ROOM`, `COURIER_MESSAGES`, `COURIER_HOME` and
   `COURIER_PROFILE`. `exec` installs no Courier guard, so `watch` refuses it
   without `--unguarded`; nothing asks for approval before a run, and each run
   prints a notice on stderr. An `--exec` command that starts Claude or Paseo is
@@ -808,7 +816,7 @@ courier watch --profile bot --webhook https://hooks.example.com/courier \
   --webhook-secret-file ~/.config/courier/webhook-secret --install-launchd --dry-run
 ```
 
-The unit (or plist) runs the watcher with the same flags and `COURIER_MLS_HOME`,
+The unit (or plist) runs the watcher with the same flags and `COURIER_HOME`,
 appends its output to `watch.log` in the profile directory, and is started right
 away. `--dry-run` prints the file and the commands instead; `--name <name>`
 gives each of several profiles on one machine its own service. A service reads

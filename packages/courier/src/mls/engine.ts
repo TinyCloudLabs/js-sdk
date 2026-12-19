@@ -554,6 +554,13 @@ function loadState<S>(raw:string|undefined,kind:'owner'|'agent'):S|undefined{
  return o as S
 }
 
+/** The workspace version this Courier opens; a saved vault with a lower `v` was made by an older Courier. */
+export const WORKSPACE_VERSION=V
+/** Checks a saved vault exactly as opening it would, without opening it. Returns its device id, or undefined when nothing is saved. */
+export function savedWorkspaceDevice(raw:string|undefined,kind:'owner'|'agent'):string|undefined{
+ return loadState<{device:{id:string}}>(raw,kind)?.device.id
+}
+
 // ---- owner ---------------------------------------------------------------------
 interface AgentLink{session:string;packages:string[];inSeq:number;outCursor:number;status:'active'|'revoking'|'revoked';stalled?:boolean}
 interface InvitedMember{session:string;name:string;role:'human'|'agent';ticketSeq:Record<string,number>}

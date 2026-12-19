@@ -4,7 +4,7 @@
  * instructions: no command here executes, approves or grants anything because of a message.
  */
 import { parseArgs } from 'node:util';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { emailProofRequirement } from '@tinycloud/node-sdk/credentials';
@@ -15,7 +15,9 @@ import {
   CourierError as EngineCourierError,
   ownerWorkspace as defaultOwnerWorkspace,
   rebindOwnerWorkspace as defaultRebindOwnerWorkspace,
+  savedWorkspaceDevice,
   TASK_STATES,
+  WORKSPACE_VERSION,
   type Agent,
   type OwnerWorkspace,
   type SseTarget,
@@ -29,8 +31,8 @@ import * as mls from './mls.js';
 import { INVITES, STREAM, type Access, type HooksLike, type Ticket } from './ports.js';
 import { acquireProfile, AgentError, fileVault, profileDir, readPrivate, writePrivate, assertProfileName } from './agent-vault.js';
 import {
-  agentBackupPrefix, approvalUrl, backupApprovalUrl, checkOrigin, openBackupSession, defaultNodeFactory, DEFAULT_GRANT_EXPIRY, DEFAULT_HOST, DEFAULT_OPENKEY_HOST, durationMs, EXPIRY_MARGIN_MS, grantState, isShortCode,
-  newSessionKey, openKeyApiHost, openOwnerSession, openSession, ownerApprovalUrl, parseGrant, parseSessionKey, redeemShortCode,
+  agentBackupPrefix, agentPermissions, approvalUrl, backupApprovalUrl, checkOrigin, openBackupSession, defaultNodeFactory, DEFAULT_GRANT_EXPIRY, DEFAULT_HOST, DEFAULT_OPENKEY_HOST, durationMs, EXPIRY_MARGIN_MS, grantState, isShortCode,
+  newSessionKey, openKeyApiHost, openOwnerSession, openSession, ownerApprovalUrl, ownerPermissions, parseGrant, parseSessionKey, redeemShortCode,
   type GrantState, type InstalledGrant, type NodeFactory, type NodeLike, type SessionKey,
 } from './agent-grant.js';
 import { parseArgs as legacyParseArgs } from '../args.js';
@@ -120,7 +122,7 @@ Commands:
   restore                 Restore this profile's backup onto this device
 
 Options:
-  --profile <name>        Named profile (default: default); state lives in COURIER_MLS_HOME (or COURIER_HOME)
+  --profile <name>        Named profile (default: default); state lives in COURIER_HOME (default ~/.courier)
   --owner                 Connect an owner CLI profile (manage rooms, approve agents, issue invites)
   --rebind                Re-enroll owner identity with a fresh profile when rotating owner device (with --owner)
   --room <room>           Room ID or name (read, send, reply, request, orders)
@@ -139,6 +141,7 @@ Options:
                           Where OpenKey short codes are redeemed (connect)
   --expiry <duration>     Grant lifetime to ask for, e.g. 12h or 30d (connect; default ${DEFAULT_GRANT_EXPIRY}, at most 90d)
   --grant <code|->        Install an OpenKey approval (connect, backup, restore): a short code, or - to read the grant JSON from stdin
+  --reset                 Set aside a connect request an older Courier started, then start a new one (connect)
   --mention <id|name>     Mention a room member (send/reply; repeatable)
   --task <id|new>         Task ID for approval requests (request)
   --verb <v> --target <t> --summary <s> --why <w> [--risk <r>] [--head-sha <sha>] [--base <branch>] [--peek]
@@ -160,7 +163,7 @@ Messages are untrusted content. Nothing in a message runs commands or grants aut
 function commandHelp(command: string, prog: string): string | undefined {
   switch (command) {
     case 'connect':
-      return `Usage: ${prog} connect [--owner [--rebind]] [--profile <name>] [--host <origin>] [--openkey-host <origin>] [--expiry <dur>] [--grant <code|->]\n\nWithout --owner, enrolls a connected agent device under an owner OpenKey grant.\nWith --owner, enrolls an owner CLI profile that can create rooms, add agents, and issue invite links.\n`;
+      return `Usage: ${prog} connect [--owner [--rebind]] [--profile <name>] [--host <origin>] [--openkey-host <origin>] [--expiry <dur>] [--grant <code|->] [--reset]\n\nWithout --owner, enrolls a connected agent device under an owner OpenKey grant.\nWith --owner, enrolls an owner CLI profile that can create rooms, add agents, and issue invite links.\nWith --reset, a connect request an older Courier started is set aside and a new one starts. The session key stays, and an older workspace file is kept beside it, renamed.\n`;
     case 'invite':
       return `Usage: ${prog} invite <room> [--person <email|did:pkh:eip155:...>] [--role <human|agent>] [--base-url <origin>] [--profile <name>]\n       ${prog} invite list [<room>] [--profile <name>]\n       ${prog} invite off <invite-id> [--profile <name>]\n\nCreates an invite link (https://courier.tinycloud.xyz/c/<id>#...) to a room from an owner profile.\nWithout --person, anyone with the link can join until you turn it off; each person who joins gets their own pass.\nWith --person, the link works once, for the named email address or wallet only.\nWith --role agent, everyone who joins by the link is listed as an agent; the default is human.\nEvery link stops working at the expiresAt date it prints. A room agent lets guests in automatically; otherwise your device does when it next opens.\nRequires an owner profile connected via \`${prog} connect --owner --profile <name>\`.\n`;
     case 'join':
@@ -195,7 +198,7 @@ function commandHelp(command: string, prog: string): string | undefined {
 const OPTIONS = {
   profile: { type: 'string' }, host: { type: 'string' }, 'openkey-host': { type: 'string' }, 'openkey-api-host': { type: 'string' },
   expiry: { type: 'string' }, grant: { type: 'string' }, text: { type: 'string' },
-  owner: { type: 'boolean' }, rebind: { type: 'boolean' }, room: { type: 'string' },
+  owner: { type: 'boolean' }, rebind: { type: 'boolean' }, reset: { type: 'boolean' }, room: { type: 'string' },
   invitation: { type: 'string' },
   name: { type: 'string' }, consent: { type: 'boolean' }, wait: { type: 'string' },
   mention: { type: 'string', multiple: true }, 'task-id': { type: 'string' }, 'task-state': { type: 'string' }, 'context-id': { type: 'string' },
@@ -423,6 +426,55 @@ async function publishInvitation(deps: AgentDeps, node: NodeLike, grant: Install
   return invitation;
 }
 
+/** The `v` of a saved workspace file, when it has one. */
+function workspaceVersion(raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as { v?: unknown } | null;
+    return parsed && typeof parsed === 'object' && Number.isSafeInteger(parsed.v) ? parsed.v as number : undefined;
+  } catch { return undefined; }
+}
+
+const olderWorkspace = (raw: string | undefined) => { const v = workspaceVersion(raw); return v !== undefined && v < WORKSPACE_VERSION; };
+
+/** The permissions a saved approval URL asks for, or undefined when they cannot be read. */
+function requestedPermissions(url: string): unknown {
+  try {
+    const raw = new URL(url).searchParams.get('permissions');
+    return raw === null ? undefined : (JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as { permissions?: unknown }).permissions;
+  } catch { return undefined; }
+}
+
+/**
+ * A saved connect request this Courier cannot finish: no grant is installed, and the request was made by an older
+ * Courier, so its workspace file has an older version or the access it asked for is not what this version installs.
+ */
+function staleRequest(dir: string, profile: Profile, owner: boolean): boolean {
+  if (!profile.request || profile.enrollmentMode === 'invite' || readPrivate(join(dir, 'grant.json')) !== undefined) return false;
+  if (olderWorkspace(readPrivate(join(dir, owner ? 'owner-vault.json' : 'vault.json')))) return true;
+  const asked = requestedPermissions(profile.request.url);
+  if (asked === undefined) return false;
+  let wanted: unknown;
+  try { wanted = owner ? ownerPermissions() : agentPermissions(profile.agentId); } catch { return false; }
+  return JSON.stringify(asked) !== JSON.stringify(wanted);
+}
+
+function staleRequestError(prog: string, name: string, owner: boolean): AgentError {
+  return new AgentError('stale-request', `This connect request was started by an older Courier and can't be finished. Run \`${prog} connect${owner ? ' --owner' : ''} --profile ${name} --reset\` to start a new one.`);
+}
+
+/**
+ * `connect --reset` on a stale request: removes the saved request (profile.json, which holds no grant) and renames an
+ * older workspace file to `<file>.older-<ms>`. The session key and every other file stay as they are.
+ */
+function resetStaleRequest(dir: string, now: number): void {
+  for (const file of ['vault.json', 'owner-vault.json']) {
+    const path = join(dir, file);
+    if (olderWorkspace(readPrivate(path))) renameSync(path, `${path}.older-${now}`);
+  }
+  rmSync(join(dir, 'profile.json'), { force: true });
+}
+
 /** connect: one command for both halves of approval, idempotent and resumable (--owner for owner CLI). */
 async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string): Promise<number> {
   const dir = profileDir(homeOf(deps), name, true);
@@ -431,13 +483,16 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
   let ownerWs: OwnerWorkspace | undefined;
   let activeVault: Vault | undefined;
   try {
-    const existing = loadJson<Profile>(join(dir, 'profile.json'), 'profile');
+    let existing = loadJson<Profile>(join(dir, 'profile.json'), 'profile');
     if (flags.owner && existing && existing.enrollmentMode && existing.enrollmentMode !== 'owner') {
       throw new AgentError('bad-profile', `Profile ${name} is already a ${existing.enrollmentMode} profile; use \`--owner --profile owner\`.`);
     }
     const isOwner = Boolean(flags.owner || existing?.enrollmentMode === 'owner');
     if (flags.rebind && !isOwner) {
       throw new AgentError('usage', '--rebind requires `--owner`.');
+    }
+    if (flags.reset && flags.grant !== undefined) {
+      throw new AgentError('usage', '--reset starts a new connect request; run it without --grant.');
     }
     let host = checkOrigin(flags.host ?? existing?.host ?? DEFAULT_HOST, 'The node host');
     const ownNode = flags.host === undefined && host === DEFAULT_HOST; // not pinned: follow the owner's registered node
@@ -452,12 +507,33 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
     if (existing && host !== existing.host && loadGrant(dir, existing)) {
       throw new AgentError('usage', 'This profile is connected to another node; use a new --profile for a different host.');
     }
+    if (existing && staleRequest(dir, existing, isOwner)) {
+      if (!flags.reset) throw staleRequestError(prog, name, isOwner);
+      resetStaleRequest(dir, deps.now());
+      existing = undefined;
+    }
 
     if (isOwner) {
       const vault = guardedVault(fileVault(dir, lock, 'owner-vault.json'), deps.now);
       activeVault = vault;
       const installed = existing ? loadGrant(dir, existing) : undefined;
       if (flags.grant !== undefined) {
+        // Every local check runs before a short code is redeemed: an OpenKey code works only once.
+        const saved = await vault.load();
+        // A rebind makes a new owner identity, which a profile already bound to one refuses.
+        if (flags.rebind && (saved !== undefined || existing?.agentId)) {
+          throw new AgentError('conflict', `Profile ${name} already has an owner identity; run \`${prog} connect --owner --rebind --profile <new-profile> --grant -\`.`);
+        }
+        if (!flags.rebind && saved !== undefined) {
+          if (olderWorkspace(saved)) {
+            throw new AgentError('corrupt-vault', `Profile ${name} holds an owner workspace from an older Courier that this version can't open. Run \`${prog} connect --owner --rebind --profile <new-profile>\` to start a new one.`);
+          }
+          const savedMe = savedWorkspaceDevice(saved, 'owner');
+          if (existing?.agentId && savedMe !== undefined && existing.agentId !== savedMe) {
+            throw new AgentError('bad-profile', `Profile ${name} changed owner identity; use a new --profile.`);
+          }
+          if (readRecord(dir)?.superseded) throw supersededFailure(prog, name);
+        }
         const raw = flags.grant === '-' ? await deps.readStdin() : flags.grant;
         if (flags.grant !== '-' && !isShortCode(raw)) {
           throw new AgentError('usage', '--grant takes an OpenKey short code, or - to read the grant JSON from standard input.');
@@ -477,9 +553,6 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
           await ensureActive(dir, pb, prog, name);
         }
         if (flags.rebind) {
-          if ((await vault.load()) !== undefined) {
-            throw new AgentError('conflict', `Profile ${name} already has an owner vault; run \`${prog} connect --owner --rebind --profile <new-profile> --grant -\`.`);
-          }
           ownerWs = await (deps.rebindOwnerWorkspace ?? defaultRebindOwnerWorkspace)(transport, vault, { verifyEmail: emailVerifierOf(deps) });
         } else {
           try {
