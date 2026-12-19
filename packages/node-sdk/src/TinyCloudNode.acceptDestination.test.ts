@@ -28,8 +28,11 @@ function nodeDid(): string {
   return manager.getDID(manager.createSessionKey("node")).split("#", 1)[0]!;
 }
 
-/** Serves an owner record listing FIRST then SECOND for the owner's applications space; nothing else answers. */
-async function recordedSpace(): Promise<{ space: string; contacted: string[] }> {
+/**
+ * Serves an owner record listing FIRST then SECOND for the owner's applications space. Every other request is
+ * recorded in `contacted`; with `answerInvocations` a node's `/invoke` is answered, else every such request fails.
+ */
+async function recordedSpace(answerInvocations = false): Promise<{ space: string; contacted: string[] }> {
   const address = await owner.getAddress();
   const space = makePkhSpaceId(address, 1, "applications");
   const [first, second] = [nodeDid(), nodeDid()];
@@ -47,7 +50,8 @@ async function recordedSpace(): Promise<{ space: string; contacted: string[] }> 
   spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL | Request) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.origin !== REGISTRY) {
-      contacted.push(url.origin);
+      contacted.push(url.origin + url.pathname);
+      if (answerInvocations && url.pathname === "/invoke") return Response.json({ keys: [] });
       throw new Error(`Unexpected request ${url.href}`);
     }
     const key = decodeURIComponent(url.pathname.slice(url.pathname.lastIndexOf("/") + 1)).toLowerCase();
@@ -93,5 +97,35 @@ test("a route acceptDestination leaves without a node is refused, and its error 
   await expect(routed(async () => {
     throw new Error("address lookup failed");
   }).resolveRegisteredDelegationHost(kv(space), FIRST)).rejects.toThrow("address lookup failed");
+  expect(contacted).toEqual([]);
+});
+
+/** An unsigned stand-in for a signed invocation: routing reads only its attenuation. */
+function invocation(space: string): string {
+  const payload = Buffer.from(JSON.stringify({ att: { [`${space}/kv/notes/`]: { "tinycloud.kv/list": [{}] } } })).toString("base64url");
+  return `e30.${payload}.sig`;
+}
+
+/** The node's routed `/invoke` fetch, with node identity checks and audience binding stubbed out. */
+function routedFetch(node: TinyCloudNode): (url: string, init: { method: string; headers: Record<string, string> }) => Promise<Response> {
+  const internals = node as unknown as {
+    bindRoutedAudience: (authorization: string) => Promise<string>;
+    createRoutedFetch(identities: unknown): (url: string, init: unknown) => Promise<Response>;
+  };
+  internals.bindRoutedAudience = async (authorization) => authorization;
+  return internals.createRoutedFetch({ verify: async () => ({ mode: "read-write" }), evict: () => undefined });
+}
+
+test("a routed /invoke is sent only to a recorded node acceptDestination allows", async () => {
+  const { space, contacted } = await recordedSpace(true);
+  const send = routedFetch(routed((url) => url !== FIRST));
+  const response = await send(`${FIRST}/invoke`, { method: "POST", headers: { Authorization: invocation(space) } });
+  expect(response.status).toBe(200);
+  expect(contacted).toEqual([`${SECOND}/invoke`]);
+
+  contacted.length = 0;
+  await expect(routedFetch(routed(() => false))(`${FIRST}/invoke`, {
+    method: "POST", headers: { Authorization: invocation(space) },
+  })).rejects.toBeInstanceOf(ResourceNotRoutedError);
   expect(contacted).toEqual([]);
 });

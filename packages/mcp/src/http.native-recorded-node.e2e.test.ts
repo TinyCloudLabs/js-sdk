@@ -86,6 +86,8 @@ interface RecordedNodeOptions {
   /** The URLs the owner's record lists for the applications space, in order; by default only the personal node. */
   readonly recordUrls?: (nodes: { main: string; personal: string }) => readonly string[];
   readonly nodeAddressLookup?: (hostname: string) => Promise<readonly string[]>;
+  /** The recorded URL that names the hermetic node's DID; by default the first loopback URL. */
+  readonly hermeticUrl?: string;
 }
 
 /**
@@ -105,8 +107,11 @@ async function recordedNodeApp(allowPrivateNodeHosts: boolean, registryFailures 
   let sequence = 0;
   const signRecord = (urls: readonly string[]) => {
     // The hermetic node's DID goes with the first loopback URL; every other URL gets a DID of its own.
+    const hermetic = options.hermeticUrl === undefined
+      ? urls.findIndex((candidate) => candidate.startsWith("http://127.0.0.1"))
+      : urls.indexOf(options.hermeticUrl);
     const nodes = urls.map((url, index) => ({
-      did: index === urls.findIndex((candidate) => candidate.startsWith("http://127.0.0.1")) ? nodeId : otherNodeDid(),
+      did: index === hermetic ? nodeId : otherNodeDid(),
       url,
     }));
     return signLocationRecordV2({
@@ -305,6 +310,54 @@ test("a stored native grant is checked again on each tool call against the nodes
     for (const dispose of cleanup.splice(0).reverse()) await dispose();
   }
 }, 120_000);
+
+test("a tool call does not contact a recorded node that passed the grant check but is refused when routed", async () => {
+  // The record lists a node by name, and the name resolves to a public address only while `publicAnswers` lasts.
+  const FLIP = "https://flip-node.test";
+  let publicAnswers = Number.POSITIVE_INFINITY;
+  const lookups: string[] = [];
+  const { main, personal, grant, readTranscript } = await recordedNodeApp(false, 0, {
+    recordUrls: () => [FLIP],
+    hermeticUrl: FLIP,
+    nodeAddressLookup: async (hostname) => {
+      lookups.push(hostname);
+      return publicAnswers-- > 0 ? ["93.184.215.14"] : ["127.0.0.1"];
+    },
+  });
+  // Requests for the named node go to the owner's loopback node, and are recorded. Installed over the fixture's
+  // guard, which the hermetic node installs.
+  const flipPaths: string[] = [];
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.origin !== FLIP) return previousFetch(input, init);
+    flipPaths.push(url.pathname);
+    const target = new URL(url.pathname + url.search, personal.host).toString();
+    return previousFetch(input instanceof Request ? new Request(target, input) : target, init);
+  }) as typeof fetch;
+  cleanup.push(() => {
+    globalThis.fetch = previousFetch;
+  });
+
+  expect((await grant(main.host)).status).toBe(201);
+  expect((await readTranscript()).result).toMatchObject({ status: "ok" });
+  // While the name resolves to a public address, the recorded node serves the tool call.
+  expect(flipPaths).toContain("/invoke");
+
+  flipPaths.length = 0;
+  personal.paths.length = 0;
+  main.paths.length = 0;
+  lookups.length = 0;
+  // One public answer: this call's grant check passes, and the name then resolves to loopback when it is routed.
+  publicAnswers = 1;
+  const read = await readTranscript();
+  expect(flipPaths).toEqual([]);
+  expect(personal.paths).toEqual([]);
+  expect(main.paths).not.toContain("/invoke");
+  expect(read.result).toMatchObject({ status: "error", error: { code: "NODE_ERROR" } });
+  // The grant check and the routing check each looked the name up.
+  expect(lookups.length).toBeGreaterThanOrEqual(2);
+}, 60_000);
 
 test("a native grant for another node is not activated when the owner's record cannot be read", async () => {
   const { personal, grant } = await recordedNodeApp(true, Number.MAX_SAFE_INTEGER);

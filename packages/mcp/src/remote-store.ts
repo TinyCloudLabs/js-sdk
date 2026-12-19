@@ -1777,10 +1777,18 @@ export class RemoteTenantStore {
     return check === undefined ? run() : withNodeDestinationCheck(check, run);
   }
 
-  /** {@link nodeDestinationCheck} as node-sdk config, for a node this store creates. */
-  get #nodeCheckConfig(): { acceptDestination?: NodeDestinationCheck } {
+  /**
+   * A node this store creates itself (approval restore, session check, native activation): this server's node, the
+   * registry the operations runtime reads, and {@link nodeDestinationCheck} on every node a route picks.
+   */
+  #storeNode(): TinyCloudNode {
     const check = this.nodeDestinationCheck;
-    return check === undefined ? {} : { acceptDestination: check };
+    const registryUrl = ownerRegistryUrl();
+    return new TinyCloudNode({
+      host: this.#config.nodeHost,
+      ...(check === undefined ? {} : { acceptDestination: check }),
+      ...(registryUrl === undefined ? {} : { tinycloudRegistryUrl: registryUrl }),
+    });
   }
 
   /**
@@ -2067,7 +2075,7 @@ export class RemoteTenantStore {
     } catch (error) {
       throw new ApprovalStageError("restore_approval", "CALLBACK_INCOMPLETE", undefined, error);
     }
-    const node = new TinyCloudNode({ host: this.#config.nodeHost });
+    const node = this.#storeNode();
     try {
       await node.restoreSession(session);
     } catch (error) {
@@ -2146,7 +2154,7 @@ export class RemoteTenantStore {
       return "invalid";
     }
     if (raw === null) return "invalid";
-    const node = new TinyCloudNode({ host: this.#config.nodeHost });
+    const node = this.#storeNode();
     try {
       // Past its signed end, a session stored with a renewal lease restores only through the node.
       await restoreStoredSession(node, raw as unknown as TinyCloudSession, raw);
@@ -2520,12 +2528,7 @@ export class RemoteTenantStore {
     if (!recordUsable) throw new NativeGrantValidationError("native_grant_rejected");
     // A grant for another node is activated there only when the owner's record, read from this registry, lists it.
     // Each node routing picks is checked again before it is contacted, as the record may have changed.
-    const registryUrl = ownerRegistryUrl();
-    const node = new TinyCloudNode({
-      host: this.#config.nodeHost,
-      ...this.#nodeCheckConfig,
-      ...(registryUrl === undefined ? {} : { tinycloudRegistryUrl: registryUrl }),
-    });
+    const node = this.#storeNode();
     try {
       await node.restoreSession({
         delegationHeader: delegation.delegationHeader,

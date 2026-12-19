@@ -984,9 +984,11 @@ export interface TinyCloudNodeConfig {
   /** Retry or abort when registry resolution fails; `use-host` is accepted only for genuine no-entry onboarding. */
   onNodeNotFound?: OnNodeNotFound;
   /**
-   * Checks each node a route lists (from the location registry or a no-entry host) before it is used. A node it
-   * answers `false` for is left out of the route and never contacted; a route left with no node is refused
-   * (`ResourceNotRoutedError`), and an error it throws fails the route. Default: every listed node is used.
+   * A routing filter: checks each node a resource route lists (the location registry's nodes, a no-entry host, or a
+   * share placement's nodes) before the route uses it. A node it answers `false` for is left out of the route and not
+   * contacted through it; a route left with no node is refused (`ResourceNotRoutedError`), and an error it throws
+   * fails the route. It does not check `host`, `hosts`, or a delegation's own `host`, which are used as configured.
+   * Default: every listed node is used.
    */
   acceptDestination?: (url: string) => boolean | Promise<boolean>;
   /** Probe configured local nodes only for genuine no-entry onboarding. Default: true. */
