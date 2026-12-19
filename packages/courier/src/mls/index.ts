@@ -1,6 +1,8 @@
 import { setDefaultEmailVerifier } from './invites.js'
 import { defaultEmailProofVerifier } from './private-me.js'
+import { setEmailVerifier as setV2EmailVerifier } from './v2/invite.js'
 setDefaultEmailVerifier(defaultEmailProofVerifier)
+setV2EmailVerifier(defaultEmailProofVerifier)
 
 export * from './contract.js'
 export { ownerWorkspace, rebindOwnerWorkspace, agentWorkspace, agentWorkspaceFromInvite, parseInvitation, TASK_STATES as ENGINE_TASK_STATES, type Agent, type OwnerWorkspace, type WorkspaceOptions } from './engine.js'
@@ -26,3 +28,4 @@ export {
   verifyWebhook, WebhookIdStore, WEBHOOK_TOLERANCE_SECONDS, WEBHOOK_ID_STORE_MAX,
   type VerifyOptions as WebhookVerifyOptions, type WebhookIdSet, type WebhookHeaders,
 } from './webhook.js'
+export * as v2 from './v2/index.js'
