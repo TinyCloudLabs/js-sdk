@@ -1,5 +1,13 @@
 # @tinycloud/cli
 
+## 1.26.3
+
+### Patch Changes
+
+- 6ab5d47: Sync bundled default `card.md` (`b16bec4f091f`) with TinyCloud One's Pyramid Principle and progressive unfolding instructions.
+
+  Details: TC-3345, TC-4740
+
 ## 1.26.2
 
 ### Patch Changes

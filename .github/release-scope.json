@@ -24,7 +24,7 @@
     "@tinycloud/bootstrap": "2.13.0",
     "@tinycloud/web-sdk": "3.33.1",
     "@tinycloud/courier": "0.14.2",
-    "@tinycloud/cli": "1.26.2",
+    "@tinycloud/cli": "1.26.3",
     "@tinycloud/operations": "0.13.5",
     "@tinycloud/share-envelope": "1.8.0",
     "@tinycloud/share-sdk": "1.8.1",
