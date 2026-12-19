@@ -18,7 +18,7 @@ const notFound=(r:Res<unknown>)=>!r.ok&&(r.error.code==='KV_NOT_FOUND'||Number(r
 const precondition=(r:Res<unknown>)=>!r.ok&&(r.error.code==='KV_PRECONDITION_FAILED'||Number(r.error.meta?.status)===412)
 const refused=(r:Res<unknown>)=>!r.ok&&[401,403].includes(Number(r.error.meta?.status))
 
-export function kvRoomNode(kv:SdkKv,opts:{revokeDelegation:(cid:string)=>Promise<unknown>}):RoomNode{
+export function kvRoomNode(kv:SdkKv,opts:{revokeDelegation:(cid:string)=>Promise<unknown>;activate?:(proof:CapabilityProof)=>Promise<void>}):RoomNode{
   async function get(key:string){
     const r=await kv.get(key,{...common,raw:true,maxResponseBytes:MAX_BYTES})
     if(notFound(r))return undefined
@@ -28,6 +28,7 @@ export function kvRoomNode(kv:SdkKv,opts:{revokeDelegation:(cid:string)=>Promise
   }
   return {
     get,
+    ...(opts.activate?{activate:opts.activate}:{}),
     async create(key:string,value:string,_auth:CapabilityProof){
       let r:Res<unknown>|undefined
       try{r=await kv.put(key,value,{...common,contentType:TEXT,ifNoneMatch:'*'})}catch{/* a timeout can land after the node committed */}

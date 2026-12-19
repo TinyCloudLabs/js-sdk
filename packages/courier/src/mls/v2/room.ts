@@ -34,6 +34,8 @@ export interface RoomNode{
   list(prefix:string):Promise<string[]>
   /** Revoke a delegation at the node (TinyCloud revokeDelegation). */
   revokeDelegation(cid:string,auth:CapabilityProof):Promise<void>
+  /** Make the node know a delegation cut here, so it can be revoked later even if its holder never used it. */
+  activate?(proof:CapabilityProof):Promise<void>
 }
 
 export class RoomClientError extends Error {constructor(message:string){super(message);this.name='RoomClientError'}}

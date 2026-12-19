@@ -341,9 +341,12 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     if(!guests.length)return
     const tickets:Record<string,CapabilityProof>={}
     r.issued??={}
+    const node=await nodeOf(r)
     for(const {inviteId,d} of guests){
       tickets[d]=await delegate(r.client.proof,{seed,audience:d,account:r.account,grants:[{path:`rooms/${r.client.room}`,abilities:['room.join']}],extra:inviteAccess(r.spaceId,r.client.room,inviteId,d),expiresAt:Number.POSITIVE_INFINITY})
       r.issued[d]=(await lastLink(tickets[d]!)).cid
+      // The node knows the ticket before the guest does, so ending it later never depends on the guest having used it.
+      await node.activate?.(tickets[d]!)
     }
     await post(r,{t:'tickets',from,tickets,own:true})
   }

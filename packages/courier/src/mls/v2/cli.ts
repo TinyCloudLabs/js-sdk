@@ -325,7 +325,16 @@ export async function defaultConnectRoom(scope: RoomScope, manager: NodeLike | u
   if (scope.via === 'account') {
     if (!manager) throw new AgentError('unconnected', 'This profile has no approval for its own rooms; run `connect`.');
     const node = manager as NodeLike & { hooks?: HooksLike; delegationManager?: DelegationRevoker; revokeDelegation?(cid: string): Promise<unknown> };
-    return { node: kvRoomNode(node.kvForSpace(scope.spaceId) as SdkKv, { revokeDelegation: (cid) => revokeAtNode(node, cid) }), ...(node.hooks ? { hooks: node.hooks } : {}) };
+    return { node: kvRoomNode(node.kvForSpace(scope.spaceId) as SdkKv, {
+      revokeDelegation: (cid) => revokeAtNode(node, cid),
+      activate: async (proof) => {
+        const { activateSessionWithHost } = await import('@tinycloud/sdk-core');
+        for (const hop of [proof.root, ...(proof.hops ?? [])]) {
+          const r = await activateSessionWithHost(scope.host, { Authorization: hop }).catch(() => undefined) as { success?: boolean } | undefined;
+          if (!r?.success) throw new NodeError('unavailable', 'The node did not accept the ticket. Try again in a moment.');
+        }
+      },
+    }), ...(node.hooks ? { hooks: node.hooks } : {}) };
   }
   const { DelegatedAccess } = await import('@tinycloud/node-sdk');
   const { activateSessionWithHost } = await import('@tinycloud/sdk-core');
@@ -687,20 +696,51 @@ async function joinCmd(name: string, raw: string, flags: Flags, deps: AgentDeps,
 
 // ---------- watch and credential ----------
 
-/** Wait for a change on any room stream, or for the interval. */
+interface LiveStream { ac: AbortController; hit: boolean; wake?: () => void }
+const liveStreams = new WeakMap<AbortSignal, Map<string, LiveStream>>();
+
+/**
+ * Wait for a change on any room stream, or for the interval. A stream stays open between waits, so a change that
+ * lands while the watcher is busy ends the next wait at once instead of waiting for the interval.
+ */
 async function waitWithSse(intervalMs: number, signal: AbortSignal, deps: AgentDeps, targets: SseTarget[]): Promise<void> {
   if (!targets.length) { await deps.sleep(intervalMs, signal); return; }
+  let streams = liveStreams.get(signal);
+  if (!streams) {
+    const open = new Map<string, LiveStream>();
+    streams = open;
+    liveStreams.set(signal, open);
+    signal.addEventListener('abort', () => { for (const live of open.values()) live.ac.abort(); open.clear(); }, { once: true });
+  }
+  const open = streams;
+  const lives: LiveStream[] = [];
+  for (const target of targets) {
+    const key = `${target.spaceId}\n${target.pathPrefix}`;
+    let live = open.get(key);
+    if (!live) {
+      const mine: LiveStream = { ac: new AbortController(), hit: false };
+      live = mine;
+      open.set(key, mine);
+      void (async () => {
+        try {
+          for await (const _ev of target.hooks.subscribe([{ space: target.spaceId, service: 'kv', pathPrefix: target.pathPrefix }], { signal: mine.ac.signal })) { mine.hit = true; mine.wake?.(); }
+        } catch { /* the interval still bounds the wait */ } finally {
+          if (open.get(key) === mine) open.delete(key);
+        }
+      })();
+    }
+    lives.push(live);
+  }
+  if (lives.some((live) => live.hit)) { for (const live of lives) live.hit = false; return; }
   const ac = new AbortController();
   const forwardAbort = () => ac.abort();
   signal.addEventListener('abort', forwardAbort, { once: true });
-  for (const target of targets) {
-    void (async () => {
-      try {
-        for await (const _ev of target.hooks.subscribe([{ space: target.spaceId, service: 'kv', pathPrefix: target.pathPrefix }], { signal: ac.signal })) { ac.abort(); break; }
-      } catch { /* the interval still bounds the wait */ }
-    })();
+  for (const live of lives) live.wake = () => ac.abort();
+  try { await deps.sleep(intervalMs, ac.signal); } finally {
+    for (const live of lives) { live.wake = undefined; live.hit = false; }
+    ac.abort();
+    signal.removeEventListener('abort', forwardAbort);
   }
-  try { await deps.sleep(intervalMs, ac.signal); } finally { ac.abort(); signal.removeEventListener('abort', forwardAbort); }
 }
 
 /** Unlocked read-only check so watch stops before sleeping into an ended approval; the locked tick checks again. */
