@@ -73,6 +73,8 @@ jobs:
         run: |
           bun run --cwd packages/sdk-rs build:wasm:node
           bun run --cwd packages/sdk-rs/packages/node build
+          bun run --cwd packages/sdk-rs build:wasm:web
+          bun run --cwd packages/sdk-rs/packages/web build
           bun run --cwd packages/bootstrap build
           bun run --cwd packages/sdk-services build
           bun run --cwd packages/share-envelope build
