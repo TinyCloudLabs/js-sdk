@@ -1,6 +1,6 @@
 import {
   registerShareCommand
-} from "./chunk-YB33YKYC.js";
+} from "./chunk-RRZLHVPK.js";
 import {
   ADDRESSED_SHARE_TOO_LARGE_MESSAGE,
   ArtifactError,
@@ -38,7 +38,7 @@ import {
   shareHistoryReason,
   shortLinkId,
   showShare
-} from "./chunk-MNPP2O7K.js";
+} from "./chunk-GVPCJWUN.js";
 import {
   parseDuration
 } from "./chunk-GHRMMBVK.js";
@@ -2176,4 +2176,4 @@ export {
   shareCliError,
   shareHistoryRecoverError
 };
-//# sourceMappingURL=share-CQTENRNS.js.map
+//# sourceMappingURL=share-DCZRW7DJ.js.map

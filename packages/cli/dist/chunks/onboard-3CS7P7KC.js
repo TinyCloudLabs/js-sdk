@@ -45,8 +45,8 @@ function registerOnboardCommand(program) {
         import("./space-setup-UOXSQUYI.js"),
         import("./permissions-QNB4CTQZ.js"),
         import("./sdk-3J3SB2PE.js"),
-        import("./auth-FIUGE5I5.js"),
-        import("./init-NRHN7IX5.js")
+        import("./auth-DBL5VFC4.js"),
+        import("./init-SU5NP333.js")
       ]);
       const plan = onboardingPlan(options.with, options.expiry);
       const { permissions } = plan;
@@ -196,4 +196,4 @@ ${"url" in handoff ? handoff.url : handoff.message}`);
 export {
   registerOnboardCommand
 };
-//# sourceMappingURL=onboard-Q3KJPK5W.js.map
+//# sourceMappingURL=onboard-3CS7P7KC.js.map
