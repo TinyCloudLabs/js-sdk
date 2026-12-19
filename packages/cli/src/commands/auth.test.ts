@@ -2682,36 +2682,36 @@ describe("auth grant on a local-key profile signs entries beyond the preset with
   });
 });
 
-// TC-2276 (PR B): `tc auth rotate --paste` is a plain paste login, so it opts in to a user-chosen lifetime (the other
-// plain paste logins are `auth login --paste`, `tc init --paste` and `auth request --grant --paste`).
+// TC-2276 (PR B), TC-4774: `tc auth rotate --paste` is a plain paste login by default, so it opts in to a user-chosen
+// lifetime; `tc auth rotate --paste --renew` asks for the renewal lease through the signed approval link collected with
+// the 8-character code OpenKey shows after Approve.
 const actualBrowserAuthSpecifier: string = "../auth/browser-auth.js?actual";
 const actualBrowserAuth = await import(actualBrowserAuthSpecifier) as typeof import("../auth/browser-auth.js");
-describe("auth rotate --paste is a plain paste login", () => {
+describe("auth rotate --paste", () => {
   beforeEach(() => {
     resetState();
   });
 
-  const rotate = async (expiry: string) => {
-    const oldJwk = { kty: "OKP", crv: "Ed25519", x: "old-public", d: "old-private" };
-    const newJwk = { kty: "OKP", crv: "Ed25519", x: "new-public", d: "new-private" };
+  const rotate = async (expiry: string, extra: string[] = []) => {
     profiles.set("default", makeProfile({
       ownerDid: "did:pkh:eip155:1:0xowner",
       spaceId: "space-openkey-old",
       openkeyHost: "https://openkey.test",
     }));
-    keys.set("default", oldJwk);
+    keys.set("default", { kty: "OKP", crv: "Ed25519", x: "old-public", d: "old-private" });
     sessions.set("default", { delegationCid: "old-session" });
-    generatedKeys.push({ jwk: newJwk, did: "did:key:new-openkey" });
+    generatedKeys.push({ jwk: { kty: "OKP", crv: "Ed25519", x: "new-public", d: "new-private" }, did: "did:key:new-openkey" });
     openKeyDelegation = { ...openKeyDelegation, expiry };
-    await runAuthCommand(["auth", "rotate", "--paste"]);
+    await runAuthCommand(["auth", "rotate", "--paste", ...extra]);
   };
   const inDays = (days: number) => new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
 
-  test("sends the opt-in: its real link carries expiryChangeable=true", async () => {
+  test("sends the opt-in: its real link carries expiryChangeable=true and no renewal lease", async () => {
     await rotate(inDays(7));
     expect(recorded.errors).toEqual([]);
     const [flow] = recorded.startAuthFlows;
     expect(flow!.options.paste).toBe(true);
+    expect((flow!.options as Record<string, unknown>).renewalLeaseSeconds).toBeUndefined();
     expect((flow!.options as Record<string, unknown>).expiryChangeable).toBe(true);
     const link = new URL(actualBrowserAuth.buildAuthUrl(flow!.did, flow!.options as never));
     expect(link.searchParams.get("expiryChangeable")).toBe("true");
@@ -2729,5 +2729,23 @@ describe("auth rotate --paste is a plain paste login", () => {
     await rotate(expiry);
     expect(recorded.errors).toEqual([]);
     expect(sessions.get("default")).toMatchObject({ expiresAt: expiry });
+  });
+
+  test("with --renew asks for the default 90-day lease and a code handoff, without the expiry opt-in", async () => {
+    await rotate(inDays(7), ["--renew"]);
+    expect(recorded.errors).toEqual([]);
+    const [flow] = recorded.startAuthFlows;
+    expect(flow!.options.paste).toBe(true);
+    expect((flow!.options as Record<string, unknown>).renewalLeaseSeconds).toBe(90 * 86_400);
+    expect((flow!.options as Record<string, unknown>).expiryChangeable).toBeUndefined();
+  });
+
+  test("with --renew 180d asks for the named lease and a code handoff, without the expiry opt-in", async () => {
+    await rotate(inDays(7), ["--renew", "180d"]);
+    expect(recorded.errors).toEqual([]);
+    const [flow] = recorded.startAuthFlows;
+    expect(flow!.options.paste).toBe(true);
+    expect((flow!.options as Record<string, unknown>).renewalLeaseSeconds).toBe(180 * 86_400);
+    expect((flow!.options as Record<string, unknown>).expiryChangeable).toBeUndefined();
   });
 });

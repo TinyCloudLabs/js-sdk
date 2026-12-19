@@ -651,14 +651,24 @@ describe("paste-link expiry opt-in", () => {
       openKeyAcquisition: async () => proof({ lifetimeMs }),
     });
 
-  test("a paste login asks for the opt-in, and a login without --paste does not", async () => {
+  test("plain paste login asks for the opt-in and no renewal lease; --paste --renew and non-paste logins do not opt in", async () => {
     const seen: Array<Record<string, unknown>> = [];
     const acquire = async (_did: string, options: unknown) => { seen.push(options as Record<string, unknown>); return proof(); };
     await refreshOpenKeySession("scoped", host, { permissions: requested, paste: true, expiry: "7d", openKeyAcquisition: acquire });
     await ProfileManager.clearSession("scoped");
     await refreshOpenKeySession("scoped", host, { permissions: requested, expiry: "7d", openKeyAcquisition: acquire });
+    await ProfileManager.clearSession("scoped");
+    await refreshOpenKeySession("scoped", host, { permissions: requested, paste: true, renew: true, expiry: "7d", openKeyAcquisition: acquire });
+    await ProfileManager.clearSession("scoped");
+    await refreshOpenKeySession("scoped", host, { permissions: requested, paste: true, renew: 180 * 86_400, expiry: "7d", openKeyAcquisition: acquire });
     expect(seen[0]).toMatchObject({ paste: true, expiry: "604800s", expiryChangeable: true });
+    expect(seen[0]!.renewalLeaseSeconds).toBeUndefined();
     expect(seen[1]!.expiryChangeable).toBeUndefined();
+    // With `--renew` the paste login is the signed approval link with a code handoff: the grant's length is the one asked.
+    expect(seen[2]).toMatchObject({ paste: true, renewalLeaseSeconds: 90 * 86_400 });
+    expect(seen[2]!.expiryChangeable).toBeUndefined();
+    expect(seen[3]).toMatchObject({ paste: true, renewalLeaseSeconds: 180 * 86_400 });
+    expect(seen[3]!.expiryChangeable).toBeUndefined();
   });
 
   test("a longer pick is accepted and saved as signed: 30 d and 1 y on --expiry 7d, 9 y on 7d, and 9 y with no --expiry", async () => {
