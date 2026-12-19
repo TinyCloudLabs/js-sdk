@@ -1,5 +1,17 @@
 # @tinycloudlabs/web-sdk
 
+## 3.36.0
+
+### Patch Changes
+
+- 901e62c: The permission prompt states Courier room permissions in plain words, for example "Create, invite people to and post as you in any Courier room" or "Join the Courier room ch_1". Ending a delegation reads "end the delegations of".
+
+  Details: TC-4778
+
+- Updated dependencies [901e62c]
+  - @tinycloud/sdk-core@3.36.0
+  - @tinycloud/node-sdk@3.36.0
+
 ## 3.35.0
 
 ### Patch Changes

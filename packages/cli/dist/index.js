@@ -2205,7 +2205,7 @@ if (selfUpdating && (argv[0] === "courier" || isFeedWatchDaemon || isUnifiedWatc
   writeLease(base.root, { version, courier: argv[0] === "courier" });
 }
 if (argv[0] === "courier") {
-  const code = await (await loadCourierEntry()).runCourier(argv.slice(1));
+  const code = await (await loadCourierEntry()).runCourier(argv.slice(1), version);
   if (code !== 0) process.exit(code);
 } else if (commandToken === "courier") {
   process.stderr.write(`${TC_OPTIONS_BEFORE_COURIER}
