@@ -61,6 +61,8 @@ export interface RoomClient{
 }
 export interface Message{key:string;epoch:number;device:string;sender:string;asAccount:boolean;body:string}
 
+/** Everything that changes in a room while it is in use: commits and messages. */
+export const streamPrefix=(room:string)=>`xyz.tinycloud.courier/streams/${room}/`
 export const messagesPrefix=(room:string)=>`xyz.tinycloud.courier/streams/${room}/msg/`
 export const messageKey=(room:string,device:string,epoch:number,seq:number)=>`${messagesPrefix(room)}${device}/${epoch}/${String(seq).padStart(8,'0')}`
 const requestPrefix=(inviteId:string)=>`xyz.tinycloud.courier/invites/${inviteId}/requests/`

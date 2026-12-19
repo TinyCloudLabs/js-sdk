@@ -41,7 +41,7 @@ test('acceptance: one signature, invite, offline join with an email code, web po
 
   // 2. It asks "a specific person or anyone?" and returns a link for one email address.
   const inv = await client.invite(node, roomA, agentA, { spaceId: owner.space, host: 'https://node.example', mode: 'person', recipient: { kind: 'email', value: 'bea@example.com' } });
-  assert.match(inv.url, /^https:\/\/courier\.tinycloud\.xyz\/join#v=3&/);
+  assert.match(inv.url, /^https:\/\/courier\.tinycloud\.xyz\/join\?format=3&courier=0\.15\.0&cli=1\.27\.0#v=3&/);
 
   // 4. From here the first agent and the owner's browser are offline: only the guest writes.
   const writesBefore = node.writes.length;

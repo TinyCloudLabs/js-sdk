@@ -214,10 +214,12 @@ async function freshPackage(id:string,seed:Uint8Array,pub:Uint8Array){
   return generateKeyPackageWithKey({credential:credentialFor(id),signatureKeyPair:{signKey:seed.slice(),publicKey:pub},cipherSuite:ctx.cipherSuite})
 }
 
-export async function device(count:number):Promise<Device>{
+/** A new device, or with `from` the device of an Ed25519 seed the caller already holds (its session key). */
+export async function device(count:number,from?:Uint8Array):Promise<Device>{
   if(!Number.isInteger(count)||count<0||count>MAX_PACKAGES)fail('invalid key package count')
+  if(from&&from.length!==32)fail('a device seed is 32 bytes')
   const ctx=await context()
-  const seed=ed25519.utils.randomSecretKey()
+  const seed=from?from.slice():ed25519.utils.randomSecretKey()
   const pub=ed25519.getPublicKey(seed)
   const id=didFromPublicKey(pub)
   const stored:StoredPackage[]=[]
