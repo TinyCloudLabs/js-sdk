@@ -4,7 +4,7 @@ import { proofCids, delegate } from '../dist/mls/v2/capability.js';
 import { slotKey } from '../dist/mls/v2/log.js';
 import { groupIdFor, commitMembership, advance } from '../dist/mls/v2/room-mls.js';
 import { signTombstone, revocationKey } from '../dist/mls/v2/revocation.js';
-import { parseInviteLink, OLD_LINK_MESSAGE, walletProofMessage, inviteIdOfLink, bindHolder } from '../dist/mls/v2/invite.js';
+import { parseInviteLink, OLD_LINK_MESSAGE, walletProofMessage, inviteIdOfLink, bindHolder } from '../dist/mls/v2/index.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { didKeyOf } from '../dist/mls/v2/capability.js';
 import * as client from '../dist/mls/v2/room.js';
@@ -197,7 +197,7 @@ test('least privilege in a room: an inviter cannot remove members', async () => 
   const r = await client.joinAdded(node, inviter, added, { account: w.account, room: 'team', metaKey: owner.metaKey, proof: inviterProof });
   await assert.rejects(client.remove(node, r, [owner.state.members.find((m) => m !== inviter.id)]), /does not grant room.remove/);
   const inv = await client.invite(node, r, inviter, { spaceId: w.space, host: HOST, mode: 'anyone' });
-  assert.match(inv.url, /\/join#v=3&/);
+  assert.match(inv.url, /\/join\?format=3&courier=0\.15\.0&cli=1\.27\.0#v=3&/);
 });
 
 test('earlier link versions get a one-line recovery message', () => {

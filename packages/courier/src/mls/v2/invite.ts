@@ -14,6 +14,7 @@ import {sha256} from '@noble/hashes/sha2.js'
 import {keccak_256} from '@noble/hashes/sha3.js'
 import {base64urlnopad} from '@scure/base'
 import {canonicalJson} from '../../canonical-json.js'
+import {linkMarker, linkMarkerQuery, linkProblem} from './compat.js'
 import {
   canonicalAccount, delegate, didKeyOf, ed25519KeyOfDid, proofAudiences, validRoomId, verifyCapabilityProof,
   type CapabilityProof, type RevokedSet,
@@ -234,7 +235,8 @@ export async function issueInvite(args:{
   const inviteDid=didKeyOf(ed25519.getPublicKey(inviteSeed))
   const inviteId=inviteIdFor(inviteDid)
   const expiresAt=args.expiresAt??at+INVITE_LIFETIME_MS
-  const ticket=await delegate(args.proof,{seed:args.seed,audience:inviteDid,account,grants:[{path:`rooms/${args.room}`,abilities:['room.join']}],extra:inviteAccess(args.spaceId,args.room,inviteId),expiresAt})
+  // `expiresAt` ends joining. Someone who joined keeps access for as long as the approval behind the invite lasts.
+  const ticket=await delegate(args.proof,{seed:args.seed,audience:inviteDid,account,grants:[{path:`rooms/${args.room}`,abilities:['room.join']}],extra:inviteAccess(args.spaceId,args.room,inviteId),expiresAt:Number.POSITIVE_INFINITY})
   const body:Omit<InvitePolicyV3,'sig'>={v:3,inviteId,account,room:args.room,spaceId:args.spaceId,mode:args.mode,
     ...(args.recipient?{recipient:args.recipient}:{}),...(args.role?{role:args.role}:{}),inviteDid,expiresAt,issuer,proof:args.proof,at}
   const policy:InvitePolicyV3={...body,sig:base64urlnopad.encode(ed25519.sign(policyBytes(body),args.seed))}
@@ -265,16 +267,18 @@ export function buildInviteLink(link:InviteLink,origin=DEFAULT_APP_ORIGIN){
     inviteTicket:base64urlnopad.encode(enc.encode(JSON.stringify(link.inviteTicket))),
     metaKey:base64urlnopad.encode(link.metaKey),
   })
-  return `${origin.replace(/\/+$/,'')}/join#${q.toString()}`
+  return `${origin.replace(/\/+$/,'')}/join?${linkMarkerQuery()}#${q.toString()}`
 }
-/** One-line recovery for a link from an earlier Courier version. */
-export const OLD_LINK_MESSAGE='This invitation link is from an earlier Courier version. Ask the person who invited you for a new link.'
+/** A link that this Courier cannot use: older, or made for a newer release. */
+export class LinkVersionError extends InviteFailure {constructor(message:string){super('');this.message=message;this.name='LinkVersionError'}}
 export function parseInviteLink(raw:string):InviteLink{
   let url:URL
   try{url=new URL(raw.trim())}catch{return fail('not an invitation link')}
   const q=new URLSearchParams(url.hash.replace(/^#/,''))
-  const v=q.get('v')
-  if(v!=='3')throw new InviteFailure(v||q.has('claimKey')||q.has('owner')?OLD_LINK_MESSAGE:'not an invitation link')
+  if(!url.hash&&!linkMarker(raw))fail('not an invitation link')
+  const problem=linkProblem(raw)
+  if(problem)throw new LinkVersionError(problem)
+  if(q.get('v')!=='3')fail('not an invitation link')
   const get=(k:string)=>q.get(k)??fail(`invitation link is missing ${k}`)
   const b=(k:string)=>{try{return base64urlnopad.decode(get(k))}catch{return fail(`invitation link has a malformed ${k}`)}}
   const account=canonicalAccount(get('account'))??fail('invitation link has a malformed account')

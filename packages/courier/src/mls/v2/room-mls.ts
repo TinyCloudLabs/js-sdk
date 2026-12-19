@@ -382,8 +382,11 @@ export async function externalJoin(me:Device,args:ExternalJoinArgs):Promise<{roo
   const {id,seed,pub}=deviceKey(me)
   const at=Math.max(args.at??Date.now(),args.from.auth.at)
   const epoch=args.from.epoch+1
-  const spent=args.invite?.policy.mode==='person'?[...args.from.auth.spent,args.invite.policy.inviteId]:args.from.auth.spent
-  if(args.invite?.policy.mode==='person'&&args.from.auth.spent.includes(args.invite.policy.inviteId))fail('this invite was already used')
+  const once=args.invite?.policy.mode==='person'?args.invite.policy.inviteId:undefined
+  const used=once!==undefined&&args.from.auth.spent.includes(once)
+  // A one-person invite works once; the device that used it may rejoin with it (members check that it is in the room).
+  if(used&&!args.resync)fail('this invite was already used')
+  const spent=once!==undefined&&!used?[...args.from.auth.spent,once]:args.from.auth.spent
   const auth:CommitAuth={v:2,account,room:args.room,epoch,kind:'external',by:id,at,proof:args.proof,actions:{},...(args.invite?{invite:args.invite}:{}),spent}
   await authorize(auth,args.verify??{})
   const ctx=await context()
@@ -439,8 +442,10 @@ export async function advance(g:Room,record:CommitRecord,opts:VerifyOptions={}):
   const auth=record.auth
   if(auth.at<w.at)fail('record time goes backwards')
   const invite=auth.invite
-  const expectSpent=invite?.policy.mode==='person'?[...w.spent,invite.policy.inviteId]:w.spent
-  if(invite?.policy.mode==='person'&&w.spent.includes(invite.policy.inviteId))fail('invite already used')
+  const once=invite?.policy.mode==='person'?invite.policy.inviteId:undefined
+  const reused=once!==undefined&&w.spent.includes(once)
+  if(reused&&!leaves(state.ratchetTree).some(l=>l.id===auth.by))fail('invite already used')
+  const expectSpent=once!==undefined&&!reused?[...w.spent,once]:w.spent
   if(!sameList(auth.spent,expectSpent))fail('record spent list does not match room history')
   const m=decodeMessage('commit',record.commit)
   const external=record.kind==='external'

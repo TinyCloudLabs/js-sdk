@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { kvRoomNode } from '../dist/mls/v2/node.js';
-import { legacyVaultMessage, OLD_LINK_MESSAGE } from '../dist/mls/v2/cutover.js';
+import { legacyVaultMessage, OLD_LINK_MESSAGE } from '../dist/mls/v2/index.js';
 
 function fakeKv({ dropAck = false } = {}) {
   const m = new Map();
@@ -41,7 +41,7 @@ test('listing follows cursors to the end', async () => {
 });
 
 test('earlier versions get one-line recovery messages', () => {
-  assert.match(legacyVaultMessage({ v: 4 }, 'work'), /^This Courier profile was set up by an earlier version\. Run `courier connect --profile work --reset`/);
+  assert.match(legacyVaultMessage({ v: 4 }, 'work'), /^This Courier profile is from an older Courier version\. Run `courier connect --profile work --reset`/);
   assert.equal(legacyVaultMessage({ v: 5 }), undefined);
   assert.ok(!OLD_LINK_MESSAGE.includes('\n'));
 });
