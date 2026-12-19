@@ -9,6 +9,10 @@ import { rootCeilingFor, validateLedger, type Ledger } from "./replica-size-poli
 
 const ledger = structuredClone(rootLedger) as unknown as Ledger;
 const optional = structuredClone(optionalLedger) as OptionalLedger;
+// This admission is tested in its own context: the later #1386 record and its row are removed, restoring the TC-503 caps.
+delete optional.tc503Pr1386;
+optional.entries = optional.entries.filter((entry) => entry.pr !== "#1386");
+optional.allowance = { ...tc503OptionalAllowance };
 const record = optional.tc503!;
 const head = "26314131a2a0973024ffb0abe16ab647a1642344";
 const jobs = [

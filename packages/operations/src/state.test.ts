@@ -35,6 +35,8 @@ import {
   writeJsonAtomic,
   writeSession,
   withTinyCloudStateRoot,
+  currentNodeDestinationCheck,
+  withNodeDestinationCheck,
 } from "./state.js";
 import { waitForProfileLockProtocol } from "./test-support/profile-lock-protocol.js";
 import { ageLock, appendFixture, exists, finishedChildren, lockChildEnv, spawnLockCycler, spawnLockHolder, violations } from "./test-support/lock-children.js";
@@ -389,6 +391,25 @@ test("isolates concurrent operation state roots with the same profile name", asy
 
   expect(await withTinyCloudStateRoot(firstHome, () => readSession("agent"))).toEqual({ tenant: "a" });
   expect(await withTinyCloudStateRoot(secondHome, () => readSession("agent"))).toEqual({ tenant: "b" });
+});
+
+test("a node destination check applies only inside its own call, across awaits and concurrent calls", async () => {
+  const refuseAll = () => false;
+  const acceptAll = () => true;
+  expect(currentNodeDestinationCheck()).toBeUndefined();
+  const seen = await Promise.all([
+    withNodeDestinationCheck(refuseAll, async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return currentNodeDestinationCheck();
+    }),
+    withNodeDestinationCheck(acceptAll, async () => {
+      const before = currentNodeDestinationCheck();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return before === currentNodeDestinationCheck() ? before : undefined;
+    }),
+  ]);
+  expect(seen).toEqual([refuseAll, acceptAll]);
+  expect(currentNodeDestinationCheck()).toBeUndefined();
 });
 
 test("rejects an unsupported store format rather than silently downgrading it", async () => {

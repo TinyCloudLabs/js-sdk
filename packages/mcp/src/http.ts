@@ -225,6 +225,7 @@ function createHostedSurface(
       allowOwnerProfile: false,
       stateRoot,
       annotationTitles,
+      ...(store.nodeDestinationCheck === undefined ? {} : { nodeDestinationCheck: store.nodeDestinationCheck }),
       ...(nativeOwner === undefined ? {} : {
         allowedTools: ["tinycloud_sql_query", "tinycloud_kv_get", "tinycloud_read"] as const,
       }),

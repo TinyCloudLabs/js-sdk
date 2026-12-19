@@ -1,4 +1,4 @@
-import { approvedTc2931Optional, approvedTc3947Optional, approvedTc4650Optional, approvedTc503Optional, tc2931OptionalAllowance, tc3947OptionalAllowance, tc4650OptionalAllowance, tc503OptionalAllowance, validateTc2931OptionalTransition, validateTc3947OptionalTransition, validateTc4650OptionalTransition, validateTc503OptionalTransition, hasTc503OptionalEntry } from "./replica-optional-size-policy";
+import { approvedTc2931Optional, approvedTc3947Optional, approvedTc4650Optional, approvedTc503Optional, approvedTc503Pr1386Optional, tc2931OptionalAllowance, tc3947OptionalAllowance, tc4650OptionalAllowance, tc503OptionalAllowance, tc503Pr1386OptionalAllowance, validateTc2931OptionalTransition, validateTc3947OptionalTransition, validateTc4650OptionalTransition, validateTc503OptionalTransition, validateTc503Pr1386OptionalTransition, hasTc503OptionalEntry, hasTc503Pr1386OptionalEntry } from "./replica-optional-size-policy";
 import { validateTc2931BootstrapScopeTransition } from "./replica-size-policy";
 import { validateTc2923EncryptionTeeOriginRootTransition } from "./replica-size-policy";
 import { validateTc2934RequestedAccountRootTransition } from "./replica-size-policy";
@@ -771,6 +771,7 @@ if (prBaseSha) {
   validateTc3947OptionalTransition(baseOptional.tc3947, optionalLedger.tc3947);
   validateTc4650OptionalTransition(baseOptional.tc4650, optionalLedger.tc4650);
   validateTc503OptionalTransition(baseOptional.tc503, optionalLedger.tc503);
+  validateTc503Pr1386OptionalTransition(baseOptional.tc503Pr1386, optionalLedger.tc503Pr1386);
   validateIntroducedOptionalSources(baseOptional, optionalLedger);
   // Consistency check: each merged row's pin is on the base or was landed by it (see pinLandedOn).
   for (const { row, pin } of mergedPinsNotLandedOn(repoRoot, baseLedger, baseOptional, prBaseSha)) {
@@ -917,8 +918,15 @@ if (prBaseSha) {
       optionalFormats.every((format) =>
         baseOptional.allowance[format] === tc4650OptionalAllowance[format] &&
         optionalLedger.allowance[format] === tc503OptionalAllowance[format]);
+    const tc503Pr1386Transition = baseOptional.tc503 !== undefined &&
+      baseOptional.tc503Pr1386 === undefined && optionalLedger.tc503Pr1386 !== undefined &&
+      JSON.stringify(optionalLedger.tc503Pr1386) === JSON.stringify(approvedTc503Pr1386Optional) &&
+      hasTc503Pr1386OptionalEntry(optionalLedger) &&
+      optionalFormats.every((format) =>
+        baseOptional.allowance[format] === tc503OptionalAllowance[format] &&
+        optionalLedger.allowance[format] === tc503Pr1386OptionalAllowance[format]);
     if (!pairedTransition && !measurementCorrection && !reviewedFixTransition && !ciCorrectionTransition &&
-        !compactFixTransition && !hardeningTransition && !tc1413Transition && !tc1432Transition && !tc1475Transition && !masterDriftTransition && !tc1789Transition && !tc2043Transition && !tc1888Transition && !tc2096Transition && !tc2096LazyTransition && !tc2481WebTransition && !tc2481OfflineTransition && !tc2931Transition && !tc3947Transition && !tc4650Transition && !tc503Transition) {
+        !compactFixTransition && !hardeningTransition && !tc1413Transition && !tc1432Transition && !tc1475Transition && !masterDriftTransition && !tc1789Transition && !tc2043Transition && !tc1888Transition && !tc2096Transition && !tc2096LazyTransition && !tc2481WebTransition && !tc2481OfflineTransition && !tc2931Transition && !tc3947Transition && !tc4650Transition && !tc503Transition && !tc503Pr1386Transition) {
       console.error(`${baseOptionalPath}: optional allowance may increase only with an exact reviewed relocation, toolchain correction, fix-required source row, hardening ratchet, TC-1413 ratchet, TC-1432 ratchet, TC-1475 ratchet, master-drift ratchet, sdk-services 3.3.1 pin ratchet, TC-2043 syncScope ratchet, TC-1888 sign-out ratchet, TC-2096 repair-backoff ratchet, TC-2096 lazy content fetch ratchet, TC-2481 Web routing ratchet or final TC-2481 cold-routing and replica admission.`);
       failed = true;
     }
