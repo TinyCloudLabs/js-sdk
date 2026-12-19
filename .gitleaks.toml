@@ -1,0 +1,15 @@
+# Default gitleaks rules, plus one narrow allowlist: the generic-api-key rule
+# matches the deterministic known-answer test vectors in these three encryption
+# fixture files. Every other rule still scans them, and every other file is
+# scanned with the full default rule set.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Deterministic encryption known-answer test vectors"
+targetRules = ["generic-api-key"]
+paths = [
+  '''^packages/sdk-services/src/encryption/fixtures/key-attestation-v1\.json$''',
+  '''^packages/sdk-services/src/encryption/fixtures/key-wrap-v3\.json$''',
+  '''^packages/sdk-services/src/encryption/fixtures/generate-key-wrap-v3\.ts$''',
+]

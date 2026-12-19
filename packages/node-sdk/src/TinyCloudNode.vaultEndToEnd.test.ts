@@ -1,14 +1,17 @@
 import "../../operations/test-support/test-bootstrap.mjs";
 import { afterEach, expect, test } from "bun:test";
 import { ed25519, x25519 } from "@noble/curves/ed25519";
+import { sha256 } from "@noble/hashes/sha256";
 import { base58btc } from "multiformats/bases/base58";
 import {
+  canonicalizeEncryptionJson,
   importPortableDelegation,
   pkhDid,
   registryOwnerKeyV2,
   signLocationRecordV2,
   type LocationRecordV2Payload,
 } from "@tinycloud/sdk-core";
+import { KEY_WRAP_V3_ALG, keyWrapV3KemPublicKey, NETWORK_KEY_ATTESTATION_TYPE } from "@tinycloud/sdk-services/encryption/key-wrap-v3";
 import { TinyCloudNode } from "./TinyCloudNode";
 import { NodeWasmBindings } from "./NodeWasmBindings";
 import { PrivateKeySigner } from "./signers/PrivateKeySigner";
@@ -20,9 +23,11 @@ const REGISTRY = "https://registry.test";
 const PROXIED = "https://node.tinycloud.xyz";
 const TEE = "https://tee.node.tinycloud.xyz";
 const CUSTOM = "https://self-hosted.test";
-const NODE_DID = `did:key:${base58btc.encode(Uint8Array.from([0xed, 0x01, ...ed25519.getPublicKey(new Uint8Array(32).fill(7))]))}`;
+const NODE_PRIVATE_KEY = new Uint8Array(32).fill(7);
+const NODE_DID = `did:key:${base58btc.encode(Uint8Array.from([0xed, 0x01, ...ed25519.getPublicKey(NODE_PRIVATE_KEY)]))}`;
 const KV_ABILITIES = { kv: { "": ["tinycloud.kv/get", "tinycloud.kv/put", "tinycloud.kv/list", "tinycloud.kv/del", "tinycloud.kv/metadata"] } };
 const NETWORK_PUBLIC_KEY = x25519.getPublicKey(new Uint8Array(32).fill(9));
+const NETWORK_KEM_PUBLIC_KEY = keyWrapV3KemPublicKey(new Uint8Array(64).fill(10));
 const owner = new PrivateKeySigner(PROOF_PRIVATE_KEY);
 const originalFetch = globalThis.fetch;
 
@@ -58,9 +63,28 @@ async function fixture(options: { routedUrl?: string; teeDown?: boolean; invokeS
     if (url.pathname === "/delegate") return Response.json({});
     if (url.pathname.startsWith("/encryption/networks/")) {
       const networkId = decodeURIComponent(url.pathname.slice("/encryption/networks/".length));
+      const publicKemKeyHash = Buffer.from(sha256(NETWORK_KEM_PUBLIC_KEY)).toString("hex");
+      const unsigned = {
+        type: NETWORK_KEY_ATTESTATION_TYPE,
+        networkId,
+        keyVersion: 1,
+        alg: KEY_WRAP_V3_ALG,
+        publicEncryptionKeyHash: Buffer.from(sha256(NETWORK_PUBLIC_KEY)).toString("hex"),
+        publicKemKeyHash,
+        nodeId: NODE_DID,
+      };
+      const nodeSignature = Buffer.from(
+        ed25519.sign(
+          new TextEncoder().encode(canonicalizeEncryptionJson(unsigned)),
+          NODE_PRIVATE_KEY,
+        ),
+      ).toString("base64");
       return Response.json({
         networkId, ownerDid: payload.subject, name: "default", members: [{ nodeId: NODE_DID, role: "primary" }],
         threshold: { n: 1, t: 1 }, state: "active", publicEncryptionKey: Buffer.from(NETWORK_PUBLIC_KEY).toString("base64"),
+        publicKemKey: Buffer.from(NETWORK_KEM_PUBLIC_KEY).toString("base64"),
+        publicKemKeyHash,
+        keyAttestation: { ...unsigned, nodeSignature },
         alg: "x25519-aes256gcm/v1", keyVersion: 1, keyBackend: "local-one-of-one",
         createdAt: "2026-11-19T00:00:00.000Z", updatedAt: "2026-11-19T00:00:00.000Z",
       });

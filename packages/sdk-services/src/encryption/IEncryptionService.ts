@@ -19,15 +19,11 @@ import type {
 } from "./types";
 
 export interface EncryptToNetworkOptions {
-  /** Write TCW2 key wraps. Defaults to the service setting, otherwise false. */
-  keyWrapV2?: boolean;
-  /** Exact named-key path to bind into the returned envelope. */
-  keyPath?: string;
   /** Optional associated authenticated data (bytes). */
   aad?: Uint8Array;
-  /** Ciphersuite override; must match the selected key-wrap writer. */
+  /** Key wrap identifier; when set it must be the v3 identifier, the only one written. */
   alg?: string;
-  /** Key version override. Defaults to the network's current key version. */
+  /** Expected network key version; when supplied, it must match the attested descriptor's version. */
   keyVersion?: number;
   /** Caller-supplied envelope metadata. */
   metadata?: Record<string, string>;
@@ -66,8 +62,10 @@ export interface IEncryptionService extends IService {
   clearDescriptorCache?(): void;
 
   /**
-   * Encrypt plaintext to the network's public key locally. The result
-   * is an inline envelope ready to persist (KV/SQL).
+   * Encrypt plaintext to the network's public keys locally, as a key wrap v3
+   * envelope. The network's `keyAttestation` must verify against a member
+   * node; otherwise nothing is encrypted. The result is an inline envelope
+   * ready to persist (KV/SQL).
    */
   encryptToNetwork(
     networkId: string,
