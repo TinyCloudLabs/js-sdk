@@ -2,7 +2,7 @@
 export interface Member {id:string; name:string; role:'human'|'agent'; paused:boolean}
 /** One room is one MLS group. `members` are device ids; the owner device is always first. */
 export interface Room {id:string; name:string; members:string[]}
-export interface Post {id:string; room:string; sender:string; text:string; at:number; mentions:string[]; replyTo?:string; task?:{id:string; state:string; contextId:string; artifacts?:{name:string;text:string}[]}; a2a?:unknown}
+export interface Post {id:string; room:string; sender:string; asAccount?:string; text:string; at:number; mentions:string[]; replyTo?:string; task?:{id:string; state:string; contextId:string; artifacts?:{name:string;text:string}[]}; a2a?:unknown}
 /** `anyone`: a reusable link, each guest is admitted separately. `person`: one use, bound to a verified email or wallet. */
 export type InviteMode='anyone'|'person'
 /** `expiresAt` is when the link stops working. */
@@ -26,6 +26,7 @@ export interface Workspace {
  createInvite?(room:string,opts?:{mode?:InviteMode;recipient?:string;role?:'human'|'agent';baseUrl?:string}):Promise<CreatedInvite>;
  listInvites?(room?:string):InviteInfo[];
  revokeInvite?(inviteId:string):Promise<void>;
+ revokeDevice?(id:string,cid?:string):Promise<void>;
  importHistory?(archive:{rooms:Room[];messages:Post[]}):Promise<void>;
  refresh():Promise<void>;
  /** Stops the workspace. Resolves once its vault is closed (and, with backups, the last change is backed up). */

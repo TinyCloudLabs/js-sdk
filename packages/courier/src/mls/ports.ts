@@ -12,6 +12,9 @@ export interface HooksLike {
 export interface InviteGrantsRequest {
   inviteId:string;channel:string;expiresAt:string;claimDid:string;admitterSession?:string
 }
+export interface InviteExternalGrantsRequest {
+  inviteId:string;channel:string;expiresAt:string;inviteDid:string
+}
 export interface AdmitterHandle {
   kv():Promise<unknown>
   hooks():Promise<HooksLike|undefined>
@@ -22,8 +25,12 @@ export interface Access {
   account:string
   // Space ID (optional on legacy fixtures, set on live access adapters)
   spaceId?:string
+  // Node origin host URL (set on live access adapters so invite links carry the matching host)
+  readonly host?:string
   // Agent session DID. Absent for owner.
   session?:string
+  // Wallet-rooted CapabilityProof for this device (v2).
+  capabilityProof?(signerDid?:string):import('./capabilities.js').CapabilityProof|undefined
   forget?(channel:string):void
   channelSpaceId?(channel:string):string|undefined
   // owner-only. true = confirmed active on the host; false = confirmed inactive, expired or missing.
@@ -34,6 +41,10 @@ export interface Access {
   issue(channel:string,agent:string,session:string,prepared?:(ticket:Ticket)=>Promise<void>,resume?:Ticket,replace?:Ticket):Promise<Ticket>
   // owner-only. Mint single-use invite claim ticket and optional per-invite sub-delegatable admitter ticket.
   issueInviteGrants?(req:InviteGrantsRequest):Promise<{claimTicket:Ticket;admitterTicket?:Ticket}>
+  // v2 manager/owner. Mint a room-scoped, sub-delegatable invite ticket for offline External Commit joins.
+  issueInviteExternalGrant?(req:InviteExternalGrantsRequest):Promise<Ticket>
+  // v2: revoke an arbitrary delegation CID on the node (Layer 1 immediate block).
+  revokeDelegation?(cid:string):Promise<void>
   // owner-only. Confirmed revocation. Revoking a superseded grant never forgets its successor.
   revoke(ticket:Ticket):Promise<void>
   // owner-only. Confirmed revocation of an invite claim or admitter grant with exact scope verification.
@@ -57,6 +68,8 @@ export interface Access {
   sessionHooks?():HooksLike|undefined
 }
 export const STREAM='xyz.tinycloud.courier/streams/'
+export const ROOMS='xyz.tinycloud.courier/rooms/'
+export const REVOCATIONS='xyz.tinycloud.courier/revocations/'
 export const AUTH='xyz.tinycloud.courier/authority/owner'
 export const INVITES='xyz.tinycloud.courier/invites/'
 export interface Cursor { seen:Record<string,number>; token?:string; holes?:Record<string,number[]>; [key:string]:unknown }

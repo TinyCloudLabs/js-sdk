@@ -88,6 +88,15 @@ export const PERMISSION_LINE_COPY = {
       list: "see the delegations of",
       status: "check the delegations of",
     },
+    "tinycloud.courier": {
+      "room.create": "create Courier rooms in",
+      "room.admit": "add members to Courier rooms in",
+      "room.remove": "remove members from Courier rooms in",
+      "invite.issue": "create invite links for Courier rooms in",
+      "agent.add": "connect agents to Courier rooms in",
+      "room.post": "post as you in Courier rooms in",
+      "room.join": "join a Courier room in",
+    },
   } as Record<string, Record<string, string>>,
   units: {
     day: ["day", "days"],
@@ -176,6 +185,7 @@ const SERVICE_SHORT_TO_LONG: Readonly<Record<string, string>> = {
   duckdb: "tinycloud.duckdb",
   capabilities: "tinycloud.capabilities",
   hooks: "tinycloud.hooks",
+  courier: "tinycloud.courier",
   encryption: "tinycloud.encryption",
   delegation: "tinycloud.delegation",
 };

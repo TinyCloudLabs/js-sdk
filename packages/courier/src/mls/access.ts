@@ -25,7 +25,8 @@ import type {PortableDelegation, ValidatedRuntimeDelegation} from '@tinycloud/no
 import {ed25519} from '@noble/curves/ed25519.js'
 import {base58, base64urlnopad} from '@scure/base'
 import {sameSpace} from './space.js'
-import {AUTH, INVITES, STREAM, type Access, type AdmitterHandle, type HooksLike, type Ticket} from './ports.js'
+import {AUTH, INVITES, REVOCATIONS, ROOMS, STREAM, type Access, type AdmitterHandle, type HooksLike, type Ticket} from './ports.js'
+import type {CapabilityProof} from './capabilities.js'
 
 export class AccessError extends Error {
   constructor(readonly code:'invalid-input'|'forbidden'|'conflict'|'revoked'|'not-ready'|'unavailable',message:string){super(message);this.name='AccessError'}
@@ -123,7 +124,27 @@ export function channelPermissions(channel:string,agent:string,spaceId:string):P
   checkChannel(channel);checkDevice(agent,'agent')
   return [
     {service:'tinycloud.kv',space:spaceId,path:`${STREAM}${channel}/`,actions:['get','list','sync']},
-    {service:'tinycloud.kv',space:spaceId,path:`${STREAM}${channel}/${agent}/`,actions:['put']},
+    {service:'tinycloud.kv',space:spaceId,path:`${STREAM}${channel}/msg/${agent}/`,actions:['put']},
+    {service:'tinycloud.kv',space:spaceId,path:REVOCATIONS,actions:['get','list']},
+    {service:'tinycloud.hooks',space:spaceId,path:`kv/${STREAM}${channel}`,actions:['subscribe']},
+  ]
+}
+/**
+ * v3 offline invite link permissions (sub-delegatable): room-scoped External Commit join, KV read/sync/write on
+ * commits + messages, metadata read, revocation list read, invite policy/status read, and room SSE subscribe.
+ */
+export function inviteExternalPermissions(inviteId:string,channel:string,spaceId:string):PermissionEntry[]{
+  checkInviteId(inviteId);checkChannel(channel)
+  return [
+    {service:'tinycloud.courier',space:spaceId,path:`rooms/${channel}`,actions:['room.join']},
+    {service:'tinycloud.kv',space:spaceId,path:`${STREAM}${channel}/`,actions:['get','list','sync']},
+    {service:'tinycloud.kv',space:spaceId,path:`${STREAM}${channel}/commits/`,actions:['put']},
+    {service:'tinycloud.kv',space:spaceId,path:`${STREAM}${channel}/msg/`,actions:['put']},
+    {service:'tinycloud.kv',space:spaceId,path:`${ROOMS}${channel}/meta.json`,actions:['get']},
+    {service:'tinycloud.kv',space:spaceId,path:`${ROOMS}${channel}/meta-enc.json`,actions:['get']},
+    {service:'tinycloud.kv',space:spaceId,path:`${INVITES}${inviteId}/policy.json`,actions:['get']},
+    {service:'tinycloud.kv',space:spaceId,path:`${INVITES}${inviteId}/status`,actions:['get']},
+    {service:'tinycloud.kv',space:spaceId,path:REVOCATIONS,actions:['get','list']},
     {service:'tinycloud.hooks',space:spaceId,path:`kv/${STREAM}${channel}`,actions:['subscribe']},
   ]
 }
@@ -155,7 +176,7 @@ export function inviteAdmitterPermissions(inviteId:string,channel:string,spaceId
   ]
 }
 
-const fullService=(s:unknown)=>s==='kv'||s==='tinycloud.kv'?'tinycloud.kv':s==='hooks'||s==='tinycloud.hooks'?'tinycloud.hooks':''
+const fullService=(s:unknown)=>s==='kv'||s==='tinycloud.kv'?'tinycloud.kv':s==='hooks'||s==='tinycloud.hooks'?'tinycloud.hooks':s==='courier'||s==='tinycloud.courier'?'tinycloud.courier':''
 const fullAction=(svc:string,a:unknown)=>typeof a==='string'?(a.includes('/')?a:`${svc}/${a}`):fail('forbidden','grant action is malformed')
 
 function expectedMapFrom(perms:PermissionEntry[]){
@@ -196,6 +217,9 @@ export function exactAdmitterScope(entries:unknown,inviteId:string,channel:strin
 export function exactClaimScope(entries:unknown,inviteId:string,spaceId:string){
   exactEntries(entries,expectedMapFrom(inviteClaimPermissions(inviteId,spaceId)),spaceId)
 }
+export function exactInviteExternalScope(entries:unknown,inviteId:string,channel:string,spaceId:string){
+  exactEntries(entries,expectedMapFrom(inviteExternalPermissions(inviteId,channel,spaceId)),spaceId)
+}
 
 function verifyCommon(
   d:PortableDelegation,
@@ -235,6 +259,13 @@ export function verifyClaimTicket(t:Ticket,o:{inviteId:string;claimDid:string;ac
   const d=decode(t)
   const exp=verifyCommon(d,{delegate:o.claimDid,account:o.account,spaceId:o.spaceId,host:o.host,disableSubDelegation:true,now:o.now,maxMs:INVITE_GRANT_EXPIRY_MS})
   exactClaimScope(d.resources,o.inviteId,o.spaceId)
+  return {delegation:d,expires:exp}
+}
+export function verifyInviteExternalTicket(t:Ticket,o:{inviteId:string;channel:string;inviteDid:string;account:string;spaceId:string;host:string;now?:number}){
+  if(!t||typeof t!=='object'||t.channel!==o.channel||t.subject!==o.inviteDid)fail('forbidden','invite ticket channel or subject mismatch')
+  const d=decode(t)
+  const exp=verifyCommon(d,{delegate:o.inviteDid,account:o.account,spaceId:o.spaceId,host:o.host,disableSubDelegation:false,now:o.now,maxMs:INVITE_GRANT_EXPIRY_MS})
+  exactInviteExternalScope(d.resources,o.inviteId,o.channel,o.spaceId)
   return {delegation:d,expires:exp}
 }
 
@@ -308,7 +339,7 @@ async function getAuthority(kv:KV,account:string){
   return (await getAuthorityRecord(kv,account))?.owner
 }
 
-export function ownerAccess(client:unknown,kv:unknown,account:string,spaceId:string,host:string,ownerHooks?:HooksLike):Access{
+export function ownerAccess(client:unknown,kv:unknown,account:string,spaceId:string,host:string,ownerHooks?:HooksLike,capabilityProof?:CapabilityProof):Access{
   fn(client,['delegateTo','revokeDelegation','getDelegationStatus'],'owner client')
   fn(kv,['get','put'],'owner kv')
   const c=client as OwnerClient,k=kv as KV
@@ -372,6 +403,34 @@ export function ownerAccess(client:unknown,kv:unknown,account:string,spaceId:str
   }
   return {
     account,spaceId,
+    capabilityProof:()=>capabilityProof,
+    async revokeDelegation(cid){
+      if(typeof cid!=='string'||!cid)fail('invalid-input','revocation cid is required')
+      await confirmRevoked(cid,false)
+    },
+    async issueInviteExternalGrant(req){
+      checkInviteId(req.inviteId);checkChannel(req.channel);checkDevice(req.inviteDid,'invite key')
+      const expiresMs=Date.parse(req.expiresAt)
+      const now=Date.now()
+      if(!Number.isFinite(expiresMs)||expiresMs<=now+MARGIN_MS||expiresMs>now+INVITE_GRANT_EXPIRY_MS+MARGIN_MS){
+        fail('invalid-input','invite expiry out of bounds')
+      }
+      const ttlMs=Math.min(INVITE_GRANT_EXPIRY_MS,Math.max(MARGIN_MS+1000,expiresMs-now))
+      const res=await c.delegateTo(req.inviteDid,inviteExternalPermissions(req.inviteId,req.channel,spaceId),{
+        expiry:ttlMs,disableSubDelegation:false,requireActivation:true,
+      })
+      const gd=res?.delegation??fail('unavailable','delegateTo returned no invite delegation')
+      try{
+        verifyCommon(gd,{delegate:req.inviteDid,account,spaceId,host:origin,disableSubDelegation:false,maxMs:INVITE_GRANT_EXPIRY_MS})
+        exactInviteExternalScope(gd.resources,req.inviteId,req.channel,spaceId)
+        const s=await retry(()=>status(c,gd.cid))
+        if(!isActive(s))fail('not-ready','invite grant was not activated')
+        return encode(gd,req.channel,req.inviteDid)
+      }catch(e){
+        if(typeof gd?.cid==='string'&&gd.cid)await revokeQuiet(gd.cid)
+        throw e
+      }
+    },
     async active(ticket){
       if(!ticket||typeof ticket!=='object')fail('invalid-input','malformed ticket')
       checkChannel(ticket.channel);checkDevice(ticket.subject,'agent')
@@ -512,6 +571,7 @@ export function ownerAccess(client:unknown,kv:unknown,account:string,spaceId:str
       if(!r.ok)fail('unavailable','authority rebind failed')
     },
     authority:()=>getAuthority(k,account),
+    host:origin,
     async kv(channel){checkChannel(channel);return k},
     async hooks(channel){checkChannel(channel);return ownerHooks},
     sessionHooks:()=>ownerHooks,
@@ -567,19 +627,19 @@ export function agentAccessWith(
     return channels.get(channel)===ch?ch:(channels.get(channel)??fail('forbidden','no accepted grant for this channel'))
   }
   return {
-    account,spaceId,session,
+    account,spaceId,session,host:origin,
     forget(channel){channels.delete(channel)},
     channelSpaceId(){return spaceId},
     async active(){return fail('forbidden','agents cannot query grant status')},
     async issue(){return fail('forbidden','agents cannot issue grants')},
     async revoke(){fail('forbidden','agents cannot revoke grants')},
     async accept(ticket,who,replace){
-      if(who!==agent||ticket?.subject!==agent)fail('forbidden','ticket is for another agent')
+      if(who!==agent||(ticket?.subject!==agent&&ticket?.subject!==session))fail('forbidden','ticket is for another agent')
       checkChannel(ticket.channel)
       const d=decode(ticket),channel=ticket.channel
       let replaced:string|undefined
       if(replace!==undefined){
-        if(!replace||typeof replace!=='object'||replace.channel!==channel||replace.subject!==agent)fail('invalid-input','replaced ticket is for another channel or agent')
+        if(!replace||typeof replace!=='object'||replace.channel!==channel||(replace.subject!==agent&&replace.subject!==session))fail('invalid-input','replaced ticket is for another channel or agent')
         replaced=decode(replace).cid
         if(replaced===d.cid)fail('invalid-input','a ticket cannot replace itself')
       }
@@ -595,15 +655,28 @@ export function agentAccessWith(
       if(pending.has(channel))fail('conflict','channel grant is being accepted')
       pending.add(channel)
       try{
-        const expires=verifyGrant(d,{channel,agent,session,account,spaceId,host:origin})
+        let expires:number
+        let checkScope:(entries:unknown)=>void
+        try{
+          if(ticket.subject!==agent)fail('forbidden','ticket is for another agent')
+          expires=verifyGrant(d,{channel,agent,session,account,spaceId,host:origin})
+          checkScope=(entries)=>exactScope(entries,channel,agent,spaceId)
+        }catch(primaryErr){
+          const policyRes=Array.isArray(d.resources)?d.resources.find(r=>fullService(r?.service)==='tinycloud.kv'&&typeof r?.path==='string'&&r.path.startsWith(INVITES)&&r.path.endsWith('/policy.json')):undefined
+          const candId=typeof policyRes?.path==='string'?policyRes.path.slice(INVITES.length,-'/policy.json'.length):''
+          if(!INVITE_ID.test(candId))throw primaryErr
+          expires=verifyCommon(d,{delegate:session,account,spaceId,host:origin,disableSubDelegation:true,maxMs:INVITE_GRANT_EXPIRY_MS})
+          exactInviteExternalScope(d.resources,candId,channel,spaceId)
+          checkScope=(entries)=>exactInviteExternalScope(entries,candId,channel,spaceId)
+        }
         const f=await fresh!() as FreshNode
         fn(f,['getDelegationStatus','kvForSpace'],'fresh node')
         if(holder(f)!==session)fail('forbidden','fresh node is not running the session key')
         let a:ValidatedRuntimeDelegation
-        try{a=await activate(f,d,{host:origin,authorize:p=>{try{exactScope(p,channel,agent,spaceId);return true}catch{return false}}})}
+        try{a=await activate(f,d,{host:origin,authorize:p=>{try{checkScope(p);return true}catch{return false}}})}
         catch(e){if(e instanceof AccessError)throw e;return fail('forbidden','grant activation refused')}
         if(!a||a.cid!==d.cid||a.audience?.split('#',1)[0]!==session||!(a.expiry instanceof Date)||a.expiry.getTime()!==expires)fail('forbidden','activated grant does not match the ticket')
-        exactScope(a.effectivePermissions,channel,agent,spaceId)
+        checkScope(a.effectivePermissions)
         const s=await retry(()=>status(f,d.cid))
         if(!isActive(s))fail('revoked','grant is not active on the host')
         const ckv=f.kvForSpace(spaceId)
@@ -685,5 +758,43 @@ export async function openClaimAccessWith(
     hooks:o.channelHooks?.(a.delegation,origin),
     authority:()=>getAuthority(ckv,o.account),
     delegation:a.delegation,
+  }
+}
+
+export async function openInviteExternalAccessWith(
+  activate:Activate,
+  freshNode:FreshNode,
+  ticket:Ticket,
+  o:{inviteId:string;channel:string;inviteDid:string;account:string;spaceId:string;host:string;channelHooks?:(d:PortableDelegation,host:string)=>HooksLike|undefined},
+):Promise<{kv:unknown;hooks?:HooksLike;delegation:PortableDelegation;subDelegate?:(targetDid:string,expiresMs:number)=>Promise<Ticket>}>{
+  checkInviteId(o.inviteId);checkChannel(o.channel);checkDevice(o.inviteDid,'invite key')
+  const origin=originOf(o.host)
+  const {delegation:d,expires}=verifyInviteExternalTicket(ticket,{inviteId:o.inviteId,channel:o.channel,inviteDid:o.inviteDid,account:o.account,spaceId:o.spaceId,host:origin})
+  if((freshNode as SessionNode|undefined)?.credentialHolderDid!==o.inviteDid)fail('forbidden','invite node is not running invite key')
+  let a:ValidatedRuntimeDelegation
+  try{a=await activate(freshNode,d,{host:origin,authorize:p=>{try{exactInviteExternalScope(p,o.inviteId,o.channel,o.spaceId);return true}catch{return false}}})}
+  catch(e){if(e instanceof AccessError)throw e;return fail('forbidden','invite grant activation refused')}
+  if(!a||a.cid!==d.cid||a.audience?.split('#',1)[0]!==o.inviteDid||!(a.expiry instanceof Date)||a.expiry.getTime()!==expires)fail('forbidden','activated invite grant mismatch')
+  exactInviteExternalScope(a.effectivePermissions,o.inviteId,o.channel,o.spaceId)
+  const s=await retry(()=>status(freshNode,d.cid))
+  if(!isActive(s))fail('revoked','invite grant is not active')
+  const ckv=freshNode.kvForSpace(o.spaceId) as KV
+  return {
+    kv:ckv,
+    hooks:o.channelHooks?.(a.delegation,origin),
+    delegation:a.delegation,
+    ...(typeof freshNode.delegateTo==='function'?{
+      async subDelegate(targetDid:string,expiresMs:number):Promise<Ticket>{
+        checkDevice(targetDid,'guest session')
+        const now=Date.now()
+        const targetMs=Math.min(expiresMs,expires)
+        if(targetMs<=now+MARGIN_MS)fail('not-ready','invite grant expires too soon to sub-delegate')
+        const res=await freshNode.delegateTo!(targetDid,inviteExternalPermissions(o.inviteId,o.channel,o.spaceId),{
+          expiry:Math.max(MARGIN_MS+1000,targetMs-now),disableSubDelegation:true,requireActivation:true,
+        })
+        const gd=res?.delegation??fail('unavailable','invite sub-delegation returned no delegation')
+        return encode(gd,o.channel,targetDid)
+      },
+    }:{}),
   }
 }

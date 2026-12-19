@@ -48,10 +48,14 @@ function int(name:string,v:number){
   return v
 }
 export function streamKey(channel:string,sender:string,epoch:number,seq:number){
-  return STREAM+seg('channel',channel)+'/'+seg('sender',sender)+'/'+int('epoch',epoch)+'/'+String(int('seq',seq)).padStart(12,'0')
+  return STREAM+seg('channel',channel)+'/msg/'+seg('sender',sender)+'/'+int('epoch',epoch)+'/'+String(int('seq',seq)).padStart(12,'0')
 }
 export function commitKey(channel:string,epoch:number){
   return STREAM+seg('channel',channel)+'/commits/'+int('epoch',epoch)
+}
+export function commitSlotKey(channel:string,epoch:number,slot:number){
+  if(!Number.isSafeInteger(slot)||slot<0||slot>=16) throw new DeliveryError('INVALID','invalid commit slot')
+  return commitKey(channel,epoch)+'/'+slot
 }
 function asKv(x:unknown):Kv{
   const k=x as Kv|null
@@ -185,10 +189,10 @@ export function delivery(access:Access,actor:string):Delivery{
             const key=(row as {key?:unknown}|null)?.key
             if(typeof key!=='string'||!key.startsWith(prefix))continue
             const parts=key.slice(prefix.length).split('/')
-            if(parts.length!==3||!/^\d{12}$/.test(parts[2]))continue
-            if(/^\d{1,12}$/.test(parts[1])&&Number(parts[1])>epoch)cursor.scan=r.data.cursor
-            if(!list.includes(parts[0])||parts[1]!==String(epoch))continue
-            high[parts[0]]=Math.max(high[parts[0]]??-1,Number(parts[2]))
+            if(parts.length!==4||parts[0]!=='msg'||!/^\d{12}$/.test(parts[3]))continue
+            if(/^\d{1,12}$/.test(parts[2])&&Number(parts[2])>epoch)cursor.scan=r.data.cursor
+            if(!list.includes(parts[1])||parts[2]!==String(epoch))continue
+            high[parts[1]]=Math.max(high[parts[1]]??-1,Number(parts[3]))
           }
           if(cursor.scan!==undefined)cursor.scan=r.data.cursor
           else cursor.token=r.data.cursor

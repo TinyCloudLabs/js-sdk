@@ -21,7 +21,10 @@ import {
   parseExpiry,
   resolveManifest,
   resolveManifestKnowledgeRoot,
+  resourceCapabilitiesToAbilitiesMap,
   resourceCapabilitiesToSpaceAbilitiesMap,
+  SERVICE_LONG_TO_SHORT,
+  SERVICE_SHORT_TO_LONG,
   validateManifest,
   type Manifest,
   type PermissionEntry,
@@ -1107,6 +1110,52 @@ describe("resolveManifest — end-to-end composition", () => {
           "tinycloud.delegation/revoke",
           "tinycloud.delegation/status",
         ] },
+      },
+    });
+  });
+
+  it("maps tinycloud.courier short/long service names and resolves room capabilities", () => {
+    expect(SERVICE_SHORT_TO_LONG.courier).toBe("tinycloud.courier");
+    expect(SERVICE_LONG_TO_SHORT["tinycloud.courier"]).toBe("courier");
+
+    const allRooms = [
+      "room.create",
+      "room.admit",
+      "room.remove",
+      "invite.issue",
+      "agent.add",
+      "room.post",
+    ];
+    const resolved = resolveManifest({
+      app_id: "xyz.tinycloud.courier",
+      name: "TinyCloud Courier",
+      defaults: false,
+      includePublicSpace: false,
+      space: "agents",
+      prefix: "",
+      permissions: [
+        {
+          service: "tinycloud.courier",
+          space: "agents",
+          path: "rooms/",
+          actions: allRooms,
+          skipPrefix: true,
+        },
+        {
+          service: "tinycloud.courier",
+          space: "agents",
+          path: "rooms/ch_01abc",
+          actions: ["room.join"],
+          skipPrefix: true,
+        },
+      ],
+    });
+
+    const courierOnly = resolved.resources.filter((r) => r.service === "tinycloud.courier");
+    expect(resourceCapabilitiesToAbilitiesMap(courierOnly)).toEqual({
+      courier: {
+        "rooms/": allRooms.map((a) => `tinycloud.courier/${a}`),
+        "rooms/ch_01abc": ["tinycloud.courier/room.join"],
       },
     });
   });

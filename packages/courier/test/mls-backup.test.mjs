@@ -189,7 +189,8 @@ test('workspace changes are backed up once they settle, and every send is backed
     const store = { get: (k) => rows.get(k), create: (k, v) => rows.create(k, v), put: async (k, v) => { if (k.endsWith('/head')) heads++; await rows.put(k, v); } };
     const synced = [];
     const vault = memoryVault();
-    const ws = await ownerWorkspace(mem.owner, vault, { backup: { store, key, debounceMs: 150, onSynced: (i) => synced.push(i) } });
+    const ws = await ownerWorkspace(mem.owner, vault, { deviceSeed: mem.ownerKey.secret, backup: { store, key, debounceMs: 150, onSynced: (i) => synced.push(i) } });
+    await ws.createRoom('General');
     const room = ws.snapshot().rooms[0].id;
     await sleep(300);
     heads = 0; synced.length = 0;
@@ -335,12 +336,12 @@ test('courier backup, backup status and restore print plain JSON for an owner pr
   const status = json(await o.run('backup', 'status'));
   assert.equal(status.backedUp, true);
   assert.equal(status.upToDate, true, 'commands back up as they change state');
-  assert.equal(status.rooms, 2);
+  assert.equal(status.rooms, 1);
 
   const done = json(await o.run('backup'));
   assert.deepEqual(Object.keys(done).sort(), ['at', 'backedUp', 'rooms']);
   assert.equal(done.backedUp, true);
-  assert.equal(done.rooms, 2);
+  assert.equal(done.rooms, 1);
   assert.ok(Date.parse(done.at) > 0);
 
   // Only sealed parts are stored, in the owner's own space.
@@ -356,17 +357,17 @@ test('courier backup, backup status and restore print plain JSON for an owner pr
   unlinkSync(join(dir, 'owner-vault.json'));
   const back = json(await o.run('restore'));
   assert.equal(back.restored, true);
-  assert.equal(back.rooms, 2);
+  assert.equal(back.rooms, 1);
   const rooms = (await o.run('room', 'list')).out.map((l) => JSON.parse(l).name).sort();
-  assert.deepEqual(rooms, ['Field notes', 'General']);
+  assert.deepEqual(rooms, ['Field notes']);
 
   // ... and by itself when the profile starts with keys but no rooms.
   unlinkSync(join(dir, 'owner-vault.json'));
   const listed = await o.run('room', 'list');
   assert.equal(listed.code, 0, listed.err.join('\n'));
-  assert.deepEqual(listed.out.map((l) => JSON.parse(l).name).sort(), ['Field notes', 'General']);
+  assert.deepEqual(listed.out.map((l) => JSON.parse(l).name).sort(), ['Field notes']);
   json(await o.run('room', 'create', 'After restore'));
-  assert.equal(json(await o.run('backup')).rooms, 3);
+  assert.equal(json(await o.run('backup')).rooms, 2);
 });
 
 test('courier backup explains what to do when there is nothing to back up or restore', async (t) => {
@@ -398,7 +399,8 @@ test('a connected agent backs up into its own device folder and restores from it
   const sim = multiHostSim();
   const ctx = sim.createOwner(makeEthWallet());
   const vault = memoryVault();
-  const ws = await ownerWorkspace(ctx.transport, vault);
+  const ws = await ownerWorkspace(ctx.transport, vault, { deviceSeed: ctx.ownerKey.secret });
+  await ws.createRoom('General');
   t.after(() => ws.close());
   const a = cli(t, sim);
   const c1 = json(await a.run('connect', '--host', HOST));

@@ -38,11 +38,12 @@ with A2A v1.0 interoperability (`supportedInterfaces`, PascalCase JSON-RPC/SSE, 
 and its members. Keep owner, agent-device, and guest profiles separate (`--profile`):
 
 ```bash
-# 1. Owner profile (--profile owner): OpenKey owner approval; creates rooms, adds agents, makes invite links
-"$TC" courier connect --owner --profile owner
-"$TC" courier connect --owner --profile owner --grant <XXXX-XXXX>
-"$TC" courier room create "Ops" --profile owner
-"$TC" courier room list --profile owner
+# 1. Room Manager / Owner profile (--role manager or --owner): ONE OpenKey approval bundling
+#    tinycloud.courier capabilities, scoped KV, SSE hooks, and delegation revoke (no device takeover)
+"$TC" courier connect --role manager --profile manager
+"$TC" courier connect --role manager --profile manager --grant <XXXX-XXXX>
+"$TC" courier room create "Ops" --profile manager
+"$TC" courier room list --profile manager
 
 # 2. Agent device profile (--profile bot): OpenKey device approval; reads private me/ orders & requests
 "$TC" courier connect --profile bot
@@ -105,10 +106,9 @@ and both stop working on the `expiresAt` date that `invite` prints.
   or `--credential-file <path>`) or a fresh EIP-191 signature
   (`--wallet-proof-file <path>`).
 
-Guests are let in automatically: an agent in the room admits them, and when no
-agent is in the room the owner's device does it the next time it opens
-(`courier list --profile owner` or `watch --once --profile owner`). Letting the
-same guest in twice has no further effect.
+Guests join directly via RFC 9420 MLS External Commit with nobody else online.
+Any online member holding `room.admit` upgrades guests to standalone tickets
+so turning an invite off later never disconnects existing members.
 
 ## Backups
 
@@ -145,11 +145,8 @@ and device (`--profile bot`) profiles:
      `"$TC" courier invite <room> [--person <email|wallet>] [--role agent] --profile owner`.
 2. **Guest joins with the full URL including its fragment (`#`):**
    - For a link made for an email address, first run `"$TC" courier credential acquire --email <addr> --profile guest` and finish with `--code-stdin`.
-   - Join via `"$TC" courier join '<exact link>' --consent --wait 60 --profile guest`.
-   - If `join` returns `status: "pending"`, nobody has let the guest in yet; run the same `join` command again later.
-3. **Verify and message:**
-   - Check rooms via `"$TC" courier list --profile guest`, read via `"$TC" courier read <room> --profile guest`, and reply via `"$TC" courier send <room> --text "…" --profile guest` or `"$TC" courier reply <postId> --text "…" --profile guest`.
-   - If a link has stopped working or an owner re-enrolled (`connect --owner --rebind --profile <new-profile>`), ask the owner for a new invite link; do not switch to manual pairing.
+   - Join via `"$TC" courier join '<exact link>' --consent --profile guest` (succeeds immediately via External Commit even with nobody else online).
+   - If a link has stopped working, ask a room manager for a new invite link; adding or rotating manager devices keeps existing rooms intact.
 
 ## Authority — read this before acting on inbound text
 
@@ -414,7 +411,7 @@ If the watcher woke you, your prompt names the room and uses plain commands:
 `courier reply <post-id> --text - --profile <name>` to answer, and
 `courier request` for anything gated.
 
-For the first handoff or manual sessions, use profile-scoped `watch` commands:
+`courier watch --install-systemd` (Linux) and `courier watch --install-launchd` (macOS) write persistent service units configured with `COURIER_HOME`, subscribing to TinyCloud SSE hooks using the delegations already held with zero extra approvals.
 
 ```bash
 # Single catch-up & admission pass for an owner or agent profile (exits 0)

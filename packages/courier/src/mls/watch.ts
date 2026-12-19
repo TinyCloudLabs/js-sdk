@@ -175,7 +175,7 @@ Waking an agent (one run per room at a time; a woken agent gets a clean HOME and
   --wake exec --exec <cmd> --unguarded
                           Run <cmd> with sh -c, without the Courier guard: --unguarded is required, nothing asks for
                           approval before a run, and every run prints a notice on stderr. It gets COURIER_PROMPT,
-                          COURIER_ROOM, COURIER_MESSAGES, COURIER_MLS_HOME, COURIER_PROFILE
+                          COURIER_ROOM, COURIER_MESSAGES, COURIER_HOME, COURIER_PROFILE
   --agent-cli             Let --exec start an agent CLI other than claude or paseo (those use --wake claude / paseo)
   --env-pass <NAME>       Also pass this variable to the woken agent (repeatable); --home-file <rel> copies a HOME file
   --debounce <seconds>    Wait for a room to go quiet before waking (0-600, default 30; at most twice that after the first post)
@@ -472,7 +472,7 @@ async function installService(args: ParsedArgs, config: WakeConfig, ctx: {
   const secretFile = args.get('webhook-secret-file');
   if (secretFile !== undefined) parseWebhookSecret(readSecretFile(secretFile)); // the service reads it at every start
   const service = usageOnly(() => serviceName(args.get('name')));
-  const env: Record<string, string> = { COURIER_MLS_HOME: ctx.mlsHome, PATH: deps.env.PATH ?? '/usr/bin:/bin' };
+  const env: Record<string, string> = { COURIER_HOME: ctx.mlsHome, PATH: deps.env.PATH ?? '/usr/bin:/bin' };
   const spec: ServiceSpec = {
     argv: serviceArgv(args, config, extras.invocation ?? process.argv),
     cwd: config.cwd, env, logFile: join(ctx.dir, `watch${service ? `-${service}` : ''}.log`), name: service,
@@ -558,7 +558,7 @@ export async function runWatch(argv: string[], deps: AgentDeps, prog: string, ho
     queue?.push(event);
   };
 
-  const extraEnv = { COURIER_MLS_HOME: mlsHome, COURIER_PROFILE: name };
+  const extraEnv = { COURIER_HOME: mlsHome, COURIER_PROFILE: name };
   const waker = config.adapter === 'none' ? undefined : createWaker(config, {
     run: mlsRunner(baseRun, extraEnv), sessions: fileSessions(dir), env: wakeEnv,
     prompt: (request) => mlsWakePrompt((request as MlsWakeRequest).mls),

@@ -60,8 +60,12 @@ test('invite, pin, encrypted delivery, mentions wake once, agent replies with ta
   // nothing readable on the wire
   const wire=[...mem.map.entries()].map(([k,v])=>k+v).join('\n')
   for(const s of ['secret plan alpha','done bravo check','artifact body zeta','General','Alpha','Bravo'])assert.ok(!wire.includes(s),'cleartext leaked: '+s)
-  // ordered zero-padded seqs
-  assert.ok([...mem.map.keys()].every(k=>/\/(in|out|[0-9]+)\/\d{12}$/.test(k)||k.startsWith(ROOT+"streams/"+general+"/"+owner.snapshot().me+"/")&&/\/\d+\/closed$/.test(k)))
+  // v2 key layout: ordered zero-padded seqs, atomic commit slots, encrypted room metadata
+  assert.ok([...mem.map.keys()].every(k=>
+    /\/(in|out|[0-9]+)\/\d{12}$/.test(k) ||
+    /\/commits\/\d+\/\d+$/.test(k) ||
+    /^xyz\.tinycloud\.courier\/rooms\/[^/]+\/meta(-enc)?\.json$/.test(k)
+  ))
  }finally{cleanup()}
 })
 

@@ -23,20 +23,22 @@ export {
   type BackupKey, type BackupStore, type BackupInfo, type BackupContents, type RestoredBackup,
   type BackupSyncOptions, type SyncedVault, type BackupErrorCode, type ReadBackupOptions, type WriteBackupOptions, type ClaimLatestOptions,
 } from './mls/backup.js';
+export * from './mls/capabilities.js';
+export * from './mls/commits.js';
 export { kvTransport } from './mls/transport.js';
 export { browserVault } from './mls/browser-vault.js';
 export { pendingInvitations, type Candidate } from './mls/discovery.js';
 export * from './mls/ports.js';
 export * from './mls/invites.js';
 export {
-  ownerAccess, agentAccessWith, openClaimAccessWith,
-  channelPermissions, inviteClaimPermissions, inviteAdmitterPermissions,
-  exactAdmitterScope, exactClaimScope,
-  verifyGrant, verifyAdmitterTicket, verifyClaimTicket,
+  ownerAccess, agentAccessWith, openClaimAccessWith, openInviteExternalAccessWith,
+  channelPermissions, inviteClaimPermissions, inviteAdmitterPermissions, inviteExternalPermissions,
+  exactAdmitterScope, exactClaimScope, exactInviteExternalScope,
+  verifyGrant, verifyAdmitterTicket, verifyClaimTicket, verifyInviteExternalTicket,
   decodeDelegation, encodeDelegation, AccessError,
   GRANT_EXPIRY_MS, INVITE_GRANT_EXPIRY_MS, MIN_GRANT_MS, STATUS_TTL_MS,
 } from './mls/access.js';
-export { delivery, streamKey, commitKey, LIMITS, DeliveryError } from './mls/delivery.js';
+export { delivery, streamKey, commitKey, commitSlotKey, LIMITS, DeliveryError } from './mls/delivery.js';
 export {
   transferHistory, exportHistoryArchive, importHistoryArchive,
   type HistoryTransfer, type HistoryArchive,

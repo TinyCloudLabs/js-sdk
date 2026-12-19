@@ -454,3 +454,48 @@ describe("activation failure classification (TC-834)", () => {
     });
   }
 });
+
+describe("tinycloud.courier runtime delegations", () => {
+  test("activateValidatedRuntimeDelegation accepts courier/rooms/<roomId> with room.join", async () => {
+    const space = "tinycloud:pkh:eip155:1:0xowner:agents";
+    const authorizationPayload = {
+      iss: "did:key:signed-delegator",
+      aud: REQUESTER_DID,
+      exp: Math.floor(Date.now() / 1000) + 3600,
+      prf: ["bafy-signed-parent"],
+      fct: [{ remainingRedelegationDepth: 0 }],
+      att: {
+        [`${space}/courier/rooms/ch_room1`]: { "tinycloud.courier/room.join": [{}] },
+      },
+    };
+    const authorization = `header.${Buffer.from(JSON.stringify(authorizationPayload)).toString("base64url")}.signature`;
+    const delegation: PortableDelegation = {
+      cid: `cid:${authorization}`,
+      delegationHeader: { Authorization: authorization },
+      ownerAddress: "0xowner",
+      chainId: 1,
+      spaceId: space,
+      path: "rooms/ch_room1",
+      actions: ["tinycloud.courier/room.join"],
+      expiry: new Date(authorizationPayload.exp * 1000),
+      delegateDID: REQUESTER_DID,
+      resources: [
+        { service: "courier", space, path: "rooms/ch_room1", actions: ["tinycloud.courier/room.join"] },
+      ],
+    };
+    const installed: PortableDelegation[] = [];
+    const node: RuntimeDelegationActivator = {
+      sessionDid: REQUESTER_DID,
+      computeDelegationCid: (value) => `cid:${value}`,
+      async useRuntimeDelegation(candidate) {
+        installed.push(candidate);
+      },
+      getRuntimePermissionDelegations: () => installed,
+    };
+    const activated = await activateValidatedRuntimeDelegation(node, delegation, { host: "https://node.example" });
+    expect(activated.effectivePermissions).toEqual([
+      { service: "tinycloud.courier", space, path: "rooms/ch_room1", actions: ["tinycloud.courier/room.join"] },
+    ]);
+    expect(installed).toHaveLength(1);
+  });
+});

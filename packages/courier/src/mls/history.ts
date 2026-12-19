@@ -1,5 +1,6 @@
 import type {Room,Post,Workspace} from './contract.js'
 import type {Access} from './ports.js'
+import {verifyCapabilityProof} from './capabilities.js'
 
 /** History is opt-in. The authenticated transport must bind the receiving
  * device to this account and protect the transfer end-to-end before use.
@@ -22,7 +23,7 @@ export interface HistoryArchive {
  readonly messages:Post[]
 }
 
-const SECRET_KEYS=new Set(['secret','seed','jwk','privateKey','priv','delegation','delegationHeader','wire','claimKey','admitterTicket','claimTicket','client','requests','approvals','consumed','orders'])
+const SECRET_KEYS=new Set(['secret','seed','jwk','privateKey','priv','delegation','delegationHeader','wire','claimKey','admitterTicket','claimTicket','inviteKey','inviteTicket','metaKey','client','requests','approvals','consumed','orders'])
 
 function assertNoSecrets(value:unknown,depth=0):void{
  if(depth>32)throw Error('Archive nested too deeply')
@@ -45,14 +46,21 @@ function projectDisplayPost(m:Post,validIds:Set<string>):Post{
  }
 }
 
-export async function transferHistory(source:Pick<Workspace,'snapshot'>,access:Pick<Access,'authority'|'account'|'session'>,
+export async function transferHistory(source:Pick<Workspace,'snapshot'>,access:Pick<Access,'account'|'session'|'capabilityProof'>,
   room:string,ids:readonly string[],transport:HistoryTransfer):Promise<void>{
  if(access.session||transport.kind!=='device-transfer'||transport.account!==access.account||
   !/^did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{44}$/.test(transport.recipient))throw Error('History transfer requires an authorized device')
  if(!ids.length||ids.length>100||new Set(ids).size!==ids.length)throw Error('Invalid history selection')
- const owner=await access.authority(),s=source.snapshot()
- if(owner!==s.me||!s.connected||!s.rooms.some(c=>c.id===room&&c.members.includes(s.me))||
-   !s.members.some(m=>m.id===owner&&m.role==='human')||owner===transport.recipient)throw Error('Owner device required')
+ const s=source.snapshot()
+ const proof=access.capabilityProof?.(s.me)
+ if(!proof)throw Error('Owner device required')
+ try{
+  await verifyCapabilityProof(proof,{account:access.account,ability:'room.create',signerDid:s.me,atMs:Date.now()})
+ }catch{
+  await verifyCapabilityProof(proof,{account:access.account,room,ability:'room.admit',signerDid:s.me,atMs:Date.now()})
+ }
+ if(!s.connected||!s.rooms.some(c=>c.id===room&&c.members.includes(s.me))||
+   !s.members.some(m=>m.id===s.me&&m.role==='human')||s.me===transport.recipient)throw Error('Owner device required')
  const chosen=new Set(ids)
  const posts=s.messages.filter(m=>m.room===room&&chosen.has(m.id)).map(m=>projectDisplayPost(m,chosen))
  if(posts.length!==ids.length)throw Error('History selection unavailable')
@@ -62,12 +70,14 @@ export async function transferHistory(source:Pick<Workspace,'snapshot'>,access:P
 /** Exports display-only room metadata and posts for owner re-enrollment; zero keys, MLS state, tickets, or private me/ records. */
 export async function exportHistoryArchive(
  source:Pick<Workspace,'snapshot'>,
- access:Pick<Access,'authority'|'account'|'session'>,
+ access:Pick<Access,'account'|'session'|'capabilityProof'>,
  opts:{rooms?:readonly string[];limit?:number}={},
 ):Promise<HistoryArchive>{
  if(access.session)throw Error('Owner device required for history export')
- const owner=await access.authority(),s=source.snapshot()
- if(!owner||owner!==s.me)throw Error('Owner device required for history export')
+ const s=source.snapshot()
+ const proof=access.capabilityProof?.(s.me)
+ if(!proof)throw Error('Owner device required for history export')
+ await verifyCapabilityProof(proof,{account:access.account,ability:'room.create',signerDid:s.me,atMs:Date.now()})
  const limit=Math.min(Math.max(1,opts.limit??5000),5000)
  const filter=opts.rooms?new Set(opts.rooms):undefined
  const rooms=s.rooms.filter(c=>!filter||filter.has(c.id)).map(c=>({id:c.id,name:c.name,members:[...c.members]}))

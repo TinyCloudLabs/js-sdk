@@ -30,7 +30,7 @@ test('owner closed: two peers, a lost write response, cold restarts, one wake an
  const writes=mem.log.slice(at)
  assert.equal(writes.length,2)
  assert(writes.every(k=>k.startsWith(STREAM+general+'/')))
- const resumed=await ownerWorkspace(mem.owner,ov)
+ const resumed=await ownerWorkspace(mem.owner,ov,{deviceSeed:mem.ownerKey.secret})
  t.after(()=>resumed.close())
  await resumed.refresh()
  assert.equal(resumed.snapshot().messages.length,2)
@@ -59,7 +59,7 @@ test('room rosters are independent, revocation invalidates existing handles afte
  mem.failRevoke=1
  await assert.rejects(owner.setMembers(r,[]))
  owner.close()
- const restored=await ownerWorkspace(mem.owner,ov)
+ const restored=await ownerWorkspace(mem.owner,ov,{deviceSeed:mem.ownerKey.secret})
  t.after(()=>restored.close())
  await restored.refresh()
  await restored.setMembers(p,[])
@@ -86,7 +86,7 @@ test('control path delivery survives interrupted write, missing sequence and rep
  owner.close()
  const start=mem.log.length
  mem.block=undefined
- const resumed=await ownerWorkspace(mem.owner,ov)
+ const resumed=await ownerWorkspace(mem.owner,ov,{deviceSeed:mem.ownerKey.secret})
  t.after(()=>resumed.close())
  await resumed.refresh()
  const first=mem.log.slice(start).find(k=>k.includes('/in/'))
@@ -104,7 +104,10 @@ test('control path delivery survives interrupted write, missing sequence and rep
 })
 test('competing owner device is refused and package replenishment allows more than 12 joins',async t=>{
  const {owner,mem,agents:[{a}]}=await paired(t,1)
- await assert.rejects(ownerWorkspace(mem.owner,memoryVault()))
+ // v2 multi-device: an unauthorized device without a valid wallet capability proof is refused on createRoom.
+ const badOwner=await ownerWorkspace({...mem.owner,access:{...mem.access,capabilityProof:()=>undefined}},memoryVault())
+ t.after(()=>badOwner.close())
+ await assert.rejects(badOwner.createRoom('unauthorized'),{code:'forbidden'})
  for(let i=0;i<13;i++){
   await owner.createRoom('work'+i)
   await a.refresh();await owner.refresh()
@@ -164,7 +167,7 @@ test('an interrupted room addition completes from the durable intent on restart'
  const notes=owner.snapshot().rooms.find(c=>c.name==='notes')
  assert(notes&&!notes.members.includes(a.id))
  owner.close()
- const resumed=await ownerWorkspace(mem.owner,ov)
+ const resumed=await ownerWorkspace(mem.owner,ov,{deviceSeed:mem.ownerKey.secret})
  t.after(()=>resumed.close())
  await resumed.refresh();await a.refresh()
  assert(resumed.snapshot().rooms.find(c=>c.id===notes.id).members.includes(a.id))
@@ -175,9 +178,8 @@ test('a failed first owner save never binds a key that has been lost',async t=>{
  const {nodeFixture}=await import('./node-fixture.mjs')
  const mem=nodeFixture(),vault=memoryVault()
  vault.save=async()=>{throw Error('interrupted')}
- await assert.rejects(ownerWorkspace(mem.owner,vault))
- assert.equal(await mem.access.authority(),undefined)
- const ok=await ownerWorkspace(mem.owner,memoryVault())
+ await assert.rejects(ownerWorkspace(mem.owner,vault,{deviceSeed:mem.ownerKey.secret}))
+ const ok=await ownerWorkspace(mem.owner,memoryVault(),{deviceSeed:mem.ownerKey.secret})
  t.after(()=>ok.close())
- assert.equal(ok.snapshot().me,await mem.access.authority())
+ assert.equal(ok.snapshot().me,mem.ownerKey.did)
 })

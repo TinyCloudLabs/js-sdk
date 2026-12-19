@@ -31,7 +31,7 @@ const access=(s)=>({account:'did:pkh:eip155:1:0xabc',kv:async()=>s.kv})
 const collect=()=>{const out=[];return {out,visit:async(i)=>{out.push(`${i.sender}:${i.seq}:${i.value}`);return true}}}
 
 test('key layout is exact and has no owner segment',()=>{
-  assert.equal(streamKey('ch1','did:key:z6Mk',3,7),STREAM+'ch1/did:key:z6Mk/3/000000000007')
+  assert.equal(streamKey('ch1','did:key:z6Mk',3,7),STREAM+'ch1/msg/did:key:z6Mk/3/000000000007')
   assert.throws(()=>streamKey('a/b','s',0,0))
   assert.throws(()=>streamKey('c','s',-1,0))
 })
@@ -75,7 +75,7 @@ test('interrupted visit does not advance cursor; recovery resumes without loss',
 test('refused reads are errors, never treated as missing',async()=>{
   const s=store(),a=delivery(access(s),'A')
   await a.append('c',0,'A',0,'v')
-  s.refuse.add(STREAM+'c/A/')
+  s.refuse.add(STREAM+'c/msg/A/')
   const cur={seen:{}}
   await assert.rejects(a.drain('c',0,['A'],cur,async()=>true),e=>e.code==='AUTH_UNAUTHORIZED')
   assert.deepEqual(cur.seen,{})

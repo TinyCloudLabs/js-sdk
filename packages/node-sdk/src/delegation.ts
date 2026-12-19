@@ -290,6 +290,7 @@ const SERVICE_BY_SHORT_NAME: Record<string, string> = {
   duckdb: "tinycloud.duckdb",
   hooks: "tinycloud.hooks",
   capabilities: "tinycloud.capabilities",
+  courier: "tinycloud.courier",
 };
 
 function authorizationWithoutBearer(authorization: string): string {

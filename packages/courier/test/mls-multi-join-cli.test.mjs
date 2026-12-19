@@ -11,15 +11,15 @@ import { main as unifiedMain } from '../dist/main.js';
 import {
   ownerWorkspace,
   mls,
-  claimInvite,
+  joinInviteAsync,
   parseInviteUrl,
-  verifyRecipientBinding,
-  verifyJoinClaim,
+  validateCommitSlotAuth,
   walletProofMessage,
   createEmailProofVerifier,
   defaultEmailProofVerifier,
   k,
 } from '../dist/index.js';
+import { commitSlotKey } from '../dist/mls/commits.js';
 import { setProgramName } from '../dist/program.js';
 import {
   makeWitness,
@@ -36,8 +36,8 @@ test('Blocker 1: joining 2 rooms from owner1 and a 3rd room from owner2 on defau
 
   const owner1Ctx = sim.createOwner(makeEthWallet());
   const owner2Ctx = sim.createOwner(makeEthWallet());
-  const ws1 = await ownerWorkspace(owner1Ctx.transport, memoryVault());
-  const ws2 = await ownerWorkspace(owner2Ctx.transport, memoryVault());
+  const ws1 = await ownerWorkspace(owner1Ctx.transport, memoryVault(), { deviceSeed: owner1Ctx.ownerKey.secret });
+  const ws2 = await ownerWorkspace(owner2Ctx.transport, memoryVault(), { deviceSeed: owner2Ctx.ownerKey.secret });
   t.after(() => { ws1.close(); ws2.close(); });
 
   const ch1 = await ws1.createRoom('Alpha');
@@ -51,7 +51,7 @@ test('Blocker 1: joining 2 rooms from owner1 and a 3rd room from owner2 on defau
   const out = [];
   const err = [];
   const deps = {
-    env: { COURIER_MLS_HOME: home },
+    env: { COURIER_HOME: home },
     stdout: (l) => out.push(l),
     stderr: (l) => err.push(l),
     nodeFactory: async () => sim.createNode(),
@@ -62,29 +62,21 @@ test('Blocker 1: joining 2 rooms from owner1 and a 3rd room from owner2 on defau
     return { code, out: [...out], err: [...err] };
   };
 
-  // Join room 1, room 2 (same owner), and room 3 (different owner) sequentially -> background admission
-  const claimAll = async (inv, label) => {
-    const r = await run('join', inv.url, '--consent', '--wait', '0', '--name', label);
-    assert.equal(r.code, 0, r.err.join('\n'));
-    assert.equal(JSON.parse(r.out[0]).status, 'pending');
-  };
-  await claimAll(inv1, 'MultiBot');
-  await ws1.refresh();
-  let r1 = await run('join', inv1.url, '--consent', '--name', 'MultiBot');
+  // Join room 1, room 2 (same owner), and room 3 (different owner) offline via External Commits.
+  const r1 = await run('join', inv1.url, '--consent', '--name', 'MultiBot');
   assert.equal(r1.code, 0, r1.err.join('\n'));
   assert.equal(JSON.parse(r1.out[0]).status, 'admitted');
-
-  await claimAll(inv2, 'MultiBot');
   await ws1.refresh();
+
   const r2 = await run('join', inv2.url, '--consent', '--name', 'MultiBot');
   assert.equal(r2.code, 0, r2.err.join('\n'));
   assert.equal(JSON.parse(r2.out[0]).status, 'admitted');
+  await ws1.refresh();
 
-  await claimAll(inv3, 'MultiBot');
-  await ws2.refresh();
   const r3 = await run('join', inv3.url, '--consent', '--name', 'MultiBot');
   assert.equal(r3.code, 0, r3.err.join('\n'));
   assert.equal(JSON.parse(r3.out[0]).status, 'admitted');
+  await ws2.refresh();
 
   // Re-joining room 1 returns alreadyJoined: true cleanly without clobbering rooms 2 & 3
   const repeat = await run('join', inv1.url, '--consent');
@@ -125,7 +117,7 @@ test('Blocker 1: joining 2 rooms from owner1 and a 3rd room from owner2 on defau
   t.after(() => rmSync(devHome, { recursive: true, force: true }));
   let stdin = '';
   const devDeps = {
-    env: { COURIER_MLS_HOME: devHome },
+    env: { COURIER_HOME: devHome },
     stdout: (l) => out.push(l),
     stderr: (l) => err.push(l),
     readStdin: async () => stdin,
@@ -148,10 +140,10 @@ test('Blocker 1: joining 2 rooms from owner1 and a 3rd room from owner2 on defau
   await ws1.setMembers(ch1, [devAgentId]);
 
   const inv3b = await ws2.createInvite(ch3);
-  await runDev('join', inv3b.url, '--consent', '--wait', '0');
-  await ws2.refresh();
   const joined3b = await runDev('join', inv3b.url, '--consent');
   assert.equal(joined3b.code, 0, joined3b.err.join('\n'));
+  assert.equal(JSON.parse(joined3b.out[0]).status, 'admitted');
+  await ws2.refresh();
   const profJson = JSON.parse(readFileSync(join(devHome, 'profiles', 'default', 'profile.json'), 'utf8'));
   assert.equal(profJson.enrollmentMode, 'device');
 
@@ -216,16 +208,16 @@ test('Blocker 2 (routing): unified main() routes all documented commands uncondi
   assert.doesNotMatch(outs.join(''), /invite serve|--session/);
 });
 
-test('Blocker 2 (verified-identifier invites): clean connect --owner, credential acquire/show, JoinClaim.sessionSig, and real verifyIssuedCredential admission', async (t) => {
+test('Blocker 2 (verified-identifier invites): clean connect --owner, credential acquire/show, and offline External Commit verification', async (t) => {
   const sim = multiHostSim();
   const aliceEmail = 'alice.verified@example.com';
   const witness = makeWitness({ code: '12345678' });
   const verifyStored = makeWitnessStoredVerifier(witness.issuerKeys);
   const verifyEmail = createEmailProofVerifier(verifyStored);
 
-  // 1. Wallet-restricted invite (did:pkh:eip155)
+  // 1. Wallet-restricted invite (did:pkh:eip155) enforced on offline External Commit.
   const owner1Ctx = sim.createOwner(makeEthWallet(), verifyEmail);
-  const ws = await ownerWorkspace(owner1Ctx.transport, memoryVault(), { verifyEmail });
+  const ws = await ownerWorkspace(owner1Ctx.transport, memoryVault(), { deviceSeed: owner1Ctx.ownerKey.secret, verifyEmail });
   t.after(() => ws.close());
   const ch = await ws.createRoom('verified');
 
@@ -236,36 +228,42 @@ test('Blocker 2 (verified-identifier invites): clean connect --owner, credential
   const bobDev = await mls.device(4);
   const bobKey = newSessionKey();
 
-  const fakeMsg = walletProofMessage({ inviteId: linkW.inviteId, room: ch, guest: bobDev.id, session: bobWallet.did, wallet: bobWallet.did });
-  const badSigClaim = await (await import('../dist/mls/invites.js')).signJoinClaim(bobDev, {
-    inviteId: linkW.inviteId,
-    room: ch,
-    session: bobWallet.did,
-    name: 'Spoof',
-    role: 'agent',
-    keyPackage: bobDev.packages[0],
-    claimedAt: Date.now(),
-    verifiedProof: { kind: 'wallet', identifier: bobWallet.did, message: fakeMsg, sig: '0x' + '11'.repeat(64) + '1b' },
-  }, bobKey.jwk);
-  const storedWPolicy = (await owner1Ctx.kv.get(`xyz.tinycloud.courier/invites/${linkW.inviteId}/policy.json`)).data.data;
-  assert.equal(await verifyRecipientBinding(storedWPolicy, badSigClaim), false, 'forged EIP-191 sig must fail');
-
+  const fakeMsg = walletProofMessage({ inviteId: linkW.inviteId, room: ch, guest: bobDev.id, session: bobKey.did, wallet: bobWallet.did });
+  await assert.rejects(
+    joinInviteAsync({
+      url: invWallet.url,
+      guestDevice: bobDev,
+      guestSession: bobKey.did,
+      name: 'Spoof',
+      inviteAccess: { kv: sim.kvFor(linkW.spaceId) },
+      verifiedProof: { kind: 'wallet', identifier: bobWallet.did, message: fakeMsg, sig: '0x' + '11'.repeat(64) + '1b' },
+    }),
+    /wallet|proof|signature|recipient verification/i,
+  );
   const wrongWalletSig = await otherWallet.signPersonalMessage(fakeMsg);
-  const wrongSignerClaim = await (await import('../dist/mls/invites.js')).signJoinClaim(bobDev, {
-    inviteId: linkW.inviteId, room: ch, session: bobWallet.did, name: 'Wrong', role: 'agent', keyPackage: bobDev.packages[0], claimedAt: Date.now(),
-    verifiedProof: { kind: 'wallet', identifier: bobWallet.did, message: fakeMsg, sig: wrongWalletSig },
-  }, bobKey.jwk);
-  assert.equal(await verifyRecipientBinding(storedWPolicy, wrongSignerClaim), false, 'wrong wallet signer must fail');
+  await assert.rejects(
+    joinInviteAsync({
+      url: invWallet.url,
+      guestDevice: bobDev,
+      guestSession: bobKey.did,
+      name: 'Wrong',
+      inviteAccess: { kv: sim.kvFor(linkW.spaceId) },
+      verifiedProof: { kind: 'wallet', identifier: bobWallet.did, message: fakeMsg, sig: wrongWalletSig },
+    }),
+    /wallet|proof|signature|recipient verification/i,
+  );
+  const goodSig = await bobWallet.signPersonalMessage(fakeMsg);
+  const joinedW = await joinInviteAsync({
+    url: invWallet.url,
+    guestDevice: bobDev,
+    guestSession: bobKey.did,
+    name: 'Bob',
+    inviteAccess: { kv: sim.kvFor(linkW.spaceId) },
+    verifiedProof: { kind: 'wallet', identifier: bobWallet.did, message: fakeMsg, sig: goodSig },
+  });
+  assert.equal(joinedW.status, 'admitted');
 
-  const goodMsg = walletProofMessage({ inviteId: linkW.inviteId, room: ch, guest: bobDev.id, session: bobKey.did, wallet: bobWallet.did });
-  const goodSig = await bobWallet.signPersonalMessage(goodMsg);
-  const goodClaim = await (await import('../dist/mls/invites.js')).signJoinClaim(bobDev, {
-    inviteId: linkW.inviteId, room: ch, session: bobKey.did, name: 'Bob', role: 'agent', keyPackage: bobDev.packages[0], claimedAt: Date.now(),
-    verifiedProof: { kind: 'wallet', identifier: bobWallet.did, message: goodMsg, sig: goodSig },
-  }, bobKey.jwk);
-  assert.equal(await verifyRecipientBinding(storedWPolicy, goodClaim), true, 'valid EIP-191 proof must pass');
-
-  // 2. Clean CLI `connect --owner` (NO manual owner-session.json!) + `room create` + `invite --person` + `credential acquire/show` + `join`
+  // 2. Clean CLI `connect --owner` + `room create` + `invite --person` + `credential acquire/show` + offline `join`
   const cliHome = mkdtempSync(join(tmpdir(), 'mls-verified-email-cli-'));
   t.after(() => rmSync(cliHome, { recursive: true, force: true }));
   const owner2Ctx = sim.createOwner(makeEthWallet(), verifyEmail);
@@ -274,7 +272,7 @@ test('Blocker 2 (verified-identifier invites): clean connect --owner, credential
   const out = [];
   const err = [];
   const baseDeps = {
-    env: { COURIER_MLS_HOME: cliHome },
+    env: { COURIER_HOME: cliHome },
     stdout: (l) => out.push(l),
     stderr: (l) => err.push(l),
     readStdin: async () => ownerStdin,
@@ -297,7 +295,7 @@ test('Blocker 2 (verified-identifier invites): clean connect --owner, credential
   assert.equal(c1Json.role, 'owner');
   const ownerKey = JSON.parse(readFileSync(join(cliHome, 'profiles', 'default', 'session-key.json'), 'utf8'));
 
-  // Owner step 2: install grant -> owner vault & Home/general initialized
+  // Owner step 2: install grant -> owner vault initialized
   ownerStdin = JSON.stringify(sim.registerOwnerGrant(ownerKey, owner2Ctx));
   const c2 = await runOwner('connect', '--owner', '--host', HOST, '--grant', '-');
   assert.equal(c2.code, 0, c2.err.join('\n'));
@@ -313,12 +311,12 @@ test('Blocker 2 (verified-identifier invites): clean connect --owner, credential
   assert.equal(emittedInv.recipient, aliceEmail);
   assert.equal(emittedInv.mode, 'person');
 
-  // Guest clean home: acquire & show email credential, then join WITHOUT --credential-file
+  // Guest clean home: acquire & show email credential, then join offline via External Commit.
   const guestHome = mkdtempSync(join(tmpdir(), 'mls-guest-email-'));
   t.after(() => rmSync(guestHome, { recursive: true, force: true }));
   let guestStdin = '';
   const guestDeps = {
-    env: { COURIER_MLS_HOME: guestHome },
+    env: { COURIER_HOME: guestHome },
     stdout: (l) => out.push(l),
     stderr: (l) => err.push(l),
     readStdin: async () => guestStdin,
@@ -328,6 +326,7 @@ test('Blocker 2 (verified-identifier invites): clean connect --owner, credential
       verifyStored,
       completeProof: makeWitnessCompleteProof(witness),
     },
+    verifyEmail,
   };
   const runGuest = async (...argv) => {
     out.length = 0; err.length = 0;
@@ -335,12 +334,12 @@ test('Blocker 2 (verified-identifier invites): clean connect --owner, credential
     return { code, out: [...out], err: [...err] };
   };
 
-  // Before credential acquire, join fails closed
-  const noCredJoin = await runGuest('join', emittedInv.url, '--consent', '--wait', '0');
+  // Before credential acquire, join fails closed with credential acquire prompt.
+  const noCredJoin = await runGuest('join', emittedInv.url, '--consent');
   assert.equal(noCredJoin.code, 1);
-  assert.match(noCredJoin.err.join('\n'), /verified email credential/i);
+  assert.match(noCredJoin.err.join('\n'), /credential acquire|email/i);
 
-  // Two-step credential acquire + show in guest profile
+  // Two-step credential acquire + show in guest profile.
   const acq1 = await runGuest('credential', 'acquire', '--email', aliceEmail);
   assert.equal(acq1.code, 0, acq1.err.join('\n'));
   assert.equal(JSON.parse(acq1.out[0]).status, 'code-sent');
@@ -353,36 +352,16 @@ test('Blocker 2 (verified-identifier invites): clean connect --owner, credential
   assert.equal(showRes.code, 0, showRes.err.join('\n'));
   assert.equal(JSON.parse(showRes.out[0]).address, aliceEmail);
 
-  // Guest joins with automatic MLS profile credential lookup -> claim uploaded with sessionSig
-  const joinPending = await runGuest('join', emittedInv.url, '--consent', '--wait', '0');
-  assert.equal(joinPending.code, 0, joinPending.err.join('\n'));
-  assert.equal(JSON.parse(joinPending.out[0]).status, 'pending');
-
-  // Negative checks on the claim before admission:
-  const linkE = parseInviteUrl(emittedInv.url);
-  const storedPolicy = (await owner2Ctx.kv.get(`xyz.tinycloud.courier/invites/${linkE.inviteId}/policy.json`)).data.data;
-  const claimKeys = (await owner2Ctx.kv.list({ prefix: `xyz.tinycloud.courier/invites/${linkE.inviteId}/claims/` })).data.keys;
-  assert.equal(claimKeys.length, 1);
-  const storedClaim = (await owner2Ctx.kv.get(claimKeys[0])).data.data;
-  const parsedClaim = await verifyJoinClaim(storedClaim, linkE.inviteId, linkE.room);
-  assert.ok(parsedClaim?.sessionSig, 'CLI join must attach sessionSig proving key.did holder');
-  // Production pinned defaultEmailProofVerifier rejects stub-signed SD-JWT
-  assert.equal(await verifyRecipientBinding(storedPolicy, parsedClaim, { verifyEmail: defaultEmailProofVerifier }), false, 'pinned verifier must reject unpinned stub key');
-  // Stripping sessionSig prevents binding sessionDid credential to unauthenticated claim.session
-  const noSessSigClaim = { ...parsedClaim };
-  delete noSessSigClaim.sessionSig;
-  assert.equal(await verifyRecipientBinding(storedPolicy, noSessSigClaim, { verifyEmail }), false, 'missing sessionSig must reject session credential');
-  // Forged sessionSig fails verifyJoinClaim
-  assert.equal(await verifyJoinClaim({ ...storedClaim, sessionSig: 'csg1.' + 'A'.repeat(86) }, linkE.inviteId, linkE.room), undefined, 'forged sessionSig must fail');
-
-  // Owner CLI `list` automatically reconciles and admits Alice through real verifyIssuedCredential!
-  const ownerList = await runOwner('list');
-  assert.equal(ownerList.code, 0, ownerList.err.join('\n'));
-
-  // Guest re-runs `join` -> admitted -> sends E2EE message -> owner reads it!
+  // Guest joins offline with automatic MLS profile credential lookup -> External Commit admitted immediately!
   const joinAdmitted = await runGuest('join', emittedInv.url, '--consent');
   assert.equal(joinAdmitted.code, 0, joinAdmitted.err.join('\n'));
   assert.equal(JSON.parse(joinAdmitted.out[0]).status, 'admitted');
+
+  // Verify stored External Commit slot passes validateCommitSlotAuth with stub verifier and fails pinned default verifier.
+  const linkE = parseInviteUrl(emittedInv.url);
+  const slotRec = (await owner2Ctx.kv.get(commitSlotKey(opsCh, 1, 0))).data.data;
+  assert.equal(await validateCommitSlotAuth(slotRec, linkE.account, opsCh, new Set(), verifyEmail), true);
+  assert.equal(await validateCommitSlotAuth(slotRec, linkE.account, opsCh, new Set(), defaultEmailProofVerifier), false);
 
   const gSend = await runGuest('send', opsCh, '--text', 'Clean profile email join succeeded');
   assert.equal(gSend.code, 0, gSend.err.join('\n'));
@@ -395,7 +374,7 @@ test('Blocker 2 (verified-identifier invites): clean connect --owner, credential
 test('Blocker 2 (private me/): orders -> request -> owner approval -> peek & consume -> room TASK_STATE_COMPLETED with zero me/ leakage', async (t) => {
   const sim = multiHostSim();
   const ownerCtx = sim.createOwner(makeEthWallet());
-  const ws = await ownerWorkspace(ownerCtx.transport, memoryVault());
+  const ws = await ownerWorkspace(ownerCtx.transport, memoryVault(), { deviceSeed: ownerCtx.ownerKey.secret });
   t.after(() => ws.close());
 
   const home = mkdtempSync(join(tmpdir(), 'mls-private-me-'));
@@ -404,7 +383,7 @@ test('Blocker 2 (private me/): orders -> request -> owner approval -> peek & con
   const out = [];
   const err = [];
   const deps = {
-    env: { COURIER_MLS_HOME: home },
+    env: { COURIER_HOME: home },
     stdout: (l) => out.push(l),
     stderr: (l) => err.push(l),
     readStdin: async () => stdin,
@@ -514,7 +493,7 @@ test('Owner watch --once persists delivery position across offline restarts with
   const out = [];
   const err = [];
   const deps = {
-    env: { COURIER_MLS_HOME: home },
+    env: { COURIER_HOME: home },
     stdout: (l) => out.push(l),
     stderr: (l) => err.push(l),
     readStdin: async () => stdin,
@@ -542,12 +521,11 @@ test('Owner watch --once persists delivery position across offline restarts with
   assert.equal(invRes.code, 0, invRes.err.join('\n'));
   const invUrl = JSON.parse(invRes.out[0]).url;
 
-  // Admitted guest in separate profile
-  assert.equal((await run('join', invUrl, '--consent', '--wait', '0', '--profile', 'guest', '--name', 'Guest')).code, 0);
-  assert.equal((await run('list', '--profile', 'owner')).code, 0);
+  // Admitted guest in separate profile (offline External Commit).
   const gJoin = await run('join', invUrl, '--consent', '--profile', 'guest', '--name', 'Guest');
   assert.equal(gJoin.code, 0, gJoin.err.join('\n'));
   assert.equal(JSON.parse(gJoin.out[0]).status, 'admitted');
+  assert.equal((await run('list', '--profile', 'owner')).code, 0);
 
   // 1. First owner watch --once -> ready only (0 wakes)
   const w1 = await run('watch', '--once', '--profile', 'owner');

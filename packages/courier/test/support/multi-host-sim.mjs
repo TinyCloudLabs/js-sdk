@@ -5,7 +5,10 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { base58, base64urlnopad } from '@scure/base';
 import { agentPermissions, backupPermissions, ownerPermissions } from '../../dist/mls/agent-grant.js';
+import { inviteExternalPermissions } from '../../dist/mls/access.js';
 import { ownerAccess, kvTransport, delivery } from '../../dist/index.js';
+import { MANAGER_ABILITIES } from '../../dist/mls/capabilities.js';
+import { toEip55, makeEd25519Key, makeRootProof, cleanProof } from './capabilities.mjs';
 
 export const HOST = 'https://node.courier.test';
 const b64u = (v) => Buffer.from(typeof v === 'string' ? v : JSON.stringify(v)).toString('base64url');
@@ -86,6 +89,14 @@ export function multiHostSim() {
     const auth = `${b64u({ alg: 'EdDSA', typ: 'JWT' })}.${b64u({ iss: issuer, aud: audience, exp: expSec, prf: [], att })}.${b64u('sig')}`;
     const cid = cidOf(auth);
     statusMap.set(cid, 'active');
+    sessionsByCred.set(cid, {
+      delegationHeader: { Authorization: `Bearer ${auth}` },
+      delegationCid: cid,
+      spaceId,
+      address: ownerAddress,
+      chainId,
+      caps: normalizedResources,
+    });
     return {
       cid,
       delegationHeader: { Authorization: `Bearer ${auth}` },
@@ -195,10 +206,40 @@ export function multiHostSim() {
     };
   }
 
+  function walletAdapter(wallet) {
+    return {
+      priv: wallet.priv,
+      address: wallet.address,
+      checksumAddress: toEip55(wallet.address),
+      chainId: wallet.chainId,
+      account: wallet.account,
+      checksumAccount: `did:pkh:eip155:${wallet.chainId}:${toEip55(wallet.address)}`,
+      spaceId: wallet.spaceId,
+      signEip191(message) {
+        const raw = new TextEncoder().encode(message);
+        const prefix = new TextEncoder().encode(`\x19Ethereum Signed Message:\n${raw.length}`);
+        const full = new Uint8Array(prefix.length + raw.length);
+        full.set(prefix, 0);
+        full.set(raw, prefix.length);
+        const digest = keccak_256(full);
+        const rec = secp256k1.sign(digest, wallet.priv, { prehash: false, format: 'recovered' });
+        const sig = new Uint8Array(65);
+        sig.set(rec.subarray(1, 65), 0);
+        sig[64] = rec[0] + 27;
+        return sig;
+      },
+    };
+  }
+
   function createOwner(wallet, verifyEmail) {
     const ownerSession = makeEdKey();
-    const cid = 'owner-sess-' + wallet.address.slice(2, 10);
+    const ownerKey = makeEd25519Key();
+    const cidSeed = 'owner-sess-' + wallet.address.slice(2, 10);
     const kv = kvFor(wallet.spaceId);
+    const ownerProof = cleanProof(
+      makeRootProof(walletAdapter(wallet), ownerKey.did, [{ path: 'rooms/', abilities: MANAGER_ABILITIES }]),
+    );
+    const cid = cidSeed;
     const client = {
       address: wallet.address,
       sessionDid: ownerSession.did,
@@ -224,23 +265,48 @@ export function multiHostSim() {
       },
     };
     const sessionRecord = {
-      delegationHeader: { Authorization: 'Bearer owner' },
-      delegationCid: cid,
+      delegationHeader: { Authorization: `Bearer ${ownerProof.rootCacao}` },
+      delegationCid: ownerProof.rootCid,
       spaceId: wallet.spaceId,
       address: wallet.address,
       chainId: wallet.chainId,
       host: HOST,
-      verificationMethod: `${ownerSession.did}#${ownerSession.did.slice(8)}`,
-      jwk: ownerSession.jwk,
-      siwe: `Expiration Time: ${new Date(Date.now() + 7 * 86_400_000).toISOString()}`,
+      verificationMethod: `${ownerKey.did}#${ownerKey.did.slice(8)}`,
+      jwk: ownerKey.jwk,
+      siwe: `Expiration Time: ${new Date(Date.now() + 30 * 86_400_000).toISOString()}`,
       signature: '0xsig',
       caps: [],
     };
     sessionsByCred.set(cid, sessionRecord);
-    const access = ownerAccess(client, kv, wallet.account, wallet.spaceId, HOST);
+    sessionsByCred.set(ownerProof.rootCid, sessionRecord);
+    const baseAccess = ownerAccess(client, kv, wallet.account, wallet.spaceId, HOST, undefined, ownerProof);
+    const access = {
+      ...baseAccess,
+      capabilityProof: () => ownerProof,
+      revokeDelegation: async (c) => { statusMap.set(c, 'revoked'); },
+      issueInviteExternalGrant: async ({ inviteId, channel, expiresAt, inviteDid }) => {
+        const d = mintCompactUcan({
+          issuer: ownerSession.did,
+          audience: inviteDid,
+          ownerAddress: wallet.address,
+          chainId: wallet.chainId,
+          spaceId: wallet.spaceId,
+          perms: inviteExternalPermissions(inviteId, channel, wallet.spaceId),
+          expiryMs: Date.parse(expiresAt),
+          disableSubDelegation: false,
+        });
+        return {
+          cid: d.cid,
+          channel,
+          subject: inviteDid,
+          expires: d.expiry.getTime(),
+          wire: JSON.stringify(d),
+        };
+      },
+    };
     const transport = kvTransport(kv);
     Object.assign(transport, { access, delivery: delivery(access, '') });
-    return { wallet, kv, client, access, transport, ownerSession, sessionRecord, verifyEmail };
+    return { wallet, kv, client, access, transport, ownerSession, ownerKey, ownerProof, sessionRecord, verifyEmail };
   }
 
   function registerGrant(prefix, perms, key, ownerCtx) {
@@ -267,7 +333,24 @@ export function multiHostSim() {
   }
 
   function registerOwnerGrant(key, ownerCtx) {
-    return registerGrant('owner-grant', ownerPermissions(), key, ownerCtx);
+    const proof = cleanProof(
+      makeRootProof(walletAdapter(ownerCtx.wallet), key.did, [{ path: 'rooms/', abilities: MANAGER_ABILITIES }]),
+    );
+    const caps = ownerPermissions().map((p) => ({ ...p, space: ownerCtx.wallet.spaceId }));
+    const rec = {
+      delegationHeader: { Authorization: `Bearer ${proof.rootCacao}` },
+      delegationCid: proof.rootCid,
+      spaceId: ownerCtx.wallet.spaceId,
+      address: ownerCtx.wallet.address,
+      chainId: ownerCtx.wallet.chainId,
+      siwe: `Expiration Time: ${new Date(Date.now() + 30 * 86_400_000).toISOString()}`,
+      signature: '0xsig',
+      verificationMethod: `${key.did}#${key.did.slice(8)}`,
+      jwk: { kty: 'OKP', crv: 'Ed25519', x: key.jwk.x },
+      caps,
+    };
+    sessionsByCred.set(proof.rootCid, rec);
+    return rec;
   }
 
   /** A member's own backup grant, in the member's own space (`memberCtx` from createOwner). */

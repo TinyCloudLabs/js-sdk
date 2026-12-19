@@ -1,0 +1,28 @@
+import {
+  APPROVAL_COLLECT_GRACE_MS,
+  APPROVAL_POLL_INTERVAL_MS,
+  APPROVAL_TIMEOUT_OPTION_DESCRIPTION,
+  MAX_APPROVAL_TIMEOUT_MS,
+  approvalLimitMs,
+  approvalPendingError,
+  approvalRequestTimeoutMs,
+  firstCheckTimeoutMs,
+  parseApprovalTimeout,
+  spaceSetupTimeoutMs
+} from "./chunk-2VH5CWYN.js";
+import "./chunk-QV6LUIT6.js";
+import "./chunk-3RSXBCGK.js";
+import "./chunk-W7NC74ZX.js";
+export {
+  APPROVAL_COLLECT_GRACE_MS,
+  APPROVAL_POLL_INTERVAL_MS,
+  APPROVAL_TIMEOUT_OPTION_DESCRIPTION,
+  MAX_APPROVAL_TIMEOUT_MS,
+  approvalLimitMs,
+  approvalPendingError,
+  approvalRequestTimeoutMs,
+  firstCheckTimeoutMs,
+  parseApprovalTimeout,
+  spaceSetupTimeoutMs
+};
+//# sourceMappingURL=approval-wait-N67IVFQZ.js.map

@@ -6,9 +6,10 @@ import {browserVault,ownerWorkspace,agentWorkspace,kvTransport} from '../dist/ml
 import {nodeFixture,memoryVault} from './node-fixture.mjs'
 test('real MLS across 3 agents and a browser, private rekey, lost response, offline and browser restart',async t=>{
  const mem=nodeFixture(),kv=mem.kv,db=new IDBFactory(),locks={request:(_,opt,cb)=>cb({})}
- async function browser(){return ownerWorkspace(mem.owner,await browserVault('0x1234',db,locks))}
+ async function browser(){return ownerWorkspace(mem.owner,await browserVault('0x1234',db,locks),{deviceSeed:mem.ownerKey.secret})}
  let user=await browser()
  t.after(()=>user.close())
+ await user.createRoom('General')
  const agents=[]
  for(const name of ['Alpha','Bravo','Gamma']){
    const {a:agent}=await mem.agent()
@@ -69,8 +70,9 @@ test('a pending device must match the sender of its signed invitation, and disap
  const mem=nodeFixture(),kv=mem.kv
  const vault=()=>({load:async()=>undefined,save:async()=>{},close(){}})
  const {a}=await mem.agent(), {a:b}=await mem.agent()
- const user=await ownerWorkspace(mem.owner,vault())
+ const user=await ownerWorkspace(mem.owner,vault(),{deviceSeed:mem.ownerKey.secret})
  t.after(()=>{a.close();b.close();user.close()})
+ await user.createRoom('General')
  for(const {id} of [a,b])await kvTransport(kv,id).create('xyz.tinycloud.courier/devices/'+id+'/out/invite',a.invitation())
  assert.deepEqual((await pendingInvitations(kv)).map(x=>x.id),[a.id])
  await user.addAgent('Alpha',a.invitation())

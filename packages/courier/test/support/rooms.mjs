@@ -1,12 +1,11 @@
-// Shared helpers for the room and invite link tests: an owner workspace, CLI agents and guest claims.
+// Shared helpers for the v2 room and invite link tests: owner workspace, CLI agents, and offline External Commit joins.
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newSessionKey } from '../../dist/mls/agent-grant.js';
 import { main as runAgentCli } from '../../dist/mls/agent.js';
-import { claimAccess } from '../../dist/mls/node-access.js';
-import { ownerWorkspace, mls, claimInvite, parseInviteUrl } from '../../dist/index.js';
+import { ownerWorkspace, mls, joinInviteAsync, parseInviteUrl } from '../../dist/index.js';
 import { HOST, makeEthWallet, memoryVault, multiHostSim } from './multi-host-sim.mjs';
 
 export const INVITES = 'xyz.tinycloud.courier/invites/';
@@ -14,27 +13,28 @@ export const INVITES = 'xyz.tinycloud.courier/invites/';
 export async function owner(t, sim = multiHostSim()) {
   const ctx = sim.createOwner(makeEthWallet());
   const vault = memoryVault();
-  const ws = await ownerWorkspace(ctx.transport, vault);
+  const ws = await ownerWorkspace(ctx.transport, vault, { deviceSeed: ctx.ownerKey.secret });
   t.after(() => ws.close());
   return { sim, ctx, vault, ws };
 }
 
-/** A guest device claims `url` directly against the node, as the join command does. */
-export async function claim(sim, url, { dev, key, proof, group, waitMs = 0, name = 'Guest' } = {}) {
+/** A guest device joins `url` offline via RFC 9420 MLS External Commit (no owner/admitter needed online). */
+export async function claim(sim, url, { dev, key, proof, existingGroup, name = 'Guest', role = 'human', verifyEmail } = {}) {
   const link = parseInviteUrl(url);
   dev ??= await mls.device(4);
   key ??= newSessionKey();
-  const node = sim.createNode();
-  await node.restoreSession({
-    delegationHeader: JSON.parse(link.claimTicket.wire).delegationHeader,
-    delegationCid: link.claimTicket.cid,
-    spaceId: link.spaceId,
-    verificationMethod: `${link.claimKey.did}#${link.claimKey.did.slice(8)}`,
-    jwk: link.claimKey.jwk,
-    tinycloudHosts: [link.host],
+  const kv = sim.kvFor(link.spaceId);
+  const result = await joinInviteAsync({
+    url,
+    guestDevice: dev,
+    guestSession: key.did,
+    name,
+    role,
+    inviteAccess: { kv },
+    ...(existingGroup ? { existingGroup } : {}),
+    ...(proof ? { verifiedProof: proof } : {}),
+    ...(verifyEmail ? { verifyEmail } : {}),
   });
-  const ca = await claimAccess(node, link.claimTicket, link.claimKey, { inviteId: link.inviteId, account: link.account, spaceId: link.spaceId, host: link.host });
-  const result = await claimInvite({ url, guestDevice: dev, guestSession: key.did, guestSessionJwk: key.jwk, name, claimAccess: ca, waitMs, ...(group ? { existingGroup: group } : {}), ...(proof ? { verifiedProof: proof } : {}) });
   return { dev, key, link, result };
 }
 
@@ -45,7 +45,13 @@ export function cli(t, sim) {
   let stdin = '';
   const out = [];
   const err = [];
-  const deps = { env: { COURIER_MLS_HOME: home }, stdout: (l) => out.push(l), stderr: (l) => err.push(l), readStdin: async () => stdin, nodeFactory: async () => sim.createNode() };
+  const deps = {
+    env: { COURIER_HOME: home },
+    stdout: (l) => out.push(l),
+    stderr: (l) => err.push(l),
+    readStdin: async () => stdin,
+    nodeFactory: async () => sim.createNode(),
+  };
   const run = async (...argv) => {
     out.length = 0; err.length = 0;
     const code = await runAgentCli(argv, { prog: 'tc courier', deps });
@@ -91,7 +97,7 @@ export async function later(ms, fn) {
   try { return await fn(); } finally { Date.now = now; }
 }
 
-/** An owner with room agents, a room holding them and an anyone link the agents have received. */
+/** An owner with room agents, a room holding them and an anyone link. */
 export async function roomWithLink(t, agents = 1) {
   const o = await owner(t);
   const bots = [];

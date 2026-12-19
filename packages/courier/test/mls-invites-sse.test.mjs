@@ -7,82 +7,105 @@ import { STREAM, AUTH } from '../dist/mls/ports.js';
 import { exportHistoryArchive, importHistoryArchive } from '../dist/mls/history.js';
 import { ownerWorkspace } from '../dist/mls/engine.js';
 import { main } from '../dist/index.js';
+import { MANAGER_ABILITIES } from '../dist/mls/capabilities.js';
+import { makeWallet, makeEd25519Key, makeRootProof, cleanProof } from './support/capabilities.mjs';
 import { memoryVault, nodeFixture } from './node-fixture.mjs';
 
-const addr = '0x' + '22'.repeat(20);
-const account = `did:pkh:eip155:1:${addr}`;
-const spaceId = `tinycloud:pkh:eip155:1:${addr}:agents`;
+const wallet = makeWallet(1);
+const addr = wallet.address;
+const account = wallet.account;
+const spaceId = wallet.spaceId;
 const host = 'https://node.tinycloud.xyz';
 
-test('MLS DELEGATED_ADMIT_EXT enforces per-guest InvitePolicy use, admitter leaf auth, and rejects mutations or replays', async () => {
-  const alice = await mls.device(2);
-  const watcher = await mls.device(4);
+test('MLS v2 External Commit enforces InvitePolicyV3 verification, person binding, and rejects mutations', async () => {
+  const aliceKey = makeEd25519Key();
+  const watcherKey = makeEd25519Key();
+  const alice = await mls.deviceFromSeed(aliceKey.secret, 2);
+  const watcher = await mls.deviceFromSeed(watcherKey.secret, 4);
   const bob = await mls.device(4);
   const carol = await mls.device(4);
+  const now = Date.now();
+  const aliceProof = cleanProof(makeRootProof(wallet, aliceKey.did, [{ path: 'rooms/', abilities: MANAGER_ABILITIES }], { now }));
+  const watcherProof = cleanProof(makeRootProof(wallet, watcherKey.did, [{ path: 'rooms/', abilities: ['room.admit'] }], { now }));
 
-  let aliceG = await mls.createGroup(alice, 'ch_invite_1');
-  const wAdd = await mls.add(aliceG, watcher.id, watcher.packages[0]);
+  const created = await mls.createGroup(alice, account, 'ch_invite_1', aliceProof, { now });
+  let aliceG = created.group;
+  const wAdd = await mls.add(aliceG, watcher.id, watcher.packages[0], aliceProof, { now });
   aliceG = wAdd.group;
-  let watcherG = await mls.join(watcher, alice.id, 'ch_invite_1', wAdd.welcome);
+  let watcherG = await mls.join(watcher, account, 'ch_invite_1', wAdd.welcome, wAdd.auth, { now });
 
-  const policy = mls.signInvitePolicy(alice, {
-    inviteId: 'inv_unit_001',
-    room: 'ch_invite_1',
-    mode: 'person',
-    recipient: bob.id,
-    recipientIdentifier: { kind: 'did', value: bob.id },
-    owner: alice.id,
+  const policy = await mls.signInvitePolicyV3(
+    alice,
+    aliceProof,
+    {
+      inviteId: 'inv_unit_001',
+      room: 'ch_invite_1',
+      mode: 'person',
+      recipient: bob.id,
+      recipientIdentifier: { kind: 'did', value: bob.id },
+      account,
+      spaceId,
+      expiresAt: new Date(now + 3600_000).toISOString(),
+    },
+    { now },
+  );
+  assert.ok(await mls.verifyInvitePolicyV3(account, policy, { atMs: now }));
+  assert.equal(await mls.verifyInvitePolicyV3(account, { ...policy, room: 'other_ch' }, { atMs: now }), undefined);
+  assert.equal(await mls.verifyInvitePolicyV3(account, { ...policy, issuerProof: watcherProof }, { atMs: now }), undefined);
+
+  // Guest joins offline via RFC 9420 MLS External Commit using GroupInfo + InvitePolicyV3.
+  const bobExt = await mls.joinExternal(
+    bob,
     account,
-    spaceId,
-    admitter: watcher.id,
-    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
-  });
-  assert.equal(mls.verifyInvitePolicy(alice.id, policy), true);
-  assert.equal(mls.verifyInvitePolicy(watcher.id, policy), false);
-  assert.equal(mls.verifyInvitePolicy(alice.id, { ...policy, room: 'other_ch' }), false);
-
-  // Admitter creates single-use delegated commit + welcome with 0xf0c2 extension
-  const admitted = await mls.addByInvite(watcherG, bob.id, bob.packages[0], policy);
-  watcherG = admitted.group;
-
-  // Guest verifies DELEGATED_ADMIT_EXT against pinned owner & admitter leaf
-  const bobG = await mls.join(bob, alice.id, 'ch_invite_1', admitted.welcome);
+    'ch_invite_1',
+    wAdd.groupInfo,
+    { v: 2, kind: 'external-invite', account, room: 'ch_invite_1', joiner: bob.id, policy, at: now + 1000 },
+  );
+  const bobG = bobExt.group;
   assert.ok(bobG.members.includes(alice.id));
   assert.ok(bobG.members.includes(watcher.id));
   assert.ok(bobG.members.includes(bob.id));
 
-  // Tampered admitterSig or mismatched guest in advance fails closed without consuming state
+  // Mismatched joiner in advance fails closed without consuming state.
   await assert.rejects(
-    () => mls.advance(aliceG, alice.id, admitted.commit, { ...admitted.auth, guest: carol.id }),
-    /signature invalid|mismatch/,
+    () => mls.advance(aliceG, bobExt.commit, { ...bobExt.auth, joiner: carol.id }),
+    /signature|mismatch|recipient|capability/,
   );
 
-  // Returning owner reconciles delegated commit with DelegatedAdmitAuth
-  aliceG = await mls.advance(aliceG, alice.id, admitted.commit, admitted.auth);
+  // Alice and watcher advance over Bob's External Commit.
+  aliceG = await mls.advance(aliceG, bobExt.commit, bobExt.auth);
+  watcherG = await mls.advance(watcherG, bobExt.commit, bobExt.auth);
   assert.ok(aliceG.members.includes(bob.id));
+  assert.ok(watcherG.members.includes(bob.id));
 
-  // Encrypted roundtrip after delegated admission
+  // Encrypted roundtrip after offline External Commit join.
   const sealed = await mls.seal(bobG, 'hello from bob');
   const opened = await mls.open(aliceG, sealed.packet);
   aliceG = opened.group;
   assert.equal(opened.sender, bob.id);
   assert.equal(opened.body, 'hello from bob');
 
-  // Reusing a person invite by watcher or owner must fail closed
-  await assert.rejects(() => mls.addByInvite(watcherG, carol.id, carol.packages[0], policy), /invite already used|different recipient/);
-  // An anyone invite admits each guest once
-  const policy2 = mls.signInvitePolicy(alice, {
-    inviteId: 'inv_unit_002', room: 'ch_invite_1', mode: 'anyone', owner: alice.id, account, spaceId, admitter: watcher.id, expiresAt: new Date(Date.now() + 3600_000).toISOString(),
-  });
-  assert.throws(() => mls.signInvitePolicy(alice, { inviteId: 'inv_unit_003', room: 'ch_invite_1', mode: 'anyone', recipient: bob.id, owner: alice.id, account, spaceId, expiresAt: new Date(Date.now() + 3600_000).toISOString() }));
-  assert.throws(() => mls.signInvitePolicy(alice, { inviteId: 'inv_unit_004', room: 'ch_invite_1', mode: 'person', owner: alice.id, account, spaceId, expiresAt: new Date(Date.now() + 3600_000).toISOString() }));
-  const secondEpochG = await mls.addByInvite(watcherG, carol.id, carol.packages[0], policy2);
-  await assert.rejects(() => mls.addByInvite(secondEpochG.group, carol.id, carol.packages[1], policy2), /invite already used/);
-  await assert.rejects(() => mls.advance(aliceG, alice.id, secondEpochG.commit, { ...secondEpochG.auth, policy }), /invite already used|mismatch/);
-
-  // Non-owner watcher cannot remove a member (advance with remove proposal is rejected)
-  const fakeRemove = await mls.seal(secondEpochG.group, 'not a commit');
-  await assert.rejects(() => mls.advance(aliceG, alice.id, fakeRemove.packet), /malformed|commit/);
+  // Person invite rejects wrong recipient (Carol).
+  await assert.rejects(
+    () => mls.joinExternal(
+      carol,
+      account,
+      'ch_invite_1',
+      bobExt.groupInfo,
+      { v: 2, kind: 'external-invite', account, room: 'ch_invite_1', joiner: carol.id, policy, at: now + 2000 },
+    ),
+    /recipient|different/,
+  );
+  // Missing recipient on person policy or recipient on anyone policy throws.
+  await assert.rejects(() =>
+    mls.signInvitePolicyV3(alice, aliceProof, { inviteId: 'inv_unit_003', room: 'ch_invite_1', mode: 'anyone', recipient: bob.id, account, spaceId, expiresAt: new Date(now + 3600_000).toISOString() }, { now }),
+  );
+  await assert.rejects(() =>
+    mls.signInvitePolicyV3(alice, aliceProof, { inviteId: 'inv_unit_004', room: 'ch_invite_1', mode: 'person', account, spaceId, expiresAt: new Date(now + 3600_000).toISOString() }, { now }),
+  );
+  // Non-commit packet cannot advance.
+  const fakeRemove = await mls.seal(aliceG, 'not a commit');
+  await assert.rejects(() => mls.advance(watcherG, fakeRemove.packet, bobExt.auth), /malformed|commit/);
 });
 
 test('Delivery SSE listen() wakes immediately on hook events and recovers missed messages on reconnect onReady', async () => {
@@ -147,8 +170,9 @@ test('Delivery SSE listen() wakes immediately on hook events and recovers missed
 
 test('History export/import enforces owner authorization, forbids secrets, and restores display archive cleanly', async (t) => {
   const mem = nodeFixture();
-  const owner = await ownerWorkspace(mem.owner, memoryVault());
+  const owner = await ownerWorkspace(mem.owner, memoryVault(), { deviceSeed: mem.ownerKey.secret });
   t.after(() => owner.close());
+  await owner.createRoom('General');
   const ch = owner.snapshot().rooms[0].id;
   await owner.send(ch, 'Important milestone decision', []);
 

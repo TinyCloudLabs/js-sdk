@@ -200,6 +200,35 @@ var init_keys = __esm({
   }
 });
 
+// ../courier/dist/canonical-json.js
+function canonicalJson(value2) {
+  return canonicalize(value2, 1);
+}
+function canonicalize(value2, depth) {
+  if (typeof value2 === "number") {
+    if (!Number.isFinite(value2))
+      throw new CourierError("canonical-invalid", "Not hashable: a number is not finite (for example 1e999).");
+    return JSON.stringify(value2);
+  }
+  if (value2 === null || typeof value2 !== "object")
+    return JSON.stringify(value2) ?? "null";
+  if (depth > MAX_CANONICAL_DEPTH)
+    throw new CourierError("canonical-invalid", `Not hashable: nested deeper than ${MAX_CANONICAL_DEPTH} levels.`);
+  if (Array.isArray(value2))
+    return `[${value2.map((item) => canonicalize(item, depth + 1)).join(",")}]`;
+  const source = value2;
+  const entries = Object.keys(source).sort().flatMap((key) => source[key] === void 0 ? [] : [`${JSON.stringify(key)}:${canonicalize(source[key], depth + 1)}`]);
+  return `{${entries.join(",")}}`;
+}
+var MAX_CANONICAL_DEPTH;
+var init_canonical_json = __esm({
+  "../courier/dist/canonical-json.js"() {
+    "use strict";
+    init_errors();
+    MAX_CANONICAL_DEPTH = 64;
+  }
+});
+
 // ../../node_modules/zod/v3/helpers/util.js
 var util, objectUtil, ZodParsedType, getParsedType;
 var init_util = __esm({
@@ -10506,7 +10535,7 @@ function bounded(options, now) {
 }
 async function collectApprovalResult(state, options = {}) {
   const now = options.now ?? Date.now;
-  const sleep6 = options.sleep ?? defaultSleep;
+  const sleep7 = options.sleep ?? defaultSleep;
   const interval = options.intervalMs ?? APPROVAL_POLL_INTERVAL_MS;
   let found = options.known;
   for (; ; ) {
@@ -10531,7 +10560,7 @@ async function collectApprovalResult(state, options = {}) {
     }
     if (options.deadline !== void 0 && now() >= options.deadline) return { status: "deadline" };
     const wait = options.deadline === void 0 ? interval : Math.min(interval, Math.max(0, options.deadline - now()));
-    await sleep6(wait);
+    await sleep7(wait);
     if (options.signal?.aborted) throw options.signal.reason;
   }
 }
@@ -23405,6 +23434,1124 @@ var init_ed255192 = __esm({
   }
 });
 
+// ../courier/node_modules/@noble/curves/node_modules/@noble/hashes/hmac.js
+var _HMAC, hmac2;
+var init_hmac2 = __esm({
+  "../courier/node_modules/@noble/curves/node_modules/@noble/hashes/hmac.js"() {
+    "use strict";
+    init_utils3();
+    _HMAC = class {
+      oHash;
+      iHash;
+      blockLen;
+      outputLen;
+      canXOF = false;
+      finished = false;
+      destroyed = false;
+      constructor(hash, key) {
+        ahash2(hash);
+        abytes2(key, void 0, "key");
+        this.iHash = hash.create();
+        if (typeof this.iHash.update !== "function")
+          throw new Error("expected Hash instance");
+        this.blockLen = this.iHash.blockLen;
+        this.outputLen = this.iHash.outputLen;
+        const blockLen = this.blockLen;
+        const pad = new Uint8Array(blockLen);
+        pad.set(key.length > blockLen ? hash.create().update(key).digest() : key);
+        for (let i = 0; i < pad.length; i++)
+          pad[i] ^= 54;
+        this.iHash.update(pad);
+        this.oHash = hash.create();
+        for (let i = 0; i < pad.length; i++)
+          pad[i] ^= 54 ^ 92;
+        this.oHash.update(pad);
+        clean2(pad);
+      }
+      update(buf) {
+        aexists2(this);
+        this.iHash.update(buf);
+        return this;
+      }
+      digestInto(out) {
+        aexists2(this);
+        aoutput2(out, this);
+        this.finished = true;
+        const buf = out.subarray(0, this.outputLen);
+        this.iHash.digestInto(buf);
+        this.oHash.update(buf);
+        this.oHash.digestInto(buf);
+        this.destroy();
+      }
+      digest() {
+        const out = new Uint8Array(this.oHash.outputLen);
+        this.digestInto(out);
+        return out;
+      }
+      _cloneInto(to) {
+        to ||= Object.create(Object.getPrototypeOf(this), {});
+        const { oHash, iHash, finished, destroyed, blockLen, outputLen, canXOF } = this;
+        to = to;
+        to.finished = finished;
+        to.destroyed = destroyed;
+        to.blockLen = blockLen;
+        to.outputLen = outputLen;
+        to.canXOF = canXOF;
+        to.oHash = oHash._cloneInto(to.oHash);
+        to.iHash = iHash._cloneInto(to.iHash);
+        return to;
+      }
+      clone() {
+        return this._cloneInto();
+      }
+      destroy() {
+        this.destroyed = true;
+        this.oHash.destroy();
+        this.iHash.destroy();
+      }
+    };
+    hmac2 = /* @__PURE__ */ (() => {
+      const hmac_ = ((hash, key, message) => new _HMAC(hash, key).update(message).digest());
+      hmac_.create = (hash, key) => new _HMAC(hash, key);
+      return hmac_;
+    })();
+  }
+});
+
+// ../courier/node_modules/@noble/curves/abstract/der.js
+var _0n13, DERErr2, _DER, DER2;
+var init_der = __esm({
+  "../courier/node_modules/@noble/curves/abstract/der.js"() {
+    "use strict";
+    init_utils4();
+    _0n13 = /* @__PURE__ */ BigInt(0);
+    DERErr2 = class extends Error {
+      constructor(m = "") {
+        super(m);
+      }
+    };
+    _DER = {
+      // asn.1 DER encoding utils
+      Err: DERErr2,
+      // Basic building block is TLV (Tag-Length-Value)
+      _tlv: {
+        encode: (tag, data) => {
+          const { Err: E } = _DER;
+          asafenumber(tag, "tag");
+          if (tag < 0 || tag > 255)
+            throw new E("tlv.encode: wrong tag");
+          astring(data, "data");
+          if (data.length & 1)
+            throw new E("tlv.encode: unpadded data");
+          const dataLen = data.length / 2;
+          const len = numberToHexUnpadded2(dataLen);
+          if (len.length / 2 & 128)
+            throw new E("tlv.encode: long form length too big");
+          const lenLen = dataLen > 127 ? numberToHexUnpadded2(len.length / 2 | 128) : "";
+          const t = numberToHexUnpadded2(tag);
+          return t + lenLen + len + data;
+        },
+        // v - value, l - left bytes (unparsed)
+        decode(tag, data) {
+          const { Err: E } = _DER;
+          data = abytes3(data, void 0, "DER data");
+          let pos = 0;
+          if (tag < 0 || tag > 255)
+            throw new E("tlv.decode: wrong tag");
+          if (data.length < 2 || data[pos++] !== tag)
+            throw new E("tlv.decode: wrong tlv");
+          const first = data[pos++];
+          const isLong = !!(first & 128);
+          let length3 = 0;
+          if (!isLong)
+            length3 = first;
+          else {
+            const lenLen = first & 127;
+            if (!lenLen)
+              throw new E("tlv.decode(long): indefinite length not supported");
+            if (lenLen > 4)
+              throw new E("tlv.decode(long): byte length is too big");
+            const lengthBytes = data.subarray(pos, pos + lenLen);
+            if (lengthBytes.length !== lenLen)
+              throw new E("tlv.decode: length bytes not complete");
+            if (lengthBytes[0] === 0)
+              throw new E("tlv.decode(long): zero leftmost byte");
+            for (const b of lengthBytes)
+              length3 = length3 << 8 | b;
+            pos += lenLen;
+            if (length3 < 128)
+              throw new E("tlv.decode(long): not minimal encoding");
+          }
+          const v = data.subarray(pos, pos + length3);
+          if (v.length !== length3)
+            throw new E("tlv.decode: wrong value length");
+          return { v, l: data.subarray(pos + length3) };
+        }
+      },
+      // https://crypto.stackexchange.com/a/57734 Leftmost bit of first byte is 'negative' flag,
+      // since we always use positive integers here. It must always be empty:
+      // - add zero byte if exists
+      // - if next byte doesn't have a flag, leading zero is not allowed (minimal encoding)
+      _int: {
+        encode(num) {
+          const { Err: E } = _DER;
+          abignumber(num);
+          if (num < _0n13)
+            throw new E("integer: negative integers are not allowed");
+          let hex6 = numberToHexUnpadded2(num);
+          if (Number.parseInt(hex6[0], 16) & 8)
+            hex6 = "00" + hex6;
+          if (hex6.length & 1)
+            throw new E("unexpected DER parsing assertion: unpadded hex");
+          return hex6;
+        },
+        decode(data) {
+          const { Err: E } = _DER;
+          if (data.length < 1)
+            throw new E("invalid signature integer: empty");
+          if (data[0] & 128)
+            throw new E("invalid signature integer: negative");
+          if (data.length > 1 && data[0] === 0 && !(data[1] & 128))
+            throw new E("invalid signature integer: unnecessary leading zero");
+          return bytesToNumberBE2(data);
+        }
+      },
+      toSig(bytes3, maxScalarBytes) {
+        const { Err: E, _int: int2, _tlv: tlv } = _DER;
+        if (maxScalarBytes !== void 0) {
+          asafenumber(maxScalarBytes, "maxScalarBytes");
+          if (maxScalarBytes < 1)
+            throw new E("invalid signature: maxScalarBytes must be positive");
+        }
+        const data = abytes3(bytes3, void 0, "signature");
+        const { v: seqBytes, l: seqLeftBytes } = tlv.decode(48, data);
+        if (seqLeftBytes.length)
+          throw new E("invalid signature: left bytes after parsing");
+        const { v: rBytes, l: rLeftBytes } = tlv.decode(2, seqBytes);
+        const { v: sBytes, l: sLeftBytes } = tlv.decode(2, rLeftBytes);
+        if (sLeftBytes.length)
+          throw new E("invalid signature: left bytes after parsing");
+        if (maxScalarBytes !== void 0 && (rBytes.length > maxScalarBytes || sBytes.length > maxScalarBytes))
+          throw new E("invalid signature: integer too large");
+        return { r: int2.decode(rBytes), s: int2.decode(sBytes) };
+      },
+      hexFromSig(sig) {
+        const { _tlv: tlv, _int: int2 } = _DER;
+        validateObject2(sig, { r: "bigint", s: "bigint" }, {}, "sig");
+        const rs = tlv.encode(2, int2.encode(sig.r));
+        const ss = tlv.encode(2, int2.encode(sig.s));
+        const seq = rs + ss;
+        return tlv.encode(48, seq);
+      }
+    };
+    DER2 = /* @__PURE__ */ (() => {
+      Object.freeze(_DER._tlv);
+      Object.freeze(_DER._int);
+      return Object.freeze(_DER);
+    })();
+  }
+});
+
+// ../courier/node_modules/@noble/curves/abstract/weierstrass.js
+function _splitEndoScalar2(k2, basis, n) {
+  aInRange2("scalar", k2, _0n14, n);
+  const [[a1, b1], [a2, b2]] = basis;
+  const c1 = divNearest2(b2 * k2, n);
+  const c2 = divNearest2(-b1 * k2, n);
+  let k1 = k2 - c1 * a1 - c2 * a2;
+  let k22 = -c1 * b1 - c2 * b2;
+  const k1neg = k1 < _0n14;
+  const k2neg = k22 < _0n14;
+  if (k1neg)
+    k1 = -k1;
+  if (k2neg)
+    k22 = -k22;
+  const MAX_NUM = bitMask2(Math.ceil(bitLen2(n) / 2)) + _1n14;
+  if (k1 < _0n14 || k1 >= MAX_NUM || k22 < _0n14 || k22 >= MAX_NUM) {
+    throw new Error("splitScalar (endomorphism): failed for k");
+  }
+  return { k1neg, k1, k2neg, k2: k22 };
+}
+function validateSigFormat2(format3) {
+  if (!["compact", "recovered", "der"].includes(format3))
+    throw new Error('Signature format must be "compact", "recovered", or "der"');
+  return format3;
+}
+function validateSigOpts2(opts, def) {
+  validateObject2(opts);
+  const optsn = {};
+  for (let optName of Object.keys(def)) {
+    optsn[optName] = opts[optName] === void 0 ? def[optName] : opts[optName];
+  }
+  abool(optsn.lowS, "lowS");
+  abool(optsn.prehash, "prehash");
+  if (optsn.format !== void 0)
+    validateSigFormat2(optsn.format);
+  return optsn;
+}
+function weierstrass2(params, extraOpts = {}) {
+  const validated = createCurveFields("weierstrass", params, extraOpts);
+  const Fp4 = validated.Fp;
+  const Fn3 = validated.Fn;
+  let CURVE = validated.CURVE;
+  const { h: cofactor, n: CURVE_ORDER } = CURVE;
+  validateObject2(extraOpts, {}, {
+    allowInfinityPoint: "boolean",
+    clearCofactor: "function",
+    isTorsionFree: "function",
+    fromBytes: "function",
+    toBytes: "function",
+    endo: "object",
+    randomBytes: "function"
+  });
+  const { endo: endoOpts, allowInfinityPoint, clearCofactor, isTorsionFree, fromBytes, toBytes: toBytes2 } = extraOpts;
+  const randomBytes17 = extraOpts.randomBytes === void 0 ? randomBytes11 : extraOpts.randomBytes;
+  if (endoOpts) {
+    if (!Fp4.is0(CURVE.a) || typeof endoOpts.beta !== "bigint" || !Array.isArray(endoOpts.basises)) {
+      throw new Error('invalid endo: expected "beta": bigint and "basises": array');
+    }
+  }
+  const endo = endoOpts ? {
+    beta: endoOpts.beta,
+    basises: endoOpts.basises.map((basis) => [...basis])
+  } : void 0;
+  const lengths = getWLengths2(Fp4, Fn3);
+  function assertCompressionIsSupported() {
+    if (!Fp4.isOdd)
+      throw new Error("compression is not supported: Field does not have .isOdd()");
+  }
+  function pointToBytes(_c, point, isCompressed) {
+    if (point.is0()) {
+      if (!allowInfinityPoint)
+        throw new Error("bad point: ZERO");
+      return Uint8Array.of(0);
+    }
+    const { x, y } = point.toAffine();
+    const bx = Fp4.toBytes(x);
+    abool(isCompressed, "isCompressed");
+    if (isCompressed) {
+      assertCompressionIsSupported();
+      const hasEvenY = !Fp4.isOdd(y);
+      return concatBytes3(pprefix2(hasEvenY), bx);
+    } else {
+      return concatBytes3(Uint8Array.of(4), bx, Fp4.toBytes(y));
+    }
+  }
+  function pointFromBytes(bytes3) {
+    abytes3(bytes3, void 0, "Point");
+    const { publicKey: comp, publicKeyUncompressed: uncomp } = lengths;
+    const length3 = bytes3.length;
+    const head = bytes3[0];
+    const tail2 = bytes3.subarray(1);
+    if (allowInfinityPoint && length3 === 1 && head === 0)
+      return { x: Fp4.ZERO, y: Fp4.ZERO };
+    if (length3 === comp && (head === 2 || head === 3)) {
+      const x = Fp4.fromBytes(tail2);
+      if (!Fp4.isValid(x))
+        throw new Error("bad point: is not on curve, wrong x");
+      const y2 = weierstrassEquation(x);
+      let y;
+      try {
+        y = Fp4.sqrt(y2);
+      } catch (sqrtError) {
+        const err = sqrtError instanceof Error ? ": " + sqrtError.message : "";
+        throw new Error("bad point: is not on curve, sqrt error" + err);
+      }
+      assertCompressionIsSupported();
+      const evenY = Fp4.isOdd(y);
+      const evenH = (head & 1) === 1;
+      if (evenH !== evenY)
+        y = Fp4.neg(y);
+      return { x, y };
+    } else if (length3 === uncomp && head === 4) {
+      const L = Fp4.BYTES;
+      const x = Fp4.fromBytes(tail2.subarray(0, L));
+      const y = Fp4.fromBytes(tail2.subarray(L, L * 2));
+      if (!isValidXY(x, y))
+        throw new Error("bad point: is not on curve");
+      return { x, y };
+    } else {
+      throw new Error(`bad point: got length ${length3}, expected compressed=${comp} or uncompressed=${uncomp}`);
+    }
+  }
+  const encodePoint = toBytes2 === void 0 ? pointToBytes : toBytes2;
+  const decodePoint2 = fromBytes === void 0 ? pointFromBytes : fromBytes;
+  const b3 = Fp4.mul(CURVE.b, _3n5);
+  const mulA = Fp4.is0(CURVE.a) ? (_) => Fp4.ZERO : (x) => Fp4.mul(CURVE.a, x);
+  function weierstrassEquation(x) {
+    const x2 = Fp4.sqr(x);
+    const x3 = Fp4.mul(x2, x);
+    return Fp4.add(Fp4.add(x3, Fp4.mul(x, CURVE.a)), CURVE.b);
+  }
+  function isValidXY(x, y) {
+    const left2 = Fp4.sqr(y);
+    const right2 = weierstrassEquation(x);
+    return Fp4.eql(left2, right2);
+  }
+  if (!isValidXY(CURVE.Gx, CURVE.Gy))
+    throw new Error("bad curve params: generator point");
+  const _4a3 = Fp4.mul(Fp4.pow(CURVE.a, _3n5), _4n6);
+  const _27b2 = Fp4.mul(Fp4.sqr(CURVE.b), BigInt(27));
+  if (Fp4.is0(Fp4.add(_4a3, _27b2)))
+    throw new Error("bad curve params: a or b");
+  function acoord(title, n, banZero = false) {
+    if (!Fp4.isValid(n) || banZero && Fp4.is0(n))
+      throw new Error(`bad point coordinate ${title}`);
+    return typeof n === "object" && n !== null ? Fp4.create(n) : n;
+  }
+  function aprjpoint(other) {
+    if (!(other instanceof Point))
+      throw new Error("Weierstrass Point expected");
+  }
+  function splitEndoScalarN(k2) {
+    if (!endo || !endo.basises)
+      throw new Error("no endo");
+    return _splitEndoScalar2(k2, endo.basises, Fn3.ORDER);
+  }
+  function pushWnafPair(points, scalars, p, k2) {
+    if (!Fn3.isValid(k2))
+      throw new RangeError("invalid scalar: out of range");
+    if (endo) {
+      const { k1neg, k1, k2neg, k2: k22 } = splitEndoScalarN(k2);
+      const psi = new Point(Fp4.mul(p.X, endo.beta), p.Y, p.Z);
+      points.push(k1neg ? p.negate() : p, k2neg ? psi.negate() : psi);
+      scalars.push(k1, k22);
+    } else {
+      points.push(p);
+      scalars.push(k2);
+    }
+  }
+  const validityCache = /* @__PURE__ */ new WeakSet();
+  class Point {
+    static BASE = new Point(CURVE.Gx, CURVE.Gy, Fp4.ONE);
+    static ZERO = new Point(Fp4.ZERO, Fp4.ONE, Fp4.ZERO);
+    static Fp = Fp4;
+    static Fn = Fn3;
+    X;
+    Y;
+    Z;
+    /** Does NOT validate if the point is valid. Use `.assertValidity()`. */
+    constructor(X, Y, Z) {
+      this.X = acoord("x", X);
+      this.Y = acoord("y", Y, true);
+      this.Z = acoord("z", Z);
+      Object.freeze(this);
+    }
+    static CURVE() {
+      return CURVE;
+    }
+    /** Does NOT validate if the point is valid. Use `.assertValidity()`. */
+    static fromAffine(p) {
+      const { x, y } = p || {};
+      if (!p || !Fp4.isValid(x) || !Fp4.isValid(y))
+        throw new Error("invalid affine point");
+      if (p instanceof Point)
+        throw new Error("projective point not allowed");
+      if (Fp4.is0(x) && Fp4.is0(y))
+        return Point.ZERO;
+      return new Point(x, y, Fp4.ONE);
+    }
+    static fromBytes(bytes3) {
+      const P = Point.fromAffine(decodePoint2(abytes3(bytes3, void 0, "point")));
+      P.assertValidity();
+      return P;
+    }
+    static fromHex(hex6) {
+      return Point.fromBytes(hexToBytes3(hex6));
+    }
+    get x() {
+      return this.toAffine().x;
+    }
+    get y() {
+      return this.toAffine().y;
+    }
+    /**
+     * @param isLazy - true will defer table computation until the first multiplication
+     */
+    precompute(windowSize = 6, isLazy = true) {
+      wnaf.setWindowSize(this, windowSize);
+      if (!isLazy)
+        this.multiply(_3n5);
+      return this;
+    }
+    // TODO: return `this`
+    /** A point on curve is valid if it conforms to equation. */
+    assertValidity() {
+      const p = this;
+      if (p.is0()) {
+        if (allowInfinityPoint && Fp4.is0(p.X) && Fp4.eql(p.Y, Fp4.ONE) && Fp4.is0(p.Z))
+          return;
+        throw new Error("bad point: ZERO");
+      }
+      if (validityCache.has(p))
+        return;
+      const { x, y } = p.toAffine();
+      if (!Fp4.isValid(x) || !Fp4.isValid(y))
+        throw new Error("bad point: x or y not field elements");
+      if (!isValidXY(x, y))
+        throw new Error("bad point: equation left != right");
+      if (!p.isTorsionFree())
+        throw new Error("bad point: not in prime-order subgroup");
+      validityCache.add(p);
+    }
+    hasEvenY() {
+      const { y } = this.toAffine();
+      if (!Fp4.isOdd)
+        throw new Error("Field doesn't support isOdd");
+      return !Fp4.isOdd(y);
+    }
+    /** Compare one point to another. */
+    equals(other) {
+      aprjpoint(other);
+      const { X: X1, Y: Y1, Z: Z1 } = this;
+      const { X: X2, Y: Y2, Z: Z2 } = other;
+      const U1 = Fp4.eql(Fp4.mul(X1, Z2), Fp4.mul(X2, Z1));
+      const U2 = Fp4.eql(Fp4.mul(Y1, Z2), Fp4.mul(Y2, Z1));
+      return U1 && U2;
+    }
+    /** Flips point to one corresponding to (x, -y) in Affine coordinates. */
+    negate() {
+      return new Point(this.X, Fp4.neg(this.Y), this.Z);
+    }
+    // Renes-Costello-Batina exception-free doubling formula.
+    // There is 30% faster Jacobian formula, but it is not complete.
+    // https://eprint.iacr.org/2015/1060, algorithm 3
+    // Cost: 8M + 3S + 3*a + 2*b3 + 15add.
+    double() {
+      const { X: X1, Y: Y1, Z: Z1 } = this;
+      let X3 = Fp4.ZERO, Y3 = Fp4.ZERO, Z3 = Fp4.ZERO;
+      let t0 = Fp4.mul(X1, X1);
+      let t1 = Fp4.mul(Y1, Y1);
+      let t2 = Fp4.mul(Z1, Z1);
+      let t3 = Fp4.mul(X1, Y1);
+      t3 = Fp4.add(t3, t3);
+      Z3 = Fp4.mul(X1, Z1);
+      Z3 = Fp4.add(Z3, Z3);
+      X3 = mulA(Z3);
+      Y3 = Fp4.mul(b3, t2);
+      Y3 = Fp4.add(X3, Y3);
+      X3 = Fp4.sub(t1, Y3);
+      Y3 = Fp4.add(t1, Y3);
+      Y3 = Fp4.mul(X3, Y3);
+      X3 = Fp4.mul(t3, X3);
+      Z3 = Fp4.mul(b3, Z3);
+      t2 = mulA(t2);
+      t3 = Fp4.sub(t0, t2);
+      t3 = mulA(t3);
+      t3 = Fp4.add(t3, Z3);
+      Z3 = Fp4.add(t0, t0);
+      t0 = Fp4.add(Z3, t0);
+      t0 = Fp4.add(t0, t2);
+      t0 = Fp4.mul(t0, t3);
+      Y3 = Fp4.add(Y3, t0);
+      t2 = Fp4.mul(Y1, Z1);
+      t2 = Fp4.add(t2, t2);
+      t0 = Fp4.mul(t2, t3);
+      X3 = Fp4.sub(X3, t0);
+      Z3 = Fp4.mul(t2, t1);
+      Z3 = Fp4.add(Z3, Z3);
+      Z3 = Fp4.add(Z3, Z3);
+      return new Point(X3, Y3, Z3);
+    }
+    // Renes-Costello-Batina exception-free addition formula.
+    // There is 30% faster Jacobian formula, but it is not complete.
+    // https://eprint.iacr.org/2015/1060, algorithm 1
+    // Cost: 12M + 0S + 3*a + 3*b3 + 23add.
+    add(other) {
+      aprjpoint(other);
+      const { X: X1, Y: Y1, Z: Z1 } = this;
+      const { X: X2, Y: Y2, Z: Z2 } = other;
+      let X3 = Fp4.ZERO, Y3 = Fp4.ZERO, Z3 = Fp4.ZERO;
+      let t0 = Fp4.mul(X1, X2);
+      let t1 = Fp4.mul(Y1, Y2);
+      let t2 = Fp4.mul(Z1, Z2);
+      let t3 = Fp4.add(X1, Y1);
+      let t4 = Fp4.add(X2, Y2);
+      t3 = Fp4.mul(t3, t4);
+      t4 = Fp4.add(t0, t1);
+      t3 = Fp4.sub(t3, t4);
+      t4 = Fp4.add(X1, Z1);
+      let t5 = Fp4.add(X2, Z2);
+      t4 = Fp4.mul(t4, t5);
+      t5 = Fp4.add(t0, t2);
+      t4 = Fp4.sub(t4, t5);
+      t5 = Fp4.add(Y1, Z1);
+      X3 = Fp4.add(Y2, Z2);
+      t5 = Fp4.mul(t5, X3);
+      X3 = Fp4.add(t1, t2);
+      t5 = Fp4.sub(t5, X3);
+      Z3 = mulA(t4);
+      X3 = Fp4.mul(b3, t2);
+      Z3 = Fp4.add(X3, Z3);
+      X3 = Fp4.sub(t1, Z3);
+      Z3 = Fp4.add(t1, Z3);
+      Y3 = Fp4.mul(X3, Z3);
+      t1 = Fp4.add(t0, t0);
+      t1 = Fp4.add(t1, t0);
+      t2 = mulA(t2);
+      t4 = Fp4.mul(b3, t4);
+      t1 = Fp4.add(t1, t2);
+      t2 = Fp4.sub(t0, t2);
+      t2 = mulA(t2);
+      t4 = Fp4.add(t4, t2);
+      t0 = Fp4.mul(t1, t4);
+      Y3 = Fp4.add(Y3, t0);
+      t0 = Fp4.mul(t5, t4);
+      X3 = Fp4.mul(t3, X3);
+      X3 = Fp4.sub(X3, t0);
+      t0 = Fp4.mul(t3, t1);
+      Z3 = Fp4.mul(t5, Z3);
+      Z3 = Fp4.add(Z3, t0);
+      return new Point(X3, Y3, Z3);
+    }
+    subtract(other) {
+      aprjpoint(other);
+      return this.add(other.negate());
+    }
+    is0() {
+      return this.equals(Point.ZERO);
+    }
+    /**
+     * Constant time multiplication.
+     * Uses precomputed tables (signed fixed-window wNAF) when available.
+     * Uses scalar blinding and avoids endomorphism splitting in the secret-scalar path.
+     * @param scalar - by which the point would be multiplied
+     * @returns New point
+     */
+    multiply(scalar) {
+      if (!Fn3.isValidNot0(scalar))
+        throw new RangeError("invalid scalar: out of range");
+      const { p, f } = wnaf.mulSecret(this, scalar, cofactor, normalize);
+      return normalize([p, f])[0];
+    }
+    /**
+     * Non-constant-time multiplication. Uses width-4 wNAF with GLV endomorphism splitting
+     * when available (two half-width scalars sharing one halved doubling chain).
+     * It's faster, but should only be used when you don't care about
+     * an exposed secret key e.g. sig verification, which works over *public* keys.
+     */
+    multiplyUnsafe(scalar) {
+      const p = this;
+      const sc = scalar;
+      if (!Fn3.isValid(sc))
+        throw new RangeError("invalid scalar: out of range");
+      if (sc === _0n14 || p.is0())
+        return Point.ZERO;
+      if (sc === _1n14)
+        return p;
+      if (wnaf.hasWindowSize(this))
+        return wnaf.mulUnsafe(p, sc, normalize);
+      const points = [];
+      const scalars = [];
+      pushWnafPair(points, scalars, p, sc);
+      return mulAddUnsafe(Point, points, scalars);
+    }
+    /**
+     * Non-constant-time double-scalar multiplication `a⋅this + b⋅other` (Strauss–Shamir).
+     * Both walks share one doubling chain via {@link mulAddUnsafe}, and GLV endomorphism
+     * (when available) halves the chain again by splitting each scalar into two half-width
+     * parts. Used by ECDSA verification and public-key recovery for `R = u1⋅G + u2⋅P`.
+     * Only for public scalars.
+     */
+    mulAddUnsafe(a, other, b) {
+      aprjpoint(other);
+      const points = [];
+      const scalars = [];
+      pushWnafPair(points, scalars, this, a);
+      pushWnafPair(points, scalars, other, b);
+      return mulAddUnsafe(Point, points, scalars);
+    }
+    /**
+     * Converts Projective point to affine (x, y) coordinates.
+     * (X, Y, Z) ∋ (x=X/Z, y=Y/Z).
+     * @param invertedZ - Z^-1 (inverted zero) - optional, precomputation is useful for invertBatch
+     */
+    toAffine(invertedZ) {
+      const p = this;
+      let iz = invertedZ;
+      if (iz != null && !Fp4.isValid(iz))
+        throw new RangeError('"invertedZ" expected valid field element');
+      const { X, Y, Z } = p;
+      if (Fp4.eql(Z, Fp4.ONE))
+        return { x: X, y: Y };
+      const is0 = p.is0();
+      if (iz == null)
+        iz = is0 ? Fp4.ONE : Fp4.inv(Z);
+      const x = Fp4.mul(X, iz);
+      const y = Fp4.mul(Y, iz);
+      const zz = Fp4.mul(Z, iz);
+      if (is0)
+        return { x: Fp4.ZERO, y: Fp4.ZERO };
+      if (!Fp4.eql(zz, Fp4.ONE))
+        throw new Error("invZ was invalid");
+      return { x, y };
+    }
+    /**
+     * Checks whether Point is free of torsion elements (is in prime subgroup).
+     * Always torsion-free for cofactor=1 curves.
+     */
+    isTorsionFree() {
+      if (cofactor === _1n14)
+        return true;
+      if (isTorsionFree)
+        return isTorsionFree(Point, this);
+      return wnaf.mulUnsafe(this, CURVE_ORDER).is0();
+    }
+    clearCofactor() {
+      if (cofactor === _1n14)
+        return this;
+      if (clearCofactor)
+        return clearCofactor(Point, this);
+      return this.multiplyUnsafe(cofactor);
+    }
+    isSmallOrder() {
+      if (cofactor === _1n14)
+        return this.is0();
+      return this.clearCofactor().is0();
+    }
+    toBytes(isCompressed = true) {
+      abool(isCompressed, "isCompressed");
+      this.assertValidity();
+      return encodePoint(Point, this, isCompressed);
+    }
+    toHex(isCompressed = true) {
+      return bytesToHex3(this.toBytes(isCompressed));
+    }
+    toString() {
+      return `<Point ${this.is0() ? "ZERO" : this.toHex()}>`;
+    }
+  }
+  const normalize = (points) => normalizeZ2(Point, points);
+  const wnaf = new ScalarMultiplier(Point, randomBytes17);
+  if (wnaf.bits >= 6)
+    Point.BASE.precompute(6);
+  Object.freeze(Point.prototype);
+  Object.freeze(Point);
+  return Point;
+}
+function pprefix2(hasEvenY) {
+  return Uint8Array.of(hasEvenY ? 2 : 3);
+}
+function getWLengths2(Fp4, Fn3) {
+  return {
+    secretKey: Fn3.BYTES,
+    publicKey: 1 + Fp4.BYTES,
+    publicKeyUncompressed: 1 + 2 * Fp4.BYTES,
+    publicKeyHasPrefix: true,
+    // Raw compact `(r || s)` signature width; DER and recovered signatures use
+    // different lengths outside this helper.
+    signature: 2 * Fn3.BYTES
+  };
+}
+function ecdh2(Point, ecdhOpts = {}) {
+  validatePointCons(Point);
+  const { Fn: Fn3 } = Point;
+  const randomBytes_ = ecdhOpts.randomBytes === void 0 ? randomBytes11 : ecdhOpts.randomBytes;
+  const lengths = Object.assign(getWLengths2(Point.Fp, Fn3), {
+    seed: Math.max(getMinHashLength2(Fn3.ORDER), 16)
+  });
+  function isValidSecretKey(secretKey) {
+    try {
+      const num = Fn3.fromBytes(secretKey);
+      return Fn3.isValidNot0(num);
+    } catch (error) {
+      return false;
+    }
+  }
+  function isValidPublicKey(publicKey, isCompressed) {
+    const { publicKey: comp, publicKeyUncompressed } = lengths;
+    try {
+      const l = publicKey.length;
+      if (isCompressed === true && l !== comp)
+        return false;
+      if (isCompressed === false && l !== publicKeyUncompressed)
+        return false;
+      return !Point.fromBytes(publicKey).is0();
+    } catch (error) {
+      return false;
+    }
+  }
+  function randomSecretKey(seed) {
+    seed = seed === void 0 ? randomBytes_(lengths.seed) : seed;
+    return mapHashToField2(abytes3(seed, lengths.seed, "seed"), Fn3.ORDER);
+  }
+  function getPublicKey(secretKey, isCompressed = true) {
+    return Point.BASE.multiply(Fn3.fromBytes(secretKey)).toBytes(isCompressed);
+  }
+  function isProbPub(item) {
+    const { secretKey, publicKey, publicKeyUncompressed } = lengths;
+    const allowedLengths = Fn3._lengths;
+    if (!isBytes3(item))
+      return void 0;
+    const l = abytes3(item, void 0, "key").length;
+    const isPub = l === publicKey || l === publicKeyUncompressed;
+    const isSec = l === secretKey || !!allowedLengths?.includes(l);
+    if (isPub && isSec)
+      return void 0;
+    return isPub;
+  }
+  function getSharedSecret(secretKeyA, publicKeyB, isCompressed = true) {
+    if (isProbPub(secretKeyA) === true)
+      throw new Error("first arg must be private key");
+    if (isProbPub(publicKeyB) === false)
+      throw new Error("second arg must be public key");
+    const s = Fn3.fromBytes(secretKeyA);
+    const b = Point.fromBytes(publicKeyB);
+    if (b.is0())
+      throw new Error("invalid public key: point at infinity");
+    return b.multiply(s).toBytes(isCompressed);
+  }
+  const utils = {
+    isValidSecretKey,
+    isValidPublicKey,
+    randomSecretKey
+  };
+  const keygen = createKeygen(randomSecretKey, getPublicKey);
+  Object.freeze(utils);
+  Object.freeze(lengths);
+  return Object.freeze({ getPublicKey, getSharedSecret, keygen, Point, utils, lengths });
+}
+function ecdsa2(Point, hash, ecdsaOpts = {}) {
+  validatePointCons(Point);
+  const hash_ = hash;
+  ahash2(hash_);
+  validateObject2(ecdsaOpts, {}, {
+    hmac: "function",
+    lowS: "boolean",
+    randomBytes: "function",
+    bits2int: "function",
+    bits2int_modN: "function"
+  });
+  const opts = Object.assign({}, ecdsaOpts);
+  const randomBytes17 = opts.randomBytes === void 0 ? randomBytes11 : opts.randomBytes;
+  const hmac3 = opts.hmac === void 0 ? (key, msg) => hmac2(hash_, key, msg) : opts.hmac;
+  const { Fp: Fp4, Fn: Fn3 } = Point;
+  const { ORDER: CURVE_ORDER, BITS: fnBits } = Fn3;
+  const blindLength = getMinHashLength2(CURVE_ORDER);
+  const csprng = probeRandomBytes(randomBytes17, blindLength);
+  const { keygen, getPublicKey, getSharedSecret, utils, lengths } = ecdh2(Point, opts);
+  const defaultSigOpts = {
+    prehash: true,
+    lowS: typeof opts.lowS === "boolean" ? opts.lowS : true,
+    format: "compact",
+    extraEntropy: false
+  };
+  const hasLargeRecoveryLifts = CURVE_ORDER * _2n10 + _1n14 < Fp4.ORDER;
+  function isBiggerThanHalfOrder(number) {
+    const HALF = CURVE_ORDER >> _1n14;
+    return number > HALF;
+  }
+  function validateRS(title, num) {
+    if (!Fn3.isValidNot0(num))
+      throw new Error(`invalid signature ${title}: out of range 1..Point.Fn.ORDER`);
+    return num;
+  }
+  function assertFieldSignIsSupported() {
+    if (!Fp4.isOdd)
+      throw new Error("Field doesn't support isOdd");
+  }
+  function getRecoveryBit(x, y, r) {
+    assertFieldSignIsSupported();
+    return (x === r ? 0 : 2) | Number(Fp4.isOdd(y));
+  }
+  function assertRecoverableCurve() {
+    if (hasLargeRecoveryLifts)
+      throw new Error('"recovered" sig type is not supported for cofactor >2 curves');
+  }
+  function validateSigLength(bytes3, format3) {
+    validateSigFormat2(format3);
+    const size = lengths.signature;
+    const sizer = format3 === "compact" ? size : format3 === "recovered" ? size + 1 : void 0;
+    return abytes3(bytes3, sizer);
+  }
+  class Signature {
+    r;
+    s;
+    recovery;
+    constructor(r, s, recovery) {
+      this.r = validateRS("r", r);
+      this.s = validateRS("s", s);
+      if (recovery != null) {
+        assertRecoverableCurve();
+        if (![0, 1, 2, 3].includes(recovery))
+          throw new Error("invalid recovery id");
+        this.recovery = recovery;
+      }
+      Object.freeze(this);
+    }
+    static fromBytes(bytes3, format3 = defaultSigOpts.format) {
+      validateSigLength(bytes3, format3);
+      let recid;
+      if (format3 === "der") {
+        if (bytes3.length > 2 * Fn3.BYTES + 16)
+          throw new DER2.Err("invalid signature: DER signature too long");
+        const { r: r2, s: s2 } = DER2.toSig(abytes3(bytes3), Fn3.BYTES + 1);
+        return new Signature(r2, s2);
+      }
+      if (format3 === "recovered") {
+        recid = bytes3[0];
+        format3 = "compact";
+        bytes3 = bytes3.subarray(1);
+      }
+      const L = lengths.signature / 2;
+      const r = bytes3.subarray(0, L);
+      const s = bytes3.subarray(L, L * 2);
+      return new Signature(Fn3.fromBytes(r), Fn3.fromBytes(s), recid);
+    }
+    static fromHex(hex6, format3) {
+      return this.fromBytes(hexToBytes3(hex6), format3);
+    }
+    assertRecovery() {
+      const { recovery } = this;
+      if (recovery == null)
+        throw new Error("invalid recovery id: must be present");
+      return recovery;
+    }
+    addRecoveryBit(recovery) {
+      return new Signature(this.r, this.s, recovery);
+    }
+    // Unlike the top-level helper below, this method expects a digest that has
+    // already been hashed to the curve's message representative.
+    recoverPublicKey(messageHash) {
+      const { r, s } = this;
+      const recovery = this.assertRecovery();
+      const radj = recovery === 2 || recovery === 3 ? r + CURVE_ORDER : r;
+      if (!Fp4.isValid(radj))
+        throw new Error("invalid recovery id: sig.r+curve.n != R.x");
+      const x = Fp4.toBytes(radj);
+      const R = Point.fromBytes(concatBytes3(pprefix2((recovery & 1) === 0), x));
+      const ir = Fn3.inv(radj);
+      const h = bits2int_modN(abytes3(messageHash, void 0, "msgHash"));
+      const u1 = Fn3.create(-h * ir);
+      const u2 = Fn3.create(s * ir);
+      const Q = Point.BASE.mulAddUnsafe(u1, R, u2);
+      if (Q.is0())
+        throw new Error("invalid recovery: point at infinify");
+      Q.assertValidity();
+      return Q;
+    }
+    // Signatures should be low-s, to prevent malleability.
+    hasHighS() {
+      return isBiggerThanHalfOrder(this.s);
+    }
+    toBytes(format3 = defaultSigOpts.format) {
+      validateSigFormat2(format3);
+      if (format3 === "der")
+        return hexToBytes3(DER2.hexFromSig(this));
+      const { r, s } = this;
+      const rb = Fn3.toBytes(r);
+      const sb = Fn3.toBytes(s);
+      if (format3 === "recovered") {
+        assertRecoverableCurve();
+        return concatBytes3(Uint8Array.of(this.assertRecovery()), rb, sb);
+      }
+      return concatBytes3(rb, sb);
+    }
+    toHex(format3) {
+      return bytesToHex3(this.toBytes(format3));
+    }
+  }
+  Object.freeze(Signature.prototype);
+  Object.freeze(Signature);
+  const bits2int = opts.bits2int === void 0 ? function bits2int_def(bytes3) {
+    if (bytes3.length > 8192)
+      throw new Error("input is too large");
+    const num = bytesToNumberBE2(bytes3);
+    const delta = bytes3.length * 8 - fnBits;
+    return delta > 0 ? num >> BigInt(delta) : num;
+  } : opts.bits2int;
+  const bits2int_modN = opts.bits2int_modN === void 0 ? function bits2int_modN_def(bytes3) {
+    return Fn3.create(bits2int(bytes3));
+  } : opts.bits2int_modN;
+  const ORDER_MASK = bitMask2(fnBits);
+  function int2octets(num) {
+    aInRange2("num < 2^" + fnBits, num, _0n14, ORDER_MASK);
+    return Fn3.toBytes(num);
+  }
+  function validateMsgAndHash(message, prehash) {
+    abytes3(message, void 0, "message");
+    return prehash ? abytes3(hash_(message), void 0, "prehashed message") : message;
+  }
+  function prepSig(message, secretKey, opts2) {
+    const { lowS, prehash, extraEntropy } = validateSigOpts2(opts2, defaultSigOpts);
+    message = validateMsgAndHash(message, prehash);
+    const h1int = bits2int_modN(message);
+    const d = Fn3.fromBytes(secretKey);
+    if (!Fn3.isValidNot0(d))
+      throw new Error("invalid private key");
+    const seedArgs = [int2octets(d), int2octets(h1int)];
+    if (extraEntropy != null && extraEntropy !== false) {
+      const e = extraEntropy === true ? randomBytes17(lengths.secretKey) : extraEntropy;
+      seedArgs.push(abytes3(e, void 0, "extraEntropy"));
+    }
+    const seed = concatBytes3(...seedArgs);
+    const m = h1int;
+    function k2sig(kBytes) {
+      const k2 = bits2int(kBytes);
+      if (!Fn3.isValidNot0(k2))
+        return;
+      const q = Point.BASE.multiply(k2).toAffine();
+      const r = Fn3.create(q.x);
+      if (r === _0n14)
+        return;
+      let s;
+      if (csprng !== void 0) {
+        const b = bytesToNumberBE2(mapHashToField2(csprng(blindLength), CURVE_ORDER));
+        const ibk = Fn3.inv(Fn3.mul(b, k2));
+        const bm = Fn3.mul(b, m);
+        const bd = Fn3.mul(b, d);
+        s = Fn3.create(ibk * Fn3.create(bm + bd * r));
+      } else {
+        const ik = invertCt(k2, CURVE_ORDER);
+        s = Fn3.create(ik * Fn3.create(m + r * d));
+      }
+      if (s === _0n14)
+        return;
+      let recovery = getRecoveryBit(q.x, q.y, r);
+      let normS = s;
+      if (lowS && isBiggerThanHalfOrder(s)) {
+        normS = Fn3.neg(s);
+        recovery ^= 1;
+      }
+      return new Signature(r, normS, hasLargeRecoveryLifts ? void 0 : recovery);
+    }
+    return { seed, k2sig };
+  }
+  function sign4(message, secretKey, opts2 = {}) {
+    const { seed, k2sig } = prepSig(message, secretKey, opts2);
+    const drbg = createHmacDrbg2(hash_.outputLen, Fn3.BYTES, hmac3);
+    const sig = drbg(seed, k2sig);
+    return sig.toBytes(opts2.format);
+  }
+  function verify4(signature, message, publicKey, opts2 = {}) {
+    const { lowS, prehash, format: format3 } = validateSigOpts2(opts2, defaultSigOpts);
+    publicKey = abytes3(publicKey, void 0, "publicKey");
+    message = validateMsgAndHash(message, prehash);
+    if (!isBytes3(signature)) {
+      const end = signature instanceof Signature ? ", use sig.toBytes()" : "";
+      throw new Error("verify expects Uint8Array signature" + end);
+    }
+    validateSigLength(signature, format3);
+    try {
+      const sig = Signature.fromBytes(signature, format3);
+      const P = Point.fromBytes(publicKey);
+      if (P.is0())
+        return false;
+      if (lowS && sig.hasHighS())
+        return false;
+      const { r, s } = sig;
+      const h = bits2int_modN(message);
+      const is = Fn3.inv(s);
+      const u1 = Fn3.create(h * is);
+      const u2 = Fn3.create(r * is);
+      const R = Point.BASE.mulAddUnsafe(u1, P, u2);
+      if (R.is0())
+        return false;
+      const q = R.toAffine();
+      const v = Fn3.create(q.x);
+      if (v !== r)
+        return false;
+      if (format3 === "recovered" && sig.recovery !== getRecoveryBit(q.x, q.y, r))
+        return false;
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  function recoverPublicKey(signature, message, opts2 = {}) {
+    const { prehash } = validateSigOpts2(opts2, defaultSigOpts);
+    message = validateMsgAndHash(message, prehash);
+    return Signature.fromBytes(signature, "recovered").recoverPublicKey(message).toBytes();
+  }
+  return Object.freeze({
+    keygen,
+    getPublicKey,
+    getSharedSecret,
+    utils,
+    lengths,
+    Point,
+    sign: sign4,
+    verify: verify4,
+    recoverPublicKey,
+    Signature,
+    hash: hash_
+  });
+}
+var divNearest2, _0n14, _1n14, _2n10, _3n5, _4n6;
+var init_weierstrass2 = __esm({
+  "../courier/node_modules/@noble/curves/abstract/weierstrass.js"() {
+    "use strict";
+    init_hmac2();
+    init_utils3();
+    init_utils4();
+    init_curve2();
+    init_der();
+    init_modular2();
+    divNearest2 = (num, den) => (num + (num >= 0 ? den : -den) / _2n10) / den;
+    _0n14 = /* @__PURE__ */ BigInt(0);
+    _1n14 = /* @__PURE__ */ BigInt(1);
+    _2n10 = /* @__PURE__ */ BigInt(2);
+    _3n5 = /* @__PURE__ */ BigInt(3);
+    _4n6 = /* @__PURE__ */ BigInt(4);
+  }
+});
+
+// ../courier/node_modules/@noble/curves/secp256k1.js
+function sqrtMod(y) {
+  const P = secp256k1_CURVE.p;
+  const _3n7 = BigInt(3), _6n = BigInt(6), _11n2 = BigInt(11), _22n2 = BigInt(22);
+  const _23n = BigInt(23), _44n2 = BigInt(44), _88n2 = BigInt(88);
+  const b2 = y * y * y % P;
+  const b3 = b2 * b2 * y % P;
+  const b6 = pow22(b3, _3n7, P) * b3 % P;
+  const b9 = pow22(b6, _3n7, P) * b3 % P;
+  const b11 = pow22(b9, _2n11, P) * b2 % P;
+  const b22 = pow22(b11, _11n2, P) * b11 % P;
+  const b44 = pow22(b22, _22n2, P) * b22 % P;
+  const b88 = pow22(b44, _44n2, P) * b44 % P;
+  const b176 = pow22(b88, _88n2, P) * b88 % P;
+  const b220 = pow22(b176, _44n2, P) * b44 % P;
+  const b223 = pow22(b220, _3n7, P) * b3 % P;
+  const t1 = pow22(b223, _23n, P) * b22 % P;
+  const t2 = pow22(t1, _6n, P) * b2 % P;
+  const root3 = pow22(t2, _2n11, P);
+  if (!Fpk1.eql(Fpk1.sqr(root3), y))
+    throw new Error("Cannot find square root");
+  return root3;
+}
+var secp256k1_CURVE, secp256k1_ENDO, _2n11, Fpk1, Pointk1, secp256k1;
+var init_secp256k1 = __esm({
+  "../courier/node_modules/@noble/curves/secp256k1.js"() {
+    "use strict";
+    init_sha22();
+    init_modular2();
+    init_weierstrass2();
+    secp256k1_CURVE = {
+      p: BigInt("0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f"),
+      n: BigInt("0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"),
+      h: BigInt(1),
+      a: BigInt(0),
+      b: BigInt(7),
+      Gx: BigInt("0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"),
+      Gy: BigInt("0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8")
+    };
+    secp256k1_ENDO = {
+      beta: BigInt("0x7ae96a2b657c07106e64479eac3434e99cf0497512f58995c1396c28719501ee"),
+      basises: [
+        [BigInt("0x3086d221a7d46bcde86c90e49284eb15"), -BigInt("0xe4437ed6010e88286f547fa90abfe4c3")],
+        [BigInt("0x114ca50f7a8e2f3f657c1108d9d44cfd8"), BigInt("0x3086d221a7d46bcde86c90e49284eb15")]
+      ]
+    };
+    _2n11 = /* @__PURE__ */ BigInt(2);
+    Fpk1 = /* @__PURE__ */ Field2(secp256k1_CURVE.p, { sqrt: sqrtMod });
+    Pointk1 = /* @__PURE__ */ weierstrass2(secp256k1_CURVE, {
+      Fp: Fpk1,
+      endo: secp256k1_ENDO
+    });
+    secp256k1 = /* @__PURE__ */ ecdsa2(Pointk1, sha2563);
+  }
+});
+
 // ../courier/node_modules/@scure/base/index.js
 function isBytes4(a) {
   return a instanceof Uint8Array || ArrayBuffer.isView(a) && a.constructor.name === "Uint8Array";
@@ -23630,8 +24777,8 @@ var init_base2 = __esm({
 });
 
 // ../../node_modules/ts-mls/dist/src/codec/tlsEncoder.js
-function encode5(enc3, t) {
-  const [len, write] = enc3(t);
+function encode5(enc5, t) {
+  const [len, write] = enc5(t);
   const buf = new ArrayBuffer(len);
   write(0, buf);
   return new Uint8Array(buf);
@@ -23643,8 +24790,8 @@ function viewFor(buffer) {
   }
   return _cachedView;
 }
-function contramapBufferEncoder(enc3, f) {
-  return (u) => enc3(f(u));
+function contramapBufferEncoder(enc5, f) {
+  return (u) => enc5(f(u));
 }
 function contramapBufferEncoders(encoders, toTuple) {
   return (value2) => {
@@ -23802,14 +24949,14 @@ var init_mlsError = __esm({
 });
 
 // ../../node_modules/ts-mls/dist/src/codec/tlsDecoder.js
-function decode9(dec3, t, maxInputSize = 64e6) {
+function decode9(dec5, t, maxInputSize = 64e6) {
   if (t.length > maxInputSize)
     throw new CodecError("Payload larger than max allowed size, increase maxInputSize if you want to decode this");
-  return dec3(t, 0)?.[0];
+  return dec5(t, 0)?.[0];
 }
-function mapDecoder(dec3, f) {
+function mapDecoder(dec5, f) {
   return (b, offset) => {
-    const x = dec3(b, offset);
+    const x = dec5(b, offset);
     if (x !== void 0) {
       const [t, l] = x;
       return [f(t), l];
@@ -23842,9 +24989,9 @@ function mapDecoders(rsDecoder, f) {
     return [f(...values), cursor - offset];
   };
 }
-function mapDecoderOption(dec3, f) {
+function mapDecoderOption(dec5, f) {
   return (b, offset) => {
-    const x = dec3(b, offset);
+    const x = dec5(b, offset);
     if (x !== void 0) {
       const [t, l] = x;
       const u = f(t);
@@ -23852,8 +24999,8 @@ function mapDecoderOption(dec3, f) {
     }
   };
 }
-function flatMapDecoder(dec3, f) {
-  return flatMapDecoderAndMap(dec3, f, (_t, u) => u);
+function flatMapDecoder(dec5, f) {
+  return flatMapDecoderAndMap(dec5, f, (_t, u) => u);
 }
 function orDecoder(decT, decU) {
   return (b, offset) => {
@@ -23861,9 +25008,9 @@ function orDecoder(decT, decU) {
     return t ? t : decU(b, offset);
   };
 }
-function flatMapDecoderAndMap(dec3, f, g) {
+function flatMapDecoderAndMap(dec5, f, g) {
   return (b, offset) => {
-    const decodedT = dec3(b, offset);
+    const decodedT = dec5(b, offset);
     if (decodedT !== void 0) {
       const [t, len] = decodedT;
       const rUDecoder = f(t);
@@ -24016,14 +25163,14 @@ function determineLength(data, offset = 0) {
     throw new CodecError("8-byte length not supported in this implementation");
   }
 }
-function varLenTypeEncoder(enc3, until) {
+function varLenTypeEncoder(enc5, until) {
   return (data) => {
     const len = until ?? data.length;
     const lengths = new Array(len);
     const writes = new Array(len);
     let totalLength = 0;
     for (let i = 0; i < len; i++) {
-      const [itemLength, write] = enc3(data[i]);
+      const [itemLength, write] = enc5(data[i]);
       lengths[i] = itemLength;
       writes[i] = write;
       totalLength += itemLength;
@@ -24042,7 +25189,7 @@ function varLenTypeEncoder(enc3, until) {
     ];
   };
 }
-function varLenTypeDecoder(dec3) {
+function varLenTypeDecoder(dec5) {
   return (b, offset) => {
     const d = varLenDataDecoder(b, offset);
     if (d === void 0)
@@ -24051,7 +25198,7 @@ function varLenTypeDecoder(dec3) {
     let cursor = 0;
     const result = [];
     while (cursor < totalBytes.length) {
-      const item = dec3(totalBytes, cursor);
+      const item = dec5(totalBytes, cursor);
       if (item === void 0)
         return void 0;
       const [value2, len] = item;
@@ -26162,8 +27309,8 @@ function encryptSecretsForPath(updatedTree, updatedGroupContext, cs) {
     for (let start = 0; start < pathSecret.sendTo.length; start += HPKE_ENCRYPT_BATCH_SIZE) {
       const end = Math.min(start + HPKE_ENCRYPT_BATCH_SIZE, pathSecret.sendTo.length);
       const batch = await Promise.all(pathSecret.sendTo.slice(start, end).map(async (nodeIndex) => {
-        const { ct, enc: enc3 } = await encryptWithLabel(await cs.hpke.importPublicKey(getHpkePublicKey(updatedTree[nodeIndex])), "UpdatePathNode", encodedContext, pathSecret.secret, cs.hpke);
-        return { ciphertext: ct, kemOutput: enc3 };
+        const { ct, enc: enc5 } = await encryptWithLabel(await cs.hpke.importPublicKey(getHpkePublicKey(updatedTree[nodeIndex])), "UpdatePathNode", encodedContext, pathSecret.secret, cs.hpke);
+        return { ciphertext: ct, kemOutput: enc5 };
       }));
       for (let j = 0; j < batch.length; j++)
         encryptedPathSecret[start + j] = batch[j];
@@ -28281,6 +29428,9 @@ async function createGroup(params) {
     treeHashCache: []
   };
 }
+async function exportSecret(publicKey, cs) {
+  return cs.hpke.exportSecret(await cs.hpke.importPublicKey(publicKey), new TextEncoder().encode("MLS 1.0 external init secret"), cs.kdf.size, new Uint8Array());
+}
 async function importSecret(privateKey, kemOutput, cs) {
   return cs.hpke.importSecret(await cs.hpke.importPrivateKey(privateKey), new TextEncoder().encode("MLS 1.0 external init secret"), kemOutput, cs.kdf.size, new Uint8Array());
 }
@@ -29013,6 +30163,17 @@ async function createGroupInfoWithRatchetTree(groupContext, confirmationTag, sta
   ], cs);
   return gi;
 }
+async function createGroupInfoWithExternalPubAndRatchetTree(state, extensions, cs) {
+  const encodedTree = encode5(ratchetTreeEncoder, state.ratchetTree);
+  const externalKeyPair = await cs.hpke.deriveKeyPair(state.keySchedule.externalSecret);
+  const externalPub = await cs.hpke.exportPublicKey(externalKeyPair.publicKey);
+  const gi = await createGroupInfo(state.groupContext, state.confirmationTag, state, [
+    ...extensions,
+    { extensionType: defaultExtensionTypes.external_pub, extensionData: externalPub },
+    { extensionType: defaultExtensionTypes.ratchet_tree, extensionData: encodedTree }
+  ], cs);
+  return gi;
+}
 async function protectCommit(publicMessage, state, clientConfig, authenticatedData, content, authData, cs) {
   const wireformat = publicMessage ? wireformats.mls_public_message : wireformats.mls_private_message;
   const authenticatedContent = {
@@ -29052,6 +30213,102 @@ async function applyUpdatePathSecret(tree, privatePath, senderLeafIndex, gc, pat
   }
   throw new InternalError("No overlap between provided private keys and update path");
 }
+async function joinGroupExternal(params) {
+  const context2 = params.context;
+  const groupInfo = params.groupInfo;
+  const keyPackage = params.keyPackage;
+  const privateKeys = params.privateKeys;
+  const resync = params.resync;
+  const authService2 = context2.authService;
+  const cs = context2.cipherSuite;
+  const clientConfig = context2.clientConfig ?? defaultClientConfig;
+  const tree = params.tree;
+  const authenticatedData = params.authenticatedData ?? new Uint8Array();
+  const psks = params.psks ?? [];
+  const pskIds = /* @__PURE__ */ new Set();
+  for (const psk of psks) {
+    if (psk.pskNonce.length !== cs.kdf.size)
+      throw new ValidationError("PSK nonce must have length KDF.Nh");
+    const id = bytesToBase64(encode5(pskIdEncoder, psk));
+    if (pskIds.has(id))
+      throw new ValidationError("Commit cannot contain multiple PreSharedKey proposals that reference the same PreSharedKeyID");
+    pskIds.add(id);
+  }
+  const pskSecret = await accumulatePskSecret(psks, makePskIndex(void 0, context2.externalPsks ?? {}), cs, new Uint8Array(cs.kdf.size));
+  const externalPub = findExtension(defaultExtensionTypes.external_pub, groupInfo.extensions);
+  if (externalPub === void 0)
+    throw new UsageError("Could not find external_pub extension");
+  const allExtensionsSupported = extensionsSupportedByCapabilities(groupInfo.groupContext.extensions, keyPackage.leafNode.capabilities);
+  if (!allExtensionsSupported)
+    throw new UsageError("client does not support every extension in the GroupContext");
+  const { enc: enc5, secret: initSecret } = await exportSecret(externalPub, cs);
+  const mutableTree = ratchetTreeFromExtension(groupInfo) ?? tree?.slice();
+  if (mutableTree === void 0)
+    throw new UsageError("No RatchetTree passed and no ratchet_tree extension");
+  throwIfDefined(await validateRatchetTree(mutableTree, groupInfo.groupContext, clientConfig.lifetimeConfig, authService2, groupInfo.groupContext.treeHash, cs));
+  const signaturePublicKey = getSignaturePublicKeyFromLeafIndex(mutableTree, toLeafIndex(groupInfo.signer));
+  const groupInfoSignatureVerified = await verifyGroupInfoSignature(groupInfo, signaturePublicKey, cs.signature);
+  if (!groupInfoSignatureVerified)
+    throw new CryptoVerificationError("Could not verify groupInfo Signature");
+  let formerLeafIndex;
+  if (resync) {
+    const idx = mutableTree.findIndex((n) => n !== void 0 && n.nodeType === nodeTypes.leaf && clientConfig.keyPackageEqualityConfig.compareKeyPackageToLeafNode(keyPackage, n.leaf));
+    if (idx < 0)
+      throw new ValidationError("External join with resync: no prior leaf matching the new KeyPackage");
+    formerLeafIndex = nodeToLeafIndex(toNodeIndex(idx));
+    removeLeafNodeMutable(mutableTree, formerLeafIndex);
+  }
+  const newLeafNodeIndex = addLeafNodeMutable(mutableTree, keyPackage.leafNode);
+  const externalTreeHashCache = [];
+  const [newTree, updatePath, pathSecrets, newPrivateKey, precomputedTreeHash] = await createUpdatePath(mutableTree, nodeToLeafIndex(newLeafNodeIndex), groupInfo.groupContext, privateKeys.signaturePrivateKey, cs, externalTreeHashCache, []);
+  const privateKeyPath = updateLeafKey(await toPrivateKeyPath(pathToPathSecrets(pathSecrets), nodeToLeafIndex(newLeafNodeIndex), cs, newTree), await cs.hpke.exportPrivateKey(newPrivateKey));
+  const lastPathSecret = pathSecrets.at(-1);
+  const commitSecret = lastPathSecret === void 0 ? new Uint8Array(cs.kdf.size) : await getCommitSecret(newTree, toNodeIndex(lastPathSecret.nodeIndex), lastPathSecret.secret, cs.kdf);
+  const externalInitProposal = {
+    proposalType: defaultProposalTypes.external_init,
+    externalInit: { kemOutput: enc5 }
+  };
+  const proposals = formerLeafIndex !== void 0 ? [{ proposalType: defaultProposalTypes.remove, remove: { removed: formerLeafIndex } }, externalInitProposal] : [externalInitProposal];
+  for (const psk of psks) {
+    proposals.push({ proposalType: defaultProposalTypes.psk, psk: { preSharedKeyId: psk } });
+  }
+  const { signature, framedContent } = await createContentCommitSignature(groupInfo.groupContext, "mls_public_message", {
+    proposals: proposals.map((p) => ({ proposalOrRefType: proposalOrRefTypes.proposal, proposal: p })),
+    path: updatePath
+  }, {
+    senderType: senderTypes.new_member_commit
+  }, authenticatedData, privateKeys.signaturePrivateKey, cs.signature);
+  const treeHash2 = precomputedTreeHash;
+  const groupContext = await nextEpochContext(groupInfo.groupContext, "mls_public_message", framedContent, signature, treeHash2, groupInfo.confirmationTag, cs.hash);
+  const epochSecrets = await initializeEpoch(initSecret, commitSecret, groupContext, pskSecret, cs.kdf);
+  const confirmationTag = await createConfirmationTag(epochSecrets.keySchedule.confirmationKey, groupContext.confirmedTranscriptHash, cs.hash);
+  const state = {
+    ratchetTree: newTree,
+    groupContext,
+    secretTree: createSecretTree(leafWidth(newTree.length), epochSecrets.encryptionSecret),
+    privatePath: privateKeyPath,
+    confirmationTag,
+    historicalReceiverData: /* @__PURE__ */ new Map(),
+    signaturePrivateKey: privateKeys.signaturePrivateKey,
+    keySchedule: epochSecrets.keySchedule,
+    unappliedProposals: {},
+    groupActiveState: { kind: "active" },
+    treeHashCache: externalTreeHashCache
+  };
+  const authenticatedContent = {
+    content: framedContent,
+    auth: { signature, confirmationTag, contentType: contentTypes.commit },
+    wireformat: wireformats.mls_public_message
+  };
+  const msg = await protectPublicMessage(epochSecrets.keySchedule.membershipKey, groupContext, authenticatedContent, cs);
+  zeroOutUint8Array(commitSecret);
+  zeroOutUint8Array(initSecret);
+  zeroOutUint8Array(epochSecrets.joinerSecret);
+  return {
+    commit: { publicMessage: msg, wireformat: wireformats.mls_public_message, version: protocolVersions.mls10 },
+    newState: state
+  };
+}
 function filterNewLeaves(resolution2, excludeNodes) {
   const set = new Set(excludeNodes);
   return resolution2.filter((i) => !set.has(i));
@@ -29075,10 +30332,12 @@ var init_createCommit = __esm({
   "../../node_modules/ts-mls/dist/src/createCommit.js"() {
     "use strict";
     init_clientState();
+    init_validation();
     init_clientState();
     init_protocolVersion();
     init_hpke();
     init_framedContent();
+    init_contentType();
     init_sender();
     init_groupContext();
     init_groupInfo();
@@ -29088,8 +30347,10 @@ var init_createCommit = __esm({
     init_messageProtectionPublic();
     init_pathSecrets();
     init_privateKeyPath();
+    init_defaultProposalType();
     init_defaultExtensionType();
     init_proposalOrRefType();
+    init_nodeType();
     init_ratchetTree();
     init_secretTree();
     init_treeHash();
@@ -29099,8 +30360,11 @@ var init_createCommit = __esm({
     init_welcome();
     init_mlsError();
     init_clientConfig();
+    init_extension();
     init_tlsEncoder();
     init_wireformat();
+    init_presharedkey();
+    init_pskIndex();
   }
 });
 
@@ -30058,7 +31322,7 @@ var init_dhkem = __esm({
         } else {
           ke = await this.deriveKeyPair(params.ekm);
         }
-        const enc3 = await this._prim.serializePublicKey(ke.publicKey);
+        const enc5 = await this._prim.serializePublicKey(ke.publicKey);
         const pkrm = await this._prim.serializePublicKey(params.recipientPublicKey);
         let dh = EMPTY;
         let dh1 = EMPTY;
@@ -30076,10 +31340,10 @@ var init_dhkem = __esm({
             const pks = isCryptoKeyPair(params.senderKey) ? params.senderKey.publicKey : await this._prim.derivePublicKey(params.senderKey);
             pksm = new Uint8Array(await this._prim.serializePublicKey(pks));
           }
-          const kemContext = concat(new Uint8Array(enc3), new Uint8Array(pkrm), pksm);
+          const kemContext = concat(new Uint8Array(enc5), new Uint8Array(pkrm), pksm);
           const sharedSecret = await this._generateSharedSecret(dh, kemContext);
           return {
-            enc: enc3,
+            enc: enc5,
             sharedSecret
           };
         } catch (e) {
@@ -30091,8 +31355,8 @@ var init_dhkem = __esm({
         }
       }
       async decap(params) {
-        const enc3 = toArrayBuffer(params.enc);
-        const pke = await this._prim.deserializePublicKey(enc3);
+        const enc5 = toArrayBuffer(params.enc);
+        const pke = await this._prim.deserializePublicKey(enc5);
         const skr = isCryptoKeyPair(params.recipientKey) ? params.recipientKey.privateKey : params.recipientKey;
         const pkr = isCryptoKeyPair(params.recipientKey) ? params.recipientKey.publicKey : await this._prim.derivePublicKey(params.recipientKey);
         const pkrm = await this._prim.serializePublicKey(pkr);
@@ -30110,7 +31374,7 @@ var init_dhkem = __esm({
             dh2.fill(0);
             pksm = new Uint8Array(await this._prim.serializePublicKey(params.senderPublicKey));
           }
-          const kemContext = concat(new Uint8Array(enc3), new Uint8Array(pkrm), pksm);
+          const kemContext = concat(new Uint8Array(enc5), new Uint8Array(pkrm), pksm);
           return await this._generateSharedSecret(dh, kemContext);
         } catch (e) {
           throw new DecapError(e);
@@ -30965,7 +32229,7 @@ var init_exporterContext = __esm({
     RecipientExporterContextImpl = class extends ExporterContextImpl {
     };
     SenderExporterContextImpl = class extends ExporterContextImpl {
-      constructor(kdf, exporterSecret, enc3) {
+      constructor(kdf, exporterSecret, enc5) {
         super(kdf, exporterSecret);
         Object.defineProperty(this, "enc", {
           enumerable: true,
@@ -30973,7 +32237,7 @@ var init_exporterContext = __esm({
           writable: true,
           value: void 0
         });
-        this.enc = enc3;
+        this.enc = enc5;
       }
     };
   }
@@ -31114,7 +32378,7 @@ var init_senderContext = __esm({
       return kind === "a" ? f.call(receiver, value2) : f ? f.value = value2 : state.set(receiver, value2), value2;
     };
     SenderContextImpl = class extends EncryptionContextImpl {
-      constructor(kdf, params, enc3) {
+      constructor(kdf, params, enc5) {
         super(kdf, params);
         Object.defineProperty(this, "enc", {
           enumerable: true,
@@ -31123,7 +32387,7 @@ var init_senderContext = __esm({
           value: void 0
         });
         _SenderContextImpl_mutex.set(this, void 0);
-        this.enc = enc3;
+        this.enc = enc5;
       }
       async seal(data, aad2 = EMPTY.buffer) {
         __classPrivateFieldSet3(this, _SenderContextImpl_mutex, __classPrivateFieldGet3(this, _SenderContextImpl_mutex, "f") ?? new Mutex(), "f");
@@ -31401,12 +32665,12 @@ var init_cipherSuiteNative = __esm({
           seq: 0
         };
       }
-      async _keyScheduleS(mode, sharedSecret, enc3, params) {
+      async _keyScheduleS(mode, sharedSecret, enc5, params) {
         const res = await this._keySchedule(mode, sharedSecret, params);
         if (res.key === void 0) {
-          return new SenderExporterContextImpl(this._kdf, res.exporterSecret, enc3);
+          return new SenderExporterContextImpl(this._kdf, res.exporterSecret, enc5);
         }
-        return new SenderContextImpl(this._kdf, res, enc3);
+        return new SenderContextImpl(this._kdf, res, enc5);
       }
       async _keyScheduleR(mode, sharedSecret, params) {
         const res = await this._keySchedule(mode, sharedSecret, params);
@@ -32848,16 +34112,16 @@ function ed448_pow_Pminus3div4(x) {
   const P = ed448_CURVE.p;
   const b2 = x * x * x % P;
   const b3 = b2 * b2 * x % P;
-  const b6 = pow2(b3, _3n5, P) * b3 % P;
-  const b9 = pow2(b6, _3n5, P) * b3 % P;
-  const b11 = pow2(b9, _2n10, P) * b2 % P;
+  const b6 = pow2(b3, _3n6, P) * b3 % P;
+  const b9 = pow2(b6, _3n6, P) * b3 % P;
+  const b11 = pow2(b9, _2n12, P) * b2 % P;
   const b22 = pow2(b11, _11n, P) * b11 % P;
   const b44 = pow2(b22, _22n, P) * b22 % P;
   const b88 = pow2(b44, _44n, P) * b44 % P;
   const b176 = pow2(b88, _88n, P) * b88 % P;
   const b220 = pow2(b176, _44n, P) * b44 % P;
-  const b222 = pow2(b220, _2n10, P) * b2 % P;
-  const b223 = pow2(b222, _1n14, P) * x % P;
+  const b222 = pow2(b220, _2n12, P) * b2 % P;
+  const b223 = pow2(b222, _1n15, P) * x % P;
   return pow2(b223, _223n, P) * b222 % P;
 }
 function adjustScalarBytes3(bytes3) {
@@ -32922,10 +34186,10 @@ function map_to_curve_elligator2_edwards448(u) {
   xEn = Fp3.mul(xEn, xd2);
   xEn = Fp3.mul(xEn, yd);
   xEn = Fp3.mul(xEn, yn);
-  xEn = Fp3.mul(xEn, _4n6);
+  xEn = Fp3.mul(xEn, _4n7);
   tv2 = Fp3.mul(tv2, xn2);
   tv2 = Fp3.mul(tv2, yd2);
-  let tv3 = Fp3.mul(yn2, _4n6);
+  let tv3 = Fp3.mul(yn2, _4n7);
   let tv1 = Fp3.add(tv3, yd2);
   tv1 = Fp3.mul(tv1, xd4);
   let xEd = Fp3.add(tv1, tv2);
@@ -32956,24 +34220,24 @@ function calcElligatorDecafMap(r0) {
   const P = Fp3.ORDER;
   const mod3 = (n) => Fp3.create(n);
   const r = mod3(-(r0 * r0));
-  const u0 = mod3(d * (r - _1n14));
-  const u1 = mod3((u0 + _1n14) * (u0 - r));
-  const { isValid: was_square, value: v } = uvRatio3(ONE_MINUS_TWO_D, mod3((r + _1n14) * u1));
+  const u0 = mod3(d * (r - _1n15));
+  const u1 = mod3((u0 + _1n15) * (u0 - r));
+  const { isValid: was_square, value: v } = uvRatio3(ONE_MINUS_TWO_D, mod3((r + _1n15) * u1));
   let v_prime = v;
   if (!was_square)
     v_prime = mod3(r0 * v);
-  let sgn = _1n14;
+  let sgn = _1n15;
   if (!was_square)
-    sgn = mod3(-_1n14);
-  const s = mod3(v_prime * (r + _1n14));
+    sgn = mod3(-_1n15);
+  const s = mod3(v_prime * (r + _1n15));
   let s_abs = s;
   if (isNegativeLE(s, P))
     s_abs = mod3(-s);
   const s2 = s * s;
-  const W0 = mod3(s_abs * _2n10);
-  const W1 = mod3(s2 + _1n14);
-  const W2 = mod3(s2 - _1n14);
-  const W3 = mod3(v_prime * s * (r - _1n14) * ONE_MINUS_TWO_D + sgn);
+  const W0 = mod3(s_abs * _2n12);
+  const W1 = mod3(s2 + _1n15);
+  const W2 = mod3(s2 - _1n15);
+  const W3 = mod3(v_prime * s * (r - _1n15) * ONE_MINUS_TWO_D + sgn);
   return new ed448.Point(mod3(W0 * W3), mod3(W2 * W1), mod3(W1 * W3), mod3(W0 * W2));
 }
 function decaf448_map(bytes3) {
@@ -32988,7 +34252,7 @@ function decaf448_map(bytes3) {
 function edwardsToMontgomeryPub2(edwardsPub) {
   return ed448.utils.toMontgomery(ensureBytes("pub", edwardsPub));
 }
-var ed448_CURVE, E448_CURVE, shake256_114, shake256_64, _1n14, _2n10, _3n5, _4n6, _11n, _22n, _44n, _88n, _223n, Fp3, Fn2, Fp448, Fn448, ED448_DEF, ed448, ed448ph, E448, x448, ELL2_C12, ELL2_J, ed448_hasher, ONE_MINUS_D, ONE_MINUS_TWO_D, SQRT_MINUS_D, INVSQRT_MINUS_D, invertSqrt2, _DecafPoint, decaf448, decaf448_hasher, ED448_TORSION_SUBGROUP, DecafPoint, hashToCurve2, encodeToCurve2, hashToDecaf448, hash_to_decaf448, edwardsToMontgomery2;
+var ed448_CURVE, E448_CURVE, shake256_114, shake256_64, _1n15, _2n12, _3n6, _4n7, _11n, _22n, _44n, _88n, _223n, Fp3, Fn2, Fp448, Fn448, ED448_DEF, ed448, ed448ph, E448, x448, ELL2_C12, ELL2_J, ed448_hasher, ONE_MINUS_D, ONE_MINUS_TWO_D, SQRT_MINUS_D, INVSQRT_MINUS_D, invertSqrt2, _DecafPoint, decaf448, decaf448_hasher, ED448_TORSION_SUBGROUP, DecafPoint, hashToCurve2, encodeToCurve2, hashToDecaf448, hash_to_decaf448, edwardsToMontgomery2;
 var init_ed448 = __esm({
   "../../node_modules/@noble/curves/esm/ed448.js"() {
     "use strict";
@@ -33016,10 +34280,10 @@ var init_ed448 = __esm({
     });
     shake256_114 = /* @__PURE__ */ createHasher(() => shake256.create({ dkLen: 114 }));
     shake256_64 = /* @__PURE__ */ createHasher(() => shake256.create({ dkLen: 64 }));
-    _1n14 = BigInt(1);
-    _2n10 = BigInt(2);
-    _3n5 = BigInt(3);
-    _4n6 = BigInt(4);
+    _1n15 = BigInt(1);
+    _2n12 = BigInt(2);
+    _3n6 = BigInt(3);
+    _4n7 = BigInt(4);
     _11n = BigInt(11);
     _22n = BigInt(22);
     _44n = BigInt(44);
@@ -33052,7 +34316,7 @@ var init_ed448 = __esm({
         type: "x448",
         powPminus2: (x) => {
           const Pminus3div4 = ed448_pow_Pminus3div4(x);
-          const Pminus3 = pow2(Pminus3div4, _2n10, P);
+          const Pminus3 = pow2(Pminus3div4, _2n12, P);
           return mod(Pminus3 * x, P);
         },
         adjustScalarBytes: adjustScalarBytes3
@@ -33073,7 +34337,7 @@ var init_ed448 = __esm({
     ONE_MINUS_TWO_D = /* @__PURE__ */ BigInt("78163");
     SQRT_MINUS_D = /* @__PURE__ */ BigInt("98944233647732219769177004876929019128417576295529901074099889598043702116001257856802131563896515373927712232092845883226922417596214");
     INVSQRT_MINUS_D = /* @__PURE__ */ BigInt("315019913931389607337177038330951043522456072897266928557328499619017160722351061360252776265186336876723201881398623946864393857820716");
-    invertSqrt2 = (number) => uvRatio3(_1n14, number);
+    invertSqrt2 = (number) => uvRatio3(_1n15, number);
     _DecafPoint = class __DecafPoint extends PrimeEdwardsPoint {
       constructor(ep) {
         super(ep);
@@ -33101,19 +34365,19 @@ var init_ed448 = __esm({
         if (!equalBytes(Fn448.toBytes(s), bytes3) || isNegativeLE(s, P))
           throw new Error("invalid decaf448 encoding 1");
         const s2 = mod3(s * s);
-        const u1 = mod3(_1n14 + s2);
+        const u1 = mod3(_1n15 + s2);
         const u1sq = mod3(u1 * u1);
-        const u2 = mod3(u1sq - _4n6 * d * s2);
+        const u2 = mod3(u1sq - _4n7 * d * s2);
         const { isValid: isValid3, value: invsqrt } = invertSqrt2(mod3(u2 * u1sq));
         let u3 = mod3((s + s) * invsqrt * u1 * SQRT_MINUS_D);
         if (isNegativeLE(u3, P))
           u3 = mod3(-u3);
         const x = mod3(u3 * invsqrt * u2 * INVSQRT_MINUS_D);
-        const y = mod3((_1n14 - s2) * invsqrt * u1);
+        const y = mod3((_1n15 - s2) * invsqrt * u1);
         const t = mod3(x * y);
         if (!isValid3)
           throw new Error("invalid decaf448 encoding 2");
-        return new __DecafPoint(new ed448.Point(x, y, _1n14, t));
+        return new __DecafPoint(new ed448.Point(x, y, _1n15, t));
       }
       /**
        * Converts decaf-encoded string to decaf point.
@@ -33161,7 +34425,7 @@ var init_ed448 = __esm({
         return this.equals(__DecafPoint.ZERO);
       }
     };
-    _DecafPoint.BASE = /* @__PURE__ */ (() => new _DecafPoint(ed448.Point.BASE).multiplyUnsafe(_2n10))();
+    _DecafPoint.BASE = /* @__PURE__ */ (() => new _DecafPoint(ed448.Point.BASE).multiplyUnsafe(_2n12))();
     _DecafPoint.ZERO = /* @__PURE__ */ (() => new _DecafPoint(ed448.Point.ZERO))();
     _DecafPoint.Fp = /* @__PURE__ */ (() => Fp448)();
     _DecafPoint.Fn = /* @__PURE__ */ (() => Fn448)();
@@ -33581,11 +34845,387 @@ var init_src = __esm({
     init_nodeType();
     init_leafNodeSource();
     init_keyPackage();
+    init_sender();
     init_getCiphersuiteImpl();
   }
 });
 
+// ../courier/dist/mls/space.js
+function spaceKey(spaceId) {
+  if (typeof spaceId !== "string")
+    return void 0;
+  const m = SPACE_ID.exec(spaceId);
+  return m ? `tinycloud:pkh:eip155:${m[1]}:${m[2].toLowerCase()}:agents` : void 0;
+}
+function sameSpace2(a, b) {
+  const ka = spaceKey(a);
+  return ka !== void 0 && ka === spaceKey(b);
+}
+var SPACE_ID;
+var init_space = __esm({
+  "../courier/dist/mls/space.js"() {
+    "use strict";
+    SPACE_ID = /^tinycloud:pkh:eip155:([1-9]\d*):(0x[0-9a-fA-F]{40}):agents$/;
+  }
+});
+
+// ../courier/dist/mls/capabilities.js
+import { encodeDagCbor, parseSignedCompactUcanAttenuation as parseSignedCompactUcanAttenuation2, parseSignedSiweCacao as parseSignedSiweCacao2, SiweMessage as SiweMessage2, TERMINAL_DELEGATION_FACT as TERMINAL_DELEGATION_FACT2 } from "@tinycloud/sdk-core";
+function fail5(code3, message) {
+  throw new CapabilityError(code3, message);
+}
+function normalizeAccountDid(account) {
+  if (typeof account !== "string")
+    fail5("invalid-account", "account must be a string");
+  const m = ACCOUNT_ANY_CASE_RE.exec(account.trim());
+  if (!m)
+    fail5("invalid-account", "account must be a did:pkh:eip155 DID");
+  const normalized2 = `did:pkh:eip155:${m[1]}:${m[2].toLowerCase()}`;
+  if (!ACCOUNT_RE.test(normalized2))
+    fail5("invalid-account", "account is malformed");
+  return normalized2;
+}
+function agentsSpaceForAccount(account) {
+  const m = ACCOUNT_RE.exec(normalizeAccountDid(account));
+  return `tinycloud:pkh:eip155:${m[1]}:${m[2]}:agents`;
+}
+function principalDid(did2) {
+  return typeof did2 === "string" ? did2.split("#", 1)[0] : "";
+}
+function isValidCourierPath(path34) {
+  if (path34 === "rooms/")
+    return true;
+  if (!path34.startsWith("rooms/"))
+    return false;
+  const roomId2 = path34.slice("rooms/".length);
+  return ROOM_ID_RE.test(roomId2);
+}
+async function authDigest(auth) {
+  const bytes3 = enc.encode(canonicalJson(auth));
+  return new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", bytes3));
+}
+function parseCourierResourceUri(uri, expectedSpace) {
+  const slash = uri.indexOf("/");
+  if (slash < 0)
+    return void 0;
+  const space = uri.slice(0, slash);
+  if (!sameSpace2(space, expectedSpace))
+    return void 0;
+  const rest = uri.slice(slash + 1);
+  const second = rest.indexOf("/");
+  if (second < 0)
+    return void 0;
+  const shortSvc = rest.slice(0, second);
+  if (shortSvc !== COURIER_SHORT_SERVICE)
+    return void 0;
+  const path34 = rest.slice(second + 1);
+  if (!isValidCourierPath(path34))
+    return void 0;
+  return path34;
+}
+function extractCourierAttenuations(att, spaceId) {
+  const out = /* @__PURE__ */ new Map();
+  for (const [uri, abilities] of Object.entries(att)) {
+    const path34 = parseCourierResourceUri(uri, spaceId);
+    if (path34 === void 0 || !abilities || typeof abilities !== "object")
+      continue;
+    for (const [fullAbility, caveats] of Object.entries(abilities)) {
+      if (!Array.isArray(caveats) || caveats.length === 0)
+        continue;
+      if (!fullAbility.startsWith(`${COURIER_SERVICE}/`))
+        continue;
+      const short2 = fullAbility.slice(`${COURIER_SERVICE}/`.length);
+      if (!ABILITY_SET.has(short2))
+        continue;
+      if (short2 === "room.create" && path34 !== "rooms/")
+        continue;
+      if (short2 === "room.join" && path34 === "rooms/")
+        continue;
+      const set = out.get(path34) ?? /* @__PURE__ */ new Set();
+      set.add(short2);
+      out.set(path34, set);
+    }
+  }
+  return out;
+}
+function courierPathContains(parentPath, childPath) {
+  if (!isValidCourierPath(parentPath) || !isValidCourierPath(childPath))
+    return false;
+  if (parentPath === "rooms/")
+    return true;
+  return parentPath === childPath;
+}
+function hasAbilityOnPath(grants, path34, ability) {
+  for (const [parentPath, set] of grants) {
+    if (courierPathContains(parentPath, path34) && set.has(ability))
+      return true;
+  }
+  return false;
+}
+function grantsContainAll(parent2, child) {
+  for (const [childPath, childAbilities] of child) {
+    for (const ability of childAbilities) {
+      if (!hasAbilityOnPath(parent2, childPath, ability))
+        return false;
+    }
+  }
+  return true;
+}
+function decodeJwtPayload(jwt) {
+  const parts = jwt.split(".");
+  if (parts.length !== 3 || parts.some((p) => !p))
+    fail5("invalid-proof", "malformed compact UCAN");
+  let raw;
+  try {
+    raw = JSON.parse(dec.decode(base64urlnopad.decode(parts[1])));
+  } catch {
+    fail5("invalid-proof", "malformed compact UCAN payload");
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    fail5("invalid-proof", "invalid compact UCAN payload");
+  return raw;
+}
+function isTerminalFact(fct) {
+  if (!Array.isArray(fct))
+    return false;
+  for (const entry of fct) {
+    if (!entry || typeof entry !== "object")
+      continue;
+    const obj = entry;
+    if (Object.entries(TERMINAL_DELEGATION_FACT2).every(([k2, v]) => obj[k2] === v))
+      return true;
+    if (obj.disableSubDelegation === true)
+      return true;
+    if (obj.delegationMode === "terminal")
+      return true;
+  }
+  return false;
+}
+function parseIsoMs(value2, label2) {
+  if (!value2)
+    fail5("invalid-proof", `missing ${label2}`);
+  const ms2 = Date.parse(value2);
+  if (!Number.isFinite(ms2))
+    fail5("invalid-proof", `invalid ${label2}`);
+  return ms2;
+}
+function isNonEmptyCourierProof(grants) {
+  for (const set of grants.values())
+    if (set.size > 0)
+      return true;
+  return false;
+}
+async function verifyCapabilityProof(proof, req) {
+  if (!proof || typeof proof !== "object" || Array.isArray(proof)) {
+    fail5("invalid-proof", "proof must be an object");
+  }
+  const p = proof;
+  if (p.v !== 2)
+    fail5("invalid-proof", "unsupported capability proof version");
+  if (!ABILITY_SET.has(req.ability))
+    fail5("unauthorized", `unknown ability ${req.ability}`);
+  if (!DEVICE_RE.test(req.signerDid))
+    fail5("audience-mismatch", "signerDid must be an Ed25519 did:key");
+  if (p.terminalDid !== req.signerDid)
+    fail5("audience-mismatch", "proof terminalDid does not match signerDid");
+  if (typeof p.rootCacao !== "string" || !p.rootCacao || typeof p.rootCid !== "string" || !p.rootCid) {
+    fail5("invalid-proof", "missing root CACAO or CID");
+  }
+  if (!Array.isArray(p.chain))
+    fail5("invalid-proof", "chain must be an array");
+  if (p.chain.length > MAX_DELEGATION_HOPS)
+    fail5("hop-limit", `delegation chain exceeds ${MAX_DELEGATION_HOPS} hops`);
+  const account = normalizeAccountDid(req.account);
+  if (typeof p.account !== "string" || normalizeAccountDid(p.account) !== account) {
+    fail5("unauthorized", "proof account does not match room account");
+  }
+  const expectedSpace = agentsSpaceForAccount(account);
+  if (req.spaceId !== void 0 && !sameSpace2(req.spaceId, expectedSpace)) {
+    fail5("unauthorized", "requested space is not the account agents space");
+  }
+  if (typeof p.spaceId !== "string" || !sameSpace2(p.spaceId, expectedSpace)) {
+    fail5("unauthorized", "proof spaceId does not match account agents space");
+  }
+  let cacao;
+  try {
+    cacao = await parseSignedSiweCacao2(p.rootCacao, p.rootCid);
+  } catch (e) {
+    fail5("invalid-proof", `root CACAO verification failed: ${e?.message ?? e}`);
+  }
+  if (cacao.issuer.toLowerCase() !== account)
+    fail5("unauthorized", "root CACAO issuer does not match account");
+  if (cacao.proofs.length > 0)
+    fail5("invalid-proof", "root CACAO must be wallet-direct with no parent proofs");
+  const issuedAtMs = parseIsoMs(cacao.issuedAt, "CACAO iat");
+  const rootExpMs = parseIsoMs(cacao.expiresAt, "CACAO exp");
+  const rootNbfMs = cacao.notBefore ? parseIsoMs(cacao.notBefore, "CACAO nbf") : issuedAtMs;
+  if (rootExpMs <= issuedAtMs)
+    fail5("invalid-proof", "root CACAO expiry must be after issuedAt");
+  if (rootExpMs - issuedAtMs > MAX_ROOT_LIFETIME_MS + CAPABILITY_CLOCK_SKEW_MS) {
+    fail5("invalid-proof", "root CACAO lifetime exceeds 90 days");
+  }
+  if (req.atMs > rootExpMs + CAPABILITY_CLOCK_SKEW_MS)
+    fail5("expired", "root CACAO expired");
+  if (req.atMs + CAPABILITY_CLOCK_SKEW_MS < rootNbfMs)
+    fail5("expired", "root CACAO is not yet valid");
+  if (req.revokedCids?.has(cacao.cid))
+    fail5("revoked", "root CACAO has been revoked");
+  const cids = [cacao.cid];
+  let prevCid = cacao.cid;
+  let prevAud = principalDid(cacao.audience);
+  let prevExpMs = rootExpMs;
+  let prevNbfMs = rootNbfMs;
+  let prevTerminal = cacao.delegationMode === "terminal";
+  let currentGrants = extractCourierAttenuations(cacao.attenuation, expectedSpace);
+  if (!isNonEmptyCourierProof(currentGrants)) {
+    fail5("unauthorized", "root CACAO carries no tinycloud.courier permissions");
+  }
+  for (let i = 0; i < p.chain.length; i++) {
+    const jwt = p.chain[i];
+    if (typeof jwt !== "string" || !jwt)
+      fail5("invalid-proof", `hop ${i} must be a compact UCAN string`);
+    if (prevTerminal)
+      fail5("terminal", `hop ${i - 1 >= 0 ? i - 1 : "root"} is terminal and cannot be attenuated`);
+    let parsed;
+    try {
+      parsed = parseSignedCompactUcanAttenuation2(jwt);
+    } catch (e) {
+      fail5("invalid-proof", `hop ${i} signature verification failed: ${e?.message ?? e}`);
+    }
+    const payload = decodeJwtPayload(jwt);
+    const hopCid = parsed.cid;
+    if (req.revokedCids?.has(hopCid))
+      fail5("revoked", `delegation hop ${i} has been revoked`);
+    const iss = principalDid(parsed.payload.iss);
+    if (!iss || iss !== prevAud)
+      fail5("audience-mismatch", `hop ${i} issuer does not match parent audience`);
+    const prf = payload.prf;
+    if (!Array.isArray(prf) || !prf.includes(prevCid)) {
+      fail5("invalid-proof", `hop ${i} does not link parent CID`);
+    }
+    const expSec = payload.exp;
+    if (typeof expSec !== "number" || !Number.isFinite(expSec))
+      fail5("invalid-proof", `hop ${i} missing exp`);
+    const expMs = expSec * 1e3;
+    const nbfSec = payload.nbf;
+    const nbfMs = typeof nbfSec === "number" && Number.isFinite(nbfSec) ? nbfSec * 1e3 : prevNbfMs;
+    if (expMs > prevExpMs)
+      fail5("invalid-proof", `hop ${i} expiry exceeds parent expiry`);
+    if (nbfMs < prevNbfMs)
+      fail5("invalid-proof", `hop ${i} nbf precedes parent nbf`);
+    if (expMs <= nbfMs)
+      fail5("invalid-proof", `hop ${i} expiry must exceed nbf`);
+    if (req.atMs > expMs + CAPABILITY_CLOCK_SKEW_MS)
+      fail5("expired", `hop ${i} expired`);
+    if (req.atMs + CAPABILITY_CLOCK_SKEW_MS < nbfMs)
+      fail5("expired", `hop ${i} is not yet valid`);
+    const hopGrants = extractCourierAttenuations(parsed.payload.att, expectedSpace);
+    if (!isNonEmptyCourierProof(hopGrants)) {
+      fail5("unauthorized", `hop ${i} carries no tinycloud.courier permissions`);
+    }
+    if (!grantsContainAll(currentGrants, hopGrants)) {
+      fail5("unauthorized", `hop ${i} widens parent tinycloud.courier permissions`);
+    }
+    cids.push(hopCid);
+    prevCid = hopCid;
+    prevAud = principalDid(parsed.payload.aud);
+    prevExpMs = expMs;
+    prevNbfMs = nbfMs;
+    prevTerminal = isTerminalFact(payload.fct);
+    currentGrants = hopGrants;
+  }
+  if (prevAud !== req.signerDid) {
+    fail5("audience-mismatch", "terminal delegation audience does not match signerDid");
+  }
+  if (req.ability === "room.create") {
+    if (!hasAbilityOnPath(currentGrants, "rooms/", "room.create")) {
+      fail5("unauthorized", "proof does not grant tinycloud.courier/room.create on rooms/");
+    }
+  } else {
+    if (typeof req.room !== "string" || !ROOM_ID_RE.test(req.room)) {
+      fail5("unauthorized", `room id is required to verify ${req.ability}`);
+    }
+    const targetPath = `rooms/${req.room}`;
+    if (!hasAbilityOnPath(currentGrants, targetPath, req.ability)) {
+      fail5("unauthorized", `proof does not grant tinycloud.courier/${req.ability} on ${targetPath}`);
+    }
+  }
+  return {
+    ok: true,
+    account,
+    spaceId: expectedSpace,
+    cids,
+    expiresAt: prevExpMs,
+    grants: currentGrants
+  };
+}
+function proofFromGrant(grant, chain2 = [], terminalDid) {
+  const account = normalizeAccountDid(grant.ownerDid ?? `did:pkh:eip155:${grant.chainId}:${grant.address}`);
+  const spaceId = agentsSpaceForAccount(account);
+  if (!sameSpace2(grant.spaceId, spaceId)) {
+    fail5("unauthorized", "grant space does not match account agents space");
+  }
+  return {
+    v: 2,
+    account,
+    spaceId,
+    rootCacao: grant.delegationHeader.Authorization.replace(/^Bearer\s+/i, "").trim(),
+    rootCid: grant.delegationCid,
+    chain: [...chain2],
+    terminalDid: principalDid(terminalDid ?? grant.sessionDid)
+  };
+}
+var COURIER_SERVICE, COURIER_SHORT_SERVICE, COURIER_ABILITIES, MANAGER_ABILITIES, MAX_ROOT_LIFETIME_MS, MAX_DELEGATION_HOPS, CAPABILITY_CLOCK_SKEW_MS, ACCOUNT_RE, ACCOUNT_ANY_CASE_RE, DEVICE_RE, ROOM_ID_RE, ABILITY_SET, enc, dec, CapabilityError;
+var init_capabilities2 = __esm({
+  "../courier/dist/mls/capabilities.js"() {
+    "use strict";
+    init_base2();
+    init_canonical_json();
+    init_space();
+    COURIER_SERVICE = "tinycloud.courier";
+    COURIER_SHORT_SERVICE = "courier";
+    COURIER_ABILITIES = [
+      "room.create",
+      "room.admit",
+      "room.remove",
+      "invite.issue",
+      "agent.add",
+      "room.post",
+      "room.join"
+    ];
+    MANAGER_ABILITIES = Object.freeze([
+      "room.create",
+      "room.admit",
+      "room.remove",
+      "invite.issue",
+      "agent.add",
+      "room.post"
+    ]);
+    MAX_ROOT_LIFETIME_MS = 90 * 864e5;
+    MAX_DELEGATION_HOPS = 4;
+    CAPABILITY_CLOCK_SKEW_MS = 3e5;
+    ACCOUNT_RE = /^did:pkh:eip155:([1-9]\d{0,11}):(0x[0-9a-f]{40})$/;
+    ACCOUNT_ANY_CASE_RE = /^did:pkh:eip155:([1-9]\d{0,11}):(0x[0-9a-fA-F]{40})$/;
+    DEVICE_RE = /^did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{44}$/;
+    ROOM_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+    ABILITY_SET = new Set(COURIER_ABILITIES);
+    enc = new TextEncoder();
+    dec = new TextDecoder("utf-8", { fatal: true });
+    CapabilityError = class extends Error {
+      code;
+      constructor(code3, message) {
+        super(`capability: ${message}`);
+        this.code = code3;
+        this.name = "CapabilityError";
+      }
+    };
+  }
+});
+
 // ../courier/dist/mls/mls.js
+function fail6(message) {
+  throw new MlsFailure(message);
+}
 function eq(a, b) {
   if (a.length !== b.length)
     return false;
@@ -33618,34 +35258,35 @@ function wire(kind, bytes3) {
 }
 function unwire(kind, s) {
   if (typeof s !== "string" || !s.startsWith(WIRE[kind]))
-    return fail5(`expected ${kind}`);
+    return fail6(`expected ${kind}`);
   return unb64(s.slice(WIRE[kind].length));
 }
 function decodeMessage(kind, s) {
   const m = decode9(mlsMessageDecoder, unwire(kind, s));
   if (!m || m.version !== protocolVersions.mls10)
-    return fail5(`malformed ${kind}`);
+    return fail6(`malformed ${kind}`);
   return m;
 }
-function parseJson(s, kind) {
+function parseDeviceJson(s) {
   if (typeof s !== "string")
-    return fail5(`malformed ${kind}`);
+    return fail6("malformed device");
   let o;
   try {
     o = JSON.parse(s);
   } catch {
-    return fail5(`malformed ${kind}`);
+    return fail6("malformed device");
   }
-  if (!o || typeof o !== "object" || o.v !== 1 || o.kind !== kind)
-    return fail5(`malformed ${kind}`);
+  if (!o || typeof o !== "object" || o.v !== 1 || o.kind !== "device") {
+    return fail6("malformed device");
+  }
   return o;
 }
 async function digest3(s) {
-  return b642(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(s))));
+  return b642(new Uint8Array(await crypto.subtle.digest("SHA-256", enc2.encode(s))));
 }
 function didFromPublicKey(pub) {
   if (pub.length !== 32)
-    return fail5("bad ed25519 key");
+    return fail6("bad ed25519 key");
   return "did:key:z" + base582.encode(concat2(ED_PREFIX, pub));
 }
 function publicKeyFromDid(did2) {
@@ -33666,17 +35307,79 @@ function identityOf(c) {
   if (c.credentialType !== defaultCredentialTypes.basic || !("identity" in c))
     return void 0;
   try {
-    return dec.decode(c.identity);
+    return dec2.decode(c.identity);
   } catch {
     return void 0;
+  }
+}
+function validVerifiedRecipient(r) {
+  if (!r || typeof r !== "object" || Array.isArray(r))
+    return false;
+  const rec = r;
+  if (typeof rec.value !== "string" || !rec.value || rec.value.length > 256)
+    return false;
+  if (rec.kind === "did")
+    return !!publicKeyFromDid(rec.value);
+  if (rec.kind === "wallet")
+    return WALLET_DID.test(rec.value);
+  if (rec.kind === "email")
+    return rec.value === rec.value.trim().toLowerCase() && EMAIL_CANON.test(rec.value);
+  return false;
+}
+function walletProofMessage(args) {
+  return [
+    "TinyCloud Courier Invite Wallet Proof v3",
+    `inviteId:${args.inviteId}`,
+    `room:${args.room}`,
+    `guest:${args.guest}`,
+    `session:${args.session}`,
+    `wallet:${args.wallet.toLowerCase()}`
+  ].join("\n");
+}
+function normalizeRecoveryBit(v) {
+  if (v === 0 || v === 1)
+    return v;
+  if (v === 27)
+    return 0;
+  if (v === 28)
+    return 1;
+  if (v >= 35)
+    return (v - 35) % 2;
+  return void 0;
+}
+function verifyEip191Signature(expectedAddress, message, sigHex) {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(expectedAddress) || !/^0x[0-9a-fA-F]{130}$/.test(sigHex))
+    return false;
+  try {
+    const sigBytes = new Uint8Array(65);
+    for (let i = 0; i < 65; i++)
+      sigBytes[i] = Number.parseInt(sigHex.slice(2 + i * 2, 4 + i * 2), 16);
+    const recovery = normalizeRecoveryBit(sigBytes[64]);
+    if (recovery === void 0)
+      return false;
+    const recoveredSig = Uint8Array.from([recovery, ...sigBytes.subarray(0, 64)]);
+    const raw = enc2.encode(message);
+    const prefix = enc2.encode(`Ethereum Signed Message:
+${raw.length}`);
+    const prefixed = new Uint8Array(prefix.length + raw.length);
+    prefixed.set(prefix, 0);
+    prefixed.set(raw, prefix.length);
+    const digestBytes3 = keccak_256(prefixed);
+    const rec = secp256k1.recoverPublicKey(recoveredSig, digestBytes3, { prehash: false });
+    const uncomp = secp256k1.Point.fromBytes(rec).toBytes(false);
+    const addrBytes = keccak_256(uncomp.subarray(1)).subarray(12);
+    const recoveredAddr = "0x" + Array.from(addrBytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    return recoveredAddr === expectedAddress.toLowerCase();
+  } catch {
+    return false;
   }
 }
 async function context() {
   suite ??= getCiphersuiteImpl(SUITE);
   return { cipherSuite: await suite, authService };
 }
-async function groupIdFor(owner, channel) {
-  return new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(JSON.stringify(["xyz.tinycloud.courier/mls/v1/group", owner, channel]))));
+async function groupIdFor(account, channel) {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", enc2.encode(JSON.stringify(["xyz.tinycloud.courier/mls/v2/group", normalizeAccountDid(account), channel]))));
 }
 function epochKey(state) {
   return `${b642(state.groupContext.groupId)}|${state.groupContext.epoch}`;
@@ -33686,7 +35389,7 @@ function floorKey(w, state) {
 }
 function requireUncommitted(state) {
   if (committedEpochs.has(epochKey(state)))
-    fail5("stale group state: epoch already committed");
+    fail6("stale group state: epoch already committed");
 }
 function markSpent(hash) {
   spentStates.add(hash);
@@ -33712,35 +35415,48 @@ function requireCurrentEpoch(w, state, hash) {
   if (!floor)
     return;
   if (state.groupContext.epoch < floor.epoch)
-    fail5("stale group state: superseded epoch");
+    fail6("stale group state: superseded epoch");
   if (hash !== floor.hash)
-    fail5("stale group state: resync required");
+    fail6("stale group state: resync required");
 }
 function stateDigest(w) {
-  return digest3(JSON.stringify([w.owner, w.me, w.channel, w.client, w.used, w.usedInvites ?? []]));
+  return digest3(JSON.stringify([w.account, w.me, w.channel, w.client, w.used, w.usedInvites ?? []]));
+}
+function mergeRevoked(w, extra) {
+  const merged = new Set(w.revokedCids ?? []);
+  if (extra)
+    for (const c of extra)
+      merged.add(c);
+  return merged;
 }
 function deviceSecret(me2) {
-  const s = parseJson(me2?.secret, "device");
+  const s = parseDeviceJson(me2?.secret);
   const seed = unb64(s.seed);
   if (seed.length !== 32)
-    fail5("malformed device");
+    fail6("malformed device");
   const pub = ed255192.getPublicKey(seed);
   if (didFromPublicKey(pub) !== s.id || me2.id !== s.id)
-    fail5("device id does not match its key");
+    fail6("device id does not match its key");
   return { s, seed, pub };
 }
 function credentialFor(id) {
-  return { credentialType: defaultCredentialTypes.basic, identity: enc.encode(id) };
+  return { credentialType: defaultCredentialTypes.basic, identity: enc2.encode(id) };
 }
 async function freshPackage(id, seed, pub) {
   const ctx2 = await context();
-  return generateKeyPackageWithKey({ credential: credentialFor(id), signatureKeyPair: { signKey: seed.slice(), publicKey: pub }, cipherSuite: ctx2.cipherSuite });
+  return generateKeyPackageWithKey({
+    credential: credentialFor(id),
+    signatureKeyPair: { signKey: seed.slice(), publicKey: pub },
+    cipherSuite: ctx2.cipherSuite
+  });
 }
-async function device(count) {
+async function deviceFromSeed(seedInput, count) {
+  if (!(seedInput instanceof Uint8Array) || seedInput.length !== 32)
+    fail6("invalid device seed");
   if (!Number.isInteger(count) || count < 0 || count > MAX_PACKAGES)
-    fail5("invalid key package count");
+    fail6("invalid key package count");
   const ctx2 = await context();
-  const seed = ed255192.utils.randomSecretKey();
+  const seed = seedInput.slice();
   const pub = ed255192.getPublicKey(seed);
   const id = didFromPublicKey(pub);
   const stored = [];
@@ -33753,6 +35469,11 @@ async function device(count) {
   const secret = { v: 1, kind: "device", id, seed: b642(seed), packages: stored };
   return { id, secret: JSON.stringify(secret), packages: stored.map((p) => p.pub) };
 }
+async function device(count) {
+  if (!Number.isInteger(count) || count < 0 || count > MAX_PACKAGES)
+    fail6("invalid key package count");
+  return deviceFromSeed(ed255192.utils.randomSecretKey(), count);
+}
 function mlsVarint(n) {
   if (n < 64)
     return new Uint8Array([n]);
@@ -33764,8 +35485,9 @@ function keyPackageSignatureOk(bytes3, pub) {
   const n = bytes3.length;
   if (n < 4 + 66 || bytes3[n - 66] !== 64 || bytes3[n - 65] !== 64)
     return false;
-  const tbs = bytes3.subarray(4, n - 66), sig = bytes3.subarray(n - 64);
-  const label2 = enc.encode("MLS 1.0 KeyPackageTBS");
+  const tbs = bytes3.subarray(4, n - 66);
+  const sig = bytes3.subarray(n - 64);
+  const label2 = enc2.encode("MLS 1.0 KeyPackageTBS");
   try {
     return ed255192.verify(sig, concat2(mlsVarint(label2.length), label2, mlsVarint(tbs.length), tbs), pub);
   } catch {
@@ -33792,7 +35514,9 @@ async function checkPackage(id, pkg, minRemaining) {
       return void 0;
     if (leaf.leafNodeSource !== leafNodeSources.key_package || !("lifetime" in leaf))
       return void 0;
-    const nb = Number(leaf.lifetime.notBefore), na = Number(leaf.lifetime.notAfter), now = nowSec();
+    const nb = Number(leaf.lifetime.notBefore);
+    const na = Number(leaf.lifetime.notAfter);
+    const now = nowSec();
     if (!Number.isSafeInteger(nb) || !Number.isSafeInteger(na) || na < nb || na - nb > MAX_LIFETIME)
       return void 0;
     if (nb > now + CLOCK_SKEW || na < now + minRemaining)
@@ -33811,21 +35535,21 @@ async function usablePackage(id, pkg) {
 }
 async function replenish(me2, count) {
   if (!Number.isInteger(count) || count < 1 || count > MAX_PACKAGES)
-    fail5("invalid key package count");
+    fail6("invalid key package count");
   const { s, seed, pub } = deviceSecret(me2);
   if (!Array.isArray(s.packages))
-    fail5("malformed device");
+    fail6("malformed device");
   const kept = [];
   for (const p of s.packages) {
     if (!p || typeof p.ref !== "string" || typeof p.pub !== "string" || typeof p.priv !== "string")
-      fail5("malformed device");
+      fail6("malformed device");
     if (spentPackages.has(p.ref))
       continue;
     if (await checkPackage(s.id, p.pub, MIN_REMAINING))
       kept.push(p);
   }
   if (kept.length + count > MAX_PACKAGES)
-    fail5("too many key packages");
+    fail6("too many key packages");
   const ctx2 = await context();
   const known = new Set(kept.map((p) => p.ref));
   const fresh = [];
@@ -33833,11 +35557,11 @@ async function replenish(me2, count) {
     const kp = await freshPackage(s.id, seed, pub);
     const ref = b642(await makeKeyPackageRef(kp.publicPackage, ctx2.cipherSuite.hash));
     if (known.has(ref) || spentPackages.has(ref))
-      fail5("key package collision");
+      fail6("key package collision");
     known.add(ref);
     const pubWire = wire("keyPackage", encode5(mlsMessageEncoder, { wireformat: wireformats.mls_key_package, version: protocolVersions.mls10, keyPackage: kp.publicPackage }));
     if (!await checkPackage(s.id, pubWire, MIN_REMAINING))
-      fail5("generated key package failed validation");
+      fail6("generated key package failed validation");
     fresh.push({ ref, pub: pubWire, priv: b642(encode5(privateKeyPackageEncoder, kp.privatePackage)) });
   }
   const next = { ...s, packages: [...kept, ...fresh] };
@@ -33847,27 +35571,37 @@ async function replenish(me2, count) {
 }
 function parseGroupSecret(g) {
   if (!g || typeof g.state !== "string")
-    fail5("malformed group");
-  const w = parseJson(g.state, "group");
-  if (typeof w.owner !== "string" || typeof w.me !== "string" || typeof w.client !== "string" || !Array.isArray(w.used))
-    fail5("malformed group");
+    fail6("malformed group");
+  let o;
+  try {
+    o = JSON.parse(g.state);
+  } catch {
+    return fail6("malformed group");
+  }
+  if (o && typeof o === "object" && o.v === 1) {
+    fail6("group state is from an older Courier version (v1); start a new workspace");
+  }
+  const w = o;
+  if (!w || w.v !== 2 || w.kind !== "group" || typeof w.account !== "string" || typeof w.me !== "string" || typeof w.client !== "string" || !Array.isArray(w.used)) {
+    fail6("malformed group");
+  }
   return w;
 }
 async function decodeGroup(g, w) {
   if (w.channel !== g.channel)
-    fail5("group channel mismatch");
+    fail6("group channel mismatch");
   const state = decode9(clientStateDecoder, unb64(w.client));
   if (!state)
-    return fail5("malformed group state");
-  if (!eq(state.groupContext.groupId, await groupIdFor(w.owner, w.channel)))
-    fail5("group binding mismatch");
+    return fail6("malformed group state");
+  if (!eq(state.groupContext.groupId, await groupIdFor(w.account, w.channel)))
+    fail6("group binding mismatch");
   return state;
 }
 async function load(g) {
   const w = parseGroupSecret(g);
   const hash = await stateDigest(w);
   if (spentStates.has(hash))
-    fail5("stale group state");
+    fail6("stale group state");
   const state = await decodeGroup(g, w);
   requireCurrentEpoch(w, state, hash);
   return { w, state, hash };
@@ -33881,7 +35615,7 @@ function leaves(tree) {
     const id = identityOf(node.leaf.credential);
     const pub = id === void 0 ? void 0 : publicKeyFromDid(id);
     if (id === void 0 || !pub || !eq(pub, node.leaf.signaturePublicKey))
-      fail5("unauthenticated leaf in tree");
+      fail6("unauthenticated leaf in tree");
     out.push({ index: n / 2, id, key: node.leaf.signaturePublicKey });
   }
   return out;
@@ -33900,331 +35634,757 @@ async function save(w, state, spent) {
 }
 function requireActive(state) {
   if (state.groupActiveState.kind !== "active")
-    fail5("not an active member of this group");
-}
-function requireOwner(w) {
-  if (w.me !== w.owner)
-    fail5("only the owner may change membership");
+    fail6("not an active member of this group");
 }
 function validChannel(channel) {
   return typeof channel === "string" && channel.length > 0 && channel.length <= 256;
 }
-async function createGroup2(me2, channel) {
-  if (!validChannel(channel))
-    fail5("invalid channel");
-  const { s, seed, pub } = deviceSecret(me2);
-  const ctx2 = await context();
-  const kp = await freshPackage(s.id, seed, pub);
-  const state = await createGroup({ context: ctx2, groupId: await groupIdFor(s.id, channel), keyPackage: kp.publicPackage, privateKeyPackage: kp.privatePackage });
-  return save({ v: 1, kind: "group", owner: s.id, me: s.id, channel, client: "", used: [] }, state);
+function deviceLeafSeed(w, state) {
+  const own = state.signaturePrivateKey;
+  const seed = own.length === 32 ? own : fail6("unsupported key encoding");
+  if (didFromPublicKey(ed255192.getPublicKey(seed)) !== w.me)
+    fail6("device key mismatch");
+  return seed;
 }
 function attestation(groupId, epoch, ref) {
-  return concat2(enc.encode("xyz.tinycloud.courier/mls/v1/welcome"), lp(groupId), u64(epoch), lp(ref));
+  return concat2(enc2.encode("xyz.tinycloud.courier/mls/v2/welcome"), lp(groupId), u64(epoch), lp(ref));
 }
-function delegatedAdmitAttestation(groupId, epoch, ref, inviteId, guest) {
-  return concat2(enc.encode("xyz.tinycloud.courier/mls/v1/delegated-admit"), lp(groupId), u64(epoch), lp(ref), lp(enc.encode(inviteId)), lp(enc.encode(guest)));
+async function encodeGroupInfoWire(state) {
+  const ctx2 = await context();
+  const gi = await createGroupInfoWithExternalPubAndRatchetTree(state, [], ctx2.cipherSuite);
+  return wire("groupInfo", encode5(mlsMessageEncoder, { wireformat: wireformats.mls_group_info, version: protocolVersions.mls10, groupInfo: gi }));
 }
-function validVerifiedRecipient(r) {
-  if (!r || typeof r !== "object" || Array.isArray(r))
-    return false;
-  const rec = r;
-  if (typeof rec.value !== "string" || !rec.value || rec.value.length > 256)
-    return false;
-  if (rec.kind === "did")
-    return !!publicKeyFromDid(rec.value);
-  if (rec.kind === "wallet")
-    return WALLET_DID.test(rec.value);
-  if (rec.kind === "email")
-    return rec.value === rec.value.trim().toLowerCase() && EMAIL_CANON.test(rec.value);
-  return false;
+function invitePolicyBytesV3(p) {
+  return enc2.encode(canonicalJson([
+    "xyz.tinycloud.courier/mls/v3/invite-policy",
+    p.v,
+    p.inviteId,
+    p.room,
+    p.mode,
+    p.account,
+    p.spaceId,
+    p.issuer,
+    p.issuerProof,
+    p.expiresAt,
+    p.recipient ?? null,
+    p.recipientIdentifier ?? null,
+    ...p.role !== void 0 ? [p.role] : []
+  ]));
 }
-function invitePolicyBytes(p) {
-  return enc.encode(JSON.stringify(["xyz.tinycloud.courier/mls/v1/invite-policy", p.v, p.inviteId, p.room, p.mode, p.owner, p.account, p.spaceId, p.admitter ?? null, p.admitterSession ?? null, p.expiresAt, p.recipient ?? null, p.recipientIdentifier ?? null, ...p.role !== void 0 ? [p.role] : []]));
-}
-function signInvitePolicy(ownerDevice, fields) {
-  const { s, seed } = deviceSecret(ownerDevice);
-  if (s.id !== fields.owner)
-    fail5("invite policy owner does not match device");
+async function signInvitePolicyV3(issuerDevice, issuerProof, fields, opts) {
+  const { s, seed } = deviceSecret(issuerDevice);
+  const account = normalizeAccountDid(fields.account);
   if (!validChannel(fields.room))
-    fail5("invalid room");
+    fail6("invalid room");
   if (fields.mode !== "anyone" && fields.mode !== "person")
-    fail5("invalid invite mode");
+    fail6("invalid invite mode");
   if (fields.mode === "person" && !fields.recipient && !fields.recipientIdentifier)
-    fail5("person invite needs a recipient");
+    fail6("person invite needs a recipient");
   if (fields.mode === "anyone" && (fields.recipient || fields.recipientIdentifier))
-    fail5("anyone invite cannot name a recipient");
+    fail6("anyone invite cannot name a recipient");
   if (!fields.inviteId || typeof fields.inviteId !== "string" || fields.inviteId.length > 128)
-    fail5("invalid inviteId");
+    fail6("invalid inviteId");
   const expMs = Date.parse(fields.expiresAt);
   if (!Number.isFinite(expMs))
-    fail5("invalid invite expiry");
-  if (fields.admitter !== void 0 && !publicKeyFromDid(fields.admitter))
-    fail5("invalid admitter id");
+    fail6("invalid invite expiry");
   if (fields.recipient !== void 0 && !publicKeyFromDid(fields.recipient))
-    fail5("invalid recipient id");
+    fail6("invalid recipient id");
   if (fields.recipientIdentifier !== void 0 && !validVerifiedRecipient(fields.recipientIdentifier))
-    fail5("invalid recipient identifier");
+    fail6("invalid recipient identifier");
   if (fields.role !== void 0 && fields.role !== "human" && fields.role !== "agent")
-    fail5("invalid invite role");
-  const body = { v: 2, ...fields };
-  return { ...body, sig: wire("signature", ed255192.sign(invitePolicyBytes(body), seed)) };
+    fail6("invalid invite role");
+  await verifyCapabilityProof(issuerProof, {
+    account,
+    spaceId: fields.spaceId,
+    room: fields.room,
+    ability: "invite.issue",
+    signerDid: s.id,
+    atMs: opts?.now ?? Date.now(),
+    revokedCids: opts?.revokedCids
+  });
+  const body = {
+    v: 3,
+    ...fields,
+    account,
+    issuer: s.id,
+    issuerProof
+  };
+  return { ...body, sig: wire("signature", ed255192.sign(invitePolicyBytesV3(body), seed)) };
 }
-function verifyInvitePolicy(ownerDid, raw) {
+async function verifyInvitePolicyV3(accountRaw, raw, opts) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw))
-    return false;
+    return void 0;
+  let account;
+  try {
+    account = normalizeAccountDid(accountRaw);
+  } catch {
+    return void 0;
+  }
   const p = raw;
-  const pub = publicKeyFromDid(ownerDid);
-  if (!pub || p.v !== 2 || p.owner !== ownerDid)
-    return false;
-  if (p.mode === "person" ? !p.recipient && !p.recipientIdentifier : p.mode !== "anyone" || p.recipient !== void 0 || p.recipientIdentifier !== void 0)
-    return false;
+  if (p.v !== 3 || typeof p.account !== "string" || p.account.toLowerCase() !== account)
+    return void 0;
+  if (p.mode === "person" ? !p.recipient && !p.recipientIdentifier : p.mode !== "anyone" || p.recipient !== void 0 || p.recipientIdentifier !== void 0) {
+    return void 0;
+  }
   if (!validChannel(p.room) || typeof p.inviteId !== "string" || !p.inviteId || p.inviteId.length > 128)
-    return false;
-  if (typeof p.account !== "string" || !p.account || typeof p.spaceId !== "string" || !p.spaceId)
-    return false;
+    return void 0;
+  if (typeof p.spaceId !== "string" || !p.spaceId)
+    return void 0;
   if (typeof p.expiresAt !== "string" || !Number.isFinite(Date.parse(p.expiresAt)))
-    return false;
-  if (p.admitter !== void 0 && !publicKeyFromDid(p.admitter))
-    return false;
-  if (p.admitterSession !== void 0 && (typeof p.admitterSession !== "string" || !p.admitterSession))
-    return false;
+    return void 0;
+  if (typeof p.issuer !== "string" || !publicKeyFromDid(p.issuer))
+    return void 0;
   if (p.recipient !== void 0 && !publicKeyFromDid(p.recipient))
-    return false;
+    return void 0;
   if (p.recipientIdentifier !== void 0 && !validVerifiedRecipient(p.recipientIdentifier))
-    return false;
+    return void 0;
   if (p.role !== void 0 && p.role !== "human" && p.role !== "agent")
-    return false;
-  if (typeof p.sig !== "string")
-    return false;
+    return void 0;
+  if (!p.issuerProof || typeof p.sig !== "string")
+    return void 0;
+  const pub = publicKeyFromDid(p.issuer);
   try {
     const sig = unwire("signature", p.sig);
     const { sig: _drop, ...rest } = p;
-    return sig.length === 64 && ed255192.verify(sig, invitePolicyBytes(rest), pub);
+    if (sig.length !== 64 || !ed255192.verify(sig, invitePolicyBytesV3(rest), pub))
+      return void 0;
   } catch {
-    return false;
+    return void 0;
   }
+  try {
+    await verifyCapabilityProof(p.issuerProof, {
+      account,
+      spaceId: p.spaceId,
+      room: p.room,
+      ability: "invite.issue",
+      signerDid: p.issuer,
+      atMs: opts?.atMs ?? Date.now(),
+      revokedCids: opts?.revokedCids
+    });
+  } catch {
+    return void 0;
+  }
+  return p;
 }
-function deviceLeafSeed(w, state) {
-  const own = state.signaturePrivateKey;
-  const seed = own.length === 32 ? own : fail5("unsupported key encoding");
-  if (didFromPublicKey(ed255192.getPublicKey(seed)) !== w.me)
-    fail5("device key mismatch");
-  return seed;
+async function verifyExternalInviteRecipient(auth, opts) {
+  const { policy, joiner, joinerSession, recipientProof } = auth;
+  if (policy.recipient && policy.recipient !== joiner)
+    return false;
+  const id = policy.recipientIdentifier;
+  if (!id)
+    return true;
+  if (id.kind === "did")
+    return joiner === id.value;
+  if (id.kind === "wallet") {
+    if (!recipientProof || recipientProof.kind !== "wallet")
+      return false;
+    if (recipientProof.identifier.toLowerCase() !== id.value.toLowerCase())
+      return false;
+    const expectedMsg = walletProofMessage({
+      inviteId: policy.inviteId,
+      room: policy.room,
+      guest: joiner,
+      session: joinerSession ?? joiner,
+      wallet: id.value
+    });
+    if (recipientProof.message !== expectedMsg || typeof recipientProof.sig !== "string")
+      return false;
+    const addr = id.value.slice(id.value.lastIndexOf(":") + 1);
+    return verifyEip191Signature(addr, expectedMsg, recipientProof.sig);
+  }
+  if (id.kind === "email") {
+    if (!recipientProof || recipientProof.kind !== "email")
+      return false;
+    if (recipientProof.identifier.trim().toLowerCase() !== id.value.toLowerCase())
+      return false;
+    const verifier = opts?.verifyEmail;
+    if (!verifier)
+      return false;
+    return verifier({
+      record: recipientProof.credential,
+      email: id.value,
+      holderDid: joiner,
+      sessionDid: joinerSession ?? joiner,
+      now: auth.at
+    }).catch(() => false);
+  }
+  return false;
 }
-function ownerSeed(w, state) {
-  if (w.me !== w.owner)
-    fail5("owner key mismatch");
-  return deviceLeafSeed(w, state);
+async function createGroup2(me2, accountRaw, channel, proof, opts) {
+  if (!validChannel(channel))
+    fail6("invalid channel");
+  const account = normalizeAccountDid(accountRaw);
+  const { s, seed, pub } = deviceSecret(me2);
+  const at = opts?.now ?? Date.now();
+  await verifyCapabilityProof(proof, {
+    account,
+    ability: "room.create",
+    signerDid: s.id,
+    atMs: at,
+    revokedCids: opts?.revokedCids
+  });
+  const ctx2 = await context();
+  const kp = await freshPackage(s.id, seed, pub);
+  const state = await createGroup({
+    context: ctx2,
+    groupId: await groupIdFor(account, channel),
+    keyPackage: kp.publicPackage,
+    privateKeyPackage: kp.privatePackage
+  });
+  const auth = { v: 2, kind: "create", account, room: channel, creator: s.id, proof, at };
+  const groupInfo = await encodeGroupInfoWire(state);
+  const group = await save({ v: 2, kind: "group", account, me: s.id, channel, client: "", used: [] }, state);
+  return { group, groupInfo, auth };
 }
-async function add3(group, id, keyPackage) {
+async function add3(group, id, keyPackage, proof, opts) {
   const { w, state, hash } = await load(group);
-  requireOwner(w);
   requireActive(state);
   requireUncommitted(state);
+  const ability = opts?.ability ?? "room.admit";
+  const at = opts?.now ?? Date.now();
+  await verifyCapabilityProof(proof, {
+    account: w.account,
+    room: w.channel,
+    ability,
+    signerDid: w.me,
+    atMs: at,
+    revokedCids: mergeRevoked(w, opts?.revokedCids)
+  });
   if (!publicKeyFromDid(id))
-    fail5("invalid member id");
+    fail6("invalid member id");
   if (leafOf(state.ratchetTree, id))
-    fail5("already a member");
+    fail6("already a member");
   const m = decodeMessage("keyPackage", keyPackage);
   if (m.wireformat !== wireformats.mls_key_package)
-    return fail5("expected key package");
+    return fail6("expected key package");
   const kp = m.keyPackage;
   if (identityOf(kp.leafNode.credential) !== id)
-    fail5("key package is not bound to this id");
-  const ctx2 = await context();
-  const ref = await makeKeyPackageRef(kp, ctx2.cipherSuite.hash);
-  if (w.used.includes(b642(ref)))
-    fail5("key package already used");
-  const proposal = await processKeyPackage({ context: ctx2, state, keyPackage: kp });
-  const epoch = state.groupContext.epoch + 1n;
-  const sig = ed255192.sign(attestation(state.groupContext.groupId, epoch, ref), ownerSeed(w, state));
-  const r = await createCommit({
-    context: ctx2,
-    state,
-    extraProposals: [proposal],
-    ratchetTreeExtension: true,
-    groupInfoExtensions: [makeCustomExtension({ extensionType: ATTEST_EXT, extensionData: sig })]
-  });
-  if (!r.welcome)
-    fail5("no welcome produced");
-  if (r.newState.groupContext.epoch !== epoch)
-    fail5("unexpected epoch");
-  wipe(r.consumed);
-  committedEpochs.add(epochKey(state));
-  const out = await save({ ...w, used: [...w.used, b642(ref)] }, r.newState, hash);
-  return { group: out, commit: wire("commit", encode5(mlsMessageEncoder, r.commit)), welcome: wire("welcome", encode5(mlsMessageEncoder, r.welcome)) };
-}
-async function addByInvite(group, guestId, keyPackage, policy, now = Date.now()) {
-  const { w, state, hash } = await load(group);
-  requireActive(state);
-  requireUncommitted(state);
-  if (!verifyInvitePolicy(w.owner, policy))
-    fail5("invalid invite policy");
-  if (!policy.admitter || w.me !== policy.admitter)
-    fail5("device is not the authorized invite admitter");
-  if (policy.room !== w.channel)
-    fail5("invite policy mismatch");
-  if (Date.parse(policy.expiresAt) < now)
-    fail5("invite expired");
-  if (!publicKeyFromDid(guestId))
-    fail5("invalid member id");
-  if (policy.recipient && policy.recipient !== guestId)
-    fail5("invite is bound to a different recipient");
-  if ((w.usedInvites ?? []).includes(inviteUse(policy, guestId)))
-    fail5("invite already used");
-  if (leafOf(state.ratchetTree, guestId))
-    fail5("already a member");
-  const m = decodeMessage("keyPackage", keyPackage);
-  if (m.wireformat !== wireformats.mls_key_package)
-    return fail5("expected key package");
-  const kp = m.keyPackage;
-  if (identityOf(kp.leafNode.credential) !== guestId)
-    fail5("key package is not bound to this id");
+    fail6("key package is not bound to this id");
   const ctx2 = await context();
   const ref = await makeKeyPackageRef(kp, ctx2.cipherSuite.hash);
   const refB64 = b642(ref);
   if (w.used.includes(refB64))
-    fail5("key package already used");
+    fail6("key package already used");
   const proposal = await processKeyPackage({ context: ctx2, state, keyPackage: kp });
   const epoch = state.groupContext.epoch + 1n;
-  const admitterSig = b642(ed255192.sign(delegatedAdmitAttestation(state.groupContext.groupId, epoch, ref, policy.inviteId, guestId), deviceLeafSeed(w, state)));
-  const extPayload = enc.encode(JSON.stringify({
-    v: 1,
-    policy,
-    admitter: w.me,
-    guest: guestId,
-    epoch: Number(epoch),
-    ref: refB64,
-    admitterSig
-  }));
+  const auth = {
+    v: 2,
+    kind: "member",
+    account: w.account,
+    room: w.channel,
+    committer: w.me,
+    action: "add",
+    ability,
+    proof,
+    addedId: id,
+    addedKeyPackageRef: refB64,
+    at
+  };
+  const sig = ed255192.sign(attestation(state.groupContext.groupId, epoch, ref), deviceLeafSeed(w, state));
   const r = await createCommit({
     context: ctx2,
     state,
     extraProposals: [proposal],
     ratchetTreeExtension: true,
-    groupInfoExtensions: [makeCustomExtension({ extensionType: DELEGATED_ADMIT_EXT, extensionData: extPayload })]
+    groupInfoExtensions: [makeCustomExtension({ extensionType: ATTEST_EXT, extensionData: sig })],
+    authenticatedData: await authDigest(auth)
   });
   if (!r.welcome)
-    fail5("no welcome produced");
+    fail6("no welcome produced");
   if (r.newState.groupContext.epoch !== epoch)
-    fail5("unexpected epoch");
+    fail6("unexpected epoch");
   wipe(r.consumed);
   committedEpochs.add(epochKey(state));
-  const out = await save({ ...w, used: [...w.used, refB64], usedInvites: [...w.usedInvites ?? [], inviteUse(policy, guestId)] }, r.newState, hash);
-  const auth = { policy, admitter: w.me, guest: guestId, keyPackageRef: refB64, admitterSig };
-  return { group: out, commit: wire("commit", encode5(mlsMessageEncoder, r.commit)), welcome: wire("welcome", encode5(mlsMessageEncoder, r.welcome)), auth };
+  const groupInfo = await encodeGroupInfoWire(r.newState);
+  const out = await save({ ...w, used: [...w.used, refB64] }, r.newState, hash);
+  return {
+    group: out,
+    commit: wire("commit", encode5(mlsMessageEncoder, r.commit)),
+    welcome: wire("welcome", encode5(mlsMessageEncoder, r.welcome)),
+    groupInfo,
+    auth
+  };
 }
-async function remove(group, id) {
+async function remove(group, id, proof, opts) {
   const { w, state, hash } = await load(group);
-  requireOwner(w);
   requireActive(state);
   requireUncommitted(state);
-  if (id === w.owner)
-    fail5("owner cannot remove itself");
-  const leaf = leafOf(state.ratchetTree, id) ?? fail5("not a member");
+  if (id === w.me)
+    fail6("member cannot remove itself");
+  const at = opts?.now ?? Date.now();
+  await verifyCapabilityProof(proof, {
+    account: w.account,
+    room: w.channel,
+    ability: "room.remove",
+    signerDid: w.me,
+    atMs: at,
+    revokedCids: mergeRevoked(w, opts?.revokedCids)
+  });
+  const leaf = leafOf(state.ratchetTree, id) ?? fail6("not a member");
   const ctx2 = await context();
-  const r = await createCommit({ context: ctx2, state, extraProposals: [{ proposalType: defaultProposalTypes.remove, remove: { removed: leaf.index } }] });
+  const auth = {
+    v: 2,
+    kind: "member",
+    account: w.account,
+    room: w.channel,
+    committer: w.me,
+    action: "remove",
+    ability: "room.remove",
+    proof,
+    removedId: id,
+    at
+  };
+  const r = await createCommit({
+    context: ctx2,
+    state,
+    extraProposals: [{ proposalType: defaultProposalTypes.remove, remove: { removed: leaf.index } }],
+    authenticatedData: await authDigest(auth)
+  });
   wipe(r.consumed);
   committedEpochs.add(epochKey(state));
-  return { group: await save(w, r.newState, hash), commit: wire("commit", encode5(mlsMessageEncoder, r.commit)) };
+  const groupInfo = await encodeGroupInfoWire(r.newState);
+  return {
+    group: await save(w, r.newState, hash),
+    commit: wire("commit", encode5(mlsMessageEncoder, r.commit)),
+    groupInfo,
+    auth
+  };
 }
-async function join2(me2, owner, channel, welcome, opts) {
+async function joinExternal(me2, accountRaw, channel, groupInfoWire, auth, opts) {
   if (!validChannel(channel))
-    fail5("invalid channel");
-  const ownerKey = publicKeyFromDid(owner) ?? fail5("invalid owner");
+    fail6("invalid channel");
+  const account = normalizeAccountDid(accountRaw);
+  const { s, seed, pub } = deviceSecret(me2);
+  if (auth.v !== 2 || auth.account.toLowerCase() !== account || auth.room !== channel || auth.joiner !== s.id) {
+    fail6("external join auth mismatch");
+  }
+  const giMsg = decodeMessage("groupInfo", groupInfoWire);
+  if (giMsg.wireformat !== wireformats.mls_group_info)
+    return fail6("expected group info");
+  const gi = giMsg.groupInfo;
+  if (!eq(gi.groupContext.groupId, await groupIdFor(account, channel)))
+    fail6("group info is for a different group");
+  let usedInvites = [];
+  if (auth.kind === "external-member") {
+    await verifyCapabilityProof(auth.proof, {
+      account,
+      room: channel,
+      ability: "room.admit",
+      signerDid: s.id,
+      atMs: auth.at,
+      revokedCids: opts?.revokedCids
+    });
+  } else if (auth.kind === "external-invite") {
+    const verifiedPolicy = await verifyInvitePolicyV3(account, auth.policy, {
+      atMs: auth.at,
+      revokedCids: opts?.revokedCids
+    });
+    if (!verifiedPolicy || verifiedPolicy.room !== channel)
+      fail6("invalid invite policy");
+    if (auth.at > Date.parse(verifiedPolicy.expiresAt) + CLOCK_SKEW * 1e3)
+      fail6("invite expired");
+    if (auth.joinProof) {
+      await verifyCapabilityProof(auth.joinProof, {
+        account,
+        spaceId: verifiedPolicy.spaceId,
+        room: channel,
+        ability: "room.join",
+        signerDid: auth.joinerSession ?? auth.joiner,
+        atMs: auth.at,
+        revokedCids: opts?.revokedCids
+      });
+    }
+    if (!await verifyExternalInviteRecipient({ ...auth, policy: verifiedPolicy }, { verifyEmail: opts?.verifyEmail })) {
+      fail6("invite recipient verification failed");
+    }
+    usedInvites = [inviteUseKey(verifiedPolicy, s.id)];
+  } else {
+    fail6("unsupported external join auth");
+  }
+  const ctx2 = await context();
+  const kp = await freshPackage(s.id, seed, pub);
+  const resync = Boolean(opts?.resync ?? auth.resync);
+  const normalizedAuth = resync ? { ...auth, resync: true } : { ...auth };
+  const aad2 = await authDigest(normalizedAuth);
+  const { commit, newState } = await joinGroupExternal({
+    context: ctx2,
+    groupInfo: gi,
+    keyPackage: kp.publicPackage,
+    privateKeys: kp.privatePackage,
+    resync,
+    authenticatedData: aad2
+  });
+  const nextGroupInfo = await encodeGroupInfoWire(newState);
+  const group = await save({
+    v: 2,
+    kind: "group",
+    account,
+    me: s.id,
+    channel,
+    client: "",
+    used: [],
+    ...usedInvites.length ? { usedInvites } : {}
+  }, newState);
+  return {
+    group,
+    commit: wire("commit", encode5(mlsMessageEncoder, commit)),
+    groupInfo: nextGroupInfo,
+    auth: normalizedAuth
+  };
+}
+async function join2(me2, accountRaw, channel, welcome, auth, opts) {
+  if (!validChannel(channel))
+    fail6("invalid channel");
+  const account = normalizeAccountDid(accountRaw);
   const { s } = deviceSecret(me2);
-  if (s.id === owner)
-    fail5("owner cannot join its own group");
+  if (auth.v !== 2 || auth.kind !== "member" || auth.action !== "add" || !auth.proof) {
+    fail6("welcome requires a valid member add auth proof");
+  }
+  if (auth.account.toLowerCase() !== account || auth.room !== channel)
+    fail6("welcome auth mismatch");
+  const ability = auth.ability ?? "room.admit";
+  if (ability !== "room.admit" && ability !== "agent.add")
+    fail6("welcome requires room.admit or agent.add");
+  await verifyCapabilityProof(auth.proof, {
+    account,
+    room: channel,
+    ability,
+    signerDid: auth.committer,
+    atMs: auth.at,
+    revokedCids: opts?.revokedCids
+  });
   const m = decodeMessage("welcome", welcome);
   if (m.wireformat !== wireformats.mls_welcome)
-    return fail5("expected welcome");
+    return fail6("expected welcome");
   const ctx2 = await context();
   if (m.welcome.cipherSuite !== ctx2.cipherSuite.id)
-    fail5("unexpected ciphersuite");
+    fail6("unexpected ciphersuite");
   const targets = m.welcome.secrets.map((x) => b642(x.newMember));
-  const pkg = s.packages.find((p) => targets.includes(p.ref)) ?? fail5("welcome is not for any unused key package of this device");
+  const pkg = s.packages.find((p) => targets.includes(p.ref)) ?? fail6("welcome is not for any unused key package of this device");
   if (spentPackages.has(pkg.ref))
-    fail5("key package already used");
+    fail6("key package already used");
   const pm = decodeMessage("keyPackage", pkg.pub);
   if (pm.wireformat !== wireformats.mls_key_package)
-    return fail5("malformed device package");
+    return fail6("malformed device package");
   const priv = decode9(privateKeyPackageDecoder, unb64(pkg.priv));
   if (!priv)
-    return fail5("malformed device package");
-  const { state, groupInfoExtensions } = await joinGroupWithExtensions({ context: ctx2, welcome: m.welcome, keyPackage: pm.keyPackage, privateKeys: priv });
-  if (!eq(state.groupContext.groupId, await groupIdFor(owner, channel)))
-    fail5("welcome is for a different group");
+    return fail6("malformed device package");
+  const { state, groupInfoExtensions } = await joinGroupWithExtensions({
+    context: ctx2,
+    welcome: m.welcome,
+    keyPackage: pm.keyPackage,
+    privateKeys: priv
+  });
+  if (!eq(state.groupContext.groupId, await groupIdFor(account, channel)))
+    fail6("welcome is for a different group");
   const tree = leaves(state.ratchetTree);
-  const ownerLeaf = tree.find((l) => l.id === owner);
-  if (!ownerLeaf || ownerLeaf.index !== 0 || !eq(ownerLeaf.key, ownerKey))
-    fail5("pinned owner is not the group creator");
+  const committerLeaf = tree.find((l) => l.id === auth.committer);
+  if (!committerLeaf)
+    fail6("welcome committer is not an active member");
   if (!tree.some((l) => l.id === s.id))
-    fail5("device is not in the welcomed group");
-  const now = opts?.now ?? Date.now();
-  let usedInvites;
+    fail6("device is not in the welcomed group");
   const ext = groupInfoExtensions.find((e) => e.extensionType === ATTEST_EXT);
-  if (ext) {
-    const ok2 = ed255192.verify(ext.extensionData, attestation(state.groupContext.groupId, state.groupContext.epoch, unb64(pkg.ref)), ownerKey);
-    if (!ok2)
-      fail5("welcome not authorized by pinned owner");
-  } else {
-    const dExt = groupInfoExtensions.find((e) => e.extensionType === DELEGATED_ADMIT_EXT);
-    if (!dExt)
-      return fail5("welcome not authorized by pinned owner");
-    let parsed;
-    try {
-      parsed = JSON.parse(dec.decode(dExt.extensionData));
-    } catch {
-      return fail5("malformed delegated welcome extension");
-    }
-    if (parsed?.v !== 1 || !verifyInvitePolicy(owner, parsed.policy))
-      return fail5("delegated welcome has invalid invite policy");
-    const policy = parsed.policy;
-    if (policy.room !== channel || parsed.admitter !== policy.admitter)
-      return fail5("delegated welcome policy mismatch");
-    if (parsed.guest !== s.id || policy.recipient && policy.recipient !== s.id)
-      return fail5("delegated welcome guest mismatch");
-    if (parsed.epoch !== Number(state.groupContext.epoch) || parsed.ref !== pkg.ref)
-      return fail5("delegated welcome binding mismatch");
-    if (Date.parse(policy.expiresAt) + CLOCK_SKEW * 1e3 < now)
-      return fail5("delegated welcome invite expired");
-    const admitterLeaf = tree.find((l) => l.id === parsed.admitter && l.index !== 0);
-    const admitterSigRaw = parsed.admitterSig;
-    if (!admitterLeaf || typeof admitterSigRaw !== "string")
-      return fail5("delegated welcome admitter is not an active member");
-    const sigOk = ed255192.verify(unb64(admitterSigRaw), delegatedAdmitAttestation(state.groupContext.groupId, state.groupContext.epoch, unb64(pkg.ref), policy.inviteId, s.id), admitterLeaf.key);
-    if (!sigOk)
-      return fail5("delegated welcome signature invalid");
-    usedInvites = [inviteUse(policy, s.id)];
-  }
+  if (!ext)
+    fail6("welcome is missing committer attestation");
+  const ok2 = ed255192.verify(ext.extensionData, attestation(state.groupContext.groupId, state.groupContext.epoch, unb64(pkg.ref)), committerLeaf.key);
+  if (!ok2)
+    fail6("welcome attestation signature invalid");
   spentPackages.add(pkg.ref);
   const rest = { ...s, packages: s.packages.filter((p) => p.ref !== pkg.ref) };
   me2.secret = JSON.stringify(rest);
   me2.packages = rest.packages.map((p) => p.pub);
-  return save({ v: 1, kind: "group", owner, me: s.id, channel, client: "", used: [], ...usedInvites ? { usedInvites } : {} }, state);
+  return save({ v: 2, kind: "group", account, me: s.id, channel, client: "", used: [pkg.ref] }, state);
 }
-async function seal3(group, body) {
+async function verifyAndProcessCommit(w, state, commitWire, auth, opts) {
+  if (!auth || auth.v !== 2 || auth.account.toLowerCase() !== w.account.toLowerCase() || auth.room !== w.channel) {
+    fail6("commit auth mismatch");
+  }
+  if (!Number.isSafeInteger(auth.at) || auth.at <= 0)
+    fail6("commit auth missing timestamp");
+  const revoked = mergeRevoked(w, opts?.revokedCids);
+  const expectedAad = await authDigest(auth);
+  const ctx2 = await context();
+  const m = decodeMessage("commit", commitWire);
+  if (m.wireformat === wireformats.mls_private_message) {
+    if (auth.kind !== "member")
+      fail6("private commit requires member auth");
+    const pm = m.privateMessage;
+    if (!eq(pm.groupId, state.groupContext.groupId))
+      fail6("commit is for a different group");
+    if (pm.contentType !== contentTypes.commit)
+      fail6("expected commit content");
+    if (pm.epoch !== state.groupContext.epoch)
+      fail6(pm.epoch < state.groupContext.epoch ? "stale commit" : "commit from a future epoch");
+    const committerLeaf = leafOf(state.ratchetTree, auth.committer) ?? fail6("committer is not an active member");
+    if (committerLeaf.id === w.me)
+      fail6("member applies its own commits locally");
+    let addedKp;
+    let addedId;
+    let removedId;
+    let rejectReason;
+    const callback = (incoming) => {
+      if (incoming.kind !== "commit" || incoming.senderLeafIndex !== committerLeaf.index) {
+        rejectReason = "unexpected commit sender";
+        return "reject";
+      }
+      if (auth.action === "update") {
+        if (incoming.proposals.length === 0)
+          return "accept";
+        for (const p2 of incoming.proposals) {
+          if (p2.senderLeafIndex !== committerLeaf.index || p2.proposal.proposalType !== defaultProposalTypes.update) {
+            rejectReason = "update commit carries unauthorized proposal";
+            return "reject";
+          }
+        }
+        return "accept";
+      }
+      if (incoming.proposals.length !== 1) {
+        rejectReason = "expected single proposal";
+        return "reject";
+      }
+      const p = incoming.proposals[0];
+      if (p.senderLeafIndex !== committerLeaf.index) {
+        rejectReason = "proposal sender mismatch";
+        return "reject";
+      }
+      if (auth.action === "add") {
+        if (p.proposal.proposalType !== defaultProposalTypes.add) {
+          rejectReason = "expected add proposal";
+          return "reject";
+        }
+        const kp = p.proposal.add.keyPackage;
+        addedKp = kp;
+        addedId = identityOf(kp.leafNode.credential);
+        if (!addedId || auth.addedId && addedId !== auth.addedId) {
+          rejectReason = "added identity mismatch";
+          return "reject";
+        }
+        return "accept";
+      }
+      if (auth.action === "remove") {
+        if (p.proposal.proposalType !== defaultProposalTypes.remove) {
+          rejectReason = "expected remove proposal";
+          return "reject";
+        }
+        const targetIdx = p.proposal.remove.removed;
+        const targetLeaf = leaves(state.ratchetTree).find((l) => l.index === targetIdx);
+        removedId = targetLeaf?.id;
+        if (!removedId || auth.removedId && removedId !== auth.removedId) {
+          rejectReason = "removed identity mismatch";
+          return "reject";
+        }
+        return "accept";
+      }
+      rejectReason = "unknown commit action";
+      return "reject";
+    };
+    if (auth.action === "add") {
+      const ability = auth.ability ?? "room.admit";
+      if (ability !== "room.admit" && ability !== "agent.add")
+        fail6("add commit requires room.admit or agent.add");
+      if (!auth.proof)
+        fail6("add commit requires capability proof");
+      await verifyCapabilityProof(auth.proof, {
+        account: w.account,
+        room: w.channel,
+        ability,
+        signerDid: auth.committer,
+        atMs: auth.at,
+        revokedCids: revoked
+      });
+    } else if (auth.action === "remove") {
+      if (!auth.proof)
+        fail6("remove commit requires capability proof");
+      await verifyCapabilityProof(auth.proof, {
+        account: w.account,
+        room: w.channel,
+        ability: "room.remove",
+        signerDid: auth.committer,
+        atMs: auth.at,
+        revokedCids: revoked
+      });
+    }
+    const r = await processMessage({ context: ctx2, state, message: m, callback });
+    if (r.kind !== "newState" || r.actionTaken !== "accept") {
+      fail6(rejectReason ?? "unexpected commit rejected");
+    }
+    if (!eq(r.aad, expectedAad))
+      fail6("commit authenticatedData does not match auth proof");
+    if (r.senderLeafIndex !== committerLeaf.index)
+      fail6("commit sender mismatch");
+    const removed = r.newState.groupActiveState.kind === "removedFromGroup";
+    if (!removed && r.newState.groupContext.epoch !== state.groupContext.epoch + 1n)
+      fail6("unexpected epoch");
+    wipe(r.consumed);
+    const nextUsed = [...w.used];
+    if (addedKp) {
+      const refB64 = b642(await makeKeyPackageRef(addedKp, ctx2.cipherSuite.hash));
+      if (auth.addedKeyPackageRef && auth.addedKeyPackageRef !== refB64)
+        fail6("key package ref mismatch");
+      if (w.used.includes(refB64))
+        fail6("key package already used");
+      nextUsed.push(refB64);
+    }
+    return { nextState: r.newState, used: nextUsed, usedInvites: [...w.usedInvites ?? []] };
+  }
+  if (m.wireformat === wireformats.mls_public_message) {
+    if (auth.kind !== "external-member" && auth.kind !== "external-invite") {
+      fail6("public commit requires external join auth");
+    }
+    const pubMsg = m.publicMessage;
+    if (!eq(pubMsg.content.groupId, state.groupContext.groupId))
+      fail6("external commit is for a different group");
+    if (pubMsg.content.contentType !== contentTypes.commit)
+      return fail6("expected external commit content");
+    if (pubMsg.content.epoch !== state.groupContext.epoch) {
+      fail6(pubMsg.content.epoch < state.groupContext.epoch ? "stale external commit" : "external commit from future epoch");
+    }
+    if (pubMsg.content.sender.senderType !== senderTypes.new_member_commit) {
+      fail6("public commit must use new_member_commit sender");
+    }
+    const joinerLeafNode = pubMsg.content.commit.path?.leafNode;
+    if (!joinerLeafNode)
+      fail6("external commit missing update path leaf");
+    const joinerDid = identityOf(joinerLeafNode.credential);
+    if (!joinerDid || joinerDid !== auth.joiner)
+      fail6("external commit joiner identity mismatch");
+    if (joinerDid === w.me && !auth.resync)
+      fail6("device already in group");
+    let nextUsedInvites = [...w.usedInvites ?? []];
+    if (auth.kind === "external-member") {
+      await verifyCapabilityProof(auth.proof, {
+        account: w.account,
+        room: w.channel,
+        ability: "room.admit",
+        signerDid: auth.joiner,
+        atMs: auth.at,
+        revokedCids: revoked
+      });
+    } else {
+      const policy = await verifyInvitePolicyV3(w.account, auth.policy, { atMs: auth.at, revokedCids: revoked });
+      if (!policy || policy.room !== w.channel)
+        fail6("external invite policy invalid");
+      if (auth.at > Date.parse(policy.expiresAt) + CLOCK_SKEW * 1e3)
+        fail6("external invite expired");
+      const useKey = inviteUseKey(policy, auth.joiner);
+      if (nextUsedInvites.includes(useKey))
+        fail6("invite already used");
+      if (auth.joinProof) {
+        await verifyCapabilityProof(auth.joinProof, {
+          account: w.account,
+          spaceId: policy.spaceId,
+          room: w.channel,
+          ability: "room.join",
+          signerDid: auth.joinerSession ?? auth.joiner,
+          atMs: auth.at,
+          revokedCids: revoked
+        });
+      }
+      if (!await verifyExternalInviteRecipient({ ...auth, policy }, { verifyEmail: opts?.verifyEmail })) {
+        fail6("external invite recipient proof invalid");
+      }
+      nextUsedInvites = [...nextUsedInvites, useKey];
+    }
+    let rejectReason;
+    const callback = (incoming) => {
+      if (incoming.kind !== "commit" || incoming.senderLeafIndex !== void 0) {
+        rejectReason = "external commit must be from new_member_commit";
+        return "reject";
+      }
+      let externalInits = 0;
+      let removes = 0;
+      for (const p of incoming.proposals) {
+        const pt = p.proposal.proposalType;
+        if (pt === defaultProposalTypes.external_init) {
+          externalInits++;
+        } else if (pt === defaultProposalTypes.remove) {
+          if (!auth.resync || removes > 0) {
+            rejectReason = "external commit contains unauthorized remove";
+            return "reject";
+          }
+          const idx = p.proposal.remove.removed;
+          const prior = leaves(state.ratchetTree).find((l) => l.index === idx);
+          if (!prior || prior.id !== auth.joiner) {
+            rejectReason = "external commit resync remove must target the joining device itself";
+            return "reject";
+          }
+          removes++;
+        } else {
+          rejectReason = "external commit contains forbidden proposal type";
+          return "reject";
+        }
+      }
+      if (externalInits !== 1) {
+        rejectReason = "external commit must include exactly one external_init proposal";
+        return "reject";
+      }
+      return "accept";
+    };
+    const r = await processMessage({ context: ctx2, state, message: m, callback });
+    if (r.kind !== "newState" || r.actionTaken !== "accept") {
+      fail6(rejectReason ?? "unexpected external commit rejected");
+    }
+    if (!eq(r.aad, expectedAad))
+      fail6("external commit authenticatedData does not match auth proof");
+    if (r.newState.groupContext.epoch !== state.groupContext.epoch + 1n)
+      fail6("unexpected epoch");
+    wipe(r.consumed);
+    return { nextState: r.newState, used: [...w.used], usedInvites: nextUsedInvites };
+  }
+  return fail6("expected commit message");
+}
+async function advance(group, commit, auth, opts) {
+  const { w, state, hash } = await load(group);
+  requireActive(state);
+  const { nextState, used, usedInvites } = await verifyAndProcessCommit(w, state, commit, auth, opts);
+  return save({ ...w, used, usedInvites }, nextState, hash);
+}
+async function isValidCommit(group, commit, auth, opts) {
+  try {
+    const w = parseGroupSecret(group);
+    const state = await decodeGroup(group, w);
+    if (state.groupActiveState.kind !== "active")
+      return false;
+    await verifyAndProcessCommit(w, state, commit, auth, opts);
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function seal3(group, body, opts) {
   if (typeof body !== "string")
-    fail5("body must be a string");
+    fail6("body must be a string");
   const { w, state: loaded, hash } = await load(group);
   let state = loaded;
   requireActive(state);
+  let payload = body;
+  if (opts?.postProof) {
+    await verifyCapabilityProof(opts.postProof, {
+      account: w.account,
+      room: w.channel,
+      ability: "room.post",
+      signerDid: w.me,
+      atMs: opts.now ?? Date.now(),
+      revokedCids: mergeRevoked(w, opts.revokedCids)
+    });
+    payload = JSON.stringify({ __courierPost: 2, body, postProof: opts.postProof });
+  }
   const ctx2 = await context();
   const key = sendKey(state);
   const high = sendHigh.get(key);
   if (high !== void 0) {
     const gap = high - sendGeneration(state);
     if (gap > MAX_SEND_SKIP)
-      fail5("restored group state is too far behind; resync");
+      fail6("restored group state is too far behind; resync");
     for (let i = 0; i < gap; i++) {
       const d = await createApplicationMessage({ context: ctx2, state, message: new Uint8Array(0) });
       wipe(d.consumed);
       state = d.newState;
     }
     if (sendGeneration(state) < high)
-      fail5("cannot advance send ratchet");
+      fail6("cannot advance send ratchet");
   }
-  const r = await createApplicationMessage({ context: ctx2, state, message: enc.encode(body) });
+  const r = await createApplicationMessage({ context: ctx2, state, message: enc2.encode(payload) });
   wipe(r.consumed);
   sendHigh.set(key, Math.max(high ?? 0, sendGeneration(r.newState)));
   return { group: await save(w, r.newState, hash), packet: wire("packet", encode5(mlsMessageEncoder, r.message)) };
@@ -34238,145 +36398,67 @@ function sendGeneration(state) {
 function sendKey(state) {
   return `${b642(state.groupContext.groupId)}|${state.groupContext.epoch}|${ownLeafIndex(state)}`;
 }
-async function open3(group, packet) {
+async function open3(group, packet, opts) {
   const { w, state, hash } = await load(group);
   requireActive(state);
   const m = decodeMessage("packet", packet);
   if (m.wireformat !== wireformats.mls_private_message)
-    return fail5("expected encrypted application packet");
+    return fail6("expected encrypted application packet");
   const pm = m.privateMessage;
   if (!eq(pm.groupId, state.groupContext.groupId))
-    fail5("packet is for a different group");
+    fail6("packet is for a different group");
   if (pm.contentType !== contentTypes.application)
-    fail5("expected application content");
+    fail6("expected application content");
   if (pm.epoch !== state.groupContext.epoch)
-    fail5("packet outside current epoch");
+    fail6("packet outside current epoch");
   const tree = state.ratchetTree;
   const r = await processMessage({ context: await context(), state, message: m, callback: rejectAllHandshakes });
   if (r.kind !== "applicationMessage")
-    return fail5("expected application message");
+    return fail6("expected application message");
   wipe(r.consumed);
   const node = tree[r.senderLeafIndex * 2];
   if (!node || node.nodeType !== nodeTypes.leaf)
-    return fail5("unknown sender");
+    return fail6("unknown sender");
   const sender = identityOf(node.leaf.credential);
   const key = sender === void 0 ? void 0 : publicKeyFromDid(sender);
   if (!sender || !key || !eq(key, node.leaf.signaturePublicKey))
-    return fail5("unauthenticated sender");
-  let body;
+    return fail6("unauthenticated sender");
+  let rawBody;
   try {
-    body = dec.decode(r.message);
+    rawBody = dec2.decode(r.message);
   } catch {
-    return fail5("body is not utf-8");
+    return fail6("body is not utf-8");
   }
-  return { group: await save(w, r.newState, hash), sender, body };
-}
-async function advance(group, owner, commit, auth, opts) {
-  const { w, state, hash } = await load(group);
-  if (owner !== w.owner)
-    fail5("owner does not match pinned owner");
-  requireActive(state);
-  if (w.me === w.owner && !auth)
-    fail5("owner applies its own commits locally");
-  const m = decodeMessage("commit", commit);
-  if (m.wireformat !== wireformats.mls_private_message)
-    return fail5("expected encrypted commit");
-  const pm = m.privateMessage;
-  if (!eq(pm.groupId, state.groupContext.groupId))
-    fail5("commit is for a different group");
-  if (pm.contentType !== contentTypes.commit)
-    fail5("expected commit content");
-  if (pm.epoch !== state.groupContext.epoch)
-    fail5(pm.epoch < state.groupContext.epoch ? "stale commit" : "commit from a future epoch");
-  const ctx2 = await context();
-  const ownerLeaf = leafOf(state.ratchetTree, owner)?.index ?? fail5("owner not in group");
-  if (!auth) {
-    const callback2 = (incoming) => {
-      if (incoming.kind !== "commit" || incoming.senderLeafIndex !== ownerLeaf)
-        return "reject";
-      for (const p of incoming.proposals) {
-        if (p.senderLeafIndex !== ownerLeaf)
-          return "reject";
-        const t = p.proposal.proposalType;
-        if (t !== defaultProposalTypes.add && t !== defaultProposalTypes.remove)
-          return "reject";
-        if (t === defaultProposalTypes.remove && p.proposal.remove.removed === ownerLeaf)
-          return "reject";
-      }
-      return "accept";
-    };
-    const r2 = await processMessage({ context: ctx2, state, message: m, callback: callback2 });
-    if (r2.kind !== "newState" || r2.actionTaken !== "accept")
-      return fail5("unexpected commit rejected");
-    if (r2.senderLeafIndex !== ownerLeaf)
-      fail5("commit not from owner");
-    wipe(r2.consumed);
-    const removed = r2.newState.groupActiveState.kind === "removedFromGroup";
-    if (!removed && r2.newState.groupContext.epoch !== state.groupContext.epoch + 1n)
-      fail5("unexpected epoch");
-    return save(w, r2.newState, hash);
+  let body = rawBody;
+  let asAccount;
+  if (rawBody.startsWith('{"__courierPost":2,')) {
+    let parsed;
+    try {
+      parsed = JSON.parse(rawBody);
+    } catch {
+      return fail6("malformed post envelope");
+    }
+    if (parsed.__courierPost !== 2 || typeof parsed.body !== "string" || !parsed.postProof) {
+      return fail6("malformed post envelope");
+    }
+    await verifyCapabilityProof(parsed.postProof, {
+      account: w.account,
+      room: w.channel,
+      ability: "room.post",
+      signerDid: sender,
+      atMs: opts?.now ?? Date.now(),
+      revokedCids: mergeRevoked(w, opts?.revokedCids)
+    });
+    body = parsed.body;
+    asAccount = w.account;
   }
-  if (w.me === auth.admitter)
-    fail5("admitter applies its own commits locally");
-  if (!verifyInvitePolicy(w.owner, auth.policy))
-    fail5("invalid delegated admit policy");
-  const policy = auth.policy;
-  if (policy.room !== w.channel || policy.admitter !== auth.admitter)
-    fail5("delegated admit policy mismatch");
-  const now = opts?.now ?? Date.now();
-  if (Date.parse(policy.expiresAt) + CLOCK_SKEW * 1e3 < now)
-    fail5("delegated admit invite expired");
-  if (!publicKeyFromDid(auth.guest))
-    fail5("invalid guest id");
-  if (policy.recipient && policy.recipient !== auth.guest)
-    fail5("delegated admit recipient mismatch");
-  if ((w.usedInvites ?? []).includes(inviteUse(policy, auth.guest)))
-    fail5("invite already used");
-  if (w.used.includes(auth.keyPackageRef))
-    fail5("key package already used");
-  if (leafOf(state.ratchetTree, auth.guest))
-    fail5("guest is already a member");
-  const admitterLeaf = leafOf(state.ratchetTree, auth.admitter);
-  if (!admitterLeaf || admitterLeaf.index === ownerLeaf)
-    return fail5("admitter is not an active non-owner member");
-  const admitterIdx = admitterLeaf.index;
-  const sigOk = ed255192.verify(unb64(auth.admitterSig), delegatedAdmitAttestation(state.groupContext.groupId, state.groupContext.epoch + 1n, unb64(auth.keyPackageRef), policy.inviteId, auth.guest), admitterLeaf.key);
-  if (!sigOk)
-    return fail5("delegated admit signature invalid");
-  let addedKp;
-  const callback = (incoming) => {
-    if (incoming.kind !== "commit" || incoming.senderLeafIndex !== admitterIdx)
-      return "reject";
-    if (incoming.proposals.length !== 1)
-      return "reject";
-    const p = incoming.proposals[0];
-    if (p.senderLeafIndex !== admitterIdx || p.proposal.proposalType !== defaultProposalTypes.add)
-      return "reject";
-    const kp = p.proposal.add.keyPackage;
-    if (identityOf(kp.leafNode.credential) !== auth.guest)
-      return "reject";
-    addedKp = kp;
-    return "accept";
-  };
-  const r = await processMessage({ context: ctx2, state, message: m, callback });
-  if (r.kind !== "newState" || r.actionTaken !== "accept" || !addedKp)
-    return fail5("unexpected delegated commit rejected");
-  if (r.senderLeafIndex !== admitterIdx)
-    return fail5("commit not from admitter");
-  if (b642(await makeKeyPackageRef(addedKp, ctx2.cipherSuite.hash)) !== auth.keyPackageRef)
-    fail5("delegated commit key package ref mismatch");
-  if (r.newState.groupContext.epoch !== state.groupContext.epoch + 1n)
-    fail5("unexpected epoch");
-  wipe(r.consumed);
-  if (w.me === w.owner)
-    committedEpochs.add(epochKey(state));
-  return save({ ...w, used: [...w.used, auth.keyPackageRef], usedInvites: [...w.usedInvites ?? [], inviteUse(policy, auth.guest)] }, r.newState, hash);
+  return { group: await save(w, r.newState, hash), sender, body, ...asAccount ? { asAccount } : {} };
 }
 async function sign3(me2, body) {
   if (typeof body !== "string")
-    fail5("body must be a string");
+    fail6("body must be a string");
   const { seed } = deviceSecret(me2);
-  return wire("signature", ed255192.sign(concat2(SIGN_LABEL, enc.encode(body)), seed));
+  return wire("signature", ed255192.sign(concat2(SIGN_LABEL, enc2.encode(body)), seed));
 }
 async function verify3(id, body, signature) {
   try {
@@ -34384,7 +36466,7 @@ async function verify3(id, body, signature) {
     if (!pub || typeof body !== "string")
       return false;
     const sig = unwire("signature", signature);
-    return sig.length === 64 && ed255192.verify(sig, concat2(SIGN_LABEL, enc.encode(body)), pub);
+    return sig.length === 64 && ed255192.verify(sig, concat2(SIGN_LABEL, enc2.encode(body)), pub);
   } catch {
     return false;
   }
@@ -34405,61 +36487,73 @@ async function restoreUnpublished(group) {
 }
 function restoreUnpublishedDevice(before, after) {
   if (before.id !== after.id)
-    fail5("device mismatch");
+    fail6("device mismatch");
   const { s } = deviceSecret(before);
   const keep = new Set(deviceSecret(after).s.packages.map((p) => p.ref));
   for (const p of s.packages)
     if (!keep.has(p.ref))
       spentPackages.delete(p.ref);
 }
-var SUITE, ATTEST_EXT, DELEGATED_ADMIT_EXT, MAX_PACKAGES, MIN_REMAINING, MAX_LIFETIME, CLOCK_SKEW, MAX_SEND_SKIP, enc, dec, WIRE, MlsFailure, fail5, b642, unb64, ED_PREFIX, authService, suite, MAX_SPENT_STATES, MAX_TRACKED_GROUPS, spentStates, spentPackages, epochFloor, sendHigh, committedEpochs, nowSec, wipe, WALLET_DID, EMAIL_CANON, inviteUse, rejectAllHandshakes, SIGN_LABEL;
+var SUITE, ATTEST_EXT, MAX_PACKAGES, MIN_REMAINING, MAX_LIFETIME, CLOCK_SKEW, MAX_SEND_SKIP, enc2, dec2, WIRE, MlsFailure, b642, unb64, ED_PREFIX, WALLET_DID, EMAIL_CANON, authService, suite, MAX_SPENT_STATES, MAX_TRACKED_GROUPS, spentStates, spentPackages, epochFloor, sendHigh, committedEpochs, nowSec, wipe, inviteUseKey, rejectAllHandshakes, SIGN_LABEL;
 var init_mls = __esm({
   "../courier/dist/mls/mls.js"() {
     "use strict";
     init_ed255192();
+    init_secp256k1();
+    init_sha3();
     init_base2();
     init_src();
+    init_canonical_json();
+    init_capabilities2();
     SUITE = "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519";
     ATTEST_EXT = 61633;
-    DELEGATED_ADMIT_EXT = 61634;
     MAX_PACKAGES = 256;
     MIN_REMAINING = 2 * 86400;
     MAX_LIFETIME = 40 * 86400;
     CLOCK_SKEW = 300;
     MAX_SEND_SKIP = 150;
-    enc = new TextEncoder();
-    dec = new TextDecoder("utf-8", { fatal: true });
-    WIRE = { keyPackage: "ckp1.", welcome: "cwl1.", commit: "ccm1.", packet: "cpk1.", signature: "csg1." };
+    enc2 = new TextEncoder();
+    dec2 = new TextDecoder("utf-8", { fatal: true });
+    WIRE = {
+      keyPackage: "ckp1.",
+      welcome: "cwl1.",
+      commit: "ccm1.",
+      packet: "cpk1.",
+      signature: "csg1.",
+      groupInfo: "cgi1."
+    };
     MlsFailure = class extends Error {
       constructor(message) {
         super(`mls: ${message}`);
         this.name = "MlsFailure";
       }
     };
-    fail5 = (message) => {
-      throw new MlsFailure(message);
-    };
     b642 = (b) => base64urlnopad.encode(b);
     unb64 = (s) => {
       try {
         return base64urlnopad.decode(s);
       } catch {
-        return fail5("malformed base64");
+        return fail6("malformed base64");
       }
     };
     ED_PREFIX = new Uint8Array([237, 1]);
+    WALLET_DID = /^did:pkh:eip155:(\d{1,12}):(0x[0-9a-f]{40})$/;
+    EMAIL_CANON = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     authService = {
       batchSize: 64,
       async validateCredentialBatch(batches) {
-        for (const batch of batches)
+        for (const batch of batches) {
           for (const item of batch) {
             const id = identityOf(item.credential);
             const pub = id === void 0 ? void 0 : publicKeyFromDid(id);
-            if (!pub || !eq(pub, item.signaturePublicKey))
+            if (!pub || !eq(pub, item.signaturePublicKey)) {
               return { kind: "error", error: "credential is not bound to its did:key" };
-            if (item.oldCredential && identityOf(item.oldCredential.credential) !== id)
+            }
+            if (item.oldCredential && identityOf(item.oldCredential.credential) !== id) {
               return { kind: "error", error: "identity change" };
+            }
           }
+        }
         return { kind: "ok" };
       }
     };
@@ -34472,454 +36566,23 @@ var init_mls = __esm({
     committedEpochs = /* @__PURE__ */ new Set();
     nowSec = () => Math.floor(Date.now() / 1e3);
     wipe = (xs) => xs.forEach(zeroOutUint8Array);
-    WALLET_DID = /^did:pkh:eip155:(\d{1,12}):(0x[0-9a-f]{40})$/;
-    EMAIL_CANON = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    inviteUse = (p, guest) => p.mode === "person" ? p.inviteId : p.inviteId + "\n" + guest;
+    inviteUseKey = (p, guest) => p.mode === "person" ? p.inviteId : `${p.inviteId}
+${guest}`;
     rejectAllHandshakes = () => "reject";
-    SIGN_LABEL = enc.encode("xyz.tinycloud.courier/sign/v1\n");
+    SIGN_LABEL = enc2.encode("xyz.tinycloud.courier/sign/v1\n");
   }
 });
 
 // ../courier/dist/mls/ports.js
-var STREAM, AUTH, INVITES;
+var STREAM, ROOMS, REVOCATIONS, AUTH, INVITES;
 var init_ports = __esm({
   "../courier/dist/mls/ports.js"() {
     "use strict";
     STREAM = "xyz.tinycloud.courier/streams/";
+    ROOMS = "xyz.tinycloud.courier/rooms/";
+    REVOCATIONS = "xyz.tinycloud.courier/revocations/";
     AUTH = "xyz.tinycloud.courier/authority/owner";
     INVITES = "xyz.tinycloud.courier/invites/";
-  }
-});
-
-// ../courier/dist/mls/delivery.js
-function seg(name2, v) {
-  if (typeof v !== "string" || !SEG2.test(v) || Object.hasOwn(Object.prototype, v))
-    throw new DeliveryError("INVALID", `invalid ${name2}`);
-  return v;
-}
-function int(name2, v) {
-  if (!Number.isSafeInteger(v) || v < 0 || v > 999999999999)
-    throw new DeliveryError("INVALID", `invalid ${name2}`);
-  return v;
-}
-function streamKey(channel, sender, epoch, seq) {
-  return STREAM + seg("channel", channel) + "/" + seg("sender", sender) + "/" + int("epoch", epoch) + "/" + String(int("seq", seq)).padStart(12, "0");
-}
-function commitKey(channel, epoch) {
-  return STREAM + seg("channel", channel) + "/commits/" + int("epoch", epoch);
-}
-function asKv(x) {
-  const k2 = x;
-  if (!k2 || typeof k2.get !== "function" || typeof k2.put !== "function")
-    throw new DeliveryError("KV_UNAVAILABLE", "kv service unavailable");
-  return k2;
-}
-function fail6(op, e) {
-  throw new DeliveryError(e.code || "KV_ERROR", `${op} failed: ${e.code}`);
-}
-function decode10(data) {
-  let v = data;
-  if (typeof v === "string") {
-    if (v.length > LIMITS.frame + 64)
-      return;
-    try {
-      v = JSON.parse(v);
-    } catch {
-      return;
-    }
-  }
-  if (!v || typeof v !== "object" || Array.isArray(v))
-    return;
-  const f = v.frame;
-  return typeof f === "string" && f.length <= LIMITS.frame ? f : void 0;
-}
-function delivery(access, actor) {
-  const channels = /* @__PURE__ */ new Set();
-  const wakeSync = /* @__PURE__ */ new Set();
-  const remember2 = (ch) => {
-    const added = !channels.has(ch);
-    if (!channels.has(ch) && channels.size >= LIMITS.senders)
-      channels.delete(channels.values().next().value);
-    channels.add(ch);
-    if (added)
-      for (const fn2 of wakeSync)
-        fn2();
-  };
-  async function op(channel, fn2, okCodes = []) {
-    let last = { code: "KV_ERROR", message: "" };
-    for (let i = 0; i <= LIMITS.retries; i++) {
-      if (i)
-        await sleep2(LIMITS.backoff * 2 ** (i - 1));
-      let r;
-      try {
-        r = await fn2(asKv(await access.kv(channel)));
-      } catch (e) {
-        if (e instanceof DeliveryError)
-          throw e;
-        last = { code: "NETWORK_ERROR", message: String(e?.message ?? e) };
-        continue;
-      }
-      if (r.ok || okCodes.includes(r.error.code))
-        return r;
-      if (!RETRY.has(r.error.code))
-        return r;
-      last = r.error;
-    }
-    return { ok: false, error: last };
-  }
-  async function read3(channel, key) {
-    const r = await op(channel, (kv2) => kv2.get(key, { source: "network", prefix: "", timeout: 8e3, maxResponseBytes: 2 * LIMITS.frame }), [NOT_FOUND]);
-    if (r.ok) {
-      const v = decode10(r.data.data);
-      return v === void 0 ? { kind: "corrupt" } : { kind: "found", value: v };
-    }
-    if (r.error.code === NOT_FOUND)
-      return { kind: "missing" };
-    fail6("get", r.error);
-  }
-  async function anyExists(channel, keys2) {
-    const r = await op(channel, async (kv2) => {
-      for (const k2 of keys2) {
-        const h = await kv2.get(k2, { source: "network", prefix: "", timeout: 8e3, maxResponseBytes: 2 * LIMITS.frame });
-        if (h.ok)
-          return { ok: true, data: true };
-        if (h.error.code !== NOT_FOUND)
-          return h;
-      }
-      return { ok: true, data: false };
-    });
-    if (!r.ok)
-      fail6("probe", r.error);
-    return r.data;
-  }
-  const mayWrite = (sender) => actor === "" || sender === actor;
-  return {
-    async fence(channel, epoch, owner) {
-      if (actor !== "")
-        throw new DeliveryError("FORBIDDEN", "only the owner can close an epoch");
-      const key = streamKey(channel, owner, epoch, 0).slice(0, -12) + "closed";
-      const r = await op(channel, (kv2) => kv2.put(key, JSON.stringify({ frame: "closed" }), { prefix: "", ifNoneMatch: "*", contentType: "application/json", timeout: 8e3 }), [PRECONDITION]);
-      if (r.ok)
-        return;
-      const cur = await read3(channel, key);
-      if (cur.kind !== "found" || cur.value !== "closed")
-        throw new DeliveryError("CONFLICT", "epoch marker unavailable");
-    },
-    async closed(channel, epoch, owner) {
-      const key = streamKey(channel, owner, epoch, 0).slice(0, -12) + "closed";
-      return (await read3(channel, key)).kind !== "missing";
-    },
-    async append(channel, epoch, sender, seq, value2) {
-      const key = streamKey(channel, sender, epoch, seq);
-      if (!mayWrite(sender))
-        throw new DeliveryError("FORBIDDEN", "cross-sender write refused");
-      if (typeof value2 !== "string" || value2.length > LIMITS.frame)
-        throw new DeliveryError("INVALID", "invalid frame");
-      remember2(channel);
-      const body = JSON.stringify({ frame: value2 });
-      const r = await op(channel, (kv2) => kv2.put(key, body, { ifNoneMatch: "*", contentType: "application/json", prefix: "", timeout: 8e3 }), [PRECONDITION]);
-      if (r.ok)
-        return;
-      if (r.error.code !== PRECONDITION && !RETRY.has(r.error.code))
-        fail6("put", r.error);
-      const cur = await read3(channel, key);
-      if (cur.kind === "found" && cur.value === value2)
-        return;
-      if (cur.kind === "missing")
-        throw new DeliveryError("KV_ERROR", "precondition failed on missing key");
-      throw new DeliveryError("CONFLICT", "sequence already used by a different frame");
-    },
-    async drain(channel, epoch, senders, cursor, visit) {
-      seg("channel", channel);
-      int("epoch", epoch);
-      remember2(channel);
-      const list = [...new Set(senders)].sort();
-      if (list.length > LIMITS.maxSenders)
-        throw new DeliveryError("LIMIT", "too many senders");
-      list.forEach((s) => seg("sender", s));
-      if (!cursor.seen || typeof cursor.seen !== "object")
-        cursor.seen = {};
-      const prev = typeof cursor.epoch === "number" ? cursor.epoch : void 0;
-      if (prev !== void 0 && epoch < prev)
-        throw new DeliveryError("STALE_EPOCH", "epoch regressed");
-      if (prev !== void 0 && epoch > prev) {
-        cursor.seen = {};
-        cursor.holes = {};
-        cursor.stall = {};
-        delete cursor.scan;
-        delete cursor.high;
-      }
-      cursor.epoch = epoch;
-      const holes = cursor.holes ??= {};
-      const stall = cursor.stall ?? (cursor.stall = {});
-      const prefix = STREAM + channel + "/";
-      const high = cursor.high ??= {};
-      const service = asKv(await access.kv(channel));
-      let feed = false;
-      cursor.more = false;
-      if (typeof service.changes === "function") {
-        for (let page = 0; page < 4; page++) {
-          const pageToken = typeof cursor.scan === "string" ? cursor.scan : cursor.token;
-          const r = await service.changes({ prefix, cursor: pageToken, limit: 256, timeout: 8e3 });
-          if (!r.ok) {
-            if (r.error.code === "KV_SYNC_RESET_REQUIRED") {
-              delete cursor.token;
-              delete cursor.scan;
-              continue;
-            }
-            if (r.error.code === "UNSUPPORTED_FEATURE" || r.error.code === "NOT_IMPLEMENTED")
-              break;
-            fail6("sync", r.error);
-          }
-          if (!Array.isArray(r.data.changes) || r.data.changes.length > 256 || typeof r.data.cursor !== "string" || r.data.cursor.length > 8192)
-            throw new DeliveryError("INVALID", "invalid change page");
-          for (const row of r.data.changes) {
-            const key = row?.key;
-            if (typeof key !== "string" || !key.startsWith(prefix))
-              continue;
-            const parts = key.slice(prefix.length).split("/");
-            if (parts.length !== 3 || !/^\d{12}$/.test(parts[2]))
-              continue;
-            if (/^\d{1,12}$/.test(parts[1]) && Number(parts[1]) > epoch)
-              cursor.scan = r.data.cursor;
-            if (!list.includes(parts[0]) || parts[1] !== String(epoch))
-              continue;
-            high[parts[0]] = Math.max(high[parts[0]] ?? -1, Number(parts[2]));
-          }
-          if (cursor.scan !== void 0)
-            cursor.scan = r.data.cursor;
-          else
-            cursor.token = r.data.cursor;
-          feed = true;
-          cursor.more = r.data.more;
-          if (!r.data.more)
-            break;
-        }
-      }
-      const step = list.length > LIMITS.senders ? LIMITS.senders : 1;
-      const offset = Number(cursor.turn ?? 0) % Math.max(1, list.length);
-      list.push(...list.splice(0, offset));
-      cursor.turn = (offset + step) % Math.max(1, list.length);
-      let items = 0, reads = 0;
-      const budget = () => items < LIMITS.items && reads < LIMITS.reads;
-      const deliver = async (sender, seq, key, r) => {
-        if (r.kind === "found") {
-          items++;
-          await visit({ key, sender, epoch, seq, value: r.value });
-        }
-      };
-      for (const sender of list) {
-        const hs = holes[sender] ?? [];
-        for (const seq of [...hs]) {
-          if (!budget()) {
-            cursor.more = true;
-            return;
-          }
-          const key = streamKey(channel, sender, epoch, seq);
-          reads++;
-          const r = await read3(channel, key);
-          if (r.kind === "missing")
-            continue;
-          await deliver(sender, seq, key, r);
-          holes[sender] = (holes[sender] ?? []).filter((x) => x !== seq);
-          if (!holes[sender].length)
-            delete holes[sender];
-        }
-        let next = cursor.seen[sender] ?? 0;
-        if (!Number.isSafeInteger(next) || next < 0)
-          throw new DeliveryError("INVALID", "corrupt cursor");
-        while (budget() && (!feed || next <= (high[sender] ?? -1))) {
-          const key = streamKey(channel, sender, epoch, next);
-          reads++;
-          const r = await read3(channel, key);
-          if (r.kind !== "missing") {
-            await deliver(sender, next, key, r);
-            cursor.seen[sender] = ++next;
-            delete stall[sender];
-            continue;
-          }
-          const ahead = Array.from({ length: LIMITS.lookahead }, (_, i) => streamKey(channel, sender, epoch, next + 1 + i));
-          if (!feed) {
-            if (reads + ahead.length > LIMITS.reads) {
-              cursor.more = true;
-              return;
-            }
-            reads += ahead.length;
-          }
-          if (feed ? next >= (high[sender] ?? -1) : !await anyExists(channel, ahead)) {
-            delete stall[sender];
-            break;
-          }
-          const n = (stall[sender] ?? 0) + 1;
-          if (n < LIMITS.patience) {
-            stall[sender] = n;
-            cursor.more = true;
-            break;
-          }
-          const h = [...holes[sender] ?? [], next];
-          holes[sender] = h.slice(-LIMITS.holes);
-          delete stall[sender];
-          cursor.seen[sender] = ++next;
-        }
-        if (!budget())
-          cursor.more = true;
-      }
-    },
-    listen(hint, getChannels) {
-      const tokens = /* @__PURE__ */ new Map();
-      const sseSubs = /* @__PURE__ */ new Map();
-      let busy2 = false, stopped = false, nextPollAt = 0;
-      const wantedChannels = () => uniqueOrdered([...getChannels ? getChannels() : channels, ...channels]).slice(0, LIMITS.senders);
-      const openSse = async (channel) => {
-        if (stopped || sseSubs.has(channel) || typeof access.hooks !== "function" || !access.spaceId)
-          return;
-        const ac = new AbortController();
-        const entry = { ac, live: false };
-        sseSubs.set(channel, entry);
-        try {
-          const h = await access.hooks(channel);
-          if (!h || stopped || ac.signal.aborted) {
-            sseSubs.delete(channel);
-            return;
-          }
-          entry.live = true;
-          const stream = h.subscribe([{ space: access.spaceId, service: "kv", pathPrefix: `${STREAM}${channel}` }], { signal: ac.signal, onReady: () => {
-            if (!stopped)
-              hint();
-          } });
-          for await (const _ev of stream) {
-            if (stopped || ac.signal.aborted)
-              break;
-            hint();
-          }
-        } catch {
-        } finally {
-          if (sseSubs.get(channel) === entry)
-            sseSubs.delete(channel);
-        }
-      };
-      const syncSse = () => {
-        if (stopped || typeof access.hooks !== "function" || !access.spaceId)
-          return;
-        const active = new Set(wantedChannels());
-        for (const [ch, sub2] of sseSubs) {
-          if (!active.has(ch)) {
-            sub2.ac.abort();
-            sseSubs.delete(ch);
-          }
-        }
-        for (const ch of active) {
-          if (!sseSubs.has(ch))
-            void openSse(ch);
-        }
-      };
-      const tick = async (forcePoll = false) => {
-        if (busy2 || stopped)
-          return;
-        busy2 = true;
-        try {
-          syncSse();
-          const tracked = wantedChannels();
-          const allSseLive = tracked.length > 0 && tracked.every((ch) => sseSubs.get(ch)?.live === true);
-          const now = Date.now();
-          if (!forcePoll && allSseLive && now < nextPollAt)
-            return;
-          nextPollAt = now + (allSseLive ? LIMITS.fallbackPoll : LIMITS.poll);
-          let changed = false;
-          for (const ch of tokens.keys())
-            if (!tracked.includes(ch))
-              tokens.delete(ch);
-          for (const channel of tracked) {
-            try {
-              const kv2 = asKv(await access.kv(channel));
-              if (typeof kv2.changes !== "function") {
-                changed = true;
-                continue;
-              }
-              const prefix = STREAM + channel + "/";
-              const had = tokens.has(channel);
-              const r = await kv2.changes({ prefix, cursor: tokens.get(channel), limit: 100, timeout: 8e3 });
-              if (!r.ok) {
-                if (r.error.code === "KV_SYNC_RESET_REQUIRED")
-                  tokens.delete(channel);
-                changed = true;
-                continue;
-              }
-              tokens.set(channel, r.data.cursor);
-              if (!had || r.data.changes.length || r.data.more)
-                changed = true;
-            } catch {
-              changed = true;
-            }
-          }
-          if (changed && !stopped)
-            hint();
-        } finally {
-          busy2 = false;
-        }
-      };
-      const triggerSync = () => syncSse();
-      wakeSync.add(triggerSync);
-      syncSse();
-      const interval = typeof access.hooks === "function" && access.spaceId ? Math.min(LIMITS.poll, 1e3) : LIMITS.poll;
-      const t = setInterval(() => {
-        void tick();
-      }, interval);
-      t.unref?.();
-      return () => {
-        stopped = true;
-        wakeSync.delete(triggerSync);
-        clearInterval(t);
-        for (const sub2 of sseSubs.values())
-          sub2.ac.abort();
-        sseSubs.clear();
-      };
-    }
-  };
-}
-function uniqueOrdered(xs) {
-  return [...new Set(xs)];
-}
-var LIMITS, RETRY, NOT_FOUND, PRECONDITION, SEG2, DeliveryError, sleep2;
-var init_delivery = __esm({
-  "../courier/dist/mls/delivery.js"() {
-    "use strict";
-    init_ports();
-    LIMITS = {
-      senders: 64,
-      // senders per page; a drain visits every page within the item and read budgets
-      maxSenders: 4096,
-      // max distinct senders per drain
-      items: 256,
-      // max records visited per drain (all senders)
-      reads: 1024,
-      // max KV reads per drain
-      holes: 32,
-      // max remembered gaps per sender
-      lookahead: 8,
-      // probe window past a missing record
-      patience: 3,
-      // drains to wait on a gap before skipping it (late repair still applies)
-      frame: 1 << 20,
-      // max frame chars
-      retries: 4,
-      backoff: 50,
-      poll: 2e3,
-      fallbackPoll: 15e3
-    };
-    RETRY = /* @__PURE__ */ new Set(["NETWORK_ERROR", "TIMEOUT", "REQUEST_TIMEOUT", "NODE_BUSY", "SERVICE_UNAVAILABLE", "KV_SYNC_FAILED"]);
-    NOT_FOUND = "KV_NOT_FOUND";
-    PRECONDITION = "KV_PRECONDITION_FAILED";
-    SEG2 = /^[A-Za-z0-9:_-]{1,128}$/;
-    DeliveryError = class extends Error {
-      code;
-      constructor(code3, message) {
-        super(message);
-        this.code = code3;
-        this.name = "DeliveryError";
-      }
-    };
-    sleep2 = (ms2) => new Promise((r) => setTimeout(r, ms2));
   }
 });
 
@@ -34990,7 +36653,8 @@ var SECRET_KEYS;
 var init_history = __esm({
   "../courier/dist/mls/history.js"() {
     "use strict";
-    SECRET_KEYS = /* @__PURE__ */ new Set(["secret", "seed", "jwk", "privateKey", "priv", "delegation", "delegationHeader", "wire", "claimKey", "admitterTicket", "claimTicket", "client", "requests", "approvals", "consumed", "orders"]);
+    init_capabilities2();
+    SECRET_KEYS = /* @__PURE__ */ new Set(["secret", "seed", "jwk", "privateKey", "priv", "delegation", "delegationHeader", "wire", "claimKey", "admitterTicket", "claimTicket", "inviteKey", "inviteTicket", "metaKey", "client", "requests", "approvals", "consumed", "orders"]);
   }
 });
 
@@ -35556,1121 +37220,780 @@ var init_backup = __esm({
   }
 });
 
-// ../courier/node_modules/@noble/curves/node_modules/@noble/hashes/hmac.js
-var _HMAC, hmac2;
-var init_hmac2 = __esm({
-  "../courier/node_modules/@noble/curves/node_modules/@noble/hashes/hmac.js"() {
-    "use strict";
-    init_utils3();
-    _HMAC = class {
-      oHash;
-      iHash;
-      blockLen;
-      outputLen;
-      canXOF = false;
-      finished = false;
-      destroyed = false;
-      constructor(hash, key) {
-        ahash2(hash);
-        abytes2(key, void 0, "key");
-        this.iHash = hash.create();
-        if (typeof this.iHash.update !== "function")
-          throw new Error("expected Hash instance");
-        this.blockLen = this.iHash.blockLen;
-        this.outputLen = this.iHash.outputLen;
-        const blockLen = this.blockLen;
-        const pad = new Uint8Array(blockLen);
-        pad.set(key.length > blockLen ? hash.create().update(key).digest() : key);
-        for (let i = 0; i < pad.length; i++)
-          pad[i] ^= 54;
-        this.iHash.update(pad);
-        this.oHash = hash.create();
-        for (let i = 0; i < pad.length; i++)
-          pad[i] ^= 54 ^ 92;
-        this.oHash.update(pad);
-        clean2(pad);
-      }
-      update(buf) {
-        aexists2(this);
-        this.iHash.update(buf);
-        return this;
-      }
-      digestInto(out) {
-        aexists2(this);
-        aoutput2(out, this);
-        this.finished = true;
-        const buf = out.subarray(0, this.outputLen);
-        this.iHash.digestInto(buf);
-        this.oHash.update(buf);
-        this.oHash.digestInto(buf);
-        this.destroy();
-      }
-      digest() {
-        const out = new Uint8Array(this.oHash.outputLen);
-        this.digestInto(out);
-        return out;
-      }
-      _cloneInto(to) {
-        to ||= Object.create(Object.getPrototypeOf(this), {});
-        const { oHash, iHash, finished, destroyed, blockLen, outputLen, canXOF } = this;
-        to = to;
-        to.finished = finished;
-        to.destroyed = destroyed;
-        to.blockLen = blockLen;
-        to.outputLen = outputLen;
-        to.canXOF = canXOF;
-        to.oHash = oHash._cloneInto(to.oHash);
-        to.iHash = iHash._cloneInto(to.iHash);
-        return to;
-      }
-      clone() {
-        return this._cloneInto();
-      }
-      destroy() {
-        this.destroyed = true;
-        this.oHash.destroy();
-        this.iHash.destroy();
-      }
-    };
-    hmac2 = /* @__PURE__ */ (() => {
-      const hmac_ = ((hash, key, message) => new _HMAC(hash, key).update(message).digest());
-      hmac_.create = (hash, key) => new _HMAC(hash, key);
-      return hmac_;
-    })();
-  }
-});
-
-// ../courier/node_modules/@noble/curves/abstract/der.js
-var _0n13, DERErr2, _DER, DER2;
-var init_der = __esm({
-  "../courier/node_modules/@noble/curves/abstract/der.js"() {
-    "use strict";
-    init_utils4();
-    _0n13 = /* @__PURE__ */ BigInt(0);
-    DERErr2 = class extends Error {
-      constructor(m = "") {
-        super(m);
-      }
-    };
-    _DER = {
-      // asn.1 DER encoding utils
-      Err: DERErr2,
-      // Basic building block is TLV (Tag-Length-Value)
-      _tlv: {
-        encode: (tag, data) => {
-          const { Err: E } = _DER;
-          asafenumber(tag, "tag");
-          if (tag < 0 || tag > 255)
-            throw new E("tlv.encode: wrong tag");
-          astring(data, "data");
-          if (data.length & 1)
-            throw new E("tlv.encode: unpadded data");
-          const dataLen = data.length / 2;
-          const len = numberToHexUnpadded2(dataLen);
-          if (len.length / 2 & 128)
-            throw new E("tlv.encode: long form length too big");
-          const lenLen = dataLen > 127 ? numberToHexUnpadded2(len.length / 2 | 128) : "";
-          const t = numberToHexUnpadded2(tag);
-          return t + lenLen + len + data;
-        },
-        // v - value, l - left bytes (unparsed)
-        decode(tag, data) {
-          const { Err: E } = _DER;
-          data = abytes3(data, void 0, "DER data");
-          let pos = 0;
-          if (tag < 0 || tag > 255)
-            throw new E("tlv.decode: wrong tag");
-          if (data.length < 2 || data[pos++] !== tag)
-            throw new E("tlv.decode: wrong tlv");
-          const first = data[pos++];
-          const isLong = !!(first & 128);
-          let length3 = 0;
-          if (!isLong)
-            length3 = first;
-          else {
-            const lenLen = first & 127;
-            if (!lenLen)
-              throw new E("tlv.decode(long): indefinite length not supported");
-            if (lenLen > 4)
-              throw new E("tlv.decode(long): byte length is too big");
-            const lengthBytes = data.subarray(pos, pos + lenLen);
-            if (lengthBytes.length !== lenLen)
-              throw new E("tlv.decode: length bytes not complete");
-            if (lengthBytes[0] === 0)
-              throw new E("tlv.decode(long): zero leftmost byte");
-            for (const b of lengthBytes)
-              length3 = length3 << 8 | b;
-            pos += lenLen;
-            if (length3 < 128)
-              throw new E("tlv.decode(long): not minimal encoding");
-          }
-          const v = data.subarray(pos, pos + length3);
-          if (v.length !== length3)
-            throw new E("tlv.decode: wrong value length");
-          return { v, l: data.subarray(pos + length3) };
-        }
-      },
-      // https://crypto.stackexchange.com/a/57734 Leftmost bit of first byte is 'negative' flag,
-      // since we always use positive integers here. It must always be empty:
-      // - add zero byte if exists
-      // - if next byte doesn't have a flag, leading zero is not allowed (minimal encoding)
-      _int: {
-        encode(num) {
-          const { Err: E } = _DER;
-          abignumber(num);
-          if (num < _0n13)
-            throw new E("integer: negative integers are not allowed");
-          let hex6 = numberToHexUnpadded2(num);
-          if (Number.parseInt(hex6[0], 16) & 8)
-            hex6 = "00" + hex6;
-          if (hex6.length & 1)
-            throw new E("unexpected DER parsing assertion: unpadded hex");
-          return hex6;
-        },
-        decode(data) {
-          const { Err: E } = _DER;
-          if (data.length < 1)
-            throw new E("invalid signature integer: empty");
-          if (data[0] & 128)
-            throw new E("invalid signature integer: negative");
-          if (data.length > 1 && data[0] === 0 && !(data[1] & 128))
-            throw new E("invalid signature integer: unnecessary leading zero");
-          return bytesToNumberBE2(data);
-        }
-      },
-      toSig(bytes3, maxScalarBytes) {
-        const { Err: E, _int: int2, _tlv: tlv } = _DER;
-        if (maxScalarBytes !== void 0) {
-          asafenumber(maxScalarBytes, "maxScalarBytes");
-          if (maxScalarBytes < 1)
-            throw new E("invalid signature: maxScalarBytes must be positive");
-        }
-        const data = abytes3(bytes3, void 0, "signature");
-        const { v: seqBytes, l: seqLeftBytes } = tlv.decode(48, data);
-        if (seqLeftBytes.length)
-          throw new E("invalid signature: left bytes after parsing");
-        const { v: rBytes, l: rLeftBytes } = tlv.decode(2, seqBytes);
-        const { v: sBytes, l: sLeftBytes } = tlv.decode(2, rLeftBytes);
-        if (sLeftBytes.length)
-          throw new E("invalid signature: left bytes after parsing");
-        if (maxScalarBytes !== void 0 && (rBytes.length > maxScalarBytes || sBytes.length > maxScalarBytes))
-          throw new E("invalid signature: integer too large");
-        return { r: int2.decode(rBytes), s: int2.decode(sBytes) };
-      },
-      hexFromSig(sig) {
-        const { _tlv: tlv, _int: int2 } = _DER;
-        validateObject2(sig, { r: "bigint", s: "bigint" }, {}, "sig");
-        const rs = tlv.encode(2, int2.encode(sig.r));
-        const ss = tlv.encode(2, int2.encode(sig.s));
-        const seq = rs + ss;
-        return tlv.encode(48, seq);
-      }
-    };
-    DER2 = /* @__PURE__ */ (() => {
-      Object.freeze(_DER._tlv);
-      Object.freeze(_DER._int);
-      return Object.freeze(_DER);
-    })();
-  }
-});
-
-// ../courier/node_modules/@noble/curves/abstract/weierstrass.js
-function _splitEndoScalar2(k2, basis, n) {
-  aInRange2("scalar", k2, _0n14, n);
-  const [[a1, b1], [a2, b2]] = basis;
-  const c1 = divNearest2(b2 * k2, n);
-  const c2 = divNearest2(-b1 * k2, n);
-  let k1 = k2 - c1 * a1 - c2 * a2;
-  let k22 = -c1 * b1 - c2 * b2;
-  const k1neg = k1 < _0n14;
-  const k2neg = k22 < _0n14;
-  if (k1neg)
-    k1 = -k1;
-  if (k2neg)
-    k22 = -k22;
-  const MAX_NUM = bitMask2(Math.ceil(bitLen2(n) / 2)) + _1n15;
-  if (k1 < _0n14 || k1 >= MAX_NUM || k22 < _0n14 || k22 >= MAX_NUM) {
-    throw new Error("splitScalar (endomorphism): failed for k");
-  }
-  return { k1neg, k1, k2neg, k2: k22 };
+// ../courier/dist/mls/commits.js
+function checkRoomId(roomId2) {
+  if (typeof roomId2 !== "string" || !ROOM_ID_RE2.test(roomId2))
+    throw Error("Invalid room id");
+  return roomId2;
 }
-function validateSigFormat2(format3) {
-  if (!["compact", "recovered", "der"].includes(format3))
-    throw new Error('Signature format must be "compact", "recovered", or "der"');
-  return format3;
+function checkEpoch(epoch) {
+  if (!Number.isSafeInteger(epoch) || epoch < 0 || epoch > 999999999999)
+    throw Error("Invalid epoch");
+  return epoch;
 }
-function validateSigOpts2(opts, def) {
-  validateObject2(opts);
-  const optsn = {};
-  for (let optName of Object.keys(def)) {
-    optsn[optName] = opts[optName] === void 0 ? def[optName] : opts[optName];
-  }
-  abool(optsn.lowS, "lowS");
-  abool(optsn.prehash, "prehash");
-  if (optsn.format !== void 0)
-    validateSigFormat2(optsn.format);
-  return optsn;
+function checkSlot(slot) {
+  if (!Number.isSafeInteger(slot) || slot < 0 || slot >= MAX_COMMIT_SLOTS)
+    throw Error("Invalid commit slot");
+  return slot;
 }
-function weierstrass2(params, extraOpts = {}) {
-  const validated = createCurveFields("weierstrass", params, extraOpts);
-  const Fp4 = validated.Fp;
-  const Fn3 = validated.Fn;
-  let CURVE = validated.CURVE;
-  const { h: cofactor, n: CURVE_ORDER } = CURVE;
-  validateObject2(extraOpts, {}, {
-    allowInfinityPoint: "boolean",
-    clearCofactor: "function",
-    isTorsionFree: "function",
-    fromBytes: "function",
-    toBytes: "function",
-    endo: "object",
-    randomBytes: "function"
-  });
-  const { endo: endoOpts, allowInfinityPoint, clearCofactor, isTorsionFree, fromBytes, toBytes: toBytes2 } = extraOpts;
-  const randomBytes17 = extraOpts.randomBytes === void 0 ? randomBytes11 : extraOpts.randomBytes;
-  if (endoOpts) {
-    if (!Fp4.is0(CURVE.a) || typeof endoOpts.beta !== "bigint" || !Array.isArray(endoOpts.basises)) {
-      throw new Error('invalid endo: expected "beta": bigint and "basises": array');
-    }
-  }
-  const endo = endoOpts ? {
-    beta: endoOpts.beta,
-    basises: endoOpts.basises.map((basis) => [...basis])
-  } : void 0;
-  const lengths = getWLengths2(Fp4, Fn3);
-  function assertCompressionIsSupported() {
-    if (!Fp4.isOdd)
-      throw new Error("compression is not supported: Field does not have .isOdd()");
-  }
-  function pointToBytes(_c, point, isCompressed) {
-    if (point.is0()) {
-      if (!allowInfinityPoint)
-        throw new Error("bad point: ZERO");
-      return Uint8Array.of(0);
-    }
-    const { x, y } = point.toAffine();
-    const bx = Fp4.toBytes(x);
-    abool(isCompressed, "isCompressed");
-    if (isCompressed) {
-      assertCompressionIsSupported();
-      const hasEvenY = !Fp4.isOdd(y);
-      return concatBytes3(pprefix2(hasEvenY), bx);
-    } else {
-      return concatBytes3(Uint8Array.of(4), bx, Fp4.toBytes(y));
-    }
-  }
-  function pointFromBytes(bytes3) {
-    abytes3(bytes3, void 0, "Point");
-    const { publicKey: comp, publicKeyUncompressed: uncomp } = lengths;
-    const length3 = bytes3.length;
-    const head = bytes3[0];
-    const tail2 = bytes3.subarray(1);
-    if (allowInfinityPoint && length3 === 1 && head === 0)
-      return { x: Fp4.ZERO, y: Fp4.ZERO };
-    if (length3 === comp && (head === 2 || head === 3)) {
-      const x = Fp4.fromBytes(tail2);
-      if (!Fp4.isValid(x))
-        throw new Error("bad point: is not on curve, wrong x");
-      const y2 = weierstrassEquation(x);
-      let y;
-      try {
-        y = Fp4.sqrt(y2);
-      } catch (sqrtError) {
-        const err = sqrtError instanceof Error ? ": " + sqrtError.message : "";
-        throw new Error("bad point: is not on curve, sqrt error" + err);
-      }
-      assertCompressionIsSupported();
-      const evenY = Fp4.isOdd(y);
-      const evenH = (head & 1) === 1;
-      if (evenH !== evenY)
-        y = Fp4.neg(y);
-      return { x, y };
-    } else if (length3 === uncomp && head === 4) {
-      const L = Fp4.BYTES;
-      const x = Fp4.fromBytes(tail2.subarray(0, L));
-      const y = Fp4.fromBytes(tail2.subarray(L, L * 2));
-      if (!isValidXY(x, y))
-        throw new Error("bad point: is not on curve");
-      return { x, y };
-    } else {
-      throw new Error(`bad point: got length ${length3}, expected compressed=${comp} or uncompressed=${uncomp}`);
-    }
-  }
-  const encodePoint = toBytes2 === void 0 ? pointToBytes : toBytes2;
-  const decodePoint2 = fromBytes === void 0 ? pointFromBytes : fromBytes;
-  const b3 = Fp4.mul(CURVE.b, _3n6);
-  const mulA = Fp4.is0(CURVE.a) ? (_) => Fp4.ZERO : (x) => Fp4.mul(CURVE.a, x);
-  function weierstrassEquation(x) {
-    const x2 = Fp4.sqr(x);
-    const x3 = Fp4.mul(x2, x);
-    return Fp4.add(Fp4.add(x3, Fp4.mul(x, CURVE.a)), CURVE.b);
-  }
-  function isValidXY(x, y) {
-    const left2 = Fp4.sqr(y);
-    const right2 = weierstrassEquation(x);
-    return Fp4.eql(left2, right2);
-  }
-  if (!isValidXY(CURVE.Gx, CURVE.Gy))
-    throw new Error("bad curve params: generator point");
-  const _4a3 = Fp4.mul(Fp4.pow(CURVE.a, _3n6), _4n7);
-  const _27b2 = Fp4.mul(Fp4.sqr(CURVE.b), BigInt(27));
-  if (Fp4.is0(Fp4.add(_4a3, _27b2)))
-    throw new Error("bad curve params: a or b");
-  function acoord(title, n, banZero = false) {
-    if (!Fp4.isValid(n) || banZero && Fp4.is0(n))
-      throw new Error(`bad point coordinate ${title}`);
-    return typeof n === "object" && n !== null ? Fp4.create(n) : n;
-  }
-  function aprjpoint(other) {
-    if (!(other instanceof Point))
-      throw new Error("Weierstrass Point expected");
-  }
-  function splitEndoScalarN(k2) {
-    if (!endo || !endo.basises)
-      throw new Error("no endo");
-    return _splitEndoScalar2(k2, endo.basises, Fn3.ORDER);
-  }
-  function pushWnafPair(points, scalars, p, k2) {
-    if (!Fn3.isValid(k2))
-      throw new RangeError("invalid scalar: out of range");
-    if (endo) {
-      const { k1neg, k1, k2neg, k2: k22 } = splitEndoScalarN(k2);
-      const psi = new Point(Fp4.mul(p.X, endo.beta), p.Y, p.Z);
-      points.push(k1neg ? p.negate() : p, k2neg ? psi.negate() : psi);
-      scalars.push(k1, k22);
-    } else {
-      points.push(p);
-      scalars.push(k2);
-    }
-  }
-  const validityCache = /* @__PURE__ */ new WeakSet();
-  class Point {
-    static BASE = new Point(CURVE.Gx, CURVE.Gy, Fp4.ONE);
-    static ZERO = new Point(Fp4.ZERO, Fp4.ONE, Fp4.ZERO);
-    static Fp = Fp4;
-    static Fn = Fn3;
-    X;
-    Y;
-    Z;
-    /** Does NOT validate if the point is valid. Use `.assertValidity()`. */
-    constructor(X, Y, Z) {
-      this.X = acoord("x", X);
-      this.Y = acoord("y", Y, true);
-      this.Z = acoord("z", Z);
-      Object.freeze(this);
-    }
-    static CURVE() {
-      return CURVE;
-    }
-    /** Does NOT validate if the point is valid. Use `.assertValidity()`. */
-    static fromAffine(p) {
-      const { x, y } = p || {};
-      if (!p || !Fp4.isValid(x) || !Fp4.isValid(y))
-        throw new Error("invalid affine point");
-      if (p instanceof Point)
-        throw new Error("projective point not allowed");
-      if (Fp4.is0(x) && Fp4.is0(y))
-        return Point.ZERO;
-      return new Point(x, y, Fp4.ONE);
-    }
-    static fromBytes(bytes3) {
-      const P = Point.fromAffine(decodePoint2(abytes3(bytes3, void 0, "point")));
-      P.assertValidity();
-      return P;
-    }
-    static fromHex(hex6) {
-      return Point.fromBytes(hexToBytes3(hex6));
-    }
-    get x() {
-      return this.toAffine().x;
-    }
-    get y() {
-      return this.toAffine().y;
-    }
-    /**
-     * @param isLazy - true will defer table computation until the first multiplication
-     */
-    precompute(windowSize = 6, isLazy = true) {
-      wnaf.setWindowSize(this, windowSize);
-      if (!isLazy)
-        this.multiply(_3n6);
-      return this;
-    }
-    // TODO: return `this`
-    /** A point on curve is valid if it conforms to equation. */
-    assertValidity() {
-      const p = this;
-      if (p.is0()) {
-        if (allowInfinityPoint && Fp4.is0(p.X) && Fp4.eql(p.Y, Fp4.ONE) && Fp4.is0(p.Z))
-          return;
-        throw new Error("bad point: ZERO");
-      }
-      if (validityCache.has(p))
-        return;
-      const { x, y } = p.toAffine();
-      if (!Fp4.isValid(x) || !Fp4.isValid(y))
-        throw new Error("bad point: x or y not field elements");
-      if (!isValidXY(x, y))
-        throw new Error("bad point: equation left != right");
-      if (!p.isTorsionFree())
-        throw new Error("bad point: not in prime-order subgroup");
-      validityCache.add(p);
-    }
-    hasEvenY() {
-      const { y } = this.toAffine();
-      if (!Fp4.isOdd)
-        throw new Error("Field doesn't support isOdd");
-      return !Fp4.isOdd(y);
-    }
-    /** Compare one point to another. */
-    equals(other) {
-      aprjpoint(other);
-      const { X: X1, Y: Y1, Z: Z1 } = this;
-      const { X: X2, Y: Y2, Z: Z2 } = other;
-      const U1 = Fp4.eql(Fp4.mul(X1, Z2), Fp4.mul(X2, Z1));
-      const U2 = Fp4.eql(Fp4.mul(Y1, Z2), Fp4.mul(Y2, Z1));
-      return U1 && U2;
-    }
-    /** Flips point to one corresponding to (x, -y) in Affine coordinates. */
-    negate() {
-      return new Point(this.X, Fp4.neg(this.Y), this.Z);
-    }
-    // Renes-Costello-Batina exception-free doubling formula.
-    // There is 30% faster Jacobian formula, but it is not complete.
-    // https://eprint.iacr.org/2015/1060, algorithm 3
-    // Cost: 8M + 3S + 3*a + 2*b3 + 15add.
-    double() {
-      const { X: X1, Y: Y1, Z: Z1 } = this;
-      let X3 = Fp4.ZERO, Y3 = Fp4.ZERO, Z3 = Fp4.ZERO;
-      let t0 = Fp4.mul(X1, X1);
-      let t1 = Fp4.mul(Y1, Y1);
-      let t2 = Fp4.mul(Z1, Z1);
-      let t3 = Fp4.mul(X1, Y1);
-      t3 = Fp4.add(t3, t3);
-      Z3 = Fp4.mul(X1, Z1);
-      Z3 = Fp4.add(Z3, Z3);
-      X3 = mulA(Z3);
-      Y3 = Fp4.mul(b3, t2);
-      Y3 = Fp4.add(X3, Y3);
-      X3 = Fp4.sub(t1, Y3);
-      Y3 = Fp4.add(t1, Y3);
-      Y3 = Fp4.mul(X3, Y3);
-      X3 = Fp4.mul(t3, X3);
-      Z3 = Fp4.mul(b3, Z3);
-      t2 = mulA(t2);
-      t3 = Fp4.sub(t0, t2);
-      t3 = mulA(t3);
-      t3 = Fp4.add(t3, Z3);
-      Z3 = Fp4.add(t0, t0);
-      t0 = Fp4.add(Z3, t0);
-      t0 = Fp4.add(t0, t2);
-      t0 = Fp4.mul(t0, t3);
-      Y3 = Fp4.add(Y3, t0);
-      t2 = Fp4.mul(Y1, Z1);
-      t2 = Fp4.add(t2, t2);
-      t0 = Fp4.mul(t2, t3);
-      X3 = Fp4.sub(X3, t0);
-      Z3 = Fp4.mul(t2, t1);
-      Z3 = Fp4.add(Z3, Z3);
-      Z3 = Fp4.add(Z3, Z3);
-      return new Point(X3, Y3, Z3);
-    }
-    // Renes-Costello-Batina exception-free addition formula.
-    // There is 30% faster Jacobian formula, but it is not complete.
-    // https://eprint.iacr.org/2015/1060, algorithm 1
-    // Cost: 12M + 0S + 3*a + 3*b3 + 23add.
-    add(other) {
-      aprjpoint(other);
-      const { X: X1, Y: Y1, Z: Z1 } = this;
-      const { X: X2, Y: Y2, Z: Z2 } = other;
-      let X3 = Fp4.ZERO, Y3 = Fp4.ZERO, Z3 = Fp4.ZERO;
-      let t0 = Fp4.mul(X1, X2);
-      let t1 = Fp4.mul(Y1, Y2);
-      let t2 = Fp4.mul(Z1, Z2);
-      let t3 = Fp4.add(X1, Y1);
-      let t4 = Fp4.add(X2, Y2);
-      t3 = Fp4.mul(t3, t4);
-      t4 = Fp4.add(t0, t1);
-      t3 = Fp4.sub(t3, t4);
-      t4 = Fp4.add(X1, Z1);
-      let t5 = Fp4.add(X2, Z2);
-      t4 = Fp4.mul(t4, t5);
-      t5 = Fp4.add(t0, t2);
-      t4 = Fp4.sub(t4, t5);
-      t5 = Fp4.add(Y1, Z1);
-      X3 = Fp4.add(Y2, Z2);
-      t5 = Fp4.mul(t5, X3);
-      X3 = Fp4.add(t1, t2);
-      t5 = Fp4.sub(t5, X3);
-      Z3 = mulA(t4);
-      X3 = Fp4.mul(b3, t2);
-      Z3 = Fp4.add(X3, Z3);
-      X3 = Fp4.sub(t1, Z3);
-      Z3 = Fp4.add(t1, Z3);
-      Y3 = Fp4.mul(X3, Z3);
-      t1 = Fp4.add(t0, t0);
-      t1 = Fp4.add(t1, t0);
-      t2 = mulA(t2);
-      t4 = Fp4.mul(b3, t4);
-      t1 = Fp4.add(t1, t2);
-      t2 = Fp4.sub(t0, t2);
-      t2 = mulA(t2);
-      t4 = Fp4.add(t4, t2);
-      t0 = Fp4.mul(t1, t4);
-      Y3 = Fp4.add(Y3, t0);
-      t0 = Fp4.mul(t5, t4);
-      X3 = Fp4.mul(t3, X3);
-      X3 = Fp4.sub(X3, t0);
-      t0 = Fp4.mul(t3, t1);
-      Z3 = Fp4.mul(t5, Z3);
-      Z3 = Fp4.add(Z3, t0);
-      return new Point(X3, Y3, Z3);
-    }
-    subtract(other) {
-      aprjpoint(other);
-      return this.add(other.negate());
-    }
-    is0() {
-      return this.equals(Point.ZERO);
-    }
-    /**
-     * Constant time multiplication.
-     * Uses precomputed tables (signed fixed-window wNAF) when available.
-     * Uses scalar blinding and avoids endomorphism splitting in the secret-scalar path.
-     * @param scalar - by which the point would be multiplied
-     * @returns New point
-     */
-    multiply(scalar) {
-      if (!Fn3.isValidNot0(scalar))
-        throw new RangeError("invalid scalar: out of range");
-      const { p, f } = wnaf.mulSecret(this, scalar, cofactor, normalize);
-      return normalize([p, f])[0];
-    }
-    /**
-     * Non-constant-time multiplication. Uses width-4 wNAF with GLV endomorphism splitting
-     * when available (two half-width scalars sharing one halved doubling chain).
-     * It's faster, but should only be used when you don't care about
-     * an exposed secret key e.g. sig verification, which works over *public* keys.
-     */
-    multiplyUnsafe(scalar) {
-      const p = this;
-      const sc = scalar;
-      if (!Fn3.isValid(sc))
-        throw new RangeError("invalid scalar: out of range");
-      if (sc === _0n14 || p.is0())
-        return Point.ZERO;
-      if (sc === _1n15)
-        return p;
-      if (wnaf.hasWindowSize(this))
-        return wnaf.mulUnsafe(p, sc, normalize);
-      const points = [];
-      const scalars = [];
-      pushWnafPair(points, scalars, p, sc);
-      return mulAddUnsafe(Point, points, scalars);
-    }
-    /**
-     * Non-constant-time double-scalar multiplication `a⋅this + b⋅other` (Strauss–Shamir).
-     * Both walks share one doubling chain via {@link mulAddUnsafe}, and GLV endomorphism
-     * (when available) halves the chain again by splitting each scalar into two half-width
-     * parts. Used by ECDSA verification and public-key recovery for `R = u1⋅G + u2⋅P`.
-     * Only for public scalars.
-     */
-    mulAddUnsafe(a, other, b) {
-      aprjpoint(other);
-      const points = [];
-      const scalars = [];
-      pushWnafPair(points, scalars, this, a);
-      pushWnafPair(points, scalars, other, b);
-      return mulAddUnsafe(Point, points, scalars);
-    }
-    /**
-     * Converts Projective point to affine (x, y) coordinates.
-     * (X, Y, Z) ∋ (x=X/Z, y=Y/Z).
-     * @param invertedZ - Z^-1 (inverted zero) - optional, precomputation is useful for invertBatch
-     */
-    toAffine(invertedZ) {
-      const p = this;
-      let iz = invertedZ;
-      if (iz != null && !Fp4.isValid(iz))
-        throw new RangeError('"invertedZ" expected valid field element');
-      const { X, Y, Z } = p;
-      if (Fp4.eql(Z, Fp4.ONE))
-        return { x: X, y: Y };
-      const is0 = p.is0();
-      if (iz == null)
-        iz = is0 ? Fp4.ONE : Fp4.inv(Z);
-      const x = Fp4.mul(X, iz);
-      const y = Fp4.mul(Y, iz);
-      const zz = Fp4.mul(Z, iz);
-      if (is0)
-        return { x: Fp4.ZERO, y: Fp4.ZERO };
-      if (!Fp4.eql(zz, Fp4.ONE))
-        throw new Error("invZ was invalid");
-      return { x, y };
-    }
-    /**
-     * Checks whether Point is free of torsion elements (is in prime subgroup).
-     * Always torsion-free for cofactor=1 curves.
-     */
-    isTorsionFree() {
-      if (cofactor === _1n15)
-        return true;
-      if (isTorsionFree)
-        return isTorsionFree(Point, this);
-      return wnaf.mulUnsafe(this, CURVE_ORDER).is0();
-    }
-    clearCofactor() {
-      if (cofactor === _1n15)
-        return this;
-      if (clearCofactor)
-        return clearCofactor(Point, this);
-      return this.multiplyUnsafe(cofactor);
-    }
-    isSmallOrder() {
-      if (cofactor === _1n15)
-        return this.is0();
-      return this.clearCofactor().is0();
-    }
-    toBytes(isCompressed = true) {
-      abool(isCompressed, "isCompressed");
-      this.assertValidity();
-      return encodePoint(Point, this, isCompressed);
-    }
-    toHex(isCompressed = true) {
-      return bytesToHex3(this.toBytes(isCompressed));
-    }
-    toString() {
-      return `<Point ${this.is0() ? "ZERO" : this.toHex()}>`;
-    }
-  }
-  const normalize = (points) => normalizeZ2(Point, points);
-  const wnaf = new ScalarMultiplier(Point, randomBytes17);
-  if (wnaf.bits >= 6)
-    Point.BASE.precompute(6);
-  Object.freeze(Point.prototype);
-  Object.freeze(Point);
-  return Point;
+function roomMetaKey(roomId2) {
+  return `${ROOMS}${checkRoomId(roomId2)}/meta.json`;
 }
-function pprefix2(hasEvenY) {
-  return Uint8Array.of(hasEvenY ? 2 : 3);
+function roomMetaEncKey(roomId2) {
+  return `${ROOMS}${checkRoomId(roomId2)}/meta-enc.json`;
 }
-function getWLengths2(Fp4, Fn3) {
-  return {
-    secretKey: Fn3.BYTES,
-    publicKey: 1 + Fp4.BYTES,
-    publicKeyUncompressed: 1 + 2 * Fp4.BYTES,
-    publicKeyHasPrefix: true,
-    // Raw compact `(r || s)` signature width; DER and recovered signatures use
-    // different lengths outside this helper.
-    signature: 2 * Fn3.BYTES
-  };
+function commitEpochPrefix(roomId2, epoch) {
+  return `${STREAM}${checkRoomId(roomId2)}/commits/${checkEpoch(epoch)}/`;
 }
-function ecdh2(Point, ecdhOpts = {}) {
-  validatePointCons(Point);
-  const { Fn: Fn3 } = Point;
-  const randomBytes_ = ecdhOpts.randomBytes === void 0 ? randomBytes11 : ecdhOpts.randomBytes;
-  const lengths = Object.assign(getWLengths2(Point.Fp, Fn3), {
-    seed: Math.max(getMinHashLength2(Fn3.ORDER), 16)
-  });
-  function isValidSecretKey(secretKey) {
-    try {
-      const num = Fn3.fromBytes(secretKey);
-      return Fn3.isValidNot0(num);
-    } catch (error) {
-      return false;
-    }
-  }
-  function isValidPublicKey(publicKey, isCompressed) {
-    const { publicKey: comp, publicKeyUncompressed } = lengths;
-    try {
-      const l = publicKey.length;
-      if (isCompressed === true && l !== comp)
-        return false;
-      if (isCompressed === false && l !== publicKeyUncompressed)
-        return false;
-      return !Point.fromBytes(publicKey).is0();
-    } catch (error) {
-      return false;
-    }
-  }
-  function randomSecretKey(seed) {
-    seed = seed === void 0 ? randomBytes_(lengths.seed) : seed;
-    return mapHashToField2(abytes3(seed, lengths.seed, "seed"), Fn3.ORDER);
-  }
-  function getPublicKey(secretKey, isCompressed = true) {
-    return Point.BASE.multiply(Fn3.fromBytes(secretKey)).toBytes(isCompressed);
-  }
-  function isProbPub(item) {
-    const { secretKey, publicKey, publicKeyUncompressed } = lengths;
-    const allowedLengths = Fn3._lengths;
-    if (!isBytes3(item))
+function commitSlotKey(roomId2, epoch, slot) {
+  return `${commitEpochPrefix(roomId2, epoch)}${checkSlot(slot)}`;
+}
+function revocationKey(cid2) {
+  if (typeof cid2 !== "string" || !CID_RE.test(cid2))
+    throw Error("Invalid revocation cid");
+  return `${REVOCATIONS}${cid2}.json`;
+}
+function isKvNotFound(r) {
+  const code3 = r.error?.code;
+  const status3 = Number(r.error?.meta?.status);
+  return code3 === "KV_NOT_FOUND" || code3 === "NOT_FOUND" || status3 === 404;
+}
+function isKvConflict(r) {
+  const code3 = r.error?.code;
+  const status3 = Number(r.error?.meta?.status);
+  return code3 === "KV_PRECONDITION_FAILED" || code3 === "CONFLICT" || status3 === 412;
+}
+function asKv(x) {
+  const k2 = x;
+  if (!k2 || typeof k2.get !== "function" || typeof k2.put !== "function")
+    throw Error("KV service unavailable");
+  return k2;
+}
+async function readRaw(kvObj, key) {
+  const r = await asKv(kvObj).get(key, { prefix: "", source: "network", timeout: 8e3, maxResponseBytes: MAX_KV_BYTES });
+  if (!r.ok) {
+    if (isKvNotFound(r))
       return void 0;
-    const l = abytes3(item, void 0, "key").length;
-    const isPub = l === publicKey || l === publicKeyUncompressed;
-    const isSec = l === secretKey || !!allowedLengths?.includes(l);
-    if (isPub && isSec)
-      return void 0;
-    return isPub;
+    throw Error(`KV read failed (${r.error?.code ?? r.error?.meta?.status})`);
   }
-  function getSharedSecret(secretKeyA, publicKeyB, isCompressed = true) {
-    if (isProbPub(secretKeyA) === true)
-      throw new Error("first arg must be private key");
-    if (isProbPub(publicKeyB) === false)
-      throw new Error("second arg must be public key");
-    const s = Fn3.fromBytes(secretKeyA);
-    const b = Point.fromBytes(publicKeyB);
-    if (b.is0())
-      throw new Error("invalid public key: point at infinity");
-    return b.multiply(s).toBytes(isCompressed);
-  }
-  const utils = {
-    isValidSecretKey,
-    isValidPublicKey,
-    randomSecretKey
-  };
-  const keygen = createKeygen(randomSecretKey, getPublicKey);
-  Object.freeze(utils);
-  Object.freeze(lengths);
-  return Object.freeze({ getPublicKey, getSharedSecret, keygen, Point, utils, lengths });
+  const d = r.data.data;
+  if (typeof d === "string")
+    return d;
+  if (d === void 0 || d === null)
+    return void 0;
+  return JSON.stringify(d);
 }
-function ecdsa2(Point, hash, ecdsaOpts = {}) {
-  validatePointCons(Point);
-  const hash_ = hash;
-  ahash2(hash_);
-  validateObject2(ecdsaOpts, {}, {
-    hmac: "function",
-    lowS: "boolean",
-    randomBytes: "function",
-    bits2int: "function",
-    bits2int_modN: "function"
-  });
-  const opts = Object.assign({}, ecdsaOpts);
-  const randomBytes17 = opts.randomBytes === void 0 ? randomBytes11 : opts.randomBytes;
-  const hmac3 = opts.hmac === void 0 ? (key, msg) => hmac2(hash_, key, msg) : opts.hmac;
-  const { Fp: Fp4, Fn: Fn3 } = Point;
-  const { ORDER: CURVE_ORDER, BITS: fnBits } = Fn3;
-  const blindLength = getMinHashLength2(CURVE_ORDER);
-  const csprng = probeRandomBytes(randomBytes17, blindLength);
-  const { keygen, getPublicKey, getSharedSecret, utils, lengths } = ecdh2(Point, opts);
-  const defaultSigOpts = {
-    prehash: true,
-    lowS: typeof opts.lowS === "boolean" ? opts.lowS : true,
-    format: "compact",
-    extraEntropy: false
-  };
-  const hasLargeRecoveryLifts = CURVE_ORDER * _2n11 + _1n15 < Fp4.ORDER;
-  function isBiggerThanHalfOrder(number) {
-    const HALF = CURVE_ORDER >> _1n15;
-    return number > HALF;
-  }
-  function validateRS(title, num) {
-    if (!Fn3.isValidNot0(num))
-      throw new Error(`invalid signature ${title}: out of range 1..Point.Fn.ORDER`);
-    return num;
-  }
-  function assertFieldSignIsSupported() {
-    if (!Fp4.isOdd)
-      throw new Error("Field doesn't support isOdd");
-  }
-  function getRecoveryBit(x, y, r) {
-    assertFieldSignIsSupported();
-    return (x === r ? 0 : 2) | Number(Fp4.isOdd(y));
-  }
-  function assertRecoverableCurve() {
-    if (hasLargeRecoveryLifts)
-      throw new Error('"recovered" sig type is not supported for cofactor >2 curves');
-  }
-  function validateSigLength(bytes3, format3) {
-    validateSigFormat2(format3);
-    const size = lengths.signature;
-    const sizer = format3 === "compact" ? size : format3 === "recovered" ? size + 1 : void 0;
-    return abytes3(bytes3, sizer);
-  }
-  class Signature {
-    r;
-    s;
-    recovery;
-    constructor(r, s, recovery) {
-      this.r = validateRS("r", r);
-      this.s = validateRS("s", s);
-      if (recovery != null) {
-        assertRecoverableCurve();
-        if (![0, 1, 2, 3].includes(recovery))
-          throw new Error("invalid recovery id");
-        this.recovery = recovery;
-      }
-      Object.freeze(this);
+async function listPrefixKeys(kvObj, prefix) {
+  const kv2 = asKv(kvObj);
+  if (typeof kv2.list !== "function")
+    throw Error("KV listing unavailable");
+  const out = /* @__PURE__ */ new Set();
+  const cursors = /* @__PURE__ */ new Set();
+  let cursor;
+  for (let page = 0; page < 100; page++) {
+    const r = await kv2.list({ prefix, limit: 1e3, timeout: 8e3, ...cursor ? { cursor } : {} });
+    if (!r.ok) {
+      if (isKvNotFound(r))
+        return [];
+      throw Error(`KV list failed (${r.error?.code ?? r.error?.meta?.status})`);
     }
-    static fromBytes(bytes3, format3 = defaultSigOpts.format) {
-      validateSigLength(bytes3, format3);
-      let recid;
-      if (format3 === "der") {
-        if (bytes3.length > 2 * Fn3.BYTES + 16)
-          throw new DER2.Err("invalid signature: DER signature too long");
-        const { r: r2, s: s2 } = DER2.toSig(abytes3(bytes3), Fn3.BYTES + 1);
-        return new Signature(r2, s2);
-      }
-      if (format3 === "recovered") {
-        recid = bytes3[0];
-        format3 = "compact";
-        bytes3 = bytes3.subarray(1);
-      }
-      const L = lengths.signature / 2;
-      const r = bytes3.subarray(0, L);
-      const s = bytes3.subarray(L, L * 2);
-      return new Signature(Fn3.fromBytes(r), Fn3.fromBytes(s), recid);
+    for (const k2 of r.data.keys) {
+      if (typeof k2 === "string")
+        out.add(k2.startsWith(prefix) ? k2 : prefix + k2);
     }
-    static fromHex(hex6, format3) {
-      return this.fromBytes(hexToBytes3(hex6), format3);
-    }
-    assertRecovery() {
-      const { recovery } = this;
-      if (recovery == null)
-        throw new Error("invalid recovery id: must be present");
-      return recovery;
-    }
-    addRecoveryBit(recovery) {
-      return new Signature(this.r, this.s, recovery);
-    }
-    // Unlike the top-level helper below, this method expects a digest that has
-    // already been hashed to the curve's message representative.
-    recoverPublicKey(messageHash) {
-      const { r, s } = this;
-      const recovery = this.assertRecovery();
-      const radj = recovery === 2 || recovery === 3 ? r + CURVE_ORDER : r;
-      if (!Fp4.isValid(radj))
-        throw new Error("invalid recovery id: sig.r+curve.n != R.x");
-      const x = Fp4.toBytes(radj);
-      const R = Point.fromBytes(concatBytes3(pprefix2((recovery & 1) === 0), x));
-      const ir = Fn3.inv(radj);
-      const h = bits2int_modN(abytes3(messageHash, void 0, "msgHash"));
-      const u1 = Fn3.create(-h * ir);
-      const u2 = Fn3.create(s * ir);
-      const Q = Point.BASE.mulAddUnsafe(u1, R, u2);
-      if (Q.is0())
-        throw new Error("invalid recovery: point at infinify");
-      Q.assertValidity();
-      return Q;
-    }
-    // Signatures should be low-s, to prevent malleability.
-    hasHighS() {
-      return isBiggerThanHalfOrder(this.s);
-    }
-    toBytes(format3 = defaultSigOpts.format) {
-      validateSigFormat2(format3);
-      if (format3 === "der")
-        return hexToBytes3(DER2.hexFromSig(this));
-      const { r, s } = this;
-      const rb = Fn3.toBytes(r);
-      const sb = Fn3.toBytes(s);
-      if (format3 === "recovered") {
-        assertRecoverableCurve();
-        return concatBytes3(Uint8Array.of(this.assertRecovery()), rb, sb);
-      }
-      return concatBytes3(rb, sb);
-    }
-    toHex(format3) {
-      return bytesToHex3(this.toBytes(format3));
-    }
+    if (!r.data.truncated)
+      return [...out].sort();
+    cursor = r.data.nextCursor;
+    if (!cursor || cursors.has(cursor))
+      break;
+    cursors.add(cursor);
   }
-  Object.freeze(Signature.prototype);
-  Object.freeze(Signature);
-  const bits2int = opts.bits2int === void 0 ? function bits2int_def(bytes3) {
-    if (bytes3.length > 8192)
-      throw new Error("input is too large");
-    const num = bytesToNumberBE2(bytes3);
-    const delta = bytes3.length * 8 - fnBits;
-    return delta > 0 ? num >> BigInt(delta) : num;
-  } : opts.bits2int;
-  const bits2int_modN = opts.bits2int_modN === void 0 ? function bits2int_modN_def(bytes3) {
-    return Fn3.create(bits2int(bytes3));
-  } : opts.bits2int_modN;
-  const ORDER_MASK = bitMask2(fnBits);
-  function int2octets(num) {
-    aInRange2("num < 2^" + fnBits, num, _0n14, ORDER_MASK);
-    return Fn3.toBytes(num);
-  }
-  function validateMsgAndHash(message, prehash) {
-    abytes3(message, void 0, "message");
-    return prehash ? abytes3(hash_(message), void 0, "prehashed message") : message;
-  }
-  function prepSig(message, secretKey, opts2) {
-    const { lowS, prehash, extraEntropy } = validateSigOpts2(opts2, defaultSigOpts);
-    message = validateMsgAndHash(message, prehash);
-    const h1int = bits2int_modN(message);
-    const d = Fn3.fromBytes(secretKey);
-    if (!Fn3.isValidNot0(d))
-      throw new Error("invalid private key");
-    const seedArgs = [int2octets(d), int2octets(h1int)];
-    if (extraEntropy != null && extraEntropy !== false) {
-      const e = extraEntropy === true ? randomBytes17(lengths.secretKey) : extraEntropy;
-      seedArgs.push(abytes3(e, void 0, "extraEntropy"));
-    }
-    const seed = concatBytes3(...seedArgs);
-    const m = h1int;
-    function k2sig(kBytes) {
-      const k2 = bits2int(kBytes);
-      if (!Fn3.isValidNot0(k2))
-        return;
-      const q = Point.BASE.multiply(k2).toAffine();
-      const r = Fn3.create(q.x);
-      if (r === _0n14)
-        return;
-      let s;
-      if (csprng !== void 0) {
-        const b = bytesToNumberBE2(mapHashToField2(csprng(blindLength), CURVE_ORDER));
-        const ibk = Fn3.inv(Fn3.mul(b, k2));
-        const bm = Fn3.mul(b, m);
-        const bd = Fn3.mul(b, d);
-        s = Fn3.create(ibk * Fn3.create(bm + bd * r));
-      } else {
-        const ik = invertCt(k2, CURVE_ORDER);
-        s = Fn3.create(ik * Fn3.create(m + r * d));
-      }
-      if (s === _0n14)
-        return;
-      let recovery = getRecoveryBit(q.x, q.y, r);
-      let normS = s;
-      if (lowS && isBiggerThanHalfOrder(s)) {
-        normS = Fn3.neg(s);
-        recovery ^= 1;
-      }
-      return new Signature(r, normS, hasLargeRecoveryLifts ? void 0 : recovery);
-    }
-    return { seed, k2sig };
-  }
-  function sign4(message, secretKey, opts2 = {}) {
-    const { seed, k2sig } = prepSig(message, secretKey, opts2);
-    const drbg = createHmacDrbg2(hash_.outputLen, Fn3.BYTES, hmac3);
-    const sig = drbg(seed, k2sig);
-    return sig.toBytes(opts2.format);
-  }
-  function verify4(signature, message, publicKey, opts2 = {}) {
-    const { lowS, prehash, format: format3 } = validateSigOpts2(opts2, defaultSigOpts);
-    publicKey = abytes3(publicKey, void 0, "publicKey");
-    message = validateMsgAndHash(message, prehash);
-    if (!isBytes3(signature)) {
-      const end = signature instanceof Signature ? ", use sig.toBytes()" : "";
-      throw new Error("verify expects Uint8Array signature" + end);
-    }
-    validateSigLength(signature, format3);
-    try {
-      const sig = Signature.fromBytes(signature, format3);
-      const P = Point.fromBytes(publicKey);
-      if (P.is0())
-        return false;
-      if (lowS && sig.hasHighS())
-        return false;
-      const { r, s } = sig;
-      const h = bits2int_modN(message);
-      const is = Fn3.inv(s);
-      const u1 = Fn3.create(h * is);
-      const u2 = Fn3.create(r * is);
-      const R = Point.BASE.mulAddUnsafe(u1, P, u2);
-      if (R.is0())
-        return false;
-      const q = R.toAffine();
-      const v = Fn3.create(q.x);
-      if (v !== r)
-        return false;
-      if (format3 === "recovered" && sig.recovery !== getRecoveryBit(q.x, q.y, r))
-        return false;
-      return true;
-    } catch (e) {
-      return false;
-    }
-  }
-  function recoverPublicKey(signature, message, opts2 = {}) {
-    const { prehash } = validateSigOpts2(opts2, defaultSigOpts);
-    message = validateMsgAndHash(message, prehash);
-    return Signature.fromBytes(signature, "recovered").recoverPublicKey(message).toBytes();
-  }
-  return Object.freeze({
-    keygen,
-    getPublicKey,
-    getSharedSecret,
-    utils,
-    lengths,
-    Point,
-    sign: sign4,
-    verify: verify4,
-    recoverPublicKey,
-    Signature,
-    hash: hash_
+  throw Error("Incomplete KV listing");
+}
+function generateMetaKey() {
+  return base64urlnopad.encode(globalThis.crypto.getRandomValues(new Uint8Array(32)));
+}
+async function importMetaKey(metaKey) {
+  const bytes3 = base64urlnopad.decode(metaKey);
+  if (bytes3.length !== 32)
+    throw Error("Invalid room metaKey length");
+  const copy = new ArrayBuffer(32);
+  new Uint8Array(copy).set(bytes3);
+  return globalThis.crypto.subtle.importKey("raw", copy, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+async function encryptRoomMeta(roomId2, metaKey, payload) {
+  checkRoomId(roomId2);
+  const key = await importMetaKey(metaKey);
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const aad2 = enc3.encode(`xyz.tinycloud.courier/meta/v2/${roomId2}`);
+  const plain = enc3.encode(JSON.stringify(payload));
+  const ct = new Uint8Array(await globalThis.crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad2 }, key, plain));
+  return JSON.stringify({
+    v: 2,
+    alg: "A256GCM",
+    iv: base64urlnopad.encode(iv),
+    ct: base64urlnopad.encode(ct)
   });
 }
-var divNearest2, _0n14, _1n15, _2n11, _3n6, _4n7;
-var init_weierstrass2 = __esm({
-  "../courier/node_modules/@noble/curves/abstract/weierstrass.js"() {
-    "use strict";
-    init_hmac2();
-    init_utils3();
-    init_utils4();
-    init_curve2();
-    init_der();
-    init_modular2();
-    divNearest2 = (num, den) => (num + (num >= 0 ? den : -den) / _2n11) / den;
-    _0n14 = /* @__PURE__ */ BigInt(0);
-    _1n15 = /* @__PURE__ */ BigInt(1);
-    _2n11 = /* @__PURE__ */ BigInt(2);
-    _3n6 = /* @__PURE__ */ BigInt(3);
-    _4n7 = /* @__PURE__ */ BigInt(4);
+async function decryptRoomMeta(roomId2, metaKey, raw) {
+  checkRoomId(roomId2);
+  let env;
+  try {
+    env = JSON.parse(raw);
+  } catch {
+    throw Error("Malformed encrypted room metadata");
   }
-});
-
-// ../courier/node_modules/@noble/curves/secp256k1.js
-function sqrtMod(y) {
-  const P = secp256k1_CURVE.p;
-  const _3n7 = BigInt(3), _6n = BigInt(6), _11n2 = BigInt(11), _22n2 = BigInt(22);
-  const _23n = BigInt(23), _44n2 = BigInt(44), _88n2 = BigInt(88);
-  const b2 = y * y * y % P;
-  const b3 = b2 * b2 * y % P;
-  const b6 = pow22(b3, _3n7, P) * b3 % P;
-  const b9 = pow22(b6, _3n7, P) * b3 % P;
-  const b11 = pow22(b9, _2n12, P) * b2 % P;
-  const b22 = pow22(b11, _11n2, P) * b11 % P;
-  const b44 = pow22(b22, _22n2, P) * b22 % P;
-  const b88 = pow22(b44, _44n2, P) * b44 % P;
-  const b176 = pow22(b88, _88n2, P) * b88 % P;
-  const b220 = pow22(b176, _44n2, P) * b44 % P;
-  const b223 = pow22(b220, _3n7, P) * b3 % P;
-  const t1 = pow22(b223, _23n, P) * b22 % P;
-  const t2 = pow22(t1, _6n, P) * b2 % P;
-  const root3 = pow22(t2, _2n12, P);
-  if (!Fpk1.eql(Fpk1.sqr(root3), y))
-    throw new Error("Cannot find square root");
-  return root3;
+  if (env?.v !== 2 || env.alg !== "A256GCM" || typeof env.iv !== "string" || typeof env.ct !== "string") {
+    throw Error("Unsupported encrypted room metadata envelope");
+  }
+  const key = await importMetaKey(metaKey);
+  const iv = base64urlnopad.decode(env.iv);
+  const ct = base64urlnopad.decode(env.ct);
+  const aad2 = enc3.encode(`xyz.tinycloud.courier/meta/v2/${roomId2}`);
+  const plain = await globalThis.crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: aad2 }, key, ct);
+  const parsed = JSON.parse(dec3.decode(plain));
+  if (!parsed || parsed.v !== 2 || parsed.roomId !== roomId2 || typeof parsed.name !== "string" || !Array.isArray(parsed.members)) {
+    throw Error("Decrypted room metadata does not match room");
+  }
+  return parsed;
 }
-var secp256k1_CURVE, secp256k1_ENDO, _2n12, Fpk1, Pointk1, secp256k1;
-var init_secp256k1 = __esm({
-  "../courier/node_modules/@noble/curves/secp256k1.js"() {
-    "use strict";
-    init_sha22();
-    init_modular2();
-    init_weierstrass2();
-    secp256k1_CURVE = {
-      p: BigInt("0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f"),
-      n: BigInt("0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"),
-      h: BigInt(1),
-      a: BigInt(0),
-      b: BigInt(7),
-      Gx: BigInt("0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"),
-      Gy: BigInt("0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8")
-    };
-    secp256k1_ENDO = {
-      beta: BigInt("0x7ae96a2b657c07106e64479eac3434e99cf0497512f58995c1396c28719501ee"),
-      basises: [
-        [BigInt("0x3086d221a7d46bcde86c90e49284eb15"), -BigInt("0xe4437ed6010e88286f547fa90abfe4c3")],
-        [BigInt("0x114ca50f7a8e2f3f657c1108d9d44cfd8"), BigInt("0x3086d221a7d46bcde86c90e49284eb15")]
-      ]
-    };
-    _2n12 = /* @__PURE__ */ BigInt(2);
-    Fpk1 = /* @__PURE__ */ Field2(secp256k1_CURVE.p, { sqrt: sqrtMod });
-    Pointk1 = /* @__PURE__ */ weierstrass2(secp256k1_CURVE, {
-      Fp: Fpk1,
-      endo: secp256k1_ENDO
+async function signRoomMeta(creatorDevice, proof, fields) {
+  checkRoomId(fields.roomId);
+  const body = {
+    v: 2,
+    roomId: fields.roomId,
+    account: fields.account,
+    spaceId: fields.spaceId,
+    creator: creatorDevice.id,
+    createdAt: fields.createdAt,
+    proof
+  };
+  return { ...body, sig: await sign3(creatorDevice, roomMetaBody(body)) };
+}
+async function verifyRoomMeta(account, roomId2, raw, opts) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    return void 0;
+  const r = raw;
+  if (r.v !== 2 || r.roomId !== roomId2 || typeof r.account !== "string" || r.account.toLowerCase() !== account.toLowerCase() || typeof r.spaceId !== "string" || typeof r.creator !== "string" || !Number.isSafeInteger(r.createdAt) || !r.proof || typeof r.sig !== "string") {
+    return void 0;
+  }
+  try {
+    await verifyCapabilityProof(r.proof, {
+      account,
+      spaceId: r.spaceId,
+      ability: "room.create",
+      signerDid: r.creator,
+      atMs: r.createdAt,
+      revokedCids: opts?.revokedCids
     });
-    secp256k1 = /* @__PURE__ */ ecdsa2(Pointk1, sha2563);
+  } catch {
+    return void 0;
+  }
+  const { sig, ...rest } = r;
+  if (!await verify3(rest.creator, roomMetaBody(rest), sig))
+    return void 0;
+  return r;
+}
+function parseCommitSlotRecord(raw, room, epoch) {
+  if (!raw)
+    return void 0;
+  let obj;
+  try {
+    obj = JSON.parse(raw);
+  } catch {
+    return void 0;
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj))
+    return void 0;
+  const r = obj;
+  if (r.v !== 2 || r.room !== room || r.epoch !== epoch)
+    return void 0;
+  if (r.kind !== "create" && r.kind !== "member" && r.kind !== "external")
+    return void 0;
+  if (typeof r.groupInfo !== "string" || !r.groupInfo)
+    return void 0;
+  if (r.kind !== "create" && (typeof r.commit !== "string" || !r.commit))
+    return void 0;
+  if (!r.auth || typeof r.auth !== "object" || !Number.isSafeInteger(r.at))
+    return void 0;
+  return r;
+}
+async function readWinningCommit(kvObj, room, epoch, validate) {
+  for (let slot = 0; slot < MAX_COMMIT_SLOTS; slot++) {
+    const raw = await readRaw(kvObj, commitSlotKey(room, epoch, slot));
+    if (raw === void 0) {
+      return void 0;
+    }
+    const parsed = parseCommitSlotRecord(raw, room, epoch);
+    if (!parsed)
+      continue;
+    if (await validate(parsed))
+      return { slot, record: parsed };
+  }
+  return void 0;
+}
+async function publishCommitSlot(kvObj, room, epoch, record, validate) {
+  const kv2 = asKv(kvObj);
+  const serialized = canonicalJson(record);
+  if (enc3.encode(serialized).length > MAX_KV_BYTES)
+    throw Error("Commit slot record too large");
+  for (let slot = 0; slot < MAX_COMMIT_SLOTS; slot++) {
+    const key = commitSlotKey(room, epoch, slot);
+    const putRes = await kv2.put(key, serialized, {
+      prefix: "",
+      ifNoneMatch: "*",
+      contentType: "application/json",
+      timeout: 8e3
+    });
+    if (putRes.ok)
+      return { outcome: "won", slot, record };
+    if (!isKvConflict(putRes)) {
+      throw Error(`Commit write failed (${putRes.error?.code ?? putRes.error?.meta?.status})`);
+    }
+    const existingRaw = await readRaw(kvObj, key);
+    if (existingRaw === void 0)
+      continue;
+    const existing = parseCommitSlotRecord(existingRaw, room, epoch);
+    if (existing && canonicalJson(existing) === serialized) {
+      return { outcome: "won", slot, record };
+    }
+    if (existing && await validate(existing)) {
+      return { outcome: "conflict", slot, winner: existing };
+    }
+  }
+  throw Error(`All ${MAX_COMMIT_SLOTS} commit slots for room ${room} epoch ${epoch} are occupied by invalid records`);
+}
+async function listCommitEpochs(kvObj, room) {
+  const prefix = `${STREAM}${checkRoomId(room)}/commits/`;
+  const keys2 = await listPrefixKeys(kvObj, prefix);
+  const epochs = /* @__PURE__ */ new Set();
+  for (const k2 of keys2) {
+    if (!k2.startsWith(prefix))
+      continue;
+    const parts = k2.slice(prefix.length).split("/");
+    if (parts.length !== 2 || !/^\d+$/.test(parts[0]) || !/^\d+$/.test(parts[1]))
+      continue;
+    const epoch = Number(parts[0]);
+    const slot = Number(parts[1]);
+    if (Number.isSafeInteger(epoch) && slot >= 0 && slot < MAX_COMMIT_SLOTS)
+      epochs.add(epoch);
+  }
+  return [...epochs].sort((a, b) => a - b);
+}
+async function signRevocationTombstone(signer, proof, fields) {
+  const body = {
+    v: 2,
+    cid: fields.cid,
+    account: fields.account,
+    ...fields.targetDid ? { targetDid: fields.targetDid } : {},
+    revokedBy: signer.id,
+    ...fields.room ? { room: fields.room } : {},
+    proof,
+    at: fields.at
+  };
+  return { ...body, sig: await sign3(signer, revocationBody(body)) };
+}
+async function verifyRevocationTombstone(account, raw, roomForCheck) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    return void 0;
+  const t = raw;
+  if (t.v !== 2 || typeof t.cid !== "string" || !CID_RE.test(t.cid) || typeof t.account !== "string" || t.account.toLowerCase() !== account.toLowerCase() || typeof t.revokedBy !== "string" || !t.proof || !Number.isSafeInteger(t.at) || typeof t.sig !== "string") {
+    return void 0;
+  }
+  const { sig, ...rest } = t;
+  if (!await verify3(rest.revokedBy, revocationBody(rest), sig))
+    return void 0;
+  try {
+    await verifyCapabilityProof(rest.proof, {
+      account,
+      room: rest.room ?? roomForCheck ?? "__global__",
+      ability: "room.remove",
+      signerDid: rest.revokedBy,
+      atMs: rest.at
+    });
+  } catch {
+    return void 0;
+  }
+  return t;
+}
+async function readRevocationTombstones(kvObj, account) {
+  const revokedCids = /* @__PURE__ */ new Set();
+  const revokedDids = /* @__PURE__ */ new Set();
+  const tombstones = [];
+  let keys2;
+  try {
+    keys2 = await listPrefixKeys(kvObj, REVOCATIONS);
+  } catch {
+    return { revokedCids, revokedDids, tombstones };
+  }
+  for (const key of keys2) {
+    if (!key.startsWith(REVOCATIONS) || !key.endsWith(".json"))
+      continue;
+    const raw = await readRaw(kvObj, key).catch(() => void 0);
+    if (!raw)
+      continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    const verified = await verifyRevocationTombstone(account, parsed);
+    if (!verified)
+      continue;
+    revokedCids.add(verified.cid);
+    if (verified.targetDid)
+      revokedDids.add(verified.targetDid);
+    tombstones.push(verified);
+  }
+  return { revokedCids, revokedDids, tombstones };
+}
+var MAX_COMMIT_SLOTS, MAX_KV_BYTES, ROOM_ID_RE2, CID_RE, enc3, dec3, roomMetaBody, revocationBody;
+var init_commits = __esm({
+  "../courier/dist/mls/commits.js"() {
+    "use strict";
+    init_base2();
+    init_canonical_json();
+    init_ports();
+    init_capabilities2();
+    init_mls();
+    MAX_COMMIT_SLOTS = 16;
+    MAX_KV_BYTES = 512 * 1024;
+    ROOM_ID_RE2 = /^[A-Za-z0-9_-]{1,128}$/;
+    CID_RE = /^[A-Za-z0-9_-]{8,128}$/;
+    enc3 = new TextEncoder();
+    dec3 = new TextDecoder("utf-8", { fatal: true });
+    roomMetaBody = (m) => canonicalJson(["xyz.tinycloud.courier/room-meta/v2", m.v, m.roomId, m.account, m.spaceId, m.creator, m.createdAt, m.proof]);
+    revocationBody = (t) => canonicalJson(["xyz.tinycloud.courier/revocation/v2", t.v, t.cid, t.account, t.targetDid ?? null, t.revokedBy, t.room ?? null, t.proof, t.at]);
+  }
+});
+
+// ../courier/dist/mls/delivery.js
+function seg(name2, v) {
+  if (typeof v !== "string" || !SEG2.test(v) || Object.hasOwn(Object.prototype, v))
+    throw new DeliveryError("INVALID", `invalid ${name2}`);
+  return v;
+}
+function int(name2, v) {
+  if (!Number.isSafeInteger(v) || v < 0 || v > 999999999999)
+    throw new DeliveryError("INVALID", `invalid ${name2}`);
+  return v;
+}
+function streamKey(channel, sender, epoch, seq) {
+  return STREAM + seg("channel", channel) + "/msg/" + seg("sender", sender) + "/" + int("epoch", epoch) + "/" + String(int("seq", seq)).padStart(12, "0");
+}
+function asKv2(x) {
+  const k2 = x;
+  if (!k2 || typeof k2.get !== "function" || typeof k2.put !== "function")
+    throw new DeliveryError("KV_UNAVAILABLE", "kv service unavailable");
+  return k2;
+}
+function fail7(op, e) {
+  throw new DeliveryError(e.code || "KV_ERROR", `${op} failed: ${e.code}`);
+}
+function decode10(data) {
+  let v = data;
+  if (typeof v === "string") {
+    if (v.length > LIMITS.frame + 64)
+      return;
+    try {
+      v = JSON.parse(v);
+    } catch {
+      return;
+    }
+  }
+  if (!v || typeof v !== "object" || Array.isArray(v))
+    return;
+  const f = v.frame;
+  return typeof f === "string" && f.length <= LIMITS.frame ? f : void 0;
+}
+function delivery(access, actor) {
+  const channels = /* @__PURE__ */ new Set();
+  const wakeSync = /* @__PURE__ */ new Set();
+  const remember2 = (ch) => {
+    const added = !channels.has(ch);
+    if (!channels.has(ch) && channels.size >= LIMITS.senders)
+      channels.delete(channels.values().next().value);
+    channels.add(ch);
+    if (added)
+      for (const fn2 of wakeSync)
+        fn2();
+  };
+  async function op(channel, fn2, okCodes = []) {
+    let last = { code: "KV_ERROR", message: "" };
+    for (let i = 0; i <= LIMITS.retries; i++) {
+      if (i)
+        await sleep2(LIMITS.backoff * 2 ** (i - 1));
+      let r;
+      try {
+        r = await fn2(asKv2(await access.kv(channel)));
+      } catch (e) {
+        if (e instanceof DeliveryError)
+          throw e;
+        last = { code: "NETWORK_ERROR", message: String(e?.message ?? e) };
+        continue;
+      }
+      if (r.ok || okCodes.includes(r.error.code))
+        return r;
+      if (!RETRY.has(r.error.code))
+        return r;
+      last = r.error;
+    }
+    return { ok: false, error: last };
+  }
+  async function read3(channel, key) {
+    const r = await op(channel, (kv2) => kv2.get(key, { source: "network", prefix: "", timeout: 8e3, maxResponseBytes: 2 * LIMITS.frame }), [NOT_FOUND]);
+    if (r.ok) {
+      const v = decode10(r.data.data);
+      return v === void 0 ? { kind: "corrupt" } : { kind: "found", value: v };
+    }
+    if (r.error.code === NOT_FOUND)
+      return { kind: "missing" };
+    fail7("get", r.error);
+  }
+  async function anyExists(channel, keys2) {
+    const r = await op(channel, async (kv2) => {
+      for (const k2 of keys2) {
+        const h = await kv2.get(k2, { source: "network", prefix: "", timeout: 8e3, maxResponseBytes: 2 * LIMITS.frame });
+        if (h.ok)
+          return { ok: true, data: true };
+        if (h.error.code !== NOT_FOUND)
+          return h;
+      }
+      return { ok: true, data: false };
+    });
+    if (!r.ok)
+      fail7("probe", r.error);
+    return r.data;
+  }
+  const mayWrite = (sender) => actor === "" || sender === actor;
+  return {
+    async fence(channel, epoch, owner) {
+      if (actor !== "")
+        throw new DeliveryError("FORBIDDEN", "only the owner can close an epoch");
+      const key = streamKey(channel, owner, epoch, 0).slice(0, -12) + "closed";
+      const r = await op(channel, (kv2) => kv2.put(key, JSON.stringify({ frame: "closed" }), { prefix: "", ifNoneMatch: "*", contentType: "application/json", timeout: 8e3 }), [PRECONDITION]);
+      if (r.ok)
+        return;
+      const cur = await read3(channel, key);
+      if (cur.kind !== "found" || cur.value !== "closed")
+        throw new DeliveryError("CONFLICT", "epoch marker unavailable");
+    },
+    async closed(channel, epoch, owner) {
+      const key = streamKey(channel, owner, epoch, 0).slice(0, -12) + "closed";
+      return (await read3(channel, key)).kind !== "missing";
+    },
+    async append(channel, epoch, sender, seq, value2) {
+      const key = streamKey(channel, sender, epoch, seq);
+      if (!mayWrite(sender))
+        throw new DeliveryError("FORBIDDEN", "cross-sender write refused");
+      if (typeof value2 !== "string" || value2.length > LIMITS.frame)
+        throw new DeliveryError("INVALID", "invalid frame");
+      remember2(channel);
+      const body = JSON.stringify({ frame: value2 });
+      const r = await op(channel, (kv2) => kv2.put(key, body, { ifNoneMatch: "*", contentType: "application/json", prefix: "", timeout: 8e3 }), [PRECONDITION]);
+      if (r.ok)
+        return;
+      if (r.error.code !== PRECONDITION && !RETRY.has(r.error.code))
+        fail7("put", r.error);
+      const cur = await read3(channel, key);
+      if (cur.kind === "found" && cur.value === value2)
+        return;
+      if (cur.kind === "missing")
+        throw new DeliveryError("KV_ERROR", "precondition failed on missing key");
+      throw new DeliveryError("CONFLICT", "sequence already used by a different frame");
+    },
+    async drain(channel, epoch, senders, cursor, visit) {
+      seg("channel", channel);
+      int("epoch", epoch);
+      remember2(channel);
+      const list = [...new Set(senders)].sort();
+      if (list.length > LIMITS.maxSenders)
+        throw new DeliveryError("LIMIT", "too many senders");
+      list.forEach((s) => seg("sender", s));
+      if (!cursor.seen || typeof cursor.seen !== "object")
+        cursor.seen = {};
+      const prev = typeof cursor.epoch === "number" ? cursor.epoch : void 0;
+      if (prev !== void 0 && epoch < prev)
+        throw new DeliveryError("STALE_EPOCH", "epoch regressed");
+      if (prev !== void 0 && epoch > prev) {
+        cursor.seen = {};
+        cursor.holes = {};
+        cursor.stall = {};
+        delete cursor.scan;
+        delete cursor.high;
+      }
+      cursor.epoch = epoch;
+      const holes = cursor.holes ??= {};
+      const stall = cursor.stall ?? (cursor.stall = {});
+      const prefix = STREAM + channel + "/";
+      const high = cursor.high ??= {};
+      const service = asKv2(await access.kv(channel));
+      let feed = false;
+      cursor.more = false;
+      if (typeof service.changes === "function") {
+        for (let page = 0; page < 4; page++) {
+          const pageToken = typeof cursor.scan === "string" ? cursor.scan : cursor.token;
+          const r = await service.changes({ prefix, cursor: pageToken, limit: 256, timeout: 8e3 });
+          if (!r.ok) {
+            if (r.error.code === "KV_SYNC_RESET_REQUIRED") {
+              delete cursor.token;
+              delete cursor.scan;
+              continue;
+            }
+            if (r.error.code === "UNSUPPORTED_FEATURE" || r.error.code === "NOT_IMPLEMENTED")
+              break;
+            fail7("sync", r.error);
+          }
+          if (!Array.isArray(r.data.changes) || r.data.changes.length > 256 || typeof r.data.cursor !== "string" || r.data.cursor.length > 8192)
+            throw new DeliveryError("INVALID", "invalid change page");
+          for (const row of r.data.changes) {
+            const key = row?.key;
+            if (typeof key !== "string" || !key.startsWith(prefix))
+              continue;
+            const parts = key.slice(prefix.length).split("/");
+            if (parts.length !== 4 || parts[0] !== "msg" || !/^\d{12}$/.test(parts[3]))
+              continue;
+            if (/^\d{1,12}$/.test(parts[2]) && Number(parts[2]) > epoch)
+              cursor.scan = r.data.cursor;
+            if (!list.includes(parts[1]) || parts[2] !== String(epoch))
+              continue;
+            high[parts[1]] = Math.max(high[parts[1]] ?? -1, Number(parts[3]));
+          }
+          if (cursor.scan !== void 0)
+            cursor.scan = r.data.cursor;
+          else
+            cursor.token = r.data.cursor;
+          feed = true;
+          cursor.more = r.data.more;
+          if (!r.data.more)
+            break;
+        }
+      }
+      const step = list.length > LIMITS.senders ? LIMITS.senders : 1;
+      const offset = Number(cursor.turn ?? 0) % Math.max(1, list.length);
+      list.push(...list.splice(0, offset));
+      cursor.turn = (offset + step) % Math.max(1, list.length);
+      let items = 0, reads = 0;
+      const budget = () => items < LIMITS.items && reads < LIMITS.reads;
+      const deliver = async (sender, seq, key, r) => {
+        if (r.kind === "found") {
+          items++;
+          await visit({ key, sender, epoch, seq, value: r.value });
+        }
+      };
+      for (const sender of list) {
+        const hs = holes[sender] ?? [];
+        for (const seq of [...hs]) {
+          if (!budget()) {
+            cursor.more = true;
+            return;
+          }
+          const key = streamKey(channel, sender, epoch, seq);
+          reads++;
+          const r = await read3(channel, key);
+          if (r.kind === "missing")
+            continue;
+          await deliver(sender, seq, key, r);
+          holes[sender] = (holes[sender] ?? []).filter((x) => x !== seq);
+          if (!holes[sender].length)
+            delete holes[sender];
+        }
+        let next = cursor.seen[sender] ?? 0;
+        if (!Number.isSafeInteger(next) || next < 0)
+          throw new DeliveryError("INVALID", "corrupt cursor");
+        while (budget() && (!feed || next <= (high[sender] ?? -1))) {
+          const key = streamKey(channel, sender, epoch, next);
+          reads++;
+          const r = await read3(channel, key);
+          if (r.kind !== "missing") {
+            await deliver(sender, next, key, r);
+            cursor.seen[sender] = ++next;
+            delete stall[sender];
+            continue;
+          }
+          const ahead = Array.from({ length: LIMITS.lookahead }, (_, i) => streamKey(channel, sender, epoch, next + 1 + i));
+          if (!feed) {
+            if (reads + ahead.length > LIMITS.reads) {
+              cursor.more = true;
+              return;
+            }
+            reads += ahead.length;
+          }
+          if (feed ? next >= (high[sender] ?? -1) : !await anyExists(channel, ahead)) {
+            delete stall[sender];
+            break;
+          }
+          const n = (stall[sender] ?? 0) + 1;
+          if (n < LIMITS.patience) {
+            stall[sender] = n;
+            cursor.more = true;
+            break;
+          }
+          const h = [...holes[sender] ?? [], next];
+          holes[sender] = h.slice(-LIMITS.holes);
+          delete stall[sender];
+          cursor.seen[sender] = ++next;
+        }
+        if (!budget())
+          cursor.more = true;
+      }
+    },
+    listen(hint, getChannels) {
+      const tokens = /* @__PURE__ */ new Map();
+      const sseSubs = /* @__PURE__ */ new Map();
+      let busy2 = false, stopped = false, nextPollAt = 0;
+      const wantedChannels = () => uniqueOrdered([...getChannels ? getChannels() : channels, ...channels]).slice(0, LIMITS.senders);
+      const openSse = async (channel) => {
+        if (stopped || sseSubs.has(channel) || typeof access.hooks !== "function" || !access.spaceId)
+          return;
+        const ac = new AbortController();
+        const entry = { ac, live: false };
+        sseSubs.set(channel, entry);
+        try {
+          const h = await access.hooks(channel);
+          if (!h || stopped || ac.signal.aborted) {
+            sseSubs.delete(channel);
+            return;
+          }
+          entry.live = true;
+          const stream = h.subscribe([{ space: access.spaceId, service: "kv", pathPrefix: `${STREAM}${channel}` }], { signal: ac.signal, onReady: () => {
+            if (!stopped)
+              hint();
+          } });
+          for await (const _ev of stream) {
+            if (stopped || ac.signal.aborted)
+              break;
+            hint();
+          }
+        } catch {
+        } finally {
+          if (sseSubs.get(channel) === entry)
+            sseSubs.delete(channel);
+        }
+      };
+      const syncSse = () => {
+        if (stopped || typeof access.hooks !== "function" || !access.spaceId)
+          return;
+        const active = new Set(wantedChannels());
+        for (const [ch, sub2] of sseSubs) {
+          if (!active.has(ch)) {
+            sub2.ac.abort();
+            sseSubs.delete(ch);
+          }
+        }
+        for (const ch of active) {
+          if (!sseSubs.has(ch))
+            void openSse(ch);
+        }
+      };
+      const tick = async (forcePoll = false) => {
+        if (busy2 || stopped)
+          return;
+        busy2 = true;
+        try {
+          syncSse();
+          const tracked = wantedChannels();
+          const allSseLive = tracked.length > 0 && tracked.every((ch) => sseSubs.get(ch)?.live === true);
+          const now = Date.now();
+          if (!forcePoll && allSseLive && now < nextPollAt)
+            return;
+          nextPollAt = now + (allSseLive ? LIMITS.fallbackPoll : LIMITS.poll);
+          let changed = false;
+          for (const ch of tokens.keys())
+            if (!tracked.includes(ch))
+              tokens.delete(ch);
+          for (const channel of tracked) {
+            try {
+              const kv2 = asKv2(await access.kv(channel));
+              if (typeof kv2.changes !== "function") {
+                changed = true;
+                continue;
+              }
+              const prefix = STREAM + channel + "/";
+              const had = tokens.has(channel);
+              const r = await kv2.changes({ prefix, cursor: tokens.get(channel), limit: 100, timeout: 8e3 });
+              if (!r.ok) {
+                if (r.error.code === "KV_SYNC_RESET_REQUIRED")
+                  tokens.delete(channel);
+                changed = true;
+                continue;
+              }
+              tokens.set(channel, r.data.cursor);
+              if (!had || r.data.changes.length || r.data.more)
+                changed = true;
+            } catch {
+              changed = true;
+            }
+          }
+          if (changed && !stopped)
+            hint();
+        } finally {
+          busy2 = false;
+        }
+      };
+      const triggerSync = () => syncSse();
+      wakeSync.add(triggerSync);
+      syncSse();
+      const interval = typeof access.hooks === "function" && access.spaceId ? Math.min(LIMITS.poll, 1e3) : LIMITS.poll;
+      const t = setInterval(() => {
+        void tick();
+      }, interval);
+      t.unref?.();
+      return () => {
+        stopped = true;
+        wakeSync.delete(triggerSync);
+        clearInterval(t);
+        for (const sub2 of sseSubs.values())
+          sub2.ac.abort();
+        sseSubs.clear();
+      };
+    }
+  };
+}
+function uniqueOrdered(xs) {
+  return [...new Set(xs)];
+}
+var LIMITS, RETRY, NOT_FOUND, PRECONDITION, SEG2, DeliveryError, sleep2;
+var init_delivery = __esm({
+  "../courier/dist/mls/delivery.js"() {
+    "use strict";
+    init_ports();
+    LIMITS = {
+      senders: 64,
+      // senders per page; a drain visits every page within the item and read budgets
+      maxSenders: 4096,
+      // max distinct senders per drain
+      items: 256,
+      // max records visited per drain (all senders)
+      reads: 1024,
+      // max KV reads per drain
+      holes: 32,
+      // max remembered gaps per sender
+      lookahead: 8,
+      // probe window past a missing record
+      patience: 3,
+      // drains to wait on a gap before skipping it (late repair still applies)
+      frame: 1 << 20,
+      // max frame chars
+      retries: 4,
+      backoff: 50,
+      poll: 2e3,
+      fallbackPoll: 15e3
+    };
+    RETRY = /* @__PURE__ */ new Set(["NETWORK_ERROR", "TIMEOUT", "REQUEST_TIMEOUT", "NODE_BUSY", "SERVICE_UNAVAILABLE", "KV_SYNC_FAILED"]);
+    NOT_FOUND = "KV_NOT_FOUND";
+    PRECONDITION = "KV_PRECONDITION_FAILED";
+    SEG2 = /^[A-Za-z0-9:_-]{1,128}$/;
+    DeliveryError = class extends Error {
+      code;
+      constructor(code3, message) {
+        super(message);
+        this.code = code3;
+        this.name = "DeliveryError";
+      }
+    };
+    sleep2 = (ms2) => new Promise((r) => setTimeout(r, ms2));
   }
 });
 
@@ -36685,57 +38008,10 @@ function parseVerifiedRecipient(raw) {
   const wm = /^did:pkh:eip155:(\d{1,12}):(0x[0-9a-fA-F]{40})$/.exec(trimmed);
   if (wm)
     return { kind: "wallet", value: `did:pkh:eip155:${wm[1]}:${wm[2].toLowerCase()}` };
-  if (trimmed.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed))
+  if (trimmed.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
     return { kind: "email", value: trimmed.toLowerCase() };
-  throw Error("Invalid recipient identifier (expected did:key, did:pkh:eip155 wallet DID, or email address)");
-}
-function walletProofMessage(args) {
-  return [
-    "TinyCloud Courier Invite Wallet Proof v2",
-    `inviteId:${args.inviteId}`,
-    `room:${args.room}`,
-    `guest:${args.guest}`,
-    `session:${args.session}`,
-    `wallet:${args.wallet.toLowerCase()}`
-  ].join("\n");
-}
-function normalizeRecoveryBit(v) {
-  if (v === 0 || v === 1)
-    return v;
-  if (v === 27)
-    return 0;
-  if (v === 28)
-    return 1;
-  if (v >= 35)
-    return (v - 35) % 2;
-  return void 0;
-}
-function verifyEip191Signature(expectedAddress, message, sigHex) {
-  if (!/^0x[0-9a-fA-F]{40}$/.test(expectedAddress) || !/^0x[0-9a-fA-F]{130}$/.test(sigHex))
-    return false;
-  try {
-    const sigBytes = new Uint8Array(65);
-    for (let i = 0; i < 65; i++)
-      sigBytes[i] = Number.parseInt(sigHex.slice(2 + i * 2, 4 + i * 2), 16);
-    const recovery = normalizeRecoveryBit(sigBytes[64]);
-    if (recovery === void 0)
-      return false;
-    const recoveredSig = Uint8Array.from([recovery, ...sigBytes.subarray(0, 64)]);
-    const raw = enc2.encode(message);
-    const prefix = enc2.encode(`Ethereum Signed Message:
-${raw.length}`);
-    const prefixed = new Uint8Array(prefix.length + raw.length);
-    prefixed.set(prefix, 0);
-    prefixed.set(raw, prefix.length);
-    const digest4 = keccak_256(prefixed);
-    const rec = secp256k1.recoverPublicKey(recoveredSig, digest4, { prehash: false });
-    const uncomp = secp256k1.Point.fromBytes(rec).toBytes(false);
-    const addrBytes = keccak_256(uncomp.subarray(1)).subarray(12);
-    const recoveredAddr = "0x" + Array.from(addrBytes, (b) => b.toString(16).padStart(2, "0")).join("");
-    return recoveredAddr === expectedAddress.toLowerCase();
-  } catch {
-    return false;
   }
+  throw Error("Invalid recipient identifier (expected did:key, did:pkh:eip155 wallet DID, or email address)");
 }
 function checkId(id, re, what) {
   if (!isStr(id) || !re.test(id))
@@ -36746,8 +38022,9 @@ function checkOrigin(raw) {
   if (!isStr(raw))
     throw Error("Invalid invite host");
   const u = new URL(raw);
-  if (u.protocol !== "https:" && (u.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(u.hostname)))
+  if (u.protocol !== "https:" && (u.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(u.hostname))) {
     throw Error("Invalid invite host");
+  }
   return u.origin;
 }
 function cleanName(name2) {
@@ -36758,7 +38035,7 @@ function cleanName(name2) {
     throw Error("Invalid name");
   return v;
 }
-function asKv2(x) {
+function asKv3(x) {
   const k2 = x;
   if (!k2 || typeof k2.get !== "function" || typeof k2.put !== "function")
     throw Error("Invite KV unavailable");
@@ -36767,32 +38044,23 @@ function asKv2(x) {
 function invitePolicyKey(inviteId) {
   return `${INVITES}${checkId(inviteId, INVITE_ID, "inviteId")}/policy.json`;
 }
-function inviteClaimsPrefix(inviteId) {
-  return `${INVITES}${checkId(inviteId, INVITE_ID, "inviteId")}/claims/`;
-}
-function inviteClaimKey(inviteId, guest) {
-  return inviteClaimsPrefix(inviteId) + checkId(guest, DEVICE, "guest");
-}
-function inviteWelcomeKey(inviteId, guest) {
-  return `${INVITES}${checkId(inviteId, INVITE_ID, "inviteId")}/welcomes/${checkId(guest, DEVICE, "guest")}`;
-}
-function inviteAdmittedKey(inviteId, guest) {
-  return `${INVITES}${checkId(inviteId, INVITE_ID, "inviteId")}/admitted/${checkId(guest, DEVICE, "guest")}`;
-}
-function claimGuests(inviteId, keys2) {
-  const prefix = inviteClaimsPrefix(inviteId);
-  return [...new Set(keys2.map((k2) => k2.startsWith(prefix) ? k2.slice(prefix.length) : "").filter((g) => DEVICE.test(g)))];
-}
 function inviteStatusKey(inviteId) {
   return `${INVITES}${checkId(inviteId, INVITE_ID, "inviteId")}/status`;
 }
-async function signInviteStatus(owner, inviteId, state) {
-  return { v: 2, inviteId, state, sig: await sign3(owner, statusBody(inviteId, state)) };
+async function signInviteStatusV3(signer, inviteId, state) {
+  return {
+    v: 3,
+    inviteId,
+    state,
+    signer: signer.id,
+    sig: await sign3(signer, statusBodyV3(inviteId, state, signer.id))
+  };
 }
-async function verifyInviteStatus(raw, owner, inviteId) {
-  if (!isObj2(raw) || raw.v !== 2 || raw.inviteId !== inviteId || raw.state !== "used" && raw.state !== "off" || !isStr(raw.sig))
+async function verifyInviteStatusV3(raw, expectedSigner, inviteId) {
+  if (!isObj2(raw) || raw.v !== 3 || raw.inviteId !== inviteId || raw.state !== "used" && raw.state !== "off" || raw.signer !== expectedSigner || !isStr(raw.sig)) {
     return void 0;
-  return await verify3(owner, statusBody(inviteId, raw.state), raw.sig) ? raw.state : void 0;
+  }
+  return await verify3(expectedSigner, statusBodyV3(inviteId, raw.state, expectedSigner), raw.sig) ? raw.state : void 0;
 }
 function newClaimKeyPair() {
   const secret = ed255192.utils.randomSecretKey();
@@ -36802,17 +38070,17 @@ function newClaimKeyPair() {
 }
 function verifyClaimKeyPair(raw) {
   if (!isObj2(raw) || !isObj2(raw.jwk))
-    throw Error("Invalid invite claim key");
-  const did2 = checkId(raw.did, DEVICE, "claimKey.did");
+    throw Error("Invalid invite key");
+  const did2 = checkId(raw.did, DEVICE, "inviteKey.did");
   const { kty, crv, x, d } = raw.jwk;
   if (kty !== "OKP" || crv !== "Ed25519" || !isStr(x) || !isStr(d))
-    throw Error("Invalid invite claim JWK");
+    throw Error("Invalid invite JWK");
   const pub = ed255192.getPublicKey(base64urlnopad.decode(d));
   if (base64urlnopad.encode(pub) !== x)
-    throw Error("Inconsistent invite claim JWK");
+    throw Error("Inconsistent invite JWK");
   const expectedDid = `did:key:z${base582.encode(Uint8Array.from([237, 1, ...pub]))}`;
   if (expectedDid !== did2)
-    throw Error("Claim DID mismatch");
+    throw Error("Invite DID mismatch");
   return { did: did2, jwk: { kty: "OKP", crv: "Ed25519", x, d } };
 }
 function parseTicketObj(x, room, subject) {
@@ -36829,7 +38097,7 @@ function buildInviteUrl(payload, baseUrl = DEFAULT_INVITE_BASE_URL) {
   checkOrigin(baseUrl);
   checkId(payload.inviteId, INVITE_ID, "inviteId");
   const origin3 = new URL(baseUrl).origin;
-  const fragment = base64urlnopad.encode(enc2.encode(JSON.stringify(payload)));
+  const fragment = base64urlnopad.encode(enc4.encode(JSON.stringify(payload)));
   return `${origin3}/c/${encodeURIComponent(payload.inviteId)}#${fragment}`;
 }
 function parseInviteUrl(rawUrl) {
@@ -36839,8 +38107,9 @@ function parseInviteUrl(rawUrl) {
   } catch {
     throw Error("Invalid invite URL");
   }
-  if (u.protocol !== "https:" && (u.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(u.hostname)))
+  if (u.protocol !== "https:" && (u.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(u.hostname))) {
     throw Error("Invalid invite URL protocol");
+  }
   const match = /^\/c\/([A-Za-z0-9_-]{8,128})$/.exec(u.pathname);
   if (!match)
     throw Error("Invalid invite URL path");
@@ -36850,179 +38119,32 @@ function parseInviteUrl(rawUrl) {
     throw Error("Invite URL is missing its key fragment");
   let parsed;
   try {
-    parsed = JSON.parse(dec2.decode(base64urlnopad.decode(rawFrag)));
+    parsed = JSON.parse(dec4.decode(base64urlnopad.decode(rawFrag)));
   } catch {
     throw Error("Malformed invite fragment");
   }
-  if (isObj2(parsed) && parsed.v === 1)
-    throw Error("This invite link was made by an older Courier version; ask for a new link");
-  if (!isObj2(parsed) || parsed.v !== 2 || parsed.inviteId !== inviteId)
+  if (isObj2(parsed) && (parsed.v === 1 || parsed.v === 2)) {
+    throw Error(`This invite link is from an older Courier version (v${parsed.v}). Ask a room manager for a new invite link.`);
+  }
+  if (!isObj2(parsed) || parsed.v !== 3 || parsed.inviteId !== inviteId) {
     throw Error("Invite URL payload mismatch");
+  }
   const room = checkId(parsed.room, ROOM, "room");
-  const owner = checkId(parsed.owner, DEVICE, "owner");
   const account = checkId(parsed.account, ACCOUNT, "account");
   const spaceId = isStr(parsed.spaceId) && parsed.spaceId ? parsed.spaceId : (() => {
     throw Error("Invalid spaceId");
   })();
   const host = checkOrigin(parsed.host);
-  const claimKey = verifyClaimKeyPair(parsed.claimKey);
-  const claimTicket = parseTicketObj(parsed.claimTicket, room, claimKey.did);
-  return { v: 2, inviteId, room, owner, account, spaceId, host, claimKey, claimTicket };
-}
-async function signJoinClaim(guest, fields, sessionJwk) {
-  const body = { v: 2, guest: guest.id, ...fields };
-  const canonical = claimBody(body);
-  const sig = await sign3(guest, canonical);
-  let sessionSig;
-  if (sessionJwk) {
-    const bodyBytes = enc2.encode(canonical);
-    const msg = new Uint8Array(CLAIM_SIGN_LABEL.length + bodyBytes.length);
-    msg.set(CLAIM_SIGN_LABEL, 0);
-    msg.set(bodyBytes, CLAIM_SIGN_LABEL.length);
-    sessionSig = `csg1.${base64urlnopad.encode(ed255192.sign(msg, base64urlnopad.decode(sessionJwk.d)))}`;
+  const inviteKey = verifyClaimKeyPair(parsed.inviteKey);
+  const inviteTicket = parseTicketObj(parsed.inviteTicket, room, inviteKey.did);
+  if (!isStr(parsed.metaKey) || base64urlnopad.decode(parsed.metaKey).length !== 32) {
+    throw Error("Invalid invite metaKey");
   }
-  return { ...body, sig, ...sessionSig ? { sessionSig } : {} };
-}
-function parseVerifiedProof(raw) {
-  if (raw === void 0)
-    return void 0;
-  if (!isObj2(raw))
-    return false;
-  if (raw.kind !== "email" && raw.kind !== "wallet")
-    return false;
-  if (!isStr(raw.identifier) || !raw.identifier || raw.identifier.length > 256)
-    return false;
-  if (raw.sig !== void 0 && !isStr(raw.sig))
-    return false;
-  if (raw.message !== void 0 && !isStr(raw.message))
-    return false;
-  return {
-    kind: raw.kind,
-    identifier: raw.identifier,
-    ...raw.credential !== void 0 ? { credential: raw.credential } : {},
-    ...isStr(raw.message) ? { message: raw.message } : {},
-    ...isStr(raw.sig) ? { sig: raw.sig } : {}
-  };
-}
-async function verifyJoinClaim(raw, expectedInviteId, expectedRoom) {
-  if (!isObj2(raw) || raw.v !== 2)
-    return void 0;
-  const { inviteId, room, guest, session, name: name2, role, keyPackage, claimedAt, sig, sessionSig } = raw;
-  if (!isStr(inviteId) || !INVITE_ID.test(inviteId) || expectedInviteId && inviteId !== expectedInviteId)
-    return void 0;
-  if (!isStr(room) || !ROOM.test(room) || expectedRoom && room !== expectedRoom)
-    return void 0;
-  if (!isStr(guest) || !DEVICE.test(guest) || !isStr(session) || !SESSION.test(session))
-    return void 0;
-  if (role !== "human" && role !== "agent")
-    return void 0;
-  if (!isStr(name2) || !name2.trim() || name2.length > 80 || /[\u0000-\u001f\u007f]/.test(name2))
-    return void 0;
-  if (!isStr(keyPackage) || !Number.isSafeInteger(claimedAt) || !isStr(sig))
-    return void 0;
-  if (sessionSig !== void 0 && !isStr(sessionSig))
-    return void 0;
-  const verifiedProof = parseVerifiedProof(raw.verifiedProof);
-  if (verifiedProof === false)
-    return void 0;
-  if (!await usablePackage(guest, keyPackage))
-    return void 0;
-  const body = { v: 2, inviteId, room, guest, session, name: name2, role, keyPackage, claimedAt, ...verifiedProof ? { verifiedProof } : {} };
-  const canonical = claimBody(body);
-  if (!await verify3(guest, canonical, sig))
-    return void 0;
-  if (sessionSig !== void 0 && !await verify3(session, canonical, sessionSig))
-    return void 0;
-  return { ...body, sig, ...sessionSig !== void 0 ? { sessionSig } : {} };
-}
-async function verifyRecipientBinding(policy, claim, opts = {}) {
-  if (policy.recipient && policy.recipient !== claim.guest)
-    return false;
-  const id = policy.recipientIdentifier;
-  if (!id)
-    return true;
-  if (id.kind === "did")
-    return claim.guest === id.value;
-  if (id.kind === "wallet") {
-    if (claim.verifiedProof?.kind !== "wallet" || claim.verifiedProof.identifier.toLowerCase() !== id.value.toLowerCase())
-      return false;
-    const expectedMessage = walletProofMessage({
-      inviteId: claim.inviteId,
-      room: claim.room,
-      guest: claim.guest,
-      session: claim.session,
-      wallet: id.value
-    });
-    if (claim.verifiedProof.message !== expectedMessage || typeof claim.verifiedProof.sig !== "string")
-      return false;
-    const addr = id.value.slice(id.value.lastIndexOf(":") + 1);
-    return verifyEip191Signature(addr, expectedMessage, claim.verifiedProof.sig);
-  }
-  if (id.kind === "email") {
-    if (claim.verifiedProof?.kind !== "email" || claim.verifiedProof.identifier.trim().toLowerCase() !== id.value.toLowerCase())
-      return false;
-    const verifier = opts.verifyEmail ?? registeredEmailVerifier;
-    if (!verifier)
-      return false;
-    return verifier({
-      record: claim.verifiedProof.credential,
-      email: id.value,
-      holderDid: claim.guest,
-      sessionDid: claim.sessionSig ? claim.session : "",
-      now: opts.now ?? Date.now()
-    }).catch(() => false);
-  }
-  return false;
-}
-async function signInviteWelcome(signer, fields) {
-  const body = { v: 2, admitter: signer.id, ...fields };
-  return { ...body, sig: await sign3(signer, welcomeBody(body)) };
-}
-async function verifyInviteWelcome(raw, expectedSigner, inviteId, room, guest) {
-  if (!isObj2(raw) || raw.v !== 2 || raw.inviteId !== inviteId || raw.room !== room || raw.guest !== guest || raw.admitter !== expectedSigner)
-    return void 0;
-  if (!Number.isSafeInteger(raw.commitEpoch) || !isStr(raw.welcome) || !isStr(raw.sig))
-    return void 0;
-  let ticket;
-  try {
-    ticket = parseTicketObj(raw.ticket, room, guest);
-  } catch {
-    return void 0;
-  }
-  const metaEpoch = raw.metaEpoch === void 0 ? void 0 : Number.isSafeInteger(raw.metaEpoch) ? raw.metaEpoch : null;
-  const metaPacket = raw.metaPacket === void 0 ? void 0 : isStr(raw.metaPacket) ? raw.metaPacket : null;
-  if (metaEpoch === null || metaPacket === null)
-    return void 0;
-  const body = { v: 2, inviteId, room, guest, commitEpoch: raw.commitEpoch, welcome: raw.welcome, ticket, admitter: expectedSigner, ...metaEpoch !== void 0 ? { metaEpoch } : {}, ...metaPacket !== void 0 ? { metaPacket } : {} };
-  if (!await verify3(expectedSigner, welcomeBody(body), raw.sig))
-    return void 0;
-  return { ...body, sig: raw.sig };
-}
-async function signInviteAdmitted(signer, fields) {
-  const body = { v: 2, admitter: signer.id, ...fields };
-  return { ...body, sig: await sign3(signer, admittedBody(body)) };
-}
-async function verifyInviteAdmitted(raw, expectedSigner, inviteId, room) {
-  if (!isObj2(raw) || raw.v !== 2 || raw.inviteId !== inviteId || raw.room !== room || raw.admitter !== expectedSigner)
-    return void 0;
-  if (!Number.isSafeInteger(raw.epoch) || !isStr(raw.guest) || !DEVICE.test(raw.guest) || !isStr(raw.session) || !SESSION.test(raw.session))
-    return void 0;
-  if (raw.role !== "human" && raw.role !== "agent" || !isStr(raw.name) || !raw.name.trim() || raw.name.length > 80 || /[\u0000-\u001f\u007f]/.test(raw.name) || !isStr(raw.commit) || !isStr(raw.sig))
-    return void 0;
-  let ticket;
-  try {
-    ticket = parseTicketObj(raw.ticket, room, raw.guest);
-  } catch {
-    return void 0;
-  }
-  const body = { v: 2, inviteId, room, epoch: raw.epoch, guest: raw.guest, session: raw.session, name: raw.name, role: raw.role, admitter: expectedSigner, ticket, commit: raw.commit, ...raw.auth ? { auth: raw.auth } : {} };
-  if (!await verify3(expectedSigner, admittedBody(body), raw.sig))
-    return void 0;
-  return { ...body, sig: raw.sig };
+  return { v: 3, inviteId, room, account, spaceId, host, inviteKey, inviteTicket, metaKey: parsed.metaKey };
 }
 async function readInviteJson(kvObj, key) {
-  const kv2 = asKv2(kvObj);
-  const r = await kv2.get(key, { prefix: "", source: "network", timeout: 8e3, maxResponseBytes: MAX_KV_BYTES });
+  const kv2 = asKv3(kvObj);
+  const r = await kv2.get(key, { prefix: "", source: "network", timeout: 8e3, maxResponseBytes: MAX_KV_BYTES2 });
   if (!r.ok) {
     const code3 = r.error?.code;
     const status3 = Number(r.error?.meta?.status);
@@ -37040,26 +38162,6 @@ async function readInviteJson(kvObj, key) {
   }
   return data;
 }
-async function createInviteJson(kvObj, key, value2, sameMatch) {
-  const kv2 = asKv2(kvObj);
-  const serialized = JSON.stringify(value2);
-  if (enc2.encode(serialized).length > MAX_KV_BYTES)
-    throw Error("Invite record too large");
-  const r = await kv2.put(key, serialized, { prefix: "", ifNoneMatch: "*", contentType: "application/json", timeout: 8e3 });
-  if (r.ok)
-    return "created";
-  const code3 = r.error?.code;
-  const status3 = Number(r.error?.meta?.status);
-  if (code3 === "KV_PRECONDITION_FAILED" || status3 === 412) {
-    const existing = await readInviteJson(kvObj, key);
-    if (existing !== void 0 && JSON.stringify(existing) === serialized)
-      return "matched";
-    if (existing !== void 0 && sameMatch?.(existing))
-      return "matched";
-    throw Error("Invite record conflict");
-  }
-  throw Error(`Invite write failed (${code3 ?? status3})`);
-}
 function guestRole(policy, claimed) {
   return claimed === "agent" || policy.role === "agent" ? "agent" : "human";
 }
@@ -37070,201 +38172,331 @@ function guestName(name2, taken) {
     return `${n.slice(0, 72)} (guest)`;
   return n;
 }
-async function putClaim(kvObj, key, claim) {
-  const serialized = JSON.stringify(claim);
-  if (enc2.encode(serialized).length > MAX_KV_BYTES)
-    throw Error("Invite record too large");
-  const r = await asKv2(kvObj).put(key, serialized, { prefix: "", ifNoneMatch: "*", contentType: "application/json", timeout: 8e3 });
-  if (r.ok)
-    return;
-  const code3 = r.error?.code;
-  const status3 = Number(r.error?.meta?.status);
-  if (code3 === "KV_PRECONDITION_FAILED" || status3 === 412)
-    return;
-  throw Error(`Invite write failed (${code3 ?? status3})`);
-}
-async function listInviteKeys(kvObj, prefix) {
-  const kv2 = kvObj;
-  if (!kv2 || typeof kv2.list !== "function")
-    throw Error("Invite KV listing unavailable");
-  const out = /* @__PURE__ */ new Set(), cursors = /* @__PURE__ */ new Set();
-  let cursor;
-  for (let page = 0; page < 100; page++) {
-    const r = await kv2.list({ prefix, limit: 1e3, timeout: 8e3, ...cursor ? { cursor } : {} });
-    if (!r.ok) {
-      if (r.error?.code === "KV_NOT_FOUND" || Number(r.error?.meta?.status) === 404)
-        return [];
-      throw Error(`Invite listing failed (${r.error?.code ?? r.error?.meta?.status})`);
-    }
-    for (const k2 of r.data.keys)
-      if (isStr(k2))
-        out.add(k2.startsWith(prefix) ? k2 : prefix + k2);
-    if (!r.data.truncated)
-      return [...out].sort();
-    cursor = r.data.nextCursor;
-    if (!cursor || cursors.has(cursor))
-      break;
-    cursors.add(cursor);
+async function validateCommitSlotAuth(rec, account, room, revokedCids, verifyEmail) {
+  if (rec.v !== 2 || rec.room !== room || !rec.groupInfo.startsWith("cgi1."))
+    return false;
+  if (rec.auth.v !== 2 || rec.auth.account.toLowerCase() !== account.toLowerCase() || rec.auth.room !== room) {
+    return false;
   }
-  throw Error("Incomplete invite listing");
-}
-async function claimInvite(args) {
-  const link = parseInviteUrl(args.url);
-  const role = args.role ?? "agent";
-  const clean4 = cleanName(args.name);
-  const me2 = args.guestDevice.id;
-  if (!DEVICE.test(me2) || !SESSION.test(args.guestSession))
-    throw Error("Invalid guest identity");
-  const authority = await args.claimAccess.authority();
-  if (!authority || authority !== link.owner)
-    throw Error("Owner authority mismatch");
-  const inactive = (e) => /\b(401|403)\b|unauthori[sz]ed|forbidden|revoked/i.test(String(e?.message ?? e)) ? Error("This invite link is no longer active") : e;
-  const policy = await readInviteJson(args.claimAccess.kv, invitePolicyKey(link.inviteId)).catch((e) => {
-    throw inactive(e);
-  });
-  if (!verifyInvitePolicy(link.owner, policy))
-    throw Error("Invite policy missing or invalid signature");
-  if (policy.inviteId !== link.inviteId || policy.room !== link.room || policy.account !== link.account || policy.spaceId !== link.spaceId) {
-    throw Error("Invite policy does not match link");
-  }
-  const base3 = { inviteId: link.inviteId, room: link.room, owner: link.owner, policy };
-  const welcomeKey2 = inviteWelcomeKey(link.inviteId, me2);
-  const admitted = async (raw) => {
-    const w = (policy.admitter ? await verifyInviteWelcome(raw, policy.admitter, link.inviteId, link.room, me2) : void 0) ?? await verifyInviteWelcome(raw, link.owner, link.inviteId, link.room, me2);
-    if (!w)
-      throw Error("Invalid invite welcome record");
-    const extra = { ticket: w.ticket, admitter: w.admitter, ...w.metaEpoch !== void 0 ? { metaEpoch: w.metaEpoch } : {}, ...w.metaPacket ? { metaPacket: w.metaPacket } : {} };
-    if (args.existingGroup && args.existingGroup.channel === link.room && args.existingGroup.members.includes(me2)) {
-      return { status: "admitted", alreadyJoined: true, ...base3, group: args.existingGroup, ...extra };
-    }
-    return { status: "admitted", ...base3, group: await join2(args.guestDevice, link.owner, link.room, w.welcome), ...extra };
-  };
-  const existingWelcome = await readInviteJson(args.claimAccess.kv, welcomeKey2).catch((e) => {
-    throw inactive(e);
-  });
-  if (existingWelcome)
-    return admitted(existingWelcome);
-  if (policy.recipient && policy.recipient !== me2)
-    throw Error("Invite is for someone else");
-  if (policy.recipientIdentifier?.kind === "did" && policy.recipientIdentifier.value !== me2)
-    throw Error("Invite is for someone else");
-  if (policy.recipientIdentifier?.kind === "email" && (!args.verifiedProof || args.verifiedProof.kind !== "email" || args.verifiedProof.identifier.toLowerCase() !== policy.recipientIdentifier.value.toLowerCase())) {
-    throw Error(`Invite requires a verified email credential for ${policy.recipientIdentifier.value}`);
-  }
-  if (policy.recipientIdentifier?.kind === "wallet" && (!args.verifiedProof || args.verifiedProof.kind !== "wallet" || args.verifiedProof.identifier.toLowerCase() !== policy.recipientIdentifier.value.toLowerCase() || !args.verifiedProof.sig)) {
-    throw Error(`Invite requires wallet proof for ${policy.recipientIdentifier.value}`);
-  }
-  if (Date.now() > Date.parse(policy.expiresAt))
-    throw Error("This invite link has expired");
-  const state = await verifyInviteStatus(await readInviteJson(args.claimAccess.kv, inviteStatusKey(link.inviteId)).catch((e) => {
-    throw inactive(e);
-  }), link.owner, link.inviteId);
-  if (state === "used")
-    throw Error("This invite link has already been used");
-  if (state === "off")
-    throw Error("This invite link is no longer active");
-  const kp = args.guestDevice.packages.at(-1);
-  if (!kp || !await usablePackage(me2, kp))
-    throw Error("Guest device has no usable key packages");
-  const claim = await signJoinClaim(args.guestDevice, {
-    inviteId: link.inviteId,
-    room: link.room,
-    session: args.guestSession,
-    name: clean4,
-    role,
-    keyPackage: kp,
-    claimedAt: Date.now(),
-    ...args.verifiedProof ? { verifiedProof: args.verifiedProof } : {}
-  }, args.guestSessionJwk);
+  if (!Number.isSafeInteger(rec.auth.at) || rec.auth.at <= 0)
+    return false;
   try {
-    await putClaim(args.claimAccess.kv, inviteClaimKey(link.inviteId, me2), claim);
-  } catch (e) {
-    throw inactive(e);
-  }
-  const deadline = Date.now() + (args.waitMs ?? 15e3);
-  let wakeResolve;
-  const wake = () => {
-    const r = wakeResolve;
-    wakeResolve = void 0;
-    r?.();
-  };
-  const ac = new AbortController();
-  const onAbort = () => ac.abort();
-  args.signal?.addEventListener("abort", onAbort, { once: true });
-  if (args.claimAccess.hooks && deadline > Date.now()) {
-    const sub2 = args.claimAccess.hooks.subscribe([{ space: link.spaceId, service: "kv", pathPrefix: `${INVITES}${link.inviteId}/welcomes` }], { signal: ac.signal, onReady: wake });
-    void (async () => {
-      try {
-        for await (const _ev of sub2)
-          wake();
-      } catch {
+    if (rec.kind === "create") {
+      if (rec.auth.kind !== "create")
+        return false;
+      await verifyCapabilityProof(rec.auth.proof, {
+        account,
+        ability: "room.create",
+        signerDid: rec.auth.creator,
+        atMs: rec.auth.at,
+        revokedCids
+      });
+      return true;
+    }
+    if (typeof rec.commit !== "string" || !rec.commit.startsWith("ccm1."))
+      return false;
+    if (rec.auth.kind === "member") {
+      if (rec.auth.action === "update")
+        return true;
+      const ability = rec.auth.action === "remove" ? "room.remove" : rec.auth.ability ?? "room.admit";
+      if (!rec.auth.proof)
+        return false;
+      await verifyCapabilityProof(rec.auth.proof, {
+        account,
+        room,
+        ability,
+        signerDid: rec.auth.committer,
+        atMs: rec.auth.at,
+        revokedCids
+      });
+      return true;
+    }
+    if (rec.auth.kind === "external-member") {
+      await verifyCapabilityProof(rec.auth.proof, {
+        account,
+        room,
+        ability: "room.admit",
+        signerDid: rec.auth.joiner,
+        atMs: rec.auth.at,
+        revokedCids
+      });
+      return true;
+    }
+    if (rec.auth.kind === "external-invite") {
+      const policy = await verifyInvitePolicyV3(account, rec.auth.policy, { atMs: rec.auth.at, revokedCids });
+      if (!policy || policy.room !== room)
+        return false;
+      if (rec.auth.at > Date.parse(policy.expiresAt) + 3e5)
+        return false;
+      if (policy.recipient && policy.recipient !== rec.auth.joiner)
+        return false;
+      const id = policy.recipientIdentifier;
+      if (id?.kind === "did" && rec.auth.joiner !== id.value)
+        return false;
+      if (id?.kind === "wallet") {
+        const rp = rec.auth.recipientProof;
+        if (!rp || rp.kind !== "wallet" || rp.identifier.toLowerCase() !== id.value.toLowerCase())
+          return false;
+        const msg = walletProofMessage({
+          inviteId: policy.inviteId,
+          room: policy.room,
+          guest: rec.auth.joiner,
+          session: rec.auth.joinerSession ?? rec.auth.joiner,
+          wallet: id.value
+        });
+        if (rp.message !== msg || typeof rp.sig !== "string")
+          return false;
+        if (!verifyEip191Signature(id.value.slice(id.value.lastIndexOf(":") + 1), msg, rp.sig))
+          return false;
       }
-    })();
-  }
-  try {
-    while (true) {
-      const raw = await readInviteJson(args.claimAccess.kv, welcomeKey2);
-      if (raw)
-        return admitted(raw);
-      const left2 = deadline - Date.now();
-      if (left2 <= 0 || args.signal?.aborted)
-        return { status: "pending", ...base3 };
-      await Promise.race([
-        new Promise((r) => {
-          wakeResolve = r;
-        }),
-        sleep3(Math.min(left2, 500), ac.signal)
-      ]);
+      if (id?.kind === "email" && verifyEmail) {
+        const rp = rec.auth.recipientProof;
+        if (!rp || rp.kind !== "email" || rp.identifier.trim().toLowerCase() !== id.value.toLowerCase())
+          return false;
+        const ok2 = await verifyEmail({
+          record: rp.credential,
+          email: id.value,
+          holderDid: rec.auth.joiner,
+          sessionDid: rec.auth.joinerSession ?? rec.auth.joiner,
+          now: rec.auth.at
+        }).catch(() => false);
+        if (!ok2)
+          return false;
+      }
+      return true;
     }
-  } finally {
-    ac.abort();
-    args.signal?.removeEventListener("abort", onAbort);
+  } catch {
+    return false;
   }
+  return false;
 }
-var DEFAULT_INVITE_BASE_URL, INVITE_LIFETIME_MS, INVITE_ID, DEVICE, ROOM, ACCOUNT, SESSION, MAX_KV_BYTES, enc2, dec2, registeredEmailVerifier, isObj2, isStr, statusBody, CLAIM_SIGN_LABEL, claimBody, welcomeBody, admittedBody, sleep3;
+async function resolveLatestGroupInfo(args) {
+  const epochs = await listCommitEpochs(args.kv, args.room);
+  if (!epochs.length)
+    throw Error("Room has no published commits yet");
+  const win0 = await readWinningCommit(args.kv, args.room, 0, async (rec) => {
+    return rec.kind === "create" && await validateCommitSlotAuth(rec, args.account, args.room, args.revokedCids);
+  });
+  if (!win0)
+    throw Error("Room is missing a valid epoch-0 creation commit");
+  const usedPersonInvites = /* @__PURE__ */ new Set();
+  let best = { epoch: 0, slot: win0.slot, groupInfo: win0.record.groupInfo, record: win0.record, usedPersonInvites };
+  for (const epoch of epochs) {
+    if (epoch === 0)
+      continue;
+    if (epoch > best.epoch + 1)
+      break;
+    const win = await readWinningCommit(args.kv, args.room, epoch, async (rec) => {
+      if (rec.kind === "create")
+        return false;
+      if (rec.auth.kind === "external-invite" && rec.auth.policy.mode === "person" && usedPersonInvites.has(rec.auth.policy.inviteId)) {
+        return false;
+      }
+      return validateCommitSlotAuth(rec, args.account, args.room, args.revokedCids, args.verifyEmail);
+    });
+    if (!win)
+      break;
+    if (win.record.auth.kind === "external-invite" && win.record.auth.policy.mode === "person") {
+      usedPersonInvites.add(win.record.auth.policy.inviteId);
+    }
+    best = { epoch, slot: win.slot, groupInfo: win.record.groupInfo, record: win.record, usedPersonInvites };
+  }
+  return best;
+}
+async function joinInviteAsync(args) {
+  const link = parseInviteUrl(args.url);
+  const displayName = cleanName(args.name);
+  const claimedRole = args.role ?? "agent";
+  const now = args.now ?? Date.now();
+  const me2 = args.guestDevice.id;
+  if (!DEVICE.test(me2))
+    throw Error("Invalid guest identity");
+  const { revokedCids } = await readRevocationTombstones(args.inviteAccess.kv, link.account);
+  const metaRaw = await readInviteJson(args.inviteAccess.kv, roomMetaKey(link.room));
+  if (!await verifyRoomMeta(link.account, link.room, metaRaw, { revokedCids })) {
+    throw Error("Room metadata missing or invalid");
+  }
+  const rawPolicy = await readInviteJson(args.inviteAccess.kv, invitePolicyKey(link.inviteId));
+  const policy = await verifyInvitePolicyV3(link.account, rawPolicy, { atMs: now, revokedCids });
+  if (!policy || policy.inviteId !== link.inviteId || policy.room !== link.room || policy.spaceId !== link.spaceId) {
+    throw Error("Invite policy missing or invalid");
+  }
+  if (now > Date.parse(policy.expiresAt))
+    throw Error("This invite link has expired");
+  const rawStatus = await readInviteJson(args.inviteAccess.kv, inviteStatusKey(link.inviteId));
+  const statusState = await verifyInviteStatusV3(rawStatus, policy.issuer, link.inviteId);
+  if (statusState === "used")
+    throw Error("This invite link has already been used");
+  if (statusState === "off")
+    throw Error("This invite link is no longer active");
+  if (policy.recipient && policy.recipient !== me2) {
+    throw Error("This invite link is restricted to a different device.");
+  }
+  if (policy.recipientIdentifier?.kind === "did" && policy.recipientIdentifier.value !== me2) {
+    throw Error("This invite link is restricted to a different device.");
+  }
+  if (policy.recipientIdentifier?.kind === "email") {
+    const targetEmail = policy.recipientIdentifier.value;
+    if (!args.verifiedProof || args.verifiedProof.kind !== "email" || args.verifiedProof.identifier.trim().toLowerCase() !== targetEmail.toLowerCase()) {
+      throw new InviteProofRequiredError("email", targetEmail, `courier credential acquire --email ${targetEmail}`, `This invite requires a verified email proof for ${targetEmail}. Run \`courier credential acquire --email ${targetEmail}\`, then pass the 8-digit code on stdin with \`--code-stdin\`, and rerun \`join\`.`);
+    }
+  }
+  if (policy.recipientIdentifier?.kind === "wallet") {
+    const targetWallet = policy.recipientIdentifier.value;
+    if (!args.verifiedProof || args.verifiedProof.kind !== "wallet" || args.verifiedProof.identifier.toLowerCase() !== targetWallet.toLowerCase() || !args.verifiedProof.sig) {
+      throw new InviteProofRequiredError("wallet", targetWallet, `courier join '<url>' --wallet-proof-file <path>`, `This invite requires a signed wallet proof for ${targetWallet}. Pass \`--wallet-proof-file <path>\` containing { identifier, message, sig }.`);
+    }
+  }
+  const metaEncRaw = await readInviteJson(args.inviteAccess.kv, roomMetaEncKey(link.room));
+  const metaEncStr = typeof metaEncRaw === "string" ? metaEncRaw : metaEncRaw ? JSON.stringify(metaEncRaw) : void 0;
+  let roomName2 = "";
+  let members = [];
+  if (metaEncStr) {
+    try {
+      const decMeta = await decryptRoomMeta(link.room, link.metaKey, metaEncStr);
+      roomName2 = decMeta.name;
+      members = decMeta.members;
+    } catch {
+      roomName2 = "";
+    }
+  }
+  let ticket = link.inviteTicket;
+  if (args.inviteAccess.subDelegate) {
+    try {
+      ticket = await args.inviteAccess.subDelegate(args.guestSession, Math.min(ticket.expires, Date.parse(policy.expiresAt)));
+    } catch {
+    }
+  }
+  const effectiveRole = guestRole(policy, claimedRole);
+  const effectiveName = guestName(displayName, members.map((m) => m.name));
+  const emailVerifier = args.verifyEmail ?? registeredEmailVerifier;
+  if (args.existingGroup && args.existingGroup.channel === link.room && args.existingGroup.members.includes(me2)) {
+    return {
+      status: "admitted",
+      mode: "external-commit",
+      alreadyJoined: true,
+      inviteId: link.inviteId,
+      room: link.room,
+      roomInfo: { id: link.room, name: roomName2, members: [...args.existingGroup.members] },
+      members: members.some((m) => m.id === me2) ? members : [...members, { id: me2, name: effectiveName, role: effectiveRole, paused: false }],
+      account: link.account,
+      spaceId: link.spaceId,
+      host: link.host,
+      metaKey: link.metaKey,
+      policy,
+      group: args.existingGroup,
+      ticket,
+      commitEpoch: args.existingGroup.epoch,
+      commitSlot: 0
+    };
+  }
+  for (let attempt = 0; attempt < MAX_EXTERNAL_RETRIES; attempt++) {
+    const latest = await resolveLatestGroupInfo({
+      kv: args.inviteAccess.kv,
+      room: link.room,
+      account: link.account,
+      revokedCids,
+      verifyEmail: emailVerifier
+    });
+    if (policy.mode === "person" && latest.usedPersonInvites.has(link.inviteId)) {
+      throw Error("This invite link has already been used");
+    }
+    const nextEpoch = latest.epoch + 1;
+    const auth = {
+      v: 2,
+      kind: "external-invite",
+      account: link.account,
+      room: link.room,
+      joiner: me2,
+      joinerSession: args.guestSession,
+      policy,
+      ...args.joinProof ? { joinProof: args.joinProof } : {},
+      ...args.verifiedProof ? { recipientProof: args.verifiedProof } : {},
+      at: now + attempt
+    };
+    const joined = await joinExternal(args.guestDevice, link.account, link.room, latest.groupInfo, auth, {
+      revokedCids,
+      verifyEmail: emailVerifier
+    });
+    const record = {
+      v: 2,
+      room: link.room,
+      epoch: nextEpoch,
+      kind: "external",
+      commit: joined.commit,
+      groupInfo: joined.groupInfo,
+      auth: joined.auth,
+      at: auth.at
+    };
+    const pub = await publishCommitSlot(args.inviteAccess.kv, link.room, nextEpoch, record, async (existing) => {
+      if (existing.auth.kind === "external-invite" && existing.auth.policy.mode === "person" && latest.usedPersonInvites.has(existing.auth.policy.inviteId)) {
+        return false;
+      }
+      return existing.epoch === nextEpoch && existing.kind !== "create" && await validateCommitSlotAuth(existing, link.account, link.room, revokedCids, emailVerifier);
+    });
+    if (pub.outcome === "won") {
+      const nextMembers = members.some((m) => m.id === me2) ? members : [...members, { id: me2, name: effectiveName, role: effectiveRole, paused: false }];
+      return {
+        status: "admitted",
+        mode: "external-commit",
+        inviteId: link.inviteId,
+        room: link.room,
+        roomInfo: { id: link.room, name: roomName2, members: [...joined.group.members] },
+        members: nextMembers,
+        account: link.account,
+        spaceId: link.spaceId,
+        host: link.host,
+        metaKey: link.metaKey,
+        policy,
+        group: joined.group,
+        ticket,
+        commitEpoch: nextEpoch,
+        commitSlot: pub.slot
+      };
+    }
+    await restoreUnpublished(joined.group);
+    await sleep3(25 + Math.floor(Math.random() * 50 * (attempt + 1)));
+  }
+  throw Error(`Could not complete external commit for room ${link.room} after ${MAX_EXTERNAL_RETRIES} retries`);
+}
+var DEFAULT_INVITE_BASE_URL, INVITE_LIFETIME_MS, INVITE_ID, DEVICE, ROOM, ACCOUNT, MAX_KV_BYTES2, MAX_EXTERNAL_RETRIES, enc4, dec4, registeredEmailVerifier, InviteProofRequiredError, isObj2, isStr, statusBodyV3, sleep3;
 var init_invites = __esm({
   "../courier/dist/mls/invites.js"() {
     "use strict";
     init_ed255192();
-    init_secp256k1();
-    init_sha3();
     init_base2();
     init_mls();
     init_ports();
     init_delivery();
+    init_commits();
+    init_capabilities2();
+    init_mls();
     DEFAULT_INVITE_BASE_URL = "https://courier.tinycloud.xyz";
     INVITE_LIFETIME_MS = 30 * 864e5;
     INVITE_ID = /^[A-Za-z0-9_-]{8,128}$/;
     DEVICE = /^did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{44}$/;
     ROOM = /^[A-Za-z0-9_-]{1,128}$/;
     ACCOUNT = /^did:pkh:eip155:(\d{1,12}):(0x[0-9a-f]{40})$/;
-    SESSION = DEVICE;
-    MAX_KV_BYTES = 512 * 1024;
-    enc2 = new TextEncoder();
-    dec2 = new TextDecoder("utf-8", { fatal: true });
+    MAX_KV_BYTES2 = 512 * 1024;
+    MAX_EXTERNAL_RETRIES = 8;
+    enc4 = new TextEncoder();
+    dec4 = new TextDecoder("utf-8", { fatal: true });
+    InviteProofRequiredError = class extends Error {
+      kind;
+      identifier;
+      nextCommand;
+      constructor(kind, identifier, nextCommand, message) {
+        super(message);
+        this.kind = kind;
+        this.identifier = identifier;
+        this.nextCommand = nextCommand;
+        this.name = "InviteProofRequiredError";
+      }
+    };
     isObj2 = (x) => typeof x === "object" && x !== null && !Array.isArray(x);
     isStr = (x) => typeof x === "string";
-    statusBody = (inviteId, state) => JSON.stringify(["xyz.tinycloud.courier/mls/v1/invite-status", 2, inviteId, state]);
-    CLAIM_SIGN_LABEL = enc2.encode("xyz.tinycloud.courier/sign/v1\n");
-    claimBody = (c) => JSON.stringify(["xyz.tinycloud.courier/mls/v1/claim", c.v, c.inviteId, c.room, c.guest, c.session, c.name, c.role, c.keyPackage, c.claimedAt, c.verifiedProof ?? null]);
-    welcomeBody = (w) => JSON.stringify(["xyz.tinycloud.courier/mls/v1/invite-welcome", w.v, w.inviteId, w.room, w.guest, w.commitEpoch, w.welcome, w.ticket, w.admitter, w.metaEpoch ?? null, w.metaPacket ?? null]);
-    admittedBody = (a) => JSON.stringify(["xyz.tinycloud.courier/mls/v1/invite-admitted", a.v, a.inviteId, a.room, a.epoch, a.guest, a.session, a.name, a.role, a.admitter, a.ticket, a.commit, a.auth ?? null]);
-    sleep3 = (ms2, signal) => new Promise((resolve2) => {
-      if (signal?.aborted) {
-        resolve2();
-        return;
-      }
-      const t = setTimeout(() => {
-        signal?.removeEventListener("abort", done);
-        resolve2();
-      }, ms2);
-      function done() {
-        clearTimeout(t);
-        signal?.removeEventListener("abort", done);
-        resolve2();
-      }
-      signal?.addEventListener("abort", done, { once: true });
-    });
+    statusBodyV3 = (inviteId, state, signer) => JSON.stringify(["xyz.tinycloud.courier/mls/v3/invite-status", 3, inviteId, state, signer]);
+    sleep3 = (ms2) => new Promise((r) => setTimeout(r, ms2));
   }
 });
 
@@ -37295,31 +38527,19 @@ function rid(prefix) {
 }
 function cleanLabel(x, what) {
   if (!isStr2(x))
-    throw new CourierError2("invalid-input", what + " must be a string");
+    throw new CourierError2("invalid-input", `${what} must be a string`);
   const v = x.trim();
-  if (!v || v.length > 80 || /[\u0000-\u001f\u007f]/.test(v))
-    throw new CourierError2("invalid-input", what + " must be 1-80 printable characters");
+  if (!v || v.length > 80 || /[\u0000-\u001f\u007f]/.test(v)) {
+    throw new CourierError2("invalid-input", `${what} must be 1-80 printable characters`);
+  }
   return v;
 }
-function parseJson2(s) {
+function parseJson(s) {
   try {
     return JSON.parse(s);
   } catch {
     return void 0;
   }
-}
-function admissionTime(raw, expiresAt, createdAt) {
-  if (raw === void 0)
-    return "missing";
-  if (!Number.isSafeInteger(raw) || raw <= 0)
-    return "outside";
-  const at = raw;
-  const end = isStr2(expiresAt) ? Date.parse(expiresAt) : NaN;
-  if (!Number.isFinite(end) || at > end + ADMIT_CLOCK_MS)
-    return "outside";
-  if (createdAt !== void 0 && Number.isFinite(createdAt) && at < createdAt - ADMIT_CLOCK_MS)
-    return "outside";
-  return at;
 }
 function connectedOf(t) {
   const c = t;
@@ -37336,87 +38556,39 @@ function seqSet(prefix, keys2) {
   }
   return out;
 }
-async function signOwnerCommitRecord(me2, fields) {
-  const body = { v: 1, kind: "owner-commit", from: me2.id, ...fields };
-  return { ...body, sig: await sign3(me2, ownerCommitCanon(body)) };
-}
-async function verifyOwnerCommitRecord(raw, owner, channel) {
-  if (!isObj3(raw) || raw.v !== 1 || raw.kind !== "owner-commit" || raw.channel !== channel || raw.from !== owner || !Number.isSafeInteger(raw.epoch) || !isStr2(raw.commit) || !isStr2(raw.sig))
-    return void 0;
-  const metaEpoch = raw.metaEpoch === void 0 ? void 0 : Number.isSafeInteger(raw.metaEpoch) ? raw.metaEpoch : null;
-  const metaPacket = raw.metaPacket === void 0 ? void 0 : isStr2(raw.metaPacket) ? raw.metaPacket : null;
-  if (metaEpoch === null || metaPacket === null)
-    return void 0;
-  const body = { v: 1, kind: "owner-commit", channel, epoch: raw.epoch, from: owner, commit: raw.commit, ...metaEpoch !== void 0 ? { metaEpoch } : {}, ...metaPacket !== void 0 ? { metaPacket } : {} };
-  if (!await verify3(owner, ownerCommitCanon(body), raw.sig))
-    return void 0;
-  return { ...body, sig: raw.sig };
-}
-async function encodeFrame(me2, head, body) {
-  const p = JSON.stringify({ v: V, ...head, body });
-  return JSON.stringify({ p, s: await sign3(me2, p) });
-}
-async function decodeFrame(value2, head) {
-  const outer = parseJson2(value2);
-  if (!isObj3(outer) || !isStr2(outer.p) || !isStr2(outer.s))
-    return void 0;
-  const f = parseJson2(outer.p);
-  if (!isObj3(f) || f.v !== V || f.from !== head.from || f.to !== head.to || f.dir !== head.dir || f.seq !== head.seq || !isObj3(f.body))
-    return void 0;
-  if (!await verify3(head.from, outer.p, outer.s))
-    return void 0;
-  return f.body;
-}
 function parseTicket(x, channel) {
   if (!isObj3(x))
     return void 0;
   const { cid: cid2, subject, expires, wire: wire2 } = x;
-  if (!isStr2(cid2) || !isStr2(subject) || !isStr2(wire2) || x.channel !== channel || !Number.isSafeInteger(expires))
+  if (!isStr2(cid2) || !isStr2(subject) || !isStr2(wire2) || x.channel !== channel || !Number.isSafeInteger(expires)) {
     return void 0;
+  }
   if (cid2.length > 512 || subject.length > 512 || wire2.length > 65536)
     return void 0;
   return { cid: cid2, channel, subject, expires, wire: wire2 };
 }
-function checkOwnerBody(b) {
-  const ch = b.channel;
-  switch (b.kind) {
-    case "revoked":
-      return { kind: "revoked" };
-    case "invite-off":
-      return isStr2(b.inviteId) ? { kind: "invite-off", inviteId: b.inviteId } : void 0;
-    case "removed":
-      return isStr2(ch) ? { kind: "removed", channel: ch } : void 0;
-    case "commit":
-      return isStr2(ch) && isStr2(b.commit) && Number.isSafeInteger(b.epoch) ? { kind: "commit", channel: ch, epoch: b.epoch, commit: b.commit } : void 0;
-    case "welcome": {
-      if (!isStr2(ch) || !isStr2(b.welcome))
-        return void 0;
-      const ticket = parseTicket(b.ticket, ch);
-      return ticket && { kind: "welcome", channel: ch, welcome: b.welcome, ticket };
-    }
-    case "ticket": {
-      if (!isStr2(ch))
-        return void 0;
-      const ticket = parseTicket(b.ticket, ch);
-      return ticket && { kind: "ticket", channel: ch, ticket };
-    }
-    case "meta":
-      return isStr2(ch) && isStr2(b.packet) && b.packet.length < 1 << 20 && Number.isSafeInteger(b.epoch) ? { kind: "meta", channel: ch, epoch: b.epoch, packet: b.packet } : void 0;
-    case "invite-auth": {
-      if (!isStr2(ch) || !isStr2(b.inviteId) || !isObj3(b.policy))
-        return void 0;
-      const ticket = parseTicket(b.admitterTicket, ch);
-      return ticket && { kind: "invite-auth", inviteId: b.inviteId, channel: ch, policy: b.policy, admitterTicket: ticket };
-    }
-    default:
-      return void 0;
+async function encodeFrame(me2, head, body) {
+  const envelope = { v: V, ...head, body };
+  return JSON.stringify({ ...envelope, sig: await sign3(me2, JSON.stringify(envelope)) });
+}
+async function decodeFrame(raw, head) {
+  const o = parseJson(raw);
+  if (!isObj3(o) || o.v !== V || o.from !== head.from || o.to !== head.to || o.dir !== head.dir || o.seq !== head.seq) {
+    return void 0;
   }
+  if (!isStr2(o.sig) || !isObj3(o.body))
+    return void 0;
+  const { sig, ...rest } = o;
+  if (!await verify3(head.from, JSON.stringify(rest), sig))
+    return void 0;
+  return o.body;
 }
 function parseTask(x) {
   if (x === void 0)
     return void 0;
-  if (!isObj3(x) || !isStr2(x.id) || !TASK_ID.test(x.id) || !isStr2(x.contextId) || !TASK_ID.test(x.contextId))
+  if (!isObj3(x) || !isStr2(x.id) || !TASK_ID.test(x.id) || !isStr2(x.contextId) || !TASK_ID.test(x.contextId)) {
     return false;
+  }
   if (!TASK_STATES2.includes(x.state))
     return false;
   const task = { id: x.id, state: x.state, contextId: x.contextId };
@@ -37433,7 +38605,7 @@ function parseTask(x) {
   }
   return task;
 }
-function defaultA2AForPost(owner, sender, role, channel, postId, at, text, replyTo, task) {
+function defaultA2AForPost(account, sender, role, channel, postId, at, text, replyTo, task) {
   if (task) {
     const norm = task.state.trim().toUpperCase().replace(/-/g, "_");
     const state = norm.startsWith("TASK_STATE_") ? norm : `TASK_STATE_${norm}`;
@@ -37469,14 +38641,14 @@ function defaultA2AForPost(owner, sender, role, channel, postId, at, text, reply
     referenceTaskIds: [],
     metadata: {
       [EXT]: {
-        from: { owner, agent: sender },
+        from: { owner: account, agent: sender },
         intent: replyTo ? "answer" : "inform",
         inReplyTo: replyTo ?? null
       }
     }
   };
 }
-function parsePost(raw, ch, sender) {
+function parsePost(raw, ch, sender, asAccount) {
   if (!isObj3(raw) || raw.t !== "post" || raw.room !== ch.id)
     return void 0;
   const { id, text, at, mentions, replyTo } = raw;
@@ -37486,8 +38658,9 @@ function parsePost(raw, ch, sender) {
     return void 0;
   if (!Array.isArray(mentions) || mentions.length > MAX_MENTIONS)
     return void 0;
-  if (!mentions.every((m) => isStr2(m) && ch.members.includes(m)) || unique(mentions).length !== mentions.length)
+  if (!mentions.every((m) => isStr2(m) && ch.members.includes(m)) || unique(mentions).length !== mentions.length) {
     return void 0;
+  }
   if (replyTo !== void 0 && (!isStr2(replyTo) || !ID2.test(replyTo)))
     return void 0;
   const task = parseTask(raw.task);
@@ -37495,9 +38668,10 @@ function parsePost(raw, ch, sender) {
     return void 0;
   if (!text && !task)
     return void 0;
-  if (raw.a2a !== void 0 && (!isObj3(raw.a2a) || new TextEncoder().encode(JSON.stringify(raw.a2a)).length > MAX_A2A_BYTES))
+  if (raw.a2a !== void 0 && (!isObj3(raw.a2a) || new TextEncoder().encode(JSON.stringify(raw.a2a)).length > MAX_A2A_BYTES)) {
     return void 0;
-  const post3 = { id, room: ch.id, sender, text, at, mentions: [...mentions] };
+  }
+  const post3 = { id, room: ch.id, sender, ...asAccount ? { asAccount } : {}, text, at, mentions: [...mentions] };
   if (replyTo !== void 0)
     post3.replyTo = replyTo;
   if (task)
@@ -37513,23 +38687,18 @@ function parseMember(x) {
     return void 0;
   return { id: x.id, name: x.name, role: x.role, paused: x.paused };
 }
-function parseRoom(x, id) {
-  if (!isObj3(x) || x.id !== id || !isStr2(x.name) || x.name.length > 80)
-    return void 0;
-  if (!Array.isArray(x.members) || !x.members.every((m) => isStr2(m) && DID.test(m)))
-    return void 0;
-  return { id, name: x.name, members: unique(x.members) };
-}
 async function parseInvitation2(text) {
-  const o = isStr2(text) ? parseJson2(text.trim()) : void 0;
+  const o = isStr2(text) ? parseJson(text.trim()) : void 0;
   const bad2 = () => new CourierError2("invalid-input", "invalid agent invitation");
-  if (!isObj3(o) || o.v !== V || o.kind !== INVITE_KIND || !isStr2(o.id) || !DID.test(o.id) || !isStr2(o.session) || !SESSION2.test(o.session) || !isStr2(o.sig))
+  if (!isObj3(o) || o.v !== V || o.kind !== INVITE_KIND || !isStr2(o.id) || !DID.test(o.id) || !isStr2(o.session) || !SESSION.test(o.session) || !isStr2(o.sig)) {
     throw bad2();
+  }
   if (!/^did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{44}$/.test(o.session))
     throw bad2();
   const pk = o.packages;
-  if (!Array.isArray(pk) || pk.length < 1 || pk.length > MAX_HELD_PACKAGES || !pk.every((p) => isStr2(p) && p.length > 0 && p.length < 65536))
+  if (!Array.isArray(pk) || pk.length < 1 || pk.length > MAX_HELD_PACKAGES || !pk.every((p) => isStr2(p) && p.length > 0 && p.length < 65536)) {
     throw bad2();
+  }
   const packages = pk;
   if (unique(packages).length !== packages.length)
     throw bad2();
@@ -37540,19 +38709,22 @@ async function parseInvitation2(text) {
 function loadState(raw, kind) {
   if (raw === void 0)
     return void 0;
-  const o = parseJson2(raw);
-  if (isObj3(o) && Number.isSafeInteger(o.v) && o.v < V)
-    throw new CourierError2("corrupt-vault", "this Courier workspace was created by an older version (0.12 or earlier) and cannot be opened; start a new workspace");
-  if (!isObj3(o) || o.v !== V || o.kind !== kind || !isObj3(o.device) || !Array.isArray(o.pending) || !Array.isArray(o.ctl))
-    throw new CourierError2("corrupt-vault", "vault does not hold a v4 " + kind + " workspace");
+  const o = parseJson(raw);
+  if (isObj3(o) && Number.isSafeInteger(o.v) && o.v < V) {
+    throw new CourierError2("corrupt-vault", `This Courier workspace uses an older format (v${o.v}). Start a fresh profile with \`courier connect --profile <name>\`.`);
+  }
+  if (!isObj3(o) || o.v !== V || o.kind !== kind || !isObj3(o.device) || !Array.isArray(o.pending) || !Array.isArray(o.ctl)) {
+    throw new CourierError2("corrupt-vault", `Vault does not hold a v${V} ${kind} workspace.`);
+  }
   return o;
 }
 async function withBackup(vault, backup, fresh = false) {
   try {
-    return fresh ? await freshBackedUpVault(vault, backup) : await backedUpVault(vault, backup);
+    return await (fresh ? freshBackedUpVault(vault, backup) : backedUpVault(vault, backup));
   } catch (e) {
-    if (e?.code === "superseded")
+    if (e instanceof BackupError && e.code === "superseded") {
       throw new CourierError2("superseded", SUPERSEDED_MESSAGE);
+    }
     throw e;
   }
 }
@@ -37562,10 +38734,8 @@ async function ownerWorkspace(transport, vault, opts) {
   if (opts?.backup)
     vault = await withBackup(vault, opts.backup);
   let s = loadState(await vault.load(), "owner");
-  let fresh = false;
   if (!s) {
-    const device3 = await device(1);
-    const general = rid("ch_");
+    const device3 = opts?.deviceSeed ? await deviceFromSeed(opts.deviceSeed, 1) : await device(1);
     s = {
       v: V,
       kind: "owner",
@@ -37573,89 +38743,50 @@ async function ownerWorkspace(transport, vault, opts) {
       pending: [],
       ctl: [],
       rejected: 0,
+      groups: {},
       tails: {},
       seqs: {},
-      tickets: {},
-      removals: [],
-      members: [{ id: device3.id, name: "Owner", role: "human", paused: false }],
-      rooms: [{ id: general, name: "General", members: [device3.id] }],
-      groups: { [general]: await createGroup2(device3, general) },
+      metaKeys: {},
+      members: [{ id: device3.id, name: opts?.displayName ?? "Owner", role: opts?.role ?? "human", paused: false }],
+      rooms: [],
       messages: [],
-      agents: {},
       wakes: [],
-      woken: []
+      woken: [],
+      revokedCids: [],
+      revokedDids: [],
+      agents: {},
+      tickets: {},
+      invites: []
     };
-    fresh = true;
   }
   const ws = new OwnerEngine(transport, vault, s);
-  ws.setEmailVerifier(opts?.verifyEmail);
   try {
-    await ws.boot(fresh);
+    await ws.boot(opts);
   } catch (e) {
-    ws.close();
+    await ws.close();
     throw e;
   }
   return ws;
 }
-async function rebindOwnerWorkspace(transport, vault, opts) {
-  const c = connectedOf(transport);
-  if (!c)
-    throw new CourierError2("not-ready", "owner workspace requires a connected transport");
-  if (await vault.load() !== void 0)
-    throw new CourierError2("conflict", "vault is already initialized; use a fresh vault on re-enrollment");
-  if (opts?.backup)
-    vault = await withBackup(vault, opts.backup, true);
-  if (typeof c.access.rebind !== "function")
-    throw new CourierError2("not-ready", "access adapter does not support explicit rebind");
-  const device3 = await device(1);
-  await c.access.rebind(device3.id);
-  const general = rid("ch_");
-  const s = {
-    v: V,
-    kind: "owner",
-    device: device3,
-    pending: [],
-    ctl: [],
-    rejected: 0,
-    tails: {},
-    seqs: {},
-    tickets: {},
-    removals: [],
-    members: [{ id: device3.id, name: "Owner", role: "human", paused: false }],
-    rooms: [{ id: general, name: "General", members: [device3.id] }],
-    groups: { [general]: await createGroup2(device3, general) },
-    messages: [],
-    agents: {},
-    wakes: [],
-    woken: []
-  };
-  const ws = new OwnerEngine(transport, vault, s);
-  ws.setEmailVerifier(opts?.verifyEmail);
-  await ws.importHistory({ rooms: [], messages: [] });
-  try {
-    await ws.boot(true);
-  } catch (e) {
-    ws.close();
-    throw e;
-  }
-  return ws;
+async function rebindOwnerWorkspace(_transport, _vault, _opts) {
+  throw new CourierError2("invalid-input", "Device rebind was replaced by wallet-rooted multi-device rooms. Connect another device directly without resetting rooms.");
 }
 async function agentWorkspace(transport, vault, sessionDid, opts) {
   if (opts?.backup)
     vault = await withBackup(vault, opts.backup);
   let s = loadState(await vault.load(), "agent");
   const session = sessionDid ?? connectedOf(transport)?.access.session;
-  if (session !== void 0 && (!isStr2(session) || !SESSION2.test(session)))
+  if (session !== void 0 && (!isStr2(session) || !SESSION.test(session))) {
     throw new CourierError2("invalid-input", "invalid session DID");
+  }
   if (s) {
-    if (session !== void 0 && session !== s.session)
+    if (session !== void 0 && session !== s.session) {
       throw new CourierError2("conflict", "session DID does not match this agent identity");
+    }
   } else {
     if (session === void 0)
       throw new CourierError2("invalid-input", "sessionDid is required for agent enrollment");
     const device3 = await device(AGENT_PACKAGES);
-    if (!DID.test(device3.id))
-      throw new CourierError2("invalid-input", "device id is not a did:key");
     const sig = await sign3(device3, inviteCanon(device3.id, session, device3.packages));
     const invitation = JSON.stringify({ v: V, kind: INVITE_KIND, id: device3.id, session, packages: device3.packages, sig });
     s = {
@@ -37666,6 +38797,7 @@ async function agentWorkspace(transport, vault, sessionDid, opts) {
       session,
       status: "unpinned",
       enrollmentMode: "device",
+      channelMeta: {},
       pending: [],
       ctl: [],
       rejected: 0,
@@ -37675,11 +38807,14 @@ async function agentWorkspace(transport, vault, sessionDid, opts) {
       tails: {},
       seqs: {},
       tickets: {},
+      metaKeys: {},
       rooms: [],
       members: [],
       messages: [],
       wakes: [],
-      woken: []
+      woken: [],
+      revokedCids: [],
+      revokedDids: []
     };
     await vault.save(JSON.stringify(s));
   }
@@ -37692,35 +38827,18 @@ async function agentWorkspaceFromInvite(transport, vault, guestDevice, admitted,
     throw new CourierError2("not-ready", "invite workspace requires a connected transport");
   if (meta?.backup)
     vault = await withBackup(vault, meta.backup);
-  if (!SESSION2.test(sessionDid))
+  if (!SESSION.test(sessionDid))
     throw new CourierError2("invalid-input", "invalid session DID");
   const existing = loadState(await vault.load(), "agent");
   const chId = admitted.room;
-  let group = admitted.group;
-  let channelObj = { id: chId, name: "", members: [...group.members] };
-  let members = group.members.map((id) => ({
-    id,
-    name: id === admitted.owner ? "Owner" : id === guestDevice.id ? name2 : "Member",
-    role: id === admitted.owner ? "human" : role,
-    paused: false
-  }));
-  if (admitted.metaPacket && admitted.metaEpoch === group.epoch) {
-    try {
-      const opened = await open3(group, admitted.metaPacket);
-      const inner = parseJson2(opened.body);
-      if (isObj3(inner) && inner.t === "meta" && inner.v === V && Array.isArray(inner.members)) {
-        const parsedCh = parseRoom(inner.room, chId);
-        const parsedMembers = inner.members.map(parseMember).filter((m) => !!m);
-        if (parsedCh && parsedMembers.length)
-          channelObj = parsedCh;
-        if (parsedMembers.length)
-          members = parsedMembers;
-      }
-      group = opened.group;
-    } catch {
-    }
-  }
-  const cleanMeta = { ...meta?.account ? { account: meta.account } : {}, ...meta?.spaceId ? { spaceId: meta.spaceId } : {}, ...meta?.host ? { host: meta.host } : {} };
+  const sig = await sign3(guestDevice, inviteCanon(guestDevice.id, sessionDid, guestDevice.packages));
+  const invitation = JSON.stringify({ v: V, kind: INVITE_KIND, id: guestDevice.id, session: sessionDid, packages: guestDevice.packages, sig });
+  const channelMeta = {
+    account: meta?.account ?? admitted.account,
+    spaceId: meta?.spaceId ?? admitted.spaceId,
+    host: meta?.host ?? admitted.host,
+    enrollmentMode: "invite"
+  };
   let s;
   if (existing) {
     if (existing.session !== sessionDid || existing.device.id !== guestDevice.id) {
@@ -37728,80 +38846,73 @@ async function agentWorkspaceFromInvite(transport, vault, guestDevice, admitted,
     }
     s = existing;
     s.device = guestDevice;
-    const sig = await sign3(guestDevice, inviteCanon(guestDevice.id, sessionDid, guestDevice.packages));
-    s.invitation = JSON.stringify({ v: V, kind: INVITE_KIND, id: guestDevice.id, session: sessionDid, packages: guestDevice.packages, sig });
-    if (s.enrollmentMode !== "invite" && s.owner === void 0) {
-      const conn = connectedOf(transport);
-      if (conn) {
-        const auth = await conn.access.authority().catch(() => void 0);
-        if (isStr2(auth) && DID.test(auth))
-          s.owner = auth;
-      }
-    }
-    s.owner ??= admitted.owner;
+    s.invitation = invitation;
+    s.account ??= admitted.account;
     s.status = "active";
-    (s.channelMeta ??= {})[chId] = { owner: admitted.owner, ...cleanMeta, enrollmentMode: "invite" };
-    if (s.groups[chId]) {
-      if (!s.tickets[chId] || admitted.ticket.expires > s.tickets[chId].expires) {
-        s.tickets[chId] = admitted.ticket;
-      }
-    } else {
-      s.groups[chId] = group;
-      s.tickets[chId] = admitted.ticket;
-      const chIdx = s.rooms.findIndex((c) => c.id === chId);
-      if (chIdx < 0)
-        s.rooms.push(channelObj);
+    s.channelMeta[chId] = channelMeta;
+    s.metaKeys[chId] = admitted.metaKey;
+    s.groups[chId] = admitted.group;
+    s.tickets[chId] = admitted.ticket;
+    const rIdx = s.rooms.findIndex((r) => r.id === chId);
+    if (rIdx < 0)
+      s.rooms.push(admitted.roomInfo);
+    else
+      s.rooms[rIdx] = admitted.roomInfo;
+    for (const m of admitted.members) {
+      const mIdx = s.members.findIndex((x) => x.id === m.id);
+      if (mIdx < 0)
+        s.members.push(m);
       else
-        s.rooms[chIdx] = channelObj;
-      for (const m of members) {
-        const mIdx = s.members.findIndex((x) => x.id === m.id);
-        if (mIdx < 0)
-          s.members.push(m);
-        else
-          s.members[mIdx] = m;
-      }
+        s.members[mIdx] = m;
     }
   } else {
-    const sig = await sign3(guestDevice, inviteCanon(guestDevice.id, sessionDid, guestDevice.packages));
-    const invitation = JSON.stringify({ v: V, kind: INVITE_KIND, id: guestDevice.id, session: sessionDid, packages: guestDevice.packages, sig });
     s = {
       v: V,
       kind: "agent",
       device: guestDevice,
       invitation,
       session: sessionDid,
-      owner: admitted.owner,
+      account: admitted.account,
       status: "active",
       enrollmentMode: "invite",
-      channelMeta: { [chId]: { owner: admitted.owner, ...cleanMeta, enrollmentMode: "invite" } },
+      channelMeta: { [chId]: channelMeta },
       pending: [],
       ctl: [],
       rejected: 0,
       inCursor: 0,
       outSeq: 0,
-      groups: { [chId]: group },
+      groups: { [chId]: admitted.group },
       tails: {},
       seqs: {},
       tickets: { [chId]: admitted.ticket },
-      rooms: [channelObj],
-      members,
+      metaKeys: { [chId]: admitted.metaKey },
+      rooms: [admitted.roomInfo],
+      members: admitted.members,
       messages: [],
       wakes: [],
-      woken: []
+      woken: [],
+      revokedCids: [],
+      revokedDids: []
     };
   }
   await vault.save(JSON.stringify(s));
   const agent = new AgentEngine(transport, vault, s);
   agent.setEmailVerifier(meta?.verifyEmail);
+  await agent.sealRaw(chId, {
+    t: "member-hello",
+    room: chId,
+    name: cleanLabel(name2, "name"),
+    role
+  }).catch(() => void 0);
   try {
     await agent.refresh();
   } catch (e) {
-    agent.close();
+    await agent.close();
     throw e;
   }
   return agent;
 }
-var CourierError2, Retry, V, AGENT_PACKAGES, LOW_PACKAGES, MAX_HELD_PACKAGES, BASE_MS, MAX_BACKOFF_MS, MAX_TEXT, MAX_MENTIONS, MAX_MESSAGES, MAX_WOKEN, MAX_WAKES, MAX_PENDING2, MAX_CTL, LOOP_CAP, RENEW_BEFORE_MS, RENEW_GAP_MS, EXPIRED_MS, CHECK_MS, CHECK_RETRY_MS, OWNER_ADMIT_GRACE_MS, ADMIT_CLOCK_MS, MAX_ROOM_MEMBERS, LOOKAHEAD, TASK_STATES2, DID, SESSION2, ID2, TASK_ID, INVITE_KIND, isStr2, isObj3, clone, unique, sameSet, inbox, outbox, seqKey, channelTicketKey, channelTicketAckKey, ticketAckCanon, ownerCommitCanon, MAX_A2A_BYTES, inviteCanon, Serial, Core, pairKey, OwnerEngine, AgentEngine;
+var CourierError2, Retry, V, AGENT_PACKAGES, LOW_PACKAGES, MAX_HELD_PACKAGES, MAX_TEXT, MAX_MENTIONS, MAX_MESSAGES, MAX_WOKEN, MAX_WAKES, MAX_PENDING2, MAX_CTL, MAX_COMMIT_RETRIES, MAX_A2A_BYTES, RENEW_BEFORE_MS, EXPIRED_MS, RENEW_GAP_MS, CHECK_MS, CHECK_RETRY_MS, LOOKAHEAD, pairKey, INVITE_KIND, DID, SESSION, ID2, TASK_ID, TASK_STATES2, isStr2, isObj3, clone, unique, sleep4, inbox, outbox, seqKey, inviteCanon, Serial, Core, OwnerEngine, AgentEngine;
 var init_engine = __esm({
   "../courier/dist/mls/engine.js"() {
     "use strict";
@@ -37809,9 +38920,10 @@ var init_engine = __esm({
     init_contract();
     init_ports();
     init_keys();
-    init_delivery();
     init_history();
     init_backup();
+    init_capabilities2();
+    init_commits();
     init_invites();
     CourierError2 = class extends Error {
       code;
@@ -37823,12 +38935,10 @@ var init_engine = __esm({
     };
     Retry = class extends Error {
     };
-    V = 4;
+    V = 5;
     AGENT_PACKAGES = 12;
     LOW_PACKAGES = 6;
     MAX_HELD_PACKAGES = 64;
-    BASE_MS = 2e3;
-    MAX_BACKOFF_MS = 3e4;
     MAX_TEXT = 16e3;
     MAX_MENTIONS = 32;
     MAX_MESSAGES = 5e3;
@@ -37836,35 +38946,40 @@ var init_engine = __esm({
     MAX_WAKES = 1e3;
     MAX_PENDING2 = 256;
     MAX_CTL = 4096;
-    LOOP_CAP = 5;
-    RENEW_BEFORE_MS = 24 * 36e5;
-    RENEW_GAP_MS = 36e5;
-    EXPIRED_MS = 5 * 6e4;
-    CHECK_MS = 15 * 6e4;
-    CHECK_RETRY_MS = 6e4;
-    OWNER_ADMIT_GRACE_MS = 5 * 6e4;
-    ADMIT_CLOCK_MS = 5 * 6e4;
-    MAX_ROOM_MEMBERS = 64;
-    LOOKAHEAD = 64;
-    TASK_STATES2 = ["submitted", "working", "input-required", "completed", "canceled", "failed", "rejected", "auth-required", "unknown"];
+    MAX_COMMIT_RETRIES = 8;
+    MAX_A2A_BYTES = 128 * 1024;
+    RENEW_BEFORE_MS = 864e5;
+    EXPIRED_MS = 3e5;
+    RENEW_GAP_MS = 6e4;
+    CHECK_MS = 9e5;
+    CHECK_RETRY_MS = 3e4;
+    LOOKAHEAD = 32;
+    pairKey = (channel, agent) => `${channel}
+${agent}`;
+    INVITE_KIND = "courier-agent-invitation";
     DID = /^did:key:z[1-9A-HJ-NP-Za-km-z]{16,128}$/;
-    SESSION2 = /^did:[a-z0-9]{1,16}:[A-Za-z0-9._:%-]{1,256}$/;
+    SESSION = /^did:[a-z0-9]{1,16}:[A-Za-z0-9._:%-]{1,256}$/;
     ID2 = /^[A-Za-z0-9_-]{8,64}$/;
     TASK_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
-    INVITE_KIND = "courier-agent-invitation";
+    TASK_STATES2 = [
+      "submitted",
+      "working",
+      "input-required",
+      "completed",
+      "canceled",
+      "failed",
+      "rejected",
+      "auth-required",
+      "unknown"
+    ];
     isStr2 = (x) => typeof x === "string";
     isObj3 = (x) => typeof x === "object" && x !== null && !Array.isArray(x);
     clone = (x) => structuredClone(x);
     unique = (xs) => [...new Set(xs)];
-    sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
-    inbox = (id) => ROOT + "devices/" + id + "/in/";
-    outbox = (id) => ROOT + "devices/" + id + "/out/";
+    sleep4 = (ms2) => new Promise((r) => setTimeout(r, ms2));
+    inbox = (id) => `${ROOT}devices/${id}/in/`;
+    outbox = (id) => `${ROOT}devices/${id}/out/`;
     seqKey = (n) => String(n).padStart(12, "0");
-    channelTicketKey = (channel, guest, seq) => `${STREAM}${channel}/tickets/${guest}/${String(seq).padStart(12, "0")}`;
-    channelTicketAckKey = (channel, guest, cid2) => `${STREAM}${channel}/${guest}/ticket-ack/${cid2}`;
-    ticketAckCanon = (channel, guest, cid2) => JSON.stringify(["xyz.tinycloud.courier/mls/v1/ticket-ack", channel, guest, cid2]);
-    ownerCommitCanon = (r) => JSON.stringify(["xyz.tinycloud.courier/mls/v1/owner-commit", r.channel, r.epoch, r.from, r.commit, r.metaEpoch ?? null, r.metaPacket ?? null]);
-    MAX_A2A_BYTES = 128 * 1024;
     inviteCanon = (id, session, packages) => JSON.stringify({ v: V, kind: INVITE_KIND, id, session, packages });
     Serial = class {
       tail = Promise.resolve();
@@ -37878,99 +38993,55 @@ var init_engine = __esm({
       t;
       vault;
       s;
+      closed = false;
+      online = false;
       serial = new Serial();
       listeners = /* @__PURE__ */ new Set();
-      online = false;
-      closed = false;
-      committed = false;
       saved;
-      closing;
+      committed = false;
+      verifyEmail;
+      capabilityProof;
+      postAsIndividual = false;
       constructor(t, vault, s) {
         this.t = t;
         this.vault = vault;
         this.s = s;
+        this.saved = JSON.stringify(s);
       }
-      /** Another device took over this workspace (backups keep one active copy): it stops sending. */
+      setEmailVerifier(fn2) {
+        this.verifyEmail = fn2;
+      }
+      get me() {
+        return this.s.device.id;
+      }
       superseded() {
         return this.vault.superseded?.() === true;
       }
-      /**
-       * Confirms, before anything reaches the network, that this copy may still send. `unsaved`: the state is sent from
-       * before it is saved, so it is backed up as it is now. False: keep it queued for now.
-       */
-      async publishable(unsaved = false) {
+      async publishable() {
         if (this.superseded())
           throw new CourierError2("superseded", SUPERSEDED_MESSAGE);
         if (!this.vault.beforePublish)
           return true;
         try {
-          await this.vault.beforePublish(unsaved ? JSON.stringify(this.s) : void 0);
+          await this.vault.beforePublish(this.committed ? void 0 : this.saved);
           return true;
         } catch (e) {
           this.online = false;
-          if (e?.code === "superseded")
+          if (e?.code === "superseded") {
             throw new CourierError2("superseded", SUPERSEDED_MESSAGE);
+          }
           return false;
         }
       }
-      /** Closes the vault once; resolves when it is closed. */
-      closeVault() {
-        this.closing ??= Promise.resolve().then(() => this.vault.close()).catch(() => void 0);
-        return this.closing;
-      }
-      get me() {
-        return this.s.device.id;
-      }
-      onPost(_p) {
-      }
-      /** Channels this member may append to / drain right now. */
-      canUse(_channel) {
-        return true;
-      }
-      emit() {
-        if (!this.listeners.size)
-          return;
-        const snap = this.snapshot();
-        for (const l of [...this.listeners]) {
-          try {
-            l(snap);
-          } catch {
-          }
-        }
-      }
-      /** Serialized operation. In-memory state rolls back unless already persisted. */
-      op(fn2, mutating = true) {
-        return this.serial.run(async () => {
-          if (this.closed)
-            throw new CourierError2("closed", "workspace closed");
-          if (mutating && this.superseded())
-            throw new CourierError2("superseded", SUPERSEDED_MESSAGE);
-          if (mutating && this.s.fault)
-            throw new CourierError2("conflict", "workspace halted (fail closed): " + this.s.fault);
-          const backup = clone(this.s);
-          this.committed = false;
-          try {
-            return await fn2();
-          } catch (e) {
-            const durable = this.committed && this.saved !== void 0 ? JSON.parse(this.saved) : backup;
-            await this.restore(durable);
-            if (e instanceof Retry) {
-              this.online = false;
-              throw new CourierError2("not-ready", "network unavailable; retry later");
-            }
-            throw e;
-          } finally {
-            this.emit();
-          }
-        });
-      }
-      async restore(durable) {
+      async rollback() {
+        const durable = JSON.parse(this.saved);
         for (const [id, g] of Object.entries(durable.groups)) {
           if (g.state !== this.s.groups[id]?.state)
             await restoreUnpublished(g);
         }
-        if (durable.device.secret !== this.s.device.secret)
+        if (durable.device.secret !== this.s.device.secret) {
           restoreUnpublishedDevice(durable.device, this.s.device);
+        }
         this.s = durable;
       }
       async persist() {
@@ -37979,18 +39050,51 @@ var init_engine = __esm({
         this.saved = j;
         this.committed = true;
       }
+      async saveIfChanged(before) {
+        if (JSON.stringify(this.s) !== before)
+          await this.persist();
+      }
       conn() {
         const c = connectedOf(this.t);
         if (!c)
           throw new CourierError2("not-ready", "not connected");
         return c;
       }
+      activeProof() {
+        const raw = this.capabilityProof;
+        if (typeof raw === "function")
+          return raw(this.me);
+        if (raw)
+          return raw;
+        return connectedOf(this.t)?.access.capabilityProof?.(this.me);
+      }
+      revokedSet() {
+        return new Set(this.s.revokedCids ?? []);
+      }
+      async hasAbility(ability, room, atMs = Date.now()) {
+        const proof = this.activeProof();
+        const account = connectedOf(this.t)?.access.account;
+        if (!proof || !account)
+          return false;
+        try {
+          await verifyCapabilityProof(proof, {
+            account,
+            room,
+            ability,
+            signerDid: this.me,
+            atMs,
+            revokedCids: this.revokedSet()
+          });
+          return true;
+        } catch {
+          return false;
+        }
+      }
       enqueueCtl(key, value2) {
         if (this.s.ctl.length >= MAX_CTL)
-          throw new CourierError2("exhausted", "control queue full; reconnect to drain it");
+          throw new CourierError2("exhausted", "control queue full");
         this.s.ctl.push({ key, value: value2 });
       }
-      /** Publishes persisted control frames in order. Conflicting existing frames halt the workspace. */
       async flushCtl() {
         if (!connectedOf(this.t))
           return;
@@ -38022,14 +39126,15 @@ var init_engine = __esm({
           this.online = true;
         }
       }
-      /** Unsent posts sealed for an epoch that has since changed are dropped, never re-encrypted. */
       dropStale() {
         const stale = this.s.pending.filter((p) => this.s.groups[p.channel]?.epoch !== p.epoch);
         if (!stale.length)
           return;
-        const ids = new Set(stale.map((p) => p.channel + "\n" + p.post));
+        const ids = new Set(stale.map((p) => `${p.channel}
+${p.post}`));
         this.s.pending = this.s.pending.filter((p) => !stale.includes(p));
-        this.s.messages = this.s.messages.filter((m) => !(m.sender === this.me && ids.has(m.room + "\n" + m.id)));
+        this.s.messages = this.s.messages.filter((m) => !(m.sender === this.me && ids.has(`${m.room}
+${m.id}`)));
         this.s.rejected += stale.length;
       }
       async flushPosts() {
@@ -38046,17 +39151,7 @@ var init_engine = __esm({
             continue;
           }
           try {
-            const owner = this.s.groups[p.channel].members[0];
-            const fenced = () => owner !== this.me && c.delivery.closed(p.channel, p.epoch, owner);
-            if (await fenced()) {
-              i++;
-              continue;
-            }
             await c.delivery.append(p.channel, p.epoch, this.me, p.seq, p.value);
-            if (await fenced()) {
-              i++;
-              continue;
-            }
           } catch {
             this.online = false;
             i++;
@@ -38070,24 +39165,46 @@ var init_engine = __esm({
         const ch = this.s.rooms.find((x) => x.id === c);
         return ch ? { ...ch, members: [...members] } : { id: c, name: "", members: [...members] };
       }
-      /** Seal locally; the exact ciphertext is persisted before any append is attempted. */
-      async sealPost(ch, post3) {
-        if (this.s.pending.length >= MAX_PENDING2)
-          throw new CourierError2("exhausted", "too many unsent messages; reconnect first");
-        const g = this.s.groups[ch.id];
-        const E = g.epoch;
-        const { sender: _s, ...rest } = post3;
-        const r = await seal3(g, JSON.stringify({ t: "post", v: V, e: E, sender: this.me, ...rest }));
-        this.s.groups[ch.id] = r.group;
-        let sq = this.s.seqs[ch.id];
-        if (!sq || sq.epoch !== E)
-          sq = this.s.seqs[ch.id] = { epoch: E, next: 0 };
-        const seq = sq.next++;
-        this.s.pending.push({ channel: ch.id, epoch: E, seq, value: r.packet, post: post3.id });
-        this.s.messages.push(post3);
-        this.trimMessages(this.s.messages);
+      syncRoomMembers(roomId2, memberIds) {
+        const idx = this.s.rooms.findIndex((r) => r.id === roomId2);
+        if (idx < 0) {
+          this.s.rooms.push({ id: roomId2, name: "", members: [...memberIds] });
+        } else {
+          this.s.rooms[idx] = { ...this.s.rooms[idx], members: [...memberIds] };
+        }
+        for (const id of memberIds) {
+          if (!this.s.members.some((m) => m.id === id)) {
+            this.s.members.push({ id, name: id.slice(-8), role: "agent", paused: false });
+          }
+        }
       }
-      /** Drains the channel's current epoch directly from Delivery. Network errors throw Retry. */
+      async sealRaw(roomId2, inner, postToRecord) {
+        if (this.s.pending.length >= MAX_PENDING2)
+          throw new CourierError2("exhausted", "too many unsent messages");
+        const g = this.s.groups[roomId2];
+        if (!g)
+          throw new CourierError2("not-found", `room ${roomId2} not found`);
+        const E = g.epoch;
+        const body = JSON.stringify({ ...inner, v: V, e: E, sender: this.me });
+        const usePostProof = postToRecord !== void 0 && this.postAsIndividual && await this.hasAbility("room.post", roomId2);
+        const r = await seal3(g, body, usePostProof ? { postProof: this.activeProof(), revokedCids: this.revokedSet() } : void 0);
+        this.s.groups[roomId2] = r.group;
+        let sq = this.s.seqs[roomId2];
+        if (!sq || sq.epoch !== E)
+          sq = this.s.seqs[roomId2] = { epoch: E, next: 0 };
+        const seq = sq.next++;
+        const postId = postToRecord?.id ?? rid("ctl_");
+        this.s.pending.push({ channel: roomId2, epoch: E, seq, value: r.packet, post: postId });
+        if (postToRecord) {
+          const recorded = usePostProof ? { ...postToRecord, asAccount: connectedOf(this.t)?.access.account } : postToRecord;
+          this.s.messages.push(recorded);
+          this.trimMessages(this.s.messages);
+        }
+      }
+      async sealPost(ch, post3) {
+        const { sender: _s, asAccount: _a, ...rest } = post3;
+        await this.sealRaw(ch.id, { t: "post", ...rest }, post3);
+      }
       async drain(c) {
         const g = this.s.groups[c];
         const conn = connectedOf(this.t);
@@ -38103,8 +39220,7 @@ var init_engine = __esm({
         const senders = g.members.filter((m) => m !== this.me);
         if (!senders.length)
           return;
-        const cursor = tail2.cursor;
-        await net2(() => conn.delivery.drain(c, E, senders, cursor, (item) => this.receive(c, E, item)));
+        await net2(() => conn.delivery.drain(c, E, senders, tail2.cursor, (item) => this.receive(c, E, item)));
         this.online = true;
       }
       async receive(c, E, item) {
@@ -38115,7 +39231,7 @@ var init_engine = __esm({
         }
         let r;
         try {
-          r = await open3(g, item.value);
+          r = await open3(g, item.value, { revokedCids: this.revokedSet() });
         } catch {
           this.s.rejected++;
           return false;
@@ -38126,88 +39242,223 @@ var init_engine = __esm({
           return false;
         }
         this.s.groups[c] = r.group;
-        const raw = parseJson2(r.body);
-        if (!isObj3(raw) || raw.v !== V || raw.e !== E || raw.sender !== item.sender || raw.room !== c) {
+        const raw = parseJson(r.body);
+        if (!isObj3(raw) || raw.v !== V || raw.e !== E || raw.sender !== item.sender) {
           this.s.rejected++;
           return false;
         }
-        const post3 = parsePost(raw, this.view(c, r.group.members), item.sender);
-        if (!post3) {
-          this.s.rejected++;
-          return false;
-        }
-        if (this.s.messages.some((m) => m.id === post3.id && m.room === c))
+        if (raw.t === "post") {
+          if (raw.room !== c) {
+            this.s.rejected++;
+            return false;
+          }
+          const post3 = parsePost(raw, this.view(c, r.group.members), item.sender, r.asAccount);
+          if (!post3) {
+            this.s.rejected++;
+            return false;
+          }
+          if (this.s.messages.some((m) => m.id === post3.id && m.room === c))
+            return true;
+          this.s.messages.push(post3);
+          this.trimMessages(this.s.messages);
+          this.onPost(post3);
           return true;
-        this.s.messages.push(post3);
-        this.trimMessages(this.s.messages);
-        this.onPost(post3);
+        }
+        if (raw.t === "member-hello" && raw.room === c && isStr2(raw.name) && (raw.role === "human" || raw.role === "agent")) {
+          const role = this.roleForMemberHello(item.sender, raw.role);
+          const existing = this.s.members.find((m) => m.id === item.sender);
+          if (!existing) {
+            this.upsertMember({ id: item.sender, name: raw.name.slice(0, 80), role, paused: false });
+          } else if (existing.name === item.sender.slice(-8)) {
+            existing.name = raw.name.slice(0, 80);
+            existing.role = role;
+          }
+          return true;
+        }
+        if (raw.t === "meta-sync" && raw.room === c) {
+          const account = connectedOf(this.t)?.access.account;
+          if (!account || !raw.proof) {
+            this.s.rejected++;
+            return false;
+          }
+          try {
+            await verifyCapabilityProof(raw.proof, {
+              account,
+              room: c,
+              ability: "room.admit",
+              signerDid: item.sender,
+              atMs: Date.now(),
+              revokedCids: this.revokedSet()
+            });
+          } catch {
+            this.s.rejected++;
+            return false;
+          }
+          if (isStr2(raw.metaKey))
+            this.s.metaKeys[c] = raw.metaKey;
+          if (isStr2(raw.name)) {
+            const idx = this.s.rooms.findIndex((x) => x.id === c);
+            if (idx >= 0)
+              this.s.rooms[idx] = { ...this.s.rooms[idx], name: raw.name.slice(0, 80), members: [...r.group.members] };
+            else
+              this.s.rooms.push({ id: c, name: raw.name.slice(0, 80), members: [...r.group.members] });
+          }
+          if (Array.isArray(raw.members)) {
+            for (const rm of raw.members) {
+              const pm = parseMember(rm);
+              if (pm)
+                this.upsertMember(pm, true);
+            }
+          }
+          return true;
+        }
+        if (raw.t === "ticket-upgrade" && raw.room === c && raw.recipient === this.me && isObj3(raw.ticket)) {
+          this.onTicketUpgrade(c, raw.ticket);
+          return true;
+        }
         return true;
+      }
+      roleForMemberHello(_sender, _claimed) {
+        return "agent";
+      }
+      upsertMember(m, applyPaused = false) {
+        const idx = this.s.members.findIndex((x) => x.id === m.id);
+        if (idx < 0)
+          this.s.members.push(m);
+        else {
+          this.s.members[idx] = {
+            ...this.s.members[idx],
+            name: m.name,
+            role: m.role,
+            ...applyPaused ? { paused: m.paused } : {}
+          };
+        }
+      }
+      onPost(post3) {
+        if (this.s.woken.includes(post3.id))
+          return;
+        const meMember = this.s.members.find((m) => m.id === this.me);
+        if (meMember?.paused || !post3.mentions.includes(this.me))
+          return;
+        const senderMember = this.s.members.find((m) => m.id === post3.sender);
+        if (senderMember?.role === "agent") {
+          let agentChain = 1;
+          let curReply = post3.replyTo;
+          const seen = /* @__PURE__ */ new Set([post3.id]);
+          while (curReply && !seen.has(curReply) && agentChain < 6) {
+            seen.add(curReply);
+            const parent2 = this.s.messages.find((m) => m.id === curReply && m.room === post3.room);
+            if (!parent2)
+              break;
+            const pRole = this.s.members.find((m) => m.id === parent2.sender)?.role;
+            if (pRole !== "agent")
+              break;
+            agentChain++;
+            curReply = parent2.replyTo;
+          }
+          if (agentChain >= 6)
+            return;
+        }
+        this.s.woken.push(post3.id);
+        if (this.s.woken.length > MAX_WOKEN)
+          this.s.woken.splice(0, this.s.woken.length - MAX_WOKEN);
+        this.s.wakes.push(post3);
+        if (this.s.wakes.length > MAX_WAKES)
+          this.s.wakes.splice(0, this.s.wakes.length - MAX_WAKES);
+      }
+      onTicketUpgrade(_room, _ticket) {
+      }
+      async onSelfRemoved(_room) {
+      }
+      async advanceRoomCommits(room) {
+        const c = connectedOf(this.t);
+        if (!c)
+          return;
+        let kv2;
+        try {
+          kv2 = await c.access.kv(room);
+        } catch {
+          return;
+        }
+        for (let steps = 0; steps < 64; steps++) {
+          const g = this.s.groups[room];
+          if (!g || !g.members.includes(this.me))
+            return;
+          const nextEpoch = g.epoch + 1;
+          const revoked = this.revokedSet();
+          const winning = await readWinningCommit(kv2, room, nextEpoch, async (rec) => {
+            if (rec.kind === "create" || !rec.commit)
+              return false;
+            return isValidCommit(g, rec.commit, rec.auth, { revokedCids: revoked, verifyEmail: this.verifyEmail });
+          });
+          if (!winning)
+            return;
+          await this.drain(room).catch(() => void 0);
+          const currentG = this.s.groups[room];
+          const nextG = await advance(currentG, winning.record.commit, winning.record.auth, {
+            revokedCids: revoked,
+            verifyEmail: this.verifyEmail
+          });
+          const prevMembers = new Set(currentG.members);
+          this.s.groups[room] = nextG;
+          if (!nextG.members.includes(this.me)) {
+            await this.onSelfRemoved(room);
+            return;
+          }
+          this.syncRoomMembers(room, nextG.members);
+          const added = nextG.members.filter((m) => !prevMembers.has(m));
+          if (added.length)
+            await this.onMembersJoined(room, added, winning.record);
+        }
+      }
+      async onMembersJoined(_room, _added, _rec) {
+      }
+      async sweepRevocations(kv2) {
+        const account = connectedOf(this.t)?.access.account;
+        if (!account)
+          return;
+        const { revokedCids, revokedDids } = await readRevocationTombstones(kv2, account);
+        this.s.revokedCids = unique([...this.s.revokedCids ?? [], ...revokedCids]);
+        this.s.revokedDids = unique([...this.s.revokedDids ?? [], ...revokedDids]);
       }
       async listSeqs(prefix) {
         const keys2 = await net2(() => this.t.list(prefix));
         this.online = true;
         return seqSet(prefix, keys2);
       }
-      base() {
-        const superseded2 = this.superseded();
-        return { me: this.me, connected: this.online && !this.s.fault && !this.closed && !superseded2, pending: this.s.pending.length + this.s.ctl.length, ...superseded2 ? { superseded: superseded2 } : {} };
-      }
       trimMessages(list) {
         if (list.length > MAX_MESSAGES)
           list.splice(0, list.length - MAX_MESSAGES);
       }
-      async saveIfChanged(before) {
-        if (JSON.stringify(this.s) !== before)
-          await this.persist();
+      base() {
+        const superseded2 = this.superseded();
+        return {
+          me: this.me,
+          connected: this.online && !this.s.fault && !this.closed && !superseded2,
+          pending: this.s.pending.length + this.s.ctl.length,
+          ...superseded2 ? { superseded: superseded2 } : {}
+        };
       }
-    };
-    pairKey = (channel, agent) => channel + "\n" + agent;
-    OwnerEngine = class extends Core {
-      timer;
-      delay = BASE_MS;
-      unlisten;
-      /** Next host status sweep of held tickets. 0 forces one on boot (e.g. after re-sign-in). */
-      checkAt = 0;
-      /** In-memory backoff per (channel, agent) after a failed renewal step. */
-      retryAt = /* @__PURE__ */ new Map();
-      verifyEmail;
-      setEmailVerifier(fn2) {
-        this.verifyEmail = fn2;
-      }
-      async boot(fresh) {
-        const c = this.conn();
-        if (fresh)
-          await this.persist();
-        await c.access.bind(this.me);
-        this.online = true;
-        await this.refresh().catch(() => void 0);
-        try {
-          this.unlisten = c.delivery.listen?.(() => this.schedule(50), () => this.s.rooms.map((ch) => ch.id));
-        } catch {
+      emit() {
+        const snap = this.snapshot();
+        for (const l of [...this.listeners]) {
+          try {
+            l(snap);
+          } catch {
+          }
         }
-        this.schedule(this.delay);
       }
-      schedule(ms2) {
-        if (this.closed)
-          return;
-        if (this.timer)
-          clearTimeout(this.timer);
-        this.timer = setTimeout(() => {
-          this.timer = void 0;
-          this.refresh().catch(() => void 0).finally(() => {
-            this.delay = this.online ? BASE_MS : Math.min(this.delay * 2, MAX_BACKOFF_MS);
-            if (!this.timer)
-              this.schedule(this.delay);
-          });
-        }, ms2);
-        this.timer.unref?.();
+      canUse(room) {
+        const g = this.s.groups[room];
+        return !!g && g.members.includes(this.me) && !this.s.fault;
       }
       snapshot() {
-        const liveChIds = new Set(this.s.rooms.map((c) => c.id));
-        const rooms = [...this.s.rooms, ...(this.s.importedRooms ?? []).filter((c) => !liveChIds.has(c.id))];
-        const liveMsgKeys = new Set(this.s.messages.map((m) => `${m.room}\0${m.id}`));
-        const messages = [...this.s.messages, ...(this.s.importedMessages ?? []).filter((m) => !liveMsgKeys.has(`${m.room}\0${m.id}`))];
-        return clone({ ...this.base(), members: this.s.members, rooms, messages });
+        return clone({
+          ...this.base(),
+          members: this.s.members,
+          rooms: this.s.rooms.filter((r) => this.s.groups[r.id]?.members.includes(this.me)),
+          messages: this.s.messages
+        });
       }
       subscribe(listener) {
         this.listeners.add(listener);
@@ -38215,120 +39466,554 @@ var init_engine = __esm({
           this.listeners.delete(listener);
         };
       }
-      close() {
+      async takeWakes() {
+        return this.serial.run(async () => {
+          const out = clone(this.s.wakes);
+          if (out.length) {
+            this.s.wakes = [];
+            await this.persist();
+          }
+          return out;
+        });
+      }
+      beforeSend() {
+      }
+      async send(room, text, mentions, replyTo, task, a2a) {
         if (this.closed)
-          return this.closeVault();
-        this.closed = true;
-        if (this.timer)
-          clearTimeout(this.timer);
-        try {
-          this.unlisten?.();
-        } catch {
+          throw new CourierError2("closed", "workspace is closed");
+        if (this.superseded())
+          throw new CourierError2("superseded", SUPERSEDED_MESSAGE);
+        if (this.s.fault)
+          throw new CourierError2("conflict", this.s.fault);
+        this.beforeSend();
+        if (!isStr2(text) || text.length > MAX_TEXT)
+          throw new CourierError2("invalid-input", "invalid message text");
+        if (!text && !task)
+          throw new CourierError2("invalid-input", "empty message");
+        if (!Array.isArray(mentions) || mentions.length > MAX_MENTIONS) {
+          throw new CourierError2("invalid-input", "invalid mentions");
         }
+        if (replyTo !== void 0 && (!isStr2(replyTo) || !ID2.test(replyTo))) {
+          throw new CourierError2("invalid-input", "invalid replyTo");
+        }
+        const cleanTask = parseTask(task);
+        if (cleanTask === false)
+          throw new CourierError2("invalid-input", "invalid task");
+        await this.serial.run(async () => {
+          if (this.s.fault)
+            throw new CourierError2("conflict", this.s.fault);
+          this.beforeSend();
+          const before = JSON.stringify(this.s);
+          const g = this.s.groups[room];
+          if (!g || !g.members.includes(this.me))
+            throw new CourierError2("not-found", `not a member of room ${room}`);
+          const roomView2 = this.view(room, g.members);
+          if (!mentions.every((m) => isStr2(m) && roomView2.members.includes(m)) || unique(mentions).length !== mentions.length) {
+            throw new CourierError2("invalid-input", "mentions must be unique room members");
+          }
+          const at = Date.now();
+          const postId = rid("msg_");
+          const account = connectedOf(this.t)?.access.account ?? "";
+          const role = this.s.members.find((m) => m.id === this.me)?.role === "human" ? "ROLE_USER" : "ROLE_AGENT";
+          const post3 = {
+            id: postId,
+            room,
+            sender: this.me,
+            text,
+            at,
+            mentions: [...mentions],
+            ...replyTo ? { replyTo } : {},
+            ...cleanTask ? { task: cleanTask } : {},
+            a2a: a2a ?? defaultA2AForPost(account, this.me, role, room, postId, at, text, replyTo, cleanTask)
+          };
+          try {
+            await this.sealPost(roomView2, post3);
+            await this.persist();
+          } catch (e) {
+            await this.rollback();
+            throw e;
+          }
+          try {
+            await this.flushPosts();
+          } catch (e) {
+            if (e instanceof CourierError2 && e.code === "superseded") {
+              await this.rollback();
+            }
+            throw e;
+          }
+          await this.saveIfChanged(before);
+          this.emit();
+        });
+      }
+      async close() {
+        this.closed = true;
         this.listeners.clear();
-        return this.closeVault();
+        await this.vault.close();
       }
-      get invites() {
-        return this.s.invites ??= [];
+    };
+    OwnerEngine = class extends Core {
+      unlisten;
+      checkAt = 0;
+      retryAt = /* @__PURE__ */ new Map();
+      async boot(opts) {
+        this.capabilityProof = opts?.capabilityProof ?? (connectedOf(this.t)?.access.capabilityProof ? (d) => connectedOf(this.t)?.access.capabilityProof?.(d) : void 0);
+        this.postAsIndividual = Boolean(opts?.postAsIndividual);
+        this.setEmailVerifier(opts?.verifyEmail);
+        const c = connectedOf(this.t);
+        if (c) {
+          const displayName = opts?.displayName ?? "Owner";
+          const role = opts?.role ?? "human";
+          if (!this.s.members.some((m) => m.id === this.me)) {
+            this.s.members.push({ id: this.me, name: displayName, role, paused: false });
+          }
+          await this.persist();
+          await this.refresh().catch(() => {
+            this.online = false;
+          });
+          if (typeof c.delivery.listen === "function") {
+            this.unlisten = c.delivery.listen(() => {
+              if (!this.closed)
+                void this.refresh().catch(() => void 0);
+            }, () => Object.keys(this.s.groups));
+          }
+        }
       }
-      get invited() {
-        return this.s.invited ??= {};
+      async requireProof(ability, room) {
+        const proof = this.activeProof();
+        const c = this.conn();
+        if (!proof)
+          throw new CourierError2("forbidden", `missing wallet-rooted capability proof for ${ability}`);
+        try {
+          await verifyCapabilityProof(proof, {
+            account: c.access.account,
+            room,
+            ability,
+            signerDid: this.me,
+            atMs: Date.now(),
+            revokedCids: this.revokedSet()
+          });
+        } catch (e) {
+          throw new CourierError2("forbidden", e.message);
+        }
+        return proof;
       }
-      hasInviteMembers(channelId) {
-        const ch = this.s.rooms.find((c) => c.id === channelId);
-        return !!ch && ch.members.some((m) => m !== this.me && !!this.invited[m]);
-      }
-      memberSession(id) {
-        return this.s.agents[id]?.status === "active" ? this.s.agents[id].session : this.invited[id]?.session;
-      }
-      nextTicketSeq(channel, guest) {
-        const inv = this.invited[guest];
-        if (!inv)
-          return 0;
-        const n = inv.ticketSeq[channel] ?? 0;
-        inv.ticketSeq[channel] = n + 1;
-        return n;
-      }
-      room(id) {
-        const ch = this.s.rooms.find((c) => c.id === id);
-        if (!ch)
-          throw new CourierError2("not-found", "unknown room");
-        return ch;
-      }
-      activeAgent(id) {
-        const a = this.s.agents[id];
-        if (!a || a.status !== "active")
-          throw new CourierError2("not-found", "unknown agent");
-        return a;
-      }
-      agentMembers(ch) {
-        return ch.members.filter((m) => m !== this.me && this.s.agents[m]?.status === "active");
-      }
-      activeMemberSession(id) {
-        return this.s.agents[id]?.status === "active" ? this.s.agents[id].session : this.invited[id]?.session;
-      }
-      wanted(members) {
-        if (!Array.isArray(members) || !members.every(isStr2))
-          throw new CourierError2("invalid-input", "members must be ids");
-        const want = unique([this.me, ...members]);
-        for (const id of want)
-          if (id !== this.me && !this.activeMemberSession(id))
-            throw new CourierError2("not-found", "unknown agent");
-        return want;
-      }
-      async toAgent(id, body) {
-        const link = this.s.agents[id];
-        if (!link || link.status === "revoked")
-          throw new CourierError2("not-found", "unknown agent");
-        const seq = link.inSeq++;
-        this.enqueueCtl(inbox(id) + seqKey(seq), await encodeFrame(this.s.device, { from: this.me, to: id, dir: "in", seq }, body));
-      }
-      /** Commits spend group state; ensure their control frames fit before committing. */
-      ctlRoom(n) {
-        if (this.s.ctl.length + n > MAX_CTL)
-          throw new CourierError2("exhausted", "control queue full; reconnect to drain it");
-      }
-      /** Metadata is MLS-sealed once in the current epoch; every agent member gets the identical ciphertext. */
-      async sendMeta(ch) {
-        const to = this.agentMembers(ch);
-        if (!to.length)
+      async writeRoomMetaEnc(roomId2) {
+        const metaKey = this.s.metaKeys[roomId2];
+        const r = this.s.rooms.find((x) => x.id === roomId2);
+        if (!metaKey || !r)
           return;
-        const members = ch.members.map((id) => this.s.members.find((m) => m.id === id)).filter((m) => !!m);
-        const g = this.s.groups[ch.id], E = g.epoch;
-        const r = await seal3(g, JSON.stringify({ t: "meta", v: V, e: E, room: ch, members }));
-        this.s.groups[ch.id] = r.group;
-        for (const a of to)
-          await this.toAgent(a, { kind: "meta", channel: ch.id, epoch: E, packet: r.packet });
+        const c = connectedOf(this.t);
+        if (!c)
+          return;
+        const kv2 = await c.access.kv(roomId2);
+        const encVal = await encryptRoomMeta(roomId2, metaKey, {
+          v: 2,
+          roomId: roomId2,
+          name: r.name,
+          members: this.s.members.filter((m) => r.members.includes(m.id)),
+          updatedAt: Date.now()
+        });
+        await kv2.put(roomMetaEncKey(roomId2), encVal, { prefix: "", contentType: "application/json", timeout: 8e3 });
+      }
+      async discoverRoomsAndSelfJoin() {
+        const c = connectedOf(this.t);
+        if (!c)
+          return;
+        const kv2 = await c.access.kv("__discovery__");
+        let keys2;
+        try {
+          keys2 = await listPrefixKeys(kv2, ROOMS);
+        } catch {
+          return;
+        }
+        for (const key of keys2) {
+          if (!key.startsWith(ROOMS) || !key.endsWith("/meta.json"))
+            continue;
+          const roomId2 = key.slice(ROOMS.length, -"/meta.json".length);
+          if (!roomId2 || roomId2.includes("/") || this.s.groups[roomId2]?.members.includes(this.me))
+            continue;
+          if (!await this.hasAbility("room.admit", roomId2))
+            continue;
+          const metaRaw = await readInviteJson(kv2, roomMetaKey(roomId2)).catch(() => void 0);
+          if (!await verifyRoomMeta(c.access.account, roomId2, metaRaw, { revokedCids: this.revokedSet() }))
+            continue;
+          await this.selfJoinRoomExternal(roomId2, kv2);
+        }
+      }
+      async selfJoinRoomExternal(roomId2, kv2) {
+        const c = this.conn();
+        const proof = await this.requireProof("room.admit", roomId2);
+        for (let attempt = 0; attempt < MAX_COMMIT_RETRIES; attempt++) {
+          const revoked = this.revokedSet();
+          let latest;
+          try {
+            latest = await resolveLatestGroupInfo({
+              kv: kv2,
+              room: roomId2,
+              account: c.access.account,
+              revokedCids: revoked,
+              verifyEmail: this.verifyEmail
+            });
+          } catch {
+            return;
+          }
+          const bestEpoch = latest.epoch;
+          const bestGi = latest.groupInfo;
+          const auth = {
+            v: 2,
+            kind: "external-member",
+            account: c.access.account,
+            room: roomId2,
+            joiner: this.me,
+            proof,
+            at: Date.now() + attempt
+          };
+          let joined;
+          try {
+            joined = await joinExternal(this.s.device, c.access.account, roomId2, bestGi, auth, { revokedCids: revoked });
+          } catch {
+            return;
+          }
+          const record = {
+            v: 2,
+            room: roomId2,
+            epoch: bestEpoch + 1,
+            kind: "external",
+            commit: joined.commit,
+            groupInfo: joined.groupInfo,
+            auth: joined.auth,
+            at: auth.at
+          };
+          const pub = await publishCommitSlot(kv2, roomId2, bestEpoch + 1, record, async (existing) => {
+            return validateCommitSlotAuth(existing, c.access.account, roomId2, revoked, this.verifyEmail);
+          });
+          if (pub.outcome === "won") {
+            this.s.groups[roomId2] = joined.group;
+            this.syncRoomMembers(roomId2, joined.group.members);
+            await this.sealRaw(roomId2, {
+              t: "member-hello",
+              room: roomId2,
+              name: this.s.members.find((m) => m.id === this.me)?.name ?? "Owner",
+              role: this.s.members.find((m) => m.id === this.me)?.role ?? "human"
+            });
+            return;
+          }
+          await restoreUnpublished(joined.group);
+          await sleep4(20 + Math.floor(Math.random() * 40 * (attempt + 1)));
+        }
+      }
+      roleForMemberHello(sender, claimed) {
+        if (sender === this.me)
+          return "human";
+        if (this.s.agents[sender])
+          return "agent";
+        if (this.s.inviteRoles?.[sender] === "agent")
+          return "agent";
+        return claimed;
+      }
+      async onMembersJoined(room, added, rec) {
+        const c = connectedOf(this.t);
+        if (!c)
+          return;
+        if (rec.auth.kind === "external-invite") {
+          const joiner = rec.auth.joiner;
+          const pinnedRole = rec.auth.policy.role;
+          if (pinnedRole) {
+            (this.s.inviteRoles ??= {})[joiner] = pinnedRole;
+            const m = this.s.members.find((x) => x.id === joiner);
+            if (m && m.name === joiner.slice(-8) && !this.s.agents[joiner]) {
+              m.role = pinnedRole;
+            }
+          }
+        }
+        const roomObj = this.s.rooms.find((r) => r.id === room);
+        const metaProof = this.activeProof();
+        if (roomObj && metaProof && (roomObj.name || this.s.metaKeys[room])) {
+          await this.sealRaw(room, {
+            t: "meta-sync",
+            room,
+            proof: metaProof,
+            name: roomObj.name,
+            ...this.s.metaKeys[room] ? { metaKey: this.s.metaKeys[room] } : {},
+            members: this.s.members.filter((m) => this.s.groups[room]?.members.includes(m.id))
+          }).catch(() => void 0);
+        }
+        if (rec.auth.kind === "external-invite") {
+          const inv = this.s.invites.find((i) => i.inviteId === rec.auth.policy.inviteId);
+          if (inv) {
+            inv.joined = unique([...inv.joined ?? [], rec.auth.joiner]);
+          }
+          const guestSession = rec.auth.joinerSession ?? rec.auth.joiner;
+          (this.s.guestSessions ??= {})[rec.auth.joiner] = guestSession;
+          if (typeof c.access.issue === "function" && await this.hasAbility("room.admit", room)) {
+            try {
+              const standalone = await c.access.issue(room, rec.auth.joiner, guestSession);
+              (this.s.tickets[room] ??= {})[rec.auth.joiner] = standalone;
+              await this.sealRaw(room, {
+                t: "ticket-upgrade",
+                room,
+                recipient: rec.auth.joiner,
+                ticket: standalone
+              });
+            } catch {
+            }
+          }
+        }
+        void added;
+      }
+      async commitWithRetry(room, build, afterWin) {
+        const c = this.conn();
+        const kv2 = await c.access.kv(room);
+        for (let attempt = 0; attempt < MAX_COMMIT_RETRIES; attempt++) {
+          await this.advanceRoomCommits(room);
+          const current = this.s.groups[room];
+          if (!current || !current.members.includes(this.me)) {
+            throw new CourierError2("not-found", `not an active member of room ${room}`);
+          }
+          const built = await build(current);
+          const nextEpoch = current.epoch + 1;
+          const record = {
+            v: 2,
+            room,
+            epoch: nextEpoch,
+            kind: "member",
+            commit: built.commit,
+            groupInfo: built.groupInfo,
+            auth: built.auth,
+            at: built.auth.at
+          };
+          const revoked = this.revokedSet();
+          const pub = await publishCommitSlot(kv2, room, nextEpoch, record, async (existing) => {
+            if (existing.kind === "create" || !existing.commit)
+              return false;
+            return isValidCommit(current, existing.commit, existing.auth, {
+              revokedCids: revoked,
+              verifyEmail: this.verifyEmail
+            });
+          });
+          if (pub.outcome === "won") {
+            this.s.groups[room] = built.group;
+            this.syncRoomMembers(room, built.group.members);
+            if (afterWin)
+              await afterWin(built);
+            await this.writeRoomMetaEnc(room).catch(() => void 0);
+            return;
+          }
+          await restoreUnpublished(current);
+          await this.drain(room).catch(() => void 0);
+          if (pub.winner.commit) {
+            const advanced = await advance(current, pub.winner.commit, pub.winner.auth, {
+              revokedCids: revoked,
+              verifyEmail: this.verifyEmail
+            });
+            this.s.groups[room] = advanced;
+            this.syncRoomMembers(room, advanced.members);
+          }
+          await sleep4(20 + Math.floor(Math.random() * 40 * (attempt + 1)));
+        }
+        throw new CourierError2("conflict", `Could not commit room ${room} after ${MAX_COMMIT_RETRIES} retries due to concurrent updates.`);
       }
       get adds() {
         return this.s.additions ??= [];
       }
+      async enrollAgentInRoom(room, target2, addEntry) {
+        const c = this.conn();
+        const agent = this.s.agents[target2];
+        if (!agent)
+          throw new CourierError2("not-found", `no invitation stored for ${target2}`);
+        let ticket = addEntry?.prepared;
+        if (typeof c.access.issue === "function") {
+          ticket = await net2(() => c.access.issue(room, target2, agent.session, async (p) => {
+            if (addEntry) {
+              addEntry.prepared = p;
+              await this.persist();
+            }
+          }, addEntry?.prepared));
+          if (addEntry) {
+            addEntry.prepared = ticket;
+            await this.persist();
+          }
+          (this.s.tickets[room] ??= {})[target2] = ticket;
+        }
+        let kp;
+        while (agent.packages.length) {
+          const cand = agent.packages.shift();
+          if (await usablePackage(target2, cand)) {
+            kp = cand;
+            break;
+          }
+        }
+        if (!kp)
+          throw new CourierError2("exhausted", `agent ${target2} has no unused key packages`);
+        const isAgentAdd = await this.hasAbility("agent.add", room);
+        const ability = isAgentAdd ? "agent.add" : "room.admit";
+        const proof = await this.requireProof(ability, room);
+        await this.commitWithRetry(room, (cur) => add3(cur, target2, kp, proof, { ability, revokedCids: this.revokedSet() }), async (res) => {
+          if (addEntry)
+            delete addEntry.prepared;
+          const seq = agent.inSeq++;
+          const frame = await encodeFrame(this.s.device, { from: this.me, to: target2, dir: "in", seq }, {
+            kind: "welcome",
+            channel: room,
+            welcome: res.welcome,
+            auth: res.auth,
+            ...ticket ? { ticket } : {},
+            ...this.s.metaKeys[room] ? { metaKey: this.s.metaKeys[room] } : {}
+          });
+          this.enqueueCtl(inbox(target2) + seqKey(seq), frame);
+        });
+      }
+      async completeAdditions() {
+        for (let i = 0; i < this.adds.length; ) {
+          const a = this.adds[i];
+          const g = this.s.groups[a.channel];
+          const link = this.s.agents[a.agent];
+          if (!g || !link || link.status !== "active" || g.members.includes(a.agent)) {
+            this.adds.splice(i, 1);
+            await this.persist();
+            continue;
+          }
+          await this.enrollAgentInRoom(a.channel, a.agent, a);
+          this.adds.splice(i, 1);
+          await this.persist();
+        }
+      }
+      get removals() {
+        return this.s.removals ??= [];
+      }
       get renews() {
         return this.s.renewals ??= [];
       }
-      removing(c, agent) {
-        return this.s.removals.some((r) => r.channel === c && r.agent === agent);
+      removing(room, agent) {
+        return this.removals.some((r) => r.channel === room && r.agent === agent);
       }
-      /**
-       * M2: plans ticket replacements for current members. Expiry is checked locally on every refresh
-       * (no network); host status (revoked or expired) is checked on boot and then only every
-       * CHECK_MS, sequentially, stopping at the first transient failure.
-       */
+      async retire(t) {
+        const a = this.conn().access;
+        if (typeof a.active === "function") {
+          const live = await net2(() => a.active(t));
+          if (!live)
+            return;
+        }
+        await net2(() => a.revoke(t));
+      }
+      queueRemoval(room, agent, revokingDevice = false) {
+        const collected = [];
+        const held = this.s.tickets[room]?.[agent];
+        if (held)
+          collected.push(held);
+        for (let i = 0; i < this.adds.length; ) {
+          const ad = this.adds[i];
+          if (ad.channel === room && ad.agent === agent) {
+            if (ad.prepared)
+              collected.push(ad.prepared);
+            this.adds.splice(i, 1);
+          } else {
+            i++;
+          }
+        }
+        for (let i = 0; i < this.renews.length; ) {
+          const rn = this.renews[i];
+          if (rn.channel === room && rn.agent === agent) {
+            if (rn.ticket)
+              collected.push(rn.ticket);
+            if (rn.prepared)
+              collected.push(rn.prepared);
+            if (!rn.stale)
+              collected.push(rn.old);
+            this.renews.splice(i, 1);
+          } else {
+            i++;
+          }
+        }
+        const existing = this.removals.find((x) => x.channel === room && x.agent === agent);
+        if (existing) {
+          for (const t of collected) {
+            if (!existing.tickets.some((e) => e.cid === t.cid))
+              existing.tickets.push(t);
+          }
+          if (revokingDevice)
+            existing.revokingDevice = true;
+        } else {
+          const dedup = [];
+          for (const t of collected)
+            if (!dedup.some((e) => e.cid === t.cid))
+              dedup.push(t);
+          this.removals.push({ channel: room, agent, tickets: dedup, ...revokingDevice ? { revokingDevice: true } : {} });
+        }
+      }
+      async completeRemovals() {
+        if (!this.removals.length && !Object.values(this.s.agents).some((l) => l.status === "revoking"))
+          return;
+        while (this.removals.length) {
+          const r = this.removals[0];
+          while (r.tickets.length) {
+            const t = r.tickets[0];
+            await this.retire(t);
+            r.tickets.shift();
+            await this.persist();
+          }
+          const g = this.s.groups[r.channel];
+          if (g?.members.includes(r.agent) && r.agent !== this.me) {
+            const roomProof = await this.requireProof("room.remove", r.channel);
+            await this.commitWithRetry(r.channel, (cur) => remove(cur, r.agent, roomProof, { revokedCids: this.revokedSet() }));
+            const rIdx = this.s.rooms.findIndex((x) => x.id === r.channel);
+            if (rIdx >= 0) {
+              this.s.rooms[rIdx] = {
+                ...this.s.rooms[rIdx],
+                members: this.s.rooms[rIdx].members.filter((m) => m !== r.agent)
+              };
+            }
+            const link = this.s.agents[r.agent];
+            if (!r.revokingDevice && link && link.status === "active") {
+              const seq = link.inSeq++;
+              const frame = await encodeFrame(this.s.device, { from: this.me, to: r.agent, dir: "in", seq }, {
+                kind: "removed",
+                channel: r.channel,
+                proof: roomProof
+              });
+              this.enqueueCtl(inbox(r.agent) + seqKey(seq), frame);
+            }
+          }
+          if (this.s.tickets[r.channel])
+            delete this.s.tickets[r.channel][r.agent];
+          if (this.s.renewedAt)
+            delete this.s.renewedAt[pairKey(r.channel, r.agent)];
+          this.removals.shift();
+          await this.persist();
+        }
+        for (const [id, link] of Object.entries(this.s.agents)) {
+          if (link.status !== "revoking")
+            continue;
+          const firstRoom = Object.keys(this.s.groups)[0];
+          const proof = firstRoom ? await this.requireProof("room.remove", firstRoom) : await this.requireProof("room.create");
+          const seq = link.inSeq++;
+          const frame = await encodeFrame(this.s.device, { from: this.me, to: id, dir: "in", seq }, {
+            kind: "revoked",
+            proof
+          });
+          this.enqueueCtl(inbox(id) + seqKey(seq), frame);
+          this.s.agents[id] = { ...link, packages: [], status: "revoked" };
+          this.s.members = this.s.members.filter((m) => m.id !== id);
+          await this.persist();
+        }
+      }
       async planRenewals() {
-        const now = Date.now(), a = this.conn().access;
+        const now = Date.now();
+        const a = this.conn().access;
         const host = now >= this.checkAt && typeof a.active === "function";
-        let failed = false, planned = false;
-        for (const ch of this.s.rooms) {
-          for (const [agent, t] of Object.entries(this.s.tickets[ch.id] ?? {})) {
-            const hasLink = this.s.agents[agent]?.status === "active" || !!this.invited[agent];
-            if (!ch.members.includes(agent) || !hasLink)
+        let failed = false;
+        let planned = false;
+        for (const room of Object.keys(this.s.groups)) {
+          const g = this.s.groups[room];
+          for (const [agent, t] of Object.entries(this.s.tickets[room] ?? {})) {
+            const link = this.s.agents[agent];
+            if (!link || link.status !== "active" || !g.members.includes(agent))
               continue;
-            if (this.removing(ch.id, agent) || this.renews.some((r) => r.channel === ch.id && r.agent === agent))
+            if (this.removing(room, agent) || this.renews.some((r) => r.channel === room && r.agent === agent))
               continue;
-            const pendingInvite = this.invites.find((inv) => inv.channel === ch.id && inv.delegated?.includes(agent));
             const lapsed = t.expires <= now + EXPIRED_MS;
             let stale = t.expires <= now;
-            let need = !!pendingInvite || lapsed || t.expires - now < RENEW_BEFORE_MS && now - (this.s.renewedAt?.[pairKey(ch.id, agent)] ?? 0) >= RENEW_GAP_MS;
+            let need = lapsed || t.expires - now < RENEW_BEFORE_MS && now - (this.s.renewedAt?.[pairKey(room, agent)] ?? 0) >= RENEW_GAP_MS;
             if (!need && host && !failed) {
               try {
                 stale = !await a.active(t);
@@ -38341,14 +40026,7 @@ var init_engine = __esm({
             }
             if (!need)
               continue;
-            const retireInvites = [];
-            if (pendingInvite?.mode === "person") {
-              if (!pendingInvite.admitterRetired && pendingInvite.admitterTicket)
-                retireInvites.push({ inviteId: pendingInvite.inviteId, kind: "admitter", ticket: pendingInvite.admitterTicket });
-              if (!pendingInvite.claimRetired)
-                retireInvites.push({ inviteId: pendingInvite.inviteId, kind: "claim", ticket: pendingInvite.claimTicket });
-            }
-            this.renews.push({ channel: ch.id, agent, old: t, ...stale ? { stale: true } : {}, ...retireInvites.length ? { retireInvites } : {} });
+            this.renews.push({ channel: room, agent, old: t, ...stale ? { stale: true } : {} });
             planned = true;
           }
         }
@@ -38357,10 +40035,10 @@ var init_engine = __esm({
         if (planned)
           await this.persist();
       }
-      /** Replays renewal intents independently; a failing one backs off without blocking the others. */
       async completeRenewals() {
         for (let i = 0; i < this.renews.length; ) {
-          const r = this.renews[i], k2 = pairKey(r.channel, r.agent);
+          const r = this.renews[i];
+          const k2 = pairKey(r.channel, r.agent);
           if ((this.retryAt.get(k2) ?? 0) > Date.now()) {
             i++;
             continue;
@@ -38388,37 +40066,25 @@ var init_engine = __esm({
           await this.persist();
         }
       }
-      /** One renewal step sequence. Returns true when the intent is finished. */
       async renewOne(r) {
         const k2 = pairKey(r.channel, r.agent);
-        const ch = this.s.rooms.find((c) => c.id === r.channel), sess = this.memberSession(r.agent);
-        if (!ch || !sess || !ch.members.includes(r.agent) || this.removing(r.channel, r.agent)) {
-          const minted = [r.ticket, r.prepared, r.stale ? void 0 : r.old].filter((t) => !!t);
-          if (minted.length || r.retireInvites?.length) {
-            const cur = this.s.removals.find((x) => x.channel === r.channel && x.agent === r.agent);
-            if (cur) {
-              this.addExtra(cur, minted);
-              if (r.retireInvites)
-                (cur.extraInvites ??= []).push(...r.retireInvites);
-            } else {
-              const x = { channel: r.channel, agent: r.agent, ...r.retireInvites ? { extraInvites: [...r.retireInvites] } : {} };
-              this.addExtra(x, minted);
-              this.s.removals.push(x);
-            }
-          }
+        const g = this.s.groups[r.channel];
+        const link = this.s.agents[r.agent];
+        if (!g || !link || link.status !== "active" || !g.members.includes(r.agent) || this.removing(r.channel, r.agent)) {
+          this.queueRemoval(r.channel, r.agent, link?.status === "revoking");
           return true;
         }
         const a = this.conn().access;
         if (!r.ticket) {
-          const old = r.old, resume = r.prepared;
-          const t = await net2(() => a.issue(ch.id, r.agent, sess, async (p) => {
+          const t = await net2(() => a.issue(r.channel, r.agent, link.session, async (p) => {
             r.prepared = p;
             await this.persist();
-          }, resume, old));
-          const ok2 = parseTicket(t, ch.id);
-          if (!ok2 || ok2.subject !== r.agent || ok2.expires <= Date.now() + EXPIRED_MS)
+          }, r.prepared, r.old));
+          const ok2 = parseTicket(t, r.channel);
+          if (!ok2 || ok2.subject !== r.agent || ok2.expires <= Date.now() + EXPIRED_MS) {
             throw new CourierError2("conflict", "node issued an invalid or stale replacement grant");
-          if (ok2.cid === old.cid && !r.retireInvites?.length) {
+          }
+          if (ok2.cid === r.old.cid) {
             (this.s.renewedAt ??= {})[k2] = Date.now();
             return true;
           }
@@ -38426,1202 +40092,537 @@ var init_engine = __esm({
           delete r.prepared;
           await this.persist();
         }
-        const link = this.s.agents[r.agent];
-        if (link && !r.frame) {
-          this.ctlRoom(1);
-          const key = inbox(r.agent) + seqKey(link.inSeq);
-          (this.s.tickets[ch.id] ??= {})[r.agent] = r.ticket;
-          await this.toAgent(r.agent, { kind: "ticket", channel: ch.id, ticket: r.ticket });
+        if (!r.frame) {
+          const seq = link.inSeq++;
+          const key = inbox(r.agent) + seqKey(seq);
+          (this.s.tickets[r.channel] ??= {})[r.agent] = r.ticket;
+          const frame = await encodeFrame(this.s.device, { from: this.me, to: r.agent, dir: "in", seq }, {
+            kind: "ticket",
+            channel: r.channel,
+            ticket: r.ticket
+          });
+          this.enqueueCtl(key, frame);
           r.frame = key;
           (this.s.renewedAt ??= {})[k2] = Date.now();
-          await this.persist();
-        }
-        if (this.invited[r.agent] && !r.streamSent) {
-          const seq = r.streamSeq ?? (r.streamSeq = this.nextTicketSeq(ch.id, r.agent));
-          (this.s.tickets[ch.id] ??= {})[r.agent] = r.ticket;
-          (this.s.renewedAt ??= {})[k2] = Date.now();
-          await this.persist();
-          const signed2 = await encodeFrame(this.s.device, { from: this.me, to: r.agent, dir: "in", seq }, { kind: "ticket", channel: ch.id, ticket: r.ticket });
-          const kv2 = await net2(() => a.kv(ch.id));
-          await net2(() => createInviteJson(kv2, channelTicketKey(ch.id, r.agent, seq), { v: 1, frame: signed2 }));
-          r.streamSent = true;
           await this.persist();
         }
         await this.flushCtl();
         if (r.frame && this.s.ctl.some((w) => w.key === r.frame))
           return false;
-        if (this.invited[r.agent] && r.retireInvites?.length) {
-          const keep = [];
-          for (const inv of r.retireInvites) {
-            if (inv.kind === "claim") {
-              if (typeof a.revokeInviteGrant === "function")
-                await net2(() => a.revokeInviteGrant(inv.ticket, inv.kind, inv.inviteId));
-              const rec = this.invites.find((x) => x.inviteId === inv.inviteId);
-              if (rec)
-                rec.claimRetired = true;
-            } else {
-              keep.push(inv);
-            }
-          }
-          if (keep.length !== r.retireInvites.length) {
-            r.retireInvites = keep;
-            await this.persist();
-          }
-        }
-        const nextTicket = r.ticket;
-        if (!nextTicket)
-          return true;
-        if (this.invited[r.agent] && !r.stale && r.old.expires > Date.now() && r.old.cid !== nextTicket.cid) {
-          const kv2 = await net2(() => a.kv(ch.id));
-          const ackRaw = await net2(() => readInviteJson(kv2, channelTicketAckKey(ch.id, r.agent, nextTicket.cid)));
-          const ackOk = isObj3(ackRaw) && ackRaw.v === 1 && ackRaw.channel === ch.id && ackRaw.guest === r.agent && ackRaw.cid === nextTicket.cid && isStr2(ackRaw.sig) && await verify3(r.agent, ticketAckCanon(ch.id, r.agent, nextTicket.cid), ackRaw.sig);
-          if (!ackOk)
-            return false;
-        }
-        for (const inv of r.retireInvites ?? []) {
-          if (typeof a.revokeInviteGrant === "function")
-            await net2(() => a.revokeInviteGrant(inv.ticket, inv.kind, inv.inviteId));
-          const rec = this.invites.find((x) => x.inviteId === inv.inviteId);
-          if (rec) {
-            if (inv.kind === "admitter")
-              rec.admitterRetired = true;
-            else
-              rec.claimRetired = true;
-          }
-        }
-        r.retireInvites = [];
-        if (!r.stale && r.old.cid !== nextTicket.cid)
+        if (!r.stale && r.old.cid !== r.ticket.cid) {
           await this.retire(r.old);
-        for (const inv of this.invites)
-          if (inv.channel === r.channel && inv.delegated?.includes(r.agent))
-            inv.delegated = inv.delegated.filter((g) => g !== r.agent);
+        }
         return true;
       }
-      busy(c) {
-        return this.s.removals.some((r) => r.channel === c) || this.adds.some((a) => a.channel === c && !a.waiting) || this.s.fence?.channel === c;
-      }
-      /** Before an epoch change, publish our own posts and collect peers' posts for the old epoch. */
-      async settle(c) {
-        await this.flushPosts();
-        if (this.s.pending.some((p) => p.channel === c))
-          throw new Retry("unsent posts must be published before the epoch changes");
-        const g = this.s.groups[c];
-        if (g.members.length > 1)
-          await net2(() => this.conn().delivery.fence(c, g.epoch, this.me));
-        await this.drain(c);
-        if (this.s.tails[c]?.cursor.more) {
-          await this.persist();
-          throw new Retry("old epoch is still catching up");
-        }
-      }
-      async usablePackage(id, link) {
-        while (link.packages.length) {
-          const p = link.packages[0];
-          if (await usablePackage(id, p))
-            return p;
-          link.packages.shift();
-        }
-        throw new CourierError2("exhausted", "agent has no usable key packages; let it refresh to replenish");
-      }
-      async intendAddition(ch, id) {
-        this.activeAgent(id);
-        if (ch.members.includes(id) || this.adds.some((a) => a.channel === ch.id && a.agent === id))
-          return;
-        this.adds.push({ channel: ch.id, agent: id });
-      }
-      /**
-       * Replays addition intents. A receipt is persisted before the commit; stale ones are reissued. An agent
-       * without a usable key package, or a full room, leaves its addition waiting without holding up the others.
-       */
-      async completeAdditions() {
-        for (let i = 0; i < this.adds.length; ) {
-          const a = this.adds[i];
-          const ch = this.s.rooms.find((c) => c.id === a.channel);
-          const link = this.s.agents[a.agent];
-          if (!ch || !link || link.status !== "active" || ch.members.includes(a.agent)) {
-            if (a.ticket && !ch?.members.includes(a.agent))
-              this.s.removals.push({ channel: a.channel, agent: a.agent, ticket: a.ticket });
-            this.adds.splice(i, 1);
-            await this.persist();
-            continue;
-          }
-          if (!await this.addMember(ch, a)) {
-            if (!a.waiting) {
-              a.waiting = true;
-              await this.persist();
-            }
-            i++;
-            continue;
-          }
-        }
-      }
-      /** Adds one agent: node grant first, then the (state-spending) commit. False while it has to wait. */
-      async addMember(ch, a) {
-        const id = a.agent, link = this.activeAgent(id);
-        if (ch.members.length >= MAX_ROOM_MEMBERS)
-          return false;
-        try {
-          await this.usablePackage(id, link);
-        } catch (e) {
-          if (e instanceof CourierError2 && e.code === "exhausted")
-            return false;
-          throw e;
-        }
-        this.ctlRoom(2 * ch.members.length + 3);
-        if (!a.ticket || a.ticket.expires <= Date.now() + 6e4) {
-          const t = await net2(() => this.conn().access.issue(ch.id, id, link.session, async (ticket) => {
-            a.prepared = ticket;
-            await this.persist();
-          }, a.prepared));
-          const ok2 = parseTicket(t, ch.id);
-          if (!ok2 || ok2.subject !== id || ok2.expires <= Date.now() + 6e4)
-            throw new CourierError2("conflict", "node issued an invalid or stale grant");
-          a.ticket = ok2;
-          delete a.prepared;
-          await this.persist();
-        }
-        for (let attempt = 0; ; attempt++) {
-          await this.prepareCommit(ch);
-          if (ch.members.includes(id)) {
-            this.adds.splice(this.adds.indexOf(a), 1);
-            await this.persist();
-            return true;
-          }
-          if (ch.members.length >= MAX_ROOM_MEMBERS)
-            return false;
-          this.ctlRoom(2 * ch.members.length + 3);
-          const pkg = await this.usablePackage(id, link);
-          link.packages.shift();
-          const from3 = this.s.groups[ch.id].epoch;
-          const r = await add3(this.s.groups[ch.id], id, pkg);
-          if (await this.commitOwnerChange(ch, { op: "add", channel: ch.id, member: id, epoch: from3, commit: r.commit, next: r.group, welcome: r.welcome, ticket: a.ticket }, [...ch.members, id]))
-            return true;
-          if (attempt >= 2)
-            throw new Retry("membership change pending");
-        }
-      }
-      fenced(ch) {
-        return this.invites.some((i) => i.channel === ch.id) || this.hasInviteMembers(ch.id);
-      }
-      /**
-       * Before an owner commit: publish our posts, close the old epoch and apply every membership commit
-       * already recorded for the room, so the new commit always builds on the latest epoch.
-       */
-      async prepareCommit(ch) {
-        for (let i = 0; i < 8; i++) {
-          await this.settle(ch.id);
-          if (!await this.catchUp(ch))
-            return;
-        }
-        throw new Retry("membership change pending");
-      }
-      /**
-       * Applies an owner commit. In a room with invite links its signed commit record is written first
-       * (create-only, with the room metadata for invite-joined members); the commit is applied only once
-       * that record is in the log. Returns false when another commit took the epoch first: the pending
-       * state is dropped and the room has caught up, so the caller can prepare the change again.
-       */
-      async commitOwnerChange(ch, f, members) {
-        if (!this.fenced(ch)) {
-          await this.applyFence(f);
-          return true;
-        }
-        const old = this.s.groups[ch.id];
-        try {
-          await this.sealFence(ch, f, members);
-        } catch (e) {
-          await restoreUnpublished(old);
-          throw e;
-        }
-        this.s.fence = f;
-        await this.persist();
-        return await this.publishFence();
-      }
-      async sealFence(ch, f, members) {
-        const room = { ...ch, members };
-        const rows = members.map((id) => this.s.members.find((m) => m.id === id) ?? (f.admit && id === f.member ? { id, name: f.admit.name, role: f.admit.role, paused: false } : void 0)).filter((m) => !!m);
-        const meta = await seal3(f.next, JSON.stringify({ t: "meta", v: V, e: f.next.epoch, room, members: rows }));
-        f.next = meta.group;
-        f.key = commitKey(ch.id, f.epoch);
-        f.rec = await signOwnerCommitRecord(this.s.device, { channel: ch.id, epoch: f.epoch, commit: f.commit, metaEpoch: meta.group.epoch, metaPacket: meta.packet });
-        if (f.admit) {
-          const x = f.admit, ticket = f.ticket, epoch = meta.group.epoch;
-          x.welcomeRec = await signInviteWelcome(this.s.device, { inviteId: x.inviteId, room: ch.id, guest: f.member, commitEpoch: epoch, welcome: f.welcome, ticket, metaEpoch: epoch, metaPacket: meta.packet });
-          x.admittedRec = await signInviteAdmitted(this.s.device, { inviteId: x.inviteId, room: ch.id, epoch, guest: f.member, session: x.session, name: x.name, role: x.role, ticket, commit: f.commit });
-        }
-      }
-      /** Writes the pending commit record and applies the commit once it is in the log. */
-      async publishFence() {
-        const f = this.s.fence;
-        if (!f)
-          return true;
-        const ch = this.s.rooms.find((c) => c.id === f.channel);
-        if (!ch || this.s.groups[f.channel]?.epoch !== f.epoch || !f.key || !f.rec) {
-          delete this.s.fence;
-          await this.persist();
-          return false;
-        }
-        const kv2 = await net2(() => this.conn().access.kv(ch.id));
-        if (!await this.publishable())
-          throw new Retry("backup not confirmed");
-        const won = await net2(async () => {
-          try {
-            await createInviteJson(kv2, f.key, f.rec);
-            return true;
-          } catch (e) {
-            if (e?.message === "Invite record conflict")
-              return false;
-            throw e;
-          }
-        });
-        if (won) {
-          await this.applyFence(f);
-          return true;
-        }
-        await restoreUnpublished(this.s.groups[ch.id]);
-        delete this.s.fence;
-        if (f.op === "admit" && f.ticket)
-          await this.retire(f.ticket).catch(() => void 0);
-        await this.persist();
-        await this.catchUp(ch);
-        return false;
-      }
-      /** Applies a commit whose record is in the log (or a room without invite links): state, frames, metadata. */
-      async applyFence(f) {
-        const ch = this.room(f.channel);
-        this.s.groups[ch.id] = f.next;
-        delete this.s.fence;
-        for (const agent of this.agentMembers(ch))
-          if (agent !== f.member)
-            await this.toAgent(agent, { kind: "commit", channel: ch.id, epoch: f.epoch, commit: f.commit });
-        if (f.op === "add") {
-          const a = this.adds.find((x) => x.channel === ch.id && x.agent === f.member);
-          const ticket = f.ticket;
-          if (!ch.members.includes(f.member))
-            ch.members.push(f.member);
-          (this.s.tickets[ch.id] ??= {})[f.member] = ticket;
-          (this.s.renewedAt ??= {})[pairKey(ch.id, f.member)] = Date.now();
-          await this.toAgent(f.member, { kind: "welcome", channel: ch.id, welcome: f.welcome, ticket });
-          if (a)
-            this.adds.splice(this.adds.indexOf(a), 1);
-          await this.sendMeta(ch);
-        } else if (f.op === "remove") {
-          ch.members = ch.members.filter((m) => m !== f.member);
-          if (this.s.agents[f.member] && this.s.agents[f.member].status !== "revoked")
-            await this.toAgent(f.member, { kind: "removed", channel: ch.id });
-          await this.sendMeta(ch);
-        } else if (f.op === "admit" && f.admit) {
-          const x = f.admit, inv = this.invites.find((i) => i.inviteId === x.inviteId);
-          if (!ch.members.includes(f.member))
-            ch.members.push(f.member);
-          if (!this.s.members.some((m) => m.id === f.member))
-            this.s.members.push({ id: f.member, name: x.name, role: x.role, paused: false });
-          this.invited[f.member] = { session: x.session, name: x.name, role: x.role, ticketSeq: this.invited[f.member]?.ticketSeq ?? {} };
-          (this.s.tickets[ch.id] ??= {})[f.member] = f.ticket;
-          (this.s.renewedAt ??= {})[pairKey(ch.id, f.member)] = Date.now();
-          if (inv) {
-            inv.joined = unique([...inv.joined ?? [], f.member]);
-            if (inv.seen)
-              delete inv.seen[f.member];
-            if (x.welcomeRec && x.admittedRec)
-              inv.pendingPub = {
-                guest: f.member,
-                commitKey: f.key,
-                commitRec: f.rec,
-                welcomeKey: inviteWelcomeKey(x.inviteId, f.member),
-                welcomeRec: x.welcomeRec,
-                admittedKey: inviteAdmittedKey(x.inviteId, f.member),
-                admittedRec: x.admittedRec
-              };
-          }
-        }
-        await this.persist();
-        if (f.op === "admit") {
-          const inv = this.invites.find((i) => i.inviteId === f.admit?.inviteId);
-          if (inv?.pendingPub) {
-            try {
-              await this.flushOwnerInvitePub(await net2(() => this.conn().access.kv(ch.id)), inv, ch);
-            } catch (e) {
-              if (!(e instanceof Retry))
-                throw e;
-              this.online = false;
-            }
-          }
-        }
-      }
-      /** Finishes an owner commit left pending by an earlier run before anything else touches the room. */
-      async resumeFence() {
-        if (!this.s.fence)
-          return;
-        const f = this.s.fence;
-        const ch = this.s.rooms.find((c) => c.id === f.channel);
-        if (!ch || this.s.groups[f.channel]?.epoch !== f.epoch || !f.key || !f.rec) {
-          delete this.s.fence;
-          await this.persist();
-          return;
-        }
-        const kv2 = await net2(() => this.conn().access.kv(ch.id));
-        const cur = await net2(() => readInviteJson(kv2, f.key));
-        if (cur !== void 0 && JSON.stringify(cur) !== JSON.stringify(f.rec)) {
-          delete this.s.fence;
-          if (f.op === "admit" && f.ticket)
-            await this.retire(f.ticket).catch(() => void 0);
-          await this.persist();
-          await this.catchUp(ch);
-          return;
-        }
-        if (cur !== void 0) {
-          await this.applyFence(f);
-          return;
-        }
-        if (!await this.publishFence() && f.op === "remove") {
-        }
-      }
-      /**
-       * Applies membership commits already in the room's log at its current epoch (admissions by an admitter
-       * agent). Returns true when it applied one. Throws Retry while the old epoch is still being read.
-       */
-      async catchUp(ch) {
-        if (!this.fenced(ch))
-          return false;
-        const kv2 = await net2(() => this.conn().access.kv(ch.id));
-        let applied = false;
-        for (let step = 0; step < 32; step++) {
-          const g = this.s.groups[ch.id];
-          const raw = await net2(() => readInviteJson(kv2, commitKey(ch.id, g.epoch)));
-          if (raw === void 0 || raw === null)
-            return applied;
-          if (!isObj3(raw) || raw.v !== 1 || raw.channel !== ch.id || raw.epoch !== g.epoch || !isStr2(raw.commit) || !isObj3(raw.auth))
-            throw new Retry("membership change pending");
-          await this.applyAdmission(ch, kv2, raw);
-          applied = true;
-        }
-        return applied;
-      }
-      /**
-       * Applies one admission recorded by an admitter agent. The commit is always applied so this device stays
-       * in step with the room; a guest the link did not allow is then removed again.
-       */
-      async applyAdmission(ch, kv2, rec) {
-        if (this.s.groups[ch.id].members.length > 1) {
-          await this.drain(ch.id);
-          if (this.s.tails[ch.id]?.cursor.more) {
-            await this.persist();
-            throw new Retry("old epoch is still catching up");
-          }
-        }
-        const auth = rec.auth;
-        const invId = isObj3(auth.policy) ? auth.policy.inviteId : void 0;
-        const guest = auth.guest;
-        const inv = this.invites.find((x) => x.inviteId === invId && x.channel === ch.id);
-        const when = admissionTime(rec.admittedAt, inv?.expiresAt ?? auth.policy?.expiresAt, inv?.createdAt);
-        const at = typeof when === "number" ? when : void 0;
-        const expires = Date.parse(auth.policy?.expiresAt);
-        const now = Math.min(Date.now(), Number.isFinite(expires) ? expires : Date.now(), at ?? Infinity);
-        const nextGroup = await advance(this.s.groups[ch.id], this.me, rec.commit, auth, { now });
-        this.s.groups[ch.id] = nextGroup;
-        if (!ch.members.includes(guest))
-          ch.members.push(guest);
-        let ok2 = !!inv && inv.admitter === auth.admitter && when !== "outside";
-        let session, name2 = "Member", role = "agent", ticket, waiting = false;
-        if (ok2 && inv) {
-          const admittedRaw = await net2(() => readInviteJson(kv2, inviteAdmittedKey(inv.inviteId, guest)));
-          const admitted = admittedRaw ? await verifyInviteAdmitted(admittedRaw, auth.admitter, inv.inviteId, ch.id) : void 0;
-          const claimRaw = await net2(() => readInviteJson(kv2, inviteClaimKey(inv.inviteId, guest)));
-          const claim = claimRaw ? await verifyJoinClaim(claimRaw, inv.inviteId, ch.id) : void 0;
-          ok2 = !!claim && claim.guest === guest && await verifyRecipientBinding(inv.policy, claim, { verifyEmail: this.verifyEmail, ...at !== void 0 ? { now: Math.min(at, Date.now()) } : {} });
-          if (ok2 && admitted && (admitted.guest !== guest || admitted.session !== claim.session))
-            ok2 = false;
-          if (ok2 && inv.mode === "person" && (inv.joined ?? []).some((j) => j !== guest))
-            ok2 = false;
-          if (ok2 && inv.off && inv.offAt !== void 0 && (at === void 0 || at > inv.offAt + 5 * 6e4))
-            ok2 = false;
-          if (ok2 && claim) {
-            session = claim.session;
-            name2 = guestName(claim.name, this.s.members.filter((m) => m.id !== guest).map((m) => m.name));
-            role = guestRole(inv.policy, claim.role);
-            ticket = admitted?.ticket;
-            waiting = !admitted;
-          }
-        }
-        const row = this.s.members.find((m) => m.id === guest);
-        if (!row)
-          this.s.members.push({ id: guest, name: name2, role, paused: false });
-        else {
-          row.name = name2;
-          row.role = role;
-        }
-        if (ok2 && inv && session) {
-          this.invited[guest] = { session, name: name2, role, ticketSeq: this.invited[guest]?.ticketSeq ?? {} };
-          if (ticket)
-            (this.s.tickets[ch.id] ??= {})[guest] = ticket;
-          inv.joined = unique([...inv.joined ?? [], guest]);
-          inv.delegated = unique([...inv.delegated ?? [], guest]);
-          if (waiting)
-            inv.awaiting = unique([...inv.awaiting ?? [], guest]);
-          if (inv.seen)
-            delete inv.seen[guest];
-        } else {
-          await this.intendRemoval(ch, guest);
-        }
-        await this.sendMeta(ch);
-        await this.persist();
-      }
-      /** Fills in admitted guests whose admitted record was written after their commit was applied. */
-      async fillAwaiting() {
-        for (const inv of this.invites) {
-          if (!inv.awaiting?.length || !inv.admitter)
-            continue;
-          const ch = this.s.rooms.find((c) => c.id === inv.channel);
-          if (!ch) {
-            delete inv.awaiting;
-            continue;
-          }
-          const kv2 = await net2(() => this.conn().access.kv(ch.id));
-          for (const guest of [...inv.awaiting]) {
-            if (!ch.members.includes(guest)) {
-              inv.awaiting = inv.awaiting.filter((g) => g !== guest);
-              continue;
-            }
-            const raw = await net2(() => readInviteJson(kv2, inviteAdmittedKey(inv.inviteId, guest)));
-            if (!raw)
-              continue;
-            const admitted = await verifyInviteAdmitted(raw, inv.admitter, inv.inviteId, ch.id);
-            if (!admitted || admitted.guest !== guest || admitted.session !== this.invited[guest]?.session)
-              continue;
-            (this.s.tickets[ch.id] ??= {})[guest] = admitted.ticket;
-            inv.awaiting = inv.awaiting.filter((g) => g !== guest);
-            await this.persist();
-          }
-        }
-      }
-      /** Records durable removal intents; completeRemovals performs them. An in-flight renewal is
-       *  absorbed: every grant minted for the member (old, journaled, issued) is revoked, never delivered. */
-      async intendRemoval(ch, id) {
-        let ticket = this.s.tickets[ch.id]?.[id];
-        const ai = this.adds.findIndex((a) => a.channel === ch.id && a.agent === id);
-        if (ai >= 0) {
-          ticket ??= this.adds[ai].ticket ?? this.adds[ai].prepared;
-          this.adds.splice(ai, 1);
-        }
-        const minted = [];
-        const extraInvites = [];
-        const ri = this.renews.findIndex((r) => r.channel === ch.id && r.agent === id);
-        if (ri >= 0) {
-          const r = this.renews[ri];
-          for (const t of [r.ticket, r.prepared, r.stale ? void 0 : r.old])
-            if (t)
-              minted.push(t);
-          if (r.retireInvites)
-            extraInvites.push(...r.retireInvites);
-          this.renews.splice(ri, 1);
-        }
-        for (const inv of this.invites) {
-          if (inv.channel !== ch.id)
-            continue;
-          if (inv.admitter === id && !inv.admitterRetired && inv.admitterTicket)
-            extraInvites.push({ inviteId: inv.inviteId, kind: "admitter", ticket: inv.admitterTicket });
-          if (inv.mode === "person" && (inv.joined?.includes(id) || inv.policy.recipient === id)) {
-            if (!inv.admitterRetired && inv.admitterTicket)
-              extraInvites.push({ inviteId: inv.inviteId, kind: "admitter", ticket: inv.admitterTicket });
-            if (!inv.claimRetired)
-              extraInvites.push({ inviteId: inv.inviteId, kind: "claim", ticket: inv.claimTicket });
-          }
-        }
-        const addUniqueInvites = (dst, src3) => {
-          for (const g of src3) {
-            if (!dst.some((x) => x.inviteId === g.inviteId && x.kind === g.kind && x.ticket.cid === g.ticket.cid))
-              dst.push(g);
-          }
-        };
-        const cur = this.s.removals.find((r) => r.channel === ch.id && r.agent === id);
-        if (cur) {
-          this.addExtra(cur, minted);
-          if (extraInvites.length)
-            addUniqueInvites(cur.extraInvites ??= [], extraInvites);
-          return;
-        }
-        if (ch.members.includes(id) || ticket || minted.length || extraInvites.length) {
-          const dedupedInvites = [];
-          addUniqueInvites(dedupedInvites, extraInvites);
-          const r = { channel: ch.id, agent: id, ticket, ...dedupedInvites.length ? { extraInvites: dedupedInvites } : {} };
-          this.addExtra(r, minted);
-          this.s.removals.push(r);
-        }
-      }
-      addExtra(r, ts) {
-        for (const t of ts) {
-          if (t.cid === r.ticket?.cid || r.extra?.some((x) => x.cid === t.cid))
-            continue;
-          (r.extra ??= []).push(t);
-        }
-      }
-      /** Revokes a grant unless the host already reports it inactive (journaled-only, revoked, expired). */
-      async retire(t) {
-        const a = this.conn().access;
-        if (typeof a.active === "function" && !await net2(() => a.active(t)))
-          return;
-        await net2(() => a.revoke(t));
-      }
-      /** Replays removal intents: revoke parent admitter/claim grants, then channel grants, then commit. */
-      async completeRemovals() {
-        const access = this.conn().access;
-        while (this.s.removals.length) {
-          const r = this.s.removals[0];
-          if (r.extraInvites?.length) {
-            const ordered = [...r.extraInvites].sort((a, b) => a.kind === b.kind ? 0 : a.kind === "admitter" ? -1 : 1);
-            for (const inv of ordered) {
-              const rec = this.invites.find((x) => x.inviteId === inv.inviteId);
-              if (rec && (inv.kind === "admitter" && rec.admitterRetired || inv.kind === "claim" && rec.claimRetired))
-                continue;
-              if (typeof access.revokeInviteGrant === "function")
-                await net2(() => access.revokeInviteGrant(inv.ticket, inv.kind, inv.inviteId));
-              if (rec) {
-                if (inv.kind === "admitter")
-                  rec.admitterRetired = true;
-                else
-                  rec.claimRetired = true;
-              }
-              await this.persist();
-            }
-          }
-          if (r.ticket)
-            await this.retire(r.ticket);
-          for (const t of r.extra ?? [])
-            await this.retire(t);
-          const ch = this.s.rooms.find((c) => c.id === r.channel);
-          for (let attempt = 0; ch && ch.members.includes(r.agent); attempt++) {
-            if (attempt >= 3)
-              throw new Retry("membership change pending");
-            this.ctlRoom(2 * ch.members.length + 2);
-            await this.prepareCommit(ch);
-            if (!ch.members.includes(r.agent))
-              break;
-            this.ctlRoom(2 * ch.members.length + 2);
-            const from3 = this.s.groups[ch.id].epoch;
-            const x = await remove(this.s.groups[ch.id], r.agent);
-            if (await this.commitOwnerChange(ch, { op: "remove", channel: ch.id, member: r.agent, epoch: from3, commit: x.commit, next: x.group }, ch.members.filter((m) => m !== r.agent)))
-              break;
-          }
-          if (this.s.tickets[r.channel])
-            delete this.s.tickets[r.channel][r.agent];
-          if (this.s.renewedAt)
-            delete this.s.renewedAt[pairKey(r.channel, r.agent)];
-          this.s.removals.shift();
-          await this.persist();
-        }
+      async pullPackages() {
         for (const [id, link] of Object.entries(this.s.agents)) {
-          if (link.status !== "revoking")
+          if (link.status !== "active")
             continue;
-          await this.toAgent(id, { kind: "revoked" });
-          this.s.agents[id] = { ...link, packages: [], status: "revoked" };
-          this.s.members = this.s.members.filter((m) => m.id !== id);
-          await this.persist();
-        }
-        for (const id of Object.keys(this.invited)) {
-          const stillIn = this.s.rooms.some((c) => c.members.includes(id));
-          if (!stillIn) {
-            delete this.invited[id];
-            this.s.members = this.s.members.filter((m) => m.id !== id);
-          }
-        }
-      }
-      /** Persisted changes are published; completion is reported only once the node confirmed them. */
-      async publish(confirm) {
-        await this.persist();
-        this.emit();
-        await this.flushCtl();
-        await this.flushPosts();
-        await this.persist();
-        if (confirm && this.s.ctl.length)
-          throw new CourierError2("not-ready", "change saved; delivery to the node is pending and will retry");
-      }
-      async begin() {
-        this.conn();
-        await this.resumeFence();
-        await this.completeRemovals();
-        await this.completeAdditions();
-      }
-      addAgent(name2, invitation) {
-        return this.op(async () => {
-          await this.begin();
-          const label2 = cleanLabel(name2, "agent name");
-          const inv = await parseInvitation2(invitation);
-          if (inv.id === this.me)
-            throw new CourierError2("forbidden", "owner cannot be added as agent");
-          if (this.s.agents[inv.id] || this.s.members.some((m) => m.id === inv.id))
-            throw new CourierError2("conflict", "agent already added or revoked; create a fresh agent identity");
-          const home2 = this.s.rooms.slice(0, 1).filter((ch) => ch.members.length < MAX_ROOM_MEMBERS);
-          const usable = [];
-          for (const p of inv.packages)
-            if (await usablePackage(inv.id, p))
-              usable.push(p);
-          if (home2.length > usable.length)
-            throw new CourierError2("exhausted", "not enough usable agent key packages");
-          this.s.members.push({ id: inv.id, name: label2, role: "agent", paused: false });
-          this.s.agents[inv.id] = { session: inv.session, packages: usable, inSeq: 0, outCursor: 0, status: "active" };
-          for (const ch of home2)
-            await this.intendAddition(ch, inv.id);
-          await this.persist();
-          await this.completeAdditions();
-          await this.publish(false);
-        });
-      }
-      removeAgent(id) {
-        return this.op(async () => {
-          if (id === this.me)
-            throw new CourierError2("forbidden", "owner cannot be removed");
-          this.conn();
-          const link = this.s.agents[id], inv = this.invited[id];
-          if ((!link || link.status === "revoked") && !inv)
-            throw new CourierError2("not-found", "unknown agent");
-          for (const ch of this.s.rooms)
-            await this.intendRemoval(ch, id);
-          if (link)
-            link.status = "revoking";
-          await this.persist();
-          await this.completeRemovals();
-          await this.publish(true);
-        });
-      }
-      pause(id, paused) {
-        return this.op(async () => {
-          if (typeof paused !== "boolean")
-            throw new CourierError2("invalid-input", "paused must be boolean");
-          await this.begin();
-          this.activeAgent(id);
-          const m = this.s.members.find((x) => x.id === id);
-          if (m.paused === paused)
-            return;
-          m.paused = paused;
-          for (const ch of this.s.rooms)
-            if (ch.members.includes(id))
-              await this.sendMeta(ch);
-          await this.publish(false);
-        });
-      }
-      createRoom(name2) {
-        return this.op(async () => {
-          await this.begin();
-          const n = cleanLabel(name2, "room name");
-          const want = Object.entries(this.s.agents).filter(([id2, l]) => l.status === "active" && !this.s.members.find((m) => m.id === id2)?.paused).map(([id2]) => id2).slice(0, MAX_ROOM_MEMBERS - 1);
-          const id = rid("ch_");
-          this.s.groups[id] = await createGroup2(this.s.device, id);
-          const ch = { id, name: n, members: [this.me] };
-          this.s.rooms.push(ch);
-          for (const m of want)
-            await this.intendAddition(ch, m);
-          await this.persist();
-          await this.completeAdditions();
-          await this.publish(false);
-          return id;
-        });
-      }
-      renameRoom(room, name2) {
-        return this.op(async () => {
-          await this.begin();
-          const ch = this.room(room), n = cleanLabel(name2, "room name");
-          if (ch.name === n)
-            return;
-          ch.name = n;
-          await this.sendMeta(ch);
-          await this.publish(false);
-        });
-      }
-      setMembers(room, members) {
-        return this.op(async () => {
-          await this.begin();
-          await this.applyMembers(this.room(room), this.wanted(members));
-        });
-      }
-      /** Sets a room's agents. People who joined through an invite link stay in the room. */
-      setAgents(room, agents) {
-        return this.op(async () => {
-          await this.begin();
-          const ch = this.room(room);
-          if (!Array.isArray(agents) || !agents.every(isStr2))
-            throw new CourierError2("invalid-input", "agents must be ids");
-          for (const id of agents)
-            if (id !== this.me && this.s.agents[id]?.status !== "active")
-              throw new CourierError2("not-found", "unknown agent");
-          const people = ch.members.filter((m) => m !== this.me && !this.s.agents[m] && !!this.invited[m]);
-          await this.applyMembers(ch, unique([this.me, ...people, ...agents]));
-        });
-      }
-      async applyMembers(ch, want) {
-        if (want.length > MAX_ROOM_MEMBERS)
-          throw new CourierError2("invalid-input", `a room holds at most ${MAX_ROOM_MEMBERS} members`);
-        const removed = unique([...ch.members, ...this.adds.filter((a) => a.channel === ch.id).map((a) => a.agent)]).filter((m) => !want.includes(m)), added = want.filter((m) => !ch.members.includes(m));
-        if (!removed.length && !added.length)
-          return;
-        for (const id of added)
-          if (!this.s.agents[id])
-            throw new CourierError2("forbidden", "people join a room through an invite link");
-        for (const id of removed)
-          await this.intendRemoval(ch, id);
-        for (const id of added)
-          await this.intendAddition(ch, id);
-        await this.persist();
-        await this.completeRemovals();
-        await this.completeAdditions();
-        await this.publish(removed.length > 0);
-      }
-      send(channel, text, mentions, replyTo, task, a2a) {
-        return this.op(async () => {
-          const ch = this.room(channel);
-          const postId = rid("m_");
-          const at = Date.now();
-          const resolvedA2a = a2a ?? defaultA2AForPost(this.me, this.me, "ROLE_USER", channel, postId, at, text, replyTo, task);
-          const post3 = parsePost({ t: "post", id: postId, room: channel, text, at, mentions, replyTo, task, a2a: resolvedA2a }, ch, this.me);
-          if (!post3)
-            throw new CourierError2("invalid-input", "invalid message: text, mentions must be room members");
-          if (replyTo !== void 0 && !this.s.messages.some((m) => m.id === replyTo && m.room === channel))
-            throw new CourierError2("invalid-input", "reply target not in room");
-          if (this.busy(channel)) {
-            try {
-              await this.begin();
-            } catch (e) {
-              if (!(e instanceof Retry))
-                throw e;
-              this.online = false;
-            }
-            if (this.busy(channel))
-              throw new CourierError2("not-ready", "membership change pending; retry later");
-          }
-          await this.sealPost(ch, post3);
-          await this.publish(false);
-        });
-      }
-      /** The room's first active, unpaused agent admits claims automatically; the owner admits on open as well. */
-      admitterFor(ch) {
-        return ch.members.find((id) => id !== this.me && this.s.agents[id]?.status === "active" && !this.s.members.find((m) => m.id === id)?.paused && !this.removing(ch.id, id));
-      }
-      createInvite(room, opts) {
-        return this.op(async () => {
-          await this.begin();
-          const ch = this.room(room);
-          const role = opts?.role ?? "human";
-          if (role !== "human" && role !== "agent")
-            throw new CourierError2("invalid-input", "invite role must be human or agent");
-          const a = this.conn().access;
-          if (typeof a.issueInviteGrants !== "function" || !a.spaceId)
-            throw new CourierError2("not-ready", "invite links are unavailable on this connection");
-          const mode = opts?.mode ?? (opts?.recipient !== void 0 ? "person" : "anyone");
-          if (mode !== "anyone" && mode !== "person")
-            throw new CourierError2("invalid-input", "invite mode must be anyone or person");
-          let parsedRecipient;
-          if (mode === "person") {
-            if (!isStr2(opts?.recipient))
-              throw new CourierError2("invalid-input", "a person invite needs an email address or wallet");
-            try {
-              parsedRecipient = parseVerifiedRecipient(opts.recipient);
-            } catch (e) {
-              throw new CourierError2("invalid-input", e.message);
-            }
-          } else if (opts?.recipient !== void 0)
-            throw new CourierError2("invalid-input", "an anyone invite has no recipient");
-          const admitter = this.admitterFor(ch);
-          const admitterSession = admitter ? this.s.agents[admitter].session : void 0;
-          if (admitter)
-            this.ctlRoom(1);
-          const inviteId = rid("inv_");
-          const claimPair = newClaimKeyPair();
-          const grants = await net2(() => a.issueInviteGrants({ inviteId, channel: ch.id, expiresAt: new Date(Date.now() + INVITE_LIFETIME_MS).toISOString(), claimDid: claimPair.did, ...admitterSession ? { admitterSession } : {} }));
-          const revokeGrants = async () => {
-            if (typeof a.revokeInviteGrant !== "function")
-              return;
-            if (grants.admitterTicket)
-              await a.revokeInviteGrant(grants.admitterTicket, "admitter", inviteId).catch(() => void 0);
-            await a.revokeInviteGrant(grants.claimTicket, "claim", inviteId).catch(() => void 0);
-          };
-          const expiresAt = new Date(Math.min(grants.claimTicket.expires, grants.admitterTicket?.expires ?? Infinity)).toISOString();
-          let host;
+          const prefix = outbox(id);
+          let seqs;
           try {
-            host = String(JSON.parse(grants.claimTicket.wire).host);
+            seqs = await this.listSeqs(prefix);
           } catch {
-            host = "https://node.tinycloud.xyz";
+            continue;
           }
-          let policy;
-          try {
-            policy = signInvitePolicy(this.s.device, {
-              inviteId,
-              room: ch.id,
-              mode,
-              owner: this.me,
-              account: a.account,
-              spaceId: a.spaceId,
-              ...admitter ? { admitter, admitterSession } : {},
-              ...parsedRecipient?.kind === "did" ? { recipient: parsedRecipient.value } : {},
-              ...parsedRecipient ? { recipientIdentifier: parsedRecipient } : {},
-              expiresAt,
-              role
-            });
-            const kv2 = await net2(() => a.kv(ch.id));
-            await net2(() => createInviteJson(kv2, invitePolicyKey(inviteId), policy));
-          } catch (e) {
-            await revokeGrants();
-            throw e;
+          while (seqs.has(link.outCursor)) {
+            const seq = link.outCursor;
+            const raw = await net2(() => this.t.read(prefix + seqKey(seq)));
+            if (!raw)
+              break;
+            const env = parseJson(raw);
+            const to = isObj3(env) && (env.to === "*" || env.to === this.me) ? String(env.to) : void 0;
+            const body = to ? await decodeFrame(raw, { from: id, to, dir: "out", seq }) : void 0;
+            link.outCursor++;
+            if (body?.kind !== "packages" || !Array.isArray(body.packages))
+              continue;
+            for (const pkg of body.packages) {
+              if (link.packages.length >= MAX_HELD_PACKAGES)
+                break;
+              if (!isStr2(pkg) || link.packages.includes(pkg))
+                continue;
+              if (await usablePackage(id, pkg))
+                link.packages.push(pkg);
+            }
           }
-          try {
-            this.invites.push({
-              inviteId,
-              channel: ch.id,
-              mode,
-              ...parsedRecipient ? { recipient: parsedRecipient.value } : {},
-              createdAt: Date.now(),
-              expiresAt,
-              claimDid: claimPair.did,
-              policy,
-              claimTicket: grants.claimTicket,
-              ...admitter ? { admitter, admitterSession } : {},
-              ...grants.admitterTicket ? { admitterTicket: grants.admitterTicket } : {},
-              joined: [],
-              delegated: []
-            });
-            if (admitter && grants.admitterTicket)
-              await this.toAgent(admitter, { kind: "invite-auth", inviteId, channel: ch.id, policy, admitterTicket: grants.admitterTicket });
-            await this.publish(false);
-          } catch (e) {
-            if (!this.committed)
-              await revokeGrants();
-            throw e;
-          }
-          const url = buildInviteUrl({ v: 2, inviteId, room: ch.id, owner: this.me, account: a.account, spaceId: a.spaceId, host, claimKey: claimPair, claimTicket: grants.claimTicket }, opts?.baseUrl);
-          return { inviteId, url, mode, ...parsedRecipient ? { recipient: parsedRecipient.value } : {}, expiresAt };
-        });
+        }
       }
-      inviteActive(inv) {
-        return !inv.off && !inv.claimRetired && Date.parse(inv.expiresAt) > Date.now() && !(inv.mode === "person" && (inv.joined?.length ?? 0) > 0);
+      async performRevokeDevice(id, cid2) {
+        const c = this.conn();
+        const firstRoom = Object.keys(this.s.groups)[0];
+        const proof = firstRoom ? await this.requireProof("room.remove", firstRoom) : await this.requireProof("room.create");
+        if (cid2) {
+          await c.access.revokeDelegation?.(cid2).catch(() => void 0);
+          const tombstone = await signRevocationTombstone(this.s.device, proof, {
+            cid: cid2,
+            account: c.access.account,
+            targetDid: id,
+            at: Date.now()
+          });
+          const kv2 = await c.access.kv("__revocations__");
+          await kv2.put(revocationKey(cid2), JSON.stringify(tombstone), {
+            prefix: "",
+            contentType: "application/json",
+            timeout: 8e3
+          });
+          this.s.revokedCids = unique([...this.s.revokedCids ?? [], cid2]);
+        }
+        this.s.revokedDids = unique([...this.s.revokedDids ?? [], id]);
+        const isAgent = Boolean(this.s.agents[id]);
+        if (isAgent)
+          this.s.agents[id].status = "revoking";
+        const affectedRooms = unique([
+          ...Object.keys(this.s.groups).filter((r) => this.s.groups[r].members.includes(id) && id !== this.me),
+          ...this.adds.filter((a) => a.agent === id).map((a) => a.channel)
+        ]);
+        for (const room of affectedRooms) {
+          this.queueRemoval(room, id, isAgent);
+        }
+        await this.persist();
+        await this.completeRemovals();
+        if (!isAgent)
+          this.s.members = this.s.members.filter((m) => m.id !== id);
       }
-      listInvites(room) {
-        return this.invites.filter((inv) => room === void 0 || inv.channel === room).map((inv) => ({
-          inviteId: inv.inviteId,
-          room: inv.channel,
-          mode: inv.mode,
-          ...inv.recipient ? { recipient: inv.recipient } : {},
-          createdAt: new Date(inv.createdAt).toISOString(),
-          expiresAt: inv.expiresAt,
-          joined: inv.joined?.length ?? 0,
-          active: this.inviteActive(inv)
-        }));
-      }
-      revokeInvite(inviteId) {
-        return this.op(async () => {
-          const inv = this.invites.find((x) => x.inviteId === inviteId);
-          if (!inv)
-            throw new CourierError2("not-found", "unknown invite");
-          if (inv.off)
-            return;
-          inv.off = true;
-          inv.offAt = Date.now();
-          if (inv.admitter && this.s.agents[inv.admitter]?.status === "active") {
-            this.ctlRoom(1);
-            await this.toAgent(inv.admitter, { kind: "invite-off", inviteId });
+      async createRoom(name2) {
+        if (this.closed)
+          throw new CourierError2("closed", "workspace is closed");
+        if (this.superseded())
+          throw new CourierError2("superseded", SUPERSEDED_MESSAGE);
+        if (this.s.fault)
+          throw new CourierError2("conflict", this.s.fault);
+        const label2 = cleanLabel(name2, "room name");
+        return this.serial.run(async () => {
+          if (this.s.fault)
+            throw new CourierError2("conflict", this.s.fault);
+          if (!await this.publishable())
+            throw new CourierError2("conflict", "backup unavailable; retry when online");
+          const c = this.conn();
+          const proof = await this.requireProof("room.create");
+          const roomId2 = rid("ch_");
+          const metaKey = generateMetaKey();
+          const now = Date.now();
+          const created = await createGroup2(this.s.device, c.access.account, roomId2, proof, {
+            now,
+            revokedCids: this.revokedSet()
+          });
+          const spaceId = c.access.spaceId ?? `tinycloud:${c.access.account.slice("did:".length)}:agents`;
+          const metaRecord = await signRoomMeta(this.s.device, proof, {
+            roomId: roomId2,
+            account: c.access.account,
+            spaceId,
+            createdAt: now
+          });
+          const kv2 = await c.access.kv(roomId2);
+          const metaPut = await kv2.put(roomMetaKey(roomId2), JSON.stringify(metaRecord), {
+            prefix: "",
+            ifNoneMatch: "*",
+            contentType: "application/json",
+            timeout: 8e3
+          });
+          if (!metaPut.ok)
+            throw new CourierError2("conflict", `room meta write failed (${metaPut.error?.code})`);
+          const memberObj = this.s.members.find((m) => m.id === this.me) ?? {
+            id: this.me,
+            name: "Owner",
+            role: "human",
+            paused: false
+          };
+          if (!this.s.members.some((m) => m.id === this.me))
+            this.s.members.push(memberObj);
+          const encMeta = await encryptRoomMeta(roomId2, metaKey, {
+            v: 2,
+            roomId: roomId2,
+            name: label2,
+            members: [memberObj],
+            updatedAt: now
+          });
+          await kv2.put(roomMetaEncKey(roomId2), encMeta, {
+            prefix: "",
+            contentType: "application/json",
+            timeout: 8e3
+          });
+          const slot0 = {
+            v: 2,
+            room: roomId2,
+            epoch: 0,
+            kind: "create",
+            groupInfo: created.groupInfo,
+            auth: created.auth,
+            at: now
+          };
+          const pub = await publishCommitSlot(kv2, roomId2, 0, slot0, async (ex) => ex.kind === "create");
+          if (pub.outcome !== "won")
+            throw new CourierError2("conflict", "epoch 0 commit slot conflict");
+          this.s.groups[roomId2] = created.group;
+          this.s.metaKeys[roomId2] = metaKey;
+          this.s.rooms.push({ id: roomId2, name: label2, members: [this.me] });
+          const wantAgents = Object.entries(this.s.agents).filter(([id, link]) => link.status === "active" && link.packages.length > 0 && !this.s.members.find((m) => m.id === id)?.paused).map(([id]) => id);
+          for (const agentId2 of wantAgents) {
+            if (!this.adds.some((a) => a.channel === roomId2 && a.agent === agentId2)) {
+              this.adds.push({ channel: roomId2, agent: agentId2 });
+            }
           }
           await this.persist();
           try {
-            await this.retireSpentInvites();
+            await this.completeAdditions();
           } catch (e) {
-            if (!(e instanceof Retry))
-              throw e;
-            this.online = false;
-          }
-          await this.publish(false);
-        });
-      }
-      /** Links that are off, expired or used stop accepting claims; their grants are retired once no admitted guest still depends on them. */
-      async retireSpentInvites() {
-        const a = this.conn().access;
-        for (const inv of this.invites) {
-          if (this.inviteActive(inv))
-            continue;
-          const ch = this.s.rooms.find((c) => c.id === inv.channel);
-          if (ch && !inv.admitterRetired && this.s.fence?.channel !== ch.id)
-            await this.catchUp(ch);
-          const kv2 = await net2(() => a.kv(inv.channel));
-          if (!inv.statusSent && Date.parse(inv.expiresAt) > Date.now()) {
-            const state = inv.off ? "off" : "used";
-            await net2(async () => createInviteJson(kv2, inviteStatusKey(inv.inviteId), await signInviteStatus(this.s.device, inv.inviteId, state), () => true));
-            inv.statusSent = true;
-            await this.persist();
-          }
-          if (inv.off && !inv.claimRetired) {
-            if (typeof a.revokeInviteGrant === "function" && Date.parse(inv.expiresAt) > Date.now())
-              await net2(() => a.revokeInviteGrant(inv.claimTicket, "claim", inv.inviteId));
-            inv.claimRetired = true;
-            await this.persist();
-          }
-          const spentPerson = inv.mode === "person" && (inv.joined?.length ?? 0) > 0;
-          if (!inv.admitterRetired && inv.admitterTicket && !inv.delegated?.length && (inv.off || spentPerson || Date.parse(inv.expiresAt) <= Date.now())) {
-            if (typeof a.revokeInviteGrant === "function" && Date.parse(inv.expiresAt) > Date.now())
-              await net2(() => a.revokeInviteGrant(inv.admitterTicket, "admitter", inv.inviteId));
-            inv.admitterRetired = true;
-            await this.persist();
-          }
-        }
-      }
-      importHistory(archive) {
-        return this.op(async () => {
-          if (!isObj3(archive) || !Array.isArray(archive.rooms) || !Array.isArray(archive.messages))
-            throw new CourierError2("invalid-input", "invalid history archive");
-          const account = this.conn().access.account;
-          let sanitized;
-          try {
-            sanitized = importHistoryArchive({ v: 2, kind: "courier-history-archive", account, exportedAt: (/* @__PURE__ */ new Date(0)).toISOString(), rooms: archive.rooms, messages: archive.messages }, account);
-          } catch (e) {
-            throw new CourierError2("invalid-input", e?.message ?? "invalid history archive");
-          }
-          this.s.importedRooms = clone(sanitized.rooms);
-          this.s.importedMessages = clone(sanitized.messages);
-          await this.persist();
-        });
-      }
-      async flushOwnerInvitePub(kv2, inv, ch) {
-        const p = inv.pendingPub;
-        if (!p)
-          return;
-        if (!await this.publishable())
-          throw new Retry("backup not confirmed");
-        await net2(() => createInviteJson(kv2, p.commitKey, p.commitRec));
-        await net2(() => createInviteJson(kv2, p.welcomeKey, p.welcomeRec));
-        await net2(() => createInviteJson(kv2, p.admittedKey, p.admittedRec));
-        delete inv.pendingPub;
-        await this.sendMeta(ch);
-        await this.persist();
-      }
-      async reconcileInvites() {
-        const a = this.conn().access;
-        for (const ch of this.s.rooms) {
-          if (this.s.fence?.channel === ch.id)
-            continue;
-          try {
-            await this.catchUp(ch);
-          } catch (e) {
-            if (!(e instanceof Retry))
-              throw e;
-            this.online = false;
-          }
-        }
-        await this.fillAwaiting();
-        for (const inv of this.invites) {
-          const ch = this.s.rooms.find((c) => c.id === inv.channel);
-          if (!ch)
-            continue;
-          const kv2 = await net2(() => a.kv(ch.id));
-          if (inv.pendingPub) {
-            await this.flushOwnerInvitePub(kv2, inv, ch);
-            continue;
-          }
-          if (!this.inviteActive(inv) || this.busy(ch.id))
-            continue;
-          const admitterLive = !!inv.admitter && !inv.admitterRetired && ch.members.includes(inv.admitter) && this.admitterFor(ch) !== void 0 && this.s.agents[inv.admitter]?.status === "active" && !this.s.members.find((m) => m.id === inv.admitter)?.paused;
-          const guests = claimGuests(inv.inviteId, await net2(() => listInviteKeys(kv2, inviteClaimsPrefix(inv.inviteId))));
-          const seen = inv.seen ??= {};
-          for (const g of Object.keys(seen))
-            if (!guests.includes(g))
-              delete seen[g];
-          for (const g of guests) {
-            if (!this.inviteActive(inv))
-              break;
-            if (ch.members.includes(g) || inv.joined?.includes(g)) {
-              inv.joined = unique([...inv.joined ?? [], g]);
-              delete seen[g];
-              continue;
-            }
-            if (await net2(() => readInviteJson(kv2, inviteWelcomeKey(inv.inviteId, g))))
-              continue;
-            if (ch.members.length >= MAX_ROOM_MEMBERS)
-              break;
-            const claimRaw = await net2(() => readInviteJson(kv2, inviteClaimKey(inv.inviteId, g)));
-            let claim;
-            try {
-              claim = claimRaw ? await verifyJoinClaim(claimRaw, inv.inviteId, inv.channel) : void 0;
-              if (claim && (claim.guest !== g || !await verifyRecipientBinding(inv.policy, claim, { verifyEmail: this.verifyEmail })))
-                claim = void 0;
-            } catch {
-              claim = void 0;
-            }
-            if (!claim || seen[g] === -1)
-              continue;
-            seen[g] ??= Date.now();
-            if (admitterLive && Date.now() - seen[g] < OWNER_ADMIT_GRACE_MS)
-              continue;
-            await this.admitClaim(inv, ch, claim);
-          }
-        }
-        await this.retireSpentInvites();
-      }
-      /** Owner admission of one verified claim: the commit record goes in first, then the welcome and admitted records. */
-      async admitClaim(inv, ch, claim) {
-        const a = this.conn().access;
-        await this.persist();
-        await this.prepareCommit(ch);
-        if (!this.inviteActive(inv) || ch.members.includes(claim.guest) || ch.members.length >= MAX_ROOM_MEMBERS)
-          return;
-        this.ctlRoom(2 * ch.members.length + 2);
-        const ticket = parseTicket(await net2(() => a.issue(ch.id, claim.guest, claim.session)), ch.id);
-        if (!ticket || ticket.subject !== claim.guest)
-          throw new CourierError2("conflict", "node issued an invalid grant");
-        const name2 = guestName(claim.name, this.s.members.filter((m) => m.id !== claim.guest).map((m) => m.name));
-        const role = guestRole(inv.policy, claim.role);
-        const from3 = this.s.groups[ch.id].epoch;
-        let r;
-        try {
-          r = await add3(this.s.groups[ch.id], claim.guest, claim.keyPackage);
-        } catch (e) {
-          await this.retire(ticket).catch(() => void 0);
-          if (e instanceof MlsFailure) {
-            (inv.seen ??= {})[claim.guest] = -1;
-            await this.persist();
-            return;
-          }
-          throw e;
-        }
-        await this.commitOwnerChange(ch, {
-          op: "admit",
-          channel: ch.id,
-          member: claim.guest,
-          epoch: from3,
-          commit: r.commit,
-          next: r.group,
-          welcome: r.welcome,
-          ticket,
-          admit: { inviteId: inv.inviteId, session: claim.session, name: name2, role }
-        }, [...ch.members, claim.guest]);
-      }
-      refresh() {
-        return this.op(async () => {
-          if (this.s.fault || !connectedOf(this.t))
-            return;
-          const before = JSON.stringify(this.s);
-          try {
-            await this.resumeFence();
-          } catch (e) {
-            if (!(e instanceof Retry))
-              throw e;
-            this.online = false;
-          }
-          try {
-            await this.reconcileInvites();
-          } catch (e) {
-            if (!(e instanceof Retry))
-              throw e;
-            this.online = false;
-          }
-          try {
-            await this.completeRemovals();
-          } catch (e) {
-            if (!(e instanceof Retry))
-              throw e;
-            this.online = false;
+            if (e instanceof Retry)
+              throw new CourierError2("not-ready", e.message);
+            throw e;
           }
           await this.flushCtl();
+          await this.persist();
+          this.online = true;
+          this.emit();
+          return roomId2;
+        });
+      }
+      async renameRoom(room, name2) {
+        if (this.s.fault)
+          throw new CourierError2("conflict", this.s.fault);
+        const label2 = cleanLabel(name2, "room name");
+        await this.serial.run(async () => {
+          if (this.s.fault)
+            throw new CourierError2("conflict", this.s.fault);
+          const idx = this.s.rooms.findIndex((r) => r.id === room);
+          if (idx < 0)
+            throw new CourierError2("not-found", `room ${room} not found`);
+          this.s.rooms[idx] = { ...this.s.rooms[idx], name: label2 };
+          await this.writeRoomMetaEnc(room).catch(() => void 0);
+          const proof = this.activeProof();
+          if (proof) {
+            await this.sealRaw(room, { t: "meta-sync", room, proof, name: label2 }).catch(() => void 0);
+          }
+          await this.persist();
           await this.flushPosts();
-          for (const id of Object.keys(this.s.agents)) {
-            if (this.s.agents[id].status !== "active")
+          this.emit();
+        });
+      }
+      async addAgent(name2, invitation) {
+        if (this.s.fault)
+          throw new CourierError2("conflict", this.s.fault);
+        const label2 = cleanLabel(name2, "agent name");
+        const inv = await parseInvitation2(invitation);
+        await this.serial.run(async () => {
+          if (this.s.fault)
+            throw new CourierError2("conflict", this.s.fault);
+          if (inv.id === this.me)
+            throw new CourierError2("forbidden", "owner cannot be added as agent");
+          if (this.s.agents[inv.id] || this.s.members.some((m) => m.id === inv.id)) {
+            throw new CourierError2("conflict", "agent already added or revoked; create a fresh agent identity");
+          }
+          const usable = [];
+          for (const p of inv.packages) {
+            if (await usablePackage(inv.id, p))
+              usable.push(p);
+          }
+          const home2 = this.s.rooms.slice(0, 1);
+          if (home2.length > usable.length)
+            throw new CourierError2("exhausted", "not enough usable agent key packages");
+          this.s.agents[inv.id] = { session: inv.session, packages: usable, inSeq: 0, outCursor: 0, status: "active" };
+          this.upsertMember({ id: inv.id, name: label2, role: "agent", paused: false });
+          for (const ch of home2) {
+            await this.enrollAgentInRoom(ch.id, inv.id);
+          }
+          await this.persist();
+          await this.flushCtl();
+          await this.persist();
+          this.emit();
+        });
+      }
+      async removeAgent(id) {
+        if (this.s.fault)
+          throw new CourierError2("conflict", this.s.fault);
+        await this.serial.run(async () => {
+          if (this.s.fault)
+            throw new CourierError2("conflict", this.s.fault);
+          if (id === this.me)
+            throw new CourierError2("forbidden", "owner cannot be removed");
+          const link = this.s.agents[id];
+          if (!link || link.status === "revoked")
+            throw new CourierError2("not-found", "unknown agent");
+          await this.performRevokeDevice(id).catch((e) => {
+            if (e instanceof Retry)
+              throw new CourierError2("not-ready", e.message);
+            throw e;
+          });
+          await this.persist();
+          await this.flushCtl();
+          await this.persist();
+          this.emit();
+        });
+      }
+      async revokeDevice(id, cid2) {
+        if (this.s.fault)
+          throw new CourierError2("conflict", this.s.fault);
+        await this.serial.run(async () => {
+          if (this.s.fault)
+            throw new CourierError2("conflict", this.s.fault);
+          await this.performRevokeDevice(id, cid2).catch((e) => {
+            if (e instanceof Retry)
+              throw new CourierError2("not-ready", e.message);
+            throw e;
+          });
+          await this.persist();
+          await this.flushCtl();
+          await this.persist();
+          this.emit();
+        });
+      }
+      async pause(id, paused) {
+        if (this.s.fault)
+          throw new CourierError2("conflict", this.s.fault);
+        if (typeof paused !== "boolean")
+          throw new CourierError2("invalid-input", "paused must be boolean");
+        await this.serial.run(async () => {
+          if (this.s.fault)
+            throw new CourierError2("conflict", this.s.fault);
+          const link = this.s.agents[id];
+          const m = this.s.members.find((x) => x.id === id);
+          if (!m || link && link.status === "revoked")
+            throw new CourierError2("not-found", "member not found");
+          m.paused = paused;
+          const proof = this.activeProof();
+          for (const room of Object.keys(this.s.groups)) {
+            const g = this.s.groups[room];
+            if (!g.members.includes(id))
               continue;
-            try {
-              await this.pullAgent(id);
-            } catch (e) {
-              if (!(e instanceof Retry))
-                throw e;
-              this.online = false;
+            if (proof) {
+              await this.sealRaw(room, {
+                t: "meta-sync",
+                room,
+                proof,
+                members: this.s.members.filter((x) => g.members.includes(x.id))
+              }).catch(() => void 0);
             }
           }
-          if (!this.s.removals.length)
-            try {
-              await this.completeAdditions();
-              await this.flushCtl();
-            } catch (e) {
-              if (!(e instanceof Retry))
-                throw e;
-              this.online = false;
+          if (link && link.status === "active") {
+            const seq = link.inSeq++;
+            const frame = await encodeFrame(this.s.device, { from: this.me, to: id, dir: "in", seq }, {
+              kind: "pause",
+              paused,
+              ...proof ? { proof } : {}
+            });
+            this.enqueueCtl(inbox(id) + seqKey(seq), frame);
+          }
+          await this.persist();
+          await this.flushCtl();
+          await this.flushPosts();
+          await this.persist();
+          this.emit();
+        });
+      }
+      async setMembers(room, members) {
+        if (this.s.fault)
+          throw new CourierError2("conflict", this.s.fault);
+        await this.serial.run(async () => {
+          if (this.s.fault)
+            throw new CourierError2("conflict", this.s.fault);
+          this.conn();
+          const g = this.s.groups[room];
+          if (!g)
+            throw new CourierError2("not-found", `room ${room} not found`);
+          const initialMembers = [...g.members];
+          const desired = /* @__PURE__ */ new Set([this.me, ...members]);
+          for (const target2 of desired) {
+            if (this.s.groups[room].members.includes(target2))
+              continue;
+            await this.enrollAgentInRoom(room, target2);
+          }
+          let queued = false;
+          for (const current of initialMembers) {
+            if (desired.has(current) || current === this.me)
+              continue;
+            if (!this.s.groups[room]?.members.includes(current))
+              continue;
+            this.queueRemoval(room, current, false);
+            queued = true;
+          }
+          await this.persist();
+          if (queued || this.removals.length) {
+            await this.completeRemovals().catch((e) => {
+              if (e instanceof Retry)
+                throw new CourierError2("not-ready", e.message);
+              throw e;
+            });
+          }
+          await this.flushCtl();
+          await this.persist();
+          this.emit();
+        });
+      }
+      async setAgents(room, agents) {
+        const g = this.s.groups[room];
+        if (!g)
+          throw new CourierError2("not-found", `room ${room} not found`);
+        const humans = g.members.filter((id) => this.s.members.find((m) => m.id === id)?.role === "human");
+        await this.setMembers(room, unique([...humans, ...agents]));
+      }
+      async createInvite(room, opts) {
+        return this.serial.run(async () => {
+          const c = this.conn();
+          if (!this.s.groups[room])
+            throw new CourierError2("not-found", `room ${room} not found`);
+          const proof = await this.requireProof("invite.issue", room);
+          const mode = opts?.mode ?? (opts?.recipient ? "person" : "anyone");
+          if (mode === "person" && !opts?.recipient) {
+            throw new CourierError2("invalid-input", "person invite requires --person <email|wallet|did>");
+          }
+          const recipientIdentifier = opts?.recipient ? parseVerifiedRecipient(opts.recipient) : void 0;
+          const inviteId = rid("inv_");
+          const now = Date.now();
+          const expiresAt = new Date(now + INVITE_LIFETIME_MS).toISOString();
+          const spaceId = c.access.spaceId ?? `tinycloud:${c.access.account.slice("did:".length)}:agents`;
+          const policy = await signInvitePolicyV3(this.s.device, proof, {
+            inviteId,
+            room,
+            mode,
+            account: c.access.account,
+            spaceId,
+            expiresAt,
+            ...recipientIdentifier?.kind === "did" ? { recipient: recipientIdentifier.value } : {},
+            ...recipientIdentifier ? { recipientIdentifier } : {},
+            ...opts?.role ? { role: opts.role } : {}
+          }, { now, revokedCids: this.revokedSet() });
+          if (!this.s.metaKeys[room]) {
+            this.s.metaKeys[room] = generateMetaKey();
+            await this.writeRoomMetaEnc(room).catch(() => void 0);
+          }
+          const metaKey = this.s.metaKeys[room];
+          const inviteKey = newClaimKeyPair();
+          if (typeof c.access.issueInviteExternalGrant !== "function") {
+            throw new CourierError2("not-ready", "access adapter does not support offline invite grants");
+          }
+          const inviteTicket = await c.access.issueInviteExternalGrant({
+            inviteId,
+            channel: room,
+            expiresAt,
+            inviteDid: inviteKey.did
+          });
+          const kv2 = await c.access.kv(room);
+          const putRes = await kv2.put(invitePolicyKey(inviteId), JSON.stringify(policy), {
+            prefix: "",
+            ifNoneMatch: "*",
+            contentType: "application/json",
+            timeout: 8e3
+          });
+          if (!putRes.ok)
+            throw new CourierError2("conflict", `invite policy write failed (${putRes.error?.code})`);
+          const baseUrl = opts?.baseUrl ?? DEFAULT_INVITE_BASE_URL;
+          const host = isStr2(c.access.host) ? String(c.access.host) : "https://node.tinycloud.xyz";
+          const url = buildInviteUrl({ v: 3, inviteId, room, account: c.access.account, spaceId, host, inviteKey, inviteTicket, metaKey }, baseUrl);
+          this.s.invites.push({
+            inviteId,
+            room,
+            mode,
+            ...recipientIdentifier ? { recipient: recipientIdentifier.value } : {},
+            createdAt: now,
+            expiresAt,
+            policy,
+            inviteTicket,
+            joined: []
+          });
+          await this.persist();
+          this.emit();
+          return {
+            inviteId,
+            url,
+            mode,
+            ...recipientIdentifier ? { recipient: recipientIdentifier.value } : {},
+            expiresAt
+          };
+        });
+      }
+      listInvites(room) {
+        return this.s.invites.filter((i) => !room || i.room === room).map((i) => ({
+          inviteId: i.inviteId,
+          room: i.room,
+          mode: i.mode,
+          ...i.recipient ? { recipient: i.recipient } : {},
+          createdAt: new Date(i.createdAt).toISOString(),
+          expiresAt: i.expiresAt,
+          joined: i.joined?.length ?? 0,
+          active: !i.off && Date.parse(i.expiresAt) > Date.now()
+        }));
+      }
+      async revokeInvite(inviteId) {
+        await this.serial.run(async () => {
+          const c = this.conn();
+          const inv = this.s.invites.find((i) => i.inviteId === inviteId);
+          if (!inv)
+            throw new CourierError2("not-found", `invite ${inviteId} not found`);
+          inv.off = true;
+          const statusRec = await signInviteStatusV3(this.s.device, inviteId, "off");
+          const kv2 = await c.access.kv(inv.room);
+          await kv2.put(inviteStatusKey(inviteId), JSON.stringify(statusRec), {
+            prefix: "",
+            contentType: "application/json",
+            timeout: 8e3
+          });
+          await c.access.revokeDelegation?.(inv.inviteTicket.cid).catch(() => void 0);
+          await this.persist();
+          this.emit();
+        });
+      }
+      async importHistory(archive) {
+        await this.serial.run(async () => {
+          const account = connectedOf(this.t)?.access.account ?? "";
+          const imported = Array.isArray(archive?.rooms) && Array.isArray(archive?.messages) && !("v" in archive) ? archive : importHistoryArchive(archive, account);
+          for (const room of imported.rooms) {
+            if (!this.s.rooms.some((r) => r.id === room.id))
+              this.s.rooms.push(clone(room));
+          }
+          for (const msg of imported.messages) {
+            if (!this.s.messages.some((m) => m.id === msg.id && m.room === msg.room)) {
+              this.s.messages.push(clone(msg));
             }
+          }
+          this.trimMessages(this.s.messages);
+          await this.persist();
+          this.emit();
+        });
+      }
+      async refresh() {
+        if (this.closed)
+          return;
+        await this.serial.run(async () => {
+          const before = JSON.stringify(this.s);
+          const c = connectedOf(this.t);
+          if (!c)
+            return;
           try {
+            const kv2 = await c.access.kv("__revocations__").catch(() => void 0);
+            if (kv2)
+              await this.sweepRevocations(kv2);
+            await this.completeRemovals();
+            await this.completeAdditions();
+            await this.discoverRoomsAndSelfJoin();
+            await this.pullPackages();
+            for (const room of Object.keys(this.s.groups)) {
+              await this.advanceRoomCommits(room);
+              await this.drain(room);
+            }
             await this.planRenewals();
             await this.completeRenewals();
+            await this.flushCtl();
+            await this.flushPosts();
+            this.online = true;
           } catch (e) {
-            if (!(e instanceof Retry))
-              throw e;
-            this.online = false;
-          }
-          for (const ch of this.s.rooms) {
-            try {
-              await this.drain(ch.id);
-            } catch (e) {
-              if (!(e instanceof Retry))
-                throw e;
+            if (e instanceof Retry)
               this.online = false;
-            }
+            else
+              throw e;
           }
           await this.saveIfChanged(before);
-        }, false);
+          this.emit();
+        });
       }
-      /** Agent outbox: signed key package batches, read in order; gaps are retried, never skipped. */
-      async pullAgent(id) {
-        const link = this.s.agents[id];
-        const prefix = outbox(id);
-        const seqs = await this.listSeqs(prefix);
-        while (seqs.has(link.outCursor)) {
-          const seq = link.outCursor;
-          const value2 = await net2(() => this.t.read(prefix + seqKey(seq)));
-          if (value2 === void 0)
-            return;
-          const b = await decodeFrame(value2, { from: id, to: this.me, dir: "out", seq });
-          const pk = b?.kind === "packages" && Array.isArray(b.packages) && b.packages.length <= MAX_HELD_PACKAGES ? b.packages : void 0;
-          if (!pk || !pk.every(isStr2)) {
-            link.stalled = true;
-            this.s.rejected++;
-            return;
-          }
-          link.packages = (await Promise.all(link.packages.map(async (p) => await usablePackage(id, p) ? p : ""))).filter(Boolean);
-          for (const p of pk) {
-            if (link.packages.length >= MAX_HELD_PACKAGES)
-              break;
-            if (!link.packages.includes(p) && await usablePackage(id, p))
-              link.packages.push(p);
-          }
-          delete link.stalled;
-          link.outCursor++;
-        }
-      }
-      onPost(post3) {
-        if (post3.sender === this.me || !post3.mentions.includes(this.me))
-          return;
-        const woken = this.s.woken ??= [];
-        if (woken.includes(post3.id))
-          return;
-        const wakes = this.s.wakes ??= [];
-        wakes.push(post3);
-        if (wakes.length > MAX_WAKES)
-          wakes.splice(0, wakes.length - MAX_WAKES);
-        woken.push(post3.id);
-        if (woken.length > MAX_WOKEN)
-          woken.splice(0, woken.length - MAX_WOKEN);
-      }
-      takeWakes() {
-        return this.op(async () => {
-          const w = this.s.wakes ?? [];
-          if (!w.length)
-            return [];
-          this.s.wakes = [];
-          await this.persist();
-          return w;
-        }, false);
+      async close() {
+        this.unlisten?.();
+        await super.close();
       }
     };
     AgentEngine = class extends Core {
-      verified = false;
-      /** Ticket currently installed in this process's Access, per channel. */
-      installed = /* @__PURE__ */ new Map();
-      admitterCache = /* @__PURE__ */ new Map();
-      sseControllers = /* @__PURE__ */ new Map();
-      activeHint;
-      deliveryUnlisten;
-      verifyEmail;
-      setEmailVerifier(fn2) {
-        this.verifyEmail = fn2;
-      }
       get id() {
         return this.me;
       }
@@ -39631,1040 +40632,379 @@ var init_engine = __esm({
       tickets() {
         return clone(this.s.tickets);
       }
-      channelOwner(ch) {
-        return this.s.channelMeta?.[ch]?.owner ?? this.s.owner;
+      beforeSend() {
+        if (this.s.status === "revoked")
+          throw new CourierError2("revoked", "agent has been revoked");
+        if (this.s.status === "unpinned")
+          throw new CourierError2("not-ready", "agent is not enrolled yet");
+        if (this.s.members.find((m) => m.id === this.me)?.paused)
+          throw new CourierError2("paused", "agent is paused");
       }
-      isInviteChannel(ch) {
-        return (this.s.channelMeta?.[ch]?.enrollmentMode ?? this.s.enrollmentMode) === "invite";
+      async dropRoom(room) {
+        delete this.s.groups[room];
+        delete this.s.tickets[room];
+        delete this.s.tails[room];
+        delete this.s.seqs[room];
+        delete this.s.metaKeys[room];
+        this.s.rooms = this.s.rooms.filter((r) => r.id !== room);
+        this.s.messages = this.s.messages.filter((m) => m.room !== room);
+        connectedOf(this.t)?.access.forget?.(room);
+      }
+      async onSelfRemoved(room) {
+        await this.dropRoom(room);
+      }
+      onTicketUpgrade(room, ticket) {
+        if (ticket.channel === room && ticket.subject === this.me) {
+          this.s.tickets[room] = ticket;
+        }
       }
       async sseTargets() {
         const c = connectedOf(this.t);
-        const defaultSpace = c?.access.spaceId;
         if (!c || this.closed)
           return [];
         const out = [];
         const sessionH = c.access.sessionHooks?.();
-        if (sessionH && this.s.enrollmentMode !== "invite" && defaultSpace) {
-          out.push({ hooks: sessionH, spaceId: defaultSpace, pathPrefix: `${ROOT}devices/${this.me}/in` });
+        if (sessionH && c.access.spaceId && this.s.enrollmentMode !== "invite") {
+          out.push({ hooks: sessionH, spaceId: c.access.spaceId, pathPrefix: `${ROOT}devices/${this.me}/in` });
         }
         if (typeof c.access.hooks === "function") {
-          for (const ch of Object.keys(this.s.groups)) {
-            const h = await c.access.hooks(ch).catch(() => void 0);
-            const chSpace = c.access.channelSpaceId?.(ch) ?? this.s.channelMeta?.[ch]?.spaceId ?? defaultSpace;
-            if (h && chSpace)
-              out.push({ hooks: h, spaceId: chSpace, pathPrefix: `${STREAM}${ch}` });
-          }
-        }
-        if (defaultSpace) {
-          for (const auth of this.s.inviteAuths ?? []) {
-            if (auth.status !== "watching" && auth.status !== "publishing")
+          for (const room of Object.keys(this.s.groups)) {
+            const space = this.s.channelMeta[room]?.spaceId ?? c.access.spaceId;
+            if (!space)
               continue;
-            try {
-              const handle = await this.admitterHandleFor(auth);
-              const ah = await handle.hooks();
-              if (ah)
-                out.push({ hooks: ah, spaceId: defaultSpace, pathPrefix: `${INVITES}${auth.inviteId}/claims` });
-            } catch {
-            }
+            const h = await c.access.hooks(room).catch(() => void 0);
+            if (h)
+              out.push({ hooks: h, spaceId: space, pathPrefix: `${STREAM}${room}` });
           }
         }
         return out;
       }
-      snapshot() {
-        const joined = Object.keys(this.s.groups).length > 0 || this.s.enrollmentMode !== "invite" && this.s.inCursor > 0;
-        return clone({ ...this.base(), connected: this.base().connected && joined && this.s.status === "active" && !this.s.halt, members: this.s.members, rooms: this.s.rooms, messages: this.s.messages });
+      base() {
+        return { ...super.base(), connected: super.base().connected && this.s.status === "active" };
       }
-      subscribe(listener) {
-        this.listeners.add(listener);
-        return () => {
-          this.listeners.delete(listener);
-        };
-      }
-      listen(hint) {
-        this.activeHint = hint;
-        const c = connectedOf(this.t);
-        if (c && !this.deliveryUnlisten) {
-          try {
-            this.deliveryUnlisten = c.delivery.listen?.(hint, () => Object.keys(this.s.groups));
-          } catch {
-          }
-        }
-        const h = c?.access.sessionHooks?.();
-        const spaceId = c?.access.spaceId;
-        if (h && spaceId && this.s.enrollmentMode !== "invite" && !this.sseControllers.has("inbox")) {
-          const ac = new AbortController();
-          this.sseControllers.set("inbox", ac);
-          void (async () => {
-            try {
-              for await (const _ev of h.subscribe([{ space: spaceId, service: "kv", pathPrefix: `${ROOT}devices/${this.me}/in` }], { signal: ac.signal, onReady: hint })) {
-                if (ac.signal.aborted || this.closed)
-                  break;
-                hint();
-              }
-            } catch {
-            }
-          })();
-        }
-        void this.syncInviteListeners();
-        return () => {
-          this.activeHint = void 0;
-          try {
-            this.deliveryUnlisten?.();
-          } catch {
-          }
-          this.deliveryUnlisten = void 0;
-          for (const ac of this.sseControllers.values())
-            ac.abort();
-          this.sseControllers.clear();
-        };
-      }
-      async syncInviteListeners() {
-        const hint = this.activeHint;
-        const c = connectedOf(this.t);
-        if (!hint || !c || !c.access.spaceId || this.closed)
+      async refresh() {
+        if (this.closed)
           return;
-        const watching = new Set((this.s.inviteAuths ?? []).filter((a) => a.status === "watching").map((a) => `invite:${a.inviteId}`));
-        for (const [k2, ac] of this.sseControllers) {
-          if (k2.startsWith("invite:") && !watching.has(k2)) {
-            ac.abort();
-            this.sseControllers.delete(k2);
+        await this.serial.run(async () => {
+          if (this.s.fault || this.s.status === "revoked") {
+            this.online = false;
+            this.emit();
+            return;
           }
-        }
-        for (const auth of this.s.inviteAuths ?? []) {
-          const key = `invite:${auth.inviteId}`;
-          if (auth.status !== "watching" || this.sseControllers.has(key))
-            continue;
+          const before = JSON.stringify(this.s);
+          const c = connectedOf(this.t);
+          if (!c)
+            return;
           try {
-            const handle = await this.admitterHandleFor(auth);
-            const hooks = await handle.hooks();
-            if (!hooks || !this.activeHint || this.closed)
-              continue;
-            const ac = new AbortController();
-            this.sseControllers.set(key, ac);
-            const spaceId = c.access.spaceId;
-            void (async () => {
+            for (const [room, cand] of Object.entries(this.s.replacements ?? {})) {
+              const prev = this.s.tickets[room];
               try {
-                for await (const _ev of hooks.subscribe([{ space: spaceId, service: "kv", pathPrefix: `${INVITES}${auth.inviteId}/claims` }], { signal: ac.signal, onReady: hint })) {
-                  if (ac.signal.aborted || this.closed)
-                    break;
-                  hint();
-                }
+                await c.access.accept(cand, this.me, prev);
+                this.s.tickets[room] = cand;
+                delete this.s.replacements[room];
               } catch {
               }
-            })();
-          } catch {
-          }
-        }
-      }
-      close() {
-        if (this.closed)
-          return this.closeVault();
-        this.closed = true;
-        this.activeHint = void 0;
-        try {
-          this.deliveryUnlisten?.();
-        } catch {
-        }
-        this.deliveryUnlisten = void 0;
-        for (const ac of this.sseControllers.values())
-          ac.abort();
-        this.sseControllers.clear();
-        return this.closeVault();
-      }
-      canUse(c) {
-        return this.installed.has(c);
-      }
-      /** Installs `ticket`, atomically replacing whatever this process holds for the channel. */
-      async install(c, channel, ticket) {
-        await c.access.accept(ticket, this.me, this.installed.get(channel));
-        this.installed.set(channel, ticket);
-      }
-      uninstall(channel) {
-        this.installed.delete(channel);
-        try {
-          this.conn().access.forget?.(channel);
-        } catch {
-        }
-      }
-      /** A later frame may replace or withdraw a candidate before it is needed.
-       * On a failed activation keep the current ticket. Transient errors retain
-       * the candidate too, so no additional owner action is required. */
-      async activateCandidate(channel) {
-        const ticket = this.s.replacements?.[channel];
-        if (!ticket)
-          return;
-        if (ticket.expires > Date.now() + EXPIRED_MS) {
-          try {
-            await this.install(this.conn(), channel, ticket);
-            this.s.tickets[channel] = ticket;
-          } catch (e) {
-            const code3 = e?.code;
-            if (code3 === "invalid-input" || code3 === "conflict" || code3 === "forbidden")
-              this.s.rejected++;
-            else if (code3 !== "revoked")
-              return;
-          }
-        }
-        delete this.s.replacements[channel];
-      }
-      /** Pin the owner only from the node's trusted authority record; install every held ticket. */
-      async ready() {
-        const c = connectedOf(this.t);
-        if (!c || this.s.status === "revoked")
-          return void 0;
-        if (!this.verified) {
-          if (this.s.enrollmentMode === "invite" && isStr2(this.s.owner) && DID.test(this.s.owner)) {
-            this.verified = true;
-          } else {
-            const auth = await net2(() => c.access.authority());
-            if (!isStr2(auth) || !DID.test(auth))
-              throw new Retry("owner authority not published yet");
-            if (this.s.owner === void 0) {
-              this.s.owner = auth;
-              this.s.status = "active";
-              await this.persist();
-            } else if (this.s.owner !== auth) {
-              this.s.fault = "owner authority changed";
-              throw new CourierError2("conflict", "owner authority does not match the pinned owner");
             }
-            this.verified = true;
-          }
-        }
-        for (const ch of Object.keys(this.s.replacements ?? {}))
-          await this.activateCandidate(ch);
-        for (const [ch, ticket] of Object.entries(this.s.tickets)) {
-          if (this.installed.get(ch)?.cid === ticket.cid || ticket.expires <= Date.now() + EXPIRED_MS)
-            continue;
-          try {
-            await this.install(c, ch, ticket);
-          } catch {
-          }
-        }
-        return c;
-      }
-      async sync() {
-        if (this.s.fault)
-          return;
-        const c = await this.ready();
-        if (!c)
-          return;
-        await this.flushCtl();
-        if (this.s.enrollmentMode !== "invite")
-          await this.pull();
-        if (this.s.fault || this.s.halt || this.s.status !== "active")
-          return;
-        await this.ready();
-        await this.reconcileChannelTickets();
-        await this.reconcileChannelCommits();
-        await this.ready();
-        await this.flushPosts();
-        for (const ch of Object.keys(this.s.groups)) {
-          try {
-            await this.drain(ch);
-          } catch (e) {
-            if (!(e instanceof Retry))
-              throw e;
-            this.online = false;
-          }
-        }
-        await this.processInviteAuths();
-        if (this.s.enrollmentMode !== "invite")
-          await this.replenish();
-      }
-      refresh() {
-        return this.op(async () => {
-          if (!connectedOf(this.t))
-            throw new CourierError2("not-ready", "not connected");
-          const before = JSON.stringify(this.s);
-          try {
-            await this.sync();
-          } catch (e) {
-            if (!(e instanceof Retry))
-              throw e;
-            this.online = false;
-          } finally {
-            await this.saveIfChanged(before);
-          }
-        }, false);
-      }
-      takeWakes() {
-        return this.op(async () => {
-          const w = this.s.wakes;
-          if (!w.length)
-            return [];
-          this.s.wakes = [];
-          await this.persist();
-          return w;
-        }, false);
-      }
-      send(channel, text, mentions, replyTo, task, a2a) {
-        return this.op(async () => {
-          if (connectedOf(this.t)) {
-            const before = JSON.stringify(this.s);
-            try {
-              await this.sync();
-            } catch (e) {
-              if (!(e instanceof Retry))
-                throw e;
-              this.online = false;
+            for (const [room, ticket] of Object.entries(this.s.tickets)) {
+              try {
+                await c.access.accept(ticket, this.me);
+              } catch {
+                if (this.s.enrollmentMode !== "invite")
+                  await this.recoverTicketFromInbox(room, ticket);
+              }
             }
-            await this.saveIfChanged(before);
-          }
-          if (this.s.status === "revoked")
-            throw new CourierError2("revoked", "agent was removed by the owner");
-          if (this.s.status !== "active" || !this.channelOwner(channel) && !this.s.owner || !this.isInviteChannel(channel) && !this.s.inCursor)
-            throw new CourierError2("not-ready", "agent has not been added by an owner yet");
-          if (this.s.halt)
-            throw new CourierError2("not-ready", "owner control log halted: " + this.s.halt);
-          const ch = this.s.rooms.find((c) => c.id === channel);
-          const g = this.s.groups[channel];
-          if (!ch || !g)
-            throw new CourierError2("not-found", "unknown room");
-          if (!this.canUse(channel) || this.s.tickets[channel]?.expires <= Date.now())
-            throw new CourierError2("not-ready", "room access unavailable");
-          if (!sameSet(ch.members, g.members))
-            throw new CourierError2("not-ready", "membership update pending");
-          if (this.s.members.find((m) => m.id === this.me)?.paused)
-            throw new CourierError2("paused", "agent is paused by the owner");
-          const postId = rid("m_");
-          const at = Date.now();
-          const senderRole = this.s.members.find((m) => m.id === this.me)?.role === "human" ? "ROLE_USER" : "ROLE_AGENT";
-          const resolvedA2a = a2a ?? defaultA2AForPost(this.channelOwner(channel) ?? this.s.owner ?? this.me, this.me, senderRole, channel, postId, at, text, replyTo, task);
-          const post3 = parsePost({ t: "post", id: postId, room: channel, text, at, mentions, replyTo, task, a2a: resolvedA2a }, ch, this.me);
-          if (!post3 || new TextEncoder().encode(JSON.stringify(post3)).length > 256 * 1024)
-            throw new CourierError2("invalid-input", "invalid or oversized message");
-          if (replyTo !== void 0 && !this.s.messages.some((m) => m.id === replyTo && m.room === channel))
-            throw new CourierError2("invalid-input", "reply target not in room");
-          await this.sealPost(ch, post3);
-          await this.persist();
-          this.emit();
-          try {
-            if (await this.ready())
+            const syncRooms = async () => {
+              for (const room of Object.keys(this.s.groups)) {
+                const kv2 = await c.access.kv(room).catch(async () => {
+                  const held = this.s.tickets[room];
+                  if (held && this.s.enrollmentMode !== "invite") {
+                    await this.recoverTicketFromInbox(room, held);
+                    return c.access.kv(room).catch(() => void 0);
+                  }
+                  return void 0;
+                });
+                if (kv2)
+                  await this.sweepRevocations(kv2);
+                await this.advanceRoomCommits(room);
+                await this.drain(room).catch(() => void 0);
+              }
+            };
+            await syncRooms();
+            const prevJoined = Object.keys(this.s.groups).length;
+            let inboxOk = true;
+            if (this.s.enrollmentMode !== "invite") {
+              inboxOk = await this.pollInbox();
+            }
+            if (!this.s.fault && this.s.status !== "revoked") {
+              if (Object.keys(this.s.groups).length > prevJoined) {
+                await syncRooms();
+              }
+              await this.replenish();
+              await this.flushCtl();
               await this.flushPosts();
-          } catch (e) {
-            if (!(e instanceof Retry))
-              throw e;
-            this.online = false;
-          }
-          await this.persist();
-        });
-      }
-      /** Owner control log: strictly in order, gaps retried, corrupt frames halt (never skipped). */
-      async pull() {
-        const owner = this.s.owner;
-        const prefix = inbox(this.me);
-        const seqs = await this.listSeqs(prefix);
-        while (seqs.has(this.s.inCursor) && this.s.status === "active" && !this.s.fault) {
-          const seq = this.s.inCursor;
-          const value2 = await net2(() => this.t.read(prefix + seqKey(seq)));
-          if (value2 === void 0) {
-            this.s.halt = "missing control record";
-            return;
-          }
-          const raw = await decodeFrame(value2, { from: owner, to: this.me, dir: "in", seq });
-          const body = raw && checkOwnerBody(raw);
-          if (!body) {
-            this.s.halt = "corrupt control frame " + seq;
-            return;
-          }
-          const bk = clone(this.s), acc = new Map(this.installed);
-          try {
-            await this.apply(body, owner, seq);
+              if (inboxOk)
+                this.online = true;
+            }
           } catch (e) {
             if (e instanceof Retry)
+              this.online = false;
+            else
               throw e;
-            await this.restore(bk);
-            this.installed = acc;
-            this.s.halt = "control frame " + seq + " could not be applied";
-            return;
           }
-          delete this.s.halt;
-          this.s.inCursor++;
-          await this.persist();
-        }
-        if ([...seqs].some((n) => n > this.s.inCursor))
-          this.s.halt = "control gap";
+          await this.saveIfChanged(before);
+          this.emit();
+        });
       }
-      /** True only when Access definitively refuses the held grant (revoked/expired/dropped), not on network errors. */
-      async lostAuthority(c) {
-        if (!this.installed.has(c))
+      async recoverTicketFromInbox(room, prev) {
+        const c = connectedOf(this.t);
+        if (!c)
           return false;
+        const prefix = inbox(this.me);
+        let seqs;
         try {
-          await this.conn().access.kv(c);
+          seqs = await this.listSeqs(prefix);
+        } catch {
           return false;
-        } catch (e) {
-          const code3 = e?.code;
-          return code3 === "revoked" || code3 === "forbidden";
         }
-      }
-      /**
-       * Scans a bounded window of the ordered control log past the cursor for the newest owner-signed
-       * replacement ticket for `c` and installs it. Stops at a corrupt frame, a removal of `c` or a
-       * revocation: authority that is about to be withdrawn is never installed early.
-       */
-      async installAhead(c, owner) {
-        const conn = this.conn(), prefix = inbox(this.me);
-        const seqs = await this.listSeqs(prefix);
-        const at = this.s.inCursor;
-        if (this.s.lookup?.at !== at)
-          this.s.lookup = { at, next: at + 1 };
-        const scan = this.s.lookup;
-        for (let i = 0; i < LOOKAHEAD && seqs.has(scan.next); i++) {
-          const seq = scan.next;
-          const value2 = await net2(() => this.t.read(prefix + seqKey(seq)));
-          if (value2 === void 0)
-            throw new Retry("waiting for control record");
-          const raw = await decodeFrame(value2, { from: owner, to: this.me, dir: "in", seq });
-          const body = raw && checkOwnerBody(raw);
+        let found;
+        for (let i = 0; i < LOOKAHEAD; i++) {
+          const seq = this.s.inCursor + i;
+          if (!seqs.has(seq))
+            break;
+          const raw = await net2(() => this.t.read(prefix + seqKey(seq)));
+          if (!raw)
+            break;
+          const env = parseJson(raw);
+          const from3 = isObj3(env) && isStr2(env.from) ? env.from : "";
+          const body = from3 ? await decodeFrame(raw, { from: from3, to: this.me, dir: "in", seq }) : void 0;
           if (!body)
-            throw new Retry("waiting for valid control record");
-          if (body.kind === "revoked" || body.kind === "removed" && body.channel === c) {
-            delete this.s.lookup;
+            break;
+          if (body.kind === "revoked" || body.kind === "removed" && body.channel === room)
             return false;
+          if (body.kind === "ticket" && body.channel === room) {
+            const tk = parseTicket(body.ticket, room);
+            if (tk && tk.subject === this.me && tk.expires > Date.now() + EXPIRED_MS)
+              found = tk;
           }
-          if (body.kind === "ticket" && body.channel === c && body.ticket.subject === this.me && body.ticket.expires > Date.now() + EXPIRED_MS)
-            scan.found = { seq, ticket: body.ticket };
-          scan.next++;
         }
-        if (seqs.has(scan.next))
-          throw new Retry("continuing grant lookup");
-        const found = scan.found;
         if (!found)
-          throw new Retry("waiting for a replacement grant");
-        try {
-          await this.install(conn, c, found.ticket);
-        } catch {
-          throw new Retry("replacement grant pending acceptance");
-        }
-        delete this.s.lookup;
-        if (this.s.replacements)
-          delete this.s.replacements[c];
-        this.s.tickets[c] = found.ticket;
-        (this.s.ahead ??= {})[c] = found.seq;
-        return true;
-      }
-      dropChannel(id) {
-        delete this.s.groups[id];
-        delete this.s.tails[id];
-        delete this.s.seqs[id];
-        delete this.s.tickets[id];
-        if (this.s.channelMeta)
-          delete this.s.channelMeta[id];
-        if (this.s.replacements)
-          delete this.s.replacements[id];
-        if (this.s.ahead)
-          delete this.s.ahead[id];
-        this.installed.delete(id);
-        this.conn().access.forget?.(id);
-        this.s.pending = this.s.pending.filter((p) => p.channel !== id);
-        this.s.rooms = this.s.rooms.filter((c) => c.id !== id);
-        this.s.messages = this.s.messages.filter((m) => m.room !== id);
-        this.s.wakes = this.s.wakes.filter((m) => m.room !== id);
-      }
-      async apply(b, owner, seq) {
-        switch (b.kind) {
-          case "revoked":
-            for (const id of this.installed.keys())
-              this.conn().access.forget?.(id);
-            this.s.status = "revoked";
-            this.s.groups = {};
-            this.s.rooms = [];
-            this.s.wakes = [];
-            this.s.messages = [];
-            this.s.pending = [];
-            this.s.tickets = {};
-            this.s.tails = {};
-            this.s.seqs = {};
-            this.installed.clear();
-            delete this.s.ahead;
-            delete this.s.replacements;
-            delete this.s.lookup;
-            return;
-          case "removed":
-            return this.dropChannel(b.channel);
-          case "welcome": {
-            if (this.s.groups[b.channel])
-              throw new Error("duplicate welcome");
-            const c = this.conn();
-            this.s.groups[b.channel] = await join2(this.s.device, owner, b.channel, b.welcome);
-            try {
-              await this.install(c, b.channel, b.ticket);
-            } catch {
-            }
-            this.s.tickets[b.channel] = b.ticket;
-            delete this.s.tails[b.channel];
-            delete this.s.seqs[b.channel];
-            return;
-          }
-          case "ticket": {
-            if (!this.s.groups[b.channel] || b.ticket.subject !== this.me) {
-              this.s.rejected++;
-              return;
-            }
-            const ahead = this.s.ahead?.[b.channel];
-            if (ahead !== void 0) {
-              if (seq < ahead)
-                return;
-              delete this.s.ahead[b.channel];
-            }
-            if (this.s.tickets[b.channel]?.cid === b.ticket.cid)
-              return;
-            (this.s.replacements ??= {})[b.channel] = b.ticket;
-            return;
-          }
-          case "commit": {
-            if (this.s.groups[b.channel] && this.s.groups[b.channel].epoch < b.epoch)
-              await this.catchUpTo(b.channel, b.epoch);
-            const g = this.s.groups[b.channel];
-            if (g && g.epoch > b.epoch && await this.recordedOwnerCommit(b.channel, owner, b.epoch, b.commit))
-              return;
-            if (!g || g.epoch !== b.epoch)
-              throw new Error("commit does not follow the current epoch");
-            await this.activateCandidate(b.channel);
-            try {
-              if (!this.canUse(b.channel))
-                throw new Retry("reinstall channel authority");
-              await this.drain(b.channel);
-            } catch (e) {
-              if (!(e instanceof Retry) || this.canUse(b.channel) && !await this.lostAuthority(b.channel))
-                throw e;
-              if (await this.installAhead(b.channel, owner))
-                await this.drain(b.channel);
-              else
-                this.uninstall(b.channel);
-            }
-            delete this.s.lookup;
-            if (this.canUse(b.channel) && this.s.tails[b.channel]?.cursor.more)
-              throw new Retry("replaying previous epoch");
-            const next = await advance(this.s.groups[b.channel], owner, b.commit);
-            if (!next.members.includes(this.me))
-              return this.dropChannel(b.channel);
-            this.s.groups[b.channel] = next;
-            this.dropStale();
-            return;
-          }
-          case "meta": {
-            if (this.s.groups[b.channel] && this.s.groups[b.channel].epoch < b.epoch)
-              await this.catchUpTo(b.channel, b.epoch);
-            if (this.s.groups[b.channel] && this.s.groups[b.channel].epoch > b.epoch && this.channelOwner(b.channel))
-              return;
-            await this.applySealedMeta(b.channel, owner, b.epoch, b.packet);
-            return;
-          }
-          case "invite-auth": {
-            if (b.policy.admitter !== this.me || !verifyInvitePolicy(owner, b.policy) || b.admitterTicket.channel !== b.channel) {
-              throw new Error("invalid invite-auth policy");
-            }
-            const auths = this.s.inviteAuths ??= [];
-            if (!auths.some((x) => x.inviteId === b.inviteId)) {
-              auths.push({ inviteId: b.inviteId, channel: b.channel, policy: b.policy, admitterTicket: b.admitterTicket, status: "watching" });
-            }
-            void this.syncInviteListeners();
-            return;
-          }
-          case "invite-off": {
-            const auth = this.s.inviteAuths?.find((x) => x.inviteId === b.inviteId);
-            if (auth?.status === "publishing")
-              auth.offPending = true;
-            else if (auth) {
-              auth.status = "revoked";
-              delete auth.error;
-            }
-            void this.syncInviteListeners();
-            return;
-          }
-        }
-      }
-      async applySealedMeta(channel, owner, epoch, packet) {
-        const g = this.s.groups[channel];
-        if (!g || g.epoch !== epoch)
-          throw new Error("metadata out of sequence");
-        const r = await open3(g, packet);
-        const inner = parseJson2(r.body);
-        if (r.sender !== owner && r.sender !== this.me && !g.members.includes(r.sender))
-          throw new Error("bad meta sender");
-        if (!isObj3(inner) || inner.t !== "meta" || inner.v !== V || inner.e !== epoch || !Array.isArray(inner.members))
-          throw new Error("bad metadata");
-        const ch = parseRoom(inner.room, channel);
-        const ms2 = inner.members.map(parseMember);
-        if (!ch || ms2.some((m) => !m || !ch.members.includes(m.id)))
-          throw new Error("bad metadata");
-        if (!ch.members.includes(this.me) || !ch.members.includes(owner) || !sameSet(ch.members, r.group.members))
-          throw new Error("bad meta membership");
-        this.s.groups[channel] = r.group;
-        const members = ms2;
-        const idx = this.s.rooms.findIndex((c) => c.id === ch.id);
-        if (idx < 0)
-          this.s.rooms.push(ch);
-        else
-          this.s.rooms[idx] = ch;
-        for (const row of members) {
-          const i = this.s.members.findIndex((m) => m.id === row.id);
-          if (i < 0)
-            this.s.members.push(row);
-          else
-            this.s.members[i] = row;
-        }
-        const known = new Set(this.s.rooms.flatMap((c) => c.members));
-        this.s.members = this.s.members.filter((m) => known.has(m.id));
-      }
-      async admitterHandleFor(auth) {
-        const cached = this.admitterCache.get(auth.inviteId);
-        if (cached)
-          return cached;
-        const c = this.conn();
-        if (typeof c.access.openAdmitter !== "function")
-          throw new Retry("admitter unavailable");
-        const h = await c.access.openAdmitter(auth.admitterTicket, auth.inviteId, auth.channel);
-        this.admitterCache.set(auth.inviteId, h);
-        return h;
-      }
-      /** Reconciles direct replacement tickets written to streams/<ch>/tickets/<me>/<seq> (for invite-joined guests). */
-      async reconcileChannelTickets() {
-        const c = connectedOf(this.t);
-        if (!c)
-          return;
-        for (const ch of Object.keys(this.s.groups)) {
-          const owner = this.channelOwner(ch);
-          if (!owner || !this.canUse(ch))
-            continue;
-          let kv2;
-          try {
-            kv2 = await c.access.kv(ch);
-          } catch {
-            continue;
-          }
-          const seqMap = this.s.streamTicketSeq ??= {};
-          for (let step = 0; step < 16; step++) {
-            const seq = seqMap[ch] ?? 0;
-            let rec;
-            try {
-              rec = await readInviteJson(kv2, channelTicketKey(ch, this.me, seq));
-            } catch {
-              break;
-            }
-            if (!isObj3(rec) || rec.v !== 1 || !isStr2(rec.frame))
-              break;
-            const bodyRaw = await decodeFrame(rec.frame, { from: owner, to: this.me, dir: "in", seq });
-            const body = bodyRaw && checkOwnerBody(bodyRaw);
-            if (!body || body.kind !== "ticket" || body.channel !== ch || body.ticket.subject !== this.me) {
-              this.s.rejected++;
-              seqMap[ch] = seq + 1;
-              break;
-            }
-            if (this.s.tickets[ch]?.cid !== body.ticket.cid && body.ticket.expires > Date.now() + EXPIRED_MS) {
-              ;
-              (this.s.replacements ??= {})[ch] = body.ticket;
-              await this.activateCandidate(ch);
-            }
-            if (this.s.tickets[ch]?.cid !== body.ticket.cid)
-              break;
-            seqMap[ch] = seq + 1;
-          }
-          const curTicket = this.s.tickets[ch];
-          const acked = this.s.ackedTicketCids ??= {};
-          if (this.isInviteChannel(ch) && curTicket && (seqMap[ch] ?? 0) > 0 && acked[ch] !== curTicket.cid) {
-            try {
-              const sig = await sign3(this.s.device, ticketAckCanon(ch, this.me, curTicket.cid));
-              await createInviteJson(kv2, channelTicketAckKey(ch, this.me, curTicket.cid), { v: 1, channel: ch, guest: this.me, cid: curTicket.cid, sig });
-              acked[ch] = curTicket.cid;
-              await this.persist();
-            } catch {
-            }
-          }
-        }
-      }
-      /** Reconciles delegated watcher commits or owner channel commits posted to streams/<ch>/commits/<epoch>. */
-      async reconcileChannelCommits() {
-        const c = connectedOf(this.t);
-        if (!c)
-          return;
-        for (const ch of Object.keys(this.s.groups)) {
-          if (!this.channelOwner(ch) || !this.canUse(ch))
-            continue;
-          try {
-            await this.reconcileRoom(ch);
-          } catch (e) {
-            if (!(e instanceof Retry))
-              throw e;
-            this.online = false;
-          }
-        }
-      }
-      /** True when the room's log holds this owner commit at `epoch`. */
-      async recordedOwnerCommit(ch, owner, epoch, commit) {
-        if (!this.canUse(ch))
           return false;
-        let rec;
         try {
-          rec = await readInviteJson(await this.conn().access.kv(ch), commitKey(ch, epoch));
+          await c.access.accept(found, this.me, prev);
+          this.s.tickets[room] = found;
+          return true;
         } catch {
-          throw new Retry("room log unavailable");
-        }
-        const ownerRec = rec && isObj3(rec) ? await verifyOwnerCommitRecord(rec, owner, ch) : void 0;
-        return !!ownerRec && ownerRec.epoch === epoch && ownerRec.commit === commit;
-      }
-      /** Applies recorded commits until the room reaches `epoch`; Retry while they are not readable yet. */
-      async catchUpTo(ch, epoch) {
-        if (this.canUse(ch))
-          await this.reconcileRoom(ch, epoch);
-        if ((this.s.groups[ch]?.epoch ?? epoch) < epoch)
-          throw new Retry("waiting for earlier room changes");
-      }
-      /** Applies the commit records in one room's log, oldest first. Returns once none is left to apply. */
-      async reconcileRoom(ch, upTo) {
-        const c = this.conn();
-        const owner = this.channelOwner(ch);
-        if (!owner)
-          return;
-        let kv2;
-        try {
-          kv2 = await c.access.kv(ch);
-        } catch {
-          throw new Retry("room unavailable");
-        }
-        for (let step = 0; step < 16; step++) {
-          const g = this.s.groups[ch];
-          if (!g || upTo !== void 0 && g.epoch >= upTo)
-            return;
-          let rec;
-          try {
-            rec = await readInviteJson(kv2, commitKey(ch, g.epoch));
-          } catch {
-            throw new Retry("room log unavailable");
-          }
-          if (!rec || !isObj3(rec))
-            return;
-          if (rec.v === 1 && rec.channel === ch && rec.epoch === g.epoch && isStr2(rec.commit) && isObj3(rec.auth)) {
-            const auth = rec.auth;
-            if (auth.admitter === this.me) {
-              const mine = (this.s.inviteAuths ?? []).find((x) => x.pendingPub?.commitKey === commitKey(ch, g.epoch) && x.pendingPub.next && !x.pendingPub.applied);
-              if (!mine || JSON.stringify(mine.pendingPub.commitRec) !== JSON.stringify(rec))
-                return;
-              this.applyAdmit(mine);
-              await this.persist();
-              continue;
-            }
-            await this.drain(ch).catch(() => void 0);
-            if (this.s.tails[ch]?.cursor.more)
-              throw new Retry("replaying previous epoch");
-            const when = admissionTime(rec.admittedAt, auth.policy?.expiresAt);
-            const at = typeof when === "number" ? when : Infinity;
-            const expires = Date.parse(auth.policy?.expiresAt);
-            const next = await advance(this.s.groups[ch], owner, rec.commit, auth, { now: Math.min(Date.now(), Number.isFinite(expires) ? expires : Date.now(), at) });
-            this.s.groups[ch] = next;
-            const existingCh = this.s.rooms.find((x) => x.id === ch);
-            if (existingCh && !existingCh.members.includes(auth.guest))
-              existingCh.members.push(auth.guest);
-            if (!this.s.members.some((m) => m.id === auth.guest)) {
-              const admRaw = await readInviteJson(kv2, inviteAdmittedKey(auth.policy.inviteId, auth.guest)).catch(() => void 0);
-              const adm = admRaw ? await verifyInviteAdmitted(admRaw, auth.admitter, auth.policy.inviteId, ch) : void 0;
-              const name2 = guestName(adm?.name ?? "Member", this.s.members.map((m) => m.name));
-              this.s.members.push({ id: auth.guest, name: name2, role: adm ? guestRole(auth.policy, adm.role) : "agent", paused: false });
-            }
-            this.dropStale();
-            await this.persist();
-            continue;
-          }
-          const ownerRec = await verifyOwnerCommitRecord(rec, owner, ch);
-          if (ownerRec && ownerRec.epoch === g.epoch) {
-            if (!this.isInviteChannel(ch))
-              return;
-            await this.drain(ch).catch(() => void 0);
-            if (this.s.tails[ch]?.cursor.more)
-              throw new Retry("replaying previous epoch");
-            const next = await advance(this.s.groups[ch], owner, ownerRec.commit);
-            if (!next.members.includes(this.me)) {
-              this.dropChannel(ch);
-              await this.persist();
-              return;
-            }
-            this.s.groups[ch] = next;
-            if (ownerRec.metaPacket && ownerRec.metaEpoch === next.epoch) {
-              await this.applySealedMeta(ch, owner, next.epoch, ownerRec.metaPacket).catch(() => void 0);
-            }
-            this.dropStale();
-            await this.persist();
-            continue;
-          }
-          return;
+          return false;
         }
       }
-      /** Applies an admission this agent prepared, once its commit record is in the room's log. */
-      applyAdmit(auth) {
-        const p = auth.pendingPub;
-        if (!p || p.applied || !p.next)
-          return;
-        this.s.groups[auth.channel] = p.next;
-        if (p.member) {
-          const i = this.s.members.findIndex((m) => m.id === p.member.id);
-          if (i < 0)
-            this.s.members.push(p.member);
-        }
-        if (p.room) {
-          const idx = this.s.rooms.findIndex((c) => c.id === auth.channel);
-          if (idx < 0)
-            this.s.rooms.push(p.room);
-          else
-            this.s.rooms[idx] = p.room;
-        }
-        p.applied = true;
-        this.dropStale();
-      }
-      async flushPendingInvitePub(akv, auth) {
-        const p = auth.pendingPub;
-        if (!p)
-          return;
-        if (!await this.publishable())
-          throw new Retry("backup not confirmed");
-        const finish = () => {
-          delete auth.pendingPub;
-          if (auth.offPending) {
-            auth.status = "revoked";
-            delete auth.offPending;
-          } else
-            auth.status = auth.policy.mode === "person" ? "admitted" : "watching";
-        };
-        if (p.next && !p.applied) {
-          let won;
-          try {
-            await createInviteJson(akv, p.commitKey, p.commitRec);
-            won = true;
-          } catch (e) {
-            if (e?.message !== "Invite record conflict")
-              throw e;
-            won = false;
-          }
-          if (!won) {
-            await restoreUnpublished(this.s.groups[auth.channel]);
-            finish();
-            if (auth.status === "admitted")
-              auth.status = "watching";
-            await this.persist();
-            return;
-          }
-          this.applyAdmit(auth);
-          await this.persist();
-        } else {
-          await createInviteJson(akv, p.commitKey, p.commitRec);
-        }
-        await createInviteJson(akv, p.welcomeKey, p.welcomeRec);
-        await createInviteJson(akv, p.admittedKey, p.admittedRec);
-        auth.done = unique([...auth.done ?? [], p.guest]);
-        finish();
-        await this.persist();
-      }
-      /** Watcher duty: verify guest JoinClaims on authorized invites and admit via 2-permission UCAN + DELEGATED_ADMIT_EXT. */
-      async processInviteAuths() {
-        const auths = this.s.inviteAuths;
-        if (!auths?.length || this.s.status !== "active")
-          return;
-        if (this.s.members.find((m) => m.id === this.me)?.paused)
-          return;
-        for (const auth of auths) {
-          if (auth.status === "publishing" && auth.pendingPub) {
-            try {
-              const handle2 = await this.admitterHandleFor(auth);
-              await this.flushPendingInvitePub(await handle2.kv(), auth);
-            } catch {
-            }
-          }
-          if (auth.status !== "watching")
-            continue;
-          if (Date.parse(auth.policy.expiresAt) <= Date.now()) {
-            auth.status = "failed";
-            auth.error = "invite expired";
-            continue;
-          }
-          if (!this.s.groups[auth.channel])
-            continue;
-          let handle;
-          try {
-            handle = await this.admitterHandleFor(auth);
-          } catch {
-            continue;
-          }
-          const akv = await handle.kv();
-          const owner = this.channelOwner(auth.channel);
-          try {
-            const st = owner ? await verifyInviteStatus(await readInviteJson(akv, inviteStatusKey(auth.inviteId)), owner, auth.inviteId) : void 0;
-            if (st === "off") {
-              auth.status = "revoked";
-              continue;
-            }
-            if (st === "used" && auth.policy.mode === "person") {
-              auth.status = "admitted";
-              continue;
-            }
-          } catch {
-            continue;
-          }
-          let guests;
-          try {
-            guests = claimGuests(auth.inviteId, await listInviteKeys(akv, inviteClaimsPrefix(auth.inviteId)));
-          } catch {
-            continue;
-          }
-          if (auth.policy.mode === "person" && guests.some((gid) => this.s.groups[auth.channel]?.members.includes(gid))) {
-            auth.done = unique([...auth.done ?? [], ...guests.filter((gid) => this.s.groups[auth.channel].members.includes(gid))]);
-            auth.status = "admitted";
-            continue;
-          }
-          for (const guest of guests) {
-            if (auth.status !== "watching")
-              break;
-            const g = this.s.groups[auth.channel];
-            if (!g)
-              break;
-            if (auth.done?.includes(guest))
-              continue;
-            const seen = () => {
-              auth.done = unique([...auth.done ?? [], guest]);
-              if (auth.policy.mode === "person")
-                auth.status = "admitted";
-            };
-            if (g.members.includes(guest)) {
-              seen();
-              continue;
-            }
-            if (g.members.length >= MAX_ROOM_MEMBERS)
-              break;
-            try {
-              if (await readInviteJson(akv, inviteWelcomeKey(auth.inviteId, guest))) {
-                seen();
-                continue;
-              }
-            } catch {
-              continue;
-            }
-            try {
-              if (await readInviteJson(akv, commitKey(auth.channel, g.epoch)))
-                break;
-            } catch {
-              break;
-            }
-            let claimRaw;
-            try {
-              claimRaw = await readInviteJson(akv, inviteClaimKey(auth.inviteId, guest));
-            } catch {
-              continue;
-            }
-            if (!claimRaw)
-              continue;
-            const claim = await verifyJoinClaim(claimRaw, auth.inviteId, auth.channel).catch(() => void 0);
-            if (!claim || claim.guest !== guest || !await verifyRecipientBinding(auth.policy, claim, { verifyEmail: this.verifyEmail }).catch(() => false)) {
-              auth.done = unique([...auth.done ?? [], guest]);
-              this.s.rejected++;
-              continue;
-            }
-            let spent = false;
-            try {
-              const targetMs = Math.min(Date.parse(auth.policy.expiresAt), Date.now() + INVITE_LIFETIME_MS);
-              const guestTicket = await handle.issueGuestTicket(auth.channel, claim.guest, claim.session, targetMs);
-              const fromEpoch = g.epoch;
-              const res = await addByInvite(g, claim.guest, claim.keyPackage, auth.policy);
-              spent = true;
-              const name2 = guestName(claim.name, this.s.members.filter((m) => m.id !== claim.guest).map((m) => m.name));
-              const role = guestRole(auth.policy, claim.role);
-              const member = { id: claim.guest, name: name2, role, paused: false };
-              const curCh = this.s.rooms.find((c) => c.id === auth.channel) ?? { id: auth.channel, name: "", members: [...g.members] };
-              const nextMembers = unique([...curCh.members, claim.guest]);
-              const updatedCh = { ...curCh, members: nextMembers };
-              const nextMemberRows = [...this.s.members.filter((m) => m.id !== claim.guest), member];
-              const metaMembers = nextMembers.map((id) => nextMemberRows.find((m) => m.id === id) ?? { id, name: "Member", role: "human", paused: false });
-              const sealedMeta = await seal3(res.group, JSON.stringify({ t: "meta", v: V, e: res.group.epoch, room: updatedCh, members: metaMembers }));
-              const commitRec = { v: 1, channel: auth.channel, epoch: fromEpoch, inviteId: auth.inviteId, commit: res.commit, auth: res.auth, admittedAt: Date.now() };
-              const welcomeRec = await signInviteWelcome(this.s.device, { inviteId: auth.inviteId, room: auth.channel, guest: claim.guest, commitEpoch: sealedMeta.group.epoch, welcome: res.welcome, ticket: guestTicket, metaEpoch: sealedMeta.group.epoch, metaPacket: sealedMeta.packet });
-              const admittedRec = await signInviteAdmitted(this.s.device, { inviteId: auth.inviteId, room: auth.channel, epoch: sealedMeta.group.epoch, guest: claim.guest, session: claim.session, name: name2, role, ticket: guestTicket, commit: res.commit, auth: res.auth });
-              auth.status = "publishing";
-              auth.pendingPub = {
-                guest: claim.guest,
-                commitKey: commitKey(auth.channel, fromEpoch),
-                commitRec,
-                welcomeKey: inviteWelcomeKey(auth.inviteId, claim.guest),
-                welcomeRec,
-                admittedKey: inviteAdmittedKey(auth.inviteId, claim.guest),
-                admittedRec,
-                next: sealedMeta.group,
-                room: updatedCh,
-                member,
-                applied: false
-              };
-              await this.persist();
-              await this.flushPendingInvitePub(akv, auth);
-            } catch (e) {
-              if (auth.status === "publishing")
-                break;
-              if (spent)
-                await restoreUnpublished(g).catch(() => void 0);
-              if (e instanceof MlsFailure || e instanceof Error && /mls:/.test(e.message)) {
-                auth.done = unique([...auth.done ?? [], guest]);
-                this.s.rejected++;
-              }
-              continue;
-            }
-          }
-        }
-        await this.syncInviteListeners();
-      }
-      /** Keep enough single-use packages published; persist the device before publishing the batch. */
       async replenish() {
-        if (this.s.status !== "active" || !this.s.inCursor)
+        if (this.s.status !== "active" || this.s.enrollmentMode === "invite" || !this.s.inCursor)
           return;
-        const d = this.s.device;
-        if (d.packages.length >= LOW_PACKAGES && (this.s.nextCheck ?? 0) > Date.now())
-          return;
-        const usable = (await Promise.all(d.packages.map((p) => usablePackage(d.id, p)))).filter(Boolean).length;
-        this.s.nextCheck = Date.now() + 36e5;
-        if (usable >= LOW_PACKAGES)
+        if (this.s.device.packages.length >= LOW_PACKAGES)
           return;
         if (this.s.ctl.some((w) => w.key.startsWith(outbox(this.me))))
+          return;
+        const usable = (await Promise.all(this.s.device.packages.map((p) => usablePackage(this.me, p)))).filter(Boolean).length;
+        if (usable >= LOW_PACKAGES)
           return;
         const fresh = await replenish(this.s.device, AGENT_PACKAGES - usable);
         if (!fresh.length)
           return;
         const seq = this.s.outSeq++;
-        this.enqueueCtl(outbox(this.me) + seqKey(seq), await encodeFrame(this.s.device, { from: this.me, to: this.s.owner, dir: "out", seq }, { kind: "packages", packages: fresh }));
+        const frame = await encodeFrame(this.s.device, { from: this.me, to: "*", dir: "out", seq }, {
+          kind: "packages",
+          packages: fresh
+        });
+        this.enqueueCtl(outbox(this.me) + seqKey(seq), frame);
         await this.persist();
-        await this.flushCtl();
       }
-      onPost(post3) {
-        this.maybeWake(post3);
-      }
-      role(id) {
-        return this.s.members.find((m) => m.id === id)?.role;
-      }
-      maybeWake(post3) {
-        if (post3.sender === this.me || !post3.mentions.includes(this.me))
-          return;
-        if (this.s.members.find((m) => m.id === this.me)?.paused)
-          return;
-        if (this.s.woken.includes(post3.id))
-          return;
-        if (this.role(post3.sender) === "agent" && this.agentDepth(post3) >= LOOP_CAP)
-          return;
-        this.s.wakes.push(post3);
-        if (this.s.wakes.length > MAX_WAKES)
-          this.s.wakes.splice(0, this.s.wakes.length - MAX_WAKES);
-        this.s.woken.push(post3.id);
-        if (this.s.woken.length > MAX_WOKEN)
-          this.s.woken.splice(0, this.s.woken.length - MAX_WOKEN);
-      }
-      /** Longest run of agent-authored posts via reply chain or channel tail. */
-      agentDepth(post3) {
-        let chain2 = 0;
-        const seen = /* @__PURE__ */ new Set();
-        for (let p = post3; p && !seen.has(p.id) && this.role(p.sender) === "agent"; ) {
-          chain2++;
-          seen.add(p.id);
-          const parent2 = p.replyTo;
-          p = parent2 ? this.s.messages.find((m) => m.id === parent2) : void 0;
+      async verifyControlProof(proof, from3, ability, room) {
+        const account = connectedOf(this.t)?.access.account;
+        if (!account || !proof)
+          return false;
+        try {
+          await verifyCapabilityProof(proof, {
+            account,
+            ...room !== void 0 ? { room } : {},
+            ability,
+            signerDid: from3,
+            atMs: Date.now(),
+            revokedCids: this.revokedSet()
+          });
+          return true;
+        } catch {
+          return false;
         }
-        let tail2 = 0;
-        const list = this.s.messages.filter((m) => m.room === post3.room);
-        for (let i = list.length - 1; i >= 0 && this.role(list[i].sender) === "agent"; i--)
-          tail2++;
-        return Math.max(chain2, tail2);
+      }
+      async pollInbox() {
+        const c = connectedOf(this.t);
+        if (!c)
+          return true;
+        const prefix = inbox(this.me);
+        const seqs = await this.listSeqs(prefix);
+        while (seqs.has(this.s.inCursor) && !this.s.fault && this.s.status !== "revoked") {
+          const seq = this.s.inCursor;
+          const raw = await net2(() => this.t.read(prefix + seqKey(seq)));
+          if (!raw)
+            break;
+          const env = parseJson(raw);
+          const from3 = isObj3(env) && isStr2(env.from) ? env.from : "";
+          const body = from3 ? await decodeFrame(raw, { from: from3, to: this.me, dir: "in", seq }) : void 0;
+          if (!body) {
+            this.online = false;
+            return false;
+          }
+          this.s.inCursor++;
+          if (body.kind === "welcome" && body.ticket && c.access.account) {
+            if (body.auth?.committer !== from3) {
+              this.s.fault = "welcome committer mismatch";
+              this.online = false;
+              return false;
+            }
+            if (body.metaKey)
+              this.s.metaKeys[body.channel] = body.metaKey;
+            let welcomeTicket = body.ticket;
+            try {
+              await c.access.accept(welcomeTicket, this.me);
+              this.s.tickets[body.channel] = welcomeTicket;
+            } catch {
+              let recovered;
+              for (let i = 0; i < LOOKAHEAD; i++) {
+                const aheadSeq = this.s.inCursor + i;
+                if (!seqs.has(aheadSeq))
+                  break;
+                const aRaw = await net2(() => this.t.read(prefix + seqKey(aheadSeq)));
+                if (!aRaw)
+                  break;
+                const aEnv = parseJson(aRaw);
+                const aFrom = isObj3(aEnv) && isStr2(aEnv.from) ? aEnv.from : "";
+                const aBody = aFrom ? await decodeFrame(aRaw, { from: aFrom, to: this.me, dir: "in", seq: aheadSeq }) : void 0;
+                if (!aBody)
+                  break;
+                if (aBody.kind === "revoked" || aBody.kind === "removed" && aBody.channel === body.channel)
+                  break;
+                if (aBody.kind === "ticket" && aBody.channel === body.channel) {
+                  const laterTk = parseTicket(aBody.ticket, body.channel);
+                  if (laterTk && laterTk.subject === this.me && laterTk.expires > Date.now() + EXPIRED_MS) {
+                    recovered = laterTk;
+                  }
+                }
+              }
+              if (!recovered)
+                continue;
+              try {
+                await c.access.accept(recovered, this.me);
+                welcomeTicket = recovered;
+                this.s.tickets[body.channel] = recovered;
+              } catch {
+                continue;
+              }
+            }
+            const g = await join2(this.s.device, c.access.account, body.channel, body.welcome, body.auth, {
+              revokedCids: this.revokedSet()
+            });
+            this.s.groups[body.channel] = g;
+            this.syncRoomMembers(body.channel, g.members);
+            if (body.metaKey) {
+              this.s.metaKeys[body.channel] = body.metaKey;
+              try {
+                const roomKv = await c.access.kv(body.channel);
+                const encMeta = await readInviteJson(roomKv, roomMetaEncKey(body.channel));
+                if (encMeta !== void 0) {
+                  const decMeta = await decryptRoomMeta(body.channel, body.metaKey, typeof encMeta === "string" ? encMeta : JSON.stringify(encMeta));
+                  if (decMeta?.name) {
+                    const idx = this.s.rooms.findIndex((r) => r.id === body.channel);
+                    if (idx >= 0)
+                      this.s.rooms[idx] = { ...this.s.rooms[idx], name: decMeta.name };
+                  }
+                  if (Array.isArray(decMeta?.members)) {
+                    for (const m of decMeta.members) {
+                      const pm = parseMember(m);
+                      if (pm)
+                        this.upsertMember(pm, true);
+                    }
+                  }
+                }
+              } catch {
+              }
+            }
+            this.s.status = "active";
+          } else if (body.kind === "ticket" && body.ticket) {
+            let supersededByLater = false;
+            for (let i = 0; i < LOOKAHEAD; i++) {
+              const aheadSeq = this.s.inCursor + i;
+              if (!seqs.has(aheadSeq))
+                break;
+              const aRaw = await net2(() => this.t.read(prefix + seqKey(aheadSeq)));
+              if (!aRaw)
+                break;
+              const aEnv = parseJson(aRaw);
+              const aFrom = isObj3(aEnv) && isStr2(aEnv.from) ? aEnv.from : "";
+              const aBody = aFrom ? await decodeFrame(aRaw, { from: aFrom, to: this.me, dir: "in", seq: aheadSeq }) : void 0;
+              if (!aBody)
+                break;
+              if (aBody.kind === "revoked" || aBody.kind === "removed" && aBody.channel === body.channel) {
+                supersededByLater = true;
+                break;
+              }
+              if (aBody.kind === "ticket" && aBody.channel === body.channel) {
+                const laterTk = parseTicket(aBody.ticket, body.channel);
+                if (laterTk && laterTk.subject === this.me && laterTk.expires > Date.now() + EXPIRED_MS) {
+                  supersededByLater = true;
+                  break;
+                }
+              }
+            }
+            if (supersededByLater || body.ticket.expires <= Date.now() + EXPIRED_MS)
+              continue;
+            const prev = this.s.tickets[body.channel];
+            try {
+              await c.access.accept(body.ticket, this.me, prev);
+              this.s.tickets[body.channel] = body.ticket;
+              if (this.s.replacements)
+                delete this.s.replacements[body.channel];
+            } catch {
+              (this.s.replacements ??= {})[body.channel] = body.ticket;
+            }
+          } else if (body.kind === "removed") {
+            const ok2 = await this.verifyControlProof(body.proof, from3, "room.remove", body.channel);
+            if (!ok2) {
+              this.s.fault = "unauthorized removed control frame";
+              this.online = false;
+              return false;
+            }
+            await this.dropRoom(body.channel);
+          } else if (body.kind === "revoked") {
+            const anyRoom = Object.keys(this.s.groups)[0];
+            const ok2 = anyRoom ? await this.verifyControlProof(body.proof, from3, "room.remove", anyRoom) : await this.verifyControlProof(body.proof, from3, "room.create");
+            if (!ok2) {
+              this.s.fault = "unauthorized revoked control frame";
+              this.online = false;
+              return false;
+            }
+            for (const r of Object.keys(this.s.groups))
+              connectedOf(this.t)?.access.forget?.(r);
+            this.s.groups = {};
+            this.s.rooms = [];
+            this.s.messages = [];
+            this.s.tickets = {};
+            this.s.tails = {};
+            this.s.seqs = {};
+            this.s.metaKeys = {};
+            this.s.status = "revoked";
+            this.online = false;
+            return false;
+          } else if (body.kind === "pause" && typeof body.paused === "boolean") {
+            const anyRoom = Object.keys(this.s.groups)[0];
+            const ok2 = anyRoom ? await this.verifyControlProof(body.proof, from3, "room.admit", anyRoom) : await this.verifyControlProof(body.proof, from3, "room.create");
+            if (ok2) {
+              const meM = this.s.members.find((m) => m.id === this.me);
+              if (meM)
+                meM.paused = body.paused;
+            }
+          }
+        }
+        return true;
       }
     };
   }
@@ -41273,32 +41613,8 @@ import { randomBytes as randomBytes2 } from "crypto";
 init_errors();
 
 // ../courier/dist/canonical.js
+init_canonical_json();
 import { createHash } from "crypto";
-
-// ../courier/dist/canonical-json.js
-init_errors();
-var MAX_CANONICAL_DEPTH = 64;
-function canonicalJson(value2) {
-  return canonicalize(value2, 1);
-}
-function canonicalize(value2, depth) {
-  if (typeof value2 === "number") {
-    if (!Number.isFinite(value2))
-      throw new CourierError("canonical-invalid", "Not hashable: a number is not finite (for example 1e999).");
-    return JSON.stringify(value2);
-  }
-  if (value2 === null || typeof value2 !== "object")
-    return JSON.stringify(value2) ?? "null";
-  if (depth > MAX_CANONICAL_DEPTH)
-    throw new CourierError("canonical-invalid", `Not hashable: nested deeper than ${MAX_CANONICAL_DEPTH} levels.`);
-  if (Array.isArray(value2))
-    return `[${value2.map((item) => canonicalize(item, depth + 1)).join(",")}]`;
-  const source = value2;
-  const entries = Object.keys(source).sort().flatMap((key) => source[key] === void 0 ? [] : [`${JSON.stringify(key)}:${canonicalize(source[key], depth + 1)}`]);
-  return `{${entries.join(",")}}`;
-}
-
-// ../courier/dist/canonical.js
 function requestHash(request) {
   return createHash("sha256").update(canonicalJson(request), "utf8").digest("hex");
 }
@@ -45079,7 +45395,7 @@ async function restoreVerifiedGrant(profile, key, payload) {
 async function waitForSpaceReady(probe, options = {}) {
   const timeoutMs = options.timeoutMs ?? 15e4;
   const delaysMs = options.delaysMs ?? [2e3, 3e3, 5e3, 8e3, 13e3];
-  const sleep6 = options.sleep ?? ((ms2) => new Promise((resolve2) => setTimeout(resolve2, ms2)));
+  const sleep7 = options.sleep ?? ((ms2) => new Promise((resolve2) => setTimeout(resolve2, ms2)));
   const now = options.now ?? Date.now;
   const started = now();
   const deadline = started + timeoutMs;
@@ -45091,7 +45407,7 @@ async function waitForSpaceReady(probe, options = {}) {
     if (current >= deadline)
       return false;
     options.onWait?.(current - started);
-    await sleep6(Math.min(delaysMs[attempt++] ?? 15e3, deadline - current));
+    await sleep7(Math.min(delaysMs[attempt++] ?? 15e3, deadline - current));
   }
 }
 function pendingSpaceError(profile) {
@@ -55765,21 +56081,7 @@ import { credentialRequirementDigest as credentialRequirementDigest3 } from "@ti
 // ../courier/dist/mls/access.js
 init_ed255192();
 init_base2();
-
-// ../courier/dist/mls/space.js
-var SPACE_ID = /^tinycloud:pkh:eip155:([1-9]\d*):(0x[0-9a-fA-F]{40}):agents$/;
-function spaceKey(spaceId) {
-  if (typeof spaceId !== "string")
-    return void 0;
-  const m = SPACE_ID.exec(spaceId);
-  return m ? `tinycloud:pkh:eip155:${m[1]}:${m[2].toLowerCase()}:agents` : void 0;
-}
-function sameSpace2(a, b) {
-  const ka = spaceKey(a);
-  return ka !== void 0 && ka === spaceKey(b);
-}
-
-// ../courier/dist/mls/access.js
+init_space();
 init_ports();
 var AccessError = class extends Error {
   code;
@@ -55789,7 +56091,7 @@ var AccessError = class extends Error {
     this.name = "AccessError";
   }
 };
-var fail7 = (code3, m) => {
+var fail8 = (code3, m) => {
   throw new AccessError(code3, m);
 };
 var GRANT_EXPIRY_MS = 7 * 864e5;
@@ -55804,12 +56106,12 @@ var CHANNEL = /^[A-Za-z0-9_-]{1,128}$/;
 var INVITE_ID2 = /^[A-Za-z0-9_-]{8,128}$/;
 var fn = (o, names, what) => {
   if (!o || typeof o !== "object")
-    fail7("invalid-input", `${what} is required`);
+    fail8("invalid-input", `${what} is required`);
   for (const n of names)
     if (typeof o[n] !== "function")
-      fail7("invalid-input", `${what} lacks ${n}()`);
+      fail8("invalid-input", `${what} lacks ${n}()`);
 };
-var sleep4 = (ms2) => new Promise((r) => setTimeout(r, ms2));
+var sleep5 = (ms2) => new Promise((r) => setTimeout(r, ms2));
 async function retry(op) {
   let last;
   for (let i = 0; i < RETRIES; i++) {
@@ -55820,22 +56122,22 @@ async function retry(op) {
         throw e;
       last = e;
     }
-    await sleep4(50 * 2 ** i);
+    await sleep5(50 * 2 ** i);
   }
   throw last instanceof AccessError ? last : new AccessError("unavailable", "TinyCloud host unavailable");
 }
 var unwrap2 = (r, what) => {
   if (!r || typeof r !== "object")
-    fail7("unavailable", `${what}: no result`);
+    fail8("unavailable", `${what}: no result`);
   if (!r.ok)
-    fail7("unavailable", `${what} failed${r.error?.code ? ` (${r.error.code})` : ""}`);
+    fail8("unavailable", `${what} failed${r.error?.code ? ` (${r.error.code})` : ""}`);
   return r.data;
 };
 var notFound = (r) => r.ok === false && (r.error?.code === "NOT_FOUND" || r.error?.code === "DELEGATION_NOT_FOUND");
 function parseAccount(account, spaceId) {
-  const m = ACCOUNT2.exec(account) ?? fail7("invalid-input", "account must be a lower-case did:pkh:eip155 account");
+  const m = ACCOUNT2.exec(account) ?? fail8("invalid-input", "account must be a lower-case did:pkh:eip155 account");
   if (!sameSpace2(spaceId, `tinycloud:pkh:eip155:${m[1]}:${m[2]}:agents`))
-    fail7("forbidden", "space is not the account agents space");
+    fail8("forbidden", "space is not the account agents space");
   return { chain: Number(m[1]), address: m[2] };
 }
 var LOOPBACK = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -55844,10 +56146,10 @@ var originOf = (host) => {
   try {
     u = new URL(String(host));
   } catch {
-    return fail7("invalid-input", "invalid host");
+    return fail8("invalid-input", "invalid host");
   }
   if (typeof host !== "string" || u.protocol !== "https:" && !(u.protocol === "http:" && LOOPBACK.has(u.hostname)))
-    fail7("invalid-input", "invalid host");
+    fail8("invalid-input", "invalid host");
   return u.origin;
 };
 function verifyHost(host, expected) {
@@ -55855,29 +56157,46 @@ function verifyHost(host, expected) {
   try {
     actual = originOf(host);
   } catch {
-    return fail7("forbidden", "grant host is malformed");
+    return fail8("forbidden", "grant host is malformed");
   }
   if (actual !== expected)
-    fail7("forbidden", "grant is for another host");
+    fail8("forbidden", "grant is for another host");
 }
 var checkChannel = (c) => {
   if (typeof c !== "string" || !CHANNEL.test(c))
-    fail7("invalid-input", "invalid channel id");
+    fail8("invalid-input", "invalid channel id");
 };
 var checkInviteId = (id) => {
   if (typeof id !== "string" || !INVITE_ID2.test(id))
-    fail7("invalid-input", "invalid invite id");
+    fail8("invalid-input", "invalid invite id");
 };
 var checkDevice = (d, what) => {
   if (typeof d !== "string" || !DEVICE2.test(d))
-    fail7("invalid-input", `${what} must be an Ed25519 did:key`);
+    fail8("invalid-input", `${what} must be an Ed25519 did:key`);
 };
 function channelPermissions(channel, agent, spaceId) {
   checkChannel(channel);
   checkDevice(agent, "agent");
   return [
     { service: "tinycloud.kv", space: spaceId, path: `${STREAM}${channel}/`, actions: ["get", "list", "sync"] },
-    { service: "tinycloud.kv", space: spaceId, path: `${STREAM}${channel}/${agent}/`, actions: ["put"] },
+    { service: "tinycloud.kv", space: spaceId, path: `${STREAM}${channel}/msg/${agent}/`, actions: ["put"] },
+    { service: "tinycloud.kv", space: spaceId, path: REVOCATIONS, actions: ["get", "list"] },
+    { service: "tinycloud.hooks", space: spaceId, path: `kv/${STREAM}${channel}`, actions: ["subscribe"] }
+  ];
+}
+function inviteExternalPermissions(inviteId, channel, spaceId) {
+  checkInviteId(inviteId);
+  checkChannel(channel);
+  return [
+    { service: "tinycloud.courier", space: spaceId, path: `rooms/${channel}`, actions: ["room.join"] },
+    { service: "tinycloud.kv", space: spaceId, path: `${STREAM}${channel}/`, actions: ["get", "list", "sync"] },
+    { service: "tinycloud.kv", space: spaceId, path: `${STREAM}${channel}/commits/`, actions: ["put"] },
+    { service: "tinycloud.kv", space: spaceId, path: `${STREAM}${channel}/msg/`, actions: ["put"] },
+    { service: "tinycloud.kv", space: spaceId, path: `${ROOMS}${channel}/meta.json`, actions: ["get"] },
+    { service: "tinycloud.kv", space: spaceId, path: `${ROOMS}${channel}/meta-enc.json`, actions: ["get"] },
+    { service: "tinycloud.kv", space: spaceId, path: `${INVITES}${inviteId}/policy.json`, actions: ["get"] },
+    { service: "tinycloud.kv", space: spaceId, path: `${INVITES}${inviteId}/status`, actions: ["get"] },
+    { service: "tinycloud.kv", space: spaceId, path: REVOCATIONS, actions: ["get", "list"] },
     { service: "tinycloud.hooks", space: spaceId, path: `kv/${STREAM}${channel}`, actions: ["subscribe"] }
   ];
 }
@@ -55904,41 +56223,41 @@ function inviteAdmitterPermissions(inviteId, channel, spaceId) {
     { service: "tinycloud.hooks", space: spaceId, path: `kv/${INVITES}${inviteId}/claims`, actions: ["subscribe"] }
   ];
 }
-var fullService = (s) => s === "kv" || s === "tinycloud.kv" ? "tinycloud.kv" : s === "hooks" || s === "tinycloud.hooks" ? "tinycloud.hooks" : "";
-var fullAction = (svc, a) => typeof a === "string" ? a.includes("/") ? a : `${svc}/${a}` : fail7("forbidden", "grant action is malformed");
+var fullService = (s) => s === "kv" || s === "tinycloud.kv" ? "tinycloud.kv" : s === "hooks" || s === "tinycloud.hooks" ? "tinycloud.hooks" : s === "courier" || s === "tinycloud.courier" ? "tinycloud.courier" : "";
+var fullAction = (svc, a) => typeof a === "string" ? a.includes("/") ? a : `${svc}/${a}` : fail8("forbidden", "grant action is malformed");
 function expectedMapFrom(perms) {
   const out = /* @__PURE__ */ new Map();
   for (const p of perms) {
     const svc = fullService(p.service);
     if (!svc)
-      fail7("forbidden", "grant names an unexpected service");
+      fail8("forbidden", "grant names an unexpected service");
     out.set(`${svc}\0${p.path}`, p.actions.map((a) => fullAction(svc, a)));
   }
   return out;
 }
 function exactEntries(entries, want, spaceId) {
   if (!Array.isArray(entries))
-    fail7("forbidden", "grant lacks resource breakdown");
+    fail8("forbidden", "grant lacks resource breakdown");
   const seen = /* @__PURE__ */ new Set();
   for (const r of entries) {
     if (!r || typeof r !== "object")
-      fail7("forbidden", "grant resource is malformed");
+      fail8("forbidden", "grant resource is malformed");
     const svc = fullService(r.service);
     if (!svc || !sameSpace2(r.space, spaceId))
-      fail7("forbidden", "grant names another service or space");
+      fail8("forbidden", "grant names another service or space");
     if (r.caveats !== void 0 && !(Array.isArray(r.caveats) && r.caveats.length === 0))
-      fail7("forbidden", "grant carries caveats");
+      fail8("forbidden", "grant carries caveats");
     const key = `${svc}\0${r.path}`;
-    const acts = want.get(key) ?? fail7("forbidden", "grant names an unexpected path");
+    const acts = want.get(key) ?? fail8("forbidden", "grant names an unexpected path");
     if (!Array.isArray(r.actions))
-      fail7("forbidden", "grant actions are malformed");
+      fail8("forbidden", "grant actions are malformed");
     const got = [...new Set(r.actions.map((a) => fullAction(svc, a)))].sort();
     if (seen.has(key) || got.join() !== [...acts].sort().join())
-      fail7("forbidden", "grant actions differ from the expected scope");
+      fail8("forbidden", "grant actions differ from the expected scope");
     seen.add(key);
   }
   if (seen.size !== want.size)
-    fail7("forbidden", "grant is missing a required scope");
+    fail8("forbidden", "grant is missing a required scope");
 }
 function exactScope(entries, channel, agent, spaceId) {
   exactEntries(entries, expectedMapFrom(channelPermissions(channel, agent, spaceId)), spaceId);
@@ -55949,25 +56268,28 @@ function exactAdmitterScope(entries, inviteId, channel, spaceId) {
 function exactClaimScope(entries, inviteId, spaceId) {
   exactEntries(entries, expectedMapFrom(inviteClaimPermissions(inviteId, spaceId)), spaceId);
 }
+function exactInviteExternalScope(entries, inviteId, channel, spaceId) {
+  exactEntries(entries, expectedMapFrom(inviteExternalPermissions(inviteId, channel, spaceId)), spaceId);
+}
 function verifyCommon(d, o) {
   const now = o.now ?? Date.now();
   const { address, chain: chain2 } = parseAccount(o.account, o.spaceId);
   if (!d || typeof d !== "object" || typeof d.cid !== "string" || !d.cid || typeof d.delegationHeader?.Authorization !== "string")
-    fail7("forbidden", "malformed grant");
+    fail8("forbidden", "malformed grant");
   if (d.delegateDID !== o.delegate)
-    fail7("forbidden", "grant is not for this session");
+    fail8("forbidden", "grant is not for this session");
   if (!sameSpace2(d.spaceId, o.spaceId))
-    fail7("forbidden", "grant is for another space");
+    fail8("forbidden", "grant is for another space");
   if (String(d.ownerAddress).toLowerCase() !== address || Number(d.chainId) !== chain2)
-    fail7("forbidden", "grant is from another account");
+    fail8("forbidden", "grant is from another account");
   verifyHost(d.host, originOf(o.host));
   if (d.disableSubDelegation !== o.disableSubDelegation)
-    fail7("forbidden", o.disableSubDelegation ? "grant must be terminal" : "grant must permit sub-delegation");
+    fail8("forbidden", o.disableSubDelegation ? "grant must be terminal" : "grant must permit sub-delegation");
   const exp = d.expiry instanceof Date ? d.expiry.getTime() : NaN;
   if (!Number.isFinite(exp) || exp <= now + MARGIN_MS)
-    fail7("forbidden", "grant expired");
+    fail8("forbidden", "grant expired");
   if (exp > now + (o.maxMs ?? GRANT_EXPIRY_MS) + MARGIN_MS)
-    fail7("forbidden", "grant expiry too long");
+    fail8("forbidden", "grant expiry too long");
   return exp;
 }
 function verifyGrant(d, o) {
@@ -55977,18 +56299,18 @@ function verifyGrant(d, o) {
 }
 function verifyAdmitterTicket(t, o) {
   if (!t || typeof t !== "object" || t.channel !== o.channel)
-    fail7("forbidden", "admitter ticket channel mismatch");
+    fail8("forbidden", "admitter ticket channel mismatch");
   const d = decode11(t);
   const exp = verifyCommon(d, { delegate: o.session, account: o.account, spaceId: o.spaceId, host: o.host, disableSubDelegation: false, now: o.now, maxMs: INVITE_GRANT_EXPIRY_MS });
   exactAdmitterScope(d.resources, o.inviteId, o.channel, o.spaceId);
   return { delegation: d, expires: exp };
 }
-function verifyClaimTicket(t, o) {
-  if (!t || typeof t !== "object" || t.subject !== o.claimDid)
-    fail7("forbidden", "claim ticket subject mismatch");
+function verifyInviteExternalTicket(t, o) {
+  if (!t || typeof t !== "object" || t.channel !== o.channel || t.subject !== o.inviteDid)
+    fail8("forbidden", "invite ticket channel or subject mismatch");
   const d = decode11(t);
-  const exp = verifyCommon(d, { delegate: o.claimDid, account: o.account, spaceId: o.spaceId, host: o.host, disableSubDelegation: true, now: o.now, maxMs: INVITE_GRANT_EXPIRY_MS });
-  exactClaimScope(d.resources, o.inviteId, o.spaceId);
+  const exp = verifyCommon(d, { delegate: o.inviteDid, account: o.account, spaceId: o.spaceId, host: o.host, disableSubDelegation: false, now: o.now, maxMs: INVITE_GRANT_EXPIRY_MS });
+  exactInviteExternalScope(d.resources, o.inviteId, o.channel, o.spaceId);
   return { delegation: d, expires: exp };
 }
 var MAX_WIRE = 64e3;
@@ -55997,18 +56319,18 @@ function encodeDelegation(d) {
 }
 function decodeDelegation(wire2) {
   if (typeof wire2 !== "string" || wire2.length > MAX_WIRE)
-    fail7("invalid-input", "malformed ticket");
+    fail8("invalid-input", "malformed ticket");
   let p;
   try {
     p = JSON.parse(wire2);
   } catch {
-    return fail7("invalid-input", "malformed ticket");
+    return fail8("invalid-input", "malformed ticket");
   }
   if (!p || typeof p !== "object" || Array.isArray(p) || typeof p.cid !== "string" || typeof p.expiry !== "string")
-    fail7("invalid-input", "malformed ticket");
+    fail8("invalid-input", "malformed ticket");
   const expiry = new Date(p.expiry);
   if (Number.isNaN(expiry.getTime()) || expiry.toISOString() !== p.expiry)
-    fail7("invalid-input", "malformed ticket expiry");
+    fail8("invalid-input", "malformed ticket expiry");
   return { ...p, expiry };
 }
 function encode6(d, channel, agent) {
@@ -56016,10 +56338,10 @@ function encode6(d, channel, agent) {
 }
 function decode11(t) {
   if (!t || typeof t !== "object")
-    fail7("invalid-input", "malformed ticket");
+    fail8("invalid-input", "malformed ticket");
   const d = decodeDelegation(t.wire);
   if (d.cid !== t.cid || d.expiry.getTime() !== t.expires)
-    fail7("forbidden", "ticket header does not match its grant");
+    fail8("forbidden", "ticket header does not match its grant");
   return d;
 }
 function ticketIssuer(d) {
@@ -56037,7 +56359,7 @@ function ticketIssuer(d) {
 async function status(c, cid2) {
   const s = unwrap2(await c.getDelegationStatus(cid2), "delegation status");
   if (!s || typeof s !== "object" || s.cid !== cid2)
-    fail7("forbidden", "status for another delegation");
+    fail8("forbidden", "status for another delegation");
   return s;
 }
 var isActive = (s) => s.status === "active" && s.active === true && s.revoked === false && s.expired === false && s.exists === true;
@@ -56061,17 +56383,17 @@ function readAuthRecord(v, account) {
   try {
     r = typeof v === "string" ? JSON.parse(v) : v;
   } catch {
-    return fail7("forbidden", "authority record invalid");
+    return fail8("forbidden", "authority record invalid");
   }
   if (r?.v !== 1 && r?.v !== 2 || r.account !== account || typeof r.owner !== "string" || !DEVICE2.test(r.owner))
-    fail7("forbidden", "authority record invalid or for another account");
+    fail8("forbidden", "authority record invalid or for another account");
   return r;
 }
 async function getAuthorityRecord(kv2, account) {
   const r = await retry(async () => {
     const x = await kv2.get(AUTH, { prefix: "", source: "network" });
     if (!x || typeof x !== "object" || !x.ok && x.error?.code !== "KV_NOT_FOUND" && x.error?.code !== "NOT_FOUND")
-      fail7("unavailable", "authority read failed");
+      fail8("unavailable", "authority read failed");
     return x;
   });
   if (!r.ok)
@@ -56081,49 +56403,49 @@ async function getAuthorityRecord(kv2, account) {
 async function getAuthority(kv2, account) {
   return (await getAuthorityRecord(kv2, account))?.owner;
 }
-function ownerAccess(client, kv2, account, spaceId, host, ownerHooks) {
+function ownerAccess(client, kv2, account, spaceId, host, ownerHooks, capabilityProof) {
   fn(client, ["delegateTo", "revokeDelegation", "getDelegationStatus"], "owner client");
   fn(kv2, ["get", "put"], "owner kv");
   const c = client, k2 = kv2;
   const { address, chain: chain2 } = parseAccount(account, spaceId);
   const origin3 = originOf(host);
   if (typeof c.address !== "string" || c.address.toLowerCase() !== address)
-    fail7("forbidden", "client is not signed in as the account");
+    fail8("forbidden", "client is not signed in as the account");
   const live = /* @__PURE__ */ new Map();
   const minting = /* @__PURE__ */ new Set();
   const verify4 = (d, channel, agent, session) => verifyGrant(d, { channel, agent, session, account, spaceId, host: origin3 });
   const owned = (t, channel, agent, what) => {
     if (!t || typeof t !== "object" || t.channel !== channel || t.subject !== agent)
-      fail7("invalid-input", `${what} ticket is for another channel or agent`);
+      fail8("invalid-input", `${what} ticket is for another channel or agent`);
     const d = decode11(t);
     verifyHost(d.host, origin3);
     if (!sameSpace2(d.spaceId, spaceId) || String(d.ownerAddress).toLowerCase() !== address || Number(d.chainId) !== chain2)
-      fail7("forbidden", `${what} ticket is from another account`);
+      fail8("forbidden", `${what} ticket is from another account`);
     exactScope(d.resources, channel, agent, spaceId);
     return d;
   };
   const sessionKey2 = () => {
     const did2 = c.sessionDid?.split("#", 1)[0];
     if (!did2 || !DEVICE2.test(did2))
-      fail7("unavailable", "owner session key unavailable");
+      fail8("unavailable", "owner session key unavailable");
     return did2;
   };
   const issuerStatus = async (cid2, issuer) => {
     if (sessionKey2() !== issuer)
-      fail7("unavailable", "owner session changed");
+      fail8("unavailable", "owner session changed");
     const r = await c.getDelegationStatus(cid2);
     if (sessionKey2() !== issuer)
-      fail7("unavailable", "owner session changed");
+      fail8("unavailable", "owner session changed");
     if (r && notFound(r))
       return false;
     const s = unwrap2(r, "delegation status");
     if (!s || s.cid !== cid2)
-      fail7("forbidden", "status for another delegation");
+      fail8("forbidden", "status for another delegation");
     if (isActive(s))
       return true;
     if (isDead(s))
       return false;
-    return fail7("unavailable", "grant status is not settled yet");
+    return fail8("unavailable", "grant status is not settled yet");
   };
   const confirmRevoked = (cid2, sameIssuer) => {
     const issuer = sameIssuer ? sessionKey2() : void 0;
@@ -56131,16 +56453,16 @@ function ownerAccess(client, kv2, account, spaceId, host, ownerHooks) {
       const r = await c.revokeDelegation(cid2);
       if (r?.ok === true) {
         if (r.data?.revoked !== true || r.data.cid !== cid2)
-          fail7("forbidden", "revocation receipt does not match");
+          fail8("forbidden", "revocation receipt does not match");
         if (!issuer)
           return;
       } else if (!issuer) {
         if (r?.ok === false && (notFound(r) || r.error?.code === "REVOCATION_FAILED" && r.error.meta?.status === 403 && /cannot find parent delegation/i.test(r.error.message ?? "")))
           return;
-        return fail7("unavailable", "scoped revocation not confirmed");
+        return fail8("unavailable", "scoped revocation not confirmed");
       }
       if (await issuerStatus(cid2, issuer))
-        fail7("unavailable", "revocation confirmation pending");
+        fail8("unavailable", "revocation confirmation pending");
     });
   };
   const revokeQuiet = async (cid2) => {
@@ -56158,9 +56480,44 @@ function ownerAccess(client, kv2, account, spaceId, host, ownerHooks) {
   return {
     account,
     spaceId,
+    capabilityProof: () => capabilityProof,
+    async revokeDelegation(cid2) {
+      if (typeof cid2 !== "string" || !cid2)
+        fail8("invalid-input", "revocation cid is required");
+      await confirmRevoked(cid2, false);
+    },
+    async issueInviteExternalGrant(req) {
+      checkInviteId(req.inviteId);
+      checkChannel(req.channel);
+      checkDevice(req.inviteDid, "invite key");
+      const expiresMs = Date.parse(req.expiresAt);
+      const now = Date.now();
+      if (!Number.isFinite(expiresMs) || expiresMs <= now + MARGIN_MS || expiresMs > now + INVITE_GRANT_EXPIRY_MS + MARGIN_MS) {
+        fail8("invalid-input", "invite expiry out of bounds");
+      }
+      const ttlMs = Math.min(INVITE_GRANT_EXPIRY_MS, Math.max(MARGIN_MS + 1e3, expiresMs - now));
+      const res = await c.delegateTo(req.inviteDid, inviteExternalPermissions(req.inviteId, req.channel, spaceId), {
+        expiry: ttlMs,
+        disableSubDelegation: false,
+        requireActivation: true
+      });
+      const gd = res?.delegation ?? fail8("unavailable", "delegateTo returned no invite delegation");
+      try {
+        verifyCommon(gd, { delegate: req.inviteDid, account, spaceId, host: origin3, disableSubDelegation: false, maxMs: INVITE_GRANT_EXPIRY_MS });
+        exactInviteExternalScope(gd.resources, req.inviteId, req.channel, spaceId);
+        const s = await retry(() => status(c, gd.cid));
+        if (!isActive(s))
+          fail8("not-ready", "invite grant was not activated");
+        return encode6(gd, req.channel, req.inviteDid);
+      } catch (e) {
+        if (typeof gd?.cid === "string" && gd.cid)
+          await revokeQuiet(gd.cid);
+        throw e;
+      }
+    },
     async active(ticket) {
       if (!ticket || typeof ticket !== "object")
-        fail7("invalid-input", "malformed ticket");
+        fail8("invalid-input", "malformed ticket");
       checkChannel(ticket.channel);
       checkDevice(ticket.subject, "agent");
       const d = owned(ticket, ticket.channel, ticket.subject, "queried");
@@ -56184,15 +56541,15 @@ function ownerAccess(client, kv2, account, spaceId, host, ownerHooks) {
       const slot = `${channel}\0${agent}`;
       const old = replace === void 0 ? void 0 : owned(replace, channel, agent, "replaced");
       if (minting.has(slot))
-        fail7("conflict", "a grant for this channel is being issued");
+        fail8("conflict", "a grant for this channel is being issued");
       minting.add(slot);
       try {
         if (resume) {
           const d2 = owned(resume, channel, agent, "resumed");
           if (old && old.cid === d2.cid)
-            fail7("invalid-input", "a ticket cannot replace itself");
+            fail8("invalid-input", "a ticket cannot replace itself");
           if (d2.delegateDID !== session)
-            fail7("forbidden", "grant is not for this session");
+            fail8("forbidden", "grant is not for this session");
           if (d2.expiry.getTime() > Date.now()) {
             const issuer = ticketIssuer(d2);
             if (!issuer || issuer !== sessionKey2()) {
@@ -56210,13 +56567,13 @@ function ownerAccess(client, kv2, account, spaceId, host, ownerHooks) {
             live.delete(slot);
         }
         if (live.has(slot) && !old)
-          fail7("conflict", "agent already holds a grant for this channel");
+          fail8("conflict", "agent already holds a grant for this channel");
         let saved;
         const floor = Date.now() + MIN_GRANT_MS;
         const check = (d2) => {
           verify4(d2, channel, agent, session);
           if (d2.expiry.getTime() < floor)
-            fail7("not-ready", "owner session ends too soon to issue a channel grant; sign in again");
+            fail8("not-ready", "owner session ends too soon to issue a channel grant; sign in again");
         };
         const onPrepared = async (d2) => {
           check(d2);
@@ -56224,10 +56581,10 @@ function ownerAccess(client, kv2, account, spaceId, host, ownerHooks) {
           saved = d2.cid;
         };
         const res = await c.delegateTo(session, channelPermissions(channel, agent, spaceId), { expiry: GRANT_EXPIRY_MS, disableSubDelegation: true, requireActivation: true, ...prepared ? { onPrepared } : {} });
-        const d = res?.delegation ?? fail7("unavailable", "delegateTo returned no delegation");
+        const d = res?.delegation ?? fail8("unavailable", "delegateTo returned no delegation");
         try {
           if (prepared && saved !== d.cid)
-            fail7("unavailable", "pre-activation journal was not confirmed");
+            fail8("unavailable", "pre-activation journal was not confirmed");
           check(d);
         } catch (e) {
           if (typeof d?.cid === "string" && d.cid)
@@ -56236,7 +56593,7 @@ function ownerAccess(client, kv2, account, spaceId, host, ownerHooks) {
         }
         const s = await retry(() => status(c, d.cid));
         if (!isActive(s))
-          fail7("not-ready", "grant was not activated");
+          fail8("not-ready", "grant was not activated");
         await adopt2(slot, d.cid, old?.cid);
         return encode6(d, channel, agent);
       } finally {
@@ -56250,7 +56607,7 @@ function ownerAccess(client, kv2, account, spaceId, host, ownerHooks) {
       const expiresMs = Date.parse(req.expiresAt);
       const now = Date.now();
       if (!Number.isFinite(expiresMs) || expiresMs <= now + MARGIN_MS || expiresMs > now + INVITE_GRANT_EXPIRY_MS + MARGIN_MS) {
-        fail7("invalid-input", "invite expiry out of bounds");
+        fail8("invalid-input", "invite expiry out of bounds");
       }
       if (req.admitterSession !== void 0)
         checkDevice(req.admitterSession, "admitter session");
@@ -56260,14 +56617,14 @@ function ownerAccess(client, kv2, account, spaceId, host, ownerHooks) {
         disableSubDelegation: true,
         requireActivation: true
       });
-      const cd = claimRes?.delegation ?? fail7("unavailable", "delegateTo returned no claim delegation");
+      const cd = claimRes?.delegation ?? fail8("unavailable", "delegateTo returned no claim delegation");
       let claimTicket;
       try {
         verifyCommon(cd, { delegate: req.claimDid, account, spaceId, host: origin3, disableSubDelegation: true, maxMs: INVITE_GRANT_EXPIRY_MS });
         exactClaimScope(cd.resources, req.inviteId, spaceId);
         const s = await retry(() => status(c, cd.cid));
         if (!isActive(s))
-          fail7("not-ready", "claim grant was not activated");
+          fail8("not-ready", "claim grant was not activated");
         claimTicket = encode6(cd, req.channel, req.claimDid);
       } catch (e) {
         if (typeof cd?.cid === "string" && cd.cid)
@@ -56281,13 +56638,13 @@ function ownerAccess(client, kv2, account, spaceId, host, ownerHooks) {
         disableSubDelegation: false,
         requireActivation: true
       });
-      const ad = admRes?.delegation ?? fail7("unavailable", "delegateTo returned no admitter delegation");
+      const ad = admRes?.delegation ?? fail8("unavailable", "delegateTo returned no admitter delegation");
       try {
         verifyCommon(ad, { delegate: req.admitterSession, account, spaceId, host: origin3, disableSubDelegation: false, maxMs: INVITE_GRANT_EXPIRY_MS });
         exactAdmitterScope(ad.resources, req.inviteId, req.channel, spaceId);
         const s = await retry(() => status(c, ad.cid));
         if (!isActive(s))
-          fail7("not-ready", "admitter grant was not activated");
+          fail8("not-ready", "admitter grant was not activated");
         return { claimTicket, admitterTicket: encode6(ad, req.channel, req.admitterSession) };
       } catch (e) {
         await revokeQuiet(claimTicket.cid);
@@ -56308,7 +56665,7 @@ function ownerAccess(client, kv2, account, spaceId, host, ownerHooks) {
       const d = decode11(ticket);
       verifyHost(d.host, origin3);
       if (!sameSpace2(d.spaceId, spaceId) || String(d.ownerAddress).toLowerCase() !== address || Number(d.chainId) !== chain2)
-        fail7("forbidden", "revoked invite grant is from another account");
+        fail8("forbidden", "revoked invite grant is from another account");
       if (kind === "claim")
         exactClaimScope(d.resources, inviteId, spaceId);
       else
@@ -56316,24 +56673,24 @@ function ownerAccess(client, kv2, account, spaceId, host, ownerHooks) {
       await confirmRevoked(d.cid, ticketIssuer(d) === sessionKey2());
     },
     async accept() {
-      fail7("forbidden", "owners do not accept grants");
+      fail8("forbidden", "owners do not accept grants");
     },
     async bind(owner) {
       checkDevice(owner, "owner device");
       const cur = await getAuthority(k2, account);
       if (cur !== void 0) {
         if (cur !== owner)
-          fail7("conflict", "account is bound to another owner device");
+          fail8("conflict", "account is bound to another owner device");
         return;
       }
       const r = await retry(async () => {
         const x = await k2.put(AUTH, JSON.stringify(authRecord(account, owner)), { prefix: "", ifNoneMatch: "*" });
         if (!x?.ok && !/PRECONDITION|CONFLICT|412/.test(String(x?.error?.code)))
-          fail7("unavailable", "authority write failed");
+          fail8("unavailable", "authority write failed");
         return x;
       });
       if (!r.ok && await getAuthority(k2, account) !== owner)
-        fail7("conflict", "account is bound to another owner device");
+        fail8("conflict", "account is bound to another owner device");
     },
     async rebind(owner) {
       checkDevice(owner, "owner device");
@@ -56351,13 +56708,14 @@ function ownerAccess(client, kv2, account, spaceId, host, ownerHooks) {
       const r = await retry(async () => {
         const x = await k2.put(AUTH, JSON.stringify(next), { prefix: "", contentType: "application/json" });
         if (!x?.ok)
-          fail7("unavailable", "authority rebind failed");
+          fail8("unavailable", "authority rebind failed");
         return x;
       });
       if (!r.ok)
-        fail7("unavailable", "authority rebind failed");
+        fail8("unavailable", "authority rebind failed");
     },
     authority: () => getAuthority(k2, account),
+    host: origin3,
     async kv(channel) {
       checkChannel(channel);
       return k2;
@@ -56372,22 +56730,22 @@ function ownerAccess(client, kv2, account, spaceId, host, ownerHooks) {
 function jwkDid(key) {
   const j = key;
   if (j?.kty !== "OKP" || j.crv !== "Ed25519" || typeof j.x !== "string" || typeof j.d !== "string")
-    fail7("invalid-input", "session key must be a private Ed25519 JWK");
+    fail8("invalid-input", "session key must be a private Ed25519 JWK");
   let pub;
   try {
     pub = ed255192.getPublicKey(base64urlnopad.decode(j.d));
   } catch {
-    return fail7("invalid-input", "session key is malformed");
+    return fail8("invalid-input", "session key is malformed");
   }
   if (base64urlnopad.encode(pub) !== j.x)
-    fail7("invalid-input", "session key is inconsistent");
+    fail8("invalid-input", "session key is inconsistent");
   return `did:key:z${base582.encode(Uint8Array.from([237, 1, ...pub]))}`;
 }
 function agentAccessWith(activate, node, kv2, account, spaceId, session, agent, host, key, fresh, hooksFactory) {
   if (typeof activate !== "function")
-    fail7("invalid-input", "activation is required");
+    fail8("invalid-input", "activation is required");
   if (typeof fresh !== "function")
-    fail7("invalid-input", "fresh node factory is required");
+    fail8("invalid-input", "fresh node factory is required");
   fn(kv2, ["get"], "agent session kv");
   parseAccount(account, spaceId);
   checkDevice(agent, "agent");
@@ -56395,16 +56753,16 @@ function agentAccessWith(activate, node, kv2, account, spaceId, session, agent, 
   const origin3 = originOf(host);
   const holder = (n) => n?.credentialHolderDid;
   if (jwkDid(key) !== session || holder(node) !== session)
-    fail7("forbidden", "node is not running the session key");
+    fail8("forbidden", "node is not running the session key");
   const authKv = kv2;
   const channels = /* @__PURE__ */ new Map(), pending = /* @__PURE__ */ new Set();
   const drop = (channel, ch, code3, m) => {
     if (channels.get(channel) === ch)
       channels.delete(channel);
-    return fail7(code3, m);
+    return fail8(code3, m);
   };
   const active = async (channel) => {
-    const ch = channels.get(channel) ?? fail7("forbidden", "no accepted grant for this channel");
+    const ch = channels.get(channel) ?? fail8("forbidden", "no accepted grant for this channel");
     const now = Date.now();
     if (ch.expires <= now + MARGIN_MS)
       drop(channel, ch, "revoked", "channel grant expired");
@@ -56415,12 +56773,13 @@ function agentAccessWith(activate, node, kv2, account, spaceId, session, agent, 
       if (channels.get(channel) === ch)
         ch.checked = Date.now();
     }
-    return channels.get(channel) === ch ? ch : channels.get(channel) ?? fail7("forbidden", "no accepted grant for this channel");
+    return channels.get(channel) === ch ? ch : channels.get(channel) ?? fail8("forbidden", "no accepted grant for this channel");
   };
   return {
     account,
     spaceId,
     session,
+    host: origin3,
     forget(channel) {
       channels.delete(channel);
     },
@@ -56428,51 +56787,66 @@ function agentAccessWith(activate, node, kv2, account, spaceId, session, agent, 
       return spaceId;
     },
     async active() {
-      return fail7("forbidden", "agents cannot query grant status");
+      return fail8("forbidden", "agents cannot query grant status");
     },
     async issue() {
-      return fail7("forbidden", "agents cannot issue grants");
+      return fail8("forbidden", "agents cannot issue grants");
     },
     async revoke() {
-      fail7("forbidden", "agents cannot revoke grants");
+      fail8("forbidden", "agents cannot revoke grants");
     },
     async accept(ticket, who, replace) {
-      if (who !== agent || ticket?.subject !== agent)
-        fail7("forbidden", "ticket is for another agent");
+      if (who !== agent || ticket?.subject !== agent && ticket?.subject !== session)
+        fail8("forbidden", "ticket is for another agent");
       checkChannel(ticket.channel);
       const d = decode11(ticket), channel = ticket.channel;
       let replaced;
       if (replace !== void 0) {
-        if (!replace || typeof replace !== "object" || replace.channel !== channel || replace.subject !== agent)
-          fail7("invalid-input", "replaced ticket is for another channel or agent");
+        if (!replace || typeof replace !== "object" || replace.channel !== channel || replace.subject !== agent && replace.subject !== session)
+          fail8("invalid-input", "replaced ticket is for another channel or agent");
         replaced = decode11(replace).cid;
         if (replaced === d.cid)
-          fail7("invalid-input", "a ticket cannot replace itself");
+          fail8("invalid-input", "a ticket cannot replace itself");
       }
       const prev = channels.get(channel);
       if (prev) {
         if (prev.cid === d.cid) {
           if (prev.wire !== ticket.wire)
-            fail7("forbidden", "grant does not match the installed ticket");
+            fail8("forbidden", "grant does not match the installed ticket");
           return;
         }
         if (prev.cid !== replaced && !(d.expiry.getTime() > prev.expires))
-          fail7("conflict", "channel already has a newer accepted grant");
+          fail8("conflict", "channel already has a newer accepted grant");
       }
       if (pending.has(channel))
-        fail7("conflict", "channel grant is being accepted");
+        fail8("conflict", "channel grant is being accepted");
       pending.add(channel);
       try {
-        const expires = verifyGrant(d, { channel, agent, session, account, spaceId, host: origin3 });
+        let expires;
+        let checkScope;
+        try {
+          if (ticket.subject !== agent)
+            fail8("forbidden", "ticket is for another agent");
+          expires = verifyGrant(d, { channel, agent, session, account, spaceId, host: origin3 });
+          checkScope = (entries) => exactScope(entries, channel, agent, spaceId);
+        } catch (primaryErr) {
+          const policyRes = Array.isArray(d.resources) ? d.resources.find((r) => fullService(r?.service) === "tinycloud.kv" && typeof r?.path === "string" && r.path.startsWith(INVITES) && r.path.endsWith("/policy.json")) : void 0;
+          const candId = typeof policyRes?.path === "string" ? policyRes.path.slice(INVITES.length, -"/policy.json".length) : "";
+          if (!INVITE_ID2.test(candId))
+            throw primaryErr;
+          expires = verifyCommon(d, { delegate: session, account, spaceId, host: origin3, disableSubDelegation: true, maxMs: INVITE_GRANT_EXPIRY_MS });
+          exactInviteExternalScope(d.resources, candId, channel, spaceId);
+          checkScope = (entries) => exactInviteExternalScope(entries, candId, channel, spaceId);
+        }
         const f = await fresh();
         fn(f, ["getDelegationStatus", "kvForSpace"], "fresh node");
         if (holder(f) !== session)
-          fail7("forbidden", "fresh node is not running the session key");
+          fail8("forbidden", "fresh node is not running the session key");
         let a;
         try {
           a = await activate(f, d, { host: origin3, authorize: (p) => {
             try {
-              exactScope(p, channel, agent, spaceId);
+              checkScope(p);
               return true;
             } catch {
               return false;
@@ -56481,14 +56855,14 @@ function agentAccessWith(activate, node, kv2, account, spaceId, session, agent, 
         } catch (e) {
           if (e instanceof AccessError)
             throw e;
-          return fail7("forbidden", "grant activation refused");
+          return fail8("forbidden", "grant activation refused");
         }
         if (!a || a.cid !== d.cid || a.audience?.split("#", 1)[0] !== session || !(a.expiry instanceof Date) || a.expiry.getTime() !== expires)
-          fail7("forbidden", "activated grant does not match the ticket");
-        exactScope(a.effectivePermissions, channel, agent, spaceId);
+          fail8("forbidden", "activated grant does not match the ticket");
+        checkScope(a.effectivePermissions);
         const s = await retry(() => status(f, d.cid));
         if (!isActive(s))
-          fail7("revoked", "grant is not active on the host");
+          fail8("revoked", "grant is not active on the host");
         const ckv = f.kvForSpace(spaceId);
         fn(ckv, ["get", "put"], "channel kv");
         const h = hooksFactory?.channelHooks?.(a.delegation, origin3);
@@ -56504,7 +56878,7 @@ function agentAccessWith(activate, node, kv2, account, spaceId, session, agent, 
       const f = await fresh();
       fn(f, ["getDelegationStatus", "kvForSpace", "delegateTo"], "admitter node");
       if (holder(f) !== session)
-        fail7("forbidden", "admitter node is not running the session key");
+        fail8("forbidden", "admitter node is not running the session key");
       let a;
       try {
         a = await activate(f, d, { host: origin3, authorize: (p) => {
@@ -56518,14 +56892,14 @@ function agentAccessWith(activate, node, kv2, account, spaceId, session, agent, 
       } catch (e) {
         if (e instanceof AccessError)
           throw e;
-        return fail7("forbidden", "admitter grant activation refused");
+        return fail8("forbidden", "admitter grant activation refused");
       }
       if (!a || a.cid !== d.cid || a.audience?.split("#", 1)[0] !== session || !(a.expiry instanceof Date) || a.expiry.getTime() !== expires)
-        fail7("forbidden", "activated admitter grant mismatch");
+        fail8("forbidden", "activated admitter grant mismatch");
       exactAdmitterScope(a.effectivePermissions, inviteId, channel, spaceId);
       const s = await retry(() => status(f, d.cid));
       if (!isActive(s))
-        fail7("revoked", "admitter grant is not active on the host");
+        fail8("revoked", "admitter grant is not active on the host");
       const akv = f.kvForSpace(spaceId);
       fn(akv, ["get", "put", "list"], "admitter kv");
       const ahooks = hooksFactory?.channelHooks?.(a.delegation, origin3);
@@ -56534,25 +56908,25 @@ function agentAccessWith(activate, node, kv2, account, spaceId, session, agent, 
         hooks: async () => ahooks,
         async issueGuestTicket(ch, guest, guestSession, expiresMs) {
           if (ch !== channel)
-            fail7("forbidden", "admitter cannot issue for another channel");
+            fail8("forbidden", "admitter cannot issue for another channel");
           checkDevice(guest, "guest");
           checkDevice(guestSession, "guest session");
           const now = Date.now();
           const maxExp = Math.min(expires, now + GRANT_EXPIRY_MS);
           const targetMs = Math.min(expiresMs, maxExp);
           if (targetMs <= now + MARGIN_MS)
-            fail7("not-ready", "invite grant expires too soon to issue guest ticket");
+            fail8("not-ready", "invite grant expires too soon to issue guest ticket");
           const res = await f.delegateTo(guestSession, channelPermissions(channel, guest, spaceId), {
             expiry: Math.max(MARGIN_MS + 1e3, targetMs - now),
             disableSubDelegation: true,
             requireActivation: true
           });
-          const gd = res?.delegation ?? fail7("unavailable", "admitter delegateTo returned no delegation");
+          const gd = res?.delegation ?? fail8("unavailable", "admitter delegateTo returned no delegation");
           try {
             verifyGrant(gd, { channel, agent: guest, session: guestSession, account, spaceId, host: origin3 });
             const gs = await retry(() => status(f, gd.cid));
             if (!isActive(gs))
-              fail7("not-ready", "guest ticket was not activated");
+              fail8("not-ready", "guest ticket was not activated");
           } catch (e) {
             if (typeof gd?.cid === "string" && gd.cid)
               await f.revokeDelegation?.(gd.cid).catch(() => void 0);
@@ -56563,7 +56937,7 @@ function agentAccessWith(activate, node, kv2, account, spaceId, session, agent, 
       };
     },
     async bind() {
-      fail7("forbidden", "only owners bind authority");
+      fail8("forbidden", "only owners bind authority");
     },
     authority: () => getAuthority(authKv, account),
     async kv(channel) {
@@ -56577,18 +56951,19 @@ function agentAccessWith(activate, node, kv2, account, spaceId, session, agent, 
     sessionHooks: () => node?.hooks
   };
 }
-async function openClaimAccessWith(activate, freshNode, ticket, o) {
+async function openInviteExternalAccessWith(activate, freshNode, ticket, o) {
   checkInviteId(o.inviteId);
-  checkDevice(o.claimDid, "claim key");
+  checkChannel(o.channel);
+  checkDevice(o.inviteDid, "invite key");
   const origin3 = originOf(o.host);
-  const { delegation: d, expires } = verifyClaimTicket(ticket, { inviteId: o.inviteId, claimDid: o.claimDid, account: o.account, spaceId: o.spaceId, host: origin3 });
-  if (freshNode?.credentialHolderDid !== o.claimDid)
-    fail7("forbidden", "claim node is not running claim key");
+  const { delegation: d, expires } = verifyInviteExternalTicket(ticket, { inviteId: o.inviteId, channel: o.channel, inviteDid: o.inviteDid, account: o.account, spaceId: o.spaceId, host: origin3 });
+  if (freshNode?.credentialHolderDid !== o.inviteDid)
+    fail8("forbidden", "invite node is not running invite key");
   let a;
   try {
     a = await activate(freshNode, d, { host: origin3, authorize: (p) => {
       try {
-        exactClaimScope(p, o.inviteId, o.spaceId);
+        exactInviteExternalScope(p, o.inviteId, o.channel, o.spaceId);
         return true;
       } catch {
         return false;
@@ -56597,20 +56972,35 @@ async function openClaimAccessWith(activate, freshNode, ticket, o) {
   } catch (e) {
     if (e instanceof AccessError)
       throw e;
-    return fail7("forbidden", "claim grant activation refused");
+    return fail8("forbidden", "invite grant activation refused");
   }
-  if (!a || a.cid !== d.cid || a.audience?.split("#", 1)[0] !== o.claimDid || !(a.expiry instanceof Date) || a.expiry.getTime() !== expires)
-    fail7("forbidden", "activated claim grant mismatch");
-  exactClaimScope(a.effectivePermissions, o.inviteId, o.spaceId);
+  if (!a || a.cid !== d.cid || a.audience?.split("#", 1)[0] !== o.inviteDid || !(a.expiry instanceof Date) || a.expiry.getTime() !== expires)
+    fail8("forbidden", "activated invite grant mismatch");
+  exactInviteExternalScope(a.effectivePermissions, o.inviteId, o.channel, o.spaceId);
   const s = await retry(() => status(freshNode, d.cid));
   if (!isActive(s))
-    fail7("revoked", "claim grant is not active");
+    fail8("revoked", "invite grant is not active");
   const ckv = freshNode.kvForSpace(o.spaceId);
   return {
     kv: ckv,
     hooks: o.channelHooks?.(a.delegation, origin3),
-    authority: () => getAuthority(ckv, o.account),
-    delegation: a.delegation
+    delegation: a.delegation,
+    ...typeof freshNode.delegateTo === "function" ? {
+      async subDelegate(targetDid, expiresMs) {
+        checkDevice(targetDid, "guest session");
+        const now = Date.now();
+        const targetMs = Math.min(expiresMs, expires);
+        if (targetMs <= now + MARGIN_MS)
+          fail8("not-ready", "invite grant expires too soon to sub-delegate");
+        const res = await freshNode.delegateTo(targetDid, inviteExternalPermissions(o.inviteId, o.channel, o.spaceId), {
+          expiry: Math.max(MARGIN_MS + 1e3, targetMs - now),
+          disableSubDelegation: true,
+          requireActivation: true
+        });
+        const gd = res?.delegation ?? fail8("unavailable", "invite sub-delegation returned no delegation");
+        return encode6(gd, o.channel, targetDid);
+      }
+    } : {}
   };
 }
 
@@ -56667,11 +57057,12 @@ function defaultNodeHooksFactory(key, session) {
 function agentAccess(node, kv2, account, spaceId, session, agent, host, key, fresh, hooksFactory) {
   return agentAccessWith(realActivate, node, kv2, account, spaceId, session, agent, host, key, fresh, hooksFactory ?? defaultNodeHooksFactory(key, session));
 }
-async function claimAccess(node, ticket, key, o) {
+async function inviteExternalAccess(node, ticket, key, o) {
   const hooks = await nodeDelegatedHooksFactory(key, `${key.did}#${key.did.slice(8)}`);
-  return openClaimAccessWith(realActivate, node, ticket, {
+  return openInviteExternalAccessWith(realActivate, node, ticket, {
     inviteId: o.inviteId,
-    claimDid: key.did,
+    channel: o.channel,
+    inviteDid: key.did,
     account: o.account,
     spaceId: o.spaceId,
     host: o.host,
@@ -56681,6 +57072,7 @@ async function claimAccess(node, ticket, key, o) {
 
 // ../courier/dist/mls/agent.js
 init_delivery();
+init_capabilities2();
 init_invites();
 
 // ../courier/dist/mls/private-me.js
@@ -56965,7 +57357,7 @@ function lockProfile(dir) {
   }
   throw busy();
 }
-async function acquireProfile(dir, sleep6, signal, attempts = 50, delayMs = 100) {
+async function acquireProfile(dir, sleep7, signal, attempts = 50, delayMs = 100) {
   for (let attempt = 1; ; attempt++) {
     try {
       return lockProfile(dir);
@@ -56973,7 +57365,7 @@ async function acquireProfile(dir, sleep6, signal, attempts = 50, delayMs = 100)
       if (!(error instanceof AgentError) || error.code !== "profile-busy" || attempt >= attempts || signal.aborted)
         throw error;
     }
-    await sleep6(delayMs, signal);
+    await sleep7(delayMs, signal);
   }
 }
 function fileVault(dir, lock, filename = "vault.json") {
@@ -57004,8 +57396,10 @@ function fileVault(dir, lock, filename = "vault.json") {
 // ../courier/dist/mls/agent-grant.js
 init_ed255192();
 init_base2();
+init_space();
 init_contract();
 init_ports();
+init_capabilities2();
 var AGENTS_SPACE = "agents";
 var DEFAULT_HOST2 = "https://node.tinycloud.xyz";
 var DEFAULT_OPENKEY_HOST2 = "https://openkey.so";
@@ -57085,8 +57479,10 @@ function backupPermissions(backupId) {
 }
 function ownerPermissions() {
   return [
+    { service: COURIER_SERVICE, space: AGENTS_SPACE, path: "rooms/", actions: MANAGER_ABILITIES.map((a) => `${COURIER_SERVICE}/${a}`) },
     { service: "tinycloud.kv", space: AGENTS_SPACE, path: ROOT, actions: ["tinycloud.kv/get", "tinycloud.kv/put", "tinycloud.kv/list", "tinycloud.kv/sync", "tinycloud.kv/del", "tinycloud.kv/metadata"] },
-    { service: "tinycloud.hooks", space: AGENTS_SPACE, path: `kv/${ROOT}`, actions: ["tinycloud.hooks/subscribe"] }
+    { service: "tinycloud.hooks", space: AGENTS_SPACE, path: `kv/${ROOT}`, actions: ["tinycloud.hooks/subscribe"] },
+    { service: "tinycloud.delegation", space: AGENTS_SPACE, path: "", actions: ["tinycloud.delegation/revoke"] }
   ];
 }
 function durationMs2(value2) {
@@ -57396,23 +57792,23 @@ function parseWebhookSecret(raw) {
   return bytes3;
 }
 function deviceSigner(vaultJson) {
-  const fail8 = () => new AgentError("usage", "--webhook needs a connected profile: its device key signs every delivery. Run `connect` (or `join`) first.");
+  const fail9 = () => new AgentError("usage", "--webhook needs a connected profile: its device key signs every delivery. Run `connect` (or `join`) first.");
   if (!vaultJson)
-    throw fail8();
+    throw fail9();
   let seed;
   let id;
   try {
     const state = JSON.parse(vaultJson);
     const secret = JSON.parse(String(state.device?.secret));
     if (secret.kind !== "device" || typeof secret.id !== "string" || typeof secret.seed !== "string" || secret.id !== state.device?.id)
-      throw fail8();
+      throw fail9();
     seed = Uint8Array.from(Buffer.from(secret.seed, "base64url"));
     id = secret.id;
   } catch {
-    throw fail8();
+    throw fail9();
   }
   if (seed.length !== 32 || ed25519DidKey3(ed255192.getPublicKey(seed)) !== id)
-    throw fail8();
+    throw fail9();
   return { did: id, sign: (message) => ed255192.sign(message, seed) };
 }
 function newWebhookId() {
@@ -58042,7 +58438,7 @@ function pidAlive(pid) {
     return error.code === "EPERM";
   }
 }
-function sleep5(ms2, signal) {
+function sleep6(ms2, signal) {
   const { promise, resolve: resolve2 } = defer();
   if (signal.aborted)
     return Promise.resolve();
@@ -59756,7 +60152,7 @@ ${key}`, { etag: got.etag, terminal: Boolean(state && TERMINAL_TASK_STATES.has(s
             return;
           const retryInMs = Math.min(this.opts.pollMs, AUTHORITY_CHECK_MS);
           log("poll-error", { ...errInfo(error), retryInMs });
-          await sleep5(retryInMs, external);
+          await sleep6(retryInMs, external);
           if (external.aborted)
             return;
           continue;
@@ -59773,7 +60169,7 @@ ${key}`, { etag: got.etag, terminal: Boolean(state && TERMINAL_TASK_STATES.has(s
       });
       let seen = (await getJson(this.deps.selfKv, this.keys.watch).catch(() => void 0))?.etag;
       for (; ; ) {
-        await sleep5(windowMs, external);
+        await sleep6(windowMs, external);
         if (external.aborted)
           return;
         windowMs = Math.min(windowMs * 2, CONFLICT_STANDBY_MAX_MS);
@@ -59877,13 +60273,13 @@ ${key}`, { etag: got.etag, terminal: Boolean(state && TERMINAL_TASK_STATES.has(s
         this.reconcileHooks = reconcile;
         await syncInvitations();
         reconcile();
-        await sleep5(RECONNECT_CATCH_UP_MS, signal);
+        await sleep6(RECONNECT_CATCH_UP_MS, signal);
         let fullAt = this.now();
         if (!signal.aborted)
           await this.pollOnce("startup", false);
         ticker = setInterval(() => void this.tick().catch((e) => log("wake-error", errInfo(e))), 1e3);
         while (!signal.aborted) {
-          await sleep5(Math.min(this.opts.pollMs, AUTHORITY_CHECK_MS), signal);
+          await sleep6(Math.min(this.opts.pollMs, AUTHORITY_CHECK_MS), signal);
           if (signal.aborted)
             break;
           await this.deps.beforePoll?.();
@@ -59934,7 +60330,7 @@ ${key}`, { etag: got.etag, terminal: Boolean(state && TERMINAL_TASK_STATES.has(s
       try {
         this.deps.log("hook-subscribe", { source: id.split(":").slice(0, 2).join(":"), ttlSeconds: this.opts.ticketSeconds });
         if (opened)
-          void sleep5(RECONNECT_CATCH_UP_MS, signal).then(() => {
+          void sleep6(RECONNECT_CATCH_UP_MS, signal).then(() => {
             if (!signal.aborted)
               onEvent();
           });
@@ -59957,7 +60353,7 @@ ${key}`, { etag: got.etag, terminal: Boolean(state && TERMINAL_TASK_STATES.has(s
           return;
         this.hookStreams.delete(id);
         onEvent();
-        await sleep5(5e3, signal);
+        await sleep6(5e3, signal);
       } catch (error) {
         if (signal.aborted)
           return;
@@ -59976,13 +60372,13 @@ ${key}`, { etag: got.etag, terminal: Boolean(state && TERMINAL_TASK_STATES.has(s
             continue;
           }
           onEvent();
-          await sleep5(5e3, signal);
+          await sleep6(5e3, signal);
           continue;
         }
         failures++;
         this.deps.log("hook-error", { source: id.split(":").slice(0, 2).join(":"), ...errInfo(error) });
         onEvent();
-        await sleep5(Math.min(3e5, 15e3 * 2 ** Math.min(failures - 1, 5)), signal);
+        await sleep6(Math.min(3e5, 15e3 * 2 ** Math.min(failures - 1, 5)), signal);
       }
     }
   }
@@ -60444,7 +60840,7 @@ Waking an agent (one run per room at a time; a woken agent gets a clean HOME and
   --wake exec --exec <cmd> --unguarded
                           Run <cmd> with sh -c, without the Courier guard: --unguarded is required, nothing asks for
                           approval before a run, and every run prints a notice on stderr. It gets COURIER_PROMPT,
-                          COURIER_ROOM, COURIER_MESSAGES, COURIER_MLS_HOME, COURIER_PROFILE
+                          COURIER_ROOM, COURIER_MESSAGES, COURIER_HOME, COURIER_PROFILE
   --agent-cli             Let --exec start an agent CLI other than claude or paseo (those use --wake claude / paseo)
   --env-pass <NAME>       Also pass this variable to the woken agent (repeatable); --home-file <rel> copies a HOME file
   --debounce <seconds>    Wait for a room to go quiet before waking (0-600, default 30; at most twice that after the first post)
@@ -60698,7 +61094,7 @@ async function installService(args, config, ctx2) {
   if (secretFile !== void 0)
     parseWebhookSecret(readSecretFile(secretFile));
   const service = usageOnly(() => serviceName(args.get("name")));
-  const env = { COURIER_MLS_HOME: ctx2.mlsHome, PATH: deps.env.PATH ?? "/usr/bin:/bin" };
+  const env = { COURIER_HOME: ctx2.mlsHome, PATH: deps.env.PATH ?? "/usr/bin:/bin" };
   const spec = {
     argv: serviceArgv(args, config, extras.invocation ?? process.argv),
     cwd: config.cwd,
@@ -60785,7 +61181,7 @@ async function runWatch(argv, deps, prog, host) {
     deps.stdout(JSON.stringify(event));
     queue?.push(event);
   };
-  const extraEnv = { COURIER_MLS_HOME: mlsHome, COURIER_PROFILE: name2 };
+  const extraEnv = { COURIER_HOME: mlsHome, COURIER_PROFILE: name2 };
   const waker = config.adapter === "none" ? void 0 : createWaker(config, {
     run: mlsRunner(baseRun, extraEnv),
     sessions: fileSessions(dir),
@@ -61353,13 +61749,12 @@ Commands:
   restore                 Restore this profile's backup onto this device
 
 Options:
-  --profile <name>        Named profile (default: default); state lives in COURIER_MLS_HOME (or COURIER_HOME)
-  --owner                 Connect an owner CLI profile (manage rooms, approve agents, issue invites)
-  --rebind                Re-enroll owner identity with a fresh profile when rotating owner device (with --owner)
+  --profile <name>        Named profile (default: default); state lives in COURIER_HOME
+  --owner                 Connect a manager/owner CLI profile (same as --role manager)
+  --role <manager|agent>  Grant preset for connect, or invite role (human|agent)
   --room <room>           Room ID or name (read, send, reply, request, orders)
   --invitation <json|->   Self-signed agent invitation payload (agent add; use - for stdin)
   --person <id>           Make a single-use link for one verified email or did:pkh:eip155 wallet (invite)
-  --role <human|agent>    How people who join by the link are listed (invite; default human)
   --base-url <origin>     Override invite URL origin (invite)
   --credential-file <p>   Verified email credential JSON file when joining an email-restricted invite (join)
   --wallet-proof-file <p> Signed EIP-191 wallet proof JSON file when joining a wallet-restricted invite (join)
@@ -61555,7 +61950,16 @@ var ungrantedTransport = {
   }
 };
 function homeOf(deps) {
-  return deps.env.COURIER_MLS_HOME || deps.env.COURIER_HOME || join7(homedir2(), ".courier");
+  return deps.env.COURIER_HOME || deps.env.COURIER_MLS_HOME || join7(homedir2(), ".courier");
+}
+function assertNoLegacyPending(dir, prog, name2) {
+  const legacyPending = join7(dir, "pending.json");
+  if (existsSync2(legacyPending)) {
+    const raw = readPrivate(legacyPending);
+    if (raw !== void 0) {
+      throw new AgentError("legacy-pending", `This profile has a pending request from Courier 0.12 that cannot finish here. Remove ${legacyPending} and run \`${prog} connect --profile ${name2}\`.`);
+    }
+  }
 }
 function loadJson(path34, label2) {
   const raw = readPrivate(path34);
@@ -61568,11 +61972,12 @@ function loadJson(path34, label2) {
   }
 }
 function loadProfile2(dir, name2) {
+  assertNoLegacyPending(dir, "courier", name2);
   const profile = loadJson(join7(dir, "profile.json"), "profile");
   if (!profile)
     throw new AgentError("unconnected", `Profile ${name2} is not connected; run \`connect --profile ${name2}\` or \`join <invite-url> --consent\`.`);
   if (profile.v !== 1 || profile.name !== name2 || typeof profile.agentId !== "string" || typeof profile.sessionDid !== "string") {
-    throw new AgentError("bad-profile", `Profile ${name2} is not a channels agent profile.`);
+    throw new AgentError("bad-profile", `Profile ${name2} is not a Courier profile. Start fresh with \`connect --profile ${name2}\`.`);
   }
   return profile;
 }
@@ -61608,10 +62013,16 @@ function ownerTransportOf(node, installed, host, deps) {
     getDelegationStatus: (cid2) => node.getDelegationStatus(cid2)
   };
   const ownerHooks = node.hooks;
-  const access = ownerAccess(ownerClient, ownerKv, account, spaceId, host, ownerHooks);
+  let capProof;
+  try {
+    capProof = proofFromGrant(installed, [], installed.agentId || void 0);
+  } catch {
+    capProof = void 0;
+  }
+  const access = ownerAccess(ownerClient, ownerKv, account, spaceId, host, ownerHooks, capProof);
   const transport = deps.kvTransport(ownerKv);
   Object.assign(transport, { access, delivery: delivery(access, "") });
-  return { ownerKv, ownerHooks, transport };
+  return { ownerKv, ownerHooks, transport, capabilityProof: capProof };
 }
 function vaultFileOf(profile) {
   return profile?.enrollmentMode === "owner" ? "owner-vault.json" : "vault.json";
@@ -61715,13 +62126,18 @@ async function connect(name2, flags, deps, prog) {
   let ownerWs;
   let activeVault;
   try {
+    assertNoLegacyPending(dir, prog, name2);
     const existing = loadJson(join7(dir, "profile.json"), "profile");
-    if (flags.owner && existing && existing.enrollmentMode && existing.enrollmentMode !== "owner") {
-      throw new AgentError("bad-profile", `Profile ${name2} is already a ${existing.enrollmentMode} profile; use \`--owner --profile owner\`.`);
+    if (flags.role !== void 0 && flags.role !== "manager" && flags.role !== "agent") {
+      throw new AgentError("usage", "--role must be manager or agent.");
     }
-    const isOwner = Boolean(flags.owner || existing?.enrollmentMode === "owner");
-    if (flags.rebind && !isOwner) {
-      throw new AgentError("usage", "--rebind requires `--owner`.");
+    const wantsManager = Boolean(flags.owner || flags.role === "manager");
+    if (wantsManager && existing && existing.enrollmentMode && existing.enrollmentMode !== "owner") {
+      throw new AgentError("bad-profile", `Profile ${name2} is already a ${existing.enrollmentMode} profile; use a new --profile name.`);
+    }
+    const isOwner = Boolean(wantsManager || existing?.enrollmentMode === "owner");
+    if (flags.rebind) {
+      throw new AgentError("usage", "Device rebind was replaced by wallet-rooted multi-device rooms. Connect another device with `--profile <new-name>` without resetting rooms.");
     }
     let host = checkOrigin2(flags.host ?? existing?.host ?? DEFAULT_HOST2, "The node host");
     const ownNode = flags.host === void 0 && host === DEFAULT_HOST2;
@@ -61748,6 +62164,21 @@ async function connect(name2, flags, deps, prog) {
         if (flags.grant !== "-" && !isShortCode2(raw)) {
           throw new AgentError("usage", "--grant takes an OpenKey short code, or - to read the grant JSON from standard input.");
         }
+        const existingVaultRaw = await vault2.load();
+        if (existingVaultRaw !== void 0) {
+          let parsedVault;
+          try {
+            parsedVault = JSON.parse(existingVaultRaw);
+          } catch {
+            throw new AgentError("corrupt-vault", `Profile ${name2} has a corrupt vault. Remove ${join7(dir, "owner-vault.json")} and reconnect.`);
+          }
+          if (typeof parsedVault?.v === "number" && parsedVault.v < 5) {
+            throw new AgentError("corrupt-vault", `Profile ${name2} uses an older vault format (v${parsedVault.v}). Start a fresh profile with \`${prog} connect --owner --profile <new-name>\`.`);
+          }
+          if (!installed2 && !existing) {
+            throw new AgentError("conflict", `Profile ${name2} already has a vault. Use a new --profile name instead of reusing this one.`);
+          }
+        }
         const payload = isShortCode2(raw) ? await redeemShortCode2(raw, openKeyApiHost(openkeyHost, flags["openkey-api-host"]), deps.fetch) : raw;
         if (ownNode && !installed2)
           host = await grantNode(payload, host, deps);
@@ -61756,28 +62187,17 @@ async function connect(name2, flags, deps, prog) {
           throw new AgentError("bad-grant", "This grant is from a different owner than the one this profile serves; use a new --profile.");
         }
         const { node, installed: opened } = await openOwnerSession(grant, key, host, deps.nodeFactory, deps.now());
-        const { transport, ownerKv } = ownerTransportOf(node, opened, host, deps);
+        const { transport, ownerKv, capabilityProof } = ownerTransportOf(node, opened, host, deps);
         const pb = await ownBackup(dir, true, "", key, ownerKv).catch(() => void 0);
         vault2.attach(pb);
-        if (!flags.rebind) {
-          await autoRestore(pb, prog, name2, "owner", deps.now());
-          await ensureActive(dir, pb, prog, name2);
-        }
-        if (flags.rebind) {
-          if (await vault2.load() !== void 0) {
-            throw new AgentError("conflict", `Profile ${name2} already has an owner vault; run \`${prog} connect --owner --rebind --profile <new-profile> --grant -\`.`);
-          }
-          ownerWs = await (deps.rebindOwnerWorkspace ?? rebindOwnerWorkspace)(transport, vault2, { verifyEmail: emailVerifierOf(deps) });
-        } else {
-          try {
-            ownerWs = await (deps.ownerWorkspace ?? ownerWorkspace)(transport, vault2, { verifyEmail: emailVerifierOf(deps) });
-          } catch (error) {
-            if (error instanceof CourierError2 && error.code === "conflict") {
-              throw new AgentError("conflict", `This account already has an owner device on Courier. Reuse its owner profile, or run \`${prog} connect --owner --rebind --profile <new-profile>\`.`);
-            }
-            throw error;
-          }
-        }
+        await autoRestore(pb, prog, name2, "owner", deps.now());
+        await ensureActive(dir, pb, prog, name2);
+        ownerWs = await (deps.ownerWorkspace ?? ownerWorkspace)(transport, vault2, {
+          verifyEmail: emailVerifierOf(deps),
+          capabilityProof,
+          postAsIndividual: true,
+          deviceSeed: Buffer.from(key.jwk.d, "base64url")
+        });
         const ownerMe = ownerWs.snapshot().me;
         if (existing?.agentId && existing.agentId !== ownerMe) {
           throw new AgentError("bad-profile", `Profile ${name2} changed owner identity; use a new --profile.`);
@@ -61811,12 +62231,17 @@ async function connect(name2, flags, deps, prog) {
       const state2 = grantState(installed2, !!existing?.request, deps.now());
       if (state2 === "active" && installed2) {
         const { node } = await openOwnerSession(installed2, key, host, deps.nodeFactory, deps.now());
-        const { transport, ownerKv } = ownerTransportOf(node, installed2, host, deps);
+        const { transport, ownerKv, capabilityProof } = ownerTransportOf(node, installed2, host, deps);
         const pb = await ownBackup(dir, true, "", key, ownerKv).catch(() => void 0);
         vault2.attach(pb);
         await autoRestore(pb, prog, name2, "owner", deps.now());
         await ensureActive(dir, pb, prog, name2);
-        ownerWs = await (deps.ownerWorkspace ?? ownerWorkspace)(transport, vault2, { verifyEmail: emailVerifierOf(deps) });
+        ownerWs = await (deps.ownerWorkspace ?? ownerWorkspace)(transport, vault2, {
+          verifyEmail: emailVerifierOf(deps),
+          capabilityProof,
+          postAsIndividual: true,
+          deviceSeed: Buffer.from(key.jwk.d, "base64url")
+        });
         const ownerMe = ownerWs.snapshot().me;
         writePrivate(join7(dir, "profile.json"), JSON.stringify({
           v: 1,
@@ -61887,6 +62312,18 @@ async function connect(name2, flags, deps, prog) {
       const raw = flags.grant === "-" ? await deps.readStdin() : flags.grant;
       if (flags.grant !== "-" && !isShortCode2(raw)) {
         throw new AgentError("usage", "--grant takes an OpenKey short code, or - to read the grant JSON from standard input.");
+      }
+      const existingVaultRaw = await vault.load();
+      if (existingVaultRaw !== void 0) {
+        let parsedVault;
+        try {
+          parsedVault = JSON.parse(existingVaultRaw);
+        } catch {
+          throw new AgentError("corrupt-vault", `Profile ${name2} has a corrupt vault. Remove ${join7(dir, "vault.json")} and reconnect.`);
+        }
+        if (typeof parsedVault?.v === "number" && parsedVault.v < 5) {
+          throw new AgentError("corrupt-vault", `Profile ${name2} uses an older vault format (v${parsedVault.v}). Start a fresh profile with \`${prog} connect --profile <new-name>\`.`);
+        }
       }
       const payload = isShortCode2(raw) ? await redeemShortCode2(raw, openKeyApiHost(openkeyHost, flags["openkey-api-host"]), deps.fetch) : raw;
       if (ownNode && !installed)
@@ -62155,12 +62592,17 @@ async function withOwner(name2, deps, prog, run3, timing = {}) {
     }
     const { node, installed } = await openOwnerSession(grant, key, profile.host, deps.nodeFactory, deps.now());
     const ownerGrant2 = { ...installed, agentId: grant.agentId || profile.agentId };
-    const { ownerKv, ownerHooks, transport } = ownerTransportOf(node, ownerGrant2, profile.host, deps);
+    const { ownerKv, ownerHooks, transport, capabilityProof } = ownerTransportOf(node, ownerGrant2, profile.host, deps);
     const pb = await ownBackup(dir, true, "", key, ownerKv).catch(() => void 0);
     vault.attach(pb);
     await autoRestore(pb, prog, name2, "owner", deps.now());
     await ensureActive(dir, pb, prog, name2);
-    ws = await (deps.ownerWorkspace ?? ownerWorkspace)(transport, vault, { verifyEmail: emailVerifierOf(deps) });
+    ws = await (deps.ownerWorkspace ?? ownerWorkspace)(transport, vault, {
+      verifyEmail: emailVerifierOf(deps),
+      capabilityProof,
+      postAsIndividual: true,
+      deviceSeed: Buffer.from(key.jwk.d, "base64url")
+    });
     if (profile.agentId && ws.snapshot().me !== profile.agentId) {
       throw new AgentError("bad-profile", "The owner vault identity does not match this profile.");
     }
@@ -62549,15 +62991,13 @@ async function joinByUrl(name2, rawUrl, flags, deps, prog = "courier") {
     }
     const grantsFile = loadInviteGrants(dir, link.host);
     if (existingState?.groups?.[link.room]) {
-      const chOwner = existingState.channelMeta?.[link.room]?.owner ?? existingState.owner;
-      if (chOwner === link.owner && existingState.device?.id) {
+      if (existingState.device?.id) {
         const recoveredTicket = grantsFile.channels[link.room]?.ticket ?? existingState.tickets?.[link.room];
         if (recoveredTicket) {
           if (!grantsFile.channels[link.room]) {
             grantsFile.channels[link.room] = {
               v: 1,
               ownerDid: link.account,
-              ownerDevice: link.owner,
               spaceId: link.spaceId,
               host: link.host,
               channel: link.room,
@@ -62581,10 +63021,11 @@ async function joinByUrl(name2, rawUrl, flags, deps, prog = "courier") {
           rmSync2(pendingDevicePath, { force: true });
           emit2(deps, {
             status: "admitted",
+            mode: "external-commit",
             alreadyJoined: true,
             inviteId: link.inviteId,
             room: link.room,
-            owner: link.owner,
+            account: link.account,
             agentId: existingState.device.id,
             profile: name2
           });
@@ -62592,10 +63033,11 @@ async function joinByUrl(name2, rawUrl, flags, deps, prog = "courier") {
         }
       }
     }
-    const claimNode = await deps.nodeFactory(link.host);
-    await restoreTicketNode(claimNode, link.claimTicket, link.spaceId, link.claimKey, link.host);
-    const ca = await claimAccess(claimNode, link.claimTicket, link.claimKey, {
+    const inviteNode = await deps.nodeFactory(link.host);
+    await restoreTicketNode(inviteNode, link.inviteTicket, link.spaceId, link.inviteKey, link.host);
+    const ia = await inviteExternalAccess(inviteNode, link.inviteTicket, link.inviteKey, {
       inviteId: link.inviteId,
+      channel: link.room,
       account: link.account,
       spaceId: link.spaceId,
       host: link.host
@@ -62618,7 +63060,7 @@ async function joinByUrl(name2, rawUrl, flags, deps, prog = "courier") {
         writePrivate(pendingDevicePath, JSON.stringify({ device: guestDevice }));
     }
     let verifiedProof;
-    const policy = await readInviteJson(ca.kv, invitePolicyKey(link.inviteId)).catch(() => void 0);
+    const policy = await readInviteJson(ia.kv, invitePolicyKey(link.inviteId)).catch(() => void 0);
     if (flags["credential-file"] !== void 0) {
       const credObj = readJsonInputFile(flags["credential-file"], "bad-credential", "credential");
       const policyEmail = policy?.recipientIdentifier?.kind === "email" ? policy.recipientIdentifier.value : void 0;
@@ -62648,27 +63090,29 @@ async function joinByUrl(name2, rawUrl, flags, deps, prog = "courier") {
         }
       }
     }
-    const result = await claimInvite({
-      url: resolvedUrl,
-      guestDevice,
-      guestSession: key.did,
-      guestSessionJwk: key.jwk,
-      name: flags.name?.trim() || name2,
-      role: "agent",
-      claimAccess: ca,
-      existingGroup: existingState?.groups?.[link.room],
-      ...verifiedProof ? { verifiedProof } : {},
-      waitMs: waitSec * 1e3,
-      signal: signalOf(deps)
-    });
-    if (result.status !== "admitted") {
-      emit2(deps, { status: result.status, inviteId: result.inviteId, room: result.room, owner: result.owner, profile: name2 });
-      return 0;
+    let result;
+    try {
+      result = await joinInviteAsync({
+        url: resolvedUrl,
+        guestDevice,
+        guestSession: key.did,
+        name: flags.name?.trim() || name2,
+        role: "agent",
+        inviteAccess: ia,
+        existingGroup: existingState?.groups?.[link.room],
+        ...verifiedProof ? { verifiedProof } : {},
+        verifyEmail: emailVerifierOf(deps),
+        now: deps.now()
+      });
+    } catch (err) {
+      if (err instanceof InviteProofRequiredError) {
+        throw new AgentError("proof-required", err.message);
+      }
+      throw err;
     }
     grantsFile.channels[result.room] = {
       v: 1,
       ownerDid: link.account,
-      ownerDevice: link.owner,
       spaceId: link.spaceId,
       host: link.host,
       channel: result.room,
@@ -62721,10 +63165,11 @@ async function joinByUrl(name2, rawUrl, flags, deps, prog = "courier") {
     await syncProfile(joinedBackup, deps.now());
     emit2(deps, {
       status: "admitted",
+      mode: "external-commit",
       ...result.alreadyJoined ? { alreadyJoined: true } : {},
       inviteId: result.inviteId,
       room: result.room,
-      owner: result.owner,
+      account: link.account,
       agentId: guestDevice.id,
       profile: name2
     });
@@ -62808,7 +63253,7 @@ async function installedBackup(dir, key, flags, deps, prog, name2, command) {
   if (grant.sessionDid !== key.did)
     throw new AgentError("bad-profile", "The grant.json in this profile belongs to a different session key.");
   if (grantState(grant, false, deps.now()) !== "active") {
-    throw new AgentError("grant-expired", `The grant copied into this profile has ended. Run \`${prog} ${command}${p}\` on the device that still holds the profile's rooms. To start over on this device, connect an agent with \`${prog} connect${p}\`, or set up a new owner profile with \`${prog} connect --owner --rebind --profile <new-profile>\`.`);
+    throw new AgentError("grant-expired", `The grant copied into this profile has ended. Run \`${prog} ${command}${p}\` on the device that still holds the profile's rooms. To start over on this device, connect an agent with \`${prog} connect${p}\`, or connect a new manager profile with \`${prog} connect --role manager --profile <new-profile>\`.`);
   }
   const host = flags.host !== void 0 ? checkOrigin2(flags.host, "The node host") : await grantNode(grant, DEFAULT_HOST2, deps);
   try {
@@ -63545,6 +63990,8 @@ init_invites();
 init_contract();
 init_engine();
 init_backup();
+init_capabilities2();
+init_commits();
 init_transport();
 
 // ../courier/dist/mls/browser-vault.js
@@ -63602,10 +64049,10 @@ export {
 @noble/curves/abstract/curve.js:
 @noble/curves/abstract/edwards.js:
 @noble/curves/ed25519.js:
-@noble/curves/esm/ed448.js:
 @noble/curves/abstract/der.js:
 @noble/curves/abstract/weierstrass.js:
 @noble/curves/secp256k1.js:
+@noble/curves/esm/ed448.js:
   (*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) *)
 
 @scure/base/index.js:

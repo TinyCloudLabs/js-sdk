@@ -81,8 +81,9 @@ test('issue grants exact channel scope; agent activates on a fresh node and read
   const g=decodeDelegation(t.wire)
   assert.deepEqual(g.resources.map(r=>[r.service,r.path,r.actions.join()]).sort(),[
     ['hooks',`kv/${STREAM}room1`,'tinycloud.hooks/subscribe'],
+    ['kv','xyz.tinycloud.courier/revocations/','tinycloud.kv/get,tinycloud.kv/list'],
     ['kv',`${STREAM}room1/`,'tinycloud.kv/get,tinycloud.kv/list,tinycloud.kv/sync'],
-    ['kv',`${STREAM}room1/${agent}/`,'tinycloud.kv/put'],
+    ['kv',`${STREAM}room1/msg/${agent}/`,'tinycloud.kv/put'],
   ])
   assert.ok(!t.wire.includes(AUTH))
   await assert.rejects(own.issue('room1',agent,ses.did),{code:'conflict'})

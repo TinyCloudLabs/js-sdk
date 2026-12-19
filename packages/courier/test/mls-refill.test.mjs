@@ -1,10 +1,21 @@
 // Key package refill + rollback discipline. Defaults to ../dist/mls/mls.js; override with COURIER_MLS_MODULE.
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
+import { MANAGER_ABILITIES } from '../dist/mls/capabilities.js'
+import { makeWallet, makeEd25519Key, makeRootProof, cleanProof } from './support/capabilities.mjs'
 
 const target = process.env.COURIER_MLS_MODULE ?? '../dist/mls/mls.js'
 const mls = await import(new URL(target, import.meta.url).href)
-const {device, createGroup, add, join, seal, open, advance, replenish, usablePackage} = mls
+const {device, deviceFromSeed, createGroup, add, join, seal, open, advance, replenish, usablePackage} = mls
+
+const wallet = makeWallet(1)
+const account = wallet.account
+async function makeOwner(count = 0) {
+  const k = makeEd25519Key()
+  const d = await deviceFromSeed(k.secret, count)
+  const proof = cleanProof(makeRootProof(wallet, k.did, [{ path: 'rooms/', abilities: MANAGER_ABILITIES }]))
+  return { d, proof }
+}
 
 const clone = (x) => JSON.parse(JSON.stringify(x))
 const flip = (s, at = Math.floor(s.length / 2)) => s.slice(0, at) + (s[at] === 'A' ? 'B' : 'A') + s.slice(at + 1)
@@ -16,7 +27,7 @@ async function withClock(offsetSec, fn) {
 }
 
 test('replenish: >12 joins on one device key, only new public packages returned, secrets never exposed', async () => {
-  const a = await device(0)
+  const { d: a, proof: proofA } = await makeOwner(0)
   const b = await device(2)
   const id = b.id
   const before = clone(b)
@@ -36,11 +47,12 @@ test('replenish: >12 joins on one device key, only new public packages returned,
     if (!b.packages.length) { const more = await replenish(b, 2); assert.equal(more.length, 2) }
     const pkg = b.packages[0]
     const ch = `room-${i}`
-    const r = await add(await createGroup(a, ch), b.id, pkg)
-    const gb = await join(b, a.id, ch, r.welcome)
+    const created = await createGroup(a, account, ch, proofA)
+    const r = await add(created.group, b.id, pkg, proofA)
+    const gb = await join(b, account, ch, r.welcome, r.auth)
     assert.equal(b.packages.includes(pkg), false)
     // replayed welcome: package is consumed
-    await assert.rejects(join(b, a.id, ch, r.welcome), /unused key package|already used/)
+    await assert.rejects(join(b, account, ch, r.welcome, r.auth), /unused key package|already used/)
     const s = await seal(r.group, `hi ${i}`)
     assert.equal((await open(gb, s.packet)).body, `hi ${i}`)
     used++
@@ -91,12 +103,12 @@ test('usablePackage: identity binding and malformed input', async () => {
 })
 
 test('corrupt inbound packet does not poison the group; restore after failed vault save works', async () => {
-  const a = await device(0)
+  const { d: a, proof: proofA } = await makeOwner(0)
   const b = await device(2)
   const c = await device(1)
-  let ga = await createGroup(a, 'g')
-  const r1 = await add(ga, b.id, b.packages[0]); ga = r1.group
-  let gb = await join(b, a.id, 'g', r1.welcome)
+  let ga = (await createGroup(a, account, 'g', proofA)).group
+  const r1 = await add(ga, b.id, b.packages[0], proofA); ga = r1.group
+  let gb = await join(b, account, 'g', r1.welcome, r1.auth)
   const s1 = await seal(ga, 'one'); ga = s1.group
   // corrupt packet fails, same state still opens the genuine one
   await assert.rejects(open(gb, flip(s1.packet)))
@@ -122,15 +134,15 @@ test('corrupt inbound packet does not poison the group; restore after failed vau
   ga = y.group
 
   // commit receive is restorable too
-  const r2 = await add(ga, c.id, c.packages[0]); ga = r2.group
-  const gb2 = await advance(gb, a.id, r2.commit)
+  const r2 = await add(ga, c.id, c.packages[0], proofA); ga = r2.group
+  const gb2 = await advance(gb, r2.commit, r2.auth)
   await mls.restoreUnpublished(gb)
-  const gb2b = await advance(gb, a.id, r2.commit)
+  const gb2b = await advance(gb, r2.commit, r2.auth)
   assert.equal(gb2.epoch, gb2b.epoch)
   // corrupt commit does not poison
-  await assert.rejects(advance(gb2, a.id, flip(r2.commit)))
+  await assert.rejects(advance(gb2, flip(r2.commit), r2.auth))
   // commits from the owner still spend (forking an epoch is refused)
-  await assert.rejects(add(pre, c.id, (await replenish(c, 1))[0]), /stale/)
+  await assert.rejects(add(pre, c.id, (await replenish(c, 1))[0], proofA), /stale/)
   const s3 = await seal(ga, 'after')
   assert.equal((await open(gb2, s3.packet)).body, 'after')
 })

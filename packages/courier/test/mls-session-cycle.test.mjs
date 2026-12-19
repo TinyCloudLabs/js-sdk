@@ -8,12 +8,12 @@ import {newSessionKey} from '../dist/mls/agent-grant.js'
 import {nodeFixture,memoryVault} from './node-fixture.mjs'
 
 const DAY=86400000
-const address='0x'+'11'.repeat(20),account='did:pkh:eip155:1:'+address
-const space='tinycloud:pkh:eip155:1:'+address+':agents',host='https://node.example'
+const host='https://node.example'
 const ok=data=>({ok:true,data})
 
 test('SDK parent clamp, signed renewal, closed owner, sign-out and restored grant without repeating enrollment',async t=>{
  const db=nodeFixture(),ov=memoryVault(),av=memoryVault(),key=newSessionKey()
+ const address=db.wallet.address,account=db.wallet.account,space=db.wallet.spaceId
  const tickets=new Map(),revoked=new Set(),activations=[],issuers=new Map()
  let issuer=newSessionKey().did
  const real=Date.now
@@ -45,8 +45,8 @@ test('SDK parent clamp, signed renewal, closed owner, sign-out and restored gran
    async revokeDelegation(cid){revoked.add(cid);return ok({cid,revoked:true})}
  }
  const boot=()=>{
-   const access=ownerAccess(sdk,db.kv,account,space,host)
-   return ownerWorkspace({...kvTransport(db.kv),access,delivery:delivery(access,'')},ov)
+   const access=ownerAccess(sdk,db.kv,account,space,host,undefined,db.ownerProof)
+   return ownerWorkspace({...kvTransport(db.kv),access,delivery:delivery(access,'')},ov,{deviceSeed:db.ownerKey.secret})
  }
  const node=()=>({credentialHolderDid:key.did,getDelegationStatus:status,kvForSpace(){
    const cid=this.cid
@@ -72,6 +72,7 @@ test('SDK parent clamp, signed renewal, closed owner, sign-out and restored gran
  const agent=await agentWorkspace({...kvTransport(db.kv,id),access,delivery:delivery(access,id)},av,key.did)
  let owner=await boot()
  t.after(()=>{owner.close();agent.close()})
+ await owner.createRoom('General')
  await owner.addAgent('Bravo',agent.invitation())
  const ch=owner.snapshot().rooms[0].id
  await agent.refresh()

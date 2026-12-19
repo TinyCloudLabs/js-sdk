@@ -1,4 +1,4 @@
-import {agentAccessWith,openClaimAccessWith,type Activate,type NodeAccessHooksFactory} from './access.js'
+import {agentAccessWith,openClaimAccessWith,openInviteExternalAccessWith,type Activate,type NodeAccessHooksFactory} from './access.js'
 import type {Access,HooksLike,Ticket} from './ports.js'
 import type {PortableDelegation,TinyCloudSession} from '@tinycloud/node-sdk/core'
 
@@ -67,6 +67,24 @@ export async function claimAccess(
   return openClaimAccessWith(realActivate,node as Parameters<typeof openClaimAccessWith>[1],ticket,{
     inviteId:o.inviteId,
     claimDid:key.did,
+    account:o.account,
+    spaceId:o.spaceId,
+    host:o.host,
+    channelHooks:hooks.channelHooks,
+  })
+}
+
+export async function inviteExternalAccess(
+  node:unknown,
+  ticket:Ticket,
+  key:{jwk:Record<string,unknown>;did:string},
+  o:{inviteId:string;channel:string;account:string;spaceId:string;host:string},
+){
+  const hooks=await nodeDelegatedHooksFactory(key,`${key.did}#${key.did.slice(8)}`)
+  return openInviteExternalAccessWith(realActivate,node as Parameters<typeof openInviteExternalAccessWith>[1],ticket,{
+    inviteId:o.inviteId,
+    channel:o.channel,
+    inviteDid:key.did,
     account:o.account,
     spaceId:o.spaceId,
     host:o.host,

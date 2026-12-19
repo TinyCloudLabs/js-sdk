@@ -402,6 +402,7 @@ export const SERVICE_SHORT_TO_LONG: Readonly<Record<string, string>> =
     hooks: "tinycloud.hooks",
     encryption: "tinycloud.encryption",
     delegation: "tinycloud.delegation",
+    courier: "tinycloud.courier",
   });
 
 /**

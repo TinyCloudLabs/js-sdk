@@ -47,7 +47,7 @@ function cli(t, sim, extra = {}) {
   const out = [], err = [], hosts = [];
   const nodeFactory = extra.nodeFactory ?? (async () => sim.createNode());
   const deps = {
-    env: { COURIER_MLS_HOME: home }, stdout: (l) => out.push(l), stderr: (l) => err.push(l), readStdin: async () => stdin,
+    env: { COURIER_HOME: home }, stdout: (l) => out.push(l), stderr: (l) => err.push(l), readStdin: async () => stdin,
     fetch: extra.fetch ?? registry().fetch,
     nodeFactory: async (host) => { hosts.push(host); return nodeFactory(host); },
   };
@@ -75,8 +75,9 @@ function refusedHere(r) {
 /** An owner workspace and a connected agent profile, added to it. */
 async function connectedAgent(t, sim) {
   const ctx = sim.createOwner(makeEthWallet());
-  const ws = await ownerWorkspace(ctx.transport, memoryVault());
+  const ws = await ownerWorkspace(ctx.transport, memoryVault(), { deviceSeed: ctx.ownerKey.secret });
   t.after(() => ws.close());
+  await ws.createRoom('General');
   const a = cli(t, sim);
   const c1 = json(await a.run('connect', '--host', HOST));
   a.setStdin(JSON.stringify(sim.registerAgentGrant(c1.agentId, sessionKey(a), ctx)));
@@ -146,13 +147,13 @@ test('an owner profile moves to another device with its session key and grant', 
   const p = cli(t, sim);
   carry(o, p, ['session-key.json', 'grant.json']);
   const restored = json(await p.run('restore'));
-  assert.equal(restored.rooms, 2);
+  assert.equal(restored.rooms, 1);
   assert.equal(JSON.parse(readFileSync(join(p.dir, 'profile.json'), 'utf8')).enrollmentMode, 'owner');
   json(await p.run('room', 'create', 'On the new device'));
   refusedHere(await o.run('room', 'create', 'On the old device'));
   refusedHere(await o.run('room', 'list'));
   const rooms = (await p.run('room', 'list')).out.map((l) => JSON.parse(l).name).sort();
-  assert.deepEqual(rooms, ['General', 'On the new device', 'Planning']);
+  assert.deepEqual(rooms, ['On the new device', 'Planning']);
 });
 
 test('a profile that cannot check its backup does not start over', async (t) => {
@@ -277,17 +278,17 @@ test('a profile taken over before any backup was written continues here and back
 test('a member who joined by invite link backs up to their own space and restores on another device', async (t) => {
   const sim = multiHostSim();
   const ctx = sim.createOwner(makeEthWallet());
-  const ws = await ownerWorkspace(ctx.transport, memoryVault());
+  const ws = await ownerWorkspace(ctx.transport, memoryVault(), { deviceSeed: ctx.ownerKey.secret });
   t.after(() => ws.close());
+  await ws.createRoom('General');
   const room = await ws.createRoom('Support');
   const inv = await ws.createInvite(room);
   // The member's own account runs its own node, listed in the registry.
   const member = sim.createOwner(makeEthWallet());
   const reg = registry(await signedRecord(member.wallet, [OWN_NODE]));
   const g = cli(t, sim, { fetch: reg.fetch });
-  assert.equal(json(await g.run('join', inv.url, '--consent', '--wait', '0', '--name', 'Guest')).status, 'pending');
-  await ws.refresh();
   assert.equal(json(await g.run('join', inv.url, '--consent', '--name', 'Guest')).status, 'admitted');
+  await ws.refresh();
   await ws.send(room, 'welcome guest', []);
   assert.ok(texts(await g.run('read', room)).includes('welcome guest'));
 

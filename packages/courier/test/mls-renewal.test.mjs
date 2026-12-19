@@ -4,21 +4,26 @@
 //   agent: accept(ticket,agent,replace?) refusing a second grant for a channel unless it replaces the held one.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {kvTransport,delivery,agentWorkspace,ownerWorkspace,STREAM} from '../dist/mls/index.js'
+import {kvTransport,delivery,agentWorkspace,ownerWorkspace,STREAM,ROOMS,REVOCATIONS} from '../dist/mls/index.js'
 import {ownerAccess} from '../dist/mls/access.js'
 import {device} from '../dist/mls/mls.js'
+import {MANAGER_ABILITIES} from '../dist/mls/capabilities.js'
+import {makeWallet,makeEd25519Key,makeRootProof,cleanProof} from './support/capabilities.mjs'
 
 const HOUR=3600_000,DAY=24*HOUR,TTL=7*DAY
-const account='did:pkh:eip155:1:0x'+'22'.repeat(20)
+const wallet=makeWallet(1)
+const account=wallet.account
 const err=(code,status)=>({ok:false,error:{code,meta:{status}}})
 const coded=(code,m)=>Object.assign(new Error(m),{code})
 function memoryVault(){return {data:undefined,async load(){return this.data},async save(x){this.data=x},close(){}}}
 
 function renewalNode(){
+ const ownerKey=makeEd25519Key()
+ const ownerProof=cleanProof(makeRootProof(wallet,ownerKey.did,[{path:'rooms/',abilities:MANAGER_ABILITIES}]))
  const map=new Map(),log=[],grants=new Map()
  const calls={issue:[],active:0,revoke:[],accept:[]},scans={owner:0,agent:0}
  let authority,serial=0
- const node={map,log,grants,calls,scans,ttl:TTL,offline:false,interruptIssue:0,strictRevoke:false,
+ const node={map,log,grants,calls,scans,ownerKey,ownerProof,ttl:TTL,offline:false,interruptIssue:0,strictRevoke:false,
   async read(k){if(node.offline)throw Error('offline');return map.get(k)},
   async create(k,v){
    if(node.offline)throw Error('offline')
@@ -41,8 +46,9 @@ function renewalNode(){
    },
    async put(k,v,o){
     if(!allowed(k,true))return err('FORBIDDEN',403)
-    if(o.ifNoneMatch!=='*')throw Error('conditional create required')
-    if(map.has(k))return err('KV_PRECONDITION_FAILED',412)
+    const mutable=k.endsWith('/meta-enc.json')
+    if(!mutable&&o?.ifNoneMatch!=='*')throw Error('conditional create required')
+    if(o?.ifNoneMatch==='*'&&map.has(k))return err('KV_PRECONDITION_FAILED',412)
     await node.create(k,typeof v==='string'?v:JSON.stringify(v))
     return {ok:true,data:{}}
    },
@@ -63,9 +69,10 @@ function renewalNode(){
   }
  }
  const kv=store(()=>true,'owner')
- const access={account,
+ const access={account,spaceId:wallet.spaceId,capabilityProof:()=>ownerProof,
   async bind(id){if(authority&&authority!==id)throw coded('conflict','bound to another owner');authority=id},
   async authority(){return authority},
+  async revokeDelegation(){},
   async issue(channel,agent,session,prepared,resume,replace){
    calls.issue.push({channel,agent,resume:resume?.cid,replace:replace?.cid})
    if(node.offline)throw Error('offline')
@@ -116,7 +123,7 @@ function renewalNode(){
     const cid=accepted.get(channel),p=STREAM+channel+'/'
     if(cid===undefined)throw coded('forbidden','no accepted grant for this channel')
     if(!node.live(cid)){accepted.delete(channel);throw coded('revoked','channel grant is no longer active')}
-    return store((k,w)=>node.live(cid)&&k.startsWith(p+(w?id+'/':'')),'agent')
+    return store((k,w)=>node.live(cid)&&((!w&&(k.startsWith(REVOCATIONS)||k.startsWith(ROOMS+channel+'/')))||k.startsWith(p+(w?'msg/'+id+'/':''))),'agent')
    }
   }
   const view=Object.assign(kvTransport(kv,id),{access:agentAccess,delivery:delivery(agentAccess,id)})
@@ -138,8 +145,9 @@ function clock(t){
 async function paired(t,n=1){
  const node=renewalNode(),ov=memoryVault()
  const opened=[]
- const reopen=async()=>{const o=await ownerWorkspace(node.owner,ov);opened.push(o);return o}
+ const reopen=async()=>{const o=await ownerWorkspace(node.owner,ov,{deviceSeed:node.ownerKey.secret});opened.push(o);return o}
  const owner=await reopen()
+ await owner.createRoom('General')
  const agents=[]
  for(let i=0;i<n;i++)agents.push(await node.agent())
  t.after(()=>{for(const o of opened)o.close();for(const x of agents)x.a.close()})
@@ -563,7 +571,7 @@ async function scopedNode(t){
   async delegateTo(session,permissions,options){
    const cid='child'+(++seq)
    const channel=permissions[0].path.slice(STREAM.length,-1)
-   const agent=permissions[1].path.slice(permissions[0].path.length,-1)
+   const agent=permissions[1].path.slice(permissions[0].path.length,-1).replace(/^msg\//,'')
    const expires=Date.now()+options.expiry
    const payload=Buffer.from(JSON.stringify({iss:this.sessionDid+'#ed',aud:session})).toString('base64url')
    const d={cid,spaceId,host,chainId:1,ownerAddress:address,delegateDID:session,expiry:new Date(expires),
@@ -591,13 +599,14 @@ async function scopedNode(t){
   }
  }
  const install=()=>{
-  const {issue,revoke,active}=ownerAccess(client,node.kv,account,spaceId,host)
-  Object.assign(node.access,{issue,revoke,active})
+  const {issue,revoke,active}=ownerAccess(client,node.kv,account,spaceId,host,undefined,node.ownerProof)
+  Object.assign(node.access,{issue,revoke,active,capabilityProof:()=>node.ownerProof})
  }
  install()
- const open=async()=>{const ws=await ownerWorkspace(node.owner,vault);t.after(()=>ws.close());return ws}
+ const open=async()=>{const ws=await ownerWorkspace(node.owner,vault,{deviceSeed:node.ownerKey.secret});t.after(()=>ws.close());return ws}
  const owner=await open(),x=await node.agent()
  t.after(()=>x.a.close())
+ await owner.createRoom('General')
  await owner.addAgent('First',x.a.invitation())
  await x.a.refresh()
  const general=owner.snapshot().rooms[0].id

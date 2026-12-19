@@ -29,6 +29,7 @@ const SERVICE_LONG_TO_SHORT: Readonly<Record<string, string>> = Object.freeze({
   "tinycloud.duckdb": "duckdb",
   "tinycloud.capabilities": "capabilities",
   "tinycloud.hooks": "hooks",
+  "tinycloud.courier": "courier",
   "tinycloud.encryption": "encryption",
   "tinycloud.delegation": "delegation",
 });
@@ -82,6 +83,13 @@ const GRANTABLE_ACTIONS = new Set([
   "tinycloud.vfs/metadata",
   "tinycloud.vfs/put",
   "tinycloud.vfs/delete",
+  "tinycloud.courier/room.create",
+  "tinycloud.courier/room.admit",
+  "tinycloud.courier/room.remove",
+  "tinycloud.courier/invite.issue",
+  "tinycloud.courier/agent.add",
+  "tinycloud.courier/room.post",
+  "tinycloud.courier/room.join",
 ]);
 
 const CAPABILITY_SERVICES = new Set([

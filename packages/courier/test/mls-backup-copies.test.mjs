@@ -32,7 +32,7 @@ async function world(t, n = 1) {
   const mem = nodeFixture();
   const key = await deriveBackupKey(material(21));
   const store = memoryBackupStore();
-  const open = (vault, extra = {}) => ownerWorkspace(mem.owner, vault, { backup: { store, key, debounceMs: 20, ...extra } });
+  const open = (vault, extra = {}) => ownerWorkspace(mem.owner, vault, { deviceSeed: mem.ownerKey.secret, backup: { store, key, debounceMs: 20, ...extra } });
   const laptop = memoryVault();
   const owner = await open(laptop);
   const agents = [];
@@ -100,7 +100,7 @@ test('a second open copy hands over cleanly: the earlier copy stops sending with
   const { mem, key, store, owner, agents: [A], room } = await world(t);
   await owner.send(room, 'before the second copy', []);
   const device = await otherDevice(t);
-  const second = await device.ownerWorkspace(mem.owner, memoryVault(), { backup: { store, key, debounceMs: 20 } });
+  const second = await device.ownerWorkspace(mem.owner, memoryVault(), { deviceSeed: mem.ownerKey.secret, backup: { store, key, debounceMs: 20 } });
   t.after(() => second.close());
   const delivered = [];
   for (let i = 0; i < 3; i++) {

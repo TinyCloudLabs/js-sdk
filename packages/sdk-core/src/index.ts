@@ -245,7 +245,7 @@ export type {
   SharePortableDelegation,
   PortableDelegationImportReceipt,
 } from "./delegations";
-export { parseSignedSiweCacao, type SignedSiweCacao } from "./delegations/cacao";
+export { encodeDagCbor, parseSignedSiweCacao, type SignedSiweCacao } from "./delegations/cacao";
 export {
   TERMINAL_DELEGATION_FACT,
   markDelegationTerminal,

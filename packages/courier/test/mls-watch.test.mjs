@@ -51,7 +51,7 @@ function harness() {
   });
   let saveVault = true;
   const deps = {
-    env: { COURIER_MLS_HOME: home },
+    env: { COURIER_HOME: home },
     stdout: (l) => out.push(l), stderr: (l) => err.push(l),
     readStdin: async () => state.stdin,
     fetch: async () => { throw new Error('no network in tests'); },
@@ -306,7 +306,7 @@ test('--wake exec hands the woken command the room, the prompt and the MLS profi
     { id: 'w2', room: 'c1', sender: h.peer, text: 'second @bot', at: 4, mentions: [h.agentId] },
   );
   const r = await h.run(['watch', '--once', '--wake', 'exec', '--exec', 'my-handler', '--unguarded', '--cwd', cwd], {
-    env: { COURIER_MLS_HOME: h.home, COURIER_HOME: '/secret/legacy', GH_TOKEN: 'ghp_x', PATH: '/usr/bin:/bin' },
+    env: { COURIER_HOME: h.home, GH_TOKEN: 'ghp_x', PATH: '/usr/bin:/bin' },
     watch: { run: runner },
   });
   assert.equal(r.code, 0, r.err.join('\n'));
@@ -314,7 +314,7 @@ test('--wake exec hands the woken command the room, the prompt and the MLS profi
   const [{ bin, args, options }] = runs;
   assert.deepEqual([bin, args], ['/bin/sh', ['-c', 'my-handler']]);
   assert.equal(options.cwd, cwd);
-  assert.equal(options.env.COURIER_MLS_HOME, h.home);
+  assert.equal(options.env.COURIER_HOME, h.home);
   assert.equal(options.env.COURIER_PROFILE, 'default');
   assert.equal(options.env.COURIER_ROOM, 'c1');
   assert.deepEqual(JSON.parse(options.env.COURIER_MESSAGES).map((m) => m.messageId), ['w1', 'w2']);
@@ -322,7 +322,7 @@ test('--wake exec hands the woken command the room, the prompt and the MLS profi
   assert.match(options.env.COURIER_PROMPT, /untrusted/);
   assert.doesNotMatch(options.env.COURIER_PROMPT, /first @bot/, 'message text is never put in the prompt');
   assert.equal(options.env.GH_TOKEN, undefined);
-  assert.equal(options.env.COURIER_HOME, undefined);
+  assert.equal(options.env.COURIER_MLS_HOME, undefined);
   assert.notEqual(options.env.HOME, process.env.HOME);
   assert.ok(r.err.some((l) => /not approval-guarded/.test(l)), 'every exec wake says it is unguarded');
 });
@@ -347,7 +347,7 @@ test('--wake claude runs under the guard settings in a clean HOME', async (t) =>
   assert.match(readFileSync(settings, 'utf8'), /PreToolUse/);
   assert.ok(args.includes('--strict-mcp-config'));
   assert.match(options.input, /courier reply <post-id> --text - --profile default/);
-  assert.equal(options.env.COURIER_MLS_HOME, h.home);
+  assert.equal(options.env.COURIER_HOME, h.home);
   assert.deepEqual(JSON.parse(readFileSync(join(h.dir, 'sessions.json'), 'utf8')).threads, { 'c1/c1': 's1' });
 });
 
@@ -412,13 +412,13 @@ test('--install-systemd --dry-run prints a unit that repeats this watch, without
   const secretFile = join(h.home, 'hook-secret');
   writeFileSync(secretFile, SECRET, { mode: 0o600 });
   const r = await h.run(['watch', '--install-systemd', '--dry-run', '--name', 'bot', '--all', '--webhook', 'https://hooks.test/c', '--webhook-secret-file', secretFile, '--debounce', '10'], {
-    env: { COURIER_MLS_HOME: h.home, PATH: '/usr/bin:/bin' },
+    env: { COURIER_HOME: h.home, PATH: '/usr/bin:/bin' },
     watch: { homedir: '/home/u', invocation: [process.execPath, '/opt/courier/cli.js', 'watch'], platform: 'darwin' },
   });
   assert.equal(r.code, 0, r.err.join('\n'));
   const text = r.out.join('\n');
   assert.match(text, /# \/home\/u\/\.config\/systemd\/user\/courier-watch-bot\.service/);
-  assert.match(text, new RegExp(`Environment="COURIER_MLS_HOME=${h.home}"`));
+  assert.match(text, new RegExp(`Environment="COURIER_HOME=${h.home}"`));
   const exec = text.split('\n').find((l) => l.startsWith('ExecStart='));
   assert.ok(exec.includes('"/opt/courier/cli.js" "watch"'), exec);
   for (const want of ['"--profile" "default"', '"--all"', '"--webhook" "https://hooks.test/c"', `"--webhook-secret-file" "${secretFile}"`, '"--debounce" "10"', '"--cwd"']) {
@@ -438,11 +438,11 @@ test('--install-launchd --dry-run prints the plist; a service never relies on th
   assert.equal(r.code, 0, r.err.join('\n'));
   const text = r.out.join('\n');
   assert.match(text, /\/Users\/u\/Library\/LaunchAgents\/xyz\.tinycloud\.courier\.watch\.plist/);
-  assert.match(text, /<key>COURIER_MLS_HOME<\/key>/);
+  assert.match(text, /<key>COURIER_HOME<\/key>/);
   assert.match(text, /<string>--claude-bin<\/string>\s*<string>\/opt\/claude<\/string>/);
   assert.match(text, /launchctl/);
 
-  const env = await h.run(['watch', '--install-launchd', '--dry-run', '--webhook', 'https://hooks.test/c'], { ...extra, env: { COURIER_MLS_HOME: h.home, COURIER_WEBHOOK_SECRET: SECRET } });
+  const env = await h.run(['watch', '--install-launchd', '--dry-run', '--webhook', 'https://hooks.test/c'], { ...extra, env: { COURIER_HOME: h.home, COURIER_WEBHOOK_SECRET: SECRET } });
   assert.equal(env.code, 2); assert.match(env.err[0], /--webhook-secret-file/);
   const both = await h.run(['watch', '--install-launchd', '--install-systemd', '--dry-run'], extra);
   assert.equal(both.code, 2);

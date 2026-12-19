@@ -20,10 +20,11 @@ import {
   type OwnerWorkspace,
   type SseTarget,
 } from './engine.js';
-import { agentAccess, claimAccess } from './node-access.js';
+import { agentAccess, inviteExternalAccess } from './node-access.js';
 import { ownerAccess } from './access.js';
 import { delivery } from './delivery.js';
-import { claimInvite, invitePolicyKey, parseInviteUrl, parseVerifiedRecipient, readInviteJson, type EmailProofVerifier, type JoinVerifiedProof } from './invites.js';
+import { proofFromGrant } from './capabilities.js';
+import { InviteProofRequiredError, joinInviteAsync, invitePolicyKey, parseInviteUrl, parseVerifiedRecipient, readInviteJson, type EmailProofVerifier, type JoinVerifiedProof } from './invites.js';
 import { checkMlsApproval, createEmailProofVerifier, createMlsRequest, defaultEmailProofVerifier, readMlsOrders } from './private-me.js';
 import * as mls from './mls.js';
 import { INVITES, STREAM, type Access, type HooksLike, type Ticket } from './ports.js';
@@ -61,7 +62,7 @@ export interface AgentDeps {
   nodeFactory: NodeFactory;
   /** Enrolls under exactly this session key: it is supplied at creation, on connect (granted or not) and on use. */
   agentWorkspace: (transport: Transport, vault: Vault, sessionDid?: string, opts?: { verifyEmail?: EmailProofVerifier }) => Promise<Agent>;
-  ownerWorkspace?: (transport: Transport, vault: Vault, opts?: { verifyEmail?: EmailProofVerifier }) => Promise<OwnerWorkspace>;
+  ownerWorkspace?: (transport: Transport, vault: Vault, opts?: { verifyEmail?: EmailProofVerifier; capabilityProof?: import('./capabilities.js').CapabilityProof; postAsIndividual?: boolean; deviceSeed?: Uint8Array }) => Promise<OwnerWorkspace>;
   rebindOwnerWorkspace?: (transport: Transport, vault: Vault, opts?: { verifyEmail?: EmailProofVerifier }) => Promise<OwnerWorkspace>;
   verifyEmail?: EmailProofVerifier;
   credentialDeps?: Partial<CredentialDeps>;
@@ -120,13 +121,12 @@ Commands:
   restore                 Restore this profile's backup onto this device
 
 Options:
-  --profile <name>        Named profile (default: default); state lives in COURIER_MLS_HOME (or COURIER_HOME)
-  --owner                 Connect an owner CLI profile (manage rooms, approve agents, issue invites)
-  --rebind                Re-enroll owner identity with a fresh profile when rotating owner device (with --owner)
+  --profile <name>        Named profile (default: default); state lives in COURIER_HOME
+  --owner                 Connect a manager/owner CLI profile (same as --role manager)
+  --role <manager|agent>  Grant preset for connect, or invite role (human|agent)
   --room <room>           Room ID or name (read, send, reply, request, orders)
   --invitation <json|->   Self-signed agent invitation payload (agent add; use - for stdin)
   --person <id>           Make a single-use link for one verified email or did:pkh:eip155 wallet (invite)
-  --role <human|agent>    How people who join by the link are listed (invite; default human)
   --base-url <origin>     Override invite URL origin (invite)
   --credential-file <p>   Verified email credential JSON file when joining an email-restricted invite (join)
   --wallet-proof-file <p> Signed EIP-191 wallet proof JSON file when joining a wallet-restricted invite (join)
@@ -254,7 +254,21 @@ const ungrantedTransport: Transport = {
 };
 
 function homeOf(deps: AgentDeps): string {
-  return deps.env.COURIER_MLS_HOME || deps.env.COURIER_HOME || join(homedir(), '.courier');
+  return deps.env.COURIER_HOME || deps.env.COURIER_MLS_HOME || join(homedir(), '.courier');
+}
+
+/** Bug fix #3: detect stale 0.12 pending connect files or older vaults and return a single-line recovery step. */
+function assertNoLegacyPending(dir: string, prog: string, name: string): void {
+  const legacyPending = join(dir, 'pending.json');
+  if (existsSync(legacyPending)) {
+    const raw = readPrivate(legacyPending);
+    if (raw !== undefined) {
+      throw new AgentError(
+        'legacy-pending',
+        `This profile has a pending request from Courier 0.12 that cannot finish here. Remove ${legacyPending} and run \`${prog} connect --profile ${name}\`.`,
+      );
+    }
+  }
 }
 
 function loadJson<T>(path: string, label: string): T | undefined {
@@ -264,10 +278,11 @@ function loadJson<T>(path: string, label: string): T | undefined {
 }
 
 function loadProfile(dir: string, name: string): Profile {
+  assertNoLegacyPending(dir, 'courier', name);
   const profile = loadJson<Profile>(join(dir, 'profile.json'), 'profile');
   if (!profile) throw new AgentError('unconnected', `Profile ${name} is not connected; run \`connect --profile ${name}\` or \`join <invite-url> --consent\`.`);
   if (profile.v !== 1 || profile.name !== name || typeof profile.agentId !== 'string' || typeof profile.sessionDid !== 'string') {
-    throw new AgentError('bad-profile', `Profile ${name} is not a channels agent profile.`);
+    throw new AgentError('bad-profile', `Profile ${name} is not a Courier profile. Start fresh with \`connect --profile ${name}\`.`);
   }
   return profile;
 }
@@ -308,10 +323,16 @@ function ownerTransportOf(node: NodeLike, installed: InstalledGrant, host: strin
       (node as unknown as { getDelegationStatus: (c: string) => Promise<unknown> }).getDelegationStatus(cid),
   };
   const ownerHooks = (node as unknown as { hooks?: HooksLike }).hooks;
-  const access = ownerAccess(ownerClient, ownerKv, account, spaceId, host, ownerHooks);
+  let capProof;
+  try {
+    capProof = proofFromGrant(installed, [], installed.agentId || undefined);
+  } catch {
+    capProof = undefined;
+  }
+  const access = ownerAccess(ownerClient, ownerKv, account, spaceId, host, ownerHooks, capProof);
   const transport = deps.kvTransport(ownerKv);
   Object.assign(transport, { access, delivery: delivery(access, '') });
-  return { ownerKv: ownerKv as KV, ownerHooks, transport };
+  return { ownerKv: ownerKv as KV, ownerHooks, transport, capabilityProof: capProof };
 }
 
 function vaultFileOf(profile: Pick<Profile, 'enrollmentMode'> | undefined): string {
@@ -431,13 +452,18 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
   let ownerWs: OwnerWorkspace | undefined;
   let activeVault: Vault | undefined;
   try {
+    assertNoLegacyPending(dir, prog, name);
     const existing = loadJson<Profile>(join(dir, 'profile.json'), 'profile');
-    if (flags.owner && existing && existing.enrollmentMode && existing.enrollmentMode !== 'owner') {
-      throw new AgentError('bad-profile', `Profile ${name} is already a ${existing.enrollmentMode} profile; use \`--owner --profile owner\`.`);
+    if (flags.role !== undefined && flags.role !== 'manager' && flags.role !== 'agent') {
+      throw new AgentError('usage', '--role must be manager or agent.');
     }
-    const isOwner = Boolean(flags.owner || existing?.enrollmentMode === 'owner');
-    if (flags.rebind && !isOwner) {
-      throw new AgentError('usage', '--rebind requires `--owner`.');
+    const wantsManager = Boolean(flags.owner || flags.role === 'manager');
+    if (wantsManager && existing && existing.enrollmentMode && existing.enrollmentMode !== 'owner') {
+      throw new AgentError('bad-profile', `Profile ${name} is already a ${existing.enrollmentMode} profile; use a new --profile name.`);
+    }
+    const isOwner = Boolean(wantsManager || existing?.enrollmentMode === 'owner');
+    if (flags.rebind) {
+      throw new AgentError('usage', 'Device rebind was replaced by wallet-rooted multi-device rooms. Connect another device with `--profile <new-name>` without resetting rooms.');
     }
     let host = checkOrigin(flags.host ?? existing?.host ?? DEFAULT_HOST, 'The node host');
     const ownNode = flags.host === undefined && host === DEFAULT_HOST; // not pinned: follow the owner's registered node
@@ -458,9 +484,22 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
       activeVault = vault;
       const installed = existing ? loadGrant(dir, existing) : undefined;
       if (flags.grant !== undefined) {
+        // Bug fix #2: validate ALL local inputs and vault state BEFORE redeeming a one-time OpenKey short code!
         const raw = flags.grant === '-' ? await deps.readStdin() : flags.grant;
         if (flags.grant !== '-' && !isShortCode(raw)) {
           throw new AgentError('usage', '--grant takes an OpenKey short code, or - to read the grant JSON from standard input.');
+        }
+        const existingVaultRaw = await vault.load();
+        if (existingVaultRaw !== undefined) {
+          let parsedVault: { v?: unknown; kind?: unknown };
+          try { parsedVault = JSON.parse(existingVaultRaw) as { v?: unknown; kind?: unknown }; }
+          catch { throw new AgentError('corrupt-vault', `Profile ${name} has a corrupt vault. Remove ${join(dir, 'owner-vault.json')} and reconnect.`); }
+          if (typeof parsedVault?.v === 'number' && parsedVault.v < 5) {
+            throw new AgentError('corrupt-vault', `Profile ${name} uses an older vault format (v${parsedVault.v}). Start a fresh profile with \`${prog} connect --owner --profile <new-name>\`.`);
+          }
+          if (!installed && !existing) {
+            throw new AgentError('conflict', `Profile ${name} already has a vault. Use a new --profile name instead of reusing this one.`);
+          }
         }
         const payload = isShortCode(raw) ? await redeemShortCode(raw, openKeyApiHost(openkeyHost, flags['openkey-api-host']), deps.fetch) : raw;
         if (ownNode && !installed) host = await grantNode(payload, host, deps);
@@ -469,28 +508,17 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
           throw new AgentError('bad-grant', 'This grant is from a different owner than the one this profile serves; use a new --profile.');
         }
         const { node, installed: opened } = await openOwnerSession(grant, key, host, deps.nodeFactory, deps.now());
-        const { transport, ownerKv } = ownerTransportOf(node, opened, host, deps);
+        const { transport, ownerKv, capabilityProof } = ownerTransportOf(node, opened, host, deps);
         const pb = await ownBackup(dir, true, '', key, ownerKv).catch(() => undefined);
         vault.attach(pb);
-        if (!flags.rebind) {
-          await autoRestore(pb, prog, name, 'owner', deps.now());
-          await ensureActive(dir, pb, prog, name);
-        }
-        if (flags.rebind) {
-          if ((await vault.load()) !== undefined) {
-            throw new AgentError('conflict', `Profile ${name} already has an owner vault; run \`${prog} connect --owner --rebind --profile <new-profile> --grant -\`.`);
-          }
-          ownerWs = await (deps.rebindOwnerWorkspace ?? defaultRebindOwnerWorkspace)(transport, vault, { verifyEmail: emailVerifierOf(deps) });
-        } else {
-          try {
-            ownerWs = await (deps.ownerWorkspace ?? defaultOwnerWorkspace)(transport, vault, { verifyEmail: emailVerifierOf(deps) });
-          } catch (error) {
-            if (error instanceof EngineCourierError && error.code === 'conflict') {
-              throw new AgentError('conflict', `This account already has an owner device on Courier. Reuse its owner profile, or run \`${prog} connect --owner --rebind --profile <new-profile>\`.`);
-            }
-            throw error;
-          }
-        }
+        await autoRestore(pb, prog, name, 'owner', deps.now());
+        await ensureActive(dir, pb, prog, name);
+        ownerWs = await (deps.ownerWorkspace ?? defaultOwnerWorkspace)(transport, vault, {
+          verifyEmail: emailVerifierOf(deps),
+          capabilityProof,
+          postAsIndividual: true,
+          deviceSeed: Buffer.from(key.jwk.d, 'base64url'),
+        });
         const ownerMe = ownerWs.snapshot().me;
         if (existing?.agentId && existing.agentId !== ownerMe) {
           throw new AgentError('bad-profile', `Profile ${name} changed owner identity; use a new --profile.`);
@@ -518,12 +546,17 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
       const state = grantState(installed, !!existing?.request, deps.now());
       if (state === 'active' && installed) {
         const { node } = await openOwnerSession(installed, key, host, deps.nodeFactory, deps.now());
-        const { transport, ownerKv } = ownerTransportOf(node, installed, host, deps);
+        const { transport, ownerKv, capabilityProof } = ownerTransportOf(node, installed, host, deps);
         const pb = await ownBackup(dir, true, '', key, ownerKv).catch(() => undefined);
         vault.attach(pb);
         await autoRestore(pb, prog, name, 'owner', deps.now());
         await ensureActive(dir, pb, prog, name);
-        ownerWs = await (deps.ownerWorkspace ?? defaultOwnerWorkspace)(transport, vault, { verifyEmail: emailVerifierOf(deps) });
+        ownerWs = await (deps.ownerWorkspace ?? defaultOwnerWorkspace)(transport, vault, {
+          verifyEmail: emailVerifierOf(deps),
+          capabilityProof,
+          postAsIndividual: true,
+          deviceSeed: Buffer.from(key.jwk.d, 'base64url'),
+        });
         const ownerMe = ownerWs.snapshot().me;
         writePrivate(join(dir, 'profile.json'), JSON.stringify({
           v: 1, name, host, openkeyHost, agentId: ownerMe, sessionDid: key.did,
@@ -581,9 +614,19 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
     const installed = existing ? loadGrant(dir, profile) : undefined;
 
     if (flags.grant !== undefined) {
+      // Bug fix #2: validate grant format and local vault state before redeeming a single-use OpenKey short code.
       const raw = flags.grant === '-' ? await deps.readStdin() : flags.grant;
       if (flags.grant !== '-' && !isShortCode(raw)) {
         throw new AgentError('usage', '--grant takes an OpenKey short code, or - to read the grant JSON from standard input.');
+      }
+      const existingVaultRaw = await vault.load();
+      if (existingVaultRaw !== undefined) {
+        let parsedVault: { v?: unknown };
+        try { parsedVault = JSON.parse(existingVaultRaw) as { v?: unknown }; }
+        catch { throw new AgentError('corrupt-vault', `Profile ${name} has a corrupt vault. Remove ${join(dir, 'vault.json')} and reconnect.`); }
+        if (typeof parsedVault?.v === 'number' && parsedVault.v < 5) {
+          throw new AgentError('corrupt-vault', `Profile ${name} uses an older vault format (v${parsedVault.v}). Start a fresh profile with \`${prog} connect --profile <new-name>\`.`);
+        }
       }
       const payload = isShortCode(raw) ? await redeemShortCode(raw, openKeyApiHost(openkeyHost, flags['openkey-api-host']), deps.fetch) : raw;
       if (ownNode && !installed) profile.host = host = await grantNode(payload, host, deps);
@@ -880,12 +923,17 @@ async function withOwner<T>(name: string, deps: AgentDeps, prog: string, run: (s
     }
     const { node, installed } = await openOwnerSession(grant, key, profile.host, deps.nodeFactory, deps.now());
     const ownerGrant: InstalledGrant = { ...installed, agentId: grant.agentId || profile.agentId };
-    const { ownerKv, ownerHooks, transport } = ownerTransportOf(node, ownerGrant, profile.host, deps);
+    const { ownerKv, ownerHooks, transport, capabilityProof } = ownerTransportOf(node, ownerGrant, profile.host, deps);
     const pb = await ownBackup(dir, true, '', key, ownerKv).catch(() => undefined);
     vault.attach(pb);
     await autoRestore(pb, prog, name, 'owner', deps.now());
     await ensureActive(dir, pb, prog, name);
-    ws = await (deps.ownerWorkspace ?? defaultOwnerWorkspace)(transport, vault, { verifyEmail: emailVerifierOf(deps) });
+    ws = await (deps.ownerWorkspace ?? defaultOwnerWorkspace)(transport, vault, {
+      verifyEmail: emailVerifierOf(deps),
+      capabilityProof,
+      postAsIndividual: true,
+      deviceSeed: Buffer.from(key.jwk.d, 'base64url'),
+    });
     if (profile.agentId && ws.snapshot().me !== profile.agentId) {
       throw new AgentError('bad-profile', 'The owner vault identity does not match this profile.');
     }
@@ -1259,13 +1307,12 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
     }
     const grantsFile = loadInviteGrants(dir, link.host);
     if (existingState?.groups?.[link.room]) {
-      const chOwner = existingState.channelMeta?.[link.room]?.owner ?? existingState.owner;
-      if (chOwner === link.owner && existingState.device?.id) {
+      if (existingState.device?.id) {
         const recoveredTicket = grantsFile.channels[link.room]?.ticket ?? existingState.tickets?.[link.room];
         if (recoveredTicket) {
           if (!grantsFile.channels[link.room]) {
             grantsFile.channels[link.room] = {
-              v: 1, ownerDid: link.account, ownerDevice: link.owner, spaceId: link.spaceId,
+              v: 1, ownerDid: link.account, spaceId: link.spaceId,
               host: link.host, channel: link.room, ticket: recoveredTicket,
             };
           }
@@ -1279,10 +1326,11 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
           rmSync(pendingDevicePath, { force: true });
           emit(deps, {
             status: 'admitted',
+            mode: 'external-commit',
             alreadyJoined: true,
             inviteId: link.inviteId,
             room: link.room,
-            owner: link.owner,
+            account: link.account,
             agentId: existingState.device.id,
             profile: name,
           });
@@ -1291,10 +1339,11 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
       }
     }
 
-    const claimNode = await deps.nodeFactory(link.host);
-    await restoreTicketNode(claimNode, link.claimTicket, link.spaceId, link.claimKey, link.host);
-    const ca = await claimAccess(claimNode, link.claimTicket, link.claimKey, {
+    const inviteNode = await deps.nodeFactory(link.host);
+    await restoreTicketNode(inviteNode, link.inviteTicket, link.spaceId, link.inviteKey, link.host);
+    const ia = await inviteExternalAccess(inviteNode, link.inviteTicket, link.inviteKey, {
       inviteId: link.inviteId,
+      channel: link.room,
       account: link.account,
       spaceId: link.spaceId,
       host: link.host,
@@ -1315,7 +1364,7 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
       if (!savedPending) writePrivate(pendingDevicePath, JSON.stringify({ device: guestDevice }));
     }
     let verifiedProof: JoinVerifiedProof | undefined;
-    const policy = await readInviteJson<mls.InvitePolicy>(ca.kv, invitePolicyKey(link.inviteId)).catch(() => undefined);
+    const policy = await readInviteJson<mls.InvitePolicyV3>(ia.kv, invitePolicyKey(link.inviteId)).catch(() => undefined);
     if (flags['credential-file'] !== undefined) {
       const credObj = readJsonInputFile(flags['credential-file'], 'bad-credential', 'credential');
       const policyEmail = policy?.recipientIdentifier?.kind === 'email' ? policy.recipientIdentifier.value : undefined;
@@ -1348,25 +1397,28 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
         }
       }
     }
-    const result = await claimInvite({
-      url: resolvedUrl,
-      guestDevice,
-      guestSession: key.did,
-      guestSessionJwk: key.jwk,
-      name: flags.name?.trim() || name,
-      role: 'agent',
-      claimAccess: ca,
-      existingGroup: existingState?.groups?.[link.room],
-      ...(verifiedProof ? { verifiedProof } : {}),
-      waitMs: waitSec * 1000,
-      signal: signalOf(deps),
-    });
-    if (result.status !== 'admitted') {
-      emit(deps, { status: result.status, inviteId: result.inviteId, room: result.room, owner: result.owner, profile: name });
-      return 0;
+    let result;
+    try {
+      result = await joinInviteAsync({
+        url: resolvedUrl,
+        guestDevice,
+        guestSession: key.did,
+        name: flags.name?.trim() || name,
+        role: 'agent',
+        inviteAccess: ia,
+        existingGroup: existingState?.groups?.[link.room],
+        ...(verifiedProof ? { verifiedProof } : {}),
+        verifyEmail: emailVerifierOf(deps),
+        now: deps.now(),
+      });
+    } catch (err) {
+      if (err instanceof InviteProofRequiredError) {
+        throw new AgentError('proof-required', err.message);
+      }
+      throw err;
     }
     grantsFile.channels[result.room] = {
-      v: 1, ownerDid: link.account, ownerDevice: link.owner, spaceId: link.spaceId,
+      v: 1, ownerDid: link.account, spaceId: link.spaceId,
       host: link.host, channel: result.room, ticket: result.ticket,
     };
     const guestNode = await deps.nodeFactory(link.host);
@@ -1428,10 +1480,11 @@ async function joinByUrl(name: string, rawUrl: string, flags: Flags, deps: Agent
     await syncProfile(joinedBackup, deps.now());
     emit(deps, {
       status: 'admitted',
+      mode: 'external-commit',
       ...(result.alreadyJoined ? { alreadyJoined: true } : {}),
       inviteId: result.inviteId,
       room: result.room,
-      owner: result.owner,
+      account: link.account,
       agentId: guestDevice.id,
       profile: name,
     });
@@ -1522,7 +1575,7 @@ async function installedBackup(dir: string, key: SessionKey, flags: Flags, deps:
   const p = name === 'default' ? '' : ` --profile ${name}`;
   if (grant.sessionDid !== key.did) throw new AgentError('bad-profile', 'The grant.json in this profile belongs to a different session key.');
   if (grantState(grant, false, deps.now()) !== 'active') {
-    throw new AgentError('grant-expired', `The grant copied into this profile has ended. Run \`${prog} ${command}${p}\` on the device that still holds the profile's rooms. To start over on this device, connect an agent with \`${prog} connect${p}\`, or set up a new owner profile with \`${prog} connect --owner --rebind --profile <new-profile>\`.`);
+    throw new AgentError('grant-expired', `The grant copied into this profile has ended. Run \`${prog} ${command}${p}\` on the device that still holds the profile's rooms. To start over on this device, connect an agent with \`${prog} connect${p}\`, or connect a new manager profile with \`${prog} connect --role manager --profile <new-profile>\`.`);
   }
   const host = flags.host !== undefined ? checkOrigin(flags.host, 'The node host') : await grantNode(grant, DEFAULT_HOST, deps);
   try {

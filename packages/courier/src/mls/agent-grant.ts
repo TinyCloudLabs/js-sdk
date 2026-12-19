@@ -9,6 +9,7 @@ import { base58 } from '@scure/base';
 import { sameSpace } from './space.js';
 import { ROOT } from './contract.js';
 import { AUTH } from './ports.js';
+import { COURIER_SERVICE, MANAGER_ABILITIES } from './capabilities.js';
 import { AgentError } from './agent-vault.js';
 
 export { sameSpace };
@@ -123,13 +124,16 @@ export function backupPermissions(backupId: string): Permission[] {
   ];
 }
 
-/** Owner session grant permissions: full Courier namespace under `agents` space for managing channels, invites, and private `me/` state. */
+/** Room Manager / owner session grant permissions: ONE approval bundling `tinycloud.courier/*`, scoped KV, SSE hooks, and delegation revoke. */
 export function ownerPermissions(): Permission[] {
   return [
+    { service: COURIER_SERVICE, space: AGENTS_SPACE, path: 'rooms/', actions: MANAGER_ABILITIES.map((a) => `${COURIER_SERVICE}/${a}`) },
     { service: 'tinycloud.kv', space: AGENTS_SPACE, path: ROOT, actions: ['tinycloud.kv/get', 'tinycloud.kv/put', 'tinycloud.kv/list', 'tinycloud.kv/sync', 'tinycloud.kv/del', 'tinycloud.kv/metadata'] },
     { service: 'tinycloud.hooks', space: AGENTS_SPACE, path: `kv/${ROOT}`, actions: ['tinycloud.hooks/subscribe'] },
+    { service: 'tinycloud.delegation', space: AGENTS_SPACE, path: '', actions: ['tinycloud.delegation/revoke'] },
   ];
 }
+export const managerPermissions = ownerPermissions;
 
 export function durationMs(value: string): number {
   const match = /^(\d{1,4})(m|h|d)$/.exec(value);
