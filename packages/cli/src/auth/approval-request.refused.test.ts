@@ -158,7 +158,7 @@ afterAll(async () => {
 });
 
 const PENDING = () => join(profilePath("approval"), "approval-pending.json");
-const entries = async () => await readJson<Array<{ requestId: string; resultRef?: string; relayPrivateKey?: string }>>(PENDING());
+const entries = async () => await readJson<Array<{ requestId: string; resultRef?: string; relayPrivateKey?: string }>>(PENDING()) ?? [];
 const ACQUIRE = { profileName: "approval", jwk: key, host, permissions: requested, expectedOwner: ownerDid, expiry: "1h",
   openkeyHost: "https://openkey.example", openkeyApiHost: server.url.origin, noPopup: true, onApprovalRequest: () => undefined, renewalLeaseSeconds: undefined };
 

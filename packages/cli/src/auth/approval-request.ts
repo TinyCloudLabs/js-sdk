@@ -1,7 +1,7 @@
 import { createECDH, createHash, createPrivateKey, randomBytes, randomUUID, sign } from "node:crypto";
-import { open } from "node:fs/promises";
+import { open, rm } from "node:fs/promises";
 import { createInterface } from "node:readline";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { tryOpenBrowser } from "../lib/browser.js";
 import { normalizePkhIdentifier } from "../lib/space.js";
@@ -230,11 +230,23 @@ export function grantLifetimeSeconds(expiry: AuthFlowOptions["expiry"]): number 
   return seconds;
 }
 
+async function writePending(path: string, entries: PendingApproval[]): Promise<void> {
+  if (entries.length === 0) {
+    await rm(path, { force: true });
+    const parent = await open(dirname(path), "r").catch(() => undefined);
+    if (parent) {
+      try { await parent.sync(); } finally { await parent.close(); }
+    }
+    return;
+  }
+  await writeJsonDurable(path, entries);
+}
+
 async function updatePending(profile: string, update: (pending: PendingApproval[]) => PendingApproval[]): Promise<void> {
   await ProfileManager.withLock(profile, async () => {
     const directory = await ProfileManager.ensureProfileDir(profile);
     const path = join(directory, STATE_FILE);
-    await writeJsonDurable(path, update(await readJson<PendingApproval[]>(path) ?? []));
+    await writePending(path, update(await readJson<PendingApproval[]>(path) ?? []));
   }, { requireProfile: true });
 }
 
@@ -247,7 +259,7 @@ async function activePending(profile: string): Promise<PendingApproval[]> {
     const active = entries.filter((entry) => {
       // An invitation request an earlier release kept here is no login request (share invitations are approved in @tinycloud/operations now).
       if (entry.request.context !== undefined) return false;
-      // A code-handoff request (`--paste`) that holds its own key (a rotation's staged key) and never got an answer goes, with
+      // A code-handoff request (`--paste --renew`) that holds its own key (a rotation's staged key) and never got an answer goes, with
       // that key, once no result can be served for it any more: its expiry plus OpenKey's result retention.
       if (entry.request.resultDelivery === "code" && entry.signingKey !== undefined && entry.resultRef === undefined &&
         entry.resultEnvelope === undefined && entry.command === undefined && lapsedPastRetention(entry, now)) return false;
@@ -255,7 +267,7 @@ async function activePending(profile: string): Promise<PendingApproval[]> {
       const expiry = entry.command ? entry.command.result.expiry : entry.resultExpiresAt;
       return expiry === undefined || !(Date.parse(expiry) <= now);
     });
-    if (active.length !== entries.length) await writeJsonDurable(path, active);
+    if (active.length !== entries.length) await writePending(path, active);
     return active;
   }, { requireProfile: true });
 }

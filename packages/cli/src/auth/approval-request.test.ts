@@ -178,7 +178,7 @@ test("a fetched approval is not acknowledged before durable login persistence", 
   expect(durable?.[0]).toMatchObject({ committed: true, ackId: pending.ackId });
   await completeApprovalResult("approval");
   expect(acknowledgements.get(resultRef)).toBe(pending.ackId);
-  expect(await readJson(join(profilePath("approval"), "approval-pending.json"))).toEqual([]);
+  expect(await readJson(join(profilePath("approval"), "approval-pending.json"))).toBeNull();
 });
 
 test("key-only auth request retries ACK after its saved session covers the request", async () => {
@@ -238,7 +238,7 @@ test("key-only auth request retries ACK after its saved session covers the reque
   const retry = await run();
   expect(retry.status).toBe(0);
   expect(acknowledgements.get(resultRef)).toBe(pending.ackId);
-  expect(await readJson(join(profilePath("approval"), "approval-pending.json"))).toEqual([]);
+  expect(await readJson(join(profilePath("approval"), "approval-pending.json"))).toBeNull();
 });
 
 test.each([ownerDid, undefined])("a saved result resumes with owner-qualified spaces without another approval (%s)", async (expectedOwner) => {
@@ -266,7 +266,7 @@ test.each([ownerDid, undefined])("a saved result resumes with owner-qualified sp
     await completeApprovalResult("approval", recovered);
     expect(approvalRequests).toBe(0);
     expect(acknowledgements.get(resultRef)).toBe(pending.ackId);
-    expect(await readJson(join(profilePath("approval"), "approval-pending.json"))).toEqual([]);
+    expect(await readJson(join(profilePath("approval"), "approval-pending.json"))).toBeNull();
   } finally {
     localOnly.mockRestore();
   }
@@ -330,7 +330,7 @@ test.each(["expired_result", "not_found", "acknowledged"])("a terminal %s ACK re
   await completeApprovalResult("approval");
   expect(savedBeforeAck).toBe(true);
   expect(terminalAck).toMatchObject({ requestId, bodyCid: pending.bodyCid, ackId: pending.ackId });
-  expect(await readJson(join(profilePath("approval"), "approval-pending.json"))).toEqual([]);
+  expect(await readJson(join(profilePath("approval"), "approval-pending.json"))).toBeNull();
   expect((await ProfileManager.getSession("approval"))?.delegationCid).toBe(delegation.delegationCid);
 });
 
@@ -348,7 +348,7 @@ test("housekeeping retires an expired uncommitted delegation without ACK or sess
   const now = Date.now();
   const clock = spyOn(Date, "now").mockReturnValue(now + 2 * 3600_000);
   try { await completeApprovalResult("approval"); } finally { clock.mockRestore(); }
-  expect(await readJson(join(profilePath("approval"), "approval-pending.json"))).toEqual([]);
+  expect(await readJson(join(profilePath("approval"), "approval-pending.json"))).toBeNull();
   expect(await ProfileManager.getSession("approval")).toBeNull();
   expect(acknowledgements.has(resultRef)).toBe(false);
 });

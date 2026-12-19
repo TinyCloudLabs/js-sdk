@@ -2682,14 +2682,17 @@ describe("auth grant on a local-key profile signs entries beyond the preset with
   });
 });
 
-// TC-4774: `tc auth rotate --paste` asks for the default renewal lease like any rotation, so it is the signed approval
-// link collected with the code OpenKey shows after Approve, not the plain paste link with a user-chosen lifetime.
+// TC-2276 (PR B), TC-4774: `tc auth rotate --paste` is a plain paste login by default, so it opts in to a user-chosen
+// lifetime; `tc auth rotate --paste --renew` asks for the renewal lease through the signed approval link collected with
+// the 8-character code OpenKey shows after Approve.
+const actualBrowserAuthSpecifier: string = "../auth/browser-auth.js?actual";
+const actualBrowserAuth = await import(actualBrowserAuthSpecifier) as typeof import("../auth/browser-auth.js");
 describe("auth rotate --paste", () => {
   beforeEach(() => {
     resetState();
   });
 
-  test("is the signed approval link with the default renewal lease and a code handoff, without the expiry opt-in", async () => {
+  const rotate = async (expiry: string, extra: string[] = []) => {
     profiles.set("default", makeProfile({
       ownerDid: "did:pkh:eip155:1:0xowner",
       spaceId: "space-openkey-old",
@@ -2698,12 +2701,51 @@ describe("auth rotate --paste", () => {
     keys.set("default", { kty: "OKP", crv: "Ed25519", x: "old-public", d: "old-private" });
     sessions.set("default", { delegationCid: "old-session" });
     generatedKeys.push({ jwk: { kty: "OKP", crv: "Ed25519", x: "new-public", d: "new-private" }, did: "did:key:new-openkey" });
-    openKeyDelegation = { ...openKeyDelegation, expiry: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString() };
-    await runAuthCommand(["auth", "rotate", "--paste"]);
+    openKeyDelegation = { ...openKeyDelegation, expiry };
+    await runAuthCommand(["auth", "rotate", "--paste", ...extra]);
+  };
+  const inDays = (days: number) => new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+
+  test("sends the opt-in: its real link carries expiryChangeable=true and no renewal lease", async () => {
+    await rotate(inDays(7));
+    expect(recorded.errors).toEqual([]);
+    const [flow] = recorded.startAuthFlows;
+    expect(flow!.options.paste).toBe(true);
+    expect((flow!.options as Record<string, unknown>).renewalLeaseSeconds).toBeUndefined();
+    expect((flow!.options as Record<string, unknown>).expiryChangeable).toBe(true);
+    const link = new URL(actualBrowserAuth.buildAuthUrl(flow!.did, flow!.options as never));
+    expect(link.searchParams.get("expiryChangeable")).toBe("true");
+  });
+
+  test("accepts a one-year pick and saves the signed expiry", async () => {
+    const expiry = inDays(365);
+    await rotate(expiry);
+    expect(recorded.errors).toEqual([]);
+    expect(sessions.get("default")).toMatchObject({ expiresAt: expiry });
+  });
+
+  test("has no upper bound: an 11 year pick is accepted and the signed expiry is saved", async () => {
+    const expiry = inDays(11 * 365);
+    await rotate(expiry);
+    expect(recorded.errors).toEqual([]);
+    expect(sessions.get("default")).toMatchObject({ expiresAt: expiry });
+  });
+
+  test("with --renew asks for the default 90-day lease and a code handoff, without the expiry opt-in", async () => {
+    await rotate(inDays(7), ["--renew"]);
     expect(recorded.errors).toEqual([]);
     const [flow] = recorded.startAuthFlows;
     expect(flow!.options.paste).toBe(true);
     expect((flow!.options as Record<string, unknown>).renewalLeaseSeconds).toBe(90 * 86_400);
+    expect((flow!.options as Record<string, unknown>).expiryChangeable).toBeUndefined();
+  });
+
+  test("with --renew 180d asks for the named lease and a code handoff, without the expiry opt-in", async () => {
+    await rotate(inDays(7), ["--renew", "180d"]);
+    expect(recorded.errors).toEqual([]);
+    const [flow] = recorded.startAuthFlows;
+    expect(flow!.options.paste).toBe(true);
+    expect((flow!.options as Record<string, unknown>).renewalLeaseSeconds).toBe(180 * 86_400);
     expect((flow!.options as Record<string, unknown>).expiryChangeable).toBeUndefined();
   });
 });

@@ -647,31 +647,35 @@ describe("paste-link expiry opt-in", () => {
   const lastLine = (siwe: string) => /Expiration Time: (.+)/.exec(siwe)![1]!;
   const loginWith = (lifetimeMs: number, options: Record<string, unknown> = {}) =>
     refreshOpenKeySession("scoped", host, {
-      permissions: requested, paste: true, renew: false, ...options,
+      permissions: requested, paste: true, ...options,
       openKeyAcquisition: async () => proof({ lifetimeMs }),
     });
 
-  test("a paste login without renewal asks for the opt-in; one with renewal (the default) and a login without --paste do not", async () => {
+  test("plain paste login asks for the opt-in and no renewal lease; --paste --renew and non-paste logins do not opt in", async () => {
     const seen: Array<Record<string, unknown>> = [];
     const acquire = async (_did: string, options: unknown) => { seen.push(options as Record<string, unknown>); return proof(); };
-    await refreshOpenKeySession("scoped", host, { permissions: requested, paste: true, renew: false, expiry: "7d", openKeyAcquisition: acquire });
+    await refreshOpenKeySession("scoped", host, { permissions: requested, paste: true, expiry: "7d", openKeyAcquisition: acquire });
     await ProfileManager.clearSession("scoped");
     await refreshOpenKeySession("scoped", host, { permissions: requested, expiry: "7d", openKeyAcquisition: acquire });
     await ProfileManager.clearSession("scoped");
-    await refreshOpenKeySession("scoped", host, { permissions: requested, paste: true, expiry: "7d", openKeyAcquisition: acquire });
+    await refreshOpenKeySession("scoped", host, { permissions: requested, paste: true, renew: true, expiry: "7d", openKeyAcquisition: acquire });
+    await ProfileManager.clearSession("scoped");
+    await refreshOpenKeySession("scoped", host, { permissions: requested, paste: true, renew: 180 * 86_400, expiry: "7d", openKeyAcquisition: acquire });
     expect(seen[0]).toMatchObject({ paste: true, expiry: "604800s", expiryChangeable: true });
     expect(seen[0]!.renewalLeaseSeconds).toBeUndefined();
     expect(seen[1]!.expiryChangeable).toBeUndefined();
-    // With a lease the paste login is the signed approval link with a code handoff: the grant's length is the one asked.
+    // With `--renew` the paste login is the signed approval link with a code handoff: the grant's length is the one asked.
     expect(seen[2]).toMatchObject({ paste: true, renewalLeaseSeconds: 90 * 86_400 });
     expect(seen[2]!.expiryChangeable).toBeUndefined();
+    expect(seen[3]).toMatchObject({ paste: true, renewalLeaseSeconds: 180 * 86_400 });
+    expect(seen[3]!.expiryChangeable).toBeUndefined();
   });
 
   test("a longer pick is accepted and saved as signed: 30 d and 1 y on --expiry 7d, 9 y on 7d, and 9 y with no --expiry", async () => {
     for (const [lifetimeMs, expiry] of [[30 * DAY, "7d"], [365 * DAY, "7d"], [9 * 365 * DAY, "7d"], [9 * 365 * DAY, undefined]] as const) {
       await ProfileManager.clearSession("scoped");
       const picked = await proof({ lifetimeMs });
-      await refreshOpenKeySession("scoped", host, { permissions: requested, paste: true, renew: false, ...(expiry ? { expiry } : {}), openKeyAcquisition: async () => picked });
+      await refreshOpenKeySession("scoped", host, { permissions: requested, paste: true, ...(expiry ? { expiry } : {}), openKeyAcquisition: async () => picked });
       const saved = await ProfileManager.getSession("scoped") as { expiresAt?: string };
       expect(saved.expiresAt).toBe(lastLine(picked.siwe));
       expect(Date.parse(saved.expiresAt!) - Date.now()).toBeGreaterThan(lifetimeMs - 60_000);
@@ -682,7 +686,7 @@ describe("paste-link expiry opt-in", () => {
     for (const [lifetimeMs, expiry] of [[11 * 365 * DAY, "7d"], [30 * 365 * DAY, "7d"], [3651 * DAY, undefined]] as const) {
       await ProfileManager.clearSession("scoped");
       const picked = await proof({ lifetimeMs });
-      await refreshOpenKeySession("scoped", host, { permissions: requested, paste: true, renew: false, ...(expiry ? { expiry } : {}), openKeyAcquisition: async () => picked });
+      await refreshOpenKeySession("scoped", host, { permissions: requested, paste: true, ...(expiry ? { expiry } : {}), openKeyAcquisition: async () => picked });
       const saved = await ProfileManager.getSession("scoped") as { expiresAt?: string };
       expect(saved.expiresAt).toBe(lastLine(picked.siwe));
       expect(Date.parse(saved.expiresAt!) - Date.now()).toBeGreaterThan(lifetimeMs - 60_000);
@@ -702,13 +706,13 @@ describe("paste-link expiry opt-in", () => {
   });
 
   test("an already-expired result is still AUTH_EXPIRED", async () => {
-    await expect(refreshOpenKeySession("scoped", host, { permissions: requested, paste: true, renew: false, openKeyAcquisition: async () => proof({ expired: true }) }))
+    await expect(refreshOpenKeySession("scoped", host, { permissions: requested, paste: true, openKeyAcquisition: async () => proof({ expired: true }) }))
       .rejects.toMatchObject({ code: "AUTH_EXPIRED" });
   });
 
   test("an unscoped paste login (no permissions) gets the same rule: a longer pick, even 11 years, is saved as signed; 60 seconds or less is refused", async () => {
     const unscoped = (lifetimeMs: number, options: Record<string, unknown> = {}) =>
-      refreshOpenKeySession("scoped", host, { paste: true, renew: false, expiry: "7d", ...options, openKeyAcquisition: async () => proof({ lifetimeMs }) });
+      refreshOpenKeySession("scoped", host, { paste: true, expiry: "7d", ...options, openKeyAcquisition: async () => proof({ lifetimeMs }) });
     await unscoped(30 * DAY);
     const saved = await ProfileManager.getSession("scoped") as { expiresAt?: string; siwe: string };
     expect(saved.expiresAt).toBe(lastLine(saved.siwe));
@@ -751,7 +755,7 @@ describe("paste-link expiry opt-in", () => {
       let calls = 0;
       const picked = await proof({ lifetimeMs: 60 * DAY });
       await refreshOpenKeySession("scoped", host, {
-        permissions: requested, paste: true, renew: false, expiry: "7d",
+        permissions: requested, paste: true, expiry: "7d",
         openKeyAcquisition: async () => { calls++; return picked; },
       });
       expect(calls).toBe(1);
@@ -764,7 +768,7 @@ describe("paste-link expiry opt-in", () => {
       const live = await liveThirtyDays();
       let calls = 0;
       await expect(refreshOpenKeySession("scoped", host, {
-        permissions: requested, paste: true, renew: false, expiry: "7d",
+        permissions: requested, paste: true, expiry: "7d",
         openKeyAcquisition: async () => { calls++; return proof({ lifetimeMs: 1 * DAY }); },
       })).rejects.toMatchObject({ code: "SESSION_IN_USE" });
       expect(calls).toBe(1);

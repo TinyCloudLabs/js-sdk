@@ -2,7 +2,8 @@
 // the owner's code finishes the same request: one link, one approval. Real commands, real ProfileManager and real approval
 // request; a local fixture stands in for OpenKey and the links API, and stdin is a stream of the test's own.
 import { afterAll, afterEach, beforeEach, describe, expect, mock, setDefaultTimeout, spyOn, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
 import { createCipheriv, createECDH, createHash, createHmac, randomBytes } from "node:crypto";
@@ -139,9 +140,25 @@ const run = async (register: (program: Command) => void, input: string, ...args:
   const stderr = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
   try { await program.parseAsync(["node", "tc", "--profile", profileName, ...args], { from: "node" }); } finally { stderr.mockRestore(); }
 };
-const init = (input: string, ...extra: string[]) => run(registerInitCommand, input, "init", "--name", profileName, "--host", HOST, "--paste", "--no-popup", ...extra);
-const rotate = (input: string) => run(registerAuthCommand, input, "auth", "rotate", "--paste", "--no-popup", "--force");
-const login = (input: string) => run(registerAuthCommand, input, "auth", "login", "--method", "openkey", "--paste", "--no-popup");
+const init = (input: string, ...extra: string[]) => run(registerInitCommand, input, "init", "--name", profileName, "--host", HOST, "--paste", "--renew", "--no-popup", ...extra);
+const rotate = (input: string, ...extra: string[]) => run(registerAuthCommand, input, "auth", "rotate", "--paste", "--renew", "--no-popup", "--force", ...extra);
+const login = (input: string, ...extra: string[]) => run(registerAuthCommand, input, "auth", "login", "--method", "openkey", "--paste", "--renew", "--no-popup", ...extra);
+const plainPaste = async (register: (program: Command) => void, ...args: string[]) => {
+  const originalStdin = Object.getOwnPropertyDescriptor(process, "stdin");
+  const printed: string[] = [];
+  const log = spyOn(console, "error").mockImplementation((...parts: unknown[]) => { printed.push(parts.join(" ")); });
+  const empty = new PassThrough();
+  empty.end();
+  Object.defineProperty(process, "stdin", { configurable: true, value: empty });
+  try {
+    await run(register, "", ...args);
+  } finally {
+    log.mockRestore();
+    empty.destroy();
+    if (originalStdin) Object.defineProperty(process, "stdin", originalStdin);
+  }
+  return printed.join("\n");
+};
 const pendingFile = () => join(profilePath(profileName), "approval-pending.json");
 const onDisk = async () => JSON.stringify([await ProfileManager.getKey(profileName), await ProfileManager.getSession(profileName), await ProfileManager.getProfile(profileName)]);
 
@@ -153,7 +170,7 @@ beforeEach(() => {
   requests = new Map(); links = 0; acks = 0; offline = false; outputs.length = 0;
   profileName = `resume-${++profileNumber}`;
   fetchSpy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof globalThis.fetch>[0], requestInit?: RequestInit) =>
-    openKey(input instanceof Request ? input : new Request(input, requestInit)), { preconnect: globalThis.fetch.preconnect }));
+    openKey(input instanceof Request ? input : new Request(input instanceof URL ? input.href : input, requestInit)), { preconnect: globalThis.fetch.preconnect }));
 });
 afterEach(() => { fetchSpy.mockRestore(); });
 afterAll(async () => {
@@ -163,7 +180,7 @@ afterAll(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-describe("tc init --paste", () => {
+describe("tc init --paste --renew", () => {
   test("a run with no code ends pending; the same command with the code signs the profile in with the same key and one link", async () => {
     await init("");
     expect(recordedErrors).toEqual([expect.objectContaining({ code: "APPROVAL_PENDING", exitCode: 8 })]);
@@ -178,7 +195,7 @@ describe("tc init --paste", () => {
     expect(await saved()).toEqual([]);
   });
 
-  test("once the link has expired unapproved, the profile it made goes and the same command starts over with a new link", async () => {
+  test("once the link has expired unapproved, the profile it made goes (no ghost entry, no empty pending file) and the same command starts over with a new link", async () => {
     const { defaultProfile } = await ProfileManager.getConfig();
     await init("");
     const [first] = await saved();
@@ -186,6 +203,8 @@ describe("tc init --paste", () => {
     await init("");
     expect(recordedErrors).toEqual([expect.objectContaining({ code: "APPROVAL_REQUEST_EXPIRED" })]);
     expect(await ProfileManager.profileExists(profileName)).toBe(false);
+    expect(await ProfileManager.listProfiles()).not.toContain(profileName);
+    expect(existsSync(pendingFile())).toBe(false);
     expect((await ProfileManager.getConfig()).defaultProfile).toBe(defaultProfile);
     await init("");
     expect(recordedErrors).toEqual([expect.objectContaining({ code: "APPROVAL_PENDING" })]);
@@ -213,11 +232,13 @@ describe("tc init --paste", () => {
     expect(links).toBe(0);
   });
 
-  test("a code with no saved request leaves no profile behind and the default profile as it was", async () => {
+  test("a code with no saved request leaves no profile, ghost entry, or empty pending file behind and keeps the default profile", async () => {
     const { defaultProfile } = await ProfileManager.getConfig();
     await init("abcd-2345\n");
     expect(recordedErrors).toEqual([expect.objectContaining({ code: "APPROVAL_CODE_NO_REQUEST", exitCode: 2 })]);
     expect(await ProfileManager.profileExists(profileName)).toBe(false);
+    expect(await ProfileManager.listProfiles()).not.toContain(profileName);
+    expect(existsSync(pendingFile())).toBe(false);
     expect((await ProfileManager.getConfig()).defaultProfile).toBe(defaultProfile);
     expect(links).toBe(0);
   });
@@ -234,16 +255,21 @@ describe("tc init --paste", () => {
     expect(links).toBe(1);
   });
 
-  test("an unfinished profile is refused with PROFILE_EXISTS for --key-only", async () => {
+  test("an unfinished profile is refused with PROFILE_EXISTS for --key-only and for plain init --paste without --renew", async () => {
     await init("");
     const before = await onDisk();
     await init("", "--key-only");
+    expect(recordedErrors).toEqual([expect.objectContaining({ code: "INVALID_ARGUMENT", exitCode: 2 })]);
+    await run(registerInitCommand, "", "init", "--name", profileName, "--host", HOST, "--key-only");
+    expect(recordedErrors).toEqual([expect.objectContaining({ code: "PROFILE_EXISTS" })]);
+    await plainPaste(registerInitCommand, "init", "--name", profileName, "--host", HOST, "--paste", "--no-popup");
     expect(recordedErrors).toEqual([expect.objectContaining({ code: "PROFILE_EXISTS" })]);
     expect(await onDisk()).toBe(before);
+    expect(links).toBe(1);
   });
 });
 
-describe("tc auth login --paste", () => {
+describe("tc auth login --paste --renew", () => {
   test("a code with no saved request leaves no profile behind and the default profile as it was", async () => {
     const { defaultProfile } = await ProfileManager.getConfig();
     await login("abcd-2345\n");
@@ -254,7 +280,7 @@ describe("tc auth login --paste", () => {
   });
 });
 
-describe("tc auth rotate --paste", () => {
+describe("tc auth rotate --paste --renew", () => {
   /** A signed-in profile, and what is on disk for it. */
   const signedIn = async () => {
     await init("");
@@ -358,5 +384,130 @@ describe("tc auth rotate --paste", () => {
     expect(recordedErrors).toEqual([expect.objectContaining({ code: "APPROVAL_PENDING" })]);
     expect((await saved())[0]!.request.targetDid).not.toBe(first.request.targetDid);
     expect(links).toBe(2);
+  });
+
+  test("plain auth rotate --paste does not consume a pending --paste --renew rotation", async () => {
+    await signedIn();
+    await rotate("");
+    const [pending] = await saved();
+    const stderr = await plainPaste(registerAuthCommand, "auth", "rotate", "--paste", "--no-popup", "--force");
+    expect(recordedErrors).toEqual([expect.objectContaining({ code: "PASTE_CODE_MISSING", exitCode: 3 })]);
+    expect(stderr).toContain("/delegate?");
+    expect(stderr).not.toContain("callback=");
+    expect((await saved()).map((item) => item.requestId)).toEqual([pending!.requestId]);
+    expect(links).toBe(1);
+  });
+});
+
+describe("plain --paste stays non-expiring by default and --renew conflicts are refused", () => {
+  test("init --paste, auth login --paste, auth rotate --paste, and auth request --grant --paste print /delegate with no pending file", async () => {
+    const initStderr = await plainPaste(registerInitCommand, "init", "--name", profileName, "--host", HOST, "--paste", "--no-popup");
+    expect(recordedErrors).toEqual([expect.objectContaining({ code: "PASTE_CODE_MISSING", exitCode: 3 })]);
+    expect(initStderr).toContain("/delegate?");
+    expect(initStderr).not.toContain("callback=");
+    expect(existsSync(pendingFile())).toBe(false);
+    expect(links).toBe(0);
+
+    const loginName = `resume-plain-login-${++profileNumber}`;
+    profileName = loginName;
+    const loginStderr = await plainPaste(registerAuthCommand, "auth", "login", "--method", "openkey", "--paste", "--no-popup");
+    expect(recordedErrors).toEqual([expect.objectContaining({ code: "PASTE_CODE_MISSING", exitCode: 3 })]);
+    expect(loginStderr).toContain("/delegate?");
+    expect(loginStderr).not.toContain("callback=");
+    expect(existsSync(pendingFile())).toBe(false);
+    expect(links).toBe(0);
+
+    const rotateName = `resume-plain-rotate-${++profileNumber}`;
+    profileName = rotateName;
+    await init("");
+    await approve("abcd-2345");
+    await init("abcd-2345\n");
+    links = 0;
+    const rotateStderr = await plainPaste(registerAuthCommand, "auth", "rotate", "--paste", "--no-popup", "--force");
+    expect(recordedErrors).toEqual([expect.objectContaining({ code: "PASTE_CODE_MISSING", exitCode: 3 })]);
+    expect(rotateStderr).toContain("/delegate?");
+    expect(rotateStderr).not.toContain("callback=");
+    expect(existsSync(pendingFile())).toBe(false);
+    expect(links).toBe(0);
+
+    const requestStderr = await plainPaste(registerAuthCommand, "auth", "request", "--cap", "tinycloud.kv:applications::list", "--grant", "--paste", "--no-popup");
+    expect(recordedErrors).toEqual([expect.objectContaining({ code: "PASTE_CODE_MISSING", exitCode: 3 })]);
+    expect(requestStderr).toContain("/delegate?");
+    expect(requestStderr).not.toContain("callback=");
+    expect(existsSync(pendingFile())).toBe(false);
+    expect(links).toBe(0);
+  });
+
+  test("auth request --grant --paste --renew uses the signed link with 90d default, named 60d, and 30d for secrets-only", async () => {
+    await init("");
+    await approve("abcd-2345");
+    await init("abcd-2345\n");
+    links = 0;
+    await run(registerAuthCommand, "", "auth", "request", "--cap", "tinycloud.kv:applications:notes/:get", "--grant", "--paste", "--renew", "--no-popup");
+    expect(recordedErrors).toEqual([expect.objectContaining({ code: "APPROVAL_PENDING", exitCode: 8 })]);
+    const [defaultReq] = await saved() as Array<Entry & { request: { renewal?: { leaseLifetimeSeconds: number }; resultDelivery?: string } }>;
+    expect(defaultReq!.request.resultDelivery).toBe("code");
+    expect(defaultReq!.request.renewal?.leaseLifetimeSeconds).toBe(90 * 86_400);
+    await rm(pendingFile(), { force: true });
+
+    await run(registerAuthCommand, "", "auth", "request", "--cap", "tinycloud.kv:applications:notes/:get", "--grant", "--paste", "--renew", "60d", "--no-popup");
+    expect(recordedErrors).toEqual([expect.objectContaining({ code: "APPROVAL_PENDING", exitCode: 8 })]);
+    const [namedReq] = await saved() as Array<Entry & { request: { renewal?: { leaseLifetimeSeconds: number } } }>;
+    expect(namedReq!.request.renewal?.leaseLifetimeSeconds).toBe(60 * 86_400);
+    await rm(pendingFile(), { force: true });
+
+    const manifestPath = join(home, `secrets-${profileNumber}.json`);
+    await writeFile(manifestPath, JSON.stringify({ app_id: "demo.agent", name: "Demo", secrets: { OPENAI_API_KEY: true } }));
+    await run(registerAuthCommand, "", "auth", "request", "--grant", "--manifest", manifestPath, "--secrets-only", "--paste", "--renew", "--no-popup");
+    expect(recordedErrors).toEqual([expect.objectContaining({ code: "APPROVAL_PENDING", exitCode: 8 })]);
+    const [secretReq] = await saved() as Array<Entry & { request: { renewal?: { leaseLifetimeSeconds: number }; resultDelivery?: string } }>;
+    expect(secretReq!.request.resultDelivery).toBe("code");
+    expect(secretReq!.request.renewal?.leaseLifetimeSeconds).toBe(30 * 86_400);
+  });
+
+  test("combining --renew and --no-renew is refused in either order on init, auth login, and auth rotate", async () => {
+    for (const args of [
+      ["init", "--name", profileName, "--host", HOST, "--paste", "--renew", "--no-renew"],
+      ["init", "--name", profileName, "--host", HOST, "--paste", "--no-renew", "--renew"],
+    ]) {
+      await run(registerInitCommand, "", ...args);
+      expect(recordedErrors).toEqual([expect.objectContaining({ code: "INVALID_ARGUMENT", exitCode: 2 })]);
+    }
+    for (const args of [
+      ["auth", "login", "--method", "openkey", "--paste", "--renew", "--no-renew"],
+      ["auth", "login", "--method", "openkey", "--paste", "--no-renew", "--renew"],
+      ["auth", "rotate", "--paste", "--renew", "--no-renew"],
+      ["auth", "rotate", "--paste", "--no-renew", "--renew"],
+    ]) {
+      await run(registerAuthCommand, "", ...args);
+      expect(recordedErrors).toEqual([expect.objectContaining({ code: "INVALID_ARGUMENT", exitCode: 2 })]);
+    }
+    expect(links).toBe(0);
+  });
+
+  test("auth rotate --renew on a local profile is refused before rotating", async () => {
+    await ProfileManager.setProfile(profileName, {
+      name: profileName, host: HOST, chainId: 1, spaceName: "default",
+      did: "did:pkh:eip155:1:0x1111111111111111111111111111111111111111",
+      authMethod: "local", posture: "local-owner-key", privateKey: "0x" + "1".repeat(64),
+      createdAt: new Date().toISOString(),
+    });
+    await run(registerAuthCommand, "", "auth", "rotate", "--renew");
+    expect(recordedErrors).toEqual([expect.objectContaining({ code: "INVALID_ARGUMENT", exitCode: 2 })]);
+  });
+
+  test("defense-in-depth removes a pre-existing empty approval-pending.json during rolled-back init cleanup", async () => {
+    await createKeyOnlyProfile(profileName, HOST);
+    await writeFile(pendingFile(), "[]\n");
+    const { refusing } = await import("../auth/refused-approval.js");
+    const key = await ProfileManager.getKey(profileName) as object;
+    const { defaultProfile } = await ProfileManager.getConfig();
+    await expect(refusing(
+      { profileName, key, storedKey: key, createdProfile: { previousDefaultProfile: defaultProfile } },
+      async () => { throw Object.assign(new Error("expired"), { code: "APPROVAL_REQUEST_EXPIRED" }); },
+    )).rejects.toThrow("expired");
+    expect(await ProfileManager.profileExists(profileName)).toBe(false);
+    expect(await ProfileManager.listProfiles()).not.toContain(profileName);
+    expect(existsSync(pendingFile())).toBe(false);
   });
 });

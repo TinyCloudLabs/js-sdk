@@ -6,6 +6,7 @@ import { outputJson, withSpinner } from "../output/formatter.js";
 import { handleError, CLIError } from "../output/errors.js";
 import type { PermissionEntry } from "@tinycloud/node-sdk";
 import { ExitCode, DEFAULT_HOST, DEFAULT_CHAIN_ID, DEFAULT_PROFILE } from "../config/constants.js";
+import { addRenewOptions, readRenewOption } from "../auth/renew-options.js";
 
 /**
  * A new profile with a fresh session key and no sign-in, as `init --key-only`
@@ -35,8 +36,8 @@ export async function createKeyOnlyProfile(profileName: string, host: string, de
 }
 
 /**
- * A profile that `init --paste` or a login created and that was never signed in: it has its key, nothing from an owner, and a saved
- * approval request for that key that waits on the owner's code. `init --paste` ends pending until the code arrives, so the same
+ * A profile that `init --paste --renew` or a login created and that was never signed in: it has its key, nothing from an owner, and a saved
+ * approval request for that key that waits on the owner's code. `init --paste --renew` ends pending until the code arrives, so the same
  * command run again finishes that sign-in. A profile made with `init --key-only` has no such request.
  */
 async function unfinishedSignIn(profileName: string): Promise<ProfileConfig | undefined> {
@@ -55,17 +56,32 @@ async function defaultBefore(profileName: string): Promise<string> {
 }
 
 export function registerInitCommand(program: Command): void {
-  program
+  const init = program
     .command("init")
     .description("Initialize a new TinyCloud profile")
     .option("--name <profile>", "Profile name", "default")
     .option("--key-only", "Only generate key, skip authentication")
     .option("--host <url>", "TinyCloud node URL")
-    .option("--paste", "Approve in a browser on any device, then enter the 8-character code OpenKey shows; run again to pick up the saved request")
+    .option("--paste", "Print a non-expiring approval link and read back the delegation code from stdin (add --renew for a signed approval link with an 8-character code and renewal)")
     .option("--no-popup", "Print the OpenKey URL without opening a browser")
-    .option("--default-space <name>", "Default space used when --space is omitted (e.g. applications)")
-    .action(async (options, cmd) => {
+    .option("--default-space <name>", "Default space used when --space is omitted (e.g. applications)");
+
+  addRenewOptions(init, {
+    renew: "Ask the owner to let this sign-in renew itself (default 90d, at most 365d). With --paste, uses a signed approval link (24h for a named owner, 1h otherwise) collected with an 8-character code; run again with the code on stdin to resume",
+    noRenew: "Ask for a sign-in with no renewal (cannot be combined with --renew)",
+  });
+
+  init.action(async (options, cmd) => {
       try {
+        const renew = readRenewOption(options, cmd);
+        const explicitRenew = renew === true || typeof renew === "number";
+        if (options.keyOnly && renew !== undefined) {
+          throw new CLIError(
+            "INVALID_ARGUMENT",
+            "--renew and --no-renew cannot be used with --key-only.",
+            ExitCode.USAGE_ERROR,
+          );
+        }
         const globalOpts = cmd.optsWithGlobals();
         const profileName: string = options.name;
         const defaultSpace: string | undefined = options.defaultSpace;
@@ -78,7 +94,7 @@ export function registerInitCommand(program: Command): void {
         }
 
         const exists = await ProfileManager.profileExists(profileName);
-        const resumed = exists && options.paste === true && !options.keyOnly ? await unfinishedSignIn(profileName) : undefined;
+        const resumed = exists && options.paste === true && explicitRenew && !options.keyOnly ? await unfinishedSignIn(profileName) : undefined;
         if (exists && resumed === undefined) {
           throw new CLIError(
             "PROFILE_EXISTS",
@@ -121,6 +137,7 @@ export function registerInitCommand(program: Command): void {
           paste: options.paste,
           noPopup: options.popup === false,
           persistHost: true,
+          ...(renew === undefined ? {} : { renew }),
           ...(createdProfile === undefined ? {} : { createdProfile }),
         });
         await ensureSpaceSetup({ profile: profileName, host }, delegationData, delegationData.permissions as PermissionEntry[] | undefined);

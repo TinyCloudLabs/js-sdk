@@ -152,7 +152,7 @@ beforeEach(async () => {
   Object.assign(process.env, fixtureEnvironment);
   requests = new Map(); paths = []; redeems = []; acks = 0; shown.length = 0;
   fetchSpy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) =>
-    openKey(input instanceof Request ? input : new Request(input, init)), { preconnect: globalThis.fetch.preconnect }));
+    openKey(input instanceof Request ? input : new Request(input instanceof URL ? input.href : input, init)), { preconnect: globalThis.fetch.preconnect }));
   await ProfileManager.setProfile(PROFILE, { name: PROFILE, did, sessionDid: did, ownerDid, host, chainId: 1, spaceName: "applications", createdAt: new Date().toISOString(), authMethod: "openkey", posture: "owner-openkey" });
   await ProfileManager.setKey(PROFILE, key);
   await ProfileManager.clearSession(PROFILE);
@@ -293,7 +293,7 @@ describe("redeeming the code", () => {
     const state = requests.get(mine.requestId)!;
     requests.delete(mine.requestId);
     fetchSpy.mockImplementation(Object.assign(async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
-      const request = input instanceof Request ? input : new Request(input, init);
+      const request = input instanceof Request ? input : new Request(input instanceof URL ? input.href : input, init);
       if (!requests.has(mine.requestId) && request.headers.has("OpenKey-Delegation-Claim")) {
         paths.push(new URL(request.url).pathname);
         return Response.json({ code: "not_found" }, { status: 404 });

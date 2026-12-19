@@ -57,6 +57,9 @@ export function withoutDefaultRenewal(permissions: readonly PermissionEntry[]): 
     entry.service === ENCRYPTION_PERMISSION_SERVICE || entry.service === "encryption" || isSecretsSpacePermission(entry));
 }
 
+/** `undefined`: neither flag; `false`: `--no-renew`; `true`: bare `--renew` (default duration); `number`: explicit `--renew <duration>` in seconds. */
+export type RenewChoice = number | boolean | undefined;
+
 /** `--renew <duration>`: whole seconds, at most MAX_RENEWAL_LEASE_SECONDS. */
 export function parseRenewOption(value: string): number {
   let durationMs: number;
@@ -68,6 +71,13 @@ export function parseRenewOption(value: string): number {
     throw new CLIError("INVALID_RENEW", `--renew must be a duration of at most ${MAX_RENEWAL_LEASE_SECONDS / 86_400} days (${MAX_RENEWAL_LEASE_SECONDS / 86_400}d).`, ExitCode.USAGE_ERROR);
   }
   return seconds;
+}
+
+/** Parse a raw `--renew` option value (`undefined`, boolean, or duration string). */
+export function parseRenewFlag(value: unknown): RenewChoice {
+  if (value === undefined || value === false || value === true) return value;
+  if (typeof value === "string") return parseRenewOption(value);
+  throw new CLIError("INVALID_RENEW", `Invalid --renew "${String(value)}". Use a duration such as 30d or 12w.`, ExitCode.USAGE_ERROR);
 }
 
 /**
@@ -82,10 +92,15 @@ export function renewalIsSensitive(permissions: readonly PermissionEntry[], owne
 
 /**
  * The lease choice for a sign-in asking for `permissions`: unchanged, except that a sensitive one (`renewalIsSensitive`)
- * asks for no lease by default and refuses a named one longer than SENSITIVE_MAX_RENEWAL_LEASE_SECONDS.
+ * asks for no lease by default, clamps bare `--renew` to SENSITIVE_MAX_RENEWAL_LEASE_SECONDS, and refuses a named one
+ * longer than SENSITIVE_MAX_RENEWAL_LEASE_SECONDS. For non-sensitive requests, bare `--renew` resolves to
+ * DEFAULT_RENEWAL_LEASE_SECONDS.
  */
-export function renewalChoiceFor(choice: number | false | undefined, permissions: readonly PermissionEntry[], ownerDid?: string): number | false | undefined {
-  if (!renewalIsSensitive(permissions, ownerDid)) return choice;
+export function renewalChoiceFor(choice: RenewChoice, permissions: readonly PermissionEntry[], ownerDid?: string): number | false | undefined {
+  if (!renewalIsSensitive(permissions, ownerDid)) {
+    return choice === true ? DEFAULT_RENEWAL_LEASE_SECONDS : choice;
+  }
+  if (choice === true) return SENSITIVE_MAX_RENEWAL_LEASE_SECONDS;
   if (typeof choice === "number" && choice > SENSITIVE_MAX_RENEWAL_LEASE_SECONDS) {
     const days = SENSITIVE_MAX_RENEWAL_LEASE_SECONDS / 86_400;
     throw new CLIError("INVALID_RENEW", `--renew beside secrets, encryption or other sensitive permissions can be at most ${days} days (${days}d).`, ExitCode.USAGE_ERROR);

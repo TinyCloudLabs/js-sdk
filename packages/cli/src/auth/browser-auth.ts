@@ -4,7 +4,7 @@ import { createInterface } from "node:readline";
 import { DEFAULT_OPENKEY_HOST, DEFAULT_OPENKEY_DEVICE_API_HOST, ExitCode } from "../config/constants.js";
 import { CLIError } from "../output/errors.js";
 import { assertNoCaveatLimits } from "../lib/caveat-refusal.js";
-import { acquireApprovalRequest } from "./approval-request.js";
+import { acquireApprovalRequest, approvalCodeOf } from "./approval-request.js";
 import { ownerLinkNotice } from "./owner-notice.js";
 import type { ApprovalWait } from "./approval-wait.js";
 import { ProfileManager } from "../config/profiles.js";
@@ -31,9 +31,9 @@ export interface DelegationData {
 
 export interface AuthFlowOptions {
   /**
-   * `--paste`: no live wait on the link. With a renewal lease asked for, the CLI makes a signed approval request whose page
-   * shows an approval code after Approve, and the code pasted back collects the same result (renewal included). Without
-   * one it prints a plain link and reads the delegation code OpenKey shows.
+   * `--paste`: no live wait on the link. Without `--renew`, prints a non-expiring `/delegate?...` link and reads the
+   * delegation code OpenKey shows. With `--renew` (when `renewalLeaseSeconds` is set), makes a signed approval request
+   * whose page shows an 8-character approval code after Approve, and the code pasted back collects the same result.
    */
   paste?: boolean;
   /** Where a pasted approval code is read from: stdin by default, with a prompt when stdin is a terminal. */
@@ -97,8 +97,9 @@ export interface AuthFlowOptions {
 }
 
 /**
- * Default: durable remote approval and automatic result discovery. `--paste` with a renewal lease is the same signed
- * request, collected with the approval code the owner pastes back; `--paste` without one is the plain link.
+ * Default: durable remote approval and automatic result discovery. `--paste` without a renewal lease keeps the
+ * non-expiring `/delegate?...` link; `--paste` with a renewal lease (`--renew`) uses the signed approval request,
+ * collected with the 8-character approval code the owner pastes back.
  */
 export async function startAuthFlow(
   did: string,
@@ -234,16 +235,17 @@ function assertBoundToKey(parsed: unknown, did: string, localJwk: Record<string,
 export async function delegationFromInput(input: string, did: string, options: AuthFlowOptions): Promise<DelegationData> {
   const trimmed = input.trim();
   let parsed: unknown;
-  if (/^[a-z2-7]{4}-[a-z2-7]{4}$/i.test(trimmed)) {
+  const shortCode = approvalCodeOf(trimmed);
+  if (shortCode !== undefined) {
     if (!options.jwk) throw new Error("A CLI session key is required to retrieve a delegation.");
     const localJwk = publicJwk(options.jwk);
     // OpenKey consumes the code on redeem: a code an interrupted run already redeemed is finished from its local copy.
-    const saved = options.profileName === undefined ? undefined : await pendingDelegationFor(options.profileName, trimmed);
+    const saved = options.profileName === undefined ? undefined : await pendingDelegationFor(options.profileName, shortCode);
     if (saved !== undefined) {
       try {
         assertBoundToKey(saved, did, localJwk);
       } catch (error) {
-        await dropPendingDelegationFor(options.profileName!, trimmed);
+        await dropPendingDelegationFor(options.profileName!, shortCode);
         throw error;
       }
       return saved;
@@ -251,7 +253,7 @@ export async function delegationFromInput(input: string, did: string, options: A
     const apiHost = process.env.TC_OPENKEY_API_HOST ?? options.openkeyApiHost ??
       (options.openkeyHost && options.openkeyHost !== DEFAULT_OPENKEY_HOST
         ? options.openkeyHost : DEFAULT_OPENKEY_DEVICE_API_HOST);
-    const response = await fetch(`${apiHost.replace(/\/$/, "")}/api/delegation-codes/${trimmed.toLowerCase()}`, {
+    const response = await fetch(`${apiHost.replace(/\/$/, "")}/api/delegation-codes/${shortCode}`, {
       redirect: "error",
     });
     if (!response.ok) {
@@ -267,7 +269,7 @@ export async function delegationFromInput(input: string, did: string, options: A
       // A first sign-in holds its new key only in memory until the login commits; a copy bound to a key that is
       // never saved could not be finished after a kill, so say what to do instead of keeping it.
       const stored = await ProfileManager.getKey(options.profileName) as Record<string, unknown> | null;
-      if (stored?.x === localJwk.x) await savePendingDelegation(options.profileName, trimmed, parsed as DelegationData);
+      if (stored?.x === localJwk.x) await savePendingDelegation(options.profileName, shortCode, parsed as DelegationData);
       else console.error("Note: this sign-in's key is not saved until the login commits, so an interrupted sign-in cannot be resumed; if this one is interrupted, approve again in OpenKey.");
     }
   } else {

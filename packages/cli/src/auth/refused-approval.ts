@@ -1,6 +1,8 @@
-import { rmdir } from "node:fs/promises";
+import { rm, rmdir } from "node:fs/promises";
+import { join } from "node:path";
 import { profilePath } from "@tinycloud/operations/state";
 import { ProfileManager } from "../config/profiles.js";
+import { readJson } from "../config/storage.js";
 import { dropCommittedDelegation } from "./pending-code.js";
 import { carriedDelegation, isMaybeGranted, isPermanentRefusal, maybeGrantedNotice, refusalNotice, wasRefusedAfterApproval, type KeyOutcome } from "./refusal.js";
 import { canonicalJson, sessionStateIsUsable, storedSessionState } from "./scoped-login.js";
@@ -88,6 +90,12 @@ async function deleteCreatedProfileKey(site: RefusalSite): Promise<KeyOutcome> {
     const onlyThisLogin = session === null && profile !== null &&
       profile.ownerDid === undefined && profile.authMethod === undefined && profile.spaceId === undefined;
     if (onlyThisLogin) {
+      // Remove an empty approval-pending.json (for example left by an earlier release) so rmdir below removes the empty profile folder.
+      const pendingPath = join(profilePath(site.profileName), "approval-pending.json");
+      const pending = await readJson<unknown[]>(pendingPath).catch(() => null);
+      if (Array.isArray(pending) && pending.length === 0) {
+        await rm(pendingPath, { force: true }).catch(() => undefined);
+      }
       await ProfileManager.removeProfileConfig(site.profileName);
       removedProfile = true;
       const config = await ProfileManager.getConfig();
