@@ -26,7 +26,7 @@ import {
 import { retireSessionKey } from "@tinycloud/node-sdk/session-retire";
 import { TCWSessionManager, importKey, initPanicHook } from "@tinycloud/node-sdk-wasm";
 import { createOrReusePermissionRequest } from "@tinycloud/operations/artifacts";
-import { withTinyCloudStateRoot } from "@tinycloud/operations/state";
+import { withNodeDestinationCheck, withTinyCloudStateRoot, type NodeDestinationCheck } from "@tinycloud/operations/state";
 import { invokeOperation } from "@tinycloud/operations";
 import { liveStoredLease, restoreStoredSession } from "@tinycloud/operations/profile";
 import { nodeRevocationOf, operationRetryDescriptor, type NodeRevocation } from "@tinycloud/operations/mcp-authority";
@@ -51,8 +51,10 @@ import {
 import { deriveRequesterKey, type RequesterKey, type RequesterLabel } from "./requester-keys.js";
 import {
   approvalNodeHost,
+  everyRecordedNodeUsable,
   ownerRegistryUrl,
   retirementTargets,
+  usableNodeAddress,
   usableNodeOrigin,
   type OwnerRecordOptions,
   type RetirementTargets,
@@ -194,6 +196,8 @@ export interface RemoteStoreConfig {
    * For local development and tests only; the hosted server leaves it off. `nodeHost` is always used.
    */
   readonly allowPrivateNodeHosts?: boolean;
+  /** Every address a node host name resolves to. Defaults to the system resolver; tests replace it. */
+  readonly nodeAddressLookup?: (hostname: string) => Promise<readonly string[]>;
 }
 
 interface TenantProfile {
@@ -312,13 +316,17 @@ export class ApprovalStageError extends Error {
 }
 
 /**
- * The node could not be reached or did not answer while admitting an approved renewal lease. The
- * approval is kept and admitted again on the next collection; admission replays the same signed lease.
+ * The node could not be reached or did not answer while admitting an approved renewal lease, or the approved node's
+ * address could not be checked. The approval is kept and stored again on the next collection; admission replays the
+ * same signed lease. `diagnostic` is the server-authored line logged for it.
  */
-class RenewalAdmissionUnavailableError extends Error {
-  constructor(cause: unknown) {
-    super("The renewal lease could not be admitted yet.", { cause });
-    this.name = "RenewalAdmissionUnavailableError";
+class ApprovalDeferredError extends Error {
+  readonly diagnostic: string;
+
+  constructor(diagnostic: string, cause: unknown) {
+    super("The approval could not be stored yet.", { cause });
+    this.name = "ApprovalDeferredError";
+    this.diagnostic = diagnostic;
   }
 }
 
@@ -613,7 +621,7 @@ export class RemoteTenantStore {
         if (request.status !== "created") {
           throw new NativeGrantValidationError("native_grant_validation_unavailable");
         }
-        const imported = await invokeOperation(
+        const imported = await this.#withNodeCheck(() => invokeOperation(
           "tinycloud.auth.import",
           1,
           { profile: PROFILE, stateRoot },
@@ -624,7 +632,7 @@ export class RemoteTenantStore {
             delegationCid: activated.cid,
             delegation: activated.delegation,
           },
-        );
+        ));
         if (imported.status === "error") {
           throw new NativeGrantValidationError(
             NATIVE_GRANT_IMPORT_REJECTION_CODES.has(imported.error.code)
@@ -941,12 +949,12 @@ export class RemoteTenantStore {
     invocation: McpOperationInvocation,
   ): Promise<unknown> {
     tenantFence.touch(tenant.stateRoot);
-    const planned = await invokeOperation(
+    const planned = await this.#withNodeCheck(() => invokeOperation(
       "tinycloud.auth.request",
       1,
       { profile: PROFILE, stateRoot: tenant.stateRoot },
       invocation,
-    );
+    ));
     const output = planned.status === "ok" && isRecord(planned.output) ? planned.output : undefined;
     const request = isRecord(output?.request) ? output.request : undefined;
     const requestId = typeof request?.requestId === "string" ? request.requestId : undefined;
@@ -1333,11 +1341,11 @@ export class RemoteTenantStore {
     try {
       await processing;
     } catch (error) {
-      if (error instanceof RenewalAdmissionUnavailableError) {
+      if (error instanceof ApprovalDeferredError) {
         // Nothing was stored: the same result is fetched and admitted again on the next collection.
         await secureWrite(path, pending).catch(() => undefined);
         await rm(claimed, { force: true });
-        writeDiagnostic("approval renewal admission deferred: code=NODE_UNAVAILABLE");
+        writeDiagnostic(error.diagnostic);
         return "retry";
       }
       // The link stays usable: its next visit asks OpenKey again.
@@ -1681,6 +1689,10 @@ export class RemoteTenantStore {
         const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         const origin = new URL(url).origin;
         if (rateLimited.has(origin)) return new Response("Rate limit exceeded", { status: 429 });
+        // A host name is resolved again before each request; one that now resolves to a private address is not sent to.
+        if (!(await usableNodeAddress(origin, this.#config.nodeHost, this.#ownerRecordOptions))) {
+          throw new Error(`Node ${origin} does not resolve to a public address.`);
+        }
         const retire = url.endsWith("/session/retire");
         if (retire) requests++;
         // A node answers here or not at all: a redirect is a failed request.
@@ -1742,7 +1754,33 @@ export class RemoteTenantStore {
   }
 
   get #ownerRecordOptions(): OwnerRecordOptions {
-    return { allowPrivateHosts: this.#config.allowPrivateNodeHosts === true, nodeHost: this.#config.nodeHost };
+    return {
+      allowPrivateHosts: this.#config.allowPrivateNodeHosts === true,
+      nodeHost: this.#config.nodeHost,
+      ...(this.#config.nodeAddressLookup === undefined ? {} : { lookup: this.#config.nodeAddressLookup }),
+    };
+  }
+
+  /**
+   * The check every node a tool call or grant routes to passes before it is contacted: this server's node, or a
+   * public host whose name resolves only to public addresses. A name that cannot be resolved fails the request.
+   * `undefined` when `allowPrivateNodeHosts` admits every node.
+   */
+  get nodeDestinationCheck(): NodeDestinationCheck | undefined {
+    if (this.#config.allowPrivateNodeHosts === true) return undefined;
+    return (url) => usableNodeAddress(url, this.#config.nodeHost, this.#ownerRecordOptions);
+  }
+
+  /** `run` with {@link nodeDestinationCheck} on the runtimes its operations create. */
+  #withNodeCheck<T>(run: () => Promise<T>): Promise<T> {
+    const check = this.nodeDestinationCheck;
+    return check === undefined ? run() : withNodeDestinationCheck(check, run);
+  }
+
+  /** {@link nodeDestinationCheck} as node-sdk config, for a node this store creates. */
+  get #nodeCheckConfig(): { acceptDestination?: NodeDestinationCheck } {
+    const check = this.nodeDestinationCheck;
+    return check === undefined ? {} : { acceptDestination: check };
   }
 
   /**
@@ -1837,9 +1875,10 @@ export class RemoteTenantStore {
     if (!isCapabilitySubset(pending.permissions, node.getVerifiedSessionCapabilities()).subset) {
       throw new Error("The approved delegation does not cover the requested account access.");
     }
+    const approvedHost = await this.#approvedNodeHost(pending);
     const approvedAt = renewal === undefined
       ? issuedAt
-      : await this.#admitRenewal(tenant, node.did, session, renewal, this.#approvedNodeHost(pending));
+      : await this.#admitRenewal(tenant, node.did, session, renewal, approvedHost);
     const profile = await readJson<Record<string, unknown>>(this.#profilePath(tenant.stateRoot));
     await secureWrite(this.#profilePath(tenant.stateRoot), {
       ...profile,
@@ -1851,7 +1890,7 @@ export class RemoteTenantStore {
     await secureWrite(this.#sessionPath(tenant.stateRoot), {
       authMethod: "openkey",
       ...session,
-      activatedHosts: [new URL(this.#approvedNodeHost(pending)).origin],
+      activatedHosts: [new URL(approvedHost).origin],
       ...(renewal === undefined ? {} : { renewal }),
     });
     this.#renewalRequired.delete(tenant.stateRoot);
@@ -1901,7 +1940,7 @@ export class RemoteTenantStore {
       if (code === RENEWAL_RENEWER_CHANGED || code === RENEWAL_LEASE_ORIGINAL_EXPIRED) {
         throw new ApprovalStageError("renewal", code, undefined, error);
       }
-      throw new RenewalAdmissionUnavailableError(error);
+      throw new ApprovalDeferredError("approval renewal admission deferred: code=NODE_UNAVAILABLE", error);
     }
     return Date.parse(renewal.approvedAt);
   }
@@ -1927,9 +1966,10 @@ export class RemoteTenantStore {
     }
     // The lease is checked against the grant and admitted at the node before the grant is stored with it, as for the
     // connection; replay past the grant's signed end then goes through the node's verified renewal.
+    const approvedHost = await this.#approvedNodeHost(pending);
     const approvedAt = renewal === undefined
       ? issuedAt
-      : await this.#admitRenewal(tenant, node.did, session, renewal, this.#approvedNodeHost(pending));
+      : await this.#admitRenewal(tenant, node.did, session, renewal, approvedHost);
     // OpenKey returns a signed-login (CACAO) delegation. Every field is
     // projected from the verified SIWE; `tinycloud.auth.import` verifies it
     // again and checks it stays within the stored request.
@@ -1944,7 +1984,7 @@ export class RemoteTenantStore {
         siwe: session.siwe,
         signature: session.signature,
         // Activated by OpenKey on the node the request named; the import reconciles it with the owner's record.
-        host: this.#approvedNodeHost(pending),
+        host: approvedHost,
       });
     } catch (error) {
       throw new ApprovalStageError(
@@ -1954,7 +1994,7 @@ export class RemoteTenantStore {
         error,
       );
     }
-    const result = await invokeOperation(
+    const result = await this.#withNodeCheck(() => invokeOperation(
       "tinycloud.auth.import",
       1,
       { profile: PROFILE, stateRoot: tenant.stateRoot },
@@ -1966,7 +2006,7 @@ export class RemoteTenantStore {
         delegation,
         ...(renewal === undefined ? {} : { renewal }),
       },
-    );
+    ));
     if (result.status === "error") {
       const reason = result.error.details?.reason;
       // Only a refused node activation carries a rejection reason on DELEGATION_REJECTED.
@@ -1980,13 +2020,24 @@ export class RemoteTenantStore {
     return { cid: session.delegationCid, approvedAt };
   }
 
-  /** The node an approval was asked for and activated on: the request's node, or this server's node. */
-  #approvedNodeHost(pending: PendingApproval): string {
+  /**
+   * The node an approval was asked for and activated on: the request's node, or this server's node when the request
+   * named none. A request node that is not a public host or no longer resolves only to public addresses refuses the
+   * approval; one whose name cannot be resolved now defers it to the next collection. Either way nothing is stored.
+   */
+  async #approvedNodeHost(pending: PendingApproval): Promise<string> {
     const origin = pending.openkey?.request.nodeOrigin;
     if (origin === undefined || !URL.canParse(origin)) return this.#config.nodeHost;
     const approved = new URL(origin).origin;
     if (approved === new URL(this.#config.nodeHost).origin) return this.#config.nodeHost;
-    return usableNodeOrigin(approved, this.#config.nodeHost, this.#ownerRecordOptions) ? approved : this.#config.nodeHost;
+    let usable: boolean;
+    try {
+      usable = await usableNodeAddress(approved, this.#config.nodeHost, this.#ownerRecordOptions);
+    } catch (error) {
+      throw new ApprovalDeferredError("approval node address check deferred: code=NODE_UNAVAILABLE", error);
+    }
+    if (!usable) throw new ApprovalStageError("activation", "NODE_HOST_REFUSED");
+    return approved;
   }
 
   #assertCurrentApproval(pending: PendingApproval, session: CallbackSession): number {
@@ -2456,23 +2507,25 @@ export class RemoteTenantStore {
 
     let ownerDid: string | undefined;
     let spaceId: string | undefined;
+    // Activation and later tool calls may reach any node the owner's record lists for the grant's space, whatever
+    // host the grant names (its own node too), so every one of them must be a node this server uses. The signed space
+    // is checked against `delegation.spaceId` below. A registry that cannot be read, or a name that cannot be
+    // resolved, refuses the grant as unavailable.
+    let recordUsable: boolean;
+    try {
+      recordUsable = await everyRecordedNodeUsable([delegation.spaceId], this.#ownerRecordOptions);
+    } catch {
+      throw new NativeGrantValidationError("native_grant_validation_unavailable");
+    }
+    if (!recordUsable) throw new NativeGrantValidationError("native_grant_rejected");
     // A grant for another node is activated there only when the owner's record, read from this registry, lists it.
+    // Each node routing picks is checked again before it is contacted, as the record may have changed.
     const registryUrl = ownerRegistryUrl();
     const node = new TinyCloudNode({
       host: this.#config.nodeHost,
+      ...this.#nodeCheckConfig,
       ...(registryUrl === undefined ? {} : { tinycloudRegistryUrl: registryUrl }),
     });
-    if (!sameNodeHost(delegation.host, this.#config.nodeHost)) {
-      // Activation goes to the node the owner's record lists first for the grant's space, read through `node` so
-      // activation uses the same record. That node, too, must be one this server uses.
-      const routed = await node.resolveRegisteredDelegationHost(
-        [{ service: "tinycloud.kv", space: delegation.spaceId, path: "", actions: ["tinycloud.kv/get"] }],
-        this.#config.nodeHost,
-      ).catch(() => undefined);
-      if (routed !== undefined && !usableNodeOrigin(routed, this.#config.nodeHost, this.#ownerRecordOptions)) {
-        throw new NativeGrantValidationError("native_grant_rejected");
-      }
-    }
     try {
       await node.restoreSession({
         delegationHeader: delegation.delegationHeader,

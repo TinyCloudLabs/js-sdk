@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fromJsonSchema, type McpServer, type ToolAnnotations } from "@modelcontextprotocol/server";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/server/validators/ajv";
 import { invokeOperation } from "@tinycloud/operations";
+import { withNodeDestinationCheck, type NodeDestinationCheck } from "@tinycloud/operations/state";
 import { TC_APPS_CATALOG_APPS } from "@tinycloud/operations/tc-apps";
 
 import { toMcpToolResult, type CanonicalOperationResult, type McpToolResult } from "./results.js";
@@ -72,6 +73,8 @@ export interface McpStartupSelection {
   readonly transformOperationResult?: (result: unknown, invocation: McpOperationInvocation, acceptedNodeInvocation: boolean) => Promise<unknown>;
   /** Repeat each tool's title as `annotations.title`, for a directory that takes the listing name from there. */
   readonly annotationTitles?: boolean;
+  /** Hosted only: every node an operation routes to must pass this check before it is contacted. */
+  readonly nodeDestinationCheck?: NodeDestinationCheck;
 }
 
 export interface McpOperationInvocation {
@@ -517,13 +520,15 @@ export function registerTinyCloudTools(
             : catalogAppRefusal(binding, selection.profile, input);
           if (projected === undefined) {
             await selection.beforeOperation?.();
-            const run = () => invokeOperation(
+            const invoke = () => invokeOperation(
               binding.operationId,
               binding.operationVersion,
               invocationTargetForMcp(selection),
               input,
               metrics,
             );
+            const check = selection.nodeDestinationCheck;
+            const run = () => check === undefined ? invoke() : withNodeDestinationCheck(check, invoke);
             let result = await run();
             for (let repeats = 0; repeats < MAX_GRANT_REPEATS; repeats += 1) {
               const refused = refusedGrantCid(result);

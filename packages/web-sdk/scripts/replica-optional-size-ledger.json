@@ -1,7 +1,7 @@
 {
   "allowance": {
-    "replica.mjs": 53749,
-    "replica.cjs": 69409,
+    "replica.mjs": 53828,
+    "replica.cjs": 69491,
     "activation.mjs": 23412,
     "activation.cjs": 24981
   },
@@ -408,6 +408,15 @@
       "activation.mjs": -1,
       "activation.cjs": -2,
       "note": "Optional first-import and IDB activation gzip deltas against this PR's merge base"
+    },
+    {
+      "pr": "#1386",
+      "ticket": "TC-503",
+      "replica.mjs": 79,
+      "replica.cjs": 82,
+      "activation.mjs": 2,
+      "activation.cjs": 3,
+      "note": "Optional first-import and IDB activation gzip deltas against this PR's merge base"
     }
   ],
   "tc2931": {
@@ -624,5 +633,59 @@
       }
     },
     "reason": "#1332 adds multi-host KV sync and replica write failover; its replica first import grows by the measured 509 B (replica.mjs) and 759 B (replica.cjs) gzip against merge base 6a531d07 (#1332's entries[] row). The cumulative optional ledger then totals RAW 53749 (replica.mjs) and EFFECTIVE 69409 (replica.cjs, after the fixed TC-2481 four-byte CJS retirement), 324 B and 600 B above the TC-4650 caps of 53425 and 68809, because earlier rows never subtracted later shrinkage; the direct first-import bytes are 51001 and 66626, well under those caps. The first-import ceilings become those exact totals; the activation chunks shrink by 1 B and 2 B and keep their 23412 and 24981 ceilings. Details: TC-503"
+  },
+  "tc503Pr1386": {
+    "label": "multi-host sync skips unstamped changes that lose to stamped entries, optional admission (TC-503, #1386)",
+    "ruling": "size-ruling: Sam 2026-12-19 (OpenBot channel \"Secrets Replication to Multiple Nodes\"), asked \"PR #1386 size: approve the extra ~80 bytes and I'll merge it\" (replica.mjs +79 B, replica.cjs +82 B gzip over the recorded limit), answered \"approve extra bytes and all of the above\": admit only the exact first-import allowance replica.mjs 53828 (+79) and replica.cjs 69491 (+82) gzip bytes over the TC-503 caps of 53749 and 69409, the cumulative optional ledger totals with the #1386 row as measured by SQLite and PostgreSQL (run 50233795392, jobs 154929824848 and 154929825156), with zero headroom. Root, activation, gated and worker ceilings are unchanged. Details: TC-503",
+    "base": "6c1eac2dbe370f918a0f420d0341bff441897b54",
+    "sourceCommits": [
+      "0f1012c33c78c8cc9f676aefbd4cffffc2016c1b"
+    ],
+    "canonicalCI": {
+      "run": "https://github.com/TinyCloudLabs/js-sdk/actions/runs/50233795392",
+      "jobs": [
+        "https://github.com/TinyCloudLabs/js-sdk/actions/runs/50233795392/job/154929824848",
+        "https://github.com/TinyCloudLabs/js-sdk/actions/runs/50233795392/job/154929825156"
+      ],
+      "before": {
+        "replica.mjs": 51000,
+        "replica.cjs": 66625,
+        "activation.mjs": 19143,
+        "activation.cjs": 20113
+      },
+      "after": {
+        "replica.mjs": 51079,
+        "replica.cjs": 66707,
+        "activation.mjs": 19145,
+        "activation.cjs": 20116
+      },
+      "delta": {
+        "replica.mjs": 79,
+        "replica.cjs": 82,
+        "activation.mjs": 2,
+        "activation.cjs": 3
+      }
+    },
+    "firstImport": {
+      "delta": {
+        "replica.mjs": 79,
+        "replica.cjs": 82
+      },
+      "ceiling": {
+        "replica.mjs": 53828,
+        "replica.cjs": 69491
+      }
+    },
+    "activation": {
+      "delta": {
+        "activation.mjs": 2,
+        "activation.cjs": 3
+      },
+      "ceiling": {
+        "activation.mjs": 23412,
+        "activation.cjs": 24981
+      }
+    },
+    "reason": "#1386 makes multi-host sync skip unstamped changes that lose to stamped entries instead of stopping; its replica first import grows by the measured 79 B (replica.mjs) and 82 B (replica.cjs) gzip against merge base 6c1eac2d (#1386's entries[] row). The cumulative optional ledger then totals RAW 53828 (replica.mjs) and EFFECTIVE 69491 (replica.cjs, after the fixed TC-2481 four-byte CJS retirement), 79 B and 82 B above the TC-503 caps of 53749 and 69409; the direct first-import bytes are 51079 and 66707, well under those caps. The first-import ceilings become those exact totals; the activation chunks grow by 2 B and 3 B and keep their 23412 and 24981 ceilings. Details: TC-503"
   }
 }

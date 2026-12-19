@@ -73,6 +73,8 @@ function processWideContext<T>(key: string): AsyncLocalStorage<T> {
   return registry[Symbol.for(key)] ??= new AsyncLocalStorage<T>();
 }
 const invocationStateRoot = processWideContext<string>("tinycloud.operations.invocationStateRoot.v1");
+/** The node check for the current invocation's runtime (see withNodeDestinationCheck). */
+const nodeDestinationCheck = processWideContext<NodeDestinationCheck>("tinycloud.operations.nodeDestinationCheck.v1");
 /** Profile lock acquisitions held by the current async call chain (see withProfileLock). */
 const heldProfileLocks = processWideContext<readonly HeldProfileLock[]>("tinycloud.operations.heldProfileLocks.v2");
 /** Descriptors inherited by deferred async work are unusable after their owner's action returns. */
@@ -451,6 +453,22 @@ export function withTinyCloudStateRoot<T>(
     throw new TypeError("The TinyCloud state root must be an absolute path.");
   }
   return invocationStateRoot.run(resolve(stateRoot), action);
+}
+
+/** Whether a node address may be contacted; see withNodeDestinationCheck. */
+export type NodeDestinationCheck = (url: string) => boolean | Promise<boolean>;
+
+/**
+ * Run `action` with a check on every node the runtimes it creates route to: a node the check answers `false` for is
+ * never contacted (node-sdk `acceptDestination`). A hosted server sets it; without one every routed node is used.
+ */
+export function withNodeDestinationCheck<T>(check: NodeDestinationCheck, action: () => Promise<T>): Promise<T> {
+  return nodeDestinationCheck.run(check, action);
+}
+
+/** The check set by the innermost withNodeDestinationCheck, if any. */
+export function currentNodeDestinationCheck(): NodeDestinationCheck | undefined {
+  return nodeDestinationCheck.getStore();
 }
 
 export function tinycloudConfigPath(): string {

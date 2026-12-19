@@ -25,6 +25,7 @@ import { OWNER_SESSION_EXPIRY_MS } from "./session-lifetime.js";
 import {
   createProfileRegistryCacheStore,
   createProfileRegistrySequenceStore,
+  currentNodeDestinationCheck,
   profilePath,
   readAdditionalDelegations,
   readJson,
@@ -75,6 +76,12 @@ function registryUrlForProfile(
   if (typeof envUrl === "string" && envUrl.length > 0) return envUrl;
   const profileUrl = profile.tinycloudRegistryUrl;
   return typeof profileUrl === "string" && profileUrl.length > 0 ? profileUrl : undefined;
+}
+
+/** The caller's node check (withNodeDestinationCheck), as node-sdk config. */
+function nodeDestinationOptions(): { acceptDestination?: (url: string) => boolean | Promise<boolean> } {
+  const check = currentNodeDestinationCheck();
+  return check === undefined ? {} : { acceptDestination: check };
 }
 
 export function createInvocationRuntime(
@@ -183,6 +190,7 @@ export async function createInvocationRuntime(
       registryVerdictCache,
       onRegistryFallback: (_message, reason) => collectRegistryFallbackWarning(warnings, reason),
       onAcceptedInvocation,
+      ...nodeDestinationOptions(),
       ...(tinycloudRegistryUrl === undefined ? {} : { tinycloudRegistryUrl }),
       ...(privateKey === undefined ? {} : { privateKey, ...nodeSdk.ownerFullAccess() }),
       sessionExpirationMs: OWNER_SESSION_EXPIRY_MS,
@@ -373,6 +381,7 @@ async function createRestoredRuntime(
       registrySequenceStore: createProfileRegistrySequenceStore(profileName),
       registryVerdictCache,
       onRegistryFallback: (_message, reason) => collectRegistryFallbackWarning(warnings, reason),
+      ...nodeDestinationOptions(),
       ...(tinycloudRegistryUrl === undefined ? {} : { tinycloudRegistryUrl }),
       ...(typeof profile.privateKey === "string" ? { privateKey: profile.privateKey } : {}),
       sessionExpirationMs: OWNER_SESSION_EXPIRY_MS,
