@@ -10,9 +10,11 @@ const STORAGE:CourierPermission[]=[
   {service:'tinycloud.kv',space:COURIER_SPACE,path:KV_PREFIX,actions:['get','put','list','del','metadata']},
   {service:'tinycloud.hooks',space:COURIER_SPACE,path:`kv/${KV_PREFIX.replace(/\/$/,'')}`,actions:['subscribe']},
 ]
-const MANAGER_ABILITIES:CourierAbility[]=['room.create','room.admit','room.remove','invite.issue','agent.add','room.post']
+// `room.join` is what an invite link passes on: nodes only let a delegation hand out abilities it names.
+const MANAGER_ABILITIES:CourierAbility[]=['room.create','room.admit','room.remove','invite.issue','agent.add','room.join']
 
-/** Room Manager: the single signature `courier connect` asks for. Creates rooms, invites, admits, removes, posts. */
+/** Room Manager: the single signature `courier connect` asks for. Creates rooms, invites, admits and removes.
+ * It posts as itself: only the person's own app holds `room.post`. */
 export function roomManagerPermissions():CourierPermission[]{
   return [{service:COURIER_SERVICE,space:COURIER_SPACE,path:'rooms/',actions:[...MANAGER_ABILITIES]},...STORAGE]
 }
@@ -24,12 +26,12 @@ export const COURIER_ENCRYPTION_NETWORK='urn:tinycloud:encryption:{owner}:defaul
  */
 export function webAppPermissions():CourierPermission[]{
   return [
-    {service:COURIER_SERVICE,space:COURIER_SPACE,path:'rooms/',actions:[...MANAGER_ABILITIES]},
+    {service:COURIER_SERVICE,space:COURIER_SPACE,path:'rooms/',actions:[...MANAGER_ABILITIES,'room.post']},
     ...STORAGE,
     {service:'tinycloud.encryption',space:'',path:COURIER_ENCRYPTION_NETWORK,actions:['network.create'],skipPrefix:true},
   ]
 }
 /** Least privilege for a helper that only creates rooms and invites people. */
 export function inviterPermissions():CourierPermission[]{
-  return [{service:COURIER_SERVICE,space:COURIER_SPACE,path:'rooms/',actions:['room.create','invite.issue']},...STORAGE]
+  return [{service:COURIER_SERVICE,space:COURIER_SPACE,path:'rooms/',actions:['room.create','invite.issue','room.join']},...STORAGE]
 }

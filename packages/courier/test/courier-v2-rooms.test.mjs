@@ -11,7 +11,6 @@ import * as client from '../dist/mls/v2/room.js';
 import { wallet, memoryNode, newDevice, MANAGER, emailIssuer } from './support-v2.mjs';
 
 const HOST = 'https://node.example';
-const SPACE = 'agents';
 const sorted = (xs) => [...xs].sort();
 
 async function ownerRoom(room = 'team') {
@@ -82,7 +81,7 @@ test('device rotation keeps the room and the agent working; the old device is re
   await client.send(node, fresh, 'welcome back');
   assert.deepEqual((await client.sync(node, agentRoom)).map((m) => [m.body, m.sender]), [['welcome back', w.account]]);
   // Transport layer: the node refuses the old device's writes.
-  await assert.rejects(node.put('xyz.tinycloud.courier/streams/team/messages/99/x', 'x', proof), /revoked/);
+  await assert.rejects(node.put('xyz.tinycloud.courier/streams/team/msg/x/99/0', 'x', proof), /revoked/);
   // Room layer: a record signed with the revoked delegation is refused by every member, even when written past the node.
   await client.sync(node, owner).catch(() => {});
   assert.equal(owner.state.members.length, 0, 'the removed device is no longer an active member');
@@ -120,7 +119,7 @@ test('a revoked capability is refused in local advance even if a node accepted t
 
 test('async guest join from an anyone link with nobody online, past garbage slots', async () => {
   const { node, w, dev, owner } = await ownerRoom();
-  const inv = await client.invite(node, owner, dev, { spaceId: SPACE, host: HOST, mode: 'anyone' });
+  const inv = await client.invite(node, owner, dev, { spaceId: w.space, host: HOST, mode: 'anyone' });
   // Garbage in the next epoch's first slots must not wedge the room.
   node.raw(slotKey('team', owner.state.epoch + 1, 0), 'not json');
   node.raw(slotKey('team', owner.state.epoch + 1, 1), JSON.stringify({ v: 2, room: 'team', epoch: owner.state.epoch + 1 }));
@@ -137,9 +136,9 @@ test('async guest join from an anyone link with nobody online, past garbage slot
 });
 
 test('person email link: the guest agent joins with a stored email credential and no browser', async () => {
-  const { node, dev, owner } = await ownerRoom();
+  const { node, w, dev, owner } = await ownerRoom();
   const issuer = emailIssuer();
-  const inv = await client.invite(node, owner, dev, { spaceId: SPACE, host: HOST, mode: 'person', recipient: { kind: 'email', value: 'guest@example.com' } });
+  const inv = await client.invite(node, owner, dev, { spaceId: w.space, host: HOST, mode: 'person', recipient: { kind: 'email', value: 'guest@example.com' } });
   const guest = await newDevice();
   await assert.rejects(client.joinByLink(node, guest, inv.url, { recipients: { email: issuer.verifier } }), /needs an email proof/);
   const wrong = issuer.issue('other@example.com', guest.id);
@@ -155,9 +154,9 @@ test('person email link: the guest agent joins with a stored email credential an
 });
 
 test('person wallet link: the guest proves the wallet with one signature', async () => {
-  const { node, dev, owner } = await ownerRoom();
+  const { node, w, dev, owner } = await ownerRoom();
   const guestWallet = wallet();
-  const inv = await client.invite(node, owner, dev, { spaceId: SPACE, host: HOST, mode: 'person', recipient: { kind: 'wallet', value: guestWallet.account } });
+  const inv = await client.invite(node, owner, dev, { spaceId: w.space, host: HOST, mode: 'person', recipient: { kind: 'wallet', value: guestWallet.account } });
   const guest = await newDevice();
   const inviteId = inviteIdOfLink(parseInviteLink(inv.url));
   const sig = await guestWallet.key.signMessage({ message: walletProofMessage({ inviteId, room: 'team', guest: guest.id, wallet: guestWallet.account }) });
@@ -170,13 +169,13 @@ test('person wallet link: the guest proves the wallet with one signature', async
 });
 
 test('online admit fallback with ticket upgrade', async () => {
-  const { node, dev, owner } = await ownerRoom();
-  const inv = await client.invite(node, owner, dev, { spaceId: SPACE, host: HOST, mode: 'person', recipient: { kind: 'email', value: 'late@example.com' } });
+  const { node, w, dev, owner } = await ownerRoom();
+  const inv = await client.invite(node, owner, dev, { spaceId: w.space, host: HOST, mode: 'person', recipient: { kind: 'email', value: 'late@example.com' } });
   const guest = await newDevice();
   const { inviteId } = await client.requestAdmission(node, guest, inv.url);
   const [req] = await client.pendingAdmissions(node, inviteId);
   assert.equal(req.device, guest.id);
-  const { upgradedUrl } = await client.admitRequest(node, owner, dev, req, { spaceId: SPACE, host: HOST });
+  const { upgradedUrl } = await client.admitRequest(node, owner, dev, req, { spaceId: w.space, host: HOST });
   const g = await client.joinFromWelcome(node, guest, inv.url);
   assert.ok(g.state.members.includes(guest.id));
   const up = parseInviteLink(upgradedUrl);
@@ -197,7 +196,7 @@ test('least privilege in a room: an inviter cannot remove members', async () => 
   const added = await client.admit(node, owner, [inviter.packages[0]]);
   const r = await client.joinAdded(node, inviter, added, { account: w.account, room: 'team', metaKey: owner.metaKey, proof: inviterProof });
   await assert.rejects(client.remove(node, r, [owner.state.members.find((m) => m !== inviter.id)]), /does not grant room.remove/);
-  const inv = await client.invite(node, r, inviter, { spaceId: SPACE, host: HOST, mode: 'anyone' });
+  const inv = await client.invite(node, r, inviter, { spaceId: w.space, host: HOST, mode: 'anyone' });
   assert.match(inv.url, /\/join#v=3&/);
 });
 
@@ -209,9 +208,9 @@ test('earlier link versions get a one-line recovery message', () => {
 test('a manager hop can be revoked without touching the owner', async () => {
   const { node, w, dev, proof, owner } = await ownerRoom();
   const mgr = await newDevice();
-  const mgrProof = await delegate(proof, { seed: Buffer.from(JSON.parse(dev.secret).seed, 'base64url'), audience: mgr.id, account: w.account, grants: [{ path: 'rooms/team', abilities: ['room.admit', 'invite.issue'] }], expiresAt: Date.now() + 86_400_000 });
+  const mgrProof = await delegate(proof, { seed: Buffer.from(JSON.parse(dev.secret).seed, 'base64url'), audience: mgr.id, account: w.account, grants: [{ path: 'rooms/team', abilities: ['room.admit', 'invite.issue'] }], extra: w.storage, expiresAt: Date.now() + 86_400_000 });
   const m = await client.joinAsDevice(node, mgr, { account: w.account, room: 'team', metaKey: owner.metaKey, proof: mgrProof });
-  const inv = await client.invite(node, m, mgr, { spaceId: SPACE, host: HOST, mode: 'anyone' });
+  const inv = await client.invite(node, m, mgr, { spaceId: w.space, host: HOST, mode: 'anyone' });
   const cids = await proofCids(mgrProof, w.account, Date.now());
   await client.sync(node, owner);
   const out = await client.revoke(node, owner, dev, cids[1]);
@@ -222,9 +221,9 @@ test('a manager hop can be revoked without touching the owner', async () => {
 });
 
 test('an email credential held by the agent session key is handed to the joining device with one signature', async () => {
-  const { node, dev, owner } = await ownerRoom();
+  const { node, w, dev, owner } = await ownerRoom();
   const issuer = emailIssuer();
-  const inv = await client.invite(node, owner, dev, { spaceId: SPACE, host: HOST, mode: 'person', recipient: { kind: 'email', value: 'ops@example.com' } });
+  const inv = await client.invite(node, owner, dev, { spaceId: w.space, host: HOST, mode: 'person', recipient: { kind: 'email', value: 'ops@example.com' } });
   const session = ed25519.utils.randomSecretKey();
   const sessionDid = didKeyOf(ed25519.getPublicKey(session));
   const verifier = async ({ record, email, sessionDid: s }) => issuer.verifier({ record, email, holderDid: s });

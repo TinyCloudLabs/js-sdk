@@ -48,13 +48,19 @@ describe("expandPermissionEntries (courier)", () => {
     expect(entry!.actions).toEqual(["tinycloud.courier/room.join", "tinycloud.courier/room.post"]);
   });
 
+  it("accepts room.join on every room, so a room manager can pass tickets on to guests", () => {
+    const [entry] = expandPermissionEntries([
+      { service: COURIER_PERMISSION_SERVICE, space: "agents", path: "rooms/", actions: ["invite.issue", "room.join"] },
+    ]);
+    expect(entry!.actions).toEqual(["tinycloud.courier/invite.issue", "tinycloud.courier/room.join"]);
+  });
+
   it("refuses unknown abilities, bad paths, and misplaced scopes", () => {
     const bad = [
       { path: "rooms/", actions: ["room.delete"] },
       { path: "streams/", actions: ["room.post"] },
       { path: "rooms/a/b", actions: ["room.post"] },
       { path: "rooms/ch_1", actions: ["room.create"] },
-      { path: "rooms/", actions: ["room.join"] },
       { path: "rooms/", actions: [] },
     ];
     for (const entry of bad) {

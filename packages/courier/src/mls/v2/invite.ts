@@ -80,8 +80,9 @@ export function setEmailVerifier(fn:EmailProofVerifier|undefined){defaultEmailVe
 
 /** The invite id is derived from the invite did:key, so a link needs no separate id. */
 export function inviteIdFor(inviteDid:string){return 'iv'+base64urlnopad.encode(sha256(enc.encode(inviteDid))).slice(0,22)}
-export const invitePolicyKey=(inviteId:string)=>`xyz.tinycloud.courier/invites/${inviteId}/policy.json`
-export const inviteStatusKey=(inviteId:string)=>`xyz.tinycloud.courier/invites/${inviteId}/status`
+export const INVITES='xyz.tinycloud.courier/invites/'
+export const invitePolicyKey=(inviteId:string)=>`${INVITES}${inviteId}/policy.json`
+export const inviteStatusKey=(inviteId:string)=>`${INVITES}${inviteId}/status`
 
 export function parseRecipient(raw:string):Recipient{
   const t=raw.trim()
@@ -184,6 +185,28 @@ export async function verifyInviteJoin(join:InviteJoin,opts:{account:string;room
   if(!ok)fail('email proof does not verify')
 }
 
+// ---------- node access ----------
+type Access=Record<string,Record<string,unknown>>
+/**
+ * The node access a ticket carries, so a guest can read and write the room while nobody else is online: read the
+ * room's streams, details, revocations and its own invite, write commits and messages, and listen for changes.
+ * With `guest`, messages are limited to that device's own stream.
+ */
+export function inviteAccess(spaceId:string,room:string,inviteId:string,guest?:string):Access{
+  const base='xyz.tinycloud.courier'
+  const kv=(path:string,...actions:string[])=>({[`${spaceId}/kv/${base}/${path}`]:Object.fromEntries(actions.map(a=>[`tinycloud.kv/${a}`,[{}]]))})
+  return {
+    ...kv(`streams/${room}/`,'get','list'),
+    ...kv(`rooms/${room}/`,'get'),
+    ...kv(`invites/${inviteId}/`,'get'),
+    ...kv(`invites/${inviteId}/requests/`,'put'),
+    ...kv('revocations/','get','list'),
+    ...kv(`streams/${room}/commits/`,'put'),
+    ...kv(`streams/${room}/msg/${guest?`${guest}/`:''}`,'put'),
+    [`${spaceId}/hooks/kv/${base}/streams/${room}`]:{'tinycloud.hooks/subscribe':[{}]},
+  }
+}
+
 // ---------- issuing ----------
 export interface IssuedInvite{policy:InvitePolicyV3;ticket:CapabilityProof;inviteSeed:Uint8Array;link:InviteLink}
 /** Sign a v3 policy and mint its room.join ticket, delegated from the issuer's invite.issue proof. */
@@ -200,8 +223,6 @@ export async function issueInvite(args:{
   role?:'human'|'agent'
   at?:number
   expiresAt?:number
-  /** Extra resources for the ticket (for example KV and hooks grants for the room streams). */
-  extra?:Record<string,Record<string,unknown>>
 }):Promise<IssuedInvite>{
   const account=canonicalAccount(args.account)??fail('invalid account')
   if(!validRoomId(args.room))fail('invalid room')
@@ -213,7 +234,7 @@ export async function issueInvite(args:{
   const inviteDid=didKeyOf(ed25519.getPublicKey(inviteSeed))
   const inviteId=inviteIdFor(inviteDid)
   const expiresAt=args.expiresAt??at+INVITE_LIFETIME_MS
-  const ticket=await delegate(args.proof,{seed:args.seed,audience:inviteDid,account,grants:[{path:`rooms/${args.room}`,abilities:['room.join']}],...(args.extra?{extra:args.extra}:{}),expiresAt})
+  const ticket=await delegate(args.proof,{seed:args.seed,audience:inviteDid,account,grants:[{path:`rooms/${args.room}`,abilities:['room.join']}],extra:inviteAccess(args.spaceId,args.room,inviteId),expiresAt})
   const body:Omit<InvitePolicyV3,'sig'>={v:3,inviteId,account,room:args.room,spaceId:args.spaceId,mode:args.mode,
     ...(args.recipient?{recipient:args.recipient}:{}),...(args.role?{role:args.role}:{}),inviteDid,expiresAt,issuer,proof:args.proof,at}
   const policy:InvitePolicyV3={...body,sig:base64urlnopad.encode(ed25519.sign(policyBytes(body),args.seed))}
@@ -222,7 +243,7 @@ export async function issueInvite(args:{
 }
 /** The guest's final hop: the invite did:key delegates room.join on the room to the guest device. */
 export async function ticketForGuest(link:InviteLink,guest:string):Promise<CapabilityProof>{
-  return delegate(link.inviteTicket,{seed:link.inviteKey,audience:guest,account:link.account,grants:[{path:`rooms/${link.room}`,abilities:['room.join']}],expiresAt:Number.POSITIVE_INFINITY})
+  return delegate(link.inviteTicket,{seed:link.inviteKey,audience:guest,account:link.account,grants:[{path:`rooms/${link.room}`,abilities:['room.join']}],extra:inviteAccess(link.spaceId,link.room,inviteIdOfLink(link),guest),expiresAt:Number.POSITIVE_INFINITY})
 }
 
 // ---------- links ----------
