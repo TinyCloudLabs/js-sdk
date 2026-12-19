@@ -7,8 +7,9 @@ export interface LinkMarker{format:number;courier:string;cli:string}
 const VERSION=/^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/
 
 export const OLD_LINK_MESSAGE='This link is from an older Courier version, please ask for a new invite.'
-/** The command that joins `<link>` with a CLI that reads it (`latest` when the link names no newer CLI). */
-export const joinCommand=(cli:string)=>`npx -y -p @tinycloud/cli@${cli} tinycloud courier join '<link>' --consent`
+/** The command that joins the link in `INVITATION_URL` with a CLI that reads it (`latest` when the link names no newer CLI). */
+export const joinCommand=(cli:string)=>`npx --prefix "$HOME" -y -p @tinycloud/cli@${cli} tinycloud courier join "$INVITATION_URL" --consent`
+const RUN='Set INVITATION_URL to the invite link, then run:'
 /**
  * The line for a link this Courier cannot read. It names the link's CLI only when that CLI is newer than the one
  * running (or, without one, than the first CLI that reads this format), so it never sends anyone to an older release.
@@ -16,8 +17,8 @@ export const joinCommand=(cli:string)=>`npx -y -p @tinycloud/cli@${cli} tinyclou
 export function newerLinkMessage(m:LinkMarker,installedCli?:string):string{
   const running=installedCli!==undefined&&VERSION.test(installedCli.split('-',1)[0]!)?installedCli.split('-',1)[0]!:undefined
   const floor=running&&compareVersions(running,LINK_FORMAT.cli)>0?running:LINK_FORMAT.cli
-  if(compareVersions(m.cli,floor)>0)return `This invite needs @tinycloud/cli ${m.cli} or newer (Courier ${m.courier}). Run: ${joinCommand(m.cli)}`
-  return `This invite needs a newer Courier. Run: ${joinCommand('latest')}`
+  if(compareVersions(m.cli,floor)>0)return `This invite needs @tinycloud/cli ${m.cli} or newer (Courier ${m.courier}). ${RUN} ${joinCommand(m.cli)}`
+  return `This invite needs a newer Courier. ${RUN} ${joinCommand('latest')}`
 }
 
 export const linkMarkerQuery=(m:LinkMarker=LINK_FORMAT)=>`format=${m.format}&courier=${m.courier}&cli=${m.cli}`

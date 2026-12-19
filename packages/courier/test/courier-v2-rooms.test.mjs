@@ -197,7 +197,7 @@ test('least privilege in a room: an inviter cannot remove members', async () => 
   const r = await client.joinAdded(node, inviter, added, { account: w.account, room: 'team', metaKey: owner.metaKey, proof: inviterProof });
   await assert.rejects(client.remove(node, r, [owner.state.members.find((m) => m !== inviter.id)]), /does not grant room.remove/);
   const inv = await client.invite(node, r, inviter, { spaceId: w.space, host: HOST, mode: 'anyone' });
-  assert.match(inv.url, /\/join\?format=3&courier=0\.15\.0&cli=1\.27\.0#v=3&/);
+  assert.match(inv.url, /\/join\?format=3&courier=0\.15\.0&cli=1\.28\.0#v=3&/);
 });
 
 test('earlier link versions get a one-line recovery message', () => {

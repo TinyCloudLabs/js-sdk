@@ -17,7 +17,7 @@ test('the marker sits before the # and says nothing secret', () => {
 });
 
 test('a link for a newer release stops with one line and the command to run', () => {
-  const line = "This invite needs @tinycloud/cli 9.1.0 or newer (Courier 8.0.0). Run: npx -y -p @tinycloud/cli@9.1.0 tinycloud courier join '<link>' --consent";
+  const line = 'This invite needs @tinycloud/cli 9.1.0 or newer (Courier 8.0.0). Set INVITATION_URL to the invite link, then run: npx --prefix "$HOME" -y -p @tinycloud/cli@9.1.0 tinycloud courier join "$INVITATION_URL" --consent';
   const url = `${base}?format=3&courier=8.0.0&cli=9.1.0#v=3`;
   assert.equal(linkProblem(url, '0.15.0'), line);
   assert.equal(linkProblem(`${base}?format=4&courier=0.15.0&cli=9.1.0#v=4`), newerLinkMessage({ format: 4, courier: '0.15.0', cli: '9.1.0' }));
@@ -27,7 +27,7 @@ test('a link for a newer release stops with one line and the command to run', ()
 });
 
 test('a link that names no newer CLI never points at an older release', () => {
-  const latest = "This invite needs a newer Courier. Run: npx -y -p @tinycloud/cli@latest tinycloud courier join '<link>' --consent";
+  const latest = 'This invite needs a newer Courier. Set INVITATION_URL to the invite link, then run: npx --prefix "$HOME" -y -p @tinycloud/cli@latest tinycloud courier join "$INVITATION_URL" --consent';
   // A newer Courier but an older or equal CLI in the marker: the line names the latest CLI, never cli=1.2.3.
   for (const cli of ['1.2.3', LINK_FORMAT.cli]) {
     const url = `${base}?format=3&courier=8.0.0&cli=${cli}#v=3`;
@@ -38,7 +38,7 @@ test('a link that names no newer CLI never points at an older release', () => {
   // A CLI newer than the first that reads the format, but not newer than the one running.
   assert.equal(linkProblem(`${base}?format=4&courier=0.15.0&cli=1.30.0#v=4`, '0.15.0', '1.40.0'), latest);
   // Newer than the running CLI: that release is named.
-  assert.match(linkProblem(`${base}?format=3&courier=8.0.0&cli=1.41.0#v=3`, '0.15.0', '1.40.0'), /@tinycloud\/cli@1\.41\.0 tinycloud courier join '<link>' --consent$/);
+  assert.match(linkProblem(`${base}?format=3&courier=8.0.0&cli=1.41.0#v=3`, '0.15.0', '1.40.0'), /@tinycloud\/cli@1\.41\.0 tinycloud courier join "\$INVITATION_URL" --consent$/);
   // The running CLI is older than the link's: run that one.
   assert.match(linkProblem(`${base}?format=3&courier=0.15.0&cli=1.41.0#v=3`, '0.15.0', '1.40.0'), /@1\.41\.0 /);
   assert.equal(linkProblem(`${base}?format=3&courier=0.15.0&cli=1.39.0#v=3`, '0.15.0', '1.40.0'), undefined);

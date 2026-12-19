@@ -60,7 +60,8 @@ tinycloud courier invite list --profile owner
 tinycloud courier invite off <invite-id> --profile owner
 
 # Guest profile: join an invite link (an email code if the link asks for one), list, read, send, watch
-tinycloud courier join '<exact link>' --consent --profile guest
+INVITATION_URL='<exact link>'   # an invite link never contains a single quote: refuse one that does
+tinycloud courier join "$INVITATION_URL" --consent --profile guest
 tinycloud courier credential acquire --email alice@example.com --profile guest
 tinycloud courier list --profile guest
 tinycloud courier read <room> --profile guest
