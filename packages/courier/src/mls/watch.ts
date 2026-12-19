@@ -11,9 +11,9 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { readFileSync, statSync } from 'node:fs';
 import type { Post, Snapshot } from './contract.js';
-import type { AgentDeps } from './agent.js';
+import type { AgentDeps } from './v2/cli.js';
 import { AgentError, lockProfile, profileDir, readPrivate, writePrivate } from './agent-vault.js';
-import { openOwnerSession, openSession, parseGrant, type InstalledGrant, type SessionKey } from './agent-grant.js';
+import { openManagerSession, parseGrant, type InstalledGrant, type SessionKey } from './agent-grant.js';
 import { deviceSigner, parseWebhookSecret, sleepUntilAborted, webhookUrl, WebhookQueue, type WebhookTarget } from './webhook.js';
 import { GrantRenewal, type RenewalEvent, type RenewalLinks, type RenewalSubject } from './renewal.js';
 import type { ParsedArgs } from '../args.js';
@@ -29,12 +29,12 @@ import type { NotifyConfig } from '../notify.js';
 
 // ---------- what agent.ts hands over ----------
 
-interface WatchProfile { name: string; host: string; openkeyHost: string; agentId: string; sessionDid: string; enrollmentMode?: 'device' | 'invite' | 'owner' }
+interface WatchProfile { name: string; host: string; openkeyHost: string; agentId: string; sessionDid: string; kind: 'manager' | 'guest' }
 interface SseTargetLike { hooks: unknown; spaceId: string; pathPrefix: string }
 export interface WatchSession {
   agent: { takeWakes(): Promise<Post[]> };
   profile: WatchProfile;
-  grant: InstalledGrant;
+  grant?: InstalledGrant;
   snapshot(): Snapshot;
   sseTargets: SseTargetLike[];
 }
@@ -456,7 +456,8 @@ function webhookTarget(args: ParsedArgs, deps: AgentDeps, dir: string, profile: 
     secretText = deps.env.COURIER_WEBHOOK_SECRET.trim();
   }
   const secret = secretText === undefined ? undefined : parseWebhookSecret(secretText);
-  const vault = readPrivate(join(dir, profile.enrollmentMode === 'owner' ? 'owner-vault.json' : 'vault.json'));
+  void profile;
+  const vault = readPrivate(join(dir, 'rooms.json'));
   return { url, ...(secret ? { secret } : {}), signer: deviceSigner(vault) };
 }
 
@@ -608,12 +609,12 @@ export async function runWatch(argv: string[], deps: AgentDeps, prog: string, ho
   });
   const reacts = waker !== undefined || notify.adapter !== 'none';
 
-  const renewal = profile.enrollmentMode === 'invite' ? undefined : new GrantRenewal({
+  const renewal = profile.kind === 'guest' ? undefined : new GrantRenewal({
     fetch: deps.fetch, now: deps.now, env: deps.env, log: stderr,
     ...(extras.links ? { links: extras.links } : {}),
     load: (): RenewalSubject | undefined => {
       const current = host.loadProfile(dir, name);
-      if (current.enrollmentMode === 'invite') return undefined;
+      if (current.kind === 'guest') return undefined;
       const key = host.loadKey(dir);
       const grant = key && key.did === current.sessionDid ? host.loadGrant(dir, current) : undefined;
       return key && grant ? { dir, profile: current, key, grant } : undefined;
@@ -621,13 +622,9 @@ export async function runWatch(argv: string[], deps: AgentDeps, prog: string, ho
     verify: async (payload, subject) => {
       const { profile: p, key } = subject;
       const grant = parseGrant(payload, key, p.host);
-      if (p.enrollmentMode === 'owner') {
-        const { installed } = await openOwnerSession(grant, key, p.host, deps.nodeFactory, deps.now());
-        return { ...installed, agentId: subject.grant.agentId || p.agentId };
-      }
-      const { installed } = await openSession(grant, key, p.agentId, p.host, deps.nodeFactory, deps.now());
-      if (installed.sessionDid !== key.did || installed.agentId !== p.agentId) throw new AgentError('bad-grant', 'The renewed grant is for a different session or agent.');
-      return installed;
+      const { installed } = await openManagerSession(grant, key, p.host, deps.nodeFactory, deps.now());
+      if (installed.sessionDid !== key.did) throw new AgentError('bad-grant', 'The renewed grant is for a different key.');
+      return { ...installed, agentId: subject.grant.agentId || p.agentId };
     },
     install: async (next, replaces) => {
       let lock;
@@ -677,7 +674,7 @@ export async function runWatch(argv: string[], deps: AgentDeps, prog: string, ho
         await host.withAgent(name, deps, async (session) => {
           if (!ready) {
             ready = true;
-            out({ type: 'ready', agentId: session.profile.agentId, expiresAt: session.grant.expiresAt, profile: name, react: all ? 'all' : 'mentions' });
+            out({ type: 'ready', agentId: session.profile.agentId, ...(session.grant ? { expiresAt: session.grant.expiresAt } : {}), profile: name, react: all ? 'all' : 'mentions' });
           }
           sseTargets = session.sseTargets;
           const snap = session.snapshot();
@@ -728,8 +725,7 @@ export async function runWatch(argv: string[], deps: AgentDeps, prog: string, ho
         // Last chance: an approval that arrived since the last poll still counts.
         if (renewal) renewalEvents(await renewal.tick({ force: true }));
         if (host.grantExpiresWithin(name, deps)) {
-          const owner = profile.enrollmentMode === 'owner';
-          const connect = `connect${owner ? ' --owner' : ''} --profile ${name}`;
+          const connect = `connect --profile ${name}`;
           const message = `The grant for profile ${name} has ended and no renewal was approved. Run \`${prog} ${connect}\`, ` +
             `have the owner open the approval link it prints and approve, install the grant with \`${prog} ${connect} --grant <code>\`, then start the watcher again.`;
           out({ type: 'grant-expired', next: connect, message });

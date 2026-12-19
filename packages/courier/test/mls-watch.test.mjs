@@ -10,7 +10,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const build = join(here, '..', process.env.COURIER_AGENT_BUILD || 'dist/mls');
-const { main } = await import(join(build, 'agent.js'));
+const { main } = await import(join(build, 'v2', 'cli.js'));
 const grantLib = await import(join(build, 'agent-grant.js'));
 const webhookLib = await import(join(build, 'webhook.js'));
 const watchLib = await import(join(build, 'watch.js'));
@@ -57,19 +57,18 @@ function harness() {
     fetch: async () => { throw new Error('no network in tests'); },
     now: () => state.now,
     sleep: async () => {},
-    kvTransport: () => ({ read: async () => undefined, list: async () => [], create: async () => {} }),
     nodeFactory: async () => ({
       credentialHolderDid: '',
       async restoreSession(s) { state.restored++; this.credentialHolderDid = s.verificationMethod.split('#')[0]; },
       getVerifiedSessionSpaces: () => [SPACE],
-      getVerifiedSessionCapabilities: () => grantLib.agentPermissions(agentId).map((p) => ({ ...p, space: SPACE })),
+      getVerifiedSessionCapabilities: () => grantLib.managerPermissions().map((p) => ({ ...p, space: SPACE })),
       kvForSpace: (space) => ({ space, get: async () => ({ ok: false, error: { code: 'KV_NOT_FOUND' } }) }),
     }),
-    agentWorkspace: async (transport, vault) => {
+    openRooms: async ({ vault }) => {
       if (saveVault) await vault.save(JSON.stringify({ secret: 'placeholder' }));
       return {
-        id: agentId, invitation: () => `invite:${agentId}`, snapshot, refresh: async () => {},
-        send: async () => {}, takeWakes: async () => state.wakes.splice(0), close: () => {},
+        device: agentId, snapshot, refresh: async () => {}, listen: async () => [],
+        send: async () => {}, takeWakes: async () => state.wakes.splice(0), close: async () => {},
       };
     },
   };
@@ -93,7 +92,7 @@ function harness() {
   };
   const useDeviceVault = () => {
     const v = deviceVault();
-    writeFileSync(join(dir, 'vault.json'), v.json, { mode: 0o600 });
+    writeFileSync(join(dir, 'rooms.json'), v.json, { mode: 0o600 });
     saveVault = false;
     return v.id;
   };
@@ -556,7 +555,7 @@ test('the grant renews by itself ahead of expiry when OpenKey does not need the 
   assert.equal(request.targetDid, h.keyOf().did);
   assert.equal(request.nodeOrigin, grantLib.DEFAULT_HOST);
   assert.equal(request.grantLifetimeSeconds, 30 * 86_400);
-  assert.deepEqual(request.permissions.map((p) => p.path), grantLib.agentPermissions(h.agentId).map((p) => p.path));
+  assert.deepEqual(request.permissions.map((p) => p.path), grantLib.managerPermissions().map((p) => p.path));
   assert.equal(calls.ack, 1);
   const after = h.grant();
   assert.ok(Date.parse(after.expiresAt) > Date.parse(before));

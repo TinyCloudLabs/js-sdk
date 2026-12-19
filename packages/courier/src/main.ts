@@ -11,7 +11,7 @@ import { cmdGuard } from './guard/command.js';
 import { cmdBroker, cmdRunApproved } from './broker.js';
 import { courierVersion } from './version.js';
 import { cmdStart } from './guided.js';
-import { run as runMlsAgent } from './mls/agent.js';
+import { run as runRooms } from './mls/v2/cli.js';
 import { AGENT_GRANT_EXPIRY, COURIER_DEFAULT_LEASE_SECONDS, COURIER_MAX_LEASE_SECONDS } from './keys.js';
 
 const startUsage = 'start [--new <subject> | --session <id> [--peer p] | --link <invitation> --consent]';
@@ -28,22 +28,18 @@ function usage(): string {
 Usage: ${name} <command> [args]
 
 Rooms & invites:
-  connect [--owner [--rebind]] [--profile <name>] [--grant <code>|-]
-                                                   Connect an agent device or owner profile to Courier
-  room create <name>                               Create a room with you and your active agents (owner profile)
+  connect [--profile <name>] [--grant <code>|-]    One owner approval: this agent creates rooms and invites people
+  room create <name>                               Create a room
   room list                                        List rooms and their members
-  room members <room> <agent-id>...                Set which agents are in a room (owner profile)
-  agent add <name> --invitation <json|->           Add a connected agent device (owner profile)
-  agent remove|pause|resume <id>                   Remove, pause, or resume an agent (owner profile)
-  invite <room> [--person <email|wallet>]          Create an invite link: anyone with it, or just this person (owner profile)
-  invite list [<room>]                             List invite links and who joined (owner profile)
-  invite off <invite-id>                           Turn an invite link off (owner profile)
+  room remove <room> <member>                      Remove a member from a room
+  invite <room> --person <email|wallet> | --anyone Create an invite link for one person, or for anyone with it
+  invite list [<room>]                             List invite links and who joined
+  invite off <invite-id>                           Turn an invite link off
   credential acquire --email <addr> [--code-stdin] [--profile <name>]
                                                    Acquire a verified email credential for this profile
   credential show --email <addr> [--profile <name>]
                                                    Show the stored email credential metadata (never prints secret)
-  join https://courier.tinycloud.xyz/c/<id>#... --consent
-                                                   Join a room via an invite link
+  join <invite-link> --consent                     Join a room with an invite link
   status [--profile <name>]                        Show profile connection & grant state
   list [--profile <name>]                          List accessible rooms and members
   read [room] [--room <room>] [--limit n]          Read a room's encrypted messages as JSON lines
@@ -56,9 +52,6 @@ Rooms & invites:
   request [room] --task <id|new> --verb <v> --target <t> --summary "…" --why "…"
                                                    File a private approval request (me/requests/)
   approval <id> --verb <v> --target <t> [--peek]   Verify and consume an owner decision (me/approvals/)
-  backup [--profile <name>]                        Back up this profile's rooms, keys and messages, encrypted, to your space
-  backup status [--profile <name>]                 Show when this profile was last backed up
-  restore [--profile <name>]                       Restore this profile's backup onto this device
 
 Courier setup & threads (legacy helpers):
   ${startUsage}
@@ -128,11 +121,11 @@ COURIER_OPENKEY_HOST (default openkey.so), COURIER_OPENKEY_API_HOST (short-code 
 }
 
 const MLS_COMMANDS = new Set([
-  'connect', 'room', 'agent', 'invite', 'credential', 'join', 'status', 'list',
-  'read', 'send', 'reply', 'watch', 'orders', 'request', 'approval', 'backup', 'restore',
+  'connect', 'room', 'invite', 'credential', 'join', 'status', 'list', 'read', 'send', 'reply', 'watch',
+  'orders', 'request', 'approval',
 ]);
 
-export async function run(argv: string[]): Promise<void> {
+export async function run(argv: string[], opts: { cliVersion?: string } = {}): Promise<void> {
   const args = parseArgs(argv);
   const command = args.positional[0];
   if (!command && args.has('version')) {
@@ -140,7 +133,7 @@ export async function run(argv: string[]): Promise<void> {
     return;
   }
   if (command && MLS_COMMANDS.has(command)) {
-    const code = await runMlsAgent(argv, { prog: programName() });
+    const code = await runRooms(argv, { prog: programName(), ...(opts.cliVersion ? { cliVersion: opts.cliVersion } : {}) });
     if (code !== 0) process.exitCode = code;
     return;
   }
@@ -178,12 +171,12 @@ export async function run(argv: string[]): Promise<void> {
  * (stdout carries `{"pending": …}`), 1 on any other error. `prog` names
  * Courier in usage text and hints, e.g. `tc courier`.
  */
-export async function main(argv: string[], opts: { prog?: string } = {}): Promise<number> {
+export async function main(argv: string[], opts: { prog?: string; cliVersion?: string } = {}): Promise<number> {
   setProgramName(opts.prog ?? 'courier');
   const prevExitCode = process.exitCode;
   process.exitCode = undefined;
   try {
-    await run(argv);
+    await run(argv, opts.cliVersion ? { cliVersion: opts.cliVersion } : {});
     const code = typeof process.exitCode === 'number' ? process.exitCode : 0;
     process.exitCode = prevExitCode;
     return code;

@@ -105,7 +105,7 @@ function policyBytes(p:Omit<InvitePolicyV3,'sig'>){
   return out
 }
 function policyShape(p:unknown):asserts p is InvitePolicyV3{
-  if(!isObj(p)||p.v!==3)fail('not a v3 invite policy')
+  if(!isObj(p)||p.v!==3)fail('not an invite policy this Courier reads')
   const q=p as unknown as InvitePolicyV3
   if(typeof q.inviteId!=='string'||!canonicalAccount(q.account)||q.account!==canonicalAccount(q.account)||!validRoomId(q.room))fail('malformed invite policy')
   if(typeof q.spaceId!=='string'||!q.spaceId)fail('malformed invite policy')
@@ -131,7 +131,7 @@ export async function verifyInvitePolicy(raw:unknown,opts:{account:string;room:s
 }
 
 export function walletProofMessage(a:{inviteId:string;room:string;guest:string;wallet:string}){
-  return ['TinyCloud Courier Invite Wallet Proof v3',`inviteId:${a.inviteId}`,`room:${a.room}`,`guest:${a.guest}`,`wallet:${a.wallet.toLowerCase()}`].join('\n')
+  return ['TinyCloud Courier invite: wallet proof',`inviteId:${a.inviteId}`,`room:${a.room}`,`guest:${a.guest}`,`wallet:${a.wallet.toLowerCase()}`].join('\n')
 }
 function recoverEip191(message:string,sigHex:string):string|undefined{
   if(!/^0x[0-9a-fA-F]{130}$/.test(sigHex))return undefined

@@ -1,4 +1,4 @@
-// Courier v2: wallet-rooted rooms, capability proofs, external-commit joins and v3 invite links.
+// Courier rooms: wallet-rooted rooms, capability proofs, external-commit joins and invite links.
 export * from './capability.js'
 export * from './room-mls.js'
 export * from './invite.js'

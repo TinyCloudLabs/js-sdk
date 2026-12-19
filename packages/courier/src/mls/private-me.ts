@@ -1,6 +1,5 @@
+// The owner's private me/ records: standing orders, approval requests, and the owner's decisions on them.
 import { ulid } from 'ulid';
-import { emailProofRequirement, verifyStoredEmailProof, type StoredEmailProofRecord } from '@tinycloud/node-sdk/credentials';
-import { credentialRequirementDigest } from '@tinycloud/sdk-core';
 import { k } from '../keys.js';
 import { DEFAULT_ORDERS } from '../orders.js';
 import { authRequiredTask, isRecord } from '../a2a.js';
@@ -11,38 +10,7 @@ import { approvalIsUsed, consumeApproval, verifyApproval } from '../approval.js'
 import { CourierError } from '../errors.js';
 import { getJson, putCreate } from '../store.js';
 import type { KV } from '../inbox.js';
-import type { StoredVerifier } from '../credential-source.js';
-import type { EmailProofVerifier } from './invites.js';
-import type { Agent } from './engine.js';
-
-/** Builds an email-proof verifier over the pinned production or test-injected StoredVerifier seam. */
-export function createEmailProofVerifier(verifyStored: StoredVerifier = verifyStoredEmailProof): EmailProofVerifier {
-  return async ({ record, email, holderDid, sessionDid, now }) => {
-    if (!isRecord(record) || typeof record.issuedAt !== 'string') return false;
-    const req = emailProofRequirement(email);
-    const reqDigest = await credentialRequirementDigest(req);
-    if (typeof record.requirementDigest === 'string' && record.requirementDigest !== reqDigest) return false;
-    const recExpires = Date.parse(String(record.expiresAt ?? ''));
-    if (!Number.isFinite(recExpires) || recExpires <= now) return false;
-    const rec = record as unknown as StoredEmailProofRecord;
-    const candidates = new Set([holderDid, sessionDid].filter((d) => typeof d === 'string' && d.length > 0));
-    for (const candidateDid of candidates) {
-      try {
-        const verified = await verifyStored({
-          record: rec,
-          requirement: req,
-          holderDid: candidateDid,
-          now: new Date(now),
-        });
-        const verifiedEmail = String(verified.claims?.email ?? '').trim().toLowerCase();
-        if (verifiedEmail === email.trim().toLowerCase()) return true;
-      } catch { /* try alternate holder DID or fail closed */ }
-    }
-    return false;
-  };
-}
-
-export const defaultEmailProofVerifier: EmailProofVerifier = createEmailProofVerifier(verifyStoredEmailProof);
+import type { Rooms } from './v2/workspace.js';
 
 export async function readMlsOrders(kv: KV, scope?: string): Promise<{ scope: string; orders: string; source: 'space' | 'default' }> {
   const safeScope = scope ? (HANDLE.test(scope) ? scope : (() => { throw new CourierError('usage', `Invalid orders scope: ${scope}`); })()) : 'default';
@@ -55,7 +23,7 @@ export async function readMlsOrders(kv: KV, scope?: string): Promise<{ scope: st
 
 export async function createMlsRequest(
   kv: KV,
-  session: { agent: Agent; ownerDid: string; agentId: string },
+  session: { agent: Pick<Rooms, 'send'>; ownerDid: string; agentId: string },
   opts: {
     channel: string;
     taskId: string;

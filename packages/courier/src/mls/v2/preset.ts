@@ -1,4 +1,4 @@
-// Courier v2 permission presets. One approval grants everything a role needs, as plain manifest entries
+// Courier permission presets. One approval grants everything a role needs, as plain manifest entries
 // that OpenKey shows in words (no raw delegations to the user).
 import {COURIER_SERVICE, type CourierAbility} from './capability.js'
 
@@ -8,7 +8,7 @@ export const COURIER_SPACE='agents'
 const KV_PREFIX='xyz.tinycloud.courier/'
 const STORAGE:CourierPermission[]=[
   {service:'tinycloud.kv',space:COURIER_SPACE,path:KV_PREFIX,actions:['get','put','list','del','metadata']},
-  {service:'tinycloud.hooks',space:COURIER_SPACE,path:`kv/${KV_PREFIX.replace(/\/$/,'')}`,actions:['subscribe']},
+  {service:'tinycloud.hooks',space:COURIER_SPACE,path:`kv/${KV_PREFIX}`,actions:['subscribe']},
 ]
 // `room.join` is what an invite link passes on: nodes only let a delegation hand out abilities it names.
 const MANAGER_ABILITIES:CourierAbility[]=['room.create','room.admit','room.remove','invite.issue','agent.add','room.join']

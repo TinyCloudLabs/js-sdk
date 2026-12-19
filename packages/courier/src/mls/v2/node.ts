@@ -11,6 +11,8 @@ export interface SdkKv{
 }
 export class NodeError extends Error {constructor(readonly code:string,message:string){super(message);this.name='NodeError'}}
 const common={prefix:'',timeout:8000}
+// Values are opaque text (ciphertext, signed records): store them as text and read back the exact bytes.
+const TEXT='text/plain;charset=UTF-8'
 const MAX_BYTES=1<<20
 const notFound=(r:Res<unknown>)=>!r.ok&&(r.error.code==='KV_NOT_FOUND'||Number(r.error.meta?.status)===404)
 const precondition=(r:Res<unknown>)=>!r.ok&&(r.error.code==='KV_PRECONDITION_FAILED'||Number(r.error.meta?.status)===412)
@@ -18,7 +20,7 @@ const refused=(r:Res<unknown>)=>!r.ok&&[401,403].includes(Number(r.error.meta?.s
 
 export function kvRoomNode(kv:SdkKv,opts:{revokeDelegation:(cid:string)=>Promise<unknown>}):RoomNode{
   async function get(key:string){
-    const r=await kv.get(key,{...common,maxResponseBytes:MAX_BYTES})
+    const r=await kv.get(key,{...common,raw:true,maxResponseBytes:MAX_BYTES})
     if(notFound(r))return undefined
     if(!r.ok)throw new NodeError(refused(r)?'refused':'unavailable',refused(r)?'The node refused this read: the delegation is missing or revoked.':'The node is unavailable. Try again in a moment.')
     const v=r.data.data
@@ -28,7 +30,7 @@ export function kvRoomNode(kv:SdkKv,opts:{revokeDelegation:(cid:string)=>Promise
     get,
     async create(key:string,value:string,_auth:CapabilityProof){
       let r:Res<unknown>|undefined
-      try{r=await kv.put(key,value,{...common,contentType:'application/json',ifNoneMatch:'*'})}catch{/* a timeout can land after the node committed */}
+      try{r=await kv.put(key,value,{...common,contentType:TEXT,ifNoneMatch:'*'})}catch{/* a timeout can land after the node committed */}
       if(r?.ok)return 'created'
       if(r&&refused(r))throw new NodeError('refused','The node refused this write: the delegation is missing or revoked.')
       if(r&&!precondition(r))throw new NodeError('unavailable','The node is unavailable. Try again in a moment.')
@@ -39,7 +41,7 @@ export function kvRoomNode(kv:SdkKv,opts:{revokeDelegation:(cid:string)=>Promise
       return 'exists'
     },
     async put(key:string,value:string,_auth:CapabilityProof){
-      const r=await kv.put(key,value,{...common,contentType:'application/json'})
+      const r=await kv.put(key,value,{...common,contentType:TEXT})
       if(!r.ok)throw new NodeError(refused(r)?'refused':'unavailable',refused(r)?'The node refused this write: the delegation is missing or revoked.':'The node is unavailable. Try again in a moment.')
     },
     async list(prefix:string){

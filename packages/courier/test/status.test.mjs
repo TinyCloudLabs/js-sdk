@@ -155,37 +155,64 @@ test('CLI status shows the owner grant end and its renewal lease offline, never 
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
-test('unified MLS status works offline through main() without touching network', () => {
+function runStatus(home) {
+  const entry = new URL('../dist/main.js', import.meta.url).href;
+  const script = `globalThis.fetch = () => { throw new Error('NETWORK_FORBIDDEN'); };
+    const { main } = await import(${JSON.stringify(entry)});
+    process.exitCode = await main(['status']);`;
+  return spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, COURIER_HOME: home }, encoding: 'utf8', timeout: 20000,
+  });
+}
+const ACCOUNT = 'did:pkh:eip155:1:0x1111111111111111111111111111111111111111';
+const SPACE = 'tinycloud:pkh:eip155:1:0x1111111111111111111111111111111111111111:agents';
+function grantFile(profDir) {
+  fs.writeFileSync(path.join(profDir, 'grant.json'), JSON.stringify({
+    delegationHeader: { Authorization: 'Bearer PRIVATE_GRANT' }, delegationCid: 'PRIVATE_CID', spaceId: SPACE,
+    address: '0x1111111111111111111111111111111111111111', chainId: 1, siwe: 'x', signature: '0xsig',
+    verificationMethod: 'did:key:z6MkmSyntheticSession#z6MkmSyntheticSession',
+    expiresAt: new Date(Date.now() + 86_400_000).toISOString(), ownerDid: ACCOUNT,
+    agentId: 'did:key:z6MkmSyntheticSession', sessionDid: 'did:key:z6MkmSyntheticSession',
+  }), { mode: 0o600 });
+}
+
+test('Courier status works offline through main() without touching network', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'courier-mls-status-'));
+  try {
+    const profDir = path.join(home, 'profiles', 'default');
+    fs.mkdirSync(profDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(profDir, 'profile.json'), JSON.stringify({
+      v: 2, name: 'default', host: 'https://must-not-contact.invalid', openkeyHost: 'https://must-not-contact.invalid',
+      agentId: 'did:key:z6MkmSyntheticSession', sessionDid: 'did:key:z6MkmSyntheticSession', kind: 'manager',
+      account: ACCOUNT, spaceId: SPACE,
+    }), { mode: 0o600 });
+    grantFile(profDir);
+    const res = runStatus(home);
+    assert.equal(res.status, 0, res.stderr);
+    const out = JSON.parse(res.stdout);
+    assert.equal(out.state, 'active');
+    assert.equal(out.kind, 'manager');
+    assert.equal(out.account, ACCOUNT);
+    assert.doesNotMatch(res.stdout, /PRIVATE_GRANT/);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a profile from an older Courier gets one line that resets it', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'courier-mls-status-'));
   try {
     const profDir = path.join(home, 'profiles', 'default');
     fs.mkdirSync(profDir, { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(profDir, 'profile.json'), JSON.stringify({
       v: 1, name: 'default', host: 'https://must-not-contact.invalid', openkeyHost: 'https://must-not-contact.invalid',
-      agentId: 'did:key:z6MkmSyntheticDevice', sessionDid: 'did:key:z6MkmSyntheticSession', enrollmentMode: 'owner',
-      ownerDid: 'did:pkh:eip155:1:0x1111111111111111111111111111111111111111',
-      spaceId: 'tinycloud:pkh:eip155:1:0x1111111111111111111111111111111111111111:agents',
+      agentId: 'did:key:z6MkmSyntheticDevice', sessionDid: 'did:key:z6MkmSyntheticSession', enrollmentMode: 'owner', ownerDid: ACCOUNT, spaceId: SPACE,
     }), { mode: 0o600 });
-    fs.writeFileSync(path.join(profDir, 'grant.json'), JSON.stringify({
-      delegationHeader: { Authorization: 'Bearer PRIVATE_GRANT' }, delegationCid: 'PRIVATE_CID',
-      spaceId: 'tinycloud:pkh:eip155:1:0x1111111111111111111111111111111111111111:agents',
-      address: '0x1111111111111111111111111111111111111111', chainId: 1, siwe: 'x', signature: '0xsig',
-      verificationMethod: 'did:key:z6MkmSyntheticSession#z6MkmSyntheticSession',
-      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
-      ownerDid: 'did:pkh:eip155:1:0x1111111111111111111111111111111111111111',
-      agentId: 'did:key:z6MkmSyntheticDevice', sessionDid: 'did:key:z6MkmSyntheticSession',
-    }), { mode: 0o600 });
-    const entry = new URL('../dist/main.js', import.meta.url).href;
-    const script = `globalThis.fetch = () => { throw new Error('NETWORK_FORBIDDEN'); };
-      const { main } = await import(${JSON.stringify(entry)});
-      process.exitCode = await main(['status']);`;
-    const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-      env: { ...process.env, COURIER_HOME: home }, encoding: 'utf8', timeout: 20000,
-    });
-    assert.equal(res.status, 0, res.stderr);
-    const out = JSON.parse(res.stdout);
-    assert.equal(out.state, 'active');
-    assert.equal(out.role, 'owner');
-    assert.doesNotMatch(res.stdout, /PRIVATE_GRANT/);
+    grantFile(profDir);
+    const res = runStatus(home);
+    assert.equal(res.status, 3, res.stderr);
+    const lines = res.stderr.trim().split('\n');
+    assert.equal(lines.length, 1, res.stderr);
+    assert.match(lines[0], /older Courier version/);
+    assert.match(lines[0], /connect --profile default --reset/);
+    assert.doesNotMatch(res.stderr + res.stdout, /PRIVATE_GRANT|rebind|conflict/);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });

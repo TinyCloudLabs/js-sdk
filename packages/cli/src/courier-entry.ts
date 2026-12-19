@@ -11,8 +11,8 @@ import {
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
 
 /** Run `tc courier ...` using the bundled unified @tinycloud/courier entry. */
-export async function runCourier(argv: string[]): Promise<number> {
-  return main(argv, { prog: `${CLI_NAME} courier` });
+export async function runCourier(argv: string[], cliVersion?: string): Promise<number> {
+  return main(argv, { prog: `${CLI_NAME} courier`, ...(cliVersion ? { cliVersion } : {}) });
 }
 
 export {

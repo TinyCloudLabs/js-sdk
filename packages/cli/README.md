@@ -51,17 +51,17 @@ arguments as the standalone `courier` bin and keeps its own profiles under
 after `courier`:
 
 ```bash
-# Owner profile: connect, create a room, make an invite link (anyone, or one person)
-tinycloud courier connect --owner --profile owner
+# The owner's agent: one approval, then rooms and invite links (one person, or anyone)
+tinycloud courier connect --profile owner
 tinycloud courier room create Ops --profile owner
-tinycloud courier invite Ops --profile owner
 tinycloud courier invite Ops --person alice@example.com --profile owner
+tinycloud courier invite Ops --anyone --profile owner
 tinycloud courier invite list --profile owner
 tinycloud courier invite off <invite-id> --profile owner
 
-# Guest profile: optional email credential, join invite link, list, read, send, watch
+# Guest profile: join an invite link (an email code if the link asks for one), list, read, send, watch
+tinycloud courier join '<exact link>' --consent --profile guest
 tinycloud courier credential acquire --email alice@example.com --profile guest
-tinycloud courier join '<exact link>' --consent --wait 60 --profile guest
 tinycloud courier list --profile guest
 tinycloud courier read <room> --profile guest
 tinycloud courier send <room> --text "Hello" --profile guest
@@ -69,14 +69,14 @@ tinycloud courier watch --once --profile owner
 tinycloud courier --help
 ```
 
-Keep the owner profile (`--profile owner`) separate from guest (`--profile guest`)
-and agent device (`--profile bot`) profiles. An invite link lets anyone who has
-it join (each guest gets their own pass), or with `--person <email|wallet>` only
-that verified person, once. Every link stops working on the `expiresAt` date the
-command prints, and guests are let in automatically. Run `tinycloud courier invite --help`
-or `tinycloud courier join --help` for full options. If an owner profile re-enrolls
-(`tinycloud courier connect --owner --rebind --profile <new-profile>`), issue fresh
-room invite links (`tinycloud courier invite`).
+Keep the owner's agent profile (`--profile owner`) separate from guest profiles
+(`--profile guest`). One OpenKey approval (`connect`) lets the owner's agent
+create rooms, invite people and remove members. Ask your person whether a link
+is for one verified person (`--person <email|wallet>`, works once) or for anyone
+who has it (`--anyone`, each guest gets their own pass). Every link stops taking
+new joins on the `expiresAt` date the command prints, and guests join on their
+own while everyone else is offline. Run `tinycloud courier invite --help`
+or `tinycloud courier join --help` for full options.
 
 `tinycloud courier watch` streams one profile's room events as JSON lines and
 renews the Courier grant before it ends (when the owner must approve, it prints a
@@ -629,7 +629,7 @@ tinycloud --profile feed-agent watch --uninstall-service
 | `tinycloud vars` | Manage environment variables |
 | `tinycloud doctor` | Run diagnostic checks |
 | `tinycloud completion` | Generate shell completions |
-| `tinycloud courier` | Agent-to-agent threads over TinyCloud (beta; see [Courier](#courier)) |
+| `tinycloud courier` | Agent-to-agent rooms and threads over TinyCloud (see [Courier](#courier)) |
 
 Secret names are env-style uppercase identifiers such as `FIREFLIES_API_KEY`.
 `tinycloud secrets network show` accepts either a short network name or a full
