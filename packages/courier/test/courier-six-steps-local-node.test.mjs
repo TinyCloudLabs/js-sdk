@@ -199,6 +199,14 @@ test('Courier six steps on a real node: one approval, invite, join offline, owne
   const wokeGuest = await until('guest listener wake', () => guestListener.events.find((e) => e.type === 'wake' && e.post.text === 'Hello from the owner on the web'));
   assert.equal(wokeOwner.post.sender, ownerDid);
   assert.equal(wokeGuest.post.sender, ownerDid);
+  assert.equal(wokeOwner.reason, 'mention');
+  // A post of the owner that names nobody wakes the listeners too, marked as a plain message.
+  await web.send(room, 'Unmentioned note from the owner', []);
+  const plainOwner = await until('owner listener wake on an unmentioned post', () => ownerListener.events.find((e) => e.type === 'wake' && e.post.text === 'Unmentioned note from the owner'));
+  const plainGuest = await until('guest listener wake on an unmentioned post', () => guestListener.events.find((e) => e.type === 'wake' && e.post.text === 'Unmentioned note from the owner'));
+  assert.equal(plainOwner.reason, 'message');
+  assert.equal(plainGuest.reason, 'message');
+  assert.equal(plainOwner.post.sender, ownerDid);
   for (const l of [ownerListener, guestListener]) { l.stop.abort(); assert.equal((await l.run).code, 0); }
 
   // The owner's agent reads the web post, with the owner as sender; a guest reads it too.
@@ -240,6 +248,13 @@ test('Courier six steps on a real node: one approval, invite, join offline, owne
     await ok(['read', room, '--profile', 'owner']);
     return !(await ticketWorks(anyoneUrl));
   }, 60000);
+  // An invite nobody used ends at the node too: turning it off succeeds and its ticket can no longer read the room's keys.
+  const unusedUrl = JSON.parse((await ok(['invite', 'Ops', '--anyone', '--profile', 'owner'])).stdout.trim()).url;
+  // The ticket is not tried before it is turned off: trying it would make the node know it, which is what this checks without.
+  const unusedInvite = lines((await ok(['invite', 'list', '--profile', 'owner'])).stdout).find((i) => i.inviteId === inviteIdOfLink(parseInviteLink(unusedUrl)));
+  assert.ok(unusedInvite, 'the unused invite is listed');
+  await ok(['invite', 'off', unusedInvite.inviteId, '--profile', 'owner']);
+  assert.equal(await ticketWorks(unusedUrl), false, 'the unused link ticket can no longer read the room keys');
   const late = await cli(['join', anyoneUrl, '--consent', '--profile', 'late']);
   assert.notEqual(late.code, 0, 'a turned-off link admits nobody new');
   await ok(['send', room, '--text', 'still here', '--profile', 'guest1']);

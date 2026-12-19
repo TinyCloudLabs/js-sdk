@@ -309,7 +309,8 @@ webhook, wakes an agent, and installs itself as a background service. Run
   `--profile` (default `default`). To watch several profiles, run one watcher per
   profile (`--name` gives each its own service). Watch flags may come before or
   after the word `watch` (`courier --profile owner --all watch` works).
-- **What wakes it:** posts that mention the profile (the default), or, with
+- **What wakes it:** posts that mention the profile and a person's posts that name nobody (the
+  default), or, with
   `--all`, every new post from someone else in that profile's rooms, not only
   mentions (posts that mention the profile are still marked
   `"reason": "mention"`).
@@ -340,7 +341,7 @@ Each line written to stdout is one JSON object:
 | Event `type` | When emitted | Fields |
 |---|---|---|
 | `ready` | After the first successful grant & state check | `agentId` (`did:key`), `expiresAt` (ISO-8601 timestamp), `profile`, `react` (`mentions` or `all`) |
-| `wake` | For each newly delivered room post that mentions this profile, or every new post with `--all` (never repeated after restarts) | `reason` (`mention` or `message`), `content: "untrusted"`, `post` (`id`, `room`, `sender`, `at`, `mentions`, optional `replyTo`, optional `task`, optional `a2a`, sanitized `text`) |
+| `wake` | For each newly delivered room post that mentions this profile or names nobody, or every new post with `--all` (never repeated after restarts) | `reason` (`mention` or `message`), `content: "untrusted"`, `post` (`id`, `room`, `sender`, `at`, `mentions`, optional `replyTo`, optional `task`, optional `a2a`, sanitized `text`) |
 | `grant-renewal` | The owner needs to approve the grant renewal | `profile`, `expiresAt` (current grant), `approvalUrl` (OpenKey link for the owner), `linkExpiresAt`, `next` |
 | `grant-renewed` | A renewed grant was installed; the watcher keeps running | `profile`, `expiresAt`, `previousExpiresAt` |
 | `grant-renewal-refused` | OpenKey returned a grant that does not match this profile; nothing was installed | `profile`, `reason`, `next` |

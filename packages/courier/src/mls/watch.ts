@@ -680,9 +680,10 @@ export async function runWatch(argv: string[], deps: AgentDeps, prog: string, ho
           const snap = session.snapshot();
           const me = snap.me;
           const found = new Map<string, { post: Post; reason: 'mention' | 'message' }>();
-          // takeWakes also records the mentions as handled in the vault, so it runs in both modes.
+          // takeWakes also records the wakes as handled in the vault, so it runs in both modes. It returns the posts
+          // that wake this profile: those that mention it, and a person's post that names nobody.
           for (const post of await session.agent.takeWakes()) {
-            if (post.sender !== me && post.mentions.includes(me)) found.set(post.id, { post, reason: 'mention' });
+            if (post.sender !== me) found.set(post.id, { post, reason: post.mentions.includes(me) ? 'mention' : 'message' });
           }
           if (all) {
             const ids = snap.messages.map((m) => m.id);

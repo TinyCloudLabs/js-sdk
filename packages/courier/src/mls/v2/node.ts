@@ -62,9 +62,9 @@ export function kvRoomNode(kv:SdkKv,opts:{revokeDelegation:(cid:string)=>Promise
     async revokeDelegation(cid:string,_auth:CapabilityProof){
       const r=await opts.revokeDelegation(cid)
       // The SDK reports a refusal as a result, not a throw; a revocation the node did not confirm is a failure.
-      if(r&&typeof r==='object'&&(r as {ok?:unknown}).ok===false){
-        const e=(r as {error?:{message?:string}}).error
-        throw new NodeError('refused',`The node did not revoke the delegation${e?.message?`: ${e.message}`:'.'}`)
+      if(!r||typeof r!=='object'||(r as {ok?:unknown}).ok!==true){
+        const e=(r as {error?:{message?:string}}|undefined)?.error
+        throw new NodeError('refused',`The node did not confirm the revocation${e?.message?`: ${e.message}`:'.'}`)
       }
     },
   }

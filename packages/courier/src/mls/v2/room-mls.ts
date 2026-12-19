@@ -317,19 +317,18 @@ export async function verifyRecord(record:CommitRecord,account:string,room:strin
 
 // ---------- record time ----------
 /**
- * The signed time of a record this device creates: its own clock, never earlier than the previous record.
- * A caller-chosen time may run ahead of the clock (receivers hold such a record back until their clocks catch up)
- * but may not be set further behind it than the allowed skew: a writer cannot backdate its own record to a moment
- * when a capability was still valid.
- * Receivers apply no past bound. A device that syncs old history has to accept records written long ago, and a
- * check against "now" would make a record valid for one member and invalid for another depending on when each read
- * it, so the choice of a slot would depend on the clock. The receiver-side checks are the monotonic time (a record
- * is never earlier than the one before it) and the future hold-back in advance().
+ * The signed time of a record this device creates: its own clock, never earlier than the previous record and never
+ * more than the allowed skew ahead of the clock. A caller-chosen time may not be set further behind the clock than
+ * the allowed skew either: a writer cannot backdate its own record to a moment when a capability was still valid.
+ * Receivers apply no bound against their own clock. A device that syncs old history has to accept records written
+ * long ago, and any check against "now" would make a record valid for one member and invalid for another depending
+ * on when each read it. The receiver-side rules depend only on the room history: the record time is never earlier
+ * than the one before it, and proofs are checked for validity at the record's own time.
  */
 function creationTime(requested:number|undefined,previous:number){
   const now=Date.now()
   if(requested!==undefined&&requested<now-CLOCK_SKEW_MS)fail('record time is too far in the past')
-  return Math.max(requested??now,previous)
+  return Math.max(Math.min(requested??now,now+CLOCK_SKEW_MS),previous)
 }
 
 // ---------- create ----------
@@ -479,9 +478,6 @@ export async function advance(g:Room,record:CommitRecord,opts:VerifyOptions={}):
   // a join recorded before the off record stays, one recorded after it is skipped like any other invalid slot.
   if(auth.invite&&w.off!.includes(auth.invite.policy.inviteId))fail('invite was turned off')
   if(auth.at<w.at)fail('record time goes backwards')
-  // A record stamped ahead of this device's clock is held back, not skipped: the device waits and takes the same
-  // record when its time arrives, so the choice between slots never depends on when it was read.
-  if(auth.at>Date.now()+CLOCK_SKEW_MS)throw Object.assign(new RoomFailure('record is stamped in the future'),{later:true})
   const invite=auth.invite
   const expectOff=[...w.off!,...(auth.actions.off??[]).filter(id=>!w.off!.includes(id))]
   if(!sameList(auth.off,expectOff))fail('record off list does not match room history')

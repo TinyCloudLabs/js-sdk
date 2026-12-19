@@ -153,7 +153,6 @@ export async function sync(node:RoomNode,c:RoomClient,opts:{recipients?:Recipien
       try{c.state=await advance(c.state,r,verify);await track(c,r);delete c.seen[next-1];applied=true}
       catch(e){
         if((e as {fatal?:unknown})?.fatal===true)throw e
-        if((e as {later?:unknown})?.later===true)return out
         // Our own valid commit that this state does not hold (a crash after publishing): rejoin, never fork.
         if(r?.auth?.by===meOf(c.state)&&r.epoch===next&&await verifyRecord(r,c.account,c.room,verify).then(()=>true,()=>false)){c.behind=true;return out}
       }
@@ -222,9 +221,10 @@ export async function latestRecord(node:RoomNode,account:string,room:string,opts
 }
 
 // ---------- commits with retry ----------
-async function commitWithRetry(node:RoomNode,c:RoomClient,make:()=>Promise<{room:Room;record:CommitRecord}>){
+type SyncOpts={recipients?:RecipientVerifiers}
+async function commitWithRetry(node:RoomNode,c:RoomClient,make:()=>Promise<{room:Room;record:CommitRecord}>,opts:SyncOpts={}){
   for(let attempt=0;attempt<MAX_RETRIES;attempt++){
-    await sync(node,c)
+    await sync(node,c,opts)
     if(c.behind)fail('This device has to rejoin the room first.')
     const before=c.state
     const {room,record}=await make()
@@ -236,7 +236,7 @@ async function commitWithRetry(node:RoomNode,c:RoomClient,make:()=>Promise<{room
       const r=JSON.parse(other) as CommitRecord
       if(r?.epoch!==record.epoch)throw new RoomClientError('record is for another epoch')
       restoreUnpublished(before)
-      await advance(before,r,{revoked:c.revoked})
+      await advance(before,r,{revoked:c.revoked,...(opts.recipients?{recipients:opts.recipients}:{})})
       return r
     }
     try{res=await publish(slotStore(node,c.proof),c.room,record.epoch,raw,applies)}
@@ -249,12 +249,12 @@ async function commitWithRetry(node:RoomNode,c:RoomClient,make:()=>Promise<{room
 }
 
 /** Add devices by key package (room.admit, or agent.add for agents). Returns the record; joiners use its welcome. */
-export function admit(node:RoomNode,c:RoomClient,keyPackages:string[]){
-  return commitWithRetry(node,c,()=>commitMembership(c.state,{add:keyPackages,proof:c.proof}))
+export function admit(node:RoomNode,c:RoomClient,keyPackages:string[],opts:SyncOpts={}){
+  return commitWithRetry(node,c,()=>commitMembership(c.state,{add:keyPackages,proof:c.proof}),opts)
 }
 /** Remove devices (room.remove). */
-export function remove(node:RoomNode,c:RoomClient,devices:string[]){
-  return commitWithRetry(node,c,()=>commitMembership(c.state,{remove:devices,proof:c.proof}))
+export function remove(node:RoomNode,c:RoomClient,devices:string[],opts:SyncOpts={}){
+  return commitWithRetry(node,c,()=>commitMembership(c.state,{remove:devices,proof:c.proof}),opts)
 }
 
 // ---------- device joins ----------
@@ -285,6 +285,8 @@ export async function invite(node:RoomNode,c:RoomClient,device:Device,args:{spac
   const issued=await issueInvite({seed:deviceSeed(device),proof:c.proof,account:c.account,room:c.room,spaceId:args.spaceId,host:args.host,metaKey:c.metaKey??fail('Open this room on a device that already has its name before inviting people.'),
     mode:args.mode,...(args.recipient?{recipient:args.recipient}:{}),...(args.role?{role:args.role}:{}),...(args.expiresAt?{expiresAt:args.expiresAt}:{}),...(args.at?{at:args.at}:{})})
   if(await node.create(invitePolicyKey(issued.policy.inviteId),JSON.stringify(issued.policy),c.proof)==='exists')fail('Invite id collision. Try again.')
+  // The node knows the ticket before any guest uses it, so turning the invite off never depends on a first use.
+  await node.activate?.(issued.ticket)
   return {url:buildInviteLink(issued.link,args.origin),link:issued.link,inviteId:issued.policy.inviteId}
 }
 async function policyOf(node:RoomNode,link:InviteLink,revoked:Map<string,number>){
@@ -319,11 +321,11 @@ export async function listInvites(node:RoomNode,c:RoomClient):Promise<InviteEntr
  * Turn an invite off. Nobody new can join with it, and when its ticket is given the node stops accepting the
  * ticket whether or not anyone joined: guests who hold a ticket of their own keep their access.
  */
-export async function inviteOff(node:RoomNode,c:RoomClient,inviteId:string,ticket?:CapabilityProof){
+export async function inviteOff(node:RoomNode,c:RoomClient,inviteId:string,ticket?:CapabilityProof,opts:SyncOpts={}){
   // First the room's own record: from this epoch on every member refuses a join under this invite, whenever it
   // reads the node. Members who joined earlier stay; they hold their own access.
-  await sync(node,c)
-  if(!c.state.off.includes(inviteId))await commitWithRetry(node,c,()=>commitMembership(c.state,{off:[inviteId],proof:c.proof}))
+  await sync(node,c,opts)
+  if(!c.state.off.includes(inviteId))await commitWithRetry(node,c,()=>commitMembership(c.state,{off:[inviteId],proof:c.proof}),opts)
   await node.put(inviteStatusKey(inviteId),JSON.stringify({v:1,status:'off',at:Date.now()}),c.proof)
   if(ticket)await revokeTicket(node,c,ticket)
 }

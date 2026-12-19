@@ -367,7 +367,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     for(const [inviteId,h] of Object.entries(r.holding??{})){
       // Someone who joined after the invite was turned off is not let stay.
       const late=(r.client.invited[inviteId]??[]).filter(d=>d!==me&&r.client.state.members.includes(d)&&!h.guests.includes(d))
-      if(late.length)await client.remove(node,r.client,late)
+      if(late.length)await client.remove(node,r.client,late,recipients)
       if(h.guests.every(d=>!r.client.state.members.includes(d)||done.has(d))){
         await client.revokeTicket(node,r.client,h.ticket)
         delete r.holding![inviteId]
@@ -509,10 +509,10 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
         const waiting=guests.filter(d=>!(r.upgraded??[]).includes(d))
         if(ticket&&waiting.length){
           // Those guests still reach the room through this ticket; it ends once each holds a ticket of its own.
-          await client.inviteOff(node,r.client,id)
+          await client.inviteOff(node,r.client,id,undefined,recipients)
           ;(r.holding??={})[id]={ticket,guests}
           await settleGuests(r)
-        }else await client.inviteOff(node,r.client,id,ticket)
+        }else await client.inviteOff(node,r.client,id,ticket,recipients)
         delete s.links[id]
         await save();return
       }
@@ -525,7 +525,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
       const devices=r.client.state.members.filter(d=>d!==me&&personOf(r,d).id===member)
       if(!devices.length)throw new CourierError('no-member','That member is not in the room.')
       const node=await nodeOf(r)
-      await client.remove(node,r.client,devices)
+      await client.remove(node,r.client,devices,recipients)
       // The removed devices lose their access at the node: their own tickets end, and so do the invites they came in by.
       for(const d of devices){
         const cid=r.issued?.[d]
@@ -543,7 +543,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
         const link=s.links[inviteId]
         if(!link)continue
         const ticket=parseInviteLink(link).inviteTicket
-        await client.inviteOff(node,r.client,inviteId)
+        await client.inviteOff(node,r.client,inviteId,undefined,recipients)
         if(stays.some(d=>!(r.upgraded??[]).includes(d)))(r.holding??={})[inviteId]={ticket,guests:stays}
         else await client.revokeTicket(node,r.client,ticket)
         delete s.links[inviteId]

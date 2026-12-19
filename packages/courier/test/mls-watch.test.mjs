@@ -253,7 +253,7 @@ test('watch flags work before the word watch too', async (t) => {
 
 // ---------- --all vs mentions ----------
 
-test('watch wakes on mentions by default and on every new post with --all', async (t) => {
+test('watch wakes on mentions and unmentioned posts by default and on every new post with --all', async (t) => {
   const h = harness(); t.after(h.cleanup);
   await h.connected();
   // First --all run takes a baseline: what is already in the room is not news.
@@ -267,9 +267,11 @@ test('watch wakes on mentions by default and on every new post with --all', asyn
   const mention = { id: 'm5', room: 'c1', sender: h.peer, text: 'hi @bot', at: 5, mentions: [h.agentId] };
   h.state.extra.push(mention);
   h.state.wakes.push(mention);
+  // The engine also hands over a person's post that names nobody: it wakes the profile as a plain message.
+  h.state.wakes.push(h.state.extra[0]);
 
   r = await h.run(['watch', '--once']);
-  assert.deepEqual(r.events.filter((e) => e.type === 'wake').map((e) => [e.post.id, e.reason]), [['m5', 'mention']]);
+  assert.deepEqual(r.events.filter((e) => e.type === 'wake').map((e) => [e.post.id, e.reason]), [['m3', 'message'], ['m5', 'mention']]);
   assert.equal(r.events[0].react, 'mentions');
 
   h.state.wakes.push(mention); // even if the engine hands it over again, --all reports a post once

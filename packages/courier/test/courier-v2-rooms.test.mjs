@@ -337,3 +337,46 @@ test('record time: a creator cannot backdate beyond the skew; old history still 
     assert.equal((await advance(st, old)).epoch, st.epoch + 1);
   } finally { Date.now = real; }
 });
+
+test('record time: a record stamped ahead of the readers clocks lands the same way for the writer, a member and a new joiner', async () => {
+  const { node, w, owner } = await ownerRoom();
+  const dev2 = await newDevice();
+  const proof2 = await w.delegate(dev2.id, [{ path: 'rooms/', abilities: MANAGER }]);
+  const member = await client.joinAsDevice(node, dev2, { account: w.account, room: 'team', metaKey: owner.metaKey, proof: proof2 });
+  await client.sync(node, owner);
+  const epoch = owner.state.epoch;
+  // A competing record made from the same state, written in slot 1 by the member.
+  const rival = await newDevice();
+  const { record: other } = await commitMembership(member.state, { add: [rival.packages[0]], proof: proof2 });
+  restoreUnpublished(member.state);
+  // The writer's clock runs an hour ahead: its record carries that time and takes slot 0.
+  const real = Date.now;
+  const fast = await newDevice();
+  let won;
+  Date.now = () => real() + 3600_000;
+  try { won = await client.admit(node, owner, [fast.packages[0]]); } finally { Date.now = real; }
+  assert.equal(won.epoch, epoch + 1);
+  assert.ok(won.auth.at > real() + CLOCK_SKEW_MS, 'the record is stamped ahead of the readers clocks');
+  assert.ok(await node.get(slotKey('team', epoch + 1, 0)));
+  node.raw(slotKey('team', epoch + 1, 1), JSON.stringify(other));
+  // The existing member and a new joiner read it with their own, correct clocks.
+  await client.sync(node, member);
+  const dev3 = await newDevice();
+  const proof3 = await w.delegate(dev3.id, [{ path: 'rooms/', abilities: MANAGER }]);
+  const joiner = await client.joinAsDevice(node, dev3, { account: w.account, room: 'team', metaKey: owner.metaKey, proof: proof3 });
+  await client.sync(node, owner); await client.sync(node, member);
+  for (const c of [owner, member, joiner]) {
+    assert.equal(c.state.epoch, epoch + 2, 'everyone moved to the joiner epoch on the same history');
+    assert.ok(c.state.members.includes(fast.id) && c.state.members.includes(dev3.id));
+    assert.ok(!c.state.members.includes(rival.id), 'the record in slot 1 never applies');
+  }
+  assert.deepEqual(sorted(owner.state.members), sorted(member.state.members));
+  assert.deepEqual(sorted(owner.state.members), sorted(joiner.state.members));
+});
+
+test('record time: a creator never stamps a record further ahead than the allowed skew', async () => {
+  const { proof, owner } = await ownerRoom();
+  const { record } = await commitMembership(owner.state, { add: [(await newDevice()).packages[0]], proof, at: Date.now() + 10 * 3600_000 });
+  restoreUnpublished(owner.state);
+  assert.ok(record.auth.at <= Date.now() + CLOCK_SKEW_MS);
+});
