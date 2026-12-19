@@ -54,7 +54,12 @@ describe("lease where the CLI is stricter than OpenKey", () => {
 describe("lease for a request that is not sensitive: unchanged", () => {
   test("the default is 90 days beside a shorter grant, a named lease up to 365 days passes", () => {
     expect(renewalLeaseFor(renewalChoiceFor(undefined, [plain], OWNER), 30 * DAY)).toBe(DEFAULT_RENEWAL_LEASE_SECONDS);
+    expect(renewalLeaseFor(renewalChoiceFor(true, [plain], OWNER), 30 * DAY)).toBe(DEFAULT_RENEWAL_LEASE_SECONDS);
     expect(renewalLeaseFor(renewalChoiceFor(MAX_RENEWAL_LEASE_SECONDS, [plain], OWNER), 30 * DAY)).toBe(MAX_RENEWAL_LEASE_SECONDS);
     expect(renewalLeaseFor(renewalChoiceFor(false, [plain], OWNER), 30 * DAY)).toBeUndefined();
+  });
+
+  test("bare --renew clamps to 30 days beside sensitive permissions", () => {
+    expect(renewalChoiceFor(true, [sensitive[0]![1]], OWNER)).toBe(SENSITIVE_MAX_RENEWAL_LEASE_SECONDS);
   });
 });
