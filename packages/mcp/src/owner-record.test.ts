@@ -11,6 +11,7 @@ import {
 } from "@tinycloud/sdk-core";
 import {
   approvalNodeHost,
+  everyRecordedNodeUsable,
   isPublicNodeOrigin,
   recordedSpaceNodes,
   retirementTargets,
@@ -185,12 +186,17 @@ test("only public hosts count as public node addresses", () => {
     "http://[fc00::1]", "http://[fd12:3456::1]", "http://[fe80::1]", "http://[febf::1]", "http://[ff02::1]",
     "http://[::ffff:127.0.0.1]", "http://[::ffff:7f00:1]", "http://[::ffff:10.0.0.1]", "http://[::ffff:169.254.1.1]",
     "http://[::ffff:0.0.0.0]", "http://[::127.0.0.1]", "http://[64:ff9b::a00:1]", "http://[2002:c0a8:101::1]",
+    // Benchmarking, IETF protocol assignments, IPv4-translated, local-use NAT64 and Teredo.
+    "http://198.18.0.1", "http://198.19.255.255", "http://192.0.0.8", "http://192.0.0.170", "http://[::ffff:0:808:808]",
+    "http://[::ffff:0:0a00:1]", "http://[64:ff9b:1::808:808]", "http://[64:ff9b:1:ffff::1]", "http://[2001::1]",
+    "http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]",
     "ftp://node.test", "not a url",
   ];
   const isPublic = [
     "https://node.tinycloud.xyz", "http://node.test:8000", "https://8.8.8.8", "http://172.32.0.1", "http://100.128.0.1",
     "http://169.253.1.1", "http://192.169.0.1", "http://[2001:4860:4860::8888]", "http://[::ffff:8.8.8.8]",
     "http://[64:ff9b::808:808]", "http://[2002:808:808::1]", "https://localhost.example.com",
+    "http://198.17.255.255", "http://198.20.0.1", "http://192.0.1.1", "http://[64:ff9b:2::808:808]", "http://[2001:1::1]",
   ];
   expect(notPublic.filter(isPublicNodeOrigin)).toEqual([]);
   expect(isPublic.filter((url) => !isPublicNodeOrigin(url))).toEqual([]);
@@ -211,6 +217,7 @@ test("a recorded or activation host whose name resolves to an address that is no
   for (const addresses of [
     ["127.0.0.1"], ["10.0.0.7"], ["169.254.169.254"], ["0.0.0.0"], ["100.64.1.1"], ["224.0.0.251"], ["::1"],
     ["fd00::1"], ["fe80::1%eth0"], ["::ffff:192.168.1.1"], ["64:ff9b::a9fe:a9fe"], ["93.184.215.14", "127.0.0.1"], [],
+    ["198.18.0.1"], ["192.0.0.170"], ["::ffff:0:a00:1"], ["64:ff9b:1::a00:1"], ["2001:0:4136:e378:8000:63bf:3fff:fdd2"],
   ]) {
     const lookup = resolving(addresses);
     expect(await recordedSpaceNodes([space], { registryUrl: REGISTRY, lookup })).toEqual([{ origin: MAIN, nodeDid: MAIN_DID }]);
@@ -254,4 +261,62 @@ test("on a server a host name is resolved with the system resolver", async () =>
   expect(await usableNodeAddress("http://2130706433", undefined)).toBe(false);
   // A name the resolver cannot find is an error.
   await expect(usableNodeAddress("https://no-such-node.invalid", undefined)).rejects.toThrow();
+});
+
+test("a grant's space passes only when every node the record lists for it may be used, in any position", async () => {
+  const LOCAL = "http://127.0.0.1:8000";
+  const ALIAS = "https://loopback-alias.test";
+  const listing = (personal: string) => registry((address) => [{
+    space: makePkhSpaceId(address, 1, "applications").toLowerCase(),
+    // A public node first, then the personal node (read-only nodes count too).
+    nodes: [{ did: MAIN_DID, mode: "read-write" }, { did: PERSONAL_DID, mode: "read-only" }],
+  }], { personal });
+  const looked: string[] = [];
+  const lookup = async (hostname: string) => {
+    looked.push(hostname);
+    return hostname === "loopback-alias.test" ? ["127.0.0.1"] : ["93.184.215.14"];
+  };
+
+  let { address } = await listing(PERSONAL);
+  const space = makePkhSpaceId(address, 1, "applications");
+  expect(await everyRecordedNodeUsable([space], { registryUrl: REGISTRY, lookup, nodeHost: MAIN })).toBe(true);
+  expect(looked).toEqual(["personal-node.test"]);
+
+  // A private literal listed after a public node, and a name that resolves to loopback.
+  ({ address } = await listing(LOCAL));
+  expect(await everyRecordedNodeUsable([space], { registryUrl: REGISTRY, lookup, nodeHost: MAIN })).toBe(false);
+  ({ address } = await listing(ALIAS));
+  expect(await everyRecordedNodeUsable([space], { registryUrl: REGISTRY, lookup, nodeHost: MAIN })).toBe(false);
+  // recordedSpaceNodes would quietly leave the private node out; the grant check does not.
+  expect(await recordedSpaceNodes([space], { registryUrl: REGISTRY, lookup, nodeHost: MAIN }))
+    .toEqual([{ origin: MAIN, nodeDid: MAIN_DID }]);
+
+  // The server's own node, and any node when private hosts are allowed, may be used.
+  ({ address } = await listing(LOCAL));
+  expect(await everyRecordedNodeUsable([space], { registryUrl: REGISTRY, lookup, nodeHost: LOCAL })).toBe(true);
+  expect(await everyRecordedNodeUsable([space], { registryUrl: REGISTRY, lookup, nodeHost: MAIN, allowPrivateHosts: true }))
+    .toBe(true);
+  // A space the record does not list, and an owner with no record, list no node.
+  expect(await everyRecordedNodeUsable([makePkhSpaceId(address, 1, "photos")], { registryUrl: REGISTRY, lookup, nodeHost: MAIN }))
+    .toBe(true);
+  const stranger = `0x${"ab".repeat(20)}`;
+  expect(await everyRecordedNodeUsable([makePkhSpaceId(stranger, 1, "applications")], { registryUrl: REGISTRY, lookup, nodeHost: MAIN }))
+    .toBe(true);
+});
+
+test("a grant's space whose record or node name cannot be read is an error, not a pass", async () => {
+  const { address } = await registry((address) => [{
+    space: makePkhSpaceId(address, 1, "applications").toLowerCase(),
+    nodes: [{ did: MAIN_DID, mode: "read-write" }, { did: PERSONAL_DID, mode: "read-write" }],
+  }]);
+  const space = makePkhSpaceId(address, 1, "applications");
+  const failing = async () => {
+    throw Object.assign(new Error("getaddrinfo EAI_AGAIN"), { code: "EAI_AGAIN" });
+  };
+  await expect(everyRecordedNodeUsable([space], { registryUrl: REGISTRY, lookup: failing, nodeHost: MAIN }))
+    .rejects.toThrow("EAI_AGAIN");
+  globalThis.fetch = (async () => {
+    throw new TypeError("fetch failed");
+  }) as unknown as typeof fetch;
+  await expect(everyRecordedNodeUsable([space], { registryUrl: REGISTRY, lookup: publicLookup, nodeHost: MAIN })).rejects.toThrow();
 });

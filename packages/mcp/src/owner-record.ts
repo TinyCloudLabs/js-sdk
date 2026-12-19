@@ -95,24 +95,10 @@ export async function recordedSpaceNodes(
   const nodes: RecordedNode[] = [];
   let recorded = false;
   for (const space of new Set(spaces)) {
-    const owner = parseSpaceUri(space)?.owner;
-    const pkh = owner === undefined ? null : parsePkhDid(owner);
-    if (pkh === null) continue;
-    let resolved: Awaited<ReturnType<typeof resolveRegistryResource>>;
-    try {
-      resolved = await resolveRegistryResource(pkhDid(pkh.address, 1), space, "host", {
-        registryUrl: options.registryUrl ?? ownerRegistryUrl(),
-      });
-    } catch (error) {
-      if (error instanceof NodeNotFoundError && error.verdict.status === "registered") {
-        recorded = true;
-        continue;
-      }
-      throw error;
-    }
-    if (resolved.verdict.status !== "registered" || resolved.hosts.some((host) => host.nodeDid === undefined)) continue;
+    const hosts = await spaceRecordHosts(space, options);
+    if (hosts === undefined || hosts.some((host) => host.nodeDid === undefined)) continue;
     recorded = true;
-    for (const host of resolved.hosts) {
+    for (const host of hosts) {
       for (const url of host.urls) {
         const origin = nodeOrigin(url);
         if (origin === undefined || !(await usableNodeAddress(origin, options.nodeHost, options))) continue;
@@ -121,6 +107,50 @@ export async function recordedSpaceNodes(
     }
   }
   return recorded ? nodes : undefined;
+}
+
+/**
+ * Whether every node the owners' verified records list for `spaces` may be contacted ({@link usableNodeAddress}),
+ * whichever of them a request would be routed to. Every address of every listed node is checked, including a record
+ * that names no node DID. True when no owner of these spaces has a record. Throws when the registry cannot be read or
+ * a recorded name cannot be resolved.
+ */
+export async function everyRecordedNodeUsable(
+  spaces: readonly string[],
+  options: OwnerRecordOptions = {},
+): Promise<boolean> {
+  for (const space of new Set(spaces)) {
+    for (const host of await spaceRecordHosts(space, options) ?? []) {
+      for (const url of host.urls) {
+        if (!(await usableNodeAddress(url, options.nodeHost, options))) return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * The hosts the space owner's verified record lists for `space`: `[]` when the record does not list the space,
+ * `undefined` when the owner has no record or the space is not an owner's space. Throws when the registry cannot be
+ * read.
+ */
+async function spaceRecordHosts(
+  space: string,
+  options: OwnerRecordOptions,
+): Promise<readonly { readonly urls: readonly string[]; readonly nodeDid?: string }[] | undefined> {
+  const owner = parseSpaceUri(space)?.owner;
+  const pkh = owner === undefined ? null : parsePkhDid(owner);
+  if (pkh === null) return undefined;
+  let resolved: Awaited<ReturnType<typeof resolveRegistryResource>>;
+  try {
+    resolved = await resolveRegistryResource(pkhDid(pkh.address, 1), space, "host", {
+      registryUrl: options.registryUrl ?? ownerRegistryUrl(),
+    });
+  } catch (error) {
+    if (error instanceof NodeNotFoundError && error.verdict.status === "registered") return [];
+    throw error;
+  }
+  return resolved.verdict.status === "registered" ? resolved.hosts : undefined;
 }
 
 /**
@@ -200,8 +230,9 @@ function isPublicAddress(address: string): boolean {
 
 /**
  * Whether an http(s) node address names a public host: not `localhost`, and not a loopback, private (RFC 1918,
- * shared 100.64.0.0/10, IPv6 unique-local), link-local, unspecified, multicast or reserved address, including the
- * IPv4-mapped, IPv4-compatible, NAT64 and 6to4 IPv6 forms of those. Host names are judged by name only; see
+ * shared 100.64.0.0/10, IPv6 unique-local), link-local, unspecified, multicast, benchmarking (198.18.0.0/15), IETF
+ * protocol (192.0.0.0/24) or reserved address, including the IPv4-mapped, IPv4-compatible, NAT64 and 6to4 IPv6 forms
+ * of those; nor an IPv4-translated (::ffff:0:0:0/96), local-use NAT64 (64:ff9b:1::/48) or Teredo (2001::/32) one. Host names are judged by name only; see
  * {@link usableNodeAddress} for the addresses a name resolves to.
  */
 export function isPublicNodeOrigin(value: string): boolean {
@@ -238,12 +269,14 @@ function ipv4Octets(value: string): number[] | undefined {
     : undefined;
 }
 
-function publicIpv4([a, b]: readonly number[]): boolean {
+function publicIpv4([a, b, c]: readonly number[]): boolean {
   if (a === 0 || a === 10 || a === 127) return false; // unspecified ("this network"), private, loopback
   if (a === 100 && b! >= 64 && b! < 128) return false; // shared address space (CGNAT)
   if (a === 169 && b === 254) return false; // link-local
   if (a === 172 && b! >= 16 && b! < 32) return false; // private
   if (a === 192 && b === 168) return false; // private
+  if (a === 192 && b === 0 && c === 0) return false; // IETF protocol assignments 192.0.0.0/24
+  if (a === 198 && (b === 18 || b === 19)) return false; // benchmarking 198.18.0.0/15
   return a! < 224; // multicast, reserved and broadcast
 }
 
@@ -275,8 +308,12 @@ function publicIpv6(groups: readonly number[]): boolean {
   const [g0, g1, g2, g3, g4, g5, g6, g7] = groups as [number, number, number, number, number, number, number, number];
   // ::/96 (unspecified, loopback, IPv4-compatible) and ::ffff:0:0/96 (IPv4-mapped): judged by the IPv4 address.
   if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && (g5 === 0 || g5 === 0xffff)) return embedded(g6, g7);
+  // ::ffff:0:0:0/96 (IPv4-translated, SIIT) and 64:ff9b:1::/48 (local-use NAT64): translated into a local network.
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) return false;
+  if (g0 === 0x64 && g1 === 0xff9b && g2 === 1) return false;
   if (g0 === 0x64 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) return embedded(g6, g7); // NAT64
   if (g0 === 0x2002) return embedded(g1, g2); // 6to4
+  if (g0 === 0x2001 && g1 === 0) return false; // Teredo 2001::/32: the embedded IPv4 server and client are obscured
   if ((g0 & 0xfe00) === 0xfc00) return false; // unique local fc00::/7
   if ((g0 & 0xffc0) === 0xfe80 || (g0 & 0xffc0) === 0xfec0) return false; // link-local, site-local
   if ((g0 & 0xff00) === 0xff00) return false; // multicast

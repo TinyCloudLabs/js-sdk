@@ -983,6 +983,12 @@ export interface TinyCloudNodeConfig {
   onRegistryFallback?: (reason: string, code?: RegistryFallbackReason) => void;
   /** Retry or abort when registry resolution fails; `use-host` is accepted only for genuine no-entry onboarding. */
   onNodeNotFound?: OnNodeNotFound;
+  /**
+   * Checks each node a route lists (from the location registry or a no-entry host) before it is used. A node it
+   * answers `false` for is left out of the route and never contacted; a route left with no node is refused
+   * (`ResourceNotRoutedError`), and an error it throws fails the route. Default: every listed node is used.
+   */
+  acceptDestination?: (url: string) => boolean | Promise<boolean>;
   /** Probe configured local nodes only for genuine no-entry onboarding. Default: true. */
   autoDiscoverLocalNode?: boolean;
   /** Local loopback node URL to probe. Omit to avoid probing loopback. */
@@ -2603,9 +2609,21 @@ export class TinyCloudNode {
     // identity check that follows runs against that origin; nothing retries on
     // the other production name.
     // The secrets space is vault data at space level, whatever the caller says.
-    return access === "encryption" || endToEnd || isVaultResourceUri(resource)
+    return this.acceptedDestinations(resource, access === "encryption" || endToEnd || isVaultResourceUri(resource)
       ? destinations.map((destination) => ({ ...destination, url: endToEndNodeHost(destination.url) }))
-      : destinations;
+      : destinations);
+  }
+
+  /** The destinations `acceptDestination` allows, in order; refuses the route when it allows none of them. */
+  private async acceptedDestinations(resource: string, destinations: ResourceDestination[]): Promise<ResourceDestination[]> {
+    const accept = this.config.acceptDestination;
+    if (accept === undefined || destinations.length === 0) return destinations;
+    const accepted: ResourceDestination[] = [];
+    for (const destination of destinations) {
+      if (await accept(destination.url)) accepted.push(destination);
+    }
+    if (accepted.length === 0) throw new ResourceNotRoutedError(resource);
+    return accepted;
   }
 
   private async registryDestinations(resource: string, access: ResourceAccess, noEntryHosts?: readonly string[], dataRead?: boolean): Promise<ResourceDestination[]> {
@@ -2753,7 +2771,8 @@ export class TinyCloudNode {
               registryUrl: this.config.tinycloudRegistryUrl ?? undefined, sequenceStore: this.config.registrySequenceStore,
               cacheStore: this.config.registryCacheStore, registryChainId: this.config.registryChainId,
               fetch: rawFetch as typeof fetch,
-            }).then((destinations) => endToEnd ? destinations.map((destination) => ({ ...destination, url: endToEndNodeHost(destination.url) })) : destinations)
+            }).then((destinations) => this.acceptedDestinations(requestedResource,
+              endToEnd ? destinations.map((destination) => ({ ...destination, url: endToEndNodeHost(destination.url) })) : destinations))
             : await this.routingDestinations(requestedResource, requestedAccess, noEntryHosts, dataRead, endToEnd);
           graph.assertActive();
           return targets;

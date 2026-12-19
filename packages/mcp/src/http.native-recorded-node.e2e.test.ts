@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { PrivateKeySigner, serializeDelegation } from "@tinycloud/node-sdk";
+import { TCWSessionManager } from "@tinycloud/node-sdk-wasm";
 import { signLocationRecordV2 } from "@tinycloud/sdk-core";
 
 import { createHostedMcpApp } from "./http.js";
@@ -75,11 +76,24 @@ async function nodeProxy(upstream: string): Promise<{ host: string; paths: strin
   return { host, paths };
 }
 
+/** A node DID other than the hermetic node's, for a record node that only lends its URL. */
+function otherNodeDid(): string {
+  const manager = new TCWSessionManager();
+  return manager.getDID(manager.createSessionKey("node")).split("#", 1)[0]!;
+}
+
+interface RecordedNodeOptions {
+  /** The URLs the owner's record lists for the applications space, in order; by default only the personal node. */
+  readonly recordUrls?: (nodes: { main: string; personal: string }) => readonly string[];
+  readonly nodeAddressLookup?: (hostname: string) => Promise<readonly string[]>;
+}
+
 /**
  * The hosted app, with its own node and the owner's personal node in front of one hermetic node; the owner's record
- * lists only the personal node for the applications space. Both nodes are on loopback.
+ * lists only the personal node for the applications space unless `recordUrls` says otherwise. Both nodes are on
+ * loopback. `relist` replaces the record with one listing other URLs.
  */
-async function recordedNodeApp(allowPrivateNodeHosts: boolean, registryFailures = 0) {
+async function recordedNodeApp(allowPrivateNodeHosts: boolean, registryFailures = 0, options: RecordedNodeOptions = {}) {
   const fixture = await createHermeticEncryptedNode({ ownerConnectorCapabilities: true, ownerPrivateKey: OWNER_KEY });
   cleanup.push(() => fixture.stop());
   fixture.configureKv(fixture.applicationsSpaceId, { [TRANSCRIPT_KEY]: { value: "owner transcript" } });
@@ -88,15 +102,30 @@ async function recordedNodeApp(allowPrivateNodeHosts: boolean, registryFailures 
   const main = await nodeProxy(fixture.host);
   const personal = await nodeProxy(fixture.host);
   const owner = new PrivateKeySigner(OWNER_KEY);
-  const record = await signLocationRecordV2({
-    version: 2,
-    subject: fixture.ownerDid,
-    nodes: [{ did: nodeId, url: personal.host }],
-    spaces: [{ space: fixture.applicationsSpaceId.toLowerCase(), nodes: [{ did: nodeId, mode: "read-write" }] }],
-    encryptionNode: nodeId,
-    updated_at: new Date().toISOString(),
-    sequence: 0,
-  }, { type: "did:pkh", signMessage: (message) => owner.signMessage(message) });
+  let sequence = 0;
+  const signRecord = (urls: readonly string[]) => {
+    // The hermetic node's DID goes with the first loopback URL; every other URL gets a DID of its own.
+    const nodes = urls.map((url, index) => ({
+      did: index === urls.findIndex((candidate) => candidate.startsWith("http://127.0.0.1")) ? nodeId : otherNodeDid(),
+      url,
+    }));
+    return signLocationRecordV2({
+      version: 2,
+      subject: fixture.ownerDid,
+      nodes,
+      spaces: [{
+        space: fixture.applicationsSpaceId.toLowerCase(),
+        nodes: nodes.map(({ did }) => ({ did, mode: "read-write" as const })),
+      }],
+      encryptionNode: nodes[0]!.did,
+      updated_at: new Date(Date.now() + sequence * 1_000).toISOString(),
+      sequence: sequence++,
+    }, { type: "did:pkh", signMessage: (message) => owner.signMessage(message) });
+  };
+  let record = await signRecord(options.recordUrls?.({ main: main.host, personal: personal.host }) ?? [personal.host]);
+  const relist = async (urls: readonly string[]) => {
+    record = await signRecord(urls);
+  };
   let failures = registryFailures;
   const registry = await serve(async (url) => failures-- > 0
     ? Response.json({ error: "unavailable" }, { status: 503 })
@@ -121,6 +150,7 @@ async function recordedNodeApp(allowPrivateNodeHosts: boolean, registryFailures 
     approvalTtlSeconds: 300,
     delegationExpiry: "1h",
     allowPrivateNodeHosts,
+    ...(options.nodeAddressLookup === undefined ? {} : { nodeAddressLookup: options.nodeAddressLookup }),
   };
   const { serviceDid } = await new RemoteTenantStore(config).nativeServiceIdentity();
   const app = createHostedMcpApp({
@@ -145,7 +175,28 @@ async function recordedNodeApp(allowPrivateNodeHosts: boolean, registryFailures 
     headers: { host: "mcp.test", "content-type": "application/json", "x-tinycloud-service-credential": CREDENTIAL },
     body: JSON.stringify({ delegation: serializeDelegation({ ...delegation, host }) }),
   }));
-  return { app, fixture, main, personal, grant };
+  /** Reads the transcript through the hosted MCP tool: the HTTP status and the JSON-RPC result or error body. */
+  const readTranscript = async () => {
+    const called = await app.fetch(new Request("https://mcp.test/mcp", {
+      method: "POST",
+      headers: {
+        host: "mcp.test",
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "x-tinycloud-service-credential": CREDENTIAL,
+        "x-tinycloud-owner-did": fixture.ownerDid,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0", id: 1, method: "tools/call",
+        params: { name: "tinycloud_kv_get", arguments: { space: "applications", key: TRANSCRIPT_KEY, representation: "text" } },
+      }),
+    }));
+    const text = await called.text();
+    const data = text.startsWith("{") ? text : text.split("\n").find((line) => line.startsWith("data:"))?.slice(5).trim();
+    const body = JSON.parse(data ?? "{}") as { error?: unknown; result?: { structuredContent?: Record<string, unknown> } };
+    return { status: called.status, error: body.error, result: body.result?.structuredContent };
+  };
+  return { app, fixture, main, personal, grant, relist, readTranscript };
 }
 
 test("a native grant for the node the owner's record lists for the space is used on that node", async () => {
@@ -192,6 +243,68 @@ test("a native grant naming a public node is refused when the owner's record lis
   expect(await response.json()).toMatchObject({ error: "native_grant_rejected" });
   expect(personal.paths).toEqual([]);
 }, 60_000);
+
+test("a native grant naming this server's own node is refused when the owner's record lists a node that is not a public host", async () => {
+  const { main, personal, grant } = await recordedNodeApp(false);
+  const response = await grant(main.host);
+  expect(response.status).toBe(401);
+  expect(await response.json()).toMatchObject({ error: "native_grant_rejected" });
+  expect(personal.paths).toEqual([]);
+}, 60_000);
+
+test("a native grant is refused when the owner's record lists a public node and then one that is not a public host", async () => {
+  const lookups: string[] = [];
+  const { main, personal, grant } = await recordedNodeApp(false, 0, {
+    recordUrls: ({ personal }) => ["https://public-node.example", personal],
+    nodeAddressLookup: async (hostname) => {
+      lookups.push(hostname);
+      return ["93.184.215.14"];
+    },
+  });
+  for (const host of [main.host, "https://public-node.example"]) {
+    const response = await grant(host);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ error: "native_grant_rejected" });
+  }
+  expect(lookups).toContain("public-node.example");
+  expect(personal.paths).toEqual([]);
+}, 60_000);
+
+test("a native grant is not validated when a node name in the owner's record cannot be resolved", async () => {
+  const { main, personal, grant } = await recordedNodeApp(false, 0, {
+    recordUrls: () => ["https://unresolved-node.example"],
+    nodeAddressLookup: async () => {
+      throw Object.assign(new Error("getaddrinfo EAI_AGAIN"), { code: "EAI_AGAIN" });
+    },
+  });
+  const response = await grant(main.host);
+  expect(await response.json()).toMatchObject({ error: "native_grant_validation_unavailable" });
+  expect(personal.paths).toEqual([]);
+}, 60_000);
+
+test("a stored native grant is checked again on each tool call against the nodes the owner's record lists then", async () => {
+  for (const allowPrivateNodeHosts of [false, true]) {
+    const { main, personal, grant, relist, readTranscript } = await recordedNodeApp(allowPrivateNodeHosts, 0, {
+      recordUrls: ({ main }) => [main],
+    });
+    expect((await grant(main.host)).status).toBe(201);
+    expect((await readTranscript()).result).toMatchObject({ status: "ok" });
+    expect(main.paths).toContain("/invoke");
+    main.paths.length = 0;
+    // The record now names the owner's loopback node, which only a store that allows private node hosts uses.
+    await relist([personal.host]);
+    const read = await readTranscript();
+    if (allowPrivateNodeHosts) {
+      expect(read.result).toMatchObject({ status: "ok" });
+      expect(personal.paths).toContain("/invoke");
+    } else {
+      expect(read).toMatchObject({ status: 401, error: "native_grant_rejected" });
+      expect(personal.paths).toEqual([]);
+    }
+    expect(main.paths).not.toContain("/invoke");
+    for (const dispose of cleanup.splice(0).reverse()) await dispose();
+  }
+}, 120_000);
 
 test("a native grant for another node is not activated when the owner's record cannot be read", async () => {
   const { personal, grant } = await recordedNodeApp(true, Number.MAX_SAFE_INTEGER);
