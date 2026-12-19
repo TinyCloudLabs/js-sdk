@@ -104,7 +104,7 @@ test('a revoked capability is refused in local advance even if a node accepted t
   // Room layer: the same commit written past the node is refused by members.
   const { record } = await commitMembership(helperRoom.state, { add: [(await newDevice()).packages[0]], proof: helperRoot, at: Date.now() + 1000 });
   assert.equal(record.epoch, owner.state.epoch + 1);
-  const revoked = await client.loadRevocations(node, w.account);
+  const revoked = await client.loadRevocations(node, w.account, 'team');
   await assert.rejects(advance(owner.state, record, { revoked }), /revoked/);
   node.raw(slotKey('team', record.epoch, 0), JSON.stringify(record));
   const before = owner.state.epoch;

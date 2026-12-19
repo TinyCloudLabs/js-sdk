@@ -279,7 +279,8 @@ async function authorize(auth:CommitAuth,opts:VerifyOptions):Promise<VerifiedCap
   if(auth.invite)fail('only an external join carries an invite')
   if(auth.actions.add?.length)await need(ABILITY_FOR_ADD)
   if(auth.actions.remove?.length)await need('room.remove')
-  if(!auth.actions.add?.length&&!auth.actions.remove?.length&&auth.proof)await need(['room.admit','room.remove','agent.add','room.post','room.join'])
+  // A member record that adds and removes no one still needs a proof: it advances the epoch for the whole room.
+  if(!auth.actions.add?.length&&!auth.actions.remove?.length)await need(['room.admit','room.remove','agent.add','room.post','room.join'])
   return out
 }
 
@@ -441,6 +442,9 @@ export async function advance(g:Room,record:CommitRecord,opts:VerifyOptions={}):
   const {gi}=await verifyRecord(record,w.account,w.room,opts)
   const auth=record.auth
   if(auth.at<w.at)fail('record time goes backwards')
+  // A record stamped ahead of this device's clock is held back, not skipped: the device waits and takes the same
+  // record when its time arrives, so the choice between slots never depends on when it was read.
+  if(auth.at>Date.now()+CLOCK_SKEW_MS)throw Object.assign(new RoomFailure('record is stamped in the future'),{later:true})
   const invite=auth.invite
   const once=invite?.policy.mode==='person'?invite.policy.inviteId:undefined
   const reused=once!==undefined&&w.spent.includes(once)

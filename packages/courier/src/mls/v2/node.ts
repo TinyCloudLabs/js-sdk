@@ -58,6 +58,13 @@ export function kvRoomNode(kv:SdkKv,opts:{revokeDelegation:(cid:string)=>Promise
       }
       throw new NodeError('unavailable','The node listing was incomplete. Try again in a moment.')
     },
-    async revokeDelegation(cid:string,_auth:CapabilityProof){await opts.revokeDelegation(cid)},
+    async revokeDelegation(cid:string,_auth:CapabilityProof){
+      const r=await opts.revokeDelegation(cid)
+      // The SDK reports a refusal as a result, not a throw; a revocation the node did not confirm is a failure.
+      if(r&&typeof r==='object'&&(r as {ok?:unknown}).ok===false){
+        const e=(r as {error?:{message?:string}}).error
+        throw new NodeError('refused',`The node did not revoke the delegation${e?.message?`: ${e.message}`:'.'}`)
+      }
+    },
   }
 }

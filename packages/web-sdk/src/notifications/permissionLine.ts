@@ -89,6 +89,7 @@ export const PERMISSION_LINE_COPY = {
     "tinycloud.delegation": {
       list: "see the delegations of",
       status: "check the delegations of",
+      revoke: "end the delegations of",
     },
     "tinycloud.courier": {
       "room.create": "create",

@@ -304,12 +304,28 @@ function accountParts(account: string): { address: string; chainId: number } {
   return { chainId: Number(m[1]), address: m[2]! };
 }
 
+type RevokeResult = { ok: true } | { ok: false; error?: { message?: string } };
+interface DelegationRevoker { revokeIssued(cid: string): Promise<RevokeResult>; revoke(cid: string): Promise<RevokeResult> }
+
+/**
+ * Revoke a delegation at the node. A delegation this session's own key issued (an invite ticket, a guest ticket) is
+ * revoked by that key; any other delegation of the account is revoked with the approval's revoke permission.
+ * The result is returned as the node gave it, so a refusal is never read as success.
+ */
+export async function revokeAtNode(node: { delegationManager?: DelegationRevoker; revokeDelegation?(cid: string): Promise<unknown> }, cid: string): Promise<unknown> {
+  const dm = node.delegationManager;
+  if (!dm) return node.revokeDelegation ? node.revokeDelegation(cid) : { ok: false, error: { message: 'this session cannot revoke' } };
+  const issued = await dm.revokeIssued(cid);
+  if (issued.ok) return issued;
+  return dm.revoke(cid);
+}
+
 /** Account rooms go through the Room Manager session; an invited room through its ticket, each hop activated first. */
 export async function defaultConnectRoom(scope: RoomScope, manager: NodeLike | undefined, key: SessionKey): Promise<RoomConnection> {
   if (scope.via === 'account') {
     if (!manager) throw new AgentError('unconnected', 'This profile has no approval for its own rooms; run `connect`.');
-    const node = manager as NodeLike & { hooks?: HooksLike; revokeDelegation(cid: string): Promise<unknown> };
-    return { node: kvRoomNode(node.kvForSpace(scope.spaceId) as SdkKv, { revokeDelegation: (cid) => node.revokeDelegation(cid) }), ...(node.hooks ? { hooks: node.hooks } : {}) };
+    const node = manager as NodeLike & { hooks?: HooksLike; delegationManager?: DelegationRevoker; revokeDelegation?(cid: string): Promise<unknown> };
+    return { node: kvRoomNode(node.kvForSpace(scope.spaceId) as SdkKv, { revokeDelegation: (cid) => revokeAtNode(node, cid) }), ...(node.hooks ? { hooks: node.hooks } : {}) };
   }
   const { DelegatedAccess } = await import('@tinycloud/node-sdk');
   const { activateSessionWithHost } = await import('@tinycloud/sdk-core');

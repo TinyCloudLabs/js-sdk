@@ -11,6 +11,7 @@ import {legacyVaultMessage} from './cutover.js'
 import {inviteAccess, inviteIdOfLink, parseInviteLink, parseRecipient, ticketForGuest, type InviteLink, type InviteMode, type RecipientProof, type RecipientVerifiers} from './invite.js'
 import {openDetails, roomPrefix, type RoomRosterEntry} from './meta.js'
 import {NodeError} from './node.js'
+import {revocationKey,signTombstone} from './revocation.js'
 import * as client from './room.js'
 import type {Message, RoomClient, RoomNode} from './room.js'
 
@@ -75,6 +76,12 @@ interface StoredRoom{
   url?:string
   /** Root of the approval the guests' tickets were cut from. */
   ticketRoot?:string
+  /** Guest devices that confirmed they hold a ticket of their own, cut from the approval and not from an invite. */
+  upgraded?:string[]
+  /** The own ticket given to each guest device, to end it when that device is removed. */
+  issued?:Record<string,string>
+  /** Invites turned off whose ticket the node still accepts: the guests who joined before, until each holds its own. */
+  holding?:Record<string,{ticket:CapabilityProof;guests:string[]}>
   removed?:true
 }
 interface State{v:5;device:Device;rooms:Record<string,StoredRoom>;links:Record<string,string>;messages:Post[];wakes:Post[];woken:string[]}
@@ -85,7 +92,8 @@ type Body=
   |{t:'post';from:From;post:Omit<Post,'room'|'sender'>}
   |{t:'hello';from:From;needKey?:true}
   |{t:'key';from:From;metaKey:string}
-  |{t:'tickets';from:From;tickets:Record<string,CapabilityProof>}
+  |{t:'tickets';from:From;tickets:Record<string,CapabilityProof>;own?:true}
+  |{t:'ticket-ok';from:From}
 interface From{name:string;role:'human'|'agent'}
 
 export const TASK_STATES=['submitted','working','input-required','completed','canceled','failed','rejected','auth-required','unknown'] as const
@@ -169,6 +177,8 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
   const problems:Record<string,string>={}
   const listeners=new Set<(s:Snapshot)=>void>()
   const connections=new Map<string,Promise<RoomConnection>>()
+  const asked=new Map<string,Set<string>>()
+  const confirm=new Set<string>()
   const recipients=o.recipients?{recipients:o.recipients}:{}
   const session=o.session
   const account=session?canonicalAccount(session.account)??bad('That account is not a wallet account.'):undefined
@@ -273,7 +283,10 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
       else if(body.t==='key'&&typeof body.metaKey==='string'){
         answer=false
         if(!r.client.metaKey)await useKey(r,body.metaKey)
-      }else if(body.t==='tickets'&&isObj(body.tickets))await useTicket(r,body.tickets[me])
+      }else if(body.t==='tickets'&&isObj(body.tickets))await useTicket(r,body.tickets[me],body.own===true)
+      else if(body.t==='ticket-ok'&&r.via==='account'&&r.client.invited&&Object.values(r.client.invited).some(l=>l.includes(m.device))){
+        const l=(r.upgraded??=[]);if(!l.includes(m.device))l.push(m.device)
+      }
     }
     return answer&&!!r.client.metaKey
   }
@@ -286,12 +299,15 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     }catch{/* not this room's key */}
   }
   /** A member with a newer approval hands every guest a ticket cut from it. */
-  async function useTicket(r:Entry,ticket:CapabilityProof|undefined){
+  async function useTicket(r:Entry,ticket:CapabilityProof|undefined,own:boolean){
     if(r.via!=='invite'||!ticket)return
     try{
       await verifyCapabilityProof(ticket,{account:r.account,room:r.client.room,ability:'room.join',holder:me,at:now(),revoked:r.client.revoked})
-      if((await lastLink(ticket)).expiresAt<=(await lastLink(r.client.proof)).expiresAt)return
+      const longer=(await lastLink(ticket)).expiresAt>(await lastLink(r.client.proof)).expiresAt
+      // A ticket of the guest's own replaces the invite's even when it ends no later: the invite can then be ended.
+      if(!longer&&!own)return
       r.client.proof=ticket;connections.delete(r.client.room)
+      if(own)confirm.add(r.client.room)
     }catch{/* not a ticket for this device */}
   }
   /** Names saved with the room; what a member said about itself since then wins. */
@@ -320,14 +336,41 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     await client.saveDetails(node,r.client,{name:r.name,roster:r.roster})
     delete r.dirty
   }
-  async function renewTickets(r:Entry){
-    const guests=Object.entries(r.client.invited).flatMap(([inviteId,ids])=>ids.filter(d=>d!==me&&r.client.state.members.includes(d)).map(d=>({inviteId,d})))
-    if(guests.length){
-      const tickets:Record<string,CapabilityProof>={}
-      for(const {inviteId,d} of guests)tickets[d]=await delegate(r.client.proof,{seed,audience:d,account:r.account,grants:[{path:`rooms/${r.client.room}`,abilities:['room.join']}],extra:inviteAccess(r.spaceId,r.client.room,inviteId,d),expiresAt:Number.POSITIVE_INFINITY})
-      await post(r,{t:'tickets',from,tickets})
+  /** Give guests a ticket cut from this device's own approval, so ending their invite does not end their access. */
+  async function sendTickets(r:Entry,guests:{inviteId:string;d:string}[]){
+    if(!guests.length)return
+    const tickets:Record<string,CapabilityProof>={}
+    r.issued??={}
+    for(const {inviteId,d} of guests){
+      tickets[d]=await delegate(r.client.proof,{seed,audience:d,account:r.account,grants:[{path:`rooms/${r.client.room}`,abilities:['room.join']}],extra:inviteAccess(r.spaceId,r.client.room,inviteId,d),expiresAt:Number.POSITIVE_INFINITY})
+      r.issued[d]=(await lastLink(tickets[d]!)).cid
     }
+    await post(r,{t:'tickets',from,tickets,own:true})
+  }
+  const guestsOf=(r:Entry)=>Object.entries(r.client.invited).flatMap(([inviteId,ids])=>ids.filter(d=>d!==me&&r.client.state.members.includes(d)).map(d=>({inviteId,d})))
+  async function renewTickets(r:Entry){
+    await sendTickets(r,guestsOf(r))
     r.ticketRoot=root
+  }
+  /** Guests who joined through an invite get their own ticket; invites turned off end at the node once none depends on them. */
+  async function settleGuests(r:Entry){
+    const done=new Set(r.upgraded??[])
+    const sent=(asked.get(r.client.room)??new Set<string>())
+    asked.set(r.client.room,sent)
+    const fresh=guestsOf(r).filter(({inviteId,d})=>!done.has(d)&&!sent.has(d)&&(!r.holding?.[inviteId]||r.holding[inviteId]!.guests.includes(d)))
+    for(const {d} of fresh)sent.add(d)
+    await sendTickets(r,fresh)
+    const node=await nodeOf(r)
+    for(const [inviteId,h] of Object.entries(r.holding??{})){
+      // Someone who joined after the invite was turned off is not let stay.
+      const late=(r.client.invited[inviteId]??[]).filter(d=>d!==me&&r.client.state.members.includes(d)&&!h.guests.includes(d))
+      if(late.length)await client.remove(node,r.client,late)
+      if(h.guests.every(d=>!r.client.state.members.includes(d)||done.has(d))){
+        await client.revokeTicket(node,r.client,h.ticket)
+        delete r.holding![inviteId]
+      }
+    }
+    if(r.holding&&!Object.keys(r.holding).length)delete r.holding
   }
   async function read(r:Entry){
     const before=r.client.state.epoch
@@ -338,6 +381,8 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     if(answer)await post(r,{t:'key',from,metaKey:b64(r.client.metaKey!)})
     if(management(r)&&r.dirty)await saveNames(r)
     if(r.via==='account'&&root!==undefined&&r.ticketRoot!==root)await renewTickets(r)
+    if(r.via==='account')await settleGuests(r)
+    if(r.via==='invite'&&confirm.delete(r.client.room))await post(r,{t:'ticket-ok',from})
     return got.length>0||r.client.state.epoch!==before
   }
   function trouble(e:unknown){return e instanceof Error?e.message:'The room could not be read.'}
@@ -454,7 +499,17 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
         if(r.removed||r.via!=='account')continue
         const node=await nodeOf(r)
         if(!(await client.listInvites(node,r.client)).some(i=>i.policy.inviteId===id))continue
-        await client.inviteOff(node,r.client,id,s.links[id]?parseInviteLink(s.links[id]).inviteTicket:undefined)
+        await read(r)
+        const link=s.links[id]
+        const ticket=link?parseInviteLink(link).inviteTicket:undefined
+        const guests=(r.client.invited[id]??[]).filter(d=>d!==me&&r.client.state.members.includes(d))
+        const waiting=guests.filter(d=>!(r.upgraded??[]).includes(d))
+        if(ticket&&waiting.length){
+          // Those guests still reach the room through this ticket; it ends once each holds a ticket of its own.
+          await client.inviteOff(node,r.client,id)
+          ;(r.holding??={})[id]={ticket,guests}
+          await settleGuests(r)
+        }else await client.inviteOff(node,r.client,id,ticket)
         delete s.links[id]
         await save();return
       }
@@ -466,7 +521,31 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
       await read(r)
       const devices=r.client.state.members.filter(d=>d!==me&&personOf(r,d).id===member)
       if(!devices.length)throw new CourierError('no-member','That member is not in the room.')
-      await client.remove(await nodeOf(r),r.client,devices)
+      const node=await nodeOf(r)
+      await client.remove(node,r.client,devices)
+      // The removed devices lose their access at the node: their own tickets end, and so do the invites they came in by.
+      for(const d of devices){
+        const cid=r.issued?.[d]
+        if(cid){
+          await node.revokeDelegation(cid,r.client.proof)
+          await node.create(revocationKey(cid),JSON.stringify(signTombstone(seed,{account:r.account,room:r.client.room,cid,proof:r.client.proof})),r.client.proof)
+          delete r.issued![d]
+        }
+      }
+      r.upgraded=(r.upgraded??[]).filter(d=>!devices.includes(d))
+      const left=new Set(r.client.state.members)
+      for(const [inviteId,ids] of Object.entries(r.client.invited)){
+        if(!ids.some(d=>devices.includes(d)))continue
+        const stays=ids.filter(d=>left.has(d)&&d!==me)
+        const link=s.links[inviteId]
+        if(!link)continue
+        const ticket=parseInviteLink(link).inviteTicket
+        await client.inviteOff(node,r.client,inviteId)
+        if(stays.some(d=>!(r.upgraded??[]).includes(d)))(r.holding??={})[inviteId]={ticket,guests:stays}
+        else await client.revokeTicket(node,r.client,ticket)
+        delete s.links[inviteId]
+      }
+      await settleGuests(r)
       if(management(r))await saveNames(r)
       await save();emit()
     }),

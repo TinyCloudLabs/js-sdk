@@ -235,8 +235,8 @@ export async function issueInvite(args:{
   const inviteDid=didKeyOf(ed25519.getPublicKey(inviteSeed))
   const inviteId=inviteIdFor(inviteDid)
   const expiresAt=args.expiresAt??at+INVITE_LIFETIME_MS
-  // `expiresAt` ends joining. Someone who joined keeps access for as long as the approval behind the invite lasts.
-  const ticket=await delegate(args.proof,{seed:args.seed,audience:inviteDid,account,grants:[{path:`rooms/${args.room}`,abilities:['room.join']}],extra:inviteAccess(args.spaceId,args.room,inviteId),expiresAt:Number.POSITIVE_INFINITY})
+  // The ticket ends with the invite. Someone who joined then holds a ticket of their own, cut from the approval behind the invite.
+  const ticket=await delegate(args.proof,{seed:args.seed,audience:inviteDid,account,grants:[{path:`rooms/${args.room}`,abilities:['room.join']}],extra:inviteAccess(args.spaceId,args.room,inviteId),expiresAt})
   const body:Omit<InvitePolicyV3,'sig'>={v:3,inviteId,account,room:args.room,spaceId:args.spaceId,mode:args.mode,
     ...(args.recipient?{recipient:args.recipient}:{}),...(args.role?{role:args.role}:{}),inviteDid,expiresAt,issuer,proof:args.proof,at}
   const policy:InvitePolicyV3={...body,sig:base64urlnopad.encode(ed25519.sign(policyBytes(body),args.seed))}
