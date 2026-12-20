@@ -47,6 +47,8 @@ runs:
       shell: bash
     - name: Build SDK runtime prerequisites
       shell: bash
+      env:
+        NODE_OPTIONS: --max-old-space-size=6144
       run: |
         bun run --cwd packages/sdk-rs build:wasm:node
         bun run --cwd packages/sdk-rs/packages/node build
@@ -63,11 +65,15 @@ runs:
     # handlers import @tinycloud/replica.
     - name: Build operations and replica packages for source scanners
       shell: bash
+      env:
+        NODE_OPTIONS: --max-old-space-size=6144
       run: |
         bun run --cwd packages/operations build
         bun run --cwd packages/replica build
     - name: Build operations, CLI, and MCP
       shell: bash
+      env:
+        NODE_OPTIONS: --max-old-space-size=6144
       run: |
         bun run --cwd packages/courier build
         bun run --cwd packages/cli build

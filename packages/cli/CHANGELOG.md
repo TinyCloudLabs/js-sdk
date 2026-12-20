@@ -34,6 +34,7 @@
   - @tinycloud/sdk-core@3.36.0
   - @tinycloud/node-sdk@3.36.0
   - @tinycloud/operations@0.13.8
+  - @tinycloud/courier@0.15.0
 
 ## 1.27.2
 
