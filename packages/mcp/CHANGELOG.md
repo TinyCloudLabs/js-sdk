@@ -1,5 +1,37 @@
 # @tinycloud/mcp
 
+## 0.14.0
+
+### Minor Changes
+
+- 75dbb80: The hosted MCP server now works with spaces hosted on any node the owner lists in their signed location record, not only the configured node. A native grant whose host is one of the owner's recorded nodes for that space is accepted, and the space is reached through that node. OpenKey approval links and renewals name the owner's recorded node for the requested spaces, and when a connection is removed its grants are revoked on the nodes the record lists for its spaces, on every node a grant was activated on, and on the configured node. Only node addresses on public hosts are used from a record or a native grant; the configured node is always used, and `allowPrivateNodeHosts` admits loopback and private addresses for local development and tests. The registry is read from `TC_REGISTRY_URL` (default: the public registry). Owners without a location record keep the current behaviour and use the configured node.
+
+  Details: TC-4675
+
+- c7129d2: `tinycloud_share_email` (local MCP only) shares a text file with one email address. Pass `content`, `filename` and `recipient`, and optionally `expiresInSeconds` (120 seconds to 30 days, default 7 days). Only the person who proves that address through the built-in OpenCredentials issuer can open it, and TinyCloud emails them the invitation. The link is never returned. If the session can't decrypt, the first call returns `authority_required` with an OpenKey approval link for one key for this invitation, and you call the tool again after the owner approves. If the invitation can't be delivered the share is revoked, and the result says `revoked: true` only once that is confirmed; otherwise it says `revoked: false` and names the share. If the OpenCredentials issuer can't be reached, nothing is shared. The share is recorded in the owner's share history, so `tinycloud share list` shows it and `tinycloud share revoke <id>` ends it. The permission it needs lets the agent save, read and delete files under the owner's `shares/` folder, so it can change or delete the owner's other shares and see their encrypted copies, but it can't open them. Domain and DID recipients are not supported.
+
+  Run it on a dedicated publisher profile signed in with OpenKey: a delegate-session (agent) profile, one made by importing an owner's grant, is not supported, and the CLI's `share publish --to <email>` fails on it with `AUTH_REQUIRED` (exit 3).
+
+  The one-key invitation approval is part of `@tinycloud/operations` (`@tinycloud/operations/invitation-approval`), and the CLI's `share publish --to <email>` uses it.
+
+  Upgrading: an invitation approval that is still waiting when you upgrade needs to be approved again.
+
+  Details: TC-3582
+
+### Patch Changes
+
+- c06ab0f: The hosted MCP server checks the nodes it takes from an owner's location record or an approval before it uses them. On Node and Bun it resolves the node's name (all addresses) and does not use the node when any address is loopback, private, link-local, unspecified, shared (CGNAT), benchmarking (198.18.0.0/15), IETF protocol (192.0.0.0/24) or multicast, an IPv4-mapped, NAT64 or 6to4 form of one, or IPv4-translated (::ffff:0:0:0/96), local-use NAT64 (64:ff9b:1::/48) or Teredo (2001::/32). The configured node and `allowPrivateNodeHosts` work as before, and the name checks on literal addresses stay.
+  - A native grant is accepted only when every node the owner's record lists for the grant's space passes this check, whichever node the grant names, the server's own included. When the record cannot be read or a node name cannot be resolved, the grant is refused as `native_grant_validation_unavailable`.
+  - Tool calls, grant activation, grant imports, the stored session check and approval restore check each node a route lists before contacting it, so a node that fails the check is not contacted through that route, even when the record changes after the grant was accepted. The configured node and the hosts a session or delegation names directly are used as before.
+  - An approval whose node no longer passes the check is refused instead of being stored for the configured node. When the node's name cannot be resolved, the approval is kept and stored on a later collection.
+  - Retirement checks each node before every request, as before.
+
+  `@tinycloud/node-sdk`: new `TinyCloudNodeConfig.acceptDestination` routing filter, called for each node a resource route lists (registry, no-entry host or share placement) before it is used; a node it refuses is left out of the route and not contacted through it. It does not apply to `host`, `hosts` or a delegation's own `host`. Without it routing is unchanged.
+
+  `@tinycloud/operations`: new `withNodeDestinationCheck` and `currentNodeDestinationCheck` in `@tinycloud/operations/state`. Runtimes an invocation creates inside `withNodeDestinationCheck` pass the check to node-sdk as `acceptDestination`.
+
+  Details: TC-4675
+
 ## 0.13.1
 
 ### Patch Changes
