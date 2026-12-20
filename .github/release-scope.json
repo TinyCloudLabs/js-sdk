@@ -14,7 +14,8 @@
     "@tinycloud/share-envelope",
     "@tinycloud/share-sdk",
     "@tinycloud/web-sdk-wasm",
-    "@tinycloud/node-sdk-wasm"
+    "@tinycloud/node-sdk-wasm",
+    "@tinycloud/mcp"
   ],
   "baselines": {
     "@tinycloud/sdk-services": "3.34.0",
@@ -29,7 +30,8 @@
     "@tinycloud/share-envelope": "1.8.0",
     "@tinycloud/share-sdk": "1.9.0",
     "@tinycloud/web-sdk-wasm": "2.0.1",
-    "@tinycloud/node-sdk-wasm": "2.0.0"
+    "@tinycloud/node-sdk-wasm": "2.0.0",
+    "@tinycloud/mcp": "0.13.1"
   },
   "expect": {}
 }
