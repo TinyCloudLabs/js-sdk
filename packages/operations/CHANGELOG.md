@@ -1,5 +1,17 @@
 # @tinycloud/operations
 
+## 0.13.9
+
+### Patch Changes
+
+- 12b321a: Keep the known `sql_database_missing` reason in canonical error details so agents can distinguish an uninstalled app from retryable node failures. Unknown node details remain redacted.
+
+  Details: TC-2416
+
+- 68b5311: The reason the hosted connector attaches to an OpenKey approval request no longer says "for 30 days". OpenKey's approval page shows how long the access lasts, and that length can differ from 30 days (an app-review account always gets one hour), so the reason stated a term the approval might not have.
+
+  Details: TC-3283
+
 ## 0.13.8
 
 ### Patch Changes

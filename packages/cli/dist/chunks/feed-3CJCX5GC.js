@@ -22,7 +22,7 @@ import {
 } from "./chunk-XGEK6ZJT.js";
 import {
   registerFeedCommand
-} from "./chunk-LOJSMRRJ.js";
+} from "./chunk-6C2XE4ET.js";
 import {
   FEED_WATCH_SERVICE_NAMESPACE,
   assertAbsoluteCleanPath,
@@ -244,7 +244,11 @@ function value(result) {
   if (!result.ok) throw cliErrorFromService(result.error);
   return result.data;
 }
+var DID_SHAPE = /^did:[a-z0-9]+:[^\s]+$/;
 async function connectFeedAgent(registry, source, activate) {
+  if (!DID_SHAPE.test(source.agentDid)) {
+    throw new CLIError("INVALID_ARGUMENT", `Invalid agent DID "${source.agentDid}": pass the agent's DID with --to (for example did:key:...). No token was reserved.`, ExitCode.USAGE_ERROR);
+  }
   value(await registry.execute(`CREATE TABLE IF NOT EXISTS feed_agents (
     agent_id TEXT PRIMARY KEY, agent_did TEXT NOT NULL, label TEXT NOT NULL,
     output_resource TEXT NOT NULL UNIQUE, response_resource TEXT NOT NULL UNIQUE,
@@ -254,6 +258,7 @@ async function connectFeedAgent(registry, source, activate) {
     agent_id TEXT PRIMARY KEY, agent_did TEXT NOT NULL,
     output_resource TEXT NOT NULL UNIQUE, response_resource TEXT NOT NULL UNIQUE
   )`));
+  value(await registry.execute("DELETE FROM feed_agent_bindings WHERE agent_id = ? AND agent_did = ''", [source.sourceId]));
   value(await registry.execute(`INSERT INTO feed_agent_bindings
     (agent_id, agent_did, output_resource, response_resource)
     SELECT agent_id, agent_did, output_resource, response_resource FROM feed_agents WHERE agent_id = ?
@@ -1491,4 +1496,4 @@ export {
   runFeedWatch,
   runFeedWithdraw
 };
-//# sourceMappingURL=feed-QQVPLOZ6.js.map
+//# sourceMappingURL=feed-3CJCX5GC.js.map
