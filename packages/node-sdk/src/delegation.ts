@@ -125,6 +125,7 @@ export interface RuntimeDelegationActivator {
   useRuntimeDelegation(delegation: PortableDelegation): Promise<void>;
   useDelegation?(delegation: PortableDelegation): Promise<unknown>;
   getRuntimePermissionDelegations(): PortableDelegation[];
+  orderRuntimePermissionDelegations?(cids: readonly string[]): void;
   /** Called only with the verified effective authority of an installed delegation. */
   refreshRegistryForCapabilities?(permissions: readonly PermissionEntry[]): void;
   /**

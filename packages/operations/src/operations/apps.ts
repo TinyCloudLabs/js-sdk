@@ -31,7 +31,12 @@ const ContextOutputSchema = z.object({
   discovery: z.enum(["listed", "not_approved"]),
   catalog: z.object({ keys: z.array(z.string()), records: z.array(ReadRecordSchema) }).strict(),
 }).strict();
-const ReadOutputSchema = z.object({ lists: z.array(z.object({ prefix: z.string(), keys: z.array(z.string()) }).strict()), records: z.array(ReadRecordSchema) }).strict();
+const ReadOutputSchema = z.object({
+  lists: z.array(z.object({ prefix: z.string(), keys: z.array(z.string()) }).strict()),
+  records: z.array(ReadRecordSchema),
+  truncated: z.literal(true).optional(),
+  remainingKeys: z.array(z.string()).optional(),
+}).strict();
 const OpOutcomeSchema = z.object({
   key: z.string(), outcome: z.enum(["ok", "EXISTS", "CHANGED", "CATALOG_CHANGE", "INVALID", "NOT_FOUND", "TIMEZONE_REQUIRED", ...OPERATION_ERROR_CODES]),
   etag: z.string().optional(), value: ObjectSchema.optional(), steps: z.array(z.enum(["written", "deleted"])).optional(), warnings: z.array(z.string()).optional(),
@@ -104,7 +109,7 @@ function withLegacyDiscoveryNext(context: RuntimeOperationContext, wanted: reado
   if (!evaluateOperationAuthority(context.runtime!.granted as unknown as readonly PermissionEntry[], wanted as never, resolve).satisfied) return [...wanted];
   return [discoveryPermission(context, "legacy")];
 }
-const contextWanted = async (context: RuntimeOperationContext, input: ContextInput) => {
+const contextWanted = async (context: RuntimeOperationContext, input: ContextInput, resolvedLayout?: Layout) => {
   const layouts = (["new", "legacy"] as const).filter((layout) => hasDiscoveryAccess(context, layout, true));
   const discovery = layouts.length ? layouts.map((layout) => discoveryPermission(context, layout)) : [discoveryPermission(context)];
   if (input.app === undefined) return discovery;
@@ -115,7 +120,8 @@ const contextWanted = async (context: RuntimeOperationContext, input: ContextInp
       actions: catalog.actions.filter((action) => input.access !== "read" || action !== "tinycloud.sql/write"),
     }];
   }
-  if (await existingLayout(context, input.app) === "legacy") {
+  const layout = resolvedLayout ?? await existingLayout(context, input.app);
+  if (layout === "legacy") {
     return [...discovery, appRecordsPermission(context, input.app, input.access === "read" ? TC_APPS_CATALOG_READ_ACTIONS : undefined, "legacy")];
   }
   return [discoveryPermission(context),
@@ -123,11 +129,14 @@ const contextWanted = async (context: RuntimeOperationContext, input: ContextInp
     appRecordsPermission(context, input.app, input.access === "read" ? TC_APPS_CATALOG_READ_ACTIONS : undefined)];
 };
 const contextAuthority = async (context: RuntimeOperationContext, input: ContextInput) => {
-  const wanted = await contextWanted(context, input);
+  if (input.app === undefined || Object.prototype.hasOwnProperty.call(TC_APPS_CATALOG_PERMISSIONS, input.app)) {
+    return contextWanted(context, input);
+  }
+  const layout = await existingLayout(context, input.app);
+  const wanted = await contextWanted(context, input, layout);
   // Listing asks for nothing more. A named app is looked up in the new area first; only when it is not there does the
   // original layout's list get asked for (a same-named older app could exist). A catalog slug is a published app.
-  if (input.app === undefined || Object.prototype.hasOwnProperty.call(TC_APPS_CATALOG_PERMISSIONS, input.app)) return wanted;
-  return await existingLayout(context, input.app) === "new" ? wanted : withLegacyDiscoveryNext(context, wanted);
+  return layout === "new" ? wanted : withLegacyDiscoveryNext(context, wanted);
 };
 const readAuthority = async (context: RuntimeOperationContext, input: ReadInput) => scopesFor(context, [...(input.prefixes ?? []), ...(input.keys ?? [])]).map((entry) => {
   const read = { ...entry, actions: [...TC_APPS_CATALOG_READ_ACTIONS] };
@@ -175,7 +184,7 @@ const contextDefinition: OperationDefinition<ContextInput, ContextOutput> = {
   sensitivity: { input: ["/timezone"], output: ["/apps", "/catalog", "/timezone", "/now"] }, authority: contextAuthority, execute: executeContext,
 };
 const readDefinition: OperationDefinition<ReadInput, ReadOutput> = {
-  id: "tinycloud.apps.read", version: 1, title: "Read personal records", description: "List personal-record prefixes in full and read up to 100 records with their ETags. Read fresh before answering or editing.",
+  id: "tinycloud.apps.read", version: 1, title: "Read personal records", description: "List personal-record prefixes in full and read up to 100 records with their ETags. Read fresh before answering or editing. If truncated is true, call again with remainingKeys to read the rest.",
   input: ReadInputSchema, output: ReadOutputSchema, effects: ["read"], runtime: "authenticated", postures: POSTURES, exposure: EXPOSURE,
   sensitivity: { input: ["/prefixes", "/keys"], output: ["/lists", "/records"] }, authority: readAuthority, execute: executeRead,
 };
@@ -192,6 +201,13 @@ const queryDefinition: OperationDefinition<QueryInput, QueryOutput> = {
 
 export const appsOperationDefinitions = [contextDefinition, readDefinition, writeDefinition, queryDefinition] as const;
 
+async function readAppsRecordsChunked(kv: AppsKv, keys: readonly string[]): Promise<ReadRecord[]> {
+  if (keys.length === 0) return [];
+  const chunks: string[][] = [];
+  for (let offset = 0; offset < keys.length; offset += 100) chunks.push(keys.slice(offset, offset + 100));
+  return (await Promise.all(chunks.map((chunk) => readAppsRecords(kv, chunk)))).flat();
+}
+
 async function executeContext(context: OperationContext, input: ContextInput): Promise<OperationExecutionOutcome<ContextOutput>> {
   const parsed = ContextInputSchema.safeParse(input);
   if (!parsed.success) return { status: "error", error: operationError("INPUT_INVALID", "Provide a valid app id, access mode and IANA timezone.") };
@@ -199,9 +215,17 @@ async function executeContext(context: OperationContext, input: ContextInput): P
     const timezone = await appsTimezone(context.summary.profile, parsed.data.timezone);
     const legacy = hasDiscoveryAccess(context, "legacy", true);
     const discovery = hasDiscoveryAccess(context, "new", true);
-    const keys = legacy ? (await listAppsKeys(appsKv(context, "legacy"), `${TC_APPS_LEGACY_ROOT}catalog/`)).filter((key) => parseKey(key)?.area === "catalog") : [];
-    const read: ReadRecord[] = [];
-    for (let offset = 0; offset < keys.length; offset += 100) read.push(...await readAppsRecords(appsKv(context, "legacy"), keys.slice(offset, offset + 100)));
+    const [legacyData, discovered] = await Promise.all([
+      (async () => {
+        if (!legacy) return { keys: [] as string[], read: [] as ReadRecord[] };
+        const legacyKv = appsKv(context, "legacy");
+        const keys = (await listAppsKeys(legacyKv, `${TC_APPS_LEGACY_ROOT}catalog/`)).filter((key) => parseKey(key)?.area === "catalog");
+        const read = await readAppsRecordsChunked(legacyKv, keys);
+        return { keys, read };
+      })(),
+      discovery ? discoveredApps(appsKv(context)) : Promise.resolve(new Map<string, string | undefined>()),
+    ]);
+    const { keys, read } = legacyData;
     const appCatalogs = read.filter((record) => { const parts = keyParts(record.key); return parts.area === "catalog" && parts.kind === undefined; });
     // Past the budget only app catalogs are inlined; kind catalogs stay listed in keys for tinycloud_apps_read.
     const records = JSON.stringify(read).length <= CONTEXT_CATALOG_BUDGET ? read : appCatalogs;
@@ -210,7 +234,7 @@ async function executeContext(context: OperationContext, input: ContextInput): P
       const title = "value" in record ? record.value.title : undefined;
       apps.set(keyParts(record.key).app, { layout: "legacy", ...(typeof title === "string" ? { title } : {}) });
     }
-    if (discovery) for (const [app, title] of await discoveredApps(appsKv(context))) {
+    for (const [app, title] of discovered) {
       apps.set(app, { layout: "new", ...(title === undefined ? {} : { title }) });
     }
     const listed = await Promise.all([...apps].sort(([a], [b]) => a.localeCompare(b)).map(async ([app, entry]) => ({
@@ -223,11 +247,9 @@ async function executeContext(context: OperationContext, input: ContextInput): P
 async function discoveredApps(kv: AppsKv): Promise<Map<string, string | undefined>> {
   const apps = new Map<string, string | undefined>();
   const keys = (await listAppsKeys(kv, TC_APPS_DISCOVERY_ROOT)).filter((key) => parseKey(key)?.area === "discovery");
-  for (let offset = 0; offset < keys.length; offset += 100) {
-    for (const record of await readAppsRecords(kv, keys.slice(offset, offset + 100))) {
-      const parts = parseKey(record.key) as KeyParts;
-      apps.set(parts.app, "value" in record && typeof record.value.title === "string" ? record.value.title : undefined);
-    }
+  for (const record of await readAppsRecordsChunked(kv, keys)) {
+    const parts = parseKey(record.key) as KeyParts;
+    apps.set(parts.app, "value" in record && typeof record.value.title === "string" ? record.value.title : undefined);
   }
   return apps;
 }
@@ -235,13 +257,21 @@ async function executeRead(context: OperationContext, input: ReadInput): Promise
   const parsed = ReadInputSchema.safeParse(input);
   if (!parsed.success) return { status: "error", error: operationError("INPUT_INVALID", "Personal-record keys or prefixes are invalid; read at most 100 keys.") };
   try {
-    const lists = [];
-    for (const prefix of parsed.data.prefixes ?? []) lists.push({ prefix, keys: await listAppsKeys(appsKv(context, parsePrefix(prefix)!.layout), prefix) });
+    const prefixes = parsed.data.prefixes ?? [];
     const requested = parsed.data.keys ?? [];
+    const layouts = (["legacy", "new"] as const)
+      .map((layout) => ({ layout, keys: requested.filter((key) => keyParts(key).layout === layout) }))
+      .filter((entry) => entry.keys.length > 0);
+    const [lists, layoutRecords] = await Promise.all([
+      Promise.all(prefixes.map(async (prefix) => ({
+        prefix,
+        keys: await listAppsKeys(appsKv(context, parsePrefix(prefix)!.layout), prefix),
+      }))),
+      Promise.all(layouts.map(({ layout, keys }) => readAppsRecords(appsKv(context, layout), keys))),
+    ]);
     const found = new Map<string, ReadRecord>();
-    for (const layout of ["legacy", "new"] as const) {
-      const keys = requested.filter((key) => keyParts(key).layout === layout);
-      if (keys.length) for (const record of await readAppsRecords(appsKv(context, layout), keys)) found.set(record.key, record);
+    for (const records of layoutRecords) {
+      for (const record of records) found.set(record.key, record);
     }
     return { status: "ok", output: { lists, records: requested.map((key) => found.get(key)!) } };
   } catch (error) { return { status: "error", error: appsFailure(error) }; }
@@ -355,14 +385,29 @@ async function writeOne(kv: AppsKv, op: WriteOp, timezone: string | null, listRe
   if (parts.area === "discovery") return writeDiscovery(kv, op, parts.app);
   const catalog = parts.area === "catalog" ? parts : undefined;
   if (!catalog && timezone === null) return { key, outcome: "TIMEZONE_REQUIRED" };
+  let prefetchedAppCatalog: ReadRecord | undefined;
+  let prefetchedKindCatalog: ReadRecord | undefined;
   if (parts.area === "record") {
+    const appCatalogKey = catalogKey(parts.app, undefined, parts.layout);
+    const needsDiscovery = parts.layout === "new" && op.op === "put" && op.etag === undefined && listReadable;
+    const needsKindCatalog = op.op !== "delete";
+    const keysToRead = [
+      appCatalogKey,
+      ...(needsDiscovery ? [discoveryKey(parts.app)] : []),
+      ...(needsKindCatalog ? [catalogKey(parts.app, recordParts(key).kind, parts.layout)] : []),
+    ];
+    const prefetched = await readAppsRecords(kv, keysToRead);
+    let cursor = 0;
+    prefetchedAppCatalog = prefetched[cursor++]!;
+    const prefetchedDiscovery = needsDiscovery ? prefetched[cursor++]! : undefined;
+    prefetchedKindCatalog = needsKindCatalog ? prefetched[cursor++]! : undefined;
     // Every change to a record (create, replace, move, delete) needs the app's own catalog record, so a folder that holds
     // another app's files can never be edited as a generic app.
-    if (!("value" in (await readAppsRecords(kv, [catalogKey(parts.app, undefined, parts.layout)]))[0]!)) {
+    if (!("value" in prefetchedAppCatalog)) {
       return { key, outcome: "INVALID", warnings: ["Records can only be changed in an app that has a catalog record."] };
     }
     // An app is switched on by its discovery entry: a record written before it would be missing from the app list and from the CLI's view of the app.
-    if (parts.layout === "new" && op.op === "put" && op.etag === undefined && listReadable && !("value" in (await readAppsRecords(kv, [discoveryKey(parts.app)]))[0]!)) {
+    if (prefetchedDiscovery !== undefined && !("value" in prefetchedDiscovery)) {
       return { key, outcome: "INVALID", warnings: [`${parts.app} has no discovery entry yet: write its entry (after its first kind) before its first record.`] };
     }
   }
@@ -392,10 +437,8 @@ async function writeOne(kv: AppsKv, op: WriteOp, timezone: string | null, listRe
       if (!catalogChangeAllowed(current.value, value)) return { ...current, outcome: "CATALOG_CHANGE" };
     }
   } else {
-    const record = recordParts(key);
-    const records = await readAppsRecords(kv, [catalogKey(record.app, undefined, record.layout), catalogKey(record.app, record.kind, record.layout)]);
-    const app = records[0]!;
-    const kindRecord = records[1]!;
+    const app = prefetchedAppCatalog!;
+    const kindRecord = prefetchedKindCatalog!;
     if ("value" in kindRecord) kind = kindRecord.value;
     if (op.op === "put" && op.etag === undefined) {
       if (!("value" in app) || !kind) return { key, outcome: "INVALID", warnings: ["A new record requires its app and kind catalog records."] };

@@ -39,6 +39,17 @@ export function toMcpToolResult(
   if (options.surface === "hosted") {
     serialized = JSON.stringify(canonical);
     if (
+      options.operationId === "tinycloud.apps.read" &&
+      canonical.status === "ok" &&
+      serialized.length > 100_000
+    ) {
+      const paged = paginateHostedAppsRead(canonical, 100_000);
+      if (paged !== undefined) {
+        canonical = paged.canonical;
+        serialized = paged.serialized;
+      }
+    }
+    if (
       (options.readOnly === true ||
         options.operationId === "tinycloud.apps.context" ||
         options.operationId === "tinycloud.apps.query") &&
@@ -90,6 +101,50 @@ export function toMcpToolResult(
     }],
     structuredContent: canonical,
   };
+}
+
+function paginateHostedAppsRead(
+  canonical: CanonicalOperationResult,
+  limit: number,
+): { readonly canonical: CanonicalOperationResult; readonly serialized: string } | undefined {
+  const output = canonical.output;
+  if (typeof output !== "object" || output === null) return undefined;
+  const records = (output as { readonly records?: unknown }).records;
+  if (!Array.isArray(records) || records.length < 2) return undefined;
+  const keys = records.map((record) =>
+    typeof record === "object" && record !== null && typeof (record as { readonly key?: unknown }).key === "string"
+      ? (record as { readonly key: string }).key
+      : undefined);
+  if (keys.some((key) => key === undefined)) return undefined;
+
+  const build = (count: number) => {
+    const next: CanonicalOperationResult = {
+      ...canonical,
+      output: {
+        ...(output as Record<string, unknown>),
+        records: records.slice(0, count),
+        truncated: true,
+        remainingKeys: keys.slice(count) as string[],
+      },
+    };
+    return { canonical: next, serialized: JSON.stringify(next) };
+  };
+
+  // Binary search for the largest non-empty prefix of complete records that fits within the hosted cap.
+  let lo = 1;
+  let hi = records.length - 1;
+  let best: { readonly canonical: CanonicalOperationResult; readonly serialized: string } | undefined;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const candidate = build(mid);
+    if (candidate.serialized.length <= limit) {
+      best = candidate;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return best;
 }
 
 /**

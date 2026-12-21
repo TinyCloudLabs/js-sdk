@@ -8360,6 +8360,24 @@ export class TinyCloudNode {
   }
 
   /**
+   * Reorder installed runtime permission grants to match a deterministic CID
+   * order after concurrent activation. Grants not named in `cids` stay ahead
+   * of reordered grants in their existing relative order.
+   */
+  orderRuntimePermissionDelegations(cids: readonly string[]): void {
+    if (cids.length <= 1) return;
+    const rank = new Map(cids.map((cid, index) => [cid, index]));
+    this.runtimePermissionGrants.sort((left, right) => {
+      const leftRank = rank.get(left.delegation.cid);
+      const rightRank = rank.get(right.delegation.cid);
+      if (leftRank === undefined && rightRank === undefined) return 0;
+      if (leftRank === undefined) return -1;
+      if (rightRank === undefined) return 1;
+      return leftRank - rightRank;
+    });
+  }
+
+  /**
    * Return the effective capabilities of installed runtime grants.
    *
    * The result is projected from the SDK's activated, expiry-pruned grant

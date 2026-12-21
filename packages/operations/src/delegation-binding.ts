@@ -375,9 +375,35 @@ export async function replayStoredDelegationRecords(
   const seen = new Set<string>();
   // Cross-user imports are retained for wallet-mode use, not replayed into
   // this session. They are neither broken bindings nor actionable skips.
-  for (const entry of await readAdditionalDelegations<unknown>(profile)) {
-    if (storedDelegationForAnotherKey(entry, node)) continue;
-    const replay = await replayStoredDelegation(node, entry, options);
+  const entries = (await readAdditionalDelegations<unknown>(profile))
+    .filter((entry) => !storedDelegationForAnotherKey(entry, node));
+  // Entries with distinct stored CIDs activate concurrently; duplicate CIDs wait
+  // for the earlier wave so conflicting-byte detection remains deterministic.
+  const firstWave: Array<{ index: number; entry: unknown }> = [];
+  const deferred: Array<{ index: number; entry: unknown }> = [];
+  const plannedCids = new Set<string>();
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    const cid = isRecord(entry) && isRecord(entry.delegation) && typeof entry.delegation.cid === "string"
+      ? entry.delegation.cid
+      : undefined;
+    if (cid !== undefined && plannedCids.has(cid)) {
+      deferred.push({ index, entry });
+    } else {
+      if (cid !== undefined) plannedCids.add(cid);
+      firstWave.push({ index, entry });
+    }
+  }
+  const results = new Array<StoredDelegationReplay>(entries.length);
+  await Promise.all(firstWave.map(async ({ index, entry }) => {
+    results[index] = await replayStoredDelegation(node, entry, options);
+  }));
+  for (const { index, entry } of deferred) {
+    results[index] = await replayStoredDelegation(node, entry, options);
+  }
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    const replay = results[index]!;
     if (replay.status === "installed") {
       if (!seen.has(replay.delegation.cid)) {
         seen.add(replay.delegation.cid);
@@ -391,6 +417,9 @@ export async function replayStoredDelegationRecords(
         ...(grantCid === undefined ? {} : { grantCid }),
       });
     }
+  }
+  if (installed.length > 1) {
+    node.orderRuntimePermissionDelegations?.(installed.map(({ cid }) => cid));
   }
   return { installed, warnings };
 }
