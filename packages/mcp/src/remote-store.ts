@@ -59,6 +59,7 @@ import {
   type OwnerRecordOptions,
   type RetirementTargets,
 } from "./owner-record.js";
+import { retryReadOnConnectionReset } from "./node-keep-alive.js";
 import { tenantFence } from "./tenant-fence.js";
 
 import type { McpOperationInvocation } from "./tools.js";
@@ -2198,7 +2199,8 @@ export class RemoteTenantStore {
       timer.unref();
     });
     const answer = await Promise.race([
-      node.kvForSpace(String(raw.spaceId)).list({ prefix: "spaces/" }).catch(() => undefined),
+      retryReadOnConnectionReset(() => node.kvForSpace(String(raw.spaceId)).list({ prefix: "spaces/" }))
+        .catch(() => undefined),
       timeout,
     ]).finally(() => clearTimeout(timer));
     const probe = answer === PROBE_TIMED_OUT ? undefined : answer;

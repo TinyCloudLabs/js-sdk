@@ -56,7 +56,7 @@
     "skills"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=20.18.1"
   },
   "scripts": {
     "build": "tsup",
@@ -76,7 +76,8 @@
     "@tinycloud/node-sdk-wasm": "2.0.0",
     "@tinycloud/operations": "0.13.9",
     "@tinycloud/share-envelope": "1.8.0",
-    "jose": "6.2.4"
+    "jose": "6.2.4",
+    "undici": "7.21.0"
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "2.0.0-beta.5",
