@@ -6,6 +6,7 @@ import { AjvJsonSchemaValidator } from "@modelcontextprotocol/server/validators/
 import { invokeOperation } from "@tinycloud/operations";
 import { withNodeDestinationCheck, type NodeDestinationCheck } from "@tinycloud/operations/state";
 import { TC_APPS_CATALOG_APPS } from "@tinycloud/operations/tc-apps";
+import type { RegistryVerdictCache } from "@tinycloud/sdk-core/registry-verdict-cache";
 
 import { toMcpToolResult, type CanonicalOperationResult, type McpToolResult } from "./results.js";
 import { logToolCall } from "./logging.js";
@@ -75,6 +76,8 @@ export interface McpStartupSelection {
   readonly annotationTitles?: boolean;
   /** Hosted only: every node an operation routes to must pass this check before it is contacted. */
   readonly nodeDestinationCheck?: NodeDestinationCheck;
+  /** Optional process-scoped cache of verified registry verdicts shared across requests. */
+  readonly registryVerdictCache?: RegistryVerdictCache;
 }
 
 export interface McpOperationInvocation {
@@ -453,8 +456,39 @@ function catalogAppRefusal(
   };
 }
 
+const sharedJsonSchemaValidator = new AjvJsonSchemaValidator();
+const compiledToolSchemas = new WeakMap<
+  AjvJsonSchemaValidator,
+  Map<string, { readonly inputSchema: ReturnType<typeof fromJsonSchema>; readonly outputSchema: ReturnType<typeof fromJsonSchema> }>
+>();
+
 export function createJsonSchemaValidator(): AjvJsonSchemaValidator {
-  return new AjvJsonSchemaValidator();
+  return sharedJsonSchemaValidator;
+}
+
+function cachedToolSchemas(
+  validator: AjvJsonSchemaValidator,
+  operation: CatalogOperation,
+  offersCatalogApps: boolean,
+): { readonly inputSchema: ReturnType<typeof fromJsonSchema>; readonly outputSchema: ReturnType<typeof fromJsonSchema> } {
+  let byKey = compiledToolSchemas.get(validator);
+  if (byKey === undefined) {
+    byKey = new Map();
+    compiledToolSchemas.set(validator, byKey);
+  }
+  const cacheKey = `${operation.id}@${operation.version}:${offersCatalogApps ? "catalog" : "plain"}`;
+  let entry = byKey.get(cacheKey);
+  if (entry === undefined) {
+    const inputJsonSchema = offersCatalogApps
+      ? operation.input
+      : withPropertyDescription(operation.input, "app", APP_WITHOUT_CATALOG_APPS);
+    entry = {
+      inputSchema: fromJsonSchema(inputJsonSchema as Parameters<typeof fromJsonSchema>[0], validator),
+      outputSchema: fromJsonSchema(operation.result as unknown as Parameters<typeof fromJsonSchema>[0], validator),
+    };
+    byKey.set(cacheKey, entry);
+  }
+  return entry;
 }
 
 export function registerTinyCloudTools(
@@ -474,17 +508,7 @@ export function registerTinyCloudTools(
     }
 
     const offersCatalogApps = servesCatalogApps || binding.operationId !== "tinycloud.apps.context";
-    const inputJsonSchema = offersCatalogApps
-      ? operation.input
-      : withPropertyDescription(operation.input, "app", APP_WITHOUT_CATALOG_APPS);
-    const inputSchema = fromJsonSchema(
-      inputJsonSchema as Parameters<typeof fromJsonSchema>[0],
-      validator,
-    );
-    const outputSchema = fromJsonSchema(
-      operation.result as unknown as Parameters<typeof fromJsonSchema>[0],
-      validator,
-    );
+    const { inputSchema, outputSchema } = cachedToolSchemas(validator, operation, offersCatalogApps);
     const annotations: ToolAnnotations = {
       ...(selection.annotationTitles === true ? { title: operation.title } : {}),
       readOnlyHint: binding.readOnlyHint,
@@ -526,6 +550,7 @@ export function registerTinyCloudTools(
               invocationTargetForMcp(selection),
               input,
               metrics,
+              selection.registryVerdictCache,
             );
             const check = selection.nodeDestinationCheck;
             const run = () => check === undefined ? invoke() : withNodeDestinationCheck(check, invoke);

@@ -5622,7 +5622,7 @@
       "id": "tinycloud.apps.read",
       "version": 1,
       "title": "Read personal records",
-      "description": "List personal-record prefixes in full and read up to 100 records with their ETags. Read fresh before answering or editing.",
+      "description": "List personal-record prefixes in full and read up to 100 records with their ETags. Read fresh before answering or editing. If truncated is true, call again with remainingKeys to read the rest.",
       "input": {
         "type": "object",
         "properties": {
@@ -5742,6 +5742,16 @@
                   "additionalProperties": false
                 }
               ]
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "const": true
+          },
+          "remainingKeys": {
+            "type": "array",
+            "items": {
+              "type": "string"
             }
           }
         },
@@ -6913,6 +6923,16 @@
                       "additionalProperties": false
                     }
                   ]
+                }
+              },
+              "truncated": {
+                "type": "boolean",
+                "const": true
+              },
+              "remainingKeys": {
+                "type": "array",
+                "items": {
+                  "type": "string"
                 }
               }
             },

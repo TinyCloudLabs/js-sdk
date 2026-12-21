@@ -11,6 +11,7 @@ import {
   type AuthInfo,
   type OAuthMetadata,
 } from "@modelcontextprotocol/server";
+import { createRegistryVerdictCache } from "@tinycloud/sdk-core/registry-verdict-cache";
 
 import { WEBMCP_SCRIPT_PATH, agentDiscoveryRoutes } from "./agent-discovery.js";
 import { createOpenKeyTokenVerifier } from "./oauth.js";
@@ -198,6 +199,7 @@ function createHostedSurface(
     resourceMetadataUrl,
   });
   const store = new RemoteTenantStore({ ...config, publicUrl: resourceUrl });
+  const registryVerdictCache = createRegistryVerdictCache();
   const nativeServiceIdentityEnabled = surface === "hosted" && config.nativeServiceCredential !== undefined;
   if (nativeServiceIdentityEnabled) void store.nativeServiceIdentity().catch(() => undefined);
   const handler = createMcpHandler(async ({ authInfo }) => {
@@ -230,6 +232,7 @@ function createHostedSurface(
       allowOwnerProfile: false,
       stateRoot,
       annotationTitles,
+      registryVerdictCache,
       ...(store.nodeDestinationCheck === undefined ? {} : { nodeDestinationCheck: store.nodeDestinationCheck }),
       ...(nativeOwner === undefined ? {} : {
         allowedTools: ["tinycloud_sql_query", "tinycloud_kv_get", "tinycloud_read"] as const,

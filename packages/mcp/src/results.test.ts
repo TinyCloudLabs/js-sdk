@@ -57,6 +57,46 @@ test("hosted read cap preserves the exact boundary and reports canonical narrowi
   }
 });
 
+test("hosted apps_read paginates oversized multi-record batches instead of failing with KV_RESPONSE_TOO_LARGE", () => {
+  const records = Array.from({ length: 6 }, (_, index) => ({
+    key: `apps/notes/item-${index}`,
+    value: { body: "a".repeat(25_000) },
+    etag: `etag-${index}`,
+  }));
+  const envelope = {
+    status: "ok" as const,
+    operation: { operationId: "tinycloud.apps.read", operationVersion: 1 },
+    context: {},
+    output: { lists: [], records },
+  };
+  const options = { surface: "hosted" as const, readOnly: true, operationId: "tinycloud.apps.read" };
+  const projected = toMcpToolResult(envelope, [], options);
+  expect(projected.structuredContent.status).toBe("ok");
+  expect(JSON.stringify(projected.structuredContent).length).toBeLessThanOrEqual(100_000);
+  const output = projected.structuredContent.output as {
+    records: Array<{ key: string }>;
+    truncated?: boolean;
+    remainingKeys?: string[];
+  };
+  expect(output.truncated).toBe(true);
+  expect(output.records.length).toBeGreaterThanOrEqual(1);
+  expect(output.records.length).toBeLessThan(records.length);
+  expect([...output.records.map((r) => r.key), ...(output.remainingKeys ?? [])]).toEqual(records.map((r) => r.key));
+  expect(JSON.parse(projected.content[0].text.split("\n").slice(1).join("\n"))).toEqual(projected.structuredContent);
+
+  // A single record that already exceeds 100,000 characters still reports KV_RESPONSE_TOO_LARGE.
+  const singleOversized = {
+    status: "ok" as const,
+    operation: { operationId: "tinycloud.apps.read", operationVersion: 1 },
+    context: {},
+    output: { lists: [], records: [{ key: "apps/notes/huge", value: { body: "b".repeat(100_001) }, etag: "e1" }] },
+  };
+  expect(toMcpToolResult(singleOversized, [], options).structuredContent).toMatchObject({
+    status: "error",
+    error: { code: "KV_RESPONSE_TOO_LARGE", retryable: false },
+  });
+});
+
 test("large write outcomes are never replaced with a retry-inducing size error", () => {
   const envelope = {
     status: "ok" as const, operation: { operationId: "tinycloud.apps.write", operationVersion: 1 }, context: {},
