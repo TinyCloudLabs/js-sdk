@@ -14,7 +14,7 @@ import type { HooksLike } from '../ports.js';
 import { acquireProfile, AgentError, assertProfileName, fileVault, profileDir, readPrivate, writePrivate } from '../agent-vault.js';
 import {
   checkOrigin, defaultNodeFactory, DEFAULT_GRANT_EXPIRY, DEFAULT_HOST, DEFAULT_OPENKEY_HOST, durationMs, grantState, isShortCode,
-  managerApprovalUrl, managerPermissions, newSessionKey, openKeyApiHost, openManagerSession, parseGrant, parseSessionKey, redeemShortCode,
+  managerApprovalUrl, managerPermissions, MANAGER_PRESET, MAX_GRANT_EXPIRY, newSessionKey, openKeyApiHost, openManagerSession, parseGrant, parseSessionKey, redeemShortCode,
   type InstalledGrant, type NodeFactory, type NodeLike, type SessionKey,
 } from '../agent-grant.js';
 import { grantNode } from '../owner-node.js';
@@ -123,7 +123,7 @@ Options:
   --openkey-host <origin> OpenKey (connect; default ${DEFAULT_OPENKEY_HOST})
   --openkey-api-host <origin>
                           Where OpenKey short codes are redeemed (connect)
-  --expiry <duration>     Approval lifetime to ask for, e.g. 12h or 30d (connect; default ${DEFAULT_GRANT_EXPIRY}, at most 90d)
+  --expiry <duration>     Approval lifetime to ask for, e.g. 12h or 30d (connect; default ${DEFAULT_GRANT_EXPIRY}, at most ${MAX_GRANT_EXPIRY})
   --grant <code|->        Install an OpenKey approval: a short code, or - to read the grant JSON from stdin (connect)
   --reset                 Set up a profile from an older Courier again (connect)
   --mention <id|name>     Mention a room member (send, reply; repeatable)
@@ -232,24 +232,36 @@ function oldProfile(prog: string, name: string): AgentError {
   return new AgentError('old-profile', `This Courier profile is from an older Courier version. Run \`${prog} connect --profile ${name} --reset\` to set it up again.`);
 }
 function staleRequestError(prog: string, name: string): AgentError {
-  return new AgentError('stale-request', `This connect request was started by an older Courier and can't be finished. Run \`${prog} connect --profile ${name} --reset\` to start a new one.`);
+  return new AgentError('stale-request', `This connect request was started by an older Courier and can't be finished. Run \`${restartCommand(prog, name)}\` to start a new one.`);
 }
 /** A profile an older Courier wrote: an earlier profile.json, or the room files it kept. */
 function isOldProfile(dir: string, raw: Record<string, unknown> | undefined): boolean {
   if (raw && raw.v !== 2) return true;
   return !existsSync(join(dir, VAULT)) && ['vault.json', 'owner-vault.json'].some((f) => existsSync(join(dir, f)));
 }
-/** The permissions a saved approval URL asks for, or undefined when they cannot be read. */
-function requestedPermissions(url: string): unknown {
+const restartCommand = (prog: string, name: string) => `${prog} connect --profile ${name} --reset`;
+/** What a saved approval URL asks for: the preset it names, or the permissions an earlier Courier wrote into it. */
+function requestedPermissions(url: string): { preset?: string; permissions?: unknown } {
   try {
-    const raw = new URL(url).searchParams.get('permissions');
-    return raw === null ? undefined : (JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as { permissions?: unknown }).permissions;
-  } catch { return undefined; }
+    const query = new URL(url).searchParams;
+    const preset = query.get('preset');
+    if (preset !== null) return { preset };
+    const raw = query.get('permissions');
+    return raw === null ? {} : { permissions: (JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as { permissions?: unknown }).permissions };
+  } catch { return {}; }
 }
+/** A pending request is stale when it asks for another preset, or for other permissions, than this Courier does. */
 function staleRequest(dir: string, profile: Profile): boolean {
   if (!profile.request || readPrivate(join(dir, 'grant.json')) !== undefined) return false;
   const asked = requestedPermissions(profile.request.url);
-  return asked !== undefined && JSON.stringify(asked) !== JSON.stringify(managerPermissions());
+  if (asked.preset !== undefined) return asked.preset !== MANAGER_PRESET;
+  return asked.permissions !== undefined && JSON.stringify(asked.permissions) !== JSON.stringify(managerPermissions());
+}
+/** The lifetime of a saved request, when `--expiry` still takes it. */
+function savedExpiry(profile: Profile | undefined): string | undefined {
+  const expiry = profile?.request?.expiry;
+  if (expiry === undefined) return undefined;
+  try { durationMs(expiry); return expiry; } catch { return undefined; }
 }
 /** `connect --reset`: the older files are kept beside the profile, renamed; the session key stays. */
 function setAside(dir: string, now: number, files: string[]): void {
@@ -387,7 +399,7 @@ async function openSession(dir: string, profile: Profile, key: SessionKey, deps:
     const state = grantState(grant, !!profile.request, deps.now());
     if (state === 'expired') throw new AgentError('grant-expired', `The Courier approval for profile ${profile.name} has ended. Run \`${prog} connect --profile ${profile.name}\` to ask for a new one.`);
     if (!grant) throw new AgentError('awaiting-grant', `Profile ${profile.name} is waiting for the owner's approval. Run \`${prog} connect --profile ${profile.name}\` to see the link.`);
-    manager = (await openManagerSession(grant, key, profile.host, deps.nodeFactory, deps.now())).node;
+    manager = (await openManagerSession(grant, key, profile.host, deps.nodeFactory, deps.now(), restartCommand(prog, profile.name))).node;
   }
   const connect = (scope: RoomScope) => (deps.connectRoom ?? defaultConnectRoom)(scope, manager, key);
   const rooms = await (deps.openRooms ?? openRooms)({
@@ -451,13 +463,13 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
     const pinned = flags.host !== undefined || existing?.pinned === true;
     const ownNode = !pinned && host === DEFAULT_HOST;
     const openkeyHost = checkOrigin(flags['openkey-host'] ?? existing?.openkeyHost ?? DEFAULT_OPENKEY_HOST, 'The OpenKey host');
-    const expiry = flags.expiry ?? existing?.request?.expiry ?? DEFAULT_GRANT_EXPIRY;
+    const expiry = flags.expiry ?? savedExpiry(existing) ?? DEFAULT_GRANT_EXPIRY;
     durationMs(expiry);
     const label = flags.name ?? existing?.label;
     if (label !== undefined && (!label.trim() || label.length > 80)) throw new AgentError('usage', '--name must be 1-80 characters.');
     const key = ensureKey(dir);
     if (existing && existing.sessionDid !== key.did) throw new AgentError('bad-profile', `Profile ${name} changed key; use a new --profile.`);
-    const installed = existing ? loadGrant(dir, existing) : undefined;
+    let installed = existing ? loadGrant(dir, existing) : undefined;
     if (installed && host !== existing!.host) throw new AgentError('usage', 'This profile uses another node; use a new --profile for a different host.');
     const saved = readPrivate(join(dir, VAULT));
     if (saved !== undefined) {
@@ -476,12 +488,19 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
       const account = `did:pkh:eip155:${grant.chainId}:${grant.address}`.toLowerCase();
       const before = existing?.account ?? installed?.ownerDid;
       if (before && before.toLowerCase() !== account) throw new AgentError('bad-grant', 'This approval is from a different account than the one this profile serves; use a new --profile.');
-      const opened = await openManagerSession(grant, key, host, deps.nodeFactory, deps.now());
+      const opened = await openManagerSession(grant, key, host, deps.nodeFactory, deps.now(), restartCommand(prog, name));
       node = opened.node;
       active = { ...opened.installed, agentId: key.did };
       writePrivate(join(dir, 'grant.json'), JSON.stringify(active));
     } else if (active) {
-      node = (await openManagerSession(active, key, host, deps.nodeFactory, deps.now())).node;
+      try {
+        node = (await openManagerSession(active, key, host, deps.nodeFactory, deps.now(), restartCommand(prog, name))).node;
+      } catch (error) {
+        // An installed approval that covers something else is set aside, and --reset goes on to a fresh link.
+        if (!(error instanceof AgentError && error.code === 'grant-scope') || !flags.reset) throw error;
+        setAside(dir, deps.now(), ['grant.json']);
+        active = installed = undefined;
+      }
     }
 
     if (active && node) {

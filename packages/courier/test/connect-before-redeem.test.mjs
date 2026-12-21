@@ -38,7 +38,7 @@ function harness() {
       host, credentialHolderDid: '',
       async restoreSession(s) { state.opened++; this.credentialHolderDid = s.verificationMethod.split('#')[0]; },
       getVerifiedSessionSpaces: () => [SPACE],
-      getVerifiedSessionCapabilities: () => grantLib.managerPermissions().map((p) => ({ ...p, space: SPACE })),
+      getVerifiedSessionCapabilities: () => (state.covers ?? ((all) => all))(grantLib.managerPermissions()).map((p) => ({ ...p, space: SPACE })),
       kvForSpace: () => ({}),
     }),
     connectRoom: async () => ({ node: room }),
@@ -58,14 +58,19 @@ function harness() {
   return { home, state, run, dir, read, write, grantFor, cleanup: () => rmSync(home, { recursive: true, force: true }) };
 }
 
-/** The approval URL as an older Courier made it: a different set of permissions. */
-function olderRequestUrl(url) {
+/** The approval URL as Courier 0.15 made it: every permission written into the link. */
+function permissionsUrl(url, permissions) {
   const u = new URL(url);
-  const body = JSON.parse(Buffer.from(u.searchParams.get('permissions'), 'base64url').toString('utf8'));
-  body.permissions = body.permissions.slice(1);
-  u.searchParams.set('permissions', Buffer.from(JSON.stringify(body)).toString('base64url'));
+  u.searchParams.delete('preset');
+  u.searchParams.set('permissions', Buffer.from(JSON.stringify({ permissions, reason: grantLib.MANAGER_GRANT_REASON })).toString('base64url'));
   return u.toString();
 }
+/** Pending requests that this Courier can't finish: for another set of permissions, or for another preset. */
+const olderRequestUrls = (url) => {
+  const other = new URL(url);
+  other.searchParams.set('preset', 'courier-manager.0');
+  return [permissionsUrl(url, grantLib.managerPermissions().slice(1)), other.toString()];
+};
 
 /** A profile as Courier 0.13 left it: a single-owner profile with its owner workspace. */
 function olderProfile(h, name) {
@@ -115,8 +120,9 @@ test('one approval sets up a Room Manager; --reset on a connected profile change
   assert.equal(first.code, 0, first.err.join('\n'));
   const pending = JSON.parse(first.out[0]);
   assert.equal(pending.state, 'awaiting-grant');
-  const asked = JSON.parse(Buffer.from(new URL(pending.approvalUrl).searchParams.get('permissions'), 'base64url').toString('utf8'));
-  assert.deepEqual(asked.permissions, grantLib.managerPermissions(), 'the approval asks for exactly the Room Manager permissions');
+  const asked = new URL(pending.approvalUrl).searchParams;
+  assert.equal(asked.get('preset'), grantLib.MANAGER_PRESET, 'the approval asks for the Room Manager preset');
+  assert.equal(asked.get('did'), pending.device);
   assert.match(pending.next, /connect --profile bot --grant <code>/);
 
   const key = h.read('bot', 'session-key.json');
@@ -157,13 +163,15 @@ test('a connect request for other permissions fails in one line that names --res
   const expected = 'error[stale-request]: This connect request was started by an older Courier and can\'t be finished. Run `courier connect --profile bot --reset` to start a new one.';
   assert.equal((await h.run('connect', '--profile', 'bot', '--host', HOST)).code, 0);
   const pending = h.read('bot', 'profile.json');
-  h.write('bot', 'profile.json', { ...pending, request: { ...pending.request, url: olderRequestUrl(pending.request.url) } });
   const key = h.read('bot', 'session-key.json');
-  for (const argv of [['connect', '--profile', 'bot'], ['connect', '--profile', 'bot', '--grant', CODE]]) {
-    const r = await h.run(...argv);
-    assert.equal(r.code, 3, argv.join(' '));
-    assert.deepEqual(r.err, [expected]);
-    assert.deepEqual(r.out, []);
+  for (const url of olderRequestUrls(pending.request.url)) {
+    h.write('bot', 'profile.json', { ...pending, request: { ...pending.request, url } });
+    for (const argv of [['connect', '--profile', 'bot'], ['connect', '--profile', 'bot', '--grant', CODE]]) {
+      const r = await h.run(...argv);
+      assert.equal(r.code, 3, argv.join(' '));
+      assert.deepEqual(r.err, [expected]);
+      assert.deepEqual(r.out, []);
+    }
   }
   assert.deepEqual(h.state.redeemed, [], 'the approval code is not used');
 
@@ -178,4 +186,73 @@ test('a connect request for other permissions fails in one line that names --res
   assert.equal(done.code, 0, done.err.join('\n'));
   assert.equal(JSON.parse(done.out[0]).state, 'active');
   assert.ok(!existsSync(join(h.dir('bot'), 'vault.json')));
+});
+
+test('a pending request from Courier 0.15 for the same permissions can still be finished', async (t) => {
+  const h = harness(); t.after(h.cleanup);
+  assert.equal((await h.run('connect', '--profile', 'bot', '--host', HOST)).code, 0);
+  const pending = h.read('bot', 'profile.json');
+  const url = permissionsUrl(pending.request.url, grantLib.managerPermissions());
+  // 0.15 also took `--expiry 90d`; nobody has to type a shorter one to go on.
+  h.write('bot', 'profile.json', { ...pending, request: { ...pending.request, url, expiry: '90d' } });
+  const again = await h.run('connect', '--profile', 'bot');
+  assert.equal(again.code, 0, again.err.join('\n'));
+  assert.equal(new URL(JSON.parse(again.out[0]).approvalUrl).searchParams.get('expiry'), null, 'the new link asks for the default lifetime');
+  assert.equal(h.read('bot', 'profile.json').request.expiry, '30d');
+
+  h.write('bot', 'profile.json', { ...pending, request: { ...pending.request, url, expiry: '90d' } });
+  h.state.stdin = await h.grantFor(h.read('bot', 'session-key.json'));
+  const done = await h.run('connect', '--profile', 'bot', '--grant', '-');
+  assert.equal(done.code, 0, done.err.join('\n'));
+  assert.equal(JSON.parse(done.out[0]).state, 'active');
+});
+
+test('connect asks for at most 30 days and refuses an approval that lasts longer', async (t) => {
+  const h = harness(); t.after(h.cleanup);
+  for (const expiry of ['31d', '90d', '721h', '0m']) {
+    const r = await h.run('connect', '--profile', 'long', '--host', HOST, '--expiry', expiry);
+    assert.equal(r.code, 2, expiry);
+    assert.deepEqual(r.err, ['error[usage]: --expiry must be between 1m and 30d.']);
+  }
+  for (const expiry of ['1m', '720h', '30d']) assert.equal((await h.run('connect', '--profile', `ok-${expiry}`, '--host', HOST, '--expiry', expiry)).code, 0, expiry);
+  assert.match((await h.run('--help')).out[0], /default 30d, at most 30d\)/);
+
+  assert.equal((await h.run('connect', '--profile', 'bot', '--host', HOST)).code, 0);
+  const key = h.read('bot', 'session-key.json');
+  h.state.stdin = await h.grantFor(key, 31);
+  const refused = await h.run('connect', '--profile', 'bot', '--grant', '-');
+  assert.equal(refused.code, 1);
+  assert.deepEqual(refused.err, ['error[bad-grant]: The approval lasts longer than 30 days.']);
+  assert.ok(!existsSync(join(h.dir('bot'), 'grant.json')));
+  h.state.stdin = await h.grantFor(key, 30);
+  assert.equal((await h.run('connect', '--profile', 'bot', '--grant', '-')).code, 0);
+});
+
+test('an approval that covers something else: nothing is saved, and the command it names gets a fresh link', async (t) => {
+  const h = harness(); t.after(h.cleanup);
+  const expected = "error[grant-scope]: The approval didn't match what Courier asked for, so nothing was saved. Run `courier connect --profile bot --reset` for a fresh link.";
+  assert.equal((await h.run('connect', '--profile', 'bot', '--host', HOST)).code, 0);
+  const key = h.read('bot', 'session-key.json');
+  h.state.stdin = await h.grantFor(key);
+  h.state.covers = (all) => all.slice(1);
+  const refused = await h.run('connect', '--profile', 'bot', '--grant', '-');
+  assert.equal(refused.code, 1);
+  assert.deepEqual(refused.err, [expected]);
+  assert.ok(!existsSync(join(h.dir('bot'), 'grant.json')), 'nothing is saved');
+  assert.equal(JSON.parse((await h.run('connect', '--profile', 'bot', '--reset')).out[0]).state, 'awaiting-grant');
+
+  // The same when an installed approval no longer covers what this Courier needs.
+  h.state.covers = undefined;
+  assert.equal((await h.run('connect', '--profile', 'bot', '--grant', '-')).code, 0);
+  h.state.covers = (all) => all.slice(1);
+  assert.deepEqual((await h.run('room', 'list', '--profile', 'bot')).err, [expected]);
+  assert.deepEqual((await h.run('connect', '--profile', 'bot')).err, [expected]);
+  const reset = await h.run('connect', '--profile', 'bot', '--reset');
+  assert.equal(reset.code, 0, reset.err.join('\n'));
+  assert.equal(JSON.parse(reset.out[0]).state, 'awaiting-grant');
+  assert.deepEqual(h.read('bot', 'session-key.json'), key, 'the session key stays');
+  assert.equal(readdirSync(h.dir('bot')).filter((f) => f.startsWith('grant.json.older-')).length, 1);
+  assert.equal(JSON.parse((await h.run('status', '--profile', 'bot')).out[0]).state, 'awaiting-grant');
+  h.state.covers = undefined;
+  assert.equal((await h.run('connect', '--profile', 'bot', '--grant', '-')).code, 0);
 });

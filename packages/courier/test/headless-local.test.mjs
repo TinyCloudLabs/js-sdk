@@ -14,7 +14,7 @@ import {
   acceptPairing, acknowledgeInbound, finalizePairing, listInbound, peerReference, sendMessage, unpair,
   AGENT_GRANT, buildMessage, EXT, k, nodeOpts, peerReadPermissions,
 } from '@tinycloud/courier';
-import { managerPermissions } from '../dist/mls/agent-grant.js';
+import { managerPermissions, MANAGER_PRESET } from '../dist/mls/agent-grant.js';
 import { privateKeyToAccount } from 'viem/accounts';
 import { courierRegistryFixtureEnv, installCourierRegistryFixture } from './support/registry-fixture.mjs';
 
@@ -369,9 +369,10 @@ test('bundled CLI on a loopback node: one approval, room, anyone and wallet link
   assert.equal(oc1.code, 0, oc1.stderr);
   const approval = JSON.parse(oc1.stdout.trim());
   assert.equal(approval.state, 'awaiting-grant');
-  const asked = JSON.parse(Buffer.from(new URL(approval.approvalUrl).searchParams.get('permissions'), 'base64url').toString('utf8'));
-  assert.deepEqual(asked.permissions, managerPermissions());
-  const hooks = asked.permissions.find((p) => p.service === 'tinycloud.hooks');
+  const asked = new URL(approval.approvalUrl).searchParams;
+  assert.equal(asked.get('preset'), MANAGER_PRESET);
+  assert.equal(asked.get('host'), host);
+  const hooks = managerPermissions().find((p) => p.service === 'tinycloud.hooks');
   assert.equal(hooks.path, 'kv/xyz.tinycloud.courier/');
   const ownerKey = JSON.parse(fs.readFileSync(path.join(cliHome, 'profiles', 'owner', 'session-key.json'), 'utf8'));
   const ownerGrant = await mintOpenKeyGrantForKey(ownerKey, managerPermissions());
