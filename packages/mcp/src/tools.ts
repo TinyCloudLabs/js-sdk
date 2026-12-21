@@ -9,7 +9,7 @@ import { TC_APPS_CATALOG_APPS } from "@tinycloud/operations/tc-apps";
 import type { RegistryVerdictCache } from "@tinycloud/sdk-core/registry-verdict-cache";
 
 import { toMcpToolResult, type CanonicalOperationResult, type McpToolResult } from "./results.js";
-import { logToolCall } from "./logging.js";
+import { logToolCall, type McpLogSurface } from "./logging.js";
 import { toMcpJsonSchema } from "./schemas.js";
 import { rateLimitedToolResult, type RateRefusal } from "./rate-limit.js";
 
@@ -78,6 +78,8 @@ export interface McpStartupSelection {
   readonly nodeDestinationCheck?: NodeDestinationCheck;
   /** Optional process-scoped cache of verified registry verdicts shared across requests. */
   readonly registryVerdictCache?: RegistryVerdictCache;
+  /** Hosted only: code-owned connector surface label for structured tool-call telemetry. */
+  readonly logSurface?: McpLogSurface;
 }
 
 export interface McpOperationInvocation {
@@ -579,7 +581,7 @@ export function registerTinyCloudTools(
           return response;
         } finally {
           if (selection.surface !== "local") {
-            logToolCall(binding.name, code, startedAt, metrics.replayedGrants);
+            logToolCall(binding.name, code, startedAt, metrics.replayedGrants, selection.logSurface);
           }
         }
       },

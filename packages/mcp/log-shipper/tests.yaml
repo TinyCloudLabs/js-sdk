@@ -38,13 +38,30 @@ tests:
       - insert_at: classify
         type: log
         log_fields:
-          message: '{"tool":"tinycloud_kv_get","code":"ok","durationMs":42,"replayedGrants":0,"extra":"sentinel-extra"}'
+          message: '{"tool":"tinycloud_kv_get","code":"ok","surface":"chatgpt","durationMs":42,"replayedGrants":0,"extra":"sentinel-extra"}'
     outputs:
       - extract_from: classify
         conditions:
           - type: vrl
             source: |
-              .event == "mcp_tool_call" && .svc == "mcp" && .level == "info" && .tool == "tinycloud_kv_get" && .code == "ok" && .duration_ms == 42 && .replayed_grants == 0 && !contains(encode_json(.), "sentinel")
+              .event == "mcp_tool_call" && .svc == "mcp" && .level == "info" && .tool == "tinycloud_kv_get" && .code == "ok" && .surface == "chatgpt" && .duration_ms == 42 && .replayed_grants == 0 && !contains(encode_json(.), "sentinel")
+
+  - name: tool call maps missing or unknown surface to other
+    inputs:
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: '{"tool":"tinycloud_kv_get","code":"ok","surface":"sentinel-surface","durationMs":4,"replayedGrants":0}'
+      - insert_at: classify
+        type: log
+        log_fields:
+          message: '{"tool":"tinycloud_kv_get","code":"ok","durationMs":4,"replayedGrants":0}'
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              .event == "mcp_tool_call" && .surface == "other" && !contains(encode_json(.), "sentinel")
 
   - name: tool call with a stable error code and the connect tool
     inputs:
