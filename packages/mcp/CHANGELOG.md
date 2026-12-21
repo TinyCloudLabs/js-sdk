@@ -1,5 +1,29 @@
 # @tinycloud/mcp
 
+## 0.14.1
+
+### Patch Changes
+
+- 6d6f0b7: Reduce hosted MCP latency and eliminate oversized `tinycloud_apps_read` failures:
+  - Replay distinct stored delegations concurrently in `replayStoredDelegationRecords` while preserving deterministic order and duplicate-CID checks.
+  - Coalesce pre-write catalog/discovery reads in `tinycloud.apps.write` into a single `batchGet`, deduplicate `existingLayout` lookups in `tinycloud.apps.context`, and parallelize independent prefix lists and layout reads in `tinycloud.apps.read` and `tinycloud.apps.context`.
+  - Reuse a shared compiled JSON Schema validator cache and per-surface `RegistryVerdictCache` across hosted MCP requests.
+  - Return a complete bounded prefix with `truncated: true` and `remainingKeys` when a multi-record hosted `tinycloud_apps_read` batch exceeds the 100,000-character limit instead of discarding the batch with `KV_RESPONSE_TOO_LARGE`.
+
+  Details: TC-4783
+
+- 959b54e: The hosted MCP serves the OpenAI plugin directory's domain-verification token as plain text at `/.well-known/openai-apps-challenge`. The token comes from `TC_MCP_OPENAI_APPS_CHALLENGE`; when it is unset or blank the path answers 404.
+
+  Details: TC-3726
+
+- 6d7a410: The hosted MCP keeps its connections to the TinyCloud node open for up to 62 seconds of idle time, which covers a 60-second status poll. The package requires Node.js 20.18.1 or later. The session check repeats its read once when the node's ingress closes a pooled connection before answering.
+
+  Details: TC-3757
+
+- Updated dependencies [6d6f0b7]
+  - @tinycloud/node-sdk@3.36.1
+  - @tinycloud/operations@0.13.10
+
 ## 0.14.0
 
 ### Minor Changes

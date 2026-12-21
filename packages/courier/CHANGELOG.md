@@ -1,5 +1,12 @@
 # @tinycloud/courier
 
+## 0.15.1
+
+### Patch Changes
+
+- Updated dependencies [6d6f0b7]
+  - @tinycloud/node-sdk@3.36.1
+
 ## 0.15.0
 
 ### Minor Changes
